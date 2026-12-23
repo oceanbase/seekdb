@@ -53,7 +53,7 @@ impl Compiler<'_, '_> {
             let slot = self.namespace.types.len();
             self.namespace.types.push(ty);
             self.namespace.bind(&mut scope, &label, param.name, slot);
-            parameters.push(slot);
+            parameters.push(super::Destination::variable(slot));
         }
         self.namespace.cursors.insert(
             self.namespace.types.len(),
@@ -125,7 +125,7 @@ impl Compiler<'_, '_> {
     fn cursor_arguments(
         &self,
         cursor: &CursorRef,
-        parameters: &[usize],
+        parameters: &[super::Destination],
         args: Option<Vec<CursorArgument>>,
     ) -> error::Result<Option<Vec<u8>>> {
         let name = &cursor.name.name;
@@ -156,7 +156,7 @@ impl Compiler<'_, '_> {
             let index = match &arg.name {
                 Some(key) => parameters
                     .iter()
-                    .position(|&slot| param_name(slot) == key)
+                    .position(|dest| param_name(dest.slot) == key)
                     .ok_or_else(|| {
                         syntax(
                             format!(r#"cursor "{name}" has no argument named "{key}""#),
@@ -166,7 +166,7 @@ impl Compiler<'_, '_> {
                 None => position,
             };
             if ordered[index].replace(arg.value).is_some() {
-                let key = param_name(parameters[index]);
+                let key = param_name(parameters[index].slot);
                 return Err(syntax(
                     format!(
                         r#"value for parameter "{key}" of cursor "{name}" specified more than once"#
@@ -204,7 +204,7 @@ impl Compiler<'_, '_> {
             }
             if named {
                 sql.extend_from_slice(b" AS ");
-                let key = param_name(parameters[index]);
+                let key = param_name(parameters[index].slot);
                 sql.extend_from_slice(
                     sql_types::postgres::identifier::quote(key.into()).as_bytes(),
                 );

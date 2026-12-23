@@ -99,7 +99,7 @@ impl Execution<'_> {
             .into());
         }
         let array_target = match spec.target.slots.as_slice() {
-            [slot] => element_type(resolver, self.frame.program.namespace.types[*slot])?.is_some(),
+            [slot] => element_type(resolver, self.frame.program.namespace.types[slot.slot])?.is_some(),
             _ => false,
         };
         if slice > 0 {
@@ -132,7 +132,7 @@ impl Execution<'_> {
         resolver: Resolver<'_>,
     ) -> error::Result<()> {
         if let [slot] = target.slots.as_slice() {
-            let ty = self.frame.program.namespace.types[*slot];
+            let ty = self.frame.program.namespace.types[slot.slot];
             if matches!(value, Datum::Scalar(..))
                 && (ty == Oid::RECORD
                     || (ty.as_builtin().is_none() && element_type(resolver, ty)?.is_none()))
@@ -143,7 +143,7 @@ impl Execution<'_> {
                 )
                 .into());
             }
-            return self.assign(*slot, value);
+            return self.assign(slot.slot, value);
         }
         let fields = match value {
             Datum::Null => Vec::new(),
@@ -197,7 +197,7 @@ impl Execution<'_> {
 }
 
 impl Execution<'_> {
-    fn field_target<'a>(
+    pub(super) fn field_target<'a>(
         &self,
         slot: usize,
         name: &str,

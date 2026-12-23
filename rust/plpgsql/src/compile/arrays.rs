@@ -91,7 +91,7 @@ impl Compiler<'_, '_> {
                     .into());
                 }
             }
-            slots.push(slot);
+            slots.push(super::Destination::variable(slot));
         }
         Ok(Foreach {
             target: IntoTarget {

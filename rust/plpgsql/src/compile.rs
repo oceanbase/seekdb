@@ -48,6 +48,18 @@ pub(super) struct Namespace {
 }
 
 impl Namespace {
+    fn destination(&self, scope: Scope, name: &crate::syntax::BlockName) -> Option<Destination> {
+        if let Some(slot) = self.lookup(scope, name.label.as_deref(), &name.name) {
+            return Some(Destination::variable(slot));
+        }
+        let slot = self.lookup(scope, None, name.label.as_deref()?)?;
+        let ty = self.types[slot];
+        (ty == Oid::RECORD || ty.as_builtin().is_none()).then(|| Destination {
+            slot,
+            field: Some(name.name.clone()),
+        })
+    }
+
     fn bind(&mut self, scope: &mut Scope, label: &Option<Rc<str>>, name: String, slot: usize) {
         self.bind_alias(scope, label, name, slot);
         self.refnames.resize(self.types.len(), None);
@@ -150,7 +162,18 @@ pub(super) struct Statement {
 
 pub(super) struct IntoTarget {
     pub strict: bool,
-    pub slots: Vec<usize>,
+    pub slots: Vec<Destination>,
+}
+
+pub(super) struct Destination {
+    pub slot: usize,
+    pub field: Option<String>,
+}
+
+impl Destination {
+    pub(super) fn variable(slot: usize) -> Self {
+        Self { slot, field: None }
+    }
 }
 
 pub(super) struct AssignmentPath {
@@ -509,11 +532,23 @@ impl Compiler<'_, '_> {
                 self.namespace.check_assignable(slot, offset)?;
                 Ok(slot)
             };
+            let resolve = |name: &crate::syntax::BlockName| -> error::Result<Destination> {
+                let dest = self.namespace.destination(scope, name).ok_or_else(|| {
+                    let full = name.label.as_ref().map_or_else(
+                        || name.name.clone(),
+                        |label| format!("{label}.{}", name.name),
+                    );
+                    Diagnostic::error(SqlState::SYNTAX_ERROR, format!(r#""{full}" is not a known variable"#))
+                        .at_offset(offset)
+                })?;
+                self.namespace.check_assignable(dest.slot, offset)?;
+                Ok(dest)
+            };
             let destination = |into: crate::syntax::BlockInto| -> error::Result<IntoTarget> {
                 let slots = into
                     .targets
                     .iter()
-                    .map(|n| target(n.label.as_deref(), &n.name))
+                    .map(resolve)
                     .collect::<Result<Vec<_>, _>>()?;
                 Ok(IntoTarget {
                     strict: into.strict,
@@ -572,35 +607,7 @@ impl Compiler<'_, '_> {
                     subscripts,
                     value,
                 } => {
-                    let (slot, field) = match name.label.as_deref() {
-                        Some(label)
-                            if self
-                                .namespace
-                                .lookup(scope, Some(label), &name.name)
-                                .is_none() =>
-                        {
-                            let slot = self
-                                .namespace
-                                .lookup(scope, None, label)
-                                .filter(|&slot| {
-                                    let ty = self.namespace.types[slot];
-                                    ty == Oid::RECORD || ty.as_builtin().is_none()
-                                })
-                                .ok_or_else(|| {
-                                    Diagnostic::error(
-                                        SqlState::SYNTAX_ERROR,
-                                        format!(
-                                            r#""{label}.{}" is not a known variable"#,
-                                            name.name
-                                        ),
-                                    )
-                                    .at_offset(offset)
-                                })?;
-                            self.namespace.check_assignable(slot, offset)?;
-                            (slot, Some(name.name))
-                        }
-                        label => (target(label, &name.name)?, None),
-                    };
+                    let Destination { slot, field } = resolve(&name)?;
                     let path = self.path(offset, field, subscripts, &value, scope);
                     let lhs = std::str::from_utf8(&self.source[offset..value.expr.span.start])?;
                     let mut value = self.expression(value.expr, scope);

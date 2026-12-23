@@ -584,7 +584,7 @@ impl Execution<'_> {
 
     fn assign_row(&mut self, target: &IntoTarget, row: Datum, present: bool) -> error::Result<()> {
         let slots = target.slots.as_slice();
-        let named = if let [slot] = slots {
+        let named = if let [super::compile::Destination { slot, field: None }] = slots {
             let ty = self.frame.program.namespace.types[*slot];
             if ty == Oid::RECORD {
                 return self.frame.assign(*slot, row);
@@ -622,8 +622,16 @@ impl Execution<'_> {
             }
             return self.frame.assign(slot, Datum::Row(ty, columns));
         }
-        for slot in slots {
-            self.assign(*slot, values.next().unwrap_or(Datum::Null))?;
+        for dest in slots {
+            let input = values.next().unwrap_or(Datum::Null);
+            if let Some(name) = &dest.field {
+                let mut row = self.frame.slots[dest.slot].clone();
+                let (field, ty) = self.field_target(dest.slot, name, &mut row)?;
+                *field = self.assign_field(input, &ty)?;
+                self.frame.assign(dest.slot, row)?;
+            } else {
+                self.assign(dest.slot, input)?;
+            }
         }
         Ok(())
     }
@@ -739,7 +747,7 @@ impl Execution<'_> {
                 {
                     self.assign_row(
                         &IntoTarget {
-                            slots: vec![*slot],
+                            slots: vec![super::compile::Destination::variable(*slot)],
                             strict: false,
                         },
                         value,

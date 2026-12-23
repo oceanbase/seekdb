@@ -143,7 +143,7 @@ impl Compiler<'_, '_> {
         let mut slots = Vec::with_capacity(targets.len());
         for (span, target) in targets {
             let name = &target.name;
-            let slot = self.namespace.lookup(scope, target.label.as_deref(), name).ok_or_else(|| {
+            let dest = self.namespace.destination(scope, target).ok_or_else(|| {
                 if matches!(kind, Target::Fetch) || targets.len() > 1 || target.label.is_some() {
                     Diagnostic::error(SqlState::SYNTAX_ERROR, format!(r#""{name}" is not a known variable"#))
                 } else {
@@ -151,9 +151,10 @@ impl Compiler<'_, '_> {
                     Diagnostic::error(code, "loop variable of loop over rows must be a record variable or list of scalar variables")
                 }.at_offset(span.start)
             })?;
+            let slot = dest.slot;
             self.namespace.check_assignable(slot, span.start)?;
             let ty = self.namespace.types[slot];
-            if targets.len() > 1 && (ty == Oid::RECORD || ty.as_builtin().is_none()) {
+            if dest.field.is_none() && targets.len() > 1 && (ty == Oid::RECORD || ty.as_builtin().is_none()) {
                 if slots.is_empty() {
                     return Err(Diagnostic::error(
                         SqlState::SYNTAX_ERROR,
@@ -169,7 +170,7 @@ impl Compiler<'_, '_> {
                 .at_offset(span.start)
                 .into());
             }
-            slots.push(slot);
+            slots.push(dest);
         }
         Ok(IntoTarget {
             strict: false,
@@ -212,7 +213,7 @@ impl Compiler<'_, '_> {
                         .bind(&mut inner, &label, name.name.clone(), slot);
                     let target = IntoTarget {
                         strict: false,
-                        slots: vec![slot],
+                        slots: vec![super::Destination::variable(slot)],
                     };
                     LoopKind::Cursor(target, Box::new(open))
                 }
