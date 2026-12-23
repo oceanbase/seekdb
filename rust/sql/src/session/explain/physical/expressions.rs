@@ -655,6 +655,11 @@ pub(super) fn term(
                 _ => Some(label.text()?.to_owned()),
             }
         }
+        Expr::InvalidAttribute { number, .. } => {
+            // EXPLAIN may still describe a stale view. Execution diagnoses the attribute.
+            Some(format!("?invalid attribute {number}?"))
+        }
+        Expr::NullIf(_, left, right) => Some(format!("NULLIF({}, {})", child(left)?, child(right)?)),
         Expr::Field { input, slot, .. } => {
             let source = match input.kind() {
                 Expr::Input(index) => slots.get(index.0),
@@ -664,9 +669,13 @@ pub(super) fn term(
             if let Some(Some(Label::ProbeRow(name, width))) = source {
                 return (slot < width).then(|| format!("{name}.col{}", slot + 1));
             }
-            let oid = input.result_type().base_type().oid();
-            let fields = access.resolver().ok()?.composite_fields(oid).ok()?;
-            let field = quote(fields.get(*slot)?.0.clone());
+            let ty = input.result_type();
+            let field = if let Some(fields) = ty.record_fields() {
+                quote(fields.get(*slot)?.0.clone())
+            } else {
+                let fields = access.resolver().ok()?.composite_fields(ty.base_type().oid()).ok()?;
+                quote(fields.get(*slot)?.0.clone())
+            };
             let value = child(input)?;
             Some(match input.kind() {
                 Expr::Field { .. } | Expr::ArrayAccess { .. } | Expr::Subscript { .. } => {
