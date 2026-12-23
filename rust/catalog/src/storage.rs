@@ -289,31 +289,7 @@ impl Writer<'_> {
         let pk = key(id);
         let old = before.map(T::indexes).unwrap_or_default();
         let new = after.map(T::indexes).unwrap_or_default();
-        // Derive invalidations from the same keys as the index edits. Every
-        // layout or index change also revises its owning pg_class record.
-        let tablet = T::DEF.tablet(self.read.db);
-        let mut slots = vec![crate::cache::slot(tablet, &pk)];
-        for (index, k) in old.iter().chain(&new) {
-            let secondary = T::DEF.secondary(self.read.db, *index)?;
-            slots.push(crate::cache::slot(secondary, k));
-            if *index == EnumMember::ORDER_INDEX {
-                // The complete member table is cached by the enumtypid
-                // prefix. A rename affects it even if the order key stays.
-                let prefix = k.get(..size_of::<i64>()).ok_or(Error::InvalidCatalog)?;
-                slots.push(crate::cache::slot(secondary, prefix));
-            }
-        }
-        self.tx.invalidate(&slots)?;
-        for (index, k) in old.iter().filter(|x| !new.contains(x)) {
-            self.read
-                .records(T::DEF.secondary(self.read.db, *index)?)
-                .change(self.tx, k, Some(&pk), None)?;
-        }
-        for (index, k) in new.iter().filter(|x| !old.contains(x)) {
-            self.read
-                .records(T::DEF.secondary(self.read.db, *index)?)
-                .change(self.tx, k, None, Some(&pk))?;
-        }
+        let tablet = self.update_indexes(&T::DEF, &pk, &old, &new)?;
         // A metadata-only no-op must not install a new version just because
         // the writer metadata differs from the reconstructed before image.
         if before == after {
@@ -325,5 +301,40 @@ impl Writer<'_> {
             .records(tablet)
             .change(self.tx, &pk, old.as_deref(), new.as_deref())?;
         Ok(())
+    }
+
+    fn update_indexes(
+        self,
+        definition: &Definition,
+        pk: &[u8],
+        old: &[(Oid, Vec<u8>)],
+        new: &[(Oid, Vec<u8>)],
+    ) -> Result<TabletId> {
+        // Derive invalidations from the same keys as the index edits. Every
+        // layout or index change also revises its owning pg_class record.
+        let tablet = definition.tablet(self.read.db);
+        let mut slots = vec![crate::cache::slot(tablet, pk)];
+        for (index, k) in old.iter().chain(new) {
+            let secondary = definition.secondary(self.read.db, *index)?;
+            slots.push(crate::cache::slot(secondary, k));
+            if *index == EnumMember::ORDER_INDEX {
+                // The complete member table is cached by the enumtypid
+                // prefix. A rename affects it even if the order key stays.
+                let prefix = k.get(..size_of::<i64>()).ok_or(Error::InvalidCatalog)?;
+                slots.push(crate::cache::slot(secondary, prefix));
+            }
+        }
+        self.tx.invalidate(&slots)?;
+        for (index, k) in old.iter().filter(|x| !new.contains(x)) {
+            self.read
+                .records(definition.secondary(self.read.db, *index)?)
+                .change(self.tx, k, Some(pk), None)?;
+        }
+        for (index, k) in new.iter().filter(|x| !old.contains(x)) {
+            self.read
+                .records(definition.secondary(self.read.db, *index)?)
+                .change(self.tx, k, None, Some(pk))?;
+        }
+        Ok(tablet)
     }
 }

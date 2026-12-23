@@ -390,6 +390,13 @@ macro_rules! relations {
         // A lookup refers to the index declared on its row type.
         impl $row {
             $($(pub(crate) const $access: Oid = Oid($id);)?)*
+
+            // A named constructor gives every use of DEF the same function pointer.
+            fn schema() -> VersionedColumns {
+                let mut columns = vec![column::<stored!($key_ty)>(stringify!($key), 0, field_type!($key_ty))];
+                $(columns.push(column::<stored!($ty $(($domain))?)>(stringify!($field), columns.len(), field_type!($ty)));)+
+                VersionedColumns::initial(columns)
+            }
         }
         impl Record for $row {
             const DEF: Definition = Definition {
@@ -404,11 +411,7 @@ macro_rules! relations {
                         keys: &[$(stringify!($part)),+], unique: $unique, primary: false,
                     },)*
                 ],
-                schema: || {
-                    let mut columns = vec![column::<stored!($key_ty)>(stringify!($key), 0, field_type!($key_ty))];
-                    $(columns.push(column::<stored!($ty $(($domain))?)>(stringify!($field), columns.len(), field_type!($ty)));)+
-                    VersionedColumns::initial(columns)
-                }
+                schema: Self::schema,
             };
             type Key = stored!($key_ty);
             fn key(&self) -> Self::Key {self.$key}

@@ -26,7 +26,7 @@ pub use catalog_types::change::DropBehavior;
 /// objects that disappear automatically with their owning relation.
 fn drop_dependents(
     read: Reader<'_>, root: ObjectAddress, path: crate::SearchPath<'_>,
-    dropping: impl Fn(ObjectAddress) -> bool,
+    dropping: &dyn Fn(ObjectAddress) -> bool,
 ) -> Result<Vec<crate::Dependent>, Error> {
     if root.class_id == TypeDefinition::DEF.oid {
         return read.resolver().with_search_path(path).type_dependents_except(root.object_id, dropping);
@@ -252,7 +252,7 @@ impl CatalogEdit<'_> {
                     return Ok(Some(Error::ObjectInUse(name, blockers.into_values().collect())));
                 }
             }
-            let mut dependents = drop_dependents(read, root, path, |id| roots.contains(&id))?;
+            let mut dependents = drop_dependents(read, root, path, &|id| roots.contains(&id))?;
             dependents.extend(sequence_blockers(read, root, path, |id| roots.contains(&id))?);
             if !dependents.is_empty() {
                 let source = if root.class_id == TypeDefinition::DEF.oid {
@@ -360,7 +360,13 @@ impl CatalogEdit<'_> {
         &self,
         targets: impl Iterator<Item = (ObjectAddress, DropBehavior)>,
     ) -> Result<DependencyClosure<'_>, Error> {
-        let roots: BTreeMap<_, _> = targets.collect();
+        self.plan_deletion_roots(targets.collect())
+    }
+
+    fn plan_deletion_roots(
+        &self,
+        roots: BTreeMap<ObjectAddress, DropBehavior>,
+    ) -> Result<DependencyClosure<'_>, Error> {
         let writer = self.writer();
         let order = deletion_order(&roots, |object, direction| {
             let rows = match direction {
@@ -374,7 +380,7 @@ impl CatalogEdit<'_> {
                     if root.class_id != Constraint::DEF.oid || mode != DropBehavior::Restrict {
                         continue;
                     }
-                    let blockers = drop_dependents(writer.read, root, self.path, |id| roots.contains_key(&id))?;
+                    let blockers = drop_dependents(writer.read, root, self.path, &|id| roots.contains_key(&id))?;
                     if !blockers.is_empty() {
                         let key = writer.read.require::<Constraint>(root.object_id)?;
                         let table = writer.read.resolver().with_search_path(self.path)
@@ -810,7 +816,7 @@ impl DependencyClosure<'_> {
             } else {
                 self.selected.contains(&id)
             };
-            for dependent in drop_dependents(read, root, path, hidden)? {
+            for dependent in drop_dependents(read, root, path, &hidden)? {
                 if !tables.contains(&dependent.object) {
                     tables.push(dependent.object);
                 }
@@ -828,7 +834,7 @@ impl DependencyClosure<'_> {
                 let label = format!("type {}", resolver.format_type(ty.oid, None)?);
                 let Some(parent) = tables.iter().position(|name| name == &label) else { continue };
                 let mut pos = parent + 1;
-                for user in resolver.type_dependents_except(ty.oid, |object| roots.contains(&object))? {
+                for user in resolver.type_dependents_except(ty.oid, &|object| roots.contains(&object))? {
                     if !tables.contains(&user.object) {
                         tables.insert(pos, user.object);
                         pos += 1;
