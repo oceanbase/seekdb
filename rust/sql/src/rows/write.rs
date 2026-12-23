@@ -929,8 +929,17 @@ impl StatementWriter for StatementRows<'_, '_> {
         // A key-share holder allows non-key changes. Use final values
         // after BEFORE triggers and stored generated columns.
         let codec = source.codec();
-        let changed = !moved && codec.primary_slots().iter().any(|&i| before[i] != after[i])
-            && row_store::row_key(codec, before)? != row_store::row_key(codec, after)?;
+        // An unindexed heap can give a replacement array or jsonb value a
+        // fresh tuple locator. Keep this a single logical UPDATE for triggers,
+        // transition tables and RETURNING, even when the old value compares equal.
+        let replace_container = !moved && super::has_heap_locator(source)
+            && source.leaf()?.indexes.is_empty()
+            && codec.columns().iter().any(|column| {
+                let oid = column.column_type.sql_type.oid();
+                assigned.contains(&column.id) && (oid.is_true_array() || oid == sql_types::Oid::JSONB)
+            });
+        let changed = replace_container || (!moved && codec.primary_slots().iter().any(|&i| before[i] != after[i])
+            && row_store::row_key(codec, before)? != row_store::row_key(codec, after)?);
         if !moved && (changed
             || source.leaf()?.indexes.iter().filter(|i| i.unique && i.predicate.is_none())
                 .filter_map(|i| source.unique_key(i.tablet)?.1)
