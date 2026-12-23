@@ -154,6 +154,40 @@ impl BindPredicate for Predicate {
 
 }
 
+// Heap system attributes become NULL together when an outer join
+// supplies a missing row. A presence test only needs the relation OID,
+// even when storage cannot project a physical tuple address.
+fn heap_presence(
+    input: &OperandInput<'_>,
+    scope: &Namespace<'_, '_>,
+    context: BindingContext<'_>,
+) -> error::Result<Option<Expr>> {
+    let OperandInput::Column(path) = input else { return Ok(None) };
+    let Some((name, qualifier)) = path.split_last() else { return Ok(None) };
+    if name.as_text() != b"ctid" || !context.catalog_types || scope.write_target {
+        return Ok(None);
+    }
+    let table = if qualifier.is_empty() {
+        if scope.tables.len() != 1 || scope.hidden_tables.is_some() { return Ok(None); }
+        &scope.tables[0]
+    } else {
+        let Some(table) = crate::namespace::qualified_table(qualifier, scope, context)? else {
+            return Ok(None);
+        };
+        table
+    };
+    if !matches!(table.relation, crate::RangeTableEntry::Table(_))
+        || table.columns.iter().any(|c| c.name == b"ctid")
+        || !table.columns.iter().any(|c| c.id == ::catalog::ROWID_COLUMN
+            && c.visibility == crate::ColumnVisibility::Hidden && c.name == ::catalog::ROWID_NAME.as_bytes())
+    {
+        return Ok(None);
+    }
+    scope.check_lateral(table.id.0, path[0].span().start)?;
+    Ok(table.columns.iter().find(|c| c.id == ::catalog::TABLE_OID_COLUMN)
+        .map(|column| Expr::Column(ColumnRef::Column(table.column_ref(column)))))
+}
+
 // PostgreSQL resolves row membership as a disjunction of row equalities.
 // Keep each comparison scalar so mixed types, collations and NULL fields
 // behave the same in stored expressions and in ordinary query predicates.
@@ -371,7 +405,11 @@ impl<'sql> PredicateInput<'sql> {
                 Predicate::Logical { operator: LogicalOperator::And, operands }
             }
             Self::NullTest(value, negated) => {
-                Predicate::null_test(bind!(value), *negated, location, scope, context.sql_auto_is_null, parameters)?
+                let operand = match heap_presence(value, scope, context)? {
+                    Some(expr) => expr,
+                    None => bind!(value),
+                };
+                Predicate::null_test(operand, *negated, location, scope, context.sql_auto_is_null, parameters)?
             }
             Self::BooleanTest(value, expected, negated, pos) => {
                 let label = match (expected, negated) {

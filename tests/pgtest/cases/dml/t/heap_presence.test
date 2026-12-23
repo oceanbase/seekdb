@@ -1,0 +1,11 @@
+--disable_query_log
+BEGIN;
+CREATE TABLE heap_left(k int);
+CREATE TABLE heap_right(k int);
+INSERT INTO heap_left VALUES (1),(2);
+INSERT INTO heap_right VALUES (2),(3);
+SELECT l.k,r.k,r.ctid IS NOT NULL AS matched,l.ctid IS NULL AS missing
+ FROM heap_left l FULL JOIN heap_right r ON l.k=r.k ORDER BY l.k,r.k;
+SELECT ctid IS NULL AS absent FROM heap_right;
+SELECT q.ctid IS NULL AS absent FROM (VALUES(NULL::int),(2)) q(ctid) ORDER BY 1;
+ROLLBACK;
