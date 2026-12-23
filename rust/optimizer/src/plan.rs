@@ -103,15 +103,23 @@ pub enum Input<'sql, T, I> {
     },
 }
 
-/// A left-deep join in execution order. The driver may also stand alone.
-pub struct JoinPlan<'sql, T, I> {
-    pub driver: Option<Input<'sql, T, I>>,
-    pub selection: PrimaryKeySelection,
-    pub steps: Vec<JoinStep<'sql, T, I>>,
+/// The outer child is a complete left-deep tree. A probe accepts one bound
+/// relation, function or subquery as its inner child.
+pub enum JoinPlan<'sql, T, I> {
+    OneRow,
+    Driver {
+        input: Input<'sql, T, I>,
+        selection: PrimaryKeySelection,
+    },
+    Filter {
+        input: Box<Self>,
+        predicates: Vec<Predicate>,
+    },
+    Join(Box<Join<'sql, T, I>>),
 }
 
-pub struct JoinStep<'sql, T, I> {
-    pub early: Vec<Predicate>,
+pub struct Join<'sql, T, I> {
+    pub outer: JoinPlan<'sql, T, I>,
     pub inner: Input<'sql, T, I>,
     pub kind: JoinKind,
     pub lateral: bool,

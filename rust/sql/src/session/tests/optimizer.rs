@@ -460,6 +460,33 @@ fn inspect_with(
 
 type Plan<'a> = optimizer::plan::OptimizedPlan<'a, crate::rows::BindingId, ::catalog::Oid>;
 
+fn join_root<'a, 'sql, T, I>(
+    plan: &'a optimizer::plan::JoinPlan<'sql, T, I>,
+) -> &'a optimizer::plan::Join<'sql, T, I> {
+    let optimizer::plan::JoinPlan::Join(join) = plan else { panic!("expected a join node") };
+    join
+}
+
+fn driver<T, I>(plan: &optimizer::plan::JoinPlan<'_, T, I>) -> optimizer::access::PrimaryKeySelection {
+    use optimizer::plan::JoinPlan;
+    let mut node = plan;
+    loop {
+        match node {
+            JoinPlan::Driver { selection, .. } => return *selection,
+            JoinPlan::Join(join) => node = &join.outer,
+            JoinPlan::Filter { input, .. } => node = input,
+            JoinPlan::OneRow => panic!("expected a driver"),
+        }
+    }
+}
+
+fn early_filters<T, I>(join: &optimizer::plan::Join<'_, T, I>) -> usize {
+    match &join.outer {
+        optimizer::plan::JoinPlan::Filter { predicates, .. } => predicates.len(),
+        _ => 0,
+    }
+}
+
 fn with_plan(
     s: &Session,
     sql: &str,
@@ -562,11 +589,10 @@ fn join_access_and_filter_placement_are_decided_before_codegen() {
             let Source::Join { plan, .. } = p.input else {
                 panic!("expected join")
             };
-            assert!(matches!(plan.selection, PrimaryKeySelection::Point(_)));
-            assert_eq!(plan.steps.len(), 1);
-            let step = &plan.steps[0];
+            assert!(matches!(driver(&plan), PrimaryKeySelection::Point(_)));
+            let step = join_root(&plan);
             assert!(matches!(step.method, JoinMethod::Index { .. }));
-            assert_eq!(step.early.len(), 1);
+            assert_eq!(early_filters(step), 1);
             assert_eq!(step.conditions.len(), 1);
             assert!(p.spec.filter.is_empty());
         });
@@ -575,9 +601,9 @@ fn join_access_and_filter_placement_are_decided_before_codegen() {
             let Source::Join { plan, .. } = p.input else {
                 panic!("expected join")
             };
-            assert!(matches!(plan.selection, PrimaryKeySelection::Full));
-            assert!(plan.steps[0].early.is_empty());
-            assert_eq!(plan.steps[0].conditions.len(), 2);
+            assert!(matches!(driver(&plan), PrimaryKeySelection::Full));
+            assert_eq!(early_filters(join_root(&plan)), 0);
+            assert_eq!(join_root(&plan).conditions.len(), 2);
         });
     });
 }
@@ -649,14 +675,14 @@ fn join_extensions_change_only_legal_alternatives() {
         inspect_with(s, sql, &config, |p| {
             let Source::Join {plan, positions} = p.input else { panic!("expected join") };
             assert!(positions.is_some());
-            assert!(matches!(plan.steps[0].method, JoinMethod::Primary(_)));
+            assert!(matches!(join_root(&plan).method, JoinMethod::Primary(_)));
         });
         config.join_search = |_, _, _| Some(vec![0, 0]);
         config.probe_cost = |kind, _| if kind == ProbeKind::Lookup { 0. } else { 1. };
         inspect_with(s, sql, &config, |p| {
             let Source::Join {plan, positions} = p.input else { panic!("expected join") };
             assert!(positions.is_none());
-            assert!(matches!(plan.steps[0].method, JoinMethod::Lookup {..}));
+            assert!(matches!(join_root(&plan).method, JoinMethod::Lookup {..}));
         });
         check_extension(s, &format!("{sql} ORDER BY o.id"), &config);
 
@@ -679,7 +705,7 @@ fn pushdown_policy_can_keep_a_safe_filter_above_the_join() {
             let Source::Join { plan, .. } = p.input else {
                 panic!("expected join")
             };
-            assert!(plan.steps[0].early.is_empty());
+            assert_eq!(early_filters(join_root(&plan)), 0);
             assert_eq!(p.spec.filter.len(), 1);
         });
     });
@@ -745,8 +771,8 @@ fn inner_filters_follow_their_scan_across_join_orders() {
             inspect_with(s, sql, &config, |p| {
                 let Source::Join { plan, positions } = p.input else { panic!("expected join") };
                 assert_eq!(positions.is_some(), reverse);
-                assert_eq!(plan.steps[0].early.len(), 1);
-                assert_eq!(plan.steps[0].conditions.len(), 2);
+                assert_eq!(early_filters(join_root(&plan)), 1);
+                assert_eq!(join_root(&plan).conditions.len(), 2);
                 assert!(p.spec.filter.is_empty());
             });
             check_extension(s, sql, &config);
@@ -756,8 +782,8 @@ fn inner_filters_follow_their_scan_across_join_orders() {
         config.pushdown = |_, _| false;
         inspect_with(s, sql, &config, |p| {
             let Source::Join { plan, .. } = p.input else { panic!("expected join") };
-            assert!(plan.steps[0].early.is_empty());
-            assert_eq!(plan.steps[0].conditions.len(), 1);
+            assert_eq!(early_filters(join_root(&plan)), 0);
+            assert_eq!(join_root(&plan).conditions.len(), 1);
             assert_eq!(p.spec.filter.len(), 2);
         });
         check_extension(s, sql, &config);
@@ -776,13 +802,13 @@ fn pushdown_preserves_join_boundaries_and_cross_table_filters() {
         config.join_search = |_, _, _| None;
         inspect_with(s, sql, &config, |p| {
             let Source::Join { plan, .. } = p.input else { panic!("expected join") };
-            assert_eq!(plan.steps[0].conditions.len(), 2);
+            assert_eq!(join_root(&plan).conditions.len(), 2);
             assert_eq!(p.spec.filter.len(), 1);
         });
         config.plan_rules.clear();
         inspect_with(s, sql, &config, |p| {
             let Source::Join { plan, .. } = p.input else { panic!("expected join") };
-            assert_eq!(plan.steps[0].conditions.len(), 1);
+            assert_eq!(join_root(&plan).conditions.len(), 1);
             assert_eq!(p.spec.filter.len(), 2);
         });
         check_extension(s, sql, &config);
@@ -813,8 +839,8 @@ fn rule_can_place_stacked_filters_on_a_join_input_before_search() {
         inspect_with(s, sql, &config, |p| {
             let Source::Join { plan, positions } = p.input else { panic!("expected join") };
             assert_eq!(positions, Some(vec![1, 0]));
-            assert!(matches!(plan.selection, PrimaryKeySelection::Point(_)));
-            assert_eq!(plan.steps[0].early.len(), 2);
+            assert!(matches!(driver(&plan), PrimaryKeySelection::Point(_)));
+            assert_eq!(early_filters(join_root(&plan)), 2);
             assert!(p.spec.filter.is_empty());
         });
         for target in ["b.id", "b.id, (SELECT 1)", "b.id, (SELECT b.id)"] {
@@ -833,7 +859,7 @@ fn join_order_and_method_share_one_probe_estimate() {
         inspect(s, sql, |p| {
             let Source::Join { plan, positions } = p.input else { panic!("expected join") };
             assert_eq!(positions, Some(vec![1, 0]));
-            assert!(matches!(plan.steps[0].method, JoinMethod::Index { .. }));
+            assert!(matches!(join_root(&plan).method, JoinMethod::Index { .. }));
         });
         let mut config = crate::select::default_optimizer();
         config.probe_cost = |kind, rows| {
@@ -847,7 +873,7 @@ fn join_order_and_method_share_one_probe_estimate() {
         inspect_with(s, sql, &config, |p| {
             let Source::Join { plan, positions } = p.input else { panic!("expected join") };
             assert_eq!(positions, None);
-            assert!(matches!(plan.steps[0].method, JoinMethod::NestedLoop));
+            assert!(matches!(join_root(&plan).method, JoinMethod::NestedLoop));
         });
     });
 }
@@ -931,9 +957,9 @@ fn pushdown_policy_controls_driver_estimates_and_probe_choice() {
         let sql = "SELECT o.id FROM buyers b JOIN orders o ON b.region=o.region WHERE o.id=5";
         inspect_with(s, sql, &config, |p| {
             let Source::Join { plan, .. } = p.input else { panic!("expected join") };
-            assert!(matches!(plan.selection, PrimaryKeySelection::Full));
-            assert!(plan.steps[0].early.is_empty());
-            assert!(matches!(plan.steps[0].method, JoinMethod::Lookup { .. }));
+            assert!(matches!(driver(&plan), PrimaryKeySelection::Full));
+            assert_eq!(early_filters(join_root(&plan)), 0);
+            assert!(matches!(join_root(&plan).method, JoinMethod::Lookup { .. }));
             assert_eq!(p.spec.filter.len(), 1);
         });
         check_extension(s, sql, &config);
@@ -950,8 +976,8 @@ fn pushdown_policy_controls_driver_estimates_and_probe_choice() {
         };
         let check_point = |p: Plan<'_>| {
             let Source::Join { plan, .. } = p.input else { panic!("expected join") };
-            assert!(matches!(plan.selection, PrimaryKeySelection::Point(_)));
-            assert!(matches!(plan.steps[0].method, JoinMethod::NestedLoop));
+            assert!(matches!(driver(&plan), PrimaryKeySelection::Point(_)));
+            assert!(matches!(join_root(&plan).method, JoinMethod::NestedLoop));
         };
         inspect_with(s, sql, &config, check_point);
         config.join_search = |_, _, _| Some(vec![1, 0]);
@@ -990,7 +1016,7 @@ fn equality_follows_inner_join_chains_in_either_direction() {
         ] {
             inspect(s, sql, |p| {
                 let Source::Join { plan, .. } = p.input else { panic!("expected join") };
-                assert!(matches!(plan.selection, PrimaryKeySelection::Point(_)), "{sql}");
+                assert!(matches!(driver(&plan), PrimaryKeySelection::Point(_)), "{sql}");
             });
             check(s, sql, &[5]);
         }

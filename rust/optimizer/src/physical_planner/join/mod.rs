@@ -25,7 +25,7 @@ pub use search::{order, Edge, IndexKeys, Input, Search};
 
 use super::{BlockMode, Planner};
 use crate::access::{local_relation, read_primary, PrimaryKeySelection};
-use crate::plan::{self, JoinMethod, JoinPlan, JoinStep, Source};
+use crate::plan::{self, Join, JoinMethod, JoinPlan, Source};
 use crate::{LogicalPlan, PlanCatalog, Unsupported};
 use query::{ColumnRef, Expr, JoinKind, Predicate, RelationIndex};
 
@@ -98,12 +98,13 @@ impl<C: PlanCatalog> Planner<'_, C> {
             && inputs.iter().all(|(right, kind, _)| {
                 *kind == JoinKind::Inner && matches!(right, LogicalPlan::Scan { .. })
             });
-        let driver = match node {
-            LogicalPlan::OneRow if inputs.is_empty() => None,
-            _ => Some(self.input(node, BlockMode::Serial)?),
+        if matches!(node, LogicalPlan::OneRow) && inputs.is_empty() {
+            return Ok(JoinPlan::OneRow);
+        }
+        let mut root = JoinPlan::Driver {
+            input: self.input(node, BlockMode::Serial)?,
+            selection: PrimaryKeySelection::Full,
         };
-        let mut selection = PrimaryKeySelection::Full;
-        let mut steps = Vec::with_capacity(inputs.len());
         let nullable = inputs
             .iter()
             .any(|(_, kind, _)| matches!(kind, JoinKind::Full | JoinKind::Right));
@@ -115,8 +116,11 @@ impl<C: PlanCatalog> Planner<'_, C> {
                 .extract_if(.., |p| !anti && !nullable && self.optimizer.can_push(p, width))
                 .collect();
             if plain && width == 1 && !early.is_empty() {
-                if let Some(plan::Input::Table { origin, .. }) = &driver {
-                    selection = read_primary(&early, origin.primary_key);
+                if let JoinPlan::Driver {
+                    input: plan::Input::Table { origin, .. },
+                    selection,
+                } = &mut root {
+                    *selection = read_primary(&early, origin.primary_key);
                     // Only a selected point read guarantees at most one driver row.
                     if matches!(selection, PrimaryKeySelection::Point(_)) {
                         outer_rows = Some(1.);
@@ -145,23 +149,22 @@ impl<C: PlanCatalog> Planner<'_, C> {
             if !matches!(method, JoinMethod::Primary(_)) {
                 outer_rows = rows.map(|r| r.output);
             }
-            steps.push(JoinStep {
-                early,
+            if !early.is_empty() {
+                root = JoinPlan::Filter { input: Box::new(root), predicates: early };
+            }
+            root = JoinPlan::Join(Box::new(Join {
+                outer: root,
                 inner,
                 kind,
                 lateral,
                 conditions,
                 method,
-            });
+            }));
             if !anti {
                 width += 1;
             }
         }
-        Ok(JoinPlan {
-            driver,
-            selection,
-            steps,
-        })
+        Ok(root)
     }
 }
 

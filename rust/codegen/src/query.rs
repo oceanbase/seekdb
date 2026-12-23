@@ -16,11 +16,12 @@
 
 use super::lower::{self, LoweredQuery, Lowering, LoweringError};
 use executor::plan::{
-    IndexNestedLoopJoin, IndexProbe, Inner, PhysicalNode, PrimaryKeySelection, PrimaryScan, ScanAccess,
+    IndexNestedLoopJoin, IndexProbe, Inner, PhysicalNode, PrimaryKeySelection, PrimaryScan,
+    ScanAccess,
 };
 use optimizer::plan::{
-    ColumnOrigin, ColumnOrigins, Input as PlannedInput, JoinMethod, JoinPlan, JoinStep, OptimizedPlan, Probe,
-    ProbeStrategy, Source,
+    ColumnOrigin, ColumnOrigins, Input as PlannedInput, Join, JoinMethod, JoinPlan, OptimizedPlan,
+    Probe, ProbeStrategy, Source,
 };
 use query::JoinKind;
 use scalar::InputSlot;
@@ -54,14 +55,26 @@ fn input<T, I, E: From<LoweringError>>(
     parameters: &mut Parameters,
 ) -> Result<Input<T, I>, E> {
     match node {
-        PlannedInput::Table { table, slots, origin } => Ok(Input {
+        PlannedInput::Table {
+            table,
+            slots,
+            origin,
+        } => Ok(Input {
             source: Inner::Table(table),
             slots,
             origin,
         }),
-        PlannedInput::Function { argument, ordinality, fields } => {
+        PlannedInput::Function {
+            argument,
+            fields,
+            ordinality,
+        } => {
             let mut lower = Lowering::correlated(
-                outer_slots.iter().chain(previous).map(Vec::as_slice).collect(),
+                outer_slots
+                    .iter()
+                    .chain(previous)
+                    .map(Vec::as_slice)
+                    .collect(),
                 outer_slots.len(),
             );
             let function = lower.function_scan(&argument)?;
@@ -86,7 +99,10 @@ fn input<T, I, E: From<LoweringError>>(
             Ok(Input {
                 slots: (0..output.len() as u64).collect(),
                 source: Inner::Query(Box::new(executor::plan::PhysicalPlan {
-                    root: PhysicalNode::FunctionScan { function, ordinality },
+                    root: PhysicalNode::FunctionScan {
+                        function,
+                        ordinality,
+                    },
                     output: sql_types::RowLayout::new(output),
                 })),
                 origin: ColumnOrigin::default(),
@@ -112,123 +128,151 @@ fn join_inputs<T, I, E: From<LoweringError>>(
     outer_slots: &[Vec<u64>],
     parameters: &mut Parameters,
 ) -> Result<Joined<T, I>, E> {
-    let Some(driver) = plan.driver else {
-        return Ok((PhysicalNode::OneRow, vec![], vec![]));
-    };
-    let (mut root, mut slots, mut origins) = if let PlannedInput::Function { argument, ordinality, fields } = driver {
-        let mut lower =
-            Lowering::correlated(outer_slots.iter().map(Vec::as_slice).collect(), outer_slots.len());
-        let function = lower.function_scan(&argument)?;
-        parameters.extend(lower.parameter_types());
-        let width = fields.len().max(1) + usize::from(ordinality);
-        (
-            PhysicalNode::FunctionScan { function, ordinality },
-            vec![(0..width as u64).collect()],
-            vec![ColumnOrigin::default()],
-        )
-    } else {
-        let outer = input(resolve, driver, &[], &[], parameters)?;
-        let root = match outer.source {
-            Inner::Table(table) => PhysicalNode::Scan {
-                table,
-                access: ScanAccess::Table(PrimaryScan::Serial(lower::primary_selection(plan.selection))),
-            },
-            Inner::Query(child) => child.root,
-        };
-        (root, vec![outer.slots], vec![outer.origin])
-    };
-    for JoinStep {
-        early,
+    match plan {
+        JoinPlan::OneRow => Ok((PhysicalNode::OneRow, vec![], vec![])),
+        JoinPlan::Driver {
+            input: driver,
+            selection,
+        } => {
+            if let PlannedInput::Function {
+                argument,
+                fields,
+                ordinality,
+            } = driver
+            {
+                let mut lower = Lowering::correlated(
+                    outer_slots.iter().map(Vec::as_slice).collect(),
+                    outer_slots.len(),
+                );
+                let function = lower.function_scan(&argument)?;
+                parameters.extend(lower.parameter_types());
+                let width = fields.len().max(1) + usize::from(ordinality);
+                return Ok((
+                    PhysicalNode::FunctionScan {
+                        function,
+                        ordinality,
+                    },
+                    vec![(0..width as u64).collect()],
+                    vec![ColumnOrigin::default()],
+                ));
+            }
+            let outer = input(resolve, driver, &[], &[], parameters)?;
+            let root = match outer.source {
+                Inner::Table(table) => PhysicalNode::Scan {
+                    table,
+                    access: ScanAccess::Table(PrimaryScan::Serial(lower::primary_selection(
+                        selection,
+                    ))),
+                },
+                Inner::Query(child) => child.root,
+            };
+            Ok((root, vec![outer.slots], vec![outer.origin]))
+        }
+        JoinPlan::Filter { input, predicates } => {
+            let (root, slots, origins) = join_inputs(resolve, *input, outer_slots, parameters)?;
+            let mut lowering = Lowering::join(slots.iter().map(Vec::as_slice).collect());
+            let predicates = predicates
+                .iter()
+                .map(|p| lowering.predicate(p))
+                .collect::<Result<_, _>>()?;
+            parameters.extend(lowering.parameter_types());
+            let root = PhysicalNode::Filter {
+                input: Box::new(root),
+                predicates,
+            };
+            Ok((root, slots, origins))
+        }
+        JoinPlan::Join(join) => lower_join(resolve, *join, outer_slots, parameters),
+    }
+}
+
+fn lower_join<T, I, E: From<LoweringError>>(
+    resolve: ResolveAggregate<'_, E>,
+    Join {
+        outer,
         inner,
         kind,
         lateral,
         conditions,
         method,
-    } in plan.steps
-    {
-        let anti = kind == JoinKind::Anti;
-        let preserve_left = matches!(kind, JoinKind::Left | JoinKind::Full);
-        let left_nulls =
-            matches!(kind, JoinKind::Right | JoinKind::Full).then(|| slots.iter().map(Vec::len).sum());
-        if !early.is_empty() {
-            let mut lowering = Lowering::join(slots.iter().map(Vec::as_slice).collect());
-            let predicates = early
-                .iter()
-                .map(|p| lowering.predicate(p))
-                .collect::<Result<_, _>>()?;
-            parameters.extend(lowering.parameter_types());
-            root = PhysicalNode::Filter {
-                input: Box::new(root),
-                predicates,
-            };
+    }: Join<'_, T, I>,
+    outer_slots: &[Vec<u64>],
+    parameters: &mut Parameters,
+) -> Result<Joined<T, I>, E> {
+    let (root, mut slots, mut origins) = join_inputs(resolve, outer, outer_slots, parameters)?;
+    let anti = kind == JoinKind::Anti;
+    let preserve_left = matches!(kind, JoinKind::Left | JoinKind::Full);
+    let left_nulls =
+        matches!(kind, JoinKind::Right | JoinKind::Full).then(|| slots.iter().map(Vec::len).sum());
+    let inner = input(resolve, inner, &slots, outer_slots, parameters)?;
+    let mut probe = None;
+    let mut index_probe = None;
+    let mut lookup = None;
+    let binding = Lowering::join(slots.iter().map(Vec::as_slice).collect());
+    let slot = |var| binding.column_slot(&var, false);
+    match method {
+        JoinMethod::NestedLoop => {}
+        JoinMethod::Primary(key) => probe = Some(slot(key)?),
+        JoinMethod::Index { index, key } => index_probe = Some((index, slot(key)?)),
+        JoinMethod::Lookup { outer, inner } => {
+            lookup = Some((
+                outer.into_iter().map(slot).collect::<Result<_, _>>()?,
+                InputSlot(inner),
+            ))
         }
-
-        let inner = input(resolve, inner, &slots, outer_slots, parameters)?;
-        let mut probe = None;
-        let mut index_probe = None;
-        let mut lookup = None;
-        let binding = Lowering::join(slots.iter().map(Vec::as_slice).collect());
-        let slot = |var| binding.column_slot(&var, false);
-        match method {
-            JoinMethod::NestedLoop => {}
-            JoinMethod::Primary(key) => probe = Some(slot(key)?),
-            JoinMethod::Index { index, key } => index_probe = Some((index, slot(key)?)),
-            JoinMethod::Lookup { outer, inner } => {
-                lookup = Some((
-                    outer.into_iter().map(slot).collect::<Result<_, _>>()?,
-                    InputSlot(inner),
-                ))
-            }
+    }
+    let output = if anti {
+        executor::plan::JoinOutput::Anti
+    } else if preserve_left {
+        executor::plan::JoinOutput::PreserveLeft {
+            null_width: inner.slots.len(),
         }
-        let output = if anti {
-            executor::plan::JoinOutput::Anti
-        } else if preserve_left {
-            executor::plan::JoinOutput::PreserveLeft {
-                null_width: inner.slots.len(),
-            }
-        } else {
-            executor::plan::JoinOutput::Matches
-        };
-        slots.push(inner.slots);
-        let mut lowering = Lowering::correlated(
-            outer_slots.iter().chain(&slots).map(Vec::as_slice).collect(),
-            outer_slots.len(),
-        );
-        let predicates = conditions
+    } else {
+        executor::plan::JoinOutput::Matches
+    };
+    slots.push(inner.slots);
+    let mut lowering = Lowering::correlated(
+        outer_slots
             .iter()
-            .map(|p| lowering.predicate(p))
-            .collect::<Result<_, _>>()?;
-        parameters.extend(lowering.parameter_types());
-        let condition = executor::plan::JoinCondition {
-            predicates,
-            output,
-            left_nulls,
-            lookup,
-            lateral,
-            parent_width: outer_slots.iter().map(Vec::len).sum(),
-        };
-        root = match (inner.source, index_probe) {
-            (Inner::Table(table), Some((index, outer_slot))) => {
-                PhysicalNode::IndexNestedLoopJoin(IndexNestedLoopJoin {
-                    outer: Box::new(root),
-                    inner: IndexProbe { table, index },
-                    outer_slot,
-                    condition,
-                })
-            }
-            (_, Some(_)) => return Err(Unsupported.into()),
-            (inner, None) => PhysicalNode::NestedLoop {
+            .chain(&slots)
+            .map(Vec::as_slice)
+            .collect(),
+        outer_slots.len(),
+    );
+    let predicates = conditions
+        .iter()
+        .map(|p| lowering.predicate(p))
+        .collect::<Result<_, _>>()?;
+    parameters.extend(lowering.parameter_types());
+    let condition = executor::plan::JoinCondition {
+        predicates,
+        output,
+        left_nulls,
+        lookup,
+        lateral,
+        parent_width: outer_slots.iter().map(Vec::len).sum(),
+    };
+    let root = match (inner.source, index_probe) {
+        (Inner::Table(table), Some((index, outer_slot))) => {
+            PhysicalNode::IndexNestedLoopJoin(IndexNestedLoopJoin {
                 outer: Box::new(root),
-                inner,
-                probe,
+                inner: IndexProbe { table, index },
+                outer_slot,
                 condition,
-            },
-        };
-        if anti {
-            slots.pop();
-        } else {
-            origins.push(inner.origin);
+            })
         }
+        (_, Some(_)) => return Err(Unsupported.into()),
+        (inner, None) => PhysicalNode::NestedLoop {
+            outer: Box::new(root),
+            inner,
+            probe,
+            condition,
+        },
+    };
+    if anti {
+        slots.pop();
+    } else {
+        origins.push(inner.origin);
     }
     Ok((root, slots, origins))
 }
@@ -246,7 +290,11 @@ fn lower_probes<T, I, E: From<LoweringError>>(
     for probe in probes {
         let (input, slots, _) = join_inputs(resolve, probe.input, outer_slots, parameters)?;
         let mut child = Lowering::correlated(
-            outer_slots.iter().chain(&slots).map(Vec::as_slice).collect(),
+            outer_slots
+                .iter()
+                .chain(&slots)
+                .map(Vec::as_slice)
+                .collect(),
             outer_slots.len(),
         );
         let local = |slot: Option<InputSlot>| {
@@ -360,9 +408,10 @@ fn generate_block<'sql, T, I, E: From<LoweringError>>(
             filters,
         } => {
             let mut parameters = Default::default();
-            let (mut root, outer_slots, origins) = join_inputs(resolve, outer, &[], &mut parameters)?;
-            let mut lower =
-                Lowering::join(outer_slots.iter().map(Vec::as_slice).collect()).with_scalars(probes.len());
+            let (mut root, outer_slots, origins) =
+                join_inputs(resolve, outer, &[], &mut parameters)?;
+            let mut lower = Lowering::join(outer_slots.iter().map(Vec::as_slice).collect())
+                .with_scalars(probes.len());
             let plans = lower_probes(resolve, probes, &outer_slots, 0, &mut parameters)?;
             root = PhysicalNode::ScalarApply {
                 outer: Box::new(root),
@@ -393,7 +442,8 @@ fn generate_block<'sql, T, I, E: From<LoweringError>>(
             let outer = input(resolve, outer, &[], &[], &mut parameters)?;
             let inner = input(resolve, inner, &[], &[], &mut parameters)?;
             let mut lowering = Lowering::new(&outer.slots);
-            let (predicates, test) = lowering.subquery(&inner.slots, &predicates, &test, use_membership)?;
+            let (predicates, test) =
+                lowering.subquery(&inner.slots, &predicates, &test, use_membership)?;
             let root = PhysicalNode::SubqueryFilter {
                 outer: Box::new(outer_node(outer.source)),
                 inner: inner.source,
@@ -432,7 +482,9 @@ fn generate_block<'sql, T, I, E: From<LoweringError>>(
                         .output_columns
                         .iter()
                         .zip(&spec.projection)
-                        .any(|(a, b)| !matches!(a.expression, query::Expr::Null) && a.sql_type != b.sql_type)
+                        .any(|(a, b)| {
+                            !matches!(a.expression, query::Expr::Null) && a.sql_type != b.sql_type
+                        })
                 {
                     return Err(Unsupported.into());
                 }
@@ -440,7 +492,13 @@ fn generate_block<'sql, T, I, E: From<LoweringError>>(
                 children.push(child.plan.root);
             }
             Ok((
-                lower::finish_set(spec, PhysicalNode::Append { children }, output, limit, parameters)?,
+                lower::finish_set(
+                    spec,
+                    PhysicalNode::Append { children },
+                    output,
+                    limit,
+                    parameters,
+                )?,
                 ColumnOrigins::Relations(Vec::new()),
             ))
         }
@@ -458,7 +516,13 @@ fn generate_block<'sql, T, I, E: From<LoweringError>>(
             ))
         }
         Source::OneRow => Ok((
-            lower::project_query(resolve, spec, Lowering::new(&[]), PhysicalNode::OneRow, limit)?,
+            lower::project_query(
+                resolve,
+                spec,
+                Lowering::new(&[]),
+                PhysicalNode::OneRow,
+                limit,
+            )?,
             ColumnOrigins::Relations(vec![]),
         )),
         Source::Values(cells) => Ok((
