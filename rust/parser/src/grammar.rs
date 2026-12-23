@@ -4971,9 +4971,10 @@ peg::parser! {
             / names:((name:qualified_ident() { name.text }) ++ ("." _)) { names.join(".") }
         rule parameter_values() -> Vec<Node>
             = kw("default") { vec![] }
+            / kw("null") { vec![Node::new(Kind::Null, vec![])] }
             / values:((string() / n:syntax_text(<$([b'+'|b'-']? [b'0'..=b'9']+ ("." [b'0'..=b'9']+)?)>) _ {
                 Node::new(Kind::String,vec![]).text(n.into())
-            } / name:qualified_ident() { Node::name(name) }) ++ ("," _)) { values }
+            } / !kw("null") name:qualified_ident() { Node::name(name) }) ++ ("," _)) { values }
         rule parameter_assignment() -> Node
             = kw("time") kw("zone") values:parameter_values() { Node::new(Kind::SetParameter,values).text("timezone".into()) }
             / name:parameter_name() kw("from") kw("current") {

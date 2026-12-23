@@ -218,6 +218,11 @@ impl Session {
         Ok(())
     }
 
+    pub(super) fn invalid_null_parameter(name: &str) -> error::Error {
+        sql_error::Diagnostic::error(sql_error::SqlState::INVALID_PARAMETER_VALUE,
+            format!("NULL is an invalid value for {name}")).into()
+    }
+
     pub(super) fn parameter_input(
         &self,
         key: Key,
@@ -244,25 +249,22 @@ impl Session {
         if nodes.is_empty() {
             return Ok(None);
         }
-        // SET parses bare values as identifiers. Only an unquoted NULL
-        // denotes a missing charset, and other settings keep their text.
-        if matches!(key, Key::CharacterSetResults | Key::NcharacterSetConnection)
-            && nodes[0].kind() == parser::NodeKind::Ident
-            && !parser::query::identifier_is_quoted(&nodes[0])
-            && nodes[0].as_text().eq_ignore_ascii_case(b"null")
-        {
-            return super::Input::Null.parse(key).map(Some).map_err(crate::diagnostic::configuration);
+        if nodes[0].kind() == parser::NodeKind::Null {
+            return match key {
+                Key::CharacterSetResults | Key::NcharacterSetConnection => {
+                    super::Input::Null.parse(key).map(Some).map_err(crate::diagnostic::configuration)
+                }
+                Key::SearchPath => Self::parse_parameter(&self.settings, key, "").map(Some),
+                // An empty list specifies neither format nor field order.
+                Key::DateStyle => Ok(self.settings.get(key).cloned()),
+                _ => Err(Self::invalid_null_parameter(std::str::from_utf8(action.as_text())?)),
+            };
         }
         let mut parts = Vec::new();
         for node in nodes {
             let name = std::str::from_utf8(node.as_text()).map_err(|_| sql_error::syntax())?;
-            if key == Key::SearchPath
-                && !(name.as_bytes().first().is_some_and(u8::is_ascii_lowercase)
-                    && name
-                        .bytes()
-                        .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_'))
-            {
-                parts.push(format!(r#""{}""#, name.replace('"', r#""""#)));
+            if key == Key::SearchPath {
+                parts.push(sql_types::postgres::identifier::quote(name.to_owned()));
             } else {
                 parts.push(name.to_owned());
             }
@@ -274,16 +276,18 @@ impl Session {
         settings: &variables::SessionSettings, key: Key, text: &str,
     ) -> error::Result<variables::Value> {
         settings.parse(key, text).map_err(|e| {
-            if key != Key::SessionReplicationRole {
-                return crate::diagnostic::configuration(e);
+            if matches!(key.default_value(), variables::Value::Bool(_)) && e.kind() == std::io::ErrorKind::InvalidInput {
+                return sql_error::Diagnostic::error(sql_error::SqlState::INVALID_PARAMETER_VALUE,
+                    format!(r#"parameter "{}" requires a Boolean value"#, key.name())).into();
             }
+            let Some(choices) = key.choices() else {
+                return crate::diagnostic::configuration(e);
+            };
             let mut report = sql_error::Diagnostic::error(
                 sql_error::SqlState::INVALID_PARAMETER_VALUE,
                 format!(r#"invalid value for parameter "{}": "{text}""#, key.name()),
             );
-            if let Some(choices) = key.choices() {
-                report.hint = Some(format!("Available values: {}.", choices.join(", ")));
-            }
+            report.hint = Some(format!("Available values: {}.", choices.join(", ")));
             report.into()
         })
     }

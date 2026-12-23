@@ -1026,9 +1026,16 @@ impl Session {
             }
             Statement::Session(SessionCommand::SetParameter(action)) => {
                 let local = action.kind() == parser::NodeKind::SetLocalParameter;
+                if local && self.active.is_none() {
+                    self.notices.get_mut().push(Notice::new("WARNING", sql_error::SqlState::NO_ACTIVE_SQL_TRANSACTION,
+                        "SET LOCAL can only be used in transaction blocks".into()));
+                }
                 if let Some(name) = Self::custom_name(action.as_text())? {
                     let value = match parser::setting_assignments(action) {
                         [] => "",
+                        [node] if node.kind() == parser::NodeKind::Null => {
+                            return Err(Self::invalid_null_parameter(name));
+                        }
                         [node] if node.kind() == parser::NodeKind::ParameterFromCurrent => {
                             self.settings.custom(name).ok_or_else(crate::diagnostic::unknown_variable)?
                         }
