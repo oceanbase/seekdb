@@ -195,11 +195,9 @@ enum Tail {
     Compare(String, Node, usize),
     OperatorQuery(String, Node),
     Like(bool, bool, Node, Option<Node>),
-    SoundsLike(Node),
     Similar(bool, Node, Option<Node>, usize),
     Between(bool, bool, Node, Node),
     In(bool, Node, usize, usize),
-    Member(Node, usize),
     ArrayMember(Node, usize),
     ArrayComparison(String, bool, Node, usize, usize),
     Is(bool, Node),
@@ -258,13 +256,6 @@ impl Tail {
                 Node::new(Kind::QualifiedOperator, vec![Node::missing(), value, right])
                     .text(if negated { "!~" } else { "~" }.into()).expression(start, end)
             }
-            Tail::SoundsLike(right) => {
-                let soundex=|value:Node| {
-                    let (start,end)=(value.start,value.end);
-                    Node::named_call(Kind::Function,Node::new(Kind::Ident,vec![]).text("soundex".into()),vec![value]).expression(start,end)
-                };
-                Node::binary("=".into(),soundex(value)?,soundex(right)?)
-            },
             Tail::Like(negated,insensitive,right,escape) => {
                 let end=escape.as_ref().map_or(right.end,|value| value.end);
                 let mut children=vec![value,right];
@@ -289,7 +280,6 @@ impl Tail {
                 node.operator = Some(Operator::Membership(pos));
                 node.expression(start, end)
             }
-            Tail::Member(right,end) => Node::named_call(Kind::Function,Node::new(Kind::Ident,vec![]).text("JSON_MEMBER_OF".into()),vec![value,right]).expression(start,end),
             Tail::ArrayComparison(symbol, all, right, end, pos) =>
                 Node::callable(Kind::ArrayComparison, vec![value, right])
                     .text(symbol.into()).value(((pos as u64) << 1) | u64::from(all)).expression(start, end),
@@ -720,11 +710,12 @@ peg::parser! {
         rule json_query_responses() -> Vec<Node> = clauses:((value:(json_query_response()
                     / kw("empty") kind:(kw("array") { 3 } / kw("object") { 4 })? { Node::new(Kind::HiddenInt,vec![]).value(kind.unwrap_or(2)) })
                 kw("on") slot:(kw("error") { 0 } / kw("empty") { 1 }) { (slot,value) })*)
-            mismatch:(value:(json_query_response() / kw("dot") { Node::new(Kind::HiddenInt,vec![]).value(3) }) kw("on") kw("mismatch") { value })? {?
-                let mut responses=[None,None];
-                for (slot,value) in clauses { if responses[slot].replace(value).is_some() { return Err("duplicate JSON response clause"); } }
-                let mut values:Vec<_>=responses.into_iter().map(|value| value.unwrap_or_else(|| Node::new(Kind::HiddenInt,vec![]).value(5))).collect();
-                values.push(mismatch.unwrap_or_else(|| Node::new(Kind::HiddenInt,vec![]).value(2)));Ok(values)
+            {?
+                let mut responses = [None, None];
+                for (slot, value) in clauses {
+                    if responses[slot].replace(value).is_some() { return Err("duplicate JSON response clause"); }
+                }
+                Ok(responses.into_iter().map(|value| value.unwrap_or_else(|| Node::new(Kind::HiddenInt,vec![]).value(5))).collect())
             }
         rule json_wrapper() -> u64
             = kw("without") array:kw("array")? kw("wrapper") { u64::from(array.is_some()) }
@@ -735,20 +726,17 @@ peg::parser! {
             target.unwrap_or_else(|| Node::new(Kind::CastType,vec![Node::new(Kind::HiddenInt,vec![]).value(512)]).text("char".into()))
         }
         rule json_function(level: usize) -> Node = start:position!() kw("json_query") "(" _ data:expr(level) "," _ path:string_expression()
-            target:json_returning_type() truncate:kw("truncate")?
-            scalars:(kw("allow") kw("scalars") { 0 } / kw("disallow") kw("scalars") { 1 })? pretty:kw("pretty")? ascii:kw("ascii")?
-            wrapper:json_wrapper()? asis:kw("asis")? responses:json_query_responses() multivalue:kw("multivalue")? ")" end:position!() _ {?
-                let mut children=vec![data,path,target];
-                children.extend([u64::from(truncate.is_some()),scalars.unwrap_or(2),u64::from(pretty.is_some()),u64::from(ascii.is_some()),wrapper.unwrap_or(8),u64::from(asis.is_some())]
-                    .into_iter().map(|value| Node::new(Kind::HiddenInt,vec![]).value(value)));
-                children.extend(responses);children.push(Node::new(Kind::HiddenInt,vec![]).value(u64::from(multivalue.is_some())));
-                Node::new(Kind::JsonQuery,children).expression(start,end)
+            target:json_returning_type() wrapper:json_wrapper()? responses:json_query_responses() ")" end:position!() _ {?
+                let mut children = vec![data, path, target, Node::new(Kind::HiddenInt, vec![]).value(wrapper.unwrap_or(8))];
+                children.extend(responses);
+                Node::new(Kind::JsonQuery, children).expression(start, end)
             }
             / start:position!() kw("json_value") "(" _ data:expr(level) "," _ path:string_expression()
-                target:json_returning_type() truncate:kw("truncate")? ascii:kw("ascii")? options:json_options() ")" end:position!() _ {?
-                    let mut children=vec![data,path,target,Node::new(Kind::HiddenInt,vec![]).value(u64::from(truncate.is_some())),Node::new(Kind::HiddenInt,vec![]).value(u64::from(ascii.is_some()))];
-                    children.extend(options.into_children());Node::new(Kind::JsonValue,children).expression(start,end)
-                }
+                target:json_returning_type() options:json_options() ")" end:position!() _ {?
+                let mut children = vec![data, path, target];
+                children.extend(options.into_children());
+                Node::new(Kind::JsonValue, children).expression(start, end)
+            }
         rule postgres_substring(level: usize) -> Node
             = start:position!() keyword("substring") name_end:position!() _ "(" _
                 values:expr_list(level)? bounds:substring_bounds(level)? ")" end:position!() _ {?
@@ -984,8 +972,6 @@ peg::parser! {
                     };
                     Tail::ArrayComparison(symbol.into(), all, value, end, pos)
                 }
-            / kw("sounds") kw("like") right:simple_expr(level) { Tail::SoundsLike(right) }
-            / kw("member") kw("of")? "(" _ value:simple_expr(level+1) ")" end:position!() _ { Tail::Member(value,end) }
             / start:position!() negated:kw("not")? tail:(kw("between")
                   symmetric:(flag:(kw("symmetric") { true } / kw("asymmetric") { false }) { flag })?
                   low:bit_or(level) kw("and") high:predicate(level+1) { Tail::Between(false, symmetric.unwrap_or(false), low, high) }
@@ -1970,7 +1956,6 @@ peg::parser! {
             }
             / generated_column_attribute()
             / storage:pg_storage() { storage }
-            / storage_chunk()
             / begin:position!() kw("default") value:column_default_expr() end:position!() { Node::new(Kind::ColumnDefault, vec![value]).at(begin,end) }
             / kw("collate") value:expression_collation() { value.with_kind(Kind::Collation) }
         rule primary_key_header() -> String
@@ -2118,9 +2103,6 @@ peg::parser! {
                 let tail = ddl::ColumnTail::postgres(attributes, None, collation);
                 ddl::Column { name, data_type, tail }.into_node()
             }
-        rule storage_chunk() -> Node = kw("chunk") value:(string() / type_size()) {
-            Node::new(Kind::StorageChunk,vec![value])
-        }
         rule pg_relation_option() -> Node
             = name:ident() suffix:("." _ part:ident() { part })? arg:("=" _ v:(sign:("+" _ { "" } / "-" _ { "-" })? n:number() {
                     if let Some(sign) = sign {
@@ -2158,23 +2140,23 @@ peg::parser! {
               direction:(kw("asc") { Kind::Asc } / kw("desc") { Kind::Desc })?
               nulls:(kw("nulls") (kw("first") / kw("last")))?
               end:position!() {
-                let mut parts = vec![expression, Node::missing(), Node::optional(direction.map(|kind| Node::new(kind, vec![])))];
+                let mut parts = vec![expression, Node::optional(direction.map(|kind| Node::new(kind, vec![])))];
                 parts.extend(class);
                 parts.extend(collation);
                 if options.is_some() { parts.push(Node::new(Kind::PgRelationOptions, vec![])); }
                 Node::new(Kind::IndexColumn, parts).at(start,end).value(nulls.is_some().into())
             }
         rule index_column(allow_opclass: bool) -> Node = value:(
-                enabled(allow_opclass) &(ident() "(" _) start:position!() value:atom(0) end:position!() &kw("collate") { (value.at(start,end),Node::missing()) }
-                / &(ident() "(" _ ![b'0'..=b'9']) start:position!() value:expr(0) end:position!() { (value.at(start,end),Node::missing()) }
-                / name:ident() prefix:("(" _ value:type_size() ")" _ { value })? { (Node::name(name),Node::optional(prefix)) }
-                / "(" _ start:position!() value:expr(0) end:position!() ")" _ { (value.at(start,end),Node::missing()) })
+                enabled(allow_opclass) &(ident() "(" _) start:position!() value:atom(0) end:position!() &kw("collate") { value.at(start,end) }
+                / &(ident() "(" _) start:position!() value:expr(0) end:position!() { value.at(start,end) }
+                / name:ident() { Node::name(name) }
+                / "(" _ start:position!() value:expr(0) end:position!() ")" _ { value.at(start,end) })
             collation:(enabled(allow_opclass) kw("collate") value:expression_collation() { value.with_kind(Kind::Collation) })?
             class:(enabled(allow_opclass) !(kw("asc") / kw("desc") / kw("nulls")) name:relation_name() {? Node::relation(name) })?
             direction:(start:position!() kind:(kw("asc") { Kind::Asc } / kw("desc") { Kind::Desc }) end:position!() { Node::new(kind,vec![]).at(start,end) })?
             nulls:(enabled(allow_opclass) kw("nulls") value:(kw("first") { 1 } / kw("last") { 2 }) { value })? {
                 let direction=Node::optional(direction);
-                let mut parts = vec![value.0, value.1, direction];
+                let mut parts = vec![value, direction];
                 parts.extend(class);
                 parts.extend(collation);
                 Node::new(Kind::IndexColumn, parts).value(nulls.unwrap_or(0))

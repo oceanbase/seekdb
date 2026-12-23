@@ -73,7 +73,7 @@ fn check_properties(issue: Option<(usize, &'static str)>) -> error::Result<()> {
 
 pub(crate) fn exclusion<'a>(table: &'a [u8], action: &'a Node) -> error::Result<Option<super::CreateIndex<'a>>> {
     let Some((method, name, keys, include, predicate)) = action.exclusion() else { return Ok(None) };
-    if keys.iter().any(|k| k.prefix.is_some() || k.explicit_direction
+    if keys.iter().any(|k| k.explicit_direction
         || (method == IndexMethod::Default && k.exclusion_operator != b"=")) {
         return Err(sql_error::unsupported());
     }
@@ -339,7 +339,7 @@ pub(super) fn table_index(table: &[u8], index: TableIndexSyntax<'_>) -> error::R
     }
     let mut columns = Vec::new();
     for key in index.columns() {
-        if key.prefix.is_some() || key.explicit_direction {
+        if key.explicit_direction {
             return Err(sql_error::unsupported());
         }
         columns.push(key.plain_name.ok_or_else(sql_error::unsupported)?.to_vec());

@@ -75,7 +75,6 @@ pub enum NodeKind {
     Collation,
     SetCollation,
     Engine,
-    StorageChunk,
     JsonStorage,
     Index,
     IndexColumns,

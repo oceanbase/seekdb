@@ -176,51 +176,6 @@ pub struct TypeSyntax<'a> {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub enum JsonResponse {
-    Unspecified,
-    Error,
-    Null,
-    Default,
-    Empty,
-    EmptyArray,
-    EmptyObject,
-    Dot,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub enum JsonScalars {
-    Unspecified,
-    Allow,
-    Disallow,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub enum JsonWrapper {
-    Unspecified,
-    Without,
-    WithoutArray,
-    With,
-    WithArray,
-    Unconditional,
-    Conditional,
-    UnconditionalArray,
-    ConditionalArray,
-}
-
-pub struct JsonOptions {
-    pub truncate: bool,
-    pub ascii: bool,
-    pub pretty: bool,
-    pub asis: bool,
-    pub multivalue: bool,
-    pub scalars: JsonScalars,
-    pub wrapper: JsonWrapper,
-    pub on_error: JsonResponse,
-    pub on_empty: JsonResponse,
-    pub on_mismatch: JsonResponse,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum ParallelPolicy {
     Explicit,
     Manual,

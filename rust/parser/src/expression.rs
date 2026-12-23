@@ -14,8 +14,8 @@
 
 use crate::ast::{
     AggregateQuantifier, BinaryNotation, BinaryOperator, ExpressionLiteral,
-    FrameBound, FrameIntervalUnit, FrameUnit, FulltextMode, GeometryType, JsonColumnKind, JsonOptions, JsonResponse,
-    JsonScalars, JsonWrapper, LiteralKind, MembershipSource, TypeName,
+    FrameBound, FrameIntervalUnit, FrameUnit, FulltextMode, GeometryType, JsonColumnKind,
+    LiteralKind, MembershipSource, TypeName,
     TypeSyntax, UnaryOperator,
 };
 use crate::node::{Kind, Node};
@@ -1177,143 +1177,6 @@ pub fn json_path(expression: &Node) -> &Node {
         &expression.children[if expression.value == 5 { 0 } else { 3 }]
     } else {
         &expression.children[1]
-    }
-}
-pub fn json_returning(expression: &Node) -> &Node {
-    &expression.children[2]
-}
-
-pub struct JsonQuerySource<'a> {
-    pub document: Option<&'a Node>,
-    pub path: Option<&'a Node>,
-    pub target: &'a Node,
-    pub invalid_quantifier: Option<&'a str>,
-}
-
-pub fn json_query_source(node: &Node) -> JsonQuerySource<'_> {
-    if node.kind == Kind::JsonQuery {
-        return JsonQuerySource {
-            document: Some(json_document(node)),
-            path: Some(json_path(node)),
-            target: json_returning(node),
-            invalid_quantifier: None,
-        };
-    }
-
-    fn is_call(node: &Node, name: &str, count: usize) -> bool {
-        node.kind == Kind::Function && call_qualifiers(node).is_empty()
-            && call_name(node).eq_ignore_ascii_case(name) && call_arguments(node).len() == count
-    }
-
-    fn invalid_quantifier(node: &Node) -> Option<&str> {
-        (aggregate_quantifier(node) != AggregateQuantifier::Default).then(|| call_name(node))
-    }
-
-    let mut operand = cast_argument(node).unparenthesized();
-    let unquoted = is_call(operand, "json_unquote", 1);
-    let mut quantifier = None;
-    if unquoted {
-        quantifier = invalid_quantifier(operand);
-        operand = call_arguments(operand)[0].unparenthesized();
-    }
-    let (document, path) = if operand.kind == Kind::Column && !unquoted {
-        (Some(operand), None)
-    } else if operand.kind == Kind::JsonValue {
-        (Some(json_document(operand)), Some(json_path(operand)))
-    } else if is_call(operand, "json_extract", 2) {
-        quantifier = quantifier.or_else(|| invalid_quantifier(operand));
-        let arguments = call_arguments(operand);
-        (Some(&arguments[0]), Some(&arguments[1]))
-    } else {
-        (None, None)
-    };
-    JsonQuerySource { document, path, target: cast_target(node), invalid_quantifier: quantifier }
-}
-
-fn response(value: u64, query: bool) -> JsonResponse {
-    match (query, value) {
-        (_, 0) => JsonResponse::Error,
-        (_, 1) => JsonResponse::Null,
-        (false, 2) => JsonResponse::Default,
-        (false, 3) => JsonResponse::Unspecified,
-        (true, 2) => JsonResponse::Empty,
-        (true, 3) => JsonResponse::EmptyArray,
-        (true, 4) => JsonResponse::EmptyObject,
-        (true, 5) => JsonResponse::Unspecified,
-        _ => unreachable!(),
-    }
-}
-pub fn json_options(expression: &Node) -> JsonOptions {
-    let mut options = JsonOptions {
-        truncate: false,
-        ascii: false,
-        pretty: false,
-        asis: false,
-        multivalue: false,
-        scalars: JsonScalars::Unspecified,
-        wrapper: JsonWrapper::Unspecified,
-        on_error: JsonResponse::Unspecified,
-        on_empty: JsonResponse::Unspecified,
-        on_mismatch: JsonResponse::Unspecified,
-    };
-    if expression.kind == Kind::JsonQuery {
-        let values = &expression.children;
-        options.truncate = values[3].value != 0;
-        options.scalars = match values[4].value {
-            0 => JsonScalars::Allow,
-            1 => JsonScalars::Disallow,
-            2 => JsonScalars::Unspecified,
-            _ => unreachable!(),
-        };
-        options.pretty = values[5].value != 0;
-        options.ascii = values[6].value != 0;
-        options.wrapper = match values[7].value {
-            0 => JsonWrapper::Without,
-            1 => JsonWrapper::WithoutArray,
-            2 => JsonWrapper::With,
-            3 => JsonWrapper::WithArray,
-            4 => JsonWrapper::Unconditional,
-            5 => JsonWrapper::Conditional,
-            6 => JsonWrapper::UnconditionalArray,
-            7 => JsonWrapper::ConditionalArray,
-            8 => JsonWrapper::Unspecified,
-            _ => unreachable!(),
-        };
-        options.asis = values[8].value != 0;
-        options.on_error = response(values[9].value, true);
-        options.on_empty = response(values[10].value, true);
-        options.on_mismatch = match values[11].value {
-            0 => JsonResponse::Error,
-            1 => JsonResponse::Null,
-            2 => JsonResponse::Unspecified,
-            3 => JsonResponse::Dot,
-            _ => unreachable!(),
-        };
-        options.multivalue = values[12].value != 0;
-    } else if expression.kind == Kind::JsonValue {
-        options.truncate = expression.children[3].value != 0;
-        options.ascii = expression.children[4].value != 0;
-        options.on_empty = response(expression.children[5].value, false);
-        options.on_error = response(expression.children[7].value, false);
-    } else if expression.kind == Kind::JsonColumn && expression.value == 4 {
-        let values = &expression.children[4].children;
-        options.on_empty = response(values[0].value, false);
-        options.on_error = response(values[2].value, false);
-    }
-    options
-}
-pub fn json_error_default(expression: &Node) -> &Node {
-    if expression.kind == Kind::JsonColumn {
-        &expression.children[4].children[3]
-    } else {
-        &expression.children[8]
-    }
-}
-pub fn json_empty_default(expression: &Node) -> &Node {
-    if expression.kind == Kind::JsonColumn {
-        &expression.children[4].children[1]
-    } else {
-        &expression.children[6]
     }
 }
 pub fn json_table_columns(table: &Node) -> &[Node] {

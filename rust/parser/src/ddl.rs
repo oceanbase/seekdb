@@ -708,12 +708,6 @@ fn index_definition_table(node: &Node) -> &Node {
 fn index_column_expression(node: &Node) -> &Node {
     &node.children[0]
 }
-fn index_column_has_prefix(node: &Node) -> bool {
-    node.children[1].kind != Kind::Missing
-}
-fn index_column_prefix(node: &Node) -> u64 {
-    node.children[1].value
-}
 pub struct TablePrimaryKey<'a> {
     pub include: &'a [Node],
     pub names: &'a [Node],
@@ -1401,7 +1395,6 @@ pub struct IndexColumnSyntax<'a> {
     pub class: Option<TableNameSyntax<'a>>,
     pub expression: &'a Node,
     pub plain_name: Option<&'a [u8]>,
-    pub prefix: Option<u64>,
     pub explicit_direction: bool,
     pub descending: bool,
     pub nulls_first: bool,
@@ -1429,17 +1422,16 @@ fn index_key_parts(columns: &[Node]) -> impl ExactSizeIterator<Item = IndexColum
         let expression = index_column_expression(column);
         IndexColumnSyntax {
             exclusion_operator: column.as_text(),
-            class: column.children.get(3).filter(|n| n.kind != Kind::Collation).map(TableNameSyntax::from_relation),
-            collation: column.children.get(3..).and_then(|nodes| nodes.iter().find(|n| n.kind == Kind::Collation)),
+            class: column.children.get(2).filter(|n| n.kind != Kind::Collation).map(TableNameSyntax::from_relation),
+            collation: column.children.get(2..).and_then(|nodes| nodes.iter().find(|n| n.kind == Kind::Collation)),
             expression,
             plain_name: (expression.kind == Kind::Ident).then(|| expression.as_text()),
-            prefix: index_column_has_prefix(column).then(|| index_column_prefix(column)),
             explicit_direction: index_column_has_direction(column) || column.value != 0,
-            descending: column.children[2].kind == Kind::Desc,
+            descending: column.children[1].kind == Kind::Desc,
             nulls_first: match column.value {
                 1 => true,
                 2 => false,
-                _ => column.children[2].kind == Kind::Desc,
+                _ => column.children[1].kind == Kind::Desc,
             },
         }
     })
@@ -2095,7 +2087,7 @@ impl Node {
 }
 
 fn index_column_has_direction(node: &Node) -> bool {
-    node.children[2].kind != Kind::Missing
+    node.children[1].kind != Kind::Missing
 }
 pub(crate) fn primary_key_has_comment(node: &Node) -> bool {
     node.children

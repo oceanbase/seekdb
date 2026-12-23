@@ -62,8 +62,7 @@ pub fn create_index(node: &Node) -> Option<CreateIndex<'_>> {
     let keys: Vec<_> = index.columns().collect();
     let key_name = keys.first()?.plain_name.unwrap_or_default();
     if index.name.as_ref().is_some_and(|name| name.schema.is_some())
-        || keys.iter().any(|k| k.prefix.is_some()
-            || (k.explicit_direction && index.method != parser::IndexMethod::Default))
+        || keys.iter().any(|k| k.explicit_direction && index.method != parser::IndexMethod::Default)
     {
         return None;
     }
