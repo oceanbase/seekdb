@@ -52,6 +52,37 @@ impl Notices {
     }
 }
 
+// Maintenance reads encoded records rather than PostgreSQL buffer pages.
+// Charge a page hit per block of scan traffic, across partition boundaries.
+fn maintenance_cost<'a>(
+    settings: &variables::SessionSettings, control: executor::ExecContext<'a>,
+) -> error::Result<impl FnMut(usize) -> error::Result<()> + 'a> {
+    use variables::{Key, Value};
+    use std::time::Duration;
+    let (Some(Value::Text(delay)), Some(Value::Integer(limit)), Value::Integer(block)) =
+        (settings.get(Key::VacuumCostDelay), settings.get(Key::VacuumCostLimit), Key::BlockSize.default_value())
+    else { return Err(sql_error::invalid_row()) };
+    let delay = Duration::from_secs_f64(delay.parse::<f64>().map_err(|_| sql_error::invalid_row())? / 1000.);
+    let budget = limit * block;
+    let mut bytes = 0;
+    Ok(move |count| {
+        if delay.is_zero() { return Ok(()); }
+        bytes += count as u64;
+        if bytes >= budget {
+            let mut remaining = delay * (bytes / budget).min(4) as u32;
+            bytes %= budget;
+            while !remaining.is_zero() {
+                control.check()?;
+                let slice = remaining.min(Duration::from_millis(10));
+                std::thread::sleep(slice);
+                remaining -= slice;
+            }
+            control.check()?;
+        }
+        Ok(())
+    })
+}
+
 fn report_drop(
     result: error::Result<()>,
     behavior: ::ddl::DropBehavior,
@@ -1034,11 +1065,14 @@ impl Session {
                 let Some(variables::Value::Integer(target)) = self.settings.get(variables::Key::DefaultStatisticsTarget) else {
                     return Err(catalog::Error::InvalidCatalog.into());
                 };
+                let probe = self.cancellation_probe();
+                let control = self.read_control(&probe);
+                let mut charge = maintenance_cost(&self.settings, control)?;
                 let mut maintain = |name: catalog::TableName<'_>| -> error::Result<()> {
                     if full {
                         ddl.vacuum_full(name, &columns)?;
                     }
-                    if !ddl.maintain_table(name, &columns, analyze.then_some(*target as i64))? {
+                    if !ddl.maintain_table(name, &columns, analyze.then_some(*target as i64), &mut charge)? {
                         let operation = if vacuum { "vacuum" } else { "analyze" };
                         notices.warning(sql_error::SqlState::WARNING,
                             format!(r#"permission denied to {operation} "{}", skipping it"#, name.table));

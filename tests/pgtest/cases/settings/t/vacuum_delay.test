@@ -1,0 +1,32 @@
+--disable_query_log
+set vacuum_cost_delay='900us';
+show vacuum_cost_delay;
+begin;
+set local vacuum_cost_delay=80.1;
+show vacuum_cost_delay;
+savepoint s;
+set vacuum_cost_delay='0.05s';
+show vacuum_cost_delay;
+rollback to s;
+show vacuum_cost_delay;
+commit;
+show vacuum_cost_delay;
+--error 22023
+set vacuum_cost_delay='10s';
+--error 22023
+set vacuum_cost_delay='NaN';
+select setting,unit,vartype from pg_settings where name='vacuum_cost_delay';
+create table maintained(i int, s text);
+insert into maintained select i,repeat('z',500) from generate_series(1,256) i;
+set vacuum_cost_limit=1;
+set vacuum_cost_delay='90ms';
+set statement_timeout='120ms';
+--error 57014
+vacuum maintained;
+--error 57014
+analyze maintained;
+reset statement_timeout;
+reset vacuum_cost_delay;
+vacuum analyze maintained;
+select count(*) from maintained;
+drop table maintained;

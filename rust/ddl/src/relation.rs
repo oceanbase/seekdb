@@ -69,6 +69,7 @@ impl<S: catalog_storage::SchemaChange> Ddl<'_, S> {
         name: TableName<'_>,
         columns: &[&str],
         analyze_target: Option<i64>,
+        mut charge: impl FnMut(usize) -> error::Result<()>,
     ) -> error::Result<bool> {
         use std::ops::Bound::Unbounded;
         self.execute(|catalog| {
@@ -79,6 +80,9 @@ impl<S: catalog_storage::SchemaChange> Ddl<'_, S> {
                 let target = &mut rest[0];
                 let Some(heap) = target.heap() else { continue };
                 let read = self.storage.read(heap.tablet)?;
+                let rows = read.scan(storage_row::ScanRange {
+                    lower: Unbounded, upper: Unbounded, reverse: false, limit: usize::MAX,
+                })?;
                 if let Some(sample) = &mut target.sample {
                     let relation = sample.relation().clone();
                     let mut mappings = Vec::new();
@@ -90,8 +94,10 @@ impl<S: catalog_storage::SchemaChange> Ddl<'_, S> {
                         }
                         next = parent.parent;
                     }
-                    let mut rows = row_store::scan(relation.codec(), &read, None, None)?;
-                    while let Some(row) = rows.advance()? {
+                    for record in rows {
+                        let (key, bytes) = record?;
+                        charge(key.len() + bytes.len())?;
+                        let row = relation.codec().decode(&key, &bytes, read.columns()).map_err(row_store::Error::from)?;
                         sample.observe(row.values());
                         for (index, mapping) in &mappings {
                             if let Some(parent) = &mut ancestors[*index].sample {
@@ -101,11 +107,9 @@ impl<S: catalog_storage::SchemaChange> Ddl<'_, S> {
                         target.count += 1;
                     }
                 } else {
-                    let rows = read.scan(storage_row::ScanRange {
-                        lower: Unbounded, upper: Unbounded, reverse: false, limit: usize::MAX,
-                    })?;
-                    for row in rows {
-                        row?;
+                    for record in rows {
+                        let (key, bytes) = record?;
+                        charge(key.len() + bytes.len())?;
                         target.count += 1;
                     }
                 }
