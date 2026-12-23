@@ -1,0 +1,21 @@
+--disable_query_log
+CREATE ROLE first_group;
+CREATE ROLE second_group;
+CREATE ROLE giver;
+CREATE ROLE receiver;
+GRANT first_group, second_group TO giver WITH ADMIN OPTION;
+GRANT first_group TO receiver GRANTED BY giver;
+GRANT second_group TO receiver GRANTED BY giver;
+--source include/ddl_sessions.inc
+BEGIN;
+DROP OWNED BY giver;
+--switch waiter
+--send
+REVOKE first_group, second_group FROM receiver GRANTED BY giver;
+--source include/wait_for_ddl_lock.inc
+ROLLBACK;
+--switch waiter
+--reap
+--switch default
+SELECT count(*) AS grants_left FROM pg_auth_members WHERE grantor='giver'::regrole;
+DROP ROLE giver, receiver, first_group, second_group;

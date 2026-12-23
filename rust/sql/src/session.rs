@@ -39,6 +39,7 @@ mod prepared;
 pub use prepared::PreparedStatement;
 pub(crate) mod environment;
 mod functions;
+pub(crate) use functions::StoredCalls;
 pub(crate) use functions::AttemptSettings;
 mod parallel;
 mod explain;
@@ -185,6 +186,7 @@ pub struct Session {
     leader: std::cell::Cell<bool>,
     deferred: crate::rows::DeferredChecks,
     sequences: std::cell::RefCell<catalog::SequenceSession>,
+    large_objects: RefCell<functions::Descriptors>,
     transaction_timestamp: i64,
     // A READ COMMITTED query need not leave an engine snapshot behind.
     mode_fixed: bool,
@@ -195,6 +197,7 @@ pub struct Session {
     statements: std::collections::HashMap<String, Option<Arc<PreparedStatement>>>,
     notices: std::cell::RefCell<Vec<Notice>>,
     block_depth: std::cell::Cell<usize>,
+    security_restricted: std::cell::Cell<bool>,
     sql_source_depth: std::cell::Cell<usize>,
     pl_stack: std::cell::RefCell<Vec<PlLocation>>,
     pl_portals: ddl::Portals,
@@ -233,6 +236,7 @@ impl Session {
             leader: std::cell::Cell::new(false),
             deferred: Default::default(),
             sequences: Default::default(),
+            large_objects: Default::default(),
             transaction_timestamp: 0,
             mode_fixed: false,
             settings: SessionSettings::inherit(snapshot),
@@ -242,6 +246,7 @@ impl Session {
             statements: Default::default(),
             notices: Default::default(),
             block_depth: Default::default(),
+            security_restricted: Default::default(),
             sql_source_depth: Default::default(),
             pl_stack: Default::default(),
             pl_portals: Default::default(),
@@ -783,7 +788,7 @@ impl Session {
             })?;
             if implicit {
                 if let Some(tx) = access.owner {
-                    checks.borrow().validate(&session.instance, tx, session.search_path())?;
+                    session.validate_pending(tx, &checks.borrow())?;
                 }
             }
             Ok::<_, error::Error>((columns.to_vec(), functions.changes()))
@@ -924,7 +929,16 @@ impl Session {
         self.apply_setting(key, value, false)
     }
 
+    fn check_setting(&self, key: Key) -> error::Result<()> {
+        if key == Key::LoCompatPrivileges && !self.settings.superuser() {
+            return Err(sql_error::Diagnostic::error(sql_error::SqlState::INSUFFICIENT_PRIVILEGE,
+                r#"permission denied to set parameter "lo_compat_privileges""#).into());
+        }
+        Ok(())
+    }
+
     fn apply_setting(&mut self, key: Key, change: Option<Setting>, local: bool) -> error::Result<()> {
+        self.check_setting(key)?;
         if local && self.active.is_none() { return Ok(()); }
         let value = change.as_ref().unwrap_or_else(|| self.settings.reset_value(key)).clone();
         if key == Key::Autocommit && value == Setting::Bool(true) && !self.autocommit() {
@@ -1149,7 +1163,7 @@ impl Session {
             let result = if matches!(command, TransactionCommand::Rollback) {
                 engine.abort(&tx).map_err(error::Error::from)
             } else {
-                pending.validate(&self.instance, &tx, self.search_path()).and_then(|()| engine.commit(&tx).map(drop).map_err(error::Error::from))
+                self.validate_pending(&tx, &pending).and_then(|()| engine.commit(&tx).map(drop).map_err(error::Error::from))
             };
             self.settings.finish(result.is_ok() && !matches!(command, TransactionCommand::Rollback));
             if let Err(error) = result {

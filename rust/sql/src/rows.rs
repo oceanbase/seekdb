@@ -31,7 +31,7 @@ pub(crate) use transitions::TransitionTables;
 mod views;
 mod references;
 mod deferred;
-pub(crate) use deferred::DeferredChecks;
+pub(crate) use deferred::{AfterTrigger, DeferredChecks};
 pub(crate) use write::{Writer, RowInsert};
 pub(crate) use triggers::{TriggerCall, Triggers};
 
@@ -87,6 +87,7 @@ pub(crate) struct Binding {
     pub(crate) update_actions: Vec<views::UpdateAction>,
     pub(crate) table: Relation,
     selected: Option<Vec<usize>>,
+    for_update: bool,
 }
 
 impl Binding {
@@ -137,7 +138,7 @@ impl Access<'_> {
         Ok(latest.catalog_generation().is_none_or(|version| version > self.snapshot.version()))
     }
 
-    fn actor(&self) -> error::Result<Oid> {
+    pub(crate) fn actor(&self) -> error::Result<Oid> {
         match self.settings {
             Some((_, settings)) => Ok(Oid(settings.current_role())),
             None => Ok(self.resolver()?.current_role()?),
@@ -159,7 +160,7 @@ impl Access<'_> {
     fn bind_actions(&self, table: Relation, update_actions: Vec<views::UpdateAction>) -> BindingId {
         let mut bindings = self.bindings.borrow_mut();
         let id = BindingId { version: table.version(), source: ScanSource::Stored(bindings.len()) };
-        bindings.push(Binding { table, selected: None, update_actions });
+        bindings.push(Binding { table, selected: None, update_actions, for_update: false });
         id
     }
 
@@ -491,13 +492,15 @@ impl ReadCatalog for &Access<'_> {
         base_table(self.table(source)?)
     }
 
-    fn lookup_source(&mut self, source: TableReference<'_>, checks: &mut crate::select::ColumnChecks) -> error::Result<Option<ReadSource<Source>>> {
+    fn lookup_source(&mut self, source: TableReference<'_>, checks: Option<&mut crate::select::ColumnChecks>) -> error::Result<Option<ReadSource<Source>>> {
         let name = table_name(source)?;
         if let Some(table) = self.transition_table(name) {
             return Ok(Some(ReadSource::Base(table)));
         }
         self.locked_relation(name, engine::ObjectLockMode::AccessShare, false, |r| {
-            checks.add(&r, self.actor()?, None)?;
+            if let Some(checks) = checks {
+                checks.add(&r, self.actor()?, None)?;
+            }
             if let Some(view) = VirtualSource::resolve(&r) {
                 return Ok(ReadSource::Base(virtual_table(&r, view)?));
             }
@@ -553,6 +556,29 @@ impl ReadCatalog for &Access<'_> {
             Source::Transition(version, image) => BindingId { version, source: ScanSource::Transition(image) },
             Source::Virtual(version, source) => BindingId { version, source: ScanSource::Virtual(source) },
         })
+    }
+
+    fn for_update(&mut self, id: &BindingId) -> error::Result<()> {
+        let ScanSource::Stored(slot) = id.source else { return Err(sql_error::unsupported()) };
+        let table = self.resolve(id)?;
+        if table.is_partitioned() || table.has_descendants() {
+            return Err(sql_error::unsupported());
+        }
+        // SELECT was checked against the actual target list. Row marks also
+        // require UPDATE on the relation or at least one live user column.
+        if self.resolver()?.has_column_privilege(
+            table.oid(), None, self.actor()?, Privileges::UPDATE, Privileges::default(),
+        )? != Some(true) {
+            return Err(catalog::Error::RelationPermission("table", table.name.clone()).into());
+        }
+        if let Some(tx) = self.owner {
+            self.instance.catalog()?.lock_relation(
+                &self.instance.engine().catalog_transaction(tx), table.oid(),
+                engine::ObjectLockMode::RowShare, false,
+            )?;
+        }
+        self.bindings.borrow_mut()[slot].for_update = true;
+        Ok(())
     }
 
     fn scan_scope(&mut self, id: &BindingId, only: bool) -> error::Result<()> {

@@ -1,0 +1,15 @@
+--disable_query_log
+CREATE ROLE maker NOCREATEDB;
+--connect builder
+SET ROLE maker;
+SET lock_timeout='1s';
+--switch default
+BEGIN;
+ALTER ROLE maker CREATEDB;
+--switch builder
+--error 42501
+CREATE DATABASE denied;
+--switch default
+ROLLBACK;
+SELECT count(*) AS created FROM pg_database WHERE datname='denied';
+DROP ROLE maker;

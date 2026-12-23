@@ -30,16 +30,14 @@ impl<S: catalog_storage::SchemaChange> Ddl<'_, S> {
         &self, mut names: Vec<TableName<'_>>, grantees: &[&str],
         rights: Option<sql_types::postgres::acl::Privileges>,
         columns: &[(&str, sql_types::postgres::acl::Privileges)], change: catalog::PrivilegeChange, explicit: bool,
-    ) -> error::Result<Vec<String>> {
+    ) -> error::Result<Vec<catalog::GrantWarning>> {
         self.catalog.pin_roles(&self.storage)?;
         names.sort_unstable_by_key(|name| (name.schema, name.table));
         names.dedup_by_key(|name| (name.schema, name.table));
         self.execute(|catalog| {
             let mut warnings = Vec::new();
             for name in names {
-                if let Some(sequence) = catalog.change_relation_privileges(name, grantees, rights, columns, change, explicit)? {
-                    warnings.push(sequence);
-                }
+                warnings.extend(catalog.change_relation_privileges(name, grantees, rights, columns, change, explicit)?);
             }
             Ok(warnings)
         })
@@ -68,13 +66,18 @@ impl<S: catalog_storage::SchemaChange> Ddl<'_, S> {
         &self,
         name: TableName<'_>,
         columns: &[&str],
-        analyze: bool,
-    ) -> error::Result<()> {
+        analyze_target: Option<i64>,
+    ) -> error::Result<bool> {
         use std::ops::Bound::Unbounded;
         self.execute(|catalog| {
-            let edit = catalog.lock_maintenance(name, columns)?;
+            let Some(edit) = catalog.lock_maintenance(name, columns)? else {
+                return Ok(false);
+            };
             let table = edit.table();
-            let sample = if analyze { catalog.statistics_sample(&edit, columns)? } else { None };
+            let sample = match analyze_target {
+                Some(target) => catalog.statistics_sample(&edit, columns, target)?,
+                None => None,
+            };
             let read = self.storage.read(table.tablet)?;
             if let Some(mut sample) = sample {
                 let relation = sample.relation().clone();
@@ -82,8 +85,8 @@ impl<S: catalog_storage::SchemaChange> Ddl<'_, S> {
                 while let Some(row) = rows.advance()? {
                     sample.observe(row.values());
                 }
-                let count = catalog.publish_statistics(sample, self.notice)?;
-                return Ok(catalog.publish_cardinality(edit, count)?);
+                catalog.publish_statistics(edit, sample, self.notice)?;
+                return Ok(true);
             }
             let rows = read.scan(storage_row::ScanRange {
                 lower: Unbounded, upper: Unbounded, reverse: false, limit: usize::MAX,
@@ -94,7 +97,8 @@ impl<S: catalog_storage::SchemaChange> Ddl<'_, S> {
                 count += 1;
             }
             drop(read);
-            Ok(catalog.publish_cardinality(edit, count)?)
+            catalog.publish_cardinality(edit, count, None)?;
+            Ok(true)
         })
     }
 

@@ -78,6 +78,32 @@ pub(crate) struct Toast {
 }
 
 impl Toast {
+    /// Fixed OIDs from PG19 DECLARE_TOAST_WITH_MACRO for shared catalogs
+    /// present in this cluster. As for user tables, payload stays in the owner.
+    pub(crate) fn shared_oids(owner: Oid) -> Option<(Oid, Oid)> {
+        let (table, index) = match owner {
+            oid if oid == SharedDescription::DEF.oid => (2846, 2847),
+            oid if oid == DbRoleSetting::DEF.oid => (2966, 2967),
+            oid if oid == Database::DEF.oid => (4177, 4178),
+            oid if oid == Subscription::DEF.oid => (4183, 4184),
+            oid if oid == Tablespace::DEF.oid => (4185, 4186),
+            oid if oid == ParameterAcl::DEF.oid => (6244, 6245),
+            _ => return None,
+        };
+        Some((Oid(table), Oid(index)))
+    }
+
+    pub(crate) fn shared(owner: &mut Class) -> Option<Self> {
+        let (table, index) = Self::shared_oids(owner.oid)?;
+        owner.reltoastrelid = table;
+        let mut toast = Self::new(owner, index);
+        toast.table.relisshared = 1;
+        toast.index.relisshared = 1;
+        toast.table.relreplident = "n".into();
+        toast.entry.indisprimary = 1;
+        Some(toast)
+    }
+
     pub(crate) fn new(owner: &Class, index_id: Oid) -> Self {
         let oid = owner.reltoastrelid;
         let name = format!("pg_toast_{}", owner.oid);

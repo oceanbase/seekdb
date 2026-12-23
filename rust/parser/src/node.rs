@@ -397,6 +397,10 @@ impl Node {
         matches!(node.kind, Kind::ExprList | Kind::ValueVector).then(|| crate::query::row_elements(node))
     }
 
+    pub fn row_wildcard(&self) -> Option<&[Self]> {
+        self.unparenthesized().wildcard_path()
+    }
+
     pub fn wildcard_path(&self) -> Option<&[Self]> {
         match self.kind {
             Kind::Star => Some(&[]),
@@ -495,6 +499,75 @@ impl Node {
 
     pub(crate) fn where_clause(value: Option<Self>) -> Self {
         Self::optional(value.map(|value| Self::new(Kind::Where, vec![value])))
+    }
+
+    /// For an equijoin, project the source columns once and feed them as
+    /// typed parameters to a target UPDATE or DELETE on the same snapshot.
+    pub(crate) fn merge_matched(
+        target: Self, source: Self, mut predicate: Self, mut condition: Option<Self>,
+        mut assignments: Option<Vec<Self>>,
+    ) -> Result<Self, &'static str> {
+        let label = |table: &Node| {
+            table.as_named_table().map(|t| t.alias.unwrap_or(t.name).as_text().to_vec())
+        };
+        let dest = label(&target).ok_or("MERGE target")?;
+        let input = label(&source).ok_or("MERGE source")?;
+        let qualifier = |expr: &Node| match expr.column_path() {
+            Some([alias, _]) if alias.as_text() == input => Some(true),
+            Some([alias, _]) if alias.as_text() == dest => Some(false),
+            _ => None,
+        };
+        let Some((ast::BinaryOperator::Equal, lhs, rhs)) = predicate.binary_expression() else {
+            return Err("MERGE equality");
+        };
+        if dest == input || !matches!((qualifier(lhs), qualifier(rhs)),
+            (Some(true), Some(false)) | (Some(false), Some(true))) {
+            return Err("MERGE join keys");
+        }
+        let mut query = Box::<Select>::default();
+        query.from.push(source);
+        let mut project = |root: &mut Node| -> Result<(), &'static str> {
+            let mut stack = vec![root];
+            while let Some(node) = stack.pop() {
+                if node.kind == Kind::Parameter || node.kind == Kind::Select {
+                    return Err("MERGE expression");
+                }
+                if node.kind == Kind::Column {
+                    if qualifier(node).ok_or("qualified MERGE column")? {
+                        let slot = query.projection.len();
+                        let param = Self::new(Kind::Parameter, vec![])
+                            .text(format!("${}", slot + 1)).value(slot as u64);
+                        query.projection.push(Self::projection(std::mem::replace(node, param), None));
+                    }
+                } else {
+                    stack.extend(node.children.iter_mut());
+                }
+            }
+            Ok(())
+        };
+        project(&mut predicate)?;
+        if let Some(test) = &mut condition { project(test)?; }
+        let filter = match condition {
+            Some(test) => Self::binary("and".into(), predicate, test)?,
+            None => predicate,
+        };
+        let mut children = vec![Self::new(Kind::FromList, vec![target])];
+        let kind = if let Some(values) = &mut assignments {
+            for assignment in values.iter_mut() {
+                project(&mut assignment.children[1])?;
+            }
+            children.push(Self::new(Kind::AssignList, std::mem::take(values)));
+            Kind::Update
+        } else {
+            Kind::Delete
+        };
+        children.push(Self::new(Kind::Where, vec![filter]));
+        Ok(Self::new(Kind::Merge, vec![Self::select(query)?, Self::new(kind, children)]))
+    }
+
+    pub fn matched_action(&self) -> Option<(&Self, &Self, Option<&Self>)> {
+        if self.kind != Kind::Merge || self.children.first()?.kind != Kind::Select { return None; }
+        Some((&self.children[0], &self.children[1], self.children.get(2)))
     }
 
     /// A NOT MATCHED INSERT consumes one row from the source anti join.

@@ -69,7 +69,7 @@ pub(crate) enum OperandInput<'sql> {
         options: Box<Self>,
     },
     MatchScore,
-    NamedCast(Box<Self>, Option<&'sql str>, &'sql str, &'sql [Node]),
+    NamedCast(Box<Self>, Option<&'sql str>, &'sql str, &'sql [Node], usize),
     Call(Box<crate::function::CallInput<'sql>>),
     Collate {
         value: Box<Self>,
@@ -329,8 +329,26 @@ impl<'sql> OperandInput<'sql> {
             }
         }
         if let Some((value, schema, name, params)) = node.named_cast() {
+            let value_node_offset = value.span().start;
+            if context.catalog_types && matches!(schema, None | Some("pg_catalog"))
+                && matches!(name, "int" | "integer" | "int4" | "int8" | "bigint")
+            {
+                if let Some(lit) = value.literal().filter(|lit| lit.kind == LiteralKind::Binary) {
+                    let bytes = parser::decode_binary_literal(lit.text, lit.binary_notation);
+                    let bits = if matches!(lit.binary_notation, parser::BinaryNotation::Hex) { 4 } else { 1 };
+                    let wide = matches!(name, "int8" | "bigint");
+                    if lit.text.len() * bits > if wide { 64 } else { 32 } {
+                        return None;
+                    }
+                    let number = bytes.into_iter().fold(0i64, |n, b| (n << 8) | i64::from(b));
+                    let value = if wide { number } else { i64::from(number as i32) };
+                    let length = value.to_string().len() as i16;
+                    let arg = Self::Constant(Expr::SignedInteger { value, length, precision: length });
+                    return Some(Self::NamedCast(Box::new(arg), schema, name, params, value_node_offset));
+                }
+            }
             let operand = Self::read_operand(value, context, depth + 1)?;
-            return Some(Self::NamedCast(Box::new(operand), schema, name, params));
+            return Some(Self::NamedCast(Box::new(operand), schema, name, params, value_node_offset));
         }
         if let Some(case) = CaseInput::read(node, context, depth) {
             return Some(Self::Case(Box::new(case)));
@@ -644,7 +662,7 @@ impl<'sql> OperandInput<'sql> {
                 )
                 .map(Some);
             }
-            Self::NamedCast(value, schema, name, modifiers) => {
+            Self::NamedCast(value, schema, name, modifiers, offset) => {
                 let Some(catalog) = parameters.builtins() else { return Ok(None) };
                 let target = crate::overload::explicit_type(catalog, *schema, name, modifiers)?;
                 let base = target.base_type();
@@ -654,7 +672,7 @@ impl<'sql> OperandInput<'sql> {
                     value.bind(scope, context, location, parameters)?
                 };
                 let Some(value) = input else { return Ok(None) };
-                return crate::overload::explicit(catalog, value, target).map(Some);
+                return crate::overload::explicit(catalog, value, target, *offset).map(Some);
             }
             Self::BinaryOperator { offset, schema, symbol, operands } => {
                 let [left, right] = &**operands;

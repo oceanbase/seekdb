@@ -1,0 +1,11 @@
+Warnings:
+WARNING	01000	permission denied to vacuum "maint_heap", skipping it
+Warnings:
+WARNING	01000	permission denied to analyze "maint_heap", skipping it
+Warnings:
+WARNING	01000	permission denied to vacuum "maint_heap", skipping it
+k
+2
+3
+k	v
+2	3

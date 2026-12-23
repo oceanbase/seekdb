@@ -108,8 +108,14 @@ impl IndexTarget {
         primary: &[u8],
         row: &[ScalarValue],
     ) -> Result<Option<storage_row::IndexRow>, Error> {
+        self.entry_as(codec, primary, row, None)
+    }
+
+    pub fn entry_as(
+        &self, codec: &RowCodec, primary: &[u8], row: &[ScalarValue], actor: Option<&str>,
+    ) -> Result<Option<storage_row::IndexRow>, Error> {
         if let Some(predicate) = &self.predicate {
-            match predicate.evaluate(row).map_err(Error::Engine)?.as_i64() {
+            match predicate.evaluate_as(row, actor).map_err(Error::Engine)?.as_i64() {
                 Ok(None | Some(0)) => return Ok(None),
                 Ok(Some(1)) => {}
                 _ => return Err(Error::InvalidRow),
@@ -131,7 +137,7 @@ impl IndexTarget {
                 }
                 KeyPart::Column(slot, format) => (row.get(*slot).ok_or(Error::InvalidRow)?, format),
                 KeyPart::Record(eval, layout) => {
-                    let record = eval.evaluate(row).map_err(Error::Engine)?;
+                    let record = eval.evaluate_as(row, actor).map_err(Error::Engine)?;
                     if let Some(text) = record.as_bytes().map_err(|_| Error::InvalidRow)? {
                         key.push(0);
                         layout.append(&mut key, text)?;
@@ -142,7 +148,7 @@ impl IndexTarget {
                     continue;
                 }
                 KeyPart::Expression(eval, format) => {
-                    value = eval.evaluate(row).map_err(Error::Engine)?;
+                    value = eval.evaluate_as(row, actor).map_err(Error::Engine)?;
                     (&value, format)
                 }
             };
@@ -264,6 +270,10 @@ impl super::LeafStorage {
 
 impl UniqueProbe {
     pub fn contains(&self, read: &impl storage_row::RowRead, values: &[ScalarValue]) -> Result<bool, Error> {
+        read.contains_key(&self.key(values)?).map_err(Error::Engine)
+    }
+
+    pub fn key(&self, values: &[ScalarValue]) -> Result<Vec<u8>, Error> {
         if values.len() != self.order.len() {
             return Err(Error::InvalidRow);
         }
@@ -285,7 +295,7 @@ impl UniqueProbe {
             }
             key
         };
-        read.contains_key(&key).map_err(Error::Engine)
+        Ok(key)
     }
 }
 

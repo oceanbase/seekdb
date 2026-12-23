@@ -1,0 +1,27 @@
+--disable_query_log
+CREATE ROLE donor;
+CREATE ROLE spare;
+CREATE ROLE recipient;
+CREATE TABLE moved(i int);
+ALTER TABLE moved OWNER TO donor;
+--source include/ddl_sessions.inc
+
+BEGIN;
+LOCK TABLE moved IN ACCESS EXCLUSIVE MODE;
+--switch waiter
+--send
+REASSIGN OWNED BY donor, spare TO recipient;
+--source include/wait_for_ddl_lock.inc
+SET LOCAL lock_timeout='3s';
+DROP ROLE spare;
+CREATE ROLE spare;
+CREATE TABLE later(i int);
+ALTER TABLE later OWNER TO spare;
+COMMIT;
+--switch waiter
+--reap
+--switch default
+SELECT relname, relowner::regrole AS owner_name FROM pg_class
+WHERE relname IN ('moved','later') ORDER BY relname;
+DROP TABLE moved, later;
+DROP ROLE donor, spare, recipient;

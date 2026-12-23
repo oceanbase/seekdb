@@ -44,7 +44,11 @@ macro_rules! system_views {
                 let (name, row_type, namespace) = match self {
                     $(Self::$view => ($name, Oid($row_type), Oid($namespace)),)+
                 };
-                Class::relation(self.oid(), name, namespace, LocalTabletId(0), "v", row_type, self.fields().len())
+                let mut class = Class::relation(self.oid(), name, namespace, LocalTabletId(0), "v", row_type, self.fields().len());
+                if self.restricted_stats() {
+                    class.relacl = Some("{root=arwdDxtm/root,pg_read_all_stats=r/root}".into());
+                }
+                class
             }
 
             pub fn fields(self) -> &'static [(&'static str, Oid, bool)] {
@@ -56,7 +60,37 @@ macro_rules! system_views {
 }
 
 // View OID, name, row type OID, namespace OID and column definitions.
+impl SystemView {
+    pub(crate) fn restricted_stats(self) -> bool {
+        matches!(self, Self::AsyncIo | Self::BackendMemoryContexts | Self::SharedAllocations
+            | Self::SharedNumaAllocations | Self::DsmAllocations)
+    }
+}
+
 system_views! {
+    SharedAllocations 12140 "pg_shmem_allocations" 12142 11 [
+        ("name", Oid::TEXT, true), ("off", Oid::INT8, true),
+        ("size", Oid::INT8, true), ("allocated_size", Oid::INT8, true),
+    ];
+    SharedNumaAllocations 12144 "pg_shmem_allocations_numa" 12146 11 [
+        ("name", Oid::TEXT, true), ("numa_node", Oid::INT4, true), ("size", Oid::INT8, true),
+    ];
+    DsmAllocations 12148 "pg_dsm_registry_allocations" 12150 11 [
+        ("name", Oid::TEXT, true), ("type", Oid::TEXT, true), ("size", Oid::INT8, true),
+    ];
+    BackendMemoryContexts 12152 "pg_backend_memory_contexts" 12154 11 [
+        ("name", Oid::TEXT, true), ("ident", Oid::TEXT, true), ("type", Oid::TEXT, true),
+        ("level", Oid::INT4, true), ("path", Oid::INT4_ARRAY, true), ("total_bytes", Oid::INT8, true),
+        ("total_nblocks", Oid::INT8, true), ("free_bytes", Oid::INT8, true), ("free_chunks", Oid::INT8, true),
+        ("used_bytes", Oid::INT8, true),
+    ];
+    AsyncIo 12392 "pg_aios" 12394 11 [
+        ("pid", Oid::INT4, true), ("io_id", Oid::INT4, true), ("io_generation", Oid::INT8, true),
+        ("state", Oid::TEXT, true), ("operation", Oid::TEXT, true), ("off", Oid::INT8, true),
+        ("length", Oid::INT8, true), ("target", Oid::TEXT, true), ("handle_data_len", Oid::INT2, true),
+        ("raw_result", Oid::INT4, true), ("result", Oid::TEXT, true), ("target_desc", Oid::TEXT, true),
+        ("f_sync", Oid::BOOL, true), ("f_localmem", Oid::BOOL, true), ("f_buffered", Oid::BOOL, true),
+    ];
     Locks 12078 "pg_locks" 12080 11 [
         ("locktype", Oid::TEXT, false), ("database", Oid::OID, true), ("relation", Oid::OID, true),
         ("page", Oid::INT4, true), ("tuple", Oid::INT2, true), ("virtualxid", Oid::TEXT, true),
@@ -176,6 +210,18 @@ system_views! {
         ("numeric_scale", Oid::INT4, false), ("start_value", Oid::TEXT, false),
         ("minimum_value", Oid::TEXT, false), ("maximum_value", Oid::TEXT, false),
         ("increment", Oid::TEXT, false), ("cycle_option", Oid::TEXT, false),
+    ];
+    InfoApplicableRoles 14219 "applicable_roles" 14221 13207 [
+        ("grantee", Oid::NAME, false), ("role_name", Oid::NAME, false), ("is_grantable", Oid::TEXT, false),
+    ];
+    InfoEnabledRoles 14308 "enabled_roles" 14310 13207 [
+        ("role_name", Oid::NAME, false),
+    ];
+    InfoTablePrivileges 14400 "table_privileges" 14402 13207 [
+        ("grantor", Oid::NAME, false), ("grantee", Oid::NAME, false),
+        ("table_catalog", Oid::NAME, false), ("table_schema", Oid::NAME, false),
+        ("table_name", Oid::NAME, false), ("privilege_type", Oid::TEXT, false),
+        ("is_grantable", Oid::TEXT, false), ("with_hierarchy", Oid::TEXT, false),
     ];
     InfoTables 13674 "tables" 13676 13207 [
         ("table_catalog", Oid::NAME, false),

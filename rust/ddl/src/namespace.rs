@@ -44,6 +44,10 @@ impl<S: catalog_storage::SchemaChange> Ddl<'_, S> {
         self.execute(|catalog| Ok(catalog.rename_type(oid, domain, dest)?))
     }
 
+    pub fn change_schema_owner(&self, name: &str, owner: &str) -> error::Result<()> {
+        self.execute(|catalog| Ok(catalog.change_schema_owner(name, owner)?))
+    }
+
     pub fn rename_schema(&self, name: &str, dest: &str) -> error::Result<()> {
         self.execute(|catalog| {
             catalog
@@ -114,61 +118,109 @@ impl<S: catalog_storage::SchemaChange> Ddl<'_, S> {
     }
 
     pub fn create_role(&self, definition: catalog::RoleDefinition<'_>) -> error::Result<()> {
-        self.catalog.lock_settings(&self.storage)?;
+        self.catalog.lock_role_creation(&self.storage, self.actor, &definition)?;
         self.execute_cluster(|catalog| Ok(catalog.create_role(self.actor, definition)?))
     }
 
+    pub fn rename_role(&self, session: catalog::Oid, name: &str, dest: &str) -> error::Result<()> {
+        self.execute_cluster(|catalog| Ok(catalog.rename_role(self.actor, session, name, dest)?))
+    }
+
     pub fn alter_role(&self, name: &str, options: catalog::RoleOptions) -> error::Result<()> {
-        self.catalog.lock_settings(&self.storage)?;
         self.execute_cluster(|catalog| Ok(catalog.alter_role(self.actor, name, options)?))
     }
 
     pub fn drop_roles<'a>(&self, session: catalog::Oid, names: &[&'a str], if_exists: bool, path: catalog::SearchPath<'_>)
         -> error::Result<Vec<&'a str>> {
-        self.catalog.lock_settings(&self.storage)?;
-        self.execute_cluster(|catalog| Ok(catalog.drop_roles(self.actor, session, names, if_exists, self.catalog.database_oid(), path)?))
+        self.storage.with_savepoint(|| {
+            Ok(self.catalog.drop_roles(&self.storage, self.actor, session, names, if_exists, path)?)
+        })
     }
 
     pub fn reassign_owned(&self, roles: &[&str], to: &str) -> error::Result<()> {
-        self.catalog.lock_settings(&self.storage)?;
-        self.execute(|catalog| Ok(catalog.reassign_owned(roles, to)?))
+        let initial = self.storage.view()?;
+        let (sources, owner) = self.catalog.resolver(initial.as_ref()).reassign_role_ids(self.actor, roles, to)?;
+        self.storage.with_savepoint(|| {
+            // Each source has its own dependency scan. Do not open the next scan
+            // until every object from this one has been processed.
+            for source in sources {
+                let objects = {
+                    let snapshot = self.storage.view()?;
+                    self.catalog.edit(&self.storage, snapshot.as_ref()).owned_objects(source, owner)?
+                };
+                for object in objects {
+                    self.reassign_object(object, owner)?;
+                }
+            }
+            Ok(())
+        })
+    }
+
+    // Ownership and ACL edits lock the objects they change and pin
+    // new role dependencies by OID. Never wait for them under the role barrier.
+    fn execute_with_role_dependencies<T>(
+        &self, stage: impl FnOnce(catalog::CatalogEdit<'_>) -> error::Result<T>,
+    ) -> error::Result<T> {
+        self.storage.with_savepoint(|| {
+            let snapshot = self.storage.view()?;
+            stage(self.catalog.edit(&self.storage, snapshot.as_ref()).with_search_path(self.path).as_role(self.actor)?)
+        })
+    }
+
+    fn reassign_object(&self, object: catalog::ObjectAddress, owner: catalog::Oid) -> error::Result<()> {
+        // A concurrent rename or catalog edit can invalidate the object view.
+        // Retry the same class and OID without rebinding names or rescanning dependencies.
+        for _ in 0..=8 {
+            let result = self.execute_with_role_dependencies(|edit| Ok(edit.reassign_object(object, owner)?));
+            if !matches!(result.as_ref().err().and_then(|e| e.downcast_ref::<catalog::Error>()),
+                Some(catalog::Error::Transaction(error::transaction::Failure::StaleSchema))) {
+                return result;
+            }
+        }
+        Err(catalog::Error::TupleUpdated.into())
     }
 
     pub fn drop_owned(
         &self, roles: &[&str], behavior: catalog::DropBehavior, path: catalog::SearchPath<'_>,
     ) -> error::Result<Vec<String>> {
-        self.catalog.lock_settings(&self.storage)?;
-        self.execute(|catalog| {
-            let roots = catalog.prepare_drop_owned(roles)?;
-            // A CASCADE may remove a relation whose ACL was just rewritten.
-            // Read the staged ACL and its dependencies in the same savepoint.
-            self.with_catalog(|catalog| {
-                self.delete_with_notices(&catalog, &roots, behavior, &mut [], path)
-            })
+        self.storage.with_savepoint(|| {
+            let roots = self.catalog.prepare_drop_owned(&self.storage, self.actor, self.path, roles)?;
+            // CASCADE must see the staged ACL changes. Do not acquire the
+            // general role barrier after taking the deletion locks.
+            let snapshot = self.storage.view()?;
+            let edit = self.catalog.edit(&self.storage, snapshot.as_ref())
+                .with_search_path(self.path).as_role(self.actor)?;
+            self.delete_with_notices(&edit, &roots, behavior, &mut [], path)
+        }).map_err(|err| {
+            // A whole-statement retry would bind new role OIDs and enlarge
+            // the set of deletion targets after a concurrent catalog change.
+            if matches!(err.downcast_ref::<catalog::Error>(),
+                Some(catalog::Error::Transaction(error::transaction::Failure::StaleSchema))) {
+                catalog::Error::TupleUpdated.into()
+            } else {
+                err
+            }
         })
     }
 
-    // Waiting for the role lock can outlive a concurrent DROP or a
-    // replacement of the same name. Bind targets only after that wait.
     fn with_grant_targets<T>(
         &self,
         resolve: impl FnOnce(catalog::Resolver<'_, '_>) -> error::Result<Vec<catalog::Oid>>,
         apply: impl FnOnce(&catalog::CatalogEdit<'_>, &[catalog::Oid]) -> error::Result<T>,
     ) -> error::Result<T> {
-        self.catalog.lock_settings(&self.storage)?;
-        self.execute(|catalog| {
+        self.execute_with_role_dependencies(|catalog| {
             let ids = resolve(catalog.resolver())?;
             apply(&catalog, &ids)
         })
     }
 
     pub fn change_function_privileges(
-        &self, grantees: &[&str], modes: Option<sql_types::postgres::acl::Privileges>,
+        &self, kind: &'static str, grantees: &[&str], modes: Option<sql_types::postgres::acl::Privileges>,
         change: catalog::PrivilegeChange,
         resolve: impl FnOnce(catalog::Resolver<'_, '_>) -> error::Result<Vec<catalog::Oid>>,
     ) -> error::Result<Vec<String>> {
         self.with_grant_targets(resolve, |catalog, ids| {
-            Ok(catalog.change_function_privileges(ids, grantees, modes, change)?)
+            Ok(catalog.change_function_privileges(kind, ids, grantees, modes, change)?)
         })
     }
 
@@ -176,7 +228,7 @@ impl<S: catalog_storage::SchemaChange> Ddl<'_, S> {
         &self, domain: bool, grantees: &[&str], modes: Option<sql_types::postgres::acl::Privileges>,
         change: catalog::PrivilegeChange,
         resolve: impl FnOnce(catalog::Resolver<'_, '_>) -> error::Result<Vec<catalog::Oid>>,
-    ) -> error::Result<()> {
+    ) -> error::Result<Vec<String>> {
         self.with_grant_targets(resolve, |catalog, ids| {
             Ok(catalog.change_type_privileges(ids, domain, grantees, modes, change)?)
         })
@@ -185,42 +237,43 @@ impl<S: catalog_storage::SchemaChange> Ddl<'_, S> {
     pub fn change_scope_privileges(
         &self, kind: catalog::AclKind, names: &[&str], grantees: &[&str],
         modes: Option<sql_types::postgres::acl::Privileges>, change: catalog::PrivilegeChange,
-    ) -> error::Result<()> {
-        self.catalog.lock_settings(&self.storage)?;
-        self.execute(|catalog| Ok(catalog.change_scope_privileges(kind, names, grantees, modes, change)?))
+    ) -> error::Result<Vec<String>> {
+        self.execute_with_role_dependencies(|edit| {
+            Ok(edit.change_scope_privileges(kind, names, grantees, modes, change)?)
+        })
     }
 
     pub fn alter_default_privileges(
         &self, owners: &[&str], schemas: &[&str], kind: catalog::AclKind, grantees: &[&str],
         modes: Option<sql_types::postgres::acl::Privileges>, change: catalog::PrivilegeChange,
     ) -> error::Result<()> {
-        self.catalog.lock_settings(&self.storage)?;
-        self.execute(|catalog| Ok(catalog.alter_default_privileges(owners, schemas, kind, grantees, modes, change)?))
+        // Object creation still takes the shared settings lock to read defaults.
+        // Wait for selected default ACL rows before trying the writer lock.
+        self.storage.with_savepoint(|| {
+            let snapshot = self.storage.view()?;
+            let edit = self.catalog.edit(&self.storage, snapshot.as_ref())
+                .with_search_path(self.path).as_role(self.actor)?;
+            self.catalog.lock_drop_targets(&self.storage, || edit.lock_default_acls(owners, schemas, kind))?;
+            self.execute(|catalog| Ok(catalog.alter_default_privileges(owners, schemas, kind, grantees, modes, change)?))
+        })
     }
 
     pub fn change_memberships(
-        &self, roles: &[&str], members: &[&str], change: catalog::MembershipChange,
-        grantor: Option<&str>, group: bool,
+        &self, request: catalog::MembershipRequest<'_>,
     ) -> error::Result<Vec<catalog::MembershipNotice>> {
-        // Take the shared-catalog writer lock before the snapshot. This
-        // serializes concurrent cycle checks even across different databases.
-        self.catalog.lock_settings(&self.storage)?;
-        self.execute_cluster(|catalog| Ok(catalog.change_memberships(
-            self.actor, roles, members, change, grantor, group,
-        )?))
+        self.storage.with_savepoint(|| self.catalog.change_memberships(&self.storage, self.actor, request))
     }
 
     pub fn change_owner(&self, name: catalog::TableName<'_>, expected: catalog::RelationVersion, to: &str) -> error::Result<()> {
-        self.catalog.lock_settings(&self.storage)?;
-        self.execute(|catalog| Ok(catalog.change_owner(name, expected, to)?))
+        self.execute_with_role_dependencies(|catalog| Ok(catalog.change_owner(name, expected, to)?))
+    }
+
+    pub fn change_database_owner(&self, name: &str, owner: &str) -> error::Result<()> {
+        self.execute_with_role_dependencies(|edit| Ok(edit.change_database_owner(name, owner)?))
     }
 
     pub fn create_database(&self, name: &str) -> error::Result<()> {
-        self.execute_cluster(|catalog| {
-            catalog
-                .stage_create_database(name)
-                .map_err(error::Error::from)
-        })
+        self.execute_cluster(|catalog| Ok(catalog.stage_create_database(self.actor, name)?))
     }
 
     pub fn alter_defaults(&self, database: Option<&str>, role: Option<&str>,
@@ -230,13 +283,12 @@ impl<S: catalog_storage::SchemaChange> Ddl<'_, S> {
     }
 
     pub fn drop_database(&self, name: &str) -> error::Result<()> {
-        self.catalog.lock_settings(&self.storage)?;
         self.execute_cluster(|catalog| {
-            let drop = catalog.prepare_drop_database(name)?;
+            let drop = self.catalog.lock_drop_targets(&self.storage, || catalog.prepare_drop_database(name))?;
+            // Include settings committed while we waited for the selected row.
+            let current = self.storage.view()?;
             self.retire(drop.tablets())?;
-            catalog
-                .stage_drop_database(drop)
-                .map_err(error::Error::from)
+            Ok(catalog::ClusterCatalog.edit(&self.storage, current.as_ref()).stage_drop_database(drop)?)
         })
     }
 }

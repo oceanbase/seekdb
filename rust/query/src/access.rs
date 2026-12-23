@@ -87,15 +87,21 @@ impl Expr {
     }
 
     fn requires_transaction(&self) -> bool {
-        matches!(self, Self::Call { sql: Some(def), .. } if def.uses_block())
+        use sql_types::postgres::routines::SessionFunction;
+        matches!(self, Self::Call { sql: Some(def), .. } if def.uses_block() || matches!(def.body, crate::FunctionBody::SqlSource(_)))
             || matches!(self, Self::Call { function, .. }
             if matches!(function.implementation(), Some(Implementation::NextValue |
-                Implementation::Session(sql_types::postgres::routines::SessionFunction::CurrentXactId |
-                    sql_types::postgres::routines::SessionFunction::CurrentValue |
-                    sql_types::postgres::routines::SessionFunction::SetValue |
-                    sql_types::postgres::routines::SessionFunction::SequenceData |
-                    sql_types::postgres::routines::SessionFunction::SequenceLastValue |
-                    sql_types::postgres::routines::SessionFunction::LastValue))))
+                Implementation::Session(SessionFunction::CurrentXactId |
+                    SessionFunction::LoOpen | SessionFunction::LoClose | SessionFunction::LoRead | SessionFunction::LoWrite |
+                    SessionFunction::LoTruncate | SessionFunction::LoGet | SessionFunction::LoPut | SessionFunction::LoImport | SessionFunction::LoExport |
+                    SessionFunction::BrinSummarize | SessionFunction::BrinDesummarize |
+                    SessionFunction::LoCreate |
+                    SessionFunction::LoUnlink |
+                    SessionFunction::CurrentValue |
+                    SessionFunction::SetValue |
+                    SessionFunction::SequenceData |
+                    SessionFunction::SequenceLastValue |
+                    SessionFunction::LastValue))))
             || self.any_child(Self::requires_transaction)
     }
 }

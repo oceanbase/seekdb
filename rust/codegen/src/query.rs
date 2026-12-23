@@ -251,6 +251,19 @@ fn join_inputs<C: PlanCatalog>(
         } else {
             executor::plan::JoinOutput::Matches
         };
+        let mut hash_filter = Vec::new();
+        if matches!(&lookup, Some((keys, _)) if keys.len() == 1)
+            && !anti && !preserve_left && !nullable_prefix && slots.len() == 1 && outer_slots.is_empty()
+        {
+            let mut build = Lowering::new(&inner.slots);
+            for mut p in filters.extract_if(.., |p| access::local_operator(p, relation.0)) {
+                p.substitute_columns(&mut |mut var, _| {
+                    var.relation = RelationIndex(0);
+                    Some(query::Expr::Column(query::ColumnRef::Column(var)))
+                });
+                hash_filter.push(build.predicate(&p)?);
+            }
+        }
         slots.push(inner.slots);
         let mut lowering = Lowering::correlated(
             outer_slots.iter().chain(&slots).map(Vec::as_slice).collect(),
@@ -259,7 +272,7 @@ fn join_inputs<C: PlanCatalog>(
         let predicates = conditions.iter().map(|p| lowering.predicate(p)).collect::<Result<_, _>>()?;
         parameters.extend(lowering.parameter_types());
         let condition = executor::plan::JoinCondition {
-            predicates, output, left_nulls, lookup, lateral,
+            predicates, output, left_nulls, lookup, hash_filter, lateral,
             parent_width: outer_slots.iter().map(Vec::len).sum(),
         };
         root = match (inner.source, index_probe) {

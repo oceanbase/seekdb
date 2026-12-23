@@ -103,6 +103,11 @@ macro_rules! builtin_procedures {
     ($callback:ident) => {
         $callback! {
             // Session functions
+            SCALARLTSEL = 103: scalarltsel(INTERNAL, OID, INTERNAL, INT4) -> FLOAT8, null Strict, Stable, Always, support;
+            SCALARGTSEL = 104: scalargtsel(INTERNAL, OID, INTERNAL, INT4) -> FLOAT8, null Strict, Stable, Always, support;
+            SCALARLESEL = 336: scalarlesel(INTERNAL, OID, INTERNAL, INT4) -> FLOAT8, null Strict, Stable, Always, support;
+            SCALARGESEL = 337: scalargesel(INTERNAL, OID, INTERNAL, INT4) -> FLOAT8, null Strict, Stable, Always, support;
+            PG_TERMINATE_BACKEND = 2096: pg_terminate_backend(INT4, INT8) -> BOOL, null Strict, Volatile, Never, scalar(session), implementation Implementation::Session(SessionFunction::TerminateBackend);
             PG_BACKEND_PID = 2026: pg_backend_pid() -> INT4, null Strict, Stable, Never, scalar(pg_backend_pid), implementation Implementation::Session(SessionFunction::BackendPid);
             CURRENT_SETTING = 2077: current_setting(TEXT) -> TEXT, null Strict, Stable, Always, scalar(current_setting), implementation Implementation::Session(SessionFunction::CurrentSetting);
             CURRENT_SETTING_MISSING_OK = 3294: current_setting(TEXT, BOOL) -> TEXT, null Strict, Stable, Always, scalar(current_setting_missing_ok), implementation Implementation::Session(SessionFunction::CurrentSetting);
@@ -149,6 +154,7 @@ macro_rules! builtin_procedures {
             PG_AVAILABLE_EXTENSIONS = 3082: pg_available_extensions() -> RECORD, null Strict, Stable, Always, scalar(session), implementation Implementation::Session(SessionFunction::AvailableExtensions);
             UNNEST = 2331: unnest(ANYARRAY) -> ANYELEMENT, null Strict, Immutable, Always, scalar(session), implementation Implementation::Session(SessionFunction::Unnest(Oid::ANYARRAY));
             CURRENT_SCHEMAS = 1403: current_schemas(BOOL) -> NAME_ARRAY, null Strict, Stable, Always, scalar(session), implementation Implementation::Session(SessionFunction::CurrentSchemas);
+            TO_JSONB = 3787: to_jsonb(ANYELEMENT) -> JSONB, null Strict, Stable, Always, scalar(session), implementation Implementation::Session(SessionFunction::ToJson(None));
             TO_JSON = 3176: to_json(ANYELEMENT) -> JSON, null Strict, Stable, Always, scalar(session), implementation Implementation::Session(SessionFunction::ToJson(None));
             LTRIM_TEXT_TEXT = 875: ltrim(TEXT, TEXT) -> TEXT, null Strict, Immutable, Always, scalar(session), implementation Implementation::Session(SessionFunction::TrimLeft);
             RTRIM_TEXT_TEXT = 876: rtrim(TEXT, TEXT) -> TEXT, null Strict, Immutable, Always, scalar(session), implementation Implementation::Session(SessionFunction::TrimRight);
@@ -204,6 +210,33 @@ macro_rules! builtin_procedures {
             HAS_TABLE_PRIVILEGE_OID_OID_TEXT = 1925: has_table_privilege(OID, OID, TEXT) -> BOOL, null Strict, Stable, Always, scalar(session), implementation Implementation::Session(SessionFunction::TablePrivilege);
             HAS_TABLE_PRIVILEGE_TEXT_TEXT = 1926: has_table_privilege(TEXT, TEXT) -> BOOL, null Strict, Stable, Always, scalar(session), implementation Implementation::Session(SessionFunction::TablePrivilege);
             HAS_TABLE_PRIVILEGE_OID_TEXT = 1927: has_table_privilege(OID, TEXT) -> BOOL, null Strict, Stable, Always, scalar(session), implementation Implementation::Session(SessionFunction::TablePrivilege);
+            LO_OPEN_OID_INT4 = 952: lo_open(OID, INT4) -> INT4, null Strict, Volatile, Always, scalar(session), implementation Implementation::Session(SessionFunction::LoOpen);
+            LO_CLOSE_INT4 = 953: lo_close(INT4) -> INT4, null Strict, Volatile, Always, scalar(session), implementation Implementation::Session(SessionFunction::LoClose);
+            LOREAD_INT4_INT4 = 954: loread(INT4, INT4) -> BYTEA, null Strict, Volatile, Always, scalar(session), implementation Implementation::Session(SessionFunction::LoRead);
+            LOWRITE_INT4_BYTEA = 955: lowrite(INT4, BYTEA) -> INT4, null Strict, Volatile, Always, scalar(session), implementation Implementation::Session(SessionFunction::LoWrite);
+            LO_TRUNCATE_INT4_INT4 = 1004: lo_truncate(INT4, INT4) -> INT4, null Strict, Volatile, Always, scalar(session), implementation Implementation::Session(SessionFunction::LoTruncate);
+            LO_GET_OID = 3458: lo_get(OID) -> BYTEA, null Strict, Volatile, Always, scalar(session), implementation Implementation::Session(SessionFunction::LoGet);
+            LO_GET_OID_INT8_INT4 = 3459: lo_get(OID, INT8, INT4) -> BYTEA, null Strict, Volatile, Always, scalar(session), implementation Implementation::Session(SessionFunction::LoGet);
+            LO_PUT_OID_INT8_BYTEA = 3460: lo_put(OID, INT8, BYTEA) -> VOID, null Strict, Volatile, Always, scalar(session), implementation Implementation::Session(SessionFunction::LoPut);
+            LO_IMPORT_TEXT = 764: lo_import(TEXT) -> OID, null Strict, Volatile, Always, scalar(session), implementation Implementation::Session(SessionFunction::LoImport);
+            LO_IMPORT_TEXT_OID = 767: lo_import(TEXT, OID) -> OID, null Strict, Volatile, Always, scalar(session), implementation Implementation::Session(SessionFunction::LoImport);
+            LO_EXPORT_OID_TEXT = 765: lo_export(OID, TEXT) -> INT4, null Strict, Volatile, Always, scalar(session), implementation Implementation::Session(SessionFunction::LoExport);
+            MAKEACLITEM = 1365: makeaclitem(OID, OID, TEXT, BOOL) -> ACLITEM, null Strict, Immutable, Always, scalar(session), implementation Implementation::Session(SessionFunction::MakeAclItem);
+            PG_INPUT_IS_VALID = 6210: pg_input_is_valid(TEXT, TEXT) -> BOOL, null Strict, Stable, Always, scalar(session), implementation Implementation::Session(SessionFunction::InputIsValid);
+            PG_INPUT_ERROR_INFO = 6211: pg_input_error_info(TEXT, TEXT) -> RECORD, null Strict, Stable, Always, scalar(session), implementation Implementation::Session(SessionFunction::InputErrorInfo);
+            BRIN_SUMMARIZE_RANGE = 3999: brin_summarize_range(REGCLASS, INT8) -> INT4, null Strict, Volatile, Always, scalar(session), implementation Implementation::Session(SessionFunction::BrinSummarize);
+            BRIN_DESUMMARIZE_RANGE = 4014: brin_desummarize_range(REGCLASS, INT8) -> VOID, null Strict, Volatile, Always, scalar(session), implementation Implementation::Session(SessionFunction::BrinDesummarize);
+            LO_CREATE = 715: lo_create(OID) -> OID, null Strict, Volatile, Always, scalar(session), implementation Implementation::Session(SessionFunction::LoCreate);
+            LO_UNLINK = 964: lo_unlink(OID) -> INT4, null Strict, Volatile, Always, scalar(session), implementation Implementation::Session(SessionFunction::LoUnlink);
+            HAS_LARGEOBJECT_PRIVILEGE_NAME_OID_TEXT = 6348: has_largeobject_privilege(NAME, OID, TEXT) -> BOOL, null Strict, Stable, Always, scalar(session), implementation Implementation::Session(SessionFunction::LargeObjectPrivilege);
+            HAS_LARGEOBJECT_PRIVILEGE_OID_TEXT = 6349: has_largeobject_privilege(OID, TEXT) -> BOOL, null Strict, Stable, Always, scalar(session), implementation Implementation::Session(SessionFunction::LargeObjectPrivilege);
+            HAS_LARGEOBJECT_PRIVILEGE_OID_OID_TEXT = 6350: has_largeobject_privilege(OID, OID, TEXT) -> BOOL, null Strict, Stable, Always, scalar(session), implementation Implementation::Session(SessionFunction::LargeObjectPrivilege);
+            HAS_LANGUAGE_PRIVILEGE_NAME_TEXT_TEXT = 2262: has_language_privilege(NAME, TEXT, TEXT) -> BOOL, null Strict, Stable, Always, scalar(session), implementation Implementation::Session(SessionFunction::LanguagePrivilege);
+            HAS_LANGUAGE_PRIVILEGE_NAME_OID_TEXT = 2263: has_language_privilege(NAME, OID, TEXT) -> BOOL, null Strict, Stable, Always, scalar(session), implementation Implementation::Session(SessionFunction::LanguagePrivilege);
+            HAS_LANGUAGE_PRIVILEGE_OID_TEXT_TEXT = 2264: has_language_privilege(OID, TEXT, TEXT) -> BOOL, null Strict, Stable, Always, scalar(session), implementation Implementation::Session(SessionFunction::LanguagePrivilege);
+            HAS_LANGUAGE_PRIVILEGE_OID_OID_TEXT = 2265: has_language_privilege(OID, OID, TEXT) -> BOOL, null Strict, Stable, Always, scalar(session), implementation Implementation::Session(SessionFunction::LanguagePrivilege);
+            HAS_LANGUAGE_PRIVILEGE_TEXT_TEXT = 2266: has_language_privilege(TEXT, TEXT) -> BOOL, null Strict, Stable, Always, scalar(session), implementation Implementation::Session(SessionFunction::LanguagePrivilege);
+            HAS_LANGUAGE_PRIVILEGE_OID_TEXT = 2267: has_language_privilege(OID, TEXT) -> BOOL, null Strict, Stable, Always, scalar(session), implementation Implementation::Session(SessionFunction::LanguagePrivilege);
             HAS_SEQUENCE_PRIVILEGE_NAME_TEXT_TEXT = 2181: has_sequence_privilege(NAME, TEXT, TEXT) -> BOOL, null Strict, Stable, Always, scalar(session), implementation Implementation::Session(SessionFunction::SequencePrivilege);
             HAS_SEQUENCE_PRIVILEGE_NAME_OID_TEXT = 2182: has_sequence_privilege(NAME, OID, TEXT) -> BOOL, null Strict, Stable, Always, scalar(session), implementation Implementation::Session(SessionFunction::SequencePrivilege);
             HAS_SEQUENCE_PRIVILEGE_OID_TEXT_TEXT = 2183: has_sequence_privilege(OID, TEXT, TEXT) -> BOOL, null Strict, Stable, Always, scalar(session), implementation Implementation::Session(SessionFunction::SequencePrivilege);

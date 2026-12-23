@@ -83,6 +83,7 @@ pub struct JsonTable<'a> {
 
 #[derive(Clone, Copy)]
 pub struct NamedTable<'a> {
+    pub columns: &'a [Node],
     pub only: bool,
     pub schema: Option<&'a Node>,
     pub name: &'a Node,
@@ -180,6 +181,7 @@ impl<'a> RelationName<'a> {
 }
 
 pub struct JoinedTable<'a> {
+    pub alias: Option<&'a Node>,
     pub kind: JoinKind,
     pub left: &'a Node,
     pub right: &'a Node,
@@ -275,6 +277,27 @@ impl Node {
         }
     }
 
+    /// An independent FROM predicate gates one update of the target, even
+    /// when several source tuples qualify. Correlated joins need row locators.
+    pub fn independent_update_from(&self) -> Option<(&Node, &Node)> {
+        let [target, source] = self.children.as_slice() else { return None };
+        if self.kind != Kind::Update || source.kind != Kind::Select {
+            return None;
+        }
+        let update = target.as_update()?;
+        let [dest] = update.sources() else { return None };
+        let [input] = query_sources(source) else { return None };
+        let dest = dest.as_named_table()?;
+        let input = input.as_named_table()?;
+        if dest.alias.unwrap_or(dest.name).as_text() == input.alias.unwrap_or(input.name).as_text()
+            || source.references_unqualified_column(&|_| true)
+            || update.assignments().any(|(_, value)| value.literal().is_none())
+        {
+            return None;
+        }
+        Some((target, source))
+    }
+
     pub fn as_update(&self) -> Option<Update<'_>> {
         if self.kind != Kind::Update
             || !self.children.iter().all(|node| {
@@ -286,6 +309,37 @@ impl Node {
             return None;
         }
         Some(Update { syntax: self })
+    }
+
+    pub fn on_conflict(&self) -> Option<Conflict<'_>> {
+        let [insert, clause] = self.children.as_slice() else { return None };
+        if self.kind != Kind::Insert || insert.kind != Kind::Insert || clause.kind != Kind::PgConflict {
+            return None;
+        }
+        let [key, action, output] = clause.children.as_slice() else { return None };
+        let constraint = key.kind == Kind::Ident;
+        let key = if constraint { key } else { key.children.first()? };
+        let action = match action.kind {
+            Kind::Select => ConflictAction::Select { lock: action.value != 0, filter: action.children.first() },
+            Kind::AssignList => {
+                let mut excluded = Vec::new();
+                let mut values = action.copy_subtree();
+                for assignment in &mut values.children {
+                    let input = &mut assignment.children[1];
+                    if let Some([table, column]) = input.column_path() {
+                        if table.as_text() == b"excluded" {
+                            let slot = excluded.len();
+                            excluded.push(column.as_text().to_vec());
+                            *input = Node::new(Kind::Parameter, vec![]).text(format!("${}", slot + 1)).value(slot as u64);
+                        }
+                    }
+                }
+                let target = Node::new(Kind::FromList, vec![insert_target(insert).copy_subtree()]);
+                ConflictAction::Update { node: Node::new(Kind::Update, vec![target, values]), excluded }
+            }
+            _ => ConflictAction::Nothing,
+        };
+        Some(Conflict { insert, key, constraint, action, returning: &output.children })
     }
 
     pub fn simple_insert_target(&self) -> Option<(NamedTable<'_>, &[Node])> {
@@ -380,11 +434,12 @@ impl Node {
         };
         if relation.kind != Kind::Relation
             || !attributes.iter().all(|node| matches!(node.kind,
-                Kind::TableAlias | Kind::TableIndexHints | Kind::Sample | Kind::Snapshot | Kind::UsePartition))
+                Kind::TableAlias | Kind::DerivedColumns | Kind::TableIndexHints | Kind::Sample | Kind::Snapshot | Kind::UsePartition))
         {
             return None;
         }
         Some(NamedTable {
+            columns: table_columns(self),
             only: self.value != 0,
             schema: relation_has_schema(relation).then(|| relation_schema(relation)),
             name: relation_name(relation),
@@ -491,6 +546,7 @@ impl Node {
             return None;
         }
         Some(JoinedTable {
+            alias: table_has_alias(self).then(|| table_alias(self)),
             kind: join_kind(self),
             left: join_left(self),
             right: join_right(self),
@@ -1471,4 +1527,18 @@ pub(crate) fn hybrid_search_table(table: &Node) -> &Node {
 
 pub(crate) fn hybrid_search_parameters(table: &Node) -> &Node {
     &table.children[1]
+}
+
+pub struct Conflict<'a> {
+    pub insert: &'a Node,
+    pub key: &'a Node,
+    pub constraint: bool,
+    pub action: ConflictAction<'a>,
+    pub returning: &'a [Node],
+}
+
+pub enum ConflictAction<'a> {
+    Update { node: Node, excluded: Vec<Vec<u8>> },
+    Select { lock: bool, filter: Option<&'a Node> },
+    Nothing,
 }

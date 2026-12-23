@@ -1,0 +1,18 @@
+--disable_query_log
+CREATE ROLE op_creator;
+GRANT CREATE ON SCHEMA public TO op_creator;
+SET ROLE op_creator;
+CREATE FUNCTION cmp_le(int,int) RETURNS boolean AS 'SELECT $1 <= $2' LANGUAGE SQL;
+CREATE OPERATOR <<< (FUNCTION = cmp_le, LEFTARG = int, RIGHTARG = int);
+RESET ROLE;
+SELECT oprOwner::regrole AS original_owner FROM pg_operator WHERE oprname='<<<';
+--error 2BP01
+DROP FUNCTION cmp_le(int,int);
+BEGIN;
+DROP OWNED BY op_creator;
+SELECT count(*) AS dropped_in_tx FROM pg_operator WHERE oprname='<<<';
+ROLLBACK;
+SELECT 1 <<< 2 AS restored_operator;
+DROP OWNED BY op_creator;
+SELECT count(*) AS remaining FROM pg_operator WHERE oprname='<<<';
+DROP ROLE op_creator;

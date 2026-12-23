@@ -134,6 +134,8 @@ pub struct JoinCondition {
     pub parent_width: usize,
     /// Direct signed equality slots for a bounded lookup on an unindexed table.
     pub lookup: Option<(Vec<InputSlot>, InputSlot)>,
+    /// Filter the build side before retaining tuples in the integer hash table.
+    pub hash_filter: Vec<Arc<PhysicalExpr>>,
     pub predicates: Vec<Arc<PhysicalExpr>>,
     pub output: JoinOutput,
     /// Number of NULLs to prepend to each unmatched right row.

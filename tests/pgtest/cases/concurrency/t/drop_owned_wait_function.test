@@ -1,0 +1,25 @@
+--disable_query_log
+CREATE ROLE old_grantee;
+CREATE ROLE new_grantee;
+CREATE FUNCTION f() RETURNS integer LANGUAGE SQL AS 'SELECT 1';
+REVOKE EXECUTE ON FUNCTION f() FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION f() TO old_grantee;
+--source include/ddl_sessions.inc
+BEGIN;
+DROP OWNED BY old_grantee;
+--switch waiter
+--send
+GRANT EXECUTE ON FUNCTION f() TO new_grantee;
+--source include/wait_for_ddl_lock.inc
+SET LOCAL lock_timeout='3s';
+CREATE TABLE unrelated(i int);
+COMMIT;
+--switch waiter
+--error XX000
+--reap
+--switch default
+DROP ROLE old_grantee;
+DROP FUNCTION f();
+DROP ROLE new_grantee;
+SELECT count(*) AS rows_left FROM unrelated;
+DROP TABLE unrelated;

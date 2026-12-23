@@ -16,6 +16,7 @@
 //! Only a direct ADMIN grant can support a downstream grantor.
 
 use super::role::SUPERUSER;
+use catalog_storage::ObjectLockMode;
 use super::*;
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -33,6 +34,14 @@ pub enum MembershipChange {
         options: MemberOptions,
         cascade: bool,
     },
+}
+
+pub struct MembershipRequest<'a> {
+    pub roles: &'a [&'a str],
+    pub members: &'a [&'a str],
+    pub change: MembershipChange,
+    pub grantor: Option<&'a str>,
+    pub group: bool,
 }
 
 pub enum MembershipNotice {
@@ -81,6 +90,13 @@ impl Reader<'_> {
         path: Path,
         mut visit: impl FnMut(&Membership) -> bool,
     ) -> Result<(Vec<Oid>, Option<Oid>), Error> {
+        // The database owner has one implicit membership in this database
+        // only. It never supplies ADMIN and has no pg_auth_members row.
+        let owner = if self.db != GLOBAL {
+            self.get::<Database>(Oid(self.db.0))?.map(|db| db.datdba)
+        } else {
+            None
+        };
         let mut queue = vec![start];
         let mut seen = BTreeSet::from([start]);
         let mut cursor = 0;
@@ -95,18 +111,21 @@ impl Reader<'_> {
                     queue.push(edge.roleid);
                 }
             }
+            if owner == Some(member) && seen.insert(Role::DATABASE_OWNER) {
+                queue.push(Role::DATABASE_OWNER);
+            }
         }
         Ok((queue, None))
     }
 
     fn reaches(self, member: Oid, role: Oid, path: Path) -> Result<bool, Error> {
-        Ok(member == role
-            || self
-                .walk_roles(member, path, |edge| {
-                    edge.roleid == role && path.follows(edge)
-                })?
-                .1
-                .is_some())
+        if member == role {
+            return Ok(true);
+        }
+        let (visited, found) = self.walk_roles(member, path, |edge| {
+            edge.roleid == role && path.follows(edge)
+        })?;
+        Ok(found.is_some() || (role == Role::DATABASE_OWNER && visited.contains(&role)))
     }
 
     pub(crate) fn inherits(self, member: Oid, role: Oid) -> Result<bool, Error> {
@@ -169,7 +188,8 @@ impl Reader<'_> {
             for id in [row.roleid, row.member, row.grantor] {
                 self.require::<Role>(id)?;
             }
-            if self.reaches(row.roleid, row.member, Path::Member)? {
+            if row.roleid == Role::DATABASE_OWNER || row.member == Role::DATABASE_OWNER
+                || self.reaches(row.roleid, row.member, Path::Member)? {
                 return Err(Error::InvalidCatalog);
             }
             if let Some(edge) = row.grant_dependency() {
@@ -222,6 +242,9 @@ impl Writer<'_> {
         let mut rows = Grants::new();
         for &name in admins.iter().chain(members) {
             let member = self.read.role_id(name)?;
+            if member == Role::DATABASE_OWNER {
+                return Err(Error::DatabaseOwnerMember);
+            }
             if let std::collections::btree_map::Entry::Vacant(slot) =
                 rows.entry((member, SUPERUSER))
             {
@@ -241,6 +264,9 @@ impl Writer<'_> {
         let mut seen = BTreeSet::new();
         for &name in parents {
             let parent = self.read.role_id(name)?;
+            if parent == Role::DATABASE_OWNER {
+                return Err(Error::DatabaseOwnerTarget);
+            }
             if !seen.insert(parent) {
                 continue;
             }
@@ -250,7 +276,7 @@ impl Writer<'_> {
                     return Err(Error::MembershipCycle(role.rolname.clone(), member.rolname));
                 }
             }
-            self.insert(&Membership {
+            self.insert_membership(&Membership {
                 oid: self.oid()?,
                 roleid: parent,
                 member: role.oid,
@@ -260,42 +286,136 @@ impl Writer<'_> {
                 set_option: 1,
             })?;
         }
-        self.save_grants(Grants::new(), rows)
+        for row in rows.values() {
+            self.insert_membership(row)?;
+        }
+        Ok(())
     }
 
-    pub(super) fn remove_membership(self, row: &Membership) -> Result<(), Error> {
+    fn insert_membership(self, row: &Membership) -> Result<(), Error> {
+        self.insert(row)?;
+        if let Some(edge) = row.grant_dependency() {
+            self.insert(&edge)?;
+        }
+        Ok(())
+    }
+
+    fn delete_membership(self, row: &Membership) -> Result<(), Error> {
         if let Some(edge) = row.grant_dependency() {
             self.remove(&edge)?;
         }
         self.remove(row)
     }
 
-    pub(super) fn revoke_memberships_by(self, grantors: &BTreeSet<Oid>) -> Result<(), Error> {
-        // DROP OWNED deletes grant records by grantor, not a recursive
-        // REVOKE of the admin option from each recipient.
-        for &id in grantors {
-            for row in self.read.children::<Membership>(Oid(6302), id)? {
-                self.remove_membership(&row)?;
-            }
+    pub(super) fn revoke_memberships_by(self, grantor: Oid) -> Result<(), Error> {
+        // DROP OWNED removes grants by grantor, not the recipient's downstream grants.
+        let mut changes = MembershipWrites::default();
+        for row in self.read.children::<Membership>(Oid(6302), grantor)? {
+            changes.remove(row);
         }
-        Ok(())
+        changes.lock(self)?.apply(self)
+    }
+}
+
+/// One write set for explicit grants, cascading revokes and role cleanup.
+/// Only changes to existing rows need a version check. Lock them in OID order
+/// across the whole batch, before entering the shared catalog writer section.
+#[derive(Default)]
+pub(super) struct MembershipWrites {
+    existing: BTreeMap<Oid, (Membership, Option<Membership>)>,
+    inserts: Vec<Membership>,
+}
+
+pub(super) struct LockedMemberships(MembershipWrites);
+
+impl MembershipWrites {
+    fn remove(&mut self, row: Membership) {
+        self.existing.insert(row.oid, (row, None));
     }
 
-    fn save_grants(self, mut old: Grants, new: Grants) -> Result<(), Error> {
+    fn extend(&mut self, mut old: Grants, new: Grants) {
         for (key, row) in new {
-            if let Some(before) = old.remove(&key) {
-                if before != row {
-                    self.change(Some(&before), Some(&row))?;
+            match old.remove(&key) {
+                Some(before) if before != row => {
+                    self.existing.insert(before.oid, (before, Some(row)));
                 }
-            } else {
-                self.insert(&row)?;
-                if let Some(edge) = row.grant_dependency() {
-                    self.insert(&edge)?;
+                Some(_) => {}
+                None => self.inserts.push(row),
+            }
+        }
+        for row in old.into_values() {
+            self.remove(row);
+        }
+    }
+
+    pub(super) fn for_drop(read: Reader<'_>, dropping: &BTreeSet<Oid>) -> Result<Self, Error> {
+        let mut changes = Self::default();
+        for &id in dropping {
+            for index in [Oid(2694), Oid(2695)] {
+                for row in read.children::<Membership>(index, id)? {
+                    changes.remove(row);
                 }
             }
         }
-        for row in old.values() {
-            self.remove_membership(row)?;
+        Ok(changes)
+    }
+
+    pub(super) fn is_empty(&self) -> bool {
+        self.existing.is_empty() && self.inserts.is_empty()
+    }
+
+    pub(super) fn contains(&self, oid: Oid) -> bool {
+        self.existing.contains_key(&oid)
+    }
+
+    pub(super) fn lock(self, writer: Writer<'_>) -> Result<LockedMemberships, Error> {
+        for &id in self.existing.keys() {
+            writer.lock_catalog_row(Membership::DEF.tablet(GLOBAL), id)?;
+        }
+        Ok(LockedMemberships(self))
+    }
+}
+
+impl LockedMemberships {
+    // Existing rows are version-locked. A revoke cannot create a cycle,
+    // and its target lock already protects paths crossing the removed edge.
+    fn protect_grants(&self, tx: &dyn Edit) -> error::Result<()> {
+        let inserts = &self.0.inserts;
+        if inserts.is_empty() {
+            return Ok(());
+        }
+        let grantors = inserts.iter().map(|row| row.grantor).collect::<BTreeSet<_>>();
+        for id in grantors {
+            if id != SUPERUSER {
+                lock_or_retry(tx, role::role_object(id)?, ObjectLockMode::AccessShare)?;
+            }
+        }
+        let parents = inserts.iter().map(|r| r.roleid).collect();
+        let members = inserts.iter().map(|r| r.member).collect();
+        lock_membership_paths(tx, &parents, &members)
+    }
+
+    pub(super) fn apply(self, writer: Writer<'_>) -> Result<(), Error> {
+        for (before, after) in self.0.existing.into_values() {
+            match after {
+                Some(row) => writer.change(Some(&before), Some(&row))?,
+                None => writer.delete_membership(&before)?,
+            }
+        }
+        // Only decide cycles after serialization. A pending grant can close
+        // a path across databases, and a pending revoke can break one.
+        for row in self.0.inserts {
+            // A member or grantor may have disappeared while other rows
+            // were being locked. Never resolve a replacement by name.
+            for id in [row.member, row.grantor] {
+                writer.read.get::<Role>(id)?.ok_or(Error::ConcurrentRoleDrop(id))?;
+            }
+            if writer.read.reaches(row.roleid, row.member, Path::Member)? {
+                let role = writer.read.require::<Role>(row.roleid)?;
+                let member = writer.read.require::<Role>(row.member)?;
+                return Err(Error::MembershipCycle(role.rolname, member.rolname));
+            }
+            writer.insert_membership(&row)?;
         }
         Ok(())
     }
@@ -368,120 +488,224 @@ impl Reader<'_> {
     }
 }
 
-impl ClusterEdit<'_> {
-    pub fn change_memberships(
-        &self,
-        actor: Oid,
-        roles: &[&str],
-        members: &[&str],
-        change: MembershipChange,
-        explicit: Option<&str>,
-        group: bool,
-    ) -> Result<Vec<MembershipNotice>, Error> {
-        let writer = self.shared();
-        let read = writer.read;
-        let mut notices = Vec::new();
-        let mut targets = BTreeSet::new();
-        let members = members
-            .iter()
-            .map(|&name| Ok((name, read.role_id(name)?)))
+/// Bind identities and check grantors before waiting, as in AddRoleMems
+/// and DelRoleMems. Only targets serialize changes to their ADMIN paths.
+struct BoundMemberships<'a> {
+    targets: Vec<(Role, Oid)>,
+    members: Vec<(&'a str, Oid)>,
+    target_ids: BTreeSet<Oid>,
+    change: MembershipChange,
+}
+
+impl<'a> MembershipRequest<'a> {
+    fn bind(self, read: Reader<'_>, actor: Oid) -> Result<BoundMemberships<'a>, Error> {
+        let members = self.members.iter().map(|&name| Ok((name, read.role_id(name)?)))
             .collect::<Result<Vec<_>, Error>>()?;
-        for &name in roles {
-            let role = read.require::<Role>(read.role_id(name)?)?;
-            if !targets.insert(role.oid) {
-                continue;
-            }
-            let granting = matches!(change, MembershipChange::Grant(_));
-            let grantor = read.grantor(actor, &role, explicit, granting, group)?;
-            let by = read.require::<Role>(grantor)?.rolname;
-            let old: Grants = read
-                .children::<Membership>(Oid(2694), role.oid)?
-                .into_iter()
-                .map(|row| ((row.member, row.grantor), row))
-                .collect();
-            let mut rows = old.clone();
-            if let MembershipChange::Grant(options) = change {
-                for &(member_name, member) in &members {
-                    if read.reaches(role.oid, member, Path::Member)? {
-                        return Err(Error::MembershipCycle(name.into(), member_name.into()));
-                    }
+        let mut targets = Vec::new();
+        let mut target_ids = BTreeSet::new();
+        let granting = matches!(self.change, MembershipChange::Grant(_));
+        for &name in self.roles {
+            let id = read.role_id(name)?;
+            if target_ids.insert(id) {
+                if granting && id == Role::DATABASE_OWNER {
+                    return Err(Error::DatabaseOwnerTarget);
                 }
-                // Simulate withdrawing every recipient's grants. The grantor
-                // must still be entitled to grant ADMIN without those paths.
-                if options.admin == Some(true) && grantor != SUPERUSER {
-                    let mut remaining = old.clone();
-                    for &(_, member) in &members {
-                        remaining.retain(|&(m, _), _| m != member);
-                        revoke_downstream(&mut remaining, member, true)?;
-                        if member == SUPERUSER {
-                            return Err(Error::CircularAdminGrant);
-                        }
-                    }
-                    if !remaining
-                        .values()
-                        .any(|m| m.member == grantor && m.admin_option != 0)
-                    {
+                let role = read.require::<Role>(id)?;
+                let grantor = read.grantor(actor, &role, self.grantor, granting, self.group)?;
+                targets.push((role, grantor));
+            }
+        }
+        if granting && members.iter().any(|(_, id)| *id == Role::DATABASE_OWNER) {
+            return Err(Error::DatabaseOwnerMember);
+        }
+        Ok(BoundMemberships { targets, members, target_ids, change: self.change })
+    }
+}
+
+// Adding member -> parent changes the outgoing edges of member. Protect
+// that vertex and every vertex whose outgoing edges the cycle check reads.
+// A concurrent extension of a path must therefore share a role lock with us,
+// even if the two new edges have disjoint endpoints in different databases.
+fn lock_membership_paths(
+    tx: &dyn Edit, parents: &BTreeSet<Oid>, members: &BTreeSet<Oid>,
+) -> error::Result<()> {
+    let mut locked = BTreeSet::new();
+    let mut needed = members.clone();
+    loop {
+        // A new role with only parents cannot connect two existing paths.
+        if members.is_empty() {
+            needed.extend(parents);
+        } else {
+            let snapshot = tx.view()?;
+            let read = ClusterCatalog.shared(snapshot.as_ref());
+            for &parent in parents {
+                needed.extend(read.walk_roles(parent, Path::Member, |_| false)?.0);
+            }
+        }
+        // A writer may have committed between traversal and acquisition.
+        // Finish only when a fresh traversal is covered by locks we hold.
+        if needed.is_subset(&locked) {
+            return Ok(());
+        }
+        for &id in needed.difference(&locked) {
+            lock_or_retry(tx, role::role_object(id)?, ObjectLockMode::ShareUpdateExclusive)?;
+        }
+        locked.append(&mut needed);
+    }
+}
+
+impl DatabaseCatalog<'_> {
+    pub fn lock_role_creation(
+        &self, tx: &impl catalog_storage::SchemaChange, actor: Oid, definition: &RoleDefinition<'_>,
+    ) -> error::Result<()> {
+        // The unique name index handles concurrent creates. Initial grants
+        // reference existing roles, never the shared settings catalog.
+        if definition.parents.is_empty() && definition.members.is_empty() && definition.admins.is_empty() {
+            return Ok(());
+        }
+        let initial = tx.view()?;
+        let read = ClusterCatalog.shared(initial.as_ref());
+        // Check the creator and name before looking up or waiting for any member.
+        read.check_role_creation(actor, definition.name)?;
+        let parents = definition.parents.iter().map(|name| read.role_id(name)).collect::<Result<_, _>>()?;
+        let members = definition.admins.iter().chain(&definition.members)
+            .map(|name| read.role_id(name)).collect::<Result<_, _>>()?;
+        with_lock_retry(tx, || lock_membership_paths(tx, &parents, &members))?;
+        let current = tx.view()?;
+        let read = ClusterCatalog.shared(current.as_ref());
+        for &id in parents.union(&members) {
+            read.get::<Role>(id)?.ok_or(Error::ConcurrentRoleDrop(id))?;
+        }
+        Ok(())
+    }
+
+    pub fn change_memberships(
+        &self, tx: &impl catalog_storage::SchemaChange, actor: Oid, request: MembershipRequest<'_>,
+    ) -> error::Result<Vec<MembershipNotice>> {
+        let initial = tx.view()?;
+        let bound = request.bind(ClusterCatalog.shared(initial.as_ref()), actor)?;
+        let (locked, notices) = with_lock_retry(tx, || {
+            let edit = ClusterCatalog.edit(tx, initial.as_ref());
+            for &id in &bound.target_ids {
+                edit.lock_role(id, ObjectLockMode::ShareUpdateExclusive)?;
+            }
+            let current = tx.view()?;
+            let edit = ClusterCatalog.edit(tx, current.as_ref());
+            let writer = edit.shared();
+            for id in bound.target_ids.iter().copied()
+                .chain(bound.members.iter().map(|&(_, id)| id))
+                .chain(bound.targets.iter().map(|&(_, grantor)| grantor))
+            {
+                writer.read.get::<Role>(id)?.ok_or(Error::ConcurrentRoleDrop(id))?;
+            }
+            let mut changes = MembershipWrites::default();
+            let mut notices = Vec::new();
+            for (role, grantor) in &bound.targets {
+                writer.plan_memberships(role, *grantor, &bound.members, bound.change, &mut changes, &mut notices)?;
+            }
+            let locked = changes.lock(writer)?;
+            locked.protect_grants(tx)?;
+            Ok((locked, notices))
+        })?;
+
+        let current = tx.view()?;
+        let edit = ClusterCatalog.edit(tx, current.as_ref());
+        let writer = edit.shared();
+        locked.apply(writer)?;
+        Ok(notices)
+    }
+}
+
+impl Writer<'_> {
+    fn plan_memberships(
+        self, role: &Role, grantor: Oid, members: &[(&str, Oid)], change: MembershipChange,
+        changes: &mut MembershipWrites, notices: &mut Vec<MembershipNotice>,
+    ) -> Result<(), Error> {
+        let name = role.rolname.as_str();
+        let read = self.read;
+        let by = read.require::<Role>(grantor)?.rolname;
+        let old: Grants = read
+            .children::<Membership>(Oid(2694), role.oid)?
+            .into_iter()
+            .map(|row| ((row.member, row.grantor), row))
+            .collect();
+        let mut rows = old.clone();
+        if let MembershipChange::Grant(options) = change {
+            // Simulate withdrawing every recipient's grants. The grantor
+            // must still be entitled to grant ADMIN without those paths.
+            if options.admin == Some(true) && grantor != SUPERUSER {
+                let mut remaining = old.clone();
+                for &(_, member) in members {
+                    remaining.retain(|&(m, _), _| m != member);
+                    revoke_downstream(&mut remaining, member, true)?;
+                    if member == SUPERUSER {
                         return Err(Error::CircularAdminGrant);
                     }
                 }
+                if !remaining
+                    .values()
+                    .any(|m| m.member == grantor && m.admin_option != 0)
+                {
+                    return Err(Error::CircularAdminGrant);
+                }
             }
-            for &(member_name, member) in &members {
-                let key = (member, grantor);
-                match change {
-                    MembershipChange::Grant(options) => {
-                        let mut next = match rows.get(&key) {
-                            Some(row) => row.clone(),
-                            None => Membership {
-                                oid: writer.oid()?,
-                                roleid: role.oid,
-                                member,
-                                grantor,
-                                admin_option: 0,
-                                inherit_option: read.require::<Role>(member)?.rolinherit,
-                                set_option: 1,
-                            },
-                        };
-                        if let Some(value) = options.inherit {
-                            next.inherit_option = value.into();
-                        }
-                        if let Some(value) = options.set {
-                            next.set_option = value.into();
-                        }
-                        if let Some(value) = options.admin {
-                            next.admin_option = value.into();
-                        }
-                        if rows.get(&key) == Some(&next) {
-                            notices.push(MembershipNotice::AlreadyGranted(format!(
-                                r#"role "{member_name}" has already been granted membership in role "{name}" by role "{by}""#)));
-                        }
-                        rows.insert(key, next);
+        }
+        for &(member_name, member) in members {
+            let key = (member, grantor);
+            match change {
+                MembershipChange::Grant(options) => {
+                    let mut next = match rows.get(&key) {
+                        Some(row) => row.clone(),
+                        None => Membership {
+                            oid: self.oid()?,
+                            roleid: role.oid,
+                            member,
+                            grantor,
+                            admin_option: 0,
+                            inherit_option: read.require::<Role>(member)?.rolinherit,
+                            set_option: 1,
+                        },
+                    };
+                    if let Some(value) = options.inherit {
+                        next.inherit_option = value.into();
                     }
-                    MembershipChange::Revoke { options, cascade } => {
-                        let Some(row) = rows.get_mut(&key) else {
-                            notices.push(MembershipNotice::NotGranted(format!(
-                                r#"role "{member_name}" has not been granted membership in role "{name}" by role "{by}""#)));
-                            continue;
-                        };
-                        if options.inherit.is_some() {
-                            row.inherit_option = 0;
-                        } else if options.set.is_some() {
-                            row.set_option = 0;
+                    if let Some(value) = options.set {
+                        next.set_option = value.into();
+                    }
+                    if let Some(value) = options.admin {
+                        next.admin_option = value.into();
+                    }
+                    if rows.get(&key) == Some(&next) {
+                        notices.push(MembershipNotice::AlreadyGranted(format!(
+                            r#"role "{member_name}" has already been granted membership in role "{name}" by role "{by}""#)));
+                    }
+                    rows.insert(key, next);
+                }
+                MembershipChange::Revoke { options, cascade } => {
+                    let Some(row) = rows.get_mut(&key) else {
+                        notices.push(MembershipNotice::NotGranted(format!(
+                            r#"role "{member_name}" has not been granted membership in role "{name}" by role "{by}""#)));
+                        continue;
+                    };
+                    if options.inherit.is_some() {
+                        row.inherit_option = 0;
+                    } else if options.set.is_some() {
+                        row.set_option = 0;
+                    } else {
+                        let admin = row.admin_option != 0;
+                        if options.admin.is_some() {
+                            row.admin_option = 0;
                         } else {
-                            let admin = row.admin_option != 0;
-                            if options.admin.is_some() {
-                                row.admin_option = 0;
-                            } else {
-                                rows.remove(&key);
-                            }
-                            if admin {
-                                revoke_downstream(&mut rows, member, cascade)?;
-                            }
+                            rows.remove(&key);
+                        }
+                        if admin {
+                            revoke_downstream(&mut rows, member, cascade)?;
                         }
                     }
                 }
             }
-            writer.save_grants(old, rows)?;
         }
-        Ok(notices)
+        changes.extend(old, rows);
+        Ok(())
     }
 }

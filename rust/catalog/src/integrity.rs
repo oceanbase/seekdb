@@ -31,15 +31,21 @@ impl Reader<'_> {
             ensure(role.rolname == name && role.rolsuper == 0 && role.rolinherit == 1 && role.rolcanlogin == 0)?;
         }
         for role in self.all::<Role>()? {
+            ensure([
+                role.rolsuper, role.rolinherit, role.rolcreaterole, role.rolcreatedb,
+                role.rolcanlogin, role.rolreplication, role.rolbypassrls,
+            ].into_iter().all(|flag| matches!(flag, 0 | 1)))?;
+            ensure((-1..=i64::from(i32::MAX)).contains(&role.rolconnlimit))?;
             if role.oid != root.oid && !Role::BUILTINS.iter().any(|(id, _)| role.oid == *id) {
-                ensure(role.oid >= Oid(crate::FIRST) && matches!(role.rolsuper, 0 | 1))?;
+                ensure(role.oid >= Oid(crate::FIRST))?;
                 crate::check_name(&role.rolname)?;
             }
         }
         self.verify_memberships(&mut owners)?;
         for db in self.all::<Database>()? {
             self.verify_acl(&db)?;
-            ensure(db.datdba == Oid(10) && db.datallowconn == 1)?;
+            self.require::<Role>(db.datdba)?;
+            ensure(db.datallowconn == 1)?;
             let slot = owners
                 .iter()
                 .position(|d| d._key == i64::from(db.oid))
@@ -88,6 +94,8 @@ impl Reader<'_> {
                     id if id == Class::DEF.oid => local.acl_roles(&local.require::<Class>(edge.objid)?)?,
                     id if id == Namespace::DEF.oid => local.acl_roles(&local.require::<Namespace>(edge.objid)?)?,
                     id if id == DefaultAcl::DEF.oid => local.acl_roles(&local.require::<DefaultAcl>(edge.objid)?)?,
+                    id if id == Language::DEF.oid => local.acl_roles(&local.require::<Language>(edge.objid)?)?,
+                    id if id == LargeObject::DEF.oid => local.acl_roles(&local.require::<LargeObjectMetadata>(edge.objid)?)?,
                     id if id == Proc::DEF.oid => local.acl_roles(&local.require::<Proc>(edge.objid)?)?,
                     id if id == TypeDefinition::DEF.oid => local.acl_roles(&local.require::<TypeDefinition>(edge.objid)?)?,
                     _ => return Err(Error::InvalidCatalog),
@@ -99,6 +107,7 @@ impl Reader<'_> {
                 id if id == DefaultAcl::DEF.oid => local.require::<DefaultAcl>(edge.objid)?.owner_dependency(edge.dbid),
                 id if id == Namespace::DEF.oid => local.require::<Namespace>(edge.objid)?.owner_dependency(edge.dbid),
                 id if id == Class::DEF.oid => local.require::<Class>(edge.objid)?.owner_dependency(edge.dbid),
+                id if id == LargeObject::DEF.oid => local.require::<LargeObjectMetadata>(edge.objid)?.owner_dependency(edge.dbid),
                 id if id == Proc::DEF.oid => local.require::<Proc>(edge.objid)?.owner_dependency(edge.dbid),
                 id if id == TypeDefinition::DEF.oid => {
                     let ty = local.require::<TypeDefinition>(edge.objid)?;
@@ -108,6 +117,7 @@ impl Reader<'_> {
                         ty.owner_dependency(edge.dbid)
                     }
                 }
+                id if id == Operator::DEF.oid => local.require::<Operator>(edge.objid)?.owner_dependency(edge.dbid),
                 id if id == Statistics::DEF.oid => local.require::<Statistics>(edge.objid)?.owner_dependency(edge.dbid),
                 id if id == Publication::DEF.oid => local.require::<Publication>(edge.objid)?.owner_dependency(edge.dbid),
                 _ => return Err(Error::InvalidCatalog),
@@ -170,7 +180,7 @@ impl Reader<'_> {
         for cast in self.all::<Cast>()?.into_iter().filter(|c| c.oid >= Oid(FIRST)) {
             self.require::<TypeDefinition>(cast.castsource)?;
             self.require::<TypeDefinition>(cast.casttarget)?;
-            ensure(cast.validate_function(&self.require::<Proc>(cast.castfunc)?).is_ok())?;
+            ensure(cast.validate_function(self, &self.require::<Proc>(cast.castfunc)?).is_ok())?;
             for referenced in cast.references() {
                 ensure(edges.remove(&DependencyEdge {
                     dependent: cast.address(), referenced, kind: DependencyKind::Normal,
@@ -184,13 +194,24 @@ impl Reader<'_> {
             referenced,
             kind,
         };
+        for row in self.all::<Language>()? {
+            self.verify_acl(&row)?;
+        }
+        for row in self.all::<LargeObjectMetadata>()? {
+            self.verify_owner(&row)?;
+            self.verify_acl(&row)?;
+        }
+        for page in self.all::<LargeObject>()? {
+            self.require::<LargeObjectMetadata>(page.loid)?;
+            ensure(page._key == ((i64::from(page.loid) << 32) | page.pageno))?;
+        }
         for row in self.all::<DefaultAcl>()? {
             self.verify_owner(&row)?;
             self.verify_acl(&row)?;
             ensure(row.defaclacl.is_some())?;
             let kind = row.kind()?;
             if row.defaclnamespace != Oid::INVALID {
-                ensure(kind != AclKind::Schema)?;
+                ensure(!matches!(kind, AclKind::Schema | AclKind::LargeObject))?;
                 self.require::<Namespace>(row.defaclnamespace)?;
                 ensure(edges.remove(&edge(Address::whole(DefaultAcl::DEF.oid, row.oid),
                     Address::namespace(row.defaclnamespace), Auto)))?;
@@ -278,10 +299,18 @@ impl Reader<'_> {
         let mut attributes = 0;
         let mut views = 0;
         let mut toast = BTreeMap::new();
-        for owner in classes.values().filter(|class| class.reltoastrelid != Oid::INVALID) {
-            ensure(owner.relkind == "r" && toast.insert(owner.reltoastrelid, owner).is_none())?;
-        }
         let first = Oid(FIRST);
+        // Bootstrap verifies every seeded tuple. Limit the inventory exception
+        // to the exact built-in TOAST relations and their paired indexes.
+        let shared_toast: Vec<_> = TABLES.iter()
+            .filter_map(|d| edit::toast::Toast::shared_oids(d.oid)).collect();
+        for owner in classes.values().filter(|class| class.reltoastrelid != Oid::INVALID) {
+            if owner.oid < first {
+                ensure(edit::toast::Toast::shared_oids(owner.oid).is_some_and(|(oid, _)| oid == owner.reltoastrelid))?;
+            } else {
+                ensure(matches!(owner.relkind.as_str(), "r" | "m") && toast.insert(owner.reltoastrelid, owner).is_none())?;
+            }
+        }
         for c in classes.values() {
             attributes += usize::try_from(c.relnatts)?;
             for mut attr in c.system_attributes() {
@@ -293,9 +322,11 @@ impl Reader<'_> {
                     self.verify_column_grants(c, &stored)?;
                 }
             }
-            ensure(c.relhasrules == i64::from(c.relkind == "v"))?;
+            ensure(c.relhasrules == i64::from(matches!(c.relkind.as_str(), "v" | "m")))?;
+            ensure(c.relispopulated != 0 || c.relkind == "m")?;
             if c.oid < first {
-                ensure(TABLES.iter().any(|d| d.includes(c.oid)) || SystemView::from_oid(c.oid).is_some())?;
+                ensure(TABLES.iter().any(|d| d.includes(c.oid)) || SystemView::from_oid(c.oid).is_some()
+                    || shared_toast.iter().any(|&(table, index)| c.oid == table || c.oid == index))?;
                 continue;
             }
             self.verify_acl(c)?;
@@ -366,7 +397,7 @@ impl Reader<'_> {
                     && c.reltype == Oid::INVALID && c.relnatts == 3 && self.attributes(c.oid)? == sequence.attributes()?)?;
                 continue;
             }
-            ensure(matches!(c.relkind.as_str(), "r" | "p" | "v" | "c") && c.reltype >= first)?;
+            ensure(matches!(c.relkind.as_str(), "r" | "m" | "p" | "v" | "c") && c.reltype >= first)?;
             let row = self.require::<TypeDefinition>(c.reltype)?;
             let mut expected = c.row_type();
             expected.typarray = row.typarray;
@@ -401,30 +432,32 @@ impl Reader<'_> {
                 }
                 continue;
             }
-            if c.relkind == "v" {
+            if matches!(c.relkind.as_str(), "v" | "m") {
                 views += 1;
-                ensure(c.relfilenode.0 == 0 && c.relhasindex == 0)?;
                 let (query, dependencies) = self.view_definition(c)?;
                 for dependency in dependencies {
                     ensure(edges.remove(&dependency))?;
                 }
                 ensure(query.projection.len() == usize::try_from(c.relnatts)?)?;
-                let attrs = self.attributes(c.oid)?;
-                ensure(attrs.len() == query.projection.len())?;
-                for (i, target) in query.projection.iter().enumerate() {
-                    // ALTER VIEW RENAME COLUMN changes pg_attribute, not the SELECT target.
-                    let mut expected = Attribute::view_output(c.oid, i, target)?;
-                    check_name(&attrs[i].attname)?;
-                    expected.attname.clone_from(&attrs[i].attname);
-                    expected.attacl.clone_from(&attrs[i].attacl);
-                    self.verify_column_grants(c, &attrs[i])?;
-                    if attrs[i].atthasdef != 0 {
-                        expected.atthasdef = 1;
-                        ensure(defaults.insert((c.oid, expected.attnum)))?;
+                if c.relkind == "v" {
+                    ensure(c.relfilenode.0 == 0 && c.relhasindex == 0)?;
+                    let attrs = self.attributes(c.oid)?;
+                    ensure(attrs.len() == query.projection.len())?;
+                    for (i, target) in query.projection.iter().enumerate() {
+                        // ALTER VIEW RENAME COLUMN changes pg_attribute, not the SELECT target.
+                        let mut expected = Attribute::view_output(c.oid, i, target)?;
+                        check_name(&attrs[i].attname)?;
+                        expected.attname.clone_from(&attrs[i].attname);
+                        expected.attacl.clone_from(&attrs[i].attacl);
+                        self.verify_column_grants(c, &attrs[i])?;
+                        if attrs[i].atthasdef != 0 {
+                            expected.atthasdef = 1;
+                            ensure(defaults.insert((c.oid, expected.attnum)))?;
+                        }
+                        ensure(attrs[i] == expected)?;
                     }
-                    ensure(attrs[i] == expected)?;
+                    continue;
                 }
-                continue;
             }
             let schema = self.column_schema(c)?;
             if c.relkind == "p" {
@@ -579,6 +612,18 @@ impl Reader<'_> {
             ensure(edges.remove(&edge(address, Address::whole(Publication::DEF.oid, entry.pnpubid), Auto)))?;
             ensure(edges.remove(&edge(address, Address::namespace(entry.pnnspid), Auto)))?;
         }
+        for policy in self.all::<Policy>()? {
+            let table = classes.get(&policy.polrelid).ok_or(Error::InvalidCatalog)?;
+            ensure(matches!(table.relkind.as_str(), "r" | "p"))?;
+            let (conditions, refs) = crate::expression::load_expressions(
+                &self.resolver(), table.oid, &policy.polqual,
+            )?;
+            ensure(conditions.len() == 1 && (matches!(conditions[0], query::Expr::Null)
+                || conditions[0].sql_type() == Some(Oid::BOOL.sql_type())))?;
+            for dependency in policy.dependencies(&refs)? {
+                ensure(edges.remove(&dependency))?;
+            }
+        }
         for t in self.all::<Trigger>()? {
             let address = Address::whole(Trigger::DEF.oid, t.oid);
             let table = classes.get(&t.tgrelid).ok_or(Error::InvalidCatalog)?;
@@ -613,7 +658,13 @@ impl Reader<'_> {
             self.verify_owner(&p)?;
             self.require::<Namespace>(p.pronamespace)?;
             ensure(edges.remove(&edge(Address::procedure(p.oid), Address::namespace(p.pronamespace), Normal)))?;
-            if p.prorettype == sql_types::postgres::Oid::TRIGGER {
+            if p.prokind == sql_types::postgres::routines::ProcedureKind::Aggregate {
+                self.resolver().aggregate(p.oid)?;
+                let input = Oid(p.proargtypes.parse().map_err(|_| Error::InvalidCatalog)?);
+                if input >= first {
+                    ensure(edges.remove(&edge(Address::procedure(p.oid), Address::row_type(input), Normal)))?;
+                }
+            } else if p.prorettype == sql_types::postgres::Oid::TRIGGER {
                 p.trigger_source()?;
             } else {
                 let address = Address::procedure(p.oid);
@@ -931,7 +982,8 @@ impl Reader<'_> {
         for entry in self.all::<IndexEntry>()? {
             let id = entry.indexrelid;
             if id < first {
-                ensure(TABLES.iter().flat_map(|d| d.indexes).any(|i| i.oid == id))?;
+                ensure(TABLES.iter().flat_map(|d| d.indexes).any(|i| i.oid == id)
+                    || shared_toast.contains(&(entry.indrelid, id)))?;
                 continue;
             }
             ensure(indexes.remove(&id))?;
@@ -992,7 +1044,7 @@ impl Reader<'_> {
                 .parse::<i64>()
                 .map_err(|_| Error::InvalidCatalog)?;
             ensure(
-                base.relkind == "r"
+                matches!(base.relkind.as_str(), "r" | "m")
                     && base.oid >= first
                     && num > 0
                     && num <= base.relnatts
@@ -1055,20 +1107,30 @@ impl Reader<'_> {
         let descriptor = table.clone().into_descriptor()?;
         for index in &table.indexes {
             let mut keys = BTreeMap::new();
+            let mut ranges = row_store::brin::Summaries::default();
+            let brin = index.access == crate::IndexAccess::Brin;
             records(table.tablet).range(&[], None, |key, row| -> Result<()> {
                 if let Some(encoded) = descriptor
                     .index_target(index.oid)?
                     .backfill(descriptor.codec(), key, row)
                     .map_err(|_| Error::InvalidCatalog)?
                 {
-                    ensure(keys.insert(encoded.key, encoded.value.unwrap_or_else(|| key.to_vec())).is_none())?;
+                    if brin {
+                        ranges.add(key, &encoded.key).map_err(|_| Error::InvalidCatalog)?;
+                    } else {
+                        ensure(keys.insert(encoded.key, encoded.value.unwrap_or_else(|| key.to_vec())).is_none())?;
+                    }
                 }
                 Ok(())
             })?;
+            if brin {
+                keys.extend(ranges.entries().map(|(key, value)| (key.to_vec(), value.to_vec())));
+            }
             records(index.tablet).range(&[], None, |key, locator| {
                 ensure(keys.remove(key).as_deref() == Some(locator))
             })?;
-            ensure(keys.is_empty())?;
+            // Missing ranges are legal after invalidation or desummarization.
+            ensure(brin || keys.is_empty())?;
         }
         Ok(())
     }

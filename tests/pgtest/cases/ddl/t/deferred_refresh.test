@@ -1,0 +1,68 @@
+--disable_query_log
+CREATE TABLE refresh_queue ();
+CREATE TABLE event_log(n int);
+--delimiter //
+CREATE FUNCTION record_refresh() RETURNS void LANGUAGE sql AS 'INSERT INTO public.event_log VALUES (1)'//
+CREATE FUNCTION on_refresh() RETURNS trigger LANGUAGE plpgsql AS 'BEGIN PERFORM public.record_refresh(); RETURN NULL; END'//
+CREATE CONSTRAINT TRIGGER refresh_hook AFTER INSERT ON refresh_queue INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION on_refresh()//
+CREATE FUNCTION refresh_step() RETURNS bool LANGUAGE sql AS 'INSERT INTO public.refresh_queue DEFAULT VALUES; SELECT true'//
+--delimiter ;
+CREATE MATERIALIZED VIEW refresh_deferred AS SELECT refresh_step() AS flag WITH NO DATA;
+--error 42501
+REFRESH MATERIALIZED VIEW refresh_deferred;
+SELECT count(*) AS rejected FROM refresh_queue;
+BEGIN;
+SET CONSTRAINTS ALL IMMEDIATE;
+REFRESH MATERIALIZED VIEW refresh_deferred;
+COMMIT;
+SELECT count(*) AS immediate_count FROM event_log;
+BEGIN;
+INSERT INTO refresh_queue DEFAULT VALUES;
+SAVEPOINT before_insert;
+INSERT INTO refresh_queue DEFAULT VALUES;
+ROLLBACK TO before_insert;
+SELECT count(*) AS pending_count FROM event_log;
+COMMIT;
+SELECT count(*) AS committed_count FROM event_log;
+DROP MATERIALIZED VIEW refresh_deferred;
+DROP TABLE refresh_queue;
+DROP FUNCTION refresh_step(),on_refresh(),record_refresh();
+CREATE TABLE queued_values(n int);
+--delimiter //
+CREATE FUNCTION log_value() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+    INSERT INTO event_log VALUES (NEW.n);
+    RETURN NULL;
+END$$//
+CREATE CONSTRAINT TRIGGER log_insert AFTER INSERT ON queued_values INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION log_value()//
+--delimiter ;
+BEGIN;
+INSERT INTO queued_values VALUES (41), (42);
+SAVEPOINT before_third;
+INSERT INTO queued_values VALUES (43);
+ROLLBACK TO before_third;
+SELECT count(*) AS before_commit FROM event_log WHERE n > 1;
+COMMIT;
+SELECT n AS committed_value FROM event_log WHERE n > 1 ORDER BY n;
+--delimiter //
+CREATE FUNCTION enqueue_value() RETURNS int LANGUAGE sql AS 'INSERT INTO queued_values VALUES (51); SELECT 51'//
+--delimiter ;
+BEGIN;
+SELECT enqueue_value();
+SAVEPOINT before_second;
+SELECT enqueue_value();
+ROLLBACK TO before_second;
+SELECT count(*) AS before_immediate FROM event_log WHERE n=51;
+SET CONSTRAINTS ALL IMMEDIATE;
+SELECT count(*) AS after_immediate FROM event_log WHERE n=51;
+ROLLBACK;
+SELECT count(*) AS rolled_back FROM event_log WHERE n=51;
+BEGIN;
+SELECT enqueue_value();
+SELECT count(*) AS still_deferred FROM event_log WHERE n=51;
+COMMIT;
+SELECT count(*) AS after_commit FROM event_log WHERE n=51;
+DROP FUNCTION enqueue_value();
+DROP TABLE queued_values;
+DROP FUNCTION log_value();
+DROP TABLE event_log;

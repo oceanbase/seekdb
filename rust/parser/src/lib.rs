@@ -105,6 +105,7 @@ pub use block::{
     BlockTypeModifier, BlockVariableType, RaiseField, RaiseLevel, RaiseOption, RaiseSource, VariableConflict,
 };
 pub use grammar::{
+    routine_commands, RoutineCommand,
     anonymous_block, block_returning, postgres_object_name, record_body,
     RecordBody,
 };

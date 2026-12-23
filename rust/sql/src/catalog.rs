@@ -129,7 +129,7 @@ impl<F> binding::catalog::Builtins for Snapshot<'_, F> {
 
     fn operator_function(&self, schema: Option<&str>, symbol: &str,
         left: Oid, right: Oid,
-    ) -> error::Result<Option<std::sync::Arc<query::SqlFunction>>> {
+    ) -> error::Result<Option<(Oid, std::sync::Arc<query::SqlFunction>)>> {
         Ok(self.resolver.operator_function(schema, symbol, left, right)?)
     }
 

@@ -28,13 +28,9 @@ impl<S: catalog_storage::SchemaChange> Ddl<'_, S> {
     pub fn create_trigger(
         &self,
         table: TableName<'_>,
-        name: &str,
-        function: Oid,
-        event: i64,
-        arguments: &[&str],
-        transitions: catalog::TransitionNames,
+        definition: catalog::TriggerDefinition<'_>,
     ) -> error::Result<()> {
-        self.execute(|catalog| Ok(catalog.stage_trigger(table, name, function, event, arguments, transitions)?))
+        self.execute(|catalog| Ok(catalog.stage_trigger(table, definition)?))
     }
 
     pub fn drop_trigger(&self, table: TableName<'_>, name: &str) -> error::Result<bool> {
@@ -47,12 +43,20 @@ impl<S: catalog_storage::SchemaChange> Ddl<'_, S> {
         })
     }
 
+    pub fn create_aggregate(&self, name: TableName<'_>, input: Oid, state: Oid, transition: Oid) -> error::Result<()> {
+        self.execute(|catalog| Ok(catalog.stage_aggregate(name, input, state, transition)?))
+    }
+
     pub fn create_function(
         &self,
         name: TableName<'_>,
         def: FunctionDefinition,
     ) -> error::Result<()> {
         self.execute(|catalog| self.rebuild_record_indexes(catalog.stage_function(name, def)?))
+    }
+
+    pub fn change_function_owner(&self, oid: Oid, to: &str) -> error::Result<()> {
+        self.execute(|catalog| Ok(catalog.change_function_owner(oid, to)?))
     }
 
     pub fn comment_function(&self, oid: Oid, text: Option<&str>) -> error::Result<()> {

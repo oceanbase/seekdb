@@ -1,0 +1,32 @@
+--disable_query_log
+CREATE DOMAIN k_domain AS integer;
+CREATE ROLE k_owner;
+GRANT CREATE ON SCHEMA public TO k_owner;
+CREATE TABLE k_table(id int);
+ALTER TABLE k_table OWNER TO k_owner;
+REVOKE ALL ON DOMAIN k_domain FROM PUBLIC;
+SET ROLE k_owner;
+--error 42501
+CREATE INDEX k_i ON k_table ((id::k_domain));
+RESET ROLE;
+GRANT USAGE ON DOMAIN k_domain TO k_owner;
+SET ROLE k_owner;
+CREATE UNIQUE INDEX k_i ON k_table ((id::k_domain));
+INSERT INTO k_table VALUES (1);
+--error 23505
+INSERT INTO k_table VALUES (1);
+SELECT id FROM k_table;
+RESET ROLE;
+REVOKE USAGE ON DOMAIN k_domain FROM k_owner;
+SET ROLE k_owner;
+--error 42501
+CREATE INDEX k_denied ON k_table ((id::k_domain));
+--error 23505
+INSERT INTO k_table VALUES (1);
+RESET ROLE;
+--error 2BP01
+DROP DOMAIN k_domain;
+DROP TABLE k_table;
+DROP DOMAIN k_domain;
+REVOKE CREATE ON SCHEMA public FROM k_owner;
+DROP ROLE k_owner;

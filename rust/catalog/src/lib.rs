@@ -17,7 +17,7 @@ use catalog_storage::{Edit, View};
 use storage_row::TabletId;
 use std::num::NonZeroU64;
 
-pub use edit::{RangeSpec, RoleDefinition, RoleOptions, MemberOptions, MembershipChange, MembershipNotice, PrivilegeChange, SequenceAccess, AclKind, ColumnAccess};
+pub use edit::{RangeSpec, RoleDefinition, RoleOptions, MemberOptions, MembershipChange, MembershipNotice, MembershipRequest, PrivilegeChange, GrantWarning, SequenceAccess, AclKind, ColumnAccess};
 mod bootstrap;
 pub use bootstrap::UnloggedRelation;
 mod cache;
@@ -44,7 +44,7 @@ pub use records::TypeDefinition;
 mod opclass;
 pub use opclass::{IndexAccess, IndexMethod};
 mod resolve;
-pub use resolve::{Resolver, SearchPath, ResolvedRelation};
+pub use resolve::{BlockFunction, Resolver, SearchPath, ResolvedRelation};
 mod storage;
 use records::*;
 use storage::*;
@@ -53,7 +53,7 @@ pub use edit::{
     DomainCheck, DomainValidation, SchemaObject, SupportDefinition, SupportKind, PublicationOptions, PublicationTable,
     AffectedExpressions, RevisionDependencies, AttributeEdit, AttributeOperation, OperatorClassDefinition, CatalogEdit, CheckInheritance, CommentTarget, NewRelation,
     ClusterEdit, ColumnTarget, ConstraintTarget, ValidationTarget, DatabaseDrop, DependencyClosure, DropBehavior,
-    FunctionDefinition, IndexBuild, PartitionKeyRebuild, InheritedCheck, InlineIndex, ReplicaIdentity, CopiedCheck, LikeOptions, Parents, TableCopy, LockedTree, PartitionEdit,
+    FunctionDefinition, TriggerDefinition, IndexBuild, PartitionKeyRebuild, InheritedCheck, InlineIndex, ReplicaIdentity, CopiedCheck, LikeOptions, Parents, TableCopy, LockedTree, PartitionEdit,
     PersistenceChange, RecordChange, RecordIndexes, SequenceReplacement, TruncateTargets, StatisticsSample, StatisticsDefinition, StoredCheck, StoredIndex, StoredStatistics, TableChange,
     RelationOption, AttributeSetting, AttributeChange, AttributeColumn, TableDefinition, TableEdit, ViewChange,
 };
@@ -137,6 +137,8 @@ pub enum Error {
     InvalidEnumLabel(String),
     #[error("cannot drop {0} because other objects depend on it")]
     ObjectInUse(String, Vec<Dependent>),
+    #[error("could not open relation with OID {0}")]
+    CannotOpenRelation(Oid),
     #[error("invalid catalog")]
     InvalidCatalog,
     #[error("ALTER action {action} cannot be performed on relation \"{relation}\"")]
@@ -341,10 +343,16 @@ pub enum Error {
     ConstraintIndex { index: String, constraint: String, table: String },
     #[error("database already exists")]
     DatabaseExists,
+    #[error("tuple concurrently updated")]
+    TupleUpdated,
+    #[error("tuple concurrently deleted")]
+    TupleDeleted,
     #[error("database does not exist")]
     DatabaseNotFound,
     #[error("role does not exist")]
     RoleNotFound,
+    #[error("role {0} was concurrently dropped")]
+    ConcurrentRoleDrop(Oid),
     #[error("role \"{0}\" already exists")]
     RoleExists(String),
     #[error(r#"role "{0}" cannot be dropped because some objects depend on it"#)]
@@ -359,12 +367,22 @@ pub enum Error {
     LeakproofRequiresSuperuser,
     #[error("permission denied to {0}")]
     RolePermission(String, String),
+    #[error(r#"must inherit privileges of role "{0}""#)]
+    CannotGrantAs(String),
+    #[error(r#"role "pg_database_owner" cannot have explicit members"#)]
+    DatabaseOwnerTarget,
+    #[error(r#"role "pg_database_owner" cannot be a member of any role"#)]
+    DatabaseOwnerMember,
     #[error(r#"role "{0}" is a member of role "{1}""#)]
     MembershipCycle(String, String),
     #[error("ADMIN option cannot be granted back to your own grantor")]
     CircularAdminGrant,
     #[error(r#"unrecognized privilege type: "{0}""#)]
     InvalidRolePrivilege(String),
+    #[error("per-role passwords are not supported")]
+    RolePasswordUnsupported,
+    #[error(r#"language "{0}" is not trusted"#)]
+    UntrustedLanguage(String),
     #[error(r#"must be able to SET ROLE "{0}""#)]
     CannotSetRole(String),
     #[error(r#"publication "{0}" already exists"#)]
@@ -387,8 +405,14 @@ pub enum Error {
     RelationPermission(&'static str, String),
     #[error("invalid privilege type {0} for {1}")]
     InvalidRelationPrivilege(&'static str, &'static str),
-    #[error("cannot use IN SCHEMA clause when using GRANT/REVOKE ON SCHEMAS")]
-    SchemaDefaultScope,
+    #[error("cannot use IN SCHEMA clause when using GRANT/REVOKE ON {0}")]
+    DefaultScope(String),
+    #[error("large object {0} does not exist")]
+    MissingLargeObject(u32),
+    #[error("invalid large object offset or length")]
+    InvalidLargeObjectRange,
+    #[error("duplicate key value violates unique constraint \"pg_largeobject_metadata_oid_index\"")]
+    DuplicateLargeObject,
     #[error("grant options can only be granted to roles")]
     PublicGrantOption,
     #[error("grant options cannot be granted back to your own grantor")]
@@ -477,6 +501,8 @@ pub enum Error {
     NotDomain(String),
     #[error("relation has the wrong type")]
     WrongObjectType,
+    #[error("materialized view \"{0}\" has not been populated")]
+    UnpopulatedView(String),
     #[error("constraint operation is not supported")]
     UnsupportedConstraint,
     #[error("cannot truncate a table referenced in a foreign key constraint")]
@@ -538,6 +564,7 @@ fn check_name(name: &str) -> Result<()> {
 
 #[derive(Clone)]
 pub struct Table {
+    index_owner: Option<String>,
     compiler: Option<RowExpressionCompiler>,
     name: String,
     primary_name: Option<String>,

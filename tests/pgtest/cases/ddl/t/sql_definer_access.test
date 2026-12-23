@@ -1,0 +1,34 @@
+--disable_query_log
+CREATE ROLE sql_caller;
+CREATE TABLE protected_records(label varchar(20), visible boolean);
+INSERT INTO protected_records VALUES ('red',true), ('blue',false);
+CREATE FUNCTION fetch_label(boolean) RETURNS text AS 'SELECT label FROM protected_records WHERE visible = $1;' LANGUAGE sql SECURITY DEFINER;
+REVOKE ALL ON FUNCTION fetch_label(boolean) FROM PUBLIC;
+SET ROLE sql_caller;
+--disable_result_log
+--error 42501
+SELECT fetch_label(true);
+--enable_result_log
+RESET ROLE;
+GRANT EXECUTE ON FUNCTION fetch_label(boolean) TO sql_caller;
+SET ROLE sql_caller;
+SELECT fetch_label(true) AS permitted;
+SELECT current_user AS caller;
+--disable_result_log
+--error 42501
+SELECT * FROM protected_records;
+--enable_result_log
+RESET ROLE;
+BEGIN;
+REVOKE EXECUTE ON FUNCTION fetch_label(boolean) FROM sql_caller;
+SET ROLE sql_caller;
+--error 42501
+SELECT fetch_label(false);
+ROLLBACK;
+SET ROLE sql_caller;
+SELECT fetch_label(false) AS restored_execute;
+SELECT current_user AS restored_caller;
+RESET ROLE;
+DROP FUNCTION fetch_label(boolean);
+DROP TABLE protected_records;
+DROP ROLE sql_caller;

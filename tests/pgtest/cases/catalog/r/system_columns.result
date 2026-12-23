@@ -96,8 +96,15 @@ oid	0	0	26	4	0	-1	0
 rolname	0	0	19	64	0	-1	0
 rolsuper	0	0	16	1	0	-1	0
 rolinherit	0	0	16	1	0	-1	0
+rolcreaterole	0	0	16	1	0	-1	0
+rolcreatedb	0	0	16	1	0	-1	0
 rolcanlogin	0	0	16	1	0	-1	0
-oid	rolname	rolsuper	rolinherit	rolcanlogin
+rolreplication	0	0	16	1	0	-1	0
+rolbypassrls	0	0	16	1	0	-1	0
+rolconnlimit	0	0	23	4	0	-1	0
+rolpassword	0	0	25	-1	0	-1	0
+rolvaliduntil	0	0	1184	8	0	-1	0
+oid	rolname	rolsuper	rolinherit	rolcreaterole	rolcreatedb	rolcanlogin	rolreplication	rolbypassrls	rolconnlimit	rolpassword	rolvaliduntil
 pg_cast
 Column	Table OID	Column ID	Type OID	Length	Max length	Type modifier	Format
 oid	0	0	26	4	0	-1	0
@@ -136,7 +143,8 @@ relreplident	0	0	18	1	0	-1	0
 relpartbound	0	0	194	-1	0	-1	0
 reloptions	0	0	1009	-1	0	-1	0
 relacl	0	0	1034	-1	0	-1	0
-oid	relname	relnamespace	reltype	relowner	relfilenode	relkind	relnatts	relhasindex	relisshared	relpersistence	relispartition	relhassubclass	relhasrules	relam	reltuples	relchecks	relhastriggers	relrowsecurity	relforcerowsecurity	reltablespace	reloftype	reltoastrelid	relreplident	relpartbound	reloptions	relacl
+relispopulated	0	0	16	1	0	-1	0
+oid	relname	relnamespace	reltype	relowner	relfilenode	relkind	relnatts	relhasindex	relisshared	relpersistence	relispartition	relhassubclass	relhasrules	relam	reltuples	relchecks	relhastriggers	relrowsecurity	relforcerowsecurity	reltablespace	reloftype	reltoastrelid	relreplident	relpartbound	reloptions	relacl	relispopulated
 pg_collation
 Column	Table OID	Column ID	Type OID	Length	Max length	Type modifier	Format
 oid	0	0	26	4	0	-1	0
@@ -329,6 +337,12 @@ laninline	0	0	26	4	0	-1	0
 lanvalidator	0	0	26	4	0	-1	0
 lanacl	0	0	1034	-1	0	-1	0
 oid	lanname	lanowner	lanispl	lanpltrusted	lanplcallfoid	laninline	lanvalidator	lanacl
+pg_largeobject
+Column	Table OID	Column ID	Type OID	Length	Max length	Type modifier	Format
+loid	0	0	26	4	0	-1	0
+pageno	0	0	23	4	0	-1	0
+data	0	0	17	-1	0	-1	0
+loid	pageno	data
 pg_largeobject_metadata
 Column	Table OID	Column ID	Type OID	Length	Max length	Type modifier	Format
 oid	0	0	26	4	0	-1	0
@@ -359,12 +373,14 @@ Column	Table OID	Column ID	Type OID	Length	Max length	Type modifier	Format
 oid	0	0	26	4	0	-1	0
 oprname	0	0	19	64	0	-1	0
 oprnamespace	0	0	26	4	0	-1	0
+oprowner	0	0	26	4	0	-1	0
 oprleft	0	0	26	4	0	-1	0
 oprright	0	0	26	4	0	-1	0
 oprresult	0	0	26	4	0	-1	0
 oprcode	0	0	24	4	0	-1	0
 oprkind	0	0	18	1	0	-1	0
-oid	oprname	oprnamespace	oprleft	oprright	oprresult	oprcode	oprkind
+oprrest	0	0	24	4	0	-1	0
+oid	oprname	oprnamespace	oprowner	oprleft	oprright	oprresult	oprcode	oprkind	oprrest
 pg_opfamily
 Column	Table OID	Column ID	Type OID	Length	Max length	Type modifier	Format
 oid	0	0	26	4	0	-1	0
@@ -425,7 +441,8 @@ proargnames	0	0	1009	-1	0	-1	0
 pronargdefaults	0	0	21	2	0	-1	0
 proargdefaults	0	0	194	-1	0	-1	0
 prosqlbody	0	0	194	-1	0	-1	0
-oid	proname	pronamespace	prorettype	pronargs	proargtypes	provariadic	proisstrict	proretset	provolatile	prokind	proowner	proparallel	prosecdef	proleakproof	proacl	prolang	prosrc	proargnames	pronargdefaults	proargdefaults	prosqlbody
+proconfig	0	0	1009	-1	0	-1	0
+oid	proname	pronamespace	prorettype	pronargs	proargtypes	provariadic	proisstrict	proretset	provolatile	prokind	proowner	proparallel	prosecdef	proleakproof	proacl	prolang	prosrc	proargnames	pronargdefaults	proargdefaults	prosqlbody	proconfig
 pg_publication
 Column	Table OID	Column ID	Type OID	Length	Max length	Type modifier	Format
 oid	0	0	26	4	0	-1	0

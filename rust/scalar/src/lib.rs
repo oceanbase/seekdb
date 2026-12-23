@@ -533,6 +533,29 @@ pub enum CharacterAssignment {
 }
 
 #[derive(Clone, Debug)]
+pub struct FunctionAssertion {
+    pub condition: Arc<PhysicalExpr>,
+    pub message: Option<Arc<PhysicalExpr>>,
+}
+
+impl FunctionAssertion {
+    fn check(&self, inputs: &[ScalarValue], context: EvalContext<'_>) -> Result<(), Error> {
+        if self.condition.evaluate_with_context(inputs, context)?.as_i64()? == Some(1) {
+            return Ok(());
+        }
+        let message = self.message.as_ref()
+            .map(|msg| msg.evaluate_with_context(inputs, context)).transpose()?;
+        let message = match message.as_ref().map(ScalarValue::as_bytes).transpose()?.flatten() {
+            Some(bytes) => String::from_utf8_lossy(bytes).into_owned(),
+            None => "assertion failed".to_owned(),
+        };
+        Err(Error::Function(Box::new(sql_error::Diagnostic::error(
+            sql_error::SqlState::ASSERT_FAILURE, message,
+        ))))
+    }
+}
+
+#[derive(Clone, Debug)]
 pub struct FunctionNotice {
     pub parts: Vec<String>,
     pub arguments: Vec<(usize, sql_types::Oid)>,
@@ -580,7 +603,7 @@ pub enum PhysicalExprKind<T = Arc<PhysicalExpr>> {
     /// arguments are children in the caller's expression tree.
     SqlCall {
         arguments: Vec<T>, body: Arc<PhysicalExpr>, returns_set: bool,
-        strict: bool, notices: Vec<FunctionNotice>,
+        strict: bool, assertions: Vec<FunctionAssertion>, notices: Vec<FunctionNotice>,
     },
     SessionCall { function: SessionFunction, arguments: Vec<T>, fields: Box<[(String, Oid)]> },
     StatementTimestamp { utc: bool, precision: sql_types::FractionalSecondsPrecision },
@@ -709,9 +732,9 @@ impl<T> PhysicalExprKind<T> {
             Self::ArrayComparison { input, array, function, all } => PhysicalExprKind::ArrayComparison {
                 input: map(input)?, array: map(array)?, function, all,
             },
-            Self::SqlCall { arguments, body, returns_set, strict, notices } => PhysicalExprKind::SqlCall {
+            Self::SqlCall { arguments, body, returns_set, strict, assertions, notices } => PhysicalExprKind::SqlCall {
                 arguments: arguments.into_iter().map(&mut map).collect::<Result<_, _>>()?,
-                body, returns_set, strict, notices,
+                body, returns_set, strict, assertions, notices,
             },
             Self::SessionCall { function, arguments, fields } => PhysicalExprKind::SessionCall {
                 function, fields, arguments: arguments.into_iter().map(&mut map).collect::<Result<_, _>>()?,
@@ -1050,7 +1073,12 @@ impl PhysicalExpr {
         if let PhysicalExprKind::Constant(value) = &self.kind {
             bytes += value.retained_payload_bytes();
         }
-        if let PhysicalExprKind::SqlCall { body, notices, .. } = &self.kind {
+        if let PhysicalExprKind::SqlCall { body, assertions, notices, .. } = &self.kind {
+            bytes += assertions.capacity() * size_of::<FunctionAssertion>();
+            for check in assertions {
+                bytes += check.condition.retained_bytes();
+                bytes += check.message.as_ref().map_or(0, |msg| msg.retained_bytes());
+            }
             bytes += body.retained_bytes() + notices.capacity() * size_of::<FunctionNotice>();
             for n in notices {
                 bytes += n.parts.capacity() * size_of::<String>() + n.parts.iter().map(String::capacity).sum::<usize>();
@@ -1288,10 +1316,13 @@ impl PhysicalExpr {
                 }
                 Ok(result.into())
             }
-            PhysicalExprKind::SqlCall { arguments, body, strict, notices, .. } => {
+            PhysicalExprKind::SqlCall { arguments, body, strict, assertions, notices, .. } => {
                 let inputs = arguments.iter().map(child).collect::<Result<Vec<_>, _>>()?;
                 if *strict && inputs.iter().any(|v| v.is_null()) {
                     return Ok(ScalarValue::NULL);
+                }
+                for check in assertions {
+                    check.check(&inputs, context)?;
                 }
                 if let Some(emit) = context.notice {
                     for notice in notices {

@@ -1,0 +1,31 @@
+--disable_query_log
+CREATE ROLE stats_viewer;
+CREATE TABLE costs AS SELECT x AS a, 501 - x AS b FROM generate_series(1,500) x;
+CREATE INDEX ON costs(a);
+CREATE INDEX ON costs(abs(a));
+ANALYZE costs;
+CREATE FUNCTION cmp_small(integer,integer) RETURNS boolean AS 'int4lt' LANGUAGE internal IMMUTABLE STRICT;
+CREATE OPERATOR <<< (procedure = cmp_small, leftarg = integer, rightarg = integer, restrict = scalarltsel);
+CREATE VIEW filtered AS SELECT * FROM costs WHERE b <<< 5;
+CREATE VIEW guarded WITH (security_barrier=true) AS SELECT * FROM costs WHERE b <<< 5;
+--sorted_result
+SELECT * FROM costs x, costs y WHERE x.a=y.b and abs(y.a) <<< 5;
+GRANT SELECT(a,b) ON costs TO stats_viewer;
+GRANT SELECT ON filtered, guarded TO stats_viewer;
+SET ROLE stats_viewer;
+--sorted_result
+SELECT * FROM costs x, costs y WHERE x.a=y.b and abs(y.a) <<< 5;
+SELECT * FROM filtered x, filtered y WHERE x.a=y.b;
+SELECT * FROM guarded x, guarded y WHERE x.a=y.b AND abs(y.a) <<< 5;
+RESET ROLE;
+REVOKE SELECT(b) ON costs FROM stats_viewer;
+SET ROLE stats_viewer;
+--error 42501
+SELECT * FROM costs x, costs y WHERE x.a=y.b AND abs(y.a) <<< 5;
+SELECT b FROM guarded ORDER BY b;
+RESET ROLE;
+DROP VIEW guarded, filtered;
+DROP TABLE costs;
+DROP OPERATOR <<< (integer,integer);
+DROP FUNCTION cmp_small(integer,integer);
+DROP ROLE stats_viewer;

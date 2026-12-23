@@ -16,27 +16,38 @@ use values::ScalarValue;
 
 /// An executable scalar bound to the column slots of one physical layout.
 pub struct RowExpression {
+    owner: Option<std::sync::Arc<str>>,
     evaluate:
-        Box<dyn Fn(&[ScalarValue], Option<&dyn Fn(String)>) -> error::Result<ScalarValue> + Send + Sync>,
+        Box<dyn Fn(&[ScalarValue], Option<&dyn Fn(String)>, Option<&str>) -> error::Result<ScalarValue> + Send + Sync>,
     heap_bytes: usize,
 }
 
 impl RowExpression {
     pub fn new(
         heap_bytes: usize,
-        evaluate: impl Fn(&[ScalarValue], Option<&dyn Fn(String)>) -> error::Result<ScalarValue>
+        evaluate: impl Fn(&[ScalarValue], Option<&dyn Fn(String)>, Option<&str>) -> error::Result<ScalarValue>
             + Send
             + Sync
             + 'static,
     ) -> Self {
         Self {
+            owner: None,
             heap_bytes: heap_bytes + size_of_val(&evaluate),
             evaluate: Box::new(evaluate),
         }
     }
 
+    pub fn with_owner(mut self, owner: Option<&str>) -> Self {
+        self.owner = owner.map(Into::into);
+        self
+    }
+
     pub fn evaluate(&self, values: &[ScalarValue]) -> error::Result<ScalarValue> {
         self.evaluate_with_notice(values, None)
+    }
+
+    pub fn evaluate_as(&self, values: &[ScalarValue], actor: Option<&str>) -> error::Result<ScalarValue> {
+        (self.evaluate)(values, None, actor.or(self.owner.as_deref()))
     }
 
     pub fn evaluate_with_notice(
@@ -44,11 +55,11 @@ impl RowExpression {
         values: &[ScalarValue],
         notice: Option<&dyn Fn(String)>,
     ) -> error::Result<ScalarValue> {
-        (self.evaluate)(values, notice)
+        (self.evaluate)(values, notice, self.owner.as_deref())
     }
 
     pub fn heap_bytes(&self) -> usize {
-        self.heap_bytes
+        self.heap_bytes + self.owner.as_deref().map_or(0, str::len)
     }
 }
 

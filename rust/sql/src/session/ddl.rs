@@ -37,6 +37,18 @@ impl Notices {
         self.0.push(notice);
     }
 
+    fn privilege_warnings(&mut self, grant: bool, objects: Vec<String>) {
+        use sql_error::SqlState;
+        let (state, message) = if grant {
+            (SqlState::PRIVILEGE_NOT_GRANTED, "no privileges were granted")
+        } else {
+            (SqlState::PRIVILEGE_NOT_REVOKED, "no privileges could be revoked")
+        };
+        for name in objects {
+            self.warning(state, format!(r#"{message} for "{name}""#));
+        }
+    }
+
     fn warning(&mut self, state: sql_error::SqlState, message: String) {
         self.0.push(super::Notice::new(sql_error::Severity::Warning, state, message));
     }
@@ -66,6 +78,8 @@ fn acl_kind(name: &str) -> error::Result<catalog::AclKind> {
     use catalog::AclKind;
     Ok(match name {
         "schema" => AclKind::Schema,
+        "large object" => AclKind::LargeObject,
+        "language" => AclKind::Language,
         "database" => AclKind::Database,
         "sequence" => AclKind::Sequence,
         "function" => AclKind::Function,
@@ -130,8 +144,11 @@ mod create_as;
 mod checks;
 mod foreign_key;
 mod routine;
+mod sql_body;
+mod restricted;
 mod support;
 mod trigger;
+mod after_trigger;
 mod block;
 pub(super) use block::Portals;
 mod cast;
@@ -198,6 +215,16 @@ impl Session {
         if self.active.is_some() && matches!(command, DdlStatement::Maintenance { vacuum: true, .. }) {
             return Err(sql_error::Diagnostic::error(
                 sql_error::SqlState::ACTIVE_SQL_TRANSACTION, "VACUUM cannot run inside a transaction block",
+            ).into());
+        }
+        if self.active.is_some() && matches!(command, DdlStatement::ReindexRelation { concurrently: true, .. }) {
+            return Err(sql_error::Diagnostic::error(
+                sql_error::SqlState::ACTIVE_SQL_TRANSACTION, "REINDEX CONCURRENTLY cannot run inside a transaction block",
+            ).into());
+        }
+        if self.active.is_some() && matches!(command, DdlStatement::ReindexSchema(_)) {
+            return Err(sql_error::Diagnostic::error(
+                sql_error::SqlState::ACTIVE_SQL_TRANSACTION, "REINDEX SCHEMA cannot run inside a transaction block",
             ).into());
         }
         if database_command && self.active.is_some() {
@@ -268,6 +295,12 @@ impl Session {
         notices: &mut Notices,
         settings: &mut Option<Box<variables::SessionSettings>>,
     ) -> error::Result<super::Reply> {
+        if matches!(command, DdlStatement::ConstraintsImmediate) {
+            let tx = self.active.as_ref().ok_or_else(sql_error::invalid_row)?;
+            self.instance.engine().with_savepoint(tx, || self.validate_pending(tx, &self.deferred))?;
+            self.deferred.mark_immediate();
+            return Ok(super::Reply::Command("SET CONSTRAINTS", None));
+        }
         let saved = if let DdlStatement::CreateSchema { name, owner, .. } = &command {
             Some(self.enter_schema(name, *owner)?)
         } else {
@@ -323,9 +356,11 @@ impl Session {
             return Err(TxFailure::ReadOnly.into());
         }
         use DdlStatement::*;
+        self.check_type_namespace(&command)?;
         let target = match &command {
             CreateTable(table) => Some(table.target),
-            CreatePartition { target, .. } | CreateAs { target, .. } | CreateView { target, .. }
+            CreateAs(stmt) => Some(stmt.target),
+            CreatePartition { target, .. } | CreateView { target, .. }
             | CreateSequence { target, .. } => Some(*target),
             _ => None,
         };
@@ -334,6 +369,17 @@ impl Session {
             ddl.ensure_temporary_namespace(namespace)?;
         }
         let tag = match command {
+            ConstraintsImmediate => return Err(sql_error::unsupported()),
+            CreatePolicy { name, table, predicate } => {
+                let access = self.read_access()?;
+                let table = access.table(table)?;
+                let target = catalog::TableName { schema: &table.schema_name, table: &table.name };
+                let condition = self.bind_row_expression(
+                    target, access.resolver()?, table.metadata(), predicate, ::ddl::ExpressionUse::Policy,
+                )?;
+                ddl.create_policy(target, table.version(), name, condition)?;
+                "CREATE POLICY"
+            }
             Statistics(command) => self.statistics(&ddl, command, notices)?,
             CreatePublication { name, tables, schemas, options } => {
                 let mut members = Vec::with_capacity(tables.len());
@@ -374,15 +420,19 @@ impl Session {
                     }
                     Some(rights)
                 };
+                let grantor = match syntax.grantor {
+                    Some(role) => Some(self.read_access()?.resolver()?.role_id(self.role_name(role))?),
+                    None => None,
+                };
                 let change = if syntax.grant {
-                    catalog::PrivilegeChange::Grant { with_option: syntax.grant_option }
+                    catalog::PrivilegeChange::Grant { with_option: syntax.grant_option, grantor }
                 } else {
-                    catalog::PrivilegeChange::Revoke { option_only: syntax.grant_option, cascade: syntax.cascade }
+                    catalog::PrivilegeChange::Revoke { option_only: syntax.grant_option, cascade: syntax.cascade, grantor }
                 };
                 let tag = if syntax.grant { "GRANT" } else { "REVOKE" };
                 let grantees = &syntax.grantees;
                 match syntax.target {
-                    parser::GrantTarget::Relations { sequence, names: targets } => {
+                    parser::GrantTarget::Relations { sequence, schemas, names: targets } => {
                         let mut names = Vec::new();
                         for target in targets {
                             let table = crate::TableReference {
@@ -390,36 +440,49 @@ impl Session {
                             };
                             names.push(self.lookup_name(tx, table)?);
                         }
+                        let expanded = if schemas.is_empty() { Vec::new() } else {
+                            self.read_access()?.resolver()?.relations_in_schemas(&schemas, sequence)?
+                        };
+                        for (schema, table) in &expanded {
+                            names.push(catalog::TableName { schema, table });
+                        }
                         let warnings = ddl.change_relation_privileges(names, grantees, rights, &columns, change, sequence)?;
-                        for sequence in warnings {
-                            notices.warning(sql_error::SqlState::INVALID_GRANT_OPERATION, format!(
-                                r#"sequence "{sequence}" only supports USAGE, SELECT, and UPDATE privileges"#
-                            ));
+                        for warning in warnings {
+                            use sql_error::SqlState;
+                            match warning {
+                                catalog::GrantWarning::Sequence(name) => notices.warning(SqlState::INVALID_GRANT_OPERATION,
+                                    format!(r#"sequence "{name}" only supports USAGE, SELECT, and UPDATE privileges"#)),
+                                catalog::GrantWarning::Restricted { relation, column, empty } => {
+                                    let (code, action) = if syntax.grant {
+                                        (SqlState::PRIVILEGE_NOT_GRANTED, "were granted")
+                                    } else {
+                                        (SqlState::PRIVILEGE_NOT_REVOKED, "could be revoked")
+                                    };
+                                    let amount = if empty { "no" } else { "not all" };
+                                    let object = match column {
+                                        None => format!(r#""{relation}""#),
+                                        Some(col) => format!(r#"column "{col}" of relation "{relation}""#),
+                                    };
+                                    notices.warning(code, format!("{amount} privileges {action} for {object}"));
+                                }
+                            }
                         }
                         tag
                     }
-                    parser::GrantTarget::Functions(target) => {
-                        let warnings = ddl.change_function_privileges(grantees, rights, change, |resolver| {
+                    parser::GrantTarget::Functions(kind, target) => {
+                        let warnings = ddl.change_function_privileges(kind.label(), grantees, rights, change, |resolver| {
                             match target {
                                 parser::FunctionTargets::Named(names) => names.into_iter()
-                                    .map(|name| routine::function_reference(resolver, name, notices))
+                                    .map(|name| routine::grant_function(resolver, name, kind, notices))
                                     .collect(),
-                                parser::FunctionTargets::InSchemas(schemas) => Ok(resolver.functions_in_schemas(&schemas)?),
+                                parser::FunctionTargets::InSchemas(schemas) => Ok(resolver.functions_in_schemas(&schemas, kind)?),
                             }
                         })?;
-                        for function in warnings {
-                            use sql_error::SqlState;
-                            let (state, message) = if syntax.grant {
-                                (SqlState::PRIVILEGE_NOT_GRANTED, "no privileges were granted")
-                            } else {
-                                (SqlState::PRIVILEGE_NOT_REVOKED, "no privileges could be revoked")
-                            };
-                            notices.warning(state, format!(r#"{message} for "{function}""#));
-                        }
+                        notices.privilege_warnings(syntax.grant, warnings);
                         tag
                     }
                     parser::GrantTarget::Types { domain, names } => {
-                        ddl.change_type_privileges(domain, grantees, rights, change, |resolver| {
+                        let warnings = ddl.change_type_privileges(domain, grantees, rights, change, |resolver| {
                             names.into_iter().map(|name| {
                                 let schema = name.schema.map(|s| std::str::from_utf8(s.as_text())).transpose()?;
                                 let label = std::str::from_utf8(name.table.as_text())?;
@@ -427,10 +490,12 @@ impl Session {
                                     .ok_or_else(|| catalog::Error::TypeNotFound(label.into()))?)
                             }).collect()
                         })?;
+                        notices.privilege_warnings(syntax.grant, warnings);
                         tag
                     }
                     parser::GrantTarget::Scope { kind, names } => {
-                        ddl.change_scope_privileges(acl_kind(kind)?, &names, grantees, rights, change)?;
+                        let warnings = ddl.change_scope_privileges(acl_kind(kind)?, &names, grantees, rights, change)?;
+                        notices.privilege_warnings(syntax.grant, warnings);
                         tag
                     }
                     parser::GrantTarget::Defaults { kind, owners, schemas } => {
@@ -450,7 +515,10 @@ impl Session {
                     catalog::MembershipChange::Revoke { options, cascade: syntax.cascade }
                 };
                 let grantor = syntax.grantor.map(|role| self.role_name(role));
-                for notice in ddl.change_memberships(&syntax.roles, &syntax.members, change, grantor, syntax.group)? {
+                let request = catalog::MembershipRequest {
+                    roles: &syntax.roles, members: &syntax.members, change, grantor, group: syntax.group,
+                };
+                for notice in ddl.change_memberships(request)? {
                     match notice {
                         catalog::MembershipNotice::AlreadyGranted(message) =>
                             notices.push((sql_error::SqlState::SUCCESSFUL_COMPLETION, message)),
@@ -485,6 +553,10 @@ impl Session {
                         format!(r#"role "{name}" does not exist, skipping"#)));
                 }
                 "DROP ROLE"
+            }
+            DatabaseOwner(name, owner) => {
+                ddl.change_database_owner(name, self.role_name(owner))?;
+                "ALTER DATABASE"
             }
             CreateDatabase {
                 name,
@@ -533,6 +605,14 @@ impl Session {
                 let name = if name.is_empty() { self.settings.current_user() } else { name };
                 self.create_schema(&ddl, name, if_absent, elements, source, notices, pending)?;
                 "CREATE SCHEMA"
+            }
+            SchemaOwner { name, owner } => {
+                ddl.change_schema_owner(name, owner)?;
+                "ALTER SCHEMA"
+            }
+            RenameRole { name, dest } => {
+                ddl.rename_role(catalog::Oid(self.settings.session_role()), name, dest)?;
+                "ALTER ROLE"
             }
             RenameSchema { name, dest } => {
                 ddl.rename_schema(name, dest)?;
@@ -598,17 +678,12 @@ impl Session {
                 ddl.set_sequence_persistence(self.existing_name(target)?, unlogged)?;
                 "ALTER SEQUENCE"
             }
-            CreateAs {
-                storage,
-                target,
-                query,
-                aliases,
-                data,
-                if_not_exists,
-                unlogged,
-            } => {
-                let rows =
-                    self.create_as(ddl, target, query, aliases, data, if_not_exists, unlogged, &storage, notices, settings)?;
+            RefreshView { target, data, concurrently } => {
+                self.refresh_view(&ddl, target, data, concurrently)?;
+                "REFRESH MATERIALIZED VIEW"
+            }
+            CreateAs(stmt) => {
+                let rows = self.create_as(ddl, stmt, notices, settings)?;
                 return Ok(super::Reply::Command("SELECT", Some(rows)));
             }
             CreatePartition {
@@ -639,7 +714,14 @@ impl Session {
             }
             Maintenance { table, vacuum, analyze, columns } => {
                 let name = self.lookup_name(tx, table)?;
-                ddl.maintain_table(name, &columns, analyze)?;
+                let Some(variables::Value::Integer(target)) = self.settings.get(variables::Key::DefaultStatisticsTarget) else {
+                    return Err(catalog::Error::InvalidCatalog.into());
+                };
+                if !ddl.maintain_table(name, &columns, analyze.then_some(*target as i64))? {
+                    let operation = if vacuum { "vacuum" } else { "analyze" };
+                    notices.warning(sql_error::SqlState::WARNING,
+                        format!(r#"permission denied to {operation} "{}", skipping it"#, name.table));
+                }
                 if vacuum { "VACUUM" } else { "ANALYZE" }
             }
             Comment(target, object, text) => {
@@ -688,6 +770,23 @@ impl Session {
                 let snapshot = self.instance.engine().catalog_snapshot(tx)?;
                 let resolver = self.instance.catalog()?.resolver(&snapshot).with_search_path(self.search_path());
                 trigger::execute(&ddl, resolver, syntax, notices)?
+            }
+            Aggregate(name, input, transition, state) => {
+                let snapshot = self.instance.engine().catalog_snapshot(tx)?;
+                let resolver = self.instance.catalog()?.resolver(&snapshot).with_search_path(self.search_path());
+                let name = resolver.creation_target(opclass::object_name(&name)?)?;
+                let input = routine::signature_type(resolver, input)?;
+                let state = routine::signature_type(resolver, state)?;
+                let transition = routine::resolve_function(
+                    resolver, opclass::object_name(&transition)?, &[state.clone(), input.base_type().clone()],
+                    sql_types::postgres::routines::RoutineTarget::Function, false, false, notices,
+                )?.ok_or_else(sql_error::unsupported)?;
+                ddl.create_aggregate(name, input.oid(), state.oid(), transition)?;
+                "CREATE AGGREGATE"
+            }
+            Call(name, args) => {
+                self.call_procedure(name, args, notices)?;
+                "CALL"
             }
             Function(functions, behavior) => {
                 let mut tag = None;
@@ -823,15 +922,23 @@ impl Session {
                 ddl.cluster_table(self.existing_name(table)?, index)?;
                 "CLUSTER"
             }
-            ReindexIndex(index) => {
-                let name = self.existing_name(index).map_err(|error| {
+            ReindexSchema(schema) => {
+                ddl.reindex_schema(schema)?;
+                "REINDEX"
+            }
+            ReindexRelation { name: relation, table, concurrently } => {
+                let name = self.existing_name(relation).map_err(|error| {
                     if matches!(error.downcast_ref(), Some(catalog::Error::TableNotFound)) {
-                        crate::diagnostic::missing_relation(&String::from_utf8_lossy(index.name))
+                        crate::diagnostic::missing_relation(&String::from_utf8_lossy(relation.name))
                     } else {
                         error
                     }
                 })?;
-                ddl.reindex(name)?;
+                if table {
+                    ddl.reindex_table(name, concurrently)?;
+                } else {
+                    ddl.reindex(name, concurrently)?;
+                }
                 "REINDEX"
             }
             TruncateTable { tables, restart, cascade } => {
@@ -892,6 +999,7 @@ impl Session {
                     } else {
                         match kind {
                             DropKind::Table => ("table", name.table, SqlState::UNDEFINED_TABLE),
+                            DropKind::MaterializedView => ("materialized view", name.table, SqlState::UNDEFINED_TABLE),
                             DropKind::View => ("view", name.table, SqlState::UNDEFINED_TABLE),
                             DropKind::Index => ("index", name.table, SqlState::UNDEFINED_OBJECT),
                             DropKind::Sequence => ("sequence", name.table, SqlState::UNDEFINED_TABLE),
@@ -903,6 +1011,10 @@ impl Session {
                     DropKind::Sequence => {
                         report_dropped(ddl.drop_sequences(names, if_exists, behavior, self.search_path())?, notices);
                         "DROP SEQUENCE"
+                    }
+                    DropKind::MaterializedView => {
+                        report_dropped(ddl.drop_materialized_views(names, if_exists, behavior, self.search_path())?, notices);
+                        "DROP MATERIALIZED VIEW"
                     }
                     DropKind::View => {
                         report_dropped(ddl.drop_views(names, if_exists, behavior, self.search_path())?, notices);

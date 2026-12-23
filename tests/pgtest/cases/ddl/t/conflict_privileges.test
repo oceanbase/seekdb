@@ -1,0 +1,46 @@
+--disable_query_log
+CREATE ROLE conflict_writer;
+CREATE TABLE cases_conflict(code int UNIQUE, amount int, note int);
+INSERT INTO cases_conflict VALUES(1,7,9);
+GRANT INSERT(code),SELECT(code,note),UPDATE(amount) ON cases_conflict TO conflict_writer;
+SET ROLE conflict_writer;
+INSERT INTO cases_conflict(code) VALUES(2) ON CONFLICT(code) DO UPDATE SET amount=3 RETURNING code;
+INSERT INTO cases_conflict(code) VALUES(1) ON CONFLICT ON CONSTRAINT cases_conflict_code_key DO UPDATE SET amount=8 RETURNING note;
+INSERT INTO cases_conflict(code) VALUES(1) ON CONFLICT(code) DO SELECT WHERE cases_conflict.note=9 RETURNING code;
+--disable_result_log
+--error 42501
+INSERT INTO cases_conflict(code) VALUES(1) ON CONFLICT(code) DO UPDATE SET amount=1 RETURNING amount;
+--error 42501
+INSERT INTO cases_conflict(code) VALUES(1) ON CONFLICT(code) DO UPDATE SET amount=EXCLUDED.amount;
+--error 42501
+INSERT INTO cases_conflict(code) VALUES(1) ON CONFLICT(code) DO SELECT WHERE cases_conflict.amount=8 RETURNING code;
+--enable_result_log
+BEGIN;
+INSERT INTO cases_conflict(code) VALUES(1) ON CONFLICT(code) DO UPDATE SET amount=EXCLUDED.note;
+RESET ROLE;
+SELECT amount IS NULL AS cleared FROM cases_conflict WHERE code=1;
+ROLLBACK;
+RESET ROLE;
+SELECT amount FROM cases_conflict WHERE code=1;
+REVOKE UPDATE(amount) ON cases_conflict FROM conflict_writer;
+SET ROLE conflict_writer;
+--disable_result_log
+--error 42501
+INSERT INTO cases_conflict(code) VALUES(1) ON CONFLICT(code) DO SELECT FOR UPDATE RETURNING code;
+--enable_result_log
+RESET ROLE;
+REVOKE SELECT(code) ON cases_conflict FROM conflict_writer;
+GRANT UPDATE(amount) ON cases_conflict TO conflict_writer;
+SET ROLE conflict_writer;
+--error 42501
+INSERT INTO cases_conflict(code) VALUES(3) ON CONFLICT ON CONSTRAINT cases_conflict_code_key DO UPDATE SET amount=6;
+RESET ROLE;
+SELECT count(*) AS rejected_insert FROM cases_conflict WHERE code=3;
+GRANT SELECT(code) ON cases_conflict TO conflict_writer;
+SET ROLE conflict_writer;
+INSERT INTO cases_conflict(code) VALUES(3) ON CONFLICT(code) DO UPDATE SET amount=6 RETURNING code;
+--error 42501
+SELECT amount FROM cases_conflict WHERE code=3;
+RESET ROLE;
+DROP TABLE cases_conflict;
+DROP ROLE conflict_writer;

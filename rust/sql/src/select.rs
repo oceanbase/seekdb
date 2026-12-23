@@ -12,6 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+pub(crate) mod joins;
 use catalog_types::Table;
 use executor::{ExecContext, StatementReader};
 pub use executor::QueryBatches;
@@ -77,7 +78,7 @@ pub(crate) trait ReadCatalog {
     type Index;
 
     fn lookup_table(&mut self, source: TableReference<'_>) -> error::Result<ReadTable<Self::Metadata>>;
-    fn lookup_source(&mut self, source: TableReference<'_>, _checks: &mut ColumnChecks) -> error::Result<Option<ReadSource<Self::Metadata>>> {
+    fn lookup_source(&mut self, source: TableReference<'_>, _checks: Option<&mut ColumnChecks>) -> error::Result<Option<ReadSource<Self::Metadata>>> {
         self.lookup_table(source).map(ReadSource::Base).map(Some)
     }
     fn stored_source(
@@ -89,6 +90,9 @@ pub(crate) trait ReadCatalog {
         Err(sql_error::unsupported())
     }
     fn authorize_select(&mut self, metadata: Self::Metadata) -> error::Result<Self::Table>;
+    fn for_update(&mut self, _table: &Self::Table) -> error::Result<()> {
+        Err(sql_error::unsupported())
+    }
     fn scan_scope(&mut self, _table: &Self::Table, _only: bool) -> error::Result<()> { Ok(()) }
     fn restrict_scan(&mut self, _table: &Self::Table, _filters: &[query::Predicate]) -> error::Result<()> {
         Ok(())
@@ -247,6 +251,18 @@ impl<T, I> CompiledQuery<T, I> {
         let (table, access) = self.scan()?;
         matches!(access, ScanAccess::Table(PrimaryScan::Serial(PrimaryKeySelection::Point(_))))
             .then_some(table)
+    }
+
+    pub(crate) fn join_path(&self) -> Option<(Option<&I>, bool)> {
+        let mut node = &self.plan.root;
+        while matches!(node, PhysicalNode::Projection { .. } | PhysicalNode::Filter { .. }) {
+            node = node.unary_input()?;
+        }
+        match node {
+            PhysicalNode::IndexNestedLoopJoin(join) => Some((Some(&join.inner.index), false)),
+            PhysicalNode::NestedLoop { condition, .. } => Some((None, !condition.hash_filter.is_empty())),
+            _ => None,
+        }
     }
 
     pub(crate) fn root(&self) -> &PhysicalNode<T, I> {
@@ -453,14 +469,16 @@ pub(crate) fn analyze_select<'sql, C: ReadCatalog>(
     let mut catalog = catalog()?;
     let mut tables = Vec::new();
     let mut views = std::collections::BTreeSet::new();
-    let mut checks = ColumnChecks::default();
+    // CREATE VIEW binds object identities and column types. Access to its
+    // sources is checked on expansion with the effective definer/invoker.
+    let mut checks = (!context.view_definition).then(ColumnChecks::default);
     let bound = {
         let snapshot = Snapshot::new(
             |name: &catalog_types::TableName<'_>| {
                 let Some(source) = catalog.lookup_source(TableReference {
                     schema: name.schema_explicit.then_some(name.schema),
                     name: name.name,
-                }, &mut checks)?
+                }, checks.as_mut())?
                 else {
                     return Ok(catalog_types::RelationLookup::Missing);
                 };
@@ -488,7 +506,9 @@ pub(crate) fn analyze_select<'sql, C: ReadCatalog>(
         .map(|table| table.authorize(&mut catalog))
         .collect::<Result<Vec<_>, _>>()?;
     let bound = bound?.ok_or_else(sql_error::unsupported)?;
-    checks.enforce(&bound)?;
+    if let Some(checks) = checks {
+        checks.enforce(&bound)?;
+    }
     Ok(AnalyzedSelect {
         query: bound,
         views,
@@ -547,9 +567,23 @@ impl AnalyzedSelect<'_, &crate::rows::Access<'_>> {
 
 impl<C: ReadCatalog> AnalyzedSelect<'_, C> {
     pub(crate) fn plan(self, resolver: ::catalog::Resolver<'_, '_>) -> error::Result<CompiledQuery<C::Table, C::Index>> {
-        plan_observing_rewrite(resolver, self, |_| Ok(()))
+        plan_observing_rewrite(resolver, self, |_, _| Ok(()))
     }
 }
+
+/// Bind a stored rule by object identity. Its range table has not yet been
+/// opened in the refreshing transaction, so even base sources need resolution.
+pub(crate) fn plan_stored<C: ReadCatalog>(
+    resolver: ::catalog::Resolver<'_, '_>, query: query::Query<'static>, catalog: C,
+) -> error::Result<CompiledQuery<C::Table, C::Index>> {
+    for function in query.called_functions() {
+        resolver.require_execute(function)?;
+    }
+    let analyzed = AnalyzedSelect {
+        query, catalog, views: Default::default(), tables: Vec::new(), parallel: false, timeout_hint_us: None,
+    };
+    plan_sources(resolver, analyzed, true, |_, _| Ok(()))
+    }
 
 // Only a single, uncorrelated PL projection can use the debug worker.
 // Unclassified expressions stay on the ordinary execution path.
@@ -590,7 +624,16 @@ pub(crate) fn scalar_function_safety(query: &query::Query<'_>) -> Option<query::
 pub(crate) fn plan_observing_rewrite<C: ReadCatalog>(
     resolver: ::catalog::Resolver<'_, '_>,
     analyzed: AnalyzedSelect<'_, C>,
-    observe: impl FnOnce(&query::Query<'_>) -> error::Result<()>,
+    observe: impl FnOnce(&query::Query<'_>, Option<joins::Join>) -> error::Result<()>,
+) -> error::Result<CompiledQuery<C::Table, C::Index>> {
+    plan_sources(resolver, analyzed, false, observe)
+}
+
+fn plan_sources<C: ReadCatalog>(
+    resolver: ::catalog::Resolver<'_, '_>,
+    analyzed: AnalyzedSelect<'_, C>,
+    stored: bool,
+    observe: impl FnOnce(&query::Query<'_>, Option<joins::Join>) -> error::Result<()>,
 ) -> error::Result<CompiledQuery<C::Table, C::Index>> {
     let AnalyzedSelect {
         query: mut bound,
@@ -606,12 +649,12 @@ pub(crate) fn plan_observing_rewrite<C: ReadCatalog>(
             catalog.restrict_scan(&table.handle, &bound.filter)?;
         }
     }
-    let expanded = !views.is_empty();
+    let expanded = stored || !views.is_empty();
     if expanded {
         let mut references = 0usize;
         let mut checks = ColumnChecks::default();
         rewrite::expand::<error::Error>(&mut bound, &mut |reference, stack| {
-            if stack.is_empty() && !views.contains(&reference.id) {
+            if !stored && stack.is_empty() && !views.contains(&reference.id) {
                 return Ok(None);
             }
             if stack.contains(&reference.id) {
@@ -641,8 +684,24 @@ pub(crate) fn plan_observing_rewrite<C: ReadCatalog>(
     }
     rewrite::expand_virtuals(&mut bound, tables.iter().map(|table| (table.columns.id, &table.virtuals)));
     rewrite::query(&mut bound);
-    observe(&bound)?;
-    let requires_transaction = bound.requires_transaction();
+    let join = joins::reorder(resolver, &mut bound)?;
+    observe(&bound, join)?;
+    let requires_transaction = bound.lock.is_some() || bound.requires_transaction();
+    if matches!(bound.lock, Some(query::QueryLock::DefaultWait)) {
+        // Only a complete base scan can lock rows at the cursor. Filters and
+        // limits need a LockRows step after the executor selects the tuples.
+        let [table] = tables.as_slice() else { return Err(sql_error::unsupported()) };
+        if expanded || bound.relations.len() != 1 || bound.options.distinct
+            || !bound.filter.is_empty() || !bound.order.is_empty() || bound.limit.is_some()
+            || bound.grouping.is_some() || !bound.having.is_empty() || bound.set.is_some()
+            || !bound.subqueries.is_empty() || !bound.common_tables.is_empty()
+            || bound.projection.iter().any(|p| p.expression.contains_aggregate() || p.expression.contains_window())
+        {
+            return Err(sql_error::unsupported());
+        }
+        catalog.for_update(&table.handle)?;
+        bound.lock = None;
+    }
     let scalar_safety = scalar_function_safety(&bound);
     let logical = optimizer::optimize(bound)?;
     let mut storage = StorageCatalog { resolver, catalog: &mut catalog, tables };

@@ -1,0 +1,29 @@
+--disable_query_log
+CREATE ROLE delegate_a;
+CREATE ROLE delegate_b ROLE delegate_a;
+CREATE ROLE delegate_c ROLE delegate_a;
+CREATE ROLE recipient;
+CREATE TABLE delegated(k int);
+GRANT SELECT ON delegated TO delegate_b WITH GRANT OPTION;
+GRANT UPDATE ON delegated TO delegate_c WITH GRANT OPTION;
+SET ROLE delegate_a;
+--error 42501
+GRANT SELECT ON delegated TO recipient GRANTED BY recipient;
+GRANT SELECT, UPDATE ON delegated TO recipient GRANTED BY delegate_b;
+GRANT SELECT, UPDATE ON delegated TO recipient GRANTED BY delegate_c;
+SELECT grantor, grantee, privilege_type, is_grantable, with_hierarchy
+FROM information_schema.table_privileges t WHERE grantee='recipient' ORDER BY ROW(t.*);
+REVOKE SELECT, UPDATE ON delegated FROM recipient GRANTED BY delegate_b;
+RESET ROLE;
+SET ROLE recipient;
+SELECT grantor, privilege_type FROM information_schema.table_privileges WHERE table_name='delegated';
+RESET ROLE;
+SELECT has_table_privilege('recipient','delegated','SELECT') AS lost_select,
+       has_table_privilege('recipient','delegated','UPDATE') AS retains_update;
+SET ROLE recipient;
+--error 42501
+SELECT k FROM delegated;
+UPDATE delegated SET k=1;
+RESET ROLE;
+DROP TABLE delegated;
+DROP ROLE delegate_a, delegate_b, delegate_c, recipient;

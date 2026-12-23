@@ -1,0 +1,24 @@
+--disable_query_log
+CREATE ROLE old_grantee;
+CREATE ROLE new_grantee;
+ALTER DEFAULT PRIVILEGES GRANT SELECT ON TABLES TO old_grantee;
+ALTER DEFAULT PRIVILEGES GRANT UPDATE ON TABLES TO new_grantee;
+--source include/ddl_sessions.inc
+BEGIN;
+DROP OWNED BY old_grantee;
+--switch waiter
+--send
+ALTER DEFAULT PRIVILEGES GRANT INSERT ON TABLES TO new_grantee;
+--source include/wait_for_ddl_lock.inc
+SET LOCAL lock_timeout='3s';
+CREATE TABLE unrelated(i int);
+COMMIT;
+--switch waiter
+--error XX000
+--reap
+--switch default
+DROP ROLE old_grantee;
+ALTER DEFAULT PRIVILEGES REVOKE UPDATE ON TABLES FROM new_grantee;
+SELECT count(*) AS rows_left FROM unrelated;
+DROP TABLE unrelated;
+DROP ROLE new_grantee;

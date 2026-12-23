@@ -506,7 +506,7 @@ fn convert_representation(
             .parse::<sql_types::postgres::acl::AclItem>()
             .map(|item| text(item.to_string()))
             .map_err(FunctionError::InvalidAclItem),
-        Oid::JSON => {
+        Oid::JSON | Oid::JSONB => {
             let raw = render(context, view, source)?;
             json::validate(raw.as_bytes(), Default::default())
                 .map_err(|_| FunctionError::InvalidText)?;

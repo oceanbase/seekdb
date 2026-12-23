@@ -25,13 +25,68 @@ impl DatabaseDrop {
     }
 }
 
+impl Reader<'_> {
+    fn check_createdb(self, actor: Oid, action: &'static str) -> Result<(), Error> {
+        if self.get::<Role>(actor)?.is_some_and(|r| r.rolsuper != 0 || r.rolcreatedb != 0) {
+            Ok(())
+        } else {
+            Err(Error::PermissionDenied(action))
+        }
+    }
+}
+
+impl Writer<'_> {
+    // A concurrent owner or ACL update must not be overwritten with a stale
+    // copy of pg_database. Check the selected tuple's version after waiting,
+    // even if a second update restored its original values.
+    pub(super) fn lock_database_row(self, oid: Oid) -> Result<(), Error> {
+        self.lock_catalog_row(Database::DEF.tablet(GLOBAL), oid)
+    }
+
+    // REASSIGN OWNED requires CREATEDB on the executor, not on the recipient.
+    pub(super) fn transfer_database(self, actor: Oid, db: Database, owner: Oid) -> Result<(), Error> {
+        self.read.check_createdb(actor, "change owner of database")?;
+        self.lock_database_row(db.oid)?;
+        let mut after = db.clone();
+        after.datdba = owner;
+        self.transfer_acl(&db, &mut after)?;
+        self.change(Some(&db), Some(&after))?;
+        self.pin_owner(owner)?;
+        let edge = self.read.require::<SharedDependency>(i64::from(db.oid))?;
+        let next = SharedDependency { refobjid: owner, ..edge.clone() };
+        self.change(Some(&edge), Some(&next))
+    }
+}
+
+impl CatalogEdit<'_> {
+    pub fn change_database_owner(&self, name: &str, to: &str) -> Result<(), Error> {
+        let writer = self.writer();
+        let read = writer.read;
+        let owner = read.role_id(to)?;
+        let db = read.database_by_name(name)?
+            .ok_or_else(|| Error::MissingMember("database", name.into()))?;
+        if owner == db.datdba {
+            return Ok(());
+        }
+        if !read.role_privilege(self.actor, db.datdba, "USAGE")? {
+            return Err(Error::NotOwner("database", name.into()));
+        }
+        if !read.role_privilege(self.actor, owner, "SET")? {
+            return Err(Error::CannotSetRole(to.into()));
+        }
+        writer.transfer_database(self.actor, db, owner)
+    }
+}
+
 impl ClusterEdit<'_> {
-    pub fn stage_create_database(&self, name: &str) -> Result<(), Error> {
+    pub fn stage_create_database(&self, actor: Oid, name: &str) -> Result<(), Error> {
+        let w = self.shared();
+        // CREATEDB belongs to the effective role and is never inherited.
+        w.read.check_createdb(actor, "create database")?;
         if self.catalog.database_exists(self.snapshot, name)? {
             return Err(Error::DatabaseExists);
         }
-        let w = self.shared();
-        w.create_database(DatabaseId(w.oid()?.0), name)
+        w.create_database(DatabaseId(w.oid()?.0), name, actor)
     }
 
     pub fn prepare_drop_database(&self, name: &str) -> Result<DatabaseDrop, Error> {
@@ -40,6 +95,7 @@ impl ClusterEdit<'_> {
         }
         let shared = self.shared().read;
         let db = shared.database_by_name(name)?.ok_or(Error::DatabaseNotFound)?;
+        self.shared().lock_database_row(db.oid)?;
         let reader = shared.open_database(&db)?;
         let mut tablets = bootstrap::roots(reader.db);
         for class in reader
@@ -67,4 +123,55 @@ impl ClusterEdit<'_> {
         w.remove(&w.read.require::<SharedDependency>(i64::from(drop.db.oid))?)?;
         w.remove(&drop.db)
     }
+}
+
+#[test]
+fn createdb_checks_the_actor_before_the_database_name() -> error::Result<()> {
+    let dir = tempfile::tempdir().unwrap();
+    let engine = crate::races::store(dir.path());
+    let tx = engine.begin(engine::Isolation::ReadCommitted, false)?;
+    let changes = engine.catalog_transaction(&tx);
+    let snapshot = engine.snapshot(None)?;
+    let catalog = ClusterCatalog.edit(&changes, &snapshot);
+    let actor = catalog.shared().read.role_id("pg_read_all_data")?;
+    for name in [DEFAULT_DATABASE, "new_db"] {
+        assert!(matches!(
+            catalog.stage_create_database(actor, name),
+            Err(Error::PermissionDenied("create database"))
+        ));
+    }
+    engine.abort(&tx)?;
+    Ok(())
+}
+
+#[test]
+fn createdb_records_the_effective_owner_and_dependency() -> error::Result<()> {
+    let dir = tempfile::tempdir().unwrap();
+    let engine = crate::races::store(dir.path());
+    let tx = engine.begin(engine::Isolation::ReadCommitted, false)?;
+    ClusterCatalog.edit(&engine.catalog_transaction(&tx), &engine.snapshot(None)?)
+        .create_role(role::SUPERUSER, RoleDefinition {
+            name: "builder",
+            options: RoleOptions { createdb: Some(true), ..RoleOptions::default() },
+            admins: vec![],
+            members: vec![],
+            parents: vec![],
+        })?;
+    engine.commit(&tx)?;
+
+    let snapshot = engine.snapshot(None)?;
+    let actor = ClusterCatalog.shared(&snapshot).role_id("builder")?;
+    let tx = engine.begin(engine::Isolation::ReadCommitted, false)?;
+    ClusterCatalog.edit(&engine.catalog_transaction(&tx), &snapshot)
+        .stage_create_database(actor, "new_db")?;
+    engine.commit(&tx)?;
+
+    let snapshot = engine.snapshot(None)?;
+    let read = ClusterCatalog.shared(&snapshot);
+    let db = read.database_by_name("new_db")?.unwrap();
+    assert_eq!(db.datdba, actor);
+    let dependency = read.require::<SharedDependency>(i64::from(db.oid))?;
+    assert_eq!(dependency.refobjid, actor);
+    assert_eq!(dependency.deptype, "o");
+    Ok(())
 }

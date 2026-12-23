@@ -33,7 +33,7 @@ impl Cast {
         refs
     }
 
-    pub(crate) fn validate_function(&self, p: &Proc) -> Result<(), Error> {
+    pub(crate) fn validate_function(&self, reader: Reader<'_>, p: &Proc) -> Result<(), Error> {
         use Error::InvalidCast;
         if !(1..=3).contains(&p.pronargs) {
             return Err(InvalidCast(
@@ -41,7 +41,10 @@ impl Cast {
             ));
         }
         let mut args = p.proargtypes.split_ascii_whitespace();
-        if args.next() != Some(self.castsource.to_string().as_str()) {
+        let first = args.next().and_then(|s| s.parse().ok()).map(Oid);
+        if first != Some(self.castsource)
+            && reader.resolver().domain_type(self.castsource)?.is_none_or(|ty| Some(ty.base_type().oid()) != first)
+        {
             return Err(InvalidCast(
                 "argument of cast function must match or be binary-coercible from source data type",
             ));
@@ -118,7 +121,7 @@ impl CatalogEdit<'_> {
             castcontext: context,
             castmethod: CastMethod::Function,
         };
-        cast.validate_function(&w.read.require::<Proc>(function)?)?;
+        cast.validate_function(w.read, &w.read.require::<Proc>(function)?)?;
         w.insert(&cast)?;
         for target in cast.references() {
             w.record_dependency(cast.address(), target, DependencyKind::Normal)?;

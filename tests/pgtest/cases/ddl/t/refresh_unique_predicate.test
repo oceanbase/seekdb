@@ -1,0 +1,42 @@
+--disable_query_log
+CREATE ROLE pred_owner;
+GRANT CREATE ON SCHEMA public TO pred_owner;
+SET ROLE pred_owner;
+--delimiter //
+CREATE FUNCTION pred_error() RETURNS void LANGUAGE sql AS $$CREATE DOMAIN pg_temp.pred_type AS int$$//
+CREATE FUNCTION pred_guard(int) RETURNS int IMMUTABLE LANGUAGE plpgsql AS $$
+BEGIN
+    PERFORM public.pred_error();
+    RAISE WARNING 'unexpected creation';
+    RETURN 0;
+EXCEPTION WHEN OTHERS THEN
+    RETURN 1;
+END$$//
+--delimiter ;
+CREATE MATERIALIZED VIEW pred_mv AS SELECT 1 AS c;
+RESET ROLE;
+--error 55000
+REFRESH MATERIALIZED VIEW CONCURRENTLY pred_mv;
+CREATE UNIQUE INDEX pred_partial ON pred_mv(c) WHERE c>0;
+--error 55000
+REFRESH MATERIALIZED VIEW CONCURRENTLY pred_mv;
+DROP INDEX pred_partial;
+CREATE UNIQUE INDEX pred_ix ON pred_mv(c) WHERE pred_guard(1)>0;
+REFRESH MATERIALIZED VIEW CONCURRENTLY pred_mv;
+REFRESH MATERIALIZED VIEW pred_mv;
+SELECT relispopulated FROM pg_class WHERE relname='pred_mv';
+--error 42601
+REFRESH MATERIALIZED VIEW CONCURRENTLY pred_mv WITH NO DATA;
+REFRESH MATERIALIZED VIEW pred_mv WITH NO DATA;
+--error 0A000
+REFRESH MATERIALIZED VIEW CONCURRENTLY pred_mv;
+SELECT relispopulated AS after_failure FROM pg_class WHERE relname='pred_mv';
+REFRESH MATERIALIZED VIEW pred_mv;
+REFRESH MATERIALIZED VIEW CONCURRENTLY pred_mv;
+DROP INDEX pred_ix;
+SELECT c AS restored FROM pred_mv;
+DROP MATERIALIZED VIEW pred_mv;
+DROP FUNCTION pred_guard(int);
+DROP FUNCTION pred_error();
+REVOKE CREATE ON SCHEMA public FROM pred_owner;
+DROP ROLE pred_owner;

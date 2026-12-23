@@ -17,7 +17,7 @@
 
 use super::*;
 use catalog_storage::{ObjectLockKind, ObjectLockMode::AccessExclusive};
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 pub(crate) trait OwnedRecord: Record<Key = Oid> {
     fn owner(&self) -> Option<Oid>;
@@ -26,11 +26,15 @@ pub(crate) trait OwnedRecord: Record<Key = Oid> {
         ObjectAddress::whole(Self::DEF.oid, self.key())
     }
 
+    fn dependency_key(&self) -> i64 {
+        i64::from(self.key())
+    }
+
     fn owner_dependency(&self, db: Oid) -> Option<SharedDependency> {
         let owner = self.owner().filter(|&id| id != role::SUPERUSER)?;
         let address = self.owner_address();
         Some(SharedDependency {
-            _key: (i64::from(db) << 32) | i64::from(address.object_id),
+            _key: (i64::from(db) << 32) | self.dependency_key(),
             dbid: db,
             classid: address.class_id,
             objid: address.object_id,
@@ -64,10 +68,21 @@ impl OwnedRecord for Namespace {
     }
 }
 
+impl OwnedRecord for LargeObjectMetadata {
+    fn owner(&self) -> Option<Oid> { Some(self.lomowner) }
+    fn owner_address(&self) -> ObjectAddress { self.acl_address() }
+    // An explicit lo_create OID is independent of the shared-dependency allocator.
+    fn dependency_key(&self) -> i64 { self._dependency }
+}
+
 impl OwnedRecord for Proc {
     fn owner(&self) -> Option<Oid> {
         Some(self.proowner)
     }
+}
+
+impl OwnedRecord for Operator {
+    fn owner(&self) -> Option<Oid> { Some(self.oprowner) }
 }
 
 impl OwnedRecord for Statistics {
@@ -99,102 +114,170 @@ impl Writer<'_> {
     }
 }
 
-impl CatalogEdit<'_> {
-    pub fn prepare_drop_owned(&self, names: &[&str]) -> Result<Vec<ObjectAddress>, Error> {
-        self.edit_owned(names, None)
-    }
-
-    pub fn reassign_owned(&self, names: &[&str], to: &str) -> Result<(), Error> {
-        self.edit_owned(names, Some(to))?;
+impl Reader<'_> {
+    pub(crate) fn check_owned_source(self, actor: Oid, source: Oid, name: &str, action: &str) -> Result<(), Error> {
+        if !self.role_privilege(actor, source, "USAGE")? {
+            return Err(Error::RolePermission(format!("{action} objects"),
+                format!(r#"Only roles with privileges of role "{name}" may {action} objects owned by it."#)));
+        }
         Ok(())
     }
+}
 
-    // Validate every source before changing any object. A source requires
-    // inherited privileges, whereas the destination requires SET ROLE.
-    fn edit_owned(&self, names: &[&str], to: Option<&str>) -> Result<Vec<ObjectAddress>, Error> {
+impl CatalogEdit<'_> {
+    pub fn owned_objects(&self, source: Oid, owner: Oid) -> Result<Vec<ObjectAddress>, Error> {
+        let read = self.writer().read;
+        if source < Oid(FIRST) {
+            return Err(Error::PinnedOwnership("reassign ownership of", read.require::<Role>(source)?.rolname));
+        }
+        if source == owner {
+            return Ok(Vec::new());
+        }
+        let mut objects = Vec::new();
+        for edge in read.all::<SharedDependency>()? {
+            let shared_database = edge.dbid == Oid::INVALID && edge.classid == Database::DEF.oid;
+            if (edge.dbid == Oid(read.db.0) || shared_database)
+                && edge.refclassid == Role::DEF.oid && edge.refobjid == source && edge.deptype == "o"
+            {
+                objects.push(ObjectAddress::whole(edge.classid, edge.objid));
+            }
+        }
+        Ok(objects)
+    }
+
+    pub fn reassign_object(&self, object: ObjectAddress, owner: Oid) -> Result<(), Error> {
         let writer = self.writer();
-        let read = writer.read;
-        let mut sources = BTreeSet::new();
+        if object.class_id == Database::DEF.oid {
+            let db = writer.read.require::<Database>(object.object_id)?;
+            return writer.transfer_database(self.actor, db, owner);
+        }
+        self.edit_owner(object, Some(owner))
+    }
+}
+
+impl DatabaseCatalog<'_> {
+    pub fn prepare_drop_owned(
+        &self, tx: &impl catalog_storage::SchemaChange, actor: Oid, path: crate::SearchPath<'_>, names: &[&str],
+    ) -> error::Result<Vec<ObjectAddress>> {
+        let snapshot = tx.view()?;
+        let edit = self.edit(tx, snapshot.as_ref()).with_search_path(path).as_role(actor)?;
+        let read = edit.writer().read;
+        // DropOwnedObjects binds and checks the entire list before shdepDropOwned
+        // opens a separate dependency scan for each role, in command order.
+        let mut sources = Vec::with_capacity(names.len());
         for &name in names {
             let id = read.role_id(name)?;
-            if !read.role_privilege(self.actor, id, "USAGE")? {
-                let action = if to.is_some() { "reassign" } else { "drop" };
-                return Err(Error::RolePermission(
-                    format!("{action} objects"),
-                    format!(
-                        r#"Only roles with privileges of role "{name}" may {action} objects owned by it."#
-                    ),
-                ));
-            }
-            sources.insert(id);
+            read.check_owned_source(actor, id, name, "drop")?;
+            sources.push(id);
         }
-        let target = if let Some(name) = to {
-            let id = read.role_id(name)?;
-            if !read.role_privilege(self.actor, id, "SET")? {
-                return Err(Error::CannotSetRole(name.into()));
-            }
-            Some(id)
-        } else {
-            None
-        };
-        if let Some(&id) = sources.first().filter(|&&id| id < Oid(FIRST)) {
-            let action = if target.is_some() {
-                "reassign ownership of"
-            } else {
-                "drop"
-            };
-            return Err(Error::PinnedOwnership(
-                action,
-                read.require::<Role>(id)?.rolname,
-            ));
-        }
-
         let mut roots = BTreeSet::new();
-        let mut grants = BTreeSet::new();
-        for edge in read.all::<SharedDependency>()? {
-            let shared_acl = edge.dbid == Oid::INVALID
-                && edge.classid == Database::DEF.oid
-                && edge.deptype == "a";
-            if (edge.dbid != Oid(read.db.0) && !shared_acl)
-                || edge.refclassid != Role::DEF.oid
-                || !sources.contains(&edge.refobjid)
-                || target == Some(edge.refobjid)
-            {
-                continue;
+        for source in sources {
+            let snapshot = tx.view()?;
+            let edit = self.edit(tx, snapshot.as_ref()).with_search_path(path).as_role(actor)?;
+            let writer = edit.writer();
+            let read = writer.read;
+            if source < Oid(FIRST) {
+                return Err(Error::PinnedOwnership("drop", read.require::<Role>(source)?.rolname).into());
             }
-            match edge.deptype.as_str() {
-                "o" => {
-                    roots.insert(ObjectAddress::whole(edge.classid, edge.objid));
+            let (owners, mut grants) = read.drop_owned_dependencies(source)?;
+            for (object, edge) in owners {
+                grants.remove(&object);
+                if self.lock_owned_for_drop(tx, &edit, object, edge)? {
+                    roots.insert(object);
                 }
-                "a" => {
-                    grants.insert(ObjectAddress::whole(edge.classid, edge.objid));
-                }
-                _ => return Err(Error::InvalidCatalog),
             }
-        }
-        for &object in &roots {
-            self.edit_owner(object, target)?;
-        }
-        if target.is_none() {
-            for object in grants.difference(&roots) {
-                self.revoke_object_grants(*object, names)?;
+            for object in grants {
+                // RemoveRoleFromObjectACL opens the selected object when it
+                // reaches the grant. An earlier deletion lock may have waited
+                // while another grantee was added to the same ACL.
+                let current = tx.view()?;
+                let acl = self.edit(tx, current.as_ref()).with_search_path(path).as_role(actor)?;
+                let role = acl.writer().read.require::<Role>(source)?;
+                acl.revoke_object_grants(object, &[&role.rolname])?;
             }
-            // Grantor dependencies in pg_auth_members are cluster-wide.
-            // Receiving membership alone does not make a role its owner.
-            writer.revoke_memberships_by(&sources)?;
+            writer.revoke_memberships_by(source)?;
         }
         Ok(roots.into_iter().collect())
     }
 
+    fn lock_owned_for_drop(
+        &self, tx: &impl catalog_storage::SchemaChange, edit: &CatalogEdit<'_>, object: ObjectAddress, edge: i64,
+    ) -> error::Result<bool> {
+        #[derive(Debug, thiserror::Error)]
+        #[error("ownership dependency changed")]
+        struct ChangedOwner;
+
+        let result = tx.with_savepoint(|| {
+            let locked = edit.edit_owner(object, None);
+            let stale = matches!(locked, Err(Error::Transaction(error::transaction::Failure::StaleSchema)));
+            if !stale {
+                locked?;
+            }
+            // Recheck the selected pg_shdepend tuple, not just the owner ID.
+            // Transferring away and back also replaces the original tuple.
+            let latest = tx.view()?;
+            let version = edit.snapshot.version();
+            if latest.version() != version {
+                let row = tx.lock_row(SharedDependency::DEF.tablet(GLOBAL), &row_store::key(edge), version)?;
+                if !matches!(row, catalog_storage::RowLockResult::Locked) {
+                    return Err(ChangedOwner.into());
+                }
+            }
+            if stale {
+                // The deletion lock is held. Refresh only this object's descriptor,
+                // never the source list or the scan that selected the object.
+                self.edit(tx, latest.as_ref()).as_role(edit.actor)?.edit_owner(object, None)?;
+            }
+            Ok(true)
+        });
+        match result {
+            Err(e) if e.is::<ChangedOwner>() => Ok(false),
+            other => other,
+        }
+    }
+}
+
+impl Reader<'_> {
+    fn drop_owned_dependencies(
+        self, source: Oid,
+    ) -> Result<(BTreeMap<ObjectAddress, i64>, BTreeSet<ObjectAddress>), Error> {
+        let mut owners = BTreeMap::new();
+        let mut grants = BTreeSet::new();
+        for edge in self.all::<SharedDependency>()? {
+            let database = edge.dbid == Oid::INVALID && edge.classid == Database::DEF.oid;
+            if (edge.dbid != Oid(self.db.0) && !database)
+                || edge.refclassid != Role::DEF.oid || edge.refobjid != source
+            {
+                continue;
+            }
+            let object = ObjectAddress::whole(edge.classid, edge.objid);
+            match edge.deptype.as_str() {
+                "o" if database => {} // DROP OWNED never drops a database.
+                "o" => { owners.insert(object, edge._key); }
+                "a" => { grants.insert(object); }
+                _ => return Err(Error::InvalidCatalog),
+            }
+        }
+        Ok((owners, grants))
+    }
+}
+
+impl CatalogEdit<'_> {
     fn edit_owner(&self, object: ObjectAddress, target: Option<Oid>) -> Result<(), Error> {
         let writer = self.writer();
         let read = writer.read;
         let id = object.object_id;
         match object.class_id {
             kind if kind == Class::DEF.oid => {
-                let row = self.lock_relation_path(read.require::<Class>(id)?, AccessExclusive)?;
-                if let Some(owner) = target {
-                    writer.transfer_relation(row, owner)?;
+                // REASSIGN has already checked privileges for the selected source
+                // roles. Open the selected relation by OID, even if it changed owners.
+                let before = match target {
+                    Some(_) => read.get::<Class>(id)?.ok_or(Error::CannotOpenRelation(id))?,
+                    None => read.require::<Class>(id)?,
+                };
+                let row = self.lock_relation_path(before, AccessExclusive)?;
+                if let Some(owner) = target.filter(|&owner| owner != row.relowner) {
+                    self.reassign_relation(&row, owner)?;
                 }
             }
             kind if kind == TypeDefinition::DEF.oid => {
@@ -206,7 +289,7 @@ impl CatalogEdit<'_> {
                     }
                     let class = self.lock_relation_path(class, AccessExclusive)?;
                     if let Some(owner) = target {
-                        writer.transfer_relation(class, owner)?;
+                        self.reassign_relation(&class, owner)?;
                     }
                     return Ok(());
                 }
@@ -216,7 +299,19 @@ impl CatalogEdit<'_> {
                     self.lock_scalar_type(&self.bound_type(multi)?, AccessExclusive)?;
                 }
                 if let Some(owner) = target {
+                    writer.pin_owner(owner)?;
                     writer.transfer_type(id, owner)?;
+                }
+            }
+            kind if kind == LargeObject::DEF.oid => {
+                let old = read.require::<LargeObjectMetadata>(id)?;
+                writer.lock_catalog_row(LargeObjectMetadata::DEF.tablet(read.db), id)?;
+                if let Some(owner) = target {
+                    let mut next = old.clone();
+                    writer.pin_owner(owner)?;
+                    next.lomowner = owner;
+                    writer.transfer_acl(&old, &mut next)?;
+                    writer.change_owned(Some(&old), Some(&next))?;
                 }
             }
             kind if kind == Proc::DEF.oid => {
@@ -237,11 +332,24 @@ impl CatalogEdit<'_> {
             }
             // Defaults describe a creator's future objects. They remain
             // with that creator even if existing objects change owners.
-            kind if kind == DefaultAcl::DEF.oid => {}
+            kind if kind == DefaultAcl::DEF.oid => {
+                if target.is_none() {
+                    writer.lock_catalog_row(DefaultAcl::DEF.tablet(read.db), id)?;
+                }
+            }
+            kind if kind == Operator::DEF.oid => {
+                let old = self.lock_operator(id, AccessExclusive)?;
+                if let Some(owner) = target {
+                    writer.pin_owner(owner)?;
+                    let new = Operator { oprowner: owner, ..old.clone() };
+                    writer.change_owned(Some(&old), Some(&new))?;
+                }
+            }
             kind if kind == Statistics::DEF.oid => {
                 let row = self.lock_statistics(id)?;
                 if let Some(owner) = target {
                     let mut next = row.clone();
+                    writer.pin_owner(owner)?;
                     next.stxowner = owner;
                     writer.change_owned(Some(&row), Some(&next))?;
                 }
@@ -251,6 +359,7 @@ impl CatalogEdit<'_> {
                 self.lock_record(&row, ObjectLockKind::Publication, AccessExclusive)?;
                 if let Some(owner) = target {
                     let mut next = row.clone();
+                    writer.pin_owner(owner)?;
                     next.pubowner = owner;
                     writer.change_owned(Some(&row), Some(&next))?;
                 }
@@ -258,6 +367,18 @@ impl CatalogEdit<'_> {
             _ => return Err(Error::InvalidCatalog),
         }
         Ok(())
+    }
+
+    pub(super) fn reassign_relation(&self, class: &Class, owner: Oid) -> Result<(), Error> {
+        // Column ACLs can change without updating pg_class, and a row type
+        // has its own ACL lock. Read the dependent rows after both locks.
+        if class.reltype != Oid::INVALID {
+            self.lock_scalar_type(&self.bound_type(class.reltype)?, AccessExclusive)?;
+        }
+        self.writer().pin_owner(owner)?;
+        let snapshot = self.tx.view()?;
+        let writer = Writer { read: self.catalog.local(snapshot.as_ref()), tx: self.tx };
+        writer.transfer_relation(writer.read.require::<Class>(class.oid)?, owner)
     }
 
     fn edit_record_owner<T: OwnedRecord + AclRecord>(
@@ -272,6 +393,7 @@ impl CatalogEdit<'_> {
         self.lock_record(&old, kind, AccessExclusive)?;
         if let Some(owner) = target {
             let mut next = old.clone();
+            writer.pin_owner(owner)?;
             assign(&mut next, owner);
             writer.transfer_acl(&old, &mut next)?;
             writer.change_owned(Some(&old), Some(&next))?;

@@ -21,7 +21,25 @@ use values::ScalarValue;
 #[derive(Default)]
 pub(crate) struct DeferredChecks {
     events: Vec<Event>,
-    savepoints: Vec<(Vec<u8>, usize)>,
+    triggers: Vec<AfterTrigger>,
+    fired: usize,
+    pub(crate) immediate: bool,
+    savepoints: Vec<Checkpoint>,
+}
+
+struct Checkpoint {
+    name: Vec<u8>,
+    checks: usize,
+    triggers: usize,
+    fired: usize,
+    immediate: bool,
+}
+
+pub(crate) struct AfterTrigger {
+    pub table: catalog::Relation,
+    pub trigger: String,
+    pub role: Oid,
+    pub new: Vec<ScalarValue>,
 }
 
 struct Event {
@@ -50,6 +68,7 @@ fn identity(values: &[ScalarValue], formats: &[row_store::KeyFormat]) -> error::
 impl ddl::PendingTriggers for DeferredChecks {
     fn has_pending(&self, relation: Oid) -> bool {
         self.events.iter().any(|event| event.relation == relation)
+            || self.pending_triggers().iter().any(|action| action.table.oid() == relation)
     }
 }
 
@@ -72,21 +91,42 @@ impl DeferredChecks {
 
     pub(crate) fn append(&mut self, mut statement: Self) {
         self.events.append(&mut statement.events);
+        self.triggers.extend(statement.triggers.into_iter().skip(statement.fired));
+    }
+
+    pub(crate) fn queue(&mut self, action: AfterTrigger) {
+        self.triggers.push(action);
+    }
+
+    pub(crate) fn pending_triggers(&self) -> &[AfterTrigger] {
+        &self.triggers[self.fired..]
+    }
+
+    pub(crate) fn mark_immediate(&mut self) {
+        self.fired = self.triggers.len();
+        self.immediate = true;
     }
 
     pub(crate) fn savepoint(&mut self, name: &[u8]) {
-        self.savepoints.push((name.to_vec(), self.events.len()));
+        self.savepoints.push(Checkpoint {
+            name: name.into(), checks: self.events.len(), triggers: self.triggers.len(),
+            fired: self.fired, immediate: self.immediate,
+        });
     }
 
     pub(crate) fn rollback_to(&mut self, name: &[u8]) {
-        if let Some(i) = self.savepoints.iter().rposition(|(n, _)| n == name) {
-            self.events.truncate(self.savepoints[i].1);
+        if let Some(i) = self.savepoints.iter().rposition(|point| point.name == name) {
+            let point = &self.savepoints[i];
+            self.events.truncate(point.checks);
+            self.triggers.truncate(point.triggers);
+            self.fired = point.fired;
+            self.immediate = point.immediate;
             self.savepoints.truncate(i + 1);
         }
     }
 
     pub(crate) fn release(&mut self, name: &[u8]) {
-        if let Some(i) = self.savepoints.iter().rposition(|(n, _)| n == name) {
+        if let Some(i) = self.savepoints.iter().rposition(|point| point.name == name) {
             self.savepoints.truncate(i);
         }
     }

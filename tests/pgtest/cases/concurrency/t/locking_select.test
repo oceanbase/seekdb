@@ -1,0 +1,36 @@
+--disable_query_log
+CREATE TABLE rowmarks(id int PRIMARY KEY, payload int);
+INSERT INTO rowmarks VALUES (1, 10);
+CREATE ROLE mark_reader;
+GRANT SELECT(id) ON rowmarks TO mark_reader;
+SET ROLE mark_reader;
+--disable_result_log
+--error 42501
+SELECT id FROM rowmarks FOR UPDATE;
+--enable_result_log
+RESET ROLE;
+GRANT UPDATE(payload) ON rowmarks TO mark_reader;
+SET ROLE mark_reader;
+BEGIN;
+SELECT id FROM rowmarks FOR UPDATE;
+--connect writer
+SET lock_timeout='150ms';
+SELECT payload FROM rowmarks;
+--error 55P03
+UPDATE rowmarks SET payload=20;
+--switch default
+COMMIT;
+RESET ROLE;
+--switch writer
+UPDATE rowmarks SET payload=30;
+--switch default
+--disconnect writer
+SELECT * FROM rowmarks;
+REVOKE UPDATE(payload) ON rowmarks FROM mark_reader;
+SET ROLE mark_reader;
+SELECT id FROM rowmarks;
+--error 42501
+SELECT id FROM rowmarks FOR UPDATE;
+RESET ROLE;
+DROP TABLE rowmarks;
+DROP ROLE mark_reader;

@@ -164,6 +164,24 @@ pub struct StatementWrites<'a> {
     statement: &'a Statement,
 }
 
+impl StatementWrites<'_> {
+    /// Reserve an arbiter or tuple key without staging a data mutation.
+    /// The caller releases the statement snapshot before waiting and retrying.
+    pub fn lock_key(&self, tablet: TabletId, key: &[u8]) -> error::Result<()> {
+        let engine = &self.storage.engine;
+        let keys = &[key];
+        match engine.lock_statement_batch(&self.tx.0, &self.statement.0, tablet, keys) {
+            Ok(()) => Ok(()),
+            Err(transaction::Error::Outcome(TxFailure::Conflict)) => {
+                let watch = engine.watch_statement_write_blocker(&self.tx.0, &self.statement.0, tablet, keys)
+                    .map_err(TransactionError::classify)?;
+                Err(RowConflict(watch.map(LockRelease)).into())
+            }
+            Err(err) => Err(TransactionError::classify(err).into()),
+        }
+    }
+}
+
 impl storage_row::StatementWrite for StatementWrites<'_> {
     fn write(
         &self,
@@ -335,6 +353,7 @@ impl StorageEngine {
             ObjectLockKind::OperatorFamily => transaction::ObjectLockKind::OperatorFamily,
             ObjectLockKind::Publication => transaction::ObjectLockKind::Publication,
             ObjectLockKind::SchemaMember => transaction::ObjectLockKind::SchemaMember,
+            ObjectLockKind::Role => transaction::ObjectLockKind::Role,
         };
         let object = transaction::LockObject {
             kind,

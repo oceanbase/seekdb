@@ -150,6 +150,7 @@ impl CatalogEdit<'_> {
                     let kind = match class.relkind.as_str() {
                         "S" => "sequence",
                         "v" => "view",
+                "m" => "materialized view",
                         _ => "table",
                     };
                     let name = resolver.relation_label(class.oid)?.ok_or(Error::InvalidCatalog)?;
@@ -273,9 +274,15 @@ impl CatalogEdit<'_> {
             if address.class_id == OperatorFamily::DEF.oid && !roots.contains_key(address) {
                 self.lock_operator_family(address.object_id, catalog_storage::ObjectLockMode::AccessExclusive)?;
             }
-            if address.class_id == Trigger::DEF.oid && !roots.contains_key(address) {
-                let trigger = writer.read.require::<Trigger>(address.object_id)?;
-                let owner = writer.read.require::<Class>(trigger.tgrelid)?;
+            if (address.class_id == Trigger::DEF.oid || address.class_id == Policy::DEF.oid)
+                && !roots.contains_key(address)
+            {
+                let table = if address.class_id == Trigger::DEF.oid {
+                    writer.read.require::<Trigger>(address.object_id)?.tgrelid
+                } else {
+                    writer.read.require::<Policy>(address.object_id)?.polrelid
+                };
+                let owner = writer.read.require::<Class>(table)?;
                 self.lock_relation_path(owner, catalog_storage::ObjectLockMode::AccessExclusive)?;
             }
             if address.class_id == Proc::DEF.oid && !roots.contains_key(address) {
@@ -569,6 +576,7 @@ impl DependencyClosure<'_> {
                 // Include indirect views as well as the first layer. The
                 // closure contains each relation once, even for joins.
                 "v" => "view",
+                "m" => "materialized view",
                 "c" if dropping_schema => "type",
                 "S" if dropping_schema => {
                     if read.outgoing(*object)?.iter().any(|edge| {
@@ -741,7 +749,7 @@ impl DependencyClosure<'_> {
             {
                 let relation = read.require::<Class>(object.object_id)?;
                 match relation.relkind.as_str() {
-                    "r" => {
+                    "r" | "m" => {
                         let ns = read.require::<Namespace>(relation.relnamespace)?;
                         tables.push((ns.nspname, relation.relname, relation.oid));
                     }
@@ -773,7 +781,7 @@ impl DependencyClosure<'_> {
     }
 
     fn dependent_table(&self, catalog: &CatalogEdit<'_>, name: TableName<'_>, oid: Oid) -> Result<TableEdit, Error> {
-        let class = catalog.lock_checked(name, &["r"], catalog_storage::ObjectLockMode::AccessExclusive, |_| Ok(()))?;
+        let class = catalog.lock_checked(name, &["r", "m"], catalog_storage::ObjectLockMode::AccessExclusive, |_| Ok(()))?;
         if class.oid != oid {
             return Err(Error::Transaction(error::transaction::Failure::StaleSchema));
         }
@@ -919,7 +927,7 @@ impl Writer<'_> {
                 self.change_owned(Some(&ns), None)?;
             }
             id if id == Cast::DEF.oid => self.remove(&self.read.require::<Cast>(oid)?)?,
-            id if id == Operator::DEF.oid => self.remove(&self.read.require::<Operator>(oid)?)?,
+            id if id == Operator::DEF.oid => self.change_owned(Some(&self.read.require::<Operator>(oid)?), None)?,
             id if id == OperatorClass::DEF.oid => self.remove(&self.read.require::<OperatorClass>(oid)?)?,
             id if id == OperatorFamily::DEF.oid => self.remove(&self.read.require::<OperatorFamily>(oid)?)?,
             id if id == AccessProcedure::DEF.oid => self.remove(&self.read.require::<AccessProcedure>(oid)?)?,
@@ -931,9 +939,21 @@ impl Writer<'_> {
             id if id == Publication::DEF.oid => self.change_owned(Some(&self.read.require::<Publication>(oid)?), None)?,
             id if id == PublicationRelation::DEF.oid => self.remove(&self.read.require::<PublicationRelation>(oid)?)?,
             id if id == PublicationNamespace::DEF.oid => self.remove(&self.read.require::<PublicationNamespace>(oid)?)?,
+            id if id == Policy::DEF.oid => self.remove(&self.read.require::<Policy>(oid)?)?,
             id if id == Trigger::DEF.oid => self.remove(&self.read.require::<Trigger>(oid)?)?,
+            id if id == LargeObject::DEF.oid => {
+                let row = self.read.require::<LargeObjectMetadata>(oid)?;
+                for page in self.read.large_object_pages(oid)? {
+                    self.remove(&page)?;
+                }
+                self.remove_acl(&row)?;
+                self.change_owned(Some(&row), None)?;
+            }
             id if id == Proc::DEF.oid => {
                 let row = self.read.require::<Proc>(oid)?;
+                if row.prokind == sql_types::postgres::routines::ProcedureKind::Aggregate {
+                    self.remove(&self.read.require::<Aggregate>(oid)?)?;
+                }
                 self.remove_acl(&row)?;
                 self.change_owned(Some(&row), None)?;
             }

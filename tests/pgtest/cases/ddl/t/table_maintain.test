@@ -1,0 +1,54 @@
+--disable_query_log
+CREATE ROLE maint_none;
+CREATE ROLE maint_one;
+CREATE ROLE maint_all IN ROLE pg_maintain;
+CREATE SCHEMA maint_s;
+CREATE TABLE maint_s.data(k int PRIMARY KEY, v int);
+CREATE INDEX data_v ON maint_s.data(v);
+INSERT INTO maint_s.data VALUES (1, 2), (2, 3);
+CREATE TABLE maint_heap(k int);
+CREATE INDEX heap_idx ON maint_heap(k);
+GRANT MAINTAIN ON maint_heap TO maint_one;
+SET ROLE maint_none;
+VACUUM maint_heap;
+ANALYZE maint_heap;
+VACUUM (ANALYZE) maint_heap;
+--error 42501
+CLUSTER maint_heap USING heap_idx;
+--error 42501
+REINDEX TABLE maint_heap;
+--error 42501
+REINDEX INDEX heap_idx;
+--error 42501
+REINDEX SCHEMA maint_s;
+RESET ROLE;
+SET ROLE maint_one;
+VACUUM (ANALYZE) maint_heap;
+CLUSTER maint_heap USING heap_idx;
+REINDEX INDEX heap_idx;
+--error 42501
+REINDEX SCHEMA maint_s;
+RESET ROLE;
+INSERT INTO maint_heap VALUES (3), (1), (2);
+SET ROLE maint_one;
+REINDEX TABLE maint_heap;
+RESET ROLE;
+SET ROLE maint_all;
+REINDEX TABLE maint_heap;
+REINDEX SCHEMA maint_s;
+RESET ROLE;
+SELECT k FROM maint_heap WHERE k >= 2 ORDER BY k;
+SELECT k, v FROM maint_s.data WHERE v=3;
+REVOKE MAINTAIN ON maint_heap FROM maint_one;
+SET ROLE maint_one;
+--error 42501
+REINDEX INDEX heap_idx;
+RESET ROLE;
+REVOKE pg_maintain FROM maint_all;
+SET ROLE maint_all;
+--error 42501
+REINDEX TABLE maint_heap;
+RESET ROLE;
+DROP TABLE maint_heap, maint_s.data;
+DROP SCHEMA maint_s;
+DROP ROLE maint_none, maint_one, maint_all;

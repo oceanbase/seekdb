@@ -63,7 +63,8 @@ impl FunctionManager {
             || signature.args.len() != 1 + usize::from(has_input)
             || signature.result != state
             || signature.null_behavior.is_strict() != definition.transition_strict
-            || (definition.transition_strict && definition.initial_value.is_none())
+            || (definition.transition_strict && definition.initial_value.is_none()
+                && definition.transition != procedure::INT4PL)
         {
             return None;
         }
@@ -74,10 +75,12 @@ impl FunctionManager {
             Some(_) => return None,
         };
         let finalize = if definition.final_function == Oid::INVALID {
-            if state != Oid::INT8 || state != definition.result_type {
-                return None;
+            if state != definition.result_type { return None; }
+            match state {
+                Oid::INT4 => int4_result as Finalize,
+                Oid::INT8 => int8_result as Finalize,
+                _ => return None,
             }
-            int8_result as Finalize
         } else {
             let signature = procedure::signature(definition.final_function)?;
             if signature.args != [state] || signature.result != definition.result_type {
@@ -88,7 +91,10 @@ impl FunctionManager {
         Some(AggregateInfo {
             initial: AggregateState(initial),
             strict: definition.transition_strict,
-            transition: FunctionRegistry::transition(definition.transition)?,
+            transition: match definition.transition {
+                procedure::INT4PL => int4_add,
+                oid => FunctionRegistry::transition(oid)?,
+            },
             finalize,
         })
     }
@@ -150,6 +156,23 @@ pub(crate) fn integer_sum(
 }
 
 pub(crate) use integer_sum as bigint_sum;
+
+// A strict transition without an initial value copies the first
+// non-null input. Check the state width after each subsequent addition.
+fn int4_add(state: AggregateState, input: Option<&ScalarValue>) -> Result<AggregateState, FunctionError> {
+    let next = integer_sum(state, input)?;
+    int4_result(next)?;
+    Ok(next)
+}
+
+fn int4_result(state: AggregateState) -> Result<ScalarValue, FunctionError> {
+    match state.0 {
+        None => Ok(ScalarValue::NULL),
+        Some(n) => Ok(ScalarValue::integer(
+            i32::try_from(n).map_err(|_| FunctionError::IntegerDomainOutOfRange)?,
+        )),
+    }
+}
 
 fn int8_result(state: AggregateState) -> Result<ScalarValue, FunctionError> {
     match state.0 {

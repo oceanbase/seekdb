@@ -1,0 +1,45 @@
+--disable_query_log
+CREATE ROLE ix_owner;
+--delimiter //
+CREATE FUNCTION ix_guard(int) RETURNS int AS $$
+BEGIN
+    ASSERT current_user = 'ix_owner', format('value %s under %s', $1, current_user);
+    RETURN $1;
+END;
+$$ LANGUAGE plpgsql IMMUTABLE//
+--delimiter ;
+CREATE TABLE ix_source(i int);
+ALTER TABLE ix_source OWNER TO ix_owner;
+INSERT INTO ix_source VALUES (2), (1);
+--disable_result_log
+--error P0004
+SELECT ix_guard(3);
+--enable_result_log
+CREATE INDEX ix_guarded ON ix_source ((ix_guard(i) + ix_guard(0))) WHERE ix_guard(i) > 0;
+--error P0004
+INSERT INTO ix_source VALUES (5);
+SET ROLE ix_owner;
+INSERT INTO ix_source VALUES (4);
+RESET ROLE;
+SELECT count(*) AS rejected_rows FROM ix_source WHERE i=5;
+BEGIN;
+SET ROLE ix_owner;
+INSERT INTO ix_source VALUES (6);
+ROLLBACK;
+SELECT count(*) AS rolled_back FROM ix_source WHERE i=6;
+REINDEX INDEX ix_guarded;
+SET ROLE ix_owner;
+SELECT i FROM ix_source ORDER BY i;
+RESET ROLE;
+DROP TABLE ix_source;
+CREATE TABLE ix_root(i int) PARTITION BY RANGE(i);
+ALTER TABLE ix_root OWNER TO ix_owner;
+CREATE TABLE ix_leaf PARTITION OF ix_root FOR VALUES FROM (0) TO (10);
+ALTER TABLE ix_leaf OWNER TO ix_owner;
+INSERT INTO ix_root VALUES (1),(2);
+CREATE INDEX ix_branch ON ix_root ((ix_guard(i) + ix_guard(0))) WHERE ix_guard(i+10) > ix_guard(10);
+REINDEX TABLE ix_root;
+REINDEX INDEX CONCURRENTLY ix_branch;
+DROP TABLE ix_root;
+DROP FUNCTION ix_guard(int);
+DROP ROLE ix_owner;

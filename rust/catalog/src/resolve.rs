@@ -46,6 +46,8 @@ mod operator;
 mod partition_def;
 mod procedure;
 mod routine;
+mod selectivity;
+pub use routine::BlockFunction;
 #[cfg(test)]
 mod tests;
 

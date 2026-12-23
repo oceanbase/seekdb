@@ -45,6 +45,8 @@ impl Resolver<'_, '_> {
                 read.get::<Attribute>(key)?.and_then(|a| a.attacl)
             }
             c if c == Class::DEF.oid => read.get::<Class>(id)?.and_then(|r| r.relacl),
+            c if c == Language::DEF.oid => read.get::<Language>(id)?.and_then(|r| r.lanacl),
+            c if c == LargeObject::DEF.oid => read.get::<LargeObjectMetadata>(id)?.and_then(|r| r.lomacl),
             c if c == Proc::DEF.oid => read.get::<Proc>(id)?.and_then(|r| r.proacl),
             c if c == TypeDefinition::DEF.oid => read.get::<TypeDefinition>(id)?.and_then(|r| r.typacl),
             c if c == Database::DEF.oid => read.get::<Database>(id)?.and_then(|r| r.datacl),
@@ -90,6 +92,14 @@ impl Resolver<'_, '_> {
                 row = self.reader.require::<TypeDefinition>(owner)?;
             }
             return self.reader.has_acl(&row, role, modes, options).map(Some);
+        }
+        if kind == AclKind::Language {
+            return self.reader.get::<Language>(oid)?
+                .map(|row| self.reader.has_acl(&row, role, modes, options)).transpose();
+        }
+        if kind == AclKind::LargeObject {
+            return self.reader.get::<LargeObjectMetadata>(oid)?
+                .map(|row| self.reader.has_acl(&row, role, modes, options)).transpose();
         }
         if kind == AclKind::Database {
             return self.reader.get::<Database>(oid)?
@@ -247,8 +257,9 @@ impl Resolver<'_, '_> {
         if view == Locks {
             return self.lock_rows();
         }
-        // No column histograms are published to the catalog yet.
-        if matches!(view, Stats | Statistic) { return Ok(rows); }
+        // The engine does not publish per-backend PG memory contexts,
+        // shared allocation tracking, AIO descriptors or column histograms.
+        if matches!(view, Stats | Statistic) || view.restricted_stats() { return Ok(rows); }
         if view == UserMappings {
             for mapping in reader.all::<UserMapping>()? {
                 let server = reader.require::<ForeignServer>(mapping.umserver)?;
@@ -270,19 +281,41 @@ impl Resolver<'_, '_> {
                     text(r.rolname),
                     ScalarValue::bigint(r.rolsuper),
                     ScalarValue::bigint(r.rolinherit),
-                    ScalarValue::bigint(r.rolsuper),
-                    ScalarValue::bigint(r.rolsuper),
+                    ScalarValue::bigint(r.rolcreaterole),
+                    ScalarValue::bigint(r.rolcreatedb),
                     ScalarValue::bigint(r.rolcanlogin),
-                    ScalarValue::bigint(0),
-                    ScalarValue::bigint(-1),
-                    ScalarValue::NULL,
-                    ScalarValue::bigint(r.rolsuper),
+                    ScalarValue::bigint(r.rolreplication),
+                    ScalarValue::bigint(r.rolconnlimit),
+                    r.rolvaliduntil.map_or(ScalarValue::NULL, ScalarValue::bigint),
+                    ScalarValue::bigint(r.rolbypassrls),
                     ScalarValue::bigint(r.oid.into()),
                 ]);
             }
             return Ok(rows);
         }
-        let database = text(reader.require::<Database>(Oid(reader.db.0))?.datname);
+        if view == InfoEnabledRoles {
+            for r in reader.all::<Role>()? {
+                if reader.role_privilege(role, r.oid, "USAGE")? {
+                    rows.push(vec![text(r.rolname)]);
+                }
+            }
+            return Ok(rows);
+        }
+        let current = reader.require::<Database>(Oid(reader.db.0))?;
+        if view == InfoApplicableRoles {
+            let mut edges = std::collections::BTreeSet::from([(current.datdba, Role::DATABASE_OWNER, false)]);
+            for grant in reader.all::<Membership>()? {
+                edges.insert((grant.member, grant.roleid, grant.admin_option != 0));
+            }
+            for (member, parent, admin) in edges {
+                if reader.role_privilege(role, member, "USAGE")? {
+                    rows.push(vec![text(self.user_name(member)?), text(self.user_name(parent)?),
+                        text(if admin { "YES" } else { "NO" })]);
+                }
+            }
+            return Ok(rows);
+        }
+        let database = text(current.datname);
         let schemas = reader.all::<Namespace>()?;
         if view == InfoSchemata {
             for schema in schemas {
@@ -355,6 +388,30 @@ impl Resolver<'_, '_> {
                         .index_definition(c.oid, 0, false)?
                         .ok_or(Error::InvalidCatalog)?;
                     rows.push(vec![ns, text(base.relname), name, ScalarValue::NULL, text(sql)]);
+                }
+                (InfoTablePrivileges, "r" | "v" | "f" | "p") => {
+                    use sql_types::postgres::acl::Privileges as P;
+                    for grant in reader.relation_grants(&c)? {
+                        let public = grant.grantee.is_empty();
+                        let grantee = if public { Oid::INVALID } else { reader.role_id(&grant.grantee)? };
+                        if !public && !reader.role_privilege(role, reader.role_id(&grant.grantor)?, "USAGE")?
+                            && !reader.role_privilege(role, grantee, "USAGE")? {
+                            continue;
+                        }
+                        let owner = !public && reader.role_privilege(grantee, c.relowner, "USAGE")?;
+                        let recipient = if public { "PUBLIC" } else { &grant.grantee };
+                        for (mode, label) in [
+                            (P::INSERT, "INSERT"), (P::SELECT, "SELECT"), (P::UPDATE, "UPDATE"),
+                            (P::DELETE, "DELETE"), (P::TRUNCATE, "TRUNCATE"),
+                            (P::REFERENCES, "REFERENCES"), (P::TRIGGER, "TRIGGER"),
+                        ] {
+                            if grant.rights.contains(mode) {
+                                rows.push(vec![text(&grant.grantor), text(recipient), database.clone(), ns.clone(),
+                                    name.clone(), text(label), yes_no(owner || grant.options.contains(mode)),
+                                    yes_no(mode == P::SELECT)]);
+                            }
+                        }
+                    }
                 }
                 (InfoTables, "r" | "p" | "v") => {
                     let capabilities = writes.get(reader, &c)?;

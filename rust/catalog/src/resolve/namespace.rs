@@ -160,6 +160,29 @@ impl<'s, 'p> Resolver<'s, 'p> {
         row_store::RecordKey::new(fields).map_err(|_| Error::UnsupportedConstraint)
     }
 
+    /// PostgreSQL evaluates index definitions with a restricted search path.
+    /// The expression was already bound to OIDs in the caller's namespace.
+    pub fn prepare_index_expression(self, mut value: query::Expr) -> Result<query::Expr> {
+        if let Some(ty) = value.try_return_type().filter(|ty| ty.oid() >= Oid(crate::FIRST)) {
+            self.with_search_path(SearchPath::new(&[], self.path.user)).require_type_usage(ty.oid())?;
+        }
+        // An unconstrained domain is a relabel of the same underlying value.
+        // Retain its type in the stored expression and pg_depend. A constrained
+        // domain must not bypass the normal volatility checks.
+        if let query::Expr::Call { function, .. } = &mut value {
+            if let query::Function::DomainCast(oid) = *function {
+                if self.domain_input_checks(oid)?.is_empty() {
+                    *function = query::Function::Cast;
+                }
+            }
+        }
+        Ok(value)
+    }
+
+    pub fn index_owner(self, table: Oid) -> Result<String> {
+        self.user_name(self.reader.require::<Class>(table)?.relowner)
+    }
+
     pub fn index_expression(self, value: query::Expr) -> Result<crate::IndexPart> {
         crate::IndexPart::expression(self.reader, value)
     }
@@ -179,13 +202,40 @@ impl<'s, 'p> Resolver<'s, 'p> {
         }).collect()
     }
 
+    pub fn relations_in_schemas(self, schemas: &[&str], sequences: bool) -> Result<Vec<(String, String)>> {
+        let mut selected = std::collections::BTreeMap::new();
+        for &name in schemas {
+            let ns = self.reader.acl_object(AclKind::Schema, name)?;
+            self.searchable(ns, name, true)?;
+            selected.insert(ns, name);
+        }
+        let mut targets = Vec::new();
+        for class in self.reader.all::<Class>()? {
+            if let Some(&schema) = selected.get(&class.relnamespace) {
+                if if sequences { class.relkind == "S" } else { matches!(class.relkind.as_str(), "r" | "p" | "v" | "m" | "f") } {
+                    targets.push((schema.into(), class.relname));
+                }
+            }
+        }
+        Ok(targets)
+    }
+
+    pub fn require_type_usage(self, oid: Oid) -> Result<()> {
+        let allowed = self.has_object_privilege(oid, self.current_role()?,
+            sql_types::postgres::acl::Privileges::USAGE, Default::default(), AclKind::Type)?;
+        if !allowed.ok_or(Error::InvalidCatalog)? {
+            return Err(Error::RelationPermission("type", self.format_type(oid, None)?));
+        }
+        Ok(())
+    }
+
     pub fn require_execute(self, oid: Oid) -> Result<()> {
         if self.path.user.is_empty() || self.path.user == "root" { return Ok(()); }
         let row = self.reader.require::<Proc>(oid)?;
         // The initial function ACL grants EXECUTE to PUBLIC. Only an
         // explicit ACL needs to resolve the actor and inherited roles.
         if row.proacl.is_some() && !self.reader.has_acl(&row, self.current_role()?, sql_types::postgres::acl::Privileges::EXECUTE, Default::default())? {
-            return Err(Error::RelationPermission("function", row.proname));
+            return Err(Error::RelationPermission(row.prokind.object_type(), row.proname));
         }
         Ok(())
     }
@@ -247,12 +297,12 @@ impl<'s, 'p> Resolver<'s, 'p> {
     }
 
     pub fn operator_function(self, schema: Option<&str>, symbol: &str, left: Oid, right: Oid)
-        -> Result<Option<std::sync::Arc<query::SqlFunction>>> {
+        -> Result<Option<(Oid, std::sync::Arc<query::SqlFunction>)>> {
         let Some(oid) = self.operator_oid(schema, symbol, left, right)?.filter(|id| *id >= Oid(crate::FIRST)) else {
             return Ok(None);
         };
         let op = self.reader.require::<Operator>(oid)?;
-        self.load_function(self.reader.require::<Proc>(op.oprcode)?).map(Some)
+        self.load_function(self.reader.require::<Proc>(op.oprcode)?).map(|def| Some((oid, def)))
     }
 
     pub(super) fn class_oid(self, method: Oid, name: TableName<'_>) -> Result<Option<Oid>> {
@@ -465,16 +515,13 @@ impl<'n> ResolvedRelation<'_, 'n> {
         self.reader.column_access(&self.class, self.effective_actor(actor, via)?, required, check_reads)
     }
 
-    fn effective_actor(&self, actor: Oid, via: Option<Oid>) -> Result<Oid> {
+    pub(super) fn effective_actor(&self, actor: Oid, via: Option<Oid>) -> Result<Oid> {
         let role = if let Some(id) = via {
             let view = self.reader.require::<Class>(id)?;
             if view.relkind != "v" {
                 return Err(Error::InvalidCatalog);
             }
-            let invoker = view.reloptions.as_deref().is_some_and(|options|
-                options.trim_matches(['{', '}']).split(',').any(|item|
-                    item.strip_prefix("security_invoker=").is_some_and(|v|
-                        matches!(v.to_ascii_lowercase().as_str(), "on" | "true" | "1" | "yes"))));
+            let invoker = view.enabled_option("security_invoker");
             if invoker { actor } else { view.relowner }
         } else {
             actor
@@ -562,7 +609,7 @@ impl<'n> ResolvedRelation<'_, 'n> {
 
     /// Read the stored rule with the same snapshot and cache as pg_class.
     pub fn view_query(&self) -> Result<query::Query<'static>> {
-        if !self.is_view() || SystemView::from_oid(self.oid()).is_some() {
+        if (!self.is_view() && self.class.relkind != "m") || SystemView::from_oid(self.oid()).is_some() {
             return Err(Error::WrongObjectType);
         }
         self.reader
@@ -571,7 +618,7 @@ impl<'n> ResolvedRelation<'_, 'n> {
     }
 
     pub fn table(&self) -> Result<Table> {
-        if self.class.relkind != "r" {
+        if !matches!(self.class.relkind.as_str(), "r" | "m") {
             return Err(Error::WrongObjectType);
         }
         if !self.is_system() {
@@ -614,6 +661,9 @@ impl<'n> ResolvedRelation<'_, 'n> {
                 catalog_types::column_history::ColumnKind::Varchar(charset::TextCollation::C) => {
                     row_store::IndexEncoding::NamePrefix
                 }
+                _ if index.primary && (d.oid == LargeObject::DEF.oid || d.oid == DbRoleSetting::DEF.oid) => {
+                    row_store::IndexEncoding::PackedOid
+                }
                 _ if index.primary => row_store::IndexEncoding::PackedColumn,
                 _ => row_store::IndexEncoding::BigEndianPrefix,
             };
@@ -633,6 +683,7 @@ impl<'n> ResolvedRelation<'_, 'n> {
             });
         }
         Ok(Table {
+            index_owner: None,
             compiler: reader.compiler,
             name: d.name.into(),
             primary_name: None,
@@ -649,6 +700,7 @@ impl<'n> ResolvedRelation<'_, 'n> {
     /// committed while this writer waited, both triggers and procedure
     /// definitions must come from the updated snapshot.
     pub fn open_for_write(&self, path: SearchPath<'_>) -> Result<Relation> {
+        if self.class.relkind == "m" { return Err(Error::WrongObjectType); }
         let mut table = self.open_with_path(Some(path))?;
         self.reader.load_triggers(&self.class, path, &mut table)?;
         Ok(table)
@@ -659,6 +711,9 @@ impl<'n> ResolvedRelation<'_, 'n> {
     }
 
     pub fn open_for_scan(&self) -> Result<Relation> {
+        if self.class.relispopulated == 0 {
+            return Err(Error::UnpopulatedView(self.class.relname.clone()));
+        }
         let mut root = self.open()?;
         if !self.has_ordinary_children() {
             return Ok(root);
@@ -707,6 +762,15 @@ impl Relation {
     }
 }
 
+impl Class {
+    pub(super) fn enabled_option(&self, key: &str) -> bool {
+        self.reloptions.as_deref().is_some_and(|options|
+            options.trim_matches(['{', '}']).split(',').any(|item|
+                item.split_once('=').is_some_and(|(name, value)| name == key &&
+                    matches!(value.to_ascii_lowercase().as_str(), "on" | "true" | "1" | "yes"))))
+    }
+}
+
 impl Reader<'_> {
     pub(crate) fn load_triggers(self, class: &Class, path: SearchPath<'_>, table: &mut Relation) -> Result<()> {
         if class.relhastriggers != 0 {
@@ -718,6 +782,7 @@ impl Reader<'_> {
                 }
                 let function = self.require::<Proc>(trigger.tgfoid)?;
                 triggers.push(crate::StatementTrigger {
+                    deferred: trigger.tginitdeferred != 0,
                     inherited: trigger.tgparentid != Oid::INVALID,
                     kind: trigger.tgtype,
                     name: trigger.tgname,

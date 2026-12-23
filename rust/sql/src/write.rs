@@ -60,7 +60,7 @@ pub(crate) struct CompiledWrite<T> {
     pub table: T,
     pub kind: WriteKind,
     pub returning: Option<Returning>,
-    operation: WriteOperation,
+    pub(crate) operation: WriteOperation,
     checks: Vec<ViewCheck>,
     parameter_types: std::collections::BTreeMap<usize, SqlType>,
 }

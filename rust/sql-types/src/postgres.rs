@@ -198,7 +198,7 @@ types! {
     ANYNONARRAY = 2776, "anynonarray", 4;
     PG_LSN = 3220, "pg_lsn", 8;
     ANYENUM = 3500, "anyenum", 4;
-    JSONB = 3802, "jsonb", -1, catalog_only;
+    JSONB = 3802, "jsonb", -1;
     ANY_RANGE = 3831, "anyrange", -1;
     INT4_RANGE = 3904, "int4range", -1;
     INT4_MULTIRANGE = 4451, "int4multirange", -1, catalog_only;
