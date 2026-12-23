@@ -1,0 +1,10 @@
+plain
+Result
+after_plain
+1
+measured
+Result (actual rows=1.00 loops=1)
+after_measured
+3
+after_cursor
+5
