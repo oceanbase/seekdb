@@ -352,7 +352,7 @@ impl ErrorHandler for QueryHandler {
                 *error = errors::query_error(failure);
             }
         }
-        errors::ProtocolErrors.on_error(client, error);
+        errors::on_error(&self.session.lock().unwrap(), error);
     }
 }
 

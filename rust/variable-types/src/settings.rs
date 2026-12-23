@@ -151,6 +151,7 @@ settings! {
     LcNumeric => lc_numeric: SessionDefault, Text(Cow::Borrowed("C")), "locale for numeric formatting";
     LoCompatPrivileges => lo_compat_privileges: SessionDefault, Bool(false), "legacy large object access checks";
     LockTimeout => lock_timeout: SessionDefault, Integer(0) { min: 0, max: i32::MAX as u64, bytes: false }, "maximum time for an individual lock wait", unit = "ms";
+    LogMinMessages => log_min_messages: SessionDefault, Text(Cow::Borrowed("warning")), "minimum server log severity by process type";
     MaintenanceIntervalMs => maintenance_interval_ms: Dynamic, Integer(10_000) { min: 1, max: 86_400_000, bytes: false }, "storage maintenance interval in milliseconds";
     MaintenanceWorkers => maintenance_workers: Dynamic, Integer(4) { min: 1, max: 64, bytes: false }, "number of storage maintenance workers";
     MaxParallelWorkersPerGather => max_parallel_workers_per_gather: SessionDefault, Integer(2) { min: 0, max: 1024, bytes: false }, "maximum parallel workers per gather";
@@ -264,7 +265,7 @@ impl Key {
 
     pub fn superuser_only(self) -> bool {
         matches!(self, Self::LoCompatPrivileges | Self::SessionReplicationRole | Self::AllowInPlaceTablespaces
-            | Self::ComputeQueryId | Self::TrackActivities)
+            | Self::ComputeQueryId | Self::TrackActivities | Self::LogMinMessages)
     }
 
     pub fn context(self) -> &'static str {
@@ -417,6 +418,10 @@ impl Key {
         }
         if self.unit() == Some("8kB") {
             return parse_size(text, 8., 0.).map(Value::Integer).ok_or_else(invalid);
+        }
+        if self == Self::LogMinMessages {
+            return crate::log_level::parse(text).map(|s| Value::Text(Cow::Owned(s)))
+                .map_err(|detail| io::Error::new(io::ErrorKind::InvalidInput, detail));
         }
         if self == Self::VacuumCostDelay {
             let ms = duration_millis(text, true).filter(|n| n.is_finite()).ok_or_else(|| io::Error::new(

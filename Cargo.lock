@@ -1635,6 +1635,7 @@ dependencies = [
  "storage-row",
  "tempfile",
  "thiserror",
+ "tracing",
  "values",
  "variables",
  "wal",
