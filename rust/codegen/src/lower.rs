@@ -174,7 +174,7 @@ pub(super) fn project_inputs<E: From<LoweringError>>(
         let descriptor=if grouped.is_some(){output_column(target)?}else{output[idx].clone()};
         let (expression,column) = match target {
             Expr::Window(expression) => {
-                if window.is_some()
+                if window.is_some() || !group_keys.is_empty()
                     || !expression.arguments.is_empty() || expression.frame_written
                 {
                     return Err(LoweringError::Unsupported.into());

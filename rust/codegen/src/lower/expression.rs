@@ -70,18 +70,18 @@ pub(crate) struct Lowering<'a> {
 
 impl<'a> Lowering<'a> {
     pub fn new(columns: &'a [u64]) -> Self {
-        Self::join(vec![columns])
+        Self::join([columns])
     }
 
     pub(crate) fn standalone(columns: &'a [u64]) -> Self {
         Self { standalone: true, ..Self::new(columns) }
     }
 
-    pub fn join(inputs: Vec<&'a [u64]>) -> Self {
+    pub fn join(inputs: impl IntoIterator<Item = &'a [u64]>) -> Self {
         Self { standalone: false, inputs: inputs.into_iter().map(Into::into).collect(), relation_positions: Vec::new(), next_site: 0, grouped: None, outer_count: 0, scalar_count: 0, parameter_types: BTreeMap::new() }
     }
 
-    pub(crate) fn correlated(inputs: Vec<&'a [u64]>, outer_count: usize) -> Self {
+    pub(crate) fn correlated(inputs: impl IntoIterator<Item = &'a [u64]>, outer_count: usize) -> Self {
         let mut lower = Self::join(inputs);
         lower.outer_count = outer_count;
         lower
