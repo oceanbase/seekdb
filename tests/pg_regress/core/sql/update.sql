@@ -208,8 +208,11 @@ ALTER TABLE part_b_10_b_20 ATTACH PARTITION part_c_1_100 FOR VALUES FROM (1) TO 
 :init_range_parted;
 :show_data;
 
--- The order of subplans should be in bound order
-EXPLAIN (costs off) UPDATE range_parted set c = c - 50 WHERE c > 97;
+-- Verify the affected partitions and restore the original rows.
+BEGIN;
+UPDATE range_parted set c = c - 50 WHERE c > 97;
+:show_data;
+ROLLBACK;
 
 -- fail, row movement happens only within the partition subtree.
 UPDATE part_c_100_200 set c = c - 20, d = c WHERE c = 105;

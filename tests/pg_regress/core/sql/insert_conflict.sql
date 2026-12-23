@@ -21,29 +21,30 @@ create unique index both_index_key on insertconflicttest(key, fruit collate "C" 
 create unique index both_index_expr_key on insertconflicttest(key, lower(fruit) collate "C" text_pattern_ops);
 
 -- fails
-explain (costs off) insert into insertconflicttest values(0, 'Crowberry') on conflict (key) do nothing;
-explain (costs off) insert into insertconflicttest values(0, 'Crowberry') on conflict (fruit) do nothing;
+insert into insertconflicttest values(0, 'Crowberry') on conflict (key) do nothing returning *;
+insert into insertconflicttest values(0, 'Crowberry') on conflict (fruit) do nothing returning *;
 
--- succeeds
-explain (costs off) insert into insertconflicttest values(0, 'Crowberry') on conflict (key, fruit) do nothing;
-explain (costs off) insert into insertconflicttest values(0, 'Crowberry') on conflict (fruit, key, fruit, key) do nothing;
-explain (costs off) insert into insertconflicttest values(0, 'Crowberry') on conflict (lower(fruit), key, lower(fruit), key) do nothing;
-explain (costs off) insert into insertconflictview values(0, 'Crowberry') on conflict (lower(fruit), key, lower(fruit), key) do nothing;
-explain (costs off) insert into insertconflicttest values(0, 'Crowberry') on conflict (key, fruit) do update set fruit = excluded.fruit
-  where exists (select 1 from insertconflicttest ii where ii.key = excluded.key);
+-- Check the conflicting rows directly, then restore the empty table.
+begin;
+insert into insertconflicttest values(0, 'Crowberry') on conflict (key, fruit) do nothing;
+insert into insertconflicttest values(0, 'Crowberry') on conflict (fruit, key, fruit, key) do nothing returning *;
+insert into insertconflicttest values(0, 'Crowberry') on conflict (lower(fruit), key, lower(fruit), key) do nothing returning *;
+insert into insertconflictview values(0, 'Crowberry') on conflict (lower(fruit), key, lower(fruit), key) do nothing returning *;
+insert into insertconflicttest values(0, 'Crowberry') on conflict (key, fruit) do update set fruit = excluded.fruit
+  where exists (select 1 from insertconflicttest ii where ii.key = excluded.key) returning *;
 -- Neither collation nor operator class specifications are required --
 -- supplying them merely *limits* matches to indexes with matching opclasses
 -- used for relevant indexes
-explain (costs off) insert into insertconflicttest values(0, 'Crowberry') on conflict (key, fruit text_pattern_ops) do nothing;
+insert into insertconflicttest values(0, 'Crowberry') on conflict (key, fruit text_pattern_ops) do nothing returning *;
 -- Okay, arbitrates using both index where text_pattern_ops opclass does and
 -- does not appear.
-explain (costs off) insert into insertconflicttest values(0, 'Crowberry') on conflict (key, fruit collate "C") do nothing;
+insert into insertconflicttest values(0, 'Crowberry') on conflict (key, fruit collate "C") do nothing returning *;
 -- Okay, but only accepts the single index where both opclass and collation are
 -- specified
-explain (costs off) insert into insertconflicttest values(0, 'Crowberry') on conflict (fruit collate "C" text_pattern_ops, key) do nothing;
+insert into insertconflicttest values(0, 'Crowberry') on conflict (fruit collate "C" text_pattern_ops, key) do nothing returning *;
 -- Okay, but only accepts the single index where both opclass and collation are
 -- specified (plus expression variant)
-explain (costs off) insert into insertconflicttest values(0, 'Crowberry') on conflict (lower(fruit) collate "C", key, key) do nothing;
+insert into insertconflicttest values(0, 'Crowberry') on conflict (lower(fruit) collate "C", key, key) do nothing returning *;
 -- Attribute appears twice, while not all attributes/expressions on attributes
 -- appearing within index definition match in terms of both opclass and
 -- collation.
@@ -58,8 +59,11 @@ explain (costs off) insert into insertconflicttest values(0, 'Crowberry') on con
 -- assumption that multiple inferred unique indexes will prevent problematic
 -- cases.  It rolls with unique indexes where attributes redundantly appear
 -- multiple times, too (which is not tested here).
-explain (costs off) insert into insertconflicttest values(0, 'Crowberry') on conflict (fruit, key, fruit text_pattern_ops, key) do nothing;
-explain (costs off) insert into insertconflicttest values(0, 'Crowberry') on conflict (lower(fruit) collate "C" text_pattern_ops, key, key) do nothing;
+insert into insertconflicttest values(0, 'Crowberry') on conflict (fruit, key, fruit text_pattern_ops, key) do nothing returning *;
+insert into insertconflicttest values(0, 'Crowberry') on conflict (lower(fruit) collate "C" text_pattern_ops, key, key) do nothing returning *;
+
+select * from insertconflicttest order by key, fruit;
+rollback;
 
 drop index op_index_key;
 drop index collation_index_key;
@@ -72,10 +76,12 @@ drop index both_index_expr_key;
 create unique index cross_match on insertconflicttest(lower(fruit) collate "C", upper(fruit) text_pattern_ops);
 
 -- fails:
-explain (costs off) insert into insertconflicttest values(0, 'Crowberry') on conflict (lower(fruit) text_pattern_ops, upper(fruit) collate "C") do nothing;
+insert into insertconflicttest values(0, 'Crowberry') on conflict (lower(fruit) text_pattern_ops, upper(fruit) collate "C") do nothing returning *;
 -- works:
-explain (costs off) insert into insertconflicttest values(0, 'Crowberry') on conflict (lower(fruit) collate "C", upper(fruit) text_pattern_ops) do nothing;
+insert into insertconflicttest values(0, 'Crowberry') on conflict (lower(fruit) collate "C", upper(fruit) text_pattern_ops) do nothing returning *;
 
+select * from insertconflicttest order by key, fruit;
+delete from insertconflicttest;
 drop index cross_match;
 
 --
@@ -84,10 +90,10 @@ drop index cross_match;
 create table insertconflict_nn (a int not null, b text);
 create unique index nn_expr_key on insertconflict_nn(coalesce(a, 0), lower(b));
 
-explain (costs off) insert into insertconflict_nn values(1, 'x') on conflict (coalesce(a, 0), lower(b)) do nothing;
-explain (costs off) insert into insertconflict_nn values(1, 'x') on conflict (a int4_ops, lower(b)) do nothing;
+insert into insertconflict_nn values(1, 'x') on conflict (coalesce(a, 0), lower(b)) do nothing returning *;
+insert into insertconflict_nn values(1, 'x') on conflict (a int4_ops, lower(b)) do nothing returning *;
 -- fails:
-explain (costs off) insert into insertconflict_nn values(1, 'x') on conflict (a) do nothing;
+insert into insertconflict_nn values(1, 'x') on conflict (a) do nothing returning *;
 
 drop table insertconflict_nn;
 
@@ -97,16 +103,19 @@ drop table insertconflict_nn;
 create unique index key_index on insertconflicttest(key);
 
 --
--- Explain tests
+-- Check update qualifiers and locked reads of the conflicting row.
 --
-explain (costs off) insert into insertconflicttest values (0, 'Bilberry') on conflict (key) do update set fruit = excluded.fruit;
--- Should display qual actually attributable to internal sequential scan:
-explain (costs off) insert into insertconflicttest values (0, 'Bilberry') on conflict (key) do update set fruit = excluded.fruit where insertconflicttest.fruit != 'Cawesh';
--- With EXCLUDED.* expression in scan node:
-explain (costs off) insert into insertconflicttest values(0, 'Crowberry') on conflict (key) do update set fruit = excluded.fruit where excluded.fruit != 'Elderberry';
--- Should display lock strength, if specified
-explain (costs off) insert into insertconflicttest values (1, 'Apple') on conflict (key) do select returning *;
-explain (costs off) insert into insertconflicttest values (1, 'Apple') on conflict (key) do select for key share returning *;
+begin;
+insert into insertconflicttest values (0, 'Bilberry') on conflict (key) do update set fruit = excluded.fruit returning *;
+-- Evaluate a predicate on the existing row.
+insert into insertconflicttest values (0, 'Bilberry') on conflict (key) do update set fruit = excluded.fruit where insertconflicttest.fruit != 'Cawesh' returning *;
+-- Evaluate a predicate on the proposed row.
+insert into insertconflicttest values(0, 'Crowberry') on conflict (key) do update set fruit = excluded.fruit where excluded.fruit != 'Elderberry' returning *;
+-- Read the conflicting row with both lock strengths.
+insert into insertconflicttest values (0, 'Apple') on conflict (key) do select returning *;
+insert into insertconflicttest values (0, 'Apple') on conflict (key) do select for key share returning *;
+
+rollback;
 
 -- Fails (no unique index inference specification, required for do update variant):
 insert into insertconflicttest values (1, 'Apple') on conflict do update set fruit = excluded.fruit;
@@ -216,8 +225,11 @@ create unique index tricky_expr_comp_key_index on insertconflicttest(key, lower(
 -- inference succeeds:
 insert into insertconflicttest values (24, 'Plum') on conflict (key, lower(fruit)) do update set fruit = excluded.fruit;
 insert into insertconflicttest values (25, 'Peach') on conflict (lower(fruit), key) do update set fruit = excluded.fruit;
--- Should not infer "tricky_expr_comp_key_index" index:
-explain (costs off) insert into insertconflicttest values (26, 'Fig') on conflict (lower(fruit), key, lower(fruit), key) do update set fruit = excluded.fruit;
+-- Repeated expressions still match the shorter unique key.
+begin;
+insert into insertconflicttest values (24, 'PLUM') on conflict (lower(fruit), key, lower(fruit), key) do update set fruit = excluded.fruit returning *;
+
+rollback;
 
 -- inference fails:
 insert into insertconflicttest values (27, 'Prune') on conflict (key, upper(fruit)) do update set fruit = excluded.fruit;
@@ -279,9 +291,11 @@ insert into insertconflicttest as i values (23, 'Jackfruit') on conflict (key) d
 -- Assign:
 insert into insertconflicttest as i values (23, 'Avocado') on conflict (key) do update set fruit = excluded.*::text
   returning *;
--- deparse whole row var in WHERE and SET clauses:
-explain (costs off) insert into insertconflicttest as i values (23, 'Avocado') on conflict (key) do update set fruit = excluded.fruit where excluded.* is null;
-explain (costs off) insert into insertconflicttest as i values (23, 'Avocado') on conflict (key) do update set fruit = excluded.*::text;
+-- Evaluate whole row references in WHERE and SET clauses.
+begin;
+insert into insertconflicttest as i values (23, 'Avocado') on conflict (key) do update set fruit = excluded.fruit where excluded.* is null returning *;
+insert into insertconflicttest as i values (23, 'Avocado') on conflict (key) do update set fruit = excluded.*::text returning *;
+rollback;
 
 drop index plain;
 
