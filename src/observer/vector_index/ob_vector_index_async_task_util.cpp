@@ -18,6 +18,7 @@
 #include <inttypes.h>
 
 #include "rust/config.h"
+#include "observer/vector_index/delta_checkpoint.h"
 #include "ob_vector_index_async_task_util.h"
 #include "share/rc/ob_server_runtime.h"
 #include "observer/vector_index/ob_vector_index_async_task.h"
@@ -1360,6 +1361,8 @@ int ObVecIndexAsyncTask::optimize_vector_index(ObPluginVectorIndexAdaptor &adapt
   } else if (OB_FAIL(refresh_snapshot_index_data(adaptor, tx_desc, snapshot))) {
   } else if (OB_FAIL(adaptor.renew_single_snap_index(adaptor.get_snap_index_type() == VIAT_HNSW_BQ))) {
   } else if (OB_FAIL(adaptor.init_vbitmap_scn_after_snapshot_build(snapshot.version()))) {
+  } else if (OB_FAIL(DeltaCheckpoint::catch_up(*old_adapter_, adaptor, snapshot.version()))) {
+    LOG_WARN("failed to populate private HNSW delta before Base switch", K(ret));
   }
   /* Warning!!!
   * In the process of loading data for a query, the query_lock is acquired first, followed by the adapter_map_lock.

@@ -2025,7 +2025,10 @@ int ObPluginVectorIndexAdaptor::inherit_index_id_watermarks_from(ObPluginVectorI
       if (old_last_dml_scn.is_valid() && old_last_dml_scn > incr_data_->last_dml_scn_) {
         incr_data_->last_dml_scn_.inc_update(old_last_dml_scn);
       }
-      if (old_last_read_scn.is_valid() && old_last_read_scn > incr_data_->last_read_scn_) {
+      // A private replacement may have a different set of Delta nodes. The
+      // first read must verify durable rows committed during the switch.
+      if (!config::_enable_vector_delta_checkpoint() && old_last_read_scn.is_valid()
+          && old_last_read_scn > incr_data_->last_read_scn_) {
         incr_data_->last_read_scn_.atomic_set(old_last_read_scn);
       }
     }

@@ -25,6 +25,8 @@ namespace share
 class DeltaCheckpoint
 {
 public:
+  static int catch_up(ObPluginVectorIndexAdaptor &previous,
+                      ObPluginVectorIndexAdaptor &replacement, SCN base_scn);
   static void run(ObPluginVectorIndexMgr &manager);
   static bool needs_replay(ObPluginVectorIndexAdaptor &adapter);
   static bool try_restore(ObPluginVectorIndexAdaptor &adapter,

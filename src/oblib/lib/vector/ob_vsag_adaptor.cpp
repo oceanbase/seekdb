@@ -1269,6 +1269,17 @@ class GraphOutputBuffer final : public std::streambuf
 public:
   GraphOutputBuffer(char *buffer, int64_t capacity) { setp(buffer, buffer + capacity); }
   int64_t written() const { return pptr() - pbase(); }
+
+protected:
+  std::streamsize xsputn(const char *source, std::streamsize size) override
+  {
+    if (size <= 0 || size > epptr() - pptr() || size > INT_MAX) {
+      return 0;
+    }
+    memcpy(pptr(), source, size);
+    pbump(static_cast<int>(size));
+    return size;
+  }
 };
 
 class GraphInputBuffer final : public std::streambuf

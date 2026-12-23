@@ -208,11 +208,13 @@ int encode_graph(ObVectorIndexMemData &data, DeltaHeader &header, char *out,
     return OB_EAGAIN;
   }
   const int64_t start = ObTimeUtility::current_time();
+  int64_t size_us = 0;
   if (!data.is_inited() || data.index_ == nullptr || data.bitmap_ == nullptr) {
     ret = OB_EAGAIN;
   } else if (OB_FAIL(obvectorutil::get_index_number(data.index_, header.nodes_))) {
   } else if (OB_FAIL(obvectorutil::get_serialize_size(data.index_, header.graph_bytes_))) {
   } else {
+    size_us = ObTimeUtility::current_time() - start;
     auto *members = data.bitmap_->insert_bitmap_;
     header.member_bytes_ = roaring64_bitmap_portable_size_in_bytes(members);
     changes = ATOMIC_LOAD(&data.checkpoint_changes_);
@@ -234,7 +236,7 @@ int encode_graph(ObVectorIndexMemData &data, DeltaHeader &header, char *out,
   }
   data.checkpoint_lock_.wrunlock();
   const int64_t hold_us = ObTimeUtility::current_time() - start;
-  LOG_INFO("HNSW delta checkpoint capture", K(ret), K(hold_us), K(required), K(header.nodes_), K(changes));
+  LOG_INFO("HNSW delta checkpoint capture", K(ret), K(hold_us), K(size_us), K(required), K(header.nodes_), K(changes));
   return ret;
 }
 
@@ -260,7 +262,11 @@ int encode_checkpoint(ObPluginVectorIndexAdaptor &adapter, ObVectorIndexRoaringB
         ret = OB_ALLOCATE_MEMORY_FAILED;
       } else {
         // Fault pages in before excluding writers.
-        MEMSET(out, 0, capacity);
+        volatile char *pages = out;
+        for (int64_t offset = 0; offset < capacity; offset += 4096) {
+          pages[offset] = 0;
+        }
+        pages[capacity - 1] = 0;
         ret = encode_graph(*adapter.get_incr_data(), header, out, capacity, required, changes);
         if (OB_SIZE_OVERFLOW == ret && required > capacity && required <= CHECKPOINT_BYTES) {
           buffer.reset();
@@ -397,6 +403,62 @@ int DeltaCheckpoint::capture(ObPluginVectorIndexMgr &manager, ObPluginVectorInde
   return ret;
 }
 
+// OPTIMIZE has built the Base at base_scn and has not published its transaction.
+// Compute differences between two committed views, so a row moved between
+// auxiliary tables during the build cannot be counted as new.
+int DeltaCheckpoint::catch_up(ObPluginVectorIndexAdaptor &previous,
+                              ObPluginVectorIndexAdaptor &replacement, SCN base_scn)
+{
+  int ret = OB_SUCCESS;
+  if (!config::_enable_vector_delta_checkpoint() || !supports_delta_checkpoint(replacement)
+      || !replacement.is_complete()) {
+    return ret;
+  }
+  const auto &param = *static_cast<ObVectorIndexParam *>(replacement.get_algo_data());
+  if (param.sync_mode_async_) {
+    // Consumption can lag the Base snapshot. Keep its existing replay protocol.
+    return ret;
+  }
+  auto *txs = server_service<transaction::ObTransService>();
+  auto *old_data = previous.get_incr_data();
+  ObArenaAllocator base_arena("VecCkptBase");
+  ObVectorQueryAdaptorResultContext base(0, &base_arena, &base_arena);
+  if (OB_ISNULL(txs) || OB_ISNULL(old_data)) {
+    ret = OB_NOT_INIT;
+  } else if (OB_FAIL(scan_checkpoint_view(replacement, base_scn, base))) {
+  } else {
+    // Avoid starving the switch under continuous writes. An in-flight DML can
+    // still commit after this scan, so never inherit the old read watermark.
+    for (int round = 0; OB_SUCC(ret) && round < 3; ++round) {
+      const uint64_t observed = ATOMIC_LOAD(&old_data->checkpoint_changes_);
+      ObArenaAllocator arena("VecCkptTail");
+      ObVectorQueryAdaptorResultContext tail(0, &arena, &arena);
+      SCN read_scn;
+      int64_t missing_count = 0;
+      if (OB_FAIL(txs->get_read_snapshot_version(
+                     ObTimeUtility::current_time() + config::internal_sql_execute_timeout(), read_scn))) {
+      } else if (OB_FAIL(scan_checkpoint_view(replacement, read_scn, tail))) {
+      } else {
+        auto *inserted = tail.get_bitmaps()->insert_bitmap_;
+        {
+          lib::ObMallocHookAttrGuard guard(lib::ObMemAttr("VIBitmapCkpt"));
+          CROARING_TRY_CATCH(roaring64_bitmap_andnot_inplace(inserted, base.get_bitmaps()->insert_bitmap_));
+        }
+        if (OB_SUCC(ret) && !roaring64_bitmap_is_empty(inserted)) {
+          ret = fill_missing_vectors(replacement, read_scn, *tail.get_bitmaps(), missing_count);
+        }
+      }
+      if (OB_SUCC(ret)) {
+        LOG_INFO("HNSW delta caught up before Base switch", K(base_scn), K(read_scn), K(round), K(missing_count));
+        if (observed == ATOMIC_LOAD(&old_data->checkpoint_changes_)) {
+          break;
+        }
+      }
+    }
+  }
+  return ret;
+}
+
 void DeltaCheckpoint::run(ObPluginVectorIndexMgr &manager)
 {
   if (!config::_enable_vector_delta_checkpoint() || !manager.is_leader()) {
@@ -466,6 +528,12 @@ bool DeltaCheckpoint::try_restore(ObPluginVectorIndexAdaptor &adapter,
     LOG_WARN("cannot verify HNSW delta checkpoint base", K(ret), K(read_scn));
     return false;
   }
+  // A complete adapter without the nonempty Base is about to be replaced
+  // by query_result(). Let its replacement restore once, after reading Base.
+  if (key.base_version_ > 0 && adapter.get_create_type() == CreateTypeComplete
+      && view.get_flag() == PVQP_SECOND && adapter.get_snapshot_key_prefix().empty()) {
+    return true;
+  }
   bool restored = false;
   int64_t before = INT64_MAX;
   for (int attempt = 0; attempt < 2 && !restored; ++attempt) {
@@ -474,6 +542,7 @@ bool DeltaCheckpoint::try_restore(ObPluginVectorIndexAdaptor &adapter,
     int64_t generation = 0;
     int64_t nodes = 0;
     int64_t missing_count = 0;
+    int64_t final_nodes = 0;
     ret = DeltaCheckpointStore::load(key, before, arena, blob, generation);
     if (OB_ENTRY_NOT_EXIST == ret) {
       LOG_INFO("no matching HNSW delta checkpoint", K(key.index_id_), K(key.tablet_id_),
@@ -489,6 +558,9 @@ bool DeltaCheckpoint::try_restore(ObPluginVectorIndexAdaptor &adapter,
     } else if (OB_FAIL(candidate.init_mem_data(VIRT_INC))) {
     } else if (OB_FAIL(decode_graph(*candidate.incr_data_, key, read_scn, blob, nodes))) {
     } else if (OB_FAIL(fill_missing_vectors(candidate, read_scn, *view.get_bitmaps(), missing_count))) {
+    } else if (OB_FAIL(candidate.get_inc_index_row_cnt(final_nodes))) {
+    } else if (final_nodes < nodes || final_nodes - nodes > missing_count) {
+      ret = OB_INVALID_DATA;
     } else {
       // Never replace an initialized handler. A concurrent insert may have
       // initialized the target while this private graph was being decoded.
@@ -515,7 +587,8 @@ bool DeltaCheckpoint::try_restore(ObPluginVectorIndexAdaptor &adapter,
     if (restored) {
       LOG_INFO("HNSW delta checkpoint restored", K(key.index_id_), K(key.tablet_id_),
                K(key.base_version_), K(generation), K(nodes));
-      LOG_INFO("HNSW delta checkpoint replay", K(generation), K(missing_count));
+      const int64_t added_nodes = final_nodes - nodes;
+      LOG_INFO("HNSW delta checkpoint replay", K(added_nodes), K(generation), K(missing_count));
     } else {
       LOG_WARN("HNSW delta checkpoint rejected", K(ret), K(key.index_id_), K(generation));
       if (generation <= 0 || generation >= before) {
