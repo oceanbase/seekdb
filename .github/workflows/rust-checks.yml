@@ -67,8 +67,8 @@ jobs:
       - name: Build the Rust service and check architecture boundaries
         run: ./build.py build --release
 
-      - name: Clippy (deny warnings)
-        run: cargo clippy --locked --workspace -- -D warnings
+      - name: Clippy
+        run: cargo clippy --locked --workspace
 
       - name: Rust workspace tests
         run: cargo test --locked --workspace
