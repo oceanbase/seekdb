@@ -631,7 +631,6 @@ macro_rules! builtin_procedures {
             GENERATE_SUBSCRIPTS = 1192: generate_subscripts(ANYARRAY, INT4) -> INT4, null Strict, Immutable, Always, scalar(session), implementation Implementation::Session(SessionFunction::GenerateSubscripts(Oid::ANYARRAY));
             GENERATE_SUBSCRIPTS_REVERSE = 1191: generate_subscripts(ANYARRAY, INT4, BOOL) -> INT4, null Strict, Immutable, Always, scalar(session), implementation Implementation::Session(SessionFunction::GenerateSubscripts(Oid::ANYARRAY));
             INFORMATION_EXPAND_ARRAY = 13458: _pg_expandarray(ANYARRAY) -> RECORD, null Strict, Immutable, Always, scalar(session), implementation Implementation::Session(SessionFunction::ExpandArray(Oid::ANYARRAY));
-            INFORMATION_INDEX_POSITION = 13459: _pg_index_position(OID, INT2) -> INT4, null Strict, Stable, Always, scalar(session), implementation Implementation::Session(SessionFunction::IndexPosition);
             UNNEST = 2331: unnest(ANYARRAY) -> ANYELEMENT, null Strict, Immutable, Always, scalar(session), implementation Implementation::Session(SessionFunction::Unnest(Oid::ANYARRAY));
             CURRENT_SCHEMAS = 1403: current_schemas(BOOL) -> NAME_ARRAY, null Strict, Stable, Always, scalar(session), implementation Implementation::Session(SessionFunction::CurrentSchemas);
             RECORD_IMAGE_EQ = 3181: record_image_eq(RECORD, RECORD) -> BOOL, null Strict, Immutable, Propagate, scalar(record_image), operator 3188 "*=";
@@ -779,7 +778,6 @@ macro_rules! builtin_procedures {
             QUOTE_LITERAL_ANYELEMENT = 1285: quote_literal(ANYELEMENT) -> TEXT, null Strict, Stable, Always, scalar(session), implementation Implementation::Session(SessionFunction::QuoteLiteralAny);
             QUOTE_LITERAL_TEXT = 1283: quote_literal(TEXT) -> TEXT, null Strict, Immutable, Always, scalar(session), implementation Implementation::Session(SessionFunction::QuoteLiteral);
             PG_SHOW_ALL_SETTINGS = 2084: pg_show_all_settings() -> RECORD, null Strict, Stable, Always, scalar(session), implementation Implementation::Session(SessionFunction::ShowAllSettings);
-            PG_SETTINGS_GET_FLAGS = 6240: pg_settings_get_flags(TEXT) -> TEXT_ARRAY, null Strict, Stable, Always, scalar(session), implementation Implementation::Session(SessionFunction::SettingsFlags);
             PG_OPTIONS_TO_TABLE = 2289: pg_options_to_table(TEXT_ARRAY) -> RECORD, null Strict, Stable, Always, scalar(session), implementation Implementation::Session(SessionFunction::OptionsToTable);
             PG_GET_FUNCTIONDEF = 2098: pg_get_functiondef(OID) -> TEXT, null Strict, Stable, Always, scalar(session), implementation Implementation::Session(SessionFunction::FunctionDefinition);
             PG_PARTITION_ANCESTORS = 3425: pg_partition_ancestors(REGCLASS) -> REGCLASS, null Strict, Volatile, Always, scalar(session), implementation Implementation::Session(SessionFunction::PartitionAncestors);

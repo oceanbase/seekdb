@@ -5031,7 +5031,6 @@ peg::parser! {
         rule pg_setting() -> Node
             = pg_set_constraints()
             / kw("set") kw("transaction") kw("snapshot") id:string() { id.with_kind(Kind::SetTransactionSnapshot) }
-            / kw("load") name:string() { name.with_kind(Kind::LoadLibrary) }
             / kw("discard") kind:(kw("sequences") { Kind::DiscardSequences }
                 / (kw("temporary") / kw("temp")) { Kind::DiscardTemp }
                 / kw("all") { Kind::DiscardAll }) { Node::new(kind, vec![]) }

@@ -719,7 +719,7 @@ pub(crate) fn information_types() -> impl Iterator<Item = TypeDefinition> {
 use sql_types::postgres::routines::SessionFunction;
 pub(crate) fn builtin_namespace(oid: Oid) -> Oid {
     match oid {
-        procedure::INFORMATION_EXPAND_ARRAY | procedure::INFORMATION_INDEX_POSITION => Oid(13207),
+        procedure::INFORMATION_EXPAND_ARRAY => Oid(13207),
         _ => PG_CATALOG,
     }
 }

@@ -895,11 +895,6 @@ Ok(self.access.resolver()?.function_result(Oid(id as u32))?.map_or(ScalarValue::
                 Ok(visible.map_or(ScalarValue::NULL, |v| ScalarValue::bigint(v.into())))
 
             }
-            (IndexPosition, [index, column]) => {
-                let column = column.as_i64().map_err(scalar::Error::from)?.ok_or_else(sql_error::invalid_row)?;
-                let position = self.access.resolver()?.index_position(oid_arg(index)?, column)?;
-                Ok(position.map_or(ScalarValue::NULL, ScalarValue::integer))
-            }
             (IndexDef, [oid, rest @ ..]) =>{let oid=oid.as_i64().ok().flatten().ok_or_else(||sql_error::invalid_row())?;
 
                 let column=rest.first().and_then(|v|v.as_i64().ok().flatten()).unwrap_or_default();
@@ -1257,17 +1252,6 @@ Ok(self.access.resolver()?.constraint_definition(
                     .iter().any(|id| owners.contains(id));
                 Ok(ScalarValue::bigint(blocked.into()))
             }
-            (SettingsFlags, [name]) => {
-                if name.is_null() {
-                    return Ok(ScalarValue::NULL);
-                }
-                let Some(key) = Key::named(text_arg(name)?.as_bytes()) else {
-                    return Ok(ScalarValue::NULL);
-                };
-                Ok(text(sql_types::postgres::encode_text_array(
-                    key.flags().iter().map(|flag| flag.to_string()),
-                )))
-            }
             (CurrentSetting, [name, ..]) =>{let name=name.as_bytes().ok().flatten().ok_or_else(||sql_error::invalid_row())?;
 
                 let Some(key) = Key::named(name) else {
@@ -1294,7 +1278,7 @@ Ok(self.access.resolver()?.constraint_definition(
             (SetConfig, [name, value, local]) =>{let name=name.as_bytes().ok().flatten().ok_or_else(||sql_error::invalid_row())?;
 
                 if self.session.in_parallel() {
-                    let key = match self.session.custom_name(name)? {
+                    let key = match Session::custom_name(name)? {
                         Some(custom) => custom.to_string(),
                         None => Session::session_key(name)?.name().to_string(),
                     };
@@ -1303,7 +1287,7 @@ Ok(self.access.resolver()?.constraint_definition(
                         format!(r#"parameter "{key}" cannot be set during a parallel operation"#),
                     ).into());
                 }
-                if let Some(name) = self.session.custom_name(name)? {
+                if let Some(name) = Session::custom_name(name)? {
                     let value = value.as_bytes().map_err(scalar::Error::from)?.unwrap_or_default();
                     let value = std::str::from_utf8(value).map_err(|_| sql_error::invalid_row())?;
                     let mut pending = self.pending().borrow_mut();

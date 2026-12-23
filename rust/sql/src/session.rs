@@ -1064,28 +1064,13 @@ impl Session {
                 }
                 Ok(Reply::Command("LOCK TABLE", None))
             }
-            Statement::Session(SessionCommand::LoadLibrary(name)) => {
-                // Only activate the linked language handler. Never open a client-supplied path.
-                if name != b"plpgsql" {
-                    return Err(sql_error::unsupported());
-                }
-                use sql_types::postgres::routines::{PLPGSQL_LANGUAGE, RoutineLanguage};
-                self.instance.languages.handler(RoutineLanguage::Procedural(PLPGSQL_LANGUAGE))?;
-                for name in self.settings.load_plpgsql() {
-                    let mut notice = Notice::new("WARNING", sql_error::SqlState::INVALID_NAME,
-                        format!(r#"invalid configuration parameter name "{name}", removing it"#));
-                    notice.detail = Some(r#""plpgsql" is now a reserved prefix."#.into());
-                    self.notices.get_mut().push(notice);
-                }
-                Ok(Reply::Command("LOAD", None))
-            }
             Statement::Session(SessionCommand::SetParameter(action)) => {
                 let local = action.kind() == parser::NodeKind::SetLocalParameter;
                 if local && self.active.is_none() {
                     self.notices.get_mut().push(Notice::new("WARNING", sql_error::SqlState::NO_ACTIVE_SQL_TRANSACTION,
                         "SET LOCAL can only be used in transaction blocks".into()));
                 }
-                if let Some(name) = self.custom_name(action.as_text())? {
+                if let Some(name) = Self::custom_name(action.as_text())? {
                     let value = match parser::setting_assignments(action) {
                         [] => "",
                         [node] if node.kind() == parser::NodeKind::Null => {
@@ -1109,7 +1094,7 @@ impl Session {
             Statement::Session(SessionCommand::ResetParameter(name)) => {
                 if name.eq_ignore_ascii_case(b"all") {
                     self.settings.reset_all(self.active.is_some());
-                } else if let Some(name) = self.custom_name(name)? {
+                } else if let Some(name) = Self::custom_name(name)? {
                     self.settings.assign_custom(name, "", false, self.active.is_some());
                 } else {
                     let key = Self::session_key(name)?;

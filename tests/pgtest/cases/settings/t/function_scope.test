@@ -18,8 +18,12 @@ SELECT scoped_limit() AS inner_limit, current_setting('work_mem') AS outer_limit
 SHOW role;
 ROLLBACK;
 SHOW work_mem;
-SELECT name, pg_settings_get_flags(name) AS flags FROM pg_show_all_settings()
-WHERE name IN ('work_mem', 'default_statistics_target', 'server_version') ORDER BY name;
+SELECT name, setting, unit FROM pg_show_all_settings() WHERE name = 'work_mem';
+--error 42602
+SET plpgsql.unknown_option = on;
+SET plpgsql.variable_conflict = 'use_variable';
+SHOW plpgsql.variable_conflict;
+RESET plpgsql.variable_conflict;
 DROP FUNCTION scoped_limit(), read_limit();
 RESET work_mem;
 --enable_query_log

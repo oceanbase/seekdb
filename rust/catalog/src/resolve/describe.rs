@@ -1068,17 +1068,6 @@ impl Resolver<'_, '_> {
         index.indpred.as_deref().map(|data| self.generation_expression(index.indrelid, data.as_bytes())).transpose()
     }
 
-    /// Attribute numbers in indkey include non-key columns and zero
-    /// placeholders for expressions. Return the first one-based position.
-    pub fn index_position(self, oid: Oid, attribute: i64) -> Result<Option<i32>> {
-        let Some(index) = self.reader.get::<IndexEntry>(oid)? else { return Ok(None) };
-        for (position, key) in index.indkey.split_ascii_whitespace().enumerate() {
-            if key.parse::<i64>().map_err(|_| Error::InvalidCatalog)? == attribute {
-                return Ok(Some(i32::try_from(position + 1)?));
-            }
-        }
-        Ok(None)
-    }
 
     pub fn index_definition(self, oid: Oid, column: i64, pretty: bool) -> Result<Option<String>> {
         let Some(index) = self.reader.get::<IndexEntry>(oid)? else {

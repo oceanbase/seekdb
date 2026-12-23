@@ -68,7 +68,7 @@ impl Session {
         catalog::SearchPath::new(self.settings.search_path(), self.execution_settings().current_user()).with_temporary(self.worker.as_ref().and_then(|w| w.temporary.as_ref()).or(self.temporary.get()))
     }
 
-    pub(super) fn custom_name<'a>(&self, name: &'a [u8]) -> error::Result<Option<&'a str>> {
+    pub(super) fn custom_name(name: &[u8]) -> error::Result<Option<&str>> {
         if !name.contains(&b'.') || Key::named(name).is_some() { return Ok(None); }
         let name = std::str::from_utf8(name).map_err(|_| sql_error::syntax())?;
         if !name.split('.').all(|part| !part.is_empty() && part.bytes().enumerate().all(|(i, c)|
@@ -79,7 +79,7 @@ impl Session {
             error.detail = Some("Custom parameter names must be two or more simple identifiers separated by dots.".into());
             return Err(error.into());
         }
-        if self.settings.plpgsql_loaded() && name.split('.').next().is_some_and(|n| n.eq_ignore_ascii_case("plpgsql")) {
+        if name.split('.').next().is_some_and(|n| n.eq_ignore_ascii_case("plpgsql")) {
             let mut error = sql_error::Diagnostic::error(sql_error::SqlState::INVALID_NAME,
                 format!(r#"invalid configuration parameter name "{name}""#));
             error.detail = Some(r#""plpgsql" is a reserved prefix."#.into());

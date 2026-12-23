@@ -79,7 +79,6 @@ pub struct SessionSettings {
     // PostgreSQL retains the name of a placeholder after its first
     // assignment, even if a rollback removes its value.
     placeholders: Arc<BTreeMap<String, String>>,
-    plpgsql_loaded: bool,
     inherited: Arc<Snapshot>,
     defaults: BTreeMap<Key, (Source, Value)>,
     values: Arc<Overrides>,
@@ -94,7 +93,6 @@ impl SessionSettings {
     pub fn inherit(global: Arc<Snapshot>) -> Self {
         Self {
             placeholders: Arc::default(),
-            plpgsql_loaded: false,
             inherited: global,
             defaults: BTreeMap::new(),
             values: Arc::default(),
@@ -283,24 +281,6 @@ impl SessionSettings {
                 self.edit(true).local.remove(&key);
             }
         }
-    }
-
-    pub fn load_plpgsql(&mut self) -> Vec<String> {
-        self.plpgsql_loaded = true;
-        let mut removed = Vec::new();
-        Arc::make_mut(&mut self.placeholders).retain(|name, label| {
-            if name.starts_with("plpgsql.") {
-                removed.push(label.clone());
-                false
-            } else {
-                true
-            }
-        });
-        removed
-    }
-
-    pub fn plpgsql_loaded(&self) -> bool {
-        self.plpgsql_loaded
     }
 
     pub fn current_role(&self) -> u32 {

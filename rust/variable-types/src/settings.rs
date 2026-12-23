@@ -267,25 +267,6 @@ impl Key {
         }
     }
 
-    pub fn flags(self) -> &'static [&'static str] {
-        use Key::*;
-        match self {
-            AllowInPlaceTablespaces | AllowSystemTableMods | ApplicationName | BlockSize |
-                IntegerDatetimes | RestrictNonsystemRelationKind | ServerEncoding |
-                ServerVersion | ServerVersionNum | StandardStrings => &["NOT_IN_SAMPLE"],
-            ConstraintExclusion | EnableBitmapscan | EnableEagerAggregate | EnableHashagg |
-                EnableHashjoin | EnableIncrementalSort | EnableIndexonlyscan | EnableIndexscan |
-                EnableMemoize | EnableMergejoin | EnableNestloop | EnablePartitionwiseAggregate
-                | EnablePartitionwiseJoin | EnablePresortedAggregate | EnableSeqscan |
-                EnableSort | FromCollapseLimit | Geqo | GeqoThreshold | Jit | JitAboveCost |
-                JoinCollapseLimit | MaxParallelWorkersPerGather | MinParallelIndexScanSize |
-                MinParallelTableScanSize | ParallelLeaderParticipation | ParallelSetupCost |
-                ParallelTupleCost | PlanCacheMode | SearchPath | TempBuffers | WorkMem => &["EXPLAIN"],
-            DebugParallelQuery => &["EXPLAIN", "NOT_IN_SAMPLE"],
-            TransactionDeferrable | TransactionIsolation | TransactionReadOnly => &["NO_RESET", "NO_RESET_ALL", "NOT_IN_SAMPLE"],
-            _ => &[],
-        }
-    }
 
     pub fn report(self) -> bool {
         self.definition().report

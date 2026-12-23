@@ -265,7 +265,7 @@ fn resolve_registered_signatures_and_transactional_catalog_changes() -> error::R
     for entry in PROCEDURES {
         let inputs: Vec<_> = entry.args.iter().copied().map(Some).collect();
         let unqualified = resolver.candidates(CallName::Function(entry.name), &inputs)?;
-        let actual = if matches!(entry.oid, procedure::INFORMATION_EXPAND_ARRAY | procedure::INFORMATION_INDEX_POSITION) {
+        let actual = if matches!(entry.oid, procedure::INFORMATION_EXPAND_ARRAY) {
             assert!(unqualified.is_empty());
             let qualified = resolver.function_candidates(Some("information_schema"), entry.name, &inputs)?;
             let [query::Candidate::Builtin(selected)] = qualified.as_slice() else {
