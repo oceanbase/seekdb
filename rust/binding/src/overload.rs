@@ -16,7 +16,7 @@
 
 mod identity;
 mod polymorphic;
-pub use identity::{procedure_input, regtype_input, type_input};
+pub use identity::{registered_object, procedure_input, procedure_name_input, regtype_input, type_input};
 
 mod record;
 pub(crate) use record::{anonymous as anonymous_record, bind_json_rows, whole_row};
@@ -674,7 +674,9 @@ pub(crate) fn coerce(
             }
         }
     }
-    if matches!(to, Oid::REGTYPE | Oid::REGPROC | Oid::REGPROCEDURE | Oid::REGCLASS) {
+    if matches!(to, Oid::REGTYPE | Oid::REGPROC | Oid::REGPROCEDURE | Oid::REGCLASS
+        | Oid::REGROLE | Oid::REGNAMESPACE | Oid::REGDATABASE | Oid::REGCOLLATION
+        | Oid::REGOPER | Oid::REGOPERATOR | Oid::REGDICTIONARY) {
         if let Some(oid) = identity::literal(catalog, &value, to)? {
             return object_literal(oid, target);
         }
@@ -1813,7 +1815,11 @@ pub(super) fn bind_function(
             let builtin = target.as_builtin().ok_or_else(sql_error::unsupported)?;
             let target = result_collation(builtin.sql_type(), values.iter())?;
             let value = values.into_iter().next().ok_or_else(sql_error::unsupported)?;
-            return coerce(catalog, value, target, Coercion::Explicit).map(BoundCall::Scalar);
+            return coerce(catalog, value, target, Coercion::Explicit).map(BoundCall::Scalar)
+                .map_err(|err| match err.downcast::<Diagnostic>() {
+                    Ok(d) => d.at_offset(syntax.source[0].span().start).into(),
+                    Err(err) => err,
+                });
         }
         FunctionMatch::Routine(selected) => selected,
     };

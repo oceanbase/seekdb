@@ -23,7 +23,7 @@ impl Expr {
     /// a cast. The stored definition must permit exactly those same inputs.
     pub fn comparison_relabel(&self, source: Option<Oid>, target: Oid) -> bool {
         match (source, target) {
-            (Some(Oid::VARCHAR), Oid::TEXT) | (Some(Oid::REGPROC | Oid::REGPROCEDURE | Oid::REGOPERATOR | Oid::REGCLASS), Oid::OID) => true,
+            (Some(Oid::VARCHAR), Oid::TEXT) | (Some(Oid::REGPROC | Oid::REGPROCEDURE | Oid::REGOPERATOR | Oid::REGOPER | Oid::REGCOLLATION | Oid::REGDATABASE | Oid::REGDICTIONARY | Oid::REGCLASS), Oid::OID) => true,
             // Empty input for "char" becomes a zero byte. NAME reserves
             // its last byte for a terminating zero.
             (None, Oid::CHAR) => matches!(self, Expr::Literal(literal)

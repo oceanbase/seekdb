@@ -235,6 +235,7 @@ pub enum SessionFunction {
     ToRegtypemod,
     ToRegclass,
     ToRegnamespace,
+    ToObject(Oid),
     ToRegrole,
     HashPartition { variadic: bool },
     PartitionRoot,

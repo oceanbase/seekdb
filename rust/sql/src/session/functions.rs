@@ -399,11 +399,17 @@ Ok(text(self.access.resolver()?.object_name(kind, Oid(id as u32))?))
             (TransactionTimestamp, []) => Ok(ScalarValue::bigint(
                 self.session.transaction_timestamp - sql_types::postgres::timestamp::UNIX_OFFSET,
             )),
-            (ToRegtype | ToRegtypemod | ToRegprocedure | ToRegproc, [name]) => {
+            (ObjectId(ty @ (Oid::REGOPER | Oid::REGOPERATOR | Oid::REGCOLLATION | Oid::REGDATABASE | Oid::REGDICTIONARY)), [name]) => {
+                Ok(ScalarValue::bigint(binding::registered_object(self.access.resolver()?, ty, text_arg(name)?)?.into()))
+            }
+            (ToRegtype | ToRegtypemod | ToRegprocedure | ToRegproc | ToObject(_), [name]) => {
                 let raw = text_arg(name)?.trim();
                 let resolver = self.access.resolver()?;
                 let catalog = binding::state::Binder::simple(resolver);
                 let lookup = || -> error::Result<ScalarValue> {
+                    if let ToObject(ty) = function {
+                        return Ok(ScalarValue::bigint(binding::registered_object(resolver, ty, raw)?.into()));
+                    }
                     if !matches!(function, ToRegtypemod) {
                         if raw == "-" { return Ok(ScalarValue::bigint(0)); }
                         if let Ok(oid) = raw.parse::<u32>() { return Ok(ScalarValue::bigint(oid.into())); }
@@ -432,7 +438,7 @@ Ok(text(self.access.resolver()?.object_name(kind, Oid(id as u32))?))
                     if matches!(error.downcast_ref::<catalog::Error>(), Some(catalog::Error::SchemaNotFound))
                         || error.downcast_ref::<Diagnostic>().is_some_and(|d| matches!(d.state,
                             SqlState::UNDEFINED_OBJECT | SqlState::UNDEFINED_FUNCTION | SqlState::INVALID_SCHEMA_NAME
-                            | SqlState::AMBIGUOUS_FUNCTION | SqlState::SYNTAX_ERROR | SqlState::INVALID_PARAMETER_VALUE))
+                            | SqlState::AMBIGUOUS_FUNCTION | SqlState::INVALID_TEXT_REPRESENTATION | SqlState::SYNTAX_ERROR | SqlState::INVALID_PARAMETER_VALUE))
                     {
                         Ok(ScalarValue::NULL)
                     } else {
@@ -451,7 +457,7 @@ Ok(text(self.access.resolver()?.object_name(kind, Oid(id as u32))?))
             (ObjectId(_) | ToRegclass | ToRegnamespace | ToRegrole, [raw]) =>{let raw=raw.as_bytes().ok().flatten().ok_or_else(||sql_error::invalid_row())?;
 
                 let raw = std::str::from_utf8(raw).map_err(|_| sql_error::invalid_row())?.trim();
-                if matches!(function, ObjectId(_) | ToRegrole) {
+                if matches!(function, ObjectId(_) | ToRegrole | ToRegnamespace | ToRegclass) {
                     if raw == "-" { return Ok(ScalarValue::bigint(0)); }
                     if let Ok(n) = raw.parse::<u32>() { return Ok(ScalarValue::bigint(n.into())); }
                 }
@@ -469,13 +475,8 @@ Ok(text(self.access.resolver()?.object_name(kind, Oid(id as u32))?))
                 };
                 let resolver = self.access.resolver()?;
                 if matches!(function, ObjectId(sql_types::postgres::Oid::REGPROC)) {
-                    return match resolver.procedure_oids(schema.as_deref(), &name)?.as_slice() {
-                        [id] => Ok(ScalarValue::bigint((*id).into())),
-                        [] => Err(Diagnostic::error(SqlState::UNDEFINED_FUNCTION,
-                            format!("function \"{raw}\" does not exist")).into()),
-                        _ => Err(Diagnostic::error(SqlState::AMBIGUOUS_FUNCTION,
-                            format!("more than one function named \"{raw}\"")).into()),
-                    };
+                    let binder = binding::state::Binder::simple(resolver);
+                    return Ok(ScalarValue::bigint(binding::procedure_name_input(&binder, raw)?.into()));
                 }
                 if matches!(function, ObjectId(Oid::REGROLE) | ToRegrole) {
                     let id = if schema.is_some() { None } else { resolver.role_oid(&name)? };
@@ -494,7 +495,7 @@ Ok(text(self.access.resolver()?.object_name(kind, Oid(id as u32))?))
                 if id.is_none() && matches!(function, ObjectId(_)) {
                     let (code, kind) = if namespace { (SqlState::INVALID_SCHEMA_NAME, "schema") }
                         else { (SqlState::UNDEFINED_TABLE, "relation") };
-                    return Err(Diagnostic::error(code, format!("{kind} \"{raw}\" does not exist")).into());
+                    return Err(Diagnostic::error(code, format!("{kind} \"{name}\" does not exist")).into());
                 }
                 Ok(id.map_or(ScalarValue::NULL, |id| ScalarValue::bigint(id.into())))
 

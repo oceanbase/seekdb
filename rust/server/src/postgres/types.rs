@@ -72,7 +72,7 @@ fn network_parameter(ty: Oid, bytes: &[u8], format: FieldFormat) -> PgWireResult
 }
 
 fn wire_type(ty: Oid) -> error::Result<Type> {
-    if ty == Oid::OID8 {
+    if matches!(ty, Oid::OID8 | Oid::REGDATABASE) {
         return Ok(Type::new(ty.name().into(), ty.0, Kind::Simple, "pg_catalog".into()));
     }
     Type::from_oid(ty.0).ok_or_else(sql_error::unsupported)
@@ -340,7 +340,7 @@ fn encode_value(
     let value = value.view(ty).map_err(|_| sql_error::invalid_row())?;
     let result = match value {
         ScalarValueView::Null(_) => encoder.encode_field(&Option::<i64>::None),
-        ScalarValueView::Signed{value,..} if matches!(oid,Oid::REGCLASS|Oid::REGTYPE|Oid::REGROLE | Oid::REGNAMESPACE|Oid::REGPROC|Oid::REGPROCEDURE|Oid::REGOPERATOR)=>{
+        ScalarValueView::Signed{value,..} if matches!(oid,Oid::REGCLASS|Oid::REGTYPE|Oid::REGROLE | Oid::REGNAMESPACE|Oid::REGPROC|Oid::REGPROCEDURE|Oid::REGOPERATOR | Oid::REGOPER | Oid::REGCOLLATION | Oid::REGDATABASE | Oid::REGDICTIONARY)=>{
             let id=u32::try_from(value).map_err(|_|sql_error::invalid_row())?;
             let label=if format==FieldFormat::Text {names.ok_or_else(sql_error::invalid_row)?.label(oid,id)?}else{String::new()};
             encoder.encode_field(&Object(id,label))

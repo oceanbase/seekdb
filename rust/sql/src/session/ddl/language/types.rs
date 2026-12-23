@@ -47,7 +47,7 @@ macro_rules! implement_types {
                 if matches!(
                     ty,
                     Oid::REGCLASS | Oid::REGTYPE | Oid::REGROLE | Oid::REGNAMESPACE
-                        | Oid::REGPROC | Oid::REGPROCEDURE | Oid::REGOPERATOR
+                        | Oid::REGPROC | Oid::REGPROCEDURE | Oid::REGOPERATOR | Oid::REGOPER | Oid::REGCOLLATION | Oid::REGDATABASE | Oid::REGDICTIONARY
                 ) {
                     if let Some(id) = value.as_i64().map_err(scalar::Error::from)? {
                         let oid = Oid(id.try_into().map_err(|_| sql_error::invalid_row())?);

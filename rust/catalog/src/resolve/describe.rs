@@ -225,6 +225,20 @@ impl Resolver<'_, '_> {
         Ok(self.reader.get::<Class>(oid)?.map(|c| matches!(c.relkind.as_str(), "r" | "p" | "S") && oid >= Oid(FIRST) && c.relpersistence == "p"))
     }
 
+    pub fn database_id_by_name(self, name: &str) -> Result<Option<Oid>> {
+        Ok(self.reader.database_by_name(name)?.map(|db| db.oid))
+    }
+
+    pub fn operator_ids(self, schema: Option<&str>, symbol: &str) -> Result<Vec<Oid>> {
+        let mut ids = Vec::new();
+        for op in self.reader.all::<Operator>()? {
+            if op.oprname == symbol && self.operator_oid(schema, symbol, op.oprleft, op.oprright)? == Some(op.oid) {
+                ids.push(op.oid);
+            }
+        }
+        Ok(ids)
+    }
+
     pub fn object_name(self, kind: Oid, oid: Oid) -> Result<String> {
         if oid == Oid::INVALID { return Ok("-".into()); }
         match kind {
@@ -238,6 +252,13 @@ impl Resolver<'_, '_> {
                 }
                 Ok(format!("{}({})", self.function_label(oid)?, types.join(",")))
             }
+            Oid::REGOPER => Ok(self.reader.get::<Operator>(oid)?
+                .map_or_else(|| oid.to_string(), |op| op.oprname)),
+            Oid::REGCOLLATION => Ok(self.reader.get::<Collation>(oid)?
+                .map_or_else(|| oid.to_string(), |c| identifier(&c.collname))),
+            Oid::REGDATABASE => Ok(self.reader.get::<Database>(oid)?
+                .map_or_else(|| oid.to_string(), |d| identifier(&d.datname))),
+            Oid::REGDICTIONARY => Ok(oid.to_string()),
             Oid::REGOPERATOR => {
                 if self.reader.get::<Operator>(oid)?.is_none() { return Ok(oid.to_string()) }
                 Ok(self.operator_label(oid)?.trim_start_matches("operator ").to_owned())

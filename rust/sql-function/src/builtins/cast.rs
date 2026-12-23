@@ -359,7 +359,7 @@ fn render(
                 | Oid::REGROLE
                 | Oid::REGNAMESPACE
                 | Oid::REGPROCEDURE
-                | Oid::REGOPERATOR
+                | Oid::REGOPERATOR | Oid::REGOPER | Oid::REGCOLLATION | Oid::REGDATABASE | Oid::REGDICTIONARY
                 | Oid::REGCLASS
         ) {
             if let Some(label) = context
@@ -569,7 +569,8 @@ pub fn convert_value(
     if target == Oid::REGCLASS && value.as_bytes().is_ok() {
         return context.services.relation_reference(&value);
     }
-    if matches!(target, Oid::REGROLE | Oid::REGNAMESPACE | Oid::REGPROC) && value.as_bytes().is_ok()
+    if matches!(target, Oid::REGROLE | Oid::REGNAMESPACE | Oid::REGPROC | Oid::REGDATABASE
+        | Oid::REGCOLLATION | Oid::REGDICTIONARY | Oid::REGOPER | Oid::REGOPERATOR) && value.as_bytes().is_ok()
     {
         return context
             .services
@@ -1109,7 +1110,7 @@ fn convert_representation(
                         Oid::OID
                             | Oid::REGPROC
                             | Oid::REGPROCEDURE
-                            | Oid::REGOPERATOR
+                            | Oid::REGOPERATOR | Oid::REGOPER | Oid::REGCOLLATION | Oid::REGDATABASE | Oid::REGDICTIONARY
                             | Oid::REGTYPE
                             | Oid::REGCLASS
                             | Oid::REGROLE
@@ -1144,7 +1145,7 @@ fn convert_representation(
         Oid::OID
         | Oid::REGPROC
         | Oid::REGPROCEDURE
-        | Oid::REGOPERATOR
+        | Oid::REGOPERATOR | Oid::REGOPER | Oid::REGCOLLATION | Oid::REGDATABASE | Oid::REGDICTIONARY
         | Oid::REGTYPE
         | Oid::REGCLASS
         | Oid::REGROLE

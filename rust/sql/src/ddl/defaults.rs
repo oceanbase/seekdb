@@ -89,10 +89,28 @@ fn bind(
         let lookup = Binder::simple(resolver);
         let ty = column.sql_type.clone().ok_or_else(sql_error::unsupported)?;
         let input = binding::bind_scalar_expression(node, context, &lookup, binding::ScalarUse::Default)?;
+        reject_shared_constants(&input)?;
         let assigned = binding::assignment_expression(&lookup, input, ty)?;
         return Ok(Some(assigned));
     }
     Ok(None)
+}
+
+// A local default cannot track a dependency on a shared role or database.
+fn reject_shared_constants(expr: &query::Expr) -> error::Result<()> {
+    use sql_types::Oid;
+    if let query::Expr::Call { function: query::Function::Cast, operands, return_type, .. } = expr {
+        if matches!(return_type.oid(), Oid::REGROLE | Oid::REGDATABASE)
+            && matches!(operands.as_ref(), [query::Expr::SignedInteger { .. }]) {
+            return Err(sql_error::Diagnostic::error(sql_error::SqlState::FEATURE_NOT_SUPPORTED,
+                format!("constant of the type {} cannot be used here", return_type.oid().name())).into());
+        }
+    }
+    let mut result = Ok(());
+    expr.for_each_child(|child| {
+        if result.is_ok() { result = reject_shared_constants(child); }
+    });
+    result
 }
 
 fn encode(resolver: Resolver<'_, '_>, assigned: query::Expr) -> error::Result<Vec<u8>> {

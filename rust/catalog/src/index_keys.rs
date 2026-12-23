@@ -278,7 +278,7 @@ impl IndexEntry {
         let classes = types.into_iter().map(|ty| {
             let input = match ty {
                 Oid::CSTRING => Oid::NAME,
-                Oid::REGCLASS | Oid::REGPROC | Oid::REGPROCEDURE | Oid::REGOPERATOR => Oid::OID,
+                Oid::REGCLASS | Oid::REGPROC | Oid::REGPROCEDURE | Oid::REGOPERATOR | Oid::REGOPER | Oid::REGCOLLATION | Oid::REGDATABASE | Oid::REGDICTIONARY => Oid::OID,
                 _ => ty,
             };
             OperatorClass::default_oid(method, input).unwrap_or(Oid::INVALID)

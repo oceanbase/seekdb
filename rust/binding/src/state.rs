@@ -103,6 +103,9 @@ impl crate::catalog::Builtins for Binder<'_> {
         Ok(self.resolver
             .composite_fields(oid)?)
     }
+    fn registered_object(&self, ty: Oid, raw: &str) -> error::Result<Oid> {
+        crate::overload::registered_object(self.resolver, ty, raw)
+    }
     fn regclass_input(&self, text: &str) -> error::Result<Oid> {
         crate::catalog::regclass_input(self.resolver, text)
     }

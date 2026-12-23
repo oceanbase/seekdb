@@ -557,6 +557,10 @@ macro_rules! builtin_procedures {
             TO_REGTYPE = 3493: to_regtype(TEXT) -> REGTYPE, null Strict, Stable, Always, scalar(session), implementation Implementation::Session(SessionFunction::ToRegtype);
             TO_REGTYPEMOD = 6317: to_regtypemod(TEXT) -> INT4, null Strict, Stable, Always, scalar(session), implementation Implementation::Session(SessionFunction::ToRegtypemod);
             TO_REGCLASS = 3495: to_regclass(TEXT) -> REGCLASS, null Strict, Stable, Always, scalar(session), implementation Implementation::Session(SessionFunction::ToRegclass);
+            TO_REGOPER = 3492: to_regoper(TEXT) -> REGOPER, null Strict, Stable, Always, scalar(session), implementation Implementation::Session(SessionFunction::ToObject(Oid::REGOPER));
+            TO_REGOPERATOR = 3476: to_regoperator(TEXT) -> REGOPERATOR, null Strict, Stable, Always, scalar(session), implementation Implementation::Session(SessionFunction::ToObject(Oid::REGOPERATOR));
+            TO_REGCOLLATION = 4195: to_regcollation(TEXT) -> REGCOLLATION, null Strict, Stable, Always, scalar(session), implementation Implementation::Session(SessionFunction::ToObject(Oid::REGCOLLATION));
+            TO_REGDATABASE = 6487: to_regdatabase(TEXT) -> REGDATABASE, null Strict, Stable, Always, scalar(session), implementation Implementation::Session(SessionFunction::ToObject(Oid::REGDATABASE));
             TO_REGROLE = 4093: to_regrole(TEXT) -> REGROLE, null Strict, Stable, Always, scalar(session), implementation Implementation::Session(SessionFunction::ToRegrole);
             TO_REGNAMESPACE = 4086: to_regnamespace(TEXT) -> REGNAMESPACE, null Strict, Stable, Always, scalar(session), implementation Implementation::Session(SessionFunction::ToRegnamespace);
             AVG_INT8 = 2100: avg(INT8) -> NUMERIC, kind Aggregate, null CalledOnNullInput, Immutable, Always, aggregate;

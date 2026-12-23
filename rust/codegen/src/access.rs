@@ -430,7 +430,7 @@ fn equality_keys(condition: &Predicate, inner: RelationIndex, widen: bool) -> Op
     let oid_key = |var: &Var| {
         use sql_types::Oid;
         matches!(var.column_type.sql_type.builtin(),
-            Some(Oid::OID | Oid::REGPROC | Oid::REGPROCEDURE | Oid::REGOPERATOR))
+            Some(Oid::OID | Oid::REGPROC | Oid::REGPROCEDURE | Oid::REGOPERATOR | Oid::REGOPER | Oid::REGCOLLATION | Oid::REGDATABASE | Oid::REGDICTIONARY))
     };
     if outer_key.relation.0 >= inner.0
         || inner_key.relation != inner
