@@ -103,3 +103,35 @@ python3 tests/pg_regress/sync_from_pg.py --pg-repo /path/to/postgres
 
 - Files under `tests/pg_regress/upstream/` (SQL test scripts, expected outputs, schedules, and test data) originate from PostgreSQL 19.0 (`REL_19_STABLE`) and are licensed under the **PostgreSQL License**. See the verbatim copyright and license notice in [`tests/pg_regress/upstream/COPYRIGHT`](upstream/COPYRIGHT) and [`licenses/postgresql/COPYRIGHT`](../../licenses/postgresql/COPYRIGHT).
 - The runner and sync scripts under `tests/pg_regress/` (`run.py`, `run.sh`, `sync_from_pg.py`, `build_pg19_client.sh`) are licensed under the Apache License, Version 2.0 (see repository root [`LICENSE`](../../LICENSE)).
+
+## Focused Core compatibility run
+
+Use PostgreSQL 19 clients and a fresh instance. The schedule runs `test_setup`
+and the six cases below in Core order. It does not cover the full Core suite.
+
+```bash
+work=$(mktemp -d)
+export SEEKDB_COPY_ROOT="$PWD/tests/pg_regress/core/data"
+export SEEKDB_COPY_OUTPUT_ROOT="$work/out/results"
+bash tests/pg_regress/run.sh --schedule core-compat --pg-bin-dir "$PG_BIN_DIR" \
+  --seekdb "$SEEKDB_BIN" --run-dir "$work/server" --output-dir "$work/out" \
+  --max-connections 3
+```
+
+The original TAP, `regression.diffs`, and `summary.json` retain the strict
+PostgreSQL verdict. This schedule also writes `seekdb-summary.json` with
+separate strict, adapted and failed lists. A successful exit requires a
+complete run and a match for every case. Use `--schedule core` for the
+unchanged strict suite.
+
+| Case | Additional accepted behavior |
+| --- | --- |
+| transactions | Four unordered reads of xacttest preserve every row and duplicate. |
+| insert_conflict | JSON object key order and formatting may vary. Array order, values and types must match. Five unordered reads preserve row multiplicity. |
+| pg_lsn | The distinct query may use the specified hash aggregation and sort plan. |
+| write_parallel | The three grouped writes may use the specified serial plan. Run pgtest `dml.grouped_write_results` to check all three destination tables. |
+| update | The correlated update may use the specified subplan. Eight unordered outputs may vary in order. Either of two offending rows can be diagnosed. See pgtest `dml.partition_update_atomic`. |
+| temp | The empty operator transaction may produce the disabled PREPARE error and hint. See pgtest `transaction.disabled_prepare_rollback`. This provides no coverage of enabled two-phase commit. |
+
+Review the line ranges and plan snapshots in `seekdb_expected.py` when
+updating the PostgreSQL fixtures. Keep the original Core files intact.
