@@ -163,6 +163,7 @@ mod tests;
 const REWRITER: rewrite::Rewriter<error::Error> = rewrite::Rewriter::new(|failure| {
     use sql_error::{Diagnostic, SqlState};
     match failure {
+        rewrite::Failure::InvalidViewColumn => return sql_error::unsupported(),
         rewrite::Failure::Recursion => {
             Diagnostic::error(SqlState::INVALID_OBJECT_DEFINITION, "infinite recursion detected in rules for relation")
         }

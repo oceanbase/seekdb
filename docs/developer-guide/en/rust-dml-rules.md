@@ -85,20 +85,28 @@ as names become stable identifiers and then executable targets.
 | --- | --- | --- |
 | [Bind](../../../rust/sql/src/session/ddl/rule.rs) | Use the normal DML binder with a rule scope. Keep each target name with its action for the DDL lock check. | Target name, OID and `BoundWrite` per action |
 | [Store](../../../rust/query/src/codec/rule.rs) | Validate event scopes and translate column IDs to stable attribute numbers. Record dependencies during the same walk. | `pg_rewrite.ev_qual` and `ev_action` |
-| [Resolve](../../../rust/sql/src/session/write/dml/expand.rs) | Open the target under lock, check the actor and load matching rules in name order. | Bound event and resolved actions |
-| [Expand](../../../rust/rewrite/src/write.rs) | Apply recursion limits, replacement, exclusion predicates and command ordering. Ask the SQL adapter to resolve each new action. | A `write::Event<T, A>` produces zero or more ordered `write::Product<T>` values |
+| [Resolve](../../../rust/sql/src/session/write/dml/adapter.rs) | Supply metadata, load matching rules and authorize each destination under lock. | Bound actions with resolved targets |
+| [Expand](../../../rust/rewrite/src/write/expand.rs) | Combine view and base rules, bind event images and record the parent of each action. Apply [ordering and replacement](../../../rust/rewrite/src/write.rs) recursively. | `write::Expansion` with actions and ordered commands |
 | [Compile](../../../rust/sql/src/session/write/dml.rs) | Lower each product to one command with an input chain. Bind physical children before the first write. | `Batch` |
 | [Execute](../../../rust/sql/src/session/write.rs) | Execute each command with its own trigger state, sharing the statement transaction and deferred checks. | One client result and command count |
 
 [`Rewriter::rewrite`](../../../rust/rewrite/src/lib.rs) takes one
 `rewrite::Input` and returns an ordered list of `rewrite::Product` values.
 Both use `BoundStatement`. A view lookup expands the caller's query in place
-and returns one select. For a write, the session supplies the event and
-a callback that resolves each action and records its parent index. This
-step only needs bound expressions and target metadata. After expansion,
-the SQL adapter plans the original write and the actions in parent-first
-order. It compiles the image projections and exclusions against those plans.
-The command list independently determines execution order.
+and returns one select.
+
+For a write the session calls [`Rewriter::expand_rules`](../../../rust/rewrite/src/write/expand.rs)
+with the bound write, its target table and a `write::Catalog` adapter. The
+rewriter uses [view definitions](../../../rust/rewrite/src/write/view.rs) to
+translate event references to the base table. Action target columns retain
+their own namespace. An unconditional redirect replaces the inner layers,
+so they are reached only through the redirected action.
+
+The rewriter passes the combined event through `rewrite` and keeps two orders
+in the result. Actions follow their parents so the session can compile row
+inputs. Commands follow execution order. A command refers to `Target::Root`
+or `Target::Action(index)`. An absent expansion means no rules matched.
+An expansion with zero commands means the rules suppressed the write.
 
 In the `audit_update` example, the update expands to an insert into `history` followed
 by the original update. The insert must see the old row. An insert event
@@ -122,7 +130,9 @@ for earlier development versions of the general rule encoding.
 ### Event inputs
 
 `TARGET` identifies the action's own table. `OLD` and `NEW` identify the
-event row. Each action has its own typed input slots. Repeated references
+event row. The rewriter chooses `ActionInput::Once` for independent actions
+and `ActionInput::Rows` for actions that need the parent images or a rule
+qualification. Each action has its own typed input slots. Repeated references
 to an event field share one slot. The [row adapter](../../../rust/sql/src/rows/rule.rs)
 evaluates conditions and captures fields from the parent write. The
 [batch](../../../rust/sql/src/session/write/dml.rs) collects these values

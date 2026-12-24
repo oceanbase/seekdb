@@ -13,16 +13,14 @@
 // limitations under the License.
 
 //! Compile an already expanded rule graph, then execute commands in rewrite order.
-mod expand;
+mod adapter;
 
 use super::{
     Access, AfterQueue, ExecContext, MutationInput, Reply, RuleScope, Session, Target, WritePlan, WriteResult, Writer,
 };
 use crate::rows::{DeferredChecks, RowInput, RuleRows};
 use crate::write::WriteTable;
-use expand::Expansion;
-use query::{dml_rule::OLD, ColumnRef, Expr, Var};
-use rewrite::write;
+use rewrite::write::{self, Target as RuleTarget};
 use std::sync::Arc;
 use values::ScalarValue;
 
@@ -34,16 +32,13 @@ struct Field {
 }
 
 impl Field {
-    fn bind(access: &Access<'_>, plan: &WritePlan, refs: Vec<Var>) -> error::Result<Vec<Self>> {
+    fn bind(access: &Access<'_>, plan: &WritePlan, refs: Vec<write::Field>) -> error::Result<Vec<Self>> {
         let resolver = access.resolver()?;
         let table = access.resolve(plan.target.table.stored()?)?;
         let ids: Vec<_> = table.codec().columns().iter().map(|c| c.id).collect();
         let new = resolver.rule_new_columns(&table)?;
         refs.into_iter()
-            .map(|mut var| {
-                let old = var.relation == OLD;
-                var.relation = query::dml_rule::TARGET;
-                let mut expr = Expr::Column(ColumnRef::Column(var));
+            .map(|write::Field { old, mut expr }| {
                 let columns = if old { table.virtual_columns() } else { &new };
                 columns.expand_row(&mut expr);
                 for oid in expr.called_functions() {
@@ -65,8 +60,9 @@ pub(crate) struct ImageTest {
 }
 
 impl ImageTest {
-    fn bind(access: &Access<'_>, parent: &WritePlan, mut expr: Expr) -> error::Result<Self> {
-        let fields = Field::bind(access, parent, write::capture_condition(&mut expr))?;
+    fn bind(access: &Access<'_>, parent: &WritePlan, test: write::Test) -> error::Result<Self> {
+        let fields = Field::bind(access, parent, test.fields)?;
+        let expr = test.expr;
         for oid in expr.called_functions() {
             access.resolver()?.require_execute(oid)?;
         }
@@ -103,7 +99,7 @@ impl Projection {
 
 enum ActionInput {
     Once(Option<ImageTest>),
-    Rows { parent: usize, projection: Arc<Projection> },
+    Rows { parent: RuleTarget, projection: Arc<Projection> },
 }
 
 struct Action {
@@ -112,7 +108,7 @@ struct Action {
 }
 
 struct Command {
-    index: usize,
+    target: RuleTarget,
     can_set_tag: bool,
     exclusions: Vec<ImageTest>,
 }
@@ -124,11 +120,10 @@ pub(super) struct Batch {
 }
 
 impl Batch {
-    fn plan<'a>(&'a self, root: &'a WritePlan, index: usize) -> &'a WritePlan {
-        if index == 0 {
-            root
-        } else {
-            &self.actions[index - 1].plan
+    fn plan<'a>(&'a self, root: &'a WritePlan, target: RuleTarget) -> &'a WritePlan {
+        match target {
+            RuleTarget::Root => root,
+            RuleTarget::Action(index) => &self.actions[index].plan,
         }
     }
 
@@ -144,7 +139,11 @@ impl Batch {
         Ok(())
     }
 
-    fn compile(root: &WritePlan, access: &Access<'_>, expansion: Expansion) -> error::Result<Box<Self>> {
+    fn compile(
+        root: &WritePlan,
+        access: &Access<'_>,
+        expansion: write::Expansion<WriteTable<crate::rows::BindingId>>,
+    ) -> error::Result<Box<Self>> {
         let mut batch = Box::new(Self {
             actions: Vec::with_capacity(expansion.actions.len()),
             commands: Vec::with_capacity(expansion.commands.len()),
@@ -152,19 +151,14 @@ impl Batch {
         });
         for action in expansion.actions {
             let parent = batch.plan(root, action.parent);
-            let filter = action.filter.map(|expr| ImageTest::bind(access, parent, expr)).transpose()?;
-            // An independent SELECT runs once, even if the event matched no
-            // rows. Only a rule qualification or image reference needs rows.
-            let input = if action.fields.is_empty()
-                && action.condition.is_none()
-                && filter.as_ref().is_none_or(|test| test.fields.is_empty())
-            {
-                ActionInput::Once(filter)
-            } else {
-                let condition = action.condition.map(|c| ImageTest::bind(access, parent, c)).transpose()?;
-                let tests = condition.into_iter().chain(filter).collect();
-                let fields = Field::bind(access, parent, action.fields)?;
-                ActionInput::Rows { parent: action.parent, projection: Arc::new(Projection { tests, fields }) }
+            let bind = |test| ImageTest::bind(access, parent, test);
+            let input = match action.input {
+                write::ActionInput::Once(filter) => ActionInput::Once(filter.map(bind).transpose()?),
+                write::ActionInput::Rows { tests, fields } => {
+                    let tests = tests.into_iter().map(bind).collect::<error::Result<_>>()?;
+                    let fields = Field::bind(access, parent, fields)?;
+                    ActionInput::Rows { parent: action.parent, projection: Arc::new(Projection { tests, fields }) }
+                }
             };
             let operation = crate::write::lower_bound(
                 access.resolver()?,
@@ -179,14 +173,13 @@ impl Batch {
             batch.actions.push(Action { plan, input });
         }
         for product in expansion.commands {
-            let index = product.target;
-            let plan = batch.plan(root, index);
+            let plan = batch.plan(root, product.target);
             let exclusions = product
                 .exclusions
                 .into_iter()
                 .map(|expr| ImageTest::bind(access, plan, expr))
                 .collect::<error::Result<_>>()?;
-            batch.commands.push(Command { index, can_set_tag: product.can_set_tag, exclusions });
+            batch.commands.push(Command { target: product.target, can_set_tag: product.can_set_tag, exclusions });
         }
         Ok(batch)
     }
@@ -200,7 +193,7 @@ impl Batch {
         input: MutationInput<'_>,
         control: ExecContext<'_>,
     ) -> error::Result<Option<Vec<Vec<ScalarValue>>>> {
-        let (parent, projection) = match &self.actions[index - 1].input {
+        let (parent, projection) = match &self.actions[index].input {
             ActionInput::Once(filter) => {
                 if let Some(test) = filter {
                     if !test.matches(writer, &[], &[])? {
@@ -213,11 +206,12 @@ impl Batch {
         };
         let plan = self.plan(root, *parent);
         let images;
-        let input = if *parent == 0 {
-            input
-        } else {
-            images = self.inputs(root, *parent, access, writer, input, control)?;
-            MutationInput { images: images.as_deref(), ..Default::default() }
+        let input = match *parent {
+            RuleTarget::Root => input,
+            RuleTarget::Action(index) => {
+                images = self.inputs(root, index, access, writer, input, control)?;
+                MutationInput { images: images.as_deref(), ..Default::default() }
+            }
         };
         let table = access.resolve(plan.target.table.stored()?)?;
         let mut captured = RowInput::Capture { projection: projection.clone(), rows: Vec::new() };
@@ -255,23 +249,26 @@ impl Batch {
         let mut result = WriteResult { reply: Reply::Command(tag, Some(0)), returned: None, settings: None };
         for command in std::mem::take(&mut self.commands) {
             control.check()?;
-            if command.index == 0 {
-                writer.exclusions = command.exclusions;
-                let original = session.run_product(access, writer, control, pending, after, root, input);
-                writer.exclusions.clear();
-                result = original?;
-            } else {
-                std::mem::take(after).finish(access, writer, pending)?;
-                let mut nested = writer.nested();
-                let images = self.inputs(root, command.index, access, &mut nested, input, control)?;
-                nested.exclusions = command.exclusions;
-                let plan = &mut self.actions[command.index - 1].plan;
-                let args = MutationInput { images: images.as_deref(), ..Default::default() };
-                let mut queue = AfterQueue::default();
-                let action = session.run_product(access, &mut nested, control, pending, &mut queue, plan, args)?;
-                queue.finish(access, &nested, pending)?;
-                if command.can_set_tag {
-                    result.reply = action.reply;
+            match command.target {
+                RuleTarget::Root => {
+                    writer.exclusions = command.exclusions;
+                    let original = session.run_product(access, writer, control, pending, after, root, input);
+                    writer.exclusions.clear();
+                    result = original?;
+                }
+                RuleTarget::Action(index) => {
+                    std::mem::take(after).finish(access, writer, pending)?;
+                    let mut nested = writer.nested();
+                    let images = self.inputs(root, index, access, &mut nested, input, control)?;
+                    nested.exclusions = command.exclusions;
+                    let plan = &mut self.actions[index].plan;
+                    let args = MutationInput { images: images.as_deref(), ..Default::default() };
+                    let mut queue = AfterQueue::default();
+                    let action = session.run_product(access, &mut nested, control, pending, &mut queue, plan, args)?;
+                    queue.finish(access, &nested, pending)?;
+                    if command.can_set_tag {
+                        result.reply = action.reply;
+                    }
                 }
             }
         }
@@ -288,7 +285,7 @@ impl WritePlan {
         table: WriteTable<crate::rows::BindingId>,
         bound: query::BoundWrite,
     ) -> error::Result<Self> {
-        let expansion = Expansion::resolve(access, &table, &bound)?;
+        let expansion = crate::REWRITER.expand_rules(access, &table, &bound)?;
         let operation = crate::write::lower_action(access.resolver()?, source, bound.kind(), table, bound, false)?;
         let mut plan = Self::single(operation);
         if let Some(expansion) = expansion {

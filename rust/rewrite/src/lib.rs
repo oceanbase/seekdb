@@ -87,6 +87,7 @@ fn expand_block<E>(
 }
 
 pub enum Failure {
+    InvalidViewColumn,
     Recursion,
     Limit,
 }

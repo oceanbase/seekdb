@@ -13,28 +13,22 @@
 // limitations under the License.
 
 //! Expand write rules before planning. The caller owns catalog
-//! lookups, permissions and locks. The target can be an index into the caller’s bound plans.
+//! lookups, permissions and locks. The expansion owns all parent links,
+//! event image bindings and the order of the resulting commands.
+
+mod expand;
+mod view;
+pub use expand::{ActionInput, BoundAction, Catalog, Expansion, Source, Target};
+pub use view::{base_field, View};
 
 use super::Rewriter;
 use query::{codec::Oid, dml_rule::TARGET, BoundParameter, BoundWrite, DmlRule, Expr, Var, WriteKind};
 
 /// Replace event fields with typed slots local to this action. Repeated
 /// references share a slot. Columns local to the action stay bound to its target.
-pub fn capture_images(action: &mut BoundWrite) -> Vec<Var> {
+fn capture_images(action: &mut BoundWrite) -> Vec<Var> {
     let mut references = Vec::new();
     action.for_each_expr_mut(|expr| capture(expr, &mut references));
-    references
-}
-
-/// Make a condition a scalar program over its own ordered event fields.
-pub fn capture_condition(expr: &mut Expr) -> Vec<Var> {
-    let mut references = Vec::new();
-    expr.substitute_columns(&mut |mut var, _| {
-        references.push(var.clone());
-        var.relation = TARGET;
-        var.identity = query::ColumnIdentity::Catalog(query::CatalogColumnId(references.len() as u64));
-        Some(Expr::Column(query::ColumnRef::Column(var)))
-    });
     references
 }
 
@@ -51,6 +45,39 @@ fn capture(expr: &mut Expr, references: &mut Vec<Var>) {
     });
 }
 
+/// A field to read from an event image. Its expression is now local to
+/// the physical row, so code generation need not know the OLD/NEW slots.
+pub struct Field {
+    pub old: bool,
+    pub expr: Expr,
+}
+
+impl From<Var> for Field {
+    fn from(mut var: Var) -> Self {
+        let old = var.relation == query::dml_rule::OLD;
+        var.relation = TARGET;
+        Self { old, expr: Expr::Column(query::ColumnRef::Column(var)) }
+    }
+}
+
+pub struct Test {
+    pub fields: Vec<Field>,
+    pub expr: Expr,
+}
+
+impl Test {
+    fn bind(mut expr: Expr) -> Self {
+        let mut fields = Vec::new();
+        expr.substitute_columns(&mut |mut var, _| {
+            fields.push(Field::from(var.clone()));
+            var.relation = TARGET;
+            var.identity = query::ColumnIdentity::Catalog(query::CatalogColumnId(fields.len() as u64));
+            Some(Expr::Column(query::ColumnRef::Column(var)))
+        });
+        Self { fields, expr }
+    }
+}
+
 pub struct Event<T, A> {
     pub relation: Oid,
     pub target: T,
@@ -64,7 +91,7 @@ pub struct Product<T> {
     pub kind: WriteKind,
     pub can_set_tag: bool,
     /// Keep the original only where none of these tests is TRUE.
-    pub exclusions: Vec<Expr>,
+    pub exclusions: Vec<Test>,
 }
 
 impl<E> Rewriter<E> {
@@ -75,7 +102,7 @@ impl<E> Rewriter<E> {
     ) -> Result<Vec<Product<T>>, E> {
         let mut products = Vec::with_capacity(1);
         let event = statement.kind;
-        let mut expansion = Expansion { path: Vec::new(), visited: 0, rewriter: self, fire: &mut fire };
+        let mut expansion = Traversal { path: Vec::new(), visited: 0, rewriter: self, fire: &mut fire };
         expansion.expand(statement, true, &mut products)?;
         // The original owns the command count. If suppressed, only the last
         // INSTEAD product of the same command type can take its place.
@@ -88,14 +115,14 @@ impl<E> Rewriter<E> {
     }
 }
 
-struct Expansion<'a, E, F> {
+struct Traversal<'a, E, F> {
     path: Vec<(Oid, WriteKind)>,
     visited: usize,
     rewriter: &'a Rewriter<E>,
     fire: &'a mut F,
 }
 
-impl<E, F> Expansion<'_, E, F> {
+impl<E, F> Traversal<'_, E, F> {
     fn expand<T, A>(
         &mut self,
         statement: Event<T, A>,
@@ -121,7 +148,7 @@ impl<E, F> Expansion<'_, E, F> {
                     self.expand(next, can_set_tag && replaces, products)?;
                 }
                 if rule.instead {
-                    exclusions.extend(rule.condition);
+                    exclusions.extend(rule.condition.map(Test::bind));
                 }
             }
             self.path.pop();

@@ -40,6 +40,16 @@ pub(crate) struct WriteView {
     access: Option<catalog::ColumnAccess>,
 }
 
+impl rewrite::write::View for WriteView {
+    fn relation(&self) -> catalog::Oid {
+        self.metadata.id
+    }
+
+    fn column(&self, id: u64) -> Option<&Expr> {
+        Some(&self.columns.get(id.checked_sub(1)? as usize)?.expression)
+    }
+}
+
 fn locator_field(column: &catalog_types::Column) -> Expr {
     Expr::Column(query::ColumnRef::Column(query::Var {
         relation: query::RelationIndex(0),
@@ -243,21 +253,8 @@ impl WriteView {
         column
     }
 
-    /// Map one named output back through the underlying view chain.
     pub fn base_field(layers: &[Self], id: u64) -> Option<Expr> {
-        let (outer, rest) = layers.split_last()?;
-        let mut expr = outer.columns.get(id.checked_sub(1)? as usize)?.expression.clone();
-        if !rest.is_empty() {
-            let mut invalid = false;
-            expr.substitute_columns(&mut |var, level| {
-                let replacement = var.catalog_id().filter(|_| level == 0 && var.relation.0 == 0)
-                    .and_then(|id| Self::base_field(rest, id.0));
-                invalid |= replacement.is_none();
-                replacement
-            });
-            if invalid { return None; }
-        }
-        Some(expr)
+        rewrite::write::base_field(layers, id)
     }
 
     pub fn base_id(layers: &[Self], mut id: u64) -> Option<u64> {
