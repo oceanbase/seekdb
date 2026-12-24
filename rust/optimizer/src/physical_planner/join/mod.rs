@@ -15,6 +15,7 @@
 //! Search flat inner joins using a shared cost model. Score left-deep orders
 //! by estimated intermediate sizes and hash build work. Keep SQL order
 //! among ties. The selected layout is bound only after search completes.
+pub mod membership;
 mod pair;
 pub mod partition_exists;
 pub mod placement;
