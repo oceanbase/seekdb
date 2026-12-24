@@ -143,6 +143,7 @@ type Outcome<T, E> = Result<T, EvaluationError<E>>;
 struct Context<'a, 'c, E> {
     root: Node<'a>,
     lax: bool,
+    deduplicate: bool,
     variables: Option<&'a Item<'a>>,
     available: Cell<usize>,
     iterations: Cell<usize>,
@@ -178,7 +179,7 @@ impl<'a, E> Sequence<'a, '_, E> {
         if let Some(last) = self
             .entries
             .last_mut()
-            .filter(|_| self.context.variables.is_none())
+            .filter(|_| self.context.deduplicate)
         {
             // At the final step only the first value and cardinality matter.
             // Keep visiting later inputs for strict-mode errors.
@@ -503,6 +504,7 @@ pub fn query_array<E>(
     }
     let context = Context {
         root: Node::Doc(&root),
+        deduplicate: false,
         variables: Some(&vars),
         lax,
         available: Cell::new(memory_budget_bytes),
@@ -560,6 +562,7 @@ pub fn evaluate<E>(
     let root = Item::parse(raw, 0).map_err(EvaluationError::Input)?;
     let context = Context {
         root: Node::Doc(&root),
+        deduplicate: true,
         variables: None,
         lax,
         available: Cell::new(memory_budget_bytes),

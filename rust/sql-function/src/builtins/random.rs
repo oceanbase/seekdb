@@ -69,16 +69,16 @@ pub(crate) fn random(call: &FunctionCall<'_>) -> Result<ScalarValue, Error> {
     }
     let integer = |i| call.value(i)?.as_i64()?.ok_or(Error::TypeMismatch);
     let (lower, upper) = (integer(0)?, integer(1)?);
-    if lower > upper {
-        return Err(Error::InvalidRandomBounds);
-    }
-    let infinite = match ty {
-        Oid::DATE => lower == i64::from(i32::MIN) || upper == i64::from(i32::MAX),
-        Oid::TIMESTAMP | Oid::TIMESTAMPTZ => lower == i64::MIN || upper == i64::MAX,
+    let infinite = |value: i64| match ty {
+        Oid::DATE => value == i64::from(i32::MIN) || value == i64::from(i32::MAX),
+        Oid::TIMESTAMP | Oid::TIMESTAMPTZ => matches!(value, i64::MIN | i64::MAX),
         _ => false,
     };
-    if infinite {
+    if infinite(lower) || infinite(upper) {
         return Err(invalid("lower and upper bounds must be finite"));
+    }
+    if lower > upper {
+        return Err(Error::InvalidRandomBounds);
     }
     let draw = session.random().offset(upper.abs_diff(lower));
     Ok(ScalarValue::bigint(lower.wrapping_add_unsigned(draw)))

@@ -1147,76 +1147,39 @@ fn join_tree<C: PlanCatalog>(
             candidates.into_iter().find_map(|p| access::hash_equality(p, relation))
                 .map(|(outer, inner)| (vec![outer], inner))
         });
-        let mut method = ordered.or_else(|| {
-            hash_build.and_then(|build_left| {
-                let keys = conditions
-                    .iter()
-                    .filter_map(|p| {
-                        let (var, id) = access::join_equality(p, relation)?;
-                        if var.column_type.sql_type.builtin() != Some(sql_types::Oid::INT4) {
-                            return None;
-                        }
-                        if var.relation.0 != base {
-                            return None;
-                        }
-                        let left = InputSlot(match var.identity {
-                            query::ColumnIdentity::Catalog(id) => {
-                                slots[base].iter().position(|n| *n == id.0)?
-                            }
-                            query::ColumnIdentity::Output(i) if i.0 < slots[base].len() => i.0,
-                            _ => return None,
-                        });
-                        let right = InputSlot(inner.slots.iter().position(|n| *n == id)?);
-                        Some((left, right))
-                    })
-                    .collect::<Vec<_>>();
-                if keys.is_empty() || (!preserve_left && keys.len() < 2 && bounded.is_none()) {
+        let hash_pairs = |build_left, names: bool| {
+            let keys = conditions.iter().filter_map(|condition| {
+                let (var, id) = access::join_equality(condition, relation)?;
+                let eligible = if names {
+                    matches!(condition, query::Predicate::Compare {
+                        operator: query::ComparisonOperator::Catalog(proc), ..
+                    } if proc.oid == sql_types::postgres::builtins::procedure::NAMEEQ)
+                } else {
+                    var.column_type.sql_type.builtin() == Some(sql_types::Oid::INT4)
+                };
+                if !eligible || var.relation.0 != base {
                     return None;
                 }
-                Some(JoinMethod::HashPairs {
-                    keys,
-                    build_left,
-                    widths: (slots[base].len(), inner.slots.len()),
-                })
-            })
-        });
-        if method.is_none()
-            && methods.hash
-            && binary
-            && !lateral
-            && !first_row
-            && parents.is_empty()
-            && kind == query::JoinKind::Inner
-            && on_probes.is_empty()
-            && matches!(inner.source, Inner::Table(_))
-        {
-            let keys = conditions
-                .iter()
-                .filter_map(|condition| {
-                    let query::Predicate::Compare {
-                        operator: query::ComparisonOperator::Catalog(procedure),
-                        ..
-                    } = condition
-                    else {
-                        return None;
-                    };
-                    if procedure.oid != sql_types::postgres::builtins::procedure::NAMEEQ {
-                        return None;
-                    }
-                    let (outer, id) = access::join_equality(condition, relation)?;
-                    let key = outer.catalog_id()?.0;
-                    let left = slots[0].iter().position(|&n| n == key)?;
-                    let right = inner.slots.iter().position(|&n| n == id)?;
-                    Some((InputSlot(left), InputSlot(right)))
-                })
-                .collect::<Vec<_>>();
-            if !keys.is_empty() {
-                method = Some(JoinMethod::HashPairs {
-                    keys,
-                    build_left: false,
-                    widths: (slots[0].len(), inner.slots.len()),
-                });
+                let left = match var.identity {
+                    query::ColumnIdentity::Catalog(id) => slots[base].iter().position(|n| *n == id.0)?,
+                    query::ColumnIdentity::Output(i) if i.0 < slots[base].len() => i.0,
+                    _ => return None,
+                };
+                let right = inner.slots.iter().position(|n| *n == id)?;
+                Some((InputSlot(left), InputSlot(right)))
+            }).collect::<Vec<_>>();
+            if keys.is_empty() || (!names && !preserve_left && keys.len() < 2 && bounded.is_none()) {
+                return None;
             }
+            Some(JoinMethod::HashPairs {
+                keys, build_left, widths: (slots[base].len(), inner.slots.len()),
+            })
+        };
+        let mut method = ordered.or_else(|| hash_build.and_then(|left| hash_pairs(left, false)));
+        if method.is_none() && methods.hash && binary && !lateral && !first_row && parents.is_empty()
+            && kind == query::JoinKind::Inner && on_probes.is_empty() && matches!(inner.source, Inner::Table(_))
+        {
+            method = hash_pairs(false, true);
         }
         if method.is_none() && !lateral && left_nulls.is_none() && matches!(inner.source, Inner::Table(_))
             && !prefer_merge && !covered_driver
