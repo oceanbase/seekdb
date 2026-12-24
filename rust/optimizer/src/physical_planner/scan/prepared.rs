@@ -128,3 +128,53 @@ impl Equality {
         Ok(Some(sequential))
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_custom_scan_needs_a_cheaper_uncapped_probe() {
+        for (rows, hits, indexed) in [
+            (10., 1, false),
+            (1000., 1, true),
+            (1000., PROBE_LIMIT, false),
+        ] {
+            let mut plan = crate::OptimizedPlan {
+                root: PhysicalNode::Scan {
+                    table: 1,
+                    access: ScanAccess::Table(PrimaryScan::Serial(PrimaryKeySelection::Full)),
+                },
+                output: sql_types::RowLayout::new(vec![]),
+                parameters: Default::default(),
+                targets: vec![],
+                origins: crate::physical_planner::ColumnOrigins::Relations(vec![]),
+            };
+            let predicate = Equality {
+                column: 2,
+                parameter: 0,
+            };
+            let cost = predicate
+                .choose(&mut plan, |table, column, param, _| {
+                    assert_eq!((*table, column, param), (1, 2, 0));
+                    Ok::<_, ()>(Some(Estimate {
+                        rows,
+                        probe: Some((3, hits, ScalarValue::integer(7))),
+                    }))
+                })
+                .unwrap()
+                .unwrap();
+            assert_eq!(
+                matches!(
+                    plan.root,
+                    PhysicalNode::Scan {
+                        access: ScanAccess::Secondary { index: 3, .. },
+                        ..
+                    }
+                ),
+                indexed
+            );
+            assert_eq!(cost < sequential_cost(rows), indexed);
+        }
+    }
+}

@@ -79,3 +79,74 @@ fn join_filters_wait_for_their_inputs_and_respect_null_extension() {
     assert!(prefix.take_lateral_filters(&mut filters, 1).is_empty());
     assert!(filters == [late]);
 }
+
+#[test]
+fn push_down_moves_terms_once_and_respects_outer_joins() {
+    use crate::{logical_optimizer::PredicatePushDown, JoinScope};
+    use query::JoinKind;
+    let scan = |slot| LogicalPlan::Scan {
+        lock: None,
+        relation: RelationIndex(slot),
+        table: query::RelationRef {
+            id: sql_types::Oid(1),
+            version: std::num::NonZeroU64::MIN,
+            returning_image: false,
+            only: false,
+            schema: vec![],
+            name: vec![],
+            alias: None,
+            schema_explicit: false,
+            index_hints: None,
+            sampling: None,
+            snapshot: None,
+            partitions: None,
+            column_labels: None,
+        },
+    };
+    let mut key = bound(0, Comparison::Eq, 0);
+    let Predicate::Compare { right, .. } = &mut key else {
+        unreachable!()
+    };
+    let Predicate::Compare { left, .. } = bound(1, Comparison::Eq, 0) else {
+        unreachable!()
+    };
+    *right = left;
+    let local = bound(1, Comparison::Eq, 7);
+    for kind in [JoinKind::Inner, JoinKind::Left] {
+        let mut node = LogicalPlan::Project {
+            join_scope: JoinScope::Explicit(2),
+            final_outputs: vec![],
+            columns: vec![],
+            input: Box::new(LogicalPlan::Filter {
+                predicates: vec![local.clone()],
+                input: Box::new(LogicalPlan::Join {
+                    lock: None,
+                    kind,
+                    left: Box::new(scan(0)),
+                    right: Box::new(scan(1)),
+                    conditions: vec![key.clone()],
+                    on_probes: vec![],
+                }),
+            }),
+        };
+        node.apply_rule(&PredicatePushDown).unwrap();
+        node.apply_rule(&PredicatePushDown).unwrap();
+        let LogicalPlan::Project { input, .. } = node else {
+            unreachable!()
+        };
+        if kind == JoinKind::Left {
+            assert!(matches!(*input, LogicalPlan::Filter { input, predicates }
+                if predicates == [local.clone()] && matches!(*input, LogicalPlan::Join { .. })));
+        } else {
+            let LogicalPlan::Join {
+                right, conditions, ..
+            } = *input
+            else {
+                panic!()
+            };
+            assert!(conditions == [key.clone()]);
+            assert!(matches!(*right, LogicalPlan::Filter { input, predicates }
+                if predicates == [local.clone()] && matches!(*input, LogicalPlan::Scan { .. })));
+        }
+    }
+}
