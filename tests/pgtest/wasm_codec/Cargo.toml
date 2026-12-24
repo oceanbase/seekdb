@@ -1,0 +1,26 @@
+[workspace]
+
+[package]
+name = "wasm-codec"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[dependencies]
+flatbuffers = "=25.2.10"
+sql-spi = { path = "../../../rust/sql-spi" }
+values = { path = "../../../rust/values" }
+
+[profile.release]
+lto = false
+codegen-units = 16
+strip = true
+
+[lib]
+crate-type = ["cdylib"]
+
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+wit-bindgen = "=0.46.0"
+
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+wasmtime = { version = "=48.0.12", default-features = false, features = ["anyhow", "std", "runtime", "cranelift", "component-model"] }

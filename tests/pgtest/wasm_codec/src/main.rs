@@ -1,0 +1,187 @@
+// Copyright (c) 2026 OceanBase.
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+use sql_spi::{wire, Row};
+use std::{hint::black_box, time::Instant};
+use values::ScalarValue as Value;
+
+mod common;
+use common::{fb, score};
+use wasmtime::{
+    component::{Component, Linker},
+    Config, Engine, Store,
+};
+
+fn message(rows: &[Row]) -> Vec<u8> {
+    if rows.len() == 1 {
+        return wire::encode(&rows[0]).unwrap();
+    }
+    let mut batch = wire::Batch::default();
+    let mut frame = None;
+    let mut send = |batch| {
+        assert!(frame.replace(batch).is_none());
+        Ok(true)
+    };
+    for row in rows {
+        batch.push(row, &mut send).unwrap();
+    }
+    batch.flush(send).unwrap();
+    wire::encode(&frame.unwrap()).unwrap()
+}
+
+fn flat(rows: &[Row]) -> (Vec<u8>, usize) {
+    let mut b = flatbuffers::FlatBufferBuilder::new();
+    let columns = rows[0].len();
+    let mut offsets = Vec::with_capacity(rows.len() * columns);
+    for v in rows.iter().flatten() {
+        let args = match v.as_i64() {
+            Ok(None) => fb::CellArgs::default(),
+            Ok(Some(signed)) => fb::CellArgs {
+                kind: fb::Kind::Signed,
+                signed,
+                data: None,
+            },
+            Err(_) => fb::CellArgs {
+                kind: fb::Kind::Bytes,
+                signed: 0,
+                data: Some(b.create_vector(v.as_bytes().unwrap().unwrap())),
+            },
+        };
+        offsets.push(fb::Cell::create(&mut b, &args));
+    }
+    let cells = b.create_vector(&offsets);
+    let root = fb::Frame::create(
+        &mut b,
+        &fb::FrameArgs {
+            columns: columns as u32,
+            cells: Some(cells),
+        },
+    );
+    b.finish(root, None);
+    b.collapse()
+}
+
+fn medians(mut call: impl FnMut(usize) -> i64, expected: i64) -> [f64; 3] {
+    let mut samples = [[0.; 9]; 3];
+    let mut n = 1;
+    for mode in 0..3 {
+        assert_eq!(call(mode), expected);
+    }
+    for round in 0..9 {
+        for j in 0..3 {
+            let mode = (round + j) % 3;
+            loop {
+                let start = Instant::now();
+                for _ in 0..n {
+                    black_box(call(mode));
+                }
+                let ns = start.elapsed().as_nanos();
+                if ns >= 5_000_000 {
+                    samples[mode][round] = ns as f64 / n as f64;
+                    break;
+                }
+                n *= 2;
+            }
+        }
+    }
+    samples.map(|mut s| {
+        s.sort_by(f64::total_cmp);
+        s[4]
+    })
+}
+
+fn main() {
+    let mut config = Config::new();
+    config.wasm_component_model(true).epoch_interruption(true);
+    let engine = Engine::new(&config).unwrap();
+    let bytes = std::fs::read(std::env::args_os().nth(1).expect("guest component path")).unwrap();
+    let component = Component::from_binary(&engine, &bytes).unwrap();
+    let mut linker = Linker::new(&engine);
+    linker.define_unknown_imports_as_traps(&component).unwrap();
+    let mut store = Store::new(&engine, ());
+    store.set_epoch_deadline(1);
+    let instance = linker.instantiate(&mut store, &component).unwrap();
+    let consume = instance
+        .get_typed_func::<(&[u8], u32, bool, u32), (i64,)>(&mut store, "consume")
+        .unwrap();
+    println!("case,mp_bytes,fb_bytes,mp_ns,fb_owned_ns,fb_view_ns");
+    for (name, count, width, size) in [
+        ("pair", 1, 2, 0),
+        ("ints", 256, 4, 0),
+        ("mixed", 64, 100, 32),
+        ("text", 64, 4, 1024),
+        ("blob", 64, 4, 1024),
+    ] {
+        let rows: Vec<Row> = (0..count)
+            .map(|r| {
+                (0..width)
+                    .map(|c| {
+                        let i = r * width + c;
+                        if i % 17 == 16 {
+                            Value::NULL
+                        } else if size > 0 && c % 2 == 1 {
+                            Value::binary(
+                                vec![
+                                    if name == "blob" {
+                                        0xff
+                                    } else {
+                                        b'a' + (i % 26) as u8
+                                    };
+                                    size
+                                ]
+                                .into(),
+                            )
+                        } else {
+                            Value::bigint(i as i64 + 1000)
+                        }
+                    })
+                    .collect()
+            })
+            .collect();
+        let mp = message(&rows);
+        let (buf, off) = flat(&rows);
+        let fb = &buf[off..];
+        assert!(fb.len() <= 256 * 1024 && mp.len() <= 256 * 1024);
+        assert!(fb::root_as_frame(&fb[..fb.len() / 2]).is_err());
+
+        for take in [width, 2] {
+            let expected = rows.iter().map(|row| score(row, take)).sum();
+            let [m, o, v] = medians(
+                |mode| {
+                    let (buf, start) = if mode == 0 {
+                        (message(&rows), 0)
+                    } else {
+                        flat(&rows)
+                    };
+                    consume
+                        .call(
+                            &mut store,
+                            (&buf[start..], mode as u32, count == 1, take as u32),
+                        )
+                        .unwrap()
+                        .0
+                },
+                expected,
+            );
+            println!(
+                "{name}-{take},{},{},{m:.1},{o:.1},{v:.1}",
+                mp.len(),
+                fb.len()
+            );
+            if width != 100 {
+                break;
+            }
+        }
+    }
+}
