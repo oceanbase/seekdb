@@ -1,0 +1,22 @@
+QUERY PLAN
+Hash Join
+  Hash Cond: (b.id = c.id)
+  ->  Hash Join
+        Hash Cond: (a.k = b.k)
+        ->  Seq Scan on j_left a
+        ->  Hash
+              ->  Seq Scan on j_middle b
+  ->  Hash
+        ->  Seq Scan on j_right c
+QUERY PLAN
+Hash Join
+  Hash Cond: (b.k = a.k)
+  ->  Hash Join
+        Hash Cond: (b.id = c.id)
+        ->  Seq Scan on j_middle b
+        ->  Hash
+              ->  Seq Scan on j_right c
+  ->  Hash
+        ->  Seq Scan on j_left a
+count	sum	min	max
+32	528	7	7

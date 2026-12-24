@@ -1,0 +1,18 @@
+--disable_query_log
+BEGIN;
+CREATE TEMP TABLE j_left (k int, v int);
+CREATE TEMP TABLE j_middle (k int, id int);
+CREATE TEMP TABLE j_right (id int);
+INSERT INTO j_left SELECT 1, i FROM generate_series(1,32) AS i;
+INSERT INTO j_middle SELECT 1, i FROM generate_series(1,32) AS i;
+INSERT INTO j_right VALUES (7);
+ANALYZE j_left;
+ANALYZE j_middle;
+ANALYZE j_right;
+SET LOCAL geqo=off;
+SET LOCAL join_collapse_limit=1;
+EXPLAIN (COSTS OFF) SELECT a.v, b.id, c.id FROM j_left a JOIN j_middle b ON a.k=b.k JOIN j_right c ON b.id=c.id;
+SET LOCAL join_collapse_limit=8;
+EXPLAIN (COSTS OFF) SELECT a.v, b.id, c.id FROM j_left a JOIN j_middle b ON a.k=b.k JOIN j_right c ON b.id=c.id;
+SELECT count(*), sum(v), min(mid), max(rid) FROM (SELECT a.v, b.id AS mid, c.id AS rid FROM j_left a JOIN j_middle b ON a.k=b.k JOIN j_right c ON b.id=c.id) AS joined;
+ROLLBACK;
