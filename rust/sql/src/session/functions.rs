@@ -197,7 +197,6 @@ pub(super) struct Calls<'a> {
     statement: sql_session::StatementSession<'a>,
     clock: crate::temporal::StatementClock,
     names: crate::RelationNames<'a>,
-    #[cfg(feature = "wasm")]
     wasm: RefCell<std::collections::BTreeMap<Oid, wasm_runtime::Execution>>,
     counters: RefCell<std::collections::BTreeMap<Oid, catalog::SequenceCounter>>,
     control: ExecControl<'a>,
@@ -229,7 +228,6 @@ impl<'a> Calls<'a> {
             statement: session.state.begin_statement(),
             clock: session.statement_clock(),
             names: crate::RelationNames::new(access),
-            #[cfg(feature = "wasm")]
             wasm: RefCell::default(),
             counters: RefCell::default(),
             control: ExecControl::default(),

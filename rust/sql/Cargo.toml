@@ -5,7 +5,7 @@ edition = "2021"
 publish = false
 
 [dependencies]
-wasm-runtime = { path = "../wasm-runtime", optional = true }
+wasm-runtime = { path = "../wasm-runtime" }
 pg_interval = { version = "0.6", default-features = false }
 json = { workspace = true }
 sql-spi = { workspace = true }
@@ -55,5 +55,4 @@ kv = { workspace = true }
 wal = { workspace = true }
 
 [features]
-wasm = ["dep:wasm-runtime"]
 catalog-test = ["engine/catalog-test", "catalog/catalog-test"]

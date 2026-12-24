@@ -44,7 +44,6 @@ impl RowStore {
         languages: crate::LanguageRegistry,
     ) -> Result<Self, engine::Error> {
         Ok(Self {
-            #[cfg(feature = "wasm")]
             wasm: Default::default(),
             languages,
             cache: Default::default(),

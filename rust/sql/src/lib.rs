@@ -68,7 +68,6 @@ mod write;
 
 #[derive(Clone)]
 pub struct RowStore {
-    #[cfg(feature = "wasm")]
     wasm: std::sync::Arc<wasm_runtime::Runtime>,
     languages: LanguageRegistry,
     engine: std::sync::Arc<engine::DatabaseStore>,

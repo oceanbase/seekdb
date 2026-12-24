@@ -14,7 +14,6 @@
 
 use super::{Calls, Oid, ScalarValue, Session};
 
-#[cfg(feature = "wasm")]
 fn failure(reason: impl std::fmt::Display) -> error::Error {
     sql_error::Diagnostic::error(
         sql_error::SqlState::EXTERNAL_ROUTINE_EXCEPTION,
@@ -23,7 +22,6 @@ fn failure(reason: impl std::fmt::Display) -> error::Error {
     .into()
 }
 
-#[cfg(feature = "wasm")]
 fn read_module(path: &str) -> error::Result<Vec<u8>> {
     let name = path.strip_prefix("$libdir/").ok_or_else(|| {
         sql_error::Diagnostic::error(
@@ -42,83 +40,67 @@ impl Session {
         args: &[sql_types::SqlType],
         result: Oid,
     ) -> error::Result<query::FunctionBody> {
-        #[cfg(not(feature = "wasm"))]
+        if !matches!(result, Oid::FLOAT8 | Oid::BOOL)
+            || args.iter().any(|arg| arg.oid() != Oid::FLOAT8)
         {
-            let _ = (module, export, args, result);
-            Err(sql_error::unsupported())
+            return Err(sql_error::unsupported());
         }
-        #[cfg(feature = "wasm")]
-        {
-            if !matches!(result, Oid::FLOAT8 | Oid::BOOL)
-                || args.iter().any(|arg| arg.oid() != Oid::FLOAT8)
-            {
-                return Err(sql_error::unsupported());
-            }
-            let bytes = read_module(module)?;
-            self.instance
-                .wasm
-                .bind(&bytes, export, args.len(), result == Oid::BOOL)
-                .map_err(failure)?;
-            Ok(query::FunctionBody::Wasm {
-                library: module.to_owned(),
-                digest: wasm_runtime::Runtime::digest(&bytes),
-                result,
-            })
-        }
+        let bytes = read_module(module)?;
+        self.instance
+            .wasm
+            .bind(&bytes, export, args.len(), result == Oid::BOOL)
+            .map_err(failure)?;
+        Ok(query::FunctionBody::Wasm {
+            library: module.to_owned(),
+            digest: wasm_runtime::Runtime::digest(&bytes),
+            result,
+        })
     }
 }
 
 impl Calls<'_> {
     pub(super) fn invoke_wasm(&self, oid: Oid, args: &[ScalarValue]) -> error::Result<ScalarValue> {
-        #[cfg(not(feature = "wasm"))]
-        {
-            let _ = (oid, args);
-            Err(sql_error::unsupported())
+        use std::collections::btree_map::Entry;
+        use wasm_runtime::{Output, Runtime};
+        if args.iter().any(ScalarValue::is_null) {
+            return Ok(ScalarValue::NULL);
         }
-        #[cfg(feature = "wasm")]
-        {
-            use std::collections::btree_map::Entry;
-            use wasm_runtime::{Output, Runtime};
-            if args.iter().any(ScalarValue::is_null) {
-                return Ok(ScalarValue::NULL);
-            }
-            let mut executions = self.wasm.borrow_mut();
-            let execution = match executions.entry(oid) {
-                Entry::Occupied(entry) => entry.into_mut(),
-                Entry::Vacant(entry) => {
-                    let catalog::BlockFunction {
-                        source: export,
-                        definition: def,
-                        ..
-                    } = self.access.resolver()?.block_function(oid)?;
-                    let query::FunctionBody::Wasm {
-                        library,
-                        digest,
-                        result,
-                    } = &def.body
-                    else {
-                        return Err(sql_error::invalid_row());
-                    };
-                    let bytes = read_module(library)?;
-                    if Runtime::digest(&bytes) != *digest {
-                        return Err(failure("component changed since registration"));
-                    }
-                    entry.insert(
-                        self.session
-                            .instance
-                            .wasm
-                            .bind(&bytes, &export, def.args.len(), *result == Oid::BOOL)
-                            .map_err(failure)?,
-                    )
+        let mut executions = self.wasm.borrow_mut();
+        let execution = match executions.entry(oid) {
+            Entry::Occupied(entry) => entry.into_mut(),
+            Entry::Vacant(entry) => {
+                let catalog::BlockFunction {
+                    source: export,
+                    definition: def,
+                    ..
+                } = self.access.resolver()?.block_function(oid)?;
+                let query::FunctionBody::Wasm {
+                    library,
+                    digest,
+                    result,
+                } = &def.body
+                else {
+                    return Err(sql_error::invalid_row());
+                };
+                let bytes = read_module(library)?;
+                if Runtime::digest(&bytes) != *digest {
+                    return Err(failure("component changed since registration"));
                 }
-            };
-            match execution
-                .invoke(args.iter().map(|v| v.as_float().ok().flatten()))
-                .map_err(failure)?
-            {
-                Output::Double(value) => Ok(ScalarValue::double(value)),
-                Output::Boolean(value) => Ok(ScalarValue::boolean(value)),
+                entry.insert(
+                    self.session
+                        .instance
+                        .wasm
+                        .bind(&bytes, &export, def.args.len(), *result == Oid::BOOL)
+                        .map_err(failure)?,
+                )
             }
+        };
+        match execution
+            .invoke(args.iter().map(|v| v.as_float().ok().flatten()))
+            .map_err(failure)?
+        {
+            Output::Double(value) => Ok(ScalarValue::double(value)),
+            Output::Boolean(value) => Ok(ScalarValue::boolean(value)),
         }
     }
 }

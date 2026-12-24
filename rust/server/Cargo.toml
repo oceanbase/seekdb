@@ -61,7 +61,6 @@ windows-sys = { version = "0.61", features = [
 tikv-jemallocator = { version = "0.7", optional = true, features = ["background_threads"] }
 
 [features]
-wasm = ["sql/wasm"]
 default = ["jemalloc"]
 jemalloc = ["dep:tikv-jemallocator"]
 catalog-test = ["sql/catalog-test"]
