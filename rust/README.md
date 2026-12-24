@@ -1,6 +1,6 @@
 # Rust workspace boundaries
 
-See [DDL command ownership](../docs/developer-guide/en/ddl-commands.md) for the migration plan.
+See [DDL command ownership](../docs/developer-guide/en/ddl-commands.md) for the statement lifecycle and object handlers.
 
 ## Verify the boundary
 
@@ -59,6 +59,12 @@ For example, adding Storage as a caller of Transaction also requires giving
 Storage permission to use WAL. A `used_by` grant on WAL is enough for Storage
 to receive `wal::BaseInfo`. Storage would need `used_and_exposed_by` on WAL
 to expose that type in its own interface.
+
+SQL owns both Binding and DDL. The DDL host can use `binding::BindingContext`
+in its API because Binding grants that permission and SQL may use Binding.
+Binding may call `sql_function` internally. Exposing a function runtime type
+from Binding would require granting DDL access to that runtime too. Keep
+overload selection in Binding and execution in the runtime.
 
 Catalog uses `catalog_storage::View` and `catalog_storage::Edit` to read and
 write system tables in a transaction supplied by SQL. Engine implements
