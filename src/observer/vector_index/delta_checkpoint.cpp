@@ -515,6 +515,29 @@ bool DeltaCheckpoint::needs_replay(ObPluginVectorIndexAdaptor &adapter)
       && supports(adapter);
 }
 
+void DeltaCheckpoint::restore_on_merge(ObPluginVectorIndexAdaptor &merged,
+                                       ObPluginVectorIndexAdaptor *partial)
+{
+  // A write before the first query initializes an insert-only adapter. It
+  // knows only the Delta tablet, so it cannot look up the checkpoint itself.
+  if (partial == nullptr || partial->get_create_type() != CreateTypeInc
+      || !merged.is_mem_data_init_atomic(VIRT_INC) || !supports(merged)
+      || static_cast<ObVectorIndexParam *>(merged.get_algo_data())->sync_mode_async_) {
+    return;
+  }
+  int ret = OB_SUCCESS;
+  SCN scn;
+  auto *txs = server_service<transaction::ObTransService>();
+  if (OB_ISNULL(txs)) {
+    return;
+  } else if (OB_FAIL(txs->get_read_snapshot_version(
+                 ObTimeUtility::current_time() + config::internal_sql_execute_timeout(), scn))) {
+    LOG_WARN("cannot get HNSW checkpoint merge snapshot", K(ret));
+  } else {
+    restore(merged, nullptr, scn);
+  }
+}
+
 bool DeltaCheckpoint::try_restore(ObPluginVectorIndexAdaptor &adapter,
                                   ObVectorQueryAdaptorResultContext &view, SCN read_scn)
 {
@@ -523,9 +546,13 @@ bool DeltaCheckpoint::try_restore(ObPluginVectorIndexAdaptor &adapter,
   }
   auto &data = *adapter.get_incr_data();
   lib::ObMutexGuard restore_guard(data.checkpoint_restore_lock_);
-  if (!needs_replay(adapter)) {
-    return false;
-  }
+  return needs_replay(adapter) && restore(adapter, &view, read_scn);
+}
+
+bool DeltaCheckpoint::restore(ObPluginVectorIndexAdaptor &adapter,
+                              ObVectorQueryAdaptorResultContext *query, SCN read_scn)
+{
+  auto &data = *adapter.get_incr_data();
   int ret = OB_SUCCESS;
   DeltaCheckpointKey key;
   ObPluginVectorIndexAdaptor metadata(adapter.get_allocator(), adapter.parent_mem_ctx_);
@@ -539,13 +566,15 @@ bool DeltaCheckpoint::try_restore(ObPluginVectorIndexAdaptor &adapter,
   // A complete adapter without the nonempty Base is about to be replaced
   // by query_result(). Let its replacement restore once, after reading Base.
   if (key.base_version_ > 0 && adapter.get_create_type() == CreateTypeComplete
-      && view.get_flag() == PVQP_SECOND && adapter.get_snapshot_key_prefix().empty()) {
-    return true;
+      && (query == nullptr || query->get_flag() == PVQP_SECOND) && adapter.get_snapshot_key_prefix().empty()) {
+    return query != nullptr;
   }
   bool restored = false;
   int64_t before = INT64_MAX;
   for (int attempt = 0; attempt < 2 && !restored; ++attempt) {
     ObArenaAllocator arena("VecCkptLoad");
+    ObVectorQueryAdaptorResultContext merged_view(0, &arena, &arena);
+    auto &view = query != nullptr ? *query : merged_view;
     ObString blob;
     int64_t generation = 0;
     int64_t nodes = 0;
@@ -565,12 +594,22 @@ bool DeltaCheckpoint::try_restore(ObPluginVectorIndexAdaptor &adapter,
     } else if (OB_FAIL(candidate.set_index_identity(metadata.get_index_identity()))) {
     } else if (OB_FAIL(candidate.init_mem_data(VIRT_INC))) {
     } else if (OB_FAIL(decode_graph(*candidate.incr_data_, key, read_scn, blob, nodes))) {
+    } else if (query == nullptr && OB_FAIL(scan_checkpoint_view(candidate, read_scn, view))) {
     } else if (OB_FAIL(fill_missing_vectors(candidate, read_scn, *view.get_bitmaps(), missing_count))) {
     } else if (OB_FAIL(candidate.get_inc_index_row_cnt(final_nodes))) {
     } else if (final_nodes - nodes != missing_count) {
       // Explicit SQL NULLs have been excluded. A missing row or skipped
       // non-NULL vector must still prevent installing an incomplete graph.
       ret = OB_INVALID_DATA;
+    } else if (query == nullptr) {
+      // Only change the unpublished adapter's reference. Writers keep their
+      // original graph. The first query still reconciles its own snapshot,
+      // including transactions that commit after our scan.
+      candidate.incr_data_->can_skip_ = NOT_SKIP;
+      candidate.incr_data_->checkpoint_restored_ = true;
+      candidate.incr_data_->checkpoint_probed_ = true;
+      std::swap(adapter.incr_data_, candidate.incr_data_);
+      restored = true;
     } else {
       // Never replace an initialized handler. A concurrent insert may have
       // initialized the target while this private graph was being decoded.
@@ -607,7 +646,9 @@ bool DeltaCheckpoint::try_restore(ObPluginVectorIndexAdaptor &adapter,
       before = generation;
     }
   }
-  ATOMIC_STORE(&data.checkpoint_probed_, true);
+  if (query != nullptr) {
+    ATOMIC_STORE(&data.checkpoint_probed_, true);
+  }
   return restored;
 }
 

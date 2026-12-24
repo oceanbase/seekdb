@@ -15,6 +15,7 @@
  */
 #define USING_LOG_PREFIX SERVER
 #include "observer/vector_index/ob_plugin_vector_index_service.h"
+#include "observer/vector_index/delta_checkpoint.h"
 #include "share/rc/ob_server_runtime.h"
 #include "observer/vector_index/ob_plugin_vector_index_utils.h"
 #include "sql/engine/expr/ob_expr_lob_utils.h"
@@ -1082,6 +1083,7 @@ int ObPluginVectorIndexMgr::replace_with_complete_adapter(ObVectorIndexAdapterCa
     }
     if (OB_FAIL(ret)) {
     } else {
+      DeltaCheckpoint::restore_on_merge(*new_adapter, inc_adapter_guard.get_adatper());
       WLockGuard lock_guard(adapter_map_rwlock_);
       int overwrite = 0;
       // should not fail in followring process
@@ -1195,6 +1197,7 @@ int ObPluginVectorIndexMgr::replace_with_full_partial_adapter(ObVectorIndexAcqui
     } else if ((OB_NOT_NULL(vec_index_param) && !vec_index_param->empty())
                 && OB_FAIL(new_adapter->init(*vec_index_param, dim, memory_context_, all_vsag_use_mem_))) {
     } else {
+      DeltaCheckpoint::restore_on_merge(*new_adapter, inc_adapter_guard.get_adatper());
       ObPluginVectorIndexAdapterGuard old_inc_adapter_guard;
       ObPluginVectorIndexAdapterGuard old_bitmap_adapter_guard;
       ObPluginVectorIndexAdapterGuard old_sn_adapter_guard;

@@ -30,11 +30,16 @@ public:
   static void run(ObPluginVectorIndexMgr &manager);
   static bool supports(ObPluginVectorIndexAdaptor &adapter);
   static bool needs_replay(ObPluginVectorIndexAdaptor &adapter);
+  // Called only on a newly assembled adapter, before publishing it in the map.
+  static void restore_on_merge(ObPluginVectorIndexAdaptor &merged,
+                               ObPluginVectorIndexAdaptor *partial);
   // True when this read can skip ordinary Delta construction, either
   // because it was restored or because the Base refresh will replace it.
   static bool try_restore(ObPluginVectorIndexAdaptor &adapter,
                           ObVectorQueryAdaptorResultContext &view, SCN read_scn);
 private:
+  static bool restore(ObPluginVectorIndexAdaptor &adapter,
+                      ObVectorQueryAdaptorResultContext *query, SCN read_scn);
   static int capture(ObPluginVectorIndexMgr &manager, ObPluginVectorIndexAdaptor &adapter);
 };
 
