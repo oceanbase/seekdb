@@ -39,6 +39,12 @@ use std::cell::RefCell;
 use std::collections::BTreeSet;
 use crate::{QuerySource, TableReference};
 
+static OPTIMIZER: std::sync::LazyLock<optimizer::Optimizer> = std::sync::LazyLock::new(|| {
+    optimizer::Optimizer::new(&optimizer::logical_optimizer::FoldIntegerKeys(|expr| {
+        constant_value(expr)?.as_i64().ok()?
+    }))
+});
+
 fn evaluate_constant(expr: &query::Expr) -> Option<Result<ScalarValue, scalar::Error>> {
     if expr.depends_on_row() || expr.uses_parameter()
         || expr.exceeds_volatility(sql_types::postgres::routines::Volatility::Immutable) {
@@ -1326,7 +1332,7 @@ pub(crate) fn plan_with_origins<C: ReadCatalog>(
         // normally for EXPLAIN, without opening a scan at execution.
         for &i in indices.iter().rev() {
             let definition = query.common_tables.remove(i);
-            let optimized = optimizer::optimize(definition.query)?;
+            let optimized = OPTIMIZER.optimize(definition.query)?;
             discarded.extend(optimized.unused_sources);
             let (lowered, _) = codegen::generate(optimized.plan, &mut storage, parallel)?;
             plans.push((i, lowered.plan));
@@ -1334,7 +1340,7 @@ pub(crate) fn plan_with_origins<C: ReadCatalog>(
         plans.reverse();
         init_plans = Some(plans);
     }
-    let optimizer::OptimizedQuery { plan: logical, unused_sources } = optimizer::optimize(bound)?;
+    let optimizer::OptimizedQuery { plan: logical, unused_sources } = OPTIMIZER.optimize(bound)?;
     for source in unused_sources.into_iter().chain(discarded) {
         storage.take_handle(&source)?;
     }
