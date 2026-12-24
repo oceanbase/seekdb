@@ -12,10 +12,10 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! PostgreSQL scalar output shared by stored catalog values and SQL casts.
+//! Dispatch non-null scalar values to their standard type output routines.
 //! Session-dependent name resolution and interval formatting stay with the caller.
 
-use crate::{Error, ScalarValueView, Temporal, TimestampTimeZone};
+use crate::{Error, ScalarValue, ScalarValueView, Temporal, TimestampTimeZone};
 use charset::TextCollation;
 use sql_types::{
     postgres::{integer, DateStyle, DateValue},
@@ -54,6 +54,17 @@ pub fn append_text(
         result.push_str(&text);
     }
     Ok(())
+}
+
+/// Type output without session overrides, including for stored catalog values.
+pub fn type_output(value: &ScalarValue, source: Oid) -> Result<String, OutputError> {
+    format(
+        value.view(&source.sql_type())?,
+        source,
+        DateStyle::Iso,
+        None,
+        false,
+    )
 }
 
 pub fn format(
@@ -112,7 +123,9 @@ pub fn format(
         ScalarValueView::Signed { value: n, .. } if source == Oid::REGTYPE => Oid(n as u32)
             .as_builtin()
             .map_or_else(|| n.to_string(), |ty| ty.display_name().into()),
-        ScalarValueView::Signed { value: n, .. } if source == Oid::BOOL => (n != 0).to_string(),
+        ScalarValueView::Signed { value: n, .. } if source == Oid::BOOL => {
+            sql_types::postgres::boolean_output(n != 0).to_owned()
+        }
         ScalarValueView::Signed { value: n, .. } => n.to_string(),
         ScalarValueView::Float32 { value: n, .. } => sql_types::postgres::FloatText(n).to_string(),
         ScalarValueView::Float64 { value: n, .. } => sql_types::postgres::FloatText(n).to_string(),

@@ -306,7 +306,7 @@ pub fn input_value(
         })
 }
 
-use values::postgres_text::{append_text, OutputError};
+use values::text_output::{append_text, OutputError};
 
 impl From<OutputError> for FunctionError {
     fn from(error: OutputError) -> Self {
@@ -327,6 +327,10 @@ fn render(
     value: ScalarValueView<'_>,
     source: Oid,
 ) -> Result<String, FunctionError> {
+    // An explicit boolean-to-text cast spells out the value, unlike boolout.
+    if let (Oid::BOOL, ScalarValueView::Signed { value, .. }) = (source, value) {
+        return Ok((value != 0).to_string());
+    }
     if let Some(context) = context {
         if matches!(
             source,
@@ -354,7 +358,7 @@ fn render(
     };
     let zone = context.filter(|_| source == Oid::TIMESTAMPTZ).and_then(|ctx| ctx.services.time_zone());
     let escape = source == Oid::BYTEA && context.is_some_and(|ctx| ctx.services.bytea_escape());
-    let result = values::postgres_text::format(value, source, style, zone, escape)?;
+    let result = values::text_output::format(value, source, style, zone, escape)?;
     if let (Some(ctx), Oid::INTERVAL, ScalarValueView::Text { .. }) = (context, source, value) {
         let span = super::extended::interval::parse(&result)?;
         return Ok(super::extended::interval::format(span, ctx.services.interval_style()));

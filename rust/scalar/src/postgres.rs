@@ -33,10 +33,7 @@ pub(super) fn text(value: String) -> ScalarValue {
 
 /// PostgreSQL output functions differ from explicit text casts for booleans.
 pub fn type_output(value: &ScalarValue, source: Oid) -> Result<String, Error> {
-    if source == Oid::BOOL {
-        return Ok(sql_types::postgres::boolean_output(value.as_i64()? != Some(0)).into());
-    }
-    render(value, source)
+    Ok(values::text_output::type_output(value, source).map_err(sql_function::FunctionError::from)?)
 }
 
 pub fn diagnostic_value(value: &ScalarValue, source: Oid) -> Result<String, Error> {
