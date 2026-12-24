@@ -22,14 +22,37 @@ use sql_types::{
     SqlType,
 };
 
-impl Context<'_> {
-    pub(super) fn passing_item(&self, name: &str) -> Result<Item> {
-        for (i, pair) in self.passing.chunks_exact(2).enumerate() {
+impl Variables<'_> {
+    pub(super) fn lookup(&self, name: &str, with_ids: bool) -> Result<Item> {
+        let missing = || {
+            report(
+                SqlState::UNDEFINED_OBJECT,
+                format!(r#"could not find jsonpath variable "{name}""#),
+            )
+        };
+        let pairs = match self {
+            Self::Jsonb(vars) if with_ids => {
+                let item = Item {
+                    raw: (*vars).into(),
+                    datetime: None,
+                    id: OBJECT_ID_STRIDE,
+                };
+                return item
+                    .children(true)?
+                    .into_iter()
+                    .find(|(k, _)| k.as_deref() == Some(name))
+                    .map(|(_, value)| value)
+                    .ok_or_else(missing);
+            }
+            Self::Jsonb(vars) => return member(vars, name)?.map(Item::from).ok_or_else(missing),
+            Self::Passing(pairs) => pairs,
+        };
+        for (i, pair) in pairs.chunks_exact(2).enumerate() {
             if input(&pair[0].0)? != name {
                 continue;
             }
             let (v, ty) = &pair[1];
-            let id = (i as u64 + 1) * 10_000_000_000;
+            let id = (i as u64 + 1) * OBJECT_ID_STRIDE;
             if v.is_null() {
                 return Ok("null".to_owned().into());
             }
@@ -51,10 +74,7 @@ impl Context<'_> {
                 id,
             });
         }
-        Err(report(
-            SqlState::UNDEFINED_OBJECT,
-            format!(r#"could not find jsonpath variable "{name}""#),
-        ))
+        Err(missing())
     }
 }
 
@@ -70,23 +90,21 @@ pub fn sql_path_item(
     let [(doc, _), (path, _), vars @ ..] = args else {
         return Err(Error::InvalidProgram);
     };
-    let inputs = [
-        doc.clone(),
-        path.clone(),
-        output("{}")?,
-        ScalarValue::boolean(false),
-    ];
+    let inputs = PathInput {
+        doc,
+        path,
+        vars: Variables::Passing(vars),
+        silent: false,
+    };
     let exists = spec.function == PathFunction::Exists;
     let mut items = execute(
-        &inputs,
+        inputs,
         true,
         ctx.control,
         ctx.services,
         warn,
         if exists { Mode::Exists } else { Mode::Query },
-        vars,
     )?
-    .0
     .ok_or(Error::InvalidProgram)?
     .values;
     if exists {

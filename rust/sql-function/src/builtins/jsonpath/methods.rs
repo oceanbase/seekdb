@@ -223,7 +223,10 @@ impl Context<'_> {
             "size" if self.lax => "1".into(),
             "size" => return Err(invalid("an array")),
             "abs" | "floor" | "ceiling" => {
-                let n = numeric(value).ok_or_else(|| invalid("a numeric value"))?;
+                let n = numeric(value).ok_or_else(|| report(
+                    SqlState::NON_NUMERIC_SQL_JSON_ITEM,
+                    format!("jsonpath item method .{name}() can only be applied to a numeric value"),
+                ))?;
                 if name == "abs" {
                     value.trim_start_matches('-').to_owned()
                 } else {

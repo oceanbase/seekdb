@@ -225,6 +225,7 @@ struct Parser<'a> {
     depth: usize,
     indexes: u32,
     filters: u32,
+    uses_keyvalue: bool,
     regex: &'a mut dyn FnMut(&str, &str),
 }
 
@@ -323,8 +324,9 @@ impl Parser<'_> {
                 }
             }
             "type" | "size" | "abs" | "floor" | "ceiling" | "double" | "boolean" | "string"
-            | "integer" | "bigint" | "number" | "date" | "keyvalue" | "lower" | "upper"
+            | "integer" | "bigint" | "number" | "date" | "lower" | "upper"
             | "initcap" => {}
+            "keyvalue" => self.uses_keyvalue = true,
             _ => return Err(Token::Symbol("(").unexpected()),
         }
         self.expect(")")?;
@@ -534,13 +536,21 @@ impl Parser<'_> {
     }
 }
 
-pub fn parse<'a>(source: &'a str, regex: &'a mut dyn FnMut(&str, &str)) -> Result<(bool, Expr)> {
+pub struct ParsedPath {
+    pub lax: bool,
+    pub expr: Expr,
+    /// Only keyvalue() observes object positions in the binary JSON document.
+    pub uses_keyvalue: bool,
+}
+
+pub fn parse<'a>(source: &'a str, regex: &'a mut dyn FnMut(&str, &str)) -> Result<ParsedPath> {
     let mut p = Parser {
         rest: source,
         token: Token::End,
         depth: 0,
         indexes: 0,
         filters: 0,
+        uses_keyvalue: false,
         regex,
     };
     p.bump()?;
@@ -552,11 +562,11 @@ pub fn parse<'a>(source: &'a str, regex: &'a mut dyn FnMut(&str, &str)) -> Resul
     if p.token != Token::End {
         return Err(p.token.unexpected());
     }
-    Ok((lax, expression))
+    Ok(ParsedPath { lax, expr: expression, uses_keyvalue: p.uses_keyvalue })
 }
 
 pub fn normalize_checked(source: &str, mut regex: impl FnMut(&str, &str)) -> Result<String> {
-    let (lax, expr) = parse(source, &mut regex)?;
+    let ParsedPath { lax, expr, .. } = parse(source, &mut regex)?;
     let mut output = if lax { String::new() } else { "strict ".into() };
     expr.format(&mut output, 7);
     Ok(output)
@@ -565,6 +575,13 @@ pub fn normalize_checked(source: &str, mut regex: impl FnMut(&str, &str)) -> Res
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn keyvalue_metadata_comes_from_methods_not_literals() {
+        let uses_ids = |s| parse(s, &mut |_, _| {}).unwrap().uses_keyvalue;
+        assert!(uses_ids("$.a ? (exists(@.keyvalue().key))"));
+        assert!(!uses_ids(r#"$.".keyvalue(""#));
+    }
 
     #[test]
     fn normalize_and_reparse() {

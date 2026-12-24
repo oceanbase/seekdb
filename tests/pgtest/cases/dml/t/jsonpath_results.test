@@ -20,3 +20,18 @@ SELECT jsonb_path_query_array('[1,"x",3]', '$[*].integer().abs()', '{}', true) A
        jsonb_path_query_array('[{},{"a":3}]', 'strict $[*].a.abs()', '{}', true) AS no_prefix;
 SELECT jsonb_path_query_array('[{"a":1},{"b":2}]', '$[*].keyvalue().keyvalue().id') AS ids;
 DROP TABLE paths;
+SELECT '[1,"bad"]'::jsonb @? '$.abs()' AS implicit_unwrap,
+       '[1,"bad"]'::jsonb @? '$[*].abs()' AS wildcard,
+       jsonb_path_exists('[1,"bad"]', '$.abs()') AS found,
+       '[1,"bad"]'::jsonb @? 'strict $[*].abs()' IS NULL AS strict_error;
+--error 22036
+SELECT jsonb_path_exists('["bad",1]', '$.abs()');
+SELECT '[{"a":true},{}]'::jsonb @@ 'strict $[*].a' AS one_true,
+       jsonb_path_match('[{"a":false},{}]', 'strict $[*].a', '{}', true) AS one_false,
+       '[{"a":true},{"a":false},{}]'::jsonb @@ 'strict $[*].a' IS NULL AS many,
+       '[{},{"a":true}]'::jsonb @@ 'strict $[*].a' IS NULL AS none;
+--error 2203A
+SELECT jsonb_path_match('[{"a":true},{}]', 'strict $[*].a');
+SELECT '{"a":1}'::jsonb @@ '$.keyvalue().keyvalue().id == 10000000000' AS no_vars,
+       jsonb_path_match('{"a":1}', '$.keyvalue().keyvalue().id == 20000000000') AS vars,
+       '{"a":1}'::jsonb @@ '$.keyvalue().keyvalue().id == 20000000000' AS wrong_base;

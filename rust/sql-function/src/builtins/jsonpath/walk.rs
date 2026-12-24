@@ -24,7 +24,18 @@ struct Branch {
 
 impl Context<'_> {
     pub(super) fn keep_prefix(&self) -> bool {
-        self.silent && self.mode == Mode::Query
+        self.silent && matches!(self.mode, Mode::Query | Mode::Match)
+    }
+
+    // Only terminal lists have a limit. Strict EXISTS must visit the rest
+    // of the sequence to detect errors even when it has a match.
+    fn complete(&self, out: &Items) -> bool {
+        out.full()
+            && match self.mode {
+                Mode::Exists => self.lax,
+                Mode::Match => self.silent,
+                Mode::Query | Mode::Table => false,
+            }
     }
 
     pub(super) fn walk(
@@ -68,15 +79,12 @@ impl Context<'_> {
             // A keyvalue() result becomes a base object when visited, so
             // descendants receive IDs before the next sibling object.
             if pos > 0 && matches!(&steps[pos - 1], Step::Method(name, _) if name == "keyvalue") {
-                item.id = self.generated.get() * 10_000_000_000;
+                item.id = self.generated.get() * OBJECT_ID_STRIDE;
                 self.generated.set(self.generated.get() + 1);
             }
             if pos + 1 == steps.len() {
                 self.apply(&steps[pos], &item, scope, out)?;
-                if self.lax && out.limit == Some(1) && !out.is_empty() {
-                    break;
-                }
-                if self.silent && out.limit == Some(2) && out.len() == 2 {
+                if self.complete(out) {
                     break;
                 }
             } else {
@@ -108,6 +116,9 @@ impl Context<'_> {
         if self.lax && unwrap && value.starts_with('[') {
             for (_, v) in value.children(self.with_ids)? {
                 self.one(step, &v, scope, dest)?;
+                if self.complete(dest) {
+                    break;
+                }
             }
             Ok(())
         } else {
@@ -195,6 +206,9 @@ impl Context<'_> {
                         ..scope
                     };
                     for (a, b) in ranges {
+                        if self.complete(dest) {
+                            break;
+                        }
                         let lo = self.index(a, scope)?;
                         let hi = if let Some(b) = b {
                             self.index(b, scope)?

@@ -103,6 +103,41 @@ fn jsonpath_silent_errors_preserve_only_completed_matches() {
 }
 
 #[test]
+fn jsonpath_exists_stops_at_the_first_lax_hit_only() {
+    for path in ["$.abs()", "$[*].abs()", "$.abs().type()"] {
+        let args = [text(r#"[1,"bad"]"#), text(path), text("{}"), ScalarValue::boolean(false)];
+        assert_eq!(invoke(procedure::JSONB_PATH_EXISTS, &args), Ok(ScalarValue::boolean(true)));
+        assert_eq!(invoke(procedure::JSONB_PATH_EXISTS_OPR, &args[..2]), Ok(ScalarValue::boolean(true)));
+    }
+    let args = [text(r#"[1,"bad"]"#), text("strict $[*].abs()")];
+    assert_eq!(invoke(procedure::JSONB_PATH_EXISTS_OPR, &args), Ok(ScalarValue::NULL));
+}
+
+#[test]
+fn jsonpath_match_counts_booleans_before_a_suppressed_error() {
+    for (doc, expected) in [
+        (r#"[{"a":true},{}]"#, ScalarValue::boolean(true)),
+        (r#"[{"a":false},{}]"#, ScalarValue::boolean(false)),
+        (r#"[{},{"a":true}]"#, ScalarValue::NULL),
+        (r#"[{"a":true},{"a":false},{}]"#, ScalarValue::NULL),
+    ] {
+        let args = [text(doc), text("strict $[*].a"), text("{}"), ScalarValue::boolean(true)];
+        assert_eq!(invoke(procedure::JSONB_PATH_MATCH_OPR, &args[..2]), Ok(expected.clone()));
+        assert_eq!(invoke(procedure::JSONB_PATH_MATCH, &args), Ok(expected));
+    }
+}
+
+#[test]
+fn jsonpath_generated_ids_follow_argument_base_objects() {
+    let args = [
+        text(r#"{"k":1}"#), text("$.keyvalue().keyvalue().id == 10000000000"),
+        text("{}"), ScalarValue::boolean(false),
+    ];
+    assert_eq!(invoke(procedure::JSONB_PATH_MATCH_OPR, &args[..2]), Ok(ScalarValue::boolean(true)));
+    assert_eq!(invoke(procedure::JSONB_PATH_MATCH, &args), Ok(ScalarValue::boolean(false)));
+}
+
+#[test]
 fn jsonpath_retains_datetime_type_through_filters() {
     let all = prepare(procedure::JSONB_PATH_QUERY_ARRAY);
     with_context(|context| {

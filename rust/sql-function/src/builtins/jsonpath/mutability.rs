@@ -25,10 +25,10 @@ enum Time {
 }
 
 pub fn path_is_mutable(path: &str, vars: &[(&str, Oid)]) -> bool {
-    let Ok((lax, expr)) = parse(path, &mut |_, _| {}) else {
+    let Ok(path) = parse(path, &mut |_, _| {}) else {
         return true;
     };
-    inspect(&expr, Time::Other, lax, vars).is_none()
+    inspect(&path.expr, Time::Other, path.lax, vars).is_none()
 }
 
 // None means the expression can depend on the session. Track the type

@@ -14,6 +14,7 @@
 
 //! PostgreSQL JSON path functions. Keep JSON null, an empty result and
 //! SQL NULL separate until the caller's result contract is applied.
+use crate::call::postgres_utf8;
 use crate::{ExecutionControl, FunctionCall, FunctionError as Error};
 use json::postgres::{
     self as pg,
@@ -35,6 +36,11 @@ mod predicate;
 mod walk;
 
 type Result<T> = std::result::Result<T, Error>;
+
+// PG19 executeKeyValueMethod reserves the low ten decimal digits for the
+// position of an object inside a base document (a 32-bit offset).
+const OBJECT_ID_STRIDE: u64 = 10_000_000_000;
+
 #[derive(Clone)]
 struct Item {
     raw: String,
@@ -63,7 +69,14 @@ impl std::ops::Deref for Item {
 struct Items {
     values: Vec<Item>,
     bytes: usize,
+    // Only terminal EXISTS and MATCH can discard excess matches.
     limit: Option<usize>,
+}
+
+impl Items {
+    fn full(&self) -> bool {
+        self.limit.is_some_and(|limit| self.len() >= limit)
+    }
 }
 
 impl std::ops::Deref for Items {
@@ -112,8 +125,7 @@ fn report(code: SqlState, message: impl Into<String>) -> Error {
 }
 
 fn input(value: &ScalarValue) -> Result<&str> {
-    std::str::from_utf8(value.as_bytes()?.ok_or(Error::TypeMismatch)?)
-        .map_err(|_| Error::InvalidText)
+    postgres_utf8(value.as_bytes()?.ok_or(Error::TypeMismatch)?)
 }
 
 fn output(value: &str) -> Result<ScalarValue> {
@@ -158,7 +170,7 @@ fn soft(err: &Error) -> bool {
 }
 
 /// EXISTS needs one match, MATCH must distinguish one item from many.
-/// Only the query family returns a prefix on a suppressed path error.
+/// MATCH applies its singleton check even after a suppressed path error.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Mode {
     Exists,
@@ -169,8 +181,7 @@ enum Mode {
 
 struct Context<'a> {
     root: &'a str,
-    vars: &'a str,
-    passing: &'a [(ScalarValue,Oid)],
+    vars: Variables<'a>,
     lax: bool,
     tz: bool,
     control: &'a dyn ExecutionControl,
@@ -201,7 +212,7 @@ impl Context<'_> {
 
     fn push(&self, dest: &mut Items, item: impl Into<Item>) -> Result<()> {
         self.poll()?;
-        if dest.limit.is_some_and(|limit| dest.len() >= limit) {
+        if dest.full() {
             return Ok(());
         }
         let item = item.into();
@@ -233,28 +244,7 @@ impl Context<'_> {
         self.poll()?;
         let result: Item = match expr {
             Expr::Root => self.root.to_owned().into(),
-            Expr::Variable(name) if !self.passing.is_empty() => self.passing_item(name)?,
-            Expr::Variable(name) => {
-                let value = if self.with_ids {
-                    let vars = Item {
-                        raw: self.vars.into(),
-                        datetime: None,
-                        id: 10_000_000_000,
-                    };
-                    vars.children(true)?
-                        .into_iter()
-                        .find(|(k, _)| k.as_ref() == Some(name))
-                        .map(|(_, v)| v)
-                } else {
-                    member(self.vars, name)?.map(Item::from)
-                };
-                value.ok_or_else(|| {
-                    report(
-                        SqlState::UNDEFINED_OBJECT,
-                        format!(r#"could not find jsonpath variable "{name}""#),
-                    )
-                })?
-            }
+            Expr::Variable(name) => self.vars.lookup(name, self.with_ids)?,
             Expr::Current => scope.current.ok_or(Error::InvalidProgram)?.to_owned(),
             Expr::Last => scope.last.ok_or(Error::InvalidProgram)?.to_string().into(),
             Expr::Null => "null".to_owned().into(),
@@ -362,49 +352,92 @@ impl Context<'_> {
     }
 }
 
+/// Operators omit vars. A jsonb argument supplies one base object, whereas
+/// SQL PASSING supplies one base per name/value pair.
+enum Variables<'a> {
+    Jsonb(&'a str),
+    Passing(&'a [(ScalarValue, Oid)]),
+}
+
+impl Variables<'_> {
+    fn base_count(&self) -> u64 {
+        match self {
+            Self::Jsonb(_) => 1,
+            Self::Passing(pairs) => (pairs.len() / 2) as u64,
+        }
+    }
+}
+
+struct PathInput<'a> {
+    doc: &'a ScalarValue,
+    path: &'a ScalarValue,
+    vars: Variables<'a>,
+    silent: bool,
+}
+
+impl<'a> PathInput<'a> {
+    fn jsonb(args: &'a [ScalarValue]) -> Result<Self> {
+        match args {
+            [doc, path] => Ok(Self {
+                doc,
+                path,
+                vars: Variables::Passing(&[]),
+                silent: true,
+            }),
+            [doc, path, vars, silent] => {
+                let vars = input(vars)?;
+                if !vars.starts_with('{') {
+                    let mut d = Diagnostic::error(
+                        SqlState::INVALID_PARAMETER_VALUE,
+                        r#""vars" argument is not an object"#,
+                    );
+                    d.detail = Some(r#"Jsonpath parameters should be encoded as key-value pairs of "vars" object."#.into());
+                    return Err(Error::Function(Box::new(d)));
+                }
+                Ok(Self {
+                    doc,
+                    path,
+                    vars: Variables::Jsonb(vars),
+                    silent: silent.as_i64()? == Some(1),
+                })
+            }
+            _ => Err(Error::InvalidProgram),
+        }
+    }
+}
+
 fn execute(
-    args: &[ScalarValue],
+    args: PathInput<'_>,
     tz: bool,
     control: &dyn ExecutionControl,
     services: &dyn crate::ExecutionServices,
     warn: &dyn Fn(String),
     mode: Mode,
-    passing:&[(ScalarValue,Oid)],
-) -> Result<(Option<Items>, bool)> {
-    let (doc, path, vars, silent) = match args {
-        [doc, path, vars, silent] => (doc, path, input(vars)?, silent.as_i64()? == Some(1)),
-        [doc, path] => (doc, path, "{}", true),
-        _ => return Err(Error::InvalidProgram),
-    };
-    if !vars.starts_with('{') {
-        let mut d = Diagnostic::error(
-            SqlState::INVALID_PARAMETER_VALUE,
-            r#""vars" argument is not an object"#,
-        );
-        d.detail = Some(
-            r#"Jsonpath parameters should be encoded as key-value pairs of "vars" object."#.into(),
-        );
-        return Err(Error::Function(Box::new(d)));
-    }
-    let (lax, expr) = parse(input(path)?, &mut |_, _| {}).map_err(|_| Error::InvalidText)?;
+) -> Result<Option<Items>> {
+    let PathInput {
+        doc,
+        path,
+        vars,
+        silent,
+    } = args;
+    let path = parse(input(path)?, &mut |_, _| {}).map_err(|_| Error::InvalidText)?;
     let cx = Context {
         root: input(doc)?,
+        generated: Cell::new(1 + vars.base_count()),
         vars,
-        passing,
-        lax,
+        lax: path.lax,
         tz,
         control,
         services,
         warn,
         mode,
         silent,
-        with_ids: input(path)?.contains(".keyvalue("),
-        generated: Cell::new(2),
+        with_ids: path.uses_keyvalue,
         ticks: Cell::new(0),
     };
-    match cx.evaluate(&expr, Scope::default(), false, true) {
-        Ok(items) => Ok((Some(items), silent)),
-        Err(e) if silent && soft(&e) => Ok((None, silent)),
+    match cx.evaluate(&path.expr, Scope::default(), false, true) {
+        Ok(items) => Ok(Some(items)),
+        Err(e) if silent && soft(&e) => Ok(None),
         Err(e) => Err(e),
     }
 }
@@ -412,12 +445,32 @@ fn execute(
 /// The JSON_TABLE row pattern produces one context item per match.
 /// An empty path result and a row pattern suppressed by EMPTY ON ERROR
 /// both produce no rows at this level.
-pub fn json_table_items(doc:&ScalarValue,path:&ScalarValue,passing:&[(ScalarValue,Oid)],
-    ctx:crate::FunctionContext<'_>,raise:bool) -> Result<Vec<ScalarValue>> {
-    if doc.is_null() {return Ok(Vec::new());}
-    let inputs=[doc.clone(),path.clone(),output("{}")?,ScalarValue::boolean(!raise)];
-    let items=execute(&inputs,true,ctx.control,ctx.services,&|_|{},Mode::Table,passing)?.0.unwrap_or_default();
-    items.values.iter().map(|item|output(item)).collect()
+pub fn json_table_items(
+    doc: &ScalarValue,
+    path: &ScalarValue,
+    passing: &[(ScalarValue, Oid)],
+    ctx: crate::FunctionContext<'_>,
+    raise: bool,
+) -> Result<Vec<ScalarValue>> {
+    if doc.is_null() {
+        return Ok(Vec::new());
+    }
+    let inputs = PathInput {
+        doc,
+        path,
+        vars: Variables::Passing(passing),
+        silent: !raise,
+    };
+    let items = execute(
+        inputs,
+        true,
+        ctx.control,
+        ctx.services,
+        &|_| {},
+        Mode::Table,
+    )?
+    .unwrap_or_default();
+    items.values.iter().map(|item| output(item)).collect()
 }
 
 pub fn jsonb_path_rows(
@@ -430,13 +483,19 @@ pub fn jsonb_path_rows(
     if args.iter().any(ScalarValue::is_null) {
         return Ok(vec![]);
     }
-    execute(args, tz, control, services, warn, Mode::Query, &[])?
-        .0
-        .unwrap_or_default()
-        .values
-        .into_iter()
-        .map(|v| output(&v))
-        .collect()
+    execute(
+        PathInput::jsonb(args)?,
+        tz,
+        control,
+        services,
+        warn,
+        Mode::Query,
+    )?
+    .unwrap_or_default()
+    .values
+    .into_iter()
+    .map(|v| output(&v))
+    .collect()
 }
 
 pub(crate) fn jsonb_path(call: &FunctionCall<'_>) -> Result<ScalarValue> {
@@ -448,8 +507,10 @@ pub(crate) fn jsonb_path(call: &FunctionCall<'_>) -> Result<ScalarValue> {
             | JSONB_PATH_QUERY_FIRST_TZ
             | JSONB_PATH_QUERY_ARRAY_TZ
     );
-    let (seq, silent) = execute(
-        call.arguments(),
+    let args = PathInput::jsonb(call.arguments())?;
+    let silent = args.silent;
+    let seq = execute(
+        args,
         tz,
         call.context().control,
         call.context().services,
@@ -459,7 +520,6 @@ pub(crate) fn jsonb_path(call: &FunctionCall<'_>) -> Result<ScalarValue> {
             JSONB_PATH_MATCH | JSONB_PATH_MATCH_TZ | JSONB_PATH_MATCH_OPR => Mode::Match,
             _ => Mode::Query,
         },
-        &[],
     )?;
     match id {
         JSONB_PATH_EXISTS_OPR | JSONB_PATH_EXISTS | JSONB_PATH_EXISTS_TZ => {

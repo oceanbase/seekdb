@@ -11,3 +11,9 @@ prefix	no_prefix
 [1]	[]
 ids
 [20000000000, 20000000000, 20000000000, 60000000000, 60000000000, 60000000000]
+implicit_unwrap	wildcard	found	strict_error
+t	t	t	t
+one_true	one_false	many	none
+t	f	t	t
+no_vars	vars	wrong_base
+t	t	f
