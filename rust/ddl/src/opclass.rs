@@ -15,60 +15,13 @@
 mod storage;
 
 use crate::types::signature_type;
-use crate::command::table_name;
+use binding::declaration::{object_name, resolve_operator_class};
 use crate::Ddl;
 use crate::notices::Notices;
 use catalog::{Oid, OperatorClassDefinition, Resolver, TableName};
 use crate::DropBehavior;
 use parser::{MemberObject, OperatorClassAction, OperatorClassSyntax, TableNameSyntax};
 use sql_error::{Diagnostic, SqlState};
-
-pub fn object_name<'a>(syntax: &TableNameSyntax<'a>) -> error::Result<TableName<'a>> {
-    table_name(parser::TableReference {
-        name: syntax.table.as_text(),
-        schema: syntax.schema.map(parser::Node::as_text),
-    })
-}
-
-pub fn resolve_class(
-    resolver: Resolver<'_, '_>,
-    access: catalog::IndexMethod,
-    ty: sql_types::postgres::Oid,
-    name: Option<TableName<'_>>,
-) -> error::Result<catalog::Oid> {
-    let method = access.name();
-    match (resolver.operator_class(access, ty, name)?, name) {
-        (Some((oid, true)), _) => Ok(oid),
-        (Some((_, false)), Some(class)) => Err(Diagnostic::error(
-            SqlState::DATATYPE_MISMATCH,
-            format!(
-                r#"operator class "{}" does not accept data type {}"#,
-                class.table,
-                ty.display_name()
-            ),
-        )
-        .into()),
-        (None, Some(class)) => Err(Diagnostic::error(
-            SqlState::UNDEFINED_OBJECT,
-            format!(
-                r#"operator class "{}" does not exist for access method "{method}""#,
-                class.table
-            ),
-        )
-        .into()),
-        _ => {
-            let mut diagnostic = Diagnostic::error(
-                SqlState::UNDEFINED_OBJECT,
-                format!(
-                    r#"data type {} has no default operator class for access method "{method}""#,
-                    ty.display_name()
-                ),
-            );
-            diagnostic.hint = Some(format!("You must specify a {method} operator class or define a default {method} operator class for the data type."));
-            Err(diagnostic.into())
-        }
-    }
-}
 
 pub(crate) fn gin_class(
     resolver: Resolver<'_, '_>,
@@ -98,7 +51,7 @@ pub(crate) fn btree_class(
 ) -> error::Result<Option<Oid>> {
     let name = object_name(class)?;
     let method = catalog::IndexMethod::Btree;
-    let oid = resolve_class(resolver, method, ty, Some(name))?;
+    let oid = resolve_operator_class(resolver, method, ty, Some(name))?;
     if matches!(oid, catalog::TEXT_PATTERN_OPS | catalog::RECORD_IMAGE_OPS) || resolver.native_btree_order(oid)? {
         return Ok(Some(oid));
     }

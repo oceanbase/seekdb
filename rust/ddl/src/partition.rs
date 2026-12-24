@@ -156,7 +156,7 @@ fn keys(
             }
             let mut logical = expr.sql_type().ok_or_else(sql_error::unsupported)?;
             if let Some(collate) = collate {
-                crate::types::resolve_collation(resolver, collate, &mut logical)?;
+                binding::declaration::resolve_collation(resolver, collate, &mut logical)?;
             }
             let ty = match logical.base_type().builtin() {
                 Some(ty) => ty,
@@ -167,13 +167,13 @@ fn keys(
             };
             let class = class
                 .map(|name| {
-                    crate::command::table_name(TableReference {
+                    binding::declaration::table_name(TableReference {
                         name: name.table.as_text(),
                         schema: name.schema.map(Node::as_text),
                     })
                 })
                 .transpose()?;
-            let class = crate::opclass::resolve_class(resolver, strategy.index_method(), ty, class)?;
+            let class = binding::declaration::resolve_operator_class(resolver, strategy.index_method(), ty, class)?;
             Ok(catalog::partition::Key { expression: expr, class, collation: logical.collation_oid() })
         })
         .collect()
@@ -185,7 +185,7 @@ pub fn begin_detach(
     parent: TableReference<'_>,
     child: TableReference<'_>,
 ) -> error::Result<(catalog::Oid, catalog::Oid)> {
-    let name = crate::command::table_name(parent)?;
+    let name = binding::declaration::table_name(parent)?;
     let parent = resolver.relation(name)?.ok_or_else(|| sql_error::missing_relation(name.table))?;
     if !parent.is_partitioned_table() {
         return Err(catalog::Error::UnsupportedAlter {
@@ -195,7 +195,7 @@ pub fn begin_detach(
         }
         .into());
     }
-    let name = crate::command::table_name(child)?;
+    let name = binding::declaration::table_name(child)?;
     let child = resolver.relation(name)?.ok_or_else(|| sql_error::missing_relation(name.table))?;
     ddl.begin_detach(parent.name(), child.name())
 }

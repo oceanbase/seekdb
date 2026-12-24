@@ -30,7 +30,7 @@ pub(crate) fn execute(
 ) -> error::Result<()> {
     let access = binding.access()?;
     let resolver = access.resolver()?;
-    let Some(relation) = resolver.relation(crate::command::table_name(table)?)? else {
+    let Some(relation) = resolver.relation(binding::declaration::table_name(table)?)? else {
         if actions.if_exists {
             crate::notices::missing_relation(notices, table.name);
             return Ok(());
@@ -208,7 +208,7 @@ pub(crate) fn execute(
                 }
                 .into());
             }
-            let name = crate::command::table_name(*child)?;
+            let name = binding::declaration::table_name(*child)?;
             let child = resolver.relation(name)?.ok_or_else(|| sql_error::missing_relation(name.table))?;
             return crate::partition::execute(
                 ddl, binding,

@@ -151,7 +151,7 @@ pub(crate) fn create(
                 expression_type.clone().ok_or_else(sql_error::unsupported)?
             };
             let original = ty.collation_oid();
-            crate::types::resolve_collation(resolver, clause, &mut ty)?;
+            binding::declaration::resolve_collation(resolver, clause, &mut ty)?;
             if ty.collation_oid() != original {
                 option.collation = Some(ty.collation_oid());
             }
@@ -173,9 +173,9 @@ pub(crate) fn create(
             } else if index.method == IndexMethod::Hash {
                 let method = catalog::IndexMethod::Hash;
 
-                let opclass = crate::opclass::object_name(class)?;
-                if crate::opclass::resolve_class(resolver, method, ty, Some(opclass))?
-                    != crate::opclass::resolve_class(resolver, method, ty, None)?
+                let opclass = binding::declaration::object_name(class)?;
+                if binding::declaration::resolve_operator_class(resolver, method, ty, Some(opclass))?
+                    != binding::declaration::resolve_operator_class(resolver, method, ty, None)?
                 {
                     return Err(sql_error::unsupported());
                 }

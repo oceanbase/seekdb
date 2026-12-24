@@ -14,7 +14,7 @@
 
 //! Resolve subtype names, collation and ordering independently of column
 //! storage. Only the selected catalog OIDs go into the type definition.
-use crate::opclass::{object_name, resolve_class};
+use binding::declaration::{object_name, resolve_operator_class};
 use catalog::{IndexMethod, Oid, RangeSpec, Resolver};
 use parser::{Node, RangeOption};
 use sql_error::{Diagnostic, SqlState};
@@ -67,7 +67,7 @@ pub fn bind<'a>(
     } else {
         subtype
     };
-    let opclass = resolve_class(resolver, IndexMethod::Btree, input, class)?;
+    let opclass = resolve_operator_class(resolver, IndexMethod::Btree, input, class)?;
     let collation = if let Some(name) = collation {
         if row.typcollation == Oid::INVALID {
             return Err(Diagnostic::error(

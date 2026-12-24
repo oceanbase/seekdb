@@ -149,10 +149,6 @@ impl<'sql> DropRelations<'sql> {
 }
 
 impl<S: SchemaChange> Ddl<'_, S> {
-    pub fn drop_table<'n>(&self, name: impl Into<TableName<'n>>) -> error::Result<()> {
-        self.drop_tables(vec![name.into()], DropBehavior::Restrict)
-    }
-
     /// Transaction-end cleanup already has qualified names.
     pub fn drop_tables(&self, names: Vec<TableName<'_>>, behavior: DropBehavior) -> error::Result<()> {
         self.execute(|catalog| self.stage_drop(&catalog, names, Kind::Table, behavior)).map(drop)

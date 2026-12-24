@@ -61,7 +61,6 @@ mod restricted;
 mod extension;
 mod language;
 mod sql_source;
-use ::ddl::opclass;
 #[cfg(test)]
 mod tests;
 

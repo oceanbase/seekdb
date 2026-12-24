@@ -453,7 +453,7 @@ fn session_command<'sql>(root: &'sql Node, sql: &'sql [u8]) -> Option<SessionCom
         });
     }
     if let Some((targets, deferred)) = root.constraint_settings() {
-        return Some(SessionCommand::SetConstraints { names: ddl::command::target_names(targets), deferred });
+        return Some(SessionCommand::SetConstraints { names: parser::TableReference::from_relations(targets), deferred });
     }
     if root.kind() == NodeKind::SetTransactionSnapshot {
         return Some(SessionCommand::SetTransactionSnapshot(root.as_text()));

@@ -13,7 +13,8 @@
 // limitations under the License.
 
 //! Execute one command inside the caller's transaction. A retry must lower a fresh command.
-use super::{table_name, Command, Operation};
+use binding::declaration::table_name;
+use super::{Command, Operation};
 use crate::host::*;
 use crate::notices::*;
 use crate::routine::{support, trigger};

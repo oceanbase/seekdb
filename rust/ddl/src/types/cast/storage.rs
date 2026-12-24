@@ -17,7 +17,7 @@ use catalog::Oid;
 use sql_types::postgres::routines::Coercion;
 
 impl<S: catalog_storage::SchemaChange> Ddl<'_, S> {
-    pub fn create_cast(
+    pub(crate) fn create_cast(
         &self,
         source: Oid,
         target: Oid,
@@ -28,7 +28,7 @@ impl<S: catalog_storage::SchemaChange> Ddl<'_, S> {
         self.execute(|catalog| Ok(catalog.stage_cast(source, target, function, context, method)?))
     }
 
-    pub fn drop_cast(&self, oid: Oid, behavior: DropBehavior) -> error::Result<()> {
+    pub(crate) fn drop_cast(&self, oid: Oid, behavior: DropBehavior) -> error::Result<()> {
         self.execute(|catalog| {
             let target = catalog.cast_for_drop(oid)?;
             self.delete_objects(&catalog, &[target], behavior, &mut [])

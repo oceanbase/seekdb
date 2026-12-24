@@ -15,7 +15,6 @@
 mod alter_table;
 mod changes;
 mod conversion;
-pub use alter_table::AlterNotices;
 pub use changes::{append_column, retype_column, AttributeChange, ColumnAddition};
 
 use crate::{rewrite::RowWork, Ddl, DropBehavior};
@@ -591,7 +590,7 @@ impl LockedTable<'_> {
 }
 
 impl<S: catalog_storage::SchemaChange> Ddl<'_, S> {
-    pub fn rename_column(
+    pub(crate) fn rename_column(
         &self,
         name: TableName<'_>,
         expected: RelationVersion,
@@ -614,7 +613,7 @@ impl<S: catalog_storage::SchemaChange> Ddl<'_, S> {
         })
     }
 
-    pub fn alter_default(
+    pub(crate) fn alter_default(
         &self,
         name: TableName<'_>,
         expected: RelationVersion,

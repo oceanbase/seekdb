@@ -35,7 +35,7 @@ pub struct PartitionOptions<'a> {
 }
 
 impl<S: catalog_storage::SchemaChange> Ddl<'_, S> {
-    pub fn create_partition<'a>(
+    pub(crate) fn create_partition<'a>(
         &self,
         name: TableName<'_>,
         parent: TableName<'_>,
@@ -149,7 +149,7 @@ impl<S: catalog_storage::SchemaChange> Ddl<'_, S> {
         Ok(())
     }
 
-    pub fn begin_detach(
+    pub(crate) fn begin_detach(
         &self, parent: TableName<'_>, child: TableName<'_>,
     ) -> error::Result<(catalog::Oid, catalog::Oid)> {
         self.execute(|catalog| Ok(catalog.begin_detach(parent, child)?))
@@ -165,7 +165,7 @@ impl<S: catalog_storage::SchemaChange> Ddl<'_, S> {
         })
     }
 
-    pub fn alter_partition(
+    pub(crate) fn alter_partition(
         &self,
         parent: TableName<'_>,
         child: TableName<'_>,

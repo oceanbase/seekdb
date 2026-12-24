@@ -26,11 +26,11 @@ pub struct CreateTable<'a> {
 }
 
 impl<S: catalog_storage::SchemaChange> Ddl<'_, S> {
-    pub fn comment(&self, name: catalog::TableName<'_>, target: catalog::CommentTarget<'_>, text: Option<&str>) -> error::Result<()> {
+    pub(crate) fn comment(&self, name: catalog::TableName<'_>, target: catalog::CommentTarget<'_>, text: Option<&str>) -> error::Result<()> {
         self.execute(|catalog| Ok(catalog.stage_comment(name, target, text)?))
     }
 
-    pub fn create_table<'n, 'd>(
+    pub(crate) fn create_table<'n, 'd>(
         &self,
         name: impl Into<TableName<'n>>,
         definition: impl Into<catalog::TableDefinition<'d>>,
@@ -45,7 +45,7 @@ impl<S: catalog_storage::SchemaChange> Ddl<'_, S> {
 
     /// Publish cardinality from the same snapshot for ANALYZE and VACUUM.
     /// Storage maintenance owns flushing and reclaiming tablet generations.
-    pub fn maintain_table(
+    pub(crate) fn maintain_table(
         &self,
         name: TableName<'_>,
         columns: &[&str],
@@ -104,7 +104,7 @@ impl<S: catalog_storage::SchemaChange> Ddl<'_, S> {
         })
     }
 
-    pub fn define_table(&self, create: CreateTable<'_>) -> error::Result<()> {
+    pub(crate) fn define_table(&self, create: CreateTable<'_>) -> error::Result<()> {
         self.execute(|catalog| {
             catalog.require_vacant_table(create.name)?;
             self.stage_new_table(catalog, create, None)?;
@@ -195,7 +195,7 @@ impl<S: catalog_storage::SchemaChange> Ddl<'_, S> {
         self.with_catalog(|catalog| Ok(catalog.stage_identity_sequences(name, schema)?))
     }
 
-    pub fn rename_table(&self, from: TableName<'_>, to: TableName<'_>) -> error::Result<()> {
+    pub(crate) fn rename_table(&self, from: TableName<'_>, to: TableName<'_>) -> error::Result<()> {
         self.execute(|catalog| {
             catalog
                 .stage_rename_table(from, to)
@@ -203,7 +203,7 @@ impl<S: catalog_storage::SchemaChange> Ddl<'_, S> {
         })
     }
 
-    pub fn rename_index(
+    pub(crate) fn rename_index(
         &self, name: TableName<'_>, expected: catalog::RelationVersion, to: &str, index_syntax: bool,
     ) -> error::Result<()> {
         let mode = if index_syntax {
@@ -214,19 +214,19 @@ impl<S: catalog_storage::SchemaChange> Ddl<'_, S> {
         self.execute(|catalog| Ok(catalog.rename_index(name, expected, to, mode)?))
     }
 
-    pub fn rename_constraint(
+    pub(crate) fn rename_constraint(
         &self, name: TableName<'_>, expected: catalog::RelationVersion, from: &str, to: &str, only: bool,
     ) -> error::Result<()> {
         self.execute(|catalog| Ok(catalog.rename_constraint(name, expected, from, to, only)?))
     }
 
-    pub fn set_cluster_index(
+    pub(crate) fn set_cluster_index(
         &self, name: TableName<'_>, expected: catalog::RelationVersion, index: Option<&str>,
     ) -> error::Result<()> {
         self.execute(|catalog| Ok(catalog.set_cluster_index(name, expected, index)?))
     }
 
-    pub fn alter_attribute_settings(
+    pub(crate) fn alter_attribute_settings(
         &self,
         name: TableName<'_>,
         expected: catalog::Oid,
@@ -235,7 +235,7 @@ impl<S: catalog_storage::SchemaChange> Ddl<'_, S> {
         self.execute(|catalog| Ok(catalog.alter_attribute_settings(name, expected, changes)?))
     }
 
-    pub fn alter_view_options(
+    pub(crate) fn alter_view_options(
         &self,
         name: TableName<'_>,
         options: &[catalog::RelationOption<'_>],
@@ -243,7 +243,7 @@ impl<S: catalog_storage::SchemaChange> Ddl<'_, S> {
         self.execute(|catalog| Ok(catalog.alter_view_options(name, options)?))
     }
 
-    pub fn alter_options(
+    pub(crate) fn alter_options(
         &self,
         name: TableName<'_>,
         options: &[catalog::RelationOption<'_>],
@@ -251,7 +251,7 @@ impl<S: catalog_storage::SchemaChange> Ddl<'_, S> {
         self.execute(|catalog| Ok(catalog.alter_options(name, options)?))
     }
 
-    pub fn set_persistence(&self, name: TableName<'_>, unlogged: bool) -> error::Result<()> {
+    pub(crate) fn set_persistence(&self, name: TableName<'_>, unlogged: bool) -> error::Result<()> {
         self.execute(|catalog| self.apply_persistence(catalog.stage_persistence(name, unlogged, None)?))
     }
 

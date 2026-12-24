@@ -58,7 +58,7 @@ pub(crate) fn resolve_column_declaration(
         return Ok(());
     };
     let ty = def.sql_type.as_mut().ok_or_else(sql_error::unsupported)?;
-    resolve_collation(resolver, clause, ty)
+    binding::declaration::resolve_collation(resolver, clause, ty)
 }
 
 pub(crate) fn column_compression(
@@ -108,30 +108,6 @@ pub(crate) fn column_storage(
         }
     }
     Ok(value)
-}
-
-pub fn resolve_collation(
-    resolver: catalog::Resolver<'_, '_>,
-    clause: &Node,
-    ty: &mut sql_types::SqlType,
-) -> error::Result<()> {
-    if ty.collation_oid() == catalog::Oid::INVALID {
-        let name = ty.builtin().map_or("this type", |t| t.display_name());
-        return Err(sql_error::Diagnostic::error(
-            sql_error::SqlState::DATATYPE_MISMATCH,
-            format!("collations are not supported by type {name}"),
-        ).at_offset(clause.span().start).into());
-    }
-    let label = std::str::from_utf8(clause.as_text()).map_err(|_| sql_error::syntax())?;
-    let (schema, name) = label.split_once('.').map_or((None, label), |(ns, n)| (Some(ns), n));
-    let oid = resolver.collation_oid(schema, name)?.ok_or_else(|| {
-        sql_error::Diagnostic::error(
-            sql_error::SqlState::UNDEFINED_OBJECT,
-            format!(r#"collation "{label}" for encoding "UTF8" does not exist"#),
-        ).at_offset(clause.span().start)
-    })?;
-    *ty = ty.with_collation_oid(oid).ok_or_else(sql_error::unsupported)?;
-    Ok(())
 }
 
 pub(crate) fn storage_type(
@@ -369,7 +345,7 @@ pub(crate) fn type_source<'a>(
     ty: parser::TableReference<'a>,
 ) -> error::Result<catalog::TableName<'a>> {
     use sql_error::{Diagnostic, SqlState};
-    let name = crate::command::table_name(ty)?;
+    let name = binding::declaration::table_name(ty)?;
     if let Some(relation) = resolver.relation(name)?.filter(|r| r.is_composite()) {
         return Ok(relation.name());
     }

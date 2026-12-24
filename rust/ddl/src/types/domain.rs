@@ -15,7 +15,7 @@
 mod storage;
 
 use crate::host::Execution;
-use crate::command::table_name;
+use binding::declaration::table_name;
 use crate::Ddl;
 use crate::notices::Notices;
 use catalog::{Resolver, TableName};

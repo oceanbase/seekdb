@@ -32,7 +32,7 @@ pub(super) fn create(
     target: TableReference<'_>,
     elements: &[parser::Node],
 ) -> error::Result<()> {
-    let name = resolver.creation_target(crate::command::table_name(target)?)?;
+    let name = resolver.creation_target(binding::declaration::table_name(target)?)?;
     let mut bound = crate::table::definition::TableElements::bind(target.name, elements)?;
     crate::table::resolve_types(runtime, elements, resolver, &mut bound, name.schema)?;
     if !bound.indexes.is_empty()
@@ -52,7 +52,7 @@ pub(super) fn alter_composite(
     actions: Vec<AttributeAction<'_>>,
     notices: &mut Notices,
 ) -> error::Result<()> {
-    let name = crate::command::table_name(target)?;
+    let name = binding::declaration::table_name(target)?;
     let owner = resolver.relation(name)?.ok_or_else(|| {
         Diagnostic::error(SqlState::UNDEFINED_TABLE, format!(r#"relation "{}" does not exist"#, name.table))
     })?;

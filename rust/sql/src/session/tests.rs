@@ -359,7 +359,7 @@ fn createdb_pins_the_owner_until_the_dependency_commits() {
         engine::Isolation::ReadCommitted, false, Some(Instant::now() + Duration::from_secs(10)), CREATOR, false,
     ).unwrap();
     let ddl = ::ddl::Ddl::in_transaction(database(&engine), engine.catalog_transaction(&tx));
-    ddl.as_role(owner).create_database("building").unwrap();
+    ::ddl::test_support::create_database(&ddl.as_role(owner), "building").unwrap();
     query(&mut admin, "DROP ROLE unrelated").unwrap();
     let err = query(&mut admin, "DROP ROLE builder").unwrap_err();
     assert_eq!(crate::into_diagnostic(err).unwrap().state, sql_error::SqlState::LOCK_NOT_AVAILABLE);

@@ -36,7 +36,7 @@ pub(super) fn create(
                 .ok_or_else(sql_error::unsupported)?;
             let function = |node: &Node, arg| -> error::Result<_> {
                 let relation = parser::TableNameSyntax::from_relation(node);
-                let function = crate::opclass::object_name(&relation)?;
+                let function = binding::declaration::object_name(&relation)?;
                 resolver
                     .function_oid(
                         (!function.schema.is_empty()).then_some(function.schema),

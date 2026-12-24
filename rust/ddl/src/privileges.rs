@@ -18,7 +18,6 @@ mod storage;
 
 use crate::host::{StatementOptions, Execution, StatementAccess};
 use crate::notices::*;
-use crate::opclass;
 use crate::Ddl;
 use crate::notices::Notices;
 use catalog_storage::SchemaChange;
@@ -32,7 +31,7 @@ pub(crate) fn policy(
 ) -> error::Result<&'static str> {
     let access = runtime.access()?;
     let resolver = access.resolver()?;
-    let relation = resolver.relation(opclass::object_name(&target)?)?.ok_or(catalog::Error::TableNotFound)?;
+    let relation = resolver.relation(binding::declaration::object_name(&target)?)?.ok_or(catalog::Error::TableNotFound)?;
     let name = relation.name();
     Ok(match action {
         parser::PolicyAction::Enable(enabled) => {

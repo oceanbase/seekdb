@@ -18,12 +18,6 @@ use catalog::{ObjectAddress, TableEdit};
 use catalog_storage::IndexSource;
 use std::collections::BTreeSet;
 
-/// Projected key and optional covering value for index backfill.
-pub struct IndexProjection {
-    pub key: Vec<u8>,
-    pub value: Option<Vec<u8>>,
-}
-
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum IndexKind {
     Ordinary,
@@ -33,14 +27,14 @@ pub enum IndexKind {
 }
 
 impl<S: catalog_storage::SchemaChange> Ddl<'_, S> {
-    pub fn cluster_table(&self, name: TableName<'_>, index: Option<&str>) -> error::Result<()> {
+    pub(crate) fn cluster_table(&self, name: TableName<'_>, index: Option<&str>) -> error::Result<()> {
         self.execute(|catalog| {
             let (edit, sort) = catalog.lock_cluster_table(name, index)?;
             self.rewrite_table(&catalog, edit, sort)
         })
     }
 
-    pub fn vacuum_full(&self, name: TableName<'_>, columns: &[&str]) -> error::Result<()> {
+    pub(crate) fn vacuum_full(&self, name: TableName<'_>, columns: &[&str]) -> error::Result<()> {
         self.execute(|catalog| {
             let edit = catalog.lock_for_maintenance(name, columns, catalog_storage::ObjectLockMode::AccessExclusive)?;
             self.rewrite_table(&catalog, edit, None)
@@ -59,7 +53,7 @@ impl<S: catalog_storage::SchemaChange> Ddl<'_, S> {
         self.reindex_secondary(catalog, edit, &ids, false)
     }
 
-    pub fn reindex_table(&self, name: TableName<'_>, concurrently: bool) -> error::Result<()> {
+    pub(crate) fn reindex_table(&self, name: TableName<'_>, concurrently: bool) -> error::Result<()> {
         self.execute(|catalog| {
             for edit in catalog.lock_reindex_table(name, concurrently)? {
                 self.rebuild_table_indexes(&catalog, edit)?;
@@ -68,7 +62,7 @@ impl<S: catalog_storage::SchemaChange> Ddl<'_, S> {
         })
     }
 
-    pub fn reindex_schema(&self, schema: &str) -> error::Result<()> {
+    pub(crate) fn reindex_schema(&self, schema: &str) -> error::Result<()> {
         self.execute(|catalog| {
             for edit in catalog.lock_reindex_schema(schema)? {
                 self.rebuild_table_indexes(&catalog, edit)?;
@@ -173,7 +167,7 @@ impl<S: catalog_storage::SchemaChange> Ddl<'_, S> {
         })
     }
 
-    pub fn reindex(&self, name: TableName<'_>, concurrently: bool) -> error::Result<()> {
+    pub(crate) fn reindex(&self, name: TableName<'_>, concurrently: bool) -> error::Result<()> {
         self.execute(|catalog| {
             for (edit, secondary) in catalog.lock_reindex(name, concurrently)? {
                 if let Some(id) = secondary {
@@ -213,15 +207,15 @@ impl<S: catalog_storage::SchemaChange> Ddl<'_, S> {
         self.retire(&[old])
     }
 
-    pub fn choose_index_name(&self, name: TableName<'_>, fields: &[&str], exclusion: bool) -> error::Result<String> {
+    pub(crate) fn choose_index_name(&self, name: TableName<'_>, fields: &[&str], exclusion: bool) -> error::Result<String> {
         self.with_catalog(|catalog| Ok(catalog.choose_index_name(name, fields, exclusion)?))
     }
 
-    pub fn attach_index(&self, parent: TableName<'_>, child: TableName<'_>) -> error::Result<()> {
+    pub(crate) fn attach_index(&self, parent: TableName<'_>, child: TableName<'_>) -> error::Result<()> {
         self.execute(|edit| Ok(edit.attach_index(parent, child)?))
     }
 
-    pub fn create_index_tree(
+    pub(crate) fn create_index_tree(
         &self, name: TableName<'_>, expected: RelationVersion, index: &[u8], access: catalog::IndexAccess, only: bool, unique: bool, nulls_not_distinct: bool,
         parts: Vec<catalog::IndexPart>, predicate: Option<Box<query::Expr>>,
     ) -> error::Result<()> {
@@ -267,7 +261,7 @@ impl<S: catalog_storage::SchemaChange> Ddl<'_, S> {
         Ok(())
     }
 
-    pub fn create_index(
+    pub(crate) fn create_index(
         &self,
         name: TableName<'_>,
         expected: RelationVersion,
@@ -291,34 +285,7 @@ impl<S: catalog_storage::SchemaChange> Ddl<'_, S> {
         ).map(drop)
     }
 
-    /// Execute a projection against the locked source revision.
-    pub fn create_index_with<'n>(
-        &self,
-        name: impl Into<TableName<'n>>,
-        expected: RelationVersion,
-        index_name: &[u8],
-        column: u64,
-        kind: IndexKind,
-        concurrently: bool,
-        mut project: impl FnMut(&[u8], &[u8]) -> error::Result<Option<IndexProjection>>,
-    ) -> error::Result<()> {
-        self.build_projected_index(
-            name.into(),
-            expected,
-            index_name,
-            column,
-            kind,
-            concurrently,
-            catalog::IndexAccess::Btree,
-            Vec::new(),
-            None,
-            &mut |key, row| Ok(project(key, row)?.into_iter()
-                .map(|entry| storage_row::IndexRow { key: entry.key, value: entry.value })
-                .collect()),
-        ).map(|_| ())
-    }
-
-    pub fn create_projected_index(
+    pub(crate) fn create_projected_index(
         &self,
         name: TableName<'_>,
         expected: RelationVersion,
@@ -340,7 +307,7 @@ impl<S: catalog_storage::SchemaChange> Ddl<'_, S> {
         )
     }
 
-    fn build_projected_index(
+    pub(crate) fn build_projected_index(
         &self,
         name: TableName<'_>,
         expected: RelationVersion,

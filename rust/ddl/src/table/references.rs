@@ -16,7 +16,7 @@ use crate::Ddl;
 use catalog::{ForeignKeySpec, TableName};
 
 impl<S: catalog_storage::SchemaChange> Ddl<'_, S> {
-    pub fn add_foreign_key(
+    pub(crate) fn add_foreign_key(
         &self,
         child: TableName<'_>,
         spec: ForeignKeySpec<'_>,

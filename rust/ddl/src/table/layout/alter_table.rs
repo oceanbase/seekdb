@@ -355,7 +355,7 @@ impl<'bind> PreparedAlter<'bind> {
 }
 
 impl<S: catalog_storage::SchemaChange> Ddl<'_, S> {
-    pub fn alter_inheritance(
+    pub(crate) fn alter_inheritance(
         &self,
         child: TableName<'_>,
         expected: RelationVersion,
@@ -371,7 +371,7 @@ impl<S: catalog_storage::SchemaChange> Ddl<'_, S> {
 
     /// Bind against the locked definition and publish a single generation.
     /// A stale name resolution retries the whole statement in the session.
-    pub fn alter_table<'bind>(
+    pub(crate) fn alter_table<'bind>(
         &self,
         name: TableName<'_>,
         expected: RelationVersion,

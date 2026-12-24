@@ -30,10 +30,6 @@ use crate::types::command::TypeCommand;
 use crate::sequence::Sequence;
 use parser::{Node, NodeKind, TableMutationSyntax, TableNameSyntax, TableReference};
 
-pub fn target_names(nodes: &[Node]) -> Vec<TableReference<'_>> {
-    nodes.iter().map(|node| TableNameSyntax::from_relation(node).into()).collect()
-}
-
 pub(crate) fn drop_behavior(node: &Node) -> DropBehavior {
     if node.drop_cascade() {
         DropBehavior::Cascade
@@ -406,7 +402,7 @@ pub(crate) fn lower<'a>(node: &'a Node, source: &'a [u8]) -> error::Result<Optio
         }
         NodeKind::AttachIndex => {
             let (names, if_exists) = node.attach_index().ok_or_else(sql_error::syntax)?;
-            let [parent, child] = target_names(names).try_into().map_err(|_| sql_error::syntax())?;
+            let [parent, child] = TableReference::from_relations(names).try_into().map_err(|_| sql_error::syntax())?;
             Operation::AttachIndex { parent, child, if_exists }
         }
         NodeKind::CreateMaterializedView => Operation::CreateAs(CreateAs::materialized_view(node, source)?),
@@ -439,7 +435,7 @@ pub(crate) fn lower<'a>(node: &'a Node, source: &'a [u8]) -> error::Result<Optio
         NodeKind::DropType | NodeKind::DropDomain => {
             let (names, if_exists) = node.drop_targets().ok_or_else(sql_error::syntax)?;
             Operation::DropType {
-                targets: target_names(names),
+                targets: TableReference::from_relations(names),
                 domain: node.kind() == NodeKind::DropDomain,
                 behavior: drop_behavior(node),
                 if_exists,
@@ -515,13 +511,4 @@ fn check_column_overrides(options: &[Node], kind: &str) -> error::Result<()> {
         ).into());
     }
     Ok(())
-}
-
-pub fn table_name<'a>(source: TableReference<'a>) -> error::Result<catalog::TableName<'a>> {
-    let table = std::str::from_utf8(source.name).map_err(|_| sql_error::syntax())?;
-    let schema = match source.schema {
-        Some(name) => std::str::from_utf8(name).map_err(|_| sql_error::syntax())?,
-        None => "",
-    };
-    Ok(catalog::TableName { schema, table })
 }

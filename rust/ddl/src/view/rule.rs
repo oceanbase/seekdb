@@ -709,7 +709,7 @@ pub(crate) fn row(
     notices: &mut crate::notices::Notices,
 ) -> error::Result<&'static str> {
     use crate::notices::member_owner;
-use crate::command::table_name;
+use binding::declaration::table_name;
     let RowRule { update, view, name, target, if_exists, values, row_rule, delete_column, cascade } = rule;
     let snapshot = ddl.storage.view()?;
     let resolver = ddl.catalog.resolver(snapshot.as_ref()).with_search_path(ddl.path);

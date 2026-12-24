@@ -18,7 +18,7 @@ use catalog::{Oid, Resolver, SupportKind, TableName};
 use parser::{SupportCommand, SupportSyntax, TableNameSyntax};
 
 fn object(name: TableNameSyntax<'_>) -> error::Result<TableName<'_>> {
-    crate::command::table_name(parser::TableReference {
+    binding::declaration::table_name(parser::TableReference {
         schema: name.schema.map(parser::Node::as_text),
         name: name.table.as_text(),
     })

@@ -15,6 +15,7 @@
 mod column_changes;
 
 use super::{Ddl, TxFailure};
+use ::ddl::test_support as fixture;
 use crate::session::tests::{database, run_in, run_ddl, Instance};
 use catalog::ClusterCatalog;
 use engine::{test_support, Isolation, Mutation, DatabaseStore, TabletId};
@@ -81,9 +82,6 @@ fn insert(instance: &DatabaseStore, tablet: TabletId, key: &[u8], value: &[u8], 
     }
 }
 
-fn project_entry(row: storage_row::IndexRow) -> ::ddl::IndexProjection {
-    ::ddl::IndexProjection { key: row.key, value: row.value }
-}
 
 #[test]
 fn restart_combines_checkpoint_tablet_and_wal_tail() {
@@ -122,7 +120,7 @@ fn startup_requires_tablet_roots_to_match_installed_wal() {
     let directory = tempfile::tempdir().unwrap();
     let path = directory.path();
     let instance = Instance::open(path).unwrap().main.engine().clone();
-    run_ddl(&instance, |ddl| ddl.create_table("events", &schema(b"schema"))).unwrap();
+    run_ddl(&instance, |ddl| fixture::create_table(&ddl, "events", &schema(b"schema"))).unwrap();
     let tablet = base_tablet(&instance, database(&instance), "events");
     insert(&instance, tablet, b"old", b"before checkpoint", true);
     instance.checkpoint().unwrap();
@@ -203,7 +201,7 @@ fn first_access_rejects_missing_live_table_and_index_roots() {
     for remove_index in [false, true] {
         let dir = tempfile::tempdir().unwrap();
         let instance = Instance::open(dir.path()).unwrap().main.engine().clone();
-        run_ddl(&instance, |ddl| ddl.create_table("events", &schema(b"event schema"))).unwrap();
+        run_ddl(&instance, |ddl| fixture::create_table(&ddl, "events", &schema(b"event schema"))).unwrap();
         let base = base_tablet(&instance, database(&instance), "events");
         let snapshot = instance.snapshot(None).unwrap();
         let table = database(&instance)
@@ -216,8 +214,8 @@ fn first_access_rejects_missing_live_table_and_index_roots() {
                 table.version(),
                 b"idx",
                 17,
-                ::ddl::IndexKind::Ordinary, false,
-                |key, _| Ok(Some(::ddl::IndexProjection { key: key.to_vec(), value: None })),
+                fixture::IndexKind::Ordinary, false,
+                |key, _| Ok(Some(storage_row::IndexRow { key: key.to_vec(), value: None })),
             )
         })
         .unwrap();
@@ -295,7 +293,7 @@ fn startup_finishes_bootstrapping_an_empty_wal() {
     env.stop();
 
     let instance = Instance::open(dir.path()).unwrap().main.engine().clone();
-    run_ddl(&instance, |ddl| ddl.create_table("events", &schema(b"event schema"))).unwrap();
+    run_ddl(&instance, |ddl| fixture::create_table(&ddl, "events", &schema(b"event schema"))).unwrap();
     let tablet = base_tablet(&instance, database(&instance), "events");
     drop(instance);
     let instance = Instance::open_existing(dir.path()).unwrap().main.engine().clone();
@@ -340,7 +338,7 @@ fn truncating_a_table_replaces_all_roots_and_keeps_older_reads() {
     let (new_ids, old_ids) = {
         let instance = Instance::open(dir.path()).unwrap().main.engine().clone();
         let engine = instance.as_ref();
-        run_ddl(&instance, |ddl| ddl.create_table("events", &schema(b"schema"))).unwrap();
+        run_ddl(&instance, |ddl| fixture::create_table(&ddl, "events", &schema(b"schema"))).unwrap();
         let old_base = base_tablet(&instance, database(&instance), "events");
         insert(&instance, old_base, b"key", b"value", true);
         for name in [b"one".as_slice(), b"two".as_slice()] {
@@ -355,8 +353,8 @@ fn truncating_a_table_replaces_all_roots_and_keeps_older_reads() {
                     table.version(),
                     name,
                     17,
-                    ::ddl::IndexKind::Unique, false,
-                    |key, _| Ok(Some(::ddl::IndexProjection { key: key.to_vec(), value: None })),
+                    fixture::IndexKind::Unique, false,
+                    |key, _| Ok(Some(storage_row::IndexRow { key: key.to_vec(), value: None })),
                 )
             })
             .unwrap();
@@ -445,7 +443,7 @@ fn truncating_a_table_replaces_all_roots_and_keeps_older_reads() {
         payload(&read.get_many(&[b"key"]).unwrap()[0].as_ref().unwrap().value),
         b"replacement"
     );
-    run_ddl(&instance, |ddl| ddl.create_table("other", &schema(b"schema"))).unwrap();
+    run_ddl(&instance, |ddl| fixture::create_table(&ddl, "other", &schema(b"schema"))).unwrap();
     let next = base_tablet(&instance, database(&instance), "other");
     assert!(next > *new_ids.last().unwrap());
 
@@ -465,14 +463,14 @@ fn dropping_a_database_reclaims_its_table_and_index_after_restart() {
     let dir = tempfile::tempdir().unwrap();
     let (base, retired_index, neighbor_tablet) = {
         let instance = Instance::open(dir.path()).unwrap().main.engine().clone();
-        run_ddl(&instance, |ddl| ddl.create_database("app")).unwrap();
-        run_ddl(&instance, |ddl| ddl.create_database("app_next")).unwrap();
+        run_ddl(&instance, |ddl| fixture::create_database(&ddl, "app")).unwrap();
+        run_ddl(&instance, |ddl| fixture::create_database(&ddl, "app_next")).unwrap();
         let cluster = ClusterCatalog;
         let view = instance.snapshot(None).unwrap();
         let app = cluster.database(&view, "app").unwrap();
         let neighbor = cluster.database(&view, "app_next").unwrap();
-        run_in(&instance, app, |ddl| ddl.create_table("events", &schema(b"schema"))).unwrap();
-        run_in(&instance, neighbor, |ddl| ddl.create_table("events", &schema(b"schema"))).unwrap();
+        run_in(&instance, app, |ddl| fixture::create_table(&ddl, "events", &schema(b"schema"))).unwrap();
+        run_in(&instance, neighbor, |ddl| fixture::create_table(&ddl, "events", &schema(b"schema"))).unwrap();
         let base = base_tablet(&instance, app, "events");
         let neighbor_tablet = base_tablet(&instance, neighbor, "events");
         drop(view);
@@ -487,8 +485,8 @@ fn dropping_a_database_reclaims_its_table_and_index_after_restart() {
                 table.version(),
                 b"idx",
                 17,
-                ::ddl::IndexKind::Ordinary, false,
-                |key, _| Ok(Some(::ddl::IndexProjection { key: key.to_vec(), value: None })),
+                fixture::IndexKind::Ordinary, false,
+                |key, _| Ok(Some(storage_row::IndexRow { key: key.to_vec(), value: None })),
             )
         })
         .unwrap();
@@ -500,7 +498,7 @@ fn dropping_a_database_reclaims_its_table_and_index_after_restart() {
             .indexes[0]
             .tablet;
         instance.maintain(snapshot.version()).unwrap();
-        run_ddl(&instance, |ddl| ddl.drop_database("app")).unwrap();
+        run_ddl(&instance, |ddl| fixture::drop_database(&ddl, "app")).unwrap();
         assert!(ClusterCatalog.database_exists(&snapshot, "app").unwrap());
         let old = instance.read(index, &snapshot, None).unwrap();
         assert!(old.get_many(&[b"key"]).unwrap()[0].is_some());
@@ -549,12 +547,12 @@ fn write_before_exit() {
         .engine()
         .clone();
     assert!(Instance::open(std::path::Path::new(&dir)).is_err());
-    run_ddl(&instance, |ddl| ddl.create_table("events", &schema(b"event schema"))).unwrap();
+    run_ddl(&instance, |ddl| fixture::create_table(&ddl, "events", &schema(b"event schema"))).unwrap();
     let tablet = base_tablet(&instance, database(&instance), "events");
-    run_ddl(&instance, |ddl| ddl.create_table("dropped", &schema(b"old schema"))).unwrap();
+    run_ddl(&instance, |ddl| fixture::create_table(&ddl, "dropped", &schema(b"old schema"))).unwrap();
     let dropped = base_tablet(&instance, database(&instance), "dropped");
     assert!(matches!(
-        run_ddl(&instance, |ddl| ddl.create_table("events", &schema(b"duplicate"))),
+        run_ddl(&instance, |ddl| fixture::create_table(&ddl, "events", &schema(b"duplicate"))),
         Err(error) if matches!(error.downcast_ref(), Some(catalog::Error::TableExists))
     ));
     insert(&instance, tablet, b"on disk", b"first", true);
@@ -565,7 +563,7 @@ fn write_before_exit() {
     }
     assert!(instance.checkpoint().unwrap() >= wal::BLOCK_SIZE);
     let previous = instance.snapshot(None).unwrap();
-    run_ddl(&instance, |ddl| ddl.drop_table("dropped")).unwrap();
+    run_ddl(&instance, |ddl| fixture::drop_table(&ddl, "dropped")).unwrap();
     assert_eq!(
         database(&instance)
             .find_table(&previous, "dropped")
@@ -574,7 +572,7 @@ fn write_before_exit() {
             .tablet,
         dropped
     );
-    run_ddl(&instance, |ddl| ddl.create_table("tail", &schema(b"new schema"))).unwrap();
+    run_ddl(&instance, |ddl| fixture::create_table(&ddl, "tail", &schema(b"new schema"))).unwrap();
     insert(&instance, tablet, b"in wal", b"second", true);
     insert(&instance, tablet, b"aborted", b"third", false);
     // Simulate loss of the process without running Instance::drop.
@@ -585,7 +583,7 @@ fn write_before_exit() {
 fn maintenance_preserves_a_retired_root_until_its_reader_releases_it() {
     let dir = tempfile::tempdir().unwrap();
     let instance = Instance::open(dir.path()).unwrap().main.engine().clone();
-    run_ddl(&instance, |ddl| ddl.create_table("events", &schema(b"event schema"))).unwrap();
+    run_ddl(&instance, |ddl| fixture::create_table(&ddl, "events", &schema(b"event schema"))).unwrap();
     let tablet = base_tablet(&instance, database(&instance), "events");
     insert(&instance, tablet, b"k", b"v", true);
 
@@ -597,7 +595,7 @@ fn maintenance_preserves_a_retired_root_until_its_reader_releases_it() {
             .unwrap_or_else(|error| panic!("{stage}: {error:?}"));
     };
     tick("before drop");
-    run_ddl(&instance, |ddl| ddl.drop_table("events")).unwrap();
+    run_ddl(&instance, |ddl| fixture::drop_table(&ddl, "events")).unwrap();
     for _ in 0..4 {
         tick("pinned reader");
     }
@@ -649,7 +647,7 @@ fn catalog_revision_fences_old_writers_after_replay() {
         let instance = Instance::open(dir.path()).unwrap().main.engine().clone();
         let engine = instance.as_ref();
         run_ddl(&instance, |ddl| {
-            ddl.create_table("events", &schema(b"old layout"))
+            fixture::create_table(&ddl, "events", &schema(b"old layout"))
         })
         .unwrap();
         let old_view = engine.snapshot(None).unwrap();
@@ -669,13 +667,13 @@ fn catalog_revision_fences_old_writers_after_replay() {
             .unwrap();
         engine.end_statement(&active, &statement, false).unwrap();
         assert!(matches!(
-            run_ddl(&instance, |ddl| ddl.rename_column("events".into(), old.version(), "old layout", "new metadata", false)),
+            run_ddl(&instance, |ddl| fixture::rename_column(&ddl, "events", old.version(), "old layout", "new metadata")),
             Err(ref error) if matches!(engine::transaction_failure(error), Some(TxFailure::Conflict))
         ));
         engine.commit(&active).unwrap();
         instance.checkpoint().unwrap();
         run_ddl(&instance, |ddl| {
-            ddl.rename_column("events".into(), old.version(), "old layout", "new metadata", false)
+            fixture::rename_column(&ddl, "events", old.version(), "old layout", "new metadata")
         })
         .unwrap();
         let previous = database(&instance)
@@ -688,7 +686,7 @@ fn catalog_revision_fences_old_writers_after_replay() {
         );
         assert_eq!(previous.revision, old.revision);
         assert!(matches!(
-            run_ddl(&instance, |ddl| ddl.rename_column("events".into(), old.version(), "old layout", "lost update", false)),
+            run_ddl(&instance, |ddl| fixture::rename_column(&ddl, "events", old.version(), "old layout", "lost update")),
             Err(ref error) if matches!(engine::transaction_failure(error), Some(TxFailure::StaleSchema))
         ));
         verify_stale(&instance, previous.write_target());
@@ -759,7 +757,7 @@ fn index_projection_blocks_writers_but_allows_readers_until_commit() {
             table.version(),
             b"by_v",
             column,
-            ::ddl::IndexKind::Ordinary, false,
+            fixture::IndexKind::Ordinary, false,
             |key, row| {
                 projected += 1;
                 assert_eq!(
@@ -775,7 +773,7 @@ fn index_projection_blocks_writers_but_allows_readers_until_commit() {
                         "{sql}"
                     );
                 }
-                Ok(table.codec().backfill_entry(column, false, key, row)?.map(project_entry))
+                Ok(table.codec().backfill_entry(column, false, key, row)?)
             },
         )
         .unwrap();
@@ -805,7 +803,7 @@ fn index_projection_blocks_writers_but_allows_readers_until_commit() {
 fn backfill_sees_private_inserts_updates_and_deletes_and_recovers_them() {
     let dir = tempfile::tempdir().unwrap();
     let instance = Instance::open(dir.path()).unwrap().main.engine().clone();
-    run_ddl(&instance, |ddl| ddl.create_table("events", &schema(b"schema"))).unwrap();
+    run_ddl(&instance, |ddl| fixture::create_table(&ddl, "events", &schema(b"schema"))).unwrap();
     let tablet = base_tablet(&instance, database(&instance), "events");
     insert(&instance, tablet, b"a", b"old", true);
     insert(&instance, tablet, b"b", b"removed", true);
@@ -835,11 +833,11 @@ fn backfill_sees_private_inserts_updates_and_deletes_and_recovers_them() {
             old.version(),
             b"idx",
             17,
-            ::ddl::IndexKind::Ordinary, false,
+            fixture::IndexKind::Ordinary, false,
             |key, value| {
                 let mut index = payload(value);
                 index.extend_from_slice(key);
-                Ok(Some(::ddl::IndexProjection { key: index, value: None }))
+                Ok(Some(storage_row::IndexRow { key: index, value: None }))
             },
         )
         .unwrap();
@@ -887,7 +885,7 @@ fn removing_an_index_fences_old_writes_and_reclaims_its_tablet_after_recovery() 
     let (base, retired, old_revision) = {
         let instance = Instance::open(directory.path()).unwrap().main.engine().clone();
         let engine = instance.as_ref();
-        run_ddl(&instance, |ddl| ddl.create_table("events", &schema(b"schema"))).unwrap();
+        run_ddl(&instance, |ddl| fixture::create_table(&ddl, "events", &schema(b"schema"))).unwrap();
         let base = base_tablet(&instance, database(&instance), "events");
         insert(&instance, base, b"first", b"value", true);
         let current = engine.snapshot(None).unwrap();
@@ -901,8 +899,8 @@ fn removing_an_index_fences_old_writes_and_reclaims_its_tablet_after_recovery() 
                 table.version(),
                 b"by_value",
                 17,
-                ::ddl::IndexKind::Ordinary, false,
-                |key, _| Ok(Some(::ddl::IndexProjection { key: key.to_vec(), value: None })),
+                fixture::IndexKind::Ordinary, false,
+                |key, _| Ok(Some(storage_row::IndexRow { key: key.to_vec(), value: None })),
             )
         })
         .unwrap();
@@ -922,7 +920,7 @@ fn removing_an_index_fences_old_writes_and_reclaims_its_tablet_after_recovery() 
                 parser::ParseMode::Sql,
                 parser::StackBounds { low: 0, high: usize::MAX },
             ).unwrap_or_else(|error| panic!("{}", error.diagnostic.detail));
-            let command = ::ddl::DropRelations::parse(parsed.root()).unwrap().expect("DROP INDEX");
+            let command = fixture::DropRelations::parse(parsed.root()).unwrap().expect("DROP INDEX");
             run_ddl(&instance, |ddl| command.execute(&ddl, |_| panic!("unexpected notice")))
         };
 
@@ -996,7 +994,7 @@ fn unique_backfill_observes_key_transfers_before_build() {
     {
         let instance = Instance::open(directory.path()).unwrap().main.engine().clone();
         let engine = instance.as_ref();
-        run_ddl(&instance, |ddl| ddl.create_table("events", &schema(b"schema"))).unwrap();
+        run_ddl(&instance, |ddl| fixture::create_table(&ddl, "events", &schema(b"schema"))).unwrap();
         let base = base_tablet(&instance, database(&instance), "events");
         insert(&instance, base, b"a", b"original", true);
         insert(&instance, base, b"z", b"moved", true);
@@ -1028,8 +1026,8 @@ fn unique_backfill_observes_key_transfers_before_build() {
                 table.version(),
                 b"unique_value",
                 17,
-                ::ddl::IndexKind::Unique, false,
-                |_, value| Ok(Some(::ddl::IndexProjection { key: payload(value), value: None })),
+                fixture::IndexKind::Unique, false,
+                |_, value| Ok(Some(storage_row::IndexRow { key: payload(value), value: None })),
             )
             .unwrap();
         instance.commit(&tx).unwrap();
@@ -1060,12 +1058,12 @@ fn index_build_rejects_a_same_name_replacement_with_the_same_revision() {
     let dir = tempfile::tempdir().unwrap();
     let storage = Instance::open(dir.path()).unwrap().main.engine().clone();
     let catalog = database(&storage);
-    run_ddl(&storage, |ddl| ddl.create_table("events", &schema(b"original"))).unwrap();
+    run_ddl(&storage, |ddl| fixture::create_table(&ddl, "events", &schema(b"original"))).unwrap();
     let snapshot = storage.snapshot(None).unwrap();
     let original = catalog.find_table(&snapshot, "events").unwrap().unwrap();
-    run_ddl(&storage, |ddl| ddl.drop_table("events")).unwrap();
+    run_ddl(&storage, |ddl| fixture::drop_table(&ddl, "events")).unwrap();
     run_ddl(&storage, |ddl| {
-        ddl.create_table("events", &schema(b"replacement"))
+        fixture::create_table(&ddl, "events", &schema(b"replacement"))
     })
     .unwrap();
     let latest = storage.snapshot(None).unwrap();
@@ -1079,7 +1077,7 @@ fn index_build_rejects_a_same_name_replacement_with_the_same_revision() {
             expected,
             b"idx",
             2,
-            ::ddl::IndexKind::Ordinary, false,
+            fixture::IndexKind::Ordinary, false,
             |_, _| Ok(None)
         )),
         Err(ref error) if matches!(engine::transaction_failure(error), Some(TxFailure::StaleSchema))
@@ -1090,7 +1088,7 @@ fn index_build_rejects_a_same_name_replacement_with_the_same_revision() {
 fn replacing_a_tablet_preserves_relation_identity() {
     let dir = tempfile::tempdir().unwrap();
     let instance = Instance::open(dir.path()).unwrap().main.engine().clone();
-    run_ddl(&instance, |ddl| ddl.create_table("events", &schema(b"schema"))).unwrap();
+    run_ddl(&instance, |ddl| fixture::create_table(&ddl, "events", &schema(b"schema"))).unwrap();
     let tablet = base_tablet(&instance, database(&instance), "events");
     let snapshot = instance.snapshot(None).unwrap();
     let original = database(&instance)
@@ -1149,17 +1147,17 @@ fn cached_lookups_match_cold_snapshots_across_ddl() {
     };
     let before = snapshot();
     assert!(lookup(&before, "a").is_none());
-    run_ddl(engine, |ddl| ddl.create_table("a", &schema(b"id"))).unwrap();
+    run_ddl(engine, |ddl| fixture::create_table(&ddl, "a", &schema(b"id"))).unwrap();
     let created = snapshot();
     let first = lookup(&created, "a").unwrap();
     assert!(lookup(&created, "b").is_none());
-    run_ddl(engine, |ddl| ddl.rename_table("a".into(), "b".into())).unwrap();
+    run_ddl(engine, |ddl| fixture::rename_table(&ddl, "a", "b")).unwrap();
     assert!(lookup(&snapshot(), "a").is_none());
     assert_eq!(lookup(&snapshot(), "b").unwrap().oid, first.oid);
     run_ddl(engine, |ddl| ddl.truncate_table("b")).unwrap();
     assert_ne!(lookup(&snapshot(), "b").unwrap().tablet, first.tablet);
-    run_ddl(engine, |ddl| ddl.drop_table("b")).unwrap();
-    run_ddl(engine, |ddl| ddl.create_table("a", &schema(b"changed"))).unwrap();
+    run_ddl(engine, |ddl| fixture::drop_table(&ddl, "b")).unwrap();
+    run_ddl(engine, |ddl| fixture::create_table(&ddl, "a", &schema(b"changed"))).unwrap();
     let new = lookup(&snapshot(), "a").unwrap();
     assert_ne!(first.oid, new.oid);
     assert!(lookup(&before, "a").is_none());
@@ -1234,11 +1232,11 @@ fn independent_index_builds_reach_backfill_before_either_commits() {
                 let column = table.codec().index_column(b"v").unwrap();
                 Ddl::in_transaction(database(engine), engine.catalog_transaction(&tx)).create_index_with(
                     name, table.version(), format!("{name}_v").as_bytes(), column,
-                    ::ddl::IndexKind::Ordinary, false,
+                    fixture::IndexKind::Ordinary, false,
                     |key, row| {
                         ready.send(name).unwrap();
                         paused.recv_timeout(Duration::from_secs(10)).unwrap();
-                        Ok(table.codec().backfill_entry(column, false, key, row)?.map(project_entry))
+                        Ok(table.codec().backfill_entry(column, false, key, row)?)
                     },
                 ).unwrap();
                 engine.commit(&tx).unwrap();
@@ -1285,14 +1283,14 @@ fn concurrent_index_reconciles_committed_keys_and_rejects_late_duplicates() {
         let column = table.codec().index_column(b"v").unwrap();
         let mut once = Some(changes);
         run_ddl(engine, |ddl| ddl.create_index_with(
-            "events", table.version(), b"events_v", column, ::ddl::IndexKind::Unique, true,
+            "events", table.version(), b"events_v", column, fixture::IndexKind::Unique, true,
             |key, row| {
                 if let Some(statements) = once.take() {
                     for sql in statements {
                         query(writer, sql).unwrap();
                     }
                 }
-                Ok(table.codec().backfill_entry(column, true, key, row)?.map(project_entry))
+                Ok(table.codec().backfill_entry(column, true, key, row)?)
             },
         ))
     };

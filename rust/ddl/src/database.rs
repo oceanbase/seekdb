@@ -159,7 +159,7 @@ impl<'sql> Database<'sql> {
 }
 
 impl<S: catalog_storage::SchemaChange> Ddl<'_, S> {
-    pub fn create_database(&self, name: &str) -> error::Result<()> {
+    pub(crate) fn create_database(&self, name: &str) -> error::Result<()> {
         self.execute_cluster(|catalog| Ok(catalog.stage_create_database(self.actor, name)?))
     }
 
@@ -174,7 +174,7 @@ impl<S: catalog_storage::SchemaChange> Ddl<'_, S> {
         self.execute_cluster(|catalog| Ok(catalog.alter_defaults(database, role, key, value)?))
     }
 
-    pub fn drop_database(&self, name: &str) -> error::Result<()> {
+    pub(crate) fn drop_database(&self, name: &str) -> error::Result<()> {
         self.execute_cluster(|catalog| {
             let drop = self
                 .catalog

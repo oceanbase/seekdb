@@ -16,11 +16,11 @@ use crate::{CheckChange, Ddl, GeneratedColumn, TableExpressions};
 use catalog::{LikeOptions, TableCopy, TableName};
 
 impl<S: catalog_storage::SchemaChange> Ddl<'_, S> {
-    pub fn inheritance_source(&self, name: TableName<'_>) -> error::Result<TableCopy> {
+    pub(crate) fn inheritance_source(&self, name: TableName<'_>) -> error::Result<TableCopy> {
         self.with_catalog(|edit| Ok(edit.ordinary_parent(name)?))
     }
 
-    pub fn link_parents(
+    pub(crate) fn link_parents(
         &self,
         name: TableName<'_>,
         parents: &catalog::Parents,
@@ -28,7 +28,7 @@ impl<S: catalog_storage::SchemaChange> Ddl<'_, S> {
         self.with_catalog(|edit| Ok(edit.link_parents(name, parents)?))
     }
 
-    pub fn copy_definition(
+    pub(crate) fn copy_definition(
         &self,
         name: TableName<'_>,
         options: LikeOptions,
@@ -36,7 +36,7 @@ impl<S: catalog_storage::SchemaChange> Ddl<'_, S> {
         self.with_catalog(|catalog| Ok(catalog.copy_definition(name, options)?))
     }
 
-    pub fn copy_expressions<'a>(
+    pub(crate) fn copy_expressions<'a>(
         &'a self,
         source: &'a TableCopy,
         expressions: &mut TableExpressions<'a>,
@@ -61,7 +61,7 @@ impl<S: catalog_storage::SchemaChange> Ddl<'_, S> {
         }
     }
 
-    pub fn finish_copy(&self, name: TableName<'_>, copy: &TableCopy) -> error::Result<()> {
+    pub(crate) fn finish_copy(&self, name: TableName<'_>, copy: &TableCopy) -> error::Result<()> {
         for (column, comment) in &copy.comments {
             self.comment(name, catalog::CommentTarget::Column(column), Some(comment))?;
         }

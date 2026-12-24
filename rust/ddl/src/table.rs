@@ -47,7 +47,7 @@ pub(crate) fn create_table<'sql>(
 ) -> error::Result<()> {
     let snapshot = ddl.storage.view()?;
     let resolver = ddl.catalog.resolver(snapshot.as_ref()).with_search_path(ddl.path);
-    let name = resolver.creation_target(crate::command::table_name(table.target)?)?;
+    let name = resolver.creation_target(binding::declaration::table_name(table.target)?)?;
     // Only the creation namespace matters. Concurrent creators arbitrate
     // through unique catalog keys.
     if table.if_not_exists && resolver.relation(name)?.is_some() {

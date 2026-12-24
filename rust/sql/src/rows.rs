@@ -191,7 +191,7 @@ pub(crate) struct Access<'a> {
     pub snapshot: Snapshot,
 }
 
-pub(crate) use ddl::command::table_name;
+pub(crate) use binding::declaration::table_name;
 
 impl catalog::ILiteralOutput for Access<'_> {
     fn interval_style(&self) -> &str {

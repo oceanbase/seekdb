@@ -16,7 +16,7 @@
 use crate::Ddl;
 use crate::notices::Notices;
 use crate::host::Routines;
-use crate::command::table_name;
+use binding::declaration::table_name;
 use catalog::{Resolver, TableName};
 use parser::{StatementTrigger, TableNameSyntax};
 use sql_error::{Diagnostic, SqlState};

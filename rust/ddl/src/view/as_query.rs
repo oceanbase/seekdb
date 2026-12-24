@@ -13,7 +13,8 @@
 // limitations under the License.
 
 //! Query-backed relations. SQL provides the query tree, output types and row execution.
-use crate::command::{table_name, QuerySource};
+use binding::declaration::table_name;
+use crate::command::QuerySource;
 use crate::host::{Destination, Outcome, QueryPlan, StatementAccess};
 use crate::notices::Notices;
 use crate::Ddl;

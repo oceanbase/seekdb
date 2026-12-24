@@ -16,7 +16,7 @@ use crate::{Ddl, DropBehavior};
 use catalog::{FunctionDefinition, Oid, TableName};
 
 impl<S: catalog_storage::SchemaChange> Ddl<'_, S> {
-    pub fn create_trigger_function(
+    pub(crate) fn create_trigger_function(
         &self,
         name: TableName<'_>,
         program: catalog::TriggerProgram,
@@ -26,7 +26,7 @@ impl<S: catalog_storage::SchemaChange> Ddl<'_, S> {
         self.execute(|catalog| Ok(catalog.stage_trigger_function(name, program, replace, definer)?))
     }
 
-    pub fn create_trigger(
+    pub(crate) fn create_trigger(
         &self,
         table: TableName<'_>,
         name: &str,
@@ -40,15 +40,15 @@ impl<S: catalog_storage::SchemaChange> Ddl<'_, S> {
         })
     }
 
-    pub fn rename_trigger(&self, table: TableName<'_>, name: &str, dest: &str) -> error::Result<()> {
+    pub(crate) fn rename_trigger(&self, table: TableName<'_>, name: &str, dest: &str) -> error::Result<()> {
         self.execute(|catalog| Ok(catalog.rename_trigger(table, name, dest)?))
     }
 
-    pub fn alter_trigger_mode(&self, table: TableName<'_>, change: catalog::TriggerChange<'_>) -> error::Result<()> {
+    pub(crate) fn alter_trigger_mode(&self, table: TableName<'_>, change: catalog::TriggerChange<'_>) -> error::Result<()> {
         self.execute(|catalog| Ok(catalog.alter_trigger_mode(table, change)?))
     }
 
-    pub fn drop_trigger(&self, table: TableName<'_>, name: &str) -> error::Result<bool> {
+    pub(crate) fn drop_trigger(&self, table: TableName<'_>, name: &str) -> error::Result<bool> {
         self.execute(|catalog| {
             let Some(target) = catalog.trigger_for_drop(table, name)? else {
                 return Ok(false);
@@ -58,11 +58,11 @@ impl<S: catalog_storage::SchemaChange> Ddl<'_, S> {
         })
     }
 
-    pub fn create_aggregate(&self, name: TableName<'_>, spec: catalog::AggregateSpec) -> error::Result<()> {
+    pub(crate) fn create_aggregate(&self, name: TableName<'_>, spec: catalog::AggregateSpec) -> error::Result<()> {
         self.execute(|catalog| Ok(catalog.stage_aggregate(name, spec)?))
     }
 
-    pub fn create_function(
+    pub(crate) fn create_function(
         &self,
         name: TableName<'_>,
         def: FunctionDefinition,
@@ -71,11 +71,11 @@ impl<S: catalog_storage::SchemaChange> Ddl<'_, S> {
         self.execute(|catalog| self.rebuild_record_indexes(catalog.stage_function(name, def, extension)?))
     }
 
-    pub fn alter_function(&self, oid: Oid, change: catalog::FunctionChange<'_>) -> error::Result<()> {
+    pub(crate) fn alter_function(&self, oid: Oid, change: catalog::FunctionChange<'_>) -> error::Result<()> {
         self.execute(|catalog| Ok(catalog.alter_function(oid, change)?))
     }
 
-    pub fn drop_function(&self, oid: Oid, behavior: DropBehavior) -> error::Result<()> {
+    pub(crate) fn drop_function(&self, oid: Oid, behavior: DropBehavior) -> error::Result<()> {
         self.execute(|catalog| {
             let target = catalog.function_for_drop(oid)?;
             self.delete_objects(&catalog, &[target], behavior, &mut [])

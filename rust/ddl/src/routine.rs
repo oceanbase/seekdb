@@ -154,7 +154,7 @@ pub(crate) fn grant_function(
     kind: RoutineTarget,
     notices: &mut Notices,
 ) -> error::Result<catalog::Oid> {
-    let name = crate::opclass::object_name(&reference.name)?;
+    let name = binding::declaration::object_name(&reference.name)?;
     let omitted = reference.args.is_none();
     let args = reference
         .args
@@ -168,7 +168,7 @@ pub(crate) fn grant_function(
     Ok(oid)
 }
 
-use crate::command::table_name;
+use binding::declaration::table_name;
 use crate::Ddl;
 use catalog::Oid;
 use sql_types::postgres::routines::Volatility;

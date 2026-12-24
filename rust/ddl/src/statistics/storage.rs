@@ -16,7 +16,7 @@ use crate::Ddl;
 use catalog::{DropBehavior, Oid, RelationVersion, StatisticsDefinition, TableName};
 
 impl<S: catalog_storage::SchemaChange> Ddl<'_, S> {
-    pub fn create_statistics(
+    pub(crate) fn create_statistics(
         &self,
         table: TableName<'_>,
         version: RelationVersion,
@@ -25,7 +25,7 @@ impl<S: catalog_storage::SchemaChange> Ddl<'_, S> {
         self.execute(|edit| Ok(edit.create_statistics(table, version, definition)?))
     }
 
-    pub fn drop_statistics(&self, ids: &[Oid], behavior: DropBehavior) -> error::Result<()> {
+    pub(crate) fn drop_statistics(&self, ids: &[Oid], behavior: DropBehavior) -> error::Result<()> {
         self.execute(|edit| {
             let roots = ids
                 .iter()
@@ -38,11 +38,11 @@ impl<S: catalog_storage::SchemaChange> Ddl<'_, S> {
         })
     }
 
-    pub fn comment_statistics(&self, id: Oid, comment: Option<&str>) -> error::Result<()> {
+    pub(crate) fn comment_statistics(&self, id: Oid, comment: Option<&str>) -> error::Result<()> {
         self.execute(|edit| Ok(edit.comment_statistics(id, comment)?))
     }
 
-    pub fn statistics_target(&self, id: Oid, target: i64) -> error::Result<()> {
+    pub(crate) fn statistics_target(&self, id: Oid, target: i64) -> error::Result<()> {
         self.execute(|edit| Ok(edit.statistics_target(id, target)?))
     }
 }

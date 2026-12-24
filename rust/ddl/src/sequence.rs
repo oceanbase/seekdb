@@ -14,8 +14,8 @@
 
 //! Standalone sequences share option parsing and counter bounds with SERIAL
 //! and IDENTITY. Resolve OWNED BY only after the sequence edit succeeds.
+use binding::declaration::table_name;
 use crate::{
-    command::table_name,
     notices::{missing_relation, relation_exists, Notices},
     Ddl,
 };

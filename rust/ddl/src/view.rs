@@ -20,7 +20,7 @@ use super::Ddl;
 use catalog::TableName;
 
 impl<S: catalog_storage::SchemaChange> Ddl<'_, S> {
-    pub fn create_view(
+    pub(crate) fn create_view(
         &self,
         name: TableName<'_>,
         query: query::Query<'_>,
@@ -33,7 +33,7 @@ impl<S: catalog_storage::SchemaChange> Ddl<'_, S> {
         })
     }
 
-    pub fn alter_view(
+    pub(crate) fn alter_view(
         &self,
         name: TableName<'_>,
         change: catalog::ViewChange<'_>,
@@ -41,19 +41,19 @@ impl<S: catalog_storage::SchemaChange> Ddl<'_, S> {
         self.execute(|catalog| Ok(catalog.stage_alter_view(name, change)?))
     }
 
-    pub fn create_statement_rule(
+    pub(crate) fn create_statement_rule(
         &self, source: TableName<'_>, name: &str, replace: bool, rule: catalog::StatementRule<TableName<'_>>,
     ) -> error::Result<()> {
         self.execute(|catalog| Ok(catalog.stage_statement_rule(source, name, replace, rule)?))
     }
 
-    pub fn create_view_rule(
+    pub(crate) fn create_view_rule(
         &self, view: TableName<'_>, name: &str, target: TableName<'_>, replace: bool, action: catalog::ViewRule,
     ) -> error::Result<()> {
         self.execute(|catalog| Ok(catalog.stage_view_rule(view, name, target, replace, action)?))
     }
 
-    pub fn create_row_rule(
+    pub(crate) fn create_row_rule(
         &self, owner: TableName<'_>, name: &str, target: Option<TableName<'_>>,
         update: bool, delete_column: Option<&str>, fields: Vec<(bool, query::Expr)>,
         insert: Option<catalog::RuleInsert>,
@@ -61,11 +61,11 @@ impl<S: catalog_storage::SchemaChange> Ddl<'_, S> {
         self.execute(|catalog| Ok(catalog.stage_row_rule(owner, name, target, update, delete_column, fields, insert)?))
     }
 
-    pub fn drop_rule(&self, view: TableName<'_>, rule: &str, behavior: catalog::DropBehavior) -> error::Result<()> {
+    pub(crate) fn drop_rule(&self, view: TableName<'_>, rule: &str, behavior: catalog::DropBehavior) -> error::Result<()> {
         self.execute(|catalog| Ok(catalog.drop_rule(view, rule, behavior)?))
     }
 
-    pub fn create_insert_rule(
+    pub(crate) fn create_insert_rule(
         &self,
         view: TableName<'_>,
         rule: &str,

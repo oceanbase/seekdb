@@ -35,7 +35,7 @@ impl Session {
     ) -> error::Result<()> {
         let access = self.read_access()?;
         let resolver = access.resolver()?;
-        let name = super::opclass::object_name(&target)?;
+        let name = binding::declaration::object_name(&target)?;
         let context = self.compile_settings().binding(b"", false);
         let catalog = binding::state::Binder::simple(resolver);
         let mut types = Vec::new();

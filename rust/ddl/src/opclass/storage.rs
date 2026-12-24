@@ -16,26 +16,26 @@ use crate::{Ddl, DropBehavior};
 use catalog::{OperatorClassDefinition, Oid, TableName};
 
 impl<S: catalog_storage::SchemaChange> Ddl<'_, S> {
-    pub fn create_operator(&self, name: TableName<'_>, left: Oid, right: Oid, function: Oid, options: catalog::OperatorOptions<'_>) -> error::Result<()> {
+    pub(crate) fn create_operator(&self, name: TableName<'_>, left: Oid, right: Oid, function: Oid, options: catalog::OperatorOptions<'_>) -> error::Result<()> {
         self.execute(|catalog| Ok(catalog.stage_operator(name, left, right, function, options)?))
     }
 
-    pub fn drop_operator(&self, oid: Oid, behavior: DropBehavior) -> error::Result<()> {
+    pub(crate) fn drop_operator(&self, oid: Oid, behavior: DropBehavior) -> error::Result<()> {
         self.execute(|catalog| {
             let target = catalog.operator_for_drop(oid)?;
             self.delete_objects(&catalog, &[target], behavior, &mut [])
         })
     }
 
-    pub fn create_operator_family(&self, name: TableName<'_>, method: catalog::IndexMethod) -> error::Result<()> {
+    pub(crate) fn create_operator_family(&self, name: TableName<'_>, method: catalog::IndexMethod) -> error::Result<()> {
         self.execute(|catalog| Ok(catalog.create_operator_family(name, method)?))
     }
 
-    pub fn alter_operator_family(&self, id: Oid, changes: &[catalog::FamilyChange]) -> error::Result<()> {
+    pub(crate) fn alter_operator_family(&self, id: Oid, changes: &[catalog::FamilyChange]) -> error::Result<()> {
         self.execute(|catalog| Ok(catalog.alter_operator_family(id, changes)?))
     }
 
-    pub fn create_operator_class(
+    pub(crate) fn create_operator_class(
         &self,
         name: TableName<'_>,
         def: OperatorClassDefinition,
@@ -43,14 +43,14 @@ impl<S: catalog_storage::SchemaChange> Ddl<'_, S> {
         self.execute(|catalog| Ok(catalog.stage_operator_class(name, def)?))
     }
 
-    pub fn drop_operator_class(&self, oid: Oid, behavior: DropBehavior) -> error::Result<()> {
+    pub(crate) fn drop_operator_class(&self, oid: Oid, behavior: DropBehavior) -> error::Result<()> {
         self.execute(|catalog| {
             let target = catalog.operator_class_for_drop(oid)?;
             self.delete_objects(&catalog, &[target], behavior, &mut [])
         })
     }
 
-    pub fn drop_operator_family(&self, oid: Oid, behavior: DropBehavior) -> error::Result<()> {
+    pub(crate) fn drop_operator_family(&self, oid: Oid, behavior: DropBehavior) -> error::Result<()> {
         self.execute(|catalog| {
             let target = catalog.operator_family_for_drop(oid)?;
             self.delete_objects(&catalog, &[target], behavior, &mut [])

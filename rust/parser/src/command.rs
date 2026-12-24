@@ -174,6 +174,12 @@ pub struct TableReference<'sql> {
     pub name: &'sql [u8],
 }
 
+impl<'sql> TableReference<'sql> {
+    pub fn from_relations(nodes: &'sql [Node]) -> Vec<Self> {
+        nodes.iter().map(|node| crate::TableNameSyntax::from_relation(node).into()).collect()
+    }
+}
+
 impl<'sql> From<crate::TableNameSyntax<'sql>> for TableReference<'sql> {
     fn from(table: crate::TableNameSyntax<'sql>) -> Self {
         Self { schema: table.schema.map(Node::as_text), name: table.table.as_text() }

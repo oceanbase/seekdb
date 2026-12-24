@@ -22,35 +22,37 @@ use storage_row::TabletId;
 
 pub mod command;
 pub mod host;
-mod index;
 pub mod notices;
-pub mod opclass;
 pub mod partition;
 pub mod routine;
-pub mod table;
 pub mod types;
-pub mod view;
+#[cfg(feature = "test-support")]
+pub mod test_support;
 
+mod database;
 mod deletion;
 mod drop_relation;
 mod expressions;
 mod extension;
-mod database;
+mod index;
+mod opclass;
 mod privileges;
 mod rewrite;
 mod schema;
 mod sequence;
 mod statistics;
+mod table;
 mod temporary;
+mod view;
 
-pub use catalog::DropBehavior;
 pub use command::Command;
-pub use drop_relation::DropRelations;
-pub use index::storage::{IndexKind, IndexProjection};
-pub use partition::storage::{PartitionKey, PartitionOptions};
-pub use table::constraint::{CheckChange, GeneratedColumn, TableExpressions};
-pub use table::layout::{append_column, retype_column, AttributeChange, ColumnAddition, ExpressionUse, Alteration, AlterNotices, AlterMode, LockedTable};
-pub use table::relation::CreateTable;
+use catalog::DropBehavior;
+use drop_relation::DropRelations;
+use index::storage::IndexKind;
+use partition::storage::{PartitionKey, PartitionOptions};
+use table::constraint::{CheckChange, GeneratedColumn, TableExpressions};
+use table::layout::{append_column, retype_column, AttributeChange, ColumnAddition, ExpressionUse, Alteration, AlterMode, LockedTable};
+use table::relation::CreateTable;
 
 /// Session-local uses are invisible to the transaction's own lock requests.
 pub trait RelationUse {
@@ -84,7 +86,7 @@ impl<'a, S: SchemaChange> Ddl<'a, S> {
         self
     }
 
-    pub fn check_relation_use(
+    pub(crate) fn check_relation_use(
         &self,
         id: catalog::Oid,
         name: &str,
@@ -110,10 +112,6 @@ impl<'a, S: SchemaChange> Ddl<'a, S> {
     pub fn as_role(mut self, actor: catalog::Oid) -> Self {
         self.actor = actor;
         self
-    }
-
-    pub fn storage(&self) -> &S {
-        &self.storage
     }
 
     fn check_inactive(&self, id: catalog::Oid, name: &str, operation: &'static str) -> error::Result<()> {
@@ -161,7 +159,7 @@ impl<'a, S: SchemaChange> Ddl<'a, S> {
     }
 
     fn lookup_name<'n>(&'n self, source: parser::TableReference<'n>) -> error::Result<catalog::TableName<'n>> {
-        let name = command::table_name(source)?;
+        let name = binding::declaration::table_name(source)?;
         self.resolve(|resolver| {
             resolver.relation(name)?.map(|r| r.name()).ok_or_else(|| catalog::Error::TableNotFound.into())
         })

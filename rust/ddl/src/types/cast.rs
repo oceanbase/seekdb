@@ -14,7 +14,7 @@
 
 mod storage;
 
-use crate::opclass::object_name;
+use binding::declaration::object_name;
 use crate::routine;
 use crate::types::type_drop;
 use crate::Ddl;

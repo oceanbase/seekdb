@@ -163,7 +163,7 @@ pub(crate) fn execute(
     let dropped = ddl.resolve(|resolver| {
         let mut oids = Vec::with_capacity(targets.len());
         for target in targets {
-            let name = crate::command::table_name(target)?;
+            let name = binding::declaration::table_name(target)?;
             if let Some(oid) = resolve(resolver, name, domain, if_exists, notices)? {
                 oids.push(oid);
             }

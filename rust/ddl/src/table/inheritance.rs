@@ -38,7 +38,7 @@ pub fn expand(
             .into());
         }
         for &parent in &table.inherits {
-            let parent = crate::command::table_name(parent)?;
+            let parent = binding::declaration::table_name(parent)?;
             let relation = resolver.relation(parent)?.ok_or_else(|| {
                 Diagnostic::error(
                     SqlState::UNDEFINED_TABLE,
@@ -77,7 +77,7 @@ pub fn expand(
     }
     let mut copies = Vec::new();
     for clause in table.elements.iter().filter_map(parser::Node::like_clause) {
-        let source = crate::command::table_name(parser::TableReference {
+        let source = binding::declaration::table_name(parser::TableReference {
             schema: clause.source.schema.map(parser::Node::as_text),
             name: clause.source.table.as_text(),
         })?;

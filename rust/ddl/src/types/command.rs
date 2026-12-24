@@ -14,7 +14,8 @@
 
 //! A named type has one creation or alteration target. DROP resolves a list in type_drop.
 use super::{base, composite, domain, range};
-use crate::command::{drop_behavior, table_name};
+use binding::declaration::table_name;
+use crate::command::drop_behavior;
 use crate::host::{Execution, Routines};
 use crate::notices::Notices;
 use crate::table::alter::{self, AttributeAction};
