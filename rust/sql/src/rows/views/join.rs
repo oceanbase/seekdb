@@ -66,7 +66,7 @@ impl JoinedView {
     // Keep the original qualification for the mutation's recheck.
     fn push_filter(&mut self, predicates: &[Predicate]) -> Result<()> {
         let [test @ Predicate::Compare { operator, left, right, .. }] = predicates else { return Ok(()) };
-        if codegen::key_comparison(*operator).is_none() || crate::select::constant_value(right).is_none() {
+        if optimizer::access::key_comparison(*operator).is_none() || crate::select::constant_value(right).is_none() {
             return Ok(());
         }
         let Some((0, id)) = column(left) else { return Ok(()) };
@@ -99,7 +99,7 @@ impl Access<'_> {
             return Ok(None);
         }
         let [Predicate::Compare { operator, left, right, .. }] = conditions.as_slice() else { return Ok(None) };
-        if codegen::key_comparison(*operator) != Some(query::Comparison::Eq) { return Ok(None); }
+        if optimizer::access::key_comparison(*operator) != Some(query::Comparison::Eq) { return Ok(None); }
         let (first, second) = match (column(left), column(right)) {
             (Some((0, x)), Some((1, y))) | (Some((1, y)), Some((0, x))) => (x, y),
             _ => return Ok(None),

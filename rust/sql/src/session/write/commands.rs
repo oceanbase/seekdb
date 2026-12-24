@@ -125,6 +125,7 @@ impl Command {
         types: Parameters<'_>,
         rule_scope: super::RuleScope,
         observation: Option<&mut Observation>,
+        membership: Option<(QuerySource<'_>, &mut [Command])>,
     ) -> error::Result<Self> {
         let inputs = part
             .node
@@ -133,14 +134,20 @@ impl Command {
             .filter_map(|name| scope.common.iter().position(|c| c.name == name))
             .collect();
         let operation = if part.node.as_query().is_some() {
-            Operation::Read(Box::new(match observation {
-                Some(observer) => observer.read(scope, part, types, false)?,
-                None => crate::session::compile_read(scope, part, types)?,
-            }))
+            let resolver = scope.resolver()?;
+            let bound = crate::select::analyze_select(resolver, b"", part, crate::select::SelectPurpose::Execute(types), || Ok(scope))?;
+            let (mut planned, origins) = crate::session::explain::Origins::optimize_nested(resolver, bound, observation.is_some())?;
+            if let Some((query, definitions)) = membership {
+                membership::optimize(scope, query, definitions, &mut planned.optimized);
+            }
+            if let Some(observer) = observation {
+                observer.read(origins.ok_or_else(sql_error::invalid_row)?);
+            }
+            Operation::Read(Box::new(planned.generate()?))
         } else if let Some(node) = part.node.merge_read() {
             let query = QuerySource { node, ..part };
             Operation::MergeRead(Box::new(match observation {
-                Some(observer) => observer.read(scope, query, types, true)?,
+                Some(observer) => observer.merge_read(scope, query, types)?,
                 None => crate::session::compile_read(scope, query, types)?,
             }))
         } else {
@@ -634,13 +641,13 @@ fn bind_group(
     let common =
         super::cte::walk_definitions(access, query, types, control, &[], |scope, part| {
             let command =
-                Command::bind(scope, writer, part, types, super::RuleScope::Definition, observation.as_deref_mut())?;
+                Command::bind(scope, writer, part, types, super::RuleScope::Definition, observation.as_deref_mut(), None)?;
             let columns = command.columns().to_vec();
             commands.push(command);
             Ok((columns, Vec::new()))
         })?;
     let body = query.node.without_with_clause();
-    commands.push(Command::bind(
+    let main = Command::bind(
         &access.with_common(&common),
         writer,
         QuerySource {
@@ -650,10 +657,9 @@ fn bind_group(
         types,
         super::RuleScope::ModifyingWith,
         observation,
-    )?);
-    if membership::candidate(query) {
-        membership::optimize(access, query, &common, &mut commands);
-    }
+        membership::candidate(query).then_some((query, &mut commands)),
+    )?;
+    commands.push(main);
 
     Ok((common, commands, body))
 }

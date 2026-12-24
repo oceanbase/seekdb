@@ -25,6 +25,7 @@ use std::sync::Arc;
 use variables::instance::Config;
 
 mod language;
+mod optimizer;
 mod parallel;
 mod plpgsql;
 mod simple_case;

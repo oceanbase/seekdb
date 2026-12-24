@@ -100,7 +100,19 @@ impl NonNulls {
     }
 }
 
-impl WindowInput {
+trait WindowInputExt {
+    fn read(&self, row: &Row, eval: scalar::EvalContext<'_>) -> Result<ScalarValue, Error>;
+    fn scan(
+        &self,
+        rows: &[Row],
+        indices: impl Iterator<Item = usize>,
+        n: usize,
+        eval: scalar::EvalContext<'_>,
+    ) -> Result<Option<ScalarValue>, Error>;
+    fn scans_nulls(&self) -> bool;
+}
+
+impl WindowInputExt for WindowInput {
     fn read(&self, row: &Row, eval: scalar::EvalContext<'_>) -> Result<ScalarValue, Error> {
         match self {
             Self::Column { slot, .. } => row.get(slot.0).cloned().ok_or(Error::MissingInput),

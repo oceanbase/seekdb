@@ -351,7 +351,7 @@ impl PrimaryKeyLookup {
                 left: query::Expr::Column(query::ColumnRef::Column(var)),
                 right: query::Expr::SignedInteger { value, .. }, operator, ..
             } = predicate else { return None };
-            if codegen::key_comparison(*operator) != Some(query::Comparison::Eq)
+            if optimizer::access::key_comparison(*operator) != Some(query::Comparison::Eq)
                 || !var.column_type.sql_type.is_signed_integer() { return None; }
             Some(Self { column: var.catalog_id()?.0, value: *value })
         })
@@ -373,6 +373,16 @@ impl PrimaryKeyLookup {
         let probe = table.leaf().ok()?.unique_probe(Some(target), &[column]).ok()?;
         Some((&index.name, probe))
     }
+}
+
+pub(crate) fn plan_write(
+    write: query::BoundWrite,
+    columns: &[WriteColumn],
+) -> Result<codegen::LoweredWrite, codegen::LoweringError> {
+    let keys = columns.iter().filter_map(|column| {
+        Some((column.key_position?, column.id, &column.sql_type))
+    });
+    codegen::generate_write(optimizer::access::optimize_write(write, keys), columns)
 }
 
 pub fn prepare_write<T>(
@@ -542,7 +552,7 @@ pub(crate) fn lower_action<T>(
         }
     }
     let delete_key = PrimaryKeyLookup::bind(&bound);
-    let codegen::LoweredWrite { operation, parameter_types } = codegen::plan_write(bound, &table.columns)?;
+    let codegen::LoweredWrite { operation, parameter_types } = plan_write(bound, &table.columns)?;
     check_default_privileges(resolver, &table.columns)?;
     Ok(CompiledWrite {
         rule_image,

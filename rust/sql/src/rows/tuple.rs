@@ -69,7 +69,7 @@ pub(super) enum IndexUse {
 /// applied after removing duplicates.
 pub(super) fn ordered_index(
     access: &Access<'_>, table: &BindingId, keys: &[u64], required: &[u64], usage: IndexUse,
-) -> error::Result<Option<codegen::OrderedIndex<Oid>>> {
+) -> error::Result<Option<optimizer::physical_planner::OrderedIndex<Oid>>> {
     if table.is_virtual() { return Ok(None); }
     let enabled = |key| access.settings.is_none_or(|(_, settings)| settings.boolean(key));
     let prefer_index = !enabled(variables::Key::EnableSeqscan);
@@ -104,13 +104,13 @@ pub(super) fn ordered_index(
                 candidate = Some(candidate.map_or(index.oid, |oid: Oid| oid.max(index.oid)));
             }
         }
-        return Ok(candidate.map(|storage| codegen::OrderedIndex {
+        return Ok(candidate.map(|storage| optimizer::physical_planner::OrderedIndex {
             storage, positions: Vec::new(), fetch_heap: false,
         }));
     }
     // Prefer the longest usable prefix, then coverage. On a tie keep
     // the requested key order instead of paying for a permutation.
-    let rank = |path: &codegen::OrderedIndex<Oid>| (
+    let rank = |path: &optimizer::physical_planner::OrderedIndex<Oid>| (
         path.positions.len(),
         !path.fetch_heap,
         path.positions.iter().copied().eq(0..path.positions.len()),
@@ -132,7 +132,7 @@ pub(super) fn ordered_index(
         }
         let covered = required.iter().all(|id| primary.iter().any(|&slot| columns[slot].id == *id));
         if covered && positions.len() == keys.len() {
-            return Ok(Some(codegen::OrderedIndex { storage, positions, fetch_heap: false }));
+            return Ok(Some(optimizer::physical_planner::OrderedIndex { storage, positions, fetch_heap: false }));
         }
     }
     if convert_leaf { return Ok(None); }
@@ -141,7 +141,7 @@ pub(super) fn ordered_index(
         if prefer_index && !target.unique && target.encoding == row_store::IndexEncoding::Signed
             && keys.first() == Some(&target.column)
         {
-            let path = codegen::OrderedIndex {
+            let path = optimizer::physical_planner::OrderedIndex {
                 storage: index.oid, positions: vec![0], fetch_heap: true,
             };
             if partial.as_ref().is_none_or(|prev| rank(prev) < rank(&path)) {
@@ -157,7 +157,7 @@ pub(super) fn ordered_index(
             // A strict comparison never needs a missing NULL entry.
             if matches!(usage, IndexUse::StrictPoint) || !target.unique
                 || codec.columns().iter().any(|c| c.id == target.column && c.not_null_for_read) {
-                return Ok(Some(codegen::OrderedIndex {
+                return Ok(Some(optimizer::physical_planner::OrderedIndex {
                     storage: index.oid, positions: vec![0], fetch_heap: false,
                 }));
             }
@@ -176,7 +176,7 @@ pub(super) fn ordered_index(
             if permutation.contains(&pos) { break; }
             permutation.push(pos);
         }
-        let path = codegen::OrderedIndex { storage: index.oid, positions: permutation, fetch_heap };
+        let path = optimizer::physical_planner::OrderedIndex { storage: index.oid, positions: permutation, fetch_heap };
         if !fetch_heap && path.positions.len() == keys.len() { return Ok(Some(path)); }
         if prefer_index && !path.positions.is_empty() && partial.as_ref()
             .is_none_or(|prev| rank(prev) < rank(&path))
@@ -237,7 +237,7 @@ fn text_key(expr: &Expr) -> Option<&Expr> {
 
 pub(crate) fn text_equality(predicate: &Predicate) -> Option<(&Expr, ScalarValue)> {
     let Predicate::Compare { left, right, operator, .. } = predicate else { return None };
-    if codegen::key_comparison(*operator) != Some(Comparison::Eq) { return None; }
+    if optimizer::access::key_comparison(*operator) != Some(Comparison::Eq) { return None; }
     let key = text_key(left)?;
     let bound = crate::select::constant_value(right)?;
     bound.as_bytes().ok()??;
@@ -248,7 +248,7 @@ pub(crate) fn text_equality(predicate: &Predicate) -> Option<(&Expr, ScalarValue
 /// covers the aggregate even though it cannot cover a general scan.
 pub(super) fn extremum_leaves(
     access: &Access<'_>, table: &BindingId, column: u64,
-) -> error::Result<Vec<codegen::ExtremumPath<BindingId, Oid>>> {
+) -> error::Result<Vec<optimizer::physical_planner::ExtremumPath<BindingId, Oid>>> {
     use row_store::{IndexEncoding, KeyOrder, KeyPart};
     if table.is_virtual() || access.settings.is_some_and(|(_, s)|
         !s.boolean(variables::Key::EnableIndexscan) || !s.boolean(variables::Key::EnableIndexonlyscan)) {
@@ -289,7 +289,7 @@ pub(super) fn extremum_leaves(
     Ok(paths.into_iter().map(|(slot, index, order)| {
         let id = BindingId { version: table.version, source: super::ScanSource::Stored(bindings.len()) };
         bindings.push(super::Binding { table: relation.clone(), selected: Some(vec![slot]), partition_locks: None });
-        codegen::ExtremumPath { table: id, index, descending: order.descending, nulls_first: order.nulls_first }
+        optimizer::physical_planner::ExtremumPath { table: id, index, descending: order.descending, nulls_first: order.nulls_first }
     }).collect())
 }
 
@@ -362,7 +362,7 @@ pub(crate) fn signed_bound(predicate: &Predicate) -> Option<(u64, Comparison, i6
     let Predicate::Compare { left: Expr::Column(ColumnRef::Column(var)),
         operator, right: Expr::SignedInteger { value, .. }, .. } = predicate else { return None };
     let comparison @ (Comparison::Lt | Comparison::Le | Comparison::Gt | Comparison::Ge) =
-        codegen::key_comparison(*operator)? else { return None };
+        optimizer::access::key_comparison(*operator)? else { return None };
     if !var.column_type.sql_type.is_signed_integer() { return None; }
     Some((var.catalog_id()?.0, comparison, *value))
 }
@@ -417,7 +417,7 @@ fn array_bitmap(
         && matches!(array_type.array_element(), Some(Oid::INT2 | Oid::INT4 | Oid::INT8));
     let name = ty == Oid::NAME && matches!(array_type.array_element(), Some(Oid::TEXT | Oid::NAME));
     if !(signed || name)
-        || codegen::key_comparison(query::ComparisonOperator::Catalog(*procedure)) != Some(Comparison::Eq)
+        || optimizer::access::key_comparison(query::ComparisonOperator::Catalog(*procedure)) != Some(Comparison::Eq)
     {
         return Ok(None);
     }
@@ -504,7 +504,7 @@ fn clustered_search(
             let ty = &column.column_type.sql_type;
             if !literal.sql_type().is_some_and(|other| other.oid() == ty.oid()
                 || other.is_signed_integer() && ty.is_signed_integer()) { continue; }
-            let Some(op) = codegen::key_comparison(*operator) else { continue };
+            let Some(op) = optimizer::access::key_comparison(*operator) else { continue };
             let cmp = match op {
                 Comparison::Eq => Comparison::Eq,
                 Comparison::Lt | Comparison::Le if !reversed => Comparison::Le,
@@ -660,7 +660,7 @@ pub(super) fn choose(
                     }
                 }
                 let Predicate::Compare { left, right, operator, .. } = predicate else { continue };
-                if codegen::key_comparison(*operator) != Some(Comparison::Eq) { continue; }
+                if optimizer::access::key_comparison(*operator) != Some(Comparison::Eq) { continue; }
                 let Some((column, value)) = fixed_char_bound(left, right)
                     .or_else(|| fixed_char_bound(right, left)) else { continue };
                 for index in relation.indexes().iter().filter(|i| !i.partial && i.column == column) {
@@ -682,7 +682,7 @@ pub(super) fn choose(
             // in place to recheck strict comparisons and any opposite bound.
             for (slot, predicate) in filter.iter().enumerate() {
                 let Predicate::Compare { left, right, operator, .. } = predicate else { continue };
-                let Some(op) = codegen::key_comparison(*operator) else { continue };
+                let Some(op) = optimizer::access::key_comparison(*operator) else { continue };
                 let (var, value, reversed) = match (left, right) {
                     (Expr::Column(ColumnRef::Column(var)), expr) => (var, expr, false),
                     (expr, Expr::Column(ColumnRef::Column(var))) => (var, expr, true),
@@ -748,7 +748,7 @@ pub(super) fn choose(
                 }
                 for (slot, p) in filter.iter().enumerate() {
                     let Predicate::Compare { left, right, operator, .. } = p else { continue };
-                    if codegen::key_comparison(*operator) != Some(Comparison::Eq)
+                    if optimizer::access::key_comparison(*operator) != Some(Comparison::Eq)
                         || !left.sql_type().is_some_and(|ty| ty.is_signed_integer()) {
                         continue;
                     }
@@ -843,7 +843,7 @@ pub(super) fn choose(
                 },
             operator,
             ..
-        }] if fields.len() == values.len() => match codegen::key_comparison(*operator) {
+        }] if fields.len() == values.len() => match optimizer::access::key_comparison(*operator) {
             Some(operation @ (Comparison::Lt | Comparison::Le | Comparison::Gt | Comparison::Ge)) =>
                 Some((fields, values, operation)),
             _ => None,
@@ -856,7 +856,7 @@ pub(super) fn choose(
                 matches!(
                     p,
                     Predicate::Compare { operator, .. }
-                        if codegen::key_comparison(*operator) == Some(Comparison::Eq)
+                        if optimizer::access::key_comparison(*operator) == Some(Comparison::Eq)
                 )
             }))
     {
@@ -1002,7 +1002,7 @@ fn bitmap_probe(predicate: &Predicate) -> Option<BitmapProbe> {
     use sql_types::postgres::builtins::procedure;
     let (field, query, array) = match predicate {
         Predicate::Compare { operator, left, right, .. }
-            if codegen::key_comparison(*operator) == Some(Comparison::Eq)
+            if optimizer::access::key_comparison(*operator) == Some(Comparison::Eq)
                 && left.try_return_type()?.oid() == Oid::TEXT => (left, right, false),
         Predicate::Truth(Expr::Call { function: Function::Procedure(p), operands, .. })
             if p.oid == procedure::ARRAYCONTAINS => {
@@ -1127,7 +1127,7 @@ fn array_range(test: &Predicate) -> Option<(u64, Comparison, Vec<i64>)> {
         } => (
             a,
             b,
-            codegen::key_comparison(query::ComparisonOperator::Catalog(*procedure))?,
+            optimizer::access::key_comparison(query::ComparisonOperator::Catalog(*procedure))?,
         ),
         _ => return None,
     };
