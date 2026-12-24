@@ -691,6 +691,7 @@ dependencies = [
  "json",
  "num-bigint",
  "serde",
+ "serde_bytes",
  "sql-types",
 ]
 

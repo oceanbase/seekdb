@@ -16,19 +16,25 @@
 //! zero and runtime layouts without exposing inline lengths or pointers.
 use super::*;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
+use std::borrow::Cow;
 
+// Borrow on encode. The byte fields use MessagePack bin even when the SQL
+// representation is an array or a stored value with additional metadata.
 #[derive(Serialize, Deserialize)]
-enum Payload {
+enum Payload<'a> {
     Null,
     Signed(i64),
     Single(u32),
     Double(u64),
     Member(Oid),
     Numeric(String),
-    Text(String),
-    Bytes(Arc<[u8]>),
-    Typed(Arc<(ValueLayout, Arc<[u8]>)>),
-    Stored(i32, Arc<[u8]>),
+    Text(#[serde(borrow)] Cow<'a, str>),
+    Bytes(#[serde(borrow, with = "serde_bytes")] Cow<'a, [u8]>),
+    Typed(
+        Cow<'a, ValueLayout>,
+        #[serde(borrow, with = "serde_bytes")] Cow<'a, [u8]>,
+    ),
+    Stored(i32, #[serde(borrow, with = "serde_bytes")] Cow<'a, [u8]>),
 }
 
 impl Serialize for ScalarValue {
@@ -40,13 +46,17 @@ impl Serialize for ScalarValue {
             Repr::Float64(n) => Payload::Double(n.to_bits()),
             Repr::NamedEnum(oid) => Payload::Member(*oid),
             Repr::Decimal(n) => Payload::Numeric(n.to_sql_text()),
-            Repr::InlineBytes { bytes, len } => Payload::Bytes(bytes[..*len as usize].into()),
+            Repr::InlineBytes { bytes, len } => {
+                Payload::Bytes(Cow::Borrowed(&bytes[..*len as usize]))
+            }
             Repr::SharedBytes(bytes) => match std::str::from_utf8(bytes) {
                 Ok(text) => Payload::Text(text.into()),
-                Err(_) => Payload::Bytes(bytes.clone()),
+                Err(_) => Payload::Bytes(Cow::Borrowed(bytes)),
             },
-            Repr::TypedBytes(data) => Payload::Typed(data.clone()),
-            Repr::StoredBytes(storage, bytes) => Payload::Stored(storage.0, bytes.clone()),
+            Repr::TypedBytes(data) => {
+                Payload::Typed(Cow::Borrowed(&data.0), Cow::Borrowed(&data.1))
+            }
+            Repr::StoredBytes(storage, bytes) => Payload::Stored(storage.0, Cow::Borrowed(bytes)),
         }
         .serialize(s)
     }
@@ -64,10 +74,12 @@ impl<'de> Deserialize<'de> for ScalarValue {
                 Decimal::postgres_input(&n)
                     .map_err(|_| serde::de::Error::custom("invalid numeric"))?,
             )),
-            Payload::Text(text) => return Ok(Self::binary(text.into_bytes().into())),
-            Payload::Bytes(bytes) => return Ok(Self::binary(bytes)),
-            Payload::Typed(data) => Repr::TypedBytes(data),
-            Payload::Stored(size, bytes) => Repr::StoredBytes(ByteStorage(size), bytes),
+            Payload::Text(text) => return Ok(Self::binary(text.as_bytes().into())),
+            Payload::Bytes(bytes) => return Ok(Self::binary(bytes.into())),
+            Payload::Typed(layout, bytes) => {
+                Repr::TypedBytes(Arc::new((layout.into_owned(), bytes.into())))
+            }
+            Payload::Stored(size, bytes) => Repr::StoredBytes(ByteStorage(size), bytes.into()),
         }))
     }
 }

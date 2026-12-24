@@ -36,6 +36,8 @@ PL/pgSQL 的解析、解释执行和报错定位随 `plpgsql.wasm` 交付。Serv
 
 [协议](../../../rust/sql-spi/src/wire.rs) 使用具名 MessagePack 字段，兼容 SQL 类型中省略默认字段的编码。行直接写入批次缓冲，按二进制字节串发送。每批最多 256 行、256 KiB。单行超过字节阈值时单独发送，仍受内存限制。只收集结果的流可以批量回调。循环体能执行其他 SQL 的流每行刷新，以维持取行和写入顺序。
 
+编码单个值时，按整块字节串传递内联字节、二进制内容、带布局的值和带存储信息的值。编码期间借用原有数据，解码后的 ScalarValue 拥有自己的内容，可以在接收缓冲释放后使用。文本仍保留原有的 MessagePack 字符串标签。行式和列式 FlatBuffers 仅用于[独立对照实验](../../../tests/pgtest/wasm_codec/README.md)，不参与产品构建。
+
 ### 表达式与类型
 
 过程语言通过 WIT 的 `list<u8>` 传递消息。普通 SQL 表达式由 Host 绑定并求值。函数签名、参数绑定或结果列提供 SQL 类型，行内的[值标签](../../../rust/values/src/scalar_value/wire.rs)说明如何读出数据。例如 int4 和 int8 都可以使用 Signed，NULL 也需要结合列类型理解。不能根据字节能否解码成 UTF-8 判断 SQL 类型。

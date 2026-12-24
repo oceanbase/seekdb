@@ -299,6 +299,33 @@ mod tests {
     use super::*;
 
     #[test]
+    fn byte_payloads_keep_contents_and_runtime_types() -> Result<()> {
+        use std::sync::Arc;
+
+        let binary: Arc<[u8]> = (0..=255).cycle().take(8192).collect();
+        let row = vec![
+            ScalarValue::NULL,
+            ScalarValue::binary(Arc::from([])),
+            ScalarValue::binary(Arc::from([0xff, 0, 1])),
+            ScalarValue::binary(binary.clone()),
+            ScalarValue::binary("中文".repeat(50).into_bytes().into()),
+            ScalarValue::polymorphic_array(binary.clone(), Oid::INT4_ARRAY),
+            ScalarValue::stored_bytes(&Oid::BYTEA.sql_type(), binary.clone(), 5000, true).unwrap(),
+        ];
+        let packet = encode(&row)?;
+        let values: Row = decode(&packet)?;
+        assert!(values[0].is_null());
+        for (input, output) in row.iter().zip(&values).skip(1) {
+            assert_eq!(output.as_bytes().unwrap(), input.as_bytes().unwrap());
+        }
+        assert_eq!(values[5].array_type(), Some(Oid::INT4_ARRAY));
+        assert_eq!(values[6].stored_size(), Some(5000));
+        assert!(values[6].is_pglz());
+        assert!(decode::<Row>(&packet[..packet.len() - 1]).is_err());
+        Ok(())
+    }
+
+    #[test]
     fn batches_preserve_rows_and_stop_at_receiver_boundaries() -> Result<()> {
         let mut batch = Batch::default();
         let mut packets = Vec::new();
