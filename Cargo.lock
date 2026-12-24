@@ -2039,6 +2039,7 @@ dependencies = [
  "values",
  "variables",
  "wal",
+ "wasm-language",
  "wasm-runtime",
  "windows-sys 0.61.2",
 ]
@@ -2590,6 +2591,18 @@ checksum = "5be00faa2b4950c76fe618c409d2c3ea5a3c9422013e079482d78544bb2d184c"
 dependencies = [
  "leb128fmt",
  "wasmparser",
+]
+
+[[package]]
+name = "wasm-language"
+version = "0.1.0"
+dependencies = [
+ "error",
+ "sql-error",
+ "sql-spi",
+ "sql-types",
+ "values",
+ "wasmtime",
 ]
 
 [[package]]

@@ -311,3 +311,19 @@ done
 ```
 
 实测文件 1,141,341 字节，Wasmtime CLI 46.0.0 依次返回 true、false。使用根锁文件作为独立 workspace 的解析起点，避免重新挑选被撤回的精确依赖。正式构建应提交扩展 workspace 自己的锁文件并使用 --locked。此实验会被链接器裁掉未引用的执行逻辑，不能推断完整模块大小、性能、Server 所用 Wasmtime 38.0.4 的执行结果或 SPI 可用性。
+
+## 附录 B. P1 嵌套调用实验
+
+运行 [tests/pgtest/wasm_spi.sh](../../../tests/pgtest/wasm_spi.sh)。需要仓库工具链和 wasm32-wasip2 目标。脚本从源码构建 [plpgsql.wasm](../../../extensions/plpgsql/src/lib.rs)，再显式运行需要该产物的 [SQL Session 测试](../../../rust/sql/src/session/tests/wasm_spi.rs)。默认产物在 `extensions/target/wasm32-wasip2/release/plpgsql.wasm`。可通过 WASM_GUEST_TARGET_DIR 指定其他 Guest 构建目录。
+
+```text
+Session A → LanguageRegistry 中的实验入口 → Store A → PL/pgSQL 解释器
+    → execute 导入挂起 A → Session A 执行 PERFORM nested_write(v)
+        → Store B → 同一个组件的独立实例 → execute 导入挂起 B
+            → Session A 插入记录 → B 恢复并返回
+    → A 恢复 → RAISE → Host 回滚保存点 → WHEN 中再次读表
+```
+
+[宿主](../../../rust/wasm-language/src/lib.rs) 使用 Wasmtime 38.0.4 的异步 fiber。当前线程只驱动这一次调用，挂起原因限定为同步 SPI 请求和固定燃料间隔。后者让纯计算循环也能周期性检查 Session 取消状态。每次调用使用独立 Store，限制 16 MiB 线性内存和五千万 fuel。异常块在已有 Host::subtransaction 闭包内继续推进同一 Future。只有该闭包返回后才允许 Guest 继续执行异常处理。SPI 的可捕获失败强制当前块回滚，trap 直接退出宿主驱动。
+
+**范围**。这是开发依赖中的实验入口，生产 Server 继续使用原生 Handler。DDL 校验仍用原生解释器，测试丢弃可内联投影，执行阶段只走 Wasm。当前 [WIT](../../../extensions/plpgsql/wit/language.wit) 限制为一个具名 int4 参数、可空 int4 返回、丢弃结果的语句和单列整数表达式。支持 SQLSTATE 和主消息。未实现完整诊断、配置、局部变量作用域绑定、流与游标、触发器、集合、跨调用总预算、组件安装和生产权限模型。只在测试中加载自行构建的可信组件。该实验不满足完整 P1 或生产切换条件。
