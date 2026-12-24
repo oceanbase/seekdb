@@ -35,6 +35,26 @@ family at a time. Keep the existing transaction and catalog consistency protocol
    transaction restrictions explicit. Exercise nested SQL and cluster edits.
    Classify any remaining utility statements by their actual execution owner.
 
+## First production path
+
+[DropRelations](../../../rust/ddl/src/drop_relation.rs) borrows parser targets
+so a retry can resolve the original names. Its session adapter supplies the
+transaction context and delivers notices. The command checks options against
+the original target count before skipping missing names or deduplicating them.
+
+For example, consider two indexes on one table. A transaction can rename the
+second index while DROP waits for a table lock. The table definition can stay
+unchanged. [Catalog](../../../rust/catalog/src/edit/index_drop.rs) must check
+both index identities after the wait, even though it takes one heap lock.
+A stale result restarts the entire command. Only the final attempt contributes
+notices. See the [rename test](../../../tests/pgtest/cases/concurrency/t/drop_index_rename.test)
+and [schema owner test](../../../tests/pgtest/cases/concurrency/t/drop_index_authority.test).
+
+The [dependency rules](../../../tools/arch/check_arch.rs) let DDL expose
+parser types to SQL and use SQL diagnostics internally. The catalog stays
+independent of both. These permissions are crate-wide. Keep syntax in the
+command entry points when adding further families.
+
 ## Exit criteria
 
 For each family, switch both top-level and nested dispatch where supported.
