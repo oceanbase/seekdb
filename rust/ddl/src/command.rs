@@ -31,6 +31,8 @@ mod domain;
 mod trigger;
 mod statistics;
 pub mod alter;
+pub mod alter_table;
+pub mod index;
 mod create;
 mod options;
 pub use options::{bind_alter_options, partition_options_error};

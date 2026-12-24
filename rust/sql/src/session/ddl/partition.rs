@@ -15,6 +15,7 @@
 //! Resolve keys against the new parent, and evaluate bounds exactly once
 //! against the locked partition map for CREATE and ATTACH alike.
 use super::{Ddl, Session};
+pub(super) use ::ddl::command::alter_table::Partition as Action;
 use binding::state::Binder;
 use catalog::{
     partition::{Bound, Conflict, Datum, PartitionMap, Strategy},
@@ -313,19 +314,6 @@ impl Session {
         *settings = attempt.take();
         Ok(())
     }
-}
-
-#[derive(Clone, Copy)]
-pub(super) enum Action<'a> {
-    Create {
-        bound: &'a Node,
-        unlogged: bool,
-        storage: &'a [catalog::RelationOption<'a>],
-        options: &'a [Node],
-        partition: Option<(&'a Node, &'a [Node])>,
-    },
-    Attach(&'a Node),
-    Detach,
 }
 
 fn bind_bound(
