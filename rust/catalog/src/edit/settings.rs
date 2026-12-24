@@ -14,13 +14,18 @@
 
 use super::*;
 
+pub enum SettingChange<'a> {
+    Set(&'a str, String),
+    Reset(&'a str),
+    ResetAll,
+}
+
 impl ClusterEdit<'_> {
     pub fn alter_defaults(
         &self,
         database: Option<&str>,
         role: Option<&str>,
-        key: Option<&str>,
-        value: Option<&str>,
+        change: SettingChange<'_>,
     ) -> Result<(), Error> {
         let w = self.shared();
         let db = match database {
@@ -38,15 +43,14 @@ impl ClusterEdit<'_> {
             .map(DbRoleSetting::settings)
             .transpose()?
             .unwrap_or_default();
-        match (key, value) {
-            (Some(key), Some(value)) => {
-                entries.insert(key.to_owned(), value.to_owned());
+        match change {
+            SettingChange::Set(key, value) => {
+                entries.insert(key.to_owned(), value);
             }
-            (Some(key), None) => {
+            SettingChange::Reset(key) => {
                 entries.remove(key);
             }
-            (None, None) => entries.clear(),
-            (None, Some(_)) => return Err(Error::InvalidCatalog),
+            SettingChange::ResetAll => entries.clear(),
         }
         if entries.is_empty() {
             if let Some(old) = old {

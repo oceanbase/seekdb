@@ -383,7 +383,7 @@ pub(crate) enum SessionCommand<'sql> {
     DiscardAll,
     ResetParameter(&'sql [u8]),
     SetParameter(&'sql Node),
-    AlterDefaults { database: Option<&'sql [u8]>, role: Option<&'sql [u8]>, action: &'sql Node },
+    AlterDefaults(&'sql Node),
     Prepare { name: &'sql [u8], query: &'sql [u8], offset: usize, types: &'sql [Node] },
     Execute { name: &'sql [u8], args: &'sql [Node], explain: Option<parser::query::PgExplainOptions> },
     Deallocate(&'sql [u8]),
@@ -427,14 +427,7 @@ fn session_command<'sql>(root: &'sql Node, sql: &'sql [u8]) -> Option<SessionCom
         NodeKind::DiscardSequences => return Some(SessionCommand::DiscardSequences),
         NodeKind::ResetParameter => return Some(SessionCommand::ResetParameter(root.as_text())),
         NodeKind::ShowParameter => return Some(SessionCommand::ShowParameter(root.as_text())),
-        NodeKind::AlterDefaults => {
-            let [db, role, action] = parser::setting_assignments(root) else { return None };
-            return Some(SessionCommand::AlterDefaults {
-                database: (db.kind() != NodeKind::Missing).then(|| db.as_text()),
-                role: (role.kind() != NodeKind::Missing).then(|| role.as_text()),
-                action,
-            });
-        }
+        NodeKind::AlterDefaults => return Some(SessionCommand::AlterDefaults(root)),
         _ => {}
     }
     if let Some(types) = root.prepared_types() {

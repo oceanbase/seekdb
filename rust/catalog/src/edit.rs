@@ -103,6 +103,7 @@ mod detach;
 mod partition_record;
 pub use partition::PartitionEdit;
 mod settings;
+pub use settings::SettingChange;
 mod table;
 mod types;
 mod rule;

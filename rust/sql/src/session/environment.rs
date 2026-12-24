@@ -319,59 +319,16 @@ impl Session {
         })
     }
 
-    pub(super) fn alter_defaults(
-        &mut self,
-        database: Option<&[u8]>,
-        role: Option<&[u8]>,
-        action: &parser::Node,
-    ) -> error::Result<()> {
-        use parser::NodeKind;
-        let database = database
-            .map(std::str::from_utf8)
-            .transpose()
-            .map_err(|_| sql_error::syntax())?;
-        let role = role
-            .map(std::str::from_utf8)
-            .transpose()
-            .map_err(|_| sql_error::syntax())?
-            .filter(|s| !s.eq_ignore_ascii_case("all"));
-        let (key, value) = if action.kind() == NodeKind::ResetParameter
-            && action.as_text().eq_ignore_ascii_case(b"all")
-        {
-            (None, None)
-        } else {
+    pub(super) fn alter_defaults(&mut self, node: &parser::Node) -> error::Result<&'static str> {
+        let command = ::ddl::command::SessionDefaults::prepare(node, |action| {
             let key = Self::session_key(action.as_text())?;
-            (
-                Some(key.name()),
-                self.parameter_input(key, action)?.map(|v| v.to_string()),
-            )
-        };
-        self.with_settings_transaction(|session| {
-            let tx = session.active.as_ref().ok_or_else(sql_error::invalid_row)?;
+            Ok((key.name(), self.parameter_input(key, action)?.map(|value| value.to_string())))
+        })?;
+        self.with_session_transaction(|session, tx| {
             if tx.is_read_only() {
                 return Err(error::transaction::Failure::ReadOnly.into());
             }
-            session.ddl_context(tx)?.alter_defaults(database, role, key, value.as_deref())
+            command.execute(&session.ddl_context(tx)?)
         })
-    }
-
-    fn with_settings_transaction<T>(
-        &mut self,
-        operation: impl FnOnce(&mut Self) -> error::Result<T>,
-    ) -> error::Result<T> {
-        use super::TransactionCommand;
-        let implicit = self.active.is_none();
-        if self.active.is_none() {
-            self.begin()?;
-        }
-        let result = operation(self);
-        if implicit {
-            self.transaction(if result.is_ok() {
-                TransactionCommand::Commit
-            } else {
-                TransactionCommand::Rollback
-            })?;
-        }
-        result
     }
 }

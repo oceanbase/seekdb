@@ -1171,9 +1171,8 @@ impl Session {
                 }
                 Ok(Reply::Command("RESET", None))
             }
-            Statement::Session(SessionCommand::AlterDefaults { database, role, action }) => {
-                self.alter_defaults(database, role, action)?;
-                Ok(Reply::Command(if role.is_some() { "ALTER ROLE" } else { "ALTER DATABASE" }, None))
+            Statement::Session(SessionCommand::AlterDefaults(node)) => {
+                Ok(Reply::Command(self.alter_defaults(node)?, None))
             }
             Statement::Session(SessionCommand::Prepare { name, query: body, offset, types }) => {
                 self.prepare_named(name, query, body, types).map_err(|e| parsed.locate_body(offset, e))?;
@@ -1859,21 +1858,25 @@ impl Session {
     fn discard_temp(&mut self) -> error::Result<()> {
         self.check_restricted("DISCARD TEMP")?;
         if self.temporary.get().is_none() { return Ok(()); }
-        let implicit = self.active.is_none();
-        if implicit { self.begin()?; }
-        let result = (|| {
-            let namespace = self.temporary.get().ok_or_else(sql_error::invalid_row)?;
-            let tx = self.active.as_ref().ok_or_else(sql_error::invalid_row)?;
+        self.with_session_transaction(|session, tx| {
+            let namespace = session.temporary.get().ok_or_else(sql_error::invalid_row)?;
             namespace.record_access();
-            // The temporary namespace belongs to this session even after SET
-            // ROLE. As at disconnect, the namespace token comes only from it.
             ::ddl::discard_temporary_contents(
-                self.instance.catalog()?,
-                self.instance.engine().catalog_transaction(tx),
-                &self.activity,
+                session.instance.catalog()?,
+                session.instance.engine().catalog_transaction(tx),
+                &session.activity,
                 namespace,
             )
-        })();
+        })
+    }
+
+    fn with_session_transaction<T>(
+        &mut self,
+        run: impl FnOnce(&Self, &Transaction) -> error::Result<T>,
+    ) -> error::Result<T> {
+        let implicit = self.active.is_none();
+        if implicit { self.begin()?; }
+        let result = self.active.as_ref().ok_or_else(sql_error::invalid_row).and_then(|tx| run(self, tx));
         if implicit { self.finish_simple_block(result.is_ok())?; }
         result
     }

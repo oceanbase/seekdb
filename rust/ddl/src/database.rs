@@ -16,6 +16,7 @@
 use crate::host::StatementOptions;
 use crate::notices::{missing_object, Notices};
 use crate::Ddl;
+use catalog::SettingChange;
 use parser::{Node, NodeKind};
 use sql_error::{Diagnostic, SqlState};
 
@@ -40,6 +41,55 @@ impl DatabaseAccess<'_> {
             "database is being accessed by other users",
         )
         .into()
+    }
+}
+
+/// ALTER ROLE and ALTER DATABASE store defaults for future sessions.
+/// Bind the parameter in the issuing session before opening a transaction.
+pub struct SessionDefaults<'sql> {
+    database: Option<&'sql str>,
+    role: Option<&'sql str>,
+    change: SettingChange<'sql>,
+}
+
+impl<'sql> SessionDefaults<'sql> {
+    pub fn prepare(
+        node: &'sql Node,
+        bind: impl FnOnce(&'sql Node) -> error::Result<(&'sql str, Option<String>)>,
+    ) -> error::Result<Self> {
+        if node.kind() != NodeKind::AlterDefaults {
+            return Err(sql_error::syntax());
+        }
+        let [database, role, action] = parser::setting_assignments(node) else {
+            return Err(sql_error::syntax());
+        };
+        let name = |n: &'sql Node| {
+            (n.kind() != NodeKind::Missing)
+                .then(|| std::str::from_utf8(n.as_text()))
+                .transpose()
+                .map_err(|_| sql_error::syntax())
+        };
+        let database = name(database)?;
+        let role = name(role)?;
+        let change = if action.kind() == NodeKind::ResetParameter && action.as_text().eq_ignore_ascii_case(b"all") {
+            SettingChange::ResetAll
+        } else {
+            match bind(action)? {
+                (key, Some(value)) => SettingChange::Set(key, value),
+                (key, None) => SettingChange::Reset(key),
+            }
+        };
+        Ok(Self { database, role, change })
+    }
+
+    pub fn execute(self, ddl: &Ddl<'_, impl catalog_storage::SchemaChange>) -> error::Result<&'static str> {
+        let tag = if self.role.is_some() { "ALTER ROLE" } else { "ALTER DATABASE" };
+        let role = self.role.filter(|name| !name.eq_ignore_ascii_case("all"));
+        ddl.catalog.lock_settings(&ddl.storage)?;
+        ddl.execute_cluster(|catalog| {
+            catalog.alter_defaults(self.database, role, self.change)?;
+            Ok(tag)
+        })
     }
 }
 
@@ -161,17 +211,6 @@ impl<'sql> Database<'sql> {
 impl<S: catalog_storage::SchemaChange> Ddl<'_, S> {
     pub(crate) fn create_database(&self, name: &str) -> error::Result<()> {
         self.execute_cluster(|catalog| Ok(catalog.stage_create_database(self.actor, name)?))
-    }
-
-    pub fn alter_defaults(
-        &self,
-        database: Option<&str>,
-        role: Option<&str>,
-        key: Option<&str>,
-        value: Option<&str>,
-    ) -> error::Result<()> {
-        self.catalog.lock_settings(&self.storage)?;
-        self.execute_cluster(|catalog| Ok(catalog.alter_defaults(database, role, key, value)?))
     }
 
     pub(crate) fn drop_database(&self, name: &str) -> error::Result<()> {
