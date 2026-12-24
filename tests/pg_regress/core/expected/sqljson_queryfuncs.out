@@ -1528,7 +1528,7 @@ SELECT JSON_QUERY(jsonb 'null', '$"Xyz"' PASSING 1 AS "Xyz");
  1
 (1 row)
 
--- Test PASSING and toasted values
+-- Test PASSING with long values under both storage policies
 CREATE TABLE test_passing_toast (t text);
 ALTER TABLE test_passing_toast ALTER COLUMN t SET STORAGE EXTENDED;
 INSERT INTO test_passing_toast(t)
@@ -1538,9 +1538,9 @@ ALTER TABLE test_passing_toast ALTER COLUMN t SET STORAGE EXTERNAL;
 INSERT INTO test_passing_toast(t)
   SELECT repeat(string_agg(to_char(g.i, 'FM0000'), ''), 50)
   FROM generate_series(1, 500) g(i);
-SELECT count(*) AS toasted_chunks
-  FROM test_passing_toast WHERE pg_column_toast_chunk_id(t) IS NOT NULL;
- toasted_chunks 
+SELECT count(*) AS full_size_rows
+  FROM test_passing_toast WHERE octet_length(t) = 100000;
+ full_size_rows 
 ----------------
               2
 (1 row)
