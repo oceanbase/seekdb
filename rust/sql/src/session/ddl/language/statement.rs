@@ -294,7 +294,16 @@ impl Invocation<'_, '_> {
         let mut cursor = None;
         match bind {
             Bind::Named(locals) => {
-                let policy = locals.conflict();
+                use sql_types::query::NameConflict;
+                let detail;
+                let policy = match locals.conflict() {
+                    NameConflict::Error(text) => {
+                        detail = text.to_owned();
+                        NameConflict::Error(&detail)
+                    }
+                    NameConflict::PreferColumn => NameConflict::PreferColumn,
+                    NameConflict::PreferParameter => NameConflict::PreferParameter,
+                };
                 parsed.expand_record_stars(|name| locals.record_fields(name));
                 let ids = parsed.bind_external_parameters(policy, |path| locals.resolve(path))?;
                 for id in ids {

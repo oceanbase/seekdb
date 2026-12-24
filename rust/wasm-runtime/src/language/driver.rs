@@ -15,6 +15,7 @@
 //! Drive a suspended component on the caller's thread. Only owned bytes are
 //! shared with the Store. Plans and callback borrows stay on the Session stack.
 use super::*;
+use crate::budget::Limits;
 use serde::{Serialize, de::DeserializeOwned};
 use std::{
     collections::HashMap,
@@ -23,7 +24,6 @@ use std::{
     sync::{Arc, Mutex},
     task::{Context, Poll, Waker},
 };
-use wasmtime::StoreLimits;
 
 #[derive(Default)]
 pub(super) enum Slot {
@@ -35,10 +35,10 @@ pub(super) enum Slot {
 type Exchange = Arc<Mutex<Slot>>;
 pub(super) struct State {
     pub slot: Exchange,
-    pub limits: StoreLimits,
+    pub limits: Limits,
 }
 impl State {
-    pub fn new(limits: StoreLimits) -> Self {
+    pub fn new(limits: Limits) -> Self {
         Self {
             slot: Exchange::default(),
             limits,
@@ -64,6 +64,7 @@ impl abi::LanguageImports for State {
 
 #[derive(Default)]
 pub(super) struct Access<'a> {
+    pub budget: crate::CallBudget,
     pub host: Option<&'a dyn Host>,
     pub catalog: Option<&'a dyn TypeCatalog>,
     pub types: Option<&'a dyn Types>,
@@ -72,8 +73,9 @@ pub(super) struct Access<'a> {
     pub emit: Option<&'a mut dyn FnMut(Row) -> Result<()>>,
 }
 impl<'a> Access<'a> {
-    pub fn session(host: &'a dyn Host, types: &'a dyn Types) -> Self {
+    pub fn session(budget: crate::CallBudget, host: &'a dyn Host, types: &'a dyn Types) -> Self {
         Self {
+            budget,
             host: Some(host),
             catalog: Some(types),
             types: Some(types),

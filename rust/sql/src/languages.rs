@@ -35,7 +35,15 @@ impl Default for LanguageRegistry {
     fn default() -> Self {
         static RUNTIME: std::sync::OnceLock<Arc<Runtime>> = std::sync::OnceLock::new();
         Self {
-            runtime: RUNTIME.get_or_init(||Arc::new(Runtime::with_cache(std::env::current_exe().unwrap().with_file_name("wasmtime-cache")))).clone(),
+            runtime: RUNTIME
+                .get_or_init(|| {
+                    Arc::new(Runtime::with_cache(
+                        std::env::current_exe()
+                            .unwrap()
+                            .with_file_name("wasmtime-cache"),
+                    ))
+                })
+                .clone(),
         }
     }
 }

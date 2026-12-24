@@ -737,7 +737,6 @@ impl Session {
         };
         let mut offered = None;
         if let Some(handler) = &handler {
-            use sql_spi::Language;
             ddl.require_language(handler.oid)?;
             handler.validate(sql_spi::Validation::Function {
                 types: &super::language::Schema(resolver),

@@ -24,7 +24,7 @@ use crate::rows::{DeferredChecks, CommonRows};
 use crate::session::{functions, parse, spi, Access, Parameters};
 pub(super) use host::setting;
 use sql_error::{Diagnostic, SqlState};
-use sql_spi::{Call, Definition, Language, Row, Set};
+use sql_spi::{Call, Definition, Row, Set};
 use sql_types::{
     postgres::routines::{RoutineLanguage, Volatility},
     Oid, SqlType,
@@ -45,6 +45,13 @@ struct Invocation<'a, 'tx> {
     notices: RefCell<&'a mut Notices>,
     transitions: Vec<CommonRows>,
     caller_snapshot: Option<&'a engine::Snapshot>,
+}
+
+impl Invocation<'_, '_> {
+    fn budget(&self) -> wasm_runtime::CallBudget {
+        let mut memory = self.session.memory.for_execution(self.run.control).reserve();
+        self.session.wasm_budget.call(move |bytes| memory.grow(bytes).is_ok())
+    }
 }
 
 struct StackEntry<'a>(&'a Session);
@@ -135,6 +142,7 @@ impl Session {
             };
             let _entry = self.enter_language(&handler, &signature);
             let result = self.with_execution_role(owner, role, || handler.call(
+                host.budget(),
                 &host,
                 sql_spi::Invocation::Function(
                     Call {
@@ -196,6 +204,6 @@ impl Session {
             caller_snapshot: None,
         };
         let _entry = self.enter_language(&handler, "inline_code_block");
-        handler.inline(&host, source)
+        handler.inline(host.budget(), &host, source)
     }
 }

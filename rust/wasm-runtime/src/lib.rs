@@ -14,6 +14,8 @@
 
 //! One runtime per server. Scalar and procedural entry points use distinct
 //! Wasmtime calling conventions, but share disk cache policy and lifetime.
+mod budget;
+pub use budget::{CallBudget, StatementBudget};
 mod component;
 mod engine;
 pub mod language;

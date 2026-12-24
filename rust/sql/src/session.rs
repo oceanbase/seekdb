@@ -275,7 +275,7 @@ impl Notice {
 }
 
 struct RoutineLocation {
-    language: std::sync::Arc<dyn sql_spi::Language + Send>,
+    language: std::sync::Arc<wasm_runtime::language::LanguageComponent>,
     signature: String,
     line: usize,
     label: String,
@@ -289,6 +289,7 @@ impl From<sql_error::Diagnostic> for Notice {
 }
 
 pub struct Session {
+    wasm_budget: wasm_runtime::StatementBudget,
     pub(crate) memory: executor::MemoryBudget,
     worker: Option<parallel::Worker>,
     leader: std::cell::Cell<bool>,
@@ -401,6 +402,7 @@ impl Session {
     ) -> Self {
         let snapshot = config.snapshot();
         Self {
+            wasm_budget: Default::default(),
             memory: executor::MemoryBudget::default(),
             instance,
             disconnected: Arc::new(disconnected),
@@ -933,6 +935,7 @@ impl Session {
         failed_transaction: bool,
         mut emit: impl FnMut(&[crate::SelectColumn], Vec<Vec<ScalarValue>>, ObjectNames<'_>) -> error::Result<()>,
     ) -> error::Result<Reply> {
+        self.wasm_budget = Default::default();
         let track = self.settings.boolean(Key::TrackActivities);
         let activity = self.backend_activity.as_ref().map(|backend| backend.start(query, track));
         let identify = track && activity.is_some()

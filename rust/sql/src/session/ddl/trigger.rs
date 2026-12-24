@@ -15,7 +15,6 @@
 //! CREATE, ALTER and DROP TRIGGER.
 use super::{Ddl, Notices, Session};
 use crate::rows::table_name;
-use sql_spi::Language;
 use catalog::{Resolver, TableName};
 use parser::{StatementTrigger, TableNameSyntax};
 use sql_error::{Diagnostic, SqlState};

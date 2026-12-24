@@ -52,7 +52,7 @@ impl Bindings<'_, '_> {
 }
 
 impl Parameters for Locals<'_, '_> {
-    fn conflict(&self) -> NameConflict<'static> {
+    fn conflict(&self) -> NameConflict<'_> {
         let frame = self.frame;
         let mode = frame.program.variable_conflict.unwrap_or_else(|| {
             use crate::syntax::VariableConflict;

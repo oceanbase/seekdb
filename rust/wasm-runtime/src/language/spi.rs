@@ -34,13 +34,11 @@ impl ParametersProxy<'_, '_, '_> {
     }
 }
 impl Parameters for ParametersProxy<'_, '_, '_> {
-    fn conflict(&self) -> NameConflict<'static> {
-        match self.mode {
+    fn conflict(&self) -> NameConflict<'_> {
+        match &self.mode {
             Conflict::Column => NameConflict::PreferColumn,
             Conflict::Parameter => NameConflict::PreferParameter,
-            Conflict::Error => NameConflict::Error(
-                "It could refer to either a PL/pgSQL variable or a table column.",
-            ),
+            Conflict::Error(detail) => NameConflict::Error(detail),
         }
     }
     fn record_fields(&self, n: &str) -> Option<Vec<String>> {

@@ -48,7 +48,14 @@ impl Session {
         let bytes = read_module(module)?;
         self.instance
             .wasm
-            .bind(module, &bytes, export, args.len(), result == Oid::BOOL)
+            .bind(
+                Default::default(),
+                module.trim_start_matches("$libdir/"),
+                &bytes,
+                export,
+                args.len(),
+                result == Oid::BOOL,
+            )
             .map_err(failure)?;
         Ok(query::FunctionBody::Wasm {
             library: module.to_owned(),
@@ -86,11 +93,23 @@ impl Calls<'_> {
                 if Runtime::digest(&bytes) != *digest {
                     return Err(failure("component changed since registration"));
                 }
+                let mut memory = self.session.memory.reserve();
+                let budget = self
+                    .session
+                    .wasm_budget
+                    .call(move |bytes| memory.grow(bytes).is_ok());
                 entry.insert(
                     self.session
                         .instance
                         .wasm
-                        .bind(library, &bytes, &export, def.args.len(), *result == Oid::BOOL)
+                        .bind(
+                            budget,
+                            library.trim_start_matches("$libdir/"),
+                            &bytes,
+                            &export,
+                            def.args.len(),
+                            *result == Oid::BOOL,
+                        )
                         .map_err(failure)?,
                 )
             }

@@ -77,19 +77,22 @@ impl LanguageComponent {
         &self,
         entry: Entry,
         input: &[u8],
-        access: Access<'_>,
+        mut access: Access<'_>,
     ) -> Result<T> {
-        let state = State::new(super::engine::limits(64 << 20));
+        let state = State::new(std::mem::take(&mut access.budget).limits(64 << 20));
         let slot = state.slot.clone();
         let mut store = Store::new(&self.engine, state);
         store.limiter(|s| &mut s.limits);
-        store
-            .set_fuel(if access.emit.is_some() {
+        crate::budget::Limits::meter(
+            &mut store,
+            |s| &s.limits,
+            if access.emit.is_some() {
                 20_000_000_000
             } else {
                 500_000_000
-            })
-            .map_err(failure)?;
+            },
+        )
+        .map_err(failure)?;
         store
             .fuel_async_yield_interval(Some(100_000))
             .map_err(failure)?;
@@ -101,13 +104,22 @@ impl LanguageComponent {
                 Entry::Call => instance.call_call_handler(&mut store, input).await,
             }
         };
-        let bytes = Driver::execute(access, slot, std::pin::pin!(task))?;
+        let result = {
+            let mut task = std::pin::pin!(task);
+            Driver::execute(access, slot, task.as_mut())
+        };
+        if store.data().limits.denied {
+            return Err(
+                Diagnostic::error(SqlState::OUT_OF_MEMORY, "Wasm memory limit exceeded").into(),
+            );
+        }
+        let bytes = result?;
         decode::<Outcome<T>>(&bytes)?.map_err(|e| e.error())
     }
 }
 
-impl Language for LanguageComponent {
-    fn validate(&self, input: Validation<'_>) -> Result<()> {
+impl LanguageComponent {
+    pub fn validate(&self, input: Validation<'_>) -> Result<()> {
         match input {
             Validation::Trigger(source) => {
                 self.run::<Option<Projection>>(
@@ -139,10 +151,14 @@ impl Language for LanguageComponent {
         }
         Ok(())
     }
-    fn inline(&self, host: &dyn Host, source: &[u8]) -> Result<()> {
-        self.run(Entry::Inline, source, Access::session(host, host.types()))
+    pub fn inline(&self, budget: crate::CallBudget, host: &dyn Host, source: &[u8]) -> Result<()> {
+        self.run(
+            Entry::Inline,
+            source,
+            Access::session(budget, host, host.types()),
+        )
     }
-    fn unresolved_argument(&self, name: &str, ty: Oid) -> error::Error {
+    pub fn unresolved_argument(&self, name: &str, ty: Oid) -> error::Error {
         encode(&Validate::Argument(name.into(), ty))
             .and_then(|input| {
                 self.run::<Option<Projection>>(Entry::Validate, &input, Access::default())
@@ -150,15 +166,20 @@ impl Language for LanguageComponent {
             .err()
             .unwrap_or_else(sql_error::unsupported)
     }
-    fn context(&self, signature: &str, line: usize, label: &str) -> String {
+    pub fn context(&self, signature: &str, line: usize, label: &str) -> String {
         encode(&Validate::Context(signature.into(), line, label.into()))
             .and_then(|input| self.run(Entry::Validate, &input, Access::default()))
             .unwrap_or_else(|_| format!("function {signature} line {line} at {label}"))
     }
-    fn call(&self, host: &dyn Host, input: Invocation<'_, '_>) -> Result<Returned> {
+    pub fn call(
+        &self,
+        budget: crate::CallBudget,
+        host: &dyn Host,
+        input: Invocation<'_, '_>,
+    ) -> Result<Returned> {
         let (invoke, access) = match input {
             Invocation::Function(call, set) => {
-                let mut access = Access::session(host, call.types);
+                let mut access = Access::session(budget, host, call.types);
                 let fields = set.map(|set| {
                     access.emit = Some(set.emit);
                     set.fields.into()
@@ -191,7 +212,7 @@ impl Language for LanguageComponent {
                     old: t.old,
                     new: t.new,
                 },
-                Access::session(host, t.types),
+                Access::session(budget, host, t.types),
             ),
         };
         self.run(Entry::Call, &encode(&invoke)?, access)

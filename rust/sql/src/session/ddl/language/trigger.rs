@@ -82,6 +82,7 @@ impl Session {
             let name = resolver.function_scan_name(action.function, false)?;
             let _entry = self.enter_language(&handler, &format!("{name}()"));
             let result = handler.call(
+                host.budget(),
                 &host,
                 sql_spi::Invocation::Trigger(sql_spi::Trigger {
                     oid: action.function,

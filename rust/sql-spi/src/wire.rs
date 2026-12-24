@@ -151,9 +151,9 @@ pub enum Binding {
     Named(Conflict),
     Positional(Vec<(SqlType, ScalarValue)>),
 }
-#[derive(Serialize, Deserialize, Clone, Copy)]
+#[derive(Serialize, Deserialize)]
 pub enum Conflict {
-    Error,
+    Error(String),
     Parameter,
     Column,
 }

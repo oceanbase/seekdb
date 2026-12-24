@@ -32,13 +32,23 @@ impl RowDirectory {
         self.0.can_create_metadata()
     }
 
-    pub fn start_with_cache(self,metadata:kv_api::Store,directory:std::path::PathBuf)->error::Result<RowStore>{
-        let languages=crate::LanguageRegistry{runtime:std::sync::Arc::new(wasm_runtime::Runtime::with_cache(directory))};
-        Ok(RowStore::from_directory(self.0,metadata,languages)?)
+    pub fn start_with_cache(
+        self,
+        metadata: kv_api::Store,
+        directory: std::path::PathBuf,
+    ) -> error::Result<RowStore> {
+        let languages = crate::LanguageRegistry {
+            runtime: std::sync::Arc::new(wasm_runtime::Runtime::with_cache(directory)),
+        };
+        Ok(RowStore::from_directory(self.0, metadata, languages)?)
     }
 
     pub fn start(self, metadata: kv_api::Store) -> error::Result<RowStore> {
-        Ok(RowStore::from_directory(self.0, metadata, Default::default())?)
+        Ok(RowStore::from_directory(
+            self.0,
+            metadata,
+            Default::default(),
+        )?)
     }
 }
 
@@ -119,7 +129,8 @@ impl RowStore {
     pub fn discard_orphan_namespaces(&self) -> error::Result<()> {
         let snapshot = self.engine().snapshot(None)?;
         for (name, namespace) in ClusterCatalog.temporary_namespaces(&snapshot)? {
-            let db = ClusterCatalog.database(&snapshot, &name)?
+            let db = ClusterCatalog
+                .database(&snapshot, &name)?
                 .with_expression_compiler(super::compile_row_expression);
             self.discard_temporary(db, &namespace)?;
         }
@@ -137,16 +148,21 @@ impl RowStore {
         self.maintenance_transaction(|tx| {
             for (database, schema, relation) in relations {
                 let snapshot = engine.catalog_snapshot(tx)?;
-                let db = ClusterCatalog.database(&snapshot, &database)?
+                let db = ClusterCatalog
+                    .database(&snapshot, &database)?
                     .with_expression_compiler(super::compile_row_expression);
                 let ddl = ddl::Ddl::in_transaction(db, engine.catalog_transaction(tx));
                 match relation {
                     UnloggedRelation::Table(table) => ddl.truncate_table(TableName {
-                        schema: &schema, table: &table,
+                        schema: &schema,
+                        table: &table,
                     })?,
-                    UnloggedRelation::Sequence(sequence) => ddl.reset_unlogged_sequence(TableName {
-                        schema: &schema, table: &sequence,
-                    })?,
+                    UnloggedRelation::Sequence(sequence) => {
+                        ddl.reset_unlogged_sequence(TableName {
+                            schema: &schema,
+                            table: &sequence,
+                        })?
+                    }
                 }
             }
             Ok(())

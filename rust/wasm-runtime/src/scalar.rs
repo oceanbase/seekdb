@@ -13,11 +13,12 @@
 // limitations under the License.
 
 use super::Runtime;
+use crate::budget::Limits;
 use anyhow::{Context, Result, ensure};
+use wasmtime::Store;
 use wasmtime::component::{Component, Func, InstancePre, Linker, Type, Val};
-use wasmtime::{Store, StoreLimits};
 
-pub(super) struct Scalar(InstancePre<StoreLimits>);
+pub(super) struct Scalar(InstancePre<Limits>);
 
 pub enum Output {
     Double(f64),
@@ -25,7 +26,7 @@ pub enum Output {
 }
 
 pub struct Execution {
-    store: Store<StoreLimits>,
+    store: Store<Limits>,
     function: Func,
     inputs: Vec<Val>,
 }
@@ -33,6 +34,7 @@ pub struct Execution {
 impl Runtime {
     pub fn bind(
         &self,
+        budget: crate::CallBudget,
         name: &str,
         bytes: &[u8],
         export: &str,
@@ -40,20 +42,15 @@ impl Runtime {
         boolean: bool,
     ) -> Result<Execution> {
         let engine = self.engines.scalar()?;
-        let component = self.scalars.load(
-            name.strip_prefix("$libdir/").unwrap_or(name),
-            Self::digest(bytes),
-            None,
-            || {
-                let component = Component::from_binary(engine, bytes)?;
-                let mut linker = Linker::new(engine);
-                linker.define_unknown_imports_as_traps(&component)?;
-                Ok(Scalar(linker.instantiate_pre(&component)?))
-            },
-        )?;
-        let mut store = Store::new(engine, super::engine::limits(16 << 20));
+        let component = self.scalars.load(name, Self::digest(bytes), None, || {
+            let component = Component::from_binary(engine, bytes)?;
+            let mut linker = Linker::new(engine);
+            linker.define_unknown_imports_as_traps(&component)?;
+            Ok(Scalar(linker.instantiate_pre(&component)?))
+        })?;
+        let mut store = Store::new(engine, budget.limits(16 << 20));
         store.limiter(|limits| limits);
-        store.set_fuel(1_000_000)?;
+        Limits::meter(&mut store, |limits| limits, 1_000_000)?;
         let instance = component.0.instantiate(&mut store)?;
         let function = instance
             .get_func(&mut store, export)

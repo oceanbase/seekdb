@@ -25,7 +25,7 @@ fn bound<T: DeserializeOwned>(
         Bind::Named(params) => params,
     };
     let mode = match params.conflict() {
-        NameConflict::Error(_) => Conflict::Error,
+        NameConflict::Error(detail) => Conflict::Error(detail.into()),
         NameConflict::PreferColumn => Conflict::Column,
         NameConflict::PreferParameter => Conflict::Parameter,
     };

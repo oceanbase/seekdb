@@ -22,7 +22,7 @@ pub type Column = (String, SqlType);
 /// Ids belong to one binding operation. SQL only knows the spelling of a
 /// reference and the conflict decision supplied by its owner.
 pub trait Parameters {
-    fn conflict(&self) -> sql_types::query::NameConflict<'static>;
+    fn conflict(&self) -> sql_types::query::NameConflict<'_>;
     fn record_fields(&self, name: &str) -> Option<Vec<String>>;
     fn resolve(&mut self, path: &[&str]) -> Option<usize>;
     fn value(&self, id: usize) -> Result<(SqlType, ScalarValue)>;
