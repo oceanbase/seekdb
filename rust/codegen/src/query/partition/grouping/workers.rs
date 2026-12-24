@@ -121,21 +121,19 @@ impl Path<'_> {
     ) -> Node<T, I> {
         match self {
             Self::Whole(workers) => {
-                let rows: Vec<f32> = groups.iter()
-                    .map(|group| group.iter().map(|(_, r)| r).sum())
-                    .collect();
-                let order = query::permutation::stable_order(rows.len(), &mut |a, b| {
-                    rows[b].total_cmp(&rows[a])
-                });
-                let mut groups = groups;
+                // Sort groups by decreasing row count before building their physical plans.
+                let mut groups: Vec<_> = groups.into_iter().map(|group| {
+                    let rows = group.iter().map(|(_, r)| r).sum::<f32>();
+                    (rows, group)
+                }).collect();
+                groups.sort_by(|a, b| b.0.total_cmp(&a.0));
                 let mut load = vec![0.; workers];
-                let mut plans = Vec::with_capacity(order.len());
-                let mut owners = Vec::with_capacity(order.len());
-                for i in order {
-                    let group = std::mem::take(&mut groups[i]);
+                let mut plans = Vec::with_capacity(groups.len());
+                let mut owners = Vec::with_capacity(groups.len());
+                for (rows, group) in groups {
                     let input = append(group.into_iter().map(|(t, _)| scan_leaf(t, &[])).collect());
                     plans.push(local.filter(local.group(input, exprs)));
-                    owners.push(Some(assign(&mut load, rows[i])));
+                    owners.push(Some(assign(&mut load, rows)));
                 }
                 gather(append(plans), workers, owners, &[])
             }
@@ -157,11 +155,7 @@ impl Path<'_> {
                         .into_iter()
                         .map(|(table, n)| (table, n, *scan.next().unwrap() >= workers))
                         .collect::<Vec<_>>();
-                    let order = query::permutation::stable_order(leaves.len(), &mut |i, j| {
-                        let (a, b) = (&leaves[i], &leaves[j]);
-                        a.2.cmp(&b.2).then_with(|| b.1.total_cmp(&a.1))
-                    });
-                    query::permutation::apply(order, |i, j| leaves.swap(i, j));
+                    leaves.sort_by(|a, b| a.2.cmp(&b.2).then_with(|| b.1.total_cmp(&a.1)));
                     let shared = leaves.iter().all(|l| l.2);
                     let mut load = vec![0.; workers];
                     let mut owners = Vec::with_capacity(leaves.len());

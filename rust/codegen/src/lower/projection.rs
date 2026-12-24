@@ -62,9 +62,9 @@ pub(super) fn expand_sets<T, I>(
     while targets.iter().any(|e| e.has_set_argument()) {
         let mut lower = Vec::new();
         targets = targets.into_iter().map(|e| extract(e, &mut lower)).collect::<Result<_, _>>()?;
-        if let Some(order) = query::permutation::grouped_order::<2>(lower.len(), |i| {
-            usize::from(!lower[i].returns_set())
-        }) {
+        if !lower.is_sorted_by_key(|e| !e.returns_set()) {
+            let mut order: Vec<_> = (0..lower.len()).collect();
+            order.sort_by_key(|&i| !lower[i].returns_set());
             // Rebinding uses the inverse mapping, from original slot to output.
             let mut positions = vec![0; lower.len()];
             for (new, &old) in order.iter().enumerate() {

@@ -563,10 +563,14 @@ fn consistent(local: &[Predicate], key: u64) -> bool {
 /// them first, preserving source order among equal-cost restrictions.
 pub fn order_scan_filters(filters: &mut [Predicate]) {
     if filters.iter().all(Predicate::is_immutable) {
-        query::permutation::group_by::<2, _>(filters, |p| {
-            usize::from(!matches!(p, Predicate::NullTest {
-                operand: Expr::Column(ColumnRef::Column(_)), ..
-            }))
+        filters.sort_by_key(|p| {
+            !matches!(
+                p,
+                Predicate::NullTest {
+                    operand: Expr::Column(ColumnRef::Column(_)),
+                    ..
+                }
+            )
         });
     }
 }

@@ -131,12 +131,8 @@ pub fn query(block: &mut Query<'_>) {
             matches!(e, Expr::Column(_) | Expr::SignedInteger { .. } | Expr::UnsignedInteger { .. })
                 && e.sql_type().is_some_and(|t| t.is_signed_integer()))
     }) {
-        let equality = |p: &Predicate| matches!(p, Predicate::Compare { operator, .. }
-            if operator.operation() == Some(query::Comparison::Eq));
-        if !block.filter.is_sorted_by_key(equality) {
-            let equalities: Vec<_> = block.filter.extract_if(.., |p| equality(p)).collect();
-            block.filter.extend(equalities);
-        }
+        block.filter.sort_by_key(|p| matches!(p, Predicate::Compare { operator, .. }
+            if operator.operation() == Some(query::Comparison::Eq)));
     }
     conditions(&mut block.having);
     for (_, source) in &mut block.sources.nodes {

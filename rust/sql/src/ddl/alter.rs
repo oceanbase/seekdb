@@ -91,10 +91,6 @@ enum Pass {
     Misc,
 }
 
-impl Pass {
-    const COUNT: usize = Self::Misc as usize + 1;
-}
-
 impl AlterTableCmd<'_> {
     fn pass(&self) -> Pass {
         match self {
@@ -182,7 +178,7 @@ pub(super) fn prepare(node: &Node) -> error::Result<DdlStatement<'_>> {
         }
         commands.push(command);
     }
-    query::permutation::group_by::<{ Pass::COUNT }, _>(&mut commands, |cmd| cmd.pass() as usize);
+    commands.sort_by_key(AlterTableCmd::pass);
     Ok(DdlStatement::AlterTable {
         table,
         actions: AlterTable {
@@ -377,7 +373,7 @@ pub(super) fn attributes(actions: &[Node]) -> error::Result<Vec<AttributeAction<
         }
         result.push(AttributeAction { change, behavior: super::drop_behavior(action) });
     }
-    query::permutation::group_by::<{ Pass::COUNT }, _>(&mut result, |action| action.change.pass() as usize);
+    result.sort_by_key(|action| action.change.pass());
     Ok(result)
 }
 

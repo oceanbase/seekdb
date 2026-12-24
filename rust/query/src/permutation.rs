@@ -24,43 +24,6 @@ pub fn stable_order(count: usize, compare: &mut dyn FnMut(usize, usize) -> Order
     order
 }
 
-/// Stable counting order for a small, fixed number of groups. The rank
-/// must be in 0..N and depend only on the original item at that position.
-/// Already grouped input needs neither a permutation nor a second pass.
-pub fn grouped_order<const N: usize>(count: usize, rank: impl Fn(usize) -> usize) -> Option<Vec<usize>> {
-    let mut offsets = [0usize; N];
-    let mut previous = 0;
-    let mut sorted = true;
-    for i in 0..count {
-        let group = rank(i);
-        sorted &= previous <= group;
-        previous = group;
-        offsets[group] += 1;
-    }
-    if sorted {
-        return None;
-    }
-    let mut start = 0;
-    for offset in &mut offsets {
-        let size = *offset;
-        *offset = start;
-        start += size;
-    }
-    let mut order = vec![0; count];
-    for i in 0..count {
-        let next = &mut offsets[rank(i)];
-        order[*next] = i;
-        *next += 1;
-    }
-    Some(order)
-}
-
-pub fn group_by<const N: usize, T>(items: &mut [T], rank: impl Fn(&T) -> usize) {
-    if let Some(order) = grouped_order::<N>(items.len(), |i| rank(&items[i])) {
-        apply(order, |a, b| items.swap(a, b));
-    }
-}
-
 /// Apply an output-to-input permutation to one or more aligned arrays.
 /// Each swap places one slot in its final position. Mark visited positions
 /// in the permutation itself so no visited bitmap or row copy is needed.

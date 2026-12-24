@@ -27,58 +27,10 @@ pub enum SubqueryKind {
     Array,
 }
 
-// Generate the enum and its recursive operations from the same fields. Name
-// the payload of a tuple variant here so both matches can bind it. Keep the
-// implementations out of line across callers, including Box and slice clones.
-macro_rules! expression_enum {
-    ($name:ident {
-        $(
-            $(#[$variant_attr:meta])*
-            $variant:ident $(($value:ident: $payload:ty))? $({
-                $($(#[$field_attr:meta])* $field:ident: $ty:ty),+ $(,)?
-            })?
-        ),+ $(,)?
-    }) => {
-        #[derive(serde::Serialize, serde::Deserialize)]
-        pub enum $name {
-            $(
-                $(#[$variant_attr])*
-                $variant $(($payload))? $({
-                    $($(#[$field_attr])* $field: $ty),+
-                })?,
-            )+
-        }
-
-        impl Clone for $name {
-            #[inline(never)]
-            fn clone(&self) -> Self {
-                match self {
-                    $(Self::$variant $(($value))? $({ $($field),+ })? =>
-                        Self::$variant $((Clone::clone($value)))? $({ $($field: Clone::clone($field)),+ })?,)+
-                }
-            }
-        }
-
-        impl PartialEq for $name {
-            #[inline(never)]
-            fn eq(&self, other: &Self) -> bool {
-                match self {
-                    $(Self::$variant $(($value))? $({ $($field),+ })? => {
-                        let fields = &($($value,)? $($($field,)+)?);
-                        let Self::$variant $(($value))? $({ $($field),+ })? = other else {
-                            return false;
-                        };
-                        fields == &($($value,)? $($($field,)+)?)
-                    },)+
-                }
-            }
-        }
-    };
-}
-
-expression_enum!(Expr {
+#[derive(Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+pub enum Expr {
     Null,
-    Literal(value: Box<Literal>),
+    Literal(Box<Literal>),
     StatementTimestamp {
         keyword: bool,
         explicit_precision: bool,
@@ -87,14 +39,14 @@ expression_enum!(Expr {
         precision: sql_types::FractionalSecondsPrecision,
     },
     #[serde(skip)]
-    UserVariable(value: Vec<u8>),
-    Boolean(value: bool),
-    Parameter(value: BoundParameter),
-    Column(value: ColumnRef),
+    UserVariable(Vec<u8>),
+    Boolean(bool),
+    Parameter(BoundParameter),
+    Column(ColumnRef),
     #[serde(skip)]
-    InsertedValue(value: Var),
+    InsertedValue(Var),
     #[serde(skip)]
-    DefaultColumn(value: Box<Expr>),
+    DefaultColumn(Box<Expr>),
     #[serde(skip)]
     InsertSelectColumn {
         index: usize,
@@ -171,18 +123,18 @@ expression_enum!(Expr {
         value: Box<Expr>,
         target: SqlType,
     },
-    Case(value: Box<CaseExpr>),
-    Aggregate(value: Box<Aggregate>),
-    Window(value: Box<Window>),
-    Predicate(value: Box<Predicate>),
-    Row(value: Vec<Expr>),
+    Case(Box<CaseExpr>),
+    Aggregate(Box<Aggregate>),
+    Window(Box<Window>),
+    Predicate(Box<Predicate>),
+    Row(Vec<Expr>),
     OutputRef {
         index: super::OutputOrdinal,
         return_type: Option<SqlType>,
         nullable: bool,
         display_width: catalog_types::ColumnWidth,
     },
-});
+}
 
 #[derive(Clone, serde::Serialize, serde::Deserialize)]
 pub struct TargetEntry<'sql> {
@@ -294,7 +246,8 @@ pub enum LogicalOperator {
     Xor,
 }
 
-expression_enum!(Predicate {
+#[derive(Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+pub enum Predicate {
     NullTest {
         operand: Expr,
         negated: bool,
@@ -317,7 +270,7 @@ expression_enum!(Predicate {
         operator: LogicalOperator,
         operands: Vec<Expr>,
     },
-    Not(value: Expr),
+    Not(Expr),
     Between {
         subject: Expr,
         lower: Expr,
@@ -339,8 +292,8 @@ expression_enum!(Predicate {
         query: Expr,
         negated: bool,
     },
-    Truth(value: Expr),
-});
+    Truth(Expr),
+}
 
 #[derive(Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct SortKey {
