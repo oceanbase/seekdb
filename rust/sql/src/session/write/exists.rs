@@ -182,7 +182,7 @@ fn prefix(
     else {
         return Ok(None);
     };
-    if codegen::key_comparison(*operator) != Some(query::Comparison::Eq) {
+    if optimizer::access::key_comparison(*operator) != Some(query::Comparison::Eq) {
         return Ok(None);
     }
     let (var, parameter) = match (left, right) {

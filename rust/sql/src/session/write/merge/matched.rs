@@ -139,6 +139,7 @@ impl MatchedJoin {
         )?;
         let output = &mut analyzed.query.projection;
         let old_width = match &target {
+            WriteInput::Projected => None,
             WriteInput::Key { columns, .. } => {
                 output[0].sql_type = Some(columns[0].column_type.sql_type.clone());
                 None

@@ -12,21 +12,16 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-mod associate;
-mod joins;
-mod geqo;
-mod prune;
-mod self_join;
-mod full;
-mod scalar_source;
+mod query_catalog;
+use query_catalog::QueryCatalog;
+use optimizer::physical_planner::join;
 mod presence;
-mod catalog_paths;
 use catalog_types::Table;
 use executor::{ExecContext, StatementReader};
 pub use executor::QueryBatches;
-use query::{ColumnRef, Expr, RelationRef, CatalogColumnId};
+use query::{Expr, RelationRef, CatalogColumnId};
 use catalog_types::FulltextIndex;
-use codegen::{self, ColumnOrigin, ColumnOrigins, PlanCatalog, ScanTable};
+use optimizer::physical_planner::{ColumnOrigin, PlanCatalog, ScanTable};
 use executor::plan::{PrimaryKeySelection, PhysicalNode, PhysicalPlan, PrimaryScan, Projection, ScanAccess};
 use sql_types::{ColumnDesc, SqlType};
 use values::ScalarValue;
@@ -39,39 +34,16 @@ use std::cell::RefCell;
 use std::collections::BTreeSet;
 use crate::{QuerySource, TableReference};
 
-fn evaluate_constant(expr: &query::Expr) -> Option<Result<ScalarValue, scalar::Error>> {
-    if expr.depends_on_row() || expr.uses_parameter()
-        || expr.exceeds_volatility(sql_types::postgres::routines::Volatility::Immutable) {
-        return None;
-    }
-    Some(codegen::row_expression(expr, &[]).ok()?.evaluate(&[]))
-}
+pub(crate) use optimizer::query_optimizer::constant_value;
+use optimizer::query_optimizer::{self, constant_integer};
 
-pub(crate) fn constant_value(expr: &query::Expr) -> Option<ScalarValue> {
-    evaluate_constant(expr)?.ok()
-}
+static OPTIMIZER: std::sync::LazyLock<optimizer::Optimizer> = std::sync::LazyLock::new(|| {
+    optimizer::Optimizer::new(&optimizer::logical_optimizer::FoldIntegerKeys(constant_integer))
+});
 
-// A nonconstant test cannot prove a result arm dead. Plan its immutable
-// result even if no input row will select it. Stop at a known true test.
-fn plan_case_constants(expr: &query::Expr) -> error::Result<()> {
-    let query::Expr::Case(case) = expr else { return Ok(()) };
-    if case.operand.is_some() { return Ok(()); }
-    let check = |value: &query::Expr| -> error::Result<()> {
-        match evaluate_constant(value) {
-            Some(Err(scalar::Error::MissingInput)) | Some(Ok(_)) => Ok(()),
-            Some(Err(error)) => Err(error.into()),
-            None => plan_case_constants(value),
-        }
-    };
-    for [condition, result] in &case.arms {
-        match constant_value(condition).and_then(|v| v.truth().ok()) {
-            Some(values::Truth::True) => return check(result),
-            Some(_) => continue,
-            None => check(result)?,
-        }
-    }
-    check(&case.otherwise)
-}
+static WRITE_OPTIMIZER: std::sync::LazyLock<optimizer::Optimizer> = std::sync::LazyLock::new(|| {
+    optimizer::Optimizer::for_write(&optimizer::logical_optimizer::FoldIntegerKeys(constant_integer))
+});
 
 pub(crate) enum ReadSource<T, V = Table> {
     Base(ReadTable<T>),
@@ -160,11 +132,11 @@ pub(crate) trait ReadCatalog {
     fn full_bitmap_index(&self, _: &Self::Table) -> error::Result<Option<Self::Index>> { Ok(None) }
     fn bitmap_key(&self, _: &Self::Table, _: u64, _range: bool) -> error::Result<Option<Self::Index>> { Ok(None) }
     fn covering_index(&self, table: &Self::Table, keys: &[u64], required: &[u64])
-        -> error::Result<Option<codegen::OrderedIndex<Self::Index>>> {
+        -> error::Result<Option<optimizer::physical_planner::OrderedIndex<Self::Index>>> {
         self.distinct_index(table, keys, required)
     }
     fn strict_point_index(&self, table: &Self::Table, key: u64)
-        -> error::Result<Option<codegen::OrderedIndex<Self::Index>>> {
+        -> error::Result<Option<optimizer::physical_planner::OrderedIndex<Self::Index>>> {
         self.covering_index(table, &[key], &[key])
     }
     fn required_input(&self, _table: &Self::Table, _slot: usize) -> error::Result<bool> {
@@ -183,7 +155,7 @@ pub(crate) trait ReadCatalog {
         -> error::Result<Option<u64>> { Ok(None) }
     fn complete_parent(&self, _leaves: &[&Self::Table]) -> error::Result<Option<Self::Table>> { Ok(None) }
     fn leaf_covering_index(&self, _table: &Self::Table, _keys: &[u64])
-        -> error::Result<Option<codegen::OrderedIndex<Self::Index>>> { Ok(None) }
+        -> error::Result<Option<optimizer::physical_planner::OrderedIndex<Self::Index>>> { Ok(None) }
     fn leaf_key(&self, _table: &Self::Table, _column: u64)
         -> error::Result<(Option<f32>, Option<Self::Index>)> { Ok((None, None)) }
     fn expression_partitions(&self, _tables: [&Self::Table; 2], _expressions: &[[&query::Expr; 2]])
@@ -199,26 +171,26 @@ pub(crate) trait ReadCatalog {
         _keys: std::ops::RangeInclusive<i64>)
         -> error::Result<Vec<[(Self::Table, f32); 2]>> { Ok(Vec::new()) }
     fn join_partitions(&self, _tables: [&Self::Table; 3], _columns: [u64; 3], _separate: bool)
-        -> error::Result<Vec<codegen::JoinPartition<Self::Table, Self::Index>>> { Ok(Vec::new()) }
+        -> error::Result<Vec<optimizer::physical_planner::JoinPartition<Self::Table, Self::Index>>> { Ok(Vec::new()) }
     fn partition_aggregation_enabled(&self) -> bool { false }
     fn partition_parallelism(&self, _: &Self::Table, _: &[Vec<(Self::Table,f32)>])
-        -> error::Result<Option<codegen::PartitionParallelism>> { Ok(None) }
+        -> error::Result<Option<optimizer::physical_planner::PartitionParallelism>> { Ok(None) }
     fn grouping_partitions(&self, _: &Self::Table, _: &[query::Expr])
         -> error::Result<Option<Vec<Vec<(Self::Table, f32)>>>> { Ok(None) }
     fn aggregation_partitions(&self, _table: &Self::Table)
         -> error::Result<Vec<(Self::Table, f32)>> { Ok(Vec::new()) }
     fn extremum_leaves(&self, _table: &Self::Table, _column: u64)
-        -> error::Result<Vec<codegen::ExtremumPath<Self::Table, Self::Index>>> { Ok(Vec::new()) }
+        -> error::Result<Vec<optimizer::physical_planner::ExtremumPath<Self::Table, Self::Index>>> { Ok(Vec::new()) }
     fn ordered_leaves(&self, _table: &Self::Table, _key: &query::Expr)
         -> error::Result<Vec<(Self::Table, Option<Self::Index>)>> { Ok(Vec::new()) }
     fn parameter_index(&self, _table: &Self::Table, _key: &query::Expr)
         -> error::Result<Option<(Self::Index, usize)>> { Ok(None) }
     fn distinct_index(&self, _table: &Self::Table, _keys: &[u64], _required: &[u64])
-        -> error::Result<Option<codegen::OrderedIndex<Self::Index>>> { Ok(None) }
-    fn parallel_aggregate_index(&self, _table: &Self::Table, _slot: usize, _scan: &mut codegen::ParallelScan)
+        -> error::Result<Option<optimizer::physical_planner::OrderedIndex<Self::Index>>> { Ok(None) }
+    fn parallel_aggregate_index(&self, _table: &Self::Table, _slot: usize, _scan: &mut optimizer::physical_planner::ParallelScan)
         -> error::Result<Option<Self::Index>> { Ok(None) }
     fn parallel_scan(&self, _table: &Self::Table, _index: bool, _first: bool, _branches: usize)
-        -> error::Result<Option<codegen::ParallelScan>> { Ok(None) }
+        -> error::Result<Option<optimizer::physical_planner::ParallelScan>> { Ok(None) }
     fn sort_enabled(&self) -> bool { true }
     fn seqscan_enabled(&self) -> bool { true }
     fn memoize_enabled(&self) -> bool { true }
@@ -739,7 +711,7 @@ pub(crate) struct AnalyzedSelect<'sql, C: ReadCatalog> {
     tables: Vec<ReadTable<C::Metadata>>,
     parallel: bool,
     index_scan: bool,
-    joins: codegen::JoinMethods,
+    joins: optimizer::physical_planner::JoinMethods,
     collapse: crate::settings::CollapseLimits,
     timeout_hint_us: Option<u64>,
 }
@@ -918,8 +890,7 @@ pub(crate) fn analyze_select<'sql, C: ReadCatalog>(
     let mut bound = bound?.ok_or_else(sql_error::unsupported)?;
     checks.enforce(&bound)?;
     if matches!(purpose, SelectPurpose::Execute(_) | SelectPurpose::Explain(_)) {
-        values_array::plan(&mut bound);
-        scalar_source::fold(&mut bound);
+        query_optimizer::fold_sources(&mut bound);
         if let [source] = &mut bound.relations[..] {
             if let Some(derived) = inline::expand(resolver, settings, source) {
                 *source = derived;
@@ -989,7 +960,7 @@ fn plan_definition<'q, C: ReadCatalog>(
     }
     Ok(AnalyzedSelect {
         query, catalog, write_input: None, stored_access: Some(access), views: Default::default(), tables: Vec::new(),
-        parallel: false, index_scan: true, joins: codegen::JoinMethods::default(), collapse: Default::default(), timeout_hint_us: None,
+        parallel: false, index_scan: true, joins: optimizer::physical_planner::JoinMethods::default(), collapse: Default::default(), timeout_hint_us: None,
     })
 }
 
@@ -1038,120 +1009,6 @@ fn authorize_row_locks(
 
 /// A direct call on simple attributes can be cheaper than one operator.
 /// Never move an untrusted expression ahead of a security barrier.
-pub(crate) fn inexpensive_filter(predicate: &query::Predicate, barrier: bool) -> bool {
-    // A direct built-in integer comparison can be used as an index
-    // qualification even across a security barrier.
-    if let query::Predicate::Compare { operator,
-        left: Expr::Column(ColumnRef::Column(var)), right: Expr::SignedInteger { .. }, ..
-    } = predicate {
-        return var.column_type.sql_type.is_signed_integer() && codegen::key_comparison(*operator).is_some();
-    }
-    if let query::Predicate::Compare { operator,
-        left: Expr::Column(ColumnRef::Column(var)),
-        right: Expr::Call { function: query::Function::Cast | query::Function::CatalogCast { .. },
-            operands, return_type, .. }, ..
-    } = predicate {
-        return var.column_type.sql_type.is_floating() && return_type.is_floating()
-            && matches!(operands.as_ref(), [Expr::SignedInteger { .. }])
-            && codegen::key_comparison(*operator).is_some();
-    }
-    let (query::Predicate::Truth(expr) | query::Predicate::Not(expr)) = predicate else { return false };
-    let Expr::Call { sql: Some(def), operands, .. } = expr else { return false };
-    def.cost < 1.0 && (!barrier || def.leakproof)
-        && operands.iter().all(|arg| matches!(arg, Expr::Column(ColumnRef::Column(_))))
-}
-
-fn order_view_filters(
-    resolver: ::catalog::Resolver<'_, '_>, query: &mut query::Query<'_>,
-) -> error::Result<()> {
-    let [query::RangeTableEntry::View { table, query: child }] = &mut query.relations[..] else { return Ok(()) };
-    if query.filter.is_empty() || query.lock.is_some() || child.lock.is_some()
-        || child.limit.is_some() || child.grouping.is_some() || child.set.is_some() || child.options.distinct
-        || child.relations.len() != 1 {
-        return Ok(());
-    }
-    let barrier = resolver.security_barrier(table.id)?;
-    let unfiltered = child.filter.is_empty();
-    if unfiltered {
-        // Move a comparison through a plain projection only if it cannot
-        // change a row count, cross a barrier or suppress volatile effects.
-        if barrier || query.filter.len() != 1 || !query.subqueries.is_empty()
-            || !child.having.is_empty() || !child.order.is_empty() || !child.subqueries.is_empty()
-            || !matches!(child.relations.as_slice(), [query::RangeTableEntry::Table(_)])
-            || child.projection.iter().any(|e| {
-                let expr = &e.expression;
-                !expr.is_immutable() || expr.contains_window() || expr.contains_aggregate()
-                    || expr.contains_set_returning_call()
-            })
-        {
-            return Ok(());
-        }
-    } else if !child.projection.iter().all(|e|
-        matches!(e.expression, Expr::Column(_) | Expr::Subquery { kind: query::SubqueryKind::Scalar, .. }))
-    {
-        return Ok(());
-    }
-    let mut early = Vec::new();
-    query.filter.retain(|predicate| {
-        if unfiltered {
-            if !matches!(predicate, query::Predicate::Compare { .. }) || !predicate.is_immutable() {
-                return true;
-            }
-        } else if !inexpensive_filter(predicate, barrier) { return true; }
-        let mut pushed = predicate.clone();
-        let mut invalid = false;
-        pushed.substitute_columns(&mut |var, level| {
-            let field = var.catalog_id().and_then(|id| id.0.checked_sub(1))
-                .and_then(|slot| child.projection.get(slot as usize))
-                .filter(|entry| matches!(entry.expression, Expr::Column(_)));
-            invalid |= level != 0 || var.relation.0 != 0 || field.is_none();
-            Some(field?.expression.clone())
-        });
-        if invalid { return true; }
-        early.push(pushed);
-        false
-    });
-    child.filter.splice(..0, early);
-    Ok(())
-}
-
-mod set_inputs;
-pub(crate) mod values_array;
-
-/// A non-null constant or a local NOT NULL column contributes exactly
-/// one row. Don't discard computations, outer references, join-nullable
-/// columns, DISTINCT inputs or ordering requirements.
-fn simplify_count(resolver: ::catalog::Resolver<'_, '_>, bound: &mut query::Query<'_>) -> error::Result<()> {
-    use query::Expr;
-    use sql_types::postgres::builtins::procedure as proc;
-
-    let plain = matches!(bound.relations.as_slice(), [query::RangeTableEntry::Table(_)]);
-    let mut supported = None;
-    for target in &mut bound.projection {
-        let Expr::Aggregate(call) = &mut target.expression else { continue };
-        let Some(function) = &mut call.function else { continue };
-        if function.oid != proc::COUNT_ANY || call.distinct || !call.order.is_empty() { continue; }
-        let [arg] = call.arguments.as_slice() else { continue };
-        if !matches!(arg, Expr::Literal(_) | Expr::Boolean(_) | Expr::SignedInteger { .. } | Expr::UnsignedInteger { .. })
-            && !(plain && matches!(arg, Expr::Column(_)) && !arg.nullable())
-        {
-            continue;
-        }
-        if supported.is_none() {
-            let input = resolver.aggregate(proc::COUNT_ANY)?;
-            let star = resolver.aggregate(proc::COUNT_STAR)?;
-            supported = Some(resolver.routine_support(proc::COUNT_ANY)? == proc::INT8INC_SUPPORT
-                && input.transition == proc::INT8INC_ANY && star.transition == proc::INT8INC
-                && input.initial_value == star.initial_value && input.final_function == star.final_function);
-        }
-        if supported == Some(true) {
-            function.oid = proc::COUNT_STAR;
-            call.arguments.clear();
-        }
-    }
-    Ok(())
-}
-
 /// EXPLAIN can inspect the actual expanded tree before optimization consumes it.
 pub(crate) fn plan_observing_rewrite<C: ReadCatalog>(
     resolver: ::catalog::Resolver<'_, '_>,
@@ -1164,7 +1021,7 @@ pub(crate) fn plan_observing_rewrite<C: ReadCatalog>(
 
 /// Only EXPLAIN observes the input boundaries erased by lowering.
 pub(crate) trait PlanOrigins<T, I> {
-    fn target_observer(&self) -> codegen::TargetObserver;
+    fn target_observer(&self) -> optimizer::physical_planner::TargetObserver;
     fn retained_definitions(&mut self, owner: &query::Query<'_>);
     fn partition(&self, parent: &T, leaf: &T);
     fn complete_parent(&self, leaves: &[&T], parent: &T);
@@ -1196,9 +1053,45 @@ pub(crate) fn plan_with_origins<C: ReadCatalog>(
     resolver: ::catalog::Resolver<'_, '_>,
     analyzed: AnalyzedSelect<'_, C>,
     scans: ScanParameters<'_>,
-    mut origins_observer: Option<&mut dyn PlanOrigins<C::Table, C::Index>>,
+    origins_observer: Option<&mut dyn PlanOrigins<C::Table, C::Index>>,
     observe: impl FnOnce(&query::Query<'_>) -> error::Result<()>,
 ) -> error::Result<CompiledQuery<C::Table, C::Index>> {
+    optimize_with_origins(resolver, analyzed, scans, origins_observer, observe)?.generate()
+}
+
+/// Still owns the optimizer tree. Statement-specific paths must be
+/// selected before consuming this value to bind the result columns.
+pub(crate) struct PlannedRead<'sql, T, I> {
+    pub(crate) optimized: optimizer::OptimizedPlan<'sql, T, I>,
+    init_plans: Option<Vec<(usize, optimizer::OptimizedPlan<'sql, T, I>)>>,
+    scalar_safety: Option<query::ParallelSafety>,
+    requires_transaction: bool,
+    locks_rows: bool,
+    expanded: bool,
+    timeout_hint_us: Option<u64>,
+}
+
+impl<T, I> PlannedRead<'_, T, I> {
+    pub(crate) fn generate(self) -> error::Result<CompiledQuery<T, I>> {
+        let mut plan = make_plan(codegen::generate(self.optimized)?);
+        plan.retained_ctes = self.init_plans.map(|plans| plans.into_iter()
+            .map(|(slot, init)| (slot, codegen::generate_init(init))).collect());
+        plan.scalar_safety = self.scalar_safety;
+        plan.requires_transaction = self.requires_transaction;
+        plan.locks_rows = self.locks_rows;
+        plan.expanded = self.expanded;
+        plan.timeout_hint_us = self.timeout_hint_us;
+        Ok(plan)
+    }
+}
+
+pub(crate) fn optimize_with_origins<'sql, C: ReadCatalog>(
+    resolver: ::catalog::Resolver<'_, '_>,
+    analyzed: AnalyzedSelect<'sql, C>,
+    scans: ScanParameters<'_>,
+    mut origins_observer: Option<&mut dyn PlanOrigins<C::Table, C::Index>>,
+    observe: impl FnOnce(&query::Query<'_>) -> error::Result<()>,
+) -> error::Result<PlannedRead<'sql, C::Table, C::Index>> {
     let AnalyzedSelect {
         query: mut bound,
         write_input,
@@ -1246,7 +1139,7 @@ pub(crate) fn plan_with_origins<C: ReadCatalog>(
             }
         })?;
         checks.enforce(&bound)?;
-        order_view_filters(resolver, &mut bound)?;
+        query_optimizer::order_view_filters(QueryCatalog(resolver), &mut bound)?;
         if let Some(observer) = &mut origins_observer { observer.expanded(&bound, resolver)?; }
     }
     authorize_row_locks(resolver, &mut bound, stored_owner)?;
@@ -1268,51 +1161,24 @@ pub(crate) fn plan_with_origins<C: ReadCatalog>(
             });
         (table.columns.id, (&table.virtuals, presence))
     }));
-    debug_assert!(bound.has_valid_conditions(), "invalid condition before rewrite");
-    rewrite::query(&mut bound);
-    debug_assert!(bound.has_valid_conditions(), "invalid condition after rewrite");
-    simplify_count(resolver, &mut bound)?;
-    set_inputs::plan(resolver, &mut bound)?;
-    let mut discarded = Vec::new();
-    let retained = optimizer::prune_scalar_outputs(&mut bound, &mut discarded);
-    optimizer::collapse_from(&mut bound, collapse.from);
-    prune::suffix(resolver, &mut bound, &mut discarded, has_write_target)?;
-    if bound.relations.len() <= collapse.join {
-        if !has_write_target { joins::reorder(resolver, &mut bound)?; }
-        associate::left_inputs(&mut bound);
-    }
-    for child in &mut bound.subqueries {
-        if child.relations.len() <= collapse.join && associate::has_outer_gate(child) {
-            associate::left_inputs(child);
-        }
-    }
-    associate::post_filter(&mut bound);
-    if let Some(threshold) = collapse.geqo_threshold.filter(|_| !has_write_target) {
-        geqo::reorder(resolver, &mut bound, threshold, collapse.join)?;
-        for child in &mut bound.subqueries {
-            geqo::reorder(resolver, child, threshold, collapse.join)?;
-        }
-    }
-    full::validate(&bound)?;
+    let query_optimizer::Prepared { retained, discarded } = query_optimizer::prepare(
+        QueryCatalog(resolver), &mut bound, collapse.from, collapse.join, has_write_target,
+    )?;
     observe(&bound)?;
     presence::guard(&mut bound, &tables);
-    if matches!(scans, ScanParameters::Execute(_)) {
-        for item in &bound.projection {
-            plan_case_constants(&item.expression)?;
+    let reject = query_optimizer::constant_gate(&bound, matches!(scans, ScanParameters::Execute(_)))?;
+    if let Some(gate) = &reject {
+        if let Some(observer) = &mut origins_observer {
+            observer.rejected(gate, &bound, resolver);
         }
     }
-    let reject = prune::empty_filter(&bound).then(|| {
-        let gate = scalar::PhysicalExpr::constant(scalar::ScalarValue::boolean(false),
-            sql_types::Oid::BOOL.sql_type());
-        if let Some(observer) = &mut origins_observer {
-            observer.rejected(&gate, &bound, resolver);
-        }
-        gate
-    });
     let scalar_safety = scalar_function_safety(&bound);
     let requires_transaction = bound.requires_transaction();
     let locks_rows = bound.locks_rows();
-    let mut storage = StorageCatalog { resolver, scans, locks_rows, origins_observer, catalog: &mut catalog, tables, index_scan, joins };
+    let search = (!has_write_target).then_some(join::Search {
+        collapse_limit: collapse.join, geqo_threshold: collapse.geqo_threshold,
+    });
+    let mut storage = StorageCatalog { search, resolver, scans, locks_rows, origins_observer, catalog: &mut catalog, tables, index_scan, joins };
     let mut init_plans = None;
     if let Some(indices) = retained {
         let [query::RangeTableEntry::Derived { query, .. }] = bound.relations.as_mut_slice() else {
@@ -1326,56 +1192,35 @@ pub(crate) fn plan_with_origins<C: ReadCatalog>(
         // normally for EXPLAIN, without opening a scan at execution.
         for &i in indices.iter().rev() {
             let definition = query.common_tables.remove(i);
-            let optimized = optimizer::optimize(definition.query)?;
-            discarded.extend(optimized.unused_sources);
-            let (lowered, _) = codegen::generate(optimized.plan, &mut storage, parallel)?;
-            plans.push((i, lowered.plan));
+            let optimized = optimizer::optimize(definition.query, &mut storage, parallel, &OPTIMIZER)?;
+            plans.push((i, optimized));
         }
         plans.reverse();
         init_plans = Some(plans);
     }
-    let optimizer::OptimizedQuery { plan: logical, unused_sources } = optimizer::optimize(bound)?;
-    for source in unused_sources.into_iter().chain(discarded) {
+    for source in discarded {
         storage.take_handle(&source)?;
     }
-    let (mut physical, origins) = codegen::generate(logical, &mut storage, parallel)?;
-    if let Some(gate) = reject {
-        if let Some(observer) = &mut storage.origins_observer {
-            observer.empty_join(&gate, &physical.plan.root, None);
-        }
-        physical.plan.root = executor::plan::PhysicalNode::Filter {
-            input:Box::new(executor::plan::PhysicalNode::OneRow),
-            predicates:vec![gate],
-        };
-    }
+    let rules = if has_write_target { &WRITE_OPTIMIZER } else { &OPTIMIZER };
+    let mut optimized = optimizer::optimize(bound, &mut storage, parallel, rules)?;
     if !storage.tables.is_empty() { return Err(sql_error::unsupported()); }
-    let mut plan = make_plan(physical, origins)?;
-    plan.retained_ctes = init_plans;
-    if index_scan && joins.nested_loop {
-        catalog_paths::restrict(&catalog, plan.root_mut())?;
-    }
-    if !locks_rows && !requires_transaction && plan.retained_ctes.is_none() && catalog.debug_worker(plan.root()) {
-        let root = plan.root_mut();
-        let child = std::mem::replace(root, PhysicalNode::OneRow);
-        *root = PhysicalNode::Gather {
-            input: Box::new(child), mode: executor::plan::GatherMode::SingleCopy, splits: vec![], leader_end: None, keys: vec![],
-        };
-    }
-    plan.scalar_safety = scalar_safety;
-    plan.requires_transaction = requires_transaction;
-    plan.locks_rows = locks_rows;
-    plan.expanded = expanded;
-    plan.timeout_hint_us = timeout_hint_us;
-    Ok(plan)
+    optimizer::physical_planner::finish_statement(
+        &mut optimized, &mut storage, reject,
+        !locks_rows && !requires_transaction && init_plans.is_none(),
+    )?;
+    Ok(PlannedRead {
+        optimized, init_plans, scalar_safety, requires_transaction, locks_rows, expanded, timeout_hint_us,
+    })
 }
 
 struct StorageCatalog<'a, 'b, C: ReadCatalog> {
+    search: Option<join::Search>,
     locks_rows: bool,
     origins_observer: Option<&'b mut dyn PlanOrigins<C::Table, C::Index>>,
     scans: ScanParameters<'a>,
     resolver: ::catalog::Resolver<'a, 'a>,
     index_scan: bool,
-    joins: codegen::JoinMethods,
+    joins: optimizer::physical_planner::JoinMethods,
     catalog: &'a mut C,
     tables: Vec<ReadTable<C::Metadata>>,
 }
@@ -1393,6 +1238,28 @@ impl<C: ReadCatalog> PlanCatalog for StorageCatalog<'_, '_, C> {
     type Table = C::Table;
     type Index = C::Index;
     type Error = error::Error;
+
+    fn join_search(&self) -> Option<join::Search> { self.search }
+
+    fn security_barrier(&self, view: catalog::Oid) -> error::Result<bool> {
+        Ok(self.resolver.security_barrier(view)?)
+    }
+
+    fn has_probe_index(&self, table: catalog::Oid, column: &query::Var) -> error::Result<bool> {
+        let id = column.catalog_id().ok_or_else(sql_error::invalid_row)?;
+        Ok(self.resolver.has_probe_index(table, id.0)?)
+    }
+
+    fn scalar_selectivity(
+        &self, table: &RelationRef<'_>, via: Option<catalog::Oid>, operator: catalog::Oid,
+        expression: &Expr, limit: i64,
+    ) -> error::Result<Option<f64>> {
+        Ok(self.resolver.scalar_selectivity(table, via, operator, expression, limit)?)
+    }
+
+    fn constant_integer(&self, expression: &Expr) -> Option<i64> {
+        constant_integer(expression)
+    }
 
     fn observe_work_table(&mut self, key: &std::sync::Arc<scalar::PhysicalExpr>,
         work: &optimizer::WorkTable<'_>, columns: &[query::TargetEntry<'_>]) {
@@ -1419,7 +1286,7 @@ impl<C: ReadCatalog> PlanCatalog for StorageCatalog<'_, '_, C> {
         self.origins_observer.is_some()
     }
 
-    fn target_observer(&self) -> Option<codegen::TargetObserver> {
+    fn target_observer(&self) -> Option<optimizer::physical_planner::TargetObserver> {
         self.origins_observer.as_ref().map(|observer| observer.target_observer())
     }
 
@@ -1626,11 +1493,11 @@ impl<C: ReadCatalog> PlanCatalog for StorageCatalog<'_, '_, C> {
     }
 
     fn covering_index(&self, table: &Self::Table, keys: &[u64], required: &[u64])
-        -> error::Result<Option<codegen::OrderedIndex<Self::Index>>> {
+        -> error::Result<Option<optimizer::physical_planner::OrderedIndex<Self::Index>>> {
         self.catalog.covering_index(table, keys, required)
     }
     fn strict_point_index(&self, table: &Self::Table, key: u64)
-        -> error::Result<Option<codegen::OrderedIndex<Self::Index>>> {
+        -> error::Result<Option<optimizer::physical_planner::OrderedIndex<Self::Index>>> {
         self.catalog.strict_point_index(table, key)
     }
     fn required_input(&self, table: &Self::Table, slot: usize) -> error::Result<bool> {
@@ -1672,7 +1539,7 @@ impl<C: ReadCatalog> PlanCatalog for StorageCatalog<'_, '_, C> {
         Ok(table)
     }
     fn leaf_covering_index(&self, table: &Self::Table, keys: &[u64])
-        -> error::Result<Option<codegen::OrderedIndex<Self::Index>>> {
+        -> error::Result<Option<optimizer::physical_planner::OrderedIndex<Self::Index>>> {
         self.catalog.leaf_covering_index(table, keys)
     }
     fn leaf_key(&self, table: &Self::Table, column: u64)
@@ -1721,7 +1588,7 @@ impl<C: ReadCatalog> PlanCatalog for StorageCatalog<'_, '_, C> {
         Ok(pairs)
     }
     fn join_partitions(&self, tables: [&Self::Table; 3], columns: [u64; 3])
-        -> error::Result<Vec<codegen::JoinPartition<Self::Table, Self::Index>>> {
+        -> error::Result<Vec<optimizer::physical_planner::JoinPartition<Self::Table, Self::Index>>> {
         let groups = self.catalog.join_partitions(tables, columns, self.origins_observer.is_some())?;
         if let Some(observer) = &self.origins_observer {
             for group in &groups {
@@ -1734,7 +1601,7 @@ impl<C: ReadCatalog> PlanCatalog for StorageCatalog<'_, '_, C> {
     }
     fn partition_aggregation_enabled(&self) -> bool { self.catalog.partition_aggregation_enabled() }
     fn partition_parallelism(&self, table: &Self::Table, groups: &[Vec<(Self::Table,f32)>])
-        -> error::Result<Option<codegen::PartitionParallelism>> {
+        -> error::Result<Option<optimizer::physical_planner::PartitionParallelism>> {
         self.catalog.partition_parallelism(table, groups)
     }
     fn grouping_partitions(&self, table: &Self::Table, keys: &[query::Expr])
@@ -1759,7 +1626,7 @@ impl<C: ReadCatalog> PlanCatalog for StorageCatalog<'_, '_, C> {
     }
 
     fn extremum_leaves(&self, table: &Self::Table, column: u64)
-        -> error::Result<Vec<codegen::ExtremumPath<Self::Table, Self::Index>>> {
+        -> error::Result<Vec<optimizer::physical_planner::ExtremumPath<Self::Table, Self::Index>>> {
         let leaves = self.catalog.extremum_leaves(table, column)?;
         if let Some(observer) = &self.origins_observer {
             for leaf in &leaves {
@@ -1786,17 +1653,17 @@ impl<C: ReadCatalog> PlanCatalog for StorageCatalog<'_, '_, C> {
     }
 
     fn distinct_index(&self, table: &Self::Table, keys: &[u64], required: &[u64])
-        -> error::Result<Option<codegen::OrderedIndex<Self::Index>>> {
+        -> error::Result<Option<optimizer::physical_planner::OrderedIndex<Self::Index>>> {
         self.catalog.distinct_index(table, keys, required)
     }
 
-    fn parallel_aggregate_index(&self, table: &Self::Table, slot: usize, scan: &mut codegen::ParallelScan)
+    fn parallel_aggregate_index(&self, table: &Self::Table, slot: usize, scan: &mut optimizer::physical_planner::ParallelScan)
         -> error::Result<Option<Self::Index>> {
         self.catalog.parallel_aggregate_index(table, slot, scan)
     }
 
     fn parallel_scan(&self, table: &Self::Table, index: bool, first: bool, branches: usize)
-        -> error::Result<Option<codegen::ParallelScan>> {
+        -> error::Result<Option<optimizer::physical_planner::ParallelScan>> {
         self.catalog.parallel_scan(table, index, first, branches)
     }
 
@@ -1829,6 +1696,25 @@ impl<C: ReadCatalog> PlanCatalog for StorageCatalog<'_, '_, C> {
     fn bitmap_key(&self, table: &Self::Table, key: u64, range: bool) -> error::Result<Option<Self::Index>> {
         self.catalog.bitmap_key(table, key, range)
     }
+    fn discard(&mut self, source: &RelationRef<'_>) -> error::Result<()> {
+        self.take_handle(source)?;
+        Ok(())
+    }
+
+    fn catalog_index(&self, table: &Self::Table, key: optimizer::physical_planner::CatalogKey, slots: &[usize])
+        -> error::Result<Option<Self::Index>> {
+        use optimizer::physical_planner::CatalogKey;
+        let encoding = match key {
+            CatalogKey::NamePrefix => row_store::IndexEncoding::NamePrefix,
+            CatalogKey::PackedColumn => row_store::IndexEncoding::PackedColumn,
+        };
+        self.catalog.catalog_index(table, encoding, slots)
+    }
+
+    fn debug_worker(&self, root: &PhysicalNode<Self::Table, Self::Index>) -> bool {
+        self.catalog.debug_worker(root)
+    }
+
     fn index_scans_enabled(&self) -> bool {
         self.index_scan
     }
@@ -1837,7 +1723,7 @@ impl<C: ReadCatalog> PlanCatalog for StorageCatalog<'_, '_, C> {
         self.catalog.is_working_table(table)
     }
 
-    fn join_methods(&self) -> codegen::JoinMethods {
+    fn join_methods(&self) -> optimizer::physical_planner::JoinMethods {
         self.joins
     }
 
@@ -1885,40 +1771,27 @@ impl<C: ReadCatalog> PlanCatalog for StorageCatalog<'_, '_, C> {
     }
 }
 
-fn make_plan<T, I>(
-    codegen::LoweredQuery { plan, parameter_types, output_columns }: codegen::LoweredQuery<'_, T, I>,
-    origins: ColumnOrigins,
-) -> error::Result<CompiledQuery<T, I>> {
-    let columns = output_columns.into_iter().enumerate().map(|(slot, item)| {
-        let descriptor = plan.output.column(slot).ok_or_else(sql_error::unsupported)?;
+fn make_plan<T, I>(lowered: codegen::LoweredQuery<T, I>) -> CompiledQuery<T, I> {
+    let codegen::LoweredQuery { plan, parameter_types, columns, origins } = lowered;
+    let columns = columns.into_iter().map(|column| {
         let empty = ColumnOrigin::default();
         let ColumnOrigin { schema, alias, table, row_key, .. } =
-            origins.get(item.source_relation()).unwrap_or(&empty);
-        let catalog_id = match &item.expression {
-            Expr::Column(ColumnRef::Column(column)) => column.catalog_id(),
-            _ => None,
-        };
-        let display_length = match &item.expression {
-            Expr::Predicate(_) => u32::try_from(item.expression.precision()).ok(),
-            _ => None,
-        };
-        let computed = !matches!(item.expression, Expr::Column(_) | Expr::OutputRef { .. });
-        let original_name = item.original_name.map_or_else(Vec::new, |name| name.into_owned());
-        Ok(SelectColumn {
+            origins.get(column.source).unwrap_or(&empty);
+        SelectColumn {
             procedure_labels: None,
-            descriptor: descriptor.clone(),
-            display_length,
-            computed,
+            descriptor: column.descriptor,
+            display_length: column.display_length,
+            computed: column.computed,
             primary_key: !matches!(row_key.first(), Some((catalog::TABLE_OID_COLUMN, _)))
-                && catalog_id.is_some_and(|CatalogColumnId(id)| row_key.iter().any(|(key, _)| id == *key)),
+                && column.id.is_some_and(|CatalogColumnId(id)| row_key.iter().any(|(key, _)| id == *key)),
             schema: schema.clone(),
             table: alias.clone(),
             original_table: table.clone(),
-            name: item.display_name.into_owned(),
-            original_name,
-        })
-    }).collect::<error::Result<_>>()?;
-    Ok(CompiledQuery { scalar_safety: None, requires_transaction: false, locks_rows: false, expanded: false, retained_ctes: None, plan, parameter_types, columns, timeout_hint_us: None })
+            name: column.name,
+            original_name: column.original_name,
+        }
+    }).collect();
+    CompiledQuery { scalar_safety: None, requires_transaction: false, locks_rows: false, expanded: false, retained_ctes: None, plan, parameter_types, columns, timeout_hint_us: None }
 }
 
 // Only a single, uncorrelated routine projection can use the debug worker.

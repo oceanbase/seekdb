@@ -12,7 +12,22 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-pub mod plan;
+/// The executor consumes the operator tree selected by the optimizer.
+pub mod plan {
+    pub use physical_plan::{
+        AggregateCall, AggregateExpr, AnnSearch, ExistsStrategy, FulltextSearch, GatherMode,
+        GroupingSet, HeapFetch, IndexEndpoint, IndexNestedLoopJoin, IndexProbe, IndexSearch, Inner,
+        InnerReuse, JoinCondition, JoinMethod, JoinOutput, KeyArgument, LockPolicy, LockSource,
+        OrderedSetCall, PhysicalNode, PhysicalPlan, PrimaryKeyOperand, PrimaryKeySelection,
+        PrimaryScan, ProbeKind, Projection, ProjectionItem, RecordKey, RowBound, RowMark,
+        ScalarApplication, ScalarOutput, ScalarProbe, ScanAccess, SortKey, SubqueryTest, TextProbe,
+        Transition, TransitionPhase, TupleSearch, WindowCondition, WindowConditions, WindowFrame,
+        WindowInput, WindowValue, hash_group_keys, hashable_group_column, write,
+    };
+    pub(crate) use physical_plan::{
+        scan_slots, simple_predicate, validate_projection_result, BoundSortKey,
+    };
+}
 mod retrieval;
 pub use retrieval::{CandidateLookup, FulltextSource};
 

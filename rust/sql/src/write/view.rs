@@ -53,6 +53,8 @@ fn locator_field(column: &catalog_types::Column) -> Expr {
 /// physical target needs its locator. A view needs every attribute of
 /// OLD, including those omitted by an outer automatically updatable view.
 pub(crate) enum WriteInput {
+    /// The joined source already returns the target primary key.
+    Projected,
     Key { columns: Vec<catalog_types::Column>, inherited: bool },
     View(Table),
 }
@@ -61,6 +63,7 @@ impl WriteInput {
     pub fn project(self, query: &mut query::Query<'_>) -> error::Result<()> {
         let target = query.relations.first_mut().ok_or_else(sql_error::invalid_row)?;
         match self {
+            Self::Projected => {}
             Self::Key { columns, inherited } => {
                 for (i, column) in columns.iter().enumerate() {
                     let key = query.projection.get_mut(i).ok_or_else(sql_error::invalid_row)?;
@@ -501,7 +504,7 @@ impl WriteView {
                     let barrier = resolver.security_barrier(self.oid)?;
                     let mut later = Vec::new();
                     filter.retain(|p| {
-                        if crate::select::inexpensive_filter(p, barrier) { return true; }
+                        if optimizer::query_optimizer::inexpensive_filter(p, barrier) { return true; }
                         later.push(p.clone());
                         false
                     });
@@ -629,7 +632,7 @@ impl AlsoRule {
         for oid in calls { resolver.require_execute(oid)?; }
         let write = BoundWrite::Insert { rows, on_conflict_do_nothing: false };
         let columns = crate::rows::write_columns(table);
-        let plan = codegen::plan_write(write, &columns)?;
+        let plan = crate::write::plan_write(write, &columns)?;
         super::check_default_privileges(resolver, &columns)?;
         if let (Some(start), Some(times)) = (time, terms.and_then(|t| t.rule_time.as_mut())) {
             times.products.push(start.elapsed());

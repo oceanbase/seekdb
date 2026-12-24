@@ -219,7 +219,7 @@ impl Arm {
             else {
                 return None;
             };
-            if codegen::key_comparison(*operator) != Some(query::Comparison::Eq)
+            if optimizer::access::key_comparison(*operator) != Some(query::Comparison::Eq)
                 || (a.relation.0 == t) == (b.relation.0 == t)
             {
                 return None;
@@ -275,7 +275,7 @@ impl Arm {
             for predicate in &sub.filter {
                 if let Predicate::Compare { operator, .. } = predicate {
                     use query::Comparison::*;
-                    selectivity *= match codegen::key_comparison(*operator) {
+                    selectivity *= match optimizer::access::key_comparison(*operator) {
                         Some(Lt | Le | Gt | Ge) => 1.0 / 3.0,
                         Some(Eq) => 1.0 / 200.0,
                         _ => 1.0,
@@ -518,7 +518,7 @@ impl PairJoin {
             {
                 if !found_key
                     && a.relation != b.relation
-                    && codegen::key_comparison(*operator) == Some(query::Comparison::Eq)
+                    && optimizer::access::key_comparison(*operator) == Some(query::Comparison::Eq)
                 {
                     found_key = true;
                     continue;
