@@ -25,7 +25,7 @@ fn create_table(node: &Node) -> Option<parser::CreateTableSyntax<'_>> {
     Some(syntax)
 }
 
-pub struct CreateTable<'sql> {
+pub(crate) struct CreateTable<'sql> {
     pub(crate) on_commit: parser::OnCommit,
     pub(crate) storage: Vec<catalog::RelationOption<'sql>>,
     pub(crate) inherits: Vec<TableReference<'sql>>,

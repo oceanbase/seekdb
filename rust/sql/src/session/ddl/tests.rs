@@ -215,7 +215,7 @@ fn first_access_rejects_missing_live_table_and_index_roots() {
                 b"idx",
                 17,
                 fixture::IndexKind::Ordinary, false,
-                |key, _| Ok(Some(storage_row::IndexRow { key: key.to_vec(), value: None })),
+                |key, _| Ok(Some((key.to_vec(), None))),
             )
         })
         .unwrap();
@@ -354,7 +354,7 @@ fn truncating_a_table_replaces_all_roots_and_keeps_older_reads() {
                     name,
                     17,
                     fixture::IndexKind::Unique, false,
-                    |key, _| Ok(Some(storage_row::IndexRow { key: key.to_vec(), value: None })),
+                    |key, _| Ok(Some((key.to_vec(), None))),
                 )
             })
             .unwrap();
@@ -486,7 +486,7 @@ fn dropping_a_database_reclaims_its_table_and_index_after_restart() {
                 b"idx",
                 17,
                 fixture::IndexKind::Ordinary, false,
-                |key, _| Ok(Some(storage_row::IndexRow { key: key.to_vec(), value: None })),
+                |key, _| Ok(Some((key.to_vec(), None))),
             )
         })
         .unwrap();
@@ -773,7 +773,7 @@ fn index_projection_blocks_writers_but_allows_readers_until_commit() {
                         "{sql}"
                     );
                 }
-                Ok(table.codec().backfill_entry(column, false, key, row)?)
+                Ok(table.codec().backfill_entry(column, false, key, row)?.map(|row| (row.key, row.value)))
             },
         )
         .unwrap();
@@ -837,7 +837,7 @@ fn backfill_sees_private_inserts_updates_and_deletes_and_recovers_them() {
             |key, value| {
                 let mut index = payload(value);
                 index.extend_from_slice(key);
-                Ok(Some(storage_row::IndexRow { key: index, value: None }))
+                Ok(Some((index, None)))
             },
         )
         .unwrap();
@@ -900,7 +900,7 @@ fn removing_an_index_fences_old_writes_and_reclaims_its_tablet_after_recovery() 
                 b"by_value",
                 17,
                 fixture::IndexKind::Ordinary, false,
-                |key, _| Ok(Some(storage_row::IndexRow { key: key.to_vec(), value: None })),
+                |key, _| Ok(Some((key.to_vec(), None))),
             )
         })
         .unwrap();
@@ -1027,7 +1027,7 @@ fn unique_backfill_observes_key_transfers_before_build() {
                 b"unique_value",
                 17,
                 fixture::IndexKind::Unique, false,
-                |_, value| Ok(Some(storage_row::IndexRow { key: payload(value), value: None })),
+                |_, value| Ok(Some((payload(value), None))),
             )
             .unwrap();
         instance.commit(&tx).unwrap();
@@ -1236,7 +1236,7 @@ fn independent_index_builds_reach_backfill_before_either_commits() {
                     |key, row| {
                         ready.send(name).unwrap();
                         paused.recv_timeout(Duration::from_secs(10)).unwrap();
-                        Ok(table.codec().backfill_entry(column, false, key, row)?)
+                        Ok(table.codec().backfill_entry(column, false, key, row)?.map(|row| (row.key, row.value)))
                     },
                 ).unwrap();
                 engine.commit(&tx).unwrap();
@@ -1290,7 +1290,7 @@ fn concurrent_index_reconciles_committed_keys_and_rejects_late_duplicates() {
                         query(writer, sql).unwrap();
                     }
                 }
-                Ok(table.codec().backfill_entry(column, true, key, row)?)
+                Ok(table.codec().backfill_entry(column, true, key, row)?.map(|row| (row.key, row.value)))
             },
         ))
     };

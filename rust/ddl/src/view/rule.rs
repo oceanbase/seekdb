@@ -821,7 +821,7 @@ use binding::declaration::table_name;
     Ok(if row_rule || target.is_some() { "CREATE RULE" } else { "DROP RULE" })
 }
 
-pub struct RowRule<'sql> {
+pub(crate) struct RowRule<'sql> {
     pub(crate) cascade: bool,
     pub(crate) row_rule: bool,
     pub(crate) delete_column: Option<&'sql str>,

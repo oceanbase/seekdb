@@ -20,13 +20,13 @@ use catalog::{
 };
 use catalog_types::native_table::VersionedColumns;
 
-pub struct PartitionKey<'a> {
+pub(crate) struct PartitionKey<'a> {
     pub strategy: Strategy,
     pub bind: Box<dyn FnOnce(&catalog_types::Table) -> error::Result<Vec<catalog::partition::Key>> + 'a>,
 }
 
 #[derive(Default)]
-pub struct PartitionOptions<'a> {
+pub(crate) struct PartitionOptions<'a> {
     pub generated: Vec<crate::GeneratedColumn<'a>>,
     pub partition: Option<PartitionKey<'a>>,
     pub not_null: Vec<catalog_types::change::NotNullName>,

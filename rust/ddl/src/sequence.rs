@@ -27,7 +27,7 @@ use parser::{Node, NodeKind, TableReference};
 use sql_error::{Diagnostic, SqlState};
 use sql_types::IntegerWidth;
 
-pub struct Sequence<'sql> {
+pub(crate) struct Sequence<'sql> {
     target: TableReference<'sql>,
     action: Action<'sql>,
 }

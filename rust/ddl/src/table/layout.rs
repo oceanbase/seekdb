@@ -15,7 +15,7 @@
 mod alter_table;
 mod changes;
 mod conversion;
-pub use changes::{append_column, retype_column, AttributeChange, ColumnAddition};
+pub(crate) use changes::{append_column, retype_column, AttributeChange, ColumnAddition};
 
 use crate::{rewrite::RowWork, Ddl, DropBehavior};
 use catalog::{
@@ -24,14 +24,14 @@ use catalog::{
 use catalog_types::{change::NotNullName, native_table::VersionedColumns};
 use std::collections::BTreeSet;
 
-pub use query::RowExpressionKind as ExpressionUse;
+pub(crate) use query::RowExpressionKind as ExpressionUse;
 
 type Rebind<'a> =
     dyn Fn(&catalog::Relation, &str, ExpressionUse) -> error::Result<query::Expr> + 'a;
 
 /// One target layout for the entire statement. Column IDs survive drops,
 /// renames and changes to the physical key.
-pub struct Alteration<'a> {
+pub(crate) struct Alteration<'a> {
     relation: alter_table::RelationChanges<'a>,
     // Metadata-only changes can preserve the entire column generation.
     layout_changed: bool,
@@ -430,7 +430,7 @@ impl<'a> Alteration<'a> {
 /// Ordered by the set of conflicting lock modes, not by the numeric
 /// storage lock codes. A batch takes its strongest mode before binding.
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-pub enum AlterMode {
+pub(crate) enum AlterMode {
     /// Existing NOT VALID checks already protect concurrent writers.
     Validate,
     /// A new foreign key must fence writes to both relations, but allows reads.
@@ -448,7 +448,7 @@ impl AlterMode {
     }
 }
 
-pub struct LockedTable<'a> {
+pub(crate) struct LockedTable<'a> {
     catalog: &'a CatalogEdit<'a>,
     root: catalog::ColumnTarget<'a>,
     pub has_descendants: bool,

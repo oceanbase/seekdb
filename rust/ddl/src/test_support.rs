@@ -56,7 +56,7 @@ pub fn drop_database(ddl: &Ddl<'_, impl SchemaChange>, name: &str) -> error::Res
 }
 
 impl<S: SchemaChange> Ddl<'_, S> {
-    /// Execute a projection against the locked source revision.
+    /// Project an index key and its optional covering value against the locked revision.
     pub fn create_index_with<'n>(
         &self,
         name: impl Into<TableName<'n>>,
@@ -65,7 +65,7 @@ impl<S: SchemaChange> Ddl<'_, S> {
         column: u64,
         kind: IndexKind,
         concurrently: bool,
-        mut project: impl FnMut(&[u8], &[u8]) -> error::Result<Option<storage_row::IndexRow>>,
+        mut project: impl FnMut(&[u8], &[u8]) -> error::Result<Option<(Vec<u8>, Option<Vec<u8>>)>>,
     ) -> error::Result<()> {
         self.build_projected_index(
             name.into(),
@@ -77,7 +77,12 @@ impl<S: SchemaChange> Ddl<'_, S> {
             catalog::IndexAccess::Btree,
             Vec::new(),
             None,
-            &mut |key, row| Ok(project(key, row)?.into_iter().collect()),
+            &mut |key, row| {
+                Ok(project(key, row)?
+                    .into_iter()
+                    .map(|(key, value)| storage_row::IndexRow { key, value })
+                    .collect())
+            },
         )
         .map(|_| ())
     }

@@ -207,7 +207,7 @@ impl<'a> Alteration<'a> {
 }
 
 #[derive(Default)]
-pub struct AlterNotices {
+pub(crate) struct AlterNotices {
     pub merged: Vec<String>,
     pub cascaded: Vec<String>,
 }

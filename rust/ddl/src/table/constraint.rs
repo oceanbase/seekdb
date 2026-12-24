@@ -15,7 +15,7 @@
 use crate::Ddl;
 use catalog::{Check, Relation};
 
-pub struct GeneratedColumn<'a> {
+pub(crate) struct GeneratedColumn<'a> {
     pub name: &'a [u8],
     pub bind: Box<dyn FnOnce(&catalog::Relation, usize) -> error::Result<query::Expr> + 'a>,
 }
@@ -23,7 +23,7 @@ pub struct GeneratedColumn<'a> {
 /// Bound once the relation has its final column identities. Both creation
 /// and alteration install generated columns before compiling CHECKs.
 #[derive(Default)]
-pub struct TableExpressions<'a> {
+pub(crate) struct TableExpressions<'a> {
     pub generated: Vec<GeneratedColumn<'a>>,
     pub checks: Vec<CheckChange<'a>>,
 }
@@ -36,7 +36,7 @@ impl TableExpressions<'_> {
 
 /// Bind new checks to the final column layout, including columns added
 /// in the same statement. The expression binder belongs to SQL.
-pub enum CheckChange<'a> {
+pub(crate) enum CheckChange<'a> {
     Add {
         name: Option<&'a str>,
         state: catalog::CheckState,

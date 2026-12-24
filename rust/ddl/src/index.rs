@@ -22,7 +22,7 @@ use parser::{IndexKind, IndexMethod, Node};
 use crate::Ddl;
 use crate::notices::Notices;
 
-pub struct CreateIndex<'a> {
+pub(crate) struct CreateIndex<'a> {
     pub(crate) timing: parser::ConstraintTiming,
     pub(crate) only: bool,
     pub(crate) concurrently: bool,

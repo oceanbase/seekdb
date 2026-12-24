@@ -24,7 +24,7 @@ use catalog::{Oid, Resolver, TableName};
 use catalog_storage::SchemaChange;
 use parser::{Node, NodeKind, TableReference};
 
-pub struct TypeCommand<'sql> {
+pub(crate) struct TypeCommand<'sql> {
     target: TableReference<'sql>,
     action: Action<'sql>,
 }

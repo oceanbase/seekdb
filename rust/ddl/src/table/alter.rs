@@ -35,7 +35,7 @@ pub(crate) enum AlterOrigin {
 
 /// Each SQL subcommand has one owner. Stable sorting keeps source order
 /// within a pass, including repeated options and constraint names.
-pub struct AlterTable<'a> {
+pub(crate) struct AlterTable<'a> {
     pub(crate) origin: AlterOrigin,
     pub(crate) only: bool,
     pub(crate) if_exists: bool,
@@ -349,7 +349,7 @@ impl ColumnChange<'_> {
     }
 }
 
-pub struct AttributeAction<'a> {
+pub(crate) struct AttributeAction<'a> {
     pub(crate) change: ColumnChange<'a>,
     pub(crate) behavior: crate::DropBehavior,
 }

@@ -18,7 +18,7 @@ use catalog::{TableChange, TableName};
 
 /// The relation's own definition. Partition membership is supplied only
 /// after its owner has been locked and the bound has been validated.
-pub struct CreateTable<'a> {
+pub(crate) struct CreateTable<'a> {
     pub name: TableName<'a>,
     pub definition: catalog::TableDefinition<'a>,
     pub partition: Option<crate::PartitionKey<'a>>,

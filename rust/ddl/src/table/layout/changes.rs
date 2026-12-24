@@ -134,7 +134,7 @@ pub fn append_column(
 
 /// The sequence, constraints and per-row expression belong to the same
 /// addition. Only DDL knows the final SQL attribute number and storage ID.
-pub struct ColumnAddition<'a> {
+pub(crate) struct ColumnAddition<'a> {
     pub column: ColumnDefinition,
     pub primary_name: Option<String>,
     pub indexes: Vec<catalog::InlineIndex>,
@@ -241,7 +241,7 @@ impl<'a> Alteration<'a> {
 
 /// Bound inputs for operations on an existing column. They cannot replace
 /// the column ID, lifetime, name or historical missing value.
-pub enum AttributeChange {
+pub(crate) enum AttributeChange {
     Identity {
         definition: Option<Identity>,
         sequence: Option<SequenceChanges>,
