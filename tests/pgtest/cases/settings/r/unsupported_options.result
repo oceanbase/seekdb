@@ -2,5 +2,9 @@ unavailable
 t
 default_text_search_config
 pg_catalog.english
+setting	vartype	context	enumvals	boot_val	reset_val
+pglz	enum	user	{pglz}	pglz	pglz
+default_toast_compression
+pglz
 unsupported
 0
