@@ -34,7 +34,7 @@ pub(super) fn text(value: String) -> ScalarValue {
 /// PostgreSQL output functions differ from explicit text casts for booleans.
 pub fn type_output(value: &ScalarValue, source: Oid) -> Result<String, Error> {
     if source == Oid::BOOL {
-        return Ok(if value.as_i64()? == Some(0) { "f" } else { "t" }.into());
+        return Ok(sql_types::postgres::boolean_output(value.as_i64()? != Some(0)).into());
     }
     render(value, source)
 }
@@ -43,10 +43,7 @@ pub fn diagnostic_value(value: &ScalarValue, source: Oid) -> Result<String, Erro
     if value.is_null() {
         return Ok("null".into());
     }
-    if source == Oid::BOOL {
-        return Ok(if value.as_i64()? == Some(0) { "f" } else { "t" }.into());
-    }
-    let mut result = render(value, source)?;
+    let mut result = type_output(value, source)?;
     if result.len() > 64 {
         result.truncate(result.floor_char_boundary(64));
         result.push_str("...");

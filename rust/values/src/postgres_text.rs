@@ -45,7 +45,7 @@ pub fn append_text(
         let [byte] = bytes else {
             return Err(Error::TypeMismatch.into());
         };
-        crate::write_postgres_char(result, *byte).expect("writing to a String cannot fail");
+        sql_types::postgres::write_char(result, *byte).expect("writing to a String cannot fail");
     } else {
         let text = collation.charset().decode(bytes).map_err(|err| match err {
             charset::EncodingError::Capacity => OutputError::StringTooLong,
@@ -54,29 +54,6 @@ pub fn append_text(
         result.push_str(&text);
     }
     Ok(())
-}
-
-/// In escape output every nonprintable byte is octal. This differs from
-/// encode(..., 'escape'), which preserves ASCII control bytes except NUL.
-pub fn bytea_output(bytes: &[u8], escape: bool) -> String {
-    use std::fmt::Write;
-    let mut out = String::new();
-    if escape {
-        for &byte in bytes {
-            match byte {
-                b'\\' => out.push_str(r"\\"),
-                32..=126 => out.push(char::from(byte)),
-                _ => write!(out, "\\{byte:03o}").unwrap(),
-            }
-        }
-    } else {
-        out.reserve(2 + 2 * bytes.len());
-        out.push_str(r"\x");
-        for byte in bytes {
-            write!(out, "{byte:02x}").unwrap();
-        }
-    }
-    out
 }
 
 pub fn format(
@@ -161,7 +138,7 @@ pub fn format(
                 .to_string()
         }
         ScalarValueView::Binary { bytes, .. } => {
-            bytea_output(bytes, source == Oid::BYTEA && bytea_escape)
+            sql_types::postgres::bytea_output(bytes, source == Oid::BYTEA && bytea_escape)
         }
         _ => return Err(Error::TypeMismatch.into()),
     })

@@ -266,7 +266,7 @@ fn normalize(s: &str, element: Oid) -> Option<String> {
         Oid::FLOAT4 => super::FloatText(s.trim().parse::<f32>().ok()?).to_string(),
         Oid::FLOAT8 => super::FloatText(s.trim().parse::<f64>().ok()?).to_string(),
         Oid::BIT | Oid::VARBIT if !s.bytes().all(|b| matches!(b, b'0' | b'1')) => return None,
-        Oid::BOOL => if super::parse_boolean(s)? { "t" } else { "f" }.to_owned(),
+        Oid::BOOL => super::boolean_output(super::parse_boolean(s)?).to_owned(),
         Oid::INT2 => i16::try_from(super::integer::signed(s).ok()?).ok()?.to_string(),
         Oid::INT4 => i32::try_from(super::integer::signed(s).ok()?).ok()?.to_string(),
         Oid::INT8 => i64::try_from(super::integer::signed(s).ok()?).ok()?.to_string(),

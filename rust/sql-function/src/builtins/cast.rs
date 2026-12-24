@@ -18,9 +18,10 @@ use crate::{
 };
 use charset::TextCollation;
 use sql_types::{
-    postgres::{integer::{self, IntegerError}, routines::SessionFunction, Array},
+    postgres::{bytea_output, integer::{self, IntegerError}, routines::SessionFunction, Array, FloatText},
     IntegerWidth, Oid, SqlType,
 };
+use std::fmt::Write;
 use values::Temporal;
 use values::{Decimal, DecimalError, OverflowPolicy, ScalarValue, ScalarValueView};
 
@@ -305,7 +306,6 @@ pub fn input_value(
         })
 }
 
-pub use values::postgres_text::bytea_output;
 use values::postgres_text::{append_text, OutputError};
 
 impl From<OutputError> for FunctionError {
@@ -373,18 +373,18 @@ pub(super) fn append_output(
     match value {
         ScalarValueView::Null(_) => {}
         ScalarValueView::Signed { value, .. } if source == Oid::BOOL => {
-            result.push(if value == 0 { 'f' } else { 't' });
+            result.push_str(sql_types::postgres::boolean_output(value != 0));
         }
         ScalarValueView::Text {
             bytes, collation, ..
         } => append_text(result, bytes, collation, source)?,
         ScalarValueView::NamedEnum { .. } => result.push_str(value.named_enum_label()?),
         ScalarValueView::Float32 { value, .. } => {
-            values::write_postgres_float(result, value)
+            write!(result, "{}", FloatText(value))
                 .map_err(|_| FunctionError::InvalidProgram)?;
         }
         ScalarValueView::Float64 { value, .. } => {
-            values::write_postgres_float(result, value)
+            write!(result, "{}", FloatText(value))
                 .map_err(|_| FunctionError::InvalidProgram)?;
         }
         _ => result.push_str(&render(Some(context), value, source)?),
@@ -1103,7 +1103,7 @@ fn convert_representation(
                 ScalarValueView::Signed { value, .. } => {
                     i8::try_from(value).map_err(|_| FunctionError::IntegerDomainOutOfRange)? as u8
                 }
-                ScalarValueView::Text { bytes, .. } => values::parse_postgres_char(bytes),
+                ScalarValueView::Text { bytes, .. } => sql_types::postgres::parse_char(bytes),
                 _ => return Err(FunctionError::TypeMismatch),
             };
             Ok(ScalarValue::from_bytes(result, &[byte])?)

@@ -49,11 +49,10 @@ impl<T: ToSql + std::fmt::LowerExp + std::fmt::Display + Copy + Into<f64>> ToSql
         let extra = options.extra_float_digits;
         let number: f64 = self.0.into();
         if extra > 0 || !number.is_finite() || number == 0.0 {
-            values::write_postgres_float(out, self.0)?;
+            write!(out, "{}", sql_types::postgres::FloatText(self.0))?;
         } else {
             // Round before choosing the notation: the carry may change
             // the exponent (e.g. 9.99 with two significant digits).
-            use std::fmt::Write;
             let base = if std::mem::size_of::<T>() == 4 { 6 } else { 15 };
             let digits = (base + extra).max(1);
             let rounded = format!("{:.*e}", digits as usize - 1, number);
