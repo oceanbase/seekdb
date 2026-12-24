@@ -483,6 +483,8 @@ public:
   uint64_t checkpoint_changes_ = 0;
   int64_t checkpoint_dirty_since_ = 0;
   uint64_t checkpoint_saved_changes_ = 0;
+  // Only the serial checkpoint scheduler reads and writes this marker.
+  uint64_t checkpoint_oversized_changes_ = 0;
   // Only cold readers take this mutex. If DML initializes the graph
   // concurrently, the reader discards its private candidate.
   lib::ObMutex checkpoint_restore_lock_;

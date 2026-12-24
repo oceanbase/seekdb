@@ -234,6 +234,13 @@ int encode_graph(ObVectorIndexMemData &data, DeltaHeader &header, char *out,
   return ret;
 }
 
+bool exceeds_vector_budget(int64_t nodes, const ObVectorIndexParam &param)
+{
+  // Even without graph links and bitmaps, the header and FP32 values must fit.
+  return nodes > (CHECKPOINT_BYTES - static_cast<int64_t>(sizeof(DeltaHeader)))
+                 / (param.dim_ * static_cast<int64_t>(sizeof(float)));
+}
+
 int encode_checkpoint(ObPluginVectorIndexAdaptor &adapter, ObVectorIndexRoaringBitMap &visible,
                       DeltaHeader &header, ObArenaAllocator &buffer, ObString &blob, uint64_t &changes)
 {
@@ -244,7 +251,7 @@ int encode_checkpoint(ObPluginVectorIndexAdaptor &adapter, ObVectorIndexRoaringB
   header.delete_bytes_ = roaring64_bitmap_portable_size_in_bytes(visible.delete_bitmap_);
   const int64_t row_bytes = param->dim_ * sizeof(float) + 2 * param->m_ * sizeof(uint32_t) + 64;
   if (OB_FAIL(adapter.get_inc_index_row_cnt(count))) {
-  } else if (count > CHECKPOINT_BYTES / (param->dim_ * sizeof(float))) {
+  } else if (exceeds_vector_budget(count, *param)) {
     ret = OB_SIZE_OVERFLOW;
   } else {
     int64_t capacity = std::min<int64_t>(CHECKPOINT_BYTES,
@@ -262,7 +269,9 @@ int encode_checkpoint(ObPluginVectorIndexAdaptor &adapter, ObVectorIndexRoaringB
         }
         pages[capacity - 1] = 0;
         ret = encode_graph(*adapter.get_incr_data(), header, out, capacity, required, changes);
-        if (OB_SIZE_OVERFLOW == ret && required > capacity && required <= CHECKPOINT_BYTES) {
+        if (OB_SIZE_OVERFLOW == ret && required > CHECKPOINT_BYTES) {
+          adapter.get_incr_data()->checkpoint_oversized_changes_ = changes;
+        } else if (OB_SIZE_OVERFLOW == ret && required > capacity) {
           buffer.reset();
           capacity = required;
           continue;
@@ -367,8 +376,16 @@ int DeltaCheckpoint::capture(ObPluginVectorIndexMgr &manager, ObPluginVectorInde
   auto *txs = server_service<transaction::ObTransService>();
   int64_t missing_count = 0;
   uint64_t changes = 0;
+  const uint64_t observed = ATOMIC_LOAD(&data->checkpoint_changes_);
+  int64_t nodes = 0;
   if (OB_ISNULL(txs)) {
     ret = OB_NOT_INIT;
+  } else if (OB_FAIL(adapter.get_inc_index_row_cnt(nodes))) {
+  } else if (exceeds_vector_budget(nodes, *static_cast<ObVectorIndexParam *>(adapter.get_algo_data()))) {
+    // Skip the two auxiliary scans and buffer allocation for a known oversize
+    // graph. Preserve the previous generation and its saved change counter.
+    data->checkpoint_oversized_changes_ = observed;
+    ret = OB_SIZE_OVERFLOW;
   } else if (OB_FAIL(txs->get_read_snapshot_version(
                  ObTimeUtility::current_time() + config::internal_sql_execute_timeout(), scn))) {
   } else if (OB_FAIL(read_checkpoint_key(adapter, scn, key))) {
@@ -489,7 +506,11 @@ void DeltaCheckpoint::run(ObPluginVectorIndexMgr &manager)
       continue;
     }
     const int64_t since = ATOMIC_LOAD(&data->checkpoint_dirty_since_);
-    const uint64_t pending = ATOMIC_LOAD(&data->checkpoint_changes_) - ATOMIC_LOAD(&data->checkpoint_saved_changes_);
+    const uint64_t changes = ATOMIC_LOAD(&data->checkpoint_changes_);
+    if (changes == data->checkpoint_oversized_changes_) {
+      continue;
+    }
+    const uint64_t pending = changes - ATOMIC_LOAD(&data->checkpoint_saved_changes_);
     const int64_t age_us = ObTimeUtility::fast_current_time() - since;
     if (pending > 0 && (pending >= DIRTY_ROWS || (since > 0 && age_us >= DIRTY_AGE_US))) {
       if (OB_FAIL(capture(manager, adapter))) {
