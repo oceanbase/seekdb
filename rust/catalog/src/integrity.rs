@@ -677,6 +677,12 @@ impl Reader<'_> {
         for rule in rules.iter().filter(|r| r.ev_type != "1") {
             ensure(rule.oid >= first && inserts.insert((rule.ev_class, &rule.rulename)))?;
             let owner = self.require::<Class>(rule.ev_class)?;
+            if rule.ev_action.starts_with(crate::dml_rule::PREFIX) {
+                ensure(matches!(owner.relkind.as_str(), "v" | "r") && owner.relhasrules != 0)?;
+                let (_, refs) = self.rule_definition(rule)?;
+                for dep in crate::dml_rule::dependencies(rule, &refs)? { ensure(edges.remove(&dep))?; }
+                continue;
+            }
             if rule.ev_action.starts_with("STMT ") {
                 ensure(owner.relkind == "r" && owner.relhasrules != 0)?;
                 let (_, deps) = crate::rule::StoredStatementRule::load(self, rule)?;

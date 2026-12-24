@@ -16,6 +16,62 @@ use super::*;
 use crate::rule::InsertAction;
 
 impl CatalogEdit<'_> {
+    pub fn stage_rule(
+        &self,
+        relation: TableName<'_>,
+        name: &str,
+        definition: crate::RuleDefinition<'_>,
+        replace: bool,
+    ) -> Result<(), Error> {
+        check_name(name)?;
+        let crate::RuleDefinition { event, owner: expected, body } = definition;
+        let owner = self.lock_definition(relation, &["r", "v"], catalog_storage::ObjectLockMode::AccessExclusive)?;
+        let w = self.writer();
+        if owner.oid < Oid(crate::FIRST) {
+            return Err(Error::UnsupportedView);
+        }
+        if owner.oid != expected {
+            return Err(Error::InvalidCatalog);
+        }
+        if name == crate::view::RETURN {
+            return Err(Error::UnsupportedView);
+        }
+        let previous = w.read.lookup::<Rewrite>(Oid(2693), &relation_name_key(owner.oid, name))?;
+        if previous.is_some() && !replace {
+            return Err(Error::RuleExists(name.into(), relation.table.into()));
+        }
+        let body = body.try_map_actions(|(name, action)| {
+            let target = self.lock_definition(name, &["r", "p"], catalog_storage::ObjectLockMode::RowExclusive)?;
+            if target.oid != action.target
+                || target.oid < Oid(crate::FIRST)
+                || (owner.relpersistence != "t" && target.relpersistence == "t")
+            {
+                return Err(Error::UnsupportedView);
+            }
+            Ok(action)
+        })?;
+        let instead = body.instead;
+        let (ev_qual, ev_action, refs) = body
+            .encode(owner.oid, event, &w.read.resolver())
+            .map_err(|_| Error::UnsupportedView)?;
+        let (oid, ev_enabled) = match &previous {
+            Some(old) => (old.oid, old.ev_enabled.clone()),
+            None => (w.oid()?, "O".into()),
+        };
+        let rule = Rewrite {
+            oid,
+            rulename: name.into(),
+            ev_class: owner.oid,
+            ev_type: event.rule_code().into(),
+            ev_enabled,
+            is_instead: instead.into(),
+            ev_qual,
+            ev_action: format!("{}{ev_action}", crate::dml_rule::PREFIX),
+        };
+        let deps = crate::dml_rule::dependencies(&rule, &refs)?;
+        self.save_rule(owner, previous, rule, deps)
+    }
+
     pub fn stage_statement_rule(
         &self, source: TableName<'_>, name: &str, replace: bool, action: crate::StatementRule<TableName<'_>>,
     ) -> Result<(), Error> {
@@ -147,7 +203,7 @@ impl CatalogEdit<'_> {
                 if !replace { return Err(Error::RuleExists(name.into(), table.into())); }
                 if old.ev_type == "1" { return Err(Error::UnsupportedView); }
                 previous = Some(old);
-            } else if old.ev_type == event {
+            } else if old.ev_type == event && !old.ev_action.starts_with(crate::dml_rule::PREFIX) {
                 return Err(Error::UnsupportedView);
             }
         }

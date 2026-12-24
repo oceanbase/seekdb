@@ -15,6 +15,7 @@
 //! Render stored definitions with names from the very snapshot that restored
 //! their OIDs and column identities. Never rebind an original SQL spelling.
 use super::{Class, Error, Oid, Operator, Proc, Resolver, Result};
+use query::dml_rule::{OLD, NEW, TARGET};
 use query::{
     ColumnIdentity, ColumnRef, Expr, Function, JoinKind, LiteralForm, LogicalOperator, Predicate, Query,
     RangeTableEntry, SetInput, SortKey, Source, SourceId,
@@ -147,8 +148,41 @@ impl<'s> Resolver<'s, '_> {
         } else {
             let ns = self.reader.require::<Namespace>(owner.relnamespace)?;
             let schema = if crate::temporary_schema(&ns.nspname) { "pg_temp".into() } else { ns.nspname };
-            format!("{}.{}", quote(schema), quote(owner.relname))
+            format!("{}.{}", quote(schema), quote(owner.relname.clone()))
         };
+        if rule.ev_action.starts_with(crate::dml_rule::PREFIX) {
+            let code = rule.ev_type.as_str();
+                use sql_types::postgres::WriteKind;
+                let kind = WriteKind::from_rule_code(code).ok_or(Error::UnsupportedView)?;
+                let event = kind.command_tag();
+                let body = self.reader.write_rule(&rule, &owner)?;
+                let mut out = Definition::new(self, None);
+                out.pretty = pretty;
+                out.show_operators = true;
+                let mut fields = BTreeMap::new();
+                for field in self.reader.attributes(owner.oid)?.into_iter().filter(|a| a.attisdropped == 0) {
+                    let id = crate::rule::rule_column(&owner, &field);
+                    let name = quote(field.attname);
+                    fields.insert((OLD.0, id), format!("old.{name}"));
+                    fields.insert((NEW.0, id), format!("new.{name}"));
+                }
+                out.rule_fields = Some(fields);
+                let condition = match &body.condition {
+                    Some(expr) => format!(" WHERE {}", out.expr(expr)?),
+                    None => String::new(),
+                };
+                let mut actions = Vec::new();
+                for action in &body.actions {
+                    actions.push(out.rule_action(action, kind == WriteKind::Update)?);
+                }
+                let action = match actions.as_slice() {
+                    [] => " NOTHING;".to_owned(),
+                    [one] => format!(" {one};"),
+                    _ => format!(" ({});", actions.join("; ")),
+                };
+                let instead = if body.instead { " INSTEAD" } else { "" };
+                return Ok(Some(format!("CREATE RULE {} AS\n    ON {event} TO {target}{condition} DO{instead} {action}", quote(rule.rulename))));
+        }
         if rule.ev_action.starts_with("STMT ") {
             use crate::StatementAction::*;
             let (action, _) = crate::rule::StoredStatementRule::load(self.reader, &rule)?;
@@ -759,6 +793,7 @@ fn trigger_image(range: query::RelationIndex) -> Result<&'static str> {
 }
 
 struct Definition<'a, 's, 'p> {
+    rule_fields: Option<BTreeMap<(usize, u64), String>>,
     resolver: Resolver<'s, 'p>,
     scopes: Vec<&'a Query<'a>>,
     joins: Vec<JoinNames>,
@@ -802,7 +837,7 @@ fn names<T: AsRef<[u8]>>(items: &[T]) -> Result<String> {
 
 impl<'a, 's, 'p> Definition<'a, 's, 'p> {
     fn new(resolver: Resolver<'s, 'p>, fields: Option<&'a BTreeMap<u64, String>>) -> Self {
-        Self { resolver, fields, scopes: Vec::new(), joins: Vec::new(), windows: Vec::new(), columns: BTreeMap::new(), pretty: false, keep_predicate_parens: false, rebind: false, expand_rows: false, show_operators: false, write_params: None, write_range: None, trigger_type: None, plan_aliases: None, expand_outputs: false, input_labels: None, unqualified_range: None, target_member: None }
+        Self { resolver, fields, rule_fields: None, scopes: Vec::new(), joins: Vec::new(), windows: Vec::new(), columns: BTreeMap::new(), pretty: false, keep_predicate_parens: false, rebind: false, expand_rows: false, show_operators: false, write_params: None, write_range: None, trigger_type: None, plan_aliases: None, expand_outputs: false, input_labels: None, unqualified_range: None, target_member: None }
     }
 
     fn select(&mut self, q: &'a Query<'a>, labels: Option<&[query::TargetEntry<'_>]>) -> Result<String> {
@@ -1293,7 +1328,91 @@ impl<'a, 's, 'p> Definition<'a, 's, 'p> {
         }
     }
 
+    fn rule_action(&mut self, action: &'a crate::RuleAction, update_event: bool) -> Result<String> {
+        use query::BoundWrite;
+        let relation = self.resolver.relation_label(action.target)?.ok_or(Error::InvalidCatalog)?;
+        let fields = self.rule_fields.as_mut().ok_or(Error::InvalidCatalog)?;
+        fields.retain(|(slot, _), _| *slot != TARGET.0);
+        for f in self.resolver.reader.attributes(action.target)?.into_iter().filter(|f| f.attisdropped == 0) {
+            fields.insert((TARGET.0, f._id.try_into()?), sql_types::postgres::identifier::quote(f.attname));
+        }
+        let (mut sql, filter) = match &action.statement {
+            BoundWrite::Insert { rows, .. } => {
+                let first = rows.first().ok_or(Error::InvalidCatalog)?;
+                if first.is_empty() {
+                    return Ok(format!("INSERT INTO {relation} DEFAULT VALUES"));
+                }
+                let (names, values) = self.rule_assignments(first)?;
+                let prefix = format!("INSERT INTO {relation} ({})", names.join(", "));
+                if !update_event && rows.len() == 1 && !first.iter().any(|a| matches!(a.value, query::AssignmentValue::Default)) {
+                    return Ok(format!("{prefix}  SELECT {}", values.join(",\n            ")));
+                }
+                let mut tuples = vec![format!("({})", values.join(", "))];
+                for row in &rows[1..] {
+                    let (_, values) = self.rule_assignments(row)?;
+                    tuples.push(format!("({})", values.join(", ")));
+                }
+                return Ok(format!("{prefix}\n  VALUES {}", tuples.join(", ")));
+            }
+            BoundWrite::Update { assignments, filter } => {
+                let (names, values) = self.rule_assignments(assignments)?;
+                let pairs = names.iter().zip(values).map(|(n, v)| format!("{n} = {v}")).collect::<Vec<_>>();
+                (format!("UPDATE {relation} SET {}", pairs.join(", ")), filter)
+            }
+            BoundWrite::Delete { filter } => (format!("DELETE FROM {relation}"), filter),
+        };
+        if !filter.is_empty() {
+            let tests = filter.iter().map(|p| self.predicate(p)).collect::<Result<Vec<_>>>()?;
+            sql.push_str(&format!(" WHERE {}", tests.join(" AND ")));
+        }
+        Ok(sql)
+    }
+
+    fn rule_assignments(&mut self, row: &'a [query::Assignment]) -> Result<(Vec<String>, Vec<String>)> {
+        use query::AssignmentValue;
+        let mut names = Vec::new();
+        let mut values = Vec::new();
+        for assignment in row {
+            let name = self.rule_fields.as_ref()
+                .and_then(|f| f.get(&(TARGET.0, assignment.column.0)))
+                .ok_or(Error::InvalidCatalog)?.clone();
+            match &assignment.value {
+                AssignmentValue::Partial(changes) => {
+                    for change in changes {
+                        let mut target = name.clone();
+                        for step in &change.path {
+                            use sql_types::postgres::AssignmentStep;
+                            match step {
+                                AssignmentStep::Element { index, .. } => target.push_str(&format!("[{}]", self.expr(index)?)),
+                                AssignmentStep::Subscripts { spec, bounds, .. } if !spec.is_slice() => {
+                                    for index in bounds { target.push_str(&format!("[{}]", self.expr(index)?)); }
+                                }
+                                _ => return Err(Error::UnsupportedView),
+                            }
+                        }
+                        names.push(target);
+                        values.push(self.expr(&change.value)?);
+                    }
+                }
+                AssignmentValue::Default => {
+                    names.push(name);
+                    values.push("DEFAULT".into());
+                }
+                AssignmentValue::Scalar(expr) => {
+                    names.push(name);
+                    values.push(self.expr(expr)?);
+                }
+            }
+        }
+        Ok((names, values))
+    }
+
     fn column(&mut self, c: &ColumnRef, levels: usize) -> Result<String> {
+        if let Some(fields) = &self.rule_fields {
+            let ColumnRef::Column(var) = c else { return Err(Error::InvalidCatalog) };
+            let id = var.catalog_id().ok_or(Error::InvalidCatalog)?;
+            return fields.get(&(var.relation.0, id.0)).cloned().ok_or(Error::InvalidCatalog);
+        }
         if let (Some(inputs), ColumnRef::Column(var)) = (self.input_labels, c) {
             if let ColumnIdentity::Output(slot) = var.identity {
                 if self.scopes.len() == levels + 1 {

@@ -38,6 +38,12 @@ impl<S: catalog_storage::SchemaChange> Ddl<'_, S> {
         self.execute(|catalog| Ok(catalog.stage_alter_view(name, change)?))
     }
 
+    pub fn create_dml_rule(
+        &self, source: TableName<'_>, name: &str, replace: bool, rule: catalog::RuleDefinition<'_>,
+    ) -> error::Result<()> {
+        self.execute(|catalog| Ok(catalog.stage_rule(source, name, rule, replace)?))
+    }
+
     pub fn create_statement_rule(
         &self, source: TableName<'_>, name: &str, replace: bool, rule: catalog::StatementRule<TableName<'_>>,
     ) -> error::Result<()> {

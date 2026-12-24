@@ -1,0 +1,137 @@
+// Copyright (c) 2026 OceanBase.
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+//! DML rules persist bound statements. Resolve names, defaults and grants
+//! on the statement snapshot, independently of the current search path.
+use super::*;
+use query::{codec::References, dml_rule::Action, DmlRule};
+use sql_types::postgres::WriteKind;
+
+/// Keep each resolved target name beside the OID we must recheck under lock.
+pub struct RuleDefinition<'a> {
+    pub event: WriteKind,
+    pub owner: Oid,
+    pub body: DmlRule<(TableName<'a>, Action)>,
+}
+
+pub type WriteRule = query::DmlRule<RuleAction>;
+
+pub struct RuleAction {
+    pub owner: Oid,
+    pub view: Option<Oid>,
+    pub target: Oid,
+    pub schema: String,
+    pub name: String,
+    pub statement: query::BoundWrite,
+}
+
+pub(crate) fn dependencies(rule: &Rewrite, refs: &References) -> Result<Vec<DependencyEdge>> {
+    let dependent = ObjectAddress::rule(rule.oid);
+    let mut edges = DependencyEdge::references(dependent, refs, None)?;
+    edges.push(DependencyEdge {
+        dependent,
+        referenced: ObjectAddress::relation(rule.ev_class),
+        kind: DependencyKind::Auto,
+    });
+    Ok(edges)
+}
+
+impl Reader<'_> {
+    pub(crate) fn rule_definition(self, rule: &Rewrite) -> Result<(DmlRule<Action>, References)> {
+        if rule.ev_enabled != "O" {
+            return Err(Error::InvalidCatalog);
+        }
+        let event = WriteKind::from_rule_code(&rule.ev_type).ok_or(Error::InvalidCatalog)?;
+        DmlRule::decode(
+            rule.ev_class,
+            event,
+            rule.is_instead != 0,
+            &rule.ev_qual,
+            rule.ev_action.strip_prefix(PREFIX).ok_or(Error::InvalidCatalog)?,
+            &self.resolver(),
+        )
+        .map_err(|_| Error::InvalidCatalog)
+    }
+
+    pub(crate) fn write_rule(self, rule: &Rewrite, owner: &Class) -> Result<WriteRule> {
+        let (def, _) = self.rule_definition(rule)?;
+        def.try_map_actions(|action| {
+            let target = self.require::<Class>(action.target)?;
+            if !matches!(target.relkind.as_str(), "r" | "p") {
+                return Err(Error::InvalidCatalog);
+            }
+            Ok(RuleAction {
+                owner: owner.relowner,
+                view: (owner.relkind == "v").then_some(owner.oid),
+                target: target.oid,
+                schema: self.require::<Namespace>(target.relnamespace)?.nspname,
+                name: target.relname,
+                statement: action.statement,
+            })
+        })
+    }
+}
+
+pub(crate) const PREFIX: &str = "DML ";
+
+impl RowRule {
+    pub(crate) fn expands(&self, reader: Reader<'_>, event: &str, shared: bool) -> Result<bool> {
+        let Some(dest) = &self.target else { return Ok(false) };
+        if event == "4" || self.paths.iter().any(|p| !p.assignment.path.is_empty()) {
+            return Ok(false);
+        }
+        Ok(shared || reader.require::<Class>(dest.oid)?.relhasrules != 0)
+    }
+
+    // Fast projection rules use separate OLD / NEW flags on their scalar
+    // expressions. Restore the event slots when a target has rules of its own.
+    pub(crate) fn into_dml(self, reader: Reader<'_>) -> Result<WriteRule> {
+        let dest = self.target.ok_or(Error::InvalidCatalog)?;
+        let attrs = reader.attributes(dest.oid)?;
+        let mut rows = Vec::new();
+        let mut fields = self.fields.into_iter();
+        if dest.columns.is_empty() {
+            return Err(Error::InvalidCatalog);
+        }
+        while fields.len() != 0 {
+            let mut row = Vec::new();
+            for &id in &dest.columns {
+                let (old, mut expr) = fields.next().ok_or(Error::InvalidCatalog)?;
+                expr.substitute_columns(&mut |mut var, _| {
+                    var.relation = if old { query::dml_rule::OLD } else { query::dml_rule::NEW };
+                    Some(query::Expr::Column(query::ColumnRef::Column(var)))
+                });
+                let attr = attrs.iter().find(|a| a._id as u64 == id).ok_or(Error::InvalidCatalog)?;
+                row.push(query::Assignment {
+                    column: query::CatalogColumnId(id),
+                    target_type: attr.type_ref(reader)?,
+                    value: query::AssignmentValue::Scalar(expr),
+                });
+            }
+            rows.push(row);
+        }
+        Ok(DmlRule {
+            instead: self.instead,
+            condition: None,
+            actions: vec![RuleAction {
+                owner: dest.owner,
+                view: None,
+                target: dest.oid,
+                schema: dest.schema,
+                name: dest.table,
+                statement: query::BoundWrite::Insert { rows, on_conflict_do_nothing: false },
+            }],
+        })
+    }
+}

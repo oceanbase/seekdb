@@ -240,10 +240,10 @@ impl CatalogEdit<'_> {
 }
 
 impl Writer<'_> {
-    /// The dependency closure may already have removed checks or indexes
+    /// The dependency closure may already have removed checks, rules or indexes
     /// from a locked relation. Publish the new layout over those edits.
     pub(super) fn layout_base(self, locked: &Class) -> Result<Class, Error> {
-        if locked.relchecks == 0 && locked.relkind != "p" {
+        if locked.relchecks == 0 && locked.relhasrules == 0 && locked.relkind != "p" {
             return Ok(locked.clone());
         }
         self.read.require::<Class>(locked.oid)

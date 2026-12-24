@@ -1310,6 +1310,14 @@ impl Resolver<'_, '_> {
         Ok(query::VirtualColumns::new(expressions))
     }
 
+    fn event_rules(self, oid: Oid, event: &str) -> Result<(Vec<Rewrite>, bool)> {
+        let mut rules = self.reader.children::<Rewrite>(Oid(2693), oid)?;
+        rules.retain(|r| r.ev_type == event && r.ev_enabled == "O");
+        rules.sort_by(|a, b| a.rulename.cmp(&b.rulename));
+        let shared = rules.iter().any(|r| r.ev_action.starts_with(crate::dml_rule::PREFIX));
+        Ok((rules, shared))
+    }
+
     pub fn row_rules(self, oid: Oid, event: crate::TriggerEvent) -> Result<Vec<crate::RowRule>> {
         let mut actions = Vec::new();
         let code = match event {
@@ -1318,10 +1326,32 @@ impl Resolver<'_, '_> {
             crate::TriggerEvent::Insert => "3",
             crate::TriggerEvent::Truncate => return Ok(actions),
         };
-        for rule in self.reader.children::<Rewrite>(Oid(2693), oid)? {
-            if rule.ev_type == code && rule.ev_enabled == "O"
-                && rule.ev_action.starts_with("ROW ") {
-                actions.push(crate::rule::StoredRowRule::load(self.reader, &rule)?.0);
+        let (rules, shared) = self.event_rules(oid, code)?;
+        for rule in rules {
+            if rule.ev_action.starts_with("ROW ") {
+                let action = crate::rule::StoredRowRule::load(self.reader, &rule)?.0;
+                if !action.expands(self.reader, code, shared)? {
+                    actions.push(action);
+                }
+            }
+        }
+        Ok(actions)
+    }
+}
+
+impl Resolver<'_, '_> {
+    pub fn dml_rules(self, oid: Oid, event: query::WriteKind) -> Result<Vec<crate::WriteRule>> {
+        let owner = self.reader.require::<Class>(oid)?;
+        let (rules, shared) = self.event_rules(oid, event.rule_code())?;
+        let mut actions = Vec::new();
+        for rule in rules {
+            if rule.ev_action.starts_with(crate::dml_rule::PREFIX) {
+                actions.push(self.reader.write_rule(&rule, &owner)?);
+            } else if rule.ev_action.starts_with("ROW ") {
+                let row = crate::rule::StoredRowRule::load(self.reader, &rule)?.0;
+                if row.expands(self.reader, &rule.ev_type, shared)? {
+                    actions.push(row.into_dml(self.reader)?);
+                }
             }
         }
         Ok(actions)
