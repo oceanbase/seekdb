@@ -363,8 +363,7 @@ impl Invocation<'_, '_> {
                     parser::NodeKind::Merge => "MERGE",
                     _ => "a write",
                 },
-                crate::Statement::Ddl(crate::DdlStatement::AlterTable { .. }) => "ALTER TABLE",
-                crate::Statement::Ddl(crate::DdlStatement::CommentFunction(..) | crate::DdlStatement::CommentDomain(..)) => "COMMENT",
+                crate::Statement::Ddl(command) => command.restricted_write_label(),
                 _ => "a utility command",
             };
             if self.caller_snapshot.is_some() {
@@ -698,7 +697,7 @@ impl Statements for Invocation<'_, '_> {
                 .set_constraints(pending, &names, deferred)?;
                 Ok(0)
             }
-            crate::Statement::Ddl(crate::DdlStatement::Block(language, body, span)) => {
+            crate::Statement::Ddl(command) if let Some((language, body, span)) = command.inline_block() => {
                 self.session
                     .with_block_depth(|| {
                         self.session.run_inline(

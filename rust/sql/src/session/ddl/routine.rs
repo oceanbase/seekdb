@@ -651,7 +651,7 @@ impl Session {
                             }
                         })?;
                     }
-                    crate::Statement::Ddl(crate::DdlStatement::CreateAs(creation)) => {
+                    crate::Statement::Ddl(ref command) if let Some(creation) = command.creation() => {
                         // Validate without creating the target or running the source.
                         crate::session::plan_read(&access, env.ddl_query(creation.query()), binding::state::Parameters::Simple,
                             crate::select::ScanParameters::Describe)?;

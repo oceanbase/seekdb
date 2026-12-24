@@ -13,7 +13,7 @@
 // limitations under the License.
 
 use crate::command::ColumnChange;
-use crate::command::Command;
+use crate::command::Operation;
 use parser::TableReference;
 use parser::{
     AlterColumnDeclarationSyntax, AlterColumnMutationSyntax, AlterTableOptionSyntax, IndexKind,
@@ -111,8 +111,8 @@ impl<'a> AlterTable<'a> {
     pub(crate) fn single(
         table: TableReference<'a>,
         command: AlterTableCmd<'a>,
-    ) -> Command<'a> {
-        Command::AlterTable {
+    ) -> Operation<'a> {
+        Operation::AlterTable {
             table,
             actions: Self {
                 origin: AlterOrigin::Table,
@@ -146,7 +146,7 @@ impl<'a> AlterTable<'a> {
     }
 }
 
-pub(crate) fn prepare(node: &Node) -> error::Result<Command<'_>> {
+pub(crate) fn prepare(node: &Node) -> error::Result<Operation<'_>> {
     let alter = node.alter_table().ok_or_else(sql_error::unsupported)?;
     if !alter.hints.is_empty() || alter.actions.is_empty() {
         return Err(sql_error::unsupported());
@@ -179,7 +179,7 @@ pub(crate) fn prepare(node: &Node) -> error::Result<Command<'_>> {
         commands.push(command);
     }
     commands.sort_by_key(AlterTableCmd::pass);
-    Ok(Command::AlterTable {
+    Ok(Operation::AlterTable {
         table,
         actions: AlterTable {
             origin: AlterOrigin::Table,

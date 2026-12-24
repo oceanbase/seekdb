@@ -93,10 +93,9 @@ impl Session {
             )?;
             return Ok(ScalarValue::NULL);
         }
-        let crate::Statement::Ddl(command @ crate::DdlStatement::CreateAs(_)) =
-            parsed.classify()?
-        else {
-            return Err(sql_error::unsupported());
+        let command = match parsed.classify()? {
+            crate::Statement::Ddl(command) if command.creation().is_some() => command,
+            _ => return Err(sql_error::unsupported()),
         };
         if volatility != sql_types::postgres::routines::Volatility::Volatile {
             return Err(sql_error::Diagnostic::error(

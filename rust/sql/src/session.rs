@@ -823,7 +823,7 @@ impl Session {
             Statement::Session(SessionCommand::ShowParameter(name)) => {
                 (Vec::new(), self.show_parameter(name)?.0)
             }
-            Statement::Ddl(crate::DdlStatement::CreateAs(creation)) if count == 0 && let Some(options) = creation.explain() => {
+            Statement::Ddl(command) if count == 0 && let Some(options) = command.creation().and_then(|c| c.explain()) => {
                 (Vec::new(), explain::plan_columns(options))
             }
             Statement::Session(SessionCommand::Execute { name, args, explain: None }) if count == 0 => {
@@ -1231,7 +1231,7 @@ impl Session {
                         self.emit_rows(rows, &mut emit)
                     }
                     _ if explain.is_some() => Err(sql_error::unsupported()),
-                    Statement::Ddl(command @ crate::DdlStatement::CreateAs(_)) if values.is_empty() => {
+                    Statement::Ddl(command) if values.is_empty() && command.creation().is_some() => {
                         self.ddl(command, &parsed)
                     }
                     Statement::Write(write) => {

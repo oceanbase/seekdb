@@ -13,7 +13,8 @@
 // limitations under the License.
 
 //! Requirements inspected before opening a transaction or staging any changes.
-use crate::{table::alter::AlterTableCmd, Command};
+use super::{Command, Operation};
+use crate::table::alter::AlterTableCmd;
 use parser::TableReference;
 use sql_error::{Diagnostic, SqlState};
 
@@ -38,24 +39,48 @@ impl DatabaseAccess<'_> {
 }
 
 impl<'sql> Command<'sql> {
+    /// Describing or validating a query-backed creation does not execute it.
+    pub fn creation(&self) -> Option<&super::CreateAs<'sql>> {
+        match &self.0 {
+            Operation::CreateAs(creation) => Some(creation),
+            _ => None,
+        }
+    }
+
+    /// PL executes a nested DO with the caller's block depth and notices.
+    pub fn inline_block(&self) -> Option<(Option<&'sql [u8]>, &'sql [u8], parser::Span)> {
+        match self.0 {
+            Operation::Block(language, source, span) => Some((language, source, span)),
+            _ => None,
+        }
+    }
+
+    pub fn restricted_write_label(&self) -> &'static str {
+        match self.0 {
+            Operation::AlterTable { .. } => "ALTER TABLE",
+            Operation::CommentFunction(..) | Operation::CommentDomain(..) => "COMMENT",
+            _ => "a utility command",
+        }
+    }
+
     pub fn database_access(&self) -> error::Result<Option<DatabaseAccess<'sql>>> {
-        match self {
-            Self::RenameDatabase(name, _) if *name == catalog::DEFAULT_DATABASE => Err(sql_error::unsupported()),
-            Self::RenameDatabase(name, _) => Ok(Some(DatabaseAccess::Rename(name))),
-            Self::DropDatabase { name, force, .. } => Ok(Some(DatabaseAccess::Drop { name, force: *force })),
+        match &self.0 {
+            Operation::RenameDatabase(name, _) if *name == catalog::DEFAULT_DATABASE => Err(sql_error::unsupported()),
+            Operation::RenameDatabase(name, _) => Ok(Some(DatabaseAccess::Rename(name))),
+            Operation::DropDatabase { name, force, .. } => Ok(Some(DatabaseAccess::Drop { name, force: *force })),
             _ => Ok(None),
         }
     }
 
     pub fn schema_scope(&self) -> Option<(&'sql str, Option<&'sql str>)> {
-        match self {
-            Self::CreateSchema { name, owner, .. } => Some((name, *owner)),
+        match &self.0 {
+            Operation::CreateSchema { name, owner, .. } => Some((name, *owner)),
             _ => None,
         }
     }
 
     pub fn concurrent_detach(&self) -> Option<(TableReference<'sql>, TableReference<'sql>)> {
-        let Self::AlterTable { table, actions } = self else { return None };
+        let Operation::AlterTable { table, actions } = &self.0 else { return None };
         let [AlterTableCmd::Partition { child, action: parser::PartitionAction::Concurrent }] =
             actions.commands.as_slice()
         else {
@@ -68,25 +93,25 @@ impl<'sql> Command<'sql> {
         if !active {
             return Ok(());
         }
-        let message = match self {
-            Self::DropRelations(drop) => return drop.check_transaction_block(active),
-            Self::CreateIndex(index) if index.concurrently => {
+        let message = match &self.0 {
+            Operation::DropRelations(drop) => return drop.check_transaction_block(active),
+            Operation::CreateIndex(index) if index.concurrently => {
                 "CREATE INDEX CONCURRENTLY cannot run inside a transaction block"
             }
-            Self::Maintenance { vacuum: true, .. } => "VACUUM cannot run inside a transaction block",
-            Self::ReindexRelation { concurrently: true, .. } => {
+            Operation::Maintenance { vacuum: true, .. } => "VACUUM cannot run inside a transaction block",
+            Operation::ReindexRelation { concurrently: true, .. } => {
                 "REINDEX CONCURRENTLY cannot run inside a transaction block"
             }
-            Self::ReindexSchema(_) => "REINDEX SCHEMA cannot run inside a transaction block",
-            Self::CreateDatabase { .. } | Self::DropDatabase { .. } => "transaction is in progress",
+            Operation::ReindexSchema(_) => "REINDEX SCHEMA cannot run inside a transaction block",
+            Operation::CreateDatabase { .. } | Operation::DropDatabase { .. } => "transaction is in progress",
             _ => return Ok(()),
         };
         Err(Diagnostic::error(SqlState::ACTIVE_SQL_TRANSACTION, message).into())
     }
 
     pub fn check_nested(&self) -> error::Result<()> {
-        use Command::*;
-        match self {
+        use Operation::*;
+        match &self.0 {
             CreateIndex(index) if index.concurrently => {
                 return Err(sql_error::Diagnostic::error(
                     sql_error::SqlState::ACTIVE_SQL_TRANSACTION,
@@ -130,21 +155,21 @@ impl<'sql> Command<'sql> {
     /// path and must reject references to them. Ordinary view definitions
     /// resolve only catalog relations, even when a transition table shadows one.
     pub fn uses_transition_tables(&self) -> bool {
-        matches!(self, Self::CreateAs(_))
+        self.creation().is_some()
     }
 
-    pub fn plan_only(&self) -> bool {
-        matches!(self, Self::CreateAs(command) if command.plan_only())
+    pub(super) fn plan_only(&self) -> bool {
+        self.creation().is_some_and(super::CreateAs::plan_only)
     }
 
     pub fn check_read_only(&self) -> error::Result<()> {
         // A DO block can contain only reads. Each nested operation is checked separately.
-        let label = match self {
-            Self::Block(..) => return Ok(()),
+        let label = match &self.0 {
+            Operation::Block(..) => return Ok(()),
             _ if self.plan_only() => return Ok(()),
-            Self::CreateAs(_) => Some("CREATE TABLE AS"),
-            Self::CreateTable(_) | Self::CreatePartition { .. } => Some("CREATE TABLE"),
-            Self::DropRelations(drop) => drop.read_only_tag(),
+            Operation::CreateAs(_) => Some("CREATE TABLE AS"),
+            Operation::CreateTable(_) | Operation::CreatePartition { .. } => Some("CREATE TABLE"),
+            Operation::DropRelations(drop) => drop.read_only_tag(),
             _ => None,
         };
         Err(label.map_or_else(|| error::transaction::Failure::ReadOnly.into(), sql_error::read_only))
@@ -153,20 +178,20 @@ impl<'sql> Command<'sql> {
     /// SQL routines allow a smaller set of utility commands than PL blocks.
     /// Use the same decision when checking the body and when it runs.
     pub fn allowed_in_sql_body(&self) -> bool {
-        match self {
-            Self::RoleMembership(_) => true,
-            Self::Type(command) => command.allowed_in_function(),
+        match &self.0 {
+            Operation::RoleMembership(_) => true,
+            Operation::Type(command) => command.allowed_in_function(),
             _ => false,
         }
     }
 
     pub fn creates_temporary_type(&self) -> bool {
-        matches!(self, Self::Type(command) if command.creates_temporary_type())
+        matches!(&self.0, Operation::Type(command) if command.creates_temporary_type())
     }
 
     pub fn needs_temporary_namespace(&self) -> bool {
-        use Command::*;
-        let target = match self {
+        use Operation::*;
+        let target = match &self.0 {
             CreateTable(table) => Some(table.target),
             Type(command) => command.creation_target(),
             CreateTyped(target, _) => Some(*target),
@@ -189,9 +214,9 @@ impl<'sql> Command<'sql> {
         !self.plan_only() && target.is_some_and(|target| target.schema == Some(b"pg_temp"))
     }
 
-    pub fn on_commit(&self) -> Option<(TableReference<'sql>, bool, parser::OnCommit)> {
-        use Command::*;
-        match self {
+    pub(super) fn on_commit(&self) -> Option<(TableReference<'sql>, bool, parser::OnCommit)> {
+        use Operation::*;
+        match &self.0 {
             CreateTable(table) => Some((table.target, table.if_not_exists, table.on_commit)),
             CreateAs(command) => Some((command.target, command.if_not_exists, command.on_commit())),
             CreatePartition { target, on_commit, .. } => Some((*target, false, *on_commit)),

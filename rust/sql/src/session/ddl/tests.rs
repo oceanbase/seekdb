@@ -916,12 +916,13 @@ fn removing_an_index_fences_old_writes_and_reclaims_its_tablet_after_recovery() 
         instance.maintain(pinned.version()).unwrap();
 
         let drop_index = |sql: &[u8]| {
-            let bounds = crate::StackBounds { low: 0, high: usize::MAX };
-            let parsed = crate::statement::parse_postgres(sql, bounds, Default::default())
-                .unwrap_or_else(|error| panic!("{}", error.description));
-            let crate::statement::Statement::Ddl(crate::DdlStatement::DropRelations(command)) = parsed.classify().unwrap() else {
-                panic!("expected DROP INDEX");
-            };
+            let parsed = parser::parse(
+                sql,
+                crate::statement::postgres_mode(Default::default()),
+                parser::ParseMode::Sql,
+                parser::StackBounds { low: 0, high: usize::MAX },
+            ).unwrap_or_else(|error| panic!("{}", error.diagnostic.detail));
+            let command = ::ddl::DropRelations::parse(parsed.root()).unwrap().expect("DROP INDEX");
             run_ddl(&instance, |ddl| command.execute(&ddl, |_| panic!("unexpected notice")))
         };
 

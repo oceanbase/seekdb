@@ -13,7 +13,7 @@
 // limitations under the License.
 
 //! Execute one command inside the caller's transaction. A retry must lower a fresh command.
-use super::{table_name, Command};
+use super::{table_name, Command, Operation};
 use crate::host::*;
 use crate::notices::*;
 use crate::routine::{support, trigger};
@@ -35,7 +35,7 @@ impl<'sql> Command<'sql> {
         S: SchemaChange,
         R: Effects + Routines + index::Binding,
     {
-        use Command::*;
+        use Operation::*;
         let plan_only = self.plan_only();
         let action = self.on_commit();
         let lookup = |target| -> error::Result<Option<catalog::Oid>> {
@@ -57,7 +57,7 @@ impl<'sql> Command<'sql> {
             }
             Ok(())
         };
-        let tag = match self {
+        let tag = match self.0 {
             Statistics(command) => {
                 runtime.with_resolver(|resolver| statistics::execute(runtime, ddl, resolver, command, notices))?
             }

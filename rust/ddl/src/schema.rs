@@ -12,7 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use crate::command::Command;
+use crate::command::{Command, Operation};
 use crate::Ddl;
 use crate::notices::Notices;
 use crate::host::Effects;
@@ -72,13 +72,13 @@ pub(crate) fn create<'sql>(
     ordered.sort_by_key(|(order, _)| *order);
     let mut references = Vec::new();
     for (_, node) in ordered {
-        let command = crate::command::prepare(node, source)?
+        let command = crate::command::lower(node, source)?
             .ok_or_else(sql_error::unsupported)?;
-        if matches!(&command, Command::CreateIndex(index) if index.concurrently) {
+        if matches!(&command, Operation::CreateIndex(index) if index.concurrently) {
             return Err(Diagnostic::error(SqlState::ACTIVE_SQL_TRANSACTION,
                 "CREATE INDEX CONCURRENTLY cannot run inside a transaction block").into());
         }
-        if let Command::CreateTable(table) = command {
+        if let Operation::CreateTable(table) = command {
             let child = table.target;
             if child.schema == Some(b"pg_temp") {
                 return Err(Diagnostic::error(SqlState::INVALID_TABLE_DEFINITION,
@@ -90,7 +90,7 @@ pub(crate) fn create<'sql>(
                 references.push((child, keys));
             }
         } else {
-            runtime.nested(command, notices)?;
+            runtime.nested(Command(command), notices)?;
         }
     }
     // Both ends of a foreign key (including cycles) and all referenced

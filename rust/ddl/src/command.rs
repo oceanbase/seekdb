@@ -18,13 +18,14 @@ mod requirements;
 pub use requirements::DatabaseAccess;
 
 use crate::DropBehavior;
-pub use crate::view::{as_query::CreateAs, rule::RowRule};
+pub use crate::view::as_query::CreateAs;
+use crate::view::rule::RowRule;
 use crate::table::{alter, create, options};
 use crate::index::CreateIndex;
-pub use crate::table::create::CreateTable;
-pub use crate::table::alter::AlterTable;
-pub use crate::types::command::TypeCommand;
-pub use crate::sequence::Sequence;
+pub(crate) use crate::table::create::CreateTable;
+use crate::table::alter::AlterTable;
+use crate::types::command::TypeCommand;
+use crate::sequence::Sequence;
 use parser::{Node, NodeKind, TableMutationSyntax, TableNameSyntax, TableReference};
 
 pub fn target_names(nodes: &[Node]) -> Vec<TableReference<'_>> {
@@ -47,7 +48,11 @@ pub struct QuerySource<'sql> {
     pub source: &'sql [u8],
 }
 
-pub enum Command<'sql> {
+/// A prepared DDL statement. SQL may inspect execution requirements but
+/// cannot construct operations or override object-specific validation.
+pub struct Command<'sql>(pub(crate) Operation<'sql>);
+
+pub(crate) enum Operation<'sql> {
     Policy(parser::TableNameSyntax<'sql>, parser::PolicyAction<'sql>, &'sql [u8]),
     Privileges(parser::RelationPrivileges<'sql>),
     Support(parser::SupportSyntax<'sql>),
@@ -182,33 +187,37 @@ pub(crate) enum ColumnChange<'sql> {
 
 /// Resolve the native DDL shape before invoking the catalog publisher.
 pub fn prepare<'a>(node: &'a Node, source: &'a [u8]) -> error::Result<Option<Command<'a>>> {
+    Ok(lower(node, source)?.map(Command))
+}
+
+pub(crate) fn lower<'a>(node: &'a Node, source: &'a [u8]) -> error::Result<Option<Operation<'a>>> {
     if let Some((creation, options)) = node.explained_creation() {
-        let mut command = prepare(creation, source)?;
-        let Some(Command::CreateAs(creation)) = &mut command else {
+        let mut command = lower(creation, source)?;
+        let Some(Operation::CreateAs(creation)) = &mut command else {
             return Err(sql_error::unsupported());
         };
         creation.explain = Some(options);
         return Ok(command);
     }
     if let Some(command) = crate::DropRelations::parse(node)? {
-        return Ok(Some(Command::DropRelations(command)));
+        return Ok(Some(Operation::DropRelations(command)));
     }
     if let Some((name, elements)) = node.type_statement() {
-        return Ok(Some(Command::Type(TypeCommand::prepare(node, name.into(), elements)?)));
+        return Ok(Some(Operation::Type(TypeCommand::prepare(node, name.into(), elements)?)));
     }
     let ddl = match node.kind() {
         NodeKind::PgCreateStatistics | NodeKind::PgDropStatistics
         | NodeKind::PgCommentStatistics | NodeKind::PgAlterStatistics =>
-            Command::Statistics(node.statistics_command().ok_or_else(sql_error::syntax)?),
+            Operation::Statistics(node.statistics_command().ok_or_else(sql_error::syntax)?),
         NodeKind::PgCreatePublication | NodeKind::PgDropPublication => return Err(sql_error::unsupported()),
         NodeKind::CreatePolicy | NodeKind::RowSecurity | NodeKind::DropPolicy => {
             let (name, action) = node.row_security().ok_or_else(sql_error::syntax)?;
-            Command::Policy(name, action, source)
+            Operation::Policy(name, action, source)
         }
         NodeKind::PgGrant | NodeKind::PgRevoke =>
-            Command::Privileges(node.relation_privileges().ok_or_else(sql_error::syntax)?),
+            Operation::Privileges(node.relation_privileges().ok_or_else(sql_error::syntax)?),
         NodeKind::PgGrantMembers | NodeKind::PgRevokeMembers =>
-            Command::RoleMembership(node.pg_role_membership().ok_or_else(sql_error::syntax)?),
+            Operation::RoleMembership(node.pg_role_membership().ok_or_else(sql_error::syntax)?),
         NodeKind::PgCreateRole | NodeKind::PgCreateUser | NodeKind::PgAlterRole => {
             let name = std::str::from_utf8(node.as_text())?;
             let syntax = node.role_definition().ok_or_else(sql_error::syntax)?;
@@ -226,9 +235,9 @@ pub fn prepare<'a>(node: &'a Node, source: &'a [u8]) -> error::Result<Option<Com
                 password: None,
             };
             if node.kind() == NodeKind::PgAlterRole {
-                Command::AlterRole { name, options, password: syntax.password }
+                Operation::AlterRole { name, options, password: syntax.password }
             } else {
-                Command::CreateRole {
+                Operation::CreateRole {
                     sysid: syntax.sysid, password: syntax.password,
                     definition: catalog::RoleDefinition {
                         name, options, self_grant: Default::default(), admins: syntax.admins, members: syntax.members, parents: syntax.parents,
@@ -239,11 +248,11 @@ pub fn prepare<'a>(node: &'a Node, source: &'a [u8]) -> error::Result<Option<Com
         NodeKind::PgDropOwned | NodeKind::PgReassignOwned => {
             let (roles, target) = node.owned_roles().ok_or_else(sql_error::syntax)?;
             match target {
-                Some(to) => Command::ReassignOwned(roles, to),
-                None => Command::DropOwned(roles, drop_behavior(node)),
+                Some(to) => Operation::ReassignOwned(roles, to),
+                None => Operation::DropOwned(roles, drop_behavior(node)),
             }
         }
-        NodeKind::PgDropRole | NodeKind::PgDropRoleIfExists => Command::DropRole {
+        NodeKind::PgDropRole | NodeKind::PgDropRoleIfExists => Operation::DropRole {
             names: node.role_names(),
             if_exists: node.kind() == NodeKind::PgDropRoleIfExists,
         },
@@ -263,7 +272,7 @@ pub fn prepare<'a>(node: &'a Node, source: &'a [u8]) -> error::Result<Option<Com
                 return Err(sql_error::Diagnostic::error(sql_error::SqlState::INVALID_TABLE_DEFINITION,
                     "ON COMMIT can only be used on temporary tables").into());
             }
-            Command::CreatePartition {
+            Operation::CreatePartition {
                 on_commit,
                 storage: options::bind(node.partition_storage(), false, node.partition_by().is_some())?,
                 partition: node.partition_by(),
@@ -277,20 +286,20 @@ pub fn prepare<'a>(node: &'a Node, source: &'a [u8]) -> error::Result<Option<Com
         NodeKind::CommentFunction => {
             let (function, text) = node.function_comment().ok_or_else(sql_error::syntax)?;
             let text = text.map(std::str::from_utf8).transpose().map_err(|_| sql_error::syntax())?;
-            Command::CommentFunction(function, text)
+            Operation::CommentFunction(function, text)
         }
         NodeKind::CommentRelation => {
             let (name, target, text) = node.relation_comment().ok_or_else(sql_error::syntax)?;
             let owner = TableReference::from(name);
             let text = text.map(std::str::from_utf8).transpose().map_err(|_| sql_error::syntax())?;
             let object = match target {
-                parser::CommentTarget::Domain => return Ok(Some(Command::CommentDomain(owner, None, text))),
+                parser::CommentTarget::Domain => return Ok(Some(Operation::CommentDomain(owner, None, text))),
                 parser::CommentTarget::DomainConstraint(name) => {
-                    return Ok(Some(Command::CommentDomain(owner, Some(name), text)));
+                    return Ok(Some(Operation::CommentDomain(owner, Some(name), text)));
                 }
                 parser::CommentTarget::Role => {
                     if owner.schema.is_some() { return Err(sql_error::syntax()); }
-                    return Ok(Some(Command::CommentRole(std::str::from_utf8(owner.name)?, text)));
+                    return Ok(Some(Operation::CommentRole(std::str::from_utf8(owner.name)?, text)));
                 }
                 parser::CommentTarget::Table => catalog::CommentTarget::Table,
                 parser::CommentTarget::View => catalog::CommentTarget::View,
@@ -300,10 +309,10 @@ pub fn prepare<'a>(node: &'a Node, source: &'a [u8]) -> error::Result<Option<Com
                 parser::CommentTarget::Column(name) => catalog::CommentTarget::Column(name),
                 parser::CommentTarget::Constraint(name) => catalog::CommentTarget::Constraint(name),
             };
-            Command::Comment(owner, object, text)
+            Operation::Comment(owner, object, text)
         }
         NodeKind::CreateCast | NodeKind::DropCast => {
-            Command::Cast(node.cast_ddl().ok_or_else(sql_error::syntax)?, drop_behavior(node))
+            Operation::Cast(node.cast_ddl().ok_or_else(sql_error::syntax)?, drop_behavior(node))
         }
         NodeKind::CreateOperator | NodeKind::TransferOperator | NodeKind::DropOperator => {
             let syntax = node.binary_operator_ddl().ok_or_else(sql_error::syntax)?;
@@ -312,23 +321,23 @@ pub fn prepare<'a>(node: &'a Node, source: &'a [u8]) -> error::Result<Option<Com
                 diagnostic.hint = Some("Use NONE to denote the missing argument of a unary operator.".into());
                 return Err(diagnostic.at_offset(syntax.right.span().start).into());
             }
-            Command::BinaryOperator(syntax, drop_behavior(node))
+            Operation::BinaryOperator(syntax, drop_behavior(node))
         }
         NodeKind::TransferOperatorClass | NodeKind::TransferOperatorFamily |
         NodeKind::CreateOperatorFamily | NodeKind::AddOperatorFamily | NodeKind::DropFamilyOperator |
         NodeKind::CreateOperatorClass | NodeKind::DropOperatorClass | NodeKind::DropOperatorFamily => {
-            Command::OperatorClass(node.operator_class().ok_or_else(sql_error::syntax)?, drop_behavior(node))
+            Operation::OperatorClass(node.operator_class().ok_or_else(sql_error::syntax)?, drop_behavior(node))
         }
         NodeKind::PgSupportCreate | NodeKind::PgSupportMove | NodeKind::PgSupportDrop | NodeKind::PgAggregateComment => {
-            Command::Support(node.support_object().ok_or_else(sql_error::syntax)?)
+            Operation::Support(node.support_object().ok_or_else(sql_error::syntax)?)
         }
-        NodeKind::PgViewRule => Command::ViewRule(node.view_rule().ok_or_else(sql_error::syntax)?),
+        NodeKind::PgViewRule => Operation::ViewRule(node.view_rule().ok_or_else(sql_error::syntax)?),
         NodeKind::PgRule if node.statement_rule().is_some() => {
-            Command::StatementRule(node.statement_rule().ok_or_else(sql_error::syntax)?)
+            Operation::StatementRule(node.statement_rule().ok_or_else(sql_error::syntax)?)
         }
         NodeKind::PgRule => {
             let (view, target, update, if_exists) = node.pg_rule().ok_or_else(sql_error::syntax)?;
-            Command::Rule(RowRule {
+            Operation::Rule(RowRule {
                 cascade: node.rule_cascade(),
                 row_rule: node.row_rule(),
                 delete_column: node.delete_rule_column().map(std::str::from_utf8).transpose()?,
@@ -340,17 +349,17 @@ pub fn prepare<'a>(node: &'a Node, source: &'a [u8]) -> error::Result<Option<Com
             let (name, vacuum, analyze, full, fields) = node.pg_maintenance().ok_or_else(sql_error::syntax)?;
             let table = name.map(TableReference::from);
             let columns = fields.iter().map(|c| std::str::from_utf8(c.as_text())).collect::<Result<_, _>>()?;
-            Command::Maintenance { table, vacuum, analyze, full, columns }
+            Operation::Maintenance { table, vacuum, analyze, full, columns }
         }
         NodeKind::PgCall => {
             let (name, args) = node.pg_call().ok_or_else(sql_error::syntax)?;
-            Command::Call(name, args)
+            Operation::Call(name, args)
         }
-        NodeKind::PgDo => Command::Block(node.inline_language(), node.as_text(), node.span()),
+        NodeKind::PgDo => Operation::Block(node.inline_language(), node.as_text(), node.span()),
         NodeKind::CreateTriggerFunction | NodeKind::CreateStatementTrigger | NodeKind::RenameTrigger | NodeKind::DropStatementTrigger =>
-            Command::Trigger(node.statement_trigger().ok_or_else(sql_error::syntax)?),
+            Operation::Trigger(node.statement_trigger().ok_or_else(sql_error::syntax)?),
         NodeKind::CreateSqlFunction | NodeKind::AlterSqlFunction | NodeKind::DropSqlFunction => {
-            Command::Function(node.sql_functions().ok_or_else(sql_error::syntax)?, drop_behavior(node))
+            Operation::Function(node.sql_functions().ok_or_else(sql_error::syntax)?, drop_behavior(node))
         }
         NodeKind::CreateTypedTable => {
             let (table, ty, options) = node.create_typed_table().ok_or_else(sql_error::syntax)?;
@@ -363,7 +372,7 @@ pub fn prepare<'a>(node: &'a Node, source: &'a [u8]) -> error::Result<Option<Com
             if !options.is_empty() {
                 return Err(sql_error::unsupported());
             }
-            Command::CreateTyped(
+            Operation::CreateTyped(
                 TableReference::from(table),
                 TableReference::from(ty),
             )
@@ -372,7 +381,7 @@ pub fn prepare<'a>(node: &'a Node, source: &'a [u8]) -> error::Result<Option<Com
             use ::catalog::ViewChange;
             let (name, column, dest, schema) = node.alter_view().ok_or_else(sql_error::syntax)?;
             if let Some((column, value)) = node.alter_view_default() {
-                return Ok(Some(Command::AlterTable {
+                return Ok(Some(Operation::AlterTable {
                     table: TableReference::from(name),
                     actions: alter::AlterTable {
                         origin: alter::AlterOrigin::View,
@@ -384,10 +393,10 @@ pub fn prepare<'a>(node: &'a Node, source: &'a [u8]) -> error::Result<Option<Com
             }
             if let Some((reset, nodes)) = node.alter_view_options() {
                 let target = TableReference::from(name);
-                return Ok(Some(Command::AlterViewOptions(target, options::bind_alter_options(nodes, reset, true)?)));
+                return Ok(Some(Operation::AlterViewOptions(target, options::bind_alter_options(nodes, reset, true)?)));
             }
             let dest = std::str::from_utf8(dest).map_err(|_| sql_error::syntax())?;
-            Command::AlterView {
+            Operation::AlterView {
                 target: TableReference::from(name),
                 change: match column {
                     Some(column) => ViewChange::RenameColumn(
@@ -406,7 +415,7 @@ pub fn prepare<'a>(node: &'a Node, source: &'a [u8]) -> error::Result<Option<Com
                 return Err(sql_error::unsupported());
             }
             let name = TableNameSyntax::from_relation(view.relation);
-            Command::CreateView {
+            Operation::CreateView {
                 options: options::view_options(&view)?,
                 replace: view.replace,
                 target: create::table_target(name, view.temporary, false)?,
@@ -423,30 +432,30 @@ pub fn prepare<'a>(node: &'a Node, source: &'a [u8]) -> error::Result<Option<Com
                     "ON COMMIT can only be used on temporary tables").into());
             }
             if syntax.query.is_some() {
-                Command::CreateAs(CreateAs::table(syntax, source)?)
+                Operation::CreateAs(CreateAs::table(syntax, source)?)
             } else {
-                Command::CreateTable(create::prepare(node)?)
+                Operation::CreateTable(create::prepare(node)?)
             }
         }
         NodeKind::AlterTable => alter::prepare(node)?,
         NodeKind::ClusterTable => {
             let (name, index) = node.cluster_table().ok_or_else(sql_error::syntax)?;
-            Command::ClusterTable(TableReference::from(name), index.map(std::str::from_utf8).transpose()?)
+            Operation::ClusterTable(TableReference::from(name), index.map(std::str::from_utf8).transpose()?)
         }
         NodeKind::AttachIndex => {
             let (names, if_exists) = node.attach_index().ok_or_else(sql_error::syntax)?;
             let [parent, child] = target_names(names).try_into().map_err(|_| sql_error::syntax())?;
-            Command::AttachIndex { parent, child, if_exists }
+            Operation::AttachIndex { parent, child, if_exists }
         }
-        NodeKind::CreateMaterializedView => Command::CreateAs(CreateAs::materialized_view(node, source)?),
+        NodeKind::CreateMaterializedView => Operation::CreateAs(CreateAs::materialized_view(node, source)?),
         NodeKind::RefreshMaterializedView => {
             let (name, data, concurrently) = node.refresh_materialized_view().ok_or_else(sql_error::syntax)?;
-            Command::RefreshMaterializedView(TableReference::from(name), data, concurrently)
+            Operation::RefreshMaterializedView(TableReference::from(name), data, concurrently)
         }
-        NodeKind::ReindexSchema => Command::ReindexSchema(std::str::from_utf8(node.as_text())?),
+        NodeKind::ReindexSchema => Operation::ReindexSchema(std::str::from_utf8(node.as_text())?),
         NodeKind::ReindexIndex | NodeKind::ReindexTable => {
             let (name, concurrently) = node.reindex_relation().ok_or_else(sql_error::syntax)?;
-            Command::ReindexRelation {
+            Operation::ReindexRelation {
                 name: TableReference::from(name),
                 table: node.kind() == NodeKind::ReindexTable,
                 concurrently,
@@ -456,18 +465,18 @@ pub fn prepare<'a>(node: &'a Node, source: &'a [u8]) -> error::Result<Option<Com
             let Some(TableMutationSyntax::Truncate { tables, restart, cascade }) = node.table_mutation() else {
                 return Err(sql_error::unsupported());
             };
-            Command::TruncateTable {
+            Operation::TruncateTable {
                 tables: tables.into_iter().map(|(name, only)| (TableReference::from(name), only)).collect(),
                 restart,
                 cascade,
             }
         }
         NodeKind::CreateSequence | NodeKind::AlterSequence | NodeKind::AlterPersistence => {
-            Command::Sequence(Sequence::prepare(node)?)
+            Operation::Sequence(Sequence::prepare(node)?)
         }
         NodeKind::DropType | NodeKind::DropDomain => {
             let (names, if_exists) = node.drop_targets().ok_or_else(sql_error::syntax)?;
-            Command::DropType {
+            Operation::DropType {
                 targets: target_names(names),
                 domain: node.kind() == NodeKind::DropDomain,
                 behavior: drop_behavior(node),
@@ -480,34 +489,34 @@ pub fn prepare<'a>(node: &'a Node, source: &'a [u8]) -> error::Result<Option<Com
             let (optional, schema) = node.extension_options().ok_or_else(sql_error::syntax)?;
             let name = std::str::from_utf8(node.as_text())?;
             if node.kind() == NodeKind::CreateExtension {
-                Command::CreateExtension {
+                Operation::CreateExtension {
                     name, schema: schema.map(std::str::from_utf8).transpose()?, if_absent: optional,
                 }
             } else {
-                Command::DropExtension { name, if_exists: optional, behavior: drop_behavior(node) }
+                Operation::DropExtension { name, if_exists: optional, behavior: drop_behavior(node) }
             }
         }
-        NodeKind::CreateIndex => Command::CreateIndex(
+        NodeKind::CreateIndex => Operation::CreateIndex(
             crate::index::prepare(node).ok_or_else(sql_error::unsupported)?,
         ),
         NodeKind::CreateSchema | NodeKind::RenameSchema | NodeKind::PgSchemaOwner | NodeKind::PgRenameRole => {
             let (name, dest, optional) = node.schema_change().ok_or_else(sql_error::unsupported)?;
             let name = std::str::from_utf8(name).map_err(|_| sql_error::syntax())?;
             match node.kind() {
-                NodeKind::CreateSchema => Command::CreateSchema {
+                NodeKind::CreateSchema => Operation::CreateSchema {
                     name,
                     owner: dest.map(std::str::from_utf8).transpose()?,
                     if_absent: optional,
                     elements: node.schema_elements(),
                     source,
                 },
-                NodeKind::PgSchemaOwner => Command::SchemaOwner {
+                NodeKind::PgSchemaOwner => Operation::SchemaOwner {
                     name, owner: std::str::from_utf8(dest.ok_or_else(sql_error::syntax)?)?,
                 },
-                NodeKind::PgRenameRole => Command::RenameRole {
+                NodeKind::PgRenameRole => Operation::RenameRole {
                     name, dest: std::str::from_utf8(dest.ok_or_else(sql_error::syntax)?)?,
                 },
-                _ => Command::RenameSchema {
+                _ => Operation::RenameSchema {
                     name,
                     dest: std::str::from_utf8(dest.ok_or_else(sql_error::syntax)?)
                         .map_err(|_| sql_error::syntax())?,
@@ -520,7 +529,7 @@ pub fn prepare<'a>(node: &'a Node, source: &'a [u8]) -> error::Result<Option<Com
                 .iter()
                 .map(|n| std::str::from_utf8(n.as_text()).map_err(|_| sql_error::syntax()))
                 .collect::<Result<_, _>>()?;
-            Command::DropSchema {
+            Operation::DropSchema {
                 names,
                 if_exists,
                 behavior: drop_behavior(node),
@@ -528,12 +537,12 @@ pub fn prepare<'a>(node: &'a Node, source: &'a [u8]) -> error::Result<Option<Com
         }
         NodeKind::PgDatabaseRename => {
             let (name, dest) = node.database_rename().ok_or_else(sql_error::syntax)?;
-            Command::RenameDatabase(name, dest)
+            Operation::RenameDatabase(name, dest)
         }
         NodeKind::PgDatabaseLimit => return Err(sql_error::unsupported()),
         NodeKind::PgDatabaseOwner => {
             let (name, owner) = node.database_owner().ok_or_else(sql_error::syntax)?;
-            Command::DatabaseOwner(name, owner)
+            Operation::DatabaseOwner(name, owner)
         }
         NodeKind::CreateTablespace | NodeKind::DropTablespace => return Err(sql_error::unsupported()),
         NodeKind::CreateDatabase => {
@@ -547,11 +556,11 @@ pub fn prepare<'a>(node: &'a Node, source: &'a [u8]) -> error::Result<Option<Com
                     _ => return Err(sql_error::unsupported()),
                 }
             }
-            Command::CreateDatabase { name: std::str::from_utf8(node.as_text())? }
+            Operation::CreateDatabase { name: std::str::from_utf8(node.as_text())? }
         }
         NodeKind::DropDatabase => {
             let syntax = node.drop_database().ok_or_else(sql_error::unsupported)?;
-            Command::DropDatabase {
+            Operation::DropDatabase {
                 force: syntax.force,
                 name: std::str::from_utf8(syntax.name).map_err(|_| sql_error::syntax())?,
                 if_exists: syntax.if_exists,

@@ -15,7 +15,8 @@
 //! Extension registration, allowed installation commands and membership.
 use crate::host::{Execution, Package, Routines};
 use crate::notices::{Notices, report_dropped};
-use crate::{Command, Ddl, DropBehavior};
+use crate::command::Operation;
+use crate::{Ddl, DropBehavior};
 use catalog_storage::SchemaChange;
 use sql_error::{Diagnostic, SqlState};
 
@@ -89,7 +90,7 @@ fn install(
     // Scripts share the outer savepoint. Allow only new unqualified functions
     // so a package cannot take ownership of an existing object.
     package.commands(|command| {
-        let Command::Function(functions, behavior) = command else {
+        let Operation::Function(functions, behavior) = command.0 else {
             return Err(sql_error::unsupported());
         };
         for syntax in functions {
