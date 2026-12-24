@@ -13,7 +13,6 @@
 // limitations under the License.
 
 use super::{DependencyKind, ObjectAddress, TemporaryNamespace, temporary_schema};
-mod brin;
 mod dependencies;
 mod namespace;
 use super::records::*;
@@ -37,7 +36,6 @@ pub use attribute_edit::{AttributeEdit, AttributeOperation};
 mod checks;
 mod generation;
 mod foreign;
-pub use foreign::ForeignObject;
 mod foreign_key;
 mod acl;
 pub use acl::{PrivilegeChange, GrantWarning, SequenceAccess, AclKind, ColumnAccess};
@@ -112,12 +110,9 @@ pub use view::ViewChange;
 
 mod transfer;
 mod support;
-pub use support::{SupportKind, SupportDefinition};
-mod publication_members;
-pub use publication_members::{PublicationOptions, PublicationTable};
+pub use support::SupportKind;
 mod adopt_index;
 mod index_selection;
-pub use index_selection::ReplicaIdentity;
 pub(crate) mod toast;
 pub use transfer::SchemaObject;
 pub use database::DatabaseDrop;

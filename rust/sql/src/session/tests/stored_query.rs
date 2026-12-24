@@ -345,17 +345,17 @@ fn exact_signatures_outweigh_any_before_selecting_the_function_kind() {
     let snapshot = engine.catalog_snapshot(tx).unwrap();
     let transaction = engine.catalog_transaction(tx);
     let edit = database(engine).edit(&transaction, &snapshot);
-    // Keep collation(any) visible alongside scalar, aggregate and window overloads.
+    // Keep pg_typeof(any) visible alongside scalar, aggregate and window overloads.
     for oid in [procedure::UPPER, procedure::SUM_INT4, procedure::ROW_NUMBER] {
-        edit.rename_procedure_for_test(oid, "collation").unwrap();
+        edit.rename_procedure_for_test(oid, "pg_typeof").unwrap();
     }
     let expected = ScalarValue::from_bytes(&Oid::TEXT.sql_type(), b"ABC").unwrap();
-    assert_eq!(query(&mut session, "SELECT collation('abc'::text)").unwrap(), [vec![expected]]);
-    let binary = ScalarValue::from_bytes(&Oid::TEXT.sql_type(), b"binary").unwrap();
-    assert_eq!(query(&mut session, "SELECT collation(true)").unwrap(), [vec![binary]]);
-    assert_eq!(query(&mut session, "SELECT collation(id) FROM items").unwrap(),
+    assert_eq!(query(&mut session, "SELECT pg_typeof('abc'::text)").unwrap(), [vec![expected]]);
+    let boolean = ScalarValue::bigint(Oid::BOOL.into());
+    assert_eq!(query(&mut session, "SELECT pg_typeof(true)").unwrap(), [vec![boolean]]);
+    assert_eq!(query(&mut session, "SELECT pg_typeof(id) FROM items").unwrap(),
                [vec![ScalarValue::bigint(7)]]);
-    assert_eq!(query(&mut session, "SELECT collation() OVER (ORDER BY id) FROM items").unwrap(),
+    assert_eq!(query(&mut session, "SELECT pg_typeof() OVER (ORDER BY id) FROM items").unwrap(),
                [vec![ScalarValue::bigint(1)], vec![ScalarValue::bigint(2)]]);
     query(&mut session, "ROLLBACK").unwrap();
 }
@@ -387,9 +387,9 @@ fn character_metadata_calls_retain_the_visible_procedure_identity() {
     let db = database(engine);
     let snapshot = engine.snapshot(None).unwrap();
     let resolver = db.resolver(&snapshot);
-    let stored = store(&instance, br#"SELECT pg_catalog.charset('a'), "collation"(NULL)"#).unwrap();
+    let stored = store(&instance, br#"SELECT pg_catalog.pg_collation_for('a'::text), "quote_ident"('abc')"#).unwrap();
     let restored = load(&instance, &stored).unwrap();
-    let calls = [("charset", "utf8mb4"), ("collation", "C")];
+    let calls = [("pg_collation_for", r#""default""#), ("quote_ident", "abc")];
     assert_eq!(restored.projection.len(), calls.len());
     for (column, (name, label)) in restored.projection.iter().zip(calls) {
         let Expr::Call { function: Function::Procedure(procedure), .. } = &column.expression else {
@@ -399,7 +399,7 @@ fn character_metadata_calls_retain_the_visible_procedure_identity() {
         assert_eq!(procedure.operator, None);
 
         let expected = ScalarValue::from_bytes(&Oid::TEXT.sql_type(), label.as_bytes()).unwrap();
-        check_procedure_rename(name, procedure.oid, &format!("SELECT {name}('abc')"), &[vec![expected]]);
+        check_procedure_rename(name, procedure.oid, &format!("SELECT {name}('abc'::text)"), &[vec![expected]]);
     }
 }
 

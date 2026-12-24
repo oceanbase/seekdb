@@ -123,11 +123,19 @@ impl RangeProbe {
                 | RANGE_OVERLEFT
                 | RANGE_OVERRIGHT
                 | RANGE_OVERLAPS
+                | MULTIRANGE_EQ
+                | MULTIRANGE_CONTAINS_MULTIRANGE
+                | MULTIRANGE_CONTAINED_BY_MULTIRANGE
+                | MULTIRANGE_OVERLAPS_MULTIRANGE
+                | MULTIRANGE_BEFORE_MULTIRANGE
+                | MULTIRANGE_AFTER_MULTIRANGE
+                | MULTIRANGE_OVERLEFT_MULTIRANGE
+                | MULTIRANGE_OVERRIGHT_MULTIRANGE
         )
     }
 
     pub fn new(operator: Oid, ty: Oid, value: &ScalarValue) -> Result<Self> {
-        if !Self::supports(operator) || !ty.is_range() {
+        if !Self::supports(operator) || ty.range_family().is_none() {
             return Err(Error::InvalidProgram);
         }
         Ok(Self {
@@ -139,13 +147,8 @@ impl RangeProbe {
 
     fn decode(ty: Oid, value: &ScalarValue) -> Result<Spans> {
         let raw = postgres_utf8(value.as_bytes()?.ok_or(Error::InvalidText)?)?;
-        stored(
-            None,
-            ty,
-            ty.range_family().ok_or(Error::TypeMismatch)?.subtype,
-            false,
-            raw,
-        )
+        let family = ty.range_family().ok_or(Error::TypeMismatch)?;
+        stored(None, family.range, family.subtype, ty == family.multi, raw)
     }
 
     pub fn matches(&self, field: &ScalarValue) -> Result<bool> {

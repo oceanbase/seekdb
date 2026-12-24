@@ -1,0 +1,15 @@
+--disable_query_log
+CREATE TABLE range_data(i int, t text);
+INSERT INTO range_data VALUES (2,'a'),(-9,'b'),(NULL,NULL);
+--error 0A000
+CREATE INDEX range_ix ON range_data USING brin ((i+1));
+--error 0A000
+CREATE INDEX text_ix ON range_data USING brin (t);
+SELECT count(*) AS methods FROM pg_am WHERE amname='brin';
+SELECT count(*) AS routines FROM pg_proc WHERE proname IN ('brin_summarize_range','brin_desummarize_range');
+SELECT count(*) AS dangling FROM pg_am a LEFT JOIN pg_proc p ON p.oid=a.amhandler WHERE a.amhandler<>0 AND p.oid IS NULL;
+--kill
+--start
+SELECT count(*) AS indexes FROM pg_index WHERE indrelid='range_data'::regclass;
+SELECT i,t FROM range_data ORDER BY i;
+DROP TABLE range_data;

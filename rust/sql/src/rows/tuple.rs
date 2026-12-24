@@ -539,7 +539,7 @@ fn range_search(
     };
     let [expr, Expr::Literal(bound)] = &operands[..] else {return Ok(None)};
     let ty = bound.return_type.oid();
-    if !ty.is_range() || expr.return_type().oid() != ty || !sql_function::RangeProbe::supports(op.oid) {
+    if ty.range_family().is_none() || expr.return_type().oid() != ty || !sql_function::RangeProbe::supports(op.oid) {
         return Ok(None);
     }
     let relation = access.resolve(table)?;
@@ -783,7 +783,7 @@ pub(super) fn choose(
                 let encoding = leaf.index_target(index.oid)?.encoding;
                 if matches!((encoding, probe.array),
                     (row_store::IndexEncoding::IntArray, true)
-                    | (row_store::IndexEncoding::TextPrefix | row_store::IndexEncoding::TextRange, false))
+                    | (row_store::IndexEncoding::TextPrefix, false))
                 {
                     return Ok(Some((index.oid, TupleSearch {
                         heap: Some(executor::plan::HeapFetch::BitmapRecheck { predicate: 0, points: false }),

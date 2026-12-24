@@ -35,10 +35,6 @@ impl<S: catalog_storage::SchemaChange> Ddl<'_, S> {
         })
     }
 
-    pub fn create_support(&self, name: catalog::TableName<'_>, definition: catalog::SupportDefinition) -> error::Result<()> {
-        self.execute(|catalog| Ok(catalog.stage_support(name, definition)?))
-    }
-
     pub fn drop_support(&self, kind: catalog::SupportKind, oid: catalog::Oid,
         behavior: catalog::DropBehavior, path: catalog::SearchPath<'_>,
     ) -> error::Result<Vec<String>> {
@@ -108,51 +104,6 @@ impl<S: catalog_storage::SchemaChange> Ddl<'_, S> {
             }
             let dropped = self.delete_with_notices(&catalog, &roots, behavior, &mut [], path)?;
             Ok((names, dropped))
-        })
-    }
-
-    pub fn create_foreign_object(&self, name: &str, wrapper: Option<&str>) -> error::Result<()> {
-        self.execute(|catalog| Ok(catalog.create_foreign_object(name, wrapper)?))
-    }
-
-    pub fn drop_foreign_object(
-        &self, kind: catalog::ForeignObject, name: &str, behavior: catalog::DropBehavior, path: catalog::SearchPath<'_>,
-    ) -> error::Result<Option<Vec<String>>> {
-        self.execute(|catalog| {
-            let Some(root) = catalog.lock_foreign_object(kind, name)? else { return Ok(None) };
-            self.delete_with_notices(&catalog, &[root], behavior, &mut [], path).map(Some)
-        })
-    }
-
-    pub fn create_publication(
-        &self,
-        name: &str,
-        tables: &[catalog::PublicationTable<'_>],
-        schemas: &[&str],
-        options: catalog::PublicationOptions,
-    ) -> error::Result<()> {
-        self.execute(|catalog| Ok(catalog.create_publication(name, tables, schemas, options)?))
-    }
-
-    pub fn drop_publications<'a>(
-        &self,
-        names: &[&'a str],
-        if_exists: bool,
-    ) -> error::Result<Vec<&'a str>> {
-        self.execute(|catalog| {
-            let mut roots = Vec::new();
-            let mut skipped = Vec::new();
-            for &name in names {
-                match catalog.lock_publication_for_drop(name)? {
-                    Some(root) => roots.push(root),
-                    None if if_exists => skipped.push(name),
-                    None => return Err(catalog::Error::PublicationNotFound(name.into()).into()),
-                }
-            }
-            if !roots.is_empty() {
-                self.delete_objects(&catalog, &roots, catalog::DropBehavior::Restrict, &mut [])?;
-            }
-            Ok(skipped)
         })
     }
 
@@ -309,16 +260,6 @@ impl<S: catalog_storage::SchemaChange> Ddl<'_, S> {
 
     pub fn change_database_owner(&self, name: &str, owner: &str) -> error::Result<()> {
         self.execute_with_role_dependencies(|edit| Ok(edit.change_database_owner(name, owner)?))
-    }
-
-    pub fn create_tablespace(&self, name: &str) -> error::Result<()> {
-        self.catalog.lock_settings(&self.storage)?;
-        self.execute_cluster(|catalog| Ok(catalog.create_tablespace(self.actor, name)?))
-    }
-
-    pub fn drop_tablespace(&self, name: &str) -> error::Result<bool> {
-        self.catalog.lock_settings(&self.storage)?;
-        self.execute_cluster(|catalog| Ok(catalog.drop_tablespace(self.actor, name)?))
     }
 
     pub fn create_database(&self, name: &str) -> error::Result<()> {

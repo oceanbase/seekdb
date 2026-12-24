@@ -178,7 +178,17 @@ impl CatalogEdit<'_> {
                 dim.push(&row[slot])?;
             }
             let mut data = dim.column_stats(w.read, attr, sample.count, &sample.rows, slot)?;
-            data.stainherit = sample.relation.is_partitioned().into();
+            let inherited = sample.relation.is_partitioned();
+            data.stainherit = inherited.into();
+            let key = if inherited { "n_distinct_inherited=" } else { "n_distinct=" };
+            if let Some(value) = attr.attoptions.as_deref().and_then(|options| {
+                options.trim_matches(['{', '}']).split(',').find_map(|item| item.strip_prefix(key))
+            }) {
+                let distinct = value.parse::<f32>().map_err(|_| Error::InvalidCatalog)?;
+                if distinct != 0.0 {
+                    data.stadistinct = distinct.into();
+                }
+            }
             let prior = w.read.get::<Statistic>(data._key)?;
             if prior.as_ref() != Some(&data) {
                 w.change(prior.as_ref(), Some(&data))?;

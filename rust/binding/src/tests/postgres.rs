@@ -571,7 +571,7 @@ fn volatility_and_collation_follow_arguments_through_nested_calls() {
     let sql = r#"SELECT lower('x' COLLATE "C"), current_schema(),
         upper(set_config('application_name', 'abc', false)),
         CASE WHEN true THEN 'x' ELSE current_setting('application_name') END,
-        (65::regproc)::text, charset('x' COLLATE "C")"#;
+        (65::regproc)::text, pg_collation_for('x' COLLATE "C")"#;
     let expressions = projection(sql, |target| target.expression).unwrap();
     assert!(expressions[0].is_immutable());
     assert!(expressions[1..5].iter().all(|value| !value.is_immutable()));
@@ -580,7 +580,7 @@ fn volatility_and_collation_follow_arguments_through_nested_calls() {
         assert_eq!(query::input_collation(operands), Some(Oid::C_COLLATION));
     }
     assert_eq!(expressions[0].return_type().collation_oid(), Oid::C_COLLATION);
-    assert_eq!(expressions[5].return_type().collation_oid(), Oid::DEFAULT_COLLATION);
+    assert_eq!(expressions[5].return_type().collation_oid(), Oid::C_COLLATION);
 }
 
 #[test]
@@ -637,7 +637,7 @@ fn unknown_operands_use_the_visible_overloads_before_checking_execution_support(
         );
     }
     for (sql, expected) in [
-        ("SELECT point_sub(NULL, NULL)", SqlState::FEATURE_NOT_SUPPORTED),
+        ("SELECT point_sub(NULL, NULL)", SqlState::UNDEFINED_FUNCTION),
         ("SELECT true + true", SqlState::UNDEFINED_FUNCTION),
     ] {
         assert_eq!(diagnostic(&declarations(sql).unwrap_err()).state, expected, "{sql}");

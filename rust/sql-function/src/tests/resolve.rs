@@ -114,11 +114,24 @@ fn a_missing_signature_is_distinct_from_a_catalog_failure_or_missing_kernel() {
         panic!("expected a routine")
     };
     assert_eq!(selected.routine.oid, procedure::JSONB_DELETE_INT4);
-    let missing_kernel = Catalog(&[procedure::POINT_SUB]);
+    // Referential triggers have catalog signatures but no scalar implementation.
+    let missing_kernel = Catalog(&[procedure::RI_FKEY_CHECK_INS]);
     assert_eq!(
-        function(&missing_kernel, "point_sub", &[Some(Oid::POINT), Some(Oid::POINT)], true),
+        function(&missing_kernel, "RI_FKey_check_ins", &[], true),
         Err(ResolutionError::Unsupported)
     );
+}
+
+#[test]
+fn range_equality_resolves_to_the_executable_polymorphic_routine() {
+    let catalog = Catalog(&[procedure::RANGE_EQ]);
+    let args = [Some(Oid::INT4_RANGE), Some(Oid::INT4_RANGE)];
+    let FunctionMatch::Routine(selected) = function(&catalog, "range_eq", &args, true).unwrap()
+    else {
+        panic!("expected a routine")
+    };
+    assert_eq!(selected.routine.oid, procedure::RANGE_EQ);
+    assert_eq!(selected.routine.result, Oid::BOOL);
 }
 
 #[test]

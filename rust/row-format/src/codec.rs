@@ -593,20 +593,11 @@ impl RowCodec {
     ) -> Result<(Row, Option<u32>), Error> {
         let mut values = vec![ScalarValue::NULL; self.layout.len()];
         self.restore_primary(key, &mut values)?;
-        let writer = self.decode_fields(Some(key), row, selected, &mut values)?;
+        let writer = self.decode_fields(row, selected, &mut values)?;
         Ok((Row::from_values(values), writer))
     }
 
-    /// Use the same logical OID for a datum and its pg_toast chunks.
-    /// A covering index does not carry a reference to the heap datum.
-    pub fn toast_chunk_id(key: &[u8], field: u64) -> std::num::NonZeroU32 {
-        use std::hash::{Hash, Hasher};
-        let mut hash = std::collections::hash_map::DefaultHasher::new();
-        (key, field).hash(&mut hash);
-        std::num::NonZeroU32::new(hash.finish() as u32).unwrap_or(std::num::NonZeroU32::MIN)
-    }
-
-    pub(crate) fn decode_fields(&self, key: Option<&[u8]>, row: &[u8], selected: Option<&[u32]>, values: &mut [ScalarValue])
+    pub(crate) fn decode_fields(&self, row: &[u8], selected: Option<&[u32]>, values: &mut [ScalarValue])
         -> Result<Option<u32>, Error>
     {
         self.visit_values(row, selected, |slot, column, bytes| {
@@ -617,8 +608,7 @@ impl RowCodec {
                 return residue.is_empty().then_some(());
             }
             values[slot] = match bytes.filter(|_| self.toast.applies(slot)) {
-                Some(raw) => crate::toast::decode(column.sql_type.base_type(), raw,
-                    || key.map(|key| Self::toast_chunk_id(key, self.columns[slot].id)))?,
+                Some(raw) => crate::toast::decode(column.sql_type.base_type(), raw)?,
                 // GRANT/REVOKE construct a one-dimensional ACL, even with no entries.
                 None if self.catalog_acls && column.sql_type.oid() == sql_types::Oid::ACLITEM_ARRAY
                     && bytes == Some(b"{}") => ScalarValue::empty_vector(),
@@ -626,85 +616,6 @@ impl RowCodec {
             };
             Some(())
         })
-    }
-
-    /// PostgreSQL tuple width for the visible row image. The primary key
-    /// travels separately in storage but occupies its declared heap slot.
-    pub fn heap_tuple_bytes(&self, key: &[u8], image: &[u8]) -> Result<usize, Error> {
-        let mut widths = vec![None; self.columns.len()];
-        // Only variable-width key fields need reassembly. Keep unrelated
-        // external and compressed columns out of the decoder.
-        let mut primary = Vec::new();
-        for &slot in self.primary_slots() {
-            let column = &self.columns[slot];
-            if column.visibility != ColumnVisibility::Visible { continue; }
-            let ty = column.column_type.sql_type.base_type();
-            let len = if ty.is_named_enum() { 4 } else { ty.oid().len_bytes() };
-            if len > 0 {
-                widths[slot] = Some((len as usize, match len { 1 => 1, 2 => 2, 8 => 8, _ => 4 }));
-            } else if primary.is_empty() {
-                primary.resize(self.layout.len(), ScalarValue::NULL);
-                self.restore_primary(key, &mut primary)?;
-            }
-        }
-        self.visit_values(image, None, |slot, column, raw| {
-            if let Some(bytes) = raw {
-                let ty = column.sql_type.base_type();
-                let len = ty.oid().len_bytes();
-                if !primary.is_empty() && self.primary_slots.contains(&slot)
-                    && KeyFormat::new(ty, KeyOrder::default()).compact_image() {
-                    let mut image = bytes;
-                    crate::keys::complete(ty, &mut primary[slot], &mut image).ok()?;
-                    if !image.is_empty() { return None; }
-                } else if widths[slot].is_none() {
-                    widths[slot] = Some(if len > 0 {
-                        (len as usize, match len { 1 => 1, 2 => 2, 8 => 8, _ => 4 })
-                    } else {
-                        self.toast.heap_field(slot, bytes)?
-                    });
-                }
-            }
-            Some(())
-        })?;
-        for &slot in self.primary_slots() {
-            if widths[slot].is_some() || self.columns[slot].visibility != ColumnVisibility::Visible {
-                continue;
-            }
-            let value = primary.get(slot).ok_or(Error::InvalidRow)?;
-            let numeric;
-            let bytes = if let Ok(Some(n)) = value.as_decimal() {
-                numeric = n.to_sql_text();
-                numeric.as_bytes()
-            } else {
-                value.as_bytes().ok().flatten().ok_or(Error::InvalidRow)?
-            };
-            widths[slot] = self.toast.heap_field(slot, bytes);
-        }
-        let visible = || self.columns.iter().zip(&widths)
-            .filter(|(column, _)| column.visibility == ColumnVisibility::Visible);
-        let bitmap = if visible().any(|(_, width)| width.is_none()) {
-            visible().count().div_ceil(8)
-        } else { 0 };
-        let mut size = (23 + bitmap).next_multiple_of(8);
-        for (_, width) in visible() {
-            if let Some((len, align)) = width {
-                size = size.next_multiple_of(*align) + len;
-            }
-        }
-        Ok(size.next_multiple_of(8))
-    }
-
-    /// Inspect the persisted bytes without decompressing the column.
-    pub fn visit_external(&self, row: &[u8], mut visit: impl FnMut(u64, &[u8])) -> Result<(), Error> {
-        self.visit_values(row, None, |slot, _, bytes| {
-            if self.toast.applies(slot) {
-                if let Some(payload) = bytes.and_then(crate::toast::external) {
-                    visit(self.columns[slot].id, payload);
-                }
-            }
-            Some(())
-        })?;
-        Ok(())
     }
 
     fn visit_values(
@@ -1099,8 +1010,7 @@ mod tests {
         assert_eq!(codec.projection(&[1, 2]).unwrap(), Some(Vec::new()));
         let wide = [row[0].clone(), ScalarValue::binary(vec![b'x'; 110].into()), row[2].clone()];
         let wide_key = row_key(&codec, &wide).unwrap();
-        assert!(codec.heap_tuple_bytes(&wide_key, &image).unwrap()
-            > codec.heap_tuple_bytes(&key, &image).unwrap() + 96);
+        assert_eq!(codec.decode(&wide_key, &image, None).unwrap().values(), &wide);
         assert!(matches!(codec.encode_primary(&[row[2].clone(), ScalarValue::NULL]), Err(Error::NotNull { slot: 1 })));
         let mut bad = columns;
         bad.columns[1].definition.key_position = 3;

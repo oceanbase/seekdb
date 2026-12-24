@@ -525,13 +525,7 @@ impl Resolver<'_, '_> {
     }
 
     pub fn tablespace_location(self, oid: Oid) -> Result<Option<String>> {
-        Ok(self.reader.get::<Tablespace>(oid)?.map(|_| {
-            if oid < Oid(crate::FIRST) {
-                String::new()
-            } else {
-                format!("pg_tblspc/{oid}")
-            }
-        }))
+        Ok(self.reader.get::<Tablespace>(oid)?.map(|_| String::new()))
     }
 
     fn stored_bytes(self, shared: bool) -> Result<u64> {
@@ -589,9 +583,9 @@ impl Resolver<'_, '_> {
 
     pub fn table_size(self, oid: Oid) -> Result<Option<u64>> {
         let Some(class) = self.reader.get::<Class>(oid)? else { return Ok(None) };
-        if class.relkind == "t" {
-            return self.toast_size(&class);
-        }
+        // External values live in the owning row version. The auxiliary
+        // catalog entry has no separately allocated storage.
+        if class.relkind == "t" { return Ok(Some(0)); }
         if class.relfilenode.0 == 0 { return Ok(Some(0)); }
         let db = if class.relisshared != 0 { GLOBAL } else { self.reader.db };
         Ok(Some(self.reader.snapshot.sstable_bytes(class.root(db)?)?))

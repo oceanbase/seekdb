@@ -441,7 +441,6 @@ impl StatementRows<'_, '_> {
         } else {
             insert().map_err(diagnostic)?
         };
-        self.writer.session.commands.borrow_mut().insert(storage, &physical_key)?;
         self.check_view(storage, row)?;
         let image = storage.parent_values(row)?;
         let written = WrittenRow { image: &image, key: &physical_key, replaces_own: false };
@@ -834,7 +833,6 @@ impl StatementWriter for StatementRows<'_, '_> {
             self.writer.rows.delete(storage.leaf()?, &values)
                 .map_err(|e| crate::diagnostic::write_failure(&self.writer.details, self.writer.date_style, e, storage, &values))?;
         }
-        self.writer.session.commands.borrow_mut().retire(storage, &values)?;
         let captured = self.writer.transitions.capture(catalog::TriggerEvent::Delete, Some(row), None, &self.writer.session.memory)?;
         self.writer.queue_after_row(storage, catalog::TriggerEvent::Delete, Some(&values), None, &[], captured)?;
         if let Some(rows) = &mut self.writer.returned {
@@ -990,15 +988,6 @@ impl StatementWriter for StatementRows<'_, '_> {
             self.writer.rows.update(source.leaf()?, before, after, assigned)
                 .map_err(|error| crate::diagnostic::write_failure(&self.writer.details, self.writer.date_style, error, source, after))?
         };
-        {
-            let mut commands = self.writer.session.commands.borrow_mut();
-            commands.retire(source, before)?;
-            if moved || changed || new_version {
-                commands.insert(dest, &physical_key)?;
-            } else {
-                commands.replace(dest, &physical_key)?;
-            }
-        }
         let written = WrittenRow { image: &image, key: &physical_key, replaces_own };
         self.writer.references.record(self.writer.resolver, self.writer.snapshot, storage, dest, moved, Some(old), Some(written))?;
         self.check_view(dest, after)?;

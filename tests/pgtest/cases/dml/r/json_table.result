@@ -5,3 +5,5 @@ ord_type	day_type	doc_type
 integer	date	json
 a	A	b q
 1	5	5
+found	missing	uncertain
+t	f	NULL

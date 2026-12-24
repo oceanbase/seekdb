@@ -19,11 +19,17 @@ use query::{ColumnRef, Expr};
 use sql_types::postgres::{acl::Privileges, builtins::procedure};
 
 impl Resolver<'_, '_> {
-    /// An SP-GiST expression key must match the bound tree, not its printed label.
+    /// A range expression key must match the bound tree, not its printed label.
     pub fn range_index(&self, table: Oid, expr: &Expr) -> Result<Option<Oid>> {
         for entry in self.reader.children::<IndexEntry>(Oid(2678), table)? {
             if entry.indisvalid == 0 || entry.indpred.is_some()
-                || self.reader.require::<Class>(entry.indexrelid)?.relam != crate::opclass::SPGIST {
+                || entry.indisexclusion != 0 {
+                continue;
+            }
+            let method = self.reader.require::<Class>(entry.indexrelid)?.relam;
+            if !matches!(method, crate::opclass::SPGIST | crate::opclass::GIST)
+                || !matches!(self.reader.index_access(method, &entry)?, IndexAccess::SpgistRange | IndexAccess::GistRange)
+            {
                 continue;
             }
             let keys = self.reader.index_parts(&entry)?;

@@ -13,7 +13,7 @@ ALTER TABLE old_parent INHERIT root;
 --error 42809
 ALTER TABLE old_parent ATTACH PARTITION old_child FOR VALUES IN (1);
 --error 42809
-ALTER TABLE root SET (fillfactor=90);
+ALTER TABLE root SET (parallel_workers=2);
 --error 42P01
 ALTER TABLE root ATTACH PARTITION absent FOR VALUES IN (1);
 CREATE TYPE key_row AS (a int);

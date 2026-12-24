@@ -47,7 +47,7 @@ fn main() -> io::Result<()> {
                 io::Error::new(error.kind(), format!("--base-dir {}: {error}", base_dir.display()))
             })?;
     }
-    let _lock = InstanceLock::acquire()
+    let mut instance_lock = InstanceLock::acquire()
         .map_err(|error| io::Error::other(format!("lock run/instance.lock: {error}")))?;
     let configuration = Path::new(variables::instance::PATH);
     let mut config = Config::open(configuration, options.values)
@@ -55,7 +55,7 @@ fn main() -> io::Result<()> {
     configure_logging(&mut config);
     let config = Arc::new(config);
     tracing::info!("server starting");
-    let result = run(Arc::clone(&config));
+    let result = run(Arc::clone(&config), &mut instance_lock);
     match &result {
         Ok(()) => tracing::info!("server stopped"),
         Err(error) => tracing::error!(%error, "server failed"),
@@ -85,7 +85,7 @@ fn configure_logging(config: &mut Config) {
     });
 }
 
-fn run(config: Arc<Config>) -> io::Result<()> {
+fn run(config: Arc<Config>, instance_lock: &mut InstanceLock) -> io::Result<()> {
     let settings = config.snapshot();
     let address = settings.effective.socket_address();
     let password = match env::var("SEEKDB_ROOT_PASSWORD") {
@@ -113,8 +113,9 @@ fn run(config: Arc<Config>) -> io::Result<()> {
     })?;
     let address = listener.local_addr()?;
     config.save_data_directory()?;
+    instance_lock.publish(address.port())?;
     tracing::info!(%address, "server ready");
-    // Process supervisors and sqltest consume this readiness notification.
+    // Process supervisors consume this readiness notification.
     eprintln!("listening on {address}");
     let mut connections = Connections(Vec::new());
     let result = connections.accept(&listener, database, &config, &authentication);

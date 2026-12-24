@@ -540,6 +540,18 @@ mod tests {
     }
 
     #[test]
+    fn multirange_probe_does_not_fill_gaps_between_spans() {
+        use sql_types::postgres::builtins::procedure::MULTIRANGE_OVERLAPS_MULTIRANGE;
+        let ty = Oid::INT4_MULTIRANGE;
+        let value = |s: &str| ScalarValue::from_bytes(&ty.sql_type(), s.as_bytes()).unwrap();
+        let probe = RangeProbe::new(MULTIRANGE_OVERLAPS_MULTIRANGE, ty, &value("{[1,3),[8,10)}")).unwrap();
+        assert!(probe.matches(&value("{[5,9)}")).unwrap());
+        assert!(!probe.matches(&value("{[3,8)}")).unwrap());
+        assert!(!probe.matches(&value("{}")).unwrap());
+        assert!(!probe.matches(&ScalarValue::NULL).unwrap());
+    }
+
+    #[test]
     fn array_bounds_use_element_order_and_dimensions() {
         let array = |s| range_input(None, Oid(20000), Oid::INT4_ARRAY, false, s);
         assert_eq!(array("[{2},{10})").unwrap(), "[{2},{10})");

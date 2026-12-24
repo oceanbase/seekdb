@@ -213,7 +213,7 @@ pub fn into_diagnostic(error: error::Error) -> Result<Diagnostic, io::Error> {
             Catalog::MissingMember("schema", _) => Some(SqlState::INVALID_SCHEMA_NAME),
             Catalog::InvalidLargeObjectRange => Some(SqlState::INVALID_PARAMETER_VALUE),
             Catalog::DuplicateLargeObject => Some(SqlState::UNIQUE_VIOLATION),
-            Catalog::MissingLargeObject(_) | Catalog::MissingMember(..) | Catalog::PublicationNotFound(_) => Some(SqlState::UNDEFINED_OBJECT),
+            Catalog::MissingLargeObject(_) | Catalog::MissingMember(..) => Some(SqlState::UNDEFINED_OBJECT),
             Catalog::PartitionKeyOperator(..) => Some(SqlState::FEATURE_NOT_SUPPORTED),
             Catalog::PartitionKeyExpression(kind) => {
                 let mut report = catalog_report(catalog, SqlState::FEATURE_NOT_SUPPORTED);
@@ -227,12 +227,7 @@ pub fn into_diagnostic(error: error::Error) -> Result<Diagnostic, io::Error> {
                 ));
                 return Ok(report);
             }
-            Catalog::PublicationColumnList(..) => {
-                let mut report = catalog_report(catalog, SqlState::INVALID_PARAMETER_VALUE);
-                report.detail = Some("Column lists cannot be specified in publications containing FOR TABLES IN SCHEMA elements.".into());
-                return Ok(report);
-            }
-            Catalog::MemberExists(..) | Catalog::PublicationExists(_) | Catalog::DuplicatePublicationMember(..) | Catalog::RoleExists(_) => Some(SqlState::DUPLICATE_OBJECT),
+            Catalog::MemberExists(..) | Catalog::RoleExists(_) => Some(SqlState::DUPLICATE_OBJECT),
             Catalog::ArrayPrivilege | Catalog::MultirangePrivilege => {
                 let mut report = catalog_report(catalog, SqlState::INVALID_GRANT_OPERATION);
                 let owner = if matches!(catalog, Catalog::ArrayPrivilege) { "element" } else { "range" };
@@ -284,8 +279,7 @@ pub fn into_diagnostic(error: error::Error) -> Result<Diagnostic, io::Error> {
             Catalog::DeferredReference(..) | Catalog::MissingForeignHandler(_) | Catalog::IndexAlreadyOwned(_) => Some(SqlState::OBJECT_NOT_IN_PREREQUISITE_STATE),
             Catalog::IndexNotUnique(_) | Catalog::IndexNonDefaultOrder(_) | Catalog::WrongTableIndex(..) => Some(SqlState::WRONG_OBJECT_TYPE),
             Catalog::NoClusterIndex(_) => Some(SqlState::UNDEFINED_OBJECT),
-            Catalog::ReplicaNotUnique(_) | Catalog::ReplicaNullable(..) => Some(SqlState::WRONG_OBJECT_TYPE),
-            Catalog::RolePasswordUnsupported | Catalog::InvalidReplicaIndex(..) | Catalog::PartialClusterIndex(_) => Some(SqlState::FEATURE_NOT_SUPPORTED),
+            Catalog::RolePasswordUnsupported | Catalog::PartialClusterIndex(_) => Some(SqlState::FEATURE_NOT_SUPPORTED),
             Catalog::MissingTableIndex(..) | Catalog::IndexNotFound | Catalog::RoleNotFound
             | Catalog::ConcurrentRoleDrop(_) => Some(SqlState::UNDEFINED_OBJECT),
             Catalog::TableNotFound => Some(SqlState::UNDEFINED_TABLE),

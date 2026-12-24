@@ -4715,18 +4715,20 @@ drop table j3;
 --      needed. Use a temp table so it is only visible to this backend and
 --      vacuum may reliably mark all blocks in the table all visible in the
 --      visibility map.
-CREATE TEMP TABLE skip_fetch (a INT, b INT) WITH (fillfactor=10);
+CREATE TEMP TABLE skip_fetch (a INT, b INT);
 INSERT INTO skip_fetch SELECT i % 3, i FROM generate_series(0,30) i;
 CREATE INDEX ON skip_fetch(a);
 VACUUM (ANALYZE) skip_fetch;
 
 SET enable_indexonlyscan = off;
+SET enable_indexscan = off;
 SET enable_seqscan = off;
 EXPLAIN (COSTS OFF)
 SELECT t1.a FROM skip_fetch t1 LEFT JOIN skip_fetch t2 ON t2.a = 1 WHERE t2.a IS NULL;
 SELECT t1.a FROM skip_fetch t1 LEFT JOIN skip_fetch t2 ON t2.a = 1 WHERE t2.a IS NULL;
 
 RESET enable_indexonlyscan;
+RESET enable_indexscan;
 RESET enable_seqscan;
 -- Test BitmapHeapScan with a rescan releases resources correctly
 SET enable_seqscan = off;

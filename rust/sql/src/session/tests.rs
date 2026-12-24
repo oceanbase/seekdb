@@ -118,7 +118,6 @@ fn operator_statistics_honor_the_readers_acl_after_reopen() {
             "CREATE TABLE distances AS SELECT x AS a, 501 - x AS b FROM generate_series(1,500) x",
             "CREATE INDEX ON distances(a)",
             "CREATE INDEX ON distances(abs(a))",
-            "CREATE INDEX distance_range ON distances USING brin((a+1))",
             "ANALYZE distances",
             "CREATE FUNCTION closer(integer,integer) RETURNS boolean AS 'int4lt' LANGUAGE internal IMMUTABLE STRICT",
             "CREATE OPERATOR <<< (procedure = closer, leftarg = integer, rightarg = integer, restrict = scalarltsel)",

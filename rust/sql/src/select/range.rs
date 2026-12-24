@@ -68,7 +68,9 @@ impl Support<'_, '_, '_> {
             proc::RANGE_CONTAINS_ELEM => (left, right),
             _ => {
                 // Canonical constants also make the index operand available to access planning.
-                if proc::signature(proc.oid).is_some_and(|s| s.args().contains(&Oid::ANY_RANGE)) {
+                if proc::signature(proc.oid).is_some_and(|s| {
+                    s.args().contains(&Oid::ANY_RANGE) || s.args().contains(&Oid::ANY_MULTIRANGE)
+                }) {
                     self.fold(left);
                     self.fold(right);
                 }
@@ -95,7 +97,8 @@ impl Support<'_, '_, '_> {
     // or a NULL range must keep its original evaluation and diagnostics.
     fn fold(&self, expr: &mut Expr) -> Option<String> {
         let ty = expr.try_return_type()?.clone();
-        let subtype = ty.range_subtype()?;
+        let family = ty.oid().range_family();
+        let subtype = family.map(|f| f.subtype).or_else(|| ty.range_subtype())?;
         if !subtype.is_builtin() {
             return None;
         }
@@ -111,13 +114,13 @@ impl Support<'_, '_, '_> {
                     .collect::<Option<Vec<_>>>()?;
                 sql_function::construct_range(None, ty.oid(), subtype, &args).ok()?
             }
-            _ if ty.oid().is_range() => super::constant_value(expr)?,
+            _ if family.is_some() => super::constant_value(expr)?,
             _ => return None,
         };
         let raw = std::str::from_utf8(datum.as_bytes().ok()??)
             .ok()?
             .to_owned();
-        if ty.oid().is_range() {
+        if family.is_some() {
             *expr = Expr::Literal(Box::new(Literal {
                 bytes: raw.as_bytes().into(),
                 return_type: ty,

@@ -80,27 +80,6 @@ impl Policy {
         self.strategies.get(slot).is_some_and(Option::is_some)
     }
 
-    pub fn heap_field(&self, slot: usize, raw: &[u8]) -> Option<(usize, usize)> {
-        let mut bytes = raw;
-        if self.applies(slot) {
-            if let Some(encoded) = raw.strip_prefix(MAGIC) {
-                let (&flags, data) = encoded.split_first()?;
-                match flags {
-                    EXTERNAL | EXTERNAL_COMPRESSED => return Some((POINTER, 1)),
-                    COMPRESSED => return Some((data.len() + 4, 4)),
-                    RAW | NATIVE_TEXT => bytes = data,
-                    _ => return None,
-                }
-            }
-        }
-        let plain = self.strategies.get(slot) == Some(&Some(StorageStrategy::Plain));
-        Some(if bytes.len() <= 126 && !plain {
-            (bytes.len() + 1, 1)
-        } else {
-            (bytes.len() + 4, 4)
-        })
-    }
-
     pub fn pack(
         &self,
         values: &[ScalarValue],
@@ -234,12 +213,7 @@ struct Datum<'a> {
     external: bool,
 }
 
-pub(crate) fn external(raw: &[u8]) -> Option<&[u8]> {
-    let (&flags, data) = raw.strip_prefix(MAGIC)?.split_first()?;
-    (flags & EXTERNAL != 0).then_some(data)
-}
-
-pub(crate) fn decode(ty: &SqlType, raw: &[u8], chunk: impl FnOnce() -> Option<std::num::NonZeroU32>) -> Option<ScalarValue> {
+pub(crate) fn decode(ty: &SqlType, raw: &[u8]) -> Option<ScalarValue> {
     let Some(encoded) = raw.strip_prefix(MAGIC) else {
         return ScalarValue::from_bytes(ty, raw).ok();
     };
@@ -247,7 +221,7 @@ pub(crate) fn decode(ty: &SqlType, raw: &[u8], chunk: impl FnOnce() -> Option<st
     match flags {
         RAW => ScalarValue::from_bytes(ty, data).ok(),
         NATIVE_TEXT if ty.oid() == Oid::TEXT => Some(ScalarValue::native_text(data.into())),
-        EXTERNAL => ScalarValue::storage_value(ty, data.into(), data.len(), false, chunk()).ok(),
+        EXTERNAL => ScalarValue::stored_bytes(ty, data.into(), data.len(), false).ok(),
         COMPRESSED | EXTERNAL_COMPRESSED => {
             let (&length, stream) = data.split_first_chunk::<4>()?;
             let length = u32::from_le_bytes(length) as usize;
@@ -256,7 +230,7 @@ pub(crate) fn decode(ty: &SqlType, raw: &[u8], chunk: impl FnOnce() -> Option<st
             }
             let decoded = pglz::decompress(stream, length)?;
             let size = data.len() + if flags == COMPRESSED { 4 } else { 0 };
-            ScalarValue::storage_value(ty, decoded.into(), size, true, if flags == EXTERNAL_COMPRESSED { chunk() } else { None }).ok()
+            ScalarValue::stored_bytes(ty, decoded.into(), size, true).ok()
         }
         _ => None,
     }

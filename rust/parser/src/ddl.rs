@@ -163,10 +163,6 @@ impl Node {
         ))
     }
 
-    pub fn replica_identity(&self) -> Option<(&[u8], Option<&[u8]>)> {
-        (self.kind == Kind::PgReplicaIdentity).then(|| (self.as_text(), self.children.first().map(Node::as_text)))
-    }
-
     pub fn reindex_relation(&self) -> Option<(TableNameSyntax<'_>, bool)> {
         matches!(self.kind, Kind::ReindexIndex | Kind::ReindexTable)
             .then(|| (TableNameSyntax::from_relation(&self.children[0]), self.value != 0))
@@ -1230,31 +1226,6 @@ impl Node {
         })
     }
 
-    pub fn publication_targets(&self) -> (bool, bool) {
-        (self.value & 1 != 0, self.value & 2 != 0)
-    }
-
-    pub fn publication_tables(&self) -> impl Iterator<Item = (TableNameSyntax<'_>, &[Node])> {
-        self.children.iter().filter(|m| m.kind == Kind::PgPublicationTable)
-            .map(|m| (TableNameSyntax::from_relation(&m.children[0]), &m.children[1..]))
-    }
-
-    pub fn publication_schemas(&self) -> impl Iterator<Item = &[u8]> {
-        self.children.iter().filter(|m| m.kind == Kind::PgPublicationSchema).map(Node::as_text)
-    }
-
-    pub fn publication_options(&self) -> impl Iterator<Item = &Node> {
-        self.children.iter().filter(|m| m.kind == Kind::PgRelationOption)
-    }
-
-    pub fn dropped_publications(&self) -> impl Iterator<Item = &[u8]> {
-        self.children.iter().map(Node::as_text)
-    }
-
-    pub fn drop_publication_if_exists(&self) -> bool {
-        self.kind == Kind::PgDropPublication && self.value != 0
-    }
-
     pub fn constraint_using_index(&self) -> Option<(&[u8], Option<&[u8]>, bool)> {
         (self.kind == Kind::PgUsingIndex).then(|| (
             self.as_text(), self.children.first().map(Node::as_text), self.value != 0,
@@ -1267,14 +1238,6 @@ impl Node {
 
     pub fn drop_foreign_table(&self) -> bool {
         self.kind == Kind::DropTable && self.value & 4 != 0
-    }
-
-    pub fn server_wrapper(&self) -> Option<&[u8]> {
-        (self.kind == Kind::CreateServer).then(|| self.children[0].as_text())
-    }
-
-    pub fn drop_foreign_if_exists(&self) -> bool {
-        matches!(self.kind, Kind::DropForeignDataWrapper | Kind::DropServer) && self.value & 1 != 0
     }
 
     pub fn extension_options(&self) -> Option<(bool, Option<&[u8]>)> {
@@ -1331,14 +1294,6 @@ impl Node {
 
     pub fn drop_cascade(&self) -> bool {
         self.value & 2 != 0
-    }
-
-    pub fn tablespace_location(&self) -> Option<&[u8]> {
-        (self.kind == Kind::CreateTablespace).then(|| self.children[0].as_text())
-    }
-
-    pub fn drop_tablespace_if_exists(&self) -> bool {
-        self.kind == Kind::DropTablespace && self.value != 0
     }
 
     pub fn drop_database(&self) -> Option<DropDatabaseSyntax<'_>> {
@@ -1879,13 +1834,7 @@ impl Node {
                     b"argument" | b"variadic" | b"ordered" | b"ordered_variadic"))
                     .map(|arg| arg.children.get(1).map(Node::as_text).unwrap_or_default()).collect(),
             ),
-            Kind::PgSupportCreate if self.as_text() == b"conversion" => SupportCommand::Conversion {
-                from: self.children[1].as_text(), to: self.children[2].as_text(),
-                proc: TableNameSyntax::from_relation(&self.children[3]),
-            },
-            Kind::PgSupportCreate => SupportCommand::TextSearch(self.children[1..].iter().map(|n| {
-                (n.as_text(), TableNameSyntax::from_relation(&n.children[0]))
-            }).collect()),
+            Kind::PgSupportCreate => SupportCommand::UnsupportedCreate,
             Kind::PgAggregateComment => SupportCommand::CommentAggregate(
                 self.children[2..].iter().map(|arg| (arg.as_text(), &arg.children[0])).collect(),
                 (self.children[1].kind != Kind::Missing).then(|| self.children[1].as_text()),
@@ -2821,8 +2770,7 @@ pub enum SupportCommand<'a> {
     CommentAggregate(Vec<(&'a [u8], &'a Node)>, Option<&'a [u8]>),
     RenameAggregate(Vec<(&'a [u8], &'a Node)>, &'a [u8]),
     Aggregate(Vec<(&'a [u8], &'a Node)>, Vec<&'a [u8]>),
-    Conversion { from: &'a [u8], to: &'a [u8], proc: TableNameSyntax<'a> },
-    TextSearch(Vec<(&'a [u8], TableNameSyntax<'a>)>),
+    UnsupportedCreate,
     Move(&'a [u8]),
     Drop { cascade: bool, if_exists: bool },
 }

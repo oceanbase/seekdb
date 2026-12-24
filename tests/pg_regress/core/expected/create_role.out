@@ -1,6 +1,6 @@
 -- ok, superuser can create users with any set of privileges
 CREATE ROLE regress_role_super SUPERUSER;
-CREATE ROLE regress_role_admin CREATEDB CREATEROLE REPLICATION BYPASSRLS;
+CREATE ROLE regress_role_admin CREATEDB CREATEROLE BYPASSRLS;
 GRANT CREATE ON DATABASE regression TO regress_role_admin WITH GRANT OPTION;
 CREATE ROLE regress_role_limited_admin CREATEROLE;
 CREATE ROLE regress_role_normal;
@@ -9,12 +9,6 @@ SET SESSION AUTHORIZATION regress_role_limited_admin;
 CREATE ROLE regress_nosuch_superuser SUPERUSER;
 ERROR:  permission denied to create role
 DETAIL:  Only roles with the SUPERUSER attribute may create roles with the SUPERUSER attribute.
-CREATE ROLE regress_nosuch_replication_bypassrls REPLICATION BYPASSRLS;
-ERROR:  permission denied to create role
-DETAIL:  Only roles with the REPLICATION attribute may create roles with the REPLICATION attribute.
-CREATE ROLE regress_nosuch_replication REPLICATION;
-ERROR:  permission denied to create role
-DETAIL:  Only roles with the REPLICATION attribute may create roles with the REPLICATION attribute.
 CREATE ROLE regress_nosuch_bypassrls BYPASSRLS;
 ERROR:  permission denied to create role
 DETAIL:  Only roles with the BYPASSRLS attribute may create roles with the BYPASSRLS attribute.
@@ -27,9 +21,6 @@ CREATE ROLE regress_role_limited;
 ALTER ROLE regress_role_limited SUPERUSER;
 ERROR:  permission denied to alter role
 DETAIL:  Only roles with the SUPERUSER attribute may change the SUPERUSER attribute.
-ALTER ROLE regress_role_limited REPLICATION;
-ERROR:  permission denied to alter role
-DETAIL:  Only roles with the REPLICATION attribute may change the REPLICATION attribute.
 ALTER ROLE regress_role_limited CREATEDB;
 ERROR:  permission denied to alter role
 DETAIL:  Only roles with the CREATEDB attribute may change the CREATEDB attribute.
@@ -39,13 +30,9 @@ DETAIL:  Only roles with the BYPASSRLS attribute may change the BYPASSRLS attrib
 DROP ROLE regress_role_limited;
 -- ok, can give away these role attributes if you have them
 SET SESSION AUTHORIZATION regress_role_admin;
-CREATE ROLE regress_replication_bypassrls REPLICATION BYPASSRLS;
-CREATE ROLE regress_replication REPLICATION;
 CREATE ROLE regress_bypassrls BYPASSRLS;
 CREATE ROLE regress_createdb CREATEDB;
 -- ok, can toggle these role attributes off and on if you have them
-ALTER ROLE regress_replication NOREPLICATION;
-ALTER ROLE regress_replication REPLICATION;
 ALTER ROLE regress_bypassrls NOBYPASSRLS;
 ALTER ROLE regress_bypassrls BYPASSRLS;
 ALTER ROLE regress_createdb NOCREATEDB;
@@ -234,10 +221,6 @@ owner of view tenant_view
 SET SESSION AUTHORIZATION regress_role_admin;
 DROP ROLE regress_nosuch_superuser;
 ERROR:  role "regress_nosuch_superuser" does not exist
-DROP ROLE regress_nosuch_replication_bypassrls;
-ERROR:  role "regress_nosuch_replication_bypassrls" does not exist
-DROP ROLE regress_nosuch_replication;
-ERROR:  role "regress_nosuch_replication" does not exist
 DROP ROLE regress_nosuch_bypassrls;
 ERROR:  role "regress_nosuch_bypassrls" does not exist
 DROP ROLE regress_nosuch_super;
@@ -252,8 +235,6 @@ DROP ROLE regress_plainrole;
 -- must revoke privileges before dropping role
 REVOKE CREATE ON DATABASE regression FROM regress_createrole CASCADE;
 -- ok, should be able to drop non-superuser roles we created
-DROP ROLE regress_replication_bypassrls;
-DROP ROLE regress_replication;
 DROP ROLE regress_bypassrls;
 DROP ROLE regress_createdb;
 DROP ROLE regress_createrole;

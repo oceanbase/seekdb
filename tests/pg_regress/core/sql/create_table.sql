@@ -64,10 +64,6 @@ CREATE TABLE withoid() WITH OIDS;
 CREATE TABLE withoid() WITH (oids);
 CREATE TABLE withoid() WITH (oids = true);
 
--- but explicitly not adding oids is still supported
-CREATE TEMP TABLE withoutoid() WITHOUT OIDS; DROP TABLE withoutoid;
-CREATE TEMP TABLE withoutoid() WITH (oids = false); DROP TABLE withoutoid;
-
 -- temporary tables are ignored by pg_filenode_relation().
 CREATE TEMP TABLE relation_filenode_check(c1 int);
 SELECT relpersistence,

@@ -12,6 +12,13 @@ CREATE TABLE spans (r review_array_range);
 INSERT INTO spans VALUES ('[{2},{10})'), ('[{10},{15})');
 SELECT r FROM spans WHERE ARRAY[11] <@ r;
 DROP TABLE spans;
+SELECT range_agg(r) AS combined, range_intersect_agg(r) AS shared
+FROM (VALUES (review_array_range(ARRAY[2],ARRAY[10])),
+             (review_array_range(ARRAY[4],ARRAY[12])),
+             (NULL::review_array_range)) v(r);
+SELECT review_array_range(NULL, ARRAY[2]) @> ARRAY[-1] AS unbounded,
+       review_array_range(ARRAY[2], ARRAY[2], '[]') @> ARRAY[2] AS singleton,
+       (NULL::int[] <@ review_array_range(ARRAY[2],ARRAY[10])) IS NULL AS null_point;
 DROP TYPE review_array_range;
 CREATE TYPE doc_span AS RANGE (subtype = jsonb);
 SELECT '2'::jsonb < '10'::jsonb AS ordered, doc_span('2'::jsonb,'10'::jsonb) AS span;

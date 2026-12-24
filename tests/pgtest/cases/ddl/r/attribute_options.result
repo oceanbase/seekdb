@@ -3,5 +3,9 @@ a	30	n_distinct=20
 a	30	n_distinct_inherited=-0.5
 count
 0
+stadistinct
+20
+stadistinct
+4
 count
 3

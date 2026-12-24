@@ -51,7 +51,6 @@ pub(crate) enum TypeNameChange<'a> {
 }
 
 pub(crate) enum DropKind {
-    ForeignTable,
     Sequence,
     View,
     MaterializedView,
@@ -189,8 +188,6 @@ pub(crate) enum DdlStatement<'sql> {
         relations: Vec<TableReference<'sql>>,
         if_exists: bool,
     },
-    CreateForeignObject { name: &'sql str, wrapper: Option<&'sql str> },
-    DropForeignObject { kind: catalog::ForeignObject, name: &'sql str, if_exists: bool, behavior: DropBehavior },
     CreateExtension { name: &'sql str, schema: Option<&'sql str>, if_absent: bool },
     DropExtension { name: &'sql str, if_exists: bool, behavior: DropBehavior },
     CreateIndex(CreateIndex<'sql>),
@@ -213,16 +210,6 @@ pub(crate) enum DdlStatement<'sql> {
         if_exists: bool,
     },
     Statistics(parser::StatisticsCommand<'sql>),
-    CreatePublication {
-        name: &'sql str,
-        tables: Vec<(TableReference<'sql>, Vec<&'sql str>)>,
-        schemas: Vec<&'sql str>,
-        options: catalog::PublicationOptions,
-    },
-    DropPublication {
-        names: Vec<&'sql str>,
-        if_exists: bool,
-    },
     DropOwned(Vec<parser::RoleSpec<'sql>>, DropBehavior),
     ReassignOwned(Vec<parser::RoleSpec<'sql>>, parser::RoleSpec<'sql>),
     RoleMembership(parser::RoleMembership<'sql>),
@@ -233,8 +220,6 @@ pub(crate) enum DdlStatement<'sql> {
         if_exists: bool,
     },
     DatabaseOwner(&'sql str, parser::RoleSpec<'sql>),
-    CreateTablespace { name: &'sql str, location: &'sql str },
-    DropTablespace { name: &'sql str, if_exists: bool },
     CreateDatabase { name: &'sql str },
     DropDatabase {
         force: bool,
@@ -285,28 +270,7 @@ pub(crate) fn prepare_ddl<'a>(
         NodeKind::PgCreateStatistics | NodeKind::PgDropStatistics
         | NodeKind::PgCommentStatistics | NodeKind::PgAlterStatistics =>
             DdlStatement::Statistics(node.statistics_command().ok_or_else(sql_error::syntax)?),
-        NodeKind::PgCreatePublication => {
-            let mut tables = Vec::new();
-            for (table, columns) in node.publication_tables() {
-                let target = TableReference {
-                    schema: table.schema.map(Node::as_text),
-                    name: table.table.as_text(),
-                };
-                let columns = columns.iter().map(|col| std::str::from_utf8(col.as_text()))
-                    .collect::<Result<_, _>>()?;
-                tables.push((target, columns));
-            }
-            DdlStatement::CreatePublication {
-                name: std::str::from_utf8(node.as_text())?,
-                options: options::publication(node)?,
-                tables,
-                schemas: node.publication_schemas().map(std::str::from_utf8).collect::<Result<_, _>>()?,
-            }
-        }
-        NodeKind::PgDropPublication => DdlStatement::DropPublication {
-            names: node.dropped_publications().map(std::str::from_utf8).collect::<Result<_, _>>()?,
-            if_exists: node.drop_publication_if_exists(),
-        },
+        NodeKind::PgCreatePublication | NodeKind::PgDropPublication => return Err(sql_error::unsupported()),
         NodeKind::CreatePolicy | NodeKind::RowSecurity | NodeKind::DropPolicy => {
             let (name, action) = node.row_security().ok_or_else(sql_error::syntax)?;
             DdlStatement::Policy(name, action, source)
@@ -318,13 +282,15 @@ pub(crate) fn prepare_ddl<'a>(
         NodeKind::PgCreateRole | NodeKind::PgCreateUser | NodeKind::PgAlterRole => {
             let name = std::str::from_utf8(node.as_text())?;
             let syntax = node.role_definition().ok_or_else(sql_error::syntax)?;
+            if syntax.replication.is_some() {
+                return Err(sql_error::unsupported());
+            }
             let options = catalog::RoleOptions {
                 login: syntax.login,
                 inherit: syntax.inherit,
                 superuser: syntax.superuser,
                 createrole: syntax.createrole,
                 createdb: syntax.createdb,
-                replication: syntax.replication,
                 bypassrls: syntax.bypassrls,
                 password: syntax.password,
             };
@@ -534,7 +500,6 @@ pub(crate) fn prepare_ddl<'a>(
                 DdlStatement::CreateDomain(target, &elements[0], &elements[1..])
             } else if node.kind() == NodeKind::CreateComposite {
                 DdlStatement::CreateComposite(CreateTable {
-                    foreign_server: None,
                     on_commit: parser::OnCommit::Default,
                     storage: Vec::new(),
                     inherits: Vec::new(),
@@ -756,7 +721,7 @@ pub(crate) fn prepare_ddl<'a>(
                     } else if view {
                         DropKind::View
                     } else if node.drop_foreign_table() {
-                        DropKind::ForeignTable
+                        return Err(sql_error::unsupported());
                     } else {
                         DropKind::Table
                     },
@@ -773,16 +738,8 @@ pub(crate) fn prepare_ddl<'a>(
                 if_exists,
             }
         }
-        NodeKind::CreateForeignDataWrapper | NodeKind::CreateServer => DdlStatement::CreateForeignObject {
-            name: std::str::from_utf8(node.as_text())?,
-            wrapper: node.server_wrapper().map(std::str::from_utf8).transpose()?,
-        },
-        NodeKind::DropForeignDataWrapper | NodeKind::DropServer => DdlStatement::DropForeignObject {
-            kind: if node.kind() == NodeKind::DropServer { catalog::ForeignObject::Server } else { catalog::ForeignObject::Wrapper },
-            name: std::str::from_utf8(node.as_text())?,
-            if_exists: node.drop_foreign_if_exists(),
-            behavior: drop_behavior(node),
-        },
+        NodeKind::CreateForeignDataWrapper | NodeKind::CreateServer
+        | NodeKind::DropForeignDataWrapper | NodeKind::DropServer => return Err(sql_error::unsupported()),
         NodeKind::CreateExtension | NodeKind::DropExtension => {
             let (optional, schema) = node.extension_options().ok_or_else(sql_error::syntax)?;
             let name = std::str::from_utf8(node.as_text())?;
@@ -837,14 +794,7 @@ pub(crate) fn prepare_ddl<'a>(
             let (name, owner) = node.database_owner().ok_or_else(sql_error::syntax)?;
             DdlStatement::DatabaseOwner(name, owner)
         }
-        NodeKind::CreateTablespace => DdlStatement::CreateTablespace {
-            name: std::str::from_utf8(node.as_text())?,
-            location: std::str::from_utf8(node.tablespace_location().ok_or_else(sql_error::syntax)?)?,
-        },
-        NodeKind::DropTablespace => DdlStatement::DropTablespace {
-            name: std::str::from_utf8(node.as_text())?,
-            if_exists: node.drop_tablespace_if_exists(),
-        },
+        NodeKind::CreateTablespace | NodeKind::DropTablespace => return Err(sql_error::unsupported()),
         NodeKind::CreateDatabase => DdlStatement::CreateDatabase {
             name: std::str::from_utf8(node.as_text()).map_err(|_| sql_error::syntax())?,
         },

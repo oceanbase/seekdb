@@ -14,3 +14,8 @@ SELECT * FROM JSON_TABLE('[5]', '$[*]' COLUMNS(
 --error 42601
 SELECT * FROM JSON_TABLE('[5]', '$[*]' COLUMNS(
     a FOR ORDINALITY, b FOR ORDINALITY)) j;
+SELECT * FROM JSON_TABLE('[{}]', '$[*]'
+    PASSING (1 IN (SELECT 1)) AS yes, (1 IN (SELECT 2)) AS no,
+            (1 IN (SELECT NULL::int)) AS unknown_value
+    COLUMNS(found boolean PATH '$yes', missing boolean PATH '$no',
+            uncertain boolean PATH '$unknown_value')) j;

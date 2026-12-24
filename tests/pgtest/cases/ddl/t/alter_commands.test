@@ -12,12 +12,12 @@ ALTER TABLE subject ADD CHECK(a<0), ADD FOREIGN KEY(a) REFERENCES holder(bad);
 --error 42703
 ALTER TABLE subject ADD CHECK(a<0), ADD FOREIGN KEY(a) REFERENCES holder(id), ADD FOREIGN KEY(a) REFERENCES holder(bad);
 --error 23503
-ALTER TABLE subject SET (fillfactor=75), ADD v int DEFAULT 5, ADD FOREIGN KEY(a) REFERENCES holder;
+ALTER TABLE subject SET (toast_tuple_target=512), ADD v int DEFAULT 5, ADD FOREIGN KEY(a) REFERENCES holder;
 --source include/all_catalog_state.inc
 if ($before != $all_catalog_state) {
   --die failed ALTER leaked catalog records
 }
-ALTER TABLE subject SET (fillfactor=75), ADD v int DEFAULT 5, ADD CONSTRAINT positive CHECK(v>0), ALTER v SET DEFAULT 8, SET (parallel_workers=3), RESET (fillfactor);
+ALTER TABLE subject SET (toast_tuple_target=512), ADD v int DEFAULT 5, ADD CONSTRAINT positive CHECK(v>0), ALTER v SET DEFAULT 8, SET (parallel_workers=3), RESET (toast_tuple_target);
 SELECT reloptions FROM pg_class WHERE relname='subject';
 INSERT INTO subject(a) VALUES(3);
 INSERT INTO holder VALUES (2),(3);

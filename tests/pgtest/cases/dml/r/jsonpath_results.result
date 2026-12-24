@@ -17,3 +17,7 @@ one_true	one_false	many	none
 t	f	t	t
 no_vars	vars	wrong_base
 t	t	f
+exact_text
+t
+new_length	exact_text
+12000	t

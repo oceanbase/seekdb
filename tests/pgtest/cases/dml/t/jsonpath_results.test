@@ -35,3 +35,11 @@ SELECT jsonb_path_match('[{"a":true},{}]', 'strict $[*].a');
 SELECT '{"a":1}'::jsonb @@ '$.keyvalue().keyvalue().id == 10000000000' AS no_vars,
        jsonb_path_match('{"a":1}', '$.keyvalue().keyvalue().id == 20000000000') AS vars,
        '{"a":1}'::jsonb @@ '$.keyvalue().keyvalue().id == 20000000000' AS wrong_base;
+CREATE TABLE json_input(t text);
+ALTER TABLE json_input ALTER COLUMN t SET STORAGE EXTERNAL;
+INSERT INTO json_input VALUES (repeat('a',10000));
+SELECT JSON_VALUE(jsonb 'null', '$v' PASSING t AS v) = t AS exact_text FROM json_input;
+UPDATE json_input SET t = repeat('b',12000);
+SELECT length(JSON_VALUE(jsonb 'null', '$v' PASSING t AS v)) AS new_length,
+       JSON_VALUE(jsonb 'null', '$v' PASSING t AS v) = t AS exact_text FROM json_input;
+DROP TABLE json_input;

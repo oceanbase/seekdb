@@ -21,14 +21,22 @@ SELECT a.attname,t.typname FROM pg_attribute a JOIN pg_class c ON a.attrelid=c.o
 INSERT INTO typed VALUES(1,10,'a','one'),(2,20,'b','two'),(3,30,'c','three');
 SELECT k FROM typed WHERE k>=1 AND n<30 AND v<>'b' ORDER BY k;
 SELECT p.proname FROM pg_operator o JOIN pg_proc p ON o.oprcode=p.oid WHERE o.oprname='=' AND o.oprleft=23 AND o.oprright=23;
-SELECT pg_catalog.charset(v) AS encoding, "collation"(v) AS sort_order FROM typed WHERE k=1;
 --error 42883
-SELECT charset();
+SELECT pg_catalog.charset(v) FROM typed;
+--error 42883
+SELECT pg_catalog.point_sub(point(1,1), point(0,0));
+SELECT count(*) AS missing FROM pg_proc WHERE proname IN ('path_add','inetmi','aclinsert','aclremove');
+SELECT proname FROM pg_proc WHERE proname IN ('range_union','multirange_union') ORDER BY proname;
+SELECT range_union('[1,3)'::int4range, '[3,5)'::int4range) AS joined,
+       multirange_union('{[1,3)}'::int4multirange, '{[4,5)}'::int4multirange) AS disjoint;
+--error 22000
+SELECT range_union('[1,3)'::int4range, '[4,5)'::int4range);
+--error 42883
+SELECT "collation"(v) FROM typed;
+SELECT pg_typeof(v) AS typ, pg_collation_for(v) AS sort_order FROM typed WHERE k=1;
 --error 42809
-SELECT collation(v) OVER () FROM typed;
---error 22012
-SELECT charset(1/0);
-CREATE VIEW labels AS SELECT charset(NULL::text) AS encoding, collation(NULL::text) AS sort_order;
+SELECT pg_typeof(v) OVER () FROM typed;
+CREATE VIEW labels AS SELECT pg_typeof(NULL::text) AS typ, pg_collation_for(NULL::text) AS sort_order;
 --let $saved = query_digest("SELECT * FROM pg_rewrite")
 BEGIN;
 UPDATE typed SET n=25 WHERE k=2;
@@ -42,7 +50,7 @@ ROLLBACK;
 if ($saved != query_digest("SELECT * FROM pg_rewrite")) {
   --die stored function call changed on restart
 }
-SELECT charset(NULL::text) AS encoding, collation(NULL::text) AS sort_order;
+SELECT * FROM labels;
 DROP VIEW labels;
 SELECT o.oid AS operator_oid,p.oid AS function_oid,p.proname,p.proargtypes,p.prorettype FROM pg_operator o JOIN pg_proc p ON o.oprcode=p.oid WHERE o.oprname='=' AND o.oprleft=23 AND o.oprright=23;
 SELECT k,n FROM typed WHERE n>=20 ORDER BY k;
