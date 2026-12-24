@@ -128,14 +128,14 @@ impl WriteTarget<'_> {
         bound: Option<BoundStatement<'_>>,
         catalog: &dyn CatalogSnapshot,
     ) -> error::Result<Option<BoundWrite>> {
-        let Some(bound) = bound else { return Ok(None) };
+        let Some(BoundStatement::Write(bound)) = bound else { return Ok(None) };
         let filter = |filter: Option<Vec<Predicate>>| match filter {
             Some(filter) => Some(filter),
             None if self.has_filter => None,
             None => Some(Vec::new()),
         };
         Ok(Some(match bound {
-            BoundStatement::Insert(insert) => {
+            crate::Write::Insert(insert) => {
                 let Some(input) = insert.source else {
                     return Ok(None);
                 };
@@ -154,9 +154,9 @@ impl WriteTarget<'_> {
                     }
                     rows.push(row);
                 }
-                BoundWrite::Insert { rows, on_conflict_do_nothing: self.on_conflict_do_nothing }
+                BoundWrite::Insert(query::InsertValues { rows, on_conflict_do_nothing: self.on_conflict_do_nothing })
             }
-            BoundStatement::Update(update) => {
+            crate::Write::Update(update) => {
                 let Some(filter) = filter(update.filter?) else {
                     return Ok(None);
                 };
@@ -167,18 +167,17 @@ impl WriteTarget<'_> {
                         catalog, id, assignment.target.column_type.sql_type, assignment.value,
                     )?);
                 }
-                BoundWrite::Update {
+                BoundWrite::Update(query::UpdateRows {
                     filter,
                     assignments,
-                }
+                })
             }
-            BoundStatement::Delete(delete) => {
+            crate::Write::Delete(delete) => {
                 let Some(filter) = filter(delete.filter?) else {
                     return Ok(None);
                 };
-                BoundWrite::Delete { filter }
+                BoundWrite::Delete(query::DeleteRows { filter })
             }
-            _ => return Ok(None),
         }))
     }
 }

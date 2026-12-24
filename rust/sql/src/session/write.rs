@@ -849,7 +849,7 @@ impl WritePlan {
             if target.source.only && table.views.is_empty() { family.clear(); }
             let resolver = access.resolver()?;
             let bound = crate::write::bind_action(resolver, write, types, &target, &table)?;
-            if let query::BoundWrite::Insert { rows, .. } = &bound {
+            if let query::BoundWrite::Insert(query::InsertValues { rows, .. }) = &bound {
                 if rows.iter().flatten().any(|a| a.value.expressions().into_iter()
                     .any(query::Expr::contains_set_returning_call))
                 {

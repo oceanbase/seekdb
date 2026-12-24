@@ -149,7 +149,7 @@ fn expand<'a>(
             _ => {}
         }
     }
-    for child in super::nested_queries(q) {
+    for child in q.block_mut().nested_queries() {
         expand(child, definitions, scopes);
     }
     scopes.pop();
@@ -160,10 +160,10 @@ pub fn expand_write(write: &mut BoundWrite, columns: &VirtualColumns) {
         return;
     }
     let filter = match write {
-        BoundWrite::Update {
+        BoundWrite::Update(query::UpdateRows {
             assignments,
             filter,
-        } => {
+        }) => {
             for assignment in assignments {
                 for expr in assignment.value.expressions_mut() {
                     columns.expand_row(expr);
@@ -171,8 +171,8 @@ pub fn expand_write(write: &mut BoundWrite, columns: &VirtualColumns) {
             }
             filter
         }
-        BoundWrite::Delete { filter } => filter,
-        BoundWrite::Insert { .. } => return,
+        BoundWrite::Delete(query::DeleteRows { filter }) => filter,
+        BoundWrite::Insert(_) => return,
     };
     for predicate in filter {
         predicate.substitute_columns(&mut |v, levels| columns.expand(v, levels));

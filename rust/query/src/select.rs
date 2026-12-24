@@ -21,8 +21,11 @@ use catalog_types::ColumnWidth;
 
 use super::{Limit, SortKey, Expr, TargetEntry, Predicate, Sources, ColumnRef};
 
+/// Short name used for a bound query in the read pipeline.
+pub use BoundQuery as Query;
+
 #[derive(serde::Serialize, serde::Deserialize)]
-pub struct Query<'sql> {
+pub struct BoundQuery<'sql> {
     pub options: SelectOptions,
     #[serde(skip)]
     pub hints: QueryHints<'sql>,

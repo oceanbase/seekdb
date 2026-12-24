@@ -132,9 +132,9 @@ fn statement(
         &target,
         &table,
     )?;
-    let query::BoundWrite::Update {
+    let query::BoundWrite::Update(query::UpdateRows {
         assignments, filter, ..
-    } = bound
+    }) = bound
     else {
         return Err(sql_error::unsupported());
     };

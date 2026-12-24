@@ -130,7 +130,7 @@ impl RowRule {
                 target: dest.oid,
                 schema: dest.schema,
                 name: dest.table,
-                statement: query::BoundWrite::Insert { rows, on_conflict_do_nothing: false },
+                statement: query::BoundWrite::Insert(query::InsertValues { rows, on_conflict_do_nothing: false }),
             }],
         })
     }

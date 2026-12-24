@@ -1337,7 +1337,7 @@ impl<'a, 's, 'p> Definition<'a, 's, 'p> {
             fields.insert((TARGET.0, f._id.try_into()?), sql_types::postgres::identifier::quote(f.attname));
         }
         let (mut sql, filter) = match &action.statement {
-            BoundWrite::Insert { rows, .. } => {
+            BoundWrite::Insert(query::InsertValues { rows, .. }) => {
                 let first = rows.first().ok_or(Error::InvalidCatalog)?;
                 if first.is_empty() {
                     return Ok(format!("INSERT INTO {relation} DEFAULT VALUES"));
@@ -1354,12 +1354,12 @@ impl<'a, 's, 'p> Definition<'a, 's, 'p> {
                 }
                 return Ok(format!("{prefix}\n  VALUES {}", tuples.join(", ")));
             }
-            BoundWrite::Update { assignments, filter } => {
+            BoundWrite::Update(query::UpdateRows { assignments, filter }) => {
                 let (names, values) = self.rule_assignments(assignments)?;
                 let pairs = names.iter().zip(values).map(|(n, v)| format!("{n} = {v}")).collect::<Vec<_>>();
                 (format!("UPDATE {relation} SET {}", pairs.join(", ")), filter)
             }
-            BoundWrite::Delete { filter } => (format!("DELETE FROM {relation}"), filter),
+            BoundWrite::Delete(query::DeleteRows { filter }) => (format!("DELETE FROM {relation}"), filter),
         };
         if !filter.is_empty() {
             let tests = filter.iter().map(|p| self.predicate(p)).collect::<Result<Vec<_>>>()?;

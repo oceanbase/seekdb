@@ -59,10 +59,7 @@ pub fn build_write(
     let ids = columns.iter().map(|column| column.id).collect::<Vec<_>>();
     let mut builder = PhysicalExprBuilder::new(&ids);
     let operation = match write {
-        BoundWrite::Insert {
-            rows,
-            on_conflict_do_nothing,
-        } => {
+        BoundWrite::Insert(query::InsertValues { rows, on_conflict_do_nothing }) => {
             let mut compiled = Vec::with_capacity(rows.len());
             let mut layout = WorkspaceLayout::default();
             for row in rows {
@@ -94,10 +91,7 @@ pub fn build_write(
                 layout,
             }
         }
-        BoundWrite::Update {
-            filter,
-            assignments,
-        } => {
+        BoundWrite::Update(query::UpdateRows { filter, assignments }) => {
             let rows = select_rows(&mut builder, &filter, selection, planned.point)?;
             let mut updates = assignments
                 .into_iter()
@@ -113,7 +107,7 @@ pub fn build_write(
                 assignments: updates,
             }
         }
-        BoundWrite::Delete { filter } => WriteOperation::Delete(select_rows(
+        BoundWrite::Delete(query::DeleteRows { filter }) => WriteOperation::Delete(select_rows(
             &mut builder,
             &filter,
             selection,

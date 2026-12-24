@@ -82,11 +82,11 @@ impl DmlRule<Action> {
             let target = action.target;
             cx.register(target)?;
             cx.levels[0].slots[TARGET.0] = match action.statement {
-                BoundWrite::Insert { .. } => Slot::Output(0),
+                BoundWrite::Insert(_) => Slot::Output(0),
                 _ => Slot::Base(target),
             };
             let rows = match &mut action.statement {
-                BoundWrite::Insert { rows, .. } => {
+                BoundWrite::Insert(crate::InsertValues { rows, .. }) => {
                     let Some(first) = rows.first() else {
                         return Err(Error::InvalidDefinition);
                     };
@@ -100,7 +100,7 @@ impl DmlRule<Action> {
                     }
                     rows.as_mut_slice()
                 }
-                BoundWrite::Update { filter, assignments } => {
+                BoundWrite::Update(crate::UpdateRows { filter, assignments }) => {
                     for predicate in filter {
                         cx.predicate(predicate)?;
                     }
@@ -109,7 +109,7 @@ impl DmlRule<Action> {
                     }
                     std::slice::from_mut(assignments)
                 }
-                BoundWrite::Delete { filter } => {
+                BoundWrite::Delete(crate::DeleteRows { filter }) => {
                     for predicate in filter {
                         cx.predicate(predicate)?;
                     }

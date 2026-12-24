@@ -501,7 +501,7 @@ impl Session {
             let mut rows = vec![assignments];
             if options.default.is_some() { rows.push(Vec::new()); }
             let plan = crate::write::plan_write(
-                BoundWrite::Insert { rows, on_conflict_do_nothing: false }, &columns,
+                BoundWrite::Insert(query::InsertValues { rows, on_conflict_do_nothing: false }), &columns,
             )?;
             crate::write::check_default_privileges(access.resolver()?, &columns)?;
             let WriteOperation::Insert { mut rows, layout, .. } = plan.operation else {

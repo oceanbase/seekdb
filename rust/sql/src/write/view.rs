@@ -295,7 +295,7 @@ impl WriteView {
 
     pub(super) fn rule_image(&self, write: &BoundWrite) -> error::Result<Option<Box<super::RuleImage>>> {
         let Some(rule) = self.rule.as_ref().filter(|rule| rule.instead) else { return Ok(None) };
-        let BoundWrite::Update { assignments, .. } = write else { return Ok(None) };
+        let BoundWrite::Update(query::UpdateRows { assignments, .. }) = write else { return Ok(None) };
         if !matches!(rule.output, catalog::RuleOutput::New | catalog::RuleOutput::Old) {
             return Ok(None);
         }
@@ -442,12 +442,12 @@ impl WriteView {
                 expr.substitute_columns(&mut replace);
             }
         }
-        if !matches!(write, BoundWrite::Insert { .. }) {
+        if !matches!(write, BoundWrite::Insert(_)) {
             let filter = match write {
-                BoundWrite::Update {
+                BoundWrite::Update(query::UpdateRows {
                     assignments,
                     filter,
-                } => {
+                }) => {
                     for assignment in assignments {
                         for expr in assignment.value.expressions_mut() {
                             expr.substitute_columns(&mut replace);
@@ -455,8 +455,8 @@ impl WriteView {
                     }
                     filter
                 }
-                BoundWrite::Delete { filter } => filter,
-                BoundWrite::Insert { .. } => unreachable!(),
+                BoundWrite::Delete(query::DeleteRows { filter }) => filter,
+                BoundWrite::Insert(_) => unreachable!(),
             };
             for predicate in filter.iter_mut() {
                 predicate.substitute_columns(&mut replace);
@@ -468,7 +468,7 @@ impl WriteView {
         if self.rule.as_ref().is_some_and(|a| a.instead) {
             checks.pending.clear();
             checks.cascade = false;
-        } else if !matches!(write, BoundWrite::Delete { .. }) {
+        } else if !matches!(write, BoundWrite::Delete(_)) {
             checks.cascade |= self.check == Some(catalog::ViewCheckOption::Cascaded);
             if (checks.cascade || self.check.is_some()) && !self.filter.is_empty() {
                 let conditions = self
@@ -481,12 +481,12 @@ impl WriteView {
             }
         }
         match write {
-            BoundWrite::Insert { rows, .. } => {
+            BoundWrite::Insert(query::InsertValues { rows, .. }) => {
                 for row in rows {
                     self.assignments(destination, row, true, &mut calls)?;
                 }
             }
-            BoundWrite::Update { filter, .. } | BoundWrite::Delete { filter } => {
+            BoundWrite::Update(query::UpdateRows { filter, .. }) | BoundWrite::Delete(query::DeleteRows { filter }) => {
                 for predicate in &self.filter {
                     predicate.for_each_child(|expr| {
                         calls.extend(expr.called_functions());
@@ -516,7 +516,7 @@ impl WriteView {
                         .ok_or(catalog::Error::InvalidCatalog)?.expression.clone();
                     filter.push(query::Predicate::NullTest { row_width: None, operand, negated: true });
                 }
-                if let BoundWrite::Update { assignments, .. } = write {
+                if let BoundWrite::Update(query::UpdateRows { assignments, .. }) = write {
                     self.assignments(destination, assignments, false, &mut calls)?;
                 }
             }
@@ -608,7 +608,7 @@ impl AlsoRule {
         default: impl Fn(u64) -> Option<Expr>,
     ) -> error::Result<(catalog::Relation, super::WriteOperation)> {
         let table = &self.target;
-        let BoundWrite::Insert { rows, .. } = write else { return Err(sql_error::unsupported()) };
+        let BoundWrite::Insert(query::InsertValues { rows, .. }) = write else { return Err(sql_error::unsupported()) };
         let mut terms = terms;
         let time = terms.as_deref().and_then(|t| t.rule_time.as_ref())
             .filter(|t| t.summary).map(|_| std::time::Instant::now());
@@ -630,7 +630,7 @@ impl AlsoRule {
         let rows = rows.iter().map(|row| WriteView::rule_assignments(&self.action, &metadata, row, true, &mut calls, &default))
             .collect::<error::Result<Vec<_>>>()?;
         for oid in calls { resolver.require_execute(oid)?; }
-        let write = BoundWrite::Insert { rows, on_conflict_do_nothing: false };
+        let write = BoundWrite::Insert(query::InsertValues { rows, on_conflict_do_nothing: false });
         let columns = crate::rows::write_columns(table);
         let plan = crate::write::plan_write(write, &columns)?;
         super::check_default_privileges(resolver, &columns)?;

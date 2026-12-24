@@ -62,27 +62,58 @@ pub struct Assignment {
     pub value: AssignmentValue,
 }
 
+/// The binder keeps the full statement for diagnostics. Once checked, only
+/// the default payloads can cross the rule codec and physical plan boundary.
 #[derive(Clone, serde::Serialize, serde::Deserialize)]
-pub enum BoundWrite {
-    Insert {
-        rows: Vec<Vec<Assignment>>,
-        on_conflict_do_nothing: bool,
-    },
-    Update {
-        filter: Vec<Predicate>,
-        assignments: Vec<Assignment>,
-    },
-    Delete {
-        filter: Vec<Predicate>,
-    },
+pub enum BoundWrite<Insert = InsertValues, Update = UpdateRows, Delete = DeleteRows> {
+    Insert(Insert),
+    Update(Update),
+    Delete(Delete),
+}
+
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
+pub struct InsertValues {
+    pub rows: Vec<Vec<Assignment>>,
+    pub on_conflict_do_nothing: bool,
+}
+
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
+pub struct UpdateRows {
+    pub filter: Vec<Predicate>,
+    pub assignments: Vec<Assignment>,
+}
+
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
+pub struct DeleteRows {
+    pub filter: Vec<Predicate>,
+}
+
+impl<I, U, D> BoundWrite<I, U, D> {
+    pub fn kind(&self) -> WriteKind {
+        match self {
+            Self::Insert(_) => WriteKind::Insert,
+            Self::Update(_) => WriteKind::Update,
+            Self::Delete(_) => WriteKind::Delete,
+        }
+    }
 }
 
 impl BoundWrite {
-    pub fn kind(&self) -> WriteKind {
+    /// Columns reported to EXPLAIN and to row diagnostics. INSERT uses
+    /// the first tuple, including the empty tuple for DEFAULT VALUES.
+    pub fn target_list(&self) -> &[Assignment] {
         match self {
-            Self::Insert { .. } => WriteKind::Insert,
-            Self::Update { .. } => WriteKind::Update,
-            Self::Delete { .. } => WriteKind::Delete,
+            Self::Insert(insert) => insert.rows.first().map_or(&[], Vec::as_slice),
+            Self::Update(update) => &update.assignments,
+            Self::Delete(_) => &[],
+        }
+    }
+
+    pub fn filter(&self) -> Option<&[Predicate]> {
+        match self {
+            Self::Insert(_) => None,
+            Self::Update(update) => Some(&update.filter),
+            Self::Delete(delete) => Some(&delete.filter),
         }
     }
 
@@ -91,15 +122,15 @@ impl BoundWrite {
     pub fn for_each_expr_mut(&mut self, mut visit: impl FnMut(&mut Expr)) {
         let assignment = |a: &mut Assignment| a.value.expressions_mut().into_iter().for_each(&mut visit);
         let filter = match self {
-            Self::Insert { rows, .. } => {
+            Self::Insert(InsertValues { rows, .. }) => {
                 rows.iter_mut().flatten().for_each(assignment);
                 return;
             }
-            Self::Update { assignments, filter } => {
+            Self::Update(UpdateRows { assignments, filter }) => {
                 assignments.iter_mut().for_each(assignment);
                 filter
             }
-            Self::Delete { filter } => filter,
+            Self::Delete(DeleteRows { filter }) => filter,
         };
         for predicate in filter {
             predicate.for_each_child_mut(&mut visit);
