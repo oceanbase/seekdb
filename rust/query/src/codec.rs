@@ -25,6 +25,7 @@ use std::{
 
 mod format;
 mod walk;
+mod rule;
 
 /// Live pg_attribute.attnum keys are positive for ordinary attributes
 /// and negative for system attributes. Dropped columns leave gaps.

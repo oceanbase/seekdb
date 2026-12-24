@@ -45,7 +45,7 @@ pub enum LiteralForm {
     EnumArray,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct CatalogColumnId(pub u64);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -230,7 +230,9 @@ mod predicate_rules;
 pub use predicate_rules::same_comparison_type;
 
 mod write;
-pub use write::{Assignment, AssignmentValue, BoundWrite};
+pub use write::{Assignment, AssignmentValue, BoundWrite, WriteKind};
+pub mod dml_rule;
+pub use dml_rule::DmlRule;
 
 /// Context shared by initial binding and ALTER revalidation.
 #[derive(Clone)]

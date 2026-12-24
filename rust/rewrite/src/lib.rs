@@ -14,9 +14,10 @@
 
 //! Expand stored definitions and virtual columns in the caller's scope.
 
-use query::Query;
+use query::{Query, SetInput};
 
 mod generated;
+pub mod write;
 pub use generated::{expand_virtuals, expand_write, nullable_inputs};
 
 /// Expand each range-table entry independently, keeping the outer scope
@@ -39,7 +40,7 @@ fn expand_block<E>(
     ) -> Result<Option<Box<Query<'static>>>, E>,
     path: &mut Vec<query::codec::Oid>,
 ) -> Result<(), E> {
-    use query::{RangeTableEntry as Entry, SetInput};
+    use query::RangeTableEntry as Entry;
     for mut entry in std::mem::take(&mut block.relations) {
         match &mut entry {
             Entry::Table(table) => {
@@ -61,28 +62,52 @@ fn expand_block<E>(
         }
         block.relations.push(entry);
     }
-    for child in &mut block.subqueries {
+    for child in nested_queries(block) {
         expand_block(child, resolve, path)?;
     }
-    for cte in &mut block.common_tables {
-        expand_block(&mut cte.query, resolve, path)?;
-    }
-    if let Some(set) = &mut block.set {
-        match &mut set.input {
-            SetInput::Compound(branches) => {
-                for branch in branches {
-                    expand_block(&mut branch.query, resolve, path)?;
-                }
-            }
-            SetInput::Recursive(branches, _) => {
-                // The working relation has no storage of its own. Resolve
-                // and authorize the real inputs of both arms as usual.
-                for branch in branches.iter_mut() {
-                    expand_block(branch, resolve, path)?;
-                }
-            }
-            SetInput::Values { .. } => {}
-        }
-    }
     Ok(())
+}
+
+/// View and virtual column expansion visit the same non-relation children.
+/// Each pass handles range-table entries itself because opening a view
+/// changes the authorization path and entering a relation changes scope.
+fn nested_queries<'a, 'sql>(block: &'a mut Query<'sql>) -> impl Iterator<Item = &'a mut Query<'sql>> {
+    let (compound, recursive): (&mut [_], &mut [_]) = match block.set.as_deref_mut().map(|set| &mut set.input) {
+        Some(SetInput::Compound(branches)) => (branches.as_mut_slice(), &mut []),
+        Some(SetInput::Recursive(branches, _)) => (&mut [], &mut branches[..]),
+        Some(SetInput::Values { .. }) | None => (&mut [], &mut []),
+    };
+    block
+        .subqueries
+        .iter_mut()
+        .chain(block.common_tables.iter_mut().map(|cte| &mut cte.query))
+        .chain(compound.iter_mut().map(|branch| &mut branch.query))
+        .chain(recursive)
+}
+
+pub enum Failure {
+    Recursion,
+    Limit,
+}
+
+/// Shared rewrite policy. Each invocation owns its expansion budget.
+pub struct Rewriter<E> {
+    fail: fn(Failure) -> E,
+}
+
+impl<E> Rewriter<E> {
+    pub const fn new(fail: fn(Failure) -> E) -> Self {
+        Self { fail }
+    }
+
+    fn visit<K: PartialEq>(&self, path: &[K], key: &K, visited: &mut usize) -> Result<(), E> {
+        if path.contains(key) {
+            return Err((self.fail)(Failure::Recursion));
+        }
+        *visited += 1;
+        if path.len() >= 32 || *visited > 4096 {
+            return Err((self.fail)(Failure::Limit));
+        }
+        Ok(())
+    }
 }

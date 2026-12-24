@@ -16,7 +16,7 @@
 //! and the RHS stay as expressions until the old tuple is available.
 use super::{Oid, SqlType};
 
-#[derive(Clone)]
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
 pub enum AssignmentStep<E> {
     Field {
         slot: usize,
@@ -36,7 +36,7 @@ pub enum AssignmentStep<E> {
     },
 }
 
-#[derive(Clone)]
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
 pub struct PartialAssignment<E> {
     pub path: Vec<AssignmentStep<E>>,
     pub target: SqlType,

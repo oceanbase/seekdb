@@ -15,7 +15,7 @@
 //! Substitute virtual columns only after view definitions have been expanded.
 //! The stored query retains its dependency on the generated column itself.
 use query::{
-    codec::Oid, BoundWrite, Query, RangeTableEntry, SetInput, Source,
+    codec::Oid, BoundWrite, Query, RangeTableEntry, Source,
     VirtualColumns,
 };
 
@@ -149,26 +149,8 @@ fn expand<'a>(
             _ => {}
         }
     }
-    for sub in &mut q.subqueries {
-        expand(sub, definitions, scopes);
-    }
-    for cte in &mut q.common_tables {
-        expand(&mut cte.query, definitions, scopes);
-    }
-    if let Some(set) = &mut q.set {
-        match &mut set.input {
-            SetInput::Compound(branches) => {
-                for branch in branches {
-                    expand(&mut branch.query, definitions, scopes);
-                }
-            }
-            SetInput::Recursive(branches, _) => {
-                for branch in branches.iter_mut() {
-                    expand(branch, definitions, scopes);
-                }
-            }
-            SetInput::Values { .. } => {}
-        }
+    for child in super::nested_queries(q) {
+        expand(child, definitions, scopes);
     }
     scopes.pop();
 }

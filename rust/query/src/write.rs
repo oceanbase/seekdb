@@ -13,8 +13,10 @@
 // limitations under the License.
 
 use super::{Expr, Predicate};
+pub use sql_types::postgres::WriteKind;
 use ::sql_types::SqlType;
 
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
 pub enum AssignmentValue {
     Default,
     Scalar(Expr),
@@ -53,12 +55,14 @@ impl AssignmentValue {
     }
 }
 
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
 pub struct Assignment {
     pub column: super::CatalogColumnId,
     pub target_type: SqlType,
     pub value: AssignmentValue,
 }
 
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
 pub enum BoundWrite {
     Insert {
         rows: Vec<Vec<Assignment>>,
@@ -71,4 +75,34 @@ pub enum BoundWrite {
     Delete {
         filter: Vec<Predicate>,
     },
+}
+
+impl BoundWrite {
+    pub fn kind(&self) -> WriteKind {
+        match self {
+            Self::Insert { .. } => WriteKind::Insert,
+            Self::Update { .. } => WriteKind::Update,
+            Self::Delete { .. } => WriteKind::Delete,
+        }
+    }
+
+    /// Visit every scalar input once, in assignment then predicate order.
+    /// This includes subscript expressions and every VALUES row.
+    pub fn for_each_expr_mut(&mut self, mut visit: impl FnMut(&mut Expr)) {
+        let assignment = |a: &mut Assignment| a.value.expressions_mut().into_iter().for_each(&mut visit);
+        let filter = match self {
+            Self::Insert { rows, .. } => {
+                rows.iter_mut().flatten().for_each(assignment);
+                return;
+            }
+            Self::Update { assignments, filter } => {
+                assignments.iter_mut().for_each(assignment);
+                filter
+            }
+            Self::Delete { filter } => filter,
+        };
+        for predicate in filter {
+            predicate.for_each_child_mut(&mut visit);
+        }
+    }
 }

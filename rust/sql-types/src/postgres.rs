@@ -678,3 +678,34 @@ pub use exclusion::{ExclusionOps, ExclusionOperator};
 pub use range::{Int4Range, make_integer_range, range_bounds};
 mod array;
 pub use array::{Array, ArrayInputError, ArrayDimension, decode_text_array, encode_text_array};
+
+/// A write command and the corresponding DML rule event.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum WriteKind {
+    Update,
+    Insert,
+    Delete,
+}
+
+impl WriteKind {
+    pub fn command_tag(self) -> &'static str {
+        match self {
+            Self::Insert => "INSERT",
+            Self::Update => "UPDATE",
+            Self::Delete => "DELETE",
+        }
+    }
+
+    pub fn from_rule_code(code: &str) -> Option<Self> {
+        [Self::Update, Self::Insert, Self::Delete].into_iter().find(|kind| kind.rule_code() == code)
+    }
+
+    /// pg_rewrite.ev_type uses PostgreSQL command codes. SELECT is a view definition.
+    pub fn rule_code(self) -> &'static str {
+        match self {
+            Self::Update => "2",
+            Self::Insert => "3",
+            Self::Delete => "4",
+        }
+    }
+}
