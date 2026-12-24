@@ -536,20 +536,72 @@ bool DeltaCheckpoint::needs_replay(ObPluginVectorIndexAdaptor &adapter)
       && supports(adapter);
 }
 
-void DeltaCheckpoint::restore_on_merge(ObPluginVectorIndexAdaptor &merged,
-                                       ObPluginVectorIndexAdaptor *partial)
+int DeltaCheckpoint::acquire_for_read(ObPluginVectorIndexMgr &manager, ObPluginVectorIndexAdaptor &adapter,
+                                      ObPluginVectorIndexAdapterGuard &guard)
+{
+  auto *data = adapter.get_incr_data();
+  if (adapter.get_create_type() != CreateTypeComplete || data == nullptr || !data->is_inited()
+      || ATOMIC_LOAD(&data->checkpoint_probed_) || ATOMIC_LOAD(&data->checkpoint_saved_changes_) != 0
+      || !supports(adapter) || !adapter.get_snapshot_key_prefix().empty()
+      || static_cast<ObVectorIndexParam *>(adapter.get_algo_data())->sync_mode_async_) {
+    return guard.set_adapter(&adapter);
+  }
+  // Maintenance can assemble a cold Complete adapter before the first DML.
+  // In that order there is no later partial merge. Keep checkpoint I/O on
+  // the first read and never replace the writer's graph in place.
+  lib::ObMutexGuard restore_guard(data->checkpoint_restore_lock_);
+  const auto tablet = adapter.get_inc_tablet_id();
+  if (!ATOMIC_LOAD(&data->checkpoint_probed_)) {
+    int ret = OB_SUCCESS;
+    auto *allocator = adapter.get_allocator();
+    SCN scn;
+    auto *txs = server_service<transaction::ObTransService>();
+    ObPluginVectorIndexAdapterGuard owner;
+    auto *fresh = OB_NEWx(ObPluginVectorIndexAdaptor, allocator, allocator, adapter.parent_mem_ctx_);
+    if (OB_ISNULL(fresh)) {
+      ret = OB_ALLOCATE_MEMORY_FAILED;
+    } else if (OB_FAIL(owner.set_adapter(fresh))) {
+    } else if (OB_FALSE_IT(fresh->set_create_type(CreateTypeComplete))) {
+    } else if (OB_FAIL(fresh->copy_meta_info(adapter))) {
+    } else if (OB_FAIL(fresh->init(adapter.parent_mem_ctx_, adapter.all_vsag_use_mem_))) {
+    } else if (OB_FAIL(fresh->set_index_identity(adapter.get_index_identity()))) {
+    } else if (OB_ISNULL(txs)) {
+      ret = OB_NOT_INIT;
+    } else if (OB_FAIL(txs->get_read_snapshot_version(
+                   ObTimeUtility::current_time() + config::internal_sql_execute_timeout(), scn))) {
+    } else if (restore(*fresh, nullptr, scn)) {
+      RWLock::WLockGuard map_guard(manager.get_adapter_map_lock());
+      ObPluginVectorIndexAdaptor *current = nullptr;
+      if (OB_FAIL(manager.get_complete_adapter_map().get_refactored(tablet, current))) {
+      } else if (current == &adapter) {
+        ret = manager.replace_old_adapter(fresh);
+      }
+    }
+    if (OB_FAIL(ret)) {
+      LOG_WARN("cannot prepare HNSW checkpoint after initial writes", K(ret), K(tablet));
+    }
+    ATOMIC_STORE(&data->checkpoint_probed_, true);
+  }
+  return manager.get_adapter_inst_guard(tablet, guard);
+}
+
+void DeltaCheckpoint::restore_on_merge(ObPluginVectorIndexMgr &manager, ObPluginVectorIndexAdaptor &merged,
+                                       ObPluginVectorIndexAdaptor &partial)
 {
   // A write before the first query initializes an insert-only adapter. It
   // knows only the Delta tablet, so it cannot look up the checkpoint itself.
-  if (partial == nullptr || partial->get_create_type() != CreateTypeInc
+  if (partial.get_create_type() != CreateTypeInc
       || !merged.is_mem_data_init_atomic(VIRT_INC) || !supports(merged)
       || static_cast<ObVectorIndexParam *>(merged.get_algo_data())->sync_mode_async_) {
     return;
   }
   int ret = OB_SUCCESS;
   SCN scn;
+  ObPluginVectorIndexAdapterGuard current;
   auto *txs = server_service<transaction::ObTransService>();
-  if (OB_ISNULL(txs)) {
+  if (OB_ISNULL(txs) || OB_FAIL(manager.get_adapter_inst_guard(merged.get_inc_tablet_id(), current))
+      || current.get_adatper() != &partial) {
+    // Another reader or the scheduler already published the winning adapter.
     return;
   } else if (OB_FAIL(txs->get_read_snapshot_version(
                  ObTimeUtility::current_time() + config::internal_sql_execute_timeout(), scn))) {
@@ -588,7 +640,10 @@ bool DeltaCheckpoint::restore(ObPluginVectorIndexAdaptor &adapter,
   // by query_result(). Let its replacement restore once, after reading Base.
   if (key.base_version_ > 0 && adapter.get_create_type() == CreateTypeComplete
       && (query == nullptr || query->get_flag() == PVQP_SECOND) && adapter.get_snapshot_key_prefix().empty()) {
-    return query != nullptr;
+    // On write-first acquisition a fresh, empty adapter lets the normal
+    // Base refresh restore both graphs at the query's read version. Never
+    // defer on a merge that still shares the writer's initialized Delta.
+    return query != nullptr || !data.is_inited();
   }
   bool restored = false;
   int64_t before = INT64_MAX;
