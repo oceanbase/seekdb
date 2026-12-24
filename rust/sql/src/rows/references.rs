@@ -220,6 +220,33 @@ impl ActionPlan {
 }
 
 impl References {
+    pub(super) fn order_deletes(&self, table: &Relation, rows: &mut [values::Row]) {
+        if rows.len() < 2
+            || !table
+                .row_triggers(catalog::TriggerEvent::Delete)
+                .any(|trigger| trigger.timing() == catalog::TriggerTiming::Before)
+        {
+            return;
+        }
+        let Some(plans) = self.plans.get(&table.oid()) else {
+            return;
+        };
+        let keys = plans
+            .checks
+            .iter()
+            .filter(|check| check.key.child == check.key.parent)
+            .map(|check| &check.slots)
+            .collect::<Vec<_>>();
+        if !keys.is_empty() {
+            // Visit referencing rows while their roots are still visible to BEFORE DELETE.
+            rows.sort_by_key(|row| {
+                !keys
+                    .iter()
+                    .any(|slots| slots.iter().all(|&slot| !row.values()[slot].is_null()))
+            });
+        }
+    }
+
     pub(crate) fn take_events(&mut self) -> impl Iterator<Item = RowEvent> + '_ {
         self.queued.drain(..)
     }

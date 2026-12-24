@@ -673,6 +673,40 @@ END $$",
 }
 
 #[test]
+fn deleting_a_self_reference_rejects_trigger_updates_to_pending_rows() {
+    with_session(|session| {
+        for sql in [
+            "CREATE TABLE tree(id int PRIMARY KEY, parent int REFERENCES tree, children int)",
+            "INSERT INTO tree VALUES (1,NULL,1),(2,1,0)",
+            "CREATE FUNCTION unlink_node() RETURNS trigger LANGUAGE plpgsql AS $$
+             BEGIN
+               IF OLD.parent IS NOT NULL THEN
+                 IF OLD.*::text <> '(2,1,0)' THEN RAISE EXCEPTION 'invalid row'; END IF;
+                 UPDATE tree SET children = children - 1 WHERE id = OLD.parent;
+               END IF;
+               RETURN OLD;
+             END $$",
+            "CREATE TRIGGER unlink BEFORE DELETE ON tree FOR EACH ROW EXECUTE FUNCTION unlink_node()",
+        ] {
+            query(session, sql).unwrap();
+        }
+        assert_eq!(
+            failure(session, "DELETE FROM tree").state,
+            SqlState::TRIGGERED_DATA_CHANGE_VIOLATION
+        );
+        assert_eq!(
+            query(session, "SELECT children FROM tree ORDER BY id").unwrap(),
+            [1, 0].map(|n| vec![ScalarValue::bigint(n)])
+        );
+        query(session, "DELETE FROM tree WHERE id = 2").unwrap();
+        assert_eq!(
+            query(session, "SELECT children FROM tree").unwrap(),
+            [vec![ScalarValue::bigint(0)]]
+        );
+    });
+}
+
+#[test]
 fn after_rows_and_transition_tables_share_the_statement_budget() {
     const LIMIT: usize = 12 * 1024;
     with_session(|session| {

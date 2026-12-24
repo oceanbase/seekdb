@@ -828,6 +828,10 @@ impl StatementWriter for StatementRows<'_, '_> {
         self.insert_with_arbiters(storage, &row, on_conflict_do_nothing.then_some(&[])).map(|(inserted, _)| inserted)
     }
 
+    fn order_deletes(&self, storage: &Relation, rows: &mut [Row]) {
+        self.writer.references.order_deletes(storage, rows);
+    }
+
     fn delete(&mut self, storage: &Relation, row: &[ScalarValue]) -> error::Result<bool> {
         if self.writer.filter_statement(row, &[])? { return Ok(false); }
         if let Some(rule) = &self.writer.update_rule {
