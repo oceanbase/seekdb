@@ -161,6 +161,9 @@ impl Check {
             virtuals.expand_row(&mut expanded);
             &expanded
         };
+        if expression.needs_procedural_block() {
+            return Err(Error::UnsupportedConstraint);
+        }
         Ok(Self {
             target: CheckTarget::Row(owner),
             name,

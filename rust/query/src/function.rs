@@ -431,6 +431,12 @@ impl crate::Expr {
         Vec::new()
     }
 
+    pub fn needs_procedural_block(&self) -> bool {
+        matches!(self, Self::Call { sql: Some(def), .. }
+            if matches!(def.body, FunctionBody::Block { .. }))
+            || self.any_child(Self::needs_procedural_block)
+    }
+
     pub fn contains_set_returning_call(&self) -> bool {
         self.returns_set() || self.any_child(Self::contains_set_returning_call)
     }

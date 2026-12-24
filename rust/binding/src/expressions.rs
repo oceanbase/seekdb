@@ -323,6 +323,12 @@ pub fn bind_row_expression(
             )
             .into())
         }
+        Index | IndexPredicate
+            if (matches!(usage, Index) || value.depends_on_row())
+                && value.needs_procedural_block() =>
+        {
+            Err(::catalog::Error::UnsupportedConstraint.into())
+        }
         _ => Ok(value),
     }
 }

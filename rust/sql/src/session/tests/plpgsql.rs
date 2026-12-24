@@ -553,6 +553,39 @@ END $$",
 }
 
 #[test]
+fn index_keys_and_predicates_reject_procedural_blocks_before_backfill() {
+    with_session(|session| {
+        for sql in [
+            "CREATE TABLE ledger(n int)",
+            "INSERT INTO ledger VALUES (2)",
+            "CREATE FUNCTION checked_key(n int) RETURNS int IMMUTABLE LANGUAGE plpgsql AS $$
+             BEGIN PERFORM n + 1; RETURN n; END $$",
+        ] {
+            query(session, sql).unwrap();
+        }
+        for sql in [
+            "CREATE INDEX ledger_ix ON ledger (checked_key(n))",
+            "CREATE INDEX ledger_ix ON ledger ((n + checked_key(0)))",
+            "CREATE INDEX ledger_ix ON ledger (n) WHERE checked_key(n) > 0",
+        ] {
+            assert_eq!(failure(session, sql).state, SqlState::FEATURE_NOT_SUPPORTED);
+        }
+        query(
+            session,
+            "CREATE INDEX ledger_constant ON ledger (n) WHERE checked_key(2) > 0",
+        )
+        .unwrap();
+        query(session, "DROP INDEX ledger_constant").unwrap();
+        query(session, "ALTER FUNCTION checked_key(int) VOLATILE").unwrap();
+        assert_eq!(
+            failure(session, "CREATE INDEX ledger_ix ON ledger (checked_key(n))").state,
+            SqlState::INVALID_OBJECT_DEFINITION
+        );
+        query(session, "CREATE INDEX ledger_ix ON ledger (n)").unwrap();
+    });
+}
+
+#[test]
 fn stored_constraints_keep_a_session_free_projection() {
     with_session(|session| {
         query(

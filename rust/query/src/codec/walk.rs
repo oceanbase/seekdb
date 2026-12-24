@@ -703,15 +703,6 @@ impl<C: Catalog> Context<'_, C> {
                     return Err(Error::Unsupported);
                 }
                 let def = self.catalog.sql_function(oid).map_err(Error::Catalog)?;
-                if self.row_expression
-                    && matches!(def.body, crate::FunctionBody::Block { .. })
-                    && !matches!(
-                        self.levels.first().and_then(|s| s.slots.first()),
-                        Some(Slot::DomainValue(_))
-                    )
-                {
-                    return Err(Error::Unsupported);
-                }
                 // Binding may precede the catalog edit snapshot. Do not
                 // serialize a different program from the one used to build
                 // a physical key, even when both calls have the same OID.
