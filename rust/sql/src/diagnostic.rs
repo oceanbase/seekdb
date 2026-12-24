@@ -73,16 +73,11 @@ impl From<crate::statement::SyntaxError> for error::Error {
     }
 }
 
-
 pub(crate) fn duplicate_column() -> error::Error {
     Diagnostic::error(SqlState::DUPLICATE_COLUMN, "column already exists").into()
 }
 
-
-pub(crate) fn read_only(command: &str) -> error::Error {
-    sql_error::Diagnostic::error(sql_error::SqlState::READ_ONLY_SQL_TRANSACTION,
-        format!("cannot execute {command} in a read-only transaction")).into()
-}
+pub(crate) use sql_error::read_only;
 
 pub(crate) fn no_transaction() -> error::Error {
     Diagnostic::error(
@@ -92,13 +87,7 @@ pub(crate) fn no_transaction() -> error::Error {
     .into()
 }
 
-pub(crate) fn missing_relation(name: &str) -> error::Error {
-    Diagnostic::error(
-        SqlState::UNDEFINED_TABLE,
-        format!("relation \"{name}\" does not exist"),
-    )
-    .into()
-}
+pub(crate) use sql_error::missing_relation;
 
 pub(crate) fn unknown_variable(name: &[u8]) -> error::Error {
     Diagnostic::error(

@@ -74,8 +74,8 @@ const CRATES: &[Crate] = &[
         .used_by(&["server"])
         .used_and_exposed_by(&["sql", "kv", "local", "engine"]),
     member("sql_error")
-        .used_by(&["plpgsql", "binding", "codegen", "ddl", "executor", "optimizer", "physical_plan", "server"])
-        .used_and_exposed_by(&["sql_spi", "scalar", "sql", "sql_function"]),
+        .used_by(&["plpgsql", "binding", "codegen", "executor", "optimizer", "physical_plan", "server"])
+        .used_and_exposed_by(&["ddl", "sql_spi", "scalar", "sql", "sql_function"]),
     member("catalog_storage")
         .used_by(&["binding", "kv", "sql"])
         .used_and_exposed_by(&["catalog", "ddl", "engine"]),

@@ -261,34 +261,13 @@ fn compile_write(access: &Access<'_>, source: crate::WriteSource<'_>, parameters
     crate::prepare_write(access.resolver()?, source, parameters, |table, kind| access.write_target(table, kind, None))
 }
 
-pub struct Notice {
-    pub severity: &'static str,
-    pub state: sql_error::SqlState,
-    pub message: String,
-    pub detail: Option<String>,
-    pub hint: Option<String>,
-    pub context: Option<String>,
-    pub position: Option<usize>,
-}
-
-impl Notice {
-    fn new(severity: &'static str, state: sql_error::SqlState, message: String) -> Self {
-        Self { severity, state, message, detail: None, hint: None, context: None, position: None }
-    }
-}
+pub use sql_error::Notice;
 
 struct RoutineLocation {
     language: &'static dyn sql_spi::Language,
     signature: String,
     line: usize,
     label: &'static str,
-}
-
-impl From<sql_error::Diagnostic> for Notice {
-    fn from(d: sql_error::Diagnostic) -> Self {
-        Self { severity: d.severity.as_str(), state: d.state, message: d.message,
-            detail: d.detail, hint: d.hint, context: d.context, position: d.position }
-    }
 }
 
 pub struct Session {

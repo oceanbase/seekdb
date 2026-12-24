@@ -49,129 +49,8 @@ impl DatabaseRenames {
     }
 }
 
-#[derive(Default)]
-pub(super) struct Notices(Vec<super::Notice>);
-
-impl Notices {
-    fn push(&mut self, (state, message): (sql_error::SqlState, String)) {
-        self.0.push(super::Notice::new("NOTICE", state, message));
-    }
-
-    fn detail(&mut self, message: String, detail: String) {
-        let mut notice = super::Notice::new("NOTICE", sql_error::SqlState::SUCCESSFUL_COMPLETION, message);
-        notice.detail = Some(detail);
-        self.0.push(notice);
-    }
-
-    fn privilege_warnings(&mut self, grant: bool, objects: Vec<String>) {
-        use sql_error::SqlState;
-        let (state, message) = if grant {
-            (SqlState::PRIVILEGE_NOT_GRANTED, "no privileges were granted")
-        } else {
-            (SqlState::PRIVILEGE_NOT_REVOKED, "no privileges could be revoked")
-        };
-        for name in objects {
-            self.warning(state, format!(r#"{message} for "{name}""#));
-        }
-    }
-
-    fn warning(&mut self, state: sql_error::SqlState, message: String) {
-        self.0.push(super::Notice::new("WARNING", state, message));
-    }
-}
-
-fn report_drop(
-    result: error::Result<()>,
-    behavior: ::ddl::DropBehavior,
-    label: String,
-    dependents: Vec<impl Into<::catalog::Dependent>>,
-    notices: &mut Notices,
-) -> error::Result<()> {
-    let dependents: Vec<::catalog::Dependent> = dependents.into_iter().map(Into::into).collect();
-    if let Err(err) = result {
-        if behavior == ::ddl::DropBehavior::Restrict
-            && matches!(err.downcast_ref(), Some(catalog::Error::DependentObjects))
-        {
-            return Err(catalog::Error::ObjectInUse(label, dependents).into());
-        }
-        return Err(err);
-    }
-    report_cascade(&dependents, notices);
-    Ok(())
-}
-
-fn acl_kind(name: &str) -> error::Result<catalog::AclKind> {
-    use catalog::AclKind;
-    Ok(match name {
-        "schema" => AclKind::Schema,
-        "large object" => AclKind::LargeObject,
-        "language" => AclKind::Language,
-        "database" => AclKind::Database,
-        "sequence" => AclKind::Sequence,
-        "function" => AclKind::Function,
-        "type" => AclKind::Type,
-        "table" => AclKind::Table,
-        _ => return Err(sql_error::syntax()),
-    })
-}
-
-fn report_dropped(objects: Vec<String>, notices: &mut Notices) {
-    let dependents: Vec<_> = objects.into_iter().map(catalog::Dependent::from).collect();
-    report_cascade(&dependents, notices);
-}
-
-fn report_cascade(dependents: &[catalog::Dependent], notices: &mut Notices) {
-    let message = match dependents {
-        [] => return,
-        [object] => format!("drop cascades to {}", object.object),
-        many => format!("drop cascades to {} other objects", many.len()),
-    };
-    if dependents.len() > 1 {
-        let detail = dependents.iter().map(|d| format!("drop cascades to {}", d.object)).collect::<Vec<_>>().join("\n");
-        notices.detail(message, detail);
-    } else {
-        notices.push((sql_error::SqlState::SUCCESSFUL_COMPLETION, message));
-    }
-}
-
-fn merged_constraints(notices: &mut Notices, merged: Vec<String>) {
-    for name in merged {
-        notices.push((
-            sql_error::SqlState::SUCCESSFUL_COMPLETION,
-            format!(r#"merging constraint "{name}" with inherited definition"#),
-        ));
-    }
-}
-
-fn missing_object(
-    kind: &str, label: &str, state: sql_error::SqlState, if_exists: bool, notices: &mut Notices,
-) -> error::Result<()> {
-    let message = format!(r#"{kind} "{label}" does not exist"#);
-    if !if_exists {
-        return Err(sql_error::Diagnostic::error(state, message).into());
-    }
-    notices.push((sql_error::SqlState::SUCCESSFUL_COMPLETION, format!("{message}, skipping")));
-    Ok(())
-}
-
-fn member_owner<'a>(
-    resolver: catalog::Resolver<'_, 'a>, name: catalog::TableName<'a>, if_exists: bool, notices: &mut Notices,
-) -> error::Result<Option<catalog::TableName<'a>>> {
-    if !name.schema.is_empty() && resolver.namespace_oid(name.schema)?.is_none() {
-        missing_object("schema", name.schema, sql_error::SqlState::INVALID_SCHEMA_NAME, if_exists, notices)?;
-        return Ok(None);
-    }
-    let Some(owner) = resolver.relation(name)? else {
-        missing_object("relation", name.table, sql_error::SqlState::UNDEFINED_TABLE, if_exists, notices)?;
-        return Ok(None);
-    };
-    Ok(Some(owner.name()))
-}
-
-fn missing_relation(notices: &mut Notices, name: &[u8]) {
-    notices.push((sql_error::SqlState::SUCCESSFUL_COMPLETION,
-        format!("relation \"{}\" does not exist, skipping", String::from_utf8_lossy(name))));
-}
+pub(super) use ::ddl::command::notices::Notices;
+use ::ddl::command::notices::*;
 
 mod alter_table;
 mod column_changes;
@@ -201,68 +80,16 @@ mod type_drop;
 mod tests;
 mod view;
 
-/// Report a namespace collision consistently for relation-creating commands.
-/// The catalog still owns arbitration between concurrent creators.
-fn relation_exists(
-    name: &str,
-    if_not_exists: bool,
-    notices: &mut Notices,
-) -> error::Result<()> {
-    let message = format!(r#"relation "{name}" already exists"#);
-    let state = sql_error::SqlState::DUPLICATE_TABLE;
-    if !if_not_exists {
-        return Err(sql_error::Diagnostic::error(state, message).into());
-    }
-    notices.push((state, format!("{message}, skipping")));
-    Ok(())
-}
-
 impl Session {
     pub(super) fn ddl<'s>(
         &mut self,
         command: DdlStatement<'s>,
         parsed: &'s crate::ParsedStatement<'_>,
     ) -> error::Result<super::Reply> {
-        if let DdlStatement::AlterTable { table, actions } = &command {
-            if let [::ddl::command::alter::AlterTableCmd::Partition {
-                child, action: parser::PartitionAction::Concurrent,
-            }] = actions.commands.as_slice() {
-                return self.concurrent_detach(*table, *child).map_err(|error| parsed.locate(error));
-            }
+        if let Some((table, child)) = command.concurrent_detach() {
+            return self.concurrent_detach(table, child).map_err(|error| parsed.locate(error));
         }
-        let database_command = matches!(
-            command,
-            DdlStatement::CreateDatabase { .. } | DdlStatement::DropDatabase { .. }
-        );
-        if let DdlStatement::DropRelations(drop) = &command {
-            drop.check_transaction_block(self.active.is_some())?;
-        }
-        if self.active.is_some() && matches!(&command, DdlStatement::CreateIndex(index) if index.concurrently) {
-            return Err(sql_error::Diagnostic::error(
-                sql_error::SqlState::ACTIVE_SQL_TRANSACTION, "CREATE INDEX CONCURRENTLY cannot run inside a transaction block",
-            ).into());
-        }
-        if self.active.is_some() && matches!(command, DdlStatement::Maintenance { vacuum: true, .. }) {
-            return Err(sql_error::Diagnostic::error(
-                sql_error::SqlState::ACTIVE_SQL_TRANSACTION, "VACUUM cannot run inside a transaction block",
-            ).into());
-        }
-        if self.active.is_some() && matches!(command, DdlStatement::ReindexRelation { concurrently: true, .. }) {
-            return Err(sql_error::Diagnostic::error(
-                sql_error::SqlState::ACTIVE_SQL_TRANSACTION, "REINDEX CONCURRENTLY cannot run inside a transaction block",
-            ).into());
-        }
-        if self.active.is_some() && matches!(command, DdlStatement::ReindexSchema(_)) {
-            return Err(sql_error::Diagnostic::error(
-                sql_error::SqlState::ACTIVE_SQL_TRANSACTION, "REINDEX SCHEMA cannot run inside a transaction block",
-            ).into());
-        }
-        if database_command && self.active.is_some() {
-            return Err(error::Error::from(sql_error::Diagnostic::error(
-                sql_error::SqlState::ACTIVE_SQL_TRANSACTION,
-                "transaction is in progress",
-            )));
-        }
+        command.check_transaction_block(self.active.is_some())?;
         let directory = self.instance.directory.clone();
         let rename = if let DdlStatement::RenameDatabase(name, _) = &command {
             if *name == catalog::DEFAULT_DATABASE {
@@ -461,42 +288,19 @@ impl Session {
     ) -> error::Result<(super::Reply, Option<catalog::Oid>)> {
         let tx = ddl.storage().transaction();
         use ::ddl::Command::*;
-        self.check_type_namespace(&command)?;
-        // DO, like a function call, can contain only reads. Its nested
-        // commands pass through the regular DDL and DML write checks.
-        let plan_only = matches!(command, CreateAs { explain: Some(options), .. } if !options.analyze);
-        if tx.is_read_only() && !plan_only && !matches!(command, Block(..)) {
-            return Err(match command {
-                CreateAs { .. } => crate::diagnostic::read_only("CREATE TABLE AS"),
-                CreateTable(_) | CreatePartition { .. } => crate::diagnostic::read_only("CREATE TABLE"),
-                DropRelations(drop) => drop.read_only_tag().map_or_else(|| TxFailure::ReadOnly.into(), crate::diagnostic::read_only),
-                _ => TxFailure::ReadOnly.into(),
-            });
+        if command.creates_temporary_type() {
+            self.check_restricted("create a type in a temporary schema")?;
         }
-        let target = match &command {
-            CreateTable(table) | CreateComposite(table) => Some(table.target),
-            CreateRange(target, _) | CreateBaseType(target, _) | CreateEnum(target, _)
-            | CreateDomain(target, ..) | CreateTyped(target, _) => Some(*target),
-            Function(functions, _) => functions.first().filter(|f| f.body.is_some()).map(|f| crate::TableReference {
-                schema: f.name.schema.map(parser::Node::as_text), name: f.name.table.as_text(),
-            }),
-            BinaryOperator(op, _) if matches!(op.action, parser::OperatorAction::Create { .. }) =>
-                Some(crate::TableReference { schema: op.name.schema.map(parser::Node::as_text), name: op.name.table.as_text() }),
-            CreatePartition { target, .. } | CreateAs { target, .. } | CreateView { target, .. }
-            | CreateSequence { target, .. } => Some(*target),
-            _ => None,
-        };
-        if !plan_only && target.is_some_and(|target| target.schema == Some(b"pg_temp")) {
+        if tx.is_read_only() {
+            command.check_read_only()?;
+        }
+        let plan_only = command.plan_only();
+        if command.needs_temporary_namespace() {
             let namespace = self.temporary.get_or_init(Default::default);
             ddl.ensure_temporary_namespace(namespace)?;
             namespace.record_access();
         }
-        let action = match &command {
-            CreateTable(table) => Some((table.target, table.if_not_exists, table.on_commit)),
-            CreateAs { target, on_commit, if_not_exists, .. } => Some((*target, *if_not_exists, *on_commit)),
-            CreatePartition { target, on_commit, .. } => Some((*target, false, *on_commit)),
-            _ => None,
-        };
+        let action = command.on_commit();
         let lookup = |target| -> error::Result<Option<catalog::Oid>> {
             let snapshot = self.instance.engine().catalog_snapshot(tx)?;
             let resolver = self.instance.catalog()?.resolver(&snapshot).with_search_path(self.search_path());

@@ -78,11 +78,11 @@ impl<'sql> DropRelations<'sql> {
         }
     }
 
-    pub fn read_only_tag(&self) -> Option<&'static str> {
+    pub(crate) fn read_only_tag(&self) -> Option<&'static str> {
         matches!(self.kind, Kind::Table).then(|| self.tag())
     }
 
-    pub fn check_transaction_block(&self, active: bool) -> error::Result<()> {
+    pub(crate) fn check_transaction_block(&self, active: bool) -> error::Result<()> {
         if active && matches!(self.kind, Kind::Index { concurrently: true }) {
             return Err(Diagnostic::error(SqlState::ACTIVE_SQL_TRANSACTION,
                 "DROP INDEX CONCURRENTLY cannot run inside a transaction block").into());

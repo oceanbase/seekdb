@@ -189,49 +189,8 @@ impl<'a> NestedSql<'a> {
         settings: &mut Option<Box<variables::SessionSettings>>,
         pending: &mut DeferredChecks,
     ) -> error::Result<()> {
-        use ::ddl::Command::*;
         self.control.check()?;
-        match &command {
-            CreateIndex(index) if index.concurrently => {
-                return Err(sql_error::Diagnostic::error(
-                    sql_error::SqlState::ACTIVE_SQL_TRANSACTION,
-                    "CREATE INDEX CONCURRENTLY cannot be executed from a function",
-                )
-                .into());
-            }
-            Maintenance { vacuum: true, .. } => {
-                return Err(sql_error::Diagnostic::error(
-                    sql_error::SqlState::ACTIVE_SQL_TRANSACTION,
-                    "VACUUM cannot be executed from a function or procedure",
-                )
-                .into());
-            }
-            Maintenance { vacuum: false, .. }
-            | CreateTable(_)
-            | CreatePartition { .. }
-            | CreateIndex(_)
-            | CreateAs { .. }
-            | CreateView { .. }
-            | AlterTable { .. }
-            | TruncateTable { .. }
-            | DropRelations(_)
-            | CreateSequence { .. }
-            | AlterSequence { .. }
-            | Trigger(_)
-            | Function(..)
-            | Privileges(_)
-            | DatabaseOwner(..)
-            | RoleMembership(..)
-            | CreateEnum(..)
-            | CreateRange(..)
-            | CreateExtension { .. }
-            | DropExtension { .. }
-            | Comment(..)
-            | CommentDomain(..)
-            | CommentFunction(..)
-            | CreateDomain(..) => {}
-            _ => return Err(sql_error::unsupported()),
-        }
+        command.check_nested()?;
         let mut checks = DeferredChecks::default();
         self.session
             .instance
