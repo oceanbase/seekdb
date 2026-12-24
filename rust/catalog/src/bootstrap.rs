@@ -382,10 +382,9 @@ const METHODS: &[(u32, &str, AccessMethodKind, u32)] = &[
     (2, "heap", AccessMethodKind::Table, 3),
     (403, "btree", AccessMethodKind::Index, 330),
     (405, "hash", AccessMethodKind::Index, 331),
-    (783, "gist", AccessMethodKind::Index, 332),
-    (2742, "gin", AccessMethodKind::Index, 333),
-    (4000, "spgist", AccessMethodKind::Index, 334),
-    (3580, "brin", AccessMethodKind::Index, 335),
+    (783, "gist", AccessMethodKind::Index, 0),
+    (2742, "gin", AccessMethodKind::Index, 0),
+    (4000, "spgist", AccessMethodKind::Index, 0),
 ];
 
 const NAMESPACES: &[(Oid, &str)] = &[

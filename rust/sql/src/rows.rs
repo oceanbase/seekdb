@@ -1600,7 +1600,7 @@ impl ReadCatalog for &Access<'_> {
                 prefer_index && relation.codec().compact_primary()
             } else {
                 let encoding = relation.index_target(index.oid)?.encoding;
-                if encoding.inverted() || encoding == row_store::IndexEncoding::RecordHash {
+                if encoding.inverted() {
                     continue;
                 }
                 prefer_index && encoding == row_store::IndexEncoding::Signed

@@ -316,8 +316,6 @@ pub enum SessionFunction {
     LoPut,
     LoImport,
     LoExport,
-    BrinSummarize,
-    BrinDesummarize,
     LoCreate,
     LoUnlink,
     SequenceParameters,

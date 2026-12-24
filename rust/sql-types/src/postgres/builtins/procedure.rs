@@ -840,8 +840,6 @@ macro_rules! builtin_procedures {
             MAKEACLITEM = 1365: makeaclitem(OID, OID, TEXT, BOOL) -> ACLITEM, null Strict, Immutable, Always, scalar(session), implementation Implementation::Session(SessionFunction::MakeAclItem);
             PG_INPUT_IS_VALID = 6210: pg_input_is_valid(TEXT, TEXT) -> BOOL, null Strict, Stable, Always, scalar(session), implementation Implementation::Session(SessionFunction::InputIsValid);
             PG_INPUT_ERROR_INFO = 6211: pg_input_error_info(TEXT, TEXT) -> RECORD, null Strict, Stable, Always, scalar(session), implementation Implementation::Session(SessionFunction::InputErrorInfo);
-            BRIN_SUMMARIZE_RANGE = 3999: brin_summarize_range(REGCLASS, INT8) -> INT4, null Strict, Volatile, Always, scalar(session), implementation Implementation::Session(SessionFunction::BrinSummarize);
-            BRIN_DESUMMARIZE_RANGE = 4014: brin_desummarize_range(REGCLASS, INT8) -> VOID, null Strict, Volatile, Always, scalar(session), implementation Implementation::Session(SessionFunction::BrinDesummarize);
             LO_CREATE = 715: lo_create(OID) -> OID, null Strict, Volatile, Always, scalar(session), implementation Implementation::Session(SessionFunction::LoCreate);
             LO_UNLINK = 964: lo_unlink(OID) -> INT4, null Strict, Volatile, Always, scalar(session), implementation Implementation::Session(SessionFunction::LoUnlink);
             HAS_LARGEOBJECT_PRIVILEGE_NAME_OID_TEXT = 6348: has_largeobject_privilege(NAME, OID, TEXT) -> BOOL, null Strict, Stable, Always, scalar(session), implementation Implementation::Session(SessionFunction::LargeObjectPrivilege);

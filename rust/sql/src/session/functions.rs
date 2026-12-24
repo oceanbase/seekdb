@@ -1087,20 +1087,6 @@ Ok(self.access.resolver()?.constraint_definition(
             (MakeAclItem | AclContains | TablePrivilege | ColumnPrivilege | AnyColumnPrivilege | SequencePrivilege | FunctionPrivilege
                 | TypePrivilege | SchemaPrivilege | DatabasePrivilege | LanguagePrivilege | LargeObjectPrivilege | ObjectAcl, args) =>
                 self.privilege_function(function, args),
-            (BrinSummarize | BrinDesummarize, [index, block]) => {
-                let block = block.as_i64().ok().flatten().and_then(|n| u32::try_from(n).ok())
-                    .filter(|n| *n != u32::MAX)
-                    .ok_or_else(|| Diagnostic::error(SqlState::INVALID_PARAMETER_VALUE, "block number out of range"))?;
-                let tx = self.access.owner.ok_or(scalar::Error::MissingInput)?;
-                let engine = self.access.instance.engine();
-                let storage = engine.catalog_transaction(tx);
-                let snapshot = engine.catalog_snapshot(tx)?;
-                let catalog = self.access.instance.catalog()?.edit(&storage, &snapshot)
-                    .as_role(self.access.resolver()?.current_role()?)?;
-                let summarize = matches!(function, BrinSummarize);
-                let changed = catalog.brin_range(oid_arg(index)?, block, summarize)?;
-                Ok(if summarize { ScalarValue::bigint(changed.into()) } else { text("") })
-            }
             (LoCreate | LoUnlink | LoOpen | LoClose | LoRead | LoWrite | LoTruncate
                 | LoGet | LoPut | LoImport | LoExport, args) => self.large_object_function(function, args),
             (TerminateBackend, [pid, rest @ ..]) => {

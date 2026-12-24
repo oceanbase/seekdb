@@ -1011,7 +1011,6 @@ impl<'tx> IndexReader for Access<'tx> {
             }
             IndexEncoding::Signed if key.bound.is_empty() =>
                 row_store::tuple_range(index, leaf.index_target(*id)?, None, None)?,
-            IndexEncoding::TextRange => row_store::tuple_range(index, leaf.index_target(*id)?, None, None)?,
             IndexEncoding::Tuple if key.comparison == Comparison::Lt && !key.bitmap =>
                 row_store::tuple_before(index, leaf.index_target(*id)?, &key.bound)?,
             IndexEncoding::Tuple | IndexEncoding::JsonbOps | IndexEncoding::JsonbPath | IndexEncoding::Trigram
@@ -1034,14 +1033,9 @@ impl<'tx> IndexReader for Access<'tx> {
         // An unchanged covering index entry can outlive several base-row versions.
         if key.bitmap || (need_xid && !key_only) {
             let mut bitmap = row_store::LocatorBitmap::default();
-            if *encoding == IndexEncoding::TextRange && leaf.codec().compact_primary() {
-                let [bound] = key.bound.as_slice() else { return Err(sql_error::invalid_row()) };
-                bitmap = row_store::range_bitmap(rows, bound, check)?;
-            } else {
-                for row in rows {
-                    check()?;
-                    bitmap.insert_entry(leaf.codec(), row?)?;
-                }
+            for row in rows {
+                check()?;
+                bitmap.insert_entry(leaf.codec(), row?)?;
             }
             let [(_, read)] = reads.as_slice() else { return Err(sql_error::invalid_row()) };
             if let Some(rows) = bitmap_rows {

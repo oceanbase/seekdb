@@ -13,7 +13,6 @@
 // limitations under the License.
 
 use super::{DependencyKind, ObjectAddress, TemporaryNamespace, temporary_schema};
-mod brin;
 mod dependencies;
 mod namespace;
 use super::records::*;
