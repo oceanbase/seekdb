@@ -15,6 +15,7 @@
 #![cfg(target_arch = "wasm32")]
 mod arrow_read;
 mod common;
+mod ipc_view;
 use common::{bytes_score, fb, score};
 use sql_spi::wire;
 use values::ScalarValue as Value;
@@ -45,6 +46,7 @@ impl Guest for Reader {
             1 | 2 => read_flat(&data, take as usize, mode == 1),
             3 | 4 => read_columns(&data, take as usize, mode == 3),
             5..=9 => arrow_read::consume(data, take as usize, matches!(mode, 5 | 7), mode >= 7),
+            10..=11 => arrow_read::view(&data, mode == 11).unwrap_or(i64::MIN),
             _ => unreachable!(),
         }
     }

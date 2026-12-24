@@ -212,3 +212,47 @@ direct_rows 通过 Forward 让 Host 执行计划并接收结果，不经过逐�
 单整数的流内帧为 152 字节，直接编码 Row 为 12 字节。复用输出 Vec 的收益不稳定。即使跳过 Host 编码，三个单行场景的 IPC 耗时仍超过直接传 Row 的完整路径。两种整数输入在已测的 4 行时仍偏慢，到 8 行时复用 Schema 的 IPC 已领先。这个交叉区间取决于列类型、投影、所有权和机器负载，不建议据此硬编码协议分支。
 
 [Arrow IPC 流](https://arrow.apache.org/docs/format/Columnar.html#ipc-streaming-format)允许多批共享 Schema，每批仍有元数据。[C Data Interface](https://arrow.apache.org/docs/format/CDataInterface.html)依赖可访问的指针及释放回调，现有 WIT 字节接口无法直接传递 Host 地址。[Dissociated IPC](https://arrow.apache.org/docs/format/DissociatedIPC.html)仍属实验方案，分开传输元数据与数据也没有消除每批的描述开销。当前实验保持标准 IPC，未添加私有单行格式。
+
+## Guest 直接读取 IPC 帧
+
+### 其他实现的取舍
+
+- [RisingWave 的 Wasm UDF](https://risingwave.com/blog/user-defined-functions-rust-x-webassembly/) 按 RecordBatch 处理输入。[arrow-udf-wasm 源码](https://docs.rs/arrow-udf-wasm/latest/src/arrow_udf_wasm/lib.rs.html)用 IPC FileWriter 和 FileReader 交换批次。批量函数可以分摊每次编解码的成本，过程语言的可重入回调需要另测。
+- [DuckDB-Wasm](https://duckdb.org/2021/10/29/duckdb-wasm) 提供整表和按批流式消费两种接口。可以将消费方式与数据类型映射分开。对 SeekDB 来说，能否提前取下一行仍由 SPI 语义决定。
+- [DataFusion DFT](https://github.com/datafusion-contrib/datafusion-dft/blob/main/docs/features.md) 允许选择原生数值行接口或 Arrow IPC。这样做会把输入接口选择暴露给调用方。本实验只改变同一 IPC 帧在 Guest 内部的读取方式。
+- [arrow-js-ffi](https://github.com/kylebarron/arrow-js-ffi) 允许 JS 对 Wasm 内存建立视图，默认复制。这里 WIT 仍传 list<u8>，Guest 只在本次调用中借用输入。保存到过程变量或跨调用留存的数据需要明确所有权。
+- [nanoarrow IPC](https://arrow.apache.org/nanoarrow/latest/reference/ipc.html) 分开提供帧头校验、帧头解码和 ArrayView 读取。本实验借鉴其按视图读取的思路，使用 Rust 和 arrow-ipc 自带的 FlatBuffers 访问器。未编译或计时 nanoarrow。
+
+### 对照方法
+
+复用上面的 `--small` 命令，重新构建 Host 和 Guest。相同的 StreamWriter、Schema、输出缓冲区和 WIT 调用，比较 StreamDecoder 构造 RecordBatch 与直接借用 IPC 帧。两者均在 Guest 内部访问数据。标准解码器也可借用数据缓冲区，差异还包括对象构造、类型分派和校验范围。
+
+- view_ns 与 recycle_ns 都直接对列求和。view_owned_ns 与 owned_ns 都还原 Row 后求和。view_preencoded_ns 与 preencoded_ns 重发相同的已编码帧。
+- 每次调用只收一个完整的无压缩 V5 数据帧。原型限于基准生成的 Int64、Binary 和 NULL，检查消息头、长度、列数、缓冲区范围和读取时的偏移。每个用例额外发送四个截断输入并检查拒绝结果。缺少完整语义校验、字典和嵌套类型支持，不能用于解析不可信插件输出。
+- 固定 CPU 1，三个独立进程，每进程每种路径十轮，取中位数的中位数。下表为同轮对照，单位 μs/批。MP 单行直接编码 Row，MP Batch 在单行时也有批次包装。
+
+| 输入 | 行数 | MP | MP Batch | 标准读列 | 视图读列 | 标准还原 | 视图还原 | 标准预编码 | 视图预编码 |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| int | 1 | 1.03 | 1.56 | 2.92 | 2.18 | 3.07 | 2.27 | 1.71 | 1.12 |
+| int | 4 | 3.19 | 3.26 | 3.58 | 2.55 | 3.62 | 2.87 | 2.29 | 1.28 |
+| int | 32 | 14.28 | 13.75 | 4.40 | 3.49 | 5.66 | 5.48 | 2.26 | 1.72 |
+| four | 1 | 1.69 | 2.18 | 5.80 | 4.15 | 5.81 | 4.17 | 3.14 | 1.35 |
+| four | 4 | 5.39 | 5.58 | 6.29 | 4.48 | 7.30 | 4.72 | 3.79 | 1.48 |
+| four | 32 | 30.36 | 29.75 | 9.04 | 6.52 | 10.69 | 8.23 | 4.41 | 2.21 |
+| binary | 1 | 1.44 | 2.24 | 4.62 | 3.31 | 4.84 | 3.40 | 2.55 | 1.12 |
+| binary | 4 | 5.76 | 5.84 | 5.32 | 4.19 | 6.05 | 4.76 | 3.15 | 1.34 |
+| binary | 32 | 29.99 | 26.15 | 7.06 | 6.08 | 11.85 | 10.95 | 3.75 | 2.29 |
+
+### 查询输出复测
+
+沿用前文的五种 Session 查询。固定 CPU 2，三个进程各轮换十轮。单位 ms/查询，包含查询、IPC 写入和 Guest 还原行。此处使用查询探针原来的 Host 编码方式，单行用一行构造 RecordBatch，合批用列构建器。所有成对的 IPC 路径传输字节数和调用次数一致。未包含实际 PL 解释器和嵌套 SPI 执行。
+
+| 输入 | MP 逐行 Row | MP 逐行 Batch | IPC 逐行 | 视图逐行 | MP 合批 | IPC 合批 | 视图合批 |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| scan | 13.39 | 17.18 | 37.47 | 26.69 | 9.66 | 7.13 | 7.51 |
+| one | 6.87 | 9.21 | 18.48 | 14.00 | 3.06 | 2.50 | 2.23 |
+| series | 18.09 | 21.56 | 43.55 | 31.45 | 11.61 | 9.04 | 9.00 |
+| text | 4.25 | 5.29 | 8.49 | 6.35 | 2.79 | 2.42 | 2.35 |
+| wide | 5.57 | 5.49 | 22.79 | 15.66 | 4.61 | 2.35 | 2.41 |
+
+scan 为 4 整数列扫表，one 和 series 分别为 1 列和 4 列整数序列，text 为整数和文本，wide 为 32 列宽表。逐行用视图还原比标准解码减少约 24%～31% 的查询耗时，但仍慢于两种 MP 逐行对照。合批后两种 IPC 解码方式没有稳定的性能差异。鉴于原型只支持两种物理类型且校验不完整，不建议在产品维护这套手写读取器。若继续统一 IPC，优先验证成熟的视图库，并单独评估 Host 组帧的固定成本。

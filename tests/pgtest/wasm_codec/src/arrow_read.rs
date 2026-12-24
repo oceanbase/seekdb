@@ -214,3 +214,7 @@ pub fn inspect(data: Vec<u8>, sample: bool) -> (u32, u32) {
     }
     (borrowed, total)
 }
+
+pub fn view(data: &[u8], owned: bool) -> Option<i64> {
+    STREAM.with_borrow(|slot| crate::ipc_view::read(data, slot.as_ref()?.schema()?.as_ref(), owned))
+}

@@ -205,7 +205,7 @@ fn main() {
         .unwrap();
     let small = std::env::args_os().nth(2).as_deref() == Some(std::ffi::OsStr::new("--small"));
     let cases: &[(&str, usize, usize, usize)] = if small {
-        println!("case,rows,mp_bytes,frame_bytes,mp_ns,full_ns,stream_ns,recycle_ns,owned_ns,preencoded_ns,mp_batch_ns,mp_preencoded_ns");
+        println!("case,rows,mp_bytes,frame_bytes,mp_ns,full_ns,stream_ns,recycle_ns,owned_ns,preencoded_ns,mp_batch_ns,mp_preencoded_ns,view_ns,view_owned_ns,view_preencoded_ns");
         &[
             ("int", 1, 1, 0),
             ("int", 2, 1, 0),
@@ -295,8 +295,17 @@ fn main() {
         let frame = arrow_write::next(&mut writer, &batch);
         assert!(full.len() <= 256 * 1024);
         if small {
+            for short in [0, 7, frame.len() / 2, frame.len() - 1] {
+                assert_eq!(
+                    consume
+                        .call(&mut store, (&frame[..short], 10, false, width as u32))
+                        .unwrap()
+                        .0,
+                    i64::MIN
+                );
+            }
             let expected = rows.iter().map(|r| score(r, width)).sum();
-            let [mp_ns, full_ns, stream_ns, recycle_ns, owned_ns, preencoded_ns, mp_batch_ns, mp_preencoded_ns] =
+            let [mp_ns, full_ns, stream_ns, recycle_ns, owned_ns, preencoded_ns, mp_batch_ns, mp_preencoded_ns, view_ns, view_owned_ns, view_preencoded_ns] =
                 medians(
                     |mode| {
                         let buf;
@@ -316,9 +325,17 @@ fn main() {
                                 );
                                 (&buf, 8)
                             }
-                            3 | 4 => {
+                            3 | 4 | 8 | 9 => {
                                 writer.write(&arrow_write::batch(&rows, &schema)).unwrap();
-                                (writer.get_ref(), if mode == 3 { 8 } else { 7 })
+                                (
+                                    writer.get_ref(),
+                                    match mode {
+                                        3 => 8,
+                                        4 => 7,
+                                        8 => 10,
+                                        _ => 11,
+                                    },
+                                )
                             }
                             // Replay a valid message to isolate the boundary and Guest decoder.
                             5 => (&frame, 8),
@@ -327,6 +344,7 @@ fn main() {
                                 (&buf, 0)
                             }
                             7 => (&mp, 0),
+                            10 => (&frame, 10),
                             _ => unreachable!(),
                         };
                         let sum = consume
@@ -336,7 +354,7 @@ fn main() {
                             )
                             .unwrap()
                             .0;
-                        if matches!(mode, 3 | 4) {
+                        if matches!(mode, 3 | 4 | 8 | 9) {
                             writer.get_mut().clear();
                         }
                         sum
@@ -345,7 +363,7 @@ fn main() {
                 );
             println!(
                 "{name},{count},{},{},{mp_ns:.1},{full_ns:.1},{stream_ns:.1},{recycle_ns:.1},\
-                 {owned_ns:.1},{preencoded_ns:.1},{mp_batch_ns:.1},{mp_preencoded_ns:.1}",
+                 {owned_ns:.1},{preencoded_ns:.1},{mp_batch_ns:.1},{mp_preencoded_ns:.1},{view_ns:.1},{view_owned_ns:.1},{view_preencoded_ns:.1}",
                 mp.len(),
                 frame.len()
             );
