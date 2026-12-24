@@ -68,7 +68,7 @@ impl Support<'_, '_, '_> {
             proc::RANGE_CONTAINS_ELEM => (left, right),
             _ => {
                 // Canonical constants also make the index operand available to access planning.
-                if proc::signature(proc.oid).is_some_and(|s| s.args.contains(&Oid::ANY_RANGE)) {
+                if proc::signature(proc.oid).is_some_and(|s| s.args().contains(&Oid::ANY_RANGE)) {
                     self.fold(left);
                     self.fold(right);
                 }

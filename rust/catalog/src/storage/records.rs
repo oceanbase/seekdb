@@ -27,12 +27,13 @@ impl Records<'_> {
         self.snapshot.get(self.tablet, key)
     }
 
-    pub fn range<T, E: From<error::Error>>(
+    /// Keep scanning independent of the row type and visit rows in storage order.
+    pub fn scan(
         &self,
         lower: &[u8],
         upper: Option<&[u8]>,
-        mut decode: impl FnMut(&[u8], &[u8]) -> Result<T, E>,
-    ) -> Result<Vec<T>, E> {
+        visit: &mut dyn FnMut(&[u8], &[u8]) -> crate::Result<()>,
+    ) -> crate::Result<()> {
         let rows = self.snapshot.scan(
             self.tablet,
             ScanRange {
@@ -42,11 +43,11 @@ impl Records<'_> {
                 limit: usize::MAX,
             },
         )?;
-        rows.map(|row| {
-            let (key, row) = row?;
-            decode(&key, &row)
-        })
-        .collect()
+        for row in rows {
+            let (key, value) = row?;
+            visit(&key, &value)?;
+        }
+        Ok(())
     }
 
     pub fn change(

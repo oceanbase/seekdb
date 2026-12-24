@@ -163,7 +163,7 @@ impl FunctionManager {
         if has_input && definition.transition_strict && signature.null_behavior.is_strict()
             && definition.initial_value.is_none() && definition.final_function == Oid::INVALID
             && state == definition.result_type && signature.result == state
-            && signature.args == [state, state]
+            && signature.args() == [state, state]
         {
             use procedure::{INT4PL, INT2AND, INT2OR, INT2XOR, INT4AND, INT4OR, INT4XOR, INT8AND, INT8OR, INT8XOR, BITAND, BITOR, BITXOR};
             if matches!(definition.transition, INT4PL | INT2AND | INT2OR | INT2XOR | INT4AND | INT4OR | INT4XOR
@@ -198,8 +198,8 @@ impl FunctionManager {
                 }),
             });
         }
-        if signature.args.first() != Some(&state)
-            || signature.args.len() != 1 + usize::from(has_input)
+        if signature.args().first() != Some(&state)
+            || signature.args().len() != 1 + usize::from(has_input)
             || signature.result != state
             || signature.null_behavior.is_strict() != definition.transition_strict
             || (definition.transition_strict && definition.initial_value.is_none())
@@ -237,7 +237,7 @@ impl FunctionManager {
             int8_result as Finalize
         } else {
             let signature = procedure::signature(definition.final_function)?;
-            if signature.args != [state] || signature.result != definition.result_type {
+            if signature.args() != [state] || signature.result != definition.result_type {
                 return None;
             }
             FunctionRegistry::final_function(definition.final_function)?

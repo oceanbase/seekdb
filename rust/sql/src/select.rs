@@ -1457,7 +1457,7 @@ impl<C: ReadCatalog> PlanCatalog for StorageCatalog<'_, '_, C> {
                 let sig = self.resolver.aggregate_support_signature(oid)?;
                 self.resolver.require_execute(oid)?;
                 let [state, input] = types else { return Err(sql_error::unsupported()) };
-                if sig.args != [Oid::ANYARRAY, Oid::ANYARRAY] || sig.result != Oid::ANYARRAY
+                if sig.args() != [Oid::ANYARRAY, Oid::ANYARRAY] || sig.result != Oid::ANYARRAY
                     || !sig.null_behavior.is_strict() || state.oid() != input.oid()
                 {
                     return Err(sql_error::unsupported());

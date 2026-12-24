@@ -69,9 +69,7 @@ impl ResolvedRelation<'_, '_> {
                     queue.push_back((self.reader.require::<Class>(oid)?, only, Some(role)));
                 }
             } else if class.relkind == "p" || class.relhassubclass != 0 {
-                let mut links = self.reader.children::<Inheritance>(Oid(2187), class.oid)?;
-                links.sort_unstable_by_key(|link| link.inhrelid);
-                for link in links {
+                for link in self.reader.children_in_lock_order(class.oid)? {
                     // The privilege on the parent covers inherited rows.
                     queue.push_back((self.reader.require::<Class>(link.inhrelid)?, false, None));
                 }

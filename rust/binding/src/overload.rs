@@ -1667,7 +1667,7 @@ pub(super) fn bind_function(
     // both position and type, including an omitted jsonb vars argument.
     let json_args = || {
         use sql_types::postgres::{builtins::procedure, routines};
-        procedure::PROCEDURES.iter().find(|p| p.name == name).and_then(|p|
+        procedure::PROCEDURES.iter().find(|p| p.name() == name).and_then(|p|
             routines::json_path_arguments(p.oid).map(|names| (names, routines::trailing_defaults(p.oid))))
     };
     let named = syntax.source.iter().any(|node| node.named_argument().is_some());

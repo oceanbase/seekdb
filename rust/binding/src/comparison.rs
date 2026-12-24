@@ -20,7 +20,7 @@ use crate::BindingCatalog;
 /// The operands of USING and quantified predicates are
 /// already bound. Use the same overload selection as scalar predicates.
 pub(crate) fn resolve(
-    catalog: &impl BindingCatalog,
+    catalog: &dyn BindingCatalog,
     operator: Comparison,
     left: &Expr,
     right: &Expr,

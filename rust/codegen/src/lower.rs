@@ -374,6 +374,32 @@ fn partition_constant(key:&Expr, partition:&[Expr], filters:&[Predicate]) -> boo
     })
 }
 
+// First occurrence wins. Preserve projection order among equal keys and
+// among keys absent from the requested ordering.
+pub(super) fn group_sequence(count: usize, preferred: impl Iterator<Item = usize>) -> Vec<usize> {
+    let mut seen = vec![false; count];
+    let mut sequence = Vec::with_capacity(count);
+    for index in preferred.chain(0..count) {
+        if !seen[index] {
+            seen[index] = true;
+            sequence.push(index);
+        }
+        if sequence.len() == count {
+            break;
+        }
+    }
+    sequence
+}
+
+fn order_group_keys(
+    keys: &[PhysicalSortKey], slots: &[&Expr], path: &[Expr],
+) -> Vec<PhysicalSortKey> {
+    let preferred = path.iter().flat_map(|expr| {
+        keys.iter().enumerate().filter_map(move |(i, key)| (slots[key.slot.0] == expr).then_some(i))
+    });
+    group_sequence(keys.len(), preferred).into_iter().map(|i| keys[i]).collect()
+}
+
 // Preserve input slots while projecting the dependent values from one
 // representative row. They never participate in comparisons or hashing.
 fn remove_dependent_keys(aggregates: &mut [AggregateExpr], keys: &mut Vec<PhysicalSortKey>, dependent: &[usize]) {
@@ -627,9 +653,7 @@ pub(super) fn project_with_probes<'sql, T, I>(
                     }).collect::<Result<_, _>>()?;
                     let filter = if let Some(test) = &aggregate.filter {
                         let slot = scalar::InputSlot(slots.len());
-                        let expr = lowering.expression(test)?;
-                        let predicate = scalar::PhysicalExpr::with_projection_slot(
-                            expr.kind().clone(), expr.result_type().clone(), Some(filter_count))?;
+                        let predicate = lowering.expression(test)?.with_memo_slot(filter_count);
                         filter_count += 1;
                         condition = Some(predicate.clone());
                         slots.push(predicate);
@@ -684,9 +708,7 @@ pub(super) fn project_with_probes<'sql, T, I>(
                     }
                     let filter = if let Some(test) = &aggregate.filter {
                         let slot = scalar::InputSlot(slots.len());
-                        let expr = lowering.expression(test)?;
-                        let predicate = scalar::PhysicalExpr::with_projection_slot(
-                            expr.kind().clone(),expr.result_type().clone(),Some(filter_count))?;
+                        let predicate = lowering.expression(test)?.with_memo_slot(filter_count);
                         filter_count += 1;
                         condition = Some(predicate.clone());
                         slots.push(predicate);
@@ -763,10 +785,7 @@ pub(super) fn project_with_probes<'sql, T, I>(
                 };
                 let filter_slot = if let Some(test) = &aggregate.filter {
                     let slot = scalar::InputSlot(slots.len());
-                    let expr = lowering.expression(test)?;
-                    let predicate = scalar::PhysicalExpr::with_projection_slot(
-                        expr.kind().clone(), expr.result_type().clone(), Some(filter_count),
-                    )?;
+                    let predicate = lowering.expression(test)?.with_memo_slot(filter_count);
                     filter_count += 1;
                     condition = Some(predicate.clone());
                     slots.push(predicate);
@@ -1095,7 +1114,9 @@ pub(super) fn project_with_probes<'sql, T, I>(
         (observe, slots)
     });
     let mut window_plans = Vec::new();
-    let mut window_keys: Vec<(Expr, usize)> = Vec::new();
+    // The window specifications outlive all groups. A slot only needs the
+    // original key for comparison, including across groups.
+    let mut window_keys: Vec<(&Expr, usize)> = Vec::new();
     for group in windows {
         if !group_keys.is_empty() || !aggregates.is_empty() {
             return Err(LoweringError::Unsupported);
@@ -1115,17 +1136,17 @@ pub(super) fn project_with_probes<'sql, T, I>(
             let default = window.arguments.get(2).map(|arg| defer(arg, false)).transpose()?;
             deferred.push((value, default));
         }
-        let mut compile_key = |expression: &Expr, descending, nulls_first| {
+        let mut compile_key = |expression, descending, nulls_first| {
             let slot = if let Some(slot) = optimizer::key_output(&query.projection, expression) {
                 slot
-            } else if let Some((_, slot)) = window_keys.iter().find(|(key, _)| key == expression) {
+            } else if let Some((_, slot)) = window_keys.iter().find(|(key, _)| *key == expression) {
                 *slot
             } else {
                 let slot = slots.len();
                 slots.push(lowering.expression(expression)?);
                 columns.push(output_column(expression)?);
                 if !expression.is_volatile() {
-                    window_keys.push((expression.clone(), slot));
+                    window_keys.push((expression, slot));
                 }
                 slot
             };
@@ -1203,9 +1224,7 @@ pub(super) fn project_with_probes<'sql, T, I>(
                 let mut condition = None;
                 let filter = if let Some(test) = &window.filter {
                     let slot = scalar::InputSlot(slots.len());
-                    let expr = lowering.expression(test)?;
-                    let predicate = scalar::PhysicalExpr::with_projection_slot(
-                        expr.kind().clone(),expr.result_type().clone(),Some(filter_count))?;
+                    let predicate = lowering.expression(test)?.with_memo_slot(filter_count);
                     filter_count += 1;
                     condition = Some(predicate.clone());
                     slots.push(predicate);
@@ -1318,7 +1337,7 @@ pub(super) fn project_with_probes<'sql, T, I>(
     if !query.group_sequence.is_empty() {
         group_keys = query.group_sequence.iter().map(|&i| group_keys[i]).collect();
     } else if !path.is_empty() {
-        group_keys.sort_by_key(|key| path.iter().position(|e| e == slot_expressions[key.slot.0]).unwrap_or(usize::MAX));
+        group_keys = order_group_keys(&group_keys, &slot_expressions, path);
     }
     if !query.hash_group && !query.dependent_keys.is_empty() && query.group_sets.is_empty()
         && !aggregates.iter().any(|a| matches!(a, AggregateExpr::Grouping(_) | AggregateExpr::OrderedSet(_)))

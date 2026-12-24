@@ -307,7 +307,8 @@ pub(crate) fn range_op(call: &FunctionCall<'_>) -> Result<ScalarValue> {
     if def.result.is_multirange() || oid == MULTIRANGE_FROM_RANGE {
         return construct(call);
     }
-    let pos = usize::from(def.args[0] == Oid::ANYELEMENT);
+    let args = def.args();
+    let pos = usize::from(args[0] == Oid::ANYELEMENT);
     let ty = call.argument_type(pos)?.base_type();
     let subtype = ty
         .oid()
@@ -320,11 +321,11 @@ pub(crate) fn range_op(call: &FunctionCall<'_>) -> Result<ScalarValue> {
     } else {
         call.context().services.range_base_type(subtype)?
     };
-    let a = decode(call, 0, def.args[0], subtype)?;
-    if def.args.len() == 1 {
+    let a = decode(call, 0, args[0], subtype)?;
+    if args.len() == 1 {
         return access(call, oid, &a);
     }
-    let b = decode(call, 1, def.args[1], subtype)?;
+    let b = decode(call, 1, args[1], subtype)?;
     if matches!(def.result, Oid::ANY_RANGE | Oid::ANY_MULTIRANGE) {
         combine(oid, a, b)
     } else {

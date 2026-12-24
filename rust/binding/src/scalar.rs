@@ -444,7 +444,7 @@ impl<'sql> OperandInput<'sql> {
         scope: &Namespace<'_, 'sql>,
         context: BindingContext<'_>,
         location: ColumnScope,
-        parameters: &impl crate::BindingCatalog,
+        parameters: &dyn crate::BindingCatalog,
         target: &sql_types::SqlType,
     ) -> error::Result<Option<Expr>> {
         let Self::Array(query::Function::ArrayConstructor, _, items) = self else {
@@ -485,7 +485,7 @@ impl<'sql> OperandInput<'sql> {
         scope: &Namespace<'_, 'sql>,
         context: BindingContext<'_>,
         location: ColumnScope,
-        parameters: &impl crate::BindingCatalog,
+        parameters: &dyn crate::BindingCatalog,
     ) -> error::Result<Option<Expr>> {
         if let Self::SqlJson(node,_) = self {
             if let Some((sql_types::postgres::sql_json::SqlJson::Path(spec),args)) = node.sql_json() {
@@ -991,7 +991,7 @@ impl<'sql> OperandInput<'sql> {
         scope: &Namespace<'_, 'sql>,
         context: BindingContext<'_>,
         location: ColumnScope,
-        parameters: &impl crate::BindingCatalog,
+        parameters: &dyn crate::BindingCatalog,
     ) -> error::Result<Option<Expr>> {
         if let Self::Subquery(query) = self {
             bind_subquery(query, scope, context, location, parameters, crate::QueryUse::Scalar, None)
@@ -1037,7 +1037,7 @@ fn bind_match_column<'sql>(
     scope: &Namespace<'_, 'sql>,
     context: BindingContext<'_>,
     location: ColumnScope,
-    parameters: &impl crate::BindingCatalog,
+    parameters: &dyn crate::BindingCatalog,
 ) -> error::Result<Option<crate::ColumnRef>> {
     let Some(path) = ordinary_column_path(node, false) else { return Ok(None) };
     match OperandInput::Column(path).bind(scope, context, location, parameters)? {

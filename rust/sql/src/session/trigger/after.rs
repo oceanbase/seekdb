@@ -34,7 +34,12 @@ pub(crate) enum RowEvent {
 }
 
 impl RowEvent {
-    pub(super) fn name(&self) -> &str {
+    pub(super) fn sort_by_name(events: &mut [Self]) {
+        // Equal names keep their original queue order.
+        events.sort_by(|a, b| a.name().cmp(b.name()));
+    }
+
+    fn name(&self) -> &str {
         match self {
             Self::Trigger(table, row) => table
                 .triggers()

@@ -566,8 +566,8 @@ impl crate::write::DeleteRuleJoin {
     fn visit<const TRACK: bool>(
         &self, storage: &Relation, engine: &engine::StorageEngine, snapshot: &engine::Snapshot,
         control: executor::ExecContext<'_>,
-        probe_bound: impl Fn(&row_store::UniqueProbe, i64) -> error::Result<Option<row_store::RowKey>>,
-        mut consume: impl FnMut(Row) -> error::Result<()>, counts: &mut crate::write::RuleMetrics,
+        probe_bound: &dyn Fn(&row_store::UniqueProbe, i64) -> error::Result<Option<row_store::RowKey>>,
+        consume: &mut dyn FnMut(Row) -> error::Result<()>, counts: &mut crate::write::RuleMetrics,
     ) -> error::Result<()> {
         let key = |row: &Row| -> error::Result<Option<i64>> {
             let value = row.values().get(self.slot).ok_or_else(sql_error::invalid_row)?;
@@ -692,11 +692,11 @@ impl StatementWriter for StatementRows<'_, '_> {
             let mut counts = crate::write::RuleMetrics::default();
             if let Some(trace) = self.terms.and_then(|t| t.rule_metrics.as_deref()) {
                 counts = trace.get();
-                join.visit::<true>(storage, self.writer.engine, snapshot, control, probe_bound, consume, &mut counts)?;
+                join.visit::<true>(storage, self.writer.engine, snapshot, control, &probe_bound, &mut consume, &mut counts)?;
                 trace.set(counts);
                 return Ok(());
             }
-            return join.visit::<false>(storage, self.writer.engine, snapshot, control, probe_bound, consume, &mut counts);
+            return join.visit::<false>(storage, self.writer.engine, snapshot, control, &probe_bound, &mut consume, &mut counts);
         }
         use crate::write::Interval;
         let clocks = sample.and_then(|counts| Some((counts, self.terms?.scan_times.as_ref()?)));

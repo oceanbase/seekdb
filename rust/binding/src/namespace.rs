@@ -280,7 +280,7 @@ pub(crate) fn bind_subquery<'sql>(
     scope: &Namespace<'_, 'sql>,
     context: BindingContext<'_>,
     location: ColumnScope,
-    catalog: &impl BindingCatalog,
+    catalog: &dyn BindingCatalog,
     usage: QueryUse,
     expected: Option<usize>,
 ) -> error::Result<Option<Expr>> {
@@ -440,7 +440,7 @@ pub(crate) fn bind_outer_column(
     context: BindingContext<'_>,
     location: ColumnScope,
     missing: impl Into<error::Error>,
-    catalog: &impl crate::BindingCatalog,
+    catalog: &dyn crate::BindingCatalog,
 ) -> error::Result<Option<Expr>> {
     let qualifier = &path[..path.len() - 1];
     let qualified = context.catalog_types && !qualifier.is_empty();
@@ -547,7 +547,7 @@ pub(crate) fn bind_catalog_column(
     scope: &Namespace<'_, '_>,
     context: BindingContext<'_>,
     location: ColumnScope,
-    catalog: &impl crate::BindingCatalog,
+    catalog: &dyn crate::BindingCatalog,
 ) -> Result<ColumnRef, LookupError> {
     bind_column_matching(path, scope, context, location, &|left, right| {
         catalog.identifier_names_equal(left, right)
@@ -758,7 +758,7 @@ pub(super) fn hidden_source(
     query: &Node,
     scope: &Namespace<'_, '_>,
     context: BindingContext<'_>,
-    catalog: &impl crate::BindingCatalog,
+    catalog: &dyn crate::BindingCatalog,
 ) -> error::Error {
     use sql_error::{Diagnostic, LocatedDiagnostic, SqlState};
     let offset = if let Some(report) = error.downcast_ref::<LocatedDiagnostic>() {

@@ -41,7 +41,7 @@ impl FunctionManager {
         entry.validate_layout(&description)?;
         Ok(FunctionInfo {
             entry: entry.function,
-            implementation: entry.implementation,
+            implementation: entry.signature.implementation,
             stored_input: false,
             pattern: Default::default(),
             description,
@@ -51,7 +51,7 @@ impl FunctionManager {
 
 impl ScalarEntry {
     fn validate_layout(&self, description: &CallDescription) -> Result<(), PrepareError> {
-        let signature = self.signature;
+        let signature = &self.signature;
         let arguments = &description.argument_types;
         let variadic = description.operator_oid.is_none() && signature.variadic != Oid::INVALID;
         if description.variadic_array && (!variadic

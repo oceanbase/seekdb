@@ -275,7 +275,7 @@ impl Origins {
         let builtin = || {
             Some(
                 sql_types::postgres::builtins::procedure::signature(target?.procedure)?
-                    .name
+                    .name()
                     .to_owned(),
             )
         };

@@ -406,10 +406,7 @@ pub(super) fn reject_missing<T, I>(
             return None;
         }
         let check = super::lateral_join::remap(test, &|i| (i == slot).then_some(source.0))?;
-        **bound = Node::Filter {
-            input: Box::new(std::mem::replace(bound.as_mut(), Node::OneRow)),
-            predicates: vec![check],
-        };
+        crate::query::wrap_filter(bound.as_mut(), vec![check]);
         condition.output = JoinOutput::Matches;
         condition.predicates.clear();
         *root = std::mem::replace(input.as_mut(), Node::OneRow);
@@ -469,10 +466,7 @@ pub(super) fn reject_missing<T, I>(
         let marker = PhysicalExpr::constant(value.clone(), field.result_type().clone());
         let check =
             PhysicalExpr::try_new(Kind::IsNotNull(marker), test.result_type().clone()).ok()?;
-        **bound = Node::Filter {
-            input: Box::new(std::mem::replace(bound.as_mut(), Node::OneRow)),
-            predicates: vec![check],
-        };
+        crate::query::wrap_filter(bound.as_mut(), vec![check]);
         condition.output = JoinOutput::Matches;
         condition.reuse = if enabled { key } else { InnerReuse::Scan };
         *root = std::mem::replace(input.as_mut(), Node::OneRow);

@@ -94,8 +94,6 @@ pub(super) fn remap(
         return Some(PhysicalExpr::input(InputSlot(map(slot.0)?), ty));
     }
     let kind = e
-        .kind()
-        .clone()
         .try_map_children(|child| remap(&child, map).ok_or(()))
         .ok()?;
     PhysicalExpr::try_new(kind, ty).ok()
@@ -309,10 +307,7 @@ pub(super) fn reduce<T, I>(
                 })
             })
             .ok_or(Unsupported)?;
-            **input = Node::Filter {
-                input: Box::new(std::mem::replace(input.as_mut(), Node::OneRow)),
-                predicates: vec![check],
-            };
+            crate::query::wrap_filter(input.as_mut(), vec![check]);
             condition.predicates.clear();
         }
         return Ok(());
@@ -470,8 +465,6 @@ fn filter(expr: &Arc<PhysicalExpr>, width: usize) -> Option<Arc<PhysicalExpr>> {
         };
     }
     let kind = expr
-        .kind()
-        .clone()
         .try_map_children(|arg| filter(&arg, width).ok_or(()))
         .ok()?;
     PhysicalExpr::try_new(kind, ty).ok()
@@ -536,10 +529,7 @@ pub(super) fn function_filter<T, I>(
     let rebound = filter(function, base.len())?;
     rebind(function, &rebound);
     *function = rebound;
-    plan.root = Node::Filter {
-        input: Box::new(std::mem::replace(&mut plan.root, Node::OneRow)),
-        predicates: vec![predicate],
-    };
+    crate::query::wrap_filter(&mut plan.root, vec![predicate]);
     condition.lateral = true;
     filters.clear();
     Some(())
@@ -804,10 +794,7 @@ pub(super) fn scan_equality<T, I>(node: &mut Node<T, I>, slots: &[Vec<u64>]) -> 
         };
         Some(slot.0)
     })?;
-    **input = Node::Filter {
-        input: Box::new(std::mem::replace(input.as_mut(), Node::OneRow)),
-        predicates: vec![check],
-    };
+    crate::query::wrap_filter(input.as_mut(), vec![check]);
     condition.predicates.clear();
     Some(())
 }

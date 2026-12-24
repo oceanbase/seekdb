@@ -602,8 +602,6 @@ pub(super) fn gate_parameter<T, I>(mut node: PhysicalNode<T, I>) -> PhysicalNode
     };
     let mut parent = false;
     let mapped = test
-        .kind()
-        .clone()
         .try_map_children(|expr| match expr.kind() {
             Kind::Input(slot) if slot.0 < condition.parent_width => {
                 parent = true;

@@ -35,8 +35,8 @@ use crate::predicate::{Comparison, Conditions, Predicate};
 use crate::type_rules::comparable_columns;
 use crate::{
     append_relation, bind_query_block, ordinary_identifier, read_catalog_tables, source_names,
-    table_name_matches, RangeTableEntry, CatalogSnapshot, Column, ColumnScope,
-    ColumnVisibility, Expr, OperandInput, TargetEntry, ParameterFacts, BindingContext,
+    table_name_matches, RangeTableEntry, BindingCatalog, Column, ColumnScope,
+    ColumnVisibility, Expr, OperandInput, TargetEntry, BindingContext,
     QueryUse, RelationIndex, Scope, ScopedTable, ColumnRef,
 };
 
@@ -197,7 +197,7 @@ impl JoinRow {
     }
 
     fn using_value(
-        &self, name: &[u8], catalog: &impl crate::BindingCatalog,
+        &self, name: &[u8], catalog: &dyn crate::BindingCatalog,
     ) -> Result<ColumnRef, LookupError> {
         unique(
             self.columns
@@ -421,11 +421,11 @@ impl<'sql> SourceInput<'sql> {
         Some(input)
     }
 
-    pub(crate) fn bind<C: CatalogSnapshot + ParameterFacts>(
+    pub(crate) fn bind(
         self,
         frame: QueryScope<'_, 'sql>,
         context: BindingContext<'_>,
-        catalog: &C,
+        catalog: &dyn BindingCatalog,
         write_target: bool,
     ) -> error::Result<Option<BoundFrom<'sql>>> {
         let count = self.leaves;
@@ -709,13 +709,13 @@ fn allocate_scoped_source_name(
     Some(result)
 }
 
-fn bind_derived_table<'sql, C: CatalogSnapshot + ParameterFacts>(
+fn bind_derived_table<'sql>(
     table: DerivedTable<'sql>,
     scope: &mut crate::RangeTable<'sql>,
     lateral: Option<&LateralScope>,
     frame: QueryScope<'_, 'sql>,
     context: BindingContext<'_>,
-    catalog: &C,
+    catalog: &dyn BindingCatalog,
     write_target: bool,
     lateral_limits: &[LateralLimit],
 ) -> error::Result<Option<RelationIndex>> {
@@ -835,10 +835,10 @@ fn append_derived_table<'sql>(
     Ok(Some(id))
 }
 
-fn bind_snapshot<C: CatalogSnapshot + ParameterFacts>(
+fn bind_snapshot(
     syntax: &Node,
     context: BindingContext<'_>,
-    catalog: &C,
+    catalog: &dyn BindingCatalog,
 ) -> error::Result<Option<Expr>> {
     use crate::OperandInput;
 
@@ -950,7 +950,7 @@ impl<'sql> JoinInput<'sql> {
         rows: Option<&mut JoinRows>,
         frame: QueryScope<'_, 'sql>,
         context: BindingContext<'_>,
-        parameters: &impl crate::BindingCatalog,
+        parameters: &dyn crate::BindingCatalog,
     ) -> error::Result<Option<Source>> {
         let using_alias = match &self.constraint {
             ConstraintInput::Using(_, alias) => *alias,
@@ -1098,7 +1098,7 @@ impl<'sql> JoinInput<'sql> {
         frame: QueryScope<'_, 'sql>,
         context: BindingContext<'_>,
         next_coalesced: &mut usize,
-        parameters: &impl crate::BindingCatalog,
+        parameters: &dyn crate::BindingCatalog,
     ) -> error::Result<Option<JoinConstraintBinding>> {
         let [left_row, right_row] = inputs;
         let names: Vec<&[u8]> = match &self.constraint {
@@ -1425,7 +1425,7 @@ fn bind_function_columns(
 
 fn bind_table_sample<'sql>(
     syntax: &'sql Node, frame: QueryScope<'_, 'sql>, context: BindingContext<'_>,
-    catalog: &impl crate::BindingCatalog,
+    catalog: &dyn crate::BindingCatalog,
 ) -> error::Result<query::SampleClause> {
     use sql_types::postgres::{Oid, routines::Coercion};
     let sample = parser::query::sampling_clause(syntax);

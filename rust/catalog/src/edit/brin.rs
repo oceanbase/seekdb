@@ -59,7 +59,7 @@ impl CatalogEdit<'_> {
             tablet: table.leaf()?.base.tablet,
             snapshot: snapshot.as_ref(),
         };
-        records.range(&[], None, |primary, row| -> Result<(), Error> {
+        records.scan(&[], None, &mut |primary, row| {
             if range_id(primary).map_err(|_| Error::InvalidCatalog)? == range {
                 for entry in target
                     .backfill(table.codec(), primary, row)

@@ -62,6 +62,6 @@ pub use builtins::jsonpath::{jsonb_path_rows, json_table_items, path_is_mutable,
 pub use builtins::numeric::numeric_series;
 pub use builtins::range_bound::RangeBound;
 pub use builtins::timestamp_ops::timestamp_series;
-pub use builtins::like::like_pattern;
+pub use builtins::like::LikeMatcher;
 pub use builtins::regexp::{regexp_matches, regexp_prefix, regexp_split};
 pub use builtins::extended::{interval, make_interval, regexp_replace, replace_native_text};

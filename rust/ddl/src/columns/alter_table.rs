@@ -385,6 +385,16 @@ impl<S: catalog_storage::SchemaChange> Ddl<'_, S> {
         mode: AlterMode,
         mut prepare: impl FnMut(&LockedTable<'_>, &mut Alteration<'bind>) -> error::Result<()>,
     ) -> error::Result<AlterNotices> {
+        self.alter_table_with(name, expected, mode, &mut prepare)
+    }
+
+    fn alter_table_with<'bind>(
+        &self,
+        name: TableName<'_>,
+        expected: RelationVersion,
+        mode: AlterMode,
+        prepare: &mut dyn FnMut(&LockedTable<'_>, &mut Alteration<'bind>) -> error::Result<()>,
+    ) -> error::Result<AlterNotices> {
         self.execute(|catalog| {
             let tree = catalog.lock_alteration(name, expected, mode.lock())?;
             let mut changes = RelationChanges::default();

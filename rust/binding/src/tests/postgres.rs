@@ -121,7 +121,7 @@ impl Builtins for Catalog {
         if !self.builtin_namespace(schema)? {
             return Ok(None);
         }
-        Ok(PROCEDURES.iter().find(|proc| proc.name == name && proc.args == args).map(|proc| proc.oid))
+        Ok(PROCEDURES.iter().find(|proc| proc.name() == name && proc.args() == args).map(|proc| proc.oid))
     }
 
     fn procedure_oids(&self, _: Option<&str>, _: &str) -> error::Result<Vec<Oid>> {
@@ -167,14 +167,14 @@ impl FunctionCatalog for Catalog {
             }],
             CallName::Function(name) => PROCEDURES
                 .iter()
-                .filter(|entry| entry.name == name)
+                .filter(|entry| entry.name() == name)
                 .filter_map(|entry| routine(entry.oid))
                 .filter(|proc| proc.accepts_arity(args.len()))
                 .collect(),
             CallName::Operator(symbol) => {
                 let candidates: Vec<_> = OPERATORS
                     .iter()
-                    .filter(|entry| entry.name.symbol() == symbol && entry.procedure.args.len() == args.len())
+                    .filter(|entry| entry.name.symbol() == symbol && entry.procedure.args().len() == args.len())
                     .map(|entry| Routine {
                         operator: Some(entry.oid),
                         ..routine(entry.procedure.oid).unwrap()
