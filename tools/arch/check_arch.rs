@@ -42,7 +42,7 @@ const CRATES: &[Crate] = &[
         .private(&[
             member("sql_session").used_by(&["binding", "scalar", "executor", "codegen", "optimizer", "physical_plan"]).used_and_exposed_by(&["sql_function"]),
             // Executor re-exports the same interruption reason as ReadInterruption.
-            member("sql_function").used_by(&["codegen", "optimizer"]).used_and_exposed_by(&["physical_plan", "binding", "scalar", "executor"]),
+            member("sql_function").used_by(&["binding", "codegen", "optimizer"]).used_and_exposed_by(&["physical_plan", "scalar", "executor"]),
             member("codegen"),
             member("physical_plan").used_and_exposed_by(&["codegen", "executor", "optimizer"]),
             member("executor").used_and_exposed_by(&["codegen"]),

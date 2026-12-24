@@ -17,7 +17,7 @@
 use super::{Cast, Coercion, FunctionCatalog, Oid};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum ConversionPath {
+pub(in crate::overload) enum ConversionPath {
     Identity,
     Catalog(Cast),
     Relabel,
@@ -26,7 +26,7 @@ pub enum ConversionPath {
     InputOutput,
 }
 
-pub fn conversion_path<C: FunctionCatalog + ?Sized>(
+pub(in crate::overload) fn conversion_path<C: FunctionCatalog + ?Sized>(
     catalog: &C,
     from: Oid,
     to: Oid,
@@ -75,7 +75,7 @@ pub fn conversion_path<C: FunctionCatalog + ?Sized>(
 
 /// One step of PostgreSQL's select_common_type. Check the entire set
 /// for coercibility once the final candidate is known.
-pub fn common_candidate<C: FunctionCatalog + ?Sized>(
+pub(in crate::overload) fn common_candidate<C: FunctionCatalog + ?Sized>(
     catalog: &C,
     current: Oid,
     next: Oid,
@@ -95,7 +95,7 @@ pub fn common_candidate<C: FunctionCatalog + ?Sized>(
 
 /// Extract actual element types from both scalar and array positions.
 /// PostgreSQL's compatible family permits widening, unlike anyarray.
-pub fn compatible_array<C: FunctionCatalog + ?Sized>(
+pub(in crate::overload) fn compatible_array<C: FunctionCatalog + ?Sized>(
     catalog: &C,
     args: &[Oid],
     inputs: &[Option<Oid>],

@@ -15,40 +15,20 @@
 //! Resolve function and operator overloads using only snapshot metadata and
 //! input type OIDs. None denotes an unknown literal or untyped parameter.
 
+use crate::catalog::FunctionCatalog;
+
+#[cfg(test)]
+mod tests;
 mod coercion;
-pub use coercion::{common_candidate, compatible_array, conversion_path, ConversionPath};
+pub(super) use coercion::{common_candidate, compatible_array, conversion_path, ConversionPath};
 
 use sql_types::postgres::{
     routines::{CallName, Cast, Coercion, Routine},
     Oid,
 };
 
-/// The caller supplies the same snapshot used to bind the arguments.
-pub trait FunctionCatalog {
-    type Error;
-
-    fn candidates(
-        &self,
-        name: CallName<'_>,
-        inputs: &[Option<Oid>],
-    ) -> Result<Vec<Routine>, Self::Error>;
-    fn cast(&self, from: Oid, to: Oid) -> Result<Option<Cast>, Self::Error>;
-    /// pg_type.typcategory and pg_type.typispreferred.
-    fn preference(&self, oid: Oid) -> Result<(u8, bool), Self::Error>;
-    fn lookup_type(&self, name: &str) -> Result<Option<Oid>, Self::Error>;
-    fn inherits_row_type(&self, _from: Oid, _to: Oid) -> Result<bool, Self::Error> {
-        Ok(false)
-    }
-    fn range_subtype(&self, oid: Oid) -> Result<Option<Oid>, Self::Error> {
-        Ok(oid.as_builtin().and_then(|ty| ty.sql_type().range_subtype()))
-    }
-    fn named_array_element(&self, _array: Oid) -> Result<Option<Oid>, Self::Error> {
-        Ok(None)
-    }
-}
-
 #[derive(Debug, PartialEq, Eq)]
-pub enum ResolutionError<E> {
+pub(super) enum ResolutionError<E> {
     Catalog(E),
     Undefined,
     Ambiguous,
@@ -63,7 +43,7 @@ impl<E> From<E> for ResolutionError<E> {
 
 /// An overload may have a builtin implementation or a database-local
 /// declaration with default arguments. Ranking needs neither executable body.
-pub trait Signature: Clone {
+pub(super) trait Signature: Clone {
     fn builtin(&self) -> Option<Routine>;
     fn accepts(&self, count: usize) -> bool;
     fn expands_variadic(&self) -> bool {
@@ -103,20 +83,20 @@ impl Signature for Routine {
 
 /// A plain one-argument call can also designate a type conversion.
 #[derive(Debug, PartialEq, Eq)]
-pub enum FunctionMatch<S = Routine> {
+pub(super) enum FunctionMatch<S = Routine> {
     Routine(ResolvedFunction<S>),
     TypeCast(Oid),
 }
 
 #[derive(Debug, PartialEq, Eq)]
-pub struct ResolvedFunction<S = Routine> {
-    pub routine: S,
+pub(super) struct ResolvedFunction<S = Routine> {
+    pub(super) routine: S,
     /// One action per input, including each expanded variadic argument.
-    pub conversions: Vec<ArgumentConversion>,
+    pub(super) conversions: Vec<ArgumentConversion>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum ArgumentConversion {
+pub(super) enum ArgumentConversion {
     /// A polymorphic argument retains its actual type.
     Any,
     Exact,
@@ -128,19 +108,8 @@ pub enum ArgumentConversion {
     Derived(Oid),
 }
 
-/// Only a plain call without star, DISTINCT or OVER permits a type name.
-pub fn function<C: FunctionCatalog + ?Sized>(
-    catalog: &C,
-    name: &str,
-    inputs: &[Option<Oid>],
-    allow_type_name: bool,
-) -> Result<FunctionMatch, ResolutionError<C::Error>> {
-    let candidates = catalog.candidates(CallName::Function(name), inputs)?;
-    function_candidates(catalog, name, inputs, allow_type_name, candidates)
-}
-
 /// Resolve all visible signatures together after applying the search path.
-pub fn function_candidates<C: FunctionCatalog + ?Sized, S: Signature>(
+pub(super) fn function_candidates<C: FunctionCatalog + ?Sized, S: Signature>(
     catalog: &C,
     name: &str,
     inputs: &[Option<Oid>],
@@ -163,7 +132,7 @@ pub fn function_candidates<C: FunctionCatalog + ?Sized, S: Signature>(
 
 /// The snapshot resolves operator symbols, including unary operators, to
 /// candidates that retain both the operator and implementing procedure OIDs.
-pub fn operator<C: FunctionCatalog + ?Sized>(
+pub(super) fn operator<C: FunctionCatalog + ?Sized>(
     catalog: &C,
     symbol: &str,
     inputs: &[Option<Oid>],

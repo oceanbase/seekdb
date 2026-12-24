@@ -12,14 +12,25 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use crate::resolve::{
-    function, operator, ArgumentConversion, FunctionCatalog, FunctionMatch, ResolutionError,
+use super::{
+    function_candidates, operator, ArgumentConversion, FunctionCatalog, FunctionMatch, ResolutionError,
 };
 use sql_types::postgres::{
     builtins::{procedure, CASTS},
     routines::{routine, CallName, Cast, Routine},
     Oid,
 };
+
+/// Only a plain call without star, DISTINCT or OVER permits a type name.
+fn function<C: FunctionCatalog + ?Sized>(
+    catalog: &C,
+    name: &str,
+    inputs: &[Option<Oid>],
+    allow_type_name: bool,
+) -> Result<FunctionMatch, ResolutionError<C::Error>> {
+    let candidates = catalog.candidates(CallName::Function(name), inputs)?;
+    function_candidates(catalog, name, inputs, allow_type_name, candidates)
+}
 
 /// Supply only the visible signatures. Deliberately prefer numeric over float8
 /// so that reading static type preferences instead of the snapshot is observable.

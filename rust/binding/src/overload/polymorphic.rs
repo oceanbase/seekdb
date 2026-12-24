@@ -17,7 +17,7 @@
 
 use super::{allowed, Builtins, Coercion, Diagnostic, Oid, Signature, SqlState};
 use query::{Candidate, Expr, FunctionBody};
-use sql_function::resolve::Signature as _;
+use super::resolve::Signature as _;
 use sql_types::postgres::polymorphic::{Family, PolymorphicTypes};
 use sql_types::SqlType;
 

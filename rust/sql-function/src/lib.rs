@@ -22,7 +22,6 @@ mod error;
 mod info;
 mod manager;
 mod registry;
-pub mod resolve;
 
 use call::FunctionCall;
 use info::ScalarFunction;
