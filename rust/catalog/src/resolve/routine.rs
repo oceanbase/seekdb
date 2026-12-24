@@ -159,10 +159,10 @@ impl Resolver<'_, '_> {
         Ok(def)
     }
 
-    pub fn procedural_source(self, oid: Oid) -> Result<String> {
+    pub fn procedural_source(self, oid: Oid) -> Result<(RoutineLanguage, String)> {
         let row = self.reader.require::<Proc>(oid)?;
         if !row.procedural() { return Err(Error::InvalidCatalog); }
-        Ok(row.prosrc)
+        Ok((RoutineLanguage::Procedural(row.prolang), row.prosrc))
     }
 
     pub fn inline_sql_function(self, oid: Oid) -> Result<Option<(String, Vec<String>, Arc<SqlFunction>)>> {

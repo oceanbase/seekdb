@@ -61,6 +61,15 @@ fn compile(types: &dyn sql_spi::TypeCatalog, def: &Definition<'_>) -> error::Res
     )
 }
 
+/// A projected expression can fail outside an interpreter frame. Recover its
+/// source location only for that diagnostic, using the language's own parser.
+pub fn return_context(signature: &str, source: &[u8]) -> Option<String> {
+    let program = parser::anonymous_block(source, parser::StackBounds::with_remaining(1024 * 1024))?;
+    let parser::BlockStatement::Return { offset, .. } = program.last()? else { return None };
+    let line = 1 + source.get(..*offset)?.iter().filter(|&&b| b == b'\n').count();
+    Some(Handler.context(signature, line, "RETURN"))
+}
+
 impl Language for Handler {
     fn context(&self, signature: &str, line: usize, label: &str) -> String {
         format!("PL/pgSQL function {signature} line {line} at {label}")

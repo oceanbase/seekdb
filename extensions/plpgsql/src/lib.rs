@@ -54,7 +54,35 @@ fn required<T: DeserializeOwned>(request: Request) -> T {
 
 impl Guest for Component {
     fn validator(input: Vec<u8>) -> Vec<u8> {
-        reply(validate(&input))
+        match decode(&input) {
+            Ok(Validate::Context(name, line, label)) => {
+                reply(Ok(interpreter::Handler.context(&name, line, &label)))
+            }
+            Ok(Validate::ReturnContext(name, source)) => {
+                reply(Ok(interpreter::return_context(&name, source.as_bytes())))
+            }
+            Ok(Validate::Argument(name, ty)) => {
+                reply::<()>(Err(interpreter::Handler.unresolved_argument(&name, ty)))
+            }
+            Ok(Validate::Trigger(source)) => reply(
+                interpreter::Handler
+                    .validate(Validation::Trigger(&source))
+                    .map(|_| None::<Projection>),
+            ),
+            Ok(Validate::Function(routine, span)) => {
+                let mut projection = None;
+                let result = interpreter::Handler.validate(Validation::Function {
+                    definition: routine.definition(),
+                    types: &Session,
+                    span,
+                    setting: &|name| Session.setting(name),
+                    notice: &mut |d| Session.notice(d),
+                    projection: &mut projection,
+                });
+                reply(result.map(|_| projection))
+            }
+            Err(error) => reply::<()>(Err(error)),
+        }
     }
     fn inline_handler(source: Vec<u8>) -> Vec<u8> {
         reply(interpreter::Handler.inline(&Session, &source))
@@ -64,27 +92,6 @@ impl Guest for Component {
     }
 }
 export!(Component);
-
-fn validate(input: &[u8]) -> SqlResult<Option<Projection>> {
-    let mut projection = None;
-    match decode(input)? {
-        Validate::Argument(name, ty) => {
-            return Err(interpreter::Handler.unresolved_argument(&name, ty));
-        }
-        Validate::Trigger(source) => interpreter::Handler.validate(Validation::Trigger(&source))?,
-        Validate::Function(routine, span) => {
-            interpreter::Handler.validate(Validation::Function {
-                definition: routine.definition(),
-                types: &Session,
-                span,
-                setting: &|name| Session.setting(name),
-                notice: &mut |d| Session.notice(d),
-                projection: &mut projection,
-            })?
-        }
-    }
-    Ok(projection)
-}
 
 fn invoke(input: &[u8]) -> SqlResult<Returned> {
     let returned = match decode(input)? {

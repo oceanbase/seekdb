@@ -97,6 +97,8 @@ pub enum Validate {
     Function(Routine, Span),
     Trigger(Vec<u8>),
     Argument(String, Oid),
+    Context(String, usize, String),
+    ReturnContext(String, String),
 }
 #[derive(Serialize, Deserialize)]
 pub enum Invoke {

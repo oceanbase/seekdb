@@ -72,6 +72,13 @@ impl LanguageComponent {
         Ok(Self { engine, pre })
     }
 
+    pub fn return_context(&self, name: String, source: String) -> Option<String> {
+        let input = encode(&Validate::ReturnContext(name, source)).ok()?;
+        self.run(Entry::Validate, &input, Access::default())
+            .ok()
+            .flatten()
+    }
+
     fn run<T: serde::de::DeserializeOwned>(
         &self,
         entry: Entry,
@@ -158,7 +165,9 @@ impl Language for LanguageComponent {
             .unwrap_or_else(sql_error::unsupported)
     }
     fn context(&self, signature: &str, line: usize, label: &str) -> String {
-        format!("PL/pgSQL function {signature} line {line} at {label}")
+        encode(&Validate::Context(signature.into(), line, label.into()))
+            .and_then(|input| self.run(Entry::Validate, &input, Access::default()))
+            .unwrap_or_else(|_| format!("function {signature} line {line} at {label}"))
     }
     fn call(&self, host: &dyn Host, input: Invocation<'_, '_>) -> Result<Returned> {
         let (invoke, access) = match input {
