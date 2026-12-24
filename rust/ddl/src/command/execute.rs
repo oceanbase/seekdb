@@ -182,7 +182,7 @@ impl<'sql> Command<'sql> {
                 "CREATE VIEW"
             }
             RefreshMaterializedView(target, data, concurrently) => {
-                runtime.refresh_materialized_view(ddl.lookup_name(target)?, data, concurrently)?;
+                ddl.refresh_materialized_view(runtime, ddl.lookup_name(target)?, data, concurrently)?;
                 "REFRESH MATERIALIZED VIEW"
             }
             CreateAs(command) => {

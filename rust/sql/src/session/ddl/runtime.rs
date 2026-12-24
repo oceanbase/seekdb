@@ -52,14 +52,28 @@ impl Effects for Runtime<'_, '_> {
 
 impl Execution for Runtime<'_, '_> {
     type Output = super::super::Reply;
-    fn refresh_materialized_view(
+    fn with_maintenance(
         &self,
-        name: catalog::TableName<'_>,
-        data: bool,
-        concurrently: bool,
+        owner: catalog::Oid,
+        run: impl FnOnce(&dyn Maintenance) -> error::Result<()>,
     ) -> error::Result<()> {
-        self.env.session.refresh_materialized_view(self.ddl, name, data, concurrently)
+        let session = self.env.session;
+        let tx = self.env.tx;
+        session.with_execution_role(tx, owner, || {
+            session.restricted_operation(|| {
+                let mut settings = session.execution_settings().clone();
+                let path = variables::Value::Text(sql_types::postgres::MAINTENANCE_SEARCH_PATH.into());
+                settings.assign(variables::Key::SearchPath, Some(path), true, true);
+                let access = crate::rows::Access {
+                    path: session.path_for(&settings),
+                    settings: Some((session.config.as_ref(), &settings)),
+                    ..session.access_for(Some(tx), None)?
+                };
+                run(&super::access::Restricted { session, access })
+            })
+        })
     }
+
     fn binding<'a>(&self, schema: &'a str) -> binding::BindingContext<'a> {
         Session::compile_settings_for(self.env.settings()).binding(schema.as_bytes(), false)
     }

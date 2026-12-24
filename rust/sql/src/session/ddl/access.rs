@@ -87,3 +87,24 @@ impl ddl::host::Evaluator for Evaluation<'_> {
         Ok(crate::row_transform(program, self.0))
     }
 }
+
+pub(super) struct Restricted<'a> {
+    pub session: &'a super::Session,
+    pub access: crate::rows::Access<'a>,
+}
+
+impl ddl::host::Maintenance for Restricted<'_> {
+    fn predicate(&self, expr: &query::Expr) -> error::Result<bool> {
+        let program = codegen::session_expression(expr, &[]).map_err(|_| sql_error::unsupported())?;
+        let calls = super::super::functions::Calls::new(self.session, &self.access);
+        calls.restrict_search_path();
+        let value = calls.evaluate(|eval| Ok(program.evaluate_with_context(&[], eval)?))?;
+        Ok(value.as_i64().map_err(scalar::Error::from)? == Some(1))
+    }
+
+    fn populate(&self, target: catalog::Table, query: query::Query<'static>) -> error::Result<()> {
+        let plan = crate::select::plan_stored(self.access.resolver()?, &self.access, target.oid, query)?;
+        self.session.populate_heap(&target.into_descriptor()?, &plan, &self.access, &[], true, None)?;
+        Ok(())
+    }
+}

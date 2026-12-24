@@ -68,10 +68,25 @@ pub(crate) fn prepare(node: &Node) -> Option<CreateIndex<'_>> {
 
 pub trait Binding: Execution {
     fn compile(&self) -> catalog::RowExpressionCompiler;
-    fn simplify(&self, actor: catalog::Oid, predicate: &mut Option<Box<query::Expr>>) -> error::Result<()>;
     fn duplicate_key(&self, error: &error::Error) -> bool;
     fn duplicate_index(&self, table: &catalog::Relation, name: &[u8]) -> error::Error;
     fn diagnostic(&self, error: error::Error) -> error::Result<sql_error::Diagnostic>;
+}
+
+/// Only an immutable predicate independent of the input row can be
+/// removed from the physical index. The catalog keeps its original tree.
+pub(crate) fn simplify_predicate(
+    maintenance: &dyn crate::host::Maintenance,
+    predicate: &mut Option<Box<query::Expr>>,
+) -> error::Result<()> {
+    let Some(expr) = predicate.as_deref() else { return Ok(()) };
+    if expr.depends_on_row() || expr.uses_parameter()
+        || expr.exceeds_volatility(sql_types::postgres::routines::Volatility::Immutable)
+    {
+        return Ok(());
+    }
+    *predicate = (!maintenance.predicate(expr)?).then(|| Box::new(query::Expr::Boolean(false)));
+    Ok(())
 }
 
 pub(crate) fn create(
@@ -372,7 +387,9 @@ pub(crate) fn create(
             let owner = resolver.index_owner(table.oid())?;
             let mut physical_predicate = predicate.clone();
             if physical_predicate.as_deref().is_some_and(|expr| !expr.depends_on_row()) {
-                binding.simplify(resolver.role_id(&owner)?, &mut physical_predicate)?;
+                binding.with_maintenance(resolver.role_id(&owner)?, |maintenance| {
+                    simplify_predicate(maintenance, &mut physical_predicate)
+                })?;
             }
             let target = row_store::IndexTarget {
                 predicate: catalog::compile_index_predicate(

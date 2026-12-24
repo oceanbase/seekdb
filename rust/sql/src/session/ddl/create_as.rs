@@ -15,7 +15,7 @@
 //! Plan a source on one snapshot. The read plan and its EXPLAIN description
 //! must outlive execution, including a write into a newly published target.
 use super::super::{explain, ReadPlan, Reply};
-use super::{Ddl, Session};
+use super::Session;
 use crate::rows::Access;
 use binding::state::Parameters;
 use ddl::host::{Destination, QueryPlan};
@@ -142,62 +142,7 @@ pub(super) fn skipped(explain: Option<PgExplainOptions>, planned: bool) -> error
 }
 
 impl Session {
-    pub(super) fn refresh_materialized_view(
-        &self,
-        ddl: &Ddl<'_>,
-        name: catalog::TableName<'_>,
-        data: bool,
-        concurrently: bool,
-    ) -> error::Result<()> {
-        use sql_error::{Diagnostic, SqlState};
-        let tx = ddl.storage().transaction();
-        let (owner, query, mut target, populated) = ddl.prepare_refresh(name, data, concurrently)?;
-        if concurrently && !populated {
-            return Err(Diagnostic::error(
-                SqlState::FEATURE_NOT_SUPPORTED,
-                "CONCURRENTLY cannot be used when the materialized view is not populated",
-            )
-            .into());
-        }
-        if concurrently && !data {
-            return Err(Diagnostic::error(
-                SqlState::SYNTAX_ERROR,
-                "REFRESH options CONCURRENTLY and WITH NO DATA cannot be used together",
-            )
-            .into());
-        }
-        if !data {
-            return Ok(());
-        }
-        self.with_execution_role(tx, owner, || self.restricted_operation(|| {
-            let mut settings = self.execution_settings().clone();
-            let path = variables::Value::Text(sql_types::postgres::MAINTENANCE_SEARCH_PATH.into());
-            settings.assign(variables::Key::SearchPath, Some(path), true, true);
-            let access = crate::rows::Access {
-                path: self.path_for(&settings),
-                settings: Some((self.config.as_ref(), &settings)),
-                ..self.access_for(Some(tx), None)?
-            };
-            // Simplify a private copy. The catalog retains the original expression and dependencies.
-            for index in &mut target.indexes {
-                self.simplify_predicate(&access, &mut index.predicate)?;
-            }
-            if concurrently && !target.indexes.iter().any(|index| {
-                index.ready && index.unique && !index.exclusion && index.predicate.is_none()
-                    && !index.parts.iter().any(|part| matches!(part, catalog::IndexPart::Expression(..)))
-            }) {
-                let mut error = Diagnostic::error(SqlState::OBJECT_NOT_IN_PREREQUISITE_STATE,
-                    format!(r#"cannot refresh materialized view "{}.{}" concurrently"#, name.schema, name.table));
-                error.hint = Some("Create a unique index with no WHERE clause on one or more columns of the materialized view.".into());
-                return Err(error.into());
-            }
-            let plan = crate::select::plan_stored(access.resolver()?, &access, target.oid, query)?;
-            self.populate_heap(&target.into_descriptor()?, &plan, &access, &[], true, None)?;
-            Ok(())
-        }))
-    }
-
-    fn populate_heap(
+    pub(super) fn populate_heap(
         &self,
         table: &catalog::Relation,
         plan: &super::super::ReadPlan,

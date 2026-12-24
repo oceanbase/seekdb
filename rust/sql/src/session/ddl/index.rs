@@ -12,47 +12,11 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use super::{Session, TxFailure};
-
-impl Session {
-    pub(super) fn simplify_predicate(
-        &self,
-        access: &crate::rows::Access<'_>,
-        predicate: &mut Option<Box<query::Expr>>,
-    ) -> error::Result<()> {
-        let Some(expr) = predicate.as_deref() else {
-            return Ok(());
-        };
-        if expr.depends_on_row()
-            || expr.uses_parameter()
-            || expr.exceeds_volatility(sql_types::postgres::routines::Volatility::Immutable)
-        {
-            return Ok(());
-        }
-        // A constant predicate may invoke a procedural routine. Evaluate it in
-        // the maintenance session before compiling the per-row index program.
-        let program = codegen::session_expression(expr, &[]).map_err(|_| sql_error::unsupported())?;
-        let calls = super::super::functions::Calls::new(self, access);
-        calls.restrict_search_path();
-        let value = calls.evaluate(|eval| Ok(program.evaluate_with_context(&[], eval)?))?;
-        *predicate = (value.as_i64().map_err(scalar::Error::from)? != Some(1))
-            .then(|| Box::new(query::Expr::Boolean(false)));
-        Ok(())
-    }
-}
+use super::TxFailure;
 
 impl ::ddl::index::Binding for super::runtime::Runtime<'_, '_> {
     fn compile(&self) -> catalog::RowExpressionCompiler {
         crate::compile_row_expression
-    }
-
-    fn simplify(&self, actor: catalog::Oid, predicate: &mut Option<Box<query::Expr>>) -> error::Result<()> {
-        self.env.session.with_execution_role(self.env.tx, actor, || {
-            self.env.session.restricted_operation(|| {
-                let restricted = self.env.session.access_for(Some(self.env.tx), None)?;
-                self.env.session.simplify_predicate(&restricted, predicate)
-            })
-        })
     }
 
     fn duplicate_key(&self, error: &error::Error) -> bool {

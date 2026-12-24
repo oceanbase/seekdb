@@ -59,11 +59,10 @@ pub trait Effects {
 /// Bind against the live statement snapshot, including literal and date settings.
 pub trait Execution {
     type Output;
-    fn refresh_materialized_view(
+    fn with_maintenance(
         &self,
-        name: catalog::TableName<'_>,
-        data: bool,
-        concurrently: bool,
+        owner: catalog::Oid,
+        run: impl FnOnce(&dyn Maintenance) -> error::Result<()>,
     ) -> error::Result<()>;
 
     fn binding<'a>(&self, schema: &'a str) -> binding::BindingContext<'a>;
@@ -80,6 +79,13 @@ pub trait Execution {
     fn table(&self, target: TableReference<'_>) -> error::Result<catalog::Relation> {
         self.access()?.table(target)
     }
+}
+
+/// Constant predicates and stored queries must run under the same owner,
+/// restricted privileges and maintenance search path.
+pub trait Maintenance {
+    fn predicate(&self, expr: &query::Expr) -> error::Result<bool>;
+    fn populate(&self, target: catalog::Table, query: query::Query<'static>) -> error::Result<()>;
 }
 
 /// The planner owns the source snapshot, parameter values and any EXPLAIN
