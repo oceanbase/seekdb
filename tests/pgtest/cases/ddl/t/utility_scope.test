@@ -1,0 +1,27 @@
+--disable_query_log
+CREATE SCHEMA scope_outer;
+CREATE SCHEMA scope_inner;
+SET search_path = scope_outer,public;
+--delimiter //
+DO $$
+BEGIN
+  PERFORM set_config('search_path','scope_inner,public',true);
+  EXECUTE 'CREATE TABLE scoped_table (a int)';
+  BEGIN
+    PERFORM set_config('search_path','scope_outer,public',true);
+    EXECUTE 'CREATE TABLE scoped_table (b int)';
+    RAISE EXCEPTION 'rollback inner utility';
+  EXCEPTION WHEN raise_exception THEN
+    EXECUTE 'ALTER TABLE scoped_table ADD COLUMN c int';
+  END;
+END$$//
+--delimiter ;
+SELECT current_schema();
+SELECT n.nspname AS ns, a.attname AS col
+FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace
+JOIN pg_attribute a ON a.attrelid=c.oid
+WHERE c.relname='scoped_table' AND a.attnum>0 ORDER BY ns,col;
+RESET search_path;
+DROP TABLE scope_inner.scoped_table;
+DROP SCHEMA scope_inner;
+DROP SCHEMA scope_outer;
