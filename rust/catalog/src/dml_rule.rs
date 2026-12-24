@@ -27,15 +27,15 @@ pub struct RuleDefinition<'a> {
 
 pub type WriteRule = query::DmlRule<RuleAction>;
 
-pub struct RuleAction {
+pub type RuleAction = Action<ActionTarget>;
+
+/// Catalog facts used to recheck the destination and the rule owner's grants.
+pub struct ActionTarget {
     pub owner: Oid,
     pub view: Option<Oid>,
-    pub target: Oid,
+    pub oid: Oid,
     pub schema: String,
     pub name: String,
-    pub only: bool,
-    pub filter: Option<query::Expr>,
-    pub statement: query::BoundWrite,
 }
 
 pub(crate) fn dependencies(rule: &Rewrite, refs: &References) -> Result<Vec<DependencyEdge>> {
@@ -74,11 +74,13 @@ impl Reader<'_> {
                 return Err(Error::InvalidCatalog);
             }
             Ok(RuleAction {
-                owner: owner.relowner,
-                view: (owner.relkind == "v").then_some(owner.oid),
-                target: target.oid,
-                schema: self.require::<Namespace>(target.relnamespace)?.nspname,
-                name: target.relname,
+                target: ActionTarget {
+                    owner: owner.relowner,
+                    view: (owner.relkind == "v").then_some(owner.oid),
+                    oid: target.oid,
+                    schema: self.require::<Namespace>(target.relnamespace)?.nspname,
+                    name: target.relname,
+                },
                 only: action.only,
                 filter: action.filter,
                 statement: action.statement,
@@ -135,11 +137,13 @@ impl RowRule {
             instead: self.instead,
             condition: None,
             actions: vec![RuleAction {
-                owner: dest.owner,
-                view: None,
-                target: dest.oid,
-                schema: dest.schema,
-                name: dest.table,
+                target: ActionTarget {
+                    owner: dest.owner,
+                    view: None,
+                    oid: dest.oid,
+                    schema: dest.schema,
+                    name: dest.table,
+                },
                 only: false,
                 filter: None,
                 statement: query::BoundWrite::Insert(query::InsertValues { rows, on_conflict_do_nothing: false }),

@@ -1330,13 +1330,13 @@ impl<'a, 's, 'p> Definition<'a, 's, 'p> {
 
     fn rule_action(&mut self, action: &'a crate::RuleAction, update_event: bool) -> Result<String> {
         use query::BoundWrite;
-        let mut relation = self.resolver.relation_label(action.target)?.ok_or(Error::InvalidCatalog)?;
+        let mut relation = self.resolver.relation_label(action.target.oid)?.ok_or(Error::InvalidCatalog)?;
         if action.only {
             relation.insert_str(0, "ONLY ");
         }
         let fields = self.rule_fields.as_mut().ok_or(Error::InvalidCatalog)?;
         fields.retain(|(slot, _), _| *slot != TARGET.0);
-        for f in self.resolver.reader.attributes(action.target)?.into_iter().filter(|f| f.attisdropped == 0) {
+        for f in self.resolver.reader.attributes(action.target.oid)?.into_iter().filter(|f| f.attisdropped == 0) {
             fields.insert((TARGET.0, f._id.try_into()?), sql_types::postgres::identifier::quote(f.attname));
         }
         let (mut sql, filter) = match &action.statement {

@@ -514,16 +514,17 @@ impl Access<'_> {
     /// Recheck a stored action's identity and authorize its target under
     /// the rule owner. A view uses the existing view privilege chain.
     pub(crate) fn action_table(&self, action: &catalog::RuleAction) -> error::Result<WriteTable<BindingId>> {
-        let name = catalog::TableName { schema: &action.schema, table: &action.name };
+        let target = &action.target;
+        let name = catalog::TableName { schema: &target.schema, table: &target.name };
         self.locked_relation(name, engine::ObjectLockMode::RowExclusive, false, |relation| {
-            if relation.oid() != action.target {
+            if relation.oid() != target.oid {
                 return Err(engine::TransactionError::Outcome(error::transaction::Failure::StaleSchema).into());
             }
-            let actor = if action.view.is_some() { self.actor()? } else { action.owner };
+            let actor = if target.view.is_some() { self.actor()? } else { target.owner };
             let kind = action.statement.kind();
             let rights = views::privilege(&kind);
-            let access = relation.column_access(actor, action.view, rights, true)?;
-            let policy = relation.policy_actor(actor, action.view)?;
+            let access = relation.column_access(actor, target.view, rights, true)?;
+            let policy = relation.policy_actor(actor, target.view)?;
             let table = self.resolver()?.secure_write(relation.open_for_write(self.path)?, policy, rights)?;
             // A single physical action can target an inheritance parent
             // explicitly, but cannot silently omit its children.

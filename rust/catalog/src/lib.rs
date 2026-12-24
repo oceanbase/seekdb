@@ -67,7 +67,7 @@ pub use foreign_key::{ConstraintTiming, ForeignKey, ForeignKeySpec, ReferenceAct
 pub use index_keys::{ColumnKey, InferenceKey, IndexExpression, IndexPart, compile_index_predicate, compile_parts};
 mod rule;
 mod dml_rule;
-pub use dml_rule::{RuleDefinition, RuleAction, WriteRule};
+pub use dml_rule::{ActionTarget, RuleDefinition, RuleAction, WriteRule};
 pub use rule::{StatementAction, StatementRule, ViewRule, RuleOutput, ImageExpression, InsertField, InsertProjection, RowRule, RuleTarget, RuleStep, RuleInsert, RuleUpdate, RulePath};
 mod view;
 pub use view::{SystemView, ViewCheckOption, ViewColumn, ViewMapping};
