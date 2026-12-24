@@ -141,7 +141,6 @@ pub use session::{CopyOutput, CopySummary, CopyRequest, Notice, ObjectNames, Pre
 pub use session::trigger::native::INativeTriggerHost;
 
 
-use ddl::command::ColumnChange;
 type DdlStatement<'sql> = ddl::Command<'sql, QuerySource<'sql>>;
 use parser::{TransactionAccess, TransactionIsolation, TransactionSetting, VariableScope};
 use point_read::PointRead;

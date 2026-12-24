@@ -39,6 +39,26 @@ impl Effects for Runtime<'_, '_> {
 }
 
 impl Expressions for Runtime<'_, '_> {
+    fn write_target<'a>(&self, action: &'a Node) -> error::Result<(TableReference<'a>, catalog::TriggerEvent)> {
+        let target = binding::write_target(action).ok_or_else(sql_error::unsupported)?;
+        let event = match target.kind {
+            crate::WriteKind::Insert => catalog::TriggerEvent::Insert,
+            crate::WriteKind::Update => catalog::TriggerEvent::Update,
+            crate::WriteKind::Delete => catalog::TriggerEvent::Delete,
+        };
+        Ok(((&target.source).into(), event))
+    }
+    fn rule_key(&self, relation: &catalog::Relation, id: u64, insert: bool) -> bool {
+        if insert {
+            (crate::write::PrimaryKeyLookup { column: id, value: 0 }).index(relation).is_some()
+        } else {
+            crate::write::unique_rule_key(relation, id)
+        }
+    }
+    fn stored_domain_predicate(&self, name: catalog::TableName<'_>, resolver: catalog::Resolver<'_, '_>, ty: &sql_types::SqlType, sql: &str) -> error::Result<query::Expr> {
+        let syntax = crate::statement::parse_stored_expression(sql, self.session.compile_settings())?;
+        self.session.bind_domain_predicate(name, resolver, ty, syntax.root())
+    }
     fn validate_default(&self, value: &query::Expr, ty: &sql_types::SqlType, literal: bool) -> error::Result<()> {
         let program = codegen::default_assignment(value, ty.clone()).map_err(|_| sql_error::unsupported())?;
         if literal {
@@ -98,6 +118,9 @@ impl<'sql> Queries<'sql, crate::QuerySource<'sql>> for Runtime<'_, '_> {
 }
 
 impl Routines for Runtime<'_, '_> {
+    fn validate_io(&self, io: &catalog::TypeIo) -> error::Result<()> {
+        self.session.type_io(Some(self.ddl.storage().transaction()), io, None).map(drop)
+    }
     fn bind_trigger_condition(&self, resolver: catalog::Resolver<'_, '_>, schema: &str, expr: &Node, input: Option<(catalog_types::Table, &[u8])>) -> error::Result<query::Expr> {
         let lookup = binding::state::Binder::simple(resolver);
         let context = self.session.compile_settings().binding(schema.as_bytes(), false);
@@ -121,12 +144,12 @@ impl Routines for Runtime<'_, '_> {
     fn function_ddl(&self, resolver: catalog::Resolver<'_, '_>, syntax: parser::FunctionSyntax<'_>, behavior: DropBehavior, notices: &mut Notices) -> error::Result<&'static str> {
         self.session.function_ddl(self.ddl, resolver, syntax, behavior, notices, None)
     }
-    fn complete_fixed_type(&self, resolver: catalog::Resolver<'_, '_>, name: catalog::TableName<'_>, options: &[Node]) -> error::Result<()> {
-        self.session.complete_fixed_type(self.ddl, resolver, name, options)
-    }
 }
 
 impl Definitions for Runtime<'_, '_> {
+    fn alter_typed_table(&self, target: TableReference<'_>, changes: alter::AlterTable<'_>, notices: &mut Notices) -> error::Result<()> {
+        self.session.alter_table(self.ddl, target, changes, notices, &mut None)
+    }
     fn table_expressions<'a>(&'a self, owner: catalog::TableName<'a>, resolver: catalog::Resolver<'a, 'a>, generated: Vec<(&'a [u8], &'a Node)>, checks: Vec<parser::CheckConstraintSyntax<'a>>) -> error::Result<::ddl::TableExpressions<'a>> {
         self.session.table_expressions(owner, resolver, generated, checks)
     }
@@ -135,15 +158,6 @@ impl Definitions for Runtime<'_, '_> {
     }
     fn prepare_partition_key<'a>(&'a self, name: catalog::TableName<'a>, unlogged: bool, partition: Option<(&'a Node, &'a [Node])>) -> error::Result<Option<::ddl::PartitionKey<'a>>> {
         self.session.prepare_partition_key(self.ddl.storage().transaction(), name, unlogged, partition)
-    }
-    fn create_statement_rule(&self, rule: parser::StatementRuleSyntax<'_>) -> error::Result<()> {
-        self.session.create_statement_rule(self.ddl, rule)
-    }
-    fn create_view_rule(&self, rule: parser::ViewRuleSyntax<'_>) -> error::Result<()> {
-        self.session.create_view_rule(self.ddl, rule)
-    }
-    fn alter_composite(&self, target: TableReference<'_>, actions: Vec<alter::AttributeAction<'_>>, notices: &mut Notices) -> error::Result<()> {
-        self.session.alter_composite(self.ddl, target, actions, notices)
     }
     fn create_extension(&self, name: &str, schema: Option<&str>, if_absent: bool, notices: &mut Notices) -> error::Result<()> {
         let access = self.session.access_for(Some(self.ddl.storage().transaction()), None)?;

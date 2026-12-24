@@ -14,7 +14,6 @@
 
 pub(crate) mod password;
 use super::Session;
-use crate::rows::table_name;
 use crate::{DdlStatement, TransactionCommand};
 pub(super) type Ddl<'a> = ::ddl::Ddl<'a, engine::CatalogTransaction<'a>>;
 use error::transaction::Failure as TxFailure;
@@ -54,7 +53,6 @@ use ::ddl::command::notices::*;
 
 mod alter_table;
 mod column_changes;
-mod composite;
 mod runtime;
 mod create;
 mod schema;
@@ -65,12 +63,10 @@ mod routine;
 mod sql_body;
 mod restricted;
 mod extension;
-use ::ddl::command::rule;
 mod language;
 mod sql_source;
 use ::ddl::command::opclass;
 mod domain;
-use ::ddl::command::type_drop;
 #[cfg(test)]
 mod tests;
 mod view;

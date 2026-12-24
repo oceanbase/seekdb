@@ -29,7 +29,7 @@ mod single_copy;
 mod tuple;
 pub(crate) mod write;
 mod views;
-pub(crate) use views::{bind_view_action, JoinedView, UpdateAction};
+pub(crate) use views::{JoinedView, UpdateAction};
 pub(crate) mod references;
 mod recheck;
 pub(crate) use recheck::IndexRecheck;

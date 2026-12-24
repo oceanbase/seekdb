@@ -115,6 +115,9 @@ pub trait Effects {
 }
 
 pub trait Expressions {
+    fn write_target<'a>(&self, action: &'a Node) -> error::Result<(TableReference<'a>, catalog::TriggerEvent)>;
+    fn rule_key(&self, relation: &catalog::Relation, id: u64, insert: bool) -> bool;
+    fn stored_domain_predicate(&self, name: catalog::TableName<'_>, resolver: catalog::Resolver<'_, '_>, ty: &sql_types::SqlType, sql: &str) -> error::Result<query::Expr>;
     fn validate_default(&self, value: &query::Expr, ty: &sql_types::SqlType, literal: bool) -> error::Result<()>;
     fn bind_domain_predicate(&self, name: catalog::TableName<'_>, resolver: catalog::Resolver<'_, '_>, ty: &sql_types::SqlType, expression: &Node) -> error::Result<query::Expr>;
     fn validate_input(&self, value: String, ty: sql_types::Oid) -> error::Result<()>;
@@ -135,22 +138,20 @@ pub trait Queries<'sql, Q> {
 }
 
 pub trait Routines {
+    fn validate_io(&self, io: &catalog::TypeIo) -> error::Result<()>;
     fn bind_trigger_condition(&self, resolver: catalog::Resolver<'_, '_>, schema: &str, expr: &Node, input: Option<(catalog_types::Table, &[u8])>) -> error::Result<query::Expr>;
     fn validate_native_trigger(&self, library: &str, symbol: &str) -> error::Result<()>;
     fn validate_trigger(&self, resolver: catalog::Resolver<'_, '_>, language: &[u8], source: &[u8]) -> error::Result<()>;
     fn run_inline(&mut self, language: Option<&[u8]>, source: &[u8], span: parser::Span, notices: &mut Notices) -> error::Result<()>;
     fn call_procedure(&self, name: parser::TableNameSyntax<'_>, args: &[Node], notices: &mut Notices) -> error::Result<()>;
     fn function_ddl(&self, resolver: catalog::Resolver<'_, '_>, syntax: parser::FunctionSyntax<'_>, behavior: DropBehavior, notices: &mut Notices) -> error::Result<&'static str>;
-    fn complete_fixed_type(&self, resolver: catalog::Resolver<'_, '_>, name: catalog::TableName<'_>, options: &[Node]) -> error::Result<()>;
 }
 
 pub trait Definitions {
+    fn alter_typed_table(&self, target: TableReference<'_>, changes: alter::AlterTable<'_>, notices: &mut Notices) -> error::Result<()>;
     fn table_expressions<'a>(&'a self, owner: catalog::TableName<'a>, resolver: catalog::Resolver<'a, 'a>, generated: Vec<(&'a [u8], &'a Node)>, checks: Vec<parser::CheckConstraintSyntax<'a>>) -> error::Result<crate::TableExpressions<'a>>;
     fn serial_column(&self, name: catalog::TableName<'_>, unlogged: bool, column: &mut catalog_types::column_history::ColumnDefinition) -> error::Result<catalog::Oid>;
     fn prepare_partition_key<'a>(&'a self, name: catalog::TableName<'a>, unlogged: bool, partition: Option<(&'a Node, &'a [Node])>) -> error::Result<Option<crate::PartitionKey<'a>>>;
-    fn create_statement_rule(&self, rule: parser::StatementRuleSyntax<'_>) -> error::Result<()>;
-    fn create_view_rule(&self, rule: parser::ViewRuleSyntax<'_>) -> error::Result<()>;
-    fn alter_composite(&self, target: TableReference<'_>, actions: Vec<alter::AttributeAction<'_>>, notices: &mut Notices) -> error::Result<()>;
     fn create_extension(&self, name: &str, schema: Option<&str>, if_absent: bool, notices: &mut Notices) -> error::Result<()>;
     fn alter_table(&mut self, target: TableReference<'_>, actions: alter::AlterTable<'_>, notices: &mut Notices) -> error::Result<()>;
     fn create_partition(&mut self, parent: catalog::TableName<'_>, target: catalog::TableName<'_>, bound: &Node, unlogged: bool, options: &[Node], partition: Option<(&Node, &[Node])>, storage: &[catalog::RelationOption<'_>], notices: &mut Notices) -> error::Result<()>;
@@ -576,11 +577,11 @@ impl<'sql, Q> Command<'sql, Q> {
                 support::execute(ddl, resolver, |value, ty| runtime.validate_input(value, ty), syntax, ddl.path, notices)?
             }
             StatementRule(rule) => {
-                runtime.create_statement_rule(rule)?;
+                rule::create_statement_rule(runtime, ddl, rule)?;
                 "CREATE RULE"
             }
             ViewRule(rule) => {
-                runtime.create_view_rule(rule)?;
+                rule::create_view_rule(runtime, ddl, rule)?;
                 "CREATE RULE"
             }
             Rule { update, view, name, target, if_exists, values, row_rule, delete_column, cascade } => {
@@ -770,7 +771,7 @@ impl<'sql, Q> Command<'sql, Q> {
                 if options.is_empty() {
                     ddl.create_shell(name)?;
                 } else if options[0].storage_parameter().is_some() {
-                    runtime.complete_fixed_type(resolver, name, options)?;
+                    routine::complete_fixed_type(runtime, ddl, resolver, name, options)?;
                 } else {
                     let id = resolver.type_oid(Some(name.schema),name.table)?.ok_or_else(sql_error::unsupported)?;
                     let function = |node: &parser::Node, arg| -> error::Result<_> {
@@ -910,7 +911,7 @@ impl<'sql, Q> Command<'sql, Q> {
                 "CREATE TABLE"
             }
             AlterComposite(target, actions) => {
-                runtime.alter_composite(target, actions, notices)?;
+                composite::alter_composite(runtime, ddl, target, actions, notices)?;
                 "ALTER TYPE"
             }
             CreateTable(table) => {

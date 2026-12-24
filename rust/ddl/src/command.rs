@@ -26,6 +26,7 @@ pub mod inheritance;
 mod requirements;
 mod schema;
 mod table;
+mod composite;
 pub mod foreign_key;
 mod domain;
 mod trigger;
