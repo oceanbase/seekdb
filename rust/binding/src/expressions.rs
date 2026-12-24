@@ -199,8 +199,6 @@ pub fn bind_row_expression(
     let located = generated || copy || matches!(usage, Assignment(_));
     let value = bind_table_expression_at(node, table, name, context, catalog, located).map_err(
         |error| {
-            // These expressions use the WHERE namespace for lookup, but
-            // their placement errors belong to the enclosing DDL clause.
             let clause = match usage {
                 Generated { .. } => "column generation expressions",
                 PartitionKey => "partition key expressions",
@@ -269,7 +267,9 @@ pub fn bind_row_expression(
     } else {
         value
     };
-    match usage {
+    let standalone = matches!(usage, Index | Generated { .. } | PartitionKey)
+        || matches!(usage, IndexPredicate) && value.depends_on_row();
+    let value = match usage {
         Generated { ty, virtual_column } => {
             let value = assignment_expression(
                 catalog.builtins().ok_or_else(sql_error::unsupported)?,
@@ -323,14 +323,12 @@ pub fn bind_row_expression(
             )
             .into())
         }
-        Index | IndexPredicate
-            if (matches!(usage, Index) || value.depends_on_row())
-                && value.needs_procedural_block() =>
-        {
-            Err(::catalog::Error::UnsupportedConstraint.into())
-        }
         _ => Ok(value),
+    }?;
+    if standalone && value.requires_session_routine() {
+        return Err(::catalog::Error::UnsupportedConstraint.into());
     }
+    Ok(value)
 }
 
 /// Expressions with no source row in scope.

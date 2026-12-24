@@ -1069,7 +1069,8 @@ impl ReadCatalog for &Access<'_> {
         let Some((_, fields)) = relation.record_fields().iter().find(|(i, _)| *i == slot) else {
             return Ok(None);
         };
-        if relation.has_row_security() || relation.has_descendants() || relation.is_partitioned()
+        if !relation.codec().columns()[slot].column_type.sql_type.base_type().is_composite()
+            || relation.has_row_security() || relation.has_descendants() || relation.is_partitioned()
             || fields.is_empty() || !fields.iter().all(|ty|
                 matches!(ty.builtin(), Some(Oid::INT2 | Oid::INT4 | Oid::INT8))) {
             return Ok(None);

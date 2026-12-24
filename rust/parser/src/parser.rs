@@ -160,7 +160,7 @@ impl Parsed {
             if matches!(node.kind, Kind::ExprList | Kind::ValueVector)
                 && node.children.iter().any(|child| child.wildcard_path().is_some()) {
                 for mut child in std::mem::take(&mut node.children) {
-                    if let Some([row]) = child.wildcard_path() {
+                    if let Some([row]) = star_target(&child).wildcard_path() {
                         let name = row.as_text();
                         if names.iter().any(|n| matches!(n, LocalName::Record(s) | LocalName::Field(s, _) if s.as_bytes() == name)) {
                             for (slot, local) in names.iter().enumerate() {
@@ -223,19 +223,18 @@ impl Parsed {
                 *node = column(name, node.start, node.end);
                 return;
             }
-            if node.kind == Kind::ValueVector && node.children.iter().any(|c| lookup(c).is_some()) {
+            if matches!(node.kind, Kind::ValueVector | Kind::ProjectList) {
                 for child in std::mem::take(&mut node.children) {
-                    if let Some((name, fields)) = lookup(&child) {
+                    if let Some((name, fields)) = lookup(star_target(&child)) {
                         for field in fields {
                             let value = column(name, child.start, child.end);
                             let field = Node::new(Kind::Ident, vec![])
                                 .text(field.clone())
                                 .value(1)
                                 .at(child.start, child.end);
-                            node.children.push(
-                                Node::new(Kind::FieldSelect, vec![value, field])
-                                    .at(child.start, child.end),
-                            );
+                            let field = Node::new(Kind::FieldSelect, vec![value, field])
+                                .at(child.start, child.end);
+                            node.children.push(star_field(&child, field));
                         }
                     } else {
                         node.children.push(child);
@@ -266,11 +265,11 @@ impl Parsed {
                     continue;
                 }
             }
-            if matches!(node.kind, Kind::ExprList | Kind::ValueVector)
-                && node.children.iter().any(|item| item.wildcard_path().is_some())
+            if matches!(node.kind, Kind::ExprList | Kind::ValueVector | Kind::ProjectList)
+                && node.children.iter().any(|item| star_target(item).wildcard_path().is_some())
             {
                 for child in std::mem::take(&mut node.children) {
-                    if let Some([row]) = child.wildcard_path() {
+                    if let Some([row]) = star_target(&child).wildcard_path() {
                         if let Some(names) = std::str::from_utf8(row.as_text()).ok().and_then(&mut fields) {
                             for name in names {
                                 let field = Node::new(Kind::Ident, vec![])
@@ -281,10 +280,9 @@ impl Parsed {
                                     .text(row.text.as_str().to_owned())
                                     .value(row.value)
                                     .at(row.start, row.end);
-                                node.children.push(
-                                    Node::new(Kind::Column, vec![qualifier, field])
-                                        .at(child.start, child.end),
-                                );
+                                let field = Node::new(Kind::Column, vec![qualifier, field])
+                                    .at(child.start, child.end);
+                                node.children.push(star_field(&child, field));
                             }
                             continue;
                         }
@@ -693,4 +691,12 @@ fn prepare_tokens(
         }
     }
     Ok(count)
+}
+
+fn star_target(item: &Node) -> &Node {
+    if item.kind == Kind::Projection { &item.children[0] } else { item }
+}
+
+fn star_field(item: &Node, field: Node) -> Node {
+    if item.kind == Kind::Projection { Node::projection(field, None) } else { field }
 }

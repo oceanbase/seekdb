@@ -364,6 +364,13 @@ impl<'sql> Query<'sql> {
             && !self.any_child(&mut |query, _| !query.has_valid_conditions())
     }
 
+    pub fn visit_expressions(&self, visit: &mut dyn FnMut(&Expr)) {
+        self.any_root(&mut |expr| {
+            visit(expr);
+            false
+        });
+    }
+
     fn any_root(&self, test: &mut impl FnMut(&Expr) -> bool) -> bool {
         self.any_local(test) || self.any_child(&mut |q, _| q.any_root(test))
     }

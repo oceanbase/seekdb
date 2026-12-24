@@ -176,5 +176,6 @@ pub(super) fn apply(
         objects,
         notices,
     )?;
+    session.routine_records.borrow_mut().invalidate(oid);
     Ok(drop_tag)
 }

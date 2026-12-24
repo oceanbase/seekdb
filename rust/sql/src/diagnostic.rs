@@ -134,6 +134,7 @@ fn row_failure(error: crate::RowStoreError) -> Result<Diagnostic, error::Error> 
     let state = match error {
         Unsupported => SqlState::FEATURE_NOT_SUPPORTED,
         UnknownColumn => SqlState::UNDEFINED_COLUMN,
+        DatumVersionMismatch => return Ok(sql_error::datum_version_report()),
         InvalidRow => SqlState::DATA_EXCEPTION,
         NumericOverflow => SqlState::NUMERIC_VALUE_OUT_OF_RANGE,
         NotNull { .. } => SqlState::NOT_NULL_VIOLATION,

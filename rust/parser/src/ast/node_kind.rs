@@ -500,6 +500,7 @@ pub enum NodeKind {
     SetParameter,
     SetLocalParameter,
     ResetParameter,
+    DiscardPlans,
     DiscardSequences,
     DiscardTemp,
     DiscardAll,

@@ -703,19 +703,43 @@ impl<C: Catalog> Context<'_, C> {
                     return Err(Error::Unsupported);
                 }
                 let mut def = self.catalog.sql_function(oid).map_err(Error::Catalog)?;
-                if let Some(element) = def.args.iter().zip(operands.iter()).find_map(|(ty, arg)| {
-                    if ty.oid() == Oid::ANYELEMENT {
-                        arg.sql_type()
-                    } else {
-                        None
+                if def.args.iter().any(|ty| ty.oid().family().is_some()) {
+                    use sql_types::postgres::polymorphic::{Family, PolymorphicTypes};
+                    let mut types = PolymorphicTypes::default();
+                    for (ty, operand) in def.args.iter().zip(operands.iter()) {
+                        if let Some(actual) = operand.sql_type() {
+                            if !types.bind_coerced(ty.oid(), &actual) {
+                                return Err(Error::InvalidDefinition);
+                            }
+                        }
                     }
-                }) {
-                    let mut types = sql_types::postgres::polymorphic::PolymorphicTypes::default();
-                    types.exact.element = element.oid();
+                    for oid in def.signature_types() {
+                        if types.resolve(oid) != Oid::INVALID { continue; }
+                        let family = match oid.family() {
+                            Some(Family::Exact) => &mut types.exact,
+                            Some(Family::Compatible) => &mut types.compatible,
+                            None => continue,
+                        };
+                        if !matches!(oid, Oid::ANYARRAY | Oid::ANYCOMPATIBLEARRAY) || family.element == Oid::INVALID {
+                            return Err(Error::InvalidDefinition);
+                        }
+                        family.array = if family.element.is_builtin() {
+                            family.element.array_type()
+                        } else {
+                            self.catalog.record_array_oid(family.element).map_err(Error::Catalog)?
+                        }.ok_or(Error::InvalidDefinition)?;
+                    }
                     std::sync::Arc::make_mut(&mut def).specialize(types, |id| {
-                        (id == element.oid())
-                            .then(|| element.clone())
-                            .ok_or(Error::Unsupported)
+                        if let Some(oid) = id.as_builtin() {
+                            return Ok(oid.sql_type());
+                        }
+                        operands.iter().filter_map(Expr::sql_type)
+                            .chain([result.clone()])
+                            .find(|ty| ty.oid() == id)
+                            .or_else(|| operands.iter().filter_map(Expr::sql_type)
+                                .find_map(|ty| ty.enum_element().filter(|e| e.oid() == id).cloned()))
+                            .or_else(|| SqlType::composite(id))
+                            .ok_or(Error::InvalidDefinition)
                     })?;
                 }
                 // Binding may precede the catalog edit snapshot. Do not

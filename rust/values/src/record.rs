@@ -30,7 +30,6 @@ pub struct LayoutChange {
 }
 
 impl LayoutChange {
-    // Record and array text start with '(', '{', or an explicit dimension.
     const TAG: &'static [u8] = b"!R1:";
 
     pub fn store(self, payload: &[u8]) -> super::ScalarValue {
@@ -41,6 +40,13 @@ impl LayoutChange {
         }
         bytes.extend_from_slice(payload);
         super::ScalarValue::binary(bytes.into())
+    }
+
+    pub fn check(bytes: &[u8]) -> Result<(), Error> {
+        if bytes.starts_with(Self::TAG) {
+            return Err(Error::DatumVersionMismatch);
+        }
+        Ok(())
     }
 
     pub fn read(bytes: &[u8]) -> Option<Self> {
@@ -58,6 +64,7 @@ impl LayoutChange {
 }
 
 pub fn parse(input: &[u8]) -> Result<Vec<Option<Vec<u8>>>, Error> {
+    LayoutChange::check(input)?;
     sql_types::postgres::record::parse(input).map_err(|_| Error::InvalidRow)
 }
 
@@ -103,6 +110,7 @@ pub fn project_nested(
     width: usize,
     projection: &[Option<usize>],
 ) -> Result<Vec<u8>, Error> {
+    LayoutChange::check(bytes)?;
     let Some((&step, rest)) = path.split_first() else {
         return project(bytes, width, projection);
     };

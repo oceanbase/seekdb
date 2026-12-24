@@ -159,8 +159,20 @@ impl Host for Invocation<'_, '_> {
             checks.savepoint(b"", &self.session.activity.constraints);
         }
         // Never hold a checks borrow across re-entry into the language.
+        let session_records = &self.session.routine_records;
+        let local = (!std::ptr::eq(self.records, session_records)).then_some(self.records);
+        for records in local.into_iter().chain([session_records]) {
+            records.borrow_mut().savepoint(b"");
+        }
         let prior = self.transactions.map(|state| state.atomic.replace(true));
         let result = engine.with_savepoint(tx, body);
+        for records in local.into_iter().chain([session_records]) {
+            let mut records = records.borrow_mut();
+            if result.is_err() {
+                records.restore(b"", true);
+            }
+            records.restore(b"", false);
+        }
         if let (Some(state), Some(prior)) = (self.transactions, prior) {
             state.atomic.set(prior);
         }

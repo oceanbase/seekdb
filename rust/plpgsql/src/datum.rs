@@ -72,6 +72,11 @@ impl Datum {
             return Ok(Self::Null);
         }
         let ty = ty.base_type().clone();
+        if ty.is_composite() || ty.record_element().is_some() || ty.oid() == Oid::RECORD {
+            if let Some(bytes) = value.as_bytes().map_err(|_| sql_error::invalid_row())? {
+                values::record::LayoutChange::check(bytes).map_err(|_| sql_error::datum_version_mismatch())?;
+            }
+        }
         if ty.oid() == Oid::RECORD {
             if let Some(desc) = value.named_record() {
                 let named = SqlType::composite(desc.oid).ok_or_else(sql_error::invalid_row)?;
@@ -132,7 +137,10 @@ impl Datum {
         let values = if layout.iter().all(Option::is_none) && text == "()" {
             Vec::new()
         } else {
-            record::parse(text.as_bytes()).map_err(|_| sql_error::invalid_row())?
+            record::parse(text.as_bytes()).map_err(|error| match error {
+            values::Error::DatumVersionMismatch => sql_error::datum_version_mismatch(),
+            _ => sql_error::invalid_row(),
+        })?
         };
         let mut values = values.into_iter();
         let mut fields = Vec::with_capacity(layout.len());

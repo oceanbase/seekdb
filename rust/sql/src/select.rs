@@ -244,6 +244,7 @@ impl SelectColumn {
 }
 
 pub(crate) struct CompiledQuery<T, I> {
+    pub(crate) records: Vec<RecordReference>,
     pub(crate) scalar_safety: Option<query::ParallelSafety>,
     pub(crate) requires_transaction: bool,
     pub(crate) locks_rows: bool,
@@ -289,7 +290,7 @@ impl<T, I> CompiledQuery<T, I> {
         let output = sql_types::RowLayout::new(columns.iter().map(|c| c.descriptor.clone()).collect());
         Ok(Self {
             plan: PhysicalPlan { root: Operator::Values { rows }, output },
-            columns, scalar_safety: None, requires_transaction: false, expanded: false, locks_rows: false, retained_ctes: None,
+            columns, records: Vec::new(), scalar_safety: None, requires_transaction: false, expanded: false, locks_rows: false, retained_ctes: None,
             parameter_types: BTreeMap::new(), timeout_hint_us: None,
         })
     }
@@ -1077,6 +1078,7 @@ pub(crate) fn plan_with_origins<C: ReadCatalog>(
 pub(crate) struct PlannedRead<'sql, T, I> {
     pub(crate) optimized: optimizer::OptimizedPlan<'sql, T, I>,
     init_plans: Option<Vec<(usize, optimizer::OptimizedPlan<'sql, T, I>)>>,
+    records: Vec<RecordReference>,
     scalar_safety: Option<query::ParallelSafety>,
     requires_transaction: bool,
     locks_rows: bool,
@@ -1090,6 +1092,7 @@ impl<T, I> PlannedRead<'_, T, I> {
         plan.retained_ctes = self.init_plans.map(|plans| plans.into_iter()
             .map(|(slot, init)| (slot, plan_builder::build_init(init))).collect());
         plan.scalar_safety = self.scalar_safety;
+        plan.records = self.records;
         plan.requires_transaction = self.requires_transaction;
         plan.locks_rows = self.locks_rows;
         plan.expanded = self.expanded;
@@ -1174,6 +1177,7 @@ pub(crate) fn optimize_with_origins<'sql, C: ReadCatalog>(
             });
         (table.columns.id, (&table.virtuals, presence))
     }));
+    let records = record_references(&bound);
     let query_optimizer::Prepared { retained, discarded } = query_optimizer::prepare(
         QueryCatalog(resolver), &mut bound, collapse.from, collapse.join, has_write_target,
     )?;
@@ -1222,7 +1226,7 @@ pub(crate) fn optimize_with_origins<'sql, C: ReadCatalog>(
         !locks_rows && !requires_transaction && init_plans.is_none(),
     )?;
     Ok(PlannedRead {
-        optimized, init_plans, scalar_safety, requires_transaction, locks_rows, expanded, timeout_hint_us,
+        optimized, init_plans, records, scalar_safety, requires_transaction, locks_rows, expanded, timeout_hint_us,
     })
 }
 
@@ -1804,7 +1808,7 @@ fn make_plan<T, I>(built: plan_builder::BuiltQuery<T, I>) -> CompiledQuery<T, I>
             original_name: column.original_name,
         }
     }).collect();
-    CompiledQuery { scalar_safety: None, requires_transaction: false, locks_rows: false, expanded: false, retained_ctes: None, plan, parameter_types, columns, timeout_hint_us: None }
+    CompiledQuery { records: Vec::new(), scalar_safety: None, requires_transaction: false, locks_rows: false, expanded: false, retained_ctes: None, plan, parameter_types, columns, timeout_hint_us: None }
 }
 
 // Only a single, uncorrelated routine projection can use the debug worker.
@@ -1840,4 +1844,50 @@ pub(crate) fn scalar_function_safety(query: &query::Query<'_>) -> Option<query::
         inspect(&target.expression, &mut safety)?;
     }
     safety
+}
+
+pub(crate) struct RecordReference {
+    pub ty: SqlType,
+    pub constant: bool,
+    pub argument_of: Option<sql_types::Oid>,
+    pub field: Option<usize>,
+}
+
+fn record_references(query: &query::Query<'_>) -> Vec<RecordReference> {
+    use query::{Expr, Function};
+    fn inspect(expr: &Expr, argument: Option<sql_types::Oid>, records: &mut Vec<RecordReference>) {
+        let mut callee = argument;
+        if let Expr::Call { sql: Some(def), .. } = expr {
+            if def.language.is_procedural() {
+                callee = Some(def.oid);
+            }
+        }
+        if matches!(expr, Expr::Literal(_) | Expr::Call { .. }) {
+            if let Some(ty) = expr.try_return_type().map(SqlType::base_type) {
+                if ty.is_composite() || ty.record_element().is_some() {
+                    records.push(RecordReference {
+                        ty: ty.clone(),
+                        constant: !expr.references_input() && !expr.uses_parameter() && !expr.is_volatile(),
+                        argument_of: argument,
+                        field: None,
+                    });
+                }
+            }
+        }
+        expr.for_each_child(|child| inspect(child, callee, records));
+    }
+    let mut records = Vec::new();
+    query.visit_expressions(&mut |expr| inspect(expr, None, &mut records));
+    for column in &query.projection {
+        if let Expr::Call { function: Function::Field(slot), operands, .. } = &column.expression {
+            if let Some(ty) = operands.first().and_then(Expr::sql_type) {
+                if ty.base_type().is_composite() {
+                    records.push(RecordReference {
+                        ty: ty.base_type().clone(), constant: false, argument_of: None, field: Some(*slot),
+                    });
+                }
+            }
+        }
+    }
+    records
 }

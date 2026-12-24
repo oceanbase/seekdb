@@ -128,6 +128,7 @@ pub trait Cursors {
         name: &str,
         id: u64,
         motion: sql_types::query::CursorMotion,
+        retain_layout: bool,
         receive: Option<&mut dyn FnMut(&[Column], Option<Row>, u64) -> Result<()>>,
     ) -> Result<u64>;
     fn close(&self, name: &str, automatic: bool) -> Result<()>;

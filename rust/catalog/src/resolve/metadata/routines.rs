@@ -68,7 +68,7 @@ impl Resolver<'_, '_> {
             .collect();
         let mut rows = Vec::new();
         let mut roles = BTreeMap::new();
-        for proc in reader.all::<Proc>()? {
+        for proc in reader.all::<Proc>()?.into_iter().filter(is_routine) {
             let owner = match roles.entry(proc.proowner) {
                 std::collections::btree_map::Entry::Occupied(entry) => *entry.get(),
                 std::collections::btree_map::Entry::Vacant(entry) => {
@@ -89,6 +89,13 @@ impl Resolver<'_, '_> {
         }
         Ok(rows)
     }
+}
+
+fn is_routine(proc: &Proc) -> bool {
+    matches!(
+        proc.prokind,
+        ProcedureKind::Function | ProcedureKind::Procedure
+    )
 }
 
 impl RoutineCatalog<'_, '_> {
@@ -242,7 +249,11 @@ impl RoutineCatalog<'_, '_> {
         let mut seen = BTreeSet::new();
         let mut rows = Vec::new();
         for dep in reader.all::<Dependency>()? {
-            if dep.classid != Proc::DEF.oid {
+            if dep.classid != Proc::DEF.oid || dep.deptype != "n" {
+                continue;
+            }
+            let proc = reader.require::<Proc>(dep.objid)?;
+            if !is_routine(&proc) {
                 continue;
             }
             let mut row = if view == InfoRoutineRoutineUsage {
@@ -250,10 +261,7 @@ impl RoutineCatalog<'_, '_> {
                     continue;
                 }
                 let target = reader.require::<Proc>(dep.refobjid)?;
-                let proc = reader.require::<Proc>(dep.objid)?;
-                if ![proc.prokind, target.prokind]
-                    .iter()
-                    .all(|kind| matches!(kind, ProcedureKind::Function | ProcedureKind::Procedure))
+                if !is_routine(&target)
                     || !reader.role_privilege(self.role, target.proowner, "USAGE")?
                 {
                     continue;
@@ -275,7 +283,6 @@ impl RoutineCatalog<'_, '_> {
                 if !reader.role_privilege(self.role, table.relowner, "USAGE")? {
                     continue;
                 }
-                let proc = reader.require::<Proc>(dep.objid)?;
                 let mut row = self.specific(&proc)?.to_vec();
                 row.extend([
                     self.database.clone(),

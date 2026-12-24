@@ -472,29 +472,6 @@ impl Statements for Invocation<'_, '_> {
             Purpose::ReturnQuery => spi::Purpose::ReturnQuery,
         };
         let command_kind = parsed.classify().map_err(context)?;
-        let casts = match &command_kind {
-            crate::Statement::Select {
-                query,
-                explain: None,
-            } if cursor => {
-                crate::session::record::RecordCasts::capture(access.resolver()?, query.node, false)?
-            }
-            _ => Default::default(),
-        };
-        if static_sql {
-            if let crate::Statement::Select {
-                query,
-                explain: None,
-            } = &command_kind
-            {
-                self.records.borrow_mut().bind(
-                    self.routine,
-                    input,
-                    query.node,
-                    access.resolver()?,
-                )?;
-            }
-        }
         let plan = match command_kind {
             // A FOR loop can consume RETURNING rows, but OPEN still needs
             // a read plan. Finish the write before the first pull.
@@ -520,6 +497,14 @@ impl Statements for Invocation<'_, '_> {
             )
             .into());
         };
+        let casts = if cursor {
+            crate::session::record::RecordCasts::capture(access.resolver()?, &plan, false)?
+        } else {
+            Default::default()
+        };
+        if static_sql {
+            self.records.borrow_mut().bind(self.routine, input, &plan, access.resolver()?)?;
+        }
         self.check_worker_read(&access, &plan)?;
         let columns = columns(plan.columns()).map_err(context)?;
         let Access {
@@ -563,14 +548,6 @@ impl Statements for Invocation<'_, '_> {
         let mode = mode(&args);
         let command = parsed.classify()?;
         if let crate::Statement::Select { query, explain } = command {
-            if !dynamic && explain.is_none() {
-                self.records.borrow_mut().bind(
-                    self.routine,
-                    source,
-                    query.node,
-                    access.resolver()?,
-                )?;
-            }
             let nested = self.nested(env.transaction());
             let writable = self.pending.borrow().is_some();
             // EXPLAIN and materialized WITH already run as nested statements.
@@ -593,6 +570,9 @@ impl Statements for Invocation<'_, '_> {
                     return Err(error::transaction::Failure::StaleWrite.into());
                 }
                 let plan = plan?;
+                if !dynamic && explain.is_none() {
+                    self.records.borrow_mut().bind(self.routine, source, &plan, access.resolver()?)?;
+                }
                 self.check_worker_read(access, &plan)?;
                 // Publish set_config changes only when this statement attempt succeeds.
                 let run = spi::Run {

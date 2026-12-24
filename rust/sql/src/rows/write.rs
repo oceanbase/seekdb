@@ -286,54 +286,106 @@ impl Writer<'_> {
             if assigned.is_some_and(|ids| !ids.contains(&storage.codec().columns()[*slot].id)) {
                 continue;
             }
-            if let Some(change) = row[*slot]
-                .as_bytes()
-                .map_err(physical_expr::Error::from)?
-                .and_then(values::record::LayoutChange::read)
-            {
-                let ty = &storage.codec().columns()[*slot].column_type.sql_type;
-                if ty.base_type().oid() != change.record {
+            let value = &row[*slot];
+            let ty = &storage.codec().columns()[*slot].column_type.sql_type;
+            let Some(bytes) = value.as_bytes().map_err(physical_expr::Error::from)? else {
+                continue;
+            };
+            physical_expr::record::check_stored(bytes)?;
+            let mut check = |oid, field: &ScalarValue| -> error::Result<()> {
+                for check in self.resolver.domain_input_checks(oid)? {
+                    let row = std::slice::from_ref(field);
+                    if let Some(context) = eval {
+                        check.verify_with_calls(
+                            "",
+                            row,
+                            Some(self.notice),
+                            &|function, args| {
+                                Ok(context
+                                    .functions
+                                    .services
+                                    .call(function, args)
+                                    .map_err(physical_expr::Error::from)?)
+                            },
+                        )?;
+                    } else {
+                        check.verify("", row, Some(self.notice))?;
+                    }
+                }
+                Ok(())
+            };
+            if let Some(change) = value.prior_layout() {
+                let layouts = sql_spi::RecordLayouts::capture([ty], |oid| {
+                    Ok(self.resolver.composite_slots(oid)?)
+                })?;
+                let current = layouts
+                    .slots(change.record)
+                    .and_then(|fields| fields.get(change.attribute.checked_sub(1)? as usize))
+                    .and_then(Option::as_ref);
+                if current.is_none_or(|(_, ty)| ty.oid() != change.current) {
                     return Err(sql_error::datum_version_mismatch());
                 }
-                continue;
+                check_record_domains(value, ty, &layouts, &mut check)?;
+                row.to_mut()[*slot] = change.store(bytes);
+            } else if ty.base_type().is_composite() {
+                let value = physical_expr::record::normalize(value, types, check)?;
+                row.to_mut()[*slot] = value;
             }
-            let value =
-                physical_expr::record::normalize(&row[*slot], types, |oid, field| -> error::Result<()> {
-                    for check in self.resolver.domain_input_checks(oid)? {
-                        let row = std::slice::from_ref(field);
-                        if let Some(context) = eval {
-                            check.verify_with_calls(
-                                "",
-                                row,
-                                Some(self.notice),
-                                &|function, args| {
-                                    Ok(context
-                                        .functions
-                                        .services
-                                        .call(function, args)
-                                        .map_err(physical_expr::Error::from)?)
-                                },
-                            )?;
-                        } else {
-                            check.verify("", row, Some(self.notice))?;
-                        }
-                    }
-                    Ok(())
-                })?;
-            row.to_mut()[*slot] = value;
         }
         for (slot, program) in storage.generated_columns() {
             let value = program.evaluate(&row)?;
             row.to_mut()[*slot] = value;
             if row[*slot].is_null() && !storage.codec().columns()[*slot].column_type.nullable {
                 return Err(crate::diagnostic::write_failure(
-                    &self.details, self.date_style,
-                    row_store::Error::NotNull { slot: *slot }, storage, &row,
+                    &self.details,
+                    self.date_style,
+                    row_store::Error::NotNull { slot: *slot },
+                    storage,
+                    &row,
                 ));
             }
         }
         Ok(row)
     }
+
+}
+
+fn check_record_domains(
+    value: &ScalarValue,
+    ty: &sql_types::SqlType,
+    layouts: &sql_spi::RecordLayouts,
+    check: &mut dyn FnMut(catalog::Oid, &ScalarValue) -> error::Result<()>,
+) -> error::Result<()> {
+    if ty.is_domain() {
+        check(ty.oid(), value)?;
+    }
+    let ty = ty.base_type();
+    if value.is_null() {
+        return Ok(());
+    }
+    if let Some(element) = ty.record_element() {
+        let bytes = value
+            .as_bytes()
+            .map_err(physical_expr::Error::from)?
+            .ok_or_else(sql_error::invalid_row)?;
+        let array = sql_types::postgres::Array::parse(
+            std::str::from_utf8(bytes)?,
+            sql_types::Oid::TEXT_ARRAY,
+        )
+        .ok_or_else(sql_error::invalid_row)?;
+        let element = sql_types::SqlType::composite(element).ok_or_else(sql_error::invalid_row)?;
+        for item in array.elements.into_iter().flatten() {
+            let value = ScalarValue::binary(item.into_bytes().into());
+            check_record_domains(&value, &element, layouts, check)?;
+        }
+    } else if let Some(fields) = layouts.slots(ty.oid()) {
+        let types: Vec<_> = fields.iter().flatten().map(|(_, ty)| ty.clone()).collect();
+        let values = physical_expr::record::expand(value, types.clone())?;
+        for (value, ty) in values.iter().zip(&types) {
+            check_record_domains(value, ty, layouts, check)?;
+        }
+    }
+    Ok(())
 }
 
 /// One execution of a write plan. Nested rules, COPY and referential
@@ -828,8 +880,8 @@ impl StatementWriter for StatementRows<'_, '_> {
         self.insert_with_arbiters(storage, &row, on_conflict_do_nothing.then_some(&[])).map(|(inserted, _)| inserted)
     }
 
-    fn order_deletes(&self, storage: &Relation, rows: &mut [Row]) {
-        self.writer.references.order_deletes(storage, rows);
+    fn order_deletes(&self, storage: &Relation, rows: &mut [Row]) -> error::Result<()> {
+        self.writer.references.order_deletes(storage, rows)
     }
 
     fn delete(&mut self, storage: &Relation, row: &[ScalarValue]) -> error::Result<bool> {

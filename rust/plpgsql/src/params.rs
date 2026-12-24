@@ -151,12 +151,8 @@ impl Parameters for Locals<'_, '_> {
             let resolver = self.host.types();
             let payload = value.materialize(resolver, &mut layouts)?;
             if let Some(change) = layouts.storage_change(|oid| resolver.composite_slots(oid))? {
-                let bytes = payload
-                    .as_bytes()
-                    .ok()
-                    .flatten()
-                    .ok_or_else(sql_error::invalid_row)?;
-                return Ok((ty, change.store(bytes)));
+                let value = payload.with_prior_layout(change).map_err(|_| sql_error::invalid_row())?;
+                return Ok((ty, value));
             }
         }
         let value = match value {

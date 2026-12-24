@@ -16,7 +16,8 @@ use super::Access;
 use catalog::{Oid, Resolver};
 use sql_error::{Diagnostic, SqlState};
 use sql_spi::Slot;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, VecDeque};
+use std::sync::Arc;
 
 #[derive(Default, Clone)]
 pub(super) struct RecordCasts(BTreeMap<Oid, Descriptor>);
@@ -26,51 +27,53 @@ struct Descriptor {
     generation: i64,
     fields: Vec<Slot>,
     argument_of: Option<Oid>,
+    projected: std::collections::BTreeSet<usize>,
 }
 
 impl RecordCasts {
     pub(super) fn capture(
         resolver: Resolver<'_, '_>,
-        node: &parser::Node,
+        plan: &super::ReadPlan,
         constants_only: bool,
     ) -> error::Result<Self> {
-        let mut names = std::collections::BTreeSet::new();
-        for expr in node.expression_nodes() {
-            let Some((value, schema, name, _)) = expr.named_cast() else {
-                continue;
-            };
-            if !constants_only
-                || value.literal().is_some()
-                || value.row_expression().is_some_and(|fields| {
-                    fields.iter().all(|f| {
-                        f.literal().is_some()
-                            || f.named_cast().is_some_and(|(v, ..)| v.literal().is_some())
-                    })
-                })
-            {
-                names.insert((schema, name));
-            }
-        }
         let mut records = Self::default();
-        for (schema, name) in names {
-            let Some(oid) = resolver.type_oid(schema, name)? else {
-                continue;
-            };
-            if oid.is_builtin() {
-                continue;
-            }
-            let Some(def) = resolver.type_definition(oid)? else {
-                continue;
-            };
-            if def.typtype != "c" {
-                continue;
-            }
-            records.observe(resolver, oid)?;
-        }
-        if constants_only && !records.is_empty() {
-            records.identify_arguments(resolver, node)?;
-        }
+        records.include(resolver, plan, constants_only)?;
         Ok(records)
+    }
+
+    pub(super) fn include(
+        &mut self,
+        resolver: Resolver<'_, '_>,
+        plan: &super::ReadPlan,
+        constants_only: bool,
+    ) -> error::Result<()> {
+        for reference in &plan.records {
+            if reference.field.is_some() || constants_only && !reference.constant {
+                continue;
+            }
+            sql_spi::RecordLayouts::capture([&reference.ty], |oid| {
+                self.observe(resolver, oid)?;
+                let desc = self.0.get_mut(&oid).ok_or_else(sql_error::invalid_row)?;
+                desc.argument_of = desc.argument_of.or(reference.argument_of);
+                Ok(desc.fields.clone())
+            })?;
+        }
+        for reference in &plan.records {
+            if let Some(slot) = reference.field {
+                if let Some(desc) = self.0.get_mut(&reference.ty.oid()) {
+                    if let Some((attnum, _)) = desc
+                        .fields
+                        .iter()
+                        .enumerate()
+                        .filter(|(_, f)| f.is_some())
+                        .nth(slot)
+                    {
+                        desc.projected.insert(attnum);
+                    }
+                }
+            }
+        }
+        Ok(())
     }
 
     pub(super) fn observe(&mut self, resolver: Resolver<'_, '_>, oid: Oid) -> error::Result<()> {
@@ -79,51 +82,8 @@ impl RecordCasts {
                 generation: resolver.composite_generation(oid)?,
                 fields: resolver.composite_slots(oid)?,
                 argument_of: None,
+                projected: Default::default(),
             });
-        }
-        Ok(())
-    }
-
-    fn identify_arguments(
-        &mut self,
-        resolver: Resolver<'_, '_>,
-        node: &parser::Node,
-    ) -> error::Result<()> {
-        for reference in node.expression_nodes() {
-            let Some((path, name, args)) = reference.function_call() else {
-                continue;
-            };
-            let schema = match path {
-                [] => None,
-                [s] => Some(std::str::from_utf8(s.as_text())?),
-                _ => continue,
-            };
-            let mut types = Vec::new();
-            for arg in args {
-                let Some((_, schema, ty, _)) = arg.named_cast() else {
-                    break;
-                };
-                let Some(oid) = resolver.type_oid(schema, ty)? else {
-                    break;
-                };
-                types.push(oid);
-            }
-            if types.len() != args.len() || !types.iter().any(|oid| self.0.contains_key(oid)) {
-                continue;
-            }
-            let Some(function) = resolver.function_oid(schema, name, &types)? else {
-                continue;
-            };
-            if resolver.procedure_language(function)?
-                != sql_types::postgres::routines::PLPGSQL_LANGUAGE
-            {
-                continue;
-            }
-            for ty in types {
-                if let Some(desc) = self.0.get_mut(&ty) {
-                    desc.argument_of = Some(function);
-                }
-            }
         }
         Ok(())
     }
@@ -131,17 +91,13 @@ impl RecordCasts {
     pub(super) fn validate(
         &self,
         resolver: Resolver<'_, '_>,
-        result: &[crate::SelectColumn],
+        check_projection: bool,
     ) -> error::Result<()> {
         for (&oid, desc) in &self.0 {
             let current = resolver.composite_slots(oid)?;
             for (i, (old, new)) in desc.fields.iter().zip(&current).enumerate() {
-                if let (Some((name, old)), Some((_, new))) = (old, new) {
-                    if old.oid() != new.oid()
-                        && result.iter().any(|c| {
-                            c.name == name.as_bytes() && c.descriptor.sql_type.oid() == old.oid()
-                        })
-                    {
+                if let (Some((_, old)), Some((_, new))) = (old, new) {
+                    if old.oid() != new.oid() && check_projection && desc.projected.contains(&i) {
                         let mut error = Diagnostic::error(
                             SqlState::DATATYPE_MISMATCH,
                             format!("attribute {} has wrong type", i + 1),
@@ -178,7 +134,7 @@ impl RecordCasts {
             return Ok(());
         };
         let snapshot = access.instance.engine().catalog_snapshot(tx)?;
-        self.validate(access.instance.catalog()?.resolver(&snapshot), &[])
+        self.validate(access.instance.catalog()?.resolver(&snapshot), false)
     }
 
     pub(super) fn is_empty(&self) -> bool {
@@ -186,33 +142,71 @@ impl RecordCasts {
     }
 }
 
+type Entries = Arc<VecDeque<(Oid, Vec<u8>, RecordCasts)>>;
+
 #[derive(Default)]
 pub(super) struct RoutineRecords {
-    entries: BTreeMap<(Oid, Vec<u8>), RecordCasts>,
+    entries: Entries,
+    committed: Entries,
+    savepoints: Vec<(Vec<u8>, Entries)>,
 }
 
 impl RoutineRecords {
+    pub(super) fn finish(&mut self, committed: bool) {
+        if committed {
+            self.committed = self.entries.clone();
+        } else {
+            self.entries = self.committed.clone();
+        }
+        self.savepoints.clear();
+    }
+
+    pub(super) fn savepoint(&mut self, name: &[u8]) {
+        self.savepoints.push((name.to_vec(), self.entries.clone()));
+    }
+
+    pub(super) fn restore(&mut self, name: &[u8], rollback: bool) {
+        if let Some(i) = self.savepoints.iter().rposition(|(n, _)| n == name) {
+            if rollback {
+                self.entries = self.savepoints[i].1.clone();
+            }
+            self.savepoints.truncate(i + usize::from(rollback));
+        }
+    }
+
+    pub(super) fn invalidate(&mut self, oid: Oid) {
+        if self.entries.iter().any(|(id, ..)| *id == oid) {
+            Arc::make_mut(&mut self.entries).retain(|(id, ..)| *id != oid);
+        }
+    }
+
     pub(super) fn bind(
         &mut self,
         oid: Oid,
         sql: &[u8],
-        node: &parser::Node,
+        plan: &super::ReadPlan,
         resolver: Resolver<'_, '_>,
     ) -> error::Result<()> {
-        let current = RecordCasts::capture(resolver, node, true)?;
+        let current = RecordCasts::capture(resolver, plan, true)?;
         if current.is_empty() {
             return Ok(());
         }
-        let key = (oid, sql.to_vec());
-        if let Some(prior) = self.entries.get(&key) {
+        if let Some(i) = self
+            .entries
+            .iter()
+            .position(|(id, source, _)| *id == oid && source == sql)
+        {
+            let prior = &self.entries[i].2;
             if prior.0.keys().eq(current.0.keys()) {
-                return prior.validate(resolver, &[]);
+                return prior.validate(resolver, false);
             }
+            Arc::make_mut(&mut self.entries).remove(i);
         }
-        if self.entries.len() >= 256 {
-            self.entries.clear();
+        let entries = Arc::make_mut(&mut self.entries);
+        if entries.len() >= 256 {
+            entries.pop_front();
         }
-        self.entries.insert(key, current);
+        entries.push_back((oid, sql.to_vec(), current));
         Ok(())
     }
 }

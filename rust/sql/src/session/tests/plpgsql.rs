@@ -357,21 +357,41 @@ fn language_selection_is_local_to_each_instance() {
     let named = crate::LanguageRegistry::new(None, &[&::plpgsql::Handler]).unwrap();
     let a = Instance::with_languages(first.path(), true, named).unwrap();
     let b = Instance::with_languages(second.path(), true, Default::default()).unwrap();
-    let config = Arc::new(Config::open(&first.path().join("etc/test.conf"), Default::default()).unwrap());
+    let config =
+        Arc::new(Config::open(&first.path().join("etc/test.conf"), Default::default()).unwrap());
     let mut named_only = Session::new(a.main, config.clone(), || false, 1);
     let mut sql_only = Session::new(b.main, config, || false, 2);
 
-    let create = "CREATE FUNCTION answer() RETURNS int LANGUAGE plpgsql AS $$ BEGIN RETURN 42; END $$";
+    let create =
+        "CREATE FUNCTION answer() RETURNS int LANGUAGE plpgsql AS $$ BEGIN RETURN 42; END $$";
     query(&mut named_only, create).unwrap();
-    assert_eq!(failure(&mut sql_only, create).state, SqlState::FEATURE_NOT_SUPPORTED);
-    assert_eq!(failure(&mut named_only, "DO $$ BEGIN NULL; END $$").state,
-        SqlState::FEATURE_NOT_SUPPORTED);
+    assert_eq!(
+        failure(&mut sql_only, create).state,
+        SqlState::FEATURE_NOT_SUPPORTED
+    );
+    assert_eq!(
+        failure(&mut named_only, "DO $$ BEGIN NULL; END $$").state,
+        SqlState::FEATURE_NOT_SUPPORTED
+    );
     let inline = "DO LANGUAGE plpgsql $$ BEGIN RAISE NOTICE 'named'; END $$";
-    assert_eq!(failure(&mut sql_only, inline).state, SqlState::FEATURE_NOT_SUPPORTED);
+    assert_eq!(
+        failure(&mut sql_only, inline).state,
+        SqlState::FEATURE_NOT_SUPPORTED
+    );
     query(&mut named_only, inline).unwrap();
     assert_eq!(named_only.drain_notices().next().unwrap().message, "named");
-    assert_eq!(query(&mut named_only, "SELECT answer()").unwrap()[0][0].as_i64().unwrap(), Some(42));
-    assert_eq!(query(&mut sql_only, "SELECT 6 * 7").unwrap()[0][0].as_i64().unwrap(), Some(42));
+    assert_eq!(
+        query(&mut named_only, "SELECT answer()").unwrap()[0][0]
+            .as_i64()
+            .unwrap(),
+        Some(42)
+    );
+    assert_eq!(
+        query(&mut sql_only, "SELECT 6 * 7").unwrap()[0][0]
+            .as_i64()
+            .unwrap(),
+        Some(42)
+    );
 }
 
 #[test]
@@ -453,11 +473,23 @@ END $$"
             "DO $$\nDECLARE x int := x + 1;\nBEGIN NULL; END $$",
         );
         assert_eq!(report.state, SqlState::UNDEFINED_COLUMN);
-        assert_eq!(report.internal_query.as_deref(), Some(&sql_error::InternalQuery { sql: "x + 1".into(), position: 1 }));
+        assert_eq!(
+            report.internal_query.as_deref(),
+            Some(&sql_error::InternalQuery {
+                sql: "x + 1".into(),
+                position: 1
+            })
+        );
         assert_eq!(report.context.as_deref(), Some("PL/pgSQL function inline_code_block line 2 during statement block local variable initialization"));
         let report = failure(session, "DO $$ BEGIN RAISE NOTICE '%', $2; END $$");
         assert_eq!(report.state, SqlState::UNDEFINED_PARAMETER);
-        assert_eq!(report.internal_query.as_deref(), Some(&sql_error::InternalQuery { sql: "$2".into(), position: 1 }));
+        assert_eq!(
+            report.internal_query.as_deref(),
+            Some(&sql_error::InternalQuery {
+                sql: "$2".into(),
+                position: 1
+            })
+        );
     });
 }
 
@@ -488,7 +520,10 @@ fn loop_diagnostics_point_at_the_failing_statement() {
         assert_eq!(report.message, "there is no parameter $2");
         assert_eq!(
             report.internal_query.as_deref(),
-            Some(&sql_error::InternalQuery { sql: "SELECT 'unused $2', $2, $8".into(), position: 21 })
+            Some(&sql_error::InternalQuery {
+                sql: "SELECT 'unused $2', $2, $8".into(),
+                position: 21
+            })
         );
         assert_eq!(
             report.context.as_deref(),
@@ -560,15 +595,26 @@ fn index_keys_and_predicates_reject_procedural_blocks_before_backfill() {
             "INSERT INTO ledger VALUES (2)",
             "CREATE FUNCTION checked_key(n int) RETURNS int IMMUTABLE LANGUAGE plpgsql AS $$
              BEGIN PERFORM n + 1; RETURN n; END $$",
+            "CREATE FUNCTION wrapped_key(n int) RETURNS int IMMUTABLE LANGUAGE SQL AS 'SELECT checked_key(n)'",
+            "CREATE FUNCTION looked_up(x int) RETURNS int IMMUTABLE LANGUAGE SQL AS 'SELECT n FROM ledger WHERE n = x'",
         ] {
             query(session, sql).unwrap();
         }
         for sql in [
             "CREATE INDEX ledger_ix ON ledger (checked_key(n))",
+            "CREATE INDEX ledger_ix ON ledger (wrapped_key(n))",
+            "CREATE INDEX ledger_ix ON ledger (looked_up(n))",
+            "CREATE INDEX ledger_ix ON ledger (n) WHERE wrapped_key(n) > 0",
+            "CREATE TABLE derived(n int, m int GENERATED ALWAYS AS (wrapped_key(n)) STORED)",
+            "CREATE TABLE parts(n int) PARTITION BY RANGE (checked_key(n))",
             "CREATE INDEX ledger_ix ON ledger ((n + checked_key(0)))",
             "CREATE INDEX ledger_ix ON ledger (n) WHERE checked_key(n) > 0",
         ] {
-            assert_eq!(failure(session, sql).state, SqlState::FEATURE_NOT_SUPPORTED);
+            assert_eq!(
+                failure(session, sql).state,
+                SqlState::FEATURE_NOT_SUPPORTED,
+                "{sql}"
+            );
         }
         query(
             session,
@@ -912,18 +958,378 @@ fn describe_fetch_reports_columns_without_advancing_sql_or_pl_cursors() {
         query(session, "CREATE TABLE cursor_input (n int)").unwrap();
         query(session, "INSERT INTO cursor_input VALUES (37)").unwrap();
         query(session, "BEGIN").unwrap();
-        query(session, "DECLARE ordinary CURSOR FOR SELECT n FROM cursor_input").unwrap();
-        query(session, "DO $$ DECLARE c refcursor := 'procedural';
-            BEGIN OPEN c FOR SELECT n FROM cursor_input; END $$").unwrap();
+        query(
+            session,
+            "DECLARE ordinary CURSOR FOR SELECT n FROM cursor_input",
+        )
+        .unwrap();
+        query(
+            session,
+            "DO $$ DECLARE c refcursor := 'procedural';
+            BEGIN OPEN c FOR SELECT n FROM cursor_input; END $$",
+        )
+        .unwrap();
         for name in ["ordinary", "procedural"] {
             let fetch = format!("FETCH NEXT FROM {name}");
-            let metadata = session.describe_prepared(fetch.as_bytes(), &[]).unwrap().unwrap();
+            let metadata = session
+                .describe_prepared(fetch.as_bytes(), &[])
+                .unwrap()
+                .unwrap();
             assert_eq!(metadata.columns.len(), 1);
-            assert_eq!(metadata.columns[0].descriptor.sql_type, sql_types::Oid::INT4.sql_type());
+            assert_eq!(
+                metadata.columns[0].descriptor.sql_type,
+                sql_types::Oid::INT4.sql_type()
+            );
             let movement = format!("MOVE NEXT FROM {name}");
-            assert!(session.describe_prepared(movement.as_bytes(), &[]).unwrap().unwrap().columns.is_empty());
-            assert_eq!(query(session, &fetch).unwrap()[0][0].as_i64().unwrap(), Some(37));
+            assert!(session
+                .describe_prepared(movement.as_bytes(), &[])
+                .unwrap()
+                .unwrap()
+                .columns
+                .is_empty());
+            assert_eq!(
+                query(session, &fetch).unwrap()[0][0].as_i64().unwrap(),
+                Some(37)
+            );
         }
         query(session, "ROLLBACK").unwrap();
+    });
+}
+
+#[test]
+fn obsolete_records_are_rejected_at_read_copy_and_rewrite_boundaries() {
+    with_session(|s| {
+        for (ty, value) in [
+            ("item", "ROW(4)"),
+            ("item[]", "ARRAY[ROW(4)]"),
+            ("holder", "ROW(ROW(4)::item)"),
+        ] {
+            query(s, "CREATE TYPE item AS (i int)").unwrap();
+            query(s, "CREATE TYPE holder AS (v item)").unwrap();
+            query(
+                s,
+                &format!(
+                    "DO $$ DECLARE r {ty}; BEGIN
+                r := {value};
+                ALTER TYPE item ALTER ATTRIBUTE i TYPE text;
+                CREATE TABLE stale (c {ty});
+                INSERT INTO stale VALUES (r);
+            END $$"
+                ),
+            )
+            .unwrap();
+            query(s, &format!("CREATE TABLE target(c {ty})")).unwrap();
+            for sql in [
+                "INSERT INTO target SELECT c FROM stale",
+                "SELECT coalesce(c, NULL) FROM stale",
+                "DO $$DECLARE r record; BEGIN SELECT c INTO r FROM stale; END$$",
+                "ALTER TYPE item ADD ATTRIBUTE more int",
+            ] {
+                assert_eq!(
+                    failure(s, sql).state,
+                    SqlState::DATUM_VERSION_MISMATCH,
+                    "{ty} {sql}"
+                );
+            }
+            if ty != "item[]" {
+                for sql in [
+                    "SELECT record_send(c) FROM stale",
+                    "SELECT c *< c FROM stale",
+                ] {
+                    assert_eq!(
+                        failure(s, sql).state,
+                        SqlState::DATUM_VERSION_MISMATCH,
+                        "{sql}"
+                    );
+                }
+            }
+            assert!(query(s, "SELECT * FROM target").unwrap().is_empty());
+            query(s, "UPDATE stale SET c = NULL").unwrap();
+            query(s, "ALTER TYPE item ADD ATTRIBUTE more int").unwrap();
+            query(s, "DROP TABLE target, stale").unwrap();
+            query(s, "DROP TYPE holder").unwrap();
+            query(s, "DROP TYPE item").unwrap();
+        }
+    });
+}
+
+#[test]
+fn obsolete_records_still_obey_domain_checks() {
+    with_session(|s| {
+        query(s, "CREATE TYPE item AS (i int)").unwrap();
+        let err = failure(
+            s,
+            "DO $$ DECLARE v item; BEGIN
+            v := ROW(10);
+            ALTER TYPE item ALTER ATTRIBUTE i TYPE text;
+            CREATE DOMAIN blocked AS item CHECK (false);
+            CREATE TABLE sink (c blocked);
+            INSERT INTO sink VALUES (v);
+        END $$",
+        );
+        assert_eq!(err.state, SqlState::CHECK_VIOLATION, "{err:?}");
+    });
+}
+
+#[test]
+fn held_sql_cursor_checks_layout_when_fetched_by_plpgsql() {
+    with_session(|s| {
+        query(s, "CREATE TYPE entry AS (i int)").unwrap();
+        query(
+            s,
+            "DECLARE held CURSOR WITH HOLD FOR SELECT '(2)'::entry::text",
+        )
+        .unwrap();
+        query(s, "ALTER TYPE entry ALTER ATTRIBUTE i TYPE text").unwrap();
+        let err = failure(
+            s,
+            "DO $$ DECLARE c refcursor := 'held'; v text; BEGIN FETCH c INTO v; END $$",
+        );
+        assert_eq!(err.state, SqlState::DATUM_VERSION_MISMATCH, "{err:?}");
+    });
+}
+
+#[test]
+fn prepared_records_follow_bound_field_origins_and_nested_constants() {
+    with_session(|s| {
+        for sql in [
+            "CREATE TYPE item AS (i int)",
+            "CREATE TYPE holder AS (v item)",
+            "CREATE DOMAIN boxed AS item",
+            "PREPARE aliased AS SELECT (r).i AS renamed FROM (VALUES ('(4)'::item), ('(5)'::item)) v(r)",
+            "PREPARE unrelated AS SELECT 1 AS i, '(4)'::item",
+            "PREPARE container AS SELECT ARRAY[ROW(4)::item]::item[]",
+            "PREPARE nested AS SELECT ROW(ROW(2+2)::item)::holder",
+            "PREPARE wrapped AS SELECT '(4)'::boxed",
+            "ALTER TYPE item ALTER ATTRIBUTE i TYPE text",
+        ] {
+            query(s, sql).unwrap_or_else(|err| panic!("{sql}: {err:?}"));
+        }
+        assert_eq!(
+            failure(s, "EXECUTE aliased").state,
+            SqlState::DATATYPE_MISMATCH
+        );
+        for sql in [
+            "EXECUTE unrelated",
+            "EXECUTE container",
+            "EXECUTE nested",
+            "EXECUTE wrapped",
+        ] {
+            assert_eq!(
+                failure(s, sql).state,
+                SqlState::DATUM_VERSION_MISMATCH,
+                "{sql}"
+            );
+        }
+    });
+}
+
+#[test]
+fn routine_layout_cache_obeys_rollback_replacement_and_discard() {
+    with_session(|s| {
+        let create = "CREATE OR REPLACE FUNCTION cached() RETURNS text LANGUAGE SQL SET search_path=public AS
+            $$ SELECT '(4)'::item::text $$";
+        query(s, "CREATE TYPE item AS (i int)").unwrap();
+        query(s, create).unwrap();
+        for rollback in ["ROLLBACK", "ROLLBACK TO sp"] {
+            query(s, "BEGIN").unwrap();
+            query(s, "SAVEPOINT sp").unwrap();
+            query(s, "ALTER TYPE item ALTER ATTRIBUTE i TYPE text").unwrap();
+            query(s, "SELECT cached()").unwrap();
+            query(s, rollback).unwrap();
+            if rollback != "ROLLBACK" {
+                query(s, "COMMIT").unwrap();
+            }
+        }
+        for reset in [create, "DISCARD PLANS", "DISCARD ALL"] {
+            query(s, "SELECT cached()").unwrap();
+            query(s, "ALTER TYPE item ALTER ATTRIBUTE i TYPE text").unwrap();
+            assert_eq!(
+                failure(s, "SELECT cached()").state,
+                SqlState::DATUM_VERSION_MISMATCH
+            );
+            query(s, reset).unwrap();
+            assert_eq!(
+                query(s, "SELECT cached()").unwrap()[0][0]
+                    .as_bytes()
+                    .unwrap(),
+                Some(&b"(4)"[..])
+            );
+            query(s, "ALTER TYPE item ALTER ATTRIBUTE i TYPE int").unwrap();
+            query(s, create).unwrap();
+        }
+    });
+}
+
+#[test]
+fn sql_source_validates_recursive_signatures_and_assigns_the_result() {
+    with_session(|s| {
+        for sql in [
+            "CREATE TABLE nums(i int)",
+            "INSERT INTO nums VALUES (1)",
+            "CREATE FUNCTION rec_set(n int) RETURNS SETOF int LANGUAGE sql AS 'SELECT * FROM rec_set(n-1)'",
+            "CREATE FUNCTION rec_void(n int) RETURNS void LANGUAGE sql AS 'SELECT rec_void(n-1)'",
+            "CREATE FUNCTION rec_row(n int) RETURNS nums LANGUAGE sql AS 'SELECT rec_row(n-1)'",
+            "CREATE FUNCTION rec_from(n int) RETURNS int LANGUAGE sql AS 'SELECT CASE WHEN n=0 THEN i ELSE rec_from(n-1)+i END FROM nums'",
+            "CREATE FUNCTION v() RETURNS varchar LANGUAGE sql SECURITY DEFINER AS $$ SELECT 1; SELECT 'abc'::text $$",
+        ] {
+            query(s, sql).unwrap_or_else(|err| panic!("{sql}: {err:?}"));
+        }
+        assert_eq!(
+            query(s, "SELECT rec_from(2)").unwrap(),
+            [vec![ScalarValue::integer(3)]]
+        );
+        assert_eq!(
+            query(s, "SELECT v()").unwrap()[0][0].as_bytes().unwrap(),
+            Some(&b"abc"[..])
+        );
+        assert_eq!(
+            failure(
+                s,
+                "CREATE FUNCTION bad() RETURNS SETOF int LANGUAGE sql AS 'SELECT missing()'"
+            )
+            .state,
+            SqlState::UNDEFINED_FUNCTION
+        );
+        assert_eq!(
+            failure(s, "SELECT bad()").state,
+            SqlState::UNDEFINED_FUNCTION
+        );
+    });
+}
+
+#[test]
+fn routine_star_targets_expand_and_deletes_follow_all_ancestors() {
+    with_session(|s| {
+        for sql in [
+            "CREATE TABLE tree(id int PRIMARY KEY, parent int REFERENCES tree)",
+            "CREATE FUNCTION expand_row(r tree) RETURNS SETOF tree LANGUAGE sql AS 'SELECT r.*'",
+            "CREATE TABLE removed(id int, parent int, seq serial)",
+            "CREATE FUNCTION log_old() RETURNS trigger LANGUAGE plpgsql AS $$
+              BEGIN INSERT INTO removed(id,parent) SELECT OLD.*; RETURN OLD; END $$",
+            "CREATE TRIGGER log BEFORE DELETE ON tree FOR EACH ROW EXECUTE FUNCTION log_old()",
+            "INSERT INTO tree VALUES (1,NULL),(2,1),(3,2),(4,3)",
+            "DELETE FROM tree",
+        ] {
+            query(s, sql).unwrap_or_else(|err| panic!("{sql}: {err:?}"));
+        }
+        assert_eq!(
+            query(s, "SELECT * FROM expand_row(ROW(9,8)::tree)").unwrap(),
+            [vec![ScalarValue::integer(9), ScalarValue::integer(8)]]
+        );
+        assert_eq!(
+            query(s, "SELECT id FROM removed ORDER BY seq").unwrap(),
+            [4, 3, 2, 1].map(|i| vec![ScalarValue::integer(i)])
+        );
+    });
+}
+
+#[test]
+fn routine_metadata_excludes_aggregates_and_windows() {
+    with_session(|s| {
+        for sql in [
+            "SELECT routine_name FROM information_schema.routines WHERE routine_name IN ('sum','row_number')",
+            "SELECT specific_name FROM information_schema.parameters WHERE specific_name LIKE 'sum_%'",
+        ] {
+            assert!(query(s, sql).unwrap().is_empty(), "{sql}");
+        }
+    });
+}
+
+#[test]
+fn record_images_compare_non_integer_fields() {
+    with_session(|s| {
+        query(s, "CREATE TYPE part AS (i int)").unwrap();
+        query(s, "CREATE TYPE image AS (p part)").unwrap();
+        query(s, "CREATE TYPE bin_image AS (v bytea)").unwrap();
+        query(s, "CREATE TYPE uuid_image AS (v uuid)").unwrap();
+        query(s, "CREATE TYPE array_image AS (v int[])").unwrap();
+        for sql in [
+            r"SELECT ROW('\x00'::bytea)::bin_image *< ROW('\xff'::bytea)::bin_image",
+            "SELECT ROW('00000000-0000-0000-0000-000000000001'::uuid)::uuid_image *< ROW('00000000-0000-0000-0000-000000000002'::uuid)::uuid_image",
+            "SELECT ROW(ARRAY[2])::array_image *< ROW(ARRAY[10])::array_image",
+            "SELECT ROW(ROW(1)::part)::image *< ROW(ROW(2)::part)::image",
+        ] {
+            assert_eq!(query(s, sql).unwrap_or_else(|err| panic!("{sql}: {err:?}")), [vec![ScalarValue::boolean(true)]], "{sql}");
+        }
+    });
+}
+
+#[test]
+fn stored_calls_recover_polymorphic_signatures() {
+    with_session(|s| {
+        for sql in [
+            "CREATE FUNCTION head_of(anyarray) RETURNS anyelement LANGUAGE SQL AS 'SELECT $1[1]'",
+            "CREATE FUNCTION copy_of(anynonarray) RETURNS anyelement LANGUAGE SQL AS 'SELECT $1'",
+            "CREATE FUNCTION choose(anycompatible, anycompatible) RETURNS anycompatible LANGUAGE SQL AS 'SELECT $2'",
+            "CREATE FUNCTION to_arr(anyelement) RETURNS anyarray LANGUAGE SQL AS 'SELECT ARRAY[$1]'",
+            "CREATE VIEW calls AS SELECT head_of(ARRAY[7]) a, copy_of(3) b, choose(4::smallint, 5) c, to_arr(6) d",
+        ] {
+            query(s, sql).unwrap_or_else(|err| panic!("{sql}: {err:?}"));
+        }
+        let rows = query(s, "SELECT a,b,c,d FROM calls").unwrap();
+        assert_eq!(&rows[0][..3], &[7, 3, 5].map(ScalarValue::integer));
+        assert_eq!(rows[0][3].as_bytes().unwrap(), Some(&b"{6}"[..]));
+    });
+}
+
+#[test]
+fn rolled_back_attributes_cannot_be_assigned_to_a_shorter_variable() {
+    with_session(|s| {
+        query(s, "CREATE TYPE item AS (i int)").unwrap();
+        let error = failure(
+            s,
+            "DO $$ DECLARE src item; dst item; BEGIN
+            dst := ROW(1);
+            ALTER TYPE item ADD ATTRIBUTE j int;
+            src := ROW(2,3);
+            ROLLBACK AND CHAIN;
+            dst := src;
+        END $$",
+        );
+        assert_eq!(
+            error.state,
+            SqlState::OBJECT_NOT_IN_PREREQUISITE_STATE,
+            "{error:?}"
+        );
+    });
+}
+
+#[test]
+fn sql_routine_rechecks_a_layout_after_exception_rollback() {
+    with_session(|s| {
+        query(s, "CREATE TYPE item AS (i int)").unwrap();
+        query(s, "CREATE FUNCTION cached() RETURNS text LANGUAGE SQL SET search_path=public AS $$ SELECT '(2)'::item::text $$").unwrap();
+        query(
+            s,
+            "DO $$ BEGIN BEGIN
+            ALTER TYPE item ALTER ATTRIBUTE i TYPE text;
+            PERFORM cached();
+            RAISE EXCEPTION 'undo';
+            EXCEPTION WHEN raise_exception THEN NULL;
+            END; END $$",
+        )
+        .unwrap();
+        assert_eq!(
+            query(s, "SELECT cached()").unwrap()[0][0]
+                .as_bytes()
+                .unwrap(),
+            Some(&b"(2)"[..])
+        );
+    });
+}
+
+#[test]
+fn infinite_random_bounds_take_precedence_over_ordering() {
+    with_session(|s| {
+        for sql in [
+            "SELECT random('infinity'::date, '2000-01-01'::date)",
+            "SELECT random('2000-01-01'::timestamp, '-infinity'::timestamp)",
+        ] {
+            assert_eq!(
+                failure(s, sql).message,
+                "lower and upper bounds must be finite"
+            );
+        }
     });
 }

@@ -17,8 +17,75 @@ use charset::TextCollation;
 use sql_types::{postgres::Comparison, Oid};
 use values::ScalarValue;
 
-/// Compare field representations in PostgreSQL's record_image_ops family.
-/// Pass-by-value Datums sort as unsigned words, preserving signed zero.
+fn field_image(bytes: Vec<u8>, ty: &sql_types::SqlType) -> Result<Vec<u8>, FunctionError> {
+    if ty.is_composite() || ty.record_fields().is_some() || ty.oid() == Oid::RECORD {
+        let fields = values::record::parse(&bytes)?;
+        let mut image = vec![b'('];
+        for (index, field) in fields.into_iter().enumerate() {
+            if index > 0 {
+                image.push(b',');
+            }
+            if let Some(field) = field {
+                values::record::append(&mut image, &field);
+            }
+        }
+        image.push(b')');
+        return Ok(image);
+    }
+    let text = super::record::field_text(&bytes)?;
+    if ty.record_element().is_some() || ty.oid().array_element().is_some() {
+        let array = sql_types::postgres::Array::parse(
+            &text,
+            if ty.record_element().is_some() {
+                Oid::TEXT_ARRAY
+            } else {
+                ty.oid()
+            },
+        )
+        .ok_or(FunctionError::InvalidText)?;
+        let mut image = Vec::new();
+        image.extend_from_slice(&(array.dimensions.len() as u32).to_ne_bytes());
+        for dim in array.dimensions {
+            image.extend_from_slice(&dim.len.to_ne_bytes());
+            image.extend_from_slice(&dim.lower.to_ne_bytes());
+        }
+        for element in array.elements {
+            image.push(u8::from(element.is_some()));
+            if let Some(element) = element {
+                let bytes = element.as_bytes();
+                match ty.oid().array_element() {
+                    Some(Oid::INT2) => image.extend_from_slice(
+                        &element
+                            .parse::<i16>()
+                            .map_err(|_| FunctionError::InvalidText)?
+                            .to_ne_bytes(),
+                    ),
+                    Some(Oid::INT4) => image.extend_from_slice(
+                        &element
+                            .parse::<i32>()
+                            .map_err(|_| FunctionError::InvalidText)?
+                            .to_ne_bytes(),
+                    ),
+                    Some(Oid::INT8) => image.extend_from_slice(
+                        &element
+                            .parse::<i64>()
+                            .map_err(|_| FunctionError::InvalidText)?
+                            .to_ne_bytes(),
+                    ),
+                    _ => {
+                        image.extend_from_slice(&(bytes.len() as u32).to_ne_bytes());
+                        image.extend_from_slice(bytes);
+                    }
+                }
+            }
+        }
+        return Ok(image);
+    }
+    Ok(crate::conversion::input_value(None, text, ty)?
+        .into_bytes()?
+        .to_vec())
+}
+
 pub fn record_image_order<'a>(
     left: &[u8],
     right: &[u8],
@@ -31,6 +98,7 @@ pub fn record_image_order<'a>(
         return Err(FunctionError::InvalidText);
     }
     for ((a, b), ty) in left.into_iter().zip(right).zip(fields) {
+        let ty = ty.base_type();
         let word = |field: Vec<u8>| -> Result<u64, FunctionError> {
             let text = super::record::field_text(&field)?;
             let value = crate::conversion::input_value(None, text, ty)?;
@@ -49,6 +117,15 @@ pub fn record_image_order<'a>(
             (None, None) => Ordering::Equal,
             (Some(_), None) => Ordering::Less,
             (None, Some(_)) => Ordering::Greater,
+            (Some(a), Some(b))
+                if matches!(ty.oid(), Oid::BYTEA | Oid::UUID | Oid::RECORD)
+                    || ty.oid().array_element().is_some()
+                    || ty.record_element().is_some()
+                    || ty.is_composite()
+                    || ty.record_fields().is_some() =>
+            {
+                field_image(a, ty)?.cmp(&field_image(b, ty)?)
+            }
             (Some(a), Some(b)) if ty.is_text() || ty.oid() == Oid::NUMERIC => a.cmp(&b),
             (Some(a), Some(b)) => word(a)?.cmp(&word(b)?),
         };

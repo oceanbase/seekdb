@@ -125,7 +125,7 @@ impl<S: catalog_storage::SchemaChange> Ddl<'_, S> {
                             let bytes = value.as_bytes().map_err(|_| row_store::Error::InvalidRow)?
                                 .ok_or(row_store::Error::InvalidRow)?;
                             let bytes = values::record::project_nested(bytes, path, width, projection)
-                                .map_err(|_| row_store::Error::InvalidRow)?;
+                                .map_err(row_store::Error::from)?;
                             value = values::ScalarValue::binary(bytes.into());
                         }
                     }

@@ -330,6 +330,8 @@ impl Session {
         let discard = result.oid() == Oid::VOID;
         let mut modifiers = Vec::new();
         let anonymous = result.oid() == Oid::RECORD;
+        let whole = result.is_composite() && matches!(analyzed.query.projection.as_slice(),
+            [column] if column.expression.sql_type().is_some_and(|ty| ty.oid() == result.oid()));
         let mut row_types = Vec::new();
         if anonymous {
             row_types = analyzed
@@ -344,7 +346,7 @@ impl Session {
                         .ok_or_else(sql_error::unsupported)
                 })
                 .collect::<error::Result<Vec<_>>>()?;
-        } else if result.is_composite() {
+        } else if result.is_composite() && !whole {
             let fields = resolver.composite_fields(result.oid())?;
             if let [target] = analyzed.query.projection.as_slice() {
                 if matches!(&target.expression, query::Expr::Call {
@@ -421,14 +423,21 @@ impl Session {
                                 row[*slot] = assignment.evaluate_with_values(row, &[], eval)?;
                             }
                         }
-                        rows.extend(batch);
+                        if whole {
+                            for row in batch {
+                                let fields = resolver.composite_fields(result.oid())?.into_iter().map(|(_, ty)| ty).collect();
+                                rows.push(physical_expr::record::expand(&row[0], fields)?);
+                            }
+                        } else {
+                            rows.extend(batch);
+                        }
                     }
                 } else if discard {
                     // Even unused outputs can have effects on each input row.
                     while batches.next_batch(std::num::NonZeroUsize::new(64).unwrap())?.is_some() {}
                 } else if let Some(rows) = batches.next_batch(std::num::NonZeroUsize::MIN)? {
                     let mut row = rows.into_iter().next().ok_or_else(sql_error::invalid_row)?;
-                    value = if result.is_composite() || anonymous {
+                    value = if result.is_composite() && !whole || anonymous {
                         for (slot, assignment) in &assignments {
                             row[*slot] = assignment.evaluate_with_values(&row, &[], eval)?;
                         }
@@ -902,7 +911,10 @@ impl Session {
                             ))))
                     || p.root().as_query().is_some_and(|query| {
                         matches!(result.oid(), Oid::VOID | Oid::RECORD)
-                            || (result.is_composite() && query.projections().count() > 1)
+                            || (result.is_composite() && (query.projections().count() > 1
+                                || query.projections().any(|p| p.expression().as_node().wildcard_path().is_some())))
+                            || p.root().expression_nodes().any(|node| node.function_call()
+                                .is_some_and(|(_, called, _)| called == name.table))
                             || result.is_domain()
                             || !query.sources().is_empty()
                             || query.limit().is_some()
@@ -991,7 +1003,7 @@ impl Session {
             // Expressions run without a session. Keep the routine boundary for identity changes.
             offered = None;
         }
-        let mut validate_after_create = None;
+        let mut validate_after_create = false;
         let value = if defer || empty_sql {
             query::FunctionBody::SqlQuery {
                 result: result.oid(),
@@ -1131,6 +1143,14 @@ impl Session {
                 updates: Vec::new(),
                 insert: None,
                 select: None,
+            }
+        } else if sql_source && !returning && (query_body || row_query || !outputs.is_empty())
+            && crate::session::parse(body.source, self.compile_settings())?
+                .classify().is_ok_and(|stmt| matches!(stmt, crate::Statement::Select { explain: None, .. }))
+        {
+            validate_after_create = true;
+            query::FunctionBody::SqlQuery {
+                result: result.oid(), outputs, updates: Vec::new(), insert: None, select: None,
             }
         } else if body.atomic_return
             || !body.preceding.is_empty()
@@ -1334,7 +1354,6 @@ impl Session {
                     return Err(mismatch("Actual return type is text.").into());
                 }
                 if procedure {
-                    // CALL evaluates its projection but discards the result.
                     let binder = binding::state::Binder::simple(resolver);
                     let context = self
                         .compile_settings()
@@ -1386,23 +1405,12 @@ impl Session {
                     )
                 }
             };
-            let late_bound = !body.plpgsql
-                && !body.standard
-                && !body.internal
-                && !procedure
-                && !body.returns_set
-                && result.builtin().is_some();
             let expression = match expr {
-                Err(err)
-                    if late_bound
-                        && Diagnostic::from_error(&err)
-                            .is_some_and(|d| d.state == SqlState::UNDEFINED_FUNCTION) =>
-                {
-                    validate_after_create = Some((names.clone(), args.clone(), result.clone()));
+                Err(err) => return Err(body_error(err, body.source_offset)),
+                Ok(expr) if sql_source && !procedure && calls_user_function(&expr) => {
+                    validate_after_create = true;
                     None
                 }
-                Err(err) => return Err(body_error(err, body.source_offset)),
-                Ok(expr) if late_bound && calls_user_function(&expr) => None,
                 Ok(expr) => Some(expr),
             };
             match expression {
@@ -1446,6 +1454,19 @@ impl Session {
                 atomic::report_temporary(messages, name.table, kind, &relation);
             }
         }
+        let replaced = if body.replace {
+            let inputs = args.iter().map(SqlType::oid).collect::<Vec<_>>();
+            resolver.function_oid(Some(name.schema), name.table, &inputs)?
+        } else {
+            None
+        };
+        let validation = validate_after_create.then(|| {
+            let fields = match &value {
+                query::FunctionBody::SqlQuery { outputs, .. } => outputs.clone(),
+                _ => Vec::new(),
+            };
+            (names.clone(), args.clone(), result.clone(), fields)
+        });
         ddl.create_function(
             name,
             FunctionDefinition {
@@ -1478,19 +1499,25 @@ impl Session {
             },
             installation.map(|i| i.oid),
         )?;
-        if let Some((names, args, result)) = validate_after_create {
+        if let Some(oid) = replaced {
+            self.routine_records.borrow_mut().invalidate(oid);
+        }
+        if let Some((names, args, result, outputs)) = validation {
             let access = self.access_for(Some(ddl.storage().transaction()), None)?;
-            self.function_query(
-                &access,
-                name.table,
-                body.source,
-                &names,
-                &args,
-                &result,
-                None,
-                None,
-                None,
-            )?;
+            if !outputs.is_empty() || result.oid() == Oid::RECORD {
+                self.record_query(&access, body.source, &names, &args, &outputs, volatility, None)?;
+            } else {
+                self.function_query(
+                    &access, name.table, body.source, &names, &args, &result, None, None, None,
+                ).map_err(|error| match error.downcast::<Diagnostic>() {
+                    Ok(mut report) if report.state == SqlState::CANNOT_COERCE => {
+                        report.context = Some(format!(r#"SQL function "{}""#, name.table));
+                        report.into()
+                    }
+                    Ok(report) => report.into(),
+                    Err(error) => error,
+                })?;
+            }
         }
         Ok(if procedure { "CREATE PROCEDURE" } else { "CREATE FUNCTION" })
     }

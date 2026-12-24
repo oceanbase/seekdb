@@ -129,6 +129,17 @@ impl LockScan {
 }
 
 impl Cursor {
+    fn validate_records(&self, access: &super::Access<'_>, retain_layout: bool) -> error::Result<()> {
+        let resolver = access.resolver()?;
+        self.casts.validate(resolver, false)?;
+        self.layouts.validate(|oid| {
+            if retain_layout && self.columns.iter().any(|c| c.descriptor.sql_type.oid() == oid) {
+                return Ok(self.layouts.slots(oid).ok_or_else(sql_error::invalid_row)?.to_vec());
+            }
+            Ok(resolver.composite_slots(oid)?)
+        })
+    }
+
     // A forward locking cursor must ignore versions this transaction has
     // since replaced or deleted. Only visit rows demanded by this motion:
     // an unread row may become visible again after ROLLBACK TO.
@@ -525,12 +536,7 @@ impl Session {
                 .and_then(Portal::cursor)
                 .ok_or_else(|| missing(name))?;
             if !span.is_empty() {
-                let access = self.read_access()?;
-                let resolver = access.resolver()?;
-                cursor.casts.validate(resolver, &[])?;
-                cursor
-                    .layouts
-                    .validate(|oid| Ok(resolver.composite_slots(oid)?))?;
+                cursor.validate_records(&self.read_access()?, false)?;
             }
             let mut rows = if cursor.lock_scan.is_some() {
                 cursor.rows[span].iter().map(|row| row[..cursor.columns.len()].to_vec()).collect()
@@ -597,7 +603,11 @@ impl Session {
         let mut columns = Vec::new();
         let mut rows = Vec::new();
         let mut locked_relations = Vec::new();
+        let mut eager_casts = None;
         let pending = if !locking && node.requires_cte_materialization() {
+            let mut casts = super::record::RecordCasts::default();
+            self.describe_writable_query(query, super::Parameters::Simple, 0, &mut casts)?;
+            eager_casts = Some(casts);
             let probe = self.cancellation_probe();
             let control = self
                 .read_control(&probe)
@@ -620,6 +630,7 @@ impl Session {
                 Ok(())
             }, |access, _| {
                 let mut plan = super::compile_read(access, query, super::Parameters::Simple)?;
+                eager_casts = Some(super::record::RecordCasts::capture(access.resolver()?, &plan, true)?);
                 lock_scan = LockScan::retain(&mut plan, access)?;
                 // An eager locking read has no PendingRead to retain its
                 // bindings. Replace them on every statement retry.
@@ -646,6 +657,7 @@ impl Session {
             columns,
             rows,
         )?;
+        if let Some(casts) = eager_casts { cursor.casts = casts; }
         cursor.relations.extend(locked_relations);
         cursor.lock_scan = lock_scan;
         Ok(cursor)
@@ -701,7 +713,8 @@ impl Session {
             columns.iter().map(|c| &c.descriptor.sql_type),
             |oid| Ok(resolver.composite_slots(oid)?),
         )?;
-        let casts = super::record::RecordCasts::capture(resolver, node, true)?;
+        let casts = pending.as_ref().map(|read| super::record::RecordCasts::capture(resolver, &read.plan, true))
+            .transpose()?.unwrap_or_default();
         Ok(Cursor {
             layouts,
             casts,
@@ -762,6 +775,7 @@ impl Session {
         name: &str,
         id: u64,
         motion: parser::CursorMotion,
+        retain_layout: bool,
         access: &super::Access<'_>,
         control: executor::ExecContext<'_>,
     ) -> error::Result<(Vec<crate::SelectColumn>, Option<Vec<ScalarValue>>, u64)> {
@@ -776,8 +790,12 @@ impl Session {
             .get(name)
             .and_then(Portal::cursor)
             .ok_or_else(|| missing(name))?;
-        let value =
-            (!span.is_empty()).then(|| cursor.rows[span.start][..cursor.columns.len()].to_vec());
+        let value = if span.is_empty() {
+            None
+        } else {
+            cursor.validate_records(access, retain_layout)?;
+            Some(cursor.rows[span.start][..cursor.columns.len()].to_vec())
+        };
         Ok((cursor.columns.clone(), value, span.len() as u64))
     }
 

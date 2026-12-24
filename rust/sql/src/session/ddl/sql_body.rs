@@ -16,7 +16,7 @@
 //! Keep invocation state out of the catalog and the PL/pgSQL interpreter.
 use super::{Notices, Session};
 use crate::rows::DeferredChecks;
-use crate::session::{compile_read, functions, nested::NestedSql, parse, Access, Parameters};
+use crate::session::{functions, nested::NestedSql, parse, Access, Parameters};
 use catalog::Oid;
 use std::cell::RefCell;
 use std::num::NonZeroUsize;
@@ -162,7 +162,7 @@ impl Session {
             let parsed = parse(sql, self.compile_settings())?;
             use crate::DdlStatement::*;
             match parsed.classify()? {
-                crate::Statement::Select { explain: None, .. } if last && result != Oid::VOID => {}
+                crate::Statement::Select { explain: None, .. } => {}
                 crate::Statement::Ddl(
                     RoleMembership(_)
                     | CreateDomain(..)
@@ -287,33 +287,26 @@ impl Session {
                 query,
                 explain: None,
             } => {
-                self.routine_records.borrow_mut().bind(
-                    block.oid,
-                    source,
-                    query.node,
-                    access.resolver()?,
+                let result = if last { function.result.oid() } else { Oid::VOID };
+                let mut analyzed = crate::select::analyze_select(
+                    current, b"", query,
+                    crate::select::SelectPurpose::Execute(Parameters::Prepared(&types)),
+                    || Ok(access),
                 )?;
-                let plan = compile_read(access, query, Parameters::Prepared(&types))?;
-                let result = if last {
-                    function.result.oid()
-                } else {
-                    Oid::VOID
-                };
                 if result != Oid::VOID {
-                    let [column] = plan.columns() else {
+                    let [column] = analyzed.query.projection.as_mut_slice() else {
                         return Err(sql_error::unsupported());
                     };
-                    if column.descriptor.sql_type.oid() != result
-                        && !(result == Oid::TEXT
-                            && column.descriptor.sql_type.oid() == Oid::VARCHAR)
-                    {
-                        return Err(sql_error::Diagnostic::error(
-                            sql_error::SqlState::DATATYPE_MISMATCH,
-                            "return type mismatch in function declared to return a scalar",
-                        )
-                        .into());
-                    }
+                    let binder = binding::state::Binder::simple(current);
+                    column.expression = binding::assignment_expression(
+                        &binder, column.expression.clone(), function.result.clone(),
+                    )?;
+                    column.sql_type = Some(function.result.clone());
                 }
+                let plan = analyzed.plan(current)?;
+                self.routine_records.borrow_mut().bind(block.oid, source, &plan, current)?;
+                let probe = self.cancellation_probe();
+                let control = self.nested_control(tx, &probe)?;
                 functions::Calls::new(self, access)
                     .with_checks(checks)
                     .evaluate(|eval| {
@@ -321,7 +314,7 @@ impl Session {
                         plan.execute(
                             args,
                             access,
-                            executor::ExecContext::default(),
+                            control,
                             eval,
                             |mut batches| {
                                 if result == Oid::VOID {

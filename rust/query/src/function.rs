@@ -220,6 +220,15 @@ pub struct FunctionAssertion {
 }
 
 impl SqlFunction {
+    pub fn signature_types(&self) -> impl Iterator<Item = Oid> + '_ {
+        let outputs = match &self.body {
+            FunctionBody::Block { outputs, .. } | FunctionBody::SqlQuery { outputs, .. } => outputs.as_slice(),
+            _ => &[],
+        };
+        self.args.iter().map(SqlType::oid).chain([self.result.oid()])
+            .chain(outputs.iter().map(|(_, oid)| *oid))
+    }
+
     pub fn specialize<E>(
         &mut self,
         types: sql_types::postgres::polymorphic::PolymorphicTypes,
@@ -438,10 +447,15 @@ impl crate::Expr {
         Vec::new()
     }
 
-    pub fn needs_procedural_block(&self) -> bool {
-        matches!(self, Self::Call { sql: Some(def), .. }
-            if matches!(def.body, FunctionBody::Block { .. }))
-            || self.any_child(Self::needs_procedural_block)
+    pub fn requires_session_routine(&self) -> bool {
+        if let Self::Call { sql: Some(def), .. } = self {
+            match &def.body {
+                FunctionBody::Block { .. } | FunctionBody::SqlQuery { .. } => return true,
+                FunctionBody::Expression(body) if body.requires_session_routine() => return true,
+                _ => {}
+            }
+        }
+        self.any_child(Self::requires_session_routine)
     }
 
     pub fn contains_set_returning_call(&self) -> bool {

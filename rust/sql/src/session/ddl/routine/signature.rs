@@ -114,9 +114,6 @@ pub(super) fn parameters(
         .filter(|body| !body.language_c && !body.internal && !body.plpgsql);
     let allow_polymorphic = syntax.body.as_ref().is_none_or(|body| body.plpgsql);
     for (node, input, output) in syntax.parameter_types() {
-        // An internal function can name a shell before CREATE TYPE
-        // supplies its storage. Only a known implementation can supply
-        // the missing physical representation during body analysis.
         if syntax.args.len() == 1
             && syntax.body.as_ref().is_some_and(|body| {
                 body.internal && body.source == b"hashint4" && !body.returns_set
@@ -305,8 +302,6 @@ pub(super) fn returns(
     if array_signature && !polymorphic_sql && !polymorphic_block {
         return Err(sql_error::unsupported());
     }
-    // An omitted RETURNS clause points at the sole OUT parameter.
-    // Its type has already been resolved (and any %TYPE notice emitted).
     let implicit_output = matches!(body.outputs.as_slice(), [(_, node)] if node.span().start == body.result.span().start);
     let reference = if implicit_output {
         None

@@ -585,7 +585,16 @@ impl PhysicalExpr {
         evaluation: Evaluation<'_>,
     ) -> Result<EvalValue<'a>, Error> {
         match self.kind() {
-            PhysicalExprKind::Input(slot) => input(*slot, self.result_type()),
+            PhysicalExprKind::Input(slot) => {
+                let value = input(*slot, self.result_type())?;
+                let ty = self.result_type().base_type();
+                if ty.is_composite() || ty.record_element().is_some() {
+                    if let Some(bytes) = value.view()?.as_bytes()? {
+                        record::check_stored(bytes)?;
+                    }
+                }
+                Ok(value)
+            }
             PhysicalExprKind::Parameter { slot } => {
                 let value = parameters.get(*slot).ok_or(Error::MissingInput)?;
                 Ok(EvalValue::Shared(value, self.result_type()))
@@ -623,9 +632,7 @@ impl PhysicalExpr {
         let child = |expr: &'a Arc<Self>| -> Result<ScalarValue, Error> {
             let value = expr.eval(input, parameters, context, evaluation)?;
             let ty = expr.result_type().base_type();
-            if (ty.is_composite() || ty.record_element().is_some())
-                && ty != self.result_type().base_type()
-            {
+            if ty.is_composite() || ty.record_element().is_some() {
                 if let Some(bytes) = value.as_bytes()? {
                     record::check_stored(bytes)?;
                 }

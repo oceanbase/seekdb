@@ -62,7 +62,7 @@ pub trait StatementWriter {
 
     fn insert(&mut self, storage: &Self::Storage, row: &[ScalarValue], on_conflict_do_nothing: bool)
         -> Result<bool, Self::Error>;
-    fn order_deletes(&self, _storage: &Self::Storage, _rows: &mut [Row]) {}
+    fn order_deletes(&self, _storage: &Self::Storage, _rows: &mut [Row]) -> Result<(), Self::Error> { Ok(()) }
 
     fn delete(&mut self, storage: &Self::Storage, row: &[ScalarValue]) -> Result<bool, Self::Error>;
     fn update(
@@ -173,7 +173,7 @@ impl<W: StatementWriter> WriteState<'_, W> {
             }
             WriteOperation::Delete(input) => {
                 let (_, mut rows) = batch.images(input, writer, storage, parameters, eval, control)?;
-                writer.order_deletes(storage, &mut rows);
+                writer.order_deletes(storage, &mut rows)?;
                 let matched = rows.len() as u64;
                 let mut deleted = 0;
                 for row in rows {

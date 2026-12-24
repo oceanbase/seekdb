@@ -25,7 +25,7 @@ pub fn check_stored(bytes: &[u8]) -> Result<(), Error> {
         ));
         return Err(Error::Function(Box::new(report)));
     }
-    Ok(())
+    values::record::LayoutChange::check(bytes).map_err(Error::from)
 }
 
 fn parse(bytes: &[u8]) -> Result<Vec<Option<Vec<u8>>>, Error> {

@@ -608,12 +608,7 @@ impl Execution<'_> {
                         &current
                     }
                 };
-                let (short, long) = if source.len() <= target.len() {
-                    (source, target)
-                } else {
-                    (target, source)
-                };
-                if sql_spi::RecordLayouts::check(short, long).is_err() {
+                if sql_spi::RecordLayouts::check(source, target).is_err() {
                     let mut error = Diagnostic::error(
                         SqlState::OBJECT_NOT_IN_PREREQUISITE_STATE,
                         "assigned value is incompatible with the variable's type",

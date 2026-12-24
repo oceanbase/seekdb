@@ -632,6 +632,7 @@ impl Session {
                 if self.instance.engine().rollback_to_named(tx, name).is_ok() {
                     self.activity.cursors.get_mut().rollback_to(name);
                     self.database_renames.rollback_to(name);
+                    self.routine_records.get_mut().restore(name, true);
                     self.portals.restore(name, true);
                     self.deferred.rollback_to(name, &self.activity.constraints);
                     self.settings.restore_savepoint();
@@ -840,15 +841,7 @@ impl Session {
                 query.node = node;
             }
         }
-        let records = if let Statement::Select {
-            query,
-            explain: None,
-        } = &statement
-        {
-            record::RecordCasts::capture(self.read_access()?.resolver()?, query.node, true)?
-        } else {
-            Default::default()
-        };
+        let mut records = record::RecordCasts::default();
         let (mut parameters, columns) = match statement {
             Statement::Session(SessionCommand::Cursor(node)) if count == 0 => {
                 let columns = match node.cursor_command() {
@@ -881,7 +874,7 @@ impl Session {
             }
             Statement::Select { query, explain: Some(parser::query::ExplainFormat::Postgres(options)) } => {
                 let inputs = if query.node.requires_cte_materialization() {
-                    self.describe_writable_query(query, hints, count)?.0
+                    self.describe_writable_query(query, hints, count, &mut records)?.0
                 } else if let Some(node) = query.node.merge_read() {
                     plan_read(&self.read_access()?, crate::QuerySource { node, ..query }, hints, ScanParameters::Describe)?.parameter_types(count)
                 } else if query.node.as_query().is_none() {
@@ -895,11 +888,12 @@ impl Session {
                 (inputs, explain::plan_columns(options))
             }
             Statement::Select { query, explain: None } if query.node.requires_cte_materialization() => {
-                self.describe_writable_query(query, hints, count).map_err(|err| parsed.locate(err))?
+                self.describe_writable_query(query, hints, count, &mut records).map_err(|err| parsed.locate(err))?
             }
             Statement::Select { query, explain: None } => {
                 let plan = plan_read(&self.read_access()?, query, hints, ScanParameters::Describe)
                     .map_err(|err| parsed.locate(err))?;
+                records = record::RecordCasts::capture(self.read_access()?.resolver()?, &plan, true)?;
                 (plan.parameter_types(count), plan.columns().to_vec())
             }
             Statement::Write(write) if let Some(node) = write.node.merge_read() => {
@@ -908,7 +902,7 @@ impl Session {
                 (plan.parameter_types(count), Vec::new())
             }
             Statement::Write(write) if write.node.requires_cte_materialization() => {
-                self.describe_writable_query(write.into(), hints, count).map_err(|err| parsed.locate(err))?
+                self.describe_writable_query(write.into(), hints, count, &mut records).map_err(|err| parsed.locate(err))?
             }
             Statement::Write(write) => {
                 let access = self.read_access()?;
@@ -1014,7 +1008,7 @@ impl Session {
         self.reset_wait_limits();
         let point = (!failed_transaction && prepared.is_none()).then(|| PointRead::recognize(query)).flatten();
         if let Some(point) = point.filter(|point| !identify && self.point_reads.contains(*point, settings)) {
-            return self.execute_read(None, &mut emit, |access, cache| {
+            return self.execute_read(&mut emit, |access, cache| {
                 cache.compile(access, point, None, settings)
             });
         }
@@ -1260,7 +1254,7 @@ impl Session {
                             };
                             return self.emit_rows(rows, &mut emit);
                         }
-                        self.execute_read(Some(query.node), &mut emit, |access, _| {
+                        self.execute_read(&mut emit, |access, _| {
                             let (plan, _, choice) =
                                 prepared::plan(access, query, &statement.metadata, &values, false)?;
                             let values =
@@ -1292,6 +1286,11 @@ impl Session {
                 }
             }
             Statement::Session(SessionCommand::Deallocate(name)) => self.deallocate(name),
+            Statement::Session(SessionCommand::DiscardPlans) => {
+                self.point_reads = PointReads::default();
+                *self.routine_records.get_mut() = Default::default();
+                Ok(Reply::Command("DISCARD PLANS", None))
+            }
             Statement::Session(SessionCommand::DiscardTemp) => {
                 self.discard_temp()?;
                 Ok(Reply::Command("DISCARD TEMP", None))
@@ -1313,6 +1312,7 @@ impl Session {
                 self.point_reads = PointReads::default();
                 *self.sequences.get_mut() = Default::default();
                 self.temporary_locators.get_mut().clear();
+                *self.routine_records.get_mut() = Default::default();
                 Ok(Reply::DiscardAll(std::mem::take(&mut self.statements).into_keys().collect()))
             }
             Statement::Session(SessionCommand::DiscardSequences) => {
@@ -1440,11 +1440,11 @@ impl Session {
         let Some(Setting::Text(mode)) = self.settings.get(Key::PlanCacheMode) else { unreachable!() };
         let generic = mode == "force_generic_plan";
         let custom = mode == "force_custom_plan";
-        self.execute_read(Some(query.node), emit, |access, cache| {
+        self.execute_read(emit, |access, cache| {
             if let Some((metadata, _)) = prepared {
                 metadata
                     .records
-                    .validate(access.resolver()?, &metadata.columns)?;
+                    .validate(access.resolver()?, true)?;
             }
             if let Some(point) = point {
                 return cache.compile(access, point, Some(query), settings);
@@ -1512,7 +1512,6 @@ impl Session {
 
     fn execute_read(
         &mut self,
-        node: Option<&parser::Node>,
         emit: &mut impl FnMut(&[crate::SelectColumn], Vec<Vec<ScalarValue>>, ObjectNames<'_>) -> error::Result<()>,
         compile: impl Fn(&Access<'_>, &mut PointReads) -> error::Result<ReadExecution>,
     ) -> error::Result<Reply> {
@@ -1527,8 +1526,8 @@ impl Session {
                 choice.record();
             }
             let records =
-                if let Some(node) = node.filter(|_| execution.parts().0.requires_transaction) {
-                    record::RecordCasts::capture(access.resolver()?, node, false)?
+                if execution.parts().0.requires_transaction {
+                    record::RecordCasts::capture(access.resolver()?, execution.parts().0, false)?
                 } else {
                     Default::default()
                 };
@@ -2010,11 +2009,13 @@ impl Session {
                 self.deferred.savepoint(name, &self.activity.constraints);
                     self.activity.cursors.get_mut().savepoint(name);
                     self.database_renames.savepoint(name);
+                    self.routine_records.get_mut().savepoint(name);
                     self.settings.savepoint(name);
                 }
                 SavepointCommand::Rollback(name) => {
                     self.activity.cursors.get_mut().rollback_to(name);
                     self.database_renames.rollback_to(name);
+                    self.routine_records.get_mut().restore(name, true);
                     self.portals.restore(name, true);
                     self.deferred.rollback_to(name, &self.activity.constraints);
                     self.settings.rollback_to(name);
@@ -2028,6 +2029,7 @@ impl Session {
                 self.deferred.release(name, &self.activity.constraints);
                     self.activity.cursors.get_mut().release(name);
                     self.database_renames.release(name);
+                    self.routine_records.get_mut().restore(name, false);
                     self.settings.release(name);
                 }
             }
@@ -2078,6 +2080,7 @@ impl Session {
             self.activity.constraints = Default::default();
             let committed = result.is_ok() && !matches!(command, TransactionCommand::Rollback);
             self.activity.cursors.get_mut().end_transaction(committed);
+            self.routine_records.get_mut().finish(committed);
             self.settings.finish(committed);
             if let Err(error) = result {
                 let _ = self.instance.engine.abort(&tx);

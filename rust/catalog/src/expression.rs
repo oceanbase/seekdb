@@ -161,7 +161,7 @@ impl Check {
             virtuals.expand_row(&mut expanded);
             &expanded
         };
-        if expression.needs_procedural_block() {
+        if expression.requires_session_routine() {
             return Err(Error::UnsupportedConstraint);
         }
         Ok(Self {

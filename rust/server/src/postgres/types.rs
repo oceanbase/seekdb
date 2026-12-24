@@ -272,6 +272,7 @@ fn record_text<'a>(
     let element = encoding.base.record_element().and_then(sql_types::SqlType::composite);
     let ty = element.as_ref().unwrap_or(&encoding.base);
     if !ty.is_composite() && ty.record_fields().is_none() { return Ok(text.into()); }
+    values::record::LayoutChange::check(text.as_bytes()).map_err(|_| sql_error::datum_version_mismatch())?;
     let Some(names) = names else { return Ok(text.into()) };
     if encoding.record.get().is_none() {
         let types = names.record_types(ty)?;
@@ -300,7 +301,10 @@ fn format_record(
     zone: &dyn values::TimestampTimeZone,
 ) -> error::Result<String> {
     use sql_types::postgres::DateValue;
-    let fields = values::record::parse(text.as_bytes()).map_err(|_| sql_error::invalid_row())?;
+    let fields = values::record::parse(text.as_bytes()).map_err(|error| match error {
+            values::Error::DatumVersionMismatch => sql_error::datum_version_mismatch(),
+            _ => sql_error::invalid_row(),
+        })?;
     if fields.len() != types.len() { return Err(sql_error::invalid_row()); }
     let mut out = vec![b'('];
     for (i, (field, &oid)) in fields.into_iter().zip(types).enumerate() {

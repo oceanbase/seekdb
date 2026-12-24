@@ -63,6 +63,7 @@ impl Cursors for Invocation<'_, '_> {
         name: &str,
         id: u64,
         motion: parser::CursorMotion,
+        retain_layout: bool,
         receive: Option<&mut dyn FnMut(&[Column], Option<Row>, u64) -> error::Result<()>>,
     ) -> error::Result<u64> {
         if !self.session.portals.contains(name) {
@@ -71,6 +72,7 @@ impl Cursors for Invocation<'_, '_> {
                 name,
                 id,
                 motion,
+                retain_layout,
                 &env.access()?,
                 self.run.control,
             )?;

@@ -52,7 +52,7 @@ pub(in crate::session) fn plan(
 ) -> error::Result<(ReadPlan, Option<Box<Origins>>, PlanChoice)> {
     let types = Parameters::Prepared(&metadata.parameters);
     let resolver = access.resolver()?;
-    metadata.records.validate(resolver, &metadata.columns)?;
+    metadata.records.validate(resolver, true)?;
     let settings = access.settings.ok_or_else(sql_error::invalid_row)?.1;
     let Some(Value::Text(mode)) = settings.get(Key::PlanCacheMode) else {
         return Err(sql_error::invalid_row());

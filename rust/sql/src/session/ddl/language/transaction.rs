@@ -137,6 +137,7 @@ impl Invocation<'_, '_> {
         state.ended.set(true);
         *pending = DeferredChecks::default();
         session.activity.constraints.reset();
+        session.routine_records.borrow_mut().finish(commit);
         session
             .activity
             .cursors

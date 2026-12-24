@@ -86,6 +86,7 @@ impl From<values::Error> for FunctionError {
             values::Error::InvalidTemporal | values::Error::UnexpectedTimeZoneTransition => {
                 Self::InvalidTemporal
             }
+            values::Error::DatumVersionMismatch => Self::Function(Box::new(sql_error::datum_version_report())),
             values::Error::InvalidRow => Self::InvalidRow,
             values::Error::MissingInput => Self::MissingInput,
             values::Error::TypeMismatch => Self::TypeMismatch,
