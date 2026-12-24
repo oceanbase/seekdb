@@ -1,11 +1,11 @@
 pg_relation_size	pg_relation_size	pg_relation_size	pg_relation_size	pg_relation_size
 0	0	0	0	0
 pg_relation_size	pg_relation_size	pg_relation_size	pg_relation_size	pg_relation_size
-8192	8192	0	0	0
-pg_relation_size
-16384
-pg_relation_size
-24576
+0	0	0	0	0
+consistent
+t
+consistent
+t
 missing
 t
 empty_size

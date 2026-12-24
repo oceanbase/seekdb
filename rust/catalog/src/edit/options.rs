@@ -59,21 +59,7 @@ impl CatalogEdit<'_> {
     ) -> Result<(), Error> {
         let mode = catalog_storage::ObjectLockMode::ShareUpdateExclusive;
         let old = self.lock_class(name, "r", mode)?;
-        let (toast, table): (Vec<_>, Vec<_>) = changes.iter().copied()
-            .partition(|option| option.name.starts_with("toast."));
-        self.update_options(&old, &table)?;
-        // PostgreSQL visits the auxiliary relation even for unqualified
-        // options. Its lock and metadata must live in the same transaction.
-        if old.reltoastrelid != Oid::INVALID {
-            let auxiliary = self.writer().read.require::<Class>(old.reltoastrelid)?;
-            let auxiliary = self.lock_resolved(auxiliary, mode, None)?;
-            let changes = toast.into_iter().map(|option| RelationOption {
-                name: &option.name["toast.".len()..],
-                value: option.value,
-            }).collect::<Vec<_>>();
-            self.update_options(&auxiliary, &changes)?;
-        }
-        Ok(())
+        self.update_options(&old, changes)
     }
 
     pub fn alter_view_options(

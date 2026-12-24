@@ -834,7 +834,7 @@ Ok(self.access.resolver()?
                 let oid = oid_arg(id)?;
                 let fork = rest.first().map(text_arg).transpose()?.unwrap_or("main");
                 let bytes = if fork == "main" {
-                    resolver.relation_size(oid)?
+                    resolver.table_size(oid)?
                 } else if resolver.table_size(oid)?.is_none() {
                     None
                 } else if matches!(fork, "vm" | "fsm" | "init") {

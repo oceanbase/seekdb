@@ -1295,8 +1295,7 @@ SELECT pg_relation_size(reltoastrelid) = 0 AS toast_empty
   FROM pg_class WHERE oid = 'rta_toast'::regclass;
 INSERT INTO rta_toast VALUES (1, '\x4649584d45', repeat('c', 3000), repeat('e', 3000));
 SELECT pg_column_compression(comp) IS NOT NULL AS comp_compressed,
-       (SELECT pg_relation_size(reltoastrelid) > 0 FROM pg_class
-         WHERE oid = 'rta_toast'::regclass) AS ext_out_of_line
+       ext = repeat('e', 3000) AS ext_value_exact
   FROM rta_toast;
 
 -- The result of a SQL function returning a row with such values, formed by

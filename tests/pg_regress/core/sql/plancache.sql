@@ -180,7 +180,7 @@ deallocate pstmt_def_insert;
 
 -- Test plan_cache_mode
 
-create table test_mode (a int) with (autovacuum_enabled = false);
+create table test_mode (a int);
 insert into test_mode select 1 from generate_series(1,1000) union all select 2;
 
 -- ANALYZE before creating the index. CREATE INDEX scans the table, which may

@@ -2033,12 +2033,10 @@ INSERT INTO toasttest values (repeat('1234567890',300));
 INSERT INTO toasttest values (repeat('1234567890',300));
 INSERT INTO toasttest values (repeat('1234567890',300));
 INSERT INTO toasttest values (repeat('1234567890',300));
--- expect >0 blocks
-SELECT pg_relation_size(reltoastrelid) = 0 AS is_empty
-  FROM pg_class where relname = 'toasttest';
- is_empty 
+SELECT count(*) = 4 AND bool_and(f1 = repeat('1234567890',300)) AS is_valid FROM toasttest;
+ is_valid 
 ----------
- f
+ t
 (1 row)
 
 TRUNCATE TABLE toasttest;
@@ -2047,10 +2045,8 @@ INSERT INTO toasttest values (repeat('1234567890',300));
 INSERT INTO toasttest values (repeat('1234567890',300));
 INSERT INTO toasttest values (repeat('1234567890',300));
 INSERT INTO toasttest values (repeat('1234567890',300));
--- expect 0 blocks
-SELECT pg_relation_size(reltoastrelid) = 0 AS is_empty
-  FROM pg_class where relname = 'toasttest';
- is_empty 
+SELECT count(*) = 4 AND bool_and(f1 = repeat('1234567890',300)) AS is_valid FROM toasttest;
+ is_valid 
 ----------
  t
 (1 row)

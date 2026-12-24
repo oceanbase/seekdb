@@ -7,7 +7,7 @@ ALTER TABLE links ADD CONSTRAINT positive CHECK(id>0) NOT VALID;
 SET lock_timeout='300ms';
 --switch default
 BEGIN;
-ALTER TABLE links SET (fillfactor=80), VALIDATE CONSTRAINT positive;
+ALTER TABLE links SET (toast_tuple_target=512), VALIDATE CONSTRAINT positive;
 --switch other
 INSERT INTO links VALUES(1);
 --switch default
@@ -28,7 +28,7 @@ COMMIT;
 INSERT INTO links VALUES(3);
 --switch default
 BEGIN;
-ALTER TABLE links ADD COLUMN more int, SET (fillfactor=90);
+ALTER TABLE links ADD COLUMN more int, SET (toast_tuple_target=256);
 --switch other
 --error 55P03
 SELECT id FROM links;

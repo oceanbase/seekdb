@@ -50,7 +50,6 @@ impl Session {
                         }
                         // Rows never have implicit OIDs. This command still requires
                         // a real relation with the definition lock held.
-                        Cmd::WithoutOids => {}
                         Cmd::SetPersistence(unlogged) => {
                             if root { plan.set_persistence(locked, unlogged)?; }
                         }
