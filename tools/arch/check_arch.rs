@@ -480,8 +480,15 @@ fn check_library(
     Ok(())
 }
 
-// The checker consumes a particular version of rustdoc JSON.
-fn install() -> Result<(), Box<dyn Error>> {
+// Even for a pinned nightly, `rustup toolchain install` contacts the distribution server.
+fn ensure_nightly() -> Result<(), Box<dyn Error>> {
+    let rustdoc = Command::new("rustup")
+        .args(["run", NIGHTLY, "rustdoc", "--version"])
+        .output()?;
+    if rustdoc.status.success() {
+        return Ok(());
+    }
+
     let status = Command::new("rustup")
         .args([
             "toolchain",
@@ -495,6 +502,12 @@ fn install() -> Result<(), Box<dyn Error>> {
     if !status.success() {
         return Err(format!("installing {NIGHTLY} failed ({status})").into());
     }
+    Ok(())
+}
+
+// The checker consumes a particular version of rustdoc JSON.
+fn install() -> Result<(), Box<dyn Error>> {
+    ensure_nightly()?;
     let status = Command::new("cargo")
         .args([
             "install",
