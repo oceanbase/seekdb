@@ -331,12 +331,12 @@ mod tests {
         assert_eq!(plan.len(), 3);
         assert!(plan[0].operation == Op::Column && plan[0].value == b"c1");
         assert!(plan[1].operation == Op::Integer && plan[1].integer == 2);
-        assert!(plan[2].operation == Op::Call && plan[2].value == b"substr");
+        assert!(plan[2].operation == Op::Call && plan[2].value == b"substring");
     }
 
     #[test]
     fn compiles_explicit_key_columns_in_schema_order() {
-        let plan = program(b"`tenant`, `bucket`", true);
+        let plan = program(br#""tenant", "bucket""#, true);
         assert_eq!(plan.len(), 3);
         assert_eq!(plan[0].value, b"tenant");
         assert_eq!(plan[1].value, b"bucket");

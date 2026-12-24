@@ -1,0 +1,12 @@
+op	item	amount
+DELETE	1	2
+op	item	amount
+UPDATE	2	11
+op	item	amount
+INSERT	3	4
+k	qty
+2	11
+3	4
+k	qty
+1	2
+2	8

@@ -430,14 +430,16 @@ impl TabletMemory {
     /// A command can reenter SQL while holding its own transaction's
     /// row lock. Check both live and frozen chains, including tombstones,
     /// but ignore versions undone by an inner subtransaction.
-    pub(crate) fn changed_by_owner(&self, tablet: TabletId, key: &[u8], owner: TxId, after: u64) -> bool {
+    pub(crate) fn changed_by_owner(
+        &self, tablet: TabletId, key: &[u8], owner: TxId, after: u64, matches: impl Fn(bool) -> bool,
+    ) -> bool {
         let tables = self.0.read().unwrap();
         let Some(table) = tables.get(&tablet) else { return false };
         let rows = table.read();
         for chain in rows.lookup(key) {
             if chain.lock().unwrap().iter().rev().any(|version| {
                 version.sequence > after && version.visibility.id() == owner
-                    && !version.visibility.is_undone(version.sequence)
+                    && !version.visibility.is_undone(version.sequence) && matches(version.is_present())
             }) {
                 return true;
             }

@@ -12,8 +12,6 @@ samples	samples
 samples_pkey	samples_pkey
 mismatches
 0
-allow_system_table_mods
-off
 id	note
 a	ok
 relname

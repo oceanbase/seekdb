@@ -2,7 +2,7 @@
 CREATE TABLE held(id INT PRIMARY KEY);
 INSERT INTO held VALUES(1);
 --connect observer
-SET ob_trx_lock_timeout=150000;
+SET lock_timeout='150ms';
 --switch default
 BEGIN;
 ALTER TABLE held ADD COLUMN transient INT;

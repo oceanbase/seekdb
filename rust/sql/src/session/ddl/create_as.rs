@@ -256,7 +256,7 @@ impl Session {
         let tx = access.owner.ok_or_else(sql_error::invalid_row)?;
         let engine = self.instance.engine();
         let statement = engine.begin_statement(tx)?;
-        let place = self.heap_placement(engine, tx, table)?;
+        let temporary_id = self.temporary_row_id(engine, tx, table)?;
         let mut writer = row_store::RowWriter::new(engine.statement_writes(tx, &statement))
             .as_role(self.execution_settings().current_user());
         let mut count = 0;
@@ -269,10 +269,10 @@ impl Session {
             let control = metrics.map(|m| executor::ExecContext::default().with_metrics(m)).unwrap_or_default();
             plan.execute(values, access, control, eval, |mut batches| {
                 while let Some(batch) = batches.next_batch(NonZeroUsize::new(128).unwrap())? {
-                    if place.is_none() { writer.reserve_hidden_ids(table.leaf()?.base.tablet, batch.len())?; }
+                    if temporary_id.is_none() { writer.reserve_hidden_ids(table.leaf()?.base.tablet, batch.len())?; }
                     for mut row in batch {
                         row.insert(0, ScalarValue::NULL);
-                        writer.insert_returning_key(table.leaf()?, &row, place.as_ref().map(|f| f as &_))?;
+                        writer.insert_returning_key(table.leaf()?, &row, temporary_id.as_ref().map(|f| f as &_))?;
                         count += 1;
                     }
                 }

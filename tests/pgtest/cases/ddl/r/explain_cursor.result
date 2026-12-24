@@ -1,0 +1,9 @@
+QUERY PLAN
+ProjectSet
+  ->  Result
+count
+0
+QUERY PLAN
+Result
+n
+42

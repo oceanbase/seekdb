@@ -148,6 +148,7 @@ impl QueryHandler {
                 return Err(error);
             }
         };
+        let format = i8::from(request.binary());
         let Some(columns) = request.input_columns() else {
             let mut spool = Export(BufWriter::new(file));
             let export = session.copy_to(request, &mut spool).map_err(errors::query_error)?;
@@ -158,7 +159,7 @@ impl QueryHandler {
                 output.notice(notice).map_err(errors::query_error)?;
             }
             let columns = i16::try_from(export.columns).map_err(|_| unexpected())?;
-            output.send(&CopyOutResponse::new(0, columns, vec![0; export.columns]))
+            output.send(&CopyOutResponse::new(format, columns, vec![i16::from(format); export.columns]))
                 .map_err(errors::query_error)?;
             let mut buffer = vec![0; 64 * 1024];
             loop {
@@ -184,7 +185,7 @@ impl QueryHandler {
             remainder: None,
         });
         Ok(Response::CopyIn(CopyResponse::new(
-            0,
+            format,
             columns,
             stream::empty(),
         )))

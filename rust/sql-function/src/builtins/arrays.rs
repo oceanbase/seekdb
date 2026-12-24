@@ -25,7 +25,10 @@ fn failure(state: SqlState, message: impl Into<String>) -> Error {
     Error::Function(Box::new(Diagnostic::error(state, message.into())))
 }
 
-fn read(call: &FunctionCall<'_>, i: usize) -> Result<Array, Error> {
+pub(super) fn read(call: &FunctionCall<'_>, i: usize) -> Result<Array, Error> {
+    if call.value(i)?.is_empty_vector() {
+        return Ok(Array { dimensions: vec![ArrayDimension { lower: 1, len: 0 }], elements: Vec::new() });
+    }
     let ty = call.argument_type(i)?.base_type().oid();
     Array::parse(&call.text(i)?, ty).ok_or(Error::InvalidText)
 }

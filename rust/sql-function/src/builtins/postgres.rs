@@ -219,8 +219,7 @@ pub(crate) fn array(call: &FunctionCall<'_>) -> Result<ScalarValue, Error> {
         _ => {}
     }
     let ty = call.argument_type(0)?.base_type().oid();
-    let literal = call.text(0)?;
-    let array = Array::parse(&literal, ty).ok_or(Error::InvalidText)?;
+    let array = super::arrays::read(call, 0)?;
     if matches!(op, ArrayLength | ArrayUpper) {
         let dim = right.as_i64()?.and_then(|n| n.checked_sub(1))
             .and_then(|n| array.dimensions.get(n as usize));

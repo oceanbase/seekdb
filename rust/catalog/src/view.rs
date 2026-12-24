@@ -194,7 +194,7 @@ system_views! {
         ("datid", Oid::OID, false), ("datname", Oid::NAME, false), ("pid", Oid::INT4, false),
         ("usesysid", Oid::OID, false), ("usename", Oid::NAME, false),
         ("wait_event_type", Oid::TEXT, true), ("wait_event", Oid::TEXT, true),
-        ("state", Oid::TEXT, true), ("query", Oid::TEXT, true),
+        ("state", Oid::TEXT, true), ("query_id", Oid::INT8, true), ("query", Oid::TEXT, true),
         ("backend_type", Oid::TEXT, false),
     ];
     UserMappings 12094 "pg_user_mappings" 12096 11 [

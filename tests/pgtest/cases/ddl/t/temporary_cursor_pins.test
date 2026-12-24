@@ -1,28 +1,30 @@
 --disable_query_log
-set temp_buffers = 100;
 begin;
 create temp table buffered(k int, b text);
 insert into buffered select generate_series(1, 3600),repeat('j',200);
 --delimiter //
-create function pin_pages(lo int, hi int) returns void language plpgsql as $$
+create function open_cursors(lo int, hi int) returns void language plpgsql as $$
 declare
  cur text;
 begin
  for p in lo..hi loop
    cur := 'buf_'||p;
-   execute format('declare %I cursor for select k from buffered where _rowid >= %s',cur,1+p*34);
+   execute format('declare %I cursor for select k from buffered where _rowid between %s and %s',cur,1+p*35,3+p*35);
    execute 'fetch next from '||cur;
  end loop;
 end;$$//
 --delimiter ;
-select pin_pages(0, 1);
+select open_cursors(0, 1);
 fetch next from buf_1;
 savepoint s;
---error 53000
-select pin_pages(2, 101);
+select open_cursors(2, 101);
+fetch next from buf_101;
+rollback to s;
+--error 34000
+fetch next from buf_101;
 rollback to s;
 fetch next from buf_1;
-select pin_pages(2, 4);
+select open_cursors(2, 4);
 --error 55006
 truncate buffered;
 rollback to s;

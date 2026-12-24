@@ -80,6 +80,10 @@ pub fn flush_coverage(db: &StorageEngine, id: TabletId) -> Option<u64> {
         .map(|root| root.through)
 }
 
+pub fn has_uncovered_redo(db: &StorageEngine, id: TabletId) -> bool {
+    db.engine.tablets_requiring_coverage().unwrap().contains(&id)
+}
+
 pub fn tablet_ids(db: &StorageEngine) -> Vec<TabletId> {
     db.tablets
         .pin_all()

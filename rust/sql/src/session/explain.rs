@@ -30,7 +30,7 @@ pub(super) fn options(format: parser::query::ExplainFormat) -> error::Result<par
     use parser::query::ExplainFormat;
     match format {
         ExplainFormat::Postgres(options) => Ok(options),
-        ExplainFormat::Access | ExplainFormat::Extended => Err(sql_error::unsupported()),
+        ExplainFormat::Access => Err(sql_error::unsupported()),
     }
 }
 

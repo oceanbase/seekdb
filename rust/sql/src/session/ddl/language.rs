@@ -91,8 +91,10 @@ impl Session {
             let name = resolver.function_scan_name(oid, false)?;
             let block = resolver.block_function(oid)?;
             let local;
-            let settings = if block.definer || block.errors_only {
-                local = RefCell::new(Some(Box::new(self.invocation_settings(access, &block)?)));
+            let parent = settings;
+            let scoped = block.definer || !block.config.is_empty();
+            let settings = if scoped {
+                local = RefCell::new(Some(Box::new(self.invocation_settings(access, &block, current.as_deref().unwrap_or(caller))?)));
                 &local
             } else {
                 settings
@@ -155,7 +157,13 @@ impl Session {
                 ),
             ));
             self.notices.borrow_mut().extend(notices.0);
-            match result? {
+            let result = result?;
+            if scoped {
+                let mut updated = settings.take().ok_or_else(sql_error::invalid_row)?;
+                updated.exit_function();
+                parent.replace(Some(updated));
+            }
+            match result {
                 sql_spi::Returned::Value(value) => Ok(value),
                 sql_spi::Returned::Trigger(_) => Err(sql_error::invalid_row()),
             }

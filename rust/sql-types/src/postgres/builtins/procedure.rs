@@ -630,6 +630,7 @@ macro_rules! builtin_procedures {
             PG_AVAILABLE_EXTENSIONS = 3082: pg_available_extensions() -> RECORD, null Strict, Stable, Always, scalar(session), implementation Implementation::Session(SessionFunction::AvailableExtensions);
             GENERATE_SUBSCRIPTS = 1192: generate_subscripts(ANYARRAY, INT4) -> INT4, null Strict, Immutable, Always, scalar(session), implementation Implementation::Session(SessionFunction::GenerateSubscripts(Oid::ANYARRAY));
             GENERATE_SUBSCRIPTS_REVERSE = 1191: generate_subscripts(ANYARRAY, INT4, BOOL) -> INT4, null Strict, Immutable, Always, scalar(session), implementation Implementation::Session(SessionFunction::GenerateSubscripts(Oid::ANYARRAY));
+            INFORMATION_EXPAND_ARRAY = 13458: _pg_expandarray(ANYARRAY) -> RECORD, null Strict, Immutable, Always, scalar(session), implementation Implementation::Session(SessionFunction::ExpandArray(Oid::ANYARRAY));
             UNNEST = 2331: unnest(ANYARRAY) -> ANYELEMENT, null Strict, Immutable, Always, scalar(session), implementation Implementation::Session(SessionFunction::Unnest(Oid::ANYARRAY));
             CURRENT_SCHEMAS = 1403: current_schemas(BOOL) -> NAME_ARRAY, null Strict, Stable, Always, scalar(session), implementation Implementation::Session(SessionFunction::CurrentSchemas);
             RECORD_IMAGE_EQ = 3181: record_image_eq(RECORD, RECORD) -> BOOL, null Strict, Immutable, Propagate, scalar(record_image), operator 3188 "*=";
@@ -776,6 +777,7 @@ macro_rules! builtin_procedures {
             QUOTE_NULLABLE_ANYELEMENT = 1290: quote_nullable(ANYELEMENT) -> TEXT, null CalledOnNullInput, Stable, Never, scalar(session), implementation Implementation::Session(SessionFunction::QuoteNullableAny);
             QUOTE_LITERAL_ANYELEMENT = 1285: quote_literal(ANYELEMENT) -> TEXT, null Strict, Stable, Always, scalar(session), implementation Implementation::Session(SessionFunction::QuoteLiteralAny);
             QUOTE_LITERAL_TEXT = 1283: quote_literal(TEXT) -> TEXT, null Strict, Immutable, Always, scalar(session), implementation Implementation::Session(SessionFunction::QuoteLiteral);
+            PG_SHOW_ALL_SETTINGS = 2084: pg_show_all_settings() -> RECORD, null Strict, Stable, Always, scalar(session), implementation Implementation::Session(SessionFunction::ShowAllSettings);
             PG_OPTIONS_TO_TABLE = 2289: pg_options_to_table(TEXT_ARRAY) -> RECORD, null Strict, Stable, Always, scalar(session), implementation Implementation::Session(SessionFunction::OptionsToTable);
             PG_GET_FUNCTIONDEF = 2098: pg_get_functiondef(OID) -> TEXT, null Strict, Stable, Always, scalar(session), implementation Implementation::Session(SessionFunction::FunctionDefinition);
             PG_PARTITION_ANCESTORS = 3425: pg_partition_ancestors(REGCLASS) -> REGCLASS, null Strict, Volatile, Always, scalar(session), implementation Implementation::Session(SessionFunction::PartitionAncestors);
@@ -1276,6 +1278,7 @@ macro_rules! builtin_procedures {
             CEIL_NUMERIC = 1711: ceil(NUMERIC) -> NUMERIC, null Strict, Immutable, Propagate, scalar(ceil);
             FLOOR_NUMERIC = 1712: floor(NUMERIC) -> NUMERIC, null Strict, Immutable, Propagate, scalar(floor);
             SQRT_NUMERIC = 1730: sqrt(NUMERIC) -> NUMERIC, null Strict, Immutable, Propagate, scalar(square_root);
+            NUMERIC_SQRT = 1731: numeric_sqrt(NUMERIC) -> NUMERIC, null Strict, Immutable, Propagate, scalar(square_root);
             CEILING_NUMERIC = 2167: ceiling(NUMERIC) -> NUMERIC, null Strict, Immutable, Propagate, scalar(ceil);
             CEIL_FLOAT8 = 2308: ceil(FLOAT8) -> FLOAT8, null Strict, Immutable, Propagate, scalar(ceil);
             FLOOR_FLOAT8 = 2309: floor(FLOAT8) -> FLOAT8, null Strict, Immutable, Propagate, scalar(floor);
@@ -1776,6 +1779,8 @@ macro_rules! builtin_procedures {
             INT4_MUL_CASH = 862: int4_mul_cash(INT4, MONEY) -> MONEY, null Strict, Immutable, Always, scalar(cash), operator 917 "*";
             INT2_MUL_CASH = 863: int2_mul_cash(INT2, MONEY) -> MONEY, null Strict, Immutable, Always, scalar(cash), operator 918 "*";
             ACLINSERT = 1035: aclinsert(ACLITEM_ARRAY, ACLITEM) -> ACLITEM_ARRAY, null Strict, Immutable, Always, declaration_only, operator 966 "+";
+            ACLCONTAINS = 1037: aclcontains(ACLITEM_ARRAY, ACLITEM) -> BOOL, null Strict, Immutable, Propagate, scalar(session), implementation Implementation::Session(SessionFunction::AclContains), operator 968 "@>";
+            ACLEXPLODE = 1689: aclexplode(ACLITEM_ARRAY) -> RECORD, null Strict, Stable, Always, scalar(session), implementation Implementation::Session(SessionFunction::AclExplode);
             ACLREMOVE = 1036: aclremove(ACLITEM_ARRAY, ACLITEM) -> ACLITEM_ARRAY, null Strict, Immutable, Always, declaration_only, operator 967 "-";
             DATE_PL_INTERVAL = 2071: date_pl_interval(DATE, INTERVAL) -> TIMESTAMP, null Strict, Immutable, Always, scalar(date_pl_interval), operator 1076 "+";
             DATE_MI_INTERVAL = 2072: date_mi_interval(DATE, INTERVAL) -> TIMESTAMP, null Strict, Immutable, Always, scalar(date_mi_interval), operator 1077 "-";

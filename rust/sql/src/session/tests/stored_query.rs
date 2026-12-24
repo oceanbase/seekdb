@@ -50,7 +50,7 @@ fn store(instance: &Instance, sql: &[u8]) -> Result<Vec<u8>, codec::Error<catalo
     let lookup = Sources(Binder::simple(resolver), resolver);
     let parsed = parse(
         sql,
-        SqlMode { postgres: true, ansi_quotes: true, ..SqlMode::default() },
+        SqlMode::default(),
         ParseMode::Sql,
         StackBounds {
             low: 0,

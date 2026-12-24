@@ -199,7 +199,7 @@ fn input_description(raw: Option<&[u8]>) -> String {
     raw.map_or_else(|| "null input".into(), |v| format!(r#""{}""#, String::from_utf8_lossy(v)))
 }
 
-fn check_input(field: &super::Field, value: &ScalarValue, eval: scalar::EvalContext<'_>) -> error::Result<()> {
+pub(super) fn check_input(field: &super::Field, value: &ScalarValue, eval: scalar::EvalContext<'_>) -> error::Result<()> {
     let calls = |function, args: &[ScalarValue]| {
         Ok(eval.functions.services.call(function, args).map_err(scalar::Error::from)?)
     };
@@ -215,7 +215,7 @@ fn check_input(field: &super::Field, value: &ScalarValue, eval: scalar::EvalCont
     Ok(())
 }
 
-fn input_value(
+pub(super) fn input_value(
     field: &super::Field, resolver: catalog::Resolver<'_, '_>, data: Option<Vec<u8>>,
 ) -> error::Result<ScalarValue> {
     let Some(data) = data else { return Ok(ScalarValue::NULL) };

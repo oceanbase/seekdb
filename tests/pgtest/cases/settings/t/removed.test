@@ -2,12 +2,22 @@
 --error 42704
 ALTER SYSTEM SET _enable_parallel_ddl=false;
 --error 42704
+ALTER SYSTEM SET memory_budget='1G';
+--error 42601
 SET GLOBAL memory_budget='1G';
 --error 42704
 SET SESSION time_zone='+00:00';
 --error 42704
+SHOW sql_mode;
+--error 42601
 SELECT @@global.sql_mode;
+--error 42601
 SHOW VARIABLES LIKE 'time_zone';
+--error 42704
+SHOW VARIABLES;
+--error 42601
+SET SESSION TRANSACTION READ ONLY;
+--error 42601
 SHOW GLOBAL VARIABLES LIKE 'memory_budget';
 
 --expect_start_error init usage:

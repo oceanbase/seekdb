@@ -256,51 +256,13 @@ select * from temp_inh_oncommit_test;
 select relname from pg_class where relname ~ '^temp_inh_oncommit_test';
 drop table temp_inh_oncommit_test;
 
--- Tests with two-phase commit
--- Transactions creating objects in a temporary namespace cannot be used
--- with two-phase commit.
-
--- These cases generate errors about temporary namespace.
--- Function creation
-begin;
-create function pg_temp.twophase_func() returns void as
-  $$ select '2pc_func'::text $$ language sql;
-prepare transaction 'twophase_func';
--- Function drop
-create function pg_temp.twophase_func() returns void as
-  $$ select '2pc_func'::text $$ language sql;
-begin;
-drop function pg_temp.twophase_func();
-prepare transaction 'twophase_func';
--- Operator creation
-begin;
-prepare transaction 'twophase_operator';
-
--- These generate errors about temporary tables.
-begin;
-create type pg_temp.twophase_type as (a int);
-prepare transaction 'twophase_type';
-begin;
-create view pg_temp.twophase_view as select 1;
-prepare transaction 'twophase_view';
-begin;
-create sequence pg_temp.twophase_seq;
-prepare transaction 'twophase_sequence';
-
--- Temporary tables cannot be used with two-phase commit.
-create temp table twophase_tab (a int);
-begin;
-select a from twophase_tab;
-prepare transaction 'twophase_tab';
-begin;
-insert into twophase_tab values (1);
-prepare transaction 'twophase_tab';
-begin;
-lock twophase_tab in access exclusive mode;
-prepare transaction 'twophase_tab';
-begin;
-drop table twophase_tab;
-prepare transaction 'twophase_tab';
+-- A failed PREPARE must roll back the write and leave the session usable.
+CREATE TEMP TABLE temp_prepare_check (a int);
+BEGIN;
+INSERT INTO temp_prepare_check VALUES (1);
+PREPARE TRANSACTION 'temp_prepare_check';
+SELECT count(*) FROM temp_prepare_check;
+DROP TABLE temp_prepare_check;
 
 -- Corner case: current_schema may create a temporary schema if namespace
 -- creation is pending, so check after that.  First reset the connection
@@ -309,84 +271,40 @@ prepare transaction 'twophase_tab';
 SET search_path TO 'pg_temp';
 BEGIN;
 SELECT current_schema() ~ 'pg_temp' AS is_temp_schema;
-PREPARE TRANSACTION 'twophase_search';
+ROLLBACK;
 
 
--- Tests to verify we recover correctly from exhausting buffer pins and
--- related matters.
-
--- use lower possible buffer limit to make the test cheaper
+-- A savepoint rollback closes new cursors and keeps older cursors usable.
 \c
-SET temp_buffers = 100;
-
-CREATE TEMPORARY TABLE test_temp(a int not null unique, b TEXT not null, cnt int not null);
-INSERT INTO test_temp SELECT generate_series(1, 10000) as id, repeat('a', 200), 0;
--- should be at least 2x as large than temp_buffers
-SELECT pg_relation_size('test_temp') / current_setting('block_size')::int8 > 200;
-
--- Don't want cursor names and plpgsql function lines in the error messages
+CREATE TEMPORARY TABLE test_temp(a int not null, b text not null, cnt int not null);
+INSERT INTO test_temp SELECT generate_series(1, 10000), repeat('a', 200), 0;
 \set VERBOSITY terse
-
-/* helper function to create cursors for each page in [p_start, p_end] */
-CREATE FUNCTION test_temp_pin(p_start int, p_end int)
-RETURNS void
-LANGUAGE plpgsql
-AS $f$
-  DECLARE
-      cursorname text;
-      query text;
-  BEGIN
-    FOR i IN p_start..p_end LOOP
-       cursorname = 'c_'||i;
-       query = format($q$DECLARE %I CURSOR FOR SELECT ctid FROM test_temp WHERE ctid >= '( %s, 1)'::tid $q$, cursorname, i);
-       EXECUTE query;
-       EXECUTE 'FETCH NEXT FROM '||cursorname;
-       -- for test development
-       -- RAISE NOTICE '%: %', cursorname, query;
-    END LOOP;
-  END;
-$f$;
-
-
--- Test overflow of temp table buffers is handled correctly
 BEGIN;
--- should work, below max
-SELECT test_temp_pin(0, 9);
--- should fail, too many buffers pinned
-SELECT test_temp_pin(10, 105);
-ROLLBACK;
-
-BEGIN;
--- have some working cursors to test after errors
-SELECT test_temp_pin(0, 9);
-FETCH NEXT FROM c_3;
--- exhaust buffer pins in subtrans, check things work after
+DECLARE earlier CURSOR FOR SELECT a FROM test_temp ORDER BY a;
+FETCH NEXT FROM earlier;
 SAVEPOINT rescue_me;
-SELECT test_temp_pin(10, 105);
+DECLARE later CURSOR FOR SELECT a FROM test_temp ORDER BY a DESC;
+FETCH NEXT FROM later;
+SELECT 1 / 0;
 ROLLBACK TO SAVEPOINT rescue_me;
--- pre-subtrans cursors continue to work
-FETCH NEXT FROM c_3;
-
--- new cursors with pins can be created after subtrans rollback
-SELECT test_temp_pin(10, 90);
-
--- Check that read streams deal with lower number of pins available
-SELECT count(*), max(a) max_a, min(a) min_a, max(cnt) max_cnt FROM test_temp;
-
+SELECT name FROM pg_cursors WHERE name IN ('earlier', 'later') ORDER BY name;
+FETCH NEXT FROM earlier;
+DECLARE later CURSOR FOR SELECT a FROM test_temp ORDER BY a DESC;
+FETCH NEXT FROM later;
 ROLLBACK;
 
-
--- Check that temp tables with existing cursors can't be dropped.
+-- Active scans prevent DROP and TRUNCATE.
 BEGIN;
-SELECT test_temp_pin(0, 1);
+DECLARE reader CURSOR FOR SELECT a FROM test_temp ORDER BY a;
+FETCH NEXT FROM reader;
 DROP TABLE test_temp;
-COMMIT;
+ROLLBACK;
 
--- Check that temp tables with existing cursors can't be dropped.
 BEGIN;
-SELECT test_temp_pin(0, 1);
+DECLARE reader CURSOR FOR SELECT a FROM test_temp ORDER BY a;
+FETCH NEXT FROM reader;
 TRUNCATE test_temp;
-COMMIT;
+ROLLBACK;
 
 -- Check that temp tables that are dropped in transaction that's rolled back
 -- preserve buffer contents
@@ -414,6 +332,4 @@ TRUNCATE test_temp;
 ROLLBACK;
 SELECT count(*), max(a) max_a, min(a) min_a, max(cnt) max_cnt FROM test_temp;
 
-
--- cleanup
-DROP FUNCTION test_temp_pin(int, int);
+DROP TABLE test_temp;

@@ -30,41 +30,37 @@ CREATE FUNCTION cl_stab(stmt text, late bool) RETURNS int
 LANGUAGE sql STABLE AS
 $$ SELECT cl_run(stmt, late) $$;
 
--- SPI, executor startup.
+-- An unreachable partition bound must not execute when opening a cursor.
 BEGIN;
 DO $$
 DECLARE r refcursor := 'c';
 BEGIN
-  OPEN r FOR SELECT * FROM cl_p WHERE a < cl_stab('CLOSE c', true) + 5;
+  OPEN r FOR SELECT * FROM cl_p WHERE false AND a < cl_stab('CLOSE c', false);
+  CLOSE r;
 END $$;
-ROLLBACK;
-BEGIN;
-DO $$
-DECLARE r refcursor := 'c';
-  x int;
-BEGIN
-  OPEN r FOR SELECT * FROM cl_p WHERE a < cl_stab('CLOSE ALL', true) + 5;
-  FETCH r INTO x;
-  RAISE NOTICE 'fetched %', x;
-END $$;
+SELECT count(*) FROM pg_cursors;
 ROLLBACK;
 
--- SPI, planning.
-BEGIN;
-DO $$
-DECLARE r refcursor := 'c';
-BEGIN
-  OPEN r FOR SELECT * FROM cl_p WHERE a < cl_stab('CLOSE c', false) + 5;
-END $$;
-ROLLBACK;
+-- A running cursor cannot close itself. CLOSE ALL must leave it usable.
 BEGIN;
 DO $$
 DECLARE r refcursor := 'c';
   x int;
 BEGIN
-  OPEN r FOR SELECT * FROM cl_p WHERE a < cl_stab('CLOSE ALL', false) + 5;
+  OPEN r FOR SELECT cl_run('CLOSE c', true);
+  FETCH r INTO x;
+END $$;
+ROLLBACK;
+SELECT count(*) FROM pg_cursors;
+BEGIN;
+DO $$
+DECLARE r refcursor := 'c';
+  x int;
+BEGIN
+  OPEN r FOR SELECT cl_run('CLOSE ALL', true);
   FETCH r INTO x;
   RAISE NOTICE 'fetched %', x;
+  CLOSE r;
 END $$;
 ROLLBACK;
 

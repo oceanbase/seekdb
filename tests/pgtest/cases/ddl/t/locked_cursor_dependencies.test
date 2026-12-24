@@ -1,0 +1,21 @@
+--disable_query_log
+create temp table pinned(k int);
+insert into pinned values(7);
+begin;
+declare c cursor for select k from pinned for update;
+fetch c;
+savepoint s;
+--error 55006
+truncate pinned;
+rollback to s;
+--error 55006
+drop table pinned;
+rollback to s;
+--error 55006
+discard temp;
+rollback to s;
+select k from pinned;
+close c;
+truncate pinned;
+drop table pinned;
+commit;

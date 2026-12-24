@@ -1,0 +1,16 @@
+--disable_query_log
+create temp table ct(v text);
+insert into ct values('oak'),('pine'),('olive');
+create function open_filtered(text) returns void language sql as 'declare matches cursor for select v from ct where v like $1 order by 1';
+select open_filtered('p%');
+select count(*) from pg_cursors where name='matches';
+begin;
+select open_filtered('o%');
+insert into ct values ('orange');
+fetch all from matches;
+close matches;
+select open_filtered('p%');
+fetch all from matches;
+rollback;
+drop function open_filtered(text);
+drop table ct;

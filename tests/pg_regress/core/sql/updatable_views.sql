@@ -182,8 +182,6 @@ UPDATE rw_view1 SET a=5 WHERE a=4;
 DELETE FROM rw_view1 WHERE b='Row 2';
 SELECT * FROM base_tbl;
 
-SET jit = on;
-SET jit_above_cost = 0;
 
 MERGE INTO rw_view1 t
   USING (VALUES (0, 'ROW 0'), (1, 'ROW 1'),
@@ -193,8 +191,6 @@ MERGE INTO rw_view1 t
   WHEN NOT MATCHED AND a > 0 THEN INSERT (a) VALUES (v.a)
   RETURNING merge_action(), v.*, old, new, old.*, new.*, t.*;
 
-SET jit_above_cost TO DEFAULT;
-SET jit TO DEFAULT;
 
 SELECT * FROM base_tbl ORDER BY a;
 

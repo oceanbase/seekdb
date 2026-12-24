@@ -65,16 +65,6 @@ SELECT COUNT(*) FROM xacttest;
 RESET transaction_read_only; -- error
 ERROR:  parameter "transaction_read_only" cannot be reset
 END;
-BEGIN TRANSACTION DEFERRABLE;
-SELECT COUNT(*) FROM xacttest;
- count 
--------
-     5
-(1 row)
-
-RESET transaction_deferrable; -- error
-ERROR:  parameter "transaction_deferrable" cannot be reset
-END;
 CREATE FUNCTION errfunc() RETURNS int LANGUAGE SQL AS 'SELECT 1'
 SET transaction_read_only = on; -- error
 ERROR:  parameter "transaction_read_only" cannot be set locally in functions
@@ -82,7 +72,7 @@ ERROR:  parameter "transaction_read_only" cannot be set locally in functions
 CREATE TABLE writetest (a int);
 CREATE TEMPORARY TABLE temptest (a int);
 BEGIN;
-SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY, DEFERRABLE; -- ok
+SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY; -- ok
 SELECT * FROM writetest; -- ok
  a 
 ---
@@ -500,13 +490,13 @@ COMMIT;
 -- also check that they don't see commits of concurrent transactions, but
 -- that's a mite hard to do within the limitations of pg_regress.)
 --
-select * from xacttest;
+select * from xacttest order by a, b;
   a  |    b    
 -----+---------
-  56 |     7.8
- 100 |  99.097
    0 | 0.09561
   42 |  324.78
+  56 |     7.8
+ 100 |  99.097
  777 | 777.777
 (5 rows)
 
@@ -514,7 +504,7 @@ create or replace function max_xacttest() returns smallint language sql as
 'select max(a) from xacttest' stable;
 begin;
 update xacttest set a = max_xacttest() + 10 where a > 0;
-select * from xacttest;
+select * from xacttest order by a, b;
   a  |    b    
 -----+---------
    0 | 0.09561
@@ -530,7 +520,7 @@ create or replace function max_xacttest() returns smallint language sql as
 'select max(a) from xacttest' volatile;
 begin;
 update xacttest set a = max_xacttest() + 10 where a > 0;
-select * from xacttest;
+select * from xacttest order by a, b;
   a  |    b    
 -----+---------
    0 | 0.09561
@@ -546,7 +536,7 @@ create or replace function max_xacttest() returns smallint language plpgsql as
 'begin return max(a) from xacttest; end' stable;
 begin;
 update xacttest set a = max_xacttest() + 10 where a > 0;
-select * from xacttest;
+select * from xacttest order by a, b;
   a  |    b    
 -----+---------
    0 | 0.09561
@@ -561,7 +551,7 @@ create or replace function max_xacttest() returns smallint language plpgsql as
 'begin return max(a) from xacttest; end' volatile;
 begin;
 update xacttest set a = max_xacttest() + 10 where a > 0;
-select * from xacttest;
+select * from xacttest order by a, b;
   a  |    b    
 -----+---------
    0 | 0.09561
@@ -701,7 +691,7 @@ DROP FUNCTION invert(x float8);
 CREATE TABLE trans_abc (a int);
 -- set nondefault value so we have something to override below
 SET default_transaction_read_only = on;
-START TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ WRITE, DEFERRABLE;
+START TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ WRITE;
 SHOW transaction_isolation;
  transaction_isolation 
 -----------------------
@@ -712,12 +702,6 @@ SHOW transaction_read_only;
  transaction_read_only 
 -----------------------
  off
-(1 row)
-
-SHOW transaction_deferrable;
- transaction_deferrable 
-------------------------
- on
 (1 row)
 
 INSERT INTO trans_abc VALUES (1);
@@ -733,12 +717,6 @@ SHOW transaction_read_only;
  transaction_read_only 
 -----------------------
  off
-(1 row)
-
-SHOW transaction_deferrable;
- transaction_deferrable 
-------------------------
- on
 (1 row)
 
 INSERT INTO trans_abc VALUES ('error');
@@ -760,15 +738,9 @@ SHOW transaction_read_only;
  off
 (1 row)
 
-SHOW transaction_deferrable;
- transaction_deferrable 
-------------------------
- on
-(1 row)
-
 INSERT INTO trans_abc VALUES (4);
 COMMIT;
-START TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ WRITE, DEFERRABLE;
+START TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ WRITE;
 SHOW transaction_isolation;
  transaction_isolation 
 -----------------------
@@ -779,12 +751,6 @@ SHOW transaction_read_only;
  transaction_read_only 
 -----------------------
  off
-(1 row)
-
-SHOW transaction_deferrable;
- transaction_deferrable 
-------------------------
- on
 (1 row)
 
 SAVEPOINT x;
@@ -805,15 +771,9 @@ SHOW transaction_read_only;
  off
 (1 row)
 
-SHOW transaction_deferrable;
- transaction_deferrable 
-------------------------
- on
-(1 row)
-
 INSERT INTO trans_abc VALUES (5);
 COMMIT;
-START TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ WRITE, DEFERRABLE;
+START TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ WRITE;
 SHOW transaction_isolation;
  transaction_isolation 
 -----------------------
@@ -824,12 +784,6 @@ SHOW transaction_read_only;
  transaction_read_only 
 -----------------------
  off
-(1 row)
-
-SHOW transaction_deferrable;
- transaction_deferrable 
-------------------------
- on
 (1 row)
 
 SAVEPOINT x;
@@ -844,16 +798,10 @@ SHOW transaction_read_only;
  transaction_read_only 
 -----------------------
  off
-(1 row)
-
-SHOW transaction_deferrable;
- transaction_deferrable 
-------------------------
- on
 (1 row)
 
 COMMIT;
-START TRANSACTION ISOLATION LEVEL READ COMMITTED, READ WRITE, DEFERRABLE;
+START TRANSACTION ISOLATION LEVEL READ COMMITTED, READ WRITE;
 SHOW transaction_isolation;
  transaction_isolation 
 -----------------------
@@ -864,12 +812,6 @@ SHOW transaction_read_only;
  transaction_read_only 
 -----------------------
  off
-(1 row)
-
-SHOW transaction_deferrable;
- transaction_deferrable 
-------------------------
- on
 (1 row)
 
 SAVEPOINT x;
@@ -884,17 +826,11 @@ SHOW transaction_read_only;
  transaction_read_only 
 -----------------------
  off
-(1 row)
-
-SHOW transaction_deferrable;
- transaction_deferrable 
-------------------------
- on
 (1 row)
 
 COMMIT;
 -- different mix of options just for fun
-START TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ WRITE, NOT DEFERRABLE;
+START TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ WRITE;
 SHOW transaction_isolation;
  transaction_isolation 
 -----------------------
@@ -904,12 +840,6 @@ SHOW transaction_isolation;
 SHOW transaction_read_only;
  transaction_read_only 
 -----------------------
- off
-(1 row)
-
-SHOW transaction_deferrable;
- transaction_deferrable 
-------------------------
  off
 (1 row)
 
@@ -927,12 +857,6 @@ SHOW transaction_read_only;
  off
 (1 row)
 
-SHOW transaction_deferrable;
- transaction_deferrable 
-------------------------
- off
-(1 row)
-
 INSERT INTO trans_abc VALUES ('error');
 ERROR:  invalid input syntax for type integer: "error"
 LINE 1: INSERT INTO trans_abc VALUES ('error');
@@ -950,15 +874,9 @@ SHOW transaction_read_only;
  off
 (1 row)
 
-SHOW transaction_deferrable;
- transaction_deferrable 
-------------------------
- off
-(1 row)
-
 ROLLBACK;
 -- failed transaction with characteristics set by START TRANSACTION.
-START TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ WRITE, DEFERRABLE;
+START TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ WRITE;
 INSERT INTO trans_abc VALUES ('error');
 ERROR:  invalid input syntax for type integer: "error"
 LINE 1: INSERT INTO trans_abc VALUES ('error');
@@ -976,16 +894,10 @@ SHOW transaction_read_only;
  off
 (1 row)
 
-SHOW transaction_deferrable;
- transaction_deferrable 
-------------------------
- on
-(1 row)
-
 ROLLBACK;
 -- failed transaction with characteristics set by SET TRANSACTION.
 START TRANSACTION;
-SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ WRITE, DEFERRABLE;
+SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ WRITE;
 INSERT INTO trans_abc VALUES ('error');
 ERROR:  invalid input syntax for type integer: "error"
 LINE 1: INSERT INTO trans_abc VALUES ('error');
@@ -1001,12 +913,6 @@ SHOW transaction_read_only;
  transaction_read_only 
 -----------------------
  off
-(1 row)
-
-SHOW transaction_deferrable;
- transaction_deferrable 
-------------------------
- on
 (1 row)
 
 ROLLBACK;

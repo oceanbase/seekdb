@@ -104,6 +104,19 @@ impl Privileges {
         })
     }
 
+    /// SQL privilege names in the same bit order as RIGHTS.
+    pub fn entries(self) -> impl Iterator<Item = (Self, &'static str)> {
+        const NAMES: [&str; RIGHTS.len()] = [
+            "INSERT", "SELECT", "UPDATE", "DELETE", "TRUNCATE", "REFERENCES",
+            "TRIGGER", "EXECUTE", "USAGE", "CREATE", "TEMPORARY", "CONNECT",
+            "SET", "ALTER SYSTEM", "MAINTAIN",
+        ];
+        NAMES.into_iter().enumerate().filter_map(move |(i, name)| {
+            let mode = Self(1 << i);
+            self.contains(mode).then_some((mode, name))
+        })
+    }
+
     pub fn count(self) -> u32 {
         self.0.count_ones()
     }

@@ -1,0 +1,8 @@
+state	retained
+idle	t
+hidden	query
+t	<insufficient privilege>
+private_value
+42
+state	hidden	bytes
+disabled	t	0

@@ -1132,6 +1132,7 @@ pub(super) fn term(
             use SessionFunction::*;
             let name = match function {
                 GenerateSeries | NumericSeries | TimestampSeries { .. } => "generate_series",
+                ExpandArray(_) => "information_schema._pg_expandarray",
                 Unnest(_) => "unnest",
                 GenerateSubscripts(_) => "generate_subscripts",
                 JsonEach => "json_each",
@@ -1147,6 +1148,9 @@ pub(super) fn term(
                 RegexpMatches => "regexp_matches",
                 RegexpSplitTable => "regexp_split_to_table",
                 StringToTable => "string_to_table",
+                AclExplode => "aclexplode",
+                AclContains => "aclcontains",
+                ShowAllSettings => "pg_show_all_settings",
                 OptionsToTable => "pg_options_to_table",
                 PartitionTree => "pg_partition_tree",
                 PartitionAncestors => "pg_partition_ancestors",

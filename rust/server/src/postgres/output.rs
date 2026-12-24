@@ -126,7 +126,13 @@ impl<'a> Rows<'a> {
         names: sql::ObjectNames<'_>,
     ) -> error::Result<()> {
         if self.encoder.is_none() {
-            let mut fields = types::fields(columns, self.format)?;
+            // Extended Bind always selects the result formats explicitly.
+            let format = if self.expected.is_none() && names.binary_cursor() {
+                &Format::UnifiedBinary
+            } else {
+                self.format
+            };
+            let mut fields = types::fields(columns, format)?;
             if let Some(options) = self.formats.take() {
                 let options = Arc::new(options);
                 fields = fields

@@ -322,6 +322,12 @@ fn select<C: FunctionCatalog + ?Sized, S: Signature>(
                     let Some(ty) = enum_type else { continue 'candidate };
                     if source.is_some() { ArgumentConversion::Exact } else { ArgumentConversion::Unknown(ty) }
                 }
+                // An anonymous row can acquire a named composite descriptor.
+                // Keep this below an exact match in the ranking. Field count
+                // and conversions are checked after choosing the overload.
+                Some(Oid::RECORD) if !target.is_builtin() && catalog.preference(target)?.0 == b'C' => {
+                    ArgumentConversion::Derived(target)
+                }
                 Some(ty) if target == Oid::RECORD && !ty.is_builtin() => {
                     if catalog.preference(ty)?.0 != b'C' { continue 'candidate; }
                     ArgumentConversion::Any

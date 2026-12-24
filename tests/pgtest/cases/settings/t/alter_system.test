@@ -21,13 +21,13 @@ ALTER SYSTEM SET syslog_level='bogus';
 --error 42704
 ALTER SYSTEM SET missing_parameter=1;
 --error 22023
-ALTER SYSTEM SET version='bogus';
+ALTER SYSTEM SET server_version='bogus';
 --error 22023
 ALTER SYSTEM SET syslog_level=NULL;
 --error 22023
 ALTER SYSTEM SET syslog_level='INFO,engine=DEBUG';
 --error 22023
-SET GLOBAL syslog_level='INFO,seekdb::postgres=DEBUG';
+ALTER SYSTEM SET syslog_level='INFO,seekdb::postgres=DEBUG';
 --error 42601
 ALTER SYSTEM SET syslog_level='DEBUG' SCOPE=MEMORY;
 --error 42601
@@ -35,7 +35,7 @@ ALTER SYSTEM SET syslog_level='DEBUG' SCOPE=BOTH;
 --error 42601
 ALTER SYSTEM RESET syslog_level SCOPE=SPFILE;
 --switch observer
-SELECT @@global.syslog_level AS level;
+SELECT setting AS level FROM pg_settings WHERE name='syslog_level';
 
 -- Dynamic changes are visible to existing sessions and survive an abrupt restart.
 --switch default
@@ -53,13 +53,14 @@ ALTER SYSTEM SET syslog_level='DEBUG';
 --switch default
 ALTER SYSTEM SET syslog_level='WARN', transaction_read_only=true;
 --switch observer
-SELECT @@global.transaction_read_only AS global_ro, @@session.transaction_read_only AS session_ro;
+SELECT setting AS global_ro, current_setting('transaction_read_only') AS session_ro
+FROM pg_file_settings WHERE name='transaction_read_only';
 SELECT setting, source FROM pg_settings WHERE name='transaction_read_only';
 --connect new_session
-SELECT @@session.transaction_read_only AS session_ro;
+SELECT current_setting('transaction_read_only') AS session_ro;
 SELECT setting, source FROM pg_settings WHERE name='transaction_read_only';
 --switch default
-SET GLOBAL transaction_read_only=false;
+ALTER SYSTEM SET transaction_read_only=false;
 --switch observer
 --eval $log_setting
 --eval $log_file
@@ -71,10 +72,12 @@ SET GLOBAL transaction_read_only=false;
 ALTER SYSTEM SET syslog_level=DEFAULT;
 --eval $log_setting
 --eval $log_file
-SET GLOBAL syslog_level='DEBUG';
+ALTER SYSTEM SET syslog_level='DEBUG';
 --eval $log_setting
 --eval $log_file
+--error 42601
 ALTER SYSTEM SET syslog_level=@@global.syslog_level;
+ALTER SYSTEM SET syslog_level='DEBUG';
 --eval $log_setting
 --eval $log_file
 ALTER SYSTEM RESET syslog_level, transaction_read_only;

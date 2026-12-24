@@ -2064,7 +2064,6 @@ dependencies = [
 name = "variable-types"
 version = "0.1.0"
 dependencies = [
- "charset",
  "chrono",
  "jiff",
  "logger",

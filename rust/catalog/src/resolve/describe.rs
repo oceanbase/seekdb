@@ -422,6 +422,7 @@ impl Resolver<'_, '_> {
 
     pub fn function_result(self, oid: Oid) -> Result<Option<String>> {
         let Some(p) = self.reader.get::<Proc>(oid)? else { return Ok(None) };
+        if p.prokind == ProcedureKind::Procedure { return Ok(None); }
         let ty = self.format_type(p.prorettype, None)?;
         Ok(Some(if p.proretset != 0 { format!("SETOF {ty}") } else { ty }))
     }
@@ -1066,6 +1067,7 @@ impl Resolver<'_, '_> {
         let index = self.reader.require::<IndexEntry>(oid)?;
         index.indpred.as_deref().map(|data| self.generation_expression(index.indrelid, data.as_bytes())).transpose()
     }
+
 
     pub fn index_definition(self, oid: Oid, column: i64, pretty: bool) -> Result<Option<String>> {
         let Some(index) = self.reader.get::<IndexEntry>(oid)? else {

@@ -1,29 +1,29 @@
-ob_query_timeout
-8000000
+statement_timeout
+8s
 current_setting
-7000000
-ob_query_timeout
-10000000
-ob_query_timeout
-7000000
+7s
+statement_timeout
+0
+statement_timeout
+7s
 current_setting
 NULL
-ob_query_timeout
-7000000
-ob_query_timeout
-3000000
-ob_query_timeout
-4000000
-ob_query_timeout
-5000000
+statement_timeout
+7s
+statement_timeout
+3s
+statement_timeout
+4s
+statement_timeout
+5s
 setting	reset_val	source
-5000000	5000000	database user
-ob_query_timeout
-5000000
+5000	5000	database user
+statement_timeout
+5s
 setdatabase	setrole	setconfig
-0	10	{ob_query_timeout=4000000}
-5	0	{ob_query_timeout=3000000}
-5	10	{ob_query_timeout=5000000}
+0	10	{statement_timeout=4000}
+5	0	{statement_timeout=3000}
+5	10	{statement_timeout=5000}
 count
 0
 count

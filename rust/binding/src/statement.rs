@@ -33,6 +33,6 @@ pub struct BoundWriteFrom<'sql> {
     pub subqueries: Vec<Query<'sql>>,
 }
 
-pub use query::{Query, ValuesColumn, RangeTableEntry, RelationRef};
+pub use query::{Query, RangeTableEntry, RelationRef};
 
 pub use query::TargetEntry;
