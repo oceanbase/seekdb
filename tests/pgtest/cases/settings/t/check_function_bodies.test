@@ -5,6 +5,9 @@ CREATE FUNCTION checked_body() RETURNS int LANGUAGE SQL AS 'SELECT n FROM body_d
 SET check_function_bodies = off;
 SELECT current_setting('check_function_bodies') AS deferred_setting;
 CREATE FUNCTION checked_body() RETURNS int LANGUAGE SQL AS 'SELECT n FROM body_dependency';
+--error 22023
+CREATE FUNCTION unchecked_module(float8) RETURNS float8 LANGUAGE wasm STRICT AS 'not_a_module', 'identity';
+SELECT count(*) AS invalid_modules FROM pg_proc WHERE proname = 'unchecked_module';
 RESET check_function_bodies;
 SHOW check_function_bodies;
 --error 42P01

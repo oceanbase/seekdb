@@ -450,7 +450,7 @@ impl crate::Expr {
     pub fn requires_session_routine(&self) -> bool {
         if let Self::Call { sql: Some(def), .. } = self {
             match &def.body {
-                FunctionBody::Block { .. } | FunctionBody::SqlQuery { .. } => return true,
+                FunctionBody::Block { .. } | FunctionBody::SqlQuery { .. } | FunctionBody::Wasm { .. } => return true,
                 FunctionBody::Expression(body) if body.requires_session_routine() => return true,
                 _ => {}
             }
