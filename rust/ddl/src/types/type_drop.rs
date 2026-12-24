@@ -151,3 +151,34 @@ fn required_by(label: &str, kind: &str, owner: &str) -> error::Error {
     error.hint = Some(format!("You can drop {kind} {owner} instead."));
     error.into()
 }
+
+pub(crate) fn execute(
+    ddl: &crate::Ddl<'_, impl catalog_storage::SchemaChange>,
+    targets: Vec<parser::TableReference<'_>>,
+    behavior: crate::DropBehavior,
+    domain: bool,
+    if_exists: bool,
+    notices: &mut Notices,
+) -> error::Result<&'static str> {
+    let dropped = ddl.resolve(|resolver| {
+        let mut oids = Vec::with_capacity(targets.len());
+        for target in targets {
+            let name = crate::command::table_name(target)?;
+            if let Some(oid) = resolve(resolver, name, domain, if_exists, notices)? {
+                oids.push(oid);
+            }
+        }
+        // Lock in canonical order. A dependency between two explicit
+        // targets is satisfied by the same DROP, even under RESTRICT.
+        oids.sort_unstable();
+        oids.dedup();
+        ddl.execute(|catalog| {
+            let targets = oids.into_iter()
+                .map(|oid| catalog.type_for_drop(oid, domain))
+                .collect::<Result<Vec<_>, _>>()?;
+            ddl.delete_with_notices(&catalog, &targets, behavior, &mut [], ddl.path)
+        })
+    })?;
+    crate::notices::report_dropped(dropped, notices);
+    Ok(if domain { "DROP DOMAIN" } else { "DROP TYPE" })
+}

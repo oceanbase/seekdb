@@ -17,19 +17,7 @@ use catalog::{Oid, TableName};
 use sql_types::SqlType;
 
 impl<S: catalog_storage::SchemaChange> Ddl<'_, S> {
-    pub fn create_shell(&self, name: TableName<'_>) -> error::Result<Oid> {
-        self.execute(|catalog| Ok(catalog.create_shell(name)?))
-    }
-
-    pub fn create_io_function(&self, name: TableName<'_>, arg: Oid, result: Oid, symbol: &str, library: Option<&str>) -> error::Result<()> {
-        self.execute(|catalog| Ok(catalog.create_io_function(name,arg,result,symbol,library)?))
-    }
-
-    pub fn complete_base_type(&self, id: Oid, input: Oid, output: Oid, layout: catalog::BaseLayout) -> error::Result<()> {
-        self.execute(|catalog| Ok(catalog.complete_base_type(id,input,output,layout)?))
-    }
-
-    pub fn create_domain(
+    pub(super) fn create_domain(
         &self,
         name: TableName<'_>,
         base: SqlType,
@@ -39,13 +27,13 @@ impl<S: catalog_storage::SchemaChange> Ddl<'_, S> {
         self.execute(|catalog| Ok(catalog.stage_domain(name, base, default, checks)?))
     }
 
-    pub fn comment_domain(
+    pub(crate) fn comment_domain(
         &self, oid: Oid, constraint: Option<&str>, text: Option<&str>,
     ) -> error::Result<()> {
         self.execute(|catalog| Ok(catalog.stage_domain_comment(oid, constraint, text)?))
     }
 
-    pub fn drop_domain_not_null(&self, oid: Oid) -> error::Result<()> {
+    pub(super) fn drop_domain_not_null(&self, oid: Oid) -> error::Result<()> {
         self.execute(|catalog| {
             if let Some(target) = catalog.domain_not_null_for_drop(oid)? {
                 self.delete_objects(&catalog, &[target], DropBehavior::Restrict, &mut [])?;
@@ -54,23 +42,23 @@ impl<S: catalog_storage::SchemaChange> Ddl<'_, S> {
         })
     }
 
-    pub fn change_domain_default(&self, oid: Oid, value: Option<query::Expr>) -> error::Result<()> {
+    pub(super) fn change_domain_default(&self, oid: Oid, value: Option<query::Expr>) -> error::Result<()> {
         self.execute(|catalog| Ok(catalog.stage_domain_default(oid, value)?))
     }
 
-    pub fn add_domain_check(&self, oid: Oid, check: catalog::DomainCheck) -> error::Result<()> {
+    pub(super) fn add_domain_check(&self, oid: Oid, check: catalog::DomainCheck) -> error::Result<()> {
         self.execute(|catalog| self.scan_domain(catalog.stage_domain_check(oid, check)?))
     }
 
-    pub fn rename_domain_constraint(&self, oid: Oid, from: &str, to: &str) -> error::Result<()> {
+    pub(super) fn rename_domain_constraint(&self, oid: Oid, from: &str, to: &str) -> error::Result<()> {
         self.execute(|catalog| Ok(catalog.rename_domain_constraint(oid, from, to)?))
     }
 
-    pub fn validate_domain_check(&self, oid: Oid, name: &str) -> error::Result<()> {
+    pub(super) fn validate_domain_check(&self, oid: Oid, name: &str) -> error::Result<()> {
         self.execute(|catalog| self.scan_domain(catalog.stage_domain_validation(oid, name)?))
     }
 
-    pub fn drop_domain_check(
+    pub(super) fn drop_domain_check(
         &self, oid: Oid, name: &str, behavior: DropBehavior, if_exists: bool,
     ) -> error::Result<bool> {
         self.execute(|catalog| {
@@ -102,42 +90,5 @@ impl<S: catalog_storage::SchemaChange> Ddl<'_, S> {
             }
         }
         Ok(())
-    }
-
-    pub fn create_range(&self, name: TableName<'_>, spec: catalog::RangeSpec<'_>) -> error::Result<()> {
-        self.execute(|catalog| Ok(catalog.stage_range(name, spec)?))
-    }
-
-    pub fn add_enum_value(
-        &self, oid: Oid, label: &str, neighbor: Option<(&str, bool)>, if_absent: bool,
-    ) -> error::Result<Option<Oid>> {
-        self.execute(|catalog| Ok(catalog.add_enum_value(oid, label, neighbor, if_absent)?))
-    }
-
-    pub fn rename_enum_value(&self, oid: Oid, old: &str, new: &str) -> error::Result<()> {
-        self.execute(|catalog| Ok(catalog.rename_enum_value(oid, old, new)?))
-    }
-
-    pub fn create_enum(&self, name: TableName<'_>, labels: &[&str]) -> error::Result<()> {
-        self.execute(|catalog| Ok(catalog.stage_enum(name, labels)?))
-    }
-
-    pub fn drop_types(
-        &self,
-        mut oids: Vec<Oid>,
-        behavior: DropBehavior,
-        domain: bool,
-        path: catalog::SearchPath<'_>,
-    ) -> error::Result<Vec<String>> {
-        // Lock in canonical order. A dependency between two explicit
-        // targets is satisfied by the same DROP, even under RESTRICT.
-        oids.sort_unstable();
-        oids.dedup();
-        self.execute(|catalog| {
-            let targets = oids.into_iter()
-                .map(|oid| catalog.type_for_drop(oid, domain))
-                .collect::<Result<Vec<_>, _>>()?;
-            self.delete_with_notices(&catalog, &targets, behavior, &mut [], path)
-        })
     }
 }

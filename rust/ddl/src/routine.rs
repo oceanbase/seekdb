@@ -240,55 +240,6 @@ fn function_volatility(value: &parser::FunctionVolatility) -> Volatility {
     }
 }
 
-pub(crate) fn complete_fixed_type(
-    runtime: &impl crate::host::Routines,
-    ddl: &Ddl<'_, impl catalog_storage::SchemaChange>,
-    resolver: Resolver<'_, '_>,
-    name: catalog::TableName<'_>,
-    options: &[parser::Node],
-) -> error::Result<()> {
-    let mut args = std::collections::BTreeMap::new();
-    for option in options {
-        let (key, value) = option.storage_parameter().ok_or_else(sql_error::syntax)?;
-        let key = std::str::from_utf8(key)?;
-        if !matches!(key, "input" | "output" | "internallength" | "alignment" | "typmod_in" | "typmod_out") {
-            return Err(sql_error::unsupported());
-        }
-        let value = std::str::from_utf8(value.ok_or_else(sql_error::syntax)?)?;
-        if args.insert(key, value).is_some() {
-            return Err(sql_error::syntax());
-        }
-    }
-    let required = |key: &str| args.get(key).copied().ok_or_else(sql_error::unsupported);
-    let size =
-        required("internallength")?.parse::<i16>().ok().filter(|n| *n > 0).ok_or_else(sql_error::unsupported)?;
-    let alignment = match args.get("alignment").copied().unwrap_or("int4") {
-        "char" => 'c',
-        "int2" => 's',
-        "int4" => 'i',
-        "double" => 'd',
-        _ => return Err(sql_error::unsupported()),
-    };
-    let modifiers = match (args.get("typmod_in"), args.get("typmod_out")) {
-        (None, None) => None,
-        (Some(&"numerictypmodin"), Some(&"numerictypmodout")) => Some((Oid(2917), Oid(2918))),
-        _ => return Err(sql_error::unsupported()),
-    };
-    let id = resolver.type_oid(Some(name.schema), name.table)?.ok_or_else(sql_error::unsupported)?;
-    let function = |key, arg| -> error::Result<Oid> {
-        let proc = resolver.function_oid(None, required(key)?, &[arg])?.ok_or_else(sql_error::unsupported)?;
-        let io = resolver.fixed_io(proc, size)?;
-        if io.input != (key == "input") {
-            return Err(sql_error::unsupported());
-        }
-        runtime.validate_io(&io)?;
-        Ok(proc)
-    };
-    let input = function("input", Oid::CSTRING)?;
-    let output = function("output", id)?;
-    ddl.complete_base_type(id, input, output, catalog::BaseLayout::Fixed { size, alignment, modifiers })
-}
-
 pub struct Definition<'a> {
     pub syntax: parser::FunctionSyntax<'a>,
     pub body: parser::SqlBodySyntax<'a>,

@@ -19,13 +19,13 @@ use catalog_types::native_table::VersionedColumns;
 /// A type command still checks dependent objects when the new declaration
 /// equals the old one. The final descriptor alone loses that information.
 #[derive(Default)]
-pub struct CompositeChanges {
+pub(super) struct CompositeChanges {
     pub dropped: Vec<(usize, DropBehavior)>,
     pub retyped: std::collections::BTreeSet<u64>,
 }
 
 impl<S: catalog_storage::SchemaChange> Ddl<'_, S> {
-    pub fn create_composite(
+    pub(super) fn create_composite(
         &self,
         name: TableName<'_>,
         schema: &catalog_types::native_table::VersionedColumns,
@@ -33,7 +33,7 @@ impl<S: catalog_storage::SchemaChange> Ddl<'_, S> {
         self.execute(|catalog| Ok(catalog.stage_composite(name, schema)?))
     }
 
-    pub fn create_typed_table(
+    pub(crate) fn create_typed_table(
         &self,
         name: TableName<'_>,
         source: TableName<'_>,
@@ -45,7 +45,7 @@ impl<S: catalog_storage::SchemaChange> Ddl<'_, S> {
         })
     }
 
-    pub fn set_typed_table(
+    pub(crate) fn set_typed_table(
         &self,
         name: TableName<'_>,
         version: catalog::RelationVersion,
@@ -54,7 +54,7 @@ impl<S: catalog_storage::SchemaChange> Ddl<'_, S> {
         self.execute(|catalog| Ok(catalog.set_table_type(name, Some(version), source)?))
     }
 
-    pub fn alter_composite(
+    pub(super) fn alter_composite(
         &self,
         name: TableName<'_>,
         cascade: bool,

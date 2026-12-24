@@ -56,10 +56,6 @@ impl<S: catalog_storage::SchemaChange> Ddl<'_, S> {
         })
     }
 
-    pub fn rename_type(&self, oid: catalog::Oid, domain: bool, dest: &str) -> error::Result<()> {
-        self.execute(|catalog| Ok(catalog.rename_type(oid, domain, dest)?))
-    }
-
     pub fn change_schema_owner(&self, name: &str, owner: &str) -> error::Result<()> {
         self.execute(|catalog| Ok(catalog.change_schema_owner(name, owner)?))
     }

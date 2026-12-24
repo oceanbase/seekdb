@@ -51,7 +51,6 @@ pub use partition::storage::{PartitionKey, PartitionOptions};
 pub use table::constraint::{CheckChange, GeneratedColumn, TableExpressions};
 pub use table::layout::{append_column, retype_column, AttributeChange, ColumnAddition, ExpressionUse, Alteration, AlterNotices, AlterMode, LockedTable};
 pub use table::relation::CreateTable;
-pub use types::composite::storage::CompositeChanges;
 
 /// Session-local uses are invisible to the transaction's own lock requests.
 pub trait RelationUse {

@@ -81,8 +81,3 @@ pub(crate) fn prepare(node: &Node) -> error::Result<CreateTable<'_>> {
         partition: syntax.partition.and_then(Node::pg_partition_key),
     })
 }
-impl CreateTable<'_> {
-    pub(crate) fn bind_elements(&self) -> error::Result<crate::table::definition::TableElements<'_>> {
-        crate::table::definition::TableElements::bind(self.target.name, self.elements)
-    }
-}

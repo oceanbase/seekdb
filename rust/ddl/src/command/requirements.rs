@@ -115,15 +115,12 @@ impl<'sql> Command<'sql> {
             | Function(..)
             | Privileges(_)
             | DatabaseOwner(..)
-            | RoleMembership(..)
-            | CreateEnum(..)
-            | CreateRange(..)
             | CreateExtension { .. }
             | DropExtension { .. }
             | Comment(..)
             | CommentDomain(..)
-            | CommentFunction(..)
-            | CreateDomain(..) => {}
+            | CommentFunction(..) => {}
+            _ if self.allowed_in_sql_body() => {}
             _ => return Err(sql_error::unsupported()),
         }
         Ok(())
@@ -153,30 +150,26 @@ impl<'sql> Command<'sql> {
         Err(label.map_or_else(|| error::transaction::Failure::ReadOnly.into(), sql_error::read_only))
     }
 
-    pub fn creates_temporary_type(&self) -> bool {
-        let in_temp = |schema: Option<&[u8]>| schema == Some(b"pg_temp");
+    /// SQL routines allow a smaller set of utility commands than PL blocks.
+    /// Use the same decision when checking the body and when it runs.
+    pub fn allowed_in_sql_body(&self) -> bool {
         match self {
-            Self::CreateDomain(name, ..) | Self::CreateEnum(name, ..) => in_temp(name.schema),
-            Self::CreateRange(name, options) => {
-                in_temp(name.schema)
-                    || options.iter().any(|option| {
-                        matches!(option.range_option(), Some(parser::RangeOption::Multirange(name))
-                    if in_temp(name.schema.map(parser::Node::as_text)))
-                    })
-            }
+            Self::RoleMembership(_) => true,
+            Self::Type(command) => command.allowed_in_function(),
             _ => false,
         }
+    }
+
+    pub fn creates_temporary_type(&self) -> bool {
+        matches!(self, Self::Type(command) if command.creates_temporary_type())
     }
 
     pub fn needs_temporary_namespace(&self) -> bool {
         use Command::*;
         let target = match self {
-            CreateTable(table) | CreateComposite(table) => Some(table.target),
-            CreateRange(target, _)
-            | CreateBaseType(target, _)
-            | CreateEnum(target, _)
-            | CreateDomain(target, ..)
-            | CreateTyped(target, _) => Some(*target),
+            CreateTable(table) => Some(table.target),
+            Type(command) => command.creation_target(),
+            CreateTyped(target, _) => Some(*target),
             Function(functions, _) => functions.first().filter(|f| f.body.is_some()).map(|f| TableReference {
                 schema: f.name.schema.map(parser::Node::as_text),
                 name: f.name.table.as_text(),

@@ -16,10 +16,12 @@
 use crate::table::columns;
 use parser::{Node, NodeKind};
 
-pub(crate) mod composite;
+mod base;
+pub(crate) mod command;
+mod composite;
 pub(crate) mod cast;
 pub(crate) mod domain;
-pub(crate) mod range;
+mod range;
 pub(crate) mod type_drop;
 
 pub(crate) fn column_collation(attributes: &[Node]) -> error::Result<Option<&Node>> {

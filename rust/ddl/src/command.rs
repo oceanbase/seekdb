@@ -22,7 +22,8 @@ pub use crate::view::{as_query::CreateAs, rule::RowRule};
 use crate::table::{alter, create, options};
 use crate::index::CreateIndex;
 pub use crate::table::create::CreateTable;
-pub use crate::table::alter::{AlterTable, AttributeAction};
+pub use crate::table::alter::AlterTable;
+pub use crate::types::command::TypeCommand;
 pub use crate::sequence::Sequence;
 use parser::{Node, NodeKind, TableMutationSyntax, TableNameSyntax, TableReference};
 
@@ -36,11 +37,6 @@ pub(crate) fn drop_behavior(node: &Node) -> DropBehavior {
     } else {
         DropBehavior::Restrict
     }
-}
-
-pub enum TypeNameChange<'a> {
-    Rename(&'a str),
-    SetSchema(&'a str),
 }
 
 /// Query syntax is borrowed from the parsed statement. The active SQL
@@ -95,27 +91,9 @@ pub enum Command<'sql> {
     Trigger(parser::StatementTrigger<'sql>),
     Call(parser::TableNameSyntax<'sql>, &'sql [parser::Node]),
     Function(Vec<parser::FunctionSyntax<'sql>>, DropBehavior),
-    CreateRange(TableReference<'sql>, &'sql [Node]),
-    CreateBaseType(TableReference<'sql>, &'sql [Node]),
-    CreateEnum(TableReference<'sql>, &'sql [Node]),
-    AddEnumValue {
-        target: TableReference<'sql>,
-        label: &'sql str,
-        neighbor: Option<(&'sql str, bool)>,
-        if_absent: bool,
-    },
-    RenameEnumValue(TableReference<'sql>, &'sql str, &'sql str),
-    AlterDomain(TableReference<'sql>, &'sql Node, DropBehavior),
-    CreateDomain(TableReference<'sql>, &'sql Node, &'sql [Node]),
+    Type(TypeCommand<'sql>),
     DropType { targets: Vec<TableReference<'sql>>, behavior: DropBehavior, domain: bool, if_exists: bool },
-    CreateComposite(CreateTable<'sql>),
-    AlterTypeName {
-        target: TableReference<'sql>,
-        change: TypeNameChange<'sql>,
-        domain: bool,
-    },
     CreateTyped(TableReference<'sql>, TableReference<'sql>),
-    AlterComposite(TableReference<'sql>, Vec<AttributeAction<'sql>>),
     CreateTable(CreateTable<'sql>),
     RefreshMaterializedView(TableReference<'sql>, bool, bool),
     CreateAs(CreateAs<'sql>),
@@ -214,6 +192,9 @@ pub fn prepare<'a>(node: &'a Node, source: &'a [u8]) -> error::Result<Option<Com
     }
     if let Some(command) = crate::DropRelations::parse(node)? {
         return Ok(Some(Command::DropRelations(command)));
+    }
+    if let Some((name, elements)) = node.type_statement() {
+        return Ok(Some(Command::Type(TypeCommand::prepare(node, name.into(), elements)?)));
     }
     let ddl = match node.kind() {
         NodeKind::PgCreateStatistics | NodeKind::PgDropStatistics
@@ -386,61 +367,6 @@ pub fn prepare<'a>(node: &'a Node, source: &'a [u8]) -> error::Result<Option<Com
                 TableReference::from(table),
                 TableReference::from(ty),
             )
-        }
-        NodeKind::CreateBaseType | NodeKind::CreateEnum
-        | NodeKind::AddEnumValue | NodeKind::RenameEnumValue
-        | NodeKind::CreateRange
-        | NodeKind::AlterDomain
-        | NodeKind::CreateDomain
-        | NodeKind::CreateComposite
-        | NodeKind::MoveComposite | NodeKind::MoveDomain
-        | NodeKind::RenameType | NodeKind::RenameDomain | NodeKind::AlterComposite => {
-            let (name, elements) = node.type_statement().ok_or_else(sql_error::syntax)?;
-            let target = TableReference::from(name);
-            if matches!(node.kind(), NodeKind::MoveComposite | NodeKind::MoveDomain
-                | NodeKind::RenameType | NodeKind::RenameDomain) {
-                let dest = std::str::from_utf8(elements[0].as_text())?;
-                let change = if matches!(node.kind(), NodeKind::RenameType | NodeKind::RenameDomain) {
-                    TypeNameChange::Rename(dest)
-                } else {
-                    TypeNameChange::SetSchema(dest)
-                };
-                Command::AlterTypeName {
-                    target, change,
-                    domain: matches!(node.kind(), NodeKind::MoveDomain | NodeKind::RenameDomain),
-                }
-            } else if node.kind() == NodeKind::CreateRange {
-                Command::CreateRange(target, elements)
-            } else if node.kind() == NodeKind::CreateBaseType {
-                Command::CreateBaseType(target, elements)
-            } else if let Some((if_absent, after)) = node.enum_add_options() {
-                let label = std::str::from_utf8(elements[0].as_text())?;
-                let neighbor = elements.get(1).map(|n| std::str::from_utf8(n.as_text()))
-                    .transpose()?.map(|name| (name, after));
-                Command::AddEnumValue { target, label, neighbor, if_absent }
-            } else if node.kind() == NodeKind::RenameEnumValue {
-                Command::RenameEnumValue(target, std::str::from_utf8(elements[0].as_text())?,
-                    std::str::from_utf8(elements[1].as_text())?)
-            } else if node.kind() == NodeKind::CreateEnum {
-                Command::CreateEnum(target, elements)
-            } else if node.kind() == NodeKind::AlterDomain {
-                Command::AlterDomain(target, &elements[0], drop_behavior(&elements[0]))
-            } else if node.kind() == NodeKind::CreateDomain {
-                Command::CreateDomain(target, &elements[0], &elements[1..])
-            } else if node.kind() == NodeKind::CreateComposite {
-                Command::CreateComposite(CreateTable {
-                    on_commit: parser::OnCommit::Default,
-                    storage: Vec::new(),
-                    inherits: Vec::new(),
-                    target,
-                    elements,
-                    unlogged: false,
-                    partition: None,
-                    if_not_exists: false,
-                })
-            } else {
-                Command::AlterComposite(target, alter::attributes(elements)?)
-            }
         }
         NodeKind::AlterView => {
             use ::catalog::ViewChange;

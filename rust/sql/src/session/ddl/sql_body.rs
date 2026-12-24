@@ -164,12 +164,10 @@ impl Session {
                 continue;
             };
             let parsed = parse(sql, self.compile_settings())?;
-            use ::ddl::Command::*;
             match parsed.classify()? {
                 crate::Statement::Select { explain: None, .. } if last && result != Oid::VOID => {}
-                crate::Statement::Ddl(
-                    RoleMembership(_) | CreateDomain(..) | CreateRange(..) | CreateEnum(..),
-                ) if !last || result == Oid::VOID => {}
+                crate::Statement::Ddl(command)
+                    if command.allowed_in_sql_body() && (!last || result == Oid::VOID) => {}
                 crate::Statement::Write(_) if !last || result == Oid::VOID => {}
                 crate::Statement::Session(crate::SessionCommand::Cursor(node))
                     if (!last || result == Oid::VOID) && node.cursor_query().is_some()
@@ -258,12 +256,7 @@ impl Session {
                 )?;
                 Ok(ScalarValue::binary(Default::default()))
             }
-            crate::Statement::Ddl(
-                command @ (crate::DdlStatement::RoleMembership(_)
-                | crate::DdlStatement::CreateDomain(..)
-                | crate::DdlStatement::CreateRange(..)
-                | crate::DdlStatement::CreateEnum(..)),
-            ) => {
+            crate::Statement::Ddl(command) if command.allowed_in_sql_body() => {
                 let mut notices = Notices::default();
                 let tx = access.owner.ok_or_else(sql_error::unsupported)?;
                 let probe = self.cancellation_probe();

@@ -136,7 +136,7 @@ pub(crate) fn create_table<'sql>(
             return Err(catalog::Error::VirtualPrimary.into());
         }
     }
-    resolve_types(runtime, &table, resolver, &mut columns, name.schema)?;
+    resolve_types(runtime, table.elements, resolver, &mut columns, name.schema)?;
     // A partitioned parent owns a logical index tree. Each child resolves
     // its physical key when the leaf schema is created.
     if let Some(key) = columns.columns.iter_mut().find(|c| table.partition.is_some() && c.key_position != 0) {
@@ -233,12 +233,12 @@ pub(crate) fn create_table<'sql>(
 
 pub(crate) fn resolve_types(
     runtime: &impl Execution,
-    table: &CreateTable<'_>,
+    elements: &[parser::Node],
     resolver: catalog::Resolver<'_, '_>,
     bound: &mut crate::table::definition::TableElements<'_>,
     schema: &str,
 ) -> error::Result<()> {
-    for column in table.elements.iter().filter_map(parser::Node::as_column_definition) {
+    for column in elements.iter().filter_map(parser::Node::as_column_definition) {
         let [name] = parser::name_parts(column.name) else { return Err(sql_error::syntax()) };
         let def = bound.columns.iter_mut().find(|c| c.name == name.as_text()).ok_or(catalog::Error::MissingColumn)?;
         crate::types::resolve_column_declaration(resolver, column.data_type, column.attributes, def)?;

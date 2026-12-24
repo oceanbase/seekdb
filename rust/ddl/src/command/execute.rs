@@ -18,7 +18,7 @@ use crate::host::*;
 use crate::notices::*;
 use crate::routine::{support, trigger};
 use crate::table::alter_table;
-use crate::types::{cast, composite, domain, range, type_drop};
+use crate::types::{cast, type_drop};
 use crate::view::{as_query, rule};
 use crate::{extension, index, opclass, partition, privileges, routine, schema, statistics, table, Ddl};
 use catalog_storage::SchemaChange;
@@ -307,196 +307,16 @@ impl<'sql> Command<'sql> {
             Function(functions, behavior) => {
                 routine::commands(ddl, runtime, functions, behavior, notices, env.superuser)?
             }
-            CreateRange(target, options) => {
-                let snapshot = ddl.storage.view()?;
-                let resolver = ddl.catalog.resolver(snapshot.as_ref()).with_search_path(ddl.path);
-                let name = resolver.creation_target(table_name(target)?)?;
-                ddl.create_range(name, range::bind(resolver, options)?)?;
-                "CREATE TYPE"
-            }
-            CreateBaseType(target, options) => {
-                let snapshot = ddl.storage.view()?;
-                let resolver = ddl.catalog.resolver(snapshot.as_ref()).with_search_path(ddl.path);
-                let name = resolver.creation_target(table_name(target)?)?;
-                if options.is_empty() {
-                    ddl.create_shell(name)?;
-                } else if options[0].storage_parameter().is_some() {
-                    routine::complete_fixed_type(runtime, ddl, resolver, name, options)?;
-                } else {
-                    let id =
-                        resolver.type_oid(Some(name.schema), name.table)?.ok_or_else(sql_error::unsupported)?;
-                    let function = |node: &parser::Node, arg| -> error::Result<_> {
-                        let relation = parser::TableNameSyntax::from_relation(node);
-                        let function = opclass::object_name(&relation)?;
-                        resolver
-                            .function_oid(
-                                (!function.schema.is_empty()).then_some(function.schema),
-                                function.table,
-                                &[arg],
-                            )?
-                            .ok_or_else(sql_error::unsupported)
-                    };
-                    let input = function(&options[0], catalog::Oid::CSTRING)?;
-                    let output = function(&options[1], id)?;
-                    let storage = crate::types::signature_type(resolver, &options[2])?.oid();
-                    ddl.complete_base_type(
-                        id,
-                        input,
-                        output,
-                        catalog::BaseLayout::Like { storage, collatable: options.len() == 4 },
-                    )?;
-                }
-                "CREATE TYPE"
-            }
-            AddEnumValue { target, label, neighbor, if_absent } => {
-                let snapshot = ddl.storage.view()?;
-                let resolver = ddl.catalog.resolver(snapshot.as_ref()).with_search_path(ddl.path);
-                let name = table_name(target)?;
-                let oid = resolver
-                    .type_oid((!name.schema.is_empty()).then_some(name.schema), name.table)?
-                    .ok_or_else(|| catalog::Error::TypeNotFound(name.table.into()))?;
-                if ddl.add_enum_value(oid, label, neighbor, if_absent)?.is_none() {
-                    notices.push((
-                        sql_error::SqlState::SUCCESSFUL_COMPLETION,
-                        format!(r#"enum label "{label}" already exists, skipping"#),
-                    ));
-                }
-                "ALTER TYPE"
-            }
-            RenameEnumValue(target, old, new) => {
-                let snapshot = ddl.storage.view()?;
-                let resolver = ddl.catalog.resolver(snapshot.as_ref()).with_search_path(ddl.path);
-                let name = table_name(target)?;
-                let oid = resolver
-                    .type_oid((!name.schema.is_empty()).then_some(name.schema), name.table)?
-                    .ok_or_else(|| catalog::Error::TypeNotFound(name.table.into()))?;
-                ddl.rename_enum_value(oid, old, new)?;
-                "ALTER TYPE"
-            }
-            CreateEnum(target, labels) => {
-                let snapshot = ddl.storage.view()?;
-                let resolver = ddl.catalog.resolver(snapshot.as_ref()).with_search_path(ddl.path);
-                let labels = labels
-                    .iter()
-                    .map(|label| std::str::from_utf8(label.as_text()))
-                    .collect::<Result<Vec<_>, _>>()?;
-                ddl.create_enum(resolver.creation_target(table_name(target)?)?, &labels)?;
-                "CREATE TYPE"
-            }
-            CreateDomain(target, base, attributes) => {
-                let snapshot = ddl.storage.view()?;
-                let resolver = ddl.catalog.resolver(snapshot.as_ref()).with_search_path(ddl.path);
-                domain::create_domain(runtime, ddl, resolver, target, base, attributes)?;
-                "CREATE DOMAIN"
-            }
-            AlterDomain(target, action, behavior) => {
-                let snapshot = ddl.storage.view()?;
-                let resolver = ddl.catalog.resolver(snapshot.as_ref()).with_search_path(ddl.path);
-                domain::alter_domain(runtime, ddl, resolver, table_name(target)?, action, behavior, notices)?;
-                "ALTER DOMAIN"
-            }
+            Type(command) => command.execute(ddl, runtime, notices)?,
             DropType { targets, behavior, if_exists, domain } => {
-                let snapshot = ddl.storage.view()?;
-                let resolver = ddl.catalog.resolver(snapshot.as_ref()).with_search_path(ddl.path);
-                let mut oids = Vec::with_capacity(targets.len());
-                for target in targets {
-                    if let Some(oid) =
-                        type_drop::resolve(resolver, table_name(target)?, domain, if_exists, notices)?
-                    {
-                        oids.push(oid);
-                    }
-                }
-                let dropped = ddl.drop_types(oids, behavior, domain, ddl.path)?;
-                report_dropped(dropped, notices);
-                if domain {
-                    "DROP DOMAIN"
-                } else {
-                    "DROP TYPE"
-                }
-            }
-            CreateComposite(table) => {
-                let snapshot = ddl.storage.view()?;
-                let resolver = ddl.catalog.resolver(snapshot.as_ref()).with_search_path(ddl.path);
-                let name = resolver.creation_target(table_name(table.target)?)?;
-                let mut bound = table.bind_elements()?;
-                table::resolve_types(runtime, &table, resolver, &mut bound, name.schema)?;
-                if !bound.indexes.is_empty()
-                    || !bound.checks.is_empty()
-                    || bound
-                        .columns
-                        .iter()
-                        .any(|c| c.key_position != 0 || !c.nullable || c.storage.has_current_default)
-                {
-                    return Err(sql_error::unsupported());
-                }
-                ddl.create_composite(
-                    name,
-                    &catalog_types::native_table::VersionedColumns::initial(bound.columns),
-                )?;
-                "CREATE TYPE"
-            }
-            AlterTypeName { target, change, domain } => {
-                use crate::command::TypeNameChange;
-                let snapshot = ddl.storage.view()?;
-                let resolver = ddl.catalog.resolver(snapshot.as_ref()).with_search_path(ddl.path);
-                let name = table_name(target)?;
-                let source = (!name.schema.is_empty()).then_some(name.schema);
-                let oid = resolver
-                    .type_oid(source, name.table)?
-                    .ok_or_else(|| catalog::Error::TypeNotFound(name.table.into()))?;
-                let row = resolver.type_definition(oid)?.ok_or(catalog::Error::InvalidCatalog)?;
-                if domain && row.typtype != "d" {
-                    return Err(catalog::Error::NotDomain(name.table.into()).into());
-                }
-                match change {
-                    TypeNameChange::Rename(dest) => {
-                        if row.typelem != catalog::Oid::INVALID
-                            || (row.typtype == "c"
-                                && !resolver
-                                    .relation(name)?
-                                    .is_some_and(|r| r.is_composite() && r.oid() == row.typrelid))
-                        {
-                            let label = resolver.format_type(oid, None)?;
-                            let (message, hint) =
-                                if row.typelem != catalog::Oid::INVALID {
-                                    let element = resolver.format_type(row.typelem, None)?;
-                                    (format!("cannot alter array type {label}"),
-                                 format!("You can alter type {element}, which will alter the array type as well."))
-                                } else {
-                                    (format!("{label} is a table's row type"), "Use ALTER TABLE instead.".into())
-                                };
-                            let mut error =
-                                sql_error::Diagnostic::error(sql_error::SqlState::WRONG_OBJECT_TYPE, message);
-                            error.hint = Some(hint);
-                            return Err(error.into());
-                        }
-                        ddl.rename_type(oid, domain, dest)?;
-                    }
-                    TypeNameChange::SetSchema(schema) => {
-                        let object = if row.typtype == "c" {
-                            catalog::SchemaObject::Composite(crate::types::type_source(resolver, target)?)
-                        } else {
-                            catalog::SchemaObject::ScalarType { oid, domain }
-                        };
-                        ddl.transfer(object, schema)?;
-                    }
-                }
-                if domain {
-                    "ALTER DOMAIN"
-                } else {
-                    "ALTER TYPE"
-                }
+                type_drop::execute(ddl, targets, behavior, domain, if_exists, notices)?
             }
             CreateTyped(target, ty) => {
-                let snapshot = ddl.storage.view()?;
-                let resolver = ddl.catalog.resolver(snapshot.as_ref()).with_search_path(ddl.path);
-                let table = resolver.creation_target(table_name(target)?)?;
-                ddl.create_typed_table(table, crate::types::type_source(resolver, ty)?)?;
+                ddl.resolve(|resolver| {
+                    let name = resolver.creation_target(table_name(target)?)?;
+                    ddl.create_typed_table(name, crate::types::type_source(resolver, ty)?)
+                })?;
                 "CREATE TABLE"
-            }
-            AlterComposite(target, actions) => {
-                composite::alter_composite(runtime, ddl, target, actions, notices)?;
-                "ALTER TYPE"
             }
             CreateTable(table) => {
                 table::create_table(runtime, ddl, table, notices, None)?;
