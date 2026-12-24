@@ -1,0 +1,41 @@
+--disable_query_log
+discard temporary;
+create table persistent_discard(k integer);
+insert into persistent_discard values (99);
+create temp table session_items(k int) on commit delete rows;
+create temp view session_view as select * from session_items;
+create temp sequence session_seq;
+begin;
+insert into session_items values (7);
+savepoint s;
+discard temp;
+select to_regclass('session_items') is null as gone, to_regclass('session_view') is null as view_gone, to_regclass('session_seq') is null as seq_gone;
+rollback to s;
+select * from session_view;
+commit;
+select count(*) from session_items;
+begin;
+declare reader cursor for select * from session_items;
+--error 55006
+discard temp;
+rollback;
+discard temporary;
+select to_regclass('session_items') is null as gone;
+create temp table session_items(k int);
+begin;
+--error 25001
+discard all;
+rollback;
+prepare p_discard as select 1;
+declare h_discard cursor with hold for select 2;
+create role discard_user;
+set session authorization discard_user;
+select current_user = 'discard_user' as switched;
+discard all;
+select current_user = 'discard_user' as switched;
+select count(*) as statements from pg_prepared_statements where name='p_discard';
+select count(*) as cursors from pg_cursors where name='h_discard';
+select to_regclass('session_items') is null as gone;
+select * from persistent_discard;
+drop role discard_user;
+drop table persistent_discard;

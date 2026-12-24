@@ -264,7 +264,17 @@ fn resolve_registered_signatures_and_transactional_catalog_changes() -> error::R
     }
     for entry in PROCEDURES {
         let inputs: Vec<_> = entry.args.iter().copied().map(Some).collect();
-        let actual = resolver.candidates(CallName::Function(entry.name), &inputs)?;
+        let unqualified = resolver.candidates(CallName::Function(entry.name), &inputs)?;
+        let actual = if matches!(entry.oid, procedure::INFORMATION_EXPAND_ARRAY) {
+            assert!(unqualified.is_empty());
+            let qualified = resolver.function_candidates(Some("information_schema"), entry.name, &inputs)?;
+            let [query::Candidate::Builtin(selected)] = qualified.as_slice() else {
+                panic!("expected one information_schema routine for {}", entry.name);
+            };
+            vec![*selected]
+        } else {
+            unqualified
+        };
         assert_eq!(actual.as_slice(), routine(entry.oid).as_slice(), "{}", entry.name);
         if let [selected] = actual.as_slice() {
             // Some kernels still await implementation even when their types

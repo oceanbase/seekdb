@@ -201,51 +201,9 @@ impl Node {
 #[cfg(test)]
 mod tests {
     use crate::{
-        expression::type_syntax,
         parse,
-        routine::{block_declarations, declaration_type},
         ParseMode, SqlMode, StackBounds,
     };
-
-    fn parse_declaration(source: &[u8]) -> crate::Parsed {
-        parse(
-            source,
-            SqlMode::default(),
-            ParseMode::Routine,
-            StackBounds {
-                low: 0,
-                high: usize::MAX,
-            },
-        )
-        .unwrap_or_else(|_| panic!("{} should parse", String::from_utf8_lossy(source)))
-    }
-
-    #[test]
-    fn stored_string_widths_truncate_fractional_parameters_and_preserve_limits() {
-        for (spelling, expected) in [
-            ("CHAR(2.9)", (2, true, false, None)),
-            ("CHAR(257)", (257, true, false, Some(256))),
-            ("BINARY(257)", (257, true, true, None)),
-            (
-                "VARBINARY(18446744073709551616)",
-                (i32::MAX as u32, false, true, Some(65_535)),
-            ),
-        ] {
-            let source = format!("BEGIN DECLARE v {spelling}; END");
-            let parsed = parse_declaration(source.as_bytes());
-            let type_node = declaration_type(&block_declarations(parsed.root())[0]);
-            let declaration = type_syntax(type_node).string_declaration().unwrap().bind();
-            assert_eq!(
-                (
-                    declaration.width,
-                    declaration.fixed,
-                    declaration.binary,
-                    declaration.exceeded_limit()
-                ),
-                expected,
-            );
-        }
-    }
 
     #[test]
     fn casts_without_catalog_types_have_no_scalar_target() {

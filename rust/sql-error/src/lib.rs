@@ -145,6 +145,7 @@ sql_states! {
     ACTIVE_SQL_TRANSACTION => "25001";
     READ_ONLY_SQL_TRANSACTION => "25006";
     IN_FAILED_SQL_TRANSACTION => "25P02";
+    TRANSACTION_TIMEOUT => "25P04";
     INVALID_SQL_STATEMENT_NAME => "26000";
     INVALID_AUTHORIZATION_SPECIFICATION => "28000";
     INVALID_PASSWORD => "28P01";
@@ -290,6 +291,11 @@ impl Diagnostic {
 
     pub fn at_offset(self, offset: usize) -> LocatedDiagnostic {
         LocatedDiagnostic { diagnostic: self, offset }
+    }
+
+    pub fn transaction_timeout() -> Self {
+        Self::new(Severity::Fatal, SqlState::TRANSACTION_TIMEOUT,
+            "terminating connection due to transaction timeout")
     }
 
     pub fn error(state: SqlState, message: impl Into<String>) -> Self {

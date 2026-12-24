@@ -1,0 +1,13 @@
+--disable_query_log
+--delimiter //
+create function check_cursor_error() returns text language plpgsql as $$
+begin
+  execute 'declare invalid_column_cursor cursor for select missing_field from (values (1)) t(id)';
+  return 'unexpected success';
+exception when undefined_column then
+  return sqlstate;
+end;$$//
+--delimiter ;
+select check_cursor_error() as state;
+select count(*) as leaked from pg_cursors where name = 'invalid_column_cursor';
+drop function check_cursor_error();

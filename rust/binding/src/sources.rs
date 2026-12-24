@@ -26,8 +26,8 @@ use crate::{Source, SourceId, Sources};
 use query::{CoalescedColumn, JoinKey};
 
 use parser::{
-    query::{DerivedTable, GeneratorTable, HybridSearchTable, JoinConstraint, JsonTable, NamedTable},
-    JoinKind, LiteralKind, Node, NodeKind, UnaryOperand,
+    query::{DerivedTable, GeneratorTable, JoinConstraint, JsonTable, NamedTable},
+    JoinKind, Node,
 };
 
 use crate::namespace::{defer_host_group_checks, unique, FullJoinKeys, Namespace, ParentScope, QueryScope, RowColumn};
@@ -205,8 +205,6 @@ pub(crate) struct BoundFrom<'sql> {
 enum SourceInputNode<'sql> {
     Table { image: bool, aliases: &'sql [Node] },
     Derived(DerivedTable<'sql>, Option<LateralPrefix>),
-    HybridSearch(HybridSearchTable<'sql>),
-    Values(&'sql [Node]),
     Generator(GeneratorTable<'sql>),
     JsonTable(JsonTable<'sql>),
     Join(JoinInput<'sql>),
@@ -275,6 +273,10 @@ impl JoinRow {
                 .collect(),
             ..Self::default()
         }
+    }
+
+    fn visible_names(&self) -> impl Iterator<Item = &[u8]> {
+        self.columns.iter().filter(|column| column.visible).map(|column| column.name.as_slice())
     }
 
     fn using_value(
@@ -399,12 +401,7 @@ impl<'sql> SourceInput<'sql> {
                                 image: node.returning_image().is_some(),
                                 aliases: table.columns,
                             }));
-                        } else if let Some(rows) = node.as_values_rows() {
-                            completed.push(Subtree { id, first_table: input.leaves });
-                            input.leaves += 1;
-                            input.nodes.push((id, SourceInputNode::Values(rows)));
                         } else if let Some(table) = node.as_generator_table()
-                            .filter(|table| table.function_source || table.alias.is_some() || context.generated_source_sequence.is_some())
                         {
                             completed.push(Subtree { id, first_table: input.leaves });
                             input.leaves += 1;
@@ -413,10 +410,6 @@ impl<'sql> SourceInput<'sql> {
                             completed.push(Subtree { id, first_table: input.leaves });
                             input.leaves += 1;
                             input.nodes.push((id, SourceInputNode::JsonTable(table)));
-                        } else if let Some(table) = node.as_hybrid_search_table().filter(|_| allow_table_options) {
-                            completed.push(Subtree { id, first_table: input.leaves });
-                            input.leaves += 1;
-                            input.nodes.push((id, SourceInputNode::HybridSearch(table)));
                         } else if let Some(table) = node.as_derived_table()
                             .filter(|table| allow_table_options || table.snapshot.is_none())
                         {
@@ -645,35 +638,14 @@ impl<'sql> SourceInput<'sql> {
                     }
                     Source::Table(relation)
                 }
-                SourceInputNode::Values(syntax) => {
-                    let Some((mut value_table, columns)) = crate::values::bind_values_table(syntax, context, catalog)? else {
-                        return Ok(None);
-                    };
-                    if let Some(sequence) = context.generated_source_sequence {
-                        let Some((id, name)) = allocate_scoped_source_name(GeneratedSourceKind::Values, sequence, &scope) else {
-                            return Ok(None);
-                        };
-                        let RangeTableEntry::Values { generated, .. } = &mut value_table else { unreachable!() };
-                        *generated = Some((id, name));
-                    }
-                    let relation = scope.register(value_table, columns);
-                    if let Some(rows) = &mut rows {
-                        rows.rows[id.0] = Some(JoinRow::from_table(&scope[relation.0]));
-                    }
-                    Source::Table(relation)
-                }
                 SourceInputNode::Generator(table) => {
-                    let input = if table.function_source {
-                        OperandInput::read(table.argument, context)
-                    } else {
-                        generator_argument(table.argument, context)
-                    };
+                    let input = OperandInput::read(table.argument, context);
                     let Some(input) = input else { return Ok(None) };
                     // PostgreSQL function arguments can refer to preceding FROM items.
-                    let previous = if table.function_source { &scope[..] } else { &[] };
+                    let previous = &scope[..];
                     // Completed joins replace their two input rows. A function
                     // sees the merged USING columns of that visible prefix.
-                    let prefix = rows.as_ref().filter(|_| table.function_source).map(|rows| {
+                    let prefix = rows.as_ref().map(|rows| {
                         let mut prefix = JoinRow::default();
                         for row in rows.rows.iter().flatten() {
                             prefix.columns.extend_from_slice(&row.columns);
@@ -694,30 +666,18 @@ impl<'sql> SourceInput<'sql> {
                     let Some(mut argument) = input.bind(&namespace, context, ColumnScope::From, catalog)? else {
                         return Ok(None);
                     };
-                    if table.function_source {
-                        bind_function_columns(&mut argument, table.columns,
-                            catalog.builtins().ok_or_else(sql_error::unsupported)?)?;
-                    }
-                    let sql_type = if table.function_source {
-
-                        argument.sql_type().ok_or_else(sql_error::unsupported)?
-                    } else {
-                        sql_types::postgres::Oid::INT8.sql_type()
-                    };
-                    let (alias, generated_id) = if let Some(alias) = table.alias {
+                    bind_function_columns(&mut argument, table.columns,
+                        catalog.builtins().ok_or_else(sql_error::unsupported)?)?;
+                    let sql_type = argument.sql_type().ok_or_else(sql_error::unsupported)?;
+                    let alias: Cow<'sql, [u8]> = if let Some(alias) = table.alias {
                         let alias = alias.as_text();
                         if !ordinary_identifier(alias) {
                             return Ok(None);
                         }
                         check_table_alias(&scope, &[], alias, context)?;
-                        (Cow::Borrowed(alias), None)
-                    } else if table.function_source {
-                        (Cow::Borrowed(table.name), None)
+                        Cow::Borrowed(alias)
                     } else {
-                        let Some((id, name)) = context.generated_source_sequence.and_then(|sequence| {
-                            allocate_scoped_source_name(GeneratedSourceKind::Function, sequence, &scope)
-                        }) else { return Ok(None) };
-                        (Cow::Owned(name), Some(id))
+                        Cow::Borrowed(table.name)
                     };
                     let fields = argument.output_fields();
                     let width = fields.len().max(1) + usize::from(table.ordinality);
@@ -730,7 +690,7 @@ impl<'sql> SourceInput<'sql> {
                     }
                     let mut columns = Vec::with_capacity(width);
                     for i in 0..width {
-                        let default = if table.function_source { alias.as_ref() } else { b"COLUMN_VALUE" };
+                        let default = alias.as_ref();
                         let (name, ty) = if table.ordinality && i + 1 == width {
                             (b"ordinality".as_slice(), sql_types::postgres::Oid::INT8.sql_type())
                         } else if let Some((name, ty)) = argument.scan_record_fields().and_then(|fields| fields.get(i)) {
@@ -763,7 +723,7 @@ impl<'sql> SourceInput<'sql> {
                             argument,
                             alias,
                             name: table.name,
-                            generated_id,function_source:table.function_source,ordinality:table.ordinality,
+                            generated_id:None,function_source:true,ordinality:table.ordinality,
                         },
                         columns);
                     if let Some(rows) = &mut rows {
@@ -796,16 +756,6 @@ impl<'sql> SourceInput<'sql> {
                         table, &mut scope, lateral_scope.as_ref(), frame, context, catalog,
                         write_target, &self.lateral_limits,
                     )? else {
-                        return Ok(None);
-                    };
-                    if let Some(rows) = &mut rows {
-                        rows.rows[id.0] = Some(JoinRow::from_table(&scope[relation.0]));
-                    }
-                    Source::Table(relation)
-                }
-                SourceInputNode::HybridSearch(table) => {
-                    let Some(relation) = bind_hybrid_search_table(table, &mut scope, frame, context, catalog)?
-                    else {
                         return Ok(None);
                     };
                     if let Some(rows) = &mut rows {
@@ -914,34 +864,6 @@ fn bind_derived_table<'sql, C: CatalogSnapshot + ParameterFacts>(
     append_derived_table(query, alias, aliases, snapshot, false, table.lateral, table.joined, scope, context)
 }
 
-fn bind_hybrid_search_table<'sql, C: CatalogSnapshot + ParameterFacts>(
-    table: HybridSearchTable<'sql>,
-    scope: &mut crate::RangeTable<'sql>,
-    frame: QueryScope<'_, 'sql>,
-    context: BindingContext<'_>,
-    catalog: &C,
-) -> error::Result<Option<RelationIndex>> {
-    let alias = table.alias.map(Node::as_text);
-    if frame.view.inside_definition() || alias.is_some_and(|name| !ordinary_identifier(name)) {
-        return Ok(None);
-    }
-    let Some(sql) = catalog.generate_hybrid_query(table.source) else { return Ok(None) };
-    let Some((syntax, sql)) = frame.view.parse_generated(sql) else { return Ok(None) };
-    frame.deferred_child_checks.set(true);
-    let generated = BindingContext {
-        allow_into: false,
-        allow_found_rows: false,
-        allow_inserted_values: false,
-        hidden_rowid_visible: true,
-        ..context
-    };
-    let Some(query) = bind_query_block(
-        syntax, sql, generated, catalog, frame.depth + 1,
-        frame.deferred_child_checks, None, frame.ctes, frame.view, QueryUse::Select,
-    )? else { return Ok(None) };
-    append_derived_table(query, alias, Vec::new(), None, true, false, false, scope, context)
-}
-
 fn append_derived_table<'sql>(
     query: crate::Query<'sql>,
     alias: Option<&'sql [u8]>,
@@ -1017,10 +939,6 @@ fn bind_snapshot<C: CatalogSnapshot + ParameterFacts>(
 ) -> error::Result<Option<Expr>> {
     use crate::OperandInput;
 
-    if let Some(name) = syntax.user_variable_reference() {
-        return Ok((context.creating_view.is_none() && !context.view_definition)
-            .then(|| Expr::UserVariable(name.to_vec())));
-    }
     if let Some(input) = OperandInput::read(syntax, context).filter(OperandInput::is_constant) {
         return input.bind(&Namespace::from_tables(&[]), context, ColumnScope::From, catalog);
     }
@@ -1067,59 +985,6 @@ fn check_alias_conflict(
         return Err(crate::diagnostic::duplicate_table(name));
     }
     Ok(())
-}
-
-pub(crate) enum HybridSearchArgument<'sql> {
-    Text(&'sql [u8]),
-    NumericText(&'sql [u8]),
-    UserVariable(&'sql [u8]),
-    Null,
-    InvalidType,
-    Constant,
-}
-
-pub(crate) fn bind_hybrid_search_argument(syntax: &Node) -> HybridSearchArgument<'_> {
-    use HybridSearchArgument::*;
-    if syntax.kind() == NodeKind::UserVariable {
-        return UserVariable(syntax.as_text());
-    }
-    let Some(literal) = syntax.literal() else {
-        return Constant;
-    };
-    match literal.kind {
-        LiteralKind::String if literal.charset.is_empty() && !literal.concatenated => Text(literal.text),
-        LiteralKind::Integer | LiteralKind::Unsigned | LiteralKind::Decimal | LiteralKind::Float => {
-            NumericText(literal.text)
-        }
-        LiteralKind::Null => Null,
-        LiteralKind::Boolean => InvalidType,
-        _ => Constant,
-    }
-}
-
-fn generator_argument<'sql>(
-    syntax: &'sql Node,
-    context: BindingContext<'_>,
-) -> Option<OperandInput<'sql>> {
-    if let Some(literal) = syntax.literal() {
-        // A runtime parameter may have any type. The GENERATOR operator owns its integer cast.
-        return match literal.kind {
-            LiteralKind::Integer | LiteralKind::Decimal | LiteralKind::Placeholder => {
-                OperandInput::read(syntax, context)
-            }
-            _ => None,
-        };
-    }
-    let signs = syntax.numeric_signs()?;
-    match signs.operand {
-        UnaryOperand::Resolve(operand) if operand.literal().is_some_and(|literal| {
-            matches!(literal.kind, LiteralKind::Integer | LiteralKind::Decimal)
-        }) => OperandInput::read_operand(syntax, context, 0),
-        UnaryOperand::MinimumInteger(_) if signs.negations == 0 => {
-            OperandInput::read_operand(syntax, context, 0)
-        }
-        _ => None,
-    }
 }
 
 fn bind_json_table_source<'sql, C: CatalogSnapshot + ParameterFacts>(
@@ -1417,7 +1282,6 @@ impl<'sql> JoinInput<'sql> {
                     query_windows: false,
                     named_windows: &[],
                     set_output: false,
-                    duplicate_key: None,
                     query: Some(frame),
                 };
                 return conditions
@@ -1425,6 +1289,11 @@ impl<'sql> JoinInput<'sql> {
                     .map(|conditions| conditions.map(|conditions| (conditions, Vec::new())));
             }
             ConstraintInput::Using(names, _) => names.iter().map(Node::as_text).collect(),
+            ConstraintInput::Natural if context.catalog_types => {
+                // Match the actual input rows, including any prior USING merges.
+                let right: HashSet<_> = right_row.visible_names().collect();
+                left_row.visible_names().filter(|name| right.contains(name)).collect()
+            }
             ConstraintInput::Natural => natural_names(scope, self.left_tables.clone(), self.right_tables.clone(),
                 |left, right| parameters.identifier_names_equal(left, right)),
         };
@@ -1434,12 +1303,21 @@ impl<'sql> JoinInput<'sql> {
         let mut keys: Vec<JoinKey> = Vec::new();
         let mut conditions = Vec::new();
         for name in names {
-            let repeated = if unicode_names {
+            // PostgreSQL has already folded unquoted names in the lexer.
+            let repeated = if context.catalog_types {
+                !seen.insert(name.to_vec())
+            } else if unicode_names {
                 keys.iter().any(|key| parameters.identifier_names_equal(&key.name, name))
             } else {
                 !seen.insert(name.to_ascii_lowercase())
             };
             if repeated {
+                if context.catalog_types {
+                    return Err(sql_error::Diagnostic::error(
+                        sql_error::SqlState::DUPLICATE_COLUMN,
+                        format!(r#"column name "{}" appears more than once in USING clause"#, String::from_utf8_lossy(name)),
+                    ).into());
+                }
                 continue;
             }
             let right = right_row.using_value(name, parameters)?;

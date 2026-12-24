@@ -1945,7 +1945,7 @@ pub(crate) fn scalar_function_safety(query: &query::Query<'_>) -> Option<query::
         operands.iter().try_for_each(|operand| inspect(operand, safety))
     }
 
-    if !query.relations.is_empty() || query.lock.is_some() || query.output_target.is_some()
+    if !query.relations.is_empty() || query.lock.is_some()
         || !query.filter.is_empty() || !query.order.is_empty() || query.limit.is_some()
         || !query.subqueries.is_empty() || !query.common_tables.is_empty() || query.set.is_some()
         || query.options.distinct || query.grouping.is_some() || !query.having.is_empty()

@@ -221,12 +221,12 @@ COPY x from stdin WHERE tableoid = 'x'::regclass;
 
 
 -- check results of copy in
-SELECT * FROM x;
+SELECT * FROM x ORDER BY a, b, c, d;
 
 -- check copy out
-COPY x TO stdout;
-COPY x (c, e) TO stdout;
-COPY x (b, e) TO stdout WITH NULL 'I''m null';
+COPY (SELECT * FROM x ORDER BY a, b, c, d) TO stdout;
+COPY (SELECT c, e FROM x ORDER BY a, b, c, d) TO stdout;
+COPY (SELECT b, e FROM x ORDER BY a, b, c, d) TO stdout WITH NULL 'I''m null';
 
 CREATE TEMP TABLE y (
 	col1 text,

@@ -17,11 +17,11 @@ DEBUG	configuration file	f
 setting	applied	error
 DEBUG	t	NULL
 global_ro	session_ro
-1	0
+true	off
 setting	source
 off	default
 session_ro
-1
+on
 setting	source
 on	configuration file
 setting	source	pending_restart

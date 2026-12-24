@@ -14,9 +14,9 @@
 
 use crate::ast::{
     AggregateQuantifier, BinaryNotation, BinaryOperator, ExpressionLiteral,
-    FrameBound, FrameIntervalUnit, FrameUnit, FulltextMode, GeometryType, JsonColumnKind, JsonOptions, JsonResponse,
-    JsonScalars, JsonWrapper, LiteralKind, MembershipSource, OdbcAction, TypeName,
-    TypeSyntax, UnaryOperator, VariableScope, VectorMetric,
+    FrameBound, FrameIntervalUnit, FrameUnit, FulltextMode, GeometryType, JsonColumnKind,
+    LiteralKind, MembershipSource, TypeName,
+    TypeSyntax, UnaryOperator,
 };
 use crate::node::{Kind, Node};
 use crate::query::{child, list};
@@ -64,19 +64,6 @@ pub enum CollectionChildren<'a> {
 }
 
 impl Node {
-    pub(crate) fn odbc_escape(action: &str, operand: Self, start: usize, end: usize) -> Result<Self, &'static str> {
-        let action = if action.eq_ignore_ascii_case("d") {
-            OdbcAction::Date
-        } else if action.eq_ignore_ascii_case("t") {
-            OdbcAction::Time
-        } else if action.eq_ignore_ascii_case("ts") {
-            OdbcAction::Timestamp
-        } else {
-            OdbcAction::Expression
-        };
-        Self::new(Kind::OdbcEscape, vec![operand]).value(action as u64).expression(start, end)
-    }
-
     pub fn as_binary(&self) -> Option<Binary<'_>> {
         (self.kind == Kind::Binary).then_some(Binary(self))
     }
@@ -333,20 +320,6 @@ pub(crate) fn is_call_expression(expression: &Node) -> bool {
 }
 
 impl Node {
-    pub fn inserted_value_column(&self) -> Option<&Node> {
-        let expression = self.unparenthesized();
-        if expression.kind != Kind::Function
-            || !is_call_expression(expression)
-            || !call_qualifiers(expression).is_empty()
-            || !call_name(expression).eq_ignore_ascii_case("values")
-        {
-            return None;
-        }
-        let [column] = call_arguments(expression) else {
-            return None;
-        };
-        (column.kind == Kind::Column).then_some(column)
-    }
 }
 pub fn call_name(call: &Node) -> &str {
     if let Some(name) = child(call, Kind::CallName) {
@@ -382,21 +355,6 @@ pub(crate) fn call_arguments(mut call: &Node) -> &[Node] {
             Kind::OdbcEscape => odbc_operand(call),
             _ => return list(call, Kind::CallArguments),
         };
-    }
-}
-pub(crate) fn weight_string_definition(call: &Node) -> crate::ast::WeightStringDefinition<'_> {
-    let cast_type = child(call, Kind::WeightStringType);
-    crate::ast::WeightStringDefinition {
-        length: cast_type.map_or(&[], |node| node.children.as_slice()),
-        binary: cast_type.is_some_and(|node| node.value != 0),
-        levels: list(call, Kind::WeightStringLevels),
-    }
-}
-pub(crate) fn weight_string_level(level: &Node) -> crate::ast::WeightStringLevel<'_> {
-    crate::ast::WeightStringLevel {
-        numbers: &level.children,
-        descending: level.value & 1 != 0,
-        reverse: level.value & 2 != 0,
     }
 }
 pub(crate) fn aggregate_quantifier(aggregate: &Node) -> AggregateQuantifier {
@@ -447,53 +405,9 @@ impl Node {
         (name.value == 0).then(|| (name.text.as_str(), call_arguments(call)))
     }
 
-    pub fn map_literal_entries(&self) -> Option<&[Node]> {
-        let call = self.unparenthesized();
-        (call.kind == Kind::MapLiteral).then(|| call_arguments(call))
-    }
-
     pub fn array_literal_elements(&self) -> Option<&[Node]> {
         let call = self.unparenthesized();
         (call.kind == Kind::ArrayLiteral).then(|| call_arguments(call))
-    }
-
-    pub fn array_lambda_call(&self) -> Option<(Kind, &Node, &[Node])> {
-        let call = self.unparenthesized();
-        matches!(call.kind, Kind::ArrayMap | Kind::ArrayFilter | Kind::ArrayFirst | Kind::ArraySortBy)
-            .then(|| (call.kind, collection_lambda(call), call_arguments(call)))
-    }
-
-    pub fn lambda_signature(&self) -> (&[Node], &Node) {
-        (lambda_parameters(self), lambda_body(self))
-    }
-
-    pub fn lambda_parameter(&self, name: &[u8]) -> Option<usize> {
-        lambda_parameters(self).iter().position(|parameter| parameter.as_text() == name)
-    }
-
-    pub fn lambda_body_references_column(&self) -> bool {
-        let mut pending = vec![(self, lambda_body(self))];
-        while let Some((lambda, expression)) = pending.pop() {
-            if let Some(path) = expression.column_path() {
-                if !matches!(path, [name] if lambda.lambda_parameter(name.as_text()).is_some()) {
-                    return true;
-                }
-            } else if expression.as_query().is_some() || expression.scalar_query().is_some() {
-                continue;
-            } else if expression.kind == Kind::Lambda {
-                pending.push((expression, lambda_body(expression)));
-            } else {
-                pending.extend(expression.children.iter().map(|child| (lambda, child)));
-            }
-        }
-        false
-    }
-
-    pub fn has_duplicate_lambda_parameters(&self) -> bool {
-        let parameters = lambda_parameters(self);
-        parameters.iter().enumerate().any(|(index, parameter)| {
-            parameters[..index].iter().any(|previous| previous.as_text() == parameter.as_text())
-        })
     }
 
     pub fn array_subscripts(&self) -> Option<(&Node, &[Node])> {
@@ -549,12 +463,6 @@ impl Node {
         (call.kind == Kind::ArrayMembership).then(|| call_arguments(call))
     }
 
-    pub fn vector_metric_call(&self) -> Option<(bool, &[Node], VectorMetric)> {
-        let call = self.unparenthesized();
-        matches!(call.kind, Kind::VectorDistance | Kind::VectorSimilarity)
-            .then(|| (call.kind == Kind::VectorSimilarity, call_arguments(call), vector_metric(call)))
-    }
-
     /// Only CONVERT(value USING charset) has an encoding argument in the syntax.
     pub fn convert_charset(&self) -> Option<(&Node, &[u8])> {
         let ("convert", [value, charset]) = self.unqualified_function()? else { return None };
@@ -565,14 +473,6 @@ impl Node {
         let name = literal.text;
         (!literal.concatenated && !name.is_empty() && name.iter()
             .all(|byte| byte.is_ascii_alphanumeric() || *byte == b'_')).then_some((value, name))
-    }
-
-    pub fn weight_string_options(&self) -> crate::WeightStringDefinition<'_> {
-        weight_string_definition(self.unparenthesized())
-    }
-
-    pub fn weight_level(&self) -> crate::WeightStringLevel<'_> {
-        weight_string_level(self)
     }
 
     pub fn match_against(&self) -> Option<(FulltextMode, &[Node], &Node)> {
@@ -637,13 +537,6 @@ impl Node {
 pub(crate) fn aggregate_order(aggregate: &Node) -> &[Node] {
     list(aggregate, Kind::Order)
 }
-pub(crate) fn aggregate_has_separator(aggregate: &Node) -> bool {
-    child(aggregate, Kind::Separator).is_some()
-}
-pub(crate) fn aggregate_separator(aggregate: &Node) -> &Node {
-    &child(aggregate, Kind::Separator).unwrap().children[0]
-}
-
 pub struct CaseExpression<'a>(&'a Node);
 
 impl Node {
@@ -906,10 +799,6 @@ impl Node {
         Some((argument, integer))
     }
 
-    pub(crate) fn decimal_cast_argument(&self) -> Option<&Node> {
-        let (argument, target) = self.cast_parts()?;
-        (target.name == TypeName::Decimal).then_some(argument)
-    }
 }
 
 pub(crate) fn collation_argument(expression: &Node) -> &Node {
@@ -1083,27 +972,6 @@ impl Node {
             }
         })
     }
-}
-pub fn variable_name(expression: &Node) -> &str {
-    if matches!(
-        expression.kind,
-        Kind::GetUserVariable | Kind::UserAssignment
-    ) {
-        expression.children[0].text.as_str()
-    } else {
-        expression.text.as_str()
-    }
-}
-pub fn variable_scope(expression: &Node) -> VariableScope {
-    match expression.value {
-        0 => VariableScope::Default,
-        1 => VariableScope::Global,
-        2 => VariableScope::Session,
-        _ => unreachable!(),
-    }
-}
-pub(crate) fn variable_assignment_value(expression: &Node) -> &Node {
-    &expression.children[1]
 }
 pub fn named_argument_name(argument: &Node) -> &Node {
     let mut name = &argument.children[0];
@@ -1284,25 +1152,6 @@ pub(crate) fn frame_bound_has_unit(bound: &Node) -> bool {
 pub(crate) fn frame_bound_unit(bound: &Node) -> &Node {
     &bound.children[0].children[1]
 }
-pub(crate) fn lambda_parameters(lambda: &Node) -> &[Node] {
-    &lambda.children[0].children
-}
-pub(crate) fn lambda_body(lambda: &Node) -> &Node {
-    &lambda.children[1]
-}
-pub(crate) fn collection_lambda(call: &Node) -> &Node {
-    child(call, Kind::Lambda).unwrap()
-}
-pub(crate) fn vector_metric(call: &Node) -> VectorMetric {
-    match child(call, Kind::HiddenInt).map(|metric| metric.value) {
-        None => VectorMetric::Unspecified,
-        Some(0) => VectorMetric::Cosine,
-        Some(1) => VectorMetric::Dot,
-        Some(2) => VectorMetric::Euclidean,
-        Some(3) => VectorMetric::Manhattan,
-        _ => unreachable!(),
-    }
-}
 pub(crate) fn fulltext_columns(expression: &Node) -> &[Node] {
     list(expression, Kind::MatchColumns)
 }
@@ -1337,162 +1186,6 @@ pub fn json_path(expression: &Node) -> &Node {
         &expression.children[if expression.value == 5 { 0 } else { 3 }]
     } else {
         &expression.children[1]
-    }
-}
-pub fn json_returning(expression: &Node) -> &Node {
-    &expression.children[2]
-}
-
-pub struct JsonQuerySource<'a> {
-    pub document: Option<&'a Node>,
-    pub path: Option<&'a Node>,
-    pub target: &'a Node,
-    pub invalid_quantifier: Option<&'a str>,
-}
-
-pub fn json_query_source(node: &Node) -> JsonQuerySource<'_> {
-    if node.kind == Kind::JsonQuery {
-        return JsonQuerySource {
-            document: Some(json_document(node)),
-            path: Some(json_path(node)),
-            target: json_returning(node),
-            invalid_quantifier: None,
-        };
-    }
-
-    fn is_call(node: &Node, name: &str, count: usize) -> bool {
-        node.kind == Kind::Function && call_qualifiers(node).is_empty()
-            && call_name(node).eq_ignore_ascii_case(name) && call_arguments(node).len() == count
-    }
-
-    fn invalid_quantifier(node: &Node) -> Option<&str> {
-        (aggregate_quantifier(node) != AggregateQuantifier::Default).then(|| call_name(node))
-    }
-
-    let mut operand = cast_argument(node).unparenthesized();
-    let unquoted = is_call(operand, "json_unquote", 1);
-    let mut quantifier = None;
-    if unquoted {
-        quantifier = invalid_quantifier(operand);
-        operand = call_arguments(operand)[0].unparenthesized();
-    }
-    let (document, path) = if operand.kind == Kind::Column && !unquoted {
-        (Some(operand), None)
-    } else if operand.kind == Kind::JsonValue {
-        (Some(json_document(operand)), Some(json_path(operand)))
-    } else if is_call(operand, "json_extract", 2) {
-        quantifier = quantifier.or_else(|| invalid_quantifier(operand));
-        let arguments = call_arguments(operand);
-        (Some(&arguments[0]), Some(&arguments[1]))
-    } else {
-        (None, None)
-    };
-    JsonQuerySource { document, path, target: cast_target(node), invalid_quantifier: quantifier }
-}
-
-fn response(value: u64, query: bool) -> JsonResponse {
-    match (query, value) {
-        (_, 0) => JsonResponse::Error,
-        (_, 1) => JsonResponse::Null,
-        (false, 2) => JsonResponse::Default,
-        (false, 3) => JsonResponse::Unspecified,
-        (true, 2) => JsonResponse::Empty,
-        (true, 3) => JsonResponse::EmptyArray,
-        (true, 4) => JsonResponse::EmptyObject,
-        (true, 5) => JsonResponse::Unspecified,
-        _ => unreachable!(),
-    }
-}
-pub fn json_options(expression: &Node) -> JsonOptions {
-    let mut options = JsonOptions {
-        truncate: false,
-        ascii: false,
-        pretty: false,
-        asis: false,
-        multivalue: false,
-        scalars: JsonScalars::Unspecified,
-        wrapper: JsonWrapper::Unspecified,
-        on_error: JsonResponse::Unspecified,
-        on_empty: JsonResponse::Unspecified,
-        on_mismatch: JsonResponse::Unspecified,
-    };
-    if expression.kind == Kind::JsonQuery {
-        let values = &expression.children;
-        options.truncate = values[3].value != 0;
-        options.scalars = match values[4].value {
-            0 => JsonScalars::Allow,
-            1 => JsonScalars::Disallow,
-            2 => JsonScalars::Unspecified,
-            _ => unreachable!(),
-        };
-        options.pretty = values[5].value != 0;
-        options.ascii = values[6].value != 0;
-        options.wrapper = match values[7].value {
-            0 => JsonWrapper::Without,
-            1 => JsonWrapper::WithoutArray,
-            2 => JsonWrapper::With,
-            3 => JsonWrapper::WithArray,
-            4 => JsonWrapper::Unconditional,
-            5 => JsonWrapper::Conditional,
-            6 => JsonWrapper::UnconditionalArray,
-            7 => JsonWrapper::ConditionalArray,
-            8 => JsonWrapper::Unspecified,
-            _ => unreachable!(),
-        };
-        options.asis = values[8].value != 0;
-        options.on_error = response(values[9].value, true);
-        options.on_empty = response(values[10].value, true);
-        options.on_mismatch = match values[11].value {
-            0 => JsonResponse::Error,
-            1 => JsonResponse::Null,
-            2 => JsonResponse::Unspecified,
-            3 => JsonResponse::Dot,
-            _ => unreachable!(),
-        };
-        options.multivalue = values[12].value != 0;
-    } else if expression.kind == Kind::JsonValue {
-        options.truncate = expression.children[3].value != 0;
-        options.ascii = expression.children[4].value != 0;
-        options.on_empty = response(expression.children[5].value, false);
-        options.on_error = response(expression.children[7].value, false);
-    } else if expression.kind == Kind::JsonColumn && expression.value == 4 {
-        let values = &expression.children[4].children;
-        options.on_empty = response(values[0].value, false);
-        options.on_error = response(values[2].value, false);
-    }
-    options
-}
-pub(crate) fn json_error_clause(expression: &Node) -> &Node {
-    match expression.kind {
-        Kind::JsonQuery => &expression.children[9],
-        Kind::JsonValue => &expression.children[7],
-        Kind::JsonColumn => &expression.children[4].children[2],
-        _ => unreachable!(),
-    }
-}
-pub(crate) fn json_empty_clause(expression: &Node) -> &Node {
-    match expression.kind {
-        Kind::JsonQuery => &expression.children[10],
-        Kind::JsonValue => &expression.children[5],
-        Kind::JsonColumn => &expression.children[4].children[0],
-        _ => unreachable!(),
-    }
-}
-pub(crate) fn json_mismatch_clause(expression: &Node) -> &Node {
-    &expression.children[11]
-}
-pub fn json_error_default(expression: &Node) -> &Node {
-    if expression.kind == Kind::JsonColumn {
-        &expression.children[4].children[3]
-    } else {
-        &expression.children[8]
-    }
-}
-pub fn json_empty_default(expression: &Node) -> &Node {
-    if expression.kind == Kind::JsonColumn {
-        &expression.children[4].children[1]
-    } else {
-        &expression.children[6]
     }
 }
 pub fn json_table_columns(table: &Node) -> &[Node] {

@@ -107,7 +107,6 @@ pub(super) fn expand<'a>(
         || !tree.common_tables.is_empty()
         || tree.limit.is_some()
         || tree.lock.is_some()
-        || tree.output_target.is_some()
         || tree.grouping.is_some()
         || !tree.having.is_empty()
         || !tree.order.is_empty()
@@ -162,7 +161,6 @@ pub(super) fn expand<'a>(
         projection: vec![target],
         relations: vec![generator],
         hints: Default::default(),
-        output_target: None,
         subqueries: vec![],
         common_tables: vec![],
         set: None,

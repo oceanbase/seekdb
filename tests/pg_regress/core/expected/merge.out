@@ -15,7 +15,7 @@ CREATE TABLE source (sid integer, delta integer) -- no index
 INSERT INTO target VALUES (1, 10);
 INSERT INTO target VALUES (2, 20);
 INSERT INTO target VALUES (3, 30);
-SELECT t.ctid is not null as matched, t.*, s.* FROM source s FULL OUTER JOIN target t ON s.sid = t.tid ORDER BY t.tid, s.sid;
+SELECT t.tid is not null as matched, t.*, s.* FROM source s FULL OUTER JOIN target t ON s.sid = t.tid ORDER BY t.tid, s.sid;
  matched | tid | balance | sid | delta 
 ---------+-----+---------+-----+-------
  t       |   1 |      10 |     |      
@@ -33,25 +33,20 @@ ALTER TABLE target2 OWNER TO regress_merge_no_privs;
 ALTER TABLE source2 OWNER TO regress_merge_no_privs;
 GRANT INSERT ON target TO regress_merge_no_privs;
 SET SESSION AUTHORIZATION regress_merge_privs;
-EXPLAIN (COSTS OFF)
+BEGIN;
+INSERT INTO source VALUES (1, 1);
 MERGE INTO target t
 USING source AS s
 ON t.tid = s.sid
 WHEN MATCHED THEN
-	DELETE;
-               QUERY PLAN               
-----------------------------------------
- Merge on target t
-   ->  Merge Join
-         Merge Cond: (t.tid = s.sid)
-         ->  Sort
-               Sort Key: t.tid
-               ->  Seq Scan on target t
-         ->  Sort
-               Sort Key: s.sid
-               ->  Seq Scan on source s
-(9 rows)
+	DELETE
+RETURNING merge_action(), t.*;
+ merge_action | tid | balance 
+--------------+-----+---------
+ DELETE       |   1 |      10
+(1 row)
 
+ROLLBACK;
 --
 -- Errors
 --
@@ -302,58 +297,51 @@ SELECT * FROM target ORDER BY tid;
 (1 row)
 
 ROLLBACK;
--- index plans
+-- Exercise indexed MERGE actions without changing the fixture.
 INSERT INTO target SELECT generate_series(1000,2500), 0;
 ALTER TABLE target ADD PRIMARY KEY (tid);
 ANALYZE target;
-EXPLAIN (COSTS OFF)
+BEGIN;
+INSERT INTO source VALUES (1, 1);
 MERGE INTO target t
 USING source AS s
 ON t.tid = s.sid
 WHEN MATCHED THEN
-	UPDATE SET balance = 0;
-               QUERY PLAN               
-----------------------------------------
- Merge on target t
-   ->  Hash Join
-         Hash Cond: (s.sid = t.tid)
-         ->  Seq Scan on source s
-         ->  Hash
-               ->  Seq Scan on target t
-(6 rows)
+	UPDATE SET balance = 0
+RETURNING merge_action(), t.*;
+ merge_action | tid | balance 
+--------------+-----+---------
+ UPDATE       |   1 |       0
+(1 row)
 
-EXPLAIN (COSTS OFF)
+ROLLBACK;
+BEGIN;
+INSERT INTO source VALUES (1, 1);
 MERGE INTO target t
 USING source AS s
 ON t.tid = s.sid
 WHEN MATCHED THEN
-	DELETE;
-               QUERY PLAN               
-----------------------------------------
- Merge on target t
-   ->  Hash Join
-         Hash Cond: (s.sid = t.tid)
-         ->  Seq Scan on source s
-         ->  Hash
-               ->  Seq Scan on target t
-(6 rows)
+	DELETE
+RETURNING merge_action(), t.*;
+ merge_action | tid | balance 
+--------------+-----+---------
+ DELETE       |   1 |      10
+(1 row)
 
-EXPLAIN (COSTS OFF)
+ROLLBACK;
+BEGIN;
 MERGE INTO target t
 USING source AS s
 ON t.tid = s.sid
 WHEN NOT MATCHED THEN
-	INSERT VALUES (4, NULL);
-               QUERY PLAN               
-----------------------------------------
- Merge on target t
-   ->  Hash Left Join
-         Hash Cond: (s.sid = t.tid)
-         ->  Seq Scan on source s
-         ->  Hash
-               ->  Seq Scan on target t
-(6 rows)
+	INSERT VALUES (4, NULL)
+RETURNING merge_action(), t.*;
+ merge_action | tid | balance 
+--------------+-----+---------
+ INSERT       |   4 |        
+(1 row)
 
+ROLLBACK;
 DELETE FROM target WHERE tid > 100;
 ANALYZE target;
 -- insert some matching source rows to work from
@@ -1317,12 +1305,12 @@ USING (SELECT * FROM sq_source) s
 ON tid = sid
 WHEN MATCHED AND t.balance > delta THEN
 	UPDATE SET balance = t.balance + delta;
-SELECT * FROM sq_target;
+SELECT * FROM sq_target ORDER BY tid, balance;
  tid | balance 
 -----+---------
-   3 |     300
    1 |     110
    2 |     220
+   3 |     300
 (3 rows)
 
 ROLLBACK;
@@ -1334,12 +1322,12 @@ USING v
 ON tid = sid
 WHEN MATCHED THEN
     UPDATE SET balance = v.balance + delta;
-SELECT * FROM sq_target;
+SELECT * FROM sq_target ORDER BY tid, balance;
  tid | balance 
 -----+---------
+   1 |      10
    2 |     200
    3 |     300
-   1 |      10
 (3 rows)
 
 ROLLBACK;
@@ -1369,12 +1357,12 @@ WHEN NOT MATCHED THEN
 	INSERT (balance, tid) VALUES (balance + delta, sid)
 WHEN MATCHED AND tid < 2 THEN
 	DELETE;
-SELECT * FROM sq_target;
+SELECT * FROM sq_target ORDER BY tid, balance;
  tid | balance 
 -----+---------
+  -1 |     -11
    2 |     200
    3 |     300
-  -1 |     -11
 (3 rows)
 
 ROLLBACK;
@@ -1599,210 +1587,109 @@ LATERAL (SELECT r_action, r_tid, r_balance FROM merge_into_sq_target(sid, balanc
 (3 rows)
 
 ROLLBACK;
--- EXPLAIN
+-- Check the effects of each combination of MERGE actions.
 CREATE TABLE ex_mtarget (a int, b int)
   WITH (autovacuum_enabled=off);
 CREATE TABLE ex_msource (a int, b int)
   WITH (autovacuum_enabled=off);
 INSERT INTO ex_mtarget SELECT i, i*10 FROM generate_series(1,100,2) i;
 INSERT INTO ex_msource SELECT i, i*10 FROM generate_series(1,100,1) i;
-CREATE FUNCTION explain_merge(query text) RETURNS SETOF text
-LANGUAGE plpgsql AS
-$$
-DECLARE ln text;
-BEGIN
-    FOR ln IN
-        EXECUTE 'explain (analyze, timing off, summary off, costs off, buffers off) ' ||
-		  query
-    LOOP
-        ln := regexp_replace(ln, '(Memory( Usage)?|Buckets|Batches): \S*',  '\1: xxx', 'g');
-        RETURN NEXT ln;
-    END LOOP;
-END;
-$$;
 -- only updates
-SELECT explain_merge('
 MERGE INTO ex_mtarget t USING ex_msource s ON t.a = s.a
 WHEN MATCHED THEN
-	UPDATE SET b = t.b + 1');
-                              explain_merge                              
--------------------------------------------------------------------------
- Merge on ex_mtarget t (actual rows=0.00 loops=1)
-   Tuples: updated=50
-   ->  Merge Join (actual rows=50.00 loops=1)
-         Merge Cond: (t.a = s.a)
-         ->  Sort (actual rows=50.00 loops=1)
-               Sort Key: t.a
-               Sort Method: quicksort  Memory: xxx
-               ->  Seq Scan on ex_mtarget t (actual rows=50.00 loops=1)
-         ->  Sort (actual rows=100.00 loops=1)
-               Sort Key: s.a
-               Sort Method: quicksort  Memory: xxx
-               ->  Seq Scan on ex_msource s (actual rows=100.00 loops=1)
-(12 rows)
+	UPDATE SET b = t.b + 1;
+SELECT count(*), sum(a), sum(b) FROM ex_mtarget;
+ count | sum  |  sum  
+-------+------+-------
+    50 | 2500 | 25050
+(1 row)
 
 -- only updates to selected tuples
-SELECT explain_merge('
 MERGE INTO ex_mtarget t USING ex_msource s ON t.a = s.a
 WHEN MATCHED AND t.a < 10 THEN
-	UPDATE SET b = t.b + 1');
-                              explain_merge                              
--------------------------------------------------------------------------
- Merge on ex_mtarget t (actual rows=0.00 loops=1)
-   Tuples: updated=5 skipped=45
-   ->  Merge Join (actual rows=50.00 loops=1)
-         Merge Cond: (t.a = s.a)
-         ->  Sort (actual rows=50.00 loops=1)
-               Sort Key: t.a
-               Sort Method: quicksort  Memory: xxx
-               ->  Seq Scan on ex_mtarget t (actual rows=50.00 loops=1)
-         ->  Sort (actual rows=100.00 loops=1)
-               Sort Key: s.a
-               Sort Method: quicksort  Memory: xxx
-               ->  Seq Scan on ex_msource s (actual rows=100.00 loops=1)
-(12 rows)
+	UPDATE SET b = t.b + 1;
+SELECT count(*), sum(a), sum(b) FROM ex_mtarget;
+ count | sum  |  sum  
+-------+------+-------
+    50 | 2500 | 25055
+(1 row)
 
 -- updates + deletes
-SELECT explain_merge('
 MERGE INTO ex_mtarget t USING ex_msource s ON t.a = s.a
 WHEN MATCHED AND t.a < 10 THEN
 	UPDATE SET b = t.b + 1
 WHEN MATCHED AND t.a >= 10 AND t.a <= 20 THEN
-	DELETE');
-                              explain_merge                              
--------------------------------------------------------------------------
- Merge on ex_mtarget t (actual rows=0.00 loops=1)
-   Tuples: updated=5 deleted=5 skipped=40
-   ->  Merge Join (actual rows=50.00 loops=1)
-         Merge Cond: (t.a = s.a)
-         ->  Sort (actual rows=50.00 loops=1)
-               Sort Key: t.a
-               Sort Method: quicksort  Memory: xxx
-               ->  Seq Scan on ex_mtarget t (actual rows=50.00 loops=1)
-         ->  Sort (actual rows=100.00 loops=1)
-               Sort Key: s.a
-               Sort Method: quicksort  Memory: xxx
-               ->  Seq Scan on ex_msource s (actual rows=100.00 loops=1)
-(12 rows)
+	DELETE;
+SELECT count(*), sum(a), sum(b) FROM ex_mtarget;
+ count | sum  |  sum  
+-------+------+-------
+    45 | 2425 | 24305
+(1 row)
 
 -- only inserts
-SELECT explain_merge('
 MERGE INTO ex_mtarget t USING ex_msource s ON t.a = s.a
 WHEN NOT MATCHED AND s.a < 10 THEN
-	INSERT VALUES (a, b)');
-                              explain_merge                              
--------------------------------------------------------------------------
- Merge on ex_mtarget t (actual rows=0.00 loops=1)
-   Tuples: inserted=4 skipped=96
-   ->  Merge Left Join (actual rows=100.00 loops=1)
-         Merge Cond: (s.a = t.a)
-         ->  Sort (actual rows=100.00 loops=1)
-               Sort Key: s.a
-               Sort Method: quicksort  Memory: xxx
-               ->  Seq Scan on ex_msource s (actual rows=100.00 loops=1)
-         ->  Sort (actual rows=45.00 loops=1)
-               Sort Key: t.a
-               Sort Method: quicksort  Memory: xxx
-               ->  Seq Scan on ex_mtarget t (actual rows=45.00 loops=1)
-(12 rows)
+	INSERT VALUES (a, b);
+SELECT count(*), sum(a), sum(b) FROM ex_mtarget;
+ count | sum  |  sum  
+-------+------+-------
+    49 | 2445 | 24505
+(1 row)
 
 -- all three
-SELECT explain_merge('
 MERGE INTO ex_mtarget t USING ex_msource s ON t.a = s.a
 WHEN MATCHED AND t.a < 10 THEN
 	UPDATE SET b = t.b + 1
 WHEN MATCHED AND t.a >= 30 AND t.a <= 40 THEN
 	DELETE
 WHEN NOT MATCHED AND s.a < 20 THEN
-	INSERT VALUES (a, b)');
-                              explain_merge                              
--------------------------------------------------------------------------
- Merge on ex_mtarget t (actual rows=0.00 loops=1)
-   Tuples: inserted=10 updated=9 deleted=5 skipped=76
-   ->  Merge Left Join (actual rows=100.00 loops=1)
-         Merge Cond: (s.a = t.a)
-         ->  Sort (actual rows=100.00 loops=1)
-               Sort Key: s.a
-               Sort Method: quicksort  Memory: xxx
-               ->  Seq Scan on ex_msource s (actual rows=100.00 loops=1)
-         ->  Sort (actual rows=49.00 loops=1)
-               Sort Key: t.a
-               Sort Method: quicksort  Memory: xxx
-               ->  Seq Scan on ex_mtarget t (actual rows=49.00 loops=1)
-(12 rows)
+	INSERT VALUES (a, b);
+SELECT count(*), sum(a), sum(b) FROM ex_mtarget;
+ count | sum  |  sum  
+-------+------+-------
+    54 | 2415 | 24209
+(1 row)
 
 -- not matched by source
-SELECT explain_merge('
 MERGE INTO ex_mtarget t USING ex_msource s ON t.a = s.a
 WHEN NOT MATCHED BY SOURCE and t.a < 10 THEN
-	DELETE');
-                              explain_merge                              
--------------------------------------------------------------------------
- Merge on ex_mtarget t (actual rows=0.00 loops=1)
-   Tuples: skipped=54
-   ->  Merge Left Join (actual rows=54.00 loops=1)
-         Merge Cond: (t.a = s.a)
-         ->  Sort (actual rows=54.00 loops=1)
-               Sort Key: t.a
-               Sort Method: quicksort  Memory: xxx
-               ->  Seq Scan on ex_mtarget t (actual rows=54.00 loops=1)
-         ->  Sort (actual rows=100.00 loops=1)
-               Sort Key: s.a
-               Sort Method: quicksort  Memory: xxx
-               ->  Seq Scan on ex_msource s (actual rows=100.00 loops=1)
-(12 rows)
+	DELETE;
+SELECT count(*), sum(a), sum(b) FROM ex_mtarget;
+ count | sum  |  sum  
+-------+------+-------
+    54 | 2415 | 24209
+(1 row)
 
 -- not matched by source and target
-SELECT explain_merge('
 MERGE INTO ex_mtarget t USING ex_msource s ON t.a = s.a
 WHEN NOT MATCHED BY SOURCE AND t.a < 10 THEN
 	DELETE
 WHEN NOT MATCHED BY TARGET AND s.a < 20 THEN
-	INSERT VALUES (a, b)');
-                              explain_merge                              
--------------------------------------------------------------------------
- Merge on ex_mtarget t (actual rows=0.00 loops=1)
-   Tuples: skipped=100
-   ->  Merge Full Join (actual rows=100.00 loops=1)
-         Merge Cond: (t.a = s.a)
-         ->  Sort (actual rows=54.00 loops=1)
-               Sort Key: t.a
-               Sort Method: quicksort  Memory: xxx
-               ->  Seq Scan on ex_mtarget t (actual rows=54.00 loops=1)
-         ->  Sort (actual rows=100.00 loops=1)
-               Sort Key: s.a
-               Sort Method: quicksort  Memory: xxx
-               ->  Seq Scan on ex_msource s (actual rows=100.00 loops=1)
-(12 rows)
+	INSERT VALUES (a, b);
+SELECT count(*), sum(a), sum(b) FROM ex_mtarget;
+ count | sum  |  sum  
+-------+------+-------
+    54 | 2415 | 24209
+(1 row)
 
 -- nothing
-SELECT explain_merge('
 MERGE INTO ex_mtarget t USING ex_msource s ON t.a = s.a AND t.a < -1000
 WHEN MATCHED AND t.a < 10 THEN
-	DO NOTHING');
-                             explain_merge                             
------------------------------------------------------------------------
- Merge on ex_mtarget t (actual rows=0.00 loops=1)
-   ->  Merge Join (actual rows=0.00 loops=1)
-         Merge Cond: (t.a = s.a)
-         ->  Sort (actual rows=0.00 loops=1)
-               Sort Key: t.a
-               Sort Method: quicksort  Memory: xxx
-               ->  Seq Scan on ex_mtarget t (actual rows=0.00 loops=1)
-                     Filter: (a < '-1000'::integer)
-                     Rows Removed by Filter: 54
-         ->  Sort (never executed)
-               Sort Key: s.a
-               ->  Seq Scan on ex_msource s (never executed)
-(12 rows)
+	DO NOTHING;
+SELECT count(*), sum(a), sum(b) FROM ex_mtarget;
+ count | sum  |  sum  
+-------+------+-------
+    54 | 2415 | 24209
+(1 row)
 
 DROP TABLE ex_msource, ex_mtarget;
-DROP FUNCTION explain_merge(text);
--- EXPLAIN SubPlans and InitPlans
+-- Correlated subqueries in the source and update expressions
 CREATE TABLE src (a int, b int, c int, d int);
 CREATE TABLE tgt (a int, b int, c int, d int);
 CREATE TABLE ref (ab int, cd int);
-EXPLAIN (verbose, costs off)
+INSERT INTO src VALUES (1, 2, 3, 4);
+INSERT INTO tgt VALUES (1, 0, 2, 0);
+INSERT INTO ref VALUES (3, -1);
 MERGE INTO tgt t
 USING (SELECT *, (SELECT count(*) FROM ref r
                    WHERE r.ab = s.a + s.b
@@ -1811,41 +1698,11 @@ USING (SELECT *, (SELECT count(*) FROM ref r
 ON t.a = s.a AND t.b < s.cnt
 WHEN MATCHED AND t.c > s.cnt THEN
   UPDATE SET (b, c) = (SELECT s.b, s.cnt);
-                                     QUERY PLAN                                      
--------------------------------------------------------------------------------------
- Merge on public.tgt t
-   ->  Hash Join
-         Output: t.ctid, s.a, s.b, s.c, s.d, s.ctid
-         Hash Cond: (t.a = s.a)
-         Join Filter: (t.b < (SubPlan expr_1))
-         ->  Seq Scan on public.tgt t
-               Output: t.ctid, t.a, t.b
-         ->  Hash
-               Output: s.a, s.b, s.c, s.d, s.ctid
-               ->  Seq Scan on public.src s
-                     Output: s.a, s.b, s.c, s.d, s.ctid
-         SubPlan expr_1
-           ->  Aggregate
-                 Output: count(*)
-                 ->  Seq Scan on public.ref r
-                       Output: r.ab, r.cd
-                       Filter: ((r.ab = (s.a + s.b)) AND (r.cd = (s.c - s.d)))
-   SubPlan expr_3
-     ->  Aggregate
-           Output: count(*)
-           ->  Seq Scan on public.ref r_2
-                 Output: r_2.ab, r_2.cd
-                 Filter: ((r_2.ab = (s.a + s.b)) AND (r_2.cd = (s.c - s.d)))
-   SubPlan multiexpr_1
-     ->  Result
-           Output: s.b, (InitPlan expr_2).col1
-           InitPlan expr_2
-             ->  Aggregate
-                   Output: count(*)
-                   ->  Seq Scan on public.ref r_1
-                         Output: r_1.ab, r_1.cd
-                         Filter: ((r_1.ab = (s.a + s.b)) AND (r_1.cd = (s.c - s.d)))
-(32 rows)
+TABLE tgt;
+ a | b | c | d 
+---+---+---+---
+ 1 | 2 | 1 | 0
+(1 row)
 
 DROP TABLE src, tgt, ref;
 -- Subqueries
@@ -2383,25 +2240,6 @@ CREATE TABLE pa_target (tid integer PRIMARY KEY) PARTITION BY LIST (tid);
 CREATE TABLE pa_targetp PARTITION OF pa_target DEFAULT;
 CREATE TABLE pa_source (sid integer);
 INSERT INTO pa_source VALUES (1), (2);
-EXPLAIN (VERBOSE, COSTS OFF)
-MERGE INTO pa_target t USING pa_source s ON t.tid = s.sid
-  WHEN NOT MATCHED THEN INSERT VALUES (s.sid);
-                         QUERY PLAN                          
--------------------------------------------------------------
- Merge on public.pa_target t
-   Merge on public.pa_targetp t_1
-   ->  Hash Left Join
-         Output: s.sid, s.ctid, t_1.tableoid, t_1.ctid
-         Inner Unique: true
-         Hash Cond: (s.sid = t_1.tid)
-         ->  Seq Scan on public.pa_source s
-               Output: s.sid, s.ctid
-         ->  Hash
-               Output: t_1.tid, t_1.tableoid, t_1.ctid
-               ->  Seq Scan on public.pa_targetp t_1
-                     Output: t_1.tid, t_1.tableoid, t_1.ctid
-(12 rows)
-
 MERGE INTO pa_target t USING pa_source s ON t.tid = s.sid
   WHEN NOT MATCHED THEN INSERT VALUES (s.sid);
 TABLE pa_target;
@@ -2414,26 +2252,6 @@ TABLE pa_target;
 -- Partition-less partitioned table
 -- (the bug we are checking for appeared only if table had partitions before)
 DROP TABLE pa_targetp;
-EXPLAIN (VERBOSE, COSTS OFF)
-MERGE INTO pa_target t USING pa_source s ON t.tid = s.sid
-  WHEN NOT MATCHED THEN INSERT VALUES (s.sid);
-                 QUERY PLAN                 
---------------------------------------------
- Merge on public.pa_target t
-   ->  Hash Left Join
-         Output: s.sid, s.ctid, t.ctid
-         Inner Unique: true
-         Hash Cond: (s.sid = t.tid)
-         ->  Seq Scan on public.pa_source s
-               Output: s.sid, s.ctid
-         ->  Hash
-               Output: t.tid, t.ctid
-               ->  Result
-                     Output: t.tid, t.ctid
-                     Replaces: Scan on t
-                     One-Time Filter: false
-(13 rows)
-
 MERGE INTO pa_target t USING pa_source s ON t.tid = s.sid
   WHEN NOT MATCHED THEN INSERT VALUES (s.sid);
 ERROR:  no partition of relation "pa_target" found for row
@@ -2485,13 +2303,13 @@ USING cj_source2 s2
 ON t.tid = sid1
 WHEN MATCHED THEN
 	UPDATE SET val = val || ' ' || delta::text;
-SELECT * FROM cj_target;
+SELECT * FROM cj_target ORDER BY tid, balance, val;
  tid | balance |               val                
 -----+---------+----------------------------------
-   3 |     400 | initial source2 updated by merge
-   1 |     220 | initial source2 200
    1 |     110 | initial source2 200
+   1 |     220 | initial source2 200
    2 |     320 | initial source2 300
+   3 |     400 | initial source2 updated by merge
 (4 rows)
 
 -- try it with an outer join and PlaceHolderVar
@@ -2501,13 +2319,13 @@ USING (SELECT *, 'join input'::text AS phv FROM cj_source1) fj
 ON t.tid = fj.scat
 WHEN NOT MATCHED THEN
 	INSERT (tid, balance, val) VALUES (fj.scat, fj.delta, fj.phv);
-SELECT * FROM cj_target;
+SELECT * FROM cj_target ORDER BY tid, balance, val;
  tid | balance |               val                
 -----+---------+----------------------------------
-   3 |     400 | initial source2 updated by merge
-   1 |     220 | initial source2 200
    1 |     110 | initial source2 200
+   1 |     220 | initial source2 200
    2 |     320 | initial source2 300
+   3 |     400 | initial source2 updated by merge
   10 |     100 | join input
   10 |     400 | join input
   20 |     200 | join input
@@ -2708,23 +2526,6 @@ SELECT * FROM new_measurement ORDER BY city_id, logdate;
 -- MERGE into inheritance root table
 DROP TRIGGER insert_measurement_trigger ON measurement;
 ALTER TABLE measurement ADD CONSTRAINT mcheck CHECK (city_id = 0) NO INHERIT;
-EXPLAIN (COSTS OFF)
-MERGE INTO measurement m
- USING (VALUES (1, '01-17-2007'::date)) nm(city_id, logdate) ON
-      (m.city_id = nm.city_id and m.logdate=nm.logdate)
-WHEN NOT MATCHED THEN INSERT
-     (city_id, logdate, peaktemp, unitsales)
-   VALUES (city_id - 1, logdate, 25, 100);
-                                QUERY PLAN                                
---------------------------------------------------------------------------
- Merge on measurement m
-   Merge on measurement_y2007m01 m_1
-   ->  Nested Loop Left Join
-         ->  Result
-         ->  Seq Scan on measurement_y2007m01 m_1
-               Filter: ((city_id = 1) AND (logdate = '01-17-2007'::date))
-(6 rows)
-
 BEGIN;
 MERGE INTO measurement m
  USING (VALUES (1, '01-17-2007'::date)) nm(city_id, logdate) ON

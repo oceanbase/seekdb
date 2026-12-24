@@ -1,0 +1,22 @@
+--disable_query_log
+create temp table lock_source(k int);
+--delimiter //
+create function open_readonly() returns int language plpgsql stable as $$
+declare c refcursor := 'locked_rows';
+begin
+  open c for select * from lock_source for update;
+  return 1;
+end;$$//
+create function read_dynamic() returns int language plpgsql stable as $$
+begin
+  execute 'select * from lock_source for share';
+  return 1;
+end;$$//
+--delimiter ;
+--error 0A000
+select open_readonly();
+--error 0A000
+select read_dynamic();
+select count(*) as leaked from pg_cursors where name = 'locked_rows';
+drop function open_readonly(), read_dynamic();
+drop table lock_source;

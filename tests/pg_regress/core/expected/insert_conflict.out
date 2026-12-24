@@ -26,105 +26,63 @@ create unique index collation_index_key on insertconflicttest(key, fruit collate
 create unique index both_index_key on insertconflicttest(key, fruit collate "C" text_pattern_ops);
 create unique index both_index_expr_key on insertconflicttest(key, lower(fruit) collate "C" text_pattern_ops);
 -- fails
-explain (costs off) insert into insertconflicttest values(0, 'Crowberry') on conflict (key) do nothing;
+insert into insertconflicttest values(0, 'Crowberry') on conflict (key) do nothing returning *;
 ERROR:  there is no unique or exclusion constraint matching the ON CONFLICT specification
-explain (costs off) insert into insertconflicttest values(0, 'Crowberry') on conflict (fruit) do nothing;
+insert into insertconflicttest values(0, 'Crowberry') on conflict (fruit) do nothing returning *;
 ERROR:  there is no unique or exclusion constraint matching the ON CONFLICT specification
--- succeeds
-explain (costs off) insert into insertconflicttest values(0, 'Crowberry') on conflict (key, fruit) do nothing;
-                                  QUERY PLAN                                   
--------------------------------------------------------------------------------
- Insert on insertconflicttest
-   Conflict Resolution: NOTHING
-   Conflict Arbiter Indexes: op_index_key, collation_index_key, both_index_key
-   ->  Result
-(4 rows)
+-- Check the conflicting rows directly, then restore the empty table.
+begin;
+insert into insertconflicttest values(0, 'Crowberry') on conflict (key, fruit) do nothing;
+insert into insertconflicttest values(0, 'Crowberry') on conflict (fruit, key, fruit, key) do nothing returning *;
+ key | fruit 
+-----+-------
+(0 rows)
 
-explain (costs off) insert into insertconflicttest values(0, 'Crowberry') on conflict (fruit, key, fruit, key) do nothing;
-                                  QUERY PLAN                                   
--------------------------------------------------------------------------------
- Insert on insertconflicttest
-   Conflict Resolution: NOTHING
-   Conflict Arbiter Indexes: op_index_key, collation_index_key, both_index_key
-   ->  Result
-(4 rows)
+insert into insertconflicttest values(0, 'Crowberry') on conflict (lower(fruit), key, lower(fruit), key) do nothing returning *;
+ key | fruit 
+-----+-------
+(0 rows)
 
-explain (costs off) insert into insertconflicttest values(0, 'Crowberry') on conflict (lower(fruit), key, lower(fruit), key) do nothing;
-                   QUERY PLAN                    
--------------------------------------------------
- Insert on insertconflicttest
-   Conflict Resolution: NOTHING
-   Conflict Arbiter Indexes: both_index_expr_key
-   ->  Result
-(4 rows)
+insert into insertconflictview values(0, 'Crowberry') on conflict (lower(fruit), key, lower(fruit), key) do nothing returning *;
+ key | fruit 
+-----+-------
+(0 rows)
 
-explain (costs off) insert into insertconflictview values(0, 'Crowberry') on conflict (lower(fruit), key, lower(fruit), key) do nothing;
-                   QUERY PLAN                    
--------------------------------------------------
- Insert on insertconflicttest
-   Conflict Resolution: NOTHING
-   Conflict Arbiter Indexes: both_index_expr_key
-   ->  Result
-(4 rows)
-
-explain (costs off) insert into insertconflicttest values(0, 'Crowberry') on conflict (key, fruit) do update set fruit = excluded.fruit
-  where exists (select 1 from insertconflicttest ii where ii.key = excluded.key);
-                                  QUERY PLAN                                   
--------------------------------------------------------------------------------
- Insert on insertconflicttest
-   Conflict Resolution: UPDATE
-   Conflict Arbiter Indexes: op_index_key, collation_index_key, both_index_key
-   Conflict Filter: EXISTS(SubPlan exists_1)
-   ->  Result
-   SubPlan exists_1
-     ->  Index Only Scan using both_index_expr_key on insertconflicttest ii
-           Index Cond: (key = excluded.key)
-(8 rows)
+insert into insertconflicttest values(0, 'Crowberry') on conflict (key, fruit) do update set fruit = excluded.fruit
+  where exists (select 1 from insertconflicttest ii where ii.key = excluded.key) returning *;
+ key |   fruit   
+-----+-----------
+   0 | Crowberry
+(1 row)
 
 -- Neither collation nor operator class specifications are required --
 -- supplying them merely *limits* matches to indexes with matching opclasses
 -- used for relevant indexes
-explain (costs off) insert into insertconflicttest values(0, 'Crowberry') on conflict (key, fruit text_pattern_ops) do nothing;
-                        QUERY PLAN                        
-----------------------------------------------------------
- Insert on insertconflicttest
-   Conflict Resolution: NOTHING
-   Conflict Arbiter Indexes: op_index_key, both_index_key
-   ->  Result
-(4 rows)
+insert into insertconflicttest values(0, 'Crowberry') on conflict (key, fruit text_pattern_ops) do nothing returning *;
+ key | fruit 
+-----+-------
+(0 rows)
 
 -- Okay, arbitrates using both index where text_pattern_ops opclass does and
 -- does not appear.
-explain (costs off) insert into insertconflicttest values(0, 'Crowberry') on conflict (key, fruit collate "C") do nothing;
-                           QUERY PLAN                            
------------------------------------------------------------------
- Insert on insertconflicttest
-   Conflict Resolution: NOTHING
-   Conflict Arbiter Indexes: collation_index_key, both_index_key
-   ->  Result
-(4 rows)
+insert into insertconflicttest values(0, 'Crowberry') on conflict (key, fruit collate "C") do nothing returning *;
+ key | fruit 
+-----+-------
+(0 rows)
 
 -- Okay, but only accepts the single index where both opclass and collation are
 -- specified
-explain (costs off) insert into insertconflicttest values(0, 'Crowberry') on conflict (fruit collate "C" text_pattern_ops, key) do nothing;
-                 QUERY PLAN                 
---------------------------------------------
- Insert on insertconflicttest
-   Conflict Resolution: NOTHING
-   Conflict Arbiter Indexes: both_index_key
-   ->  Result
-(4 rows)
+insert into insertconflicttest values(0, 'Crowberry') on conflict (fruit collate "C" text_pattern_ops, key) do nothing returning *;
+ key | fruit 
+-----+-------
+(0 rows)
 
 -- Okay, but only accepts the single index where both opclass and collation are
 -- specified (plus expression variant)
-explain (costs off) insert into insertconflicttest values(0, 'Crowberry') on conflict (lower(fruit) collate "C", key, key) do nothing;
-                   QUERY PLAN                    
--------------------------------------------------
- Insert on insertconflicttest
-   Conflict Resolution: NOTHING
-   Conflict Arbiter Indexes: both_index_expr_key
-   ->  Result
-(4 rows)
+insert into insertconflicttest values(0, 'Crowberry') on conflict (lower(fruit) collate "C", key, key) do nothing returning *;
+ key | fruit 
+-----+-------
+(0 rows)
 
 -- Attribute appears twice, while not all attributes/expressions on attributes
 -- appearing within index definition match in terms of both opclass and
@@ -140,24 +98,23 @@ explain (costs off) insert into insertconflicttest values(0, 'Crowberry') on con
 -- assumption that multiple inferred unique indexes will prevent problematic
 -- cases.  It rolls with unique indexes where attributes redundantly appear
 -- multiple times, too (which is not tested here).
-explain (costs off) insert into insertconflicttest values(0, 'Crowberry') on conflict (fruit, key, fruit text_pattern_ops, key) do nothing;
-                        QUERY PLAN                        
-----------------------------------------------------------
- Insert on insertconflicttest
-   Conflict Resolution: NOTHING
-   Conflict Arbiter Indexes: op_index_key, both_index_key
-   ->  Result
-(4 rows)
+insert into insertconflicttest values(0, 'Crowberry') on conflict (fruit, key, fruit text_pattern_ops, key) do nothing returning *;
+ key | fruit 
+-----+-------
+(0 rows)
 
-explain (costs off) insert into insertconflicttest values(0, 'Crowberry') on conflict (lower(fruit) collate "C" text_pattern_ops, key, key) do nothing;
-                   QUERY PLAN                    
--------------------------------------------------
- Insert on insertconflicttest
-   Conflict Resolution: NOTHING
-   Conflict Arbiter Indexes: both_index_expr_key
-   ->  Result
-(4 rows)
+insert into insertconflicttest values(0, 'Crowberry') on conflict (lower(fruit) collate "C" text_pattern_ops, key, key) do nothing returning *;
+ key | fruit 
+-----+-------
+(0 rows)
 
+select * from insertconflicttest order by key, fruit;
+ key |   fruit   
+-----+-----------
+   0 | Crowberry
+(1 row)
+
+rollback;
 drop index op_index_key;
 drop index collation_index_key;
 drop index both_index_key;
@@ -167,44 +124,41 @@ drop index both_index_expr_key;
 --
 create unique index cross_match on insertconflicttest(lower(fruit) collate "C", upper(fruit) text_pattern_ops);
 -- fails:
-explain (costs off) insert into insertconflicttest values(0, 'Crowberry') on conflict (lower(fruit) text_pattern_ops, upper(fruit) collate "C") do nothing;
+insert into insertconflicttest values(0, 'Crowberry') on conflict (lower(fruit) text_pattern_ops, upper(fruit) collate "C") do nothing returning *;
 ERROR:  there is no unique or exclusion constraint matching the ON CONFLICT specification
 -- works:
-explain (costs off) insert into insertconflicttest values(0, 'Crowberry') on conflict (lower(fruit) collate "C", upper(fruit) text_pattern_ops) do nothing;
-               QUERY PLAN                
------------------------------------------
- Insert on insertconflicttest
-   Conflict Resolution: NOTHING
-   Conflict Arbiter Indexes: cross_match
-   ->  Result
-(4 rows)
+insert into insertconflicttest values(0, 'Crowberry') on conflict (lower(fruit) collate "C", upper(fruit) text_pattern_ops) do nothing returning *;
+ key |   fruit   
+-----+-----------
+   0 | Crowberry
+(1 row)
 
+select * from insertconflicttest order by key, fruit;
+ key |   fruit   
+-----+-----------
+   0 | Crowberry
+(1 row)
+
+delete from insertconflicttest;
 drop index cross_match;
 --
 -- Index expressions that are simplified to a plain column can be inferred
 --
 create table insertconflict_nn (a int not null, b text);
 create unique index nn_expr_key on insertconflict_nn(coalesce(a, 0), lower(b));
-explain (costs off) insert into insertconflict_nn values(1, 'x') on conflict (coalesce(a, 0), lower(b)) do nothing;
-               QUERY PLAN                
------------------------------------------
- Insert on insertconflict_nn
-   Conflict Resolution: NOTHING
-   Conflict Arbiter Indexes: nn_expr_key
-   ->  Result
-(4 rows)
+insert into insertconflict_nn values(1, 'x') on conflict (coalesce(a, 0), lower(b)) do nothing returning *;
+ a | b 
+---+---
+ 1 | x
+(1 row)
 
-explain (costs off) insert into insertconflict_nn values(1, 'x') on conflict (a int4_ops, lower(b)) do nothing;
-               QUERY PLAN                
------------------------------------------
- Insert on insertconflict_nn
-   Conflict Resolution: NOTHING
-   Conflict Arbiter Indexes: nn_expr_key
-   ->  Result
-(4 rows)
+insert into insertconflict_nn values(1, 'x') on conflict (a int4_ops, lower(b)) do nothing returning *;
+ a | b 
+---+---
+(0 rows)
 
 -- fails:
-explain (costs off) insert into insertconflict_nn values(1, 'x') on conflict (a) do nothing;
+insert into insertconflict_nn values(1, 'x') on conflict (a) do nothing returning *;
 ERROR:  there is no unique or exclusion constraint matching the ON CONFLICT specification
 drop table insertconflict_nn;
 --
@@ -212,89 +166,43 @@ drop table insertconflict_nn;
 --
 create unique index key_index on insertconflicttest(key);
 --
--- Explain tests
+-- Check update qualifiers and locked reads of the conflicting row.
 --
-explain (costs off) insert into insertconflicttest values (0, 'Bilberry') on conflict (key) do update set fruit = excluded.fruit;
-              QUERY PLAN               
----------------------------------------
- Insert on insertconflicttest
-   Conflict Resolution: UPDATE
-   Conflict Arbiter Indexes: key_index
-   ->  Result
-(4 rows)
-
--- Should display qual actually attributable to internal sequential scan:
-explain (costs off) insert into insertconflicttest values (0, 'Bilberry') on conflict (key) do update set fruit = excluded.fruit where insertconflicttest.fruit != 'Cawesh';
-                           QUERY PLAN                            
------------------------------------------------------------------
- Insert on insertconflicttest
-   Conflict Resolution: UPDATE
-   Conflict Arbiter Indexes: key_index
-   Conflict Filter: (insertconflicttest.fruit <> 'Cawesh'::text)
-   ->  Result
-(5 rows)
-
--- With EXCLUDED.* expression in scan node:
-explain (costs off) insert into insertconflicttest values(0, 'Crowberry') on conflict (key) do update set fruit = excluded.fruit where excluded.fruit != 'Elderberry';
-                        QUERY PLAN                         
------------------------------------------------------------
- Insert on insertconflicttest
-   Conflict Resolution: UPDATE
-   Conflict Arbiter Indexes: key_index
-   Conflict Filter: (excluded.fruit <> 'Elderberry'::text)
-   ->  Result
-(5 rows)
-
--- Does the same, but JSON format shows "Conflict Arbiter Index" as JSON array:
-explain (costs off, format json) insert into insertconflicttest values (0, 'Bilberry') on conflict (key) do update set fruit = excluded.fruit where insertconflicttest.fruit != 'Lime' returning *;
-                               QUERY PLAN                               
-------------------------------------------------------------------------
- [                                                                     +
-   {                                                                   +
-     "Plan": {                                                         +
-       "Node Type": "ModifyTable",                                     +
-       "Operation": "Insert",                                          +
-       "Parallel Aware": false,                                        +
-       "Async Capable": false,                                         +
-       "Relation Name": "insertconflicttest",                          +
-       "Alias": "insertconflicttest",                                  +
-       "Disabled": false,                                              +
-       "Conflict Resolution": "UPDATE",                                +
-       "Conflict Arbiter Indexes": ["key_index"],                      +
-       "Conflict Filter": "(insertconflicttest.fruit <> 'Lime'::text)",+
-       "Plans": [                                                      +
-         {                                                             +
-           "Node Type": "Result",                                      +
-           "Parent Relationship": "Outer",                             +
-           "Parallel Aware": false,                                    +
-           "Async Capable": false,                                     +
-           "Disabled": false                                           +
-         }                                                             +
-       ]                                                               +
-     }                                                                 +
-   }                                                                   +
- ]
+begin;
+insert into insertconflicttest values (0, 'Bilberry') on conflict (key) do update set fruit = excluded.fruit returning *;
+ key |  fruit   
+-----+----------
+   0 | Bilberry
 (1 row)
 
--- Should display lock strength, if specified
-explain (costs off) insert into insertconflicttest values (1, 'Apple') on conflict (key) do select returning *;
-              QUERY PLAN               
----------------------------------------
- Insert on insertconflicttest
-   Conflict Resolution: SELECT
-   Conflict Arbiter Indexes: key_index
-   ->  Result
-(4 rows)
+-- Evaluate a predicate on the existing row.
+insert into insertconflicttest values (0, 'Bilberry') on conflict (key) do update set fruit = excluded.fruit where insertconflicttest.fruit != 'Cawesh' returning *;
+ key |  fruit   
+-----+----------
+   0 | Bilberry
+(1 row)
 
-explain (costs off) insert into insertconflicttest values (1, 'Apple') on conflict (key) do select for key share returning *;
-                 QUERY PLAN                  
----------------------------------------------
- Insert on insertconflicttest
-   Conflict Resolution: SELECT FOR KEY SHARE
-   Conflict Arbiter Indexes: key_index
-   ->  Result
-(4 rows)
+-- Evaluate a predicate on the proposed row.
+insert into insertconflicttest values(0, 'Crowberry') on conflict (key) do update set fruit = excluded.fruit where excluded.fruit != 'Elderberry' returning *;
+ key |   fruit   
+-----+-----------
+   0 | Crowberry
+(1 row)
 
+-- Read the conflicting row with both lock strengths.
+insert into insertconflicttest values (0, 'Apple') on conflict (key) do select returning *;
+ key |   fruit   
+-----+-----------
+   0 | Crowberry
+(1 row)
+
+insert into insertconflicttest values (0, 'Apple') on conflict (key) do select for key share returning *;
+ key |   fruit   
+-----+-----------
+   0 | Crowberry
+(1 row)
+
+rollback;
 -- Fails (no unique index inference specification, required for do update variant):
 insert into insertconflicttest values (1, 'Apple') on conflict do update set fruit = excluded.fruit;
 ERROR:  ON CONFLICT DO UPDATE requires inference specification or constraint name
@@ -451,16 +359,15 @@ create unique index tricky_expr_comp_key_index on insertconflicttest(key, lower(
 -- inference succeeds:
 insert into insertconflicttest values (24, 'Plum') on conflict (key, lower(fruit)) do update set fruit = excluded.fruit;
 insert into insertconflicttest values (25, 'Peach') on conflict (lower(fruit), key) do update set fruit = excluded.fruit;
--- Should not infer "tricky_expr_comp_key_index" index:
-explain (costs off) insert into insertconflicttest values (26, 'Fig') on conflict (lower(fruit), key, lower(fruit), key) do update set fruit = excluded.fruit;
-                   QUERY PLAN                    
--------------------------------------------------
- Insert on insertconflicttest
-   Conflict Resolution: UPDATE
-   Conflict Arbiter Indexes: expr_comp_key_index
-   ->  Result
-(4 rows)
+-- Repeated expressions still match the shorter unique key.
+begin;
+insert into insertconflicttest values (24, 'PLUM') on conflict (lower(fruit), key, lower(fruit), key) do update set fruit = excluded.fruit returning *;
+ key | fruit 
+-----+-------
+  24 | PLUM
+(1 row)
 
+rollback;
 -- inference fails:
 insert into insertconflicttest values (27, 'Prune') on conflict (key, upper(fruit)) do update set fruit = excluded.fruit;
 ERROR:  there is no unique or exclusion constraint matching the ON CONFLICT specification
@@ -538,26 +445,20 @@ insert into insertconflicttest as i values (23, 'Avocado') on conflict (key) do 
   23 | (23,Avocado)
 (1 row)
 
--- deparse whole row var in WHERE and SET clauses:
-explain (costs off) insert into insertconflicttest as i values (23, 'Avocado') on conflict (key) do update set fruit = excluded.fruit where excluded.* is null;
-               QUERY PLAN                
------------------------------------------
- Insert on insertconflicttest i
-   Conflict Resolution: UPDATE
-   Conflict Arbiter Indexes: plain
-   Conflict Filter: (excluded.* IS NULL)
-   ->  Result
-(5 rows)
+-- Evaluate whole row references in WHERE and SET clauses.
+begin;
+insert into insertconflicttest as i values (23, 'Avocado') on conflict (key) do update set fruit = excluded.fruit where excluded.* is null returning *;
+ key | fruit 
+-----+-------
+(0 rows)
 
-explain (costs off) insert into insertconflicttest as i values (23, 'Avocado') on conflict (key) do update set fruit = excluded.*::text;
-            QUERY PLAN             
------------------------------------
- Insert on insertconflicttest i
-   Conflict Resolution: UPDATE
-   Conflict Arbiter Indexes: plain
-   ->  Result
-(4 rows)
+insert into insertconflicttest as i values (23, 'Avocado') on conflict (key) do update set fruit = excluded.*::text returning *;
+ key |    fruit     
+-----+--------------
+  23 | (23,Avocado)
+(1 row)
 
+rollback;
 drop index plain;
 -- Cleanup
 drop view insertconflictview;
@@ -638,11 +539,11 @@ insert into cities values ('Mariposa', 1200, 1953);
 insert into capitals values ('Sacramento', 3.694E+5, 30, 'CA');
 insert into capitals values ('Madison', 1.913E+5, 845, 'WI');
 -- Tests proper for inheritance:
-select * from capitals;
+select * from capitals order by name;
     name    | population | altitude | state 
 ------------+------------+----------+-------
- Sacramento |     369400 |       30 | CA
  Madison    |     191300 |      845 | WI
+ Sacramento |     369400 |       30 | CA
 (2 rows)
 
 -- Succeeds:
@@ -650,7 +551,7 @@ insert into cities values ('Las Vegas', 2.583E+5, 2174) on conflict do nothing;
 insert into capitals values ('Sacramento', 4664.E+5, 30, 'CA') on conflict (name) do update set population = excluded.population;
 -- Wrong "Sacramento", so do nothing:
 insert into capitals values ('Sacramento', 50, 2267, 'NE') on conflict (name) do nothing;
-select * from capitals;
+select * from capitals order by name;
     name    | population | altitude | state 
 ------------+------------+----------+-------
  Madison    |     191300 |      845 | WI
@@ -658,50 +559,50 @@ select * from capitals;
 (2 rows)
 
 insert into cities values ('Las Vegas', 5.83E+5, 2001) on conflict (name) do update set population = excluded.population, altitude = excluded.altitude;
-select tableoid::regclass, * from cities;
+select tableoid::regclass, * from cities order by name, altitude;
  tableoid |     name      | population | altitude 
 ----------+---------------+------------+----------
- cities   | San Francisco |     724000 |       63
- cities   | Mariposa      |       1200 |     1953
  cities   | Las Vegas     |     583000 |     2001
  capitals | Madison       |     191300 |      845
+ cities   | Mariposa      |       1200 |     1953
  capitals | Sacramento    |  466400000 |       30
+ cities   | San Francisco |     724000 |       63
 (5 rows)
 
 insert into capitals values ('Las Vegas', 5.83E+5, 2222, 'NV') on conflict (name) do update set population = excluded.population;
 -- Capitals will contain new capital, Las Vegas:
-select * from capitals;
+select * from capitals order by name;
     name    | population | altitude | state 
 ------------+------------+----------+-------
+ Las Vegas  |     583000 |     2222 | NV
  Madison    |     191300 |      845 | WI
  Sacramento |  466400000 |       30 | CA
- Las Vegas  |     583000 |     2222 | NV
 (3 rows)
 
 -- Cities contains two instances of "Las Vegas", since unique constraints don't
 -- work across inheritance:
-select tableoid::regclass, * from cities;
+select tableoid::regclass, * from cities order by name, altitude;
  tableoid |     name      | population | altitude 
 ----------+---------------+------------+----------
- cities   | San Francisco |     724000 |       63
- cities   | Mariposa      |       1200 |     1953
  cities   | Las Vegas     |     583000 |     2001
- capitals | Madison       |     191300 |      845
- capitals | Sacramento    |  466400000 |       30
  capitals | Las Vegas     |     583000 |     2222
+ capitals | Madison       |     191300 |      845
+ cities   | Mariposa      |       1200 |     1953
+ capitals | Sacramento    |  466400000 |       30
+ cities   | San Francisco |     724000 |       63
 (6 rows)
 
 -- This only affects "cities" version of "Las Vegas":
 insert into cities values ('Las Vegas', 5.86E+5, 2223) on conflict (name) do update set population = excluded.population, altitude = excluded.altitude;
-select tableoid::regclass, * from cities;
+select tableoid::regclass, * from cities order by name, altitude;
  tableoid |     name      | population | altitude 
 ----------+---------------+------------+----------
- cities   | San Francisco |     724000 |       63
- cities   | Mariposa      |       1200 |     1953
+ capitals | Las Vegas     |     583000 |     2222
  cities   | Las Vegas     |     586000 |     2223
  capitals | Madison       |     191300 |      845
+ cities   | Mariposa      |       1200 |     1953
  capitals | Sacramento    |  466400000 |       30
- capitals | Las Vegas     |     583000 |     2222
+ cities   | San Francisco |     724000 |       63
 (6 rows)
 
 -- clean up

@@ -64,90 +64,7 @@ fn native_binding_preserves_catalog_failures_for_reads_and_writes() {
 }
 
 #[test]
-fn bound_table_retains_selected_leaf_ids_and_name_order() {
-    let sql = b"SELECT id FROM tab PARTITION (PARENT,leaf,PARENT)";
-    let parsed = parse_query(sql);
-    let context = BindingContext { default_schema: b"db", ..BindingContext::default() };
-    let bound = bind_query(parsed.root(), sql, context, &TestCatalog).unwrap().unwrap();
-    let RangeTableEntry::Table(table) = &bound.relations[0] else {
-        panic!("expected a base table");
-    };
-    let selection = table.partitions.as_deref().unwrap();
-    assert_eq!(selection.ids, [81, 82]);
-    assert_eq!(selection.names, [b"parent".to_vec(), b"leaf".to_vec(), b"parent".to_vec()]);
-}
-
-#[test]
-fn accepts_generated_query_hint_after_the_host_enables_the_rowid() {
-    const GENERATED: &[u8] = b"SELECT /*+ opt_param('hidden_column_visible', 'true') */`Id`, `body`, (`body` = _utf8mb4 X'7365636F6E64') as `_score` FROM `db`.`tab` WHERE `body` = _utf8mb4 X'7365636F6E64' ORDER BY `_score` DESC, `__pk_increment` LIMIT 10";
-    struct Heap;
-    impl CatalogSnapshot for Heap {
-        fn read_tables(&self, names: &[TableName<'_>]) -> Vec<error::Result<RelationLookup>> {
-            names
-                .iter()
-                .map(|&name| {
-                    let RelationLookup::Table(mut table) = test_table(name) else {
-                        return Ok(RelationLookup::Missing);
-                    };
-                    let mut body = table.columns[0].clone();
-                    body.id = 21;
-                    body.name = b"body".to_vec();
-                    body.column_type = ::sql_types::ColumnDesc::new(
-                        ::sql_types::SqlType::varchar(4, charset::TextCollation::DEFAULT),
-                        true,
-                    );
-                    table.columns.push(body);
-                    table.columns[1].name = b"__pk_increment".to_vec();
-                    table.columns[1].visibility = ColumnVisibility::Hidden;
-                    Ok(RelationLookup::Table(table))
-                })
-                .collect()
-        }
-
-        fn generate_hybrid_query(&self, _: &Node) -> Option<Vec<u8>> {
-            Some(GENERATED.to_vec())
-        }
-    }
-    impl ParameterFacts for Heap {
-        fn parameter(&self, index: usize) -> ParameterLookup { TestCatalog.parameter(index) }
-        fn projection_template(&self, _: &Node) -> Option<ProjectionTemplate> { None }
-    }
-    let parsed = parse_query(GENERATED);
-    let bind = |hidden_rowid_visible| {
-        bind_query(
-            parsed.root(), GENERATED,
-            BindingContext { hidden_rowid_visible, ..BindingContext::default() },
-            &Heap,
-        ).unwrap()
-    };
-    assert!(bind(false).is_none());
-    assert!(bind(true).is_some());
-    let sql = b"SELECT h._score FROM HYBRID_SEARCH('db.tab', '{}') h";
-    let parsed = parse_query(sql);
-    let definitions = ViewDefinitions::new(SqlMode::default(), StackBounds { low: 0, high: usize::MAX });
-    let context = BindingContext { view_definitions: Some(&definitions), ..BindingContext::default() };
-    let query = bind_query(parsed.root(), sql, context, &Heap).unwrap().unwrap();
-    assert_eq!(query.projection[0].display_name.as_ref(), b"_score");
-}
-
-#[test]
-fn snapshot_binding_keeps_each_explicit_source_expression() {
-    let sql = b"SELECT v.id FROM (SELECT id FROM tab AS OF SNAPSHOT @inner_scn) AS OF SNAPSHOT @outer_scn v";
-    let parsed = parse_query(sql);
-    let context = BindingContext { default_schema: b"db", ..BindingContext::default() };
-    let query = bind_query(parsed.root(), sql, context, &TestCatalog).unwrap().unwrap();
-    let RangeTableEntry::Derived { snapshot, query, .. } = &query.relations[0] else {
-        panic!("expected a derived source");
-    };
-    assert!(matches!(snapshot.as_deref(), Some(Expr::UserVariable(name)) if name == b"outer_scn"));
-    let RangeTableEntry::Table(table) = &query.relations[0] else {
-        panic!("expected an inner table");
-    };
-    assert!(matches!(table.snapshot.as_deref(), Some(Expr::UserVariable(name)) if name == b"inner_scn"));
-}
-
-#[test]
-fn query_hints_preserve_name_conflicts_and_timeout_order() {
+fn query_hints_ignore_unknown_names_and_preserve_timeout_order() {
     let bind = |sql| {
         let parsed = parse_query(sql);
         bind_query(parsed.root(), sql, BindingContext::default(), &TestCatalog)
@@ -161,53 +78,11 @@ fn query_hints_preserve_name_conflicts_and_timeout_order() {
     let (name, timeouts) = bind(
         b"SELECT /*+ QB_NAME(abcdefghijklmnopqrstuvwxyz) QUERY_TIMEOUT(400000) QB_NAME(q) QUERY_TIMEOUT(200000) */ 1",
     ).unwrap();
-    assert_eq!(name, b"Q");
+    assert!(name.is_empty());
     assert_eq!(timeouts, [400000, 200000]);
     let (name, _) = bind(b"SELECT /*+ QB_NAME(q) QB_NAME(q) */ 1").unwrap();
     assert!(name.is_empty());
-    assert!(bind(b"SELECT /*+ QB_NAME(q) LEADING(tab) */ 1 FROM tab").is_none());
-}
-
-#[test]
-fn access_path_hints_preserve_qualified_names_prefix_and_order() {
-    use options::QueryHint::{AccessPath, Timeout};
-    let sql = b"SELECT /*+ QB_NAME(q) INDEX_DESC(@q db.s@inner n_idx -2) QUERY_TIMEOUT(400000) NO_USE_DAS(@abcdefghijklmnopqrstuvwxyz s) */ id FROM tab s";
-    let parsed = parse_query(sql);
-    let context = BindingContext { default_schema: b"db", ..BindingContext::default() };
-    let query = bind_query(parsed.root(), sql, context, &TestCatalog).unwrap().unwrap();
-    let [AccessPath(index), Timeout(400000), AccessPath(das)] = query.hints.items.as_slice() else {
-        panic!("expected the hints in source order");
-    };
-    assert!(index.kind == query::AccessPathKind::IndexDesc);
-    assert_eq!(index.query_block, Some(b"Q".as_slice()));
-    assert_eq!(index.table_query_block, Some(b"INNER".as_slice()));
-    assert_eq!(index.schema, Some(b"db".as_slice()));
-    assert_eq!(index.table, b"s");
-    assert_eq!(index.index, Some((b"n_idx".as_slice(), -2)));
-    assert!(das.kind == query::AccessPathKind::NoUseDas);
-    assert_eq!(das.query_block, None);
-    assert_eq!(das.index, None);
-}
-
-#[test]
-fn table_index_hint_uses_the_first_clause_even_when_it_is_empty() {
-    let context = BindingContext { default_schema: b"db", ..BindingContext::default() };
-    for (sql, exclude, names) in [
-        (b"SELECT id FROM tab FORCE INDEX(first_key) IGNORE INDEX(second_key)".as_slice(), false,
-            [b"first_key".as_slice()].as_slice()),
-        (b"SELECT id FROM tab IGNORE INDEX(first_key) USE INDEX(second_key)".as_slice(), true,
-            [b"first_key".as_slice()].as_slice()),
-        (b"SELECT id FROM tab USE INDEX() FORCE INDEX(second_key)".as_slice(), false, &[]),
-    ] {
-        let parsed = parse_query(sql);
-        let query = bind_query(parsed.root(), sql, context, &TestCatalog).unwrap().unwrap();
-        let RangeTableEntry::Table(table) = &query.relations[0] else {
-            panic!("expected a named table");
-        };
-        let hints = table.index_hints.as_ref().unwrap();
-        assert_eq!(hints.exclude, exclude);
-        assert_eq!(hints.names, names);
-    }
+    assert!(bind(b"SELECT /*+ QB_NAME(q) LEADING(tab) */ 1 FROM db.tab").is_some());
 }
 
 #[test]
@@ -294,229 +169,13 @@ fn decimal_and_utf8_widths_survive_union_binding() {
 }
 
 #[test]
-fn unsupported_collection_expressions_do_not_produce_bound_columns() {
-    for sql in [
-        b"SELECT [1,2,3]".as_slice(),
-        b"SELECT MAP(1,2)",
-        b"SELECT VECTOR_DISTANCE([1,2],[2,3],MANHATTAN)",
-        b"SELECT * FROM UNNEST([1,2])",
-        b"SELECT ARRAY_AGG(1)",
-        b"SELECT id FROM db.tab ORDER BY id APPROX LIMIT 1",
-    ] {
-        let parsed = parse_query(sql);
-        assert!(matches!(
-            bind_query(parsed.root(), sql, BindingContext::default(), &TestCatalog),
-            Ok(None)
-        ), "{}", String::from_utf8_lossy(sql));
-    }
-}
-
-#[test]
-fn sampling_preserves_seed_validation_before_the_percentage_range() {
-    fn sample(sql: &[u8]) -> Result<options::Sampling, options::SamplingError> {
-        let parsed = parse_query(sql);
-        let query = parsed.root().as_query().unwrap();
-        let table = query.sources()[0].as_named_query_table().unwrap();
-        options::bind_sampling(table.sampling.unwrap())
-    }
-
-    let Ok(bound) = sample(b"SELECT id FROM db.tab SAMPLE HYBRID INCR(0.000001) SEED(4294967296)") else {
-        panic!("sample at the inclusive lower bound");
-    };
-    assert!(bound.method == parser::SampleMethod::Hybrid);
-    assert!(bound.scope == parser::SampleScope::Incremental);
-    assert_eq!(bound.percent, 0.000001);
-    assert_eq!(bound.seed, Some(4294967296));
-    assert!(bound.seed_outside_documented_range());
-    assert!(matches!(
-        sample(b"SELECT id FROM db.tab SAMPLE(100) SEED(9223372036854775808)"),
-        Err(options::SamplingError::SeedOverflow)
-    ));
-    assert!(matches!(
-        sample(b"SELECT id FROM db.tab SAMPLE(100) SEED(18446744073709551616)"),
-        Err(options::SamplingError::InvalidSeed)
-    ));
-    assert!(matches!(
-        sample(b"SELECT id FROM db.tab SAMPLE(100) SEED(0)"),
-        Err(options::SamplingError::PercentageOutOfRange)
-    ));
-}
-
-#[test]
-fn load_source_resolves_row_counts_paths_and_local_duplicate_mode() {
-    use parser::LoadDuplicate;
-
-    let sql = parse_query(b"LOAD DATA INFILE '  , a , , b , ' INTO TABLE t IGNORE 18446744073709551615 ROWS");
-    let source = BoundLoadSource::bind(sql.root(), || -> Result<bool, ()> {
-        panic!("server files do not need a client capability")
-    }).unwrap();
-    assert_eq!(source.skip_rows, 0);
-    assert!(matches!(source.paths, LoadPaths::ServerFiles(paths) if paths == [b"a", b"b"]));
-    assert_eq!(source.filename, b"  , a , , b , ");
-
-    let sql = parse_query(b"LOAD DATA INFILE ' a*,b ' INTO TABLE t IGNORE 7 ROWS");
-    let source = BoundLoadSource::bind(sql.root(), || Ok::<_, ()>(false)).unwrap();
-    assert!(matches!(source.paths, LoadPaths::ServerPattern(b"a*,b")));
-    assert_eq!(source.skip_rows, 7);
-    let sql = parse_query(b"LOAD DATA LOCAL INFILE ' a ' INTO TABLE t");
-    let source = BoundLoadSource::bind(sql.root(), || Ok::<_, ()>(true)).unwrap();
-    assert!(matches!(source.paths, LoadPaths::Client));
-    assert!(source.duplicate == LoadDuplicate::Ignore);
-    assert_eq!(source.filename, b" a ");
-
-    let sql = parse_query(b"LOAD DATA LOCAL INFILE 'a,b' INTO TABLE t IGNORE 18446744073709551616 ROWS");
-    assert!(matches!(BoundLoadSource::bind(sql.root(), || Err::<bool, _>(1)),
-        Err(LoadSourceError::InvalidRowCount)));
-    let sql = parse_query(b"LOAD DATA LOCAL INFILE 'a,b' INTO TABLE t");
-    assert!(matches!(BoundLoadSource::bind(sql.root(), || Ok::<_, ()>(false)),
-        Err(LoadSourceError::LocalDisabled)));
-    assert!(matches!(BoundLoadSource::bind(sql.root(), || Ok::<_, ()>(true)),
-        Err(LoadSourceError::MultipleClientFiles)));
-}
-
-#[test]
-fn load_file_format_uses_final_delimiter_bytes_and_session_escape() {
-    use parser::LoadFormatKind as Kind;
-    let statement = parse_query(b"LOAD DATA INFILE 'a' INTO TABLE t FIELDS ESCAPED BY 'xx' ESCAPED BY X'21' OPTIONALLY ENCLOSED BY 'x' ENCLOSED BY 'y'");
-    let format = LoadFileFormat::bind(statement.root(), true).unwrap();
-    assert!(format.optionally_enclosed);
-    assert!(!format.non_ascii);
-    assert_eq!(format.separators, [(Kind::Escaped, vec![b'!']), (Kind::Enclosed, vec![b'y'])]);
-    let statement = parse_query(b"LOAD DATA INFILE 'a' INTO TABLE t");
-    assert_eq!(LoadFileFormat::bind(statement.root(), true).unwrap().separators, [(Kind::Escaped, vec![])]);
-    assert!(LoadFileFormat::bind(statement.root(), false).unwrap().separators.is_empty());
-    let statement = parse_query(b"LOAD DATA INFILE 'a' INTO TABLE t FIELDS ENCLOSED BY X'c3a9'");
-    assert!(LoadFileFormat::bind(statement.root(), false).is_none());
-}
-
-#[test]
-fn explicit_partitions_preserve_names_leaf_order_and_first_error() {
-    let sql = parse_query(b"LOAD DATA INFILE 'in.csv' INTO TABLE t PARTITION (Sp1,P0,SP1,P1)");
-    let nodes = sql.root().load_partitions().unwrap();
-    let bound = crate::partition::bind_partition_selection(nodes, <[u8]>::to_ascii_lowercase, |name| match name {
-        b"sp1" => Ok(vec![11]),
-        b"p0" => Ok(vec![10, 11]),
-        b"p1" => Ok(vec![12, 13]),
-        _ => Err(()),
-    }).unwrap();
-    assert_eq!(bound.ids, [11, 10, 12, 13]);
-    assert_eq!(bound.names, [b"sp1".as_slice(), b"p0", b"sp1", b"p1"]);
-
-    let mut requests = Vec::new();
-    let result = crate::partition::bind_partition_selection(nodes, <[u8]>::to_ascii_lowercase, |name| {
-        requests.push(name.to_vec());
-        if name == b"sp1" { Ok(vec![11]) } else { Err(1735) }
-    });
-    assert_eq!(result, Err((b"p0".to_vec(), 1735)));
-    assert_eq!(requests, [b"sp1".as_slice(), b"p0"]);
-}
-
-#[test]
-fn load_hints_keep_the_last_valid_value_and_each_warning() {
-    let statement = parse_query(concat!(
-        "LOAD DATA /*+ query_timeout(101) query_timeout(102) query_timeout(90) ",
-        "parallel(3) parallel(auto) load_batch_size(5,'1M') load_batch_size(7) ",
-        "log_level('INFO') log_level('invalid') log_level(disabled) ",
-        "gather_optimizer_statistics no_gather_optimizer_statistics */ INFILE 'in.csv' INTO TABLE tab"
-    ).as_bytes());
-    let hints = bind_load_hints(statement.root().load_hints().unwrap(), 100, |level| {
-        (level == b"INFO").then_some(()).ok_or(-1)
-    });
-    assert_eq!((hints.timeout, hints.parallel_threads, hints.batch_size), (90, 3, 7));
-    assert_eq!(hints.log_level, Some(b"INFO".as_slice()));
-    assert_eq!(hints.batch_buffer, Some(b"1M".as_slice()));
-    assert!(hints.gather_statistics && hints.no_gather_statistics);
-    assert!(matches!(hints.warnings.as_slice(), [
-        LoadHintWarning::TimeoutTruncated, LoadHintWarning::TimeoutTruncated, LoadHintWarning::InvalidLogLevel(_)
-    ]));
-}
-
-#[test]
-fn load_data_binds_input_positions_and_reports_the_first_bad_field() {
-    struct Names;
-    impl LoadNames for Names {
-        fn find_column(&self, name: &[u8]) -> Option<LoadColumnIdentity> {
-            match name.to_ascii_lowercase().as_slice() {
-                b"id" => Some(LoadColumnIdentity { id: 1, hidden: false, generated: false }),
-                b"virtual_value" => Some(LoadColumnIdentity { id: 2, hidden: false, generated: true }),
-                b"invisible_value" => Some(LoadColumnIdentity { id: 3, hidden: false, generated: false }),
-                b"gross amount" => Some(LoadColumnIdentity { id: 5, hidden: false, generated: false }),
-                _ => None,
-            }
-        }
-
-        fn fold_qualifier(&self, name: &[u8]) -> Vec<u8> {
-            name.to_ascii_lowercase()
-        }
-
-        fn qualifier_matches(&self, qualifier: &[u8], schema: &[u8]) -> bool {
-            qualifier.eq_ignore_ascii_case(schema)
-        }
-    }
-    let columns = [
-        LoadColumn { id: 1, name: b"id", hidden: false, invisible: false,
-            virtual_generated: false },
-        LoadColumn { id: 2, name: b"virtual_value", hidden: false, invisible: false,
-            virtual_generated: true },
-        LoadColumn { id: 3, name: b"invisible_value", hidden: false, invisible: true,
-            virtual_generated: false },
-        LoadColumn { id: 4, name: b"stored_value", hidden: false, invisible: false,
-            virtual_generated: false },
-    ];
-    let scope = LoadFieldScope { qualifier: b"db", lowercase_qualifiers: true, include_hidden: false };
-    let check = |sql: &[u8], expected| {
-        let parsed = parse_query(sql);
-        let inputs = parsed.root().load_data_input_fields().unwrap();
-        assert_eq!(bind_load_fields(inputs, scope, &columns, &Names), expected);
-    };
-    check(
-        b"LOAD DATA INFILE 'in.csv' INTO TABLE tab",
-        Ok(vec![
-            BoundLoadField::Column { id: 1, name: b"id" },
-            BoundLoadField::Ignored,
-            BoundLoadField::Column { id: 4, name: b"stored_value" },
-        ]),
-    );
-    check(
-        b"LOAD DATA INFILE 'in.csv' INTO TABLE tab (@record, DB.id, invisible_value)",
-        Ok(vec![
-            BoundLoadField::Variable(b"record"),
-            BoundLoadField::Column { id: 1, name: b"id" },
-            BoundLoadField::Column { id: 3, name: b"invisible_value" },
-        ]),
-    );
-    check(
-        b"LOAD DATA INFILE 'in.csv' INTO TABLE tab (`Gross Amount`)",
-        Ok(vec![BoundLoadField::Column { id: 5, name: b"Gross Amount" }]),
-    );
-    check(
-        b"LOAD DATA INFILE 'in.csv' INTO TABLE tab (id, ID, missing)",
-        Err(LoadFieldError::DuplicateColumn(b"ID")),
-    );
-    check(
-        b"LOAD DATA INFILE 'in.csv' INTO TABLE tab (TAB.id, missing)",
-        Err(LoadFieldError::UnknownQualifiedColumn(b"tab.id".to_vec())),
-    );
-    let set_scope = LoadFieldScope { qualifier: b"tab", ..scope };
-    let statement = parse_query(b"LOAD DATA INFILE 'in.csv' INTO TABLE tab SET TAB.id=1, db.tab.id=2, virtual_value=3");
-    let mut targets = statement.root().load_data_assignments().unwrap().map(|(target, _)| {
-        bind_load_assignment_target(target, set_scope, &Names)
-    });
-    assert_eq!(targets.next(), Some(Ok(BoundLoadColumn { id: 1, name: b"id" })));
-    assert_eq!(targets.next(), Some(Err(LoadFieldError::UnknownQualifiedColumn(b"db.tab.id".to_vec()))));
-    assert_eq!(targets.next(), Some(Err(LoadFieldError::GeneratedAssignment(b"virtual_value"))));
-}
-
-#[test]
 fn view_binding_checks_parameter_and_variable_uses_in_resolution_order() {
     let context = BindingContext { view_definition: true, ..BindingContext::default() };
     for sql in [
-        b"SELECT ?".as_slice(),
-        b"SELECT EXISTS(SELECT ?)",
-        b"SELECT @value",
-        b"SELECT @@sql_mode",
-        b"SELECT ? AS value, missing FROM db.tab",
-        b"SELECT id FROM db.tab ORDER BY ?",
+        b"SELECT $1".as_slice(),
+        b"SELECT EXISTS(SELECT $1)",
+        b"SELECT $1 AS value, missing FROM db.tab",
+        b"SELECT id FROM db.tab ORDER BY $1",
     ] {
         let parsed = parse_query(sql);
         assert!(matches!(
@@ -525,20 +184,20 @@ fn view_binding_checks_parameter_and_variable_uses_in_resolution_order() {
         ), "{}", String::from_utf8_lossy(sql));
     }
 
-    let sql = b"SELECT missing, ? FROM db.tab";
+    let sql = b"SELECT missing, $1 FROM db.tab";
     let parsed = parse_query(sql);
     assert!(matches!(
         bind_query(parsed.root(), sql, context, &TestCatalog),
         Err(e) if missing_column(&e, b"missing", ColumnScope::FieldList)
     ));
 
-    let sql = b"SELECT '?' AS spelling LIMIT ?";
+    let sql = b"SELECT '?' AS spelling LIMIT $1";
     let parsed = parse_query(sql);
     let bound = bind_query(parsed.root(), sql, context, &TestCatalog).unwrap().unwrap();
     assert!(matches!(bound.projection[0].expression, Expr::Literal(_)));
     assert!(matches!(bound.limit.unwrap().count.unwrap().expression, Expr::Parameter(_)));
 
-    let sql = b"SELECT ?";
+    let sql = b"SELECT $1";
     let parsed = parse_query(sql);
     let bound = bind_query(parsed.root(), sql, BindingContext::default(), &TestCatalog).unwrap().unwrap();
     assert!(matches!(bound.projection[0].expression, Expr::Parameter(_)));
@@ -554,7 +213,6 @@ fn stored_views_bind_in_their_own_scope_and_reject_cycles() {
                 let (id, definition): (_, &[u8]) = match (name.schema, name.name) {
                     (b"db", b"v") => (915, b"SELECT id FROM tab"),
                     (b"db", b"v_cycle") => (916, b"SELECT id FROM v_cycle"),
-                    (b"db", b"v_hybrid") => (917, b"select /*+ OPT_PARAM('HIDDEN_COLUMN_VISIBLE' 'true') */`h`.`id` AS `id` from (select `db`.`tab`.`id` AS `id`,1 AS `_score` from `db`.`tab` limit 10) `h`"),
                     _ => return Ok(RelationLookup::Missing),
                 };
                 Ok(RelationLookup::View(crate::catalog::View {
@@ -621,29 +279,17 @@ fn stored_views_bind_in_their_own_scope_and_reject_cycles() {
         Err(e) if diagnostic(&e).state == SqlState::FEATURE_NOT_SUPPORTED
             && diagnostic(&e).table.as_deref() == Some("v_cycle")));
 
-    let sql = b"SELECT id FROM db.v_hybrid";
-    let parsed = parse_query(sql);
-    assert!(bind_query(parsed.root(), sql, context, &ViewCatalog).unwrap().is_none());
-    let context = BindingContext { allow_stored_rowid_hint: true, ..context };
-    let bound = bind_query(parsed.root(), sql, context, &ViewCatalog).unwrap().expect("stored hint binds");
-    let [RangeTableEntry::View { query: definition, .. }] = &bound.relations[..] else {
-        panic!("expected a stored view");
-    };
-    assert!(definition.hints.enable_hidden_rowid);
 }
 
 #[test]
-fn values_source_checks_every_row_and_the_column_limit() {
-    for (sql, limit, supported) in [
-        ("SELECT v.* FROM (VALUES ROW(1,2), ROW(3,4)) AS v", 2, true),
-        ("SELECT v.* FROM (VALUES ROW(1,2), ROW(3,4)) AS v", 1, false),
-        ("SELECT v.* FROM (VALUES ROW(1,2), ROW(3)) AS v", 2, false),
-        ("SELECT v.* FROM (VALUES ROW(1), ROW(2,3)) AS v", 2, false),
+fn values_source_checks_the_width_of_every_row() {
+    for sql in [
+        "SELECT v.* FROM (VALUES (1,2), (3)) AS v",
+        "SELECT v.* FROM (VALUES (1), (2,3)) AS v",
     ] {
         let parsed = parse_query(sql.as_bytes());
-        let context = BindingContext { values_source_max_columns: limit, ..BindingContext::default() };
-        let query = bind_native_read(parsed.root(), sql.as_bytes(), context, &TestCatalog).unwrap();
-        assert_eq!(query.is_some(), supported, "{sql}");
+        let result = bind_native_read(parsed.root(), sql.as_bytes(), BindingContext::default(), &TestCatalog);
+        assert!(matches!(result, Err(e) if diagnostic(&e).state == SqlState::SYNTAX_ERROR), "{sql}");
     }
 }
 
@@ -662,7 +308,7 @@ fn insert_reports_width_errors_after_the_valid_prefix() {
         else {
             panic!("expected insert for {sql}");
         };
-        let Some(BoundInsertSource::Rows(rows)) = insert.source else { panic!("expected rows") };
+        let Some(rows) = insert.source else { panic!("expected rows") };
         assert_eq!(rows.rows.len(), prefix + 1);
         let InsertRow::Error { error, .. } = &rows.rows[prefix] else { panic!("expected width error") };
         assert_eq!(diagnostic(error).state, SqlState::SYNTAX_ERROR);
@@ -682,7 +328,7 @@ fn insert_reports_width_errors_after_the_valid_prefix() {
 
 #[test]
 fn values_query_exposes_integer_rows_and_ordinal_column_names() {
-    let sql = b"SELECT v.* FROM (VALUES ROW(1,2), ROW(3,4)) AS v";
+    let sql = b"SELECT v.* FROM (VALUES (1,2), (3,4)) AS v";
     let parsed = parse_query(sql);
     let bound = bind_query(parsed.root(), sql, BindingContext::default(), &TestCatalog)
         .unwrap()
@@ -690,28 +336,12 @@ fn values_query_exposes_integer_rows_and_ordinal_column_names() {
     let RangeTableEntry::Derived { query, .. } = &bound.relations[0] else {
         panic!("expected derived source")
     };
-    let RangeTableEntry::Values {
-        column_types,
-        cells,
-        ..
-    } = &query.relations[0]
-    else {
+    let SetInput::Values { rows, .. } = &query.set.as_ref().unwrap().input else {
         panic!("expected VALUES")
     };
+    assert!(bound.projection.iter().all(|p| p.expression.return_type().oid() == Oid::INT4));
     assert_eq!(
-        column_types
-            .iter()
-            .map(|column| column.width.precision(&column.column_type.sql_type))
-            .collect::<Vec<_>>(),
-        [20, 20]
-    );
-    assert!(bound
-        .projection
-        .iter()
-        .all(|p| p.expression.precision() == 20));
-    assert_eq!(
-        cells
-            .iter()
+        rows.iter()
             .map(|cell| match cell {
                 Expr::SignedInteger { value, .. } => *value,
                 _ => panic!("expected integer"),
@@ -724,7 +354,7 @@ fn values_query_exposes_integer_rows_and_ordinal_column_names() {
         .iter()
         .map(|item| item.display_name.as_ref())
         .collect();
-    assert_eq!(names, [b"column_0", b"column_1"]);
+    assert_eq!(names, [b"column1", b"column2"]);
 }
 
 #[test]
@@ -742,20 +372,6 @@ fn generated_source_names_skip_visible_aliases_and_share_the_supplied_sequence()
 }
 
 #[test]
-fn implicit_generator_names_follow_preceding_values_and_skip_alias_collisions() {
-    let sql = b"WITH c AS (VALUES ROW(1)) SELECT FUNC_TABLE3.* FROM c AS FUNC_TABLE2, TABLE(GENERATOR(2))";
-    let parsed = parse_query(sql);
-    let sequence = std::cell::Cell::new(0);
-    let context = BindingContext { generated_source_sequence: Some(&sequence), ..BindingContext::default() };
-    let query = bind_query(parsed.root(), sql, context, &TestCatalog)
-        .unwrap().expect("implicit function table binds after allocating its name");
-    assert!(matches!(&query.relations[1],
-        RangeTableEntry::Generator { alias, generated_id: Some(3), .. } if alias.as_ref() == b"FUNC_TABLE3"));
-    assert_eq!(query.projection[0].display_name.as_ref(), b"COLUMN_VALUE");
-    assert_eq!(sequence.get(), 3);
-}
-
-#[test]
 fn literal_union_passes_its_allocated_name_to_the_optimizer_adapter() {
     let sql = b"SELECT 1 AS n UNION ALL SELECT 2";
     let parsed = parse_query(sql);
@@ -767,45 +383,6 @@ fn literal_union_passes_its_allocated_name_to_the_optimizer_adapter() {
     assert_eq!(rows.len(), 2);
     assert_eq!(generated, Some((5, b"VALUES_TABLE5".to_vec())));
     assert_eq!(sequence.get(), 5);
-}
-
-#[test]
-fn generator_table_exposes_column_value_through_star_only() {
-    let sql = b"SELECT g.* FROM TABLE(GENERATOR(3)) g";
-    let parsed = parse_query(sql);
-    let query = bind_query(parsed.root(), sql, BindingContext::default(), &TestCatalog)
-        .unwrap().expect("generator source binds");
-    assert!(matches!(query.relations[0], RangeTableEntry::Generator { .. }));
-    assert_eq!(query.projection[0].display_name.as_ref(), b"COLUMN_VALUE");
-    let sql = b"SELECT g.COLUMN_VALUE FROM TABLE(GENERATOR(3)) g";
-    let parsed = parse_query(sql);
-    assert!(matches!(bind_query(parsed.root(), sql, BindingContext::default(), &TestCatalog),
-        Err(e) if LookupError::missing(&e).is_some()));
-    let sql = b"SELECT g.* FROM TABLE(GeNeRaToR(3)) g ORDER BY g.COLUMN_VALUE DESC";
-    let parsed = parse_query(sql);
-    let query = bind_query(parsed.root(), sql, BindingContext::default(), &TestCatalog)
-        .unwrap().expect("qualified generated output can be sorted after star expansion");
-    assert!(matches!(query.relations[0], RangeTableEntry::Generator { name: b"GeNeRaToR", .. }));
-    assert!(query.order[0].descending);
-}
-
-#[test]
-fn generator_binds_numeric_literals_and_parameters_at_prepare() {
-    let bind_argument = |sql: &[u8]| {
-        let parsed = parse_query(sql);
-        let query = bind_query(parsed.root(), sql, BindingContext::default(), &TestCatalog)
-            .unwrap().unwrap();
-        let RangeTableEntry::Generator { argument, .. } = &query.relations[0] else {
-            panic!("expected a bound generator source");
-        };
-        argument.clone()
-    };
-    let decimal = bind_argument(b"SELECT g.* FROM TABLE(GENERATOR(2.50)) g");
-    assert!(matches!(decimal, Expr::Literal(literal) if literal.bytes.as_ref() == b"2.50"));
-    let integer = bind_argument(b"SELECT g.* FROM TABLE(GENERATOR(-1)) g");
-    assert!(matches!(integer, Expr::SignedInteger { value: -1, .. }));
-    let parameter = bind_argument(b"SELECT g.* FROM TABLE(GENERATOR(?)) g");
-    assert!(matches!(parameter, Expr::Parameter(BoundParameter::Prepare { sql_type: None, index: 0, .. })));
 }
 
 #[test]
@@ -878,7 +455,7 @@ fn json_table_layout_keeps_nested_paths_and_output_ordinals_in_source_order() {
 
 #[test]
 fn json_table_marks_duplicate_nested_names_and_quoted_names_with_trailing_space() {
-    let parsed = parse_query(b"SELECT * FROM JSON_TABLE('[1]', '$[*]' COLUMNS(        a FOR ORDINALITY, NESTED PATH '$' COLUMNS(`A` INT PATH '$', `bad ` INT PATH '$'))) j");
+    let parsed = parse_query(b"SELECT * FROM JSON_TABLE('[1]', '$[*]' COLUMNS(        a FOR ORDINALITY, NESTED PATH '$' COLUMNS(\"A\" INT PATH '$', \"bad \" INT PATH '$'))) j");
     let table = &parsed.root().as_query().unwrap().sources()[0];
     let columns =
         crate::sources::bind_json_table_columns(table, <[u8]>::eq_ignore_ascii_case).unwrap();
@@ -889,18 +466,18 @@ fn json_table_marks_duplicate_nested_names_and_quoted_names_with_trailing_space(
 
 #[test]
 fn values_columns_take_the_type_from_the_first_non_null_cell() {
-    let sql = b"VALUES ROW(NULL,2),ROW(14,NULL),ROW(NULL,33)";
+    let sql = b"VALUES (NULL,2),(14,NULL),(NULL,33)";
     let parsed = parse_query(sql);
     let query = bind_query(parsed.root(), sql, BindingContext::default(), &TestCatalog)
         .unwrap().expect("nullable VALUES binds");
-    let RangeTableEntry::Values { column_types, .. } = &query.relations[0] else { panic!("expected VALUES") };
-    let outputs: Vec<_> = column_types.iter().map(|column| (column.type_cell, column.column_type.nullable)).collect();
-    assert_eq!(outputs, [(2, true), (1, true)]);
+    assert!(query.projection.iter().all(|column| {
+        column.expression.return_type().oid() == Oid::INT4 && column.expression.nullable()
+    }));
 }
 
 #[test]
 fn values_string_columns_expose_the_longest_character_length() {
-    let sql = "SELECT v.* FROM (VALUES ROW(1,'中文'),ROW(12,'abcde')) AS v".as_bytes();
+    let sql = "SELECT v.* FROM (VALUES (1,'中文'),(12,'abcde')) AS v".as_bytes();
     let parsed = parse_query(sql);
     let context = BindingContext::default();
     let query = bind_query(parsed.root(), sql, context, &TestCatalog)
@@ -916,28 +493,25 @@ fn values_string_columns_expose_the_longest_character_length() {
 
 #[test]
 fn mixed_integer_values_widen_in_either_order_without_changing_small_columns() {
-    let sql = b"VALUES ROW(1,2147483648,2),ROW(9223372036854775807,2,3)";
+    let sql = b"VALUES (1,2147483648,2),(9223372036854775807,2,3)";
     let parsed = parse_query(sql);
     let query = bind_query(parsed.root(), sql, BindingContext::default(), &TestCatalog)
         .unwrap().unwrap();
     let outputs = query.projection.iter()
         .map(|col| (col.expression.return_type().oid(), col.expression.precision()))
         .collect::<Vec<_>>();
-    assert_eq!(outputs, [(Oid::INT8, 20), (Oid::INT8, 20), (Oid::INT4, 20)]);
+    assert_eq!(outputs, [(Oid::INT8, 20), (Oid::INT8, 20), (Oid::INT4, 1)]);
 }
 
 #[test]
 fn values_rows_with_different_literal_widths_bind_named_and_positional_sort_keys() {
-    let sql = b"VALUES ROW(2,100),ROW(19,1),ROW(3,6) ORDER BY column_1,1 DESC LIMIT 1";
+    let sql = b"VALUES (2,100),(19,1),(3,6) ORDER BY column2,1 DESC LIMIT 1";
     let parsed = parse_query(sql);
     let query = bind_query(parsed.root(), sql, BindingContext::default(), &TestCatalog)
         .unwrap()
         .expect("ordered VALUES binds");
     assert_eq!(query.projection.len(), 2);
-    assert!(query
-        .projection
-        .iter()
-        .all(|output| output.expression.precision() == 20));
+    assert!(query.projection.iter().all(|output| output.expression.return_type().oid() == Oid::INT4));
     assert_eq!(query.order.len(), 2);
     assert!(!query.order[0].descending && query.order[1].descending);
     assert!(query.limit.is_some());
@@ -989,7 +563,7 @@ fn unsupported_sql_types_are_not_inferred_as_another_type() {
 
 #[test]
 fn unsupported_json_table_columns_are_not_null_placeholders() {
-    for ty in ["TINYINT", "INT UNSIGNED", "DATE", "JSON"] {
+    for ty in ["DATE", "JSON"] {
         let sql = format!("SELECT * FROM JSON_TABLE('[1]', '$[*]' COLUMNS(x {ty} PATH '$')) j");
         let parsed = parse_query(sql.as_bytes());
         assert!(
@@ -1118,23 +692,6 @@ fn null_test_keeps_null_extended_rows() {
 }
 
 #[test]
-fn auto_increment_null_tests_use_the_session_option_only_in_where() {
-    for condition in ["id IS NULL", "ISNULL(id)"] {
-        let sql = format!("SELECT ISNULL(id) FROM db.auto_id WHERE {condition}");
-        let parsed = parse_query(sql.as_bytes());
-        for enabled in [false, true] {
-            let context = BindingContext { sql_auto_is_null: enabled, ..BindingContext::default() };
-            let bound = bind_query(parsed.root(), sql.as_bytes(), context, &TestCatalog).unwrap().unwrap();
-            assert!(matches!(&bound.projection[0].expression, Expr::Predicate(test)
-                if matches!(test.as_ref(), Predicate::NullTest { negated: false, .. })));
-            assert!(matches!(bound.filter.as_slice(),
-                [Predicate::AutoIncrementNullTest { match_last_insert_id, .. }]
-                if *match_last_insert_id == enabled));
-        }
-    }
-}
-
-#[test]
 fn case_promotes_integer_results_without_changing_source_types() {
     let sql = b"SELECT small_signed, regular, CASE WHEN 1 THEN small_signed END,
         CASE WHEN 1 THEN regular ELSE regular END,
@@ -1215,7 +772,7 @@ fn binds_visible_column_and_keeps_spelling_and_dependency() {
     let [column] = bound.projection.as_slice() else {
         panic!("expected one field")
     };
-    assert_eq!(column.display_name.as_ref(), b"iD");
+    assert_eq!(column.display_name.as_ref(), b"id");
     assert!(matches!(
         column.expression,
         Expr::Column(ColumnRef::Column(Var {
@@ -1243,7 +800,7 @@ fn alias_shadows_original_table_name() {
     );
     assert!(matches!(
         failure,
-        Err(e) if missing_column(&e, b"tAb.Id", ColumnScope::FieldList)
+        Err(e) if missing_column(&e, b"tab.id", ColumnScope::FieldList)
     ));
 }
 
@@ -1380,55 +937,6 @@ fn unfiltered_delete_honors_safe_updates() {
 }
 
 #[test]
-fn multi_delete_uses_the_default_schema_for_physical_names_only() {
-    struct MultiSchemaCatalog;
-
-    impl CatalogSnapshot for MultiSchemaCatalog {
-        fn read_tables(&self, names: &[TableName<'_>]) -> Vec<error::Result<RelationLookup>> {
-            names.iter().map(|name| {
-                let mut table = test_table(TableName { schema_explicit: true, schema: b"db", name: name.name });
-                if let RelationLookup::Table(table) = &mut table {
-                    table.id = if name.schema == b"db" { Oid(910) } else { Oid(912) };
-                }
-                Ok(table)
-            }).collect()
-        }
-    }
-
-    impl ParameterFacts for MultiSchemaCatalog {
-        fn parameter(&self, index: usize) -> ParameterLookup {
-            TestCatalog.parameter(index)
-        }
-
-        fn projection_template(&self, projection: &Node) -> Option<ProjectionTemplate> {
-            TestCatalog.projection_template(projection)
-        }
-    }
-
-    fn bind<'sql>(sql: &'sql [u8], parsed: &'sql Parsed)
-        -> error::Result<Option<BoundStatement<'sql>>>
-    {
-        bind_statement(
-            parsed.root(), sql,
-            StatementContext { target: None,
-                query: BindingContext { default_schema: b"db", ..BindingContext::default() },
-                safe_updates: false,
-            },
-            &MultiSchemaCatalog,
-        )
-    }
-    let sql = b"DELETE tab FROM other.tab,db.tab WHERE 1=1";
-    let parsed = parse_query(sql);
-    assert!(matches!(bind(sql, &parsed), Ok(Some(BoundStatement::Delete(delete)))
-        if delete.targets == [RelationIndex(1)]));
-
-    let sql = b"DELETE x FROM db.tab x,other.tab x WHERE 1=1";
-    let parsed = parse_query(sql);
-    assert!(matches!(bind(sql, &parsed), Err(e) if diagnostic(&e).state == SqlState::FEATURE_NOT_SUPPORTED
-            && diagnostic(&e).table.as_deref() == Some("x")));
-}
-
-#[test]
 fn where_null_test_binds_the_qualified_occurrence_before_projection() {
     let sql = b"SELECT a.Id FROM db.tab a, db.tab b WHERE (b.secret IS NOT NULL)";
     let parsed = parse_query(sql);
@@ -1519,7 +1027,7 @@ fn insert_target_keeps_explicit_order_and_skips_invisible_columns_by_default() {
     for (sql, expected) in [
         (b"INSERT INTO db.tab VALUES(7)".as_slice(), vec![19]),
         (
-            b"REPLACE INTO db.tab(secret, ID) VALUES(9, 7)".as_slice(),
+            b"INSERT INTO db.tab(secret, ID) VALUES(9, 7)".as_slice(),
             vec![20, 19],
         ),
     ] {
@@ -1559,7 +1067,7 @@ fn insert_rows_bind_basic_columns_before_generated_columns() {
     ) else {
         panic!("expected INSERT")
     };
-    let Some(BoundInsertSource::Rows(source)) = insert.source else {
+    let Some(source) = insert.source else {
         panic!("expected INSERT rows")
     };
     assert_eq!(source.column_order, [1, 0]);
@@ -1580,196 +1088,11 @@ fn insert_rows_bind_basic_columns_before_generated_columns() {
 }
 
 #[test]
-fn insert_set_preserves_name_errors_before_generated_assignment_checks() {
-    let sql = b"INSERT INTO db.tab SET secret=7, id=missing";
-    let parsed = parse_query(sql);
-    let Ok(Some(BoundStatement::Insert(insert))) = bind_statement(
-        parsed.root(),
-        sql,
-        StatementContext { target: None, query: BindingContext::default(), safe_updates: false },
-        &TestCatalog,
-    ) else {
-        panic!("expected INSERT")
-    };
-    let Some(BoundInsertSource::Assignments(source)) = insert.source else {
-        panic!("expected INSERT SET")
-    };
-    assert!(matches!(source.assignments.as_slice(), [first] if first.rejects_generated_write()));
-    assert!(matches!(source.error, Some(e) if missing_column(&e, b"missing", ColumnScope::FieldList)));
-}
-
-#[test]
-fn duplicate_update_distinguishes_inserted_values_from_existing_columns() {
-    let sql = b"INSERT INTO db.tab(id) VALUES(7) ON DUPLICATE KEY UPDATE id=VALUES(id)+id";
-    let parsed = parse_query(sql);
-    let Ok(Some(BoundStatement::Insert(insert))) = bind_statement(
-        parsed.root(),
-        sql,
-        StatementContext { target: None, query: BindingContext::default(), safe_updates: false },
-        &postgres::Catalog::default(),
-    ) else {
-        panic!("expected INSERT")
-    };
-    let update = insert.duplicate_update.expect("bound duplicate update");
-    assert!(update.error.is_none());
-    let [assignment] = update.assignments.as_slice() else { panic!("expected single assignment") };
-    let AssignmentValue::Scalar(Expr::Call { operands, .. }) = &assignment.value else {
-        panic!("expected arithmetic")
-    };
-    assert!(matches!(&operands[0], Expr::InsertedValue(column) if column.identity == assignment.target.identity));
-    assert!(matches!(&operands[1], Expr::Column(ColumnRef::Column(column)) if column.identity == assignment.target.identity));
-}
-
-#[test]
-fn duplicate_update_binds_aliased_values_by_output_position() {
-    let sql = b"INSERT INTO db.tab(id) VALUES(7) AS incoming(new_id) ON DUPLICATE KEY UPDATE id=incoming.new_id";
-    let parsed = parse_query(sql);
-    let Ok(Some(BoundStatement::Insert(insert))) = bind_statement(
-        parsed.root(),
-        sql,
-        StatementContext { target: None, query: BindingContext::default(), safe_updates: false },
-        &TestCatalog,
-    ) else {
-        panic!("expected INSERT")
-    };
-    let update = insert.duplicate_update.expect("bound duplicate update");
-    assert!(update.error.is_none());
-    assert!(matches!(update.assignments.as_slice(), [BoundAssignment {
-        target,
-        value: AssignmentValue::Scalar(Expr::Column(ColumnRef::Column(source))),
-    }] if target.relation == RelationIndex(0) && source.relation == RelationIndex(1) && source.identity == ColumnIdentity::Output(OutputOrdinal(0))));
-}
-
-#[test]
-fn duplicate_update_binds_unprojected_insert_select_columns() {
-    let sql = b"INSERT INTO db.tab(id) SELECT upstream.id FROM db.tab AS upstream \
-        ON DUPLICATE KEY UPDATE id=upstream.secret+id, id=VALUES(upstream.secret)";
-    let parsed = parse_query(sql);
-    let mut insert = insert::InsertSelect {
-        syntax: parsed.root(),
-        target: Some(test_table(TableName { schema_explicit: true, schema: b"db", name: b"tab" })),
-        update: None,
-    };
-    let select = parsed.root().insert_select().unwrap();
-    let query = bind_root_query(select, sql, BindingContext::default(), &postgres::Catalog::default(), Some(&mut insert))
-        .unwrap()
-        .unwrap();
-    assert_eq!(query.projection.len(), 1);
-    let update = insert.update.unwrap();
-    assert!(update.assignments.error.is_none());
-    assert!(matches!(update.columns.as_slice(), [column] if column.catalog_id() == Some(CatalogColumnId(20))));
-    let [first, second] = update.assignments.assignments.as_slice() else {
-        panic!("expected two assignments");
-    };
-    let AssignmentValue::Scalar(Expr::Call { operands, .. }) = &first.value else {
-        panic!("expected arithmetic");
-    };
-    assert!(matches!(
-        operands[0],
-        Expr::InsertSelectColumn {
-            index: 0,
-            return_type: Some(_),
-            inserted_value: false,
-            ..
-        }
-    ));
-    assert!(
-        matches!(&operands[1], Expr::Column(ColumnRef::Column(column))
-        if column.identity == first.target.identity)
-    );
-    assert!(matches!(
-        second.value,
-        AssignmentValue::Scalar(Expr::InsertSelectColumn {
-            index: 0,
-            return_type: None,
-            inserted_value: true,
-            ..
-        })
-    ));
-}
-
-#[test]
-fn binds_top_level_select_into_user_variables_in_projection_order() {
-    let sql = b"SELECT Id,secret INTO @Upper,@lower FROM db.tab";
-    let parsed = parse_query(sql);
-    let bound = bind_query(parsed.root(), sql, BindingContext::default(), &TestCatalog)
-        .unwrap()
-        .unwrap();
-    let Some(OutputTarget::Variables(variables)) = bound.output_target else {
-        panic!("expected variable destinations");
-    };
-    assert_eq!(variables, [b"upper".to_vec(), b"lower".to_vec()]);
-    assert_eq!(bound.projection.len(), 2);
-
-    let nested = b"SELECT * FROM (SELECT Id INTO @var FROM db.tab) AS invalid";
-    let parsed = parse_query(nested);
-    assert!(matches!(
-        bind_query(parsed.root(), nested, BindingContext::default(), &TestCatalog),
-        Err(e) if diagnostic(&e).state == SqlState::SYNTAX_ERROR
-    ));
-}
-
-#[test]
-fn binds_file_delimiters_and_preserves_a_later_terminator_override() {
-    let sql = b"SELECT 7 INTO OUTFILE 'output' FIELDS ENCLOSED BY 'xx' TERMINATED BY x'7c' \
-        LINES STARTING BY 'prefix' TERMINATED BY x'0a'";
-    let parsed = parse_query(sql);
-    let bound = bind_query(parsed.root(), sql, BindingContext::default(), &TestCatalog)
-        .unwrap()
-        .unwrap();
-    let Some(OutputTarget::File(file)) = bound.output_target else {
-        panic!("expected a file destination");
-    };
-    assert!(!file.invalid_delimiter);
-    let [name, field, line] = file.fields.as_slice() else {
-        panic!("expected filename and two delimiters");
-    };
-    assert!(matches!(name.kind, FileFieldKind::Name) && name.bytes == b"output");
-    assert!(matches!(field.kind, FileFieldKind::FieldTerminated) && field.bytes == b"|");
-    assert!(matches!(line.kind, FileFieldKind::LineTerminated) && line.bytes == b"\n");
-    assert!(field.binary && line.binary);
-}
-
-#[test]
-fn binds_csv_headers_in_order_before_attributes_and_sizes() {
-    use crate::output::{CsvError, CsvSetting, FileSetting, FileSize};
-    let sql = b"SELECT 7 INTO OUTFILE 'output' FORMAT=(FIELD_DELIMITER='|', TYPE='CSV', \
-        PARSE_HEADER=TRUE, SKIP_HEADER=1, FILE_EXTENSION='txt') BUFFER_SIZE='1M' SINGLE=TRUE";
-    let parsed = parse_query(sql);
-    let bound = bind_query(parsed.root(), sql, BindingContext::default(), &TestCatalog)
-        .unwrap()
-        .unwrap();
-    let Some(OutputTarget::File(file)) = bound.output_target else {
-        panic!("expected a file destination");
-    };
-    let [
-        CsvSetting::Defaults,
-        CsvSetting::FieldTerminator(expr),
-        CsvSetting::SkipHeader(1),
-        CsvSetting::ParseHeader(true),
-        CsvSetting::Error(CsvError::SkipParseHeaderConflict),
-    ] = file.csv.as_slice() else {
-        panic!("expected the bound CSV options in source order");
-    };
-    assert_eq!(&sql[expr.expression.clone()], b"'|'");
-    assert_eq!(expr.origin, expr.expression);
-    assert!(matches!(file.options.as_slice(), [
-        FileSetting::BufferSize(FileSize::Capacity(b"1M")),
-        FileSetting::Single(true),
-    ]));
-}
-
-#[test]
-fn binds_query_lock_wait_with_microsecond_boundaries() {
+fn binds_postgres_lock_wait_policies() {
     for (clause, expected) in [
         ("FOR UPDATE", QueryLock::DefaultWait),
-        ("LOCK IN SHARE MODE", QueryLock::DefaultWait),
         ("FOR UPDATE NOWAIT", QueryLock::WaitMicros(0)),
         ("FOR UPDATE SKIP LOCKED", QueryLock::SkipLocked),
-        ("FOR UPDATE WAIT 0.01", QueryLock::WaitMicros(10_000)),
-        ("FOR UPDATE WAIT 9223372036854.775807", QueryLock::WaitMicros(i64::MAX)),
-        ("FOR UPDATE WAIT 9223372036854.775808", QueryLock::DurationOverflow),
-        ("FOR UPDATE WAIT 0.0000000", QueryLock::InvalidFraction),
     ] {
         let sql = format!("SELECT Id FROM db.tab {clause}");
         let parsed = parse_query(sql.as_bytes());
@@ -1781,32 +1104,8 @@ fn binds_query_lock_wait_with_microsecond_boundaries() {
 }
 
 #[test]
-fn carries_found_rows_options_through_constant_and_compound_sets() {
-    let sql = b"SELECT SQL_CALC_FOUND_ROWS DISTINCT 1 UNION ALL SELECT 2 LIMIT 1";
-    let parsed = parse_query(sql);
-    let context = BindingContext::default();
-    let values = bind_query(parsed.root(), sql, context, &TestCatalog).unwrap().unwrap();
-    assert!(matches!(values.set.unwrap().input, SetInput::Values { .. }));
-    assert!(values.options.calc_found_rows);
-    assert!(!values.options.distinct);
-
-    let context = BindingContext { allow_union_values: false, ..context };
-    let compound = bind_query(parsed.root(), sql, context, &TestCatalog).unwrap().unwrap();
-    let SetInput::Compound(branches) = compound.set.unwrap().input else {
-        panic!("expected two distinct query scopes");
-    };
-    assert!(branches[0].query.options.calc_found_rows && branches[0].query.options.distinct);
-    assert!(!branches[1].query.options.calc_found_rows);
-
-    let misplaced = b"SELECT id FROM db.tab UNION ALL SELECT SQL_CALC_FOUND_ROWS id FROM db.tab";
-    let parsed = parse_query(misplaced);
-    assert!(matches!(bind_query(parsed.root(), misplaced, context, &TestCatalog),
-        Err(e) if diagnostic(&e).state == SqlState::SYNTAX_ERROR));
-}
-
-#[test]
 fn explicit_parameters_keep_ordinal_and_output_name() {
-    let sql = b"SELECT ? AS first, (?), id FROM db.tab";
+    let sql = b"SELECT $1 AS first, ($2), id FROM db.tab";
     let parsed = parse_query(sql);
     let bound = bind_query(
         parsed.root(),
@@ -1825,7 +1124,7 @@ fn explicit_parameters_keep_ordinal_and_output_name() {
         Expr::Parameter(BoundParameter::Prepare { index: 1, .. })
     ));
     assert_eq!(bound.projection[0].display_name.as_ref(), b"first");
-    assert_eq!(bound.projection[1].display_name.as_ref(), b"(?)");
+    assert_eq!(bound.projection[1].display_name.as_ref(), b"($2)");
 }
 
 #[test]
@@ -1872,7 +1171,7 @@ fn full_join_using_disallows_qualifying_the_merged_key() {
 
 #[test]
 fn binds_native_literals_and_parameters_in_predicates() {
-    let sql = b"SELECT id FROM db.tab WHERE Id = ? AND Id >= 15 AND NULL IS NULL";
+    let sql = b"SELECT id FROM db.tab WHERE Id = $1 AND Id >= 15 AND NULL IS NULL";
     let parsed = parse_query(sql);
     let bound = bind_query(
         parsed.root(),
@@ -1908,8 +1207,8 @@ fn binds_native_literals_and_parameters_in_predicates() {
 #[test]
 fn binds_parameter_expectations_before_range_and_membership_rewrites() {
     for sql in [
-        b"SELECT Id FROM db.tab WHERE Id BETWEEN ? AND ?".as_slice(),
-        b"SELECT Id FROM db.tab WHERE Id IN (?, ?)",
+        b"SELECT Id FROM db.tab WHERE Id BETWEEN $1 AND $2".as_slice(),
+        b"SELECT Id FROM db.tab WHERE Id IN ($1, $2)",
     ] {
         let parsed = parse_query(sql);
         let bound = bind_native_read(parsed.root(), sql, BindingContext::default(), &TestCatalog)
@@ -1937,7 +1236,7 @@ fn binds_parameter_expectations_before_range_and_membership_rewrites() {
 
 #[test]
 fn binds_text_collation_on_the_range_before_planning() {
-    let sql = b"SELECT 'a' BETWEEN ? AND ?";
+    let sql = b"SELECT 'a' BETWEEN $1 AND $2";
     let parsed = parse_query(sql);
     let bound = bind_native_read(parsed.root(), sql, BindingContext::default(), &TestCatalog)
         .unwrap()
@@ -1954,7 +1253,7 @@ fn binds_text_collation_on_the_range_before_planning() {
 
 #[test]
 fn update_binds_ordered_assignments_before_filter_diagnostics() {
-    let sql = b"UPDATE db.tab t SET t.id = ?, t.secret = id, t.id = DEFAULT WHERE missing = 1";
+    let sql = b"UPDATE db.tab t SET t.id = $1, t.secret = id, t.id = DEFAULT WHERE missing = 1";
     let parsed = parse_query(sql);
     let statement = bind_statement(
         parsed.root(),
@@ -2117,8 +1416,8 @@ fn preserves_the_root_in_list_rewrite_threshold() {
 }
 
 #[test]
-fn binds_order_scope_and_keeps_comma_limit_parameter_positions() {
-    let sql = b"SELECT 0-Id AS Id FROM db.tab ORDER BY Id DESC, Id+1 LIMIT ?,?";
+fn binds_order_scope_and_keeps_limit_offset_parameter_positions() {
+    let sql = b"SELECT 0-Id AS Id FROM db.tab ORDER BY Id DESC, Id+1 LIMIT $2 OFFSET $1";
     let parsed = parse_query(sql);
     let query = bind_query(parsed.root(), sql, BindingContext::default(), &postgres::Catalog::default())
         .unwrap()
@@ -2142,19 +1441,6 @@ fn binds_order_scope_and_keeps_comma_limit_parameter_positions() {
     let offset = limit.offset.unwrap();
     assert!(matches!(offset.expression, Expr::Parameter(BoundParameter::Prepare { sql_type: None, index: 0, .. })));
     assert!(count.cast_signed && offset.cast_signed);
-}
-
-#[test]
-fn safe_delete_with_limit_requires_a_column_filter() {
-    let sql = b"DELETE FROM db.tab WHERE 1=1 ORDER BY Id LIMIT 1";
-    let parsed = parse_query(sql);
-    assert!(matches!(
-        bind_statement(parsed.root(), sql, StatementContext { target: None,
-            query: BindingContext::default(),
-            safe_updates: true,
-        }, &TestCatalog),
-        Err(e) if diagnostic(&e).state == SqlState::FEATURE_NOT_SUPPORTED
-    ));
 }
 
 #[test]
@@ -2292,15 +1578,15 @@ fn write_sources_and_filter_subqueries_respect_common_table_shadowing() {
         query: BindingContext { default_schema: b"db", ..BindingContext::default() },
         safe_updates: false,
     };
-    let sql = b"WITH tab(k) AS (SELECT Id FROM db.tab) UPDATE db.tab d JOIN tab q ON d.Id=q.k SET d.Id=q.k";
+    let sql = b"WITH tab(k) AS (SELECT Id FROM db.tab) UPDATE db.tab d SET Id=1 WHERE d.Id IN (SELECT k FROM tab)";
     let syntax = parse_query(sql);
     let Some(BoundStatement::Update(update)) =
         bind_statement(syntax.root(), sql, context(), &TestCatalog).unwrap() else {
             panic!("expected a bound update");
         };
-    assert!(matches!(&update.from.relations[..], [RangeTableEntry::Table(target),
-        RangeTableEntry::CommonTable { reference: CommonTableRef { levels: 0, index: 0 }, .. }]
-        if target.id == Oid(910)));
+    assert!(matches!(&update.from.relations[..], [RangeTableEntry::Table(target)] if target.id == Oid(910)));
+    assert!(matches!(update.from.subqueries[0].relations[0],
+        RangeTableEntry::CommonTable { reference: CommonTableRef { levels: 0, index: 0 }, .. }));
     assert_eq!(update.assignments[0].target.catalog_id(), Some(CatalogColumnId(19)));
 
     let sql = b"WITH tab(k) AS (SELECT Id FROM db.tab) DELETE FROM db.tab WHERE Id IN (SELECT k FROM tab)";
@@ -2325,7 +1611,7 @@ fn write_sources_and_filter_subqueries_respect_common_table_shadowing() {
 
 #[test]
 fn checks_unused_definitions_and_keeps_explicit_cte_alias_case() {
-    let sql = b"WITH q(k,K) AS (SELECT Id, secret FROM db.tab) SELECT q.* FROM q";
+    let sql = b"WITH q(k,\"K\") AS (SELECT Id, secret FROM db.tab) SELECT q.* FROM q";
     let parsed = parse_query(sql);
     let query = bind_query(parsed.root(), sql, BindingContext::default(), &TestCatalog)
         .unwrap()
@@ -2602,7 +1888,7 @@ fn resolved_null_parameter_and_non_scalar_results_remain_distinct() {
 
 #[test]
 fn identical_predicate_types_have_distinct_nullability() {
-    let sql = b"SELECT big_signed = 1, big_signed <=> 1, big_signed IS NULL FROM db.integer_types";
+    let sql = b"SELECT big_signed = 1, big_signed IS NOT DISTINCT FROM 1, big_signed IS NULL FROM db.integer_types";
     let parsed = parse_query(sql);
     let query = bind_query(parsed.root(), sql, BindingContext::default(), &TestCatalog)
         .unwrap()
@@ -2670,7 +1956,7 @@ fn projection_slots_require_a_declaration_or_a_parameter_constraint() {
 
 #[test]
 fn identifier_lookup_preserves_non_ascii_aliases_and_column_names() {
-    let sql = "SELECT q.`É`, q.`é` FROM (SELECT Id, secret FROM db.tab) Q(`É`, `é`)".as_bytes();
+    let sql = "SELECT q.\"É\", q.\"é\" FROM (SELECT Id, secret FROM db.tab) Q(\"É\", \"é\")".as_bytes();
     let parsed = parse_query(sql);
     let query = bind_query(parsed.root(), sql, BindingContext::default(), &TestCatalog)
         .unwrap()

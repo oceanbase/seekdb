@@ -95,7 +95,7 @@ alter table emp rename column nonesuchatt to newnonesuchatt;
 alter table emp rename column salary to manager;
 
 -- conflict
-alter table emp rename column salary to ctid;
+alter table emp rename column salary to tableoid;
 
 
 --

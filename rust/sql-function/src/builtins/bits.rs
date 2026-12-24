@@ -142,7 +142,7 @@ pub(crate) fn bit_operation(call: &crate::FunctionCall<'_>) -> Result<ScalarValu
             out
         }
         BIT_POSITION => {
-            let text = |s| std::str::from_utf8(s).map_err(|_| FunctionError::InvalidText);
+            let text = |s| charset::decode_utf8(s).map_err(|_| FunctionError::InvalidText);
             let pos = if source.is_empty() {
                 0
             } else {

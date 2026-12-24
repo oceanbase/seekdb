@@ -65,6 +65,7 @@ struct StoredBytes {
 enum ValueLayout {
     Record(SqlType),
     Array(Oid),
+    EmptyVector,
     RecordArray(Vec<SqlType>),
 }
 
@@ -274,6 +275,15 @@ impl ScalarValue {
             },
             _ => None,
         }
+    }
+
+    /// A zero-length vector and a dimensionless array share the text "{}".
+    pub fn empty_vector() -> Self {
+        Self(Repr::TypedBytes(Arc::new((ValueLayout::EmptyVector, Arc::from(&b"{}"[..])))))
+    }
+
+    pub fn is_empty_vector(&self) -> bool {
+        matches!(&self.0, Repr::TypedBytes(data) if matches!(data.0, ValueLayout::EmptyVector))
     }
 
     pub fn polymorphic_array(bytes: Arc<[u8]>, oid: Oid) -> Self {

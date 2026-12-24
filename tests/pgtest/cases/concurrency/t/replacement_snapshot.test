@@ -5,7 +5,7 @@ INSERT INTO replaced VALUES(1,42);
 
 -- Pin a snapshot without taking a relation lock on the user table.
 --switch waiter
-SET SESSION TRANSACTION ISOLATION LEVEL READ COMMITTED;
+SET SESSION CHARACTERISTICS AS TRANSACTION ISOLATION LEVEL READ COMMITTED;
 BEGIN;
 SELECT relname FROM pg_class WHERE relname='replaced';
 --switch default
@@ -15,7 +15,7 @@ ALTER TABLE replaced ALTER COLUMN v TYPE BIGINT;
 ROLLBACK;
 
 -- A pinned RR snapshot cannot see the rows copied into the new root.
-SET SESSION TRANSACTION ISOLATION LEVEL REPEATABLE READ;
+SET SESSION CHARACTERISTICS AS TRANSACTION ISOLATION LEVEL REPEATABLE READ;
 BEGIN;
 SELECT relname FROM pg_class WHERE relname='replaced';
 --switch default
@@ -32,7 +32,7 @@ TRUNCATE TABLE replaced;
 INSERT INTO replaced VALUES(2,43);
 --source include/read_replacement.inc
 
-SET SESSION TRANSACTION ISOLATION LEVEL READ COMMITTED;
+SET SESSION CHARACTERISTICS AS TRANSACTION ISOLATION LEVEL READ COMMITTED;
 BEGIN;
 SELECT relname FROM pg_class WHERE relname='replaced';
 --switch default
@@ -42,7 +42,7 @@ INSERT INTO replaced VALUES(3,44);
 --source include/read_replacement.inc
 ROLLBACK;
 
-SET SESSION TRANSACTION ISOLATION LEVEL REPEATABLE READ;
+SET SESSION CHARACTERISTICS AS TRANSACTION ISOLATION LEVEL REPEATABLE READ;
 BEGIN;
 SELECT relname FROM pg_class WHERE relname='replaced';
 --switch default

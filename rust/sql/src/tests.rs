@@ -349,8 +349,6 @@ fn reject_unsupported_results_before_running_native_expressions() {
         assert!(matches!(plan_postgres_select(source.as_bytes(), 0),
             Err(error) if has_state(&error, expected)), "{source}");
     }
-    // PostgreSQL X literals are result-capable bit strings. Packed binary
-    // literals from the native parser still cannot be exposed directly.
     for source in [
         "SELECT X'FF'",
         "SELECT X'01' UNION ALL SELECT NULL",
@@ -358,8 +356,6 @@ fn reject_unsupported_results_before_running_native_expressions() {
     ] {
         let plan = postgres_select(source.as_bytes(), 0);
         assert_eq!(plan.columns()[0].descriptor.sql_type.oid(), Oid::BIT);
-        assert!(matches!(plan_native_select(source.as_bytes()),
-            Err(error) if has_state(&error, SqlState::FEATURE_NOT_SUPPORTED)), "{source}");
     }
 }
 
@@ -477,7 +473,7 @@ fn prepared_range_reuses_owned_plan_and_executes_typed_operators() {
 
 #[test]
 fn compile_settings_capture_lexical_semantics_and_literal_collation() {
-    use crate::settings::{CompileSettings, SqlMode};
+    use crate::settings::CompileSettings;
 
     let compile = |sql: &[u8], settings| {
         let parsed = parse_statement(sql, StackBounds { low: 0, high: usize::MAX }, settings)
@@ -497,13 +493,14 @@ fn compile_settings_capture_lexical_semantics_and_literal_collation() {
     };
     let mut settings = CompileSettings::default();
     let source = br"SELECT length('a\nb'), 'a'='A'";
+    settings.standard_conforming_strings = false;
     let first = compile(source, settings);
-    settings.sql_mode = SqlMode::parse(b"NO_BACKSLASH_ESCAPES").unwrap();
+    settings.standard_conforming_strings = true;
     let second = compile(source, settings);
     assert_eq!(run(&second), [vec![ScalarValue::integer(4), ScalarValue::boolean(false)]]);
     assert_eq!(run(&first), [vec![ScalarValue::integer(3), ScalarValue::boolean(false)]]);
 
-    let bytes = b"SELECT length(X'FF'), octet_length(X'FF')";
+    let bytes = b"SELECT length('\\xff'::bytea), octet_length('\\xff'::bytea)";
     assert_eq!(run(&compile(bytes, settings)), [vec![ScalarValue::integer(1), ScalarValue::integer(1)]]);
     assert_eq!(run(&compile("SELECT octet_length('é'), char_length('é')".as_bytes(), settings)), [
         vec![ScalarValue::integer(2), ScalarValue::integer(1)],
@@ -511,28 +508,17 @@ fn compile_settings_capture_lexical_semantics_and_literal_collation() {
 }
 
 #[test]
-fn prepared_plan_inputs_exclude_execution_only_sql_modes() {
-    use crate::settings::{CompileSettings, SqlMode};
-
-    let base = CompileSettings { sql_mode: SqlMode::parse(b"").unwrap(), ..CompileSettings::default() };
-    let execution = CompileSettings {
-        sql_mode: SqlMode::parse(b"STRICT_ALL_TABLES,ERROR_FOR_DIVISION_BY_ZERO,NO_ZERO_DATE,TIME_TRUNCATE_FRACTIONAL,NO_UNSIGNED_SUBTRACTION").unwrap(),
-        ..base
-    };
-    assert!(execution.same_plan_inputs(base));
-    assert!(execution.sql_mode.division_by_zero_is_error());
-    assert!(execution.sql_mode.assignment_mode().strict);
-
-    for mode in [b"NO_BACKSLASH_ESCAPES".as_slice(), b"ANSI_QUOTES"] {
-        let changed = CompileSettings { sql_mode: SqlMode::parse(mode).unwrap(), ..base };
-        assert!(!changed.same_plan_inputs(base));
-    }
+fn prepared_plan_inputs_track_standard_conforming_strings() {
+    use crate::settings::CompileSettings;
+    let base = CompileSettings::default();
+    let changed = CompileSettings { standard_conforming_strings: false, ..base };
+    assert!(!changed.same_plan_inputs(base));
     assert!(CompileSettings { connection_collation: charset::TextCollation::C, ..base }.same_plan_inputs(base));
 }
 
 #[test]
 fn parallel_select_retains_its_statement_timeout() {
-    let sql = b"SELECT /*+ PARALLEL(2) QUERY_TIMEOUT(700000) */ id FROM sample WHERE id = ?";
+    let sql = b"SELECT /*+ PARALLEL(2) QUERY_TIMEOUT(700000) */ id FROM sample WHERE id = $1";
     let parsed = parse_statement(sql, StackBounds { low: 0, high: usize::MAX }, crate::CompileSettings::default())
         .unwrap_or_else(|_| panic!("expected SQL"));
     let Statement::Select { query, .. } = parsed.classify()
@@ -544,11 +530,11 @@ fn parallel_select_retains_its_statement_timeout() {
 
 #[test]
 fn extended_explain_describes_the_physical_operators() {
-    let sql = b"EXPLAIN EXTENDED SELECT id + 1 FROM sample WHERE id IN (1) AND id + 2 > 0";
+    let sql = b"EXPLAIN (COSTS OFF) SELECT id + 1 FROM sample WHERE id IN (1) AND id + 2 > 0";
     let parsed = parse_statement(sql, StackBounds { low: 0, high: usize::MAX }, crate::CompileSettings::default())
         .unwrap_or_else(|_| panic!("expected SQL"));
-    let Statement::Select { query, explain: Some(parser::query::ExplainFormat::Extended) } = parsed.classify()
-        .unwrap_or_else(|_| panic!("expected EXPLAIN")) else { panic!("expected EXPLAIN EXTENDED"); };
+    let Statement::Select { query, explain: Some(parser::query::ExplainFormat::Postgres(_)) } = parsed.classify()
+        .unwrap_or_else(|_| panic!("expected EXPLAIN")) else { panic!("expected EXPLAIN"); };
     let plan = prepare_select(query, false)
         .unwrap_or_else(|_| panic!("expected executable SQL"));
     let access = plan.explain(|_| b"the_index").unwrap();
@@ -585,7 +571,7 @@ fn temporal_functions_require_a_registered_implementation() {
             panic!("expected SELECT: {sql}");
         };
         let result = prepare_select(query, false);
-        if sql.contains("FROM_UNIXTIME") {
+        if sql.contains("FROM_UNIXTIME") || sql.contains("UTC_TIMESTAMP") {
             assert!(matches!(result,
                 Err(error) if has_state(&error, sql_error::SqlState::UNDEFINED_FUNCTION)
             ), "{sql}");
@@ -707,31 +693,6 @@ fn projection_shares_computed_values_and_skips_unreachable_expressions() {
         Ok(())
     }).unwrap();
     assert!(matches!(compile(b"SELECT RAND(), RAND()"), Err(error) if has_state(&error, sql_error::SqlState::UNDEFINED_FUNCTION)));
-}
-
-#[test]
-fn explicit_charset_conversion_reports_each_reached_distinct_conversion() {
-    let sql = b"SELECT CONVERT(X'C3A9' USING utf8mb4), CONVERT(X'41F090' USING utf8mb4), \
-        CONVERT(X'FF' USING utf8mb4), length(CONVERT(X'FF' USING utf8mb4)), \
-        CASE WHEN 1=0 THEN CONVERT(X'FE' USING utf8mb4) END, NULL / 0";
-    let plan = plan_native_select(sql).unwrap();
-    assert!(plan.columns()[1..=3].iter().all(|column| column.descriptor.nullable));
-    let warnings = std::cell::RefCell::new(Vec::new());
-    let warn = |warning: scalar::Warning<'_>| match warning {
-        scalar::Warning::InvalidEncoding { charset, suffix } => {
-            assert_eq!(charset, charset::CharacterSet::Utf8mb4);
-            warnings.borrow_mut().push(suffix.to_vec());
-        }
-        scalar::Warning::Assignment(diagnostic) => panic!("unexpected assignment diagnostic: {diagnostic:?}"),
-    };
-    plan.execute_test(&[], &PointReader::default(), ExecContext::default(), Some(&warn), |mut batches| {
-        let rows = batches.next_batch(NonZeroUsize::MIN)?.unwrap();
-        assert_eq!(rows[0].len(), 6);
-        assert!(rows[0][1..].iter().all(ScalarValue::is_null));
-        assert_eq!(rows[0][0].as_bytes().unwrap().unwrap(), "é".as_bytes());
-        Ok(())
-    }).unwrap();
-    assert_eq!(warnings.into_inner(), [vec![0xf0, 0x90], vec![0xff]]);
 }
 
 #[test]
@@ -1095,7 +1056,7 @@ fn native_abs_and_round_execute_exact_values() {
 #[test]
 fn native_string_functions_use_character_positions_and_type_output() {
     let sql = "SELECT substring('é🙂Z', 2, 1), concat('é', 123, -0.20), \
-        concat(X'61', '好'), substring(CONVERT(X'E5A5BD' USING utf8mb4), 1, 1), concat('a', NULL), \
+        concat('\\x61'::bytea, '好'), substring('好', 1, 1), concat('a', NULL), \
         concat('é' COLLATE C, '好'), textcat('a', NULL)";
     let plan = plan_native_select(sql.as_bytes()).unwrap();
     let mut values = Vec::new();
@@ -1213,7 +1174,7 @@ fn length_functions_distinguish_text_bytes_and_numeric_output() {
 #[test]
 fn result_layout_uses_bound_predicate_types_and_nullability() {
     let statement = parse_statement(
-        b"SELECT id = 1, id <=> NULL, id IS NULL, id = NULL FROM sample WHERE id = 1",
+        b"SELECT id = 1, id IS NOT DISTINCT FROM NULL, id IS NULL, id = NULL FROM sample WHERE id = 1",
         StackBounds { low: 0, high: usize::MAX }, crate::CompileSettings::default(),
     ).unwrap_or_else(|_| panic!("expected SELECT"));
     let Statement::Select { query, .. } = statement.classify()

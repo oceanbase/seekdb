@@ -71,7 +71,7 @@ impl Moments {
 
     pub(super) fn combine_array(self, value: &ScalarValue, paired: bool) -> Result<Self, Error> {
         let bytes = value.as_bytes()?.ok_or(Error::InvalidRow)?;
-        let text = std::str::from_utf8(bytes).map_err(|_| Error::InvalidRow)?;
+        let text = charset::decode_utf8(bytes).map_err(|_| Error::InvalidRow)?;
         self.combine(Self::read(text, paired).ok_or(Error::InvalidRow)?, paired)
     }
 

@@ -142,14 +142,6 @@ pub(crate) fn crc32c(call: &FunctionCall<'_>) -> Result<ScalarValue, Error> {
     Ok(ScalarValue::bigint(i64::from(!(state as u32))))
 }
 
-pub(crate) fn decode(value: &ScalarValue, format: &ScalarValue) -> Result<ScalarValue, Error> {
-    let input = std::str::from_utf8(value.as_bytes()?.ok_or(Error::TypeMismatch)?)
-        .map_err(|_| Error::InvalidText)?;
-    let format = std::str::from_utf8(format.as_bytes()?.ok_or(Error::TypeMismatch)?)
-        .map_err(|_| Error::InvalidText)?;
-    decode_text(input, format)
-}
-
 pub(crate) fn input(input: &str) -> Result<ScalarValue, Error> {
     match input.strip_prefix(r"\x") {
         Some(hex) => decode_text(hex, "hex"),
@@ -157,7 +149,7 @@ pub(crate) fn input(input: &str) -> Result<ScalarValue, Error> {
     }
 }
 
-fn decode_text(input: &str, format: &str) -> Result<ScalarValue, Error> {
+pub(super) fn decode_text(input: &str, format: &str) -> Result<ScalarValue, Error> {
     let mut bytes = Vec::with_capacity(input.len());
     if format.eq_ignore_ascii_case("base32hex") {
         decode_base32hex(input, &mut bytes)?;

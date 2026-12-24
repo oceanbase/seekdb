@@ -26,6 +26,8 @@ use std::sync::{Arc, Mutex, atomic::{AtomicBool, Ordering}};
 #[derive(Default)]
 struct StatementStatus {
     active: bool,
+    disabled: bool,
+    query_id: Option<i64>,
     query: String,
 }
 
@@ -87,15 +89,25 @@ impl Drop for CopyActivity {
 pub(crate) struct QueryActivity(Arc<BackendActivity>);
 
 impl BackendActivity {
-    pub(crate) fn start(self: &Arc<Self>, query: &[u8]) -> QueryActivity {
+    pub(crate) fn start(self: &Arc<Self>, query: &[u8], track: bool) -> QueryActivity {
         // PostgreSQL reserves one byte of track_activity_query_size for NUL.
         const LIMIT: usize = 1024 - 1;
-        let prefix = String::from_utf8_lossy(&query[..query.len().min(LIMIT + 3)]);
         let mut status = self.status.lock().unwrap();
         status.query.clear();
-        status.query.push_str(&prefix[..prefix.floor_char_boundary(LIMIT)]);
-        status.active = true;
+        status.query_id = None;
+        status.disabled = !track;
+        status.active = track;
+        if track {
+            let prefix = String::from_utf8_lossy(&query[..query.len().min(LIMIT + 3)]);
+            status.query.push_str(&prefix[..prefix.floor_char_boundary(LIMIT)]);
+        }
         QueryActivity(self.clone())
+    }
+}
+
+impl QueryActivity {
+    pub(crate) fn identify(&self, id: i64) {
+        self.0.status.lock().unwrap().query_id = Some(id);
     }
 }
 
@@ -178,13 +190,14 @@ impl Backends {
                     LockWaitKind::Advisory => "advisory",
                 }))
             };
-            let state = if status.active { "active" } else { "idle" };
+            let state = if status.disabled { "disabled" } else if status.active { "active" } else { "idle" };
             vec![
                 ScalarValue::bigint(backend.database.0.into()), text(&backend.database.1),
                 ScalarValue::bigint(pid.into()), ScalarValue::bigint(backend.user.0.into()), text(&backend.user.1),
                 wait.map_or(ScalarValue::NULL, |(kind, _)| text(kind)),
                 wait.map_or(ScalarValue::NULL, |(_, event)| text(event)),
                 if visible { text(state) } else { ScalarValue::NULL },
+                status.query_id.filter(|_| visible).map_or(ScalarValue::NULL, ScalarValue::bigint),
                 if visible { text(&status.query) } else { text("<insufficient privilege>") },
                 text("client backend"),
             ]

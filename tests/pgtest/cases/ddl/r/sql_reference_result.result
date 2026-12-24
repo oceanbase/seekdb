@@ -1,0 +1,5 @@
+Warnings:
+NOTICE	00000	type reference reference_values.k%TYPE converted to text
+NOTICE	00000	type reference public.reference_values.v%TYPE converted to integer
+found	result_type
+1	integer

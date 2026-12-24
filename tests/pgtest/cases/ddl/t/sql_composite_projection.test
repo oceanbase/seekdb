@@ -1,0 +1,8 @@
+--disable_query_log
+begin;
+create table pair_type(x text,y text);
+create function make_pair(text,text) returns pair_type as 'select $1 as x,$2 as y' language sql;
+create function make_named(first_val text,second_val text) returns pair_type as 'select second_val,first_val' language sql;
+select make_pair('foo','bar'),make_named('a','b');
+select (make_pair('foo',NULL)).x;
+rollback;

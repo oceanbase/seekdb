@@ -61,12 +61,19 @@ impl RoleSetting {
     }
 }
 
+#[derive(Clone)]
+struct FunctionScope {
+    saved: BTreeMap<Key, Option<Value>>,
+    role: RoleSetting,
+}
+
 #[derive(Clone, Default)]
 struct Overrides {
     custom: BTreeMap<String, String>,
     custom_local: BTreeMap<String, String>,
     session: BTreeMap<Key, Value>,
     local: BTreeMap<Key, Value>,
+    function_scopes: Vec<FunctionScope>,
     authorization: RoleSetting,
     role: RoleSetting,
 }
@@ -162,7 +169,7 @@ impl SessionSettings {
             .unwrap_or_else(|| self.inherited.effective.get(key))
     }
 
-    pub fn configured(&self, key: Key) -> bool {
+    fn configured(&self, key: Key) -> bool {
         self.values.local.contains_key(&key)
             || self.values.session.contains_key(&key)
             || self.defaults.contains_key(&key)
@@ -171,7 +178,6 @@ impl SessionSettings {
 
     pub fn get(&self, key: Key) -> Option<&Value> {
         let key = match key {
-            Key::TransactionDeferrable if !self.configured(key) => Key::DefaultDeferrable,
             Key::TransactionIsolation if !self.configured(key) => Key::DefaultIsolation,
             Key::TransactionReadOnly if !self.configured(key) => Key::DefaultReadOnly,
             _ => key,
@@ -244,6 +250,10 @@ impl SessionSettings {
         let target = if local {
             &mut changes.local
         } else {
+            // A plain SET supersedes every enclosing function's SET option.
+            for scope in &mut changes.function_scopes {
+                scope.saved.remove(&key);
+            }
             changes.local.remove(&key);
             &mut changes.session
         };
@@ -251,6 +261,34 @@ impl SessionSettings {
             target.insert(key, value);
         } else {
             target.remove(&key);
+        }
+    }
+
+    pub fn enter_function(&mut self, options: Vec<(Key, Value)>) {
+        let mut saved = BTreeMap::new();
+        for (key, value) in options {
+            saved.entry(key).or_insert_with(|| self.values.local.get(&key).cloned());
+            self.assign(key, Some(value), true, true);
+        }
+        let changes = self.edit(true);
+        changes.function_scopes.push(FunctionScope { saved, role: changes.role.clone() });
+    }
+
+    pub fn exit_function(&mut self) {
+        // SET may persist, but a SECURITY DEFINER identity never escapes the call.
+        let changes = self.edit(true);
+        let FunctionScope { saved, role } = changes.function_scopes.pop().expect("function settings scope");
+        changes.role = role;
+        for (key, value) in saved {
+            self.report_pending |= key.report();
+            if key == Key::SearchPath {
+                self.path.take();
+            }
+            if let Some(value) = value {
+                self.edit(true).local.insert(key, value);
+            } else {
+                self.edit(true).local.remove(&key);
+            }
         }
     }
 
@@ -435,6 +473,51 @@ mod tests {
     use super::*;
 
     #[test]
+    fn nested_definer_roles_do_not_escape_with_session_assignments() {
+        let mut settings = SessionSettings::inherit(Arc::new(Snapshot::default()));
+        settings.set_identity(false, Some((10, "caller".into(), false)), false, false);
+        settings.enter_function(vec![]);
+        settings.set_identity(false, Some((20, "owner".into(), true)), false, true);
+        settings.enter_function(vec![]);
+        settings.set_identity(false, Some((30, "inner".into(), false)), false, true);
+        settings.assign(Key::WorkMem, Some(Value::Integer(8000)), false, true);
+        settings.exit_function();
+        assert_eq!(settings.current_role(), 20);
+        assert!(settings.superuser());
+        settings.exit_function();
+        assert_eq!(settings.current_role(), 10);
+        assert!(!settings.superuser());
+        assert_eq!(settings.get(Key::WorkMem), Some(&Value::Integer(8000)));
+        settings.finish(false);
+        assert_eq!(settings.current_role(), 10);
+        assert_eq!(settings.get(Key::WorkMem), Some(Key::WorkMem.default_value()));
+    }
+
+    #[test]
+    fn nested_function_options_restore_local_overrides_unless_set_for_the_session() {
+        let mut settings = SessionSettings::inherit(Arc::new(Snapshot::default()));
+        let key = Key::WorkMem;
+        settings.assign(key, Some(Value::Integer(500)), true, true);
+        settings.enter_function(vec![(key, Value::Integer(400))]);
+        settings.enter_function(vec![(key, Value::Integer(300))]);
+        settings.assign(key, Some(Value::Integer(200)), true, true);
+        assert_eq!(settings.get(key), Some(&Value::Integer(200)));
+        settings.exit_function();
+        assert_eq!(settings.get(key), Some(&Value::Integer(400)));
+        settings.exit_function();
+        assert_eq!(settings.get(key), Some(&Value::Integer(500)));
+
+        settings.enter_function(vec![(key, Value::Integer(400))]);
+        settings.enter_function(vec![(key, Value::Integer(300))]);
+        settings.assign(key, Some(Value::Integer(100)), false, true);
+        settings.exit_function();
+        settings.exit_function();
+        assert_eq!(settings.get(key), Some(&Value::Integer(100)));
+        settings.finish(false);
+        assert_eq!(settings.get(key), Some(key.default_value()));
+    }
+
+    #[test]
     fn a_registered_variable_inherits_and_is_owned_by_each_session() {
         let key = Key::TransactionReadOnly;
         let mut global = Arc::new(Snapshot::default());
@@ -446,9 +529,9 @@ mod tests {
 
         assert!(!first.boolean(key));
         assert!(second.boolean(key));
-        first.assign(Key::Autocommit, Some(Value::Bool(false)), false, false);
-        assert!(!first.boolean(Key::Autocommit));
-        assert!(second.boolean(Key::Autocommit));
+        first.assign(Key::StandardStrings, Some(Value::Bool(false)), false, false);
+        assert!(!first.boolean(Key::StandardStrings));
+        assert!(second.boolean(Key::StandardStrings));
         assert!(first.get(Key::Port).is_none());
     }
 }

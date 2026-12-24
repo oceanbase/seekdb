@@ -110,10 +110,10 @@ pub(crate) fn missing_relation(name: &str) -> error::Error {
     .into()
 }
 
-pub(crate) fn unknown_variable() -> error::Error {
+pub(crate) fn unknown_variable(name: &[u8]) -> error::Error {
     Diagnostic::error(
         SqlState::UNDEFINED_OBJECT,
-        "unknown configuration parameter",
+        format!(r#"unrecognized configuration parameter "{}""#, String::from_utf8_lossy(name)),
     )
     .into()
 }
@@ -693,7 +693,7 @@ fn transaction(failure: Failure) -> Diagnostic {
             SqlState::QUERY_CANCELED,
             "canceling statement due to user request",
         ),
-        TimedOut => (SqlState::QUERY_CANCELED, "transaction timeout"),
+        TimedOut => return Diagnostic::transaction_timeout(),
         Conflict => (SqlState::LOCK_NOT_AVAILABLE, "row lock conflict"),
         StaleSchema | StaleWrite => (
             SqlState::SERIALIZATION_FAILURE,

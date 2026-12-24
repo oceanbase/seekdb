@@ -219,6 +219,22 @@ impl Invocation<'_, '_> {
         .with_snapshot(self.caller_snapshot)
     }
 
+    fn check_locking_read(&self, node: &parser::Node) -> error::Result<()> {
+        if self.caller_snapshot.is_some() && node.contains_query_lock() {
+            use parser::query::LockClause::*;
+            let tag = match node.as_query().and_then(|query| query.lock()) {
+                Some(KeyShare | KeyShareNoWait | KeyShareSkipLocked) => "SELECT FOR KEY SHARE",
+                Some(Share | ShareNoWait | ShareSkipLocked) => "SELECT FOR SHARE",
+                Some(NoKeyUpdate | NoKeyUpdateNoWait | NoKeyUpdateSkipLocked) => "SELECT FOR NO KEY UPDATE",
+                Some(Wait | NoWait | SkipLocked | Duration(_)) => "SELECT FOR UPDATE",
+                None => "SELECT",
+            };
+            return Err(Diagnostic::error(SqlState::FEATURE_NOT_SUPPORTED,
+                format!("{tag} is not allowed in a non-volatile function")).into());
+        }
+        Ok(())
+    }
+
     fn prepare_read(
         &self,
         access: &Access<'_>,
@@ -243,6 +259,7 @@ impl Invocation<'_, '_> {
             return ReadPlan::materialized(columns, rows).map(Some);
         }
         if let crate::Statement::Select { query, explain: None } = command {
+            self.check_locking_read(query.node)?;
             if query.node.requires_cte_materialization() {
                 if query.node.materialized_with_clause().definitions().any(|d| d.query.as_query().is_none()) {
                     self.writable(&command)?;
@@ -440,7 +457,7 @@ impl Statements for Invocation<'_, '_> {
         let plan = match command_kind {
             // A FOR loop can consume RETURNING rows, but OPEN still needs
             // a read plan. Finish the write before the first pull.
-            crate::Statement::Write(write) if dynamic_for && write.node.returning_projection().is_some() => {
+            crate::Statement::Write(write) if dynamic_for && write.node.has_returning() => {
                 self.writable(&command_kind)?;
                 let mut checks = self.pending.borrow_mut();
                 let pending = checks.as_deref_mut().ok_or_else(sql_error::unsupported)?;
@@ -510,6 +527,7 @@ impl Statements for Invocation<'_, '_> {
             let ordinary = explain.is_none() && !query.node.requires_cte_materialization();
             let execute = |access: &Access<'_>, checks: &mut DeferredChecks| {
                 let plan = if ordinary && dynamic && !capture {
+                    self.check_locking_read(query.node)?;
                     spi::prepare_select(access, query, mode).map_err(|error| parsed.locate(error))
                 } else {
                     self.prepare_read(
@@ -555,7 +573,7 @@ impl Statements for Invocation<'_, '_> {
             });
         }
         if capture
-            && !matches!(&command, crate::Statement::Write(write) if write.node.returning_projection().is_some())
+            && !matches!(&command, crate::Statement::Write(write) if write.node.has_returning())
         {
             return Err(sql_error::unsupported());
         }
@@ -566,10 +584,39 @@ impl Statements for Invocation<'_, '_> {
                 error
             }
         })?;
+        if let crate::Statement::Session(crate::SessionCommand::SetParameter(action)) = &command {
+            let key = Session::session_key(action.as_text())?;
+            use variables::Key;
+            if matches!(key, Key::TransactionIsolation
+                | Key::TransactionReadOnly)
+            {
+                return Err(sql_error::unsupported());
+            }
+            let value = self.session.parameter_input(key, action)?;
+            let local = action.kind() == parser::NodeKind::SetLocalParameter;
+            let mut pending = self.run.settings.borrow_mut();
+            let settings = pending.get_or_insert_with(|| Box::new(env.settings().clone()));
+            settings.assign(key, value, local, true);
+            return Ok(Executed {
+                kind: CommandKind::Utility, columns: Vec::new(), row: None,
+                arguments: args, processed: 0,
+            });
+        }
+        // Closing a portal needs no write queue. A volatile function may
+        // be called from a read plan that has no deferred checks to publish.
+        if let crate::Statement::Session(crate::SessionCommand::Cursor(node)) = &command {
+            if let Some(parser::CursorCommand::Close(name)) = node.cursor_command() {
+                self.session.close_cursor(name.unwrap_or_default())?;
+                return Ok(Executed {
+                    kind: CommandKind::Utility, columns: Vec::new(), row: None,
+                    arguments: args, processed: 0,
+                });
+            }
+        }
         let mut checks = self.pending.borrow_mut();
         let pending = checks.as_deref_mut().ok_or_else(sql_error::unsupported)?;
         if let crate::Statement::Write(write) = command {
-            if !capture && !dynamic && write.node.returning_projection().is_some() {
+            if !capture && !dynamic && write.node.has_returning() {
                 return Err(Diagnostic::error(
                     SqlState::SYNTAX_ERROR,
                     "query has no destination for result data",
@@ -636,7 +683,7 @@ impl Statements for Invocation<'_, '_> {
                 );
                 *pending = queue.into_inner();
                 self.run.settings.replace(settings);
-                result
+                result.map_err(|error| parsed.locate(error))
             }
             crate::Statement::Session(crate::SessionCommand::SetConstraints {
                 names,
@@ -669,7 +716,10 @@ impl Statements for Invocation<'_, '_> {
             crate::Statement::Ddl(command) => {
                 let nested = self.nested();
                 let mut settings = self.run.settings.take();
-                let result = nested.utility(self.ddl, command, notices, &mut settings, pending);
+                // Publish utility notices before the next PL statement can emit its own.
+                let mut emitted = Notices::default();
+                let result = nested.utility(self.ddl, command, &mut emitted, &mut settings, pending);
+                self.session.notices.borrow_mut().append(&mut emitted.0);
                 self.run.settings.replace(settings);
                 result.map_err(|error| parsed.locate(error))?;
                 Ok(0)

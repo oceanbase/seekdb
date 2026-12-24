@@ -1,0 +1,25 @@
+--disable_query_log
+CREATE TEMP TABLE family_root(k int);
+CREATE TEMP TABLE family_leaf() INHERITS (family_root);
+INSERT INTO family_root VALUES (1), (3);
+INSERT INTO family_leaf VALUES (8);
+BEGIN;
+DECLARE parent_rows CURSOR FOR SELECT * FROM family_root ORDER BY k FOR UPDATE;
+FETCH parent_rows;
+UPDATE family_root SET k=k+1 WHERE CURRENT OF parent_rows;
+FETCH parent_rows;
+FETCH parent_rows;
+UPDATE family_root SET k=k+2 WHERE CURRENT OF parent_rows;
+SELECT tableoid::regclass AS origin,k FROM family_root ORDER BY k;
+ROLLBACK;
+BEGIN;
+DECLARE joined CURSOR FOR SELECT a.k,b.k FROM family_root a, family_root b WHERE a.k=b.k+5 FOR SHARE OF a;
+FETCH joined;
+DELETE FROM family_root WHERE CURRENT OF joined;
+SELECT tableoid::regclass AS origin,k FROM family_root ORDER BY k;
+ROLLBACK;
+BEGIN;
+DECLARE held CURSOR WITH HOLD FOR SELECT * FROM family_root;
+COMMIT;
+FETCH ALL FROM held;
+CLOSE held;

@@ -12,17 +12,13 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use crate::{access, ddl, load_data, select_into, lex::{decode_string as decode, reserved}, node::*, SqlMode};
+use crate::{ddl, lex::decode_string as decode, node::*, SqlMode};
 use std::borrow::Cow;
 use crate::budget::Budget;
 use sql_types::postgres::sql_json::{Behavior as JsonBehavior, JsonKind, PathFunction, PathSpec, SqlJson, TableOp, Wrapper as JsonWrap};
 use sql_types::postgres::interval::Range as IntervalRange;
 use crate::diagnostic::Diagnostics;
 use crate::query::explain::Setting as ExplainSetting;
-
-fn identifier(text: &str, mode: SqlMode) -> String {
-    if mode.postgres { text.to_ascii_lowercase() } else { text.to_owned() }
-}
 
 pub enum RoutineCommand {
     Sql(Vec<u8>),
@@ -32,7 +28,7 @@ pub enum RoutineCommand {
 /// Parse the complete quoted body. Delimiters in literals and nested
 /// statements are consumed by the same grammar as top-level SQL.
 pub fn routine_commands(source: &[u8], bounds: crate::StackBounds) -> Option<Vec<RoutineCommand>> {
-    let mode = SqlMode { postgres: true, ansi_quotes: true, no_backslash_escapes: true, ..SqlMode::default() };
+    let mode = SqlMode { no_backslash_escapes: true, ..SqlMode::default() };
     sql::routine_commands(source, mode, true, &Budget::new(bounds), &Diagnostics::default()).ok()
 }
 
@@ -96,7 +92,7 @@ pub fn block_row_query(program: &[BlockStatement]) -> Option<&[u8]> {
 }
 
 pub fn anonymous_block(source: &[u8], bounds: crate::StackBounds) -> Option<Vec<BlockStatement>> {
-    let mode = SqlMode { postgres: true, plpgsql: true, ansi_quotes: true, no_backslash_escapes: true, ..SqlMode::default() };
+    let mode = SqlMode { plpgsql: true, no_backslash_escapes: true, ..SqlMode::default() };
     sql::anonymous_block(source, mode, true, &Budget::new(bounds), &Diagnostics::default()).ok()
 }
 
@@ -113,12 +109,12 @@ pub struct ScalarBody {
 }
 
 pub fn scalar_body(source: &[u8], bounds: crate::StackBounds) -> Option<ScalarBody> {
-    let mode = SqlMode { postgres: true, ansi_quotes: true, no_backslash_escapes: true, ..SqlMode::default() };
+    let mode = SqlMode { no_backslash_escapes: true, ..SqlMode::default() };
     sql::scalar_body(source, mode, true, &Budget::new(bounds), &Diagnostics::default()).ok()
 }
 
 pub fn record_body(source: &[u8], bounds: crate::StackBounds) -> Option<RecordBody> {
-    let mode = SqlMode { postgres: true, ansi_quotes: true, no_backslash_escapes: true, ..SqlMode::default() };
+    let mode = SqlMode { no_backslash_escapes: true, ..SqlMode::default() };
     sql::record_body(source, mode, true, &Budget::new(bounds), &Diagnostics::default()).ok()
 }
 
@@ -152,7 +148,7 @@ pub(crate) fn type_func_name_keyword(word: &str) -> bool {
 }
 
 pub fn postgres_object_name(text: &str) -> Option<(Option<String>, String)> {
-    let mode = SqlMode { postgres: true, ansi_quotes: true, ..SqlMode::default() };
+    let mode = SqlMode::default();
     sql::object_name(text.as_bytes(), mode, false, &Budget::lexical_scan(), &Diagnostics::default()).ok()
 }
 
@@ -166,97 +162,16 @@ pub struct PostgresTypeName {
 }
 
 pub fn postgres_type_name(text: &str) -> Result<PostgresTypeName, crate::Span> {
-    let mode = SqlMode { postgres: true, ansi_quotes: true, ..SqlMode::default() };
+    let mode = SqlMode::default();
     let diagnostics = Diagnostics::default();
     sql::type_declaration(text.as_bytes(), mode, false, &Budget::lexical_scan(), &diagnostics)
         .map_err(|e| crate::ParseFailure::syntax(text.as_bytes(), mode, e, &diagnostics).diagnostic.span)
 }
 
-pub(crate) struct ExecutableComment {
-    pub start: usize,
-    content: usize,
-    close: usize,
-    pub end: usize,
-}
-
-impl ExecutableComment {
-    pub(crate) fn is_complete(&self) -> bool {
-        self.close < self.end
-    }
-}
-
-pub(crate) struct ExpandedSql<'sql> {
-    pub text: Cow<'sql, [u8]>,
-    pub comments: Vec<ExecutableComment>,
-}
-
-pub(crate) fn executable_sql<'sql>(
-    sql: &'sql [u8],
-    mode: SqlMode,
-    execute: bool,
-) -> Result<Cow<'sql, [u8]>, peg::error::ParseError<usize>> {
-    executable_sql_with_comments(sql, mode, execute).map(|expanded| expanded.text)
-}
-
-pub(crate) fn executable_sql_with_comments<'sql>(
-    sql: &'sql [u8],
-    mode: SqlMode,
-    execute: bool,
-) -> Result<ExpandedSql<'sql>, peg::error::ParseError<usize>> {
-    if mode.postgres || !sql.windows(3).any(|bytes| bytes == b"/*!") {
-        return Ok(ExpandedSql { text: Cow::Borrowed(sql), comments: Vec::new() });
-    }
-    let spans = sql::executable_comments(sql, mode, false, &Budget::lexical_scan(), &Diagnostics::default())?;
-    if spans.is_empty() {
-        return Ok(ExpandedSql { text: Cow::Borrowed(sql), comments: spans });
-    }
-    let mut bytes = sql.to_vec();
-    for &ExecutableComment { start, content, close, end } in &spans {
-        if execute {
-            bytes[start..content].fill(b' ');
-            bytes[close..end].fill(b' ');
-        } else {
-            bytes[start + 2..close].fill(b' ');
-        }
-    }
-    Ok(ExpandedSql { text: Cow::Owned(bytes), comments: spans })
-}
-
-fn reserved_in_routine(word: &str) -> bool {
-    [
-        "select", "from", "by", "limit", "desc", "on", "using", "index",
-        "or", "not", "in", "is", "null", "exists", "insert", "replace",
-        "update", "delete", "set", "into", "default", "create", "drop", "table",
-        "database", "unique", "commit", "rollback", "case", "when", "then", "else",
-        "for", "lock", "with",
-        "alter", "analyze", "before", "bigint", "binary", "binlog", "blob", "cache", "call",
-        "change", "char", "character", "charset", "checksum", "collate", "condition", "continue",
-        "current_user", "cursor", "deallocate", "dec", "decimal", "declare", "describe",
-        "deterministic", "do", "double", "each", "elseif", "errors", "execute", "exit", "explain",
-        "fetch", "float", "float4", "float8", "flush", "get", "grant", "if", "inout", "int",
-        "int1", "int2", "int3", "int4", "int8", "integer", "iterate", "kill", "leave", "load",
-        "logs", "long", "longblob", "longtext", "loop", "master", "mediumblob", "mediumint",
-        "mediumtext", "middleint", "modifies", "numeric", "optimize", "out", "precision",
-        "prepare", "privileges", "procedure", "query", "read", "reads", "real", "release",
-        "rename", "repeat", "reset", "resignal", "return", "revoke", "savepoint", "show", "signal",
-        "slave", "smallint", "sql", "sqlexception", "sqlstate", "sqlwarning", "start", "stop",
-        "tables", "temporary", "tinyblob", "tinyint", "tinytext", "trigger", "truncate",
-        "unsigned", "until", "varbinary", "varchar", "varcharacter", "varying", "view", "warnings",
-        "while", "zerofill",
-    ]
-    .iter()
-    .any(|keyword| word.eq_ignore_ascii_case(keyword))
-}
-
 fn keyword_function(word: &str) -> bool {
     ["current_timestamp", "localtime", "localtimestamp", "current_date", "current_time",
-        "current_user", "utc_timestamp", "utc_date", "utc_time"]
+        "current_user"]
         .iter().any(|name| word.eq_ignore_ascii_case(name))
-}
-
-fn chain(first: Node, rest: Vec<(String, Node)>) -> Result<Node, &'static str> {
-    rest.into_iter()
-        .try_fold(first, |left, (op, right)| Node::binary(op, left, right))
 }
 
 fn boolean_chain(op: &str, first: Node, mut rest: Vec<Node>) -> Result<Node, &'static str> {
@@ -281,11 +196,9 @@ enum Tail {
     Compare(String, Node, usize),
     OperatorQuery(String, Node),
     Like(bool, bool, Node, Option<Node>),
-    SoundsLike(Node),
     Similar(bool, Node, Option<Node>, usize),
     Between(bool, bool, Node, Node),
     In(bool, Node, usize, usize),
-    Member(Node, usize),
     ArrayMember(Node, usize),
     ArrayComparison(String, bool, Node, usize, usize),
     Is(bool, Node),
@@ -346,13 +259,6 @@ impl Tail {
                 Node::new(Kind::QualifiedOperator, vec![Node::missing(), value, right])
                     .text(if negated { "!~" } else { "~" }.into()).expression(start, end)
             }
-            Tail::SoundsLike(right) => {
-                let soundex=|value:Node| {
-                    let (start,end)=(value.start,value.end);
-                    Node::named_call(Kind::Function,Node::new(Kind::Ident,vec![]).text("soundex".into()),vec![value]).expression(start,end)
-                };
-                Node::binary("=".into(),soundex(value)?,soundex(right)?)
-            },
             Tail::Like(negated,insensitive,right,escape) => {
                 let end=escape.as_ref().map_or(right.end,|value| value.end);
                 let mut children=vec![value,right];
@@ -377,7 +283,6 @@ impl Tail {
                 node.operator = Some(Operator::Membership(pos));
                 node.expression(start, end)
             }
-            Tail::Member(right,end) => Node::named_call(Kind::Function,Node::new(Kind::Ident,vec![]).text("JSON_MEMBER_OF".into()),vec![value,right]).expression(start,end),
             Tail::ArrayComparison(symbol, all, right, end, pos) =>
                 Node::callable(Kind::ArrayComparison, vec![value, right])
                     .text(symbol.into()).value(((pos as u64) << 1) | u64::from(all)).expression(start, end),
@@ -391,26 +296,9 @@ peg::parser! {
     pub grammar sql(mode: SqlMode, pl: bool, budget: &Budget, diagnostics: &Diagnostics) for [u8] {
         rule opaque_comment_token()
             = "'" ("''" / enabled(!mode.no_backslash_escapes) "\\" [_] / !"'" [_])* "'"
-            / "\"" ("\"\"" / enabled(!mode.ansi_quotes && !mode.no_backslash_escapes) "\\" [_] / !"\"" [_])* "\""
-            / "`" ("``" / !"`" [_])* "`"
+            / "\"" ("\"\"" / !"\"" [_])* "\""
             / "/*" !"!" (!"*/" [_])* "*/"
-            / ("--" &(space() / ![_]) / enabled(!mode.postgres) "#") (!"\n" [_])*
-        rule executable_comment_start() -> (usize,usize)
-            = start:position!() "/*!" ([b'0'..=b'9']*<5>)? content:position!() { (start,content) }
-        pub rule executable_comments() -> Vec<ExecutableComment> = spans:(
-                outer:executable_comment_start()
-                nested:(opaque_comment_token() { None }
-                    / marker:executable_comment_start() {
-                        Some(ExecutableComment { start:marker.0,content:marker.1,close:marker.1,end:marker.1 })
-                    }
-                    / !"*/" [_] { None })* close:position!() "*/" end:position!() {
-                    let mut spans=vec![ExecutableComment { start:outer.0,content:outer.1,close,end }];
-                    spans.extend(nested.into_iter().flatten());
-                    spans
-                }
-                / opaque_comment_token() { vec![] }
-                / ((![b'\''|b'"'|b'`'|b'/'|b'-'|b'#'] [_])+ / !"/*!" [_]) { vec![] }
-            )* { spans.into_iter().flatten().collect() }
+            / "--" (!"\n" [_])*
         rule captured(start: usize) -> &'input [u8] = #{|input: &[u8], pos| {
             peg::RuleResult::Matched(pos, &input[start..pos])
         }}
@@ -418,7 +306,7 @@ peg::parser! {
             = bytes:value() {? std::str::from_utf8(bytes).map_err(|_| "UTF-8 syntax text") }
         rule space() = [b' ' | b'\t' | b'\r' | b'\n' | b'\x0b' | b'\x0c']
         rule block_comment() = "/*" (
-            enabled(mode.postgres) #{|input: &[u8], pos| {
+            #{|input: &[u8], pos| {
                 // PostgreSQL block comments nest. Avoid using the parser stack
                 // for depth controlled entirely by the input.
                 let mut depth = 1;
@@ -438,14 +326,13 @@ peg::parser! {
                 }
                 peg::RuleResult::Failed
             }}
-            / enabled(!mode.postgres) !"!" (!"*/" [_])* "*/"
         )
         rule _() = quiet!{(space() / block_comment()
-            / "--" enabled(mode.postgres) (!("\n" / "\r") [_])*
-            / ("--" &(space() / ![_]) / enabled(!mode.postgres) "#") (!"\n" [_])*)*}
+            / "--" (!("\n" / "\r") [_])*
+        )*}
         rule hint_gap() = quiet!{(space() / !"/*+" block_comment())*}
         rule cont() = [b'a'..=b'z' | b'A'..=b'Z' | b'0'..=b'9' | b'_' | b'$' | b'\x80'..=b'\xff']
-        rule pg_literal_start() = ("$" / [b'e'|b'E'] "'") enabled(mode.postgres)
+        rule pg_literal_start() = ("$" / [b'e'|b'E'] "'")
         rule word() = !pg_literal_start() [b'a'..=b'z' | b'A'..=b'Z' | b'_' | b'$' | b'\x80'..=b'\xff'] cont()*
         rule keyword(word: &'static str) -> ()
             = quiet!{#{|input: &[u8], pos| {
@@ -454,15 +341,14 @@ peg::parser! {
                 } else { peg::RuleResult::Failed }
             }} !cont() !("." cont())} / expected!(word)
         rule kw(word: &'static str) -> () = keyword(word) _
-        rule distinct_keyword() = kw("distinct") / kw("distinctrow") / kw("unique")
+        rule distinct_keyword() = kw("distinct")
         rule hint_slot() -> Option<Vec<Node>> = hint_gap() value:hints()? !"/*+" _ { value }
         rule unterminated_token() -> &'static str
             = "/*" (!"*/" [_])* ![_] { "unterminated block comment" }
             / "'" ("''" / enabled(!mode.no_backslash_escapes) "\\" [_] / !"'" [_])* ![_] { "unterminated string literal" }
-            / "\"" ("\"\"" / enabled(!mode.ansi_quotes && !mode.no_backslash_escapes) "\\" [_] / !"\"" [_])* ![_] {
-                if mode.ansi_quotes { "unterminated quoted identifier" } else { "unterminated string literal" }
+            / "\"" ("\"\"" / !"\"" [_])* ![_] {
+                "unterminated quoted identifier"
             }
-            / "`" ("``" / !"`" [_])* ![_] { "unterminated quoted identifier" }
         rule quoted_hex_token() = [b'x'|b'X'] "'" (!"'" [_])* "'"
         rule quoted_bit_diagnostic() -> &'static str
             = [b'b'|b'B'] "'" text:$((!"'" [_])*) "'" {
@@ -487,7 +373,7 @@ peg::parser! {
                 "trailing junk after numeric literal"
             }
         pub rule diagnostic_token(offset: usize) -> (crate::Span, &'static str) = tokens:(space()* span:(
-            enabled(mode.postgres) start:position!() [b'e'|b'E']
+            start:position!() [b'e'|b'E']
             text:$("'" ("''" / "\\" [_] / !"'" [_])* "'") end:position!() {
                 match crate::lex::decode_pg_escape(text, start + 1) {
                     Ok(_) => (crate::Span { start, end }, ""),
@@ -500,18 +386,18 @@ peg::parser! {
                     Err(error) => error,
                 }
             }
-            / enabled(mode.postgres) start:position!() "'" ("''" / !"'" [_])* "'" end:position!() {
+            / start:position!() "'" ("''" / !"'" [_])* "'" end:position!() {
                 (crate::Span { start,end },"")
             }
-            / value:(temporal_literal() / number()) { (crate::Span { start:value.start,end:value.end },"") }
-            / enabled(mode.postgres) start:position!() detail:pg_numeric_error() end:position!() {
+            / value:(number()) { (crate::Span { start:value.start,end:value.end },"") }
+            / start:position!() detail:pg_numeric_error() end:position!() {
                 (crate::Span { start,end },detail)
             }
             / start:position!() detail:(quoted_hex_token() { "" } / quoted_bit_diagnostic() / unterminated_token()) end:position!() {
                 (crate::Span { start,end },detail)
             }
-            / start:position!() (opaque_comment_token() / cont()+ ("." !(enabled(mode.postgres) [b'0'..=b'9']) (cont()+ / opaque_comment_token()))*
-                / enabled(mode.postgres) ".."
+            / start:position!() (opaque_comment_token() / cont()+ ("." !([b'0'..=b'9']) (cont()+ / opaque_comment_token()))*
+                / ".."
                 / "<=>" / "<=" / ">=" / "<>" / "!=" / ":=" / "<<" / ">>" / "||" / "&&" / [_]) end:position!() {
                     (crate::Span { start,end },"")
                 }) { span })* space()* end:position!() {
@@ -525,14 +411,10 @@ peg::parser! {
             }
         rule enabled(value: bool) = quiet!{ {? if value { Ok(()) } else { Err("SQL mode") } } }
         rule reserved_word() = text:syntax_text(<$(word())>) {?
-            let forbidden = if mode.postgres {
-                sql_types::postgres::identifier::reserved_column_name(text)
-            } else {
-                reserved(text, mode.postgres)
-            };
+            let forbidden = sql_types::postgres::identifier::reserved_column_name(text);
             if forbidden { Ok(()) } else { Err("reserved keyword") }
         }
-        rule unicode_prefix() = enabled(mode.postgres) [b'u'|b'U'] "&"
+        rule unicode_prefix() = [b'u'|b'U'] "&"
         rule unicode_token(quote: rule<()>) -> crate::unicode::Token
             = start:position!() unicode_prefix()
               text:syntax_text(<$(quote() (quote() quote() / !quote() [_])* quote())>)
@@ -553,39 +435,33 @@ peg::parser! {
             = token:unicode_token(&quote) {? token.map_err(|(_,message)| message) }
         rule ident() -> Name
             = quiet!{ unicode_value(<"\"">)
-            / start:position!() text:syntax_text(<$("`" ("``" / !"`" [_])* "`")>) end:position!() _
-                { Name { text: text[1..text.len()-1].replace("``", "`"), quoted: true, start, end } }
-            / enabled(mode.ansi_quotes) start:position!() text:syntax_text(<$("\"" ("\"\"" / !"\"" [_])* "\"")>) end:position!() _
+            / start:position!() text:syntax_text(<$("\"" ("\"\"" / !"\"" [_])* "\"")>) end:position!() _
                 { Name { text: text[1..text.len()-1].replace("\"\"", "\""), quoted: true, start, end } }
-            / !(unicode_prefix() ("'" / "\"")) !(enabled(mode.postgres) ([b'e'|b'E'] "'" / "$" [b'0'..=b'9'])) !reserved_word() start:position!() text:syntax_text(<$(word())>) end:position!() _
-                { Name { text: identifier(text,mode), quoted: false, start, end } }
-            / enabled(!mode.postgres) !(number() / binary_literal() / ("0X" hex_digit()+ / "0B" [b'0'|b'1']+) !cont())
-                start:position!() text:syntax_text(<$([b'0'..=b'9']+ word())>) end:position!() _
-                { Name { text: identifier(text,mode), quoted: false, start, end } }
+            / !(unicode_prefix() ("'" / "\"")) !(([b'e'|b'E'] "'" / "$" [b'0'..=b'9'])) !reserved_word() start:position!() text:syntax_text(<$(word())>) end:position!() _
+                { Name { text: text.to_ascii_lowercase(), quoted: false, start, end } }
             } / expected!("identifier")
         rule name_keyword() -> Name
             = &reserved_word() !(kw("all") / kw("distinct") / kw("from") / kw("select")
-                / kw("straight_join") / kw("unique") / kw("when") / kw("both") / kw("leading") / kw("trailing")
-                / kw("high_priority") / kw("sql_big_result") / kw("sql_small_result") / kw("sql_calc_found_rows"))
+                / kw("unique") / kw("when") / kw("both") / kw("leading") / kw("trailing"))
                 start:position!() text:syntax_text(<$(word())>) end:position!() _
-                { Name { text: identifier(text,mode), quoted: false, start, end } }
+                { Name { text: text.to_ascii_lowercase(), quoted: false, start, end } }
         rule dotted_ident() -> Name = ident() / name_keyword()
         rule qualified_ident() -> Name
-            = !(enabled(mode.postgres) [b'0'..=b'9']) name:object_component() { name }
+            = !([b'0'..=b'9']) name:object_component() { name }
         // Catalog name input is already text, so digits can name an object.
         rule object_component() -> Name = ident()
             / !(unicode_prefix() ("'" / "\"")) start:position!() text:syntax_text(<$(cont()+)>) end:position!() _
-            { Name { text: identifier(text,mode), quoted: false, start, end } }
+            { Name { text: text.to_ascii_lowercase(), quoted: false, start, end } }
         rule qualified_name() -> Vec<Name>
             = &quiet!{(cont()+ / ident()) _ "."} !([b'0'..=b'9']+ _ ".")
                 first:qualified_ident() dot:position!() "." _ rest:(qualified_ident() ++ ("." _)) end:position!() {?
-            if pl && mode.postgres && !first.quoted && type_func_name_keyword(&first.text) {
+            if pl && !first.quoted && type_func_name_keyword(&first.text) {
                 return Err(diagnostics.record("column identifier",crate::Span {start:dot,end:dot+1},end));
             }
             let mut parts=vec![first];parts.extend(rest);Ok(parts)
         }
         rule name() -> Vec<Name>
-            = qualified_name() / first:ident() !(enabled(pl && mode.postgres) "." _ qualified_ident()) { vec![first] }
+            = qualified_name() / first:ident() !(enabled(pl) "." _ qualified_ident()) { vec![first] }
         rule column_name() -> Vec<Name>
             = "." _ first:qualified_ident() "." _ last:qualified_ident() { vec![first,last] }
             / name()
@@ -594,10 +470,10 @@ peg::parser! {
             / name()
         rule expression_name() -> Vec<Name>
             = column_name()
-            / enabled(mode.postgres) name:name_keyword() &"("
+            / name:name_keyword() &"("
                 enabled(sql_types::postgres::identifier::type_function_keyword(&name.text)) { vec![name] }
             / quiet!{ name:name_keyword() enabled(keyword_function(&name.text)) { vec![name] } }
-            / enabled(mode.postgres) &(kw("current_schema") / kw("session_user") / kw("current_role") / kw("current_catalog") / kw("user") / kw("system_user"))
+            / &(kw("current_schema") / kw("session_user") / kw("current_role") / kw("current_catalog") / kw("user") / kw("system_user"))
                 name:name_keyword() { vec![name] }
             / start:position!() name:syntax_text(<$(word())>) end:position!() _ &"("
                 enabled(["int2","int4","int8","float4","float8","numeric","varchar"].iter().any(|s|name.eq_ignore_ascii_case(s)))
@@ -606,21 +482,21 @@ peg::parser! {
                 / kw("replace") { "replace" } / kw("insert") { "insert" }
                 / kw("left") { "left" } / kw("right") { "right" } / kw("mod") { "mod" } / kw("if") { "if" } / kw("repeat") { "repeat" }) &"("
                 { vec![Name { text: name.into(), quoted: false, start, end: start + name.len() }] }
-        rule implicit_alias_keyword() = enabled(mode.postgres) (kw("returning") / kw("fetch")) / enabled(mode.plpgsql) kw("loop") / kw("except") / kw("intersect") / kw("minus") / kw("window") / enabled(mode.postgres) kw("offset")
+        rule implicit_alias_keyword() = (kw("returning") / kw("fetch")) / enabled(mode.plpgsql) kw("loop") / kw("except") / kw("intersect") / kw("window") / kw("offset")
         rule alias() -> Name = (kw("as") / !implicit_alias_keyword()) value:ident() { value }
-        rule table_alias() -> Name = !(enabled(mode.postgres) kw("tablesample") / kw("set") / kw("full") kw("outer")? kw("join") / (kw("use") / kw("force") / kw("ignore"))) value:alias() { value }
+        rule table_alias() -> Name = !(kw("tablesample") / kw("set") / kw("full") kw("outer")? kw("join")) value:alias() { value }
         rule pg_digits() = [b'0'..=b'9'] ("_"? [b'0'..=b'9'])*
         rule pg_coefficient() = pg_digits() ("." !"." pg_digits()?)? / "." pg_digits()
         rule pg_exponent() = [b'e'|b'E'] [b'+'|b'-']? pg_digits()
         rule number() -> Node
-            = enabled(mode.postgres) start:position!() "0" value:(
+            = start:position!() "0" value:(
                 [b'x'|b'X'] digits:$(("_"? hex_digit())+) { (16, digits) }
                 / [b'b'|b'B'] digits:$(("_"? [b'0'|b'1'])+) { (2, digits) }
                 / [b'o'|b'O'] digits:$(("_"? [b'0'..=b'7'])+) { (8, digits) }
             ) !cont() end:position!() _ {?
                 Node::radix_integer(value.0, value.1, start, end)
             }
-            / enabled(mode.postgres) start:position!() text:syntax_text(<$(pg_coefficient() pg_exponent()?)>)
+            / start:position!() text:syntax_text(<$(pg_coefficient() pg_exponent()?)>)
                 !cont() end:position!() _ {?
                     if text.contains('_') {
                         Node::number(&text.replace('_', ""), start, end)
@@ -628,22 +504,12 @@ peg::parser! {
                         Node::number(text, start, end)
                     }
                 }
-            / enabled(!mode.postgres) start:position!() text:syntax_text(<$(
-                [b'0'..=b'9']+ (
-                    "." !"." [b'0'..=b'9']* ([b'e' | b'E'] [b'+' | b'-']? [b'0'..=b'9']+)?
-                    / [b'e' | b'E'] ([b'+' | b'-'] [b'0'..=b'9']+ / [b'0'..=b'9']+ !cont())
-                    / !cont()
-                )
-                / "." [b'0'..=b'9']+ ([b'e' | b'E'] [b'+' | b'-']? [b'0'..=b'9']+)?
-            )>) end:position!() _
-                {? Node::number(text, start, end) }
         rule string_segment(quote: rule<()>) -> &'input [u8]
             = text:$(quote() (quote() quote() / enabled(!mode.no_backslash_escapes) "\\" [_]
                 / !(quote() / enabled(!mode.no_backslash_escapes) "\\") [_])* quote()) { text }
         rule pg_continuation() = ([b' '|b'\t'|b'\x0c'] / "--" (!("\r" / "\n") [_])*)* ("\r" / "\n")
             (space() / "--" (!("\r" / "\n") [_])*)*
-        rule string_gap() = enabled(mode.postgres) pg_continuation() / enabled(!mode.postgres) mysql_gap()
-        rule mysql_gap() = [b' '|b'\t'|b'\n'|b'\r'|b'\x0c']+ / "--" [b'\n'|b'\r']
+        rule string_gap() = pg_continuation()
         rule string_token(quote: rule<()>) -> Node
             = start:position!() parts:(string_segment(&quote) ++ string_gap()) end:position!() _ {?
                 let mut text=decode(parts[0],mode.no_backslash_escapes);
@@ -652,7 +518,7 @@ peg::parser! {
                 Node::new(Kind::String,children).bytes(text).expression(start,end)
             }
         rule pg_string() -> Cow<'input, [u8]> = #{|input: &'input [u8], pos| {
-            match crate::lex::postgres::string(&input[pos..], mode) {
+            match crate::lex::postgres::string(&input[pos..]) {
                 Ok(Some(token)) => peg::RuleResult::Matched(pos + token.len, token.text),
                 _ => peg::RuleResult::Failed,
             }
@@ -666,86 +532,32 @@ peg::parser! {
                 Node::new(Kind::String, vec![]).bytes(text.into_owned()).expression(start, end)
             }
             / string_token(<"'">)
-            / enabled(!mode.ansi_quotes) value:string_token(<"\"">) { value }} / expected!("string literal")
+            } / expected!("string literal")
         rule string_expression() -> Node
-            = charset_literal()
-            / &("n'" / "N'") start:position!() [b'n'|b'N'] value:string_token(<"'">) {
+            = &("n'" / "N'") start:position!() [b'n'|b'N'] value:string_token(<"'">) {
                 let end=value.end;value.with_kind(Kind::NationalString).at(start,end)
             }
-            / enabled(mode.postgres) value:string() { value }
-            / enabled(!mode.postgres) first:string() rest:string()* {?
-            if rest.is_empty() { Ok(first) }
-            else {
-                let (start,end)=(first.start,rest.last().unwrap().end);
-                let mut args=vec![first];args.extend(rest);
-                Node::named_call(Kind::StringConcat,Node::new(Kind::Ident,vec![]).text("concat".into()),args).expression(start,end)
-            }
-        }
+            / value:string() { value }
         rule null_literal() -> Node
             = start:position!() kw("null") {? Node::new(Kind::Null, vec![]).expression(start, start+4) }
-            / start:position!() "\\N" end:position!() _ {? Node::new(Kind::Null, vec![]).expression(start,end) }
         rule boolean_literal() -> Node
             = start:position!() kw("true") {? Node::new(Kind::Bool, vec![]).value(1).expression(start, start+4) }
             / start:position!() kw("false") {? Node::new(Kind::Bool, vec![]).value(0).expression(start, start+5) }
         rule bool_null() -> Node = null_literal() / boolean_literal()
         rule signed_literal() -> Node
             = start:position!() op:syntax_text(<$([b'+' | b'-'])>) _ value:number() {? Node::unary(op,value,start) }
-            / temporal_literal() / binary_literal() / number() / string_expression() / bool_null()
-        rule temporal_kind() -> Kind = enabled(!mode.postgres) keyword("date") { Kind::DateLiteral }
-            / enabled(!mode.postgres) keyword("time") { Kind::TimeLiteral } / enabled(!mode.postgres) keyword("timestamp") { Kind::TimestampLiteral }
-        rule temporal_literal() -> Node = start:position!() kind:temporal_kind() _
-            text:("'" text:$([^b'\'']*) "'" { text } / "\"" text:$([^b'"']*) "\"" { text }) end:position!() _ {?
-                Node::new(kind,vec![]).bytes(text.to_vec()).expression(start,end)
-            }
+            / binary_literal() / number() / string_expression() / bool_null()
         rule parameter() -> Node
-            = start:position!() "?" end:position!() _ {? Node::new(Kind::Parameter, vec![]).expression(start, end) }
-            / start:position!() "$" digits:syntax_text(<$([b'0'..=b'9']+)>) (!cont() / enabled(mode.postgres) &"$") end:position!() _ {?
+            = start:position!() "$" digits:syntax_text(<$([b'0'..=b'9']+)>) (!cont() / &"$") end:position!() _ {?
                 let slot = digits.parse::<u16>().ok().filter(|slot| *slot > 0).ok_or("valid parameter number")?;
                 Node::new(Kind::Parameter, vec![]).text(format!("${slot}").into()).value(u64::from(slot - 1)).expression(start, end)
             }
-            / start:position!() text:syntax_text(<$(":" ([b'0'..=b'9']+ !cont()
-                / word() ("." word())?))>) end:position!() _ {?
-                if let Some((name,_))=text[1..].split_once('.') {
-                    if !name.eq_ignore_ascii_case("new") && !name.eq_ignore_ascii_case("old") { return Err("NEW or OLD row binding"); }
-                }
-                Node::new(Kind::Parameter, vec![]).text(text.into()).expression(start, end)
-            }
         rule hex_digit() = [b'0'..=b'9' | b'a'..=b'f' | b'A'..=b'F']
         rule binary_literal() -> Node
-            = enabled(mode.postgres) start:position!() prefix:$([b'b'|b'B'|b'x'|b'X']) "'" text:syntax_text(<$((!"'" [_])*)>) "'" end:position!() _ {?
+            = start:position!() prefix:$([b'b'|b'B'|b'x'|b'X']) "'" text:syntax_text(<$((!"'" [_])*)>) "'" end:position!() _ {?
                 let kind = if prefix.eq_ignore_ascii_case(b"x") { Kind::HexString } else { Kind::BitString };
-                // The same notation denotes packed bytes in the other dialect.
                 Node::new(kind,vec![]).value(1).text(text.into()).expression(start,end)
             }
-            / start:position!() [b'x'|b'X'] "'" text:syntax_text(<$((hex_digit() hex_digit())*)>) "'" end:position!() _ {?
-                Node::new(Kind::HexString,vec![]).text(text.into()).expression(start,end)
-            }
-            / enabled(!mode.postgres) start:position!() "0x" text:syntax_text(<$(hex_digit()+)>) !cont() end:position!() _ {?
-                Node::new(Kind::HexString,vec![]).text(text.into()).expression(start,end)
-            }
-            / start:position!() text:([b'b'|b'B'] "'" text:syntax_text(<$([b'0'|b'1']*)>) "'" { text }
-                / enabled(!mode.postgres) "0b" text:syntax_text(<$([b'0'|b'1']+)>) !cont() { text }) end:position!() _ {?
-                Node::new(Kind::BitString,vec![]).text(text.into()).expression(start,end)
-            }
-        rule scope() -> u64 = quiet!{ value:syntax_text(<$(word())>) _ {?
-            if value.eq_ignore_ascii_case("global") { Ok(1) }
-            else if value.eq_ignore_ascii_case("session") || value.eq_ignore_ascii_case("local") { Ok(2) }
-            else { Err("variable scope") }
-        }} / expected!("GLOBAL, SESSION or LOCAL")
-        rule system_variable() -> Node = start:position!() "@@" scope:(value:scope() "." _ { value })? name:ident() {
-            let end=name.end;
-            Node::new(Kind::SystemVariable, vec![]).text(name.text).value(scope.unwrap_or(0)).at(start,end)
-        }
-        rule quoted_variable(quote: rule<()>) -> (String,usize)
-            = text:syntax_text(<$(quote() (quote() quote() / !quote() (cont() / "." / "/" / "%" / "'" / "\"" / "`"))* quote())>)
-                end:position!() _ {? String::from_utf8(decode(text.as_bytes(),true)).map(|text| (text,end)).map_err(|_| "UTF-8 variable name") }
-        rule user_variable() -> Node = quiet!{start:position!() "@" !"@" name:(
-                quoted_variable(<"'">) / quoted_variable(<"\"">) / quoted_variable(<"`">)
-                / text:syntax_text(<$((cont() / ".")+)>) end:position!() { (text.into(),end) }
-                / end:position!() ![b'\''|b'"'|b'`'] { (String::new(),end) }
-            ) _ {
-                Node::new(Kind::UserVariable,vec![]).text(name.0).at(start,name.1)
-        }} / expected!("user variable")
         rule pg_json_unique() -> bool
             = unique:(kw("with") { true } / kw("without") { false }) kw("unique") kw("keys")? { unique }
         rule pg_json_absent() -> bool
@@ -947,8 +759,8 @@ peg::parser! {
                 result.expression(start,end)
             }
         rule atom(level: usize) -> Node
-            = temporal_literal() / binary_literal() / number() / string_expression() / bool_null() / parameter()
-            / enabled(mode.postgres) start:position!() kw("interval")
+            = binary_literal() / number() / string_expression() / bool_null() / parameter()
+            / start:position!() kw("interval")
                 precision:("(" _ n:type_size() ")" _ { n })? value:string()
                 range:(enabled(precision.is_none()) r:interval_range() { r })? end:position!() {?
                 let target=Node::new(Kind::CastType,precision.or(range).into_iter().collect())
@@ -956,36 +768,28 @@ peg::parser! {
                 let name=Node::new(Kind::Ident,vec![]).text("cast".into()).at(start,start);
                 Node::named_call(Kind::Cast,name,vec![value,target]).expression(start,end)
             }
-            / enabled(mode.postgres) start:position!() &(kw("time") / kw("timetz") / kw("timestamp") / kw("timestamptz")
+            / start:position!() &(kw("time") / kw("timetz") / kw("timestamp") / kw("timestamptz")
                 / kw("char") / kw("character") / kw("varchar") / kw("numeric") / kw("decimal")
                 / kw("bit") / kw("varbit") / ident() [b'\'']) target:pg_cast_type() value:string() {?
                 let end=value.end;
                 let name=Node::new(Kind::Ident,vec![]).text("cast".into()).at(start,start);
                 Node::named_call(Kind::Cast,name,vec![value,target]).expression(start,end)
             }
-            / depth(level) start:position!() "{" _
-                !(temporal_kind() (space()+ / "--" [b'\n'|b'\r'])? [b'\''|b'"'])
-                action:ident() operand:expr(level+1) "}" end:position!() _ {?
-                Node::odbc_escape(&action.text,operand,start,end)
-            }
-            / enabled(mode.postgres) depth(level) start:position!() kw("collation") kw("for")
+            / depth(level) start:position!() kw("collation") kw("for")
               "(" _ value:expr(level+1) ")" end:position!() _ {?
                 Node::named_call(Kind::Function,Node::new(Kind::Ident,vec![]).text("pg_collation_for".into()),vec![value]).expression(start,end)
             }
-            / enabled(mode.postgres) start:position!() name:(kw("current_date") { "current_date" }
+            / start:position!() name:(kw("current_date") { "current_date" }
                 / kw("localtime") { "localtime" } / kw("current_time") { "current_time" })
                 arg:(enabled(name != "current_date") "(" _ value:number() ")" _ { value })? end:position!() {?
                 Node::named_call(Kind::Function,Node::new(Kind::Ident,vec![]).text(name.into()).at(start,start+name.len()),
                     arg.into_iter().collect()).expression(start,end)
             }
-            / depth(level) value:collection_expression(level+1) { value }
             / depth(level) value:date_function(level+1) { value }
             / depth(level) value:string_function(level+1) { value }
-            / enabled(!mode.postgres) depth(level) value:json_function(level+1) { value }
-            / depth(level) start:position!() value:(kw("cast") "(" _ value:expr(level+1) kw("as") target:(enabled(mode.postgres) &kw("time") ty:pg_cast_type() { ty } / cast_type() / pg_cast_type()) array:kw("array")? ignore:kw("ignore")? { (value,target,ignore.is_some(),array.is_some()) }
-                / kw("convert") "(" _ value:expr(level+1) "," _ target:cast_type() { (value,target,false,false) }) ")" end:position!() _ failure:position!() {?
-                let result=Node::named_call(Kind::Cast,Node::new(Kind::Ident,vec![]).text("cast".into()).at(start,start+4),vec![value.0,value.1])
-                    .value(u64::from(value.2) | (u64::from(value.3) << 1)).expression(start,end);
+            / depth(level) start:position!() kw("cast") "(" _ value:expr(level+1) kw("as") target:pg_cast_type() ")" end:position!() _ failure:position!() {?
+                let result=Node::named_call(Kind::Cast,Node::new(Kind::Ident,vec![]).text("cast".into()).at(start,start+4),vec![value,target])
+                    .expression(start,end);
                 result.map_err(|message| diagnostics.record(message,crate::Span { start,end },failure))
             }
             / depth(level) start:position!() kw("case") operand:expr(level+1)?
@@ -995,28 +799,16 @@ peg::parser! {
                     Node::new(Kind::Case, vec![Node::optional(operand),Node::new(Kind::WhenList,branches),
                         default.unwrap_or_else(|| Node::new(Kind::DefaultNull,vec![]))]).expression(start,end+3)
                 }
-            / depth(level) start:position!() function:(kw("default") { (Kind::DefaultValue,"default") }
-                / kw("values") { (Kind::Function,"values") }) "(" _ value:column() ")" end:position!() _ {?
-                Node::named_call(function.0,Node::new(Kind::Ident,vec![]).text(function.1.into()),vec![value]).expression(start,end)
-            }
-            / system_variable()
-            / depth(level) value:user_variable() assigned:(":=" _ value:expr(level+1) { value })? {?
-                let (start,end)=(value.start,assigned.as_ref().map_or(value.end,|value| value.end));
-                match assigned {
-                    Some(assigned) => Node::new(Kind::UserAssignment,vec![value.with_kind(Kind::UserVariableTarget),assigned]),
-                    None => Node::new(Kind::GetUserVariable,vec![value]),
-                }.expression(start,end)
-            }
-            / enabled(mode.postgres) depth(level) value:pg_json_aggregate(level+1) { value }
-            / enabled(mode.postgres) depth(level) start:position!() kw("json_array") "(" _
+            / depth(level) value:pg_json_aggregate(level+1) { value }
+            / depth(level) start:position!() kw("json_array") "(" _
                 query:select(level+1) fmt:pg_json_format()?
                 output:(kw("returning") ty:pg_cast_type() format:pg_json_format()? { (ty,format) })?
                 ")" end:position!() _ {? crate::sql_json::array_query(query,fmt,output,start,end) }
-            / enabled(mode.postgres) depth(level) value:pg_json_path_function(level+1) { value }
-            / enabled(mode.postgres) depth(level) value:pg_json_constructor(level+1) { value }
-            / enabled(mode.postgres) depth(level) start:position!() kw("array") value:array_brackets(level+1) end:position!()
+            / depth(level) value:pg_json_path_function(level+1) { value }
+            / depth(level) value:pg_json_constructor(level+1) { value }
+            / depth(level) start:position!() kw("array") value:array_brackets(level+1) end:position!()
                 {? value.expression(start, end) }
-            / enabled(mode.postgres) depth(level) start:position!() kw("array") "(" _ query:select(level+1) ")" end:position!() _
+            / depth(level) start:position!() kw("array") "(" _ query:select(level+1) ")" end:position!() _
                 {? Node::callable(Kind::ArrayLiteral,vec![query]).expression(start,end) }
             / depth(level) start:position!() "(" _ query:select(level+1) ")" end:position!() _
                 {? query.expression(start, end) }
@@ -1026,65 +818,28 @@ peg::parser! {
                     Some(rest) => { let mut values=vec![first]; values.extend(rest); Node::new(Kind::ExprList,values).expression(start,end) }
                 }
             }
-            / depth(level) value:fulltext_search(level+1) { value }
             / depth(level) start:position!() kw("row") "(" _ values:(expr(level+1) ** ("," _)) ")" end:position!() _ {?
-                if !mode.postgres && values.len() < 2 { return Err("row values"); }
                 Node::new(Kind::ExprList,values).expression(start,end)
             }
             / depth(level) start:position!() kw("exists") "(" _ query:select(level+1) ")" end:position!() _
                 {? Node::new(Kind::Exists, vec![query]).expression(start, end) }
-            / depth(level) start:position!() enabled(!mode.postgres) function:window_value(level+1) kw("over") window:window(level+1) {?
-                let end=window.end;
-                Node::new(Kind::WindowFunction,vec![function,window]).expression(start,end)
-            }
-            / depth(level) start:position!() listagg:(kw("group_concat") { false } / kw("listagg") { true }) "(" _
-                modifier:(distinct_keyword() { Node::new(Kind::Distinct,vec![]) })?
-                arguments:expr_list(level+1) order:(kw("order") kw("by") values:(order_item(level+1) ++ ("," _)) { values })?
-                separator:(kw("separator") value:string() { Node::new(Kind::Separator,vec![value]) })? ")" close:position!() _
-                enabled(!mode.postgres || order.is_some() || separator.is_some())
-                window:(kw("over") value:window(level+1) { value })? !(enabled(window.is_none()) kw("over")) {?
-                    let end=window.as_ref().map_or(close,|value| value.end);
-                    if listagg && window.is_none() { return Err("OVER clause for LISTAGG"); }
-                    let mut value=Node::callable(Kind::GroupConcat,arguments);
-                    value.children.extend(modifier);
-                    if let Some(order)=order { value.children.push(Node::new(Kind::Order,order)); }
-                    value.children.extend(separator);
-                    match window { Some(window) => Node::new(Kind::WindowFunction,vec![value,window]),None => value }.expression(start,end)
-                }
-            / enabled(!mode.postgres) depth(level) start:position!() names:name() column_end:position!() op:syntax_text(<$("->>" / "->")>) _ path:string_expression() {?
-                let end=path.end;
-                let value=Node::named_call(Kind::Function,Node::new(Kind::Ident,vec![]).text("JSON_EXTRACT".into()),vec![Node::column(names,false,start,column_end)?,path]);
-                let value=if op=="->>" { Node::named_call(Kind::Function,Node::new(Kind::Ident,vec![]).text("JSON_UNQUOTE".into()),vec![value]) } else { value };
-                value.expression(start,end)
-            }
-            / depth(level) start:position!() "." _ names:expression_name() {?
-                if names.len()!=2 { return Err("table and column name"); }
-                let end=names[1].end;Node::column(names,false,start,end)
-            }
             / depth(level) start:position!() !([b'x'|b'X'] "'") parts:expression_name() tail:("." _ "*" end:position!() _ { (None, end) }
-                / enabled(parts.len()!=1 || parts[0].quoted || !(mode.postgres && matches!(parts[0].text.as_str(),
+                / enabled(parts.len()!=1 || parts[0].quoted || !(matches!(parts[0].text.as_str(),
                     "substring" | "numeric" | "decimal" | "dec" | "varchar" | "bit" | "float" |
                     "int" | "integer" | "smallint" | "bigint" | "boolean" | "real" | "time" | "timestamp" | "interval"))
-                    && (mode.postgres || !["array_agg","group_concat","listagg","point","date_add"].iter().any(|name| parts[0].text.eq_ignore_ascii_case(name)))
-                    && !["row","match","score","json_query","json_value","trim","position","weight_string","char","character","array","map",
-                    "array_map","array_filter","array_first","array_sortby","vector_distance","vector_similarity","get_format","cast","convert",
-                    "date_sub","adddate","subdate","timestampadd","timestampdiff","extract"]
-                    .iter().any(|name| parts[0].text.eq_ignore_ascii_case(name)))
-                    !(enabled(mode.postgres && parts.len()==1 && !parts[0].quoted &&
+                    && !matches!(parts[0].text.as_str(), "row" | "json_query" | "json_value" | "trim" | "position" | "char" | "character" | "array" | "cast" | "extract"))
+                    !(enabled(parts.len()==1 && !parts[0].quoted &&
                         matches!(parts[0].text.as_str(), "json" | "json_scalar" | "json_serialize")) "(" _ ")")
                     &"(" valid_function(parts.as_slice(),start)
                     "(" _ modifier:(distinct_keyword() { Kind::Distinct } / kw("all") { Kind::All })?
-                    args:(enabled(if mode.postgres { modifier.is_none() } else {
-                            parts.len()==1 && !parts[0].quoted && parts[0].text.eq_ignore_ascii_case("count")
-                                && modifier!=Some(Kind::Distinct)
-                        }) value:star() { vec![value] }
+                    args:(enabled(modifier.is_none()) value:star() { vec![value] }
                         / values:(function_argument(level+1) ++ ("," _))? { values.unwrap_or_default() })
-                    order:(enabled(mode.postgres) kw("order") kw("by") keys:(aggregate_order_item(level+1) ++ ("," _)) { keys })? ")" close:position!() _
-                    within:(enabled(mode.postgres) pos:position!() kw("within") kw("group") "(" _ kw("order") kw("by")
+                    order:(kw("order") kw("by") keys:(aggregate_order_item(level+1) ++ ("," _)) { keys })? ")" close:position!() _
+                    within:(pos:position!() kw("within") kw("group") "(" _ kw("order") kw("by")
                         keys:(aggregate_order_item(level+1) ++ ("," _)) ")" end:position!() _ {
                             Node::new(Kind::Order, keys).at(pos,end)
                         })?
-                    nulls:(enabled(mode.postgres) value:null_treatment() end:position!() { (value,end) })?
+                    nulls:(value:null_treatment() end:position!() { (value,end) })?
                     filter:(kw("filter") "(" _ kw("where") value:expr(level+1) ")" end:position!() _ { (value, end) })?
                     window:(kw("over") value:window(level+1) { value })? followed_by_over:(&kw("over") { true } / { false })
                     { let close = within.as_ref().map_or(close, |node| node.end);
@@ -1094,34 +849,30 @@ peg::parser! {
                     None => {
                         let end=parts.last().unwrap().end;
                         let keyword_function=parts.len()==1 && !parts[0].quoted && keyword_function(&parts[0].text);
-                        if keyword_function { Node::call(parts,None,vec![],None,false,start,end) }
+                        if keyword_function { Node::special_function(parts,None,vec![],None,false,start,end) }
                         else { Node::column(parts,false,start,end) }
                     },
                     Some((None, end)) => Node::column(parts, true, start, end),
                     Some((Some((modifier, arguments, order, within, nulls, filter, window, followed_by_over)), end)) =>
-                        (if mode.postgres && !(parts.len() == 1 && !parts[0].quoted &&
+                        (if !(parts.len() == 1 && !parts[0].quoted &&
                             matches!(parts[0].text.as_str(), "now" | "current_timestamp" | "localtimestamp")) {
                             if window.is_none() && followed_by_over { Err("OVER clause") }
                             else { Node::named_function(parts, modifier, arguments, window, start, end) }
                         } else {
-                            Node::call(parts, modifier, arguments, window, followed_by_over, start, end)
+                            Node::special_function(parts, modifier, arguments, window, followed_by_over, start, end)
                         }).and_then(|call| call.with_aggregate_clauses(order, within, nulls.map(|(node, _)| node), filter.map(|(expr, _)| expr)))
                             .map_err(|message| diagnostics.record(message,crate::Span { start,end:name_end },failure)),
                 } }
-            / enabled(pl) depth(level) start:position!() text:syntax_text(<$(keyword("force") / keyword("cascade"))>) end:position!() _ {?
-                Node::column(vec![Name { text:text.to_owned(),quoted:false,start,end }],false,start,end)
-            }
         rule valid_function(parts: &[Name], start: usize) = failure:position!() {?
-            if mode.postgres && parts.len()==1 && !parts[0].quoted && parts[0].text.eq_ignore_ascii_case("json_table"){
+            if parts.len()==1 && !parts[0].quoted && parts[0].text.eq_ignore_ascii_case("json_table"){
                 return Err(diagnostics.record("invalid function name",crate::Span { start:failure,end:failure+1 },failure));
             }
-            if parts.len()!=1 || parts[0].quoted || (valid_function_name(&parts[0].text)
-                && (mode.postgres || !parts[0].text.eq_ignore_ascii_case("unnest"))) { Ok(()) }
+            if parts.len()!=1 || parts[0].quoted || valid_function_name(&parts[0].text) { Ok(()) }
             else { Err(diagnostics.record("invalid function name",crate::Span { start,end:parts[0].end },failure)) }
         }
         rule star() -> Node = start:position!() "*" end:position!() _ {? Node::new(Kind::Star, vec![]).expression(start, end) }
         rule function_argument(level: usize) -> Node
-            = enabled(mode.postgres) begin:position!() kw("variadic") value:expr(level) !"," {
+            = begin:position!() kw("variadic") value:expr(level) !"," {
                 let end = value.end;
                 Node::new(Kind::VariadicArgument, vec![value]).at(begin, end)
             }
@@ -1135,41 +886,6 @@ peg::parser! {
                     None => value,
                 }
             }
-        rule lambda(level: usize) -> Node = parameters:(name:ident() { vec![name] }
-                / "(" _ names:(ident() ++ ("," _)) ")" _ { names }) "->" _ value:expr(level) {
-                Node::new(Kind::Lambda,vec![Node::new(Kind::ExprList,parameters.into_iter().map(Node::name).collect()),value])
-            }
-        rule vector_metric() -> Node = value:(kw("cosine") { 0 } / kw("dot") { 1 } / kw("euclidean") { 2 } / kw("manhattan") { 3 }) {
-            Node::new(Kind::HiddenInt,vec![]).value(value)
-        }
-        rule collection_expression(level: usize) -> Node = start:position!() value:(
-                "[" _ args:expr_list(level) "]" { Node::callable(Kind::ArrayLiteral,args) }
-                / kind:(kw("array") { Kind::ArrayLiteral } / kw("map") { Kind::MapLiteral })
-                    "(" _ args:expr_list(level) ")" { Node::callable(kind,args) }
-                / kw("array_agg") "(" _ distinct:(distinct_keyword() { true })? value:expr(level)
-                    order:(kw("order") kw("by") keys:(order_item(level) ++ ("," _)) { keys })? ")"
-                    enabled(!mode.postgres) {?
-                    let mut result = Node::callable(Kind::ArrayAgg, vec![value]);
-                    if distinct.is_some() { result.children.push(Node::new(Kind::Distinct,vec![])); }
-                    if let Some(keys)=order { result.children.push(Node::new(Kind::Order,keys)); }
-                    Ok(result)
-                }
-                / kind:(kw("array_map") { Kind::ArrayMap } / kw("array_filter") { Kind::ArrayFilter }
-                    / kw("array_first") { Kind::ArrayFirst } / kw("array_sortby") { Kind::ArraySortBy })
-                    "(" _ function:lambda(level) "," _ args:expr_list(level) ")" {
-                    let mut result=Node::callable(kind,args);result.children.push(function);result
-                }
-                / kind:(kw("vector_distance") { Kind::VectorDistance } / kw("vector_similarity") { Kind::VectorSimilarity })
-                    "(" _ left:expr(level) "," _ right:expr(level) metric:("," _ value:vector_metric() { value })? ")" {
-                    let mut result=Node::callable(kind,vec![left,right]);result.children.extend(metric);result
-                }
-                / enabled(!mode.postgres) kw("point") "(" _ x:expr(level) "," _ y:expr(level) ")" { Node::callable(Kind::Point,vec![x,y]) }
-            ) end:position!() _ {? value.expression(start,end) }
-        rule charset_literal() -> Node = start:position!() charset:((kw("_utf8") / kw("_utf8mb4") / kw("_utf8mb3")) { "utf8mb4" } / kw("_binary") { "binary" })
-            value:(string() / binary_literal()) {
-                let end=value.end;
-                Node::new(Kind::CharsetLiteral,vec![Node::new(Kind::Charset,vec![]).text(charset.into()),value]).at(start,end)
-            }
         rule normalization_form() -> Node = start:position!() form:syntax_text(<$(
             keyword("nfc") / keyword("nfkc") / keyword("nfd") / keyword("nfkd"))>) end:position!() _ {
             Node::new(Kind::String,vec![]).text(form.to_ascii_uppercase()).at(start,end)
@@ -1180,98 +896,13 @@ peg::parser! {
                     let mut args=vec![Node::new(Kind::DefaultInt,vec![]).value(direction)];
                     args.extend(remove);args.push(value);args
                 }
-            / enabled(mode.postgres) direction:(kw("both") { 0 } / kw("leading") { 1 } / kw("trailing") { 2 })
+            / direction:(kw("both") { 0 } / kw("leading") { 1 } / kw("trailing") { 2 })
                 value:expr(level) { vec![Node::new(Kind::DefaultInt,vec![]).value(direction),value] }
             / first:expr(level) rest:(kw("from") value:expr(level) { value })? {
                 match rest { Some(value) => vec![Node::new(Kind::DefaultInt,vec![]),first,value],None => vec![first] }
             }
-        rule json_query_response() -> Node
-            = kw("error") { Node::new(Kind::HiddenInt,vec![]) }
-            / start:position!() kw("null") { Node::new(Kind::NullClause,vec![]).value(1).at(start,start+4) }
-        rule json_query_responses() -> Vec<Node> = clauses:((value:(json_query_response()
-                    / kw("empty") kind:(kw("array") { 3 } / kw("object") { 4 })? { Node::new(Kind::HiddenInt,vec![]).value(kind.unwrap_or(2)) })
-                kw("on") slot:(kw("error") { 0 } / kw("empty") { 1 }) { (slot,value) })*)
-            mismatch:(value:(json_query_response() / kw("dot") { Node::new(Kind::HiddenInt,vec![]).value(3) }) kw("on") kw("mismatch") { value })? {?
-                let mut responses=[None,None];
-                for (slot,value) in clauses { if responses[slot].replace(value).is_some() { return Err("duplicate JSON response clause"); } }
-                let mut values:Vec<_>=responses.into_iter().map(|value| value.unwrap_or_else(|| Node::new(Kind::HiddenInt,vec![]).value(5))).collect();
-                values.push(mismatch.unwrap_or_else(|| Node::new(Kind::HiddenInt,vec![]).value(2)));Ok(values)
-            }
-        rule json_wrapper() -> u64
-            = kw("without") array:kw("array")? kw("wrapper") { u64::from(array.is_some()) }
-            / kw("with") conditional:(kw("unconditional") { false } / kw("conditional") { true })? array:kw("array")? kw("wrapper") {
-                match conditional { None => 2+u64::from(array.is_some()),Some(value) => 4+u64::from(value)+2*u64::from(array.is_some()) }
-            }
-        rule json_returning_type() -> Node = target:(kw("returning") target:cast_type() { target })? {
-            target.unwrap_or_else(|| Node::new(Kind::CastType,vec![Node::new(Kind::HiddenInt,vec![]).value(512)]).text("char".into()))
-        }
-        rule json_function(level: usize) -> Node = start:position!() kw("json_query") "(" _ data:expr(level) "," _ path:string_expression()
-            target:json_returning_type() truncate:kw("truncate")?
-            scalars:(kw("allow") kw("scalars") { 0 } / kw("disallow") kw("scalars") { 1 })? pretty:kw("pretty")? ascii:kw("ascii")?
-            wrapper:json_wrapper()? asis:kw("asis")? responses:json_query_responses() multivalue:kw("multivalue")? ")" end:position!() _ {?
-                let mut children=vec![data,path,target];
-                children.extend([u64::from(truncate.is_some()),scalars.unwrap_or(2),u64::from(pretty.is_some()),u64::from(ascii.is_some()),wrapper.unwrap_or(8),u64::from(asis.is_some())]
-                    .into_iter().map(|value| Node::new(Kind::HiddenInt,vec![]).value(value)));
-                children.extend(responses);children.push(Node::new(Kind::HiddenInt,vec![]).value(u64::from(multivalue.is_some())));
-                Node::new(Kind::JsonQuery,children).expression(start,end)
-            }
-            / start:position!() kw("json_value") "(" _ data:expr(level) "," _ path:string_expression()
-                target:json_returning_type() truncate:kw("truncate")? ascii:kw("ascii")? options:json_options() ")" end:position!() _ {?
-                    let mut children=vec![data,path,target,Node::new(Kind::HiddenInt,vec![]).value(u64::from(truncate.is_some())),Node::new(Kind::HiddenInt,vec![]).value(u64::from(ascii.is_some()))];
-                    children.extend(options.into_children());Node::new(Kind::JsonValue,children).expression(start,end)
-                }
-        rule fulltext_argument(level: usize) -> Node
-            = ![b'+'|b'-'] value:signed_literal() { value } / system_variable() / parameter()
-            / value:atom(level) {?
-                if crate::expression::is_call_expression(&value) || matches!(value.kind,Kind::Binary|Kind::JsonValue|Kind::JsonQuery) { Ok(value) }
-                else { Err("literal or function search argument") }
-            }
-        rule fulltext_boosted_column() -> Node = column:column() "^" _ boost:signed_literal() {
-            Node::new(Kind::MatchColumn,vec![column,boost])
-        }
-        rule fulltext_search(level: usize) -> Node = start:position!() kw("match") "(" _ columns:(column() ++ ("," _)) ")" _ kw("against") "(" _ search:fulltext_argument(level)
-            search_mode:(kw("in") kw("natural") kw("language") kw("mode") expansion:(kw("with") kw("query") kw("expansion"))? { u64::from(expansion.is_some()) }
-                / kw("in") kw("boolean") kw("mode") { 2 } / kw("with") kw("query") kw("expansion") { 3 }
-                / kw("in") kw("match") kw("phrase") kw("mode") { 4 })? ")" end:position!() _ {?
-                Node::new(Kind::MatchAgainst,vec![Node::new(Kind::MatchColumns,columns),search]).value(search_mode.unwrap_or(0)).expression(start,end)
-            }
-            / start:position!() kw("match") "(" _ columns:(fulltext_boosted_column() ++ ("," _))
-                "," _ search:fulltext_argument(level) "," _ options:fulltext_argument(level) ")" end:position!() _ {?
-                Node::new(Kind::ElasticMatch,vec![Node::new(Kind::MatchColumns,columns),search,options]).expression(start,end)
-            }
-            / start:position!() kw("score") "(" _ ")" end:position!() _ {?
-                Node::new(Kind::MatchScore,vec![]).expression(start,end)
-            }
-        rule weight_level() -> Node = start:position!() value:type_size()
-            descending:(kw("asc") { false } / kw("desc") { true })? reverse:kw("reverse")? end:position!() {
-                Node::new(Kind::WeightStringLevel,vec![value])
-                    .value(u64::from(descending==Some(true)) | (u64::from(reverse.is_some()) << 1)).at(start,end)
-            }
-        rule weight_levels() -> Vec<Node>
-            = start:position!() first:type_size() "-" _ last:type_size() end:position!() {
-                vec![Node::new(Kind::WeightStringLevel,vec![first,last]).at(start,end)]
-            }
-            / levels:(weight_level() ++ ("," _)) { levels }
-        rule weight_string(level: usize) -> Node = start:position!() kw("weight_string") "(" _ value:expr(level)
-            tail:("," _ length:type_size() "," _ weights:type_size() "," _ flags:type_size() "," _ binary:type_size() {
-                    (vec![length,weights,flags,binary],None,None)
-                }
-                / as_type:(start:position!() kw("as") binary:(kw("binary") { true } / (kw("char") / kw("character")) { false })
-                    "(" _ weights:type_size() ")" end:position!() _ {
-                        Node::new(Kind::WeightStringType,vec![weights]).value(u64::from(binary)).at(start,end)
-                    })?
-                  levels:(start:position!() kw("level") levels:weight_levels() end:position!() {
-                      Node::new(Kind::WeightStringLevels,levels).at(start,end)
-                  })? { (vec![],as_type,levels) }) ")" end:position!() _ {?
-                let mut arguments=vec![value];arguments.extend(tail.0);
-                let mut call=Node::named_call(Kind::Function,Node::new(Kind::Ident,vec![]).text("weight_string".into()),arguments);
-                call.children.extend(tail.1);call.children.extend(tail.2);
-                call.expression(start,end)
-            }
-        // PostgreSQL gram.y: SUBSTRING has its own argument grammar. SUBSTR
-        // is an ordinary identifier and goes through the general call rule.
         rule postgres_substring(level: usize) -> Node
-            = enabled(mode.postgres) start:position!() keyword("substring") name_end:position!() _ "(" _
+            = start:position!() keyword("substring") name_end:position!() _ "(" _
                 values:expr_list(level)? bounds:substring_bounds(level)? ")" end:position!() _ {?
                 let mut arguments = values.unwrap_or_default();
                 let mut name = Vec::new();
@@ -1300,30 +931,19 @@ peg::parser! {
                 let length = Node::named_call(Kind::Cast, cast, vec![length, int4]).expression(start, end)?;
                 Ok((Node::number("1", start, start)?, Some(length)))
             }
-        rule string_function(level: usize) -> Node = weight_string(level) / postgres_substring(level) / start:position!() function:(
+        rule string_function(level: usize) -> Node = postgres_substring(level) / start:position!() function:(
                 kw("position") "(" _ needle:bit_or(level) kw("in") haystack:expr(level) {
-                    if mode.postgres { ("position",vec![haystack,needle]) } else { ("position",vec![needle,haystack]) }
+                    ("position",vec![haystack,needle])
                 }
-                / enabled(mode.postgres) kw("normalize") "(" _ value:expr(level) form:("," _ form:normalization_form() { form })? {
+                / kw("normalize") "(" _ value:expr(level) form:("," _ form:normalization_form() { form })? {
                     let mut args = vec![value]; args.extend(form); ("normalize",args)
                 }
-                / enabled(mode.postgres) kw("overlay") "(" _ value:expr(level) kw("placing") sub:expr(level)
+                / kw("overlay") "(" _ value:expr(level) kw("placing") sub:expr(level)
                     kw("from") at:expr(level) len:(kw("for") n:expr(level) { n })? {
                     let mut args = vec![value,sub,at]; args.extend(len); ("overlay",args)
                 }
-                / enabled(!mode.postgres) (kw("substr") / kw("substring")) "(" _ value:expr(level)
-                    rest:("," _ position:expr(level) length:("," _ value:expr(level) { value })? { (position,length) }
-                        / kw("from") position:expr(level) length:(kw("for") value:expr(level) { value })? { (position,length) }) {
-                    let mut args=vec![value,rest.0];args.extend(rest.1);("substr",args)
-                }
-                / kw("convert") "(" _ value:expr(level) kw("using") !kw("default") charset:charset_name() { ("convert",vec![value,charset]) }
-                / (kw("char") / kw("character")) "(" _ args:expr_list(level) charset:(kw("using") value:charset_name() { value })? {
-                    let mut args=args;args.push(Node::optional(charset));("char",args)
-                }
                 / kw("trim") "(" _ args:trim_arguments(level) {
-                    if !mode.postgres {
-                        ("trim", args)
-                    } else if args.len() == 1 {
+                    if args.len() == 1 {
                         ("btrim", args)
                     } else {
                         let name = match args[0].value { 1 => "ltrim", 2 => "rtrim", _ => "btrim" };
@@ -1344,17 +964,7 @@ peg::parser! {
             Node::new(Kind::DateUnit,vec![]).text(name.to_ascii_lowercase()).at(start,end)
         }
         rule date_function(level: usize) -> Node
-            = start:position!() function:(enabled(!mode.postgres) kw("date_add") { ("date_add",false) } / kw("date_sub") { ("date_sub",false) }
-                / kw("adddate") { ("date_add",true) } / kw("subdate") { ("date_sub",true) }) "(" _ date:expr(level) "," _
-                interval:(kw("interval") value:expr(level) unit:date_unit() { (value,unit) }
-                    / enabled(function.1) value:expr(level) { (value,Node::new(Kind::DateUnit,vec![]).text("day".into())) }) ")" end:position!() _ {?
-                Node::named_call(Kind::Function,Node::new(Kind::Ident,vec![]).text(function.0.into()),vec![date,interval.0,interval.1]).expression(start,end)
-            }
-            / start:position!() function:(kw("timestampadd") { "timestampadd" } / kw("timestampdiff") { "timestampdiff" })
-                "(" _ unit:date_unit() "," _ left:expr(level) "," _ right:expr(level) ")" end:position!() _ {?
-                Node::named_call(Kind::Function,Node::new(Kind::Ident,vec![]).text(function.into()),vec![unit,left,right]).expression(start,end)
-            }
-            / enabled(mode.postgres) start:position!() kw("extract") "(" _
+            = start:position!() kw("extract") "(" _
                 unit:(string() / field:syntax_text(<$(word())>) _ {
                     Node::new(Kind::String,vec![]).text(field.to_ascii_lowercase())
                 }) kw("from") value:expr(level) ")" end:position!() _ {?
@@ -1363,23 +973,13 @@ peg::parser! {
             / start:position!() kw("extract") "(" _ unit:date_unit() kw("from") value:expr(level) ")" end:position!() _ {?
                 Node::named_call(Kind::Function,Node::new(Kind::Ident,vec![]).text("extract".into()),vec![unit,value]).expression(start,end)
             }
-            / start:position!() kw("get_format") "(" _
-                unit:(kw("date") { 0 } / kw("time") { 1 } / (kw("datetime") / kw("timestamp")) { 2 })
-                "," _ format:expr(level) ")" end:position!() _ {?
-                Node::named_call(Kind::Function,Node::new(Kind::Ident,vec![]).text("get_format".into()),
-                    vec![Node::new(Kind::HiddenInt,vec![]).value(unit),format]).expression(start,end)
-            }
-            / start:position!() kw("interval") "(" _ first:expr(level) "," _ rest:expr_list(level) ")" end:position!() _ {?
-                let mut arguments=vec![first];arguments.extend(rest);
-                Node::named_call(Kind::Function,Node::new(Kind::Ident,vec![]).text("interval".into()),arguments).expression(start,end)
-            }
         rule field_operand(level: usize) -> Node = value:atom(level)
-            field:("." _ name:(name:ident() { Node::name(name) } / enabled(mode.postgres) s:star() { s }) { name })? {?
-            if let Some(name) = field {
-                let start=value.start;
-                let end=name.end;
+            fields:("." _ name:(name:ident() { Node::name(name) } / s:star() { s }) { name })* {?
+            fields.into_iter().try_fold(value, |value, name| {
+                let start = value.start;
+                let end = name.end;
                 Node::new(Kind::FieldSelect,vec![value,name]).expression(start,end)
-            } else { Ok(value) }
+            })
         }
         rule array_index(level: usize) -> Node
             = start:position!() lower:(!":" value:expr(level) { value })? ":" _ upper:expr(level)? end:position!() {
@@ -1388,7 +988,7 @@ peg::parser! {
             }
             / expr(level)
         rule subscripted(level: usize) -> Node = value:field_operand(level)
-            parts:(enabled(mode.postgres)
+            parts:(
                 keys:("[" _ key:array_index(level+1) "]" _ { key })+ end:position!()
                 field:("." _ name:ident() { Node::name(name) })? { (keys,end,field) })* {?
                 parts.into_iter().try_fold(value, |value, (keys,end,field)| {
@@ -1412,11 +1012,10 @@ peg::parser! {
             })
         }
         rule expression_collation() -> Node
-            = enabled(mode.postgres) ns:ident() "." _ name:qualified_ident() {
+            = ns:ident() "." _ name:qualified_ident() {
                 Node::new(Kind::Collation,vec![]).text(format!("{}.{}",ns.text,name.text)).at(ns.start,name.end)
             }
-            / enabled(mode.postgres) name:qualified_ident() { Node::name(name) }
-            / collation_name()
+            / name:qualified_ident() { Node::name(name) }
         rule collated(level: usize) -> Node = value:typed_atom(level) collations:(at:position!() kw("collate") value:expression_collation() { let end=value.end;value.with_kind(Kind::Collation).at(at,end) })* {?
             collations.into_iter().try_fold(value,|value,collation| {
                 let (start,end)=(value.start,collation.end);
@@ -1424,24 +1023,22 @@ peg::parser! {
             })
         }
         rule unary_parts(level: usize) -> (Vec<(usize, &'input str)>, Node)
-            = ops:(start:position!() op:syntax_text(<$([b'+' | b'-' | b'!' | b'~'])>) _ { (start, op) }
-                / enabled(mode.high_not_precedence) start:position!() kw("not") !"." { (start, "not") }
-                / start:position!() kw("binary") !"." { (start, "binary") })* value:collated(level) { (ops,value) }
+            = ops:(start:position!() op:syntax_text(<$([b'+' | b'-' | b'~'])>) _ { (start, op) })* value:collated(level) { (ops,value) }
         rule unary(level: usize) -> Node = parts:unary_parts(level) {?
             parts.0.into_iter().rev().try_fold(parts.1, |value, (start, op)| Node::unary(op,value,start))
         }
         rule angle_operator() = [b'<'|b'>'] [b'<'|b'>'] [b'<'|b'>']+
         rule bit_or(level: usize) -> Node = value:precedence!{
-            left:(@) enabled(mode.postgres) symbol:syntax_text(<$(angle_operator() / "#-" / [b'@'|b'#'] [b'@'|b'#'|b'>'|b'<'|b'='|b'!'|b'~'|b'?'|b'^'|b'&'|b'|']* / "<<" / ">>" / "|" !"|" / "->>" / "->" / "<->" / "*<>" / "*=" / question_operator() / "-|-" / "&<" / "&>" / "&&" / "&" / "@>" / "<@" / "!~*" / "!~" / "~*" / "~")>) _ !(kw("any") / kw("some") / kw("all")) right:@ {
+            left:(@) symbol:syntax_text(<$(angle_operator() / "#-" / [b'@'|b'#'] [b'@'|b'#'|b'>'|b'<'|b'='|b'!'|b'~'|b'?'|b'^'|b'&'|b'|']* / "<<" / ">>" / "|" !"|" / "->>" / "->" / "<->" / "*<>" / "*=" / question_operator() / "-|-" / "&<" / "&>" / "&&" / "&" / "@>" / "<@" / "!~*" / "!~" / "~*" / "~")>) _ !(kw("any") / kw("some") / kw("all")) right:@ {
                 let (left, right): (Node, Node) = (left?, right?);
                 let (start, end) = (left.start, right.end);
                 Node::new(Kind::QualifiedOperator, vec![Node::missing(),left,right])
                     .text(symbol.into()).expression(start,end)
             }
-            left:(@) enabled(mode.postgres) pos:position!() "||" _ right:@ {
+            left:(@) pos:position!() "||" _ right:@ {
                 Node::binary("concat".into(),left?,right?).map(|node| node.value(pos as u64))
             }
-            left:(@) enabled(mode.postgres) kw("operator") "(" _ schema:qualified_ident() "." _
+            left:(@) kw("operator") "(" _ schema:qualified_ident() "." _
                 symbol:syntax_text(<$(angle_operator() / "#-" / [b'@'|b'#'] [b'@'|b'#'|b'>'|b'<'|b'='|b'!'|b'~'|b'?'|b'^'|b'&'|b'|']* / "<<" / ">>" / "|" !"|" / "->>" / "->" / "<->" / "*<>" / "*=" / question_operator() / "-|-" / "&<" / "&>" / "&&" / "&" / "@>" / "<@" / "!~*" / "!~" / "~*" / "~" / "<=" / ">=" / "<>" / "!=" / "||" / "=" / "<" / ">" / "+" / "-" / "*" / "/" / "%")>) _
                 ")" _ right:@ {
                 let (left, right): (Node, Node) = (left?, right?);
@@ -1451,42 +1048,26 @@ peg::parser! {
                     .text(symbol.into()).expression(start,end)
             }
             --
-            enabled(mode.postgres) start:position!() op:syntax_text(<$("~" / "@" !"@" / "|/" / "||/")>) _ value:@ {
+            start:position!() op:syntax_text(<$("~" / "@" !"@" / "|/" / "||/")>) _ value:@ {
                 Node::unary(op, value?, start)
             }
             --
-            left:(@) enabled(!mode.postgres) "|" !"|" _ right:@ { Node::binary("|".into(),left?,right?) }
-            --
-            left:(@) enabled(!mode.postgres) "&" !"&" _ right:@ { Node::binary("&".into(),left?,right?) }
-            --
-            left:(@) enabled(!mode.postgres) op:syntax_text(<$("<<" / ">>")>) _ right:@ { Node::binary(op.into(),left?,right?) }
-            --
-            left:(@) op:syntax_text(<$("+" / "-")>) _ kw("interval") depth(level) quantity:expr(level+1) unit:date_unit() {
-                let date=left?;let (start,end)=(date.start,unit.end);
-                let function=if op=="+" { "date_add" } else { "date_sub" };
-                Node::named_call(Kind::Function,Node::new(Kind::Ident,vec![]).text(function.into()),vec![date,quantity,unit]).expression(start,end)
-            }
-            start:position!() kw("interval") depth(level) quantity:expr(level+1) unit:date_unit() "+" _ right:@ {
-                let date:Node=right?;let end=date.end;
-                Node::named_call(Kind::Function,Node::new(Kind::Ident,vec![]).text("date_add".into()),vec![date,quantity,unit]).expression(start,end)
-            }
-            left:(@) pos:position!() op:syntax_text(<$("+" / "-")>) _ !(enabled(mode.postgres) (kw("any") / kw("some") / kw("all"))) right:@ {
+            left:(@) pos:position!() op:syntax_text(<$("+" / "-")>) _ !((kw("any") / kw("some") / kw("all"))) right:@ {
                 Node::binary(op.into(),left?,right?).map(|node| node.value(pos as u64))
             }
             --
             left:(@) at:position!() op:(s:syntax_text(<$("*" / "/" / "%")>) _ { s }
-                / enabled(!mode.postgres) kw("div") { "div" }
-                / enabled(!mode.postgres) kw("mod") { "mod" }) !(enabled(mode.postgres) (kw("any") / kw("some") / kw("all"))) right:@ { Node::binary(op.into(),left?,right?) }
+                ) !((kw("any") / kw("some") / kw("all"))) right:@ { Node::binary(op.into(),left?,right?) }
             --
-            left:(@) "^" _ right:@ { Node::caret(mode.postgres, left?, right?) }
+            left:(@) "^" _ right:@ { Node::caret(left?, right?) }
             --
-            left:(@) enabled(mode.postgres) kw("at") keyword("local") end:position!() _ {
+            left:(@) kw("at") keyword("local") end:position!() _ {
                 let value = left?;
                 let start = value.start;
                 Node::named_call(Kind::Function, Node::new(Kind::Ident,vec![]).text("timezone".into()),
                     vec![value]).value(1).expression(start, end)
             }
-            left:(@) enabled(mode.postgres) kw("at") kw("time") kw("zone") right:@ {
+            left:(@) kw("at") kw("time") kw("zone") right:@ {
                 let (value, zone): (Node, Node) = (left?, right?);
                 let (start, end) = (value.start, zone.end);
                 Node::named_call(Kind::Function, Node::new(Kind::Ident,vec![]).text("timezone".into()),
@@ -1495,20 +1076,19 @@ peg::parser! {
             --
             value:simple_expr(level) { Ok(value) }
         } {? value }
-        rule simple_expr(level: usize) -> Node = left:unary(level)
-            rest:(enabled(mode.pipes_as_concat && !mode.postgres) "||" _ right:unary(level) { ("concat".into(),right) })* {? chain(left,rest) }
+        rule simple_expr(level: usize) -> Node = unary(level)
         rule question_operator()
             = "?" [b'<'|b'>'|b'='|b'!'|b'~'|b'@'|b'#'|b'%'|b'^'|b'&'|b'|'|b'?'|b'*']*
         rule comparison_tail(level: usize) -> Tail
-            = operator_start:position!() op:(enabled(pl) "==" { "=" } / value:syntax_text(<$("<=>" / "<=" / ">=" / "<>" / "!=" / "=" / "<" / ">")>) { value }) _
-                tail:(enabled(op!="<=>") start:position!() kind:(kw("all") { Kind::All } / (kw("any") / kw("some")) { Kind::Any })
+            = operator_start:position!() op:syntax_text(<$("<=" / ">=" / "<>" / "!=" / "=" / "<" / ">")>) _
+                tail:(start:position!() kind:(kw("all") { Kind::All } / (kw("any") / kw("some")) { Kind::Any })
                     "(" _ query:select(level+1) ")" end:position!() _ {?
                         Node::new(kind,vec![query]).value(operator_start as u64).expression(start,end).map(|right| Tail::Compare(op.into(),right,operator_start))
                     }
-                    / enabled(mode.postgres && op != "<=>") kw("all") "(" _ value:expr(level+1) ")" end:position!() _ {
+                    / kw("all") "(" _ value:expr(level+1) ")" end:position!() _ {
                         Tail::ArrayComparison(if op == "!=" { "<>" } else { op }.into(), true, value, end, operator_start)
                     }
-                    / enabled(mode.postgres && !matches!(op, "=" | "<=>")) (kw("any") / kw("some"))
+                    / enabled(op != "=") (kw("any") / kw("some"))
                         "(" _ value:expr(level+1) ")" end:position!() _ {
                         Tail::ArrayComparison(if op == "!=" { "<>" } else { op }.into(), false, value, end, operator_start)
                     }
@@ -1517,43 +1097,43 @@ peg::parser! {
                     }
                     / enabled(op=="=") (kw("any") / kw("some")) "(" _ value:expr(level+1) ")" end:position!() _ { Tail::ArrayMember(value,end) }
                     / right:predicate(level) { Tail::Compare(op.into(),right,operator_start) }) { tail }
-            / enabled(mode.postgres) pos:position!() op:syntax_text(<$(question_operator() / [b'@'|b'#'] [b'@'|b'#'|b'>'|b'<'|b'='|b'!'|b'~'|b'?'|b'^'|b'&'|b'|']*)>) _
+            / pos:position!() op:syntax_text(<$(question_operator() / [b'@'|b'#'] [b'@'|b'#'|b'>'|b'<'|b'='|b'!'|b'~'|b'?'|b'^'|b'&'|b'|']*)>) _
                 start:position!() kind:(kw("all") { Kind::All } / (kw("any") / kw("some")) { Kind::Any })
                 "(" _ query:select(level+1) ")" end:position!() _ {?
                     Node::new(kind,vec![query]).value(pos as u64).expression(start,end)
                         .map(|right| Tail::OperatorQuery(op.into(), right))
                 }
-            / enabled(mode.postgres) pos:position!() op:syntax_text(<$("!~*" / "!~" / "~*" / "~" / "*<>" / "*=" / "*" / "/" / "%" / "+" / "-")>) _
+            / pos:position!() op:syntax_text(<$("!~*" / "!~" / "~*" / "~" / "*<>" / "*=" / "*" / "/" / "%" / "+" / "-")>) _
                 all:(kw("all") { true } / (kw("some") / kw("any")) { false })
                 "(" _ value:expr(level+1) ")" end:position!() _ { Tail::ArrayComparison(op.into(), all, value, end, pos) }
-            / enabled(mode.postgres) kw("is") negated:kw("not")? kw("distinct") kw("from") right:predicate(level) {
+            / kw("is") negated:kw("not")? kw("distinct") kw("from") right:predicate(level) {
                 Tail::Distinct(negated.is_some(), right)
             }
-            / enabled(mode.postgres) kw("is") negated:kw("not")? kw("json")
+            / kw("is") negated:kw("not")? kw("json")
                 kind:(kw("object") { JsonKind::Object } / kw("scalar") { JsonKind::Scalar }
                     / kw("array") { JsonKind::Array } / kw("value") { JsonKind::Value })?
                 unique:pg_json_unique()? end:position!() {
                 Tail::Json(SqlJson::Is { kind: kind.unwrap_or(JsonKind::Value),
                     unique: unique.unwrap_or(false), negated: negated.is_some() }, end)
             }
-            / enabled(mode.postgres) kw("is") negated:kw("not")? keyword("document") end:position!() _ {
+            / kw("is") negated:kw("not")? keyword("document") end:position!() _ {
                 Tail::Document(negated.is_some(),end)
             }
-            / enabled(mode.postgres) kw("is") negated:kw("not")? form:normalization_form()? keyword("normalized") end:position!() _ {
+            / kw("is") negated:kw("not")? form:normalization_form()? keyword("normalized") end:position!() _ {
                 Tail::Normalized(negated.is_some(),form,end)
             }
-            / enabled(mode.postgres) kw("overlaps") right:predicate(level) { Tail::Overlaps(right) }
-            / enabled(mode.postgres) start:position!() negated:(keyword("notnull") {true} / keyword("isnull") {false})
+            / kw("overlaps") right:predicate(level) { Tail::Overlaps(right) }
+            / start:position!() negated:(keyword("notnull") {true} / keyword("isnull") {false})
                 end:position!() _ {?
                     Ok(Tail::Is(negated, Node::new(Kind::Null, vec![]).expression(start, end)?))
                 }
             / kw("is") negated:kw("not")? test:null_literal() { Tail::Is(negated.is_some(), test) }
-            / enabled(mode.postgres) start:position!() negated:(kw("isnull") { false } / kw("notnull") { true }) {?
+            / start:position!() negated:(kw("isnull") { false } / kw("notnull") { true }) {?
                 Node::new(Kind::Null, vec![]).expression(start, start + if negated { 7 } else { 6 })
                     .map(|test| Tail::Is(negated, test))
             }
         rule predicate_tail(level: usize) -> Tail
-            = enabled(mode.postgres) pos:position!() negated:kw("not")?
+            = pos:position!() negated:kw("not")?
                 insensitive:(kw("like") {false} / kw("ilike") {true})
                 all:(kw("all") {true} / (kw("any") / kw("some")) {false})
                 "(" _ value:expr(level+1) ")" end:position!() _ {
@@ -1563,22 +1143,15 @@ peg::parser! {
                     };
                     Tail::ArrayComparison(symbol.into(), all, value, end, pos)
                 }
-            / kw("sounds") kw("like") right:simple_expr(level) { Tail::SoundsLike(right) }
-            / kw("member") kw("of")? "(" _ value:simple_expr(level+1) ")" end:position!() _ { Tail::Member(value,end) }
             / start:position!() negated:kw("not")? tail:(kw("between")
-                  symmetric:(enabled(mode.postgres) flag:(kw("symmetric") { true } / kw("asymmetric") { false }) { flag })?
+                  symmetric:(flag:(kw("symmetric") { true } / kw("asymmetric") { false }) { flag })?
                   low:bit_or(level) kw("and") high:predicate(level+1) { Tail::Between(false, symmetric.unwrap_or(false), low, high) }
-                / enabled(mode.postgres) pos:position!() kw("similar") kw("to") pattern:bit_or(level)
+                / pos:position!() kw("similar") kw("to") pattern:bit_or(level)
                   escape:(kw("escape") value:bit_or(level) { value })? { Tail::Similar(false, pattern, escape, pos) }
-                / insensitive:(kw("like") { false } / enabled(mode.postgres) kw("ilike") { true })
+                / insensitive:(kw("like") { false } / kw("ilike") { true })
                   right:simple_expr(level) escape:(kw("escape") value:simple_expr(level) { value })? {
-                    let mut escape = escape;
-                    if let Some(value) = escape.as_mut().filter(|v| !mode.postgres && v.kind == Kind::String && v.text.is_empty()) {
-                        value.text="\\".into();
-                    }
                     Tail::Like(false,insensitive,right,escape)
                 }
-                / pos:position!() (kw("regexp") / kw("rlike")) right:bit_or(level) { Tail::Compare("regexp".into(),right,pos) }
                 / pos:position!() kw("in") "(" _ values:(query:select(level+1) &")" { query } / values:expr_list(level+1) { Node::new(Kind::ExprList, values) }) ")" end:position!() _ { Tail::In(false, values, pos, end) })
                 { match tail {
                     Tail::Between(_, symmetric, low, high) => Tail::Between(negated.is_some(), symmetric, low, high),
@@ -1596,68 +1169,28 @@ peg::parser! {
                 / start:position!() kw("unknown") { Node::new(Kind::DefaultNull,vec![]).at(start,start+7) }) { Tail::Is(negated.is_some(),test) })? {?
             tails.into_iter().chain(truth).try_fold(left, |value, tail| tail.apply(value))
         }
-        rule not_expr(level: usize) -> Node = ops:(enabled(!mode.high_not_precedence) start:position!() kw("not") !"." { start })* value:bool_primary(level) {?
+        rule not_expr(level: usize) -> Node = ops:(start:position!() kw("not") !"." { start })* value:bool_primary(level) {?
             ops.into_iter().rev().try_fold(value, |value, start| { Node::unary("not", value, start) })
         }
-        rule and_expr(level: usize) -> Node = left:not_expr(level) rest:((kw("and") / enabled(!mode.postgres) "&&" _) right:not_expr(level) { right })* {? boolean_chain("and", left, rest) }
-        rule xor_expr(level: usize) -> Node = left:and_expr(level) rest:(enabled(!mode.postgres) kw("xor") right:and_expr(level) { ("xor".into(), right) })* {? chain(left, rest) }
-        rule expr(level: usize) -> Node = left:xor_expr(level) rest:((kw("or") / enabled(!mode.pipes_as_concat) "||" _) right:xor_expr(level) { right })* {? boolean_chain("or", left, rest) }
-        rule pg_array_body(level: usize) -> Node
-            = depth(level) start:position!() "[" _
-              args:((pg_array_body(level+1) ++ ("," _)) / expr_list(level+1) / &"]" { Vec::new() }) "]" end:position!() _
-                {? Node::callable(Kind::ArrayConstructor, args).expression(start, end) }
+        rule and_expr(level: usize) -> Node = left:not_expr(level) rest:(kw("and") right:not_expr(level) { right })* {? boolean_chain("and", left, rest) }
+        rule expr(level: usize) -> Node = left:and_expr(level) rest:(kw("or") right:and_expr(level) { right })* {? boolean_chain("or", left, rest) }
         rule array_brackets(level: usize) -> Node
             = depth(level) start:position!() "[" _ args:((array_brackets(level+1) ++ ("," _)) / expr_list(level))? "]" end:position!() _
                 {? Node::callable(Kind::ArrayConstructor, args.unwrap_or_default()).expression(start, end) }
 
         rule expr_list(level: usize) -> Vec<Node> = values:(expr(level) ++ ("," _)) { values }
         rule projection_label() -> Node
-            = start:position!() text:$("`" ("``" / !"`" [_])* "`") end:position!() _ {
-                Node::new(Kind::Ident,vec![]).bytes(decode(text,true)).value(1).at(start,end)
-            }
-            / enabled(mode.ansi_quotes) start:position!() text:$("\"" ("\"\"" / !"\"" [_])* "\"") end:position!() _ {
+             = start:position!() text:$("\"" ("\"\"" / !"\"" [_])* "\"") end:position!() _ {
                 Node::new(Kind::Ident,vec![]).bytes(decode(text,true)).value(1).at(start,end)
             }
             / name:ident() { Node::name(name) }
-            / enabled(!mode.postgres) value:string() { value }
         rule item(level: usize) -> Node = expression:(star() / expr(level)) alias:(enabled(!expression.is_wildcard()) value:(
-                enabled(mode.postgres) kw("as") name:qualified_ident() { Node::name(name) }
-                / !(enabled(mode.postgres) kw("format") kw("json")) (kw("as") / !implicit_alias_keyword()) label:projection_label() { label }
+                kw("as") name:qualified_ident() { Node::name(name) }
+                / !(kw("format") kw("json")) (kw("as") / !implicit_alias_keyword()) label:projection_label() { label }
             ) { value })? { Node::projection(expression, alias) }
-        rule json_response() -> (Node,Node) = kw("error") { (Node::new(Kind::HiddenInt,vec![]),Node::new(Kind::HiddenNull,vec![])) }
-            / start:position!() kw("null") { (Node::new(Kind::NullClause,vec![]).value(1).at(start,start+4),Node::new(Kind::HiddenNull,vec![])) }
-            / kw("default") value:signed_literal() { (Node::new(Kind::HiddenInt,vec![]).value(2),value) }
-        rule json_options() -> Node
-            = empty:(response:json_response() kw("on") kw("empty") { response })?
-                error:(response:json_response() kw("on") kw("error") { response })? {
-            let default=|| (Node::new(Kind::HiddenInt,vec![]).value(3),Node::new(Kind::HiddenNull,vec![]));
-            let (empty_kind,empty_value)=empty.unwrap_or_else(default);let (error_kind,error_value)=error.unwrap_or_else(default);
-            Node::new(Kind::Link,vec![empty_kind,empty_value,error_kind,error_value,Node::new(Kind::Link,vec![Node::new(Kind::HiddenInt,vec![]).value(3),Node::new(Kind::HiddenInt,vec![]).value(3)])])
-        }
-        rule json_column(level: usize) -> Node
-            = depth(level) kw("nested") kw("path")? path:string() kw("columns") "(" _ columns:(json_column(level+1) ++ ("," _)) ")" _ {
-                Node::new(Kind::JsonColumn,vec![path,Node::new(Kind::ExprList,columns)]).value(5)
-            }
-            / name:ident() kw("for") kw("ordinality") { Node::new(Kind::JsonColumn,vec![Node::name(name),Node::new(Kind::HiddenInt,vec![])]).value(1) }
-            / name:ident() data_type:data_type() collation:(kw("collate") value:collation_name() { value.with_kind(Kind::Collation) })? end:position!()
-                exists:kw("exists")? kw("path") path:string()
-                options:(enabled(exists.is_none()) value:json_options() { value }
-                    / { Node::new(Kind::Link,vec![Node::new(Kind::HiddenInt,vec![]).value(3),Node::new(Kind::HiddenInt,vec![]).value(3)]) }) {
-                let mut data_type=data_type;
-                data_type.children.extend(collation);
-                data_type.end=end;
-                Node::new(Kind::JsonColumn,vec![Node::name(name),data_type,Node::new(Kind::HiddenInt,vec![]),path,options]).value(if exists.is_some() { 2 } else { 4 })
-            }
-        rule json_table(level: usize) -> Node = enabled(!mode.postgres) kw("json_table") "(" _ document:expr(level+1) "," _ path:string() kw("columns") "(" _ columns:(json_column(level+1) ++ ("," _)) ")" _ ")" _ alias:table_alias()? {
-            let mut children=vec![document,path,Node::new(Kind::Link,vec![Node::new(Kind::HiddenInt,vec![]).value(3),Node::new(Kind::HiddenInt,vec![]).value(3)]),Node::new(Kind::ExprList,columns)];
-            if let Some(alias)=alias { children.push(Node::new(Kind::TableAlias,vec![Node::name(alias)])); }
-            Node::new(Kind::JsonTable,children)
-        }
-        rule table_collection(level: usize) -> Node = source:(
-            enabled(mode.postgres) kw("lateral")? t:pg_json_table(level+1) { (t,true) }
-            /
-            kw("table") "(" _ value:expr(level+1) ")" _ { (value,false) }
-            / enabled(mode.postgres) kw("lateral")? &(
+        rule function_table(level: usize) -> Node = source:(
+            kw("lateral")? t:pg_json_table(level+1) { t }
+            / kw("lateral")? &(
                 qualified_ident() ("." _ qualified_ident())? "(" / kw("collation") kw("for")
                 / kw("current_date") / kw("current_timestamp") / kw("localtimestamp")
                 / kw("current_time") / kw("localtime") / kw("current_catalog") / kw("current_role")
@@ -1670,69 +1203,34 @@ peg::parser! {
                     let end = start + sql[start..].iter().take_while(|b| b.is_ascii_alphanumeric() || **b == b'_').count();
                     Err(diagnostics.record("function in FROM",crate::Span { start, end }, failure))
                 } else {
-                    Ok((value,true))
+                    Ok(value)
                 }
             }
-        ) ordinality:(enabled(source.1) kw("with") kw("ordinality"))? alias:table_alias()?
-            columns:(enabled(source.1) (enabled(alias.is_none()) kw("as") / enabled(alias.is_some())) "(" _
-                cols:(enabled(mode.postgres) fields:((name:ident() ty:pg_cast_type() {
+        ) ordinality:(kw("with") kw("ordinality"))? alias:table_alias()?
+            columns:((enabled(alias.is_none()) kw("as") / enabled(alias.is_some())) "(" _
+                cols:(fields:((name:ident() ty:pg_cast_type() {
                     let mut column=Node::name(name);
                     column.children.push(ty);
                     column
                 }) ++ ("," _)) { fields }
                 / enabled(alias.is_some()) names:(ident() ++ ("," _)) { names.into_iter().map(Node::name).collect() })
                 ")" _ { cols })? {
-            let mut children=vec![source.0];
+            let mut children=vec![source];
             if let Some(columns)=columns {
                 children.push(Node::new(Kind::DerivedColumns,columns));
             }
             if let Some(alias)=alias { children.push(Node::new(Kind::TableAlias,vec![Node::name(alias)])); }
-            Node::new(Kind::TableCollection,children).value(if ordinality.is_some() { 2 } else { u64::from(source.1) })
+            Node::new(Kind::TableCollection,children).value(if ordinality.is_some() { 2 } else { 1 })
         }
-        rule unnest_unary(level: usize) -> Node = parts:unary_parts(level) {?
-            let mut operand=&parts.1;
-            while operand.kind==Kind::SetCollation {
-                operand=&crate::expression::call_arguments(operand)[0];
-            }
-            if operand.kind==Kind::UserAssignment { return Err("parenthesized assignment"); }
-            parts.0.into_iter().rev().try_fold(parts.1, |value, (start, op)| Node::unary(op,value,start))
-        }
-        rule unnest_argument(level: usize) -> Node = first:unnest_unary(level)
-            rest:(enabled(mode.pipes_as_concat) "||" _ value:unnest_unary(level) { ("concat".into(),value) })* {? chain(first,rest) }
-        rule unnest_table(level: usize) -> Node = depth(level) start:position!() kw("unnest") "(" _
-            arguments:(unnest_argument(level+1) ++ ("," _)) ")" _
-            alias:(name:table_alias() columns:("(" _ names:(ident() ++ ("," _)) ")" _ { names })? { (name,columns) })?
-            end:position!() {?
-                let mut children=vec![Node::new(Kind::ExprList,arguments)];
-                if let Some((alias,columns))=alias {
-                    children.push(Node::new(Kind::TableAlias,vec![Node::name(alias)]));
-                    if let Some(columns)=columns {
-                        children.push(Node::new(Kind::DerivedColumns,columns.into_iter().map(Node::name).collect()));
-                    }
-                }
-                Node::new(Kind::UnnestTable,children).expression(start,end)
-            }
-        rule hybrid_search_literal() -> Node = value:signed_literal() {?
-            if value.kind==Kind::Unary { Err("literal") } else { Ok(value) }
-        }
-        rule hybrid_search_table() -> Node = kw("hybrid_search") "(" _ table:hybrid_search_literal() "," _
-            parameters:(hybrid_search_literal() / user_variable()) ")" _ alias:table_alias()? {?
-                Node::table(Node::new(Kind::HybridSearchTable,vec![table,parameters]),alias)
-            }
-        rule relation(level: usize) -> Node = json_table(level) / table_collection(level) / unnest_table(level) / hybrid_search_table() / only:(enabled(mode.postgres) kw("only"))? lateral:(kw("lateral") &"(")? source:("(" _ query:select(level+1) ")" _ { query }
-            / name:relation_name() (enabled(mode.postgres && only.is_none()) "*" _)? {? Node::relation(name) }) partition:use_partition()? sample:sample()? snapshot:snapshot(level)?
+        rule relation(level: usize) -> Node = function_table(level) / only:(kw("only"))? lateral:(kw("lateral") &"(")? source:("(" _ query:select(level+1) ")" _ { query }
+            / name:relation_name() (enabled(only.is_none()) "*" _)? {? Node::relation(name) })
             alias:table_alias()?
-            columns:(enabled(source.kind==Kind::Select || (mode.postgres && alias.is_some())) "(" _ names:(ident() ++ ("," _)) ")" _ { names })?
-            pg_sample:(enabled(mode.postgres) clause:pg_sample(level) { clause })? indexes:table_index_hint()* {?
-                if pg_sample.is_some() && sample.is_some() {return Err("one sampling method");}
-                let sample = sample.or(pg_sample);
+            columns:(enabled(source.kind==Kind::Select || (alias.is_some())) "(" _ names:(ident() ++ ("," _)) ")" _ { names })?
+            sample:pg_sample(level)? {?
                 if lateral.is_some() && source.kind!=Kind::Select { return Err("derived table"); }
-                if (partition.is_some() || sample.is_some() || !indexes.is_empty()) && source.kind==Kind::Select { return Err("base table"); }
+                if sample.is_some() && source.kind==Kind::Select { return Err("base table"); }
                 let mut table=Node::table(source,alias)?.value(only.is_some().into());
-                if !indexes.is_empty() { table.children.push(Node::new(Kind::TableIndexHints,indexes)); }
-                table.children.extend(partition);
                 table.children.extend(sample);
-                table.children.extend(snapshot);
                 if let Some(columns)=columns {
                     table.children.push(Node::new(Kind::DerivedColumns,columns.into_iter().map(Node::name).collect()));
                 }
@@ -1740,7 +1238,7 @@ peg::parser! {
                 Ok(table)
             }
             / depth(level) "(" _ first:table(level+1) rest:("," _ value:table(level+1) { value })* ")" _
-                alias:(enabled(mode.postgres) name:table_alias() { name })?
+                alias:(name:table_alias() { name })?
                 columns:(enabled(alias.is_some()) "(" _ names:(ident() ++ ("," _)) ")" _ { names })? {?
                 let mut value=rest.into_iter().try_fold(first, |left,right| {
                     crate::query::joined_table(Kind::InnerJoin,left,right,Node::missing())
@@ -1765,37 +1263,11 @@ peg::parser! {
                 }
                 Ok(value)
             }
-        rule snapshot(level: usize) -> Node = kw("as") kw("of") kw("snapshot") value:expr(level) {
-            Node::new(Kind::Snapshot,vec![value,Node::new(Kind::Ident,vec![])])
-        }
-        rule sample_number(integer: bool) -> Node
-            = value:(enabled(integer) value:type_size() { value } / enabled(!integer) value:number() { value }) {
-                let kind=match value.kind {
-                    Kind::Int => Kind::SampleInt,
-                    Kind::Number | Kind::Double if !integer => Kind::SampleDecimal,
-                    kind => kind,
-                };
-                value.with_kind(kind)
-            }
         rule pg_sample(level:usize) -> Node = kw("tablesample")
             method:(kw("system") {2} / kw("bernoulli") {1}) "(" _ percent:expr(level+1) ")" _
             seed:(kw("repeatable") "(" _ value:expr(level+1) ")" _ {value})? {
                 Node::new(Kind::Sample,vec![Node::new(Kind::DefaultInt,vec![]).value(method),percent,
                     Node::optional(seed),Node::new(Kind::All,vec![])]).value(1)
-            }
-        rule sample() -> Node = kw("sample") method:(kw("block") { 2 } / kw("hybrid") { 3 })?
-            scope:(kw("all") { Kind::All } / kw("base") { Kind::SampleBase } / kw("incr") { Kind::SampleIncremental })?
-            "(" _ percent:sample_number(false) ")" _ seed:(kw("seed") "(" _ value:sample_number(true) ")" _ { value })? {
-                Node::new(Kind::Sample,vec![Node::new(Kind::DefaultInt,vec![]).value(method.unwrap_or(1)),percent,Node::optional(seed),Node::new(scope.unwrap_or(Kind::All),vec![])])
-            }
-        rule use_partition() -> Node = kw("partition") "(" _ names:partition_names(true) ")" _ {
-            Node::new(Kind::UsePartition,vec![names])
-        }
-        rule table_index_hint() -> Node = kind:(kw("use") { Kind::Use } / kw("force") { Kind::Force } / kw("ignore") { Kind::Ignore })
-            (kw("index") / kw("key")) (kw("for") (kw("join") / ((kw("order") / kw("group")) kw("by"))))?
-            "(" _ names:((name:ident() { Node::name(name) } / start:position!() kw("primary") { Node::new(Kind::Ident,vec![]).text("PRIMARY".into()).at(start,start+7) }) ** ("," _)) ")" _ {?
-                if names.is_empty() && kind!=Kind::Use { Err("index name") }
-                else { Ok(Node::new(Kind::TableIndexHint,vec![Node::new(kind,vec![]),Node::list(Kind::Names,names)])) }
             }
         rule join(level: usize) -> (Kind, Node, Node)
             = kw("natural") kind:((kw("left") kw("outer")?) { Kind::LeftJoin }
@@ -1803,18 +1275,17 @@ peg::parser! {
                 / kw("inner") { Kind::InnerJoin })? kw("join") relation:relation(level) {
                 (kind.unwrap_or(Kind::InnerJoin),relation,Node::new(Kind::NaturalJoin,vec![]))
             }
-            / enabled(mode.postgres) kw("cross") kw("join") relation:relation(level+1) {
+            / kw("cross") kw("join") relation:relation(level+1) {
                 (Kind::InnerJoin, relation, Node::missing())
             }
-            / kind:(kw("straight_join") { Kind::StraightJoin }
-                / kind:((kw("left") kw("outer")?) { Kind::LeftJoin }
+            / kind:(kind:((kw("left") kw("outer")?) { Kind::LeftJoin }
                     / (kw("right") kw("outer")?) { Kind::RightJoin } / (kw("full") kw("outer")?) { Kind::FullJoin }
                     / kw("inner") { Kind::InnerJoin } / kw("cross") { Kind::InnerJoin })?
                     kw("join") { kind.unwrap_or(Kind::InnerJoin) })
             relation:table(level+1)
             condition:(kw("on") value:expr(level) { Node::new(Kind::JoinOn,vec![value]) }
                 / kw("using") "(" _ names:(ident() ++ ("," _)) ")" _
-                    alias:(enabled(mode.postgres) kw("as") name:ident() { name })? {
+                    alias:(kw("as") name:ident() { name })? {
                         let mut list = Node::new(Kind::ColumnList, names.into_iter().map(Node::name).collect());
                         if let Some(alias) = alias {
                             list.children.push(Node::new(Kind::TableAlias, vec![Node::name(alias)]));
@@ -1824,18 +1295,9 @@ peg::parser! {
                 if matches!(kind, Kind::LeftJoin | Kind::RightJoin | Kind::FullJoin) && condition.is_none() { Err("join condition") }
                 else { Ok((kind, relation, condition.unwrap_or_else(Node::missing))) }
             }
-        rule table(level: usize) -> Node = value:table_reference(level,false) { value }
-        rule table_reference(level: usize, escaped: bool) -> Node = depth(level)
-            head:(value:relation(level) { (value,false) }
-                / "{" _ kw("oj") value:table_reference(level+1,true) "}" _
-                    alias:(enabled(value.kind==Kind::Table && !crate::query::table_has_alias(&value)) name:table_alias() { name })? {
-                    let mut value=value;
-                    if let Some(alias)=alias { value.children.push(Node::new(Kind::TableAlias,vec![Node::name(alias)])); }
-                    (value,true)
-                })
-            joins:join(level)* {?
-                if escaped && head.1 && joins.is_empty() { return Err("table factor or joined table"); }
-                joins.into_iter().try_fold(head.0, |left, (kind, right, condition)| {
+        rule table(level: usize) -> Node
+            = depth(level) head:relation(level) joins:join(level)* {?
+                joins.into_iter().try_fold(head, |left, (kind, right, condition)| {
                     crate::query::associate_join(kind,left,right,condition)
                 })
             }
@@ -1850,34 +1312,18 @@ peg::parser! {
             / order_item(level)
         rule order_item(level: usize) -> Node = expression:expr(level)
             direction:(kw("asc") { Kind::Asc } / kw("desc") { Kind::Desc }
-                / enabled(mode.postgres) kw("using") op:("<" _ { Kind::Asc } / ">" _ { Kind::Desc }) { op })?
+                / kw("using") op:("<" _ { Kind::Asc } / ">" _ { Kind::Desc }) { op })?
             nulls:(kw("nulls") value:(kw("first") { 1 } / kw("last") { 2 }) { value })? {
                 Node::new(Kind::SortKey, vec![expression, Node::new(direction.unwrap_or(Kind::Asc), vec![])])
                     .value(nulls.unwrap_or(0))
             }
         rule null_treatment() -> Node = kind:(kw("respect") { Kind::Respect } / kw("ignore") { Kind::Ignore }) kw("nulls") { Node::new(kind,vec![]) }
-        rule window_value(level: usize) -> Node
-            = &(kw("first_value") / kw("last_value")) name:qualified_ident() "(" _ values:expr_list(level)?
-                nulls:(value:null_treatment() ")" _ { Some(value) } / ")" _ value:null_treatment()? { value }) {
-                let mut result=Node::named_call(Kind::Function,Node::name(name),values.unwrap_or_default());result.children.extend(nulls);result
-            }
-            / &(kw("lead") / kw("lag")) name:qualified_ident() "(" _ first:expr(level)?
-                rest:(enabled(first.is_some()) nulls:null_treatment() rest:("," _ values:expr_list(level) { values })? ")" _ { (rest.unwrap_or_default(),Some(nulls)) }
-                    / rest:(enabled(first.is_some()) "," _ values:expr_list(level) { values })? ")" _ nulls:null_treatment()? { (rest.unwrap_or_default(),nulls) }) {
-                let mut arguments:Vec<_>=first.into_iter().collect(); arguments.extend(rest.0);
-                let mut result=Node::named_call(Kind::Function,Node::name(name),arguments);result.children.extend(rest.1);result
-            }
-            / &kw("nth_value") name:qualified_ident() "(" _ values:expr_list(level)? ")" _
-                from:(kw("from") kind:(kw("first") { Kind::First } / kw("last") { Kind::Last }) { Node::new(kind,vec![]) })?
-                nulls:null_treatment()? {
-                let mut result=Node::named_call(Kind::Function,Node::name(name),values.unwrap_or_default());result.children.extend(from);result.children.extend(nulls);result
-            }
         rule window_bound(level: usize) -> Node
             = kw("current") kw("row") { Node::new(Kind::WindowBound,vec![]).value(1) }
             / value:(start:position!() kw("unbounded") &(kw("preceding") / kw("following")) {
                     Node::new(Kind::WindowInterval,vec![Node::new(Kind::Ident,vec![]).text("unbounded".into())]).text("unbounded".into()).value(1).at(start,start+9)
                 }
-                / start:position!() value:(enabled(mode.postgres) v:expr(level+1) { v } / number() / parameter()) end:position!() {
+                / start:position!() value:(v:expr(level+1) { v } / number() / parameter()) end:position!() {
                     Node::new(Kind::WindowInterval,vec![value]).value(1).at(start,end)
                 }
                 / start:position!() kw("interval") value:expr(level+1) unit:date_unit() {
@@ -1887,10 +1333,10 @@ peg::parser! {
                     Node::new(Kind::WindowBound,vec![value,Node::new(Kind::HiddenInt,vec![]).value(direction)]).value(2)
                 }
         rule window_frame(level: usize) -> Node = kind:(kw("rows") { 1 } / kw("range") { 2 }
-                / enabled(mode.postgres) kw("groups") { 3 })
+                / kw("groups") { 3 })
             bounds:(kw("between") first:window_bound(level) kw("and") last:window_bound(level) { (1,vec![first,last]) }
                 / first:window_bound(level) { (2,vec![first]) })
-            exclude:(enabled(mode.postgres) kw("exclude") code:(kw("current") kw("row") { 1 }
+            exclude:(kw("exclude") code:(kw("current") kw("row") { 1 }
                 / kw("group") { 2 } / kw("ties") { 3 } / kw("no") kw("others") { 0 }) { code })? {
                 let mode = exclude.map(|n| Node::new(Kind::HiddenInt,vec![]).value(n));
                 let mut children=vec![Node::new(Kind::HiddenInt,mode.into_iter().collect()).value(kind)];
@@ -1898,10 +1344,10 @@ peg::parser! {
                 Node::new(Kind::WindowFrame,children).value(bounds.0)
             }
         rule window_name() -> Name = !(kw("rows") / kw("commit") / kw("end") / kw("except")
-            / kw("intersect") / kw("lateral") / kw("minus") / kw("over") / kw("rollback") / kw("window")) name:ident() { name }
+            / kw("intersect") / kw("lateral") / kw("over") / kw("rollback") / kw("window")) name:ident() { name }
         rule window_spec(level: usize) -> Node = start:position!() "(" _ first:position!()
-            name:(!(kw("partition") kw("by")) !(enabled(mode.postgres) (kw("range") / kw("groups"))) value:window_name() { value })?
-            partition:(kw("partition") kw("by") values:((!(enabled(mode.postgres) kw("order")) e:expr(level) { e } / expected!("partition expression")) ++ ("," _)) { values })?
+            name:(!(kw("partition") kw("by")) !((kw("range") / kw("groups"))) value:window_name() { value })?
+            partition:(kw("partition") kw("by") values:((!(kw("order")) e:expr(level) { e } / expected!("partition expression")) ++ ("," _)) { values })?
             order:(kw("order") kw("by") values:(order_item(level) ++ ("," _)) { values })?
             frame:window_frame(level)? ")" end:position!() _ {
                 let mut spec=vec![];
@@ -1919,15 +1365,6 @@ peg::parser! {
             let end=window.end;
             Node::new(Kind::NamedWindow,vec![Node::name(name),window]).at(start,end)
         }
-        rule limit_value() -> Node = parameter() / type_size()
-        rule limit_expr() -> Node
-            = value:limit_value() target:(enabled(mode.postgres) "::" _ ty:pg_cast_type() { ty })? {?
-                let Some(target) = target else { return Ok(value) };
-                let (start,end) = (value.start, target.end);
-                let name = Node::new(Kind::Ident,vec![]).text("cast".into()).at(start,start);
-                Node::named_call(Kind::Cast,name,vec![value,target]).expression(start,end)
-            }
-            / enabled(pl) value:column() { value }
         rule pg_row_count(level: usize) -> Node
             = start:position!() kw("all") { Node::new(Kind::Null, vec![]).at(start, start+3) }
             / value:expr(level+1) { value }
@@ -1940,41 +1377,28 @@ peg::parser! {
                 Ok(Node::new(Kind::Limit, vec![count]).value(ties.map_or(0, |at| at as u64 + 1)))
             }
         rule select_limit(level: usize) -> Node
-            = enabled(mode.postgres) kw("limit") count:pg_row_count(level)
+            = kw("limit") count:pg_row_count(level)
                 offset:(kw("offset") value:expr(level+1) (kw("row") / kw("rows"))? { value })? {
                     let mut fields = vec![count];
                     fields.extend(offset);
                     Node::new(Kind::Limit, fields)
                 }
-            / enabled(mode.postgres) mut_limit:fetch_clause(level)
+            / mut_limit:fetch_clause(level)
               offset:(kw("offset") value:expr(level+1) (kw("row") / kw("rows"))? { value })? {
                 let mut limit = mut_limit;
                 limit.children.extend(offset);
                 limit
             }
-            / enabled(mode.postgres) kw("offset") offset:expr(level+1) (kw("row") / kw("rows"))?
+            / kw("offset") offset:expr(level+1) (kw("row") / kw("rows"))?
                 count:(kw("limit") value:pg_row_count(level) { Node::new(Kind::Limit, vec![value]) }
                     / value:fetch_clause(level) { value })? {
                     let mut limit = count.unwrap_or_else(|| Node::new(Kind::Limit, vec![Node::missing()]));
                     limit.children.push(offset);
                     limit
                 }
-            / enabled(!mode.postgres) value:limit() { value }
-        rule limit() -> Node = kw("limit") first:limit_expr() tail:(kw("offset") value:limit_expr() { (false, value) } / "," _ value:limit_expr() { (true, value) })? {
-            match tail {
-                Some((true, count)) => Node::new(Kind::CommaLimit, vec![first, count]),
-                Some((false, offset)) => Node::new(Kind::Limit, vec![first, offset]),
-                None => Node::new(Kind::Limit, vec![first]),
-            }
-        }
         rule lock_wait() -> Node
             = kw("skip") kw("locked") { Node::new(Kind::SkipLocked,vec![]) }
-            / start:position!() (kw("nowait") / kw("no_wait")) { Node::new(Kind::LockWait,vec![]).at(start,start) }
-            / kw("wait") start:position!() text:syntax_text(<$([b'0'..=b'9']+ ("." [b'0'..=b'9']+)?)>) end:position!() _ {?
-                let mut value=Node::number(text,start,end)?;
-                value.kind=if matches!(value.kind,Kind::Int|Kind::Uint) { Kind::LockWait } else { Kind::LockWaitDecimal };
-                Ok(value)
-            }
+            / start:position!() kw("nowait") { Node::new(Kind::LockWait,vec![]).at(start,start) }
         rule lock_targets() -> Node
             = kw("of") names:(ident() ++ ("," _)) { Node::new(Kind::Names, names.into_iter().map(Node::name).collect()) }
         rule lock() -> Node
@@ -1989,258 +1413,12 @@ peg::parser! {
                 / kw("skip") kw("locked") { Node::new(Kind::SkipLocked,vec![]) })? {
                 Node::new(strength, wait.into_iter().chain(targets).collect())
             }
-            / kw("lock") kw("in") kw("share") kw("mode") { Node::new(Kind::LockWait,vec![]).value(u64::MAX) }
-        rule hint_string() -> Node
-            = start:position!() text:$("'" ("''" / "\\" [_] / !"'" [_])* "'") end:position!() _ {
-                Node::new(Kind::String,vec![]).bytes(decode(text,false)).at(start,end)
-            }
-        rule hint_name() -> Name
-            = start:position!() text:syntax_text(<$("\"" ("\"\"" / !"\"" [_])+ "\"")>) end:position!() _ {
-                Name { text:text[1..text.len()-1].replace("\"\"","\""),quoted:true,start,end }
-            }
-            / start:position!() text:syntax_text(<$(word())>) end:position!() _ { Name { text:text.into(),quoted:false,start,end } }
-            / ident()
-        rule hint_qb_name() -> Node = name:hint_name() {
-            let mut name=name;name.text.make_ascii_uppercase();Node::name(name)
-        }
-        rule hint_qb() -> Node = "@" _ name:hint_qb_name() { name }
-        rule hint_qb_names() -> Node = "(" _ names:(hint_qb_name() ++ (("," _)?)) ")" _ {
-            Node::new(Kind::HintQbNames,names)
-        }
-        rule hint_relation() -> Node = names:(hint_name() ++ ("." _)) qb:hint_qb()? {?
-            Ok(Node::new(Kind::HintRelation,vec![Node::relation(names)?,Node::optional(qb)]))
-        }
-        rule hint_leading_item(level: usize) -> Node = depth(level)
-            value:("(" _ value:hint_leading(level+1) ")" _ { value } / hint_relation()) { value }
-        rule hint_leading(level: usize) -> Node = first:hint_leading_item(level) rest:(("," _)? value:hint_leading_item(level) { value })* {
-            rest.into_iter().fold(first,|left,right| Node::new(Kind::Link,vec![left,right]))
-        }
-        rule hint_join_item() -> Node
-            = "(" _ tables:(hint_relation() ++ (("," _)?)) ")" _ { Node::new(Kind::HintTables,tables) }
-            / hint_relation()
-        rule distribute_method() -> Node = kind:(kw("all") { Kind::DistributeAll }
-                / kw("none") { Kind::DistributeNone }
-                / kw("partition") { Kind::DistributePartition }
-                / kw("random") { Kind::DistributeRandom }
-                / kw("hash") { Kind::DistributeHash }
-                / kw("broadcast") { Kind::DistributeBroadcast }
-                / kw("local") { Kind::DistributeLocal }
-                / kw("bc2host") { Kind::DistributeBc2Host }
-                / kw("range") { Kind::DistributeRange }
-                / kw("list") { Kind::DistributeList }
-                / kw("basic") { Kind::DistributeBasic }
-                / kw("hash_local") { Kind::DistributeHashLocal }) { Node::new(kind,vec![]) }
-        rule window_distribution() -> Node =
-            indexes:("(" _ ids:((("+" _)? value:hint_integer() { value }) ++ (("," _)?)) ")" _ { ids })?
-            method:distribute_method()
-            flags:(kw("partition_sort") { 1 } / kw("pushdown") { 2 } / kw("wf_topn") { 4 })* {
-                let mut children=vec![method];children.extend(indexes.unwrap_or_default());
-                Node::new(Kind::WindowDistribution,children).value(flags.into_iter().fold(0,|flags,value| flags|value))
-            }
         rule hint_option() -> Node
-            = kw("leading") "(" _ qb:hint_qb()? tables:hint_leading(0) ")" _ { Node::new(Kind::Leading,vec![Node::optional(qb),tables]) }
-            / kw("ordered") qb:("(" _ value:hint_qb()? ")" _ { value })? {
-                Node::new(Kind::Ordered,vec![Node::optional(qb.flatten())])
-            }
-            / kind:(kw("begin_outline_data") { Kind::BeginOutline } / kw("end_outline_data") { Kind::EndOutline }) { Node::new(kind,vec![]) }
-            / kw("pq_distribute") "(" _ qb:hint_qb()? tables:hint_join_item()
-                methods:(("," _)? outer:distribute_method() ("," _)? inner:distribute_method() { (outer,inner) })? ")" _ {
-                    let (outer,inner)=methods.unwrap_or_else(|| (Node::missing(),Node::missing()));
-                    Node::new(Kind::PqDistribute,vec![Node::optional(qb),tables,outer,inner])
-                }
-            / kind:(kw("px_join_filter") { Kind::JoinFilter } / kw("no_px_join_filter") { Kind::NoJoinFilter }
-                / kw("px_part_join_filter") { Kind::PartJoinFilter } / kw("no_px_part_join_filter") { Kind::NoPartJoinFilter })
-                "(" _ qb:hint_qb()? table:hint_relation()
-                build:(tables:hint_join_item() target:hint_relation()? { (tables,target) })? ")" _ {
-                    let (tables,target)=build.map_or((None,None),|(tables,target)| (Some(tables),target));
-                    Node::new(kind,vec![Node::optional(qb),table,Node::optional(tables),Node::optional(target)])
-                }
-            / kw("pq_distribute_window") "(" _ qb:hint_qb()? ("," _)?
-                options:(window_distribution() ++ (("," _)?)) ")" _ {
-                    let mut children=vec![Node::optional(qb)];children.extend(options);
-                    Node::new(Kind::PqDistributeWindow,children)
-                }
-            / kw("pq_map") "(" _ qb:hint_qb()? tables:hint_join_item() ")" _ { Node::new(Kind::PqMap,vec![Node::optional(qb),tables]) }
-            / kw("pq_set") "(" _ qb:hint_qb() target:(!distribute_method() value:hint_qb_name() { value })?
-                methods:(distribute_method() ** (("," _)?)) ")" _ { Node::new(Kind::PqSet,vec![qb,Node::optional(target),Node::list(Kind::DistributeMethods,methods)]) }
-            / kw("pq_subquery") "(" _ qb:hint_qb()? ("," _)? names:hint_qb_names()?
-                methods:(distribute_method() ** (("," _)?)) ")" _ {
-                    Node::new(Kind::PqSubquery,vec![Node::optional(qb),Node::optional(names),
-                        Node::list(Kind::DistributeMethods,methods)])
-                }
-            / kind:(kw("pq_gby") { Kind::PqGroupBy } / kw("pq_distinct") { Kind::PqDistinct }) "(" _ qb:hint_qb()?
-                method:distribute_method() sort:(enabled(kind==Kind::PqGroupBy) ("," _)? value:type_size() { value })? ")" _ {
-                    Node::new(kind,vec![Node::optional(qb),method,Node::optional(sort)])
-                }
-            / kind:(kw("gby_pushdown") { Kind::GroupByPushdown } / kw("no_gby_pushdown") { Kind::NoGroupByPushdown }
-                / kw("use_hash_distinct") { Kind::HashDistinct } / kw("no_use_hash_distinct") { Kind::NoHashDistinct }
-                / kw("distinct_pushdown") { Kind::DistinctPushdown } / kw("no_distinct_pushdown") { Kind::NoDistinctPushdown }
-                / kw("use_hash_set") { Kind::HashSet } / kw("no_use_hash_set") { Kind::NoHashSet })
-                qb:("(" _ qb:hint_qb()? ")" _ { qb })? { Node::new(kind,vec![Node::optional(qb.flatten())]) }
-            / kw("dbms_stats") { Node::new(Kind::DbmsStats,vec![]) }
-            / kind:(kw("enable_parallel_dml") { Kind::EnableParallelDml } / kw("disable_parallel_dml") { Kind::DisableParallelDml }
-                / kw("enable_parallel_das_dml") { Kind::EnableParallelDasDml } / kw("disable_parallel_das_dml") { Kind::DisableParallelDasDml }
-                / kw("gather_optimizer_statistics") { Kind::GatherStatistics } / kw("no_gather_optimizer_statistics") { Kind::NoGatherStatistics }
-                / kw("trace_log") { Kind::TraceLog }
-                / kw("no_query_transformation") { Kind::NoQueryTransformation }
-                / kw("no_cost_based_query_transformation") { Kind::NoCostBasedQueryTransformation }
-                / kw("cursor_sharing_exact") { Kind::CursorSharingExact }
-                / kw("no_parallel") { Kind::NoParallel }) { Node::new(kind,vec![]) }
-            / kind:(kw("tracing") { Kind::Tracing } / kw("stat") { Kind::Stat } / kw("blocking") { Kind::Blocking })
-                "(" _ targets:(enabled(kind==Kind::Blocking) value:hint_string() { vec![value] }
-                    / ids:((("+" _)? value:hint_integer() { value }) ++ (("," _)?)) { ids }) ")" _ {
-                    Node::new(kind,targets)
-                }
-            / kw("dop") "(" _ ("+" _)? fragment:hint_integer() "," _ ("+" _)? degree:hint_integer() ")" _ {
-                Node::new(Kind::Dop,vec![fragment,degree])
-            }
-            / kw("dml_parallel") "(" _ value:type_size() ")" _ { Node::new(Kind::DmlParallel,vec![value]) }
-            / kw("query_timeout") "(" _ value:type_size() ")" _ { Node::new(Kind::QueryTimeout,vec![value]) }
-            / kw("log_level") "(" _ value:(&"'" value:load_string() { value } / name:hint_name() { Node::name(name) }) ")" _ {
-                Node::new(Kind::LogLevel,vec![value])
-            }
-            / kw("load_batch_size") "(" _ size:hint_integer() buffer:("," _ &"'" value:load_string() { value })? ")" _ {
-                let mut children=vec![size];children.extend(buffer);Node::new(Kind::LoadBatchSize,children)
-            }
-            / kw("topk") "(" _ minimum:type_size() precision:type_size() ")" _ { Node::new(Kind::TopK,vec![minimum,precision]) }
-            / kw("read_consistency") "(" _ level:(kw("weak") { 3 } / kw("strong") { 4 } / kw("frozen") { 2 }) ")" _ { Node::new(Kind::ReadConsistency,vec![]).value(level) }
-            / kw("frozen_version") "(" _ version:hint_integer() ")" _ { Node::new(Kind::FrozenVersion,vec![version]) }
-            / kw("dynamic_sampling") "(" _ value:(value:type_size() { Node::new(Kind::DynamicSampling,vec![value]) }
-                / qb:hint_qb()? table:hint_relation() ("," _)? level:type_size() blocks:(("," _)? value:type_size() { value })? {
-                    Node::new(Kind::TableDynamicSampling,vec![Node::optional(qb),table,level,Node::optional(blocks)])
-                }) ")" _ { value }
-            / kw("parallel") "(" _ value:(value:type_size() { Node::new(Kind::Parallel,vec![value]) }
-                / kw("manual") { Node::new(Kind::Parallel,vec![]).value(1) }
-                / kw("auto") { Node::new(Kind::Parallel,vec![]).value(2) }
-                / qb:hint_qb()? table:hint_relation() ("," _)? value:type_size() { Node::new(Kind::TableParallel,vec![Node::optional(qb),table,value]) }) ")" _ { value }
-            / kind:(kw("full") { Kind::FullScan } / kw("use_das") { Kind::UseDas } / kw("no_use_das") { Kind::NoUseDas })
-                "(" _ qb:hint_qb()? table:hint_relation() ")" _ { Node::new(kind,vec![Node::optional(qb),table]) }
-            / kw("union_merge") "(" _ qb:hint_qb()? table:hint_relation()
-                names:(hint_name() ++ (("," _)?)) ")" _ {
-                    Node::new(Kind::UnionMerge,vec![Node::optional(qb),table,
-                        Node::list(Kind::Names,names.into_iter().map(Node::name).collect())])
-                }
-            / kind:(kw("index") { Kind::IndexScan } / kw("no_index") { Kind::NoIndex }
-                / kw("index_asc") { Kind::IndexAsc } / kw("index_desc") { Kind::IndexDesc })
-                "(" _ qb:hint_qb()? table:hint_relation() ("," _)? index:hint_name()
-                prefix:(enabled(kind!=Kind::NoIndex) negative:("-" _)? value:type_size() {
-                    let mut value=value;if negative.is_some() { value.value=value.value.wrapping_neg(); } value
-                })? ")" _ { Node::new(kind,vec![Node::optional(qb),table,Node::name(index),Node::optional(prefix)]) }
-            / kind:(kw("use_nl") { Kind::UseNl } / kw("no_use_nl") { Kind::NoUseNl }
-                / kw("use_nl_materialization") { Kind::UseNlMaterialization } / kw("no_use_nl_materialization") { Kind::NoUseNlMaterialization }
-                / kw("use_hash") { Kind::UseHash } / kw("no_use_hash") { Kind::NoUseHash }
-                / kw("use_merge") { Kind::UseMerge } / kw("no_use_merge") { Kind::NoUseMerge })
-                "(" _ qb:hint_qb()? tables:(hint_join_item() ++ (("," _)?)) ")" _ {
-                    Node::new(kind,vec![Node::optional(qb),Node::new(Kind::JoinHintTables,tables)])
-                }
-            / kw("use_plan_cache") "(" _ policy:(kw("none") { 1 } / kw("default") { 2 }) ")" _ { Node::new(Kind::UsePlanCache,vec![]).value(policy) }
-            / kind:(kw("use_concat") { Kind::UseConcat } / kw("no_expand") { Kind::NoExpand })
-                args:("(" _ qb:hint_qb()? condition:(enabled(kind==Kind::UseConcat) value:string() { value })? ")" _ { (qb,condition) })? {
-                    let (qb,condition)=args.unwrap_or_default();Node::new(kind,vec![Node::optional(qb),Node::optional(condition)])
-                }
-            / kind:(kw("merge") { Kind::MergeView } / kw("no_merge") { Kind::NoMergeView })
-                args:("(" _ qb:hint_qb()? target:(enabled(kind==Kind::MergeView) direction:("<" _ { 1 } / ">" _ { 0 }) name:hint_qb_name() { (direction,name) })? ")" _ { (qb,target) })? {
-                    let (qb,target)=args.unwrap_or_default();
-                    let (direction,target)=target.unwrap_or_else(|| (0,Node::missing()));
-                    Node::new(kind,vec![Node::optional(qb),target]).value(direction)
-                }
-            / kw("semi_to_inner") args:("(" _ qb:hint_qb()? tables:(hint_join_item() ++ (("," _)?))? ")" _ { (qb,tables) })? {
-                    let (qb,tables)=args.unwrap_or_default();
-                    let mut children=vec![Node::optional(qb)];
-                    if let Some(tables)=tables { children.push(Node::new(Kind::JoinHintTables,tables)); }
-                    Node::new(Kind::SemiToInner,children)
-                }
-            / kind:(kw("eliminate_join") { Kind::EliminateJoin } / kw("no_eliminate_join") { Kind::NoEliminateJoin }
-                / kw("left_to_anti") { Kind::LeftToAnti } / kw("no_left_to_anti") { Kind::NoLeftToAnti }
-                / kw("place_group_by") { Kind::PlaceGroupBy } / kw("no_place_group_by") { Kind::NoPlaceGroupBy }
-                / kw("win_magic") { Kind::WindowMagic } / kw("no_win_magic") { Kind::NoWindowMagic })
-                args:("(" _ qb:hint_qb()? tables:(enabled(matches!(kind,Kind::EliminateJoin|Kind::LeftToAnti|Kind::PlaceGroupBy|Kind::WindowMagic))
-                    tables:(hint_join_item() ++ (("," _)?)) { tables })? ")" _ { (qb,tables) })? {
-                    let (qb,tables)=args.unwrap_or_default();
-                    Node::new(kind,vec![Node::optional(qb),Node::list(Kind::JoinHintTables,tables.unwrap_or_default())])
-                }
-            / kind:(kw("count_to_exists") { Kind::CountToExists } / kw("no_count_to_exists") { Kind::NoCountToExists })
-                args:("(" _ qb:hint_qb()? names:(enabled(kind==Kind::CountToExists)
-                    names:(hint_qb_name() ++ (("," _)?)) { names })? ")" _ { (qb,names) })? !"(" {
-                    let (qb,names)=args.unwrap_or_default();
-                    Node::new(kind,vec![Node::optional(qb),Node::list(Kind::HintQbNames,names.unwrap_or_default())])
-                }
-            / kind:(kw("materialize") { Kind::Materialize } / kw("coalesce_sq") { Kind::CoalesceSubqueries })
-                args:("(" _ qb:hint_qb()? groups:hint_qb_names()* ")" _ { (qb,groups) })? {
-                    let (qb,groups)=args.unwrap_or_default();
-                    let mut children=vec![Node::optional(qb)];
-                    if !groups.is_empty() { children.push(Node::new(Kind::HintQbGroups,groups)); }
-                    Node::new(kind,children)
-                }
-            / kind:(kw("use_distributed_dml") { Kind::UseDistributedDml }
-                / kw("no_use_distributed_dml") { Kind::NoUseDistributedDml })
-                qb:("(" _ qb:hint_qb()? ")" _ { qb })? !"(" {
-                    Node::new(kind,vec![Node::optional(qb.flatten())])
-                }
-            / kind:(kw("no_rewrite") { Kind::NoRewrite }
-                / kw("outer_to_inner") { Kind::OuterToInner } / kw("no_outer_to_inner") { Kind::NoOuterToInner }
-                / kw("unnest") { Kind::Unnest } / kw("no_unnest") { Kind::NoUnnest }
-                / kw("simplify_group_by") { Kind::SimplifyGroupBy } / kw("no_simplify_group_by") { Kind::NoSimplifyGroupBy }
-                / kw("pred_deduce") { Kind::PredicateDeduce } / kw("no_pred_deduce") { Kind::NoPredicateDeduce }
-                / kw("project_prune") { Kind::ProjectPrune } / kw("no_project_prune") { Kind::NoProjectPrune }
-                / kw("no_semi_to_inner") { Kind::NoSemiToInner }
-                / kw("no_coalesce_sq") { Kind::NoCoalesceSubqueries }
-                / kw("push_pred_cte") { Kind::PushPredCte }
-                / kw("no_push_pred_cte") { Kind::NoPushPredCte }
-                / kw("replace_const") { Kind::ReplaceConst }
-                / kw("no_replace_const") { Kind::NoReplaceConst }
-                / kw("simplify_order_by") { Kind::SimplifyOrderBy }
-                / kw("no_simplify_order_by") { Kind::NoSimplifyOrderBy }
-                / kw("simplify_distinct") { Kind::SimplifyDistinct }
-                / kw("no_simplify_distinct") { Kind::NoSimplifyDistinct }
-                / kw("simplify_winfunc") { Kind::SimplifyWinfunc }
-                / kw("no_simplify_winfunc") { Kind::NoSimplifyWinfunc }
-                / kw("simplify_expr") { Kind::SimplifyExpr }
-                / kw("no_simplify_expr") { Kind::NoSimplifyExpr }
-                / kw("simplify_limit") { Kind::SimplifyLimit }
-                / kw("no_simplify_limit") { Kind::NoSimplifyLimit }
-                / kw("simplify_subquery") { Kind::SimplifySubquery }
-                / kw("no_simplify_subquery") { Kind::NoSimplifySubquery }
-                / kw("fast_minmax") { Kind::FastMinmax }
-                / kw("no_fast_minmax") { Kind::NoFastMinmax }
-                / kw("simplify_set") { Kind::SimplifySet }
-                / kw("no_simplify_set") { Kind::NoSimplifySet }
-                / kw("push_limit") { Kind::PushLimit }
-                / kw("no_push_limit") { Kind::NoPushLimit }
-                / kw("pullup_expr") { Kind::PullupExpr }
-                / kw("no_pullup_expr") { Kind::NoPullupExpr }
-                / kw("aggr_first_unnest") { Kind::AggrFirstUnnest }
-                / kw("no_aggr_first_unnest") { Kind::NoAggrFirstUnnest }
-                / kw("join_first_unnest") { Kind::JoinFirstUnnest }
-                / kw("no_join_first_unnest") { Kind::NoJoinFirstUnnest }
-                / kw("decorrelate") { Kind::Decorrelate }
-                / kw("no_decorrelate") { Kind::NoDecorrelate }
-                / kw("use_late_materialization") { Kind::UseLateMaterialization }
-                / kw("no_use_late_materialization") { Kind::NoUseLateMaterialization }
-                / kw("transform_distinct_agg") { Kind::TransformDistinctAgg }
-                / kw("no_transform_distinct_agg") { Kind::NoTransformDistinctAgg }
-                / kw("push_subq") { Kind::PushSubq }
-                / kw("no_push_subq") { Kind::NoPushSubq }
-                / kw("inline") { Kind::Inline })
-                qb:("(" _ qb:hint_qb()? ")" _ { qb })? { Node::new(kind,vec![Node::optional(qb.flatten())]) }
-            / kind:(kw("use_hash_aggregation") { Kind::HashAggregate } / kw("no_use_hash_aggregation") { Kind::NoHashAggregate })
-                args:("(" _ qb:hint_qb()?
-                    sort:(enabled(kind==Kind::NoHashAggregate)
-                        value:(kw("no_partition_sort") { 0 } / kw("partition_sort") { 1 }) { value })?
-                    ")" _ { (qb,sort.unwrap_or(u64::MAX)) })? {
-                    let (qb,sort)=args.unwrap_or((None,u64::MAX));
-                    Node::new(kind,vec![Node::optional(qb)]).value(sort)
-                }
-            / kw("qb_name") "(" _ name:hint_qb_name() ")" _ { Node::new(Kind::QbName,vec![name]) }
-            / kw("opt_param") "(" _ name:hint_string() ("," _)? value:(
-                hint_string()
-                / start:position!() sign:("-" _ { "-" } / "+" _ { "+" })? value:type_size() {?
-                    match sign { Some(sign) => Node::unary(sign,value,start),None => Ok(value) }
-                }
-            ) ")" _ { Node::new(Kind::OptParam,vec![name,value]) }
+            = kw("query_timeout") "(" _ value:type_size() ")" _ { Node::new(Kind::QueryTimeout,vec![value]) }
+            / kw("parallel") "(" _ value:type_size() ")" _ { Node::new(Kind::Parallel,vec![value]) }
         rule hints() -> Vec<Node> = "/*+" _ options:((value:hint_option() { value }
-                / (&[b'\''|b'"'|b'`'] opaque_comment_token() / cont()+
-                    / ![b'\''|b'"'|b'`'] !"*/" [_]) _ { Node::missing() })*) "*/" _ {
+                / (&[b'\''|b'"'] opaque_comment_token() / cont()+
+                    / ![b'\''|b'"'] !"*/" [_]) _ { Node::missing() })*) "*/" _ {
             options.into_iter().filter(|value| value.kind!=Kind::Missing).collect()
         }
         rule select(level: usize) -> Node = value:query_expression(level) {? Node::select(value) }
@@ -2250,15 +1428,15 @@ peg::parser! {
             }
         rule common_table(level: usize,recursive: bool) -> Node = name:ident()
             columns:("(" _ names:(ident() ++ ("," _)) ")" _ { names })? kw("as")
-            materialized:(enabled(mode.postgres)
+            materialized:(
                 flag:(kw("not") kw("materialized") { false } / kw("materialized") { true }) { flag })? "(" _
             body:(query:query_expression(level+1) { Ok(query) }
-                / enabled(mode.postgres && level > 0) depth(level) with_clause(level+1)?
+                / enabled(level > 0) depth(level) with_clause(level+1)?
                   (kw("insert") / kw("update") / kw("delete") / kw("merge")) failure:position!() {?
                     Err(diagnostics.record("WITH clause containing a data-modifying statement must be at the top level",
                         crate::Span { start:name.start, end:name.end }, failure))
                   }
-                / enabled(mode.postgres && level == 0)
+                / enabled(level == 0)
                   prefix:with_clause(level+1)? &(kw("insert") / kw("update") / kw("delete") / kw("merge"))
                   write:write_statement() {
                     let mut statement = write;
@@ -2279,7 +1457,7 @@ peg::parser! {
                 cte.children.extend(cycle);
                 Ok(cte)
             }
-        rule search_clause() -> Node = enabled(mode.postgres) pos:position!() kw("search")
+        rule search_clause() -> Node = pos:position!() kw("search")
             breadth:(kw("depth") { false } / kw("breadth") { true }) kw("first") kw("by")
             keys:(ident() ++ ("," _)) kw("set") seq:ident() end:position!() {
                 Node::new(Kind::SearchClause, vec![
@@ -2287,7 +1465,7 @@ peg::parser! {
                     Node::name(seq),
                 ]).value(u64::from(breadth)).at(pos, end)
             }
-        rule cycle_clause(level: usize) -> Node = enabled(mode.postgres) pos:position!() kw("cycle")
+        rule cycle_clause(level: usize) -> Node = pos:position!() kw("cycle")
             keys:(ident() ++ ("," _)) kw("set") mark:ident()
             values:(kw("to") yes:expr(level+1) kw("default") no:expr(level+1) {
                 Node::new(Kind::Select, vec![Node::new(Kind::ProjectList, vec![
@@ -2303,13 +1481,12 @@ peg::parser! {
             }
         rule set_operator() -> Kind
             = kw("union") modifier:(kw("all") { Kind::UnionAll } / distinct_keyword() { Kind::Union })? { modifier.unwrap_or(Kind::Union) }
-            / enabled(!mode.postgres) kw("intersect") { Kind::Intersect }
-            / (kw("except") / kw("minus")) all:set_all() { if all { Kind::ExceptAll } else { Kind::Except } }
+            / kw("except") all:set_all() { if all { Kind::ExceptAll } else { Kind::Except } }
         rule set_all() -> bool
-            = enabled(mode.postgres) kw("all") { true }
-            / (enabled(mode.postgres) distinct_keyword())? { false }
+            = kw("all") { true }
+            / (distinct_keyword())? { false }
         rule intersection(level: usize) -> Box<Select> = first:query_term(level)
-            rest:((enabled(mode.postgres) kw("intersect") all:set_all() right:query_term(level) { (all,right) })*) {?
+            rest:((kw("intersect") all:set_all() right:query_term(level) { (all,right) })*) {?
                 rest.into_iter().try_fold(first, |left,(all,right)| {
                     left.combine(if all { Kind::IntersectAll } else { Kind::Intersect }, right)
                 })
@@ -2317,81 +1494,27 @@ peg::parser! {
         rule query_expression(level: usize) -> Box<Select> = depth(level) with:with_clause(level)? first:intersection(level)
             rest:((kind:set_operator() right:intersection(level) { (kind,right) })*)
             order:(kw("order") kw("by") values:(order_item(level) ++ ("," _)) { values })?
-            approximate:(start:position!() (kw("approx") / kw("approximate")) end:position!() { Node::new(Kind::Approximate,vec![]).at(start,end) })?
-            limit:select_limit(level)? parameters:(enabled(approximate.is_some()) value:vector_parameters() { value })? lock:lock()?
+            limit:select_limit(level)? lock:lock()?
             trailing:(enabled(limit.is_none() && lock.is_some()) bound:select_limit(level) { bound })?
-            into:select_into(level)? {?
+            {?
                 let value=rest.into_iter().try_fold(first,|left,(kind,right)| left.combine(kind,right))?;
-                let mut value=value.finish(order.unwrap_or_default(),limit.or(trailing),lock,into,approximate,parameters)?;
+                let mut value=value.finish(order.unwrap_or_default(),limit.or(trailing),lock)?;
                 value.with=with.or(value.with);Ok(value)
-            }
-        rule vector_parameter_value() -> Node
-            = value:number() { value.with_kind(Kind::Number) }
-            / value:bool_null() {? if value.kind==Kind::Bool { Ok(value) } else { Err("boolean vector query parameter") } }
-            / name:ident() { Node::name(name) }
-        rule vector_parameters() -> Node = kw("parameters") value:vector_parameter_list() { value }
-        rule vector_parameter_list() -> Node = "(" _ start:position!()
-            values:((name:ident() "=" _ value:vector_parameter_value() { Node::new(Kind::VectorParameter,vec![Node::name(name),value]) }) ++ ("," _)) end:position!() ")" _ {
-                Node::new(Kind::VectorParameters,values).at(start,end)
             }
         rule query_term(level: usize) -> Box<Select>
             = "(" _ value:query_expression(level+1) ")" _ { let mut value=value;value.parenthesized=true;value }
             / select_query(level) / values_query(level)
-            / enabled(mode.postgres) depth(level) kw("table") name:relation_name() {?
+            / depth(level) kw("table") name:relation_name() {?
                 let mut query = Box::<Select>::default();
                 query.projection = vec![Node::projection(Node::new(Kind::Star,vec![]), None)];
                 query.from = vec![Node::table(Node::relation(name)?, None)?];
                 Ok(query)
             }
-        rule select_into(level: usize) -> Node = start:position!() kw("into") value:(
-                kw("outfile") filename:load_string() options:output_options(level) {
-                    options.into_node(Kind::IntoOutfile,filename)
-                }
-                / kw("dumpfile") filename:load_string() {
-                    select_into::FileOutput::default().into_node(Kind::IntoDumpfile,filename)
-                }
-                / !kw("outfile") variables:((user_variable() / name:ident() { Node::name(name) }) ++ ("," _)) {
-                    Node::new(Kind::IntoVariables,vec![Node::new(Kind::IntoVariableList,variables)])
-                }) end:position!() { value.at(start,end) }
-        rule output_options(level: usize) -> select_into::FileOutput
-            = kw("format") ("=" _)? "(" _ values:(output_format_option(level) ++ (("," _)?)) ")" _ file_options:output_file_option()* {
-                select_into::FileOutput { external_format:values,file_options,..Default::default() }
-            }
-            / charset:(charset_keyword() !kw("default") value:charset_name() { value })?
-                fields:((kw("fields") / kw("columns")) values:load_field_option()+ { values })?
-                lines:(kw("lines") values:load_line_option()+ { values })? file_options:output_file_option()* {
-                    select_into::FileOutput { charset,fields:fields.unwrap_or_default(),lines:lines.unwrap_or_default(),file_options,..Default::default() }
-                }
-        rule output_bool() -> Node = value:bool_null() {? if value.kind==Kind::Bool { Ok(value) } else { Err("boolean file option") } }
-        rule output_file_option() -> Node
-            = kw("single") ("=" _)? value:output_bool() { Node::new(Kind::OutputSingle,vec![value]) }
-            / kind:(kw("max_file_size") { Kind::OutputMaxFileSize } / kw("buffer_size") { Kind::OutputBufferSize })
-                ("=" _)? value:(load_integer() / load_string()) { Node::new(kind,vec![value]) }
-        rule output_format_option(level: usize) -> Node
-            = kind:(kw("type") { Kind::OutputFormatType } / kw("encoding") { Kind::OutputEncoding }
-                    / kw("file_extension") { Kind::OutputFileExtension }) "=" _ value:load_string() { Node::new(kind,vec![value]) }
-            / kind:(kw("field_delimiter") { Kind::LoadFieldTerminated } / kw("line_delimiter") { Kind::LoadLineTerminated }
-                    / kw("escape") { Kind::LoadEscaped } / kw("field_optionally_enclosed_by") { Kind::LoadOptionallyEnclosed }
-                    / kw("field_enclosed_by") { Kind::LoadEnclosed }) "=" _ depth(level) start:position!() value:expr(level+1) end:position!() {
-                        Node::new(kind,vec![value]).at(start,end)
-                    }
-            / kw("skip_header") "=" _ value:load_integer() { Node::new(Kind::OutputSkipHeader,vec![value]) }
-            / kind:(kw("skip_blank_lines") { Kind::OutputSkipBlankLines } / kw("trim_space") { Kind::OutputTrimSpace }
-                    / kw("empty_field_as_null") { Kind::OutputEmptyFieldAsNull } / kw("parse_header") { Kind::OutputParseHeader }
-                    / kw("ignore_last_empty_column") { Kind::OutputIgnoreLastEmptyColumn }) "=" _ value:output_bool() { Node::new(kind,vec![value]) }
-            / kw("null_if") "=" _ "(" _ depth(level) start:position!() values:(expr(level+1) ++ ("," _)) end:position!() ")" _ {
-                Node::new(Kind::OutputNullIf,vec![Node::new(Kind::ValueList,values)]).at(start,end)
-            }
-            / kind:(kw("compression") { Kind::OutputCompression } / kw("binary_format") { Kind::OutputBinaryFormat })
-                "=" _ value:(load_string() / name:ident() { Node::name(name) }) { Node::new(kind,vec![value]) }
         rule select_option(level: usize) -> Node
-            = enabled(mode.postgres) kw("distinct") kw("on") "(" _ keys:expr_list(level+1) ")" _ {
+            = kw("distinct") kw("on") "(" _ keys:expr_list(level+1) ")" _ {
                 Node::new(Kind::Distinct, keys)
             }
-            / kind:(distinct_keyword() { Kind::Distinct } / kw("all") { Kind::All }
-                / kw("sql_calc_found_rows") { Kind::FoundRows } / kw("straight_join") { Kind::StraightJoin }) { Node::new(kind,vec![]) }
-            / (kw("sql_no_cache") / kw("sql_cache") / kw("high_priority") / kw("sql_small_result")
-                / kw("sql_big_result") / kw("sql_buffer_result")) { Node::missing() }
+            / kind:(kw("distinct") { Kind::Distinct } / kw("all") { Kind::All }) { Node::new(kind,vec![]) }
         rule grouping_set(level: usize) -> Node
             = values:("(" _ items:(expr(level) ** ("," _)) ")" _ { items }
                 / item:expr(level) { vec![item] }) {
@@ -2412,7 +1535,7 @@ peg::parser! {
             }
             / sets:grouping_alternatives(level) { Node::new(Kind::GroupingSets, sets) }
         rule group_by(level: usize) -> Node
-            = enabled(mode.postgres) kw("group") kw("by")
+            = kw("group") kw("by")
               modifier:(kw("distinct") { true } / kw("all") { false })?
               &(kw("grouping") kw("sets") / kw("rollup") "(" / "(" _ ")")
               factors:(grouping_factor(level) ++ ("," _)) {
@@ -2426,7 +1549,7 @@ peg::parser! {
                     let mut children=vec![Node::new(Kind::SortList,keys)];children.extend(rollup);Node::new(Kind::GroupBy,children)
                 }
         rule pg_into_table() -> Node
-            = enabled(mode.postgres) kw("into") temp:temporary()? unlogged:kw("unlogged")?
+            = kw("into") temp:temporary()? unlogged:kw("unlogged")?
               kw("table")? start:position!() name:relation_name() end:position!() {?
                 let mut children = vec![Node::relation(name)?];
                 children.extend(temp);
@@ -2435,7 +1558,7 @@ peg::parser! {
 
         rule select_statement() -> Node = query:query_expression(0) {?
             let mut query = query;
-            if let Some(into) = query.into.take_if(|n| n.kind == Kind::PgIntoTable) {
+            if let Some(into) = query.into.take() {
                 let unlogged = into.value;
                 let mut children = into.into_children();
                 children.push(Node::select(query)?);
@@ -2446,10 +1569,10 @@ peg::parser! {
         }
 
         rule select_query(level: usize) -> Box<Select> = depth(level) keyword("select") hints:hint_slot() options:select_option(level)*
-            projection:(!(enabled(mode.postgres) kw("from")) items:(item(level) ++ ("," _)) { items }
-                / enabled(mode.postgres && !options.iter().any(|node| node.kind == Kind::Distinct)) { vec![] })
-            into:(pg_into_table() / select_into(level))?
-            from:(kw("from") tables:(kw("dual") { vec![] } / tables:(table(level) ++ ("," _)) { tables }) { tables })?
+            projection:(!(kw("from")) items:(item(level) ++ ("," _)) { items }
+                / enabled(!options.iter().any(|node| node.kind == Kind::Distinct)) { vec![] })
+            into:pg_into_table()?
+            from:(kw("from") tables:(tables:(table(level) ++ ("," _)) { tables }) { tables })?
             filter:(kw("where") value:expr(level) { value })?
             group_by:group_by(level)?
             having:(kw("having") value:expr(level) { value })?
@@ -2461,7 +1584,7 @@ peg::parser! {
                 query.hints=hints.unwrap_or_default();query.windows=windows.unwrap_or_default();query
             }
         rule values_query(level: usize) -> Box<Select>
-            = enabled(mode.postgres) depth(level) kw("values") rows:(row() ++ ("," _)) {?
+            = depth(level) kw("values") rows:(row() ++ ("," _)) {?
                 // A VALUES list has UNION ALL semantics and names its output column1, ...
                 let mut queries = rows.into_iter().map(|mut row| {
                     let mut query = Box::<Select>::default();
@@ -2476,12 +1599,6 @@ peg::parser! {
                 result.values_list = true;
                 Ok(result)
             }
-            / depth(level) kw("values") rows:((kw("row") value:row() { value }) ++ ("," _)) {
-                let values=Node::new(Kind::Values,vec![Node::new(Kind::ValuesRows,rows)]);
-                let projection=Node::new(Kind::Projection,vec![Node::new(Kind::Star,vec![])]);
-                let mut query=Box::<Select>::default();
-                query.projection=vec![projection];query.from=vec![Node::new(Kind::Table,vec![values])];query
-            }
         rule column() -> Node = start:position!() names:column_name() {? let end = names.last().unwrap().end; Node::column(names, false, start, end) }
         rule insert_column() -> Node = start:position!() names:column_name() wildcard:("." _ "*" end:position!() _ { end })? {?
             let end = wildcard.unwrap_or_else(|| names.last().unwrap().end); Node::column(names, wildcard.is_some(), start, end)
@@ -2490,7 +1607,7 @@ peg::parser! {
             = start:position!() keyword("default") end:position!() _ !"(" {
                 Node::new(Kind::Default, vec![]).at(start, end)
             } / expr(0)
-        rule array_target() -> Node = enabled(mode.postgres) start:position!()
+        rule array_target() -> Node = start:position!()
             column:column() "[" _ key:array_index(0) "]" _
             tail:("." _ field:ident() { Node::name(field) } / "[" _ index:array_index(0) "]" _ { index })*
             end:position!() {
@@ -2514,7 +1631,7 @@ peg::parser! {
             }
             / expr(0)
         rule assignment_group() -> Vec<Node>
-            = enabled(mode.postgres) "(" _ targets:((array_target() / column()) ++ ("," _)) ")" _ "=" _
+            = "(" _ targets:((array_target() / column()) ++ ("," _)) ")" _ "=" _
               source:assignment_source() {
                 if source.kind == Kind::ExprList && source.children.len() == targets.len()
                     && !source.children.iter().any(|v| v.wildcard_path().is_some())
@@ -2548,7 +1665,7 @@ peg::parser! {
                 items.extend(aliases.unwrap_or_default());
                 items
             }
-        rule merge_statement() -> Node = enabled(mode.postgres) with:with_clause(0)? kw("merge") kw("into")
+        rule merge_statement() -> Node = with:with_clause(0)? kw("merge") kw("into")
             only:kw("only")? name:relation_name() alias:(!kw("using") value:table_alias() { value })?
             kw("using") source:table(0) kw("on") predicate:expr(0)
             branches:merge_branch()+
@@ -2578,7 +1695,7 @@ peg::parser! {
         rule write_statement() -> Node
             = merge_statement()
             / write:(insert() / update() / delete())
-              output:(enabled(mode.postgres) items:returning_items() { items })? {
+              output:(items:returning_items() { items })? {
                 let mut write = write;
                 if let Some(items) = output { write.children.push(Node::new(Kind::Returning, items)); }
                 write
@@ -2591,22 +1708,18 @@ peg::parser! {
               kw("select") fields:expr_list(0) &(";" / ![_]) {?
                 let source = Node::new(Kind::Table, vec![Node::relation(table)?]);
                 let values = Node::new(Kind::ValueList, vec![Node::new(Kind::ValueVector, fields)]);
-                Node::insert(false, false, source, None, columns.unwrap_or_default(), values, None, vec![], vec![])
+                Node::insert(source, None, columns.unwrap_or_default(), values)
             }
-        rule insert() -> Node = with:(enabled(mode.postgres) cte:with_clause(0) { cte })? replace:(keyword("insert") { false } / keyword("replace") { true }) hints:hint_slot()
-            (kw("low_priority") / kw("high_priority"))? ignore:(enabled(!replace) kw("ignore"))? kw("into")? table:relation_name() partition:use_partition()?
-            target_alias:(enabled(mode.postgres && !replace) kw("as") alias:ident() { alias })?
+        rule insert() -> Node = with:with_clause(0)? kw("insert") kw("into") table:relation_name()
+            target_alias:(kw("as") alias:ident() { alias })?
             columns:("(" _ columns:((array_target() / insert_column()) ** ("," _)) ")" _ { columns })?
-            overriding:(enabled(mode.postgres && !replace) kind:identity_override() { kind })?
-            values:((kw("values") / kw("value")) rows:(row() ++ ("," _)) { Node::new(Kind::ValueList, rows) }
-                / enabled(!replace && columns.is_none()) kw("default") kw("values") {
+            overriding:(kind:identity_override() { kind })?
+            values:(kw("values") rows:(row() ++ ("," _)) { Node::new(Kind::ValueList, rows) }
+                / enabled(columns.is_none()) kw("default") kw("values") {
                     Node::new(Kind::ValueList, vec![Node::new(Kind::ValueVector, vec![])])
                 }
-                / enabled(columns.is_none()) kw("set") values:assignments() { Node::new(Kind::AssignList, values) }
                 / select(0))
-            alias:(enabled(matches!(values.kind,Kind::ValueList|Kind::AssignList)) kw("as") name:ident()
-                columns:("(" _ names:(ident() ++ ("," _)) ")" _ { names })? { (name,columns.unwrap_or_default()) })?
-            conflict:(enabled(mode.postgres && !replace) start:position!() kw("on") kw("conflict")
+            conflict:(start:position!() kw("on") kw("conflict")
                 keys:(location:position!() "(" _ keys:(conflict_key() ++ ("," _)) ")" _ pred:(kw("where") value:expr(0) { value })? {
                     (Node::new(Kind::InsertColumns,keys).at(location, location + 1),pred)
                 } / kw("on") kw("constraint") name:ident() { (Node::name(name),None) })? kw("do")
@@ -2620,14 +1733,13 @@ peg::parser! {
                     let keys = keys.or_else(|| action.1.is_some().then(|| (Node::new(Kind::InsertColumns, vec![]), None)));
                     (keys,action,start)
                 })?
-            duplicate:(enabled(!replace && conflict.is_none()) kw("on") kw("duplicate") kw("key") kw("update") values:assignments() { values })? {?
+            {?
                 let mut values = values;
                 // A materialized CTE belongs to the command. Its
                 // rows feed the source once for the entire INSERT.
                 let mut command_with = None;
                 let mut inline_command_with = false;
                 if let Some(cte) = with {
-                    if replace { return Err("WITH requires INSERT"); }
                     if cte.requires_cte_materialization() || values.kind == Kind::ValueList {
                         command_with = Some(cte);
                     } else if values.kind == Kind::Select && !values.children.iter().any(|n| n.kind == Kind::WithClause) {
@@ -2637,9 +1749,8 @@ peg::parser! {
                         return Err("WITH requires a single INSERT query source");
                     }
                 }
-                let mut children=vec![Node::relation(table)?];children.extend(partition);
-                let table=Node::new(Kind::Table,children);
-                Node::insert(replace, ignore.is_some(), table, target_alias, columns.unwrap_or_default(), values, alias, duplicate.unwrap_or_default(), hints.unwrap_or_default())
+                let table=Node::new(Kind::Table,vec![Node::relation(table)?]);
+                Node::insert(table, target_alias, columns.unwrap_or_default(), values)
                     .map(|mut node| {
                         node.children.extend(command_with);
                         if inline_command_with {
@@ -2666,38 +1777,26 @@ peg::parser! {
                     })
             }
         rule write_filter() -> Node
-            = enabled(mode.postgres) kw("current") kw("of") cursor:ident() {
+            = kw("current") kw("of") cursor:ident() {
                 Node::new(Kind::PgCurrentOf, vec![]).text(cursor.text)
             }
             / expr(0)
-        rule update() -> Node = with:with_clause(0)? keyword("update") hints:hint_slot() kw("low_priority")? ignore:kw("ignore")?
-            tables:(table(0) ++ ("," _)) kw("set") values:assignments()
-            source:(enabled(mode.postgres) kw("from") items:(table(0) ++ ("," _)) { items })?
+        rule update() -> Node = with:with_clause(0)? kw("update")
+            target:relation(0) kw("set") values:assignments()
+            source:(kw("from") items:(table(0) ++ ("," _)) { items })?
             filter:(kw("where") value:write_filter() { value })?
-            order:(kw("order") kw("by") values:(order_item(0) ++ ("," _)) { values })?
-            limit:limit()? {
-                let mut children=vec![Node::new(Kind::FromList,tables),Node::new(Kind::AssignList,values)];
+            {
+                let mut children=vec![Node::new(Kind::FromList,vec![target]),Node::new(Kind::AssignList,values)];
                 if let Some(items) = source { children.push(Node::new(Kind::WriteSources, items)); }
                 children.extend(with);
                 if let Some(filter)=filter { children.push(Node::new(Kind::Where,vec![filter])); }
-                if let Some(order)=order { children.push(Node::new(Kind::Order,order)); }
-                children.extend(limit);
-                if let Some(hints)=hints { children.push(Node::new(Kind::Hints,hints)); }
-                if ignore.is_some() { children.push(Node::new(Kind::Ignore,vec![])); }
                 Node::new(Kind::Update,children)
             }
-        rule delete_target() -> Node = name:name() ("." _ "*" _)? {? Node::relation(name) }
         rule delete_tables() -> Node
-            = targets:(delete_target() ++ ("," _)) kw("from") tables:(table(0) ++ ("," _)) {
-                Node::new(Kind::DeleteTables,vec![Node::new(Kind::DeleteTargets,targets),Node::new(Kind::FromList,tables)])
-            }
-            / enabled(mode.postgres) kw("from") target:relation(0) kw("using") tables:(table(0) ++ ("," _)) {
+            = kw("from") target:relation(0) kw("using") tables:(table(0) ++ ("," _)) {
                 Node::new(Kind::DeleteTables,vec![
                     Node::new(Kind::FromList,vec![target]),Node::new(Kind::WriteSources,tables),
                 ])
-            }
-            / enabled(!mode.postgres) kw("from") targets:(delete_target() ++ ("," _)) kw("using") tables:(table(0) ++ ("," _)) {
-                Node::new(Kind::DeleteTables,vec![Node::new(Kind::DeleteTargets,targets),Node::new(Kind::FromList,tables)])
             }
             / kw("from") start:position!() table:relation(0) end:position!() {?
                 if table.kind!=Kind::Table || table.children[0].kind!=Kind::Relation
@@ -2706,39 +1805,23 @@ peg::parser! {
                 }
                 Ok(Node::new(Kind::DeleteTables,vec![Node::new(Kind::FromList,vec![table])]))
             }
-        rule delete() -> Node = with:with_clause(0)? keyword("delete") hints:hint_slot() ignore:kw("ignore")? (kw("low_priority") / kw("quick"))*
+        rule delete() -> Node = with:with_clause(0)? kw("delete")
             tables:delete_tables() filter:(kw("where") value:write_filter() { value })?
-            order:(enabled(tables.children.len()==1) kw("order") kw("by") values:(order_item(0) ++ ("," _)) { values })?
-            limit:(enabled(tables.children.len()==1) value:limit() { value })? {
+            {
                 let mut children=tables.into_children();
                 children.extend(with);
                 if let Some(filter)=filter { children.push(Node::new(Kind::Where,vec![filter])); }
-                if let Some(order)=order { children.push(Node::new(Kind::Order,order)); }
-                children.extend(limit);
-                if let Some(hints)=hints { children.push(Node::new(Kind::Hints,hints)); }
-                if ignore.is_some() { children.push(Node::new(Kind::Ignore,vec![])); }
                 Node::new(Kind::Delete,children)
             }
         rule read_access() -> Node
             = start:position!() kw("read") kind:(kw("only") { Kind::ReadOnly } / kw("write") { Kind::ReadWrite }) end:position!() {
                 Node::new(kind,vec![]).at(start,end)
             }
-        rule consistent_snapshot() -> Node
-            = start:position!() kw("with") kw("consistent") kw("snapshot") end:position!() {
-                Node::new(Kind::ConsistentSnapshot,vec![]).at(start,end)
-            }
-        rule transaction_options() -> Vec<Node>
-            = snapshot:consistent_snapshot() access:("," _ value:read_access() { value })? {
-                let mut options=vec![snapshot]; options.extend(access); options
-            }
-            / access:read_access() snapshot:("," _ value:consistent_snapshot() { value })? {
-                let mut options=vec![access]; options.extend(snapshot); options
-            }
         rule chain_option() -> u64
-            = enabled(mode.postgres) kw("and") no:kw("no")? kw("chain") { u64::from(no.is_none()) }
+            = kw("and") no:kw("no")? kw("chain") { u64::from(no.is_none()) }
             / { 0 }
         rule transaction() -> Node
-            = enabled(mode.postgres) kw("prepare") kw("transaction") gid:string() {
+            = kw("prepare") kw("transaction") gid:string() {
                 Node::new(Kind::PrepareTransaction,vec![gid])
             }
             / kw("savepoint") name:ident() { Node::new(Kind::Savepoint,vec![]).text(name.text).at(name.start,name.end) }
@@ -2746,29 +1829,20 @@ peg::parser! {
             / kw("rollback") kw("work")? kw("to") kw("savepoint")? name:ident() {
                 Node::new(Kind::RollbackSavepoint,vec![]).text(name.text).at(name.start,name.end)
             }
-            / enabled(mode.postgres) start:(kw("begin") (kw("work") / kw("transaction"))? { 0 }
+            / start:(kw("begin") (kw("work") / kw("transaction"))? { 0 }
                 / kw("start") kw("transaction") { 1 }) settings:transaction_characteristics()? {
                 Node::new(Kind::Begin, settings.into_iter().collect()).value(start)
             }
-            / options:(kw("begin") kw("work")? { vec![] } / kw("start") kw("transaction") options:transaction_options()? { options.unwrap_or_default() }) {
-                Node::new(Kind::Begin,options)
-            }
-            / (kw("commit") / enabled(mode.postgres) kw("end"))
-                (kw("work") / enabled(mode.postgres) kw("transaction"))? chain:chain_option()
+            / (kw("commit") / kw("end"))
+                (kw("work") / kw("transaction"))? chain:chain_option()
                 { Node::new(Kind::Commit,vec![]).value(chain) }
-            / (kw("rollback") / enabled(mode.postgres) kw("abort"))
-                (kw("work") / enabled(mode.postgres) kw("transaction"))? chain:chain_option()
+            / (kw("rollback") / kw("abort"))
+                (kw("work") / kw("transaction"))? chain:chain_option()
                 { Node::new(Kind::Rollback,vec![]).value(chain) }
         rule if_not_exists() -> Node = kw("if") kw("not") kw("exists") { Node::new(Kind::IfNotExists, vec![]) }
         rule drop_behavior() -> u64 = kw("cascade") { 2 } / kw("restrict") { 0 } / { 0 }
         rule if_exists() -> Node = kw("if") kw("exists") { Node::new(Kind::IfExists, vec![]) }
-        rule temporary() -> Node = (kw("temporary") / enabled(mode.postgres) kw("temp")) { Node::new(Kind::Temporary,vec![]) }
-        rule geometry_type() -> Node = start:position!() kind:(kw("geometry") { 0 }
-            / kw("point") { 1 } / kw("linestring") { 2 } / kw("polygon") { 3 }
-            / kw("multipoint") { 4 } / kw("multilinestring") { 5 } / kw("multipolygon") { 6 }
-            / (kw("geometrycollection") / kw("geomcollection")) { 7 }) end:position!() {
-            Node::new(Kind::DataType,vec![]).text("geometry".into()).value(kind).at(start,end)
-        }
+        rule temporary() -> Node = (kw("temporary") / kw("temp")) { Node::new(Kind::Temporary,vec![]) }
         rule pg_type_name() -> &'static str
             = kw("bool") { "bool" } / kw("int2") { "smallint" } / kw("int4") { "int" } / kw("int8") { "bigint" }
             / kw("varchar") { "varchar" } / kw("bpchar") { "char" } / kw("text") { "text" }
@@ -2777,26 +1851,18 @@ peg::parser! {
         rule pg_type_schema() = quiet!{schema:$(word()) _ "." _ enabled(schema.eq_ignore_ascii_case(b"pg_catalog"))}
         rule type_name() -> &'static str
             = pg_type_schema()? name:pg_type_name() { name }
-            / (kw("tinyint") / kw("int1")) { "tinyint" } / kw("smallint") { "smallint" }
-            / (kw("mediumint") / kw("int3") / kw("middleint")) { "mediumint" }
+            / kw("smallint") { "smallint" }
             / (kw("int") / kw("integer")) { "int" } / kw("bigint") { "bigint" }
-            / enabled(mode.postgres) kw("float") { "double" }
-            / (kw("float") / kw("float4")) { "float" } / ((kw("double") / kw("float8")) kw("precision")?) { "double" }
-            / kw("real") kw("precision")? { if mode.postgres || mode.real_as_float { "float" } else { "double" } }
-            / (kw("decimal") / kw("dec") / kw("numeric") / kw("number") / kw("fixed")) { "decimal" }
+            / kw("float") { "double" }
+            / kw("float4") { "float" } / (kw("double") kw("precision") / kw("float8")) { "double" }
+            / kw("real") { "float" }
+            / (kw("decimal") / kw("dec") / kw("numeric")) { "decimal" }
             / kw("boolean") { "boolean" }
-            / (kw("varcharacter") / (kw("char") / kw("character")) kw("varying")) { "varchar" }
+            / (kw("char") / kw("character")) kw("varying") { "varchar" }
             / (kw("char") / kw("character")) { "char" }
-            / (kw("long") / kw("mediumtext")) kw("varbinary") { "mediumblob" }
-            / (kw("long") / kw("mediumtext")) (kw("varchar") / kw("varcharacter"))? { "mediumtext" }
-            / kw("blob") { "blob" }
-            / kw("tinytext") { "tinytext" } / kw("tinyblob") { "tinyblob" }
-            / kw("mediumblob") { "mediumblob" } / kw("string") { "string" }
-            / kw("longtext") { "longtext" } / kw("longblob") { "longblob" }
-            / kw("varbinary") { "varbinary" } / kw("binary") { "binary" }
-            / kw("datetime") { "datetime" } / kw("timestamp") { "timestamp" }
-            / kw("time") { "time" } / kw("date") { "date" } / kw("year") { "year" } / kw("json") { "json" }
-            / enabled(mode.postgres) kw("bit") kw("varying") { "varbit" }
+            / kw("timestamp") { "timestamp" }
+            / kw("time") { "time" } / kw("date") { "date" } / kw("json") { "json" }
+            / kw("bit") kw("varying") { "varbit" }
             / kw("bit") { "bit" }
         rule type_size() -> Node = start:position!() text:syntax_text(<$([b'0'..=b'9']+)>) !cont() end:position!() _ {? Node::number(text, start, end) }
         rule fractional_type_size() -> Node
@@ -2804,12 +1870,11 @@ peg::parser! {
                 Node::number(text,start,end)
             }
         rule string_length() -> Node = fractional_type_size() / type_size()
-        rule charset_keyword() = kw("charset") / (kw("character") / kw("char")) kw("set")
         rule pg_time_zone() -> bool
-            = enabled(mode.postgres) zone:(kw("with") { true } / kw("without") { false })
+            = zone:(kw("with") { true } / kw("without") { false })
               kw("time") kw("zone") { zone }
         rule pg_type_target() -> (Option<Name>, String)
-            = enabled(mode.postgres) schema:qualified_ident() "." _ name:qualified_ident() { (Some(schema), name.text) }
+            = schema:qualified_ident() "." _ name:qualified_ident() { (Some(schema), name.text) }
             / name:pg_type_alias() { (None, name) }
         rule numeric_modifier() -> Node
             = start:position!() n:type_modifier() end:position!() {
@@ -2853,12 +1918,12 @@ peg::parser! {
             }
         rule pg_cast_type() -> Node
             = start:position!() target:pg_type_target()
-              parameters:("(" _ values:(enabled(mode.postgres && target.1=="numeric")
+              parameters:("(" _ values:(enabled(target.1=="numeric")
                 v:(numeric_modifier() ++ ("," _)) { v } / v:(type_size() ++ ("," _)) { v }) ")" _ { values })?
-              interval:(enabled(mode.postgres && target.1=="interval" && parameters.is_none()) r:interval_range() { r })?
+              interval:(enabled(target.1=="interval" && parameters.is_none()) r:interval_range() { r })?
               zone:(enabled(target.0.is_none() && matches!(target.1.as_str(),"time"|"timestamp")) z:pg_time_zone() { z })?
-              rank:(enabled(mode.postgres) kw("array") ("[" _ type_size() "]" _)? { 1 }
-                   / dims:(enabled(mode.postgres) "[" _ type_size()? "]" _)* { dims.len() }) end:position!() {
+              rank:(kw("array") ("[" _ type_size() "]" _)? { 1 }
+                   / dims:("[" _ type_size()? "]" _)* { dims.len() }) end:position!() {
                 let (schema, name) = target;
                 let name = if zone==Some(true) { format!("{name}tz") } else { name };
                 let name = if rank == 0 { name } else {
@@ -2877,7 +1942,7 @@ peg::parser! {
             = (kw("smallint") { "int2".into() } / (kw("int") / kw("integer")) { "int4".into() }
                 / kw("bigint") { "int8".into() } / kw("boolean") { "bool".into() }
                 / kw("real") { "float4".into() } / kw("double") kw("precision") { "float8".into() }
-                / enabled(mode.postgres) kw("float") !"(" { "float8".into() }
+                / kw("float") !"(" { "float8".into() }
                 / kw("decimal") { "numeric".into() }
                 / kw("bit") kw("varying") { "varbit".into() }
                 / (kw("character") / kw("char")) kw("varying") { "varchar".into() }
@@ -2887,85 +1952,22 @@ peg::parser! {
             = (pg_type_keyword()
                 / value:syntax_text(<$(word())>) _ { value.to_ascii_lowercase() }
                 / value:ident() { value.text })
-        rule cast_type() -> Node
-            = start:position!() (kw("nchar") / kw("national") (kw("char") / kw("character")))
-                parameters:("(" _ value:string_length() ")" _ { vec![value] })? end:position!() {?
-                let mut value=Node::data_type("char",parameters.unwrap_or_default(),None,false,start,end)?;
-                value.kind=Kind::CastType;
-                value.children.push(Node::new(Kind::Charset,vec![]).text("utf8mb4".into()));
-                Ok(value)
-            }
-            / start:position!() name:(kw("signed") (kw("int") / kw("integer"))? { "signed" }
-                / kw("unsigned") (kw("int") / kw("integer"))? { "unsigned" } / kw("binary") { "binary" }
-                / (kw("char") / kw("character")) { "char" }
-                / (kw("decimal") / kw("dec") / kw("numeric") / kw("number") / kw("fixed")) { "decimal" }
-                / enabled(mode.postgres) kw("float") !"(" { "double" }
-                / (kw("double") kw("precision")? / kw("float8")) { "double" } / (kw("float") / kw("float4")) { "float" } / kw("json") { "json" }
-                / kw("datetime") { "datetime" } / kw("date") { "date" } / kw("time") { "time" } / kw("year") { "year" })
-            parameters:("(" _ values:(enabled(matches!(name,"char"|"binary")) value:string_length() { vec![value] }
-                / values:(type_size() ++ ("," _)) { values }) ")" _ { values })?
-            charset:(enabled(name=="char") charset_keyword() !kw("default") value:charset_name() {
-                let literal=value.kind==Kind::String;value.with_kind(Kind::Charset).value(u64::from(literal))
-            })? (enabled(name=="char" && charset.is_none()) kw("binary"))? end:position!() {?
-                let mut parameters=parameters.unwrap_or_default();
-                let max=match name { "signed"|"unsigned"|"double"|"json" => 0,"decimal" => 2,_ => 1 };
-                if parameters.len()>max { Err("invalid cast type parameters") }
-                else { parameters.extend(charset);Ok(Node::new(Kind::CastType,parameters).text(name.into()).at(start,end)) }
-            }
-            / !kw("geometry") value:geometry_type() { value.with_kind(Kind::CastType) }
         rule serial_type() -> Node
-            = enabled(mode.postgres) start:position!() name:(
+            = start:position!() name:(
                 (kw("smallserial") / kw("serial2")) { "smallint" }
                 / (kw("serial") / kw("serial4")) { "int" }
                 / (kw("bigserial") / kw("serial8")) { "bigint" }) end:position!() {?
                 Node::data_type(name, vec![], None, false, start, end)
             }
-            / enabled(!mode.postgres) start:position!() kw("serial") end:position!() {?
-                Node::data_type("bigint",vec![],Some(true),false,start,end)
-            }
-        rule national_type(routine: bool) -> Node = start:position!() name:(
-                (kw("nvarchar") / kw("nchar") (kw("varchar") / kw("varcharacter"))
-                    / kw("national") ((kw("char") / kw("character")) kw("varying") / kw("varchar") / kw("varcharacter"))) { "varchar" }
-                / (kw("nchar") / kw("national") (kw("char") / kw("character"))) { "char" })
-            parameters:("(" _ value:string_length() ")" _ { vec![value] })?
-            binary:kw("binary")? collation:(enabled(routine) kw("collate") value:collation_name() { value.with_kind(Kind::Collation) })? end:position!() {?
-                let parameters=parameters.unwrap_or_else(|| if routine { vec![Node::new(Kind::Int,vec![]).value(1)] } else { vec![] });
-                let mut value=Node::data_type(name,parameters,None,false,start,end)?;
-                value.children.push(Node::new(Kind::Charset,vec![]).text("utf8mb4".into()));
-                if binary.is_some() { value.children.push(Node::new(Kind::BinaryAttribute,vec![]).value(1)); }
-                value.children.extend(collation);
-                Ok(value)
-            }
-        rule routine_data_type() -> Node = serial_type() / national_type(true)
-            / value:data_type() collation:(enabled(matches!(value.kind,Kind::EnumType|Kind::SetType)
-                    || matches!(value.text.as_str(),"char"|"varchar"|"tinytext"|"text"|"mediumtext"|"longtext"|"string"))
-                kw("collate") value:collation_name() { value.with_kind(Kind::Collation) })? end:position!() {
-                    let mut value=value;
-                    value.children.extend(collation);
-                    value.end=end;
-                    value
-                }
-        rule data_type() -> Node = collection_type(0)
-        rule collection_type(level: usize) -> Node = depth(level) start:position!() value:(
-                kw("array") "(" _ value:collection_type(level+1) ")" end:position!() _ {
-                    Node::new(Kind::CollectionType,vec![value]).at(start,end)
-                }
-                / kw("vector") "(" _ length:type_size() ")" end:position!() _ {
-                    Node::new(Kind::CollectionType,vec![length]).value(1).at(start,end)
-                }
-                / kw("map") "(" _ key:collection_type(level+1) "," _ value:collection_type(level+1) ")" end:position!() _ {
-                    Node::new(Kind::CollectionType,vec![key,value]).value(2).at(start,end)
-                }
-                / kw("sparsevector") { Node::new(Kind::CollectionType,vec![]).value(3).at(start,start+12) }
-                / scalar_type()
-            ) dimensions:(enabled(mode.postgres) kw("array") ("[" _ type_size() "]" _)? end:position!() { vec![end] }
-                / dims:("[" _ (enabled(mode.postgres) type_size())? "]" end:position!() _ { end })* { dims }) {?
+        rule data_type() -> Node = start:position!() value:scalar_type()
+            dimensions:(kw("array") ("[" _ type_size() "]" _)? end:position!() { vec![end] }
+                / dims:("[" _ (type_size())? "]" end:position!() _ { end })* { dims }) {?
                 dimensions.into_iter().try_fold(value,|value,end| Node::new(Kind::CollectionType,vec![value]).expression(start,end))
             }
         // Preserve the identifier separately from the storage declaration.
         // Catalog lookup (including missing schema errors) needs a snapshot.
         rule declared_type() -> (&'static str, Option<Node>)
-            = enabled(mode.postgres) target:(
+            = target:(
                 schema:qualified_ident() "." _ name:qualified_ident() { (Some(Node::name(schema)), name) }
                 / &(pg_type_name() / kw("interval") / kw("json")) name:qualified_ident() { (None, name) }
                 / !type_name() name:ident() { (None, name) }
@@ -2983,32 +1985,18 @@ peg::parser! {
             }
             / name:type_name() { (name, None) }
         rule scalar_type() -> Node
-            = start:position!() kind:(kw("enum") { Kind::EnumType } / kw("set") { Kind::SetType })
-                "(" _ values:((binary_literal() / string()) ++ ("," _)) ")" _ binary:(kw("binary") { Node::new(Kind::BinaryAttribute,vec![]).value(1) })?
-                charset:(charset_keyword() !kw("default") value:charset_name() { value.with_kind(Kind::Charset) })? end:position!() {
-                    Node::new(kind,vec![Node::optional(charset),Node::missing(),Node::optional(binary),Node::new(Kind::StringList,values)]).at(start,end)
-                }
-            / enabled(!mode.postgres) g:geometry_type() { g }
-            / national_type(false)
-            / start:position!() declaration:declared_type() name:({ declaration.0 })
-            parameters:("(" _ values:(enabled(mode.postgres && name=="decimal") v:(numeric_modifier() ++ ("," _)) { v }
-                / enabled(matches!(name,"char"|"varchar"|"binary"|"varbinary"|"text"|"blob"))
+            = start:position!() declaration:declared_type() name:({ declaration.0 })
+            parameters:("(" _ values:(enabled(name=="decimal") v:(numeric_modifier() ++ ("," _)) { v }
+                / enabled(matches!(name,"char"|"varchar"))
                 value:string_length() { vec![value] } / enabled(name=="float") value:fractional_type_size() { vec![value] }
                 / values:(type_size() ++ ("," _)) { values }) ")" _ { values })?
-            interval:(enabled(mode.postgres && parameters.is_none() && declaration.1.as_ref().is_some_and(|t|t.text.as_str()=="interval"))
+            interval:(enabled(parameters.is_none() && declaration.1.as_ref().is_some_and(|t|t.text.as_str()=="interval"))
                 r:interval_range() { vec![r] })?
             zone:(enabled(matches!(name,"time"|"timestamp") && declaration.1.is_none()) z:pg_time_zone() { z })?
-            unsigned:(kw("unsigned") { true } / kw("signed") { false })? zerofill:kw("zerofill")? binary:kw("binary")?
-            charset:(charset_keyword() !kw("default") value:charset_name() { value.with_kind(Kind::Charset) })? end:position!() {?
+            end:position!() {?
                 let span=crate::Span { start,end };
-                let mut value=Node::data_type(name, parameters.or(interval).unwrap_or_default(), unsigned, zerofill.is_some(), start, end)
+                let mut value=Node::data_type(name, parameters.or(interval).unwrap_or_default(), None, false, start, end)
                     .map_err(|message| diagnostics.record(message,span,end))?;
-                if (binary.is_some() || charset.is_some())
-                    && !matches!(name,"char"|"varchar"|"tinytext"|"text"|"mediumtext"|"longtext"|"string") {
-                    return Err(diagnostics.record("character type",span,end));
-                }
-                if binary.is_some() { value.children.push(Node::new(Kind::BinaryAttribute,vec![]).value(1)); }
-                value.children.extend(charset);
                 if zone==Some(true) {
                     value.children.push(Node::new(Kind::TypeReference,vec![]).text(format!("{name}tz")));
                 } else {
@@ -3017,40 +2005,30 @@ peg::parser! {
                 Ok(value)
             }
         rule pg_not_null() -> Node
-            = enabled(mode.postgres) name:(kw("constraint") name:ident() { name })?
+            = name:(kw("constraint") name:ident() { name })?
               kw("not") kw("null") column:ident() local:(kw("no") kw("inherit"))? {
                 let node = Node::new(Kind::NotNull, vec![Node::name(column)]).value(local.is_some().into());
                 if let Some(name) = name { node.text(name.text) } else { node }
             }
         rule nulls_not_distinct() -> bool
-            = enabled(mode.postgres) kw("nulls") neg:kw("not")? kw("distinct") { neg.is_some() }
+            = kw("nulls") neg:kw("not")? kw("distinct") { neg.is_some() }
         rule generated_column_attribute() -> Node
-            = kw("not") kw("null") local:(enabled(mode.postgres) kw("no") kw("inherit"))? {
+            = kw("not") kw("null") local:(kw("no") kw("inherit"))? {
                 Node::new(Kind::NotNull, vec![]).value(local.is_some().into())
             }
             / start:position!() kw("null") end:position!() { Node::new(Kind::Nullable, vec![]).at(start,end) }
-            / kw("visible") { Node::new(Kind::ColumnVisible, vec![]) }
-            / kw("invisible") { Node::new(Kind::ColumnInvisible, vec![]) }
             / kw("constraint") name:ident() kw("unique") nnd:nulls_not_distinct() props:constraint_property()* {
                 Node::new(Kind::UniqueKey,props).text(name.text).value(nnd.into())
             }
             / kw("constraint") name:ident() kind:(kw("primary") kw("key") { Kind::ColumnPrimaryKey }
                 / kw("unique") { Kind::UniqueKey } / kw("not") kw("null") { Kind::NotNull })
-                local:(enabled(mode.postgres && kind == Kind::NotNull) kw("no") kw("inherit"))?
+                local:(enabled(kind == Kind::NotNull) kw("no") kw("inherit"))?
                 props:(enabled(kind != Kind::NotNull) p:constraint_property() {p})* {
                 Node::new(kind, props).text(name.text).value(local.is_some().into())
             }
-            / kw("primary")? kw("key") props:constraint_property()* { Node::new(Kind::ColumnPrimaryKey, props) }
-            / kw("unique") kw("key")? nnd:nulls_not_distinct()? props:constraint_property()* { Node::new(Kind::UniqueKey, props).value(nnd.unwrap_or(false).into()) }
-            / kw("comment") value:string() { Node::new(Kind::ColumnComment, vec![value]) }
-            / kw("srid") value:type_size() { Node::new(Kind::Srid,vec![value]) }
-            / value:check_constraint() (enabled(mode.postgres) kw("not") kw("valid"))? { value }
-        rule current_timestamp() -> Node
-            = &(keyword("current_timestamp") / keyword("now") / keyword("localtime") / keyword("localtimestamp"))
-                value:atom(0) {?
-                    if value.kind==Kind::CurrentTimestamp { Ok(value) }
-                    else { Err("CURRENT_TIMESTAMP") }
-                }
+            / kw("primary") kw("key") props:constraint_property()* { Node::new(Kind::ColumnPrimaryKey, props) }
+            / kw("unique") nnd:nulls_not_distinct()? props:constraint_property()* { Node::new(Kind::UniqueKey, props).value(nnd.unwrap_or(false).into()) }
+            / value:check_constraint() (kw("not") kw("valid"))? { value }
         rule sequence_number() -> u64
             = neg:("-" _ { true } / "+" _ { false })? text:$([b'0'..=b'9']+) !cont() _ {?
                 let raw = std::str::from_utf8(text).map_err(|_| "integer")?.parse::<i128>().map_err(|_| "integer")?;
@@ -3118,49 +2096,37 @@ peg::parser! {
         // PostgreSQL uses a restricted expression for an unparenthesized
         // column default. Parentheses still accept the full expression grammar.
         rule column_default_expr() -> Node
-            = enabled(mode.postgres) left:bit_or(0) tails:(!(kw("is") kw("not")? kw("null")) tail:comparison_tail(0) { tail })* {?
+            = left:bit_or(0) tails:(!(kw("is") kw("not")? kw("null")) tail:comparison_tail(0) { tail })* {?
                 tails.into_iter().try_fold(left, |value, tail| tail.apply(value))
             }
-            / enabled(!mode.postgres) value:expr(0) { value }
         rule column_attribute() -> Node
-            = enabled(mode.postgres) identity:identity_definition() { identity }
+            = identity:identity_definition() { identity }
             / constraint:constraint_name()? key:reference_clause() {
                 ddl::ForeignKey { constraint, ..key }.into_node()
             }
             / generated_column_attribute()
-            / enabled(mode.postgres) storage:pg_storage() { storage }
-            / storage_chunk()
-            / kw("auto_increment") { Node::new(Kind::AutoIncrement, vec![]) }
+            / storage:pg_storage() { storage }
             / begin:position!() kw("default") value:column_default_expr() end:position!() { Node::new(Kind::ColumnDefault, vec![value]).at(begin,end) }
-            / kw("on") kw("update") value:current_timestamp() { Node::new(Kind::OnUpdate,vec![value]) }
             / kw("collate") value:expression_collation() { value.with_kind(Kind::Collation) }
-            / kw("column_format") (kw("default") / kw("fixed") / kw("dynamic")) { Node::missing() }
-            / kw("storage") (kw("default") / kw("disk") / kw("memory")) { Node::missing() }
-            / kw("skip_index") "(" _ ("," _ &skip_index_kind())? kinds:(skip_index_kind() ** ("," _)) ")" _ {
-                Node::new(Kind::ColumnSkipIndex,kinds)
-            }
-        rule skip_index_kind() -> Node
-            = kw("min_max") { Node::new(Kind::SkipIndexMinMax,vec![]) }
-            / kw("sum") { Node::new(Kind::SkipIndexSum,vec![]) }
         rule primary_key_header() -> String
-            = kw("constraint") name:ident()? kw("primary") kw("key") { name.map(|n| n.text).unwrap_or_default() }
-            / kw("primary") kw("key") name:ident()? { name.map(|n| n.text).unwrap_or_default() }
+            = kw("constraint") name:ident() kw("primary") kw("key") { name.text }
+            / kw("primary") kw("key") { String::new() }
         rule like_option() -> u64
             = kw("defaults") { 1 } / kw("constraints") { 2 } / kw("indexes") { 4 }
             / kw("generated") { 8 } / kw("identity") { 16 } / kw("comments") { 32 }
             / kw("statistics") { 64 } / kw("storage") { 128 } / kw("compression") { 256 }
             / kw("all") { 511 }
         rule like_clause() -> Node
-            = enabled(mode.postgres) kw("like") name:relation_name()
+            = kw("like") name:relation_name()
                 options:(include:(kw("including") { true } / kw("excluding") { false })
                     flag:like_option() { (include,flag) })* {?
                 let mask = options.into_iter().fold(0, |bits,(include,flag)| if include {bits|flag} else {bits & !flag});
                 Ok(Node::new(Kind::TableLikeSource,vec![Node::relation(name)?]).value(mask))
             }
         rule pg_exclusion() -> Node
-            = enabled(mode.postgres) name:(kw("constraint") n:ident() { Node::name(n) })?
+            = name:(kw("constraint") n:ident() { Node::name(n) })?
                 kw("exclude") gist:(kw("using") method:(kw("btree") { false } / kw("gist") { true }) { method })? "(" _
-                keys:((key:index_column(false, false) kw("with") op:syntax_text(<$("=" / "&&" / "-|-")>) _ { key.text(op.into()) }) ++ ("," _)) ")" _
+                keys:((key:index_column(false) kw("with") op:syntax_text(<$("=" / "&&" / "-|-")>) _ { key.text(op.into()) }) ++ ("," _)) ")" _
                 include:index_include()?
                 predicate:(kw("where") "(" _ condition:expr(0) ")" _ { condition })? props:constraint_property()* {
                 let mut args = vec![
@@ -3174,7 +2140,7 @@ peg::parser! {
             = like_clause()
             / pg_exclusion()
             / pg_not_null()
-            / value:check_constraint() (enabled(mode.postgres) kw("not") kw("valid"))? { value }
+            / value:check_constraint() (kw("not") kw("valid"))? { value }
             / foreign_key()
             / constraint:primary_key_header() method:index_method()? "(" _ names:(ident() ++ ("," _)) ")" _
                 include:index_include()? method_end:index_method()? comment:(kw("comment") value:string() { value })? props:constraint_property()* {
@@ -3183,22 +2149,22 @@ peg::parser! {
                 args.extend(props);
                 Node::new(Kind::PrimaryKey, args).text(constraint)
             }
-            / index_definition(false)
+            / index_definition()
             / column_definition()
-        rule constraint_name() -> Node = kw("constraint") name:ident()? {
-            Node::new(Kind::CheckConstraint,vec![name.map(Node::name).unwrap_or_else(Node::missing)])
+        rule constraint_name() -> Node = kw("constraint") name:ident() {
+            Node::new(Kind::CheckConstraint,vec![Node::name(name)])
         }
         rule reference_option() -> Node = start:position!() kw("on") delete:(kw("update") { false } / kw("delete") { true })
             action:(kw("restrict") { Kind::Restrict } / kw("cascade") { Kind::Cascade }
                 / kw("set") kw("null") { Kind::SetNull } / kw("no") kw("action") { Kind::NoAction }
                 / kw("set") kw("default") { Kind::SetDefault })
-            columns:(enabled(mode.postgres && matches!(action, Kind::SetNull | Kind::SetDefault))
+            columns:(enabled(matches!(action, Kind::SetNull | Kind::SetDefault))
                 "(" _ cols:(ident() ++ ("," _)) ")" _ { cols })? end:position!() {
                 let columns = columns.unwrap_or_default().into_iter().map(Node::name).collect();
                 Node::new(Kind::ReferenceOption,vec![Node::new(action,columns)]).value(u64::from(delete)).at(start,end)
             }
         rule constraint_property() -> Node
-            = enabled(mode.postgres) start:position!() property:(
+            = start:position!() property:(
                 no:kw("not")? kw("deferrable") {
                     Node::new(Kind::ConstraintTiming, vec![]).value(no.is_none().into())
                 }
@@ -3209,19 +2175,19 @@ peg::parser! {
             ) end:position!() { property.at(start, end) }
         rule reference_clause() -> ddl::ForeignKey
             = kw("references") table:relation_name() parent:("(" _ cols:(ident() ++ ("," _)) ")" _ {cols})?
-                full:(kw("match") value:(kw("simple") { false } / kw("full") { mode.postgres } / enabled(!mode.postgres) kw("partial") { false }) { value })?
+                full:(kw("match") value:(kw("simple") { false } / kw("full") { true }) { value })?
                 options:reference_option()* properties:constraint_property()* {?
                 Ok(ddl::ForeignKey {
                     columns:Vec::new(), parent:Node::relation(table)?,
                     parent_columns:parent.unwrap_or_default().into_iter().map(Node::name).collect(),
-                    properties, actions:options, constraint:None, index_name:None, match_full:full.unwrap_or(false),
+                    properties, actions:options, constraint:None, match_full:full.unwrap_or(false),
                 })
             }
-        rule foreign_key() -> Node = constraint:constraint_name()? kw("foreign") kw("key") index:ident()?
+        rule foreign_key() -> Node = constraint:constraint_name()? kw("foreign") kw("key")
             "(" _ columns:(ident() ++ ("," _)) ")" _ key:reference_clause() {
                 ddl::ForeignKey {
                     columns:columns.into_iter().map(Node::name).collect(),
-                    constraint, index_name:index.map(Node::name), ..key
+                    constraint, ..key
                 }.into_node()
             }
         rule check_state() -> Kind
@@ -3260,9 +2226,9 @@ peg::parser! {
         rule drop_constraint() -> Node = kw("drop") kw("constraint") present:if_exists()? name:ident() behavior:drop_behavior() { Node::new(Kind::DropConstraint,vec![Node::name(name)]).value(behavior | present.is_some() as u64) }
         rule check_constraint() -> Node = name:constraint_name()?
             kw("check") "(" _ start:position!() value:expr(0) end:position!() ")" _
-            local:(enabled(mode.postgres) kw("no") kw("inherit"))?
+            local:(kw("no") kw("inherit"))?
             state:(check_state() / &(kw("not") kw("valid")) { Kind::Enforced } / !kw("not") { Kind::Enforced })
-            duplicate:(enabled(mode.postgres) offset:position!() state:check_state() end:position!() { Node::new(state,vec![]).at(offset,end) })? {
+            duplicate:(offset:position!() state:check_state() end:position!() { Node::new(state,vec![]).at(offset,end) })? {
                 let enforcement = Node::new(state,duplicate.into_iter().collect()).value(local.is_some().into());
                 Node::new(Kind::CheckConstraint,vec![Node::optional(name),value.at(start,end),enforcement]).value(1)
             }
@@ -3276,51 +2242,16 @@ peg::parser! {
             }
             / column_attribute()
         rule column_definition() -> Node
-            = name:column() data_type:serial_type() attributes:column_attribute()* position:column_position()? {
+            = name:column() data_type:serial_type() attributes:pg_column_attribute()* {
                 let mut attributes=attributes;
-                if mode.postgres {
-                    attributes.push(Node::new(Kind::SerialColumn, vec![]));
-                } else {
-                    attributes.extend([Node::new(Kind::NotNull,vec![]),Node::new(Kind::AutoIncrement,vec![]),Node::new(Kind::UniqueKey,vec![])]);
-                }
-                ddl::Column { name, data_type, tail:ddl::ColumnTail { attributes, position, ..Default::default() } }.into_node()
+                attributes.push(Node::new(Kind::SerialColumn, vec![]));
+                ddl::Column { name, data_type, tail:ddl::ColumnTail { attributes, ..Default::default() } }.into_node()
             }
-            / name:column() data_type:data_type() tail:(
-                enabled(mode.postgres)
+            / name:column() data_type:data_type()
                 collation:(kw("collate") value:expression_collation() { value.with_kind(Kind::Collation) })?
-                attributes:pg_column_attribute()* position:column_position()? {
-                    ddl::ColumnTail::postgres(attributes, position, collation)
-                }
-                / collation:(kw("collate") value:expression_collation() { value.with_kind(Kind::Collation) })?
-                generated:(kw("generated") kw("always"))?
-                kw("as") "(" _ start:position!() value:expr(0) end:position!() ")" _
-                storage:(kind:(kw("virtual") { Kind::VirtualColumn } / kw("stored") { Kind::StoredColumn }) { Node::new(kind,vec![]) })?
-                attributes:generated_column_attribute()* position:column_position()? {
-                    ddl::ColumnTail {
-                        attributes, position, collation,
-                        generation:Some(ddl::GeneratedColumn { expression:value.at(start,end), storage, always:generated.is_some(), offset:start }),
-                    }
-                }
-                / attributes:column_attribute()* position:column_position()? {
-                    ddl::ColumnTail { attributes, position, ..Default::default() }
-                }) {
+                attributes:pg_column_attribute()* {
+                let tail = ddl::ColumnTail::postgres(attributes, None, collation);
                 ddl::Column { name, data_type, tail }.into_node()
-            }
-        rule column_position() -> Node
-            = kw("first") { Node::new(Kind::ColumnFirst,vec![]) }
-            / kind:(kw("before") { Kind::ColumnBefore } / kw("after") { Kind::ColumnAfter }) name:ident() { Node::new(kind,vec![Node::name(name)]) }
-        rule parallel_option() -> Node
-            = kw("parallel") ("=" _)? value:type_size() {
-                Node::new(Kind::Parallel,vec![value])
-            }
-            / kw("noparallel") { Node::new(Kind::Parallel,vec![Node::new(Kind::Int,vec![]).value(1)]) }
-        rule storage_chunk() -> Node = kw("chunk") value:(string() / type_size()) {
-            Node::new(Kind::StorageChunk,vec![value])
-        }
-        rule json_storage() -> Node = kw("json") "(" _ column:ident() ")" _ kw("store") kw("as")
-            "(" _ chunks:storage_chunk()+ ")" _ {
-                let mut children=vec![Node::name(column)];children.extend(chunks);
-                Node::new(Kind::JsonStorage,children)
             }
         rule pg_relation_option() -> Node
             = name:ident() suffix:("." _ part:ident() { part })? arg:("=" _ v:(sign:("+" _ { "" } / "-" _ { "-" })? n:number() {
@@ -3338,57 +2269,15 @@ peg::parser! {
                 Node::new(Kind::PgRelationOption,arg.into_iter().collect()).text(key).at(name.start,name.end)
             }
         rule pg_inherits() -> Node
-            = enabled(mode.postgres) kw("inherits") "(" _
+            = kw("inherits") "(" _
                 parents:((name:relation_name() {? Node::relation(name) }) ++ ("," _)) ")" _ {
                 Node::new(Kind::Inherits, parents)
             }
         rule pg_relation_options() -> Node
-            = enabled(mode.postgres) kw("with") "(" _ items:(pg_relation_option() ++ ("," _)) ")" _ {
+            = kw("with") "(" _ items:(pg_relation_option() ++ ("," _)) ")" _ {
                 Node::new(Kind::PgRelationOptions, items)
             }
-            / enabled(mode.postgres) kw("without") kw("oids") { Node::new(Kind::PgRelationOptions, vec![]) }
-        rule table_option() -> Node
-            = kw("organization") ("=" _)? kind:(kw("index") { Kind::OrganizationIndex } / kw("heap") { Kind::OrganizationHeap }) { Node::new(Kind::Organization,vec![Node::new(kind,vec![])]) }
-            / kw("default")? charset_keyword() ("=" _)? value:charset_name() { Node::new(Kind::TableCharset,vec![value]) }
-            / kw("default")? kw("collate") ("=" _)? value:collation_name() { value.with_kind(Kind::Collation) }
-            / parallel_option()
-            / read_access()
-            / kw("engine") ("=" _)? value:collation_name() { Node::new(Kind::Engine,vec![value]) }
-            / kind:(kw("progressive_merge_num") { Kind::ProgressiveMergeNum }
-                / kw("auto_increment_cache_size") { Kind::AutoIncrementCacheSize }) ("=" _)? value:type_size() {
-                Node::new(kind,vec![value])
-            }
-            / kw("delay_key_write") ("=" _)? kw("all") { Node::missing() }
-            / kw("pack_keys") ("=" _)? kw("default") { Node::missing() }
-            / (kw("checksum") / kw("avg_row_length") / kw("delay_key_write") / kw("pack_keys")
-                / kw("key_block_size") / kw("max_rows") / kw("min_rows")) ("=" _)? type_size() { Node::missing() }
-            / (kw("stats_auto_recalc") / kw("stats_persistent") / kw("stats_sample_pages"))
-                ("=" _)? (kw("default") / type_size()) { Node::missing() }
-            / (kw("password") / kw("connection") / (kw("data") / kw("index")) kw("directory"))
-                ("=" _)? string() { Node::missing() }
-            / kw("insert_method") ("=" _)? (kw("no") / kw("first") / kw("last")) { Node::missing() }
-            / kw("union") ("=" _)? "(" _ (relation_name() ** ("," _)) ")" _ { Node::missing() }
-            / kw("micro_index_clustered") ("=" _)? value:(kw("true") { 1 } / kw("false") { 0 }) {
-                Node::new(Kind::MicroIndexClustered,vec![Node::new(Kind::Bool,vec![]).value(value)])
-            }
-            / json_storage()
-            / kind:(kw("compression") { Kind::Compression } / kw("comment") { Kind::ColumnComment }
-                / kw("semistruct_encoding_type") { Kind::SemistructEncodingType }
-                / kw("table_mode") { Kind::TableMode }) ("=" _)? value:string() { Node::new(kind,vec![value]) }
-            / kw("auto_increment") ("=" _)? value:(fractional_type_size() / type_size()) {
-                Node::new(Kind::TableAutoIncrement,vec![value])
-            }
-            / kind:(kw("block_size") { Kind::BlockSize }
-                / kw("tablet_size") { Kind::TabletSize } / kw("pctfree") { Kind::PctFree }
-                / (kw("lob_inrow_threshold") / kw("default_lob_inrow_threshold")) { Kind::LobInrowThreshold }) ("=" _)? value:type_size() { Node::new(kind,vec![value]) }
-            / kw("row_format") ("=" _)? value:(kw("redundant") { 1 } / kw("compact") { 2 }
-                / (kw("dynamic") / kw("default")) { 3 } / kw("compressed") { 4 } / kw("condensed") { 5 }) {
-                    Node::new(Kind::StoreFormat,vec![Node::new(Kind::HiddenInt,vec![]).value(value)])
-                }
-        rule database_option() -> Node
-            = kw("default")? charset_keyword() ("=" _)? !kw("default") value:charset_name() { value.with_kind(Kind::Charset) }
-            / kw("default")? kw("collate") ("=" _)? value:collation_name() { value.with_kind(Kind::Collation) }
-            / read_access()
+            / kw("without") kw("oids") { Node::new(Kind::PgRelationOptions, vec![]) }
         rule index_method() -> Node = kw("using") value:(kw("btree") { Node::missing() } / kw("hash") { Node::new(Kind::UsingHash,vec![]) }) { value }
         rule conflict_key() -> Node
             = start:position!() expression:(
@@ -3401,74 +2290,44 @@ peg::parser! {
               direction:(kw("asc") { Kind::Asc } / kw("desc") { Kind::Desc })?
               nulls:(kw("nulls") (kw("first") / kw("last")))?
               end:position!() {
-                let mut parts = vec![expression, Node::missing(), Node::optional(direction.map(|kind| Node::new(kind, vec![])))];
+                let mut parts = vec![expression, Node::optional(direction.map(|kind| Node::new(kind, vec![])))];
                 parts.extend(class);
                 parts.extend(collation);
                 if options.is_some() { parts.push(Node::new(Kind::PgRelationOptions, vec![])); }
                 Node::new(Kind::IndexColumn, parts).at(start,end).value(nulls.is_some().into())
             }
-        rule index_column(fulltext: bool, allow_opclass: bool) -> Node = value:(
-                enabled(mode.postgres && allow_opclass) &(ident() "(" _) start:position!() value:atom(0) end:position!() &kw("collate") { (value.at(start,end),Node::missing()) }
-                / &(ident() "(" _ ![b'0'..=b'9']) start:position!() value:expr(0) end:position!() { (value.at(start,end),Node::missing()) }
-                / name:ident() prefix:("(" _ value:type_size() ")" _ { value })? { (Node::name(name),Node::optional(prefix)) }
-                / "(" _ start:position!() value:expr(0) end:position!() ")" _ { (value.at(start,end),Node::missing()) })
-            collation:(enabled(mode.postgres && allow_opclass) kw("collate") value:expression_collation() { value.with_kind(Kind::Collation) })?
+        rule index_column(allow_opclass: bool) -> Node = value:(
+                enabled(allow_opclass) &(ident() "(" _) start:position!() value:atom(0) end:position!() &kw("collate") { value.at(start,end) }
+                / &(ident() "(" _) start:position!() value:expr(0) end:position!() { value.at(start,end) }
+                / name:ident() { Node::name(name) }
+                / "(" _ start:position!() value:expr(0) end:position!() ")" _ { value.at(start,end) })
+            collation:(enabled(allow_opclass) kw("collate") value:expression_collation() { value.with_kind(Kind::Collation) })?
             class:(enabled(allow_opclass) !(kw("asc") / kw("desc") / kw("nulls")) name:relation_name() {? Node::relation(name) })?
-            direction:(start:position!() kind:(kw("asc") { Kind::Asc } / enabled(!fulltext) kw("desc") { Kind::Desc }) end:position!() { Node::new(kind,vec![]).at(start,end) })?
-            nulls:(enabled(mode.postgres && allow_opclass) kw("nulls") value:(kw("first") { 1 } / kw("last") { 2 }) { value })? {
+            direction:(start:position!() kind:(kw("asc") { Kind::Asc } / kw("desc") { Kind::Desc }) end:position!() { Node::new(kind,vec![]).at(start,end) })?
+            nulls:(enabled(allow_opclass) kw("nulls") value:(kw("first") { 1 } / kw("last") { 2 }) { value })? {
                 let direction=Node::optional(direction);
-                let mut parts = vec![value.0, value.1, direction];
+                let mut parts = vec![value, direction];
                 parts.extend(class);
                 parts.extend(collation);
                 Node::new(Kind::IndexColumn, parts).value(nulls.unwrap_or(0))
             }
-        rule index_visibility() -> Node
-            = visibility:(kw("visible") { 0 } / kw("invisible") { 1 }) { Node::new(Kind::IndexVisibility,vec![]).value(visibility) }
-        rule index_option() -> Node
-            = global:(kw("global") { true } / kw("local") { false }) {
-                Node::new(Kind::IndexScope,vec![Node::new(Kind::HiddenInt,vec![]).value(u64::from(global)),Node::new(Kind::String,vec![]).text(if global { "GLOBAL" } else { "LOCAL" }.into())])
-            }
-            / kw("storing") "(" _ names:(ident() ++ ("," _)) ")" _ { Node::new(Kind::StoringColumns,names.into_iter().map(Node::name).collect()) }
-            / index_visibility()
-            / index_method()
-            / parallel_option()
-            / kw("comment") value:string() { Node::new(Kind::ColumnComment,vec![value]) }
-            / kw("block_size") ("=" _)? value:type_size() { Node::new(Kind::BlockSize,vec![value]) }
-            / kw("key_block_size") ("=" _)? type_size() { Node::missing() }
-            / kw("with") kw("rowid") { Node::missing() }
-            / kw("with") value:vector_parameter_list() { value }
-        rule fulltext_property() -> Node
-            = kind:(kw("min_token_size") { Kind::ParserMinTokenSize } / kw("max_token_size") { Kind::ParserMaxTokenSize }
-                / kw("ngram_token_size") { Kind::ParserNgramTokenSize } / kw("min_ngram_size") { Kind::ParserMinNgramSize }
-                / kw("max_ngram_size") { Kind::ParserMaxNgramSize }) "=" _ value:type_size() { Node::new(kind,vec![value]) }
-            / kind:(kw("stopword_table") { Kind::ParserStopwordTable } / kw("dict_table") { Kind::ParserDictTable }
-                / kw("quantifier_table") { Kind::ParserQuantifierTable } / kw("ik_mode") { Kind::ParserIkMode }) "=" _ value:string() { Node::new(kind,vec![value]) }
-        rule fulltext_option() -> Node
-            = kw("with") kw("parser") name:ident() { Node::new(Kind::ParserName,vec![Node::name(name)]) }
-            / kw("parser_properties") ("=" _)? "(" _ values:(fulltext_property() ++ ("," _ / "")) ")" _ { Node::new(Kind::ParserProperties,values) }
         rule index_include() -> Vec<Node>
-            = enabled(mode.postgres) kw("include") "(" _ names:(ident() ++ ("," _)) ")" _ {
+            = kw("include") "(" _ names:(ident() ++ ("," _)) ")" _ {
                 names.into_iter().map(Node::name).collect()
             }
-        rule index_kind() -> u64 = kw("unique") { 1 } / kw("spatial") { 2 } / kw("fulltext") { 3 } / kw("vector") { 6 }
-        rule index_definition(allow_constraint_partition: bool) -> Node
-            = constraint:(kw("constraint") name:ident()? { name })?
-            kind:(kind:index_kind() (enabled(kind!=6) (kw("key") / kw("index"))? / (kw("key") / kw("index"))) { kind }
-                / (kw("key") / kw("index")) { 0 }) enabled(constraint.is_none() || kind==1)
-            nnd:(enabled(kind==1) x:nulls_not_distinct() { x })?
-            name:ident()? method:(enabled(kind!=6) value:index_method() { value })? "(" _ columns:(index_column(kind==3, false) ++ ("," _)) ")" _ include:(enabled(kind==1) cols:index_include() {cols})? options:index_options(kind==3)
-            partition:(enabled(kind<2 && (constraint.is_none() || allow_constraint_partition)) value:partition_option() { value })?
-            props:(enabled(kind==1) p:constraint_property() { p })* {
+        rule index_kind() -> u64 = kw("unique") { 1 }
+        rule index_definition() -> Node
+            = constraint:(kw("constraint") name:ident() { name })? kw("unique")
+            nnd:nulls_not_distinct()? "(" _ columns:(index_column(false) ++ ("," _)) ")" _
+            include:index_include()? props:constraint_property()* {
                 let mut index = ddl::Index {
-                    kind:kind | (u64::from(nnd.unwrap_or(false)) << 3), name:name.or(constraint.flatten()).map(Node::name), table:None, columns, options, method, partition, predicate:None, include:include.unwrap_or_default(),
-                    if_not_exists:false, hints:vec![],
+                    kind:1 | (u64::from(nnd.unwrap_or(false)) << 3), name:constraint.map(Node::name), table:None, columns,
+                    method:None, predicate:None, include:include.unwrap_or_default(),
+                    if_not_exists:false,
                 }.into_node();
                 index.children.extend(props);
                 index
             }
-        rule index_options(fulltext: bool) -> Node = values:((index_option() / enabled(fulltext) value:fulltext_option() { value })*) {
-            Node::list(Kind::TableOptions,values.into_iter().filter(|value| value.kind!=Kind::Missing).collect())
-        }
         rule pg_partition_element() -> Node = check_constraint() / foreign_key()
             / name:ident() (kw("with") kw("options"))? options:pg_column_attribute()* {
                 Node::new(Kind::PgPartitionColumn,options).text(name.text).at(name.start,name.end)
@@ -3479,7 +2338,7 @@ peg::parser! {
                 if let Some(class) = class { args.push(Node::relation(class)?); }
                 Ok(Node::new(Kind::PgPartitionElement,args))
             }
-        rule pg_partition_key() -> Node = enabled(mode.postgres) kw("partition") kw("by")
+        rule pg_partition_key() -> Node = kw("partition") kw("by")
             start:position!() strategy:(kw("range") { "range".to_owned() } / kw("list") { "list".to_owned() }
                 / kw("hash") { "hash".to_owned() } / n:ident() {n.text})
             "(" _ keys:(pg_partition_column() ++ ("," _)) ")" _ end:position!() {
@@ -3501,74 +2360,12 @@ peg::parser! {
                 }
             ) end:position!() {bound.at(start,end)}
 
-        rule partition_header(sub: bool) -> ddl::Partition = kind:(kw("key") { Kind::KeyPartition } / kw("hash") { Kind::HashPartition }
-                / kw("range") columns:kw("columns")? { if columns.is_some() { Kind::RangeColumnsPartition } else { Kind::RangePartition } }
-                / kw("list") columns:kw("columns")? { if columns.is_some() { Kind::ListColumnsPartition } else { Kind::ListPartition } })
-            "(" _ start:position!() expressions:(enabled(kind==Kind::KeyPartition) names:(ident() ** ("," _)) { names.into_iter().map(Node::name).collect() }
-                / enabled(matches!(kind,Kind::RangeColumnsPartition|Kind::ListColumnsPartition)) names:(ident() ++ ("," _)) { names.into_iter().map(Node::name).collect() }
-                / enabled(matches!(kind,Kind::HashPartition|Kind::RangePartition|Kind::ListPartition)) value:expr(0) { vec![value] }) enabled(!(sub && kind==Kind::KeyPartition && expressions.is_empty())) ")" _ {?
-                let end=expressions.last().map_or(start,|expression| expression.end);
-                let hash=matches!(kind,Kind::KeyPartition|Kind::HashPartition);
-                let expression=if hash {
-                    Node::named_call(if kind==Kind::KeyPartition { Kind::PartitionKeyFunction } else { Kind::PartitionHashFunction },
-                        Node::new(Kind::Ident,vec![]).text(if kind==Kind::KeyPartition { "partition_key" } else { "partition_hash" }.into()),expressions)
-                } else { Node::new(Kind::ExprList,expressions) };
-                Ok(ddl::Partition { kind, expression, start, end, count:None, elements:None, subpartition:None, template:false })
-            }
-        rule partition_count() -> Node = kw("partitions") value:type_size() { value }
-        rule partition_options() -> (Option<Node>,Option<Node>)
-            = count:partition_count() sub:subpartition_option()? { (Some(count),sub) }
-            / sub:subpartition_option() count:partition_count()? { (count,Some(sub)) }
-            / { (None,None) }
-        rule partition_option() -> Node = kw("partition") kw("by") header:partition_header(false) options:partition_options()
-            elements:partition_elements(header.kind,options.1.as_ref().map(|sub| sub.kind))? {?
-                if matches!(header.kind,Kind::ListPartition|Kind::ListColumnsPartition) && elements.is_none() { return Err("list partitions"); }
-                let partition=ddl::Partition { count:options.0, subpartition:options.1, elements, ..header };
-                Ok(Node::new(Kind::PartitionOption,vec![partition.into_node()]))
-            }
-        rule subpartition_option() -> Node = kw("subpartition") kw("by") header:partition_header(true)
-            template:(kw("subpartition") kw("template") elements:subpartition_elements(header.kind) { elements })?
-            count:(enabled(template.is_none() && matches!(header.kind,Kind::KeyPartition|Kind::HashPartition)) kw("subpartitions") value:type_size() { value })? {
-                ddl::Partition { template:template.is_some(), elements:template, count, ..header }.into_node()
-            }
-        rule partition_elements(kind: Kind,subkind: Option<Kind>) -> Node = "(" _
-            elements:((kw("partition") value:partition_element(kind,subkind) { value }) ++ ("," _)) ")" _ {
-                Node::new(Kind::Partitions,elements)
-            }
-        rule subpartition_elements(kind: Kind) -> Node = "(" _
-            elements:((kw("subpartition") value:partition_element(kind,Some(Kind::Missing)) { value }) ++ ("," _)) ")" _ {
-                let list=match kind {
-                    Kind::KeyPartition|Kind::HashPartition => Kind::HashSubpartitions,
-                    Kind::RangePartition|Kind::RangeColumnsPartition => Kind::RangeSubpartitions,
-                    _ => Kind::ListSubpartitions,
-                };
-                Node::new(list,elements)
-            }
-        rule partition_element(kind: Kind,subkind: Option<Kind>) -> Node = name:relation_name()
-            bound:(enabled(matches!(kind,Kind::RangePartition|Kind::RangeColumnsPartition)) kw("values") kw("less") kw("than")
-                    values:("(" _ values:((kw("maxvalue") { Node::new(Kind::MaxValue,vec![]) } / expr(0)) ++ ("," _)) ")" _ { values }
-                        / kw("maxvalue") { vec![Node::new(Kind::MaxValue,vec![])] }) { (Kind::RangePartitionElement,Node::new(Kind::ExprList,values)) }
-                / enabled(matches!(kind,Kind::ListPartition|Kind::ListColumnsPartition)) kw("values") kw("in") "(" _
-                    value:(kw("default") { Node::new(Kind::Default,vec![]) } / values:expr_list(0) { Node::new(Kind::ExprList,values) }) ")" _ { (Kind::ListPartitionElement,value) }
-                / enabled(matches!(kind,Kind::KeyPartition|Kind::HashPartition)) { (Kind::HashPartitionElement,Node::missing()) })
-            engine:(kw("engine") "=" _ value:collation_name() { Node::new(Kind::Engine,vec![value]) })?
-            elements:(enabled(subkind!=Some(Kind::Missing)) values:(
-                subpartition_elements(subkind.unwrap_or(Kind::RangePartition))
-                / enabled(subkind.is_none()) value:(subpartition_elements(Kind::ListPartition)
-                    / subpartition_elements(Kind::HashPartition)) { value }) { values })? {?
-                Ok(ddl::PartitionEntry { kind:bound.0, name:Node::relation(name)?, values:bound.1, engine, subpartitions:elements }.into_node())
-            }
-        rule rename_table() -> Node = from:relation_name() kw("to") to:relation_name() {?
-            Ok(Node::new(Kind::RenameTableAction,vec![Node::relation(from)?,Node::relation(to)?]))
-        }
         rule alter_column() -> Node
-            = kw("add") kw("column")? absent:if_not_exists()? values:("(" _ values:(column_definition() ++ ("," _)) ")" _ storage:json_storage()? {
-                    let mut values=values;values.extend(storage);values
-                } / value:column_definition() { vec![value] }) { Node::new(Kind::ColumnAdd,values).value(absent.is_some() as u64) }
+            = kw("add") kw("column")? absent:if_not_exists()? value:column_definition() {
+                Node::new(Kind::ColumnAdd,vec![value]).value(absent.is_some() as u64)
+            }
             / kw("drop") kw("column")? present:if_exists()? name:column() behavior:drop_behavior() { Node::new(Kind::ColumnDrop,vec![name]).value(behavior | present.is_some() as u64) }
-            / kw("modify") kw("column")? value:column_definition() { Node::new(Kind::ColumnModify,vec![value]) }
-            / kw("change") kw("column")? name:column() value:column_definition() { Node::new(Kind::ColumnChange,vec![name,value]) }
-            / kw("rename") (kw("column") / enabled(mode.postgres)) from:ident() kw("to") to:ident() {?
+            / kw("rename") kw("column")? from:ident() kw("to") to:ident() {?
                 let (start,end)=(from.start,from.end);
                 Ok(Node::new(Kind::ColumnRename,vec![Node::column(vec![from],false,start,end)?,Node::name(to)]))
             }
@@ -3576,7 +2373,7 @@ peg::parser! {
                 Node::new(Kind::ColumnAlter,vec![name]).value(action)
             }
             / kw("alter") kw("column")? name:column() (kw("set") kw("data"))? kw("type") ty:data_type()
-                collation:(enabled(mode.postgres) at:position!() kw("collate") value:expression_collation() {
+                collation:(at:position!() kw("collate") value:expression_collation() {
                     let end = value.end;
                     value.with_kind(Kind::Collation).at(at, end)
                 })?
@@ -3586,7 +2383,7 @@ peg::parser! {
                 parts.extend(using);
                 Node::new(Kind::ColumnAlter,parts).value(1)
             }
-            / enabled(mode.postgres) kw("alter") kw("column")? name:column() expr:(
+            / kw("alter") kw("column")? name:column() expr:(
                 kw("add") identity:identity_definition() { identity }
                 / options:(kw("set") option:(kw("generated") always:identity_mode() {
                         Node::new(Kind::IdentityMode, vec![]).value(always.into())
@@ -3600,50 +2397,15 @@ peg::parser! {
             / kw("alter") kw("column")? name:column() value:(kw("set") kw("default") value:expr(0) { Node::new(Kind::ColumnDefault,vec![value]) }
                 / kw("drop") kw("default") { Node::new(Kind::Nullable,vec![]) }) { Node::new(Kind::ColumnAlter,vec![name,value]) }
         rule alter_key_definition() -> Node
-            = !kw("vector") value:index_definition(true) { value.with_kind(Kind::IndexAdd) }
-            / constraint:(kw("constraint") name:ident() { Node::name(name) })? kw("primary") kw("key") "(" _ names:(ident() ++ ("," _)) ")" _ include:index_include()? options:index_options(false) props:constraint_property()* {
-                let mut args = vec![Node::new(Kind::ColumnList,names.into_iter().map(Node::name).collect()),options,Node::optional(constraint)];
+            = value:index_definition() { value.with_kind(Kind::IndexAdd) }
+            / constraint:(kw("constraint") name:ident() { Node::name(name) })? kw("primary") kw("key") "(" _ names:(ident() ++ ("," _)) ")" _ include:index_include()? props:constraint_property()* {
+                let mut args = vec![Node::new(Kind::ColumnList,names.into_iter().map(Node::name).collect()),Node::missing(),Node::optional(constraint)];
                 if let Some(names) = include { args.push(Node::new(Kind::IndexInclude,names)); }
                 args.extend(props);
                 Node::new(Kind::PrimaryKey,args)
             }
         rule alter_index() -> Node
-            = kw("add") value:(alter_key_definition()
-                / "(" _ value:alter_key_definition() ")" _ { value }) { value }
-            / kw("drop") (kw("index") / kw("key")) name:ident() { Node::new(Kind::IndexDrop,vec![Node::name(name)]) }
-            / kw("drop") kw("primary") kw("key") { Node::new(Kind::PrimaryKeyDrop,vec![]) }
-            / kw("rename") (kw("index") / kw("key")) from:ident() kw("to") to:ident() { Node::new(Kind::IndexRename,vec![Node::name(from),Node::name(to)]) }
-            / keyword("alter") hint_slot() kw("index") name:ident() value:(
-                index_visibility()
-                / value:parallel_option() { Node::new(Kind::IndexParallel,value.into_children()) }) {
-                let (kind,flags)=(value.kind,value.value);
-                let mut children=vec![Node::name(name)];children.extend(value.into_children());
-                Node::new(kind,children).value(flags)
-            }
-        rule partition_names(spaced: bool) -> Node = names:(ident() ++ ("," _ / enabled(spaced))) !"," { Node::new(Kind::Names,names.into_iter().map(Node::name).collect()) }
-        rule alter_partition() -> Node
-            = value:partition_option() { Node::new(Kind::Repartition,value.into_children()) }
-            / kw("exchange") kw("partition") name:ident() kw("with") kw("table") table:relation_name() kw("without") kw("validation") {?
-                Ok(Node::new(Kind::PartitionExchange,vec![Node::name(name),Node::relation(table)?]))
-            }
-            / kw("add") kw("partition") start:position!()
-                values:(value:partition_elements(Kind::RangePartition,None) { value.with_kind(Kind::RangePartitions) }
-                    / partition_elements(Kind::ListPartition,None)) end:position!() {
-                Node::new(Kind::PartitionAdd,values.into_children()).at(start,end)
-            }
-            / kw("modify") kw("partition") parent:relation_name() kw("add") kw("subpartition")
-                elements:(subpartition_elements(Kind::RangePartition) / subpartition_elements(Kind::ListPartition)) {?
-                Ok(Node::new(Kind::SubpartitionAdd,vec![Node::relation(parent)?,elements]))
-            }
-            / truncate:(kw("truncate") { true } / kw("drop") { false })
-                sub:(kw("subpartition") { true } / kw("partition") { false })
-                names:(partition_names(truncate) / enabled(!truncate) "(" _ names:partition_names(false) ")" _ { names }) {
-                let kind=match (sub,truncate) {
-                    (false,false)=>Kind::PartitionDrop,(false,true)=>Kind::PartitionTruncate,
-                    (true,false)=>Kind::SubpartitionDrop,(true,true)=>Kind::SubpartitionTruncate,
-                };
-                Node::new(kind,vec![names,Node::missing()])
-            }
+            = kw("add") value:alter_key_definition() { value }
         rule pg_statistics(index: bool) -> Node
             = kw("alter") kw("column")? column:(
                 start:position!() number:sequence_number() end:position!() {
@@ -3653,12 +2415,12 @@ peg::parser! {
             ) kw("set") kw("statistics") target:(kw("default") { u64::MAX } / sequence_number()) {
                 Node::new(Kind::PgStatistics,vec![column,Node::new(Kind::HiddenInt,vec![]).value(target)]).value(index.into())
             }
-        rule pg_alter_options() -> Node = enabled(mode.postgres) reset:(kw("set") { false } / kw("reset") { true })
+        rule pg_alter_options() -> Node = reset:(kw("set") { false } / kw("reset") { true })
                 "(" _ items:(pg_relation_option() ++ ("," _)) ")" _ {
                     Node::new(Kind::PgRelationOptions, items).value(reset.into())
                 }
         rule alter_action() -> Node
-            = enabled(mode.postgres) firing:(
+            = firing:(
                 kw("disable") { sql_types::postgres::TriggerMode::Disabled }
                 / kw("enable") kw("always") { sql_types::postgres::TriggerMode::Always }
                 / kw("enable") kw("replica") { sql_types::postgres::TriggerMode::Replica }
@@ -3670,62 +2432,62 @@ peg::parser! {
             ) {
                 Node::new(Kind::AlterTriggerMode, which.1).text(firing.code().to_owned()).value(which.0.into())
             }
-            / enabled(mode.postgres) kw("set") unlogged:(kw("logged") { false } / kw("unlogged") { true }) {
+            / kw("set") unlogged:(kw("logged") { false } / kw("unlogged") { true }) {
                 Node::new(Kind::AlterPersistence, vec![]).value(unlogged.into())
             }
-            / enabled(mode.postgres) kw("set") kw("schema") dest:ident() { Node::new(Kind::SetSchema, vec![]).text(dest.text) }
-            / enabled(mode.postgres) kw("not") kw("of") { Node::new(Kind::TableOf, vec![]) }
-            / enabled(mode.postgres) kw("of") ty:relation_name() {?
+            / kw("set") kw("schema") dest:ident() { Node::new(Kind::SetSchema, vec![]).text(dest.text) }
+            / kw("not") kw("of") { Node::new(Kind::TableOf, vec![]) }
+            / kw("of") ty:relation_name() {?
                 Ok(Node::new(Kind::TableOf, vec![Node::relation(ty)?]))
             }
             / pg_alter_options()
             / add_check()
-            / enabled(mode.postgres) kw("add")
+            / kw("add")
                 constraint:(kw("constraint") name:ident() { Node::name(name) })?
                 start:position!() primary:(kw("primary") kw("key") { true } / kw("unique") { false })
                 kw("using") kw("index") index:ident() end:position!() {
                 Node::new(Kind::PgUsingIndex, constraint.into_iter().collect()).text(index.text).value(primary.into()).at(start,end)
             }
             / kw("add") value:pg_exclusion() { value }
-            / enabled(mode.postgres) kw("replica") kw("identity")
+            / kw("replica") kw("identity")
               action:(kw("default") { Node::new(Kind::PgReplicaIdentity, vec![]).text("d".into()) }
                 / kw("nothing") { Node::new(Kind::PgReplicaIdentity, vec![]).text("n".into()) }
                 / kw("full") { Node::new(Kind::PgReplicaIdentity, vec![]).text("f".into()) }
                 / kw("using") kw("index") idx:ident() {
                     Node::new(Kind::PgReplicaIdentity, vec![Node::name(idx)]).text("i".into())
                 }) { action }
-            / enabled(mode.postgres) kw("cluster") kw("on") index:ident() {
+            / kw("cluster") kw("on") index:ident() {
                 Node::name(index).with_kind(Kind::PgCluster)
             }
-            / enabled(mode.postgres) kw("set") kw("without") kw("cluster") {
+            / kw("set") kw("without") kw("cluster") {
                 Node::new(Kind::PgCluster, vec![])
             }
-            / enabled(mode.postgres) kw("set") kw("without") kw("oids") {
+            / kw("set") kw("without") kw("oids") {
                 Node::new(Kind::PgWithoutOids,vec![])
             }
-            / enabled(mode.postgres) kw("alter") kw("column")? name:ident() kw("set") storage:pg_storage() {
+            / kw("alter") kw("column")? name:ident() kw("set") storage:pg_storage() {
                 Node::new(storage.kind(),vec![storage]).text(name.text)
             }
-            / enabled(mode.postgres) action:pg_statistics(false) { action }
-            / enabled(mode.postgres) kw("alter") kw("column")? name:ident()
+            / action:pg_statistics(false) { action }
+            / kw("alter") kw("column")? name:ident()
               reset:(kw("set") { false } / kw("reset") { true })
               "(" _ items:(pg_relation_option() ++ ("," _)) ")" _ {
                 Node::new(Kind::PgAttributeOptions,items).text(name.text).value(reset.into())
             }
-            / enabled(mode.postgres) detach:kw("no")? kw("inherit") parent:relation_name() {?
+            / detach:kw("no")? kw("inherit") parent:relation_name() {?
                 Ok(Node::new(Kind::PgInheritance, vec![Node::relation(parent)?]).value(detach.is_some().into()))
             }
-            / enabled(mode.postgres) kw("owner") kw("to") name:ident() { Node::name(name).with_kind(Kind::PgOwner) }
-            / enabled(mode.postgres) kw("rename") kw("constraint") src:ident() kw("to") dest:ident() {
+            / kw("owner") kw("to") name:ident() { Node::name(name).with_kind(Kind::PgOwner) }
+            / kw("rename") kw("constraint") src:ident() kw("to") dest:ident() {
                 Node::new(Kind::RenameConstraint, vec![Node::name(src), Node::name(dest)])
             }
-            / enabled(mode.postgres) kw("alter") kw("constraint") name:ident() local:kw("no")? kw("inherit") {
+            / kw("alter") kw("constraint") name:ident() local:kw("no")? kw("inherit") {
                 Node::new(Kind::ConstraintInheritance, vec![Node::name(name)]).value(local.is_some().into())
             }
-            / enabled(mode.postgres) kw("alter") kw("constraint") name:ident() pos:position!() kw("not") kw("valid") end:position!() {
+            / kw("alter") kw("constraint") name:ident() pos:position!() kw("not") kw("valid") end:position!() {
                 Node::new(Kind::AlterConstraintProperties, vec![]).text(name.text).at(pos,end)
             }
-            / enabled(mode.postgres) kw("alter") kw("constraint") name:ident() properties:constraint_property()+ {
+            / kw("alter") kw("constraint") name:ident() properties:constraint_property()+ {
                 Node::new(Kind::AlterConstraintProperties,properties).text(name.text)
             }
             / kw("add") value:pg_not_null()
@@ -3736,49 +2498,24 @@ peg::parser! {
                 value.value(flags)
             }
             / validate_constraint()
-            / kw("drop") (kw("check") / kw("constraint")) "(" _ names:(ident() ++ ("," _)) ")" _ {
-                Node::new(Kind::CheckConstraintDrop,names.into_iter().map(Node::name).collect())
-            }
-            / kw("drop") kw("check") name:ident() { Node::new(Kind::CheckConstraintDrop,vec![Node::name(name)]) }
-            / keyword("alter") hint_slot() check_only:(kw("check") { true } / kw("constraint") { false })
-                name:ident() state:check_state() {
-                Node::new(Kind::AlterCheckConstraint,vec![Node::name(name),Node::new(state,vec![])]).value(u64::from(check_only))
-            }
-            / value:(kw("add") value:foreign_key()
-                invalid:(enabled(mode.postgres) kw("not") kw("valid") rest:constraint_property()* { rest })? {
-                    let mut key = value;
-                    if let Some(properties) = invalid {
-                        key.children.extend(properties);
-                        key = key.value(1);
-                    }
-                    key
+            / kw("add") key:foreign_key()
+              invalid:(kw("not") kw("valid") rest:constraint_property()* { rest })? {
+                let mut key = key;
+                if let Some(properties) = invalid {
+                    key.children.extend(properties);
+                    key = key.value(1);
                 }
-                / kw("drop") kw("foreign") kw("key") name:ident() { Node::new(Kind::ForeignKeyDrop,vec![Node::name(name)]) }) {
-                value
+                key
             }
             / drop_constraint()
             / alter_index()
             / alter_column()
-            / kw("force") { Node::new(Kind::TableForce,vec![]) }
-            / kw("convert") kw("to") (kw("character") / kw("char")) kw("set") !kw("default")
-                charset:charset_name() collation:(kw("collate") value:collation_name() { value })? {
-                Node::new(Kind::ConvertTableCharset,vec![charset,Node::optional(collation)])
-            }
-            / kw("rename") kw("to")? name:relation_name() {? Ok(Node::new(Kind::TableRename,vec![Node::relation(name)?])) }
-            / kw("set")? options:table_option()+ {
-                Node::new(Kind::TableOptions,options.into_iter().filter(|option| option.kind!=Kind::Missing).collect())
-            }
-            / kw("algorithm") ("=" _)? (kw("default") / kw("inplace") / kw("copy") / kw("instant")) { Node::missing() }
-            / kw("lock") ("=" _)? (kw("default") / kw("none") / kw("shared") / kw("exclusive")) { Node::missing() }
-        rule view_definition() -> Node = view_mode:(keyword("create") hint_slot() replace:(kw("or") kw("replace"))? { (false,replace.is_some()) }
-                / keyword("alter") hint_slot() { (true,false) })
-            (kw("algorithm") "=" _ (kw("undefined") / kw("merge") / kw("temptable")))?
-            definer:(kw("definer") "=" _ value:(kw("current_user") ("(" _ ")" _)? { Node::new(Kind::CurrentUser,vec![]) }
-                / account()) { Node::new(Kind::Definer,vec![value]) })? (kw("sql") kw("security") kw("definer"))?
-            temp:(enabled(mode.postgres) temporary())?
-            recursive:(enabled(mode.postgres && !view_mode.0) kw("recursive"))? kw("view") name:relation_name()
+            / kw("rename") kw("to") name:relation_name() {? Ok(Node::new(Kind::TableRename,vec![Node::relation(name)?])) }
+        rule view_definition() -> Node = kw("create") replace:(kw("or") kw("replace"))?
+            temp:(temporary())?
+            recursive:(kw("recursive"))? kw("view") name:relation_name()
             columns:("(" _ names:(ident() ++ ("," _)) ")" _ { names })?
-            options:(enabled(mode.postgres) kw("with") "(" _ items:(pg_relation_option() ++ ("," _)) ")" _ {
+            options:(kw("with") "(" _ items:(pg_relation_option() ++ ("," _)) ")" _ {
                 Node::new(Kind::PgRelationOptions, items)
             })? kw("as")
             start:position!() query:query_expression(0) end:position!()
@@ -3791,44 +2528,8 @@ peg::parser! {
                 Ok(ddl::View {
                     recursive:recursive.is_some(),
                     relation:Node::relation(name)?, columns:columns.into_iter().map(Node::name).collect(),
-                    temporary:temp.is_some(), options, query:query.at(start,end), definer, replace:view_mode.1, alter:view_mode.0, check:check.unwrap_or(0),
+                    temporary:temp.is_some(), options, query:query.at(start,end), definer:None, replace:replace.is_some(), alter:false, check:check.unwrap_or(0),
                 }.into_node())
-            }
-        rule outline_query_end(start: usize, end: usize) -> usize = #{|input: &[u8], pos| {
-            let mut tokens = crate::prefix::Tokens::new(&input[start..end], mode);
-            let mut last = 0;
-            loop {
-                match tokens.next() {
-                    Ok(Some(token)) => last = token.end,
-                    Ok(None) => break peg::RuleResult::Matched(pos, start + last),
-                    Err(()) => break peg::RuleResult::Failed,
-                }
-            }
-        }}
-        rule outline_query() -> Node = start:position!() query:(select(0) / insert() / update() / delete())
-            end:position!() end:outline_query_end(start,end) {
-            query.at(start,end)
-        }
-        rule outline_body() -> ddl::OutlineBody
-            = statement:outline_query() target:(kw("to") query:outline_query() { query })? {
-                ddl::OutlineBody::Statement { statement,target }
-            }
-        rule outline_definition() -> Node
-            = keyword("create") hint_slot() replace:(kw("or") kw("replace"))? format:kw("format")?
-                kw("outline") name:ident() kw("on") body:(outline_body()
-                    / value:string() kw("using") keyword("hint") hint_gap() start:position!() hints:hints() end:position!() {
-                        ddl::OutlineBody::SqlId { value,hint:Node::new(Kind::Hints,hints).at(start,end) }
-                    }) {?
-                Ok(ddl::Outline { kind:Kind::CreateOutline,relation:Node::relation(vec![name])?,
-                    body:Some(body),format:format.is_some(),replace:replace.is_some() }.into_node())
-            }
-            / kw("alter") format:kw("format")? kw("outline") name:ident() kw("add") body:outline_body() {?
-                Ok(ddl::Outline { kind:Kind::AlterOutline,relation:Node::relation(vec![name])?,
-                    body:Some(body),format:format.is_some(),replace:false }.into_node())
-            }
-            / kw("drop") format:kw("format")? kw("outline") name:relation_name() {?
-                Ok(ddl::Outline { kind:Kind::DropOutline,relation:Node::relation(name)?,
-                    body:None,format:format.is_some(),replace:false }.into_node())
             }
         rule operator_name() -> Node
             = schema:(s:qualified_ident() "." _ {s})? start:position!()
@@ -3903,9 +2604,6 @@ peg::parser! {
                 Node::new(Kind::CompositeAction, vec![action]).value(behavior)
             }
 
-        rule output_parameter(allow_column: bool) -> Node
-            = name:ident() ty:function_type(allow_column) { Node::new(Kind::FunctionArgument,vec![ty,Node::name(name)]).value(1) }
-
         rule input_parameter() -> Node
             = variadic:kw("variadic")? arg:sql_argument(true) default:((kw("default") / "=" _) value:expr(0) { value })? {
                 let mut arg = arg;
@@ -3919,7 +2617,7 @@ peg::parser! {
 
         // Parse the statement separately so $n belongs to the routine.
         rule standard_sql_body() -> Node
-            = kw("begin") kw("atomic") start:position!() source:$(write_statement() / select(0)) end:position!() ";" _ kw("end") {
+            = kw("begin") kw("atomic") (";" _)* start:position!() source:$(write_statement() / select(0)) end:position!() (";" _)+ kw("end") {
                 Node::new(Kind::String, vec![]).bytes(source.to_vec()).value(2).at(start,end)
             }
             / kw("return") value:$(expr(0)) {
@@ -3970,10 +2668,10 @@ peg::parser! {
         pub rule fragment_statement() -> crate::fragment::Statement
             = _ (select_statement() / explain()) { crate::fragment::Statement::Query }
             / _ value:write_statement() {
-                if value.children.iter().any(|child| child.kind == Kind::Returning) { crate::fragment::Statement::Returning }
+                if value.has_returning() { crate::fragment::Statement::Returning }
                 else { crate::fragment::Statement::Command }
             }
-            / _ (ddl() / pg_set_constraints() / pg_maintenance()) { crate::fragment::Statement::Command }
+            / _ (ddl() / pg_set_constraints() / pg_maintenance() / pg_setting()) { crate::fragment::Statement::Command }
 
         rule sql_body() -> Node = string()
 
@@ -4008,11 +2706,11 @@ peg::parser! {
             = kw("language") name:qualified_ident() { Node::name(name) }
         rule language_name(word: &'static str) -> ()
             = kw(word)
-            / enabled(mode.postgres) name:string() {?
+            / name:string() {?
                 if name.as_text() == word.as_bytes() { Ok(()) } else { Err("language name") }
             }
         rule on_commit() -> u64
-            = enabled(mode.postgres) kw("on") kw("commit") action:(
+            = kw("on") kw("commit") action:(
                 kw("drop") { 1 } / kw("delete") kw("rows") { 2 } / kw("preserve") kw("rows") { 3 }
             ) { action }
 
@@ -4033,7 +2731,6 @@ peg::parser! {
             / kw("immutable") { (2,None) }
             / kw("cost") cost:number() { (11, Some(cost)) }
             / definer:trigger_security() { (if definer { 18 } else { 19 }, None) }
-            / kw("set") kw("client_min_messages") ("=" _ / kw("to")) kw("error") { (20, None) }
             / kw("set") setting:parameter_assignment() { (15, Some(setting)) }
             / kw("leakproof") { (12, None) }
             / kw("not") kw("leakproof") { (17, None) }
@@ -4164,7 +2861,7 @@ peg::parser! {
             / offset:position!() with_clause(0)? kw("select")
               dest:(into:block_into() (item(0) ++ ("," _)) { into }
                   / (item(0) ++ ("," _)) into:block_into() { into })
-              block_from()? (kw("order") kw("by") (order_item(0) ++ ("," _)))? limit()? lock()?
+              block_from()? (kw("order") kw("by") (order_item(0) ++ ("," _)))? select_limit(0)? lock()?
               sql:captured(offset) {
                 // PL accepts INTO on either side of the select list. Keep
                 // SQL token positions relative to the original statement.
@@ -4327,7 +3024,7 @@ peg::parser! {
             = kw("select") kw("new") "." _ "*" _
             / kw("values") "(" _ kw("new") "." _ "*" _ ")" _
         rule ddl() -> Node
-            = enabled(mode.postgres) kw("create") kw("aggregate") name:expression_name()
+            = kw("create") kw("aggregate") name:expression_name()
               input:aggregate_signature()?
               "(" _ options:(aggregate_option() ++ ("," _)) ")" _ {?
                 let mut args = vec![Node::relation(name)?];
@@ -4335,40 +3032,40 @@ peg::parser! {
                 args.extend(options);
                 Ok(Node::new(Kind::PgSupportCreate, args).text("aggregate".into()))
             }
-            / enabled(mode.postgres) kw("alter") kw("aggregate") name:expression_name()
+            / kw("alter") kw("aggregate") name:expression_name()
               input:aggregate_signature() kw("rename") kw("to") dest:ident() {?
                 let mut args = vec![Node::relation(name)?, Node::name(dest)];
                 args.extend(input);
                 Ok(Node::new(Kind::PgSupportMove, args).text("aggregate".into()))
             }
-            / enabled(mode.postgres) kw("create") kind:text_search_kind() name:relation_name()
+            / kw("create") kind:text_search_kind() name:relation_name()
               "(" _ opts:(support_option() ++ ("," _)) ")" _ {?
                 let mut args = vec![Node::relation(name)?];
                 args.extend(opts);
                 Ok(Node::new(Kind::PgSupportCreate, args).text(kind))
             }
-            / enabled(mode.postgres) kw("create") kw("conversion") name:relation_name()
+            / kw("create") kw("conversion") name:relation_name()
               kw("for") from:string() kw("to") to:string() kw("from") proc:relation_name() {?
                 Ok(Node::new(Kind::PgSupportCreate, vec![Node::relation(name)?, from, to,
                     Node::relation(proc)?]).text("conversion".into()))
             }
-            / enabled(mode.postgres) kw("alter") kind:support_kind() name:relation_name()
+            / kw("alter") kind:support_kind() name:relation_name()
               kw("set") kw("schema") ns:ident() {?
                 Ok(Node::new(Kind::PgSupportMove, vec![Node::relation(name)?, Node::name(ns)]).text(kind))
             }
-            / enabled(mode.postgres) kw("drop") kind:(support_kind()
+            / kw("drop") kind:(support_kind()
                 / kw("language") { "language".into() } / kw("collation") { "collation".into() }
                 / kw("access") kw("method") { "access method".into() })
               optional:if_exists()? name:relation_name() behavior:drop_behavior() {?
                 Ok(Node::new(Kind::PgSupportDrop, vec![Node::relation(name)?]).text(kind)
                     .value(behavior | (u64::from(optional.is_some()) << 2)))
             }
-            / enabled(mode.postgres) kw("create") kw("rule") name:ident() kw("as")
+            / kw("create") kw("rule") name:ident() kw("as")
               kw("on") kw("update") kw("to") view:relation_name() kw("where") condition:expr(0)
               kw("do") kw("instead") kw("nothing") {?
                 Ok(Node::new(Kind::PgRule, vec![Node::relation(view)?, condition]).text(name.text).value(13))
             }
-            / enabled(mode.postgres) kw("create") replace:(kw("or") kw("replace"))? kw("rule") name:ident() kw("as")
+            / kw("create") replace:(kw("or") kw("replace"))? kw("rule") name:ident() kw("as")
               kw("on") event:(kw("insert") {Kind::Insert} / kw("update") {Kind::Update} / kw("delete") {Kind::Delete})
               kw("to") table:relation_name() condition:(kw("where") filter:expr(0) {filter})?
               kw("do") instead:(kw("instead") {true} / kw("also")? {false})
@@ -4379,7 +3076,7 @@ peg::parser! {
                 fields.extend(actions);
                 Ok(Node::new(Kind::PgRule, fields).text(name.text).value(32 | u64::from(instead) | (u64::from(replace.is_some()) << 1)))
             }
-            / enabled(mode.postgres) kw("create") replace:(kw("or") kw("replace"))? kw("rule") name:ident() kw("as")
+            / kw("create") replace:(kw("or") kw("replace"))? kw("rule") name:ident() kw("as")
               kw("on") event:(kw("insert") { Kind::Insert } / kw("update") { Kind::Update } / kw("delete") { Kind::Delete })
               kw("to") view:relation_name() condition:(kw("where") expr:expr(0) {expr})?
               kw("do") instead:(kw("instead") {true} / kw("also")? {false})
@@ -4409,7 +3106,7 @@ peg::parser! {
                     Node::optional(condition), Node::optional(output)]).text(name.text).value(u64::from(instead) | (u64::from(rewrite) << 1) | (u64::from(select) << 2)
                         | (u64::from(replace.is_some()) << 3)))
             }
-            / enabled(mode.postgres) kw("create") kw("rule") name:ident() kw("as")
+            / kw("create") kw("rule") name:ident() kw("as")
               kw("on") kw("delete") kw("to") view:relation_name() kw("do") kw("also")?
               kw("delete") kw("from") target:relation_name() kw("where") column:name() "=" _ rhs:expr(0) {?
                 if column.len() > 2 || (column.len() == 2 && column[0].text != target.last().unwrap().text) {
@@ -4420,7 +3117,7 @@ peg::parser! {
                 let field = Node::name(column.into_iter().last().unwrap());
                 Ok(Node::new(Kind::PgRule, vec![Node::relation(view)?, Node::relation(target)?, field, rhs]).text(name.text).value(20))
             }
-            / enabled(mode.postgres) kw("create") kw("rule") name:ident() kw("as")
+            / kw("create") kw("rule") name:ident() kw("as")
               kw("on") kw("insert") kw("to") view:relation_name() kw("do") kw("instead")
               kw("insert") kw("into") target:relation_name()
               row:(rule_new_row() { vec![] } / kw("values") "(" _ items:expr_list(0) ")" _ { items }) {?
@@ -4428,12 +3125,12 @@ peg::parser! {
                 parts.extend(row);
                 Ok(Node::new(Kind::PgRule, parts).text(name.text))
             }
-            / enabled(mode.postgres) kw("create") kw("rule") name:ident() kw("as")
+            / kw("create") kw("rule") name:ident() kw("as")
               kw("on") kw("update") kw("to") view:relation_name() kw("do") kw("also")?
               kw("insert") kw("into") target:relation_name() rule_new_row() {?
                 Ok(Node::new(Kind::PgRule, vec![Node::relation(view)?, Node::relation(target)?]).text(name.text).value(1))
             }
-            / enabled(mode.postgres) kw("create") kw("rule") name:ident() kw("as")
+            / kw("create") kw("rule") name:ident() kw("as")
               kw("on") update:(kw("update") {true} / kw("insert") {false}) kw("to") view:relation_name()
               kw("do") kw("also")? kw("insert") kw("into") target:relation_name()
               kw("values") "(" _ items:expr_list(0) ")" _ {?
@@ -4441,11 +3138,11 @@ peg::parser! {
                 parts.extend(items);
                 Ok(Node::new(Kind::PgRule, parts).text(name.text).value(4 | u64::from(update)))
             }
-            / enabled(mode.postgres) kw("drop") kw("rule") optional:if_exists()? name:ident() kw("on") view:relation_name() behavior:drop_behavior() {?
+            / kw("drop") kw("rule") optional:if_exists()? name:ident() kw("on") view:relation_name() behavior:drop_behavior() {?
                 Ok(Node::new(Kind::PgRule, vec![Node::relation(view)?]).text(name.text)
                     .value((u64::from(optional.is_some()) << 1) | (behavior << 5)))
             }
-            / enabled(mode.postgres) kw("do") spec:(
+            / kw("do") spec:(
                 lang:language_clause() body:sql_body() { (body, Some(lang)) }
                 / body:sql_body() lang:language_clause()? { (body, lang) }
             ) {
@@ -4454,7 +3151,7 @@ peg::parser! {
                 body.with_kind(Kind::PgDo)
             }
             / view_definition()
-            / enabled(mode.postgres) kw("create") replace:(kw("or") kw("replace"))? kw("function")
+            / kw("create") replace:(kw("or") kw("replace"))? kw("function")
                 name:relation_name() "(" _ ")" _ kw("returns") kw("trigger")
                 options:(
                     kw("language") language:(name:qualified_ident() { Node::name(name) } / string()) { (Some(language), None, None) }
@@ -4481,7 +3178,7 @@ peg::parser! {
                 if native { fields.extend(symbol); } else { fields.push(language); }
                 Ok(Node::new(Kind::CreateTriggerFunction, fields).value(flags))
             }
-            / enabled(mode.postgres) kw("create") replace:(kw("or") kw("replace"))? constraint:kw("constraint")? kw("trigger") name:ident()
+            / kw("create") replace:(kw("or") kw("replace"))? constraint:kw("constraint")? kw("trigger") name:ident()
                 timing:(kw("before") {2} / kw("after") {0} / kw("instead") kw("of") {64})
                 events:(trigger_event() ++ kw("or"))
                 kw("on") table:relation_name()
@@ -4519,27 +3216,27 @@ peg::parser! {
                 if replace.is_some() { kind |= crate::ddl::TRIGGER_REPLACE; }
                 Ok(Node::new(Kind::CreateStatementTrigger, children).value(kind))
             }
-            / enabled(mode.postgres) kw("alter") kw("trigger") name:ident() kw("on") table:relation_name()
+            / kw("alter") kw("trigger") name:ident() kw("on") table:relation_name()
                 kw("rename") kw("to") dest:ident() {?
                 Ok(Node::new(Kind::RenameTrigger, vec![Node::name(name), Node::relation(table)?, Node::name(dest)]))
             }
-            / enabled(mode.postgres) kw("drop") kw("trigger") exists:if_exists()? name:ident()
+            / kw("drop") kw("trigger") exists:if_exists()? name:ident()
                 kw("on") table:relation_name() behavior:drop_behavior() {?
                 let mut args = vec![Node::name(name),Node::relation(table)?];
                 args.extend(exists);
                 Ok(Node::new(Kind::DropStatementTrigger,args).value(behavior))
             }
-            / enabled(mode.postgres) kw("alter") kw("sequence") exists:if_exists()? name:relation_name()
+            / kw("alter") kw("sequence") exists:if_exists()? name:relation_name()
                 options:(sequence_type() / sequence_owner() / sequence_option() / sequence_restart())+ {?
                     let mut args = vec![Node::relation(name)?];
                     args.extend(options);
                     Ok(Node::new(Kind::AlterSequence,args).value(exists.is_some().into()))
                 }
-            / enabled(mode.postgres) kw("alter") kw("sequence")
+            / kw("alter") kw("sequence")
                 name:relation_name() kw("set") unlogged:(kw("logged") { false } / kw("unlogged") { true }) {?
                 Ok(Node::new(Kind::AlterPersistence,vec![Node::relation(name)?]).value(unlogged.into()))
             }
-            / enabled(mode.postgres) kw("alter") kw("table") kw("only")? parent:relation_name()
+            / kw("alter") kw("table") kw("only")? parent:relation_name()
                 command:(kw("attach") kw("partition") child:relation_name() bound:pg_partition_bound() { (child,Some(bound),0) }
                     / kw("detach") kw("partition") child:relation_name()
                         mode:(kw("concurrently") { 1 } / kw("finalize") { 2 })? { (child,None,mode.unwrap_or(0)) }) {?
@@ -4548,13 +3245,13 @@ peg::parser! {
                 nodes.extend(bound);
                 Ok(Node::new(Kind::AlterPartitionMembership,nodes).value(mode))
             }
-            / enabled(mode.postgres) kw("create") kw("table") table:relation_name() kw("of") ty:relation_name()
+            / kw("create") kw("table") table:relation_name() kw("of") ty:relation_name()
                 options:("(" _ elements:(pg_partition_element() ** ("," _)) ")" _ { elements })? {?
                 let mut nodes = vec![Node::relation(table)?, Node::relation(ty)?];
                 nodes.extend(options.unwrap_or_default());
                 Ok(Node::new(Kind::CreateTypedTable, nodes))
             }
-            / enabled(mode.postgres) kw("create") temporary:temporary()? unlogged:kw("unlogged")? kw("table") child:relation_name() kw("partition") kw("of")
+            / kw("create") temporary:temporary()? unlogged:kw("unlogged")? kw("table") child:relation_name() kw("partition") kw("of")
                 parent:relation_name() options:("(" _ elements:(pg_partition_element() ** ("," _)) ")" _ {elements})?
                 bound:pg_partition_bound() key:pg_partition_key()? storage:pg_relation_options()? action:on_commit()? {?
                 let mut nodes=vec![Node::relation(child)?,Node::relation(parent)?,bound,Node::optional(key)];
@@ -4563,19 +3260,19 @@ peg::parser! {
                 nodes.extend(options.unwrap_or_default());
                 Ok(Node::new(Kind::CreatePartition,nodes).value(u64::from(unlogged.is_some()) | (action.unwrap_or(0) << 1)))
             }
-            / enabled(mode.postgres) kw("comment") kw("on") kw("function")
+            / kw("comment") kw("on") kw("function")
                 target:pg_function_reference(Kind::FunctionPrivilegeObject) kw("is")
                 comment:(value:string() {Some(value)} / kw("null") {None}) {
                 Node::new(Kind::CommentFunction, vec![target, Node::optional(comment)])
             }
-            / enabled(mode.postgres) kw("comment") kw("on") kw("aggregate")
+            / kw("comment") kw("on") kw("aggregate")
                 name:expression_name() input:aggregate_signature() kw("is")
                 comment:(value:string() {value} / kw("null") {Node::missing()}) {?
                     let mut args = vec![Node::relation(name)?, comment];
                     args.extend(input);
                     Ok(Node::new(Kind::PgAggregateComment, args).text("aggregate".into()))
                 }
-            / enabled(mode.postgres) kw("comment") kw("on")
+            / kw("comment") kw("on")
                 target:(kw("constraint") constraint:ident() kw("on") domain:(kw("domain") &relation_name() !kw("is"))? {
                         (if domain.is_some() { 5 } else { 3 }, Some(Node::name(constraint)))
                     }
@@ -4593,13 +3290,13 @@ peg::parser! {
                 nodes.extend(comment);
                 Ok(Node::new(Kind::CommentRelation,nodes).value(target.0))
             }
-            / enabled(mode.postgres) kw("create") kw("cast")
+            / kw("create") kw("cast")
                 "(" _ source:data_type() kw("as") target:data_type() ")" _
                 binary:(kw("with") kw("inout") { false } / kw("without") kw("function") { true })
                 context:(kw("as") kw("assignment") {1} / kw("as") kw("implicit") {2} / {0}) {
                 Node::new(Kind::CreateCast, vec![source,target]).value(context | (u64::from(binary) << 2))
             }
-            / enabled(mode.postgres) kw("create") kw("cast")
+            / kw("create") kw("cast")
                 "(" _ source:data_type() kw("as") target:data_type() ")" _
                 kw("with") kw("function") name:expression_name()
                 signature:("(" _ args:(data_type() ** ("," _)) ")" _ { Node::new(Kind::ExprList, args) })?
@@ -4608,18 +3305,18 @@ peg::parser! {
                 args.extend(signature);
                 Ok(Node::new(Kind::CreateCast, args).value(context))
             }
-            / enabled(mode.postgres) kw("drop") kw("cast") exists:if_exists()?
+            / kw("drop") kw("cast") exists:if_exists()?
                 "(" _ source:data_type() kw("as") target:data_type() ")" _ behavior:drop_behavior() {
                 let mut args = vec![source, target];
                 args.extend(exists);
                 Node::new(Kind::DropCast, args).value(behavior)
             }
-            / enabled(mode.postgres) kw("alter") kw("table") name:relation_name()
+            / kw("alter") kw("table") name:relation_name()
                 action:(kw("enable") { 1 } / kw("disable") { 0 } / kw("force") { 3 } / kw("no") kw("force") { 2 })
                 kw("row") kw("level") kw("security") {?
                 Ok(Node::new(Kind::RowSecurity, vec![Node::relation(name)?]).value(action))
             }
-            / enabled(mode.postgres) kw("create") kw("policy") name:ident() kw("on") table:relation_name()
+            / kw("create") kw("policy") name:ident() kw("on") table:relation_name()
                 policy_mode:(kw("as") kind:(kw("permissive") { 0 } / kw("restrictive") { 1 }) { kind })?
                 command:(kw("for") cmd:(kw("all") { 0 } / kw("select") { 1 } / kw("update") { 2 }
                     / kw("insert") { 3 } / kw("delete") { 4 }) { cmd })?
@@ -4629,24 +3326,24 @@ peg::parser! {
                 Ok(Node::new(Kind::CreatePolicy, vec![Node::relation(table)?, Node::name(name),
                     Node::new(Kind::Users, roles.unwrap_or_default()), Node::optional(using), Node::optional(check)]).value(command.unwrap_or(0) | (policy_mode.unwrap_or(0) << 3)))
             }
-            / enabled(mode.postgres) kw("drop") kw("policy") name:ident() kw("on") table:relation_name() {?
+            / kw("drop") kw("policy") name:ident() kw("on") table:relation_name() {?
                 Ok(Node::new(Kind::DropPolicy, vec![Node::relation(table)?, Node::name(name)]))
             }
-            / enabled(mode.postgres) kw("create") kw("operator") kw("family") name:relation_name() kw("using") method:ident() {?
+            / kw("create") kw("operator") kw("family") name:relation_name() kw("using") method:ident() {?
                 Ok(Node::new(Kind::CreateOperatorFamily, vec![Node::relation(name)?, Node::name(method)]))
             }
-            / enabled(mode.postgres) kw("alter") kw("operator") kw("family") name:relation_name() kw("using") method:ident()
+            / kw("alter") kw("operator") kw("family") name:relation_name() kw("using") method:ident()
                 kw("add") members:(operator_member() ++ ("," _)) {?
                 let mut args = vec![Node::relation(name)?, Node::name(method)];
                 if members.iter().any(|m| m.children.len() < 3) { return Err("operator argument types"); }
                 args.extend(members);
                 Ok(Node::new(Kind::AddOperatorFamily, args))
             }
-            / enabled(mode.postgres) kw("alter") kw("operator") kw("family") name:relation_name() kw("using") method:ident()
+            / kw("alter") kw("operator") kw("family") name:relation_name() kw("using") method:ident()
                 kw("drop") kw("operator") number:sequence_number() "(" _ left:data_type() "," _ right:data_type() ")" _ {?
                 Ok(Node::new(Kind::DropFamilyOperator, vec![Node::relation(name)?, Node::name(method), left, right]).value(number))
             }
-            / enabled(mode.postgres) kw("create") kw("operator") kw("class") name:relation_name() default:kw("default")?
+            / kw("create") kw("operator") kw("class") name:relation_name() default:kw("default")?
                 kw("for") kw("type") input:data_type() kw("using") method:ident()
                 family:(kw("family") family:relation_name() { family })?
                 kw("as") members:(operator_member() ++ ("," _)) {?
@@ -4655,12 +3352,12 @@ peg::parser! {
                 args.extend(members);
                 Ok(Node::new(Kind::CreateOperatorClass,args).value(default.is_some().into()))
             }
-            / enabled(mode.postgres) kw("alter") kw("operator")
+            / kw("alter") kw("operator")
                 kind:(kw("class") {Kind::TransferOperatorClass} / kw("family") {Kind::TransferOperatorFamily})
                 name:relation_name() kw("using") method:ident() kw("set") kw("schema") dest:ident() {?
                 Ok(Node::new(kind, vec![Node::relation(name)?,Node::name(method),Node::name(dest)]))
             }
-            / enabled(mode.postgres) kw("create") kw("operator") name:operator_name()
+            / kw("create") kw("operator") name:operator_name()
                 "(" _ properties:(operator_property() ++ ("," _)) ")" _ {?
                 let mut args = [None, None, None, None, None, None, None, None];
                 for (index, node) in properties {
@@ -4673,27 +3370,27 @@ peg::parser! {
                 let flags = u64::from(commutator.is_some()) | (u64::from(merges.is_some()) << 1);
                 Ok(Node::new(Kind::CreateOperator, vec![name, Node::optional(left), right, proc, Node::optional(negator), Node::optional(restrict)]).value(flags))
             }
-            / enabled(mode.postgres) kw("alter") kw("operator") name:operator_name()
+            / kw("alter") kw("operator") name:operator_name()
                 "(" _ left:data_type() "," _ right:data_type() ")" _ kw("set") kw("schema") dest:ident() {
                 Node::new(Kind::TransferOperator, vec![name,left,right,Node::name(dest)])
             }
-            / enabled(mode.postgres) kw("drop") kw("operator") optional:if_exists()? name:operator_name()
+            / kw("drop") kw("operator") optional:if_exists()? name:operator_name()
                 "(" _ left:(kw("none") { Node::missing() } / data_type())
                 right:("," _ right:data_type() { right } / pos:position!() &")" { Node::missing().at(pos,pos) })
                 ")" _ behavior:drop_behavior() {
                 Node::new(Kind::DropOperator, vec![name,left,right]).value(behavior | (u64::from(optional.is_some()) << 2))
             }
-            / enabled(mode.postgres) kw("drop") kw("operator")
+            / kw("drop") kw("operator")
                 kind:(kw("class") {Kind::DropOperatorClass} / kw("family") {Kind::DropOperatorFamily})
                 exists:if_exists()? name:relation_name() kw("using") method:ident() behavior:drop_behavior() {?
                 let mut args = vec![Node::relation(name)?, Node::name(method)];
                 args.extend(exists);
                 Ok(Node::new(kind,args).value(behavior))
             }
-            / enabled(mode.postgres) kw("call") name:relation_name() "(" _ args:(expr(0) ** ("," _)) ")" _ {?
+            / kw("call") name:relation_name() "(" _ args:(expr(0) ** ("," _)) ")" _ {?
                 Ok(Node::new(Kind::PgCall, vec![Node::relation(name)?, Node::new(Kind::ExprList,args)]))
             }
-            / enabled(mode.postgres) kw("create") replace:(kw("or") kw("replace"))? kw("procedure") name:relation_name()
+            / kw("create") replace:(kw("or") kw("replace"))? kw("procedure") name:relation_name()
               "(" _ args:(input_parameter() ** ("," _)) ")" _
               definition:(kw("as") body:sql_body() plpgsql:procedure_language() { (body, plpgsql) }
                   / plpgsql:procedure_language() kw("as") body:sql_body() { (body, plpgsql) }) {?
@@ -4702,7 +3399,7 @@ peg::parser! {
                 Ok(Node::new(Kind::CreateSqlFunction, vec![Node::relation(name)?, Node::new(Kind::ExprList,args),
                     Node::missing(), body]).value(flags).text("procedure".into()))
             }
-            / enabled(mode.postgres) kw("create") replace:(kw("or") kw("replace"))? kw("function") name:relation_name()
+            / kw("create") replace:(kw("or") kw("replace"))? kw("function") name:relation_name()
                 "(" _ args:((arg_mode:(kw("out") {1} / kw("inout") {3}) arg:sql_argument(true) {
                     let mut arg = arg;
                     if arg.children.len() == 1 { arg.children.push(Node::missing()); }
@@ -4737,7 +3434,6 @@ peg::parser! {
                 let mut leakproof = None;
                 let mut window = false;
                 let mut security_definer = None;
-                let mut errors_only = false;
                 let mut settings = Vec::new();
                 let (mut language, mut body, mut volatility, mut strict) = (None, None, None, None);
                 let mut handler = None;
@@ -4756,7 +3452,6 @@ peg::parser! {
                         15 => settings.extend(value),
                         16 if !window => window = true,
                         18 | 19 if security_definer.is_none() => security_definer = Some(key == 18),
-                        20 => errors_only = true,
                         _ => return Err("conflicting or redundant options"),
                     }
                 }
@@ -4774,17 +3469,16 @@ peg::parser! {
                 children.extend(cost);
                 children.extend(settings);
                 let flags = mode | u64::from(leakproof.unwrap_or(false)) << 9 | parallel << 10
-                    | u64::from(window) << 12 | u64::from(security_definer.unwrap_or(false)) << 13
-                    | u64::from(errors_only) << 14;
+                    | u64::from(window) << 12 | u64::from(security_definer.unwrap_or(false)) << 13;
                 Ok(Node::new(Kind::CreateSqlFunction, children).value(flags))
             }
-            / enabled(mode.postgres) kw("alter") kw("function") target:pg_function_reference(Kind::AlterSqlFunction)
+            / kw("alter") kw("function") target:pg_function_reference(Kind::AlterSqlFunction)
                 kw("owner") kw("to") owner:ident() {
                 let mut target = target;
                 target.children.push(Node::name(owner).with_kind(Kind::PgOwner));
                 target.value(3)
             }
-            / enabled(mode.postgres) kw("alter") kw("function") name:relation_name()
+            / kw("alter") kw("function") name:relation_name()
                 "(" _ args:(sql_argument(true) ** ("," _)) ")" _
                 action:(strict:function_strictness() { (u64::from(strict), None) }
                     / kw("set") kw("schema") dest:ident() { (2, Some(Node::name(dest))) }
@@ -4792,12 +3486,13 @@ peg::parser! {
                     / definer:trigger_security() { (4 + u64::from(definer), None) }
                     / kw("immutable") { (6, None) }
                     / kw("stable") { (7, None) }
-                    / kw("volatile") { (8, None) }) {?
+                    / kw("volatile") { (8, None) }
+                    / action:parameter_action() { (9, Some(action)) }) {?
                 let mut nodes = vec![Node::relation(name)?, Node::new(Kind::ExprList,args)];
                 nodes.extend(action.1);
                 Ok(Node::new(Kind::AlterSqlFunction, nodes).value(action.0))
             }
-            / enabled(mode.postgres) kw("alter") kw("type") name:relation_name()
+            / kw("alter") kw("type") name:relation_name()
                 kw("add") kw("value") absent:if_not_exists()? label:string()
                 place:(after:(kw("before") { false } / kw("after") { true }) neighbor:string() { (after, neighbor) })? {?
                 let mut children = vec![Node::relation(name)?, label];
@@ -4808,22 +3503,22 @@ peg::parser! {
                 }
                 Ok(Node::new(Kind::AddEnumValue, children).value(flags))
             }
-            / enabled(mode.postgres) kw("alter") kw("type") name:relation_name()
+            / kw("alter") kw("type") name:relation_name()
                 kw("rename") kw("value") old:string() kw("to") new:string() {?
                 Ok(Node::new(Kind::RenameEnumValue, vec![Node::relation(name)?, old, new]))
             }
-            / enabled(mode.postgres) kw("alter") kind:(kw("type") { Kind::RenameType } / kw("domain") { Kind::RenameDomain })
+            / kw("alter") kind:(kw("type") { Kind::RenameType } / kw("domain") { Kind::RenameDomain })
                 name:relation_name() kw("rename") kw("to") dest:ident() {?
                 Ok(Node::new(kind, vec![Node::relation(name)?, Node::name(dest)]))
             }
-            / enabled(mode.postgres) kw("alter") kw("type") name:relation_name() kw("owner") kw("to") dest:ident() {?
+            / kw("alter") kw("type") name:relation_name() kw("owner") kw("to") dest:ident() {?
                 Ok(Node::new(Kind::TypeOwner, vec![Node::relation(name)?, Node::name(dest)]))
             }
-            / enabled(mode.postgres) kw("alter") kind:(kw("type") { Kind::MoveComposite } / kw("domain") { Kind::MoveDomain })
+            / kw("alter") kind:(kw("type") { Kind::MoveComposite } / kw("domain") { Kind::MoveDomain })
                 name:relation_name() kw("set") kw("schema") dest:ident() {?
                 Ok(Node::new(kind, vec![Node::relation(name)?, Node::name(dest)]))
             }
-            / enabled(mode.postgres) kw("drop") kind:(kw("function") { "function" }
+            / kw("drop") kind:(kw("function") { "function" }
                 / kw("procedure") { "procedure" } / kw("routine") { "routine" }
                 / kw("aggregate") { "aggregate" }) exists:if_exists()?
               targets:((enabled(kind == "aggregate") name:expression_name() input:aggregate_signature() {?
@@ -4844,7 +3539,7 @@ peg::parser! {
                 }).collect();
                 Node::new(Kind::DropSqlFunction, targets).value(behavior)
             }
-            / enabled(mode.postgres) kw("alter") kw("domain") name:relation_name()
+            / kw("alter") kw("domain") name:relation_name()
                 change:(domain_add_check() / validate_constraint() / drop_constraint()
                     / kw("rename") kw("constraint") src:ident() kw("to") dest:ident() {
                         Node::new(Kind::RenameConstraint, vec![Node::name(src), Node::name(dest)])
@@ -4860,7 +3555,7 @@ peg::parser! {
                     }) {?
                 Ok(Node::new(Kind::AlterDomain, vec![Node::relation(name)?, change]))
             }
-            / enabled(mode.postgres) kw("create") kw("domain") name:relation_name() kw("as")?
+            / kw("create") kw("domain") name:relation_name() kw("as")?
                 start:position!() base:data_type() end:position!()
                 collation:(kw("collate") start:position!() value:expression_collation() end:position!() {
                     value.with_kind(Kind::Collation).at(start,end)
@@ -4870,30 +3565,30 @@ peg::parser! {
                 children.extend(attrs);
                 Ok(Node::new(Kind::CreateDomain, children))
             }
-            / enabled(mode.postgres) kw("drop") kind:(kw("type") { Kind::DropType } / kw("domain") { Kind::DropDomain })
+            / kw("drop") kind:(kw("type") { Kind::DropType } / kw("domain") { Kind::DropDomain })
                 exists:if_exists()? names:(relation_name() ++ ("," _)) behavior:drop_behavior() {?
                 let targets = names.into_iter().map(Node::relation).collect::<Result<Vec<_>, _>>()?;
                 Ok(Node::new(kind, targets).value(behavior | u64::from(exists.is_some())))
             }
-            / enabled(mode.postgres) kw("create") kw("type") name:relation_name() kw("as")
+            / kw("create") kw("type") name:relation_name() kw("as")
                 kw("range") "(" _ options:(range_option() ++ ("," _)) ")" _ {?
                 let mut children = vec![Node::relation(name)?];
                 children.extend(options);
                 Ok(Node::new(Kind::CreateRange, children))
             }
-            / enabled(mode.postgres) kw("create") kw("type") name:relation_name() kw("as")
+            / kw("create") kw("type") name:relation_name() kw("as")
                 kw("enum") "(" _ labels:(string() ** ("," _)) ")" _ {?
                 let mut children = vec![Node::relation(name)?];
                 children.extend(labels);
                 Ok(Node::new(Kind::CreateEnum, children))
             }
-            / enabled(mode.postgres) kw("create") kw("type") name:relation_name() kw("as")
+            / kw("create") kw("type") name:relation_name() kw("as")
                 "(" _ fields:(table_element() ** ("," _)) ")" _ {?
                 let mut children = vec![Node::relation(name)?];
                 children.extend(fields);
                 Ok(Node::new(Kind::CreateComposite, children))
             }
-            / enabled(mode.postgres) kw("create") kw("type") name:relation_name()
+            / kw("create") kw("type") name:relation_name()
                 options:("(" _ kw("input") "=" _ input:relation_name() "," _
                     kw("output") "=" _ output:relation_name() "," _ kw("like") "=" _ base:data_type()
                     properties:("," _ prop:(kw("collatable") "=" _ kw("true") { Node::missing() }
@@ -4906,13 +3601,12 @@ peg::parser! {
                 args.extend(options.unwrap_or_default());
                 Ok(Node::new(Kind::CreateBaseType, args))
             }
-            / enabled(mode.postgres) kw("alter") kw("type") name:relation_name()
+            / kw("alter") kw("type") name:relation_name()
                 actions:(composite_action() ++ ("," _)) {?
                 let mut parts = vec![Node::relation(name)?];
                 parts.extend(actions);
                 Ok(Node::new(Kind::AlterComposite, parts))
             }
-            / outline_definition()
             / kw("fork") kw("table") source:relation_name() kw("to") destination:relation_name() {?
                 Ok(Node::new(Kind::ForkTable,vec![Node::relation(destination)?,Node::relation(source)?]))
             }
@@ -4927,7 +3621,7 @@ peg::parser! {
                 Ok(Node::new(Kind::MergeTable,vec![Node::relation(incoming)?,Node::relation(current)?]).value(strategy.unwrap_or(0)))
             }
             / kw("alter") kw("view") name:relation_name() action:(
-                enabled(mode.postgres) kw("alter") kw("column")? col:ident()
+                kw("alter") kw("column")? col:ident()
                     value:(kw("set") kw("default") expr:expr(0) { expr } / kw("drop") kw("default") { Node::missing() }) {
                         (4, vec![Node::name(col),value])
                     }
@@ -4940,7 +3634,7 @@ peg::parser! {
                 children.extend(action.1);
                 Ok(Node::new(Kind::AlterView,children).value(action.0))
             }
-            / enabled(mode.postgres) kw("create") kw("materialized") kw("view")
+            / kw("create") kw("materialized") kw("view")
               absent:if_not_exists()? name:relation_name()
               columns:("(" _ names:(ident() ++ ("," _)) ")" _ { names })?
               kw("as") start:position!() query:select(0) end:position!()
@@ -4950,124 +3644,111 @@ peg::parser! {
                 Ok(Node::new(Kind::CreateMaterializedView, children)
                     .value(u64::from(data.unwrap_or(true)) | (u64::from(absent.is_some()) << 1)))
             }
-            / enabled(mode.postgres) kw("refresh") kw("materialized") kw("view") concurrent:kw("concurrently")? name:relation_name()
+            / kw("refresh") kw("materialized") kw("view") concurrent:kw("concurrently")? name:relation_name()
               data:(kw("with") no:kw("no")? kw("data") { no.is_none() })? {?
                 Ok(Node::new(Kind::RefreshMaterializedView, vec![Node::relation(name)?])
                     .value(u64::from(data.unwrap_or(true)) | (u64::from(concurrent.is_some()) << 1)))
             }
-            / kw("drop") materialized:(enabled(mode.postgres) kw("materialized"))? kw("view") exists:if_exists()? names:(relation_name() ++ ("," _)) behavior:drop_behavior() {?
+            / kw("drop") materialized:(kw("materialized"))? kw("view") exists:if_exists()? names:(relation_name() ++ ("," _)) behavior:drop_behavior() {?
                 let views=names.into_iter().map(Node::relation).collect::<Result<Vec<_>,_>>()?;
                 Ok(Node::new(if materialized.is_some() { Kind::DropMaterializedView } else { Kind::DropView },vec![Node::missing(),Node::optional(exists),Node::new(Kind::ViewList,views)]).value(behavior))
             }
-            / enabled(mode.postgres) kw("create") persistence:(kw("unlogged") { 2 } / temporary() { 4 })? kw("sequence")
+            / kw("create") persistence:(kw("unlogged") { 2 } / temporary() { 4 })? kw("sequence")
                 absent:if_not_exists()? name:relation_name() options:(sequence_type() / sequence_owner() / sequence_option())* {?
                 let mut children=vec![Node::relation(name)?];
                 children.extend(options);
                 Ok(Node::new(Kind::CreateSequence,children).value(absent.is_some() as u64 | persistence.unwrap_or(0)))
             }
-            / enabled(mode.postgres) kw("create") kw("foreign") kw("table") absent:if_not_exists()?
+            / kw("create") kw("foreign") kw("table") absent:if_not_exists()?
                 name:relation_name() "(" _ elements:(table_element() ** ("," _)) ")" _ kw("server") server:ident() {?
                 let mut table = ddl::CreateTable {
                     relation:Node::relation(name)?, elements, storage:None, inherits:None,
-                    options:Vec::new(), partition:None, query:None, temporary:false, if_not_exists:absent.is_some(),
+                    partition:None, query:None, temporary:false, if_not_exists:absent.is_some(),
                 }.into_node();
                 table.children.push(Node::new(Kind::ForeignServerName, vec![]).text(server.text));
                 Ok(table)
             }
-            / enabled(mode.postgres) kw("create") kw("foreign") kw("data") kw("wrapper") name:ident() {
+            / kw("create") kw("foreign") kw("data") kw("wrapper") name:ident() {
                 Node::new(Kind::CreateForeignDataWrapper, vec![]).text(name.text)
             }
-            / enabled(mode.postgres) kw("create") kw("server") name:ident()
+            / kw("create") kw("server") name:ident()
                 kw("foreign") kw("data") kw("wrapper") wrapper:ident() {
                 Node::new(Kind::CreateServer, vec![Node::name(wrapper)]).text(name.text)
             }
-            / enabled(mode.postgres) kw("drop") kind:(kw("foreign") kw("data") kw("wrapper") { Kind::DropForeignDataWrapper }
+            / kw("drop") kind:(kw("foreign") kw("data") kw("wrapper") { Kind::DropForeignDataWrapper }
                 / kw("server") { Kind::DropServer }) present:if_exists()? name:ident() behavior:drop_behavior() {
                 Node::new(kind, vec![]).text(name.text).value(behavior | present.is_some() as u64)
             }
-            / enabled(mode.postgres) kw("create") kw("extension") absent:if_not_exists()? name:ident()
+            / kw("create") kw("extension") absent:if_not_exists()? name:ident()
               ns:(kw("with")? kw("schema") ns:ident() { Node::name(ns) })? {
                 Node::new(Kind::CreateExtension, vec![Node::optional(ns)]).text(name.text).value(absent.is_some() as u64)
             }
-            / enabled(mode.postgres) kw("drop") kw("extension") present:if_exists()? name:ident() behavior:drop_behavior() {
+            / kw("drop") kw("extension") present:if_exists()? name:ident() behavior:drop_behavior() {
                 Node::new(Kind::DropExtension, vec![]).text(name.text).value(behavior | present.is_some() as u64)
             }
             / kw("create") kw("schema") absent:if_not_exists()? spec:(
-                enabled(mode.postgres) owner:schema_authorization() { (Node::missing(),owner) }
-                / name:ident() owner:(enabled(mode.postgres) value:schema_authorization() { value })? {
+                owner:schema_authorization() { (Node::missing(),owner) }
+                / name:ident() owner:(value:schema_authorization() { value })? {
                     (Node::name(name),Node::optional(owner))
                 }
-            ) elements:(enabled(mode.postgres) element:schema_element() { element })* {
+            ) elements:(element:schema_element() { element })* {
                 let mut nodes = vec![spec.0,spec.1];
                 nodes.extend(elements);
                 Node::new(Kind::CreateSchema, nodes).value(absent.is_some() as u64)
             }
-            / enabled(mode.postgres) kw("alter") kw("schema") name:ident() kw("owner") kw("to") dest:ident() {
+            / kw("alter") kw("schema") name:ident() kw("owner") kw("to") dest:ident() {
                 Node::new(Kind::PgSchemaOwner, vec![Node::name(name),Node::name(dest)])
             }
             / kw("alter") kw("schema") name:ident() kw("rename") kw("to") dest:ident() {
                 Node::new(Kind::RenameSchema, vec![Node::name(name),Node::name(dest)])
             }
-            / enabled(mode.postgres) kw("create") kw("tablespace") name:ident() kw("location") location:string() {
+            / kw("create") kw("tablespace") name:ident() kw("location") location:string() {
                 Node::new(Kind::CreateTablespace, vec![location]).text(name.text)
             }
-            / enabled(mode.postgres) kw("drop") kw("tablespace") present:if_exists()? name:ident() {
+            / kw("drop") kw("tablespace") present:if_exists()? name:ident() {
                 Node::new(Kind::DropTablespace, vec![]).text(name.text).value(present.is_some() as u64)
             }
-            / kw("create") kw("database") absent:if_not_exists()? name:ident() options:database_option()* {
-                Node::new(Kind::CreateDatabase, vec![Node::optional(absent), Node::name(name), Node::list(Kind::DatabaseOptions,options)])
+            / kw("create") kw("database") name:ident() {
+                Node::name(name).with_kind(Kind::CreateDatabase)
             }
-            / enabled(mode.postgres) kw("alter") kw("database") name:ident() kw("owner") kw("to") role:pg_role_spec() {
+            / kw("alter") kw("database") name:ident() kw("owner") kw("to") role:pg_role_spec() {
                 Node::new(Kind::PgDatabaseOwner, vec![Node::name(name), role])
             }
-            / keyword("alter") hint_slot() (kw("database") / kw("schema"))
-                name:(!(kw("default") / kw("charset") / kw("character") / kw("collate") / kw("read") / kw("set")) name:ident() { Node::name(name) })?
-                kw("set")? options:database_option()+ {
-                Node::new(Kind::AlterDatabase,vec![Node::optional(name),Node::new(Kind::DatabaseOptions,options)])
-            }
-            / keyword("create") hint_slot() temporary:temporary()? kw("table") absent:if_not_exists()? name:relation_name()
-                enabled(!mode.postgres) source:(kw("like") name:relation_name() { name } / "(" _ kw("like") name:relation_name() ")" _ { name }) {?
-                Ok(ddl::TableLike { relation:Node::relation(name)?, source:Node::relation(source)?,
-                    temporary:temporary.is_some(), if_not_exists:absent.is_some() }.into_node())
-            }
-            / keyword("create") hints:hint_slot() temporary:temporary()? unlogged:(enabled(mode.postgres) kw("unlogged"))? kw("table") absent:if_not_exists()? name:relation_name()
+            / kw("create") temporary:temporary()? unlogged:(kw("unlogged"))? kw("table") absent:if_not_exists()? name:relation_name()
                 aliases:("(" _ names:(ident() ++ ("," _)) ")" _ &(on_commit()? kw("as")) { names })?
                 elements:("(" _ elements:(table_element() ** ("," _)) ")" _ { elements })?
                 inherits:pg_inherits()?
-                options:((value:table_option() ("," _)? { value })*) partition:(pg_partition_key() / partition_option())?
+                partition:pg_partition_key()?
                 storage:pg_relation_options()?
                 action:on_commit()?
-                query:(modifier:(kw("ignore") { Kind::Ignore } / kw("replace") { Kind::Replace })? query:(kw("as") e:execute_named() { e } / (kw("as") / enabled(!mode.postgres)) s:select(0) { s })
-                    data:(kw("with") no:kw("no")? kw("data") { no.is_none() })? { (modifier,query,data.unwrap_or(true)) })? {?
+                query:(kw("as") query:(execute_named() / select(0))
+                    data:(kw("with") no:kw("no")? kw("data") { no.is_none() })? { (query,data.unwrap_or(true)) })? {?
                 if aliases.is_some() && query.is_none() { return Err("AS SELECT"); }
                 if elements.is_none() && query.is_none() { return Err("table columns or SELECT"); }
                 Ok(ddl::CreateTable {
                     relation:Node::relation(name)?, elements:elements.unwrap_or_default(), storage, inherits,
-                    options:options.into_iter().filter(|option| option.kind!=Kind::Missing).collect(), partition,
-                    query:query.map(|(modifier,query,data)| ddl::TableQuery { query, modifier, data, aliases:aliases.unwrap_or_default().into_iter().map(Node::name).collect(), hints:hints.unwrap_or_default() }),
+                    partition,
+                    query:query.map(|(query,data)| ddl::TableQuery { query, data, aliases:aliases.unwrap_or_default().into_iter().map(Node::name).collect() }),
                     temporary:temporary.is_some(), if_not_exists:absent.is_some(),
                 }.into_node().value(u64::from(unlogged.is_some()) | (action.unwrap_or(0) << 1)))
             }
-            / keyword("create") hints:hint_slot() kind:index_kind()? kw("index") concurrent:(enabled(mode.postgres) kw("concurrently"))? absent:if_not_exists()?
-                name:(enabled(mode.postgres && absent.is_none()) &kw("on") { None } / value:name() { Some(value) })
-                method:index_method()? kw("on") only:(enabled(mode.postgres) kw("only"))? table:relation_name()
-                pg_method:(enabled(mode.postgres && method.is_none()) value:(index_method()
+            / kw("create") kind:index_kind()? kw("index") concurrent:(kw("concurrently"))? absent:if_not_exists()?
+                name:(enabled(absent.is_none()) &kw("on") { None } / value:name() { Some(value) })
+                kw("on") only:(kw("only"))? table:relation_name()
+                pg_method:(value:(index_method()
                     / kw("using") name:(kw("brin") { "brin" } / kw("gin") { "gin" } / kw("gist") { "gist" }
                         / kw("spgist") { "spgist" } / kw("rtree") { "rtree" }) {
                         Node::new(Kind::PgIndexMethod, vec![]).text(name.into())
                     }) { value })?
-                "(" _ columns:(index_column(kind==Some(3), mode.postgres) ++ ("," _)) ")" _ include:index_include()? nnd:(enabled(kind==Some(1)) x:nulls_not_distinct() { x })? options:index_options(kind==Some(3)) partition:partition_option()?
-                predicate:(enabled(mode.postgres) kw("where") e:expr(0) { e })? {?
+                "(" _ columns:(index_column(true) ++ ("," _)) ")" _ include:index_include()? nnd:(enabled(kind==Some(1)) x:nulls_not_distinct() { x })?
+                predicate:(kw("where") e:expr(0) { e })? {?
                 Ok(ddl::Index {
                     kind:kind.unwrap_or(0) | (u64::from(nnd.unwrap_or(false)) << 3) | (u64::from(concurrent.is_some()) << 4) | (u64::from(only.is_some()) << 5), name:name.map(Node::relation).transpose()?, table:Some(Node::relation(table)?),
-                    columns, include:include.unwrap_or_default(), options, method:method.or(pg_method), partition, predicate, if_not_exists:absent.is_some(), hints:hints.unwrap_or_default(),
+                    columns, include:include.unwrap_or_default(), method:pg_method, predicate, if_not_exists:absent.is_some(),
                 }.into_node())
             }
-            / kw("drop") kw("index") name:ident() kw("on") table:relation_name() {?
-                Ok(Node::new(Kind::DropIndex,vec![Node::name(name),Node::relation(table)?]))
-            }
-            / kw("drop") kind:(kw("index") { Kind::DropNamedIndex } / enabled(mode.postgres) kw("sequence") { Kind::DropSequence })
-                concurrent:(enabled(mode.postgres && kind == Kind::DropNamedIndex) kw("concurrently"))?
+            / kw("drop") kind:(kw("index") { Kind::DropNamedIndex } / kw("sequence") { Kind::DropSequence })
+                concurrent:(enabled(kind == Kind::DropNamedIndex) kw("concurrently"))?
                 exists:if_exists()? names:(relation_name() ++ ("," _)) behavior:drop_behavior() {?
                 let targets=names.into_iter().map(Node::relation).collect::<Result<Vec<_>, _>>()?;
                 Ok(Node::new(kind, targets).value(exists.is_some() as u64 | behavior | (u64::from(concurrent.is_some()) << 2)))
@@ -5076,88 +3757,52 @@ peg::parser! {
                 Node::new(Kind::DropSchema,names.into_iter().map(Node::name).collect()).value(exists.is_some() as u64 | behavior)
             }
             / kw("drop") kw("database") exists:if_exists()? name:ident()
-              force:(enabled(mode.postgres) kw("with")? "(" _ kw("force") ")" _)? {
+              force:(kw("with")? "(" _ kw("force") ")" _)? {
                 Node::new(Kind::DropDatabase, vec![Node::optional(exists), Node::name(name)]).value(force.is_some().into())
             }
-            / kw("drop") temporary:temporary()? foreign:(enabled(mode.postgres && temporary.is_none()) kw("foreign"))? (kw("table") / kw("tables")) exists:if_exists()? names:(relation_name() ++ ("," _)) behavior:drop_behavior() {?
+            / kw("drop") foreign:kw("foreign")? kw("table") exists:if_exists()? names:(relation_name() ++ ("," _)) behavior:drop_behavior() {?
                 let tables=names.into_iter().map(Node::relation).collect::<Result<Vec<_>, _>>()?;
-                Ok(Node::new(Kind::DropTable, vec![Node::optional(temporary), Node::optional(exists), Node::new(Kind::TableList, tables)]).value(behavior | (u64::from(foreign.is_some()) << 2)))
+                Ok(Node::new(Kind::DropTable, vec![Node::optional(exists), Node::new(Kind::TableList, tables)]).value(behavior | (u64::from(foreign.is_some()) << 2)))
             }
-            / enabled(mode.postgres) kw("cluster") name:relation_name()
+            / kw("cluster") name:relation_name()
               index:(kw("using") idx:ident() { Node::name(idx) })? {?
                 let mut children = vec![Node::relation(name)?];
                 children.extend(index);
                 Ok(Node::new(Kind::ClusterTable, children))
             }
-            / enabled(mode.postgres) kw("reindex") reindex:(
+            / kw("reindex") reindex:(
                 kind:(kw("index") { Kind::ReindexIndex } / kw("table") { Kind::ReindexTable })
                 concurrent:kw("concurrently")? name:relation_name() {?
                     Ok(Node::new(kind, vec![Node::relation(name)?]).value(concurrent.is_some() as u64))
                 }
                 / kw("schema") name:ident() { Node::name(name).with_kind(Kind::ReindexSchema) }
             ) { reindex }
-            / enabled(mode.postgres) kw("truncate") kw("table")?
+            / kw("truncate") kw("table")?
               targets:(inheritance_target() ++ ("," _))
               restart:(kw("restart") kw("identity") {1} / kw("continue") kw("identity") {0} / {0})
               behavior:drop_behavior() { Node::new(Kind::TruncateTable,targets).value(behavior | restart) }
-            / enabled(!mode.postgres) kw("truncate") kw("table")? name:relation_name() {? Ok(Node::new(Kind::TruncateTable,vec![Node::relation(name)?])) }
-            / kw("optimize") kw("table") names:(relation_name() ++ ("," _)) {?
-                Ok(Node::new(Kind::OptimizeTable,vec![Node::new(Kind::TableList,names.into_iter().map(Node::relation).collect::<Result<Vec<_>,_>>()?)]))
-            }
-            / kw("rename") kw("table") values:(rename_table() ++ ("," _)) { Node::new(Kind::RenameTables,values) }
-            / enabled(mode.postgres) kw("alter") kw("index") present:if_exists()? parent:relation_name()
+            / kw("alter") kw("index") present:if_exists()? parent:relation_name()
                 kw("attach") kw("partition") child:relation_name() {?
                 Ok(Node::new(Kind::AttachIndex, vec![Node::relation(parent)?, Node::relation(child)?])
                     .value(present.is_some().into()))
             }
-            / enabled(mode.postgres) kw("alter") kw("index") present:if_exists()? name:relation_name()
+            / kw("alter") kw("index") present:if_exists()? name:relation_name()
                 actions:(kw("rename") kw("to") dest:ident() {?
                     Ok(vec![Node::new(Kind::TableRename, vec![Node::relation(vec![dest])?]).value(1)])
                 } / fields:(pg_statistics(true) ++ ("," _)) { fields }) {?
                 Ok(Node::new(Kind::AlterTable, vec![Node::relation(name)?, Node::list(Kind::AlterTableActions, actions),
                     Node::optional(present), Node::list(Kind::Hints, vec![])]))
             }
-            / keyword("alter") hints:hint_slot() kw("table") present:if_exists()? only:(enabled(mode.postgres) kw("only"))? name:relation_name()
-              (enabled(mode.postgres && only.is_none()) "*" _)? actions:(first:(alter_partition() / alter_action())? rest:("," _ value:alter_action() { value })* {
-                let mut actions=vec![];actions.extend(first);actions.extend(rest);actions
-            }) enabled(!mode.postgres || !actions.is_empty()) {?
-                Ok(Node::new(Kind::AlterTable,vec![Node::relation(name)?,Node::list(Kind::AlterTableActions,actions.into_iter().filter(|value| value.kind!=Kind::Missing).collect()),Node::optional(present),Node::list(Kind::Hints,hints.unwrap_or_default())]).value(only.is_some().into()))
-            }
-            / enabled(!pl) kw("use") name:ident() { Node::new(Kind::UseDatabase, vec![Node::name(name)]) }
-        rule setting_keyword() -> Node
-            = start:position!() value:(kw("on") { "ON" } / kw("binary") { "BINARY" }) { Node::new(Kind::String,vec![]).text(value.into()).at(start,start+value.len()) }
-            / kw("default") !"(" { Node::new(Kind::Default,vec![]) }
-        rule setting_value() -> Node = setting_keyword() / expr(0)
-        rule binary_name() -> Node = start:position!() kw("binary") {
-            Node::new(Kind::Ident,vec![]).text("binary".into()).at(start,start+6)
-        }
-        rule charset_name() -> Node = kw("default") { Node::new(Kind::Default,vec![]) }
-            / value:binary_name() { value.with_kind(Kind::CharsetName) }
-            / string() / name:ident() { Node::name(name).with_kind(Kind::CharsetName) }
-        rule collation_name() -> Node = binary_name() / string() / name:ident() { Node::name(name) }
-        rule assignment_name(scoped: bool) -> Name
-            = (enabled(scoped) / !kw("password")) name:ident() { name }
-        rule assignment_scope() -> u64 = kw("global") { 1 } / kw("session") { 2 }
-        rule variable_assignment() -> Node
-            = kw("names") charset:charset_name() collation:(kw("collate") value:collation_name() { value })? {
-                Node::new(Kind::SetNames,vec![charset,Node::optional(collation)])
-            }
-            / charset_keyword() charset:charset_name() { Node::new(Kind::SetCharset,vec![charset]) }
-            / variable:user_variable() (":=" / "=" / kw("to")) _ value:expr(0) {
-                Node::new(Kind::VariableValue,vec![variable,value]).value(2)
-            }
-            / scope:assignment_scope()? variable:(system_variable() / name:assignment_name(scope.is_some()) { Node::name(name) })
-                (":=" / "=" / kw("to")) _ value:setting_value() {
-                let assignment_scope=scope.unwrap_or(if variable.kind==Kind::SystemVariable { variable.value } else { 0 });
-                let value=Node::setting_value(&variable,value);
-                Node::new(Kind::VariableValue,vec![variable,value]).value(assignment_scope)
+            / kw("alter") kw("table") present:if_exists()? only:(kw("only"))? name:relation_name()
+              (enabled(only.is_none()) "*" _)? actions:(alter_action() ++ ("," _)) {?
+                Ok(Node::new(Kind::AlterTable,vec![Node::relation(name)?,Node::list(Kind::AlterTableActions,actions.into_iter().filter(|value| value.kind!=Kind::Missing).collect()),Node::optional(present),Node::missing()]).value(only.is_some().into()))
             }
         rule isolation_level() -> Node = kw("isolation") kw("level") value:(kw("read") kw("uncommitted") { 0 }
                 / kw("read") kw("committed") { 1 } / kw("repeatable") kw("read") { 2 } / kw("serializable") { 3 }) {
             Node::new(Kind::HiddenInt,vec![]).value(value)
         }
         rule transaction_option_separator()
-            = "," _ / enabled(mode.postgres)
+            = ("," _)?
         rule pg_transaction_mode() -> (usize, Node)
             = access:read_access() {
                 (0, Node::new(Kind::HiddenInt,vec![]).value(if access.kind==Kind::ReadOnly { 2 } else { 4 }))
@@ -5165,33 +3810,21 @@ peg::parser! {
             / isolation:isolation_level() { (1, isolation) }
             / no:kw("not")? kw("deferrable") { (2, Node::new(Kind::HiddenInt,vec![]).value(u64::from(no.is_none()))) }
         rule transaction_characteristics() -> Node
-            = enabled(mode.postgres) options:(pg_transaction_mode() ++ transaction_option_separator()) {
+            = options:(pg_transaction_mode() ++ transaction_option_separator()) {
                 let mut modes = vec![Node::missing(), Node::missing(), Node::missing()];
                 for (slot, value) in options { modes[slot] = value; }
                 Node::new(Kind::TransactionCharacteristics, modes)
             }
-            / access:read_access() isolation:(transaction_option_separator() value:isolation_level() { value })? {
-                let access=if access.kind==Kind::ReadOnly { 2 } else { 4 };
-                Node::new(Kind::TransactionCharacteristics,vec![Node::new(Kind::HiddenInt,vec![]).value(access),Node::optional(isolation)])
-            }
-            / isolation:isolation_level() access:(transaction_option_separator() value:read_access() { value })? {
-                let access=access.map(|node| Node::new(Kind::HiddenInt,vec![]).value(if node.kind==Kind::ReadOnly { 2 } else { 4 }));
-                Node::new(Kind::TransactionCharacteristics,vec![Node::optional(access),isolation])
-            }
-        rule parameter_identifier() -> String
-            = namespace:qualified_ident() "." _ name:qualified_ident() {
-                format!("{}.{}", namespace.text, name.text)
-            }
-            / name:qualified_ident() { name.text }
         rule parameter_name() -> String
             = kw("time") kw("zone") { "timezone".into() }
             / kw("transaction") kw("isolation") kw("level") { "transaction_isolation".into() }
             / names:((name:qualified_ident() { name.text }) ++ ("." _)) { names.join(".") }
         rule parameter_values() -> Vec<Node>
             = kw("default") { vec![] }
+            / kw("null") { vec![Node::new(Kind::Null, vec![])] }
             / values:((string() / n:syntax_text(<$([b'+'|b'-']? [b'0'..=b'9']+ ("." [b'0'..=b'9']+)?)>) _ {
                 Node::new(Kind::String,vec![]).text(n.into())
-            } / name:qualified_ident() { Node::name(name) }) ++ ("," _)) { values }
+            } / !kw("null") name:qualified_ident() { Node::name(name) }) ++ ("," _)) { values }
         rule parameter_assignment() -> Node
             = kw("time") kw("zone") values:parameter_values() { Node::new(Kind::SetParameter,values).text("timezone".into()) }
             / name:parameter_name() kw("from") kw("current") {
@@ -5203,7 +3836,6 @@ peg::parser! {
         rule parameter_action() -> Node
             = kw("reset") name:parameter_name() { Node::new(Kind::ResetParameter, vec![]).text(name) }
             / kw("set") value:parameter_assignment() { value }
-        rule enabled_pg_setting() -> Node = enabled(mode.postgres) action:pg_setting() { action }
         rule pg_cursor_count() -> i64
             = raw:sequence_number() {?
                 i32::try_from(raw as i64).map(i64::from).map_err(|_| "integer")
@@ -5250,7 +3882,9 @@ peg::parser! {
         rule pg_setting() -> Node
             = pg_set_constraints()
             / kw("set") kw("transaction") kw("snapshot") id:string() { id.with_kind(Kind::SetTransactionSnapshot) }
-            / kw("discard") kw("sequences") { Node::new(Kind::DiscardSequences, vec![]) }
+            / kw("discard") kind:(kw("sequences") { Kind::DiscardSequences }
+                / (kw("temporary") / kw("temp")) { Kind::DiscardTemp }
+                / kw("all") { Kind::DiscardAll }) { Node::new(kind, vec![]) }
             / kw("alter") target:(
                 kw("database") db:ident() { (Node::name(db), Node::missing()) }
                 / (kw("role") / kw("user")) role:qualified_ident() db:(kw("in") kw("database") db:ident() { Node::name(db) })? {
@@ -5265,289 +3899,42 @@ peg::parser! {
             / kw("show") name:parameter_name() { Node::new(Kind::ShowParameter, vec![]).text(name) }
             / kw("reset") name:parameter_name() { Node::new(Kind::ResetParameter, vec![]).text(name) }
             / kw("set") local:(kw("local") { true } / kw("session") { false })? action:parameter_assignment()
-                &(";" / ![_]) {
+                // NULL and DEFAULT are complete parameter values. Do not
+                // reinterpret a trailing comma as another assignment.
+                &(enabled(action.children.is_empty() || matches!(action.children.as_slice(), [n] if n.kind == Kind::Null)) / ";" / ![_]) {
                 if local == Some(true) { action.with_kind(Kind::SetLocalParameter) } else { action }
             }
         rule setting() -> Node
-            = kw("set") scope:scope()? kw("transaction") options:transaction_characteristics() {
-                Node::new(Kind::SetTransaction,vec![Node::new(Kind::HiddenInt,vec![]).value(scope.unwrap_or(0)),options])
+            = kw("set") kw("transaction") options:transaction_characteristics() {
+                Node::new(Kind::SetTransaction,vec![Node::new(Kind::HiddenInt,vec![]),options])
             }
-            / kw("set") assignments:(variable_assignment() ++ ("," _)) {
-                let mut scope = 2;
-                let assignments = assignments.into_iter().map(|assignment| {
-                    if assignment.kind != Kind::VariableValue || assignment.children[0].kind == Kind::UserVariable {
-                        return assignment;
-                    }
-                    if assignment.value != 0 {
-                        scope = assignment.value;
-                    }
-                    assignment.value(scope)
-                }).collect();
-                Node::new(Kind::VariableSet, assignments)
+            / kw("set") kw("names") values:parameter_values() {
+                Node::new(Kind::SetParameter, values).text("client_encoding".into())
             }
-        rule show_condition() -> Node
-            = kw("like") value:string() escape:(kw("escape") value:string() { value })? {
-                let escape=escape.unwrap_or_else(|| Node::new(Kind::String,vec![]).text("\\".into()));
-                Node::new(Kind::LikeClause,vec![value,escape])
-            }
-            / kw("where") value:expr(0) { Node::new(Kind::Where,vec![value]) }
-        rule show_database() -> Node = (kw("from") / kw("in")) name:ident() { Node::new(Kind::FromList,vec![Node::name(name)]) }
-        rule show_limit() -> Node = kw("limit") first:type_size() second:("," _ value:type_size() { value })? {
-            match second { Some(second) => Node::new(Kind::ShowLimit,vec![first,second]),
-                None => Node::new(Kind::ShowLimit,vec![Node::missing(),first]) }
-        }
-        rule show_modifiers() -> u64 = extended:kw("extended")? full:kw("full")? {
-            u64::from(full.is_some()) | (u64::from(extended.is_some()) << 1)
-        }
-        rule show_body() -> Node
-            = kw("grants") user:(kw("for") value:(kw("current_user") ("(" _ ")" _)? { Node::missing() } / account()) { value })?
-                roles:(enabled(user.as_ref().is_some_and(|user| user.kind!=Kind::Missing)) kw("using") values:roles() { values })? {
-                    Node::new(Kind::ShowGrants,vec![Node::optional(user),Node::new(Kind::Roles,roles.unwrap_or_default())])
-                }
-            / kw("parameters") condition:show_condition()?
-                selector:(marker:ident() ("=" _)? target:(string() / kw("all") { Node::new(Kind::String,vec![]).text("all".into()) } / name:ident() { Node::name(name) }) {
-                    Node::new(Kind::RuntimeSelector,vec![target]).text(marker.text)
-                })? { Node::new(Kind::ShowParameters,vec![Node::optional(condition),Node::optional(selector)]) }
-            / kw("trace") format:(kw("format") "=" _ value:string() { value })? condition:show_condition()? {
-                let format=format.unwrap_or_else(|| Node::new(Kind::String,vec![]).text("ROW".into()));
-                Node::new(Kind::ShowTrace,vec![Node::optional(condition),format])
-            }
-            / full:kw("full")? kw("processlist") { Node::new(Kind::ShowProcesslist,vec![Node::new(Kind::HiddenInt,vec![]).value(u64::from(full.is_some()))]) }
-            / kind:(charset_keyword() { Kind::ShowCharset } / kw("collation") { Kind::ShowCollation })
-                condition:show_condition()? { Node::new(kind,vec![Node::optional(condition)]) }
-            / extended:kw("extended")? (kw("index") / kw("indexes") / kw("keys")) (kw("from") / kw("in")) table:relation_name() database:show_database()? filter:(kw("where") value:expr(0) { value })? {?
-                Ok(Node::new(Kind::ShowIndexes,vec![Node::relation(table)?,Node::optional(database),Node::where_clause(filter),Node::new(Kind::HiddenInt,vec![]).value(u64::from(extended.is_some()))]))
-            }
-            / (kw("databases") / kw("schemas")) status:kw("status")? condition:show_condition()? {
-                Node::new(Kind::ShowDatabases,vec![Node::optional(condition),Node::missing()]).value(u64::from(status.is_some()))
-            }
-            / modifiers:show_modifiers() kw("tables") database:show_database()? condition:show_condition()? {
-                Node::new(Kind::ShowTables,vec![Node::optional(database),Node::optional(condition),Node::new(Kind::Int,vec![]).value(modifiers)])
-            }
-            / kind:(kw("table") kw("status") { Kind::ShowTableStatus }
-                / kw("procedure") kw("status") { Kind::ShowProcedureStatus }
-                / kw("function") kw("status") { Kind::ShowFunctionStatus }
-                / kw("triggers") { Kind::ShowTriggers }) database:show_database()? condition:show_condition()? {
-                Node::new(kind,vec![Node::optional(database),Node::optional(condition)])
-            }
-            / (kw("profile") / kw("profiles")) { Node::new(Kind::ShowProfile,vec![]) }
-            / kw("storage")? kw("engines") { Node::new(Kind::ShowEngines,vec![]) }
-            / kw("engine") (string() / ident() / kw("all"))
-                (kw("status") / kw("mutex")) { Node::new(Kind::ShowEngine,vec![]) }
-            / kw("privileges") { Node::new(Kind::ShowPrivileges,vec![]) }
-            / kw("recyclebin") { Node::new(Kind::ShowRecyclebin,vec![]) }
-            / kw("open") kw("tables") show_database()? condition:show_condition()? {
-                Node::new(Kind::ShowOpenTables,vec![Node::optional(condition)])
-            }
-            / modifiers:show_modifiers() (kw("columns") / kw("fields")) (kw("from") / kw("in")) table:relation_name() database:show_database()? condition:show_condition()? {?
-                Ok(Node::new(Kind::ShowColumns,vec![Node::new(Kind::Int,vec![]).value(modifiers),Node::relation(table)?,Node::optional(database),Node::optional(condition)]))
-            }
-            / scope:scope()? kw("variables") condition:show_condition()? {
-                Node::new(Kind::ShowVariables,vec![Node::new(Kind::Int,vec![]).value(scope.unwrap_or(0)),Node::optional(condition)])
-            }
-            / scope:scope()? kw("status") condition:show_condition()? {
-                Node::new(Kind::ShowStatus,vec![Node::new(Kind::Int,vec![]).value(scope.unwrap_or(0)),Node::optional(condition)])
-            }
-            / kw("create") kind:(kw("table") { Kind::ShowCreateTable } / kw("view") { Kind::ShowCreateView }
-                / kw("procedure") { Kind::ShowCreateProcedure } / kw("function") { Kind::ShowCreateFunction }
-                / kw("trigger") { Kind::ShowCreateTrigger }) name:relation_name() {? Ok(Node::new(kind,vec![Node::relation(name)?])) }
-            / kw("create") kw("user") user:user_spec(false) {
-                Node::new(Kind::ShowCreateUser,vec![Node::new(Kind::Users,vec![user])])
-            }
-            / kw("create") (kw("database") / kw("schema")) absent:if_not_exists()? name:ident() { Node::new(Kind::ShowCreateDatabase,vec![Node::optional(absent),Node::name(name)]) }
-            / kind:(kw("warnings") { Kind::ShowWarnings } / kw("errors") { Kind::ShowErrors }) limit:show_limit()? { Node::new(kind,vec![Node::optional(limit)]) }
-            / kw("count") "(" _ "*" _ ")" _ kind:(kw("warnings") { Kind::ShowWarnings } / kw("errors") { Kind::ShowErrors }) {
-                Node::new(kind,vec![Node::missing()]).value(1)
-            }
-        rule check_table_option() = kw("for") kw("upgrade") / kw("quick") / kw("fast")
-            / kw("medium") / kw("extended") / kw("changed")
-        rule show() -> Node
-            = kw("show") value:show_body() { value }
-            / enabled(!pl) kw("check") kw("table") tables:((name:relation_name() {? Node::relation(name) }) ++ ("," _)) check_table_option()* {
-                Node::new(Kind::CheckTable,tables)
-            }
-            / (kw("describe") / kw("desc") / kw("explain")) table:relation_name()
-                column:(value:(string() / name:ident() { Node::new(Kind::String,vec![]).text(name.text) }) {
-                    Node::new(Kind::LikeClause,vec![value,Node::new(Kind::String,vec![]).text("\\".into())])
-                })? {? Ok(Node::new(Kind::ShowColumns,vec![Node::new(Kind::Int,vec![]),Node::relation(table)?,Node::missing(),Node::optional(column)])) }
         rule config_value() -> Node = kw("default") { Node::new(Kind::Default,vec![]) }
-            / string() / temporal_literal() / bool_null() / system_variable() / number()
+            / string() / bool_null() / number()
             / start:position!() "-" _ value:number() {? Node::unary("-",value,start) }
         rule config_assignment() -> Node = name:ident() ("=" _ / kw("to"))
             value:(config_value() / ident:qualified_ident() { Node::new(Kind::String,vec![]).text(ident.text) })
-            comment:(kw("comment") value:string() { value })? {
-                Node::new(Kind::ConfigAction,vec![Node::name(name),value,Node::optional(comment)])
+            { Node::new(Kind::ConfigAction,vec![Node::name(name),value])
             }
-        rule tracepoint_option() -> Node
-            = kw("tp_name") ("=" _)? name:(string() / name:ident() { Node::name(name) }) { Node::new(Kind::TracepointName,vec![name]) }
-            / kind:(kw("tp_no") { Kind::TracepointNumber } / kw("occur") { Kind::TracepointOccurrence }
-                / kw("frequency") { Kind::TracepointFrequency } / kw("error_code") { Kind::TracepointError }
-                / kw("match") { Kind::TracepointMatch }) ("=" _)? value:type_size() { Node::new(kind,vec![value]) }
-        rule cache_type() -> Node = value:(kw("plan") { "plan" } / kw("pl") { "pl" } / kw("ps") { "ps" } / kw("lib") { "lib" }) {
-            Node::new(Kind::CacheType,vec![]).text(value.into())
-        }
-        rule flush_privileges() -> Node = kw("flush") (kw("local") / kw("no_write_to_binlog"))? kw("privileges") {
-            Node::new(Kind::FlushPrivileges,vec![])
-        }
-        rule flush_cache() -> Node = kw("flush") value:(
-            cache:cache_type() kw("cache")
-            namespace:(kw("namespace") ("=" _)? value:string() { Node::new(Kind::CacheNamespace,vec![value]) })?
-            id:(kw("sql_id") ("=" _)? value:string() { Node::new(Kind::SqlId,vec![value]) }
-                / kw("schema_id") ("=" _)? value:limit_value() { Node::new(Kind::SchemaId,vec![value]) })?
-            databases:(kw("databases") ("=" _)? value:string() { Node::new(Kind::DatabaseList,vec![value]) })? kw("global")? {
-                Node::new(Kind::FlushCache,vec![cache,Node::optional(namespace),Node::optional(id),Node::optional(databases)])
-            }
-            / kw("sql") cache:cache_type() kw("global")? { Node::new(Kind::FlushCache,vec![cache,Node::missing(),Node::missing(),Node::missing()]) }
-            / kw("kvcache") name:(kw("cache") ("=" _)? value:collation_name() { Node::new(Kind::CacheName,vec![value]) })? { Node::new(Kind::FlushKvCache,vec![Node::optional(name)]) }
-        ) { value }
         rule alter_system() -> Node = kw("alter") kw("system") value:(
-            flush_cache()
-            / kw("flush") kw("dag") kw("warnings") { Node::new(Kind::FlushDagWarnings,vec![]) }
-            / kw("refresh") kw("io") kw("calibration")
-                storage:(kw("storage") ("=" _)? value:string() { value })?
-                entries:(kw("calibration_info") ("=" _)? "(" _ ("," _ &string())? values:(string() ** ("," _)) ")" _ {
-                    Node::new(Kind::StringList,values)
-                })? {
-                    Node::new(Kind::RefreshIoCalibration,vec![Node::optional(storage),Node::optional(entries)])
-                }
-            / kind:(kw("switchover") kw("to") target:(kw("primary") { Kind::SwitchoverToPrimary } / kw("standby") { Kind::SwitchoverToStandby }) { target }
-                / kw("activate") kw("standby") { Kind::ActivateStandby }) verify:kw("verify")? {
-                    Node::new(kind,vec![]).value(u64::from(verify.is_some()))
-                }
-            / kind:(kw("suspend") { Kind::SuspendMerge } / kw("resume") { Kind::ResumeMerge }) kw("merge") { Node::new(kind,vec![]) }
-            / kw("clear") kw("merge") kw("error") { Node::new(Kind::ClearMergeError,vec![]) }
-            / kw("cancel") kw("task") id:string() { Node::new(Kind::CancelTask,vec![id]) }
-            / kind:(kw("major") { 1 } / kw("minor") { 2 }) kw("freeze")
-                tablet:(kw("tablet_id") "=" _ value:load_integer() { value })? {
-                Node::new(Kind::Freeze,vec![Node::new(Kind::HiddenInt,vec![]).value(kind),Node::missing(),Node::optional(tablet)])
-            }
-            / kw("checkpoint") { Node::new(Kind::Freeze,vec![Node::new(Kind::HiddenInt,vec![]).value(1),Node::missing(),Node::missing()]) }
-            / kw("set_tp") ("," _ &tracepoint_option())? options:(tracepoint_option() ** ("," _)) { Node::new(Kind::SetTracepoint,vec![Node::list(Kind::TracepointOptions,options),Node::missing()]) }
-            / kw("reset") kw("all") { Node::new(Kind::ResetConfig,vec![Node::new(Kind::ConfigList,vec![])]) }
+            kw("reset") kw("all") { Node::new(Kind::ResetConfig,vec![Node::new(Kind::ConfigList,vec![])]) }
             / kw("reset") actions:((name:ident() { Node::new(Kind::ConfigAction,vec![Node::name(name)]) }) ++ ("," _)) {
                 Node::new(Kind::ResetConfig,vec![Node::new(Kind::ConfigList,actions)])
             }
-            / kw("set")? actions:(config_assignment() ++ ("," _)) { Node::new(Kind::SetConfig,vec![Node::new(Kind::ConfigList,actions)]) }
+            / kw("set") actions:(config_assignment() ++ ("," _)) { Node::new(Kind::SetConfig,vec![Node::new(Kind::ConfigList,actions)]) }
         ) { value }
-        rule account_name() -> Node = string() / name:ident() { Node::name(name) }
-        rule account() -> Node = name:account_name() host:user_variable()? {
-            Node::new(Kind::UserHost,vec![name,Node::optional(host)])
-        }
-        rule account_principal() -> Node
-            = kw("current_user") ("(" _ ")" _)? { Node::new(Kind::CurrentUser,vec![]) }
-            / account()
-        rule named_account_spec() -> Node = principal:account() { Node::new(Kind::UserSpec,vec![principal]) }
-        rule password() -> Node = value:string() { value.with_kind(Kind::Password) }
-        rule authentication() -> Node = kw("identified")
-            plugin:(kw("with") value:account_name() { Node::new(Kind::AuthenticationPlugin,vec![value]) })?
-            password:(kw("by") encoded:kw("password")? value:password() {
-                    (if encoded.is_some() { Kind::EncodedAuthentication } else { Kind::PlaintextAuthentication },value)
-                }
-                / kw("as") value:password() { (Kind::EncodedAuthentication,value) }) {
-                let mut children=vec![password.1];
-                children.extend(plugin);
-                Node::new(password.0,children)
-            }
-        rule user_spec(authenticated: bool) -> Node = principal:account_principal()
-            auth:(enabled(authenticated) value:authentication() { value })? {
-            let mut children=vec![principal];
-            children.extend(auth);
-            Node::new(Kind::UserSpec,children)
-        }
         rule privilege_name() -> &'static str
-            = kw("create") kw("ai") kw("model") { "create ai model" }
-            / kw("alter") kw("ai") kw("model") { "alter ai model" }
-            / kw("drop") kw("ai") kw("model") { "drop ai model" }
-            / kw("access") kw("ai") kw("model") { "access ai model" }
-            / kw("create") kw("user") { "create user" }
-            / kw("grant") kw("option") { "grant option" }
-            / kw("create") kw("view") { "create view" }
-            / kw("show") kw("view") { "show view" }
-            / kw("show") kw("databases") { "show databases" }
-            / kw("replication") kw("slave") { "replication slave" }
-            / kw("replication") kw("client") { "replication client" }
-            / kw("alter") kw("system") { "alter system" }
-            / kw("alter") kw("routine") { "alter routine" }
-            / kw("create") kw("routine") { "create routine" }
-            / kw("lock") kw("tables") { "lock tables" }
-            / kw("create") kw("role") { "create role" }
-            / kw("drop") kw("role") { "drop role" }
-            / kw("alter") { "alter" }
-            / kw("create") { "create" }
+            = kw("create") { "create" }
             / kw("delete") { "delete" }
-            / kw("drop") { "drop" }
             / kw("insert") { "insert" }
             / kw("update") { "update" }
             / kw("select") { "select" }
-            / kw("index") { "index" }
-            / kw("super") { "super" }
-            / kw("process") { "process" }
-            / kw("file") { "file" }
             / kw("execute") { "execute" }
-            / kw("shutdown") { "shutdown" }
-            / kw("reload") { "reload" }
             / kw("references") { "references" }
             / kw("trigger") { "trigger" }
-            / kw("read") { "read" }
-            / kw("write") { "write" }
             / kw("usage") { "usage" }
-        rule privilege() -> Node = name:privilege_name()
-            columns:(enabled(matches!(name,"select"|"insert"|"update"|"references")) "(" _ names:(ident() ++ ("," _)) ")" _ { names })? {?
-                let children=columns.map(|names| vec![Node::new(Kind::ColumnList,names.into_iter().map(Node::name).collect())]).unwrap_or_default();
-                Ok(Node::new(Kind::Privilege,children).text(name.into()))
-            }
-        rule privileges() -> Vec<Node> = kw("all") kw("privileges")? { vec![Node::new(Kind::Privilege,vec![]).text("all".into())] }
-            / values:((privilege() / named_account_spec()) ++ ("," _)) { values }
-        rule privilege_target() -> Node = object:privilege_object()?
-            first:("*" _ { Node::new(Kind::Star,vec![]) } / name:ident() { Node::name(name) })
-            second:("." _ value:("*" _ { Node::new(Kind::Star,vec![]) } / name:ident() { Node::name(name) }) { value })? {
-                access::privilege_target(object,first,second)
-            }
-        rule privilege_object() -> Node = kind:(kw("table") { Kind::TablePrivilegeObject }
-            / kw("procedure") { Kind::ProcedurePrivilegeObject } / kw("function") { Kind::FunctionPrivilegeObject }) {
-            Node::new(kind,vec![])
-        }
-        rule accounts() -> Node = values:(user_spec(false) ++ ("," _)) { Node::new(Kind::Users,values) }
-        rule roles() -> Vec<Node> = values:(named_account_spec() ++ ("," _)) { values }
-        rule granted_roles() -> Vec<Node> = values:((!privilege_name() value:named_account_spec() { value }) ++ ("," _)) { values }
-        rule ignore_unknown_user() -> Node = kw("ignore") kw("unknown") kw("user") { Node::new(Kind::IgnoreUnknownUser,vec![]) }
-        rule role_selection(session: bool) -> Node
-            = kw("all") except:(enabled(session) kw("except") roles:granted_roles() { roles })? {
-                match except {
-                    Some(roles) => Node::new(Kind::AllExceptRoles,vec![Node::new(Kind::Roles,roles)]),
-                    None => Node::new(Kind::AllRoles,vec![]),
-                }
-            }
-            / kind:(kw("none") { Kind::NoRoles } / enabled(session) kw("default") { Kind::DefaultRoles }) {
-                Node::new(kind,vec![])
-            }
-            / roles:roles() { Node::new(Kind::ListedRoles,vec![Node::new(Kind::Roles,roles)]) }
-        rule role_statement() -> Node
-            = kw("create") kw("role") absent:if_not_exists()? roles:roles() {
-                let mut children=vec![Node::new(Kind::Users,roles)];
-                children.extend(absent);
-                Node::new(Kind::CreateRole,children)
-            }
-            / kw("drop") kw("role") exists:if_exists()? roles:accounts() {
-                let mut children=vec![roles];
-                children.extend(exists);
-                Node::new(Kind::DropRole,children)
-            }
-            / kw("grant") roles:granted_roles() kw("to") users:accounts() option:(kw("with") kw("admin") kw("option") { Node::new(Kind::WithAdminOption,vec![]) })? {
-                let mut children=vec![Node::new(Kind::Roles,roles),users];
-                children.extend(option);
-                Node::new(Kind::GrantRole,children)
-            }
-            / kw("revoke") exists:if_exists()? roles:granted_roles() kw("from") users:accounts()
-                ignore:ignore_unknown_user()? {
-                    let mut children=vec![Node::new(Kind::Roles,roles),users];
-                    children.extend(exists);
-                    children.extend(ignore);
-                    Node::new(Kind::RevokeRole,children)
-                }
-            / kw("set") kw("role") selection:role_selection(true) { Node::new(Kind::SetRole,vec![selection]) }
-            / kw("set") kw("default") kw("role") selection:role_selection(false) kw("to") users:accounts() { Node::new(Kind::SetDefaultRole,vec![users,selection]) }
-            / kw("alter") kw("user") user:user_spec(false) kw("default") kw("role") selection:role_selection(false) { Node::new(Kind::AlterUserDefaultRole,vec![Node::new(Kind::Users,vec![user]),selection]) }
         rule relation_lock_mode() -> crate::RelationLockMode
             = kw("access") kw("share") { crate::RelationLockMode::AccessShare }
             / kw("row") kw("share") { crate::RelationLockMode::RowShare }
@@ -5563,364 +3950,34 @@ peg::parser! {
                 Ok(Node::relation(name)?.value(u64::from(only.is_some())))
             }
         rule lock_tables() -> Node
-            = kw("lock") (kw("table") / kw("tables")) tables:(table_lock() ++ ("," _)) {
-                Node::new(Kind::LockTables,tables)
-            }
-            / kw("lock") targets:(enabled(mode.postgres) kw("table")? names:(inheritance_target() ++ ("," _)) { names }
-                / kw("table") name:relation_name() {? Ok(vec![Node::relation(name)?]) })
+            = kw("lock") kw("table")? targets:(inheritance_target() ++ ("," _))
                 requested:(kw("in") lock:relation_lock_mode() kw("mode") { lock })?
                 nowait:kw("nowait")? {
                 let mode = requested.unwrap_or(crate::RelationLockMode::AccessExclusive);
                 Node::new(Kind::LockRelation, targets).value((mode as u64) << 1 | u64::from(nowait.is_some()))
             }
-            / enabled(!pl) kw("unlock") (kw("table") / kw("tables")) { Node::new(Kind::UnlockTables,vec![]) }
-        rule table_lock() -> Node = name:relation_name()
-            alias:(kw("as") name:ident() { name })?
-            write:(kw("read") kw("local")? { false } / kw("low_priority")? kw("write") { true }) {?
-                Ok(Node::new(Kind::TableLock,vec![Node::table(Node::relation(name)?,alias)?])
-                    .value(u64::from(write)))
-            }
-        rule kill() -> Node = kw("kill") query:(kw("query") { true } / kw("connection") { false })? target:expr(0) {
-            Node::new(Kind::Kill,vec![Node::new(Kind::Bool,vec![]).value(u64::from(query.unwrap_or(false))),target])
-        }
-        rule restore_table() -> Node = kw("flashback") kw("table") source:relation_name()
-            kw("to") kw("before") kw("drop") target:(kw("rename") kw("to") value:relation_name() { value })? {?
-                let mut children=vec![Node::relation(source)?];
-                if let Some(target)=target { children.push(Node::relation(target)?); }
-                Ok(Node::new(Kind::RestoreTable,children))
-            }
-        rule restore_database() -> Node = kw("flashback") (kw("database") / kw("schema")) source:ident()
-            kw("to") kw("before") kw("drop") target:(kw("rename") kw("to") name:ident() { name })? {
-                let mut children=vec![Node::name(source)];children.extend(target.map(Node::name));
-                Node::new(Kind::RestoreDatabase,children)
-            }
-        rule purge() -> Node = kw("purge") value:(kw("recyclebin") { Node::new(Kind::PurgeRecyclebin,vec![]) }
-            / kind:(kw("table") { Kind::PurgeTable } / kw("index") { Kind::PurgeIndex }) name:relation_name() {? Ok(Node::new(kind,vec![Node::relation(name)?])) }
-            / (kw("database") / kw("schema")) name:ident() { Node::new(Kind::PurgeDatabase,vec![Node::name(name)]) }) { value }
-        rule account_tls() -> Node = kw("require") value:(
-            kw("none") { Node::new(Kind::TlsNone,vec![]) }
-            / kw("ssl") { Node::new(Kind::TlsSsl,vec![]) }
-            / kw("x509") { Node::new(Kind::TlsX509,vec![]) }
-            / options:(account_tls_option() ++ (kw("and")?)) { Node::new(Kind::TlsOptions,options) }
-        ) { value }
-        rule account_tls_option() -> Node = kind:(kw("cipher") { Kind::TlsCipher }
-            / kw("issuer") { Kind::TlsIssuer } / kw("subject") { Kind::TlsSubject }) value:string() {
-            value.with_kind(kind)
-        }
-        rule account_resource_limits() -> Vec<Node> = kw("with") limits:(
-            kind:(kw("max_connections_per_hour") { Kind::MaxConnectionsPerHour }
-                / kw("max_user_connections") { Kind::MaxUserConnections }) value:number() {
-                Node::new(kind,vec![value])
-            })+ { limits }
-        rule account_statement() -> Node
-            = kw("create") kw("user") absent:if_not_exists()? users:(user_spec(true) ++ ("," _)) tls:account_tls()? limits:account_resource_limits()? {
-                let mut children=vec![Node::new(Kind::Users,users)];
-                children.extend(absent);
-                children.extend(tls);
-                children.extend(limits.into_iter().flatten());
-                Node::new(Kind::CreateUser,children)
-            }
-            / kw("rename") kw("user") pairs:(
-                source:named_account_spec() kw("to") target:named_account_spec() {
-                    Node::new(Kind::AccountRename,vec![source,target])
-                }) ++ ("," _) { Node::new(Kind::RenameUser,pairs) }
-            / kw("drop") kw("user") exists:if_exists()? users:accounts() {
-                let mut children=vec![users];
-                children.extend(exists);
-                Node::new(Kind::DropUser,children)
-            }
-            / kw("alter") kw("user") users:accounts() kw("account") locked:(kw("lock") { true } / kw("unlock") { false }) {
-                Node::new(Kind::LockUser,vec![users]).value(u64::from(locked))
-            }
-            / kw("alter") kw("user") user:user_spec(false) tls:account_tls() {
-                Node::new(Kind::SetPassword,vec![Node::new(Kind::Users,vec![user]),tls])
-            }
-            / kw("alter") kw("user") user:user_spec(false) limits:account_resource_limits() {
-                let mut children=vec![Node::new(Kind::Users,vec![user])];
-                children.extend(limits);
-                Node::new(Kind::SetPassword,children)
-            }
-            / kw("alter") kw("user") user:account_principal() auth:authentication() {
-                Node::new(Kind::SetPassword,vec![Node::new(Kind::Users,vec![Node::new(Kind::UserSpec,vec![user,auth])])])
-            }
-            / kw("set") kw("password") user:(kw("for") user:account() { user })? "=" _
-                auth:(kw("password") "(" _ password:password() ")" _ { Node::new(Kind::PlaintextAuthentication,vec![password]) }
-                    / password:password() { Node::new(Kind::EncodedAuthentication,vec![password]) }) {
-                    let user=user.unwrap_or_else(|| Node::new(Kind::CurrentUser,vec![]));
-                    Node::new(Kind::SetPassword,vec![Node::new(Kind::Users,vec![Node::new(Kind::UserSpec,vec![user,auth])])])
-                }
-            / kw("grant") privileges:privileges() kw("on") target:privilege_target()
-                kw("to") users:(user_spec(true) ++ ("," _)) option:(kw("with") kw("grant") kw("option") { Node::new(Kind::WithGrantOption,vec![]) })? {
-                    let mut children=vec![Node::new(Kind::Privileges,privileges),target,Node::new(Kind::Users,users)];
-                    children.extend(option);
-                    Node::new(Kind::Grant,children)
-                }
-            / kw("revoke") exists:if_exists()? kw("all") kw("privileges")? "," _ kw("grant") kw("option") kw("from") users:accounts() ignore:ignore_unknown_user()? {
-                let mut children=vec![users];
-                children.extend(exists);
-                children.extend(ignore);
-                Node::new(Kind::RevokeAll,children)
-            }
-            / kw("revoke") exists:if_exists()? privileges:privileges() kw("on") target:privilege_target() kw("from") users:accounts() ignore:ignore_unknown_user()? {
-                let mut children=vec![Node::new(Kind::Privileges,privileges),target,users];
-                children.extend(exists);
-                children.extend(ignore);
-                Node::new(Kind::Revoke,children)
-            }
-        rule routine_reserved_word() = text:syntax_text(<$(word())>) {?
-            if reserved_in_routine(text) { Ok(()) } else { Err("routine keyword") }
-        }
-        rule pl_ident() -> Name
-            = !routine_reserved_word() value:(ident()
-            / &reserved_word() start:position!() text:syntax_text(<$(word())>) end:position!() _
-                { Name { text: identifier(text,mode), quoted: false, start, end } }) { value }
-        rule package_routine() -> Node = start:position!() function:(kw("procedure") { false } / kw("function") { true }) name:pl_ident() params:routine_parameters(false,true)
-            result:(enabled(function) kw("return") value:routine_data_type() { value })? end:position!() {?
-                if function && result.is_none() { return Err("function return type"); }
-                let mut children=vec![Node::name(name),params];
-                if function { children.extend([Node::optional(result),Node::missing()]); }
-                children.push(Node::missing());
-                Ok(Node::new(if function { Kind::SubFunctionDeclaration } else { Kind::SubProcedureDeclaration },children).at(start,end))
-            }
-        rule package_declaration(body: bool) -> Node
-            = start:position!() declaration:package_routine() definition:(enabled(body) value:pl_statement(0) { value })? end:position!() {
-                match definition { Some(value) => Node::new(if declaration.kind==Kind::SubFunctionDeclaration { Kind::SubFunctionDefinition } else { Kind::SubProcedureDefinition },vec![declaration,value]).at(start,end),None => declaration }
-            }
-            / enabled(body) kw("pragma") kw("interface") "(" _ kw("c") "," _ name:pl_ident() ")" _ { Node::new(Kind::InterfacePragma,vec![Node::name(name)]) }
-            / pl_declaration(0)
-        rule package_block() -> Node = start:position!() kw("package") body:kw("body")? name:routine_name()
-            rights:(enabled(body.is_none()) kw("authid") value:(kw("current_user") { 1 } / kw("definer") { 0 }) { Node::new(Kind::InvokeRights,vec![]).value(value) })?
-            contents_start:position!() declarations:((value:package_declaration(body.is_some()) ";" _ { value })*)
-            statements:(enabled(body.is_some()) value:pl_statements(0) { value })? kw("end") tail:pl_ident()? end:position!() {
-                let declarations=Node::list(if body.is_some() { Kind::PackageBodyStatements } else { Kind::PackageStatements },declarations).at(contents_start,end);
-                let middle=if body.is_some() { vec![declarations,Node::optional(statements)] } else { vec![Node::list(Kind::RoutineClauses,rights.into_iter().collect()),declarations] };
-                let mut children=vec![name];children.extend(middle);children.push(tail.map(Node::name).unwrap_or_else(Node::missing));
-                Node::new(if body.is_some() { Kind::PackageBody } else { Kind::Package },children).at(start,end)
-            }
-        rule package_statement() -> Node
-            = kw("create") replace:(kw("or") kw("replace"))? value:package_block() {
-                Node::new(if value.kind==Kind::PackageBody { Kind::CreatePackageBody } else { Kind::CreatePackage },vec![value]).value(u64::from(replace.is_some()))
-            }
-            / kw("drop") kw("package") body:kw("body")? name:routine_name() { Node::new(Kind::DropPackage,vec![name]).value(if body.is_some() { 2 } else { 0 }) }
-        rule routine_name() -> Node = parts:(pl_ident() ++ ("." _)) {?
-            if parts.len()>2 { return Err("routine name has at most two parts"); }
-            let mut names:Vec<_>=(parts.len()..2).map(|_| Node::missing()).collect();
-            names.extend(parts.into_iter().map(Node::name));
-            Ok(Node::new(Kind::RoutineName,names))
-        }
-        rule routine_default() -> Node = kw("default") start:position!() value:expr(0) end:position!() {
-            Node::new(Kind::PlDefault,vec![value]).at(start,end)
-        }
-        rule row_type() -> Node = parts:(pl_ident() ++ ("." _)) "%" _ kw("rowtype") {?
-            if parts.len()>3 { return Err("row type has at most three name parts"); }
-            let mut names:Vec<_>=(parts.len()..3).map(|_| Node::missing()).collect();
-            names.extend(parts.into_iter().map(Node::name));
-            Ok(Node::new(Kind::RowType,vec![Node::new(Kind::PlTypeAccess,vec![Node::new(Kind::PlCallName,names),Node::missing()]),Node::missing()]))
-        }
-        rule routine_parameter(function: bool,row_types: bool) -> Node
-            = direction:(enabled(!function) value:(kw("inout") { 2 } / kw("out") { 1 } / kw("in") { 0 }) { value })?
-                name:pl_ident() data_type:(routine_data_type() / enabled(row_types) value:row_type() { value }) default:(enabled(!function) value:routine_default() { value })? {
-                let mut children=vec![Node::name(name),data_type];
-                if !function { children.push(Node::optional(default)); }
-                Node::new(Kind::RoutineParameter,children).value(direction.unwrap_or(0))
-            }
-        rule routine_parameters(function: bool,row_types: bool) -> Node = "(" start:position!() _ values:(routine_parameter(function,row_types) ** ("," _)) end:position!() ")" _ {
-            Node::list(Kind::RoutineParameters,values).at(start,end)
-        }
-        rule routine_characteristic(alter: bool) -> Node
-            = kw("comment") value:string() { value.with_kind(Kind::ColumnComment) }
-            / kw("language") language_name("sql") { Node::missing() }
-            / enabled(!alter) kw("not") kw("deterministic") { Node::missing() }
-            / enabled(!alter) kw("deterministic") { Node::new(Kind::Deterministic,vec![]) }
-            / value:(kw("contains") kw("sql") { 0 } / kw("no") kw("sql") { 1 }
-                / kw("reads") kw("sql") kw("data") { 2 } / kw("modifies") kw("sql") kw("data") { 3 }) {
-                Node::new(Kind::DataAccess,vec![]).value(value)
-            }
-            / kw("sql") kw("security") value:(kw("definer") { 0 } / kw("invoker") { 2 }) { Node::new(Kind::InvokeRights,vec![]).value(value) }
-        rule routine_definition(internal: bool, level: usize) -> Node = start:position!() function:(kw("procedure") { false } / enabled(internal || !mode.postgres) kw("function") { true })
-            absent:if_not_exists()? name:routine_name() params:routine_parameters(function,internal)
-            result:(enabled(function) kw("returns") value:routine_data_type() { value })? enabled(!function || result.is_some())
-            clauses:routine_characteristic(false)* body:pl_statement(level) end:position!() {?
-                let mut children=vec![Node::missing(),name,params];
-                if function { children.push(Node::optional(result)); }
-                children.push(Node::list(Kind::RoutineClauses,clauses.into_iter().filter(|node| node.kind!=Kind::Missing).collect()));
-                children.push(body);
-                Ok(Node::new(if function { Kind::CreateFunction } else { Kind::CreateProcedure },children).value(u64::from(absent.is_some())).at(start,end))
-            }
-        rule trigger_source(level: usize) -> Node = start:position!() kw("trigger") absent:if_not_exists()? name:routine_name()
-            after:(kw("before") { false } / kw("after") { true })
-            event:(kw("insert") { Kind::Insert } / kw("update") { Kind::Update } / kw("delete") { Kind::Delete })
-            kw("on") table:routine_name() kw("for") kw("each") kw("row")
-            order:(value:(kw("follows") { 1 } / kw("precedes") { 2 }) name:routine_name() { Node::new(Kind::TriggerOrder,vec![name]).value(value) })?
-            body:pl_statement(level) end:position!() {
-                Node::new(Kind::TriggerSource,vec![name,Node::new(Kind::TriggerDefinition,
-                    vec![Node::new(event,vec![]),table,Node::optional(order),body]).value(u64::from(after)).at(start,end)])
-                    .value(u64::from(absent.is_some()))
-            }
-        pub rule trigger() -> Node = _ value:trigger_source(0) (";" _)* { value }
-        rule routine_statement(level: usize) -> Node
-            = kw("create") definer:(kw("definer") "=" _ value:(kw("current_user") ("(" _ ")" _)? {
-                Node::new(Kind::UserHost,vec![Node::new(Kind::Ident,vec![]).text("CURRENT_USER".into()),Node::missing()])
-            } / name:account_name() start:position!() "@%" end:position!() _ {
-                Node::new(Kind::UserHost,vec![name,Node::new(Kind::UserVariable,vec![]).text("%".into()).at(start,end)])
-            } / account()) { value })? mut_value:(routine_definition(false,level) / enabled(!mode.postgres) source:trigger_source(level) { Node::new(Kind::CreateTrigger,vec![Node::missing(),source]) }) {
-                let mut value=mut_value;value.children[0]=Node::optional(definer);value
-            }
-            / kw("drop") kind:(enabled(!mode.postgres) kw("procedure") { Kind::DropProcedure } / enabled(!mode.postgres) kw("function") { Kind::DropFunction } / enabled(!mode.postgres) kw("trigger") { Kind::DropTrigger }) exists:if_exists()? name:routine_name() {
-                Node::new(kind,vec![name]).value(u64::from(exists.is_some()))
-            }
-            / kw("alter") kind:(kw("procedure") { Kind::AlterProcedure } / enabled(!mode.postgres) kw("function") { Kind::AlterFunction }) name:routine_name() clauses:routine_characteristic(true)* {
-                Node::new(kind,vec![name,Node::list(Kind::RoutineClauses,clauses.into_iter().filter(|node| node.kind!=Kind::Missing).collect())])
-            }
-        rule pl_expression(level: usize) -> Node = value:expr(level) {? value.pl_expression() }
-        rule pl_statements(level: usize) -> Node = values:((value:pl_statement(level) ";" _ { value })*) { Node::list(Kind::PlStatements,values) }
-        rule pl_block(level: usize) -> Node = kw("begin")
-            declarations:(values:((value:pl_declaration(level) ";" _ { value })+) (";" _)* { values })?
-            statements:pl_statements(level) kw("end") {
-                Node::new(Kind::PlBlock,vec![Node::list(Kind::PlDeclarations,declarations.unwrap_or_default()),statements])
-            }
-        rule sql_state() -> Node = kw("sqlstate") kw("value")? value:string() { Node::new(Kind::SqlState,vec![value]) }
-        rule pl_condition() -> Node = value:(type_size() / sql_state()) { Node::new(Kind::PlCondition,vec![value]) }
-        rule handler_condition() -> Node
-            = kw("sqlexception") { Node::new(Kind::SqlException,vec![]) }
-            / kw("sqlwarning") { Node::new(Kind::SqlWarning,vec![]) }
-            / kw("not") kw("found") { Node::new(Kind::SqlNotFound,vec![]) }
-            / pl_condition() / value:pl_ident() { Node::name(value) }
-        rule pl_declaration(level: usize) -> Node = start:position!() kw("declare") value:(
-            kind:(kw("continue") { 1 } / kw("exit") { 0 }) kw("handler") kw("for") conditions:(handler_condition() ++ ("," _)) body:pl_statement(level+1) {
-                Node::new(Kind::PlHandler,vec![Node::new(Kind::PlHandlerConditions,conditions),Node::new(Kind::PlStatements,vec![body])]).value(kind)
-            }
-            / name:pl_ident() kw("condition") kw("for") value:pl_condition() { Node::new(Kind::PlConditionDeclaration,vec![Node::name(name),value]) }
-            / name:pl_ident() kw("cursor") kw("for") start:position!() query:select(level+1) end:position!() {
-                Node::new(Kind::PlCursor,vec![Node::name(name),Node::missing(),Node::missing(),Node::new(Kind::PlSql,vec![query]).at(start,end)])
-            }
-            / names:(pl_ident() ++ ("," _)) data_type:routine_data_type() default:routine_default()? {
-                Node::new(Kind::PlDeclaration,vec![Node::new(Kind::PlIdentifiers,names.into_iter().map(Node::name).collect()),data_type,Node::optional(default)])
-            }
-        ) end:position!() { value.at(start,end) }
-        rule pl_if(level: usize) -> Node = condition:pl_expression(level) kw("then") body:pl_statements(level) alternative:pl_else(level)? {
-            Node::new(Kind::PlIf,vec![condition,body,Node::optional(alternative)])
-        }
-        rule pl_else(level: usize) -> Node
-            = kw("elseif") value:pl_if(level) { Node::new(Kind::PlElse,vec![Node::new(Kind::PlStatements,vec![value])]) }
-            / kw("else") body:pl_statements(level) { Node::new(Kind::PlElse,vec![body]) }
-        rule pl_control(level: usize) -> Node
-            = kw("loop") body:pl_statements(level) kw("end") kw("loop") { Node::new(Kind::PlLoop,vec![body]) }
-            / kw("while") condition:pl_expression(level) kw("do") body:pl_statements(level) kw("end") kw("while") { Node::new(Kind::PlWhile,vec![condition,body]) }
-            / kw("repeat") body:pl_statements(level) kw("until") condition:pl_expression(level) kw("end") kw("repeat") { Node::new(Kind::PlRepeat,vec![body,condition]) }
-        rule pl_setting(level: usize) -> Node = kw("set") assignments:((
-            variable:(start:position!() scope:assignment_scope() name:assignment_name(true) {
-                    let end=name.end; Node::new(Kind::SystemVariable,vec![]).text(name.text).value(scope).at(start,end)
-                } / user_variable() / system_variable()
-                / start:position!() parts:qualified_name() enabled(parts.len()==2) end:position!() {? Node::column(parts,false,start,end) }
-                / &quiet!{ident() "."} start:position!() first:ident() "." _ second:ident() end:position!() {? Node::column(vec![first,second],false,start,end) }
-                / name:assignment_name(false) { Node::name(name) }) (":=" / "=" / kw("to")) _
-                value:(enabled(variable.kind!=Kind::UserVariable) keyword:setting_keyword() { keyword } / expr(level)) {?
-                let value=Node::routine_setting_value(&variable,value)?;
-                let scope=if variable.kind==Kind::SystemVariable && variable.value!=0 { variable.value } else { 2 };
-                Ok(Node::new(Kind::VariableValue,vec![variable,value]).value(scope))
-            }
-        ) ++ ("," _)) { Node::new(Kind::VariableSet,assignments) }
-        rule call_argument() -> Node = start:position!() first:expr(0) second:("=>" _ value:expr(0) { value })? end:position!() {?
-            match second { Some(value) => Node::new(Kind::PlNamedArgument,vec![first,value]).expression(start,end),None => Ok(first) }
-        }
-        rule pl_call() -> Node = start:position!() kw("call") names:(pl_ident() ++ ("." _))
-            arguments:("(" _ values:(call_argument() ** ("," _)) ")" _ { values })? end:position!() {?
-                if names.len()>3 { return Err("routine name has at most three parts"); }
-                let mut parts:Vec<_>=(names.len()..3).map(|_| Node::missing()).collect();parts.extend(names.into_iter().map(Node::name));
-                Ok(Node::new(Kind::PlCall,vec![Node::new(Kind::PlCallName,parts),Node::list(Kind::PlCallArguments,arguments.unwrap_or_default())]).at(start,end))
-            }
-        rule signal_item_name() -> (&'static str,u64)
-            = kw("class_origin") { ("CLASS_ORIGIN",0) } / kw("subclass_origin") { ("SUBCLASS_ORIGIN",1) }
-            / kw("constraint_catalog") { ("CONSTRAINT_CATALOG",2) } / kw("constraint_schema") { ("CONSTRAINT_SCHEMA",3) }
-            / kw("constraint_name") { ("CONSTRAINT_NAME",4) } / kw("catalog_name") { ("CATALOG_NAME",5) }
-            / kw("schema_name") { ("SCHEMA_NAME",6) } / kw("table_name") { ("TABLE_NAME",7) }
-            / kw("column_name") { ("COLUMN_NAME",8) } / kw("cursor_name") { ("CURSOR_NAME",9) }
-            / kw("message_text") { ("MESSAGE_TEXT",10) } / kw("mysql_errno") { ("MYSQL_ERRNO",11) }
-        rule pl_signal() -> Node = kind:(kw("signal") { Kind::PlSignal } / kw("resignal") { Kind::PlResignal })
-            condition:(sql_state() / !kw("set") value:pl_ident() { Node::name(value) })?
-            items:(kw("set") values:((name:signal_item_name() "=" _ value:(string() / number() / bool_null() / user_variable() / system_variable() / names:(pl_ident() ++ ("." _)) {? Node::column(names,false,0,0) }) {
-                Node::new(Kind::PlSignalItem,vec![value]).value(name.1)
-            }) ++ ("," _)) { values })? {?
-                if kind==Kind::PlSignal && condition.is_none() { Err("SIGNAL condition") }
-                else { Ok(Node::new(kind,vec![Node::optional(condition),Node::list(Kind::PlSignalItems,items.unwrap_or_default())])) }
-            }
-        rule diagnostics_target() -> Node = user_variable() / parameter() / name:pl_ident() { Node::name(name) }
-        rule diagnostics_item(condition: bool) -> Node = target:diagnostics_target() "=" _ name:(
-            enabled(condition) name:(kw("returned_sqlstate") { "RETURNED_SQLSTATE" } / name:signal_item_name() { name.0 }) { name }
-            / enabled(!condition) name:((kw("number") / kw("dec")) { "NUMBER" } / kw("row_count") { "ROW_COUNT" }) { name }
-        ) { Node::binary_operands("=".into(),vec![target,Node::new(Kind::String,vec![]).text(name.into())]) }
-        rule diagnostics() -> Node = kw("get") current:(kw("current") { 1 } / kw("stacked") { 0 })? kw("diagnostics")
-            condition:(kw("condition") value:(user_variable() / parameter() / string() / type_size() / name:pl_ident() { Node::name(name) }) { value })?
-            items:(diagnostics_item(condition.is_some()) ++ ("," _)) {
-                Node::new(Kind::Diagnostics,vec![Node::new(Kind::Bool,vec![]).value(u64::from(condition.is_some())),Node::new(Kind::Bool,vec![]).value(current.unwrap_or(1)),Node::optional(condition),Node::new(Kind::Link,items)])
-            }
-        rule pl_do(level: usize) -> Node = kw("do") values:(pl_expression(level) ++ ("," _)) ("," _)* {
-            Node::new(Kind::PlDo,values)
-        }
-        rule anonymous_statement() -> Node = start:position!() value:(pl_do(0) / pl_signal()) end:position!() {
-            Node::new(Kind::PlBlock,vec![Node::new(Kind::PlDeclarations,vec![]),
-                Node::new(Kind::PlStatements,vec![value.at(start,end)])]).at(start,end)
-        }
-        rule pl_statement(level: usize) -> Node = depth(level) start:position!() value:(
-            label:(quiet!{ name:pl_ident() ":" _ { name } }) body:(pl_block(level+1) / pl_control(level+1)) tail:pl_ident()? {
-                Node::new(if body.kind==Kind::PlBlock { Kind::PlLabeledBlock } else { Kind::PlLabeledControl },vec![Node::name(label),body,tail.map(Node::name).unwrap_or_else(Node::missing)])
-            }
-            / pl_block(level+1) / pl_control(level+1)
-            / kw("if") body:pl_if(level+1) kw("end") kw("if") { body }
-            / kw("case") value:pl_expression(level+1)?
-                arms:((kw("when") condition:pl_expression(level+1) kw("then") body:pl_statements(level+1) { Node::new(Kind::PlWhen,vec![condition,body]) })+)
-                alternative:pl_else(level+1)? kw("end") kw("case") { Node::new(Kind::PlCase,vec![Node::optional(value),Node::new(Kind::WhenList,arms),Node::optional(alternative)]) }
-            / kw("return") value:pl_expression(level+1) { Node::new(Kind::PlReturn,vec![value]) }
-            / kind:(kw("leave") { Kind::PlLeave } / kw("iterate") { Kind::PlIterate }) label:pl_ident() { Node::new(kind,vec![Node::name(label),Node::missing()]) }
-            / kw("open") name:pl_ident() { Node::new(Kind::PlOpen,vec![Node::name(name),Node::missing(),Node::missing()]) }
-            / kw("close") name:pl_ident() { Node::new(Kind::PlClose,vec![Node::name(name)]) }
-            / kw("fetch") (kw("next") kw("from") / kw("from"))? name:pl_ident() kw("into") variables:((value:pl_expression(level+1) {
-                crate::routine::cursor_fetch_target(value)
-            }) ++ ("," _)) {
-                Node::new(Kind::PlFetch,vec![Node::name(name),Node::new(Kind::IntoVariables,vec![Node::new(Kind::PlInto,variables)])])
-            }
-            / routine_statement(level+1) / pl_call() / pl_signal() / pl_do(level+1) / pl_setting(level+1)
-            / !kw("begin") statement:sql_statement() {?
-                if statement.kind==Kind::VariableSet && !(statement.children.len()==1
-                    && matches!(statement.children[0].kind,Kind::SetNames | Kind::SetCharset)) {
-                    Err("routine variable assignment")
-                } else { Ok(Node::new(Kind::PlSql,vec![statement])) }
-            }
-        ) end:position!() { value.at(start,end) }
-        pub rule routine_body() -> Node = _ value:(anonymous_statement() / package_block() / kw("create") value:routine_definition(true,0) { value }
-            / value:routine_definition(true,0) { value.into_children().into_iter().last().unwrap() } / pl_statement(0)) (";" _)* { value }
         rule execute_named() -> Node
-            = enabled(mode.postgres) kw("execute") name:ident() args:("(" _ args:expr_list(0) ")" _ { args })? {
+            = kw("execute") name:ident() args:("(" _ args:expr_list(0) ")" _ { args })? {
                 Node::new(Kind::Execute,args.unwrap_or_default()).text(name.text).value(1).at(name.start,name.end)
             }
         rule prepared_statement() -> Node
-            = enabled(mode.postgres) kw("prepare") name:ident()
+            = kw("prepare") name:ident()
               types:("(" _ types:(data_type() ++ ("," _)) ")" _ { types })? kw("as")
               start:position!() query:(select_statement() / write_statement()) end:position!() {
                 let mut children = types.unwrap_or_default();
                 children.push(query);
                 Node::new(Kind::Prepare, children).text(name.text).at(start,end)
             }
-            / enabled(mode.postgres) kw("execute") name:ident() "(" _ args:expr_list(0) ")" _ {
-                Node::new(Kind::Execute, args).text(name.text).value(1)
-            }
-            / kw("prepare") name:ident() kw("from") source:(string() / quiet!{binary_literal()} / user_variable()) {
-                Node::new(Kind::Prepare,vec![source]).text(name.text)
-            }
-            / kw("execute") name:ident() args:(kw("using") args:(user_variable() ++ ("," _)) { args })? {
-                Node::new(Kind::Execute,args.unwrap_or_default()).text(name.text)
-            }
+            / execute_named()
             / kw("deallocate") kw("prepare")? kw("all") { Node::new(Kind::Deallocate,vec![]) }
-            / enabled(mode.postgres) kw("deallocate") kw("prepare")? name:ident() { Node::new(Kind::Deallocate,vec![]).text(name.text) }
-            / (kw("deallocate") / kw("drop")) kw("prepare") name:ident() { Node::new(Kind::Deallocate,vec![]).text(name.text) }
+            / kw("deallocate") kw("prepare")? name:ident() { Node::new(Kind::Deallocate,vec![]).text(name.text) }
         rule vacuum_flag() -> (bool, bool)
             = full:(kw("full") { true } / (kw("analyze") / kw("analyse")) { false })
               value:((kw("true") / kw("on") / kw("yes") / "1" _) { true }
                 / (kw("false") / kw("off") / kw("no") / "0" _) { false })?
               { (full, value.unwrap_or(true)) }
         rule pg_maintenance() -> Node
-            = enabled(mode.postgres) options:(
+            = options:(
                 (kw("analyze") / kw("analyse")) { (false, true, false) }
                 / kw("vacuum") "(" _ flags:(vacuum_flag() ++ ("," _)) ")" _ {
                     let mut options = (true, false, false);
@@ -5938,48 +3995,6 @@ peg::parser! {
                 children.extend(columns.unwrap_or_default().into_iter().map(Node::name));
                 Ok(Node::new(Kind::PgMaintenance, children).value(u64::from(options.0) | (u64::from(options.1) << 1) | (u64::from(options.2) << 2)))
             }
-        rule analyze() -> Node = kw("analyze") kw("table") value:(
-                table:(names:relation_name() {? Node::relation(names) }) kw("update") kw("histogram") kw("on")
-                columns:(ident() ++ ("," _)) buckets:(kw("with") value:type_size() kw("buckets") {
-                    Node::new(Kind::StatsBucketCount,vec![value])
-                })? {
-                    let mut children=vec![Node::new(Kind::TableList,vec![table]),
-                        Node::new(Kind::ColumnList,columns.into_iter().map(Node::name).collect())];
-                    children.extend(buckets);
-                    Node::new(Kind::Analyze,children).value(1)
-                }
-                / table:(names:relation_name() {? Node::relation(names) }) kw("drop") kw("histogram") kw("on")
-                columns:(ident() ++ ("," _)) {
-                    Node::new(Kind::Analyze,vec![Node::new(Kind::TableList,vec![table]),
-                        Node::new(Kind::ColumnList,columns.into_iter().map(Node::name).collect())]).value(2)
-                }
-                / tables:((names:relation_name() {? Node::relation(names) }) ++ ("," _)) {
-                    Node::new(Kind::Analyze,vec![Node::new(Kind::TableList,tables)])
-                }
-            ) { value }
-        rule stats_size() -> Node = kw("size") value:(
-                value:(kw("auto") { 0 } / kw("repeat") { 1 } / kw("skewonly") { 2 }) { Node::new(Kind::HiddenInt,vec![]).value(value) }
-                / value:number() { Node::new(Kind::StatsBucketCount,vec![value]) }
-            ) { value }
-        rule stats_column() -> Node
-            = column:("(" _ names:(ident() ++ ("," _)) ")" _ {
-                    Node::new(Kind::StatsExtension,vec![Node::new(Kind::ColumnList,names.into_iter().map(Node::name).collect()),Node::missing()])
-                } / !kw("size") !kw("for") name:ident() { Node::new(Kind::Column,vec![Node::missing(),Node::name(name),Node::missing()]) }) size:stats_size()? {
-                Node::new(Kind::StatsColumn,vec![column,Node::optional(size)])
-            }
-            / size:stats_size() { Node::new(Kind::StatsColumn,vec![Node::missing(),size]) }
-        rule stats_method() -> Node = kw("for") method:(
-                kw("all") scope:(kw("indexed") { 1 } / kw("hidden") { 2 })? kw("columns") size:stats_size()? {
-                    Node::new(Kind::StatsAll,vec![Node::new(Kind::HiddenInt,vec![]).value(scope.unwrap_or(0)),Node::optional(size)])
-                }
-                / kw("columns") columns:(first:stats_column() rest:(("," _)? value:stats_column() { value })* {
-                    let mut columns=vec![first];columns.extend(rest);columns
-                })? {
-                    Node::new(Kind::StatsColumns,columns.unwrap_or_else(|| vec![Node::new(Kind::StatsColumn,vec![Node::missing(),Node::missing()])]))
-                }
-            ) { method }
-        pub rule statistics_options() -> Node = _ methods:stats_method()+ (";" _)* { Node::new(Kind::StatsOptions,methods) }
-        pub rule expression_list() -> Node = _ values:expr_list(0) { Node::new(Kind::ExprList, values) }
         pub rule expression() -> Node = _ value:expr(0) { value }
         rule explain_boolean() -> bool
             = (kw("off") / kw("false") / "0" _) { false }
@@ -5995,7 +4010,7 @@ peg::parser! {
             / kw("format") json:(kw("json") { true } / kw("text") { false })
                 { (ExplainSetting::Json,json) }
         rule explain_creation() -> Node
-            = enabled(mode.postgres) kw("explain") options:(
+            = kw("explain") options:(
                 kw("analyze") { vec![(ExplainSetting::Analyze, true)] }
                 / "(" _ options:(explain_option() ++ ("," _)) ")" _ { options }
             )? creation:(select_statement() / ddl()) {?
@@ -6005,72 +4020,19 @@ peg::parser! {
                 let format = ExplainSetting::format(options.unwrap_or_default());
                 Ok(Node::new(Kind::ExplainCreateAs, vec![format, creation]))
             }
-        rule explain() -> Node = (kw("explain") / kw("describe") / kw("desc")) hints()?
-            format:(enabled(mode.postgres) "(" _ options:(explain_option() ++ ("," _)) ")" _
-                    { ExplainSetting::format(options) }
-                / kind:(kw("basic") { Kind::ExplainBasic } / kw("outline") { Kind::ExplainOutline }
-                    / kw("extended") { Kind::ExplainExtended } / kw("extended_noaddr") { Kind::ExplainExtendedNoAddr }
-                    / kw("partitions") { Kind::ExplainPartitions } / kw("planregress") { Kind::ExplainPlanRegress }
-                    / kw("format") "=" _ kind:(kw("traditional") { Kind::ExplainTraditional } / kw("json") { Kind::ExplainJson }) { kind })
-                    { Node::new(kind,vec![]) })?
-            display:(kw("pretty") { Kind::ExplainPretty } / kw("pretty_color") { Kind::ExplainPrettyColor })?
-            into:(enabled(format.is_none() && display.is_none()) kw("into") name:ident() { Node::name(name) })?
-            statement_id:(enabled(format.is_none() && display.is_none()) kw("set") kw("statement_id") "=" _ value:(string_expression() / number() / bool_null() / binary_literal() / temporal_literal()) {
-                if value.kind==Kind::StringConcat {
-                    let text=crate::expression::call_arguments(&value).iter().flat_map(|part| part.text.as_bytes().iter().copied()).collect();
-                    Node::new(Kind::String,vec![]).bytes(text).at(value.start,value.end)
-                } else { value }
-            })?
-            value:(select(0) / write_statement() / enabled(format.as_ref().and_then(Node::pg_explain_format).is_some()) e:execute_named() { e }) {
+        rule explain() -> Node
+            = kw("explain") execution:execute_named() {
+                Node::new(Kind::Explain, vec![ExplainSetting::format(vec![]), execution])
+            }
+            / kw("explain") format:("(" _ options:(explain_option() ++ ("," _)) ")" _
+                    { ExplainSetting::format(options) })?
+            value:(select(0) / write_statement()
+                / enabled(format.as_ref().and_then(Node::pg_explain_format).is_some()) command:(execute_named() / pg_declare_cursor()) { command }) {
                 let mut children=vec![];
                 children.extend(format);
-                children.extend(display.map(|kind| Node::new(kind,vec![])));
-                if let Some(into)=into { children.push(Node::new(Kind::ExplainIntoTable,vec![into])); }
-                if let Some(statement_id)=statement_id { children.push(Node::new(Kind::ExplainStatementId,vec![statement_id])); }
                 children.push(value);
                 Node::new(Kind::Explain,children)
         }
-        rule load_string() -> Node = start:position!() text:(string_segment(<"'">)
-                / enabled(!mode.ansi_quotes) value:string_segment(<"\"">) { value }) end:position!() _ {
-            Node::new(Kind::String,vec![]).bytes(decode(text,mode.no_backslash_escapes)).at(start,end)
-        }
-        rule load_text() -> Node = load_string() / binary_literal()
-        rule load_integer() -> Node = type_size()
-        rule hint_integer() -> Node = type_size()
-        rule load_field_option() -> Node
-            = kw("terminated") kw("by") value:load_text() { Node::new(Kind::LoadFieldTerminated,vec![value]) }
-            / optional:kw("optionally")? kw("enclosed") kw("by") value:load_text() {
-                Node::new(if optional.is_some() { Kind::LoadOptionallyEnclosed } else { Kind::LoadEnclosed },vec![value])
-            }
-            / kw("escaped") kw("by") value:load_text() { Node::new(Kind::LoadEscaped,vec![value]) }
-        rule load_line_option() -> Node
-            = kw("starting") kw("by") value:load_text() { Node::new(Kind::LoadLineStarting,vec![value]) }
-            / kw("terminated") kw("by") value:load_text() { Node::new(Kind::LoadLineTerminated,vec![value]) }
-        rule load_prefix() -> Option<Vec<Node>>
-            = keyword("load") space()+ keyword("data") hints:hint_slot() { hints }
-            / kw("load") kw("data") { None }
-        rule load_extended_option()
-            = (kw("logfile") / kw("badfile")) ("=" _)? load_string()
-            / kw("reject") kw("limit") ("=" _)? load_integer()
-        rule load_data() -> Node = hints:load_prefix() local:kw("local")? kw("infile") filename:load_string()
-            duplicate:(kw("ignore") { crate::LoadDuplicate::Ignore } / kw("replace") { crate::LoadDuplicate::Replace })?
-            kw("into") kw("table") table:relation_name()
-            partitions:(kw("partition") "(" _ names:(ident() ++ ("," _)) ")" _ { names.into_iter().map(Node::name).collect() })?
-            compression:(kw("compression") ("=" _)? value:(load_string() / name:ident() { Node::name(name) }) { value })?
-            charset:((kw("character") / kw("char")) kw("set") value:charset_name() { value })?
-            fields:((kw("fields") / kw("columns")) values:load_field_option()+ { values })?
-            lines:(kw("lines") values:load_line_option()+ { values })?
-            ignore_rows:((kw("ignore") / kw("generated")) value:load_integer() (kw("lines") / kw("rows")) { value })?
-            input_fields:("(" _ values:((column() / user_variable()) ** ("," _)) ")" _ { values })?
-            assignments:(kw("set") values:assignments() { values })? load_extended_option()* {?
-                let mut formats=fields.unwrap_or_default();formats.extend(lines.unwrap_or_default());
-                Ok(load_data::LoadData {
-                    table:Node::relation(table)?,filename,local:local.is_some(),
-                    duplicate:duplicate.unwrap_or(crate::LoadDuplicate::Stop),compression,charset,ignore_rows,
-                    formats,fields:input_fields.unwrap_or_default(),assignments:assignments.unwrap_or_default(),
-                    partitions:partitions.unwrap_or_default(),hints:hints.unwrap_or_default(),
-                }.into_node())
-            }
         rule copy_word() -> Node
             = start:position!() name:syntax_text(<$(word())>) end:position!() _ {
                 Node::new(Kind::String, vec![]).text(name.to_ascii_lowercase()).at(start, end)
@@ -6087,8 +4049,14 @@ peg::parser! {
             )? {
                 Node::new(Kind::PgCopyOption, values.unwrap_or_default()).bytes(name.as_text().to_vec()).at(name.start, name.end)
             }
+        rule copy_binary_option() -> Node
+            = start:position!() kw("binary") end:position!() {
+                Node::new(Kind::PgCopyOption, vec![Node::new(Kind::String, vec![]).text("binary".into())])
+                    .text("format".into()).at(start,end)
+            }
         rule copy_legacy_option() -> Node
-            = start:position!() fmt:(kw("csv") { "csv" } / kw("binary") { "binary" } / kw("json") { "json" }) end:position!() {
+            = copy_binary_option()
+            / start:position!() fmt:(kw("csv") { "csv" } / kw("json") { "json" }) end:position!() {
                 Node::new(Kind::PgCopyOption, vec![Node::new(Kind::String, vec![]).text(fmt.into())]).text("format".into()).at(start,end)
             }
             / start:position!() key:(kw("header") { "header" } / kw("freeze") { "freeze" }) end:position!() {
@@ -6114,11 +4082,11 @@ peg::parser! {
             = kw("to") target:(pg_copy_stream() { None } / path:string() { Some(path) }) { target }
 
         rule pg_copy() -> Node
-            = enabled(mode.postgres) kw("copy") "(" _ query:(select_statement() / write_statement()) ")" _
+            = kw("copy") "(" _ query:(select_statement() / write_statement()) ")" _
               file:pg_copy_output() options:pg_copy_options() {
                 Node::new(Kind::PgCopyQuery, vec![query, Node::optional(file), options])
             }
-            / enabled(mode.postgres) kw("copy") table:relation_name()
+            / kw("copy") binary:copy_binary_option()? table:relation_name()
             columns:("(" _ names:((name:ident() { Node::name(name) }) ++ ("," _)) ")" _ { names })?
             source:(kw("from") file:(pg_copy_stream() { None } / path:string() { Some(path) }) { (Kind::PgCopyFrom, file) }
                 / file:pg_copy_output() { (Kind::PgCopyTo, file) })
@@ -6126,6 +4094,8 @@ peg::parser! {
             filter:(start:position!() kw("where") condition:expr(0) end:position!() {
                 Node::new(Kind::Where, vec![condition]).at(start, end)
             })? {?
+                let mut options = options;
+                if let Some(binary) = binary { options.children.insert(0, binary); }
                 let mut children = vec![Node::relation(table)?, Node::optional(source.1), Node::optional(filter), options];
                 children.extend(columns.unwrap_or_default());
                 Ok(Node::new(source.0, children))
@@ -6144,7 +4114,7 @@ peg::parser! {
         rule statistics_object() -> Node
             = name:relation_name() {? Node::relation(name) }
 
-        rule pg_extended_statistics() -> Node = enabled(mode.postgres) command:(
+        rule pg_extended_statistics() -> Node = command:(
             kw("create") kw("statistics") absent:if_not_exists()?
                 name:(!kw("on") obj:statistics_object() { obj })?
                 kinds:("(" _ list:(ident() ++ ("," _)) ")" _ { list })?
@@ -6167,7 +4137,7 @@ peg::parser! {
             }
         ) { command }
 
-        rule pg_publication() -> Node = enabled(mode.postgres) command:(
+        rule pg_publication() -> Node = command:(
             kw("create") kw("publication") name:ident()
                 spec:(kw("for") members:(kw("all") flag:(kw("tables") { 1 } / kw("sequences") { 2 }) { (flag, vec![]) }
                     / members:(publication_member() ++ ("," _)) { (0, members) }) { members })?
@@ -6198,7 +4168,7 @@ peg::parser! {
 
         rule pg_grantees(op: (Kind, bool), allow_grantor: bool) -> (Node, Node)
             = (enabled(op.0 == Kind::PgGrant) kw("to") / enabled(op.0 == Kind::PgRevoke) kw("from"))
-            roles:((kw("group")? name:ident() { Node::name(name) }) ++ ("," _))
+            roles:((kw("group") name:ident() { Node::name(name) } / pg_role_spec()) ++ ("," _))
             option:(enabled(op.0 == Kind::PgGrant) kw("with") kw("grant") kw("option"))?
             by:(enabled(allow_grantor) role:pg_grantor() { role })?
             behavior:(enabled(op.0 == Kind::PgRevoke) value:drop_behavior() { value })? {
@@ -6206,7 +4176,7 @@ peg::parser! {
                 (users, by.unwrap_or_else(Node::missing))
             }
 
-        rule pg_relation_privileges() -> Node = enabled(mode.postgres)
+        rule pg_relation_privileges() -> Node =
             op:pg_privilege_action() rights:pg_privilege_modes() kw("on")
             targets:(kind:(kw("function") { "function" } / kw("routine") { "routine" } / kw("procedure") { "procedure" })
                 names:(pg_function_reference(Kind::FunctionPrivilegeObject) ++ ("," _)) {
@@ -6237,7 +4207,7 @@ peg::parser! {
             = kw("for") (kw("role") / kw("user")) roles:(pg_role_spec() ++ ("," _)) { Node::new(Kind::Roles, roles) }
             / kw("in") kw("schema") names:pg_role_names() { Node::new(Kind::TableList, names) }
 
-        rule pg_default_privileges() -> Node = enabled(mode.postgres)
+        rule pg_default_privileges() -> Node =
             kw("alter") kw("default") kw("privileges") options:pg_default_options()*
             op:pg_privilege_action() rights:pg_privilege_modes() kw("on")
             kind:(kw("tables") { "table" } / kw("sequences") { "sequence" }
@@ -6262,7 +4232,7 @@ peg::parser! {
 
         rule pg_grantor() -> Node = kw("granted") kw("by") role:pg_role_spec() { role }
 
-        rule pg_role_membership() -> Node = enabled(mode.postgres) change:(
+        rule pg_role_membership() -> Node = change:(
               kw("grant") roles:pg_role_names() kw("to") members:pg_role_names()
               opts:(kw("with") items:((key:pg_member_option()
                   value:(kw("option") { true } / kw("true") { true } / kw("false") { false }) {
@@ -6304,7 +4274,7 @@ peg::parser! {
                 / kw("in") (kw("role") / kw("group")) { Kind::ListedRoles })
               names:pg_role_names() { Node::new(kind, names) }
 
-        rule pg_role() -> Node = enabled(mode.postgres) command:(
+        rule pg_role() -> Node = command:(
             kw("create") kind:((kw("role") / kw("group")) { Kind::PgCreateRole } / kw("user") { Kind::PgCreateUser })
                 name:ident() opts:(kw("with")? opts:(pg_role_attribute() / pg_role_initial())+ { opts })? {
                     Node::new(kind, opts.unwrap_or_default()).text(name.text)
@@ -6329,19 +4299,25 @@ peg::parser! {
             }
             / action:(kw("set") local:kw("local")? { (false, local.is_some()) } / kw("reset") { (true, false) })
                 kind:(kw("session")? kw("role") { Kind::PgSetRole } / kw("session") kw("authorization") { Kind::PgSetAuthorization })
+                (enabled(!action.0 && kind == Kind::PgSetRole) (kw("to") / "=" _))?
                 role:(enabled(action.0) { Node::missing() }
                     / kw("default") { Node::missing() }
                     / enabled(kind == Kind::PgSetRole) kw("none") { Node::missing() }
                     / name:ident() { Node::name(name) } / string()) { role.with_kind(kind).value(action.1 as u64) }
         ) { command }
 
-        rule pg_cursor() -> Node
-            = enabled(mode.postgres) kw("declare") name:ident()
+        rule pg_declare_cursor() -> Node
+            = kw("declare") name:ident() binary:kw("binary")? kw("insensitive")?
               scroll:(kw("scroll") { 1 } / kw("no") kw("scroll") { 2 })?
-              kw("cursor") kw("for") select:select(0) {
-                Node::new(Kind::PgDeclareCursor, vec![select]).text(name.text).value(scroll.unwrap_or(0))
+              kw("cursor") hold:(kw("with") kw("hold") { true } / kw("without") kw("hold") { false })?
+              kw("for") select:select(0) {
+                Node::new(Kind::PgDeclareCursor, vec![select]).text(name.text)
+                    .value(scroll.unwrap_or(0)
+                        | if binary.is_some() { Node::CURSOR_BINARY } else { 0 }
+                        | if hold == Some(true) { Node::CURSOR_HOLD } else { 0 })
             }
-            / enabled(mode.postgres) command:pg_cursor_command() { command }
+        rule pg_cursor() -> Node
+            = pg_declare_cursor() / command:pg_cursor_command() { command }
         rule routine_command() -> RoutineCommand
             = kw("declare") ident() kw("cursor") kw("with") kw("hold") kw("for") select(0) {
                 RoutineCommand::HoldCursor
@@ -6349,9 +4325,12 @@ peg::parser! {
             / statement:$(sql_statement()) { RoutineCommand::Sql(statement.to_vec()) }
         pub rule routine_commands() -> Vec<RoutineCommand>
             = _ commands:(routine_command() ++ (";" _)) (";" _)? { commands }
-        rule sql_statement() -> Node = pg_cursor() / select_statement() / pg_copy() / pg_extended_statistics() / pg_publication() / pg_role() / pg_default_privileges() / pg_relation_privileges() / pg_role_membership() / write_statement() / transaction() / ddl() / account_statement() / role_statement() / explain_creation() / explain() / show() / enabled_pg_setting() / setting() / flush_privileges() / alter_system() / prepared_statement() / diagnostics() / pg_maintenance() / analyze() / lock_tables() / load_data() / kill() / purge() / restore_table() / restore_database()
-        rule statement() -> Node = _ value:(package_statement() / routine_statement(0) / enabled(!mode.postgres) call:pl_call() { call } / enabled(!mode.postgres) value:anonymous_statement() { value } / sql_statement()) { value }
-        pub rule trailing_statement_trivia() = _ (";" _)*
+        rule sql_statement() -> Node
+            = pg_cursor() / select_statement() / pg_copy() / pg_extended_statistics() / pg_publication()
+            / pg_role() / pg_default_privileges() / pg_relation_privileges() / pg_role_membership()
+            / write_statement() / transaction() / ddl() / explain_creation() / explain()
+            / pg_setting() / setting() / alter_system() / prepared_statement() / pg_maintenance() / lock_tables()
+        rule statement() -> Node = _ value:sql_statement() { value }
         #[no_eof]
         pub rule statement_end() -> usize = (statement() / _) (";" / ![_]) end:position!() { end }
         pub rule query() -> Node = value:(

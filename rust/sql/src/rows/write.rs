@@ -395,9 +395,9 @@ impl StatementRows<'_, '_> {
             .map_err(|e| crate::diagnostic::check_failure(&self.writer.details, self.writer.date_style, e, storage, row))?;
         let leaf = storage.leaf()?;
         check_policy(self.writer, target, storage, row)?;
-        let place = self.writer.session.heap_placement(self.writer.engine, self.writer.tx, storage)?;
+        let temporary_id = self.writer.session.temporary_row_id(self.writer.engine, self.writer.tx, storage)?;
         let insert = || self.writer.rows.insert_with_arbiters(
-            leaf, row, place.as_ref().map(|f| f as &_), arbiters.unwrap_or_default(),
+            leaf, row, temporary_id.as_ref().map(|f| f as &_), arbiters.unwrap_or_default(),
         );
         let diagnostic = |error| crate::diagnostic::write_failure(&self.writer.details, self.writer.date_style, error, storage, row);
         let physical_key = if let Some(targets) = arbiters {
@@ -951,7 +951,7 @@ impl StatementWriter for StatementRows<'_, '_> {
         // The destination key is final only after stored columns have been
         // generated. A new leaf allocates its own hidden locator on insert.
         let replaces_own = !moved && self.writer.references.replaces_own(self.writer.snapshot, source, before)?;
-        let place = self.writer.session.heap_placement(self.writer.engine, self.writer.tx, dest)?;
+        let temporary_id = self.writer.session.temporary_row_id(self.writer.engine, self.writer.tx, dest)?;
         let physical_key = if source.is_system() {
             if moved || source.oid() != catalog::RELATION_CATALOG {
                 return Err(sql_error::unsupported());
@@ -979,7 +979,7 @@ impl StatementWriter for StatementRows<'_, '_> {
             // The row writer already checks NoKeyUpdate conflicts on every
             // mutation. Only DELETE and actual key changes reserve Update.
             if !moved { self.writer.rows.delete(source.leaf()?, before)?; }
-            let key = self.writer.rows.insert_returning_key(dest.leaf()?, after, place.as_ref().map(|f| f as &_))
+            let key = self.writer.rows.insert_returning_key(dest.leaf()?, after, temporary_id.as_ref().map(|f| f as &_))
                 .map_err(|e| crate::diagnostic::write_failure(&self.writer.details, self.writer.date_style, e, dest, after))?;
             if new_version && !source.is_temporary() {
                 self.writer.rows.statement().link_heap_version(

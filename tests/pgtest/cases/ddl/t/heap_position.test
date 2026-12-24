@@ -1,0 +1,38 @@
+--disable_query_log
+create temp table pos(n int, v text);
+insert into pos values(1,'x'),(2,'x'),(3,'z');
+begin;
+declare c cursor for select v from pos;
+move 2 in c;
+update pos set n=n+10 where current of c returning *;
+update pos set n=n+10 where current of c returning *;
+delete from pos where current of c returning *;
+delete from pos where current of c returning *;
+fetch backward all from c;
+select * from pos order by n;
+rollback;
+begin;
+declare c cursor for select * from pos order by n for update;
+fetch next from c;
+delete from pos where current of c returning *;
+fetch all from c;
+commit;
+drop table pos;
+create table pos(n int, v text);
+insert into pos values(1,'x'),(2,'x');
+begin;
+declare c cursor for select v from pos;
+move 2 in c;
+delete from pos where current of c returning *;
+rollback;
+begin;
+declare c cursor for with pos as (select 9 as n) select * from pos;
+fetch from c;
+--error 24000
+delete from pos where current of c;
+rollback;
+begin;
+--error 42P10
+declare c cursor for select v from pos order by 2;
+rollback;
+drop table pos;

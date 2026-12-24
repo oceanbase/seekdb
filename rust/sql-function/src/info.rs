@@ -110,6 +110,9 @@ impl FunctionInfo {
             SessionFunction::GenerateSubscripts(_) => {
                 SessionFunction::GenerateSubscripts(self.description.argument_types.first()?.base_type().oid())
             }
+            SessionFunction::ExpandArray(_) => {
+                SessionFunction::ExpandArray(self.description.argument_types.first()?.base_type().oid())
+            }
             SessionFunction::Unnest(_) => {
                 SessionFunction::Unnest(self.description.argument_types.first()?.base_type().oid())
             }

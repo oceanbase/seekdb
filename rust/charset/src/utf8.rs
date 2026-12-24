@@ -14,7 +14,9 @@
 
 use crate::EncodingError;
 
-pub(super) fn decode(bytes: &[u8]) -> Result<&str, EncodingError> {
+/// Borrow text from a format with a fixed UTF-8 encoding. For SQL text,
+/// use the character set declared by its collation.
+pub fn decode(bytes: &[u8]) -> Result<&str, EncodingError> {
     std::str::from_utf8(bytes).map_err(|e| EncodingError::InvalidInput {
         valid_up_to: e.valid_up_to(),
     })

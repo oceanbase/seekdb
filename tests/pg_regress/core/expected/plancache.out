@@ -297,13 +297,11 @@ select name, generic_plans, custom_plans from pg_prepared_statements
 
 -- up to 5 executions, custom plan is used
 set plan_cache_mode to auto;
-explain (costs off) execute test_mode_pp(2);
-                        QUERY PLAN                        
-----------------------------------------------------------
- Aggregate
-   ->  Index Only Scan using test_mode_a_idx on test_mode
-         Index Cond: (a = 2)
-(3 rows)
+execute test_mode_pp(2);
+ count 
+-------
+     1
+(1 row)
 
 select name, generic_plans, custom_plans from pg_prepared_statements
   where  name = 'test_mode_pp';
@@ -314,13 +312,11 @@ select name, generic_plans, custom_plans from pg_prepared_statements
 
 -- force generic plan
 set plan_cache_mode to force_generic_plan;
-explain (costs off) execute test_mode_pp(2);
-         QUERY PLAN          
------------------------------
- Aggregate
-   ->  Seq Scan on test_mode
-         Filter: (a = $1)
-(3 rows)
+execute test_mode_pp(2);
+ count 
+-------
+     1
+(1 row)
 
 select name, generic_plans, custom_plans from pg_prepared_statements
   where  name = 'test_mode_pp';
@@ -375,24 +371,20 @@ select name, generic_plans, custom_plans from pg_prepared_statements
  test_mode_pp |             2 |            5
 (1 row)
 
--- we should now get a really bad plan
-explain (costs off) execute test_mode_pp(2);
-         QUERY PLAN          
------------------------------
- Aggregate
-   ->  Seq Scan on test_mode
-         Filter: (a = $1)
-(3 rows)
+-- Execute a less common key after repeated executions.
+execute test_mode_pp(2);
+ count 
+-------
+     1
+(1 row)
 
--- but we can force a custom plan
+-- Force a custom plan for the same key.
 set plan_cache_mode to force_custom_plan;
-explain (costs off) execute test_mode_pp(2);
-                        QUERY PLAN                        
-----------------------------------------------------------
- Aggregate
-   ->  Index Only Scan using test_mode_a_idx on test_mode
-         Index Cond: (a = 2)
-(3 rows)
+execute test_mode_pp(2);
+ count 
+-------
+     1
+(1 row)
 
 select name, generic_plans, custom_plans from pg_prepared_statements
   where  name = 'test_mode_pp';

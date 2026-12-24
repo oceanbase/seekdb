@@ -474,21 +474,16 @@ fn scientific_decimal(value: &Decimal, places: usize) -> String {
         let round = digits.as_bytes()[width] >= b'5';
         digits.truncate(width);
         if round {
-            let mut bytes = digits.into_bytes();
-            let carry = bytes.iter_mut().rev().all(|d| {
-                if *d == b'9' {
-                    *d = b'0';
-                    true
-                } else {
-                    *d += 1;
-                    false
-                }
-            });
-            if carry {
+            // The padding below supplies the zeros after a carry.
+            if let Some(i) = digits.bytes().rposition(|d| d != b'9') {
+                let next = digits.as_bytes()[i] + 1;
+                digits.truncate(i);
+                digits.push(char::from(next));
+            } else {
                 exponent += 1;
-                bytes[0] = b'1';
+                digits.clear();
+                digits.push('1');
             }
-            digits = String::from_utf8(bytes).expect("decimal digits");
         }
     }
     digits.extend(std::iter::repeat_n('0', width - digits.len()));

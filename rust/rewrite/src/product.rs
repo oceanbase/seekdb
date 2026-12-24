@@ -30,7 +30,6 @@ fn plain(q: &Query<'_>) -> bool {
         && q.having.is_empty()
         && q.order.is_empty()
         && !q.options.distinct
-        && q.output_target.is_none()
 }
 
 fn direct(expr: &Expr) -> Option<(usize, usize)> {

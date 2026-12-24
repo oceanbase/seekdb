@@ -1,0 +1,12 @@
+--disable_query_log
+CREATE TABLE labels(k int, label text);
+CREATE TABLE aliases(k int, label text);
+INSERT INTO labels VALUES (1,'alpha'), (2,'beta'), (3,'other'), (4,NULL);
+INSERT INTO aliases VALUES (1,'ab'), (1,'ac'), (3,'alternate');
+SELECT l.k, a.label FROM labels l LEFT JOIN aliases a ON l.k=a.k
+WHERE l.label ~ '^a' COLLATE pg_catalog.default OR l.label ~ '^b' ORDER BY 1,2;
+SELECT l.k, a.label FROM labels l LEFT JOIN aliases a ON l.k=a.k
+WHERE l.label ~ '^b' OR a.label ~ '^alt' ORDER BY 1,2;
+SELECT p.proname, t.typname FROM pg_proc p LEFT JOIN pg_type t ON p.proargtypes[0]=t.oid
+WHERE p.proname ~ '^int(4|48)pl$' COLLATE pg_catalog.default ORDER BY 1;
+DROP TABLE aliases, labels;

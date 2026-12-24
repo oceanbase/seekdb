@@ -1,0 +1,28 @@
+--disable_query_log
+--error 42704
+SET default_with_oids = false;
+--error 42704
+SET check_function_bodies = off;
+SELECT current_setting('check_function_bodies', true) IS NULL AS unavailable;
+--error 22023
+SET default_text_search_config = 'missing_config';
+SHOW default_text_search_config;
+--error 42704
+SET jit = on;
+--error 42704
+SET jit_above_cost = 0;
+--error 42704
+SET default_toast_compression = 'pglz';
+--error 42704
+SET lc_numeric = 'C';
+--error 42704
+RESET transaction_deferrable;
+--error 42704
+SET default_transaction_deferrable = on;
+SELECT count(*) AS unsupported FROM pg_settings
+WHERE name IN ('jit', 'jit_above_cost', 'default_toast_compression', 'lc_numeric',
+               'temp_buffers', 'block_size', 'transaction_deferrable', 'default_transaction_deferrable');
+--error 42704
+SET ob_query_timeout = 100000;
+--error 42704
+SET ob_trx_lock_timeout = 100000;

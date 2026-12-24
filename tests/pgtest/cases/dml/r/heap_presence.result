@@ -1,0 +1,7 @@
+k	k	matched	missing
+1	NULL	f	f
+2	2	t	f
+NULL	3	t	t
+absent
+f
+t

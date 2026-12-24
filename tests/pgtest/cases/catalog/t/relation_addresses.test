@@ -10,6 +10,7 @@ ALTER TABLE samples ALTER COLUMN id TYPE text;
 --eval SELECT pg_filenode_relation(0,$old) IS NULL AS retired
 SELECT relname, mapped_oid FROM pg_class, pg_filenode_relation(reltablespace, pg_relation_filenode(oid)) AS mapped_oid WHERE relname IN ('samples','samples_pkey','pg_class_oid_index') ORDER BY relname;
 SELECT count(*) AS mismatches FROM pg_class, pg_filenode_relation(reltablespace, pg_relation_filenode(oid)) AS mapped_oid WHERE relkind IN ('r','i','S','t','m') AND relpersistence != 't' AND mapped_oid IS DISTINCT FROM oid;
+--error 42704
 SHOW allow_system_table_mods;
 --error 42501
 CREATE TABLE pg_catalog.forbidden(i int);

@@ -51,11 +51,7 @@ begin
 end;
 $$;
 
--- Disable JIT, or we'll get different output on machines where that's been
--- forced on
-set jit = off;
-
--- Similarly, disable track_io_timing, to avoid output differences when
+-- Disable track_io_timing, to avoid output differences when
 -- enabled.
 set track_io_timing = off;
 

@@ -30,7 +30,7 @@ impl From<Eval> for error::Error {
 pub fn interruption_diagnostic(reason: ExecutionInterruption) -> Diagnostic {
     use ExecutionInterruption::*;
     let message = match reason {
-        TransactionTimedOut => "transaction timeout",
+        TransactionTimedOut => return Diagnostic::transaction_timeout(),
         TimedOut => "canceling statement due to statement timeout",
         Cancelled => "canceling statement due to user request",
         Disconnected => "query canceled",

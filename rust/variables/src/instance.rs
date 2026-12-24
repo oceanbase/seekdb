@@ -18,6 +18,8 @@ use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, RwLock};
 
+use file_io::{BindingRequirement, Directory};
+
 use crate::{Key, Settings, Value};
 pub use variable_types::{Change, Configuration, FileSetting, Input, Snapshot};
 
@@ -72,7 +74,7 @@ impl Config {
                 } else {
                     root
                 };
-                File::open(root)?.sync_all()?;
+                Directory::open_with(root, BindingRequirement::ResolvedPathAllowed)?.sync()?;
             }
         }
         let file = parse(&fs::read_to_string(path)?)?;
@@ -310,7 +312,7 @@ fn persist(path: &Path, values: &FileValues) -> io::Result<io::Result<()>> {
     let parent = path
         .parent()
         .ok_or_else(|| io::Error::other("configuration path needs a parent"))?;
-    let directory = File::open(parent)?;
+    let directory = Directory::open_with(parent, BindingRequirement::ResolvedPathAllowed)?;
     let (mut file, temporary) = loop {
         let sequence = NEXT.fetch_add(1, Ordering::Relaxed);
         let temporary = parent.join(format!(
@@ -347,7 +349,7 @@ fn persist(path: &Path, values: &FileValues) -> io::Result<io::Result<()>> {
         let _ = fs::remove_file(&temporary);
     }
     published?;
-    Ok(directory.sync_all())
+    Ok(directory.sync())
 }
 
 #[cfg(test)]
@@ -387,35 +389,24 @@ mod tests {
         let path = directory.0.join(PATH);
         Config::open(&path, Values::new()).unwrap();
         for option in [
-            "collation_connection = 224",
-            "character_set_client = 45",
-            "collation_server = utf8mb4_general_ci",
-            "collation_connection = utf8mb4_bin",
+            "collation_connection = C",
+            "character_set_client = utf8",
+            "ob_query_timeout = 1000000",
+            "ob_trx_lock_timeout = 20000",
         ] {
             fs::write(&path, option).unwrap();
             assert!(Config::open(&path, Values::new()).is_err());
             assert_eq!(fs::read_to_string(&path).unwrap(), option);
         }
-        fs::write(
-            &path,
-            "collation_connection = C\ncharacter_set_client = utf8\n",
-        )
-        .unwrap();
+        let key = Key::ClientEncoding;
+        fs::write(&path, "client_encoding = UNICODE\n").unwrap();
         let config = Config::open(&path, Values::new()).unwrap();
-        let key = Key::CollationConnection;
-        config
-            .update(&[Change::new(key, Some(Input::Text("c".to_owned())))])
-            .unwrap();
+        assert_eq!(config.snapshot().effective.get(key), &key.parse("UTF8").unwrap());
+        config.update(&[Change::new(key, Some(Input::Text("iso88591".to_owned())))]).unwrap();
         let saved = fs::read_to_string(&path).unwrap();
-        assert!(saved.lines().any(|line| line == "collation_connection = C"));
-        assert!(saved
-            .lines()
-            .any(|line| line == "character_set_client = utf8mb4"));
+        assert!(saved.lines().any(|line| line == r#"client_encoding = "LATIN1""#));
         let reopened = Config::open(&path, Values::new()).unwrap();
-        assert_eq!(
-            reopened.snapshot().effective.get(key),
-            &key.parse("C").unwrap()
-        );
+        assert_eq!(reopened.snapshot().effective.get(key), &key.parse("LATIN1").unwrap());
     }
 
     #[test]
@@ -438,11 +429,11 @@ mod tests {
         let config = Config::open(&path, Values::new()).unwrap();
 
         let changes = [
-            Change::new(Key::Autocommit, Some(Input::Text("off".to_owned()))),
+            Change::new(Key::StandardStrings, Some(Input::Text("off".to_owned()))),
             Change::new(Key::Port, Some(Input::Text("70000".to_owned()))),
         ];
         assert!(config.update(&changes).is_err());
-        assert!(config.snapshot().effective.boolean(Key::Autocommit));
+        assert!(config.snapshot().effective.boolean(Key::StandardStrings));
         assert!(fs::read_to_string(&path).unwrap().is_empty());
     }
 

@@ -1,0 +1,8 @@
+--disable_query_log
+begin;
+create type labelled as (name text, points int);
+create function make_label(text,int) returns labelled language sql as 'select $1,$2';
+select name(make_label('abc',42)) as field_name,points(make_label('abc',42)) as field_points;
+create function points(labelled) returns int language sql as 'select 7';
+select points(make_label('abc',42)) as custom_points;
+rollback;

@@ -82,7 +82,7 @@ impl ClusterCatalog {
                 file.write_all(FORMAT)?;
                 file.sync_all()?;
                 fs::rename(next, marker)?;
-                File::open(path)?.sync_all()
+                file_io::Directory::open_with(path, file_io::BindingRequirement::ResolvedPathAllowed)?.sync()
             }
             Err(e) if e.kind() == ErrorKind::NotFound => Err(Error::new(
                 ErrorKind::InvalidData,
@@ -719,6 +719,13 @@ pub(crate) fn information_types() -> impl Iterator<Item = TypeDefinition> {
 }
 
 use sql_types::postgres::routines::SessionFunction;
+pub(crate) fn builtin_namespace(oid: Oid) -> Oid {
+    match oid {
+        procedure::INFORMATION_EXPAND_ARRAY => Oid(13207),
+        _ => PG_CATALOG,
+    }
+}
+
 fn procedure(p: &ProcedureSignature) -> Proc {
     let mut row = Proc {
         oid: p.oid,
@@ -740,7 +747,7 @@ fn procedure(p: &ProcedureSignature) -> Proc {
         probin: None,
         proallargtypes: None, proargmodes: None, proargnames: None, pronargdefaults: 0, proargdefaults: None, prosqlbody: None, proconfig: None,
         _body: Vec::new(),
-        pronamespace: PG_CATALOG,
+        pronamespace: builtin_namespace(p.oid),
         prorettype: p.result,
         pronargs: p.args.len() as i64,
         proargtypes: argument_vector(p.args),
@@ -782,6 +789,7 @@ fn procedure(p: &ProcedureSignature) -> Proc {
                     | SessionFunction::JsonEach | SessionFunction::JsonEachText | SessionFunction::JsonbArrayElementsText
                     | SessionFunction::JsonbArrayElements | SessionFunction::JsonbEach
                     | SessionFunction::JsonbEachText) => &["from_json"],
+                Implementation::Session(SessionFunction::AclExplode) => &["acl"],
                 Implementation::Session(SessionFunction::OptionsToTable) => &["options_array"],
                 Implementation::Session(SessionFunction::SequenceParameters | SessionFunction::SequenceData) => &["sequence_oid"],
                 Implementation::Session(SessionFunction::PartitionTree) => &["rootrelid"],

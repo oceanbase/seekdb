@@ -89,7 +89,6 @@ fn single<'s>(source: &Entry<'s>, expression: Expr) -> Option<Entry<'s>> {
         hints: Default::default(),
         lock: None,
         lock_targets: Vec::new(),
-        output_target: None,
         projection: vec![target],
         relations: Vec::new(),
         sources: Sources {
@@ -128,7 +127,6 @@ fn plain(q: &Query<'_>) -> bool {
         && q.subqueries.is_empty()
         && q.common_tables.is_empty()
         && q.named_window_columns.is_empty()
-        && q.output_target.is_none()
         && !q.options.straight_join
         && !q.options.distinct
         && q.limit.is_none()

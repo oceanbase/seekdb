@@ -1,0 +1,25 @@
+--disable_query_log
+set search_path = public;
+begin;
+set local search_path = null;
+select current_setting('search_path') = '' as empty_path;
+rollback;
+show search_path;
+set search_path = 'null','select', data;
+show search_path;
+--error 42601
+set search_path = null, null;
+--error 42601
+set search_path = public, null;
+reset search_path;
+set datestyle = 'SQL, DMY';
+set datestyle = null;
+show datestyle;
+reset datestyle;
+--error 22023
+set enable_seqscan = null;
+--error 22023
+set demo.value = null;
+set demo.value = 'null';
+show demo.value;
+reset demo.value;

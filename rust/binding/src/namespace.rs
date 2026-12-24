@@ -212,7 +212,6 @@ pub(crate) struct Namespace<'scope, 'sql> {
     pub(crate) query_windows: bool,
     pub(crate) named_windows: &'scope [crate::window::NamedWindow<'sql>],
     pub(crate) set_output: bool,
-    pub(crate) duplicate_key: Option<&'scope crate::insert::DuplicateKeyScope<'scope, 'sql>>,
     pub(crate) query: Option<QueryScope<'scope, 'sql>>,
 }
 
@@ -231,7 +230,6 @@ impl<'scope, 'sql> Namespace<'scope, 'sql> {
             query_windows: false,
             named_windows: &[],
             set_output: false,
-            duplicate_key: None,
             query: None,
         }
     }

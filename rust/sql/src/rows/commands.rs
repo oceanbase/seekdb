@@ -33,10 +33,7 @@ pub(crate) struct HeapCommands {
 
 #[derive(Default)]
 struct Commands {
-    heap: row_store::HeapPages,
     last_locator: u64,
-    // Buffer pins use page boundaries, independently of row identity.
-    page_starts: BTreeMap<u64, u64>,
     // Adjacent rows inserted or retired by one command share a run.
     runs: BTreeMap<i64, Word>,
 }
@@ -73,27 +70,22 @@ impl Commands {
 impl crate::Session {
     // A pending tablet can rewind its sequence at a savepoint. Keep
     // identifiers returned by a rolled-back statement out of circulation.
-    pub(crate) fn heap_placement<'a>(
+    pub(crate) fn temporary_row_id<'a>(
         &'a self, engine: &'a engine::DatabaseStore, tx: &'a engine::Transaction, table: &Relation,
-    ) -> error::Result<Option<impl Fn(u64, usize) -> error::Result<u64> + 'a>> {
+    ) -> error::Result<Option<impl Fn(u64) -> error::Result<u64> + 'a>> {
         if !table.is_temporary() || !super::has_heap_locator(table) {
             return Ok(None);
         }
         let tablet = table.leaf()?.base.tablet;
-        Ok(Some(move |id: u64, size| {
-            self.local_buffer_limit()?;
+        Ok(Some(move |id: u64| {
             let mut commands = self.commands.borrow_mut();
             let state = commands.tables.entry(tablet).or_default();
-            let block = state.heap.place(size, 100);
             let first = state.last_locator.checked_add(1).ok_or_else(sql_error::invalid_row)?;
             state.last_locator = if let Some(count) = std::num::NonZeroU64::new(first.saturating_sub(id)) {
                 engine.reserve_row_ids(tx, tablet, count, tx.deadline())?.end - 1
             } else {
                 id
             };
-            if state.page_starts.last_key_value().is_none_or(|(_, page)| *page != block) {
-                state.page_starts.insert(state.last_locator, block);
-            }
             Ok(state.last_locator)
         }))
     }
@@ -147,10 +139,6 @@ impl HeapCommands {
             self.insert(table, key)?;
         }
         Ok(())
-    }
-
-    pub(crate) fn page(&self, tablet: TabletId, id: u64) -> Option<u64> {
-        self.tables.get(&tablet)?.page_starts.range(..=id).next_back().map(|(_, page)| *page)
     }
 
     pub(crate) fn savepoint(&mut self, name: &[u8]) {

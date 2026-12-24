@@ -93,7 +93,7 @@ pub(super) fn shift_timestamp(
     let (Some(mut utc), Some(bytes)) = (timestamp.as_i64()?, delta.as_bytes()?) else {
         return Ok(ScalarValue::NULL);
     };
-    let input = std::str::from_utf8(bytes).map_err(|_| Error::InvalidText)?;
+    let input = charset::decode_utf8(bytes).map_err(|_| Error::InvalidText)?;
     let interval = interval::parse(input)?;
     if interval::infinity(&interval).is_some() {
         let end = if (interval.months < 0) != subtract {
@@ -151,12 +151,10 @@ pub(super) fn shift_timestamp(
     Ok(ScalarValue::bigint(result))
 }
 
-fn apply_encode(data: &ScalarValue, format: &ScalarValue) -> Result<ScalarValue, Error> {
+fn apply_encode(data: &ScalarValue, format: &str) -> Result<ScalarValue, Error> {
     use base64::{engine::general_purpose::STANDARD, Engine};
     use std::fmt::Write;
     let bytes = data.as_bytes()?.ok_or(Error::TypeMismatch)?;
-    let format = std::str::from_utf8(format.as_bytes()?.ok_or(Error::TypeMismatch)?)
-        .map_err(|_| Error::InvalidText)?;
     let mut output = String::new();
     if format.eq_ignore_ascii_case("base32hex") {
         output = bytea::encode_base32hex(bytes);
@@ -190,28 +188,26 @@ fn apply_encode(data: &ScalarValue, format: &ScalarValue) -> Result<ScalarValue,
     Ok(text(output))
 }
 
-fn json_input(value: &ScalarValue) -> Result<&str, Error> {
-    std::str::from_utf8(value.as_bytes()?.ok_or(Error::TypeMismatch)?)
+pub(super) fn stored_text(value: &ScalarValue) -> Result<&str, Error> {
+    charset::decode_utf8(value.as_bytes()?.ok_or(Error::TypeMismatch)?)
         .map_err(|_| Error::InvalidText)
 }
 
 fn apply_jsonb_concat(left: &ScalarValue, right: &ScalarValue) -> Result<ScalarValue, Error> {
-    json::postgres::concat(json_input(left)?, json_input(right)?)
+    json::postgres::concat(stored_text(left)?, stored_text(right)?)
         .map(text)
         .map_err(|_| Error::InvalidText)
 }
 
 fn apply_jsonb_contains(document: &ScalarValue, query: &ScalarValue) -> Result<ScalarValue, Error> {
-    json::postgres::contains(json_input(document)?, json_input(query)?)
+    json::postgres::contains(stored_text(document)?, stored_text(query)?)
         .map(ScalarValue::boolean)
         .map_err(|_| Error::InvalidText)
 }
 
 fn apply_jsonb_exists(document: &ScalarValue, key: &ScalarValue) -> Result<ScalarValue, Error> {
-    let raw = std::str::from_utf8(document.as_bytes()?.ok_or(Error::TypeMismatch)?)
-        .map_err(|_| Error::InvalidText)?;
-    let key = std::str::from_utf8(key.as_bytes()?.ok_or(Error::TypeMismatch)?)
-        .map_err(|_| Error::InvalidText)?;
+    let raw = stored_text(document)?;
+    let key = stored_text(key)?;
     Ok(ScalarValue::boolean(
         json::postgres::exists(raw, key).map_err(|_| Error::InvalidText)?,
     ))
@@ -225,11 +221,9 @@ fn json_field(
     jsonb: bool,
 ) -> Result<ScalarValue, Error> {
     use json::postgres::Subscript;
-    let raw = std::str::from_utf8(document.as_bytes()?.ok_or(Error::TypeMismatch)?)
-        .map_err(|_| Error::InvalidText)?;
+    let raw = stored_text(document)?;
     if subscript == Oid::TEXT_ARRAY {
-        let path = std::str::from_utf8(key.as_bytes()?.ok_or(Error::TypeMismatch)?)
-            .map_err(|_| Error::InvalidText)?;
+        let path = stored_text(key)?;
         let path = Array::parse(path, subscript).ok_or(Error::InvalidText)?;
         return Ok(json::postgres::extract_path(raw, &path.elements, as_text)
             .map_err(|err| super::cast::json_error(raw, err))?
@@ -237,10 +231,7 @@ fn json_field(
     }
     let selector = match subscript {
         Oid::INT4 => Subscript::Element(key.as_i64()?.ok_or(Error::TypeMismatch)?),
-        Oid::TEXT => Subscript::Field(
-            std::str::from_utf8(key.as_bytes()?.ok_or(Error::TypeMismatch)?)
-                .map_err(|_| Error::InvalidText)?,
-        ),
+        Oid::TEXT => Subscript::Field(stored_text(key)?),
         _ => return Err(Error::InvalidProgram),
     };
     Ok(json::postgres::extract(raw, selector, as_text, jsonb)
@@ -380,7 +371,7 @@ fn array_push(
         (left, right)
     };
     let raw =
-        std::str::from_utf8(input.as_bytes()?.unwrap_or(b"{}")).map_err(|_| Error::InvalidText)?;
+        charset::decode_utf8(input.as_bytes()?.unwrap_or(b"{}")).map_err(|_| Error::InvalidText)?;
     // Named records are already in PostgreSQL output syntax, including
     // quoting of individual fields. Only array-level escaping remains.
     let ty = if result.record_element().is_some() { Oid::TEXT_ARRAY } else { result.oid() };
@@ -486,7 +477,7 @@ pub(crate) fn random_uuid(_call: &FunctionCall<'_>) -> Result<ScalarValue, Error
 pub(crate) fn json_object(call: &FunctionCall<'_>) -> Result<ScalarValue, Error> {
     use sql_error::{Diagnostic, SqlState};
 
-    let array = |i| Array::parse(json_input(call.value(i)?)?, Oid::TEXT_ARRAY).ok_or(Error::InvalidText);
+    let array = |i| Array::parse(stored_text(call.value(i)?)?, Oid::TEXT_ARRAY).ok_or(Error::InvalidText);
     let dimensions = |message| Error::Function(Box::new(Diagnostic::error(SqlState::ARRAY_SUBSCRIPT_ERROR, message)));
     let keys = array(0)?;
     let mut out = String::from("{");
@@ -531,11 +522,7 @@ pub(crate) fn json_object(call: &FunctionCall<'_>) -> Result<ScalarValue, Error>
 }
 
 pub(crate) fn json_array_length(call: &FunctionCall<'_>) -> Result<ScalarValue, Error> {
-    let value = call.value(0)?;
-
-    let input = std::str::from_utf8(value.as_bytes()?.ok_or(Error::TypeMismatch)?)
-        .map_err(|_| Error::InvalidText)?
-        .trim_start();
+    let input = stored_text(call.value(0)?)?.trim_start();
     if !input.starts_with('[') {
         let message = if input.starts_with('{') {
             "cannot get array length of a non-array"
@@ -552,10 +539,7 @@ pub(crate) fn json_array_length(call: &FunctionCall<'_>) -> Result<ScalarValue, 
 }
 
 pub(crate) fn json_type_of(call: &FunctionCall<'_>) -> Result<ScalarValue, Error> {
-    let value = call.value(0)?;
-
-    let input = std::str::from_utf8(value.as_bytes()?.ok_or(Error::TypeMismatch)?)
-        .map_err(|_| Error::InvalidText)?;
+    let input = stored_text(call.value(0)?)?;
     let kind = match input.trim_start().as_bytes().first() {
         Some(b'{') => "object",
         Some(b'[') => "array",
@@ -585,8 +569,7 @@ pub(crate) fn column_size(call: &FunctionCall<'_>) -> Result<ScalarValue, Error>
 
     let width = match source {
         Oid::JSONB => {
-            let raw = std::str::from_utf8(value.as_bytes()?.ok_or(Error::TypeMismatch)?)
-                .map_err(|_| Error::InvalidText)?;
+            let raw = stored_text(value)?;
             json::postgres::binary_size(raw).map_err(|_| Error::InvalidText)?
         }
         Oid::JSON | Oid::TEXT | Oid::VARCHAR | Oid::BYTEA => {
@@ -610,7 +593,7 @@ pub(crate) fn column_size(call: &FunctionCall<'_>) -> Result<ScalarValue, Error>
 }
 
 pub(crate) fn json_strip_nulls(call: &FunctionCall<'_>) -> Result<ScalarValue, Error> {
-    let input = json_input(call.value(0)?)?;
+    let input = stored_text(call.value(0)?)?;
     let arrays = call.value(1)?.as_i64()? == Some(1);
     json::postgres::strip_text_nulls(input, arrays)
         .map(text)
@@ -618,10 +601,7 @@ pub(crate) fn json_strip_nulls(call: &FunctionCall<'_>) -> Result<ScalarValue, E
 }
 
 pub(crate) fn jsonb_strip_nulls(call: &FunctionCall<'_>) -> Result<ScalarValue, Error> {
-    let value = call.value(0)?;
-
-    let input = std::str::from_utf8(value.as_bytes()?.ok_or(Error::TypeMismatch)?)
-        .map_err(|_| Error::InvalidText)?;
+    let input = stored_text(call.value(0)?)?;
     Ok(text(
         json::postgres::strip_nulls(input, call.value(1)?.as_i64()? == Some(1)).map_err(|_| Error::InvalidText)?,
     ))
@@ -668,34 +648,33 @@ pub(crate) fn get_byte(call: &FunctionCall<'_>) -> Result<ScalarValue, Error> {
 }
 
 pub(crate) fn decode(call: &FunctionCall<'_>) -> Result<ScalarValue, Error> {
-    bytea::decode(call.value(0)?, call.value(1)?)
+    bytea::decode_text(&call.text(0)?, &call.text(1)?)
 }
 
 pub(crate) fn encode(call: &FunctionCall<'_>) -> Result<ScalarValue, Error> {
-    apply_encode(call.value(0)?, call.value(1)?)
+    apply_encode(call.value(0)?, &call.text(1)?)
 }
 
 pub(crate) fn cardinality(call: &FunctionCall<'_>) -> Result<ScalarValue, Error> {
     let value = call.value(0)?;
     let source = call.argument_type(0)?.base_type().oid();
 
-    let input = std::str::from_utf8(value.as_bytes()?.ok_or(Error::TypeMismatch)?)
-        .map_err(|_| Error::InvalidText)?;
+    let input = stored_text(value)?;
     let array = Array::parse(input, source).ok_or(Error::InvalidText)?;
     Ok(ScalarValue::bigint(array.elements.len() as i64))
 }
 
 pub(crate) fn date_trunc(call: &FunctionCall<'_>) -> Result<ScalarValue, Error> {
-    time_zone::truncate(call.value(0)?, call.value(1)?, None)
+    time_zone::truncate(&call.text(0)?, call.value(1)?, None)
 }
 
 pub(crate) fn date_trunc_zoned(call: &FunctionCall<'_>) -> Result<ScalarValue, Error> {
     if call.arguments().len() == 3 {
         let zone = time_zone::named_zone(&call.text(2)?)?;
-        return time_zone::truncate(call.value(0)?, call.value(1)?, Some(&zone));
+        return time_zone::truncate(&call.text(0)?, call.value(1)?, Some(&zone));
     }
     time_zone::truncate(
-        call.value(0)?,
+        &call.text(0)?,
         call.value(1)?,
         call.context().services.time_zone(),
     )
@@ -721,11 +700,11 @@ pub(crate) fn epoch_timestamp(call: &FunctionCall<'_>) -> Result<ScalarValue, Er
 }
 
 pub(crate) fn timezone_local(call: &FunctionCall<'_>) -> Result<ScalarValue, Error> {
-    time_zone::convert(call.value(0)?, call.value(1)?, true)
+    time_zone::convert(&call.text(0)?, call.value(1)?, true)
 }
 
 pub(crate) fn timezone_utc(call: &FunctionCall<'_>) -> Result<ScalarValue, Error> {
-    time_zone::convert(call.value(0)?, call.value(1)?, false)
+    time_zone::convert(&call.text(0)?, call.value(1)?, false)
 }
 
 pub(crate) fn array_append(call: &FunctionCall<'_>) -> Result<ScalarValue, Error> {
@@ -884,7 +863,7 @@ pub(crate) fn jsonb_cmp(call: &FunctionCall<'_>) -> Result<ScalarValue, Error> {
 pub(crate) fn jsonb_pretty(call: &FunctionCall<'_>) -> Result<ScalarValue, Error> {
     // JSONB input is normalized. Keep key order, numeric scales and string
     // escapes verbatim, changing only whitespace at container boundaries.
-    let input = json_input(call.value(0)?)?;
+    let input = stored_text(call.value(0)?)?;
     let mut output = String::with_capacity(input.len());
     let mut depth = 0usize;
     let mut quoted = false;
@@ -931,11 +910,11 @@ pub(crate) fn jsonb_contained(call: &FunctionCall<'_>) -> Result<ScalarValue, Er
 }
 
 fn key_array(call: &FunctionCall<'_>) -> Result<Array, Error> {
-    Array::parse(json_input(call.value(1)?)?, Oid::TEXT_ARRAY).ok_or(Error::InvalidText)
+    Array::parse(stored_text(call.value(1)?)?, Oid::TEXT_ARRAY).ok_or(Error::InvalidText)
 }
 
 fn jsonb_exists_keys(call: &FunctionCall<'_>, all: bool) -> Result<ScalarValue, Error> {
-    let input = json_input(call.value(0)?)?;
+    let input = stored_text(call.value(0)?)?;
     let keys = key_array(call)?;
     let mut names = std::collections::HashSet::<String>::new();
     match input.as_bytes().first() {
@@ -969,13 +948,13 @@ pub(crate) fn jsonb_exists_all(call: &FunctionCall<'_>) -> Result<ScalarValue, E
 }
 
 pub(crate) fn jsonb_delete_keys(call: &FunctionCall<'_>) -> Result<ScalarValue, Error> {
-    let input = json_input(call.value(0)?)?;
+    let input = stored_text(call.value(0)?)?;
     let array;
     let keys = if call.arguments().len() == 2 && call.argument_type(1)?.oid() == Oid::TEXT_ARRAY {
         array = key_array(call)?;
         array.elements.iter().filter_map(Option::as_deref).collect::<Vec<_>>()
     } else {
-        call.arguments()[1..].iter().filter(|v| !v.is_null()).map(json_input).collect::<Result<Vec<_>, _>>()?
+        call.arguments()[1..].iter().filter(|v| !v.is_null()).map(stored_text).collect::<Result<Vec<_>, _>>()?
     };
     json::postgres::delete_keys(input, &keys).map(text).map_err(|err| match err {
         json::postgres::MutationError::Scalar => Error::Function(Box::new(sql_error::Diagnostic::error(

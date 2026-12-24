@@ -1077,7 +1077,6 @@ SELECT to_char('100'::numeric, 'f"ool\\"999');
 
 -- TO_NUMBER()
 --
-SET lc_numeric = 'C';
 SELECT to_number('-34,338,492', '99G999G999');
 SELECT to_number('-34,338,492.654,878', '99G999G999D999G999');
 SELECT to_number('<564646.654564>', '999999.999999PR');
@@ -1134,7 +1133,6 @@ SELECT to_number('qiv', 'RN');
 SELECT to_number('', 'RN');
 SELECT to_number(' ', 'RN');
 
-RESET lc_numeric;
 
 --
 -- Input syntax

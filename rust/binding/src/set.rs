@@ -43,7 +43,6 @@ pub(crate) fn bind_set<'sql, C: BindingCatalog>(
     let values = union
         && (!context.catalog_types || query.values_list())
         && context.allow_union_values
-        && !query.has_into()
         && set.operands.len() >= 2
         && set.operands.iter().all(|operand| {
             operand
@@ -393,7 +392,6 @@ fn set_query<'sql>(set: SetOperation<'sql>, projection: Vec<TargetEntry<'sql>>) 
         hints: crate::options::QueryHints::default(),
         lock: None,
         lock_targets: Vec::new(),
-        output_target: None,
         named_window_columns: Vec::new(),
         projection,
         relations: Vec::new(),

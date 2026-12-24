@@ -1,0 +1,30 @@
+--disable_query_log
+CREATE TABLE lhs (k int, "K" int, lv int);
+CREATE TABLE rhs (k int, "K" int, rv int);
+INSERT INTO lhs VALUES (1,2,30);
+INSERT INTO rhs VALUES (1,2,40),(1,3,41);
+
+-- The lexer folds unquoted names before duplicate detection.
+--error 42701
+SELECT * FROM lhs JOIN rhs USING (k,k);
+--error 42701
+SELECT * FROM lhs JOIN rhs USING (k,K);
+--error 42701
+SELECT * FROM lhs JOIN rhs USING ("K","K");
+
+-- Both equalities are required, including when a quoted name is ASCII.
+SELECT * FROM lhs JOIN rhs USING (k,"K");
+SELECT * FROM lhs NATURAL JOIN rhs;
+SELECT * FROM lhs FULL JOIN rhs USING (k,"K") ORDER BY rv;
+SELECT * FROM lhs NATURAL LEFT JOIN rhs;
+DROP TABLE rhs;
+DROP TABLE lhs;
+
+-- No common name. NATURAL JOIN must keep the Cartesian product.
+CREATE TABLE quoted_left ("K" int, x int);
+CREATE TABLE plain_right (k int, y int);
+INSERT INTO quoted_left VALUES (1,30);
+INSERT INTO plain_right VALUES (2,40);
+SELECT * FROM quoted_left NATURAL JOIN plain_right;
+DROP TABLE plain_right;
+DROP TABLE quoted_left;
