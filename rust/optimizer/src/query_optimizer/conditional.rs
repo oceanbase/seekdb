@@ -13,6 +13,7 @@
 // limitations under the License.
 
 use super::{full, prune};
+use crate::physical_planner::LoweringError;
 use query::{ColumnRef, Expr};
 use values::ScalarValue;
 
@@ -21,7 +22,7 @@ pub fn plan_conditionals(
     bound: &mut query::Query<'_>,
     eval: scalar::EvalContext<'_>,
     params: &[ScalarValue],
-) -> error::Result<()> {
+) -> Result<(), LoweringError> {
     ConditionalPlanner::fold_limits(bound, eval, params);
     let planner = ConditionalPlanner {
         params,
@@ -98,7 +99,7 @@ struct ConditionalPlanner<'a> {
 impl ConditionalPlanner<'_> {
     // Fold with one statement context, never with the defaults of a
     // standalone executor. Missing session inputs remain runtime values.
-    fn fold(&self, program: &scalar::PhysicalExpr) -> error::Result<Option<ScalarValue>> {
+    fn fold(&self, program: &scalar::PhysicalExpr) -> Result<Option<ScalarValue>, LoweringError> {
         match program.evaluate_without_row(self.params, self.eval) {
             Ok(value) => Ok(Some(value)),
             Err(scalar::Error::MissingInput) => Ok(None),
@@ -161,7 +162,7 @@ impl ConditionalPlanner<'_> {
         }
     }
 
-    fn query(&self) -> error::Result<()> {
+    fn query(&self) -> Result<(), LoweringError> {
         let query = self.scope;
         let input = Self::singleton(query);
         // Sort and group expressions are hidden targets in PostgreSQL.
@@ -193,7 +194,7 @@ impl ConditionalPlanner<'_> {
     // A bare projection runs once unconditionally. Leave its ordinary
     // calculations to the executor (including its error context); only
     // conditional expressions and subplans introduce further gates.
-    fn unconditional(&self, expr: &Expr) -> error::Result<()> {
+    fn unconditional(&self, expr: &Expr) -> Result<(), LoweringError> {
         match expr {
             Expr::Case(_) | Expr::Coalesce { .. } | Expr::Predicate(_) | Expr::Subquery { .. } => {
                 self.check(expr).map(|_| ())
@@ -206,7 +207,7 @@ impl ConditionalPlanner<'_> {
         &self,
         query: &query::Query<'_>,
         input: Option<&query::Query<'_>>,
-    ) -> error::Result<()> {
+    ) -> Result<(), LoweringError> {
         self.clauses(&query.filter, input)?;
         self.clauses(&query.having, input)?;
         for (_, source) in &query.sources.nodes {
@@ -222,7 +223,7 @@ impl ConditionalPlanner<'_> {
         &self,
         clauses: &[query::Predicate],
         input: Option<&query::Query<'_>>,
-    ) -> error::Result<()> {
+    ) -> Result<(), LoweringError> {
         for predicate in clauses {
             let expanded = input.and_then(|source| prune::expand_filter(predicate, source, 0));
             if self
@@ -236,7 +237,7 @@ impl ConditionalPlanner<'_> {
         Ok(())
     }
 
-    fn column(&self, var: &query::Var) -> error::Result<Folded> {
+    fn column(&self, var: &query::Var) -> Result<Folded, LoweringError> {
         let query::ColumnIdentity::Output(slot) = var.identity else {
             return Ok(Folded::runtime(
                 var.catalog_id().is_some() && !var.column_type.nullable,
@@ -280,7 +281,7 @@ impl ConditionalPlanner<'_> {
         .check(&item.expression)
     }
 
-    fn check(&self, expr: &Expr) -> error::Result<Folded> {
+    fn check(&self, expr: &Expr) -> Result<Folded, LoweringError> {
         if matches!(
             expr,
             Expr::Case(_) | Expr::Coalesce { .. } | Expr::Predicate(_)
@@ -306,7 +307,7 @@ impl ConditionalPlanner<'_> {
         comparison: query::ComparisonType,
         left: (&Expr, Option<&ScalarValue>),
         right: (&Expr, Option<ScalarValue>),
-    ) -> error::Result<Option<values::Truth>> {
+    ) -> Result<Option<values::Truth>, LoweringError> {
         let (Some(subject), Some(value), Some(lhs), Some(rhs)) = (
             left.1,
             right.1,
@@ -326,7 +327,7 @@ impl ConditionalPlanner<'_> {
         }
     }
 
-    fn predicate(&self, p: &query::Predicate) -> error::Result<Folded> {
+    fn predicate(&self, p: &query::Predicate) -> Result<Folded, LoweringError> {
         use query::{LogicalOperator, Predicate};
         use values::Truth;
         match p {
@@ -384,7 +385,7 @@ impl ConditionalPlanner<'_> {
                     .scope
                     .subqueries
                     .get(*index)
-                    .ok_or_else(sql_error::unsupported)?;
+                    .ok_or(LoweringError::Unsupported)?;
                 if query.can_simplify_exists() {
                     Self {
                         scope: query,
@@ -446,7 +447,7 @@ impl ConditionalPlanner<'_> {
         )))
     }
 
-    fn child(&self, expr: &Expr) -> error::Result<()> {
+    fn child(&self, expr: &Expr) -> Result<(), LoweringError> {
         match expr {
             Expr::Column(_)
             | Expr::Literal(_)
@@ -461,7 +462,7 @@ impl ConditionalPlanner<'_> {
 
     // A selected constant can simplify its parent as well. Once any
     // earlier arm may win, the value is no longer known at plan time.
-    fn simplify(&self, expr: &Expr) -> error::Result<Folded> {
+    fn simplify(&self, expr: &Expr) -> Result<Folded, LoweringError> {
         match expr {
             // Only plan subqueries reached by this expression. A discarded
             // CASE arm or COALESCE tail must not start another planning pass.
@@ -470,7 +471,7 @@ impl ConditionalPlanner<'_> {
                     .scope
                     .subqueries
                     .get(*index)
-                    .ok_or_else(sql_error::unsupported)?;
+                    .ok_or(LoweringError::Unsupported)?;
                 Self {
                     scope: query,
                     ..*self
@@ -492,7 +493,7 @@ impl ConditionalPlanner<'_> {
                         let op = *case
                             .comparisons
                             .get(index)
-                            .ok_or_else(sql_error::unsupported)?;
+                            .ok_or(LoweringError::Unsupported)?;
                         self.compare(
                             op,
                             query::ComparisonType::Value,
@@ -548,7 +549,7 @@ impl ConditionalPlanner<'_> {
                 ..
             } => {
                 let [lhs, rhs] = operands.as_ref() else {
-                    return Err(sql_error::unsupported());
+                    return Err(LoweringError::Unsupported);
                 };
                 let left = self.check(lhs)?;
                 let right = self.check(rhs)?;
