@@ -1,0 +1,26 @@
+--disable_query_log
+set @@session.explicit_defaults_for_timestamp=off;
+--enable_query_log
+# description: verify the retired concurrency pool table stays unregistered (seekdb #2035)
+#
+connect (obsys,$OBMYSQL_MS0,admin,$OBMYSQL_PWD,test,$OBMYSQL_PORT);
+connection obsys;
+
+select count(*) from oceanbase.__all_table where table_name = '__all_virtual_concurrency_object_pool';
+#表结构
+use oceanbase;
+--error 1146
+desc __all_virtual_concurrency_object_pool;
+#查询
+--error 1146
+select free_list_name from __all_virtual_concurrency_object_pool where chunk_byte_size < 0 or chunk_count < 0;
+--error 1146
+select (select svr_ip from oceanbase.__all_virtual_server_stat limit 1) as svr_ip, (select svr_port from oceanbase.__all_virtual_server_stat limit 1) as svr_port, count from __all_virtual_concurrency_object_pool where allocated < in_use;
+--disable_result_log
+--error 1146
+select count(*) from __all_virtual_concurrency_object_pool;
+--error 1146
+select * from __all_virtual_concurrency_object_pool;
+--enable_result_log
+--error 1146
+select count(*) from oceanbase.__all_virtual_concurrency_object_pool where in_use != count*type_size;

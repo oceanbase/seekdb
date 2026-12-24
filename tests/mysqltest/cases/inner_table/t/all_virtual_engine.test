@@ -1,0 +1,16 @@
+--disable_query_log
+set @@session.explicit_defaults_for_timestamp=off;
+--enable_query_log
+#description : test oceanbase.__all_virtual_engine
+
+use oceanbase;
+
+#basic
+select * from __all_virtual_engine;
+select Engine, Support, Comment, Transactions, Savepoints from __all_virtual_engine;
+
+#show
+--source include/show_create_table_old_version_replica2.inc
+show create table __all_virtual_engine;
+--replace_column 6 #
+desc __all_virtual_engine;

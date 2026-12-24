@@ -1,0 +1,38 @@
+desc __all_virtual_trans_scheduler;
+Field	Type	Null	Key	Default	Extra
+session_id	bigint(20)	NO		NULL	
+trans_id	bigint(20)	NO		NULL	
+state	bigint(20)	NO		NULL	
+write_state	varchar(1024)	YES		NULL	
+isolation_level	bigint(20)	NO		NULL	
+snapshot_version	bigint(20) unsigned	YES		NULL	
+access_mode	bigint(20)	NO		NULL	
+tx_op_sn	bigint(20)	NO		NULL	
+flag	bigint(20)	NO		NULL	
+active_time	timestamp(6)	YES		NULL	
+expire_time	timestamp(6)	YES		NULL	
+timeout_us	bigint(20)	NO		NULL	
+ref_cnt	bigint(20)	NO		NULL	
+tx_desc_addr	varchar(20)	NO		NULL	
+savepoints	varchar(1024)	YES		NULL	
+savepoints_total_cnt	bigint(20)	NO		NULL	
+internal_abort_cause	bigint(20)	NO		NULL	
+can_early_lock_release	tinyint(4)	NO		NULL	
+drop table if exists t1;
+create table if not exists t1(col1 int primary key auto_increment, col2 varchar(1));
+begin;
+insert into t1 values(NULL, 'a');
+select count(1) > 0 from __all_virtual_trans_scheduler;
+count(1) > 0
+1
+select count(1) > 0 from (select * from __all_virtual_trans_scheduler limit 10) as t;
+count(1) > 0
+1
+select count(1) > 0 from __all_virtual_trans_scheduler;
+count(1) > 0
+1
+select count(1) > 0 from oceanbase.__all_virtual_trans_scheduler;
+count(1) > 0
+1
+commit;
+drop table if exists t1;

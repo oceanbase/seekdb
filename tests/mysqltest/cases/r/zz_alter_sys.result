@@ -1,0 +1,8 @@
+show parameters like '%timeout%';
+show parameters where svr_type='observer' and 1 = 1;
+alter system set memory_budget='0M';
+alter system set memory_budget='900M';
+ERROR HY000: Invalid config
+alter system set memory_limit='0M';
+ERROR 42000: System config unknown
+alter system set memory_budget='2G';

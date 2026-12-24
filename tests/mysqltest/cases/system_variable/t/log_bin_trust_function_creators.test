@@ -1,0 +1,9 @@
+--disable_query_log
+set @@session.explicit_defaults_for_timestamp=off;
+--enable_query_log
+set global log_bin_trust_function_creators = default;
+select name,value,default_value from oceanbase.DBA_OB_SYS_VARIABLES where NAME = "log_bin_trust_function_creators";
+set global log_bin_trust_function_creators = 1;
+select name,value,default_value from oceanbase.DBA_OB_SYS_VARIABLES where NAME = "log_bin_trust_function_creators";
+set global log_bin_trust_function_creators = 0;
+select name,value,default_value from oceanbase.DBA_OB_SYS_VARIABLES where NAME = "log_bin_trust_function_creators";

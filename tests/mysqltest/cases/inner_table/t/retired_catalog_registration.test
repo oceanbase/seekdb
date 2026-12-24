@@ -1,0 +1,12 @@
+# seekdb #1563 and #2035 retired allocator diagnostics and empty virtual tables.
+# Check registration and columns directly; the full catalog snapshots still
+# verify every surviving object and column.
+select count(*) as retired_tables from oceanbase.__all_table
+where table_id in (11019, 11037, 11080, 11084, 11094, 12121, 12196,
+                   12211, 12363, 21017, 21157);
+select count(*) as retired_columns from oceanbase.__all_column
+where table_id in (11019, 11037, 11080, 11084, 11094, 12121, 12196,
+                   12211, 12363, 21017, 21157);
+select count(*) as live_vector_view from information_schema.tables
+where table_schema = 'oceanbase' and table_name = 'V$OB_VECTOR_MEMORY';
+desc oceanbase.V$OB_VECTOR_MEMORY;

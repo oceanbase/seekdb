@@ -1,0 +1,37 @@
+desc oceanbase.__all_virtual_plan_cache_stat;
+Field	Type	Null	Key	Default	Extra
+sql_num	bigint(20)	NO		NULL	
+mem_used	bigint(20)	NO		NULL	
+mem_hold	bigint(20)	NO		NULL	
+access_count	bigint(20)	NO		NULL	
+hit_count	bigint(20)	NO		NULL	
+hit_rate	bigint(20)	NO		NULL	
+plan_num	bigint(20)	NO		NULL	
+mem_limit	bigint(20)	NO		NULL	
+hash_bucket	bigint(20)	NO		NULL	
+alter system flush plan cache;
+
+//expect 2;
+//expect 2;
+//expect using i1
+explain basic select * from oceanbase.__all_virtual_plan_cache_stat;
+Query Plan
+==================================================
+|ID|OPERATOR       |NAME                         |
+--------------------------------------------------
+|0 |TABLE FULL SCAN|__all_virtual_plan_cache_stat|
+==================================================
+Outputs & filters:
+-------------------------------------
+  0 - output([__all_virtual_plan_cache_stat.sql_num], [__all_virtual_plan_cache_stat.mem_used], [__all_virtual_plan_cache_stat.mem_hold], [__all_virtual_plan_cache_stat.access_count],
+       [__all_virtual_plan_cache_stat.hit_count], [__all_virtual_plan_cache_stat.hit_rate], [__all_virtual_plan_cache_stat.plan_num], [__all_virtual_plan_cache_stat.mem_limit],
+       [__all_virtual_plan_cache_stat.hash_bucket]), filter(nil)
+      access([__all_virtual_plan_cache_stat.sql_num], [__all_virtual_plan_cache_stat.mem_used], [__all_virtual_plan_cache_stat.mem_hold], [__all_virtual_plan_cache_stat.access_count],
+       [__all_virtual_plan_cache_stat.hit_count], [__all_virtual_plan_cache_stat.hit_rate], [__all_virtual_plan_cache_stat.plan_num], [__all_virtual_plan_cache_stat.mem_limit],
+       [__all_virtual_plan_cache_stat.hash_bucket]), partitions(p1)
+      is_index_back=false, is_global_index=false,
+      range_key(nil), range(MIN ; MAX)
+//expect using primary
+select count(1) from (select * from oceanbase.__all_virtual_plan_cache_stat limit 1) t;
+count(1)
+1
