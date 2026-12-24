@@ -395,7 +395,7 @@ fn apply_column<'a, 'eval>(
     // Honor IF NOT EXISTS and name lookup before checking a proposed type.
     // Containment cycles must be diagnosed before storage or cast selection.
     let check_type = |node: &parser::Node| -> error::Result<()> {
-        if let Some(oid) = crate::types::declared_type_oid(resolver, node)? {
+        if let Some(oid) = binding::declaration::declared_type_oid(resolver, node)? {
             if sql_types::postgres::Oid::as_builtin(oid).is_none() {
                 locked.check_attribute_type(oid)?;
             }

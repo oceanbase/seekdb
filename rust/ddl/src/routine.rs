@@ -16,7 +16,7 @@ mod storage;
 pub(crate) mod trigger;
 pub(crate) mod support;
 
-use crate::types::signature_type;
+use binding::declaration::signature_type;
 use crate::notices::Notices;
 use catalog::Resolver;
 use parser::RoutineTarget;
@@ -179,7 +179,7 @@ pub fn argument_type(
     allow_polymorphic: bool,
 ) -> error::Result<SqlType> {
     if allow_polymorphic {
-        if let Some(oid) = crate::types::declared_type_oid(resolver, node)?.filter(|oid| oid.family().is_some())
+        if let Some(oid) = binding::declaration::declared_type_oid(resolver, node)?.filter(|oid| oid.family().is_some())
         {
             return Ok(oid.sql_type());
         }
@@ -392,9 +392,9 @@ pub(crate) fn execute(
             && matches!(body.source, b"textin" | b"textout" | b"int4in" | b"int4out" | b"int8in" | b"int8out")
     }) {
         let [(_, arg)] = syntax.args.as_slice() else { return Err(sql_error::unsupported()) };
-        let input = crate::types::declared_type_oid(resolver, arg)?.ok_or_else(sql_error::unsupported)?;
+        let input = binding::declaration::declared_type_oid(resolver, arg)?.ok_or_else(sql_error::unsupported)?;
         let result =
-            crate::types::declared_type_oid(resolver, body.result)?.ok_or_else(sql_error::unsupported)?;
+            binding::declaration::declared_type_oid(resolver, body.result)?.ok_or_else(sql_error::unsupported)?;
         ddl.create_io_function(
             resolver.creation_target(name)?,
             input,
@@ -428,7 +428,7 @@ pub(crate) fn execute(
                 .as_ref()
                 .is_some_and(|body| body.internal && body.source == b"hashint4" && !body.returns_set)
         {
-            if let Some(id) = crate::types::declared_type_oid(resolver, node)? {
+            if let Some(id) = binding::declaration::declared_type_oid(resolver, node)? {
                 if let Some(row) =
                     resolver.type_definition(id)?.filter(|r| r.is_base_definition() && r.typisdefined == 0)
                 {
@@ -450,7 +450,7 @@ pub(crate) fn execute(
             return Ok(drop_tag);
         }
         let ty = if syntax.target == RoutineTarget::Aggregate && syntax.body.is_none() {
-            crate::types::identity_type(resolver, node)?
+            binding::declaration::identity_type(resolver, node)?
         } else if let Some(ty) = referenced_column_type(resolver, node, true, notices)? {
             ty
         } else {

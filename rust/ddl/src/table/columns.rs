@@ -14,7 +14,6 @@
 
 //! Column declarations, inline constraints, identity and serial options.
 
-use ::sql_types::declaration::IntegerDeclarationInput;
 use catalog_types::change::{NotNullName, FIRST_USER_COLUMN_ID};
 use catalog_types::column_history::{ColumnDefinition, ColumnKind};
 use catalog_types::integer_defaults::{decode_integer, IntegerDefault};
@@ -125,190 +124,21 @@ pub(crate) fn bind_column_type(
     allow_lobs: bool,
     case_sensitive: bool,
 ) -> Result<ColumnDefinition, ColumnError> {
-    let syntax = parser::expression::type_syntax(data_type);
-    if case_sensitive && syntax.name == TypeName::Named && syntax.argument_count == 1
-        && matches!(parser::expression::declared_type_name(data_type), Some((None | Some("pg_catalog"), "interval")))
+    let declared = binding::declaration::DeclaredType::parse(data_type, allow_lobs, case_sensitive)
+        .ok_or(ColumnError::Unsupported)?;
+    let kind = declared.kind;
+    let mut definition = ColumnDefinition::for_create(id, name.to_vec(), kind, declared.size, 0, true);
+    definition.sql_type = declared.sql_type;
+    // Native LOBs do not opt into PostgreSQL tuple compression.
+    if matches!(kind, ColumnKind::Text(..) | ColumnKind::Blob(_))
+        && (!case_sensitive || parser::expression::type_syntax(data_type).name != TypeName::Text)
     {
-        let size = u32::try_from(syntax.length).map_err(|_| ColumnError::Unsupported)?;
-        let ty = sql_types::Oid::INTERVAL.declared(size).ok_or(ColumnError::Unsupported)?;
-        let (kind, size) = ColumnKind::from_type(&ty).ok_or(ColumnError::Unsupported)?;
-        let mut column = ColumnDefinition::for_create(id, name.to_vec(), kind, size, 0, true);
-        column.sql_type = Some(ty);
-        return Ok(column);
-    }
-    if case_sensitive && syntax.name == TypeName::Time && syntax.argument_count <= 1 {
-        use sql_types::Oid;
-        let oid = match parser::expression::declared_type_name(data_type) {
-            Some((_, "timetz")) => Oid::TIME_WITH_TIME_ZONE,
-            _ => Oid::TIME,
-        };
-        let ty = if syntax.has_scale {
-            oid.declared(syntax.scale.min(6) as u32).ok_or(ColumnError::Unsupported)?
-        } else {
-            oid.sql_type()
-        };
-        let (kind, size) = ColumnKind::from_type(&ty).ok_or(ColumnError::Unsupported)?;
-        let mut column = ColumnDefinition::for_create(id, name.to_vec(), kind, size, 0, true);
-        column.sql_type = Some(ty);
-        return Ok(column);
-    }
-    if case_sensitive && syntax.name == TypeName::Bit {
-        use sql_types::Oid;
-        let oid = if syntax.spelling == "varbit" { Oid::VARBIT } else { Oid::BIT };
-        let ty = if syntax.has_length {
-            oid.declared(syntax.length.try_into().map_err(|_| ColumnError::Unsupported)?)
-        } else if oid == Oid::BIT {
-            oid.declared(1)
-        } else {
-            Some(oid.sql_type())
-        }.ok_or(ColumnError::Unsupported)?;
-        let (kind, size) = ColumnKind::from_type(&ty).ok_or(ColumnError::Unsupported)?;
-        let mut column = ColumnDefinition::for_create(id, name.to_vec(), kind, size, 0, true);
-        column.sql_type = Some(ty);
-        return Ok(column);
-    }
-    if case_sensitive && syntax.name == TypeName::Decimal && !syntax.is_unsigned && !syntax.zerofill {
-        let builtin = sql_types::postgres::Oid::NUMERIC;
-        let (kind, size) = ColumnKind::from_type(&builtin.sql_type()).ok_or(ColumnError::Unsupported)?;
-        let mut column = ColumnDefinition::for_create(id, name.to_vec(), kind, size, 0, true);
-        if syntax.has_precision {
-            let scale = if syntax.has_scale { syntax.scale } else { 0 };
-            let precision = u16::try_from(syntax.precision).map_err(|_| ColumnError::Unsupported)?;
-            let scale = i16::try_from(scale as i64).map_err(|_| ColumnError::Unsupported)?;
-            column.sql_type = Some(sql_types::SqlType::numeric(precision,scale).ok_or(ColumnError::Unsupported)?);
-        }
-        return Ok(column);
-    }
-    let integer = syntax.integer_declaration()
-        .and_then(|input| input.map(IntegerDeclarationInput::bind).transpose())
-        .map_err(|_| ColumnError::Unsupported)?;
-    let temporal = if case_sensitive && syntax.name == TypeName::Timestamp && syntax.argument_count <= 1 {
-        let precision = if syntax.argument_count == 0 { 6 } else { syntax.scale };
-        Some((
-            ColumnKind::PgTimestamp,
-            sql_types::FractionalSecondsPrecision::new(precision).ok_or(ColumnError::Unsupported)?,
-        ))
-    } else {
-        None
-    };
-    let text = TextCollation::resolve(
-        syntax.has_charset.then_some(syntax.charset),
-        syntax.has_collation.then_some(syntax.collation),
-        TextCollation::DEFAULT,
-    )
-    .ok_or(ColumnError::Unsupported)?;
-    let lob = allow_lobs
-        .then(|| lob_kind(&syntax, text, !syntax.has_charset && !syntax.binary && !syntax.has_collation))
-        .flatten();
-    let (kind, size) = match (integer, temporal, lob) {
-        (Some(_), _, _) if syntax.name == TypeName::Boolean => (ColumnKind::Boolean, 1),
-        (Some(integer), _, _) => {
-            syntax.integer_sql_type().ok_or(ColumnError::Unsupported)?;
-            let width=integer.integer_type;
-            let kind = ColumnKind::Signed(width);
-            let size = catalog_types::integer_display_precision(width) as u32;
-            (kind, integer.declared_display_width.map_or(size, |width| width as u32))
-        }
-        (None, Some((ColumnKind::PgTimestamp, precision)), _) if case_sensitive => {
-            // Seven represents unspecified precision, whose effective scale is six.
-            (
-                ColumnKind::PgTimestamp,
-                if syntax.argument_count == 0 {
-                    7
-                } else {
-                    precision.digits().into()
-                },
-            )
-        }
-        (None, Some((kind, precision)), _) => (
-            kind,
-            19 + u32::from(precision.digits()) + u32::from(precision.digits() > 0),
-        ),
-        (None, None, Some(lob)) => lob,
-        (None, None, None)
-            if syntax.argument_count == 0
-                && !syntax.is_unsigned
-                && !syntax.zerofill
-                && matches!(syntax.name, TypeName::Float | TypeName::Double) =>
-        {
-            if syntax.name == TypeName::Float {
-                (ColumnKind::Float4, 4)
-            } else {
-                (ColumnKind::Float8, 8)
-            }
-        }
-        (None, None, None)
-            if syntax.name == TypeName::VarChar
-                && syntax.argument_count == 0
-                && case_sensitive =>
-        {
-            (
-                ColumnKind::CatalogScalar(sql_types::postgres::Oid::VARCHAR),
-                u16::MAX.into(),
-            )
-        }
-        (None, None, None)
-            if case_sensitive && (syntax.name == TypeName::Array
-                || (syntax.name == TypeName::Named && syntax.argument_count == 0)) =>
-        {
-            (ColumnKind::Composite, u16::MAX.into())
-        }
-        (None, None, None) if case_sensitive && syntax.name == TypeName::Date && syntax.argument_count == 0 => {
-            (ColumnKind::Date, 10)
-        }
-        (None, None, None)
-            if syntax.name == TypeName::Char
-                && syntax.argument_count == 0
-                && !syntax.binary
-                && !syntax.has_charset
-                && !syntax.has_collation =>
-        {
-            // The catalog name bpchar omits the length constraint. Only
-            // SQL CHAR and CHARACTER default to one character.
-            if case_sensitive && matches!(parser::expression::explicit_type_name(data_type), Some((_, "bpchar"))) {
-                ColumnKind::catalog_scalar(sql_types::Oid::BPCHAR).ok_or(ColumnError::Unsupported)?
-            } else {
-                (ColumnKind::Char(text), 1)
-            }
-        }
-        (None, None, None) => {
-            let limit = if case_sensitive && matches!(syntax.name, TypeName::Char | TypeName::VarChar) {
-                sql_types::SqlType::MAX_CHARACTERS as u64
-            } else if syntax.name == TypeName::Char {
-                u64::from(sql_types::SqlType::MAX_CHAR_WIDTH)
-            } else {
-                u64::from(sql_types::SqlType::MAX_VARBINARY_BYTES)
-            };
-            if !syntax.has_length || syntax.argument_count != 1 || syntax.length == 0
-                || syntax.length > limit
-            {
-                return Err(ColumnError::Unsupported);
-            }
-            let kind = match syntax.name {
-                TypeName::VarBinary => ColumnKind::Varbinary,
-                TypeName::VarChar | TypeName::Char if !syntax.binary
-                    && (!syntax.has_charset || syntax.charset.eq_ignore_ascii_case(b"utf8mb4"))
-                    && (!syntax.has_collation || TextCollation::resolve(None,Some(syntax.collation),text).is_some()) => {
-                    if syntax.name == TypeName::Char {
-                        ColumnKind::Char(text)
-                    } else {
-                        ColumnKind::Varchar(text)
-                    }
-                }
-                _ => return Err(ColumnError::Unsupported),
-            };
-            (kind, syntax.length as u32)
-        }
-    };
-    let mut definition = ColumnDefinition::for_create(id, name.to_vec(), kind, size, 0, true);
-    // Native LOB declarations share their catalog type OIDs with text
-    // and bytea, but do not opt into PostgreSQL tuple compression.
-    if lob.is_some() && (!case_sensitive || syntax.name != TypeName::Text) {
         definition.storage_strategy = Some(catalog_types::column_history::StorageStrategy::Plain);
     }
-    if let Some((_, precision)) = temporal {
-        definition.storage.scale = i16::from(precision.digits());
-        definition.storage.precision = 19 + i16::from(precision.digits());
+    if kind == ColumnKind::PgTimestamp {
+        let scale = declared.size.min(6) as i16;
+        definition.storage.scale = scale;
+        definition.storage.precision = 19 + scale;
     }
     Ok(definition)
 }
@@ -589,28 +419,6 @@ fn bind_column_definitions<'a>(
         }
     }
     Ok(columns)
-}
-
-fn lob_kind(syntax: &parser::TypeSyntax<'_>, text: TextCollation, raw_bytes: bool) -> Option<(ColumnKind, u32)> {
-    if syntax.argument_count != 0 {
-        return None;
-    }
-    let (tier, binary) = match syntax.name {
-        TypeName::TinyText => (::sql_types::LobSize::Tiny, false),
-        TypeName::Text => (::sql_types::LobSize::Normal, false),
-        TypeName::MediumText => (::sql_types::LobSize::Medium, false),
-        TypeName::LongText => (::sql_types::LobSize::Long, false),
-        TypeName::TinyBlob => (::sql_types::LobSize::Tiny, true),
-        TypeName::Blob => (::sql_types::LobSize::Normal, true),
-        TypeName::MediumBlob => (::sql_types::LobSize::Medium, true),
-        TypeName::LongBlob => (::sql_types::LobSize::Long, true),
-        _ => return None,
-    };
-    if binary {
-        raw_bytes.then_some((ColumnKind::Blob(tier), tier.max_bytes()))
-    } else {
-        Some((ColumnKind::Text(tier, text), tier.max_bytes()))
-    }
 }
 
 pub(crate) fn bind_identity(node: &Node, kind: ColumnKind) -> Result<catalog_types::column_history::Identity, ColumnError> {

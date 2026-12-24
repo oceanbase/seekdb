@@ -31,7 +31,7 @@ pub(crate) fn create_domain(
     let name = resolver.creation_target(table_name(target)?)?;
     // The domain depends on its declared base type. Creating it
     // does not materialize a column or require a table codec.
-    let declared = if let Some(oid) = crate::types::declared_type_oid(resolver, base)? {
+    let declared = if let Some(oid) = binding::declaration::declared_type_oid(resolver, base)? {
         let row = resolver.type_definition(oid)?.ok_or(catalog::Error::InvalidCatalog)?;
         if row.typtype == "p" {
             return Err(sql_error::Diagnostic::error(
@@ -57,10 +57,7 @@ pub(crate) fn create_domain(
     let ty = if let Some(ty) = declared {
         ty
     } else {
-        let mut column = crate::table::columns::bind_column_type(1, target.name, base, true, true)
-            .map_err(crate::types::column_error)?;
-        crate::types::resolve_column_type(resolver, base, &mut column)?;
-        let declared = column.sql_type.ok_or_else(sql_error::unsupported)?;
+        let declared = binding::declaration::declaration_type(resolver, base, target.name)?;
         // PostgreSQL stores the base OID, typmod and collation. The LOB
         // storage tier of a table column is not part of a domain type.
         resolver.resolve_type(declared.oid(), declared.typmod(), declared.collation_oid())?

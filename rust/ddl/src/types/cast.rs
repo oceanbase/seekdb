@@ -38,7 +38,7 @@ fn endpoint(
         };
         return type_drop::lookup(resolver, name, if_exists, notices);
     }
-    Ok(Some(crate::types::signature_type(resolver, node)?.oid()))
+    Ok(Some(binding::declaration::signature_type(resolver, node)?.oid()))
 }
 
 pub fn execute(
@@ -69,7 +69,7 @@ pub fn execute(
             let args = signature
                 .unwrap_or_default()
                 .iter()
-                .map(|node| crate::types::signature_type(resolver, node))
+                .map(|node| binding::declaration::signature_type(resolver, node))
                 .collect::<error::Result<Vec<_>>>()?;
             let function = routine::resolve_function(
                 resolver,

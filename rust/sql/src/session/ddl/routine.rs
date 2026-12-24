@@ -214,7 +214,7 @@ impl Session {
     ) -> error::Result<FunctionDefinition> {
         let ::ddl::routine::Definition { syntax, body, args, output_types, config, cost, module } = definition;
         let procedure = syntax.target == RoutineTarget::Procedure;
-        let declared = if procedure { Some(Oid::VOID) } else { ::ddl::types::declared_type_oid(resolver, body.result)? };
+        let declared = if procedure { Some(Oid::VOID) } else { binding::declaration::declared_type_oid(resolver, body.result)? };
         let handler = body.language.filter(|_| body.plpgsql)
             .map(|language| self.instance.languages.resolve(resolver, language)).transpose()?;
         let mut outputs = Vec::new();
@@ -295,7 +295,7 @@ impl Session {
             Some(Oid::RECORD) if !body.language_c && !body.internal && outputs.len() >= 2 => Oid::RECORD.sql_type(),
             _ if !outputs.is_empty() => return Err(sql_error::unsupported()),
             _ => {
-                let result = ::ddl::types::declaration_type(resolver, body.result, b"result")?;
+                let result = binding::declaration::declaration_type(resolver, body.result, b"result")?;
                 if result.builtin().is_some_and(|t| t.pseudo())
                     || (result.is_domain() && (body.returns_set || body.language_c || body.internal || body.standard
                         || (result.base_type().builtin().is_none() && (body.plpgsql || !result.base_type().is_composite()))))

@@ -25,7 +25,7 @@ pub mod host;
 pub mod notices;
 pub mod partition;
 pub mod routine;
-pub mod types;
+mod types;
 #[cfg(feature = "test-support")]
 pub mod test_support;
 

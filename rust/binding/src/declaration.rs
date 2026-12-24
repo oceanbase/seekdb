@@ -13,6 +13,12 @@
 // limitations under the License.
 
 //! Names and type properties shared by declarations and conflict inference.
+mod datatype;
+pub use datatype::{
+    declaration_type, declared_type_oid, identity_type, resolve_named_type, signature_type,
+    DeclaredType,
+};
+
 use ::catalog::{Resolver, TableName};
 use parser::{Node, TableNameSyntax, TableReference};
 use sql_error::{Diagnostic, SqlState};

@@ -12,7 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! Resolve SQL type declarations, storage attributes and routine signatures.
+//! Apply type declarations, storage and compression attributes to table columns.
 use crate::table::columns;
 use parser::{Node, NodeKind};
 
@@ -116,170 +116,21 @@ pub(crate) fn storage_type(
     catalog_types::column_history::ColumnKind::from_type(&ty).ok_or_else(sql_error::unsupported)
 }
 
-pub fn declared_type_oid(
-    resolver: catalog::Resolver<'_, '_>,
-    target: &Node,
-) -> error::Result<Option<catalog::Oid>> {
-    let mut base = target;
-    while let Some(parser::CollectionChildren::Array(element)) = base.collection_children() {
-        base = element;
-    }
-    let Some((schema, name)) = parser::expression::declared_type_name(base) else {
-        if target.collection_children().is_some() {
-            return Err(sql_error::unsupported());
-        }
-        return Ok(None);
-    };
-    let oid = resolver
-        .type_oid(schema, name)?
-        .ok_or_else(|| sql_error::Diagnostic::error(
-            sql_error::SqlState::UNDEFINED_OBJECT,
-            format!("type \"{name}\" does not exist"),
-        ).at_offset(target.span().start))?;
-    let oid = if target.collection_children().is_some() {
-        resolver.array_type_oid(oid)?.ok_or_else(sql_error::unsupported)?
-    } else {
-        oid
-    };
-    Ok(Some(oid))
-}
-
-// Object identity lookup reports a missing type without the declaration's source position.
-pub(crate) fn identity_type(resolver: catalog::Resolver<'_, '_>, node: &parser::Node) -> error::Result<sql_types::SqlType> {
-    resolve_signature_type(resolver, node, true).map_err(|err| match err.downcast::<sql_error::LocatedDiagnostic>() {
-        Ok(located) if located.diagnostic.state == sql_error::SqlState::UNDEFINED_OBJECT => located.diagnostic.into(),
-        Ok(located) => located.into(),
-        Err(err) => err,
-    })
-}
-
-pub fn signature_type(resolver: catalog::Resolver<'_, '_>, node: &parser::Node) -> error::Result<sql_types::SqlType> {
-    resolve_signature_type(resolver, node, false)
-}
-
-fn resolve_signature_type(
-    resolver: catalog::Resolver<'_, '_>, node: &parser::Node, aggregate_identity: bool,
-) -> error::Result<sql_types::SqlType> {
-    if node.kind() == parser::NodeKind::Missing { return Err(sql_error::syntax()); }
-    let declared = declared_type_oid(resolver, node)?;
-    if aggregate_identity && declared == Some(catalog::Oid::ANY) {
-        return Ok(catalog::Oid::ANY.sql_type());
-    }
-    if let Some(oid @ (catalog::Oid::ANYELEMENT | catalog::Oid::ANYARRAY | catalog::Oid::ANYENUM | catalog::Oid::ANYCOMPATIBLE | catalog::Oid::ANYCOMPATIBLEARRAY)) = declared {
-        return Ok(oid.sql_type());
-    }
-    let ty = declaration_type(resolver, node, b"arg")?;
-    if ty.is_domain() || ty.is_named_enum() { return Ok(ty); }
-    if let Some(t) = ty.builtin() {
-        if ty.is_domain() && resolver.type_definition(ty.oid())?.is_some_and(|row| row.is_base_definition()) { return Ok(ty); }
-        if t.pseudo() || t != ty.oid() { return Err(sql_error::unsupported()); }
-        return Ok(t.sql_type());
-    }
-    if ty.enum_members().is_none() && !ty.is_domain() && ty.record_element().is_none()
-        && ty.enum_element().is_none() {
-        resolver.composite_fields(ty.oid())?;
-    }
-    Ok(ty)
-}
-
-/// Resolve a routine parameter or return declaration, including its typmod.
-pub fn declaration_type(
-    resolver: catalog::Resolver<'_, '_>,
-    node: &Node,
-    name: &[u8],
-) -> error::Result<sql_types::SqlType> {
-    let mut column = columns::bind_column_type(1, name, node, true, true).map_err(column_error)?;
-    resolve_column_type(resolver, node, &mut column)?;
-    column.sql_type.ok_or_else(sql_error::unsupported)
-}
-
 pub(crate) fn resolve_column_type(
     resolver: catalog::Resolver<'_, '_>,
     target: &Node,
     def: &mut catalog_types::column_history::ColumnDefinition,
 ) -> error::Result<()> {
-    let Some(oid) = declared_type_oid(resolver, target)? else { return Ok(()) };
+    let Some(oid) = binding::declaration::declared_type_oid(resolver, target)? else { return Ok(()) };
     if def.storage.virtual_only {
         resolver.check_virtual_type(oid, &def.name)?;
     }
-    use catalog_types::column_history::ColumnKind;
-    if let Some(ty) = sql_types::postgres::Oid::as_builtin(oid) {
-        if !ty.pseudo() && !ty.supports_value() { return Err(sql_error::unsupported()); }
-        if ty.pseudo() {
-            return Err(sql_error::Diagnostic::error(
-                sql_error::SqlState::INVALID_TABLE_DEFINITION,
-                format!(
-                    "column \"{}\" has pseudo-type {}",
-                    String::from_utf8_lossy(&def.name),
-                    ty.name()
-                ),
-            )
-            .into());
-        }
-        if ty == sql_types::Oid::TIMESTAMPTZ && def.data_type == ColumnKind::PgTimestamp {
-            def.change_type(ColumnKind::PgTimestampTz, def.size);
-        } else if matches!(ty, sql_types::Oid::TEXT | sql_types::Oid::BYTEA) {
-            let (kind, width) = storage_type(ty.sql_type())?;
-            def.change_type(kind, width);
-        } else if def.data_type == ColumnKind::Composite {
-            let (kind, width) = ColumnKind::catalog_scalar(ty).ok_or_else(sql_error::unsupported)?;
-            def.change_type(kind, width);
-            if matches!(ty, sql_types::Oid::VARCHAR_ARRAY | sql_types::Oid::BPCHAR_ARRAY | sql_types::Oid::NUMERIC_ARRAY) {
-                let mut element = target;
-                while let Some(parser::CollectionChildren::Array(child)) = element.collection_children() {
-                    element = child;
-                }
-                let syntax = parser::expression::type_syntax(element);
-                if ty == sql_types::Oid::NUMERIC_ARRAY {
-                    if syntax.has_precision {
-                        let precision = u16::try_from(syntax.precision).map_err(|_| sql_error::unsupported())?;
-                        let scale = if syntax.has_scale { syntax.scale as i64 } else { 0 };
-                        let scale = i16::try_from(scale).map_err(|_| sql_error::unsupported())?;
-                        let element = sql_types::SqlType::numeric(precision, scale).ok_or_else(sql_error::unsupported)?;
-                        def.sql_type = Some(sql_types::SqlType::from_catalog(
-                            ty, element.typmod(), ty.default_collation(),
-                        ).ok_or_else(sql_error::unsupported)?);
-                    }
-                    return Ok(());
-                }
-                let length = match syntax.argument_count {
-                    0 if ty == sql_types::Oid::BPCHAR_ARRAY && parser::expression::explicit_type_name(element).is_none() => Some(1),
-                    0 => None,
-                    1 => Some(u32::try_from(syntax.length).map_err(|_| sql_error::unsupported())?),
-                    _ => return Err(sql_error::unsupported()),
-                };
-                if let Some(length) = length {
-                    def.sql_type = Some(ty.declared(length).ok_or_else(sql_error::unsupported)?);
-                }
-            }
-        }
-    } else if let Some(domain) = resolver.domain_type(oid)? {
-        let (kind, size) = storage_type(domain.clone())?;
-        def.change_type(kind, size);
-        def.sql_type = Some(domain);
-    } else {
-        let row = resolver.type_definition(oid)?.ok_or(catalog::Error::InvalidCatalog)?;
-        if let Some(ty) = resolver.range_type(oid)? {
-            let (kind, size) = storage_type(ty.clone())?;
-            def.change_type(kind, size);
-            def.sql_type = Some(ty);
-            return Ok(());
-        }
-        if matches!(row.typtype.as_str(), "r" | "m") {
-            return Err(sql_error::unsupported());
-        }
-        if row.typtype == "e" {
-            def.change_type(ColumnKind::NamedEnum, 4);
-        } else {
-            let ty = resolver.resolve_type(oid, -1, catalog::Oid::INVALID)?;
-            if !ty.is_composite() && ty.record_element().is_none() {
-                return Err(sql_error::unsupported());
-            }
-            def.change_type(ColumnKind::Composite, u16::MAX.into());
-            def.sql_type = Some(ty);
-            return Ok(());
-        }
-        def.sql_type = Some(resolver.resolve_type(oid, -1, catalog::Oid::INVALID)?);
+    if let Some(ty) = binding::declaration::resolve_named_type(
+        resolver, target, &def.name, oid, def.data_type, def.size,
+    )? {
+        def.data_type = ty.kind;
+        def.size = ty.size;
+        def.sql_type = ty.sql_type;
     }
     Ok(())
 }

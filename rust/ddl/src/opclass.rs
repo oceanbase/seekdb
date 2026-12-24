@@ -14,7 +14,7 @@
 
 mod storage;
 
-use crate::types::signature_type;
+use binding::declaration::signature_type;
 use binding::declaration::{object_name, resolve_operator_class};
 use crate::Ddl;
 use crate::notices::Notices;
@@ -83,7 +83,7 @@ pub(crate) fn binary_operator(
         }
     }
     let resolve = if matches!(syntax.action, OperatorAction::Drop { .. }) {
-        crate::types::identity_type
+        binding::declaration::identity_type
     } else { signature_type };
     let left = syntax.left.map(|node| resolve(resolver, node)).transpose()?;
     let lhs = left.as_ref().map_or(Oid::INVALID, |ty| ty.oid());

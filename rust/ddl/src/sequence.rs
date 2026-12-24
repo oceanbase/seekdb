@@ -182,7 +182,7 @@ pub(crate) fn invalid_options(error: SequenceError) -> error::Error {
 }
 
 fn width(resolver: catalog::Resolver<'_, '_>, ty: &Node) -> error::Result<IntegerWidth> {
-    match crate::types::declared_type_oid(resolver, ty)? {
+    match binding::declaration::declared_type_oid(resolver, ty)? {
         Some(Oid::INT2) => Ok(IntegerWidth::I16),
         Some(Oid::INT4) => Ok(IntegerWidth::I32),
         Some(Oid::INT8) => Ok(IntegerWidth::I64),

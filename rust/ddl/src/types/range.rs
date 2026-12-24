@@ -51,7 +51,7 @@ pub fn bind<'a>(
         )
     })?;
     let subtype =
-        crate::types::declared_type_oid(resolver, ty)?.ok_or_else(sql_error::unsupported)?;
+        binding::declaration::declared_type_oid(resolver, ty)?.ok_or_else(sql_error::unsupported)?;
     let row = resolver
         .type_definition(subtype)?
         .ok_or(catalog::Error::InvalidCatalog)?;

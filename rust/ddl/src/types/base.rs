@@ -47,7 +47,7 @@ pub(super) fn create(
             };
             let input = function(input, Oid::CSTRING)?;
             let output = function(output, id)?;
-            let storage = super::signature_type(resolver, storage)?.oid();
+            let storage = binding::declaration::signature_type(resolver, storage)?.oid();
             ddl.complete_base_type(
                 id,
                 input,
