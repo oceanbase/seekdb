@@ -1362,7 +1362,7 @@ impl Writer<'_> {
             }
             id if id == ForeignServer::DEF.oid => self.change_owned(Some(&self.read.require::<ForeignServer>(oid)?), None)?,
             id if id == ForeignDataWrapper::DEF.oid => self.change_owned(Some(&self.read.require::<ForeignDataWrapper>(oid)?), None)?,
-            id if id == Extension::DEF.oid => self.remove(&self.read.require::<Extension>(oid)?)?,
+            id if id == Extension::DEF.oid => self.change_owned(Some(&self.read.require::<Extension>(oid)?), None)?,
             id if id == Publication::DEF.oid => self.change_owned(Some(&self.read.require::<Publication>(oid)?), None)?,
             id if id == PublicationRelation::DEF.oid => self.remove(&self.read.require::<PublicationRelation>(oid)?)?,
             id if id == PublicationNamespace::DEF.oid => self.remove(&self.read.require::<PublicationNamespace>(oid)?)?,

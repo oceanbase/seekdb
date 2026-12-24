@@ -2705,6 +2705,7 @@ impl Node {
                     v if v & 16 != 0 => Some(self.children[3].children.first().map_or(&b"plpgsql"[..], Node::as_text)),
                     v if v & 128 != 0 => Some(b"internal"),
                     v if v & 256 != 0 => Some(b"c"),
+                    v if v & (1 << 15) != 0 => Some(b"wasm"),
                     _ => Some(b"sql"),
                 },
                 output_bindings: self.children[1].children.iter().enumerate()
@@ -2720,7 +2721,7 @@ impl Node {
                 internal: self.value & 128 != 0,
                 window: self.value & 4096 != 0,
                 language_c: self.value & 256 != 0,
-                symbol: (self.value & 256 != 0).then(|| self.children[3].children.first().map(Node::as_text)).flatten(),
+                symbol: (self.value & (256 | (1 << 15)) != 0).then(|| self.children[3].children.first().map(Node::as_text)).flatten(),
                 parallel: match (self.value >> 10) & 3 { 1 => "s", 2 => "r", _ => "u" },
                 leakproof: self.value & 512 != 0,
                 cost: self.children.get(4).filter(|n| n.kind != Kind::SetParameter).map(Node::as_text),

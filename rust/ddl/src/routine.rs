@@ -58,6 +58,13 @@ impl<S: catalog_storage::SchemaChange> Ddl<'_, S> {
         })
     }
 
+    pub fn register_extension(
+        &self, name: &str, schema: &str, version: &str, relocatable: bool,
+    ) -> error::Result<Option<Oid>> {
+        self.execute(|catalog| Ok(catalog.register_extension(name, schema, version, relocatable)?
+            .map(|(oid, _)| oid)))
+    }
+
     pub fn install_extension(
         &self,
         module: &catalog::NativeExtension,
@@ -86,8 +93,9 @@ impl<S: catalog_storage::SchemaChange> Ddl<'_, S> {
         &self,
         name: TableName<'_>,
         def: FunctionDefinition,
+        extension: Option<Oid>,
     ) -> error::Result<()> {
-        self.execute(|catalog| self.rebuild_record_indexes(catalog.stage_function(name, def)?))
+        self.execute(|catalog| self.rebuild_record_indexes(catalog.stage_function(name, def, extension)?))
     }
 
     pub fn alter_function(&self, oid: Oid, change: catalog::FunctionChange<'_>) -> error::Result<()> {

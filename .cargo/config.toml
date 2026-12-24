@@ -1,3 +1,5 @@
+include = ["../rust/wasm-runtime/cranelift.toml"]
+
 [env]
 # Build the server's jemalloc with one-second dirty page decay and no muzzy delay.
 JEMALLOC_SYS_WITH_MALLOC_CONF = "dirty_decay_ms:1000,muzzy_decay_ms:0"
