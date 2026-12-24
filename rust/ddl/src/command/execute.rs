@@ -129,10 +129,10 @@ pub trait Expressions {
 
 pub trait Queries<'sql, Q> {
     type Output;
+    fn analyze_view(&self, resolver: catalog::Resolver<'_, '_>, query: Q) -> error::Result<query::Query<'sql>>;
     fn query_source(&self, node: &'sql Node, source: &'sql [u8]) -> Q;
     fn nested(&mut self, command: Command<'sql, Q>, notices: &mut Notices) -> error::Result<()>;
     fn policy_query<'a>(&self, resolver: catalog::Resolver<'_, '_>, node: &'a Node, source: &'a [u8]) -> error::Result<query::Query<'a>>;
-    fn create_view(&self, target: TableReference<'_>, columns: &[Node], query: Q, replace: bool, options: &[catalog::RelationOption<'_>], notices: &mut Notices) -> error::Result<()>;
     fn refresh_materialized_view(&self, name: catalog::TableName<'_>, data: bool, concurrently: bool) -> error::Result<()>;
     fn create_as(&mut self, target: TableReference<'_>, query: Q, aliases: &[Node], data: bool, materialized: bool, if_not_exists: bool, unlogged: bool, storage: &[catalog::RelationOption<'_>], explain: Option<parser::query::PgExplainOptions>, notices: &mut Notices) -> error::Result<Self::Output>;
 }
@@ -148,11 +148,11 @@ pub trait Routines {
 }
 
 pub trait Definitions {
+    fn install_package(&self, name: &str, schema: &str, notices: &mut Notices) -> error::Result<bool>;
     fn alter_typed_table(&self, target: TableReference<'_>, changes: alter::AlterTable<'_>, notices: &mut Notices) -> error::Result<()>;
     fn table_expressions<'a>(&'a self, owner: catalog::TableName<'a>, resolver: catalog::Resolver<'a, 'a>, generated: Vec<(&'a [u8], &'a Node)>, checks: Vec<parser::CheckConstraintSyntax<'a>>) -> error::Result<crate::TableExpressions<'a>>;
     fn serial_column(&self, name: catalog::TableName<'_>, unlogged: bool, column: &mut catalog_types::column_history::ColumnDefinition) -> error::Result<catalog::Oid>;
     fn prepare_partition_key<'a>(&'a self, name: catalog::TableName<'a>, unlogged: bool, partition: Option<(&'a Node, &'a [Node])>) -> error::Result<Option<crate::PartitionKey<'a>>>;
-    fn create_extension(&self, name: &str, schema: Option<&str>, if_absent: bool, notices: &mut Notices) -> error::Result<()>;
     fn alter_table(&mut self, target: TableReference<'_>, actions: alter::AlterTable<'_>, notices: &mut Notices) -> error::Result<()>;
     fn create_partition(&mut self, parent: catalog::TableName<'_>, target: catalog::TableName<'_>, bound: &Node, unlogged: bool, options: &[Node], partition: Option<(&Node, &[Node])>, storage: &[catalog::RelationOption<'_>], notices: &mut Notices) -> error::Result<()>;
     fn create_index(&self, index: CreateIndex<'_>, kind: crate::IndexKind, notices: &mut Notices) -> error::Result<Option<catalog::Oid>>;
@@ -503,7 +503,7 @@ impl<'sql, Q> Command<'sql, Q> {
                 columns,
                 query,
             } => {
-                runtime.create_view(target, columns, query, replace, &options, notices)?;
+                as_query::view(runtime, ddl, target, columns, query, replace, &options, notices)?;
                 "CREATE VIEW"
             }
             AlterSequence { target, ty, changes, if_exists, owner } => {
@@ -986,7 +986,7 @@ impl<'sql, Q> Command<'sql, Q> {
                 if index { "ALTER INDEX" } else if view { "ALTER VIEW" } else { "ALTER TABLE" }
             }
             CreateExtension { name, schema, if_absent } => {
-                runtime.create_extension(name, schema, if_absent, notices)?;
+                extension::create(ddl, runtime, notices, name, schema, if_absent)?;
                 "CREATE EXTENSION"
             }
             DropExtension { name, if_exists, behavior } => {

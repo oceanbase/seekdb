@@ -69,7 +69,6 @@ use ::ddl::command::opclass;
 mod domain;
 #[cfg(test)]
 mod tests;
-mod view;
 
 impl Session {
     pub(super) fn ddl<'s>(

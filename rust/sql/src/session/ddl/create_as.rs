@@ -18,12 +18,7 @@ use super::{Ddl, Session};
 use super::super::explain;
 use binding::state::Parameters;
 use crate::{QuerySource, TableReference};
-use catalog_types::{
-    change::FIRST_USER_COLUMN_ID,
-    column_history::{ColumnDefinition, ColumnKind},
-    native_table::{row_id, VersionedColumns},
-};
-use std::{collections::BTreeSet, num::NonZeroUsize};
+use std::num::NonZeroUsize;
 use values::ScalarValue;
 
 impl Session {
@@ -113,42 +108,8 @@ impl Session {
         if if_not_exists && resolver.relation(name)?.is_some() {
             return super::relation_exists(name.table, true, notices).map(|()| 0);
         }
-        if aliases.len() > plan.columns().len() {
-            return Err(sql_error::Diagnostic::error(sql_error::SqlState::SYNTAX_ERROR,
-                "too many column names were specified").into());
-        }
-        let mut columns = vec![row_id()];
-        let mut seen = BTreeSet::new();
-        for (slot, output) in plan.columns().iter().enumerate() {
-            let name = aliases
-                .get(slot)
-                .map_or(output.name.as_slice(), parser::Node::as_text);
-            ::ddl::command::check_column_name(name)?;
-            if !seen.insert(name) {
-                return Err(crate::diagnostic::duplicate_column());
-            }
-            let ty = output.descriptor.sql_type.clone();
-            let (kind, size) = if ty.builtin().is_some() || ty.is_named_enum() || ty.is_domain() {
-                ::ddl::command::storage_type(ty.clone())?
-            } else {
-                resolver.composite_fields(ty.oid())?;
-                (ColumnKind::Composite, u16::MAX.into())
-            };
-            let mut definition = ColumnDefinition::for_create(
-                FIRST_USER_COLUMN_ID + slot as i64,
-                name.to_vec(),
-                kind,
-                size,
-                0,
-                true,
-            );
-            if kind == ColumnKind::Composite || ty.is_named_enum() || ty.is_domain() {
-                definition.sql_type = Some(ty);
-            }
-            columns.push(definition);
-        }
-        row_store::RowCodec::validate_layout(&columns)?;
-        let schema = VersionedColumns::initial(columns);
+        let schema = ::ddl::command::as_query::layout(resolver, aliases,
+            plan.columns().iter().map(|c| (c.name.as_slice(), &c.descriptor.sql_type)))?;
         // Resolve the source against its original snapshot, before publishing
         // the target. WITH NO DATA keeps the plan and opens no read cursors.
         let description = origins.as_ref().map(|origins| {
@@ -167,18 +128,8 @@ impl Session {
         }
         let metrics = explain.as_ref().map(|_| executor::PlanMetrics::with_timing(display.timing));
         let execution = explain::Summary::start(&summary);
-        let result = engine.with_savepoint(tx, || -> error::Result<u64> {
-            ddl.create_table(
-                name,
-                catalog::TableDefinition {
-                    unlogged,
-                    options,
-                    ..(&schema).into()
-                },
-            )?;
-            if let Some(definition) = definition {
-                ddl.materialize_view(name, definition, data)?;
-            }
+        ::ddl::command::as_query::create(ddl, name, &schema, options, unlogged, definition,
+            data, if_not_exists, notices, || -> error::Result<u64> {
             let start = (display.json && display.buffers).then(engine::thread_block_reads);
             let count = if data {
                 let current = engine.catalog_snapshot(tx)?;
@@ -196,13 +147,7 @@ impl Session {
                 *rows = render(metrics.as_ref(), reads, summary.as_ref())?;
             }
             Ok(count)
-        });
-        match result {
-            Err(e) if matches!(e.downcast_ref(), Some(catalog::Error::TableExists)) => {
-                super::relation_exists(name.table, if_not_exists, notices).map(|()| 0)
-            }
-            other => other,
-        }
+        }).map(|count| count.unwrap_or_default())
     }
 
     pub(super) fn refresh_materialized_view(

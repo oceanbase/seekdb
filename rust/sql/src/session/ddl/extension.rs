@@ -15,31 +15,17 @@
 //! Install native extensions and server-managed packages in the same catalog.
 use super::{Ddl, DdlStatement, Notices, Session};
 use crate::extensions::Control;
-use catalog::Resolver;
 use sql_error::{Diagnostic, SqlState};
 
-pub(super) fn create(
-    session: &Session,
-    ddl: &Ddl<'_>,
-    resolver: Resolver<'_, '_>,
-    notices: &mut Notices,
-    name: &str,
-    schema: Option<&str>,
-    if_absent: bool,
-) -> error::Result<()> {
-    let native = catalog::NATIVE_EXTENSIONS.iter().find(|e| e.name == name);
-    let schema = match schema {
-        Some(schema) => schema,
-        None => resolver
-            .current_schema()?
-            .ok_or(catalog::Error::SchemaNotFound)?,
-    };
-    let installed = if resolver.extension_exists(name)? {
-        false
-    } else if let Some(def) = native {
-        ddl.install_extension(def, schema)?
-    } else {
-        session.require_extension_admin()?;
+pub(super) struct Installation<'a> {
+    pub schema: &'a str,
+    pub oid: catalog::Oid,
+    pub module: Option<&'a str>,
+}
+
+impl Session {
+    pub(super) fn install_package(&self, ddl: &Ddl<'_>, name: &str, schema: &str, notices: &mut Notices) -> error::Result<bool> {
+        self.require_extension_admin()?;
         let control = Control::load(name).map_err(|error| {
             if !Diagnostic::from_error(&error)
                 .is_some_and(|d| d.state == SqlState::UNDEFINED_OBJECT)
@@ -64,35 +50,13 @@ pub(super) fn create(
                 schema,
                 module: control.module.as_deref(),
             };
-            session.install_script(ddl, &control.script(name)?, &install, notices)?;
-            true
+            self.install_script(ddl, &control.script(name)?, &install, notices)?;
+            Ok(true)
         } else {
-            false
+            Ok(false)
         }
-    };
-    if !installed {
-        if !if_absent {
-            return Err(Diagnostic::error(
-                SqlState::DUPLICATE_OBJECT,
-                format!(r#"extension "{name}" already exists"#),
-            )
-            .into());
-        }
-        notices.push((
-            SqlState::DUPLICATE_OBJECT,
-            format!(r#"extension "{name}" already exists, skipping"#),
-        ));
     }
-    Ok(())
-}
 
-pub(super) struct Installation<'a> {
-    pub schema: &'a str,
-    pub oid: catalog::Oid,
-    pub module: Option<&'a str>,
-}
-
-impl Session {
     pub(super) fn require_extension_admin(&self) -> error::Result<()> {
         if !self.execution_settings().superuser() {
             return Err(Diagnostic::error(

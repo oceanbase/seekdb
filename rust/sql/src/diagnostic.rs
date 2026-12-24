@@ -73,10 +73,6 @@ impl From<crate::statement::SyntaxError> for error::Error {
     }
 }
 
-pub(crate) fn duplicate_column() -> error::Error {
-    Diagnostic::error(SqlState::DUPLICATE_COLUMN, "column already exists").into()
-}
-
 pub(crate) use sql_error::read_only;
 
 pub(crate) fn no_transaction() -> error::Error {

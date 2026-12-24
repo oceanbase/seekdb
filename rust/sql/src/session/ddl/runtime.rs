@@ -88,6 +88,10 @@ impl Expressions for Runtime<'_, '_> {
 
 impl<'sql> Queries<'sql, crate::QuerySource<'sql>> for Runtime<'_, '_> {
     type Output = super::super::Reply;
+    fn analyze_view(&self, resolver: catalog::Resolver<'_, '_>, query: crate::QuerySource<'sql>) -> error::Result<query::Query<'sql>> {
+        let access = self.session.access_for(Some(self.ddl.storage().transaction()), None)?;
+        Ok(crate::select::analyze_select(resolver, b"", query, crate::select::SelectPurpose::View, || Ok(&access))?.query)
+    }
     fn query_source(&self, node: &'sql Node, source: &'sql [u8]) -> crate::QuerySource<'sql> {
         crate::QuerySource { node, source, settings: self.session.compile_settings() }
     }
@@ -102,9 +106,6 @@ impl<'sql> Queries<'sql, crate::QuerySource<'sql>> for Runtime<'_, '_> {
         let input = crate::QuerySource { node, source, settings: self.session.compile_settings() };
         let access = self.session.access_for(Some(self.ddl.storage().transaction()), None)?;
         Ok(crate::select::analyze_select(resolver, b"", input, crate::select::SelectPurpose::View, || Ok(&access))?.query)
-    }
-    fn create_view(&self, target: TableReference<'_>, columns: &[Node], query: crate::QuerySource<'sql>, replace: bool, options: &[catalog::RelationOption<'_>], notices: &mut Notices) -> error::Result<()> {
-        self.session.create_view(self.ddl, target, columns, query, replace, options, notices)
     }
     fn refresh_materialized_view(&self, name: catalog::TableName<'_>, data: bool, concurrently: bool) -> error::Result<()> {
         self.session.refresh_materialized_view(self.ddl, name, data, concurrently)
@@ -147,6 +148,9 @@ impl Routines for Runtime<'_, '_> {
 }
 
 impl Definitions for Runtime<'_, '_> {
+    fn install_package(&self, name: &str, schema: &str, notices: &mut Notices) -> error::Result<bool> {
+        self.session.install_package(self.ddl, name, schema, notices)
+    }
     fn alter_typed_table(&self, target: TableReference<'_>, changes: alter::AlterTable<'_>, notices: &mut Notices) -> error::Result<()> {
         self.session.alter_table(self.ddl, target, changes, notices, &mut None)
     }
@@ -158,10 +162,6 @@ impl Definitions for Runtime<'_, '_> {
     }
     fn prepare_partition_key<'a>(&'a self, name: catalog::TableName<'a>, unlogged: bool, partition: Option<(&'a Node, &'a [Node])>) -> error::Result<Option<::ddl::PartitionKey<'a>>> {
         self.session.prepare_partition_key(self.ddl.storage().transaction(), name, unlogged, partition)
-    }
-    fn create_extension(&self, name: &str, schema: Option<&str>, if_absent: bool, notices: &mut Notices) -> error::Result<()> {
-        let access = self.session.access_for(Some(self.ddl.storage().transaction()), None)?;
-        super::extension::create(self.session, self.ddl, access.resolver()?, notices, name, schema, if_absent)
     }
     fn alter_table(&mut self, target: TableReference<'_>, actions: alter::AlterTable<'_>, notices: &mut Notices) -> error::Result<()> {
         self.session.alter_table(self.ddl, target, actions, notices, self.settings)

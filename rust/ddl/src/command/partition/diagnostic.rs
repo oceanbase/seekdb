@@ -15,7 +15,7 @@
 //! Translate catalog validation results back to the original bound syntax.
 use super::*;
 
-pub(super) fn cast(error: error::Error, map: &PartitionMap, i: usize, item: &Node) -> error::Error {
+pub fn cast(error: error::Error, map: &PartitionMap, i: usize, item: &Node) -> error::Error {
     if !error
         .downcast_ref::<Diagnostic>()
         .is_some_and(|d| d.state == SqlState::DATATYPE_MISMATCH)

@@ -13,7 +13,6 @@
 // limitations under the License.
 
 use super::{system_view, Key, QueryRows, Session};
-use crate::{rows::table_name, TableReference};
 
 use super::{Access, AttemptSettings};
 
@@ -379,19 +378,5 @@ impl Session {
             })?;
         }
         result
-    }
-
-    pub(super) fn lookup_name<'a>(&'a self, tx: &engine::Transaction, source: TableReference<'a>)
-        -> error::Result<catalog::TableName<'a>>
-    {
-        let name = table_name(source)?;
-        let snapshot = self.instance.engine().catalog_snapshot(tx)?;
-        let resolver = self.instance.catalog()?.resolver(&snapshot);
-        let relation = resolver
-            .with_search_path(self.search_path())
-            .relation(name)?;
-        relation
-            .map(|r| r.name())
-            .ok_or_else(|| catalog::Error::TableNotFound.into())
     }
 }
