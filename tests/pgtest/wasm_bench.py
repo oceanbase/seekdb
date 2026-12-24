@@ -35,6 +35,7 @@ def server(binary, data):
             if result.returncode:
                 raise RuntimeError(result.stderr)
             return result.stdout.splitlines()
+        run.pid = proc.pid
         yield run
         print(next(x for x in Path(f"/proc/{proc.pid}/status").read_text().splitlines()
                    if x.startswith("VmHWM")))
@@ -98,6 +99,15 @@ def set_samples(run):
     return [[t for i, t in zip(order, times) if i == index][6:] for index in (0, 1)]
 
 
+def prepare_server(stack, binary, native):
+    data = Path(stack.enter_context(tempfile.TemporaryDirectory()))
+    run = stack.enter_context(server(binary, data))
+    if not native:
+        shutil.copytree(binary.parent / "plugins/plpgsql", data / "plugins/plpgsql")
+        run("CREATE EXTENSION plpgsql;")
+    return run
+
+
 def compare_set(native, wasm, previous=None):
     """Time the same function and its SQL control on isolated servers."""
     with ExitStack() as stack:
@@ -106,11 +116,7 @@ def compare_set(native, wasm, previous=None):
         if previous:
             binaries["previous"] = previous
         for label, binary in binaries.items():
-            data = Path(stack.enter_context(tempfile.TemporaryDirectory()))
-            run = stack.enter_context(server(binary, data))
-            if label != "native":
-                shutil.copytree(binary.parent / "plugins/plpgsql", data / "plugins/plpgsql")
-                run("CREATE EXTENSION plpgsql;")
+            run = prepare_server(stack, binary, label == "native")
             run("""
 CREATE FUNCTION seq1() RETURNS SETOF int LANGUAGE plpgsql AS $$
 BEGIN RETURN QUERY SELECT i FROM generate_series(1,4096) t(i); END $$;
@@ -133,15 +139,75 @@ BEGIN RETURN QUERY SELECT i FROM generate_series(1,4096) t(i); END $$;
         print("Wasm / direct", medians["wasm", "seq1"] / medians["wasm", "direct"])
 
 
+def cpu_ms(pid):
+    # Fields 14 and 15 in /proc/PID/stat, after the parenthesized process name.
+    fields = Path(f"/proc/{pid}/stat").read_text().rsplit(")", 1)[1].split()
+    return (int(fields[11]) + int(fields[12])) * 1000 / os.sysconf("SC_CLK_TCK")
+
+
+def compare_calls(binaries, rounds):
+    """Alternate releases and verify every result before reporting warm query times."""
+    queries = {
+        "rows1000": ("SELECT sum(plus1(i)) FROM generate_series(1,1000) t(i)", "501500"),
+        "loop1000": ("SELECT sum_scalar(1000)", "500500"),
+        "loop10000": ("SELECT * FROM sum_n(10000)", "50005000"),
+    }
+    with ExitStack() as stack:
+        runs = {}
+        for label, binary in binaries.items():
+            run = prepare_server(stack, binary, label == "native")
+            run("""
+CREATE FUNCTION plus1(v int) RETURNS int LANGUAGE plpgsql AS $$ BEGIN RETURN v+1; END $$;
+CREATE FUNCTION sum_scalar(n int) RETURNS bigint LANGUAGE plpgsql AS $$
+DECLARE s bigint := 0; BEGIN FOR i IN 1..n LOOP s := s+i; END LOOP; RETURN s; END $$;
+CREATE FUNCTION sum_n(n int) RETURNS SETOF bigint LANGUAGE plpgsql AS $$
+DECLARE s bigint := 0; BEGIN FOR i IN 1..n LOOP s := s+i; END LOOP; RETURN NEXT s; RETURN; END $$;
+""")
+            warm = run("SELECT sum_n(20); SELECT plus1(42); SELECT sum_scalar(100); "
+                       "SELECT sum(plus1(i)) FROM generate_series(1,50) t(i);")
+            if warm != ["210", "43", "5050", "1325"]:
+                raise AssertionError((label, warm))
+            runs[label] = run
+
+        samples = {(label, name): [] for label in runs for name in queries}
+        for i in range(rounds):
+            keys = list(runs)
+            start = (i // 2) % len(keys)
+            order = keys[start:] + keys[:start]
+            for label in (order if i % 2 == 0 else reversed(order)):
+                for name, (query, expected) in queries.items():
+                    before = cpu_ms(runs[label].pid)
+                    rows = runs[label]("\\timing on\n" + query + ";")
+                    cpu = cpu_ms(runs[label].pid) - before
+                    if len(rows) != 2 or rows[0] != expected or not rows[1].startswith("Time:"):
+                        raise AssertionError((label, name, rows[:3]))
+                    samples[label, name].append((float(rows[1].split()[1]), cpu))
+        for (label, name), times in samples.items():
+            wall, cpu = zip(*times)
+            print(label, name, "wall ms", statistics.median(wall), list(wall),
+                  "CPU ms", statistics.median(cpu), list(cpu), flush=True)
+
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("binary", type=Path)
-    parser.add_argument("--native", type=Path, help="compare seq1 with a pre-migration release server")
+    parser.add_argument("--native", type=Path, help="compare with a pre-migration release server")
     parser.add_argument("--previous", type=Path, help="include an earlier Wasm server and its plugin")
+    parser.add_argument("--calls", action="store_true", help="compare per-row calls and arithmetic loops")
+    parser.add_argument("--rounds", type=int, default=6, help="repetitions with --calls")
     args = parser.parse_args()
-    if args.previous and not args.native:
+    if args.calls:
+        if args.rounds < 1:
+            parser.error("--rounds must be positive")
+        binaries = {"wasm": args.binary.resolve()}
+        if args.native:
+            binaries["native"] = args.native.resolve()
+        if args.previous:
+            binaries["previous"] = args.previous.resolve()
+        compare_calls(binaries, args.rounds)
+    elif args.previous and not args.native:
         parser.error("--previous requires --native")
-    if args.native:
+    elif args.native:
         compare_set(args.native.resolve(), args.binary.resolve(), args.previous and args.previous.resolve())
     else:
         with tempfile.TemporaryDirectory() as directory:
