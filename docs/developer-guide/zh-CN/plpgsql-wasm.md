@@ -1,5 +1,7 @@
 # 将 PL/pgSQL 作为 Wasm 语言扩展交付
 
+> 当前架构、SDK、缓存和 Release 数据见 [Wasm 插件开发与验证](wasm-plugins.md)。
+
 > 下文记录初始设计和验收设想。[落地目标与验证记录](plpgsql-wasm-goal.md) 说明当前实现、命令和限制。附录 A、B 是迁移前的历史实验。
 
 设计提案 · 基线 `04a96956f61474ec1ae530515c76695b75efaeab` · 参考 PostgreSQL 19.0
@@ -222,7 +224,7 @@ SELECT count(*) FROM audit_wasm;
 
 | 层 | 首版 | 失效与后续优化 |
 |---|---|---|
-| 编译后的 Wasm Component | 实例级按摘要、ABI 和 Engine 配置分区，限制总字节和条目，编译时不持锁 | 旧调用持有引用直到结束，版本变更重新绑定，不用缓存绕过权限和包校验 |
+| 编译后的 Wasm Component | 实例按插件类别和名称保存当前摘要与预链接对象，编译只锁同名槽位 | 旧调用持有引用直到结束，版本变更重新绑定，不用缓存绕过权限和包校验 |
 | 入口解析 | 同一语句内按目录快照和对象身份复用 | DDL、回滚、重装或包变化后重新解析，禁止只用函数 OID 做跨语句缓存 |
 | PL 程序 | 首先按调用编译，记录成本 | 若超过门槛，优先缓存不可变编译产物。键包含组件摘要、函数版本、实参类型、依赖版本和影响解析的设置。调用帧永不共享 |
 | SQL 计划 | 沿用 sql-spi 当前调用内所有权 | 先复用现有 SQL 缓存机制。不得跨调用保留借用 Plan、游标或 Session。跨次复用需另证快照、角色及 DDL 失效正确 |
@@ -268,4 +270,4 @@ SELECT count(*) FROM audit_wasm;
 
 ## 附录 B. 嵌套调用实验记录
 
-早期 P1 使用单整数调用和原生校验，验证 Session 能在 Wasm 挂起后执行嵌套 SPI 并回滚。该临时入口已经删除。[定向测试](../../../tests/pgtest/wasm_spi.sh) 现在使用与 Server 相同的组件和目录调度。相关代码见 [WIT](../../../rust/sql-spi/wit/language.wit)、[驱动器](../../../rust/wasm-language/src/driver.rs) 和 [Session 场景](../../../rust/sql/src/session/tests/wasm_spi.rs)。
+早期 P1 使用单整数调用和原生校验，验证 Session 能在 Wasm 挂起后执行嵌套 SPI 并回滚。该临时入口已经删除。[定向测试](../../../tests/pgtest/wasm_spi.sh) 现在使用与 Server 相同的组件和目录调度。相关代码见 [WIT](../../../rust/sql-spi/wit/language.wit)、[驱动器](../../../rust/wasm-runtime/src/language/driver.rs) 和 [Session 场景](../../../rust/sql/src/session/tests/wasm_spi.rs)。
