@@ -33,7 +33,7 @@ impl<'sql> Command<'sql> {
     ) -> error::Result<Outcome<R::Output>>
     where
         S: SchemaChange,
-        R: Effects + Routines + index::Binding,
+        R: Effects + Routines + Execution,
     {
         use Operation::*;
         let plan_only = self.plan_only();

@@ -22,7 +22,7 @@ use storage_row::TabletId;
 
 pub mod command;
 pub mod host;
-pub mod index;
+mod index;
 pub mod notices;
 pub mod opclass;
 pub mod partition;

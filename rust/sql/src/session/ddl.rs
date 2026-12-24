@@ -52,7 +52,6 @@ pub(super) use ::ddl::notices::Notices;
 
 mod access;
 mod runtime;
-mod index;
 mod schema;
 mod detach;
 mod create_as;

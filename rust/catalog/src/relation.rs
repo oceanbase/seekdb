@@ -297,15 +297,16 @@ impl Table {
         records.retain(|(slot, _)| codec.columns()[*slot].column_type.sql_type.base_type().is_composite());
         let mut indexes = Vec::with_capacity(self.indexes.len());
         let mut targets = Vec::with_capacity(self.indexes.len());
+        let compiler = crate::IndexCompiler::new(self.compiler, &codec, self.index_owner.as_deref(), &virtuals);
         for index in self.indexes.into_iter().filter(|i| i.ready) {
             let (encoding, parts) = if let Some(encoding) = index.catalog_encoding {
                 (encoding, Vec::new())
             } else if let Some(encoding) = index.access.projected_encoding() {
-                (encoding, crate::compile_parts(&index.parts, self.compiler, &codec, self.index_owner.as_deref(), &virtuals)?)
+                (encoding, compiler.parts(&index.parts)?)
             } else if index.parts.is_empty() {
                 codec.column_key(index.column).map_err(|_| Error::InvalidCatalog)?
             } else {
-                (IndexEncoding::Tuple, crate::compile_parts(&index.parts, self.compiler, &codec, self.index_owner.as_deref(), &virtuals)?)
+                (IndexEncoding::Tuple, compiler.parts(&index.parts)?)
             };
             let mut exclusion_fields = Vec::new();
             if matches!(index.access, crate::IndexAccess::GistExclusion(_)) {
@@ -335,9 +336,7 @@ impl Table {
                 name: index.name,
                 column: index.column,
             });
-            let predicate = match crate::compile_index_predicate(
-                index.predicate.as_deref(), self.compiler, &codec, self.index_owner.as_deref(), &virtuals,
-            ) {
+            let predicate = match compiler.predicate(index.predicate.as_deref()) {
                 // A scan cannot invoke a language handler to fold a constant
                 // predicate. Keep the index partial and reject any attempt to
                 // maintain it through this read-only descriptor. REFRESH builds

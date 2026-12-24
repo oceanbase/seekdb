@@ -16,7 +16,7 @@
 //! in one statement yield a single replacement descriptor for dependent rows.
 mod storage;
 
-use crate::index::Binding;
+use crate::host::Execution;
 use crate::Ddl;
 use crate::notices::Notices;
 use crate::command::ColumnChange;
@@ -26,7 +26,7 @@ use crate::table::batch::bind_type;
 use sql_error::{Diagnostic, SqlState};
 
 pub(super) fn create(
-    runtime: &impl crate::host::Execution,
+    runtime: &impl Execution,
     ddl: &Ddl<'_, impl catalog_storage::SchemaChange>,
     resolver: catalog::Resolver<'_, '_>,
     target: TableReference<'_>,
@@ -45,7 +45,7 @@ pub(super) fn create(
 }
 
 pub(super) fn alter_composite(
-    runtime: &impl Binding,
+    runtime: &impl Execution,
     ddl: &Ddl<'_, impl catalog_storage::SchemaChange>,
     resolver: catalog::Resolver<'_, '_>,
     target: TableReference<'_>,

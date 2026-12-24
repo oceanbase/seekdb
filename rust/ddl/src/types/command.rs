@@ -15,8 +15,7 @@
 //! A named type has one creation or alteration target. DROP resolves a list in type_drop.
 use super::{base, composite, domain, range};
 use crate::command::{drop_behavior, table_name};
-use crate::host::Routines;
-use crate::index::Binding;
+use crate::host::{Execution, Routines};
 use crate::notices::Notices;
 use crate::table::alter::{self, AttributeAction};
 use crate::{Ddl, DropBehavior};
@@ -144,7 +143,7 @@ impl<'sql> TypeCommand<'sql> {
     pub(crate) fn execute(
         self,
         ddl: &Ddl<'_, impl SchemaChange>,
-        runtime: &(impl Binding + Routines),
+        runtime: &(impl Execution + Routines),
         notices: &mut Notices,
     ) -> error::Result<&'static str> {
         use Action::*;

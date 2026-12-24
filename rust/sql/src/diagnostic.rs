@@ -908,18 +908,6 @@ pub(crate) fn deferred_arbiter(table: &catalog::Relation, index: &catalog::Index
     report.into()
 }
 
-pub(crate) fn duplicate_index(table: &catalog::Relation, name: &[u8]) -> error::Error {
-    let constraint = String::from_utf8_lossy(name);
-    let mut diagnostic = Diagnostic::error(
-        SqlState::UNIQUE_VIOLATION,
-        format!("could not create unique index \"{constraint}\""),
-    );
-    diagnostic.schema = Some(table.schema_name.to_string());
-    diagnostic.table = Some(table.name.to_string());
-    diagnostic.constraint = Some(constraint.into_owned());
-    diagnostic.into()
-}
-
 pub(crate) fn with_assignment_target(error: error::Error, table: &catalog::Relation) -> error::Error {
     with_assignment_columns(error, &table.name, table.codec().columns())
 }

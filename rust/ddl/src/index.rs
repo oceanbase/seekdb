@@ -66,13 +66,6 @@ pub(crate) fn prepare(node: &Node) -> Option<CreateIndex<'_>> {
     })
 }
 
-pub trait Binding: Execution {
-    fn compile(&self) -> catalog::RowExpressionCompiler;
-    fn duplicate_key(&self, error: &error::Error) -> bool;
-    fn duplicate_index(&self, table: &catalog::Relation, name: &[u8]) -> error::Error;
-    fn diagnostic(&self, error: error::Error) -> error::Result<sql_error::Diagnostic>;
-}
-
 /// Only an immutable predicate independent of the input row can be
 /// removed from the physical index. The catalog keeps its original tree.
 pub(crate) fn simplify_predicate(
@@ -91,7 +84,7 @@ pub(crate) fn simplify_predicate(
 
 pub(crate) fn create(
     ddl: &Ddl<'_, impl catalog_storage::SchemaChange>,
-    binding: &impl Binding,
+    binding: &impl Execution,
     index: CreateIndex<'_>,
     kind: crate::IndexKind,
     notices: &mut Notices,
@@ -391,26 +384,15 @@ pub(crate) fn create(
                     simplify_predicate(maintenance, &mut physical_predicate)
                 })?;
             }
+            let compiler = resolver.index_compiler(table, &owner);
             let target = row_store::IndexTarget {
-                predicate: catalog::compile_index_predicate(
-                    physical_predicate.as_deref(),
-                    Some(binding.compile()),
-                    table.codec(),
-                    Some(&owner),
-                    table.virtual_columns(),
-                )?,
+                predicate: compiler.predicate(physical_predicate.as_deref())?,
                 tablet: table.leaf()?.base.tablet,
                 column,
                 unique: index.unique,
                 nulls_not_distinct: index.nulls_not_distinct,
                 encoding: method.projected_encoding().unwrap_or(row_store::IndexEncoding::Tuple),
-                parts: catalog::compile_parts(
-                    &parts,
-                    Some(binding.compile()),
-                    table.codec(),
-                    Some(&owner),
-                    table.virtual_columns(),
-                )?,
+                parts: compiler.parts(&parts)?,
             };
             ddl.create_projected_index(
                 name,
@@ -426,28 +408,26 @@ pub(crate) fn create(
             )
         }
     };
-    if index.unique && result.as_ref().is_err_and(|error| binding.duplicate_key(error)) {
+    let Err(error) = result else { return result };
+    let conflict = |name, key| catalog::Error::IndexBuildConflict {
+        name, key, schema: table.schema_name.to_string(), table: table.name.to_string(),
+    };
+    if index.unique && ddl.storage.is_duplicate_key(&error) {
+        let constraint = String::from_utf8_lossy(index_name);
         if exclusion {
-            let constraint = String::from_utf8_lossy(index_name);
             return Err(sql_error::Diagnostic::error(
                 sql_error::SqlState::EXCLUSION_VIOLATION,
                 format!(r#"could not create exclusion constraint "{constraint}""#),
-            )
-            .into());
+            ).into());
         }
-        return Err(binding.duplicate_index(table, index_name));
+        return Err(conflict(constraint.into_owned(), None).into());
     }
-    match result {
-        Err(e) if matches!(e.downcast_ref(), Some(catalog::Error::IndexBuildConflict { .. })) => {
-            // Backfill has the duplicate key, but only the resolved relation has the schema.
-            let mut report = binding.diagnostic(e)?;
-            report.schema = Some(table.schema_name.to_string());
-            report.table = Some(table.name.to_string());
-            Err(report.into())
-        }
-        Err(e) if matches!(e.downcast_ref(), Some(catalog::Error::IndexExists)) => {
+    match error.downcast::<catalog::Error>()? {
+        // Backfill has the duplicate key. Only the resolved relation has its schema.
+        catalog::Error::IndexBuildConflict { name, key, .. } => Err(conflict(name, key).into()),
+        catalog::Error::IndexExists => {
             relation_exists(&String::from_utf8_lossy(index_name), index.if_not_exists, notices).map(|_| None)
         }
-        other => other,
+        other => Err(other.into()),
     }
 }

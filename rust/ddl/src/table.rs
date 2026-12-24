@@ -31,7 +31,6 @@ mod like;
 mod references;
 
 use crate::host::Execution;
-use crate::index::Binding;
 use crate::notices::relation_exists;
 use crate::table::create::CreateTable;
 use crate::Ddl;
@@ -40,7 +39,7 @@ use catalog_types::native_table::VersionedColumns;
 use row_store::RowCodec;
 
 pub(crate) fn create_table<'sql>(
-    runtime: &impl Binding,
+    runtime: &impl Execution,
     ddl: &Ddl<'_, impl catalog_storage::SchemaChange>,
     table: CreateTable<'sql>,
     notices: &mut Notices,

@@ -19,12 +19,11 @@ use crate::Ddl;
 use crate::notices::Notices;
 use parser::TableReference;
 
-use crate::host::StatementAccess;
-use crate::index::Binding;
+use crate::host::{Execution, StatementAccess};
 
 pub(crate) fn execute(
     ddl: &Ddl<'_, impl catalog_storage::SchemaChange>,
-    binding: &impl Binding,
+    binding: &impl Execution,
     table: TableReference<'_>,
     mut actions: AlterTable<'_>,
     notices: &mut Notices,
