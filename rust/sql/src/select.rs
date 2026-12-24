@@ -13,8 +13,7 @@
 // limitations under the License.
 
 mod associate;
-mod joins;
-mod geqo;
+use optimizer::physical_planner::join;
 mod prune;
 mod self_join;
 mod full;
@@ -39,10 +38,50 @@ use std::cell::RefCell;
 use std::collections::BTreeSet;
 use crate::{QuerySource, TableReference};
 
+struct JoinCatalog<'a, 'b>(catalog::Resolver<'a, 'b>);
+
+impl join::PlanCatalog for JoinCatalog<'_, '_> {
+    type Error = error::Error;
+
+    fn security_barrier(&self, view: catalog::Oid) -> error::Result<bool> {
+        Ok(self.0.security_barrier(view)?)
+    }
+
+    fn analyzed_rows(&self, table: catalog::Oid) -> error::Result<f64> {
+        Ok(self.0.analyzed_rows(table)?)
+    }
+
+    fn has_probe_index(&self, table: catalog::Oid, column: &query::Var) -> error::Result<bool> {
+        let id = column.catalog_id().ok_or_else(sql_error::invalid_row)?;
+        Ok(self.0.has_probe_index(table, id.0)?)
+    }
+
+    fn scalar_selectivity(
+        &self, table: &RelationRef<'_>, via: Option<catalog::Oid>, operator: catalog::Oid,
+        expression: &Expr, limit: i64,
+    ) -> error::Result<Option<f64>> {
+        Ok(self.0.scalar_selectivity(table, via, operator, expression, limit)?)
+    }
+
+    fn constant_integer(&self, expression: &Expr) -> Option<i64> {
+        constant_integer(expression)
+    }
+
+    fn rows(&self, table: &RelationRef<'_>) -> error::Result<Option<f32>> {
+        Ok(self.0.estimated_rows(table.id)?)
+    }
+
+    fn groups(&self, table: &RelationRef<'_>, column: u64) -> error::Result<Option<f32>> {
+        Ok(self.0.estimated_groups(table.id, column)?)
+    }
+}
+
+fn constant_integer(expr: &Expr) -> Option<i64> {
+    constant_value(expr)?.as_i64().ok()?
+}
+
 static OPTIMIZER: std::sync::LazyLock<optimizer::Optimizer> = std::sync::LazyLock::new(|| {
-    optimizer::Optimizer::new(&optimizer::logical_optimizer::FoldIntegerKeys(|expr| {
-        constant_value(expr)?.as_i64().ok()?
-    }))
+    optimizer::Optimizer::new(&optimizer::logical_optimizer::FoldIntegerKeys(constant_integer))
 });
 
 fn evaluate_constant(expr: &query::Expr) -> Option<Result<ScalarValue, scalar::Error>> {
@@ -1284,7 +1323,7 @@ pub(crate) fn plan_with_origins<C: ReadCatalog>(
     optimizer::collapse_from(&mut bound, collapse.from);
     prune::suffix(resolver, &mut bound, &mut discarded, has_write_target)?;
     if bound.relations.len() <= collapse.join {
-        if !has_write_target { joins::reorder(resolver, &mut bound)?; }
+        if !has_write_target { join::reorder_pair(&JoinCatalog(resolver), &mut bound)?; }
         associate::left_inputs(&mut bound);
     }
     for child in &mut bound.subqueries {
@@ -1293,10 +1332,11 @@ pub(crate) fn plan_with_origins<C: ReadCatalog>(
         }
     }
     associate::post_filter(&mut bound);
-    if let Some(threshold) = collapse.geqo_threshold.filter(|_| !has_write_target) {
-        geqo::reorder(resolver, &mut bound, threshold, collapse.join)?;
+    if !has_write_target {
+        let stats = JoinCatalog(resolver);
+        join::reorder(&stats, &mut bound, collapse.geqo_threshold, collapse.join)?;
         for child in &mut bound.subqueries {
-            geqo::reorder(resolver, child, threshold, collapse.join)?;
+            join::reorder(&stats, child, collapse.geqo_threshold, collapse.join)?;
         }
     }
     full::validate(&bound)?;

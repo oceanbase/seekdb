@@ -566,11 +566,6 @@ fn input<C: PlanCatalog>(
     }
 }
 
-fn references_prefix(expr: &query::Expr, end: usize) -> bool {
-    matches!(expr, query::Expr::Column(query::ColumnRef::Column(v)) if v.relation.0 < end)
-        || expr.any_child(|e| references_prefix(e, end))
-}
-
 fn join_inputs<C: PlanCatalog>(
     node: LogicalPlan<'_>,
     parents: &[&[Vec<u64>]],
@@ -1015,12 +1010,8 @@ fn join_tree<C: PlanCatalog>(
         // next probe. Never move WHERE into the nullable side's ON clause.
         let trailing_product = kind == query::JoinKind::Inner && slots.len() > 1
             && conditions.is_empty() && on_probes.is_empty() && matches!(right, LogicalPlan::Scan { .. });
-        let early: Vec<_> = filters.extract_if(.., |p| !anti && !nullable_prefix &&
-            (trailing_product && matches!(p, query::Predicate::NullTest { row_width: None,
-                operand: query::Expr::Column(query::ColumnRef::Column(v)), negated: false
-            } if v.relation.0 < slots.len()) || access::prefix_filter(p, slots.len()) || (kind == query::JoinKind::Left || restricted_driver)
-                && matches!(p,query::Predicate::NullTest { row_width: None,operand:query::Expr::Column(query::ColumnRef::Column(v)),negated:true}
-                    if v.relation.0 < slots.len()))).collect();
+        let prefix = access::JoinPrefix { width: slots.len(), kind, nullable: nullable_prefix };
+        let early = prefix.take_filters(filters, trailing_product, restricted_driver);
         if !early.is_empty() {
             estimates.filter(&early);
             if key_product && point_access && slots.len() == 1 {
@@ -1199,11 +1190,7 @@ fn join_tree<C: PlanCatalog>(
         if lateral && !nullable_prefix && on_probes.is_empty() && parents.is_empty() {
             if let Inner::Query(plan) = &mut inner.source {
                 let local = if kind == query::JoinKind::Inner && conditions.is_empty() {
-                    filters.extract_if(.., |p|
-                        p.is_immutable() && access::prefix_filter(p, relation.0 + 1)
-                        && !access::prefix_filter(p, relation.0)
-                        && !p.any_child(|e| references_prefix(e, relation.0))
-                    ).collect::<Vec<_>>()
+                    prefix.take_lateral_filters(filters, relation.0)
                 } else if let Some((_, test)) = &filtered_projection {
                     vec![test.clone()]
                 } else {

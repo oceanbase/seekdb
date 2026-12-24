@@ -15,12 +15,13 @@
 //! Cost and reorder independent, filtered inputs only after authorization.
 //! The regular optimizer still lowers the resulting tree. In particular,
 //! a security barrier always keeps its own projection and filter scope.
-use catalog::{Oid, Resolver};
+use super::PlanCatalog;
 use query::{
     ColumnRef, Expr, Function, Predicate, Query, RangeTableEntry as Entry, RelationIndex,
     RelationRef, Var,
 };
-use sql_types::postgres::{Comparison, routines::Volatility};
+use sql_types::postgres::{routines::Volatility, Comparison};
+use sql_types::Oid;
 
 struct Input {
     relation: Oid,
@@ -32,7 +33,8 @@ struct Input {
 }
 
 fn simple(q: &Query<'_>) -> bool {
-    !q.options.distinct
+    !q.options.straight_join
+        && !q.options.distinct
         && q.lock.is_none()
         && q.grouping.is_none()
         && q.having.is_empty()
@@ -78,7 +80,7 @@ fn column(mut var: Var, view: Option<&Query<'_>>, relation: usize) -> Option<Exp
     Some(Expr::Column(ColumnRef::Column(var)))
 }
 
-fn restriction(p: &Predicate) -> Option<(Oid, &Expr, i64)> {
+fn restriction<'a>(resolver: &impl PlanCatalog, p: &'a Predicate) -> Option<(Oid, &'a Expr, i64)> {
     let Predicate::Truth(Expr::Call {
         function: Function::Sql {
             operator: Some(op), ..
@@ -100,19 +102,15 @@ fn restriction(p: &Predicate) -> Option<(Oid, &Expr, i64)> {
             return None;
         }
     }
-    Some((
-        *op,
-        expression,
-        super::constant_value(bound)?.as_i64().ok()??,
-    ))
+    Some((*op, expression, resolver.constant_integer(bound)?))
 }
 
-fn estimate(
-    resolver: Resolver<'_, '_>,
+fn estimate<C: PlanCatalog>(
+    resolver: &C,
     entry: &Entry<'_>,
     key: Var,
     filters: &[Predicate],
-) -> error::Result<Option<Input>> {
+) -> Result<Option<Input>, C::Error> {
     let Some((base, scope)) = base(entry) else {
         return Ok(None);
     };
@@ -156,7 +154,7 @@ fn estimate(
         }
     }
     for term in &local {
-        let Some((op, expr, bound)) = restriction(term) else {
+        let Some((op, expr, bound)) = restriction(resolver, term) else {
             return Ok(None);
         };
         rows *= resolver
@@ -179,10 +177,7 @@ fn estimate(
     }))
 }
 
-pub(super) fn reorder(
-    resolver: Resolver<'_, '_>,
-    q: &mut Query<'_>,
-) -> error::Result<()> {
+pub fn reorder_pair<C: PlanCatalog>(resolver: &C, q: &mut Query<'_>) -> Result<(), C::Error> {
     let [left, right] = q.relations.as_slice() else {
         return Ok(());
     };
@@ -204,7 +199,7 @@ pub(super) fn reorder(
             {
                 equality = Some(if a.relation.0 == 0 { (a, b) } else { (b, a) });
             }
-            _ if restriction(term).is_some() => {}
+            _ if restriction(resolver, term).is_some() => {}
             _ => return Ok(()),
         }
     }
@@ -226,14 +221,11 @@ pub(super) fn reorder(
     {
         return Ok(());
     }
-    let indexed = |input: &Input| -> error::Result<bool> {
+    let indexed = |input: &Input| -> Result<bool, C::Error> {
         let Expr::Column(ColumnRef::Column(var)) = &input.key else {
             return Ok(false);
         };
-        Ok(resolver.has_probe_index(
-            input.relation,
-            var.catalog_id().ok_or_else(sql_error::invalid_row)?.0,
-        )?)
+        resolver.has_probe_index(input.relation, var)
     };
     let swapped = if outer.barrier {
         inner.rows < outer.rows

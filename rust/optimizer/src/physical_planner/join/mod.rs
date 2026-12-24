@@ -12,10 +12,48 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! Bounded genetic search for flat inner joins. Score left-deep orders
+//! Search flat inner joins using a shared cost model. Score left-deep orders
 //! by estimated intermediate sizes and hash build work. Keep SQL order
 //! among ties and remap the bound query before EXPLAIN observes it.
+mod pair;
+pub mod placement;
+pub use pair::reorder_pair;
+
 use query::{ColumnRef, Comparison, Expr, JoinKind, Predicate, Query, RangeTableEntry, Source};
+use sql_types::Oid;
+
+/// Statistics come from the authorized statement snapshot.
+pub trait PlanCatalog {
+    type Error;
+
+    fn security_barrier(&self, view: Oid) -> Result<bool, Self::Error>;
+    fn analyzed_rows(&self, table: Oid) -> Result<f64, Self::Error>;
+    fn has_probe_index(&self, table: Oid, column: &query::Var) -> Result<bool, Self::Error>;
+    fn scalar_selectivity(
+        &self,
+        table: &query::RelationRef<'_>,
+        via: Option<Oid>,
+        operator: Oid,
+        expression: &Expr,
+        limit: i64,
+    ) -> Result<Option<f64>, Self::Error>;
+    fn constant_integer(&self, expression: &Expr) -> Option<i64>;
+    fn rows(&self, table: &query::RelationRef<'_>) -> Result<Option<f32>, Self::Error>;
+    fn groups(
+        &self,
+        table: &query::RelationRef<'_>,
+        column: u64,
+    ) -> Result<Option<f32>, Self::Error>;
+}
+
+const DP_LIMIT: usize = 6;
+
+#[derive(Clone, Copy, Default)]
+struct Path {
+    cost: f64,
+    rows: f64,
+    last: usize,
+}
 
 struct Graph {
     rows: Vec<f64>,
@@ -24,34 +62,75 @@ struct Graph {
 }
 
 impl Graph {
-    fn cost(&self, order: &[usize]) -> f64 {
-        let mut result = 0.;
-        let mut rows = 1.;
-        let mut seen = 0u64;
-        for &i in order {
-            let n = self.rows[i];
-            if seen == 0 {
-                // Every order scans all inputs. Only subsequent relations
-                // incur a build cost, plus the cost of emitting matches.
-                rows = n;
-                seen = 1 << i;
-                continue;
-            }
-            result += n;
-            rows *= n;
-            for &(j, selectivity) in &self.edges[i] {
-                if seen & (1 << j) != 0 {
-                    rows *= selectivity;
-                }
-            }
-            rows = rows.max(1.);
-            result += rows;
-            seen |= 1 << i;
+    fn extend(&self, path: Path, seen: u64, i: usize) -> Path {
+        let n = self.rows[i];
+        if seen == 0 {
+            return Path {
+                cost: 0.,
+                rows: n,
+                last: i,
+            };
         }
-        result
+        let mut rows = path.rows * n;
+        for &(j, selectivity) in &self.edges[i] {
+            if seen & (1 << j) != 0 {
+                rows *= selectivity;
+            }
+        }
+        let rows = rows.max(1.);
+        Path {
+            cost: path.cost + n + rows,
+            rows,
+            last: i,
+        }
     }
 
-    fn search(&self) -> Option<Vec<usize>> {
+    fn cost(&self, order: &[usize]) -> f64 {
+        let mut path = Path::default();
+        let mut seen = 0;
+        for &i in order {
+            path = self.extend(path, seen, i);
+            seen |= 1 << i;
+        }
+        path.cost
+    }
+
+    /// Keep one left-deep prefix per subset. Skip Cartesian steps and
+    /// retain the written order if the graph is disconnected or tied.
+    fn dynamic(&self) -> Option<Vec<usize>> {
+        let n = self.rows.len();
+        let full = (1usize << n) - 1;
+        let mut paths = vec![None; full + 1];
+        paths[0] = Some(Path::default());
+        for mask in 0..full {
+            let Some(prefix) = paths[mask] else { continue };
+            for i in 0..n {
+                let bit = 1 << i;
+                if mask & bit != 0
+                    || (mask != 0 && !self.edges[i].iter().any(|&(j, _)| mask & (1 << j) != 0))
+                {
+                    continue;
+                }
+                let next = self.extend(prefix, mask as u64, i);
+                let best = &mut paths[mask | bit];
+                if next.cost.is_finite() && best.is_none_or(|old| next.cost < old.cost) {
+                    *best = Some(next);
+                }
+            }
+        }
+        let mut order: Vec<_> = (0..n).collect();
+        if paths[full]?.cost >= self.cost(&order) {
+            return None;
+        }
+        let mut mask = full;
+        for index in order.iter_mut().rev() {
+            *index = paths[mask]?.last;
+            mask ^= 1 << *index;
+        }
+        Some(order)
+    }
+
+    fn genetic(&self) -> Option<Vec<usize>> {
         let n = self.rows.len();
         let original: Vec<_> = (0..n).collect();
         let base = self.cost(&original);
@@ -142,15 +221,18 @@ fn boundaries(q: &Query<'_>, limit: usize) -> Option<Vec<usize>> {
     matches!(q.sources.get(id),Some(Source::Table(index)) if index.0==0).then_some(joins)
 }
 
-pub(super) fn reorder(
-    r: catalog::Resolver<'_, '_>,
+pub fn reorder<C: PlanCatalog>(
+    catalog: &C,
     q: &mut Query<'_>,
-    threshold: usize,
+    threshold: Option<usize>,
     limit: usize,
-) -> error::Result<()> {
+) -> Result<(), C::Error> {
     let n = q.relations.len();
-    if !(threshold..=64).contains(&n)
+    let genetic = threshold.is_some_and(|min| (min..=64).contains(&n));
+    // Two-input plans already have a specialized index-aware search.
+    if (!genetic && (!(3..=DP_LIMIT).contains(&n) || n > limit))
         || n < 2
+        || q.options.straight_join
         || q.locks_rows()
         || !q.subqueries.is_empty()
         || q.grouping.is_some()
@@ -162,9 +244,9 @@ pub(super) fn reorder(
         || !q.common_tables.is_empty()
         || !q.hints.items.is_empty()
         || !q.named_window_columns.is_empty()
-        || q.projection
-            .iter()
-            .any(|t| !matches!(t.expression, Expr::Column(ColumnRef::Column(_))))
+        || q.projection.iter().any(
+            |t| !matches!(&t.expression, Expr::Column(ColumnRef::Column(v)) if v.relation.0 < n),
+        )
     {
         return Ok(());
     }
@@ -196,10 +278,10 @@ pub(super) fn reorder(
         {
             return Ok(());
         }
-        let Some(rows) = r.estimated_rows(t.id)? else {
+        let Some(rows) = catalog.rows(t)?.filter(|n| n.is_finite() && *n >= 0.) else {
             return Ok(());
         };
-        tables.push(t.id);
+        tables.push(t);
         graph.rows.push(f64::from(rows.max(1.)));
     }
     for test in tests {
@@ -216,13 +298,22 @@ pub(super) fn reorder(
         if i >= n || j >= n || i == j || !test.is_immutable() {
             return Ok(());
         }
-        let selectivity = match codegen::key_comparison(*operator) {
+        let comparison = crate::access::key_comparison(*operator);
+        if !genetic
+            && (comparison != Some(Comparison::Eq)
+                || a.column_type.sql_type != b.column_type.sql_type
+                || !a.column_type.sql_type.is_signed_integer())
+        {
+            return Ok(());
+        }
+        let selectivity = match comparison {
             Some(Comparison::Eq) => {
                 let (Some(x), Some(y)) = (a.catalog_id(), b.catalog_id()) else {
                     return Ok(());
                 };
-                let distinct = |i: usize, id| -> error::Result<f64> {
-                    Ok(r.estimated_groups(tables[i], id)?
+                let distinct = |i: usize, id| -> Result<f64, C::Error> {
+                    Ok(catalog
+                        .groups(tables[i], id)?
                         .map(f64::from)
                         .unwrap_or(graph.rows[i].min(200.))
                         .max(1.))
@@ -236,7 +327,12 @@ pub(super) fn reorder(
         graph.edges[i].push((j, selectivity));
         graph.edges[j].push((i, selectivity));
     }
-    let Some(order) = graph.search() else {
+    let order = if genetic {
+        graph.genetic()
+    } else {
+        graph.dynamic()
+    };
+    let Some(order) = order else {
         return Ok(());
     };
     let mut positions = vec![0; n];
@@ -280,4 +376,35 @@ pub(super) fn reorder(
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn both_searches_avoid_an_expensive_first_join() {
+        let graph = Graph {
+            rows: vec![1000., 1000., 2.],
+            edges: vec![vec![(1, 1.)], vec![(0, 1.), (2, 0.001)], vec![(1, 0.001)]],
+        };
+        for order in [graph.dynamic(), graph.genetic()] {
+            let order = order.unwrap();
+            assert_eq!(order[2], 0);
+            assert!(graph.cost(&order) < graph.cost(&[0, 1, 2]));
+        }
+    }
+
+    #[test]
+    fn small_search_retains_ties_and_disconnected_inputs() {
+        let mut graph = Graph {
+            rows: vec![10.; 3],
+            edges: vec![vec![(1, 0.1)], vec![(0, 0.1), (2, 0.1)], vec![(1, 0.1)]],
+        };
+        assert!(graph.dynamic().is_none());
+        graph.edges[1].pop();
+        graph.edges[2].clear();
+        graph.rows[2] = 10000.;
+        assert!(graph.dynamic().is_none());
+    }
 }

@@ -126,73 +126,7 @@ fn equality_key(filter: &[SearchKey<'_>], column_id: u64) -> Option<ScalarValue>
     })
 }
 
-/// Keep single-input operators together, including all arms of an OR. A view remains an
-/// independent source, so its own quals run before any outer restriction.
-pub(super) fn local_operator(predicate: &Predicate, slot: usize) -> bool {
-    fn local(expr: &Expr, slot: usize) -> bool {
-        match expr {
-            Expr::Collate { value, .. } => local(value, slot),
-            Expr::Column(ColumnRef::Column(var)) => var.relation.0 == slot,
-            Expr::Null | Expr::Literal(_) | Expr::SignedInteger { .. } => true,
-            Expr::Call { operands, .. } => operands.iter().all(|e| local(e, slot)),
-            _ => false,
-        }
-    }
-    let operator = |expr: &Expr| {
-        let Expr::Call { function, .. } = expr else { return false };
-        let movable = match function {
-            query::Function::Sql { operator: Some(_), .. } =>
-                !expr.exceeds_volatility(sql_types::postgres::routines::Volatility::Immutable),
-            query::Function::Procedure(proc) if proc.operator.is_some() =>
-                proc.volatility == sql_types::postgres::routines::Volatility::Immutable && !expr.is_volatile(),
-            _ => false,
-        };
-        movable && expr.depends_on_row() && local(expr, slot)
-    };
-    match predicate {
-        Predicate::Truth(expr) => operator(expr),
-        Predicate::Logical { operator: query::LogicalOperator::Or, operands } =>
-            !operands.is_empty() && operands.iter().all(operator),
-        _ => false,
-    }
-}
-
-pub(super) fn selective_outer(filters: &[Predicate], columns: &[u64], key: usize) -> bool {
-    let mut selective = false;
-    for predicate in filters {
-        if matches!(predicate, Predicate::Exists { negated: false, .. }) { continue; }
-        let Predicate::Compare { operator, left: Expr::Column(ColumnRef::Column(var)), right, .. } = predicate
-            else { return false };
-        let literal = match right {
-            Expr::SignedInteger { .. } => true,
-            Expr::Call { function: query::Function::Cast | query::Function::CatalogCast { .. },
-                operands, return_type, .. } if return_type.is_floating() =>
-                matches!(operands.as_ref(), [Expr::SignedInteger { .. }]),
-            _ => false,
-        };
-        let Some(op) = key_comparison(*operator) else { return false };
-        if !literal || var.relation.0 != 0 { return false; }
-        if op == Comparison::Eq {
-            if var.catalog_id().is_none_or(|id| Some(&id.0) == columns.get(key)) { return false; }
-            selective = true;
-        }
-    }
-    selective
-}
-
-pub(super) fn prefix_filter(predicate: &Predicate, width: usize) -> bool {
-    fn available(expr: &Expr, width: usize) -> bool {
-        match expr {
-            Expr::Column(ColumnRef::Column(var)) => var.relation.0 < width,
-            Expr::Literal(_) | Expr::SignedInteger { .. } | Expr::Parameter(_) => true,
-            Expr::Call { function: query::Function::Cast | query::Function::AssignmentCast, operands, .. }
-            | Expr::Coalesce { operands, .. } => operands.iter().all(|v| available(v, width)),
-            _ => false,
-        }
-    }
-    (width == 1 && local_operator(predicate, 0)) || matches!(predicate, Predicate::Compare { left, right, .. }
-        if available(left, width) && available(right, width))
-}
+pub(super) use optimizer::physical_planner::join::placement::{prefix_filter, selective_outer, JoinPrefix};
 
 /// An integer attribute of an anonymous result row can use the same
 /// equality semantics as a signed table key. Keep the full ON test too.
