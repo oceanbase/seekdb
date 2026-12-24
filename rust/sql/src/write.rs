@@ -433,10 +433,18 @@ pub(crate) fn read_only_rowid() -> error::Error {
 
 pub(crate) fn lower_action<T>(
     resolver: ::catalog::Resolver<'_, '_>, statement: WriteSource<'_>, kind: WriteKind,
+    table: WriteTable<T>, bound: query::BoundWrite, conflict: bool,
+) -> error::Result<CompiledWrite<T>> {
+    lower_bound(resolver, Some(statement), kind, table, bound, conflict)
+}
+
+/// A stored rule action has its own bound operands. The invoking statement's
+/// alias and OVERRIDING clause belong only to the original write.
+pub(crate) fn lower_bound<T>(
+    resolver: ::catalog::Resolver<'_, '_>, statement: Option<WriteSource<'_>>, kind: WriteKind,
     mut table: WriteTable<T>, mut bound: query::BoundWrite, conflict: bool,
 ) -> error::Result<CompiledWrite<T>> {
-    let WriteSource { node, settings, .. } = statement;
-    let mut terms = settings.explain_write.map(|options| Box::new(WriteTerms {
+    let mut terms = statement.and_then(|s| s.settings.explain_write).map(|options| Box::new(WriteTerms {
         rule_time: (options.summary || options.timing).then(|| Box::new(RuleTiming {
             summary: options.summary,
             timing: options.timing,
@@ -447,7 +455,7 @@ pub(crate) fn lower_action<T>(
     }));
     if let Some(terms) = &mut terms {
         if matches!(kind,WriteKind::Insert) {
-            terms.alias = node.insert_target_alias().map(std::str::from_utf8).transpose()?.map(str::to_owned);
+            terms.alias = statement.and_then(|s| s.node.insert_target_alias()).map(std::str::from_utf8).transpose()?.map(str::to_owned);
         }
         if let query::BoundWrite::Update { filter, .. } | query::BoundWrite::Delete { filter } = &bound {
             terms.filter = filter.clone();
@@ -518,20 +526,10 @@ pub(crate) fn lower_action<T>(
         assignments.iter().map(|a| a.column.0)
     });
     if table.columns.iter().any(|column| matches!(column.default, ColumnDefault::Identity { .. })) {
-        apply_identity_override(&table, &mut bound, node.identity_override())?;
+        apply_identity_override(&table, &mut bound, statement.and_then(|s| s.node.identity_override()))?;
     }
     rewrite::expand_write(&mut bound, &table.virtuals);
-    // Binding preserves assignment order. PostgreSQL rejects a second
-    // assignment to the same column once the full statement is resolved.
-    if let query::BoundWrite::Update { assignments, .. } = &bound {
-        let mut seen = std::collections::HashSet::new();
-        for assignment in assignments {
-            let id = assignment.column.0;
-            if !seen.insert(id) {
-                return Err(duplicate_assignment(&table.catalog, id));
-            }
-        }
-    }
+    validate_assignments(&table.catalog, &bound)?;
     if let Some(terms) = &mut terms {
         let fields = match &bound {
             query::BoundWrite::Insert { rows, .. } => {
@@ -588,6 +586,21 @@ pub(crate) fn check_default_privileges(resolver: catalog::Resolver<'_, '_>, colu
     Ok(())
 }
 
+pub(crate) fn validate_assignments(table: &Table, bound: &query::BoundWrite) -> error::Result<()> {
+    // Binding preserves assignment order. PostgreSQL rejects a second
+    // assignment to the same column once the full statement is resolved.
+    if let query::BoundWrite::Update { assignments, .. } = bound {
+        let mut seen = std::collections::HashSet::new();
+        for assignment in assignments {
+            let id = assignment.column.0;
+            if !seen.insert(id) {
+                return Err(duplicate_assignment(table, id));
+            }
+        }
+    }
+    Ok(())
+}
+
 fn duplicate_assignment(table: &Table, id: u64) -> error::Error {
     let Some(column) = table.columns.iter().find(|c| c.id == id) else {
         return sql_error::invalid_row();
@@ -601,7 +614,7 @@ fn duplicate_assignment(table: &Table, id: u64) -> error::Error {
 
 /// Check the statement's own references before expanding generated
 /// expressions or filling omitted columns with defaults.
-fn check_write_columns(access: &catalog::ColumnAccess, write: &query::BoundWrite, schema: &Table) -> error::Result<()> {
+pub(crate) fn check_write_columns(access: &catalog::ColumnAccess, write: &query::BoundWrite, schema: &Table) -> error::Result<()> {
     use sql_types::postgres::acl::Privileges;
     let mut reads = std::collections::BTreeSet::new();
     let filter = match write {

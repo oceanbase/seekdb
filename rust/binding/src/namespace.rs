@@ -630,6 +630,10 @@ fn resolve_column(
     }
     if context.catalog_types && !qualifier.is_empty() {
         let table = qualified_table(qualifier, scope, context)?
+            .or_else(|| match qualifier {
+                [name] => context.rule?.image(name.as_text()),
+                _ => None,
+            })
             .ok_or_else(|| LookupError::UnknownColumn(diagnostic(), location, Some(path[0].span().start)))?;
         let value = unique(table.columns.iter().filter(|column| names_equal(&column.name, name))
             .map(|column| table.column_ref(column)), diagnostic, location, Some(path[0].span().start))

@@ -1322,6 +1322,52 @@ impl Node {
         Some(Self::new(self.kind, children).value(self.value).at(self.start, self.end))
     }
 
+    fn with_insert_row(&self, values: Vec<Self>) -> Option<Self> {
+        let slot = self.children.iter().position(|n| n.kind == Kind::InsertQuery)?;
+        let mut children = self.children.iter().filter(|n| n.kind != Kind::InsertQuery)
+            .map(Self::copy_subtree).collect::<Vec<_>>();
+        children.insert(slot, Self::new(Kind::InsertRows, vec![Self::new(Kind::ValueVector, values)]));
+        Some(Self::new(self.kind, children).value(self.value).at(self.start, self.end))
+    }
+
+    /// A bare SELECT projects one row. Never discard clauses that can change
+    /// its cardinality or require a read plan.
+    pub fn insert_projection_row(&self) -> Option<Self> {
+        let select = self.insert_select()?;
+        let [projection] = select.children.as_slice() else { return None };
+        if projection.kind != Kind::ProjectList {
+            return None;
+        }
+        let values = select.as_query()?.projections()
+            .map(|item| item.expression().as_node().copy_subtree()).collect();
+        self.with_insert_row(values)
+    }
+
+    /// Expand qualified row wildcards before computing the INSERT width.
+    pub fn expand_insert_wildcards<'a>(
+        mut self,
+        fields: impl Fn(&[u8]) -> Option<Vec<&'a [u8]>>,
+    ) -> Option<Self> {
+        let rows = self.children.iter_mut().find(|n| n.kind == Kind::InsertRows)?;
+        for row in &mut rows.children {
+            let mut expanded = Vec::new();
+            for value in std::mem::take(&mut row.children) {
+                let Some(path) = value.wildcard_path() else {
+                    expanded.push(value);
+                    continue;
+                };
+                let [qualifier] = path else { return None };
+                for name in fields(qualifier.as_text())? {
+                    let field = Self::new(Kind::Ident, vec![]).bytes(name.to_vec()).at(value.start, value.end);
+                    expanded.push(Self::new(Kind::Column, vec![qualifier.copy_subtree(), field])
+                        .at(value.start, value.end));
+                }
+            }
+            row.children = expanded;
+        }
+        Some(self)
+    }
+
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn insert(
         table: Self,

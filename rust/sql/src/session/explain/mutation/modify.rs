@@ -554,6 +554,7 @@ impl Modification {
         };
         let mut operation = "Insert";
         match rule {
+            Product::Row(RowInput::Capture { .. }) => return Err(sql_error::unsupported()),
             Product::Row(RowInput::Delete { slot, key, .. }) => {
                 if plan.source.is_some() {
                     return Err(sql_error::unsupported());

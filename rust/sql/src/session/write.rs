@@ -27,6 +27,8 @@ use super::trigger::{AfterQueue, StatementEvents, Target};
 use crate::write::{ModifyTarget, WriteInput};
 
 mod rule;
+mod dml;
+pub(crate) use dml::{ImageTest, Projection};
 mod products;
 pub(super) use products::{CommandPlan, Replacement};
 pub(crate) use products::StatementProducts;
@@ -60,6 +62,7 @@ pub(super) struct ConflictTerms<'a> {
 }
 
 pub(super) struct WritePlan {
+    dml: Option<Box<dml::Batch>>,
     pub(super) redirect_insert: bool,
     default_input: bool,
     replaces_delete: bool,
@@ -105,6 +108,7 @@ struct MutationInput<'a> {
     parameters: &'a [ScalarValue],
     batch: WriteBatch<'a>,
     source: Option<&'a [ScalarValue]>,
+    images: Option<&'a [Vec<ScalarValue>]>,
     demand: Option<&'a commands::Request<'a>>,
 }
 
@@ -894,9 +898,13 @@ impl WritePlan {
             // Bind against each physical layout before writing anything. Child
             // columns need not share the parent's IDs, order, or primary key.
             let children = Self::compile_children(access, &root, family, write, types, false)?;
-            return Ok(Self { default_input: false, replaces_delete: false, merging: false, redirect_insert: false, startup: Vec::new(), target: root, conflict: None, returning: None, actions: Vec::new(), matched: None, pair: None, key_width: 0, source: None, children });
+            return Ok(Self::single(root, children));
         }
         Self::insert_query(access, write, types, None, capture)
+    }
+
+    fn single(root: crate::CompiledWrite<crate::rows::BindingId>, children: Vec<crate::CompiledWrite<crate::rows::BindingId>>) -> Self {
+        Self { dml: None, default_input: false, replaces_delete: false, merging: false, redirect_insert: false, startup: Vec::new(), target: root, conflict: None, returning: None, actions: Vec::new(), matched: None, pair: None, key_width: 0, source: None, children }
     }
 
     fn compile_children(
@@ -1182,7 +1190,7 @@ impl WritePlan {
             let terms = target.terms.as_mut().ok_or_else(sql_error::invalid_row)?;
             terms.source = Some(Box::new(super::WriteSourcePlan::new(origins, options, access, &startup, action_filter)?));
         }
-        Ok(Self {default_input: false, replaces_delete: false, merging: false, redirect_insert: false, startup, target, conflict: None, returning, actions: Vec::new(), matched: None, pair: None, key_width, source: Some(source), children: Vec::new()})
+        Ok(Self {dml: None, default_input: false, replaces_delete: false, merging: false, redirect_insert: false, startup, target, conflict: None, returning, actions: Vec::new(), matched: None, pair: None, key_width, source: Some(source), children: Vec::new()})
     }
 
     pub(super) fn parameter_types(&self, count: usize) -> Vec<Option<sql_types::SqlType>> {
@@ -1306,6 +1314,11 @@ impl WritePlan {
     ) -> error::Result<u64> {
         let parameters = input.parameters;
         if matches!(input.batch, WriteBatch::Empty) { return Ok(0); }
+        if let Some(images) = input.images {
+            return images.iter().try_fold(0, |total, row| {
+                Ok(total + self.target.affected(apply(row)?))
+            });
+        }
         if let Some(row) = input.source {
             return apply(row).map(|counts| self.target.affected(counts));
         }
@@ -1561,6 +1574,7 @@ impl Session {
             references: Default::default(),
             update_rule: None,
             statement_filter: None,
+            exclusions: Vec::new(),
             suppress: Vec::new(),
             after_rows: Vec::new(),
             merge: false,
@@ -1855,6 +1869,17 @@ impl Session {
     }
 
     fn run_mutation(
+        &self, access: &Access<'_>, writer: &mut Writer<'_>, control: ExecContext<'_>,
+        pending: &mut crate::rows::DeferredChecks, after: &mut AfterQueue, plan: &mut WritePlan,
+        input: MutationInput<'_>,
+    ) -> error::Result<WriteResult> {
+        if let Some(batch) = plan.dml.take() {
+            return batch.execute(self, access, writer, control, pending, after, plan, input);
+        }
+        self.run_product(access, writer, control, pending, after, plan, input)
+    }
+
+    fn run_product(
         &self, access: &Access<'_>, writer: &mut Writer<'_>, control: ExecContext<'_>,
         pending: &mut crate::rows::DeferredChecks, after: &mut AfterQueue, plan: &mut WritePlan,
         input: MutationInput<'_>,

@@ -124,11 +124,12 @@ impl BindPredicate for Predicate {
     ) -> error::Result<Self> {
         let column = match &operand {
             Expr::Column(ColumnRef::Column(reference)) if location == ColumnScope::Where && !negated => {
-                let table = &scope.tables[reference.relation.0];
-                match table.relation {
-                    crate::RangeTableEntry::Table(_) => table.columns.iter().find(|column| Some(crate::CatalogColumnId(column.id)) == reference.catalog_id()),
+                // Rule images are outside the local FROM list.
+                scope.tables.get(reference.relation.0).and_then(|table| match table.relation {
+                    crate::RangeTableEntry::Table(_) => table.columns.iter()
+                        .find(|column| Some(crate::CatalogColumnId(column.id)) == reference.catalog_id()),
                     _ => None,
-                }
+                })
             }
             _ => None,
         };

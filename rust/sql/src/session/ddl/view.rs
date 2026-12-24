@@ -80,7 +80,7 @@ impl Session {
 }
 
 impl Session {
-    pub(super) fn create_statement_rule(&self, ddl: &Ddl<'_>, rule: parser::StatementRuleSyntax<'_>) -> error::Result<()> {
+    pub(super) fn create_statement_rule(&self, ddl: &Ddl<'_>, rule: parser::StatementRuleSyntax<'_>, sql: &[u8]) -> error::Result<()> {
         use catalog::{StatementAction, TriggerEvent};
         use parser::NodeKind;
         let tx = ddl.storage().transaction();
@@ -89,8 +89,34 @@ impl Session {
         fn reference(t: parser::TableNameSyntax<'_>) -> TableReference<'_> {
             TableReference { schema: t.schema.map(parser::Node::as_text), name: t.table.as_text() }
         }
-        let owner = self.lookup_name(tx, reference(rule.relation))?;
-        let source = resolver.relation(owner)?.ok_or(catalog::Error::TableNotFound)?.open()?;
+        let owner = self.lookup_name(tx, TableReference { schema: rule.relation.schema.map(parser::Node::as_text), name: rule.relation.table.as_text() })?;
+        let relation = resolver.relation(owner)?.ok_or(catalog::Error::TableNotFound)?;
+        if rule.name == b"_RETURN" {
+            return Err(sql_error::Diagnostic::error(sql_error::SqlState::INVALID_OBJECT_DEFINITION,
+                "the _RETURN rule is reserved for the view definition").into());
+        }
+        // Keep whole-row view redirects on the native view path. They can
+        // make even an otherwise read-only view insertable.
+        if relation.is_view() && rule.event == NodeKind::Insert && rule.instead
+            && !rule.replace && rule.condition.is_none() && rule.bound_actions
+        {
+            if let [action] = rule.actions {
+                let projected = action.insert_projection_row();
+                let action = projected.as_ref().unwrap_or(action);
+                if let Some((dest, [])) = action.plain_values_target() {
+                    if action.insert_value_rows().is_some_and(|mut rows| rows.len() == 1
+                        && matches!(rows.next(), Some([e]) if matches!(e.wildcard_path(), Some([name]) if name.as_text() == b"new")))
+                    {
+                        let target = self.lookup_name(tx, (&dest).into())?;
+                        return ddl.create_insert_rule(owner, std::str::from_utf8(rule.name)?, target, false, vec![], vec![]);
+                    }
+                }
+            }
+        }
+        if rule.bound_actions || rule.actions.is_empty() && (relation.is_view() || !rule.replace && relation.has_write_rules()?) {
+            return self.create_dml_rule(ddl, rule, sql);
+        }
+        let source = relation.open()?;
         let event = match rule.event {
             NodeKind::Insert => TriggerEvent::Insert,
             NodeKind::Delete => TriggerEvent::Delete,
@@ -125,7 +151,7 @@ impl Session {
         })
     }
 
-    pub(super) fn create_view_rule(&self, ddl: &Ddl<'_>, rule: parser::ViewRuleSyntax<'_>) -> error::Result<()> {
+    pub(super) fn create_view_rule(&self, ddl: &Ddl<'_>, rule: parser::ViewRuleSyntax<'_>, sql: &[u8]) -> error::Result<()> {
         use catalog::{RuleOutput, TriggerEvent as Event};
         use crate::WriteKind;
         let tx = ddl.storage().transaction();
@@ -135,6 +161,17 @@ impl Session {
             schema: rule.view.schema.map(parser::Node::as_text), name: rule.view.table.as_text(),
         })?;
         let owner = resolver.relation(view)?.ok_or(catalog::Error::TableNotFound)?;
+        if rule.output.is_empty() && !rule.table_update && rule.action.kind() == parser::NodeKind::Insert
+            && (rule.condition.is_some() && !owner.is_view()
+                || owner.is_view() && rule.select && rule.instead
+                || !owner.is_view() && rule.instead && rule.action.simple_insert_target()
+                    .is_some_and(|(_, fields)| !fields.is_empty() && fields.iter().all(|f| f.column_path().is_some())))
+        {
+            return self.create_dml_rule(ddl, parser::StatementRuleSyntax {
+                replace: rule.replace, name: rule.name, relation: rule.view, event: parser::NodeKind::Insert,
+                instead: rule.instead, condition: rule.condition, actions: std::slice::from_ref(rule.action), bound_actions: true,
+            }, sql);
+        }
         let action = rule.action;
         for image in ["old", "new"] {
             let references = |node: &parser::Node| node.with_clause().definitions()

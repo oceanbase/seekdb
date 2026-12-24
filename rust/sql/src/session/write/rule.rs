@@ -217,6 +217,7 @@ impl super::WritePlan {
             field.is_none_or(|expr| matches!(expr.column_path(), Some([_])) || matches!(expr.wildcard_path(), Some([])))
         });
         plan.check_rule_scope(access, scope)?;
+        plan.dml = super::dml::Batch::bind(&plan, access, scope)?;
         if let Some(products) = plan.statement_products() {
             if let Some(rule) = products.rule.as_ref().filter(|_| !products.settings.explain_write.is_some_and(|o| o.analyze)) {
                 plan.validate_statement_rule(rule)?;
@@ -257,7 +258,7 @@ impl super::WritePlan {
         Ok(Some(plan))
     }
 
-    fn check_rule_scope(
+    pub(super) fn check_rule_scope(
         &mut self,
         access: &crate::rows::Access<'_>,
         scope: RuleScope,
@@ -322,7 +323,11 @@ impl super::WritePlan {
                     }
                 }
                 extra |= resolver.table_update_rule(table.oid(), event)?.is_some();
-                update = conflict && !resolver.row_rules(table.oid(), Update)?.is_empty();
+                if conflict {
+                    extra |= !resolver.dml_rules(table.oid(), self.target.kind)?.is_empty();
+                    update = !resolver.row_rules(table.oid(), Update)?.is_empty()
+                        || !resolver.dml_rules(table.oid(), query::WriteKind::Update)?.is_empty();
+                }
             }
         }
         let reason = if conflict && (extra || update) {

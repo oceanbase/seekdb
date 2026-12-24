@@ -55,7 +55,7 @@ mod explain;
 pub(crate) use write::{BoundRules, StatementProducts};
 pub(crate) use explain::{ViewFilters, ViewInput, WriteSourcePlan};
 pub(crate) use write::ViewJoinMetrics;
-mod write;
+pub(crate) mod write;
 mod copy;
 pub use copy::{CopyOutput, CopyRequest, CopySummary};
 #[cfg(test)]

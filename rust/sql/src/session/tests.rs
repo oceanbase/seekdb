@@ -30,6 +30,7 @@ mod parallel;
 mod plpgsql;
 mod simple_case;
 mod stored_query;
+mod rewrite;
 
 pub(super) struct Instance {
     pub main: RowStore,

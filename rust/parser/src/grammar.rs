@@ -3037,7 +3037,8 @@ peg::parser! {
             / kw("rule") name:ident() kw("as")
               kw("on") kw("insert") kw("to") view:relation_name() kw("do") kw("instead")
               kw("insert") kw("into") target:relation_name()
-              row:(rule_new_row() { vec![] } / kw("values") "(" _ items:expr_list(0) ")" _ { items }) {?
+              kw("values") "(" _ row:expr_list(0) ")" _ {?
+                if row.iter().any(|item| item.wildcard_path().is_some()) { return Err("expanded row"); }
                 let mut parts = vec![Node::relation(view)?, Node::relation(target)?];
                 parts.extend(row);
                 Ok(Node::new(Kind::PgRule, parts).text(name.text))
@@ -3051,9 +3052,25 @@ peg::parser! {
               kw("on") update:(kw("update") {true} / kw("insert") {false}) kw("to") view:relation_name()
               kw("do") kw("also")? kw("insert") kw("into") target:relation_name()
               kw("values") "(" _ items:expr_list(0) ")" _ {?
+                if items.iter().any(|item| item.wildcard_path().is_some()
+                    || item.find_column_reference(|path| matches!(path, [name] if !matches!(name.as_text(), b"old" | b"new"))).is_some()
+                    || matches!(item.find_row_reference(b"old", |_| true), Some((_, Some(_))))
+                        && matches!(item.find_row_reference(b"new", |_| true), Some((_, Some(_)))))
+                { return Err("bound action"); }
                 let mut parts = vec![Node::relation(view)?, Node::relation(target)?];
                 parts.extend(items);
                 Ok(Node::new(Kind::PgRule, parts).text(name.text).value(4 | u64::from(update)))
+            }
+            / replace:(kw("or") kw("replace"))? kw("rule") name:ident() kw("as")
+              kw("on") event:(kw("insert") {Kind::Insert} / kw("update") {Kind::Update} / kw("delete") {Kind::Delete})
+              kw("to") table:relation_name() condition:(kw("where") filter:expr(0) {filter})?
+              kw("do") instead:(kw("instead") {true} / kw("also")? {false})
+              actions:(( "(" _ actions:((insert() / update() / delete()) ++ (";" _)) (";" _)? ")" _ {actions} )
+                / action:(insert() / update() / delete()) {vec![action]}) {?
+                let target = Node::new(event, vec![Node::relation(table)?]);
+                let mut fields = vec![target, Node::optional(condition)];
+                fields.extend(actions);
+                Ok(Node::new(Kind::PgRule, fields).text(name.text).value(128 | 32 | u64::from(instead) | (u64::from(replace.is_some()) << 1)))
             }
             / view_definition()
             / replace:(kw("or") kw("replace"))? kw("function")

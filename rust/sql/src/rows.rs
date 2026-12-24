@@ -511,6 +511,31 @@ impl Access<'_> {
             .flatten())
     }
 
+    /// Recheck a stored action's identity and authorize its target under
+    /// the rule owner. A view uses the existing view privilege chain.
+    pub(crate) fn action_table(&self, action: &catalog::RuleAction) -> error::Result<WriteTable<BindingId>> {
+        let name = catalog::TableName { schema: &action.schema, table: &action.name };
+        self.locked_relation(name, engine::ObjectLockMode::RowExclusive, false, |relation| {
+            if relation.oid() != action.target {
+                return Err(engine::TransactionError::Outcome(error::transaction::Failure::StaleSchema).into());
+            }
+            let actor = if action.view.is_some() { self.actor()? } else { action.owner };
+            let kind = action.statement.kind();
+            let rights = views::privilege(&kind);
+            let access = relation.column_access(actor, action.view, rights, true)?;
+            let policy = relation.policy_actor(actor, action.view)?;
+            let table = self.resolver()?.secure_write(relation.open_for_write(self.path)?, policy, rights)?;
+            if table.is_system() || (kind != crate::WriteKind::Insert && table.has_descendants()) {
+                return Err(sql_error::unsupported());
+            }
+            Ok(WriteTable {
+                via_view: true, base_reads: None, views: Vec::new(), access, update_actions: Vec::new(),
+                virtuals: table.virtual_columns().clone(), columns: write_columns(&table),
+                catalog: table.metadata(), handle: crate::write::ModifyTarget::Table(self.bind(table)),
+            })
+        })?.ok_or_else(|| crate::diagnostic::missing_relation(name.table))
+    }
+
     pub(crate) fn rule_target(&self, target: &catalog::RuleTarget, delete: bool) -> error::Result<Relation> {
         let name = catalog::TableName { schema: &target.schema, table: &target.table };
         self.locked_relation(name, engine::ObjectLockMode::RowExclusive, false, |relation| {

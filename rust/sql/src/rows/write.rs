@@ -41,6 +41,7 @@ pub(crate) struct Writer<'a> {
     pub(crate) authorized_functions: std::collections::BTreeSet<catalog::Oid>,
     pub(crate) after_rows: Vec<RowEvent>,
     pub(crate) update_rule: Option<KeyUpdate>,
+    pub(crate) exclusions: Vec<crate::session::write::ImageTest>,
     pub(crate) statement_filter: Option<StatementFilter>,
     pub(crate) suppress: Vec<(bool, std::sync::Arc<physical_expr::PhysicalExpr>)>,
     pub(crate) transitions: crate::session::trigger::TransitionTables,
@@ -76,6 +77,9 @@ pub(crate) struct StatementFilter {
 
 impl Writer<'_> {
     fn filter_statement(&mut self, old: &[ScalarValue], new: &[ScalarValue]) -> error::Result<bool> {
+        for test in &self.exclusions {
+            if test.matches(self, old, new)? { return Ok(true); }
+        }
         let Some(filter) = self.statement_filter.as_mut() else { return Ok(false) };
         let image = if filter.old { old } else { new };
         if let Some(expr) = &filter.expr {
@@ -253,6 +257,7 @@ impl Writer<'_> {
             references: Default::default(),
             update_rule: None,
             statement_filter: None,
+            exclusions: Vec::new(),
             suppress: Vec::new(),
             after_rows: Vec::new(),
             transitions: Default::default(),

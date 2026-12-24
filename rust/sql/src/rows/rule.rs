@@ -28,6 +28,10 @@ pub(crate) struct RowAction {
 }
 
 pub(crate) enum RowInput {
+    Capture {
+        projection: std::sync::Arc<crate::session::write::Projection>,
+        rows: Vec<Vec<ScalarValue>>,
+    },
     Delete {
         slot: usize,
         key: Arc<physical_expr::PhysicalExpr>,
@@ -68,6 +72,12 @@ pub(crate) struct RuleRows<'w, 'a> {
 impl RuleRows<'_, '_> {
     fn project(&mut self, old: &[ScalarValue], new: &[ScalarValue]) -> error::Result<bool> {
         match self.input {
+            RowInput::Capture { projection, rows } => {
+                if let Some(fields) = projection.project(self.writer, old, new)? {
+                    rows.push(fields);
+                }
+                Ok(false)
+            }
             RowInput::Rule { fields, width, paths } => {
                 let mut inserted = false;
                 for tuple in fields.chunks_exact(*width) {
@@ -148,6 +158,9 @@ impl StatementWriter for RuleRows<'_, '_> {
     }
 
     fn delete(&mut self, _: &Relation, old: &[ScalarValue]) -> error::Result<bool> {
+        if matches!(self.input, RowInput::Capture { .. }) {
+            return self.project(old, &[]);
+        }
         let RowInput::Delete { slot, key, seen } = self.input else {
             return Err(sql_error::invalid_row());
         };

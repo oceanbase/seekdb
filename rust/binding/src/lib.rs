@@ -30,6 +30,8 @@ mod defaults;
 mod expressions;
 pub use expressions::{bind_trigger_condition, bind_row_expression, bind_scalar_expression, bind_table_expression, ScalarUse};
 mod delete;
+mod dml_rule;
+pub use dml_rule::DmlRuleScope;
 mod grouping;
 mod outer_aggregate;
 pub mod index_expression;
@@ -118,6 +120,7 @@ pub struct BindingContext<'a> {
     pub temporal_converter: Option<&'a dyn TemporalConverter>,
     pub(crate) native_parallel_hint: bool,
     catalog_types: bool,
+    rule: Option<&'a DmlRuleScope>,
     pub retain_column_labels: bool,
     defer_predicate_rewrite: bool,
     copy_where: bool,
@@ -181,6 +184,7 @@ impl Default for BindingContext<'_> {
         Self {
             native_parallel_hint: false,temporal_converter:None,
             catalog_types: false,
+            rule: None,
             retain_column_labels: false,
             defer_predicate_rewrite: false,
             sql_auto_is_null: false,

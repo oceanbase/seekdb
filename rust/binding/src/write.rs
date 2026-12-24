@@ -14,18 +14,15 @@
 
 use parser::{query::NamedTable, Node, NodeKind};
 
-use query::{Assignment, AssignmentValue, BoundWrite};
+use query::{Assignment, AssignmentValue, BoundWrite, Expr};
+use sql_types::postgres::Oid;
 use crate::type_rules::bind_assignment;
 use crate::{
     Predicate, BoundStatement, CatalogSnapshot, InsertRow, ParameterFacts,
     StatementContext,
 };
 
-pub enum WriteKind {
-    Insert,
-    Update,
-    Delete,
-}
+pub use query::WriteKind;
 
 pub struct WriteTarget<'sql> {
     pub source: NamedTable<'sql>,
@@ -90,6 +87,20 @@ fn append_assignment(row: &mut Vec<Assignment>, mut item: Assignment) {
         }
     }
     row.push(item);
+}
+
+/// A bare scalar in WHERE must be boolean for both stored and direct writes.
+pub(super) fn check_where(expr: &Expr) -> error::Result<()> {
+    if expr.contains_set_returning_call() {
+        return Err(sql_error::unsupported());
+    }
+    if expr.try_return_type().is_some_and(|ty| ty.oid() == Oid::BOOL) || expr.is_null_literal() {
+        return Ok(());
+    }
+    Err(sql_error::Diagnostic::error(
+        sql_error::SqlState::DATATYPE_MISMATCH,
+        "argument of WHERE must be type boolean",
+    ).into())
 }
 
 impl WriteTarget<'_> {

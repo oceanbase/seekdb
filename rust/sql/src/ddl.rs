@@ -61,8 +61,8 @@ pub(crate) enum DdlStatement<'sql> {
     Policy(parser::TableNameSyntax<'sql>, parser::PolicyAction<'sql>, &'sql [u8]),
     Privileges(parser::RelationPrivileges<'sql>),
     Support(parser::SupportSyntax<'sql>),
-    StatementRule(parser::StatementRuleSyntax<'sql>),
-    ViewRule(parser::ViewRuleSyntax<'sql>),
+    StatementRule(parser::StatementRuleSyntax<'sql>, &'sql [u8]),
+    ViewRule(parser::ViewRuleSyntax<'sql>, &'sql [u8]),
     Rule {
         cascade: bool,
         row_rule: bool,
@@ -410,9 +410,9 @@ pub(crate) fn prepare_ddl<'a>(
         NodeKind::PgSupportCreate | NodeKind::PgSupportMove | NodeKind::PgSupportDrop | NodeKind::PgAggregateComment => {
             DdlStatement::Support(node.support_object().ok_or_else(sql_error::syntax)?)
         }
-        NodeKind::PgViewRule => DdlStatement::ViewRule(node.view_rule().ok_or_else(sql_error::syntax)?),
+        NodeKind::PgViewRule => DdlStatement::ViewRule(node.view_rule().ok_or_else(sql_error::syntax)?, source),
         NodeKind::PgRule if node.statement_rule().is_some() => {
-            DdlStatement::StatementRule(node.statement_rule().ok_or_else(sql_error::syntax)?)
+            DdlStatement::StatementRule(node.statement_rule().ok_or_else(sql_error::syntax)?, source)
         }
         NodeKind::PgRule => {
             fn table(t: TableNameSyntax<'_>) -> TableReference<'_> {

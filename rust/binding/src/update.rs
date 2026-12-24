@@ -97,7 +97,7 @@ impl<'sql> AssignmentInput<'sql> {
             }
         }
         let target = if context.unicode_column_names {
-            bind_catalog_column(path, scope, context, ColumnScope::FieldList, catalog)
+            bind_catalog_column(path, scope, BindingContext { rule: None, ..context }, ColumnScope::FieldList, catalog)
         } else {
             bind_column(path, scope, context, ColumnScope::FieldList)
         };

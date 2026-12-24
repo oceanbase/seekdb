@@ -916,12 +916,12 @@ impl Session {
                 let resolver = self.instance.catalog()?.resolver(&snapshot).with_search_path(self.search_path());
                 support::execute(ddl, resolver, syntax, self.search_path(), notices)?
             }
-            StatementRule(rule) => {
-                self.create_statement_rule(ddl, rule)?;
+            StatementRule(rule, sql) => {
+                self.create_statement_rule(ddl, rule, sql)?;
                 "CREATE RULE"
             }
-            ViewRule(rule) => {
-                self.create_view_rule(ddl, rule)?;
+            ViewRule(rule, sql) => {
+                self.create_view_rule(ddl, rule, sql)?;
                 "CREATE RULE"
             }
             Rule { update, view, name, target, if_exists, values, row_rule, delete_column, cascade } => {

@@ -139,3 +139,56 @@ pub(super) fn update_action(
     }
     Ok(resolver.rule_update(dest.id, columns, expressions)?)
 }
+
+impl super::Session {
+    pub(super) fn create_dml_rule(
+        &self, ddl: &super::Ddl<'_>, syntax: parser::StatementRuleSyntax<'_>, sql: &[u8],
+    ) -> error::Result<()> {
+        use binding::{DmlRuleScope, StatementContext, state::{Binder, Parameters}};
+        use query::{dml_rule::Action, DmlRule, WriteKind};
+        let event = match syntax.event {
+            parser::NodeKind::Insert => WriteKind::Insert,
+            parser::NodeKind::Update => WriteKind::Update,
+            parser::NodeKind::Delete => WriteKind::Delete,
+            _ => return Err(sql_error::syntax()),
+        };
+        let tx = ddl.storage().transaction();
+        let access = self.access_for(Some(tx), None)?;
+        let resolver = access.resolver()?;
+        let owner = self.lookup_name(tx, crate::TableReference {
+            schema: syntax.relation.schema.map(parser::Node::as_text), name: syntax.relation.table.as_text(),
+        })?;
+        let relation = resolver.relation(owner)?.ok_or(catalog::Error::TableNotFound)?;
+        let source = if relation.is_view() {
+            crate::rows::view_metadata(&relation)?
+        } else {
+            relation.open()?.metadata()
+        };
+        let snapshot = Binder::new(resolver, Parameters::Simple);
+        let settings = self.compile_settings();
+        let context = settings.binding(owner.schema.as_bytes(), false);
+        let scope = DmlRuleScope::new(&source, event, context)?;
+        let condition = syntax.condition.map(|node| scope.condition(node, context, &snapshot)).transpose()?;
+        let mut actions = Vec::new();
+        let expanded = syntax.actions.iter().map(|node| scope.expand_insert(node)).collect::<error::Result<Vec<_>>>()?;
+        for (input, expanded) in syntax.actions.iter().zip(&expanded) {
+            let node = expanded.as_ref().unwrap_or(input);
+            let target = binding::write_target(node).ok_or_else(sql_error::unsupported)?;
+            if target.source.only || node.identity_override().is_some() || node.on_conflict_do_nothing() {
+                return Err(sql_error::unsupported());
+            }
+            let name = self.lookup_name(tx, (&target.source).into())?;
+            let dest = resolver.relation(name)?.ok_or(catalog::Error::TableNotFound)?;
+            let table = dest.open()?.metadata();
+            let context = StatementContext {
+                target: Some(&table), query: scope.context(settings.binding(&table.schema, false)), safe_updates: false,
+            };
+            let statement = target.bind(node, sql, context, &snapshot)?.ok_or_else(sql_error::unsupported)?;
+            crate::write::validate_assignments(&table, &statement)?;
+            actions.push((dest.name(), Action { target: table.id, statement }));
+        }
+        ddl.create_dml_rule(owner, std::str::from_utf8(syntax.name)?, syntax.replace, catalog::RuleDefinition {
+            owner: source.id, event, body: DmlRule { instead: syntax.instead, condition, actions },
+        })
+    }
+}
