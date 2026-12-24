@@ -325,7 +325,13 @@ impl CatalogEdit<'_> {
                     let rule = self.resolver().describe_object(dep.classid, dep.objid, 0)?.ok_or(Error::InvalidCatalog)?;
                     return Err(Error::ColumnUsedByView(rule, a.attname));
                 }
-                if let Some(dep) = dependencies.iter().find(|dep| dep.classid == Proc::DEF.oid) {
+                for dep in dependencies
+                    .iter()
+                    .filter(|dep| dep.classid == Proc::DEF.oid)
+                {
+                    if writer.read.require::<Proc>(dep.objid)?.prosqlbody.is_none() {
+                        continue;
+                    }
                     let routine = self
                         .resolver()
                         .describe_object(dep.classid, dep.objid, 0)?

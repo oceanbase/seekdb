@@ -350,7 +350,7 @@ pub(super) fn returns(
             }
         }
         Some(Oid::RECORD) if procedural && outputs.len() != 1 => Oid::RECORD.sql_type(),
-        _ if procedural && (outputs.len() == 1 || reference.is_some()) => {
+        _ if (procedural && outputs.len() == 1) || reference.is_some() => {
             let ty = match reference {
                 Some(ty) => ty,
                 None => argument_type(resolver, body.result, true)?,

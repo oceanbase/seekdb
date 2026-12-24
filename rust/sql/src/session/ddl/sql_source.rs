@@ -323,7 +323,7 @@ impl Session {
                 if query.node.as_query().is_some_and(|q| !q.sources().is_empty()));
             if has_source || def.strict && def.result.base_type().is_composite() {
                 if let Err(error) = result {
-                    let mut report = crate::diagnostic::into_diagnostic(error)?;
+                    let mut report = crate::diagnostic::into_diagnostic(parsed.locate(error))?;
                     let name = resolver.object_name(Oid::REGPROC, oid)?;
                     report
                         .context

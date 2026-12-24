@@ -1,0 +1,16 @@
+--disable_query_log
+SHOW check_function_bodies;
+--error 42P01
+CREATE FUNCTION checked_body() RETURNS int LANGUAGE SQL AS 'SELECT n FROM body_dependency';
+SET check_function_bodies = off;
+SELECT current_setting('check_function_bodies') AS deferred_setting;
+CREATE FUNCTION checked_body() RETURNS int LANGUAGE SQL AS 'SELECT n FROM body_dependency';
+RESET check_function_bodies;
+SHOW check_function_bodies;
+--error 42P01
+SELECT checked_body();
+CREATE TABLE body_dependency(n int);
+INSERT INTO body_dependency VALUES (17);
+SELECT checked_body();
+DROP FUNCTION checked_body();
+DROP TABLE body_dependency;

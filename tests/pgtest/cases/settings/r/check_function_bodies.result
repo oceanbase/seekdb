@@ -1,0 +1,8 @@
+check_function_bodies
+on
+deferred_setting
+off
+check_function_bodies
+on
+checked_body
+17

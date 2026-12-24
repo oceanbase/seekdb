@@ -919,10 +919,9 @@ impl Session {
                 false,
             ));
         }
-        let commands =
-            (!defer && sql_source)
-                .then(|| parser::routine_commands(body.source, stack()))
-                .flatten();
+        let commands = (!defer && sql_source)
+            .then(|| parser::routine_commands(body.source, stack()))
+            .flatten();
         if let Some(commands) = &commands {
             for command in commands {
                 let parser::RoutineCommand::Sql(sql) = command else {

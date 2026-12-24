@@ -702,7 +702,22 @@ impl<C: Catalog> Context<'_, C> {
                 if matches!(self.levels.first().and_then(|s| s.slots.first()), Some(Slot::Arguments(_))) {
                     return Err(Error::Unsupported);
                 }
-                let def = self.catalog.sql_function(oid).map_err(Error::Catalog)?;
+                let mut def = self.catalog.sql_function(oid).map_err(Error::Catalog)?;
+                if let Some(element) = def.args.iter().zip(operands.iter()).find_map(|(ty, arg)| {
+                    if ty.oid() == Oid::ANYELEMENT {
+                        arg.sql_type()
+                    } else {
+                        None
+                    }
+                }) {
+                    let mut types = sql_types::postgres::polymorphic::PolymorphicTypes::default();
+                    types.exact.element = element.oid();
+                    std::sync::Arc::make_mut(&mut def).specialize(types, |id| {
+                        (id == element.oid())
+                            .then(|| element.clone())
+                            .ok_or(Error::Unsupported)
+                    })?;
+                }
                 // Binding may precede the catalog edit snapshot. Do not
                 // serialize a different program from the one used to build
                 // a physical key, even when both calls have the same OID.
