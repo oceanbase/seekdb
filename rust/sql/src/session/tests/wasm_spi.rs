@@ -84,12 +84,12 @@ fn nested_calls_share_the_transaction_and_rollback_before_when() {
     assert!(report.message.contains("fuel"), "{report:?}");
     assert_eq!(scalar(&mut session, "SELECT count(*) FROM audit_wasm"), 0);
     query(&mut session, "SET statement_timeout='2ms'").unwrap();
-    let timeout = query(&mut session, "SELECT exhaust(10)").unwrap_err();
+    for _ in 0..10 {
+        let timeout = query(&mut session, "SELECT exhaust(10)").unwrap_err();
+        let report = crate::into_diagnostic(timeout).unwrap();
+        assert_eq!(report.state, sql_error::SqlState::QUERY_CANCELED, "{report:?}");
+    }
     query(&mut session, "RESET statement_timeout").unwrap();
-    assert_eq!(
-        crate::into_diagnostic(timeout).unwrap().state,
-        sql_error::SqlState::QUERY_CANCELED
-    );
     assert_eq!(scalar(&mut session, "SELECT count(*) FROM audit_wasm"), 0);
     assert_eq!(scalar(&mut session, "SELECT two_scopes(11)"), 1);
     assert_eq!(scalar(&mut observer, "SELECT k FROM audit_wasm"), 11);

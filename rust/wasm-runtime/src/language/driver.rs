@@ -93,7 +93,7 @@ pub(super) struct Driver<'a, 't> {
     pub next: u32,
     slot: Exchange,
     task: Pin<&'t mut (dyn Future<Output = wasmtime::Result<Vec<u8>>> + 't)>,
-    poisoned: bool,
+    binding_error: Option<error::Error>,
 }
 
 #[derive(Debug)]
@@ -128,7 +128,7 @@ impl<'a, 't> Driver<'a, 't> {
             task,
             plans: HashMap::new(),
             next: 0,
-            poisoned: false,
+            binding_error: None,
         };
         match driver.run()? {
             Stop::Return(bytes) if driver.plans.is_empty() => Ok(bytes),
@@ -146,14 +146,19 @@ impl<'a, 't> Driver<'a, 't> {
         *self.slot.lock().unwrap() = Slot::Ready(bytes)
     }
     pub fn callback<T: DeserializeOwned>(&mut self, call: Callback) -> Result<T> {
+        if self.binding_error.is_some() {
+            return Err(failure("binding callback already failed"));
+        }
         self.send(encode(&Packet::<()>::Ask(call))?);
         let Stop::Answer(bytes) = self.run()? else {
             return Err(failure("expected callback response"));
         };
         decode::<Outcome<T>>(&bytes)?.map_err(|e| e.error())
     }
-    pub fn poison(&mut self) {
-        self.poisoned = true
+    // Parameter lookups return Option. Preserve a callback failure until
+    // dispatch returns so a timeout cannot become an unresolved SQL name.
+    pub fn binding_failed(&mut self, error: error::Error) {
+        self.binding_error.get_or_insert(error);
     }
     fn scope(&mut self) -> Result<()> {
         let token = self.token()?;
@@ -239,8 +244,8 @@ impl<'a, 't> Driver<'a, 't> {
                 }
                 request => self.dispatch(request),
             };
-            if self.poisoned {
-                return Err(failure("failed binding callback"));
+            if let Some(error) = self.binding_error.take() {
+                return Err(error);
             }
             match result {
                 Ok(bytes) => self.send(bytes),

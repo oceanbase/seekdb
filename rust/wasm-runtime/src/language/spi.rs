@@ -27,8 +27,8 @@ struct ParametersProxy<'b, 'a, 't> {
 impl ParametersProxy<'_, '_, '_> {
     fn lookup<T: serde::de::DeserializeOwned>(&self, request: Callback) -> Option<T> {
         let mut driver = self.driver.borrow_mut();
-        driver.callback(request).unwrap_or_else(|_| {
-            driver.poison();
+        driver.callback(request).unwrap_or_else(|error| {
+            driver.binding_failed(error);
             None
         })
     }
