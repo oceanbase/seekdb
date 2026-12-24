@@ -12,7 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! Stores belong to one invocation. Only memory accounting survives across nested calls.
+//! Live stores share a statement cap. SQL reservations belong to a single invocation.
 use std::sync::{
     Arc, OnceLock,
     atomic::{AtomicUsize, Ordering::Relaxed},
@@ -62,6 +62,27 @@ pub(crate) struct Limits {
     held: usize,
     pub denied: bool,
 }
+impl Limits {
+    // Idle instances must not retain a SQL reservation or its execution control.
+    // The statement charge remains live until the Store itself is dropped.
+    pub(crate) fn park(&mut self) -> bool {
+        if self.denied || self.held > IMAGE_ALLOWANCE {
+            return false;
+        }
+        self.budget.reserve = Box::new(|_| false);
+        true
+    }
+
+    pub(crate) fn same_statement(&self, budget: &CallBudget) -> bool {
+        Arc::ptr_eq(&self.budget.shared, &budget.shared)
+    }
+
+    pub(crate) fn resume(&mut self, budget: CallBudget) {
+        debug_assert!(self.same_statement(&budget));
+        self.budget = budget;
+    }
+}
+
 impl ResourceLimiter for Limits {
     fn memory_growing(
         &mut self,
@@ -135,6 +156,32 @@ mod tests {
         assert!(parent.memory_growing(MEMORY / 2, MEMORY, None).unwrap());
         let mut other = StatementBudget::default().call(|_| true).limits(MEMORY);
         assert!(other.memory_growing(0, MEMORY, None).unwrap());
+    }
+
+    #[test]
+    fn parking_keeps_the_charge_but_releases_the_call_reservation() {
+        let statement = StatementBudget::default();
+        let token = Arc::new(());
+        let reservation = token.clone();
+        let mut limits = statement
+            .call(move |_| Arc::strong_count(&reservation) == 2)
+            .limits(MEMORY);
+        assert!(limits.memory_growing(0, IMAGE_ALLOWANCE, None).unwrap());
+        assert!(limits.park());
+        assert_eq!(Arc::strong_count(&token), 1);
+        let mut other = statement.call(|_| true).limits(MEMORY);
+        assert!(other.memory_growing(0, MEMORY, None).is_err());
+        assert!(!limits.same_statement(&CallBudget::default()));
+        limits.resume(statement.call(|n| n == 65536));
+        assert!(
+            limits
+                .memory_growing(IMAGE_ALLOWANCE, IMAGE_ALLOWANCE + 65536, None)
+                .unwrap()
+        );
+        assert!(!limits.park());
+        drop(limits);
+        let mut next = statement.call(|_| true).limits(MEMORY);
+        assert!(next.memory_growing(0, MEMORY, None).unwrap());
     }
 
     #[test]

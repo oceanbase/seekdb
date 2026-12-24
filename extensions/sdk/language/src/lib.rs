@@ -24,6 +24,9 @@ use values::ScalarValue;
 mod spi;
 mod types;
 pub mod abi {
+    #[cfg(feature = "statement-reuse")]
+    wit_bindgen::generate!({world:"reusable-language",path:"../../../rust/sql-spi/wit",pub_export_macro:true});
+    #[cfg(not(feature = "statement-reuse"))]
     wit_bindgen::generate!({world:"language",path:"../../../rust/sql-spi/wit",pub_export_macro:true});
 }
 use abi::{Guest, spi_v3};
@@ -56,6 +59,9 @@ fn required<T: DeserializeOwned>(request: Request) -> T {
 }
 
 impl<L: Language + Default> Guest for Component<L> {
+    #[cfg(feature = "statement-reuse")]
+    fn statement_reuse() {}
+
     fn validator(input: Vec<u8>) -> Vec<u8> {
         match decode(&input) {
             Ok(Validate::Context(name, line, label)) => {

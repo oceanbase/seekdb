@@ -10,4 +10,4 @@ crate-type = ["cdylib"]
 
 [target.'cfg(target_arch = "wasm32")'.dependencies]
 interpreter = { package = "plpgsql", path = "interpreter" }
-language-sdk = { path = "../sdk/language" }
+language-sdk = { path = "../sdk/language", features = ["statement-reuse"] }

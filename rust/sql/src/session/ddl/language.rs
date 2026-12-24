@@ -141,6 +141,14 @@ impl Session {
                 caller_snapshot: (def.volatility != Volatility::Volatile).then_some(&access.snapshot),
             };
             let _entry = self.enter_language(&handler, &signature);
+            let reuse = self.wasm_instance.as_ref().and_then(|slot| {
+                if scoped || set.is_some() || def.returns_set || self.routine_stack.borrow().len() != 1 {
+                    slot.clear();
+                    None
+                } else {
+                    Some((slot, role))
+                }
+            });
             let result = self.with_execution_role(owner, role, || handler.call(
                 host.budget(),
                 &host,
@@ -163,6 +171,7 @@ impl Session {
                     },
                     set,
                 ),
+                reuse,
             ));
             self.notices.borrow_mut().extend(notices.0);
             let result = result?;
@@ -204,6 +213,7 @@ impl Session {
             caller_snapshot: None,
         };
         let _entry = self.enter_language(&handler, "inline_code_block");
+        if let Some(slot) = &self.wasm_instance { slot.clear(); }
         handler.inline(host.budget(), &host, source)
     }
 }

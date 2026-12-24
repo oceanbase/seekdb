@@ -12,3 +12,6 @@ sql-types = { path = "../../../rust/sql-types" }
 sql-error = { path = "../../../rust/sql-error" }
 values = { path = "../../../rust/values" }
 error = { path = "../../../rust/error" }
+
+[features]
+statement-reuse = []

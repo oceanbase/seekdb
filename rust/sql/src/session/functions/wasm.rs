@@ -70,6 +70,7 @@ impl Calls<'_> {
         if args.iter().any(ScalarValue::is_null) {
             return Ok(ScalarValue::NULL);
         }
+        if let Some(slot) = &self.session.wasm_instance { slot.clear(); }
         let mut executions = self.wasm.borrow_mut();
         let execution = match executions.entry(oid) {
             Entry::Occupied(entry) => entry.into_mut(),

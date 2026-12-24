@@ -190,3 +190,31 @@ fn table_results_mix_forwarded_and_generated_columns() {
         .collect();
     assert_eq!(values, [[2, -1], [1, 10], [2, 20], [2, 2]]);
 }
+
+#[test]
+fn scalar_rows_start_with_fresh_locals_after_success_and_failure() {
+    let dir = tempfile::tempdir().unwrap();
+    let instance = Instance::open(dir.path()).unwrap();
+    let config = Config::open(&dir.path().join("etc/test.conf"), Default::default()).unwrap();
+    let mut session = Session::new(instance.main, Arc::new(config), || false, 1);
+    query(
+        &mut session,
+        "CREATE FUNCTION row_local(v int) RETURNS int LANGUAGE plpgsql AS $$
+        DECLARE x int := 10;
+        BEGIN
+            IF v = 0 THEN RAISE EXCEPTION 'zero'; END IF;
+            x := x + v;
+            RETURN x;
+        END $$",
+    )
+    .unwrap();
+    let sum = "SELECT sum(row_local(i)) FROM generate_series(1,20) t(i)";
+    assert_eq!(scalar(&mut session, sum), 410);
+    let error = query(
+        &mut session,
+        "SELECT sum(row_local(i)) FROM generate_series(-3,0) t(i)",
+    )
+    .unwrap_err();
+    assert_eq!(crate::into_diagnostic(error).unwrap().message, "zero");
+    assert_eq!(scalar(&mut session, sum), 410);
+}

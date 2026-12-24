@@ -81,6 +81,7 @@ impl Session {
             };
             let name = resolver.function_scan_name(action.function, false)?;
             let _entry = self.enter_language(&handler, &format!("{name}()"));
+            if let Some(slot) = &self.wasm_instance { slot.clear(); }
             let result = handler.call(
                 host.budget(),
                 &host,
@@ -105,6 +106,7 @@ impl Session {
                     new: call.new.map(visible),
                     types: &Schema(resolver),
                 }),
+                None,
             );
             self.notices.borrow_mut().extend(notices.0);
             let sql_spi::Returned::Trigger(values) = result? else {

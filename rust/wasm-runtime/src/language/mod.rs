@@ -13,7 +13,7 @@
 // limitations under the License.
 
 //! Host adapter for installed language components. Calls borrow the current
-//! SQL session. The compiled component alone is shared across invocations.
+//! SQL session. Only explicitly reusable guests may retain a statement-local instance.
 mod driver;
 mod spi;
 use driver::{Access, Driver, State};
@@ -21,6 +21,7 @@ use error::Result;
 use sql_error::{Diagnostic, SqlState};
 use sql_spi::{wire::*, *};
 use sql_types::Oid;
+use std::{cell::Cell, sync::Arc};
 use wasmtime::{
     Engine, Store,
     component::{Component, HasSelf, Linker},
@@ -46,11 +47,38 @@ fn failure(reason: impl std::fmt::Display) -> error::Error {
 pub struct LanguageComponent {
     engine: Engine,
     pre: abi::LanguagePre<State>,
+    reuse: Option<Arc<()>>,
 }
-enum Entry {
+
+/// A single idle instance, local to one SQL command. Taking it before any
+/// guest code runs prevents a nested invocation from borrowing a live Store.
+#[derive(Default)]
+pub struct InstanceSlot(Cell<Option<Box<Idle>>>);
+
+struct Idle {
+    component: Arc<()>,
+    function: Oid,
+    role: Oid,
+    store: Store<State>,
+    instance: abi::Language,
+}
+
+impl InstanceSlot {
+    pub fn clear(&self) {
+        self.0.take();
+    }
+}
+
+#[derive(Clone, Copy)]
+struct Scope<'a> {
+    slot: &'a InstanceSlot,
+    function: Oid,
+    role: Oid,
+}
+enum Entry<'a> {
     Validate,
     Inline,
-    Call,
+    Call(Option<Scope<'a>>),
 }
 
 impl LanguageComponent {
@@ -64,6 +92,14 @@ impl LanguageComponent {
                 .is_some(),
             "expected language SPI v3"
         );
+        let reusable = component
+            .component_type()
+            .get_export(engine, "statement-reuse")
+            .is_some_and(|export| {
+                matches!(export.ty,
+                wasmtime::component::types::ComponentItem::ComponentFunc(f)
+                    if f.params().len() == 0 && f.results().len() == 0)
+            });
         let mut linker = Linker::new(engine);
         abi::Language::add_to_linker::<_, HasSelf<_>>(&mut linker, |state| state)?;
         linker.define_unknown_imports_as_traps(&component)?;
@@ -71,6 +107,7 @@ impl LanguageComponent {
         Ok(Self {
             engine: engine.clone(),
             pre,
+            reuse: reusable.then(|| Arc::new(())),
         })
     }
 
@@ -83,22 +120,54 @@ impl LanguageComponent {
 
     fn run<T: serde::de::DeserializeOwned>(
         &self,
-        entry: Entry,
+        entry: Entry<'_>,
         input: &[u8],
         mut access: Access<'_>,
     ) -> Result<T> {
-        let state = State::new(access.budget.take().unwrap_or_default().limits(64 << 20));
-        let slot = state.slot.clone();
-        let mut store = Store::new(&self.engine, state);
-        store.limiter(|s| &mut s.limits);
+        let budget = access.budget.take().unwrap_or_default();
+        let reuse = match entry {
+            Entry::Call(Some(scope)) => match &self.reuse {
+                Some(id) => Some((scope, id)),
+                None => {
+                    scope.slot.clear();
+                    None
+                }
+            },
+            _ => None,
+        };
+        let idle = reuse.and_then(|(scope, id)| {
+            scope.slot.0.take().filter(|old| {
+                old.store.data().limits.same_statement(&budget)
+                    && Arc::ptr_eq(id, &old.component)
+                    && old.function == scope.function
+                    && old.role == scope.role
+            })
+        });
+        let (mut store, mut instance) = if let Some(old) = idle {
+            let Idle {
+                mut store,
+                instance,
+                ..
+            } = *old;
+            store.data_mut().limits.resume(budget);
+            (store, Some(instance))
+        } else {
+            let mut store = Store::new(&self.engine, State::new(budget.limits(64 << 20)));
+            store.limiter(|s| &mut s.limits);
+            (store, None)
+        };
+        let slot = store.data().slot.clone();
         store.set_epoch_deadline(1);
         store.epoch_deadline_async_yield_and_update(1);
         let task = async {
-            let instance = self.pre.instantiate_async(&mut store).await?;
+            let instance = match &mut instance {
+                Some(existing) => existing,
+                empty => empty.insert(self.pre.instantiate_async(&mut store).await?),
+            };
             match entry {
                 Entry::Validate => instance.call_validator(&mut store, input).await,
                 Entry::Inline => instance.call_inline_handler(&mut store, input).await,
-                Entry::Call => instance.call_call_handler(&mut store, input).await,
+                Entry::Call(_) => instance.call_call_handler(&mut store, input).await,
             }
         };
         let result = {
@@ -111,7 +180,21 @@ impl LanguageComponent {
             );
         }
         let bytes = result?;
-        decode::<Outcome<T>>(&bytes)?.map_err(|e| e.error())
+        let output = decode::<Outcome<T>>(&bytes)?.map_err(|e| e.error())?;
+        if let Some((scope, component)) = reuse
+            && let Some(instance) = instance
+            && matches!(*store.data().slot.lock().unwrap(), driver::Slot::Idle)
+            && store.data_mut().limits.park()
+        {
+            scope.slot.0.set(Some(Box::new(Idle {
+                component: component.clone(),
+                function: scope.function,
+                role: scope.role,
+                store,
+                instance,
+            })));
+        }
+        Ok(output)
     }
 }
 
@@ -173,7 +256,16 @@ impl LanguageComponent {
         budget: crate::CallBudget,
         host: &dyn Host,
         input: Invocation<'_, '_>,
+        reuse: Option<(&InstanceSlot, Oid)>,
     ) -> Result<Returned> {
+        let scope = match (&input, reuse) {
+            (Invocation::Function(call, None), Some((slot, role))) => Some(Scope {
+                slot,
+                function: call.oid,
+                role,
+            }),
+            _ => None,
+        };
         let (invoke, access) = match input {
             Invocation::Function(call, set) => {
                 let mut access = Access::session(budget, host, call.types);
@@ -212,6 +304,6 @@ impl LanguageComponent {
                 Access::session(budget, host, t.types),
             ),
         };
-        self.run(Entry::Call, &encode(&invoke)?, access)
+        self.run(Entry::Call(scope), &encode(&invoke)?, access)
     }
 }

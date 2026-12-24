@@ -22,3 +22,10 @@ world language {
     export inline-handler: func(source: list<u8>) -> list<u8>;
     export call-handler: func(input: list<u8>) -> list<u8>;
 }
+
+/// Opt in only if each call is independent of all earlier calls. The
+/// statement-reuse marker is detected by name, never invoked by the host.
+world reusable-language {
+    include language;
+    export statement-reuse: func();
+}
