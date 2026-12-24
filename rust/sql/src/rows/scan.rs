@@ -323,14 +323,22 @@ impl storage_row::RowRead for Resumable {
             };
             let mut buffer = Vec::new();
             let mut reserved = read.memory.reserve();
+            // The exclusive restart key survives even a one-row fetch. A
+            // non-unique secondary key can include a large primary key.
+            let mut restart_bytes = first.0.len();
+            if let Err(error) = reserved.grow(restart_bytes) {
+                return Some(Err(error.into()));
+            }
             for row in scan {
                 // If the next record fails or does not fit, retry it on demand
                 // from the last retained key. Never mask or expose an error early.
                 let Ok((key, value)) = row else { break };
+                let extra = key.len().saturating_sub(restart_bytes);
                 if reserved.reserve_slot(&mut buffer).is_err()
-                    || reserved.grow(key.capacity() + value.len()).is_err() {
+                    || reserved.grow(key.capacity() + value.len() + extra).is_err() {
                     break;
                 }
+                restart_bytes = restart_bytes.max(key.len());
                 buffer.push((key, value));
             }
             let last = buffer.last().unwrap_or(&first);
@@ -403,6 +411,42 @@ fn clustered_range<T>(
     })
 }
 
+fn locator_cursor<R: storage_row::RowRead>(
+    read: &R, encoding: IndexEncoding, format: row_store::KeyFormat, key: &physical_plan::IndexSearch,
+) -> error::Result<row_store::IndexCursor<R::Rows>> {
+    use physical_plan::IndexSearch;
+    Ok(match key {
+        IndexSearch::Point(value) => row_store::lookup(read, encoding, format, value)?,
+        IndexSearch::Tuple(search) if encoding == IndexEncoding::PackedColumn
+            && search.comparison == sql_types::postgres::Comparison::Eq => row_store::packed_column(read, &search.bound)?,
+        IndexSearch::SignedRange { lower, upper } if encoding == IndexEncoding::Signed =>
+            row_store::signed_range(read, *lower, *upper)?,
+        _ => return Err(sql_error::invalid_row()),
+    })
+}
+
+// The index key and its locator supply both projected values. Use the same
+// decoding for a borrowed scan and a cursor resumed from a physical key.
+fn covered_signed_point<R: storage_row::RowRead>(
+    read: &R, leaf: &Relation, index: Oid, format: row_store::KeyFormat,
+    value: &ScalarValue, extended: Option<&RowLayout>,
+) -> error::Result<impl Iterator<Item = error::Result<Vec<ScalarValue>>> + use<R>> {
+    let column = leaf.index_target(index)?.column;
+    let slot = leaf.codec().columns().iter().position(|c| c.id == column)
+        .ok_or_else(sql_error::invalid_row)?;
+    let rows = row_store::lookup(read, IndexEncoding::Signed, format, value)?.signed();
+    let (leaf, value, width) = (leaf.clone(), value.clone(), extended.map(RowLayout::len));
+    Ok(rows.map(move |id| {
+        let codec = leaf.codec();
+        let mut values = vec![ScalarValue::NULL; codec.layout().len()];
+        values[codec.primary_slot()] = ScalarValue::bigint(id?);
+        values[slot] = value.clone();
+        if let std::borrow::Cow::Owned(mapped) = leaf.parent_values(&values)? { values = mapped; }
+        if let Some(width) = width { values.resize(width, ScalarValue::NULL); }
+        Ok(values)
+    }))
+}
+
 fn resume_leaf(
     table: Relation, index: usize, extended: Option<RowLayout>, read: Resumable,
     range: engine::ScanRange<'_>,
@@ -430,12 +474,13 @@ impl executor::ResumableReader for Access<'_> {
     fn resume_index(
         &self, memory: &executor::MemoryBudget, base: &BaseRead, probe: &Probe,
         key: &physical_plan::IndexSearch, check: &mut dyn FnMut() -> error::Result<()>,
-    ) -> error::Result<executor::OwnedScan<error::Error>> {
-        use physical_plan::IndexSearch;
-        if let (Probe::Clustered, BaseRead::Stored { table, reads, extended }) = (probe, base) {
-            use physical_plan::HeapFetch;
-            let leaf = index_leaf(table, reads)?;
-            let (index, read) = &reads[0];
+    ) -> error::Result<executor::ScanRows<error::Error>> {
+        use executor::ScanRows;
+        use physical_plan::{HeapFetch, IndexSearch};
+        let BaseRead::Stored { table, reads, extended } = base else { return Err(sql_error::invalid_row()) };
+        let leaf = index_leaf(table, reads)?;
+        let (index, read) = &reads[0];
+        if matches!(probe, Probe::Clustered) {
             let open = |range: engine::ScanRange<'_>| {
                 let read = Resumable::new(memory, self, read, leaf.leaf()?.base.tablet);
                 resume_leaf(table.clone(), *index, extended.clone(), read, range)
@@ -444,35 +489,51 @@ impl executor::ResumableReader for Access<'_> {
                 IndexSearch::Tuple(search) if !matches!(search.heap, Some(
                     HeapFetch::BitmapPoints | HeapFetch::BitmapRecheck { points: true, .. }
                 )) => {
-                    return Ok(clustered_tuple(leaf.codec(), search, open)?
-                        .unwrap_or_else(|| Box::new(std::iter::empty())));
+                    return Ok(ScanRows::Visible(clustered_tuple(leaf.codec(), search, open)?
+                        .unwrap_or_else(|| Box::new(std::iter::empty()))));
                 }
                 IndexSearch::Tuple(_) => {}
-                _ => return clustered_range(leaf.codec(), key, open),
+                _ => return clustered_range(leaf.codec(), key, open).map(ScanRows::Visible),
             }
         }
         if let IndexSearch::Tuple(bounds) = key {
+            if let (Probe::Secondary(read, IndexEncoding::Signed, id, format),
+                Some(HeapFetch::Member { position: 0, covered: true }), [value],
+                sql_types::postgres::Comparison::Eq, false) =
+                (probe, bounds.heap, bounds.bound.as_slice(), bounds.comparison, bounds.bitmap)
+            {
+                let read = Resumable::new(memory, self, read, leaf.index_target(*id)?.tablet);
+                let rows = covered_signed_point(&read, leaf, *id, format.clone(), value, extended.as_ref())?;
+                return Ok(ScanRows::Visible(Box::new(rows)));
+            }
             let rows = self.tuple_rows(base, &[(probe, bounds)], None, None, check)?;
-            return memory.retain_scan(rows);
+            return memory.retain_scan(rows).map(ScanRows::Visible);
         }
-        let layout = Self::layout(base);
-        if let Some(mut cursor) = self.clustered_scan(base, probe, key)? {
-            return memory.retain_scan(std::iter::from_fn(move || {
-                check().and_then(|()| cursor.advance()?.map(|row|
-                    row.into_row_values(layout).map_err(|e| physical_expr::Error::from(e).into())
-                ).transpose()).transpose()
-            }));
-        }
-        let keys = IndexReader::lookup(self, base, probe, key)?;
-        memory.retain_scan(keys.filter_map(|key| {
-            let next = || -> error::Result<Option<Vec<ScalarValue>>> {
-                check()?;
-                let mut cursor = self.scan(base, ScanBounds::Encoded(key?.as_ref()))?;
-                let row = cursor.advance()?.map(|row| row.into_row_values(layout).map_err(physical_expr::Error::from)).transpose()?;
-                Ok(row)
-            };
-            next().transpose()
-        }))
+        // Append and suspended cursors may stop after a single match. Page
+        // the index on the same snapshot and fetch heap rows only on demand.
+        let heap = Resumable::new(memory, self, read, leaf.leaf()?.base.tablet);
+        let mut keys = match probe {
+            Probe::Clustered => return Err(sql_error::invalid_row()),
+            Probe::PackedCatalog(encoding) => locator_cursor(&heap, *encoding, Default::default(), key)?,
+            Probe::Secondary(read, encoding, id, format) => {
+                let index = Resumable::new(memory, self, read, leaf.index_target(*id)?.tablet);
+                locator_cursor(&index, *encoding, format.clone(), key)?
+            }
+        };
+        let (table, index, extended) = (table.clone(), *index, extended.clone());
+        let candidates = std::iter::from_fn(move || {
+            let leaf = &table.leaves()[index];
+            keys.next_locator(leaf.codec()).map(|key| {
+                let key = key?;
+                let read = heap.open()?;
+                let mut cursor = scan(&table, leaf, &read, ScanBounds::Encoded(key.as_ref()))?;
+                let Some((data, writer)) = cursor.advance_with_writer()? else { return Ok(None) };
+                let row = ScanRow { data, origin: extended.as_ref().map(|l| (l, leaf.oid(), writer)) };
+                let layout = extended.as_ref().unwrap_or_else(|| table.codec().layout());
+                Ok(Some(row.into_row_values(layout).map_err(physical_expr::Error::from)?))
+            })
+        });
+        Ok(ScanRows::Candidates(Box::new(candidates)))
     }
 
     fn resume_scan(
@@ -979,24 +1040,12 @@ impl<'tx> IndexReader for Access<'tx> {
                 Comparison::Lt | Comparison::Le | Comparison::Ge);
         if *encoding == IndexEncoding::Signed && !key.bound.is_empty() && !signed_range {
             let [value] = key.bound.as_slice() else { return Err(sql_error::invalid_row()) };
+            if matches!(key.heap, Some(physical_plan::HeapFetch::Member {position:0,covered:true})) {
+                let rows = covered_signed_point(index, leaf, *id, format.clone(), value, extended.as_ref())?;
+                return Ok(Box::new(rows));
+            }
             let codec = leaf.codec();
             let target = leaf.index_target(*id)?;
-            if matches!(key.heap, Some(physical_plan::HeapFetch::Member {position:0,covered:true})) {
-                let slot = codec.columns().iter().position(|c| c.id == target.column)
-                    .ok_or_else(sql_error::invalid_row)?;
-                let rows = row_store::lookup(index, *encoding, format.clone(), value)?.signed();
-                let value = value.clone();
-                return Ok(Box::new(rows.map(move |id| {
-                    let mut values = vec![ScalarValue::NULL; codec.layout().len()];
-                    values[codec.primary_slot()] = ScalarValue::bigint(id?);
-                    values[slot] = value.clone();
-                    let parent = leaf.parent_values(&values)?;
-                    finish(match parent {
-                        std::borrow::Cow::Borrowed(_) => values,
-                        std::borrow::Cow::Owned(mapped) => mapped,
-                    }, None)
-                })));
-            }
             if need_xid || key.comparison != Comparison::Eq || codec.columns().len() != 2
                 || codec.columns()[1 - codec.primary_slot()].id != target.column {
                 return Err(sql_error::invalid_row());
@@ -1157,15 +1206,7 @@ impl<'tx> IndexReader for Access<'tx> {
             ),
             Probe::Secondary(read, encoding, _, format) => (read, *encoding, format.clone()),
         };
-        use physical_plan::IndexSearch;
-        let cursor = match key {
-            IndexSearch::Point(value) => row_store::lookup(read, encoding, format, value)?,
-            IndexSearch::Tuple(search) if encoding == IndexEncoding::PackedColumn
-                && search.comparison == sql_types::postgres::Comparison::Eq => row_store::packed_column(read, &search.bound)?,
-            IndexSearch::SignedRange { lower, upper } if encoding == IndexEncoding::Signed =>
-                row_store::signed_range(read, *lower, *upper)?,
-            _ => return Err(sql_error::invalid_row()),
-        };
+        let cursor = locator_cursor(read, encoding, format, key)?;
         Ok(cursor.locators(index_leaf(table, reads)?.codec()).map(|key| key.map_err(Into::into)))
     }
 }

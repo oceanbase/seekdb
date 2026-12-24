@@ -65,6 +65,110 @@ fn point_lookup_checks_coverage_and_returns_duplicate_locators() {
 }
 
 #[test]
+fn append_limits_secondary_index_reads_to_the_remaining_demand() {
+    with_tables(|session| {
+        for sql in [
+            "INSERT INTO orders SELECT i,42,3 FROM generate_series(7,134) s(i)",
+            "SET enable_seqscan=off",
+            "SET enable_bitmapscan=off",
+        ] {
+            query(session, sql).unwrap();
+        }
+        let arm = "SELECT region FROM orders WHERE buyer=3";
+        let first = format!("{arm} UNION ALL SELECT 0 LIMIT 1");
+        let plan = query(session, &format!("EXPLAIN (COSTS OFF) {first}")).unwrap();
+        assert!(plan.iter().any(|row| row[0]
+            .as_bytes()
+            .unwrap()
+            .unwrap()
+            .ends_with(b"Index Scan using orders_buyer on orders")));
+
+        // Only one indexed row is needed in either position. Retaining all
+        // 128 matches would exceed this budget before delivering the first.
+        session.memory = executor::MemoryBudget::new(4096, None);
+        check(session, &first, &[42]);
+        check(
+            session,
+            &format!("({arm} LIMIT 1) UNION ALL SELECT 0"),
+            &[42, 0],
+        );
+        check(
+            session,
+            &format!("SELECT 0 UNION ALL {arm} LIMIT 2"),
+            &[0, 42],
+        );
+        check(
+            session,
+            &format!("SELECT 0 UNION ALL {arm} LIMIT 2 OFFSET 1"),
+            &[42, 42],
+        );
+
+        // Cross several index pages without losing or duplicating a locator.
+        let expected = (7..=134).chain([0]).collect::<Vec<_>>();
+        check(
+            session,
+            "SELECT id FROM orders WHERE buyer=3 UNION ALL SELECT 0",
+            &expected,
+        );
+
+        // A streaming consumer must not retain the entire projected arm either.
+        let rows = query(
+            session,
+            "SELECT sum(length(v)) FROM (
+                SELECT repeat('x', 512 + id % 2) AS v FROM orders WHERE buyer=3
+                UNION ALL SELECT '') u",
+        )
+        .unwrap();
+        assert_eq!(rows, vec![vec![ScalarValue::bigint(128 * 512 + 64)]]);
+    });
+}
+
+#[test]
+fn resumed_index_scan_checks_cancellation_while_rls_hides_matches() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    with_tables(|session| {
+        for sql in [
+            "INSERT INTO orders SELECT i,42,3 FROM generate_series(7,134) s(i)",
+            "CREATE ROLE order_reader",
+            "GRANT SELECT ON orders TO order_reader",
+            "ALTER TABLE orders ENABLE ROW LEVEL SECURITY",
+            "SET ROLE order_reader",
+            "SET enable_seqscan=off",
+            "SET enable_bitmapscan=off",
+        ] {
+            query(session, sql).unwrap();
+        }
+        // Without a permissive policy all 128 matches are hidden in one pull.
+        let sql = b"SELECT region FROM orders WHERE buyer=3";
+        let parsed = super::super::parse(sql, session.compile_settings()).unwrap();
+        let crate::Statement::Select { query: source, .. } = parsed.classify().ok().unwrap() else {
+            panic!("expected SELECT")
+        };
+        let access = session.read_access().unwrap();
+        let plan = super::super::compile_read(&access, source, binding::state::Parameters::Simple)
+            .unwrap();
+        assert_eq!(
+            plan.explain(|_| b"index").unwrap().access,
+            b"SECONDARY INDEX LOOKUP"
+        );
+        let mut cursor =
+            executor::QueryExecution::start(plan.into_physical(), vec![], &session.memory);
+
+        // Bypass the session's time-based polling interval.
+        let calls = AtomicUsize::new(0);
+        let cancel = |_| calls.fetch_add(1, Ordering::Relaxed) >= 12;
+        let control = executor::ExecContext::default().with_cancellation_probe(&cancel);
+        let error = physical_expr::with_test_context(|eval| cursor.next(&access, control, eval))
+            .unwrap_err();
+        assert_eq!(
+            error.downcast_ref(),
+            Some(&executor::ReadInterruption::Cancelled)
+        );
+    });
+}
+
+#[test]
 fn range_rewrites_preserve_nulls_strict_bounds_and_errors() {
     with_tables(|s| {
         check(

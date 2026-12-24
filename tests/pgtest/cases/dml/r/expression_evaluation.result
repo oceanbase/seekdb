@@ -8,6 +8,11 @@ n
 10
 n
 1
+first_match
+-10
+first_match
+first_match
+-10
 unknown_match	hit	same_values
 NULL	t	t
 joined	last_index

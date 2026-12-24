@@ -25,7 +25,7 @@ mod sort;
 mod memory;
 mod spill;
 pub use memory::{MemoryBudget, MemoryLimit, Reservation};
-pub use query::{execute, QueryBatches, RowBatch, QueryExecution, ResumableReader, OwnedScan};
+pub use query::{execute, QueryBatches, RowBatch, QueryExecution, ResumableReader, OwnedScan, ScanRows};
 pub use access::ScanBounds;
 
 mod reader;

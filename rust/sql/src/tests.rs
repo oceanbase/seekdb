@@ -243,7 +243,7 @@ impl executor::ResumableReader for PointReader {
     fn resume_index(
         &self, _: &executor::MemoryBudget, _: &Self::Storage, _: &Self::Probe, _: &physical_plan::IndexSearch,
         _: &mut dyn FnMut() -> Result<(), Self::Error>,
-    ) -> Result<executor::OwnedScan<Self::Error>, Self::Error> {
+    ) -> Result<executor::ScanRows<Self::Error>, Self::Error> {
         Err(Self::invalid_row())
     }
 }

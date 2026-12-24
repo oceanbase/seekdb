@@ -43,15 +43,6 @@ impl<'a, T, I> Measurements<'a, T, I> {
     }
 }
 
-impl<E> BatchSource for OwnedScan<E> {
-    type Row = Row;
-    type Error = E;
-
-    fn next_batch(&mut self, max: NonZeroUsize) -> Batch<E> {
-        Scan(|| self.next().transpose()).next_batch(max)
-    }
-}
-
 impl JoinState {
     // A parent may stop after any batch. Record only changes since the
     // previous pull, including inner rows rejected by the join condition.
@@ -73,7 +64,7 @@ impl JoinState {
 }
 
 pub(super) struct Join<E> {
-    active: crate::operator::nested_loop::JoinState<OwnedScan<E>>,
+    active: crate::operator::nested_loop::JoinState<ScanRows<E>>,
     inner: Option<inner::Suspended>,
     tests: Option<JoinState>,
 }
@@ -697,7 +688,7 @@ impl<
                 let mut probes = control
                     .metrics
                     .map(|_| crate::operator::ProbeStats::default());
-                let result = state.active.pull(
+                let result = state.active.pull_with(
                     pull!(child, &join.outer),
                     Some(join.outer_slot),
                     probes.as_mut(),
@@ -708,6 +699,7 @@ impl<
                         let search = IndexSearch::Point(key.ok_or_else(R::invalid_row)?.clone());
                         reader.resume_index(memory, &base, &probe, &search, &mut || check())
                     },
+                    |rows, _, max| rows.read(control, max),
                     join.condition.output,
                     |row| {
                         qualify(
@@ -799,7 +791,7 @@ impl<
                     .metrics
                     .filter(|_| matches!(method, JoinMethod::NestedLoop { .. }))
                     .map(|_| crate::operator::ProbeStats::default());
-                let result = state.active.pull(
+                let result = state.active.pull_with(
                     pull!(child, outer),
                     probe,
                     probes.as_mut(),
@@ -811,8 +803,9 @@ impl<
                                 value.as_i64().ok().flatten().ok_or_else(R::invalid_row)?,
                             ),
                         };
-                        inner.probe(reader, table, bounds, memory, left, slots)
+                        inner.probe(reader, table, bounds, memory, left, slots).map(ScanRows::Visible)
                     },
+                    |rows, _, max| rows.read(control, max),
                     condition.output,
                     |row| {
                         qualify(

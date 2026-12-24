@@ -1807,7 +1807,7 @@ fn function_rows(
 mod apply;
 mod state;
 mod source;
-pub use source::{OwnedScan, ResumableReader};
+pub use source::{OwnedScan, ResumableReader, ScanRows};
 use state::OperatorState;
 
 type Row = Vec<ScalarValue>;

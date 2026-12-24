@@ -15,6 +15,29 @@
 use super::*;
 pub type OwnedScan<E> = Box<dyn Iterator<Item = Result<Row, E>> + Send>;
 
+/// A heap lookup can skip an invisible row. Return control to the executor
+/// between candidates so it can check the current fetch's cancellation signal.
+pub enum ScanRows<E> {
+    Visible(OwnedScan<E>),
+    Candidates(Box<dyn Iterator<Item = Result<Option<Row>, E>> + Send>),
+}
+
+impl<E: From<ReadInterruption>> ScanRows<E> {
+    pub(super) fn read(&mut self, control: ExecContext<'_>, max: NonZeroUsize) -> Batch<E> {
+        Scan(|| loop {
+            control.check()?;
+            match self {
+                Self::Visible(rows) => return rows.next().transpose(),
+                Self::Candidates(rows) => match rows.next().transpose()? {
+                    Some(None) => continue,
+                    row => return Ok(row.flatten()),
+                },
+            }
+        })
+        .next_batch(max)
+    }
+}
+
 impl MemoryBudget {
     /// A scoped iterator cannot keep borrowed transaction handles between
     /// commands. Keep the allocation charged until drop, releasing each row's
@@ -46,7 +69,7 @@ pub trait ResumableReader: IndexReader {
         probe: &Self::Probe,
         key: &IndexSearch,
         check: &mut dyn FnMut() -> Result<(), Self::Error>,
-    ) -> Result<OwnedScan<Self::Error>, Self::Error>;
+    ) -> Result<ScanRows<Self::Error>, Self::Error>;
 
     fn resume_scan(
         &self,
@@ -61,7 +84,7 @@ pub trait ResumableReader: IndexReader {
 /// covers the full key space, so a suspended scan can visit its ranges in order.
 #[derive(Default)]
 pub(super) struct Source<E> {
-    pub rows: Option<OwnedScan<E>>,
+    rows: Option<ScanRows<E>>,
     range: usize,
 }
 
@@ -95,7 +118,7 @@ impl<E> Source<E> {
                         else {
                             return Ok(None);
                         };
-                        reader.resume_scan(ctx.memory, table, slots, bounds)?
+                        ScanRows::Visible(reader.resume_scan(ctx.memory, table, slots, bounds)?)
                     }
                     ScanAccess::BitmapProbes { .. } | ScanAccess::BitmapOr(_) => {
                         return Err(R::invalid_row());
@@ -106,13 +129,13 @@ impl<E> Source<E> {
                         else {
                             return Ok(None);
                         };
-                        reader.resume_scan(ctx.memory, table, slots, bounds)?
+                        ScanRows::Visible(reader.resume_scan(ctx.memory, table, slots, bounds)?)
                     }
                     ScanAccess::Table(PrimaryScan::ParallelRanges(ranges)) => {
                         let Some(range) = ranges.get(self.range) else {
                             return Ok(None);
                         };
-                        reader.resume_scan(
+                        ScanRows::Visible(reader.resume_scan(
                             ctx.memory,
                             table,
                             slots,
@@ -120,7 +143,7 @@ impl<E> Source<E> {
                                 first: *range.start(),
                                 last: *range.end(),
                             },
-                        )?
+                        )?)
                     }
                     ScanAccess::Secondary { index, key } => {
                         let base = match slots {
@@ -151,11 +174,7 @@ impl<E> Source<E> {
                 });
             }
             let rows = self.rows.as_mut().unwrap();
-            let batch = Scan(|| {
-                ctx.control.check()?;
-                rows.next().transpose()
-            })
-            .next_batch(max)?;
+            let batch = rows.read(ctx.control, max)?;
             if batch.is_some()
                 || !matches!(access, ScanAccess::Table(PrimaryScan::ParallelRanges(_)))
             {
