@@ -2287,7 +2287,6 @@ SELECT to_char('100'::numeric, 'f"ool\\"999');
 
 -- TO_NUMBER()
 --
-SET lc_numeric = 'C';
 SELECT to_number('-34,338,492', '99G999G999');
  to_number 
 -----------
@@ -2504,7 +2503,6 @@ SELECT to_number('', 'RN');
 ERROR:  invalid input syntax for type numeric: " "
 SELECT to_number(' ', 'RN');
 ERROR:  invalid Roman numeral
-RESET lc_numeric;
 --
 -- Input syntax
 --

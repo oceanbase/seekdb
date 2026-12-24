@@ -28,7 +28,6 @@ fn singleton(block: &Query<'_>) -> bool {
         || block.set.is_some()
         || !block.common_tables.is_empty()
         || block.lock.is_some()
-        || block.output_target.is_some()
     {
         return false;
     }

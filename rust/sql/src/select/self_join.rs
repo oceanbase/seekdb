@@ -579,7 +579,6 @@ fn inline_parameter(q: &mut Query<'_>) {
         return;
     };
     if !child.relations.is_empty()
-        || child.output_target.is_some()
         || !child.warnings.is_empty()
         || !child
             .projection

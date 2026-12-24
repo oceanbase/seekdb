@@ -1,0 +1,51 @@
+--disable_query_log
+CREATE TABLE counters (id int PRIMARY KEY, n int NOT NULL);
+INSERT INTO counters VALUES (1, 10);
+--error 42601
+INSERT IGNORE INTO counters VALUES (2, 20);
+--error 42601
+REPLACE INTO counters VALUES (1, 90);
+--error 42601
+INSERT INTO counters VALUES (1, 80) ON DUPLICATE KEY UPDATE n = VALUES(n);
+--error 42601
+UPDATE counters SET n = 0 LIMIT 1;
+--error 42601
+DELETE FROM counters ORDER BY id LIMIT 1;
+--error 42601
+LOAD DATA INFILE 'input' INTO TABLE counters;
+--error 42601
+SELECT n INTO OUTFILE 'output' FROM counters;
+--error 42601
+SELECT n INTO @result FROM counters;
+--error 42601
+PREPARE change FROM 'UPDATE counters SET n=?';
+SELECT id, n FROM counters ORDER BY id;
+
+BEGIN;
+SAVEPOINT before_error;
+--error 42601
+SET @@session.autocommit=1;
+--error 25P02
+SELECT 1;
+ROLLBACK TO before_error;
+PREPARE change(int, int) AS
+    INSERT INTO counters VALUES ($1, $2)
+    ON CONFLICT (id) DO UPDATE SET n = counters.n + excluded.n
+    RETURNING id, n;
+EXECUTE change(1, 3);
+EXECUTE change(2, 20);
+DEALLOCATE change;
+SELECT id, n INTO TEMP TABLE snapshot FROM counters;
+SELECT * FROM snapshot ORDER BY id LIMIT 1 OFFSET 1;
+ROLLBACK;
+SELECT id, n FROM counters ORDER BY id;
+DROP TABLE counters;
+
+--error 42601
+SELECT * FROM TABLE(GENERATOR(2));
+--error 42601
+SELECT [1,2];
+--error 42601
+SELECT MATCH(body) AGAINST ('word') FROM items;
+SELECT * FROM generate_series(1,3) AS g(n) ORDER BY n;
+SELECT n FROM unnest(ARRAY[5,3]) AS u(n) ORDER BY n;

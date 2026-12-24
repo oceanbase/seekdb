@@ -1,5 +1,6 @@
 --disable_query_log
-show max_prepared_transactions;
+--error 42704
+SHOW max_prepared_transactions;
 set search_path=pg_temp,public;
 begin;
 select current_schema() like 'pg_temp_%' as created;

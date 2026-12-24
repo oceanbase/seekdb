@@ -141,11 +141,6 @@ pub trait CatalogSnapshot {
         self.read_tables(names)
     }
 
-    /// Translates the source request against this snapshot. Unsupported inputs can use the host resolver.
-    fn generate_hybrid_query(&self, _source: &parser::Node) -> Option<Vec<u8>> {
-        None
-    }
-
     fn identifier_names_equal(&self, left: &[u8], right: &[u8]) -> bool {
         left.eq_ignore_ascii_case(right)
     }

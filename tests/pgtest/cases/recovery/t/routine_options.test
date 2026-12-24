@@ -1,0 +1,18 @@
+--disable_query_log
+CREATE FUNCTION persisted(text) RETURNS text AS $$ SELECT current_setting($1) $$ LANGUAGE SQL SET work_mem='1MB';
+ALTER FUNCTION persisted(text) SET work_mem='2MB';
+BEGIN;
+ALTER FUNCTION persisted(text) RESET ALL;
+ROLLBACK;
+--connect (second,,,,test)
+SET work_mem='8MB';
+SELECT persisted('work_mem') AS inside, current_setting('work_mem') AS outside;
+--switch default
+SELECT persisted('work_mem') AS inside, current_setting('work_mem') AS outside;
+--kill
+--start
+SELECT persisted('work_mem') AS inside, current_setting('work_mem') AS outside;
+ALTER FUNCTION persisted(text) RESET ALL;
+SELECT persisted('work_mem') AS inside, current_setting('work_mem') AS outside;
+DROP FUNCTION persisted(text);
+--enable_query_log

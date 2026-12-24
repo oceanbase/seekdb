@@ -98,7 +98,7 @@ impl Resolver<'_, '_> {
             || row.prosqlbody.is_some()
             || row.prolang != Oid(12)
             || row.proretset != i64::from(routine(row.oid).is_some_and(Routine::returns_set))
-            || row.pronamespace != PG_CATALOG
+            || row.pronamespace != crate::bootstrap::builtin_namespace(row.oid)
         {
             return Err(Error::InvalidCatalog);
         }

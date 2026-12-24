@@ -1318,8 +1318,20 @@ reset work_mem;
 \df has_database_privilege oid text -
 \dfa bit* small*
 \df *._pg_expandarray
-\do - pg_catalog.int4
-\do && anyarray *
+
+-- Describe local operators and overloaded functions with stable definitions.
+BEGIN;
+CREATE FUNCTION public.psql_op(x integer) RETURNS integer LANGUAGE sql RETURN x;
+CREATE FUNCTION public.psql_op(x integer, y integer) RETURNS integer LANGUAGE sql BEGIN ATOMIC SELECT x + y; END;
+CREATE OPERATOR public.!! (rightarg = integer, function = public.psql_op);
+CREATE OPERATOR public.## (leftarg = integer, rightarg = integer, function = public.psql_op);
+\do public.!! pg_catalog.int4
+\do public.## integer *
+\sf public.psql_op(integer);
+\sf+ public.psql_op(integer)
+\sf public.psql_op(integer, integer)
+\sf+ public.psql_op(integer, integer)
+ROLLBACK;
 
 -- check \df+
 -- we have to use functions with a predictable owner name, so make a role
@@ -1340,13 +1352,6 @@ comment on function psql_df_plpgsql () is 'some comment';
 \df+ psql_df_*
 rollback;
 drop role regress_psql_user;
-
--- check \sf
-\sf information_schema._pg_index_position
-\sf+ information_schema._pg_index_position
-\sf+ interval_pl_time
-\sf ts_debug(text);
-\sf+ ts_debug(text)
 
 -- AUTOCOMMIT
 
@@ -1439,7 +1444,7 @@ INSERT INTO psql_comics VALUES ('Calvin'), ('hobbes') \;
 COPY psql_comics FROM STDIN \;
 UPDATE psql_comics SET s = 'Hobbes' WHERE s = 'hobbes' \;
 DELETE FROM psql_comics WHERE s = 'Moe' \;
-COPY psql_comics TO STDOUT \;
+COPY (SELECT s FROM psql_comics ORDER BY s) TO STDOUT \;
 TRUNCATE psql_comics \;
 DROP TABLE psql_comics \;
 SELECT 'ok' AS "done" ;

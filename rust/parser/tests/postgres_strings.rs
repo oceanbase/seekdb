@@ -12,7 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use parser::{parse, scan_sql, split_sql, NodeKind, ParseMode, ScanOptions, SqlMode, StackBounds};
+use parser::{parse, split_sql, NodeKind, ParseMode, SqlMode, StackBounds};
 
 fn bounds() -> StackBounds {
     StackBounds {
@@ -23,25 +23,9 @@ fn bounds() -> StackBounds {
 
 fn postgres() -> SqlMode {
     SqlMode {
-        postgres: true,
-        ansi_quotes: true,
         no_backslash_escapes: true,
         ..SqlMode::default()
     }
-}
-
-fn scan(sql: &[u8]) -> parser::ScanResult {
-    scan_sql(
-        sql,
-        ScanOptions {
-            mode: postgres(),
-            parameterize: true,
-            filter_hints: false,
-            format: false,
-            batch_statement: true,
-            preserve_case: true,
-        },
-    )
 }
 
 #[test]
@@ -54,7 +38,7 @@ fn dollar_quoted_sources_survive_parsing_and_splitting() {
     assert_eq!(parsed.root().kind(), NodeKind::PgDo);
     assert_eq!(parsed.root().as_text(), body.as_bytes());
     assert_eq!(parsed.parameters(), 0);
-    let span = parsed.original_span(parsed.root());
+    let span = parsed.root().span();
     assert_eq!(&command[span.start..span.end], quoted);
 
     let function = format!("CREATE FUNCTION f(int) RETURNS void AS {quoted} LANGUAGE plpgsql;");
@@ -74,11 +58,6 @@ fn dollar_quoted_sources_survive_parsing_and_splitting() {
             batch.len()
         ]
     );
-    let result = scan(batch.as_bytes());
-    assert_eq!(result.error, "");
-    assert_eq!(result.sql, b"DO LANGUAGE plpgsql ?");
-    assert_eq!(result.literal_text, body.as_bytes());
-    assert_eq!(result.literals.len(), 1);
 }
 
 #[test]
@@ -95,7 +74,7 @@ fn dollar_delimiters_are_exact_and_distinct_from_parameters_and_identifiers() {
     }
     let sql = b"SELECT $1, $a$$4$a$, col$x$, $2, $1";
     let parsed = parse(sql, postgres(), ParseMode::Sql, bounds()).unwrap();
-    assert!(parsed.has_ordinal_parameters());
+    assert_eq!(parsed.first_unbound_parameter(0), Some((1, 7)));
     assert_eq!(parsed.parameters(), 2);
     for sql in [
         "$1$abc$1$",
@@ -114,16 +93,15 @@ fn dollar_delimiters_are_exact_and_distinct_from_parameters_and_identifiers() {
         .err()
         .unwrap();
     assert_eq!(error.diagnostic.span.start, 3);
-    assert!(!scan(malformed).error.is_empty());
     assert!(split_sql(malformed, postgres(), false, bounds()).failed);
-    let mysql = parse(
+    let default_mode = parse(
         b"$x$abc$x$",
         SqlMode::default(),
         ParseMode::Expression,
         bounds(),
     )
     .unwrap();
-    assert!(mysql.root().column_path().is_some());
+    assert_eq!(default_mode.root().literal().unwrap().text, b"abc");
 }
 
 #[test]
@@ -150,19 +128,15 @@ fn escape_strings_decode_postgres_bytes_and_unicode_once() {
             expected.as_bytes(),
             "{sql}"
         );
-        let result = scan(sql.as_bytes());
-        assert_eq!(result.error, "", "{sql}");
-        assert_eq!(result.sql, b"?", "{sql}");
-        assert_eq!(result.literal_text, expected.as_bytes(), "{sql}");
     }
-    let mysql = parse(
+    let default_mode = parse(
         br"'\041\Z\%\_'",
         SqlMode::default(),
         ParseMode::Expression,
         bounds(),
     )
     .unwrap();
-    assert_eq!(mysql.root().literal().unwrap().text, b"\x0041\x1a\\%\\_");
+    assert_eq!(default_mode.root().literal().unwrap().text, b"\x0041\x1a\\%\\_");
 }
 
 #[test]
@@ -178,9 +152,6 @@ fn escape_strings_protect_quotes_comments_and_statement_boundaries() {
     let split = split_sql(&batch, postgres(), false, bounds());
     assert!(!split.failed);
     assert_eq!(split.ends, [command.len(), batch.len()]);
-    let result = scan(&batch);
-    assert_eq!(result.sql, b"DO ?");
-    assert_eq!(result.literal_text, parsed.root().as_text());
 }
 
 #[test]
@@ -208,7 +179,6 @@ fn invalid_escapes_cannot_fall_back_to_a_type_cast() {
             parse(statement.as_bytes(), postgres(), ParseMode::Sql, bounds()).is_err(),
             "{sql}"
         );
-        assert!(!scan(statement.as_bytes()).error.is_empty(), "{sql}");
     }
     for sql in ["SELECT E'a' 'b'", "SELECT E'a' E'b'", "SELECT $$a$$ $$b$$"] {
         assert!(

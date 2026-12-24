@@ -190,20 +190,6 @@ fn relation_exists(
     Ok(())
 }
 
-/// `IF [NOT] EXISTS` suppresses only the expected object error, never
-/// storage, permission or constraint failures from the same operation.
-fn conditional<T>(
-    result: error::Result<T>,
-    enabled: bool,
-    expected: impl FnOnce(&catalog::Error) -> bool,
-) -> error::Result<()> {
-    match result {
-        Ok(_) => Ok(()),
-        Err(error) if enabled && error.downcast_ref().is_some_and(expected) => Ok(()),
-        Err(error) => Err(error),
-    }
-}
-
 impl Session {
     pub(super) fn ddl<'s>(
         &mut self,
@@ -290,9 +276,7 @@ impl Session {
         } else {
             None
         };
-        let concurrent_index = matches!(&command, DdlStatement::CreateIndex(i) if i.concurrently)
-            || matches!(&command, DdlStatement::ReindexRelation { concurrently: true, .. });
-        let implicit = self.active.is_none() && (self.autocommit() || database_command || tablespace_command.is_some() || concurrent_index);
+        let implicit = self.active.is_none();
         if self.active.is_none() {
             self.active = Some(self.begin_transaction(false)?);
         }
@@ -328,7 +312,7 @@ impl Session {
             if !implicit {
                 self.database_renames.extend(rename);
             }
-            self.publish_settings(settings);
+            self.publish_settings(settings)?;
         }
         let (reply, build) = result.map_err(|error| parsed.locate(error))?;
         if let Some(id) = build {
@@ -615,7 +599,7 @@ impl Session {
                     catalog::PrivilegeChange::Revoke { option_only: syntax.grant_option, cascade: syntax.cascade, grantor }
                 };
                 let tag = if syntax.grant { "GRANT" } else { "REVOKE" };
-                let grantees = &syntax.grantees;
+                let grantees = &syntax.grantees.into_iter().map(|role| self.role_name(role)).collect::<Vec<_>>();
                 match syntax.target {
                     parser::GrantTarget::Relations { sequence, schemas, names: targets } => {
                         let mut names = Vec::new();
@@ -807,13 +791,8 @@ impl Session {
                 }
                 "DROP TABLESPACE"
             }
-            CreateDatabase {
-                name,
-                if_not_exists,
-            } => {
-                conditional(ddl.create_database(name), if_not_exists, |e| {
-                    matches!(e, catalog::Error::DatabaseExists)
-                })?;
+            CreateDatabase { name } => {
+                ddl.create_database(name)?;
                 "CREATE DATABASE"
             }
             DropDatabase { name, if_exists, .. } => {
@@ -1440,10 +1419,6 @@ impl Session {
                 };
                 let build = self.create_index(ddl, index, kind, notices)?;
                 return Ok((super::Reply::Command("CREATE INDEX", None), build));
-            }
-            DropIndex { table, name } => {
-                ddl.drop_index(self.lookup_name(tx, table)?, name)?;
-                "DROP INDEX"
             }
             DropRelations {
                 concurrently,

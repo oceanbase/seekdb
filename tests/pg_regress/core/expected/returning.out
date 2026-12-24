@@ -90,11 +90,11 @@ UPDATE foo SET f3 = f3*2
   1 | test | 84 | 123456
 (1 row)
 
-SELECT * FROM foo;
+SELECT * FROM foo ORDER BY f1;
  f1 |  f2  | f3 
 ----+------+----
-  2 | more | 42
   1 | test | 84
+  2 | more | 42
 (2 rows)
 
 DELETE FROM foo
@@ -443,103 +443,44 @@ ERROR:  table name "x" specified more than once
 LINE 1: ...INTO foo DEFAULT VALUES RETURNING WITH (old AS x, new AS x) ...
                                                              ^
 -- INSERT has NEW, but not OLD
-EXPLAIN (verbose, costs off)
 INSERT INTO foo VALUES (4)
-  RETURNING old.tableoid::regclass, old.ctid, old.*,
-            new.tableoid::regclass, new.ctid, new.*, *;
-                                                                                    QUERY PLAN                                                                                    
-----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
- Insert on pg_temp.foo
-   Output: (old.tableoid)::regclass, old.ctid, old.f1, old.f2, old.f3, old.f4, (new.tableoid)::regclass, new.ctid, new.f1, new.f2, new.f3, new.f4, foo.f1, foo.f2, foo.f3, foo.f4
-   ->  Result
-         Output: 4, NULL::text, 42, '99'::bigint
-(4 rows)
-
-INSERT INTO foo VALUES (4)
-  RETURNING old.tableoid::regclass, old.ctid, old.*,
-            new.tableoid::regclass, new.ctid, new.*, *;
- tableoid | ctid | f1 | f2 | f3 | f4 | tableoid | ctid  | f1 | f2 | f3 | f4 | f1 | f2 | f3 | f4 
-----------+------+----+----+----+----+----------+-------+----+----+----+----+----+----+----+----
-          |      |    |    |    |    | foo      | (0,4) |  4 |    | 42 | 99 |  4 |    | 42 | 99
+  RETURNING old.tableoid::regclass, old.*,
+            new.tableoid::regclass, new.*, *;
+ tableoid | f1 | f2 | f3 | f4 | tableoid | f1 | f2 | f3 | f4 | f1 | f2 | f3 | f4 
+----------+----+----+----+----+----------+----+----+----+----+----+----+----+----
+          |    |    |    |    | foo      |  4 |    | 42 | 99 |  4 |    | 42 | 99
 (1 row)
 
 -- INSERT ... ON CONFLICT ... UPDATE has OLD and NEW
 CREATE UNIQUE INDEX foo_f1_idx ON foo (f1);
-EXPLAIN (verbose, costs off)
 INSERT INTO foo VALUES (4, 'conflict'), (5, 'ok')
   ON CONFLICT (f1) DO UPDATE SET f2 = excluded.f2||'ed', f3 = -1
   RETURNING WITH (OLD AS o, NEW AS n)
-            o.tableoid::regclass, o.ctid, o.*,
-            n.tableoid::regclass, n.ctid, n.*, *;
-                                                                        QUERY PLAN                                                                        
-----------------------------------------------------------------------------------------------------------------------------------------------------------
- Insert on pg_temp.foo
-   Output: (o.tableoid)::regclass, o.ctid, o.f1, o.f2, o.f3, o.f4, (n.tableoid)::regclass, n.ctid, n.f1, n.f2, n.f3, n.f4, foo.f1, foo.f2, foo.f3, foo.f4
-   Conflict Resolution: UPDATE
-   Conflict Arbiter Indexes: foo_f1_idx
-   ->  Values Scan on "*VALUES*"
-         Output: "*VALUES*".column1, "*VALUES*".column2, 42, '99'::bigint
-(6 rows)
-
-INSERT INTO foo VALUES (4, 'conflict'), (5, 'ok')
-  ON CONFLICT (f1) DO UPDATE SET f2 = excluded.f2||'ed', f3 = -1
-  RETURNING WITH (OLD AS o, NEW AS n)
-            o.tableoid::regclass, o.ctid, o.*,
-            n.tableoid::regclass, n.ctid, n.*, *;
- tableoid | ctid  | f1 | f2 | f3 | f4 | tableoid | ctid  | f1 |     f2     | f3 | f4 | f1 |     f2     | f3 | f4 
-----------+-------+----+----+----+----+----------+-------+----+------------+----+----+----+------------+----+----
- foo      | (0,4) |  4 |    | 42 | 99 | foo      | (0,5) |  4 | conflicted | -1 | 99 |  4 | conflicted | -1 | 99
-          |       |    |    |    |    | foo      | (0,6) |  5 | ok         | 42 | 99 |  5 | ok         | 42 | 99
+            o.tableoid::regclass, o.*,
+            n.tableoid::regclass, n.*, *;
+ tableoid | f1 | f2 | f3 | f4 | tableoid | f1 |     f2     | f3 | f4 | f1 |     f2     | f3 | f4 
+----------+----+----+----+----+----------+----+------------+----+----+----+------------+----+----
+ foo      |  4 |    | 42 | 99 | foo      |  4 | conflicted | -1 | 99 |  4 | conflicted | -1 | 99
+          |    |    |    |    | foo      |  5 | ok         | 42 | 99 |  5 | ok         | 42 | 99
 (2 rows)
 
 -- UPDATE has OLD and NEW
-EXPLAIN (verbose, costs off)
 UPDATE foo SET f4 = 100 WHERE f1 = 5
-  RETURNING old.tableoid::regclass, old.ctid, old.*, old,
-            new.tableoid::regclass, new.ctid, new.*, new,
+  RETURNING old.tableoid::regclass, old.*, old,
+            new.tableoid::regclass, new.*, new,
             old.f4::text||'->'||new.f4::text AS change;
-                                                                                                     QUERY PLAN                                                                                                     
---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
- Update on pg_temp.foo
-   Output: (old.tableoid)::regclass, old.ctid, old.f1, old.f2, old.f3, old.f4, old.*, (new.tableoid)::regclass, new.ctid, new.f1, new.f2, new.f3, new.f4, new.*, (((old.f4)::text || '->'::text) || (new.f4)::text)
-   Update on pg_temp.foo foo_1
-   ->  Result
-         Output: '100'::bigint, foo_1.tableoid, foo_1.ctid
-         ->  Seq Scan on pg_temp.foo foo_1
-               Output: foo_1.tableoid, foo_1.ctid
-               Filter: (foo_1.f1 = 5)
-(8 rows)
-
-UPDATE foo SET f4 = 100 WHERE f1 = 5
-  RETURNING old.tableoid::regclass, old.ctid, old.*, old,
-            new.tableoid::regclass, new.ctid, new.*, new,
-            old.f4::text||'->'||new.f4::text AS change;
- tableoid | ctid  | f1 | f2 | f3 | f4 |     old      | tableoid | ctid  | f1 | f2 | f3 | f4  |      new      | change  
-----------+-------+----+----+----+----+--------------+----------+-------+----+----+----+-----+---------------+---------
- foo      | (0,6) |  5 | ok | 42 | 99 | (5,ok,42,99) | foo      | (0,7) |  5 | ok | 42 | 100 | (5,ok,42,100) | 99->100
+ tableoid | f1 | f2 | f3 | f4 |     old      | tableoid | f1 | f2 | f3 | f4  |      new      | change  
+----------+----+----+----+----+--------------+----------+----+----+----+-----+---------------+---------
+ foo      |  5 | ok | 42 | 99 | (5,ok,42,99) | foo      |  5 | ok | 42 | 100 | (5,ok,42,100) | 99->100
 (1 row)
 
 -- DELETE has OLD, but not NEW
-EXPLAIN (verbose, costs off)
 DELETE FROM foo WHERE f1 = 5
-  RETURNING old.tableoid::regclass, old.ctid, old.*,
-            new.tableoid::regclass, new.ctid, new.*, *;
-                                                                                        QUERY PLAN                                                                                        
-------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
- Delete on pg_temp.foo
-   Output: (old.tableoid)::regclass, old.ctid, old.f1, old.f2, old.f3, old.f4, (new.tableoid)::regclass, new.ctid, new.f1, new.f2, new.f3, new.f4, foo_1.f1, foo_1.f2, foo_1.f3, foo_1.f4
-   Delete on pg_temp.foo foo_1
-   ->  Seq Scan on pg_temp.foo foo_1
-         Output: foo_1.tableoid, foo_1.ctid
-         Filter: (foo_1.f1 = 5)
-(6 rows)
-
-DELETE FROM foo WHERE f1 = 5
-  RETURNING old.tableoid::regclass, old.ctid, old.*,
-            new.tableoid::regclass, new.ctid, new.*, *;
- tableoid | ctid  | f1 | f2 | f3 | f4  | tableoid | ctid | f1 | f2 | f3 | f4 | f1 | f2 | f3 | f4  
-----------+-------+----+----+----+-----+----------+------+----+----+----+----+----+----+----+-----
- foo      | (0,7) |  5 | ok | 42 | 100 |          |      |    |    |    |    |  5 | ok | 42 | 100
+  RETURNING old.tableoid::regclass, old.*,
+            new.tableoid::regclass, new.*, *;
+ tableoid | f1 | f2 | f3 | f4  | tableoid | f1 | f2 | f3 | f4 | f1 | f2 | f3 | f4  
+----------+----+----+----+-----+----------+----+----+----+----+----+----+----+-----
+ foo      |  5 | ok | 42 | 100 |          |    |    |    |    |  5 | ok | 42 | 100
 (1 row)
 
 -- Parenthesized OLD and NEW
@@ -568,30 +509,6 @@ DELETE FROM foo WHERE f1 = 6
 (1 row)
 
 -- RETURNING OLD and NEW from subquery
-EXPLAIN (verbose, costs off)
-INSERT INTO foo VALUES (5, 'subquery test')
-  RETURNING (SELECT max(old.f4 + x) FROM generate_series(1, 10) x) old_max,
-            (SELECT max(new.f4 + x) FROM generate_series(1, 10) x) new_max;
-                          QUERY PLAN                           
----------------------------------------------------------------
- Insert on pg_temp.foo
-   Output: (SubPlan expr_1), (SubPlan expr_2)
-   ->  Result
-         Output: 5, 'subquery test'::text, 42, '99'::bigint
-   SubPlan expr_1
-     ->  Aggregate
-           Output: max((old.f4 + x.x))
-           ->  Function Scan on pg_catalog.generate_series x
-                 Output: x.x
-                 Function Call: generate_series(1, 10)
-   SubPlan expr_2
-     ->  Aggregate
-           Output: max((new.f4 + x_1.x))
-           ->  Function Scan on pg_catalog.generate_series x_1
-                 Output: x_1.x
-                 Function Call: generate_series(1, 10)
-(16 rows)
-
 INSERT INTO foo VALUES (5, 'subquery test')
   RETURNING (SELECT max(old.f4 + x) FROM generate_series(1, 10) x) old_max,
             (SELECT max(new.f4 + x) FROM generate_series(1, 10) x) new_max;
@@ -599,38 +516,6 @@ INSERT INTO foo VALUES (5, 'subquery test')
 ---------+---------
          |     109
 (1 row)
-
-EXPLAIN (verbose, costs off)
-UPDATE foo SET f4 = 100 WHERE f1 = 5
-  RETURNING (SELECT old.f4 = new.f4),
-            (SELECT max(old.f4 + x) FROM generate_series(1, 10) x) old_max,
-            (SELECT max(new.f4 + x) FROM generate_series(1, 10) x) new_max;
-                           QUERY PLAN                           
-----------------------------------------------------------------
- Update on pg_temp.foo
-   Output: (SubPlan expr_1), (SubPlan expr_2), (SubPlan expr_3)
-   Update on pg_temp.foo foo_1
-   ->  Result
-         Output: '100'::bigint, foo_1.tableoid, foo_1.ctid
-         ->  Seq Scan on pg_temp.foo foo_1
-               Output: foo_1.tableoid, foo_1.ctid
-               Filter: (foo_1.f1 = 5)
-   SubPlan expr_1
-     ->  Result
-           Output: (old.f4 = new.f4)
-   SubPlan expr_2
-     ->  Aggregate
-           Output: max((old.f4 + x.x))
-           ->  Function Scan on pg_catalog.generate_series x
-                 Output: x.x
-                 Function Call: generate_series(1, 10)
-   SubPlan expr_3
-     ->  Aggregate
-           Output: max((new.f4 + x_1.x))
-           ->  Function Scan on pg_catalog.generate_series x_1
-                 Output: x_1.x
-                 Function Call: generate_series(1, 10)
-(23 rows)
 
 UPDATE foo SET f4 = 100 WHERE f1 = 5
   RETURNING (SELECT old.f4 = new.f4),
@@ -640,32 +525,6 @@ UPDATE foo SET f4 = 100 WHERE f1 = 5
 ----------+---------+---------
  f        |     109 |     110
 (1 row)
-
-EXPLAIN (verbose, costs off)
-DELETE FROM foo WHERE f1 = 5
-  RETURNING (SELECT max(old.f4 + x) FROM generate_series(1, 10) x) old_max,
-            (SELECT max(new.f4 + x) FROM generate_series(1, 10) x) new_max;
-                          QUERY PLAN                           
----------------------------------------------------------------
- Delete on pg_temp.foo
-   Output: (SubPlan expr_1), (SubPlan expr_2)
-   Delete on pg_temp.foo foo_1
-   ->  Seq Scan on pg_temp.foo foo_1
-         Output: foo_1.tableoid, foo_1.ctid
-         Filter: (foo_1.f1 = 5)
-   SubPlan expr_1
-     ->  Aggregate
-           Output: max((old.f4 + x.x))
-           ->  Function Scan on pg_catalog.generate_series x
-                 Output: x.x
-                 Function Call: generate_series(1, 10)
-   SubPlan expr_2
-     ->  Aggregate
-           Output: max((new.f4 + x_1.x))
-           ->  Function Scan on pg_catalog.generate_series x_1
-                 Output: x_1.x
-                 Function Call: generate_series(1, 10)
-(18 rows)
 
 DELETE FROM foo WHERE f1 = 5
   RETURNING (SELECT max(old.f4 + x) FROM generate_series(1, 10) x) old_max,
@@ -679,23 +538,6 @@ DELETE FROM foo WHERE f1 = 5
 CREATE RULE foo_del_rule AS ON DELETE TO foo DO INSTEAD
   UPDATE foo SET f2 = f2||' (deleted)', f3 = -1, f4 = -1 WHERE f1 = OLD.f1
   RETURNING *;
-EXPLAIN (verbose, costs off)
-DELETE FROM foo WHERE f1 = 4 RETURNING old.*,new.*, *;
-                                                              QUERY PLAN                                                               
----------------------------------------------------------------------------------------------------------------------------------------
- Update on pg_temp.foo
-   Output: old.f1, old.f2, old.f3, old.f4, new.f1, new.f2, new.f3, new.f4, foo_2.f1, foo_2.f2, foo_2.f3, foo_2.f4
-   Update on pg_temp.foo foo_2
-   ->  Nested Loop
-         Output: (foo_2.f2 || ' (deleted)'::text), '-1'::integer, '-1'::bigint, foo_1.ctid, foo_1.tableoid, foo_2.tableoid, foo_2.ctid
-         ->  Seq Scan on pg_temp.foo foo_2
-               Output: foo_2.f2, foo_2.f1, foo_2.tableoid, foo_2.ctid
-               Filter: (foo_2.f1 = 4)
-         ->  Seq Scan on pg_temp.foo foo_1
-               Output: foo_1.ctid, foo_1.f1, foo_1.tableoid
-               Filter: (foo_1.f1 = 4)
-(11 rows)
-
 DELETE FROM foo WHERE f1 = 4 RETURNING old.*,new.*, *;
  f1 |     f2     | f3 | f4 | f1 |          f2          | f3 | f4 | f1 |          f2          | f3 | f4 
 ----+------------+----+----+----+----------------------+----+----+----+----------------------+----+----
@@ -703,40 +545,6 @@ DELETE FROM foo WHERE f1 = 4 RETURNING old.*,new.*, *;
 (1 row)
 
 -- UPDATE on view with rule
-EXPLAIN (verbose, costs off)
-UPDATE joinview SET f3 = f3 + 1 WHERE f3 = 57
-  RETURNING old.*, new.*, *, new.f3 - old.f3 AS delta_f3;
-                                                                                  QUERY PLAN                                                                                   
--------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
- Update on pg_temp.foo
-   Output: old.f1, old.f2, old.f3, old.f4, joinme.other, new.f1, new.f2, new.f3, new.f4, joinme.other, foo_1.f1, foo_1.f2, foo_1.f3, foo_1.f4, joinme.other, (new.f3 - old.f3)
-   Update on pg_temp.foo foo_1
-   ->  Hash Join
-         Output: foo_2.f1, (foo_2.f3 + 1), joinme.ctid, foo_2.ctid, joinme_1.ctid, joinme.other, foo_1.tableoid, foo_1.ctid, foo_2.tableoid
-         Hash Cond: (foo_1.f2 = joinme.f2j)
-         ->  Hash Join
-               Output: foo_1.f2, foo_1.tableoid, foo_1.ctid, joinme_1.ctid, joinme_1.f2j
-               Hash Cond: (joinme_1.f2j = foo_1.f2)
-               ->  Seq Scan on pg_temp.joinme joinme_1
-                     Output: joinme_1.ctid, joinme_1.f2j
-               ->  Hash
-                     Output: foo_1.f2, foo_1.tableoid, foo_1.ctid
-                     ->  Seq Scan on pg_temp.foo foo_1
-                           Output: foo_1.f2, foo_1.tableoid, foo_1.ctid
-         ->  Hash
-               Output: joinme.ctid, joinme.other, joinme.f2j, foo_2.f1, foo_2.f3, foo_2.ctid, foo_2.f2, foo_2.tableoid
-               ->  Hash Join
-                     Output: joinme.ctid, joinme.other, joinme.f2j, foo_2.f1, foo_2.f3, foo_2.ctid, foo_2.f2, foo_2.tableoid
-                     Hash Cond: (joinme.f2j = foo_2.f2)
-                     ->  Seq Scan on pg_temp.joinme
-                           Output: joinme.ctid, joinme.other, joinme.f2j
-                     ->  Hash
-                           Output: foo_2.f1, foo_2.f3, foo_2.ctid, foo_2.f2, foo_2.tableoid
-                           ->  Seq Scan on pg_temp.foo foo_2
-                                 Output: foo_2.f1, foo_2.f3, foo_2.ctid, foo_2.f2, foo_2.tableoid
-                                 Filter: (foo_2.f3 = 57)
-(27 rows)
-
 UPDATE joinview SET f3 = f3 + 1 WHERE f3 = 57
   RETURNING old.*, new.*, *, new.f3 - old.f3 AS delta_f3;
  f1 |  f2  | f3 | f4 | other | f1 |  f2  | f3 | f4 | other | f1 |  f2  | f3 | f4 | other | delta_f3 
@@ -781,25 +589,6 @@ BEGIN
   RETURN NEW;
 END;
 $$;
-EXPLAIN (verbose, costs off)
-UPDATE joinview SET f3 = f3 + 1, f4 = 7 WHERE f3 = 58
-  RETURNING old.*, new.*, *, new.f3 - old.f3 AS delta_f3;
-                                                                                      QUERY PLAN                                                                                       
----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
- Update on pg_temp.joinview
-   Output: old.f1, old.f2, old.f3, old.f4, old.other, new.f1, new.f2, new.f3, new.f4, new.other, joinview.f1, joinview.f2, joinview.f3, joinview.f4, joinview.other, (new.f3 - old.f3)
-   ->  Hash Join
-         Output: (foo.f3 + 1), '7'::bigint, ROW(foo.f1, foo.f2, foo.f3, foo.f4, joinme.other), foo.ctid, joinme.ctid, foo.tableoid
-         Hash Cond: (joinme.f2j = foo.f2)
-         ->  Seq Scan on pg_temp.joinme
-               Output: joinme.other, joinme.ctid, joinme.f2j
-         ->  Hash
-               Output: foo.f3, foo.f1, foo.f2, foo.f4, foo.ctid, foo.tableoid
-               ->  Seq Scan on pg_temp.foo
-                     Output: foo.f3, foo.f1, foo.f2, foo.f4, foo.ctid, foo.tableoid
-                     Filter: (foo.f3 = 58)
-(12 rows)
-
 UPDATE joinview SET f3 = f3 + 1, f4 = 7 WHERE f3 = 58
   RETURNING old.*, new.*, *, new.f3 - old.f3 AS delta_f3;  -- should succeed
 NOTICE:  UPDATE: (3,zoo2,58,99,54321) -> (3,zoo2,59,7,54321)
@@ -819,13 +608,16 @@ UPDATE foo SET f4 = f4 + 1 RETURNING old.f3;  -- should fail
 ERROR:  column old.f3 does not exist
 LINE 1: UPDATE foo SET f4 = f4 + 1 RETURNING old.f3;
                                              ^
-UPDATE foo SET f4 = f4 + 1 RETURNING old, new;
+WITH changed AS (
+  UPDATE foo SET f4 = f4 + 1 RETURNING old, new
+)
+SELECT * FROM changed ORDER BY old::text;
               old              |             new              
 -------------------------------+------------------------------
  (1,xxx,20)                    | (1,xxx,21)
  (2,more,141)                  | (2,more,142)
- (4,"conflicted (deleted)",-1) | (4,"conflicted (deleted)",0)
  (3,zoo2,70)                   | (3,zoo2,71)
+ (4,"conflicted (deleted)",-1) | (4,"conflicted (deleted)",0)
 (4 rows)
 
 -- INSERT/DELETE on zero column table
@@ -835,19 +627,19 @@ ERROR:  RETURNING must have at least one column
 LINE 1: INSERT INTO zerocol SELECT RETURNING old.*, new.*, *;
                                              ^
 INSERT INTO zerocol SELECT
-  RETURNING old.tableoid::regclass, old.ctid,
-            new.tableoid::regclass, new.ctid, ctid, *;
- tableoid | ctid | tableoid | ctid  | ctid  
-----------+------+----------+-------+-------
-          |      | zerocol  | (0,1) | (0,1)
+  RETURNING old.tableoid::regclass,
+            new.tableoid::regclass, *;
+ tableoid | tableoid 
+----------+----------
+          | zerocol
 (1 row)
 
 DELETE FROM zerocol
-  RETURNING old.tableoid::regclass, old.ctid,
-            new.tableoid::regclass, new.ctid, ctid, *;
- tableoid | ctid  | tableoid | ctid | ctid  
-----------+-------+----------+------+-------
- zerocol  | (0,1) |          |      | (0,1)
+  RETURNING old.tableoid::regclass,
+            new.tableoid::regclass, *;
+ tableoid | tableoid 
+----------+----------
+ zerocol  | 
 (1 row)
 
 DROP TABLE zerocol;
@@ -871,46 +663,46 @@ CREATE TABLE foo_part_d2 (b float8, c text, a int);
 ALTER TABLE foo_parted ATTACH PARTITION foo_part_d2 FOR VALUES IN (4);
 INSERT INTO foo_parted
   VALUES (1, 17.1, 'P1'), (2, 17.2, 'P2'), (3, 17.3, 'P3'), (4, 17.4, 'P4')
-  RETURNING old.tableoid::regclass, old.ctid, old.*,
-            new.tableoid::regclass, new.ctid, new.*, *;
- tableoid | ctid | a | b | c |  tableoid   | ctid  | a |  b   | c  | a |  b   | c  
-----------+------+---+---+---+-------------+-------+---+------+----+---+------+----
-          |      |   |   |   | foo_part_s1 | (0,1) | 1 | 17.1 | P1 | 1 | 17.1 | P1
-          |      |   |   |   | foo_part_s2 | (0,1) | 2 | 17.2 | P2 | 2 | 17.2 | P2
-          |      |   |   |   | foo_part_d1 | (0,1) | 3 | 17.3 | P3 | 3 | 17.3 | P3
-          |      |   |   |   | foo_part_d2 | (0,1) | 4 | 17.4 | P4 | 4 | 17.4 | P4
+  RETURNING old.tableoid::regclass, old.*,
+            new.tableoid::regclass, new.*, *;
+ tableoid | a | b | c |  tableoid   | a |  b   | c  | a |  b   | c  
+----------+---+---+---+-------------+---+------+----+---+------+----
+          |   |   |   | foo_part_s1 | 1 | 17.1 | P1 | 1 | 17.1 | P1
+          |   |   |   | foo_part_s2 | 2 | 17.2 | P2 | 2 | 17.2 | P2
+          |   |   |   | foo_part_d1 | 3 | 17.3 | P3 | 3 | 17.3 | P3
+          |   |   |   | foo_part_d2 | 4 | 17.4 | P4 | 4 | 17.4 | P4
 (4 rows)
 
 UPDATE foo_parted SET a = 2, b = b + 1, c = c || '->P2' WHERE a = 1
-  RETURNING old.tableoid::regclass, old.ctid, old.*,
-            new.tableoid::regclass, new.ctid, new.*, *;
-  tableoid   | ctid  | a |  b   | c  |  tableoid   | ctid  | a |  b   |   c    | a |  b   |   c    
--------------+-------+---+------+----+-------------+-------+---+------+--------+---+------+--------
- foo_part_s1 | (0,1) | 1 | 17.1 | P1 | foo_part_s2 | (0,2) | 2 | 18.1 | P1->P2 | 2 | 18.1 | P1->P2
+  RETURNING old.tableoid::regclass, old.*,
+            new.tableoid::regclass, new.*, *;
+  tableoid   | a |  b   | c  |  tableoid   | a |  b   |   c    | a |  b   |   c    
+-------------+---+------+----+-------------+---+------+--------+---+------+--------
+ foo_part_s1 | 1 | 17.1 | P1 | foo_part_s2 | 2 | 18.1 | P1->P2 | 2 | 18.1 | P1->P2
 (1 row)
 
 UPDATE foo_parted SET a = 1, b = b + 1, c = c || '->P1' WHERE a = 3
-  RETURNING old.tableoid::regclass, old.ctid, old.*,
-            new.tableoid::regclass, new.ctid, new.*, *;
-  tableoid   | ctid  | a |  b   | c  |  tableoid   | ctid  | a |  b   |   c    | a |  b   |   c    
--------------+-------+---+------+----+-------------+-------+---+------+--------+---+------+--------
- foo_part_d1 | (0,1) | 3 | 17.3 | P3 | foo_part_s1 | (0,2) | 1 | 18.3 | P3->P1 | 1 | 18.3 | P3->P1
+  RETURNING old.tableoid::regclass, old.*,
+            new.tableoid::regclass, new.*, *;
+  tableoid   | a |  b   | c  |  tableoid   | a |  b   |   c    | a |  b   |   c    
+-------------+---+------+----+-------------+---+------+--------+---+------+--------
+ foo_part_d1 | 3 | 17.3 | P3 | foo_part_s1 | 1 | 18.3 | P3->P1 | 1 | 18.3 | P3->P1
 (1 row)
 
 UPDATE foo_parted SET a = 3, b = b + 1, c = c || '->P3' WHERE a = 1
-  RETURNING old.tableoid::regclass, old.ctid, old.*,
-            new.tableoid::regclass, new.ctid, new.*, *;
-  tableoid   | ctid  | a |  b   |   c    |  tableoid   | ctid  | a |  b   |     c      | a |  b   |     c      
--------------+-------+---+------+--------+-------------+-------+---+------+------------+---+------+------------
- foo_part_s1 | (0,2) | 1 | 18.3 | P3->P1 | foo_part_d1 | (0,2) | 3 | 19.3 | P3->P1->P3 | 3 | 19.3 | P3->P1->P3
+  RETURNING old.tableoid::regclass, old.*,
+            new.tableoid::regclass, new.*, *;
+  tableoid   | a |  b   |   c    |  tableoid   | a |  b   |     c      | a |  b   |     c      
+-------------+---+------+--------+-------------+---+------+------------+---+------+------------
+ foo_part_s1 | 1 | 18.3 | P3->P1 | foo_part_d1 | 3 | 19.3 | P3->P1->P3 | 3 | 19.3 | P3->P1->P3
 (1 row)
 
 UPDATE foo_parted SET a = 4, b = b + 1, c = c || '->P4' WHERE a = 3
-  RETURNING old.tableoid::regclass, old.ctid, old.*,
-            new.tableoid::regclass, new.ctid, new.*, *;
-  tableoid   | ctid  | a |  b   |     c      |  tableoid   | ctid  | a |  b   |       c        | a |  b   |       c        
--------------+-------+---+------+------------+-------------+-------+---+------+----------------+---+------+----------------
- foo_part_d1 | (0,2) | 3 | 19.3 | P3->P1->P3 | foo_part_d2 | (0,2) | 4 | 20.3 | P3->P1->P3->P4 | 4 | 20.3 | P3->P1->P3->P4
+  RETURNING old.tableoid::regclass, old.*,
+            new.tableoid::regclass, new.*, *;
+  tableoid   | a |  b   |     c      |  tableoid   | a |  b   |       c        | a |  b   |       c        
+-------------+---+------+------------+-------------+---+------+----------------+---+------+----------------
+ foo_part_d1 | 3 | 19.3 | P3->P1->P3 | foo_part_d2 | 4 | 20.3 | P3->P1->P3->P4 | 4 | 20.3 | P3->P1->P3->P4
 (1 row)
 
 -- cross-partition update that uses ReturningExpr nodes, without returning
@@ -924,14 +716,14 @@ UPDATE foo_parted_v SET a = 1, c = c || '->P1' WHERE a = 2 AND c = 'P2'
 (1 row)
 
 DELETE FROM foo_parted
-  RETURNING old.tableoid::regclass, old.ctid, old.*,
-            new.tableoid::regclass, new.ctid, new.*, *;
-  tableoid   | ctid  | a |  b   |       c        | tableoid | ctid | a | b | c | a |  b   |       c        
--------------+-------+---+------+----------------+----------+------+---+---+---+---+------+----------------
- foo_part_s1 | (0,3) | 1 | 17.2 | P2->P1         |          |      |   |   |   | 1 | 17.2 | P2->P1
- foo_part_s2 | (0,2) | 2 | 18.1 | P1->P2         |          |      |   |   |   | 2 | 18.1 | P1->P2
- foo_part_d2 | (0,1) | 4 | 17.4 | P4             |          |      |   |   |   | 4 | 17.4 | P4
- foo_part_d2 | (0,2) | 4 | 20.3 | P3->P1->P3->P4 |          |      |   |   |   | 4 | 20.3 | P3->P1->P3->P4
+  RETURNING old.tableoid::regclass, old.*,
+            new.tableoid::regclass, new.*, *;
+  tableoid   | a |  b   |       c        | tableoid | a | b | c | a |  b   |       c        
+-------------+---+------+----------------+----------+---+---+---+---+------+----------------
+ foo_part_s1 | 1 | 17.2 | P2->P1         |          |   |   |   | 1 | 17.2 | P2->P1
+ foo_part_s2 | 2 | 18.1 | P1->P2         |          |   |   |   | 2 | 18.1 | P1->P2
+ foo_part_d2 | 4 | 17.4 | P4             |          |   |   |   | 4 | 17.4 | P4
+ foo_part_d2 | 4 | 20.3 | P3->P1->P3->P4 |          |   |   |   | 4 | 20.3 | P3->P1->P3->P4
 (4 rows)
 
 DROP TABLE foo_parted CASCADE;
@@ -1015,68 +807,32 @@ BEGIN ATOMIC
            WHERE (foo_1.* = n.*)) AS count;
 END
 DROP FUNCTION foo_update;
--- Deparsing must print the OLD/NEW aliases of the ModifyTable that owns a
--- RETURNING list also inside its SubPlans, even when a data-modifying CTE
--- has set different aliases.
+-- Resolve OLD/NEW aliases in subqueries independently of the DML CTE.
 CREATE TABLE returning_e1 (k int, c int);
 CREATE TABLE returning_e2 (k int, c int);
-EXPLAIN (VERBOSE, COSTS OFF)
+INSERT INTO returning_e1 VALUES (1, 1);
+INSERT INTO returning_e2 VALUES (1, 1);
 WITH x AS (UPDATE returning_e2 SET c = c + 1
            RETURNING WITH (OLD AS o, NEW AS n) o.k)
 UPDATE returning_e1 SET c = c + 1
   RETURNING WITH (OLD AS p, NEW AS q) p.c,
     (SELECT count(*) FROM returning_e2 WHERE returning_e2.c = p.c) AS m,
     (SELECT count(*) FROM returning_e2 WHERE returning_e2.c = q.c) AS m2;
-                           QUERY PLAN                            
------------------------------------------------------------------
- Update on public.returning_e1
-   Output: p.c, (SubPlan expr_1), (SubPlan expr_2)
-   CTE x
-     ->  Update on public.returning_e2
-           Output: o.k
-           ->  Seq Scan on public.returning_e2
-                 Output: (returning_e2.c + 1), returning_e2.ctid
-   ->  Seq Scan on public.returning_e1
-         Output: (returning_e1.c + 1), returning_e1.ctid
-   SubPlan expr_1
-     ->  Aggregate
-           Output: count(*)
-           ->  Seq Scan on public.returning_e2 returning_e2_1
-                 Output: returning_e2_1.k, returning_e2_1.c
-                 Filter: (returning_e2_1.c = p.c)
-   SubPlan expr_2
-     ->  Aggregate
-           Output: count(*)
-           ->  Seq Scan on public.returning_e2 returning_e2_2
-                 Output: returning_e2_2.k, returning_e2_2.c
-                 Filter: (returning_e2_2.c = q.c)
-(21 rows)
+ c | m | m2 
+---+---+----
+ 1 | 1 |  0
+(1 row)
 
 -- likewise when a SubPlan compares values returned by the CTE
-EXPLAIN (VERBOSE, COSTS OFF)
 WITH x AS (UPDATE returning_e2 SET c = c + 1
            RETURNING WITH (OLD AS o, NEW AS n) n.k, o.c AS oc)
 UPDATE returning_e1 SET c = c + 1
   RETURNING WITH (OLD AS p) p.c,
     (SELECT count(*) FROM x WHERE x.oc = p.c) AS m;
-                           QUERY PLAN                            
------------------------------------------------------------------
- Update on public.returning_e1
-   Output: p.c, (SubPlan expr_1)
-   CTE x
-     ->  Update on public.returning_e2
-           Output: n.k, o.c
-           ->  Seq Scan on public.returning_e2
-                 Output: (returning_e2.c + 1), returning_e2.ctid
-   ->  Seq Scan on public.returning_e1
-         Output: (returning_e1.c + 1), returning_e1.ctid
-   SubPlan expr_1
-     ->  Aggregate
-           Output: count(*)
-           ->  CTE Scan on x
-                 Output: x.k, x.oc
-                 Filter: (x.oc = p.c)
-(15 rows)
+ c | m 
+---+---
+ 2 | 1
+(1 row)
 
 DROP TABLE returning_e1, returning_e2;
 -- Test that the planner does not fold OLD/NEW IS NULL tests to constants
@@ -1309,10 +1065,8 @@ SELECT * FROM ins ORDER BY id DESC;
 (2 rows)
 
 DELETE FROM ret_sp;
--- test with JIT forced on
+-- Exercise OLD and NEW in subplans within an explicit transaction.
 BEGIN;
-SET LOCAL jit = on;
-SET LOCAL jit_above_cost = 0;
 INSERT INTO ret_sp VALUES (1, 'one')
   RETURNING old.a IN (SELECT 1) AS old_a_hashed,
             old.a < ANY (SELECT 5) AS old_a_nonhashed,

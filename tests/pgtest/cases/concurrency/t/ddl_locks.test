@@ -2,7 +2,7 @@
 CREATE TABLE locked_ddl(id INT PRIMARY KEY, v INT);
 INSERT INTO locked_ddl VALUES (1,42);
 --connect other
-SET ob_trx_lock_timeout=150000;
+SET lock_timeout='150ms';
 --switch default
 BEGIN;
 SELECT * FROM locked_ddl;

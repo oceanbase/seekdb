@@ -48,9 +48,6 @@ impl Input {
     pub fn parse(&self, key: Key) -> io::Result<Value> {
         match self {
             Self::Text(text) => key.parse(text),
-            Self::Null if matches!(key, Key::CharacterSetResults | Key::NcharacterSetConnection) => {
-                Ok(Value::Charset(None))
-            }
             Self::Null => Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
                 format!("{} does not accept NULL", key.name()),

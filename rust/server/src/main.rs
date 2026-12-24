@@ -16,6 +16,7 @@ mod command_line;
 mod instance;
 mod postgres;
 mod shutdown;
+mod socket_wait;
 mod unlogged;
 
 use std::env;
@@ -29,7 +30,7 @@ use variables::{instance::Config, Key};
 use instance::{Instance, InstanceLock};
 use sql::RowStore;
 
-#[cfg(feature = "jemalloc")]
+#[cfg(all(unix, feature = "jemalloc"))]
 #[global_allocator]
 static ALLOCATOR: tikv_jemallocator::Jemalloc = tikv_jemallocator::Jemalloc;
 
@@ -137,12 +138,18 @@ fn listen(address: SocketAddr) -> io::Result<TcpListener> {
     use socket2::{Domain, Socket, Type};
 
     let socket = Socket::new(Domain::for_address(address), Type::STREAM, None)?;
+    // Windows SO_REUSEADDR would allow another listener to bind the same port.
+    #[cfg(unix)]
     socket.set_reuse_address(true)?;
     if address.is_ipv6() {
         socket.set_only_v6(true)?;
     }
     socket.bind(&address.into())?;
+    #[cfg(unix)]
     socket.listen(libc::SOMAXCONN)?;
+    // Winsock 2 defines SOMAXCONN as the largest signed 32-bit integer.
+    #[cfg(windows)]
+    socket.listen(i32::MAX)?;
     socket.set_nonblocking(true)?;
     Ok(socket.into())
 }
@@ -167,7 +174,7 @@ impl Connections {
             for connection in self.0.extract_if(.., |item| item.worker.is_finished()) {
                 let _ = connection.worker.join();
             }
-            shutdown::wait_for_listener(listener)?;
+            socket_wait::readable(listener, 100)?;
             if shutdown::requested() {
                 break;
             }

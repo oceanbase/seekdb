@@ -62,7 +62,7 @@ fn exported_function(oid: Oid) -> Result<(&'static str, FunctionDefinition), Err
         proc.name,
         FunctionDefinition {
             security_definer: false,
-            errors_only: false,
+            config: Vec::new(),
             assertions: Vec::new(),
             variadic: Oid::INVALID,
             leakproof: false, cost: 100.0, parallel: "u",

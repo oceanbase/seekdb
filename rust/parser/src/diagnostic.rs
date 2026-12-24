@@ -26,8 +26,6 @@ struct RuleFailure {
 }
 
 impl Diagnostics {
-    pub(crate) fn clear(&self) { self.0.take(); }
-
     pub(crate) fn record(&self, message: &'static str, span: Span, offset: usize) -> &'static str {
         let failure = self.0.get();
         if failure.as_ref().is_none_or(|previous| previous.offset < offset) {
@@ -42,7 +40,6 @@ pub struct ParseFailure {
     pub kind: ParseErrorKind,
     pub message: String,
     pub diagnostic: ParseDiagnostic,
-    pub expanded_sql: Vec<u8>,
 }
 
 impl ParseFailure {
@@ -52,7 +49,6 @@ impl ParseFailure {
             kind,
             message: message.clone(),
             diagnostic: ParseDiagnostic { span, expected: Vec::new(), detail: message },
-            expanded_sql: Vec::new(),
         }
     }
 
@@ -62,7 +58,7 @@ impl ParseFailure {
         error: peg::error::ParseError<usize>,
         diagnostics: &Diagnostics,
     ) -> Self {
-        if let Err(lexical) = crate::lex::postgres::string(&sql[error.location..], mode) {
+        if let Err(lexical) = crate::lex::postgres::string(&sql[error.location..]) {
             let span = Span {
                 start: error.location + lexical.span.start,
                 end: error.location + lexical.span.end,
@@ -87,18 +83,9 @@ impl ParseFailure {
             kind: ParseErrorKind::Syntax,
             message: error.to_string(),
             diagnostic,
-            expanded_sql: Vec::new(),
         }
     }
 
-    pub(crate) fn remove_source_prefix(mut self, prefix: usize) -> Self {
-        self.diagnostic.span.start = self.diagnostic.span.start.saturating_sub(prefix);
-        self.diagnostic.span.end = self.diagnostic.span.end.saturating_sub(prefix);
-        if prefix != 0 && !self.expanded_sql.is_empty() {
-            self.expanded_sql.drain(..prefix);
-        }
-        self
-    }
 }
 
 impl std::fmt::Display for ParseFailure {

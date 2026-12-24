@@ -75,8 +75,9 @@ pub(super) fn next_character(bytes: &[u8]) -> Result<(&[u8], &[u8]), Error> {
 }
 
 fn utf8(bytes: &[u8]) -> Result<&str, Error> {
-    std::str::from_utf8(bytes).map_err(|err| {
-        let rest = &bytes[err.valid_up_to()..];
+    charset::decode_utf8(bytes).map_err(|err| {
+        let charset::EncodingError::InvalidInput { valid_up_to } = err else { return Error::InvalidText };
+        let rest = &bytes[valid_up_to..];
         let width = utf8_width(rest[0]);
         invalid(Encoding::Utf8, &rest[..width.min(rest.len())])
     })

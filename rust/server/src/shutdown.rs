@@ -13,18 +13,18 @@
 // limitations under the License.
 
 use std::io;
-use std::net::TcpListener;
-use std::os::fd::AsRawFd;
-use std::ptr;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 static STOPPING: AtomicBool = AtomicBool::new(false);
 
+#[cfg(unix)]
 extern "C" fn request_stop(_: libc::c_int) {
     STOPPING.store(true, Ordering::Relaxed);
 }
 
+#[cfg(unix)]
 pub(crate) fn install() -> io::Result<()> {
+    use std::ptr;
     // SAFETY: sigaction's integers and nullable pointers support zero initialization.
     let mut action: libc::sigaction = unsafe { std::mem::zeroed() };
     action.sa_sigaction = request_stop as *const () as libc::sighandler_t;
@@ -41,23 +41,25 @@ pub(crate) fn install() -> io::Result<()> {
     Ok(())
 }
 
-pub(crate) fn requested() -> bool {
-    STOPPING.load(Ordering::Relaxed)
-}
+#[cfg(windows)]
+pub(crate) fn install() -> io::Result<()> {
+    use windows_sys::Win32::System::Console::{CTRL_BREAK_EVENT, CTRL_C_EVENT, SetConsoleCtrlHandler};
 
-pub(crate) fn wait_for_listener(listener: &TcpListener) -> io::Result<()> {
-    let mut listener_fd = libc::pollfd {
-        fd: listener.as_raw_fd(),
-        events: libc::POLLIN,
-        revents: 0,
-    };
-    // Bound the delay even if a connection thread received the signal.
-    // SAFETY: listener stays open and listener_fd is writable until poll returns.
-    if unsafe { libc::poll(&mut listener_fd, 1, 100) } == -1 {
-        let error = io::Error::last_os_error();
-        if error.kind() != io::ErrorKind::Interrupted {
-            return Err(error);
+    unsafe extern "system" fn request_stop(event: u32) -> i32 {
+        if matches!(event, CTRL_C_EVENT | CTRL_BREAK_EVENT) {
+            STOPPING.store(true, Ordering::Relaxed);
+            return 1;
         }
+        0
+    }
+
+    // SAFETY: the callback lives for the process lifetime and only sets an atomic.
+    if unsafe { SetConsoleCtrlHandler(Some(request_stop), 1) } == 0 {
+        return Err(io::Error::last_os_error());
     }
     Ok(())
+}
+
+pub(crate) fn requested() -> bool {
+    STOPPING.load(Ordering::Relaxed)
 }

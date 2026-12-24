@@ -5,7 +5,7 @@ CREATE TABLE issue (id int PRIMARY KEY, workspace_id int, metadata jsonb, revisi
 INSERT INTO issue VALUES (1, 10, '{"state":"open"}', 7);
 --source include/ddl_sessions.inc
 --switch waiter
-SET SESSION TRANSACTION ISOLATION LEVEL READ COMMITTED;
+SET SESSION CHARACTERISTICS AS TRANSACTION ISOLATION LEVEL READ COMMITTED;
 --switch default
 BEGIN;
 UPDATE issue SET metadata = '{"state":"done","owner":42}', revision = revision + 1 WHERE id = 1;

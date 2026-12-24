@@ -26,11 +26,13 @@ pub enum FunctionChange<'a> {
     Volatility(Volatility),
     Owner(&'a str),
     Security(bool),
+    Setting { name: &'a str, value: Option<String> },
+    ResetSettings,
 }
 
 pub struct FunctionDefinition {
     pub security_definer: bool,
-    pub errors_only: bool,
+    pub config: Vec<String>,
     pub cost: f32,
     pub variadic: Oid,
     pub leakproof: bool,
@@ -201,7 +203,7 @@ impl CatalogEdit<'_> {
             provolatile: def.volatility,
             prokind: def.kind,
             prosrc, probin, prosqlbody, pronargdefaults, proargdefaults,
-            proconfig: def.errors_only.then(|| "{client_min_messages=error}".into()),
+            proconfig: (!def.config.is_empty()).then(|| sql_types::postgres::encode_text_array(def.config)),
             _body: body,
         };
         let mut indexes = RecordIndexes::default();
@@ -212,20 +214,7 @@ impl CatalogEdit<'_> {
             // A stored expression must still be evaluable without a session
             // after replacing its function under the same OID.
             if needs_session {
-                for dep in w.read.incoming(ObjectAddress::procedure(oid))? {
-                    // Domain CHECKs rebind SQL functions through the row-call
-                    // service. Other stored expressions can run without it.
-                    if dep.classid == Constraint::DEF.oid && row.prolang == Proc::SQL
-                        && w.read.require::<Constraint>(dep.objid)?.contypid != Oid::INVALID
-                    {
-                        continue;
-                    }
-                    if [Class::DEF.oid, Constraint::DEF.oid, DefaultExpr::DEF.oid, TypeDefinition::DEF.oid]
-                        .contains(&dep.classid)
-                    {
-                        return Err(Error::UnsupportedConstraint);
-                    }
-                }
+                self.check_session_dependencies(oid, row.prolang)?;
             }
             // Calls stored with omitted arguments load the new defaults.
             // Refresh physical keys before publishing that change. Views
@@ -301,6 +290,25 @@ impl CatalogEdit<'_> {
         Ok(())
     }
 
+    fn check_session_dependencies(&self, oid: Oid, language: Oid) -> Result<(), Error> {
+        let w = self.writer();
+        for dep in w.read.incoming(ObjectAddress::procedure(oid))? {
+            // Domain CHECKs rebind SQL functions through the row-call
+            // service. Other stored expressions can run without it.
+            if dep.classid == Constraint::DEF.oid && language == Proc::SQL
+                && w.read.require::<Constraint>(dep.objid)?.contypid != Oid::INVALID
+            {
+                continue;
+            }
+            if [Class::DEF.oid, Constraint::DEF.oid, DefaultExpr::DEF.oid, TypeDefinition::DEF.oid]
+                .contains(&dep.classid)
+            {
+                return Err(Error::UnsupportedConstraint);
+            }
+        }
+        Ok(())
+    }
+
     pub fn alter_function(&self, oid: Oid, change: FunctionChange<'_>) -> Result<(), Error> {
         self.lock_procedure(oid, ObjectLockMode::AccessExclusive)?;
         let w = self.writer();
@@ -367,6 +375,29 @@ impl CatalogEdit<'_> {
             FunctionChange::Strict(strict) => {
                 if old.proisstrict == i64::from(strict) { return Ok(()); }
                 next.proisstrict = strict.into();
+                w.change(Some(&old), Some(&next))?;
+            }
+            FunctionChange::ResetSettings => {
+                next.proconfig = None;
+                w.change(Some(&old), Some(&next))?;
+            }
+            FunctionChange::Setting { name, value } => {
+                if value.is_some() {
+                    if !old.user_defined() || old.prokind != sql_types::postgres::routines::ProcedureKind::Function
+                        || old.prorettype == Oid::TRIGGER || old.prosqlbody.is_some()
+                        || (old.prolang != Proc::PLPGSQL && (old.prolang != Proc::SQL
+                            || old.proretset != 0 || old.provolatile != Volatility::Volatile))
+                    {
+                        return Err(Error::UnsupportedConstraint);
+                    }
+                    self.check_session_dependencies(oid, old.prolang)?;
+                }
+                let mut config = old.function_settings()?;
+                config.retain(|item| !item.split_once('=').is_some_and(|(key, _)| key == name));
+                if let Some(value) = value {
+                    config.push(format!("{name}={value}"));
+                }
+                next.proconfig = (!config.is_empty()).then(|| sql_types::postgres::encode_text_array(config));
                 w.change(Some(&old), Some(&next))?;
             }
             FunctionChange::Security(definer) => {

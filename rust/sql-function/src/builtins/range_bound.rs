@@ -47,7 +47,7 @@ fn integer(value: &ScalarValue) -> Result<i64, Error> {
 }
 
 fn raw(value: &ScalarValue) -> Result<&str, Error> {
-    std::str::from_utf8(value.as_bytes()?.ok_or(Error::InvalidRow)?).map_err(|_| Error::InvalidText)
+    charset::decode_utf8(value.as_bytes()?.ok_or(Error::InvalidRow)?).map_err(|_| Error::InvalidText)
 }
 
 fn span(value: &ScalarValue) -> Result<Interval, Error> {

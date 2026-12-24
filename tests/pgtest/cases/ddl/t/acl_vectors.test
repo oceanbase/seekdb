@@ -1,0 +1,16 @@
+--disable_query_log
+CREATE TABLE acl_target (i int);
+REVOKE ALL ON acl_target FROM CURRENT_USER;
+SELECT array_dims(relacl) AS dims, array_length(relacl,1) AS len, array_upper(relacl,1) AS last_index,
+       array_length('{}'::aclitem[],1) IS NULL AS dimensionless
+FROM pg_class WHERE relname='acl_target';
+SELECT aclcontains('{root=rw*/root}'::aclitem[], 'root=w*/root') AS granted,
+       '{root=w/root}'::aclitem[] @> 'root=w*/root'::aclitem AS no_option,
+       aclcontains('{=r/root}'::aclitem[], 'root=r/root') AS wrong_grantee;
+SELECT * FROM aclexplode('{=r/root,root=w*/root}'::aclitem[]) ORDER BY grantee;
+--error 22023
+SELECT * FROM aclexplode('{}'::aclitem[]);
+--error 22004
+SELECT * FROM aclexplode(array[null::aclitem]);
+SELECT numeric_sqrt(25) = 5 AS exact;
+DROP TABLE acl_target;

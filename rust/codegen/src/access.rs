@@ -294,21 +294,35 @@ fn equality_key(filter: &[SearchKey<'_>], column_id: u64) -> Option<ScalarValue>
     })
 }
 
-/// Only move immutable, single-input restrictions. A view remains an
+/// Keep single-input operators together, including all arms of an OR. A view remains an
 /// independent source, so its own quals run before any outer restriction.
 pub(super) fn local_operator(predicate: &Predicate, slot: usize) -> bool {
     fn local(expr: &Expr, slot: usize) -> bool {
         match expr {
+            Expr::Collate { value, .. } => local(value, slot),
             Expr::Column(ColumnRef::Column(var)) => var.relation.0 == slot,
-            Expr::Literal(_) | Expr::SignedInteger { .. } => true,
+            Expr::Null | Expr::Literal(_) | Expr::SignedInteger { .. } => true,
             Expr::Call { operands, .. } => operands.iter().all(|e| local(e, slot)),
             _ => false,
         }
     }
-    matches!(predicate, Predicate::Truth(expr @ Expr::Call {
-        function: query::Function::Sql { operator: Some(_), .. }, ..
-    }) if !expr.exceeds_volatility(sql_types::postgres::routines::Volatility::Immutable)
-        && expr.depends_on_row() && local(expr, slot))
+    let operator = |expr: &Expr| {
+        let Expr::Call { function, .. } = expr else { return false };
+        let movable = match function {
+            query::Function::Sql { operator: Some(_), .. } =>
+                !expr.exceeds_volatility(sql_types::postgres::routines::Volatility::Immutable),
+            query::Function::Procedure(proc) if proc.operator.is_some() =>
+                proc.volatility == sql_types::postgres::routines::Volatility::Immutable && !expr.is_volatile(),
+            _ => false,
+        };
+        movable && expr.depends_on_row() && local(expr, slot)
+    };
+    match predicate {
+        Predicate::Truth(expr) => operator(expr),
+        Predicate::Logical { operator: query::LogicalOperator::Or, operands } =>
+            !operands.is_empty() && operands.iter().all(operator),
+        _ => false,
+    }
 }
 
 pub(super) fn selective_outer(filters: &[Predicate], columns: &[u64], key: usize) -> bool {

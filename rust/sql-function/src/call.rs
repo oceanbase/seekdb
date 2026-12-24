@@ -61,7 +61,7 @@ impl FunctionInfo {
             }
         } else {
             let bytes = array.as_bytes()?.ok_or(FunctionError::TypeMismatch)?;
-            let literal = std::str::from_utf8(bytes).map_err(|_| FunctionError::InvalidText)?;
+            let literal = charset::decode_utf8(bytes).map_err(|_| FunctionError::InvalidText)?;
             let items = sql_types::postgres::Array::parse(literal, ty).ok_or(FunctionError::InvalidText)?;
             expanded.reserve(items.elements.len());
             for (index, item) in items.elements.into_iter().enumerate() {

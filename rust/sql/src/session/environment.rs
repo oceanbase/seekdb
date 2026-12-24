@@ -74,14 +74,37 @@ impl Session {
         if !name.split('.').all(|part| !part.is_empty() && part.bytes().enumerate().all(|(i, c)|
             c.is_ascii_alphabetic() || c >= 128 || c == b'_' || (i > 0 && (c.is_ascii_digit() || c == b'$'))
         )) {
-            return Err(sql_error::Diagnostic::error(sql_error::SqlState::INVALID_NAME,
-                format!("invalid configuration parameter name \"{name}\"")).into());
+            let mut error = sql_error::Diagnostic::error(sql_error::SqlState::INVALID_NAME,
+                format!(r#"invalid configuration parameter name "{name}""#));
+            error.detail = Some("Custom parameter names must be two or more simple identifiers separated by dots.".into());
+            return Err(error.into());
+        }
+        if name.split('.').next().is_some_and(|n| n.eq_ignore_ascii_case("plpgsql")) {
+            let mut error = sql_error::Diagnostic::error(sql_error::SqlState::INVALID_NAME,
+                format!(r#"invalid configuration parameter name "{name}""#));
+            error.detail = Some(r#""plpgsql" is a reserved prefix."#.into());
+            return Err(error.into());
         }
         Ok(Some(name))
     }
 
+    pub(super) fn parameter_key(name: &[u8]) -> Option<Key> {
+        Key::named(name)
+    }
+
+    fn listed_parameters() -> impl Iterator<Item = Key> {
+        // Identity parameters can be queried individually and reported on login.
+        Key::all().filter(|key| {
+            !matches!(key, Key::Role | Key::SessionAuthorization | Key::IsSuperuser)
+        })
+    }
+
     pub(super) fn session_key(name: &[u8]) -> error::Result<Key> {
-        let key = Key::named(name).ok_or_else(crate::diagnostic::unknown_variable)?;
+        let key = Self::parameter_key(name).ok_or_else(|| crate::diagnostic::unknown_variable(name))?;
+        Self::require_session_key(key)
+    }
+
+    pub(super) fn require_session_key(key: Key) -> error::Result<Key> {
         if !key.session() {
             return Err(sql_error::Diagnostic::error(
                 sql_error::SqlState::CANT_CHANGE_RUNTIME_PARAM,
@@ -125,11 +148,12 @@ impl Session {
         config: &dyn variables::instance::Configuration,
         settings: &variables::SessionSettings,
         owner: Option<&engine::Transaction>,
+        project: impl Fn(Key, [values::ScalarValue; 13]) -> Vec<values::ScalarValue>,
     ) -> Vec<Vec<values::ScalarValue>> {
         use system_view::text;
         use values::ScalarValue;
         let snapshot = config.snapshot();
-        Key::all()
+        Self::listed_parameters()
             .map(|key| {
                 let value = Self::effective_parameter(key, &snapshot.effective, settings, owner);
                 let reset = if key.session() {
@@ -137,7 +161,7 @@ impl Session {
                 } else {
                     &value
                 };
-                vec![
+                project(key, [
                     text(key.name()),
                     text(key.raw(&value)),
                     text(key.context()),
@@ -157,7 +181,7 @@ impl Session {
                             choices.iter().map(|s| s.to_string()),
                         ))
                     }),
-                ]
+                ])
             })
             .collect()
     }
@@ -172,50 +196,54 @@ impl Session {
                 [b"name".as_slice(), b"setting", b"description"]
                     .map(|n| column(n, Oid::TEXT))
                     .into(),
-                Key::all()
+                Self::listed_parameters()
                     .map(|key| vec![text(key.name()), text(show(key)), text(key.description())])
                     .collect(),
             ));
         }
         if let Some(label) = std::str::from_utf8(name).ok().and_then(|n| self.settings.custom_label(n)) {
-            let value = self.settings.custom(label).ok_or_else(crate::diagnostic::unknown_variable)?;
+            let value = self.settings.custom(label).ok_or_else(|| crate::diagnostic::unknown_variable(name))?;
             return Ok((vec![column(label.as_bytes(), Oid::TEXT)], vec![vec![text(value)]]));
         }
-        let key = Key::named(name).ok_or_else(crate::diagnostic::unknown_variable)?;
+        let key = Self::parameter_key(name).ok_or_else(|| crate::diagnostic::unknown_variable(name))?;
         Ok((
             vec![column(key.name().as_bytes(), Oid::TEXT)],
             vec![vec![text(show(key))]],
         ))
     }
 
-    pub(super) fn check_function_settings(&self, settings: &[parser::Node]) -> error::Result<()> {
+    pub(super) fn function_settings(&self, settings: &[parser::Node]) -> error::Result<Vec<(Key, String)>> {
         use sql_error::{Diagnostic, SqlState};
+        let mut options = Vec::new();
         for action in settings {
             let name = if action.as_text().eq_ignore_ascii_case(b"seed") {
                 "seed"
             } else {
                 let key = Self::session_key(action.as_text())?;
+                options.retain(|(existing, _)| *existing != key);
                 let Some(value) = self.parameter_input(key, action)? else { continue };
                 // Function definition runs with a statement snapshot. Check
                 // transaction mode changes before testing function-local scope.
                 match key {
-                    Key::TransactionDeferrable => return Err(Diagnostic::error(SqlState::ACTIVE_SQL_TRANSACTION,
-                        "SET TRANSACTION [NOT] DEFERRABLE must be called before any query").into()),
                     Key::TransactionIsolation if value != *self.parameter(key, &self.config.snapshot().effective) =>
                         return Err(Diagnostic::error(SqlState::ACTIVE_SQL_TRANSACTION,
                             "SET TRANSACTION ISOLATION LEVEL must be called before any query").into()),
                     Key::TransactionIsolation | Key::TransactionReadOnly => key.name(),
-                    _ => continue,
+                    _ => {
+                        options.push((key, key.show(&value)));
+                        continue;
+                    }
                 }
             };
             return Err(Diagnostic::error(SqlState::FEATURE_NOT_SUPPORTED,
                 format!(r#"parameter "{name}" cannot be set locally in functions"#)).into());
         }
-        if !settings.is_empty() {
-            // Do not create a routine whose per-call environment cannot be restored.
-            return Err(sql_error::unsupported());
-        }
-        Ok(())
+        Ok(options)
+    }
+
+    pub(super) fn invalid_null_parameter(name: &str) -> error::Error {
+        sql_error::Diagnostic::error(sql_error::SqlState::INVALID_PARAMETER_VALUE,
+            format!("NULL is an invalid value for {name}")).into()
     }
 
     pub(super) fn parameter_input(
@@ -244,25 +272,19 @@ impl Session {
         if nodes.is_empty() {
             return Ok(None);
         }
-        // SET parses bare values as identifiers. Only an unquoted NULL
-        // denotes a missing charset, and other settings keep their text.
-        if matches!(key, Key::CharacterSetResults | Key::NcharacterSetConnection)
-            && nodes[0].kind() == parser::NodeKind::Ident
-            && !parser::query::identifier_is_quoted(&nodes[0])
-            && nodes[0].as_text().eq_ignore_ascii_case(b"null")
-        {
-            return super::Input::Null.parse(key).map(Some).map_err(crate::diagnostic::configuration);
+        if nodes[0].kind() == parser::NodeKind::Null {
+            return match key {
+                Key::SearchPath => Self::parse_parameter(&self.settings, key, "").map(Some),
+                // An empty list specifies neither format nor field order.
+                Key::DateStyle => Ok(self.settings.get(key).cloned()),
+                _ => Err(Self::invalid_null_parameter(std::str::from_utf8(action.as_text())?)),
+            };
         }
         let mut parts = Vec::new();
         for node in nodes {
             let name = std::str::from_utf8(node.as_text()).map_err(|_| sql_error::syntax())?;
-            if key == Key::SearchPath
-                && !(name.as_bytes().first().is_some_and(u8::is_ascii_lowercase)
-                    && name
-                        .bytes()
-                        .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_'))
-            {
-                parts.push(format!(r#""{}""#, name.replace('"', r#""""#)));
+            if key == Key::SearchPath {
+                parts.push(sql_types::postgres::identifier::quote(name.to_owned()));
             } else {
                 parts.push(name.to_owned());
             }
@@ -273,17 +295,28 @@ impl Session {
     pub(super) fn parse_parameter(
         settings: &variables::SessionSettings, key: Key, text: &str,
     ) -> error::Result<variables::Value> {
-        settings.parse(key, text).map_err(|e| {
-            if !matches!(key, Key::SessionReplicationRole | Key::PasswordEncryption) {
-                return crate::diagnostic::configuration(e);
+        // PostgreSQL accepts unambiguous Boolean prefixes such as "t" and
+        // "of". Keep configuration-file parsing separate from SQL input.
+        let text = if matches!(key.default_value(), variables::Value::Bool(_)) {
+            match sql_types::postgres::parse_boolean(text) {
+                Some(true) => "on",
+                Some(false) => "off",
+                None => text,
             }
+        } else { text };
+        settings.parse(key, text).map_err(|e| {
+            if matches!(key.default_value(), variables::Value::Bool(_)) && e.kind() == std::io::ErrorKind::InvalidInput {
+                return sql_error::Diagnostic::error(sql_error::SqlState::INVALID_PARAMETER_VALUE,
+                    format!(r#"parameter "{}" requires a Boolean value"#, key.name())).into();
+            }
+            let Some(choices) = key.choices() else {
+                return crate::diagnostic::configuration(e);
+            };
             let mut report = sql_error::Diagnostic::error(
                 sql_error::SqlState::INVALID_PARAMETER_VALUE,
                 format!(r#"invalid value for parameter "{}": "{text}""#, key.name()),
             );
-            if let Some(choices) = key.choices() {
-                report.hint = Some(format!("Available values: {}.", choices.join(", ")));
-            }
+            report.hint = Some(format!("Available values: {}.", choices.join(", ")));
             report.into()
         })
     }
@@ -334,7 +367,7 @@ impl Session {
         operation: impl FnOnce(&mut Self) -> error::Result<T>,
     ) -> error::Result<T> {
         use super::TransactionCommand;
-        let implicit = self.active.is_none() && self.autocommit();
+        let implicit = self.active.is_none();
         if self.active.is_none() {
             self.begin()?;
         }

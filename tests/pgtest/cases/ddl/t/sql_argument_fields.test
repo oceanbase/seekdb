@@ -1,0 +1,14 @@
+--disable_query_log
+begin;
+create table lab(x int);
+create table measurements(x int);
+insert into measurements values(1),(2);
+create function by_lab(x lab) returns setof measurements as 'select * from measurements where x=by_lab.x.x' language sql;
+create function by_arg(x lab) returns setof measurements as 'select * from measurements where x=x.x' language sql;
+create function by_name(x int) returns setof measurements as 'select * from measurements where x=by_name.x' language sql;
+create function by_column(x int) returns setof measurements as 'select * from measurements where measurements.x=x' language sql;
+select * from by_lab(row(1)::lab);
+select * from by_arg(row(2)::lab);
+select * from by_name(1);
+select * from by_column(1) order by x;
+rollback;

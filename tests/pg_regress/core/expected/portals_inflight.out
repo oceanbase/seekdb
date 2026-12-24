@@ -26,45 +26,49 @@ END $$;
 CREATE FUNCTION cl_stab(stmt text, late bool) RETURNS int
 LANGUAGE sql STABLE AS
 $$ SELECT cl_run(stmt, late) $$;
--- SPI, executor startup.
+-- An unreachable partition bound must not execute when opening a cursor.
 BEGIN;
 DO $$
 DECLARE r refcursor := 'c';
 BEGIN
-  OPEN r FOR SELECT * FROM cl_p WHERE a < cl_stab('CLOSE c', true) + 5;
+  OPEN r FOR SELECT * FROM cl_p WHERE false AND a < cl_stab('CLOSE c', false);
+  CLOSE r;
 END $$;
-ERROR:  cannot drop portal "c" while it is being set up
+SELECT count(*) FROM pg_cursors;
+ count 
+-------
+     0
+(1 row)
+
 ROLLBACK;
+-- A running cursor cannot close itself. CLOSE ALL must leave it usable.
 BEGIN;
 DO $$
 DECLARE r refcursor := 'c';
   x int;
 BEGIN
-  OPEN r FOR SELECT * FROM cl_p WHERE a < cl_stab('CLOSE ALL', true) + 5;
+  OPEN r FOR SELECT cl_run('CLOSE c', true);
   FETCH r INTO x;
-  RAISE NOTICE 'fetched %', x;
 END $$;
-NOTICE:  fetched 0
+ERROR:  cannot drop active portal "c"
 ROLLBACK;
--- SPI, planning.
-BEGIN;
-DO $$
-DECLARE r refcursor := 'c';
-BEGIN
-  OPEN r FOR SELECT * FROM cl_p WHERE a < cl_stab('CLOSE c', false) + 5;
-END $$;
-ERROR:  cannot drop portal "c" while it is being set up
-ROLLBACK;
+SELECT count(*) FROM pg_cursors;
+ count 
+-------
+     0
+(1 row)
+
 BEGIN;
 DO $$
 DECLARE r refcursor := 'c';
   x int;
 BEGIN
-  OPEN r FOR SELECT * FROM cl_p WHERE a < cl_stab('CLOSE ALL', false) + 5;
+  OPEN r FOR SELECT cl_run('CLOSE ALL', true);
   FETCH r INTO x;
   RAISE NOTICE 'fetched %', x;
+  CLOSE r;
 END $$;
-NOTICE:  fetched 0
+NOTICE:  fetched 1
 ROLLBACK;
 -- SPI, failure after the portal is defined before being started.
 CREATE FUNCTION cl_ro_open() RETURNS int

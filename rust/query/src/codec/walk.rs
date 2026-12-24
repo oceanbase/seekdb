@@ -78,7 +78,6 @@ impl<C: Catalog> Context<'_, C> {
         }
         if matches!(q.lock, Some(crate::QueryLock::DurationOverflow | crate::QueryLock::InvalidFraction))
             || matches!(q.lock, Some(crate::QueryLock::WaitMicros(n)) if n != 0)
-            || q.output_target.is_some()
             || !q.hints.items.is_empty()
             || q.hints.enable_hidden_rowid
             || !q.hints.name.is_empty()

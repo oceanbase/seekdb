@@ -20,7 +20,7 @@ use catalog_types::column_history::{ColumnDefinition, ColumnKind};
 use catalog_types::integer_defaults::{decode_integer, IntegerDefault};
 use charset::TextCollation;
 use parser::{
-    ColumnGeneration, ColumnPosition, DatabaseOption, IndexKind, IndexMethod, LiteralKind, Node, NodeKind,
+    ColumnGeneration, ColumnPosition, IndexKind, IndexMethod, LiteralKind, Node, NodeKind,
     TypeName,
 };
 
@@ -61,11 +61,8 @@ pub fn create_index(node: &Node) -> Option<CreateIndex<'_>> {
     let index = node.create_index()?;
     let keys: Vec<_> = index.columns().collect();
     let key_name = keys.first()?.plain_name.unwrap_or_default();
-    if !matches!(index.kind, IndexKind::Normal | IndexKind::Unique)
-        || index.partition.is_some()
-        || !index.hints.is_empty() || !index.options().is_empty() || index.name.as_ref().is_some_and(|name| name.schema.is_some())
-        || keys.iter().any(|k| k.prefix.is_some()
-            || (k.explicit_direction && index.method != parser::IndexMethod::Default))
+    if index.name.as_ref().is_some_and(|name| name.schema.is_some())
+        || keys.iter().any(|k| k.explicit_direction && index.method != parser::IndexMethod::Default)
     {
         return None;
     }
@@ -87,80 +84,14 @@ pub fn create_index(node: &Node) -> Option<CreateIndex<'_>> {
     })
 }
 
-pub struct CreateTable<'a> {
-    pub syntax: parser::CreateTableSyntax<'a>,
-    pub collation: Option<TextCollation>,
-    pub ignored_engines: Vec<&'a [u8]>,
-}
-
-pub enum CreateTableError {
-    Unsupported,
-    InvalidEngine,
-}
-
-pub fn create_table(node: &Node) -> Result<CreateTable<'_>, CreateTableError> {
-    let syntax = node.create_table().ok_or(CreateTableError::Unsupported)?;
-    let ignored_engines = validate_table_options(&syntax)?;
-    let collation = default_text_collation(syntax.options.iter().filter_map(Node::table_encoding_option))?;
-    Ok(CreateTable { syntax, ignored_engines, collation })
-}
-
-fn validate_table_options<'a>(
-    ddl: &parser::CreateTableSyntax<'a>,
-) -> Result<Vec<&'a [u8]>, CreateTableError> {
-    if ddl
-            .partition
-            .is_some_and(|p| p.pg_partition_key().is_none())
-        || ddl.query.is_some()
-        || !ddl.hints.is_empty()
+pub fn create_table(node: &Node) -> Option<parser::CreateTableSyntax<'_>> {
+    let syntax = node.create_table()?;
+    if syntax.partition.is_some_and(|p| p.pg_partition_key().is_none())
+        || syntax.query.is_some()
     {
-        return Err(CreateTableError::Unsupported);
+        return None;
     }
-    let mut ignored_engines = Vec::new();
-    for option in ddl.options {
-        if let Some(engine) = option.table_option_engine() {
-            let name = engine.as_text();
-            if !name.eq_ignore_ascii_case(b"InnoDB") && !name.eq_ignore_ascii_case(b"MyISAM") {
-                return Err(CreateTableError::InvalidEngine);
-            }
-            ignored_engines.push(name);
-        } else if option.table_encoding_option().is_none() {
-            return Err(CreateTableError::Unsupported);
-        }
-    }
-    Ok(ignored_engines)
-}
-
-/// An omitted declaration inherits the enclosing database or table default.
-pub fn default_text_collation<'a>(options: impl IntoIterator<Item = DatabaseOption<'a>>)
-    -> Result<Option<TextCollation>, CreateTableError>
-{
-    let mut charset = None;
-    let mut collation = None;
-    for option in options {
-        match option {
-            // Database bootstrap always creates a fresh UTF-8 catalog with C locale.
-            DatabaseOption::Encoding(s) if s.eq_ignore_ascii_case("utf8") || s.eq_ignore_ascii_case("utf-8") => {}
-            DatabaseOption::LcCollate("C" | "POSIX") | DatabaseOption::LcCtype("C" | "POSIX") => {}
-            DatabaseOption::Template("template0") => {}
-            DatabaseOption::Charset(name) => {
-                charset = Some(charset::CharacterSet::from_sql_name(name.as_text())
-                    .ok_or(CreateTableError::Unsupported)?);
-            }
-            DatabaseOption::Collation(name) => {
-                collation = Some(TextCollation::from_sql_name(name.as_text())
-                    .ok_or(CreateTableError::Unsupported)?);
-            }
-            _ => return Err(CreateTableError::Unsupported),
-        }
-    }
-    if let Some(cs) = charset {
-        if collation.is_some_and(|rule| rule.charset() != cs) {
-            return Err(CreateTableError::Unsupported);
-        }
-        collation.get_or_insert(cs.default_collation());
-    }
-    Ok(collation)
+    Some(syntax)
 }
 
 pub fn bind_columns(elements: &[Node]) -> Result<Vec<ColumnDefinition>, ColumnError> {
@@ -871,10 +802,10 @@ mod tests {
 
     #[test]
     fn text_columns_inherit_or_override_the_declared_default() {
-        let sql = b"CREATE TABLE words (id INT PRIMARY KEY, a VARCHAR(4), b CHAR(4) COLLATE C, c TEXT CHARACTER SET utf8) DEFAULT COLLATE C";
+        let sql = b"CREATE TABLE words (id INT PRIMARY KEY, a VARCHAR(4), b CHAR(4) COLLATE C, c TEXT COLLATE C)";
         let parsed = parse(sql, SqlMode::default(), ParseMode::Sql, StackBounds { low: 0, high: usize::MAX }).unwrap();
-        let table = create_table(parsed.root()).unwrap_or_else(|_| panic!("text table"));
-        let columns = bind_columns_with_default(table.syntax.elements, true, table.collation.unwrap()).unwrap();
+        let table = create_table(parsed.root()).expect("text table");
+        let columns = bind_columns_with_default(table.elements, true, TextCollation::C).unwrap();
         assert!(matches!(columns[1].data_type, ColumnKind::Varchar(TextCollation::C)));
         assert!(matches!(columns[2].data_type, ColumnKind::Char(TextCollation::C)));
         assert!(matches!(columns[3].data_type, ColumnKind::Text(_, TextCollation::C)));
@@ -947,9 +878,6 @@ mod tests {
         for name in [
             "TINYINT",
             "MEDIUMINT",
-            "SMALLINT UNSIGNED",
-            "BIGINT UNSIGNED",
-            "INT ZEROFILL",
             "TIMESTAMP",
             "TIMESTAMP(3)",
             "DATETIME(6)",
@@ -957,10 +885,7 @@ mod tests {
             "TIME",
             "YEAR",
             "JSON",
-            "BINARY(8)",
             "BIT(7)",
-            "ENUM('yes','no')",
-            "SET('yes','no')",
         ] {
             let sql = format!("CREATE TABLE t (id INT PRIMARY KEY, x {name})");
             let parsed = parse(
@@ -982,13 +907,12 @@ mod tests {
     #[test]
     fn ordinary_create_binds_inline_and_table_primary_keys_in_declaration_order() {
         for sql in [
-            b"CREATE TABLE ledger (memo VARCHAR(30) COLLATE C NULL, number INT PRIMARY KEY, raw VARBINARY(20), delta SMALLINT)".as_slice(),
-            b"CREATE TABLE shipments (units SMALLINT, ref BIGINT, data VARBINARY(10), note VARCHAR(15), PRIMARY KEY(ref))".as_slice(),
+            b"CREATE TABLE ledger (memo VARCHAR(30) COLLATE C NULL, number INT PRIMARY KEY, raw VARCHAR(20), delta SMALLINT)".as_slice(),
+            b"CREATE TABLE shipments (units SMALLINT, ref BIGINT, data VARCHAR(10), note VARCHAR(15), PRIMARY KEY(ref))".as_slice(),
         ] {
             let parsed = parse(sql, SqlMode::default(), ParseMode::Sql,
                 StackBounds { low: 0, high: usize::MAX }).unwrap();
-            let ddl = parsed.root().create_table().unwrap();
-            validate_table_options(&ddl).unwrap_or_else(|_| {
+            let ddl = create_table(parsed.root()).unwrap_or_else(|| {
                 panic!("cannot admit table definition {}", String::from_utf8_lossy(sql))
             });
             let columns = bind_columns(ddl.elements)

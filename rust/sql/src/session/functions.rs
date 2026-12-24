@@ -1125,7 +1125,7 @@ Ok(self.access.resolver()?.constraint_definition(
                 let lsn = self.access.instance.engine().current_wal_lsn()?;
                 Ok(ScalarValue::bigint(sql_types::postgres::Lsn(lsn).packed()))
             }
-            (MakeAclItem | TablePrivilege | ColumnPrivilege | AnyColumnPrivilege | SequencePrivilege | FunctionPrivilege
+            (MakeAclItem | AclContains | TablePrivilege | ColumnPrivilege | AnyColumnPrivilege | SequencePrivilege | FunctionPrivilege
                 | TypePrivilege | SchemaPrivilege | DatabasePrivilege | LanguagePrivilege | LargeObjectPrivilege | ObjectAcl, args) =>
                 self.privilege_function(function, args),
             (BrinSummarize | BrinDesummarize, [index, block]) => {
@@ -1295,7 +1295,7 @@ Ok(self.access.resolver()?.constraint_definition(
             }
             (CurrentSetting, [name, ..]) =>{let name=name.as_bytes().ok().flatten().ok_or_else(||sql_error::invalid_row())?;
 
-                let Some(key) = Key::named(name) else {
+                let Some(key) = Session::parameter_key(name) else {
                     let pending = self.pending().borrow();
                     let settings = pending.as_deref().unwrap_or(&self.session.settings);
                     if let Some(value) = std::str::from_utf8(name).ok().and_then(|n| settings.custom(n)) {
@@ -1304,10 +1304,11 @@ Ok(self.access.resolver()?.constraint_definition(
                     if arguments.get(1).is_some_and(|v|v.as_i64()==Ok(Some(1))) {
                         return Ok(ScalarValue::NULL);
                     }
-                    return Err(crate::diagnostic::unknown_variable());
+                    return Err(crate::diagnostic::unknown_variable(name));
                 };
                 let pending = self.pending().borrow();
-                Ok(self.setting(key, pending.as_deref().unwrap_or(&self.session.settings)))
+                let caller = self.access.settings.map_or(&self.session.settings, |(_, settings)| settings);
+                Ok(self.setting(key, pending.as_deref().unwrap_or(caller)))
 
             }
             (SetConfig,[v,..]) if v.is_null()=> Err(Diagnostic::error(
@@ -1347,9 +1348,6 @@ Ok(self.access.resolver()?.constraint_definition(
                         Some(Session::parse_parameter(settings, key, text)?)
                     }
                 };
-                if key == Key::TempBuffers {
-                    self.session.check_local_buffers(change.as_ref().unwrap_or_else(|| settings.reset_value(key)))?;
-                }
                 // A snapshot-only autocommit read has no engine transaction to
                 // switch. Its read-only setting expires at statement end.
                 if key == Key::TransactionReadOnly
@@ -1359,7 +1357,7 @@ Ok(self.access.resolver()?.constraint_definition(
                     settings.assign(key, change, true, true);
                 } else if matches!(
                     key,
-                    Key::TransactionIsolation | Key::TransactionReadOnly | Key::Autocommit
+                    Key::TransactionIsolation | Key::TransactionReadOnly
                 ) {
                     let snapshot = self.config.get_or_init(|| self.session.config.snapshot());
                     let current = Session::effective_parameter(
@@ -1431,6 +1429,20 @@ impl Calls<'_> {
                 })().map_err(function_error)?;
                 Ok(Box::new(rows.into_iter().map(|group| vec![scalar::text_array(group)])))
             }
+            (SessionFunction::ShowAllSettings, []) => {
+                let pending = self.pending().borrow();
+                let caller = self.access.settings.map_or(&self.session.settings, |(_, settings)| settings);
+                let rows = Session::settings_rows(
+                    self.session.config.as_ref(), pending.as_deref().unwrap_or(caller), self.access.owner,
+                    |key, [name, value, context, kind, source, restart, unit, description,
+                        boot, reset, min, max, choices]| {
+                        vec![name, value, unit, system_view::text(key.category()), description,
+                            ScalarValue::NULL, context, kind, source, min, max, choices, boot, reset,
+                            ScalarValue::NULL, ScalarValue::NULL, restart]
+                    },
+                );
+                Ok(Box::new(rows.into_iter()))
+            }
             (SessionFunction::Keywords, []) => {
                 use system_view::text;
                 let rows = sql_types::postgres::identifier::keywords().map(|(word, category, bare)| {
@@ -1451,6 +1463,10 @@ impl Calls<'_> {
                     system_view::text(ext.description),
                 ]);
                 Ok(Box::new(rows))
+            }
+            (SessionFunction::AclExplode, [raw]) => {
+                let rows = self.explode_acl(raw).map_err(function_error)?;
+                Ok(Box::new(rows.into_iter()))
             }
             (SessionFunction::OptionsToTable, [raw]) => {
                 let raw = text_arg(raw).map_err(function_error)?;
@@ -1508,7 +1524,7 @@ impl Calls<'_> {
                     vec![ScalarValue::integer(index)]
                 })))
             }
-            (SessionFunction::Unnest(ty), [raw]) => {
+            (SessionFunction::Unnest(ty) | SessionFunction::ExpandArray(ty), [raw]) => {
                 use sql_types::postgres::{Array, Oid};
                 let raw = raw.as_bytes()?.ok_or(scalar::Error::TypeMismatch)?;
                 let raw = std::str::from_utf8(raw).map_err(|_| scalar::Error::InvalidText)?;
@@ -1524,7 +1540,12 @@ impl Calls<'_> {
                             ScalarValue::bigint(v.parse().map_err(|_| scalar::Error::InvalidText)?),
                         (_, Some(v)) => system_view::text(v),
                     };
-                    rows.push(vec![value]);
+                    let mut row = vec![value];
+                    if matches!(function, SessionFunction::ExpandArray(_)) {
+                        let position = i32::try_from(rows.len() + 1).map_err(|_| scalar::Error::InvalidText)?;
+                        row.push(ScalarValue::integer(position));
+                    }
+                    rows.push(row);
                 }
                 Ok(Box::new(rows.into_iter()))
             }
@@ -1801,9 +1822,9 @@ impl Session {
             return control.with_cancellation_probe(probe);
         }
         let statement = self
-            .timeout(variables::Key::QueryTimeout)
+            .timeout(variables::Key::StatementTimeout)
             .and_then(|timeout| Instant::now().checked_add(timeout));
-        let transaction = self.active.as_ref().and_then(engine::Transaction::deadline);
+        let transaction = self.active.as_ref().map_or(self.implicit_deadline, engine::Transaction::deadline);
         let control = match (statement, transaction) {
             (Some(end), Some(transaction)) if transaction <= end => {
                 ExecContext::transaction_deadline(transaction, None)
@@ -1826,18 +1847,24 @@ impl Session {
             if (self.disconnected)() {
                 return Err(executor::ReadInterruption::Cancelled.into());
             }
-            self.publish_settings(changes);
+            self.publish_settings(changes)?;
         }
         Ok(())
     }
 
-    pub(super) fn publish_settings(&mut self, changes: Option<Box<SessionSettings>>) {
+    pub(super) fn publish_settings(&mut self, changes: Option<Box<SessionSettings>>) -> error::Result<()> {
         if let Some(mut settings) = changes {
             if self.active.is_none() {
                 settings.finish(true);
             }
+            let timeout = variables::Key::TransactionTimeout;
+            let changed = self.settings.get(timeout) != settings.get(timeout);
             self.settings = *settings;
+            if changed {
+                self.refresh_transaction_timeout()?;
+            }
         }
+        Ok(())
     }
 }
 

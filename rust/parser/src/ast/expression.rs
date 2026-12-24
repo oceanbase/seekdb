@@ -17,14 +17,6 @@ pub use sql_types::query::{FrameUnit, FrameBound, FrameIntervalUnit, FulltextMod
 use super::*;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub(crate) enum OdbcAction {
-    Expression,
-    Date,
-    Time,
-    Timestamp,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum BinaryNotation {
     None,
     Hex,
@@ -104,7 +96,6 @@ pub enum AggregateQuantifier {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum VariableScope {
     Default,
-    Global,
     Session,
 }
 
@@ -182,60 +173,6 @@ pub struct TypeSyntax<'a> {
     pub has_collation: bool,
     pub collation: &'a [u8],
     pub geometry: GeometryType,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub enum VectorMetric {
-    Unspecified,
-    Cosine,
-    Dot,
-    Euclidean,
-    Manhattan,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub enum JsonResponse {
-    Unspecified,
-    Error,
-    Null,
-    Default,
-    Empty,
-    EmptyArray,
-    EmptyObject,
-    Dot,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub enum JsonScalars {
-    Unspecified,
-    Allow,
-    Disallow,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub enum JsonWrapper {
-    Unspecified,
-    Without,
-    WithoutArray,
-    With,
-    WithArray,
-    Unconditional,
-    Conditional,
-    UnconditionalArray,
-    ConditionalArray,
-}
-
-pub struct JsonOptions {
-    pub truncate: bool,
-    pub ascii: bool,
-    pub pretty: bool,
-    pub asis: bool,
-    pub multivalue: bool,
-    pub scalars: JsonScalars,
-    pub wrapper: JsonWrapper,
-    pub on_error: JsonResponse,
-    pub on_empty: JsonResponse,
-    pub on_mismatch: JsonResponse,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]

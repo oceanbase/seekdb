@@ -1,0 +1,12 @@
+--disable_query_log
+begin;
+create table agencies(id int);
+create table workers(name text, agency int);
+insert into agencies values(1),(2);
+insert into workers values('Pat',1),('Lee',1),('Kim',2);
+create function staff(agencies) returns setof workers as 'select * from workers where agency=$1.id' language sql;
+select a.id,name(a.staff) from agencies a;
+select a.id,name(staff(a)) from agencies a;
+create function id(agencies) returns int language sql as $$ select 99 $$;
+select a.id,(a.staff).name from agencies a;
+rollback;

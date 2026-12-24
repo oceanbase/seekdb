@@ -516,21 +516,6 @@ impl<'a> BinaryValue<'a> {
         Decimal::decode(self.bytes, self.offset)
     }
 
-    pub(crate) fn decimal_bytes(&self) -> BinaryResult<&'a [u8]> {
-        read_bytes(self.bytes, self.offset, self.decimal()?.serialized_size())
-    }
-
-    pub(crate) fn temporal(&self) -> BinaryResult<i64> {
-        match self.json_type()? {
-            JsonType::Date | JsonType::MySqlDate | JsonType::JsonDateExt =>
-                Ok(i32::from_le_bytes(read_bytes(self.bytes, self.offset, 4)?.try_into().unwrap()) as i64),
-            JsonType::Time | JsonType::Datetime | JsonType::MySqlDatetime | JsonType::Timestamp
-            | JsonType::ODate | JsonType::OTimestamp | JsonType::OTimestampTz =>
-                Ok(i64::from_le_bytes(read_bytes(self.bytes, self.offset, 8)?.try_into().unwrap())),
-            _ => Err(BinaryError::new(BinaryErrorKind::InvalidType, self.offset)),
-        }
-    }
-
     pub fn string_bytes(&self) -> BinaryResult<&'a [u8]> {
         if !self.json_type()?.is_string() || self.is_inline() {
             return Err(BinaryError::new(BinaryErrorKind::InvalidType, self.offset));

@@ -518,15 +518,10 @@ impl Node {
         let query = Self::new(Kind::InsertQuery, vec![Self::select(candidates)?]);
         let row = Self::new(Kind::ValueVector, assignments);
         let insert = Self::insert(
-            false,
-            false,
             Self::table(target, None)?,
             None,
             columns,
             Self::new(Kind::ValueList, vec![row]),
-            None,
-            Vec::new(),
-            Vec::new(),
         )?
         .value(overriding);
         Ok(Self::new(Kind::Merge, vec![query, insert]))

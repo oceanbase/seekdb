@@ -3,7 +3,7 @@ CREATE TABLE samples(id int PRIMARY KEY, n int);
 INSERT INTO samples VALUES(1,2);
 ALTER TABLE samples ADD CONSTRAINT positive CHECK(n>0) NOT VALID, ADD CONSTRAINT upper_n CHECK(n<100) NOT VALID;
 --connect other
-SET ob_trx_lock_timeout=150000;
+SET lock_timeout='150ms';
 --switch default
 BEGIN;
 ALTER TABLE samples VALIDATE CONSTRAINT positive, VALIDATE CONSTRAINT upper_n;
@@ -37,7 +37,7 @@ CREATE TABLE east PARTITION OF readings FOR VALUES FROM (0) TO (10);
 CREATE TABLE west PARTITION OF readings DEFAULT;
 ALTER TABLE readings ADD CONSTRAINT allowed CHECK(n>0) NOT VALID;
 --connect partition_writer
-SET ob_trx_lock_timeout=150000;
+SET lock_timeout='150ms';
 --switch default
 BEGIN;
 ALTER TABLE readings VALIDATE CONSTRAINT allowed;

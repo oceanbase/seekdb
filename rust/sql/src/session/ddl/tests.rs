@@ -735,7 +735,7 @@ fn index_projection_blocks_writers_but_allows_readers_until_commit() {
     let mut other = Session::new(store.clone(), config, || false, 1);
     query(&mut other, "CREATE TABLE events(id INT PRIMARY KEY, v INT)").unwrap();
     query(&mut other, "INSERT INTO events VALUES (1, 7)").unwrap();
-    query(&mut other, "SET ob_trx_lock_timeout=20000").unwrap();
+    query(&mut other, "SET lock_timeout='20ms'").unwrap();
     let engine = store.engine();
     let before = engine.snapshot(None).unwrap();
     let table = store

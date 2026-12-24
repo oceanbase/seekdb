@@ -1,0 +1,14 @@
+--disable_query_log
+BEGIN;
+CREATE TABLE heap_left(k int);
+CREATE TABLE heap_right(k int);
+INSERT INTO heap_left VALUES (1),(2);
+INSERT INTO heap_right VALUES (2),(3);
+SELECT l.k,r.k,r.tableoid IS NOT NULL AS matched,l.tableoid IS NULL AS missing
+ FROM heap_left l FULL JOIN heap_right r ON l.k=r.k ORDER BY l.k,r.k;
+SAVEPOINT check_ctid;
+--error 42703
+SELECT ctid IS NULL AS absent FROM heap_right;
+ROLLBACK TO check_ctid;
+SELECT q.ctid IS NULL AS absent FROM (VALUES(NULL::int),(2)) q(ctid) ORDER BY 1;
+ROLLBACK;

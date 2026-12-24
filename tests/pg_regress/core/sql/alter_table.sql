@@ -2430,7 +2430,6 @@ WHERE c.oid IS NOT NULL OR m.mapped_oid IS NOT NULL;
 -- Checks on creating and manipulation of user defined relations in
 -- pg_catalog.
 
-SHOW allow_system_table_mods;
 -- disallowed because of search_path issues with pg_dump
 CREATE TABLE pg_catalog.new_system_table();
 -- instead create in public first, move to catalog

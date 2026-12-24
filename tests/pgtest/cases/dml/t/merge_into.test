@@ -1,0 +1,25 @@
+--disable_query_log
+create table inventory(k int primary key, qty int);
+insert into inventory values (1,2),(2,8);
+--delimiter //
+create function apply_change(int,int, out op text, out item int, out amount int)
+returns record language plpgsql as $$
+begin
+  merge into inventory t using (values ($1,$2)) as v(id,n)
+  on t.k=v.id
+  when matched and v.n=0 then delete
+  when matched then update set qty=t.qty+v.n
+  when not matched then insert (k,qty) values(v.id,v.n)
+  returning merge_action(),t.* into op,item,amount;
+end;
+$$//
+--delimiter ;
+begin;
+select * from apply_change(1,0);
+select * from apply_change(2,3);
+select * from apply_change(3,4);
+select * from inventory order by k;
+rollback;
+select * from inventory order by k;
+drop function apply_change(int,int);
+drop table inventory;

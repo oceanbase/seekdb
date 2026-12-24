@@ -15,7 +15,38 @@
 use super::{oid_arg, text_arg, Calls, Diagnostic, ScalarValue, SessionFunction, SqlState};
 use sql_types::postgres::{acl::Privileges, Oid};
 
+fn parse_item(text: &str) -> error::Result<sql_types::postgres::acl::AclItem> {
+    Ok(text.parse().map_err(|message| Diagnostic::error(SqlState::INVALID_TEXT_REPRESENTATION, message))?)
+}
+
+fn acl_items(value: &ScalarValue) -> error::Result<Vec<sql_types::postgres::acl::AclItem>> {
+    let array = sql_types::postgres::Array::parse(text_arg(value)?, Oid::ACLITEM_ARRAY)
+        .ok_or(scalar::Error::InvalidText)?;
+    if array.dimensions.len() != 1 && !value.is_empty_vector() {
+        return Err(Diagnostic::error(SqlState::INVALID_PARAMETER_VALUE, "ACL arrays must be one-dimensional").into());
+    }
+    array.elements.iter().map(|item| {
+        let text = item.as_deref().ok_or_else(|| Diagnostic::error(
+            SqlState::NULL_VALUE_NOT_ALLOWED, "ACL arrays must not contain null values"))?;
+        parse_item(text)
+    }).collect()
+}
+
 impl Calls<'_> {
+    pub(super) fn explode_acl(&self, value: &ScalarValue) -> error::Result<Vec<Vec<ScalarValue>>> {
+        let resolver = self.access.resolver()?;
+        let mut rows = Vec::new();
+        for item in acl_items(value)? {
+            let grantor = resolver.role_id(&item.grantor)?;
+            let grantee = if item.grantee.is_empty() { Oid::INVALID } else { resolver.role_id(&item.grantee)? };
+            for (mode, name) in item.rights.entries() {
+                rows.push(vec![ScalarValue::bigint(grantor.into()), ScalarValue::bigint(grantee.into()),
+                    super::system_view::text(name), ScalarValue::boolean(item.options.contains(mode))]);
+            }
+        }
+        Ok(rows)
+    }
+
     pub(super) fn privilege_function(
         &self,
         function: SessionFunction,
@@ -24,6 +55,13 @@ impl Calls<'_> {
         use SessionFunction::*;
         let resolver = self.access.resolver()?;
         let (roles, relation, modes, column) = match (function, arguments) {
+            (AclContains, [acl, sought]) => {
+                let sought = parse_item(text_arg(sought)?)?;
+                return Ok(ScalarValue::boolean(acl_items(acl)?.iter().any(|item| {
+                    item.grantor == sought.grantor && item.grantee == sought.grantee
+                        && item.rights.contains(sought.rights) && item.options.contains(sought.options)
+                })));
+            }
             (MakeAclItem, [grantee, grantor, modes, grantable]) => {
                 let mut rights = Privileges::default();
                 for mode in text_arg(modes)?.split(',').map(str::trim) {

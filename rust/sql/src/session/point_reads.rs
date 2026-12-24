@@ -183,7 +183,7 @@ fn compile_template(
     point: PointRead<'_>,
     settings: CompileSettings,
 ) -> Option<Entry> {
-    let template = point.template()?;
+    let template = point.template();
     let parsed = parse(&template, settings).ok()?;
     let Statement::Select {
         query,
@@ -315,8 +315,8 @@ mod tests {
         let point = PointRead::recognize(b"select c FROM sbtest1 where id = 42;").unwrap();
         assert_eq!(point.value(), 42);
         assert_eq!(
-            point.template().unwrap().trim_ascii_end(),
-            b"select c FROM sbtest1 where id = ?;"
+            point.template().trim_ascii_end(),
+            b"select c FROM sbtest1 where id = $1;"
         );
         for sql in [
             &b"SELECT c FROM t WHERE id=-1"[..],

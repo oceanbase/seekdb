@@ -12,7 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use crate::{grammar, node::{Kind, Node}, prefix::{normalized_sql_length, classify_statement}, ParseMode, SqlMode};
+use crate::{grammar, node::{Kind, Node}, prefix::normalized_sql_length, ParseMode, SqlMode};
 use crate::ast::ParseErrorKind;
 use crate::{budget::Budget, ParseFailure, Span, StackBounds};
 use crate::diagnostic::Diagnostics;
@@ -46,19 +46,11 @@ pub struct MissingRecordField {
 
 pub struct Parsed {
     root: Node,
-    expanded_sql: Vec<u8>,
-    source_prefix: usize,
-    parameters: Parameters,
+    parameters: usize,
     truncated: Vec<(usize, String)>,
     precision_warnings: Vec<String>,
-    pl: bool,
 }
 
-struct Parameters {
-    count: usize,
-    ordinal: bool,
-    named: bool,
-}
 
 impl Parsed {
     pub fn take_current_of(&mut self) -> Option<String> {
@@ -80,6 +72,12 @@ impl Parsed {
     /// Restrict an inline SQL function to one projection. Positional
     /// parameters and named arguments then share the same binding scope.
     pub fn sql_function_body(&mut self, names: &[String]) -> Option<&Node> {
+        let mut fields = self.sql_function_projection(names)?;
+        (fields.len() == 1).then(|| fields.next()).flatten()
+    }
+
+    /// Return positional result fields of a single, source-free SELECT.
+    pub fn sql_function_projection(&mut self, names: &[String]) -> Option<impl ExactSizeIterator<Item = &Node>> {
         fn rewrite(node: &mut Node, names: &[String]) -> Option<()> {
             if node.kind == Kind::Parameter {
                 if !node.as_text().starts_with(b"$") { return None; }
@@ -110,8 +108,7 @@ impl Parsed {
             return None;
         }
         rewrite(&mut self.root, names)?;
-        let [item] = crate::query::query_projection(&self.root) else { return None };
-        Some(crate::query::projection_expression(item))
+        Some(crate::query::query_projection(&self.root).iter().map(crate::query::projection_expression))
     }
 
     /// Turn references to local variables into bind slots. Values never
@@ -198,8 +195,7 @@ impl Parsed {
         }
         let mut used = Vec::new();
         bind(&mut self.root, names, &mut used)?;
-        self.parameters.count = used.len();
-        self.parameters.ordinal = !used.is_empty();
+        self.parameters = used.len();
         Ok(used)
     }
 
@@ -303,24 +299,16 @@ impl Parsed {
         ) {
             bind(&mut self.root, mode, &mut lookup, &mut used, false)?;
         }
-        self.parameters.count = used.len();
-        self.parameters.ordinal = !used.is_empty();
+        self.parameters = used.len();
         Ok(used)
     }
 
     pub fn root(&self) -> &Node { &self.root }
-    pub fn expanded_sql(&self) -> &[u8] { &self.expanded_sql }
-    pub fn original_span(&self, node: &Node) -> crate::ast::Span {
-        crate::ast::Span {
-            start: node.start.saturating_sub(self.source_prefix),
-            end: node.end.saturating_sub(self.source_prefix),
-        }
-    }
     pub fn truncated_identifiers(&self) -> impl Iterator<Item = (&str, &str)> {
         self.truncated.iter().map(|(_, name)| (name.as_str(), sql_types::postgres::identifier::clip(name, 0)))
     }
     pub fn precision_warnings(&self) -> &[String] { &self.precision_warnings }
-    pub fn parameters(&self) -> usize { self.parameters.count }
+    pub fn parameters(&self) -> usize { self.parameters }
     pub fn first_unbound_parameter(&self, supplied: usize) -> Option<(usize, usize)> {
         let mut pending = vec![&self.root];
         let mut first = None;
@@ -334,13 +322,6 @@ impl Parsed {
         }
         first
     }
-    pub fn has_ordinal_parameters(&self) -> bool { self.parameters.ordinal }
-    pub fn named_parameters(&self) -> bool { self.parameters.named }
-    pub fn is_pl(&self) -> bool { self.pl }
-    pub fn contains_sensitive_routine_call(&self) -> bool {
-        (self.pl || self.root.kind == Kind::PlCall)
-            && crate::routine::contains_sensitive_routine_call(&self.root)
-    }
 }
 
 #[cfg(test)]
@@ -350,7 +331,7 @@ mod tests {
     #[test]
     fn pl_parameters_share_slots_and_reject_unknown_ordinals() {
         let statement = |sql: &[u8]| parse(
-            sql, SqlMode { postgres: true, ..Default::default() },
+            sql, SqlMode::default(),
             ParseMode::Sql, StackBounds { low: 0, high: usize::MAX },
         ).unwrap();
         let lookup = |path: &[&str]| match path {
@@ -367,6 +348,51 @@ mod tests {
         }
         assert_eq!(statement(b"UPDATE t SET v[b.v] = v").bind_external_parameters(crate::NameConflict::PreferParameter, lookup).unwrap(), [3, 7]);
         assert_eq!(statement(b"SELECT v,$1").bind_external_parameters(crate::NameConflict::PreferParameter, lookup).unwrap_err(), ("$1".into(), 9));
+    }
+
+    #[test]
+    fn reject_legacy_sql_forms() {
+        let bounds = || StackBounds { low: 0, high: usize::MAX };
+        for sql in [
+            "SELECT @@version", "SET @value = 1", "SET @@session.autocommit=0",
+            "SET GLOBAL statement_timeout = 1", "SET SESSION TRANSACTION READ ONLY",
+            "SHOW VARIABLES LIKE 'version'", "SHOW GLOBAL VARIABLES", "USE app",
+            "SELECT `column` FROM t", "SELECT ?", "SELECT 1 LIMIT 0, 2",
+            "SELECT 1 INTO @v", "SELECT 1 INTO OUTFILE 'f'", "SELECT 1 INTO DUMPFILE 'f'",
+            "LOAD DATA LOCAL INFILE 'f' INTO TABLE t", "LOAD DATA INFILE 'f' INTO TABLE t",
+            "SELECT * FROM t FORCE INDEX (i)",
+            "SELECT * FROM t AS OF SNAPSHOT 1", "SELECT * FROM t SAMPLE(25) SEED(1)",
+            "SELECT * FROM t LOCK IN SHARE MODE", "SELECT * FROM t FOR UPDATE WAIT 1",
+            "SELECT SQL_CALC_FOUND_ROWS DISTINCT id FROM t",
+            "SELECT * FROM TABLE(GENERATOR(2))", "SELECT * FROM {oj a JOIN b ON true}",
+            "SELECT [1,2]", "SELECT * FROM UNNEST([1,2])", "SELECT ARRAY(1,2)",
+            "SELECT ARRAY_MAP(x -> x + 1, [1,2])", "SELECT id FROM t ORDER BY id APPROX LIMIT 1",
+            "SELECT 'a' SOUNDS LIKE 'abc'", "SELECT 1 MEMBER OF ('[1]')",
+            "CREATE TABLE t(v text CHUNK 8)", "SELECT JSON_QUERY('{}', '$' PRETTY)",
+            "SELECT JSON_QUERY('{}', '$' DOT ON MISMATCH)", "SELECT JSON_VALUE('{}', '$' TRUNCATE)",
+            "SELECT MATCH(body) AGAINST ('term') FROM t", "CREATE FULLTEXT INDEX i ON t(body)",
+            "CREATE SPATIAL INDEX i ON t(g)", "CREATE VECTOR INDEX i ON t(v)",
+            "INSERT IGNORE INTO t VALUES(1)", "REPLACE INTO t VALUES(1)", "INSERT INTO t SET x=1",
+            "INSERT INTO t VALUES(1) ON DUPLICATE KEY UPDATE x=VALUES(x)",
+            "INSERT INTO t SELECT x FROM u ON DUPLICATE KEY UPDATE x=u.x",
+            "UPDATE t SET id=2 LIMIT 1", "UPDATE t JOIN s ON t.id=s.id SET t.x=s.x",
+            "DELETE FROM t ORDER BY id LIMIT 2", "DELETE t FROM t JOIN s ON t.id=s.id",
+            "CREATE DATABASE IF NOT EXISTS db", "DROP INDEX i ON t",
+            "DROP TEMPORARY TABLE t", "DROP TABLES t", "ALTER TABLE t DROP FOREIGN KEY f",
+            "ALTER TABLE t DROP CHECK c", "ALTER TABLE t ALTER CHECK c NOT ENFORCED",
+            "CREATE TABLE t(id int, PRIMARY KEY k(id))",
+            "CREATE TABLE t(id int, FOREIGN KEY k(id) REFERENCES u(id))",
+            "CREATE TABLE t(id INT AUTO_INCREMENT)", "CREATE TABLE t(id INT UNSIGNED)",
+            "CREATE TABLE t(id INT ZEROFILL)", "CREATE TABLE t(id INT) ENGINE=InnoDB",
+            "CREATE TABLE t(s TEXT CHARACTER SET utf8)", "ALTER TABLE t MODIFY x int",
+            "ALTER TABLE t CHANGE x y int", "OPTIMIZE TABLE t", "RENAME TABLE t TO u",
+            "SELECT CONVERT('abc' USING utf8)", "SELECT 1 <=> 2", "VALUES ROW(1)", "SELECT 1 MINUS SELECT 2", "EXPLAIN EXTENDED SELECT 1",
+            "PREPARE p FROM 'select 1'", "EXECUTE p USING @v", "KILL QUERY 42",
+        ] {
+            let error = parse(sql.as_bytes(), SqlMode::default(), ParseMode::Sql, bounds())
+                .err().unwrap_or_else(|| panic!("accepted {sql}"));
+            assert_eq!(error.kind, ParseErrorKind::Syntax, "{sql}");
+        }
     }
 
     #[test]
@@ -387,38 +413,30 @@ mod tests {
 
     #[test]
     fn postgres_rejects_mysql_infix_operators_without_changing_function_calls() {
-        use crate::BinaryOperator::{BitXor, IntegerDivide, LogicalXor, Modulo};
-        let expression = |sql: &str, postgres| parse(
-            sql.as_bytes(), SqlMode { postgres, ..SqlMode::default() },
+        use crate::BinaryOperator::{Power, Modulo};
+        let expression = |sql: &str| parse(
+            sql.as_bytes(), SqlMode::default(),
             ParseMode::Expression, StackBounds { low: 0, high: usize::MAX },
         );
-        for (postgres, expected) in [(true, crate::BinaryOperator::Power), (false, BitXor)] {
-            let parsed = expression("2 ^ 3", postgres).unwrap();
-            assert_eq!(parsed.root().binary_expression().unwrap().0, expected);
-        }
-        for (sql, expected) in [
-            ("5 DIV 2", IntegerDivide),
-            ("5 mod 2", Modulo),
-            ("true XoR false", LogicalXor),
-        ] {
-            let error = expression(sql, true).err().expect(sql);
+        let power = expression("2 ^ 3").unwrap();
+        assert_eq!(power.root().binary_expression().unwrap().0, Power);
+        for sql in ["5 DIV 2", "5 mod 2", "true XoR false"] {
+            let error = expression(sql).err().expect(sql);
             assert_eq!(error.kind, ParseErrorKind::Syntax, "{sql}");
             assert_eq!(error.diagnostic.span.start, sql.find(' ').unwrap() + 1, "{sql}");
-            let parsed = expression(sql, false).unwrap();
-            assert_eq!(parsed.root().binary_expression().unwrap().0, expected, "{sql}");
         }
-        let modulo = expression("MOD(5, 2)", true).unwrap();
+        let modulo = expression("MOD(5, 2)").unwrap();
         let call = modulo.root().function_syntax().unwrap();
         assert_eq!(call.name, "mod");
         assert_eq!(call.arguments.len(), 2);
-        let remainder = expression("5 % 2", true).unwrap();
+        let remainder = expression("5 % 2").unwrap();
         assert_eq!(remainder.root().binary_expression().unwrap().0, Modulo);
     }
 
     #[test]
     fn postgres_does_not_treat_hash_as_a_comment() {
         let sql = b"UPDATE t SET n = 1 # 2 WHERE id = 3";
-        let postgres = SqlMode { postgres: true, ..SqlMode::default() };
+        let postgres = SqlMode::default();
         let statement = |sql: &[u8], mode| {
             parse(sql, mode, ParseMode::Sql, StackBounds { low: 0, high: usize::MAX })
         };
@@ -427,30 +445,18 @@ mod tests {
         assert!(update.filter().is_some(), "WHERE must not be discarded");
         assert!(statement(b"SELECT 1 # comment", SqlMode::default()).is_ok());
         let prefix = b"# comment\nSELECT 1";
-        assert_eq!(classify_statement(prefix, postgres).kind, crate::StatementClass::Other);
-        assert_eq!(classify_statement(prefix, SqlMode::default()).kind, crate::StatementClass::Select);
-        for mode in [postgres, SqlMode::default()] {
-            assert!(statement(b"SELECT '# ^ DIV MOD XOR' /* # */ -- #", mode).is_ok());
-        }
-        let scan = crate::scan_sql(sql, crate::ScanOptions {
-            mode: postgres, parameterize: true, filter_hints: false, format: false,
-            batch_statement: false, preserve_case: true,
-        });
-        assert!(scan.error.is_empty());
-        assert_eq!(scan.sql, b"UPDATE t SET n = ? # ? WHERE id = ?");
+        assert!(statement(prefix, postgres).is_err());
+        assert!(statement(b"SELECT '# ^ DIV MOD XOR' /* # */ -- #", postgres).is_ok());
     }
 
     #[test]
     fn convert_using_is_distinct_from_ordinary_calls_and_casts() {
         let expression = |sql: &str| parse(
-            sql.as_bytes(), SqlMode { postgres: true, ansi_quotes: true, ..SqlMode::default() },
+            sql.as_bytes(), SqlMode::default(),
             ParseMode::Expression, StackBounds { low: 0, high: usize::MAX },
         );
         for sql in ["CONVERT('abc' USING utf8)", "convert('abc' USING 'utf8')"] {
-            let parsed = expression(sql).unwrap();
-            let (value, charset) = parsed.root().convert_charset().unwrap();
-            assert_eq!(value.literal().unwrap().text, b"abc");
-            assert_eq!(charset, b"utf8");
+            assert!(expression(sql).is_err(), "{sql}");
         }
         for sql in [r#""convert"('abc', 'utf8')"#, "s.convert('abc', 'utf8')", "convert('abc', char)"] {
             let parsed = expression(sql).unwrap();
@@ -459,64 +465,22 @@ mod tests {
     }
 
     #[test]
-    fn load_assignments_keep_file_variable_references_and_expression_order() {
-        use crate::BinaryOperator::{Add, LogicalAnd};
-        let source = b"LOAD DATA INFILE 'in.csv' INTO TABLE t (@field) SET \
-                       a = CAST(@field AS CHAR(1)), \
-                       b = CASE WHEN @field IN (10, NULL) AND NOT @skip THEN @field + 1 END, \
-                       c = @field NOT BETWEEN 10 AND @limit";
-        let parsed = parse(
-            source, SqlMode::default(), ParseMode::Sql, StackBounds { low: 0, high: usize::MAX },
-        ).unwrap();
-        let mut assignments = parsed.root().load_data_assignments().unwrap();
-        assert_eq!(assignments.len(), 3);
-        let (_, cast) = assignments.next().unwrap();
-        assert_eq!(cast.cast_parts().unwrap().0.user_variable_reference().unwrap(), b"field");
-        let (_, case) = assignments.next().unwrap();
-        let case = case.case_expression().unwrap();
-        assert!(case.otherwise().is_none());
-        let (condition, value) = case.arms().next().unwrap();
-        let (operator, left, right) = condition.binary_expression().unwrap();
-        assert_eq!(operator, LogicalAnd);
-        let (subject, values, negated) = left.membership_list().unwrap();
-        assert!(!negated);
-        assert_eq!(subject.user_variable_reference().unwrap(), b"field");
-        assert_eq!(values[0].literal().unwrap().integer, 10);
-        assert_eq!(values[1].kind(), Kind::Null);
-        assert_eq!(right.logical_negation().unwrap().user_variable_reference().unwrap(), b"skip");
-        let (operator, left, _) = value.binary_expression().unwrap();
-        assert_eq!(operator, Add);
-        assert_eq!(left.user_variable_reference().unwrap(), b"field");
-        let (_, range) = assignments.next().unwrap();
-        let (subject, low, high, negated) = range.between_expression().unwrap();
-        assert!(negated);
-        assert_eq!(subject.user_variable_reference().unwrap(), b"field");
-        assert_eq!(low.literal().unwrap().integer, 10);
-        assert_eq!(high.user_variable_reference().unwrap(), b"limit");
-    }
-
-    #[test]
     fn substr_is_an_ordinary_postgres_function() {
-        let parse_expression = |sql: &str, postgres| {
+        let parse_expression = |sql: &str| {
             parse(
                 sql.as_bytes(),
-                SqlMode { postgres, ansi_quotes: postgres, ..SqlMode::default() },
+                SqlMode::default(),
                 ParseMode::Expression,
                 StackBounds { low: 0, high: usize::MAX },
             )
         };
-        let call = parse_expression("SUBSTR('abc', 2) OVER ()", true).unwrap();
+        let call = parse_expression("SUBSTR('abc', 2) OVER ()").unwrap();
         let syntax = call.root().function_syntax().unwrap();
         assert_eq!(syntax.name, "substr");
         assert!(syntax.window.is_some());
 
-        for name in ["substr", "substring"] {
-            let sql = format!("{name}('abc' FROM 2 FOR 1)");
-            let legacy = parse_expression(&sql, false).unwrap();
-            assert_eq!(legacy.root().function_syntax().unwrap().name, "substr");
-        }
         for sql in ["substr('abc' FROM 2)", "substr('abc' FROM 2 FOR 1)"] {
-            let error = parse_expression(sql, true).err().expect("unexpected SUBSTR syntax");
+            let error = parse_expression(sql).err().expect("unexpected SUBSTR syntax");
             assert_eq!(error.kind, ParseErrorKind::Syntax);
         }
     }
@@ -530,7 +494,7 @@ mod tests {
         ] {
             let parsed = parse(
                 sql.as_bytes(),
-                SqlMode { postgres: true, ..SqlMode::default() },
+                SqlMode::default(),
                 ParseMode::Expression,
                 StackBounds { low: 0, high: usize::MAX },
             ).unwrap();
@@ -544,89 +508,47 @@ mod tests {
     fn routine_calls_retain_arguments_and_window_syntax_for_binding() {
         use crate::AggregateQuantifier::{All, Default, Distinct};
 
-        let parse_call = |sql: &str, postgres| {
+        let parse_call = |sql: &str| {
             parse(
                 sql.as_bytes(),
-                SqlMode { postgres, ..SqlMode::default() },
+                SqlMode::default(),
                 ParseMode::Expression,
                 StackBounds { low: 0, high: usize::MAX },
             )
         };
-        for postgres in [true, false] {
-            for (sql, name, quantifier, arity, window) in [
-                ("count(*)", "count", Default, 1, false),
-                ("sum(DISTINCT amount)", "sum", Distinct, 1, false),
-                ("avg(ALL amount)", "avg", All, 1, false),
-                ("row_number() OVER (ORDER BY amount)", "row_number", Default, 0, true),
-                ("lag(amount) OVER w", "lag", Default, 1, true),
-                ("charset(amount)", "charset", Default, 1, false),
-                ("collation(amount)", "collation", Default, 1, false),
-            ] {
-                let parsed = parse_call(sql, postgres).unwrap_or_else(|_| panic!("{sql}"));
-                let syntax = parsed.root().function_syntax().unwrap_or_else(|| panic!("{sql}"));
-                assert_eq!(syntax.name, name);
-                assert!(syntax.quantifier == quantifier);
-                assert_eq!(syntax.arguments.len(), arity);
-                assert_eq!(syntax.window.is_some(), window);
-            }
+        for (sql, name, quantifier, arity, window) in [
+            ("count(*)", "count", Default, 1, false),
+            ("sum(DISTINCT amount)", "sum", Distinct, 1, false),
+            ("avg(ALL amount)", "avg", All, 1, false),
+            ("row_number() OVER (ORDER BY amount)", "row_number", Default, 0, true),
+            ("lag(amount) OVER w", "lag", Default, 1, true),
+            ("charset(amount)", "charset", Default, 1, false),
+            ("collation(amount)", "collation", Default, 1, false),
+        ] {
+            let parsed = parse_call(sql).unwrap_or_else(|_| panic!("{sql}"));
+            let syntax = parsed.root().function_syntax().unwrap_or_else(|| panic!("{sql}"));
+            assert_eq!(syntax.name, name);
+            assert!(syntax.quantifier == quantifier);
+            assert_eq!(syntax.arguments.len(), arity);
+            assert_eq!(syntax.window.is_some(), window);
         }
         for name in ["array_agg", "group_concat", "listagg", "percentile_cont"] {
             let sql = format!("{name}(amount)");
-            let parsed = parse_call(&sql, true).unwrap_or_else(|_| panic!("{sql}"));
+            let parsed = parse_call(&sql).unwrap_or_else(|_| panic!("{sql}"));
             let syntax = parsed.root().function_syntax().unwrap_or_else(|| panic!("{sql}"));
             assert_eq!(syntax.name, name);
             assert_eq!(syntax.arguments.len(), 1);
         }
-        for sql in ["array_agg(x ORDER BY y)", "group_concat(x SEPARATOR ',')"] {
-            for postgres in [true, false] {
-                assert!(parse_call(sql, postgres).is_ok(), "{sql}");
-            }
+        assert!(parse_call("array_agg(x ORDER BY y)").is_ok());
+        for sql in ["group_concat(x SEPARATOR ',')", "count(DISTINCT *)", "rank() OVER"] {
+            assert!(parse_call(sql).is_err(), "{sql}");
         }
-        for sql in ["count(DISTINCT *)", "sum(*)", "row_number()", "rank() OVER"] {
-            assert!(parse_call(sql, false).is_err(), "{sql}");
-        }
-        for sql in [
-            "first_value(x) RESPECT NULLS OVER ()",
-            "lag(x IGNORE NULLS, 2) OVER w",
-            "nth_value(x, 2) FROM LAST OVER ()",
-        ] {
-            let parsed = parse_call(sql, false).unwrap_or_else(|_| panic!("{sql}"));
+        for sql in ["lag(x, 2) IGNORE NULLS OVER w", "first_value(x) RESPECT NULLS OVER ()"] {
+            let parsed = parse_call(sql).unwrap_or_else(|_| panic!("{sql}"));
             assert!(parsed.root().function_syntax().unwrap().window.is_some(), "{sql}");
         }
     }
 
-    #[test]
-    fn stored_trigger_spans_cover_only_the_table_identifier_and_body() {
-        let source = br#"TRIGGER t BEFORE INSERT ON "sc"."a""b" FOR EACH ROW SET NEW.x = 2"#;
-        let parsed = parse(
-            source,
-            SqlMode { ansi_quotes: true, ..SqlMode::default() },
-            ParseMode::Trigger,
-            StackBounds { low: 0, high: usize::MAX },
-        ).unwrap();
-        let (table, body) = parsed.root().stored_trigger_spans().unwrap();
-        assert_eq!(&source[table.start..table.end], br#""a""b""#);
-        assert_eq!(&source[body.start..body.end], b"SET NEW.x = 2");
-    }
-
-    #[test]
-    fn classifies_sensitive_routine_calls() {
-        for (sql, sensitive) in [
-            ("CALL DBMS_AI_SERVICE.CREATE_AI_MODEL_ENDPOINT('endpoint', '{}')", true),
-            ("CALL `DBMS_AI_SERVICE`.`Alter_AI_Model_Endpoint`('endpoint', '{}')", true),
-            ("CREATE PROCEDURE p() BEGIN IF 1 THEN CALL DBMS_AI_SERVICE.ALTER_AI_MODEL_ENDPOINT('endpoint', '{}'); END IF; END", true),
-            ("CALL DBMS_AI_SERVICE.DROP_AI_MODEL_ENDPOINT('endpoint')", false),
-            ("SELECT 'ALTER_AI_MODEL_ENDPOINT'", false),
-        ] {
-            let parsed = parse(
-                sql.as_bytes(),
-                SqlMode::default(),
-                ParseMode::Sql,
-                StackBounds { low: 0, high: usize::MAX },
-            ).unwrap_or_else(|_| panic!("failed to parse {sql}"));
-            assert_eq!(parsed.contains_sensitive_routine_call(), sensitive, "{sql}");
-        }
-    }
 }
 
 fn stack_failure(offset: usize) -> ParseFailure {
@@ -637,76 +559,19 @@ pub fn parse(sql: &[u8], mode: SqlMode, parse_mode: ParseMode, bounds: StackBoun
     let budget = &Budget::new(bounds);
     budget.checkpoint(0).map_err(|_| stack_failure(0))?;
     let sql = &sql[..normalized_sql_length(sql)];
-    let source = if parse_mode == ParseMode::RoutineDefinition {
-        let mut source = Vec::with_capacity(b"CREATE\n".len() + sql.len());
-        source.extend_from_slice(b"CREATE\n");
-        source.extend_from_slice(sql);
-        std::borrow::Cow::Owned(source)
-    } else {
-        std::borrow::Cow::Borrowed(sql)
-    };
-    let source_prefix = source.len() - sql.len();
-    parse_source(source, source_prefix, mode, parse_mode, budget)
-        .map_err(|error| error.remove_source_prefix(source_prefix))
-}
-
-fn parse_source(source: std::borrow::Cow<'_, [u8]>, source_prefix: usize,
-                mode: SqlMode, parse_mode: ParseMode, budget: &Budget) -> Result<Parsed, ParseFailure> {
-    let sql = source.as_ref();
     let diagnostics = &Diagnostics::default();
-    let entry = |text: &[u8]| {
-        diagnostics.clear();
-        let pl = matches!(parse_mode, ParseMode::Routine | ParseMode::Trigger | ParseMode::RoutineDefinition
-            | ParseMode::PlSql | ParseMode::PlExpression)
-            || (parse_mode == ParseMode::Sql && classify_statement(text, mode).pl != crate::ast::PlPrefix::None);
-        match parse_mode {
-        ParseMode::Routine => grammar::sql::routine_body(text, mode, pl, budget, diagnostics),
-        ParseMode::Trigger => grammar::sql::trigger(text, mode, pl, budget, diagnostics),
-        ParseMode::Statistics => grammar::sql::statistics_options(text, mode, pl, budget, diagnostics),
-        ParseMode::ExpressionList => grammar::sql::expression_list(text, mode, pl, budget, diagnostics),
-        ParseMode::Expression | ParseMode::PlExpression => grammar::sql::expression(text, mode, pl, budget, diagnostics),
-        ParseMode::Sql | ParseMode::RoutineDefinition | ParseMode::PlSql => grammar::sql::query(text, mode, pl, budget, diagnostics),
-        }.map(|root| (root, pl))
+    let parsed = match parse_mode {
+        ParseMode::Expression => grammar::sql::expression(sql, mode, false, budget, diagnostics),
+        ParseMode::Sql => grammar::sql::query(sql, mode, false, budget, diagnostics),
     };
-    let mut expanded_sql = Vec::new();
-    let parsed = grammar::executable_sql(sql, mode, true).and_then(|mut text| {
-        let mut parsed = entry(&text);
-        if budget.failure().is_none() && parsed.is_err() && matches!(text, std::borrow::Cow::Owned(_)) {
-            text = grammar::executable_sql(sql, mode, false)?;
-            parsed = entry(&text);
-        }
-        if let std::borrow::Cow::Owned(text) = text {
-            expanded_sql = text;
-        }
-        parsed
-    });
     if let Some(offset) = budget.failure() { return Err(stack_failure(offset)); }
-    let parsed = parsed.map_err(|error| ParseFailure::syntax(
-        if expanded_sql.is_empty() { sql } else { &expanded_sql }, mode, error, diagnostics,
-    )).and_then(|(query, pl)| {
-        if parse_mode == ParseMode::RoutineDefinition
-            && !matches!(query.kind, Kind::CreateProcedure | Kind::CreateFunction) {
-            Err(ParseFailure::at(ParseErrorKind::Syntax, "expected procedure or function definition",
-                Span { start:query.start,end:query.end }))
-        } else {
-            Ok((query, pl))
-        }
-    });
-    if expanded_sql.is_empty() {
-        if let std::borrow::Cow::Owned(source) = source {
-            expanded_sql = source;
-        }
-    }
-    let (mut root, pl) = parsed.map_err(|mut error| {
-        error.expanded_sql = std::mem::take(&mut expanded_sql);
-        error
-    })?;
+    let mut root = parsed.map_err(|error| ParseFailure::syntax(sql, mode, error, diagnostics))?;
     let mut truncated = Vec::new();
     let mut precision_warnings = Vec::new();
-    let parameters = prepare_tokens(&mut root, mode.postgres, &mut truncated, &mut precision_warnings)?;
+    let parameters = prepare_tokens(&mut root, &mut truncated, &mut precision_warnings)?;
     truncated.sort_unstable_by_key(|t| t.0);
     truncated.dedup();
-    Ok(Parsed { root, expanded_sql, source_prefix, parameters, truncated, precision_warnings, pl })
+    Ok(Parsed { root, parameters, truncated, precision_warnings })
 }
 
 // Normalize SQL clock keywords once, before binding. Even an empty scan
@@ -729,12 +594,10 @@ fn clock_precision(node: &mut Node, warnings: &mut Vec<String>) {
 }
 
 fn prepare_tokens(
-    node: &mut Node, postgres: bool, truncated: &mut Vec<(usize, String)>, precision_warnings: &mut Vec<String>,
-) -> Result<Parameters, ParseFailure> {
+    node: &mut Node, truncated: &mut Vec<(usize, String)>, precision_warnings: &mut Vec<String>,
+) -> Result<usize, ParseFailure> {
     let view = node.kind == Kind::CreateView;
-    let mut bindings = Parameters { count: 0, ordinal: false, named: false };
-    let mut names: Vec<(String, usize)> = Vec::new();
-    let mut parameters = Vec::new();
+    let mut count = 0;
     let mut pending = vec![node];
     while let Some(node) = pending.pop() {
         // select_statement already transformed a top-level destination to CTAS.
@@ -742,10 +605,10 @@ fn prepare_tokens(
             let reason = if view { "views must not contain SELECT INTO" } else { "SELECT ... INTO is not allowed here" };
             return Err(ParseFailure::at(ParseErrorKind::Syntax, reason, node.span()));
         }
-        if postgres && matches!(node.kind, Kind::CurrentTimestamp | Kind::Function) {
+        if matches!(node.kind, Kind::CurrentTimestamp | Kind::Function) {
             clock_precision(node, precision_warnings);
         }
-        if postgres && node.kind == Kind::Ident && node.as_text().len() > 63 {
+        if node.kind == Kind::Ident && node.as_text().len() > 63 {
             if let Ok(name) = std::str::from_utf8(node.as_text()) {
                 let clipped = sql_types::postgres::identifier::clip(name, 0).to_owned();
                 truncated.push((node.start, name.to_owned()));
@@ -756,43 +619,10 @@ fn prepare_tokens(
             }
         }
         if node.kind == Kind::Parameter {
-            parameters.push(node);
+            count = count.max(node.value as usize + 1);
         } else {
             pending.extend(node.children.iter_mut().rev());
         }
     }
-    if parameters.iter().any(|parameter| parameter.text.as_str().starts_with('$')) {
-        bindings.ordinal = true;
-        for parameter in parameters {
-            if parameter.text.as_str().starts_with('$') {
-                bindings.count = bindings.count.max(parameter.value as usize + 1);
-            } else {
-                bindings.named = true;
-            }
-        }
-        return Ok(bindings);
-    }
-    parameters.sort_by_key(|parameter| parameter.start);
-    for node in parameters {
-        if node.text.is_empty() {
-            bindings.ordinal = true;
-            node.value = bindings.count as u64;
-            bindings.count += 1;
-        } else {
-            if !node.text.as_bytes()[1].is_ascii_digit() {
-                bindings.named = true;
-            }
-            let index = names
-                .iter()
-                .find(|(name, _)| name.eq_ignore_ascii_case(node.text.as_str()))
-                .map(|(_, index)| *index);
-            node.value = index.unwrap_or_else(|| {
-                let index = bindings.count;
-                names.push((node.text.as_str().to_owned(), index));
-                bindings.count += 1;
-                index
-            }) as u64;
-        }
-    }
-    Ok(bindings)
+    Ok(count)
 }

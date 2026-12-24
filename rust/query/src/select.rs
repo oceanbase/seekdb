@@ -30,8 +30,6 @@ pub struct Query<'sql> {
     pub lock: Option<QueryLock>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub lock_targets: Vec<super::RelationIndex>,
-    #[serde(skip)]
-    pub output_target: Option<OutputTarget<'sql>>,
     pub projection: Vec<TargetEntry<'sql>>,
     pub relations: Vec<RangeTableEntry<'sql>>,
     pub sources: Sources<Predicate>,
@@ -320,84 +318,6 @@ pub struct BoundJsonTable<'sql> {
     pub document: Expr,
     pub path: Range<usize>,
     pub columns: Vec<JsonTableColumn<'sql>>,
-}
-
-pub enum OutputTarget<'sql> {
-    Variables(Vec<Vec<u8>>),
-    File(Box<FileOutput<'sql>>),
-}
-
-pub struct FileOutput<'sql> {
-    pub dumpfile: bool,
-    pub charset: Option<Vec<u8>>,
-    pub fields: Vec<FileField>,
-    pub optionally_enclosed: bool,
-    pub invalid_delimiter: bool,
-    pub options: Vec<FileSetting<'sql>>,
-    pub csv: Vec<CsvSetting<'sql>>,
-}
-
-pub enum FileSetting<'sql> {
-    Single(bool),
-    MaxSize(FileSize<'sql>),
-    BufferSize(FileSize<'sql>),
-}
-
-pub enum FileSize<'sql> {
-    Bytes(i64),
-    Capacity(&'sql [u8]),
-    InvalidInteger,
-    Negative,
-}
-
-pub enum CsvSetting<'sql> {
-    Encoding(&'sql [u8]),
-    Defaults,
-    FieldTerminator(CsvExpression),
-    LineTerminator(CsvExpression),
-    Escape(CsvExpression),
-    Enclosure { value: CsvExpression, optional: bool },
-    NullIf { values: Vec<Range<usize>>, origin: Range<usize> },
-    SkipHeader(u64),
-    ParseHeader(bool),
-    SkipBlankLines(bool),
-    TrimSpace(bool),
-    EmptyFieldAsNull(bool),
-    IgnoreLastEmptyColumn(bool),
-    Compression(&'sql [u8]),
-    Hex,
-    Base64,
-    FileExtension(&'sql [u8]),
-    Error(CsvError<'sql>),
-}
-
-pub struct CsvExpression {
-    pub expression: Range<usize>,
-    pub origin: Range<usize>,
-}
-
-pub enum CsvError<'sql> {
-    UnknownFormat(&'sql [u8]),
-    MissingFormatType,
-    InvalidSkipHeader,
-    SkipParseHeaderConflict,
-    UnknownBinaryFormat(&'sql [u8]),
-    FileExtensionSeparator,
-}
-
-pub struct FileField {
-    pub kind: FileFieldKind,
-    pub bytes: Vec<u8>,
-    pub binary: bool,
-}
-
-#[derive(Clone, Copy)]
-pub enum FileFieldKind {
-    Name,
-    FieldTerminated,
-    Enclosed,
-    Escaped,
-    LineTerminated,
 }
 
 #[derive(Debug, Default, PartialEq, Eq)]

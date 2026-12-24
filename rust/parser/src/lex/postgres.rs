@@ -15,7 +15,7 @@
 use std::borrow::Cow;
 
 use super::{identifier, quoted_end, space};
-use crate::{ParseErrorKind, Span, SqlMode};
+use crate::{ParseErrorKind, Span};
 
 pub(crate) struct StringToken<'a> {
     pub len: usize,
@@ -60,10 +60,7 @@ impl StringError {
     }
 }
 
-pub(crate) fn string(input: &[u8], mode: SqlMode) -> Result<Option<StringToken<'_>>, StringError> {
-    if !mode.postgres {
-        return Ok(None);
-    }
+pub(crate) fn string(input: &[u8]) -> Result<Option<StringToken<'_>>, StringError> {
     match input {
         [b'$', ..] => dollar_string(input),
         [b'E' | b'e', b'\'', ..] => escape_string(input).map(Some),

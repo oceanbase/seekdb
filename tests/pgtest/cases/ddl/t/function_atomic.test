@@ -28,3 +28,8 @@ ALTER TABLE data_pair ALTER COLUMN n TYPE int;
 SELECT constant_pair() AS constant_pair;
 DROP FUNCTION constant_pair();
 DROP TABLE data_pair;
+--delimiter //
+CREATE FUNCTION with_empty(int) RETURNS int BEGIN ATOMIC ; SELECT $1; ; END//
+--delimiter ;
+SELECT with_empty(7) AS kept;
+DROP FUNCTION with_empty(int);

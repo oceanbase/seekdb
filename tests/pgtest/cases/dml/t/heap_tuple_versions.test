@@ -1,0 +1,28 @@
+--disable_query_log
+create temporary table versions(k integer);
+alter table versions add column ctid int;
+alter table versions rename ctid to user_value;
+alter table versions rename user_value to ctid;
+insert into versions values (9,42);
+select ctid from versions;
+truncate versions;
+alter table versions drop column ctid;
+insert into versions values (1),(2) returning k;
+--error 42703
+select ctid from versions;
+begin;
+savepoint original;
+update versions set k=k+10 returning old.k as before_k, new.k as after_k;
+rollback to original;
+select k from versions order by k;
+commit;
+insert into versions values (3);
+begin;
+declare old_rows cursor for select k from versions order by k;
+update versions set k=k+20;
+fetch all from old_rows;
+rollback;
+create index version_keys on versions(k);
+select k from versions where k=3;
+delete from versions where k=2 returning old.k as prior, new.k is null as removed;
+drop table versions;

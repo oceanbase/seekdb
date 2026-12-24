@@ -78,136 +78,18 @@ impl Node {
 
 use crate::ast::{
     AnalyzeAction, AnalyzeDefinition, ColumnDefinition, ColumnGeneration, ColumnPosition,
-    JsonStorageDefinition,
-    PartitionKind, TableDefinition,
-    TableOrganization, TableRowFormat, TableSelectMode,
+    PartitionKind,
 };
 use crate::{
     node::Kind,
     query::{child, list},
 };
 
-pub(crate) enum OutlineBody {
-    Statement { statement: Node, target: Option<Node> },
-    SqlId { value: Node, hint: Node },
-}
-
-pub(crate) struct Outline {
-    pub kind: Kind,
-    pub relation: Node,
-    pub body: Option<OutlineBody>,
-    pub format: bool,
-    pub replace: bool,
-}
-
-impl Outline {
-    pub fn into_node(self) -> Node {
-        let mut children = vec![self.relation];
-        match self.body {
-            Some(OutlineBody::Statement { statement, target }) => {
-                children.push(statement);
-                if let Some(target) = target {
-                    children.push(Node::new(Kind::OutlineTarget, vec![target]));
-                }
-            }
-            Some(OutlineBody::SqlId { value, hint }) => children.extend([value, hint]),
-            None => {}
-        }
-        Node::new(self.kind, children)
-            .value(u64::from(self.format) | (u64::from(self.replace) << 1))
-    }
-}
-
-pub(crate) fn outline_definition(node: &Node) -> crate::ast::OutlineDefinition<'_> {
-    use crate::ast::{OutlineDefinition, OutlineSource};
-    let source = if node.kind == Kind::DropOutline {
-        OutlineSource::None
-    } else if node.children[1].kind == Kind::String {
-        OutlineSource::SqlId
-    } else {
-        OutlineSource::Statement
-    };
-    OutlineDefinition {
-        relation: &node.children[0],
-        format: node.value & 1 != 0,
-        replace: node.value & 2 != 0,
-        source,
-        has_target: child(node, Kind::OutlineTarget).is_some(),
-        valid_hint: source == OutlineSource::SqlId && !node.children[2].children.is_empty(),
-    }
-}
-
-pub(crate) fn outline_statement(node: &Node) -> &Node {
-    &node.children[1]
-}
-pub(crate) fn outline_target(node: &Node) -> &Node {
-    &child(node, Kind::OutlineTarget).unwrap().children[0]
-}
-pub(crate) fn outline_sql_id(node: &Node) -> &[u8] {
-    node.children[1].text.as_bytes()
-}
-pub(crate) fn outline_hint(node: &Node) -> &Node {
-    &node.children[2]
-}
-
-pub enum OutlineSyntaxSource<'a> {
-    Query { statement: &'a Node, target: Option<&'a Node> },
-    SqlId { id: &'a [u8], hint: &'a Node, valid: bool },
-}
-
-pub enum OutlineMutation<'a> {
-    Create { replace: bool, source: OutlineSyntaxSource<'a> },
-    Alter { source: OutlineSyntaxSource<'a> },
-    Drop,
-}
-
-pub struct OutlineSyntax<'a> {
-    pub name: TableNameSyntax<'a>,
-    pub format: bool,
-    pub mutation: OutlineMutation<'a>,
-}
-
-impl Node {
-    pub fn outline_command(&self) -> Option<OutlineSyntax<'_>> {
-        if !matches!(self.kind, Kind::CreateOutline | Kind::AlterOutline | Kind::DropOutline) {
-            return None;
-        }
-        let definition = outline_definition(self);
-        let query = || OutlineSyntaxSource::Query {
-            statement: outline_statement(self),
-            target: definition.has_target.then(|| outline_target(self)),
-        };
-        let mutation = match self.kind {
-            Kind::CreateOutline => OutlineMutation::Create {
-                replace: definition.replace,
-                source: if definition.source == crate::ast::OutlineSource::SqlId {
-                    OutlineSyntaxSource::SqlId {
-                        id: outline_sql_id(self),
-                        hint: outline_hint(self),
-                        valid: definition.valid_hint,
-                    }
-                } else {
-                    query()
-                },
-            },
-            Kind::AlterOutline => OutlineMutation::Alter { source: query() },
-            Kind::DropOutline => OutlineMutation::Drop,
-            _ => unreachable!(),
-        };
-        Some(OutlineSyntax {
-            name: TableNameSyntax::from_relation(definition.relation),
-            format: definition.format,
-            mutation,
-        })
-    }
-}
-
 pub(crate) struct CreateTable {
     pub inherits: Option<Node>,
     pub storage: Option<Node>,
     pub relation: Node,
     pub elements: Vec<Node>,
-    pub options: Vec<Node>,
     pub partition: Option<Node>,
     pub query: Option<TableQuery>,
     pub temporary: bool,
@@ -218,8 +100,6 @@ pub(crate) struct TableQuery {
     pub data: bool,
     pub aliases: Vec<Node>,
     pub query: Node,
-    pub modifier: Option<Kind>,
-    pub hints: Vec<Node>,
 }
 
 impl CreateTable {
@@ -228,9 +108,6 @@ impl CreateTable {
         children.extend(self.inherits);
         if !self.elements.is_empty() {
             children.push(Node::new(Kind::TableElements, self.elements));
-        }
-        if !self.options.is_empty() {
-            children.push(Node::new(Kind::TableOptions, self.options));
         }
         children.extend(self.partition);
         children.extend(self.storage);
@@ -241,12 +118,6 @@ impl CreateTable {
             }
             if !query.aliases.is_empty() {
                 children.push(Node::new(Kind::ColumnList, query.aliases));
-            }
-            if !query.hints.is_empty() {
-                children.push(Node::new(Kind::Hints, query.hints));
-            }
-            if let Some(modifier) = query.modifier {
-                children.push(Node::new(modifier, vec![]));
             }
         }
         if self.temporary {
@@ -431,8 +302,6 @@ pub struct CreateTableSyntax<'a> {
     pub unlogged: bool,
     pub name: TableNameSyntax<'a>,
     pub elements: &'a [Node],
-    pub options: &'a [Node],
-    pub hints: &'a [Node],
     pub partition: Option<&'a Node>,
     pub query: Option<CreateTableQuery<'a>>,
     pub temporary: bool,
@@ -443,7 +312,6 @@ pub struct CreateTableQuery<'a> {
     pub data: bool,
     pub aliases: &'a [Node],
     pub statement: &'a Node,
-    pub insert_mode: TableSelectMode,
 }
 
 impl Node {
@@ -457,55 +325,25 @@ impl Node {
         if self.kind != Kind::CreateTable {
             return None;
         }
-        let definition = table_definition(self);
         Some(CreateTableSyntax {
             inherits: list(self, Kind::Inherits),
             storage: list(self, Kind::PgRelationOptions),
             unlogged: self.value & 1 != 0,
             on_commit: self.on_commit(),
-            name: TableNameSyntax::from_relation(definition.relation),
-            elements: definition.elements,
-            options: definition.options,
-            hints: definition.hints,
-            partition: definition.has_partition.then(|| table_definition_partition(self)),
-            query: (definition.select_mode != TableSelectMode::None).then(|| CreateTableQuery {
-                statement: table_definition_query(self),
+            name: TableNameSyntax::from_relation(child(self, Kind::Relation)?),
+            elements: list(self, Kind::TableElements),
+            partition: child(self, Kind::PartitionOption).map(|p| &p.children[0]),
+            query: child(self, Kind::Select).or_else(|| child(self, Kind::Execute)).map(|statement| CreateTableQuery {
+                statement,
                 data: child(self, Kind::NoData).is_none(),
                 aliases: list(self, Kind::ColumnList),
-                insert_mode: definition.select_mode,
             }),
-            temporary: definition.temporary,
-            if_not_exists: definition.if_not_exists,
+            temporary: child(self, Kind::Temporary).is_some(),
+            if_not_exists: child(self, Kind::IfNotExists).is_some(),
         })
     }
 }
 
-pub(crate) fn table_definition(node: &Node) -> TableDefinition<'_> {
-    TableDefinition {
-        relation: child(node, Kind::Relation).unwrap(),
-        elements: list(node, Kind::TableElements),
-        options: list(node, Kind::TableOptions),
-        hints: list(node, Kind::Hints),
-        temporary: child(node, Kind::Temporary).is_some(),
-        if_not_exists: child(node, Kind::IfNotExists).is_some(),
-        select_mode: if child(node, Kind::Select).is_none() && child(node, Kind::Execute).is_none() {
-            TableSelectMode::None
-        } else if child(node, Kind::Ignore).is_some() {
-            TableSelectMode::Ignore
-        } else if child(node, Kind::Replace).is_some() {
-            TableSelectMode::Replace
-        } else {
-            TableSelectMode::Select
-        },
-        has_partition: child(node, Kind::PartitionOption).is_some(),
-    }
-}
-pub(crate) fn table_definition_query(node: &Node) -> &Node {
-    child(node, Kind::Select).or_else(|| child(node, Kind::Execute)).unwrap()
-}
-pub(crate) fn table_definition_partition(node: &Node) -> &Node {
-    &child(node, Kind::PartitionOption).unwrap().children[0]
-}
 pub enum StatisticsCommand<'a> {
     Create {
         table: TableNameSyntax<'a>,
@@ -568,26 +406,6 @@ impl Node {
             storage: self.value & 128 != 0,
             compression: self.value & 256 != 0,
         })
-    }
-}
-
-pub(crate) struct TableLike {
-    pub relation: Node,
-    pub source: Node,
-    pub temporary: bool,
-    pub if_not_exists: bool,
-}
-
-impl TableLike {
-    pub fn into_node(self) -> Node {
-        let mut children = vec![self.relation, Node::new(Kind::TableLikeSource, vec![self.source])];
-        if self.temporary {
-            children.push(Node::new(Kind::Temporary, vec![]));
-        }
-        if self.if_not_exists {
-            children.push(Node::new(Kind::IfNotExists, vec![]));
-        }
-        Node::new(Kind::CreateTableLike, children)
     }
 }
 
@@ -801,11 +619,8 @@ pub(crate) struct Index {
     pub table: Option<Node>,
     pub columns: Vec<Node>,
     pub include: Vec<Node>,
-    pub options: Node,
     pub method: Option<Node>,
-    pub partition: Option<Node>,
     pub if_not_exists: bool,
-    pub hints: Vec<Node>,
 }
 
 impl Index {
@@ -825,16 +640,9 @@ impl Index {
         if let Some(predicate) = self.predicate {
             children.push(Node::new(Kind::IndexPredicate, vec![predicate]));
         }
-        if self.options.kind != Kind::Missing {
-            children.push(self.options);
-        }
         children.extend(self.method);
-        children.extend(self.partition);
         if self.if_not_exists {
             children.push(Node::new(Kind::IfNotExists, vec![]));
-        }
-        if !self.hints.is_empty() {
-            children.push(Node::new(Kind::Hints, self.hints));
         }
         Node::new(kind, children).value(self.kind)
     }
@@ -844,9 +652,6 @@ impl Index {
 pub enum IndexKind {
     Normal,
     Unique,
-    Spatial,
-    Fulltext,
-    Vector,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -862,24 +667,18 @@ pub enum IndexMethod {
 
 struct IndexDefinition<'a> {
     columns: &'a [Node],
-    options: &'a [Node],
     kind: IndexKind,
     method: IndexMethod,
     has_name: bool,
-    has_partition: bool,
     if_not_exists: bool,
 }
 
 fn index_definition(node: &Node) -> IndexDefinition<'_> {
     IndexDefinition {
         columns: list(node, Kind::IndexColumns),
-        options: node.index_options(),
         kind: match node.value & 7 {
             0 => IndexKind::Normal,
             1 => IndexKind::Unique,
-            2 => IndexKind::Spatial,
-            3 => IndexKind::Fulltext,
-            6 => IndexKind::Vector,
             _ => unreachable!(),
         },
         method: if let Some(method) = child(node, Kind::PgIndexMethod) {
@@ -897,7 +696,6 @@ fn index_definition(node: &Node) -> IndexDefinition<'_> {
             IndexMethod::Default
         },
         has_name: child(node, Kind::IndexName).is_some(),
-        has_partition: child(node, Kind::PartitionOption).is_some(),
         if_not_exists: child(node, Kind::IfNotExists).is_some(),
     }
 }
@@ -907,17 +705,8 @@ fn index_definition_name(node: &Node) -> &Node {
 fn index_definition_table(node: &Node) -> &Node {
     &child(node, Kind::IndexTable).unwrap().children[0]
 }
-fn index_definition_partition(node: &Node) -> &Node {
-    &child(node, Kind::PartitionOption).unwrap().children[0]
-}
 fn index_column_expression(node: &Node) -> &Node {
     &node.children[0]
-}
-fn index_column_has_prefix(node: &Node) -> bool {
-    node.children[1].kind != Kind::Missing
-}
-fn index_column_prefix(node: &Node) -> u64 {
-    node.children[1].value
 }
 pub struct TablePrimaryKey<'a> {
     pub include: &'a [Node],
@@ -945,34 +734,6 @@ fn primary_key_method(node: &Node) -> IndexMethod {
         IndexMethod::Hash
     } else {
         IndexMethod::Default
-    }
-}
-
-pub(crate) struct Partition {
-    pub kind: Kind,
-    pub expression: Node,
-    pub start: usize,
-    pub end: usize,
-    pub count: Option<Node>,
-    pub elements: Option<Node>,
-    pub subpartition: Option<Node>,
-    pub template: bool,
-}
-
-impl Partition {
-    pub fn into_node(self) -> Node {
-        let mut children = vec![Node::new(Kind::PartitionExpression, vec![self.expression])];
-        let count = self.count.map(|count| Node::new(Kind::PartitionCount, vec![count]));
-        if matches!(self.kind, Kind::HashPartition | Kind::KeyPartition) {
-            children.extend(count);
-            children.extend(self.elements);
-            children.extend(self.subpartition);
-        } else {
-            children.extend(self.elements);
-            children.extend(self.subpartition);
-            children.extend(count);
-        }
-        Node::new(self.kind, children).value(u64::from(self.template)).at(self.start, self.end)
     }
 }
 
@@ -1040,26 +801,6 @@ impl Node {
 
     pub fn has_individual_subpartitions(&self) -> bool {
         !partition_elements(self).is_empty()
-    }
-}
-
-pub(crate) struct PartitionEntry {
-    pub kind: Kind,
-    pub name: Node,
-    pub values: Node,
-    pub engine: Option<Node>,
-    pub subpartitions: Option<Node>,
-}
-
-impl PartitionEntry {
-    pub fn into_node(self) -> Node {
-        let mut children = vec![self.name];
-        if self.values.kind != Kind::Missing {
-            children.push(self.values);
-        }
-        children.extend(self.engine);
-        children.extend(self.subpartitions);
-        Node::new(self.kind, children)
     }
 }
 
@@ -1195,7 +936,6 @@ pub(crate) struct ForeignKey {
     pub parent_columns: Vec<Node>,
     pub actions: Vec<Node>,
     pub constraint: Option<Node>,
-    pub index_name: Option<Node>,
 }
 
 impl ForeignKey {
@@ -1207,8 +947,7 @@ impl ForeignKey {
         if !self.actions.is_empty() {
             children.push(Node::new(Kind::ReferenceOptions, self.actions));
         }
-        children.extend(self.constraint.filter(|name| name.children[0].kind != Kind::Missing));
-        children.extend(self.index_name);
+        children.extend(self.constraint);
         children.extend(self.properties);
         Node::new(Kind::ForeignKey, children)
     }
@@ -1293,58 +1032,9 @@ impl<'a> ForeignKeySyntax<'a> {
     }
 }
 
-fn table_option_value(node: &Node) -> &Node {
-    &node.children[0]
-}
-fn table_option_text(node: &Node) -> &[u8] {
-    if node.kind == Kind::Collation {
-        node.text.as_bytes()
-    } else {
-        node.children[0].text.as_bytes()
-    }
-}
 impl Node {
     pub fn unique_nulls_not_distinct(&self) -> bool {
         self.kind == Kind::UniqueKey && self.value != 0
-    }
-
-    pub fn index_options(&self) -> &[Node] {
-        list(self, Kind::TableOptions)
-    }
-
-    pub fn index_option_global(&self) -> bool {
-        self.children[0].value != 0
-    }
-
-    pub fn index_storing_names(&self) -> impl Iterator<Item = &[u8]> {
-        self.children.iter().map(Node::as_text)
-    }
-
-    pub fn index_parser_name(&self) -> &[u8] {
-        table_option_text(self)
-    }
-
-    pub fn index_parser_properties(&self) -> impl Iterator<Item = crate::IndexParserProperty<'_>> {
-        use crate::IndexParserPropertyKind as Property;
-        self.children.iter().map(|node| {
-            let kind = match node.kind {
-                Kind::ParserMinTokenSize => Property::MinTokenSize,
-                Kind::ParserMaxTokenSize => Property::MaxTokenSize,
-                Kind::ParserNgramTokenSize => Property::NgramTokenSize,
-                Kind::ParserMinNgramSize => Property::MinNgramSize,
-                Kind::ParserMaxNgramSize => Property::MaxNgramSize,
-                Kind::ParserStopwordTable => Property::StopwordTable,
-                Kind::ParserDictTable => Property::DictTable,
-                Kind::ParserQuantifierTable => Property::QuantifierTable,
-                Kind::ParserIkMode => Property::IkMode,
-                _ => unreachable!("parser property"),
-            };
-            crate::IndexParserProperty {
-                kind,
-                number: node.children[0].value as i64,
-                text: table_option_text(node),
-            }
-        })
     }
 
     pub fn index_visible(&self) -> bool {
@@ -1352,90 +1042,6 @@ impl Node {
     }
 }
 
-fn table_option_charset(node: &Node) -> &Node {
-    &node.children[0]
-}
-impl Node {
-    pub fn numeric_table_option(&self) -> Option<(u64, bool)> {
-        matches!(
-            self.kind,
-            Kind::ProgressiveMergeNum | Kind::AutoIncrementCacheSize | Kind::MicroIndexClustered
-                | Kind::Parallel | Kind::BlockSize | Kind::TabletSize | Kind::PctFree
-                | Kind::LobInrowThreshold
-        ).then(|| {
-            let value = table_option_value(self);
-            let unsigned = matches!(value.kind(), Kind::Int | Kind::Uint | Kind::SampleInt);
-            (value.value, unsigned)
-        })
-    }
-
-    pub fn table_option_string(&self) -> Option<&[u8]> {
-        matches!(self.kind, Kind::SemistructEncodingType | Kind::Compression | Kind::TableMode)
-            .then(|| table_option_text(self))
-    }
-
-    pub fn table_auto_increment_seed(&self) -> Option<&[u8]> {
-        (self.kind == Kind::TableAutoIncrement).then(|| table_option_text(self))
-    }
-
-    pub fn table_option_comment(&self) -> Option<&[u8]> {
-        (self.kind == Kind::ColumnComment).then(|| table_option_text(self))
-    }
-
-    pub fn storage_chunk_value(&self) -> Option<&Node> {
-        (self.kind == Kind::StorageChunk).then(|| table_option_value(self))
-    }
-
-    pub fn json_storage(&self) -> Option<JsonStorageDefinition<'_>> {
-        (self.kind == Kind::JsonStorage).then(|| JsonStorageDefinition {
-            column: &self.children[0],
-            chunks: &self.children[1..],
-        })
-    }
-
-    pub fn table_option_engine(&self) -> Option<&Node> {
-        (self.kind == Kind::Engine).then(|| table_option_value(self))
-    }
-
-    pub fn table_row_format(&self) -> Option<TableRowFormat> {
-        (self.kind == Kind::StoreFormat).then(|| match self.children[0].value {
-            1 => TableRowFormat::Redundant,
-            2 => TableRowFormat::Compact,
-            3 => TableRowFormat::Dynamic,
-            4 => TableRowFormat::Compressed,
-            5 => TableRowFormat::Condensed,
-            _ => unreachable!(),
-        })
-    }
-}
-
-impl Node {
-    pub fn table_encoding_option(&self) -> Option<DatabaseOption<'_>> {
-        match self.kind {
-            Kind::TableCharset => Some(DatabaseOption::Charset(table_option_charset(self))),
-            Kind::Collation => Some(DatabaseOption::Collation(self)),
-            _ => None,
-        }
-    }
-
-    pub fn table_organization(&self) -> Option<TableOrganization> {
-        (self.kind == Kind::Organization).then(|| {
-            if self.children[0].kind == Kind::OrganizationIndex {
-                TableOrganization::Index
-            } else {
-                TableOrganization::Heap
-            }
-        })
-    }
-}
-
-pub(crate) fn database_name(node: &Node) -> &Node {
-    &node.children[if matches!(node.kind, Kind::CreateDatabase | Kind::DropDatabase) {
-        1
-    } else {
-        0
-    }]
-}
 pub struct DropDatabaseSyntax<'a> {
     pub force: bool,
     pub name: &'a [u8],
@@ -1443,10 +1049,6 @@ pub struct DropDatabaseSyntax<'a> {
 }
 
 impl Node {
-    pub fn use_database(&self) -> Option<&[u8]> {
-        (self.kind == Kind::UseDatabase).then(|| database_name(self).as_text())
-    }
-
     pub fn partition_column(&self) -> Option<(&Node, Option<&Node>, Option<TableNameSyntax<'_>>)> {
         if self.kind != Kind::PgPartitionElement {
             return None;
@@ -1746,77 +1348,20 @@ impl Node {
     pub fn drop_database(&self) -> Option<DropDatabaseSyntax<'_>> {
         (self.kind == Kind::DropDatabase).then(|| DropDatabaseSyntax {
             force: self.value != 0,
-            name: database_name(self).as_text(),
+            name: self.children[1].as_text(),
             if_exists: drop_if_exists(self),
         })
     }
 }
 
-pub enum DatabaseDefinitionSyntax<'a> {
-    Create { name: &'a [u8], if_not_exists: bool, options: &'a [Node] },
-    Alter { name: Option<&'a [u8]>, options: &'a [Node] },
-}
-
-pub enum DatabaseOption<'a> {
-    Encoding(&'a str),
-    LcCollate(&'a str),
-    LcCtype(&'a str),
-    Template(&'a str),
-    ReadOnly(bool),
-    Charset(&'a Node),
-    Collation(&'a Node),
-}
-
-impl DatabaseDefinitionSyntax<'_> {
-    pub fn options(&self) -> impl Iterator<Item = DatabaseOption<'_>> {
-        let options = match self {
-            Self::Create { options, .. } | Self::Alter { options, .. } => options,
-        };
-        options.iter().map(|option| match option.kind {
-            Kind::PgEncoding => DatabaseOption::Encoding(option.text.as_str()),
-            Kind::PgLcCollate => DatabaseOption::LcCollate(option.text.as_str()),
-            Kind::PgLcCtype => DatabaseOption::LcCtype(option.text.as_str()),
-            Kind::PgTemplate => DatabaseOption::Template(option.text.as_str()),
-            Kind::Charset => DatabaseOption::Charset(option),
-            Kind::Collation => DatabaseOption::Collation(option),
-            Kind::ReadOnly => DatabaseOption::ReadOnly(true),
-            Kind::ReadWrite => DatabaseOption::ReadOnly(false),
-            _ => unreachable!("unexpected CREATE or ALTER DATABASE option"),
-        })
-    }
-}
-
 impl Node {
-    pub fn database_definition(&self) -> Option<DatabaseDefinitionSyntax<'_>> {
-        match self.kind {
-            Kind::CreateDatabase => Some(DatabaseDefinitionSyntax::Create {
-                name: database_name(self).as_text(),
-                if_not_exists: database_if_not_exists(self),
-                options: database_options(self),
-            }),
-            Kind::AlterDatabase => Some(DatabaseDefinitionSyntax::Alter {
-                name: database_has_name(self).then(|| database_name(self).as_text()),
-                options: database_options(self),
-            }),
-            _ => None,
-        }
+    pub fn database_options(&self) -> impl Iterator<Item = (Kind, &[u8])> {
+        self.children.iter().map(|option| (option.kind, option.as_text()))
     }
 }
 
-pub(crate) fn database_has_name(node: &Node) -> bool {
-    database_name(node).kind != Kind::Missing
-}
-pub(crate) fn database_options(node: &Node) -> &[Node] {
-    list(node, Kind::DatabaseOptions)
-}
-pub(crate) fn database_if_not_exists(node: &Node) -> bool {
-    node.children[0].kind == Kind::IfNotExists
-}
 pub(crate) fn drop_if_exists(node: &Node) -> bool {
     child(node, Kind::IfExists).is_some()
-}
-pub(crate) fn drop_temporary(node: &Node) -> bool {
-    child(node, Kind::Temporary).is_some()
 }
 pub(crate) fn drop_relations(node: &Node) -> &[Node] {
     if matches!(node.kind, Kind::DropView | Kind::DropMaterializedView) {
@@ -1851,9 +1396,6 @@ pub struct CreateIndexSyntax<'a> {
     pub nulls_not_distinct: bool,
     pub method: IndexMethod,
     pub if_not_exists: bool,
-    pub partition: Option<&'a Node>,
-    pub hints: &'a [Node],
-    options: &'a [Node],
     columns: &'a [Node],
 }
 
@@ -1863,7 +1405,6 @@ pub struct IndexColumnSyntax<'a> {
     pub class: Option<TableNameSyntax<'a>>,
     pub expression: &'a Node,
     pub plain_name: Option<&'a [u8]>,
-    pub prefix: Option<u64>,
     pub explicit_direction: bool,
     pub descending: bool,
     pub nulls_first: bool,
@@ -1891,17 +1432,16 @@ fn index_key_parts(columns: &[Node]) -> impl ExactSizeIterator<Item = IndexColum
         let expression = index_column_expression(column);
         IndexColumnSyntax {
             exclusion_operator: column.as_text(),
-            class: column.children.get(3).filter(|n| n.kind != Kind::Collation).map(TableNameSyntax::from_relation),
-            collation: column.children.get(3..).and_then(|nodes| nodes.iter().find(|n| n.kind == Kind::Collation)),
+            class: column.children.get(2).filter(|n| n.kind != Kind::Collation).map(TableNameSyntax::from_relation),
+            collation: column.children.get(2..).and_then(|nodes| nodes.iter().find(|n| n.kind == Kind::Collation)),
             expression,
             plain_name: (expression.kind == Kind::Ident).then(|| expression.as_text()),
-            prefix: index_column_has_prefix(column).then(|| index_column_prefix(column)),
             explicit_direction: index_column_has_direction(column) || column.value != 0,
-            descending: column.children[2].kind == Kind::Desc,
+            descending: column.children[1].kind == Kind::Desc,
             nulls_first: match column.value {
                 1 => true,
                 2 => false,
-                _ => column.children[2].kind == Kind::Desc,
+                _ => column.children[1].kind == Kind::Desc,
             },
         }
     })
@@ -1915,20 +1455,10 @@ pub struct TableIndexSyntax<'a> {
     pub kind: IndexKind,
     pub nulls_not_distinct: bool,
     pub method: IndexMethod,
-    pub partition: Option<&'a Node>,
-    pub options: &'a [Node],
     columns: &'a [Node],
 }
 
-fn explicit_index_scope(options: &[Node]) -> Option<bool> {
-    options.iter().rev().find(|option| option.kind == Kind::IndexScope).map(Node::index_option_global)
-}
-
 impl<'a> TableIndexSyntax<'a> {
-    pub fn explicit_global(&self) -> Option<bool> {
-        explicit_index_scope(self.options)
-    }
-
     pub fn columns(&self) -> impl ExactSizeIterator<Item = IndexColumnSyntax<'a>> {
         index_key_parts(self.columns)
     }
@@ -1941,18 +1471,6 @@ pub enum TableIndexSource<'a> {
 }
 
 impl<'a> CreateIndexSyntax<'a> {
-    pub fn options(&self) -> &'a [Node] {
-        self.options
-    }
-
-    pub fn explicit_global(&self) -> Option<bool> {
-        explicit_index_scope(self.options)
-    }
-
-    pub fn has_block_size(&self) -> bool {
-        self.options.iter().any(|option| option.kind == Kind::BlockSize)
-    }
-
     pub fn columns(&self) -> impl ExactSizeIterator<Item = IndexColumnSyntax<'a>> {
         index_key_parts(self.columns)
     }
@@ -1968,8 +1486,6 @@ impl Node {
             kind: definition.kind,
             nulls_not_distinct: self.value & 8 != 0,
             method: definition.method,
-            partition: definition.has_partition.then(|| index_definition_partition(self)),
-            options: definition.options,
             columns: definition.columns,
         }
     }
@@ -2008,9 +1524,6 @@ impl Node {
             nulls_not_distinct: self.value & 8 != 0,
             method: definition.method,
             if_not_exists: definition.if_not_exists,
-            partition: definition.has_partition.then(|| index_definition_partition(self)),
-            hints: list(self, Kind::Hints),
-            options: definition.options,
             columns: definition.columns,
         })
     }
@@ -2121,7 +1634,6 @@ pub enum TableMutationSyntax<'a> {
     Drop {
         relations: &'a [Node],
         view: bool,
-        temporary: bool,
         if_exists: bool,
     },
     Truncate {
@@ -2130,7 +1642,6 @@ pub enum TableMutationSyntax<'a> {
         cascade: bool,
     },
     Rename(TableRenameSyntax<'a>),
-    Optimize(&'a [Node]),
 }
 
 impl Node {
@@ -2139,7 +1650,6 @@ impl Node {
             Kind::DropView | Kind::DropMaterializedView | Kind::DropTable => Some(TableMutationSyntax::Drop {
                 relations: drop_relations(self),
                 view: self.kind == Kind::DropView,
-                temporary: self.kind == Kind::DropTable && drop_temporary(self),
                 if_exists: drop_if_exists(self),
             }),
             Kind::TruncateTable => Some(TableMutationSyntax::Truncate {
@@ -2147,7 +1657,6 @@ impl Node {
                 restart: self.value & 1 != 0,
                 cascade: self.value & 2 != 0,
             }),
-            Kind::OptimizeTable => Some(TableMutationSyntax::Optimize(optimize_relations(self))),
             Kind::RenameTables => Some(TableMutationSyntax::Rename(TableRenameSyntax(rename_actions(self)))),
             _ => None,
         }
@@ -2161,26 +1670,6 @@ pub(crate) fn rename_source(node: &Node) -> &Node {
     &node.children[0]
 }
 pub(crate) fn rename_destination(node: &Node) -> &Node {
-    &node.children[1]
-}
-pub struct DropIndexSyntax<'a> {
-    pub index: &'a Node,
-    pub table: TableNameSyntax<'a>,
-}
-
-impl Node {
-    pub fn drop_index(&self) -> Option<DropIndexSyntax<'_>> {
-        (self.kind == Kind::DropIndex).then(|| DropIndexSyntax {
-            index: drop_index_name(self),
-            table: TableNameSyntax::from_relation(drop_index_relation(self)),
-        })
-    }
-}
-
-pub(crate) fn drop_index_name(node: &Node) -> &Node {
-    &node.children[0]
-}
-pub(crate) fn drop_index_relation(node: &Node) -> &Node {
     &node.children[1]
 }
 fn alter_table_relation(node: &Node) -> &Node {
@@ -2290,10 +1779,7 @@ pub enum AlterConstraintSyntax<'a> {
     },
     Inheritance(&'a [u8], bool),
     AddForeignKey(ForeignKeySyntax<'a>),
-    DropChecks(&'a [Node]),
-    DropForeignKey(&'a [u8]),
     DropNamed { name: &'a [u8], if_exists: bool },
-    SetEnforcement { name: &'a [u8], check_only: bool, enforced: bool },
 }
 
 impl Node {
@@ -2336,14 +1822,7 @@ impl Node {
             (Kind::ValidateConstraint, [name]) => Some(Validate(name.as_text())),
             (Kind::CheckConstraint, _) => self.check_constraint().map(AddCheck),
             (Kind::ForeignKey, _) => self.foreign_key().map(AddForeignKey),
-            (Kind::CheckConstraintDrop, names) => Some(DropChecks(names)),
-            (Kind::ForeignKeyDrop, [name]) => Some(DropForeignKey(name.as_text())),
             (Kind::DropConstraint, [name]) => Some(DropNamed { name: name.as_text(), if_exists: self.value & 1 != 0 }),
-            (Kind::AlterCheckConstraint, [name, state]) => Some(SetEnforcement {
-                name: name.as_text(),
-                check_only: self.value != 0,
-                enforced: state.kind == Kind::Enforced,
-            }),
             _ => None,
         }
     }
@@ -2401,9 +1880,6 @@ impl Node {
     }
 }
 
-pub(crate) fn optimize_relations(node: &Node) -> &[Node] {
-    &node.children[0].children
-}
 impl Node {
     pub fn support_object(&self) -> Option<SupportSyntax<'_>> {
         let command = match self.kind {
@@ -2621,7 +2097,7 @@ impl Node {
 }
 
 fn index_column_has_direction(node: &Node) -> bool {
-    node.children[2].kind != Kind::Missing
+    node.children[1].kind != Kind::Missing
 }
 pub(crate) fn primary_key_has_comment(node: &Node) -> bool {
     node.children
@@ -2859,7 +2335,7 @@ pub struct RelationPrivileges<'a> {
     pub grantor: Option<RoleSpec<'a>>,
     pub privileges: Vec<&'a str>,
     pub column_privileges: Vec<(&'a str, Vec<&'a str>)>,
-    pub grantees: Vec<&'a str>,
+    pub grantees: Vec<RoleSpec<'a>>,
 }
 
 impl Node {
@@ -2934,8 +2410,12 @@ impl Node {
             column_privileges: rights.children.iter().filter(|n| !n.children.is_empty())
                 .map(|n| (n.text.as_str(), n.role_names())).collect(),
             grantees: users.children.iter().map(|n| {
-                if n.value == 0 && n.text.as_str() == "public" { "" } else { n.text.as_str() }
-            }).collect(),
+                if n.kind == Kind::Ident && n.value == 0 && n.text.as_str() == "public" {
+                    Some(RoleSpec::Named(""))
+                } else {
+                    n.role_spec()
+                }
+            }).collect::<Option<_>>()?,
         })
     }
 }
@@ -3184,6 +2664,7 @@ impl Node {
 
 pub enum FunctionAlter<'a> {
     Rename(&'a str),
+    Setting(&'a Node),
     Strict(bool),
     Volatility(FunctionVolatility),
     SetSchema(&'a [u8]),
@@ -3210,7 +2691,6 @@ impl<'a> FunctionSyntax<'a> {
 
 pub struct SqlBodySyntax<'a> {
     pub security_definer: bool,
-    pub errors_only: bool,
     pub settings: &'a [Node],
     pub cost: Option<&'a [u8]>,
     pub leakproof: bool,
@@ -3281,13 +2761,14 @@ impl Node {
             },
             omitted_signature: self.children[1].kind == Kind::Missing,
             alter: (self.kind == Kind::AlterSqlFunction).then(|| match self.value {
-                9 => FunctionAlter::Rename(self.children[2].text.as_str()),
+                10 => FunctionAlter::Rename(self.children[2].text.as_str()),
                 2 => FunctionAlter::SetSchema(self.children[2].as_text()),
                 3 => FunctionAlter::Owner(self.children[2].as_text()),
                 4 | 5 => FunctionAlter::Security(self.value == 5),
                 6 => FunctionAlter::Volatility(FunctionVolatility::Immutable),
                 7 => FunctionAlter::Volatility(FunctionVolatility::Stable),
                 8 => FunctionAlter::Volatility(FunctionVolatility::Volatile),
+                9 => FunctionAlter::Setting(&self.children[2]),
                 _ => FunctionAlter::Strict(self.value != 0),
             }),
             name: TableNameSyntax::from_relation(&self.children[0]),
@@ -3301,7 +2782,6 @@ impl Node {
                 standard: self.children[3].value != 0,
                 atomic: self.children[3].value == 2,
                 security_definer: self.value & (1 << 13) != 0,
-                errors_only: self.value & (1 << 14) != 0,
                 source_offset: self.children[3].start,
                 language: match self.value {
                     v if v & 16 != 0 => Some(self.children[3].children.first().map_or(&b"plpgsql"[..], Node::as_text)),

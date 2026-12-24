@@ -4,6 +4,7 @@ This directory vendors the upstream PostgreSQL 19 (`REL_19_STABLE`) regression, 
 
 ## Directory layout
 
+- `core/`: Curated SQL and a single set of expected outputs generated on PostgreSQL 19. Run with `--schedule core`. Use explicit ordering where row order matters and check data changes independently of physical plans.
 - `upstream/COPYRIGHT`: Verbatim PostgreSQL License copyright notice exported from the upstream PostgreSQL root directory.
 - `upstream/regress/`: Upstream PostgreSQL `src/test/regress` test cases (`sql/`, `expected/`, `data/`, `parallel_schedule`, `resultmap`).
 - `upstream/isolation/`: Upstream PostgreSQL `src/test/isolation` concurrency specs (`specs/`, `expected/`, `isolation_schedule`).

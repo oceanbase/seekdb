@@ -1,0 +1,10 @@
+--disable_query_log
+--error 42704
+SHOW max_prepared_transactions;
+CREATE TABLE prepare_probe(id int);
+BEGIN;
+INSERT INTO prepare_probe VALUES (1);
+--error 55000
+PREPARE TRANSACTION 'disabled_probe';
+SELECT count(*) FROM prepare_probe;
+DROP TABLE prepare_probe;

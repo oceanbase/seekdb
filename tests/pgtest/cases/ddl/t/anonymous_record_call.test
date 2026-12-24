@@ -1,0 +1,12 @@
+--disable_query_log
+create table agency_row(id int, region text);
+create function region_for(agency_row) returns text language sql as 'select $1.region';
+select region_for(row(1,'east')) as label;
+--error 42846
+select region_for(row(1)) as bad;
+create table other_row(id int, region text);
+create function region_for(other_row) returns text language sql as 'select $1.region';
+--error 42725
+select region_for(row(1,'east')) as ambiguous;
+drop function region_for(agency_row),region_for(other_row);
+drop table agency_row,other_row;

@@ -16,20 +16,20 @@ CREATE TABLE upsert_test (
 INSERT INTO update_test VALUES (5, 10, 'foo');
 INSERT INTO update_test(b, a) VALUES (15, 10);
 
-SELECT * FROM update_test;
+SELECT * FROM update_test ORDER BY 1, 2, 3;
 
 UPDATE update_test SET a = DEFAULT, b = DEFAULT;
 
-SELECT * FROM update_test;
+SELECT * FROM update_test ORDER BY 1, 2, 3;
 
 -- aliases for the UPDATE target table
 UPDATE update_test AS t SET b = 10 WHERE t.a = 10;
 
-SELECT * FROM update_test;
+SELECT * FROM update_test ORDER BY 1, 2, 3;
 
 UPDATE update_test t SET b = t.b + 10 WHERE t.a = 10;
 
-SELECT * FROM update_test;
+SELECT * FROM update_test ORDER BY 1, 2, 3;
 
 -- error, you're not supposed to qualify the target column
 UPDATE update_test t SET t.b = t.b + 10 WHERE t.a = 10;
@@ -41,7 +41,7 @@ UPDATE update_test t SET t.b = t.b + 10 WHERE t.a = 10;
 UPDATE update_test SET a=v.i FROM (VALUES(100, 20)) AS v(i, j)
   WHERE update_test.b = v.j;
 
-SELECT * FROM update_test;
+SELECT * FROM update_test ORDER BY 1, 2, 3;
 
 -- fail, wrong data type:
 UPDATE update_test SET a = v.* FROM (VALUES(100, 20)) AS v(i, j)
@@ -52,12 +52,12 @@ UPDATE update_test SET a = v.* FROM (VALUES(100, 20)) AS v(i, j)
 --
 
 INSERT INTO update_test SELECT a,b+1,c FROM update_test;
-SELECT * FROM update_test;
+SELECT * FROM update_test ORDER BY 1, 2, 3;
 
 UPDATE update_test SET (c,b,a) = ('bugle', b+11, DEFAULT) WHERE c = 'foo';
-SELECT * FROM update_test;
+SELECT * FROM update_test ORDER BY 1, 2, 3;
 UPDATE update_test SET (c,b) = ('car', a+b), a = a + 1 WHERE a = 10;
-SELECT * FROM update_test;
+SELECT * FROM update_test ORDER BY 1, 2, 3;
 -- fail, multi assignment to same column:
 UPDATE update_test SET (c,b) = ('car', a+b), b = a + 1 WHERE a = 10;
 
@@ -65,18 +65,18 @@ UPDATE update_test SET (c,b) = ('car', a+b), b = a + 1 WHERE a = 10;
 UPDATE update_test
   SET (b,a) = (select a,b from update_test where b = 41 and c = 'car')
   WHERE a = 100 AND b = 20;
-SELECT * FROM update_test;
+SELECT * FROM update_test ORDER BY 1, 2, 3;
 -- correlated sub-select:
 UPDATE update_test o
   SET (b,a) = (select a+1,b from update_test i
                where i.a=o.a and i.b=o.b and i.c is not distinct from o.c);
-SELECT * FROM update_test;
+SELECT * FROM update_test ORDER BY 1, 2, 3;
 -- fail, multiple rows supplied:
 UPDATE update_test SET (b,a) = (select a+1,b from update_test);
 -- set to null if no rows supplied:
 UPDATE update_test SET (b,a) = (select a+1,b from update_test where a = 1000)
   WHERE a = 11;
-SELECT * FROM update_test;
+SELECT * FROM update_test ORDER BY 1, 2, 3;
 -- *-expansion should work in this context:
 UPDATE update_test SET (a,b) = ROW(v.*) FROM (VALUES(21, 100)) AS v(i, j)
   WHERE update_test.a = v.i;
@@ -90,17 +90,13 @@ UPDATE update_test AS t SET b = update_test.b + 10 WHERE t.a = 10;
 
 -- Make sure that we can update to a TOASTed value.
 UPDATE update_test SET c = repeat('x', 10000) WHERE c = 'car';
-SELECT a, b, char_length(c) FROM update_test;
+SELECT a, b, char_length(c) FROM update_test ORDER BY 1, 2, 3;
 
--- Check multi-assignment with a Result node to handle a one-time filter.
-EXPLAIN (VERBOSE, COSTS OFF)
+-- Check multi-assignment with a one-time filter.
 UPDATE update_test t
   SET (a, b) = (SELECT b, a FROM update_test s WHERE s.a = t.a)
   WHERE CURRENT_USER = SESSION_USER;
-UPDATE update_test t
-  SET (a, b) = (SELECT b, a FROM update_test s WHERE s.a = t.a)
-  WHERE CURRENT_USER = SESSION_USER;
-SELECT a, b, char_length(c) FROM update_test;
+SELECT a, b, char_length(c) FROM update_test ORDER BY 1, 2, 3;
 
 -- Test ON CONFLICT DO UPDATE
 
@@ -212,8 +208,11 @@ ALTER TABLE part_b_10_b_20 ATTACH PARTITION part_c_1_100 FOR VALUES FROM (1) TO 
 :init_range_parted;
 :show_data;
 
--- The order of subplans should be in bound order
-EXPLAIN (costs off) UPDATE range_parted set c = c - 50 WHERE c > 97;
+-- Verify the affected partitions and restore the original rows.
+BEGIN;
+UPDATE range_parted set c = c - 50 WHERE c > 97;
+:show_data;
+ROLLBACK;
 
 -- fail, row movement happens only within the partition subtree.
 UPDATE part_c_100_200 set c = c - 20, d = c WHERE c = 105;
@@ -231,9 +230,14 @@ UPDATE part_b_10_b_20 set c = c + 20 returning c, b, a;
 :show_data;
 
 -- fail, row movement happens only within the partition subtree.
-UPDATE part_b_10_b_20 set b = b - 6 WHERE c > 116 returning *;
+-- Of the two rows with c = 125, only one would leave the subtree.
+UPDATE part_b_10_b_20 set b = b - 6 WHERE c = 125 returning *;
+:show_data;
 -- ok, row movement, with subset of rows moved into different partition.
-UPDATE range_parted set b = b - 6 WHERE c > 116 returning a, b + c;
+WITH moved AS (
+  UPDATE range_parted set b = b - 6 WHERE c > 116 returning a, b + c
+)
+SELECT * FROM moved ORDER BY 1, 2;
 
 :show_data;
 

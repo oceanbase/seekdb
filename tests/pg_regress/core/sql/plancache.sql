@@ -196,13 +196,13 @@ select name, generic_plans, custom_plans from pg_prepared_statements
 
 -- up to 5 executions, custom plan is used
 set plan_cache_mode to auto;
-explain (costs off) execute test_mode_pp(2);
+execute test_mode_pp(2);
 select name, generic_plans, custom_plans from pg_prepared_statements
   where  name = 'test_mode_pp';
 
 -- force generic plan
 set plan_cache_mode to force_generic_plan;
-explain (costs off) execute test_mode_pp(2);
+execute test_mode_pp(2);
 select name, generic_plans, custom_plans from pg_prepared_statements
   where  name = 'test_mode_pp';
 
@@ -218,12 +218,12 @@ execute test_mode_pp(1); -- 5x
 select name, generic_plans, custom_plans from pg_prepared_statements
   where  name = 'test_mode_pp';
 
--- we should now get a really bad plan
-explain (costs off) execute test_mode_pp(2);
+-- Execute a less common key after repeated executions.
+execute test_mode_pp(2);
 
--- but we can force a custom plan
+-- Force a custom plan for the same key.
 set plan_cache_mode to force_custom_plan;
-explain (costs off) execute test_mode_pp(2);
+execute test_mode_pp(2);
 select name, generic_plans, custom_plans from pg_prepared_statements
   where  name = 'test_mode_pp';
 

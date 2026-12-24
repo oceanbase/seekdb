@@ -197,8 +197,6 @@ fn parse_postgres(sql: &str) -> Parsed {
     parse(
         sql.as_bytes(),
         SqlMode {
-            postgres: true,
-            ansi_quotes: true,
             ..Default::default()
         },
         ParseMode::Sql,
@@ -423,7 +421,7 @@ fn row_constructor_keeps_the_type_of_a_null_field() {
 #[test]
 fn values_keep_boolean_and_numeric_identities_and_promote_integer_columns() {
     let types = declarations(
-        "VALUES ROW(1,2147483648,TRUE,18446744073709551615),ROW(9223372036854775807,3,FALSE,1)",
+        "VALUES (1,2147483648,TRUE,18446744073709551615),(9223372036854775807,3,FALSE,1)",
     )
     .unwrap();
     assert_eq!(

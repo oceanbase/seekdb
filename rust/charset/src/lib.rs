@@ -20,6 +20,7 @@ mod utf8;
 
 pub use character_set::{CharacterSet, EncodingError};
 pub use collation::{Padding, TextCollation};
+pub use utf8::decode as decode_utf8;
 
 #[cfg(test)]
 mod tests;

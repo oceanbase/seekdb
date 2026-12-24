@@ -1,26 +1,20 @@
-transaction_deferrable
-off
-transaction_deferrable
+default_transaction_read_only
 off
 transaction_isolation
 repeatable read
-transaction_deferrable
-off
 transaction_isolation
 repeatable read
-transaction_deferrable
-on
 transaction_isolation
 serializable
 transaction_read_only
 on
-transaction_deferrable
+transaction_read_only
 on
-transaction_deferrable
+transaction_read_only
 on
-transaction_deferrable
-on
-transaction_deferrable
+transaction_read_only
 off
 fixed
 1
+transaction_read_only
+off

@@ -18,7 +18,7 @@ use values::ScalarValue;
 use std::time::{Duration, Instant};
 
 use executor::{ExecContext, WriteBatch};
-use variables::{Key, Value as Setting};
+use variables::Key;
 
 use super::{compile_write, explain::Summary, Reply, Session};
 use crate::rows::{Access, Writer};
@@ -1479,7 +1479,7 @@ impl Session {
         prepared: Option<(&super::PreparedMetadata, &[ScalarValue])>,
         emit: &mut impl FnMut(&[crate::SelectColumn], Vec<Vec<ScalarValue>>, super::ObjectNames<'_>) -> error::Result<()>,
     ) -> error::Result<(Reply, usize)> {
-        let implicit = self.autocommit() && self.active.is_none();
+        let implicit = self.active.is_none();
         let (result, labels, notices) = self.with_statement(implicit, |session, access, writer, control, pending| {
             let (result, notices) = session.execute_write(access, writer, control, pending, write, super::execution_parameters(prepared))?;
             if let Some((metadata, _)) = prepared {
@@ -1488,9 +1488,9 @@ impl Session {
             let labels = returning_labels(access, result.returned.as_ref())?;
             Ok((result, labels, notices))
         })?;
-        self.publish_settings(result.settings);
+        self.publish_settings(result.settings)?;
         if let Some((columns, rows)) = result.returned {
-            emit(&columns, rows, super::ObjectNames(Some(super::Labels::Saved(&labels))))?;
+            emit(&columns, rows, super::ObjectNames::new(Some(super::Labels::Saved(&labels))))?;
         }
         Ok((result.reply, notices))
     }
@@ -1776,12 +1776,12 @@ impl Session {
             );
         }
         self.mode_fixed = true;
-        let implicit = self.autocommit() && self.active.is_none();
+        let implicit = self.active.is_none();
         let result = self.with_statement(implicit, |session, access, writer, control, pending| {
             let (result, _) = session.analyze_write(access, writer, control, pending, write, (types, values), Some(&named))?;
             Ok(result)
         })?;
-        self.publish_settings(result.settings);
+        self.publish_settings(result.settings)?;
         result.returned.ok_or_else(sql_error::invalid_row)
     }
 
@@ -2255,7 +2255,7 @@ impl Session {
         let can_rebind = super::can_rebind_statement(txn.isolation(), implicit);
         let mut deadlines = Self::write_deadlines(&txn);
         let probe = self.cancellation_probe();
-        let lock_timeout = self.timeout(Key::TransactionLockTimeout);
+        let lock_timeout = self.timeout(Key::LockTimeout);
         let mut finish_failed = false;
         let mut successful_settings = None;
         let result = (|| loop {
@@ -2356,7 +2356,12 @@ impl Session {
             }
         })();
 
-        if implicit && result.is_ok() {
+        if implicit && result.is_ok() && self.extended {
+            // CommandComplete can precede Sync. Keep these writes rollbackable
+            // if the client times out or a later command in the batch fails.
+            self.active = Some(txn);
+            self.implicit_block = true;
+        } else if implicit && result.is_ok() {
             let ready = self.deferred.validate(self, &instance, &txn, self.search_path());
             self.deferred = Default::default();
             self.activity.constraints = Default::default();
@@ -2404,29 +2409,8 @@ impl Session {
         } else {
             self.active = Some(txn);
         }
-        self.publish_settings(successful_settings);
+        self.publish_settings(successful_settings)?;
         result
-    }
-
-    pub(super) fn timeout(&self, key: Key) -> Option<Duration> {
-        let pg_key = match key {
-            Key::QueryTimeout => Some(Key::StatementTimeout),
-            Key::TransactionLockTimeout => Some(Key::LockTimeout),
-            _ => None,
-        };
-        // Preserve explicitly selected legacy limits. A fresh PG session has
-        // no implicit statement or lock deadline when its settings show zero.
-        if let Some(pg_key) = pg_key.filter(|pg| self.settings.configured(*pg) || !self.settings.configured(key)) {
-            let Some(Setting::Integer(ms)) = self.settings.get(pg_key) else { unreachable!() };
-            return (*ms != 0).then(|| Duration::from_millis(*ms));
-        }
-        let setting = self.settings.get(key)?;
-        let micros = match setting {
-            Setting::Integer(value) => *value,
-            Setting::Signed(value) => u64::try_from(*value).ok()?,
-            _ => return None,
-        };
-        Some(Duration::from_micros(micros))
     }
 
     fn check_write(

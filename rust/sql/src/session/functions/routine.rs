@@ -32,6 +32,7 @@ impl Calls<'_> {
                 args,
                 None,
                 pending.as_deref_mut(),
+                self.attempt(),
             ),
             language => self.session.invoke_language(
                 language,
@@ -62,6 +63,7 @@ impl Calls<'_> {
                 args,
                 Some((set, &mut rows)),
                 pending.as_deref_mut(),
+                self.attempt(),
             )?;
             return Ok(rows);
         }

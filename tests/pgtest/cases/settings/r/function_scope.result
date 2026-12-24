@@ -1,0 +1,20 @@
+inner_limit	outer_limit
+1MB	6MB
+reset_limit
+6MB
+inner_limit	outer_limit
+3MB	7MB
+role
+none
+work_mem
+6MB
+name	setting	unit
+work_mem	6144	kB
+plpgsql.variable_conflict
+use_variable
+assigned
+8MB
+outside_limit	outside_role
+8MB	scope_reader
+rolled_back_limit	rolled_back_role
+6MB	scope_reader
