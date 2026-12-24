@@ -19,7 +19,7 @@
 use super::{Comparison, Oid, OperatorName, OperatorSignature, ProcedureKind, ProcedureSignature};
 
 use crate::postgres::routines::{
-    ArrayPredicate, Implementation, NullBehavior, ResultCollation,
+    ArrayPredicate, Implementation, NullBehavior,
     ResultNullability, SessionFunction, TransactionIdFormat, Volatility,
 };
 
@@ -39,8 +39,6 @@ macro_rules! procedures {
     (@support final_function) => { true };
     (@support support) => { true };
     (@support $entry:ident) => { false };
-    (@collation) => { ResultCollation::FromArguments };
-    (@collation $strategy:ident) => { ResultCollation::$strategy };
     (@text $operation:ident) => { "" };
     (@text $symbol:literal) => { $symbol };
     (@operator $offset:ident $operation:ident) => { OperatorName::Comparison(Comparison::$operation) };
@@ -58,7 +56,7 @@ macro_rules! procedures {
     ($($id:ident = $oid:literal: $name:ident($($arg:ident),*) -> $result:ident
         $(, kind $kind:ident)? $(, variadic $variadic:ident)?
         , null $null:ident, $volatility:ident, $nullable:ident, $entry:ident $(($handler:ident))?
-        $(, implementation $implementation:expr)? $(, collation $collation:ident)? $(, operator $op:literal $symbol:tt)*;)+) => {
+        $(, implementation $implementation:expr)? $(, operator $op:literal $symbol:tt)*;)+) => {
         $(pub const $id: Oid = Oid($oid);)+
 
         const PROCEDURE_IDS: &[Oid] = &[$($id),+];
@@ -82,7 +80,6 @@ macro_rules! procedures {
                     null_behavior: NullBehavior::$null,
                     volatility: Volatility::$volatility,
                     nullability: ResultNullability::$nullable,
-                    collation: procedures!(@collation $($collation)?),
                     comparison: procedures!(@comparison $($symbol)*),
                     executable: procedures!(@executable $entry),
                     support_only: procedures!(@support $entry),

@@ -477,12 +477,6 @@ pub enum ResultNullability {
     Always,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum ResultCollation {
-    FromArguments,
-    Default,
-}
-
 /// PostgreSQL routine categories. Only expression-callable kinds have kernels.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[repr(u8)]
@@ -554,7 +548,6 @@ pub struct Routine {
     pub null_behavior: NullBehavior,
     pub volatility: Volatility,
     pub nullability: ResultNullability,
-    pub collation: ResultCollation,
     pub comparison: Option<Comparison>,
 }
 
@@ -647,7 +640,6 @@ impl super::builtins::ProcedureSignature {
             null_behavior: self.null_behavior,
             volatility: self.volatility,
             nullability: self.nullability,
-            collation: self.collation,
             comparison: self.comparison,
         })
     }
