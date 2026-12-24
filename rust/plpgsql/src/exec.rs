@@ -68,7 +68,10 @@ impl<'p> Frame<'p> {
         let ns = &self.program.namespace;
         match &self.slots[slot] {
             Datum::Row(_, fields) => fields.iter().position(|field| field.name == name),
-            Datum::Named(..) | Datum::Null => ns
+            Datum::Named(_, _, layout) => layout
+                .iter()
+                .position(|slot| slot.as_ref().is_some_and(|(n, _)| n == name)),
+            Datum::Null => ns
                 .layouts
                 .get(&ns.types[slot])?
                 .iter()
@@ -87,30 +90,32 @@ impl<'p> Frame<'p> {
             let field = fields.get(index).ok_or_else(sql_error::invalid_row)?;
             return Ok((&field.name, &field.ty, &field.value));
         }
-        let (name, ty) = ns
-            .layouts
-            .get(&ns.types[slot])
-            .and_then(|layout| layout.get(index))
-            .and_then(Option::as_ref)
-            .ok_or_else(sql_error::invalid_row)?;
-        let item = match &self.slots[slot] {
-            Datum::Named(_, fields) => fields.get(index).ok_or_else(sql_error::invalid_row)?,
-            Datum::Null => &Datum::Null,
+        let (layout, item) = match &self.slots[slot] {
+            Datum::Named(_, fields, layout) => (
+                layout,
+                fields.get(index).ok_or_else(sql_error::invalid_row)?,
+            ),
+            Datum::Null => (
+                ns.layouts
+                    .get(&ns.types[slot])
+                    .ok_or_else(sql_error::invalid_row)?,
+                &Datum::Null,
+            ),
             _ => return Err(sql_error::invalid_row()),
         };
+        let (name, ty) = layout
+            .get(index)
+            .and_then(Option::as_ref)
+            .ok_or_else(sql_error::invalid_row)?;
         Ok((name, ty, item))
     }
 
     pub(super) fn composite_parameter(&self, slot: usize) -> error::Result<ScalarValue> {
-        let layout = &self.program.namespace.layouts[&self.program.namespace.types[slot]];
         let mut types = Vec::new();
         let mut values = Vec::new();
-        for (index, field) in layout.iter().enumerate() {
-            if field.is_some() {
-                let (_, ty, value) = self.field(slot, index)?;
-                types.push(ty.clone());
-                values.push(value.scalar()?);
-            }
+        for (_, ty, value) in self.slots[slot].fields(self.resolver)? {
+            values.push(value.clone().return_value(self.resolver, ty.oid())?);
+            types.push(ty);
         }
         Ok(self.resolver.record(values, &types)?)
     }
@@ -231,6 +236,8 @@ enum Flow {
 impl Action {
     fn label(&self) -> &'static str {
         match self {
+            Self::Transaction { commit: true, .. } => "COMMIT",
+            Self::Transaction { commit: false, .. } => "ROLLBACK",
             Self::If { .. } => "IF",
             Self::Cursor(cursor) => match **cursor {
                 Cursor::Open(_) => "OPEN",
@@ -272,7 +279,13 @@ fn unassigned_record(name: &str) -> error::Error {
 
 impl Execution<'_> {
     pub(super) fn run(mut self) -> error::Result<Option<Datum>> {
-        match self.block(&self.frame.program.root)? {
+        let flow = self.block(&self.frame.program.root)?;
+        if let Some(result) = &self.frame.set {
+            result
+                .layouts
+                .validate(|oid| self.host.types().composite_slots(oid))?;
+        }
+        match flow {
             Flow::Next | Flow::Return(_)
                 if self.frame.set.is_none() && !self.frame.program.outputs.is_empty() =>
             {
@@ -436,7 +449,20 @@ impl Execution<'_> {
 
     fn context(&self, error: error::Error, stmt: &Statement, label: &str) -> error::Error {
         annotate(self.host, error, |report| {
-            add_context(report, self.location(stmt, label))
+            let context = if report.state == SqlState::DATUM_VERSION_MISMATCH
+                && matches!(stmt.action, Action::Return(_))
+                && report.context.is_none()
+            {
+                let stage = if self.frame.images.is_some() {
+                    "during function exit"
+                } else {
+                    "while casting return value to function's return type"
+                };
+                format!("PL/pgSQL function {} {stage}", self.signature)
+            } else {
+                self.location(stmt, label)
+            };
+            add_context(report, context)
         })
     }
 
@@ -565,29 +591,35 @@ impl Execution<'_> {
 
     fn assign(&mut self, slot: usize, value: Datum) -> error::Result<()> {
         let namespace = &self.frame.program.namespace;
-        if let Some(domain) = namespace.declared.get(&slot).filter(|ty| ty.is_domain()) {
-            let value = value.into_domain(self.host, domain)?;
-            return self.frame.assign(slot, value);
-        }
         let ty = namespace.types[slot];
-        let value = match value {
-            Datum::Named(oid, values) if ty == Oid::RECORD => {
-                let layout = self.host.types().composite_slots(oid)?;
-                if layout.len() != values.len() {
-                    return Err(sql_error::invalid_row());
-                }
-                let fields = layout
-                    .into_iter()
-                    .zip(values)
-                    .filter_map(|(column, value)| {
-                        column.map(|(name, ty)| super::Field { name, ty, value })
-                    })
-                    .collect();
-                Datum::Row(oid, fields)
-            }
-            Datum::Scalar(from, _) if from != ty => value.assignment(self.host, ty)?,
-            _ => value,
+        let value = if let Some(domain) = namespace.declared.get(&slot).filter(|ty| ty.is_domain())
+        {
+            value.into_domain(self.host, domain)?
+        } else {
+            value.assignment(self.host, ty)?
         };
+        if let Datum::Named(oid, _, source) = &value {
+            if ty == *oid {
+                let current;
+                let target = match &self.frame.slots[slot] {
+                    Datum::Named(_, _, target) => target,
+                    _ => {
+                        current = self.host.types().composite_slots(ty)?;
+                        &current
+                    }
+                };
+                if sql_spi::RecordLayouts::check(source, target).is_err()
+                    || sql_spi::RecordLayouts::check(target, source).is_err()
+                {
+                    let mut error = Diagnostic::error(
+                        SqlState::OBJECT_NOT_IN_PREREQUISITE_STATE,
+                        "assigned value is incompatible with the variable's type",
+                    );
+                    error.detail = Some("A variable can retain the type definition established when it was first used.".into());
+                    return Err(error.into());
+                }
+            }
+        }
         self.frame.assign(slot, value)
     }
 
@@ -605,7 +637,7 @@ impl Execution<'_> {
                 return self.frame.assign(*slot, row);
             }
             if self.frame.program.namespace.layouts.contains_key(&ty) {
-                Some((*slot, ty, self.host.types().composite_fields(ty)?))
+                Some((*slot, ty, self.host.types().composite_slots(ty)?))
             } else {
                 None
             }
@@ -615,28 +647,18 @@ impl Execution<'_> {
         let Datum::Row(_, fields) = row else {
             return Err(sql_error::invalid_row());
         };
-        let width = named
-            .as_ref()
-            .map_or(slots.len(), |(_, _, layout)| layout.len());
+        let width = named.as_ref().map_or(slots.len(), |(_, _, layout)| {
+            layout.iter().flatten().count()
+        });
         if present && fields.len() != width {
             if let Some(severity) = self.extra_check("strict_multi_assignment") {
                 super::extra::report(self.host, super::extra::assignment(severity), severity)?;
             }
         }
-        let mut values = fields.into_iter().map(|field| field.value);
-        if let Some((slot, ty, layout)) = named {
-            let mut columns = Vec::with_capacity(layout.len());
-            for (name, field_ty) in layout {
-                let value = values.next().unwrap_or(Datum::Null);
-                let value = self.assign_field(value, &field_ty)?;
-                columns.push(super::Field {
-                    name,
-                    ty: field_ty,
-                    value,
-                });
-            }
-            return self.frame.assign(slot, Datum::Row(ty, columns));
+        if let Some((slot, _, _)) = named {
+            return self.assign(slot, Datum::Row(Oid::RECORD, fields));
         }
+        let mut values = fields.into_iter().map(|field| field.value);
         for dest in slots {
             let input = values.next().unwrap_or(Datum::Null);
             if let Some(name) = &dest.field {
@@ -741,6 +763,7 @@ impl Execution<'_> {
     fn statement(&mut self, stmt: &Statement) -> error::Result<Flow> {
         let scope = stmt.scope;
         match &stmt.action {
+            Action::Transaction { commit, chain } => self.host.end_transaction(*commit, *chain)?,
             Action::Null => (),
             Action::Assign {
                 slot,
@@ -751,37 +774,30 @@ impl Execution<'_> {
                     Some(key) => (self.assign_part(*slot, key, expr, scope)?, None),
                     None => {
                         let result = self.evaluate_typed(expr, scope)?;
+                        if expr.variable.is_none() {
+                            if let (Datum::Named(old, _, prior), Datum::Named(new, _, layout)) =
+                                (&self.frame.slots[*slot], &result.value)
+                            {
+                                if old == new
+                                    && sql_spi::RecordLayouts::check(prior, layout).is_err()
+                                {
+                                    return Err(sql_error::outdated_tuple_descriptor());
+                                }
+                            }
+                        }
                         let prefix = expr.assignment.as_deref().filter(|_| !result.parameterized);
                         (result.value, prefix)
                     }
                 };
-                if matches!(value, Datum::Row(..))
-                    && self.frame.program.namespace.types[*slot]
-                        .as_builtin()
-                        .is_none()
-                {
-                    self.assign_row(
-                        &IntoTarget {
-                            slots: vec![super::compile::Destination::variable(*slot)],
-                            strict: false,
-                        },
-                        value,
-                        true,
-                    )?;
-                } else {
-                    self.assign(*slot, value).map_err(|error| {
-                        let Some(lhs) = prefix else { return error };
-                        annotate(self.host, error, |report| {
-                            if report.state == SqlState::STRING_DATA_RIGHT_TRUNCATION {
-                                let body = String::from_utf8_lossy(&expr.sql[b"SELECT ".len()..]);
-                                add_context(
-                                    report,
-                                    format!(r#"PL/pgSQL assignment "{lhs}{body}""#),
-                                );
-                            }
-                        })
-                    })?;
-                }
+                self.assign(*slot, value).map_err(|error| {
+                    let Some(lhs) = prefix else { return error };
+                    annotate(self.host, error, |report| {
+                        if report.state == SqlState::STRING_DATA_RIGHT_TRUNCATION {
+                            let body = String::from_utf8_lossy(&expr.sql[b"SELECT ".len()..]);
+                            add_context(report, format!(r#"PL/pgSQL assignment "{lhs}{body}""#));
+                        }
+                    })
+                })?;
             }
             Action::Perform(source) => self.execute_sql(source, None, scope, None)?,
             Action::Sql { source, into } => self.execute_sql(source, None, scope, into.as_ref())?,

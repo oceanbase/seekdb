@@ -26,6 +26,7 @@ use crate::rows::{Access, Writer};
 use super::trigger::{AfterQueue, StatementEvents, Target};
 use crate::write::{ModifyTarget, WriteInput};
 
+mod composite;
 mod rule;
 mod products;
 pub(super) use products::{CommandPlan, Replacement};

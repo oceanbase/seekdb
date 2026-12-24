@@ -506,9 +506,9 @@ impl<'a> PhysicalExprBuilder<'a> {
             }
             Expr::Literal(literal) if literal.form == LiteralForm::Double => {
                 let text = String::from_utf8(literal.bytes.to_vec())
-                    .map_err(|_| LoweringError::Unsupported)?;
+                    .map_err(|_| PlanBuildError::Unsupported)?;
                 let value = sql_function::conversion::input_value(None, text, &literal.return_type)
-                    .map_err(scalar::Error::from)?;
+                    .map_err(physical_expr::Error::from)?;
                 PhysicalExprKind::Constant(value)
             }
             Expr::Literal(literal) if literal.form == LiteralForm::Decimal => {
@@ -539,7 +539,11 @@ impl<'a> PhysicalExprBuilder<'a> {
                     // CHECK expressions can call SQL bodies through RowCall.
                     // Procedural expression bodies still need their standalone form.
                     def.routine_call()
-                        .filter(|call| !self.standalone || !call.language.is_procedural())
+                        .filter(|call| {
+                            !self.standalone
+                                || !call.language.is_procedural()
+                                || matches!(def.body, query::FunctionBody::Block { .. })
+                        })
                         .map(|mut call| {
                             // Stored expressions and aggregate support functions load
                             // the catalog declaration. Their operands already carry

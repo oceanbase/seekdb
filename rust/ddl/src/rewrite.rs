@@ -69,6 +69,10 @@ impl<S: catalog_storage::SchemaChange> Ddl<'_, S> {
     }
 
     pub(super) fn apply_rows(&self, work: RowWork<'_>) -> error::Result<()> {
+        self.copy_rows(work, false)
+    }
+
+    pub(super) fn copy_rows(&self, work: RowWork<'_>, preserve_locator: bool) -> error::Result<()> {
         let RowWork {
             source, target, schema, checks, transforms, generated, identities, action, retired,
         } = work;
@@ -77,7 +81,14 @@ impl<S: catalog_storage::SchemaChange> Ddl<'_, S> {
             .read(source.leaf()?.base.tablet)?;
         let leaf = target.leaf()?;
         let visit = |statement: Option<&dyn storage_row::StatementWrite>| {
-            let writer = statement.map(|statement| row_store::RowWriter::new(statement));
+            let writer = statement.map(|statement| {
+                let writer = row_store::RowWriter::new(statement);
+                if preserve_locator {
+                    writer.preserving_locator()
+                } else {
+                    writer
+                }
+            });
             let mut deferred = target.indexes().iter()
                 .filter(|i| i.timing != catalog::ConstraintTiming::Immediate)
                 .map(|i| Ok((target.index_target(i.oid)?, std::collections::BTreeSet::new())))

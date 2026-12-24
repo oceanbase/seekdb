@@ -945,14 +945,14 @@ impl<
             (
                 Self::Function(source),
                 N::FunctionScan {
-                    function,
+                    functions,
                     ordinality,
                     ..
                 },
             ) => {
                 if source.is_none() {
                     let mut charge = memory.reserve();
-                    let rows = function_rows(function, *ordinality, params, eval, &mut charge)?;
+                    let rows = function_rows(functions, *ordinality, params, eval, &mut charge)?;
                     *source = Some((rows, charge));
                 }
                 let (rows, _) = source.as_mut().unwrap();

@@ -511,7 +511,7 @@ pub(super) fn function_filter<T, I>(
         return None;
     }
     let Node::FunctionScan {
-        function,
+        functions,
         input: None,
         ordinality: false,
         ..
@@ -519,6 +519,10 @@ pub(super) fn function_filter<T, I>(
     else {
         return None;
     };
+    let [member] = functions.as_mut_slice() else {
+        return None;
+    };
+    let function = &mut member.expression;
     let mut reads_outer = false;
     function.visit_inputs(&mut |_| reads_outer = true);
     if !reads_outer {

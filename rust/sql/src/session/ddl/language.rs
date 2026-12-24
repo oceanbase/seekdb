@@ -16,6 +16,7 @@
 mod cursor;
 mod host;
 mod statement;
+mod transaction;
 mod trigger;
 mod types;
 
@@ -40,6 +41,9 @@ pub(super) fn stack_bounds() -> parser::StackBounds {
 struct Invocation<'a, 'tx> {
     session: &'a Session,
     ddl: &'a Ddl<'tx>,
+    routine: Oid,
+    records: &'a RefCell<crate::session::record::RoutineRecords>,
+    transactions: Option<&'a transaction::Transactions>,
     run: spi::Run<'a>,
     pending: RefCell<Option<&'a mut DeferredChecks>>,
     notices: RefCell<&'a mut Notices>,
@@ -124,6 +128,9 @@ impl Session {
             let host = Invocation {
                 session: self,
                 ddl: &ddl,
+                transactions: None,
+                routine: oid,
+                records: &self.routine_records,
                 run: spi::Run {
                     control: self.read_control(&probe),
                     settings,
@@ -179,6 +186,18 @@ impl Session {
         settings: &functions::AttemptSettings,
         pending: &mut DeferredChecks,
     ) -> error::Result<()> {
+        self.run_inline_body(ddl, (language, source), notices, settings, pending, None)
+    }
+
+    fn run_inline_body(
+        &self,
+        ddl: &Ddl<'_>,
+        (language, source): (Option<&[u8]>, &[u8]),
+        notices: &mut Notices,
+        settings: &functions::AttemptSettings,
+        pending: &mut DeferredChecks,
+        transactions: Option<&transaction::Transactions>,
+    ) -> error::Result<()> {
         let handler = match language {
             Some(name) => {
                 let env = self.environment(ddl.storage().transaction(), settings);
@@ -192,6 +211,9 @@ impl Session {
         let host = Invocation {
             session: self,
             ddl,
+            routine: Oid::INVALID,
+            records: &RefCell::default(),
+            transactions,
             run: spi::Run {
                 control: self.read_control(&probe),
                 settings,

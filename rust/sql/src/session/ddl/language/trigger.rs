@@ -69,6 +69,9 @@ impl Session {
             let host = Invocation {
                 session: self,
                 ddl: &ddl,
+                transactions: None,
+                routine: action.function,
+                records: &self.routine_records,
                 run: spi::Run {
                     // Every row trigger shares the outer command's deadline.
                     control: self.nested_control(tx, &probe)?,

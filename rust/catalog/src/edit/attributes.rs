@@ -325,6 +325,13 @@ impl CatalogEdit<'_> {
                     let rule = self.resolver().describe_object(dep.classid, dep.objid, 0)?.ok_or(Error::InvalidCatalog)?;
                     return Err(Error::ColumnUsedByView(rule, a.attname));
                 }
+                if let Some(dep) = dependencies.iter().find(|dep| dep.classid == Proc::DEF.oid) {
+                    let routine = self
+                        .resolver()
+                        .describe_object(dep.classid, dep.objid, 0)?
+                        .ok_or(Error::InvalidCatalog)?;
+                    return Err(Error::ColumnUsedByRoutine(routine, a.attname));
+                }
             }
             if a.attisdropped == 0 && old.is_none_or(|old| old.atttypid != a.atttypid) {
                 if let Some(builtin) = sql_types::postgres::Oid::as_builtin(a.atttypid) {

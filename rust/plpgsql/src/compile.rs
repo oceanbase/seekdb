@@ -196,6 +196,10 @@ pub(super) struct Foreach {
 }
 
 pub(super) enum Action {
+    Transaction {
+        commit: bool,
+        chain: bool,
+    },
     Cursor(Box<Cursor>),
     Loop(Box<Loop>),
     Jump {
@@ -361,6 +365,12 @@ impl Program {
             } else if oid.as_builtin().is_none() && !ns.layouts.contains_key(&oid) {
                 if resolver.is_composite(oid)? {
                     ns.layouts.insert(oid, resolver.composite_slots(oid)?);
+                } else if resolver.array_type(oid)?.is_some() {
+                    ns.declared.entry(slot).or_insert(resolver.resolve_type(
+                        oid,
+                        -1,
+                        Oid::INVALID,
+                    )?);
                 } else if let Some(input) = types.get(slot) {
                     // SPI needs the concrete argument type for domains, enums
                     // and user-defined scalars, even for unnamed arguments.
@@ -644,6 +654,7 @@ impl Compiler<'_, '_> {
                         })?;
                     Action::Raise(Box::new(spec))
                 }
+                BlockAction::Transaction { commit, chain } => Action::Transaction { commit, chain },
                 BlockAction::Rethrow => Action::Rethrow,
                 BlockAction::Assert { condition, message } => Action::Assert {
                     condition: self.expression(condition, scope),

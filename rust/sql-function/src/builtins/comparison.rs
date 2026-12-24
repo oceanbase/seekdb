@@ -17,17 +17,77 @@ use charset::TextCollation;
 use sql_types::{postgres::Comparison, Oid};
 use values::ScalarValue;
 
-/// Compare the stored field images without SQL coercion or collation.
-/// Decoding the record framing removes any optional quoting while
-/// preserving NULL fields and the original scale of numeric fields.
+/// Compare field representations in PostgreSQL's record_image_ops family.
+/// Pass-by-value Datums sort as unsigned words, preserving signed zero.
+pub fn record_image_order<'a>(
+    left: &[u8],
+    right: &[u8],
+    fields: impl ExactSizeIterator<Item = &'a sql_types::SqlType>,
+) -> Result<std::cmp::Ordering, FunctionError> {
+    use std::cmp::Ordering;
+    let left = values::record::parse(left)?;
+    let right = values::record::parse(right)?;
+    if left.len() != fields.len() || right.len() != fields.len() {
+        return Err(FunctionError::InvalidText);
+    }
+    for ((a, b), ty) in left.into_iter().zip(right).zip(fields) {
+        let word = |field: Vec<u8>| -> Result<u64, FunctionError> {
+            let text = super::record::field_text(&field)?;
+            let value = crate::conversion::input_value(None, text, ty)?;
+            Ok(match ty.oid() {
+                Oid::FLOAT8 => value
+                    .as_float()?
+                    .ok_or(FunctionError::InvalidText)?
+                    .to_bits(),
+                Oid::FLOAT4 => u64::from(
+                    (value.as_float()?.ok_or(FunctionError::InvalidText)? as f32).to_bits(),
+                ),
+                _ => value.as_i64()?.ok_or(FunctionError::InvalidText)? as u64,
+            })
+        };
+        let cmp = match (a, b) {
+            (None, None) => Ordering::Equal,
+            (Some(_), None) => Ordering::Less,
+            (None, Some(_)) => Ordering::Greater,
+            (Some(a), Some(b)) if ty.is_text() || ty.oid() == Oid::NUMERIC => a.cmp(&b),
+            (Some(a), Some(b)) => word(a)?.cmp(&word(b)?),
+        };
+        if !cmp.is_eq() {
+            return Ok(cmp);
+        }
+    }
+    Ok(Ordering::Equal)
+}
+
 pub(crate) fn record_image(call: &FunctionCall<'_>) -> Result<ScalarValue, FunctionError> {
-    let fields = |index| {
-        let bytes = call.value(index)?.as_bytes()?.ok_or(FunctionError::TypeMismatch)?;
-        values::record::parse(bytes).map_err(|_| FunctionError::InvalidText)
+    use sql_types::postgres::builtins::procedure::*;
+    let bytes = |index| {
+        call.value(index)?
+            .as_bytes()?
+            .ok_or(FunctionError::TypeMismatch)
     };
-    let equal = fields(0)? == fields(1)?;
-    let positive = call.info.description.function_oid == sql_types::postgres::builtins::procedure::RECORD_IMAGE_EQ;
-    Ok(ScalarValue::boolean(equal == positive))
+    let (left, right) = (bytes(0)?, bytes(1)?);
+    let op = match call.info.description.function_oid {
+        RECORD_IMAGE_EQ | RECORD_IMAGE_NE => {
+            let equal = values::record::parse(left)? == values::record::parse(right)?;
+            return Ok(ScalarValue::boolean(
+                equal == (call.info.description.function_oid == RECORD_IMAGE_EQ),
+            ));
+        }
+        RECORD_IMAGE_LT => Comparison::Lt,
+        RECORD_IMAGE_LE => Comparison::Le,
+        RECORD_IMAGE_GT => Comparison::Gt,
+        RECORD_IMAGE_GE => Comparison::Ge,
+        _ => return Err(FunctionError::InvalidProgram),
+    };
+    let ty = call.argument_type(0)?;
+    let order = if let Some(fields) = ty.record_fields() {
+        record_image_order(left, right, fields.iter().map(|(_, ty)| ty))?
+    } else {
+        let fields = call.context().services.composite_types(ty.oid())?;
+        record_image_order(left, right, fields.iter())?
+    };
+    Ok(ScalarValue::boolean(op.test(order)))
 }
 
 pub(crate) fn integer_cmp(call: &FunctionCall<'_>) -> Result<ScalarValue, FunctionError> {

@@ -41,7 +41,7 @@ fn image(
             Datum::Null
         });
     }
-    Ok(Datum::Named(ty, fields))
+    Ok(Datum::Named(ty, fields, layout.to_vec()))
 }
 
 fn returned_row(
@@ -151,6 +151,7 @@ pub(super) fn invoke(
         Oid::TRIGGER,
         false,
     )?;
+    let resolver = host.types();
     let mut frame = Frame::new(&program, resolver, &types, &args)?;
     let layout = &program.namespace.layouts[&row_oid];
     frame.slots[0] = image(resolver, row_oid, layout, call.old.as_deref())?;

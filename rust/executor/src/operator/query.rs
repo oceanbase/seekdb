@@ -495,20 +495,29 @@ fn instantiate_node<R: StatementReader>(
                 }))
             })
         }
-        Operator::FunctionScan { input, function, ordinality, .. } => {
+        Operator::FunctionScan { input, functions, ordinality, .. } => {
             let mut reserved = memory.reserve();
             let mut rows = if let Some(input) = input {
                 let mut result = None;
                 instantiate(input, inputs, reader, control, eval, memory, &mut |child| {
                     let args = child(NonZeroUsize::MIN)?.and_then(|mut rows| rows.pop())
                         .ok_or(Error::MissingInput)?;
-                    let context = EvalContext { outer: Some(&args), ..eval };
-                    result = Some(function_rows(function, *ordinality, params, context, &mut reserved)?);
+                    let context = EvalContext {
+                        outer: Some(&args),
+                        ..eval
+                    };
+                    result = Some(function_rows(
+                        functions,
+                        *ordinality,
+                        params,
+                        context,
+                        &mut reserved,
+                    )?);
                     Ok(())
                 })?;
                 result.ok_or(Error::MissingInput)?
             } else {
-                function_rows(function, *ordinality, params, eval, &mut reserved)?
+                function_rows(functions, *ordinality, params, eval, &mut reserved)?
             };
             send_rows(
                 Scan(|| {
@@ -574,6 +583,9 @@ fn instantiate_node<R: StatementReader>(
                     (physical_plan::Inner::Query(plan), InnerReuse::Empty) => inner::Prepared::Rows {
                         layout: &plan.output, values: Vec::new(), _memory: memory.reserve(),
                     },
+                    (physical_plan::Inner::Query(plan), _) if condition.left_nulls.is_some() => {
+                        inner::materialize(plan, inputs, reader, control, eval, memory)?
+                    }
                     _ => inner::prepare(inner, inputs, reader, control, eval, memory, node)?,
                 };
                 let mut rejected = control.metrics.map(|_| 0u64);
@@ -1787,13 +1799,50 @@ fn execute_probe<R: StatementReader>(
 }
 
 fn function_rows(
-    function: &physical_expr::PhysicalExpr,
+    functions: &[physical_plan::RangeFunction],
     ordinality: bool,
     parameters: &[ScalarValue],
     eval: EvalContext<'_>,
     reserved: &mut crate::operator::Reservation,
 ) -> Result<physical_expr::SetRows, physical_expr::Error> {
-    let rows = function.evaluate_set_reserved(parameters, eval, &mut |bytes| reserved.grow(bytes).is_ok())?;
+    open_function_rows(functions, ordinality, |_, function| {
+        function
+            .expression
+            .evaluate_set_reserved(parameters, eval, &mut |bytes| reserved.grow(bytes).is_ok())
+    })
+}
+
+fn open_function_rows(
+    functions: &[physical_plan::RangeFunction],
+    ordinality: bool,
+    mut open: impl FnMut(usize, &physical_plan::RangeFunction) -> Result<physical_expr::SetRows, physical_expr::Error>,
+) -> Result<physical_expr::SetRows, physical_expr::Error> {
+    let rows: physical_expr::SetRows = if let [function] = functions {
+        open(0, function)?
+    } else {
+        let mut streams = functions
+            .iter()
+            .enumerate()
+            .map(|(i, function)| Ok((open(i, function)?.fuse(), function.width)))
+            .collect::<Result<Vec<_>, physical_expr::Error>>()?;
+        let width = functions.iter().map(|function| function.width).sum();
+        Box::new(std::iter::from_fn(move || {
+            let mut row = Vec::with_capacity(width);
+            let mut emitted = false;
+            for (stream, count) in &mut streams {
+                match stream.next() {
+                    Some(Ok(values)) if values.len() == *count => {
+                        row.extend(values);
+                        emitted = true;
+                    }
+                    Some(Ok(_)) => return Some(Err(physical_expr::Error::InvalidRow)),
+                    Some(Err(error)) => return Some(Err(error)),
+                    None => row.resize(row.len() + *count, ScalarValue::NULL),
+                }
+            }
+            emitted.then_some(Ok(row))
+        }))
+    };
     if !ordinality {
         return Ok(rows);
     }

@@ -217,6 +217,7 @@ pub(super) struct Calls<'a> {
     domain_checks: RefCell<std::collections::BTreeMap<sql_types::postgres::Oid, std::sync::Arc<[catalog::Check]>>>,
     view_filters: RefCell<std::collections::BTreeMap<Oid, ViewFilter>>,
     comparisons: RefCell<std::collections::BTreeMap<Oid, Arc<physical_expr::PhysicalExpr>>>,
+    returned_records: RefCell<super::record::RecordCasts>,
     record_fields: RefCell<std::collections::BTreeMap<sql_types::postgres::Oid, std::sync::Arc<[sql_types::SqlType]>>>,
     config: OnceCell<std::sync::Arc<variables::instance::Snapshot>>,
 }
@@ -247,6 +248,7 @@ impl<'a> Calls<'a> {
             domain_checks: RefCell::default(),
             view_filters: RefCell::default(),
             comparisons: RefCell::default(),
+            returned_records: RefCell::default(),
             record_fields: RefCell::default(),
             config: OnceCell::new(),
         }
@@ -361,8 +363,17 @@ impl<'a> Calls<'a> {
         columns: &'columns [SelectColumn],
         batch: &[Vec<ScalarValue>],
     ) -> error::Result<Cow<'columns, [SelectColumn]>> {
+        self.returned_records.borrow().validate_live(self.access)?;
         let mut output = Cow::Borrowed(columns);
         for (index, column) in columns.iter().enumerate() {
+            let ty = column.descriptor.sql_type.base_type();
+            if ty.is_composite() || ty.record_element().is_some() {
+                for row in batch {
+                    if let Some(bytes) = row[index].as_bytes().map_err(physical_expr::Error::from)? {
+                        physical_expr::record::check_stored(bytes)?;
+                    }
+                }
+            }
             if column.descriptor.sql_type.oid() == Oid::REGPROC
                 && batch
                     .iter()
@@ -1610,13 +1621,29 @@ impl ExecutionServices for Calls<'_> {
         if let SessionFunction::JsonPopulate { mode, target, .. } = function {
             return self.populate_scalar(target, mode, args, Some(result)).map_err(|e| self.service_failure(e));
         }
-        self.call(function, args)
+        let value = self.call(function, args)?;
+        if !value.is_null()
+            && result.is_composite()
+            && matches!(function, SessionFunction::Stored(_))
+        {
+            let resolver = self
+                .access
+                .resolver()
+                .map_err(|e| self.service_failure(e))?;
+            self.returned_records
+                .borrow_mut()
+                .observe(resolver, result.oid())
+                .map_err(|e| self.service_failure(e))?;
+        }
+        Ok(value)
     }
 
     fn call_set_in(&self, function: SessionFunction, arguments: &[ScalarValue], result: &sql_types::SqlType,
         set: sql_function::SetContext<'_>) -> Result<sql_function::SetRows, FunctionError> {
         if let SessionFunction::Stored(call) = function {
-            let rows = self.invoke_routine_set(call, arguments, set).map_err(|e| self.service_failure(e))?;
+            let rows = self
+                .invoke_routine_set(call, arguments, set, result)
+                .map_err(|e| self.service_failure(e))?;
             return Ok(Box::new(rows.into_iter().map(Ok)));
         }
         self.call_set_typed(function, arguments, result)
@@ -1624,6 +1651,27 @@ impl ExecutionServices for Calls<'_> {
 
     fn call_set_typed(&self, function: SessionFunction, args: &[ScalarValue], result: &sql_types::SqlType)
         -> Result<sql_function::SetRows, FunctionError> {
+        if let (SessionFunction::Unnest(oid), [raw]) = (function, args) {
+            if !oid.is_builtin() || oid == Oid::RECORD_ARRAY {
+                let input = text_arg(raw).map_err(|e| self.service_failure(e))?;
+                let array = sql_types::postgres::Array::parse(input, Oid::TEXT_ARRAY)
+                    .ok_or_else(|| self.service_failure(physical_expr::Error::InvalidText.into()))?;
+                let fields = result
+                    .record_fields()
+                    .map(|fields| fields.iter().map(|(_, ty)| ty.clone()).collect::<Vec<_>>());
+                let mut rows = Vec::with_capacity(array.elements.len());
+                for item in array.elements {
+                    let value = item.map_or(ScalarValue::NULL, system_view::text);
+                    let row = match &fields {
+                        Some(types) => physical_expr::record::expand(&value, types.clone())
+                            .map_err(|e| self.service_failure(e.into()))?,
+                        None => vec![value],
+                    };
+                    rows.push(Ok(row));
+                }
+                return Ok(Box::new(rows.into_iter()));
+            }
+        }
         if let SessionFunction::JsonPopulate { mode, target, .. } = function {
             let rows = self.populate_rows(target, mode, args, Some(result)).map_err(|e| self.service_failure(e))?;
             return Ok(Box::new(rows.into_iter().map(Ok)));

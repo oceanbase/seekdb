@@ -247,6 +247,16 @@ impl ParsedStatement<'_> {
         }
     }
 
+    pub(crate) fn routine_record_arguments(
+        &mut self,
+        routine: &str,
+        records: &[(String, Vec<String>)],
+    ) {
+        if let ParsedSyntax::Sql(parsed) = &mut self.syntax {
+            parsed.routine_record_arguments(routine, records);
+        }
+    }
+
     pub(crate) fn expand_record_stars(&mut self, fields: impl FnMut(&str) -> Option<Vec<String>>) {
         if let ParsedSyntax::Sql(parsed) = &mut self.syntax {
             parsed.expand_record_stars(fields);
@@ -263,6 +273,29 @@ impl ParsedStatement<'_> {
             diagnostic.position = character_position(self.source, self.leading, offset);
             diagnostic.into()
         })
+    }
+
+    pub(crate) fn insert_parameters(&self) -> Vec<usize> {
+        let ParsedSyntax::Sql(parsed) = &self.syntax else {
+            return Vec::new();
+        };
+        let root = parsed.root();
+        if root.plain_values_target().is_none() {
+            return Vec::new();
+        }
+        let Some(rows) = root.insert_value_rows() else {
+            return Vec::new();
+        };
+        rows.flatten()
+            .filter_map(|field| {
+                let field = field.unparenthesized();
+                if field.kind() == parser::NodeKind::Parameter {
+                    Some(parser::expression::placeholder_index(field))
+                } else {
+                    field.external_parameter().map(|(index, ..)| index)
+                }
+            })
+            .collect()
     }
 
     pub(crate) fn check_parameters(&self, supplied: usize) -> error::Result<()> {

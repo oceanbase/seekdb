@@ -194,7 +194,8 @@ pub fn into_diagnostic(error: error::Error) -> Result<Diagnostic, io::Error> {
     }
     if let Some(catalog) = error.downcast_ref::<Catalog>() {
         let state = match catalog {
-            Catalog::ColumnUsedByView(rule, column) => {
+            Catalog::ColumnUsedByView(rule, column)
+            | Catalog::ColumnUsedByRoutine(rule, column) => {
                 let mut report = catalog_report(catalog, SqlState::FEATURE_NOT_SUPPORTED);
                 report.detail = Some(format!(r#"{rule} depends on column "{column}"."#));
                 return Ok(report);
@@ -401,6 +402,12 @@ pub fn into_diagnostic(error: error::Error) -> Result<Diagnostic, io::Error> {
             Catalog::SystemTrigger(_) | Catalog::CastOwnership(..) => Some(SqlState::INSUFFICIENT_PRIVILEGE),
             Catalog::SystemCast(_) => Some(SqlState::DEPENDENT_OBJECTS_STILL_EXIST),
             Catalog::InvalidCast(_) | Catalog::InvalidTriggerFunction(_) => Some(SqlState::INVALID_OBJECT_DEFINITION),
+            Catalog::ChangedInputName(_, signature) => {
+                let mut report =
+                    Diagnostic::error(SqlState::INVALID_FUNCTION_DEFINITION, catalog.to_string());
+                report.hint = Some(format!("Use DROP FUNCTION {signature} first."));
+                return Ok(report);
+            }
             Catalog::ChangedOutputColumns(signature) => {
                 let mut report = catalog_report(catalog, SqlState::INVALID_FUNCTION_DEFINITION);
                 report.detail = Some("Row type defined by OUT parameters is different.".into());

@@ -633,6 +633,7 @@ macro_rules! builtin_procedures {
             JSONB_ARRAY_ELEMENT = 3215: jsonb_array_element(JSONB, INT4) -> JSONB, null Strict, Immutable, Always, scalar(jsonb_array_element), operator 3212 "->";
             JSONB_ARRAY_ELEMENT_TEXT = 3216: jsonb_array_element_text(JSONB, INT4) -> TEXT, null Strict, Immutable, Always, scalar(jsonb_array_element_text), operator 3481 "->>";
             JSONB_CONCAT = 3301: jsonb_concat(JSONB, JSONB) -> JSONB, null Strict, Immutable, Propagate, scalar(jsonb_concat), operator 3284 "||";
+            JSONB_PATH_QUERY_ARRAY = 4007: jsonb_path_query_array(JSONB, JSONPATH, JSONB, BOOL) -> JSONB, null Strict, Immutable, Propagate, scalar(jsonb_path_operator);
             JSONB_PATH_EXISTS_OPR = 4010: jsonb_path_exists_opr(JSONB, JSONPATH) -> BOOL, null Strict, Immutable, Propagate, scalar(jsonb_path_operator), operator 4012 "@?";
             JSONB_PATH_MATCH_OPR = 4011: jsonb_path_match_opr(JSONB, JSONPATH) -> BOOL, null Strict, Immutable, Propagate, scalar(jsonb_path_operator), operator 4013 "@@";
             JSONB_CONTAINS = 4046: jsonb_contains(JSONB, JSONB) -> BOOL, null Strict, Immutable, Propagate, scalar(jsonb_contains), operator 3246 "@>";
@@ -772,8 +773,13 @@ macro_rules! builtin_procedures {
             INFORMATION_EXPAND_ARRAY = 13458: _pg_expandarray(ANYARRAY) -> RECORD, null Strict, Immutable, Always, scalar(session), implementation Implementation::Session(SessionFunction::ExpandArray(Oid::ANYARRAY));
             UNNEST = 2331: unnest(ANYARRAY) -> ANYELEMENT, null Strict, Immutable, Always, scalar(session), implementation Implementation::Session(SessionFunction::Unnest(Oid::ANYARRAY));
             CURRENT_SCHEMAS = 1403: current_schemas(BOOL) -> NAME_ARRAY, null Strict, Stable, Always, scalar(session), implementation Implementation::Session(SessionFunction::CurrentSchemas);
+            RECORD_SEND = 2403: record_send(RECORD) -> BYTEA, null Strict, Stable, Propagate, scalar(record_send);
             RECORD_IMAGE_EQ = 3181: record_image_eq(RECORD, RECORD) -> BOOL, null Strict, Immutable, Propagate, scalar(record_image), operator 3188 "*=";
             RECORD_IMAGE_NE = 3182: record_image_ne(RECORD, RECORD) -> BOOL, null Strict, Immutable, Propagate, scalar(record_image), operator 3189 "*<>";
+            RECORD_IMAGE_LT = 3183: record_image_lt(RECORD, RECORD) -> BOOL, null Strict, Immutable, Propagate, scalar(record_image), operator 3190 "*<";
+            RECORD_IMAGE_GT = 3184: record_image_gt(RECORD, RECORD) -> BOOL, null Strict, Immutable, Propagate, scalar(record_image), operator 3191 "*>";
+            RECORD_IMAGE_LE = 3185: record_image_le(RECORD, RECORD) -> BOOL, null Strict, Immutable, Propagate, scalar(record_image), operator 3192 "*<=";
+            RECORD_IMAGE_GE = 3186: record_image_ge(RECORD, RECORD) -> BOOL, null Strict, Immutable, Propagate, scalar(record_image), operator 3193 "*>=";
             ARRAY_TO_JSON = 3153: array_to_json(ANYARRAY) -> JSON, null Strict, Stable, Always, scalar(session), implementation Implementation::Session(SessionFunction::ToJson(None));
             ARRAY_TO_JSON_PRETTY = 3154: array_to_json(ANYARRAY, BOOL) -> JSON, null Strict, Stable, Always, scalar(session), implementation Implementation::Session(SessionFunction::ToJson(None));
             ROW_TO_JSON = 3155: row_to_json(RECORD) -> JSON, null Strict, Stable, Always, scalar(session), implementation Implementation::Session(SessionFunction::ToJson(None));
@@ -1374,6 +1380,7 @@ macro_rules! builtin_procedures {
             ERFC = 6220: erfc(FLOAT8) -> FLOAT8, null Strict, Immutable, Propagate, scalar(float_math);
             GAMMA = 6383: gamma(FLOAT8) -> FLOAT8, null Strict, Immutable, Propagate, scalar(float_math);
             LGAMMA = 6384: lgamma(FLOAT8) -> FLOAT8, null Strict, Immutable, Propagate, scalar(float_math);
+            PI = 1610: pi() -> FLOAT8, null Strict, Immutable, Propagate, scalar(float_math);
             SIN_FLOAT8 = 1604: sin(FLOAT8) -> FLOAT8, null Strict, Immutable, Propagate, scalar(sine);
             COS_FLOAT8 = 1605: cos(FLOAT8) -> FLOAT8, null Strict, Immutable, Propagate, scalar(cosine);
             INT2ABS = 1253: int2abs(INT2) -> INT2, null Strict, Immutable, Propagate, scalar(abs), operator 682 "@";
@@ -1851,6 +1858,8 @@ macro_rules! builtin_procedures {
             NUMERIC_UPLUS = 1915: numeric_uplus(NUMERIC) -> NUMERIC, null Strict, Immutable, Propagate, scalar(identity), operator 1921 "+";
 
             // Range constructors and accessors.
+            NUM_RANGE_2 = 3844: numrange(NUMERIC, NUMERIC) -> NUM_RANGE, null CalledOnNullInput, Immutable, Never, scalar(session), implementation Implementation::Session(SessionFunction::RangeConstructor(Oid::NUM_RANGE));
+            NUM_RANGE_3 = 3845: numrange(NUMERIC, NUMERIC, TEXT) -> NUM_RANGE, null CalledOnNullInput, Immutable, Never, scalar(session), implementation Implementation::Session(SessionFunction::RangeConstructor(Oid::NUM_RANGE));
             INT4_RANGE_2 = 3840: int4range(INT4, INT4) -> INT4_RANGE, null CalledOnNullInput, Immutable, Never, scalar(session), implementation Implementation::Session(SessionFunction::RangeConstructor(Oid::INT4_RANGE));
             INT4_RANGE_3 = 3841: int4range(INT4, INT4, TEXT) -> INT4_RANGE, null CalledOnNullInput, Immutable, Never, scalar(session), implementation Implementation::Session(SessionFunction::RangeConstructor(Oid::INT4_RANGE));
             LOWER_RANGE = 3848: lower(ANY_RANGE) -> ANYELEMENT, null Strict, Immutable, Always, scalar(session), implementation Implementation::Session(SessionFunction::RangeBound { upper: false, subtype: Oid::INVALID });

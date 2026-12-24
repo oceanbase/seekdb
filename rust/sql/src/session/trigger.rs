@@ -469,14 +469,21 @@ impl Writer<'_> {
         old: &[ScalarValue],
         operation: Modification,
     ) -> error::Result<()> {
+        self.check_reentry_since(leaf, old, operation, self.snapshot)
+    }
+
+    pub(crate) fn check_reentry_since(
+        &self,
+        leaf: &Relation,
+        old: &[ScalarValue],
+        operation: Modification,
+        snapshot: &engine::Snapshot,
+    ) -> error::Result<()> {
         if self.same_command() {
             return Ok(());
         }
         let key = row_store::row_key(leaf.codec(), old)?;
-        if self
-            .snapshot
-            .changed_by_owner(leaf.leaf()?.base.tablet, &key)?
-        {
+        if snapshot.changed_by_owner(leaf.leaf()?.base.tablet, &key)? {
             let action = match operation {
                 // PostgreSQL fetches the tuple for update before either
                 // BEFORE UPDATE or BEFORE DELETE can inspect it.

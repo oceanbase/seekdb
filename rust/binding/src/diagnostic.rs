@@ -24,6 +24,31 @@ pub(crate) fn locate(error: error::Error, offset: Option<usize>) -> error::Error
     }
 }
 
+pub(crate) fn locate_comparison(error: error::Error, offset: Option<usize>) -> error::Error {
+    if Diagnostic::from_error(&error).is_some_and(|d| d.state == SqlState::DATATYPE_MISMATCH) {
+        return error;
+    }
+    locate(error, offset)
+}
+
+pub(crate) fn assignment_type(
+    kind: &str,
+    name: &[u8],
+    target: &str,
+    source: &str,
+    offset: usize,
+) -> error::Error {
+    let mut report = Diagnostic::error(
+        SqlState::DATATYPE_MISMATCH,
+        format!(
+            r#"{kind} "{}" is of type {target} but expression is of type {source}"#,
+            String::from_utf8_lossy(name)
+        ),
+    );
+    report.hint = Some("You will need to rewrite or cast the expression.".into());
+    report.at_offset(offset).into()
+}
+
 pub(crate) fn undefined_table(name: &[u8]) -> Diagnostic {
     Diagnostic::error(
         SqlState::UNDEFINED_TABLE,

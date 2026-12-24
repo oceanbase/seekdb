@@ -444,7 +444,26 @@ pub(crate) fn prepare_ddl<'a>(
         NodeKind::CreateTriggerFunction | NodeKind::CreateStatementTrigger | NodeKind::RenameTrigger | NodeKind::DropStatementTrigger =>
             DdlStatement::Trigger(node.statement_trigger().ok_or_else(sql_error::syntax)?),
         NodeKind::CreateSqlFunction | NodeKind::AlterSqlFunction | NodeKind::DropSqlFunction => {
-            DdlStatement::Function(node.sql_functions().ok_or_else(sql_error::syntax)?, drop_behavior(node))
+            let mut functions = node.sql_functions().ok_or_else(sql_error::syntax)?;
+            for body in functions
+                .iter_mut()
+                .filter_map(|syntax| syntax.body.as_mut())
+                .filter(|body| !body.standard)
+            {
+                let raw = source
+                    .get(body.source_span.start..body.source_span.end)
+                    .unwrap_or_default();
+                let prefix = if raw.starts_with(b"$") {
+                    raw[1..]
+                        .iter()
+                        .position(|&b| b == b'$')
+                        .map_or(0, |n| n + 2)
+                } else {
+                    raw.iter().position(|&b| b == b'\'').map_or(0, |n| n + 1)
+                };
+                body.source_offset += prefix;
+            }
+            DdlStatement::Function(functions, drop_behavior(node))
         }
         NodeKind::CreateTypedTable => {
             let (table, ty, options) = node.create_typed_table().ok_or_else(sql_error::syntax)?;

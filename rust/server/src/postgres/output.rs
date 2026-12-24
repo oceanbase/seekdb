@@ -97,7 +97,7 @@ impl<'a> Rows<'a> {
             let bytes = match session.encode_parameter(name, &value) {
                 Ok(bytes) => bytes,
                 Err(warning) => {
-                    self.notice(warning)?;
+                    self.notice(*warning)?;
                     continue;
                 }
             };

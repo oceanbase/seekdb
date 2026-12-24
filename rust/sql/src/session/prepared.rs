@@ -14,6 +14,7 @@
 
 //! Named statements outlive transactions. Every execution
 //! binds against the current catalog snapshot and checks the result shape.
+pub(super) mod keys;
 mod scan;
 pub(super) use scan::{plan, PlanChoice};
 use super::{PreparedMetadata, Session, Statement};

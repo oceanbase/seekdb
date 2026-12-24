@@ -118,7 +118,12 @@ pub fn encode_atomic_select<C: Catalog>(
     let mut bytes = FORMAT.to_vec();
     format::write(&mut bytes, &query).map_err(Error::InvalidEncoding)?;
     let query = String::from_utf8(bytes).map_err(|_| Error::InvalidDefinition)?;
-    Ok(crate::AtomicSelect { query, slots })
+    Ok(crate::AtomicSelect {
+        query,
+        slots,
+        preceding: Vec::new(),
+        returns: false,
+    })
 }
 
 pub fn decode_atomic_select<C: Catalog>(
@@ -167,11 +172,21 @@ pub fn decode_definition<C: Catalog>(
     Ok((query, context.references))
 }
 
+#[derive(Clone, Copy)]
+struct RangeColumn {
+    index: Option<usize>,
+    attribute: i16,
+    relation: Option<Oid>,
+    ty: Option<::sql_types::Oid>,
+}
+
 enum Slot {
+    ArgumentDefault,
     Arguments(Vec<SqlType>),
     DomainValue(Vec<SqlType>),
     Base(Oid),
-    Function(RecordFields),
+    Function(RecordFields, bool),
+    RowsFrom(Vec<RangeColumn>),
     Output(usize),
 }
 
@@ -255,6 +270,7 @@ impl<'a, C: Catalog> Context<'a, C> {
             .get(var.relation.0)
             .ok_or(Error::InvalidDefinition)?;
         let oid = match slot {
+            Slot::ArgumentDefault => return Err(Error::InvalidDefinition),
             Slot::Arguments(types) | Slot::DomainValue(types) => {
                 let slot = match (self.direction, var.identity) {
                     (Direction::Store, ColumnIdentity::Catalog(id)) => {
@@ -280,7 +296,51 @@ impl<'a, C: Catalog> Context<'a, C> {
                 return Ok(());
             }
             Slot::Base(oid) => oid,
-            Slot::Function(record) => {
+            Slot::RowsFrom(fields) => {
+                let ColumnIdentity::Output(ordinal) = var.identity else {
+                    return Err(Error::InvalidDefinition);
+                };
+                let field = *fields.get(ordinal.0).ok_or(Error::InvalidDefinition)?;
+                if let Some(relation) = field.relation {
+                    self.references
+                        .relations
+                        .entry(relation)
+                        .or_default()
+                        .insert(field.attribute);
+                }
+                let current = field.ty;
+                var.identity = match field.index {
+                    Some(index) if current == Some(var.column_type.sql_type.oid()) => {
+                        ColumnIdentity::Output(OutputOrdinal(index))
+                    }
+                    _ if self.direction == Direction::Load => ColumnIdentity::Stale {
+                        number: field.attribute,
+                        current,
+                    },
+                    _ => return Err(Error::StaleDefinition),
+                };
+                return Ok(());
+            }
+            Slot::Function(record, ordinality) => {
+                if *ordinality {
+                    let width = record.slots.iter().flatten().count();
+                    match (self.direction, var.identity) {
+                        (Direction::Store, ColumnIdentity::Output(i)) if i.0 == width => {
+                            if var.column_type.sql_type.oid() != sql_types::Oid::INT8 {
+                                return Err(Error::InvalidDefinition);
+                            }
+                            return Ok(());
+                        }
+                        (Direction::Load, ColumnIdentity::Output(_)) => {
+                            if var.column_type.sql_type.oid() != sql_types::Oid::INT8 {
+                                return Err(Error::InvalidDefinition);
+                            }
+                            var.identity = ColumnIdentity::Output(OutputOrdinal(width));
+                            return Ok(());
+                        }
+                        _ => {}
+                    }
+                }
                 let relation = record.relation;
                 let mut live = record.slots.iter().enumerate().filter_map(|(i, t)| t.as_ref().map(|t| (i, t)));
                 let number = match (self.direction, var.identity) {
@@ -472,9 +532,7 @@ fn argument_defaults<C: Catalog>(
 ) -> Result<References, Error<C::Error>> {
     let mut refs = References::default();
     for value in values {
-        // Defaults have neither a row nor a parameter namespace. Reuse the
-        // closed expression graph enforced for user routine bodies.
-        refs.merge(Context::new(catalog, direction).body(value, &[])?);
+        refs.merge(Context::new(catalog, direction).scalar_program(value, Slot::ArgumentDefault)?);
     }
     Ok(refs)
 }
@@ -483,6 +541,13 @@ fn argument_defaults<C: Catalog>(
 pub fn builtin_default(value: ::sql_types::postgres::routines::ArgumentDefault) -> Expr {
     use ::sql_types::postgres::routines::ArgumentDefault;
     match value {
+        ArgumentDefault::Jsonb(v) => Expr::Call {
+            function: Function::Cast,
+            sql: None,
+            operands: vec![builtin_default(ArgumentDefault::Text(v))].into(),
+            nullable: false,
+            return_type: Oid::JSONB.sql_type(),
+        },
         ArgumentDefault::Double(v) => Expr::Literal(Box::new(Literal {
             bytes: v.as_bytes().into(),
             return_type: Oid::FLOAT8.sql_type(),
@@ -649,12 +714,86 @@ impl<C: Catalog> Context<'_, C> {
         Ok(())
     }
 
-    fn routine_body(self, value: &mut RoutineBody, args: &[SqlType]) -> Result<References, Error<C::Error>> {
+    fn routine_body(
+        mut self,
+        value: &mut RoutineBody,
+        args: &[SqlType],
+    ) -> Result<References, Error<C::Error>> {
         match &mut value.result {
             FunctionBody::Expression(expr) => self.body(expr, args),
-            FunctionBody::SqlQuery { select: Some(select), updates, outputs, .. } => {
-                if !value.atomic || !updates.is_empty() { return Err(Error::InvalidDefinition); }
-                let (tree, refs) = decode_atomic_select(select, args, self.catalog)?;
+            FunctionBody::SqlQuery {
+                insert: Some(insert),
+                select,
+                outputs,
+                updates,
+                result,
+            } => {
+                if !value.atomic
+                    || *result != Oid::VOID
+                    || !outputs.is_empty()
+                    || select.is_some()
+                    || !updates.is_empty()
+                    || insert.rows.is_empty() != insert.select.is_some()
+                    || insert.columns.is_empty()
+                {
+                    return Err(Error::InvalidDefinition);
+                }
+                self.register(insert.relation)?;
+                let relation = &self.relations[&insert.relation];
+                if insert
+                    .columns
+                    .iter()
+                    .any(|n| *n <= 0 || !relation.attributes.contains_key(n))
+                {
+                    return Err(Error::StaleDefinition);
+                }
+                self.references
+                    .relations
+                    .entry(insert.relation)
+                    .or_default()
+                    .extend(&insert.columns);
+                if let Some(select) = &insert.select {
+                    let (tree, refs) = decode_atomic_select(select, args, self.catalog)?;
+                    if tree.projection.len() != insert.columns.len()
+                        || !select.preceding.is_empty()
+                        || select.returns
+                        || !insert.slots.is_empty()
+                    {
+                        return Err(Error::InvalidDefinition);
+                    }
+                    self.references.merge(refs);
+                }
+                self.parameters = insert
+                    .slots
+                    .iter()
+                    .map(|&slot| args.get(slot).cloned().ok_or(Error::InvalidDefinition))
+                    .collect::<Result<_, _>>()?;
+                for row in &mut insert.rows {
+                    if row.len() != insert.columns.len() {
+                        return Err(Error::InvalidDefinition);
+                    }
+                    for expr in row {
+                        self.expr(expr)?;
+                    }
+                }
+                Ok(self.references)
+            }
+            FunctionBody::SqlQuery {
+                select: Some(select),
+                updates,
+                outputs,
+                ..
+            } => {
+                if !updates.is_empty() {
+                    return Err(Error::InvalidDefinition);
+                }
+                let (tree, mut refs) = decode_atomic_select(select, args, self.catalog)?;
+                for previous in &select.preceding {
+                    if !value.atomic || !previous.preceding.is_empty() {
+                        return Err(Error::InvalidDefinition);
+                    }
+                    refs.merge(decode_atomic_select(previous, args, self.catalog)?.1);
+                }
                 if !outputs.is_empty() && tree.projection.len() != outputs.len() {
                     return Err(Error::InvalidDefinition);
                 }
@@ -673,6 +812,18 @@ impl<C: Catalog> Context<'_, C> {
                     if update.cte.is_some() != (i+1 < updates.len()) || update.columns.is_empty()
                         || update.columns.len() > tree.projection.len() {
                         return Err(Error::InvalidDefinition);
+                    }
+                    if let Some(start) = update.merge_insert_start {
+                        if start == 0
+                            || start >= update.columns.len()
+                            || update.cte.is_some()
+                            || tree.projection.len() != update.columns.len()
+                            || tree.relations.len() != 2
+                            || tree.filter.is_empty()
+                            || !update.aliases.is_empty()
+                        {
+                            return Err(Error::InvalidDefinition);
+                        }
                     }
                     let relation = self.catalog.relation_by_oid(target.id).map_err(Error::Catalog)?;
                     if update.columns.iter().any(|n| *n <= 0 || !relation.attributes.contains_key(n)) {

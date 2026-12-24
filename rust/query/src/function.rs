@@ -101,6 +101,7 @@ pub struct SqlFunction {
     /// Snapshot layout for a named composite returned as one scalar.
     /// Only a range function exposes these attributes as columns.
     pub result_fields: Vec<(String, SqlType)>,
+    pub output_name: Option<String>,
     pub returns_set: bool,
     pub volatility: sql_types::postgres::routines::Volatility,
     pub body: FunctionBody,
@@ -124,6 +125,8 @@ pub enum FunctionBody {
         updates: Vec<AtomicUpdate>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         select: Option<AtomicSelect>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        insert: Option<Box<AtomicInsert>>,
     },
     /// A PostgreSQL V1 entry point. The link symbol is stored in prosrc.
     Native { result: Oid, library: String },
@@ -137,9 +140,23 @@ pub enum FunctionBody {
     },
 }
 
+#[derive(Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct AtomicInsert {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub select: Option<AtomicSelect>,
+    pub relation: Oid,
+    pub columns: Vec<i16>,
+    pub rows: Vec<Vec<Expr>>,
+    pub slots: Vec<usize>,
+}
+
 /// A bound SQL-standard SELECT with its argument mapping.
 #[derive(Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct AtomicSelect {
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub preceding: Vec<AtomicSelect>,
+    #[serde(default)]
+    pub returns: bool,
     pub query: String,
     /// The parser numbers occurrences of named parameters, not arguments.
     pub slots: Vec<usize>,
@@ -150,6 +167,8 @@ pub struct AtomicSelect {
 /// numbers, independent of physical slots and column renames.
 #[derive(Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct AtomicUpdate {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub merge_insert_start: Option<usize>,
     pub cte: Option<String>,
     pub columns: Vec<i16>,
     pub aliases: Vec<(bool, String)>,
@@ -211,7 +230,13 @@ impl SqlFunction {
                 *ty = declaration(types.resolve(ty.oid()))?;
             }
         }
-        if let FunctionBody::Block { result, outputs, .. } = &mut self.body {
+        if let FunctionBody::Block {
+            result, outputs, ..
+        }
+        | FunctionBody::SqlQuery {
+            result, outputs, ..
+        } = &mut self.body
+        {
             *result = self.result.oid();
             for (_, oid) in outputs {
                 *oid = types.resolve(*oid);
@@ -361,14 +386,38 @@ impl crate::Expr {
     }
 
     pub fn output_fields(&self) -> Vec<(&str, Oid)> {
+        if let Self::Coalesce { return_type, .. } = self {
+            if let Some(fields) = return_type.record_fields() {
+                return fields
+                    .iter()
+                    .map(|(name, ty)| (name.as_str(), ty.oid()))
+                    .collect();
+            }
+        }
         if let Self::Call { sql: Some(def), .. } = self {
             if !def.result_fields.is_empty() {
                 return def.result_fields.iter().map(|(name, ty)| (name.as_str(), ty.oid())).collect();
             }
         }
-        if let Self::Call { function, sql, return_type, .. } = self {
+        if let Self::Call {
+            function,
+            sql,
+            return_type,
+            ..
+        } = self
+        {
+            if matches!(sql.as_deref().map(|f| &f.body), Some(FunctionBody::SqlQuery { outputs, .. }) if outputs.is_empty())
+            {
+                if let Some(fields) = return_type.record_fields() {
+                    return fields
+                        .iter()
+                        .map(|(name, ty)| (name.as_str(), ty.oid()))
+                        .collect();
+                }
+            }
             if let Some(Implementation::Session(f)) = function.implementation() {
                 if matches!(f, sql_types::postgres::routines::SessionFunction::JsonPopulate { .. }
+                    | sql_types::postgres::routines::SessionFunction::Unnest(_)
                     | sql_types::postgres::routines::SessionFunction::ExpandArray(_)) {
                     return return_type.record_fields().unwrap_or_default().iter()
                         .map(|(name, ty)| (name.as_str(), ty.oid())).collect();

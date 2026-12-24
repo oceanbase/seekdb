@@ -143,6 +143,7 @@ type Outcome<T, E> = Result<T, EvaluationError<E>>;
 struct Context<'a, 'c, E> {
     root: Node<'a>,
     lax: bool,
+    variables: Option<&'a Item<'a>>,
     available: Cell<usize>,
     iterations: Cell<usize>,
     check: &'c dyn Fn() -> Result<(), E>,
@@ -174,7 +175,11 @@ impl<E> Drop for Sequence<'_, '_, E> {
 impl<'a, E> Sequence<'a, '_, E> {
     fn push(&mut self, node: Node<'a>, repeated: bool) -> Outcome<(), E> {
         self.context.poll()?;
-        if let Some(last) = self.entries.last_mut() {
+        if let Some(last) = self
+            .entries
+            .last_mut()
+            .filter(|_| self.context.variables.is_none())
+        {
             // At the final step only the first value and cardinality matter.
             // Keep visiting later inputs for strict-mode errors.
             if self.terminal
@@ -416,7 +421,15 @@ impl<'a, E> Context<'a, '_, E> {
                 nodes.push(node, false)?;
                 nodes
             }
-            Operand::Variable(_) => return Ok(None),
+            Operand::Variable(name) => {
+                let Some(Item::Object(vars)) = self.variables else {
+                    return Ok(None);
+                };
+                let value = vars.get(name).ok_or(EvaluationError::InvalidPath)?;
+                let mut nodes = self.sequence(false);
+                nodes.push(Node::Doc(value), false)?;
+                nodes
+            }
         };
         Ok(Some(if self.lax {
             nodes.unwrap_arrays()?
@@ -470,6 +483,70 @@ impl<'a, E> Context<'a, '_, E> {
     }
 }
 
+pub fn query_array<E>(
+    document: &str,
+    path: &str,
+    variables: &str,
+    silent: bool,
+    memory_budget_bytes: usize,
+    check: impl Fn() -> Result<(), E>,
+) -> Outcome<String, E> {
+    check().map_err(EvaluationError::Interrupted)?;
+    let (lax, expr) = parse_postgres(path.as_bytes()).map_err(|_| EvaluationError::InvalidPath)?;
+    fn parse(input: &str) -> Result<Item<'_>, Error> {
+        Item::parse_value(serde_json::from_str(input)?, 0, true)
+    }
+    let root = parse(document).map_err(EvaluationError::Input)?;
+    let vars = parse(variables).map_err(EvaluationError::Input)?;
+    if !matches!(vars, Item::Object(_)) {
+        return Err(EvaluationError::InvalidPath);
+    }
+    let context = Context {
+        root: Node::Doc(&root),
+        variables: Some(&vars),
+        lax,
+        available: Cell::new(memory_budget_bytes),
+        iterations: Cell::new(0),
+        check: &check,
+    };
+    let mut output = String::from("[");
+    match expr {
+        Expression::Predicate(test) => {
+            output.push_str(match context.test(&test, &context.root)? {
+                Some(true) => "true",
+                Some(false) => "false",
+                None => "null",
+            })
+        }
+        Expression::Path(path) => {
+            let Some(nodes) = context.walk(&path, &context.root, false)? else {
+                return if silent {
+                    Ok("[]".into())
+                } else {
+                    Err(EvaluationError::InvalidPath)
+                };
+            };
+            for (index, entry) in nodes.entries.iter().enumerate() {
+                context.poll()?;
+                if index != 0 {
+                    output.push_str(", ");
+                }
+                match &entry.node {
+                    Node::Scalar(value) => output.push_str(value),
+                    Node::Doc(item) => item
+                        .write_json(&mut output)
+                        .map_err(EvaluationError::Input)?,
+                }
+                if output.len() >= context.available.get() {
+                    return Err(EvaluationError::MemoryLimit);
+                }
+            }
+        }
+    }
+    output.push(']');
+    Ok(output)
+}
+
 pub fn evaluate<E>(
     document: &str,
     path: &str,
@@ -483,6 +560,7 @@ pub fn evaluate<E>(
     let root = Item::parse(raw, 0).map_err(EvaluationError::Input)?;
     let context = Context {
         root: Node::Doc(&root),
+        variables: None,
         lax,
         available: Cell::new(memory_budget_bytes),
         iterations: Cell::new(0),

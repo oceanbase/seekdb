@@ -40,6 +40,7 @@ pub use ddl::password::ScramVerifier;
 pub(crate) mod cursor;
 mod point_reads;
 pub(crate) mod prepared;
+mod record;
 pub use prepared::PreparedStatement;
 pub(crate) mod environment;
 mod functions;
@@ -201,11 +202,17 @@ pub struct PreparedMetadata {
     pub parameters: Vec<Option<SqlType>>,
     pub columns: Vec<crate::SelectColumn>,
     usage: Arc<prepared::PlanUsage>,
+    records: record::RecordCasts,
 }
 
 impl PreparedMetadata {
     pub fn new(parameters: Vec<Option<SqlType>>, columns: Vec<crate::SelectColumn>) -> Self {
-        Self { parameters, columns, usage: Arc::default() }
+        Self {
+            parameters,
+            columns,
+            usage: Arc::default(),
+            records: Default::default(),
+        }
     }
 }
 
@@ -325,6 +332,7 @@ pub struct Session {
     delete_rows: Vec<catalog::Oid>,
     point_reads: PointReads,
     statements: prepared::Statements,
+    routine_records: RefCell<record::RoutineRecords>,
     notices: std::cell::RefCell<Vec<Notice>>,
     block_depth: std::cell::Cell<usize>,
     security_restricted: std::cell::Cell<bool>,
@@ -449,6 +457,7 @@ impl Session {
             delete_rows: Vec::new(),
             point_reads: PointReads::default(),
             statements: Default::default(),
+            routine_records: Default::default(),
             notices: Default::default(),
             worker: None,
             leader: Default::default(),
@@ -494,7 +503,7 @@ impl Session {
 
     /// Failure to report a changed setting is a warning. The SET itself
     /// has already succeeded and must not be rolled back.
-    pub fn encode_parameter(&self, name: &str, value: &str) -> Result<Vec<u8>, Notice> {
+    pub fn encode_parameter(&self, name: &str, value: &str) -> Result<Vec<u8>, Box<Notice>> {
         use sql_types::postgres::Encoding;
         let Some(Setting::Text(client)) = self.settings.get(Key::ClientEncoding) else { unreachable!() };
         let encoding = Encoding::parse(client).expect("validated client encoding");
@@ -504,7 +513,7 @@ impl Session {
                 format!(r#"could not report value of parameter "{name}" to the client"#),
             );
             warning.detail = Some(format!(r#"The value cannot be converted to client encoding "{client}"."#));
-            warning
+            Box::new(warning)
         })
     }
 
@@ -824,9 +833,22 @@ impl Session {
         let hints = Parameters::Prepared(supplied);
         let rewritten;
         if let Statement::Select { query, .. } = &mut statement {
-            rewritten = self.read_cte_policy(*query, hints).map_err(|e| parsed.locate(e))?;
-            if let Some(node) = &rewritten { query.node = node; }
+            rewritten = self
+                .read_cte_policy(*query, hints)
+                .map_err(|e| parsed.locate(e))?;
+            if let Some(node) = &rewritten {
+                query.node = node;
+            }
         }
+        let records = if let Statement::Select {
+            query,
+            explain: None,
+        } = &statement
+        {
+            record::RecordCasts::capture(self.read_access()?.resolver()?, query.node, true)?
+        } else {
+            Default::default()
+        };
         let (mut parameters, columns) = match statement {
             Statement::Session(SessionCommand::Cursor(node)) if count == 0 => {
                 let columns = match node.cursor_command() {
@@ -901,7 +923,9 @@ impl Session {
                 slot.clone_from(hint);
             }
         }
-        Ok(Some(PreparedMetadata::new(parameters, columns)))
+        let mut metadata = PreparedMetadata::new(parameters, columns);
+        metadata.records = records;
+        Ok(Some(metadata))
     }
 
     /// Replaying a statement on the same committed view cannot resolve a
@@ -990,7 +1014,7 @@ impl Session {
         self.reset_wait_limits();
         let point = (!failed_transaction && prepared.is_none()).then(|| PointRead::recognize(query)).flatten();
         if let Some(point) = point.filter(|point| !identify && self.point_reads.contains(*point, settings)) {
-            return self.execute_read(&mut emit, |access, cache| {
+            return self.execute_read(None, &mut emit, |access, cache| {
                 cache.compile(access, point, None, settings)
             });
         }
@@ -1236,9 +1260,11 @@ impl Session {
                             };
                             return self.emit_rows(rows, &mut emit);
                         }
-                        self.execute_read(&mut emit, |access, _| {
-                            let (plan, _, choice) = prepared::plan(access, query, &statement.metadata, &values, false)?;
-                            let values = crate::relation_names::bind(access, types, &values)?.into_owned();
+                        self.execute_read(Some(query.node), &mut emit, |access, _| {
+                            let (plan, _, choice) =
+                                prepared::plan(access, query, &statement.metadata, &values, false)?;
+                            let values =
+                                crate::relation_names::bind(access, types, &values)?.into_owned();
                             Ok(ReadExecution::Prepared(plan, values, choice))
                         }).map_err(|err| match err.downcast::<sql_error::LocatedDiagnostic>() {
                             // The recompiled SQL belongs to PREPARE. Its offset
@@ -1414,7 +1440,12 @@ impl Session {
         let Some(Setting::Text(mode)) = self.settings.get(Key::PlanCacheMode) else { unreachable!() };
         let generic = mode == "force_generic_plan";
         let custom = mode == "force_custom_plan";
-        self.execute_read(emit, |access, cache| {
+        self.execute_read(Some(query.node), emit, |access, cache| {
+            if let Some((metadata, _)) = prepared {
+                metadata
+                    .records
+                    .validate(access.resolver()?, &metadata.columns)?;
+            }
             if let Some(point) = point {
                 return cache.compile(access, point, Some(query), settings);
             }
@@ -1481,6 +1512,7 @@ impl Session {
 
     fn execute_read(
         &mut self,
+        node: Option<&parser::Node>,
         emit: &mut impl FnMut(&[crate::SelectColumn], Vec<Vec<ScalarValue>>, ObjectNames<'_>) -> error::Result<()>,
         compile: impl Fn(&Access<'_>, &mut PointReads) -> error::Result<ReadExecution>,
     ) -> error::Result<Reply> {
@@ -1489,13 +1521,24 @@ impl Session {
         let probe = self.cancellation_probe();
         let control = self.read_control(&probe).with_sort_target(self.sort_target());
         let checks = RefCell::new(crate::rows::DeferredChecks::default());
-        let mut run = |session: &Session, access: &Access<'_>, execution: ReadExecution| {
+        let mut run = |session: &Session, access: &Access<'_>, mut execution: ReadExecution| {
             let functions = functions::Calls::new(session, access).with_checks(&checks);
-            if let ReadExecution::Prepared(_, _, choice) = &execution { choice.record(); }
+            if let ReadExecution::Prepared(_, _, choice) = &execution {
+                choice.record();
+            }
+            let records =
+                if let Some(node) = node.filter(|_| execution.parts().0.requires_transaction) {
+                    record::RecordCasts::capture(access.resolver()?, node, false)?
+                } else {
+                    Default::default()
+                };
+            prepared::keys::initialize(&mut execution, access, &functions)?;
+            records.validate_live(access)?;
             let (plan, parameters) = execution.parts();
             let columns = plan.columns();
             let mode = parallel::Mode::for_plan(access, plan);
             functions.run_read(plan, parameters, control, mode, |batch| {
+                records.validate_live(access)?;
                 let output = functions.output_columns(columns, &batch)?;
                 emit(&output, batch, ObjectNames::new(Some(Labels::Live(session, access))))
             })?;
@@ -1908,6 +1951,19 @@ impl Session {
     fn begin_transaction(&mut self, explicit: bool) -> error::Result<Transaction> {
         let isolation = self.next_isolation();
         let read_only = self.next.read_only.unwrap_or(self.read_only());
+        let tx = self.start_transaction(isolation, read_only, explicit)?;
+        self.next = TransactionOverrides::default();
+        self.deferred = Default::default();
+        self.activity.constraints = Default::default();
+        Ok(tx)
+    }
+
+    fn start_transaction(
+        &self,
+        isolation: Isolation,
+        read_only: bool,
+        explicit: bool,
+    ) -> error::Result<Transaction> {
         let mut tx = self.instance.engine().begin_client_transaction(
             isolation, read_only, self.implicit_deadline, self.client_id, explicit,
         )?;
@@ -1916,9 +1972,6 @@ impl Session {
         }
         tx.set_cancellation(self.disconnected.clone());
         tx.set_wait_limits(self.timeout(Key::StatementTimeout), self.timeout(Key::LockTimeout));
-        self.next = TransactionOverrides::default();
-        self.deferred = Default::default();
-        self.activity.constraints = Default::default();
         Ok(tx)
     }
 

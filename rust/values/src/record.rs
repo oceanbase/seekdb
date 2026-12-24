@@ -15,6 +15,48 @@
 //! Split a PostgreSQL record without losing quoted empty strings or escapes.
 use super::Error;
 
+#[derive(Clone, Debug, PartialEq)]
+pub struct Descriptor {
+    pub oid: sql_types::Oid,
+    pub slots: std::sync::Arc<[Option<(String, sql_types::SqlType)>]>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct LayoutChange {
+    pub record: sql_types::Oid,
+    pub attribute: u32,
+    pub prior: sql_types::Oid,
+    pub current: sql_types::Oid,
+}
+
+impl LayoutChange {
+    // Record and array text start with '(', '{', or an explicit dimension.
+    const TAG: &'static [u8] = b"!R1:";
+
+    pub fn store(self, payload: &[u8]) -> super::ScalarValue {
+        let mut bytes = Vec::with_capacity(Self::TAG.len() + 32 + payload.len());
+        bytes.extend_from_slice(Self::TAG);
+        for word in [self.record.0, self.attribute, self.prior.0, self.current.0] {
+            bytes.extend_from_slice(format!("{word:08x}").as_bytes());
+        }
+        bytes.extend_from_slice(payload);
+        super::ScalarValue::binary(bytes.into())
+    }
+
+    pub fn read(bytes: &[u8]) -> Option<Self> {
+        use sql_types::Oid;
+        let bytes = bytes.strip_prefix(Self::TAG)?;
+        let mut words = bytes.get(..32)?.as_chunks::<8>().0.iter();
+        let mut word = || u32::from_str_radix(std::str::from_utf8(words.next()?).ok()?, 16).ok();
+        Some(Self {
+            record: Oid(word()?),
+            attribute: word()?,
+            prior: Oid(word()?),
+            current: Oid(word()?),
+        })
+    }
+}
+
 pub fn parse(input: &[u8]) -> Result<Vec<Option<Vec<u8>>>, Error> {
     sql_types::postgres::record::parse(input).map_err(|_| Error::InvalidRow)
 }
@@ -44,19 +86,35 @@ pub fn project(bytes: &[u8], width: usize, projection: &[Option<usize>]) -> Resu
     Ok(out)
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Step {
+    Field(usize),
+    EachElement,
+}
+
 /// For each column type, paths from the outer record to fields of the
 /// changed type. An empty path means the column itself needs projection.
 pub type RecordPaths =
-    std::collections::BTreeMap<sql_types::postgres::Oid, std::collections::BTreeSet<Vec<usize>>>;
+    std::collections::BTreeMap<sql_types::postgres::Oid, std::collections::BTreeSet<Vec<Step>>>;
 
 pub fn project_nested(
     bytes: &[u8],
-    path: &[usize],
+    path: &[Step],
     width: usize,
     projection: &[Option<usize>],
 ) -> Result<Vec<u8>, Error> {
-    let Some((&slot, rest)) = path.split_first() else {
+    let Some((&step, rest)) = path.split_first() else {
         return project(bytes, width, projection);
+    };
+    let Step::Field(slot) = step else {
+        let input = std::str::from_utf8(bytes).map_err(|_| Error::InvalidRow)?;
+        let mut array = sql_types::postgres::Array::parse(input, sql_types::Oid::TEXT_ARRAY)
+            .ok_or(Error::InvalidRow)?;
+        for item in array.elements.iter_mut().flatten() {
+            let projected = project_nested(item.as_bytes(), rest, width, projection)?;
+            *item = String::from_utf8(projected).map_err(|_| Error::InvalidRow)?;
+        }
+        return Ok(array.to_string().into_bytes());
     };
     let mut fields = parse(bytes)?;
     let Some(field) = fields.get_mut(slot).ok_or(Error::InvalidRow)? else {

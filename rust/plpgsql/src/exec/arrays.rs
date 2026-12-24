@@ -66,7 +66,7 @@ impl Execution<'_> {
                 )
                 .into())
             }
-            Datum::Scalar(oid, _) | Datum::Named(oid, _) => *oid,
+            Datum::Scalar(oid, _) | Datum::Named(oid, ..) | Datum::Container(oid, ..) => *oid,
             Datum::Row(oid, _) => *oid,
         };
         let Some(element) = element_type(resolver, ty)? else {
@@ -147,7 +147,7 @@ impl Execution<'_> {
         }
         let fields = match value {
             Datum::Null => Vec::new(),
-            Datum::Scalar(..) => {
+            Datum::Scalar(..) | Datum::Container(..) => {
                 return Err(Diagnostic::error(
                     SqlState::DATATYPE_MISMATCH,
                     "cannot assign non-composite value to a row variable",
@@ -220,16 +220,14 @@ impl Execution<'_> {
             {
                 return Err(super::unassigned_record(variable));
             }
-            let width = self.host.types().composite_slots(ty)?.len();
-            *result = Datum::Named(ty, vec![Datum::Null; width]);
+            let layout = self.host.types().composite_slots(ty)?;
+            *result = Datum::Named(ty, vec![Datum::Null; layout.len()], layout);
         }
         Ok(match result {
-            Datum::Named(oid, fields) => {
-                let (index, ty) = self
-                    .host
-                    .types()
-                    .composite_slots(*oid)?
-                    .into_iter()
+            Datum::Named(_, fields, layout) => {
+                let (index, ty) = layout
+                    .iter()
+                    .cloned()
                     .enumerate()
                     .find_map(|(index, field)| {
                         let (field, ty) = field?;

@@ -35,7 +35,11 @@ impl Execution<'_> {
             .prepare_cursor_query(query, stmt.scope, false)
             .map_err(|error| self.context(error, stmt, label))?;
         let resolver = self.host.types();
-        let read_row = |values| Datum::query_row(resolver, plan.columns(), values);
+        let layouts =
+            sql_spi::RecordLayouts::capture(plan.columns().iter().map(|c| &c.1), |oid| {
+                resolver.composite_slots(oid)
+            })?;
+        let read_row = |values| Datum::cursor_row(resolver, plan.columns(), values, &layouts);
         let mut found = false;
         let mut outcome = Ok(ControlFlow::Continue(()));
         plan.stream(sql_spi::StreamMode::Reentrant, &mut |values| {

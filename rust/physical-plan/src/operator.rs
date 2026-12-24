@@ -846,6 +846,19 @@ pub enum GatherMode {
     Partitions { workers: usize, owners: Vec<Option<usize>> },
 }
 
+pub struct RangeFunction {
+    pub expression: Arc<PhysicalExpr>,
+    pub width: usize,
+}
+
+impl RangeFunction {
+    pub fn has_inputs(&self) -> bool {
+        let mut found = false;
+        self.expression.visit_inputs(&mut |_| found = true);
+        found
+    }
+}
+
 pub enum Operator<T, I> {
     OneRow,
     /// An optional inclusive split point divides the full signed key space.
@@ -871,7 +884,7 @@ pub enum Operator<T, I> {
     FunctionScan {
         /// A one-row projection for arguments containing subqueries.
         input: Option<Box<Self>>,
-        function: Arc<PhysicalExpr>,
+        functions: Vec<RangeFunction>,
         ordinality: bool,
     },
     /// VALUES with subplans. Each child computes a single row on demand.
@@ -1080,11 +1093,19 @@ impl<T, I> Operator<T, I> {
 
     /// A direct function depending on preceding input slots is opened
     /// once per probe instead of preparing an independent row buffer.
-    pub fn parameterized_function(&self) -> Option<(&PhysicalExpr, bool)> {
-        let Self::FunctionScan { input: None, function, ordinality } = self else { return None };
-        let mut parameterized = false;
-        function.visit_inputs(&mut |_| parameterized = true);
-        parameterized.then_some((function, *ordinality))
+    pub fn parameterized_function(&self) -> Option<(&[RangeFunction], bool)> {
+        let Self::FunctionScan {
+            input: None,
+            functions,
+            ordinality,
+        } = self
+        else {
+            return None;
+        };
+        functions
+            .iter()
+            .any(RangeFunction::has_inputs)
+            .then_some((functions, *ordinality))
     }
 
     pub fn unary_input(&self) -> Option<&Self> {

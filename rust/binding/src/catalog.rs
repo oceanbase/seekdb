@@ -114,6 +114,14 @@ pub trait Builtins: FunctionCatalog<Error = error::Error> {
     ) -> error::Error {
         sql_error::unsupported()
     }
+    fn procedure_candidates(
+        &self,
+        _schema: Option<&str>,
+        _name: &str,
+        _arity: usize,
+    ) -> error::Result<Vec<::catalog::ProcedureCandidate>> {
+        Ok(Vec::new())
+    }
     fn function_candidates(
         &self,
         schema: Option<&str>,

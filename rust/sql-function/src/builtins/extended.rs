@@ -898,14 +898,35 @@ pub(crate) fn jsonb_concat(call: &FunctionCall<'_>) -> Result<ScalarValue, Error
 }
 
 pub(crate) fn jsonb_path_operator(call: &FunctionCall<'_>) -> Result<ScalarValue, Error> {
-    let exists = call.info.description.function_oid == sql_types::postgres::builtins::procedure::JSONB_PATH_EXISTS_OPR;
+    use sql_types::postgres::builtins::procedure;
+    let oid = call.info.description.function_oid;
     let document = stored_text(call.value(0)?)?;
     let path = stored_text(call.value(1)?)?;
     use json::postgres::jsonpath::{evaluate, EvaluationError};
     let control = call.context().control;
-    evaluate(document, path, exists, control.memory_budget_bytes(), || control.check())
+    let result = if oid == procedure::JSONB_PATH_QUERY_ARRAY {
+        let vars = stored_text(call.value(2)?)?;
+        let silent = call.value(3)?.as_i64()? == Some(1);
+        json::postgres::jsonpath::query_array(
+            document,
+            path,
+            vars,
+            silent,
+            control.memory_budget_bytes(),
+            || control.check(),
+        )
+        .map(text)
+    } else {
+        evaluate(
+            document,
+            path,
+            oid == procedure::JSONB_PATH_EXISTS_OPR,
+            control.memory_budget_bytes(),
+            || control.check(),
+        )
         .map(|value| value.map_or(ScalarValue::NULL, ScalarValue::boolean))
-        .map_err(|error| match error {
+    };
+    result.map_err(|error| match error {
             EvaluationError::InvalidPath => Error::InvalidText,
             EvaluationError::Input(error) => super::cast::json_error(document, error),
             EvaluationError::MemoryLimit => Error::Function(Box::new(sql_error::Diagnostic::error(

@@ -20,6 +20,22 @@ use sql_error::{Diagnostic, SqlState};
 use sql_types::Oid;
 use values::ScalarValue;
 
+pub(super) fn missing_sql_result(name: &str, result: Oid, startup: bool) -> error::Error {
+    let mut error = Diagnostic::error(
+        SqlState::INVALID_FUNCTION_DEFINITION,
+        format!(
+            "return type mismatch in function declared to return {}",
+            result.display_name()
+        ),
+    );
+    error.detail = Some(
+        "Function's final statement must be SELECT or INSERT/UPDATE/DELETE/MERGE RETURNING.".into(),
+    );
+    let suffix = if startup { " during startup" } else { "" };
+    error.context = Some(format!(r#"SQL function "{name}"{suffix}"#));
+    error.into()
+}
+
 impl Session {
     pub(crate) fn reference_function(
         &self,
@@ -81,7 +97,11 @@ impl Session {
             if volatility != sql_types::postgres::routines::Volatility::Volatile {
                 return Err(sql_error::Diagnostic::error(
                     sql_error::SqlState::FEATURE_NOT_SUPPORTED,
-                    "UPDATE is not allowed in a non-volatile function",
+                    if write.node.kind() == parser::NodeKind::Merge {
+                        "MERGE is not allowed in a non-volatile function"
+                    } else {
+                        "UPDATE is not allowed in a non-volatile function"
+                    },
                 )
                 .into());
             }
@@ -120,6 +140,33 @@ impl Session {
         Ok(ScalarValue::NULL)
     }
 
+    pub(super) fn sql_record_value(
+        &self,
+        access: &Access<'_>,
+        def: &query::SqlFunction,
+        source: &[u8],
+        names: &[String],
+        args: &[ScalarValue],
+        pending: Option<&mut crate::rows::DeferredChecks>,
+    ) -> error::Result<ScalarValue> {
+        let query::FunctionBody::SqlQuery { outputs, .. } = &def.body else {
+            return Err(sql_error::invalid_row());
+        };
+        let (types, rows) = self.record_query(
+            access,
+            source,
+            names,
+            &def.args,
+            outputs,
+            def.volatility,
+            Some((args, pending)),
+        )?;
+        let Some(row) = rows.into_iter().next() else {
+            return Ok(ScalarValue::NULL);
+        };
+        Ok(physical_expr::record::construct(row, &types)?)
+    }
+
     pub(in crate::session) fn call_sql_source(
         &self,
         access: &Access<'_>,
@@ -133,23 +180,54 @@ impl Session {
         Self::with_routine_depth(&self.sql_source_depth, || {
             let owner = access.owner.ok_or_else(sql_error::unsupported)?;
             let resolver = access.resolver()?;
-            let block = resolver.block_function(oid)?;
+            let mut block = resolver.block_function(oid)?;
+            if types != Default::default() {
+                std::sync::Arc::make_mut(&mut block.definition)
+                    .specialize(types, |oid| resolver.function_type(oid))?;
+            }
             // BEGIN ATOMIC has an analyzed body. Its reconstructed statement
             // follows the existing SQL utility path, including VOID results.
-            if !block.definition.atomic || block.definer || !block.config.is_empty() {
-                if let Some(commands) = parser::routine_commands(block.source.as_bytes(), super::language::stack_bounds())
-                    .filter(|commands| block.definer || !block.config.is_empty() || commands.len() > 1
+            if block.source.is_empty() {
+                let result = types.resolve(block.definition.result.oid());
+                if result != Oid::VOID {
+                    return Err(missing_sql_result(&block.name, result, true));
+                }
+                return Ok(ScalarValue::NULL);
+            }
+            if !block.definition.atomic
+                || block.definer
+                || !block.config.is_empty()
+                || matches!(&block.definition.body, query::FunctionBody::SqlQuery {select: Some(select), ..}
+                    if !select.preceding.is_empty())
+                || matches!(
+                    block.definition.body,
+                    query::FunctionBody::SqlQuery {
+                        insert: Some(_),
+                        ..
+                    }
+                )
+            {
+                if let Some(commands) = parser::routine_commands(
+                    block.source.as_bytes(),
+                    super::language::stack_bounds(),
+                )
+                .filter(|commands| {
+                    block.definer
+                        || !block.config.is_empty()
+                        || commands.len() > 1
                         || (block.definition.result.oid() == Oid::VOID
-                            && self.validate_sql_body(commands, Oid::VOID).is_ok()))
-                {
+                            && self.validate_sql_body(commands, Oid::VOID).is_ok())
+                }) {
                     return self.run_sql_body(access, &block, args, &commands, pending, settings);
                 }
             }
-            let catalog::BlockFunction { source, names, definition: mut def, .. } = block;
-            if types != Default::default() {
-                std::sync::Arc::make_mut(&mut def)
-                    .specialize(types, |oid| resolver.function_type(oid))?;
-            }
+            let catalog::BlockFunction {
+                name,
+                source,
+                names,
+                definition: def,
+                ..
+            } = block;
             let probe = self.cancellation_probe();
             let control = self.nested_control(owner, &probe)?;
             // SQL and PL use the same visibility rule. Only volatile functions
@@ -163,20 +241,32 @@ impl Session {
             } else {
                 access
             };
+            let parsed = parse(source.as_bytes(), self.compile_settings())?;
+            let statement = parsed.classify()?;
             let utility = def.result.oid() == Oid::VOID
                 && matches!(
-                    parse(source.as_bytes(), self.compile_settings())?.classify()?,
+                    statement,
                     crate::Statement::Ddl(_) | crate::Statement::Write(_)
                 );
-
+            let returning = !utility && matches!(statement, crate::Statement::Write(_));
             let query::FunctionBody::SqlQuery { outputs, .. } = &def.body else {
                 return Err(sql_error::invalid_row());
             };
-            let result = if let Some((_, rows)) = set
-                .as_mut()
-                .filter(|_| def.result.oid() == Oid::RECORD && !outputs.is_empty())
-            {
-                **rows = self.record_query(
+            let outputs = if outputs.is_empty() && def.result.oid() == Oid::RECORD {
+                set.as_ref().map_or(&[][..], |(context, _)| context.fields)
+            } else {
+                outputs.as_slice()
+            };
+            let mut inferred = Vec::new();
+            let result = if def.result.oid() == Oid::RECORD || returning {
+                let scalar;
+                let outputs = if def.result.oid() == Oid::RECORD || def.result.is_composite() {
+                    outputs
+                } else {
+                    scalar = [(String::new(), def.result.oid())];
+                    &scalar
+                };
+                let (types, mut returned) = self.record_query(
                     access,
                     source.as_bytes(),
                     &names,
@@ -186,20 +276,38 @@ impl Session {
                     Some((args, pending)),
                 )?;
                 if !def.returns_set {
-                    rows.truncate(1);
-                    if rows.is_empty() {
-                        rows.push(vec![ScalarValue::NULL; outputs.len()]);
-                    }
+                    returned.truncate(1);
                 }
-                Ok(Some(ScalarValue::NULL))
+                if let Some((_, rows)) = set
+                    .as_mut()
+                    .filter(|_| def.returns_set || def.result.oid() == Oid::RECORD)
+                {
+                    if !def.returns_set && returned.is_empty() {
+                        returned.push(vec![ScalarValue::NULL; types.len()]);
+                    }
+                    **rows = returned;
+                    inferred = types;
+                    Ok(Some(ScalarValue::NULL))
+                } else {
+                    let value = match returned.into_iter().next() {
+                        Some(row)
+                            if def.result.oid() == Oid::RECORD || def.result.is_composite() =>
+                        {
+                            physical_expr::record::construct(row, &types)?
+                        }
+                        Some(mut row) => row.pop().ok_or_else(sql_error::invalid_row)?,
+                        None => ScalarValue::NULL,
+                    };
+                    Ok(Some(value))
+                }
             } else if utility {
                 self.sql_utility(owner, source.as_bytes(), def.volatility, control, pending)
                     .map(Some)
             } else {
                 self.function_query(
                     access,
+                    &name,
                     source.as_bytes(),
-                    &resolver.function_scan_name(oid, false)?,
                     &names,
                     &def.args,
                     &def.result,
@@ -211,9 +319,9 @@ impl Session {
                 )
             };
 
-            // A row constructor is non-strict. It cannot be inlined across
-            // a STRICT function boundary, so keep the SQL call context.
-            if def.strict && def.result.base_type().is_composite() {
+            let has_source = matches!(&statement, crate::Statement::Select { query, .. }
+                if query.node.as_query().is_some_and(|q| !q.sources().is_empty()));
+            if has_source || def.strict && def.result.base_type().is_composite() {
                 if let Err(error) = result {
                     let mut report = crate::diagnostic::into_diagnostic(error)?;
                     let name = resolver.object_name(Oid::REGPROC, oid)?;
@@ -238,14 +346,29 @@ impl Session {
             }
             // A projection has one output slot per call. A range function
             // exposes the individual fields to its scan instead.
-            if context.fields.is_empty()
+            let single_record = def.result.oid() == Oid::RECORD
+                && outputs.is_empty()
+                && matches!(inferred.as_slice(), [ty] if ty.is_composite());
+            if single_record {
+                let oid = inferred[0].oid();
+                let descriptor = values::record::Descriptor {
+                    oid,
+                    slots: resolver.composite_slots(oid)?.into(),
+                };
+                for row in rows.iter_mut() {
+                    let [value] = row.as_mut_slice() else {
+                        return Err(sql_error::invalid_row());
+                    };
+                    *value = value
+                        .clone()
+                        .with_named_record(descriptor.clone())
+                        .map_err(physical_expr::Error::from)?;
+                }
+            } else if context.fields.is_empty()
                 && (def.result.is_composite() || def.result.oid() == Oid::RECORD)
             {
                 let fields = if def.result.oid() == Oid::RECORD {
-                    outputs
-                        .iter()
-                        .map(|(_, oid)| resolver.function_type(*oid))
-                        .collect::<Result<Vec<_>, _>>()?
+                    inferred
                 } else {
                     resolver
                         .composite_fields(def.result.oid())?

@@ -280,6 +280,14 @@ impl<'s, 'p> Resolver<'s, 'p> {
         Ok(false)
     }
 
+    pub fn composite_generation(self, oid: Oid) -> Result<i64> {
+        let ty = self.reader.require::<TypeDefinition>(oid)?;
+        if ty.typtype != "c" {
+            return Err(Error::WrongObjectType);
+        }
+        Ok(self.reader.require::<Class>(ty.typrelid)?._generation)
+    }
+
     pub fn composite_fields(self, oid: Oid) -> Result<Vec<(String, sql_types::SqlType)>> {
         Ok(self.composite_slots(oid)?.into_iter().flatten().collect())
     }
@@ -712,12 +720,26 @@ impl<'s, 'p> Resolver<'s, 'p> {
     pub fn temporary_view_dependency(
         self, schema: &str, tree: &query::Query<'_>,
     ) -> Result<Option<(&'p str, &'static str, String)>> {
+        let mut sources = Vec::new();
+        tree.relation_sources(&mut sources);
+        self.temporary_relation_dependency(
+            schema,
+            sources
+                .into_iter()
+                .map(|(id, _)| id)
+                .chain(tree.regclass_constants()),
+        )
+    }
+
+    pub fn temporary_relation_dependency(
+        self,
+        schema: &str,
+        relations: impl IntoIterator<Item = Oid>,
+    ) -> Result<Option<(&'p str, &'static str, String)>> {
         let Some(temp) = self.path.temporary_name().filter(|&temp| temp != schema) else {
             return Ok(None);
         };
-        let mut sources = Vec::new();
-        tree.relation_sources(&mut sources);
-        for oid in sources.into_iter().map(|(id, _)| id).chain(tree.regclass_constants()) {
+        for oid in relations {
             if let Some(class) = self.reader.get::<Class>(oid)?.filter(|c| c.relpersistence == "t") {
                 let kind = match class.relkind.as_str() {
                     "v" => "view",

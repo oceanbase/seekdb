@@ -16,16 +16,46 @@ use super::*;
 use sql_spi::{Column, Cursors, Row};
 
 impl Cursors for Invocation<'_, '_> {
+    fn layouts(&self, name: &str) -> sql_spi::RecordLayouts {
+        self.session.activity.cursors.borrow().layouts(name)
+    }
     fn available(&self, name: &str) -> error::Result<()> {
+        if self
+            .session
+            .activity
+            .cursors
+            .borrow()
+            .cursor_id(name)
+            .is_some()
+        {
+            return Err(Diagnostic::error(
+                SqlState::DUPLICATE_CURSOR,
+                format!(r#"cursor "{name}" already in use"#),
+            )
+            .into());
+        }
         self.session.portals.available(name)
     }
     fn id(&self, name: &str) -> error::Result<u64> {
+        if let Some(id) = self.session.activity.cursors.borrow().cursor_id(name) {
+            return Ok(id);
+        }
         self.session.portals.id(name)
     }
     fn generate(&self) -> String {
         self.session.portals.generate()
     }
     fn close(&self, name: &str, automatic: bool) -> error::Result<()> {
+        if self
+            .session
+            .activity
+            .cursors
+            .borrow()
+            .cursor_id(name)
+            .is_some()
+        {
+            return self.session.activity.cursors.borrow_mut().close(name);
+        }
         self.session.portals.close(name, automatic)
     }
     fn fetch(
@@ -35,10 +65,24 @@ impl Cursors for Invocation<'_, '_> {
         motion: parser::CursorMotion,
         receive: Option<&mut dyn FnMut(&[Column], Option<Row>, u64) -> error::Result<()>>,
     ) -> error::Result<u64> {
+        if !self.session.portals.contains(name) {
+            let env = self.environment();
+            let (columns, values, n) = self.session.fetch_sql_cursor(
+                name,
+                id,
+                motion,
+                &env.access()?,
+                self.run.control,
+            )?;
+            if let Some(receive) = receive {
+                receive(&statement::columns(&columns)?, values, n)?;
+            }
+            return Ok(n);
+        }
         self.session.portals.with_rows(name, id, |rows| {
             let n = rows.resume(
                 self.session,
-                Some(self.ddl.storage().transaction()),
+                Some(self.environment().transaction()),
                 self.pending.borrow_mut().as_deref_mut(),
                 self.run,
                 motion,

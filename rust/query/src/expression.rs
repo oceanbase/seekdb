@@ -741,7 +741,9 @@ impl Expr {
     /// A window reads ordinary row values. Scalar expressions around the
     /// window run after the partition results have been filled in.
     pub fn visit_window_inputs(&self, visit: &mut dyn FnMut(&Expr)) {
-        if matches!(self, Self::Window(_)) || !self.contains_window() {
+        if matches!(self, Self::Window(_))
+            || (!self.contains_window() && !self.contains_set_returning_call())
+        {
             visit(self);
         } else {
             self.any_child(|child| {

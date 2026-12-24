@@ -31,6 +31,8 @@ mod float;
 mod float_math;
 pub(crate) use clock::{clock_add, clock_difference, clock_subtract, clock_zone, extract_clock, interval_zone};
 mod comparison;
+mod record;
+pub(crate) use record::record_send;
 mod temporal_format;
 pub(crate) use temporal_format::format_temporal;
 mod date_mask;
@@ -69,9 +71,11 @@ mod system;
 pub(crate) use postgres::*;
 
 pub(crate) use cast::convert;
+pub use comparison::record_image_order;
 pub(crate) use comparison::*;
 pub(crate) use float_math::float_math;
 pub(crate) use numeric::*;
+pub use record::record_mismatch;
 pub(crate) use string::*;
 pub(crate) use system::*;
 

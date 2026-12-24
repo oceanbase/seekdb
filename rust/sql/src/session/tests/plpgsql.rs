@@ -30,6 +30,327 @@ fn failure(session: &mut Session, source: &str) -> sql_error::Diagnostic {
 }
 
 #[test]
+fn record_send_uses_network_order_and_skips_dropped_attributes() {
+    with_session(|s| {
+        query(
+            s,
+            "CREATE TYPE pair AS (a int, b bytea, flag bool, more text)",
+        )
+        .unwrap();
+        let rows = query(
+            s,
+            r"SELECT record_send(ROW(-7,'\x001aff'::bytea,true,NULL)::pair)",
+        )
+        .unwrap();
+        assert_eq!(
+            rows[0][0].as_bytes().unwrap().unwrap(),
+            &[
+                0, 0, 0, 4, 0, 0, 0, 23, 0, 0, 0, 4, 255, 255, 255, 249, 0, 0, 0, 17, 0, 0, 0, 3,
+                0, 26, 255, 0, 0, 0, 16, 0, 0, 0, 1, 1, 0, 0, 0, 25, 255, 255, 255, 255,
+            ]
+        );
+        query(s, "ALTER TYPE pair DROP ATTRIBUTE b").unwrap();
+        let rows = query(s, "SELECT record_send(ROW(42,false,'abc')::pair)").unwrap();
+        let anonymous = query(s, "SELECT record_send(ROW(42,false,'abc'::text))").unwrap();
+        assert_eq!(rows, anonymous);
+    });
+}
+
+#[test]
+fn domain_checks_invoke_procedural_functions_and_recheck_records() {
+    with_session(|s| {
+        query(
+            s,
+            "CREATE FUNCTION positive(x int) RETURNS boolean LANGUAGE plpgsql AS $$
+            BEGIN IF x <= 0 THEN RETURN false; END IF; RETURN true; END $$",
+        )
+        .unwrap();
+        query(s, "CREATE DOMAIN pos AS int CHECK (positive(VALUE))").unwrap();
+        query(s, "SELECT 1::pos").unwrap();
+        for stmt in [
+            "SELECT (-1)::pos",
+            "DO $$DECLARE v pos := -1; BEGIN NULL; END$$",
+        ] {
+            assert_eq!(failure(s, stmt).state, SqlState::CHECK_VIOLATION);
+        }
+        query(s, "CREATE TYPE pair AS (a int,b bytea)").unwrap();
+        query(
+            s,
+            "CREATE FUNCTION change_pair() RETURNS bool LANGUAGE plpgsql AS $$
+            BEGIN ALTER TYPE pair ALTER ATTRIBUTE b TYPE text; RETURN true; END$$",
+        )
+        .unwrap();
+        query(
+            s,
+            "CREATE DOMAIN pair_checked AS pair CHECK (change_pair())",
+        )
+        .unwrap();
+        assert_eq!(
+            failure(s, "SELECT (ROW(1,'a'::bytea)::pair)::pair_checked").state,
+            SqlState::DATUM_VERSION_MISMATCH
+        );
+    });
+}
+
+#[test]
+fn sql_body_rechecks_polymorphic_arguments_after_ddl() {
+    with_session(|s| {
+        query(s, "CREATE TYPE pair AS (a int, b text)").unwrap();
+        query(
+            s,
+            "CREATE FUNCTION read_pair(x anyelement) RETURNS text LANGUAGE sql
+            SET plan_cache_mode = force_generic_plan AS $$
+            ALTER TYPE pair ALTER ATTRIBUTE b TYPE int;
+            SELECT x::text; $$",
+        )
+        .unwrap();
+        let error = failure(s, "SELECT read_pair('(1,old)'::pair)");
+        assert_eq!(error.state, SqlState::DATUM_VERSION_MISMATCH);
+        assert!(error.context.unwrap().contains("statement 2"));
+        query(s, "SELECT '(1,old)'::pair").unwrap();
+    });
+}
+
+#[test]
+fn sql_body_settings_are_local_and_cached_records_keep_their_type() {
+    with_session(|s| {
+        query(s, "CREATE SCHEMA reports").unwrap();
+        query(s, "CREATE TYPE reports.pair AS (a int, b text)").unwrap();
+        query(
+            s,
+            "CREATE FUNCTION pair_value() RETURNS text LANGUAGE sql
+            SET search_path = reports, public AS $$ SELECT '(1,old)'::pair::text $$",
+        )
+        .unwrap();
+        let rows = query(s, "SELECT pair_value()").unwrap();
+        assert_eq!(rows[0][0].as_bytes().unwrap().unwrap(), b"(1,old)");
+        query(s, "ALTER TYPE reports.pair ALTER ATTRIBUTE b TYPE int").unwrap();
+        assert_eq!(
+            failure(s, "SELECT pair_value()").state,
+            SqlState::DATUM_VERSION_MISMATCH
+        );
+        let rows = query(s, "SELECT current_schema()").unwrap();
+        assert_eq!(rows[0][0].as_bytes().unwrap().unwrap(), b"public");
+    });
+}
+
+#[test]
+fn prepared_index_keys_recheck_records_after_domain_coercion() {
+    with_session(|s| {
+        for sql in [
+            "CREATE TYPE lookup AS (k text)",
+            "CREATE TYPE incoming AS (k int)",
+            "CREATE TABLE t (v lookup, i int)",
+            "CREATE INDEX ON t (v, i)",
+            "INSERT INTO t VALUES (ROW('9'), 1)",
+            "CREATE FUNCTION change_layout(int) RETURNS boolean LANGUAGE plpgsql AS $$
+               BEGIN ALTER TYPE incoming ALTER ATTRIBUTE k TYPE text; RETURN true; END $$",
+            "CREATE DOMAIN checked AS int CHECK (change_layout(VALUE))",
+            "PREPARE find(text, int) AS SELECT i FROM t WHERE v = $1::incoming AND i = $2::checked",
+        ] {
+            query(s, sql).unwrap();
+        }
+        assert_eq!(
+            failure(s, "EXECUTE find('(9)', 1)").state,
+            SqlState::DATUM_VERSION_MISMATCH
+        );
+        query(
+            s,
+            "PREPARE other(text) AS SELECT i FROM t WHERE v = $1::incoming",
+        )
+        .unwrap();
+        assert_eq!(
+            failure(s, "EXECUTE other('(9)')").state,
+            SqlState::DATATYPE_MISMATCH
+        );
+    });
+}
+
+#[test]
+fn obsolete_records_can_be_replaced_without_reading_their_fields() {
+    with_session(|s| {
+        for suffix in ["", "[]"] {
+            let input = if suffix.is_empty() {
+                "ROW(10)"
+            } else {
+                "ARRAY[ROW(10)]"
+            };
+            query(s, "CREATE TYPE item AS (i int)").unwrap();
+            query(
+                s,
+                &format!(
+                    "DO $$ DECLARE v item{suffix}; BEGIN
+                        v := {input};
+                        ALTER TYPE item ALTER ATTRIBUTE i TYPE text;
+                        CREATE TABLE sink (v item{suffix});
+                        INSERT INTO sink VALUES (v);
+                    END $$"
+                ),
+            )
+            .unwrap();
+            assert_eq!(
+                failure(s, "SELECT v FROM sink").state,
+                SqlState::DATUM_VERSION_MISMATCH
+            );
+            query(s, "UPDATE sink SET v = NULL").unwrap();
+            let rows = query(s, "SELECT v FROM sink").unwrap();
+            assert_eq!(rows.len(), 1);
+            assert!(rows[0][0].is_null());
+            query(s, "DROP TABLE sink").unwrap();
+            query(s, "DROP TYPE item").unwrap();
+        }
+    });
+}
+
+#[test]
+fn record_sets_retain_the_layout_used_when_each_row_was_formed() {
+    with_session(|s| {
+        query(s, "CREATE TYPE pair AS (a int, b text)").unwrap();
+        query(
+            s,
+            "CREATE FUNCTION pairs() RETURNS SETOF record LANGUAGE sql AS $$
+             SELECT '(3,old)'::pair FROM generate_series(1,2) $$",
+        )
+        .unwrap();
+        let rows = query(s, "SELECT pairs()").unwrap();
+        assert_eq!(rows.len(), 2);
+        assert_eq!(rows[0][0].as_bytes().unwrap().unwrap(), b"(3,old)");
+        query(
+            s,
+            "CREATE FUNCTION changes() RETURNS TABLE (i int, item pair)
+             LANGUAGE plpgsql AS $$ BEGIN
+               i := 1; item := ROW(1, 'old'); RETURN NEXT;
+               ALTER TYPE pair ALTER ATTRIBUTE b TYPE int;
+             END $$",
+        )
+        .unwrap();
+        assert_eq!(
+            failure(s, "SELECT * FROM changes()").state,
+            SqlState::DATUM_VERSION_MISMATCH
+        );
+        query(s, "SELECT '(1,old)'::pair").unwrap();
+    });
+}
+
+#[test]
+fn composite_constants_are_checked_on_reuse_and_while_fetching() {
+    with_session(|s| {
+        query(s, "CREATE TYPE pair AS (a int, b text)").unwrap();
+        query(s, "PREPARE pair_value AS SELECT '(7,old)'::pair").unwrap();
+        query(s, "EXECUTE pair_value").unwrap();
+        query(s, "BEGIN").unwrap();
+        query(
+            s,
+            "DECLARE cur CURSOR FOR WITH w AS (SELECT '(7,old)'::pair AS r)
+            SELECT r::text FROM w UNION ALL SELECT r::text FROM w",
+        )
+        .unwrap();
+        query(s, "FETCH NEXT FROM cur").unwrap();
+        query(s, "ALTER TYPE pair ALTER ATTRIBUTE b TYPE int").unwrap();
+        assert_eq!(
+            failure(s, "FETCH NEXT FROM cur").state,
+            SqlState::DATUM_VERSION_MISMATCH
+        );
+        query(s, "ROLLBACK").unwrap();
+        query(s, "EXECUTE pair_value").unwrap();
+        query(s, "ALTER TYPE pair ALTER ATTRIBUTE b TYPE int").unwrap();
+        assert_eq!(
+            failure(s, "EXECUTE pair_value").state,
+            SqlState::DATUM_VERSION_MISMATCH
+        );
+    });
+}
+
+#[test]
+fn live_record_values_follow_drops_and_check_retyped_attributes() {
+    with_session(|s| {
+        query(s, "CREATE TYPE pair AS (a int, b text)").unwrap();
+        query(
+            s,
+            "DO $$ DECLARE v pair := ROW(1, 'old'); BEGIN
+            ALTER TYPE pair DROP ATTRIBUTE b;
+            ALTER TYPE pair ADD ATTRIBUTE c int;
+            IF v::text <> '(1,)' THEN RAISE EXCEPTION 'bad projection'; END IF;
+            END $$",
+        )
+        .unwrap();
+        let result = failure(
+            s,
+            "DO $$ DECLARE v pair; BEGIN
+            v := ROW(1, 2); COMMIT;
+            ALTER TYPE pair ALTER ATTRIBUTE a TYPE text;
+            RAISE NOTICE '%', v; END $$",
+        );
+        assert_eq!(result.state, SqlState::DATUM_VERSION_MISMATCH);
+        let result = failure(
+            s,
+            "DO $$ DECLARE v pair; r pair; BEGIN
+            v := ROW(1, 2);
+            ALTER TYPE pair ALTER ATTRIBUTE a TYPE text;
+            r := v; END $$",
+        );
+        assert_eq!(result.state, SqlState::OBJECT_NOT_IN_PREREQUISITE_STATE);
+    });
+}
+
+#[test]
+fn transaction_chain_preserves_commits_and_restarts_the_block() {
+    with_session(|s| {
+        query(s, "CREATE TABLE saved(n int)").unwrap();
+        query(
+            s,
+            "DO $$DECLARE n int := 6; BEGIN
+            INSERT INTO saved VALUES(n); COMMIT AND CHAIN;
+            n := n + 1; INSERT INTO saved VALUES(n); ROLLBACK AND CHAIN;
+            n := n + 1; INSERT INTO saved VALUES(n); END$$",
+        )
+        .unwrap();
+        failure(
+            s,
+            "DO $$BEGIN INSERT INTO saved VALUES(11); COMMIT;
+            INSERT INTO saved VALUES(12); RAISE EXCEPTION 'after'; END$$",
+        );
+        let rows = query(s, "SELECT n FROM saved ORDER BY n").unwrap();
+        assert_eq!(
+            rows.iter()
+                .map(|r| r[0].as_i64().unwrap().unwrap())
+                .collect::<Vec<_>>(),
+            [6, 8, 11]
+        );
+        query(s, "BEGIN").unwrap();
+        assert_eq!(
+            failure(s, "DO $$ BEGIN COMMIT; END $$").state,
+            SqlState::INVALID_TRANSACTION_TERMINATION
+        );
+        query(s, "ROLLBACK").unwrap();
+        query(
+            s,
+            "DO $$ BEGIN ROLLBACK; EXCEPTION WHEN SQLSTATE '2D000' THEN NULL; END $$",
+        )
+        .unwrap();
+    });
+}
+
+#[test]
+fn nested_ddl_preserves_the_updated_row_and_rechecks_its_layout() {
+    with_session(|s| {
+        query(s, "CREATE TABLE pair(a int)").unwrap();
+        query(s, "CREATE TABLE holder(c pair[])").unwrap();
+        query(s, "INSERT INTO holder VALUES (ARRAY[ROW(1)]::pair[])").unwrap();
+        query(
+            s,
+            "CREATE FUNCTION grow_pair() RETURNS int LANGUAGE plpgsql AS $$
+             BEGIN ALTER TABLE pair ADD COLUMN b text; RETURN 9; END $$",
+        )
+        .unwrap();
+        query(s, "UPDATE holder SET c[1].a = abs(grow_pair())").unwrap();
+        let rows = query(s, "SELECT c::text FROM holder").unwrap();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0][0].as_bytes().unwrap().unwrap(), br#"{"(9,)"}"#);
+    });
+}
+
+#[test]
 fn language_selection_is_local_to_each_instance() {
     let first = tempfile::tempdir().unwrap();
     let second = tempfile::tempdir().unwrap();
@@ -73,6 +394,10 @@ fn notices_capture_the_current_pl_stack_without_leaking_previous_frames() {
         let warnings: Vec<_> = session.drain_notices().collect();
         assert_eq!(warnings.len(), 1);
         assert_eq!(warnings[0].state, SqlState::TOO_MANY_ROWS);
+        assert_eq!(
+            warnings[0].hint.as_deref(),
+            Some("Make sure the query returns a single row, or use LIMIT 1.")
+        );
         assert_eq!(
             warnings[0].context.as_deref(),
             Some("PL/pgSQL function inline_code_block line 1 at SQL statement")
@@ -475,6 +800,42 @@ fn cancelling_after_capture_releases_the_queue_and_rolls_back() {
             .unwrap()
             .is_empty());
         query(session, "INSERT INTO cancel_target VALUES (1,'ok')").unwrap();
+    });
+}
+
+#[test]
+fn held_cursors_preserve_position_and_validate_original_field_types() {
+    with_session(|s| {
+        query(s, "BEGIN").unwrap();
+        query(
+            s,
+            "DECLARE kept CURSOR WITH HOLD FOR SELECT generate_series(1, 3)",
+        )
+        .unwrap();
+        query(s, "FETCH NEXT FROM kept").unwrap();
+        query(s, "COMMIT").unwrap();
+        query(s, "BEGIN").unwrap();
+        query(s, "DECLARE lost CURSOR WITH HOLD FOR SELECT 42").unwrap();
+        query(s, "ROLLBACK").unwrap();
+        assert_eq!(
+            failure(s, "FETCH NEXT FROM lost").state,
+            SqlState::INVALID_CURSOR_NAME
+        );
+        assert_eq!(
+            query(s, "FETCH NEXT FROM kept").unwrap(),
+            [vec![ScalarValue::integer(2)]]
+        );
+        query(s, "CREATE TYPE pair AS (n int, data bytea)").unwrap();
+        query(
+            s,
+            "DECLARE held CURSOR WITH HOLD FOR SELECT ROW(1,'a'::bytea)::pair",
+        )
+        .unwrap();
+        query(s, "ALTER TYPE pair ALTER ATTRIBUTE data TYPE text").unwrap();
+        assert_eq!(
+            failure(s, "FETCH NEXT FROM held").state,
+            SqlState::DATUM_VERSION_MISMATCH
+        );
     });
 }
 

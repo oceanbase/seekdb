@@ -69,7 +69,9 @@ impl Signature {
         if !self.accepts(values.len()) || (self.1.is_none() && def.variadic != Oid::INVALID && values.len() != def.args.len()) {
             return Ok(false);
         }
-        if !def.uses_block() || !def.args.iter().any(|ty| ty.oid().family().is_some()) {
+        if !(def.uses_block() || matches!(&def.body, FunctionBody::SqlQuery { .. }))
+            || !def.args.iter().any(|ty| ty.oid().family().is_some())
+        {
             return Ok(true);
         }
 
@@ -157,7 +159,9 @@ pub(super) fn specialize(
     name: &str,
 ) -> error::Result<()> {
     let outputs = match &def.body {
-        FunctionBody::Block { outputs, .. } => outputs.as_slice(),
+        FunctionBody::Block { outputs, .. } | FunctionBody::SqlQuery { outputs, .. } => {
+            outputs.as_slice()
+        }
         _ => &[],
     };
     if types.exact.array == Oid::ANYARRAY {

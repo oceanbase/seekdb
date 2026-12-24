@@ -45,7 +45,10 @@ pub const RELATION_CATALOG: Oid = <records::Class as records::Record>::DEF.oid;
 mod opclass;
 pub use opclass::{IndexAccess, IndexMethod, RECORD_IMAGE_OPS, TEXT_PATTERN_OPS};
 mod resolve;
-pub use resolve::{BlockFunction, ILiteralOutput, Resolver, SearchPath, ResolvedRelation, ScanDefinition, ScanSource};
+pub use resolve::{
+    BlockFunction, ILiteralOutput, ProcedureCandidate, ResolvedRelation, Resolver, ScanDefinition,
+    ScanSource, SearchPath,
+};
 mod storage;
 use records::*;
 use storage::*;
@@ -112,6 +115,8 @@ pub enum Error {
     InvalidFunctionReplacement(&'static str),
     #[error("cannot change return type of existing function")]
     ChangedOutputColumns(String),
+    #[error(r#"cannot change name of input parameter "{0}""#)]
+    ChangedInputName(String, String),
     #[error("cannot remove parameter defaults from existing function")]
     RemoveFunctionDefaults,
     #[error(r#"trigger "{0}" for relation "{1}" already exists"#)]
@@ -390,6 +395,8 @@ pub enum Error {
     DuplicateColumn,
     #[error("cannot alter type of a column used by a view or rule")]
     ColumnUsedByView(String, String),
+    #[error("cannot alter type of a column used by a function or procedure")]
+    ColumnUsedByRoutine(String, String),
     #[error("cannot alter table \"{0}\" because {1} uses its row type")]
     RowTypeInUse(String, String),
     #[error("unexpected object depending on column: table {0}")]

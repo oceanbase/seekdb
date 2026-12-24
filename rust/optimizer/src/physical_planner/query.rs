@@ -127,10 +127,36 @@ fn outer_node<T, I>(source: Inner<T, I>) -> Operator<T, I> {
 // Keep each argument intact in the projection. ScalarApply supplies lazy
 // slots so CASE and COALESCE still choose which subqueries to evaluate.
 fn project_arguments<T, I>(
-    function: &mut std::sync::Arc<physical_expr::PhysicalExpr>,
+    functions: &mut [physical_plan::RangeFunction],
     outer: Operator<T, I>,
     probes: Vec<physical_plan::ScalarProbe<T, I>>,
 ) -> Result<Operator<T, I>, PlanBuildError> {
+    let mut arguments = Vec::new();
+    for member in functions {
+        project_function(&mut member.expression, &mut arguments)?;
+    }
+    let columns: Vec<_> = arguments
+        .iter()
+        .map(|arg| sql_types::ColumnDesc {
+            sql_type: arg.result_type().clone(),
+            nullable: true,
+        })
+        .collect();
+    let expressions = physical_plan::Projection::bind(arguments, &columns, 0)?;
+    let input = Operator::ScalarApply {
+        outer: Box::new(outer),
+        probes,
+    };
+    Ok(Operator::Projection {
+        input: Box::new(input),
+        expressions,
+    })
+}
+
+fn project_function(
+    function: &mut std::sync::Arc<physical_expr::PhysicalExpr>,
+    slots: &mut Vec<std::sync::Arc<physical_expr::PhysicalExpr>>,
+) -> Result<(), PlanBuildError> {
     use physical_expr::{PhysicalExpr, PhysicalExprKind};
     let (arguments, call) = match function.kind() {
         PhysicalExprKind::Call { function, arguments, .. }
@@ -142,14 +168,14 @@ fn project_arguments<T, I>(
                 (arguments.clone(), Some(*function)),
         _ => (vec![function.clone()], None),
     };
-    let columns: Vec<_> = arguments.iter().map(|arg| sql_types::ColumnDesc {
-        sql_type: arg.result_type().clone(), nullable: true,
-    }).collect();
-    let expressions = physical_plan::Projection::bind(arguments, &columns, 0)?;
-    let slot = |i: usize| PhysicalExprKind::Input(InputSlot(i));
+    let start = slots.len();
+    slots.extend(arguments);
+    let slot = |i: usize| PhysicalExprKind::Input(InputSlot(start + i));
     let kind = if let Some(call) = call {
-        let arguments = columns.into_iter().enumerate()
-            .map(|(i, column)| PhysicalExpr::try_new(slot(i), column.sql_type))
+        let arguments = slots[start..]
+            .iter()
+            .enumerate()
+            .map(|(i, field)| PhysicalExpr::try_new(slot(i), field.result_type().clone()))
             .collect::<Result<_, _>>()?;
         let fields = match function.kind() {
             PhysicalExprKind::SessionCall { fields, .. } => fields.clone(),
@@ -160,8 +186,7 @@ fn project_arguments<T, I>(
         slot(0)
     };
     *function = PhysicalExpr::try_new(kind, function.result_type().clone())?;
-    let input = Operator::ScalarApply { outer: Box::new(outer), probes };
-    Ok(Operator::Projection { input: Box::new(input), expressions })
+    Ok(())
 }
 
 // Both sides of a join may be an authorized table or an independent
@@ -215,7 +240,41 @@ fn input<C: PlanCatalog>(
         LogicalPlan::FunctionScan { argument, ordinality, probes, alias, columns } => {
             let (ids, probes): (Vec<_>, Vec<_>) = probes.into_iter().unzip();
             let mut bindings = PhysicalExprBuilder::correlated(parents, previous).with_scalar_ids(ids);
-            let mut function = bindings.function_scan(&argument)?;
+            let arguments = match &argument {
+                query::Expr::Row(members) => members.as_slice(),
+                value => std::slice::from_ref(value),
+            };
+            let mut functions = Vec::with_capacity(arguments.len());
+            let mut output = Vec::new();
+            for argument in arguments {
+                let expression = bindings.function_scan(argument)?;
+                let start = output.len();
+                let fields = argument.output_fields();
+                if fields.is_empty() {
+                    output.push(builder::output_column(argument)?);
+                } else if let Some(columns) = argument.scan_record_fields() {
+                    output.extend(columns.iter().map(|(_, ty)| sql_types::ColumnDesc {
+                        sql_type: ty.clone(),
+                        nullable: true,
+                    }));
+                } else {
+                    for (_, ty) in fields {
+                        output.push(sql_types::ColumnDesc {
+                            sql_type: catalog.function_type(ty)?,
+                            nullable: true,
+                        });
+                    }
+                }
+                functions.push(physical_plan::RangeFunction {
+                    expression,
+                    width: output.len() - start,
+                });
+            }
+            if functions.len() > 1 {
+                for column in &mut output {
+                    column.nullable = true;
+                }
+            }
             let input = if probes.is_empty() {
                 None
             } else {
@@ -226,22 +285,12 @@ fn input<C: PlanCatalog>(
                 if !parents.is_empty() || !previous.is_empty() {
                     row = Operator::BindOuter { input: Box::new(row) };
                 }
-                Some(Box::new(project_arguments(&mut function, row, plans)?))
+                Some(Box::new(project_arguments(&mut functions, row, plans)?))
             };
             parameters.extend(bindings.parameter_types());
-            catalog.observe_function(&function, &argument, &alias, &columns);
-            let fields = argument.output_fields();
-            let mut output = if fields.is_empty() {
-                vec![builder::output_column(&argument)?]
-            } else if let Some(columns) = argument.scan_record_fields() {
-                columns.iter().map(|(_, ty)| sql_types::ColumnDesc {
-                    sql_type: ty.clone(), nullable: true,
-                }).collect()
-            } else {
-                fields.iter().map(|(_, ty)| Ok(sql_types::ColumnDesc {
-                    sql_type: catalog.function_type(*ty)?, nullable: true,
-                })).collect::<Result<Vec<_>, C::Error>>()?
-            };
+            if let [member] = functions.as_slice() {
+                catalog.observe_function(&member.expression, &argument, &alias, &columns);
+            }
             if ordinality {
                 output.push(sql_types::ColumnDesc {
                     sql_type: sql_types::postgres::Oid::INT8.sql_type(),
@@ -252,7 +301,11 @@ fn input<C: PlanCatalog>(
                 columns: Vec::new(),
                 slots: (0..output.len() as u64).collect(),
                 source: Inner::Query(Box::new(physical_plan::PhysicalPlan {
-                    root: Operator::FunctionScan { input, function, ordinality },
+                    root: Operator::FunctionScan {
+                        input,
+                        functions,
+                        ordinality,
+                    },
                     output: sql_types::RowLayout::new(output),
                 })),
                 origin: ColumnOrigin::default(),
@@ -795,7 +848,10 @@ fn join_tree<C: PlanCatalog>(
         let mut lateral = !preserved_inline && matches!(first, LogicalPlan::Inline { lateral: true, .. })
             || matches!(&right, LogicalPlan::FunctionScan { probes, .. } if !probes.is_empty())
             || matches!(&right,LogicalPlan::Join{..}) && lateral_join::reads_prefix(&right,slots.len());
-        if left_nulls.is_some() && (lateral || matches!(right, LogicalPlan::FunctionScan { .. })) {
+        if left_nulls.is_some()
+            && (lateral
+                || matches!(&right, LogicalPlan::FunctionScan { argument, .. } if argument.depends_on_row()))
+        {
             return Err(Unsupported.into());
         }
         // On a small analyzed inner table the startup cost of repeated
@@ -1091,22 +1147,77 @@ fn join_tree<C: PlanCatalog>(
             candidates.into_iter().find_map(|p| access::hash_equality(p, relation))
                 .map(|(outer, inner)| (vec![outer], inner))
         });
-        let mut method = ordered.or_else(|| hash_build.and_then(|build_left| {
-            let keys = conditions.iter().filter_map(|p| {
-                let (var, id) = access::join_equality(p, relation)?;
-                if var.column_type.sql_type.builtin() != Some(sql_types::Oid::INT4) { return None; }
-                if var.relation.0 != base { return None; }
-                let left = InputSlot(match var.identity {
-                    query::ColumnIdentity::Catalog(id) => slots[base].iter().position(|n| *n == id.0)?,
-                    query::ColumnIdentity::Output(i) if i.0 < slots[base].len() => i.0,
-                    _ => return None,
+        let mut method = ordered.or_else(|| {
+            hash_build.and_then(|build_left| {
+                let keys = conditions
+                    .iter()
+                    .filter_map(|p| {
+                        let (var, id) = access::join_equality(p, relation)?;
+                        if var.column_type.sql_type.builtin() != Some(sql_types::Oid::INT4) {
+                            return None;
+                        }
+                        if var.relation.0 != base {
+                            return None;
+                        }
+                        let left = InputSlot(match var.identity {
+                            query::ColumnIdentity::Catalog(id) => {
+                                slots[base].iter().position(|n| *n == id.0)?
+                            }
+                            query::ColumnIdentity::Output(i) if i.0 < slots[base].len() => i.0,
+                            _ => return None,
+                        });
+                        let right = InputSlot(inner.slots.iter().position(|n| *n == id)?);
+                        Some((left, right))
+                    })
+                    .collect::<Vec<_>>();
+                if keys.is_empty() || (!preserve_left && keys.len() < 2 && bounded.is_none()) {
+                    return None;
+                }
+                Some(JoinMethod::HashPairs {
+                    keys,
+                    build_left,
+                    widths: (slots[base].len(), inner.slots.len()),
+                })
+            })
+        });
+        if method.is_none()
+            && methods.hash
+            && binary
+            && !lateral
+            && !first_row
+            && parents.is_empty()
+            && kind == query::JoinKind::Inner
+            && on_probes.is_empty()
+            && matches!(inner.source, Inner::Table(_))
+        {
+            let keys = conditions
+                .iter()
+                .filter_map(|condition| {
+                    let query::Predicate::Compare {
+                        operator: query::ComparisonOperator::Catalog(procedure),
+                        ..
+                    } = condition
+                    else {
+                        return None;
+                    };
+                    if procedure.oid != sql_types::postgres::builtins::procedure::NAMEEQ {
+                        return None;
+                    }
+                    let (outer, id) = access::join_equality(condition, relation)?;
+                    let key = outer.catalog_id()?.0;
+                    let left = slots[0].iter().position(|&n| n == key)?;
+                    let right = inner.slots.iter().position(|&n| n == id)?;
+                    Some((InputSlot(left), InputSlot(right)))
+                })
+                .collect::<Vec<_>>();
+            if !keys.is_empty() {
+                method = Some(JoinMethod::HashPairs {
+                    keys,
+                    build_left: false,
+                    widths: (slots[0].len(), inner.slots.len()),
                 });
-                let right = InputSlot(inner.slots.iter().position(|n| *n == id)?);
-                Some((left, right))
-            }).collect::<Vec<_>>();
-            if keys.is_empty() || (!preserve_left && keys.len() < 2 && bounded.is_none()) { return None; }
-            Some(JoinMethod::HashPairs { keys, build_left, widths: (slots[base].len(), inner.slots.len()) })
-        }));
+            }
+        }
         if method.is_none() && !lateral && left_nulls.is_none() && matches!(inner.source, Inner::Table(_))
             && !prefer_merge && !covered_driver
             && matches!(driver_floor.zip(right_rows), Some((left, right)) if !scan_cost::cheap_rescan(right) && left >= right)

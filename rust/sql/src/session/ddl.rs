@@ -302,7 +302,25 @@ impl Session {
         }
         let mut notices = Notices::default();
         let mut settings = None;
-        let mut result = self.stage_ddl(command, &mut notices, &mut settings);
+        let mut result = match command {
+            DdlStatement::Block(language, source, span) if implicit => {
+                let result =
+                    self.run_top_level_block(language, source, &mut notices, &mut settings);
+                self.notices.get_mut().extend(notices.0);
+                self.transaction(if result.is_ok() {
+                    TransactionCommand::Commit
+                } else {
+                    TransactionCommand::Rollback
+                })?;
+                if result.is_ok() {
+                    self.publish_settings(settings)?;
+                }
+                result
+                    .map_err(|error| parsed.locate(super::spi::locate_body(error, source, span)))?;
+                return Ok(super::Reply::Command("DO", None));
+            }
+            command => self.stage_ddl(command, &mut notices, &mut settings),
+        };
         // A concurrent rename or rewrite can win while binding waits.
         // stage_command unwinds the whole attempt, including earlier DDL steps.
         // Rebind from the original syntax, never the displaced descriptor.
@@ -359,16 +377,33 @@ impl Session {
     pub(super) fn apply_on_commit(
         &self, tx: &engine::Transaction, actions: &[(catalog::Oid, parser::OnCommit)],
     ) -> error::Result<Vec<catalog::Oid>> {
+        self.apply_on_commit_to(tx, actions, &self.delete_rows)
+    }
+
+    fn apply_on_commit_to(
+        &self,
+        tx: &engine::Transaction,
+        actions: &[(catalog::Oid, parser::OnCommit)],
+        delete_rows: &[catalog::Oid],
+    ) -> error::Result<Vec<catalog::Oid>> {
         use parser::OnCommit;
-        if actions.is_empty() && self.delete_rows.is_empty() { return Ok(Vec::new()); }
+        if actions.is_empty() && delete_rows.is_empty() {
+            return Ok(Vec::new());
+        }
         let namespace = self.temporary.get().ok_or_else(sql_error::invalid_row)?;
         let snapshot = self.instance.engine().catalog_snapshot(tx)?;
-        if actions.is_empty() && !snapshot.has_transaction_writes() { return Ok(self.delete_rows.clone()); }
+        if actions.is_empty() && !snapshot.has_transaction_writes() {
+            return Ok(delete_rows.to_vec());
+        }
         let resolver = self.instance.catalog()?.resolver(&snapshot);
         let mut keep = Vec::new();
         let mut truncate = Vec::new();
         let mut drop = Vec::new();
-        for (oid, action) in self.delete_rows.iter().map(|&oid| (oid, OnCommit::DeleteRows)).chain(actions.iter().copied()) {
+        for (oid, action) in delete_rows
+            .iter()
+            .map(|&oid| (oid, OnCommit::DeleteRows))
+            .chain(actions.iter().copied())
+        {
             let delete = action == OnCommit::DeleteRows;
             if let Some(name) = resolver.temporary_table_name(namespace, oid, delete)? {
                 if delete {
@@ -943,7 +978,8 @@ impl Session {
                         let dest = target.map(|t| self.access_for(Some(tx), None)?.table(t)).transpose()?;
                         let columns = dest.as_ref().map(|relation| relation.metadata());
                         let mut fields = Vec::new();
-                        for (idx, expr) in values.iter().enumerate() {
+                        let mut bind = |expr: &parser::Node| -> error::Result<()> {
+                            let idx = fields.len();
                             let old = delete_column.is_some() || update && expr.find_row_reference(b"old", |_| true).is_some();
                             let image = catalog::TableName { schema: owner.schema, table: if old { "old" } else { "new" } };
                             let usage = if let Some(columns) = &columns {
@@ -961,6 +997,20 @@ impl Session {
                             };
                             let value = self.bind_row_expression(image, resolver, source.clone(), expr, usage)?;
                             fields.push((old, value));
+                            Ok(())
+                        };
+                        for expr in values {
+                            if matches!(expr.wildcard_path(), Some([name]) if name.as_text()==b"new" || update && name.as_text()==b"old")
+                            {
+                                for field in &source.columns {
+                                    let node = expr
+                                        .wildcard_field(std::str::from_utf8(&field.name)?)
+                                        .ok_or_else(sql_error::unsupported)?;
+                                    bind(&node)?;
+                                }
+                            } else {
+                                bind(expr)?;
+                            }
                         }
                         let dest = dest.as_ref().map(|t| catalog::TableName { schema: &t.schema_name, table: &t.name });
                         if relation.is_view() && !update && delete_column.is_none() {
@@ -1088,7 +1138,19 @@ impl Session {
                 trigger::execute(self, ddl, resolver, syntax, notices)?
             }
             Call(name, args) => {
-                self.call_procedure(name, args, notices)?;
+                let access = self.access_for(Some(tx), None)?;
+                let checks = std::cell::RefCell::default();
+                let output = self.call_procedure(
+                    &access,
+                    name,
+                    args,
+                    (binding::state::Parameters::Simple, &[]),
+                    &checks,
+                )?;
+                pending.append(checks.into_inner());
+                if let Some(rows) = output {
+                    return Ok((super::Reply::Plan(rows), None));
+                }
                 "CALL"
             }
             Function(functions, behavior) => {

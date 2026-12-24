@@ -888,6 +888,19 @@ pub(crate) fn analyze_select<'sql, C: ReadCatalog>(
         catalog.authorize_select(&table.handle)?;
     }
     let mut bound = bound?.ok_or_else(sql_error::unsupported)?;
+    let clause = if matches!(purpose, SelectPurpose::Returning { .. }) {
+        Some("RETURNING")
+    } else if query.values_list() && !matches!(purpose, SelectPurpose::WriteSource(_)) {
+        Some("VALUES")
+    } else {
+        None
+    };
+    if let Some(clause) = clause {
+        for (source, target) in query.projections().zip(&bound.projection) {
+            binding::srf::Placement::Clause(clause)
+                .check(&target.expression, Some(source.expression().span().start))?;
+        }
+    }
     checks.enforce(&bound)?;
     if matches!(purpose, SelectPurpose::Execute(_) | SelectPurpose::Explain(_)) {
         query_optimizer::fold_sources(&mut bound);

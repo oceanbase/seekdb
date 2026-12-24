@@ -14,65 +14,62 @@
 
 //! SQL routines share the session's expression and read engines.
 //! Keep invocation state out of the catalog and the PL/pgSQL interpreter.
-use super::{
-    Notices, Session,
-    routine::{check_routine_kind, resolve_function},
-};
-use crate::session::{Access, Parameters, functions, nested::NestedSql, parse};
+use super::{Notices, Session};
 use crate::rows::DeferredChecks;
+use crate::session::{compile_read, functions, nested::NestedSql, parse, Access, Parameters};
 use catalog::Oid;
 use std::cell::RefCell;
-use sql_types::postgres::routines::RoutineTarget;
+use std::num::NonZeroUsize;
 use values::ScalarValue;
 
 impl Session {
     pub(super) fn call_procedure(
         &self,
+        access: &Access<'_>,
         target: parser::TableNameSyntax<'_>,
         arguments: &[parser::Node],
-        notices: &mut Notices,
-    ) -> error::Result<()> {
-        let access = self.read_access()?;
-        let resolver = access.resolver()?;
+        parameters: (binding::state::Parameters<'_>, &[ScalarValue]),
+        checks: &RefCell<DeferredChecks>,
+    ) -> error::Result<Option<crate::session::QueryRows>> {
         let name = super::opclass::object_name(&target)?;
-        let context = self.compile_settings().binding(b"", false);
-        let catalog = binding::state::Binder::simple(resolver);
-        let mut types = Vec::new();
-        let mut parameters = Vec::new();
-        for arg in arguments {
-            let value = binding::bind_scalar_expression(
-                arg, context, &catalog, binding::ScalarUse::ExecuteArgument,
-            )?;
-            types.push(value.sql_type().ok_or_else(sql_error::unsupported)?);
-            parameters
-                .push(plan_builder::build_row_expression(&value, &[]).map_err(|_| sql_error::unsupported())?);
-        }
-        let oid = resolve_function(
-            resolver,
+        let expression = binding::bind_procedure(
+            access.resolver()?,
             name,
-            &types,
-            RoutineTarget::Procedure,
-            false,
-            false,
-            notices,
-        )?
-        .ok_or_else(sql_error::unsupported)?;
-        check_routine_kind(resolver, oid, RoutineTarget::Procedure, false)?;
-        let procedure = resolver.sql_procedure(oid)?;
-        let query::FunctionBody::Expression(expr) = &procedure.body else {
-            return Err(sql_error::unsupported());
-        };
-        let columns = (1..=types.len() as u64).collect::<Vec<_>>();
-        let statement =
-            plan_builder::build_row_expression(expr, &columns).map_err(|_| sql_error::unsupported())?;
-        crate::session::functions::Calls::new(self, &access).evaluate(|eval| {
-            let inputs = parameters
-                .iter()
-                .map(|p| p.evaluate_with_context(&[], eval))
-                .collect::<Result<Vec<_>, _>>()?;
-            statement.evaluate_with_context(&inputs, eval)?;
-            Ok(())
-        })
+            target.table.span().start,
+            arguments,
+            parameters.0,
+            self.compile_settings().binding(b"", false),
+        )?;
+        let call =
+            plan_builder::build_session_expression(&expression, &[]).map_err(|_| sql_error::unsupported())?;
+        let value = functions::Calls::new(self, access)
+            .with_checks(checks)
+            .evaluate(|eval| Ok(call.evaluate_with_values(&[], parameters.1, eval)?))?;
+        let fields = expression.output_fields();
+        if fields.is_empty() {
+            return Ok(None);
+        }
+        let resolver = access.resolver()?;
+        let mut columns = Vec::new();
+        let mut types = Vec::new();
+        for (label, oid) in fields {
+            let ty = resolver.function_type(oid)?;
+            types.push(ty.clone());
+            columns.push(crate::SelectColumn {
+                procedure_labels: None,
+                descriptor: sql_types::ColumnDesc::new(ty, true),
+                display_length: None,
+                computed: true,
+                primary_key: false,
+                schema: Vec::new(),
+                table: Vec::new(),
+                original_table: Vec::new(),
+                name: label.as_bytes().to_vec(),
+                original_name: Vec::new(),
+            });
+        }
+        let row = physical_expr::record::expand(&value, types)?;
+        Ok(Some((columns, vec![row])))
     }
 
     pub(super) fn invocation_settings(
@@ -167,7 +164,14 @@ impl Session {
             match parsed.classify()? {
                 crate::Statement::Select { explain: None, .. } if last && result != Oid::VOID => {}
                 crate::Statement::Ddl(
-                    RoleMembership(_) | CreateDomain(..) | CreateRange(..) | CreateEnum(..),
+                    RoleMembership(_)
+                    | CreateDomain(..)
+                    | CreateRange(..)
+                    | CreateEnum(..)
+                    | Call(..)
+                    | CreateTable(_)
+                    | AlterComposite(..)
+                    | AlterTable { .. },
                 ) if !last || result == Oid::VOID => {}
                 crate::Statement::Write(_) if !last || result == Oid::VOID => {}
                 crate::Statement::Session(crate::SessionCommand::Cursor(node))
@@ -187,16 +191,41 @@ impl Session {
         commands: &[parser::RoutineCommand],
         checks: &RefCell<DeferredChecks>,
     ) -> error::Result<ScalarValue> {
+        let resolver = access.resolver()?;
+        let result_type = &block.definition.result;
+        let result_layout = sql_spi::RecordLayouts::capture([result_type], |oid| {
+            Ok(resolver.composite_slots(oid)?)
+        })?;
         let mut result = ScalarValue::NULL;
         for (index, step) in commands.iter().enumerate() {
             let value = match step {
-                parser::RoutineCommand::Sql(sql) => self.run_routine_statement(
-                    access,
-                    block,
-                    sql,
-                    args,
-                    checks,
-                ),
+                parser::RoutineCommand::Sql(sql) => {
+                    if index + 1 == commands.len()
+                        && (result_type.oid() == Oid::RECORD || result_type.is_composite())
+                    {
+                        let tx = access.owner.ok_or_else(sql_error::unsupported)?;
+                        let snapshot = self.instance.engine().catalog_snapshot(tx)?;
+                        let current = self.instance.catalog()?.resolver(&snapshot);
+                        result_layout.validate(|oid| Ok(current.composite_slots(oid)?))?;
+                        self.sql_record_value(
+                            access,
+                            &block.definition,
+                            sql,
+                            &block.names,
+                            args,
+                            Some(&mut checks.borrow_mut()),
+                        )
+                    } else {
+                        self.run_routine_statement(
+                            access,
+                            block,
+                            sql,
+                            args,
+                            checks,
+                            index + 1 == commands.len(),
+                        )
+                    }
+                }
                 parser::RoutineCommand::HoldCursor => self
                     .check_restricted("create a cursor WITH HOLD")
                     .and_then(|()| Err(sql_error::unsupported())),
@@ -224,29 +253,116 @@ impl Session {
         source: &[u8],
         args: &[ScalarValue],
         checks: &RefCell<DeferredChecks>,
+        last: bool,
     ) -> error::Result<ScalarValue> {
         let function = &block.definition;
-        let parsed = parse(source, self.compile_settings())?;
+        let (parsed, slots) = self.routine_statement(
+            source,
+            &block.names,
+            &function.args,
+            access.resolver()?,
+            &block.name,
+        )?;
+        let initial = access.resolver()?;
+        let tx = access.owner.ok_or_else(sql_error::unsupported)?;
+        let mut view = access.with_common(&[]);
+        view.snapshot = self.instance.engine().catalog_snapshot(tx)?;
+        let access = &view;
+        let current = access.resolver()?;
+        let used = slots
+            .iter()
+            .filter(|&&i| !args[i].is_null())
+            .map(|&i| &function.args[i]);
+        let inputs =
+            sql_spi::RecordLayouts::capture(used, |oid| Ok(initial.composite_slots(oid)?))?;
+        inputs.validate(|oid| Ok(current.composite_slots(oid)?))?;
+        let types = slots
+            .iter()
+            .map(|&i| Some(function.args[i].clone()))
+            .collect::<Vec<_>>();
+        let values = slots.iter().map(|&i| args[i].clone()).collect::<Vec<_>>();
+        let args = values.as_slice();
         match parsed.classify()? {
-            crate::Statement::Select { explain: None, .. } => {
-                let tx = access.owner.ok_or_else(sql_error::unsupported)?;
-                let probe = self.cancellation_probe();
-                let control = self.nested_control(tx, &probe)?;
-                // Routine options change the environment, not argument resolution.
-                self.function_query(access, source, &block.name, &block.names, &function.args, &function.result,
-                    Some((args, control)), None, Some(checks))?.ok_or_else(sql_error::invalid_row)
+            crate::Statement::Select {
+                query,
+                explain: None,
+            } => {
+                self.routine_records.borrow_mut().bind(
+                    block.oid,
+                    source,
+                    query.node,
+                    access.resolver()?,
+                )?;
+                let plan = compile_read(access, query, Parameters::Prepared(&types))?;
+                let result = if last {
+                    function.result.oid()
+                } else {
+                    Oid::VOID
+                };
+                if result != Oid::VOID {
+                    let [column] = plan.columns() else {
+                        return Err(sql_error::unsupported());
+                    };
+                    if column.descriptor.sql_type.oid() != result
+                        && !(result == Oid::TEXT
+                            && column.descriptor.sql_type.oid() == Oid::VARCHAR)
+                    {
+                        return Err(sql_error::Diagnostic::error(
+                            sql_error::SqlState::DATATYPE_MISMATCH,
+                            "return type mismatch in function declared to return a scalar",
+                        )
+                        .into());
+                    }
+                }
+                functions::Calls::new(self, access)
+                    .with_checks(checks)
+                    .evaluate(|eval| {
+                        let mut first = None;
+                        plan.execute(
+                            args,
+                            access,
+                            executor::ExecContext::default(),
+                            eval,
+                            |mut batches| {
+                                if result == Oid::VOID {
+                                    while batches.next_batch(NonZeroUsize::MIN)?.is_some() {}
+                                } else if first.is_none() {
+                                    first = batches
+                                        .next_batch(NonZeroUsize::MIN)?
+                                        .and_then(|mut b| b.pop())
+                                        .and_then(|mut row| row.pop());
+                                }
+                                Ok(())
+                            },
+                        )?;
+                        Ok(first.unwrap_or(ScalarValue::NULL))
+                    })
             }
             crate::Statement::Session(crate::SessionCommand::Cursor(node)) => {
                 if self.active.is_none() {
                     return Err(sql_error::Diagnostic::error(sql_error::SqlState::NO_ACTIVE_SQL_TRANSACTION,
                         "DECLARE CURSOR can only be used in transaction blocks").into());
                 }
-                let types = function.args.iter().cloned().map(Some).collect::<Vec<_>>();
                 self.declare_nested_cursor(node, source, access, Parameters::Prepared(&types), args)?;
                 Ok(ScalarValue::binary(Default::default()))
             }
+            crate::Statement::Ddl(crate::DdlStatement::Call(target, arguments)) => {
+                let result = self.call_procedure(
+                    access,
+                    target,
+                    arguments,
+                    (binding::state::Parameters::Prepared(&types), args),
+                    checks,
+                )?;
+                if result.is_some() {
+                    return Err(sql_error::Diagnostic::error(
+                        sql_error::SqlState::FEATURE_NOT_SUPPORTED,
+                        "calling procedures with output arguments is not supported in SQL functions",
+                    ).into());
+                }
+                Ok(ScalarValue::binary(Default::default()))
+            }
             crate::Statement::Write(write) => {
-                let types = function.args.iter().cloned().map(Some).collect::<Vec<_>>();
                 let tx = access.owner.ok_or_else(sql_error::unsupported)?;
                 let probe = self.cancellation_probe();
                 let control = self.nested_control(tx, &probe)?;
@@ -261,7 +377,10 @@ impl Session {
                 command @ (crate::DdlStatement::RoleMembership(_)
                 | crate::DdlStatement::CreateDomain(..)
                 | crate::DdlStatement::CreateRange(..)
-                | crate::DdlStatement::CreateEnum(..)),
+                | crate::DdlStatement::CreateEnum(..)
+                | crate::DdlStatement::CreateTable(_)
+                | crate::DdlStatement::AlterComposite(..)
+                | crate::DdlStatement::AlterTable { .. }),
             ) => {
                 let mut notices = Notices::default();
                 let tx = access.owner.ok_or_else(sql_error::unsupported)?;

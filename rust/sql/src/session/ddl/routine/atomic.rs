@@ -23,6 +23,16 @@ use binding::state::Parameters;
 use error::Result;
 use query::{AtomicUpdate, codec::Catalog};
 
+pub(super) fn report_temporary(messages: &mut Notices, name: &str, kind: &str, relation: &str) {
+    let mut note = Notice::new(
+        "NOTICE",
+        sql_error::SqlState::SUCCESSFUL_COMPLETION,
+        format!(r#"function "{name}" will be effectively temporary"#),
+    );
+    note.detail = Some(format!("It depends on temporary {kind} {relation}."));
+    messages.0.push(note);
+}
+
 pub(super) fn bind_select(
     access: &Access<'_>, name: catalog::TableName<'_>, source: crate::QuerySource<'_>,
     types: &[Option<sql_types::SqlType>], slots: Vec<usize>, args: &[sql_types::SqlType], messages: &mut Notices,
@@ -31,14 +41,109 @@ pub(super) fn bind_select(
     let purpose = crate::select::SelectPurpose::Execute(Parameters::Prepared(types));
     let tree = crate::select::analyze_select(resolver, b"", source, purpose, || Ok(access))?.query;
     if let Some((_, kind, relation)) = resolver.temporary_view_dependency(name.schema, &tree)? {
-        let mut note = Notice::new("NOTICE", sql_error::SqlState::SUCCESSFUL_COMPLETION,
-            format!(r#"function "{}" will be effectively temporary"#, name.table));
-        note.detail = Some(format!("It depends on temporary {kind} {relation}."));
-        messages.0.push(note);
+        report_temporary(messages, name.table, kind, &relation);
     }
     query::codec::encode_atomic_select(tree, slots, args, &resolver).map_err(|e| match e {
         query::codec::Error::Catalog(err) => err.into(),
         _ => sql_error::unsupported(),
+    })
+}
+
+pub(super) fn bind_insert(
+    access: &Access<'_>,
+    write: WriteSource<'_>,
+    slots: Vec<usize>,
+    args: &[sql_types::SqlType],
+) -> Result<query::AtomicInsert> {
+    let resolver = access.resolver()?;
+    let mut types = slots
+        .iter()
+        .map(|&i| Some(args[i].clone()))
+        .collect::<Vec<_>>();
+    let mut slots = slots;
+    let mut select = None;
+    let template;
+    let write = if let Some(node) = write.node.insert_select() {
+        let input = crate::QuerySource {
+            node,
+            source: write.source,
+            settings: write.settings,
+        };
+        let purpose = crate::select::SelectPurpose::Execute(Parameters::Prepared(&types));
+        let tree =
+            crate::select::analyze_select(resolver, b"", input, purpose, || Ok(access))?.query;
+        types = tree
+            .projection
+            .iter()
+            .map(|item| item.sql_type.clone())
+            .collect();
+        template = write
+            .node
+            .insert_parameter_row(types.len())
+            .ok_or_else(sql_error::unsupported)?;
+        select = Some(
+            query::codec::encode_atomic_select(tree, std::mem::take(&mut slots), args, &resolver)
+                .map_err(|e| match e {
+                query::codec::Error::Catalog(err) => err.into(),
+                _ => sql_error::unsupported(),
+            })?,
+        );
+        WriteSource {
+            node: &template,
+            ..write
+        }
+    } else {
+        write
+    };
+    let target = binding::write_target(write.node).ok_or_else(sql_error::unsupported)?;
+    let table = access.write_target((&target.source).into(), &target.kind, None)?;
+    if table.via_view || write.node.returning_projection().is_some() {
+        return Err(sql_error::unsupported());
+    }
+    let query::BoundWrite::Insert {
+        rows,
+        on_conflict_do_nothing: false,
+    } = crate::write::bind_action(
+        resolver,
+        write,
+        Parameters::Prepared(&types),
+        &target,
+        &table,
+    )?
+    else {
+        return Err(sql_error::unsupported());
+    };
+    let relation = resolver.relation_by_oid(table.catalog.id)?;
+    let mut columns = Vec::new();
+    let mut values = Vec::new();
+    for row in rows {
+        let mut cells = Vec::new();
+        let mut attrs = Vec::new();
+        for item in row {
+            let query::AssignmentValue::Scalar(expr) = item.value else {
+                return Err(sql_error::unsupported());
+            };
+            let (&num, _) = relation
+                .attributes
+                .iter()
+                .find(|(_, (id, _))| *id == item.column)
+                .ok_or_else(sql_error::invalid_row)?;
+            attrs.push(num);
+            cells.push(expr);
+        }
+        if values.is_empty() {
+            columns = attrs;
+        } else if columns != attrs {
+            return Err(sql_error::unsupported());
+        }
+        values.push(cells);
+    }
+    Ok(query::AtomicInsert {
+        relation: table.catalog.id,
+        columns,
+        rows: if select.is_some() { Vec::new() } else { values },
+        select,
+        slots,
     })
 }
 
@@ -48,6 +153,9 @@ pub(super) fn bind(
     write: WriteSource<'_>,
     messages: &mut Notices,
 ) -> Result<Vec<AtomicUpdate>> {
+    if write.node.kind() == parser::NodeKind::Merge {
+        return bind_merge(access, name, write, messages).map(|statement| vec![statement]);
+    }
     let clause = write.node.with_clause();
     if clause.is_recursive() {
         return Err(sql_error::unsupported());
@@ -93,6 +201,47 @@ pub(super) fn bind(
         messages.0.push(note);
     }
     Ok(updates)
+}
+
+fn bind_merge(
+    access: &Access<'_>,
+    name: catalog::TableName<'_>,
+    write: WriteSource<'_>,
+    messages: &mut Notices,
+) -> Result<AtomicUpdate> {
+    let (projection, names, split) = write
+        .node
+        .merge_assignment_query()
+        .ok_or_else(sql_error::unsupported)?;
+    crate::session::write::WritePlan::compile(access, write, Parameters::Simple)?;
+    let resolver = access.resolver()?;
+    let input = crate::QuerySource {
+        node: &projection,
+        source: write.source,
+        settings: write.settings,
+    };
+    let purpose = crate::select::SelectPurpose::Execute(Parameters::Simple);
+    let tree = crate::select::analyze_select(resolver, b"", input, purpose, || Ok(access))?.query;
+    let [query::RangeTableEntry::Table(target), query::RangeTableEntry::Table(_)] =
+        tree.relations.as_slice()
+    else {
+        return Err(sql_error::unsupported());
+    };
+    let columns = resolver.assignment_attributes(target.id, &names)?;
+    if let Some((_, kind, relation)) = resolver.temporary_view_dependency(name.schema, &tree)? {
+        report_temporary(messages, name.table, kind, &relation);
+    }
+    let bytes = query::codec::encode(tree, &resolver).map_err(|e| match e {
+        query::codec::Error::Catalog(err) => err.into(),
+        _ => sql_error::unsupported(),
+    })?;
+    Ok(AtomicUpdate {
+        merge_insert_start: Some(split),
+        cte: None,
+        columns,
+        aliases: Vec::new(),
+        query: String::from_utf8(bytes).map_err(|_| sql_error::invalid_row())?,
+    })
 }
 
 fn statement(
@@ -190,6 +339,7 @@ fn statement(
         _ => sql_error::unsupported(),
     })?;
     Ok(AtomicUpdate {
+        merge_insert_start: None,
         cte,
         columns,
         aliases,

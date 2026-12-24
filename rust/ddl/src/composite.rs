@@ -141,10 +141,21 @@ impl<S: catalog_storage::SchemaChange> Ddl<'_, S> {
             let retired = self.stage_altered_layout(catalog, &mut edit, &schema, action)?;
             let target = edit.table().clone().into_descriptor()?.in_schema(&edit.namespace);
             catalog.stage_table(edit, catalog::TableChange::Storage)?;
-            self.apply_rows(super::rewrite::RowWork {
-                source, target, schema, action, retired, transforms,
-                checks: Vec::new(), generated: Vec::new(), identities: Vec::new(),
-            })?;
+            let preserve_locator = !target.is_temporary();
+            self.copy_rows(
+                super::rewrite::RowWork {
+                    source,
+                    target,
+                    schema,
+                    action,
+                    retired,
+                    transforms,
+                    checks: Vec::new(),
+                    generated: Vec::new(),
+                    identities: Vec::new(),
+                },
+                preserve_locator,
+            )?;
         }
         Ok(change.indexes)
     }

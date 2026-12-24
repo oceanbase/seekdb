@@ -669,11 +669,11 @@ pub(super) fn term(
             if let Some(Some(Label::ProbeRow(name, width))) = source {
                 return (slot < width).then(|| format!("{name}.col{}", slot + 1));
             }
-            let ty = input.result_type();
+            let ty = input.result_type().base_type();
             let field = if let Some(fields) = ty.record_fields() {
                 quote(fields.get(*slot)?.0.clone())
             } else {
-                let fields = access.resolver().ok()?.composite_fields(ty.base_type().oid()).ok()?;
+                let fields = access.resolver().ok()?.composite_fields(ty.oid()).ok()?;
                 quote(fields.get(*slot)?.0.clone())
             };
             let value = child(input)?;
@@ -1039,7 +1039,7 @@ pub(super) fn term(
             Some(format!("({} {op})", child(input)?))
         }
         Expr::SessionCall {
-            function: SessionFunction::DomainInput(oid, _),
+            function: SessionFunction::DomainInput(oid, _) | SessionFunction::RecordInput(oid),
             arguments,
             ..
         } => {

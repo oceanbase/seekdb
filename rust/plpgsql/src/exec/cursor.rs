@@ -164,7 +164,12 @@ impl Execution<'_> {
             id,
             motion,
             Some(&mut |columns, values, n| {
-                let row = Datum::query_row(self.host.types(), columns, values)?;
+                let row = Datum::cursor_row(
+                    self.host.types(),
+                    columns,
+                    values,
+                    &self.host.layouts(name),
+                )?;
                 self.assign_row(target, row, n != 0)
             }),
         )

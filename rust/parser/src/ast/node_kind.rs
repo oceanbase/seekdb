@@ -152,6 +152,8 @@ pub enum NodeKind {
     CharsetName,
     ConvertTableCharset,
     TableCollection,
+    RowsFrom,
+    UnnestTable,
     DateLiteral,
     TimeLiteral,
     TimestampLiteral,

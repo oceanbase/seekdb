@@ -201,9 +201,71 @@ impl Parsed {
 
     /// Expand qualified wildcards only in lists that consume separate fields.
     /// Preserve the column path for the usual parameter conflict checks.
+    pub fn routine_record_arguments(&mut self, routine: &str, records: &[(String, Vec<String>)]) {
+        fn rewrite(node: &mut Node, routine: &str, records: &[(String, Vec<String>)]) {
+            let lookup = |node: &Node| {
+                let path = node.wildcard_path()?;
+                let arg = match path {
+                    [arg] => arg,
+                    [owner, arg] if owner.as_text() == routine.as_bytes() => arg,
+                    _ => return None,
+                };
+                records.iter().find(|(n, _)| n.as_bytes() == arg.as_text())
+            };
+            let column = |name: &str, start, end| {
+                let id = Node::new(Kind::Ident, vec![])
+                    .text(name.to_owned().into())
+                    .value(1)
+                    .at(start, end);
+                Node::new(Kind::Column, vec![id]).at(start, end)
+            };
+            if let Some((name, _)) = lookup(node) {
+                *node = column(name, node.start, node.end);
+                return;
+            }
+            if node.kind == Kind::ValueVector && node.children.iter().any(|c| lookup(c).is_some()) {
+                for child in std::mem::take(&mut node.children) {
+                    if let Some((name, fields)) = lookup(&child) {
+                        for field in fields {
+                            let value = column(name, child.start, child.end);
+                            let field = Node::new(Kind::Ident, vec![])
+                                .text(field.clone())
+                                .value(1)
+                                .at(child.start, child.end);
+                            node.children.push(
+                                Node::new(Kind::FieldSelect, vec![value, field])
+                                    .at(child.start, child.end),
+                            );
+                        }
+                    } else {
+                        node.children.push(child);
+                    }
+                }
+            }
+            for child in &mut node.children {
+                rewrite(child, routine, records);
+            }
+        }
+        rewrite(&mut self.root, routine, records);
+    }
+
     pub fn expand_record_stars(&mut self, mut fields: impl FnMut(&str) -> Option<Vec<String>>) {
         let mut pending = vec![&mut self.root];
         while let Some(node) = pending.pop() {
+            if let Some([row]) = node.wildcard_path() {
+                if std::str::from_utf8(row.as_text())
+                    .ok()
+                    .and_then(&mut fields)
+                    .is_some()
+                {
+                    let qualifier = Node::new(Kind::Ident, vec![])
+                        .text(row.text.as_str().to_owned())
+                        .value(row.value)
+                        .at(row.start, row.end);
+                    *node = Node::new(Kind::Column, vec![qualifier]).at(node.start, node.end);
+                    continue;
+                }
+            }
             if matches!(node.kind, Kind::ExprList | Kind::ValueVector)
                 && node.children.iter().any(|item| item.wildcard_path().is_some())
             {
@@ -211,12 +273,18 @@ impl Parsed {
                     if let Some([row]) = child.wildcard_path() {
                         if let Some(names) = std::str::from_utf8(row.as_text()).ok().and_then(&mut fields) {
                             for name in names {
-                                let field = Node::new(Kind::Ident, vec![]).text(name.into())
-                                    .value(1).at(child.start, child.end);
-                                let qualifier = Node::new(Kind::Ident, vec![]).text(row.text.as_str().to_owned())
-                                    .value(row.value).at(row.start, row.end);
-                                node.children.push(Node::new(Kind::Column, vec![qualifier, field])
-                                    .at(child.start, child.end));
+                                let field = Node::new(Kind::Ident, vec![])
+                                    .text(name)
+                                    .value(1)
+                                    .at(child.start, child.end);
+                                let qualifier = Node::new(Kind::Ident, vec![])
+                                    .text(row.text.as_str().to_owned())
+                                    .value(row.value)
+                                    .at(row.start, row.end);
+                                node.children.push(
+                                    Node::new(Kind::Column, vec![qualifier, field])
+                                        .at(child.start, child.end),
+                                );
                             }
                             continue;
                         }

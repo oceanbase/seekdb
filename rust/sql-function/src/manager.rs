@@ -80,6 +80,15 @@ impl ScalarEntry {
         let enum_type = signature.args.iter().zip(arguments.iter())
             .find(|(arg, _)| **arg == Oid::ANYENUM)
             .map(|(_, ty)| ty.base_type()).filter(|ty| ty.is_named_enum());
+        if signature.oid == sql_types::postgres::builtins::procedure::UNNEST {
+            if let Some(element) = arguments[0].record_element() {
+                return if result == element || description.return_type.record_fields().is_some() {
+                    Ok(())
+                } else {
+                    Err(PrepareError::ReturnType)
+                };
+            }
+        }
         if signature.result == Oid::ANYENUM {
             if !description.return_type.is_named_enum() || enum_type.map(SqlType::oid) != Some(result) {
                 return Err(PrepareError::ReturnType);

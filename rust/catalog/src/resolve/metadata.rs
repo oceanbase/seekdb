@@ -16,8 +16,9 @@
 use super::*;
 use values::ScalarValue;
 
-mod domains;
 mod column_usage;
+mod domains;
+mod routines;
 
 fn text(input: impl AsRef<[u8]>) -> ScalarValue {
     ScalarValue::binary(input.as_ref().into())
@@ -441,6 +442,17 @@ impl Resolver<'_, '_> {
             return Ok(rows);
         }
         let database = text(current.datname);
+        if matches!(
+            view,
+            InfoRoutines
+                | InfoParameters
+                | InfoRoutineRoutineUsage
+                | InfoRoutineColumnUsage
+                | InfoRoutineSequenceUsage
+                | InfoRoutineTableUsage
+        ) {
+            return self.routine_metadata(view, role, database);
+        }
         if view == InfoColumnUdtUsage {
             return self.column_udt_usage(role, database);
         }
