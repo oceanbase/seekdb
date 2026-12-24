@@ -82,17 +82,6 @@ impl CatalogEdit<'_> {
         writer.change(Some(&db), Some(&after))
     }
 
-    pub fn set_database_limit(&self, name: &str, limit: i32) -> Result<(), Error> {
-        if limit < -1 {
-            return Err(Error::InvalidCatalog);
-        }
-        let db = self.owned_database(name)?;
-        let writer = self.writer();
-        writer.lock_database_row(db.oid)?;
-        let after = Database { datconnlimit: limit.into(), ..db.clone() };
-        writer.change(Some(&db), Some(&after))
-    }
-
     pub fn change_database_owner(&self, name: &str, to: &str) -> Result<(), Error> {
         let writer = self.writer();
         let read = writer.read;

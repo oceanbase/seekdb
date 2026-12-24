@@ -54,7 +54,6 @@ CREATE ROLE regress_createrole CREATEROLE NOINHERIT;
 GRANT CREATE ON DATABASE regression TO regress_createrole WITH GRANT OPTION;
 CREATE ROLE regress_login LOGIN;
 CREATE ROLE regress_inherit INHERIT;
-CREATE ROLE regress_connection_limit CONNECTION LIMIT 5;
 CREATE ROLE regress_encrypted_password ENCRYPTED PASSWORD 'foo';
 CREATE ROLE regress_password_null PASSWORD NULL;
 
@@ -70,7 +69,7 @@ CREATE ROLE regress_nosuch_dbowner IN ROLE pg_database_owner;
 -- ok, can grant other users into a role
 CREATE ROLE regress_inroles ROLE
 	regress_role_super, regress_createdb, regress_createrole, regress_login,
-	regress_inherit, regress_connection_limit, regress_encrypted_password, regress_password_null;
+	regress_inherit, regress_encrypted_password, regress_password_null;
 
 -- fail, cannot grant a role into itself
 CREATE ROLE regress_nosuch_recursive ROLE regress_nosuch_recursive;
@@ -78,7 +77,7 @@ CREATE ROLE regress_nosuch_recursive ROLE regress_nosuch_recursive;
 -- ok, can grant other users into a role with admin option
 CREATE ROLE regress_adminroles ADMIN
 	regress_role_super, regress_createdb, regress_createrole, regress_login,
-	regress_inherit, regress_connection_limit, regress_encrypted_password, regress_password_null;
+	regress_inherit, regress_encrypted_password, regress_password_null;
 
 -- fail, cannot grant a role into itself with admin option
 CREATE ROLE regress_nosuch_admin_recursive ADMIN regress_nosuch_admin_recursive;
@@ -95,7 +94,7 @@ CREATE ROLE regress_rolecreator CREATEROLE;
 
 -- ok, roles with CREATEROLE can create new roles with different role
 -- attributes, including CREATEROLE
-CREATE ROLE regress_hasprivs CREATEROLE LOGIN INHERIT CONNECTION LIMIT 5;
+CREATE ROLE regress_hasprivs CREATEROLE LOGIN INHERIT;
 
 -- ok, we should be able to modify a role we created
 COMMENT ON ROLE regress_hasprivs IS 'some comment';
@@ -107,12 +106,12 @@ SELECT shobj_description('regress_hasprivs'::regrole, 'pg_authid') IS NOT NULL A
 COMMENT ON ROLE regress_hasprivs IS ''; -- empty string removes the comment, same as NULL
 SELECT shobj_description('regress_hasprivs'::regrole, 'pg_authid') IS NULL AS no_comment;
 ALTER ROLE regress_hasprivs RENAME TO regress_tenant;
-ALTER ROLE regress_tenant NOINHERIT NOLOGIN CONNECTION LIMIT 7;
+ALTER ROLE regress_tenant NOINHERIT NOLOGIN;
 
 -- fail, we should be unable to modify a role we did not create
 COMMENT ON ROLE regress_role_normal IS 'some comment';
 ALTER ROLE regress_role_normal RENAME TO regress_role_abnormal;
-ALTER ROLE regress_role_normal NOINHERIT NOLOGIN CONNECTION LIMIT 7;
+ALTER ROLE regress_role_normal NOINHERIT NOLOGIN;
 
 -- ok, regress_tenant can create objects within the database
 SET SESSION AUTHORIZATION regress_tenant;
@@ -168,13 +167,8 @@ DROP TABLE tenant2_table;
 -- fail, CREATEROLE is not enough to create roles in privileged roles
 CREATE ROLE regress_read_all_data IN ROLE pg_read_all_data;
 CREATE ROLE regress_write_all_data IN ROLE pg_write_all_data;
-CREATE ROLE regress_monitor IN ROLE pg_monitor;
 CREATE ROLE regress_read_all_settings IN ROLE pg_read_all_settings;
 CREATE ROLE regress_read_all_stats IN ROLE pg_read_all_stats;
-CREATE ROLE regress_stat_scan_tables IN ROLE pg_stat_scan_tables;
-CREATE ROLE regress_read_server_files IN ROLE pg_read_server_files;
-CREATE ROLE regress_write_server_files IN ROLE pg_write_server_files;
-CREATE ROLE regress_execute_server_program IN ROLE pg_execute_server_program;
 CREATE ROLE regress_signal_backend IN ROLE pg_signal_backend;
 
 -- fail, role still owns database objects
@@ -199,7 +193,6 @@ DROP ROLE regress_createdb;
 DROP ROLE regress_createrole;
 DROP ROLE regress_login;
 DROP ROLE regress_inherit;
-DROP ROLE regress_connection_limit;
 DROP ROLE regress_encrypted_password;
 DROP ROLE regress_password_null;
 DROP ROLE regress_noiseword;

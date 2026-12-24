@@ -114,7 +114,6 @@ settings! {
     EnableMemoize => enable_memoize: SessionDefault, Bool(true), "enable memoization of parameterized scans";
     EnableMergejoin => enable_mergejoin: SessionDefault, Bool(true), "enable merge join plans";
     EnableNestloop => enable_nestloop: SessionDefault, Bool(true), "enable nested-loop join plans";
-    EnableParallelAppend => enable_parallel_append: SessionDefault, Bool(true), "enable parallel append plans";
     EnablePartitionwiseAggregate => enable_partitionwise_aggregate: SessionDefault, Bool(false), "enable partitionwise aggregation and grouping";
     EnablePartitionwiseJoin => enable_partitionwise_join: SessionDefault, Bool(false), "enable partitionwise join";
     EnablePresortedAggregate => enable_presorted_aggregate: SessionDefault, Bool(true), "enable plans providing presorted aggregate input";

@@ -220,7 +220,6 @@ pub(crate) enum DdlStatement<'sql> {
         if_exists: bool,
     },
     RenameDatabase(&'sql str, &'sql str),
-    DatabaseLimit(&'sql str, i32),
     DatabaseOwner(&'sql str, parser::RoleSpec<'sql>),
     CreateDatabase { name: &'sql str },
     DropDatabase {
@@ -287,12 +286,8 @@ pub(crate) fn prepare_ddl<'a>(
             if syntax.replication.is_some() {
                 return Err(sql_error::unsupported());
             }
-            if syntax.connection_limit.is_some_and(|limit| limit < -1) {
-                return Err(sql_error::Diagnostic::error(sql_error::SqlState::INVALID_PARAMETER_VALUE,
-                    "invalid connection limit").into());
-            }
+            if syntax.connection_limit.is_some() { return Err(sql_error::unsupported()); }
             let options = catalog::RoleOptions {
-                connection_limit: syntax.connection_limit,
                 login: syntax.login,
                 inherit: syntax.inherit,
                 superuser: syntax.superuser,
@@ -807,14 +802,7 @@ pub(crate) fn prepare_ddl<'a>(
             let (name, dest) = node.database_rename().ok_or_else(sql_error::syntax)?;
             DdlStatement::RenameDatabase(name, dest)
         }
-        NodeKind::PgDatabaseLimit => {
-            let (name, limit) = node.database_limit().ok_or_else(sql_error::syntax)?;
-            if limit < -1 {
-                return Err(sql_error::Diagnostic::error(sql_error::SqlState::INVALID_PARAMETER_VALUE,
-                    "invalid connection limit").into());
-            }
-            DdlStatement::DatabaseLimit(name, limit)
-        }
+        NodeKind::PgDatabaseLimit => return Err(sql_error::unsupported()),
         NodeKind::PgDatabaseOwner => {
             let (name, owner) = node.database_owner().ok_or_else(sql_error::syntax)?;
             DdlStatement::DatabaseOwner(name, owner)

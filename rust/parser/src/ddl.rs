@@ -2164,11 +2164,6 @@ impl Node {
         (self.kind == Kind::PgDatabaseRename).then_some((name.text.as_str(), dest.text.as_str()))
     }
 
-    pub fn database_limit(&self) -> Option<(&str, i32)> {
-        let [name] = self.children.as_slice() else { return None };
-        (self.kind == Kind::PgDatabaseLimit).then_some((name.text.as_str(), self.value as i32))
-    }
-
     pub fn database_owner(&self) -> Option<(&str, RoleSpec<'_>)> {
         let [name, owner] = self.children.as_slice() else { return None };
         (self.kind == Kind::PgDatabaseOwner).then_some((name.text.as_str(), owner.role_spec()?))

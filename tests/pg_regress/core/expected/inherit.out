@@ -1915,7 +1915,6 @@ select min(1-id) from matest0;
 
 reset enable_indexscan;
 set enable_seqscan = off;  -- plan with fewest seqscans should be merge
-set enable_parallel_append = off; -- Don't let parallel-append interfere
 explain (verbose, costs off) select * from matest0 order by 1-id;
                          QUERY PLAN                         
 ------------------------------------------------------------
@@ -1981,7 +1980,6 @@ select min(1-id) from matest0;
 (1 row)
 
 reset enable_seqscan;
-reset enable_parallel_append;
 explain (verbose, costs off)  -- bug #18652
 select 1 - id as c from
 (select id from matest3 t1 union all select id * 2 from matest3 t2) ss

@@ -262,10 +262,6 @@ impl<S: catalog_storage::SchemaChange> Ddl<'_, S> {
         self.execute_with_role_dependencies(|edit| Ok(edit.rename_database(name, dest)?))
     }
 
-    pub fn set_database_limit(&self, name: &str, limit: i32) -> error::Result<()> {
-        self.execute_with_role_dependencies(|edit| Ok(edit.set_database_limit(name, limit)?))
-    }
-
     pub fn change_database_owner(&self, name: &str, owner: &str) -> error::Result<()> {
         self.execute_with_role_dependencies(|edit| Ok(edit.change_database_owner(name, owner)?))
     }

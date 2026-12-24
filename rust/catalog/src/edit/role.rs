@@ -35,7 +35,7 @@ impl Role {
             rolcanlogin: options.login.unwrap_or(false).into(),
             rolreplication: 0,
             rolbypassrls: options.bypassrls.unwrap_or(false).into(),
-            rolconnlimit: options.connection_limit.unwrap_or(-1).into(),
+            rolconnlimit: -1,
             rolpassword: options.password.flatten(),
             rolvaliduntil: None,
         }
@@ -46,11 +46,6 @@ impl Role {
     pub(crate) const WRITE_ALL_DATA: Oid = Oid(6182);
     pub(crate) const MAINTAIN: Oid = Oid(6337);
     pub(crate) const BUILTINS: &'static [(Oid, &'static str)] = &[
-        (Oid(3373), "pg_monitor"),
-        (Oid(3377), "pg_stat_scan_tables"),
-        (Oid(4569), "pg_read_server_files"),
-        (Oid(4570), "pg_write_server_files"),
-        (Oid(4571), "pg_execute_server_program"),
         (Oid(3374), "pg_read_all_settings"),
         (Oid(3375), "pg_read_all_stats"),
         (Oid(4200), "pg_signal_backend"),
@@ -99,9 +94,6 @@ impl Reader<'_> {
     }
 
     fn check_role_attributes(self, actor: Oid, options: &RoleOptions, creating: bool) -> Result<(), Error> {
-        if options.connection_limit.is_some_and(|limit| limit < -1) {
-            return Err(Error::InvalidCatalog);
-        }
         if self.superuser(actor)? { return Ok(()); }
         let user = self.require::<Role>(actor)?;
         for (name, setting, held) in [
@@ -134,7 +126,6 @@ impl Reader<'_> {
 
 #[derive(Default, Clone)]
 pub struct RoleOptions {
-    pub connection_limit: Option<i32>,
     pub login: Option<bool>,
     pub inherit: Option<bool>,
     pub superuser: Option<bool>,
@@ -232,16 +223,13 @@ impl ClusterEdit<'_> {
         if before.oid < Oid(FIRST) {
             return Err(Error::PermissionDenied("alter role"));
         }
-        if attributes.iter().any(Option::is_some) || options.connection_limit.is_some() {
+        if attributes.iter().any(Option::is_some) {
             w.read.check_role_admin(actor, &before, "alter")?;
             w.read.check_role_attributes(actor, &options, false)?;
         }
         let mut after = before.clone();
         if let Some(verifier) = options.password {
             after.rolpassword = verifier;
-        }
-        if let Some(limit) = options.connection_limit {
-            after.rolconnlimit = limit.into();
         }
         if let Some(value) = options.login {
             after.rolcanlogin = value.into();

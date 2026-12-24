@@ -749,10 +749,6 @@ impl Session {
                 ddl.rename_database(name, dest)?;
                 "ALTER DATABASE"
             }
-            DatabaseLimit(name, limit) => {
-                ddl.set_database_limit(name, limit)?;
-                "ALTER DATABASE"
-            }
             DatabaseOwner(name, owner) => {
                 ddl.change_database_owner(name, self.role_name(owner))?;
                 "ALTER DATABASE"
