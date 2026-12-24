@@ -16,6 +16,7 @@
 //! preserves numeric scale; comparisons must use the underlying number instead.
 mod operators;
 use super::cast::{input_value, range_error, render};
+use crate::call::postgres_utf8;
 use crate::{FunctionContext, FunctionError as Error};
 pub(crate) use operators::range_op;
 pub use operators::RangeProbe;
@@ -79,7 +80,8 @@ impl Ord for Endpoint {
                 debug_assert_eq!(oid, other);
                 let ty = oid.sql_type();
                 a.view(&ty)
-                    .and_then(|left| left.compare(b.view(&ty)?))
+                    .map_err(Error::from)
+                    .and_then(|left| compare_bound(left, b.view(&ty)?))
                     .expect("validated endpoints of the same subtype")
             }
             _ => unreachable!("range endpoints have the same subtype"),
@@ -96,6 +98,16 @@ impl PartialEq for Endpoint {
     fn eq(&self, rhs: &Self) -> bool {
         self.cmp(rhs).is_eq()
     }
+}
+
+fn compare_bound(
+    a: values::ScalarValueView<'_>,
+    b: values::ScalarValueView<'_>,
+) -> Result<Ordering> {
+    if let Some(order) = super::comparison::compare_postgres(a, b)? {
+        return Ok(order);
+    }
+    Ok(a.compare(b)?)
 }
 
 fn endpoint(
@@ -129,7 +141,7 @@ fn endpoint(
                 let Some(bytes) = raw else {
                     return Ok(Field::Null);
                 };
-                let s = String::from_utf8(bytes).map_err(|_| Error::InvalidText)?;
+                let s = postgres_utf8(&bytes)?.to_owned();
                 endpoint(context, ty.base_type().oid(), s).map(Field::Value)
             })
             .collect::<Result<_>>()?;
@@ -149,11 +161,8 @@ fn endpoint(
         _ => {
             // Range<T> requires total ordering. Validate the comparator here,
             // before a bound can participate in sorting or canonicalization.
-            if subtype.is_true_array() && !values::array::supports_order(&ty) {
-                return Err(Error::TypeMismatch);
-            }
             let bound = value.view(&ty)?;
-            bound.compare(bound)?;
+            compare_bound(bound, bound)?;
             Key::Scalar(subtype, value)
         }
     };
@@ -177,8 +186,7 @@ pub fn construct_range(
                 "range constructor flags argument must not be null",
             ))));
         }
-        [value] => std::str::from_utf8(value.as_bytes()?.ok_or(Error::InvalidText)?)
-            .map_err(|_| Error::InvalidText)?,
+        [value] => postgres_utf8(value.as_bytes()?.ok_or(Error::InvalidText)?)?,
         _ => return Err(Error::InvalidProgram),
     };
     let [left @ (b'[' | b'('), right @ (b']' | b')')] = *flags.as_bytes() else {
@@ -193,9 +201,7 @@ pub fn construct_range(
         let text = if subtype.is_builtin() {
             super::cast::postgres_text(value, subtype)?
         } else {
-            std::str::from_utf8(value.as_bytes()?.ok_or(Error::TypeMismatch)?)
-                .map_err(|_| Error::InvalidText)?
-                .to_owned()
+            postgres_utf8(value.as_bytes()?.ok_or(Error::TypeMismatch)?)?.to_owned()
         };
         Ok(if inclusive {
             Bound::Included(text)
@@ -343,7 +349,11 @@ fn stored(oid: Oid, subtype: Oid, multi: bool, input: &str) -> Result<Vec<Range<
         .collect()
 }
 
-pub fn range_compare(ty: &sql_types::SqlType, left: &[u8], right: &[u8]) -> Result<Ordering> {
+pub(super) fn range_compare(
+    ty: &sql_types::SqlType,
+    left: &[u8],
+    right: &[u8],
+) -> Result<Ordering> {
     let oid = ty.oid();
     let family = oid.range_family();
     let subtype = family
@@ -355,7 +365,7 @@ pub fn range_compare(ty: &sql_types::SqlType, left: &[u8], right: &[u8]) -> Resu
             family.map_or(oid, |f| f.range),
             subtype,
             oid.is_multirange() || raw.first() == Some(&b'{'),
-            std::str::from_utf8(raw).map_err(|_| Error::InvalidText)?,
+            postgres_utf8(raw)?,
         )
     };
     Ok(spans(left)?.cmp(&spans(right)?))
@@ -370,10 +380,7 @@ pub fn range_rows(ty: &sql_types::SqlType, args: &[ScalarValue]) -> Result<crate
     if args.iter().any(ScalarValue::is_null) {
         return Ok(rows(Vec::new()));
     }
-    let raw = |i: usize| {
-        std::str::from_utf8(args[i].as_bytes()?.ok_or(Error::TypeMismatch)?)
-            .map_err(|_| Error::InvalidText)
-    };
+    let raw = |i: usize| postgres_utf8(args[i].as_bytes()?.ok_or(Error::TypeMismatch)?);
     let input = raw(0)?;
     if args.len() == 1 {
         let spans = parse_multirange(input).map_err(malformed)?;
@@ -436,12 +443,7 @@ impl Accumulator {
     }
     pub(super) fn push(&mut self, value: &ScalarValue) -> Result<()> {
         let raw = value.as_bytes()?.ok_or(Error::TypeMismatch)?;
-        let spans = stored(
-            self.oid,
-            self.subtype,
-            self.multi,
-            std::str::from_utf8(raw).map_err(|_| Error::InvalidText)?,
-        )?;
+        let spans = stored(self.oid, self.subtype, self.multi, postgres_utf8(raw)?)?;
         if let Some(current) = &mut self.spans {
             if self.intersection {
                 *current = operators::intersections(current, &spans);
@@ -527,6 +529,20 @@ mod tests {
         // These use the subtype comparator even without an index key encoder.
         assert!(range_input(None, Oid(20001), Oid::BOOL_ARRAY, false, "[{f},{t})").is_ok());
         assert!(range_input(None, Oid(20001), Oid::BOOL_ARRAY, false, "[{t},{f})").is_err());
+    }
+
+    #[test]
+    fn subtype_order_is_preserved_through_nested_bounds() {
+        for (ty, low, high) in [
+            (Oid::JSONB, "2", "10"),
+            (Oid::INT4_RANGE, "[2,3)", "[10,11)"),
+            (Oid::INT4_RANGE_ARRAY, r#"{"[2,3)"}"#, r#"{"[10,11)"}"#),
+        ] {
+            let a = endpoint(None, ty, low.into()).unwrap();
+            let b = endpoint(None, ty, high.into()).unwrap();
+            assert!(a < b, "{ty:?}");
+            assert!(b > a, "{ty:?}");
+        }
     }
 
     #[test]

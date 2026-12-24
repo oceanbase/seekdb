@@ -352,16 +352,3 @@ pub(super) fn array_access(
         }
     }
 }
-
-use values::ScalarValueView;
-pub(super) fn jsonb_bytes(value: ScalarValueView<'_>) -> Option<&[u8]> {
-    match value {
-        ScalarValueView::Text {
-            bytes, declaration, ..
-        }
-        | ScalarValueView::Binary {
-            bytes, declaration, ..
-        } if declaration.oid() == Oid::JSONB => Some(bytes),
-        _ => None,
-    }
-}

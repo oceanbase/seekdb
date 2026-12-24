@@ -148,8 +148,7 @@ impl RangeProbe {
     }
 
     fn decode(ty: Oid, value: &ScalarValue) -> Result<Spans> {
-        let raw = std::str::from_utf8(value.as_bytes()?.ok_or(Error::InvalidText)?)
-            .map_err(|_| Error::InvalidText)?;
+        let raw = postgres_utf8(value.as_bytes()?.ok_or(Error::InvalidText)?)?;
         stored(
             ty,
             ty.range_family().ok_or(Error::TypeMismatch)?.subtype,

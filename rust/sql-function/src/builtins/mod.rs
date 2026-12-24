@@ -32,7 +32,7 @@ pub(crate) mod timestamp_input;
 mod float;
 mod float_math;
 pub(crate) use clock::{clock_add, clock_difference, clock_subtract, clock_zone, extract_clock, interval_zone};
-mod comparison;
+pub(crate) mod comparison;
 mod temporal_format;
 pub(crate) use temporal_format::format_temporal;
 mod date_mask;

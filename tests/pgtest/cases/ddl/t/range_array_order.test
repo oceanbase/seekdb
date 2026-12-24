@@ -13,3 +13,19 @@ INSERT INTO spans VALUES ('[{2},{10})'), ('[{10},{15})');
 SELECT r FROM spans WHERE ARRAY[11] <@ r;
 DROP TABLE spans;
 DROP TYPE review_array_range;
+CREATE TYPE doc_span AS RANGE (subtype = jsonb);
+SELECT '2'::jsonb < '10'::jsonb AS ordered, doc_span('2'::jsonb,'10'::jsonb) AS span;
+--error 22000
+SELECT doc_span('10'::jsonb,'2'::jsonb);
+SELECT '3'::jsonb <@ doc_span('2'::jsonb,'10'::jsonb) AS inside;
+DROP TYPE doc_span;
+CREATE TYPE nested_span AS RANGE (subtype = int4range);
+SELECT nested_span('[2,3)'::int4range,'[10,11)'::int4range) AS span;
+DROP TYPE nested_span;
+CREATE TYPE spans_bound AS RANGE (subtype = int4range[]);
+SELECT spans_bound(ARRAY['[1,2)'::int4range],ARRAY['[2,3)'::int4range]) AS adjacent;
+SELECT spans_bound(ARRAY['[2,3)'::int4range],ARRAY['[10,11)'::int4range]) AS ordered;
+SELECT spans_bound(ARRAY['[2,3)'::int4range],ARRAY[NULL::int4range]) AS null_last;
+--error 22000
+SELECT spans_bound(ARRAY['[10,11)'::int4range],ARRAY['[2,3)'::int4range]);
+DROP TYPE spans_bound;

@@ -50,16 +50,10 @@ pub fn compare_for_ordering(
     right: ScalarValueView<'_>,
     nulls: NullOrder,
 ) -> Result<Ordering, Error> {
-    if let (Some(a), Some(b)) = (postgres::jsonb_bytes(left), postgres::jsonb_bytes(right)) {
-        return json::postgres::compare(
-            std::str::from_utf8(a).map_err(|_| Error::InvalidText)?,
-            std::str::from_utf8(b).map_err(|_| Error::InvalidText)?,
-        ).map_err(|_| Error::InvalidText);
+    if let Some(order) = sql_function::compare_postgres(left, right)? {
+        return Ok(order);
     }
     if let (ScalarValueView::Text { declaration, bytes: a, .. }, ScalarValueView::Text { bytes: b, .. }) = (left, right) {
-        if declaration.range_subtype().is_some() || declaration.oid().is_multirange() {
-            return Ok(sql_function::range_compare(declaration,a,b)?)
-        }
         if let Some(fields) = declaration.record_fields() {
             return record::field_order(a, b, fields.iter().map(|(_, ty)| ty));
         }
@@ -146,11 +140,8 @@ fn compare_with_collation(
     right: ScalarValueView<'_>,
     collation: Option<TextCollation>,
 ) -> Result<Ordering, Error> {
-    if let (Some(a), Some(b)) = (postgres::jsonb_bytes(left), postgres::jsonb_bytes(right)) {
-        return json::postgres::compare(
-            std::str::from_utf8(a).map_err(|_| Error::InvalidText)?,
-            std::str::from_utf8(b).map_err(|_| Error::InvalidText)?,
-        ).map_err(|_| Error::InvalidText);
+    if let Some(order) = sql_function::compare_postgres(left, right)? {
+        return Ok(order);
     }
     Ok(match collation {
         Some(rule) => left.compare_text(right, rule)?,

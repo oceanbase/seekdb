@@ -12,10 +12,57 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use crate::{FunctionCall, FunctionError};
+use crate::{call::postgres_utf8, FunctionCall, FunctionError};
 use charset::TextCollation;
-use sql_types::{postgres::Comparison, Oid};
-use values::ScalarValue;
+use sql_types::{postgres::{Array, Comparison, Network}, Oid, SqlType};
+use std::cmp::Ordering;
+use values::{ScalarValue, ScalarValueView};
+
+fn bytes(value: ScalarValueView<'_>) -> Option<(&SqlType, &[u8])> {
+    match value {
+        ScalarValueView::Text { declaration, bytes, .. }
+        | ScalarValueView::Binary { declaration, bytes, .. } => Some((declaration, bytes)),
+        _ => None,
+    }
+}
+
+/// Shared by SQL ordering, comparisons and range bounds. Return None for
+/// ordinary scalars so the caller can apply its resolved collation or NULL order.
+pub fn compare_postgres(
+    left: ScalarValueView<'_>, right: ScalarValueView<'_>,
+) -> Result<Option<Ordering>, FunctionError> {
+    let (Some((ty, a)), Some((other, b))) = (bytes(left), bytes(right)) else {
+        return Ok(None);
+    };
+    let oid = ty.oid();
+    if oid != other.oid() {
+        return Ok(None);
+    }
+    let order = match oid {
+        Oid::JSONB => json::postgres::compare(postgres_utf8(a)?, postgres_utf8(b)?)
+            .map_err(|_| FunctionError::InvalidText)?,
+        Oid::INET | Oid::CIDR => {
+            let key = |raw| Network::parse(postgres_utf8(raw)?, oid == Oid::CIDR)
+                .map(values::array::network_key).ok_or(FunctionError::InvalidText);
+            key(a)?.cmp(&key(b)?)
+        }
+        _ if ty.range_subtype().is_some() || oid.is_multirange() => {
+            super::ranges::range_compare(ty, a, b)?
+        }
+        _ => {
+            let Some(element) = oid.array_element().filter(|e| e.range_family().is_some()) else {
+                return Ok(None);
+            };
+            // array_cmp supplies NULL placement, shape and lower-bound ties.
+            let parse = |raw| Array::parse(postgres_utf8(raw)?, oid).ok_or(FunctionError::InvalidText);
+            let element = element.sql_type();
+            parse(a)?.compare_by(&parse(b)?, |x, y| {
+                super::ranges::range_compare(&element, x.as_bytes(), y.as_bytes()).ok()
+            }).ok_or(FunctionError::InvalidText)?
+        }
+    };
+    Ok(Some(order))
+}
 
 /// Compare the stored field images without SQL coercion or collation.
 /// Decoding the record framing removes any optional quoting while
@@ -39,9 +86,7 @@ pub(crate) fn integer_cmp(call: &FunctionCall<'_>) -> Result<ScalarValue, Functi
 fn compare(call: &FunctionCall<'_>, operation: Comparison) -> Result<ScalarValue, FunctionError> {
     let left = call.view(0)?;
     let right = call.view(1)?;
-    if call.argument_type(0)?.oid() == Oid::JSONB && call.argument_type(1)?.oid() == Oid::JSONB {
-        let order = json::postgres::compare(&call.text(0)?, &call.text(1)?)
-            .map_err(|_| FunctionError::InvalidText)?;
+    if let Some(order) = compare_postgres(left, right)? {
         return Ok(ScalarValue::boolean(operation.test(order)));
     }
     let a = call.argument_type(0)?.oid();

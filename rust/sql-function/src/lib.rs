@@ -28,7 +28,8 @@ use call::FunctionCall;
 use info::ScalarFunction;
 use registry::FunctionRegistry;
 
-pub use builtins::ranges::{RangeProbe, construct_range, range_input, range_compare, range_rows};
+pub use builtins::ranges::{RangeProbe, construct_range, range_input, range_rows};
+pub use builtins::comparison::compare_postgres;
 pub use builtins::cast::{bytea_output, literal_output};
 pub use builtins::aggregate::{AggregateInfo, AggregateState, WindowInfo};
 pub use builtins::Moments;

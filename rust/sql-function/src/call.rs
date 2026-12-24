@@ -58,7 +58,7 @@ impl FunctionInfo {
             }
         } else {
             let bytes = array.as_bytes()?.ok_or(FunctionError::TypeMismatch)?;
-            let literal = charset::decode_utf8(bytes).map_err(|_| FunctionError::InvalidText)?;
+            let literal = postgres_utf8(bytes)?;
             let items = sql_types::postgres::Array::parse(literal, ty).ok_or(FunctionError::InvalidText)?;
             expanded.reserve(items.elements.len());
             for (index, item) in items.elements.into_iter().enumerate() {
@@ -145,6 +145,11 @@ fn encoding_error(error: EncodingError) -> FunctionError {
         EncodingError::Capacity => FunctionError::StringTooLong,
         _ => FunctionError::InvalidText,
     }
+}
+
+/// PostgreSQL type I/O uses the server encoding for canonical values.
+pub(crate) fn postgres_utf8(bytes: &[u8]) -> Result<&str, FunctionError> {
+    charset::decode_utf8(bytes).map_err(|_| FunctionError::InvalidText)
 }
 
 pub(crate) fn decode_text(
