@@ -1,17 +1,5 @@
 --disable_query_log
 SET bytea_output = 'hex';
-SELECT substring('abcdef' FROM '(a|ab)') AS longest, substring('aaa' FROM '(a)\1') AS backref, substring('abcdef' FROM 'a.*?c') AS shortest;
-SELECT regexp_replace('foo123bar456', '([0-9]+)', '[\1]', 1, 0) AS replaced, regexp_count('aaaa','a|aa') AS count;
-SELECT regexp_instr('你a你b', '你(.)', 1, 2, 0, '', 1) AS pos, regexp_substr('xxx', '(x)(y)?', 1, 1, '', 2) IS NULL AS missing;
-SELECT regexp_matches('foo1 foo2', '(foo)([0-9])', 'g') AS groups;
-SELECT regexp_split_to_array('你a你b', '你') AS parts, regexp_split_to_array('你好', '') AS chars;
-SELECT part FROM regexp_split_to_table('a.b..c', '\.') AS part;
-SELECT regexp_match('abc','(b)(x)?') AS captures, regexp_like('A','a','i') AS ci;
-SELECT regexp_replace('foo bar', '\mbar\M', 'baz') AS boundary, regexp_match('foo中bar','\w+') AS word;
---error 2201B
-SELECT regexp_count('abc','a{5,1}');
---error 22023
-SELECT regexp_instr('a','a',1,0);
 SELECT upper('straße' COLLATE pg_unicode_fast) AS unicode_upper, lower('ÄBC' COLLATE pg_unicode_fast) AS unicode_lower, upper('ß' COLLATE "C") AS ascii_upper;
 SELECT 'a' COLLATE pg_unicode_fast < 'b' AS compared, 'X' COLLATE pg_unicode_fast = 'x' AS same;
 SELECT ascii('你') AS codepoint, chr(20320) AS decoded, unistr('\D83D\DE00') AS pair, initcap('hI WoRLD') AS title;

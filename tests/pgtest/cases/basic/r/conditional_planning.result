@@ -4,9 +4,56 @@ known	per_row	first_value
 i
 unreachable
 folded_false
+ordered
+1
+2
 chosen	erased	member
 2	NULL	t
 array
 {green,red}
 reversed
 {}
+searched	simple
+1	1
+skipped
+2
+first_nonnull
+1
+excluded
+known_input
+1
+first_text	first_date
+ok	2020-01-01
+grouped
+t
+forwarded
+1
+aggregated	absent
+t	f
+typed	unbounded
+f	f
+grouped
+t
+calculated	nested
+2	1
+2	3
+bool_test	simplified	null_rhs
+t	1	1
+f	2	2
+left_value
+2
+3
+right_value
+2
+3
+known_bool	known_int
+f	2
+t	3
+impossible
+0
+has_row
+t
+found
+f
+found
+f

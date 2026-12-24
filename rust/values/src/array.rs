@@ -86,11 +86,23 @@ pub(crate) fn compare(ty: &SqlType, left: &[u8], right: &[u8]) -> Option<Orderin
 /// The stored array uses ISO dates. SQL casts and text protocol output
 /// must apply the session style without changing stored or indexed values.
 pub fn date_array_text(text: &str, style: DateStyle) -> Option<String> {
+    if matches!(style, DateStyle::Iso) {
+        return Some(text.to_owned());
+    }
     let mut array = Array::parse(text, Oid::DATE_ARRAY)?;
+    format_date_elements(&mut array, style)?;
+    Some(array.to_string())
+}
+
+/// Render a decoded DATE[] for SQL output without re-parsing the array.
+pub fn format_date_elements(array: &mut Array, style: DateStyle) -> Option<()> {
+    if matches!(style, DateStyle::Iso) {
+        return Some(());
+    }
     for item in array.elements.iter_mut().flatten() {
         *item = date_value(item)?.text(style);
     }
-    Some(array.to_string())
+    Some(())
 }
 
 pub fn date_value(s: &str) -> Option<sql_types::postgres::DateValue> {

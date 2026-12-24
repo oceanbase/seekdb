@@ -32,7 +32,7 @@ pub(crate) mod aggregate;
 mod cardinal;
 mod index;
 
-const FORMAT: &[u8] = b"pg-catalog-v33";
+const FORMAT: &[u8] = b"pg-catalog-v34";
 const MARKER: &[u8] = &[0];
 const TEST_DB: DatabaseId = DatabaseId(5);
 const MAINTENANCE_DB: DatabaseId = DatabaseId(6);

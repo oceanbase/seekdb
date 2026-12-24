@@ -83,7 +83,7 @@ impl Session {
         };
         let (parameters, values) = if let Some(saved) = &statement {
             let values = self.execute_arguments(&access, &saved.metadata, args.unwrap_or_default())?;
-            (Parameters::Prepared(saved.metadata.parameters.as_slice()), values)
+            (saved.metadata.binding_parameters(), values)
         } else {
             (Parameters::Simple, Vec::new())
         };

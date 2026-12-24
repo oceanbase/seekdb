@@ -204,6 +204,7 @@ pub enum SessionFunction {
     Repeat,
     Lpad,
     Rpad,
+    RegexpReplace,
     TypeOutput(Oid),
     CurrentSnapshot,
     SnapshotXmin(TransactionIdFormat),
@@ -362,6 +363,7 @@ pub enum SessionFunction {
     SetConfig,
     IsBlocked,
     ExportSnapshot,
+    RegexpMatch,
     RegexpMatches,
     RegexpSplitTable,
 }

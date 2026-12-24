@@ -40,7 +40,8 @@ impl Session {
             ddl.alter_table(owner, expected, actions.mode(), |locked, plan| {
                 let root = locked.target.oid() == expected.oid;
                 let relname = owner.table;
-                let context = self.compile_settings().binding(owner.schema.as_bytes(), false);
+                let input = self.literal_input();
+                let context = input.binding(self.compile_settings(), owner.schema.as_bytes());
                 let mut edits = ColumnEdits::default();
                 let mut local_notices = super::Notices::default();
                 for command in &actions.commands {

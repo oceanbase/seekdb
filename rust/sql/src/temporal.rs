@@ -18,6 +18,13 @@ pub(crate) use sql_types::postgres::DateOrder;
 
 struct LiteralConverter(DateOrder, bool);
 
+#[derive(Clone)]
+pub(crate) struct Input {
+    order: DateOrder,
+    clock: StatementClock,
+    transaction: i64,
+}
+
 pub(super) fn converter(order: DateOrder, history: bool) -> &'static dyn TemporalConverter {
     let variants = match order {
         DateOrder::Dmy => &[LiteralConverter(DateOrder::Dmy, false), LiteralConverter(DateOrder::Dmy, true)],
@@ -119,5 +126,42 @@ impl values::TimestampTimeZone for StatementClock {
             variables::TimeZone::Named { zone, .. } => zone.offset_at_local(seconds),
             _ => self.offset_at_utc(seconds),
         }
+    }
+}
+
+impl Input {
+    pub(crate) fn new(settings: &variables::SessionSettings, transaction: i64) -> Self {
+        use variables::{Key, Value};
+        let Some(Value::TimeZone(zone)) = settings.get(Key::TimeZone) else { unreachable!() };
+        let Some(Value::Text(style)) = settings.get(Key::DateStyle) else { unreachable!() };
+        Self { order: DateOrder::from_style(style), clock: StatementClock(zone.clone()), transaction }
+    }
+
+    pub(crate) fn binding<'a>(&'a self, settings: crate::CompileSettings, schema: &'a [u8]) -> binding::BindingContext<'a> {
+        let mut context = settings.binding(schema, false);
+        context.temporal_converter = Some(self);
+        context
+    }
+}
+
+impl TemporalConverter for Input {
+    fn has_zone_history(&self) -> bool { matches!(self.clock.0, variables::TimeZone::Named { .. }) }
+    fn date_order(&self) -> DateOrder { self.order }
+    fn convert(&self, kind: TemporalKind, text: &[u8]) -> Result<TemporalValue, TemporalConversionError> {
+        converter(self.order, self.has_zone_history()).convert(kind, text)
+    }
+
+    fn input(&self, text: &str, target: &sql_types::SqlType)
+        -> Result<Option<Box<[u8]>>, sql_function::FunctionError>
+    {
+        use sql_function::FunctionError;
+        use sql_types::Oid;
+        let value = sql_function::with_input_context(self.order, &self.clock, Some(self.transaction), |ctx|
+            sql_function::conversion::input_value(Some(&ctx), text.to_owned(), target))?;
+        let bytes = match target.oid() {
+            Oid::TIME | Oid::TIME_WITH_TIME_ZONE => value.as_bytes()?.ok_or(FunctionError::InvalidTemporal)?.into(),
+            _ => value.as_i64()?.ok_or(FunctionError::InvalidTemporal)?.to_le_bytes().into(),
+        };
+        Ok(Some(bytes))
     }
 }

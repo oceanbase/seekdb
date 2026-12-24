@@ -42,6 +42,7 @@ impl Session {
             cursors: Some(crate::session::cursor::View { sql: &self.activity.cursors, procedural: &self.portals }),
             commands: Some(&self.commands),
             settings: Some((self.config.as_ref(), effective)),
+            transaction_micros: Some(self.transaction_timestamp),
             statement_settings: None,
             bindings: Default::default(),
             common: &[], transition_tables: &[],
@@ -220,9 +221,8 @@ impl Session {
                 return ddl.rename_column(owner, expected, text(from)?, text(to)?, actions.only);
             }
             [Cmd::Column(ColumnChange::Default(column, value))] => {
-                let context = self
-                    .compile_settings()
-                    .binding(owner.schema.as_bytes(), false);
+                let input = self.literal_input();
+                let context = input.binding(self.compile_settings(), owner.schema.as_bytes());
                 return ddl.alter_default(owner, expected, text(column)?, |def| {
                     bind_default(def, resolver, context, owner.table, *value)
                 });

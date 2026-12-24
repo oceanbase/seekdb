@@ -17,8 +17,74 @@
 mod scan;
 pub(super) use scan::{plan, PlanChoice};
 use super::{PreparedMetadata, Session, Statement};
+use binding::{TemporalConverter, TemporalKind, TemporalValue, TemporalConversionError};
 use sql_error::{Diagnostic, SqlState};
 use std::sync::{Arc, atomic::{AtomicI64, Ordering}};
+
+// Rebinding uses the Parse-time input settings until the effective namespace
+// path changes. A simple SET TimeZone or DateStyle does not invalidate a plan.
+#[derive(PartialEq)]
+struct InputPath {
+    schemas: Vec<String>,
+    creation: Option<String>,
+    generation: Option<u64>,
+}
+
+impl InputPath {
+    fn current(session: &Session) -> error::Result<Self> {
+        let access = session.read_access()?;
+        let resolver = access.resolver()?;
+        Ok(Self {
+            schemas: resolver.current_schemas(true)?,
+            creation: resolver.current_schema()?.map(str::to_owned),
+            generation: resolver.namespace_generation(),
+        })
+    }
+}
+
+struct InputState {
+    path: InputPath,
+    input: crate::temporal::Input,
+}
+
+pub(super) struct PreparedInput(std::sync::Mutex<InputState>);
+
+impl PreparedInput {
+    pub(super) fn new(session: &Session) -> error::Result<Self> {
+        Ok(Self(std::sync::Mutex::new(InputState {
+            path: InputPath::current(session)?,
+            input: session.literal_input(),
+        })))
+    }
+}
+
+impl PreparedMetadata {
+    pub(super) fn revalidate_input(&self, session: &Session) -> error::Result<()> {
+        let Some(input) = &self.input else { return Ok(()) };
+        let mut path = InputPath::current(session)?;
+        let mut state = input.0.lock().unwrap();
+        // Private catalog snapshots cannot publish a new generation.
+        path.generation = path.generation.or(state.path.generation);
+        if path != state.path {
+            state.input = session.literal_input();
+            state.path = path;
+        }
+        Ok(())
+    }
+}
+
+impl TemporalConverter for PreparedInput {
+    fn has_zone_history(&self) -> bool { self.0.lock().unwrap().input.has_zone_history() }
+    fn date_order(&self) -> sql_types::postgres::DateOrder { self.0.lock().unwrap().input.date_order() }
+    fn convert(&self, kind: TemporalKind, text: &[u8]) -> Result<TemporalValue, TemporalConversionError> {
+        self.0.lock().unwrap().input.convert(kind, text)
+    }
+    fn input(&self, text: &str, target: &sql_types::SqlType)
+        -> Result<Option<Box<[u8]>>, sql_function::FunctionError>
+    {
+        self.0.lock().unwrap().input.input(text, target)
+    }
+}
 
 #[derive(Default)]
 pub(super) struct PlanUsage {
@@ -220,6 +286,7 @@ impl Session {
             report.detail = Some(format!("Expected {expected} parameters but got {count}."));
             return Err(report.into());
         }
+        statement.metadata.revalidate_input(self)?;
         Ok(statement)
     }
 }

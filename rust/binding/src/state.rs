@@ -25,10 +25,22 @@ use sql_types::{SqlType, Oid};
 pub enum Parameters<'a> {
     Simple,
     Prepared(&'a [Option<SqlType>]),
+    /// Rebind under fresh catalog locks while keeping the input context of Parse.
+    Bound(&'a [Option<SqlType>], &'a dyn crate::TemporalConverter),
+}
+
+impl<'a> Parameters<'a> {
+    pub fn types(self) -> Option<&'a [Option<SqlType>]> {
+        match self {
+            Self::Simple => None,
+            Self::Prepared(types) | Self::Bound(types, _) => Some(types),
+        }
+    }
 }
 
 /// One statement shares its resolver and parameter inference across all clauses.
 pub struct Binder<'a> {
+    temporal: Option<&'a dyn crate::TemporalConverter>,
     language_errors: Option<Box<dyn Fn(RoutineCall, &str, Oid) -> error::Error + 'a>>,
     resolver: ::catalog::Resolver<'a, 'a>,
     inference: ParameterInference,
@@ -58,6 +70,11 @@ impl<'a> Binder<'a> {
         Ok(self.resolver.prepare_index_expression(value)?)
     }
 
+    pub fn with_temporal_input(mut self, input: Option<&'a dyn crate::TemporalConverter>) -> Self {
+        self.temporal = input;
+        self
+    }
+
     pub fn with_language_errors(mut self, f: impl Fn(RoutineCall, &str, Oid) -> error::Error + 'a) -> Self {
         self.language_errors = Some(Box::new(f));
         self
@@ -68,11 +85,18 @@ impl<'a> Binder<'a> {
     }
 
     pub fn new(resolver: ::catalog::Resolver<'a, 'a>, parameters: Parameters<'a>) -> Self {
-        Self { resolver, parameters, language_errors: None, inference: ParameterInference::default() }
+        Self { resolver, parameters, temporal: None, language_errors: None, inference: ParameterInference::default() }
     }
 }
 
 impl crate::catalog::Builtins for Binder<'_> {
+    fn temporal_input(&self) -> Option<&dyn crate::TemporalConverter> {
+        match self.parameters {
+            Parameters::Bound(_, input) => Some(input),
+            _ => self.temporal,
+        }
+    }
+
     fn grouping_constraint(&self, table: Oid, keys: &[query::CatalogColumnId]) -> error::Result<Option<Oid>> {
         use query::codec::Catalog;
         let relation = self.resolver.relation_by_oid(table)?;
@@ -270,9 +294,9 @@ impl<T: StatementCatalog> CatalogSnapshot for T {
 impl<T: StatementCatalog> ParameterFacts for T {
     fn parameter(&self, index: usize) -> ParameterLookup {
         let binder = self.binder();
-        match binder.parameters {
-            Parameters::Simple => ParameterLookup::Missing,
-            Parameters::Prepared(types) => ParameterLookup::Prepare(
+        match binder.parameters.types() {
+            None => ParameterLookup::Missing,
+            Some(types) => ParameterLookup::Prepare(
                 types
                     .get(index)
                     .cloned()

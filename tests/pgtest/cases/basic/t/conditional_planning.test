@@ -21,6 +21,13 @@ SELECT i FROM fold_input WHERE COALESCE(i, 1/0) > 0 AND false;
 SELECT abs(COALESCE(i, 1/0)) FROM fold_input;
 --error 22012
 SELECT CASE 1 WHEN i THEN 1 ELSE 1/0 END FROM fold_input;
+--error 22012
+SELECT i FROM fold_input ORDER BY COALESCE(i, 1/0);
+--error 22012
+SELECT count(*) FROM fold_input GROUP BY CASE WHEN i < 0 THEN 1/0 ELSE i END;
+--error 22012
+SELECT count(*) FROM fold_input HAVING CASE WHEN count(*) < 0 THEN 1/0 ELSE 1 END > 0;
+SELECT i AS ordered FROM fold_input ORDER BY CASE WHEN false THEN 1/0 ELSE i END;
 DROP TABLE fold_input;
 --error 42883
 SELECT '(0,0)'::point IN ('(0,0,0,0)'::box, point(0,0));
@@ -35,3 +42,72 @@ CREATE TYPE shade AS ENUM ('blue', 'green', 'red');
 SELECT CASE WHEN true THEN enum_range('green'::shade, NULL)::text[] ELSE ARRAY['other'] END;
 SELECT enum_range('red'::shade, 'blue'::shade)::text[] AS reversed;
 ROLLBACK;
+CREATE FUNCTION pass_int(int) RETURNS int IMMUTABLE LANGUAGE sql AS 'SELECT $1';
+SELECT CASE WHEN pass_int(1)=1 THEN 1 ELSE 1/0 END AS searched,
+       CASE pass_int(1) WHEN 1 THEN 1 ELSE 1/0 END AS simple;
+DROP FUNCTION pass_int(int);
+SELECT CASE WHEN false THEN (SELECT 1/0) ELSE 2 END AS skipped;
+SELECT COALESCE(1, (SELECT 1/0)) AS first_nonnull;
+SELECT i AS excluded FROM (VALUES(1)) AS v(i) WHERE i < 0 AND 1/0 = 1;
+SELECT CASE WHEN i=1 THEN i ELSE 1/0 END AS known_input FROM (VALUES(1)) AS v(i);
+--error 22012
+SELECT i FROM (VALUES(1),(2)) AS v(i) WHERE i < 0 AND 1/0 = 1;
+SELECT COALESCE('ok'::varchar,(1/0)::text) AS first_text,
+       COALESCE(date '2020-01-01',date '2000-01-01'+1/0) AS first_date;
+CREATE TEMP TABLE fold_dates (i int);
+--error 22012
+SELECT CASE WHEN date '2020-01-01'=date '2020-02-02' THEN i ELSE 1/0 END FROM fold_dates;
+--error 22012
+SELECT CASE WHEN time '01:00'=time '01:00' THEN 1/0 ELSE i END FROM fold_dates;
+INSERT INTO fold_dates VALUES (1);
+SELECT EXISTS(SELECT 1/0 FROM fold_dates GROUP BY i) AS grouped;
+--error 22012
+SELECT EXISTS(SELECT 1/0 LIMIT 0);
+--error 22012
+SELECT EXISTS(SELECT 1/0 OFFSET 0);
+DROP TABLE fold_dates;
+CREATE TEMP TABLE fold_required (j int NOT NULL);
+INSERT INTO fold_required VALUES (1);
+SELECT COALESCE(j,1/0) AS forwarded FROM (SELECT j FROM fold_required) s;
+--error 22012
+SELECT COALESCE(j,1/0) FROM (SELECT j FROM fold_required LIMIT 1) s;
+--error 22012
+SELECT COALESCE(b.j,1/0) FROM fold_required a LEFT JOIN fold_required b ON false;
+DROP TABLE fold_required;
+CREATE TEMP TABLE fold_group (i int, j int NOT NULL);
+SELECT EXISTS(SELECT 1 FROM fold_group ORDER BY count(*)) AS aggregated,
+       NOT EXISTS(SELECT 1 FROM fold_group ORDER BY sum(i)+1) AS absent;
+SELECT EXISTS(SELECT 1/0 FROM fold_group LIMIT 1::bigint) AS typed,
+       EXISTS(SELECT 1/0 FROM fold_group LIMIT NULL::bigint) AS unbounded;
+INSERT INTO fold_group VALUES (1,1),(NULL,2);
+SELECT EXISTS(SELECT 1/0 FROM fold_group GROUP BY j LIMIT 1+1) AS grouped;
+SELECT COALESCE(x,1/0) AS calculated, COALESCE(y,1/0) AS nested
+FROM (SELECT 1+1 AS x, COALESCE(i,3) AS y FROM fold_group) s ORDER BY 2;
+SELECT COALESCE((i=1) IS TRUE,1/0=0) AS bool_test,
+       COALESCE(CASE WHEN true THEN j ELSE NULL END,1/0) AS simplified,
+       COALESCE(NULLIF(j,NULL),1/0) AS null_rhs FROM fold_group ORDER BY j;
+--error 22012
+SELECT COALESCE((i=1) IS DISTINCT FROM true,1/0=0) FROM fold_group;
+DROP TABLE fold_group;
+CREATE TEMP TABLE preserved (i int, j int NOT NULL);
+CREATE TEMP TABLE missing (i int);
+INSERT INTO preserved VALUES (1,2),(NULL,3);
+SELECT COALESCE(d.x,1/0) AS left_value FROM (SELECT j AS x FROM preserved) d LEFT JOIN missing ON false ORDER BY 1;
+SELECT COALESCE(d.x,1/0) AS right_value FROM missing RIGHT JOIN (SELECT j AS x FROM preserved) d ON false ORDER BY 1;
+--error 22012
+SELECT COALESCE(d.x,1/0) FROM preserved LEFT JOIN (SELECT j AS x FROM preserved) d ON false;
+SELECT COALESCE(NOT NOT (i IS NULL),1/0=0) AS known_bool,
+       CASE WHEN j IS NOT NULL THEN j ELSE 1/0 END AS known_int
+FROM preserved ORDER BY j;
+SELECT count(*) AS impossible FROM preserved WHERE j IS NULL AND 1/0=1;
+SELECT EXISTS(SELECT 1/0 FROM preserved ORDER BY j FETCH FIRST 1 ROW WITH TIES) AS has_row;
+PREPARE fold_bound(int) AS SELECT EXISTS(SELECT 1/0 FROM missing LIMIT $1+1) AS found;
+SET plan_cache_mode = force_custom_plan;
+EXECUTE fold_bound(1);
+EXECUTE fold_bound(NULL);
+SET plan_cache_mode = force_generic_plan;
+--error 22012
+EXECUTE fold_bound(1);
+DEALLOCATE fold_bound;
+RESET plan_cache_mode;
+DROP TABLE preserved, missing;

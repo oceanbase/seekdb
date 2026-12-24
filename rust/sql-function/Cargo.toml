@@ -19,8 +19,7 @@ uuid-generator = { path = "../uuid-generator" }
 pg_interval = { version = "0.6", default-features = false }
 fastrand = "2.5"
 regex = "1"
-regex-automata = { version = "0.4", default-features = false, features = ["syntax", "nfa-thompson"] }
-fancy-regex = { version = "0.20", features = ["leftmost_longest"] }
+fancy-regex = "0.20"
 rust-stemmers = "1.2.0"
 serde_json = { workspace = true }
 # Match PostgreSQL 19 Unicode 17.0 data for both normalization and assignment.

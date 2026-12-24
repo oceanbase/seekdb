@@ -978,7 +978,10 @@ impl<'sql> OperandInput<'sql> {
                 return predicate
                     .bind(scope, context, location, parameters)
                     .map(|result| {
-                        result.map(|predicate| Expr::Predicate(Box::new(predicate)))
+                        result.map(|predicate| match predicate {
+                            query::Predicate::Truth(expr) => expr,
+                            test => Expr::Predicate(Box::new(test)),
+                        })
                     });
             }
             Self::Row(items) => {

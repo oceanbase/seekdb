@@ -427,6 +427,11 @@ impl Expr {
         match self {
             Self::Collate { .. } => Explicit,
             Self::Literal(_) => Coercible,
+            // A collatable call inherits the strength of an explicit COLLATE
+            // from its arguments, including calls introduced by the grammar.
+            Self::Call { return_type, operands, .. }
+                if return_type.collation_oid() != Oid::INVALID
+                && operands.iter().any(|arg| arg.collation_coercibility() == Explicit) => Explicit,
             Self::Case(case) => result_text_coercibility(
                 case.arms
                     .iter()
@@ -646,7 +651,7 @@ impl Predicate {
                 }
                 | Self::Exists { .. }
                 | Self::Compare {
-                    operator: ComparisonOperator::Native(Comparison::NullSafeEq),
+                    operator: ComparisonOperator::Native(Comparison::NullSafeEq) | ComparisonOperator::BooleanTest,
                     ..
                 }
         ) && self.any_child(Expr::nullable)

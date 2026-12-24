@@ -760,10 +760,10 @@ pub(super) fn choose(
         let relation = access.resolve(table)?;
         if !relation.has_descendants() && !relation.is_partitioned() {
             for index in relation.indexes().iter().filter(|i| !i.partial) {
-                if relation.index_target(index.oid)?.encoding != row_store::IndexEncoding::Trigram {
-                    continue;
-                }
-                if let Some((slot, hash)) = trigram_probe(access.resolver()?, index, filter)? {
+                let target = relation.index_target(index.oid)?;
+                if target.encoding != row_store::IndexEncoding::Trigram { continue; }
+                let Some(collation) = target.key_collation(0) else { continue };
+                if let Some((slot, hash)) = trigram_probe(access.resolver()?, index, collation, filter)? {
                     return Ok(Some((index.oid, TupleSearch {
                         heap: Some(executor::plan::HeapFetch::BitmapRecheck { predicate: slot, points: false }),
                         bound: vec![ScalarValue::integer(hash)],
@@ -933,16 +933,18 @@ pub(super) fn choose(
 fn trigram_probe(
     resolver: catalog::Resolver<'_, '_>,
     index: &catalog::IndexDescriptor,
+    collation: Oid,
     predicates: &[Predicate],
 ) -> error::Result<Option<(usize, i32)>> {
     for (slot, predicate) in predicates.iter().enumerate() {
-        let Predicate::Like { operands: [subject, pattern, escape], .. } = predicate else {
+        let Predicate::Like { operands: args @ [subject, pattern, escape], .. } = predicate else {
             continue;
         };
+        if query::input_collation(&args[..2]) != Some(collation) { continue; }
         let text = |value| crate::select::constant_value(value)?.into_bytes().ok();
         let (Some(pattern), Some(escape)) = (text(pattern), text(escape)) else { continue };
         let (Ok(pattern), Ok(escape)) = (std::str::from_utf8(&pattern), std::str::from_utf8(&escape)) else { continue };
-        let Some(hash) = row_store::like_trigram(pattern, escape) else { continue };
+        let Some(hash) = row_store::like_trigram(pattern, escape, collation) else { continue };
         let matches = match subject {
             Expr::Column(ColumnRef::Column(var)) => var.catalog_id() == Some(CatalogColumnId(index.column)),
             _ if index.column == 0 => resolver.index_keys_match(index.oid, &[], std::slice::from_ref(subject))?,

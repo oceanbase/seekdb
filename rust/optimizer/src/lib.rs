@@ -100,7 +100,7 @@ fn optimize_block(mut query: Query<'_>, lateral: bool) -> Result<LogicalPlan<'_>
                 if let Expr::Subquery { index, .. } = **sub {
                     let child = query.subqueries.get(index).ok_or(Unsupported)?;
                     let grouped = child.grouping.is_some() || !child.having.is_empty()
-                        || child.projection.iter().any(|c| c.expression.contains_aggregate());
+                        || child.has_aggregates();
                     // An ordinary derived table nested inside LATERAL can
                     // still inherit ancestors beyond its immediate parent.
                     // A simple scalar key referencing only a more distant
@@ -193,7 +193,12 @@ fn optimize_block(mut query: Query<'_>, lateral: bool) -> Result<LogicalPlan<'_>
     } else if !query.subqueries.is_empty() && (lateral || !query.sources.roots.is_empty() || !query.filter.is_empty()
         || query.subqueries.iter().any(|child| child.projection.len() > 1)
         || !row_tests.is_empty() || targets.len() > 1 || targets.contains(&Some(SubqueryKind::Set))
-        || targets.contains(&Some(SubqueryKind::Array))) {
+        || targets.contains(&Some(SubqueryKind::Array))
+        // ScalarSubquery pulls its input eagerly. Only a direct target
+        // unconditionally needs that value. Nested uses need a lazy slot
+        // even when the outer row has no FROM and just one subplan.
+        || (targets == [Some(SubqueryKind::Scalar)]
+            && !query.projection.iter().any(|item| matches!(item.expression, Expr::Subquery { .. })))) {
         // A projection without FROM evaluates its probes against a single
         // empty row. A LATERAL block still needs that row to carry its
         // parent bindings, even for a single scalar subquery.
@@ -203,24 +208,8 @@ fn optimize_block(mut query: Query<'_>, lateral: bool) -> Result<LogicalPlan<'_>
         if let ([Predicate::Exists { .. }], [child]) =
             (query.filter.as_slice(), query.subqueries.as_mut_slice())
         {
-            // An ordinary nonempty GROUP BY produces at least one group
-            // exactly when its input is nonempty. Empty grouping sets,
-            // HAVING and row offsets can change that answer.
-            if child.having.is_empty() && child.limit.is_none() && simple_exists_projection(child)
-                && child.grouping.as_ref().is_some_and(|g| !g.rollup && g.sets.is_empty()
-                    && !g.keys.is_empty() && g.keys.iter().all(|k| matches!(k.expression, Expr::Column(_))))
-            {
+            if child.can_simplify_exists() && simple_exists_projection(child) {
                 child.grouping = None;
-            }
-            // EXISTS stops at its first match. A positive literal or
-            // LIMIT NULL cannot change that match. Leave OFFSET, dynamic
-            // bounds and LIMIT 0 to the original execution path.
-            if child.limit.as_ref().is_some_and(|limit| {
-                limit.offset.is_none() && !limit.with_ties
-                    && limit.count.as_ref().is_some_and(|bound| matches!(bound.expression,
-                        Expr::Null | Expr::SignedInteger {value:1..,..}
-                            | Expr::UnsignedInteger {value:1..,..}))
-            }) && simple_exists_projection(child) {
                 child.limit = None;
             }
         }
@@ -858,6 +847,27 @@ fn plan_probes<'sql>(
             let test=Box::new(SubqueryTest::Quantified{left,operator,right,any});
             return Ok(ScalarProbe::RowTest{input,test,correlated});
         }
+        if kind == SubqueryKind::Set {
+            if child.can_simplify_exists() {
+                child.grouping = None;
+                child.limit = None;
+                child.order.clear();
+            } else if child.order.iter().any(|key| key.expression.contains_aggregate() || key.expression.contains_window())
+            {
+                // Ties can add rows only after a first qualifying row. Keep
+                // the count and offset, but no sort key is needed for ties.
+                if let Some(limit) = &mut child.limit { limit.with_ties = false; }
+                // EXISTS cannot observe the sort order, but its input must
+                // still compute the hidden aggregate and window targets (PG resjunk).
+                for key in child.order.drain(..).filter(|key| key.expression.contains_aggregate() || key.expression.contains_window()) {
+                    child.projection.push(query::TargetEntry {
+                        sql_type: key.expression.sql_type(), expression: key.expression,
+                        source_name: Default::default(), original_name: None, display_name: Default::default(),
+                        from_star: false, explicit_alias: false, parameter_template: None,
+                    });
+                }
+            }
+        }
         let limit = child.limit.as_ref().map(row_limit).transpose();
         // The set owns its branch projections and duplicate elimination.
         // A row probe needs a target. A zero-column EXISTS still produces
@@ -869,7 +879,7 @@ fn plan_probes<'sql>(
             // Aggregates and SRFs change cardinality, and an OFFSET can
             // observe duplicate elimination before testing row presence.
             || kind == SubqueryKind::Set && (child.projection.iter().any(|p|
-                p.expression.contains_aggregate() || p.expression.contains_set_returning_call())
+                p.expression.contains_aggregate() || p.expression.contains_window() || p.expression.contains_set_returning_call())
                 || child.options.distinct && child.limit.as_ref().is_some_and(|l| l.offset.is_some()))
             || limit.is_err() || child.projection.is_empty()
             || kind == SubqueryKind::Scalar && child.projection.len() > 1

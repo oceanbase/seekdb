@@ -582,6 +582,21 @@ pub(crate) fn coerce(
             value = *inner;
         }
     }
+    // PostgreSQL resolves unknown strings with the target input routine
+    // during analysis. Explicit text casts and parameters remain executable.
+    if matches!(target.oid(), Oid::DATE | Oid::TIMESTAMP | Oid::TIMESTAMPTZ | Oid::TIME | Oid::TIME_WITH_TIME_ZONE) {
+        if let (Some(converter), InputType::String(bytes)) = (catalog.temporal_input(), InputType::of(&value)) {
+            let text = std::str::from_utf8(bytes).map_err(|_| sql_error::invalid_row())?;
+            match converter.input(text, &target) {
+                Ok(Some(bytes)) => return Ok(Expr::Literal(Box::new(query::Literal {
+                    bytes, return_type: target, form: LiteralForm::Temporal,
+                }))),
+                Ok(None) => (),
+                Err(sql_function::FunctionError::Function(report)) => return Err((*report).into()),
+                Err(_) => return Err(sql_error::invalid_row()),
+            }
+        }
+    }
     // Anonymous rows share RECORDOID but carry their own field layout.
     // An identical layout needs no lookup of a named composite.
     if (target.builtin() == Some(Oid::RECORD) || target.record_fields() == Some(&[]))
@@ -808,6 +823,8 @@ pub(crate) fn validate_literal(
     let text = std::str::from_utf8(bytes).map_err(|_| sql_error::invalid_row())?;
     let result = if target.is_true_array() {
         sql_function::conversion::validate_array_syntax(text, target)
+    } else if matches!(target, Oid::TIME | Oid::TIME_WITH_TIME_ZONE) {
+        sql_function::conversion::validate_time(text, target)
     } else if matches!(target, Oid::DATE | Oid::TIMESTAMP | Oid::TIMESTAMPTZ) {
         let Some(converter) = temporal else { return Ok(()) };
         if target == Oid::DATE {
@@ -1029,7 +1046,7 @@ pub(crate) fn explicit(
         }
     }
     let target = result_collation(target, std::iter::once(&value))?;
-    validate_literal(&value, builtin, target.typmod(), Some(offset), temporal)?;
+    validate_literal(&value, builtin, target.typmod(), Some(offset), catalog.temporal_input().or(temporal))?;
     coerce(catalog, value, target, Coercion::Explicit)
 }
 

@@ -17,7 +17,6 @@
 
 use super::PreparedMetadata;
 use crate::{select, rows::Access, session::ReadPlan, QuerySource};
-use binding::state::Parameters;
 use executor::plan::{IndexSearch, PhysicalNode, PrimaryScan, PrimaryKeySelection, ScanAccess, TupleSearch};
 use query::{BoundParameter, ColumnRef, Comparison, Expr, Predicate};
 use crate::session::explain::Origins;
@@ -81,7 +80,7 @@ pub(in crate::session) fn plan(
     access: &Access<'_>, source: QuerySource<'_>, metadata: &PreparedMetadata,
     values: &[ScalarValue], explain: bool,
 ) -> error::Result<(ReadPlan, Option<Box<Origins>>, PlanChoice)> {
-    let types = Parameters::Prepared(&metadata.parameters);
+    let types = metadata.binding_parameters();
     let resolver = access.resolver()?;
     let settings = access.settings.ok_or_else(sql_error::invalid_row)?.1;
     let Some(Value::Text(mode)) = settings.get(Key::PlanCacheMode) else { return Err(sql_error::invalid_row()) };

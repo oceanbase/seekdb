@@ -30,9 +30,8 @@ impl Session {
         let mut result = ::ddl::PartitionOptions::default();
         let mut generated = Vec::new();
         let mut seen = std::collections::BTreeSet::new();
-        let context = self
-            .compile_settings()
-            .binding(target.schema.as_bytes(), false);
+        let input = self.literal_input();
+        let context = input.binding(self.compile_settings(), target.schema.as_bytes());
         for element in options {
             // Bind the foreign key after the new partition and its indexes exist.
             if element.foreign_key().is_some() { continue; }

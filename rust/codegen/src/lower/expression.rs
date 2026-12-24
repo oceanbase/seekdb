@@ -508,6 +508,11 @@ impl<'a> Lowering<'a> {
                 PhysicalExprKind::Constant(ScalarValue::named_enum(&literal.return_type, member)
                     .map_err(scalar::Error::from)?)
             }
+            Expr::Literal(literal) if literal.form == LiteralForm::Temporal
+                && matches!(literal.return_type.oid(), Oid::TIME | Oid::TIME_WITH_TIME_ZONE) => {
+                PhysicalExprKind::Constant(ScalarValue::from_bytes(&literal.return_type, &literal.bytes)
+                    .map_err(scalar::Error::from)?)
+            }
             Expr::Literal(literal) if literal.form == LiteralForm::Temporal => {
                 PhysicalExprKind::Constant(ScalarValue::bigint(i64::from_le_bytes(
                     literal.bytes.as_ref().try_into().map_err(|_| LoweringError::Unsupported)?,
@@ -1126,6 +1131,7 @@ fn prepare_comparison_types(
             };
             Ok(PreparedComparison::Catalog(prepare(procedure, Box::new(types), Oid::BOOL.sql_type(), collation)?))
         }
+        query::ComparisonOperator::BooleanTest => Ok(PreparedComparison::Native(query::Comparison::NullSafeEq, None)),
         query::ComparisonOperator::Native(operation) => Ok(PreparedComparison::Native(operation, comparison.collation())),
     }
 }

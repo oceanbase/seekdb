@@ -157,11 +157,23 @@ impl Expr {
     pub fn is_immutable(&self) -> bool {
         use ::sql_types::postgres::{routines::Volatility, Oid};
         let immutable = match self {
+            // Use the same SQL body and argument substitution as lowering.
+            // Non-inlineable calls still require a session to evaluate.
+            Self::Call { sql: Some(def), operands, .. } => {
+                return def.volatility == Volatility::Immutable
+                    && def.inline(operands).is_some_and(|body| body.is_immutable());
+            }
             Self::Call { function, operands, return_type, .. } => {
-                // Formatting a regproc through I/O consults the current catalog.
-                function.is_immutable()
-                    && !(return_type.is_text() && matches!(function, crate::Function::Cast)
-                        && operands.first().and_then(Self::sql_type).is_some_and(|input| input.oid() == Oid::REGPROC))
+                // An I/O cast also inherits the output procedure's volatility.
+                // These STABLE outputs consult the catalog or session settings.
+                let stable_output = return_type.is_text()
+                    && matches!(function, crate::Function::Cast | crate::Function::AssignmentCast | crate::Function::CatalogCast { .. })
+                    && operands.first().and_then(Self::sql_type).is_some_and(|input| {
+                        let oid = input.oid();
+                        oid.array_element().is_some()
+                            || matches!(oid, Oid::REGPROC | Oid::DATE | Oid::TIMESTAMP | Oid::TIMESTAMPTZ | Oid::INTERVAL)
+                    });
+                function.is_immutable() && !stable_output
             }
             Self::Case(case) => case.comparisons.iter().all(|operator| operator.is_immutable()),
             Self::Aggregate(aggregate) => aggregate.function.is_none_or(|f| f.volatility == Volatility::Immutable),

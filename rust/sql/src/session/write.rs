@@ -1756,7 +1756,7 @@ impl Session {
             return Err(sql_error::unsupported());
         }
         write.settings.explain_write = Some(options);
-        let types = binding::state::Parameters::Prepared(&metadata.parameters);
+        let types = metadata.binding_parameters();
         let generic = values.is_empty() || self.force_generic_plan();
         let display = if generic { &[][..] } else { values };
         let named = NamedWrite { metadata, display, generic, charged: Default::default() };

@@ -144,6 +144,14 @@ pub fn scalar_hash(value: &ScalarValue) -> Result<Option<i64>, Error> {
 }
 
 impl IndexTarget {
+    /// Use the bound key's collation for both expression and column indexes.
+    pub fn key_collation(&self, position: usize) -> Option<sql_types::Oid> {
+        match self.parts.get(position)? {
+            KeyPart::Column(_, format) | KeyPart::Expression(_, format) => format.collation(),
+            _ => None,
+        }
+    }
+
     pub fn key_format(&self, position: usize) -> KeyFormat {
         match self.parts.get(position) {
             Some(KeyPart::Column(_, format) | KeyPart::Expression(_, format)) if !self.encoding.inverted() => format.clone(),
@@ -303,7 +311,7 @@ impl IndexTarget {
             }
             let hashes = match self.encoding {
                 super::IndexEncoding::JsonbPath => json::postgres::path_keys(document).map_err(|_| Error::InvalidRow)?,
-                super::IndexEncoding::Trigram => super::trigram::keys(document),
+                super::IndexEncoding::Trigram => super::trigram::keys(document, self.key_collation(0).ok_or(Error::InvalidRow)?),
                 super::IndexEncoding::IntArray => {
                     let mut keys = std::collections::BTreeSet::new();
                     sql_types::postgres::Array::visit(document, sql_types::Oid::INT4_ARRAY, |item| {

@@ -49,6 +49,7 @@ pub fn object_array_input(
 
 /// Snapshot-scoped metadata. The binding layer owns candidate selection.
 pub trait Builtins: FunctionCatalog<Error = error::Error> {
+    fn temporal_input(&self) -> Option<&dyn crate::TemporalConverter> { None }
     fn grouping_constraint(&self, _table: Oid, _keys: &[query::CatalogColumnId]) -> error::Result<Option<Oid>> {
         Ok(None)
     }

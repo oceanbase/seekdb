@@ -93,7 +93,8 @@ impl Session {
                 return Err(catalog::Error::VirtualPrimary.into());
             }
         }
-        table.resolve_types(resolver, &mut columns, self.compile_settings().binding(name.schema.as_bytes(), false))?;
+        let input = self.literal_input();
+        table.resolve_types(resolver, &mut columns, input.binding(self.compile_settings(), name.schema.as_bytes()))?;
         // A partitioned parent owns a logical index tree. Each child resolves
         // its physical key when the leaf schema is created.
         if let Some(key) = columns.columns.iter_mut().find(|c| table.partition.is_some() && c.key_position != 0) {

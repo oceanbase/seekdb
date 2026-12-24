@@ -13,19 +13,17 @@
 // limitations under the License.
 
 //! PostgreSQL regular expression flags, constraints and capture iteration.
-use fancy_regex::{Expr, Regex, RegexBuilder};
-use regex_automata::nfa::thompson::{NFA, State};
-use std::{ops::Range, rc::Rc};
+use fancy_regex::{Captures, Regex, RegexBuilder};
 use sql_error::{Diagnostic, SqlState};
 
-fn invalid(reason: &str) -> Box<Diagnostic> {
+fn invalid(reason: &str) -> Diagnostic {
     Diagnostic::error(
         SqlState::INVALID_REGULAR_EXPRESSION,
         format!("invalid regular expression: {reason}"),
-    ).into()
+    )
 }
 
-fn complexity() -> Box<Diagnostic> {
+fn complexity() -> Diagnostic {
     invalid("regular expression is too complex")
 }
 
@@ -33,7 +31,7 @@ fn complexity() -> Box<Diagnostic> {
 pub(crate) struct Pattern {
     pub(crate) source: String,
     expression: Regex,
-    longest: Option<Dissection>,
+    alternatives: Vec<Regex>,
     candidate: Option<regex::Regex>,
     pub(crate) global: bool,
 }
@@ -56,93 +54,7 @@ fn prefer(body: &mut String, begin: usize, lazy: bool) {
     }
 }
 
-#[derive(Clone, Copy, PartialEq)]
-enum Syntax {
-    Advanced,
-    Basic,
-    Extended,
-    Literal,
-}
-
-// See PG's parse_re_flags and regc_lex.c:prefixes. Directors and embedded
-// options are processed once, before lexing any atoms or constraints.
-struct Options {
-    syntax: Syntax,
-    global: bool,
-    insensitive: bool,
-    expanded: bool,
-    dot_newline: bool,
-    multiline: bool,
-}
-
-impl Options {
-    fn apply(&mut self, flags: &str, embedded: bool) -> Result<(), Box<Diagnostic>> {
-        for flag in flags.chars() {
-            match flag {
-                'g' if !embedded => self.global = true,
-                'i' => self.insensitive = true,
-                'c' => self.insensitive = false,
-                'q' => self.syntax = Syntax::Literal,
-                'e' if embedded => self.syntax = Syntax::Extended,
-                // External e clears REG_ADVANCED, which includes REG_EXTENDED.
-                'b' | 'e' => self.syntax = Syntax::Basic,
-                'x' => self.expanded = true,
-                't' => self.expanded = false,
-                'n' | 'm' | 'p' | 's' | 'w' => {
-                    self.dot_newline = matches!(flag, 's' | 'w');
-                    self.multiline = matches!(flag, 'n' | 'm' | 'w');
-                }
-                _ if embedded => return Err(invalid("invalid embedded option")),
-                _ => return Err(Diagnostic::error(
-                    SqlState::INVALID_PARAMETER_VALUE,
-                    format!("invalid regular expression option: \"{flag}\""),
-                ).into()),
-            }
-        }
-        Ok(())
-    }
-
-    fn parse<'a>(mut source: &'a str, flags: &str) -> Result<(Self, &'a str), Box<Diagnostic>> {
-        let mut opt = Self {
-            syntax: Syntax::Advanced, global: false, insensitive: false,
-            expanded: false, dot_newline: true, multiline: false,
-        };
-        opt.apply(flags, false)?;
-        if opt.syntax == Syntax::Literal {
-            if opt.expanded || !opt.dot_newline || opt.multiline {
-                return Err(invalid("invalid argument to regex function"));
-            }
-        } else if let Some(rest) = source.strip_prefix("***=") {
-            opt.syntax = Syntax::Literal;
-            source = rest;
-        } else if let Some(rest) = source.strip_prefix("***:") {
-            opt.syntax = Syntax::Advanced;
-            source = rest;
-        } else if source.starts_with("***") {
-            return Err(invalid("quantifier operand invalid"));
-        }
-        if opt.syntax == Syntax::Advanced {
-            if let Some(rest) = source.strip_prefix("(?").filter(|s| s.as_bytes().first().is_some_and(u8::is_ascii_alphabetic)) {
-                let (options, body) = rest.split_once(')').ok_or_else(|| invalid("invalid embedded option"))?;
-                opt.apply(options, true)?;
-                source = body;
-            }
-        }
-        if opt.syntax == Syntax::Literal {
-            opt.expanded = false;
-            opt.multiline = false;
-            opt.dot_newline = true;
-        }
-        Ok((opt, source))
-    }
-}
-
-fn translate(pattern: &str, options: Options, unicode: bool) -> Result<String, Box<Diagnostic>> {
-    let syntax = options.syntax;
-    if syntax == Syntax::Literal {
-        return Ok(regex::escape(pattern));
-    }
-    let word = if unicode { r"[\p{Alphabetic}\p{Nd}_]" } else { "[[:word:]]" };
+fn translate(pattern: &str) -> Result<String, Diagnostic> {
     let mut out = String::with_capacity(pattern.len());
     let mut input = pattern.chars().peekable();
     let mut class = false;
@@ -150,49 +62,16 @@ fn translate(pattern: &str, options: Options, unicode: bool) -> Result<String, B
     let mut stack = Vec::new();
     let mut nullable = 0usize;
     while let Some(c) = input.next() {
-        let c = if syntax == Syntax::Basic && !class {
-            match c {
-                '(' | ')' | '{' | '}' | '+' | '?' | '|' => {
-                    out.push('\\');
-                    out.push(c);
-                    continue;
-                }
-                '\\' if matches!(input.peek(), Some('(' | ')' | '{' | '}')) => input.next().unwrap(),
-                _ => c,
-            }
-        } else {
-            c
-        };
         match c {
             '\\' => {
                 let Some(next) = input.next() else {
                     return Err(invalid("invalid escape \\ sequence"));
                 };
                 match next {
-                    '1'..='9' if syntax == Syntax::Basic && !class => {
-                        out.push('\\');
-                        out.push(next);
-                    }
-                    _ if syntax != Syntax::Advanced => {
-                        out.push_str(&regex::escape(next.encode_utf8(&mut [0; 4])));
-                    }
-                    'm' if !class => out.push_str(&format!("(?<!{word})(?={word})")),
-                    'M' if !class => out.push_str(&format!("(?<={word})(?!{word})")),
-                    'y' if !class => out.push_str(&format!("(?:(?<!{word})(?={word})|(?<={word})(?!{word}))")),
-                    'Y' if !class => out.push_str(&format!("(?:(?<!{word})(?!{word})|(?<={word})(?={word}))")),
-                    'd' | 'D' | 's' | 'S' | 'w' | 'W' => {
-                        let set = match next {
-                            'd' | 'D' if unicode => r"\p{Nd}",
-                            's' | 'S' if unicode => r"\p{White_Space}",
-                            'd' | 'D' => "[:digit:]",
-                            's' | 'S' => "[:space:]",
-                            _ => &word[1..word.len()-1],
-                        };
-                        out.push('[');
-                        if next.is_uppercase() { out.push('^'); }
-                        out.push_str(set);
-                        out.push(']');
-                    }
+                    'm' if !class => out.push_str(r"(?<!\w)(?=\w)"),
+                    'M' if !class => out.push_str(r"(?<=\w)(?!\w)"),
+                    'y' if !class => out.push_str(r"\b"),
+                    'Y' if !class => out.push_str(r"\B"),
                     'b' => out.push_str(r"\x08"),
                     'B' => out.push_str(r"\\"),
                     'Z' if !class => out.push_str(r"\z"),
@@ -228,41 +107,7 @@ fn translate(pattern: &str, options: Options, unicode: bool) -> Result<String, B
                 }
                 continue;
             }
-            '[' if class && input.peek() == Some(&':') => {
-                input.next();
-                let name: String = input.by_ref().take_while(|&ch| ch != ':').collect();
-                if input.next() != Some(']') { return Err(invalid("brackets [] not balanced")); }
-                match name.as_str() {
-                    "alpha" if unicode => out.push_str(r"\p{Alphabetic}"),
-                    "alnum" if unicode => out.push_str(r"\p{Alphabetic}\p{Nd}"),
-                    "word" if unicode => out.push_str(r"\p{Alphabetic}\p{Nd}_"),
-                    "digit" if unicode => out.push_str(r"\p{Nd}"),
-                    "lower" if unicode => out.push_str(r"\p{Lowercase}"),
-                    "upper" if unicode => out.push_str(r"\p{Uppercase}"),
-                    "space" if unicode => out.push_str(r"\p{White_Space}"),
-                    _ => out.push_str(&format!("[:{name}:]")),
-                }
-                continue;
-            }
-            '[' if !class && !options.dot_newline && input.peek() == Some(&'^') => {
-                class = true;
-                input.next();
-                out.push_str("[^");
-                if input.peek() == Some(&']') {
-                    input.next();
-                    out.push_str(r"\]");
-                }
-                out.push_str(r"\n");
-                continue;
-            }
             '[' => class = true,
-            _ if !class && !unicode && options.insensitive && !c.is_ascii() => {
-                // The C locale has no case pairs outside ASCII.
-                out.push_str("(?-i:");
-                out.push(c);
-                out.push(')');
-                continue;
-            }
             ']' => class = false,
             '(' if !class => {
                 if stack.len() >= 250 {
@@ -334,232 +179,39 @@ fn translate(pattern: &str, options: Options, unicode: bool) -> Result<String, B
     Ok(out)
 }
 
-pub(crate) enum Captures<'a> {
-    Direct(fancy_regex::Captures<'a, str>),
-    Tagged(Rc<[Option<usize>]>),
-}
-
-impl Captures<'_> {
-    pub(super) fn len(&self) -> usize {
-        match self {
-            Self::Direct(c) => c.len(),
-            Self::Tagged(slots) => slots.len() / 2,
+// When the alternatives share a capture layout, try every branch at
+// its leftmost position and use the longest result on ties.
+fn branches(pattern: &str) -> Vec<String> {
+    if !pattern.contains('|') {
+        return Vec::new();
+    }
+    let mut class = false;
+    let mut escape = false;
+    let mut depth = 0;
+    let mut start = 0;
+    let mut parts = vec![];
+    for (offset, c) in pattern.char_indices() {
+        if escape {
+            escape = false;
+            continue;
+        }
+        match c {
+            '\\' => escape = true,
+            '[' => class = true,
+            ']' => class = false,
+            '(' if !class => depth += 1,
+            ')' if !class => depth -= 1,
+            '|' if !class && depth == 0 => {
+                parts.push(pattern[start..offset].to_owned());
+                start = offset + 1;
+            }
+            _ => {}
         }
     }
-
-    pub(super) fn get(&self, group: usize) -> Option<Range<usize>> {
-        match self {
-            Self::Direct(c) => c.get(group).map(|m| m.range()),
-            Self::Tagged(slots) => {
-                let i = group.checked_mul(2)?;
-                Some((*slots.get(i)?)?..(*slots.get(i + 1)?)?)
-            }
-        }
+    if start != 0 {
+        parts.push(pattern[start..].to_owned());
     }
-}
-
-// The first match gives us the leftmost start. PostgreSQL resolves a choice
-// by extent, not by branch order. At the same state and input position all
-// remaining transitions are identical, so retain only the best capture tags.
-#[derive(Clone)]
-struct Dissection {
-    nfa: NFA,
-    starts: Vec<Start>,
-    shortest: bool,
-}
-
-#[derive(Clone, Copy, PartialEq)]
-enum Start {
-    Earliest,
-    AfterGreedyPrefix,
-    Iterated,
-}
-
-// As in PG, a branch inherits the preference of the first quantified
-// atom with a preference. A choice between branches prefers the longest.
-// Capture slots are assigned in opening-parenthesis order.
-#[derive(Default)]
-struct Preference {
-    alternation: bool,
-    lazy: bool,
-    starts: Vec<Start>,
-}
-
-impl Preference {
-    fn analyze(&mut self, expr: &Expr, start: Start) -> Option<bool> {
-        match expr {
-            Expr::Group(child) => {
-                self.starts.push(start);
-                self.analyze(child, Start::Earliest)
-            }
-            Expr::Repeat { child, lo, hi, greedy } => {
-                self.lazy |= !greedy;
-                // PG regcomp splits x{m,n} into an uncaptured prefix and
-                // one final x when m > 0. With m = 0, retain the successive
-                // endpoints so earlier iterations can take precedence.
-                let position = match (*lo, *hi) {
-                    (_, 0 | 1) => start,
-                    (0, _) => Start::Iterated,
-                    _ if *greedy => Start::AfterGreedyPrefix,
-                    _ => Start::Earliest,
-                };
-                let inner = self.analyze(child, position);
-                if lo == hi { inner } else { Some(!greedy) }
-            }
-            _ => {
-                let choice = matches!(expr, Expr::Alt(_));
-                self.alternation |= choice;
-                let mut first = choice.then_some(false);
-                for child in expr.children_iter() {
-                    let position = if matches!(expr, Expr::Concat(_)) && first == Some(false) {
-                        Start::AfterGreedyPrefix
-                    } else {
-                        start
-                    };
-                    first = first.or(self.analyze(child, position));
-                }
-                first
-            }
-        }
-    }
-}
-
-// Paths share their earlier iterations. Compare only the suffix after
-// their common parent, in order of the iteration boundaries. A missing
-// split means that iteration consumed the entire remaining range.
-struct Boundary {
-    at: usize,
-    parent: Option<usize>,
-    depth: usize,
-}
-
-fn compare_iterations(nodes: &[Boundary], mut a: usize, mut b: usize) -> std::cmp::Ordering {
-    let mut order = nodes[b].depth.cmp(&nodes[a].depth);
-    while a != b {
-        let (x, y) = (&nodes[a], &nodes[b]);
-        if x.depth == y.depth && x.at != y.at {
-            order = x.at.cmp(&y.at);
-        }
-        if x.depth >= y.depth {
-            let Some(prev) = x.parent else { break };
-            a = prev;
-        }
-        if y.depth >= x.depth {
-            let Some(prev) = y.parent else { break };
-            b = prev;
-        }
-    }
-    order
-}
-
-fn longest_match(plan: &Dissection, input: &str, start: usize) -> Result<Option<Captures<'static>>, Box<Diagnostic>> {
-    use std::cmp::Ordering;
-    type Tags = Rc<[Option<usize>]>;
-    let nfa = &plan.nfa;
-    let better = |a: &Tags, b: &Tags, nodes: &[Boundary]| {
-        for (i, (x, y)) in a.iter().zip(b.iter()).enumerate() {
-            let order = match (x, y) {
-                (Some(l), Some(r)) if i % 2 == 0 => match plan.starts[i / 2] {
-                    Start::Earliest => r.cmp(l),
-                    Start::AfterGreedyPrefix => l.cmp(r),
-                    Start::Iterated => compare_iterations(nodes, *l, *r),
-                },
-                _ => x.cmp(y),
-            };
-            if order != Ordering::Equal {
-                return order.is_gt();
-            }
-        }
-        false
-    };
-
-    let slots = nfa.group_info().slot_len();
-    let initial: Tags = std::iter::repeat_n(None, slots).collect();
-    let mut active = vec![(nfa.start_anchored(), initial)];
-    let mut next = Vec::new();
-    // State IDs are dense. Use the input offset as a generation number
-    // instead of rebuilding a hash table for each input byte.
-    let states = nfa.states().len();
-    let per_state = size_of::<Option<(usize, Tags)>>() + slots * size_of::<Option<usize>>();
-    if states.saturating_mul(per_state) > crate::DEFAULT_MEMORY_BUDGET_BYTES {
-        return Err(complexity());
-    }
-    let mut nodes: Vec<Boundary> = Vec::new();
-    let max_nodes = (crate::DEFAULT_MEMORY_BUDGET_BYTES - states * per_state) / size_of::<Boundary>();
-    let mut seen: Vec<Option<(usize, Tags)>> = vec![None; states];
-    let mut best = None;
-    let bytes = input.as_bytes();
-    for at in start..=bytes.len() {
-        while let Some((id, mut tags)) = active.pop() {
-            let state = nfa.state(id);
-            // A capture is an unconditional slot update. Merge at its
-            // successor, where the new tag is already visible.
-            if let State::Capture { next, slot, .. } = state {
-                let i = slot.as_usize();
-                let tag = &mut Rc::make_mut(&mut tags)[i];
-                if i % 2 == 0 && plan.starts[i / 2] == Start::Iterated {
-                    if nodes.len() >= max_nodes {
-                        return Err(complexity());
-                    }
-                    let depth = tag.map_or(1, |id| nodes[id].depth + 1);
-                    nodes.push(Boundary { at, parent: *tag, depth });
-                    *tag = Some(nodes.len() - 1);
-                } else {
-                    *tag = Some(at);
-                }
-                active.push((*next, tags));
-                continue;
-            }
-            // A terminal state has no outgoing edges. Compare it once with
-            // the winning match without retaining a second set of tags.
-            if matches!(state, State::Match { .. }) {
-                if input.is_char_boundary(at) && best.as_ref().is_none_or(|old| better(&tags, old, &nodes)) {
-                    best = Some(tags);
-                }
-                continue;
-            }
-            let visit = &mut seen[id.as_usize()];
-            if visit.as_ref().is_some_and(|(pos, old)| *pos == at && !better(&tags, old, &nodes)) {
-                continue;
-            }
-            *visit = Some((at, tags.clone()));
-            let dest = match state {
-                State::ByteRange { trans } => trans.matches(bytes, at).then_some(trans.next),
-                State::Sparse(t) => t.matches(bytes, at),
-                State::Dense(t) => t.matches(bytes, at),
-                State::Look { look, next } if nfa.look_matcher().matches(*look, bytes, at) => {
-                    active.push((*next, tags));
-                    continue;
-                }
-                State::Union { alternates } => {
-                    active.extend(alternates.iter().rev().map(|&id| (id, tags.clone())));
-                    continue;
-                }
-                State::BinaryUnion { alt1, alt2 } => {
-                    active.push((*alt2, tags.clone()));
-                    active.push((*alt1, tags));
-                    continue;
-                }
-                _ => continue,
-            };
-            if let Some(dest) = dest {
-                next.push((dest, tags));
-            }
-        }
-        if next.is_empty() || (plan.shortest && best.is_some()) { break; }
-        std::mem::swap(&mut active, &mut next);
-    }
-    Ok(best.map(|tags| {
-        let mut slots = tags;
-        if !nodes.is_empty() {
-            for (slot, start) in Rc::make_mut(&mut slots).iter_mut().step_by(2).zip(&plan.starts) {
-                if *start == Start::Iterated {
-                    *slot = slot.map(|id| nodes[id].at);
-                }
-            }
-        }
-        Captures::Tagged(slots)
-    }))
+    parts
 }
 
 // PostgreSQL searches for candidate ranges before checking backrefs.
@@ -599,57 +251,64 @@ fn empty_candidates(pattern: &str) -> Option<String> {
 }
 
 impl Pattern {
-    pub(crate) fn compile(source: &str, flags: &str, collation: Option<sql_types::Oid>) -> Result<Self, Box<Diagnostic>> {
-        let (options, body) = Options::parse(source, flags)?;
-        let Options { global, insensitive, expanded, dot_newline, multiline, .. } = options;
-        let pattern = translate(body, options, collation == Some(sql_types::Oid::UNICODE_FAST_COLLATION))?;
-        let build = |p: &str, longest: bool| {
+    pub(crate) fn compile(source: &str, flags: &str) -> Result<Self, Diagnostic> {
+        let mut global = false;
+        let mut literal = false;
+        let mut insensitive = false;
+        let mut dot_newline = true;
+        let mut multiline = false;
+        let mut expanded = false;
+        for flag in flags.chars() {
+            match flag {
+                'g' => global = true,
+                'i' => insensitive = true,
+                'c' => insensitive = false,
+                'q' => literal = true,
+                'x' => expanded = true,
+                't' => expanded = false,
+                'n' | 'm' | 'p' | 's' | 'w' => {
+                    dot_newline = matches!(flag, 's' | 'w');
+                    multiline = matches!(flag, 'n' | 'm' | 'w');
+                }
+                _ => {
+                    return Err(Diagnostic::error(
+                        SqlState::INVALID_PARAMETER_VALUE,
+                        format!("invalid regular expression option: \"{flag}\""),
+                    ))
+                }
+            }
+        }
+        let pattern = if literal {
+            regex::escape(source)
+        } else {
+            translate(source)?
+        };
+        let build = |p: &str| {
             RegexBuilder::new(p)
-                .leftmost_longest(longest)
                 .case_insensitive(insensitive)
                 .dot_matches_new_line(dot_newline)
                 .multi_line(multiline)
-                .ignore_whitespace(expanded)
+                .ignore_whitespace(expanded && !literal)
                 .backtrack_limit(1_000_000)
                 .build()
-                .map_err(|error| match error {
-                    fancy_regex::Error::ParseError(_, fancy_regex::ParseError::InvalidBackref) =>
-                        invalid("invalid backreference number"),
-                    fancy_regex::Error::CompileError(cause)
-                        if matches!(*cause, fancy_regex::CompileError::InvalidBackref(_)) =>
-                        invalid("invalid backreference number"),
-                    _ => invalid("invalid regular expression"),
-                })
+                .map_err(|_| invalid("invalid regular expression"))
         };
-        // The regular engine resolves competing submatches. The VM handles
-        // lookarounds and backreferences, which have no Thompson automaton.
-        let mut pref = Preference::default();
-        let mut shortest = false;
-        if pattern.contains('|') {
-            if let Ok(tree) = Expr::parse_tree(&pattern) {
-                pref.starts.push(Start::Earliest); // group zero is the whole match
-                shortest = pref.analyze(&tree.expr, Start::Earliest).unwrap_or(false);
-            }
-        }
-        let longest = if pref.alternation && (pref.starts.len() > 1 || pref.lazy) {
-            let config = regex_automata::util::syntax::Config::new()
-                .case_insensitive(insensitive).dot_matches_new_line(dot_newline)
-                .multi_line(multiline).ignore_whitespace(expanded);
-            NFA::compiler().syntax(config)
-                .configure(NFA::config().nfa_size_limit(Some(crate::DEFAULT_MEMORY_BUDGET_BYTES)))
-                .build(&pattern).ok()
-                .filter(|nfa| nfa.group_info().slot_len() == pref.starts.len() * 2)
-                .map(|nfa| Dissection { nfa, starts: pref.starts, shortest })
+        let expression = build(&pattern)?;
+        let alternatives = if expression.captures_len() == 1 && !expanded && !pattern.contains("(?")
+        {
+            branches(&pattern)
+                .iter()
+                .map(|p| build(p))
+                .collect::<Result<_, _>>()?
         } else {
-            None
+            Vec::new()
         };
-        let expression = build(&pattern, pref.alternation && !pref.lazy && longest.is_none())?;
         let candidate = empty_candidates(&pattern).and_then(|p| {
             regex::RegexBuilder::new(&p)
                 .case_insensitive(insensitive)
                 .dot_matches_new_line(dot_newline)
                 .multi_line(multiline)
-                .ignore_whitespace(expanded)
+                .ignore_whitespace(expanded && !literal)
                 .build()
                 .ok()
         });
@@ -657,12 +316,12 @@ impl Pattern {
             source: source.into(),
             expression,
             global,
-            longest,
+            alternatives,
             candidate,
         })
     }
 
-    pub(crate) fn is_match(&self, input: &str) -> Result<bool, Box<Diagnostic>> {
+    pub(crate) fn is_match(&self, input: &str) -> Result<bool, Diagnostic> {
         if self.candidate.is_some() {
             return Ok(self.captures(input, 0)?.is_some());
         }
@@ -673,18 +332,12 @@ impl Pattern {
         &self,
         input: &'a str,
         start: usize,
-    ) -> Result<Option<Captures<'a>>, Box<Diagnostic>> {
-        if let Some(plan) = &self.longest {
-            let Some(hit) = self.expression.find_from_pos(input, start).map_err(|_| complexity())? else {
-                return Ok(None);
-            };
-            return longest_match(plan, input, hit.start());
-        }
-        let result = self
+    ) -> Result<Option<Captures<'a, str>>, Diagnostic> {
+        let mut result = self
             .expression
             .captures_from_pos(input, start)
             .map_err(|_| complexity())?;
-        let Some(best) = result.as_ref().and_then(|c| c.get(0)) else {
+        let Some(mut best) = result.as_ref().and_then(|c| c.get(0)) else {
             return Ok(None);
         };
         if best.start() == input.len() && start < input.len() {
@@ -701,7 +354,19 @@ impl Pattern {
                 }
             }
         }
-        Ok(result.map(Captures::Direct))
+        for branch in &self.alternatives {
+            if let Some(captures) = branch
+                .captures_from_pos(input, start)
+                .map_err(|_| complexity())?
+            {
+                let hit = captures.get(0).unwrap();
+                if hit.start() == best.start() && hit.end() > best.end() {
+                    best = hit;
+                    result = Some(captures);
+                }
+            }
+        }
+        Ok(result)
     }
 
     pub(crate) fn visit(
@@ -709,8 +374,8 @@ impl Pattern {
         input: &str,
         first: usize,
         occurrence: usize,
-        mut consume: impl FnMut(Captures<'_>),
-    ) -> Result<(), Box<Diagnostic>> {
+        mut consume: impl FnMut(Captures<'_, str>),
+    ) -> Result<(), Diagnostic> {
         // SQL positions count characters. Keep the complete string for
         // left anchors and lookbehind even with a non-default start.
         let Some(mut start) = input
@@ -724,8 +389,8 @@ impl Pattern {
         let mut index = 0;
         while let Some(captures) = self.captures(input, start)? {
             let whole = captures.get(0).unwrap();
-            let empty = whole.is_empty();
-            start = whole.end;
+            let empty = whole.start() == whole.end();
+            start = whole.end();
             index += 1;
             if occurrence == 0 || occurrence == index {
                 consume(captures);
@@ -749,9 +414,8 @@ pub fn regexp_matches(
     pattern: &str,
     flags: &str,
     set: bool,
-    collation: Option<sql_types::Oid>,
 ) -> Result<Vec<Vec<Option<String>>>, Diagnostic> {
-    let re = Pattern::compile(pattern, flags, collation).map_err(|e| *e)?;
+    let re = Pattern::compile(pattern, flags)?;
     if re.global && !set {
         let mut report = Diagnostic::error(
             SqlState::INVALID_PARAMETER_VALUE,
@@ -765,17 +429,17 @@ pub fn regexp_matches(
         let first = usize::from(group.len() > 1);
         results.push(
             (first..group.len())
-                .map(|i| group.get(i).map(|v| input[v].to_owned()))
+                .map(|i| group.get(i).map(|v| v.as_str().to_owned()))
                 .collect(),
         );
-    }).map_err(|e| *e)?;
+    })?;
     Ok(results)
 }
 
 /// A case-sensitive regexp with a leading absolute anchor can constrain
 /// a byte-sorted name index. Stop at the first variable-width component.
 pub fn regexp_prefix(pattern: &str) -> Option<(String, bool)> {
-    use fancy_regex::Assertion;
+    use fancy_regex::{Assertion, Expr};
     fn append(node: &Expr, prefix: &mut String) -> bool {
         match node {
             Expr::Empty => true,
@@ -797,9 +461,7 @@ pub fn regexp_prefix(pattern: &str) -> Option<(String, bool)> {
             _ => false,
         }
     }
-    let (options, body) = Options::parse(pattern, "").ok()?;
-    if options.insensitive || options.expanded || options.multiline { return None; }
-    let tree = Expr::parse_tree(&translate(body, options, false).ok()?).ok()?;
+    let tree = Expr::parse_tree(&translate(pattern).ok()?).ok()?;
     let Expr::Concat(parts) = &tree.expr else {
         return None;
     };
@@ -856,31 +518,31 @@ fn flags(call: &FunctionCall<'_>, index: usize) -> Result<String, FunctionError>
     }
 }
 
-fn compile(source: &str, flags: &str, name: &str, collation: Option<sql_types::Oid>) -> Result<Pattern, Box<Diagnostic>> {
-    let pattern = Pattern::compile(source, flags, collation)?;
+fn compile(source: &str, flags: &str, name: &str) -> Result<Pattern, Diagnostic> {
+    let pattern = Pattern::compile(source, flags)?;
     if pattern.global {
         return Err(Diagnostic::error(
             SqlState::INVALID_PARAMETER_VALUE,
             format!("{name}() does not support the \"global\" option"),
-        ).into());
+        ));
     }
     Ok(pattern)
 }
 
 pub(crate) fn regexp_like(call: &FunctionCall<'_>) -> Result<ScalarValue, FunctionError> {
-    let pattern = compile(&call.text(1)?, &flags(call, 2)?, "regexp_like", call.input_collation()).map_err(FunctionError::Function)?;
+    let pattern = compile(&call.text(1)?, &flags(call, 2)?, "regexp_like").map_err(report)?;
     Ok(ScalarValue::boolean(
-        pattern.is_match(&call.text(0)?).map_err(FunctionError::Function)?,
+        pattern.is_match(&call.text(0)?).map_err(report)?,
     ))
 }
 
 pub(crate) fn regexp_count(call: &FunctionCall<'_>) -> Result<ScalarValue, FunctionError> {
     let start = number(call, 2, "start", 1, 1..)?;
-    let pattern = compile(&call.text(1)?, &flags(call, 3)?, "regexp_count", call.input_collation()).map_err(FunctionError::Function)?;
+    let pattern = compile(&call.text(1)?, &flags(call, 3)?, "regexp_count").map_err(report)?;
     let mut count = 0;
     pattern
         .visit(&call.text(0)?, start, 0, |_| count += 1)
-        .map_err(FunctionError::Function)?;
+        .map_err(report)?;
     Ok(ScalarValue::bigint(count))
 }
 
@@ -896,14 +558,14 @@ pub(crate) fn regexp_search(call: &FunctionCall<'_>) -> Result<ScalarValue, Func
     } else {
         "regexp_substr"
     };
-    let pattern = compile(&call.text(1)?, &flags(call, option)?, name, call.input_collation()).map_err(FunctionError::Function)?;
+    let pattern = compile(&call.text(1)?, &flags(call, option)?, name).map_err(report)?;
     let input = call.text(0)?;
     let mut matched = None;
     pattern
         .visit(&input, start, occurrence, |c| {
-            matched = c.get(group)
+            matched = c.get(group).map(|m| m.range())
         })
-        .map_err(FunctionError::Function)?;
+        .map_err(report)?;
     match matched {
         Some(range) if position => {
             let byte = if end { range.end } else { range.start };
@@ -917,38 +579,13 @@ pub(crate) fn regexp_search(call: &FunctionCall<'_>) -> Result<ScalarValue, Func
     }
 }
 
-pub(crate) fn regexp_match(call: &FunctionCall<'_>) -> Result<ScalarValue, FunctionError> {
-    let groups = regexp_matches(&call.text(0)?, &call.text(1)?, &flags(call, 2)?, false, call.input_collation()).map_err(report)?;
-    match groups.into_iter().next() {
-        Some(parts) => call.text_result(&sql_types::postgres::Array::vector(1, parts).to_string()),
-        None => Ok(ScalarValue::NULL),
-    }
-}
-
-pub(crate) fn regexp_replace(call: &FunctionCall<'_>) -> Result<ScalarValue, FunctionError> {
-    let flags = flags(call, 3)?;
-    let re = Pattern::compile(&call.text(1)?, &flags, call.input_collation()).map_err(|mut error| {
-        if flags.as_bytes().first().is_some_and(u8::is_ascii_digit) {
-            error.hint = Some("If you meant to use regexp_replace() with a start parameter, cast the fourth argument to integer explicitly.".into());
-        }
-        FunctionError::Function(error)
-    })?;
-    let input = call.value(0)?;
-    if input.is_native_text() {
-        let raw = input.as_bytes()?.ok_or(FunctionError::InvalidProgram)?;
-        return super::extended::replace_native_text(raw, &re, &call.text(2)?).map_err(FunctionError::Function);
-    }
-    let result = super::extended::replace_matches(&call.text(0)?, &re, &call.text(2)?, 1, usize::from(!re.global)).map_err(FunctionError::Function)?;
-    call.text_result(&result)
-}
-
 pub(crate) fn replace_at(call: &FunctionCall<'_>) -> Result<ScalarValue, FunctionError> {
     let start = number(call, 3, "start", 1, 1..)?;
     let occurrence = number(call, 4, "n", 1, 0..)?;
-    let re = Pattern::compile(&call.text(1)?, &flags(call, 5)?, call.input_collation()).map_err(FunctionError::Function)?;
+    let re = Pattern::compile(&call.text(1)?, &flags(call, 5)?).map_err(report)?;
     let result =
         super::extended::replace_matches(&call.text(0)?, &re, &call.text(2)?, start, occurrence)
-            .map_err(FunctionError::Function)?;
+            .map_err(report)?;
     call.text_result(&result)
 }
 
@@ -957,35 +594,34 @@ pub fn regexp_split(
     pattern: &str,
     flags: &str,
     table: bool,
-    collation: Option<sql_types::Oid>,
 ) -> Result<Vec<String>, Diagnostic> {
     let name = if table {
         "regexp_split_to_table"
     } else {
         "regexp_split_to_array"
     };
-    let re = compile(pattern, flags, name, collation).map_err(|e| *e)?;
+    let re = compile(pattern, flags, name)?;
     let mut parts = Vec::new();
     let mut end = 0;
     re.visit(input, 1, 0, |captures| {
         let delimiter = captures.get(0).unwrap();
         // Ignore zero-width delimiters at the edges or immediately after
         // the preceding delimiter. Non-empty delimiters keep empty fields.
-        if delimiter.start == delimiter.end
-            && (delimiter.start == end || delimiter.start == input.len())
+        if delimiter.start() == delimiter.end()
+            && (delimiter.start() == end || delimiter.start() == input.len())
         {
             return;
         }
-        parts.push(input[end..delimiter.start].to_owned());
-        end = delimiter.end;
-    }).map_err(|e| *e)?;
+        parts.push(input[end..delimiter.start()].to_owned());
+        end = delimiter.end();
+    })?;
     parts.push(input[end..].to_owned());
     Ok(parts)
 }
 
 pub(crate) fn split_array(call: &FunctionCall<'_>) -> Result<ScalarValue, FunctionError> {
     let parts =
-        regexp_split(&call.text(0)?, &call.text(1)?, &flags(call, 2)?, false, call.input_collation()).map_err(report)?;
+        regexp_split(&call.text(0)?, &call.text(1)?, &flags(call, 2)?, false).map_err(report)?;
     let array = sql_types::postgres::Array::vector(1, parts.into_iter().map(Some).collect());
     call.text_result(&array.to_string())
 }
@@ -1081,11 +717,11 @@ pub(crate) fn similar_substring(call: &FunctionCall<'_>) -> Result<ScalarValue, 
 
 fn similar_extract(call: &FunctionCall<'_>) -> Result<ScalarValue, FunctionError> {
     let source = similar_pattern(&call.text(1)?, &call.text(2)?)?;
-    let re = Pattern::compile(&source, "", call.input_collation()).map_err(FunctionError::Function)?;
+    let re = Pattern::compile(&source, "").map_err(report)?;
     let input = call.text(0)?;
     let found = re
         .captures(&input, 0)
-        .map_err(FunctionError::Function)?
+        .map_err(report)?
         .and_then(|c| c.get(usize::from(c.len() > 1)));
-    found.map_or(Ok(ScalarValue::NULL), |m| call.text_result(&input[m]))
+    found.map_or(Ok(ScalarValue::NULL), |m| call.text_result(m.as_str()))
 }

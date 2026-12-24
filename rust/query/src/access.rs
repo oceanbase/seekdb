@@ -27,7 +27,7 @@ impl crate::Predicate {
             Self::Compare { operator, .. } | Self::Membership { operator, .. } => match *operator {
                 UserComparison(id) | NamedComparison { procedure: id, .. } => [id, Oid::INVALID, Oid::INVALID],
                 HashedMembership { comparison, equality, hash } => [comparison, equality, hash],
-                Catalog(_) | Native(_) => [Oid::INVALID; 3],
+                Catalog(_) | Native(_) | BooleanTest => [Oid::INVALID; 3],
             },
             _ => [Oid::INVALID; 3],
         };

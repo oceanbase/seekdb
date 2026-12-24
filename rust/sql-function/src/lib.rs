@@ -32,7 +32,7 @@ pub use builtins::cast::{bytea_output, literal_output};
 pub use builtins::aggregate::{AggregateInfo, AggregateState, WindowInfo};
 pub use builtins::Moments;
 pub use context::{
-    with_relation_context, with_standalone_context, ExecutionControl, ExecutionServices,
+    with_input_context, with_relation_context, with_standalone_context, ExecutionControl, ExecutionServices,
     FunctionContext, SetContext, DEFAULT_MEMORY_BUDGET_BYTES,
 };
 pub use error::{ExecutionInterruption, FunctionError};
@@ -44,7 +44,7 @@ pub mod conversion {
     pub use crate::builtins::timestamp_input::{timestamp_literal, validate_timestamp};
     pub use crate::builtins::encoding::{decode_bytes, encode_text};
     pub use crate::builtins::bits::check_bit_length;
-    pub use crate::builtins::cast::{cast_integer, convert_value, input_value, postgres_input, postgres_text, validate_array_syntax, validate_date};
+    pub use crate::builtins::cast::{cast_integer, convert_value, input_value, postgres_input, postgres_text, validate_array_syntax, validate_date, validate_time};
 }
 
 #[cfg(any(test, feature = "test-support"))]
@@ -59,4 +59,4 @@ pub use builtins::range_bound::RangeBound;
 pub use builtins::timestamp_ops::timestamp_series;
 pub use builtins::like::match_like;
 pub use builtins::regexp::{regexp_matches, regexp_prefix, regexp_split};
-pub use builtins::extended::{interval, make_interval};
+pub use builtins::extended::{interval, make_interval, regexp_replace, replace_native_text};

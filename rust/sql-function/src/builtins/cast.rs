@@ -145,6 +145,12 @@ pub(super) fn text(value: String) -> ScalarValue {
     ScalarValue::text(value.into_bytes().into(), TextCollation::C).expect("Rust strings are UTF-8")
 }
 
+pub fn validate_time(value: &str, target: Oid) -> Result<(), FunctionError> {
+    // As with relative dates, validation must not read the transaction clock.
+    if super::clock::is_now(value.trim()) { return Ok(()); }
+    postgres_input(value.to_owned(), target, -1).map(|_| ())
+}
+
 pub fn validate_date(value: &str, order: sql_types::postgres::DateOrder) -> Result<(), FunctionError> {
     let literal = temporal_fields(value);
     // Relative keywords require a transaction clock. Resolve them on execution.
@@ -698,21 +704,27 @@ fn convert_representation(
             let east = if target == Oid::TIME_WITH_TIME_ZONE {
                 Some(context.map(|ctx| ctx.services.current_time_offset()).transpose()?.unwrap_or(0))
             } else { None };
-            let mut clock = super::clock::parse(&input, east).map_err(|why| {
-                use sql_error::SqlState;
-                let (state, message) = match why {
-                    TimeError::Displacement => (SqlState::INVALID_TIME_ZONE_DISPLACEMENT_VALUE,
-                        format!(r#"time zone displacement out of range: "{input}""#)),
-                    TimeError::UnknownZone(name) => (SqlState::INVALID_PARAMETER_VALUE,
-                        format!(r#"time zone "{name}" not recognized"#)),
-                    TimeError::Syntax => (SqlState::INVALID_DATETIME_FORMAT,
-                        format!(r#"invalid input syntax for type {}: "{input}""#,
-                            if target == Oid::TIME { "time" } else { target.display_name() })),
-                    TimeError::Range => (SqlState::DATETIME_FIELD_OVERFLOW,
-                        format!(r#"date/time field value out of range: "{input}""#)),
-                };
-                FunctionError::Function(Box::new(sql_error::Diagnostic::error(state, message)))
-            })?;
+            let relative = context.map(|ctx| super::clock::relative_time(input.trim(), target, ctx.services))
+                .transpose()?.flatten();
+            let mut clock = if let Some(micros) = relative {
+                sql_types::postgres::time::Time { micros, east }
+            } else {
+                super::clock::parse(&input, east).map_err(|why| {
+                    use sql_error::SqlState;
+                    let (state, message) = match why {
+                        TimeError::Displacement => (SqlState::INVALID_TIME_ZONE_DISPLACEMENT_VALUE,
+                            format!(r#"time zone displacement out of range: "{input}""#)),
+                        TimeError::UnknownZone(name) => (SqlState::INVALID_PARAMETER_VALUE,
+                            format!(r#"time zone "{name}" not recognized"#)),
+                        TimeError::Syntax => (SqlState::INVALID_DATETIME_FORMAT,
+                            format!(r#"invalid input syntax for type {}: "{input}""#,
+                                if target == Oid::TIME { "time" } else { target.display_name() })),
+                        TimeError::Range => (SqlState::DATETIME_FIELD_OVERFLOW,
+                            format!(r#"date/time field value out of range: "{input}""#)),
+                    };
+                    FunctionError::Function(Box::new(sql_error::Diagnostic::error(state, message)))
+                })?
+            };
             clock.round_to(result.typmod());
             Ok(text(clock.to_string()))
         }

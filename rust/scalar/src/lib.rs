@@ -40,7 +40,7 @@ pub use diagnostics::overflow_details;
 
 mod filter_constants;
 pub use filter_constants::{bind_filter_constants, startup_test};
-pub use sql_function::{interval, make_interval};
+pub use sql_function::{interval, regexp_replace, make_interval};
 
 /// Use the same key comparison when sorting and when eliminating adjacent
 /// duplicates. The serialized bytes of jsonb do not have its SQL ordering.
@@ -1385,14 +1385,14 @@ impl PhysicalExpr {
         }
         let set = match self.kind() {
             PhysicalExprKind::Call { function, arguments, .. } =>
-                function.row_function().map(|row| (row, arguments.as_ref(), function.input_collation())),
+                function.row_function().map(|function| (function, arguments.as_ref())),
             PhysicalExprKind::SessionCall { function, arguments, .. }
                 if function.returns_set() || !fields.is_empty() || !function.output_fields().is_empty()
                     || matches!(function, SessionFunction::JsonPopulate { scan: true, .. }) =>
-                Some((*function, arguments.as_slice(), None)),
+                Some((*function, arguments.as_slice())),
             _ => None,
         };
-        let Some((function, arguments, input_collation)) = set else {
+        let Some((function, arguments)) = set else {
             let value = self.evaluate_with_values(inputs, parameters, context)?;
             return Ok(Box::new(std::iter::once(Ok(vec![value]))));
         };
@@ -1408,7 +1408,7 @@ impl PhysicalExpr {
             let row = vec![ScalarValue::NULL; width];
             return Ok(Box::new(std::iter::once(Ok(row))));
         }
-        let rows = context.functions.services.call_set_in(function, &args, self.result_type(), sql_function::SetContext { fields, reserve, input_collation })?;
+        let rows = context.functions.services.call_set_in(function, &args, self.result_type(), sql_function::SetContext { fields, reserve })?;
         Ok(Box::new(rows.map(|row| row.map_err(Error::from))))
     }
 

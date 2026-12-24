@@ -378,7 +378,29 @@ impl Sampling {
 }
 
 impl Query<'_> {
-    fn singleton_source(&self) -> bool {
+    /// ORDER BY expressions can be the only aggregate targets of a query.
+    /// They still produce a group on empty input without GROUP BY.
+    pub fn has_aggregates(&self) -> bool {
+        self.projection.iter().any(|item| item.expression.contains_aggregate())
+            || self.order.iter().any(|key| key.expression.contains_aggregate())
+    }
+
+    /// PostgreSQL simplify_EXISTS_query: an ordinary GROUP BY preserves
+    /// emptiness. An OFFSET (including zero) fences simplification.
+    pub fn can_simplify_exists(&self) -> bool {
+        self.set.is_none() && self.having.is_empty() && self.lock.is_none() && !self.has_aggregates()
+            && self.grouping.as_ref().is_none_or(|g| !g.rollup && g.sets.is_empty() && !g.keys.is_empty())
+            && self.limit.as_ref().is_none_or(|limit| {
+                limit.offset.is_none() && limit.count.as_ref().is_none_or(|bound|
+                    matches!(bound.expression, Expr::Null | Expr::SignedInteger { value: 1.., .. }
+                        | Expr::UnsignedInteger { value: 1.., .. }))
+            })
+            && self.projection.iter().map(|item| &item.expression)
+                .chain(self.order.iter().map(|key| &key.expression))
+                .all(|e| !e.contains_window() && !e.contains_set_returning_call())
+    }
+
+    pub fn singleton_source(&self) -> bool {
         match self.relations.as_slice() {
             [] => true,
             [RangeTableEntry::Derived { query, .. }] => {

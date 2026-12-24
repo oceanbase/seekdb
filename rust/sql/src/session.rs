@@ -192,18 +192,27 @@ fn output_batch_size(plan: &ReadPlan, access: &Access<'_>) -> error::Result<NonZ
 pub(crate) type QueryRows = (Vec<crate::SelectColumn>, Vec<Vec<ScalarValue>>);
 
 /// Ordinary prepared statements rebind under current relation locks on
-/// every execution. Only parameter and result types survive across DDL.
+/// every execution. Keep types and the input context used to bind literals.
 /// Literal and generic point plans rebind by OID and catalog revision.
 #[derive(Clone)]
 pub struct PreparedMetadata {
     pub parameters: Vec<Option<SqlType>>,
     pub columns: Vec<crate::SelectColumn>,
+    // Rebinding under fresh relation locks must not reinterpret constants.
+    input: Option<Arc<prepared::PreparedInput>>,
     usage: Arc<prepared::PlanUsage>,
 }
 
 impl PreparedMetadata {
+    fn binding_parameters(&self) -> Parameters<'_> {
+        match &self.input {
+            Some(input) => Parameters::Bound(&self.parameters, input.as_ref()),
+            None => Parameters::Prepared(&self.parameters),
+        }
+    }
+
     pub fn new(parameters: Vec<Option<SqlType>>, columns: Vec<crate::SelectColumn>) -> Self {
-        Self { parameters, columns, usage: Arc::default() }
+        Self { parameters, columns, input: None, usage: Arc::default() }
     }
 }
 
@@ -236,7 +245,7 @@ fn execution_parameters<'a>(
     prepared: Option<(&'a PreparedMetadata, &'a [ScalarValue])>,
 ) -> (Parameters<'a>, &'a [ScalarValue]) {
     match prepared {
-        Some((metadata, values)) => (Parameters::Prepared(&metadata.parameters), values),
+        Some((metadata, values)) => (metadata.binding_parameters(), values),
         None => (Parameters::Simple, &[]),
     }
 }
@@ -538,6 +547,10 @@ impl Session {
     pub fn date_style(&self) -> &str {
         let Some(Setting::Text(style)) = self.settings.get(Key::DateStyle) else { unreachable!() };
         style
+    }
+
+    fn literal_input(&self) -> crate::temporal::Input {
+        crate::temporal::Input::new(&self.settings, self.transaction_timestamp)
     }
 
     fn compile_settings(&self) -> crate::CompileSettings {
@@ -860,7 +873,9 @@ impl Session {
                 slot.clone_from(hint);
             }
         }
-        Ok(Some(PreparedMetadata::new(parameters, columns)))
+        let mut metadata = PreparedMetadata::new(parameters, columns);
+        metadata.input = Some(Arc::new(prepared::PreparedInput::new(self)?));
+        Ok(Some(metadata))
     }
 
     /// Replaying a statement on the same committed view cannot resolve a
@@ -893,6 +908,7 @@ impl Session {
             commands: Some(&self.commands),
             settings: Some((self.config.as_ref(), self.execution_settings())),
             path: self.search_path(),
+            transaction_micros: Some(self.transaction_timestamp),
             statement_settings: None,
             bindings: Default::default(),
             common: &[], transition_tables: &[],
@@ -967,6 +983,7 @@ impl Session {
             return Ok(Reply::Empty);
         }
         if let Some((metadata, values)) = prepared {
+            metadata.revalidate_input(self)?;
             let count = parsed.parameter_count().map_err(|_| sql_error::invalid_parameters())?;
             if usize::from(count) != values.len() || metadata.parameters.len() != values.len() {
                 return Err(sql_error::invalid_parameters());
@@ -1163,7 +1180,7 @@ impl Session {
                 let parsed = statement.parse(settings)?;
                 match parsed.classify()? {
                     Statement::Select { query, explain: None } => {
-                        let types = Parameters::Prepared(&statement.metadata.parameters);
+                        let types = statement.metadata.binding_parameters();
                         if let Some(options) = explain {
                             let compile = |access: &Access<'_>| {
                                 let (plan, origins, choice) = prepared::plan(access, query, &statement.metadata, &values, true)?;
@@ -1467,6 +1484,7 @@ impl Session {
                 settings: Some((self.config.as_ref(), &self.settings)),
                 path: catalog::SearchPath::new(self.settings.search_path(), self.settings.current_user())
                     .with_temporary(self.temporary.get()),
+                transaction_micros: Some(self.transaction_timestamp),
                 statement_settings: None,
                 bindings: Default::default(),
                 common: &[], transition_tables: &[],
@@ -1536,6 +1554,7 @@ impl Session {
                 settings: Some((self.config.as_ref(), &self.settings)),
                 path: catalog::SearchPath::new(self.settings.search_path(), self.settings.current_user())
                     .with_temporary(self.temporary.get()),
+                transaction_micros: Some(self.transaction_timestamp),
                 statement_settings: None,
                 bindings: Default::default(),
                 common: &[], transition_tables: &[],

@@ -738,6 +738,21 @@ Ok(ScalarValue::bigint(i64::from(input.starts_with(prefix))))
                     Diagnostic::error(SqlState::DATETIME_FIELD_OVERFLOW, "interval out of range").into()
                 })
             }
+            (RegexpMatch, [input, pattern, flags @ ..]) => {
+                let flags = flags.first().map(text_arg).transpose()?.unwrap_or_default();
+                let groups = sql_function::regexp_matches(text_arg(input)?, text_arg(pattern)?, flags, false)?;
+                Ok(groups.into_iter().next().map_or(ScalarValue::NULL, scalar::text_array))
+            }
+            (RegexpReplace, [input, pattern, replacement, flags @ ..]) => {
+                let flags = flags.first().map(text_arg).transpose()?.unwrap_or_default();
+                if input.is_native_text() {
+                    let raw = input.as_bytes().map_err(scalar::Error::from)?.ok_or_else(sql_error::invalid_row)?;
+                    return sql_function::replace_native_text(raw, text_arg(pattern)?, text_arg(replacement)?, flags)
+                        .map_err(Into::into);
+                }
+                scalar::regexp_replace(text_arg(input)?, text_arg(pattern)?, text_arg(replacement)?, flags)
+                    .map(text).map_err(Into::into)
+            }
             (QuoteNullable | QuoteNullableAny, [value]) if value.is_null() => Ok(text("NULL")),
             (QuoteLiteral | QuoteLiteralAny | QuoteNullable | QuoteNullableAny, [value]) =>
                 Ok(text(quote_value(text_arg(value)?))),
@@ -1349,7 +1364,6 @@ impl Calls<'_> {
         &self,
         function: SessionFunction,
         arguments: &[ScalarValue],
-        input_collation: Option<Oid>,
     ) -> Result<Box<dyn Iterator<Item = Vec<ScalarValue>> + Send>, scalar::Error> {
         match (function, arguments) {
             (SessionFunction::JsonPopulate { mode, target, .. }, args) => {
@@ -1363,14 +1377,14 @@ impl Calls<'_> {
             (SessionFunction::RegexpSplitTable, [input, pattern, flags @ ..]) => {
                 let rows = (|| -> error::Result<_> {
                     let flags = flags.first().map(text_arg).transpose()?.unwrap_or_default();
-                    Ok(sql_function::regexp_split(text_arg(input)?, text_arg(pattern)?, flags, true, input_collation)?)
+                    Ok(sql_function::regexp_split(text_arg(input)?, text_arg(pattern)?, flags, true)?)
                 })().map_err(function_error)?;
                 Ok(Box::new(rows.into_iter().map(|value| vec![system_view::text(value)])))
             }
             (SessionFunction::RegexpMatches, [input, pattern, flags @ ..]) => {
                 let rows = (|| -> error::Result<_> {
                     let flags = flags.first().map(text_arg).transpose()?.unwrap_or_default();
-                    Ok(sql_function::regexp_matches(text_arg(input)?, text_arg(pattern)?, flags, true, input_collation)?)
+                    Ok(sql_function::regexp_matches(text_arg(input)?, text_arg(pattern)?, flags, true)?)
                 })().map_err(function_error)?;
                 Ok(Box::new(rows.into_iter().map(|group| vec![scalar::text_array(group)])))
             }
@@ -1565,19 +1579,16 @@ impl ExecutionServices for Calls<'_> {
             let rows = self.invoke_routine_set(call, arguments, set).map_err(|e| self.service_failure(e))?;
             return Ok(Box::new(rows.into_iter().map(Ok)));
         }
+        self.call_set_typed(function, arguments, result)
+    }
+
+    fn call_set_typed(&self, function: SessionFunction, args: &[ScalarValue], result: &sql_types::SqlType)
+        -> Result<sql_function::SetRows, FunctionError> {
         if let SessionFunction::JsonPopulate { mode, target, .. } = function {
-            let rows = self.populate_rows(target, mode, arguments, Some(result)).map_err(|e| self.service_failure(e))?;
+            let rows = self.populate_rows(target, mode, args, Some(result)).map_err(|e| self.service_failure(e))?;
             return Ok(Box::new(rows.into_iter().map(Ok)));
         }
-        if let SessionFunction::NumericSeries = function {
-            return sql_function::numeric_series(arguments);
-        }
-        if let SessionFunction::TimestampSeries { zoned } = function {
-            let clock = zoned.then(|| Box::new(self.clock.clone()) as Box<dyn values::TimestampTimeZone>);
-            return sql_function::timestamp_series(arguments, clock);
-        }
-        let rows = self.invoke_set(function, arguments, set.input_collation).map_err(|error| self.service_failure(error.into()))?;
-        Ok(Box::new(rows.map(Ok)))
+        self.call_set(function, args)
     }
 
     fn composite_types(&self, oid: Oid) -> Result<Vec<sql_types::SqlType>, FunctionError> {
@@ -1586,16 +1597,21 @@ impl ExecutionServices for Calls<'_> {
         Ok(fields.into_iter().map(|(_, ty)| ty).collect())
     }
 
+    fn call_set(&self, function: SessionFunction, arguments: &[ScalarValue])
+        -> Result<sql_function::SetRows, FunctionError> {
+        if let SessionFunction::NumericSeries = function {
+            return sql_function::numeric_series(arguments);
+        }
+        if let SessionFunction::TimestampSeries { zoned } = function {
+            let clock = zoned.then(|| Box::new(self.clock.clone()) as Box<dyn values::TimestampTimeZone>);
+            return sql_function::timestamp_series(arguments, clock);
+        }
+        let rows = self.invoke_set(function, arguments).map_err(|error| self.service_failure(error.into()))?;
+        Ok(Box::new(rows.map(Ok)))
+    }
+
     fn transaction_micros(&self) -> Option<i64> {
         Some(self.session.transaction_timestamp)
-    }
-
-    fn current_time_offset(&self) -> Result<i32, FunctionError> {
-        self.transaction_zone_offset(&self.clock)
-    }
-
-    fn transaction_zone_offset(&self, zone: &dyn values::TimestampTimeZone) -> Result<i32, FunctionError> {
-        Ok(zone.offset_at_utc(self.session.transaction_timestamp.div_euclid(1_000_000))?)
     }
 
     fn date_order(&self) -> sql_types::postgres::DateOrder {

@@ -654,6 +654,12 @@ impl<'s, 'p> Resolver<'s, 'p> {
         Ok(None)
     }
 
+    /// Like PostgreSQL's NAMESPACEOID callback, a committed namespace
+    /// change invalidates search-path dependent analysis, even for a miss.
+    pub fn namespace_generation(self) -> Option<u64> {
+        self.reader.snapshot.cache_generation(crate::cache::NAMESPACE_GENERATION)
+    }
+
     pub fn current_schemas(self, implicit: bool) -> Result<Vec<String>> {
         let mut names = Vec::new();
         for name in self.path.relations("") {

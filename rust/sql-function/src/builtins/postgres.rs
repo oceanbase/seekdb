@@ -197,14 +197,15 @@ pub(crate) fn regex(call: &FunctionCall<'_>) -> Result<ScalarValue, Error> {
     let pattern = call.text(1)?;
     let cache = &call.info.pattern;
     let compiled;
+    let error = |e| Error::Function(Box::new(e));
     let regex = if let Some(re) = cache.get().filter(|re| re.source == pattern) {
         re
     } else {
-        compiled = super::regexp::Pattern::compile(&pattern, if insensitive { "i" } else { "" }, call.input_collation()).map_err(Error::Function)?;
+        compiled = super::regexp::Pattern::compile(&pattern, if insensitive { "i" } else { "" }).map_err(error)?;
         cache.get_or_init(|| compiled.clone());
         &compiled
     };
-    Ok(ScalarValue::boolean(regex.is_match(&input).map_err(Error::Function)? != negate))
+    Ok(ScalarValue::boolean(regex.is_match(&input).map_err(error)? != negate))
 }
 
 pub(crate) fn array(call: &FunctionCall<'_>) -> Result<ScalarValue, Error> {
@@ -240,6 +241,11 @@ pub(crate) fn array(call: &FunctionCall<'_>) -> Result<ScalarValue, Error> {
         let marker = if call.arguments().len() > 2 && !call.is_null(2)? {
             Some(call.text(2)?)
         } else { None };
+        let mut array = array;
+        if ty == Oid::DATE_ARRAY {
+            values::array::format_date_elements(&mut array, call.context().services.date_style())
+                .ok_or(Error::InvalidTemporal)?;
+        }
         let parts = array.elements.iter().filter_map(|item| item.as_deref().or(marker.as_deref()));
         return Ok(text(parts.collect::<Vec<_>>().join(&separator)));
     }

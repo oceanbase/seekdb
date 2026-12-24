@@ -74,6 +74,8 @@ slots	rounded
 {12:00:00.1}	{12:34:56.8}
 dates
 {07/02/2023,NULL}
+date_parts
+07/02/2023,-
 id	event_date	slot_time
 1	2024-05-06	00:00:00
 2	2024-05-06	09:30:15.68
@@ -103,3 +105,16 @@ ms	sec	midnight	part
 3120.000	3.120000	86400.000000	3.12
 leap_day	midnight	earlier
 2024-02-29	24:00:00	t
+leap_second
+00:01:00.5
+local_zone	relative_date	same_start
+1	2	t
+local_now	zoned_now
+t	t
+d	z	instant	same_local
+2024-02-01	10:00:00+08	2024-01-01 04:00:00+00	f
+id	d	z
+1	2024-02-01	10:00:00+08
+2	2024-02-01	10:00:00+08
+clocks	offsets
+1	1

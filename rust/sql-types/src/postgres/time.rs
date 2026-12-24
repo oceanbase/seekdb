@@ -95,23 +95,37 @@ impl Time {
     }
 
     pub fn parse(input: &str, default_east: Option<i32>) -> Result<Self, TimeError> {
+        let mut time = Self::parse_fields(input)?;
+        time.east = default_east.map(|offset| time.east.unwrap_or(offset));
+        Ok(time)
+    }
+
+    pub fn parse_wall(input: &str) -> Result<Self, TimeError> {
+        let time = Self::parse_fields(input)?;
+        if time.east.is_some() { return Err(TimeError::Syntax); }
+        Ok(time)
+    }
+
+    fn parse_fields(input: &str) -> Result<Self, TimeError> {
         let input = input.trim();
         let input = input.strip_prefix(['T', 't']).unwrap_or(input);
         let digits = input.bytes().take_while(u8::is_ascii_digit).count();
         if matches!(digits, 4 | 6) && !input[digits..].starts_with(':') {
             let seconds = if digits == 4 { "00" } else { &input[4..6] };
             let expanded = format!("{}:{}:{seconds}{}", &input[..2], &input[2..4], &input[digits..]);
-            return Self::decode(&expanded, default_east, false);
+            return Self::decode(&expanded, false);
         }
-        Self::decode(input, default_east, false)
+        Self::decode(input, false)
     }
 
     // AT TIME ZONE accepts interval offsets outside the text input range.
     pub fn from_storage(input: &str, with_zone: bool) -> Result<Self, TimeError> {
-        Self::decode(input, with_zone.then_some(0), true)
+        let mut time = Self::decode(input, true)?;
+        time.east = with_zone.then(|| time.east.unwrap_or(0));
+        Ok(time)
     }
 
-    fn decode(input: &str, default_east: Option<i32>, stored: bool) -> Result<Self, TimeError> {
+    fn decode(input: &str, stored: bool) -> Result<Self, TimeError> {
         let input = input.trim();
         let end = input
             .find(|c: char| !c.is_ascii_digit() && c != ':' && c != '.')
@@ -156,7 +170,7 @@ impl Time {
                 };
             zone = zone[2..].trim();
         }
-        if hour > 24 || minute > 59 || second > 60 || (second == 60 && micros > 0) {
+        if hour > 24 || minute > 59 || second > 60 {
             return Err(TimeError::Range);
         }
         let micros = ((hour * 60 + minute) * 60 + second) * 1_000_000 + micros;
@@ -166,10 +180,7 @@ impl Time {
         let explicit = (!zone.is_empty())
             .then(|| offset(zone, stored))
             .transpose()?;
-        Ok(Self {
-            micros,
-            east: default_east.map(|east| explicit.unwrap_or(east)),
-        })
+        Ok(Self { micros, east: explicit })
     }
 }
 

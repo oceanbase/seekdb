@@ -51,7 +51,9 @@ pub(super) fn parse(input: &str, default_east: Option<i32>) -> Result<Time, Time
             TimeError::Syntax
         }
     })?;
-    let mut clock = Time::parse(wall.trim(), default_east)?;
+    // The trailing zone already supplied this field. Do not silently
+    // overwrite a displacement or abbreviation parsed in the clock.
+    let mut clock = Time::parse_wall(wall.trim())?;
     let east = if let Some(date) = date {
         let midnight = i64::from(date.days()) * 86_400;
         zone.offset_at_local(midnight + clock.micros / SECOND).map_err(|_| TimeError::Range)?
@@ -201,17 +203,24 @@ pub(crate) fn clock_zone(call: &FunctionCall<'_>) -> Result<ScalarValue, Functio
     call.text_result(&shifted.to_string())
 }
 
+pub(super) fn is_now(raw: &str) -> bool {
+    raw.eq_ignore_ascii_case("now")
+}
+
 pub(super) fn relative_time(
     raw: &str, target: Oid, services: &dyn crate::ExecutionServices,
 ) -> Result<Option<i64>, FunctionError> {
     const DAY: i64 = 86_400 * SECOND;
-    let offset = if raw.eq_ignore_ascii_case("now") { None }
+    let offset = if is_now(raw) { None }
         else if raw.eq_ignore_ascii_case("today") { Some(0) }
         else if raw.eq_ignore_ascii_case("tomorrow") { Some(1) }
         else if raw.eq_ignore_ascii_case("yesterday") { Some(-1) }
         else { return Ok(None) };
-    let Some(now) = services.transaction_micros() else { return Ok(None) };
+    let clock_only = matches!(target, Oid::TIME | Oid::TIME_WITH_TIME_ZONE);
+    if clock_only && offset.is_some() { return Ok(None); }
+    let now = services.transaction_micros().ok_or(FunctionError::MissingInput)?;
     let local = now + i64::from(services.current_time_offset()?) * SECOND;
+    if clock_only { return Ok(Some(local.rem_euclid(DAY))); }
     let day = local.div_euclid(DAY) + offset.unwrap_or(0);
     if target == Oid::DATE { return Ok(Some(day)); }
     let wall = if offset.is_some() { day * DAY } else { local };

@@ -92,6 +92,7 @@ impl Rows {
             statement: None, prepared: Some(&session.statements),
             cursors: Some(crate::session::cursor::View { sql: &session.activity.cursors, procedural: &session.portals }),
             commands: Some(&session.commands), common: &[], transition_tables: &[],
+            transaction_micros: Some(session.transaction_timestamp),
             statement_settings: Some(run.settings),
             settings: Some((session.config.as_ref(), settings)),
             path: session.path_for(settings),

@@ -122,6 +122,7 @@ impl Session {
             path,
             settings: Some((self.config.as_ref(), &settings)),
             reads: outer.reads,
+            transaction_micros: Some(self.transaction_timestamp),
             statement_settings: Some(&local),
             ..self.access_for(Some(tx), None)?
         };

@@ -886,7 +886,7 @@ pub(super) fn exchange_ranges(q: &mut Query<'_>, i: usize, join: usize, new_kind
 
 // Return the local expression only if the entire predicate is supplied
 // by the projected input. Refuse mixed scopes.
-fn expand_filter(p: &Predicate, sub: &Query<'_>, range: usize) -> Option<Predicate> {
+pub(super) fn expand_filter(p: &Predicate, sub: &Query<'_>, range: usize) -> Option<Predicate> {
     let mut filter = p.clone();
     let mut local = true;
     filter.substitute_columns(&mut |v, level| {

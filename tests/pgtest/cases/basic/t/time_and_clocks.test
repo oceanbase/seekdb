@@ -78,6 +78,7 @@ INSERT INTO time_slots VALUES (ARRAY[TIME '12:00:00.12']);
 DROP TABLE time_slots;
 SET DateStyle TO 'SQL, DMY';
 SELECT ARRAY[DATE '2023-02-07', NULL]::text AS dates;
+SELECT array_to_string(ARRAY[DATE '2023-02-07', NULL], ',', '-') AS date_parts;
 RESET DateStyle;
 SELECT id, event_date, slot_time FROM schedule_events WHERE id <= 3 ORDER BY id;
 SELECT id FROM schedule_events WHERE slot_time = TIME '24:00:00' AND id <= 3;
@@ -110,3 +111,35 @@ SELECT date_part('fortnight', time '12:00:00');
 SELECT ('{2024-02-29,infinity}'::date[])[1] AS leap_day,
        ('{04:05,24:00}'::time[])[2] AS midnight,
        '{0002-01-01 BC}'::date[] < '{0001-01-01 BC}'::date[] AS earlier;
+--error 22007
+SELECT TIMETZ '01:30:00-02 UTC';
+--error 22007
+SELECT TIME '12:01:23-02 UTC';
+--error 22007
+SELECT TIMETZ '2020-01-01 12:00:00+01 UTC';
+SELECT TIME '00:00:60.5' AS leap_second;
+BEGIN;
+SET LOCAL TIME ZONE 'Asia/Shanghai';
+SELECT CASE WHEN TIMETZ '10:00'=TIMETZ '10:00+08' THEN 1 ELSE 1/0 END AS local_zone,
+       CASE WHEN DATE 'today' IS NOT NULL THEN 2 ELSE 1/0 END AS relative_date,
+       COALESCE(TIMESTAMP 'now', (1/0)::text::timestamp)=LOCALTIMESTAMP AS same_start;
+SELECT TIME 'now'=LOCALTIME AS local_now, TIMETZ 'now'=CURRENT_TIME AS zoned_now;
+ROLLBACK;
+SET TIME ZONE 'Asia/Shanghai';
+SET datestyle = 'ISO, DMY';
+CREATE TEMP TABLE input_clock (id int, d date DEFAULT DATE '01/02/2024',
+    z timetz DEFAULT TIMETZ '10:00', t time DEFAULT TIME 'now', tz timetz DEFAULT TIMETZ 'now');
+PREPARE input_snapshot AS SELECT DATE '01/02/2024' AS d, TIMETZ '10:00' AS z,
+    TIMESTAMPTZ '2024-01-01 12:00' AS instant, TIME 'now'=LOCALTIME AS same_local;
+SET TIME ZONE 'UTC';
+SET datestyle = 'ISO, MDY';
+EXECUTE input_snapshot;
+INSERT INTO input_clock(id) VALUES(1);
+SET TIME ZONE 'Asia/Kathmandu';
+INSERT INTO input_clock(id) VALUES(2);
+SELECT id,d,z FROM input_clock ORDER BY id;
+SELECT count(DISTINCT t) AS clocks, count(DISTINCT tz) AS offsets FROM input_clock;
+DEALLOCATE input_snapshot;
+DROP TABLE input_clock;
+RESET timezone;
+RESET datestyle;

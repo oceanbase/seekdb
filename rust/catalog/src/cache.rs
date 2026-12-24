@@ -17,6 +17,8 @@ use std::hash::{DefaultHasher, Hash, Hasher};
 use std::sync::Mutex;
 
 const CAPACITY: usize = 2048;
+/// Invalidation-only keys must not collide with hashed tuple slots.
+pub(crate) const NAMESPACE_GENERATION: u16 = CAPACITY as u16;
 // Wide descriptors can borrow unused space from nearby slots. Keep the
 // same total payload bound without a global lock or counter.
 const SLOT_BYTES: usize = 32 * 1024;

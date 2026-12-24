@@ -201,15 +201,50 @@ fn conditional_planning_checks_reachable_constants_only() {
     let config = Config::open(&directory.path().join("etc/test.conf"), Default::default()).unwrap();
     let mut session = Session::new(instance.main, Arc::new(config), || false, 1);
     query(&mut session, "CREATE TABLE inputs(k int PRIMARY KEY, i int)").unwrap();
+    assert_eq!(
+        query(&mut session, "SELECT CASE WHEN EXISTS(SELECT 1 FROM inputs ORDER BY count(*))
+            AND NOT EXISTS(SELECT 1/0 FROM inputs LIMIT NULL::bigint) THEN 1 ELSE 0 END").unwrap(),
+        [vec![ScalarValue::integer(1)]]
+    );
     query(&mut session, "INSERT INTO inputs VALUES (1, 1)").unwrap();
+    query(&mut session, "CREATE TABLE missing_input (i int)").unwrap();
+    assert_eq!(
+        query(&mut session, "SELECT COALESCE(d.x, 1/0),
+            CASE WHEN d.x IS NOT NULL THEN 1 ELSE 1/0 END
+            FROM (SELECT k AS x FROM inputs) d LEFT JOIN missing_input ON false").unwrap(),
+        [vec![ScalarValue::integer(1); 2]]
+    );
+    assert!(query(&mut session, "SELECT 1 FROM inputs WHERE k IS NULL AND 1/0=1").unwrap().is_empty());
+    assert_eq!(
+        query(&mut session, "SELECT COALESCE(NOT NOT (i IS NULL),1/0=0) FROM inputs").unwrap(),
+        [vec![ScalarValue::boolean(false)]]
+    );
+    assert_eq!(
+        query(&mut session, "SELECT COALESCE(x,1/0), COALESCE(NULLIF(k,NULL),1/0),
+            CASE WHEN TIME 'now'=LOCALTIME AND TIMETZ 'now'=CURRENT_TIME THEN 1 ELSE 0 END
+            FROM (SELECT k, COALESCE(i,2) AS x FROM inputs) s").unwrap(),
+        [vec![ScalarValue::integer(1); 3]]
+    );
     assert_eq!(
         query(&mut session, "SELECT COALESCE(NULL, k, 1/0) FROM inputs").unwrap(),
         [vec![ScalarValue::integer(1)]]
     );
+    query(&mut session, "CREATE FUNCTION ident_int(int) RETURNS int IMMUTABLE LANGUAGE SQL AS 'SELECT $1'").unwrap();
+    assert_eq!(
+        query(&mut session, "SELECT CASE WHEN ident_int(1)=1 THEN i ELSE 1/0 END,
+            CASE WHEN false THEN (SELECT 1/0) ELSE i END, COALESCE(1,(SELECT 1/0)) FROM inputs").unwrap(),
+        [vec![ScalarValue::integer(1); 3]]
+    );
     for sql in [
+        "SELECT i FROM inputs WHERE i<0 AND 1/0=1",
+        "SELECT i FROM inputs WHERE 1/0=1 AND i<0",
+        "SELECT a.i FROM inputs a JOIN inputs b ON COALESCE(a.i,1/0)=b.i",
+        "SELECT 1/0 FROM inputs WHERE false",
         "SELECT COALESCE(i, 1/0) FROM inputs",
         "SELECT i > 100 AND 1/0 = 1 FROM inputs",
         "SELECT i IN (i, 1/0) FROM inputs",
+        "SELECT COALESCE(d.x, 1/0) FROM inputs LEFT JOIN (SELECT k AS x FROM inputs) d ON false",
+        "SELECT COALESCE((i=1) IS DISTINCT FROM true,1/0=0) FROM inputs",
     ] {
         let error = query(&mut session, sql).unwrap_err();
         assert_eq!(crate::into_diagnostic(error).unwrap().state,
@@ -231,4 +266,33 @@ fn conditional_planning_checks_reachable_constants_only() {
             assert_eq!(rows, [vec![value]]);
         }
     }
+}
+
+
+#[test]
+fn temporal_literals_survive_prepared_rebinding() {
+    let directory = tempfile::tempdir().unwrap();
+    let instance = Instance::open(directory.path()).unwrap();
+    let config = Config::open(&directory.path().join("etc/test.conf"), Default::default()).unwrap();
+    let mut session = Session::new(instance.main, Arc::new(config), || false, 1);
+    query(&mut session, "SET TIME ZONE 'Asia/Shanghai'").unwrap();
+    query(&mut session, "SET datestyle = 'ISO, DMY'").unwrap();
+    let sql = b"SELECT TIMETZ '10:00'=TIMETZ '10:00+08', DATE '31/01/2024'=DATE '2024-01-31'";
+    let prepared = session.describe_prepared(sql, &[]).unwrap().unwrap();
+    query(&mut session, "SET TIME ZONE 'UTC'").unwrap();
+    query(&mut session, "SET datestyle = 'ISO, MDY'").unwrap();
+    let mut rows = Vec::new();
+    session.query(sql, Some((&prepared, &[])), false, |_, batch, _| {
+        rows.extend(batch);
+        Ok(())
+    }).unwrap();
+    assert_eq!(rows, [vec![ScalarValue::boolean(true); 2]]);
+    query(&mut session, "SET search_path = pg_catalog").unwrap();
+    query(&mut session, "SET datestyle = 'ISO, DMY'").unwrap();
+    rows.clear();
+    session.query(sql, Some((&prepared, &[])), false, |_, batch, _| {
+        rows.extend(batch);
+        Ok(())
+    }).unwrap();
+    assert_eq!(rows, [vec![ScalarValue::boolean(false), ScalarValue::boolean(true)]]);
 }

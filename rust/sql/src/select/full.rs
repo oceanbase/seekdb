@@ -130,6 +130,16 @@ fn reducible(q: &Query<'_>, mut id: SourceId, a: &Input, b: &Input) -> bool {
     false
 }
 
+/// Only columns beneath a null-supplying join input can gain NULLs.
+pub(super) fn nulls_relation(q: &Query<'_>, relation: query::RelationIndex) -> bool {
+    q.sources.nodes.iter().any(|(_, node)| {
+        let Source::Join { left, right, kind, .. } = node else { return false };
+        let contains = |id| Input::collect(&q.sources, id).tables.contains(&relation);
+        (matches!(kind, JoinKind::Left | JoinKind::Full) && contains(*right))
+            || (matches!(kind, JoinKind::Right | JoinKind::Full) && contains(*left))
+    })
+}
+
 pub(super) fn rejects_nulls(q: &Query<'_>, id: SourceId, filter: &Predicate) -> bool {
     Input::collect(&q.sources, id).rejected_by(filter)
 }

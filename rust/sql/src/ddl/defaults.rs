@@ -86,7 +86,7 @@ fn bind(
     // A typed NULL suppresses an inherited default. DROP DEFAULT has no node.
     if let Some(node) = node.filter(|n| n.kind() != NodeKind::Null
         || column.sql_type.as_ref().is_some_and(|ty| ty.is_domain())) {
-        let lookup = Binder::simple(resolver);
+        let lookup = Binder::simple(resolver).with_temporal_input(context.temporal_converter);
         let ty = column.sql_type.clone().ok_or_else(sql_error::unsupported)?;
         let input = binding::bind_scalar_expression(node, context, &lookup, binding::ScalarUse::Default)?;
         let assigned = binding::assignment_expression(&lookup, input, ty)?;

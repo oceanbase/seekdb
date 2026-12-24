@@ -293,6 +293,9 @@ impl Writer<'_> {
         // layout or index change also revises its owning pg_class record.
         let tablet = T::DEF.tablet(self.read.db);
         let mut slots = vec![crate::cache::slot(tablet, &pk)];
+        if T::DEF.oid == Namespace::DEF.oid && before != after {
+            slots.push(crate::cache::NAMESPACE_GENERATION);
+        }
         for (index, k) in old.iter().chain(&new) {
             let secondary = T::DEF.secondary(self.read.db, *index)?;
             slots.push(crate::cache::slot(secondary, k));
