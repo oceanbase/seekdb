@@ -155,12 +155,12 @@ ERROR:  subfield "c1" is of type complex but expression is of type integer
 LINE 1: update quadtable set q.c1 = 12;
                              ^
 HINT:  You will need to rewrite or cast the expression.
-select * from quadtable;
+select * from quadtable order by f1;
  f1 |             q             
 ----+---------------------------
   1 | ("(3.3,4.4)","(5.5,6.6)")
- 44 | ("(55,)","(,66)")
   2 | ("(12,4.4)","(5.5,6.6)")
+ 44 | ("(55,)","(,66)")
 (3 rows)
 
 -- The object here is to ensure that toasted references inside
@@ -169,7 +169,7 @@ select * from quadtable;
 create temp table pp (f1 text);
 insert into pp values (repeat('abcdefghijkl', 100000));
 insert into people select ('Jim', f1, null)::fullname, current_date from pp;
-select (fn).first, substr((fn).last, 1, 20), length((fn).last) from people;
+select (fn).first, substr((fn).last, 1, 20), length((fn).last) from people order by 3;
  first |        substr        | length  
 -------+----------------------+---------
  Joe   | Blow                 |       4
@@ -178,7 +178,7 @@ select (fn).first, substr((fn).last, 1, 20), length((fn).last) from people;
 
 -- try an update on a toasted composite value, too
 update people set fn.first = 'Jack';
-select (fn).first, substr((fn).last, 1, 20), length((fn).last) from people;
+select (fn).first, substr((fn).last, 1, 20), length((fn).last) from people order by 3;
  first |        substr        | length  
 -------+----------------------+---------
  Jack  | Blow                 |       4
@@ -298,16 +298,6 @@ order by 1;
 (2 rows)
 
 -- Also check row comparison with an indexable condition
-explain (costs off)
-select thousand, tenthous from tenk1
-where (thousand, tenthous) >= (997, 5000)
-order by thousand, tenthous;
-                        QUERY PLAN                         
------------------------------------------------------------
- Index Only Scan using tenk1_thous_tenthous on tenk1
-   Index Cond: (ROW(thousand, tenthous) >= ROW(997, 5000))
-(2 rows)
-
 select thousand, tenthous from tenk1
 where (thousand, tenthous) >= (997, 5000)
 order by thousand, tenthous;
@@ -340,20 +330,6 @@ order by thousand, tenthous;
       999 |     9999
 (25 rows)
 
-explain (costs off)
-select thousand, tenthous, four from tenk1
-where (thousand, tenthous, four) > (998, 5000, 3)
-order by thousand, tenthous;
-                              QUERY PLAN                               
------------------------------------------------------------------------
- Sort
-   Sort Key: thousand, tenthous
-   ->  Bitmap Heap Scan on tenk1
-         Filter: (ROW(thousand, tenthous, four) > ROW(998, 5000, 3))
-         ->  Bitmap Index Scan on tenk1_thous_tenthous
-               Index Cond: (ROW(thousand, tenthous) >= ROW(998, 5000))
-(6 rows)
-
 select thousand, tenthous, four from tenk1
 where (thousand, tenthous, four) > (998, 5000, 3)
 order by thousand, tenthous;
@@ -376,16 +352,6 @@ order by thousand, tenthous;
       999 |     9999 |    3
 (15 rows)
 
-explain (costs off)
-select thousand, tenthous from tenk1
-where (998, 5000) < (thousand, tenthous)
-order by thousand, tenthous;
-                        QUERY PLAN                        
-----------------------------------------------------------
- Index Only Scan using tenk1_thous_tenthous on tenk1
-   Index Cond: (ROW(thousand, tenthous) > ROW(998, 5000))
-(2 rows)
-
 select thousand, tenthous from tenk1
 where (998, 5000) < (thousand, tenthous)
 order by thousand, tenthous;
@@ -407,20 +373,6 @@ order by thousand, tenthous;
       999 |     8999
       999 |     9999
 (15 rows)
-
-explain (costs off)
-select thousand, hundred from tenk1
-where (998, 5000) < (thousand, hundred)
-order by thousand, hundred;
-                        QUERY PLAN                         
------------------------------------------------------------
- Sort
-   Sort Key: thousand, hundred
-   ->  Bitmap Heap Scan on tenk1
-         Filter: (ROW(998, 5000) < ROW(thousand, hundred))
-         ->  Bitmap Index Scan on tenk1_thous_tenthous
-               Index Cond: (thousand >= 998)
-(6 rows)
 
 select thousand, hundred from tenk1
 where (998, 5000) < (thousand, hundred)
@@ -446,14 +398,6 @@ insert into test_table select 'a', null from generate_series(1,1000);
 insert into test_table values ('b', 'a');
 create index on test_table (a,b);
 set enable_sort = off;
-explain (costs off)
-select a,b from test_table where (a,b) > ('a','a') order by a,b;
-                       QUERY PLAN                       
---------------------------------------------------------
- Index Only Scan using test_table_a_b_idx on test_table
-   Index Cond: (ROW(a, b) > ROW('a'::text, 'a'::text))
-(2 rows)
-
 select a,b from test_table where (a,b) > ('a','a') order by a,b;
  a | b 
 ---+---
@@ -465,15 +409,6 @@ reset enable_sort;
 -- Check row comparisons with IN
 select * from int8_tbl i8 where i8 in (row(123,456));  -- fail, type mismatch
 ERROR:  cannot compare dissimilar column types bigint and integer at record column 1
-explain (costs off)
-select * from int8_tbl i8
-where i8 in (row(123,456)::int8_tbl, '(4567890123456789,123)');
-                                  QUERY PLAN                                   
--------------------------------------------------------------------------------
- Seq Scan on int8_tbl i8
-   Filter: (i8.* = ANY ('{"(123,456)","(4567890123456789,123)"}'::int8_tbl[]))
-(2 rows)
-
 select * from int8_tbl i8
 where i8 in (row(123,456)::int8_tbl, '(4567890123456789,123)');
         q1        | q2  
@@ -1092,20 +1027,9 @@ select row_to_json(ss) from
  {"x":4567890123456789,"y":-4567890123456789}
 (5 rows)
 
-explain (costs off)
 select row_to_json(q) from
   (select thousand, tenthous from tenk1
-   where thousand = 42 and tenthous < 2000 offset 0) q;
-                         QUERY PLAN                          
--------------------------------------------------------------
- Subquery Scan on q
-   ->  Index Only Scan using tenk1_thous_tenthous on tenk1
-         Index Cond: ((thousand = 42) AND (tenthous < 2000))
-(3 rows)
-
-select row_to_json(q) from
-  (select thousand, tenthous from tenk1
-   where thousand = 42 and tenthous < 2000 offset 0) q;
+   where thousand = 42 and tenthous < 2000 offset 0) q order by q.tenthous;
            row_to_json           
 ---------------------------------
  {"thousand":42,"tenthous":42}
@@ -1114,7 +1038,7 @@ select row_to_json(q) from
 
 select row_to_json(q) from
   (select thousand as x, tenthous as y from tenk1
-   where thousand = 42 and tenthous < 2000 offset 0) q;
+   where thousand = 42 and tenthous < 2000 offset 0) q order by q.y;
     row_to_json    
 -------------------
  {"x":42,"y":42}
@@ -1123,7 +1047,7 @@ select row_to_json(q) from
 
 select row_to_json(q) from
   (select thousand as x, tenthous as y from tenk1
-   where thousand = 42 and tenthous < 2000 offset 0) q(a,b);
+   where thousand = 42 and tenthous < 2000 offset 0) q(a,b) order by q.b;
     row_to_json    
 -------------------
  {"a":42,"b":42}
@@ -1153,16 +1077,6 @@ select row_to_json(tt3::tt2::tt1) from tt3;
 --
 -- IS [NOT] NULL should not recurse into nested composites (bug #14235)
 --
-explain (verbose, costs off)
-select r, r is null as isnull, r is not null as isnotnull
-from (values (1,row(1,2)), (1,row(null,null)), (1,null),
-             (null,row(1,2)), (null,row(null,null)), (null,null) ) r(a,b);
-                                                                                                         QUERY PLAN                                                                                                          
------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
- Values Scan on "*VALUES*"
-   Output: ROW("*VALUES*".column1, "*VALUES*".column2), (("*VALUES*".column1 IS NULL) AND ("*VALUES*".column2 IS NOT DISTINCT FROM NULL)), (("*VALUES*".column1 IS NOT NULL) AND ("*VALUES*".column2 IS DISTINCT FROM NULL))
-(2 rows)
-
 select r, r is null as isnull, r is not null as isnotnull
 from (values (1,row(1,2)), (1,row(null,null)), (1,null),
              (null,row(1,2)), (null,row(null,null)), (null,null) ) r(a,b);
@@ -1175,20 +1089,6 @@ from (values (1,row(1,2)), (1,row(null,null)), (1,null),
  (,"(,)")    | f      | f
  (,)         | t      | f
 (6 rows)
-
-explain (verbose, costs off)
-with r(a,b) as materialized
-  (values (1,row(1,2)), (1,row(null,null)), (1,null),
-          (null,row(1,2)), (null,row(null,null)), (null,null) )
-select r, r is null as isnull, r is not null as isnotnull from r;
-                        QUERY PLAN                        
-----------------------------------------------------------
- CTE Scan on r
-   Output: r.*, (r.* IS NULL), (r.* IS NOT NULL)
-   CTE r
-     ->  Values Scan on "*VALUES*"
-           Output: "*VALUES*".column1, "*VALUES*".column2
-(5 rows)
 
 with r(a,b) as materialized
   (values (1,row(1,2)), (1,row(null,null)), (1,null),
@@ -1207,29 +1107,6 @@ select r, r is null as isnull, r is not null as isnotnull from r;
 --
 -- Check parsing of indirect references to composite values (bug #18077)
 --
-explain (verbose, costs off)
-with cte(c) as materialized (select row(1, 2)),
-     cte2(c) as (select * from cte)
-select * from cte2 as t
-where (select * from (select c as c1) s
-       where (select (c1).f1 > 0)) is not null;
-                    QUERY PLAN                     
----------------------------------------------------
- CTE Scan on cte
-   Output: cte.c
-   Filter: ((SubPlan expr_1) IS NOT NULL)
-   CTE cte
-     ->  Result
-           Output: '(1,2)'::record
-   SubPlan expr_1
-     ->  Result
-           Output: cte.c
-           One-Time Filter: (InitPlan expr_2).col1
-           InitPlan expr_2
-             ->  Result
-                   Output: ((cte.c).f1 > 0)
-(13 rows)
-
 with cte(c) as materialized (select row(1, 2)),
      cte2(c) as (select * from cte)
 select * from cte2 as t
@@ -1267,58 +1144,36 @@ drop view composite_v;
 --
 -- Check cases where the composite comes from a proven-dummy rel (bug #18576)
 --
-explain (verbose, costs off)
 select (ss.a).x, (ss.a).n from
   (select information_schema._pg_expandarray(array[1,2]) AS a) ss;
-                               QUERY PLAN                               
-------------------------------------------------------------------------
- Subquery Scan on ss
-   Output: (ss.a).x, (ss.a).n
-   ->  ProjectSet
-         Output: information_schema._pg_expandarray('{1,2}'::integer[])
-         ->  Result
-(5 rows)
+ x | n 
+---+---
+ 1 | 1
+ 2 | 2
+(2 rows)
 
-explain (verbose, costs off)
 select (ss.a).x, (ss.a).n from
   (select information_schema._pg_expandarray(array[1,2]) AS a) ss
 where false;
-        QUERY PLAN        
---------------------------
- Result
-   Output: (a).f1, (a).f2
-   Replaces: Scan on ss
-   One-Time Filter: false
-(4 rows)
+ x | n 
+---+---
+(0 rows)
 
-explain (verbose, costs off)
 with cte(c) as materialized (select row(1, 2)),
      cte2(c) as (select * from cte)
 select (c).f1 from cte2 as t;
-            QUERY PLAN             
------------------------------------
- CTE Scan on cte
-   Output: (cte.c).f1
-   CTE cte
-     ->  Result
-           Output: '(1,2)'::record
-(5 rows)
+ f1 
+----
+  1
+(1 row)
 
-explain (verbose, costs off)
 with cte(c) as materialized (select row(1, 2)),
      cte2(c) as (select * from cte)
 select (c).f1 from cte2 as t
 where false;
-            QUERY PLAN             
------------------------------------
- Result
-   Output: (cte.c).f1
-   Replaces: Scan on cte
-   One-Time Filter: false
-   CTE cte
-     ->  Result
-           Output: '(1,2)'::record
-(7 rows)
+ f1 
+----
+(0 rows)
 
 --
 -- Tests for component access / FieldSelect

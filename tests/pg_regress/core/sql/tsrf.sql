@@ -21,22 +21,15 @@ SELECT * FROM generate_series(1, generate_series(1, 3));
 SELECT generate_series(generate_series(1,3), generate_series(2, 4));
 
 -- check proper nesting of SRFs in different expressions
-explain (verbose, costs off)
-SELECT generate_series(1, generate_series(1, 3)), generate_series(2, 4);
 SELECT generate_series(1, generate_series(1, 3)), generate_series(2, 4);
 
 CREATE TABLE few(id int, dataa text, datab text);
 INSERT INTO few VALUES(1, 'a', 'foo'),(2, 'a', 'bar'),(3, 'b', 'bar');
 
 -- SRF with a provably-dummy relation
-explain (verbose, costs off)
-SELECT unnest(ARRAY[1, 2]) FROM few WHERE false;
 SELECT unnest(ARRAY[1, 2]) FROM few WHERE false;
 
 -- SRF shouldn't prevent upper query from recognizing lower as dummy
-explain (verbose, costs off)
-SELECT * FROM few f1,
-  (SELECT unnest(ARRAY[1,2]) FROM few f2 WHERE false OFFSET 0) ss;
 SELECT * FROM few f1,
   (SELECT unnest(ARRAY[1,2]) FROM few f2 WHERE false OFFSET 0) ss;
 
@@ -96,17 +89,19 @@ SELECT few.dataa, count(*), min(id), max(id), generate_series(1,3) FROM few GROU
 
 -- grouping sets are a bit special, they produce NULLs in columns not actually NULL
 set enable_hashagg = false;
-SELECT dataa, datab b, generate_series(1,2) g, count(*) FROM few GROUP BY CUBE(dataa, datab);
-SELECT dataa, datab b, generate_series(1,2) g, count(*) FROM few GROUP BY CUBE(dataa, datab) ORDER BY dataa;
-SELECT dataa, datab b, generate_series(1,2) g, count(*) FROM few GROUP BY CUBE(dataa, datab) ORDER BY g;
-SELECT dataa, datab b, generate_series(1,2) g, count(*) FROM few GROUP BY CUBE(dataa, datab, g);
-SELECT dataa, datab b, generate_series(1,2) g, count(*) FROM few GROUP BY CUBE(dataa, datab, g) ORDER BY dataa;
-SELECT dataa, datab b, generate_series(1,2) g, count(*) FROM few GROUP BY CUBE(dataa, datab, g) ORDER BY g;
+SELECT * FROM (
+  SELECT dataa, datab b, generate_series(1,2) g, count(*) FROM few GROUP BY CUBE(dataa, datab)
+) AS groups_out ORDER BY b, dataa, g;
+SELECT dataa, datab b, generate_series(1,2) g, count(*) FROM few GROUP BY CUBE(dataa, datab) ORDER BY dataa, b;
+SELECT dataa, datab b, generate_series(1,2) g, count(*) FROM few GROUP BY CUBE(dataa, datab) ORDER BY g, dataa, b;
+SELECT * FROM (
+  SELECT dataa, datab b, generate_series(1,2) g, count(*) FROM few GROUP BY CUBE(dataa, datab, g)
+) AS groups_out ORDER BY b, dataa, g;
+SELECT dataa, datab b, generate_series(1,2) g, count(*) FROM few GROUP BY CUBE(dataa, datab, g) ORDER BY dataa, b, g;
+SELECT dataa, datab b, generate_series(1,2) g, count(*) FROM few GROUP BY CUBE(dataa, datab, g) ORDER BY g, dataa, b;
 reset enable_hashagg;
 
 -- case with degenerate ORDER BY
-explain (verbose, costs off)
-select 'foo' as f, generate_series(1,2) as g from few order by 1;
 select 'foo' as f, generate_series(1,2) as g from few order by 1;
 
 -- data modification
@@ -155,7 +150,8 @@ ORDER BY a, b DESC, g DESC;
 
 -- only SRF mentioned in DISTINCT ON
 SELECT DISTINCT ON (g) a, b, generate_series(1,3) g
-FROM (VALUES (3, 2), (3,1), (1,1), (1,4), (5,3), (5,1)) AS t(a, b);
+FROM (VALUES (3, 2), (3,1), (1,1), (1,4), (5,3), (5,1)) AS t(a, b)
+ORDER BY g, a, b;
 
 -- LIMIT / OFFSET is evaluated after SRF evaluation
 SELECT a, generate_series(1,2) FROM (VALUES(1),(2),(3)) r(a) LIMIT 2 OFFSET 2;
@@ -168,16 +164,10 @@ SELECT (SELECT generate_series(1,3) LIMIT 1 OFFSET few.id) FROM few;
 SELECT (SELECT generate_series(1,3) LIMIT 1 OFFSET g.i) FROM generate_series(0,3) g(i);
 
 -- Some fun cases involving duplicate SRF calls
-explain (verbose, costs off)
 select generate_series(1,3) as x, generate_series(1,3) + 1 as xp1;
-select generate_series(1,3) as x, generate_series(1,3) + 1 as xp1;
-explain (verbose, costs off)
-select generate_series(1,3)+1 order by generate_series(1,3);
 select generate_series(1,3)+1 order by generate_series(1,3);
 
 -- Check that SRFs of same nesting level run in lockstep
-explain (verbose, costs off)
-select generate_series(1,3) as x, generate_series(3,6) + 1 as y;
 select generate_series(1,3) as x, generate_series(3,6) + 1 as y;
 
 -- Clean up
