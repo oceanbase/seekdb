@@ -14,6 +14,7 @@
 
 mod alter_table;
 mod changes;
+mod conversion;
 pub use alter_table::AlterNotices;
 pub use changes::{append_column, retype_column, AttributeChange, ColumnAddition};
 

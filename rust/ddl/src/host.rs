@@ -13,7 +13,7 @@
 // limitations under the License.
 
 //! SQL services borrowed during a command. No host method owns a transaction.
-use crate::{notices::Notices, routine, table::batch, Command};
+use crate::{notices::Notices, routine, Command};
 use parser::{Node, TableReference};
 
 pub enum Outcome<T> {
@@ -65,38 +65,17 @@ pub trait Expressions {
     ) -> error::Result<T> {
         bind(self.access()?.resolver()?)
     }
-    fn validate_default(
-        &self,
-        value: &query::Expr,
-        ty: &sql_types::SqlType,
-        literal: bool,
-    ) -> error::Result<()>;
+    fn validate_default(&self, value: &query::Expr, ty: &sql_types::SqlType, literal: bool) -> error::Result<()>;
     fn validate_input(&self, value: String, ty: sql_types::Oid) -> error::Result<()>;
     fn table(&self, target: TableReference<'_>) -> error::Result<catalog::Relation> {
         self.access()?.table(target)
     }
-    fn serial_default(
-        &self,
-        column: &mut catalog_types::column_history::ColumnDefinition,
-        sequence: catalog::Oid,
-    ) -> error::Result<()>;
-    fn column_default(
-        &self,
-        resolver: catalog::Resolver<'_, '_>,
-        schema: &str,
-        column: &catalog_types::column_history::ColumnDefinition,
-        value: Option<&Node>,
-    ) -> error::Result<Option<Vec<u8>>>;
 }
 
 /// SQL owns query sources, executable plans and result streams.
 pub trait Queries<'sql, Q> {
     type Output;
-    fn analyze_view(
-        &self,
-        resolver: catalog::Resolver<'_, '_>,
-        query: Q,
-    ) -> error::Result<query::Query<'sql>>;
+    fn analyze_view(&self, resolver: catalog::Resolver<'_, '_>, query: Q) -> error::Result<query::Query<'sql>>;
     fn query_source(&self, node: &'sql Node, source: &'sql [u8]) -> Q;
     fn nested(&mut self, command: Command<'sql, Q>, notices: &mut Notices) -> error::Result<()>;
     fn policy_query<'a>(
@@ -158,16 +137,22 @@ pub trait Routines {
 pub trait StatementAccess {
     fn resolver(&self) -> error::Result<catalog::Resolver<'_, '_>>;
     fn table(&self, target: TableReference<'_>) -> error::Result<catalog::Relation>;
-    fn with_columns<T>(
+    fn with_evaluator<T>(&self, run: impl FnOnce(&dyn Evaluator) -> error::Result<T>) -> error::Result<T>;
+}
+
+/// Programs can borrow the function and security context of this statement.
+/// No transform can outlive the call to with_evaluator.
+pub trait Evaluator {
+    fn scalar(&self, value: &query::Expr) -> error::Result<values::ScalarValue>;
+    fn default_assignment(
         &self,
-        owner: catalog::TableName<'_>,
-        bind: impl FnOnce(&dyn batch::Binding) -> error::Result<T>,
-    ) -> error::Result<T>;
-    fn partition_bound(
+        value: &query::Expr,
+        target: sql_types::SqlType,
+    ) -> error::Result<row_store::RowTransform<'_>>;
+    fn row_assignment(
         &self,
-        schema: &str,
-        map: &catalog::partition::PartitionMap,
-        node: &Node,
-        slot: usize,
-    ) -> error::Result<catalog::partition::Datum>;
+        value: &query::Expr,
+        columns: &[u64],
+        target: sql_types::SqlType,
+    ) -> error::Result<row_store::RowTransform<'_>>;
 }

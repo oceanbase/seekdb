@@ -67,23 +67,6 @@ impl Expressions for Runtime<'_, '_> {
     fn validate_input(&self, value: String, ty: sql_types::Oid) -> error::Result<()> {
         crate::postgres_input(value, ty, -1).map(drop)
     }
-    fn serial_default(
-        &self,
-        column: &mut catalog_types::column_history::ColumnDefinition,
-        sequence: catalog::Oid,
-    ) -> error::Result<()> {
-        crate::column_defaults::serial(self.env.access()?.resolver()?, column, sequence, None).map(drop)
-    }
-    fn column_default(
-        &self,
-        resolver: catalog::Resolver<'_, '_>,
-        schema: &str,
-        column: &catalog_types::column_history::ColumnDefinition,
-        value: Option<&Node>,
-    ) -> error::Result<Option<Vec<u8>>> {
-        let context = self.binding(schema);
-        crate::column_defaults::current(resolver, context, column, value)
-    }
 }
 
 impl<'sql> Queries<'sql, crate::QuerySource<'sql>> for Runtime<'_, '_> {

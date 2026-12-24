@@ -19,8 +19,7 @@ use super::Alteration;
 use catalog_types::column_history::{
     ColumnDefinition, CompressionMethod, Identity, SequenceChanges, StorageStrategy,
 };
-use catalog_types::native_table::{ColumnLifetime, VersionedColumn, VersionedColumns};
-use sql_types::SqlType;
+use catalog_types::native_table::{ColumnLifetime, VersionedColumn};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Conversion {
@@ -105,65 +104,6 @@ impl<'a> Alteration<'a> {
             return Err(catalog::Error::InvalidCatalog.into());
         }
         self.layout_changed |= apply_type(column, next, preserve);
-        Ok(())
-    }
-
-    pub fn bind_conversion(
-        &mut self,
-        source: &VersionedColumns,
-        id: u64,
-        generation: impl FnOnce(&ColumnDefinition, SqlType) -> error::Result<Vec<u8>>,
-        bind: impl FnOnce(&ColumnDefinition, &SqlType) -> error::Result<query::Expr>,
-        default: impl FnOnce(&ColumnDefinition, SqlType) -> error::Result<Vec<u8>>,
-        compile: impl FnOnce(
-            query::Expr,
-            &ColumnDefinition,
-        ) -> error::Result<row_store::RowTransform<'a>>,
-    ) -> error::Result<()> {
-        let state = self
-            .type_changes
-            .get_mut(&id)
-            .ok_or(catalog::Error::InvalidCatalog)?;
-        match state {
-            Conversion::Preserve => return Ok(()),
-            Conversion::Bound => return Err(catalog::Error::InvalidCatalog.into()),
-            Conversion::Pending => {}
-        }
-        let old = &source
-            .columns
-            .iter()
-            .find(|c| c.definition.storage.id == id)
-            .ok_or(catalog::Error::InvalidCatalog)?
-            .definition;
-        let new = &mut self
-            .schema
-            .columns
-            .iter_mut()
-            .find(|c| c.definition.storage.id == id && c.lifetime.contains(self.schema.generation))
-            .ok_or(catalog::Error::InvalidCatalog)?
-            .definition;
-        let ty = new.sql_type.clone().ok_or(catalog::Error::InvalidCatalog)?;
-        let changed = old.sql_type != new.sql_type;
-        if new.generated && changed {
-            new.storage.current_default = generation(new, ty.clone())?;
-            self.regenerated.insert(id);
-        }
-        if !new.generated || !new.storage.virtual_only {
-            let expr = bind(new, &ty)?;
-            if !new.generated
-                && new.storage.has_current_default
-                && changed
-                && old.storage.current_default == new.storage.current_default
-            {
-                new.storage.current_default = default(old, ty.clone())?;
-            }
-            if !matches!(&expr, query::Expr::Column(query::ColumnRef::Column(v))
-                if v.identity == query::ColumnIdentity::Catalog(query::CatalogColumnId(id)) && v.column_type.sql_type == ty)
-            {
-                self.transforms.insert(id, compile(expr, new)?);
-            }
-        }
-        *state = Conversion::Bound;
         Ok(())
     }
 }

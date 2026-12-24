@@ -28,7 +28,6 @@ use sql_error::{Diagnostic, SqlState};
 
 mod diagnostic;
 mod options;
-pub use diagnostic::cast;
 
 pub(crate) fn prepare_key<'a>(
     runtime: &'a impl Expressions,
@@ -235,13 +234,25 @@ pub(crate) fn execute(
         Action::Attach(node) => (node, None),
         Action::Detach => return ddl.alter_partition(parent, target, |_| Ok(None)),
     };
-    let bind = |map: &PartitionMap| bind_bound(node, map, target.table, |item, i| access.partition_bound(parent.schema, map, item, i));
+    let bind = |map: &PartitionMap| {
+        bind_bound(node, map, target.table, |item, i| {
+            let lookup = binding::state::Binder::simple(resolver);
+            let context = runtime.binding(parent.schema);
+            let value = binding::bind_scalar_expression(item, context, &lookup, binding::ScalarUse::PartitionBound)?;
+            if matches!(value, query::Expr::Null) {
+                return Ok(Datum::Null);
+            }
+            let assigned = binding::assignment_expression(&lookup, value, map.key_type(i))
+                .map_err(|error| diagnostic::cast(error, map, i, item))?;
+            access.with_evaluator(|evaluator| Ok(Datum::from_value(&evaluator.scalar(&assigned)?)?))
+        })
+    };
     let result = if let Some((unlogged, options, partition, storage)) = create {
         ddl.create_partition(target, parent, unlogged, storage, bind, |schema, parent| {
             let mut bound = options::options(
                 target, schema, parent, options,
                 |check| crate::table::checks::prepare_check(runtime, target, resolver, check),
-                |column, value| runtime.column_default(resolver, target.schema, column, Some(value)),
+                |column, value| crate::table::defaults::current(runtime, resolver, target.schema, column, Some(value)),
                 |generated| crate::table::checks::prepare_generation(runtime, target, resolver, generated),
             )?;
             bound.partition = prepare_key(runtime, target, unlogged, partition)?;

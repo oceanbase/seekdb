@@ -236,9 +236,7 @@ pub(crate) fn execute(
         }
         [Cmd::Column(ColumnChange::Default(column, value))] => {
             return ddl.alter_default(owner, expected, text(column)?, |def| {
-                crate::table::batch::bind_default(def, owner.table, *value, || {
-                    binding.column_default(resolver, owner.schema, def, *value)
-                })
+                super::defaults::alter(binding, resolver, owner, def, *value)
             });
         }
         _ => {}
@@ -261,8 +259,8 @@ pub(crate) fn execute(
         })
         .collect();
     if !actions.commands.is_empty() {
-        access.with_columns(owner, |columns| {
-            crate::table::batch::plan(ddl, binding, columns, resolver, &relation, expected, actions, notices)
+        access.with_evaluator(|evaluator| {
+            crate::table::batch::plan(ddl, binding, evaluator, resolver, &relation, expected, actions, notices)
         }).map_err(|error| {
             if matches!(error.downcast_ref(), Some(catalog::Error::MultiplePrimaryKeys)) {
                 return sql_error::Diagnostic::error(

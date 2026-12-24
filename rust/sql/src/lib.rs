@@ -15,7 +15,6 @@
 //! SQL sessions, planning and execution over the storage engine.
 
 pub mod copy_files;
-mod column_defaults;
 mod diagnostic;
 mod point_read;
 

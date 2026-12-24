@@ -17,44 +17,14 @@
 use crate::table::alter::{AlterTable, AlterTableCmd as Cmd};
 use crate::command::ColumnChange;
 use crate::notices::Notices;
+use crate::host::{Evaluator, Expressions};
 use crate::{Alteration, Ddl};
-use catalog_types::column_history::ColumnDefinition;
-
-pub trait Binding {
-    fn addition_default(
-        &self,
-        attributes: &[parser::Node],
-        column: &mut ColumnDefinition,
-    ) -> error::Result<Option<row_store::RowTransform<'_>>>;
-    fn serial_default(
-        &self,
-        column: &mut ColumnDefinition,
-        sequence: catalog::Oid,
-    ) -> error::Result<Option<row_store::RowTransform<'_>>>;
-    fn current_default(
-        &self,
-        column: &ColumnDefinition,
-        value: Option<&parser::Node>,
-    ) -> error::Result<Option<Vec<u8>>>;
-    fn conversions<'a>(
-        &'a self,
-        source: catalog::ColumnTarget<'_>,
-        plan: &mut Alteration<'a>,
-        conversions: Vec<(u64, &parser::Node, bool)>,
-    ) -> error::Result<()>;
-    fn rebind(
-        &self,
-        name: catalog::TableName<'_>,
-        metadata: catalog_types::Table,
-        sql: &str,
-        usage: crate::ExpressionUse,
-    ) -> error::Result<query::Expr>;
-}
+use super::defaults::{self, identity_error};
 
 pub(crate) fn plan(
     ddl: &Ddl<'_, impl catalog_storage::SchemaChange>,
-    runtime: &impl crate::host::Expressions,
-    binding: &dyn Binding,
+    runtime: &impl Expressions,
+    evaluator: &dyn Evaluator,
     resolver: catalog::Resolver<'_, '_>,
     relation: &catalog::ResolvedRelation<'_, '_>,
     expected: catalog::RelationVersion,
@@ -336,13 +306,11 @@ pub(crate) fn plan(
                         }
                         _ => {}
                     }
-                    apply_column(ddl, locked, plan, resolver, binding, action, &mut edits, owner, if root { notices } else { &mut local_notices })?;
+                    apply_column(ddl, locked, plan, resolver, runtime, evaluator, action, &mut edits, owner, if root { notices } else { &mut local_notices })?;
                 }
             }
         }
-        if !edits.conversions.is_empty() {
-            binding.conversions(locked.target, plan, edits.conversions)?;
-        }
+        plan.bind_conversions(runtime, evaluator, resolver, owner, locked.target, edits.conversions)?;
         // Partition checks are projected from the parent by DDL.
         if root {
             for key in &edits.foreign_keys {
@@ -381,7 +349,9 @@ pub(crate) fn plan(
             for column in &mut metadata.columns {
                 column.generated |= generated.contains(&column.name.as_slice());
             }
-            binding.rebind(name, metadata, sql, usage).map_err(definition_error)
+            let parsed = crate::expressions::parse_stored(runtime, name.schema, sql)?;
+            crate::expressions::bind_row(runtime, name, resolver, metadata, parsed.root(), usage)
+                .map_err(definition_error)
         });
         if local {
             for command in &actions.commands {
@@ -414,7 +384,8 @@ fn apply_column<'a, 'eval>(
     locked: &crate::LockedTable<'_>,
     plan: &mut Alteration<'eval>,
     resolver: catalog::Resolver<'_, '_>,
-    binding: &'eval dyn Binding,
+    runtime: &impl Expressions,
+    evaluator: &'eval dyn Evaluator,
     change: ColumnChange<'a>,
     edits: &mut ColumnEdits<'a>,
     owner: catalog::TableName<'_>,
@@ -512,14 +483,16 @@ fn apply_column<'a, 'eval>(
             crate::table::definition::TableElements::bind(relname.as_bytes(), std::slice::from_ref(definition))?;
         let column = fields.columns.last_mut().ok_or_else(sql_error::unsupported)?;
         crate::types::resolve_column_declaration(resolver, target.data_type, target.attributes, column)?;
-        let mut per_row = binding.addition_default(target.attributes, column)?;
+        let mut per_row = defaults::addition(
+            runtime, resolver, owner.schema, column, target.attributes, evaluator,
+        )?;
         fields.validate_index_types()?;
         let mut column = fields.columns.pop().ok_or_else(sql_error::unsupported)?;
         let sequence = if fields.serials.is_empty() {
             None
         } else {
             let sequence = crate::table::columns::create_serial(ddl, owner, locked.target.unlogged(), &column)?;
-            per_row = binding.serial_default(&mut column, sequence)?;
+            per_row = defaults::serial(runtime, &mut column, sequence, Some(evaluator))?;
             Some(sequence)
         };
         edits.foreign_keys.extend(fields.foreign_keys);
@@ -639,56 +612,15 @@ fn apply_column<'a, 'eval>(
             }
             AttributeChange::Generation { replace: expression.is_some() }
         }
-        ColumnChange::Default(_, value) => AttributeChange::Default(bind_default(column, relname, value, || {
-            binding.current_default(column, value)
-        })?),
+        ColumnChange::Default(_, value) => AttributeChange::Default(
+            defaults::alter(runtime, resolver, owner, column, value)?
+        ),
         ColumnChange::Drop { .. }
         | ColumnChange::Primary { .. }
         | ColumnChange::Type { .. }
         | ColumnChange::Add { .. } => unreachable!(),
     };
     plan.alter_attribute(id, attribute)
-}
-
-fn identity_error(relname: &str, column_name: &[u8], dropping: bool) -> error::Error {
-    let mut report = sql_error::Diagnostic::error(
-        sql_error::SqlState::SYNTAX_ERROR,
-        format!(
-            r#"column "{}" of relation "{relname}" is an identity column"#,
-            String::from_utf8_lossy(column_name)
-        ),
-    );
-    if dropping {
-        report.hint = Some("Use ALTER TABLE ... ALTER COLUMN ... DROP IDENTITY instead.".into());
-    }
-    report.into()
-}
-
-pub(crate) fn bind_default(
-    column: &catalog_types::column_history::ColumnDefinition,
-    relname: &str,
-    value: Option<&parser::Node>,
-    bind: impl FnOnce() -> error::Result<Option<Vec<u8>>>,
-) -> error::Result<Option<Vec<u8>>> {
-    let column_name = &column.name;
-    if column.identity.is_some() {
-        return Err(identity_error(relname, column_name, value.is_none()));
-    }
-    if column.generated {
-        let mut report = sql_error::Diagnostic::error(
-            sql_error::SqlState::SYNTAX_ERROR,
-            format!(
-                r#"column "{}" of relation "{relname}" is a generated column"#,
-                String::from_utf8_lossy(column_name)
-            ),
-        );
-        let action = if value.is_some() { "SET" } else { "DROP" };
-        if !column.storage.virtual_only || value.is_some() {
-            report.hint = Some(format!("Use ALTER TABLE ... ALTER COLUMN ... {action} EXPRESSION instead."));
-        }
-        return Err(report.into());
-    }
-    bind()
 }
 
 fn bind_identity(

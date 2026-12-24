@@ -52,13 +52,11 @@ pub(super) use ::ddl::notices::Notices;
 use ::ddl::notices::relation_exists;
 
 mod access;
-mod column_changes;
 mod runtime;
 mod index;
 mod schema;
 mod detach;
 mod create_as;
-mod expressions;
 mod routine;
 mod sql_body;
 mod restricted;

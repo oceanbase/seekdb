@@ -327,6 +327,13 @@ impl Session {
                 }
             }
         }
+        let bind_assignment = |scope, node: &parser::Node, ty| {
+            let context = Session::compile_settings_for(env.settings()).binding(name.schema.as_bytes(), false);
+            binding::bind_row_expression(
+                node, scope, name.table.as_bytes(), context, &binding::state::Binder::simple(resolver),
+                query::RowExpressionKind::Assignment(ty),
+            )
+        };
         // Parameter defaults are analyzed without the routine's argument
         // namespace. Only the body can refer to other input parameters.
         let mut defaults = Vec::new();
@@ -338,9 +345,7 @@ impl Session {
                     version: std::num::NonZeroU64::MIN,
                     columns: Vec::new(),
                 };
-                defaults.push(env.bind_row_expression(
-                    name, resolver, scope, node, ddl::ExpressionUse::Assignment(ty.clone()),
-                )?);
+                defaults.push(bind_assignment(scope, node, ty.clone())?);
             } else if !defaults.is_empty() {
                 return Err(Diagnostic::error(SqlState::INVALID_FUNCTION_DEFINITION,
                     "input parameters after one with a default value must also have defaults").into());
@@ -429,8 +434,7 @@ impl Session {
                 }
                 return binding::assignment_expression(&binder, value, target.clone()).map(Some);
             }
-            env.bind_row_expression(name, resolver, scope.clone(), expr,
-                ddl::ExpressionUse::Assignment(target.clone())).map(Some)
+            bind_assignment(scope.clone(), expr, target.clone()).map(Some)
         };
         let mut notices = Vec::new();
         let mut assertions = Vec::new();
@@ -692,8 +696,7 @@ impl Session {
                                 "return type mismatch in function declared to return a composite type").into());
                         }
                         let values = fields.zip(attributes).map(|(field, (_, ty))| {
-                            env.bind_row_expression(name, resolver, scope.clone(), field,
-                                ddl::ExpressionUse::Assignment(ty))
+                            bind_assignment(scope.clone(), field, ty)
                         }).collect::<error::Result<Vec<_>>>()?;
                         query::Expr::Call {
                             function: query::Function::Record, return_type: result.clone(),
@@ -709,9 +712,7 @@ impl Session {
                         binding::bind_table_expression(expr, scope, name.table.as_bytes(), context, &binder)?
                     } else {
                         let expr = fields.next().ok_or_else(sql_error::unsupported)?;
-                        env.bind_row_expression(
-                            name, resolver, scope, expr, ddl::ExpressionUse::Assignment(result.clone()),
-                        )?
+                        bind_assignment(scope, expr, result.clone())?
                     }
                 }
             };

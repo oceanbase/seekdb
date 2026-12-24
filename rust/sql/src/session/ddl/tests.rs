@@ -12,6 +12,8 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+mod column_changes;
+
 use super::{Ddl, TxFailure};
 use crate::session::tests::{database, run_in, run_ddl, Instance};
 use catalog::ClusterCatalog;

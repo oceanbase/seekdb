@@ -24,7 +24,8 @@ pub(crate) mod options;
 pub(crate) mod constraint;
 pub(crate) mod relation;
 pub(crate) mod layout;
-pub mod batch;
+pub(crate) mod batch;
+pub(crate) mod defaults;
 pub(crate) mod columns;
 mod like;
 mod references;
@@ -169,7 +170,7 @@ pub(crate) fn create_table<'sql>(
             for (slot, attribute) in attributes.enumerate() {
                 if columns.serials.binary_search(&slot).is_ok() {
                     let sequence = crate::table::columns::create_serial(ddl, name, table.unlogged, &attribute.definition)?;
-                    runtime.serial_default(&mut attribute.definition, sequence)?;
+                    defaults::serial(runtime, &mut attribute.definition, sequence, None)?;
                     owners.push((sequence, (slot + 1) as i64));
                 }
             }
@@ -242,7 +243,7 @@ pub(crate) fn resolve_types(
         let def = bound.columns.iter_mut().find(|c| c.name == name.as_text()).ok_or(catalog::Error::MissingColumn)?;
         crate::types::resolve_column_declaration(resolver, column.data_type, column.attributes, def)?;
         if let Some(node) = column.attributes.iter().find(|n| n.kind() == parser::NodeKind::ColumnDefault) {
-            let value = runtime.column_default(resolver, schema, def, Some(node))?;
+            let value = defaults::current(runtime, resolver, schema, def, Some(node))?;
             def.storage.replace_default_expression(value);
         }
     }

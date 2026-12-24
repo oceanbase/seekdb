@@ -13,10 +13,8 @@
 // limitations under the License.
 
 //! A catalog snapshot and the SQL services that must use that same snapshot.
-use super::Session;
 use crate::session::environment::Environment;
-use catalog::partition::{Datum, PartitionMap};
-use ddl::{host::StatementAccess, table::batch};
+use ddl::host::StatementAccess;
 
 pub(super) struct Binding<'a> {
     pub env: &'a Environment<'a>,
@@ -32,41 +30,39 @@ impl StatementAccess for Binding<'_> {
         self.access.table(target)
     }
 
-    fn with_columns<T>(
+    fn with_evaluator<T>(
         &self,
-        owner: catalog::TableName<'_>,
-        bind: impl FnOnce(&dyn batch::Binding) -> error::Result<T>,
+        run: impl FnOnce(&dyn ddl::host::Evaluator) -> error::Result<T>,
     ) -> error::Result<T> {
-        let resolver = self.resolver()?;
         let functions = crate::session::functions::Calls::new(self.env.session, &self.access);
-        functions.evaluate(|eval| {
-            bind(&super::column_changes::Binding {
-                env: self.env,
-                resolver,
-                owner,
-                eval,
-            })
-        })
+        functions.evaluate(|context| run(&Evaluation(context)))
+    }
+}
+
+struct Evaluation<'a>(scalar::EvalContext<'a>);
+
+impl ddl::host::Evaluator for Evaluation<'_> {
+    fn scalar(&self, value: &query::Expr) -> error::Result<values::ScalarValue> {
+        let program = codegen::row_expression(value, &[]).map_err(|_| sql_error::unsupported())?;
+        Ok(program.evaluate_with_context(&[], self.0)?)
     }
 
-    fn partition_bound(
+    fn default_assignment(
         &self,
-        schema: &str,
-        map: &PartitionMap,
-        node: &parser::Node,
-        slot: usize,
-    ) -> error::Result<Datum> {
-        let lookup = binding::state::Binder::simple(self.resolver()?);
-        let context = Session::compile_settings_for(self.env.settings()).binding(schema.as_bytes(), false);
-        let value =
-            binding::bind_scalar_expression(node, context, &lookup, binding::ScalarUse::PartitionBound)?;
-        if matches!(value, query::Expr::Null) {
-            return Ok(Datum::Null);
-        }
-        let assigned = binding::assignment_expression(&lookup, value, map.key_type(slot))
-            .map_err(|err| ddl::partition::cast(err, map, slot, node))?;
-        let program = codegen::row_expression(&assigned, &[]).map_err(|_| sql_error::unsupported())?;
-        let functions = crate::session::functions::Calls::new(self.env.session, &self.access);
-        functions.evaluate(|eval| Ok(Datum::from_value(&program.evaluate_with_context(&[], eval)?)?))
+        value: &query::Expr,
+        target: sql_types::SqlType,
+    ) -> error::Result<row_store::RowTransform<'_>> {
+        let program = codegen::default_assignment(value, target).map_err(|_| sql_error::unsupported())?;
+        Ok(crate::row_transform(program, self.0))
+    }
+
+    fn row_assignment(
+        &self,
+        value: &query::Expr,
+        columns: &[u64],
+        target: sql_types::SqlType,
+    ) -> error::Result<row_store::RowTransform<'_>> {
+        let program = codegen::row_assignment(value, columns, target).map_err(|_| sql_error::unsupported())?;
+        Ok(crate::row_transform(program, self.0))
     }
 }

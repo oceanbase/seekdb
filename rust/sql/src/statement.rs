@@ -95,15 +95,6 @@ pub(crate) fn postgres_mode(settings: CompileSettings) -> parser::SqlMode {
     parser::SqlMode { plpgsql: false, no_backslash_escapes: settings.standard_conforming_strings }
 }
 
-pub(crate) fn parse_stored_expression(sql: &str, settings: CompileSettings) -> error::Result<Parsed> {
-    parser::parse(
-        sql.as_bytes(),
-        postgres_mode(settings),
-        ParseMode::Expression,
-        parser::StackBounds { low: 0, high: usize::MAX },
-    ).map_err(|_| sql_error::unsupported())
-}
-
 // Parser and binder spans are byte offsets in the trimmed statement.
 // PostgreSQL reports a one-based character position in the original SQL.
 fn character_position(source: &[u8], leading: usize, offset: usize) -> Option<usize> {
