@@ -21,7 +21,7 @@ use crate::routine::{support, trigger};
 use crate::table::alter_table;
 use crate::types::{cast, type_drop};
 use crate::view::{as_query, rule};
-use crate::{extension, index, opclass, partition, privileges, routine, schema, statistics, table, Ddl};
+use crate::{extension, index, opclass, privileges, routine, schema, statistics, table, Ddl};
 use catalog_storage::SchemaChange;
 
 impl<'sql> Command<'sql> {
@@ -93,13 +93,9 @@ impl<'sql> Command<'sql> {
                 register(runtime, created, action);
                 return Ok(outcome);
             }
-            CreatePartition { on_commit, storage, partition, options, unlogged, target, parent, bound } => {
-                let created = partition::execute(
-                    ddl, runtime, ddl.lookup_name(parent)?, table_name(target)?,
-                    partition::Action::Create { bound, unlogged, options, partition, storage: &storage },
-                    notices,
-                )?;
-                register(runtime, created, on_commit);
+            CreatePartition(partition) => {
+                let oid = partition.execute(ddl, runtime, notices)?;
+                register(runtime, Some(oid), partition.on_commit);
                 "CREATE TABLE"
             }
             Support(syntax) => ddl.resolve(|resolver| {

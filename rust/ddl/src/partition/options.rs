@@ -14,18 +14,20 @@
 
 //! PARTITION OF supplies options for existing parent columns, without
 //! declaring their types again. Bind defaults using the inherited type.
-use super::*;
+use crate::host::Execution;
+use catalog::{Resolver, TableName};
+use parser::Node;
+use sql_error::{Diagnostic, SqlState};
 use catalog_types::{change::NotNullName, native_table::VersionedColumns};
 use parser::NodeKind;
 
-pub fn options<'a>(
+pub(super) fn bind<'a>(
+    runtime: &'a impl Execution,
+    resolver: Resolver<'a, 'a>,
     target: TableName<'a>,
     schema: &mut VersionedColumns,
     parent: &VersionedColumns,
     options: &'a [Node],
-    bind_check: impl Fn(parser::CheckConstraintSyntax<'a>) -> error::Result<crate::CheckChange<'a>>,
-    bind_default: impl Fn(&catalog_types::column_history::ColumnDefinition, &Node) -> error::Result<Option<Vec<u8>>>,
-    bind_generation: impl FnOnce(Vec<(&'a [u8], &'a Node)>) -> Vec<crate::GeneratedColumn<'a>>,
 ) -> error::Result<crate::PartitionOptions<'a>> {
     let mut result = crate::PartitionOptions::default();
     let mut generated = Vec::new();
@@ -36,7 +38,7 @@ pub fn options<'a>(
             continue;
         }
         if let Some(check) = element.check_constraint() {
-            result.checks.push(bind_check(check)?);
+            result.checks.push(crate::table::checks::prepare_check(runtime, target, resolver, check)?);
             continue;
         }
         let attrs = element.partition_column_options().ok_or_else(sql_error::syntax)?;
@@ -71,7 +73,7 @@ pub fn options<'a>(
         crate::types::column_collation(attrs)?;
         for attr in attrs {
             if let Some(check) = attr.check_constraint() {
-                result.checks.push(bind_check(check)?);
+                result.checks.push(crate::table::checks::prepare_check(runtime, target, resolver, check)?);
                 continue;
             }
             match attr.kind() {
@@ -144,10 +146,10 @@ pub fn options<'a>(
                 parser::ColumnGeneration::None,
                 Some("default"),
             )?;
-            let expression = bind_default(column, value)?;
+            let expression = crate::table::defaults::current(runtime, resolver, target.schema, column, Some(value))?;
             column.storage.replace_default_expression(expression);
         }
     }
-    result.generated = bind_generation(generated);
+    result.generated = crate::table::checks::prepare_generation(runtime, target, resolver, generated);
     Ok(result)
 }

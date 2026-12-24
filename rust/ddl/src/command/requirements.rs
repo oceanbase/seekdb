@@ -109,7 +109,7 @@ impl<'sql> Command<'sql> {
             Sequence(sequence) if sequence.allowed_in_function() => {}
             Maintenance { vacuum: false, .. }
             | CreateTable(_)
-            | CreatePartition { .. }
+            | CreatePartition(_)
             | CreateIndex(_)
             | CreateAs(_)
             | CreateView { .. }
@@ -148,7 +148,7 @@ impl<'sql> Command<'sql> {
             Operation::Block(..) => return Ok(()),
             _ if self.plan_only() => return Ok(()),
             Operation::CreateAs(_) => Some("CREATE TABLE AS"),
-            Operation::CreateTable(_) | Operation::CreatePartition { .. } => Some("CREATE TABLE"),
+            Operation::CreateTable(_) | Operation::CreatePartition(_) => Some("CREATE TABLE"),
             Operation::DropRelations(drop) => drop.read_only_tag(),
             _ => None,
         };
@@ -185,8 +185,8 @@ impl<'sql> Command<'sql> {
                     name: op.name.table.as_text(),
                 })
             }
-            CreatePartition { target, .. }
-            | CreateView { target, .. } => Some(*target),
+            CreatePartition(partition) => Some(partition.target),
+            CreateView { target, .. } => Some(*target),
             Sequence(sequence) => sequence.creation_target(),
             CreateAs(command) => Some(command.target),
             _ => None,

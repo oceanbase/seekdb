@@ -74,16 +74,7 @@ pub(crate) enum Operation<'sql> {
         restart: bool,
         cascade: bool,
     },
-    CreatePartition {
-        on_commit: parser::OnCommit,
-        storage: Vec<catalog::RelationOption<'sql>>,
-        partition: Option<(&'sql Node, &'sql [Node])>,
-        options: &'sql [Node],
-        unlogged: bool,
-        target: TableReference<'sql>,
-        parent: TableReference<'sql>,
-        bound: &'sql Node,
-    },
+    CreatePartition(crate::partition::CreatePartition<'sql>),
     Comment(TableReference<'sql>, catalog::CommentTarget<'sql>, Option<&'sql str>),
     CommentFunction(parser::FunctionReference<'sql>, Option<&'sql str>),
     CommentDomain(TableReference<'sql>, Option<&'sql str>, Option<&'sql str>),
@@ -220,27 +211,7 @@ pub(crate) fn lower<'a>(node: &'a Node, source: &'a [u8]) -> error::Result<Optio
             let child = TableReference::from(child);
             alter::AlterTable::single(table, alter::AlterTableCmd::Partition { child, action })
         }
-        NodeKind::CreatePartition => {
-            let (child, parent, bound, unlogged, temporary, options) = node.create_partition().ok_or_else(sql_error::syntax)?;
-            check_column_overrides(options, "partitions")?;
-            let on_commit = node.on_commit();
-            if on_commit != parser::OnCommit::Default && !temporary
-                && !child.schema.is_some_and(|schema| schema.as_text() == b"pg_temp")
-            {
-                return Err(sql_error::Diagnostic::error(sql_error::SqlState::INVALID_TABLE_DEFINITION,
-                    "ON COMMIT can only be used on temporary tables").into());
-            }
-            Operation::CreatePartition {
-                on_commit,
-                storage: options::bind(node.partition_storage(), false, node.partition_by().is_some())?,
-                partition: node.partition_by(),
-                options,
-                unlogged,
-                target: create::table_target(child, temporary, unlogged)?,
-                parent: TableReference::from(parent),
-                bound,
-            }
-        }
+        NodeKind::CreatePartition => Operation::CreatePartition(crate::partition::CreatePartition::parse(node)?),
         NodeKind::CommentFunction => {
             let (function, text) = node.function_comment().ok_or_else(sql_error::syntax)?;
             let text = text.map(std::str::from_utf8).transpose().map_err(|_| sql_error::syntax())?;
@@ -321,7 +292,7 @@ pub(crate) fn lower<'a>(node: &'a Node, source: &'a [u8]) -> error::Result<Optio
         }
         NodeKind::CreateTypedTable => {
             let (table, ty, options) = node.create_typed_table().ok_or_else(sql_error::syntax)?;
-            check_column_overrides(options, "typed tables")?;
+            create::check_column_overrides(options, "typed tables")?;
             if options.iter().filter_map(Node::partition_column_options).flatten()
                 .any(|attr| attr.kind() == NodeKind::GeneratedColumn) {
                 return Err(sql_error::Diagnostic::error(sql_error::SqlState::FEATURE_NOT_SUPPORTED,
@@ -383,16 +354,11 @@ pub(crate) fn lower<'a>(node: &'a Node, source: &'a [u8]) -> error::Result<Optio
         }
         NodeKind::CreateTable => {
             let syntax = node.create_table().ok_or_else(sql_error::unsupported)?;
-            if syntax.on_commit != parser::OnCommit::Default && !syntax.temporary
-                && !syntax.name.schema.is_some_and(|schema| schema.as_text() == b"pg_temp")
-            {
-                return Err(sql_error::Diagnostic::error(sql_error::SqlState::INVALID_TABLE_DEFINITION,
-                    "ON COMMIT can only be used on temporary tables").into());
-            }
+            create::check_on_commit(&syntax.name, syntax.temporary, syntax.on_commit)?;
             if syntax.query.is_some() {
                 Operation::CreateAs(CreateAs::table(syntax, source)?)
             } else {
-                Operation::CreateTable(create::prepare(node)?)
+                Operation::CreateTable(create::prepare(node, syntax)?)
             }
         }
         NodeKind::AlterTable => alter::prepare(node)?,
@@ -499,16 +465,4 @@ pub(crate) fn lower<'a>(node: &'a Node, source: &'a [u8]) -> error::Result<Optio
         _ => return Ok(None),
     };
     Ok(Some(ddl))
-}
-
-fn check_column_overrides(options: &[Node], kind: &str) -> error::Result<()> {
-    if options.iter().filter_map(Node::partition_column_options)
-        .flatten().any(|attr| attr.kind() == NodeKind::IdentityColumn)
-    {
-        return Err(sql_error::Diagnostic::error(
-            sql_error::SqlState::FEATURE_NOT_SUPPORTED,
-            format!("identity columns are not supported on {kind}"),
-        ).into());
-    }
-    Ok(())
 }

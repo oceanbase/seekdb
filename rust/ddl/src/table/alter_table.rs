@@ -185,49 +185,7 @@ pub(crate) fn execute(
             return ddl.alter_inheritance(owner, expected, ddl.lookup_name(*parent)?, *detach);
         }
         [Cmd::Partition { child, action }] => {
-            use parser::PartitionAction;
-            use crate::partition::Action;
-            if !relation.is_partitioned_table() {
-                if relation.is_partitioned_index() && matches!(action, PartitionAction::Attach(_)) {
-                    return Err(catalog::Error::WrongRelationKind(owner.table.into(), "partitioned table").into());
-                }
-                return Err(catalog::Error::UnsupportedAlter {
-                    action: match action {
-                        PartitionAction::Attach(_) => "ATTACH PARTITION",
-                        PartitionAction::Finalize => "DETACH PARTITION ... FINALIZE",
-                        _ => "DETACH PARTITION",
-                    },
-                    relation: owner.table.into(),
-                    kind: if relation.is_partitioned_index() {
-                        "partitioned indexes"
-                    } else if relation.is_index() {
-                        "indexes"
-                    } else {
-                        "tables"
-                    },
-                }
-                .into());
-            }
-            let name = binding::declaration::table_name(*child)?;
-            let child = resolver.relation(name)?.ok_or_else(|| sql_error::missing_relation(name.table))?;
-            return crate::partition::execute(
-                ddl, binding,
-                owner,
-                child.name(),
-                match action {
-                    PartitionAction::Attach(bound) => Action::Attach(bound),
-                    PartitionAction::Detach => Action::Detach,
-                    PartitionAction::Finalize => return ddl.finish_detach(relation.oid(), child.oid()),
-                    PartitionAction::Concurrent => {
-                        return Err(sql_error::Diagnostic::error(
-                            sql_error::SqlState::ACTIVE_SQL_TRANSACTION,
-                            "ALTER TABLE ... DETACH CONCURRENTLY cannot run inside a transaction block",
-                        )
-                        .into())
-                    }
-                },
-                notices,
-            ).map(|_| ());
+            return crate::partition::alter(ddl, binding, &access, &relation, *child, *action);
         }
         [Cmd::Column(ColumnChange::Rename(from, to))] => {
             crate::types::check_column_name(to)?;

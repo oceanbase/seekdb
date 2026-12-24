@@ -13,7 +13,9 @@
 // limitations under the License.
 
 //! Translate catalog validation results back to the original bound syntax.
-use super::*;
+use catalog::{partition::{Conflict, Datum, PartitionMap}, Resolver};
+use parser::{Node, PartitionBoundSyntax};
+use sql_error::{Diagnostic, SqlState};
 
 pub(super) fn cast(error: error::Error, map: &PartitionMap, i: usize, item: &Node) -> error::Error {
     if !error

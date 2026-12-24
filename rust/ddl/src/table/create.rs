@@ -12,17 +12,32 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use parser::TableReference;
-use parser::Node;
+use parser::{Node, NodeKind, TableReference};
 
-fn create_table(node: &Node) -> Option<parser::CreateTableSyntax<'_>> {
-    let syntax = node.create_table()?;
-    if syntax.partition.is_some_and(|p| p.pg_partition_key().is_none())
-        || syntax.query.is_some()
-    {
-        return None;
+pub(crate) fn check_on_commit(
+    name: &parser::TableNameSyntax<'_>,
+    temporary: bool,
+    action: parser::OnCommit,
+) -> error::Result<()> {
+    if action != parser::OnCommit::Default && !temporary && !name.schema.is_some_and(|s| s.as_text() == b"pg_temp") {
+        return Err(sql_error::Diagnostic::error(
+            sql_error::SqlState::INVALID_TABLE_DEFINITION,
+            "ON COMMIT can only be used on temporary tables",
+        ).into());
     }
-    Some(syntax)
+    Ok(())
+}
+
+pub(crate) fn check_column_overrides(options: &[Node], kind: &str) -> error::Result<()> {
+    if options.iter().filter_map(Node::partition_column_options)
+        .flatten().any(|attr| attr.kind() == NodeKind::IdentityColumn)
+    {
+        return Err(sql_error::Diagnostic::error(
+            sql_error::SqlState::FEATURE_NOT_SUPPORTED,
+            format!("identity columns are not supported on {kind}"),
+        ).into());
+    }
+    Ok(())
 }
 
 pub(crate) struct CreateTable<'sql> {
@@ -62,22 +77,22 @@ pub(crate) fn table_target(
     })
 }
 
-pub(crate) fn prepare(node: &Node) -> error::Result<CreateTable<'_>> {
+pub(crate) fn prepare<'sql>(
+    node: &'sql Node,
+    syntax: parser::CreateTableSyntax<'sql>,
+) -> error::Result<CreateTable<'sql>> {
     if node.foreign_server().is_some() {
         return Err(sql_error::unsupported());
     }
-    let syntax = create_table(node).ok_or_else(sql_error::unsupported)?;
+    let partition = syntax.partition.map(|node| node.pg_partition_key().ok_or_else(sql_error::unsupported)).transpose()?;
     Ok(CreateTable {
         on_commit: syntax.on_commit,
         storage: crate::table::options::bind(syntax.storage, false, syntax.partition.is_some())?,
-        inherits: syntax.inherits.iter().map(|parent| {
-            let name = parser::TableNameSyntax::from_relation(parent);
-            TableReference { schema: name.schema.map(Node::as_text), name: name.table.as_text() }
-        }).collect(),
+        inherits: syntax.inherits.iter().map(|parent| parser::TableNameSyntax::from_relation(parent).into()).collect(),
         target: table_target(syntax.name, syntax.temporary, syntax.unlogged)?,
         if_not_exists: syntax.if_not_exists,
         unlogged: syntax.unlogged,
         elements: syntax.elements,
-        partition: syntax.partition.and_then(Node::pg_partition_key),
+        partition,
     })
 }

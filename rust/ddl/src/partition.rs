@@ -20,12 +20,13 @@ use crate::Ddl;
 use crate::notices::Notices;
 use parser::TableReference;
 use catalog::{
-    partition::{Bound, Conflict, Datum, PartitionMap, Strategy},
+    partition::Strategy,
     Resolver, TableName,
 };
-use parser::{Node, PartitionBoundSyntax, PartitionDatumSyntax};
+use parser::{Node, PartitionAction};
 use sql_error::{Diagnostic, SqlState};
 
+mod bound;
 mod diagnostic;
 mod options;
 
@@ -165,14 +166,7 @@ fn keys(
                     Oid::RECORD
                 }
             };
-            let class = class
-                .map(|name| {
-                    binding::declaration::table_name(TableReference {
-                        name: name.table.as_text(),
-                        schema: name.schema.map(Node::as_text),
-                    })
-                })
-                .transpose()?;
+            let class = class.map(|name| binding::declaration::table_name(name.into())).transpose()?;
             let class = binding::declaration::resolve_operator_class(resolver, strategy.index_method(), ty, class)?;
             Ok(catalog::partition::Key { expression: expr, class, collation: logical.collation_oid() })
         })
@@ -200,187 +194,111 @@ pub fn begin_detach(
     ddl.begin_detach(parent.name(), child.name())
 }
 
-#[derive(Clone, Copy)]
-pub(crate) enum Action<'a> {
-    Create {
-        bound: &'a Node,
-        unlogged: bool,
-        storage: &'a [catalog::RelationOption<'a>],
-        options: &'a [Node],
-        partition: Option<(&'a Node, &'a [Node])>,
-    },
-    Attach(&'a Node),
-    Detach,
+pub(crate) struct CreatePartition<'sql> {
+    pub(crate) target: TableReference<'sql>,
+    pub(crate) on_commit: parser::OnCommit,
+    parent: TableReference<'sql>,
+    bound: &'sql Node,
+    unlogged: bool,
+    storage: Vec<catalog::RelationOption<'sql>>,
+    options: &'sql [Node],
+    partition: Option<(&'sql Node, &'sql [Node])>,
 }
 
-pub(crate) fn execute(
-    ddl: &Ddl<'_, impl catalog_storage::SchemaChange>,
-    runtime: &impl Execution,
-    parent: TableName<'_>,
-    target: TableName<'_>,
-    action: Action<'_>,
-    notices: &mut Notices,
-) -> error::Result<Option<catalog::Oid>> {
-    let access = runtime.access()?;
-    let resolver = access.resolver()?;
-    let target = match action {
-        Action::Create { .. } => resolver.creation_target(target)?,
-        Action::Attach(_) | Action::Detach => target,
-    };
-    let (node, create) = match action {
-        Action::Create { bound, unlogged, options, storage, partition } => {
-            (bound, Some((unlogged, options, partition, storage)))
-        }
-        Action::Attach(node) => (node, None),
-        Action::Detach => return ddl.alter_partition(parent, target, |_| Ok(None)).map(|_| None),
-    };
-    let bind = |map: &PartitionMap| {
-        bind_bound(node, map, target.table, |item, i| {
-            let lookup = binding::state::Binder::simple(resolver);
-            let context = runtime.binding(parent.schema);
-            let value = binding::bind_scalar_expression(item, context, &lookup, binding::ScalarUse::PartitionBound)?;
-            if matches!(value, query::Expr::Null) {
-                return Ok(Datum::Null);
-            }
-            let assigned = binding::assignment_expression(&lookup, value, map.key_type(i))
-                .map_err(|error| diagnostic::cast(error, map, i, item))?;
-            access.with_evaluator(|evaluator| Ok(Datum::from_value(&evaluator.scalar(&assigned)?)?))
+impl<'sql> CreatePartition<'sql> {
+    pub(crate) fn parse(node: &'sql Node) -> error::Result<Self> {
+        use crate::table::create;
+        let (child, parent, bound, unlogged, temporary, options) = node.create_partition().ok_or_else(sql_error::syntax)?;
+        create::check_column_overrides(options, "partitions")?;
+        let on_commit = node.on_commit();
+        create::check_on_commit(&child, temporary, on_commit)?;
+        let partition = node.partition_by();
+        Ok(Self {
+            on_commit,
+            storage: crate::table::options::bind(node.partition_storage(), false, partition.is_some())?,
+            partition,
+            options,
+            unlogged,
+            target: create::table_target(child, temporary, unlogged)?,
+            parent: parent.into(),
+            bound,
         })
-    };
-    let result = if let Some((unlogged, options, partition, storage)) = create {
-        ddl.create_partition(target, parent, unlogged, storage, bind, |schema, parent| {
-            let mut bound = options::options(
-                target, schema, parent, options,
-                |check| crate::table::checks::prepare_check(runtime, target, resolver, check),
-                |column, value| crate::table::defaults::current(runtime, resolver, target.schema, column, Some(value)),
-                |generated| crate::table::checks::prepare_generation(runtime, target, resolver, generated),
-            )?;
-            bound.partition = prepare_key(runtime, target, unlogged, partition)?;
-            Ok(bound)
+    }
+
+    pub(crate) fn execute(
+        &self,
+        ddl: &Ddl<'_, impl catalog_storage::SchemaChange>,
+        runtime: &impl Execution,
+        notices: &mut Notices,
+    ) -> error::Result<catalog::Oid> {
+        let parent = ddl.lookup_name(self.parent)?;
+        let access = runtime.access()?;
+        let resolver = access.resolver()?;
+        let target = resolver.creation_target(binding::declaration::table_name(self.target)?)?;
+        let bind = |map: &catalog::partition::PartitionMap| {
+            bound::bind(self.bound, map, target.table, &access, resolver, runtime.binding(parent.schema))
+        };
+        ddl.create_partition(target, parent, self.unlogged, &self.storage, bind, |schema, inherited| {
+            let mut options = options::bind(runtime, resolver, target, schema, inherited, self.options)?;
+            options.partition = prepare_key(runtime, target, self.unlogged, self.partition)?;
+            Ok(options)
         })
         .and_then(|(oid, merged)| {
             crate::notices::merged_constraints(notices, merged);
-            let keys = options
-                .iter()
-                .filter_map(Node::foreign_key)
-                .map(|key| crate::table::definition::ForeignKey { inline: None, key })
-                .collect();
+            let keys = self.options.iter().filter_map(Node::foreign_key)
+                .map(|key| crate::table::definition::ForeignKey { inline: None, key }).collect();
             ddl.add_foreign_keys(target, keys)?;
-            Ok(Some(oid))
+            Ok(oid)
         })
-    } else {
-        ddl.alter_partition(parent, target, |map| bind(map).map(Some)).map(|_| None)
-    };
-    result.map_err(|error| diagnostic::partition(error, resolver, target.table, node))
+        .map_err(|error| diagnostic::partition(error, resolver, target.table, self.bound))
+    }
 }
 
-fn bind_bound(
-    node: &Node,
-    map: &PartitionMap,
-    child: &str,
-    evaluate: impl Fn(&Node, usize) -> error::Result<Datum>,
-) -> error::Result<Bound> {
-    use PartitionBoundSyntax::*;
-    let invalid =
-        |message: &str| error::Error::from(Diagnostic::error(SqlState::INVALID_TABLE_DEFINITION, message));
-    let tuple = |items: &[Node]| -> error::Result<Vec<Datum>> {
-        items
-            .iter()
-            .enumerate()
-            .map(|(i, item)| match item.partition_datum() {
-                Some(PartitionDatumSyntax::Min) => Ok(Datum::Min),
-                Some(PartitionDatumSyntax::Max) => Ok(Datum::Max),
-                None => match evaluate(item, i)? {
-                    Datum::Null => Err(Diagnostic::error(
-                        SqlState::INVALID_OBJECT_DEFINITION,
-                        "cannot specify NULL in range bound",
-                    )
-                    .into()),
-                    value => Ok(value),
-                },
-            })
-            .collect()
-    };
-    let syntax = node.partition_bound().ok_or_else(sql_error::syntax)?;
-    Ok(match (map.strategy(), syntax) {
-        (Strategy::Hash, Default) => {
-            return Err(invalid("a hash-partitioned table may not have a default partition"))
+pub(crate) fn alter(
+    ddl: &Ddl<'_, impl catalog_storage::SchemaChange>,
+    runtime: &impl Execution,
+    access: &impl StatementAccess,
+    relation: &catalog::ResolvedRelation<'_, '_>,
+    child: TableReference<'_>,
+    action: PartitionAction<'_>,
+) -> error::Result<()> {
+    let owner = relation.name();
+    if !relation.is_partitioned_table() {
+        if relation.is_partitioned_index() && matches!(action, PartitionAction::Attach(_)) {
+            return Err(catalog::Error::WrongRelationKind(owner.table.into(), "partitioned table").into());
         }
-        (_, Default) => Bound::Default,
-        (Strategy::Range, Range(lo, hi)) => {
-            for (label, tuple) in [("FROM", lo), ("TO", hi)] {
-                if tuple.len() != map.types().len() {
-                    return Err(invalid(&format!(
-                        "{label} must specify exactly one value per partitioning column"
-                    )));
-                }
-            }
-            let lower = tuple(lo)?;
-            let upper = tuple(hi)?;
-            for (values, items) in [(&lower, lo), (&upper, hi)] {
-                for (pair, item) in values.windows(2).zip(&items[1..]) {
-                    let label = match pair[0] {
-                        Datum::Min => "MINVALUE",
-                        Datum::Max => "MAXVALUE",
-                        _ => continue,
-                    };
-                    if pair[0] != pair[1] {
-                        return Err(Diagnostic::error(
-                            SqlState::DATATYPE_MISMATCH,
-                            format!("every bound following {label} must also be {label}"),
-                        )
-                        .at_offset(item.span().start)
-                        .into());
-                    }
-                }
-            }
-            if !map.compare(&lower, &upper)?.is_lt() {
-                return Err(diagnostic::empty_range(child, map, &lower, &upper, lo[0].span().start));
-            }
-            Bound::Range(lower, upper)
+        return Err(catalog::Error::UnsupportedAlter {
+            action: match action {
+                PartitionAction::Attach(_) => "ATTACH PARTITION",
+                PartitionAction::Finalize => "DETACH PARTITION ... FINALIZE",
+                _ => "DETACH PARTITION",
+            },
+            relation: owner.table.into(),
+            kind: if relation.is_partitioned_index() {
+                "partitioned indexes"
+            } else if relation.is_index() {
+                "indexes"
+            } else {
+                "tables"
+            },
         }
-        (Strategy::List, List(items)) => {
-            let mut values = Vec::with_capacity(items.len());
-            for item in items {
-                if item.partition_datum().is_some() {
-                    return Err(Diagnostic::error(
-                        SqlState::FEATURE_NOT_SUPPORTED,
-                        "cannot use column reference in partition bound expression",
-                    )
-                    .at_offset(item.span().start)
-                    .into());
-                }
-                let value = evaluate(item, 0)?;
-                // The stored bound retains distinct representations (e.g.
-                // numeric scales). Overlap with other partitions uses SQL order.
-                if !values.contains(&value) {
-                    values.push(value);
-                }
-            }
-            Bound::List(values)
+        .into());
+    }
+    let resolver = access.resolver()?;
+    let name = binding::declaration::table_name(child)?;
+    let child = resolver.relation(name)?.ok_or_else(|| sql_error::missing_relation(name.table))?;
+    match action {
+        PartitionAction::Attach(node) => {
+            let target = child.name();
+            ddl.alter_partition(owner, target, |map| {
+                bound::bind(node, map, target.table, access, resolver, runtime.binding(owner.schema)).map(Some)
+            }).map_err(|error| diagnostic::partition(error, resolver, target.table, node))
         }
-        (Strategy::Hash, Hash(0, _)) => {
-            return Err(invalid("modulus for hash partition must be an integer value greater than zero"))
-        }
-        (Strategy::Hash, Hash(m, r)) if r >= m => {
-            return Err(invalid("remainder for hash partition must be less than modulus"))
-        }
-        (Strategy::Hash, Hash(m, r)) => Bound::Hash {
-            modulus: m.try_into().map_err(|_| catalog::Error::InvalidPartition)?,
-            remainder: r.try_into().map_err(|_| catalog::Error::InvalidPartition)?,
-        },
-        (strategy, _) => {
-            let method = match strategy {
-                Strategy::Range => "range",
-                Strategy::List => "list",
-                Strategy::Hash => "hash",
-            };
-            return Err(Diagnostic::error(
-                SqlState::INVALID_TABLE_DEFINITION,
-                format!("invalid bound specification for a {method} partition"),
-            )
-            .at_offset(node.span().start)
-            .into());
-        }
-    })
+        PartitionAction::Detach => ddl.alter_partition(owner, child.name(), |_| Ok(None)),
+        PartitionAction::Finalize => ddl.finish_detach(relation.oid(), child.oid()),
+        PartitionAction::Concurrent => Err(Diagnostic::error(
+            SqlState::ACTIVE_SQL_TRANSACTION,
+            "ALTER TABLE ... DETACH CONCURRENTLY cannot run inside a transaction block",
+        ).into()),
+    }
 }
