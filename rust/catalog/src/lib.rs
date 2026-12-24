@@ -51,10 +51,10 @@ use records::*;
 use storage::*;
 
 pub use edit::{
-    ForeignObject, DomainCheck, DomainValidation, SchemaObject, SupportDefinition, SupportKind, PublicationOptions, PublicationTable,
+    DomainCheck, DomainValidation, SchemaObject, SupportKind,
     AffectedExpressions, RevisionDependencies, AttributeEdit, AttributeOperation, FamilyChange, OperatorClassDefinition, OperatorOptions, CatalogEdit, CheckInheritance, CommentTarget, NewRelation,
     take_clustered_primary, ClusterEdit, ColumnTarget, ConstraintTarget, ValidationTarget, DatabaseDrop, DependencyClosure, DropBehavior,
-    FunctionChange, FunctionDefinition, AggregateSpec, TransitionSpec, IndexBuild, PartitionKeyRebuild, InheritedCheck, InlineIndex, ReplicaIdentity, CopiedCheck, LikeOptions, Parents, TableCopy, LockedTree, PartitionEdit,
+    FunctionChange, FunctionDefinition, AggregateSpec, TransitionSpec, IndexBuild, PartitionKeyRebuild, InheritedCheck, InlineIndex, CopiedCheck, LikeOptions, Parents, TableCopy, LockedTree, PartitionEdit,
     PersistenceChange, RecordChange, RecordIndexes, TruncateTargets, MaintenanceTarget, StatisticsSample, StatisticsDefinition, StoredCheck, StoredIndex, StoredStatistics, TableChange,
     RelationOption, AttributeSetting, AttributeChange, AttributeColumn, TableDefinition, TableEdit, ViewChange,
 };
@@ -448,18 +448,10 @@ pub enum Error {
     CannotSetRole(String),
     #[error(r#"foreign-data wrapper "{0}" has no handler"#)]
     MissingForeignHandler(String),
-    #[error(r#"publication "{0}" already exists"#)]
-    PublicationExists(String),
-    #[error(r#"publication "{0}" does not exist"#)]
-    PublicationNotFound(String),
     #[error(r#"{0} "{1}" already exists"#)]
     MemberExists(&'static str, String),
     #[error(r#"{0} "{1}" does not exist"#)]
     MissingMember(&'static str, String),
-    #[error(r#"cannot use column list for relation "{0}.{1}" in publication "{2}""#)]
-    PublicationColumnList(String, String, String),
-    #[error(r#"{0} "{1}" is already member of publication "{2}""#)]
-    DuplicatePublicationMember(&'static str, String, String),
     #[error("must be owner of {0} {1}")]
     NotOwner(&'static str, String),
     #[error("permission denied for sequence {0}")]
@@ -514,12 +506,6 @@ pub enum Error {
     PartialClusterIndex(String),
     #[error(r#"there is no previously clustered index for table "{0}""#)]
     NoClusterIndex(String),
-    #[error(r#"cannot use non-unique index "{0}" as replica identity"#)]
-    ReplicaNotUnique(String),
-    #[error(r#"cannot use {0} index "{1}" as replica identity"#)]
-    InvalidReplicaIndex(&'static str, String),
-    #[error(r#"index "{0}" cannot be used as replica identity because column "{1}" is nullable"#)]
-    ReplicaNullable(String, String),
     #[error(r#"constraint "{0}" for domain "{1}" already exists"#)]
     DuplicateDomainConstraint(String, String),
     #[error(r#"constraint "{0}" of domain "{1}" does not exist"#)]

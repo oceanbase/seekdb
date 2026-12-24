@@ -47,11 +47,9 @@ pub(crate) enum AlterTableCmd<'a> {
     Attribute(catalog::AttributeChange<'a>),
     Owner(&'a [u8]),
     Exclude(super::CreateIndex<'a>),
-    ReplicaIdentity(catalog::ReplicaIdentity<'a>),
     Cluster(Option<&'a str>),
     TriggerMode(catalog::TriggerChange<'a>),
     SetPersistence(bool),
-    WithoutOids,
     SetSchema(&'a str),
     OfType(Option<TableReference<'a>>),
     Inheritance { parent: TableReference<'a>, detach: bool },
@@ -101,7 +99,7 @@ impl AlterTableCmd<'_> {
             Self::Validate(_) | Self::Properties(..) => Pass::Validate,
             Self::Attribute(_) => Pass::Attributes,
             Self::Rename { .. } | Self::RenameConstraint { .. }
-            | Self::TriggerMode(_) | Self::ReplicaIdentity(_) | Self::Cluster(_) | Self::Owner(_) | Self::SetPersistence(_) | Self::WithoutOids | Self::OfType(_) | Self::SetSchema(_)
+            | Self::TriggerMode(_) | Self::Cluster(_) | Self::Owner(_) | Self::SetPersistence(_) | Self::OfType(_) | Self::SetSchema(_)
             | Self::Partition { .. } | Self::Inheritance { .. }
             | Self::Options(..) => Pass::Misc,
         }
@@ -140,7 +138,7 @@ impl<'a> AlterTable<'a> {
                 | AlterTableCmd::DropConstraint { .. }
                 | AlterTableCmd::Rename { .. } | AlterTableCmd::RenameConstraint { .. }
                 | AlterTableCmd::Partition { .. } | AlterTableCmd::Inheritance { .. }
-                | AlterTableCmd::ReplicaIdentity(_) | AlterTableCmd::Owner(_) | AlterTableCmd::SetPersistence(_) | AlterTableCmd::WithoutOids | AlterTableCmd::OfType(_) | AlterTableCmd::SetSchema(_) => AlterMode::Definition,
+                | AlterTableCmd::Owner(_) | AlterTableCmd::SetPersistence(_) | AlterTableCmd::OfType(_) | AlterTableCmd::SetSchema(_) => AlterMode::Definition,
             })
             .max()
             .unwrap_or(AlterMode::Definition)
@@ -163,8 +161,8 @@ pub(super) fn prepare(node: &Node) -> error::Result<DdlStatement<'_>> {
             AlterTableCmd::TriggerMode(_) | AlterTableCmd::LocalNotNull(..) | AlterTableCmd::Properties(..) | AlterTableCmd::AddCheck(_) | AlterTableCmd::AddForeignKey(_) | AlterTableCmd::Attribute(_)
             | AlterTableCmd::Exclude(_) | AlterTableCmd::AddIndex(_) | AlterTableCmd::Column(ColumnChange::Primary { .. } | ColumnChange::Storage { .. } | ColumnChange::Compression { .. } | ColumnChange::Rename(..)
                 | ColumnChange::Drop { .. } | ColumnChange::Add { .. } | ColumnChange::Generation { .. } | ColumnChange::Identity { .. })
-            | AlterTableCmd::WithoutOids | AlterTableCmd::DropConstraint { .. } | AlterTableCmd::RenameConstraint { .. }
-            | AlterTableCmd::Rename { .. } | AlterTableCmd::ReplicaIdentity(_)
+            | AlterTableCmd::DropConstraint { .. } | AlterTableCmd::RenameConstraint { .. }
+            | AlterTableCmd::Rename { .. }
         ) {
             return Err(sql_error::unsupported());
         }
@@ -172,7 +170,7 @@ pub(super) fn prepare(node: &Node) -> error::Result<DdlStatement<'_>> {
             && !alter.actions.iter().all(|a| a.alter_inheritance().is_some())
             && matches!(
                 command,
-                AlterTableCmd::SetSchema(_) | AlterTableCmd::OfType(_) | AlterTableCmd::Inheritance { .. } | AlterTableCmd::ReplicaIdentity(_) | AlterTableCmd::Owner(_) | AlterTableCmd::Rename { .. } | AlterTableCmd::RenameConstraint { .. } | AlterTableCmd::Column(ColumnChange::Rename(..))
+                AlterTableCmd::SetSchema(_) | AlterTableCmd::OfType(_) | AlterTableCmd::Inheritance { .. } | AlterTableCmd::Owner(_) | AlterTableCmd::Rename { .. } | AlterTableCmd::RenameConstraint { .. } | AlterTableCmd::Column(ColumnChange::Rename(..))
             )
         {
             return Err(sql_error::unsupported());
@@ -222,22 +220,12 @@ fn bind_command<'a>(table: &'a [u8], action: &'a Node, only: bool) -> error::Res
         index.only = only;
         return Ok(Exclude(index));
     }
-    if let Some((kind, index)) = action.replica_identity() {
-        use catalog::ReplicaIdentity as Identity;
-        return Ok(ReplicaIdentity(match (kind, index) {
-            (b"d", _) => Identity::Default,
-            (b"f", _) => Identity::Full,
-            (b"n", _) => Identity::Nothing,
-            (b"i", Some(index)) => Identity::Index(std::str::from_utf8(index)?),
-            _ => return Err(sql_error::syntax()),
-        }));
+    if action.kind() == parser::NodeKind::PgReplicaIdentity {
+        return Err(sql_error::unsupported());
     }
     if action.kind() == parser::NodeKind::PgCluster {
         let index = std::str::from_utf8(action.as_text())?;
         return Ok(Cluster((!index.is_empty()).then_some(index)));
-    }
-    if action.kind() == parser::NodeKind::PgWithoutOids {
-        return Ok(WithoutOids);
     }
     if let Some((name, method)) = action.alter_column_compression() {
         return Ok(Column(ColumnChange::Compression { name, method, only }));

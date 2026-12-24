@@ -105,22 +105,11 @@ fn parallel_debug_dispatches_only_one_copy_and_forwards_errors_and_notices() {
         .unwrap()
         .ends_with("parallel worker"));
 
-    for mode in ["on", "regress"] {
-        query(&mut session, &format!("SET debug_parallel_query = {mode}")).unwrap();
-        let error =
-            crate::into_diagnostic(query(&mut session, "SELECT safe_fn(0)").unwrap_err()).unwrap();
-        assert_eq!(count(), 1);
-        assert_eq!(error.state, SqlState::DIVISION_BY_ZERO);
-        assert_eq!(
-            error
-                .context
-                .as_deref()
-                .unwrap()
-                .ends_with("parallel worker"),
-            mode == "on"
-        );
-        assert_eq!(session.drain_notices().count(), 1);
-    }
+    let error = crate::into_diagnostic(query(&mut session, "SELECT safe_fn(0)").unwrap_err()).unwrap();
+    assert_eq!(count(), 1);
+    assert_eq!(error.state, SqlState::DIVISION_BY_ZERO);
+    assert!(error.context.as_deref().unwrap().ends_with("parallel worker"));
+    assert_eq!(session.drain_notices().count(), 1);
 
     for sql in [
         "SELECT restricted_fn(1)",

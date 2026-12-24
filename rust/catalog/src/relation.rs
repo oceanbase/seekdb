@@ -319,8 +319,6 @@ impl Table {
                     exclusion_fields.push(label.ok_or(Error::UnsupportedConstraint)?);
                 }
             }
-            let brin = index.access == crate::IndexAccess::Brin;
-            let encoding = if brin { IndexEncoding::Brin } else { encoding };
             let expression_key = match (&index.parts[..], reader) {
                 ([crate::IndexPart::Expression(expr, _)], Some(reader)) if index.unique && virtuals.is_empty() =>
                     expr.diagnostic_key(reader, self.oid),
@@ -335,7 +333,7 @@ impl Table {
                 partial: index.predicate.is_some(),
                 oid: index.oid,
                 name: index.name,
-                column: if brin { 0 } else { index.column },
+                column: index.column,
             });
             let predicate = match crate::compile_index_predicate(
                 index.predicate.as_deref(), self.compiler, &codec, self.index_owner.as_deref(), &virtuals,

@@ -2150,7 +2150,6 @@ peg::parser! {
             = kw("with") "(" _ items:(pg_relation_option() ++ ("," _)) ")" _ {
                 Node::new(Kind::PgRelationOptions, items)
             }
-            / kw("without") kw("oids") { Node::new(Kind::PgRelationOptions, vec![]) }
         rule pg_database_option() -> Node
             = kind:(kw("encoding") { Kind::PgEncoding } / kw("lc_collate") { Kind::PgLcCollate }
                 / kw("lc_ctype") { Kind::PgLcCtype } / kw("template") { Kind::PgTemplate })
@@ -2338,9 +2337,6 @@ peg::parser! {
             }
             / kw("set") kw("without") kw("cluster") {
                 Node::new(Kind::PgCluster, vec![])
-            }
-            / kw("set") kw("without") kw("oids") {
-                Node::new(Kind::PgWithoutOids,vec![])
             }
             / kw("alter") kw("column")? name:ident() kw("set") storage:pg_storage() {
                 Node::new(storage.kind(),vec![storage]).text(name.text)

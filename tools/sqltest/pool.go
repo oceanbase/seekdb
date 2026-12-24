@@ -109,10 +109,6 @@ func runPool(ctx context.Context, binary, dir string, jobs int, cases []caseFile
 	}
 	close(queue)
 	count := min(jobs, len(cases))
-	ports, err := workerPorts(count)
-	if err != nil {
-		return err
-	}
 	terminal, statErr := os.Stderr.Stat()
 	progress := progress{total: len(cases), progressWidth: len(strconv.Itoa(len(cases))), workerWidth: len(strconv.Itoa(count)), interactive: statErr == nil && terminal.Mode()&os.ModeCharDevice != 0}
 	_, noColor := os.LookupEnv("NO_COLOR")
@@ -125,10 +121,11 @@ func runPool(ctx context.Context, binary, dir string, jobs int, cases []caseFile
 	startErrors := make([]int, count)
 	for id := 1; id <= count; id++ {
 		go func(id int) {
-			err := worker(ctx, binary, dir, id, ports[id-1], queue, &startErrors[id-1], setup, &progress)
+			err := worker(ctx, binary, dir, id, queue, &startErrors[id-1], setup, &progress)
 			done <- err
 		}(id)
 	}
+	var err error
 	for i := 0; i < count; i++ {
 		workerErr := <-done
 		if ctx.Err() != nil && cancellationOnly(workerErr) {
@@ -209,7 +206,7 @@ type caseResult struct {
 	elapsed  time.Duration
 }
 
-func worker(ctx context.Context, binary, root string, id, port int, queue <-chan *caseResult, startErrors *int, setup caseSetup, progress *progress) (err error) {
+func worker(ctx context.Context, binary, root string, id int, queue <-chan *caseResult, startErrors *int, setup caseSetup, progress *progress) (err error) {
 	var db *instance
 
 	workerDir := filepath.Join(root, fmt.Sprintf("worker-%d", id))
@@ -236,7 +233,7 @@ func worker(ctx context.Context, binary, root string, id, port int, queue <-chan
 			return err
 		}
 		var startErr error
-		db, startErr = openInstance(ctx, binary, dir, port, setup.parameters, setup.password)
+		db, startErr = openInstance(ctx, binary, dir, setup.parameters, setup.password)
 		if startErr == nil && len(setup.files) > 0 {
 			startErr = pgtest.Initialize(ctx, db.config(), setup.files)
 		}
@@ -369,9 +366,9 @@ func worker(ctx context.Context, binary, root string, id, port int, queue <-chan
 			}
 			if attempt == 1 {
 				if progress.interactive {
-					progress.event(id, c, "RETRY", "", false)
+					progress.event(id, c, "RETRY", detail, false)
 				} else {
-					fmt.Fprintf(os.Stderr, "[RETRY] %s elapsed=%s\n", prefix, c.elapsed.Round(time.Microsecond))
+					fmt.Fprintf(os.Stderr, "[RETRY] %s elapsed=%s %s\n", prefix, c.elapsed.Round(time.Microsecond), detail)
 				}
 			} else if progress.interactive {
 				progress.event(id, c, "FAIL", detail, true)

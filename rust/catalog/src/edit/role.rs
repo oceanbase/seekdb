@@ -33,7 +33,7 @@ impl Role {
             rolcreaterole: options.createrole.unwrap_or(false).into(),
             rolcreatedb: options.createdb.unwrap_or(false).into(),
             rolcanlogin: options.login.unwrap_or(false).into(),
-            rolreplication: options.replication.unwrap_or(false).into(),
+            rolreplication: 0,
             rolbypassrls: options.bypassrls.unwrap_or(false).into(),
             rolconnlimit: options.connection_limit.unwrap_or(-1).into(),
             rolpassword: options.password.flatten(),
@@ -106,7 +106,6 @@ impl Reader<'_> {
         let user = self.require::<Role>(actor)?;
         for (name, setting, held) in [
             ("SUPERUSER", options.superuser, user.rolsuper),
-            ("REPLICATION", options.replication, user.rolreplication),
             ("BYPASSRLS", options.bypassrls, user.rolbypassrls),
             ("CREATEDB", options.createdb, user.rolcreatedb),
         ] {
@@ -141,7 +140,6 @@ pub struct RoleOptions {
     pub superuser: Option<bool>,
     pub createrole: Option<bool>,
     pub createdb: Option<bool>,
-    pub replication: Option<bool>,
     pub bypassrls: Option<bool>,
     /// None leaves the verifier unchanged, Some(None) clears it.
     pub password: Option<Option<String>>,
@@ -230,7 +228,7 @@ impl ClusterEdit<'_> {
             }
         }
         let attributes = [options.login, options.inherit, options.superuser, options.createdb,
-            options.createrole, options.replication, options.bypassrls];
+            options.createrole, options.bypassrls];
         if before.oid < Oid(FIRST) {
             return Err(Error::PermissionDenied("alter role"));
         }
@@ -259,9 +257,6 @@ impl ClusterEdit<'_> {
         }
         if let Some(value) = options.createdb {
             after.rolcreatedb = value.into();
-        }
-        if let Some(value) = options.replication {
-            after.rolreplication = value.into();
         }
         if let Some(value) = options.bypassrls {
             after.rolbypassrls = value.into();

@@ -1,6 +1,6 @@
 -- ok, superuser can create users with any set of privileges
 CREATE ROLE regress_role_super SUPERUSER;
-CREATE ROLE regress_role_admin CREATEDB CREATEROLE REPLICATION BYPASSRLS;
+CREATE ROLE regress_role_admin CREATEDB CREATEROLE BYPASSRLS;
 GRANT CREATE ON DATABASE regression TO regress_role_admin WITH GRANT OPTION;
 CREATE ROLE regress_role_limited_admin CREATEROLE;
 CREATE ROLE regress_role_normal;
@@ -22,8 +22,6 @@ RESET ROLE;
 -- fail, CREATEROLE user can't give away role attributes without having them
 SET SESSION AUTHORIZATION regress_role_limited_admin;
 CREATE ROLE regress_nosuch_superuser SUPERUSER;
-CREATE ROLE regress_nosuch_replication_bypassrls REPLICATION BYPASSRLS;
-CREATE ROLE regress_nosuch_replication REPLICATION;
 CREATE ROLE regress_nosuch_bypassrls BYPASSRLS;
 CREATE ROLE regress_nosuch_createdb CREATEDB;
 
@@ -32,21 +30,16 @@ CREATE ROLE regress_role_limited;
 
 -- fail, can't give it in any of the restricted attributes
 ALTER ROLE regress_role_limited SUPERUSER;
-ALTER ROLE regress_role_limited REPLICATION;
 ALTER ROLE regress_role_limited CREATEDB;
 ALTER ROLE regress_role_limited BYPASSRLS;
 DROP ROLE regress_role_limited;
 
 -- ok, can give away these role attributes if you have them
 SET SESSION AUTHORIZATION regress_role_admin;
-CREATE ROLE regress_replication_bypassrls REPLICATION BYPASSRLS;
-CREATE ROLE regress_replication REPLICATION;
 CREATE ROLE regress_bypassrls BYPASSRLS;
 CREATE ROLE regress_createdb CREATEDB;
 
 -- ok, can toggle these role attributes off and on if you have them
-ALTER ROLE regress_replication NOREPLICATION;
-ALTER ROLE regress_replication REPLICATION;
 ALTER ROLE regress_bypassrls NOBYPASSRLS;
 ALTER ROLE regress_bypassrls BYPASSRLS;
 ALTER ROLE regress_createdb NOCREATEDB;
@@ -190,8 +183,6 @@ DROP ROLE regress_tenant;
 -- fail, creation of these roles failed above so they do not now exist
 SET SESSION AUTHORIZATION regress_role_admin;
 DROP ROLE regress_nosuch_superuser;
-DROP ROLE regress_nosuch_replication_bypassrls;
-DROP ROLE regress_nosuch_replication;
 DROP ROLE regress_nosuch_bypassrls;
 DROP ROLE regress_nosuch_super;
 DROP ROLE regress_nosuch_dbowner;
@@ -203,8 +194,6 @@ DROP ROLE regress_plainrole;
 REVOKE CREATE ON DATABASE regression FROM regress_createrole CASCADE;
 
 -- ok, should be able to drop non-superuser roles we created
-DROP ROLE regress_replication_bypassrls;
-DROP ROLE regress_replication;
 DROP ROLE regress_bypassrls;
 DROP ROLE regress_createdb;
 DROP ROLE regress_createrole;

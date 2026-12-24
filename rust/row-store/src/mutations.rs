@@ -99,12 +99,6 @@ impl<'a, W: StatementWrite> RowWriter<'a, W> {
 
         for keys in indexes {
             let keys = keys?;
-            if keys.encoding == row_format::IndexEncoding::Brin {
-                // An absent summary forces a recheck of the entire range.
-                let key = row_format::brin::range_id(primary)?.to_be_bytes();
-                self.stage_row(keys.tablet.into(), Mutation::delete_storage_key(&key))?;
-                continue;
-            }
             self.check_exclusion(keys.tablet, keys.encoding, &keys.after, primary)?;
             // Merge ordered keys so that common postings never get deleted
             // and reinserted. Covering payloads can change at a stable key.
@@ -225,7 +219,6 @@ impl<W: storage_row::StatementWrite> RowWriter<'_, W> {
     ) -> Result<(), Error> {
         let primary = row_key(&table.codec, row)?;
         for index in table.indexes.get(first..).ok_or(Error::InvalidRow)? {
-            if index.encoding == row_format::IndexEncoding::Brin { continue; }
             let entries = index.entries(&table.codec, &primary, row)?;
             self.check_exclusion(index.tablet, index.encoding, &entries, &primary)?;
             for entry in entries {

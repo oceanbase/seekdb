@@ -230,17 +230,6 @@ impl Session {
                 return self.concurrent_detach(*table, *child).map_err(|error| parsed.locate(error));
             }
         }
-        let tablespace_command = match &command {
-            DdlStatement::CreateTablespace { .. } => Some("CREATE TABLESPACE"),
-            DdlStatement::DropTablespace { .. } => Some("DROP TABLESPACE"),
-            _ => None,
-        };
-        if let Some(tag) = tablespace_command.filter(|_| self.active.is_some()) {
-            return Err(sql_error::Diagnostic::error(
-                sql_error::SqlState::ACTIVE_SQL_TRANSACTION,
-                format!("{tag} cannot run inside a transaction block"),
-            ).into());
-        }
         let database_command = matches!(
             command,
             DdlStatement::CreateDatabase { .. } | DdlStatement::DropDatabase { .. }
@@ -529,22 +518,6 @@ impl Session {
         };
         let tag = match command {
             Statistics(command) => self.statistics(ddl, command, notices)?,
-            CreatePublication { name, tables, schemas, options } => {
-                let mut members = Vec::with_capacity(tables.len());
-                for (table, columns) in tables {
-                    let name = self.lookup_name(tx, table)?;
-                    members.push(catalog::PublicationTable { name, columns });
-                }
-                ddl.create_publication(name, &members, &schemas, options)?;
-                "CREATE PUBLICATION"
-            }
-            DropPublication { names, if_exists } => {
-                for name in ddl.drop_publications(&names, if_exists)? {
-                    notices.push((sql_error::SqlState::SUCCESSFUL_COMPLETION,
-                        format!(r#"publication "{name}" does not exist, skipping"#)));
-                }
-                "DROP PUBLICATION"
-            }
             Policy(target, action, source) => {
                 let snapshot = self.instance.engine().catalog_snapshot(tx)?;
                 let resolver = self.instance.catalog()?.resolver(&snapshot).with_search_path(self.search_path());
@@ -783,44 +756,6 @@ impl Session {
             DatabaseOwner(name, owner) => {
                 ddl.change_database_owner(name, self.role_name(owner))?;
                 "ALTER DATABASE"
-            }
-            CreateTablespace { name, location } => {
-                use sql_error::{Diagnostic, SqlState};
-                if !self.execution_settings().superuser() {
-                    let mut error = Diagnostic::error(SqlState::INSUFFICIENT_PRIVILEGE,
-                        format!(r#"permission denied to create tablespace "{name}""#));
-                    error.hint = Some("Must be superuser to create a tablespace.".into());
-                    return Err(error.into());
-                }
-                if location.contains('\'') {
-                    return Err(Diagnostic::error(SqlState::INVALID_NAME,
-                        "tablespace location cannot contain single quotes").into());
-                }
-                if name.contains(['\n','\r']) {
-                    return Err(Diagnostic::error(SqlState::INVALID_PARAMETER_VALUE,
-                        format!(r#"tablespace name "{name}" contains a newline or carriage return character"#)).into());
-                }
-                if std::path::Path::new(location).is_absolute() {
-                    return Err(sql_error::unsupported());
-                }
-                if !location.is_empty() || !self.settings.boolean(variables::Key::AllowInPlaceTablespaces) {
-                    return Err(Diagnostic::error(SqlState::INVALID_OBJECT_DEFINITION,
-                        "tablespace location must be an absolute path").into());
-                }
-                if name.starts_with("pg_") {
-                    let mut error = Diagnostic::error(SqlState::RESERVED_NAME,
-                        format!(r#"unacceptable tablespace name "{name}""#));
-                    error.detail = Some(r#"The prefix "pg_" is reserved for system tablespaces."#.into());
-                    return Err(error.into());
-                }
-                ddl.create_tablespace(name)?;
-                "CREATE TABLESPACE"
-            }
-            DropTablespace { name, if_exists } => {
-                if !ddl.drop_tablespace(name)? {
-                    missing_object("tablespace", name, sql_error::SqlState::UNDEFINED_OBJECT, if_exists, notices)?;
-                }
-                "DROP TABLESPACE"
             }
             CreateDatabase { name } => {
                 ddl.create_database(name)?;
@@ -1333,10 +1268,9 @@ impl Session {
                 "ALTER TYPE"
             }
             CreateTable(table) => {
-                let foreign = table.foreign_server.is_some();
                 self.create_table(ddl, tx, table, notices, None)?;
                 register_action(pending)?;
-                if foreign { "CREATE FOREIGN TABLE" } else { "CREATE TABLE" }
+                "CREATE TABLE"
             }
             ClusterTable(table, index) => {
                 ddl.cluster_table(self.lookup_name(tx, table)?, index)?;
@@ -1404,24 +1338,6 @@ impl Session {
                 self.alter_table(ddl, table, actions, notices, settings)?;
                 if index { "ALTER INDEX" } else if view { "ALTER VIEW" } else { "ALTER TABLE" }
             }
-            CreateForeignObject { name, wrapper } => {
-                ddl.create_foreign_object(name, wrapper)?;
-                if wrapper.is_some() { "CREATE SERVER" } else { "CREATE FOREIGN DATA WRAPPER" }
-            }
-            DropForeignObject { kind, name, if_exists, behavior } => {
-                if let Some(objects) = ddl.drop_foreign_object(kind, name, behavior, self.search_path())? {
-                    report_dropped(objects, notices);
-                } else if if_exists {
-                    notices.push((sql_error::SqlState::UNDEFINED_OBJECT,
-                        format!(r#"{} "{name}" does not exist, skipping"#, kind.label())));
-                } else {
-                    return Err(catalog::Error::MissingMember(kind.label(), name.into()).into());
-                }
-                match kind {
-                    catalog::ForeignObject::Server => "DROP SERVER",
-                    catalog::ForeignObject::Wrapper => "DROP FOREIGN DATA WRAPPER",
-                }
-            }
             CreateExtension { name, schema, if_absent } => {
                 let access = self.access_for(Some(tx), None)?;
                 extension::create(ddl, access.resolver()?, notices, name, schema, if_absent)?;
@@ -1483,7 +1399,6 @@ impl Session {
                         ("schema", name.schema, SqlState::INVALID_SCHEMA_NAME)
                     } else {
                         match kind {
-                            DropKind::ForeignTable => ("foreign table", name.table, SqlState::UNDEFINED_TABLE),
                             DropKind::Table => ("table", name.table, SqlState::UNDEFINED_TABLE),
                             DropKind::MaterializedView => ("materialized view", name.table, SqlState::UNDEFINED_TABLE),
                             DropKind::View => ("view", name.table, SqlState::UNDEFINED_TABLE),
@@ -1505,10 +1420,6 @@ impl Session {
                     DropKind::View => {
                         report_dropped(ddl.drop_views(names, if_exists, behavior, self.search_path())?, notices);
                         "DROP VIEW"
-                    }
-                    DropKind::ForeignTable => {
-                        report_dropped(ddl.drop_foreign_tables(names, behavior, self.search_path())?, notices);
-                        "DROP FOREIGN TABLE"
                     }
                     DropKind::Table => {
                         report_dropped(ddl.drop_tables(names, if_exists, behavior, self.search_path())?, notices);

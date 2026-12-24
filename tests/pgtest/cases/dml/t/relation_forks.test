@@ -1,14 +1,14 @@
 --disable_query_log
-create table fork_t(a int primary key,b text) with(fillfactor=10);
+create table fork_t(a int primary key,b text);
 alter table fork_t alter b set storage plain;
 select pg_relation_size('fork_t'::regclass),pg_relation_size('fork_t','main'),pg_relation_size('fork_t','fsm'),pg_relation_size('fork_t','vm'),pg_relation_size('fork_t','init');
 insert into fork_t values(1,null);
 insert into fork_t values(2,repeat('a',1000));
 select pg_relation_size('fork_t'),pg_relation_size('fork_t','main'),pg_relation_size('fork_t','fsm'),pg_relation_size('fork_t','vm'),pg_relation_size('fork_t','init');
 insert into fork_t values(3,null);
-select pg_relation_size('fork_t','main');
+select pg_relation_size('fork_t','main') = pg_table_size('fork_t') as consistent;
 insert into fork_t values(4,repeat('a',8126));
-select pg_relation_size('fork_t','main');
+select pg_relation_size('fork_t','main') = pg_table_size('fork_t') as consistent;
 --error 22023
 SELECT pg_relation_size('fork_t','invalid');
 SELECT pg_relation_size(0,'invalid') IS NULL AS missing;

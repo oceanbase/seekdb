@@ -347,7 +347,6 @@ impl Resolver<'_, '_> {
         if view == Locks {
             return self.lock_rows();
         }
-        if view.restricted_stats() { return Ok(rows); }
         if view == Stats {
             use sql_types::postgres::acl::Privileges;
             for stats in reader.all::<Statistic>()? {

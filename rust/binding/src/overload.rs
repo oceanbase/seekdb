@@ -27,7 +27,7 @@ use sql_function::resolve::{self, ArgumentConversion, FunctionMatch, ResolutionE
 use sql_error::{Diagnostic, SqlState};
 use ::sql_types::{ColumnDesc, SqlType};
 use ::sql_types::postgres::routines::{
-    CallName, Cast, Coercion, Implementation, ProcedureKind, ResultCollation, ResultNullability, Routine,
+    CallName, Cast, Coercion, Implementation, ProcedureKind, ResultNullability, Routine,
 };
 use ::sql_types::postgres::Oid;
 
@@ -2028,10 +2028,7 @@ fn apply_signature(
         values.first().and_then(Expr::sql_type).filter(SqlType::is_named_enum)
             .ok_or_else(sql_error::unsupported)?
     } else {
-        match proc.collation {
-            ResultCollation::FromArguments => result_collation(result.sql_type(), values.iter())?,
-            ResultCollation::Default => result.sql_type(),
-        }
+        result_collation(result.sql_type(), values.iter())?
     };
     let mut arguments: Vec<_> = values.into_iter().enumerate()
         .map(|(i, value)| {

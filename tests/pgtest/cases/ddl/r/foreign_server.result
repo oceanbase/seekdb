@@ -1,7 +1,4 @@
-[server local_server depends on foreign-data wrapper local_wrapper]
-srvname	fdwname
-local_server	local_wrapper
-Warnings:
-NOTICE	00000	drop cascades to server local_server
-count
+servers
+0
+wrappers
 0

@@ -171,9 +171,8 @@ pub fn lookup<R: RowRead>(
     // A packed clustered index carries its locator in the key itself.
     let signed = || value.as_i64().ok().flatten().ok_or(Error::Unsupported);
     let rows = match encoding {
-        IndexEncoding::Brin => return Err(Error::Unsupported),
-        IndexEncoding::ExclusionOps(_) | IndexEncoding::IntArray | IndexEncoding::TextPrefix | IndexEncoding::TextRange
-        | IndexEncoding::RecordHash | IndexEncoding::RecordArray | IndexEncoding::JsonbOps | IndexEncoding::JsonbPath | IndexEncoding::Trigram => return Err(Error::Unsupported),
+        IndexEncoding::ExclusionOps(_) | IndexEncoding::IntArray | IndexEncoding::TextPrefix
+        | IndexEncoding::JsonbOps | IndexEncoding::JsonbPath | IndexEncoding::Trigram => return Err(Error::Unsupported),
         IndexEncoding::BigEndianPrefix => {
             let n = signed()?;
             let prefix = n.to_be_bytes();
@@ -344,50 +343,6 @@ fn prefix_range<R: RowRead>(
         reverse: false,
         limit: usize::MAX,
     }).map_err(Error::Engine)
-}
-
-/// Reduce each block's sorted, snapshot-visible entries to its minimum and
-/// maximum. The bitmap includes all members of overlapping blocks, so the
-/// original predicate must be rechecked on the heap.
-pub fn range_bitmap(
-    rows: impl Iterator<Item = error::Result<storage_row::ScannedRow>>,
-    value: &ScalarValue,
-    check: &mut dyn FnMut() -> error::Result<()>,
-) -> error::Result<LocatorBitmap> {
-    let mut bound = Vec::new();
-    row_format::append_key(&mut bound, value)?;
-    let mut bitmap = LocatorBitmap::default();
-    let mut pending = None;
-    let mut bits = 0;
-    let mut overlaps = false;
-    let mut started = false;
-    for row in rows {
-        check()?;
-        let (key, payload) = row?;
-        let prefix = key.first_chunk::<8>().ok_or(Error::InvalidRow)?;
-        let id = RowCodec::signed_index_locator(&key, &payload)?;
-        let locator = (id ^ i64::MIN) as u64;
-        let block = id >> 6;
-        if locator >> 6 != u64::from_be_bytes(*prefix) || key.len() < 17 {
-            return Err(Error::InvalidRow.into());
-        }
-        let member = &key[8..key.len() - 8];
-        if pending != Some(block) {
-            if let (true, Some(old)) = (overlaps, pending) {
-                bitmap.0.insert(old, bits);
-            }
-            pending = Some(block);
-            bits = 0;
-            started = member <= bound.as_slice();
-            overlaps = false;
-        }
-        bits |= 1u64 << (id & 63);
-        overlaps |= started && member >= bound.as_slice();
-    }
-    if let (true, Some(last)) = (overlaps, pending) {
-        bitmap.0.insert(last, bits);
-    }
-    Ok(bitmap)
 }
 
 /// Group hits by signed locator block so base rows are visited once, in

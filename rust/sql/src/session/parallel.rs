@@ -25,7 +25,7 @@ use values::ScalarValue;
 pub(super) enum Mode {
     Serial,
     Restricted,
-    SingleCopy { invisible: bool },
+    SingleCopy,
 }
 
 impl Mode {
@@ -42,13 +42,11 @@ impl Mode {
         ) {
             return Self::Serial;
         }
-        let invisible = match settings.get(Key::DebugParallelQuery) {
-            Some(Setting::Text(value)) if value == "on" => false,
-            Some(Setting::Text(value)) if value == "regress" => true,
-            _ => return Self::Serial,
-        };
+        if !matches!(settings.get(Key::DebugParallelQuery), Some(Setting::Text(value)) if value == "on") {
+            return Self::Serial;
+        }
         match safety {
-            ParallelSafety::Safe => Self::SingleCopy { invisible },
+            ParallelSafety::Safe => Self::SingleCopy,
             ParallelSafety::Restricted => Self::Restricted,
             ParallelSafety::Unsafe => Self::Serial,
         }
@@ -106,7 +104,6 @@ impl Session {
         plan: &ReadPlan,
         parameters: &[ScalarValue],
         control: ExecContext<'_>,
-        invisible: bool,
     ) -> error::Result<Option<(Vec<Vec<ScalarValue>>, u64)>> {
         control.check()?;
         let owner = access.owner.ok_or_else(sql_error::invalid_row)?;
@@ -151,17 +148,11 @@ impl Session {
                     "parallel worker exited unexpectedly",
                 )
             })?;
-            if !invisible {
-                for notice in &mut notices {
-                    worker_context(&mut notice.context);
-                }
+            for notice in &mut notices {
+                worker_context(&mut notice.context);
             }
             self.notices.borrow_mut().extend(notices);
-            let batch = if invisible {
-                result?
-            } else {
-                result.map_err(worker_error)?
-            };
+            let batch = result.map_err(worker_error)?;
             control.check()?;
             Ok(Some(batch))
         })
@@ -182,7 +173,6 @@ impl Session {
             statement: None,
             prepared: Some(&self.statements),
             cursors: Some(crate::session::cursor::View { sql: &self.activity.cursors, procedural: &self.portals }),
-            commands: Some(&self.commands),
             statement_settings: None,
             common: &[],
             transition_tables: &[],

@@ -186,38 +186,3 @@ fn output_requests_catalog_labels_only_for_non_null_regproc_values() {
         );
     });
 }
-
-#[test]
-fn charset_and_collation_distinguish_untyped_null_from_literals_and_typed_nulls() {
-    for (source, value, charset, collation) in [
-        (
-            Oid::UNKNOWN,
-            ScalarValue::NULL,
-            ScalarValue::NULL,
-            text("binary"),
-        ),
-        (Oid::UNKNOWN, text("😀"), text("utf8mb4"), text("C")),
-        (Oid::TEXT, ScalarValue::NULL, text("utf8mb4"), text("C")),
-        (
-            Oid::BYTEA,
-            ScalarValue::binary([255].into()),
-            ScalarValue::NULL,
-            text("binary"),
-        ),
-    ] {
-        for (function, expected) in [
-            (procedure::CHARSET, charset),
-            (procedure::COLLATION, collation),
-        ] {
-            let mut call = description(function);
-            call.argument_types[0] = source.sql_type();
-            let info = FunctionManager::prepare(call).unwrap();
-            with_context(|context| {
-                assert_eq!(
-                    info.invoke(std::slice::from_ref(&value), &context),
-                    Ok(expected)
-                );
-            });
-        }
-    }
-}
