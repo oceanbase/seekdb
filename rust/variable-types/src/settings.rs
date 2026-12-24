@@ -296,12 +296,12 @@ impl Key {
             Self::DefaultIsolation | Self::TransactionIsolation => Some(&["read committed", "repeatable read", "serializable"]),
             Self::PlpgsqlVariableConflict => Some(&["error", "use_variable", "use_column"]),
             Self::ClientMinMessages => Some(&["debug5","debug4","debug3","debug2","debug1","log","notice","warning","error"]),
-            Self::ComputeQueryId => Some(&["auto", "regress", "on", "off"]),
+            Self::ComputeQueryId => Some(&["auto", "on", "off"]),
             Self::ConstraintExclusion => Some(&["on", "off", "partition"]),
-            Self::DebugParallelQuery => Some(&["off", "on", "regress"]),
+            Self::DebugParallelQuery => Some(&["off", "on"]),
             Self::PlanCacheMode => Some(&["auto", "force_generic_plan", "force_custom_plan"]),
             Self::SessionReplicationRole => Some(&["origin", "replica", "local"]),
-            Self::SynchronousCommit => Some(&["local", "remote_write", "remote_apply", "on", "off"]),
+            Self::SynchronousCommit => Some(&["local", "on", "off"]),
             Self::ByteaOutput => Some(&["escape", "hex"]),
             Self::IntervalStyle => Some(&["postgres", "postgres_verbose", "sql_standard", "iso_8601"]),
             _ => None,
@@ -759,11 +759,10 @@ mod tests {
     fn parallel_debug_settings_have_canonical_enum_values_and_worker_limits() {
         let debug = Key::named(b"debug_parallel_query").unwrap();
         assert_eq!(debug.default_value().to_string(), "off");
-        assert_eq!(debug.choices().unwrap(), &["off", "on", "regress"]);
+        assert_eq!(debug.choices().unwrap(), &["off", "on"]);
         for (input, value) in [
             ("ON", "on"), ("true", "on"), ("yes", "on"), ("1", "on"),
             ("off", "off"), ("FALSE", "off"), ("no", "off"), ("0", "off"),
-            ("ReGrEsS", "regress"),
         ] {
             assert_eq!(debug.parse(input).unwrap().to_string(), value);
         }

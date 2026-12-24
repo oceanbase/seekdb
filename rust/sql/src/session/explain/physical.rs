@@ -1094,7 +1094,7 @@ impl Description<'_> {
         let mut plan = self.finish();
         if matches!(
             mode,
-            crate::session::parallel::Mode::SingleCopy { invisible: false }
+            crate::session::parallel::Mode::SingleCopy
         ) {
             let child = Id(plan.steps.len() - 1);
             let output = plan.steps[child.0]

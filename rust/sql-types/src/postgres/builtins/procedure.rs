@@ -1417,8 +1417,6 @@ macro_rules! builtin_procedures {
             LENGTH_BYTEA = 2010: length(BYTEA) -> INT4, null Strict, Immutable, Propagate, scalar(octets);
 
             // Local compatibility functions below the first user OID
-            CHARSET = 16382: charset(ANY) -> TEXT, null CalledOnNullInput, Immutable, Always, scalar(charset), collation Default;
-            COLLATION = 16383: collation(ANY) -> TEXT, null CalledOnNullInput, Immutable, Always, scalar(collation), collation Default;
 
             // Type conversions
             INT2_FROM_INT8 = 714: int2(INT8) -> INT2, null Strict, Immutable, Propagate, scalar(convert);

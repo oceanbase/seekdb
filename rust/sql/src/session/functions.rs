@@ -287,9 +287,9 @@ impl<'a> Calls<'a> {
         use super::parallel::Mode;
 
         let limit = super::output_batch_size(plan, self.access)?;
-        if let Mode::SingleCopy { invisible } = mode {
+        if let Mode::SingleCopy = mode {
             if let Some((batch, reads)) =
-                self.session.gather(self.access, plan, parameters, control, invisible)?
+                self.session.gather(self.access, plan, parameters, control)?
             {
                 deliver(batch)?;
                 return Ok(Some(reads));
