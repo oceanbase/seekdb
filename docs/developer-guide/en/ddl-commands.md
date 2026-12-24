@@ -1,136 +1,143 @@
 # DDL command ownership
 
-The goal is one definition and one execution path for each supported DDL
-command, including commands run by SQL functions, procedures and triggers.
-An object option should normally change the DDL crate and its tests alone.
-A new capability of the expression compiler, transaction manager or storage
-engine belongs with that service.
+Follow a DDL statement from its syntax to its catalog edits. A top-level
+statement, a SQL routine and a PL trigger use the same object handlers.
+When changing an option, start with the object in `rust/ddl`. The following
+boundaries determine which other components need to change.
+
+| Responsibility | Owner | Example |
+| --- | --- | --- |
+| Statement lifetime | [SQL session](../../../rust/sql/src/session/ddl.rs) | Establish the effective role, path, savepoint and transaction boundaries. Retry a stale attempt and deliver its notices. |
+| Object semantics and ordering | [DDL commands](../../../rust/ddl/src/command/execute.rs) | Decide when to skip an existing target, create a sequence, bind its default, populate rows or register a commit action. |
+| Shared name and expression semantics | [Binding](../../../rust/binding/src/declaration.rs) | Resolve types, signatures, collations and operator classes for DDL, PREPARE, CALL and ON CONFLICT. |
+| Metadata invariants | [Catalog edits](../../../rust/catalog/src/edit) | Recheck authority and identity under lock, track dependencies, maintain metadata and plan cascading changes. |
+| Physical changes | [Storage contract](../../../rust/catalog-storage/src/lib.rs) | Provide transaction views, savepoints, locks and storage revisions. DDL stages row and metadata changes in the same transaction. |
 
 ## Follow a statement
 
 1. [SQL classification](../../../rust/sql/src/statement.rs) asks
-   [DDL](../../../rust/ddl/src/command.rs) to prepare a `Command<'sql, Q>`.
-   The command borrows the parse tree. SQL supplies the query source `Q`
-   so embedded queries retain their source text and compilation settings.
-2. [Session](../../../rust/sql/src/session/ddl.rs) reads the
-   [command requirements](../../../rust/ddl/src/command/requirements.rs).
-   It owns database admission guards, role and schema scopes, temporary
-   namespaces, the statement savepoint, retries and final delivery of notices.
-   [Nested SQL](../../../rust/sql/src/session/nested.rs) checks which commands
-   the caller allows, then enters the same `stage_utility` path.
-3. [Command execution](../../../rust/ddl/src/command/execute.rs) dispatches
-   to the object module and produces the command tag. DDL resolves targets
-   and orders changes. The SQL [runtime](../../../rust/sql/src/session/ddl/runtime.rs)
-   supplies the [host services](../../../rust/ddl/src/host.rs) that require
-   a session, including query planning, expression evaluation and language
-   handlers.
-4. [DDL operations](../../../rust/ddl/src/lib.rs) coordinate catalog and row
-   changes through the caller's transaction. [Catalog edits](../../../rust/catalog/src/edit)
-   enforce metadata invariants, authorization, dependency closure and
-   revalidation under lock. The storage implementation provides snapshots,
-   savepoints, locks, revisions and physical changes.
-5. On a stale schema, unwind all the attempt's operations, discard notices
-   and prepare a fresh command from the original syntax. A concurrent index
-   build and a concurrent partition detach require separate transactions.
-   The session owns the commit boundaries and DDL owns the individual steps.
+   [DDL](../../../rust/ddl/src/command.rs) to prepare an opaque `Command<'sql>`.
+   It borrows the parse tree and original source. The session can inspect
+   [requirements](../../../rust/ddl/src/command/requirements.rs) such as
+   database admission, read-only restrictions and temporary namespace use.
+   Operation variants and object-specific editing methods stay inside DDL.
+2. The session enters the required role and schema scope. It opens a
+   savepoint for the attempt. [Nested SQL](../../../rust/sql/src/session/nested.rs)
+   checks which commands the caller allows and enters the same `stage_utility`
+   path. A nested statement sees its caller's pending changes.
+3. The session constructs [Ddl](../../../rust/ddl/src/lib.rs) with the
+   effective role and search path. The [runtime](../../../rust/sql/src/session/ddl/runtime.rs)
+   lends [host services](../../../rust/ddl/src/host.rs) for query planning,
+   expression evaluation, language handlers and effects of the attempt.
+   Object handlers decide which services to request and in which order.
+4. The handler stages changes and returns an outcome. When binding loses a
+   race with a rename or rewrite, the session rolls back the attempt, clears
+   its notices and classifies the original syntax again.
 
-## Which settings and which snapshot?
+ALTER ROLE and ALTER DATABASE SET or RESET change defaults for future
+connections. They enter as session commands so that the issuing session can
+check the parameter and capture FROM CURRENT before opening its transaction.
+[SessionDefaults](../../../rust/ddl/src/database.rs) interprets the target,
+including ROLE ALL, and acquires the settings lock. Catalog applies one
+[SettingChange](../../../rust/catalog/src/edit/settings.rs) to the stored
+entry. A new connection reads the committed settings.
 
-A function can run several utility statements in one transaction. A
-`SECURITY DEFINER` call changes the user that expands `"$user"`. A call to
-`set_config` can change the search path again before the next statement.
-The [language host](../../../rust/sql/src/session/ddl/language.rs) borrows
-the transaction and the attempt's settings for the call. Each utility
-obtains its own [statement environment](../../../rust/sql/src/session/environment.rs).
-Initialize a required temporary namespace before deriving the path.
-Derive the DDL actor, path, `StatementOptions` and SQL binding settings
-from that environment. A nested statement sees its caller's pending changes.
-The outer attempt controls publication and rollback.
+### Settings and snapshots
 
-The command requirements also determine which names can refer to trigger
-rows. Ordinary view definitions resolve catalog relations. CTAS can consume
-a transition table. A materialized view uses the same query path as CTAS
-and rejects a reference to a transition table because its query must be
-stored. The [transition persistence case](../../../tests/pgtest/cases/ddl/t/transition_persistence.test)
-checks all three behaviors and reopens the database.
+A `SECURITY DEFINER` call can change the user that expands `"$user"`.
+A subsequent `set_config` can change the path again. The
+[language host](../../../rust/sql/src/session/ddl/language.rs) borrows the
+transaction and the attempt's settings. Obtain a new
+[statement environment](../../../rust/sql/src/session/environment.rs) for
+each utility, initializing a required temporary namespace before deriving
+the path. Use the same environment for the actor, path, `StatementOptions`
+and binding settings.
 
-The lifetime of a catalog snapshot is shorter. For example, a new serial
-sequence must be visible when binding its default. ALTER may also need a
-new snapshot after changing inheritance. Ask for another
-[statement access](../../../rust/sql/src/session/ddl/access.rs) at those
-boundaries. Within an access, table lookup, the resolver and the expression
-evaluator share a snapshot. Keep the same effective statement settings
-while refreshing the catalog.
+One statement may need several catalog snapshots. Within a
+[statement access](../../../rust/sql/src/session/ddl/access.rs), the resolver,
+table lookup and evaluator share a snapshot. Request a new access after a
+staged edit that affects binding, such as creating a serial sequence or
+changing inheritance. Keep the effective statement settings across accesses.
+
+### Work that crosses transactions
+
+* A concurrent expression index can leave an unready definition after the
+  first commit. The session carries an opaque
+  [IndexBuild](../../../rust/ddl/src/index/storage.rs) to a fresh transaction.
+  A failed scan leaves the definition available for REINDEX.
+* [Concurrent detach](../../../rust/ddl/src/partition.rs) captures parent
+  and child identities in `PendingDetach`. A retry of the second transaction
+  uses those same identities. After an interruption, FINALIZE resolves the
+  targets and runs the same completion logic.
+* [ON COMMIT](../../../rust/ddl/src/temporary.rs) follows the OID returned
+  by successful creation, including CTAS. The session keeps registrations
+  with deferred work across savepoints. DDL applies the actions before commit
+  and the session installs the surviving set only after commit succeeds.
+  Namespace cleanup and [unlogged recovery](../../../rust/ddl/src/table/truncate.rs)
+  have dedicated entry points for work outside a user command.
 
 ## Where to make changes
 
 | Change | Start here | Invariant |
 | --- | --- | --- |
-| Column declarations and inherited defaults | [Column binding](../../../rust/ddl/src/table/columns.rs), [inheritance](../../../rust/ddl/src/table/inheritance.rs), [catalog parents](../../../rust/catalog/src/edit/ordinary.rs) | A local default can resolve a conflict. Report the first remaining conflict in inherited column order. |
-| CREATE TABLE and schema elements | [Table creation](../../../rust/ddl/src/table.rs), [schema](../../../rust/ddl/src/schema.rs) | Create indexes before binding deferred cross-table foreign keys, including cycles. |
-| ALTER TABLE and composite types | [Target checks](../../../rust/ddl/src/table/alter_table.rs), [batch](../../../rust/ddl/src/table/batch.rs), [locked tree](../../../rust/catalog/src/edit/alteration.rs) | Bind against a locked parent-first hierarchy. Each descendant refers to its parent by a stable slot. Keep the conversion source layout separate from the replacement layout. |
-| Indexes and partitions | [Indexes](../../../rust/ddl/src/index.rs), [partitions](../../../rust/ddl/src/partition.rs) | Bind exclusions against the final layout. Evaluate bounds against the locked partition map. |
-| Views, rules and CTAS | [Query-backed relations](../../../rust/ddl/src/view/as_query.rs), [rules](../../../rust/ddl/src/view/rule.rs) | SQL plans the source before publication. Creation and population share a savepoint. |
-| Routines and types | [Routines](../../../rust/ddl/src/routine.rs), [domains](../../../rust/ddl/src/types/domain.rs), [triggers](../../../rust/ddl/src/routine/trigger.rs) | DDL resolves signatures and changes objects. SQL compiles bodies and validates language handlers. |
-| Roles, grants, policies and extensions | [Privileges](../../../rust/ddl/src/privileges.rs), [extensions](../../../rust/ddl/src/extension.rs) | Recheck authority in Catalog. SQL supplies effective settings and loads extension packages. |
-| Multi-object drops | [Relation drops](../../../rust/ddl/src/drop_relation.rs), [index deletion](../../../rust/catalog/src/edit/index_drop.rs) | Check options against the original target count, resolve in input order and acquire distinct locks in stable order. |
+| CREATE TABLE and schema elements | [Tables](../../../rust/ddl/src/table.rs), [schema](../../../rust/ddl/src/schema.rs) | Create indexes before binding deferred cross-table foreign keys, including cycles. |
+| Columns and inherited defaults | [Declarations](../../../rust/ddl/src/table/columns.rs), [inheritance](../../../rust/ddl/src/table/inheritance.rs), [parents](../../../rust/catalog/src/edit/ordinary.rs) | A local default can resolve a conflict. Report the first remaining conflict in inherited column order. |
+| ALTER TABLE and composite types | [Target checks](../../../rust/ddl/src/table/alter_table.rs), [batch](../../../rust/ddl/src/table/batch.rs), [locked tree](../../../rust/catalog/src/edit/alteration.rs) | Bind against a locked parent-first hierarchy. Each descendant refers to its parent by a stable slot. |
+| Indexes and partitions | [Indexes](../../../rust/ddl/src/index.rs), [bounds](../../../rust/ddl/src/partition/bound.rs) | Bind exclusions against the final layout. Evaluate bounds against the locked partition map. |
+| Sequences and identities | [Sequences](../../../rust/ddl/src/sequence.rs) | Skipping an existing sequence also skips changes to OWNED BY. |
+| Views, rules and CTAS | [Creation](../../../rust/ddl/src/view/as_query.rs), [rules](../../../rust/ddl/src/view/rule.rs), [refresh](../../../rust/ddl/src/view.rs) | Creation and population share a savepoint. Run maintenance predicates and stored queries with the owner's restricted settings. |
+| Types and routines | [Type commands](../../../rust/ddl/src/types/command.rs), [routine declarations](../../../rust/ddl/src/routine/definition.rs), [triggers](../../../rust/ddl/src/routine/trigger.rs) | DDL checks parameters and result types once. SQL compiles the body and validates language handlers. |
+| Roles, grants and extensions | [Roles](../../../rust/ddl/src/privileges/role.rs), [privileges](../../../rust/ddl/src/privileges.rs), [extensions](../../../rust/ddl/src/extension.rs) | Recheck authority in Catalog. SQL reads the package. DDL controls script eligibility, registration and membership. |
+| Table maintenance and drops | [Maintenance](../../../rust/ddl/src/table/maintenance.rs), [drops](../../../rust/ddl/src/drop_relation.rs), [index deletion](../../../rust/catalog/src/edit/index_drop.rs) | Check options against the original target count, resolve names in input order and acquire distinct locks in stable order. |
 
-For example, adding an ALTER subcommand starts in
-[table syntax](../../../rust/ddl/src/table/alter.rs). The
-[target checks](../../../rust/ddl/src/table/alter_table.rs) decide which
-changes can share a batch. DDL owns the order of steps, including a
-recursive ALTER for a typed table or an exclusion index after a layout
-change. SQL lends the column evaluator for the duration of the batch.
-An index definition uses [index creation](../../../rust/ddl/src/index.rs)
-for standalone and constraint indexes alike. Keep the command handlers
-private to DDL. Expose a SQL service only for an operation that requires
-the host.
+For an ADD COLUMN default, [binding](../../../rust/binding/src/expressions.rs)
+resolves and coerces the expression. [DDL](../../../rust/ddl/src/table/defaults.rs)
+chooses how to fill existing rows. A stable or immutable expression can
+provide one missing value. A volatile expression needs a transform per row.
+A later change to the default for future inserts preserves the historical
+value. [Type conversion](../../../rust/ddl/src/table/layout/conversion.rs)
+keeps source and replacement layouts separate. SQL lends the evaluator for
+the duration of the operation.
 
-[Binding](../../../rust/binding/src/expressions.rs) resolves and coerces
-expressions, including column defaults. [DDL](../../../rust/ddl/src/types.rs)
-checks which declarations and storage attributes each object supports.
-[SQL](../../../rust/sql/src/column_defaults.rs) compiles a default and
-prepares the value or row transform needed for existing rows. Changing
-a default for future writes must preserve historical values.
-
-The SQL adapter still contains code specific to the services it provides.
-For instance, [column conversion](../../../rust/sql/src/session/ddl/column_changes.rs)
-compiles executable row transforms, [CTAS](../../../rust/sql/src/session/ddl/create_as.rs)
-runs prepared queries and EXPLAIN, and [routine compilation](../../../rust/sql/src/session/ddl/routine.rs)
-handles the SQL and procedural languages. The extension script interpreter
-also restricts the statements that may run during installation. Keep these
-boundaries explicit when adding host services.
+For CTAS, the [SQL plan](../../../rust/sql/src/session/ddl/create_as.rs)
+owns the source snapshot, parameters and EXPLAIN state. DDL decides when
+to check for an existing target. A normal SELECT still requires analysis.
+EXECUTE and EXPLAIN can skip earlier. CTAS can consume trigger transition
+rows. A materialized view must reject such a reference because its query
+will be stored. Ordinary views resolve catalog relations.
 
 ## Dependency rules and verification
 
-[Architecture checks](../../../tools/arch/check_arch.rs) allow DDL to expose
-parser types and the shared SQL diagnostics used by notices and index error
-translation. The grants apply to the entire crate. They do not constrain
-individual modules. DDL has no dependency on SQL, binding, codegen, the
-optimizer or the concrete engine. Catalog has no dependency on the parser or
-SQL diagnostics. The general binder still resolves expressions, including the
-expression behind a serial default.
+[Architecture checks](../../../tools/arch/check_arch.rs) place DDL and
+Binding under SQL. DDL may expose `BindingContext` and scalar values in its
+host contract. Binding owns [overload selection](../../../rust/binding/src/overload/resolve.rs)
+and keeps the function runtime private. DDL has no dependency on the SQL
+session, function runtime, optimizer, code generator or concrete engine.
+Catalog is independent of the parser and SQL diagnostics. These rules apply
+to crates. Rust visibility protects object handlers inside DDL. SQL tests
+that require storage fixtures enable `ddl/test-support` as a dev dependency.
 
-Run `python3 build.py check-arch --offline`, the Binding, DDL and SQL library tests,
-the server build and the pgtest DDL suite. Include concurrency and catalog
-cases when changing lookup or locking. In particular, two indexes can share a
-heap lock while retaining different identities. A rename during the wait must
-invalidate the original decision. Exercise the [rename](../../../tests/pgtest/cases/concurrency/t/drop_index_rename.test)
-and [authority](../../../tests/pgtest/cases/concurrency/t/drop_index_authority.test)
-cases. The [command context test](../../../tests/pgtest/cases/ddl/t/ddl_command_context.test)
-covers conflict resolution, notices, a nested default change and ON COMMIT DROP.
+Run `python3 build.py check-arch --offline`, build the server and run the
+Binding, DDL, Catalog and SQL library tests. Exercise the relevant pgtest
+cases against the server.
 
-Run the four complementary nested DDL regressions together.
-
-* [Definer](../../../tests/pgtest/cases/ddl/t/utility_definer.test) checks
-  that CREATE and ALTER agree on the owner schema when the path uses `"$user"`.
-* [Pending settings](../../../tests/pgtest/cases/ddl/t/utility_settings.test)
-  checks that CREATE skips an existing table and ALTER adds the column in
-  the schema selected by `set_config`.
-* [Object binding](../../../tests/pgtest/cases/ddl/t/utility_binding.test)
-  uses different data in two identically named tables. It checks the
-  namespaces of the index, view and CTAS target and the data read by both
-  query-backed objects.
-* [Scope rollback](../../../tests/pgtest/cases/ddl/t/utility_scope.test)
-  switches paths twice, rolls back the inner DDL in a PL exception block
-  and checks the outer statement's target and the caller's restored path.
+* [Definer](../../../tests/pgtest/cases/ddl/t/utility_definer.test),
+  [settings](../../../tests/pgtest/cases/ddl/t/utility_settings.test),
+  [binding](../../../tests/pgtest/cases/ddl/t/utility_binding.test) and
+  [rollback](../../../tests/pgtest/cases/ddl/t/utility_scope.test) cover
+  identity, search paths and nested statement scope.
+* [Sequence skip](../../../tests/pgtest/cases/ddl/t/sequence_skip.test),
+  [CTAS skip](../../../tests/pgtest/cases/ddl/t/ctas_skip.test),
+  [commit actions](../../../tests/pgtest/cases/ddl/t/on_commit_ctas.test)
+  and [transition rows](../../../tests/pgtest/cases/ddl/t/transition_persistence.test)
+  cover creation timing, rename, skip and persistence.
+* [Stored settings](../../../tests/pgtest/cases/ddl/t/setting_targets.test)
+  covers validation order, role and database scope, reconnection and rollback.
+* [Routine declarations](../../../tests/pgtest/cases/ddl/t/routine_declaration.test)
+  and [duplicate keys](../../../tests/pgtest/cases/ddl/t/unique_build_diagnostics.test)
+  check notices, error order and diagnostic fields.
+* [Index rename](../../../tests/pgtest/cases/concurrency/t/drop_index_rename.test),
+  [authority](../../../tests/pgtest/cases/concurrency/t/drop_index_authority.test),
+  [concurrent build](../../../tests/pgtest/cases/concurrency/t/create_index_concurrently.test)
+  and [detach](../../../tests/pgtest/cases/concurrency/t/detach_partition.test)
+  cover lock waits, object identity and transaction boundaries.
