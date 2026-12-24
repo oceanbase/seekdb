@@ -386,85 +386,6 @@ fn literal_union_passes_its_allocated_name_to_the_optimizer_adapter() {
 }
 
 #[test]
-fn json_table_exposes_ordinality_and_value_columns_in_the_query_scope() {
-    let sql = b"SELECT j.pos,j.x+1 FROM JSON_TABLE('[1]','$[*]' COLUMNS(        pos FOR ORDINALITY,NESTED PATH '$' COLUMNS(x INT PATH '$'))) j";
-    let parsed = parse_query(sql);
-    let query = bind_query(parsed.root(), sql, BindingContext::default(), &postgres::Catalog::default())
-        .unwrap().unwrap();
-    let RangeTableEntry::JsonTable(source) = &query.relations[0] else {
-        panic!("expected a bound JSON table source");
-    };
-    assert_eq!(source.name, b"j");
-    assert_eq!(source.columns.len(), 3);
-    assert_eq!(
-        query.projection[0].expression.return_type().integer_width(),
-        Some(IntegerWidth::I64)
-    );
-    let Expr::Call { operands, .. } = &query.projection[1].expression else {
-        panic!("expected a bound expression over a JSON_TABLE column");
-    };
-    assert!(matches!(&operands[0],
-        Expr::Column(ColumnRef::Column(column)) if column.identity == ColumnIdentity::Output(OutputOrdinal(1))));
-}
-
-#[test]
-fn json_table_layout_keeps_nested_paths_and_output_ordinals_in_source_order() {
-    let sql = b"SELECT * FROM JSON_TABLE('[1]', '$[*]' COLUMNS(\
-        first_col FOR ORDINALITY, NESTED PATH '$' COLUMNS(\
-        value_col INT PATH '$', NESTED PATH '$' COLUMNS(deep_col FOR ORDINALITY)),\
-        tail_col INT PATH '$')) j";
-    let parsed = parse_query(sql);
-    let table = &parsed.root().as_query().unwrap().sources()[0];
-    let columns =
-        crate::sources::bind_json_table_columns(table, <[u8]>::eq_ignore_ascii_case).unwrap();
-    let layout: Vec<_> = columns
-        .iter()
-        .map(|column| {
-            (
-                column.id,
-                column.parent,
-                column.output,
-                column.end,
-                column.kind == parser::JsonColumnKind::Nested,
-            )
-        })
-        .collect();
-    assert_eq!(
-        layout,
-        [
-            (1, 0, 0, 1, false),
-            (2, 0, 1, 5, true),
-            (3, 2, 1, 3, false),
-            (4, 2, 2, 5, true),
-            (5, 4, 2, 5, false),
-            (6, 0, 3, 6, false),
-        ]
-    );
-    assert_eq!(&sql[columns[1].source.clone()], b"'$'");
-    assert!(columns[1].column_type.is_none());
-    assert_eq!(
-        columns[2]
-            .column_type
-            .as_ref()
-            .unwrap()
-            .sql_type
-            .integer_width(),
-        Some(IntegerWidth::I32)
-    );
-}
-
-#[test]
-fn json_table_marks_duplicate_nested_names_and_quoted_names_with_trailing_space() {
-    let parsed = parse_query(b"SELECT * FROM JSON_TABLE('[1]', '$[*]' COLUMNS(        a FOR ORDINALITY, NESTED PATH '$' COLUMNS(\"A\" INT PATH '$', \"bad \" INT PATH '$'))) j");
-    let table = &parsed.root().as_query().unwrap().sources()[0];
-    let columns =
-        crate::sources::bind_json_table_columns(table, <[u8]>::eq_ignore_ascii_case).unwrap();
-    assert!(columns[2].name_quoted);
-    assert!(matches!(columns[2].name_status, crate::sources::JsonTableName::Duplicate));
-    assert!(matches!(columns[3].name_status, crate::sources::JsonTableName::TrailingSpace));
-}
-
-#[test]
 fn values_columns_take_the_type_from_the_first_non_null_cell() {
     let sql = b"VALUES (NULL,2),(14,NULL),(NULL,33)";
     let parsed = parse_query(sql);
@@ -558,21 +479,6 @@ fn unsupported_sql_types_are_not_inferred_as_another_type() {
             Err(error) => assert_eq!(diagnostic(&error).state, SqlState::FEATURE_NOT_SUPPORTED, "{sql}"),
             Ok(Some(_)) => panic!("unexpected bound query for {sql}"),
         }
-    }
-}
-
-#[test]
-fn unsupported_json_table_columns_are_not_null_placeholders() {
-    for ty in ["DATE", "JSON"] {
-        let sql = format!("SELECT * FROM JSON_TABLE('[1]', '$[*]' COLUMNS(x {ty} PATH '$')) j");
-        let parsed = parse_query(sql.as_bytes());
-        assert!(
-            matches!(
-                bind_query(parsed.root(), sql.as_bytes(), BindingContext::default(), &TestCatalog),
-                Err(e) if diagnostic(&e).state == SqlState::FEATURE_NOT_SUPPORTED
-            ),
-            "{sql}"
-        );
     }
 }
 

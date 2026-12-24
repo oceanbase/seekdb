@@ -1337,7 +1337,6 @@ fn visit_relation_expressions(
         }
         RangeTableEntry::Values { cells, .. } => cells.iter_mut().for_each(adjust),
         RangeTableEntry::Generator { argument, .. } => adjust(argument),
-        RangeTableEntry::JsonTable(table) => adjust(&mut table.document),
         _ => {}
     }
 }

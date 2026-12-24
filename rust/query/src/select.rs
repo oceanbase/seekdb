@@ -12,10 +12,10 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use std::{borrow::Cow, ops::Range};
+use std::borrow::Cow;
 
 use catalog_types::Column;
-use ::sql_types::query::{JsonColumnKind, SampleMethod, SampleScope, SetOperator};
+use ::sql_types::query::{SampleMethod, SampleScope, SetOperator};
 use ::sql_types::ColumnDesc;
 use catalog_types::ColumnWidth;
 
@@ -57,8 +57,6 @@ pub struct ValuesColumn {
 pub enum RangeTableEntry<'sql> {
     Values { column_types: Vec<ValuesColumn>, cells: Vec<Expr>, generated: Option<(i64, Vec<u8>)> },
     Generator { columns: Vec<Vec<u8>>, cast: bool, argument: Expr, function_source: bool, ordinality: bool, alias: Cow<'sql, [u8]>, #[serde(skip)] name: &'sql [u8], generated_id: Option<i64> },
-    #[serde(skip)]
-    JsonTable(BoundJsonTable<'sql>),
     Table(RelationRef<'sql>),
     #[serde(skip)]
     View {
@@ -291,35 +289,6 @@ pub enum QueryLock {
     DurationOverflow,
 }
 
-#[derive(Clone, Copy)]
-pub enum JsonTableName {
-    Valid,
-    Missing,
-    TrailingSpace,
-    Duplicate,
-}
-
-pub struct JsonTableColumn<'sql> {
-    pub source: Range<usize>,
-    pub column_type: Option<ColumnDesc>,
-    pub width: ColumnWidth,
-    pub id: i32,
-    pub parent: i32,
-    pub output: usize,
-    pub end: usize,
-    pub kind: JsonColumnKind,
-    pub name: &'sql [u8],
-    pub name_quoted: bool,
-    pub name_status: JsonTableName,
-}
-
-pub struct BoundJsonTable<'sql> {
-    pub name: &'sql [u8],
-    pub document: Expr,
-    pub path: Range<usize>,
-    pub columns: Vec<JsonTableColumn<'sql>>,
-}
-
 #[derive(Debug, Default, PartialEq, Eq)]
 pub struct PartitionSelection {
     pub names: Vec<Vec<u8>>,
@@ -353,7 +322,7 @@ impl RangeTableEntry<'_> {
     pub fn schema(&self) -> &[u8] {
         match self {
             Self::Table(table) | Self::View { table, .. } => &table.schema,
-            Self::Derived { .. } | Self::CommonTable { .. } | Self::Values { .. } | Self::Generator { .. } | Self::JsonTable(_) => &[],
+            Self::Derived { .. } | Self::CommonTable { .. } | Self::Values { .. } | Self::Generator { .. } => &[],
             Self::WorkingTable { schema, .. } => schema,
         }
     }
@@ -363,7 +332,6 @@ impl RangeTableEntry<'_> {
             Self::Table(table) | Self::View { table, .. } => table.alias.as_deref().unwrap_or(&table.name),
             Self::Derived { alias, .. } => alias,
             Self::Generator { alias, .. } => alias,
-            Self::JsonTable(source) => source.name,
             Self::Values { generated, .. } => generated.as_ref().map_or(&[], |(_, name)| name.as_slice()),
             Self::CommonTable { name, alias, .. } => alias.as_deref().unwrap_or(name),
             Self::WorkingTable { name, alias, .. } => alias.as_deref().unwrap_or(name),

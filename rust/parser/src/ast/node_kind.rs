@@ -600,8 +600,6 @@ pub enum NodeKind {
     Execute,
     Deallocate,
     Package,
-    JsonTable,
-    JsonColumn,
     HiddenNull,
     NullClause,
     Analyze,

@@ -1,0 +1,16 @@
+--disable_query_log
+SELECT * FROM JSON_TABLE('[{"x":[2,3],"y":8}]', '$[*]' COLUMNS(
+    pos FOR ORDINALITY,
+    NESTED PATH '$.x[*]' COLUMNS(x INT PATH '$', item FOR ORDINALITY),
+    y INT PATH '$.y')) j ORDER BY item;
+SELECT pg_typeof(j.pos) AS ord_type, pg_typeof(d) AS day_type, pg_typeof(v) AS doc_type
+FROM JSON_TABLE('[{}]', '$[*]' COLUMNS(
+    pos FOR ORDINALITY, d DATE PATH '$.d', v JSON PATH '$.v')) j;
+SELECT * FROM JSON_TABLE('[5]', '$[*]' COLUMNS(
+    a FOR ORDINALITY, NESTED PATH '$' COLUMNS("A" INT PATH '$', "b q" INT PATH '$'))) j;
+--error 42712
+SELECT * FROM JSON_TABLE('[5]', '$[*]' COLUMNS(
+    a FOR ORDINALITY, NESTED PATH '$' COLUMNS(a INT PATH '$'))) j;
+--error 42601
+SELECT * FROM JSON_TABLE('[5]', '$[*]' COLUMNS(
+    a FOR ORDINALITY, b FOR ORDINALITY)) j;

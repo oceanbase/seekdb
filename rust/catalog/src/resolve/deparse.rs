@@ -1442,8 +1442,6 @@ impl<'a, 's, 'p> Definition<'a, 's, 'p> {
             }
             (RangeTableEntry::Generator { columns, .. }, ColumnIdentity::Output(i)) =>
                 display_name(columns.get(i.0).ok_or(Error::InvalidCatalog)?, quote_minimally)?,
-            (RangeTableEntry::JsonTable(_), _) =>
-                return Err(Error::UnsupportedView),
             _ => return Err(Error::InvalidCatalog),
         };
         Ok(match self.alias(levels, index)? {

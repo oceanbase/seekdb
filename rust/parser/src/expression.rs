@@ -14,7 +14,7 @@
 
 use crate::ast::{
     AggregateQuantifier, BinaryNotation, BinaryOperator, ExpressionLiteral,
-    FrameBound, FrameIntervalUnit, FrameUnit, FulltextMode, GeometryType, JsonColumnKind,
+    FrameBound, FrameIntervalUnit, FrameUnit, FulltextMode, GeometryType,
     LiteralKind, MembershipSource, TypeName,
     TypeSyntax, UnaryOperator,
 };
@@ -1176,38 +1176,6 @@ pub(crate) fn fulltext_mode(expression: &Node) -> FulltextMode {
         4 => FulltextMode::Phrase,
         _ => unreachable!(),
     }
-}
-
-pub fn json_document(expression: &Node) -> &Node {
-    &expression.children[0]
-}
-pub fn json_path(expression: &Node) -> &Node {
-    if expression.kind == Kind::JsonColumn {
-        &expression.children[if expression.value == 5 { 0 } else { 3 }]
-    } else {
-        &expression.children[1]
-    }
-}
-pub fn json_table_columns(table: &Node) -> &[Node] {
-    &table.children[3].children
-}
-pub fn json_column_kind(column: &Node) -> JsonColumnKind {
-    match column.value {
-        1 => JsonColumnKind::Ordinality,
-        2 => JsonColumnKind::Exists,
-        4 => JsonColumnKind::Value,
-        5 => JsonColumnKind::Nested,
-        _ => unreachable!(),
-    }
-}
-pub fn json_column_name(column: &Node) -> &Node {
-    &column.children[0]
-}
-pub fn json_column_type(column: &Node) -> &Node {
-    &column.children[1]
-}
-pub fn json_nested_columns(column: &Node) -> &[Node] {
-    &column.children[1].children
 }
 
 pub fn equivalent_expressions(left: &Node, right: &Node) -> bool {

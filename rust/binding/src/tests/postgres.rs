@@ -232,6 +232,66 @@ fn declarations(sql: &str) -> error::Result<Vec<SqlType>> {
 }
 
 #[test]
+fn json_table_exposes_ordinality_and_value_columns_in_the_query_scope() {
+    let sql = "SELECT j.pos,j.x+1 FROM JSON_TABLE('[1]','$[*]' COLUMNS(
+        pos FOR ORDINALITY,NESTED PATH '$' COLUMNS(x INT PATH '$'))) j";
+    inspect_query(sql, |query| {
+        let RangeTableEntry::Generator { alias, columns, .. } = &query.relations[0] else {
+            panic!("expected a bound JSON_TABLE generator");
+        };
+        assert_eq!(alias.as_ref(), b"j");
+        assert_eq!(columns, &[b"pos".to_vec(), b"x".to_vec()]);
+        assert_eq!(query.projection[0].expression.return_type().oid(), Oid::INT4);
+        let Expr::Call { operands, .. } = &query.projection[1].expression else {
+            panic!("expected a bound expression over a JSON_TABLE column");
+        };
+        assert!(matches!(&operands[0], Expr::Column(ColumnRef::Column(column))
+            if column.identity == ColumnIdentity::Output(OutputOrdinal(1))));
+    }).unwrap();
+}
+
+#[test]
+fn json_table_places_ordinary_columns_before_nested_outputs_at_each_level() {
+    let sql = "SELECT * FROM JSON_TABLE('[1]', '$[*]' COLUMNS(
+        first_col FOR ORDINALITY, NESTED PATH '$' COLUMNS(
+        value_col INT PATH '$', NESTED PATH '$' COLUMNS(deep_col FOR ORDINALITY)),
+        tail_col INT PATH '$')) j";
+    inspect_query(sql, |query| {
+        let RangeTableEntry::Generator { columns, .. } = &query.relations[0] else {
+            panic!("expected a bound JSON_TABLE generator");
+        };
+        let names: Vec<_> = columns.iter().map(Vec::as_slice).collect();
+        assert_eq!(names, [b"first_col".as_slice(), b"tail_col", b"value_col", b"deep_col"]);
+        assert_eq!(query.projection.len(), 4);
+        assert!(query.projection.iter().all(|c| c.expression.return_type().oid() == Oid::INT4));
+    }).unwrap();
+}
+
+#[test]
+fn json_table_checks_nested_names_after_identifier_folding() {
+    let sql = r#"SELECT * FROM JSON_TABLE('[1]', '$[*]' COLUMNS(
+        a FOR ORDINALITY, NESTED PATH '$' COLUMNS("A" INT PATH '$', "bad " INT PATH '$'))) j"#;
+    inspect_query(sql, |query| {
+        let RangeTableEntry::Generator { columns, .. } = &query.relations[0] else {
+            panic!("expected a bound JSON_TABLE generator");
+        };
+        assert_eq!(columns, &[b"a".to_vec(), b"A".to_vec(), b"bad ".to_vec()]);
+    }).unwrap();
+    let duplicate = "SELECT * FROM JSON_TABLE('[1]', '$[*]' COLUMNS(
+        a FOR ORDINALITY, NESTED PATH '$' COLUMNS(a INT PATH '$'))) j";
+    let err = inspect_query(duplicate, |_| ()).unwrap_err();
+    assert_eq!(diagnostic(&err).state, SqlState::DUPLICATE_ALIAS);
+}
+
+#[test]
+fn json_table_preserves_declared_date_and_json_types() {
+    let sql = "SELECT d,v FROM JSON_TABLE('[{}]', '$[*]' COLUMNS(
+        d DATE PATH '$.d', v JSON PATH '$.v')) j";
+    let types = declarations(sql).unwrap();
+    assert_eq!(types, [Oid::DATE.sql_type(), Oid::JSON.sql_type()]);
+}
+
+#[test]
 fn a_shared_numeric_parameter_has_independent_cast_modifiers() {
     let result = declarations(
         "SELECT $1::numeric(9,2), $1::numeric(10,3), $1::numeric(9,3)::numeric(9,2), $1",

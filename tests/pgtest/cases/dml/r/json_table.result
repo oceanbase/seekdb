@@ -1,0 +1,7 @@
+pos	y	x	item
+1	8	2	1
+1	8	3	2
+ord_type	day_type	doc_type
+integer	date	json
+a	A	b q
+1	5	5
