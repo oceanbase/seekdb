@@ -150,7 +150,7 @@ int ObPluginVectorIndexUtils::read_object_from_data_table_iter(ObObj *&input_obj
                                                                ObObj &output_vec_obj,
                                                                int64_t extra_column_count,
                                                                ObVecExtraInfoObj *output_extra_info_objs,
-                                                               bool &get_data)
+                                                               int64_t *null_vector_count)
 {
   INIT_SUCC(ret);
   ObRowkey rowkey(input_obj, data_table_rowkey_count);
@@ -176,6 +176,13 @@ int ObPluginVectorIndexUtils::read_object_from_data_table_iter(ObObj *&input_obj
         ret = OB_ERR_UNEXPECTED;
       } else {
         if (extra_column_count > 0 && OB_FAIL(get_extra_info_objs(scan_param, allocator, extra_column_count, datum_row, output_extra_info_objs))) {
+        } else if (datum_row->storage_datums_[0].is_null()) {
+          // Only a row read from the data table can confirm a SQL NULL.
+          // A missing VID mapping or missing data row must still fail replay.
+          output_vec_obj.reset();
+          if (null_vector_count != nullptr) {
+            ++*null_vector_count;
+          }
         } else {
           char *copy_str = nullptr;
           ObString vector = datum_row->storage_datums_[0].get_string();
@@ -188,7 +195,6 @@ int ObPluginVectorIndexUtils::read_object_from_data_table_iter(ObObj *&input_obj
             memcpy(copy_str, vector.ptr(), size);
             output_vec_obj.reset();
             output_vec_obj.set_string(ObVarcharType, copy_str, size);
-            get_data = true;
           }
         }
       }
@@ -410,7 +416,8 @@ int ObPluginVectorIndexUtils::get_data_table_out_column_id(
 int ObPluginVectorIndexUtils::read_vector_info(ObPluginVectorIndexAdaptor *adapter, 
                                                ObIAllocator &allocator, 
                                                SCN target_scn, 
-                                               ObVectorQueryAdaptorResultContext &ada_ctx)
+                                               ObVectorQueryAdaptorResultContext &ada_ctx,
+                                               int64_t *null_vector_count)
 {
   INIT_SUCC(ret);
   const bool is_hybrid_vector = adapter->is_hybrid_index();
@@ -526,7 +533,7 @@ int ObPluginVectorIndexUtils::read_vector_info(ObPluginVectorIndexAdaptor *adapt
                                                               output_vec_obj[i],
                                                               extra_column_count,
                                                               OB_NOT_NULL(output_extra_info_obj) ? &(output_extra_info_obj[i * extra_column_count]) : nullptr,
-                                                              get_data))) {
+                                                              null_vector_count))) {
           }
         }
 
@@ -564,7 +571,7 @@ int ObPluginVectorIndexUtils::read_vector_info(ObPluginVectorIndexAdaptor *adapt
                                                        output_vec_obj[i],
                                                        extra_column_count,
                                                        nullptr,
-                                                       get_data))) {
+                                                       null_vector_count))) {
           } else if (is_hybrid_vector && OB_FAIL(read_object_from_embedded_table_iter(input_obj,
                                                                                        0,
                                                                                        data_table_table_id, 
@@ -1786,9 +1793,8 @@ int ObPluginVectorIndexUtils::fill_mem_context_detail_info(ObPluginVectorIndexSe
         } else if (ret == OB_HASH_NOT_EXIST) {
           ret = OB_SUCCESS;
           if (adaptor != NULL) {
-            if (OB_NOT_NULL(adaptor->get_incr_data()) &&
-                OB_NOT_NULL(adaptor->get_incr_data()->mem_ctx_) &&
-                OB_NOT_NULL(adaptor->get_incr_data()->mem_ctx_->mem_ctx())) {
+            // A cold restore can replace the allocator until it publishes is_inited().
+            if (adaptor->is_mem_data_init_atomic(VIRT_INC)) {
               if (OB_FAIL(databuff_printf(buf, buf_len, pos,", \"vsag_incr_%" PRIu64 "\":%d", adaptor->get_inc_table_id(), adaptor->get_incr_vsag_mem_hold()))) {
               }
             }

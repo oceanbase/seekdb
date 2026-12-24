@@ -182,7 +182,11 @@ int fill_missing_vectors(ObPluginVectorIndexAdaptor &adapter, SCN scn,
     }
   }
   if (OB_SUCC(ret) && (missing_count = replay.get_count()) > 0) {
-    ret = ObPluginVectorIndexUtils::read_vector_info(&adapter, arena, scn, replay);
+    int64_t null_vector_count = 0;
+    ret = ObPluginVectorIndexUtils::read_vector_info(&adapter, arena, scn, replay, &null_vector_count);
+    if (OB_SUCC(ret)) {
+      missing_count -= null_vector_count;
+    }
   }
   return ret;
 }
@@ -564,8 +568,8 @@ bool DeltaCheckpoint::try_restore(ObPluginVectorIndexAdaptor &adapter,
     } else if (OB_FAIL(fill_missing_vectors(candidate, read_scn, *view.get_bitmaps(), missing_count))) {
     } else if (OB_FAIL(candidate.get_inc_index_row_cnt(final_nodes))) {
     } else if (final_nodes - nodes != missing_count) {
-      // A row might have been NULL or unavailable at this read version.
-      // Do not claim coverage when not all expected nodes were added.
+      // Explicit SQL NULLs have been excluded. A missing row or skipped
+      // non-NULL vector must still prevent installing an incomplete graph.
       ret = OB_INVALID_DATA;
     } else {
       // Never replace an initialized handler. A concurrent insert may have
