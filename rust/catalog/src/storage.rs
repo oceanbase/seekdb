@@ -104,6 +104,12 @@ pub(crate) struct Reader<'a> {
     pub cache: Option<&'a crate::Cache>,
 }
 
+/// Look up a record in the primary-key order returned by Reader::all.
+pub(crate) fn find_by_oid<T: Record<Key = Oid>>(rows: &[T], oid: Oid) -> Option<&T> {
+    let index = rows.binary_search_by_key(&oid, T::key).ok()?;
+    Some(&rows[index])
+}
+
 fn primary(bytes: &[u8]) -> Result<i64> {
     Ok(
         (u64::from_be_bytes(bytes.try_into().map_err(|_| Error::InvalidCatalog)?) ^ (1 << 63))
@@ -178,6 +184,8 @@ impl<'a> Reader<'a> {
         Ok(rows)
     }
 
+    /// A forward scan yields one visible row per key. The signed integer
+    /// key encoding preserves numeric order, including for OID keys.
     pub fn all<T: Record>(self) -> Result<Vec<T>> {
         self.primary_range(&[], None)
     }
