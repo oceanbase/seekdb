@@ -30,6 +30,7 @@ impl Guest for Reader {
         match mode {
             0 => read_message(&data, single, take as usize),
             1 | 2 => read_flat(&data, take as usize, mode == 1),
+            3 | 4 => read_columns(&data, take as usize, mode == 3),
             _ => unreachable!(),
         }
     }
@@ -81,6 +82,86 @@ fn read_flat(data: &[u8], take: usize, owned: bool) -> i64 {
                     _ => panic!("unknown kind"),
                 };
             }
+        }
+    }
+    sum
+}
+
+enum Values<'a> {
+    Signed(flatbuffers::Vector<'a, i64>),
+    Bytes(flatbuffers::Vector<'a, u32>, &'a [u8]),
+}
+
+fn read_columns(data: &[u8], take: usize, owned: bool) -> i64 {
+    let frame = flatbuffers::root::<fb::Columns>(data).unwrap();
+    let count = frame.row_count() as usize;
+    assert!((1..=256).contains(&count) && take <= frame.fields().len());
+    // The generated verifier checks buffer bounds. Validate SQL batch shape
+    // and offsets even for columns outside the projection.
+    let fields: Vec<_> = frame
+        .fields()
+        .iter()
+        .map(|field| {
+            let nulls = field.nulls().bytes();
+            assert_eq!(nulls.len(), count.div_ceil(8));
+            let values = match field.kind() {
+                fb::Kind::Signed => {
+                    let ints = field.integers().unwrap();
+                    assert_eq!(ints.len(), count);
+                    Values::Signed(ints)
+                }
+                fb::Kind::Bytes => {
+                    let offsets = field.offsets().unwrap();
+                    let bytes = field.data().unwrap().bytes();
+                    assert_eq!(offsets.len(), count + 1);
+                    assert_eq!(offsets.get(0), 0);
+                    assert_eq!(offsets.get(count) as usize, bytes.len());
+                    assert!(offsets.iter().is_sorted());
+                    Values::Bytes(offsets, bytes)
+                }
+                _ => panic!("unknown column kind"),
+            };
+            (nulls, values)
+        })
+        .collect();
+    let mut sum = 0;
+    let width = if owned { fields.len() } else { take };
+    for i in 0..count {
+        let mut row = if owned {
+            Vec::with_capacity(width)
+        } else {
+            Vec::new()
+        };
+        for (nulls, values) in &fields[..width] {
+            if nulls[i / 8] & (1 << (i % 8)) != 0 {
+                if owned {
+                    row.push(Value::NULL)
+                } else {
+                    sum -= 1
+                }
+                continue;
+            }
+            match values {
+                Values::Signed(ints) => {
+                    let v = ints.get(i);
+                    if owned {
+                        row.push(Value::bigint(v))
+                    } else {
+                        sum += v
+                    }
+                }
+                Values::Bytes(offsets, bytes) => {
+                    let v = &bytes[offsets.get(i) as usize..offsets.get(i + 1) as usize];
+                    if owned {
+                        row.push(Value::binary(v.into()))
+                    } else {
+                        sum += bytes_score(v)
+                    }
+                }
+            }
+        }
+        if owned {
+            sum += score(&row, take);
         }
     }
     sum

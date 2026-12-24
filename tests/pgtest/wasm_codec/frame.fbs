@@ -26,3 +26,17 @@ table Frame {
 }
 
 root_type Frame;
+
+// One bit per row. Variable-width values occupy data[offsets[i]..offsets[i+1]].
+table Column {
+  kind:Kind;
+  nulls:[ubyte] (required);
+  integers:[long];
+  offsets:[uint];
+  data:[ubyte];
+}
+
+table Columns {
+  row_count:uint;
+  fields:[Column] (required);
+}

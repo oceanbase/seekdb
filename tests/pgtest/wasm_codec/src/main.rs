@@ -72,15 +72,68 @@ fn flat(rows: &[Row]) -> (Vec<u8>, usize) {
     b.collapse()
 }
 
-fn medians(mut call: impl FnMut(usize) -> i64, expected: i64) -> [f64; 3] {
-    let mut samples = [[0.; 9]; 3];
+// Column types are known from the input schema, including all-NULL columns.
+fn columnar(rows: &[Row], kinds: &[fb::Kind]) -> (Vec<u8>, usize) {
+    let mut b = flatbuffers::FlatBufferBuilder::new();
+    let mut fields = Vec::with_capacity(kinds.len());
+    let mut nulls = vec![0u8; rows.len().div_ceil(8)];
+    let mut integers = Vec::new();
+    let mut offsets = Vec::new();
+    let mut data = Vec::new();
+    for (index, &kind) in kinds.iter().enumerate() {
+        nulls.fill(0);
+        integers.clear();
+        offsets.clear();
+        data.clear();
+        offsets.push(0u32);
+        for (i, row) in rows.iter().enumerate() {
+            let v = &row[index];
+            if v.is_null() {
+                nulls[i / 8] |= 1 << (i % 8);
+            }
+            match kind {
+                fb::Kind::Signed => integers.push(v.as_i64().unwrap().unwrap_or_default()),
+                fb::Kind::Bytes => {
+                    data.extend_from_slice(v.as_bytes().unwrap().unwrap_or_default());
+                    offsets.push(u32::try_from(data.len()).unwrap());
+                }
+                _ => unreachable!(),
+            }
+        }
+        let mut args = fb::ColumnArgs {
+            kind,
+            nulls: Some(b.create_vector(&nulls)),
+            ..Default::default()
+        };
+        if kind == fb::Kind::Signed {
+            args.integers = Some(b.create_vector(&integers));
+        } else {
+            args.offsets = Some(b.create_vector(&offsets));
+            args.data = Some(b.create_vector(&data));
+        }
+        fields.push(fb::Column::create(&mut b, &args));
+    }
+    let fields = b.create_vector(&fields);
+    let root = fb::Columns::create(
+        &mut b,
+        &fb::ColumnsArgs {
+            row_count: rows.len() as u32,
+            fields: Some(fields),
+        },
+    );
+    b.finish(root, None);
+    b.collapse()
+}
+
+fn medians(mut call: impl FnMut(usize) -> i64, expected: i64) -> [f64; 5] {
+    let mut samples = [[0.; 10]; 5];
     let mut n = 1;
-    for mode in 0..3 {
+    for mode in 0..5 {
         assert_eq!(call(mode), expected);
     }
-    for round in 0..9 {
-        for j in 0..3 {
-            let mode = (round + j) % 3;
+    for round in 0..10 {
+        for j in 0..5 {
+            let mode = (round + j) % 5;
             loop {
                 let start = Instant::now();
                 for _ in 0..n {
@@ -97,7 +150,7 @@ fn medians(mut call: impl FnMut(usize) -> i64, expected: i64) -> [f64; 3] {
     }
     samples.map(|mut s| {
         s.sort_by(f64::total_cmp);
-        s[4]
+        (s[4] + s[5]) / 2.0
     })
 }
 
@@ -115,7 +168,9 @@ fn main() {
     let consume = instance
         .get_typed_func::<(&[u8], u32, bool, u32), (i64,)>(&mut store, "consume")
         .unwrap();
-    println!("case,mp_bytes,fb_bytes,mp_ns,fb_owned_ns,fb_view_ns");
+    println!(
+        "case,mp_bytes,fb_bytes,col_bytes,mp_ns,fb_owned_ns,fb_view_ns,col_owned_ns,col_view_ns"
+    );
     for (name, count, width, size) in [
         ("pair", 1, 2, 0),
         ("ints", 256, 4, 0),
@@ -149,6 +204,19 @@ fn main() {
                     .collect()
             })
             .collect();
+        let kinds: Vec<_> = (0..width)
+            .map(|i| {
+                if size > 0 && i % 2 == 1 {
+                    fb::Kind::Bytes
+                } else {
+                    fb::Kind::Signed
+                }
+            })
+            .collect();
+        let (columns, start) = columnar(&rows, &kinds);
+        let columns = &columns[start..];
+        assert!(columns.len() <= 256 * 1024);
+        assert!(flatbuffers::root::<fb::Columns>(&columns[..columns.len() / 2]).is_err());
         let mp = message(&rows);
         let (buf, off) = flat(&rows);
         let fb = &buf[off..];
@@ -157,12 +225,14 @@ fn main() {
 
         for take in [width, 2] {
             let expected = rows.iter().map(|row| score(row, take)).sum();
-            let [m, o, v] = medians(
+            let [m, o, v, co, cv] = medians(
                 |mode| {
                     let (buf, start) = if mode == 0 {
                         (message(&rows), 0)
-                    } else {
+                    } else if mode <= 2 {
                         flat(&rows)
+                    } else {
+                        columnar(&rows, &kinds)
                     };
                     consume
                         .call(
@@ -175,9 +245,10 @@ fn main() {
                 expected,
             );
             println!(
-                "{name}-{take},{},{},{m:.1},{o:.1},{v:.1}",
+                "{name}-{take},{},{},{},{m:.1},{o:.1},{v:.1},{co:.1},{cv:.1}",
                 mp.len(),
-                fb.len()
+                fb.len(),
+                columns.len()
             );
             if width != 100 {
                 break;
