@@ -15,6 +15,7 @@
 use super::{DependencyKind, ObjectAddress, TemporaryNamespace, temporary_schema};
 mod dependencies;
 mod namespace;
+mod index_drop;
 use super::records::*;
 use super::storage::*;
 use super::RelationVersion;

@@ -18,7 +18,6 @@ use catalog::{CatalogEdit, ObjectAddress, TableName};
 use catalog_storage::SchemaChange;
 use parser::{Node, NodeKind, TableMutationSyntax, TableNameSyntax};
 use sql_error::{Diagnostic, SqlState};
-use std::collections::BTreeSet;
 
 #[derive(Clone, Copy)]
 enum Kind {
@@ -136,7 +135,15 @@ impl<'sql> DropRelations<'sql> {
                 }
                 notice(format!("{message}, skipping"));
             }
-            ddl.stage_drop(&catalog, names, self.kind, self.behavior)
+            ddl.stage_drop(&catalog, names, self.kind, self.behavior).map_err(|err| {
+                // All target schemas existed on this snapshot. A namespace change
+                // during lock acquisition invalidates lookup and authorization.
+                if matches!(err.downcast_ref::<catalog::Error>(), Some(catalog::Error::SchemaNotFound)) {
+                    catalog::Error::Transaction(error::transaction::Failure::StaleSchema).into()
+                } else {
+                    err
+                }
+            })
         })
     }
 }
@@ -159,7 +166,8 @@ impl<S: SchemaChange> Ddl<'_, S> {
         let mut locked = Vec::new();
         let roots = match kind {
             Kind::Index { concurrently } => {
-                self.stage_index_drop(catalog, names, concurrently, behavior)?;
+                let (indexes, tables) = catalog.lock_indexes_for_drop(&names, concurrently)?;
+                self.remove_indexes(catalog, tables, &indexes, behavior)?;
                 return Ok(Vec::new());
             }
             Kind::Table => {
@@ -183,31 +191,5 @@ impl<S: SchemaChange> Ddl<'_, S> {
             Kind::MaterializedView => names.into_iter().map(|n| catalog.lock_materialized_view_for_drop(n)).collect::<Result<_, _>>()?,
         };
         self.delete_with_notices(catalog, &roots, behavior, &mut locked, self.path)
-    }
-
-    fn stage_index_drop(
-        &self, catalog: &CatalogEdit<'_>, names: Vec<TableName<'_>>, concurrently: bool, behavior: DropBehavior,
-    ) -> error::Result<()> {
-        let mut owners = BTreeSet::new();
-        let mut roots = Vec::new();
-        for name in names {
-            let (owner, address) = catalog.index_for_drop(name)?;
-            if concurrently && catalog.concurrent_index_drop(address)? {
-                let edit = catalog.lock_concurrent_index_drop(
-                    TableName { schema: name.schema, table: &owner }, address,
-                )?;
-                return self.remove_indexes(catalog, vec![edit], &[address], behavior);
-            }
-            owners.insert((name.schema, owner));
-            roots.push(address);
-        }
-        let mut edits = Vec::new();
-        for (schema, table) in owners {
-            let owner = TableName { schema, table: &table };
-            if catalog.lock_partition_tree(owner)?.is_none() {
-                edits.push(catalog.lock_index_owner(owner, catalog_storage::ObjectLockMode::AccessExclusive)?);
-            }
-        }
-        self.remove_indexes(catalog, edits, &roots, behavior)
     }
 }

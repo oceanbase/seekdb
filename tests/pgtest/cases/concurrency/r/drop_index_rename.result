@@ -1,0 +1,5 @@
+Warnings:
+NOTICE	00000	index "missing_i" does not exist, skipping
+NOTICE	00000	index "second_i" does not exist, skipping
+relname
+kept_i
