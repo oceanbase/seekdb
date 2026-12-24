@@ -1,0 +1,79 @@
+--disable_query_log
+-- Definition order is deliberately different from label order.
+CREATE TYPE severity AS ENUM ('low','medium','high');
+CREATE TYPE other_severity AS ENUM ('low','high');
+CREATE TABLE jobs (id int PRIMARY KEY, v severity, hit int);
+-- Invalid labels must fail even when no row would be visited.
+--error 22P02
+SELECT id FROM jobs WHERE v = 'bad';
+
+INSERT INTO jobs VALUES (1,'low',0),(2,'medium',0),(3,'high',0),(4,NULL,0);
+SELECT id, v < 'medium' AS lt, v <= 'medium' AS le, v = 'medium' AS eq,
+       v <> 'medium' AS ne, v >= 'medium' AS ge, v > 'medium' AS gt
+FROM jobs ORDER BY id;
+SELECT id FROM jobs WHERE 'medium' > v ORDER BY id;
+SELECT id FROM jobs WHERE v < 'medium'::severity ORDER BY id;
+SELECT 'high'::severity < 'medium'::severity AS before_medium;
+SELECT id FROM jobs WHERE v BETWEEN 'low' AND 'medium' ORDER BY id;
+SELECT id FROM jobs WHERE v IN ('high','low') ORDER BY id;
+SELECT id FROM jobs WHERE v NOT IN ('low',NULL) ORDER BY id;
+SELECT id FROM jobs WHERE v IS DISTINCT FROM 'low' ORDER BY id;
+SELECT id FROM jobs WHERE v IS NOT DISTINCT FROM 'low' ORDER BY id;
+--error 22P02
+SELECT v IS DISTINCT FROM 'bad' FROM jobs;
+--error 42883
+SELECT v IS NOT DISTINCT FROM 'low'::other_severity FROM jobs;
+
+-- An untyped parameter on either side inherits the concrete enum.
+PREPARE below AS SELECT id FROM jobs WHERE v < $1 ORDER BY id;
+EXECUTE below('medium');
+--error 22P02
+EXECUTE below('bad');
+DEALLOCATE below;
+PREPARE equal_label AS SELECT id FROM jobs WHERE $1 = v ORDER BY id;
+EXECUTE equal_label('high');
+EXECUTE equal_label(NULL);
+DEALLOCATE equal_label;
+SELECT id FROM jobs WHERE v = NULL;
+SELECT id FROM jobs WHERE v < NULL::severity;
+SELECT a.id,b.id FROM jobs a JOIN jobs b ON a.v < b.v ORDER BY 1,2;
+SELECT a.id,b.id FROM jobs a JOIN jobs b USING (v) ORDER BY 1,2;
+SELECT id FROM jobs ORDER BY v;
+SELECT min(v),max(v) FROM jobs;
+
+UPDATE jobs SET hit=1 WHERE v < 'medium';
+SELECT id FROM jobs WHERE hit=1 ORDER BY id;
+--error 22P02
+UPDATE jobs SET hit=2 WHERE v <> 'bad';
+--error 22P02
+SELECT id FROM jobs WHERE 'bad' = v;
+--error 22P02
+SELECT id FROM jobs WHERE v IN ('low','bad');
+--error 22P02
+SELECT id FROM jobs WHERE v = 'bad'::severity;
+--error 42883
+SELECT id FROM jobs WHERE v = 'low'::other_severity;
+--error 42883
+SELECT id FROM jobs WHERE v = 'low'::text;
+--error 22P02
+SELECT id FROM jobs WHERE v BETWEEN 'low' AND 'bad';
+--error 22P02
+SELECT id FROM jobs WHERE v = 'bad' AND id=9;
+SELECT id,hit FROM jobs ORDER BY id;
+
+-- Stored comparisons must use the same order without a session lookup.
+CREATE VIEW low_jobs AS SELECT id FROM jobs WHERE v < 'medium';
+SELECT * FROM low_jobs;
+CREATE TABLE low_only (v severity CHECK (v < 'medium'));
+INSERT INTO low_only VALUES ('low');
+--error 23514
+INSERT INTO low_only VALUES ('high');
+SELECT * FROM low_only;
+CREATE VIEW non_low_jobs AS SELECT id FROM jobs WHERE v IS DISTINCT FROM 'low';
+SELECT * FROM non_low_jobs ORDER BY id;
+DROP VIEW non_low_jobs;
+DROP TABLE low_only;
+DROP VIEW low_jobs;
+DROP TABLE jobs;
+DROP TYPE other_severity;
+DROP TYPE severity;
