@@ -38,11 +38,11 @@ fn operands(p: &Predicate) -> Option<(&Expr, &Expr)> {
     }
 }
 
-pub(super) fn reduce<'s>(
-    r: catalog::Resolver<'_, '_>,
+pub(super) fn reduce<'s, C: Catalog>(
+    r: C,
     q: &mut Query<'s>,
     discarded: &mut Vec<RelationRef<'s>>,
-) -> error::Result<()> {
+) -> Result<(), C::Error> {
     let ([a, b], [child]) = (q.relations.as_slice(), q.subqueries.as_slice()) else {
         return Ok(());
     };

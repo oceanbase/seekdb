@@ -95,7 +95,7 @@ pub(in crate::session) fn plan(
             let rows = resolver.estimated_rows(t.id)?.unwrap_or(1000.);
             let cost = sequential_cost(f64::from(rows));
             generic = mode == "auto" && usage.prefer_generic(cost);
-            if !generic && select::values_array::fold(q, values).is_some() {
+            if !generic && optimizer::query_optimizer::fold_values(q, values).is_some() {
                 sample = Some(cost);
             }
         }

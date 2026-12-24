@@ -150,7 +150,19 @@ fn join_equality(op: query::ComparisonOperator) -> bool {
     }
 }
 
-pub(super) fn validate(q: &Query<'_>) -> error::Result<()> {
+#[derive(Debug)]
+pub struct UnsupportedFullJoin;
+
+impl From<UnsupportedFullJoin> for error::Error {
+    fn from(_: UnsupportedFullJoin) -> Self {
+        sql_error::Diagnostic::error(
+            sql_error::SqlState::FEATURE_NOT_SUPPORTED,
+            "FULL JOIN is only supported with merge-joinable or hash-joinable join conditions",
+        ).into()
+    }
+}
+
+pub(super) fn validate(q: &Query<'_>) -> Result<(), UnsupportedFullJoin> {
     for (id, source) in &q.sources.nodes {
         let Source::Join {
             kind: JoinKind::Full,
@@ -192,11 +204,7 @@ pub(super) fn validate(q: &Query<'_>) -> error::Result<()> {
             )
         });
         if !key && !reducible(q, *id, &a, &b) {
-            return Err(sql_error::Diagnostic::error(
-                sql_error::SqlState::FEATURE_NOT_SUPPORTED,
-                "FULL JOIN is only supported with merge-joinable or hash-joinable join conditions",
-            )
-            .into());
+            return Err(UnsupportedFullJoin);
         }
     }
     Ok(())

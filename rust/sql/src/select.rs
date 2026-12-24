@@ -12,17 +12,14 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-mod associate;
+mod query_catalog;
+use query_catalog::QueryCatalog;
 use optimizer::physical_planner::join;
-mod prune;
-mod self_join;
-mod full;
-mod scalar_source;
 mod presence;
 use catalog_types::Table;
 use executor::{ExecContext, StatementReader};
 pub use executor::QueryBatches;
-use query::{ColumnRef, Expr, RelationRef, CatalogColumnId};
+use query::{Expr, RelationRef, CatalogColumnId};
 use catalog_types::FulltextIndex;
 use optimizer::physical_planner::{ColumnOrigin, PlanCatalog, ScanTable};
 use executor::plan::{PrimaryKeySelection, PhysicalNode, PhysicalPlan, PrimaryScan, Projection, ScanAccess};
@@ -37,47 +34,12 @@ use std::cell::RefCell;
 use std::collections::BTreeSet;
 use crate::{QuerySource, TableReference};
 
-fn constant_integer(expr: &Expr) -> Option<i64> {
-    constant_value(expr)?.as_i64().ok()?
-}
+pub(crate) use optimizer::query_optimizer::constant_value;
+use optimizer::query_optimizer::{self, constant_integer};
 
 static OPTIMIZER: std::sync::LazyLock<optimizer::Optimizer> = std::sync::LazyLock::new(|| {
     optimizer::Optimizer::new(&optimizer::logical_optimizer::FoldIntegerKeys(constant_integer))
 });
-
-fn evaluate_constant(expr: &query::Expr) -> Option<Result<ScalarValue, scalar::Error>> {
-    if expr.depends_on_row() || expr.uses_parameter()
-        || expr.exceeds_volatility(sql_types::postgres::routines::Volatility::Immutable) {
-        return None;
-    }
-    Some(codegen::row_expression(expr, &[]).ok()?.evaluate(&[]))
-}
-
-pub(crate) fn constant_value(expr: &query::Expr) -> Option<ScalarValue> {
-    evaluate_constant(expr)?.ok()
-}
-
-// A nonconstant test cannot prove a result arm dead. Plan its immutable
-// result even if no input row will select it. Stop at a known true test.
-fn plan_case_constants(expr: &query::Expr) -> error::Result<()> {
-    let query::Expr::Case(case) = expr else { return Ok(()) };
-    if case.operand.is_some() { return Ok(()); }
-    let check = |value: &query::Expr| -> error::Result<()> {
-        match evaluate_constant(value) {
-            Some(Err(scalar::Error::MissingInput)) | Some(Ok(_)) => Ok(()),
-            Some(Err(error)) => Err(error.into()),
-            None => plan_case_constants(value),
-        }
-    };
-    for [condition, result] in &case.arms {
-        match constant_value(condition).and_then(|v| v.truth().ok()) {
-            Some(values::Truth::True) => return check(result),
-            Some(_) => continue,
-            None => check(result)?,
-        }
-    }
-    check(&case.otherwise)
-}
 
 pub(crate) enum ReadSource<T, V = Table> {
     Base(ReadTable<T>),
@@ -924,8 +886,7 @@ pub(crate) fn analyze_select<'sql, C: ReadCatalog>(
     let mut bound = bound?.ok_or_else(sql_error::unsupported)?;
     checks.enforce(&bound)?;
     if matches!(purpose, SelectPurpose::Execute(_) | SelectPurpose::Explain(_)) {
-        values_array::plan(&mut bound);
-        scalar_source::fold(&mut bound);
+        query_optimizer::fold_sources(&mut bound);
         if let [source] = &mut bound.relations[..] {
             if let Some(derived) = inline::expand(resolver, settings, source) {
                 *source = derived;
@@ -1044,120 +1005,6 @@ fn authorize_row_locks(
 
 /// A direct call on simple attributes can be cheaper than one operator.
 /// Never move an untrusted expression ahead of a security barrier.
-pub(crate) fn inexpensive_filter(predicate: &query::Predicate, barrier: bool) -> bool {
-    // A direct built-in integer comparison can be used as an index
-    // qualification even across a security barrier.
-    if let query::Predicate::Compare { operator,
-        left: Expr::Column(ColumnRef::Column(var)), right: Expr::SignedInteger { .. }, ..
-    } = predicate {
-        return var.column_type.sql_type.is_signed_integer() && optimizer::access::key_comparison(*operator).is_some();
-    }
-    if let query::Predicate::Compare { operator,
-        left: Expr::Column(ColumnRef::Column(var)),
-        right: Expr::Call { function: query::Function::Cast | query::Function::CatalogCast { .. },
-            operands, return_type, .. }, ..
-    } = predicate {
-        return var.column_type.sql_type.is_floating() && return_type.is_floating()
-            && matches!(operands.as_ref(), [Expr::SignedInteger { .. }])
-            && optimizer::access::key_comparison(*operator).is_some();
-    }
-    let (query::Predicate::Truth(expr) | query::Predicate::Not(expr)) = predicate else { return false };
-    let Expr::Call { sql: Some(def), operands, .. } = expr else { return false };
-    def.cost < 1.0 && (!barrier || def.leakproof)
-        && operands.iter().all(|arg| matches!(arg, Expr::Column(ColumnRef::Column(_))))
-}
-
-fn order_view_filters(
-    resolver: ::catalog::Resolver<'_, '_>, query: &mut query::Query<'_>,
-) -> error::Result<()> {
-    let [query::RangeTableEntry::View { table, query: child }] = &mut query.relations[..] else { return Ok(()) };
-    if query.filter.is_empty() || query.lock.is_some() || child.lock.is_some()
-        || child.limit.is_some() || child.grouping.is_some() || child.set.is_some() || child.options.distinct
-        || child.relations.len() != 1 {
-        return Ok(());
-    }
-    let barrier = resolver.security_barrier(table.id)?;
-    let unfiltered = child.filter.is_empty();
-    if unfiltered {
-        // Move a comparison through a plain projection only if it cannot
-        // change a row count, cross a barrier or suppress volatile effects.
-        if barrier || query.filter.len() != 1 || !query.subqueries.is_empty()
-            || !child.having.is_empty() || !child.order.is_empty() || !child.subqueries.is_empty()
-            || !matches!(child.relations.as_slice(), [query::RangeTableEntry::Table(_)])
-            || child.projection.iter().any(|e| {
-                let expr = &e.expression;
-                !expr.is_immutable() || expr.contains_window() || expr.contains_aggregate()
-                    || expr.contains_set_returning_call()
-            })
-        {
-            return Ok(());
-        }
-    } else if !child.projection.iter().all(|e|
-        matches!(e.expression, Expr::Column(_) | Expr::Subquery { kind: query::SubqueryKind::Scalar, .. }))
-    {
-        return Ok(());
-    }
-    let mut early = Vec::new();
-    query.filter.retain(|predicate| {
-        if unfiltered {
-            if !matches!(predicate, query::Predicate::Compare { .. }) || !predicate.is_immutable() {
-                return true;
-            }
-        } else if !inexpensive_filter(predicate, barrier) { return true; }
-        let mut pushed = predicate.clone();
-        let mut invalid = false;
-        pushed.substitute_columns(&mut |var, level| {
-            let field = var.catalog_id().and_then(|id| id.0.checked_sub(1))
-                .and_then(|slot| child.projection.get(slot as usize))
-                .filter(|entry| matches!(entry.expression, Expr::Column(_)));
-            invalid |= level != 0 || var.relation.0 != 0 || field.is_none();
-            Some(field?.expression.clone())
-        });
-        if invalid { return true; }
-        early.push(pushed);
-        false
-    });
-    child.filter.splice(..0, early);
-    Ok(())
-}
-
-mod set_inputs;
-pub(crate) mod values_array;
-
-/// A non-null constant or a local NOT NULL column contributes exactly
-/// one row. Don't discard computations, outer references, join-nullable
-/// columns, DISTINCT inputs or ordering requirements.
-fn simplify_count(resolver: ::catalog::Resolver<'_, '_>, bound: &mut query::Query<'_>) -> error::Result<()> {
-    use query::Expr;
-    use sql_types::postgres::builtins::procedure as proc;
-
-    let plain = matches!(bound.relations.as_slice(), [query::RangeTableEntry::Table(_)]);
-    let mut supported = None;
-    for target in &mut bound.projection {
-        let Expr::Aggregate(call) = &mut target.expression else { continue };
-        let Some(function) = &mut call.function else { continue };
-        if function.oid != proc::COUNT_ANY || call.distinct || !call.order.is_empty() { continue; }
-        let [arg] = call.arguments.as_slice() else { continue };
-        if !matches!(arg, Expr::Literal(_) | Expr::Boolean(_) | Expr::SignedInteger { .. } | Expr::UnsignedInteger { .. })
-            && !(plain && matches!(arg, Expr::Column(_)) && !arg.nullable())
-        {
-            continue;
-        }
-        if supported.is_none() {
-            let input = resolver.aggregate(proc::COUNT_ANY)?;
-            let star = resolver.aggregate(proc::COUNT_STAR)?;
-            supported = Some(resolver.routine_support(proc::COUNT_ANY)? == proc::INT8INC_SUPPORT
-                && input.transition == proc::INT8INC_ANY && star.transition == proc::INT8INC
-                && input.initial_value == star.initial_value && input.final_function == star.final_function);
-        }
-        if supported == Some(true) {
-            function.oid = proc::COUNT_STAR;
-            call.arguments.clear();
-        }
-    }
-    Ok(())
-}
-
 /// EXPLAIN can inspect the actual expanded tree before optimization consumes it.
 pub(crate) fn plan_observing_rewrite<C: ReadCatalog>(
     resolver: ::catalog::Resolver<'_, '_>,
@@ -1252,7 +1099,7 @@ pub(crate) fn plan_with_origins<C: ReadCatalog>(
             }
         })?;
         checks.enforce(&bound)?;
-        order_view_filters(resolver, &mut bound)?;
+        query_optimizer::order_view_filters(QueryCatalog(resolver), &mut bound)?;
         if let Some(observer) = &mut origins_observer { observer.expanded(&bound, resolver)?; }
     }
     authorize_row_locks(resolver, &mut bound, stored_owner)?;
@@ -1274,40 +1121,17 @@ pub(crate) fn plan_with_origins<C: ReadCatalog>(
             });
         (table.columns.id, (&table.virtuals, presence))
     }));
-    debug_assert!(bound.has_valid_conditions(), "invalid condition before rewrite");
-    rewrite::query(&mut bound);
-    debug_assert!(bound.has_valid_conditions(), "invalid condition after rewrite");
-    simplify_count(resolver, &mut bound)?;
-    set_inputs::plan(resolver, &mut bound)?;
-    let mut discarded = Vec::new();
-    let retained = optimizer::prune_scalar_outputs(&mut bound, &mut discarded);
-    optimizer::collapse_from(&mut bound, collapse.from);
-    prune::suffix(resolver, &mut bound, &mut discarded, has_write_target)?;
-    if bound.relations.len() <= collapse.join {
-        associate::left_inputs(&mut bound);
-    }
-    for child in &mut bound.subqueries {
-        if child.relations.len() <= collapse.join && associate::has_outer_gate(child) {
-            associate::left_inputs(child);
-        }
-    }
-    associate::post_filter(&mut bound);
-    full::validate(&bound)?;
+    let query_optimizer::Prepared { retained, discarded } = query_optimizer::prepare(
+        QueryCatalog(resolver), &mut bound, collapse.from, collapse.join, has_write_target,
+    )?;
     observe(&bound)?;
     presence::guard(&mut bound, &tables);
-    if matches!(scans, ScanParameters::Execute(_)) {
-        for item in &bound.projection {
-            plan_case_constants(&item.expression)?;
+    let reject = query_optimizer::constant_gate(&bound, matches!(scans, ScanParameters::Execute(_)))?;
+    if let Some(gate) = &reject {
+        if let Some(observer) = &mut origins_observer {
+            observer.rejected(gate, &bound, resolver);
         }
     }
-    let reject = prune::empty_filter(&bound).then(|| {
-        let gate = scalar::PhysicalExpr::constant(scalar::ScalarValue::boolean(false),
-            sql_types::Oid::BOOL.sql_type());
-        if let Some(observer) = &mut origins_observer {
-            observer.rejected(&gate, &bound, resolver);
-        }
-        gate
-    });
     let scalar_safety = scalar_function_safety(&bound);
     let requires_transaction = bound.requires_transaction();
     let locks_rows = bound.locks_rows();

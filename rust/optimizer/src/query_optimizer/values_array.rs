@@ -25,7 +25,7 @@ fn evaluate(expr: &Expr, params: &[ScalarValue]) -> Option<ScalarValue> {
     if params.is_empty() || expr.depends_on_row() || !expr.is_immutable() {
         return None;
     }
-    let program = codegen::row_expression(expr, &[]).ok()?;
+    let program = crate::physical_planner::row_expression(expr, &[]).ok()?;
     scalar::with_standalone_context(|eval| program.evaluate_with_values(&[], params, eval)).ok()
 }
 
@@ -119,7 +119,7 @@ pub(super) fn plan(q: &mut Query<'_>) {
     }
 }
 
-pub(crate) fn fold(q: &mut Query<'_>, params: &[ScalarValue]) -> Option<()> {
+pub fn fold(q: &mut Query<'_>, params: &[ScalarValue]) -> Option<()> {
     let [child] = q.subqueries.as_slice() else {
         return None;
     };
@@ -233,7 +233,7 @@ pub(super) fn points(
         return None;
     };
     if *op != operator
-        || optimizer::access::key_comparison(operator) != Some(query::Comparison::Eq)
+        || crate::access::key_comparison(operator) != Some(query::Comparison::Eq)
         || !matches!((key,subject),(Expr::Column(query::ColumnRef::Column(x)),Expr::Column(query::ColumnRef::Column(y))) if x.identity==y.identity)
         || !values
             .iter()

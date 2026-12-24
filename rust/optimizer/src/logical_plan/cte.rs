@@ -16,7 +16,7 @@
 use crate::Unsupported;
 use query::{CommonTableExpr, Query, RangeTableEntry, RelationRef, SetInput};
 
-pub(super) fn localize<'sql>(
+pub(crate) fn localize<'sql>(
     block: &mut Query<'sql>,
 ) -> Result<Vec<RelationRef<'sql>>, Unsupported> {
     let mut unused = Vec::new();

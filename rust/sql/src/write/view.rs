@@ -501,7 +501,7 @@ impl WriteView {
                     let barrier = resolver.security_barrier(self.oid)?;
                     let mut later = Vec::new();
                     filter.retain(|p| {
-                        if crate::select::inexpensive_filter(p, barrier) { return true; }
+                        if optimizer::query_optimizer::inexpensive_filter(p, barrier) { return true; }
                         later.push(p.clone());
                         false
                     });

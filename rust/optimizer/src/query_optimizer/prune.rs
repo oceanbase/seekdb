@@ -15,6 +15,7 @@
 //! Drop unused, at-most-one LEFT JOIN inputs before join reassociation.
 //! Work from the root down so the removed ON clause no longer makes a
 //! column of its predecessor live. Renumber remaining variables after interior removal.
+use super::Catalog;
 use query::{
     ColumnIdentity, ColumnRef, Expr, JoinKind, Predicate, Query, RangeTableEntry, RelationRef,
     Source, SourceId,
@@ -96,11 +97,11 @@ fn discard<'s>(q: Query<'s>, discarded: &mut Vec<RelationRef<'s>>) {
     }
 }
 
-fn projected_key(
-    resolver: catalog::Resolver<'_, '_>,
+fn projected_key<C: Catalog>(
+    resolver: C,
     q: &Query<'_>,
     keys: &[ColumnIdentity],
-) -> error::Result<bool> {
+) -> Result<bool, C::Error> {
     let covered = |i| keys.contains(&ColumnIdentity::Output(query::OutputOrdinal(i)));
     let complete = || (0..q.projection.len()).all(covered);
     if let Some(set) = &q.set {
@@ -144,14 +145,14 @@ fn projected_key(
 
 // A complete unique key must be bound by earlier relations. Additional
 // immutable conditions can suppress a match but cannot add another one.
-fn unique(
-    resolver: catalog::Resolver<'_, '_>,
+fn unique<C: Catalog>(
+    resolver: C,
     q: &Query<'_>,
     id: SourceId,
     on: &[Predicate],
     removed: &mut Vec<SourceId>,
     end: &mut usize,
-) -> error::Result<bool> {
+) -> Result<bool, C::Error> {
     if !on.iter().all(Predicate::is_immutable) {
         return Ok(false);
     }
@@ -170,7 +171,7 @@ fn unique(
                     else {
                         return None;
                     };
-                    if optimizer::access::key_comparison(*operator) != Some(query::Comparison::Eq) {
+                    if crate::access::key_comparison(*operator) != Some(query::Comparison::Eq) {
                         return None;
                     }
                     let (v, other) = match (left, right) {
@@ -228,12 +229,12 @@ fn unique(
     }
 }
 
-pub(super) fn suffix<'s>(
-    resolver: catalog::Resolver<'_, '_>,
+pub(super) fn suffix<'s, C: Catalog>(
+    resolver: C,
     q: &mut Query<'s>,
     discarded: &mut Vec<RelationRef<'s>>,
     has_write_target: bool,
-) -> error::Result<()> {
+) -> Result<(), C::Error> {
     for sub in &mut q.subqueries {
         suffix(resolver, sub, discarded, false)?;
     }
@@ -327,11 +328,11 @@ pub(super) fn suffix<'s>(
 // A parenthesized join alias projects all its attributes, even when
 // only preserved columns are used. Resolve output positions through
 // that projection, including a scalar SELECT of an outer attribute.
-fn forward_alias<'s>(
-    resolver: catalog::Resolver<'_, '_>,
+fn forward_alias<'s, C: Catalog>(
+    resolver: C,
     q: &mut Query<'s>,
     discarded: &mut Vec<RelationRef<'s>>,
-) -> error::Result<()> {
+) -> Result<(), C::Error> {
     let [RangeTableEntry::Derived {
         query,
         joined: true,
@@ -468,7 +469,7 @@ pub(crate) fn empty_filter(q: &Query<'_>) -> bool {
             return false;
         };
         match kind {
-            JoinKind::Inner => optimizer::physical_planner::contradiction(conditions) || rejects(q, *left) || rejects(q, *right),
+            JoinKind::Inner => crate::physical_planner::contradiction(conditions) || rejects(q, *left) || rejects(q, *right),
             JoinKind::Left => rejects(q, *left),
             JoinKind::Right => rejects(q, *right),
             JoinKind::Full => rejects(q, *left) && rejects(q, *right),
@@ -478,7 +479,7 @@ pub(crate) fn empty_filter(q: &Query<'_>) -> bool {
     let join = q.relations.len() >= 2;
     let filter = bounded || join && q.filter.iter().any(|p| matches!(p, Predicate::Truth(_)))
         || q.filter.len() >= 2 && !q.relations.is_empty() && q.relations.iter().all(plain_table);
-    (filter && optimizer::physical_planner::contradiction(&q.filter)
+    (filter && crate::physical_planner::contradiction(&q.filter)
         || join && q.sources.roots.iter().any(|id| rejects(q, *id)))
         && q.grouping.is_none()
         && q.having.is_empty()
@@ -551,11 +552,11 @@ fn tracked_exists(q: &Query<'_>) -> bool {
 // An unused LEFT join can also occur before a later join. Unlike
 // suffix removal, deleting it closes a gap in every following range
 // number. Check all surviving expressions before changing any of them.
-fn interior<'s>(
-    resolver: catalog::Resolver<'_, '_>,
+fn interior<'s, C: Catalog>(
+    resolver: C,
     q: &mut Query<'s>,
     discarded: &mut Vec<RelationRef<'s>>,
-) -> error::Result<()> {
+) -> Result<(), C::Error> {
     fn shift(e: &mut Expr, index: usize) {
         if let Expr::Column(ColumnRef::Column(v)) = e {
             if v.relation.0 > index {
@@ -908,7 +909,7 @@ fn expand_filter(p: &Predicate, sub: &Query<'_>, range: usize) -> Option<Predica
 // A strict filter on a projected join discards its synthetic null row.
 // Drive the join from the smaller base scan and evaluate the restriction
 // once per matching tuple, before pairing it with the outer table.
-fn drive_filtered_join(r: catalog::Resolver<'_, '_>, q: &mut Query<'_>) -> error::Result<()> {
+fn drive_filtered_join<C: Catalog>(r: C, q: &mut Query<'_>) -> Result<(), C::Error> {
     fn pair(q: &Query<'_>, kind: JoinKind) -> Option<(usize, SourceId)> {
         if q.relations.len() != 2
             || !can_exchange(q)

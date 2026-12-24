@@ -122,7 +122,7 @@ fn broad_filtered_input(q: &Query<'_>) -> bool {
             })
         )
         && matches!(sub.filter.as_slice(), [p @ Predicate::Compare {operator,..}]
-            if p.is_immutable() && optimizer::access::key_comparison(*operator)==Some(Comparison::Ne))
+            if p.is_immutable() && crate::access::key_comparison(*operator)==Some(Comparison::Ne))
 }
 
 fn candidate(tree: &Sources<Predicate>, upper: usize, delayed: bool) -> Option<usize> {
@@ -174,7 +174,7 @@ fn candidate(tree: &Sources<Predicate>, upper: usize, delayed: bool) -> Option<u
     else {
         return None;
     };
-    let op = optimizer::access::key_comparison(*operator)?;
+    let op = crate::access::key_comparison(*operator)?;
     if op == Comparison::NullSafeEq || !test.is_immutable() {
         return None;
     }
@@ -186,7 +186,7 @@ fn candidate(tree: &Sources<Predicate>, upper: usize, delayed: bool) -> Option<u
             if op == Comparison::Eq
                 && p.is_immutable()
                 && matches!(
-                    optimizer::access::key_comparison(*operator)?,
+                    crate::access::key_comparison(*operator)?,
                     Comparison::Ne
                         | Comparison::Lt
                         | Comparison::Gt
@@ -271,7 +271,7 @@ fn expose_input(tree: &Sources<Predicate>, upper: usize, filtered: bool, broad: 
             let [Predicate::Compare { operator, .. }] = child.as_slice() else {
                 return None;
             };
-            if optimizer::access::key_comparison(*operator)? != Comparison::Eq {
+            if crate::access::key_comparison(*operator)? != Comparison::Eq {
                 return None;
             }
             i
@@ -294,7 +294,7 @@ fn expose_input(tree: &Sources<Predicate>, upper: usize, filtered: bool, broad: 
             && ((x.relation == *b && contains(tree, other, y.relation))
                 || (y.relation == *b && contains(tree, other, x.relation)))
         {
-            optimizer::access::key_comparison(*operator)
+            crate::access::key_comparison(*operator)
         } else {
             None
         }
@@ -306,7 +306,7 @@ fn expose_input(tree: &Sources<Predicate>, upper: usize, filtered: bool, broad: 
         && matches!(child.as_slice(), [p @ Predicate::Compare {
             left: Expr::Column(ColumnRef::Column(v)), operator, right, ..
         }] if v.relation == *b && p.is_immutable() && !right.depends_on_row()
-            && !right.references_outer() && optimizer::access::key_comparison(*operator)
+            && !right.references_outer() && crate::access::key_comparison(*operator)
                 .is_some_and(|op| op != Comparison::NullSafeEq))
     {
         return Some(i);
@@ -338,7 +338,7 @@ fn expose_input(tree: &Sources<Predicate>, upper: usize, filtered: bool, broad: 
             || !p.is_immutable()
             || right.depends_on_row()
             || right.references_outer()
-            || optimizer::access::key_comparison(*operator)? == Comparison::NullSafeEq
+            || crate::access::key_comparison(*operator)? == Comparison::NullSafeEq
         {
             return None;
         }
@@ -376,7 +376,7 @@ pub(super) fn post_filter(q: &mut Query<'_>) {
                         else {
                             return false;
                         };
-                        optimizer::access::key_comparison(*operator) == Some(Comparison::Eq)
+                        crate::access::key_comparison(*operator) == Some(Comparison::Eq)
                             && ((left == column && matches!(right, Expr::SignedInteger { .. }))
                                 || (right == column && matches!(left, Expr::SignedInteger { .. })))
                     })
@@ -416,7 +416,7 @@ pub(super) fn post_filter(q: &mut Query<'_>) {
             .all(|e| e.sql_type().is_some_and(|ty| ty.is_signed_integer()))
         || ![op1, op2]
             .iter()
-            .all(|op| optimizer::access::key_comparison(**op) == Some(Comparison::Eq))
+            .all(|op| crate::access::key_comparison(**op) == Some(Comparison::Eq))
     {
         return;
     }

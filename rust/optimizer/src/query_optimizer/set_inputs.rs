@@ -14,6 +14,7 @@
 
 //! Plan compound queries after binding and view expansion.
 use super::{constant_value, ColumnRef, Expr};
+use super::Catalog;
 use query::{ColumnIdentity, Predicate, Query, RangeTableEntry, SetInput};
 use sql_types::query::SetOperator;
 
@@ -249,7 +250,7 @@ fn add_filter(filters: &mut Vec<Predicate>, predicate: Predicate) {
             && left
                 .try_return_type()
                 .is_some_and(|t| t.is_signed_integer())
-            && optimizer::access::key_comparison(operator) == Some(query::Comparison::Eq) =>
+            && crate::access::key_comparison(operator) == Some(query::Comparison::Eq) =>
         {
             filters.push(Predicate::NullTest { row_width: None,
                 operand: left,
@@ -282,10 +283,10 @@ fn safe_projection(q: &Query<'_>) -> bool {
 
 // For a plain column, ANALYZE gives a group estimate directly. Do not
 // extrapolate through predicates, sampling or row-count restrictions.
-fn projected_groups(
-    resolver: ::catalog::Resolver<'_, '_>,
+fn projected_groups<C: Catalog>(
+    resolver: C,
     q: &query::Query<'_>,
-) -> error::Result<Option<f32>> {
+) -> Result<Option<f32>, C::Error> {
     let [query::RangeTableEntry::Table(table)] = q.relations.as_slice() else {
         return Ok(None);
     };
@@ -344,10 +345,10 @@ fn empty_set_input(q: &query::Query<'_>) -> bool {
 // INTERSECT can build on either input, including for bag intersection.
 // Choose before EXPLAIN captures range names and before lowering binds scans.
 // The parent target list retains the original result names and types.
-pub(super) fn plan(
-    resolver: ::catalog::Resolver<'_, '_>,
+pub(super) fn plan<C: Catalog>(
+    resolver: C,
     q: &mut query::Query<'_>,
-) -> error::Result<()> {
+) -> Result<(), C::Error> {
     push_filters(q);
     for entry in &mut q.relations {
         if let query::RangeTableEntry::Derived { query, .. } = entry {

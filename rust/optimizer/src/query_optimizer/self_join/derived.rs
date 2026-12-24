@@ -58,11 +58,11 @@ fn pair<'a>(q: &'a Query<'_>) -> Option<(&'a Var, &'a Var)> {
     }
 }
 
-pub(super) fn reduce<'s>(
-    r: catalog::Resolver<'_, '_>,
+pub(super) fn reduce<'s, C: Catalog>(
+    r: C,
     q: &mut Query<'s>,
     discarded: &mut Vec<RelationRef<'s>>,
-) -> error::Result<()> {
+) -> Result<(), C::Error> {
     let [RangeTableEntry::Derived {
         query: child,
         lateral: false,

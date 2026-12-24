@@ -14,6 +14,7 @@
 
 //! Collapse inner self joins only after proving that every pair of
 //! matching aliases denotes the same base row. Keep the last scan.
+use super::Catalog;
 use query::{
     ColumnRef, Comparison, Expr, JoinKind, Predicate, Query, RangeTableEntry, RelationIndex,
     RelationRef, Source, SourceId, Var,
@@ -213,7 +214,7 @@ fn equality(p: &Predicate) -> Option<(&Expr, &Expr)> {
     else {
         return None;
     };
-    (optimizer::access::key_comparison(*operator) == Some(Comparison::Eq)
+    (crate::access::key_comparison(*operator) == Some(Comparison::Eq)
         && left.sql_type()?.is_signed_integer()
         && right.sql_type()?.is_signed_integer())
     .then_some((left, right))
@@ -343,15 +344,15 @@ fn residuals(required: &[u64], tests: Vec<Predicate>) -> Vec<Predicate> {
             keep.push(p);
         }
     }
-    optimizer::physical_planner::order_scan_filters(&mut keep);
+    crate::physical_planner::order_scan_filters(&mut keep);
     keep
 }
 
-pub(super) fn merge<'s>(
-    r: catalog::Resolver<'_, '_>,
+pub(super) fn merge<'s, C: Catalog>(
+    r: C,
     q: &mut Query<'s>,
     discarded: &mut Vec<RelationRef<'s>>,
-) -> error::Result<()> {
+) -> Result<(), C::Error> {
     if let Some(query::SetInput::Compound(branches)) =
         q.set.as_deref_mut().map(|set| &mut set.input)
     {
@@ -631,11 +632,11 @@ fn inline_parameter(q: &mut Query<'_>) {
 // The preserved input of a left join or the driver of a lateral join
 // can be reduced independently.
 // Its residual conditions must still run before null extension.
-fn preserved<'s>(
-    r: catalog::Resolver<'_, '_>,
+fn preserved<'s, C: Catalog>(
+    r: C,
     q: &mut Query<'s>,
     discarded: &mut Vec<RelationRef<'s>>,
-) -> error::Result<()> {
+) -> Result<(), C::Error> {
     if !q.filter.is_empty()
         || !q.subqueries.is_empty()
         || q.grouping.is_some()
@@ -857,7 +858,7 @@ fn branch_equality(p: &Predicate) -> Option<(&Expr, &Expr)> {
         else {
             return None;
         };
-        (optimizer::access::key_comparison(*operator) == Some(Comparison::Eq)
+        (crate::access::key_comparison(*operator) == Some(Comparison::Eq)
             && left.sql_type()?.builtin() == Some(sql_types::Oid::BOOL)
             && right.sql_type()?.builtin() == Some(sql_types::Oid::BOOL)
             && field(left)?.identity == field(right)?.identity)
@@ -867,11 +868,11 @@ fn branch_equality(p: &Predicate) -> Option<(&Expr, &Expr)> {
 
 /// Keep optional-side restrictions on their enclosing ON clause so
 /// they cannot reject a null-extended row.
-fn reduce_inner_branch<'s>(
-    r: catalog::Resolver<'_, '_>,
+fn reduce_inner_branch<'s, C: Catalog>(
+    r: C,
     q: &mut Query<'s>,
     discarded: &mut Vec<RelationRef<'s>>,
-) -> error::Result<()> {
+) -> Result<(), C::Error> {
     let Some(mut parent) = q.sources.root_id() else {
         return Ok(());
     };
@@ -1021,11 +1022,11 @@ fn reduce_inner_branch<'s>(
 
 /// Move a constant membership restriction through a strict same-key
 /// semi join. Other outer restrictions, including ORs, remain untouched.
-fn membership<'s>(
-    r: catalog::Resolver<'_, '_>,
+fn membership<'s, C: Catalog>(
+    r: C,
     q: &mut Query<'s>,
     discarded: &mut Vec<RelationRef<'s>>,
-) -> error::Result<()> {
+) -> Result<(), C::Error> {
     let ([entry], [child]) = (q.relations.as_slice(), q.subqueries.as_slice()) else {
         return Ok(());
     };
