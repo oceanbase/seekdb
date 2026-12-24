@@ -170,13 +170,10 @@ pub(in super::super) fn build<C: PlanCatalog>(
         &mut filters,
         catalog,
         parameters,
-        &[],
-        Some(&mut columns),
-        false,
-        false,
-        None,
-        None,
-        None,
+        super::super::JoinRequest {
+            output_columns: Some(&mut columns),
+            ..Default::default()
+        },
     )?;
     if !filters.is_empty() {
         return Err(Unsupported.into());

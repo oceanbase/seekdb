@@ -78,7 +78,7 @@ pub(super) struct ProjectionSpec<'sql> {
     /// Positions in the grouping prefix supplied in order by the input.
     pub input_order: Vec<usize>,
     pub window_presorted: bool,
-    pub target_observer: Option<super::query::TargetObserver>,
+    pub target_observer: Option<super::TargetObserver>,
     pub presort_aggregates: bool,
     pub lock: Option<(Vec<LockInput>, physical_plan::LockPolicy)>,
 }
@@ -86,7 +86,7 @@ pub(super) struct ProjectionSpec<'sql> {
 impl<'sql> ProjectionSpec<'sql> {
     // Resolve GROUP BY ordinals before deciding which subqueries form
     // grouping keys. Those probes must still see each individual input row.
-    pub(super) fn resolve_aggregates<C: super::query::PlanCatalog>(&mut self, catalog: &C) -> Result<(), C::Error> {
+    pub(super) fn resolve_aggregates<C: super::PlanCatalog>(&mut self, catalog: &C) -> Result<(), C::Error> {
         self.presort_aggregates = catalog.presorted_aggregate_enabled();
         self.target_observer = catalog.target_observer();
         let targets = self.group_parameters.iter().chain(self.projection.iter().map(|t| &t.expression))

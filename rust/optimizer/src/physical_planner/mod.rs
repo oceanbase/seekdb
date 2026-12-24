@@ -22,14 +22,16 @@ pub mod join;
 pub mod scan;
 
 mod access;
+mod catalog;
 mod catalog_paths;
 pub use catalog_paths::CatalogKey;
 mod lower;
 mod query;
 pub use access::{full_hash_clause, integer_intervals};
 pub use lower::{target_column, Lowering, LoweringError};
-pub use query::{
-    contradiction, order_scan_filters, ColumnOrigin, ColumnOrigins, ExtremumPath, JoinMethods,
+pub use query::{contradiction, order_scan_filters};
+pub use catalog::{
+    ColumnOrigin, ColumnOrigins, ExtremumPath, JoinMethods,
     JoinPartition, OrderedIndex, ParallelScan, PartitionParallelism, PlanCatalog, ScanTable,
     TargetObserver, TargetOrigin,
 };

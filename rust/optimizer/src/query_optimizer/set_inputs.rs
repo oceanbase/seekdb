@@ -314,7 +314,7 @@ fn projected_groups<C: Catalog>(
     {
         return Ok(None);
     }
-    Ok(resolver.estimated_groups(table.id, column.0)?)
+    resolver.estimated_groups(table.id, column.0)
 }
 
 fn empty_set_input(q: &query::Query<'_>) -> bool {

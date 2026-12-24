@@ -192,10 +192,7 @@ fn candidate(tree: &Sources<Predicate>, upper: usize, delayed: bool) -> Option<u
                         | Comparison::Gt
                         | Comparison::Le
                         | Comparison::Ge
-                ) =>
-        {
-            ()
-        }
+                ) => (),
         _ => return None,
     }
     let mut touches_b = false;

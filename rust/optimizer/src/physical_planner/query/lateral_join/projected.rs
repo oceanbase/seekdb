@@ -15,7 +15,7 @@
 //! Follow forwarded keys through projected joins without lifting a
 //! constant out of an input that can later be null-extended.
 use super::*;
-use crate::physical_planner::query::PlanCatalog;
+use crate::physical_planner::PlanCatalog;
 use physical_plan::{IndexSearch, ScanAccess};
 
 fn fields<T, I>(mut node: &Node<T, I>) -> Option<&[Item]> {
