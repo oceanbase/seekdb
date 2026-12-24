@@ -1,0 +1,149 @@
+# DML rewrite rules in the Rust SQL server
+
+A rule can add a write or replace the original write on a table or view.
+The SQL session expands matching rules before execution. The original write and
+its actions share the statement's transaction. An error in an action rolls
+back the other writes in that statement.
+
+## Example
+
+Log both versions of a row when its amount increases.
+
+```sql
+CREATE TABLE orders (id int PRIMARY KEY, amount int);
+CREATE TABLE history (id int, amount int);
+INSERT INTO orders VALUES (1, 100);
+
+CREATE OR REPLACE RULE audit_update AS
+ON UPDATE TO orders WHERE NEW.amount > OLD.amount
+DO ALSO INSERT INTO history VALUES (OLD.*), (NEW.*);
+
+UPDATE orders SET amount = 130 WHERE id = 1;
+UPDATE orders SET amount = 90 WHERE id = 1;
+SELECT id, amount FROM history ORDER BY amount;
+
+DROP RULE IF EXISTS audit_update ON orders;
+```
+
+The query returns `(1, 100)` and `(1, 130)`. Both updates change the order.
+Only the first update satisfies the rule condition.
+
+## Supported PostgreSQL syntax
+
+| Clause | Supported behavior |
+| --- | --- |
+| `CREATE [OR REPLACE] RULE name AS ON event TO relation` | Define a rule on an ordinary table or a view. Rule names are local to that relation. |
+| `ON INSERT` | Read `NEW.column`. |
+| `ON UPDATE` | Read `OLD.column` and `NEW.column`. |
+| `ON DELETE` | Read `OLD.column`. |
+| `WHERE condition` | Actions run when the boolean condition is true. False and null preserve the original write, including for conditional `INSTEAD` rules. |
+| `DO [ALSO] action` | Keep the original write and add the action. |
+| `DO INSTEAD action` | Replace the matching write. Use `DO INSTEAD NOTHING` to suppress it. |
+| `DO [ALSO \| INSTEAD] (action; action; ...)` | Run multiple actions. The final semicolon inside the parentheses is optional. |
+| `DROP RULE [IF EXISTS] name ON relation` | A missing rule, relation or schema raises an error unless `IF EXISTS` requests a notice. Permission and dependency errors still propagate. |
+
+Actions support single-table `UPDATE` and `DELETE`, single-row and multi-row
+`INSERT ... VALUES`, `INSERT ... DEFAULT VALUES`, and a bare projection such
+as `INSERT INTO history SELECT NEW.*`. An insert row can mix expressions with
+`OLD.*` or `NEW.*`. The images are read-only and require qualification.
+An unconditional action that references neither image runs once per statement.
+A rule can redirect writes from a view to a table. Its actions cannot write
+to another view.
+
+## Replacement and dependencies
+
+A plain `CREATE RULE` fails on a duplicate name. `CREATE OR REPLACE RULE`
+creates a missing rule or changes the event, condition, mode and actions of
+the existing rule. Replacement preserves its `pg_rewrite.oid` and updates
+dependencies in the same transaction. Rolling back restores the previous
+definition. To inspect a stored definition, use `pg_get_ruledef(oid, true)`
+on the matching `pg_rewrite` row. The name `"_RETURN"` is reserved for the
+view definition. Use `CREATE OR REPLACE VIEW` to change that definition.
+
+## From definition to execution
+
+The [SQL module layout](rust-sql-module-layout.md) shows the crate boundaries.
+The general DML path uses the shared event type `WriteKind` and a rule body,
+[`DmlRule<A>`](../../../rust/query/src/dml_rule.rs). The body always contains
+the mode, optional condition and ordered actions. The action payload changes
+as names become stable identifiers and then executable targets.
+
+| Stage | Responsibility | Result |
+| --- | --- | --- |
+| [Bind](../../../rust/sql/src/session/ddl/rule.rs) | Use the normal DML binder with a rule scope. Keep each target name with its action for the DDL lock check. | Target name, OID and `BoundWrite` per action |
+| [Store](../../../rust/query/src/codec/rule.rs) | Validate event scopes and translate column IDs to stable attribute numbers. Record dependencies during the same walk. | `pg_rewrite.ev_qual` and `ev_action` |
+| [Resolve](../../../rust/sql/src/rows.rs) | Open the target under lock, check the actor and load matching rules in name order. | Bound event and resolved actions |
+| [Expand](../../../rust/rewrite/src/write.rs) | Apply recursion limits, replacement, exclusion predicates and command ordering. Ask the SQL adapter to resolve each new action. | One `Statement<T, A>` becomes zero or more ordered `Product<T>` values |
+| [Compile](../../../rust/sql/src/session/write/dml.rs) | Lower each product to one command with an input chain. Bind physical children before the first write. | `Batch` |
+| [Execute](../../../rust/sql/src/session/write.rs) | Execute each command with its own trigger state, sharing the statement transaction and deferred checks. | One client result and command count |
+
+For the example above, the update expands to an insert into `history` followed
+by the original update. The insert must see the old row. An insert event
+instead keeps the original insert before its actions. Only the original
+command reports the count. If an unconditional `INSTEAD` suppresses it,
+the last eligible replacement of the same write kind can report the count.
+
+The `pg_rewrite` schema stays the same. The general path uses the
+`DML ` prefix in `ev_action` and stores partial assignments as typed paths.
+The catalog also recognizes the existing specialized definitions for views,
+row projections and statement actions. A simple projection that targets a
+table with rules must itself participate in recursive expansion. The
+[catalog resolver](../../../rust/catalog/src/resolve/namespace.rs) directs
+it to one path so the same action cannot run twice. There is no migration
+for earlier development versions of the general rule encoding.
+
+### Event inputs
+
+`TARGET` identifies the action's own table. `OLD` and `NEW` identify the
+event row. Each action has its own typed input slots. Repeated references
+to an event field share one slot. The [row adapter](../../../rust/sql/src/rows/rule.rs)
+evaluates conditions and captures fields from the parent write. The
+[batch](../../../rust/sql/src/session/write/dml.rs) collects these values
+in memory before executing the action. An unconditional
+action with no event references starts an independent chain, even when the
+original insert source is empty.
+
+A conditional `INSTEAD` excludes only rows where its predicate is true.
+A null result keeps the original row. Prepared parameter types come from
+the original binding even when expansion discards every command.
+
+### Extending the implementation
+
+- Change event ordering, cycle detection or command counts in `rewrite`.
+  Keep locks, user identity, function grants and row access in `sql`.
+- For a new expression position, update `BoundWrite::for_each_expr_mut`
+  and check the codec, dependency walk and SQL deparser. Test a definition
+  across restart and after recreating it from `pg_get_ruledef`.
+- Check both direct execution and a nested rule with prepared parameters.
+  For a new action kind, cover suppression, rollback and result ownership.
+
+## Limits
+
+The general DML path covers bound writes. The server retains specialized
+paths for statement actions such as `NOTIFY` and selected `SELECT` forms,
+view redirects and specific `RETURNING` actions. Support for these forms
+does not extend to arbitrary combinations in a multi-action rule.
+
+- User-defined `ON SELECT` rules are unsupported.
+- Rule actions cannot use a query plan as an insert source, including
+  `INSERT ... SELECT ... FROM` or a filtered `SELECT`. An ordinary
+  `INSERT ... SELECT ... FROM` can still fire a rule.
+- General DML actions do not support `UPDATE ... FROM`, `DELETE ... USING`, `WITH`,
+  `RETURNING`, `ONLY` or identity overrides.
+- An original write retained by `DO ALSO` can return rows. In this path, an unconditional
+  replacement with `RETURNING` and positioned writes with rules are rejected.
+- A rule cannot read the resulting `NEW` array for a source assignment
+  that changes an individual array element. An action can itself assign
+  array elements.
+- The server rejects recursive rule cycles and `MERGE` on a target with
+  DML rules.
+
+## Verification
+
+Run `cargo test --locked --offline -p rewrite -p sql --lib` from the
+repository root. The [pipeline regression](../../../tests/pgtest/cases/ddl/t/rewrite_pipeline.test)
+checks trigger side effects, result ownership and statement rollback. The [session tests](../../../rust/sql/src/session/tests/rewrite.rs)
+cover execution, dependency changes, rollback, restart and diagnostics.
+The upstream [rules.sql](../../../tests/pg_regress/upstream/regress/sql/rules.sql)
+and [drop_if_exists.sql](../../../tests/pg_regress/upstream/regress/sql/drop_if_exists.sql)
+include the replacement and conditional drop examples.

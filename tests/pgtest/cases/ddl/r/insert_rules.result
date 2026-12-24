@@ -1,0 +1,21 @@
+id	total
+1	17
+2	23
+id
+1
+2
+id
+1
+2
+id	total
+1	17
+2	23
+4	31
+Warnings:
+NOTICE	00000	drop cascades to rule report_event on table events
+relhasrules
+f
+id
+1
+2
+5

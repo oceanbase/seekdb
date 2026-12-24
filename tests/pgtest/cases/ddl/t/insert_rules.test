@@ -1,0 +1,30 @@
+--disable_query_log
+CREATE TABLE events(id int PRIMARY KEY, amount int DEFAULT 17);
+CREATE TABLE event_history(id int PRIMARY KEY, total int);
+CREATE RULE report_event AS ON INSERT TO events
+  DO ALSO INSERT INTO event_history(total, id) VALUES (NEW.amount, NEW.id);
+INSERT INTO events(id) VALUES (1);
+INSERT INTO events VALUES (2, 23);
+SELECT id, total FROM event_history ORDER BY id;
+CREATE RULE mirror_event AS ON INSERT TO event_history
+  DO INSTEAD INSERT INTO events VALUES (NEW.id, NEW.total);
+--error 42P17
+INSERT INTO events VALUES (3, 29);
+DROP RULE mirror_event ON event_history;
+SELECT id FROM events ORDER BY id;
+--kill
+--start
+CREATE RULE suppress AS ON INSERT TO events DO INSTEAD NOTHING;
+INSERT INTO events VALUES (4, 31);
+SELECT id FROM events ORDER BY id;
+SELECT id, total FROM event_history ORDER BY id;
+DROP RULE suppress ON events;
+--error 2BP01
+ALTER TABLE events DROP COLUMN amount;
+ALTER TABLE events DROP COLUMN amount CASCADE;
+--kill
+--start
+SELECT relhasrules FROM pg_class WHERE relname = 'events';
+INSERT INTO events VALUES (5);
+SELECT id FROM events ORDER BY id;
+DROP TABLE event_history, events;

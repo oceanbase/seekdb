@@ -1,0 +1,32 @@
+--disable_query_log
+CREATE TABLE orders(id int PRIMARY KEY, amount int);
+CREATE TABLE audit(id int PRIMARY KEY, amount int);
+CREATE TABLE seen(id int PRIMARY KEY, amount int);
+CREATE TABLE rollup(id int PRIMARY KEY, total int);
+--delimiter //
+CREATE FUNCTION record_action() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+  INSERT INTO seen VALUES (NEW.id, NEW.amount);
+  RETURN NEW;
+END $$//
+--delimiter ;
+CREATE TRIGGER record_action AFTER INSERT ON audit FOR EACH ROW EXECUTE FUNCTION record_action();
+CREATE RULE log_order AS ON INSERT TO orders DO ALSO INSERT INTO audit VALUES (NEW.id, NEW.amount + 10);
+CREATE RULE large_order AS ON INSERT TO audit WHERE NEW.amount > 35
+  DO ALSO INSERT INTO rollup VALUES (NEW.id, NEW.amount + 1);
+INSERT INTO orders VALUES (1, 20), (2, 30) RETURNING id, amount;
+SELECT id, amount FROM seen ORDER BY id;
+SELECT id, total FROM rollup ORDER BY id;
+--error 23505
+INSERT INTO orders VALUES (3, 40), (1, 99);
+INSERT INTO seen VALUES (4, 99);
+--error 23505
+INSERT INTO orders VALUES (3, 40), (4, 50);
+SELECT id, amount FROM orders ORDER BY id;
+SELECT id, amount FROM audit ORDER BY id;
+SELECT id, amount FROM seen ORDER BY id;
+SELECT id, total FROM rollup ORDER BY id;
+CREATE RULE skip_order AS ON INSERT TO orders DO INSTEAD NOTHING;
+--error 0A000
+INSERT INTO orders VALUES (5, 60) RETURNING id;
+SELECT id FROM audit ORDER BY id;
