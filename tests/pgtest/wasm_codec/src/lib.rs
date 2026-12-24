@@ -13,6 +13,7 @@
 // limitations under the License.
 
 #![cfg(target_arch = "wasm32")]
+mod arrow_read;
 mod common;
 use common::{bytes_score, fb, score};
 use sql_spi::wire;
@@ -20,17 +21,30 @@ use values::ScalarValue as Value;
 
 wit_bindgen::generate!({
     inline: "package bench:codec; world codec {
+        export inspect: func(data: list<u8>, sample: bool) -> tuple<u32, u32>;
+        export start-stream: func(data: list<u8>);
+        export end-stream: func(data: list<u8>);
         export consume: func(data: list<u8>, mode: u32, single: bool, take: u32) -> s64;
     }",
 });
 
 struct Reader;
 impl Guest for Reader {
+    fn inspect(data: Vec<u8>, sample: bool) -> (u32, u32) {
+        arrow_read::inspect(data, sample)
+    }
+    fn start_stream(data: Vec<u8>) {
+        arrow_read::open(data)
+    }
+    fn end_stream(data: Vec<u8>) {
+        arrow_read::close(data)
+    }
     fn consume(data: Vec<u8>, mode: u32, single: bool, take: u32) -> i64 {
         match mode {
             0 => read_message(&data, single, take as usize),
             1 | 2 => read_flat(&data, take as usize, mode == 1),
             3 | 4 => read_columns(&data, take as usize, mode == 3),
+            5..=9 => arrow_read::consume(data, take as usize, matches!(mode, 5 | 7), mode >= 7),
             _ => unreachable!(),
         }
     }
