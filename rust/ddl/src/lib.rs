@@ -143,6 +143,20 @@ impl<'a, S: SchemaChange> Ddl<'a, S> {
         self.storage.with_savepoint(|| self.with_catalog(stage))
     }
 
+    /// Read the transaction's current catalog without acquiring mutation privileges.
+    /// Only names borrowed from syntax or the search path can escape the snapshot.
+    fn resolve<T>(&self, read: impl FnOnce(catalog::Resolver<'_, 'a>) -> error::Result<T>) -> error::Result<T> {
+        let snapshot = self.storage.view()?;
+        read(self.catalog.resolver(snapshot.as_ref()).with_search_path(self.path))
+    }
+
+    fn lookup_name<'n>(&'n self, source: parser::TableReference<'n>) -> error::Result<catalog::TableName<'n>> {
+        let name = command::table_name(source)?;
+        self.resolve(|resolver| {
+            resolver.relation(name)?.map(|r| r.name()).ok_or_else(|| catalog::Error::TableNotFound.into())
+        })
+    }
+
     fn with_catalog<T>(
         &self,
         stage: impl FnOnce(CatalogEdit<'_>) -> error::Result<T>,

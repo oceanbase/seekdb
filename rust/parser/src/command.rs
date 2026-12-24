@@ -174,6 +174,12 @@ pub struct TableReference<'sql> {
     pub name: &'sql [u8],
 }
 
+impl<'sql> From<crate::TableNameSyntax<'sql>> for TableReference<'sql> {
+    fn from(table: crate::TableNameSyntax<'sql>) -> Self {
+        Self { schema: table.schema.map(Node::as_text), name: table.table.as_text() }
+    }
+}
+
 impl<'sql> From<&crate::query::NamedTable<'sql>> for TableReference<'sql> {
     fn from(table: &crate::query::NamedTable<'sql>) -> Self {
         Self { schema: table.schema.map(Node::as_text), name: table.name.as_text() }

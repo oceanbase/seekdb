@@ -27,7 +27,7 @@ use parser::{
 #[derive(Debug)]
 pub(crate) enum ColumnError {
     IdentityType,
-    IdentityOptions(catalog_types::column_history::SequenceError),
+    IdentityOptions(error::Error),
     Unsupported,
     UnknownColumn,
     DuplicateColumn(Vec<u8>),
@@ -622,49 +622,10 @@ pub(crate) fn bind_identity(node: &Node, kind: ColumnKind) -> Result<catalog_typ
     Ok(Identity {
         always,
         sequence: catalog_types::Oid::INVALID,
-        options: bind_sequence(options, kind)?,
+        options: crate::sequence::changes(options)
+            .and_then(|changes| changes.apply(kind, None).map_err(crate::sequence::invalid_options))
+            .map_err(ColumnError::IdentityOptions)?,
     })
-}
-
-pub(crate) fn create_serial(
-    ddl: &crate::Ddl<'_, impl catalog_storage::SchemaChange>,
-    name: catalog::TableName<'_>,
-    unlogged: bool,
-    column: &ColumnDefinition,
-) -> error::Result<catalog::Oid> {
-    let options = bind_sequence(std::iter::empty(), column.data_type).map_err(crate::types::column_error)?;
-    let ty = column.sql_type.as_ref().ok_or_else(sql_error::unsupported)?;
-    let column_name = std::str::from_utf8(&column.name).map_err(|_| sql_error::syntax())?;
-    ddl.create_serial_sequence(name, column_name, ty.oid(), options, unlogged)
-}
-
-pub(crate) fn bind_sequence(
-    options: impl Iterator<Item = (NodeKind, i64)>, kind: ColumnKind,
-) -> Result<catalog_types::column_history::SequenceOptions, ColumnError> {
-    sequence_changes(options)?.apply(kind, None).map_err(ColumnError::IdentityOptions)
-}
-
-pub(crate) fn sequence_changes(
-    options: impl Iterator<Item = (NodeKind, i64)>,
-) -> Result<catalog_types::column_history::SequenceChanges, ColumnError> {
-    let mut changes = catalog_types::column_history::SequenceChanges::default();
-    for (option, n) in options {
-        let repeated = match option {
-            NodeKind::SequenceStart => changes.start.replace(n).is_some(),
-            NodeKind::SequenceIncrement => changes.increment.replace(n).is_some(),
-            NodeKind::SequenceMinimum => changes.min.replace(Some(n)).is_some(),
-            NodeKind::SequenceMaximum => changes.max.replace(Some(n)).is_some(),
-            NodeKind::SequenceNoMinimum => changes.min.replace(None).is_some(),
-            NodeKind::SequenceNoMaximum => changes.max.replace(None).is_some(),
-            NodeKind::SequenceCycle => changes.cycle.replace(n != 0).is_some(),
-            NodeKind::SequenceCache => changes.cache.replace(n).is_some(),
-            NodeKind::SequenceRestart => changes.restart.replace(None).is_some(),
-            NodeKind::SequenceRestartWith => changes.restart.replace(Some(n)).is_some(),
-            _ => return Err(ColumnError::Unsupported),
-        };
-        if repeated { return Err(ColumnError::ConflictingAttributes); }
-    }
-    Ok(changes)
 }
 
 pub(crate) fn column_default(kind: ColumnKind, size: u32, attribute: &Node) -> Result<Option<Vec<u8>>, ColumnError> {

@@ -166,19 +166,6 @@ pub fn declared_type_oid(
     Ok(Some(oid))
 }
 
-pub(crate) fn sequence_width(
-    resolver: catalog::Resolver<'_, '_>, ty: &Node,
-) -> error::Result<sql_types::IntegerWidth> {
-    use sql_types::{IntegerWidth, postgres::Oid};
-    match declared_type_oid(resolver, ty)? {
-        Some(Oid::INT2) => Ok(IntegerWidth::I16),
-        Some(Oid::INT4) => Ok(IntegerWidth::I32),
-        Some(Oid::INT8) => Ok(IntegerWidth::I64),
-        _ => Err(sql_error::Diagnostic::error(sql_error::SqlState::INVALID_PARAMETER_VALUE,
-            "sequence type must be smallint, integer, or bigint").into()),
-    }
-}
-
 // Object identity lookup reports a missing type without the declaration's source position.
 pub(crate) fn identity_type(resolver: catalog::Resolver<'_, '_>, node: &parser::Node) -> error::Result<sql_types::SqlType> {
     resolve_signature_type(resolver, node, true).map_err(|err| match err.downcast::<sql_error::LocatedDiagnostic>() {
@@ -341,10 +328,7 @@ pub(crate) fn column_error(error: columns::ColumnError) -> error::Error {
             sql_error::SqlState::INVALID_PARAMETER_VALUE,
             "identity column type must be smallint, integer, or bigint",
         ).into(),
-        ColumnError::IdentityOptions(e) => sql_error::Diagnostic::error(
-            sql_error::SqlState::INVALID_PARAMETER_VALUE,
-            e.to_string(),
-        ).into(),
+        ColumnError::IdentityOptions(error) => error,
         ColumnError::Unsupported => sql_error::unsupported(),
         ColumnError::UnknownColumn => sql_error::unknown_column(),
         ColumnError::DuplicateColumn(name) => sql_error::Diagnostic::error(

@@ -101,6 +101,7 @@ impl<'sql, Q> Command<'sql, Q> {
                 )
                 .into());
             }
+            Sequence(sequence) if sequence.allowed_in_function() => {}
             Maintenance { vacuum: false, .. }
             | CreateTable(_)
             | CreatePartition { .. }
@@ -110,8 +111,6 @@ impl<'sql, Q> Command<'sql, Q> {
             | AlterTable { .. }
             | TruncateTable { .. }
             | DropRelations(_)
-            | CreateSequence { .. }
-            | AlterSequence { .. }
             | Trigger(_)
             | Function(..)
             | Privileges(_)
@@ -190,8 +189,8 @@ impl<'sql, Q> Command<'sql, Q> {
             }
             CreatePartition { target, .. }
             | CreateAs { target, .. }
-            | CreateView { target, .. }
-            | CreateSequence { target, .. } => Some(*target),
+            | CreateView { target, .. } => Some(*target),
+            Sequence(sequence) => sequence.creation_target(),
             _ => None,
         };
         !self.plan_only() && target.is_some_and(|target| target.schema == Some(b"pg_temp"))

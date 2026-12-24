@@ -169,7 +169,7 @@ pub(crate) fn create_table<'sql>(
             let attributes = schema.columns.iter_mut().filter(|c| c.definition.visible);
             for (slot, attribute) in attributes.enumerate() {
                 if columns.serials.binary_search(&slot).is_ok() {
-                    let sequence = crate::table::columns::create_serial(ddl, name, table.unlogged, &attribute.definition)?;
+                    let sequence = ddl.create_serial_sequence(name, &attribute.definition, table.unlogged)?;
                     defaults::serial(runtime, &mut attribute.definition, sequence, None)?;
                     owners.push((sequence, (slot + 1) as i64));
                 }

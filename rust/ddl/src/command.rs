@@ -19,21 +19,15 @@ pub use requirements::DatabaseAccess;
 
 use crate::DropBehavior;
 pub use crate::view::rule::RowRule;
-use crate::table::{alter, columns, create, options};
+use crate::table::{alter, create, options};
 use crate::index::CreateIndex;
 pub use crate::table::create::CreateTable;
 pub use crate::table::alter::{AlterTable, AttributeAction};
-use crate::types::column_error;
+pub use crate::sequence::Sequence;
 use parser::{Node, NodeKind, TableMutationSyntax, TableNameSyntax, TableReference};
 
 pub fn target_names(nodes: &[Node]) -> Vec<TableReference<'_>> {
-    nodes.iter().map(|node| {
-        let name = TableNameSyntax::from_relation(node);
-        TableReference {
-            schema: name.schema.map(Node::as_text),
-            name: name.table.as_text(),
-        }
-    }).collect()
+    nodes.iter().map(|node| TableNameSyntax::from_relation(node).into()).collect()
 }
 
 pub(crate) fn drop_behavior(node: &Node) -> DropBehavior {
@@ -63,14 +57,7 @@ pub enum Command<'sql, Q> {
         analyze: bool,
         columns: Vec<&'sql str>,
     },
-    CreateSequence {
-        target: TableReference<'sql>,
-        ty: Option<&'sql Node>,
-        changes: catalog_types::column_history::SequenceChanges,
-        owner: Option<(TableReference<'sql>, &'sql str)>,
-        if_not_exists: bool,
-        unlogged: bool,
-    },
+    Sequence(Sequence<'sql>),
     ClusterTable(TableReference<'sql>, Option<&'sql str>),
     ReindexRelation { name: TableReference<'sql>, table: bool, concurrently: bool },
     ReindexSchema(&'sql str),
@@ -122,17 +109,6 @@ pub enum Command<'sql, Q> {
     CreateTyped(TableReference<'sql>, TableReference<'sql>),
     AlterComposite(TableReference<'sql>, Vec<AttributeAction<'sql>>),
     CreateTable(CreateTable<'sql>),
-    AlterSequence {
-        target: TableReference<'sql>,
-        if_exists: bool,
-        ty: Option<&'sql Node>,
-        changes: Option<catalog_types::column_history::SequenceChanges>,
-        owner: Option<Option<(TableReference<'sql>, &'sql str)>>,
-    },
-    AlterSequencePersistence {
-        target: TableReference<'sql>,
-        unlogged: bool,
-    },
     RefreshMaterializedView(TableReference<'sql>, bool, bool),
     CreateAs {
         explain: Option<parser::query::PgExplainOptions>,
@@ -297,24 +273,10 @@ pub fn prepare<'a, Q>(
             names: node.role_names(),
             if_exists: node.kind() == NodeKind::PgDropRoleIfExists,
         },
-        NodeKind::AlterPersistence => {
-            let (name, unlogged) = node.sequence_persistence().ok_or_else(sql_error::syntax)?;
-            let target = TableReference {
-                schema: name.schema.map(Node::as_text),
-                name: name.table.as_text(),
-            };
-            Command::AlterSequencePersistence { target, unlogged }
-        }
         NodeKind::AlterPartitionMembership => {
             let (parent, child, action) = node.alter_membership().ok_or_else(sql_error::syntax)?;
-            let table = TableReference {
-                schema: parent.schema.map(Node::as_text),
-                name: parent.table.as_text(),
-            };
-            let child = TableReference {
-                schema: child.schema.map(Node::as_text),
-                name: child.table.as_text(),
-            };
+            let table = TableReference::from(parent);
+            let child = TableReference::from(child);
             alter::AlterTable::single(table, alter::AlterTableCmd::Partition { child, action })
         }
         NodeKind::CreatePartition => {
@@ -334,10 +296,7 @@ pub fn prepare<'a, Q>(
                 options,
                 unlogged,
                 target: create::table_target(child, temporary, unlogged)?,
-                parent: TableReference {
-                    schema: parent.schema.map(Node::as_text),
-                    name: parent.table.as_text(),
-                },
+                parent: TableReference::from(parent),
                 bound,
             }
         }
@@ -348,7 +307,7 @@ pub fn prepare<'a, Q>(
         }
         NodeKind::CommentRelation => {
             let (name, target, text) = node.relation_comment().ok_or_else(sql_error::syntax)?;
-            let owner = TableReference { schema: name.schema.map(Node::as_text), name: name.table.as_text() };
+            let owner = TableReference::from(name);
             let text = text.map(std::str::from_utf8).transpose().map_err(|_| sql_error::syntax())?;
             let object = match target {
                 parser::CommentTarget::Domain => return Ok(Some(Command::CommentDomain(owner, None, text))),
@@ -394,24 +353,18 @@ pub fn prepare<'a, Q>(
             Command::StatementRule(node.statement_rule().ok_or_else(sql_error::syntax)?)
         }
         NodeKind::PgRule => {
-            fn table(t: TableNameSyntax<'_>) -> TableReference<'_> {
-                TableReference { schema: t.schema.map(Node::as_text), name: t.table.as_text() }
-            }
             let (view, target, update, if_exists) = node.pg_rule().ok_or_else(sql_error::syntax)?;
             Command::Rule(RowRule {
                 cascade: node.rule_cascade(),
                 row_rule: node.row_rule(),
                 delete_column: node.delete_rule_column().map(std::str::from_utf8).transpose()?,
                 values: node.rule_values(),
-                update, if_exists, view: table(view), name: std::str::from_utf8(node.as_text())?, target: target.map(table),
+                update, if_exists, view: view.into(), name: std::str::from_utf8(node.as_text())?, target: target.map(Into::into),
             })
         }
         NodeKind::PgMaintenance => {
             let (name, vacuum, analyze, full, fields) = node.pg_maintenance().ok_or_else(sql_error::syntax)?;
-            let table = name.map(|name| TableReference {
-                schema: name.schema.map(Node::as_text),
-                name: name.table.as_text(),
-            });
+            let table = name.map(TableReference::from);
             let columns = fields.iter().map(|c| std::str::from_utf8(c.as_text())).collect::<Result<_, _>>()?;
             Command::Maintenance { table, vacuum, analyze, full, columns }
         }
@@ -437,8 +390,8 @@ pub fn prepare<'a, Q>(
                 return Err(sql_error::unsupported());
             }
             Command::CreateTyped(
-                TableReference { schema: table.schema.map(Node::as_text), name: table.table.as_text() },
-                TableReference { schema: ty.schema.map(Node::as_text), name: ty.table.as_text() },
+                TableReference::from(table),
+                TableReference::from(ty),
             )
         }
         NodeKind::CreateBaseType | NodeKind::CreateEnum
@@ -450,10 +403,7 @@ pub fn prepare<'a, Q>(
         | NodeKind::MoveComposite | NodeKind::MoveDomain
         | NodeKind::RenameType | NodeKind::RenameDomain | NodeKind::AlterComposite => {
             let (name, elements) = node.type_statement().ok_or_else(sql_error::syntax)?;
-            let target = TableReference {
-                schema: name.schema.map(Node::as_text),
-                name: name.table.as_text(),
-            };
+            let target = TableReference::from(name);
             if matches!(node.kind(), NodeKind::MoveComposite | NodeKind::MoveDomain
                 | NodeKind::RenameType | NodeKind::RenameDomain) {
                 let dest = std::str::from_utf8(elements[0].as_text())?;
@@ -504,7 +454,7 @@ pub fn prepare<'a, Q>(
             let (name, column, dest, schema) = node.alter_view().ok_or_else(sql_error::syntax)?;
             if let Some((column, value)) = node.alter_view_default() {
                 return Ok(Some(Command::AlterTable {
-                    table: TableReference { schema: name.schema.map(Node::as_text), name: name.table.as_text() },
+                    table: TableReference::from(name),
                     actions: alter::AlterTable {
                         origin: alter::AlterOrigin::View,
                         if_exists: false,
@@ -514,15 +464,12 @@ pub fn prepare<'a, Q>(
                 }));
             }
             if let Some((reset, nodes)) = node.alter_view_options() {
-                let target = TableReference { schema: name.schema.map(Node::as_text), name: name.table.as_text() };
+                let target = TableReference::from(name);
                 return Ok(Some(Command::AlterViewOptions(target, options::bind_alter_options(nodes, reset, true)?)));
             }
             let dest = std::str::from_utf8(dest).map_err(|_| sql_error::syntax())?;
             Command::AlterView {
-                target: TableReference {
-                    schema: name.schema.map(Node::as_text),
-                    name: name.table.as_text(),
-                },
+                target: TableReference::from(name),
                 change: match column {
                     Some(column) => ViewChange::RenameColumn(
                         std::str::from_utf8(column).map_err(|_| sql_error::syntax())?,
@@ -581,10 +528,7 @@ pub fn prepare<'a, Q>(
         NodeKind::AlterTable => alter::prepare(node)?,
         NodeKind::ClusterTable => {
             let (name, index) = node.cluster_table().ok_or_else(sql_error::syntax)?;
-            Command::ClusterTable(TableReference {
-                schema: name.schema.map(Node::as_text),
-                name: name.table.as_text(),
-            }, index.map(std::str::from_utf8).transpose()?)
+            Command::ClusterTable(TableReference::from(name), index.map(std::str::from_utf8).transpose()?)
         }
         NodeKind::AttachIndex => {
             let (names, if_exists) = node.attach_index().ok_or_else(sql_error::syntax)?;
@@ -595,25 +539,20 @@ pub fn prepare<'a, Q>(
             let (name, query, aliases, data, if_not_exists) = node.materialized_view().ok_or_else(sql_error::syntax)?;
             Command::CreateAs {
                 explain: None, materialized: true, on_commit: parser::OnCommit::Default, storage: Vec::new(), unlogged: false,
-                target: TableReference { schema: name.schema.map(Node::as_text), name: name.table.as_text() },
+                target: TableReference::from(name),
                 query: make_query(query),
                 aliases, data, if_not_exists,
             }
         }
         NodeKind::RefreshMaterializedView => {
             let (name, data, concurrently) = node.refresh_materialized_view().ok_or_else(sql_error::syntax)?;
-            Command::RefreshMaterializedView(TableReference {
-                schema: name.schema.map(Node::as_text), name: name.table.as_text(),
-            }, data, concurrently)
+            Command::RefreshMaterializedView(TableReference::from(name), data, concurrently)
         }
         NodeKind::ReindexSchema => Command::ReindexSchema(std::str::from_utf8(node.as_text())?),
         NodeKind::ReindexIndex | NodeKind::ReindexTable => {
             let (name, concurrently) = node.reindex_relation().ok_or_else(sql_error::syntax)?;
             Command::ReindexRelation {
-                name: TableReference {
-                    schema: name.schema.map(Node::as_text),
-                    name: name.table.as_text(),
-                },
+                name: TableReference::from(name),
                 table: node.kind() == NodeKind::ReindexTable,
                 concurrently,
             }
@@ -623,53 +562,13 @@ pub fn prepare<'a, Q>(
                 return Err(sql_error::unsupported());
             };
             Command::TruncateTable {
-                tables: tables.into_iter().map(|(name, only)| (TableReference {
-                    schema: name.schema.map(Node::as_text),
-                    name: name.table.as_text(),
-                }, only)).collect(),
+                tables: tables.into_iter().map(|(name, only)| (TableReference::from(name), only)).collect(),
                 restart,
                 cascade,
             }
         }
-        NodeKind::CreateSequence | NodeKind::AlterSequence => {
-            let (name, optional, unlogged, temporary, entries) = node.sequence_options().ok_or_else(sql_error::syntax)?;
-            let mut target = TableReference { schema: name.schema.map(Node::as_text), name: name.table.as_text() };
-            if temporary {
-                if target.schema.is_some_and(|name| name != b"pg_temp") {
-                    return Err(sql_error::Diagnostic::error(sql_error::SqlState::INVALID_TABLE_DEFINITION,
-                        "cannot create temporary relation in non-temporary schema").into());
-                }
-                target.schema = Some(b"pg_temp");
-            }
-            let owner = match node.sequence_owner().map_err(|_| {
-                let mut error = sql_error::Diagnostic::error(
-                    sql_error::SqlState::SYNTAX_ERROR, "invalid OWNED BY option",
-                );
-                error.hint = Some("Specify OWNED BY table.column or OWNED BY NONE.".into());
-                error
-            })? {
-                Some(Some((name, column))) => Some(Some((TableReference {
-                    schema: name.schema.map(Node::as_text),
-                    name: name.table.as_text(),
-                }, std::str::from_utf8(column.as_text())?))),
-                Some(None) => Some(None),
-                None => None,
-            };
-            let mut types = node.sequence_types();
-            let ty = types.next();
-            if types.next().is_some() {
-                return Err(column_error(columns::ColumnError::ConflictingAttributes));
-            }
-            let mut entries = entries.peekable();
-            let has_changes = ty.is_some() || entries.peek().is_some();
-            let changes = columns::sequence_changes(entries).map_err(column_error)?;
-            if node.kind() == NodeKind::AlterSequence {
-                Command::AlterSequence { target, ty, if_exists: optional, changes: has_changes.then_some(changes), owner }
-            } else {
-                Command::CreateSequence {
-                    target, if_not_exists: optional, unlogged, owner: owner.flatten(), ty, changes,
-                }
-            }
+        NodeKind::CreateSequence | NodeKind::AlterSequence | NodeKind::AlterPersistence => {
+            Command::Sequence(Sequence::prepare(node)?)
         }
         NodeKind::DropType | NodeKind::DropDomain => {
             let (names, if_exists) = node.drop_targets().ok_or_else(sql_error::syntax)?;

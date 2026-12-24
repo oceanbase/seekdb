@@ -491,7 +491,7 @@ fn apply_column<'a, 'eval>(
         let sequence = if fields.serials.is_empty() {
             None
         } else {
-            let sequence = crate::table::columns::create_serial(ddl, owner, locked.target.unlogged(), &column)?;
+            let sequence = ddl.create_serial_sequence(owner, &column, locked.target.unlogged())?;
             per_row = defaults::serial(runtime, &mut column, sequence, Some(evaluator))?;
             Some(sequence)
         };
@@ -675,14 +675,13 @@ fn bind_identity(
             let mut settings =
                 node.identity_settings().filter(|(kind, _)| *kind != parser::NodeKind::IdentityMode).peekable();
             if settings.peek().is_some() {
-                let delta =
-                    crate::table::columns::sequence_changes(settings).map_err(crate::types::column_error)?;
+                let delta = crate::sequence::changes(settings)?;
                 if identity.sequence == catalog::Oid::INVALID {
                     // A sequence created by an earlier subcommand has no counter yet.
                     let kind = column.data_type;
                     identity.options = delta
                         .apply(kind, Some((kind, identity.options)))
-                        .map_err(|e| crate::types::column_error(ColumnError::IdentityOptions(e)))?;
+                        .map_err(crate::sequence::invalid_options)?;
                 } else {
                     sequence = Some(delta);
                 }
@@ -720,7 +719,7 @@ pub(crate) fn bind_type(
         }
         identity.options = catalog_types::column_history::SequenceChanges::default()
             .apply(next.data_type, Some((old.data_type, identity.options)))
-            .map_err(|e| crate::types::column_error(ColumnError::IdentityOptions(e)))?;
+            .map_err(crate::sequence::invalid_options)?;
     }
     Ok(next)
 }

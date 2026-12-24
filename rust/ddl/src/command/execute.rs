@@ -21,17 +21,7 @@ use crate::table::alter_table;
 use crate::types::{cast, composite, domain, range, type_drop};
 use crate::view::{as_query, rule};
 use crate::{extension, index, opclass, partition, privileges, routine, schema, statistics, table, Ddl};
-use parser::TableReference;
 use catalog_storage::SchemaChange;
-
-impl<'db, S: SchemaChange> Ddl<'db, S> {
-    pub(crate) fn lookup_name<'a>(&'a self, source: TableReference<'a>) -> error::Result<catalog::TableName<'a>> {
-        let name = table_name(source)?;
-        let snapshot = self.storage.view()?;
-        let resolver = self.catalog.resolver(snapshot.as_ref()).with_search_path(self.path);
-        resolver.relation(name)?.map(|r| r.name()).ok_or_else(|| catalog::Error::TableNotFound.into())
-    }
-}
 
 impl<'sql, Q> Command<'sql, Q> {
     pub fn execute<S, R>(
@@ -153,35 +143,7 @@ impl<'sql, Q> Command<'sql, Q> {
                 }
                 "DROP DATABASE"
             }
-            CreateSequence { target, ty, changes, if_not_exists, unlogged, owner } => {
-                let snapshot = ddl.storage.view()?;
-                let resolver = ddl.catalog.resolver(snapshot.as_ref()).with_search_path(ddl.path);
-                let name = resolver.creation_target(table_name(target)?)?;
-                let width = ty
-                    .map(|node| crate::types::sequence_width(resolver, node))
-                    .transpose()?
-                    .unwrap_or(sql_types::IntegerWidth::I64);
-                let ty = sql_types::SqlType::integer(width).ok_or_else(sql_error::syntax)?.oid();
-                if resolver.builtin_type(ty.name())? != Some(ty) {
-                    return Err(catalog::Error::InvalidCatalog.into());
-                }
-                let options =
-                    changes.apply(catalog_types::column_history::ColumnKind::Signed(width), None).map_err(
-                        |e| crate::types::column_error(crate::table::columns::ColumnError::IdentityOptions(e)),
-                    )?;
-                match ddl.create_sequence(name, ty, options, unlogged) {
-                    Err(e) if matches!(e.downcast_ref(), Some(catalog::Error::TableExists)) => {
-                        relation_exists(name.table, if_not_exists, notices)?;
-                    }
-                    other => {
-                        other?;
-                        if let Some((table, column)) = owner {
-                            ddl.alter_sequence_owner(name, Some((ddl.lookup_name(table)?, column)))?;
-                        }
-                    }
-                }
-                "CREATE SEQUENCE"
-            }
+            Sequence(sequence) => sequence.execute(ddl, notices)?,
             CreateSchema { name, if_absent, elements, source, .. } => {
                 let name = if name.is_empty() { env.current_user } else { name };
                 schema::create(runtime, ddl, name, if_absent, elements, source, notices)?;
@@ -220,43 +182,6 @@ impl<'sql, Q> Command<'sql, Q> {
                     as_query::view(runtime, ddl, resolver, target, columns, query, replace, &options, notices)
                 })?;
                 "CREATE VIEW"
-            }
-            AlterSequence { target, ty, changes, if_exists, owner } => {
-                let result = ddl.lookup_name(target).and_then(|name| {
-                    if let Some(mut changes) = changes {
-                        if let Some(ty) = ty {
-                            changes.width = Some(crate::types::sequence_width(
-                                ddl.catalog.resolver(ddl.storage.view()?.as_ref()).with_search_path(ddl.path),
-                                ty,
-                            )?);
-                        }
-                        ddl.alter_sequence(name, &changes)?;
-                    }
-                    Ok(name)
-                });
-                match result {
-                    Err(e)
-                        if if_exists
-                            && matches!(e.find::<catalog::Error>(), Some(catalog::Error::TableNotFound)) =>
-                    {
-                        missing_relation(notices, target.name);
-                    }
-                    result => {
-                        let name = result?;
-                        if let Some(owner) = owner {
-                            let owner = match owner {
-                                Some((table, column)) => Some((ddl.lookup_name(table)?, column)),
-                                None => None,
-                            };
-                            ddl.alter_sequence_owner(name, owner)?;
-                        }
-                    }
-                }
-                "ALTER SEQUENCE"
-            }
-            AlterSequencePersistence { target, unlogged } => {
-                ddl.set_sequence_persistence(ddl.lookup_name(target)?, unlogged)?;
-                "ALTER SEQUENCE"
             }
             RefreshMaterializedView(target, data, concurrently) => {
                 runtime.refresh_materialized_view(ddl.lookup_name(target)?, data, concurrently)?;
