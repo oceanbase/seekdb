@@ -360,7 +360,7 @@ impl StatementRows<'_, '_> {
             after[*slot] = self.writer.session.evaluate_rule(self.writer.tx, expr, image)?;
             assigned.push(table.codec().columns()[*slot].id);
         }
-        self.writer.direct().update(table, before, &after, &assigned)
+        self.writer.direct().update(table, before, &after, &assigned, false)
     }
 
     fn insert_normalized(
@@ -857,6 +857,7 @@ impl StatementWriter for StatementRows<'_, '_> {
         before: &[ScalarValue],
         after: &[ScalarValue],
         assigned: &[u64],
+        partial: bool,
     ) -> error::Result<bool> {
         if self.writer.filter_statement(before, after)? { return Ok(false); }
         for (prior, condition) in &self.writer.suppress {
@@ -929,17 +930,13 @@ impl StatementWriter for StatementRows<'_, '_> {
         // A key-share holder allows non-key changes. Use final values
         // after BEFORE triggers and stored generated columns.
         let codec = source.codec();
-        // An unindexed heap can give a replacement array or jsonb value a
-        // fresh tuple locator. Keep this a single logical UPDATE for triggers,
-        // transition tables and RETURNING, even when the old value compares equal.
-        let replace_container = !moved && super::has_heap_locator(source)
-            && source.leaf()?.indexes.is_empty()
-            && codec.columns().iter().any(|column| {
-                let oid = column.column_type.sql_type.oid();
-                assigned.contains(&column.id) && (oid.is_true_array() || oid == sql_types::Oid::JSONB)
-            });
-        let changed = replace_container || (!moved && codec.primary_slots().iter().any(|&i| before[i] != after[i])
-            && row_store::row_key(codec, before)? != row_store::row_key(codec, after)?);
+        let changed = !moved && codec.primary_slots().iter().any(|&i| before[i] != after[i])
+            && row_store::row_key(codec, before)? != row_store::row_key(codec, after)?;
+        // A field/subscript assignment builds a replacement value. On an
+        // unindexed heap we can place that version at a fresh locator without
+        // rewriting any index entries. This is not a logical key change.
+        let new_version = partial && !moved && super::has_heap_locator(source)
+            && !source.is_system() && source.leaf()?.indexes.is_empty();
         if !moved && (changed
             || source.leaf()?.indexes.iter().filter(|i| i.unique && i.predicate.is_none())
                 .filter_map(|i| source.unique_key(i.tablet)?.1)
@@ -978,10 +975,17 @@ impl StatementWriter for StatementRows<'_, '_> {
                 catalog::Oid(id.try_into().map_err(|_| sql_error::invalid_row())?), estimate(before)?, estimate(after)?)?;
             self.writer.trigger_checks.catalog_changed = true;
             row_store::row_key(codec, before)?
-        } else if moved || changed {
+        } else if moved || changed || new_version {
+            // The row writer already checks NoKeyUpdate conflicts on every
+            // mutation. Only DELETE and actual key changes reserve Update.
             if !moved { self.writer.rows.delete(source.leaf()?, before)?; }
-            self.writer.rows.insert_returning_key(dest.leaf()?, after, place.as_ref().map(|f| f as &_))
-                .map_err(|e| crate::diagnostic::write_failure(&self.writer.details, self.writer.date_style, e, dest, after))?
+            let key = self.writer.rows.insert_returning_key(dest.leaf()?, after, place.as_ref().map(|f| f as &_))
+                .map_err(|e| crate::diagnostic::write_failure(&self.writer.details, self.writer.date_style, e, dest, after))?;
+            if new_version && !source.is_temporary() {
+                self.writer.rows.statement().link_heap_version(
+                    source.leaf()?.base.tablet, &row_store::row_key(codec, before)?, &key)?;
+            }
+            key
         } else {
             self.writer.rows.update(source.leaf()?, before, after, assigned)
                 .map_err(|error| crate::diagnostic::write_failure(&self.writer.details, self.writer.date_style, error, source, after))?
@@ -989,7 +993,7 @@ impl StatementWriter for StatementRows<'_, '_> {
         {
             let mut commands = self.writer.session.commands.borrow_mut();
             commands.retire(source, before)?;
-            if moved || changed {
+            if moved || changed || new_version {
                 commands.insert(dest, &physical_key)?;
             } else {
                 commands.replace(dest, &physical_key)?;

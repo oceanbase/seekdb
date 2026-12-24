@@ -667,7 +667,7 @@ impl Action {
                         return Err(still_referenced(writer.resolver, fk, &parent, child, &values, false)?);
                     }
                 }
-                output.update(child, old, &after, updated)?;
+                output.update(child, old, &after, updated, false)?;
             }
         }
         Ok(())

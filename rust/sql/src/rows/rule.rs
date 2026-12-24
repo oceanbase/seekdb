@@ -143,6 +143,7 @@ impl StatementWriter for RuleRows<'_, '_> {
         old: &[ScalarValue],
         new: &[ScalarValue],
         _: &[u64],
+        _partial: bool,
     ) -> error::Result<bool> {
         self.project(old, new)
     }

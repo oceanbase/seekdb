@@ -232,7 +232,7 @@ impl ActionRows {
                 let index = writer.returned.as_ref().map_or(0, Vec::len);
                 if writer
                     .direct()
-                    .update(&join.left, &before, &after, &assigned)?
+                    .update(&join.left, &before, &after, &assigned, false)?
                 {
                     updated += 1;
                     if let Some(images) = &mut writer.returned {

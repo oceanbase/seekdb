@@ -31,6 +31,7 @@ pub use export::SnapshotImport;
 pub use xid::{TransactionIds, TransactionStatus};
 pub(crate) use directory::TransactionDirectory;
 mod index_changes;
+mod heap_versions;
 pub use index_changes::IndexChanges;
 mod lock_waits;
 
@@ -1665,6 +1666,7 @@ struct ActiveWriter {
     queued_parts: u64,
     redo_completion: Option<Receiver<()>>,
     dml_stats: Vec<DmlDelta>,
+    heap_versions: heap_versions::HeapVersions,
 }
 
 const MAX_REDO_BUFFER_BUDGET: usize = 4 * 1024 * 1024;
@@ -2882,6 +2884,7 @@ fn release_decision_resources(
             state.live.buffered_redo_bytes.fetch_sub(redo.lock().unwrap().capacity(), Ordering::Relaxed);
         }
         if matches!(outcome, Outcome::Committed { .. }) {
+            writer.heap_versions.publish(entry, &mut state.live);
             for delta in &writer.dml_stats {
                 if !entry.is_undone(delta.first) {
                     state.live.committed_dml_stats.entry(delta.tablet).or_default().add(delta.counts);
@@ -4314,6 +4317,8 @@ impl Engine {
         self.validate_statement(&state, tx.id, statement)?;
         self.wal.check_local_append_enabled().map_err(Error::Wal)?;
         state.check_write_admission(tx, target)?;
+        let original = state.transactions[&tx.id].original_lock_key(target.tablet, key, mode);
+        let key = original.as_deref().unwrap_or(key);
         if state.row_blocker(tx.id, target.tablet, key, mode).is_some() {
             return Err(TxFailure::Conflict.into());
         }
@@ -4333,7 +4338,8 @@ impl Engine {
         self.watch_row_blocker(tx, |state| {
             state.running()?;
             self.validate_statement(state, tx.id, statement)?;
-            Ok(state.row_blocker(tx.id, target.tablet, key, mode))
+            let original = state.transactions[&tx.id].original_lock_key(target.tablet, key, mode);
+            Ok(state.row_blocker(tx.id, target.tablet, original.as_deref().unwrap_or(key), mode))
         })
     }
 

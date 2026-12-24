@@ -1,0 +1,51 @@
+--disable_query_log
+CREATE TABLE heap_versions(i int, a int[], j jsonb, v int);
+INSERT INTO heap_versions VALUES (1,'{1}','{}',0);
+--connect writer
+SET lock_timeout = '400ms';
+--connect observer
+SET lock_timeout = '400ms';
+--switch default
+BEGIN;
+SELECT i FROM heap_versions FOR KEY SHARE;
+--switch writer
+BEGIN;
+UPDATE heap_versions SET v=1 WHERE i=1;
+UPDATE heap_versions SET a='{9}', j='{"k":1}' WHERE i=1;
+SAVEPOINT before_array;
+UPDATE heap_versions SET a[1]=99 WHERE i=1;
+ROLLBACK TO before_array;
+UPDATE heap_versions SET a[1]=20 WHERE i=1;
+UPDATE heap_versions SET j['k']='3' WHERE i=1;
+COMMIT;
+--switch observer
+SELECT i,a,j,v FROM heap_versions;
+--error 55P03
+SELECT i FROM heap_versions FOR UPDATE NOWAIT;
+--error 55P03
+DELETE FROM heap_versions;
+--switch default
+COMMIT;
+--switch writer
+BEGIN;
+UPDATE heap_versions SET a[1]=400;
+--switch default
+BEGIN;
+SELECT a FROM heap_versions FOR KEY SHARE NOWAIT;
+--switch writer
+COMMIT;
+--switch observer
+--error 55P03
+DELETE FROM heap_versions;
+--switch default
+ROLLBACK;
+--switch writer
+BEGIN;
+UPDATE heap_versions SET j['rolled_back']='true';
+ROLLBACK;
+--switch observer
+DELETE FROM heap_versions RETURNING i,a,j,v;
+--switch default
+--disconnect writer
+--disconnect observer
+DROP TABLE heap_versions;

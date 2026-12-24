@@ -71,6 +71,7 @@ pub trait StatementWriter {
         before: &[ScalarValue],
         after: &[ScalarValue],
         columns: &[u64],
+        partial: bool,
     ) -> Result<bool, Self::Error>;
 }
 
@@ -179,6 +180,9 @@ pub fn execute_write_batch<W: StatementWriter>(
         WriteOperation::Update { rows, assignments } => {
             let (offset, rows) = batch.images(rows, writer, storage, parameters, eval, control)?;
             let mut matched = 0;
+            // Preserve field/subscript assignment intent before evaluation
+            // replaces a partial target with its complete new value.
+            let partial = assignments.iter().any(|a| matches!(a.value, WriteValue::Partial(_)));
             let columns = assignments
                 .iter()
                 .map(|assignment| W::column_id(storage, assignment.slot.0))
@@ -195,7 +199,7 @@ pub fn execute_write_batch<W: StatementWriter>(
                     after.set_with_layout(layout, assignment.slot.0, value).map_err(Error::from)?;
                 }
                 let (before, after) = (before.values(), after.values());
-                if writer.update(storage, before, after, &columns)? {
+                if writer.update(storage, before, after, &columns, partial)? {
                     matched += 1;
                     changed += u64::from(before != after);
                 }
