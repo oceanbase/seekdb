@@ -1,7 +1,7 @@
 rolcreatedb	rolcreaterole	rolreplication	rolbypassrls	rolcanlogin
 f	t	f	t	t
 rolcreatedb	rolcreaterole	rolreplication	rolbypassrls	rolcanlogin
-t	t	t	t	f
+t	t	f	t	f
 datname	owner
 attr_db	db_builder
 local_owner

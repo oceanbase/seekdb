@@ -116,38 +116,6 @@ impl<S: catalog_storage::SchemaChange> Ddl<'_, S> {
         })
     }
 
-    pub fn create_publication(
-        &self,
-        name: &str,
-        tables: &[catalog::PublicationTable<'_>],
-        schemas: &[&str],
-        options: catalog::PublicationOptions,
-    ) -> error::Result<()> {
-        self.execute(|catalog| Ok(catalog.create_publication(name, tables, schemas, options)?))
-    }
-
-    pub fn drop_publications<'a>(
-        &self,
-        names: &[&'a str],
-        if_exists: bool,
-    ) -> error::Result<Vec<&'a str>> {
-        self.execute(|catalog| {
-            let mut roots = Vec::new();
-            let mut skipped = Vec::new();
-            for &name in names {
-                match catalog.lock_publication_for_drop(name)? {
-                    Some(root) => roots.push(root),
-                    None if if_exists => skipped.push(name),
-                    None => return Err(catalog::Error::PublicationNotFound(name.into()).into()),
-                }
-            }
-            if !roots.is_empty() {
-                self.delete_objects(&catalog, &roots, catalog::DropBehavior::Restrict, &mut [])?;
-            }
-            Ok(skipped)
-        })
-    }
-
     pub fn create_role(&self, definition: catalog::RoleDefinition<'_>) -> error::Result<()> {
         self.catalog.lock_role_creation(&self.storage, self.actor, &definition)?;
         self.execute_cluster(|catalog| Ok(catalog.create_role(self.actor, definition)?))

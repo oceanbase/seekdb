@@ -2,28 +2,19 @@
 CREATE SCHEMA src;
 CREATE SCHEMA dst;
 CREATE TABLE src.items(id int);
+--error 0A000
 CREATE PUBLICATION deliveries FOR TABLE src.items, TABLES IN SCHEMA dst;
---error 42710
-CREATE PUBLICATION deliveries;
---error 42710
-CREATE PUBLICATION duplicate_members FOR TABLE src.items, TABLE src.items;
-SELECT pubname,puballtables,puballsequences,pubinsert,pubupdate,pubdelete,pubtruncate,pubviaroot,pubgencols FROM pg_publication;
-SELECT prrelid::regclass AS name,prqual IS NULL AS no_filter,prattrs IS NULL AS all_columns,prexcept FROM pg_publication_rel;
 BEGIN;
-DROP PUBLICATION deliveries;
-SELECT count(*) AS members FROM pg_publication_rel;
+--error 0A000
+CREATE PUBLICATION deliveries FOR ALL TABLES;
 ROLLBACK;
 ALTER TABLE src.items SET SCHEMA dst;
 --kill
 --start
-SELECT p.pubname,r.prrelid::regclass AS name,n.nspname FROM pg_publication p JOIN pg_publication_rel r ON p.oid=r.prpubid JOIN pg_publication_namespace pn ON pn.pnpubid=p.oid JOIN pg_namespace n ON n.oid=pn.pnnspid;
-SELECT classid::regclass AS member,refclassid::regclass AS target,deptype FROM pg_depend WHERE classid IN ('pg_publication_rel'::regclass,'pg_publication_namespace'::regclass) ORDER BY classid,refclassid;
-DROP TABLE dst.items;
 SELECT count(*) AS members FROM pg_publication_rel;
-DROP SCHEMA dst;
 SELECT count(*) AS schemas FROM pg_publication_namespace;
+--error 0A000
 DROP PUBLICATION deliveries;
---error 42704
-DROP PUBLICATION deliveries;
-DROP SCHEMA src;
+DROP TABLE dst.items;
+DROP SCHEMA dst, src;
 SELECT count(*) AS publications FROM pg_publication;

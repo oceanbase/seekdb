@@ -163,10 +163,6 @@ impl Node {
         ))
     }
 
-    pub fn replica_identity(&self) -> Option<(&[u8], Option<&[u8]>)> {
-        (self.kind == Kind::PgReplicaIdentity).then(|| (self.as_text(), self.children.first().map(Node::as_text)))
-    }
-
     pub fn reindex_relation(&self) -> Option<(TableNameSyntax<'_>, bool)> {
         matches!(self.kind, Kind::ReindexIndex | Kind::ReindexTable)
             .then(|| (TableNameSyntax::from_relation(&self.children[0]), self.value != 0))
@@ -1228,31 +1224,6 @@ impl Node {
                 self.value == 2,
             )
         })
-    }
-
-    pub fn publication_targets(&self) -> (bool, bool) {
-        (self.value & 1 != 0, self.value & 2 != 0)
-    }
-
-    pub fn publication_tables(&self) -> impl Iterator<Item = (TableNameSyntax<'_>, &[Node])> {
-        self.children.iter().filter(|m| m.kind == Kind::PgPublicationTable)
-            .map(|m| (TableNameSyntax::from_relation(&m.children[0]), &m.children[1..]))
-    }
-
-    pub fn publication_schemas(&self) -> impl Iterator<Item = &[u8]> {
-        self.children.iter().filter(|m| m.kind == Kind::PgPublicationSchema).map(Node::as_text)
-    }
-
-    pub fn publication_options(&self) -> impl Iterator<Item = &Node> {
-        self.children.iter().filter(|m| m.kind == Kind::PgRelationOption)
-    }
-
-    pub fn dropped_publications(&self) -> impl Iterator<Item = &[u8]> {
-        self.children.iter().map(Node::as_text)
-    }
-
-    pub fn drop_publication_if_exists(&self) -> bool {
-        self.kind == Kind::PgDropPublication && self.value != 0
     }
 
     pub fn constraint_using_index(&self) -> Option<(&[u8], Option<&[u8]>, bool)> {

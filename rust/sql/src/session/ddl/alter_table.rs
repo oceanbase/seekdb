@@ -160,7 +160,6 @@ impl Session {
                 return ddl.set_typed_table(owner, expected, source);
             }
             [Cmd::Owner(name)] => return ddl.change_owner(owner, expected, text(name)?),
-            [Cmd::ReplicaIdentity(identity)] => return ddl.set_replica_identity(owner, expected, *identity),
             [Cmd::Cluster(index)] => return ddl.set_cluster_index(owner, expected, *index),
             [Cmd::SetPersistence(unlogged)] => return ddl.set_persistence(owner, *unlogged),
             [Cmd::Options(..)] if relation.is_partitioned_table() => {

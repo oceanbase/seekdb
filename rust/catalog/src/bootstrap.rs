@@ -136,7 +136,6 @@ impl ClusterCatalog {
                 superuser: Some(true),
                 createrole: Some(true),
                 createdb: Some(true),
-                replication: Some(true),
                 bypassrls: Some(true),
                 ..RoleOptions::default()
             };

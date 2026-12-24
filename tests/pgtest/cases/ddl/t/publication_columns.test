@@ -1,17 +1,12 @@
 --disable_query_log
 create table measurement (id int, t text, v int) partition by hash (id);
+--error 0A000
 create publication stream for table measurement (v, id) with (publish = 'insert, truncate', publish_via_partition_root = 'true');
+--error 0A000
 create publication ns for tables in schema public;
 --kill
 --start
-select pubname,pubinsert,pubupdate,pubdelete,pubtruncate,pubviaroot from pg_publication order by pubname;
-select prattrs from pg_publication_rel;
-select refclassid::regclass, refobjsubid, deptype from pg_depend where classid='pg_publication_rel'::regclass order by 1,2;
---error 22023
-create publication mixed for tables in schema public, table measurement(id);
---error 42704
-drop publication stream, absent;
-select pubname from pg_publication order by 1;
-drop publication stream, ns;
-select count(*) from pg_publication;
+select count(*) as members from pg_publication_rel;
+select count(*) as namespaces from pg_publication_namespace;
+select count(*) as publications from pg_publication;
 DROP TABLE measurement;

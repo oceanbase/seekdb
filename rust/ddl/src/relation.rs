@@ -300,12 +300,6 @@ impl<S: catalog_storage::SchemaChange> Ddl<'_, S> {
         self.execute(|catalog| Ok(catalog.rename_constraint(name, expected, from, to, only)?))
     }
 
-    pub fn set_replica_identity(
-        &self, name: TableName<'_>, expected: catalog::RelationVersion, identity: catalog::ReplicaIdentity<'_>,
-    ) -> error::Result<()> {
-        self.execute(|catalog| Ok(catalog.set_replica_identity(name, expected, identity)?))
-    }
-
     pub fn set_cluster_index(
         &self, name: TableName<'_>, expected: catalog::RelationVersion, index: Option<&str>,
     ) -> error::Result<()> {

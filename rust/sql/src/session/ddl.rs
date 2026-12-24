@@ -473,22 +473,6 @@ impl Session {
         };
         let tag = match command {
             Statistics(command) => self.statistics(ddl, command, notices)?,
-            CreatePublication { name, tables, schemas, options } => {
-                let mut members = Vec::with_capacity(tables.len());
-                for (table, columns) in tables {
-                    let name = self.lookup_name(tx, table)?;
-                    members.push(catalog::PublicationTable { name, columns });
-                }
-                ddl.create_publication(name, &members, &schemas, options)?;
-                "CREATE PUBLICATION"
-            }
-            DropPublication { names, if_exists } => {
-                for name in ddl.drop_publications(&names, if_exists)? {
-                    notices.push((sql_error::SqlState::SUCCESSFUL_COMPLETION,
-                        format!(r#"publication "{name}" does not exist, skipping"#)));
-                }
-                "DROP PUBLICATION"
-            }
             Policy(target, action, source) => {
                 let snapshot = self.instance.engine().catalog_snapshot(tx)?;
                 let resolver = self.instance.catalog()?.resolver(&snapshot).with_search_path(self.search_path());
