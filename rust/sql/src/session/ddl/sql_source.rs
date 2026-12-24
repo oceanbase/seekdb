@@ -93,7 +93,7 @@ impl Session {
             )?;
             return Ok(ScalarValue::NULL);
         }
-        let crate::Statement::Ddl(command @ crate::DdlStatement::CreateAs { .. }) =
+        let crate::Statement::Ddl(command @ crate::DdlStatement::CreateAs(_)) =
             parsed.classify()?
         else {
             return Err(sql_error::unsupported());

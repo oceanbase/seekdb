@@ -110,7 +110,7 @@ fn validate_target<'a>(
 }
 
 pub(crate) fn execute(
-    runtime: &(impl Routines + crate::host::Expressions),
+    runtime: &(impl Routines + crate::host::Execution),
     superuser: bool,
     ddl: &Ddl<'_, impl catalog_storage::SchemaChange>,
     resolver: Resolver<'_, '_>,

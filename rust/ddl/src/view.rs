@@ -13,7 +13,7 @@
 // limitations under the License.
 
 //! Views have no storage roots to allocate or retire.
-pub mod as_query;
+pub(crate) mod as_query;
 pub(crate) mod rule;
 
 use super::Ddl;

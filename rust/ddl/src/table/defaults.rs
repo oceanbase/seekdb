@@ -14,7 +14,7 @@
 
 //! A column's current default, missing value for historical rows, and
 //! optional per-row rewrite are different consequences of one definition.
-use crate::host::{Evaluator, Expressions};
+use crate::host::{Evaluator, Execution};
 use catalog::Resolver;
 use catalog_types::column_history::ColumnDefinition;
 use parser::{Node, NodeKind};
@@ -22,7 +22,7 @@ use row_store::{RowCodec, RowTransform};
 
 /// A change to future inserts leaves the historical value alone.
 pub(crate) fn current(
-    runtime: &impl Expressions,
+    runtime: &impl Execution,
     resolver: Resolver<'_, '_>,
     schema: &str,
     column: &ColumnDefinition,
@@ -61,7 +61,7 @@ pub(super) fn identity_error(relname: &str, column_name: &[u8], dropping: bool) 
 }
 
 pub(super) fn alter(
-    runtime: &impl Expressions,
+    runtime: &impl Execution,
     resolver: Resolver<'_, '_>,
     owner: catalog::TableName<'_>,
     column: &ColumnDefinition,
@@ -90,7 +90,7 @@ pub(super) fn alter(
 }
 
 pub(super) fn addition<'a>(
-    runtime: &impl Expressions,
+    runtime: &impl Execution,
     resolver: Resolver<'_, '_>,
     schema: &str,
     column: &mut ColumnDefinition,
@@ -121,7 +121,7 @@ pub(super) fn addition<'a>(
 }
 
 pub(super) fn serial<'a>(
-    runtime: &impl Expressions,
+    runtime: &impl Execution,
     column: &mut ColumnDefinition,
     sequence: catalog::Oid,
     addition: Option<&'a dyn Evaluator>,

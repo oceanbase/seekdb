@@ -14,7 +14,7 @@
 
 //! Bind both inputs of an UPDATE FROM action. OLD and NEW refer to the
 //! view, whereas unqualified RETURNING columns belong to the action.
-use super::{Ddl, Expressions};
+use super::{Ddl, Execution};
 use catalog::{Oid, TableName};
 use catalog_types::Column;
 use error::Result;
@@ -75,7 +75,7 @@ impl<'a> Inputs<'a> {
 }
 
 pub(super) fn create_join_rule(
-    runtime: &impl Expressions,
+    runtime: &impl Execution,
     ddl: &Ddl<'_, impl catalog_storage::SchemaChange>,
     resolver: catalog::Resolver<'_, '_>,
     rule: parser::ViewRuleSyntax<'_>,

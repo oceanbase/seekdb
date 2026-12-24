@@ -18,7 +18,7 @@ mod requirements;
 pub use requirements::DatabaseAccess;
 
 use crate::DropBehavior;
-pub use crate::view::rule::RowRule;
+pub use crate::view::{as_query::CreateAs, rule::RowRule};
 use crate::table::{alter, create, options};
 use crate::index::CreateIndex;
 pub use crate::table::create::CreateTable;
@@ -118,18 +118,7 @@ pub enum Command<'sql> {
     AlterComposite(TableReference<'sql>, Vec<AttributeAction<'sql>>),
     CreateTable(CreateTable<'sql>),
     RefreshMaterializedView(TableReference<'sql>, bool, bool),
-    CreateAs {
-        explain: Option<parser::query::PgExplainOptions>,
-        materialized: bool,
-        on_commit: parser::OnCommit,
-        storage: Vec<catalog::RelationOption<'sql>>,
-        unlogged: bool,
-        target: TableReference<'sql>,
-        query: QuerySource<'sql>,
-        aliases: &'sql [Node],
-        data: bool,
-        if_not_exists: bool,
-    },
+    CreateAs(CreateAs<'sql>),
     AlterViewOptions(TableReference<'sql>, Vec<catalog::RelationOption<'sql>>),
     AlterView {
         target: TableReference<'sql>,
@@ -217,10 +206,10 @@ pub(crate) enum ColumnChange<'sql> {
 pub fn prepare<'a>(node: &'a Node, source: &'a [u8]) -> error::Result<Option<Command<'a>>> {
     if let Some((creation, options)) = node.explained_creation() {
         let mut command = prepare(creation, source)?;
-        let Some(Command::CreateAs { explain, .. }) = &mut command else {
+        let Some(Command::CreateAs(creation)) = &mut command else {
             return Err(sql_error::unsupported());
         };
-        *explain = Some(options);
+        creation.explain = Some(options);
         return Ok(command);
     }
     if let Some(command) = crate::DropRelations::parse(node)? {
@@ -507,24 +496,8 @@ pub fn prepare<'a>(node: &'a Node, source: &'a [u8]) -> error::Result<Option<Com
                 return Err(sql_error::Diagnostic::error(sql_error::SqlState::INVALID_TABLE_DEFINITION,
                     "ON COMMIT can only be used on temporary tables").into());
             }
-            if let Some(as_query) = syntax.query {
-                if syntax.partition.is_some()
-                    || !syntax.elements.is_empty()
-                    || !syntax.inherits.is_empty()
-                {
-                    return Err(sql_error::unsupported());
-                }
-                Command::CreateAs {
-                    explain: None, materialized: false,
-                    on_commit: syntax.on_commit,
-                    storage: options::bind(syntax.storage, false, false)?,
-                    unlogged: syntax.unlogged,
-                    target: create::table_target(syntax.name, syntax.temporary, syntax.unlogged)?,
-                    query: QuerySource { node: as_query.statement, source },
-                    aliases: as_query.aliases,
-                    data: as_query.data,
-                    if_not_exists: syntax.if_not_exists,
-                }
+            if syntax.query.is_some() {
+                Command::CreateAs(CreateAs::table(syntax, source)?)
             } else {
                 Command::CreateTable(create::prepare(node)?)
             }
@@ -539,15 +512,7 @@ pub fn prepare<'a>(node: &'a Node, source: &'a [u8]) -> error::Result<Option<Com
             let [parent, child] = target_names(names).try_into().map_err(|_| sql_error::syntax())?;
             Command::AttachIndex { parent, child, if_exists }
         }
-        NodeKind::CreateMaterializedView => {
-            let (name, query, aliases, data, if_not_exists) = node.materialized_view().ok_or_else(sql_error::syntax)?;
-            Command::CreateAs {
-                explain: None, materialized: true, on_commit: parser::OnCommit::Default, storage: Vec::new(), unlogged: false,
-                target: TableReference::from(name),
-                query: QuerySource { node: query, source },
-                aliases, data, if_not_exists,
-            }
-        }
+        NodeKind::CreateMaterializedView => Command::CreateAs(CreateAs::materialized_view(node, source)?),
         NodeKind::RefreshMaterializedView => {
             let (name, data, concurrently) = node.refresh_materialized_view().ok_or_else(sql_error::syntax)?;
             Command::RefreshMaterializedView(TableReference::from(name), data, concurrently)

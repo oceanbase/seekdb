@@ -22,6 +22,27 @@ pub(super) struct Binding<'a> {
 }
 
 impl StatementAccess for Binding<'_> {
+    type Output = super::super::Reply;
+
+    fn analyze_view<'sql>(&self, query: ddl::command::QuerySource<'sql>) -> error::Result<query::Query<'sql>> {
+        Ok(crate::select::analyze_select(
+            self.resolver()?,
+            b"",
+            self.env.ddl_query(query),
+            crate::select::SelectPurpose::View,
+            || Ok(&self.access),
+        )?
+        .query)
+    }
+
+    fn plan(
+        &self,
+        query: ddl::command::QuerySource<'_>,
+        explain: Option<parser::query::PgExplainOptions>,
+    ) -> error::Result<impl ddl::host::QueryPlan<Output = Self::Output> + '_> {
+        super::create_as::plan(self.env.session, &self.access, self.env.ddl_query(query), explain)
+    }
+
     fn resolver(&self) -> error::Result<catalog::Resolver<'_, '_>> {
         self.access.resolver()
     }

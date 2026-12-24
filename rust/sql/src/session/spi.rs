@@ -145,7 +145,7 @@ pub(super) fn prepare(
                 .map(Some)
                 .map_err(|err| parsed.locate(err));
         }
-        crate::Statement::Ddl(crate::DdlStatement::CreateAs { .. })
+        crate::Statement::Ddl(crate::DdlStatement::CreateAs(_))
             if matches!(purpose, Purpose::ReturnQuery) =>
         {
             return Err(Diagnostic::error(

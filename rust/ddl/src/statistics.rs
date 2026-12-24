@@ -14,7 +14,7 @@
 
 mod storage;
 
-use crate::host::Expressions;
+use crate::host::Execution;
 use crate::command::table_name;
 use crate::Ddl;
 use crate::notices::Notices;
@@ -30,7 +30,7 @@ fn string(bytes: &[u8]) -> error::Result<&str> {
 }
 
 pub(crate) fn execute(
-    runtime: &impl Expressions,
+    runtime: &impl Execution,
     ddl: &Ddl<'_, impl catalog_storage::SchemaChange>,
     resolver: catalog::Resolver<'_, '_>,
     cmd: StatisticsCommand<'_>,

@@ -14,13 +14,13 @@
 
 //! Bind USING against the original layout and preserve defaults in the new type.
 use super::{changes::Conversion, Alteration};
-use crate::host::{Evaluator, Expressions};
+use crate::host::{Evaluator, Execution};
 use catalog_types::column_history::ColumnDefinition;
 
 impl<'a> Alteration<'a> {
     pub(in crate::table) fn bind_conversions(
         &mut self,
-        runtime: &impl Expressions,
+        runtime: &impl Execution,
         evaluator: &'a dyn Evaluator,
         resolver: catalog::Resolver<'_, '_>,
         name: catalog::TableName<'_>,

@@ -49,7 +49,6 @@ impl DatabaseRenames {
 }
 
 pub(super) use ::ddl::notices::Notices;
-use ::ddl::notices::relation_exists;
 
 mod access;
 mod runtime;
@@ -287,6 +286,7 @@ impl Session {
             Outcome::Command(tag) => (super::Reply::Command(tag, None), None),
             Outcome::Index(build) => (super::Reply::Command("CREATE INDEX", None), build),
             Outcome::Query(reply) => (reply, None),
+            Outcome::Skipped { explain, planned } => (create_as::skipped(explain, planned)?, None),
         })
     }
 }

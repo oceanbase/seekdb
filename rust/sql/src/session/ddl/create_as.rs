@@ -12,157 +12,163 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! CREATE TABLE AS streams a normal read plan into a new heap in the
-//! caller's transaction. The read snapshot predates target publication.
+//! Plan a source on one snapshot. The read plan and its EXPLAIN description
+//! must outlive execution, including a write into a newly published target.
+use super::super::{explain, ReadPlan, Reply};
 use super::{Ddl, Session};
-use super::super::explain;
+use crate::rows::Access;
 use binding::state::Parameters;
-use crate::{QuerySource, TableReference};
+use ddl::host::{Destination, QueryPlan};
+use parser::query::PgExplainOptions;
 use std::num::NonZeroUsize;
 use values::ScalarValue;
 
-impl Session {
-    pub(super) fn create_as(
-        &self,
-        ddl: &Ddl<'_>,
-        target: TableReference<'_>,
-        query: QuerySource<'_>,
-        aliases: &[parser::Node],
-        data: bool,
-        materialized: bool,
-        if_not_exists: bool,
-        unlogged: bool,
-        options: &[catalog::RelationOption<'_>],
-        notices: &mut super::Notices,
-        env: &crate::session::environment::Environment<'_>,
-        explain: Option<(parser::query::PgExplainOptions, &mut super::super::QueryRows)>,
-    ) -> error::Result<u64> {
-        let tx = ddl.storage().transaction();
-        let engine = self.instance.engine();
-        let access = env.access()?;
-        let resolver = access.resolver()?;
-        let target = crate::rows::table_name(target)?;
-        // A plain EXPLAIN may be the first reference to pg_temp. Resolve
-        // existing targets for IF NOT EXISTS without creating a namespace.
-        let name = if target.schema == "pg_temp" && explain.as_ref().is_some_and(|(options, _)| !options.analyze) {
-            target
-        } else {
-            resolver.creation_target(target)?
-        };
-        // CTAS analyzes its query even when creation will be skipped.
-        // Execution and volatile expressions still require a new target.
-        let args = query.node.execution_arguments();
-        if (args.is_some() || explain.is_some()) && if_not_exists && resolver.relation(name)?.is_some() {
-            super::relation_exists(name.table, true, notices)?;
-            if let Some((options, rows)) = explain {
-                if options.json { *rows = explain::json_rows(r#"["CREATE TABLE AS"]"#)?; }
-            }
-            return Ok(0);
-        }
-        let statement = args.map(|args| self.require_statement(query.node.as_text(), args.len())).transpose()?;
-        let parsed;
-        let query = if let Some(saved) = &statement {
-            parsed = saved.parse(query.settings)?;
-            saved.select(&parsed)?
-        } else {
-            query
-        };
-        // The stored rule keeps the unexpanded view references. Planning
-        // consumes a separate tree and may inline and rewrite them.
-        let definition = if materialized {
-            Some(crate::select::analyze_select(resolver, b"", query, crate::select::SelectPurpose::View, || Ok(&access))?.query)
-        } else {
-            None
-        };
-        let (parameters, values) = if let Some(saved) = &statement {
-            let values = self.execute_arguments(&access, &saved.metadata, args.unwrap_or_default())?;
-            (Parameters::Prepared(saved.metadata.parameters.as_slice()), values)
-        } else {
-            (Parameters::Simple, Vec::new())
-        };
-        let values = crate::relation_names::bind(&access, parameters, &values)?;
-        let display = explain.as_ref().map(|(options, _)| *options).unwrap_or_default();
-        let mut summary = display.summary.then(explain::Summary::default);
-        let planning = explain::Summary::start(&summary);
-        let (plan, origins) = match explain {
+pub(super) struct Plan<'a> {
+    session: &'a Session,
+    access: &'a Access<'a>,
+    input: ReadPlan,
+    values: Vec<ScalarValue>,
+    show_parameters: bool,
+    explain: Option<PgExplainOptions>,
+    origins: Option<explain::Origins>,
+    summary: Option<explain::Summary>,
+}
+
+pub(super) fn plan<'a>(
+    session: &'a Session,
+    access: &'a Access<'a>,
+    query: crate::QuerySource<'_>,
+    explain: Option<PgExplainOptions>,
+) -> error::Result<Plan<'a>> {
+    let args = query.node.execution_arguments();
+    let statement = args.map(|args| session.require_statement(query.node.as_text(), args.len())).transpose()?;
+    let parsed;
+    let (query, parameters, values) = if let Some(saved) = &statement {
+        parsed = saved.parse(query.settings)?;
+        let query = saved.select(&parsed)?;
+        let values = session.execute_arguments(access, &saved.metadata, args.unwrap_or_default())?;
+        (query, Parameters::Prepared(saved.metadata.parameters.as_slice()), values)
+    } else {
+        (query, Parameters::Simple, Vec::new())
+    };
+    let values = match crate::relation_names::bind(access, parameters, &values)? {
+        std::borrow::Cow::Borrowed(_) => values,
+        std::borrow::Cow::Owned(bound) => bound,
+    };
+    let ((input, origins), summary) =
+        explain::Summary::planning(explain.is_some_and(|display| display.summary), || match explain {
             Some(_) => {
-                let (plan, origins) = explain::plan_input(&access, query, parameters, &values)?;
-                (plan, Some(origins))
+                let (plan, origins) = explain::plan_input(access, query, parameters, &values)?;
+                Ok((plan, Some(origins)))
             }
             None => {
                 let scans = crate::select::ScanParameters::Execute(&values);
-                (super::super::plan_read(&access, query, parameters, scans)?, None)
+                Ok((super::super::plan_read(access, query, parameters, scans)?, None))
             }
-        };
-        explain::Summary::planned(&mut summary, planning);
-        let display_values = if let Some(saved) = &statement {
-            saved.metadata.validate_result(plan.columns())?;
-            let generic = saved.metadata.parameters.is_empty() || self.force_generic_plan();
-            saved.metadata.usage.record(generic);
-            if generic { &[][..] } else { &values[..] }
-        } else {
-            &[]
-        };
-        if if_not_exists && resolver.relation(name)?.is_some() {
-            return super::relation_exists(name.table, true, notices).map(|()| 0);
-        }
-        let schema = ::ddl::view::as_query::layout(resolver, aliases,
-            plan.columns().iter().map(|c| (c.name.as_slice(), &c.descriptor.sql_type)))?;
-        // Resolve the source against its original snapshot, before publishing
-        // the target. WITH NO DATA keeps the plan and opens no read cursors.
-        let description = origins.as_ref().map(|origins| {
-            origins.bound(&access, &plan, display.verbose, display_values).ok_or_else(sql_error::unsupported)
-        }).transpose()?;
-        let render = |metrics: Option<&executor::PlanMetrics>, reads, summary| {
-            let mut description = description.ok_or_else(sql_error::invalid_row)?;
-            if let Some(metrics) = metrics { description.attach(metrics); }
-            description.finish().rows(display.json, reads, summary)
-        };
-        if !display.analyze {
-            if let Some((_, rows)) = explain {
-                *rows = render(None, None, summary.as_ref())?;
-                return Ok(0);
-            }
-        }
-        let metrics = explain.as_ref().map(|_| executor::PlanMetrics::with_timing(display.timing));
-        let execution = explain::Summary::start(&summary);
-        ::ddl::view::as_query::create(ddl, name, &schema, options, unlogged, definition,
-            data, if_not_exists, notices, || -> error::Result<u64> {
-            let start = (display.json && display.buffers).then(engine::thread_block_reads);
-            let count = if data {
-                let current = engine.catalog_snapshot(tx)?;
-                let table = self.instance.catalog()?.resolver(&current)
-                    .with_search_path(access.path)
-                    .relation(name)?.ok_or(catalog::Error::InvalidCatalog)?.open()?;
-                let populate = || self.populate_heap(
-                    &table, &plan, &access, &values, materialized, metrics.as_ref(),
-                );
-                if materialized { self.restricted_operation(populate)? } else { populate()? }
-            } else { 0 };
-            if let Some((_, rows)) = explain {
-                let reads = start.map(|n| engine::thread_block_reads().wrapping_sub(n));
-                explain::Summary::executed(&mut summary, execution);
-                *rows = render(metrics.as_ref(), reads, summary.as_ref())?;
-            }
-            Ok(count)
-        }).map(|count| count.unwrap_or_default())
+        })?;
+    let show_parameters = if let Some(saved) = &statement {
+        saved.metadata.validate_result(input.columns())?;
+        let generic = saved.metadata.parameters.is_empty() || session.force_generic_plan();
+        saved.metadata.usage.record(generic);
+        !generic
+    } else {
+        false
+    };
+    Ok(Plan { session, access, input, values, show_parameters, explain, origins, summary })
+}
+
+impl QueryPlan for Plan<'_> {
+    type Output = Reply;
+
+    fn columns(&self) -> impl ExactSizeIterator<Item = (&[u8], &sql_types::SqlType)> {
+        self.input.columns().iter().map(|c| (c.name.as_slice(), &c.descriptor.sql_type))
     }
 
+    fn execution(&mut self) -> error::Result<impl FnOnce(Option<Destination<'_>>) -> error::Result<Reply> + '_> {
+        let Self { session, access, input, values, show_parameters, explain, origins, summary } = self;
+        let input = &*input;
+        let display = explain.unwrap_or_default();
+        let parameters = if *show_parameters { &values[..] } else { &[] };
+        let description = origins
+            .as_ref()
+            .map(|origins| {
+                origins.bound(access, input, display.verbose, parameters).ok_or_else(sql_error::unsupported)
+            })
+            .transpose()?;
+        let metrics = explain.filter(|o| o.analyze).map(|o| executor::PlanMetrics::with_timing(o.timing));
+        let execution = explain::Summary::start(summary);
+        Ok(move |target: Option<Destination<'_>>| {
+            let start = (display.analyze && display.json && display.buffers).then(engine::thread_block_reads);
+            let count = if let Some(target) = target {
+                let tx = access.owner.ok_or_else(sql_error::invalid_row)?;
+                let current = session.instance.engine().catalog_snapshot(tx)?;
+                let table = session
+                    .instance
+                    .catalog()?
+                    .resolver(&current)
+                    .with_search_path(access.path)
+                    .relation(target.name)?
+                    .ok_or(catalog::Error::InvalidCatalog)?
+                    .open()?;
+                let populate =
+                    || session.populate_heap(&table, input, access, values, target.restricted, metrics.as_ref());
+                if target.restricted {
+                    session.restricted_operation(populate)?
+                } else {
+                    populate()?
+                }
+            } else {
+                0
+            };
+            let Some(mut description) = description else {
+                return Ok(Reply::Command("SELECT", Some(count)));
+            };
+            let reads = start.map(|n| engine::thread_block_reads().wrapping_sub(n));
+            if let Some(metrics) = &metrics {
+                explain::Summary::executed(summary, execution);
+                description.attach(metrics);
+            }
+            Ok(Reply::Plan(description.finish().rows(display.json, reads, summary.as_ref())?))
+        })
+    }
+}
+
+pub(super) fn skipped(explain: Option<PgExplainOptions>, planned: bool) -> error::Result<Reply> {
+    Ok(match explain {
+        Some(options) if !planned && options.json => Reply::Plan(explain::json_rows(r#"["CREATE TABLE AS"]"#)?),
+        Some(options) => Reply::Plan((explain::plan_columns(options), Vec::new())),
+        None => Reply::Command("SELECT", Some(0)),
+    })
+}
+
+impl Session {
     pub(super) fn refresh_materialized_view(
-        &self, ddl: &Ddl<'_>, name: catalog::TableName<'_>, data: bool, concurrently: bool,
+        &self,
+        ddl: &Ddl<'_>,
+        name: catalog::TableName<'_>,
+        data: bool,
+        concurrently: bool,
     ) -> error::Result<()> {
         use sql_error::{Diagnostic, SqlState};
         let tx = ddl.storage().transaction();
         let (owner, query, mut target, populated) = ddl.prepare_refresh(name, data, concurrently)?;
         if concurrently && !populated {
-            return Err(Diagnostic::error(SqlState::FEATURE_NOT_SUPPORTED,
-                "CONCURRENTLY cannot be used when the materialized view is not populated").into());
+            return Err(Diagnostic::error(
+                SqlState::FEATURE_NOT_SUPPORTED,
+                "CONCURRENTLY cannot be used when the materialized view is not populated",
+            )
+            .into());
         }
         if concurrently && !data {
-            return Err(Diagnostic::error(SqlState::SYNTAX_ERROR,
-                "REFRESH options CONCURRENTLY and WITH NO DATA cannot be used together").into());
+            return Err(Diagnostic::error(
+                SqlState::SYNTAX_ERROR,
+                "REFRESH options CONCURRENTLY and WITH NO DATA cannot be used together",
+            )
+            .into());
         }
-        if !data { return Ok(()); }
+        if !data {
+            return Ok(());
+        }
         self.with_execution_role(tx, owner, || self.restricted_operation(|| {
             let mut settings = self.execution_settings().clone();
             let path = variables::Value::Text(sql_types::postgres::MAINTENANCE_SEARCH_PATH.into());
@@ -192,8 +198,12 @@ impl Session {
     }
 
     fn populate_heap(
-        &self, table: &catalog::Relation, plan: &super::super::ReadPlan, access: &crate::rows::Access<'_>,
-        values: &[ScalarValue], materialized: bool,
+        &self,
+        table: &catalog::Relation,
+        plan: &super::super::ReadPlan,
+        access: &crate::rows::Access<'_>,
+        values: &[ScalarValue],
+        materialized: bool,
         metrics: Option<&executor::PlanMetrics>,
     ) -> error::Result<u64> {
         let tx = access.owner.ok_or_else(sql_error::invalid_row)?;
@@ -216,10 +226,16 @@ impl Session {
             let control = metrics.map(|m| executor::ExecContext::default().with_metrics(m)).unwrap_or_default();
             plan.execute(values, access, control, eval, |mut batches| {
                 while let Some(batch) = batches.next_batch(NonZeroUsize::new(128).unwrap())? {
-                    if temporary_id.is_none() { writer.reserve_hidden_ids(table.leaf()?.base.tablet, batch.len())?; }
+                    if temporary_id.is_none() {
+                        writer.reserve_hidden_ids(table.leaf()?.base.tablet, batch.len())?;
+                    }
                     for mut row in batch {
                         row.insert(0, ScalarValue::NULL);
-                        writer.insert_returning_key(table.leaf()?, &row, temporary_id.as_ref().map(|f| f as &_))?;
+                        writer.insert_returning_key(
+                            table.leaf()?,
+                            &row,
+                            temporary_id.as_ref().map(|f| f as &_),
+                        )?;
                         count += 1;
                     }
                 }

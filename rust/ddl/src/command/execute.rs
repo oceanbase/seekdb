@@ -33,7 +33,7 @@ impl<'sql> Command<'sql> {
     ) -> error::Result<Outcome<R::Output>>
     where
         S: SchemaChange,
-        R: Effects + Queries + Routines + index::Binding,
+        R: Effects + Routines + index::Binding,
     {
         use Command::*;
         let plan_only = self.plan_only();
@@ -178,43 +178,19 @@ impl<'sql> Command<'sql> {
                 "ALTER VIEW"
             }
             CreateView { options, replace, target, columns, query } => {
-                runtime.with_resolver(|resolver| {
-                    as_query::view(runtime, ddl, resolver, target, columns, query, replace, &options, notices)
-                })?;
+                as_query::view(&runtime.access()?, ddl, target, columns, query, replace, &options, notices)?;
                 "CREATE VIEW"
             }
             RefreshMaterializedView(target, data, concurrently) => {
                 runtime.refresh_materialized_view(ddl.lookup_name(target)?, data, concurrently)?;
                 "REFRESH MATERIALIZED VIEW"
             }
-            CreateAs {
-                explain,
-                materialized,
-                on_commit: _,
-                storage,
-                target,
-                query,
-                aliases,
-                data,
-                if_not_exists,
-                unlogged,
-            } => {
-                let reply = runtime.create_as(
-                    target,
-                    query,
-                    aliases,
-                    data,
-                    materialized,
-                    if_not_exists,
-                    unlogged,
-                    &storage,
-                    explain,
-                    notices,
-                )?;
-                if !plan_only {
+            CreateAs(command) => {
+                let result = command.execute(&runtime.access()?, ddl, notices)?;
+                if !plan_only && matches!(&result, Outcome::Query(_)) {
                     register_action(runtime)?;
                 }
-                return Ok(Outcome::Query(reply));
+                return Ok(result);
             }
             CreatePartition { on_commit: _, storage, partition, options, unlogged, target, parent, bound } => {
                 partition::execute(

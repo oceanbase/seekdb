@@ -15,7 +15,7 @@
 //! Bind OLD and NEW in stored rule definitions.
 
 mod join;
-use crate::host::Expressions;
+use crate::host::Execution;
 
 use crate::Ddl;
 use parser::TableReference;
@@ -135,7 +135,7 @@ pub fn update_action(
 }
 
 pub(crate) fn create_statement_rule(
-    runtime: &impl Expressions,
+    runtime: &impl Execution,
     ddl: &Ddl<'_, impl catalog_storage::SchemaChange>,
     resolver: catalog::Resolver<'_, '_>,
     rule: parser::StatementRuleSyntax<'_>,
@@ -200,7 +200,7 @@ pub(crate) fn create_statement_rule(
 }
 
 pub(crate) fn create_view_rule(
-    runtime: &impl Expressions,
+    runtime: &impl Execution,
     ddl: &Ddl<'_, impl catalog_storage::SchemaChange>,
     resolver: catalog::Resolver<'_, '_>,
     rule: parser::ViewRuleSyntax<'_>,
@@ -703,7 +703,7 @@ fn image_expression(node: &parser::Node) -> Option<catalog::ImageExpression> {
 }
 
 pub(crate) fn row(
-    runtime: &impl Expressions,
+    runtime: &impl Execution,
     ddl: &Ddl<'_, impl catalog_storage::SchemaChange>,
     rule: RowRule<'_>,
     notices: &mut crate::notices::Notices,

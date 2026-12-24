@@ -30,7 +30,7 @@ pub(crate) mod columns;
 mod like;
 mod references;
 
-use crate::host::Expressions;
+use crate::host::Execution;
 use crate::index::Binding;
 use crate::notices::relation_exists;
 use crate::table::create::CreateTable;
@@ -232,7 +232,7 @@ pub(crate) fn create_table<'sql>(
 }
 
 pub(crate) fn resolve_types(
-    runtime: &impl Expressions,
+    runtime: &impl Execution,
     table: &CreateTable<'_>,
     resolver: catalog::Resolver<'_, '_>,
     bound: &mut crate::table::definition::TableElements<'_>,

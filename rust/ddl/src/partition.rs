@@ -15,7 +15,7 @@
 //! Partition definition, validation and edit ordering inside one statement.
 pub(crate) mod storage;
 
-use crate::host::{Expressions, StatementAccess};
+use crate::host::{Execution, StatementAccess};
 use crate::Ddl;
 use crate::notices::Notices;
 use parser::TableReference;
@@ -30,7 +30,7 @@ mod diagnostic;
 mod options;
 
 pub(crate) fn prepare_key<'a>(
-    runtime: &'a impl Expressions,
+    runtime: &'a impl Execution,
     name: TableName<'a>,
     unlogged: bool,
     partition: Option<(&'a Node, &'a [Node])>,
@@ -215,7 +215,7 @@ pub(crate) enum Action<'a> {
 
 pub(crate) fn execute(
     ddl: &Ddl<'_, impl catalog_storage::SchemaChange>,
-    runtime: &impl Expressions,
+    runtime: &impl Execution,
     parent: TableName<'_>,
     target: TableName<'_>,
     action: Action<'_>,

@@ -12,12 +12,12 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use crate::host::Expressions;
+use crate::host::Execution;
 use crate::CheckChange;
 use catalog::{Resolver, TableName};
 
 pub(crate) fn table_expressions<'a>(
-    runtime: &'a impl Expressions,
+    runtime: &'a impl Execution,
     owner: TableName<'a>,
     resolver: Resolver<'a, 'a>,
     generated: Vec<(&'a [u8], &'a parser::Node)>,
@@ -33,7 +33,7 @@ pub(crate) fn table_expressions<'a>(
 }
 
 pub(crate) fn prepare_generation<'a>(
-    runtime: &'a impl Expressions,
+    runtime: &'a impl Execution,
     owner: TableName<'a>,
     resolver: Resolver<'a, 'a>,
     declarations: Vec<(&'a [u8], &'a parser::Node)>,
@@ -75,7 +75,7 @@ pub(crate) fn prepare_generation<'a>(
 }
 
 pub(crate) fn prepare_check<'a>(
-    runtime: &'a impl Expressions,
+    runtime: &'a impl Execution,
     name: TableName<'a>,
     resolver: Resolver<'a, 'a>,
     check: parser::CheckConstraintSyntax<'a>,

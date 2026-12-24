@@ -15,13 +15,13 @@
 use crate::command::Command;
 use crate::Ddl;
 use crate::notices::Notices;
-use crate::host::Queries;
+use crate::host::Effects;
 use crate::index::Binding;
 use parser::{Node, NodeKind};
 use sql_error::{Diagnostic, SqlState};
 
 pub(crate) fn create<'sql>(
-    runtime: &mut (impl Binding + Queries),
+    runtime: &mut (impl Binding + Effects),
     ddl: &Ddl<'_, impl catalog_storage::SchemaChange>,
     name: &str,
     optional: bool,

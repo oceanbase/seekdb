@@ -17,13 +17,13 @@
 use crate::table::alter::{AlterTable, AlterTableCmd as Cmd};
 use crate::command::ColumnChange;
 use crate::notices::Notices;
-use crate::host::{Evaluator, Expressions};
+use crate::host::{Evaluator, Execution};
 use crate::{Alteration, Ddl};
 use super::defaults::{self, identity_error};
 
 pub(crate) fn plan(
     ddl: &Ddl<'_, impl catalog_storage::SchemaChange>,
-    runtime: &impl Expressions,
+    runtime: &impl Execution,
     evaluator: &dyn Evaluator,
     resolver: catalog::Resolver<'_, '_>,
     relation: &catalog::ResolvedRelation<'_, '_>,
@@ -384,7 +384,7 @@ fn apply_column<'a, 'eval>(
     locked: &crate::LockedTable<'_>,
     plan: &mut Alteration<'eval>,
     resolver: catalog::Resolver<'_, '_>,
-    runtime: &impl Expressions,
+    runtime: &impl Execution,
     evaluator: &'eval dyn Evaluator,
     change: ColumnChange<'a>,
     edits: &mut ColumnEdits<'a>,

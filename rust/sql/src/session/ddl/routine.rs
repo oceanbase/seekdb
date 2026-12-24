@@ -657,9 +657,9 @@ impl Session {
                             }
                         })?;
                     }
-                    crate::Statement::Ddl(crate::DdlStatement::CreateAs { query, .. }) => {
+                    crate::Statement::Ddl(crate::DdlStatement::CreateAs(creation)) => {
                         // Validate without creating the target or running the source.
-                        crate::session::plan_read(&access, env.ddl_query(query), binding::state::Parameters::Simple,
+                        crate::session::plan_read(&access, env.ddl_query(creation.query()), binding::state::Parameters::Simple,
                             crate::select::ScanParameters::Describe)?;
                     }
                     crate::Statement::Select { .. } => {

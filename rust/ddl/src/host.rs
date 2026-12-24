@@ -20,6 +20,7 @@ pub enum Outcome<T> {
     Command(&'static str),
     Index(Option<catalog::Oid>),
     Query(T),
+    Skipped { explain: Option<parser::query::PgExplainOptions>, planned: bool },
 }
 
 /// Immutable settings needed by object-specific checks. The actor and search
@@ -45,6 +46,7 @@ impl StatementOptions<'_> {
 
 /// Effects accumulated by the current attempt and hooks into its transaction.
 pub trait Effects {
+    fn nested(&mut self, command: Command<'_>, notices: &mut Notices) -> error::Result<()>;
     fn on_commit(&mut self, oid: catalog::Oid, action: parser::OnCommit);
     fn fire_truncate(&mut self, oid: catalog::Oid, before: bool) -> error::Result<()>;
     fn role_password(
@@ -55,9 +57,17 @@ pub trait Effects {
 }
 
 /// Bind against the live statement snapshot, including literal and date settings.
-pub trait Expressions {
+pub trait Execution {
+    type Output;
+    fn refresh_materialized_view(
+        &self,
+        name: catalog::TableName<'_>,
+        data: bool,
+        concurrently: bool,
+    ) -> error::Result<()>;
+
     fn binding<'a>(&self, schema: &'a str) -> binding::BindingContext<'a>;
-    fn access(&self) -> error::Result<impl StatementAccess + '_>;
+    fn access(&self) -> error::Result<impl StatementAccess<Output = Self::Output> + '_>;
 
     fn with_resolver<T>(
         &self,
@@ -72,34 +82,20 @@ pub trait Expressions {
     }
 }
 
-/// SQL owns query sources, executable plans and result streams.
-pub trait Queries {
+/// The planner owns the source snapshot, parameter values and any EXPLAIN
+/// state. Bind its output before staging the target and run it at most once.
+pub trait QueryPlan {
     type Output;
-    fn analyze_view<'sql>(
-        &self,
-        resolver: catalog::Resolver<'_, '_>,
-        query: QuerySource<'sql>,
-    ) -> error::Result<query::Query<'sql>>;
-    fn nested(&mut self, command: Command<'_>, notices: &mut Notices) -> error::Result<()>;
-    fn refresh_materialized_view(
-        &self,
-        name: catalog::TableName<'_>,
-        data: bool,
-        concurrently: bool,
-    ) -> error::Result<()>;
-    fn create_as(
+    fn columns(&self) -> impl ExactSizeIterator<Item = (&[u8], &sql_types::SqlType)>;
+    fn execution(
         &mut self,
-        target: TableReference<'_>,
-        query: QuerySource<'_>,
-        aliases: &[Node],
-        data: bool,
-        materialized: bool,
-        if_not_exists: bool,
-        unlogged: bool,
-        storage: &[catalog::RelationOption<'_>],
-        explain: Option<parser::query::PgExplainOptions>,
-        notices: &mut Notices,
-    ) -> error::Result<Self::Output>;
+    ) -> error::Result<impl FnOnce(Option<Destination<'_>>) -> error::Result<Self::Output> + '_>;
+}
+
+/// No destination means EXPLAIN without ANALYZE or WITH NO DATA.
+pub struct Destination<'a> {
+    pub name: catalog::TableName<'a>,
+    pub restricted: bool,
 }
 
 /// Language handlers, native validation and procedure execution.
@@ -132,6 +128,14 @@ pub trait Routines {
 /// Keep name resolution, relation opening and expression evaluation on one
 /// snapshot. A subsequent access may observe earlier edits in the transaction.
 pub trait StatementAccess {
+    type Output;
+    fn analyze_view<'sql>(&self, query: QuerySource<'sql>) -> error::Result<query::Query<'sql>>;
+    fn plan(
+        &self,
+        query: QuerySource<'_>,
+        explain: Option<parser::query::PgExplainOptions>,
+    ) -> error::Result<impl QueryPlan<Output = Self::Output> + '_>;
+
     fn resolver(&self) -> error::Result<catalog::Resolver<'_, '_>>;
     fn table(&self, target: TableReference<'_>) -> error::Result<catalog::Relation>;
     fn with_evaluator<T>(&self, run: impl FnOnce(&dyn Evaluator) -> error::Result<T>) -> error::Result<T>;

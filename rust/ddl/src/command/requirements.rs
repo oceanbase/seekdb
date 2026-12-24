@@ -106,7 +106,7 @@ impl<'sql> Command<'sql> {
             | CreateTable(_)
             | CreatePartition { .. }
             | CreateIndex(_)
-            | CreateAs { .. }
+            | CreateAs(_)
             | CreateView { .. }
             | AlterTable { .. }
             | TruncateTable { .. }
@@ -133,11 +133,11 @@ impl<'sql> Command<'sql> {
     /// path and must reject references to them. Ordinary view definitions
     /// resolve only catalog relations, even when a transition table shadows one.
     pub fn uses_transition_tables(&self) -> bool {
-        matches!(self, Self::CreateAs { .. })
+        matches!(self, Self::CreateAs(_))
     }
 
     pub fn plan_only(&self) -> bool {
-        matches!(self, Self::CreateAs { explain: Some(options), .. } if !options.analyze)
+        matches!(self, Self::CreateAs(command) if command.plan_only())
     }
 
     pub fn check_read_only(&self) -> error::Result<()> {
@@ -145,7 +145,7 @@ impl<'sql> Command<'sql> {
         let label = match self {
             Self::Block(..) => return Ok(()),
             _ if self.plan_only() => return Ok(()),
-            Self::CreateAs { .. } => Some("CREATE TABLE AS"),
+            Self::CreateAs(_) => Some("CREATE TABLE AS"),
             Self::CreateTable(_) | Self::CreatePartition { .. } => Some("CREATE TABLE"),
             Self::DropRelations(drop) => drop.read_only_tag(),
             _ => None,
@@ -188,9 +188,9 @@ impl<'sql> Command<'sql> {
                 })
             }
             CreatePartition { target, .. }
-            | CreateAs { target, .. }
             | CreateView { target, .. } => Some(*target),
             Sequence(sequence) => sequence.creation_target(),
+            CreateAs(command) => Some(command.target),
             _ => None,
         };
         !self.plan_only() && target.is_some_and(|target| target.schema == Some(b"pg_temp"))
@@ -200,7 +200,7 @@ impl<'sql> Command<'sql> {
         use Command::*;
         match self {
             CreateTable(table) => Some((table.target, table.if_not_exists, table.on_commit)),
-            CreateAs { target, on_commit, if_not_exists, .. } => Some((*target, *if_not_exists, *on_commit)),
+            CreateAs(command) => Some((command.target, command.if_not_exists, command.on_commit())),
             CreatePartition { target, on_commit, .. } => Some((*target, false, *on_commit)),
             _ => None,
         }

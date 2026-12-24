@@ -14,14 +14,14 @@
 
 mod storage;
 
-use crate::host::Expressions;
+use crate::host::Execution;
 use crate::command::table_name;
 use crate::Ddl;
 use crate::notices::Notices;
 use catalog::{Resolver, TableName};
 
 pub(crate) fn create_domain(
-    runtime: &impl Expressions,
+    runtime: &impl Execution,
     ddl: &Ddl<'_, impl catalog_storage::SchemaChange>,
     resolver: Resolver<'_, '_>,
     target: parser::TableReference<'_>,
@@ -149,7 +149,7 @@ pub(crate) fn create_domain(
 }
 
 fn bind_domain_default(
-    runtime: &impl Expressions,
+    runtime: &impl Execution,
     name: TableName<'_>,
     resolver: Resolver<'_, '_>,
     ty: &sql_types::SqlType,
@@ -180,7 +180,7 @@ fn bind_domain_default(
 }
 
 pub(crate) fn alter_domain(
-    runtime: &impl Expressions,
+    runtime: &impl Execution,
     ddl: &Ddl<'_, impl catalog_storage::SchemaChange>,
     resolver: Resolver<'_, '_>,
     name: TableName<'_>,
@@ -244,7 +244,7 @@ pub(crate) fn alter_domain(
 }
 
 fn bind_domain_check(
-    runtime: &impl Expressions,
+    runtime: &impl Execution,
     name: TableName<'_>,
     resolver: Resolver<'_, '_>,
     ty: &sql_types::SqlType,
@@ -263,7 +263,7 @@ fn bind_domain_check(
 
 /// The implicit VALUE column has the domain's base type.
 pub(super) fn bind_predicate(
-    runtime: &impl Expressions,
+    runtime: &impl Execution,
     name: TableName<'_>,
     resolver: Resolver<'_, '_>,
     ty: &sql_types::SqlType,

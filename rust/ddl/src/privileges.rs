@@ -13,7 +13,7 @@
 // limitations under the License.
 
 //! Resolve grantees, privileges and row policies before invoking catalog operations.
-use crate::host::{StatementOptions, Expressions, Queries};
+use crate::host::{StatementOptions, Execution, StatementAccess};
 use crate::notices::*;
 use crate::opclass;
 use crate::Ddl;
@@ -22,13 +22,13 @@ use catalog_storage::SchemaChange;
 
 pub(crate) fn policy(
     ddl: &Ddl<'_, impl SchemaChange>,
-    runtime: &(impl Expressions + Queries),
+    runtime: &impl Execution,
     target: parser::TableNameSyntax<'_>,
     action: parser::PolicyAction<'_>,
     source: &[u8],
 ) -> error::Result<&'static str> {
-    let snapshot = ddl.storage.view()?;
-    let resolver = ddl.catalog.resolver(snapshot.as_ref()).with_search_path(ddl.path);
+    let access = runtime.access()?;
+    let resolver = access.resolver()?;
     let relation = resolver.relation(opclass::object_name(&target)?)?.ok_or(catalog::Error::TableNotFound)?;
     let name = relation.name();
     Ok(match action {
@@ -74,7 +74,7 @@ pub(crate) fn policy(
             let query;
             let check = if let Some(node) = check.filter(|n| n.contains_subquery()) {
                 query = node.policy_query(target).ok_or_else(sql_error::unsupported)?;
-                let tree = runtime.analyze_view(resolver, crate::command::QuerySource { node: &query, source })?;
+                let tree = access.analyze_view(crate::command::QuerySource { node: &query, source })?;
                 Some(catalog::PolicyCheck::Query(Box::new(tree)))
             } else {
                 check.map(bind).transpose()?.map(catalog::PolicyCheck::Expression)

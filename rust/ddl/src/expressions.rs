@@ -14,13 +14,13 @@
 
 //! DDL chooses when a row type becomes visible. Binding resolves the expression.
 use crate::{
-    host::{Expressions, StatementAccess},
+    host::{Execution, StatementAccess},
     ExpressionUse,
 };
 use catalog::{Resolver, TableName};
 
 pub(crate) fn bind_row(
-    runtime: &impl Expressions,
+    runtime: &impl Execution,
     name: TableName<'_>,
     resolver: Resolver<'_, '_>,
     table: catalog_types::Table,
@@ -41,7 +41,7 @@ pub(crate) fn bind_row(
     binding::bind_row_expression(node, table, name.table.as_bytes(), context, &lookup, usage)
 }
 
-pub(crate) fn parse_stored(runtime: &impl Expressions, schema: &str, sql: &str) -> error::Result<parser::Parsed> {
+pub(crate) fn parse_stored(runtime: &impl Execution, schema: &str, sql: &str) -> error::Result<parser::Parsed> {
     let mode =
         parser::SqlMode { plpgsql: false, no_backslash_escapes: runtime.binding(schema).no_backslash_escapes };
     parser::parse(

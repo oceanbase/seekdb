@@ -16,7 +16,7 @@
 pub(crate) mod storage;
 pub(crate) mod backfill;
 
-use crate::host::{Expressions, StatementAccess};
+use crate::host::{Execution, StatementAccess};
 use crate::notices::relation_exists;
 use parser::{IndexKind, IndexMethod, Node};
 use crate::Ddl;
@@ -66,7 +66,7 @@ pub(crate) fn prepare(node: &Node) -> Option<CreateIndex<'_>> {
     })
 }
 
-pub trait Binding: Expressions {
+pub trait Binding: Execution {
     fn compile(&self) -> catalog::RowExpressionCompiler;
     fn simplify(&self, actor: catalog::Oid, predicate: &mut Option<Box<query::Expr>>) -> error::Result<()>;
     fn duplicate_key(&self, error: &error::Error) -> bool;
