@@ -66,8 +66,9 @@ impl Session {
         index: CreateIndex<'_>,
         kind: ::ddl::IndexKind,
         notices: &mut Notices,
+        env: &crate::session::environment::Environment<'_>,
     ) -> error::Result<Option<catalog::Oid>> {
-        let access = self.access_for(Some(ddl.storage().transaction()), None)?;
+        let access = env.access()?;
         let reference = crate::TableReference { schema: index.schema, name: index.table };
         let table = access.table(reference)?;
         let binding = IndexBinding { session: self, tx: ddl.storage().transaction() };

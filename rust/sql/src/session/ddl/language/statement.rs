@@ -203,7 +203,7 @@ impl Invocation<'_, '_> {
         let snapshot = match (self.caller_snapshot, &self.session.worker) {
             (Some(snapshot), _) => snapshot.clone(),
             (None, Some(worker)) => worker.snapshot.clone(),
-            (None, None) => self.session.instance.engine().snapshot(Some(self.ddl.storage().transaction()))?,
+            (None, None) => self.session.instance.engine().snapshot(Some(self.tx))?,
         };
         Ok(env.access_at(snapshot))
     }
@@ -211,7 +211,7 @@ impl Invocation<'_, '_> {
     fn nested(&self) -> crate::session::nested::NestedSql<'_> {
         crate::session::nested::NestedSql::new(
             self.session,
-            self.ddl.storage().transaction(),
+            self.tx,
             self.run.control,
         )
         .with_settings(self.run.settings)
@@ -374,7 +374,7 @@ impl Invocation<'_, '_> {
                 )
                 .into());
             }
-            if self.ddl.storage().transaction().is_read_only() {
+            if self.tx.is_read_only() {
                 return Err(Diagnostic::error(
                     SqlState::READ_ONLY_SQL_TRANSACTION,
                     format!("cannot execute {tag} in a read-only transaction"),
@@ -383,7 +383,7 @@ impl Invocation<'_, '_> {
             }
             return Err(crate::diagnostic::parallel_write(tag));
         }
-        if self.ddl.storage().transaction().is_read_only() {
+        if self.tx.is_read_only() {
             return Err(error::transaction::Failure::ReadOnly.into());
         }
         Ok(())
@@ -691,7 +691,7 @@ impl Statements for Invocation<'_, '_> {
             }) => {
                 crate::session::nested::NestedSql::new(
                     self.session,
-                    self.ddl.storage().transaction(),
+                    self.tx,
                     self.run.control,
                 )
                 .with_settings(self.run.settings)
@@ -702,7 +702,7 @@ impl Statements for Invocation<'_, '_> {
                 self.session
                     .with_block_depth(|| {
                         self.session.run_inline(
-                            self.ddl,
+                            self.tx,
                             language,
                             body,
                             notices,
@@ -715,12 +715,10 @@ impl Statements for Invocation<'_, '_> {
             }
             crate::Statement::Ddl(command) => {
                 let nested = self.nested();
-                let mut settings = self.run.settings.take();
                 // Publish utility notices before the next PL statement can emit its own.
                 let mut emitted = Notices::default();
-                let result = nested.utility(self.ddl, command, &mut emitted, &mut settings, pending);
+                let result = nested.utility(command, &mut emitted, pending);
                 self.session.notices.borrow_mut().append(&mut emitted.0);
-                self.run.settings.replace(settings);
                 result.map_err(|error| parsed.locate(error))?;
                 Ok(0)
             }

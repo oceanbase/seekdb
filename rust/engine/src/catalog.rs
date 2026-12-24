@@ -139,7 +139,6 @@ impl Bootstrap for DatabaseStore {
     }
 }
 
-#[derive(Clone)]
 pub struct CatalogTransaction<'a> {
     engine: &'a DatabaseStore,
     tx: &'a Transaction,

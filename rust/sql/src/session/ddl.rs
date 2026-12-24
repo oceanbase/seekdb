@@ -147,10 +147,14 @@ impl Session {
     }
 
     pub(super) fn ddl_context<'a>(&'a self, tx: &'a engine::Transaction) -> error::Result<Ddl<'a>> {
+        self.ddl_for(tx, self.execution_settings())
+    }
+
+    fn ddl_for<'a>(&'a self, tx: &'a engine::Transaction, settings: &'a variables::SessionSettings) -> error::Result<Ddl<'a>> {
         Ok(Ddl::in_transaction(self.instance.catalog()?, self.instance.engine().catalog_transaction(tx))
             .with_relation_use(&self.activity)
-            .with_search_path(self.search_path())
-            .as_role(catalog::Oid(self.execution_settings().current_role())))
+            .with_search_path(self.path_for(settings))
+            .as_role(catalog::Oid(settings.current_role())))
     }
 
     /// Keep the next registration set private until commit succeeds. A
@@ -222,33 +226,30 @@ impl Session {
         settings: &mut Option<Box<variables::SessionSettings>>,
     ) -> error::Result<(super::Reply, Option<catalog::Oid>)> {
         let tx = self.active.as_ref().ok_or_else(sql_error::invalid_row)?;
-        let notice = |message| self.function_notice(message);
-        let ddl = self.ddl_context(tx)?.with_notice(&notice);
         let mut pending = crate::rows::DeferredChecks::default();
         // One statement may stage several DDL operations, e.g. create a
         // sequence before acquiring the OWNED BY relation lock. A stale
         // schema retry must not observe the previous attempt's objects.
-        let mut changes = None;
+        let changes = super::AttemptSettings::default();
         let reply = self.activity.constraints.attempt(|| {
             self.instance.engine().with_savepoint(tx, || {
-                self.stage_utility(&ddl, command, notices, &mut changes, &mut pending, &[])
+                self.stage_utility(tx, command, notices, &changes, &mut pending, &[])
             })
         })?;
-        *settings = changes;
+        *settings = changes.into_inner();
         self.deferred.finish_command(pending, &self.activity.constraints);
         Ok(reply)
     }
 
     pub(super) fn stage_utility(
         &self,
-        ddl: &Ddl<'_>,
+        tx: &engine::Transaction,
         command: DdlStatement<'_>,
         notices: &mut Notices,
-        settings: &mut Option<Box<variables::SessionSettings>>,
+        settings: &super::AttemptSettings,
         pending: &mut crate::rows::DeferredChecks,
         relations: &[crate::rows::CommonRows],
     ) -> error::Result<(super::Reply, Option<catalog::Oid>)> {
-        let tx = ddl.storage().transaction();
         use ::ddl::command::execute::{Environment, Outcome};
         if command.creates_temporary_type() {
             self.check_restricted("create a type in a temporary schema")?;
@@ -256,39 +257,34 @@ impl Session {
         if tx.is_read_only() {
             command.check_read_only()?;
         }
-        if command.needs_temporary_namespace() {
-            let namespace = self.temporary.get_or_init(Default::default);
+        // A PL call can change identity, search_path or create its first temp
+        // namespace between statements. Freeze settings here, never at call entry.
+        let namespace = command.needs_temporary_namespace().then(|| self.temporary.get_or_init(Default::default));
+        let mut statement = self.environment(tx, settings);
+        statement.transitions = relations;
+        let current = statement.settings();
+        let notice = |message| self.function_notice(message);
+        let ddl = self.ddl_for(tx, current)?.with_notice(&notice);
+        if let Some(namespace) = namespace {
             ddl.ensure_temporary_namespace(namespace)?;
             namespace.record_access();
         }
-
-        // A nested command can create the first temporary namespace after
-        // its caller captured the search path. Preserve the caller's role,
-        // configured path and hooks while making that namespace visible.
-        let scoped;
-        let ddl = if let Some(namespace) = self.temporary.get() {
-            scoped = ddl.clone().with_temporary_namespace(namespace);
-            &scoped
-        } else {
-            ddl
-        };
         let env = Environment {
-            superuser: self.execution_settings().superuser(),
-            current_user: self.execution_settings().current_user(),
-            session_user: self.settings.session_user(),
-            session_role: catalog::Oid(self.settings.session_role()),
-            current_role: catalog::Oid(self.settings.current_role()),
-            self_grant: match self.execution_settings().get(variables::Key::CreateroleSelfGrant) {
+            superuser: current.superuser(),
+            current_user: current.current_user(),
+            session_user: current.session_user(),
+            session_role: catalog::Oid(current.session_role()),
+            self_grant: match current.get(variables::Key::CreateroleSelfGrant) {
                 Some(variables::Value::Text(value)) => Some(value),
                 _ => None,
             },
-            statistics_target: match self.settings.get(variables::Key::DefaultStatisticsTarget) {
+            statistics_target: match current.get(variables::Key::DefaultStatisticsTarget) {
                 Some(variables::Value::Integer(value)) => Some(*value as i64),
                 _ => None,
             },
         };
-        let mut runtime = runtime::Runtime { session: self, ddl, settings, pending, relations };
-        Ok(match command.execute(ddl, env, &mut runtime, notices)? {
+        let mut runtime = runtime::Runtime { env: &statement, ddl: &ddl, pending };
+        Ok(match command.execute(&ddl, env, &mut runtime, notices)? {
             Outcome::Command(tag) => (super::Reply::Command(tag, None), None),
             Outcome::Index(build) => (super::Reply::Command("CREATE INDEX", None), build),
             Outcome::Query(reply) => (reply, None),

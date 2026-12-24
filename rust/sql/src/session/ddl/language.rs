@@ -19,7 +19,7 @@ mod statement;
 mod trigger;
 mod types;
 
-use super::{Ddl, Notices, Session};
+use super::{Notices, Session};
 use crate::rows::{DeferredChecks, CommonRows};
 use crate::session::{functions, parse, spi, Access, Parameters};
 pub(super) use host::setting;
@@ -39,7 +39,7 @@ pub(super) fn stack_bounds() -> parser::StackBounds {
 
 struct Invocation<'a, 'tx> {
     session: &'a Session,
-    ddl: &'a Ddl<'tx>,
+    tx: &'tx engine::Transaction,
     run: spi::Run<'a>,
     pending: RefCell<Option<&'a mut DeferredChecks>>,
     notices: RefCell<&'a mut Notices>,
@@ -117,13 +117,11 @@ impl Session {
             };
 
             let handler = self.instance.languages.handler(language)?;
-            let notice = |message| self.function_notice(message);
-            let ddl = self.ddl_context(owner)?.as_role(role).with_notice(&notice);
             let mut notices = Notices::default();
             let probe = self.cancellation_probe();
             let host = Invocation {
                 session: self,
-                ddl: &ddl,
+                tx: owner,
                 run: spi::Run {
                     control: self.read_control(&probe),
                     settings,
@@ -172,7 +170,7 @@ impl Session {
 
     pub(super) fn run_inline(
         &self,
-        ddl: &Ddl<'_>,
+        tx: &engine::Transaction,
         language: Option<&[u8]>,
         source: &[u8],
         notices: &mut Notices,
@@ -181,7 +179,7 @@ impl Session {
     ) -> error::Result<()> {
         let handler = match language {
             Some(name) => {
-                let env = self.environment(ddl.storage().transaction(), settings);
+                let env = self.environment(tx, settings);
                 self.instance
                     .languages
                     .resolve(env.access()?.resolver()?, name)?
@@ -191,7 +189,7 @@ impl Session {
         let probe = self.cancellation_probe();
         let host = Invocation {
             session: self,
-            ddl,
+            tx,
             run: spi::Run {
                 control: self.read_control(&probe),
                 settings,

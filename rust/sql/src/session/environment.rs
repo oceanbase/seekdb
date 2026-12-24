@@ -17,11 +17,11 @@ use super::{system_view, Key, QueryRows, Session};
 use super::{Access, AttemptSettings};
 
 pub(super) struct Environment<'a> {
-    session: &'a Session,
-    tx: &'a engine::Transaction,
+    pub(super) session: &'a Session,
+    pub(super) tx: &'a engine::Transaction,
     pub(super) transitions: &'a [crate::rows::CommonRows],
     current: Option<Box<variables::SessionSettings>>,
-    attempt: &'a AttemptSettings,
+    pub(super) attempt: &'a AttemptSettings,
 }
 
 impl Environment<'_> {
@@ -63,7 +63,7 @@ impl Session {
     }
 
     pub(super) fn search_path(&self) -> catalog::SearchPath<'_> {
-        catalog::SearchPath::new(self.settings.search_path(), self.execution_settings().current_user()).with_temporary(self.worker.as_ref().and_then(|w| w.temporary.as_ref()).or(self.temporary.get()))
+        self.path_for(self.execution_settings())
     }
 
     pub(super) fn custom_name(name: &[u8]) -> error::Result<Option<&str>> {

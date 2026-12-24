@@ -26,18 +26,14 @@ impl Session {
         expected: catalog::RelationVersion,
         actions: ::ddl::command::alter::AlterTable<'_>,
         notices: &mut super::Notices,
-        settings: &mut Option<Box<variables::SessionSettings>>,
     ) -> error::Result<()> {
         let owner = relation.name();
         let resolver = access.resolver()?;
-        let attempt = super::super::AttemptSettings::from(settings.take());
-        let functions = super::super::functions::Calls::new(self, access).with_settings(&attempt);
+        let functions = super::super::functions::Calls::new(self, access);
         functions.evaluate(|eval| {
             let binding = Binding { session: self, ddl, resolver, owner, eval };
             ::ddl::command::batch::plan(ddl, &binding, resolver, relation, expected, actions, notices)
-        })?;
-        *settings = attempt.take();
-        Ok(())
+        })
     }
 
     fn prepare_conversions<'eval>(

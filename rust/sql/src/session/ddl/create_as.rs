@@ -34,14 +34,12 @@ impl Session {
         unlogged: bool,
         options: &[catalog::RelationOption<'_>],
         notices: &mut super::Notices,
-        settings: &mut Option<Box<variables::SessionSettings>>,
-        relations: &[crate::rows::CommonRows],
+        env: &crate::session::environment::Environment<'_>,
         explain: Option<(parser::query::PgExplainOptions, &mut super::super::QueryRows)>,
     ) -> error::Result<u64> {
         let tx = ddl.storage().transaction();
         let engine = self.instance.engine();
-        let mut access = self.access_for(Some(tx), None)?;
-        access.transition_tables = relations;
+        let access = env.access()?;
         let resolver = access.resolver()?;
         let target = crate::rows::table_name(target)?;
         // A plain EXPLAIN may be the first reference to pg_temp. Resolve
@@ -134,10 +132,10 @@ impl Session {
             let count = if data {
                 let current = engine.catalog_snapshot(tx)?;
                 let table = self.instance.catalog()?.resolver(&current)
-                    .with_search_path(self.search_path())
+                    .with_search_path(access.path)
                     .relation(name)?.ok_or(catalog::Error::InvalidCatalog)?.open()?;
-                let mut populate = || self.populate_heap(
-                    &table, &plan, &access, &values, materialized, settings, metrics.as_ref(),
+                let populate = || self.populate_heap(
+                    &table, &plan, &access, &values, materialized, metrics.as_ref(),
                 );
                 if materialized { self.restricted_operation(populate)? } else { populate()? }
             } else { 0 };
@@ -188,14 +186,14 @@ impl Session {
                 return Err(error.into());
             }
             let plan = crate::select::plan_stored(access.resolver()?, &access, target.oid, query)?;
-            self.populate_heap(&target.into_descriptor()?, &plan, &access, &[], true, &mut None, None)?;
+            self.populate_heap(&target.into_descriptor()?, &plan, &access, &[], true, None)?;
             Ok(())
         }))
     }
 
     fn populate_heap(
         &self, table: &catalog::Relation, plan: &super::super::ReadPlan, access: &crate::rows::Access<'_>,
-        values: &[ScalarValue], materialized: bool, settings: &mut Option<Box<variables::SessionSettings>>,
+        values: &[ScalarValue], materialized: bool,
         metrics: Option<&executor::PlanMetrics>,
     ) -> error::Result<u64> {
         let tx = access.owner.ok_or_else(sql_error::invalid_row)?;
@@ -205,11 +203,15 @@ impl Session {
         let mut writer = row_store::RowWriter::new(engine.statement_writes(tx, &statement))
             .as_role(self.execution_settings().current_user());
         let mut count = 0;
-        let attempt = super::super::AttemptSettings::from(if materialized { None } else { settings.take() });
-        let functions = super::super::functions::Calls::new(self, access).with_settings(&attempt);
-        if materialized {
-            functions.restrict_search_path();
-        }
+        let local = super::super::AttemptSettings::default();
+        let functions = super::super::functions::Calls::new(self, access);
+        let functions = if materialized {
+            let restricted = functions.with_settings(&local);
+            restricted.restrict_search_path();
+            restricted
+        } else {
+            functions
+        };
         let result = functions.evaluate(|eval| {
             let control = metrics.map(|m| executor::ExecContext::default().with_metrics(m)).unwrap_or_default();
             plan.execute(values, access, control, eval, |mut batches| {
@@ -226,9 +228,6 @@ impl Session {
         });
         engine.end_statement(tx, &statement, result.is_err())?;
         result?;
-        if !materialized {
-            *settings = attempt.take();
-        }
         Ok(count)
     }
 }

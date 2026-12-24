@@ -183,10 +183,8 @@ impl<'a> NestedSql<'a> {
     /// Some commands stage several catalog operations under one savepoint.
     pub(super) fn utility(
         &self,
-        ddl: &super::ddl::Ddl<'_>,
         command: crate::DdlStatement<'_>,
         notices: &mut super::ddl::Notices,
-        settings: &mut Option<Box<variables::SessionSettings>>,
         pending: &mut DeferredChecks,
     ) -> error::Result<()> {
         self.control.check()?;
@@ -197,10 +195,10 @@ impl<'a> NestedSql<'a> {
             .engine()
             .with_savepoint(self.tx, || -> error::Result<()> {
                 self.session.stage_utility(
-                    ddl,
+                    self.tx,
                     command,
                     notices,
-                    settings,
+                    self.settings.ok_or_else(sql_error::invalid_row)?,
                     &mut checks,
                     self.relations,
                 )?;

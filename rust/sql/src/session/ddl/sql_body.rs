@@ -266,19 +266,11 @@ impl Session {
             ) => {
                 let mut notices = Notices::default();
                 let tx = access.owner.ok_or_else(sql_error::unsupported)?;
-                let ddl = self
-                    .ddl_context(tx)?
-                    .with_search_path(access.path)
-                    .as_role(block.role);
                 let probe = self.cancellation_probe();
                 let control = self.nested_control(tx, &probe)?;
-                NestedSql::new(self, tx, control).utility(
-                    &ddl,
-                    command,
-                    &mut notices,
-                    &mut None,
-                    &mut checks.borrow_mut(),
-                )?;
+                NestedSql::new(self, tx, control)
+                    .with_settings(access.statement_settings.ok_or_else(sql_error::invalid_row)?)
+                    .utility(command, &mut notices, &mut checks.borrow_mut())?;
                 self.notices.borrow_mut().extend(notices.0);
                 Ok(ScalarValue::binary(Default::default()))
             }

@@ -28,7 +28,6 @@ pub struct Environment<'a> {
     pub current_user: &'a str,
     pub session_user: &'a str,
     pub session_role: catalog::Oid,
-    pub current_role: catalog::Oid,
     pub self_grant: Option<&'a str>,
     pub statistics_target: Option<i64>,
 }
@@ -566,7 +565,7 @@ impl<'sql, Q> Command<'sql, Q> {
                 } else {
                     let snapshot = ddl.storage.view()?;
                     let resolver = ddl.catalog.resolver(snapshot.as_ref()).with_search_path(ddl.path);
-                    for (schema, table) in resolver.maintenance_tables(env.current_role)? {
+                    for (schema, table) in resolver.maintenance_tables(ddl.actor)? {
                         maintain(catalog::TableName { schema: &schema, table: &table })?;
                     }
                 }

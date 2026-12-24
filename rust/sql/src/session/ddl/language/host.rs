@@ -20,7 +20,7 @@ impl Invocation<'_, '_> {
     pub(super) fn environment(&self) -> Environment<'_> {
         let mut env = self
             .session
-            .environment(self.ddl.storage().transaction(), self.run.settings);
+            .environment(self.tx, self.run.settings);
         env.transitions = &self.transitions;
         env
     }
@@ -137,7 +137,7 @@ impl Host for Invocation<'_, '_> {
 
     fn subtransaction(&self, body: &mut dyn FnMut() -> error::Result<()>) -> error::Result<()> {
         let engine = self.session.instance.engine();
-        let tx = self.ddl.storage().transaction();
+        let tx = self.tx;
         let saved = self.run.settings.borrow().clone();
         let mark = self.session.portals.mark();
         if let Some(checks) = self.pending.borrow_mut().as_deref_mut() {

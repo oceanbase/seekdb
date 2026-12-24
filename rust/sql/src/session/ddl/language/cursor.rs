@@ -38,7 +38,7 @@ impl Cursors for Invocation<'_, '_> {
         self.session.portals.with_rows(name, id, |rows| {
             let n = rows.resume(
                 self.session,
-                Some(self.ddl.storage().transaction()),
+                Some(self.tx),
                 self.pending.borrow_mut().as_deref_mut(),
                 self.run,
                 motion,

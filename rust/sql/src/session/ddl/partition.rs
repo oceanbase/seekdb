@@ -104,29 +104,13 @@ impl Session {
         parent: TableName<'_>,
         target: TableName<'_>,
         action: Action<'_>,
-        settings: &mut Option<Box<variables::SessionSettings>>,
+        env: &crate::session::environment::Environment<'_>,
         notices: &mut super::Notices,
     ) -> error::Result<()> {
         let tx = ddl.storage().transaction();
-        let access = crate::rows::Access {
-            memory: &self.memory,
-            statement: None,
-            path: self.search_path(),
-            prepared: Some(&self.statements),
-            cursors: Some(crate::session::cursor::View { sql: &self.activity.cursors, procedural: &self.portals }),
-            settings: Some((self.config.as_ref(), self.execution_settings())),
-            statement_settings: None,
-            bindings: Default::default(),
-            common: &[],
-            transition_tables: &[],
-            owner: Some(tx),
-            reads: None,
-            instance: &self.instance,
-            snapshot: self.instance.engine().catalog_snapshot(tx)?,
-        };
+        let access = env.access()?;
         let resolver = access.resolver()?;
-        let attempt = super::super::AttemptSettings::from(settings.take());
-        let functions = super::super::functions::Calls::new(self, &access).with_settings(&attempt);
+        let functions = super::super::functions::Calls::new(self, &access);
         functions.evaluate(|eval| {
             partition::execute(
                 ddl,
@@ -169,8 +153,6 @@ impl Session {
                     Ok(options)
                 },
             )
-        })?;
-        *settings = attempt.take();
-        Ok(())
+        })
     }
 }

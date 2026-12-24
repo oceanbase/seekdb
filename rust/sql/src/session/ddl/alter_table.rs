@@ -24,34 +24,12 @@ impl Session {
         table: TableReference<'_>,
         actions: AlterTable<'_>,
         notices: &mut super::Notices,
-        settings: &mut Option<Box<variables::SessionSettings>>,
+        env: &crate::session::environment::Environment<'_>,
     ) -> error::Result<()> {
-        // Trigger utilities can run with the transaction owned by the
-        // enclosing statement rather than the session's active slot.
-        let tx = ddl.storage().transaction();
-        // A nested utility can follow set_config in the same PL statement.
-        // Keep its binding snapshot stable if the ALTER changes settings.
-        let current = settings.clone();
-        let effective = current.as_deref().unwrap_or_else(|| self.execution_settings());
-        let access = crate::rows::Access {
-            memory: &self.memory,
-            statement: None,
-            path: self.path_for(effective),
-            prepared: Some(&self.statements),
-            cursors: Some(crate::session::cursor::View { sql: &self.activity.cursors, procedural: &self.portals }),
-            settings: Some((self.config.as_ref(), effective)),
-            statement_settings: None,
-            bindings: Default::default(),
-            common: &[],
-            transition_tables: &[],
-            owner: Some(tx),
-            reads: None,
-            instance: &self.instance,
-            snapshot: self.instance.engine().catalog_snapshot(tx)?,
-        };
+        let access = env.access()?;
         let resolver = access.resolver()?;
 
-        let mut binding = Binding { session: self, ddl, access: &access, settings };
+        let mut binding = Binding { session: self, ddl, access: &access, env };
         ::ddl::command::alter_table::execute(ddl, &mut binding, resolver, table, actions, notices)
     }
 }
@@ -60,7 +38,7 @@ struct Binding<'a, 'db> {
     session: &'a Session,
     ddl: &'a Ddl<'db>,
     access: &'a crate::rows::Access<'a>,
-    settings: &'a mut Option<Box<variables::SessionSettings>>,
+    env: &'a crate::session::environment::Environment<'db>,
 }
 
 impl ::ddl::command::alter_table::Binding for Binding<'_, '_> {
@@ -70,7 +48,7 @@ impl ::ddl::command::alter_table::Binding for Binding<'_, '_> {
         actions: AlterTable<'_>,
         notices: &mut super::Notices,
     ) -> error::Result<()> {
-        self.session.alter_table(self.ddl, table, actions, notices, self.settings)
+        self.session.alter_table(self.ddl, table, actions, notices, self.env)
     }
     fn partition(
         &mut self,
@@ -79,7 +57,7 @@ impl ::ddl::command::alter_table::Binding for Binding<'_, '_> {
         action: super::partition::Action<'_>,
         notices: &mut super::Notices,
     ) -> error::Result<()> {
-        self.session.partition_command(self.ddl, owner, child, action, self.settings, notices)
+        self.session.partition_command(self.ddl, owner, child, action, self.env, notices)
     }
     fn bind_default(
         &self,
@@ -105,7 +83,6 @@ impl ::ddl::command::alter_table::Binding for Binding<'_, '_> {
             expected,
             actions,
             notices,
-            self.settings,
         )
     }
     fn exclusion(
@@ -114,6 +91,6 @@ impl ::ddl::command::alter_table::Binding for Binding<'_, '_> {
         timing: catalog::ConstraintTiming,
         notices: &mut super::Notices,
     ) -> error::Result<()> {
-        self.session.create_index(self.ddl, index, ::ddl::IndexKind::Exclusion(timing), notices).map(drop)
+        self.session.create_index(self.ddl, index, ::ddl::IndexKind::Exclusion(timing), notices, self.env).map(drop)
     }
 }
