@@ -1029,7 +1029,7 @@ impl Session {
                 for syntax in functions {
                     let snapshot = self.instance.engine().catalog_snapshot(tx)?;
                     let resolver = self.instance.catalog()?.resolver(&snapshot).with_search_path(self.search_path());
-                    tag = Some(self.function_ddl(ddl, resolver, syntax, behavior, notices)?);
+                    tag = Some(self.function_ddl(ddl, resolver, syntax, behavior, notices, None)?);
                 }
                 tag.ok_or_else(sql_error::syntax)?
             }
@@ -1267,7 +1267,7 @@ impl Session {
             }
             CreateExtension { name, schema, if_absent } => {
                 let access = self.access_for(Some(tx), None)?;
-                extension::create(ddl, access.resolver()?, notices, name, schema, if_absent)?;
+                extension::create(self, ddl, access.resolver()?, notices, name, schema, if_absent)?;
                 "CREATE EXTENSION"
             }
             DropExtension { name, if_exists, behavior } => {

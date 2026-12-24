@@ -34,6 +34,7 @@ type Name = &'static str;
 #[rustfmt::skip]
 const CRATES: &[Crate] = &[
     member("server"),
+    member("wasm_runtime").used_by(&["sql"]),
     member("plpgsql").used_by(&["server"]),
     member("sql_spi").used_and_exposed_by(&["plpgsql", "sql"]).used_by(&["server"]),
     member("parser").used_by(&["plpgsql", "sql"]).used_and_exposed_by(&["binding"]),

@@ -2587,6 +2587,7 @@ peg::parser! {
             / kw("language") language_name("sql") { (0,None) }
             / kw("language") language_name("internal") { (9,None) }
             / kw("language") language_name("c") { (10,None) }
+            / kw("language") language_name("wasm") { (20,None) }
             / name:language_clause() { (5,Some(name)) }
             / kw("language") name:string() { (5,Some(name)) }
             / kw("as") body:sql_body() symbol:("," _ s:sql_body() { s })? {
@@ -3227,7 +3228,7 @@ peg::parser! {
                 let mut handler = None;
                 for (key, value) in options {
                     match key {
-                        0 | 5 | 9 | 10 if language.is_none() => {
+                        0 | 5 | 9 | 10 | 20 if language.is_none() => {
                             language = Some(key);
                             handler = value;
                         }
@@ -3246,7 +3247,8 @@ peg::parser! {
                 let plpgsql = language == Some(5);
                 let parallel = match parallel { Some(13) => 1u64, Some(14) => 2, _ => 0 };
                 let body = match (body, standard) {
-                    (Some(source), None) if language.is_some() && (source.children.is_empty() || language == Some(10)) => source.value(0),
+                    (Some(source), None) if language == Some(20) && source.children.len() == 1 => source.value(0),
+                    (Some(source), None) if language.is_some() && language != Some(20) && (source.children.is_empty() || language == Some(10)) => source.value(0),
                     (None, Some(source)) if matches!(language, None | Some(0)) => source,
                     _ => return Err("function body"),
                 };
@@ -3256,7 +3258,7 @@ peg::parser! {
                 let mut children = vec![Node::relation(name)?, Node::new(Kind::ExprList,args),result,body];
                 children.extend(cost);
                 children.extend(settings);
-                let flags = mode | u64::from(leakproof.unwrap_or(false)) << 9 | parallel << 10
+                let flags = mode | u64::from(language == Some(20)) << 15 | u64::from(leakproof.unwrap_or(false)) << 9 | parallel << 10
                     | u64::from(window) << 12 | u64::from(security_definer.unwrap_or(false)) << 13;
                 Ok(Node::new(Kind::CreateSqlFunction, children).value(flags))
             }

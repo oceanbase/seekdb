@@ -53,6 +53,7 @@ members = [
     "rust/variable-types",
     "rust/vector-kernels",
     "rust/wal",
+    "rust/wasm-runtime",
     "rust/xml-parser",
 ]
 default-members = ["rust/server"]

@@ -68,8 +68,16 @@ impl CatalogEdit<'_> {
         Ok(())
     }
 
-    pub fn stage_function(&self, name: TableName<'_>, def: FunctionDefinition) -> Result<RecordIndexes, Error> {
-        self.insert_function(name, def).map(|(_, indexes)| indexes)
+    pub fn stage_function(&self, name: TableName<'_>, def: FunctionDefinition, extension: Option<Oid>) -> Result<RecordIndexes, Error> {
+        let (oid, indexes) = self.insert_function(name, def)?;
+        if let Some(extension) = extension {
+            self.writer().record_dependency(
+                ObjectAddress::procedure(oid),
+                ObjectAddress::whole(Extension::DEF.oid, extension),
+                DependencyKind::Extension,
+            )?;
+        }
+        Ok(indexes)
     }
 
     pub(super) fn insert_function(&self, name: TableName<'_>, def: FunctionDefinition) -> Result<(Oid, RecordIndexes), Error> {
@@ -79,7 +87,10 @@ impl CatalogEdit<'_> {
         check_name(name.table)?;
         let w = self.writer();
         let ns = self.creation_namespace(w.read, name.schema)?;
-        let language = if matches!(&def.body, query::FunctionBody::Native { .. }) { Proc::C } else if def.internal { Oid(12) } else {
+        let language = if matches!(&def.body, query::FunctionBody::Wasm { .. }) {
+            if !def.strict || !self.superuser()? { return Err(Error::UnsupportedConstraint); }
+            Proc::WASM
+        } else if matches!(&def.body, query::FunctionBody::Native { .. }) { Proc::C } else if def.internal { Oid(12) } else {
             match def.language {
                 sql_types::postgres::routines::RoutineLanguage::Sql => Proc::SQL,
                 sql_types::postgres::routines::RoutineLanguage::Procedural(oid) => {
@@ -101,6 +112,9 @@ impl CatalogEdit<'_> {
             self.lock_procedure(old.oid, ObjectLockMode::AccessExclusive)?;
             if !w.read.role_privilege(self.actor, old.proowner, "USAGE")? {
                 return Err(Error::NotOwner("function", old.proname.clone()));
+            }
+            if w.read.outgoing(ObjectAddress::procedure(old.oid))?.iter().any(|dep| dep.deptype == "e") {
+                return Err(Error::DependentObjects);
             }
             if old.pronargdefaults > def.defaults.len() as i64 {
                 return Err(Error::RemoveFunctionDefaults);
@@ -139,7 +153,7 @@ impl CatalogEdit<'_> {
         let needs_session = matches!(&def.body,
             query::FunctionBody::Block { .. } | query::FunctionBody::SqlQuery { .. });
         let probin = match &def.body {
-            query::FunctionBody::Native { library, .. } => {
+            query::FunctionBody::Wasm { library, .. } | query::FunctionBody::Native { library, .. } => {
                 if def.language.is_procedural() || def.internal || def.standard || def.returns_set
                     || !def.notices.is_empty() || library.is_empty() || def.source.is_empty() {
                     return Err(Error::UnsupportedConstraint);
@@ -346,6 +360,7 @@ impl CatalogEdit<'_> {
                 w.change(Some(&old), Some(&next))?;
             }
             FunctionChange::Strict(strict) => {
+                if old.prolang == Proc::WASM && !strict { return Err(Error::UnsupportedConstraint); }
                 if old.proisstrict == i64::from(strict) { return Ok(()); }
                 next.proisstrict = strict.into();
                 w.change(Some(&old), Some(&next))?;

@@ -5,6 +5,7 @@ edition = "2021"
 publish = false
 
 [dependencies]
+wasm-runtime = { path = "../wasm-runtime" }
 pg_interval = { version = "0.6", default-features = false }
 json = { workspace = true }
 sql-spi = { workspace = true }
