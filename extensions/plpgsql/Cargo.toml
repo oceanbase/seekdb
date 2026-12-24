@@ -1,0 +1,18 @@
+[package]
+name = "plpgsql-component"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[lib]
+name = "plpgsql"
+crate-type = ["cdylib"]
+
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+wit-bindgen = "=0.46.0"
+interpreter = { package = "plpgsql", path = "../../rust/plpgsql" }
+sql-spi = { path = "../../rust/sql-spi" }
+sql-types = { path = "../../rust/sql-types" }
+sql-error = { path = "../../rust/sql-error" }
+values = { path = "../../rust/values" }
+error = { path = "../../rust/error" }
