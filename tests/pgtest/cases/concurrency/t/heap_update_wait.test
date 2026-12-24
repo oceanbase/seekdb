@@ -3,7 +3,7 @@ CREATE TABLE heap_wait(k integer, n integer);
 INSERT INTO heap_wait VALUES (1,10),(2,20);
 --source include/ddl_sessions.inc
 --switch waiter
-SET SESSION TRANSACTION ISOLATION LEVEL READ COMMITTED;
+SET SESSION CHARACTERISTICS AS TRANSACTION ISOLATION LEVEL READ COMMITTED;
 --switch default
 BEGIN;
 UPDATE heap_wait SET n=n+1 WHERE k=1;
