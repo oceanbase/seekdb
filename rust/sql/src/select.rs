@@ -1053,9 +1053,45 @@ pub(crate) fn plan_with_origins<C: ReadCatalog>(
     resolver: ::catalog::Resolver<'_, '_>,
     analyzed: AnalyzedSelect<'_, C>,
     scans: ScanParameters<'_>,
-    mut origins_observer: Option<&mut dyn PlanOrigins<C::Table, C::Index>>,
+    origins_observer: Option<&mut dyn PlanOrigins<C::Table, C::Index>>,
     observe: impl FnOnce(&query::Query<'_>) -> error::Result<()>,
 ) -> error::Result<CompiledQuery<C::Table, C::Index>> {
+    optimize_with_origins(resolver, analyzed, scans, origins_observer, observe)?.generate()
+}
+
+/// Still owns the optimizer tree. Statement-specific paths must be
+/// selected before consuming this value to bind the result columns.
+pub(crate) struct PlannedRead<'sql, T, I> {
+    pub(crate) optimized: optimizer::OptimizedPlan<'sql, T, I>,
+    init_plans: Option<Vec<(usize, optimizer::OptimizedPlan<'sql, T, I>)>>,
+    scalar_safety: Option<query::ParallelSafety>,
+    requires_transaction: bool,
+    locks_rows: bool,
+    expanded: bool,
+    timeout_hint_us: Option<u64>,
+}
+
+impl<T, I> PlannedRead<'_, T, I> {
+    pub(crate) fn generate(self) -> error::Result<CompiledQuery<T, I>> {
+        let mut plan = make_plan(codegen::generate(self.optimized)?);
+        plan.retained_ctes = self.init_plans.map(|plans| plans.into_iter()
+            .map(|(slot, init)| (slot, codegen::generate_init(init))).collect());
+        plan.scalar_safety = self.scalar_safety;
+        plan.requires_transaction = self.requires_transaction;
+        plan.locks_rows = self.locks_rows;
+        plan.expanded = self.expanded;
+        plan.timeout_hint_us = self.timeout_hint_us;
+        Ok(plan)
+    }
+}
+
+pub(crate) fn optimize_with_origins<'sql, C: ReadCatalog>(
+    resolver: ::catalog::Resolver<'_, '_>,
+    analyzed: AnalyzedSelect<'sql, C>,
+    scans: ScanParameters<'_>,
+    mut origins_observer: Option<&mut dyn PlanOrigins<C::Table, C::Index>>,
+    observe: impl FnOnce(&query::Query<'_>) -> error::Result<()>,
+) -> error::Result<PlannedRead<'sql, C::Table, C::Index>> {
     let AnalyzedSelect {
         query: mut bound,
         write_input,
@@ -1157,7 +1193,7 @@ pub(crate) fn plan_with_origins<C: ReadCatalog>(
         for &i in indices.iter().rev() {
             let definition = query.common_tables.remove(i);
             let optimized = optimizer::optimize(definition.query, &mut storage, parallel, &OPTIMIZER)?;
-            plans.push((i, codegen::generate_init(optimized)));
+            plans.push((i, optimized));
         }
         plans.reverse();
         init_plans = Some(plans);
@@ -1172,14 +1208,9 @@ pub(crate) fn plan_with_origins<C: ReadCatalog>(
         &mut optimized, &mut storage, reject,
         !locks_rows && !requires_transaction && init_plans.is_none(),
     )?;
-    let mut plan = make_plan(codegen::generate(optimized)?);
-    plan.retained_ctes = init_plans;
-    plan.scalar_safety = scalar_safety;
-    plan.requires_transaction = requires_transaction;
-    plan.locks_rows = locks_rows;
-    plan.expanded = expanded;
-    plan.timeout_hint_us = timeout_hint_us;
-    Ok(plan)
+    Ok(PlannedRead {
+        optimized, init_plans, scalar_safety, requires_transaction, locks_rows, expanded, timeout_hint_us,
+    })
 }
 
 struct StorageCatalog<'a, 'b, C: ReadCatalog> {

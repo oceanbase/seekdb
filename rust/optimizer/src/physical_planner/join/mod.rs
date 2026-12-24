@@ -16,6 +16,7 @@
 //! by estimated intermediate sizes and hash build work. Keep SQL order
 //! among ties. The selected layout is bound only after search completes.
 mod pair;
+pub mod partition_exists;
 pub mod placement;
 
 use super::{Block, PlanCatalog};

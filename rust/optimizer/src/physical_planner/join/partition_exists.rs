@@ -15,9 +15,7 @@
 //! Separate an outer-only NULL restriction from an EXISTS source.
 //! Only the surviving target leaves need row locators. An inner lateral
 //! reference is still local to the probe, not a dependency on the target.
-use super::Access;
-use crate::rows::BindingId;
-use executor::plan::{
+use physical_plan::{
     Inner, InnerReuse, JoinCondition, JoinMethod, JoinOutput, PhysicalNode, PhysicalPlan,
     PrimaryKeySelection, PrimaryScan, ProbeKind, Projection, ProjectionItem, ScanAccess,
 };
@@ -25,32 +23,32 @@ use query::{ColumnRef, Expr, Predicate, Query, RangeTableEntry};
 use scalar::PhysicalExprKind as Kind;
 use sql_types::RowLayout;
 
-type Node = PhysicalNode<BindingId, catalog::Oid>;
+type Node<T> = PhysicalNode<T, sql_types::Oid>;
 
-pub(super) struct Request {
+pub struct Request {
     width: usize,
     slot: usize,
     column: Expr,
 }
 
-fn scan(node: &Node) -> Option<BindingId> {
+fn scan<T: Copy>(node: &Node<T>, stored: fn(&T) -> bool) -> Option<T> {
     match node {
         Node::Scan {
             table,
             access: ScanAccess::Table(PrimaryScan::Serial(PrimaryKeySelection::Full)),
-        } if !table.is_virtual() => Some(*table),
+        } if stored(table) => Some(*table),
         _ => None,
     }
 }
 
-fn read(table: BindingId) -> Node {
+fn read<T>(table: T) -> Node<T> {
     Node::Scan {
         table,
         access: ScanAccess::Table(PrimaryScan::Serial(PrimaryKeySelection::Full)),
     }
 }
 
-fn zero_columns(input: Node) -> PhysicalPlan<BindingId, catalog::Oid> {
+fn zero_columns<T>(input: Node<T>) -> PhysicalPlan<T, sql_types::Oid> {
     PhysicalPlan {
         root: Node::Projection {
             input: Box::new(input),
@@ -60,7 +58,7 @@ fn zero_columns(input: Node) -> PhysicalPlan<BindingId, catalog::Oid> {
     }
 }
 
-fn nested(outer: Node, inner: PhysicalPlan<BindingId, catalog::Oid>, lateral: bool) -> Node {
+fn nested<T>(outer: Node<T>, inner: PhysicalPlan<T, sql_types::Oid>, lateral: bool) -> Node<T> {
     Node::Join {
         outer: Box::new(outer),
         inner: Inner::Query(Box::new(inner)),
@@ -87,8 +85,8 @@ fn nested(outer: Node, inner: PhysicalPlan<BindingId, catalog::Oid>, lateral: bo
 
 // EXISTS does not consume the child targets. Drop only simple forwards,
 // never effects, filters or an operator that can change cardinality.
-fn independent(node: &Node) -> Option<Node> {
-    if let Some(table) = scan(node) {
+fn independent<T: Copy>(node: &Node<T>, stored: fn(&T) -> bool) -> Option<Node<T>> {
+    if let Some(table) = scan(node, stored) {
         return Some(read(table));
     }
     let Node::Join {
@@ -137,7 +135,7 @@ fn independent(node: &Node) -> Option<Node> {
         return None;
     };
     let mut child = zero_columns(Node::BindOuter {
-        input: Box::new(read(scan(input)?)),
+        input: Box::new(read(scan(input, stored)?)),
     });
     if let Some((count, offset)) = limit {
         child.root = Node::Limit {
@@ -146,11 +144,11 @@ fn independent(node: &Node) -> Option<Node> {
             offset,
         };
     }
-    Some(nested(read(scan(outer)?), child, true))
+    Some(nested(read(scan(outer, stored)?), child, true))
 }
 
 impl Request {
-    pub(super) fn choose(q: &Query<'_>, slots: Option<&[u64]>) -> Option<Self> {
+    pub fn choose(q: &Query<'_>, slots: Option<&[u64]>) -> Option<Self> {
         let [RangeTableEntry::Table(_)] = q.relations.as_slice() else {
             return None;
         };
@@ -164,7 +162,8 @@ impl Request {
         let [probe] = q.subqueries.as_slice() else {
             return None;
         };
-        let [Predicate::NullTest { row_width: None,
+        let [Predicate::NullTest {
+            row_width: None,
             operand:
                 Expr::OuterColumn {
                     levels: 1,
@@ -194,10 +193,11 @@ impl Request {
         })
     }
 
-    fn parts(
+    fn parts<T: Copy>(
         &self,
-        node: &Node,
-    ) -> Option<(BindingId, Node, std::sync::Arc<scalar::PhysicalExpr>)> {
+        node: &Node<T>,
+        stored: fn(&T) -> bool,
+    ) -> Option<(T, Node<T>, std::sync::Arc<scalar::PhysicalExpr>)> {
         let Node::Filter { input, predicates } = node else {
             return None;
         };
@@ -246,15 +246,20 @@ impl Request {
         let Node::BindOuter { input } = input.as_ref() else {
             return None;
         };
-        Some((scan(outer)?, independent(input)?, test.clone()))
+        Some((
+            scan(outer, stored)?,
+            independent(input, stored)?,
+            test.clone(),
+        ))
     }
 
-    pub(super) fn apply(
+    pub fn apply<T: Copy, E>(
         self,
-        access: &Access<'_>,
-        node: &mut Node,
-        origins: Option<&mut crate::session::explain::Origins>,
-    ) -> error::Result<()> {
+        plan: &mut crate::OptimizedPlan<'_, T, sql_types::Oid>,
+        stored: fn(&T) -> bool,
+        null_scans: impl FnOnce(T, &Expr) -> Result<Vec<T>, E>,
+    ) -> Result<(), E> {
+        let node = &mut plan.root;
         let Node::Projection {
             input,
             expressions: Projection::Expressions { items, .. },
@@ -268,15 +273,12 @@ impl Request {
         {
             return Ok(());
         }
-        let Some((target, probe, test)) = self.parts(input) else {
+        let Some((target, probe, test)) = self.parts(input, stored) else {
             return Ok(());
         };
-        let scans = access.null_scans(&target, &self.column)?;
+        let scans = null_scans(target, &self.column)?;
         if scans.is_empty() {
             return Ok(());
-        }
-        if let Some(origins) = origins {
-            origins.write_partitions(target, &scans)?;
         }
         let children = scans
             .into_iter()

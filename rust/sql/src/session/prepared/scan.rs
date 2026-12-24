@@ -16,51 +16,15 @@
 //! A bounded index probe estimates equality fanout without reading the heap.
 
 use super::PreparedMetadata;
-use crate::{select, rows::Access, session::ReadPlan, QuerySource};
-use binding::state::Parameters;
-use executor::plan::{IndexSearch, PhysicalNode, PrimaryScan, PrimaryKeySelection, ScanAccess, TupleSearch};
-use query::{BoundParameter, ColumnRef, Comparison, Expr, Predicate};
 use crate::session::explain::Origins;
+use crate::{rows::Access, select, session::ReadPlan, QuerySource};
+use binding::state::Parameters;
+use optimizer::physical_planner::scan::prepared::{
+    sequential_cost, Equality, Estimate, PROBE_LIMIT,
+};
 use std::sync::atomic::Ordering;
 use values::ScalarValue;
 use variables::{Key, Value};
-
-struct Equality {
-    column: u64,
-    parameter: usize,
-}
-
-impl Equality {
-    fn capture(q: &query::Query<'_>) -> Option<Self> {
-        let [query::RangeTableEntry::Table(_)] = q.relations.as_slice() else { return None };
-        let [Predicate::Compare { left, right, operator, .. }] = q.filter.as_slice() else { return None };
-        if optimizer::access::key_comparison(*operator) != Some(Comparison::Eq)
-            || !left.sql_type()?.is_signed_integer() || left.sql_type() != right.sql_type() {
-            return None;
-        }
-        let Expr::Column(ColumnRef::Column(var)) = left else { return None };
-        let Expr::Parameter(BoundParameter::Prepare { index, .. } | BoundParameter::Value { index, .. }) = right
-            else { return None };
-        Some(Self {
-            column: var.catalog_id()?.0,
-            parameter: *index,
-        })
-    }
-}
-
-fn simple_scan<T, I>(
-    node: &mut PhysicalNode<T, I>, aggregate: bool,
-) -> Option<(&T, &mut ScanAccess<I>)> {
-    match node {
-        PhysicalNode::Aggregate { input, keys, .. } if keys.is_empty() && !aggregate =>
-            simple_scan(input, true),
-        PhysicalNode::Projection { input, .. } | PhysicalNode::Filter { input, .. } =>
-            simple_scan(input, aggregate),
-        PhysicalNode::Scan { table, access: path @ ScanAccess::Table(
-            PrimaryScan::Serial(PrimaryKeySelection::Full)) } => Some((table, path)),
-        _ => None,
-    }
-}
 
 /// Compilation can be repeated after a conflicting DDL or when a read
 /// needs a transaction owner. Charge only the plan retained for execution.
@@ -72,22 +36,35 @@ pub(in crate::session) struct PlanChoice {
 
 impl PlanChoice {
     pub(in crate::session) fn record(&self) {
-        if let Some(cost) = self.cost { self.usage.record_cost(cost); }
+        if let Some(cost) = self.cost {
+            self.usage.record_cost(cost);
+        }
         self.usage.record(self.generic);
     }
 }
 
 pub(in crate::session) fn plan(
-    access: &Access<'_>, source: QuerySource<'_>, metadata: &PreparedMetadata,
-    values: &[ScalarValue], explain: bool,
+    access: &Access<'_>,
+    source: QuerySource<'_>,
+    metadata: &PreparedMetadata,
+    values: &[ScalarValue],
+    explain: bool,
 ) -> error::Result<(ReadPlan, Option<Box<Origins>>, PlanChoice)> {
     let types = Parameters::Prepared(&metadata.parameters);
     let resolver = access.resolver()?;
     let settings = access.settings.ok_or_else(sql_error::invalid_row)?.1;
-    let Some(Value::Text(mode)) = settings.get(Key::PlanCacheMode) else { return Err(sql_error::invalid_row()) };
+    let Some(Value::Text(mode)) = settings.get(Key::PlanCacheMode) else {
+        return Err(sql_error::invalid_row());
+    };
     let usage = &metadata.usage;
     let mut generic = values.is_empty() || mode == "force_generic_plan";
-    let mut analyzed = select::analyze_select(resolver, b"", source, select::SelectPurpose::Execute(types), || Ok(access))?;
+    let mut analyzed = select::analyze_select(
+        resolver,
+        b"",
+        source,
+        select::SelectPurpose::Execute(types),
+        || Ok(access),
+    )?;
     let mut sample = None;
     if matches!(analyzed.query.subqueries.as_slice(), [q] if q.options.values_list) && !generic {
         let q = &mut analyzed.query;
@@ -102,43 +79,68 @@ pub(in crate::session) fn plan(
     }
     let mut origins = explain.then(|| Box::new(Origins::new(&analyzed.query)));
     let mut equality = None;
-    let mut plan = select::plan_with_origins(resolver, analyzed, select::ScanParameters::Execute(values),
-        origins.as_deref_mut().map(|o| o as &mut dyn select::PlanOrigins<_, _>), |q| {
-        equality = Equality::capture(q);
-        Ok(())
-    })?;
-    metadata.validate_result(plan.columns())?;
+    let mut planned = select::optimize_with_origins(
+        resolver,
+        analyzed,
+        select::ScanParameters::Execute(values),
+        origins
+            .as_deref_mut()
+            .map(|o| o as &mut dyn select::PlanOrigins<_, _>),
+        |q| {
+            equality = Equality::capture(q);
+            Ok(())
+        },
+    )?;
     if let Some(predicate) = equality {
-        let slots = plan.root().scan_slots();
-        if let Some((table, path)) = simple_scan(plan.root_mut(), false) {
-            if !table.is_virtual() {
-                let relation = access.resolve(table)?;
-                if !relation.has_row_security() && !relation.has_descendants() && !relation.is_partitioned() {
-                    let value = values.get(predicate.parameter).ok_or_else(sql_error::invalid_row)?;
-                    let rows = resolver.estimated_rows(relation.oid())?.unwrap_or_default();
-                    let covered = slots.is_some_and(|ids| ids.iter().all(|i| *i < relation.codec().columns().len()));
-                    if rows > 0.0 {
-                        let sequential = sequential_cost(f64::from(rows));
-                        generic |= mode == "auto" && usage.prefer_generic(sequential);
-                        if !generic {
-                            let mut cost = sequential;
-                            if covered && !value.is_null() && settings.boolean(Key::EnableIndexscan)
-                                && settings.boolean(Key::EnableIndexonlyscan) {
-                                cost = predicate.choose_index(access, &relation, value, path, sequential)?;
-                            }
-                            sample = Some(cost);
-                        }
-                    }
+        let estimate = predicate.choose(
+            &mut planned.optimized,
+            |table, column, parameter, slots| -> error::Result<_> {
+                if table.is_virtual() {
+                    return Ok(None);
                 }
-            }
-        }
+                let relation = access.resolve(table)?;
+                if relation.has_row_security()
+                    || relation.has_descendants()
+                    || relation.is_partitioned()
+                {
+                    return Ok(None);
+                }
+                let value = values.get(parameter).ok_or_else(sql_error::invalid_row)?;
+                let rows = f64::from(resolver.estimated_rows(relation.oid())?.unwrap_or_default());
+                if !rows.is_finite() || rows <= 0.0 {
+                    return Ok(None);
+                }
+                generic |= mode == "auto" && usage.prefer_generic(sequential_cost(rows));
+                if generic {
+                    return Ok(None);
+                }
+                let covered = slots
+                    .is_some_and(|ids| ids.iter().all(|i| *i < relation.codec().columns().len()));
+                let probe = if covered
+                    && !value.is_null()
+                    && settings.boolean(Key::EnableIndexscan)
+                    && settings.boolean(Key::EnableIndexonlyscan)
+                {
+                    sample_index(access, &relation, column, value)?
+                } else {
+                    None
+                };
+                Ok(Some(Estimate { rows, probe }))
+            },
+        )?;
+        sample = estimate.or(sample);
     }
-    Ok((plan, origins, PlanChoice { usage: usage.clone(), generic, cost: sample }))
-}
-
-// Model 128 narrow tuples per page plus per-row CPU and one equality test.
-fn sequential_cost(rows: f64) -> f64 {
-    (rows / 128.0).ceil() + rows * 0.0125
+    let plan = planned.generate()?;
+    metadata.validate_result(plan.columns())?;
+    Ok((
+        plan,
+        origins,
+        PlanChoice {
+            usage: usage.clone(),
+            generic,
+            cost: sample,
+        },
+    ))
 }
 
 impl super::PlanUsage {
@@ -151,43 +153,49 @@ impl super::PlanUsage {
     fn record_cost(&self, cost: f64) {
         // The custom plan is rebuilt each time. Charge 1000 operator
         // evaluations per relation plus 1000 for the query itself.
-        self.custom_cost.fetch_add(((cost + 5.0) * 1000.0).round() as i64, Ordering::Relaxed);
+        self.custom_cost
+            .fetch_add(((cost + 5.0) * 1000.0).round() as i64, Ordering::Relaxed);
         self.cost_samples.fetch_add(1, Ordering::Relaxed);
     }
 }
 
-impl Equality {
-    fn choose_index(
-        &self, access: &Access<'_>, relation: &catalog::Relation, value: &ScalarValue,
-        path: &mut ScanAccess<catalog::Oid>, sequential: f64,
-    ) -> error::Result<f64> {
-        let codec = relation.codec();
-        // The exact signed key and locator reconstruct both physical slots.
-        if !codec.compact_primary() || codec.columns().len() != 2 || codec.columns()[1 - codec.primary_slot()].id != self.column
-            || codec.has_virtual_columns() {
-            return Ok(sequential);
-        }
-        for index in relation.indexes().iter().filter(|i| !i.partial && i.column == self.column) {
-            let target = relation.index_target(index.oid)?;
-            if target.encoding != row_store::IndexEncoding::Signed { continue; }
-            let read = access.instance.engine().read(target.tablet, &access.snapshot, None)?;
-            let mut hits = 0;
-            const LIMIT: usize = 128;
-            for item in row_store::lookup(&read, target.encoding, target.key_format(0), value)?.signed().take(LIMIT) {
-                item?;
-                hits += 1;
-            }
-            // Keep the original scan when the bounded probe cannot establish
-            // a saving. Do not materialize a popular key during planning.
-            let probe = 4.0 + hits as f64 * 0.025;
-            if hits < LIMIT && probe < sequential {
-                *path = ScanAccess::Secondary { index: index.oid, key: IndexSearch::Tuple(TupleSearch {
-                    heap: None, comparison: Comparison::Eq, bound: vec![value.clone()], bitmap: false,
-                }) };
-                return Ok(probe);
-            }
-            break;
-        }
-        Ok(sequential)
+fn sample_index(
+    access: &Access<'_>,
+    relation: &catalog::Relation,
+    column: u64,
+    value: &ScalarValue,
+) -> error::Result<Option<(catalog::Oid, usize, ScalarValue)>> {
+    let codec = relation.codec();
+    // The exact signed key and locator reconstruct both physical slots.
+    if !codec.compact_primary()
+        || codec.columns().len() != 2
+        || codec.columns()[1 - codec.primary_slot()].id != column
+        || codec.has_virtual_columns()
+    {
+        return Ok(None);
     }
+    for index in relation
+        .indexes()
+        .iter()
+        .filter(|i| !i.partial && i.column == column)
+    {
+        let target = relation.index_target(index.oid)?;
+        if target.encoding != row_store::IndexEncoding::Signed {
+            continue;
+        }
+        let read = access
+            .instance
+            .engine()
+            .read(target.tablet, &access.snapshot, None)?;
+        let mut hits = 0;
+        for item in row_store::lookup(&read, target.encoding, target.key_format(0), value)?
+            .signed()
+            .take(PROBE_LIMIT)
+        {
+            item?;
+            hits += 1;
+        }
+        return Ok(Some((index.oid, hits, value.clone())));
+    }
+    Ok(None)
 }
