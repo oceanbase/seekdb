@@ -498,7 +498,7 @@ impl Session {
             // columns which can switch to DEFAULT on a per-record basis.
             let mut rows = vec![assignments];
             if options.default.is_some() { rows.push(Vec::new()); }
-            let plan = codegen::plan_write(
+            let plan = crate::write::plan_write(
                 BoundWrite::Insert { rows, on_conflict_do_nothing: false }, &columns,
             )?;
             crate::write::check_default_privileges(access.resolver()?, &columns)?;

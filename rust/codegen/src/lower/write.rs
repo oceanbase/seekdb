@@ -47,10 +47,11 @@ pub struct LoweredWrite {
 }
 
 pub fn generate_write(
-    write: BoundWrite,
+    planned: optimizer::access::OptimizedWrite,
     columns: &[WriteColumn],
-    selection: PrimaryKeySelection,
 ) -> Result<LoweredWrite, LoweringError> {
+    let write = planned.statement;
+    let selection = super::primary_selection(planned.selection);
     let ids = columns.iter().map(|column| column.id).collect::<Vec<_>>();
     let mut lowering = Lowering::new(&ids);
     let operation = match write {

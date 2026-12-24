@@ -375,6 +375,15 @@ impl PrimaryKeyLookup {
     }
 }
 
+pub(crate) fn plan_write(
+    write: query::BoundWrite,
+    columns: &[WriteColumn],
+) -> Result<codegen::LoweredWrite, codegen::LoweringError> {
+    let mut parts = columns.iter().filter(|column| column.key_position.is_some());
+    let compact = parts.next().filter(|c| c.sql_type.base_type().is_signed_integer() && parts.next().is_none());
+    codegen::generate_write(optimizer::access::optimize_write(write, compact.map(|c| c.id)), columns)
+}
+
 pub fn prepare_write<T>(
     resolver: ::catalog::Resolver<'_, '_>,
     statement: WriteSource<'_>, parameters: binding::state::Parameters<'_>,
@@ -542,7 +551,7 @@ pub(crate) fn lower_action<T>(
         }
     }
     let delete_key = PrimaryKeyLookup::bind(&bound);
-    let codegen::LoweredWrite { operation, parameter_types } = codegen::plan_write(bound, &table.columns)?;
+    let codegen::LoweredWrite { operation, parameter_types } = plan_write(bound, &table.columns)?;
     check_default_privileges(resolver, &table.columns)?;
     Ok(CompiledWrite {
         rule_image,

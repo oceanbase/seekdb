@@ -629,7 +629,7 @@ impl AlsoRule {
         for oid in calls { resolver.require_execute(oid)?; }
         let write = BoundWrite::Insert { rows, on_conflict_do_nothing: false };
         let columns = crate::rows::write_columns(table);
-        let plan = codegen::plan_write(write, &columns)?;
+        let plan = crate::write::plan_write(write, &columns)?;
         super::check_default_privileges(resolver, &columns)?;
         if let (Some(start), Some(times)) = (time, terms.and_then(|t| t.rule_time.as_mut())) {
             times.products.push(start.elapsed());

@@ -22,8 +22,7 @@ pub use access::{full_hash_clause, integer_intervals, key_comparison};
 pub use lower::{project_row, RowProjection, ColumnDefault, LoweredQuery, LoweredWrite, LoweringError, WriteColumn};
 pub use query::{order_scan_filters, contradiction, generate, ColumnOrigin, ColumnOrigins, ExtremumPath, JoinMethods, JoinPartition, OrderedIndex, ParallelScan, PartitionParallelism, PlanCatalog, ScanTable, TargetObserver, TargetOrigin};
 
-use ::query::BoundWrite;
-use executor::plan::PrimaryKeySelection;
+pub use lower::generate_write;
 
 /// Compile a bound schema expression against the actual physical column order.
 pub fn row_expression(
@@ -49,17 +48,4 @@ pub fn row_assignment(
     target: sql_types::SqlType,
 ) -> Result<std::sync::Arc<scalar::PhysicalExpr>, LoweringError> {
     lower::Lowering::standalone(columns).assignment(expr, target)
-}
-
-pub fn plan_write(write: BoundWrite, columns: &[WriteColumn]) -> Result<LoweredWrite, LoweringError> {
-    let selection = match &write {
-        BoundWrite::Insert { .. } => PrimaryKeySelection::Full,
-        BoundWrite::Update { filter, .. } | BoundWrite::Delete { filter } => {
-            let keys = access::search_keys(filter);
-            let mut parts = columns.iter().filter(|column| column.key_position.is_some());
-            let compact = parts.next().filter(|c| c.sql_type.base_type().is_signed_integer() && parts.next().is_none());
-            access::primary_access(&keys, compact.map(|column| column.id))
-        }
-    };
-    lower::generate_write(write, columns, selection)
 }

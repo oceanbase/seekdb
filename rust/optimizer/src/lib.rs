@@ -28,6 +28,9 @@ pub use collapse::collapse_from;
 mod singleton;
 pub use singleton::grouped_scan;
 mod logical_plan;
+pub mod physical_planner;
+
+pub use physical_planner::scan::access;
 
 pub use logical_plan::{LogicalPlan, RecursiveAnchor, RowLimit, RowProbe, ScalarProbe, SubqueryTest, Unsupported, WorkTable};
 

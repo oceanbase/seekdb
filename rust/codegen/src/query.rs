@@ -4106,18 +4106,15 @@ fn scan<C: PlanCatalog>(
         _ if allowed(b"PRIMARY") => IndexPolicy::AllowPrimary,
         _ => IndexPolicy::ExcludePrimary,
     };
-    Ok(
-        match access::read_access(&keys, input.origin.primary_key, policy, || {
-            catalog.index(&input.handle, allowed, |id, use_range| {
-                access::index_search_key(&keys, id, use_range)
-            })
-        })?
-        .ok_or(Unsupported)?
-        {
-            AccessStrategy::Base(PrimaryKeySelection::Full) if parallel => {
-                AccessStrategy::ParallelScan
-            }
-            other => other,
-        },
-    )
+    use optimizer::access::ScanPath;
+    let path = optimizer::access::read_access(&keys, input.origin.primary_key, policy, || {
+        catalog.index(&input.handle, allowed, |id, use_range| {
+            access::index_search_key(&keys, id, use_range)
+        })
+    })?.ok_or(Unsupported)?;
+    Ok(match path {
+        ScanPath::Base(optimizer::access::PrimaryKeySelection::Full) if parallel => AccessStrategy::ParallelScan,
+        ScanPath::Base(selection) => AccessStrategy::Base(lower::primary_selection(selection)),
+        ScanPath::Index((storage, value)) => AccessStrategy::Index { storage, value },
+    })
 }
