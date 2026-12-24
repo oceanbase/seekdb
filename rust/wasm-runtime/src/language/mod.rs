@@ -22,7 +22,7 @@ use sql_error::{Diagnostic, SqlState};
 use sql_spi::{wire::*, *};
 use sql_types::Oid;
 use wasmtime::{
-    Config, Engine, Store, StoreLimitsBuilder,
+    Engine, Store,
     component::{Component, HasSelf, Linker},
 };
 
@@ -54,22 +54,16 @@ enum Entry {
 }
 
 impl LanguageComponent {
-    pub fn compile(bytes: &[u8]) -> wasmtime::Result<Self> {
-        let mut config = Config::new();
-        config
-            .async_support(true)
-            .wasm_component_model(true)
-            .consume_fuel(true);
-        if cfg!(debug_assertions) {
-            config.cranelift_opt_level(wasmtime::OptLevel::None);
-        }
-        let engine = Engine::new(&config)?;
-        let component = Component::from_binary(&engine, bytes)?;
-        let mut linker = Linker::new(&engine);
+    pub(super) fn compile(engine: &Engine, bytes: &[u8]) -> wasmtime::Result<Self> {
+        let component = Component::from_binary(engine, bytes)?;
+        let mut linker = Linker::new(engine);
         abi::Language::add_to_linker::<_, HasSelf<_>>(&mut linker, |state| state)?;
         linker.define_unknown_imports_as_traps(&component)?;
         let pre = abi::LanguagePre::new(linker.instantiate_pre(&component)?)?;
-        Ok(Self { engine, pre })
+        Ok(Self {
+            engine: engine.clone(),
+            pre,
+        })
     }
 
     pub fn return_context(&self, name: String, source: String) -> Option<String> {
@@ -85,15 +79,7 @@ impl LanguageComponent {
         input: &[u8],
         access: Access<'_>,
     ) -> Result<T> {
-        let state = State::new(
-            StoreLimitsBuilder::new()
-                .memory_size(64 << 20)
-                .memories(1)
-                .instances(16)
-                .tables(4)
-                .table_elements(16384)
-                .build(),
-        );
+        let state = State::new(super::engine::limits(64 << 20));
         let slot = state.slot.clone();
         let mut store = Store::new(&self.engine, state);
         store.limiter(|s| &mut s.limits);

@@ -5,7 +5,7 @@ edition = "2021"
 publish = false
 
 [dependencies]
-serde_json = { workspace = true }
+rmp-serde = "=1.3.1"
 serde = { workspace = true }
 error = { workspace = true }
 sql-error = { workspace = true }

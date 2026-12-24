@@ -180,7 +180,7 @@ impl Session {
         pending: &mut DeferredChecks,
     ) -> error::Result<()> {
         let env = self.environment(ddl.storage().transaction(), settings);
-        let handler = self.instance.languages.resolve(env.access()?.resolver()?, language.unwrap_or(b"plpgsql"))?;
+        let handler = self.instance.languages.resolve(env.access()?.resolver()?, language.unwrap_or(crate::languages::DEFAULT_LANGUAGE.as_bytes()))?;
         ddl.require_language(handler.oid)?;
         let probe = self.cancellation_probe();
         let host = Invocation {

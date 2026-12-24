@@ -32,6 +32,11 @@ impl RowDirectory {
         self.0.can_create_metadata()
     }
 
+    pub fn start_with_cache(self,metadata:kv_api::Store,directory:std::path::PathBuf)->error::Result<RowStore>{
+        let languages=crate::LanguageRegistry{runtime:std::sync::Arc::new(wasm_runtime::Runtime::with_cache(directory))};
+        Ok(RowStore::from_directory(self.0,metadata,languages)?)
+    }
+
     pub fn start(self, metadata: kv_api::Store) -> error::Result<RowStore> {
         Ok(RowStore::from_directory(self.0, metadata, Default::default())?)
     }
@@ -44,7 +49,7 @@ impl RowStore {
         languages: crate::LanguageRegistry,
     ) -> Result<Self, engine::Error> {
         Ok(Self {
-            wasm: Default::default(),
+            wasm: languages.runtime.clone(),
             languages,
             cache: Default::default(),
             engine: std::sync::Arc::new(engine::DatabaseStore::open_rows(directory, metadata)?),

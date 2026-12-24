@@ -48,7 +48,7 @@ impl Session {
         let bytes = read_module(module)?;
         self.instance
             .wasm
-            .bind(&bytes, export, args.len(), result == Oid::BOOL)
+            .bind(module, &bytes, export, args.len(), result == Oid::BOOL)
             .map_err(failure)?;
         Ok(query::FunctionBody::Wasm {
             library: module.to_owned(),
@@ -90,7 +90,7 @@ impl Calls<'_> {
                     self.session
                         .instance
                         .wasm
-                        .bind(&bytes, &export, def.args.len(), *result == Oid::BOOL)
+                        .bind(library, &bytes, &export, def.args.len(), *result == Oid::BOOL)
                         .map_err(failure)?,
                 )
             }

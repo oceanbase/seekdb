@@ -78,10 +78,10 @@ impl Session {
             error.detail = Some("Custom parameter names must be two or more simple identifiers separated by dots.".into());
             return Err(error.into());
         }
-        if name.split('.').next().is_some_and(|n| n.eq_ignore_ascii_case("plpgsql")) {
+        if name.split('.').next().is_some_and(|n| n.eq_ignore_ascii_case(crate::languages::DEFAULT_LANGUAGE)) {
             let mut error = sql_error::Diagnostic::error(sql_error::SqlState::INVALID_NAME,
                 format!(r#"invalid configuration parameter name "{name}""#));
-            error.detail = Some(r#""plpgsql" is a reserved prefix."#.into());
+            error.detail = Some(format!(r#""{}" is a reserved prefix."#, crate::languages::DEFAULT_LANGUAGE));
             return Err(error.into());
         }
         Ok(Some(name))

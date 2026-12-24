@@ -99,20 +99,13 @@ fn package_path(name: &str, file: &str) -> error::Result<(PathBuf, fs::Metadata)
 
 // Only previously verified code can hit the cache. On other platforms we
 // recheck the digest on every invocation.
-#[derive(Clone, Copy, PartialEq)]
-pub(crate) struct FileIdentity(u64, u64, u64, i64, i64);
+pub(crate) use wasm_runtime::FileIdentity;
 pub(crate) fn identity(name: &str, file: &str) -> error::Result<Option<FileIdentity>> {
     #[cfg(unix)]
     {
         use std::os::unix::fs::MetadataExt;
         let (_, m) = package_path(name, file)?;
-        Ok(Some(FileIdentity(
-            m.dev(),
-            m.ino(),
-            m.len(),
-            m.ctime(),
-            m.ctime_nsec(),
-        )))
+        Ok(Some((m.dev(), m.ino(), m.len(), m.ctime(), m.ctime_nsec())))
     }
     #[cfg(not(unix))]
     {

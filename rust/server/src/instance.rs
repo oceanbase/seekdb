@@ -130,7 +130,7 @@ impl Instance {
             KVStore::open_existing(kv_path)
         }
         .map_err(kv_api::Error::from)?;
-        let main = row.start(Store::new(kv.clone()))?;
+        let main = row.start_with_cache(Store::new(kv.clone()), data_directory.join("cache/wasmtime"))?;
         Ok(Self { main, kv, _data_directory: owner })
     }
 }

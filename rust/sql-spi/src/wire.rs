@@ -22,11 +22,31 @@ use sql_types::{
     query::{CursorMotion, Span},
 };
 
-pub fn encode(value: &impl Serialize) -> Result<Vec<u8>> {
-    serde_json::to_vec(value).map_err(|_| sql_error::invalid_row())
+// Stored SQL type descriptors omit default fields. Use named MessagePack
+// maps on both sides so omission never shifts a subsequent field.
+fn write(target: &mut Vec<u8>, value: &impl Serialize) -> Result<()> {
+    value
+        .serialize(
+            &mut rmp_serde::Serializer::new(target)
+                .with_struct_map()
+                .with_bytes(rmp_serde::config::BytesMode::ForceIterables),
+        )
+        .map_err(|_| sql_error::invalid_row())
 }
+
+pub fn encode(value: &impl Serialize) -> Result<Vec<u8>> {
+    let mut bytes = Vec::new();
+    write(&mut bytes, value)?;
+    Ok(bytes)
+}
+
 pub fn decode<T: DeserializeOwned>(data: &[u8]) -> Result<T> {
-    serde_json::from_slice(data).map_err(|_| sql_error::invalid_row())
+    let mut reader = std::io::Cursor::new(data);
+    let value = rmp_serde::from_read(&mut reader).map_err(|_| sql_error::invalid_row())?;
+    if reader.position() != data.len() as u64 {
+        return Err(sql_error::invalid_row());
+    }
+    Ok(value)
 }
 
 #[derive(Serialize, Deserialize)]

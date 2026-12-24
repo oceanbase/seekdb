@@ -1275,6 +1275,7 @@ impl Session {
             }
             DropExtension { name, if_exists, behavior } => {
                 if let Some(objects) = ddl.drop_extension(name, behavior, self.search_path())? {
+                    self.instance.wasm.unload(name);
                     report_dropped(objects, notices);
                 } else {
                     if !if_exists {

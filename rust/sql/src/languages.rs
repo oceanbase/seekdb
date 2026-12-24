@@ -18,30 +18,25 @@ use crate::extensions::{Control, FileIdentity, identity, read_package_file};
 use catalog::{LanguagePackage, Resolver};
 use sql_error::{Diagnostic, SqlState};
 use sql_types::{Oid, postgres::routines::RoutineLanguage};
-use std::sync::{Arc, Mutex};
-use wasm_language::LanguageComponent;
+use std::sync::Arc;
+use wasm_runtime::{Runtime, language::LanguageComponent};
 
-struct Cached {
-    digest: [u8; 32],
-    file: Option<FileIdentity>,
-    module: Arc<LanguageComponent>,
-}
+// PostgreSQL defaults DO to plpgsql. Explicit languages always use the catalog.
+pub(crate) const DEFAULT_LANGUAGE: &str = "plpgsql";
 
 #[derive(Clone)]
 #[cfg_attr(not(test), derive(Default))]
 pub(crate) struct LanguageRegistry {
-    cache: Arc<Mutex<Vec<Cached>>>,
+    pub runtime: Arc<Runtime>,
 }
 
 #[cfg(test)]
 impl Default for LanguageRegistry {
     fn default() -> Self {
-        static CACHE: std::sync::OnceLock<LanguageRegistry> = std::sync::OnceLock::new();
-        CACHE
-            .get_or_init(|| Self {
-                cache: Default::default(),
-            })
-            .clone()
+        static RUNTIME: std::sync::OnceLock<Arc<Runtime>> = std::sync::OnceLock::new();
+        Self {
+            runtime: RUNTIME.get_or_init(||Arc::new(Runtime::with_cache(std::env::current_exe().unwrap().with_file_name("wasmtime-cache")))).clone(),
+        }
     }
 }
 
@@ -59,30 +54,17 @@ impl std::ops::Deref for Handler {
 impl LanguageRegistry {
     fn compile(
         &self,
+        name: &str,
         file: Option<FileIdentity>,
-        digest: [u8; 32],
         bytes: &[u8],
     ) -> error::Result<Arc<LanguageComponent>> {
-        let mut cache = self.cache.lock().map_err(|_| sql_error::invalid_row())?;
-        if let Some(hit) = cache.iter_mut().find(|entry| entry.digest == digest) {
-            hit.file = file;
-            return Ok(hit.module.clone());
-        }
-        let module = Arc::new(LanguageComponent::compile(bytes).map_err(|e| {
+        self.runtime.language(name, file, bytes).map_err(|e| {
             Diagnostic::error(
                 SqlState::EXTERNAL_ROUTINE_EXCEPTION,
                 format!("invalid language component: {e:#}"),
             )
-        })?);
-        if cache.len() >= 8 {
-            cache.remove(0);
-        }
-        cache.push(Cached {
-            digest,
-            file,
-            module: module.clone(),
-        });
-        Ok(module)
+            .into()
+        })
     }
 
     pub fn package(&self, name: &str, control: &Control) -> error::Result<LanguagePackage> {
@@ -91,7 +73,7 @@ impl LanguageRegistry {
         let file = identity(name, &path)?;
         let bytes = read_package_file(name, &path, 8 << 20)?;
         let digest = wasm_runtime::Runtime::digest(&bytes);
-        self.compile(file, digest, &bytes)?;
+        self.compile(name, file, &bytes)?;
         Ok(LanguagePackage {
             name: name.into(),
             version: control.version.clone(),
@@ -99,10 +81,10 @@ impl LanguageRegistry {
         })
     }
     pub fn preload(&self) -> error::Result<Option<LanguagePackage>> {
-        if !crate::extensions::has_package("plpgsql") {
+        if !crate::extensions::has_package(DEFAULT_LANGUAGE) {
             return Ok(None);
         }
-        self.package("plpgsql", &Control::load("plpgsql")?)
+        self.package(DEFAULT_LANGUAGE, &Control::load(DEFAULT_LANGUAGE)?)
             .map(Some)
     }
     pub fn handler(
@@ -117,17 +99,10 @@ impl LanguageRegistry {
         let name = &package.name;
         let path = format!("{name}.wasm");
         let file = identity(name, &path)?;
-        if file.is_some() {
-            let cache = self.cache.lock().map_err(|_| sql_error::invalid_row())?;
-            if let Some(hit) = cache
-                .iter()
-                .find(|e| e.digest == package.digest && e.file == file)
-            {
-                return Ok(Handler {
-                    oid,
-                    component: hit.module.clone(),
-                });
-            }
+        if let Some(component) =
+            file.and_then(|f| self.runtime.loaded_language(name, package.digest, f))
+        {
+            return Ok(Handler { oid, component });
         }
         let bytes = read_package_file(name, &path, 8 << 20)?;
         if wasm_runtime::Runtime::digest(&bytes) != package.digest {
@@ -142,7 +117,7 @@ impl LanguageRegistry {
         }
         Ok(Handler {
             oid,
-            component: self.compile(file, package.digest, &bytes)?,
+            component: self.compile(name, file, &bytes)?,
         })
     }
     pub fn resolve(&self, resolver: Resolver<'_, '_>, name: &[u8]) -> error::Result<Handler> {

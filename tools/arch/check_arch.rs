@@ -35,8 +35,7 @@ type Name = &'static str;
 const CRATES: &[Crate] = &[
     member("server"),
     member("wasm_runtime").used_by(&["sql"]),
-    member("wasm_language").used_by(&["sql"]),
-    member("sql_spi").used_and_exposed_by(&["wasm_language"]).used_by(&["sql"]),
+    member("sql_spi").used_and_exposed_by(&["wasm_runtime"]).used_by(&["sql"]),
     member("parser").used_by(&["sql"]).used_and_exposed_by(&["binding"]),
     member("sql").used_by(&["server"])
         .private(&[
@@ -74,7 +73,7 @@ const CRATES: &[Crate] = &[
         .used_by(&["server"])
         .used_and_exposed_by(&["sql", "kv", "local", "engine"]),
     member("sql_error")
-        .used_by(&["wasm_language", "binding", "codegen", "executor", "optimizer", "physical_plan", "server"])
+        .used_by(&["wasm_runtime", "binding", "codegen", "executor", "optimizer", "physical_plan", "server"])
         .used_and_exposed_by(&["sql_spi", "scalar", "sql", "sql_function"]),
     member("catalog_storage")
         .used_by(&["binding", "kv", "sql"])
@@ -86,20 +85,20 @@ const CRATES: &[Crate] = &[
         .used_by(&["binding", "sql"])
         .used_and_exposed_by(&["catalog", "ddl", "row_store"]),
     member("values")
-        .used_by(&["wasm_language", "binding", "ddl", "server"])
+        .used_by(&["wasm_runtime", "binding", "ddl", "server"])
         .used_and_exposed_by(&["physical_plan", "optimizer", "sql_spi", "catalog", "codegen", "executor", "row_format", "row_store", "scalar", "sql", "sql_function"]),
     member("query")
         .used_by(&["sql"])
         .used_and_exposed_by(&["binding", "catalog", "codegen", "ddl", "optimizer", "rewrite"]),
     member("sql_types")
-        .used_by(&["wasm_language", "row_store", "server"])
+        .used_by(&["wasm_runtime", "row_store", "server"])
         .used_and_exposed_by(&["physical_plan", "sql_spi",
             "binding", "catalog", "catalog_types", "codegen", "ddl", "executor", "optimizer",
             "parser", "query", "rewrite", "row_format", "scalar", "sql", "sql_function", "values",
         ]),
     member("charset")
         .used_by(&[
-            "catalog", "codegen", "ddl", "executor", "optimizer", "parser", "wasm_language", "sql_spi", "rewrite",
+            "catalog", "codegen", "ddl", "executor", "optimizer", "parser", "wasm_runtime", "sql_spi", "rewrite",
             "row_format", "row_store", "server", "sql", "sql_function",
         ])
         .used_and_exposed_by(&["physical_plan",
@@ -118,7 +117,7 @@ const CRATES: &[Crate] = &[
 
     member("error")
         .used_by(&["codegen", "executor", "kv", "optimizer", "physical_plan", "scalar", "server", "sql_function", "storage"])
-        .used_and_exposed_by(&["wasm_language", "sql_spi",
+        .used_and_exposed_by(&["wasm_runtime", "sql_spi",
             "binding", "catalog", "catalog_storage", "ddl", "engine", "row_format",
             "row_store", "sql", "sql_error", "storage_row", "transaction", "wal",
         ]),
