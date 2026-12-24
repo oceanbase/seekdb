@@ -89,6 +89,15 @@ impl Reader<'_> {
 
 pub(crate) const PREFIX: &str = "DML ";
 
+/// Restore fixed event slots on expressions bound against a single row image.
+pub(crate) fn image_expression(old: bool, mut expr: query::Expr) -> query::Expr {
+    expr.substitute_columns(&mut |mut var, _| {
+        var.relation = if old { query::dml_rule::OLD } else { query::dml_rule::NEW };
+        Some(query::Expr::Column(query::ColumnRef::Column(var)))
+    });
+    expr
+}
+
 impl RowRule {
     pub(crate) fn expands(&self, reader: Reader<'_>, event: &str, shared: bool) -> Result<bool> {
         let Some(dest) = &self.target else { return Ok(false) };
@@ -111,11 +120,8 @@ impl RowRule {
         while fields.len() != 0 {
             let mut row = Vec::new();
             for &id in &dest.columns {
-                let (old, mut expr) = fields.next().ok_or(Error::InvalidCatalog)?;
-                expr.substitute_columns(&mut |mut var, _| {
-                    var.relation = if old { query::dml_rule::OLD } else { query::dml_rule::NEW };
-                    Some(query::Expr::Column(query::ColumnRef::Column(var)))
-                });
+                let (old, expr) = fields.next().ok_or(Error::InvalidCatalog)?;
+                let expr = image_expression(old, expr);
                 let attr = attrs.iter().find(|a| a._id as u64 == id).ok_or(Error::InvalidCatalog)?;
                 row.push(query::Assignment {
                     column: query::CatalogColumnId(id),

@@ -113,7 +113,7 @@ impl Session {
                 }
             }
         }
-        if rule.bound_actions || rule.actions.is_empty() && (relation.is_view() || !rule.replace && relation.has_write_rules()?) {
+        if rule.bound_actions || rule.actions.is_empty() && (relation.is_view() || relation.has_write_rules()?) {
             return self.create_dml_rule(ddl, rule, sql);
         }
         let source = relation.open()?;

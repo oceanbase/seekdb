@@ -98,23 +98,25 @@ a callback that resolves each action and records its parent index. This
 step only needs bound expressions and target metadata. After expansion,
 the SQL adapter plans the original write and the actions in parent-first
 order. It compiles the image projections and exclusions against those plans.
-The command list independently determines execution order. A stored action is
-still an insert, update or delete. The statement interface does not extend
-the SQL grammar for rules.
+The command list independently determines execution order.
 
-For the example above, the update expands to an insert into `history` followed
+In the `audit_update` example, the update expands to an insert into `history` followed
 by the original update. The insert must see the old row. An insert event
 instead keeps the original insert before its actions. Only the original
 command reports the count. If an unconditional `INSTEAD` suppresses it,
 the last eligible replacement of the same write kind can report the count.
 
 The `pg_rewrite` schema stays the same. The general path uses the
-`DML ` prefix in `ev_action` and stores partial assignments as typed paths.
+`DML ` prefix in `ev_action`. Each action stores the `ONLY` flag and any
+projection filter alongside its bound write. The rule qualification stays
+in `ev_qual` because it controls replacement across the whole rule.
 The catalog also recognizes the existing specialized definitions for views,
 row projections and statement actions. A simple projection that targets a
 table with rules must itself participate in recursive expansion. The
 [catalog resolver](../../../rust/catalog/src/resolve/namespace.rs) directs
-it to one path so the same action cannot run twice. There is no migration
+it to one path so the same action cannot run twice. When a standalone
+`DO INSTEAD NOTHING` gains a sibling projection, both participate in
+the same expansion regardless of creation order. There is no migration
 for earlier development versions of the general rule encoding.
 
 ### Event inputs
@@ -170,7 +172,10 @@ Run `cargo test --locked --offline -p rewrite -p sql --lib` from the
 repository root. The [pipeline regression](../../../tests/pgtest/cases/ddl/t/rewrite_pipeline.test)
 checks trigger side effects, result ownership and statement rollback.
 The [action regression](../../../tests/pgtest/cases/ddl/t/rewrite_actions.test)
-covers filtered projections and inheritance after restart. The [session tests](../../../rust/sql/src/session/tests/rewrite.rs)
+covers filtered projections and inheritance after restart.
+The [nested action test](../../../tests/pgtest/cases/ddl/t/rewrite_action_chain.test)
+checks view column mappings and rollback. The [sibling test](../../../tests/pgtest/cases/ddl/t/rewrite_siblings.test)
+checks creation order and replacement. The [session tests](../../../rust/sql/src/session/tests/rewrite.rs)
 cover execution, dependency changes, rollback, restart and diagnostics.
 The upstream [rules.sql](../../../tests/pg_regress/upstream/regress/sql/rules.sql)
 and [drop_if_exists.sql](../../../tests/pg_regress/upstream/regress/sql/drop_if_exists.sql)

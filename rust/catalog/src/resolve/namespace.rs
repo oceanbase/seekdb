@@ -1268,9 +1268,13 @@ impl Class {
 impl Resolver<'_, '_> {
     pub fn statement_rule(self, oid: Oid, event: crate::TriggerEvent) -> Result<Option<crate::StatementRule<Oid>>> {
         let code = crate::rule::event_code(event)?;
-        for rule in self.reader.children::<Rewrite>(Oid(2693), oid)? {
-            if rule.ev_type == code && rule.ev_enabled == "O" && rule.ev_action.starts_with("STMT ") {
-                return Ok(Some(crate::rule::StoredStatementRule::load(self.reader, &rule)?.0));
+        let (rules, shared) = self.event_rules(oid, code)?;
+        for rule in rules {
+            if rule.ev_action.starts_with("STMT ") {
+                let statement = crate::rule::StoredStatementRule::load(self.reader, &rule)?.0;
+                if !shared || !statement.actions.is_empty() {
+                    return Ok(Some(statement));
+                }
             }
         }
         Ok(None)
@@ -1314,7 +1318,17 @@ impl Resolver<'_, '_> {
         let mut rules = self.reader.children::<Rewrite>(Oid(2693), oid)?;
         rules.retain(|r| r.ev_type == event && r.ev_enabled == "O");
         rules.sort_by(|a, b| a.rulename.cmp(&b.rulename));
-        let shared = rules.iter().any(|r| r.ev_action.starts_with(crate::dml_rule::PREFIX));
+        // A standalone NOTHING may have been stored before a projection
+        // was added. Both must participate in the same ordered expansion.
+        let mut shared = rules.iter().any(|r| r.ev_action.starts_with(crate::dml_rule::PREFIX));
+        if !shared && rules.len() > 1 && rules.iter().any(|r| r.ev_action.starts_with("ROW ")) {
+            for rule in rules.iter().filter(|r| r.ev_action.starts_with("STMT ")) {
+                if crate::rule::StoredStatementRule::load(self.reader, rule)?.0.actions.is_empty() {
+                    shared = true;
+                    break;
+                }
+            }
+        }
         Ok((rules, shared))
     }
 
@@ -1347,6 +1361,12 @@ impl Resolver<'_, '_> {
         for rule in rules {
             if rule.ev_action.starts_with(crate::dml_rule::PREFIX) {
                 actions.push(self.reader.write_rule(&rule, &owner)?);
+            } else if shared && rule.ev_action.starts_with("STMT ") {
+                let statement = crate::rule::StoredStatementRule::load(self.reader, &rule)?.0;
+                if statement.actions.is_empty() {
+                    let condition = statement.condition.map(|(old, expr)| crate::dml_rule::image_expression(old, expr));
+                    actions.push(query::DmlRule { instead: statement.instead, condition, actions: Vec::new() });
+                }
             } else if rule.ev_action.starts_with("ROW ") {
                 let row = crate::rule::StoredRowRule::load(self.reader, &rule)?.0;
                 if row.expands(self.reader, &rule.ev_type, shared)? {

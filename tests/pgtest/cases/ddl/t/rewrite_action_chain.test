@@ -1,0 +1,20 @@
+--disable_query_log
+CREATE TABLE orders(id int PRIMARY KEY, amount int);
+CREATE VIEW details AS SELECT amount AS total, id FROM orders;
+CREATE VIEW items AS SELECT id, total FROM details;
+CREATE TABLE history(id int PRIMARY KEY, amount int);
+CREATE TABLE alerts(id int PRIMARY KEY);
+CREATE RULE keep_positive AS ON INSERT TO details DO ALSO
+  INSERT INTO history SELECT NEW.id, NEW.total WHERE NEW.total > 0;
+CREATE RULE high_value AS ON INSERT TO history DO ALSO
+  INSERT INTO alerts SELECT NEW.id WHERE NEW.amount >= 10;
+INSERT INTO items SELECT * FROM (VALUES (1, NULL), (2, -1), (3, 5), (4, 15)) AS v(id, total);
+SELECT id FROM orders ORDER BY id;
+SELECT id, amount FROM history ORDER BY id;
+SELECT id FROM alerts ORDER BY id;
+INSERT INTO alerts VALUES (6);
+--error 23505
+INSERT INTO items VALUES (5, 15), (6, 30);
+SELECT id FROM orders ORDER BY id;
+SELECT id FROM history ORDER BY id;
+SELECT id FROM alerts ORDER BY id;
