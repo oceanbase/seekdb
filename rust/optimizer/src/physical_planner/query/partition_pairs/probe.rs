@@ -73,6 +73,7 @@ pub(in super::super) fn candidate<C: PlanCatalog>(
         input,
         columns,
         final_outputs,
+        ..
     } = input.as_ref()
     else {
         return None;

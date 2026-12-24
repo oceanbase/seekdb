@@ -37,44 +37,6 @@ use std::cell::RefCell;
 use std::collections::BTreeSet;
 use crate::{QuerySource, TableReference};
 
-struct JoinCatalog<'a, 'b>(catalog::Resolver<'a, 'b>);
-
-impl join::PlanCatalog for JoinCatalog<'_, '_> {
-    type Error = error::Error;
-
-    fn security_barrier(&self, view: catalog::Oid) -> error::Result<bool> {
-        Ok(self.0.security_barrier(view)?)
-    }
-
-    fn analyzed_rows(&self, table: catalog::Oid) -> error::Result<f64> {
-        Ok(self.0.analyzed_rows(table)?)
-    }
-
-    fn has_probe_index(&self, table: catalog::Oid, column: &query::Var) -> error::Result<bool> {
-        let id = column.catalog_id().ok_or_else(sql_error::invalid_row)?;
-        Ok(self.0.has_probe_index(table, id.0)?)
-    }
-
-    fn scalar_selectivity(
-        &self, table: &RelationRef<'_>, via: Option<catalog::Oid>, operator: catalog::Oid,
-        expression: &Expr, limit: i64,
-    ) -> error::Result<Option<f64>> {
-        Ok(self.0.scalar_selectivity(table, via, operator, expression, limit)?)
-    }
-
-    fn constant_integer(&self, expression: &Expr) -> Option<i64> {
-        constant_integer(expression)
-    }
-
-    fn rows(&self, table: &RelationRef<'_>) -> error::Result<Option<f32>> {
-        Ok(self.0.estimated_rows(table.id)?)
-    }
-
-    fn groups(&self, table: &RelationRef<'_>, column: u64) -> error::Result<Option<f32>> {
-        Ok(self.0.estimated_groups(table.id, column)?)
-    }
-}
-
 fn constant_integer(expr: &Expr) -> Option<i64> {
     constant_value(expr)?.as_i64().ok()?
 }
@@ -1322,7 +1284,6 @@ pub(crate) fn plan_with_origins<C: ReadCatalog>(
     optimizer::collapse_from(&mut bound, collapse.from);
     prune::suffix(resolver, &mut bound, &mut discarded, has_write_target)?;
     if bound.relations.len() <= collapse.join {
-        if !has_write_target { join::reorder_pair(&JoinCatalog(resolver), &mut bound)?; }
         associate::left_inputs(&mut bound);
     }
     for child in &mut bound.subqueries {
@@ -1331,13 +1292,6 @@ pub(crate) fn plan_with_origins<C: ReadCatalog>(
         }
     }
     associate::post_filter(&mut bound);
-    if !has_write_target {
-        let stats = JoinCatalog(resolver);
-        join::reorder(&stats, &mut bound, collapse.geqo_threshold, collapse.join)?;
-        for child in &mut bound.subqueries {
-            join::reorder(&stats, child, collapse.geqo_threshold, collapse.join)?;
-        }
-    }
     full::validate(&bound)?;
     observe(&bound)?;
     presence::guard(&mut bound, &tables);
@@ -1357,7 +1311,10 @@ pub(crate) fn plan_with_origins<C: ReadCatalog>(
     let scalar_safety = scalar_function_safety(&bound);
     let requires_transaction = bound.requires_transaction();
     let locks_rows = bound.locks_rows();
-    let mut storage = StorageCatalog { resolver, scans, locks_rows, origins_observer, catalog: &mut catalog, tables, index_scan, joins };
+    let search = (!has_write_target).then_some(join::Search {
+        collapse_limit: collapse.join, geqo_threshold: collapse.geqo_threshold,
+    });
+    let mut storage = StorageCatalog { search, resolver, scans, locks_rows, origins_observer, catalog: &mut catalog, tables, index_scan, joins };
     let mut init_plans = None;
     if let Some(indices) = retained {
         let [query::RangeTableEntry::Derived { query, .. }] = bound.relations.as_mut_slice() else {
@@ -1397,6 +1354,7 @@ pub(crate) fn plan_with_origins<C: ReadCatalog>(
 }
 
 struct StorageCatalog<'a, 'b, C: ReadCatalog> {
+    search: Option<join::Search>,
     locks_rows: bool,
     origins_observer: Option<&'b mut dyn PlanOrigins<C::Table, C::Index>>,
     scans: ScanParameters<'a>,
@@ -1420,6 +1378,28 @@ impl<C: ReadCatalog> PlanCatalog for StorageCatalog<'_, '_, C> {
     type Table = C::Table;
     type Index = C::Index;
     type Error = error::Error;
+
+    fn join_search(&self) -> Option<join::Search> { self.search }
+
+    fn security_barrier(&self, view: catalog::Oid) -> error::Result<bool> {
+        Ok(self.resolver.security_barrier(view)?)
+    }
+
+    fn has_probe_index(&self, table: catalog::Oid, column: &query::Var) -> error::Result<bool> {
+        let id = column.catalog_id().ok_or_else(sql_error::invalid_row)?;
+        Ok(self.resolver.has_probe_index(table, id.0)?)
+    }
+
+    fn scalar_selectivity(
+        &self, table: &RelationRef<'_>, via: Option<catalog::Oid>, operator: catalog::Oid,
+        expression: &Expr, limit: i64,
+    ) -> error::Result<Option<f64>> {
+        Ok(self.resolver.scalar_selectivity(table, via, operator, expression, limit)?)
+    }
+
+    fn constant_integer(&self, expression: &Expr) -> Option<i64> {
+        constant_integer(expression)
+    }
 
     fn observe_work_table(&mut self, key: &std::sync::Arc<scalar::PhysicalExpr>,
         work: &optimizer::WorkTable<'_>, columns: &[query::TargetEntry<'_>]) {

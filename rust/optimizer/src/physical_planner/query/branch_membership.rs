@@ -114,6 +114,7 @@ fn request(plan: &LogicalPlan<'_>) -> Option<Request> {
         input,
         columns,
         final_outputs,
+        ..
     } = input.as_ref()
     else {
         return None;

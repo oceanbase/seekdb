@@ -14,36 +14,18 @@
 
 //! Search flat inner joins using a shared cost model. Score left-deep orders
 //! by estimated intermediate sizes and hash build work. Keep SQL order
-//! among ties and remap the bound query before EXPLAIN observes it.
+//! among ties. The selected layout is bound only after search completes.
 mod pair;
 pub mod placement;
-pub use pair::reorder_pair;
 
-use query::{ColumnRef, Comparison, Expr, JoinKind, Predicate, Query, RangeTableEntry, Source};
-use sql_types::Oid;
+use super::{Block, PlanCatalog};
+use crate::{JoinScope, LogicalPlan};
+use query::{ColumnRef, Comparison, Expr, JoinKind, Predicate};
 
-/// Statistics come from the authorized statement snapshot.
-pub trait PlanCatalog {
-    type Error;
-
-    fn security_barrier(&self, view: Oid) -> Result<bool, Self::Error>;
-    fn analyzed_rows(&self, table: Oid) -> Result<f64, Self::Error>;
-    fn has_probe_index(&self, table: Oid, column: &query::Var) -> Result<bool, Self::Error>;
-    fn scalar_selectivity(
-        &self,
-        table: &query::RelationRef<'_>,
-        via: Option<Oid>,
-        operator: Oid,
-        expression: &Expr,
-        limit: i64,
-    ) -> Result<Option<f64>, Self::Error>;
-    fn constant_integer(&self, expression: &Expr) -> Option<i64>;
-    fn rows(&self, table: &query::RelationRef<'_>) -> Result<Option<f32>, Self::Error>;
-    fn groups(
-        &self,
-        table: &query::RelationRef<'_>,
-        column: u64,
-    ) -> Result<Option<f32>, Self::Error>;
+#[derive(Clone, Copy)]
+pub struct Search {
+    pub collapse_limit: usize,
+    pub geqo_threshold: Option<usize>,
 }
 
 const DP_LIMIT: usize = 6;
@@ -178,204 +160,254 @@ impl Graph {
     }
 }
 
-/// Accept a comma list or a left-deep sequence of plain INNER JOINs.
-/// USING keys, row locks and outer joins all impose extra constraints.
-fn boundaries(q: &Query<'_>, limit: usize) -> Option<Vec<usize>> {
-    let n = q.relations.len();
-    if q.sources.roots.len() == n
-        && q.sources
-            .roots
-            .iter()
-            .enumerate()
-            .all(|(i, &id)| matches!(q.sources.get(id),Some(Source::Table(index)) if index.0==i))
+/// Search one rewritten block before binding its physical input slots.
+pub(super) fn reorder<C: PlanCatalog>(catalog: &C, block: &mut Block<'_>) -> Result<(), C::Error> {
+    let n = match block.join_scope {
+        JoinScope::Fixed => return Ok(()),
+        JoinScope::Comma(n) | JoinScope::Explicit(n) => n,
+    };
+    let Some(search) = catalog.join_search() else {
+        return Ok(());
+    };
+    if !(2..=64).contains(&n) || !plain_projection(&block.projection, n) {
+        return Ok(());
+    }
+    let mut empty = Vec::new();
+    let (node, filters) = match &mut block.input {
+        LogicalPlan::Filter { input, predicates } => (input.as_mut(), predicates),
+        input => (input, &mut empty),
+    };
+    if block.join_scope == JoinScope::Comma(2) && search.collapse_limit >= 2 && !filters.is_empty()
     {
-        return Some(vec![]);
-    }
-    if n > limit {
-        return None;
-    }
-    let mut joins = vec![];
-    let mut id = q.sources.root_id()?;
-    for i in (1..n).rev() {
-        let pos = q.sources.nodes.iter().position(|(key, _)| *key == id)?;
-        let Source::Join {
-            kind: JoinKind::Inner,
+        if let LogicalPlan::Join {
             left,
             right,
-            keys,
-            using_alias: None,
-            ..
-        } = &q.sources.nodes[pos].1
-        else {
-            return None;
-        };
-        if !keys.is_empty()
-            || !matches!(q.sources.get(*right),Some(Source::Table(index)) if index.0==i)
+            kind: JoinKind::Inner,
+            lock: None,
+            conditions,
+            on_probes,
+        } = node
         {
-            return None;
+            if conditions.is_empty() && on_probes.is_empty() {
+                pair::reorder(catalog, left, right, &mut block.projection, filters)?;
+            }
         }
-        joins.push(pos);
-        id = *left;
     }
-    joins.reverse();
-    matches!(q.sources.get(id),Some(Source::Table(index)) if index.0==0).then_some(joins)
-}
-
-pub fn reorder<C: PlanCatalog>(
-    catalog: &C,
-    q: &mut Query<'_>,
-    threshold: Option<usize>,
-    limit: usize,
-) -> Result<(), C::Error> {
-    let n = q.relations.len();
-    let genetic = threshold.is_some_and(|min| (min..=64).contains(&n));
-    // Two-input plans already have a specialized index-aware search.
-    if (!genetic && (!(3..=DP_LIMIT).contains(&n) || n > limit))
-        || n < 2
-        || q.options.straight_join
-        || q.locks_rows()
-        || !q.subqueries.is_empty()
-        || q.grouping.is_some()
-        || !q.having.is_empty()
-        || !q.order.is_empty()
-        || q.limit.is_some()
-        || q.set.is_some()
-        || q.options.distinct
-        || !q.common_tables.is_empty()
-        || !q.hints.items.is_empty()
-        || !q.named_window_columns.is_empty()
-        || q.projection.iter().any(
-            |t| !matches!(&t.expression, Expr::Column(ColumnRef::Column(v)) if v.relation.0 < n),
-        )
+    let genetic = search.geqo_threshold.is_some_and(|min| min <= n);
+    // GEQO may search a comma list even when explicit joins cannot be flattened.
+    if (!genetic && !(3..=DP_LIMIT).contains(&n))
+        || (n > search.collapse_limit
+            && (!genetic || matches!(block.join_scope, JoinScope::Explicit(_))))
     {
         return Ok(());
     }
-    let Some(joins) = boundaries(q, limit) else {
+    let Some(spine) = Spine::borrow(node, n) else {
         return Ok(());
     };
-    let mut tests: Vec<_> = q.filter.iter().collect();
-    for &i in &joins {
-        if let Source::Join { conditions, .. } = &q.sources.nodes[i].1 {
-            tests.extend(conditions);
-        }
-    }
-    if tests.len() > n * 4 {
+    let Some(graph) = spine.graph(catalog, filters, genetic)? else {
         return Ok(());
-    }
-    let mut tables = vec![];
-    let mut graph = Graph {
-        rows: vec![],
-        edges: vec![vec![]; n],
     };
-    for entry in &q.relations {
-        let RangeTableEntry::Table(t) = entry else {
-            return Ok(());
-        };
-        if t.sampling.is_some()
-            || t.snapshot.is_some()
-            || t.index_hints.is_some()
-            || t.partitions.is_some()
-        {
-            return Ok(());
-        }
-        let Some(rows) = catalog.rows(t)?.filter(|n| n.is_finite() && *n >= 0.) else {
-            return Ok(());
-        };
-        tables.push(t);
-        graph.rows.push(f64::from(rows.max(1.)));
-    }
-    for test in tests {
-        let Predicate::Compare {
-            left: Expr::Column(ColumnRef::Column(a)),
-            right: Expr::Column(ColumnRef::Column(b)),
-            operator,
-            ..
-        } = test
-        else {
-            return Ok(());
-        };
-        let (i, j) = (a.relation.0, b.relation.0);
-        if i >= n || j >= n || i == j || !test.is_immutable() {
-            return Ok(());
-        }
-        let comparison = crate::access::key_comparison(*operator);
-        if !genetic
-            && (comparison != Some(Comparison::Eq)
-                || a.column_type.sql_type != b.column_type.sql_type
-                || !a.column_type.sql_type.is_signed_integer())
-        {
-            return Ok(());
-        }
-        let selectivity = match comparison {
-            Some(Comparison::Eq) => {
-                let (Some(x), Some(y)) = (a.catalog_id(), b.catalog_id()) else {
-                    return Ok(());
-                };
-                let distinct = |i: usize, id| -> Result<f64, C::Error> {
-                    Ok(catalog
-                        .groups(tables[i], id)?
-                        .map(f64::from)
-                        .unwrap_or(graph.rows[i].min(200.))
-                        .max(1.))
-                };
-                1. / distinct(i, x.0)?.max(distinct(j, y.0)?)
-            }
-            Some(Comparison::Ne) => 0.99,
-            Some(Comparison::Lt | Comparison::Le | Comparison::Gt | Comparison::Ge) => 1. / 3.,
-            _ => return Ok(()),
-        };
-        graph.edges[i].push((j, selectivity));
-        graph.edges[j].push((i, selectivity));
-    }
     let order = if genetic {
         graph.genetic()
     } else {
         graph.dynamic()
     };
-    let Some(order) = order else {
-        return Ok(());
-    };
-    let mut positions = vec![0; n];
-    for (i, &id) in order.iter().enumerate() {
-        positions[id] = i;
-    }
-    let mut tables: Vec<_> = q.relations.drain(..).enumerate().collect();
-    tables.sort_unstable_by_key(|(i, _)| positions[*i]);
-    q.relations.extend(tables.into_iter().map(|(_, t)| t));
-    let mut remap = |mut v: query::Var, _: usize| {
-        v.relation.0 = positions[v.relation.0];
-        Some(Expr::Column(ColumnRef::Column(v)))
-    };
-    for target in &mut q.projection {
-        target.expression.substitute_columns(&mut remap);
-    }
-    for test in &mut q.filter {
-        test.substitute_columns(&mut remap);
-    }
-    // An ON condition must not read a future table. Place it on the
-    // first join at which both inputs are available in the new order.
-    let mut moved = vec![];
-    for &i in &joins {
-        if let Source::Join { conditions, .. } = &mut q.sources.nodes[i].1 {
-            moved.append(conditions);
-        }
-    }
-    for mut test in moved {
-        test.substitute_columns(&mut remap);
-        let Predicate::Compare {
-            left: Expr::Column(ColumnRef::Column(a)),
-            right: Expr::Column(ColumnRef::Column(b)),
-            ..
-        } = &test
-        else {
-            unreachable!()
-        };
-        let pos = joins[a.relation.0.max(b.relation.0) - 1];
-        if let Source::Join { conditions, .. } = &mut q.sources.nodes[pos].1 {
-            conditions.push(test);
-        }
+    if let Some(order) = order {
+        spine.apply(&order, &mut block.projection, filters);
     }
     Ok(())
+}
+
+/// A left-deep chain of unlocked inner joins over plain scans. Borrowing
+/// keeps the tree intact when the search declines or costs tie.
+struct Spine<'a, 'sql> {
+    tables: Vec<&'a mut query::RelationRef<'sql>>,
+    joins: Vec<&'a mut Vec<Predicate>>,
+}
+
+impl<'a, 'sql> Spine<'a, 'sql> {
+    fn borrow(mut node: &'a mut LogicalPlan<'sql>, n: usize) -> Option<Self> {
+        let mut tables = Vec::with_capacity(n);
+        let mut joins = Vec::with_capacity(n - 1);
+        for slot in (1..n).rev() {
+            let LogicalPlan::Join {
+                left,
+                right,
+                kind: JoinKind::Inner,
+                lock: None,
+                conditions,
+                on_probes,
+            } = node
+            else {
+                return None;
+            };
+            if !on_probes.is_empty() {
+                return None;
+            }
+            tables.push(scan(right, slot)?);
+            joins.push(conditions);
+            node = left;
+        }
+        tables.push(scan(node, 0)?);
+        tables.reverse();
+        joins.reverse();
+        Some(Self { tables, joins })
+    }
+
+    fn graph<C: PlanCatalog>(
+        &self,
+        catalog: &C,
+        filters: &[Predicate],
+        genetic: bool,
+    ) -> Result<Option<Graph>, C::Error> {
+        let tables = &self.tables;
+        let n = tables.len();
+        if filters.len() + self.joins.iter().map(|on| on.len()).sum::<usize>() > n * 4 {
+            return Ok(None);
+        }
+        let mut graph = Graph {
+            rows: Vec::with_capacity(n),
+            edges: vec![vec![]; n],
+        };
+        for t in tables {
+            if t.sampling.is_some()
+                || t.snapshot.is_some()
+                || t.index_hints.is_some()
+                || t.partitions.is_some()
+            {
+                return Ok(None);
+            }
+            let Some(rows) = catalog
+                .analyzed_rows(t)?
+                .filter(|n| n.is_finite() && *n >= 0.)
+            else {
+                return Ok(None);
+            };
+            graph.rows.push(f64::from(rows.max(1.)));
+        }
+        for test in filters
+            .iter()
+            .chain(self.joins.iter().flat_map(|on| on.iter()))
+        {
+            let Predicate::Compare {
+                left: Expr::Column(ColumnRef::Column(a)),
+                right: Expr::Column(ColumnRef::Column(b)),
+                operator,
+                ..
+            } = test
+            else {
+                return Ok(None);
+            };
+            let (i, j) = (a.relation.0, b.relation.0);
+            if i >= n || j >= n || i == j || !test.is_immutable() {
+                return Ok(None);
+            }
+            let comparison = crate::access::key_comparison(*operator);
+            if !genetic
+                && (comparison != Some(Comparison::Eq)
+                    || a.column_type.sql_type != b.column_type.sql_type
+                    || !a.column_type.sql_type.is_signed_integer())
+            {
+                return Ok(None);
+            }
+            let selectivity = match comparison {
+                Some(Comparison::Eq) => {
+                    let (Some(x), Some(y)) = (a.catalog_id(), b.catalog_id()) else {
+                        return Ok(None);
+                    };
+                    let distinct = |i: usize, id| -> Result<f64, C::Error> {
+                        Ok(catalog
+                            .estimated_groups(tables[i], id)?
+                            .map(f64::from)
+                            .unwrap_or(graph.rows[i].min(200.))
+                            .max(1.))
+                    };
+                    1. / distinct(i, x.0)?.max(distinct(j, y.0)?)
+                }
+                Some(Comparison::Ne) => 0.99,
+                Some(Comparison::Lt | Comparison::Le | Comparison::Gt | Comparison::Ge) => 1. / 3.,
+                _ => return Ok(None),
+            };
+            graph.edges[i].push((j, selectivity));
+            graph.edges[j].push((i, selectivity));
+        }
+        Ok(Some(graph))
+    }
+
+    fn apply(
+        self,
+        order: &[usize],
+        columns: &mut [query::TargetEntry<'_>],
+        filters: &mut [Predicate],
+    ) {
+        let Self {
+            mut tables,
+            mut joins,
+        } = self;
+        let n = tables.len();
+        let mut positions = vec![0; n];
+        for (i, &id) in order.iter().enumerate() {
+            positions[id] = i;
+        }
+        let mut remap = |mut v: query::Var, _: usize| {
+            v.relation.0 = positions[v.relation.0];
+            Some(Expr::Column(ColumnRef::Column(v)))
+        };
+        for target in columns {
+            target.expression.substitute_columns(&mut remap);
+        }
+        for test in filters {
+            test.substitute_columns(&mut remap);
+        }
+        // Install each ON term on the first prefix containing both inputs.
+        let mut moved = Vec::new();
+        for conditions in &mut joins {
+            moved.append(conditions);
+        }
+        for mut test in moved {
+            test.substitute_columns(&mut remap);
+            let Predicate::Compare {
+                left: Expr::Column(ColumnRef::Column(a)),
+                right: Expr::Column(ColumnRef::Column(b)),
+                ..
+            } = &test
+            else {
+                unreachable!()
+            };
+            joins[a.relation.0.max(b.relation.0) - 1].push(test);
+        }
+        // Slots stay fixed. Move the authorized table references and aliases
+        // by permutation cycles, without cloning a scan or an expression tree.
+        for i in 0..n {
+            while positions[i] != i {
+                let j = positions[i];
+                let (head, tail) = tables.split_at_mut(j);
+                std::mem::swap(head[i], tail[0]);
+                positions.swap(i, j);
+            }
+        }
+    }
+}
+
+fn scan<'a, 'sql>(
+    node: &'a mut LogicalPlan<'sql>,
+    slot: usize,
+) -> Option<&'a mut query::RelationRef<'sql>> {
+    match node {
+        LogicalPlan::Scan {
+            table,
+            relation,
+            lock: None,
+        } if relation.0 == slot => Some(table),
+        _ => None,
+    }
+}
+
+fn plain_projection(columns: &[query::TargetEntry<'_>], n: usize) -> bool {
+    columns.iter().all(|t| {
+        matches!(&t.expression,
+        Expr::Column(ColumnRef::Column(v)) if v.relation.0 < n)
+    })
 }
 
 #[cfg(test)]

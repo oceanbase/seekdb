@@ -20,6 +20,7 @@ use query::{Predicate, SortKey, TargetEntry};
 /// The input tree still owns its filters, joins, locks and subqueries.
 /// These upper operations can share a projection and ordering keys.
 pub struct Block<'sql> {
+    pub join_scope: crate::JoinScope,
     pub input: LogicalPlan<'sql>,
     pub projection: Vec<TargetEntry<'sql>>,
     pub final_outputs: Vec<usize>,
@@ -36,6 +37,10 @@ pub struct Block<'sql> {
 
 impl<'sql> Block<'sql> {
     pub fn split(mut node: LogicalPlan<'sql>, hash_enabled: bool) -> Result<Self, Unsupported> {
+        let join_scope = match &node {
+            LogicalPlan::Project { join_scope, .. } => *join_scope,
+            _ => crate::JoinScope::Fixed,
+        };
         let mut limit = RowLimit::default();
         if let LogicalPlan::Limit {
             input,
@@ -78,6 +83,7 @@ impl<'sql> Block<'sql> {
                 input,
                 columns,
                 final_outputs,
+                ..
             }
             | LogicalPlan::Window {
                 input,
@@ -94,6 +100,7 @@ impl<'sql> Block<'sql> {
             _ => return Err(Unsupported),
         };
         let mut block = Self {
+            join_scope,
             input: *input,
             projection,
             final_outputs,
@@ -153,6 +160,7 @@ mod tests {
     #[test]
     fn splitting_keeps_the_source_tree_and_distinct_requirements() {
         let project = LogicalPlan::Project {
+            join_scope: crate::JoinScope::Fixed,
             input: Box::new(LogicalPlan::Filter {
                 input: Box::new(LogicalPlan::OneRow),
                 predicates: vec![Predicate::Truth(query::Expr::Boolean(true))],

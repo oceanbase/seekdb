@@ -65,6 +65,37 @@ pub struct RecursiveAnchor<'sql> {
     pub work: WorkTable<'sql>,
 }
 
+/// Source boundaries that disappear when a FROM list becomes a join tree.
+/// Only plain, unhinted lists and explicit joins can change order.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum JoinScope {
+    Fixed,
+    Comma(usize),
+    Explicit(usize),
+}
+
+impl JoinScope {
+    pub(crate) fn from_query(q: &query::Query<'_>) -> Self {
+        if q.relations.len() < 2 || q.lock.is_some() || !q.subqueries.is_empty()
+            || !q.common_tables.is_empty() || !q.hints.items.is_empty()
+            || !q.named_window_columns.is_empty() || q.limit.is_some()
+            || !q.order.is_empty() || q.options.distinct || q.set.is_some()
+        {
+            return Self::Fixed;
+        }
+        if q.sources.roots.len() == q.relations.len() {
+            return Self::Comma(q.relations.len());
+        }
+        if q.sources.roots.len() == 1 && q.sources.nodes.iter().all(|(_, source)| match source {
+            query::Source::Table(_) => true,
+            query::Source::Join { keys, using_alias, .. } => keys.is_empty() && using_alias.is_none(),
+        }) {
+            return Self::Explicit(q.relations.len());
+        }
+        Self::Fixed
+    }
+}
+
 pub enum LogicalPlan<'sql> {
     OneRow,
     Recursive {
@@ -101,6 +132,7 @@ pub enum LogicalPlan<'sql> {
         cells: Vec<Expr>,
     },
     Inline {
+        view: Option<sql_types::Oid>,
         column_aliases: Vec<std::borrow::Cow<'sql, [u8]>>,
         row_presence: bool,
         lateral: bool,
@@ -136,6 +168,7 @@ pub enum LogicalPlan<'sql> {
         predicates: Vec<Predicate>,
     },
     Project {
+        join_scope: JoinScope,
         final_outputs: Vec<usize>,
         input: Box<Self>,
         columns: Vec<TargetEntry<'sql>>,

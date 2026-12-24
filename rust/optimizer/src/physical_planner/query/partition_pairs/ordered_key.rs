@@ -51,6 +51,7 @@ pub(in super::super) fn candidate(node: &LogicalPlan<'_>) -> bool {
         input,
         columns,
         final_outputs,
+        ..
     } = input.as_ref()
     else {
         return false;

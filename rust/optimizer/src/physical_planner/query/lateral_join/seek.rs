@@ -90,6 +90,7 @@ pub(in super::super) fn request(n: &LogicalPlan<'_>) -> Option<Request> {
         input,
         columns,
         final_outputs,
+        ..
     } = input.as_ref()
     else {
         return None;
@@ -149,6 +150,7 @@ pub(in super::super) fn request(n: &LogicalPlan<'_>) -> Option<Request> {
         columns,
         input,
         final_outputs,
+        ..
     } = input
     else {
         return None;

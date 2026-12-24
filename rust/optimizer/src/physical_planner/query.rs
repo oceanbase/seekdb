@@ -186,6 +186,13 @@ pub enum TargetOrigin {
 pub type TargetObserver = std::rc::Rc<dyn Fn(&std::sync::Arc<sql_types::RowLayout>, InputSlot, sql_types::Oid, TargetOrigin)>;
 
 pub trait PlanCatalog {
+    fn join_search(&self) -> Option<super::join::Search>;
+    fn security_barrier(&self, view: sql_types::Oid) -> Result<bool, Self::Error>;
+    fn has_probe_index(&self, table: sql_types::Oid, column: &query::Var) -> Result<bool, Self::Error>;
+    fn scalar_selectivity(&self, table: &RelationRef<'_>, via: Option<sql_types::Oid>,
+        operator: sql_types::Oid, expression: &query::Expr, limit: i64) -> Result<Option<f64>, Self::Error>;
+    fn constant_integer(&self, expression: &query::Expr) -> Option<i64>;
+
     fn discard(&mut self, source: &RelationRef<'_>) -> Result<(), Self::Error>;
     fn catalog_index(&self, table: &Self::Table, key: super::CatalogKey, slots: &[usize])
         -> Result<Option<Self::Index>, Self::Error>;
@@ -531,7 +538,7 @@ fn input<C: PlanCatalog>(
                 origin: ColumnOrigin::default(),
             })
         }
-        LogicalPlan::Inline { input, schema, alias, name, lateral, row_presence, column_aliases } => {
+        LogicalPlan::Inline { input, schema, alias, name, lateral, row_presence, column_aliases, .. } => {
             // Even an empty LATERAL prefix counts as a query level when
             // resolving references to a more distant enclosing row.
             let mut child = if lateral && (!previous.is_empty() || !parents.is_empty()) {
@@ -2443,7 +2450,8 @@ fn plan_input<'sql, C: PlanCatalog>(
         *target = PhysicalNode::Page { input, count, offset, ties };
         return Ok((plan, origins));
     }
-    let block = crate::physical_planner::Block::split(node, catalog.hash_aggregation_enabled())?;
+    let mut block = super::Block::split(node, catalog.hash_aggregation_enabled())?;
+    super::join::reorder(catalog, &mut block)?;
     let limit = block.limit;
     node = block.input;
     let mut spec = ProjectionSpec {

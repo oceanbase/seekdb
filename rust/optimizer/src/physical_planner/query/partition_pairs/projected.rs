@@ -60,6 +60,7 @@ fn columns(node: &LogicalPlan<'_>) -> Option<Input> {
         input,
         columns,
         final_outputs,
+        ..
     } = input.as_ref()
     else {
         return None;

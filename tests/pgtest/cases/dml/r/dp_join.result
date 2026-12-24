@@ -20,3 +20,22 @@ Hash Join
         ->  Seq Scan on j_left a
 count	sum	min	max
 32	528	7	7
+QUERY PLAN
+Hash Join (actual rows=32.00 loops=1)
+  Output: c.id, a.v, b.id
+  Hash Cond: (b.k = a.k)
+  Filter: (a.k = b.k)
+  ->  Hash Join (actual rows=1.00 loops=1)
+        Output: b.k, b.id, c.id
+        Hash Cond: (b.id = c.id)
+        Filter: (b.id = c.id)
+        ->  Seq Scan on pg_temp.j_middle b (actual rows=32.00 loops=1)
+              Output: b.k, b.id
+        ->  Hash (actual rows=1.00 loops=1)
+              Output: c.id
+              ->  Seq Scan on pg_temp.j_right c (actual rows=1.00 loops=1)
+                    Output: c.id
+  ->  Hash (actual rows=32.00 loops=1)
+        Output: a.k, a.v
+        ->  Seq Scan on pg_temp.j_left a (actual rows=32.00 loops=1)
+              Output: a.k, a.v

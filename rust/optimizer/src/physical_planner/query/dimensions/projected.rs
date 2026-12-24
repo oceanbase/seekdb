@@ -122,6 +122,7 @@ impl Path {
             input,
             columns,
             final_outputs,
+            ..
         } = input.as_ref()
         else {
             return None;

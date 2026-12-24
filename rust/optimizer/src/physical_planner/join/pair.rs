@@ -13,13 +13,10 @@
 // limitations under the License.
 
 //! Cost and reorder independent, filtered inputs only after authorization.
-//! The regular optimizer still lowers the resulting tree. In particular,
-//! a security barrier always keeps its own projection and filter scope.
+//! A security barrier always keeps its own projection and filter scope.
 use super::PlanCatalog;
-use query::{
-    ColumnRef, Expr, Function, Predicate, Query, RangeTableEntry as Entry, RelationIndex,
-    RelationRef, Var,
-};
+use crate::LogicalPlan;
+use query::{ColumnRef, Expr, Function, Predicate, RelationIndex, RelationRef, TargetEntry, Var};
 use sql_types::postgres::{routines::Volatility, Comparison};
 use sql_types::Oid;
 
@@ -30,48 +27,67 @@ struct Input {
     filters: Vec<Predicate>,
     barrier: bool,
     rows: f64,
+    base_rows: f64,
 }
 
-fn simple(q: &Query<'_>) -> bool {
-    !q.options.straight_join
-        && !q.options.distinct
-        && q.lock.is_none()
-        && q.grouping.is_none()
-        && q.having.is_empty()
-        && q.order.is_empty()
-        && q.limit.is_none()
-        && q.subqueries.is_empty()
-        && q.common_tables.is_empty()
-        && q.set.is_none()
-        && q.projection
-            .iter()
-            .all(|t| matches!(t.expression, Expr::Column(ColumnRef::Column(_))))
+struct Base<'a, 'sql> {
+    table: &'a RelationRef<'sql>,
+    view: Option<Oid>,
+    columns: Option<&'a [TargetEntry<'sql>]>,
+    filters: &'a [Predicate],
 }
 
-fn base<'a, 's>(entry: &'a Entry<'s>) -> Option<(&'a RelationRef<'s>, Option<&'a Query<'s>>)> {
-    let (table, scope) = match entry {
-        Entry::Table(table) => (table, None),
-        Entry::View { query, .. } if simple(query) => {
-            let [Entry::Table(table)] = query.relations.as_slice() else {
+fn base<'a, 'sql>(node: &'a LogicalPlan<'sql>, slot: usize) -> Option<Base<'a, 'sql>> {
+    let (node, view, columns, filters, slot) = match node {
+        LogicalPlan::Inline {
+            view: Some(oid),
+            lateral: false,
+            row_presence: false,
+            input,
+            ..
+        } => {
+            let LogicalPlan::Project { input, columns, .. } = input.as_ref() else {
                 return None;
             };
-            (table, Some(query.as_ref()))
+            if !super::plain_projection(columns, 1) {
+                return None;
+            }
+            let (node, filters) = match input.as_ref() {
+                LogicalPlan::Filter { input, predicates } => {
+                    (input.as_ref(), predicates.as_slice())
+                }
+                node => (node, &[][..]),
+            };
+            (node, Some(*oid), Some(columns.as_slice()), filters, 0)
         }
-        _ => return None,
+        _ => (node, None, None, &[][..], slot),
     };
-    (table.sampling.is_none()
+    let LogicalPlan::Scan {
+        table,
+        relation,
+        lock: None,
+    } = node
+    else {
+        return None;
+    };
+    (relation.0 == slot
+        && table.sampling.is_none()
         && table.snapshot.is_none()
         && table.index_hints.is_none()
         && table.partitions.is_none()
         && !table.only)
-        .then_some((table, scope))
+        .then_some(Base {
+            table,
+            view,
+            columns,
+            filters,
+        })
 }
 
-fn column(mut var: Var, view: Option<&Query<'_>>, relation: usize) -> Option<Expr> {
+fn column(mut var: Var, view: Option<&[TargetEntry<'_>]>, relation: usize) -> Option<Expr> {
     if let Some(view) = view {
         let slot = var.catalog_id()?.0.checked_sub(1)?;
-        let Expr::Column(ColumnRef::Column(base)) = &view.projection.get(slot as usize)?.expression
-        else {
+        let Expr::Column(ColumnRef::Column(base)) = &view.get(slot as usize)?.expression else {
             return None;
         };
         var = base.clone();
@@ -107,26 +123,31 @@ fn restriction<'a>(resolver: &impl PlanCatalog, p: &'a Predicate) -> Option<(Oid
 
 fn estimate<C: PlanCatalog>(
     resolver: &C,
-    entry: &Entry<'_>,
+    entry: &LogicalPlan<'_>,
     key: Var,
     filters: &[Predicate],
 ) -> Result<Option<Input>, C::Error> {
-    let Some((base, scope)) = base(entry) else {
+    let Some(Base {
+        table: base,
+        view: via,
+        columns: scope,
+        filters: local,
+    }) = base(entry, key.relation.0)
+    else {
         return Ok(None);
-    };
-    let via = match entry {
-        Entry::View { table, .. } => Some(table.id),
-        _ => None,
     };
     let barrier = via
         .map(|oid| resolver.security_barrier(oid))
         .transpose()?
         .unwrap_or(false);
-    let mut rows = resolver.analyzed_rows(base.id)?;
+    let Some(base_rows) = resolver.analyzed_rows(base)?.map(f64::from) else {
+        return Ok(None);
+    };
+    let mut rows = base_rows;
     if rows < 1.0 {
         return Ok(None);
     }
-    let mut local = scope.map_or_else(Vec::new, |q| q.filter.clone());
+    let mut local = local.to_vec();
     let mut above = 0;
     for filter in filters {
         if matches!(filter, Predicate::Compare { .. }) {
@@ -136,11 +157,20 @@ fn estimate<C: PlanCatalog>(
         let mut sides = [false; 2];
         let mut resolved = true;
         term.substitute_columns(&mut |var, _| {
-            sides[var.relation.0] = true;
+            let Some(side) = sides.get_mut(var.relation.0) else {
+                resolved = false;
+                return None;
+            };
+            *side = true;
             let result = column(var, scope, 0);
             resolved &= result.is_some();
             result
         });
+        // A constant restriction cannot be assigned to either view. It
+        // must survive even when the inner view is pulled up.
+        if !sides[0] && !sides[1] {
+            return Ok(None);
+        }
         if !sides[key.relation.0] {
             continue;
         }
@@ -174,18 +204,19 @@ fn estimate<C: PlanCatalog>(
         barrier,
         view: via.is_some(),
         rows: rows.max(1.0),
+        base_rows,
     }))
 }
 
-pub fn reorder_pair<C: PlanCatalog>(resolver: &C, q: &mut Query<'_>) -> Result<(), C::Error> {
-    let [left, right] = q.relations.as_slice() else {
-        return Ok(());
-    };
-    if q.sources.roots.len() != 2 || !simple(q) {
-        return Ok(());
-    }
+pub(super) fn reorder<'sql, C: PlanCatalog>(
+    resolver: &C,
+    left: &mut LogicalPlan<'sql>,
+    right: &mut LogicalPlan<'sql>,
+    projection: &mut [TargetEntry<'sql>],
+    filters: &mut Vec<Predicate>,
+) -> Result<(), C::Error> {
     let mut equality = None;
-    for term in &q.filter {
+    for term in filters.iter() {
         match term {
             Predicate::Compare {
                 operator,
@@ -194,6 +225,8 @@ pub fn reorder_pair<C: PlanCatalog>(resolver: &C, q: &mut Query<'_>) -> Result<(
                 ..
             } if operator.operation() == Some(Comparison::Eq)
                 && a.relation != b.relation
+                && a.relation.0 < 2
+                && b.relation.0 < 2
                 && a.column_type.sql_type.is_signed_integer()
                 && equality.is_none() =>
             {
@@ -206,13 +239,13 @@ pub fn reorder_pair<C: PlanCatalog>(resolver: &C, q: &mut Query<'_>) -> Result<(
     let Some((a, b)) = equality else {
         return Ok(());
     };
-    if q.filter.len() == 1 && !matches!(left, Entry::View { .. }) {
+    if filters.len() == 1 && !matches!(left, LogicalPlan::Inline { view: Some(_), .. }) {
         return Ok(());
     }
-    let Some(mut outer) = estimate(resolver, left, a.clone(), &q.filter)? else {
+    let Some(mut outer) = estimate(resolver, left, a.clone(), filters)? else {
         return Ok(());
     };
-    let Some(mut inner) = estimate(resolver, right, b.clone(), &q.filter)? else {
+    let Some(mut inner) = estimate(resolver, right, b.clone(), filters)? else {
         return Ok(());
     };
     if outer.barrier != inner.barrier
@@ -230,47 +263,77 @@ pub fn reorder_pair<C: PlanCatalog>(resolver: &C, q: &mut Query<'_>) -> Result<(
     let swapped = if outer.barrier {
         inner.rows < outer.rows
     } else {
-        inner.rows * 8.0 < inner.rows + resolver.analyzed_rows(outer.relation)? && indexed(&outer)?
+        inner.rows * 8.0 < inner.rows + outer.base_rows && indexed(&outer)?
     };
     if swapped {
         std::mem::swap(&mut outer, &mut inner);
-        q.relations.swap(0, 1);
+        std::mem::swap(left, right);
+        if let LogicalPlan::Scan { relation, .. } = left {
+            relation.0 = 0;
+        }
+        if let LogicalPlan::Scan { relation, .. } = right {
+            relation.0 = 1;
+        }
         let mut flip = |var: Var, _| {
             let slot = 1 - var.relation.0;
             column(var, None, slot)
         };
-        for target in &mut q.projection {
+        for target in projection.iter_mut() {
             target.expression.substitute_columns(&mut flip);
         }
-        for p in &mut q.filter {
+        for p in filters.iter_mut() {
             p.substitute_columns(&mut flip);
         }
     }
     if inner.view && !inner.barrier {
-        let Entry::View { query, .. } = &mut q.relations[0] else {
-            unreachable!()
-        };
-        query.filter.clone_from(&outer.filters);
-        let Entry::View { query, .. } = &mut q.relations[1] else {
-            unreachable!()
-        };
+        let (outer_input, _) = view_input(left);
+        if let LogicalPlan::Filter { predicates, .. } = outer_input {
+            *predicates = outer.filters;
+        } else if !outer.filters.is_empty() {
+            *outer_input = LogicalPlan::Filter {
+                input: Box::new(std::mem::replace(outer_input, LogicalPlan::OneRow)),
+                predicates: outer.filters,
+            };
+        }
+        let (inner_input, columns) = view_input(right);
         let mut pull_up = |var: Var, _| {
             (var.relation.0 == 1)
-                .then(|| column(var, Some(query), 1))
+                .then(|| column(var, Some(columns), 1))
                 .flatten()
         };
-        for target in &mut q.projection {
+        for target in projection.iter_mut() {
             target.expression.substitute_columns(&mut pull_up);
         }
-        q.filter.retain(|p| matches!(p, Predicate::Compare { .. }));
-        for p in &mut q.filter {
+        filters.retain(|p| matches!(p, Predicate::Compare { .. }));
+        for p in filters.iter_mut() {
             p.substitute_columns(&mut pull_up);
         }
-        q.filter.extend(inner.filters.iter().cloned().map(|mut p| {
+        filters.extend(inner.filters.into_iter().map(|mut p| {
             p.substitute_columns(&mut |var, _| column(var, None, 1));
             p
         }));
-        q.relations[1] = query.relations.remove(0);
+        let scan = match inner_input {
+            LogicalPlan::Filter { input, .. } => input.as_mut(),
+            node => node,
+        };
+        let LogicalPlan::Scan { relation, .. } = scan else {
+            unreachable!()
+        };
+        relation.0 = 1;
+        *right = std::mem::replace(scan, LogicalPlan::OneRow);
     }
     Ok(())
+}
+
+/// Only called for simple, non-barrier views verified by base().
+fn view_input<'a, 'sql>(
+    view: &'a mut LogicalPlan<'sql>,
+) -> (&'a mut LogicalPlan<'sql>, &'a [TargetEntry<'sql>]) {
+    let LogicalPlan::Inline { input, .. } = view else {
+        unreachable!()
+    };
+    let LogicalPlan::Project { input, columns, .. } = input.as_mut() else {
+        unreachable!()
+    };
+    (input, columns)
 }

@@ -244,6 +244,7 @@ impl Groups {
             input,
             columns: targets,
             final_outputs,
+            ..
         } = input.as_ref()
         else {
             return None;

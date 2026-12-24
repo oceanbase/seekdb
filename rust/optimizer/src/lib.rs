@@ -39,7 +39,7 @@ pub use physical_planner::PlanCatalog;
 
 pub use physical_planner::scan::access;
 
-pub use logical_plan::{LogicalPlan, RecursiveAnchor, RowLimit, RowProbe, ScalarProbe, SubqueryTest, Unsupported, WorkTable};
+pub use logical_plan::{JoinScope, LogicalPlan, RecursiveAnchor, RowLimit, RowProbe, ScalarProbe, SubqueryTest, Unsupported, WorkTable};
 
 use query::{Expr, Predicate, SubqueryKind, Query, RangeTableEntry, JoinKind, RelationIndex, SetInput, Source};
 use sql_types::query::SetOperator;
@@ -74,6 +74,7 @@ fn optimize_block(mut query: Query<'_>, lateral: bool) -> Result<LogicalPlan<'_>
     {
         return Err(Unsupported);
     }
+    let join_scope = JoinScope::from_query(&query);
     query.inline_window_subqueries();
     singleton::pull_up(&mut query);
     witness::pull_up(&mut query);
@@ -360,7 +361,7 @@ fn optimize_block(mut query: Query<'_>, lateral: bool) -> Result<LogicalPlan<'_>
         let after_selection = distinct && query.options.distinct_on > 0
             && columns.iter().any(|p| p.expression.contains_set_returning_call());
         let final_outputs = final_outputs(&columns, &query.order, distinct && !after_selection);
-        LogicalPlan::Project { input, final_outputs, columns }
+        LogicalPlan::Project { join_scope, input, final_outputs, columns }
     };
     if distinct {
         root = LogicalPlan::Distinct {
@@ -1097,6 +1098,7 @@ fn subquery_filter<'sql>(query: &mut Query<'sql>, correlation: Option<Predicate>
     let predicates = if projected { correlation.into_iter().collect() } else { std::mem::take(&mut child.filter) };
     let inner = if projected {
         LogicalPlan::Inline {
+            view: None,
             column_aliases: Vec::new(),
             row_presence: false,
             lateral: false,
@@ -1271,6 +1273,7 @@ fn scan<'sql>(id: RelationIndex, relation: RangeTableEntry<'sql>, definitions: &
                 anchor.work.columns = std::mem::take(&mut column_aliases);
             }
             return Ok(LogicalPlan::Inline {
+                view: None,
                 column_aliases,
                 row_presence: false,
                 lateral: false,
@@ -1285,6 +1288,7 @@ fn scan<'sql>(id: RelationIndex, relation: RangeTableEntry<'sql>, definitions: &
         RangeTableEntry::Table(table) => table,
         RangeTableEntry::Derived { query, snapshot: None, hybrid_search: false, lateral, alias, column_aliases, .. } => {
             return Ok(LogicalPlan::Inline {
+                view: None,
                 column_aliases,
                 row_presence: query.options.row_presence,
                 lateral,
@@ -1297,6 +1301,7 @@ fn scan<'sql>(id: RelationIndex, relation: RangeTableEntry<'sql>, definitions: &
         RangeTableEntry::View { table, query } if table.snapshot.is_none() && table.sampling.is_none()
             && table.partitions.is_none() && table.index_hints.is_none() => {
             return Ok(LogicalPlan::Inline {
+                view: Some(table.id),
                 column_aliases: Vec::new(),
                 row_presence: query.options.row_presence,
                 lateral: false,

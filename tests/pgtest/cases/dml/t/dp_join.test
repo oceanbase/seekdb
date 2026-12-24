@@ -15,4 +15,7 @@ EXPLAIN (COSTS OFF) SELECT a.v, b.id, c.id FROM j_left a JOIN j_middle b ON a.k=
 SET LOCAL join_collapse_limit=8;
 EXPLAIN (COSTS OFF) SELECT a.v, b.id, c.id FROM j_left a JOIN j_middle b ON a.k=b.k JOIN j_right c ON b.id=c.id;
 SELECT count(*), sum(v), min(mid), max(rid) FROM (SELECT a.v, b.id AS mid, c.id AS rid FROM j_left a JOIN j_middle b ON a.k=b.k JOIN j_right c ON b.id=c.id) AS joined;
+EXPLAIN (ANALYZE, VERBOSE, COSTS OFF, TIMING OFF, SUMMARY OFF, BUFFERS OFF)
+SELECT joined.rid, joined.v, joined.mid
+FROM (SELECT a.v, b.id AS mid, c.id AS rid FROM j_left a, j_middle b, j_right c WHERE a.k=b.k AND b.id=c.id) AS joined;
 ROLLBACK;
