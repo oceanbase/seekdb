@@ -255,12 +255,6 @@ fn plan_read(
     crate::prepare_select(access.resolver()?, b"", query, parameters, scans, || Ok(access))
 }
 
-fn compile_write(access: &Access<'_>, source: crate::WriteSource<'_>, parameters: Parameters<'_>)
-    -> error::Result<crate::CompiledWrite<crate::rows::BindingId>>
-{
-    crate::prepare_write(access.resolver()?, source, parameters, |table, kind| access.write_target(table, kind, None))
-}
-
 pub struct Notice {
     pub severity: &'static str,
     pub state: sql_error::SqlState,

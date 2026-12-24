@@ -217,7 +217,9 @@ impl super::WritePlan {
             field.is_none_or(|expr| matches!(expr.column_path(), Some([_])) || matches!(expr.wildcard_path(), Some([])))
         });
         plan.check_rule_scope(access, scope)?;
-        plan.dml = super::dml::Batch::bind(&plan, access, scope)?;
+        if let Some(batch) = &plan.dml {
+            batch.validate(&plan, scope)?;
+        }
         if let Some(products) = plan.statement_products() {
             if let Some(rule) = products.rule.as_ref().filter(|_| !products.settings.explain_write.is_some_and(|o| o.analyze)) {
                 plan.validate_statement_rule(rule)?;

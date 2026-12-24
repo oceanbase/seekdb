@@ -1,7 +1,7 @@
 # DML rewrite rules in the Rust SQL server
 
 A rule can add a write or replace the original write on a table or view.
-The SQL session expands matching rules before execution. The original write and
+The SQL session expands general DML rules before planning the writes. The original write and
 its actions share the statement's transaction. An error in an action rolls
 back the other writes in that statement.
 
@@ -72,7 +72,7 @@ as names become stable identifiers and then executable targets.
 | --- | --- | --- |
 | [Bind](../../../rust/sql/src/session/ddl/rule.rs) | Use the normal DML binder with a rule scope. Keep each target name with its action for the DDL lock check. | Target name, OID and `BoundWrite` per action |
 | [Store](../../../rust/query/src/codec/rule.rs) | Validate event scopes and translate column IDs to stable attribute numbers. Record dependencies during the same walk. | `pg_rewrite.ev_qual` and `ev_action` |
-| [Resolve](../../../rust/sql/src/rows.rs) | Open the target under lock, check the actor and load matching rules in name order. | Bound event and resolved actions |
+| [Resolve](../../../rust/sql/src/session/write/dml/expand.rs) | Open the target under lock, check the actor and load matching rules in name order. | Bound event and resolved actions |
 | [Expand](../../../rust/rewrite/src/write.rs) | Apply recursion limits, replacement, exclusion predicates and command ordering. Ask the SQL adapter to resolve each new action. | A `write::Event<T, A>` produces zero or more ordered `write::Product<T>` values |
 | [Compile](../../../rust/sql/src/session/write/dml.rs) | Lower each product to one command with an input chain. Bind physical children before the first write. | `Batch` |
 | [Execute](../../../rust/sql/src/session/write.rs) | Execute each command with its own trigger state, sharing the statement transaction and deferred checks. | One client result and command count |
@@ -81,7 +81,11 @@ as names become stable identifiers and then executable targets.
 `rewrite::Input` and returns an ordered list of `rewrite::Product` values.
 Both use `BoundStatement`. A view lookup expands the caller's query in place
 and returns one select. For a write, the session supplies the event and
-a callback that binds each action against its parent. A stored action is
+a callback that resolves each action and records its parent index. This
+step only needs bound expressions and target metadata. After expansion,
+the SQL adapter plans the original write and the actions in parent-first
+order. It compiles the image projections and exclusions against those plans.
+The command list independently determines execution order. A stored action is
 still an insert, update or delete. The statement interface does not extend
 the SQL grammar for rules.
 

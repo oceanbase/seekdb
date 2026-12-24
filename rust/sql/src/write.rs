@@ -399,11 +399,20 @@ pub(crate) fn prepare_action<T>(
     resolve: impl FnOnce(TableReference<'_>, &WriteKind) -> error::Result<WriteTable<T>>,
     conflict: bool,
 ) -> error::Result<CompiledWrite<T>> {
+    let (table, bound) = bind_target(resolver, statement, parameters, resolve)?;
+    lower_action(resolver, statement, bound.kind(), table, bound, conflict)
+}
+
+pub(crate) fn bind_target<T>(
+    resolver: ::catalog::Resolver<'_, '_>,
+    statement: WriteSource<'_>, parameters: binding::state::Parameters<'_>,
+    resolve: impl FnOnce(TableReference<'_>, &WriteKind) -> error::Result<WriteTable<T>>,
+) -> error::Result<(WriteTable<T>, query::BoundWrite)> {
     let target = binding::write_target(statement.node).ok_or_else(sql_error::unsupported)?;
     let table = resolve((&target.source).into(), &target.kind)
         .map_err(|error| locate_target(target.source, error))?;
     let bound = bind_action(resolver, statement, parameters, &target, &table)?;
-    lower_action(resolver, statement, target.kind, table, bound, conflict)
+    Ok((table, bound))
 }
 
 pub(crate) fn bind_action<T>(

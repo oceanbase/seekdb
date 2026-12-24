@@ -12,20 +12,21 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! Compile a rule graph before opening any inputs. Nodes refer to their
-//! parent plan by index. The rewriter owns ordering, recursion and counts.
+//! Compile an already expanded rule graph, then execute commands in rewrite order.
+mod expand;
+
 use super::{
     Access, AfterQueue, ExecContext, MutationInput, Reply, RuleScope, Session, Target, WritePlan, WriteResult, Writer,
 };
 use crate::rows::{DeferredChecks, RowInput, RuleRows};
-use crate::write::{ModifyTarget, WriteView};
+use crate::write::WriteTable;
+use expand::Expansion;
 use query::{dml_rule::OLD, ColumnRef, Expr, Var};
 use rewrite::write;
 use std::sync::Arc;
 use values::ScalarValue;
 
 type Program = Arc<physical_expr::PhysicalExpr>;
-type Event = write::Event<usize, catalog::RuleAction>;
 
 struct Field {
     old: bool,
@@ -111,71 +112,13 @@ struct Command {
     exclusions: Vec<ImageTest>,
 }
 
-#[derive(Default)]
 pub(super) struct Batch {
     actions: Vec<Action>,
     commands: Vec<Command>,
-}
-
-/// Event columns use the namespace of the view where the rule was
-/// declared. Project only those columns through the inner views. The
-/// destination of an UPDATE or DELETE keeps its own namespace.
-fn map_view_rule(rule: &mut catalog::WriteRule, views: &[WriteView]) -> error::Result<()> {
-    let mut invalid = false;
-    let mut project = |expr: &mut Expr| {
-        expr.substitute_columns(&mut |var, _| {
-            if var.relation == query::dml_rule::TARGET {
-                return None;
-            }
-            let Some(mut field) = var.catalog_id().and_then(|id| WriteView::base_field(views, id.0)) else {
-                invalid = true;
-                return None;
-            };
-            field.substitute_columns(&mut |mut column, _| {
-                column.relation = var.relation;
-                Some(Expr::Column(ColumnRef::Column(column)))
-            });
-            Some(field)
-        });
-    };
-    if let Some(expr) = &mut rule.condition {
-        project(expr);
-    }
-    for action in &mut rule.actions {
-        action.statement.for_each_expr_mut(&mut project);
-    }
-    if invalid {
-        return Err(sql_error::unsupported());
-    }
-    Ok(())
+    replaces_original: bool,
 }
 
 impl Batch {
-    fn event(access: &Access<'_>, plan: &WritePlan, target: usize) -> error::Result<Option<Event>> {
-        let ModifyTarget::Table(id) = &plan.target.table else { return Ok(None) };
-        let base = access.resolve(id)?;
-        let kind = plan.target.kind;
-        if !base.has_rules && plan.target.views.is_empty() {
-            return Ok(None);
-        }
-        let resolver = access.resolver()?;
-        let mut relation = base.oid();
-        let mut rules = if base.has_rules { resolver.dml_rules(relation, kind)? } else { Vec::new() };
-        for (index, view) in plan.target.views.iter().enumerate() {
-            relation = view.metadata.id;
-            let mut layer = resolver.dml_rules(relation, kind)?;
-            for rule in &mut layer {
-                map_view_rule(rule, &plan.target.views[..=index])?;
-            }
-            // A redirect reaches the base via its action, never twice.
-            if layer.iter().any(query::DmlRule::replaces_original) {
-                rules.clear();
-            }
-            rules.extend(layer);
-        }
-        Ok((!rules.is_empty()).then_some(Event { relation, target, kind, rules }))
-    }
-
     fn plan<'a>(&'a self, root: &'a WritePlan, index: usize) -> &'a WritePlan {
         if index == 0 {
             root
@@ -184,23 +127,46 @@ impl Batch {
         }
     }
 
-    pub(super) fn bind(root: &WritePlan, access: &Access<'_>, scope: RuleScope) -> error::Result<Option<Box<Self>>> {
-        let Some(event) = Self::event(access, root, 0)? else { return Ok(None) };
+    pub(super) fn validate(&self, root: &WritePlan, scope: RuleScope) -> error::Result<()> {
         if scope != RuleScope::Statement
             || root.merging
             || root.conflict.is_some()
             || !root.children.is_empty()
-            || root.returning.is_some() && event.rules.iter().any(query::DmlRule::replaces_original)
+            || root.returning.is_some() && self.replaces_original
         {
             return Err(sql_error::unsupported());
         }
-        let mut batch = Box::<Self>::default();
-        let products = crate::REWRITER.rewrite(rewrite::Input::Write(rewrite::Write {
-            event,
-            fire: &mut |&index, condition, rule| batch.bind_action(root, access, index, condition, rule),
-        }))?;
-        for product in products {
-            let rewrite::Product::Write(product) = product else { return Err(sql_error::invalid_row()) };
+        Ok(())
+    }
+
+    fn compile(root: &WritePlan, access: &Access<'_>, expansion: Expansion) -> error::Result<Box<Self>> {
+        let mut batch = Box::new(Self {
+            actions: Vec::with_capacity(expansion.actions.len()),
+            commands: Vec::with_capacity(expansion.commands.len()),
+            replaces_original: expansion.replaces_original,
+        });
+        for action in expansion.actions {
+            let input = if action.fields.is_empty() && action.condition.is_none() {
+                None
+            } else {
+                let parent = batch.plan(root, action.parent);
+                let condition = action.condition.map(|c| ImageTest::bind(access, parent, c)).transpose()?;
+                let fields = Field::bind(access, parent, action.fields)?;
+                Some((action.parent, Arc::new(Projection { condition, fields })))
+            };
+            let operation = crate::write::lower_bound(
+                access.resolver()?,
+                None,
+                action.statement.kind(),
+                action.table,
+                action.statement,
+                false,
+            )?;
+            let mut plan = WritePlan::single(operation);
+            plan.check_rule_scope(access, RuleScope::Statement)?;
+            batch.actions.push(Action { plan, input });
+        }
+        for product in expansion.commands {
             let index = product.target;
             let plan = batch.plan(root, index);
             let exclusions = product
@@ -210,49 +176,7 @@ impl Batch {
                 .collect::<error::Result<_>>()?;
             batch.commands.push(Command { index, can_set_tag: product.can_set_tag, exclusions });
         }
-        Ok(Some(batch))
-    }
-
-    fn bind_action(
-        &mut self,
-        root: &WritePlan,
-        access: &Access<'_>,
-        index: usize,
-        condition: Option<&Expr>,
-        mut rule: catalog::RuleAction,
-    ) -> error::Result<Event> {
-        let parent = self.plan(root, index);
-        let table = access.action_table(&rule)?;
-        let refs = write::capture_images(&mut rule.statement);
-        let input = if refs.is_empty() && condition.is_none() {
-            None
-        } else {
-            let condition = condition.cloned().map(|c| ImageTest::bind(access, parent, c)).transpose()?;
-            let fields = Field::bind(access, parent, refs)?;
-            Some((index, Arc::new(Projection { condition, fields })))
-        };
-        let resolver = access.resolver()?;
-        let mut calls = std::collections::BTreeSet::new();
-        rule.statement.for_each_expr_mut(|expr| calls.extend(expr.called_functions()));
-        for oid in calls {
-            resolver.require_execute(oid)?;
-        }
-        if let Some(grants) = &table.access {
-            crate::write::check_write_columns(grants, &rule.statement, &table.catalog)?;
-        }
-        let kind = rule.statement.kind();
-        let operation = crate::write::lower_bound(resolver, None, kind, table, rule.statement, false)?;
-        let mut plan = WritePlan::single(operation, Vec::new());
-        plan.check_rule_scope(access, RuleScope::Statement)?;
-        let target = self.actions.len() + 1;
-        let child = Self::event(access, &plan, target)?.unwrap_or(Event {
-            relation: rule.target,
-            target,
-            kind,
-            rules: Vec::new(),
-        });
-        self.actions.push(Action { plan, input });
-        Ok(child)
+        Ok(batch)
     }
 
     fn inputs(
@@ -330,5 +254,37 @@ impl Batch {
             }
         }
         Ok(result)
+    }
+}
+
+impl WritePlan {
+    /// A projected source and a direct write share the same target pipeline.
+    /// The source query is attached separately after target types are known.
+    pub(super) fn lower(
+        access: &Access<'_>,
+        source: crate::WriteSource<'_>,
+        table: WriteTable<crate::rows::BindingId>,
+        bound: query::BoundWrite,
+    ) -> error::Result<Self> {
+        let expansion = Expansion::resolve(access, &table, &bound)?;
+        let operation = crate::write::lower_action(access.resolver()?, source, bound.kind(), table, bound, false)?;
+        let mut plan = Self::single(operation);
+        if let Some(expansion) = expansion {
+            plan.dml = Some(Batch::compile(&plan, access, expansion)?);
+        }
+        Ok(plan)
+    }
+
+    pub(super) fn projected_target(
+        access: &Access<'_>,
+        source: crate::WriteSource<'_>,
+        types: binding::state::Parameters<'_>,
+        resolve: impl FnOnce(
+            crate::TableReference<'_>,
+            &query::WriteKind,
+        ) -> error::Result<WriteTable<crate::rows::BindingId>>,
+    ) -> error::Result<Self> {
+        let (table, bound) = crate::write::bind_target(access.resolver()?, source, types, resolve)?;
+        Self::lower(access, source, table, bound)
     }
 }
