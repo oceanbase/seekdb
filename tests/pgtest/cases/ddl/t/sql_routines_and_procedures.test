@@ -1,0 +1,150 @@
+--disable_query_log
+CREATE TABLE proc_entries(x int, y int, z int);
+CREATE PROCEDURE log_entry(x int, y int DEFAULT 4, z int DEFAULT 6)
+LANGUAGE sql AS 'INSERT INTO proc_entries VALUES (x, y, z)';
+CREATE PROCEDURE log_twice(n int) LANGUAGE sql AS
+'CALL log_entry(n); CALL log_entry(z => 9, x => $1 + 1)';
+CALL log_twice(2);
+SELECT x, y, z FROM proc_entries ORDER BY x;
+CREATE PROCEDURE log_fail() LANGUAGE sql AS
+'CALL log_entry(42); INSERT INTO proc_entries VALUES (1/0, 1, 1)';
+--error 22012
+CALL log_fail();
+SELECT count(*) AS after_fail FROM proc_entries;
+--error 42809
+SELECT log_entry(1);
+--error 42601
+CALL log_entry(x => 1, 2);
+CREATE FUNCTION plain_fn(int) RETURNS int LANGUAGE sql AS 'SELECT $1';
+--error 42809
+CALL plain_fn(1);
+--error 42P13
+CREATE PROCEDURE bad_attr(int) LANGUAGE sql IMMUTABLE AS 'SELECT $1';
+CREATE PROCEDURE subtract_out(OUT x int, IN a int, INOUT b int)
+LANGUAGE sql AS 'SELECT a - b, b + 1';
+CALL subtract_out(b => 2, x => 1/0, a => 9);
+--error 42883
+CALL subtract_out(1.0/0.0, 9, 2);
+SELECT pg_get_functiondef('subtract_out(int, int)'::regprocedure);
+ALTER PROCEDURE subtract_out(int, int, int) RENAME TO subtract_renamed;
+CALL subtract_renamed(NULL, 10, 3);
+DROP ROUTINE subtract_renamed(int, int, int);
+
+CREATE TABLE atomic_log(x int, y int, unused int);
+--delimiter //
+CREATE PROCEDURE log_atomic(v int, extra int DEFAULT 4) LANGUAGE sql
+BEGIN ATOMIC
+  INSERT INTO atomic_log(y, x) VALUES (v, extra);
+END//
+--delimiter ;
+SELECT pg_get_functiondef('log_atomic(int, int)'::regprocedure);
+ALTER TABLE atomic_log RENAME COLUMN y TO z;
+ALTER TABLE atomic_log RENAME TO atomic_logs;
+CALL log_atomic(8);
+CALL log_atomic(extra => 9, v => 10);
+SELECT x, z FROM atomic_logs ORDER BY x;
+--error 2BP01
+DROP TABLE atomic_logs;
+DROP PROCEDURE log_atomic(int, int);
+DROP TABLE atomic_logs;
+
+CREATE TABLE atomic_in(id int, n int);
+INSERT INTO atomic_in VALUES (1, 4), (2, 5);
+CREATE TABLE atomic_out(id int, amount int, price int, unused int);
+INSERT INTO atomic_out VALUES (1, 0, 0, 0);
+--delimiter //
+CREATE FUNCTION sync_atomic() RETURNS void LANGUAGE sql BEGIN ATOMIC
+  ;;
+  MERGE INTO atomic_out t USING atomic_in s ON t.id = s.id
+  WHEN MATCHED THEN UPDATE SET amount = s.n
+  WHEN NOT MATCHED THEN INSERT (id, price) VALUES (s.id, s.n);
+END//
+--delimiter ;
+--error 0A000
+ALTER TABLE atomic_out ALTER COLUMN amount TYPE bigint;
+--error 2BP01
+ALTER TABLE atomic_out DROP COLUMN price;
+ALTER TABLE atomic_out DROP COLUMN unused;
+ALTER TABLE atomic_in RENAME COLUMN n TO qty;
+SELECT sync_atomic();
+SELECT id, amount, price FROM atomic_out ORDER BY id;
+CREATE FUNCTION atomic_expr(v int) RETURNS int LANGUAGE sql RETURN v + 1;
+--error 0A000
+ALTER FUNCTION atomic_expr(int) SECURITY DEFINER;
+SELECT pg_get_functiondef('atomic_expr(int)'::regprocedure);
+
+CREATE TABLE quoted_dep(n int);
+INSERT INTO quoted_dep VALUES (3);
+CREATE FUNCTION read_quoted() RETURNS int LANGUAGE sql AS 'SELECT n FROM quoted_dep';
+ALTER TABLE quoted_dep ALTER COLUMN n TYPE bigint;
+DROP FUNCTION read_quoted();
+DROP TABLE quoted_dep;
+
+CREATE FUNCTION first_def(x int DEFAULT 1) RETURNS int LANGUAGE sql AS 'SELECT x';
+CREATE FUNCTION second_def(y int DEFAULT first_def()) RETURNS int LANGUAGE sql AS 'SELECT y';
+SELECT second_def() AS def_v1;
+CREATE OR REPLACE FUNCTION first_def(x int DEFAULT 2) RETURNS int LANGUAGE sql AS 'SELECT x';
+SELECT second_def() AS def_v2;
+--error 42P13
+CREATE OR REPLACE FUNCTION first_def(x int DEFAULT second_def()) RETURNS int LANGUAGE sql AS 'SELECT x';
+--error 2BP01
+DROP FUNCTION first_def(int);
+DROP FUNCTION second_def(int), first_def(int);
+
+CREATE TABLE rec_nums(i int);
+INSERT INTO rec_nums VALUES (1);
+CREATE FUNCTION rec_sum(n int) RETURNS int LANGUAGE sql AS
+'SELECT CASE WHEN n = 0 THEN 0 ELSE rec_sum(n - 1) + i END FROM rec_nums';
+SELECT rec_sum(3) AS rec_ok;
+--error 54001
+SELECT rec_sum(100);
+--error 42883
+CREATE FUNCTION rec_bad() RETURNS SETOF int LANGUAGE sql AS 'SELECT no_such_fn()';
+CREATE FUNCTION pct_ret(x int) RETURNS rec_nums.i%TYPE LANGUAGE sql AS 'SELECT x + 1';
+SELECT pct_ret(5) AS pct_ok;
+--delimiter //
+CREATE FUNCTION multi_sec() RETURNS varchar LANGUAGE sql SECURITY DEFINER AS $$
+  SELECT 1;
+  SELECT 'abc'::text;
+$$//
+--delimiter ;
+SELECT multi_sec() AS coerced_varchar;
+ALTER FUNCTION multi_sec() COST 50;
+ALTER FUNCTION multi_sec() LEAKPROOF;
+ALTER FUNCTION multi_sec() NOT LEAKPROOF;
+ALTER FUNCTION multi_sec() SET work_mem = '8MB';
+ALTER FUNCTION multi_sec() RESET ALL;
+
+CREATE TABLE pair_tbl(x int, y int);
+CREATE FUNCTION store_pair(p pair_tbl) RETURNS void LANGUAGE sql AS 'INSERT INTO pair_tbl VALUES (p.*)';
+CREATE FUNCTION forward_pair(p pair_tbl) RETURNS void LANGUAGE sql AS 'SELECT store_pair(forward_pair.p.*)';
+SELECT forward_pair(ROW(3, 4));
+CREATE FUNCTION total(pair_tbl) RETURNS int LANGUAGE sql AS 'SELECT $1.x + $1.y';
+SELECT p.total FROM pair_tbl p;
+ALTER TABLE pair_tbl ADD COLUMN total int;
+SELECT p.total AS col_val, total(p) AS fn_val FROM pair_tbl p;
+
+CREATE TABLE written_lim(i int);
+CREATE FUNCTION write_two(int) RETURNS SETOF int LANGUAGE sql AS
+'INSERT INTO written_lim VALUES ($1), ($1 + 1) RETURNING i';
+SELECT write_two(5) LIMIT 1;
+SELECT i FROM written_lim ORDER BY i;
+
+CREATE TEMP SEQUENCE tmp_seq;
+CREATE FUNCTION take_tmp() RETURNS bigint RETURN nextval('tmp_seq');
+BEGIN;
+DISCARD TEMP;
+ROLLBACK;
+SELECT take_tmp() AS after_rb;
+DISCARD TEMPORARY;
+--error 42883
+SELECT take_tmp();
+
+CREATE TABLE row_range_base(i int);
+--error 42704
+CREATE TYPE row_range_bad AS RANGE (SUBTYPE = row_range_base);
+
+DROP FUNCTION sync_atomic(), atomic_expr(int), rec_sum(int), pct_ret(int), multi_sec(),
+              forward_pair(pair_tbl), store_pair(pair_tbl), total(pair_tbl), write_two(int), plain_fn(int);
+DROP PROCEDURE log_twice(int), log_fail(), log_entry(int, int, int);
+DROP TABLE proc_entries, atomic_in, atomic_out, rec_nums, pair_tbl, written_lim, row_range_base;

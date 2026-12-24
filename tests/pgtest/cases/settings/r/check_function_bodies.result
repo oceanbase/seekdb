@@ -6,5 +6,7 @@ invalid_modules
 0
 check_function_bodies
 on
-checked_body
+init_body_dep
+
+ok_after_init
 17

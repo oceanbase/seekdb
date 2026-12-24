@@ -1,0 +1,22 @@
+full_send
+000000040000001700000004fffffff90000001100000003001aff00000010000000010100000019ffffffff
+drop_matches_anon
+t
+bin_lt	uuid_lt	arr_lt	nest_lt	signed_zero_lt	scale_ne	le_eq	gt_ok	ge_ok
+t	t	t	t	t	t	t	t	t
+scalar_domain_arr
+{a,b}
+updated_after_ddl
+{"(9,)"}
+target_empty
+0
+pos_ok
+1
+inside_sp
+(1,2)
+cached_v1	caller_schema
+(1,2)	public
+after_discard_plans
+(1,2)
+Warnings:
+NOTICE	00000	drop cascades to type vr_sc.pair

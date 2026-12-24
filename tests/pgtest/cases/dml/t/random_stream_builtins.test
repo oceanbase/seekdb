@@ -1,0 +1,84 @@
+--disable_query_log
+SELECT setseed(0.5);
+CREATE TEMP TABLE seed_run1 AS
+SELECT
+  random() AS f,
+  random(1, 100) AS i4,
+  random(10000000000::bigint, 20000000000::bigint) AS i8,
+  random(1.00::numeric, 1.05::numeric) AS num_small,
+  random(0::numeric, 1000000000000000000000000::numeric) AS num_wide,
+  random('2024-01-01'::date, '2024-12-31'::date) AS d,
+  random('2024-01-01 00:00:00'::timestamp, '2024-01-02 00:00:00'::timestamp) AS ts,
+  random('2024-01-01 00:00:00+00'::timestamptz, '2024-01-02 00:00:00+00'::timestamptz) AS tstz,
+  random_normal() AS norm_default,
+  random_normal(stddev => 2.0, mean => 10.0) AS norm_named,
+  random(max => 50, min => 10) AS i4_named;
+SELECT setseed(0.5);
+CREATE TEMP TABLE seed_run2 AS
+SELECT
+  random() AS f,
+  random(1, 100) AS i4,
+  random(10000000000::bigint, 20000000000::bigint) AS i8,
+  random(1.00::numeric, 1.05::numeric) AS num_small,
+  random(0::numeric, 1000000000000000000000000::numeric) AS num_wide,
+  random('2024-01-01'::date, '2024-12-31'::date) AS d,
+  random('2024-01-01 00:00:00'::timestamp, '2024-01-02 00:00:00'::timestamp) AS ts,
+  random('2024-01-01 00:00:00+00'::timestamptz, '2024-01-02 00:00:00+00'::timestamptz) AS tstz,
+  random_normal() AS norm_default,
+  random_normal(stddev => 2.0, mean => 10.0) AS norm_named,
+  random(max => 50, min => 10) AS i4_named;
+SELECT
+  (SELECT count(*) FROM (SELECT * FROM seed_run1 INTERSECT SELECT * FROM seed_run2) s) AS exact_match,
+  scale(num_small) AS small_scale,
+  num_small BETWEEN 1.00 AND 1.05 AS small_in_range,
+  num_wide BETWEEN 0 AND 1000000000000000000000000 AS wide_in_range,
+  i4_named BETWEEN 10 AND 50 AS named_in_range
+FROM seed_run1;
+SELECT setseed(0.25);
+SELECT random() AS first_draw;
+BEGIN;
+SELECT setseed(0.25);
+ROLLBACK;
+--connect other
+SELECT setseed(-0.75);
+SELECT random() >= 0 AS other_ok;
+--disconnect other
+--switch default
+SELECT random() AS after_rollback_and_other;
+--error 22023
+SELECT setseed(1.5);
+--error 22023
+SELECT setseed(-1.5);
+--error 22023
+SELECT setseed('NaN'::float8);
+--error 22023
+SELECT random(10, 5);
+--error 22023
+SELECT random(10.0::numeric, 5.0::numeric);
+--error 22023
+SELECT random('NaN'::numeric, 5.0::numeric);
+--error 22023
+SELECT random(1.0::numeric, 'Infinity'::numeric);
+--error 22023
+SELECT random('infinity'::date, '2000-01-01'::date);
+--error 22023
+SELECT random('2000-01-01'::timestamp, '-infinity'::timestamp);
+--error 22023
+SELECT random('-infinity'::timestamptz, 'infinity'::timestamptz);
+SELECT num_nulls(1, NULL, 'a', NULL::int, ROW(NULL, 2)) AS n_nulls,
+       num_nonnulls(1, NULL, 'a', NULL::int, ROW(NULL, 2)) AS n_nonnulls;
+SELECT error_on_null(42) AS scalar_ok, error_on_null(ROW(1, 'x')) AS row_ok;
+--error 22004
+SELECT error_on_null(NULL::int);
+--error 42804
+SELECT error_on_null(NULL);
+SELECT name, abbrev, utc_offset, is_dst FROM pg_timezone_names() WHERE name = 'UTC';
+SELECT round(pi()::numeric, 6) AS pi_approx, numrange(1.5, 3.5, '[)') AS nr;
+SELECT jsonb_path_query_array('[3,2,1]'::jsonb, '$[0,0,2]') AS dup_order;
+SELECT jsonb_path_query_array('[1,2.00,3]'::jsonb, '$[*] ? (@ >= $min)', '{"min":2}') AS var_scale;
+SELECT jsonb_path_query_array(target => '{"a":1}'::jsonb, path => 'strict $.b', silent => true) AS silent_named;
+--error 22P02
+SELECT jsonb_path_query_array('{"a":1}'::jsonb, 'strict $.b', '{}', false);
+SELECT '[1, 1, 2]'::jsonb @? '$[*] ? (@ == 1)' AS exists_ok,
+       '[1, 2]'::jsonb @@ '$[*] == 2' AS match_ok;
+DROP TABLE seed_run1, seed_run2;

@@ -1,0 +1,34 @@
+setseed
+
+setseed
+
+exact_match	small_scale	small_in_range	wide_in_range	named_in_range
+1	2	t	t	t
+setseed
+
+first_draw
+0.19726358498438978
+setseed
+
+setseed
+
+other_ok
+t
+after_rollback_and_other
+0.19726358498438978
+n_nulls	n_nonnulls
+2	3
+scalar_ok	row_ok
+42	(1,x)
+name	abbrev	utc_offset	is_dst
+UTC	UTC	00:00:00	f
+pi_approx	nr
+3.141593	[1.5,3.5)
+dup_order
+[3, 3, 1]
+var_scale
+[2.00, 3]
+silent_named
+[]
+exists_ok	match_ok
+t	t

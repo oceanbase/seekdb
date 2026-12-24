@@ -1,0 +1,26 @@
+routine_name	routine_type	data_type	routine_body	external_language	is_deterministic	security_type
+helper	FUNCTION	integer	SQL	SQL	NO	INVOKER
+next_seq	FUNCTION	bigint	SQL	SQL	NO	INVOKER
+record_item	PROCEDURE	NULL	SQL	SQL	NO	INVOKER
+sync_item	FUNCTION	void	SQL	SQL	NO	INVOKER
+routine_name	ordinal_position	parameter_mode	parameter_name	data_type	parameter_default
+helper	1	IN	a	integer	7
+record_item	1	IN	k	integer	NULL
+record_item	2	OUT	total	integer	NULL
+record_item	3	INOUT	delta	integer	NULL
+sync_item	1	IN	x	integer	NULL
+routine_name	table_name
+sync_item	items
+routine_name	table_name	column_name
+sync_item	items	id
+sync_item	items	val
+routine_name	sequence_name
+next_seq	seq
+caller	callee
+sync_item	helper
+excluded_routines
+0
+excluded_params
+0
+Warnings:
+NOTICE	00000	drop cascades to 6 other objects
