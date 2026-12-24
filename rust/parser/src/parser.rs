@@ -386,7 +386,7 @@ mod tests {
             "CREATE TABLE t(id INT ZEROFILL)", "CREATE TABLE t(id INT) ENGINE=InnoDB",
             "CREATE TABLE t(s TEXT CHARACTER SET utf8)", "ALTER TABLE t MODIFY x int",
             "ALTER TABLE t CHANGE x y int", "OPTIMIZE TABLE t", "RENAME TABLE t TO u",
-            "SELECT CONVERT('abc' USING utf8)", "SELECT 1 <=> 2", "VALUES ROW(1)", "SELECT 1 MINUS SELECT 2", "EXPLAIN EXTENDED SELECT 1",
+            "SELECT CONVERT('abc' USING utf8)", "VALUES ROW(1)", "SELECT 1 MINUS SELECT 2", "EXPLAIN EXTENDED SELECT 1",
             "PREPARE p FROM 'select 1'", "EXECUTE p USING @v", "KILL QUERY 42",
         ] {
             let error = parse(sql.as_bytes(), SqlMode::default(), ParseMode::Sql, bounds())
@@ -405,6 +405,10 @@ mod tests {
         assert_eq!(add, crate::BinaryOperator::Add);
         assert_eq!(left.span().end, 1);
         assert_eq!(right.binary_expression().unwrap().0, crate::BinaryOperator::Multiply);
+        // PostgreSQL looks up this operator by name during binding.
+        let parsed = parse_expression(b"1 <=> 2").unwrap();
+        let (schema, name, operands) = parsed.root().qualified_operator().unwrap();
+        assert_eq!((schema, name, operands.len()), ("", "<=>", 2));
         let failure = parse_expression(b"1 +").err().expect("missing right operand");
         assert_eq!(failure.kind, ParseErrorKind::Syntax);
         assert_eq!(failure.diagnostic.span.start, 3);

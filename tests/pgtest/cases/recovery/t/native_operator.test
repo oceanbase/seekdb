@@ -1,4 +1,6 @@
 --disable_query_log
+--error 42883
+SELECT 1 <=> 2;
 SELECT hashint2(-7::int2) AS h2, hashint4(-7) AS h4, hashint8(-7::int8) AS h8, hashint8extended(4294967296, -1) AS seeded;
 BEGIN;
 CREATE TYPE reading;
