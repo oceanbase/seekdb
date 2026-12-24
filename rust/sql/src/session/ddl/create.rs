@@ -102,13 +102,6 @@ impl Session {
                 table.target.name, vec![key.name.clone()], Vec::new(), columns.primary_name.take().as_deref().map(str::as_bytes),
             ));
         }
-        if table.foreign_server.is_some() && (!columns.serials.is_empty() || !columns.foreign_keys.is_empty()
-            || !columns.exclusions.is_empty() || !columns.indexes.is_empty()
-            || columns.columns.iter().any(|c| c.key_position != 0 || c.identity.is_some()))
-        {
-            return Err(sql_error::Diagnostic::error(sql_error::SqlState::FEATURE_NOT_SUPPORTED,
-                "foreign tables do not support indexes, identity or referential constraints").into());
-        }
         if columns.columns.iter().all(|c| c.key_position == 0) {
             columns
                 .columns
@@ -155,7 +148,6 @@ impl Session {
                 ddl.copy_expressions(copy,&mut expressions);
             }
             ddl.define_table(::ddl::CreateTable {
-                foreign_server: table.foreign_server,
                 name,
                 definition,
                 partition,

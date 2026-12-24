@@ -19,7 +19,6 @@ use catalog::{TableChange, TableName};
 /// The relation's own definition. Partition membership is supplied only
 /// after its owner has been locked and the bound has been validated.
 pub struct CreateTable<'a> {
-    pub foreign_server: Option<&'a str>,
     pub name: TableName<'a>,
     pub definition: catalog::TableDefinition<'a>,
     pub partition: Option<super::PartitionKey<'a>>,
@@ -54,7 +53,6 @@ impl<S: catalog_storage::SchemaChange> Ddl<'_, S> {
         definition: impl Into<catalog::TableDefinition<'d>>,
     ) -> error::Result<()> {
         self.define_table(CreateTable {
-            foreign_server: None,
             name: name.into(),
             definition: definition.into(),
             partition: None,
@@ -139,18 +137,13 @@ impl<S: catalog_storage::SchemaChange> Ddl<'_, S> {
         create: CreateTable<'_>,
         membership: Option<(&catalog::PartitionEdit, &catalog::partition::Bound)>,
     ) -> error::Result<Vec<String>> {
-        let CreateTable { name, definition, partition, expressions, foreign_server } = create;
+        let CreateTable { name, definition, partition, expressions } = create;
         catalog.reserve_constraints(
             expressions.checks.iter().filter_map(super::CheckChange::explicit_name),
         );
         let schema = definition.schema;
         let parent = partition.is_some();
-        let foreign = if let Some(server) = foreign_server {
-            if parent || membership.is_some() {
-                return Err(catalog::Error::UnsupportedConstraint.into());
-            }
-            Some(catalog.stage_foreign_table(name, definition, server)?)
-        } else if let Some(key) = partition {
+        if let Some(key) = partition {
             if definition.unlogged {
                 return Err(catalog::Error::UnsupportedConstraint.into());
             }
@@ -166,7 +159,6 @@ impl<S: catalog_storage::SchemaChange> Ddl<'_, S> {
                 Ok(catalog.stage_partition_key(&table, schema, key.strategy, keys)?)
             })?;
             self.populate_indexes(self.stage_partition_keys(name, definition.indexes)?)?;
-            None
         } else {
             let roots = catalog.new_relations(1 + definition.indexes.len())?;
             let tablets = roots.iter().map(catalog::NewRelation::tablet).collect::<Vec<_>>();
@@ -178,8 +170,7 @@ impl<S: catalog_storage::SchemaChange> Ddl<'_, S> {
                 catalog.stage_create_table(name, definition, &roots)?;
             }
             self.create_identities(name, schema)?;
-            None
-        };
+        }
 
         let mut merged = Vec::new();
         let inherited = membership.map(|(owner, _)| owner).filter(|owner| {
@@ -187,9 +178,7 @@ impl<S: catalog_storage::SchemaChange> Ddl<'_, S> {
         });
         if !expressions.is_empty() || inherited.is_some() {
             let mut table = self.with_catalog(|catalog| {
-                if let Some(table) = foreign {
-                    Ok(table)
-                } else if parent {
+                if parent {
                     Ok(catalog.lock_parent(name)?.binding_relation(schema)?.in_schema(name.schema))
                 } else {
                     Ok(catalog.table(name)?.binding_relation()?)
@@ -225,18 +214,6 @@ impl<S: catalog_storage::SchemaChange> Ddl<'_, S> {
 
     pub fn drop_table<'n>(&self, name: impl Into<TableName<'n>>) -> error::Result<()> {
         self.drop_tables(vec![name.into()], false, catalog::DropBehavior::Restrict, catalog::SearchPath::new(&[], "")).map(drop)
-    }
-
-    pub fn drop_foreign_tables(
-        &self, mut names: Vec<TableName<'_>>, behavior: catalog::DropBehavior, path: catalog::SearchPath<'_>,
-    ) -> error::Result<Vec<String>> {
-        names.sort_unstable_by_key(|name| (name.schema, name.table));
-        names.dedup_by_key(|name| (name.schema, name.table));
-        self.execute(|catalog| {
-            let roots = names.into_iter().map(|name| catalog.lock_foreign_table(name))
-                .collect::<Result<Vec<_>, _>>()?;
-            self.delete_with_notices(&catalog, &roots, behavior, &mut [], path)
-        })
     }
 
     pub fn drop_tables(

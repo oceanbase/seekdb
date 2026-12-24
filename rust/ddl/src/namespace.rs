@@ -103,19 +103,6 @@ impl<S: catalog_storage::SchemaChange> Ddl<'_, S> {
         })
     }
 
-    pub fn create_foreign_object(&self, name: &str, wrapper: Option<&str>) -> error::Result<()> {
-        self.execute(|catalog| Ok(catalog.create_foreign_object(name, wrapper)?))
-    }
-
-    pub fn drop_foreign_object(
-        &self, kind: catalog::ForeignObject, name: &str, behavior: catalog::DropBehavior, path: catalog::SearchPath<'_>,
-    ) -> error::Result<Option<Vec<String>>> {
-        self.execute(|catalog| {
-            let Some(root) = catalog.lock_foreign_object(kind, name)? else { return Ok(None) };
-            self.delete_with_notices(&catalog, &[root], behavior, &mut [], path).map(Some)
-        })
-    }
-
     pub fn create_role(&self, definition: catalog::RoleDefinition<'_>) -> error::Result<()> {
         self.catalog.lock_role_creation(&self.storage, self.actor, &definition)?;
         self.execute_cluster(|catalog| Ok(catalog.create_role(self.actor, definition)?))

@@ -50,7 +50,6 @@ pub(crate) enum TypeNameChange<'a> {
 }
 
 pub(crate) enum DropKind {
-    ForeignTable,
     Sequence,
     View,
     MaterializedView,
@@ -188,8 +187,6 @@ pub(crate) enum DdlStatement<'sql> {
         relations: Vec<TableReference<'sql>>,
         if_exists: bool,
     },
-    CreateForeignObject { name: &'sql str, wrapper: Option<&'sql str> },
-    DropForeignObject { kind: catalog::ForeignObject, name: &'sql str, if_exists: bool, behavior: DropBehavior },
     CreateExtension { name: &'sql str, schema: Option<&'sql str>, if_absent: bool },
     DropExtension { name: &'sql str, if_exists: bool, behavior: DropBehavior },
     CreateIndex(CreateIndex<'sql>),
@@ -500,7 +497,6 @@ pub(crate) fn prepare_ddl<'a>(
                 DdlStatement::CreateDomain(target, &elements[0], &elements[1..])
             } else if node.kind() == NodeKind::CreateComposite {
                 DdlStatement::CreateComposite(CreateTable {
-                    foreign_server: None,
                     on_commit: parser::OnCommit::Default,
                     storage: Vec::new(),
                     inherits: Vec::new(),
@@ -722,7 +718,7 @@ pub(crate) fn prepare_ddl<'a>(
                     } else if view {
                         DropKind::View
                     } else if node.drop_foreign_table() {
-                        DropKind::ForeignTable
+                        return Err(sql_error::unsupported());
                     } else {
                         DropKind::Table
                     },
@@ -739,16 +735,8 @@ pub(crate) fn prepare_ddl<'a>(
                 if_exists,
             }
         }
-        NodeKind::CreateForeignDataWrapper | NodeKind::CreateServer => DdlStatement::CreateForeignObject {
-            name: std::str::from_utf8(node.as_text())?,
-            wrapper: node.server_wrapper().map(std::str::from_utf8).transpose()?,
-        },
-        NodeKind::DropForeignDataWrapper | NodeKind::DropServer => DdlStatement::DropForeignObject {
-            kind: if node.kind() == NodeKind::DropServer { catalog::ForeignObject::Server } else { catalog::ForeignObject::Wrapper },
-            name: std::str::from_utf8(node.as_text())?,
-            if_exists: node.drop_foreign_if_exists(),
-            behavior: drop_behavior(node),
-        },
+        NodeKind::CreateForeignDataWrapper | NodeKind::CreateServer
+        | NodeKind::DropForeignDataWrapper | NodeKind::DropServer => return Err(sql_error::unsupported()),
         NodeKind::CreateExtension | NodeKind::DropExtension => {
             let (optional, schema) = node.extension_options().ok_or_else(sql_error::syntax)?;
             let name = std::str::from_utf8(node.as_text())?;

@@ -1195,10 +1195,9 @@ impl Session {
                 "ALTER TYPE"
             }
             CreateTable(table) => {
-                let foreign = table.foreign_server.is_some();
                 self.create_table(ddl, tx, table, notices, None)?;
                 register_action(pending)?;
-                if foreign { "CREATE FOREIGN TABLE" } else { "CREATE TABLE" }
+                "CREATE TABLE"
             }
             ClusterTable(table, index) => {
                 ddl.cluster_table(self.lookup_name(tx, table)?, index)?;
@@ -1266,24 +1265,6 @@ impl Session {
                 self.alter_table(ddl, table, actions, notices, settings)?;
                 if index { "ALTER INDEX" } else if view { "ALTER VIEW" } else { "ALTER TABLE" }
             }
-            CreateForeignObject { name, wrapper } => {
-                ddl.create_foreign_object(name, wrapper)?;
-                if wrapper.is_some() { "CREATE SERVER" } else { "CREATE FOREIGN DATA WRAPPER" }
-            }
-            DropForeignObject { kind, name, if_exists, behavior } => {
-                if let Some(objects) = ddl.drop_foreign_object(kind, name, behavior, self.search_path())? {
-                    report_dropped(objects, notices);
-                } else if if_exists {
-                    notices.push((sql_error::SqlState::UNDEFINED_OBJECT,
-                        format!(r#"{} "{name}" does not exist, skipping"#, kind.label())));
-                } else {
-                    return Err(catalog::Error::MissingMember(kind.label(), name.into()).into());
-                }
-                match kind {
-                    catalog::ForeignObject::Server => "DROP SERVER",
-                    catalog::ForeignObject::Wrapper => "DROP FOREIGN DATA WRAPPER",
-                }
-            }
             CreateExtension { name, schema, if_absent } => {
                 let access = self.access_for(Some(tx), None)?;
                 extension::create(ddl, access.resolver()?, notices, name, schema, if_absent)?;
@@ -1345,7 +1326,6 @@ impl Session {
                         ("schema", name.schema, SqlState::INVALID_SCHEMA_NAME)
                     } else {
                         match kind {
-                            DropKind::ForeignTable => ("foreign table", name.table, SqlState::UNDEFINED_TABLE),
                             DropKind::Table => ("table", name.table, SqlState::UNDEFINED_TABLE),
                             DropKind::MaterializedView => ("materialized view", name.table, SqlState::UNDEFINED_TABLE),
                             DropKind::View => ("view", name.table, SqlState::UNDEFINED_TABLE),
@@ -1367,10 +1347,6 @@ impl Session {
                     DropKind::View => {
                         report_dropped(ddl.drop_views(names, if_exists, behavior, self.search_path())?, notices);
                         "DROP VIEW"
-                    }
-                    DropKind::ForeignTable => {
-                        report_dropped(ddl.drop_foreign_tables(names, behavior, self.search_path())?, notices);
-                        "DROP FOREIGN TABLE"
                     }
                     DropKind::Table => {
                         report_dropped(ddl.drop_tables(names, if_exists, behavior, self.search_path())?, notices);
