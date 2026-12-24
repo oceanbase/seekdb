@@ -343,8 +343,10 @@ impl AggregateInfo {
                 Ok(AggregateState::Scalar(result))
             }
             Program::Ranges => {
-                let AggregateState::Ranges(mut acc)=state else{return Err(FunctionError::InvalidRow)};
-                acc.push(value.ok_or(FunctionError::MissingInput)?)?;
+                let AggregateState::Ranges(mut acc) = state else {
+                    return Err(FunctionError::InvalidRow);
+                };
+                acc.push(value.ok_or(FunctionError::MissingInput)?, context)?;
                 Ok(AggregateState::Ranges(acc))
             }
             Program::CountPair => change_count(state, 1),

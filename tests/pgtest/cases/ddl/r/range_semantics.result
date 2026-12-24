@@ -27,3 +27,7 @@ at_end
 f
 has_eight
 t
+combined	shared
+{["(1,2)","(3,4)")}	["(1,10)","(2,1)")
+combined	shared
+{["(1,2)","(3,4)"),["(5,6)","(7,8)")}	empty

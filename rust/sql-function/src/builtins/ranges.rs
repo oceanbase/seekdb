@@ -333,8 +333,23 @@ pub fn range_input(
     }
 }
 
-fn stored(oid: Oid, subtype: Oid, multi: bool, input: &str) -> Result<Vec<Range<Endpoint>>> {
-    if !subtype.is_builtin() {
+// Resolve user-defined subtypes in the current execution snapshot. Never
+// retain a catalog handle or session in a prepared aggregate.
+fn base_subtype(context: Option<&FunctionContext<'_>>, subtype: Oid) -> Result<Oid> {
+    if subtype.is_builtin() {
+        return Ok(subtype);
+    }
+    context.ok_or(Error::MissingInput)?.services.range_base_type(subtype)
+}
+
+fn stored(
+    context: Option<&FunctionContext<'_>>,
+    oid: Oid,
+    subtype: Oid,
+    multi: bool,
+    input: &str,
+) -> Result<Vec<Range<Endpoint>>> {
+    if !subtype.is_builtin() && context.is_none() {
         return Err(Error::TypeMismatch);
     }
     let spans = if multi {
@@ -345,7 +360,7 @@ fn stored(oid: Oid, subtype: Oid, multi: bool, input: &str) -> Result<Vec<Range<
     spans
         .into_iter()
         .filter(|s| !s.is_empty())
-        .map(|r| typed(None, oid, subtype, r))
+        .map(|r| typed(context, oid, subtype, r))
         .collect()
 }
 
@@ -362,6 +377,7 @@ pub(super) fn range_compare(
         .ok_or(Error::TypeMismatch)?;
     let spans = |raw: &[u8]| {
         stored(
+            None,
             family.map_or(oid, |f| f.range),
             subtype,
             oid.is_multirange() || raw.first() == Some(&b'{'),
@@ -393,8 +409,8 @@ pub fn range_rows(ty: &sql_types::SqlType, args: &[ScalarValue]) -> Result<crate
         .map(|f| f.subtype)
         .or_else(|| ty.range_subtype())
         .ok_or(Error::TypeMismatch)?;
-    let a = stored(oid, subtype, multi, input)?;
-    let b = stored(oid, subtype, multi, raw(1)?)?;
+    let a = stored(None, oid, subtype, multi, input)?;
+    let b = stored(None, oid, subtype, multi, raw(1)?)?;
     let pieces = b.iter().fold(a, |v, cut| {
         v.iter().flat_map(|r| r.subtract(cut)).collect::<Vec<_>>()
     });
@@ -441,9 +457,14 @@ impl Accumulator {
             bytes: 0,
         })
     }
-    pub(super) fn push(&mut self, value: &ScalarValue) -> Result<()> {
+    pub(super) fn push(
+        &mut self,
+        value: &ScalarValue,
+        context: Option<&FunctionContext<'_>>,
+    ) -> Result<()> {
         let raw = value.as_bytes()?.ok_or(Error::TypeMismatch)?;
-        let spans = stored(self.oid, self.subtype, self.multi, postgres_utf8(raw)?)?;
+        let subtype = base_subtype(context, self.subtype)?;
+        let spans = stored(context, self.oid, subtype, self.multi, postgres_utf8(raw)?)?;
         if let Some(current) = &mut self.spans {
             if self.intersection {
                 *current = operators::intersections(current, &spans);
@@ -543,6 +564,48 @@ mod tests {
             assert!(a < b, "{ty:?}");
             assert!(b > a, "{ty:?}");
         }
+    }
+
+    #[test]
+    fn composite_range_aggregates_use_the_statement_descriptor() {
+        use sql_types::postgres::builtins::procedure::{RANGE_AGG_TRANSFN, RANGE_INTERSECT_AGG_TRANSFN};
+        use sql_types::SqlType;
+
+        const PAIR: Oid = Oid(20001);
+        struct Catalog;
+        impl crate::ExecutionServices for Catalog {
+            fn composite_types(&self, oid: Oid) -> Result<Vec<SqlType>> {
+                assert_eq!(oid, PAIR);
+                Ok(vec![Oid::INT4.sql_type(), Oid::INT4.sql_type()])
+            }
+            fn creation_namespace(&self) -> Result<Option<&str>> {
+                unreachable!()
+            }
+            fn client_is_blocked_by(&self, _: u32, _: &[u32]) -> Result<bool> {
+                unreachable!()
+            }
+            fn procedure_label(&self, _: Oid) -> Result<std::borrow::Cow<'_, str>> {
+                unreachable!()
+            }
+        }
+
+        let ty = SqlType::range(Oid(20002), PAIR).unwrap();
+        crate::with_standalone_context(|ctx| {
+            let context = FunctionContext { services: &Catalog, ..ctx };
+            for (transition, expected) in [
+                (RANGE_AGG_TRANSFN, r#"{["(1,2)","(3,4)")}"#),
+                (RANGE_INTERSECT_AGG_TRANSFN, r#"["(1,10)","(2,1)")"#),
+            ] {
+                let mut state = Accumulator::new(transition, &ty).unwrap();
+                // The second attribute must compare numerically, not lexicographically.
+                for raw in [r#"["(1,10)","(3,4)")"#, r#"["(1,2)","(2,1)")"#] {
+                    let value = crate::builtins::cast::text(raw.to_owned());
+                    state.push(&value, Some(&context)).unwrap();
+                }
+                let result = state.finish().unwrap();
+                assert_eq!(result.as_bytes().unwrap(), Some(expected.as_bytes()));
+            }
+        });
     }
 
     #[test]

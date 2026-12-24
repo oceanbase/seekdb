@@ -31,17 +31,7 @@ fn decode(call: &FunctionCall<'_>, i: usize, kind: Oid, subtype: Oid) -> Result<
             upper: Included(x),
         }]);
     }
-    let raw = call.text(i)?;
-    let spans = if kind == Oid::ANY_MULTIRANGE {
-        parse_multirange(&raw).map_err(malformed)?
-    } else {
-        vec![parse_range(&raw).map_err(malformed)?]
-    };
-    spans
-        .into_iter()
-        .filter(|s| !s.is_empty())
-        .map(|s| typed(context, range, subtype, s))
-        .collect()
+    stored(context, range, subtype, kind == Oid::ANY_MULTIRANGE, &call.text(i)?)
 }
 
 fn hull(spans: &[Span]) -> Span {
@@ -150,6 +140,7 @@ impl RangeProbe {
     fn decode(ty: Oid, value: &ScalarValue) -> Result<Spans> {
         let raw = postgres_utf8(value.as_bytes()?.ok_or(Error::InvalidText)?)?;
         stored(
+            None,
             ty,
             ty.range_family().ok_or(Error::TypeMismatch)?.subtype,
             false,
@@ -316,11 +307,7 @@ pub(crate) fn range_op(call: &FunctionCall<'_>) -> Result<ScalarValue> {
         .map(|f| f.subtype)
         .or_else(|| ty.range_subtype())
         .ok_or(Error::TypeMismatch)?;
-    let subtype = if subtype.is_builtin() {
-        subtype
-    } else {
-        call.context().services.range_base_type(subtype)?
-    };
+    let subtype = base_subtype(Some(call.context()), subtype)?;
     let a = decode(call, 0, args[0], subtype)?;
     if args.len() == 1 {
         return access(call, oid, &a);
