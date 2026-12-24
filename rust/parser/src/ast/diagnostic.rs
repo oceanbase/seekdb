@@ -14,7 +14,7 @@
 
 #[derive(Clone, Copy, Default, Eq, PartialEq)]
 pub struct SqlMode {
-    pub plpgsql: bool,
+    pub loop_terminates_query: bool,
     pub no_backslash_escapes: bool,
 }
 

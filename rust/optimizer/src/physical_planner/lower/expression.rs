@@ -590,7 +590,7 @@ impl<'a> Lowering<'a> {
                     });
                 }
                 PhysicalExprKind::SqlCall {
-                    function: def.oid, plpgsql: def.language.is_procedural(),
+                    function: def.oid, procedural: def.language.is_procedural(),
                     arguments,
                     body: Lowering::new(&ids).expression(&body)?,
                     assertions: def.assertions.iter().map(|check| {

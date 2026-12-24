@@ -66,8 +66,10 @@ impl Language for Handler {
     /// A projected expression can fail outside an interpreter frame. Recover its
     /// source location only for that diagnostic, using the language's own parser.
     fn return_context(&self, signature: &str, source: &[u8]) -> Option<String> {
-        let program = parser::anonymous_block(source, parser::StackBounds::with_remaining(1024 * 1024))?;
-        let parser::BlockStatement::Return { offset, .. } = program.last()? else { return None };
+        let program = syntax::parse(source).ok()?;
+        let syntax::BlockStatement {
+            offset, action: syntax::BlockAction::Return(_), ..
+        } = program.body.last()? else { return None };
         let line = 1 + source.get(..*offset)?.iter().filter(|&&b| b == b'\n').count();
         Some(self.context(signature, line, "RETURN"))
     }

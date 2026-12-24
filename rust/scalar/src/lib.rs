@@ -652,7 +652,7 @@ pub enum PhysicalExprKind<T = Arc<PhysicalExpr>> {
     /// The body has its own input slots and projection scope. Only the
     /// arguments are children in the caller's expression tree.
     SqlCall {
-        function: Oid, plpgsql: bool,
+        function: Oid, procedural: bool,
         arguments: Vec<T>, body: Arc<PhysicalExpr>, returns_set: bool,
         strict: bool, assertions: Vec<FunctionAssertion>, notices: Vec<FunctionNotice>,
     },
@@ -795,8 +795,8 @@ impl<T> PhysicalExprKind<T> {
             Self::ArrayComparison { input, array, function, all } => PhysicalExprKind::ArrayComparison {
                 input: map(input)?, array: map(array)?, function, all,
             },
-            Self::SqlCall { arguments, body, returns_set, strict, assertions, notices, function, plpgsql } => PhysicalExprKind::SqlCall {
-                function, plpgsql,
+            Self::SqlCall { arguments, body, returns_set, strict, assertions, notices, function, procedural } => PhysicalExprKind::SqlCall {
+                function, procedural,
                 arguments: arguments.into_iter().map(&mut map).collect::<Result<_, _>>()?,
                 body, returns_set, strict, assertions, notices,
             },
@@ -1542,7 +1542,7 @@ impl PhysicalExpr {
                 }
                 Ok(result.into())
             }
-            PhysicalExprKind::SqlCall { arguments, body, strict, assertions, notices, function, plpgsql, .. } => {
+            PhysicalExprKind::SqlCall { arguments, body, strict, assertions, notices, function, procedural, .. } => {
                 let inputs = arguments.iter().map(child).collect::<Result<Vec<_>, _>>()?;
                 if *strict && inputs.iter().any(|v| v.is_null()) {
                     return Ok(ScalarValue::NULL);
@@ -1556,7 +1556,7 @@ impl PhysicalExpr {
                     }
                 }
                 body.evaluate_with_context(&inputs, context).map_err(|error| {
-                    if !*plpgsql || matches!(error, Error::Interrupted(_)) { return error; }
+                    if !*procedural || matches!(error, Error::Interrupted(_)) { return error; }
                     let Some(site) = context.functions.services.pl_return_context(*function)
                         else { return error };
                     let mut report = diagnostic::diagnostic(error);

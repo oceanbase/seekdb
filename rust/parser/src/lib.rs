@@ -72,8 +72,7 @@ pub use ddl::{
 };
 pub use diagnostic::ParseFailure;
 pub use grammar::{
-    language_installation, routine_commands, RoutineCommand, anonymous_block, block_row_query, postgres_object_name, postgres_type_name, record_body, scalar_body,
-    BlockStatement, BlockTarget, PostgresTypeName, RaiseLevel, RecordBody, ScalarBody,
+    language_installation, routine_commands, RoutineCommand, postgres_object_name, postgres_type_name, PostgresTypeName,
 };
 pub use prefix::single_command;
 pub use lex::{

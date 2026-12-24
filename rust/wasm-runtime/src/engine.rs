@@ -47,6 +47,7 @@ impl Engines {
             config
                 .async_support(asynchronous)
                 .wasm_component_model(true)
+                .max_wasm_stack(512 << 10)
                 .consume_fuel(true);
             if cfg!(debug_assertions) && asynchronous {
                 config.cranelift_opt_level(wasmtime::OptLevel::None);

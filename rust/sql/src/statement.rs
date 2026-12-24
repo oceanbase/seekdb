@@ -91,7 +91,7 @@ pub(crate) fn parse_postgres(sql: &[u8], bounds: StackBounds, settings: CompileS
 }
 
 pub(crate) fn postgres_mode(settings: CompileSettings) -> parser::SqlMode {
-    parser::SqlMode { plpgsql: false, no_backslash_escapes: settings.standard_conforming_strings }
+    parser::SqlMode { loop_terminates_query: false, no_backslash_escapes: settings.standard_conforming_strings }
 }
 
 pub(crate) fn parse_stored_expression(sql: &str, settings: CompileSettings) -> error::Result<Parsed> {

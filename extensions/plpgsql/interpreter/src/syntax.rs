@@ -32,7 +32,7 @@ const RAISE_ASSIGNMENT: &str = r#"syntax error, expected "=""#;
 fn context(bounds: StackBounds) -> Context {
     Context::new(
         SqlMode {
-            plpgsql: true,
+            loop_terminates_query: true,
             no_backslash_escapes: true,
             ..SqlMode::default()
         },
