@@ -744,9 +744,12 @@ impl<
                 if state.inner.is_none() {
                     use inner::{Prepared, Suspended};
                     state.inner = Some(
-                        if !reader.cacheable(table)
-                            || (matches!(method, JoinMethod::NestedLoop { .. })
-                                && condition.reuse == physical_plan::InnerReuse::Scan)
+                        if !reader.cacheable(table) {
+                            // An empty outer input never opens the first live probe.
+                            reader.validate(table)?;
+                            Suspended::Rescan
+                        } else if matches!(method, JoinMethod::NestedLoop { .. })
+                            && condition.reuse == physical_plan::InnerReuse::Scan
                         {
                             Suspended::Rescan
                         } else {

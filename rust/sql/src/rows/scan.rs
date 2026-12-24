@@ -171,6 +171,11 @@ impl Access<'_> {
             });
         }
         if let ScanSource::Virtual(source) = version.source {
+            // A join can prepare its inner table without ever probing it.
+            // Reject TOAST here, checking privileges before reporting unsupported.
+            if source == VirtualSource::Toast {
+                self.virtual_rows(source, version.version.oid)?;
+            }
             return Ok(BaseRead::Virtual {
                 layout: crate::system_view::layout(source.fields()),
                 source, oid: version.version.oid, replay: CatalogReplay::default(),
@@ -719,10 +724,9 @@ impl ScanReader for Access<'_> {
     }
 
     fn validate(&self, table: &BindingId) -> error::Result<()> {
-        // LIMIT 0 skips scan(), but sequence permissions and TOAST access
-        // restrictions still apply even when no rows are requested.
+        // LIMIT 0 skips the live sequence read that checks SELECT privileges.
         match table.source {
-            ScanSource::Virtual(source @ (VirtualSource::Sequence | VirtualSource::Toast)) => {
+            ScanSource::Virtual(source @ VirtualSource::Sequence) => {
                 self.virtual_rows(source, table.version.oid).map(drop)
             }
             _ => self.prepare(table).map(drop),
