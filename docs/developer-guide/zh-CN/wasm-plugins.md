@@ -73,6 +73,35 @@ python3 tests/pgtest/wasm_bench.py target/release/seekdb
 
 上面使用默认输出目录。需安装 wasm32-wasip2 和 psql。标准构建只附带 plpgsql。测试脚本额外构建 math。最小部署的无插件场景使用独立空插件目录启动，随后动态补包。显式设置 SEEKDB_PLUGIN_DIR 时它优先于可执行文件旁的 plugins。
 
+## 逐行调用和过程循环的 Release 对照
+
+构建脚本对 Rust Guest 使用 `opt-level=3`、`lto=fat`、`codegen-units=1` 并移除调试符号。对照时为每个 Server 分别准备相邻的 `plugins/plpgsql` 目录。可以只指定当前版本，也可以加入原生版本和先前的 Wasm 版本。
+
+```bash
+python3 tests/pgtest/wasm_bench.py target/release/seekdb --calls --rounds 6 \
+  --native "$NATIVE_SERVER" --previous "$PREVIOUS_WASM_SERVER"
+```
+
+每个版本使用独立数据目录，先安装、预热和校验结果，再轮换执行顺序。脚本输出每轮的 psql 查询耗时和 Linux 服务进程 CPU 时间，以及两者的中位数。CPU 时间含后台任务，精度受系统时钟节拍限制。共享机器上的调度等待会影响查询耗时。
+
+| 场景 | 计算内容 | 校验结果 |
+|---|---|---:|
+| rows1000 | 对 1 至 1000 逐行调用加一函数后求和 | 501500 |
+| loop1000 | 一次标量调用，FOR 循环累加 1 至 1000 | 500500 |
+| loop10000 | 一次集合函数调用，FOR 循环累加 1 至 10000，最后仅返回一行 | 50005000 |
+
+标量调用和集合调用使用不同的 fuel 预算。两种构建下，普通标量累加 10000 次都会耗尽默认 fuel。长循环单独采用集合函数，比较时始终保持相同签名和预算。
+
+在 Linux x86_64、Rust 1.100.0、Wasmtime 48.0.12 下，固定 `18a96df7e1` 的 Release Server，只换用不同编译参数的插件。下表为六轮中位数，单位为毫秒。
+
+| 场景 | 原构建 CPU | 速度优先 CPU | 原构建查询耗时 | 速度优先查询耗时 |
+|---|---:|---:|---:|---:|
+| rows1000 | 690 | 630 | 1032 | 983 |
+| loop1000 | 240 | 210 | 304 | 363 |
+| loop10000 | 2395 | 2020 | 4107 | 2480 |
+
+插件从 2,264,414 增至 2,809,581 字节。三项 CPU 中位数均下降，短循环查询耗时中位数上升。另一次低争用逐行对照中，16 次查询的耗时中位数从 570.45 降至 507.46 毫秒。编译参数不改变 SPI、调用隔离或函数执行语义。
+
 ## 批传输版本的 Release 测量方法
 
 Linux x86_64，Rust 1.100.0，Wasmtime 38.0.4，Server 使用 release，组件使用 release、opt-level=s 和 strip。先在 `40697f55e8` 保存二进制和插件，再修改运行时。复测时使用同一台机器、同一脚本、各自的独立新数据目录。脚本用 psql 计时并断言结果。安装和重启各取一次，其余 SQL 每组在同一连接执行五次取中位数。首次安装包含编译、校验和目录写入。重启指标从 Server 就绪后发出第一条函数调用算起，不包含进程启动。RSS 取整个 Server 进程的 VmHWM。

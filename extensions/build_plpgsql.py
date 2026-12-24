@@ -10,7 +10,9 @@ HERE = Path(__file__).resolve().parent
 
 def install(root, offline=False, with_math=False):
     target = Path(os.environ.get("WASM_GUEST_TARGET_DIR", HERE / "target")).resolve()
-    env = dict(os.environ, CARGO_PROFILE_RELEASE_OPT_LEVEL="s", CARGO_PROFILE_RELEASE_STRIP="true")
+    env = dict(os.environ, CARGO_PROFILE_RELEASE_OPT_LEVEL="3",
+               CARGO_PROFILE_RELEASE_LTO="fat", CARGO_PROFILE_RELEASE_CODEGEN_UNITS="1",
+               CARGO_PROFILE_RELEASE_STRIP="true")
     for key in ("CARGO_BUILD_BUILD_DIR", "CARGO_ENCODED_RUSTFLAGS", "RUSTFLAGS"):
         env.pop(key, None)
     command = ["cargo", "build", "--locked", "--release", "--target", "wasm32-wasip2",
