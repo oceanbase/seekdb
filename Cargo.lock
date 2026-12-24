@@ -1419,7 +1419,6 @@ dependencies = [
  "error",
  "json",
  "pg_interval",
- "regex",
  "sql-error",
  "sql-function",
  "sql-types",

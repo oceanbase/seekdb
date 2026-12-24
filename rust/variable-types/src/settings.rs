@@ -682,11 +682,15 @@ impl Kind {
 }
 
 #[derive(Clone, Default)]
-pub struct Settings(BTreeMap<Key, Value>);
+pub struct Settings(Box<[Option<Value>]>);
 
 impl Settings {
-    pub(crate) fn from_values(values: BTreeMap<Key, Value>) -> Self {
-        Self(values)
+    pub(crate) fn from_values(values: &BTreeMap<Key, Value>) -> Self {
+        let mut settings = Self::default();
+        for (&key, value) in values {
+            settings.set(key, value.clone());
+        }
+        settings
     }
 
     pub fn get(&self, key: Key) -> &Value {
@@ -694,7 +698,7 @@ impl Settings {
     }
 
     pub(crate) fn find(&self, key: Key) -> Option<&Value> {
-        self.0.get(&key)
+        self.0.get(key as usize)?.as_ref()
     }
 
     pub fn boolean(&self, key: Key) -> bool {
@@ -738,7 +742,12 @@ impl Settings {
     }
 
     pub(crate) fn set(&mut self, key: Key, value: Value) {
-        self.0.insert(key, value);
+        // Only the shared effective snapshot uses a dense array. Keep the
+        // default snapshot allocation-free and session overrides sparse.
+        if self.0.is_empty() {
+            self.0 = vec![None; CATALOG.len()].into_boxed_slice();
+        }
+        self.0[key as usize] = Some(value);
     }
 }
 

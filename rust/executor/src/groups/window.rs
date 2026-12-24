@@ -15,10 +15,11 @@
 //! Positional windows share one sorted partition. Evaluate output slots only
 //! when pulled, so a LIMIT does not evaluate later rows' offsets.
 use super::{
-    group_keys, row_bytes, same_group, Error, InputSlot, MemoryBudget, MemoryLimit, Pull,
+    group_keys, row_bytes, same_group, Error, GroupError, InputSlot, MemoryBudget, MemoryLimit, Pull,
     RowLayout, Run, ScalarValue, SortKey,
 };
-use crate::plan::{WindowInput, WindowValue};
+use crate::memory::Reservation;
+use crate::plan::{BoundSortKey, WindowInput, WindowValue};
 use sql_error::{Diagnostic, SqlState};
 
 mod frame;
@@ -64,6 +65,23 @@ impl NonNulls {
                 self.0.push((*slot, Vec::new()));
             }
         }
+    }
+
+    fn rebuild(
+        &mut self, rows: &[Row], eval: scalar::EvalContext<'_>, memory: &mut Reservation,
+    ) -> Result<(), GroupError> {
+        memory.resize(0)?;
+        for (slot, positions) in &mut self.0 {
+            positions.clear();
+            for (index, row) in rows.iter().enumerate() {
+                eval.check_iteration(index)?;
+                if !row.get(slot.0).ok_or(Error::MissingInput)?.is_null() {
+                    memory.grow(size_of::<usize>())?;
+                    positions.push(index);
+                }
+            }
+        }
+        Ok(())
     }
 
     fn positions(&self, input: &WindowInput) -> Result<Option<&[usize]>, Error> {
@@ -122,6 +140,21 @@ impl WindowInput {
 }
 
 impl Position {
+    fn start_peer_group(
+        &mut self, rows: &[Row], peers: &[SortKey], bound: &[BoundSortKey<'_>], memory: &mut Reservation,
+    ) -> Result<(), GroupError> {
+        self.peer_start = self.row;
+        self.dense_rank += 1;
+        let key = group_keys(&rows[self.row], peers)?;
+        memory.resize(row_bytes(&key))?;
+        self.peer_end += 1;
+        while self.peer_end < rows.len() && same_group(&key, &rows[self.peer_end], bound)? {
+            self.peer_end += 1;
+        }
+        memory.resize(0)?;
+        Ok(())
+    }
+
     fn evaluate(
         &self,
         rows: &[Row],
@@ -360,17 +393,7 @@ pub(crate) fn window_rows<E: From<Error> + From<MemoryLimit>>(
                 rows.push(pending.next().unwrap());
             }
             key_memory.resize(0)?;
-            index_memory.resize(0)?;
-            for (slot, positions) in &mut non_nulls.0 {
-                positions.clear();
-                for (index, row) in rows.iter().enumerate() {
-                    eval.check_iteration(index)?;
-                    if !row.get(slot.0).ok_or(Error::MissingInput)?.is_null() {
-                        index_memory.grow(size_of::<usize>())?;
-                        positions.push(index);
-                    }
-                }
-            }
+            non_nulls.rebuild(&rows, eval, &mut index_memory).map_err(GroupError::into_operator::<E>)?;
         }
         if rows.is_empty() {
             return Ok(None);
@@ -404,17 +427,8 @@ pub(crate) fn window_rows<E: From<Error> + From<MemoryLimit>>(
                 continue;
             }
             if position.row == position.peer_end {
-                position.peer_start = position.row;
-                position.dense_rank += 1;
-                let key = group_keys(&rows[position.row], peers)?;
-                key_memory.resize(row_bytes(&key))?;
-                position.peer_end += 1;
-                while position.peer_end < rows.len()
-                    && same_group(&key, &rows[position.peer_end], &bound_peers)?
-                {
-                    position.peer_end += 1;
-                }
-                key_memory.resize(0)?;
+                position.start_peer_group(&rows, peers, &bound_peers, &mut key_memory)
+                    .map_err(GroupError::into_operator::<E>)?;
             }
             let mut row = rows[position.row].clone();
             let selected = if let Some(frame) = frame {
@@ -493,14 +507,14 @@ pub(crate) fn window_rows<E: From<Error> + From<MemoryLimit>>(
                     if index.is_multiple_of(1024) {
                         check()?;
                     }
-                    group.advance_except::<E>(
+                    group.advance_except(
                         &rows[index],
                         &frame.expressions,
                         layout,
                         eval,
                         &mut state_memory,
                         if index < overlap_end { &retained } else { &[] },
-                    )?;
+                    ).map_err(GroupError::into_operator::<E>)?;
                 }
                 let values = group.window_result(&frame.expressions, eval)?;
                 for (slot, value) in frame.outputs.iter().zip(values) {

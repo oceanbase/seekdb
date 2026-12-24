@@ -297,7 +297,7 @@ impl CatalogEdit<'_> {
             let rel = read.require::<Class>(parent.tgrelid)?;
             return Err(Error::RenameChildTrigger(name.into(), class.relname, rel.relname));
         }
-        self.visit_trigger_tree(&class, &current, ObjectLockMode::AccessExclusive, |owner, old| {
+        self.visit_trigger_tree(&class, &current, ObjectLockMode::AccessExclusive, &|owner, old| {
             if self.find_trigger(owner, dest)?.is_some() {
                 return Err(Error::TriggerExists(dest.into(), owner.relname.clone()));
             }
@@ -335,7 +335,7 @@ impl CatalogEdit<'_> {
             if change.only || current.tgtype & 1 == 0 {
                 apply(&class, &current)?;
             } else {
-                self.visit_trigger_tree(&class, &current, ObjectLockMode::ShareRowExclusive, apply)?;
+                self.visit_trigger_tree(&class, &current, ObjectLockMode::ShareRowExclusive, &apply)?;
             }
         }
         if let Some(name) = change.name.filter(|_| !found) {

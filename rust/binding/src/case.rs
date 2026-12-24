@@ -70,7 +70,7 @@ impl<'sql> CaseInput<'sql> {
         scope: &Namespace<'_, 'sql>,
         context: BindingContext<'_>,
         location: ColumnScope,
-        catalog: &impl BindingCatalog,
+        catalog: &dyn BindingCatalog,
     ) -> error::Result<Option<Expr>> {
         let bind = |input: &OperandInput<'sql>| {
             input

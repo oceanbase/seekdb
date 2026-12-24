@@ -115,7 +115,7 @@ impl WriteTarget<'_> {
     fn finish(
         &self,
         bound: Option<BoundStatement<'_>>,
-        catalog: &impl CatalogSnapshot,
+        catalog: &dyn CatalogSnapshot,
     ) -> error::Result<Option<BoundWrite>> {
         let Some(bound) = bound else { return Ok(None) };
         let filter = |filter: Option<Vec<Predicate>>| match filter {

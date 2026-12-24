@@ -157,7 +157,7 @@ pub(super) fn probes<C: PlanCatalog>(
         }
         // Put a direct scan column first in a pushed-down restriction.
         // Only commute equal-typed integer equality, leaving ON order intact.
-        let mut expr = test.kind().clone();
+        let (mut expr, result_type) = test.into_parts();
         if let Kind::Call { arguments, .. } = &mut expr {
             if arguments[0].input_slot().is_some_and(|s| s.0 < width)
                 && arguments[0].result_type() == arguments[1].result_type()
@@ -165,7 +165,7 @@ pub(super) fn probes<C: PlanCatalog>(
                 arguments.swap(0, 1);
             }
         }
-        let Ok(test) = PhysicalExpr::try_new(expr, test.result_type().clone()) else {
+        let Ok(test) = PhysicalExpr::try_new(expr, result_type) else {
             return Ok(false);
         };
         tests.insert(0, test);

@@ -81,7 +81,7 @@ pub(crate) trait BindPredicate: Sized {
     ) -> Option<Self>;
     fn null_test(
         operand: Expr, negated: bool, location: ColumnScope, scope: &Namespace<'_, '_>,
-        sql_auto_is_null: bool, catalog: &impl crate::BindingCatalog,
+        sql_auto_is_null: bool, catalog: &dyn crate::BindingCatalog,
     ) -> error::Result<Self>;
 }
 
@@ -120,7 +120,7 @@ impl BindPredicate for Predicate {
 
     fn null_test(
         operand: Expr, negated: bool, location: ColumnScope, scope: &Namespace<'_, '_>,
-        sql_auto_is_null: bool, catalog: &impl crate::BindingCatalog,
+        sql_auto_is_null: bool, catalog: &dyn crate::BindingCatalog,
     ) -> error::Result<Self> {
         let column = match &operand {
             Expr::Column(ColumnRef::Column(reference)) if location == ColumnScope::Where && !negated => {
@@ -337,7 +337,7 @@ impl<'sql> PredicateInput<'sql> {
         scope: &Namespace<'_, 'sql>,
         context: BindingContext<'_>,
         location: ColumnScope,
-        parameters: &impl crate::BindingCatalog,
+        parameters: &dyn crate::BindingCatalog,
     ) -> error::Result<Option<Predicate>> {
         macro_rules! bind {
             ($expr:expr) => {
@@ -777,7 +777,7 @@ impl<'sql> Conditions<'sql> {
         scope: &Namespace<'_, 'sql>,
         context: BindingContext<'_>,
         location: ColumnScope,
-        parameters: &impl crate::BindingCatalog,
+        parameters: &dyn crate::BindingCatalog,
     ) -> error::Result<Option<Vec<Predicate>>> {
         if location == ColumnScope::Where {
             let size: usize = self.0.iter().map(PredicateInput::membership_size).sum();

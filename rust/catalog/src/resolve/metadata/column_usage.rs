@@ -136,41 +136,31 @@ impl Resolver<'_, '_> {
         role: Oid,
         database: ScalarValue,
     ) -> Result<Vec<Vec<ScalarValue>>> {
-        let schemas = self
-            .reader
-            .all::<Namespace>()?
-            .into_iter()
-            .map(|s| (s.oid, s.nspname))
-            .collect::<BTreeMap<_, _>>();
-        let types = self
-            .reader
-            .all::<TypeDefinition>()?
-            .into_iter()
-            .map(|t| (t.oid, t))
-            .collect::<BTreeMap<_, _>>();
+        let schemas = self.reader.all::<Namespace>()?;
+        let schema_name = |oid| find_by_oid(&schemas, oid).map(|s| s.nspname.as_str());
+        let types = self.reader.all::<TypeDefinition>()?;
         let mut permissions = BTreeMap::new();
         let mut rows = vec![];
         for table in self.reader.all::<Class>()? {
             if !matches!(table.relkind.as_str(), "r" | "p" | "v" | "f") {
                 continue;
             }
-            let Some(table_schema) = schemas.get(&table.relnamespace) else {
+            let Some(table_schema) = schema_name(table.relnamespace) else {
                 continue;
             };
             for a in self.reader.attributes(table.oid)? {
                 if a.attnum <= 0 || a.attisdropped != 0 {
                     continue;
                 }
-                let Some(ty) = types.get(&a.atttypid) else {
+                let Some(ty) = find_by_oid(&types, a.atttypid) else {
                     continue;
                 };
-                let Some(schema) = schemas.get(&ty.typnamespace) else {
+                let Some(schema) = schema_name(ty.typnamespace) else {
                     continue;
                 };
                 let base = if ty.typtype == "d" {
-                    types
-                        .get(&ty.typbasetype)
-                        .and_then(|base| Some((base, schemas.get(&base.typnamespace)?.as_str())))
+                    find_by_oid(&types, ty.typbasetype)
+                        .and_then(|base| Some((base, schema_name(base.typnamespace)?)))
                 } else {
                     None
                 };

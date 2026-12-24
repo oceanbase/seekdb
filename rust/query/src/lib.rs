@@ -199,6 +199,7 @@ impl CoalescedColumn {
 }
 
 pub mod codec;
+pub mod permutation;
 mod access;
 mod select;
 pub use select::*;

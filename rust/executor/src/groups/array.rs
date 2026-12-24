@@ -14,7 +14,7 @@
 
 //! An ordered aggregate owns only its key values and the rendered items.
 //! Different aggregates over the same input can request unrelated orders.
-use super::{Error, MemoryLimit, RowLayout, ScalarValue, SortKey};
+use super::{Error, GroupError, MemoryLimit, RowLayout, ScalarValue, SortKey};
 use crate::memory::Reservation;
 use crate::spill::SortRow;
 
@@ -36,13 +36,13 @@ pub(super) fn reserve<T>(buffer: &mut Vec<T>, memory: &mut Reservation) -> Resul
 }
 
 impl ArrayState {
-    pub(super) fn push<E: From<Error> + From<MemoryLimit>>(
+    pub(super) fn push(
         &mut self,
         item: Option<String>,
         row: &[ScalarValue],
         order: &[SortKey],
         memory: &mut Reservation,
-    ) -> Result<(), E> {
+    ) -> Result<(), GroupError> {
         if !order.is_empty() {
             let values = super::group_keys(row, order)?;
             let key = SortRow::new(values, self.items.len(), false)?;

@@ -106,8 +106,8 @@ impl<T: CatalogCode> Field for T {
         0
     }
 
-    fn field_bytes(&self) -> Option<Vec<u8>> {
-        Some(vec![self.code()])
+    fn write_field(&self, row: &mut super::RowEncoder) -> super::Result<()> {
+        row.push(Some(&[self.code()]))
     }
 
     fn parse(bytes: Option<&[u8]>) -> Option<Self> {
@@ -125,6 +125,16 @@ impl KeyPart for OperatorPurpose {
     }
 }
 
+#[cfg(test)]
+fn check_encoding(field: &impl Field, expected: &[u8]) {
+    let mut encoder = super::RowEncoder::new();
+    field.write_field(&mut encoder).unwrap();
+    let image = encoder.finish(None).unwrap();
+    let mut decoder = super::RowDecoder::new(&image).unwrap();
+    assert_eq!(decoder.next().unwrap(), Some(expected));
+    decoder.finish().unwrap();
+}
+
 #[test]
 fn volatility_is_a_single_catalog_byte() {
     for (attribute, code) in [
@@ -132,7 +142,7 @@ fn volatility_is_a_single_catalog_byte() {
         (Volatility::Stable, b"s"),
         (Volatility::Volatile, b"v"),
     ] {
-        assert_eq!(attribute.field_bytes().as_deref(), Some(code.as_slice()));
+        check_encoding(&attribute, code);
         assert_eq!(Volatility::parse(Some(code)), Some(attribute));
     }
     for code in [b"".as_slice(), b"ii", b"?", b"stable"] {
@@ -148,7 +158,7 @@ fn procedure_kind_requires_one_known_catalog_byte() {
         (ProcedureKind::Window, b"w"),
         (ProcedureKind::Procedure, b"p"),
     ] {
-        assert_eq!(kind.field_bytes().as_deref(), Some(bytes.as_slice()));
+        check_encoding(&kind, bytes);
         assert_eq!(ProcedureKind::parse(Some(bytes)), Some(kind));
     }
     for bytes in [b"".as_slice(), b"ff", b"?", b"\xff", "窗".as_bytes()] {

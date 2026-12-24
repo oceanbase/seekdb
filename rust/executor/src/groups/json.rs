@@ -14,9 +14,9 @@
 
 //! JSON transition state. Text preserves every pair in arrival order. Binary
 //! output normalizes only at finalization, after any uniqueness checks.
+use super::GroupError;
 use crate::memory::Reservation;
 use crate::plan::AggregateExpr;
-use crate::MemoryLimit;
 use scalar::{Error, EvalContext};
 use sql_error::{Diagnostic, SqlState};
 use sql_types::{postgres::routines::SessionFunction, Oid, RowLayout};
@@ -31,14 +31,14 @@ pub(super) struct Accumulator {
 }
 
 impl Accumulator {
-    pub(super) fn push<E: From<Error> + From<MemoryLimit>>(
+    pub(super) fn push(
         &mut self,
         expr: &AggregateExpr,
         row: &[ScalarValue],
         layout: &RowLayout,
         eval: EvalContext<'_>,
         memory: &mut Reservation,
-    ) -> Result<(), E> {
+    ) -> Result<(), GroupError> {
         let AggregateExpr::JsonAgg { kind, key, slot, structured, .. } = expr else {
             return Err(Error::InvalidProgram.into());
         };

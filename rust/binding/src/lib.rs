@@ -107,6 +107,8 @@ fn source_range(node: &Node) -> std::ops::Range<usize> {
     span.start..span.end
 }
 
+// All recursive binding uses the same catalog and parameter snapshot. Keep
+// concrete providers at the statement boundary.
 pub(crate) trait BindingCatalog: CatalogSnapshot + ParameterFacts {}
 impl<C: CatalogSnapshot + ParameterFacts> BindingCatalog for C {}
 
@@ -233,11 +235,11 @@ enum QueryUse {
     Exists,
 }
 
-fn bind_statement<'sql, C: CatalogSnapshot + ParameterFacts>(
+fn bind_statement<'sql>(
     syntax: &'sql Node,
     original_sql: &'sql [u8],
     context: StatementContext<'sql>,
-    catalog: &C,
+    catalog: &dyn BindingCatalog,
 ) -> error::Result<Option<BoundStatement<'sql>>> {
     let mut context = context;
     context.query.set_catalog_mode(catalog.builtins().is_some());
@@ -338,11 +340,11 @@ pub fn bind_native_read<'sql, C: CatalogSnapshot + ParameterFacts>(
 
 /// Binds a query using the original SQL for field names.
 /// During migration, unsupported query shapes return `Ok(None)`.
-fn bind_query<'sql, C: CatalogSnapshot + ParameterFacts>(
+fn bind_query<'sql>(
     syntax: &'sql Node,
     original_sql: &'sql [u8],
     context: BindingContext<'sql>,
-    catalog: &C,
+    catalog: &dyn BindingCatalog,
 ) -> error::Result<Option<Query<'sql>>> {
     let deferred_child_checks = Cell::new(false);
     let result = bind_query_block(
@@ -363,11 +365,11 @@ fn bind_query<'sql, C: CatalogSnapshot + ParameterFacts>(
 }
 
 #[allow(clippy::too_many_arguments)]
-fn bind_query_block<'sql, C: BindingCatalog>(
+fn bind_query_block<'sql>(
     syntax: &'sql Node,
     original_sql: &'sql [u8],
     context: BindingContext<'_>,
-    catalog: &C,
+    catalog: &dyn BindingCatalog,
     depth: usize,
     deferred_child_checks: &Cell<bool>,
     parent: Option<namespace::ParentScope<'_, 'sql>>,
@@ -939,12 +941,12 @@ struct ParseState<'sql> {
 }
 
 impl<'sql> ParseState<'sql> {
-    fn common_tables<C: BindingCatalog>(
+    fn common_tables(
         &self,
         syntax: &'sql Node,
         frame: namespace::QueryScope<'_, 'sql>,
         context: BindingContext<'sql>,
-        catalog: &C,
+        catalog: &dyn BindingCatalog,
     ) -> error::Result<Option<Vec<CommonTableExpr<'sql>>>> {
         let definitions = cte::bind_common_tables(syntax.with_clause(), frame, context, catalog);
         if self.deferred_child_checks.get() { Ok(None) } else { definitions }
@@ -1013,13 +1015,13 @@ impl<'sql> BoundFrom<'sql> {
     }
 }
 
-fn bind_write_from<'sql, C: BindingCatalog>(
+fn bind_write_from<'sql>(
     sources: &'sql [Node],
     frame: namespace::QueryScope<'_, 'sql>,
     context: BindingContext<'sql>,
     mode: view::WriteTargetMode,
     resolved: Option<&catalog_types::Table>,
-    catalog: &C,
+    catalog: &dyn BindingCatalog,
 ) -> error::Result<Option<BoundFrom<'sql>>> {
     let named = match sources {
         [source] => source.as_named_table(),
@@ -1053,13 +1055,13 @@ fn bound_write_target(relation: &RangeTableEntry<'_>, mode: view::WriteTargetMod
     }
 }
 
-fn bind_write_target<'sql, C: BindingCatalog>(
+fn bind_write_target<'sql>(
     target: NamedTable<'sql>,
     original_sql: &'sql [u8],
     context: BindingContext<'sql>,
     mode: view::WriteTargetMode,
     resolved: Option<&catalog_types::Table>,
-    catalog: &C,
+    catalog: &dyn BindingCatalog,
 ) -> error::Result<Option<ScopedTable<'sql>>> {
     let Some(source) = source_names(target, context) else {
         return Ok(None);
@@ -1082,7 +1084,7 @@ fn bind_write_target<'sql, C: BindingCatalog>(
 fn bind_source_partitions(
     relation: &mut RangeTableEntry<'_>,
     partitions: &[Node],
-    catalog: &impl CatalogSnapshot,
+    catalog: &dyn CatalogSnapshot,
 ) -> Option<()> {
     if !partitions.is_empty() {
         if let RangeTableEntry::Table(table) = relation {
@@ -1096,14 +1098,14 @@ fn bind_source_partitions(
     Some(())
 }
 
-fn bind_catalog_write_target<'sql, C: BindingCatalog>(
+fn bind_catalog_write_target<'sql>(
     source: SourceName<'sql>,
     lookup: error::Result<RelationLookup>,
     original_sql: &'sql [u8],
     view_scope: ViewScope<'_, 'sql>,
     context: BindingContext<'_>,
     mode: view::WriteTargetMode,
-    catalog: &C,
+    catalog: &dyn BindingCatalog,
 ) -> error::Result<Option<ScopedTable<'sql>>> {
     let mut tables = RangeTable::with_capacity(1);
     match lookup {
@@ -1128,9 +1130,9 @@ fn bind_catalog_write_target<'sql, C: BindingCatalog>(
     }
 }
 
-fn read_catalog_tables<'a, 'sql: 'a, C: CatalogSnapshot>(
+fn read_catalog_tables<'a, 'sql: 'a>(
     sources: impl IntoIterator<Item = &'a SourceName<'sql>>,
-    catalog: &C,
+    catalog: &dyn CatalogSnapshot,
     in_view: bool,
     hidden_rowid_visible: bool,
 ) -> Vec<error::Result<RelationLookup>> {
@@ -1158,7 +1160,7 @@ fn bind_schema_expression(
     node: &Node,
     tables: &Scope<'_>,
     context: BindingContext<'_>,
-    catalog: &(impl CatalogSnapshot + ParameterFacts),
+    catalog: &dyn BindingCatalog,
     preserve_position: bool,
 ) -> error::Result<Expr> {
     let scope = Namespace::from_tables(tables);

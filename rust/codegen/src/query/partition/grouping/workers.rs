@@ -121,24 +121,21 @@ impl Path<'_> {
     ) -> Node<T, I> {
         match self {
             Self::Whole(workers) => {
-                let mut plans = vec![];
-                for group in groups {
+                // Sort groups by decreasing row count before building their physical plans.
+                let mut groups: Vec<_> = groups.into_iter().map(|group| {
                     let rows = group.iter().map(|(_, r)| r).sum::<f32>();
-                    let input = append(group.into_iter().map(|(t, _)| scan_leaf(t, &[])).collect());
-                    plans.push((rows, local.filter(local.group(input, exprs))));
-                }
-                plans.sort_by(|a, b| b.0.total_cmp(&a.0));
+                    (rows, group)
+                }).collect();
+                groups.sort_by(|a, b| b.0.total_cmp(&a.0));
                 let mut load = vec![0.; workers];
-                let owners = plans
-                    .iter()
-                    .map(|(rows, _)| Some(assign(&mut load, *rows)))
-                    .collect();
-                gather(
-                    append(plans.into_iter().map(|(_, p)| p).collect()),
-                    workers,
-                    owners,
-                    &[],
-                )
+                let mut plans = Vec::with_capacity(groups.len());
+                let mut owners = Vec::with_capacity(groups.len());
+                for (rows, group) in groups {
+                    let input = append(group.into_iter().map(|(t, _)| scan_leaf(t, &[])).collect());
+                    plans.push(local.filter(local.group(input, exprs)));
+                    owners.push(Some(assign(&mut load, rows)));
+                }
+                gather(append(plans), workers, owners, &[])
             }
             Self::Partial {
                 phase,
@@ -161,8 +158,8 @@ impl Path<'_> {
                     leaves.sort_by(|a, b| a.2.cmp(&b.2).then_with(|| b.1.total_cmp(&a.1)));
                     let shared = leaves.iter().all(|l| l.2);
                     let mut load = vec![0.; workers];
-                    let mut owners = vec![];
-                    let mut children = vec![];
+                    let mut owners = Vec::with_capacity(leaves.len());
+                    let mut children = Vec::with_capacity(leaves.len());
                     for (table, n, split) in leaves {
                         let input = if split {
                             owners.push(None);
