@@ -13,14 +13,13 @@
 // limitations under the License.
 
 //! A catalog snapshot and the SQL services that must use that same snapshot.
-use super::{Ddl, Session};
+use super::Session;
 use crate::session::environment::Environment;
 use catalog::partition::{Datum, PartitionMap};
 use ddl::command::{batch, execute::StatementAccess};
 
 pub(super) struct Binding<'a> {
     pub env: &'a Environment<'a>,
-    pub ddl: &'a Ddl<'a>,
     pub access: crate::rows::Access<'a>,
 }
 
@@ -42,7 +41,7 @@ impl StatementAccess for Binding<'_> {
         let functions = crate::session::functions::Calls::new(self.env.session, &self.access);
         functions.evaluate(|eval| {
             bind(&super::column_changes::Binding {
-                env: self.env, ddl: self.ddl, resolver, owner, eval,
+                env: self.env, resolver, owner, eval,
             })
         })
     }

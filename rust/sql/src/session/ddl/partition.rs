@@ -12,62 +12,12 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! Resolve keys against the new parent, and evaluate bounds exactly once
-//! against the locked partition map for CREATE and ATTACH alike.
+//! Concurrent detach spans two session transactions.
 use super::{Ddl, Session};
-use binding::state::Binder;
-use catalog::{
-    partition::Strategy,
-    TableName,
-};
-use parser::Node;
 use sql_error::{Diagnostic, SqlState};
-
 use ::ddl::command::partition;
 
 impl Session {
-    pub(super) fn prepare_partition_key<'a>(
-        &'a self,
-        tx: &'a engine::Transaction,
-        name: TableName<'a>,
-        unlogged: bool,
-        partition: Option<(&'a Node, &'a [Node])>,
-    ) -> error::Result<Option<::ddl::PartitionKey<'a>>> {
-        let Some((method, keys)) = partition else {
-            return Ok(None);
-        };
-        let strategy = partition::strategy(method, keys, unlogged)?;
-        Ok(Some(::ddl::PartitionKey {
-            strategy,
-            bind: Box::new(move |table| self.partition_keys(tx, name, table, strategy, keys)),
-        }))
-    }
-
-    fn partition_keys(
-        &self,
-        tx: &engine::Transaction,
-        name: TableName<'_>,
-        table: &catalog_types::Table,
-        strategy: Strategy,
-        keys: &[Node],
-    ) -> error::Result<Vec<catalog::partition::Key>> {
-        // stage_parent has made the table's named row type visible in this transaction.
-        let snapshot = self.instance.engine().catalog_snapshot(tx)?;
-        let resolver = self.instance.catalog()?.resolver(&snapshot).with_search_path(self.search_path());
-        let lookup = Binder::simple(resolver);
-        let context = self.compile_settings().binding(name.schema.as_bytes(), false);
-        partition::keys(resolver, name, table, strategy, keys, |node| {
-            binding::bind_row_expression(
-                node,
-                table.clone(),
-                name.table.as_bytes(),
-                context,
-                &lookup,
-                query::RowExpressionKind::PartitionKey,
-            )
-        })
-    }
-
     pub(super) fn concurrent_detach(
         &mut self,
         parent: crate::TableReference<'_>,

@@ -122,6 +122,11 @@ pub trait Expressions {
         node: &Node,
         usage: crate::ExpressionUse,
     ) -> error::Result<query::Expr>;
+    fn serial_default(
+        &self,
+        column: &mut catalog_types::column_history::ColumnDefinition,
+        sequence: catalog::Oid,
+    ) -> error::Result<()>;
     fn column_default(
         &self,
         resolver: catalog::Resolver<'_, '_>,
@@ -166,6 +171,7 @@ pub trait Queries<'sql, Q> {
 
 /// Language handlers, native validation and procedure execution.
 pub trait Routines {
+    fn install_package(&self, name: &str, schema: &str, notices: &mut Notices) -> error::Result<bool>;
     fn validate_io(&self, io: &catalog::TypeIo) -> error::Result<()>;
     fn bind_trigger_condition(
         &self,
@@ -216,24 +222,6 @@ pub trait StatementAccess {
     ) -> error::Result<catalog::partition::Datum>;
 }
 
-/// Host operations needed when defining objects.
-pub trait Definitions: Expressions + index::Binding {
-    fn install_package(&self, name: &str, schema: &str, notices: &mut Notices) -> error::Result<bool>;
-    fn serial_column(
-        &self,
-        name: catalog::TableName<'_>,
-        unlogged: bool,
-        column: &mut catalog_types::column_history::ColumnDefinition,
-    ) -> error::Result<catalog::Oid>;
-    fn prepare_partition_key<'a>(
-        &'a self,
-        name: catalog::TableName<'a>,
-        unlogged: bool,
-        partition: Option<(&'a Node, &'a [Node])>,
-    ) -> error::Result<Option<crate::PartitionKey<'a>>>;
-
-}
-
 impl<'sql, Q> Command<'sql, Q> {
     pub fn execute<S, R>(
         self,
@@ -244,7 +232,7 @@ impl<'sql, Q> Command<'sql, Q> {
     ) -> error::Result<Outcome<R::Output>>
     where
         S: SchemaChange,
-        R: Effects + Queries<'sql, Q> + Routines + Definitions,
+        R: Effects + Queries<'sql, Q> + Routines + index::Binding,
     {
         use Command::*;
         let plan_only = self.plan_only();

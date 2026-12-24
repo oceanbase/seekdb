@@ -17,7 +17,7 @@ use sql_error::{Diagnostic, SqlState};
 
 pub(super) fn create(
     ddl: &Ddl<'_, impl catalog_storage::SchemaChange>,
-    runtime: &impl super::execute::Definitions,
+    runtime: &impl super::execute::Routines,
     notices: &mut Notices,
     name: &str,
     schema: Option<&str>,

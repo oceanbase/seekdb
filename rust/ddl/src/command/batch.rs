@@ -27,11 +27,11 @@ pub trait Binding {
         attributes: &[parser::Node],
         column: &mut ColumnDefinition,
     ) -> error::Result<Option<row_store::RowTransform<'_>>>;
-    fn serial(
+    fn serial_default(
         &self,
         column: &mut ColumnDefinition,
-        unlogged: bool,
-    ) -> error::Result<(catalog::Oid, Option<row_store::RowTransform<'_>>)>;
+        sequence: catalog::Oid,
+    ) -> error::Result<Option<row_store::RowTransform<'_>>>;
     fn current_default(
         &self,
         column: &ColumnDefinition,
@@ -337,7 +337,7 @@ pub(super) fn plan(
                         }
                         _ => {}
                     }
-                    apply_column(locked, plan, resolver, binding, action, &mut edits, relname, if root { notices } else { &mut local_notices })?;
+                    apply_column(ddl, locked, plan, resolver, binding, action, &mut edits, owner, if root { notices } else { &mut local_notices })?;
                 }
             }
         }
@@ -411,15 +411,17 @@ struct ColumnEdits<'a> {
 }
 
 fn apply_column<'a, 'eval>(
+    ddl: &Ddl<'_, impl catalog_storage::SchemaChange>,
     locked: &crate::LockedTable<'_>,
     plan: &mut Alteration<'eval>,
     resolver: catalog::Resolver<'_, '_>,
     binding: &'eval dyn Binding,
     change: ColumnChange<'a>,
     edits: &mut ColumnEdits<'a>,
-    relname: &str,
+    owner: catalog::TableName<'_>,
     notices: &mut Notices,
 ) -> error::Result<()> {
+    let relname = owner.table;
     // Honor IF NOT EXISTS and name lookup before checking a proposed type.
     // Containment cycles must be diagnosed before storage or cast selection.
     let check_type = |node: &parser::Node| -> error::Result<()> {
@@ -517,8 +519,8 @@ fn apply_column<'a, 'eval>(
         let sequence = if fields.serials.is_empty() {
             None
         } else {
-            let (sequence, program) = binding.serial(&mut column, locked.target.unlogged())?;
-            per_row = program;
+            let sequence = super::columns::create_serial(ddl, owner, locked.target.unlogged(), &column)?;
+            per_row = binding.serial_default(&mut column, sequence)?;
             Some(sequence)
         };
         edits.foreign_keys.extend(fields.foreign_keys);

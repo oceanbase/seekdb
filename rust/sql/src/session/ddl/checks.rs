@@ -13,33 +13,29 @@
 // limitations under the License.
 
 use super::Session;
-use binding::state::Binder;
+use crate::session::environment::Environment;
 use catalog::{Resolver, TableName};
 
-impl Session {
-    pub(in crate::session) fn bind_row_expression(
+impl Environment<'_> {
+    pub(super) fn bind_row_expression(
         &self,
         name: TableName<'_>,
         resolver: Resolver<'_, '_>,
         table: catalog_types::Table,
-        expression: &parser::Node,
+        node: &parser::Node,
         usage: ddl::ExpressionUse,
     ) -> error::Result<query::Expr> {
-        // Self-referencing regclass literals must see the class just staged
-        // by CREATE TABLE, including its namespace and search path.
-        let snapshot;
-        let resolver = if let (Some(tx), ddl::ExpressionUse::Generated { .. } | ddl::ExpressionUse::Check | ddl::ExpressionUse::Policy | ddl::ExpressionUse::Filter | ddl::ExpressionUse::CopyWhere)
-            = (&self.active, &usage)
-        {
-            snapshot = self.instance.engine().catalog_snapshot(tx)?;
-            self.instance.catalog()?.resolver(&snapshot).with_search_path(self.search_path())
+        // A check or generation expression can reference the just-staged row type.
+        let current;
+        let resolver = if matches!(usage, ::ddl::ExpressionUse::Generated { .. } | ::ddl::ExpressionUse::Check
+            | ::ddl::ExpressionUse::Policy | ::ddl::ExpressionUse::Filter) {
+            current = self.access()?;
+            current.resolver()?
         } else {
             resolver
         };
-        let lookup = Binder::simple(resolver);
-        let context = self
-            .compile_settings()
-            .binding(name.schema.as_bytes(), false);
-        binding::bind_row_expression(expression, table, name.table.as_bytes(), context, &lookup, usage)
+        let context = Session::compile_settings_for(self.settings()).binding(name.schema.as_bytes(), false);
+        let lookup = binding::state::Binder::simple(resolver);
+        binding::bind_row_expression(node, table, name.table.as_bytes(), context, &lookup, usage)
     }
 }

@@ -12,10 +12,10 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use super::Session;
+use crate::session::environment::Environment;
 use catalog::{Resolver, TableName};
 
-impl Session {
+impl Environment<'_> {
     pub(super) fn bind_domain_predicate(
         &self, name: TableName<'_>, resolver: Resolver<'_, '_>, ty: &sql_types::SqlType,
         expression: &parser::Node,

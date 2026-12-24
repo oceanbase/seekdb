@@ -15,7 +15,7 @@
 //! Build a physical or partitioned index from its SQL definition.
 use super::{execute::{Expressions, StatementAccess}, relation_exists, CreateIndex, Ddl, Notices};
 
-pub trait Binding {
+pub trait Binding: Expressions {
     fn compile(&self) -> catalog::RowExpressionCompiler;
     fn simplify(&self, actor: catalog::Oid, predicate: &mut Option<Box<query::Expr>>) -> error::Result<()>;
     fn duplicate_key(&self, error: &error::Error) -> bool;
@@ -25,7 +25,7 @@ pub trait Binding {
 
 pub(super) fn create(
     ddl: &Ddl<'_, impl catalog_storage::SchemaChange>,
-    binding: &(impl Binding + Expressions),
+    binding: &impl Binding,
     index: CreateIndex<'_>,
     kind: crate::IndexKind,
     notices: &mut Notices,

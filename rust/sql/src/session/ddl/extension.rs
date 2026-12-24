@@ -23,9 +23,9 @@ pub(super) struct Installation<'a> {
     pub module: Option<&'a str>,
 }
 
-impl Session {
+impl crate::session::environment::Environment<'_> {
     pub(super) fn install_package(&self, ddl: &Ddl<'_>, name: &str, schema: &str, notices: &mut Notices) -> error::Result<bool> {
-        self.require_extension_admin()?;
+        self.session.require_extension_admin()?;
         let control = Control::load(name).map_err(|error| {
             if !Diagnostic::from_error(&error)
                 .is_some_and(|d| d.state == SqlState::UNDEFINED_OBJECT)
@@ -57,17 +57,6 @@ impl Session {
         }
     }
 
-    pub(super) fn require_extension_admin(&self) -> error::Result<()> {
-        if !self.execution_settings().superuser() {
-            return Err(Diagnostic::error(
-                SqlState::INSUFFICIENT_PRIVILEGE,
-                "extension installation and WASM binding require superuser",
-            )
-            .into());
-        }
-        Ok(())
-    }
-
     fn install_script(
         &self,
         ddl: &Ddl<'_>,
@@ -75,10 +64,9 @@ impl Session {
         install: &Installation<'_>,
         notices: &mut Notices,
     ) -> error::Result<()> {
-        let tx = ddl.storage().transaction();
         // Use the ordinary statement parser and the enclosing DDL savepoint.
         // Do not let scripts take transaction control or replace existing objects.
-        let settings = self.compile_settings();
+        let settings = Session::compile_settings_for(self.settings());
         let bounds = || parser::StackBounds {
             low: 0,
             high: usize::MAX,
@@ -116,18 +104,27 @@ impl Session {
                 {
                     return Err(sql_error::unsupported());
                 }
-                let snapshot = self.instance.engine().catalog_snapshot(tx)?;
-                let resolver = self
-                    .instance
-                    .catalog()?
-                    .resolver(&snapshot)
-                    .with_search_path(self.search_path());
-                let compiler = super::routine::Compiler { session: self, ddl, installation: Some(install) };
+                let access = self.access()?;
+                let resolver = access.resolver()?;
+                let compiler = super::routine::Compiler { env: self, installation: Some(install) };
                 ::ddl::command::routine::execute(
                     ddl, &compiler, resolver, syntax, behavior, notices,
-                    Some((install.schema, install.oid)), self.execution_settings().superuser(),
+                    Some((install.schema, install.oid)), self.settings().superuser(),
                 )?;
             }
+        }
+        Ok(())
+    }
+}
+
+impl Session {
+    pub(super) fn require_extension_admin(&self) -> error::Result<()> {
+        if !self.execution_settings().superuser() {
+            return Err(Diagnostic::error(
+                SqlState::INSUFFICIENT_PRIVILEGE,
+                "extension installation and WASM binding require superuser",
+            )
+            .into());
         }
         Ok(())
     }

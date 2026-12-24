@@ -28,7 +28,7 @@ mod cte;
 pub use expressions::serial_default;
 mod defaults;
 mod expressions;
-pub use expressions::{bind_trigger_condition, bind_row_expression, bind_scalar_expression, bind_table_expression, ScalarUse};
+pub use expressions::{bind_column_default, bind_trigger_condition, bind_row_expression, bind_scalar_expression, bind_table_expression, ScalarUse};
 mod delete;
 mod grouping;
 mod outer_aggregate;

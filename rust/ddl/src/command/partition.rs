@@ -13,7 +13,7 @@
 // limitations under the License.
 
 //! Partition definition, validation and edit ordering inside one statement.
-use super::{execute::{Definitions, StatementAccess}, Ddl, Notices, TableReference};
+use super::{execute::{Expressions, StatementAccess}, Ddl, Notices, TableReference};
 use catalog::{
     partition::{Bound, Conflict, Datum, PartitionMap, Strategy},
     Resolver, TableName,
@@ -26,7 +26,28 @@ mod options;
 pub use diagnostic::cast;
 
 
-pub fn strategy(node: &Node, keys: &[Node], unlogged: bool) -> error::Result<Strategy> {
+pub(super) fn prepare_key<'a>(
+    runtime: &'a impl Expressions,
+    name: TableName<'a>,
+    unlogged: bool,
+    partition: Option<(&'a Node, &'a [Node])>,
+) -> error::Result<Option<crate::PartitionKey<'a>>> {
+    let Some((method, items)) = partition else { return Ok(None) };
+    let strategy = strategy(method, items, unlogged)?;
+    Ok(Some(crate::PartitionKey {
+        strategy,
+        bind: Box::new(move |table| {
+            // The parent's named row type is now visible in this transaction.
+            let access = runtime.access()?;
+            let resolver = access.resolver()?;
+            keys(resolver, name, table, strategy, items, |node| {
+                runtime.bind_row_expression(name, resolver, table.clone(), node, query::RowExpressionKind::PartitionKey)
+            })
+        }),
+    }))
+}
+
+fn strategy(node: &Node, keys: &[Node], unlogged: bool) -> error::Result<Strategy> {
     if unlogged {
         return Err(Diagnostic::error(
             SqlState::INVALID_TABLE_DEFINITION,
@@ -52,7 +73,7 @@ pub fn strategy(node: &Node, keys: &[Node], unlogged: bool) -> error::Result<Str
     }
 }
 
-pub fn keys(
+fn keys(
     resolver: Resolver<'_, '_>,
     name: TableName<'_>,
     table: &catalog_types::Table,
@@ -191,7 +212,7 @@ pub(super) enum Action<'a> {
 
 pub(super) fn execute(
     ddl: &Ddl<'_, impl catalog_storage::SchemaChange>,
-    runtime: &impl Definitions,
+    runtime: &impl Expressions,
     parent: TableName<'_>,
     target: TableName<'_>,
     action: Action<'_>,
@@ -219,7 +240,7 @@ pub(super) fn execute(
                 |column, value| runtime.column_default(resolver, target.schema, column, Some(value)),
                 |generated| super::checks::prepare_generation(runtime, target, resolver, generated),
             )?;
-            bound.partition = runtime.prepare_partition_key(target, unlogged, partition)?;
+            bound.partition = prepare_key(runtime, target, unlogged, partition)?;
             Ok(bound)
         })
         .and_then(|merged| {

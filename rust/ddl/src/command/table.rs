@@ -12,13 +12,13 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use super::execute::{Definitions, Expressions};
+use super::{execute::Expressions, index::Binding};
 use super::{inheritance, relation_exists, CreateTable, Ddl, Notices};
 use catalog_types::native_table::VersionedColumns;
 use row_store::RowCodec;
 
 pub(super) fn create_table<'sql>(
-    runtime: &impl Definitions,
+    runtime: &impl Binding,
     ddl: &Ddl<'_, impl catalog_storage::SchemaChange>,
     table: CreateTable<'sql>,
     notices: &mut Notices,
@@ -140,14 +140,15 @@ pub(super) fn create_table<'sql>(
         }
     }
     RowCodec::validate_columns(&schema)?;
-    let partition = runtime.prepare_partition_key(name, table.unlogged, table.partition)?;
+    let partition = super::partition::prepare_key(runtime, name, table.unlogged, table.partition)?;
     let create = || {
         let mut owners = Vec::new();
         if !columns.serials.is_empty() {
             let attributes = schema.columns.iter_mut().filter(|c| c.definition.visible);
             for (slot, attribute) in attributes.enumerate() {
                 if columns.serials.binary_search(&slot).is_ok() {
-                    let sequence = runtime.serial_column(name, table.unlogged, &mut attribute.definition)?;
+                    let sequence = super::columns::create_serial(ddl, name, table.unlogged, &attribute.definition)?;
+                    runtime.serial_default(&mut attribute.definition, sequence)?;
                     owners.push((sequence, (slot + 1) as i64));
                 }
             }

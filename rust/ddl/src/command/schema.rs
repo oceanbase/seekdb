@@ -12,12 +12,12 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use super::{Command, Ddl, Notices, execute::{Definitions, Queries}};
+use super::{Command, Ddl, Notices, execute::Queries, index::Binding};
 use parser::{Node, NodeKind};
 use sql_error::{Diagnostic, SqlState};
 
 pub(super) fn create<'sql, Q>(
-    runtime: &mut (impl Definitions + Queries<'sql, Q>),
+    runtime: &mut (impl Binding + Queries<'sql, Q>),
     ddl: &Ddl<'_, impl catalog_storage::SchemaChange>,
     name: &str,
     optional: bool,

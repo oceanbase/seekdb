@@ -12,30 +12,9 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use super::{Ddl, Session, TxFailure};
+use super::{Session, TxFailure};
 
 impl Session {
-    pub(super) fn serial_column<'a>(
-        &self,
-        ddl: &Ddl<'_>,
-        name: catalog::TableName<'_>,
-        unlogged: bool,
-        column: &mut catalog_types::column_history::ColumnDefinition,
-        addition: Option<scalar::EvalContext<'a>>,
-    ) -> error::Result<(catalog::Oid, Option<row_store::RowTransform<'a>>)> {
-        let options = ::ddl::command::columns::bind_sequence(std::iter::empty(), column.data_type)
-            .map_err(::ddl::command::column_error)?;
-        let ty = column.sql_type.clone().ok_or_else(sql_error::unsupported)?;
-        let column_name = std::str::from_utf8(&column.name).map_err(|_| sql_error::syntax())?;
-        let sequence = ddl.create_serial_sequence(name, column_name, ty.oid(), options, unlogged)?;
-        // Bind the default against the sequence just staged in this transaction.
-        let tx = ddl.storage().transaction();
-        let snapshot = self.instance.engine().catalog_snapshot(tx)?;
-        let resolver = self.instance.catalog()?.resolver(&snapshot);
-        let transform = crate::column_defaults::serial(resolver, column, sequence, addition)?;
-        Ok((sequence, transform))
-    }
-
     pub(super) fn simplify_predicate(
         &self,
         access: &crate::rows::Access<'_>,

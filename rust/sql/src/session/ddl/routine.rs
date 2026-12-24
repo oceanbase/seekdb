@@ -14,7 +14,8 @@
 
 mod atomic;
 mod record;
-use super::{Ddl, Notices, Session};
+use super::{Notices, Session};
+use crate::session::environment::Environment;
 use catalog::{FunctionDefinition, Oid, Resolver};
 use sql_error::{Diagnostic, SqlState};
 use sql_types::{postgres::routines::{ProcedureKind, Volatility}, SqlType};
@@ -24,9 +25,9 @@ use ::ddl::command::routine::{argument_type, referenced_column_type};
 
 impl Session {
     fn routine_statement<'sql>(
-        &self, source: &'sql [u8], names: &[String], args: &[SqlType],
+        settings: crate::CompileSettings, source: &'sql [u8], names: &[String], args: &[SqlType],
     ) -> error::Result<(crate::ParsedStatement<'sql>, Vec<usize>)> {
-        let mut parsed = crate::session::parse(source, self.compile_settings())?;
+        let mut parsed = crate::session::parse(source, settings)?;
         let count = parsed.parameter_count().map_err(|_| sql_error::unsupported())? as usize;
         let slots = if count == 0 {
             let locals = names.iter().map(|name| parser::LocalName::Value(name)).collect::<Vec<_>>();
@@ -188,33 +189,32 @@ impl Session {
 }
 
 pub(super) struct Compiler<'a, 'db> {
-    pub session: &'a Session,
-    pub ddl: &'a Ddl<'db>,
+    pub env: &'a Environment<'db>,
     pub installation: Option<&'a super::extension::Installation<'a>>,
 }
 
 impl ::ddl::command::routine::Compiler for Compiler<'_, '_> {
     fn settings(&self, nodes: &[parser::Node]) -> error::Result<Vec<String>> {
-        Ok(self.session.function_settings(nodes)?.into_iter()
+        Ok(self.env.session.function_settings(nodes)?.into_iter()
             .map(|(key, value)| format!("{}={value}", key.name())).collect())
     }
 
     fn setting(&self, node: &parser::Node) -> error::Result<(&'static str, Option<String>)> {
         let key = Session::session_key(node.as_text())?;
-        let mut options = self.session.function_settings(std::slice::from_ref(node))?;
+        let mut options = self.env.session.function_settings(std::slice::from_ref(node))?;
         Ok((key.name(), options.pop().map(|(_, value)| value)))
     }
 
     fn compile(&self, resolver: Resolver<'_, '_>, name: catalog::TableName<'_>,
         definition: ::ddl::command::routine::Definition<'_>, notices: &mut Notices,
     ) -> error::Result<FunctionDefinition> {
-        self.session.compile_routine(self.ddl, resolver, name, definition, notices, self.installation)
+        self.env.session.compile_routine(self.env, resolver, name, definition, notices, self.installation)
     }
 }
 
 impl Session {
     fn compile_routine(
-        &self, ddl: &Ddl<'_>, resolver: Resolver<'_, '_>, name: catalog::TableName<'_>,
+        &self, env: &Environment<'_>, resolver: Resolver<'_, '_>, name: catalog::TableName<'_>,
         definition: ::ddl::command::routine::Definition<'_>, notices: &mut Notices,
         installation: Option<&super::extension::Installation<'_>>,
     ) -> error::Result<FunctionDefinition> {
@@ -341,7 +341,7 @@ impl Session {
                     version: std::num::NonZeroU64::MIN,
                     columns: Vec::new(),
                 };
-                defaults.push(self.bind_row_expression(
+                defaults.push(env.bind_row_expression(
                     name, resolver, scope, node, ddl::ExpressionUse::Assignment(ty.clone()),
                 )?);
             } else if !defaults.is_empty() {
@@ -410,7 +410,7 @@ impl Session {
         // Index keys and stored constraints run without session services.
         let projection = |source: &[u8], target: &SqlType| -> error::Result<Option<query::Expr>> {
             let mut parsed = parser::parse(
-                source, crate::statement::postgres_mode(self.compile_settings()),
+                source, crate::statement::postgres_mode(Session::compile_settings_for(env.settings())),
                 parser::ParseMode::Sql, stack(),
             ).map_err(|_| sql_error::syntax())?;
             let Some(expr) = parsed.sql_function_body(&aliases) else { return Ok(None) };
@@ -418,7 +418,7 @@ impl Session {
             // time. An assignment cast would silently convert mismatched fields.
             if target.is_composite() {
                 let binder = binding::state::Binder::simple(resolver);
-                let context = self.compile_settings().binding(name.schema.as_bytes(), false);
+                let context = Session::compile_settings_for(env.settings()).binding(name.schema.as_bytes(), false);
                 let value = binding::bind_table_expression(
                     expr, scope.clone(), name.table.as_bytes(), context, &binder,
                 )?;
@@ -432,7 +432,7 @@ impl Session {
                 }
                 return binding::assignment_expression(&binder, value, target.clone()).map(Some);
             }
-            self.bind_row_expression(name, resolver, scope.clone(), expr,
+            env.bind_row_expression(name, resolver, scope.clone(), expr,
                 ddl::ExpressionUse::Assignment(target.clone())).map(Some)
         };
         let mut notices = Vec::new();
@@ -454,7 +454,7 @@ impl Session {
             native = Some(self.bind_wasm(module, std::str::from_utf8(source)?, &args, result.oid())?);
             None
         } else if body.window {
-            if !self.execution_settings().superuser() {
+            if !env.settings().superuser() {
                 return Err(Diagnostic::error(SqlState::INSUFFICIENT_PRIVILEGE,
                     "permission denied for language internal").into());
             }
@@ -484,7 +484,7 @@ impl Session {
             native = Some(query::FunctionBody::Window { implementation:oid,names:names.clone() });
             None
         } else if body.language_c {
-            if !self.execution_settings().superuser() {
+            if !env.settings().superuser() {
                 return Err(Diagnostic::error(SqlState::INSUFFICIENT_PRIVILEGE,
                     "permission denied for language c").into());
             }
@@ -493,14 +493,14 @@ impl Session {
             }
             source = body.symbol.unwrap_or(syntax.name.table.as_text());
             let library = std::str::from_utf8(body.source)?;
-            self.validate_native_scalar(ddl.storage().transaction(), library,
+            self.validate_native_scalar(env.tx, library,
                 std::str::from_utf8(source)?, &args, &result, body.strict)?;
             native = Some(query::FunctionBody::Native {
                 result: result.oid(), library: library.to_owned(),
             });
             None
         } else if body.internal {
-            if !self.execution_settings().superuser() {
+            if !env.settings().superuser() {
                 return Err(Diagnostic::error(SqlState::INSUFFICIENT_PRIVILEGE,
                     "permission denied for language internal").into());
             }
@@ -534,7 +534,7 @@ impl Session {
             && body.returns_set && (result.is_composite() || result.builtin().is_some());
         let query_body = !wasm && !procedure && !body.language_c && !body.plpgsql && !body.returns_set
             && (result.builtin().is_some() || result.is_domain())
-            && parser::parse(body.source, crate::statement::postgres_mode(self.compile_settings()),
+            && parser::parse(body.source, crate::statement::postgres_mode(Session::compile_settings_for(env.settings())),
                 parser::ParseMode::Sql, parser::StackBounds { low: 0, high: usize::MAX }).ok().is_some_and(|p| {
                     (result.oid() == Oid::VOID && (p.root().kind() == parser::NodeKind::CreateTable
                         || (body.atomic && p.root().kind() == parser::NodeKind::Update)))
@@ -623,34 +623,19 @@ impl Session {
         } else if let Some(native) = native { native } else if polymorphic_sql {
             // A polymorphic SQL body can only be analyzed once the call
             // supplies concrete parameter types. Check the statement syntax now.
-            let parsed = crate::session::parse(body.source, self.compile_settings())?;
+            let parsed = crate::session::parse(body.source, Session::compile_settings_for(env.settings()))?;
             if !matches!(parsed.classify()?, crate::Statement::Select { explain: None, .. }) {
                 return Err(sql_error::unsupported());
             }
             query::FunctionBody::SqlQuery { result: result.oid(), outputs: Vec::new(), updates: Vec::new(), select: None }
         } else if query_body || row_query || (!body.plpgsql && !outputs.is_empty()) {
-            let tx = ddl.storage().transaction();
-            let access = crate::session::Access {
-                memory: &self.memory,
-                statement: None,
-                path: self.search_path(),
-                prepared: Some(&self.statements),
-                cursors: Some(crate::session::cursor::View { sql: &self.activity.cursors, procedural: &self.portals }),
-                settings: Some((self.config.as_ref(), self.execution_settings())),
-                statement_settings: None,
-                bindings: Default::default(),
-                common: &[], transition_tables: &[],
-                owner: Some(tx),
-                reads: None,
-                instance: &self.instance,
-                snapshot: self.instance.engine().catalog_snapshot(tx)?,
-            };
+            let access = env.access()?;
             let mut updates = Vec::new();
             let mut select = None;
             if !outputs.is_empty() {
                 self.record_query(&access, body.source, &names, &args, &outputs, volatility, None)?;
                 if body.atomic {
-                    let (parsed, slots) = self.routine_statement(body.source, &names, &args)?;
+                    let (parsed, slots) = Self::routine_statement(Session::compile_settings_for(env.settings()), body.source, &names, &args)?;
                     let crate::Statement::Select { query, explain: None } = parsed.classify()? else {
                         return Err(sql_error::unsupported());
                     };
@@ -658,7 +643,7 @@ impl Session {
                     select = Some(atomic::bind_select(&access, name, query, &types, slots, &args, messages)?);
                 }
             } else if result.oid() == Oid::VOID {
-                let parsed = crate::session::parse(body.source, self.compile_settings())?;
+                let parsed = crate::session::parse(body.source, Session::compile_settings_for(env.settings()))?;
                 match parsed.classify()? {
                     crate::Statement::Write(write) if body.atomic && args.is_empty() => {
                         updates = atomic::bind(&access, name, write, messages).map_err(|err| {
@@ -689,7 +674,7 @@ impl Session {
             let expr = {
                 let mut parsed = parser::parse(
                     scalar.as_deref().unwrap_or(body.source),
-                    crate::statement::postgres_mode(self.compile_settings()),
+                    crate::statement::postgres_mode(Session::compile_settings_for(env.settings())),
                     parser::ParseMode::Sql,
                     parser::StackBounds {
                         low: 0,
@@ -710,7 +695,7 @@ impl Session {
                                 "return type mismatch in function declared to return a composite type").into());
                         }
                         let values = fields.zip(attributes).map(|(field, (_, ty))| {
-                            self.bind_row_expression(name, resolver, scope.clone(), field,
+                            env.bind_row_expression(name, resolver, scope.clone(), field,
                                 ddl::ExpressionUse::Assignment(ty))
                         }).collect::<error::Result<Vec<_>>>()?;
                         query::Expr::Call {
@@ -723,11 +708,11 @@ impl Session {
                         let expr = fields.next().ok_or_else(sql_error::unsupported)?;
                         // CALL evaluates its projection but discards the result.
                         let binder = binding::state::Binder::simple(resolver);
-                        let context = self.compile_settings().binding(name.schema.as_bytes(), false);
+                        let context = Session::compile_settings_for(env.settings()).binding(name.schema.as_bytes(), false);
                         binding::bind_table_expression(expr, scope, name.table.as_bytes(), context, &binder)?
                     } else {
                         let expr = fields.next().ok_or_else(sql_error::unsupported)?;
-                        self.bind_row_expression(
+                        env.bind_row_expression(
                             name, resolver, scope, expr, ddl::ExpressionUse::Assignment(result.clone()),
                         )?
                     }

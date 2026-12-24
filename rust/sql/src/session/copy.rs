@@ -450,8 +450,17 @@ impl Session {
                 Target::Table(t) => t.metadata(),
                 Target::View(v) => v.metadata.clone(),
             };
-            let bound = self.bind_row_expression(
-                name, access.resolver()?, metadata, filter, ::ddl::ExpressionUse::CopyWhere,
+            let snapshot;
+            let resolver = if let Some(tx) = self.active.as_ref() {
+                snapshot = self.instance.engine().catalog_snapshot(tx)?;
+                self.instance.catalog()?.resolver(&snapshot).with_search_path(access.path)
+            } else {
+                access.resolver()?
+            };
+            let context = self.compile_settings().binding(name.schema.as_bytes(), false);
+            let bound = binding::bind_row_expression(
+                filter, metadata, name.table.as_bytes(), context, &binding::state::Binder::simple(resolver),
+                query::RowExpressionKind::CopyWhere,
             )?;
             let mut slots = Vec::new();
             for column in target.columns() {

@@ -682,6 +682,18 @@ pub fn bind_identity(node: &Node, kind: ColumnKind) -> Result<catalog_types::col
     })
 }
 
+pub(super) fn create_serial(
+    ddl: &crate::Ddl<'_, impl catalog_storage::SchemaChange>,
+    name: catalog::TableName<'_>,
+    unlogged: bool,
+    column: &ColumnDefinition,
+) -> error::Result<catalog::Oid> {
+    let options = bind_sequence(std::iter::empty(), column.data_type).map_err(super::column_error)?;
+    let ty = column.sql_type.as_ref().ok_or_else(sql_error::unsupported)?;
+    let column_name = std::str::from_utf8(&column.name).map_err(|_| sql_error::syntax())?;
+    ddl.create_serial_sequence(name, column_name, ty.oid(), options, unlogged)
+}
+
 pub fn bind_sequence(
     options: impl Iterator<Item = (NodeKind, i64)>, kind: ColumnKind,
 ) -> Result<catalog_types::column_history::SequenceOptions, ColumnError> {

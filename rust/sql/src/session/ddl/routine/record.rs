@@ -31,7 +31,7 @@ impl Session {
         volatility: Volatility,
         call: Option<(&[ScalarValue], Option<&mut DeferredChecks>)>,
     ) -> error::Result<Vec<Vec<ScalarValue>>> {
-        let (parsed, slots) = self.routine_statement(source, names, args)?;
+        let (parsed, slots) = Self::routine_statement(self.compile_settings(), source, names, args)?;
         let types = slots
             .iter()
             .map(|&slot| Some(args[slot].clone()))

@@ -19,11 +19,11 @@ use super::{
 };
 use parser::TableReference;
 
-use super::execute::{Definitions, StatementAccess};
+use super::{execute::StatementAccess, index::Binding};
 
 pub(super) fn execute(
     ddl: &Ddl<'_, impl catalog_storage::SchemaChange>,
-    binding: &impl Definitions,
+    binding: &impl Binding,
     table: TableReference<'_>,
     mut actions: AlterTable<'_>,
     notices: &mut Notices,

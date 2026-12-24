@@ -15,9 +15,9 @@
 use catalog_types::column_history::ColumnDefinition;
 use ddl::Alteration;
 
-use super::{Ddl, Session};
+use super::Session;
 
-impl Session {
+impl crate::session::environment::Environment<'_> {
     fn prepare_conversions<'eval>(
         &self,
         name: catalog::TableName<'_>,
@@ -66,7 +66,6 @@ impl Session {
 
 pub(super) struct Binding<'a, 'db> {
     pub env: &'a crate::session::environment::Environment<'db>,
-    pub ddl: &'a Ddl<'db>,
     pub resolver: catalog::Resolver<'a, 'a>,
     pub owner: catalog::TableName<'a>,
     pub eval: scalar::EvalContext<'a>,
@@ -77,19 +76,19 @@ impl ::ddl::command::batch::Binding for Binding<'_, '_> {
         let context = Session::compile_settings_for(self.env.settings()).binding(self.owner.schema.as_bytes(), false);
         crate::column_defaults::addition(self.resolver, context, column, attributes, self.eval)
     }
-    fn serial(&self, column: &mut ColumnDefinition, unlogged: bool) -> error::Result<(catalog::Oid, Option<row_store::RowTransform<'_>>)> {
-        self.env.session.serial_column(self.ddl, self.owner, unlogged, column, Some(self.eval))
+    fn serial_default(&self, column: &mut ColumnDefinition, sequence: catalog::Oid) -> error::Result<Option<row_store::RowTransform<'_>>> {
+        crate::column_defaults::serial(self.env.access()?.resolver()?, column, sequence, Some(self.eval))
     }
     fn current_default(&self, column: &ColumnDefinition, value: Option<&parser::Node>) -> error::Result<Option<Vec<u8>>> {
         let context = Session::compile_settings_for(self.env.settings()).binding(self.owner.schema.as_bytes(), false);
         crate::column_defaults::current(self.resolver, context, column, value)
     }
     fn conversions<'a>(&'a self, source: catalog::ColumnTarget<'_>, plan: &mut Alteration<'a>, conversions: Vec<(u64, &parser::Node, bool)>) -> error::Result<()> {
-        self.env.session.prepare_conversions(self.owner, self.resolver, source, plan, conversions, self.eval)
+        self.env.prepare_conversions(self.owner, self.resolver, source, plan, conversions, self.eval)
     }
     fn rebind(&self, name: catalog::TableName<'_>, metadata: catalog_types::Table, sql: &str, usage: ::ddl::ExpressionUse) -> error::Result<query::Expr> {
         let syntax = crate::statement::parse_stored_expression(sql, Session::compile_settings_for(self.env.settings()))?;
-        self.env.session.bind_row_expression(name, self.resolver, metadata, syntax.root(), usage)
+        self.env.bind_row_expression(name, self.resolver, metadata, syntax.root(), usage)
     }
 }
 

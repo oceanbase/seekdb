@@ -41,7 +41,7 @@ impl Effects for Runtime<'_, '_> {
 
 impl Expressions for Runtime<'_, '_> {
     fn access(&self) -> error::Result<impl StatementAccess + '_> {
-        Ok(super::access::Binding { env: self.env, ddl: self.ddl, access: self.env.access()? })
+        Ok(super::access::Binding { env: self.env, access: self.env.access()? })
     }
     fn write_target<'a>(&self, action: &'a Node) -> error::Result<(TableReference<'a>, catalog::TriggerEvent)> {
         let target = binding::write_target(action).ok_or_else(sql_error::unsupported)?;
@@ -67,7 +67,7 @@ impl Expressions for Runtime<'_, '_> {
         sql: &str,
     ) -> error::Result<query::Expr> {
         let syntax = crate::statement::parse_stored_expression(sql, Session::compile_settings_for(self.env.settings()))?;
-        self.env.session.bind_domain_predicate(name, resolver, ty, syntax.root())
+        self.env.bind_domain_predicate(name, resolver, ty, syntax.root())
     }
     fn validate_default(&self, value: &query::Expr, ty: &sql_types::SqlType, literal: bool) -> error::Result<()> {
         let program = codegen::default_assignment(value, ty.clone()).map_err(|_| sql_error::unsupported())?;
@@ -83,7 +83,7 @@ impl Expressions for Runtime<'_, '_> {
         ty: &sql_types::SqlType,
         expression: &Node,
     ) -> error::Result<query::Expr> {
-        self.env.session.bind_domain_predicate(name, resolver, ty, expression)
+        self.env.bind_domain_predicate(name, resolver, ty, expression)
     }
     fn validate_input(&self, value: String, ty: sql_types::Oid) -> error::Result<()> {
         crate::postgres_input(value, ty, -1).map(drop)
@@ -99,7 +99,14 @@ impl Expressions for Runtime<'_, '_> {
         node: &Node,
         usage: ::ddl::ExpressionUse,
     ) -> error::Result<query::Expr> {
-        self.env.session.bind_row_expression(name, resolver, table, node, usage)
+        self.env.bind_row_expression(name, resolver, table, node, usage)
+    }
+    fn serial_default(
+        &self,
+        column: &mut catalog_types::column_history::ColumnDefinition,
+        sequence: catalog::Oid,
+    ) -> error::Result<()> {
+        crate::column_defaults::serial(self.env.access()?.resolver()?, column, sequence, None).map(drop)
     }
     fn column_default(
         &self,
@@ -231,28 +238,9 @@ impl Routines for Runtime<'_, '_> {
         self.env.session.call_procedure(name, args, notices)
     }
     fn compiler(&self) -> impl ::ddl::command::routine::Compiler + '_ {
-        super::routine::Compiler { session: self.env.session, ddl: self.ddl, installation: None }
+        super::routine::Compiler { env: self.env, installation: None }
     }
-}
-
-impl Definitions for Runtime<'_, '_> {
     fn install_package(&self, name: &str, schema: &str, notices: &mut Notices) -> error::Result<bool> {
-        self.env.session.install_package(self.ddl, name, schema, notices)
-    }
-    fn serial_column(
-        &self,
-        name: catalog::TableName<'_>,
-        unlogged: bool,
-        column: &mut catalog_types::column_history::ColumnDefinition,
-    ) -> error::Result<catalog::Oid> {
-        self.env.session.serial_column(self.ddl, name, unlogged, column, None).map(|(oid, _)| oid)
-    }
-    fn prepare_partition_key<'a>(
-        &'a self,
-        name: catalog::TableName<'a>,
-        unlogged: bool,
-        partition: Option<(&'a Node, &'a [Node])>,
-    ) -> error::Result<Option<::ddl::PartitionKey<'a>>> {
-        self.env.session.prepare_partition_key(self.env.tx, name, unlogged, partition)
+        self.env.install_package(self.ddl, name, schema, notices)
     }
 }
