@@ -186,7 +186,6 @@ dependencies = [
  "row-store",
  "serde",
  "serde_json",
- "sql-function",
  "sql-types",
  "storage-row",
  "tempfile",
