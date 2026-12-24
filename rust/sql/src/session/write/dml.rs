@@ -20,23 +20,12 @@ use super::{
 use crate::rows::{DeferredChecks, RowInput, RuleRows};
 use crate::write::{ModifyTarget, WriteView};
 use query::{dml_rule::OLD, ColumnRef, Expr, Var};
-use rewrite::write::{self, Statement};
+use rewrite::write;
 use std::sync::Arc;
 use values::ScalarValue;
 
 type Program = Arc<physical_expr::PhysicalExpr>;
-type Event = Statement<usize, catalog::RuleAction>;
-
-const REWRITER: rewrite::Rewriter<error::Error> = rewrite::Rewriter::new(|failure| {
-    use sql_error::{Diagnostic, SqlState};
-    match failure {
-        rewrite::Failure::Recursion => {
-            Diagnostic::error(SqlState::INVALID_OBJECT_DEFINITION, "infinite recursion detected in rules for relation")
-        }
-        rewrite::Failure::Limit => Diagnostic::error(SqlState::PROGRAM_LIMIT_EXCEEDED, "rule expansion limit exceeded"),
-    }
-    .into()
-});
+type Event = write::Event<usize, catalog::RuleAction>;
 
 struct Field {
     old: bool,
@@ -184,7 +173,7 @@ impl Batch {
             }
             rules.extend(layer);
         }
-        Ok((!rules.is_empty()).then_some(Statement { relation, target, kind, rules }))
+        Ok((!rules.is_empty()).then_some(Event { relation, target, kind, rules }))
     }
 
     fn plan<'a>(&'a self, root: &'a WritePlan, index: usize) -> &'a WritePlan {
@@ -206,41 +195,12 @@ impl Batch {
             return Err(sql_error::unsupported());
         }
         let mut batch = Box::<Self>::default();
-        let products = REWRITER.write(event, |&index, condition, mut rule| {
-            let parent = batch.plan(root, index);
-            let table = access.action_table(&rule)?;
-            let refs = write::capture_images(&mut rule.statement);
-            let input = if refs.is_empty() && condition.is_none() {
-                None
-            } else {
-                let condition = condition.cloned().map(|c| ImageTest::bind(access, parent, c)).transpose()?;
-                let fields = Field::bind(access, parent, refs)?;
-                Some((index, Arc::new(Projection { condition, fields })))
-            };
-            let resolver = access.resolver()?;
-            let mut calls = std::collections::BTreeSet::new();
-            rule.statement.for_each_expr_mut(|expr| calls.extend(expr.called_functions()));
-            for oid in calls {
-                resolver.require_execute(oid)?;
-            }
-            if let Some(grants) = &table.access {
-                crate::write::check_write_columns(grants, &rule.statement, &table.catalog)?;
-            }
-            let kind = rule.statement.kind();
-            let operation = crate::write::lower_bound(resolver, None, kind, table, rule.statement, false)?;
-            let mut plan = WritePlan::single(operation, Vec::new());
-            plan.check_rule_scope(access, RuleScope::Statement)?;
-            let target = batch.actions.len() + 1;
-            let child = Self::event(access, &plan, target)?.unwrap_or(Statement {
-                relation: rule.target,
-                target,
-                kind,
-                rules: Vec::new(),
-            });
-            batch.actions.push(Action { plan, input });
-            Ok(child)
-        })?;
+        let products = crate::REWRITER.rewrite(rewrite::Input::Write(rewrite::Write {
+            event,
+            fire: &mut |&index, condition, rule| batch.bind_action(root, access, index, condition, rule),
+        }))?;
         for product in products {
+            let rewrite::Product::Write(product) = product else { return Err(sql_error::invalid_row()) };
             let index = product.target;
             let plan = batch.plan(root, index);
             let exclusions = product
@@ -251,6 +211,48 @@ impl Batch {
             batch.commands.push(Command { index, can_set_tag: product.can_set_tag, exclusions });
         }
         Ok(Some(batch))
+    }
+
+    fn bind_action(
+        &mut self,
+        root: &WritePlan,
+        access: &Access<'_>,
+        index: usize,
+        condition: Option<&Expr>,
+        mut rule: catalog::RuleAction,
+    ) -> error::Result<Event> {
+        let parent = self.plan(root, index);
+        let table = access.action_table(&rule)?;
+        let refs = write::capture_images(&mut rule.statement);
+        let input = if refs.is_empty() && condition.is_none() {
+            None
+        } else {
+            let condition = condition.cloned().map(|c| ImageTest::bind(access, parent, c)).transpose()?;
+            let fields = Field::bind(access, parent, refs)?;
+            Some((index, Arc::new(Projection { condition, fields })))
+        };
+        let resolver = access.resolver()?;
+        let mut calls = std::collections::BTreeSet::new();
+        rule.statement.for_each_expr_mut(|expr| calls.extend(expr.called_functions()));
+        for oid in calls {
+            resolver.require_execute(oid)?;
+        }
+        if let Some(grants) = &table.access {
+            crate::write::check_write_columns(grants, &rule.statement, &table.catalog)?;
+        }
+        let kind = rule.statement.kind();
+        let operation = crate::write::lower_bound(resolver, None, kind, table, rule.statement, false)?;
+        let mut plan = WritePlan::single(operation, Vec::new());
+        plan.check_rule_scope(access, RuleScope::Statement)?;
+        let target = self.actions.len() + 1;
+        let child = Self::event(access, &plan, target)?.unwrap_or(Event {
+            relation: rule.target,
+            target,
+            kind,
+            rules: Vec::new(),
+        });
+        self.actions.push(Action { plan, input });
+        Ok(child)
     }
 
     fn inputs(

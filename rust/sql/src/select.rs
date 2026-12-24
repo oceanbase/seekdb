@@ -1110,34 +1110,37 @@ pub(crate) fn optimize_with_origins<'sql, C: ReadCatalog>(
     if expanded {
         let mut references = 0usize;
         let mut checks = ColumnChecks::default();
-        rewrite::expand::<error::Error>(&mut bound, &mut |reference, stack| {
-            if stored_access.is_none() && stack.is_empty() && !views.contains(&reference.id) {
-                return Ok(None);
-            }
-            if stack.contains(&reference.id) {
-                return Err(sql_error::Diagnostic::error(
-                    sql_error::SqlState::INVALID_RECURSION,
-                    "infinite recursion detected in rules for relation",
-                )
-                .into());
-            }
-            references += 1;
-            if stack.len() >= 32 || references > 4096 {
-                return Err(sql_error::Diagnostic::error(
-                    sql_error::SqlState::PROGRAM_LIMIT_EXCEEDED,
-                    "view nesting limit exceeded",
-                )
-                .into());
-            }
-            match catalog.stored_source(reference, stack.last().copied().or(stored_owner), &mut checks)? {
-                ReadSource::Base(table) => {
-                    catalog.authorize_select(&table.handle)?;
-                    tables.push(table);
-                    Ok(None)
+        crate::REWRITER.rewrite(rewrite::Input::<error::Error>::Select(rewrite::Read {
+            query: &mut bound,
+            resolve: &mut |reference, stack| {
+                if stored_access.is_none() && stack.is_empty() && !views.contains(&reference.id) {
+                    return Ok(None);
                 }
-                ReadSource::View(query) => Ok(Some(query)),
-            }
-        })?;
+                if stack.contains(&reference.id) {
+                    return Err(sql_error::Diagnostic::error(
+                        sql_error::SqlState::INVALID_RECURSION,
+                        "infinite recursion detected in rules for relation",
+                    )
+                    .into());
+                }
+                references += 1;
+                if stack.len() >= 32 || references > 4096 {
+                    return Err(sql_error::Diagnostic::error(
+                        sql_error::SqlState::PROGRAM_LIMIT_EXCEEDED,
+                        "view nesting limit exceeded",
+                    )
+                    .into());
+                }
+                match catalog.stored_source(reference, stack.last().copied().or(stored_owner), &mut checks)? {
+                    ReadSource::Base(table) => {
+                        catalog.authorize_select(&table.handle)?;
+                        tables.push(table);
+                        Ok(None)
+                    }
+                    ReadSource::View(query) => Ok(Some(query)),
+                }
+            },
+        }))?;
         checks.enforce(&bound)?;
         query_optimizer::order_view_filters(QueryCatalog(resolver), &mut bound)?;
         if let Some(observer) = &mut origins_observer { observer.expanded(&bound, resolver)?; }

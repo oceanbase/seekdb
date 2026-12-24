@@ -51,7 +51,7 @@ fn capture(expr: &mut Expr, references: &mut Vec<Var>) {
     });
 }
 
-pub struct Statement<T, A> {
+pub struct Event<T, A> {
     pub relation: Oid,
     pub target: T,
     pub kind: WriteKind,
@@ -68,10 +68,10 @@ pub struct Product<T> {
 }
 
 impl<E> Rewriter<E> {
-    pub fn write<T, A>(
+    pub(super) fn write<T, A>(
         &self,
-        statement: Statement<T, A>,
-        mut fire: impl FnMut(&T, Option<&Expr>, A) -> Result<Statement<T, A>, E>,
+        statement: Event<T, A>,
+        mut fire: impl FnMut(&T, Option<&Expr>, A) -> Result<Event<T, A>, E>,
     ) -> Result<Vec<Product<T>>, E> {
         let mut products = Vec::with_capacity(1);
         let event = statement.kind;
@@ -98,14 +98,14 @@ struct Expansion<'a, E, F> {
 impl<E, F> Expansion<'_, E, F> {
     fn expand<T, A>(
         &mut self,
-        statement: Statement<T, A>,
+        statement: Event<T, A>,
         can_set_tag: bool,
         products: &mut Vec<Product<T>>,
     ) -> Result<(), E>
     where
-        F: FnMut(&T, Option<&Expr>, A) -> Result<Statement<T, A>, E>,
+        F: FnMut(&T, Option<&Expr>, A) -> Result<Event<T, A>, E>,
     {
-        let Statement { relation, target, kind, rules } = statement;
+        let Event { relation, target, kind, rules } = statement;
         let event = (relation, kind);
         self.rewriter.visit(&self.path, &event, &mut self.visited)?;
         let start = products.len();
@@ -143,8 +143,8 @@ mod tests {
 
     const REWRITER: Rewriter<Failure> = Rewriter::new(|e| e);
 
-    fn insert(id: u32, rules: Vec<DmlRule<u32>>) -> Statement<u32, u32> {
-        Statement { relation: Oid(id), target: id, kind: WriteKind::Insert, rules }
+    fn insert(id: u32, rules: Vec<DmlRule<u32>>) -> Event<u32, u32> {
+        Event { relation: Oid(id), target: id, kind: WriteKind::Insert, rules }
     }
 
     #[test]
@@ -203,5 +203,44 @@ mod tests {
         assert!(!result[0].can_set_tag);
         assert_eq!(result[1].target, 1);
         assert!(result[1].can_set_tag);
+    }
+}
+
+#[cfg(test)]
+mod statement_tests {
+    use super::*;
+    use crate::{Failure, Input, Product, Write};
+    use query::BoundMerge;
+
+    #[test]
+    fn statement_expansion_keeps_a_merge_in_one_command() {
+        let actions = BoundMerge::try_bind(3, [1, 2], |id| Ok::<_, Failure>(id)).ok().unwrap();
+        let commands = Rewriter::new(|e| e).rewrite(Input::<Failure, u32>::Merge(actions)).ok().unwrap();
+        let [Product::Merge(merge)] = commands.as_slice() else { panic!("unexpected split") };
+        assert_eq!(merge.first, 3);
+        assert_eq!(merge.remaining, [1, 2]);
+    }
+
+    #[test]
+    fn statement_expansion_can_change_the_command_kind() {
+        let event = Event {
+            relation: Oid(1),
+            target: 1,
+            kind: WriteKind::Delete,
+            rules: vec![DmlRule { condition: None, instead: true, actions: vec![2] }],
+        };
+        let commands = Rewriter::new(|e| e)
+            .rewrite(Input::Write(Write {
+                event,
+                fire: &mut |_, _, target| {
+                    Ok::<_, Failure>(Event { relation: Oid(target), target, kind: WriteKind::Insert, rules: vec![] })
+                },
+            }))
+            .ok()
+            .unwrap();
+        let [Product::Write(command)] = commands.as_slice() else { panic!("expected a single insert") };
+        assert_eq!(command.kind, WriteKind::Insert);
+        assert_eq!(command.target, 2);
+        assert!(!command.can_set_tag);
     }
 }

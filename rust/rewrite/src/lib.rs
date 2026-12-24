@@ -14,75 +14,76 @@
 
 //! Expand stored definitions and virtual columns in the caller's scope.
 
-use query::{Query, SetInput};
+use query::{BoundMerge, BoundStatement, Query, QueryBlock};
 
 mod generated;
 pub mod write;
 pub use generated::{expand_virtuals, expand_write, nullable_inputs};
 
-/// Expand each range-table entry independently, keeping the outer scope
-/// and projection intact. Siblings may reference the same view.
-pub fn expand<E>(
-    block: &mut Query<'_>,
-    resolve: &mut impl FnMut(
-        &query::RelationRef<'_>,
-        &[query::codec::Oid],
-    ) -> Result<Option<Box<Query<'static>>>, E>,
-) -> Result<(), E> {
-    expand_block(block, resolve, &mut Vec::new())
+/// The SQL adapter provides the lookup appropriate for each command.
+/// No catalog, session, or physical plan type crosses this boundary.
+type ViewLookup<'a, E> =
+    dyn FnMut(&query::RelationRef<'_>, &[query::codec::Oid]) -> Result<Option<Box<Query<'static>>>, E> + 'a;
+
+type ActionLookup<'a, T, A, E> = dyn FnMut(&T, Option<&query::Expr>, A) -> Result<write::Event<T, A>, E> + 'a;
+
+pub struct Read<'a, 'q, 'sql, E> {
+    pub query: &'q mut Query<'sql>,
+    pub resolve: &'a mut ViewLookup<'a, E>,
+}
+
+pub struct Write<'a, T, A, E> {
+    pub event: write::Event<T, A>,
+    pub fire: &'a mut ActionLookup<'a, T, A, E>,
+}
+
+pub type Input<'a, 'q, 'sql, E, T = (), A = ()> =
+    BoundStatement<Read<'a, 'q, 'sql, E>, Write<'a, T, A, E>, BoundMerge<T>>;
+pub type Product<'a, 'sql, T> = BoundStatement<&'a mut Query<'sql>, write::Product<T>, BoundMerge<T>>;
+
+impl<E> Rewriter<E> {
+    /// A SELECT keeps its original scope. Rule expansion can suppress a
+    /// write or emit several commands. MERGE keeps its arms together.
+    pub fn rewrite<'a, 'sql, T, A>(&self, input: Input<'_, 'a, 'sql, E, T, A>) -> Result<Vec<Product<'a, 'sql, T>>, E> {
+        match input {
+            Input::Select(Read { query, resolve }) => {
+                expand_block(query.block_mut(), resolve, &mut Vec::new())?;
+                Ok(vec![Product::Select(query)])
+            }
+            Input::Write(Write { event, fire }) => {
+                Ok(self.write(event, fire)?.into_iter().map(Product::Write).collect())
+            }
+            Input::Merge(merge) => Ok(vec![Product::Merge(merge)]),
+        }
+    }
 }
 
 fn expand_block<E>(
-    block: &mut Query<'_>,
-    resolve: &mut impl FnMut(
-        &query::RelationRef<'_>,
-        &[query::codec::Oid],
-    ) -> Result<Option<Box<Query<'static>>>, E>,
+    block: QueryBlock<'_, '_>,
+    resolve: &mut ViewLookup<'_, E>,
     path: &mut Vec<query::codec::Oid>,
 ) -> Result<(), E> {
     use query::RangeTableEntry as Entry;
-    for mut entry in std::mem::take(&mut block.relations) {
+    for mut entry in std::mem::take(block.relations) {
         match &mut entry {
             Entry::Table(table) => {
                 if let Some(mut child) = resolve(table, path)? {
                     path.push(table.id);
-                    expand_block(&mut child, resolve, path)?;
+                    expand_block(child.block_mut(), resolve, path)?;
                     path.pop();
-                    let Entry::Table(table) = entry else {
-                        unreachable!()
-                    };
-                    entry = Entry::View {
-                        table,
-                        query: child,
-                    };
+                    let Entry::Table(table) = entry else { unreachable!() };
+                    entry = Entry::View { table, query: child };
                 }
             }
-            Entry::Derived { query, .. } => expand_block(query, resolve, path)?,
+            Entry::Derived { query, .. } => expand_block(query.block_mut(), resolve, path)?,
             _ => {}
         }
         block.relations.push(entry);
     }
-    for child in nested_queries(block) {
-        expand_block(child, resolve, path)?;
+    for child in block.nested_queries() {
+        expand_block(child.block_mut(), resolve, path)?;
     }
     Ok(())
-}
-
-/// View and virtual column expansion visit the same non-relation children.
-/// Each pass handles range-table entries itself because opening a view
-/// changes the authorization path and entering a relation changes scope.
-fn nested_queries<'a, 'sql>(block: &'a mut Query<'sql>) -> impl Iterator<Item = &'a mut Query<'sql>> {
-    let (compound, recursive): (&mut [_], &mut [_]) = match block.set.as_deref_mut().map(|set| &mut set.input) {
-        Some(SetInput::Compound(branches)) => (branches.as_mut_slice(), &mut []),
-        Some(SetInput::Recursive(branches, _)) => (&mut [], &mut branches[..]),
-        Some(SetInput::Values { .. }) | None => (&mut [], &mut []),
-    };
-    block
-        .subqueries
-        .iter_mut()
-        .chain(block.common_tables.iter_mut().map(|cte| &mut cte.query))
-        .chain(compound.iter_mut().map(|branch| &mut branch.query))
-        .chain(recursive)
 }
 
 pub enum Failure {
