@@ -12,7 +12,11 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+mod definition;
 mod storage;
+
+pub use definition::{Body, CompiledBody};
+use definition::{argument_type, referenced_column_type};
 pub(crate) mod trigger;
 pub(crate) mod support;
 
@@ -173,65 +177,6 @@ use crate::Ddl;
 use catalog::Oid;
 use sql_types::postgres::routines::Volatility;
 
-pub fn argument_type(
-    resolver: Resolver<'_, '_>,
-    node: &parser::Node,
-    allow_polymorphic: bool,
-) -> error::Result<SqlType> {
-    if allow_polymorphic {
-        if let Some(oid) = binding::declaration::declared_type_oid(resolver, node)?.filter(|oid| oid.family().is_some())
-        {
-            return Ok(oid.sql_type());
-        }
-    }
-    signature_type(resolver, node)
-}
-
-pub fn referenced_column_type(
-    resolver: Resolver<'_, '_>,
-    node: &parser::Node,
-    parameter: bool,
-    notices: &mut Notices,
-) -> error::Result<Option<SqlType>> {
-    let Some((schema, table, field)) = node.column_type_reference() else {
-        return Ok(None);
-    };
-    let name = catalog::TableName { schema: schema.unwrap_or_default(), table };
-    let label = schema.map_or_else(|| table.to_owned(), |schema| format!("{schema}.{table}"));
-    let Some(relation) = resolver.relation(name)? else {
-        if let Some(schema) = schema {
-            if resolver.namespace_oid(schema)?.is_none() {
-                return Err(Diagnostic::error(
-                    SqlState::INVALID_SCHEMA_NAME,
-                    format!(r#"schema "{schema}" does not exist"#),
-                )
-                .into());
-            }
-        }
-        return Err(
-            Diagnostic::error(SqlState::UNDEFINED_TABLE, format!(r#"relation "{label}" does not exist"#)).into()
-        );
-    };
-    let row_type = resolver.type_oid(Some(relation.name().schema), table)?.ok_or_else(sql_error::unsupported)?;
-    let Some((_, ty)) = resolver.composite_fields(row_type)?.into_iter().find(|(name, _)| name == field) else {
-        let error = Diagnostic::error(
-            SqlState::UNDEFINED_COLUMN,
-            format!(r#"column "{field}" of relation "{table}" does not exist"#),
-        );
-        return Err(if parameter { error.at_offset(node.span().start).into() } else { error.into() });
-    };
-    let oid = ty.oid();
-    notices.push((
-        SqlState::SUCCESSFUL_COMPLETION,
-        format!("type reference {label}.{field}%TYPE converted to {}", resolver.format_type(oid, None)?),
-    ));
-    match oid.as_builtin() {
-        Some(builtin) if !builtin.pseudo() => Ok(Some(builtin.sql_type())),
-        None if ty.is_composite() => Ok(Some(ty)),
-        _ => Err(sql_error::unsupported()),
-    }
-}
-
 fn function_volatility(value: &parser::FunctionVolatility) -> Volatility {
     match value {
         parser::FunctionVolatility::Immutable => Volatility::Immutable,
@@ -240,31 +185,33 @@ fn function_volatility(value: &parser::FunctionVolatility) -> Volatility {
     }
 }
 
-pub struct Definition<'a> {
-    pub syntax: parser::FunctionSyntax<'a>,
-    pub body: parser::SqlBodySyntax<'a>,
-    pub args: Vec<SqlType>,
-    pub output_types: Vec<Oid>,
-    pub config: Vec<String>,
-    pub cost: f32,
-    pub module: Option<&'a str>,
+struct Definition<'a> {
+    syntax: parser::FunctionSyntax<'a>,
+    body: parser::SqlBodySyntax<'a>,
+    args: Vec<SqlType>,
+    output_types: Vec<Oid>,
+    config: Vec<String>,
+    cost: f32,
+    module: Option<&'a str>,
 }
 
 pub trait Compiler {
+    type Handler;
+    fn handler(&self, resolver: Resolver<'_, '_>, name: &[u8]) -> error::Result<Self::Handler>;
     fn settings(&self, nodes: &[parser::Node]) -> error::Result<Vec<String>>;
     fn setting(&self, node: &parser::Node) -> error::Result<(&'static str, Option<String>)>;
-    fn compile(
+    fn compile<'a>(
         &self,
         resolver: Resolver<'_, '_>,
-        name: catalog::TableName<'_>,
-        definition: Definition<'_>,
+        name: catalog::TableName<'a>,
+        input: Body<'a, Self::Handler>,
         notices: &mut Notices,
-    ) -> error::Result<catalog::FunctionDefinition>;
+    ) -> error::Result<CompiledBody<'a>>;
 }
 
 pub(crate) fn commands(
     ddl: &Ddl<'_, impl catalog_storage::SchemaChange>,
-    compiler: &impl Compiler,
+    compiler: &(impl Compiler + crate::host::Execution),
     functions: Vec<parser::FunctionSyntax<'_>>,
     behavior: crate::DropBehavior,
     notices: &mut Notices,
@@ -281,7 +228,7 @@ pub(crate) fn commands(
 
 pub(crate) fn execute(
     ddl: &Ddl<'_, impl catalog_storage::SchemaChange>,
-    compiler: &impl Compiler,
+    compiler: &(impl Compiler + crate::host::Execution),
     resolver: Resolver<'_, '_>,
     mut syntax: parser::FunctionSyntax<'_>,
     behavior: crate::DropBehavior,
@@ -530,12 +477,9 @@ pub(crate) fn execute(
         None => 100.0,
     };
     let procedure = syntax.target == RoutineTarget::Procedure;
-    let definition = compiler.compile(
-        resolver,
-        name,
-        Definition { syntax, body, args, output_types, config, cost, module: installation.and_then(|i| i.module) },
-        notices,
-    )?;
+    let definition = Definition {
+        syntax, body, args, output_types, config, cost, module: installation.and_then(|i| i.module),
+    }.bind(compiler, resolver, name, notices)?;
     ddl.create_function(name, definition, installation.map(|i| i.oid))?;
     Ok(if procedure { "CREATE PROCEDURE" } else { "CREATE FUNCTION" })
 }
