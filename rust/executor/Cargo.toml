@@ -5,6 +5,7 @@ edition = "2021"
 publish = false
 
 [dependencies]
+physical-plan = { workspace = true }
 sql-types = { workspace = true }
 charset = { workspace = true }
 catalog-types = { workspace = true }

@@ -279,17 +279,11 @@ checksum = "0c9ea0ac24bc397ab3c98583a3c9ba74fa56b09a4449bbe172b9b1ddb016027a"
 name = "codegen"
 version = "0.1.0"
 dependencies = [
- "catalog-types",
- "charset",
- "error",
  "executor",
  "optimizer",
  "query",
  "scalar",
- "sql-error",
- "sql-function",
  "sql-types",
- "values",
 ]
 
 [[package]]
@@ -469,6 +463,7 @@ dependencies = [
  "charset",
  "error",
  "fulltext",
+ "physical-plan",
  "scalar",
  "sql-error",
  "sql-function",
@@ -979,10 +974,16 @@ checksum = "9f7c3e4beb33f85d45ae3e3a1792185706c8e16d043238c593331cc7cd313b50"
 name = "optimizer"
 version = "0.1.0"
 dependencies = [
+ "catalog-types",
+ "charset",
  "error",
+ "physical-plan",
  "query",
+ "scalar",
  "sql-error",
+ "sql-function",
  "sql-types",
+ "values",
 ]
 
 [[package]]
@@ -1080,6 +1081,18 @@ dependencies = [
  "tokio-rustls",
  "tokio-util",
  "x509-certificate",
+]
+
+[[package]]
+name = "physical-plan"
+version = "0.1.0"
+dependencies = [
+ "catalog-types",
+ "charset",
+ "scalar",
+ "sql-function",
+ "sql-types",
+ "values",
 ]
 
 [[package]]

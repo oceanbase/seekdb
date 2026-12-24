@@ -36,7 +36,7 @@ mod view;
 pub(super) use view::ViewRows;
 pub(crate) use view::JoinMetrics as ViewJoinMetrics;
 mod conflict;
-pub(super) mod partition_exists;
+use optimizer::physical_planner::join::partition_exists;
 pub(super) mod exists;
 pub(super) mod cte;
 pub(super) mod commands;
@@ -1117,7 +1117,8 @@ impl WritePlan {
                 projection.sql_type = Some(column.column_type.sql_type.clone());
             }
         }
-        analyzed.write_input = locator.map(|(columns, inherited)| WriteInput::Key { columns, inherited });
+        analyzed.write_input = locator.map(|(columns, inherited)| WriteInput::Key { columns, inherited })
+            .or_else(|| (key_width > 0).then_some(WriteInput::Projected));
         let output = &mut analyzed.query.projection;
         let projected = output.iter().map(|column| match &column.expression {
             query::Expr::Null => None,
@@ -1156,30 +1157,27 @@ impl WritePlan {
         }
         let action_filter = matches!(target.kind, crate::WriteKind::Insert)
             && target.views.is_empty() && merge::inline_values(&mut analyzed.query).is_some();
-        // Stable conjuncts independent of the joined row guard the whole
-        // source. A false or unknown result must not open its subplans.
-        let mut startup = Vec::new();
-        if key_width > 0 {
-            analyzed.query.filter.retain(|predicate| {
-                let expr = query::Expr::Predicate(Box::new(predicate.clone()));
-                if expr.depends_on_row() || expr.references_outer() || expr.uses_parameter()
-                    || expr.exceeds_volatility(sql_types::postgres::routines::Volatility::Stable) {
-                    return true;
-                }
-                let Ok(test) = codegen::row_expression(&expr, &[]) else { return true };
-                startup.push(test);
-                false
-            });
-        }
+        let startup = if key_width > 0 {
+            optimizer::query_optimizer::write_startup(&mut analyzed.query)
+        } else { Vec::new() };
         let partition_probe = if key_width > 0 && matches!(target.kind, crate::WriteKind::Delete)
             && target.views.is_empty() && input.settings.joins.nested_loop {
             partition_exists::Request::choose(&analyzed.query, analyzed.range_slots(0))
         } else { None };
         let describe = input.settings.explain_write;
-        let (mut source, mut origins) = super::explain::Origins::nested(resolver, analyzed, describe.is_some())?;
+        let (mut planned, mut origins) = super::explain::Origins::optimize_nested(resolver, analyzed, describe.is_some())?;
         if let Some(probe) = partition_probe {
-            probe.apply(access, source.root_mut(), origins.as_deref_mut())?;
+            probe.apply(&mut planned.optimized, |table| !table.is_virtual(), |target, column| -> error::Result<_> {
+                let scans = access.null_scans(&target, column)?;
+                if !scans.is_empty() {
+                    if let Some(observer) = origins.as_deref_mut() {
+                        observer.write_partitions(target, &scans)?;
+                    }
+                }
+                Ok(scans)
+            })?;
         }
+        let source = planned.generate()?;
         if let (Some(options), Some(origins)) = (describe, origins) {
             let terms = target.terms.as_mut().ok_or_else(sql_error::invalid_row)?;
             terms.source = Some(Box::new(super::WriteSourcePlan::new(origins, options, access, &startup, action_filter)?));

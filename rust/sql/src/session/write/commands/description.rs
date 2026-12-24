@@ -44,12 +44,15 @@ impl<'a> Observation<'a> {
         }
     }
 
-    pub(super) fn read(
+    pub(super) fn read(&mut self, origins: Box<Origins>) {
+        self.parts.push(Part::Read(origins));
+    }
+
+    pub(super) fn merge_read(
         &mut self,
         scope: &Access<'_>,
         query: QuerySource<'_>,
         types: Parameters<'_>,
-        merge: bool,
     ) -> error::Result<ReadPlan> {
         let resolver = scope.resolver()?;
         let bound = crate::select::analyze_select(
@@ -59,15 +62,9 @@ impl<'a> Observation<'a> {
             crate::select::SelectPurpose::Execute(types),
             || Ok(scope),
         )?;
-        if merge {
-            let (action, read, origins) =
-                Modification::read_merge(scope, bound, self.options.verbose)?;
-            self.parts.push(Part::Merge(Box::new(action), origins));
-            return Ok(read);
-        }
-        let (read, origins) = Origins::nested(resolver, bound, true)?;
-        self.parts
-            .push(Part::Read(origins.ok_or_else(sql_error::invalid_row)?));
+        let (action, read, origins) =
+            Modification::read_merge(scope, bound, self.options.verbose)?;
+        self.parts.push(Part::Merge(Box::new(action), origins));
         Ok(read)
     }
 

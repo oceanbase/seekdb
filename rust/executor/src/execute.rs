@@ -14,6 +14,7 @@
 
 //! Instantiation of resolved physical plans on one statement snapshot.
 
+use crate::projection::ProjectionExt;
 use std::num::NonZeroUsize;
 use std::sync::atomic::{AtomicBool, Ordering};
 

@@ -5,17 +5,8 @@ edition = "2021"
 publish = false
 
 [dependencies]
-charset = { workspace = true }
-sql-error = { workspace = true }
-error = { workspace = true }
 query = { workspace = true }
-catalog-types = { workspace = true }
 executor = { workspace = true }
 optimizer = { workspace = true }
-values = { workspace = true }
 scalar = { workspace = true }
 sql-types = { workspace = true }
-sql-function = { workspace = true }
-
-[dev-dependencies]
-scalar = { workspace = true, features = ["test-support"] }
