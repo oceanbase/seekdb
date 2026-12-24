@@ -94,3 +94,26 @@ fn nested_calls_share_the_transaction_and_rollback_before_when() {
     assert_eq!(scalar(&mut session, "SELECT two_scopes(11)"), 1);
     assert_eq!(scalar(&mut observer, "SELECT k FROM audit_wasm"), 11);
 }
+
+#[test]
+fn batches_keep_order_across_sql_and_procedural_rows() {
+    let dir = tempfile::tempdir().unwrap();
+    let instance = Instance::open(dir.path()).unwrap();
+    let config = Config::open(&dir.path().join("etc/test.conf"), Default::default()).unwrap();
+    let mut session = Session::new(instance.main, Arc::new(config), || false, 1);
+    query(
+        &mut session,
+        "CREATE FUNCTION sequence_rows() RETURNS SETOF int LANGUAGE plpgsql AS $$
+           BEGIN RETURN NEXT 0;
+             RETURN QUERY SELECT i FROM generate_series(1,513) t(i);
+             RETURN NEXT NULL;
+           END $$",
+    )
+    .unwrap();
+    let rows = query(&mut session, "SELECT * FROM sequence_rows()").unwrap();
+    assert_eq!(rows.len(), 515);
+    for (i, row) in rows[..514].iter().enumerate() {
+        assert_eq!(row[0].as_i64().unwrap(), Some(i as i64));
+    }
+    assert!(rows[514][0].is_null());
+}

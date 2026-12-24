@@ -91,8 +91,8 @@ const CRATES: &[Crate] = &[
         .used_by(&["sql"])
         .used_and_exposed_by(&["binding", "catalog", "codegen", "ddl", "optimizer", "rewrite"]),
     member("sql_types")
-        .used_by(&["wasm_runtime", "row_store", "server"])
-        .used_and_exposed_by(&["physical_plan", "sql_spi",
+        .used_by(&["row_store", "server"])
+        .used_and_exposed_by(&["wasm_runtime", "physical_plan", "sql_spi",
             "binding", "catalog", "catalog_types", "codegen", "ddl", "executor", "optimizer",
             "parser", "query", "rewrite", "row_format", "scalar", "sql", "sql_function", "values",
         ]),

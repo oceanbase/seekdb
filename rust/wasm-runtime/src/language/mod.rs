@@ -56,6 +56,14 @@ enum Entry {
 impl LanguageComponent {
     pub(super) fn compile(engine: &Engine, bytes: &[u8]) -> wasmtime::Result<Self> {
         let component = Component::from_binary(engine, bytes)?;
+        // Unknown WASI imports trap on use. Reject a mismatched SPI before registration.
+        anyhow::ensure!(
+            component
+                .component_type()
+                .get_import(engine, "spi-v2")
+                .is_some(),
+            "expected language SPI v2"
+        );
         let mut linker = Linker::new(engine);
         abi::Language::add_to_linker::<_, HasSelf<_>>(&mut linker, |state| state)?;
         linker.define_unknown_imports_as_traps(&component)?;
@@ -79,7 +87,7 @@ impl LanguageComponent {
         input: &[u8],
         mut access: Access<'_>,
     ) -> Result<T> {
-        let state = State::new(std::mem::take(&mut access.budget).limits(64 << 20));
+        let state = State::new(access.budget.take().unwrap_or_default().limits(64 << 20));
         let slot = state.slot.clone();
         let mut store = Store::new(&self.engine, state);
         store.limiter(|s| &mut s.limits);

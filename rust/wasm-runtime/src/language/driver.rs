@@ -46,7 +46,7 @@ impl State {
     }
 }
 impl abi::LanguageImports for State {
-    async fn spi_v1(&mut self, request: Vec<u8>) -> wasmtime::Result<Vec<u8>> {
+    async fn spi_v2(&mut self, request: Vec<u8>) -> wasmtime::Result<Vec<u8>> {
         *self.slot.lock().unwrap() = Slot::Waiting(request);
         poll_fn(|_| {
             let mut guard = self.slot.lock().unwrap();
@@ -64,7 +64,7 @@ impl abi::LanguageImports for State {
 
 #[derive(Default)]
 pub(super) struct Access<'a> {
-    pub budget: crate::CallBudget,
+    pub budget: Option<crate::CallBudget>,
     pub host: Option<&'a dyn Host>,
     pub catalog: Option<&'a dyn TypeCatalog>,
     pub types: Option<&'a dyn Types>,
@@ -75,7 +75,7 @@ pub(super) struct Access<'a> {
 impl<'a> Access<'a> {
     pub fn session(budget: crate::CallBudget, host: &'a dyn Host, types: &'a dyn Types) -> Self {
         Self {
-            budget,
+            budget: Some(budget),
             host: Some(host),
             catalog: Some(types),
             types: Some(types),

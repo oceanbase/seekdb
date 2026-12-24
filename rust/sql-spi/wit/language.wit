@@ -12,12 +12,12 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-package database:procedural@1.0.0;
+package database:procedural@2.0.0;
 
 /// Payloads use the shared sql_spi::wire schema. An SPI reply may request
 /// a parameter or row callback before the current operation is complete.
 world language {
-    import spi-v1: func(request: list<u8>) -> list<u8>;
+    import spi-v2: func(request: list<u8>) -> list<u8>;
     export validator: func(input: list<u8>) -> list<u8>;
     export inline-handler: func(source: list<u8>) -> list<u8>;
     export call-handler: func(input: list<u8>) -> list<u8>;

@@ -26,7 +26,7 @@ mod types;
 pub mod abi {
     wit_bindgen::generate!({world:"language",path:"../../../rust/sql-spi/wit",pub_export_macro:true});
 }
-use abi::{Guest, spi_v1};
+use abi::{Guest, spi_v2};
 
 pub struct Component<L>(std::marker::PhantomData<L>);
 struct Session;
@@ -41,7 +41,7 @@ fn exchange<T: DeserializeOwned>(
 ) -> SqlResult<T> {
     let mut request = request;
     loop {
-        match decode::<Packet<T>>(&spi_v1(&encode(&request)?))? {
+        match decode::<Packet<T>>(&spi_v2(&encode(&request)?))? {
             Packet::Done(result) => return result.map_err(|e| e.error()),
             Packet::Ask(call) => request = Request::Answer(callback(call)?),
         }
