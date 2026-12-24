@@ -17,6 +17,11 @@ alongside compilation. A failed check stops any running server build and
 prints its diagnostics. Run `./build.py check-arch` to check the boundaries
 separately.
 
+On Linux, every Cargo profile links the `seekdb` executable at a fixed address
+to reduce the space used by dynamic relocations. The main executable loses
+address space randomization. The system ASLR setting and the link options
+for shared libraries and other binaries stay unchanged.
+
 ## Run
 
 Start with a fresh instance directory. Data defaults to `./instance/store`.
