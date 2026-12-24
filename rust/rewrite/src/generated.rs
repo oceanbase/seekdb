@@ -156,25 +156,8 @@ fn expand<'a>(
 }
 
 pub fn expand_write(write: &mut BoundWrite, columns: &VirtualColumns) {
-    if columns.is_empty() {
+    if columns.is_empty() || matches!(write, BoundWrite::Insert(_)) {
         return;
     }
-    let filter = match write {
-        BoundWrite::Update(query::UpdateRows {
-            assignments,
-            filter,
-        }) => {
-            for assignment in assignments {
-                for expr in assignment.value.expressions_mut() {
-                    columns.expand_row(expr);
-                }
-            }
-            filter
-        }
-        BoundWrite::Delete(query::DeleteRows { filter }) => filter,
-        BoundWrite::Insert(_) => return,
-    };
-    for predicate in filter {
-        predicate.substitute_columns(&mut |v, levels| columns.expand(v, levels));
-    }
+    write.for_each_expr_mut(|expr| columns.expand_row(expr));
 }
