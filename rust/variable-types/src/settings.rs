@@ -102,6 +102,7 @@ settings! {
     DebugParallelQuery => debug_parallel_query: SessionDefault, Text(Cow::Borrowed("off")), "parallel query testing mode";
     DefaultStatisticsTarget => default_statistics_target: SessionDefault, Integer(100) { min: 1, max: 10000, bytes: false }, "default number of statistics entries per column";
     DefaultTextSearchConfig => default_text_search_config: SessionDefault, Text(Cow::Borrowed("pg_catalog.english")), "default text search configuration";
+    DefaultToastCompression => default_toast_compression: SessionDefault, Text(Cow::Borrowed("pglz")), "Sets the default compression method for compressible values.";
     DefaultIsolation => default_transaction_isolation: SessionDefault, Isolation(Isolation::ReadCommitted), "isolation level for new transactions";
     DefaultReadOnly => default_transaction_read_only: SessionDefault, Bool(false), "read-only default for new transactions", report = true;
     EnableBitmapscan => enable_bitmapscan: SessionDefault, Bool(true), "enable bitmap scan plans";
@@ -128,6 +129,7 @@ settings! {
     Ipv6 => ipv6: Restart, Bool(false), "listen on IPv6 only";
     IsSuperuser => is_superuser: ReadOnly, Bool(true), "session superuser status", report = true;
     JoinCollapseLimit => join_collapse_limit: SessionDefault, Integer(8) { min: 1, max: i32::MAX as u64, bytes: false }, "Sets the FROM-list size beyond which JOIN constructs are not flattened.";
+    LcNumeric => lc_numeric: SessionDefault, Text(Cow::Borrowed("C")), "Sets the locale for formatting numbers.";
     LoCompatPrivileges => lo_compat_privileges: SessionDefault, Bool(false), "legacy large object access checks";
     LockTimeout => lock_timeout: SessionDefault, Integer(0) { min: 0, max: i32::MAX as u64, bytes: false }, "maximum time for an individual lock wait", unit = "ms";
     MaintenanceIntervalMs => maintenance_interval_ms: Dynamic, Integer(10_000) { min: 1, max: 86_400_000, bytes: false }, "storage maintenance interval in milliseconds";
@@ -204,13 +206,13 @@ impl Key {
             AllowInPlaceTablespaces | DebugParallelQuery => "Developer Options",
             ApplicationName => "Reporting and Logging / What to Log",
             IntegerDatetimes | ServerEncoding | ServerVersion | ServerVersionNum => "Preset Options",
-            ByteaOutput | ClientMinMessages |
+            ByteaOutput | ClientMinMessages | DefaultToastCompression |
                 DefaultIsolation | DefaultReadOnly | LockTimeout |
                 RestrictNonsystemRelationKind | SearchPath | SessionReplicationRole |
                 StatementTimeout | TransactionIsolation |
                 TransactionReadOnly | TransactionTimeout => "Client Connection Defaults / Statement Behavior",
             ClientEncoding | DateStyle | DefaultTextSearchConfig | ExtraFloatDigits |
-                IntervalStyle | TimeZone => "Client Connection Defaults / Locale and Formatting",
+                IntervalStyle | LcNumeric | TimeZone => "Client Connection Defaults / Locale and Formatting",
             ComputeQueryId => "Statistics / Monitoring",
             ConstraintExclusion | DefaultStatisticsTarget | FromCollapseLimit |
                 JoinCollapseLimit | PlanCacheMode => "Query Tuning / Other Planner Options",
@@ -303,6 +305,7 @@ impl Key {
             Self::SessionReplicationRole => Some(&["origin", "replica", "local"]),
             Self::SynchronousCommit => Some(&["local", "remote_write", "remote_apply", "on", "off"]),
             Self::ByteaOutput => Some(&["escape", "hex"]),
+            Self::DefaultToastCompression => Some(&["pglz"]),
             Self::IntervalStyle => Some(&["postgres", "postgres_verbose", "sql_standard", "iso_8601"]),
             _ => None,
         }
@@ -429,6 +432,10 @@ impl Key {
                 .find(|value| value.eq_ignore_ascii_case(text))
                 .map(|value| Value::Text(Cow::Borrowed(value)))
                 .ok_or_else(invalid);
+        }
+        // Numeric formatting currently implements only C decimal and grouping conventions.
+        if self == Self::LcNumeric && !matches!(text, "C" | "POSIX" | "C.UTF-8" | "C.utf8") {
+            return Err(invalid());
         }
         if self == Self::DefaultTextSearchConfig {
             let lower = text.trim().to_ascii_lowercase();

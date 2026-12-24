@@ -2,6 +2,27 @@
 SHOW TimeZone;
 SHOW DateStyle;
 SHOW IntervalStyle;
+SELECT name, vartype, setting, enumvals FROM pg_settings
+WHERE name IN ('default_toast_compression', 'lc_numeric') ORDER BY name;
+SET lc_numeric = 'POSIX';
+BEGIN;
+SET LOCAL lc_numeric = 'C';
+SET LOCAL default_toast_compression = 'PGLZ';
+SELECT current_setting('lc_numeric') AS locale, to_char(1234.56, 'FM9G999D00') AS formatted;
+CREATE TABLE compressed_text (v text);
+INSERT INTO compressed_text VALUES (repeat('1234', 1024));
+SELECT current_setting('default_toast_compression') AS configured, pg_column_compression(v) AS stored
+FROM compressed_text;
+COMMIT;
+DROP TABLE compressed_text;
+SHOW lc_numeric;
+--error 22023
+SET lc_numeric = 'no_such_numeric_locale';
+--error 22023
+SET default_toast_compression = 'no_such_compression';
+RESET lc_numeric;
+RESET default_toast_compression;
+SHOW lc_numeric;
 SELECT name, vartype, setting, enumvals FROM pg_settings WHERE name='IntervalStyle';
 SET IntervalStyle TO POSTGRES_VERBOSE;
 BEGIN;

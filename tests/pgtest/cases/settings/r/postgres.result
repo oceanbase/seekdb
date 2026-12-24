@@ -5,6 +5,17 @@ ISO, MDY
 IntervalStyle
 postgres
 name	vartype	setting	enumvals
+default_toast_compression	enum	pglz	{pglz}
+lc_numeric	string	C	NULL
+locale	formatted
+C	1,234.56
+configured	stored
+pglz	pglz
+lc_numeric
+POSIX
+lc_numeric
+C
+name	vartype	setting	enumvals
 IntervalStyle	enum	postgres	{postgres,postgres_verbose,sql_standard,iso_8601}
 IntervalStyle
 iso_8601
