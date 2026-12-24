@@ -15,8 +15,15 @@ BEGIN;
 CREATE TABLE coffee(id int);
 SAVEPOINT before_lookup;
 --error 42P01
+SELECT 'missing_schema.coffee'::regclass;
+ROLLBACK TO before_lookup;
+--error 42P01
+SELECT object_label('public.missing_coffee');
+ROLLBACK TO before_lookup;
+--error 3F000
 SELECT object_label('missing_schema.coffee');
 ROLLBACK TO before_lookup;
+SELECT 'public.coffee'::regclass = 'public.coffee'::text::regclass AS same_relation;
 SELECT object_label('public.coffee');
 ROLLBACK;
 DROP FUNCTION step_down(int), countdown(int), object_label(text), first_num(int);
