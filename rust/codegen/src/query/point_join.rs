@@ -699,38 +699,18 @@ pub(super) fn covered_lookup<C: PlanCatalog>(
     {
         return Ok(None);
     }
-    let [Predicate::Compare { left, right, .. }] = spec.filter.as_slice() else {
-        return Ok(None);
-    };
-    let col = match (left, right) {
-        (Expr::Column(ColumnRef::Column(v)), Expr::SignedInteger { .. })
-        | (Expr::SignedInteger { .. }, Expr::Column(ColumnRef::Column(v))) => v,
-        _ => return Ok(None),
-    };
-    let Some(id) = col.catalog_id() else {
-        return Ok(None);
-    };
-    if !col.column_type.sql_type.is_signed_integer()
-        || !spec.projection.iter().all(|p| match &p.expression {
-            Expr::Column(ColumnRef::Column(v)) => v.catalog_id() == Some(id),
-            Expr::SignedInteger { .. } | Expr::Boolean(_) | Expr::Null => true,
-            _ => false,
-        })
-    {
-        return Ok(None);
-    }
-    let Some(IndexSearch::Point(value)) =
-        access::index_search_key(&access::search_keys(&spec.filter), id.0, false)
-    else {
+    let Some(point) = optimizer::physical_planner::scan::covering_point(
+        &spec.filter, &spec.projection, table.origin.primary_key,
+    ) else {
         return Ok(None);
     };
     // A compact primary point already returns the projected key without
     // opening an index cursor. Keep it eligible for cached point reads.
-    if table.origin.primary_key == Some(id.0) && !spec.set_member {
+    if table.origin.primary_key == Some(point.column) && !spec.set_member {
         return Ok(None);
     }
     let Some(path) = catalog
-        .covering_index(&table.handle, &[id.0], &[id.0])?
+        .covering_index(&table.handle, &[point.column], &point.required)?
         .filter(|p| !p.fetch_heap && p.positions == [0])
     else {
         return Ok(None);
@@ -740,7 +720,7 @@ pub(super) fn covered_lookup<C: PlanCatalog>(
             position: 0,
             covered: true,
         }),
-        bound: vec![value],
+        bound: vec![ScalarValue::bigint(point.value)],
         comparison: query::Comparison::Eq,
         bitmap: false,
     };

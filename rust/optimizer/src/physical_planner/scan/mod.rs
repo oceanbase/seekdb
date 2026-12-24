@@ -15,3 +15,5 @@
 //! Choose a scan and its output layout from the query block's requirements.
 
 pub mod access;
+mod covering;
+pub use covering::{covering_point, CoveringPoint};
