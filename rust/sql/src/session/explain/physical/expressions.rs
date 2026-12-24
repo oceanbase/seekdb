@@ -1118,6 +1118,7 @@ pub(super) fn term(
             function:
                 SessionFunction::Stored(sql_types::postgres::routines::RoutineCall { oid, .. })
                 | SessionFunction::Native { oid, .. }
+                | SessionFunction::Wasm(oid)
                 | SessionFunction::UserComparison {
                     procedure: oid,
                     operator: None,

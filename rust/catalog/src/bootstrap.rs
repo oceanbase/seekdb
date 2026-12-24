@@ -463,6 +463,7 @@ trait Seed: Copy {
         for (oid, name, trusted, handler) in [
             (Oid(12), "internal", false, 0),
             (Proc::C, "c", false, 0),
+            (Proc::WASM, "wasm", false, 0),
             (Proc::SQL, "sql", true, 0),
             (Proc::PLPGSQL, "plpgsql", true, Proc::PLPGSQL_HANDLER.0),
         ] {

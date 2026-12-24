@@ -234,6 +234,9 @@ impl Reader<'_> {
                 }))?;
             }
         }
+        for extension in self.all::<Extension>()? {
+            self.verify_owner(&extension)?;
+        }
         self.verify_extensions(&mut edges)?;
         self.verify_operator_classes(&mut edges)?;
         for wrapper in self.all::<ForeignDataWrapper>()? {

@@ -449,6 +449,8 @@ impl Reader<'_> {
             format!("large object {}", edge.objid.0)
         } else if edge.classid == Namespace::DEF.oid {
             format!("schema {}", local.require::<Namespace>(edge.objid)?.nspname)
+        } else if edge.classid == Extension::DEF.oid {
+            format!("extension {}", local.require::<Extension>(edge.objid)?.extname)
         } else if edge.classid == Proc::DEF.oid {
             let name = local
                 .resolver()

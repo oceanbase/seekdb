@@ -29,6 +29,7 @@ use values::ScalarValue;
 mod format;
 mod hash_partition;
 mod input;
+mod wasm;
 mod json;
 mod populate;
 pub(super) use json::json_value;
@@ -197,6 +198,7 @@ pub(super) struct Calls<'a> {
     statement: sql_session::StatementSession<'a>,
     clock: crate::temporal::StatementClock,
     names: crate::RelationNames<'a>,
+    wasm: RefCell<std::collections::BTreeMap<Oid, wasm_runtime::Execution>>,
     counters: RefCell<std::collections::BTreeMap<Oid, catalog::SequenceCounter>>,
     control: ExecControl<'a>,
     expressions: ExpressionState,
@@ -227,6 +229,7 @@ impl<'a> Calls<'a> {
             statement: session.state.begin_statement(),
             clock: session.statement_clock(),
             names: crate::RelationNames::new(access),
+            wasm: RefCell::default(),
             counters: RefCell::default(),
             control: ExecControl::default(),
             expressions: ExpressionState::default(),
@@ -623,6 +626,7 @@ Ok(text(self.access.resolver()?.user_name(Oid(oid as u32))?))
                 };
                 self.evaluate(|ctx| Ok(program.evaluate_with_context(args, ctx)?))
             }
+            (Wasm(oid), args) => self.invoke_wasm(oid, args),
             (Native { oid, element, .. }, args) => {
                 let owner = self.access.owner.ok_or_else(sql_error::unsupported)?;
                 let resolver = self.access.resolver()?;
@@ -1447,7 +1451,12 @@ impl Calls<'_> {
                 let rows = catalog::NATIVE_EXTENSIONS.iter().map(|ext| vec![
                     system_view::text(ext.name), system_view::text(ext.version),
                     system_view::text(ext.description),
-                ]);
+                ]).chain(crate::extensions::available().into_iter()
+                    .filter(|(name, _)| !catalog::NATIVE_EXTENSIONS.iter().any(|ext| ext.name == name))
+                    .map(|(name, control)| vec![
+                        system_view::text(name), system_view::text(control.version),
+                        control.comment.map_or(ScalarValue::NULL, system_view::text),
+                    ]));
                 Ok(Box::new(rows))
             }
             (SessionFunction::AclExplode, [raw]) => {

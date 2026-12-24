@@ -373,9 +373,10 @@ impl Session {
         syntax: parser::FunctionSyntax<'_>,
         behavior: DropBehavior,
         notices: &mut Notices,
+        installation: Option<&super::extension::Installation<'_>>,
     ) -> error::Result<&'static str> {
         let name = table_name(crate::TableReference {
-            schema: syntax.name.schema.map(parser::Node::as_text),
+            schema: installation.map(|i| i.schema.as_bytes()).or_else(|| syntax.name.schema.map(parser::Node::as_text)),
             name: syntax.name.table.as_text(),
         })?;
         let drop_tag = match syntax.target {
@@ -782,7 +783,21 @@ impl Session {
         let mut assertions = Vec::new();
         let mut native = None;
         let mut source = body.source;
-        let scalar = if body.window {
+        let wasm = !body.plpgsql && body.language == Some(b"wasm");
+        let scalar = if wasm {
+            self.require_extension_admin()?;
+            if body.window || body.security_definer || !config.is_empty() || !body.strict
+                || body.returns_set || !defaults.is_empty() || procedure || !outputs.is_empty() {
+                return Err(sql_error::unsupported());
+            }
+            let module = match body.source {
+                b"MODULE_PATHNAME" => installation.and_then(|i| i.module).ok_or_else(sql_error::unsupported)?,
+                path => std::str::from_utf8(path)?,
+            };
+            source = body.symbol.ok_or_else(sql_error::unsupported)?;
+            native = Some(self.bind_wasm(module, std::str::from_utf8(source)?, &args, result.oid())?);
+            None
+        } else if body.window {
             if !self.execution_settings().superuser() {
                 return Err(Diagnostic::error(SqlState::INSUFFICIENT_PRIVILEGE,
                     "permission denied for language internal").into());
@@ -861,7 +876,7 @@ impl Session {
         };
         let row_query = !body.language_c && !body.plpgsql && !body.internal && !body.standard
             && body.returns_set && (result.is_composite() || result.builtin().is_some());
-        let query_body = !procedure && !body.language_c && !body.plpgsql && !body.returns_set
+        let query_body = !wasm && !procedure && !body.language_c && !body.plpgsql && !body.returns_set
             && (result.builtin().is_some() || result.is_domain())
             && parser::parse(body.source, crate::statement::postgres_mode(self.compile_settings()),
                 parser::ParseMode::Sql, parser::StackBounds { low: 0, high: usize::MAX }).ok().is_some_and(|p| {
@@ -870,7 +885,7 @@ impl Session {
                         || p.root().as_query().is_some_and(|query| result.oid() == Oid::VOID || result.is_domain() || !query.sources().is_empty() || query.limit().is_some()
                         || query.projections().any(|item| item.node().contains_subquery()))
                 });
-        let script = (!body.language_c && !body.plpgsql && !body.internal && !body.standard && !procedure)
+        let script = (!wasm && !body.language_c && !body.plpgsql && !body.internal && !body.standard && !procedure)
             .then(|| parser::routine_commands(body.source, stack())).flatten()
             .filter(|commands| body.security_definer || !config.is_empty() || commands.len() > 1
                 || (result.oid() == Oid::VOID && !query_body));
@@ -1118,6 +1133,7 @@ impl Session {
                     .into(),
                 body: value,
             },
+            installation.map(|i| i.oid),
         )?;
         Ok(if procedure { "CREATE PROCEDURE" } else { "CREATE FUNCTION" })
     }
