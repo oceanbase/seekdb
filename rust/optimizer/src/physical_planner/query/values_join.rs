@@ -17,11 +17,11 @@
 use super::{Input, PlanCatalog, Unsupported};
 use physical_plan::{
     AggregateExpr, IndexNestedLoopJoin, IndexProbe, Inner, InnerReuse, JoinCondition, JoinOutput,
-    PhysicalNode as Node, PrimaryKeySelection, PrimaryScan, Projection, ProjectionItem, ScanAccess,
+    Operator as Node, PrimaryKeySelection, PrimaryScan, Projection, ProjectionItem, ScanAccess,
     SortKey, SubqueryTest,
 };
 use query::{ColumnRef, Expr};
-use scalar::{InputSlot, PhysicalExpr, PhysicalExprKind as Kind};
+use physical_expr::{InputSlot, PhysicalExpr, PhysicalExprKind as Kind};
 use std::sync::Arc;
 
 pub(super) struct Estimate {
@@ -231,7 +231,7 @@ impl<I> Path<I> {
         self,
         outer: Node<T, I>,
         inner: Inner<T, I>,
-        spec: &mut crate::physical_planner::lower::ProjectionSpec<'_>,
+        spec: &mut crate::physical_planner::builder::ProjectionSpec<'_>,
         key: &Expr,
     ) -> Result<Node<T, I>, Unsupported> {
         let Node::Scan { table, .. } = outer else {
@@ -307,19 +307,19 @@ impl<I> Path<I> {
                 on_probes: Vec::new(),
                 lateral: false,
                 parent_width: 0,
-                predicates: self.checks,
+                predicates: physical_expr::ExpressionGroup::predicates(self.checks),
                 output: JoinOutput::Matches,
                 left_nulls: None,
             },
         });
         Ok(Node::Projection {
             input: Box::new(join),
-            expressions: Projection::Expressions {
-                items: (width..width + self.width)
+            expressions: Projection::from_items(
+                (width..width + self.width)
                     .map(|i| ProjectionItem::Forward(InputSlot(i)))
                     .collect(),
-                memo_slots: 0,
-            },
+                0,
+            ),
         })
     }
 }
@@ -487,10 +487,7 @@ impl Direct {
             .collect();
         Ok(Node::Projection {
             input: Box::new(join),
-            expressions: Projection::Expressions {
-                items,
-                memo_slots: 0,
-            },
+            expressions: Projection::from_items(items, 0),
         })
     }
 }
@@ -502,7 +499,7 @@ pub(super) fn filter_probe<T, I>(
     root: &mut Node<T, I>,
     slots: &[Vec<u64>],
     filters: &mut Vec<query::Predicate>,
-) -> Result<(), crate::physical_planner::LoweringError> {
+) -> Result<(), crate::physical_planner::PlanBuildError> {
     use physical_plan::JoinMethod;
     let [left, right] = slots else { return Ok(()) };
     let Node::Join {
@@ -554,12 +551,12 @@ pub(super) fn filter_probe<T, I>(
         return Ok(());
     }
     v.relation.0 = 0;
-    let predicate = super::Lowering::join(vec![slots[side].as_slice()]).predicate(&local)?;
+    let predicate = super::PhysicalExprBuilder::join(vec![slots[side].as_slice()]).predicate(&local)?;
     if side == 0 {
         let scan = std::mem::replace(outer.as_mut(), Node::OneRow);
         **outer = Node::Filter {
             input: Box::new(scan),
-            predicates: vec![predicate],
+            predicates: physical_expr::ExpressionGroup::predicates(vec![predicate]),
         };
         filters.clear();
         return Ok(());
@@ -579,10 +576,10 @@ pub(super) fn filter_probe<T, I>(
     let Node::Scan { table: build, .. } = *outer else {
         unreachable!()
     };
-    condition.predicates[0] = equality;
+    condition.predicates = physical_expr::ExpressionGroup::predicates(vec![equality]);
     let probe = Node::Filter {
         input: Box::new(super::outer_node(Inner::Table(table))),
-        predicates: vec![predicate],
+        predicates: physical_expr::ExpressionGroup::predicates(vec![predicate]),
     };
     let join = Node::Join {
         outer: Box::new(probe),
@@ -599,10 +596,7 @@ pub(super) fn filter_probe<T, I>(
         .collect();
     *root = Node::Projection {
         input: Box::new(join),
-        expressions: Projection::Expressions {
-            items,
-            memo_slots: 0,
-        },
+        expressions: Projection::from_items(items, 0),
     };
     filters.clear();
     Ok(())
@@ -639,8 +633,8 @@ pub(super) fn prefer_covering<C: PlanCatalog>(
 pub(super) fn cover_array<C: PlanCatalog>(
     catalog: &C,
     root: &mut Node<C::Table, C::Index>,
-    spec: &crate::physical_planner::lower::ProjectionSpec<'_>,
-    lower: &mut super::Lowering<'_>,
+    spec: &crate::physical_planner::builder::ProjectionSpec<'_>,
+    bindings: &mut super::PhysicalExprBuilder<'_>,
     width: usize,
 ) -> Result<(), C::Error> {
     use physical_plan::{IndexSearch, TupleSearch};
@@ -682,7 +676,7 @@ pub(super) fn cover_array<C: PlanCatalog>(
             && super::access::key_comparison(*operator) == Some(Comparison::Eq)
             && outer.sql_type().is_some_and(|t| t.is_signed_integer()) =>
         {
-            let Some(slot) = lower
+            let Some(slot) = bindings
                 .expression(outer)?
                 .input_slot()
                 .filter(|s| s.0 < width)
@@ -787,11 +781,11 @@ pub(super) fn preserve_constant<T, I>(
     condition.left_nulls = None;
     condition.output = JoinOutput::PreserveLeft { null_width: width };
     condition.reuse = InnerReuse::Scan;
-    condition.predicates.clear();
+    condition.predicates = Default::default();
     let join = Node::Join {
         outer: Box::new(rhs.root),
         inner: Inner::Query(Box::new(PhysicalPlan {
-            root: Node::Filter { input: outer, predicates: vec![test] },
+            root: Node::Filter { input: outer, predicates: physical_expr::ExpressionGroup::predicates(vec![test])},
             output: sql_types::RowLayout::new(columns),
         })),
         method: JoinMethod::NestedLoop { probe: None },
@@ -800,6 +794,6 @@ pub(super) fn preserve_constant<T, I>(
     let items = (1..=width).chain([0]).map(|i| ProjectionItem::Forward(InputSlot(i))).collect();
     Node::Projection {
         input: Box::new(join),
-        expressions: Projection::Expressions { items, memo_slots: 0 },
+        expressions: Projection::from_items(items, 0),
     }
 }

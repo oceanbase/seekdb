@@ -35,6 +35,8 @@ use engine::{Isolation, Transaction};
 use crate::system_view;
 
 mod ddl;
+pub(crate) use ddl::password::scram_verifier;
+pub use ddl::password::ScramVerifier;
 pub(crate) mod cursor;
 mod point_reads;
 pub(crate) mod prepared;
@@ -264,13 +266,14 @@ pub struct Notice {
     pub state: sql_error::SqlState,
     pub message: String,
     pub detail: Option<String>,
+    pub hint: Option<String>,
     pub context: Option<String>,
     pub position: Option<usize>,
 }
 
 impl Notice {
     fn new(severity: &'static str, state: sql_error::SqlState, message: String) -> Self {
-        Self { severity, state, message, detail: None, context: None, position: None }
+        Self { severity, state, message, detail: None, hint: None, context: None, position: None }
     }
 }
 
@@ -284,7 +287,7 @@ struct RoutineLocation {
 impl From<sql_error::Diagnostic> for Notice {
     fn from(d: sql_error::Diagnostic) -> Self {
         Self { severity: d.severity.as_str(), state: d.state, message: d.message,
-            detail: d.detail, context: d.context, position: d.position }
+            detail: d.detail, hint: d.hint, context: d.context, position: d.position }
     }
 }
 
@@ -318,6 +321,8 @@ pub struct Session {
     failed_mode: Option<TransactionOverrides>,
     implicit_block: bool,
     temporary: std::sync::OnceLock<catalog::TemporaryNamespace>,
+    // A transactional rename must keep new connections out of the old name until commit.
+    database_renames: ddl::DatabaseRenames,
     delete_rows: Vec<catalog::Oid>,
     point_reads: PointReads,
     statements: prepared::Statements,
@@ -339,7 +344,24 @@ struct TransactionOverrides {
     read_only: Option<bool>,
 }
 
+/// Opaque account snapshot bound to one authentication exchange.
+pub struct LoginRole(catalog::LoginRole);
+
+impl LoginRole {
+    pub fn has_password(&self) -> bool {
+        self.0.verifier.is_some()
+    }
+
+    pub fn scram(&self) -> Option<ScramVerifier> {
+        ddl::password::parse_scram(self.0.verifier.as_deref()?)
+    }
+}
+
 impl RowStore {
+    pub fn login_role(&self, name: &str) -> error::Result<Option<LoginRole>> {
+        Ok(ClusterCatalog.login_role(&self.engine().snapshot(None)?, name)?.map(LoginRole))
+    }
+
     pub fn database_exists(&self, database: &str) -> error::Result<bool> {
         let snapshot = self.engine().snapshot(None)?;
         Ok(ClusterCatalog.database_exists(&snapshot, database)?)
@@ -425,6 +447,7 @@ impl Session {
             failed_mode: None,
             implicit_block: false,
             temporary: Default::default(),
+            database_renames: Default::default(),
             delete_rows: Vec::new(),
             point_reads: PointReads::default(),
             statements: Default::default(),
@@ -492,11 +515,29 @@ impl Session {
     }
 
     pub fn start(&mut self, database: Option<&str>) -> error::Result<()> {
+        self.start_login(database, None)
+    }
+
+    pub fn start_login(&mut self, database: Option<&str>, login: Option<&LoginRole>) -> error::Result<()> {
         if self.instance.connection.is_none() {
             let name = database.unwrap_or(catalog::DEFAULT_DATABASE);
-            let connection = self.instance.directory.connect(self.instance.engine().as_ref(), name)?;
+            let connection = match self.instance.directory.connect(self.instance.engine().as_ref(), name) {
+                Err(catalog::Error::DatabaseNotFound) => return Err(sql_error::Diagnostic::error(
+                    sql_error::SqlState::INVALID_CATALOG_NAME, format!("database {name:?} does not exist"),
+                ).into()),
+                result => result?,
+            };
             let engine = self.instance.engine();
-            let defaults = connection.catalog().login_defaults(&engine.snapshot(None)?, "root")?;
+            let snapshot = engine.snapshot(None)?;
+            if let Some(LoginRole(login)) = login {
+                // A rename, DROP/CREATE or password change during SCRAM invalidates the challenge.
+                if ClusterCatalog.login_role(&snapshot, &login.name)?.as_ref() != Some(login) {
+                    return Err(sql_error::Diagnostic::error(sql_error::SqlState::INSUFFICIENT_PRIVILEGE,
+                        "login role changed during authentication").into());
+                }
+                self.settings.set_login(login.id, login.name.clone(), login.superuser);
+            }
+            let defaults = connection.catalog().login_defaults(&snapshot, self.settings.session_user())?;
             for (source, values) in [
                 (variables::Source::Global, defaults.global),
                 (variables::Source::Database, defaults.database),
@@ -583,6 +624,7 @@ impl Session {
             if let Some(name) = self.settings.last_savepoint() {
                 if self.instance.engine().rollback_to_named(tx, name).is_ok() {
                     self.activity.cursors.get_mut().rollback_to(name);
+                    self.database_renames.rollback_to(name);
                     self.portals.restore(name, true);
                     self.deferred.rollback_to(name, &self.activity.constraints);
                     self.settings.restore_savepoint();
@@ -1062,6 +1104,10 @@ impl Session {
                     let resolver = access.resolver()?;
                     let (id, superuser) = resolver.role_identity(name)?;
                     let session = self.settings.session_role();
+                    if authorization && !self.settings.can_authorize(id.0) {
+                        return Err(sql_error::Diagnostic::error(sql_error::SqlState::INSUFFICIENT_PRIVILEGE,
+                            "permission denied to set session authorization").into());
+                    }
                     if !authorization && !self.settings.session_superuser() && session != id.0
                         && !resolver.has_role_id(catalog::Oid(session), id, "SET")? {
                         return Err(sql_error::Diagnostic::error(sql_error::SqlState::INSUFFICIENT_PRIVILEGE,
@@ -1415,9 +1461,12 @@ impl Session {
             let mut retained = 0;
             functions.evaluate(|eval| {
                 plan.execute(parameters, access, control, eval, |mut batches| {
-                    while let Some(batch) = batches.next_batch(limit)? {
-                        control.account_rows(&mut retained, &batch)?;
-                        rows.extend(batch);
+                    let mut batch = executor::RowBatch::new(limit);
+                    loop {
+                        batches.read_into(&mut batch)?;
+                        if batch.is_empty() { break; }
+                        control.account_rows(&mut retained, batch.rows())?;
+                        rows.extend(batch.drain());
                     }
                     Ok(())
                 })
@@ -1910,10 +1959,12 @@ impl Session {
                     self.portals.savepoint(name);
                 self.deferred.savepoint(name, &self.activity.constraints);
                     self.activity.cursors.get_mut().savepoint(name);
+                    self.database_renames.savepoint(name);
                     self.settings.savepoint(name);
                 }
                 SavepointCommand::Rollback(name) => {
                     self.activity.cursors.get_mut().rollback_to(name);
+                    self.database_renames.rollback_to(name);
                     self.portals.restore(name, true);
                     self.deferred.rollback_to(name, &self.activity.constraints);
                     self.settings.rollback_to(name);
@@ -1926,6 +1977,7 @@ impl Session {
                     self.portals.restore(name, false);
                 self.deferred.release(name, &self.activity.constraints);
                     self.activity.cursors.get_mut().release(name);
+                    self.database_renames.release(name);
                     self.settings.release(name);
                 }
             }
@@ -1960,6 +2012,7 @@ impl Session {
             }
         }
         if let Some(tx) = self.active.take() {
+            let _renames = std::mem::take(&mut self.database_renames);
             let result = if matches!(command, TransactionCommand::Rollback) {
                 self.instance.engine.abort(&tx).map_err(error::Error::from)
             } else {

@@ -16,11 +16,11 @@
 //! Keep the original column order at the output of the reversed loop.
 use super::{Input, LogicalPlan, PlanCatalog};
 use physical_plan::{
-    IndexSearch, Inner, InnerReuse, JoinCondition, JoinMethod, JoinOutput, PhysicalNode as Node,
+    IndexSearch, Inner, InnerReuse, JoinCondition, JoinMethod, JoinOutput, Operator as Node,
     PhysicalPlan, PrimaryKeySelection, PrimaryScan, Projection, ProjectionItem, ScanAccess,
 };
 use query::{ColumnIdentity, ColumnRef, Expr, JoinKind, Predicate, SetBranchExecution};
-use scalar::InputSlot;
+use physical_expr::InputSlot;
 use sql_types::{query::SetOperator, ColumnDesc, RowLayout};
 
 pub(super) struct Request {
@@ -232,14 +232,14 @@ pub(super) fn reverse<T, I>(
     source: Inner<T, I>,
     output: Vec<ColumnDesc>,
     outer_width: usize,
-    predicates: Vec<std::sync::Arc<scalar::PhysicalExpr>>,
+    predicates: Vec<std::sync::Arc<physical_expr::PhysicalExpr>>,
 ) -> Node<T, I> {
     let width = outer_width + output.len();
     let mut outer = super::outer_node(source);
     if !predicates.is_empty() {
         outer = Node::Filter {
             input: Box::new(outer),
-            predicates,
+            predicates: physical_expr::ExpressionGroup::predicates(predicates),
         };
     }
     let join = Node::Join {
@@ -252,7 +252,7 @@ pub(super) fn reverse<T, I>(
         condition: JoinCondition {
             reuse: InnerReuse::Scan,
             on_probes: Vec::new(),
-            predicates: Vec::new(),
+            predicates: Default::default(),
             output: JoinOutput::Matches,
             left_nulls: None,
             lateral: true,
@@ -265,10 +265,7 @@ pub(super) fn reverse<T, I>(
         .collect();
     Node::Projection {
         input: Box::new(join),
-        expressions: Projection::Expressions {
-            items,
-            memo_slots: 0,
-        },
+        expressions: Projection::from_items(items, 0),
     }
 }
 
@@ -342,7 +339,7 @@ pub(super) fn bind_lateral<C: PlanCatalog>(
         .map(Vec::len)
         .sum();
     let Some((slot, _)) =
-        super::Lowering::correlated(parents, slots).integer_correlation(filters, width)
+        super::PhysicalExprBuilder::correlated(parents, slots).integer_correlation(filters, width)
     else {
         return Ok(());
     };

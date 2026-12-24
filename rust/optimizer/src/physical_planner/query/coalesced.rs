@@ -14,12 +14,12 @@
 
 //! Parameterize equality scans with the surviving side of a FULL USING
 //! column. Keep the original qualification for recheck after the fetch.
-use super::{access, Input, Lowering, PlanCatalog};
+use super::{access, Input, PhysicalExprBuilder, PlanCatalog};
 use physical_plan::{
-    IndexSearch, Inner, PhysicalNode as Node, PhysicalPlan, Projection, ProjectionItem, ScanAccess,
+    IndexSearch, Inner, Operator as Node, PhysicalPlan, Projection, ProjectionItem, ScanAccess,
 };
 use query::{ColumnRef, Comparison, Expr, Predicate};
-use scalar::InputSlot;
+use physical_expr::InputSlot;
 
 pub(super) fn computed<T, I>(n: &Node<T, I>) -> bool {
     matches!(n,Node::Projection{input,expressions:Projection::Expressions{items,..}} if matches!(**input,Node::Scan{..}) && items.iter().any(|i|matches!(i,ProjectionItem::Compute{..})))
@@ -46,14 +46,14 @@ fn parameter(slots: &[Vec<u64>], conditions: &[Predicate]) -> Option<(u64, Vec<I
     if var.relation.0 != slots.len() || !var.column_type.sql_type.is_signed_integer() {
         return None;
     }
-    let mut lower = Lowering::correlated(&[], slots);
+    let mut bindings = PhysicalExprBuilder::correlated(&[], slots);
     let mut inputs = Vec::new();
     for arg in args.iter() {
         if !matches!(arg,Expr::Column(ColumnRef::Column(v)) if v.relation.0<slots.len() && v.column_type.sql_type.is_signed_integer())
         {
             return None;
         }
-        inputs.push(lower.expression(arg).ok()?.input_slot()?);
+        inputs.push(bindings.expression(arg).ok()?.input_slot()?);
     }
     Some((var.catalog_id()?.0, inputs))
 }
@@ -133,7 +133,7 @@ pub(super) struct Inherited {
     outer: u64,
     member: u64,
     target: u64,
-    value: scalar::ScalarValue,
+    value: values::ScalarValue,
 }
 
 pub(super) fn inherited(

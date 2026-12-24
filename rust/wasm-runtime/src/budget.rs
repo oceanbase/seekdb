@@ -91,7 +91,7 @@ impl Limits {
                 shared
                     .fuel
                     .try_update(Relaxed, Relaxed, |n| n.checked_sub(used))
-                    .map_err(|_| anyhow::anyhow!("statement fuel exhausted"))?;
+                    .map_err(|_| wasmtime::format_err!("statement fuel exhausted"))?;
                 assigned = 0;
             } else {
                 assigned = left.min(shared.fuel.load(Relaxed));
@@ -132,7 +132,7 @@ impl ResourceLimiter for Limits {
             }
         }
         self.denied = true;
-        anyhow::bail!("Wasm memory limit exceeded")
+        wasmtime::bail!("Wasm memory limit exceeded")
     }
     fn table_growing(
         &mut self,

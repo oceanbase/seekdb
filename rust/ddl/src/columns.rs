@@ -145,7 +145,12 @@ impl<'a> Alteration<'a> {
             return Ok(());
         }
         if local { return Ok(()); }
-        self.add_not_null(table, spec)
+        self.add_not_null(table, spec).map_err(|err| match err.downcast::<catalog::Error>() {
+            Ok(catalog::Error::NotNullInheritance(name, table)) =>
+                catalog::Error::SetNotNullInheritance(name, table).into(),
+            Ok(other) => other.into(),
+            Err(err) => err,
+        })
     }
 
     pub fn set_not_null(&mut self, table: &LockedTable<'_>, column: &[u8]) -> error::Result<()> {
@@ -473,6 +478,10 @@ impl LockedTable<'_> {
         Ok(self.catalog.inherited_requirement(self.target, column)?)
     }
 
+    pub fn check_drop_requirement(&self, column: &[u8]) -> error::Result<()> {
+        Ok(self.catalog.check_drop_requirement(self.target, column)?)
+    }
+
     pub fn drop_inherited_not_null(&self, column: &[u8]) -> error::Result<bool> {
         Ok(self.catalog.local_requirement(self.target, column)? == Some(false))
     }
@@ -493,7 +502,12 @@ impl LockedTable<'_> {
         self.target.check_partition_key(name, false)?;
         if self.target.ordinary() {
             let column = std::str::from_utf8(name).map_err(|_| catalog::Error::MissingColumn)?;
-            self.catalog.check_column_parents(self.target.oid(), column, self.affected)?;
+            self.catalog.check_column_parents(self.target.oid(), column, self.affected)
+                .map_err(|e| match e {
+                    catalog::Error::InheritedColumn(name) =>
+                        catalog::Error::AlterInheritedColumn(name, self.target.name().into()),
+                    other => other,
+                })?;
         }
         self.catalog
             .check_generation_dependency(self.target, name, &plan.schema)?;

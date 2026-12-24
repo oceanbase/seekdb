@@ -33,7 +33,7 @@ mod temporary;
 pub use temporary::TemporaryNamespace;
 use temporary::temporary_schema;
 mod settings;
-pub use settings::LoginDefaults;
+pub use settings::{LoginDefaults, LoginRole};
 pub use directory::{AdmissionGuard, Connection, Directory};
 pub mod partition;
 mod descriptor;
@@ -98,6 +98,8 @@ pub enum Error {
     TypeExists(String),
     #[error("function \"{0}\" already exists with same argument types")]
     FunctionExists(String),
+    #[error(r#"function {0}({1}) already exists in schema "{2}""#)]
+    FunctionNameConflict(String, String, String),
     #[error("cast from type {0} to type {1} already exists")]
     CastExists(String, String),
     #[error("must be owner of type {0} or type {1}")]
@@ -171,6 +173,8 @@ pub enum Error {
     InheritanceMismatch(String),
     #[error(r#"constraint "{constraint}" conflicts with {kind} constraint on child table "{table}""#)]
     InheritanceConflict { constraint: String, kind: &'static str, table: String },
+    #[error(r#"constraint "{name}" conflicts with {kind} constraint on relation "{table}""#)]
+    CheckConflict { name: String, kind: &'static str, table: String },
     #[error("constraint must be validated on child tables too")]
     OnlyConstraintValidation,
     #[error(r#"cannot create not-null constraint "{name}" on column "{column}" of table "{table}""#)]
@@ -187,6 +191,12 @@ pub enum Error {
     GenerationConflict(String),
     #[error("cannot drop inherited column \"{0}\"")]
     InheritedColumn(String),
+    #[error(r#"cannot inherit from temporary relation "{0}""#)]
+    TemporaryParent(String),
+    #[error(r#"cannot alter inherited column "{0}" of relation "{1}""#)]
+    AlterInheritedColumn(String, String),
+    #[error(r#"cannot alter inherited constraint "{0}" on relation "{1}""#)]
+    AlterInheritedConstraint(String, String),
     #[error(r#"cannot rename inherited column "{0}""#)]
     RenameInheritedColumn(String),
     #[error(r#"inherited column "{0}" must be renamed in child tables too"#)]
@@ -416,6 +426,10 @@ pub enum Error {
     LeakproofRequiresSuperuser,
     #[error("permission denied to {0}")]
     RolePermission(String, String),
+    #[error("permission denied")]
+    RoleCommentDenied(String),
+    #[error("current user cannot be dropped")]
+    DropCurrentUser,
     #[error(r#"must inherit privileges of role "{0}""#)]
     CannotGrantAs(String),
     #[error(r#"role "pg_database_owner" cannot have explicit members"#)]
@@ -428,8 +442,6 @@ pub enum Error {
     CircularAdminGrant,
     #[error(r#"unrecognized privilege type: "{0}""#)]
     InvalidRolePrivilege(String),
-    #[error("per-role passwords are not supported")]
-    RolePasswordUnsupported,
     #[error(r#"language "{0}" is not trusted"#)]
     UntrustedLanguage(String),
     #[error(r#"must be able to SET ROLE "{0}""#)]
@@ -480,8 +492,12 @@ pub enum Error {
     IndexAlreadyOwned(String),
     #[error(r#""{0}" is not a unique index"#)]
     IndexNotUnique(String),
-    #[error(r#"index "{0}" column does not have default sorting behavior"#)]
-    IndexNonDefaultOrder(String),
+    #[error(r#"index "{0}" column number {1} does not have default sorting behavior"#)]
+    IndexNonDefaultOrder(String, usize),
+    #[error("primary keys cannot use NULLS NOT DISTINCT indexes")]
+    PrimaryNullsNotDistinct,
+    #[error("ALTER TABLE / ADD CONSTRAINT USING INDEX is not supported on partitioned tables")]
+    PartitionedIndexAdoption,
     #[error(r#"index "{0}" for table "{1}" does not exist"#)]
     MissingTableIndex(String, String),
     #[error(r#""{0}" is not an index for table "{1}""#)]

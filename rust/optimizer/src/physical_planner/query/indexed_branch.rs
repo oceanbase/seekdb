@@ -16,7 +16,7 @@
 //! non-key attributes of the driver. Only the probe can be index-only.
 use super::{access, LogicalPlan, PlanCatalog, ProjectionSpec};
 use physical_plan::{
-    HeapFetch, IndexSearch, Inner, InnerReuse, JoinMethod, PhysicalNode as Node, PhysicalPlan,
+    HeapFetch, IndexSearch, Inner, InnerReuse, JoinMethod, Operator as Node, PhysicalPlan,
     PrimaryKeySelection, PrimaryScan, ScanAccess, TupleSearch,
 };
 use query::{ColumnRef, Expr, JoinKind, Predicate, RelationIndex};
@@ -175,7 +175,7 @@ impl Path {
             index: driver,
             key: IndexSearch::Tuple(TupleSearch {
                 heap: Some(HeapFetch::Ordered),
-                comparison: scalar::Comparison::Eq,
+                comparison: sql_types::postgres::Comparison::Eq,
                 bound: vec![],
                 bitmap: false,
             }),
@@ -200,7 +200,7 @@ impl Path {
             },
             self.columns.split_off(a.len()),
         );
-        pair.condition.predicates.clear();
+        pair.condition.predicates = Default::default();
         pair.condition.lateral = true;
         pair.condition.reuse = InnerReuse::Scan;
         let Inner::Table(table) = std::mem::replace(inner, probe) else {

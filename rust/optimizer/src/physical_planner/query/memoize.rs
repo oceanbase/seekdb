@@ -169,13 +169,13 @@ pub(super) fn filtered_projection<C: PlanCatalog>(
 /// row on its left. Only reuse a correlated scan when its entire result is
 /// a forwarded key, optionally falling back to a local scan column.
 pub(super) fn forwarded<T, I>(
-    outer: &PhysicalNode<T, I>,
+    outer: &Operator<T, I>,
     inner: &physical_plan::Inner<T, I>,
     width: usize,
     previous: &[u64],
 ) -> Option<physical_plan::InnerReuse> {
     use physical_plan::{
-        Inner, InnerReuse, PhysicalNode as Node, PrimaryKeySelection, PrimaryScan, Projection,
+        Inner, InnerReuse, Operator as Node, PrimaryKeySelection, PrimaryScan, Projection,
         ProjectionItem, ScanAccess,
     };
     let Node::Join {
@@ -210,7 +210,7 @@ pub(super) fn forwarded<T, I>(
         [ProjectionItem::Compute { expr, .. }] => {
             // A local fallback can vary per inner row without adding an
             // outer dependency. Check both physical slots before caching.
-            let scalar::PhysicalExprKind::FirstNonNull { inputs, .. } = expr.kind() else {
+            let physical_expr::PhysicalExprKind::FirstNonNull { inputs, .. } = expr.kind() else {
                 return None;
             };
             let [key, fallback] = inputs.as_slice() else {
@@ -240,8 +240,8 @@ pub(super) fn forwarded<T, I>(
 }
 
 pub(super) fn constant_append<T, I>(input: &physical_plan::Inner<T, I>) -> bool {
-    use physical_plan::{Inner, PhysicalNode as Node, Projection, ProjectionItem};
-    use scalar::PhysicalExprKind as Kind;
+    use physical_plan::{Inner, Operator as Node, Projection, ProjectionItem};
+    use physical_expr::PhysicalExprKind as Kind;
     let Inner::Query(plan) = input else {
         return false;
     };
@@ -268,7 +268,7 @@ pub(super) fn limited<T, I>(
     let physical_plan::Inner::Query(plan) = inner else {
         return None;
     };
-    let PhysicalNode::Limit {
+    let Operator::Limit {
         input, count: 1, ..
     } = &plan.root
     else {
@@ -278,12 +278,12 @@ pub(super) fn limited<T, I>(
 }
 
 fn scan_key<T, I>(
-    node: &PhysicalNode<T, I>,
+    node: &Operator<T, I>,
     columns: &[sql_types::ColumnDesc],
     width: usize,
 ) -> Option<physical_plan::InnerReuse> {
     use physical_plan::{
-        InnerReuse, PhysicalNode as Node, PrimaryKeySelection, PrimaryScan, Projection,
+        InnerReuse, Operator as Node, PrimaryKeySelection, PrimaryScan, Projection,
         ProjectionItem, ScanAccess,
     };
     let Node::Projection {
@@ -332,14 +332,14 @@ fn scan_key<T, I>(
 /// row of a LEFT JOIN. Move it inside only when converting to an inner join.
 /// Walk the preserved spine, never across a right or full null extension.
 pub(super) fn reject_missing<T, I>(
-    mut root: &mut PhysicalNode<T, I>,
+    mut root: &mut Operator<T, I>,
     slots: &[Vec<u64>],
     enabled: bool,
 ) -> Option<()> {
     use physical_plan::{
-        Inner, InnerReuse, JoinMethod, JoinOutput, PhysicalNode as Node, Projection, ProjectionItem,
+        Inner, InnerReuse, JoinMethod, JoinOutput, Operator as Node, Projection, ProjectionItem,
     };
-    use scalar::{PhysicalExpr, PhysicalExprKind as Kind};
+    use physical_expr::{PhysicalExpr, PhysicalExprKind as Kind};
     while let Node::Projection { input, .. } = root {
         root = input
     }
@@ -408,7 +408,7 @@ pub(super) fn reject_missing<T, I>(
         let check = super::lateral_join::remap(test, &|i| (i == slot).then_some(source.0))?;
         super::wrap_filter(bound.as_mut(), vec![check]);
         condition.output = JoinOutput::Matches;
-        condition.predicates.clear();
+        condition.predicates = Default::default();
         *root = std::mem::replace(input.as_mut(), Node::OneRow);
         return Some(());
     }
@@ -552,8 +552,8 @@ pub(super) fn series_key<C: PlanCatalog>(
 
 /// Recognize a scalar SELECT of a single outer field, without a FROM
 /// clause or a predicate. Nothing else may be evaluated by the probe.
-pub(super) fn scalar_field<T, I>(node: &PhysicalNode<T, I>) -> Option<InputSlot> {
-    use physical_plan::{PhysicalNode as Node, ProbeKind, Projection, ProjectionItem as Item};
+pub(super) fn scalar_field<T, I>(node: &Operator<T, I>) -> Option<InputSlot> {
+    use physical_plan::{Operator as Node, ProbeKind, Projection, ProjectionItem as Item};
     let Node::Projection {
         input,
         expressions: Projection::Expressions { items, .. },
@@ -577,7 +577,7 @@ pub(super) fn scalar_field<T, I>(node: &PhysicalNode<T, I>) -> Option<InputSlot>
     };
     // fixed_for_scan marks a grandparent parameter independent only
     // for this invocation of the enclosing LATERAL input.
-    if (probe.independent && !matches!(**outer, Node::BindOuter { .. }))
+    if (probe.fixed_for_scan() && !matches!(**outer, Node::BindOuter { .. }))
         || !matches!(probe.kind, ProbeKind::Scalar(_))
     {
         return None;
@@ -602,11 +602,11 @@ pub(super) fn scalar_field<T, I>(node: &PhysicalNode<T, I>) -> Option<InputSlot>
 /// input. Cache by its value (including the null-extended case), only
 /// when every branch forwards exactly that parameter over plain scans.
 pub(super) fn forwarded_group<T, I>(
-    root: &mut PhysicalNode<T, I>,
+    root: &mut Operator<T, I>,
     slots: &[Vec<u64>],
 ) -> Option<()> {
     use physical_plan::{
-        Inner, InnerReuse, JoinMethod, JoinOutput, PhysicalNode as Node, Projection,
+        Inner, InnerReuse, JoinMethod, JoinOutput, Operator as Node, Projection,
         ProjectionItem as Item,
     };
     let [driver, projected, lateral] = slots else {
@@ -669,7 +669,7 @@ pub(super) fn forwarded_group<T, I>(
         if super::retained_group::full_scan(outer) && !c.lateral && c.on_probes.is_empty()
         && c.output == JoinOutput::Matches && c.left_nulls.is_none()
         && c.predicates.iter().all(|p| {
-            use scalar::PhysicalExprKind as Kind;
+            use physical_expr::PhysicalExprKind as Kind;
             let inner = match p.kind() { Kind::Truth(inner) => inner, _ => p };
             matches!(inner.kind(), Kind::Constant(v) if v.as_i64().ok() == Some(Some(1)))
         }))
@@ -682,7 +682,7 @@ pub(super) fn forwarded_group<T, I>(
         if let Node::Projection { input, .. } = &mut plan.root {
             if let Node::BindOuter { input } = &mut **input {
                 if let Node::Join { condition, .. } = &mut **input {
-                    condition.predicates.clear();
+                    condition.predicates = Default::default();
                     condition.reuse = InnerReuse::Materialize;
                 }
             }

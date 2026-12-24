@@ -16,7 +16,7 @@
 //! need an index containing every row, including rows with null keys.
 use super::{access, Input, PlanCatalog};
 use physical_plan::{
-    HeapFetch, IndexSearch, Inner, PhysicalNode as Node, PhysicalPlan, PrimaryKeySelection,
+    HeapFetch, IndexSearch, Inner, Operator as Node, PhysicalPlan, PrimaryKeySelection,
     PrimaryScan, ScanAccess, TupleSearch,
 };
 use query::{ColumnRef, Comparison, Expr, Predicate, RelationIndex};

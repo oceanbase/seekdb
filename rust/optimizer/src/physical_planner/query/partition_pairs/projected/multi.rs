@@ -17,7 +17,7 @@
 //! projected slots for the actual equality comparison.
 use super::super::super::lateral_join::remap;
 use super::*;
-use scalar::PhysicalExprKind as Kind;
+use physical_expr::PhysicalExprKind as Kind;
 
 pub(in super::super::super) struct Request {
     inputs: [Input; 2],
@@ -61,10 +61,7 @@ fn keyed<T, I>(n: Node<T, I>, width: usize, tests: &[[Test; 2]], side: usize) ->
     }));
     Node::Projection {
         input: Box::new(n),
-        expressions: Projection::Expressions {
-            items,
-            memo_slots: 0,
-        },
+        expressions: Projection::from_items(items, 0),
     }
 }
 
@@ -200,15 +197,12 @@ impl Request {
                         lateral: false,
                         parent_width: 0,
                         on_probes: vec![],
-                        predicates: vec![],
+                        predicates: Default::default(),
                     },
                 };
                 Node::Projection {
                     input: Box::new(join),
-                    expressions: Projection::Expressions {
-                        items: items.clone(),
-                        memo_slots: 0,
-                    },
+                    expressions: Projection::from_items(items.clone(), 0),
                 }
             })
             .collect();

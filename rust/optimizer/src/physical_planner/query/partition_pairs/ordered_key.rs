@@ -21,7 +21,8 @@ use physical_plan::{
     HeapFetch, IndexNestedLoopJoin, IndexProbe, IndexSearch, Projection, ProjectionItem as Item,
     ScanAccess, TupleSearch,
 };
-use scalar::{PhysicalExpr, PhysicalExprKind as Kind, ScalarValue};
+use physical_expr::{PhysicalExpr, PhysicalExprKind as Kind};
+use values::ScalarValue;
 
 pub(in super::super) fn candidate(node: &LogicalPlan<'_>) -> bool {
     let LogicalPlan::Join {
@@ -141,7 +142,7 @@ fn path<T, I>(table: T, index: I, value: Option<ScalarValue>) -> Node<T, I> {
 fn condition<T, I>() -> JoinCondition<T, I> {
     JoinCondition {
         output: JoinOutput::Matches,
-        predicates: vec![],
+        predicates: Default::default(),
         on_probes: vec![],
         left_nulls: None,
         parent_width: 0,
@@ -187,6 +188,7 @@ pub(in super::super) fn apply<C: PlanCatalog>(
             Projection::Expressions {
                 items: targets,
                 memo_slots: 0,
+                ..
             },
     } = input.as_ref()
     else {
@@ -266,6 +268,7 @@ pub(in super::super) fn apply<C: PlanCatalog>(
     let Projection::Expressions {
         items,
         memo_slots: 0,
+        ..
     } = expressions
     else {
         return Ok(());
@@ -366,13 +369,13 @@ pub(in super::super) fn apply<C: PlanCatalog>(
             });
             Node::Projection {
                 input: Box::new(joined),
-                expressions: Projection::Expressions {
-                    items: (y..y + x)
+                expressions: Projection::from_items(
+                    (y..y + x)
                         .chain(0..y)
                         .map(|i| Item::Forward(InputSlot(i)))
                         .collect(),
-                    memo_slots: 0,
-                },
+                    0,
+                ),
             }
         } else {
             Node::Join {
@@ -393,17 +396,17 @@ pub(in super::super) fn apply<C: PlanCatalog>(
         };
         let filtered = Node::Filter {
             input: Box::new(local),
-            predicates: vec![test.clone()],
+            predicates: physical_expr::ExpressionGroup::predicates(vec![test.clone()]),
         };
         streams.push(Node::Projection {
             input: Box::new(filtered),
-            expressions: Projection::Expressions {
-                items: vec![Item::Compute {
+            expressions: Projection::from_items(
+                vec![Item::Compute {
                     expr: expr.clone(),
                     result_type: result_type.clone(),
                 }],
-                memo_slots: 0,
-            },
+                0,
+            ),
         });
     }
     let merged = ordered_union::merge(streams, *order, input_layout);

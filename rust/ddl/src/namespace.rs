@@ -103,6 +103,10 @@ impl<S: catalog_storage::SchemaChange> Ddl<'_, S> {
         })
     }
 
+    pub fn comment_role(&self, name: &str, text: Option<&str>) -> error::Result<()> {
+        self.execute_cluster(|edit| Ok(edit.comment_role(self.actor, name, text)?))
+    }
+
     pub fn create_role(&self, definition: catalog::RoleDefinition<'_>) -> error::Result<()> {
         self.catalog.lock_role_creation(&self.storage, self.actor, &definition)?;
         self.execute_cluster(|catalog| Ok(catalog.create_role(self.actor, definition)?))
@@ -252,6 +256,10 @@ impl<S: catalog_storage::SchemaChange> Ddl<'_, S> {
 
     pub fn change_owner(&self, name: catalog::TableName<'_>, expected: catalog::RelationVersion, to: &str) -> error::Result<()> {
         self.execute_with_role_dependencies(|catalog| Ok(catalog.change_owner(name, expected, to)?))
+    }
+
+    pub fn rename_database(&self, name: &str, dest: &str) -> error::Result<()> {
+        self.execute_with_role_dependencies(|edit| Ok(edit.rename_database(name, dest)?))
     }
 
     pub fn change_database_owner(&self, name: &str, owner: &str) -> error::Result<()> {

@@ -17,7 +17,7 @@
 //! right rows as well as keys from the first table.
 use super::*;
 use physical_plan::{Projection, ProjectionItem as Item};
-use scalar::{PhysicalExpr, PhysicalExprKind as Kind};
+use physical_expr::{PhysicalExpr, PhysicalExprKind as Kind};
 use std::sync::Arc;
 
 pub(in super::super) fn candidate(mut node: &LogicalPlan<'_>) -> bool {
@@ -169,10 +169,7 @@ fn join<T, I>(
         }));
         outer = Node::Projection {
             input: Box::new(outer),
-            expressions: Projection::Expressions {
-                items,
-                memo_slots: 0,
-            },
+            expressions: Projection::from_items(items, 0),
         };
     }
     let keys = level
@@ -196,7 +193,7 @@ fn join<T, I>(
         condition: JoinCondition {
             output: JoinOutput::PreserveLeft { null_width: n },
             left_nulls: Some(w + extra),
-            predicates: vec![],
+            predicates: Default::default(),
             on_probes: vec![],
             reuse: InnerReuse::Scan,
             lateral: false,
@@ -213,10 +210,7 @@ fn join<T, I>(
         .collect();
     Node::Projection {
         input: Box::new(node),
-        expressions: Projection::Expressions {
-            items,
-            memo_slots: 0,
-        },
+        expressions: Projection::from_items(items, 0),
     }
 }
 
@@ -271,7 +265,7 @@ pub(in super::super) fn apply<C: PlanCatalog>(
             .into_iter()
             .map(|n| Node::Filter {
                 input: Box::new(n),
-                predicates: tests.to_vec(),
+                predicates: physical_expr::ExpressionGroup::predicates(tests.to_vec()),
             })
             .collect();
     }

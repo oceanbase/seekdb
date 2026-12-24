@@ -410,6 +410,7 @@ impl Resolver<'_, '_> {
                     ScalarValue::bigint(r.rolcanlogin),
                     ScalarValue::bigint(r.rolreplication),
                     ScalarValue::bigint(r.rolconnlimit),
+                    text("********".to_owned()),
                     r.rolvaliduntil.map_or(ScalarValue::NULL, ScalarValue::bigint),
                     ScalarValue::bigint(r.rolbypassrls),
                     ScalarValue::bigint(r.oid.into()),

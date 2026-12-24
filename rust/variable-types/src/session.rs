@@ -85,6 +85,7 @@ pub struct SessionSettings {
     // PostgreSQL retains the name of a placeholder after its first
     // assignment, even if a rollback removes its value.
     placeholders: Arc<BTreeMap<String, String>>,
+    login: (u32, Value, bool),
     inherited: Arc<Snapshot>,
     defaults: BTreeMap<Key, (Source, Value)>,
     values: Arc<Overrides>,
@@ -99,6 +100,7 @@ impl SessionSettings {
     pub fn inherit(global: Arc<Snapshot>) -> Self {
         Self {
             placeholders: Arc::default(),
+            login: (10, Value::Text("root".into()), true),
             inherited: global,
             defaults: BTreeMap::new(),
             values: Arc::default(),
@@ -184,7 +186,7 @@ impl SessionSettings {
         };
         match key {
             Key::Role => return self.values.role.get().map(|(_, name, _)| name),
-            Key::SessionAuthorization => return self.values.authorization.get().map(|(_, name, _)| name),
+            Key::SessionAuthorization => return Some(&self.values.authorization.get().unwrap_or(&self.login).1),
             Key::IsSuperuser => return Some(if self.superuser() { &Value::Bool(true) } else { &Value::Bool(false) }),
             _ => {}
         }
@@ -292,20 +294,29 @@ impl SessionSettings {
         }
     }
 
+    pub fn set_login(&mut self, oid: u32, name: String, superuser: bool) {
+        self.login = (oid, Value::Text(name.into()), superuser);
+        self.report_pending = true;
+    }
+
+    pub fn can_authorize(&self, oid: u32) -> bool {
+        self.login.2 || self.login.0 == oid
+    }
+
     pub fn current_role(&self) -> u32 {
         self.values.role.get().map_or_else(|| self.session_role(), |(oid, _, _)| *oid)
     }
 
     pub fn session_role(&self) -> u32 {
-        self.values.authorization.get().map_or(10, |(oid, _, _)| *oid)
+        self.values.authorization.get().map_or(self.login.0, |(oid, _, _)| *oid)
     }
 
     pub fn superuser(&self) -> bool {
-        self.values.role.get().or(self.values.authorization.get()).is_none_or(|(_, _, flag)| *flag)
+        self.values.role.get().or(self.values.authorization.get()).map_or(self.login.2, |(_, _, flag)| *flag)
     }
 
     pub fn session_superuser(&self) -> bool {
-        self.values.authorization.get().is_none_or(|(_, _, flag)| *flag)
+        self.values.authorization.get().map_or(self.login.2, |(_, _, flag)| *flag)
     }
 
     pub fn session_user(&self) -> &str {

@@ -19,8 +19,8 @@ use wasmtime::{Cache, CacheConfig, Config, Engine, StoreLimits, StoreLimitsBuild
 pub(super) struct Engines {
     directory: Option<PathBuf>,
     cache: OnceLock<Option<Cache>>,
-    sync: OnceLock<anyhow::Result<Engine>>,
-    asynchronous: OnceLock<anyhow::Result<Engine>>,
+    optimized: OnceLock<anyhow::Result<Engine>>,
+    unoptimized: OnceLock<anyhow::Result<Engine>>,
 }
 
 impl Engines {
@@ -31,25 +31,25 @@ impl Engines {
         }
     }
     pub fn scalar(&self) -> anyhow::Result<&Engine> {
-        self.engine(&self.sync, false)
+        self.engine(false)
     }
     pub fn language(&self) -> anyhow::Result<&Engine> {
-        self.engine(&self.asynchronous, true)
+        self.engine(cfg!(debug_assertions))
     }
 
-    fn engine<'a>(
-        &self,
-        slot: &'a OnceLock<anyhow::Result<Engine>>,
-        asynchronous: bool,
-    ) -> anyhow::Result<&'a Engine> {
+    fn engine(&self, unoptimized: bool) -> anyhow::Result<&Engine> {
+        let slot = if unoptimized {
+            &self.unoptimized
+        } else {
+            &self.optimized
+        };
         slot.get_or_init(|| {
             let mut config = Config::new();
             config
-                .async_support(asynchronous)
                 .wasm_component_model(true)
                 .max_wasm_stack(512 << 10)
                 .consume_fuel(true);
-            if cfg!(debug_assertions) && asynchronous {
+            if unoptimized {
                 config.cranelift_opt_level(wasmtime::OptLevel::None);
             }
             let cache = self.cache.get_or_init(|| {
@@ -80,7 +80,7 @@ impl Engines {
                 Cache::new(settings).ok()
             });
             config.cache(cache.clone());
-            Engine::new(&config)
+            Ok(Engine::new(&config)?)
         })
         .as_ref()
         .map_err(|e| anyhow::anyhow!("{e:#}"))

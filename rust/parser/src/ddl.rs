@@ -1215,6 +1215,10 @@ impl Node {
         self.children.get(1)?.alter_storage_options()
     }
 
+    pub fn changes_view_owner(&self) -> bool {
+        self.kind == Kind::AlterView && self.value == 5
+    }
+
     pub fn alter_view(&self) -> Option<(TableNameSyntax<'_>, Option<&[u8]>, &[u8], bool)> {
         (self.kind == Kind::AlterView).then(|| {
             (
@@ -1302,6 +1306,12 @@ impl Node {
             name: self.children[1].as_text(),
             if_exists: drop_if_exists(self),
         })
+    }
+}
+
+impl Node {
+    pub fn database_options(&self) -> impl Iterator<Item = (Kind, &[u8])> {
+        self.children.iter().map(|option| (option.kind, option.as_text()))
     }
 }
 
@@ -2112,6 +2122,8 @@ pub enum RoleSpec<'a> {
 
 #[derive(Default)]
 pub struct RoleDefinition<'a> {
+    pub sysid: bool,
+    pub connection_limit: Option<i32>,
     pub login: Option<bool>,
     pub inherit: Option<bool>,
     pub superuser: Option<bool>,
@@ -2119,7 +2131,7 @@ pub struct RoleDefinition<'a> {
     pub createdb: Option<bool>,
     pub replication: Option<bool>,
     pub bypassrls: Option<bool>,
-    pub password: Option<bool>,
+    pub password: Option<Option<&'a str>>,
     pub admins: Vec<&'a str>,
     pub members: Vec<&'a str>,
     pub parents: Vec<&'a str>,
@@ -2145,6 +2157,11 @@ impl Node {
             Kind::PgSetAuthorization => Some(RoleSpec::Session),
             _ => None,
         }
+    }
+
+    pub fn database_rename(&self) -> Option<(&str, &str)> {
+        let [name, dest] = self.children.as_slice() else { return None };
+        (self.kind == Kind::PgDatabaseRename).then_some((name.text.as_str(), dest.text.as_str()))
     }
 
     pub fn database_owner(&self) -> Option<(&str, RoleSpec<'_>)> {
@@ -2173,7 +2190,12 @@ impl Node {
         for item in &self.children {
             match item.kind {
                 Kind::Password => {
-                    if syntax.password.replace(item.value != 0).is_some() { return None; }
+                    let password = item.children.first().map(|node| std::str::from_utf8(node.as_text())).transpose().ok()?;
+                    if syntax.password.replace(password).is_some() { return None; }
+                }
+                Kind::Privilege if item.text.as_str() == "sysid" => syntax.sysid = true,
+                Kind::Privilege if item.text.as_str() == "connection limit" => {
+                    if syntax.connection_limit.replace(item.value as i32).is_some() { return None; }
                 }
                 Kind::Roles => syntax.admins.extend(item.role_names()),
                 Kind::Users => syntax.members.extend(item.role_names()),
@@ -2343,6 +2365,7 @@ impl Node {
 }
 
 pub enum CommentTarget<'a> {
+    Role,
     Domain,
     Table,
     View,
@@ -2367,6 +2390,7 @@ impl Node {
             1 => CommentTarget::Column(std::str::from_utf8(nodes.next()?.as_text()).ok()?),
             2 => CommentTarget::Index,
             8 => CommentTarget::Domain,
+            9 => CommentTarget::Role,
             5 => CommentTarget::DomainConstraint(std::str::from_utf8(nodes.next()?.as_text()).ok()?),
             3 => CommentTarget::Constraint(std::str::from_utf8(nodes.next()?.as_text()).ok()?),
             _ => return None,
@@ -2583,6 +2607,7 @@ impl Node {
 }
 
 pub enum FunctionAlter<'a> {
+    Rename(&'a str),
     Setting(&'a Node),
     Strict(bool),
     Volatility(FunctionVolatility),
@@ -2680,6 +2705,7 @@ impl Node {
             },
             omitted_signature: self.children[1].kind == Kind::Missing,
             alter: (self.kind == Kind::AlterSqlFunction).then(|| match self.value {
+                10 => FunctionAlter::Rename(self.children[2].text.as_str()),
                 2 => FunctionAlter::SetSchema(self.children[2].as_text()),
                 3 => FunctionAlter::Owner(self.children[2].as_text()),
                 4 | 5 => FunctionAlter::Security(self.value == 5),

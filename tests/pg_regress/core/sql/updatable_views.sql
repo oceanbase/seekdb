@@ -24,7 +24,7 @@ CREATE VIEW ro_view10 AS SELECT 1 AS a; -- No base relations
 CREATE VIEW ro_view11 AS SELECT b1.a, b2.b FROM base_tbl b1, base_tbl b2; -- Multiple base relations
 CREATE VIEW ro_view12 AS SELECT * FROM generate_series(1, 10) AS g(a); -- SRF in rangetable
 CREATE VIEW ro_view13 AS SELECT a, b FROM (SELECT * FROM base_tbl) AS t; -- Subselect in rangetable
-CREATE VIEW rw_view14 AS SELECT ctid, a, b FROM base_tbl; -- System columns may be part of an updatable view
+CREATE VIEW rw_view14 AS SELECT tableoid AS source_oid, a, b FROM base_tbl; -- System columns may be part of an updatable view
 CREATE VIEW rw_view15 AS SELECT a, upper(b) FROM base_tbl; -- Expression/function may be part of an updatable view
 CREATE VIEW rw_view16 AS SELECT a, b, a AS aa FROM base_tbl; -- Repeated column may be part of an updatable view
 CREATE VIEW ro_view17 AS SELECT * FROM ro_view1; -- Base relation not updatable
@@ -77,7 +77,7 @@ MERGE INTO ro_view13 AS t USING (VALUES (3, 'Row 3')) AS v(a,b) ON t.a = v.a
 -- Partially updatable view
 INSERT INTO rw_view14 VALUES (null, 3, 'Row 3'); -- should fail
 INSERT INTO rw_view14 (a, b) VALUES (3, 'Row 3'); -- should be OK
-UPDATE rw_view14 SET ctid=null WHERE a=3; -- should fail
+UPDATE rw_view14 SET source_oid=null WHERE a=3; -- should fail
 UPDATE rw_view14 SET b='ROW 3' WHERE a=3; -- should be OK
 SELECT * FROM base_tbl;
 DELETE FROM rw_view14 WHERE a=3; -- should be OK
@@ -1124,7 +1124,7 @@ CREATE TABLE base_tbl(a float);
 INSERT INTO base_tbl SELECT i/10.0 FROM generate_series(1,10) g(i);
 
 CREATE VIEW rw_view1 AS
-  SELECT ctid, sin(a) s, a, cos(a) c
+  SELECT tableoid AS source_oid, sin(a) s, a, cos(a) c
   FROM base_tbl
   WHERE a != 0
   ORDER BY abs(a);
@@ -1138,7 +1138,7 @@ UPDATE rw_view1 SET a = 1.05 WHERE a = 1.1 RETURNING s; -- OK
 DELETE FROM rw_view1 WHERE a = 1.05; -- OK
 
 CREATE VIEW rw_view2 AS
-  SELECT s, c, s/c t, a base_a, ctid
+  SELECT s, c, s/c t, a base_a, source_oid
   FROM rw_view1;
 
 INSERT INTO rw_view2 VALUES (null, null, null, 1.1, null); -- should fail
@@ -1150,7 +1150,7 @@ UPDATE rw_view2 SET base_a = 1.05 WHERE base_a = 1.1; -- OK
 DELETE FROM rw_view2 WHERE base_a = 1.05 RETURNING base_a, s, c, t; -- OK
 
 CREATE VIEW rw_view3 AS
-  SELECT s, c, s/c t, ctid
+  SELECT s, c, s/c t, source_oid
   FROM rw_view1;
 
 INSERT INTO rw_view3 VALUES (null, null, null, null); -- should fail

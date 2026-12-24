@@ -181,7 +181,7 @@ impl Session {
                     report.hint = Some("You will need to rewrite or cast the expression.".into());
                     report.at_offset(node.span().start).into()
                 })?;
-            programs.push(codegen::row_assignment(&value, &[], ty.clone())?);
+            programs.push(plan_builder::build_row_assignment(&value, &[], ty.clone())?);
         }
         let functions = super::functions::Calls::new(self, access);
         let values = functions.evaluate(|eval| {

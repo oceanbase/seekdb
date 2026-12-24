@@ -34,6 +34,9 @@ impl CatalogEdit<'_> {
         primary: bool,
     ) -> Result<(Oid, InlineIndex), Error> {
         let r = self.writer().read;
+        if table.class.relkind == "p" {
+            return Err(Error::PartitionedIndexAdoption);
+        }
         if table.class.relkind != "r" {
             return Err(Error::UnsupportedConstraint);
         }
@@ -53,6 +56,9 @@ impl CatalogEdit<'_> {
         if entry.indisunique == 0 {
             return Err(Error::IndexNotUnique(index.into()));
         }
+        if primary && entry.indnullsnotdistinct != 0 {
+            return Err(Error::PrimaryNullsNotDistinct);
+        }
         if entry.indpred.is_some() || entry.indexprs.is_some() || entry.indisvalid == 0 {
             return Err(Error::UnsupportedConstraint);
         }
@@ -65,12 +71,21 @@ impl CatalogEdit<'_> {
         // A constraint declares the columns' default B-tree ordering. In
         // particular, adopting a primary key will retire the old root and
         // encode the base tablet with those column semantics.
-        if idx.relam != crate::opclass::BTREE
-            || entry.key_orders()?.iter().any(|key| key.descending || key.nulls_first)
-            || entry.indcollation != IndexEntry::collations(keys)
-            || entry.indclass != r.index_classes(idx.relam, keys)?
+        let classes = r.index_classes(crate::opclass::BTREE, keys)?;
+        let collations = IndexEntry::collations(keys);
+        let mut stored_classes = entry.indclass.split_ascii_whitespace();
+        let mut stored_collations = entry.indcollation.split_ascii_whitespace();
+        for (i, ((order, class), collation)) in entry.key_orders()?.iter()
+            .zip(classes.split_ascii_whitespace()).zip(collations.split_ascii_whitespace()).enumerate()
         {
-            return Err(Error::IndexNonDefaultOrder(index.into()));
+            if idx.relam != crate::opclass::BTREE || order.descending || order.nulls_first
+                || stored_classes.next() != Some(class) || stored_collations.next() != Some(collation)
+            {
+                return Err(Error::IndexNonDefaultOrder(index.into(), i + 1));
+            }
+        }
+        if stored_classes.next().is_some() || stored_collations.next().is_some() {
+            return Err(Error::InvalidCatalog);
         }
         let mut columns: Vec<_> = fields.into_iter().map(|a| a.attname.into_bytes()).collect();
         let include = columns.split_off(count);

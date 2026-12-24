@@ -48,7 +48,7 @@ impl Session {
             )?;
             types.push(value.sql_type().ok_or_else(sql_error::unsupported)?);
             parameters
-                .push(codegen::row_expression(&value, &[]).map_err(|_| sql_error::unsupported())?);
+                .push(plan_builder::build_row_expression(&value, &[]).map_err(|_| sql_error::unsupported())?);
         }
         let oid = resolve_function(
             resolver,
@@ -72,7 +72,7 @@ impl Session {
                         return Err(sql_error::unsupported());
                     };
                     let columns = (1..=types.len() as u64).collect::<Vec<_>>();
-                    let statement = codegen::row_expression(expr, &columns)
+                    let statement = plan_builder::build_row_expression(expr, &columns)
                         .map_err(|_| sql_error::unsupported())?;
                     statement.evaluate_with_context(&inputs, eval)?;
                 }

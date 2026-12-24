@@ -17,7 +17,7 @@
 use super::super::Input;
 use super::*;
 use physical_plan::{PrimaryKeySelection, PrimaryScan, ScanAccess, SubqueryTest};
-use scalar::PhysicalExpr;
+use physical_expr::PhysicalExpr;
 use std::sync::Arc;
 
 pub(in super::super) mod driver;
@@ -31,7 +31,7 @@ fn filtered<T, I>(table: T, predicates: &[Arc<PhysicalExpr>]) -> Node<T, I> {
     } else {
         Node::Filter {
             input: Box::new(scan),
-            predicates: predicates.to_vec(),
+            predicates: physical_expr::ExpressionGroup::predicates(predicates.to_vec()),
         }
     }
 }
@@ -77,7 +77,7 @@ pub(in super::super) fn build<C: PlanCatalog>(
     {
         return bitmap::build(catalog, [left, right], slots, inner, conditions, test, filters);
     }
-    let mut lower = Lowering::join(vec![slots]);
+    let mut bindings = PhysicalExprBuilder::join(vec![slots]);
     let (keys, qual, output, rhs) = match test {
         crate::SubqueryTest::Quantified {
             left: Expr::Column(ColumnRef::Column(_)),
@@ -92,7 +92,7 @@ pub(in super::super) fn build<C: PlanCatalog>(
                     comparison,
                     ..
                 },
-            ) = lower.subquery(&inner.slots, &[], test)?
+            ) = bindings.subquery(&inner.slots, &[], test)?
             else {
                 return Ok(None);
             };
@@ -107,7 +107,7 @@ pub(in super::super) fn build<C: PlanCatalog>(
                     membership: Some(keys),
                     ..
                 },
-            ) = lower.subquery(&inner.slots, conditions, test)?
+            ) = bindings.subquery(&inner.slots, conditions, test)?
             else {
                 return Ok(None);
             };
@@ -137,9 +137,9 @@ pub(in super::super) fn build<C: PlanCatalog>(
     inner.append_columns(&mut columns)?;
     let outer_tests = filters
         .iter()
-        .map(|p| lower.predicate(p))
+        .map(|p| bindings.predicate(p))
         .collect::<Result<Vec<_>, _>>()?;
-    let mut sub = Lowering::join(vec![&inner.slots]);
+    let mut sub = PhysicalExprBuilder::join(vec![&inner.slots]);
     let inner_tests = rhs
         .iter()
         .map(|p| sub.predicate(p))
@@ -168,7 +168,7 @@ pub(in super::super) fn build<C: PlanCatalog>(
             condition: JoinCondition {
                 output,
                 left_nulls: None,
-                predicates: vec![qual.clone()],
+                predicates: physical_expr::ExpressionGroup::predicates(vec![qual.clone()]),
                 lateral: false,
                 parent_width: 0,
                 on_probes: vec![],
@@ -220,7 +220,7 @@ pub(in super::super) fn extend<C: PlanCatalog>(
     let Inner::Table(member) = &inner.source else {
         return Ok(false);
     };
-    let mut lower = Lowering::join(vec![left, right]);
+    let mut bindings = PhysicalExprBuilder::join(vec![left, right]);
     let (
         _,
         SubqueryTest::Quantified {
@@ -228,7 +228,7 @@ pub(in super::super) fn extend<C: PlanCatalog>(
             comparison,
             ..
         },
-    ) = lower.subquery(&inner.slots, &[], test)?
+    ) = bindings.subquery(&inner.slots, &[], test)?
     else {
         return Ok(false);
     };
@@ -288,7 +288,7 @@ pub(in super::super) fn extend<C: PlanCatalog>(
             condition: JoinCondition {
                 output: JoinOutput::Semi,
                 left_nulls: None,
-                predicates: vec![comparison.clone()],
+                predicates: physical_expr::ExpressionGroup::predicates(vec![comparison.clone()]),
                 lateral: false,
                 parent_width: 0,
                 on_probes: vec![],

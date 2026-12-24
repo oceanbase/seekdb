@@ -16,15 +16,15 @@
 //! or join a fact table to its most selective dimension first. Preserve
 //! logical column order with a final permutation, including hidden slots.
 use super::{
-    access, input, outer_node, product, ColumnOrigin, LogicalPlan, Lowering, PlanCatalog,
+    access, input, outer_node, product, ColumnOrigin, LogicalPlan, PhysicalExprBuilder, PlanCatalog,
     ProjectionSpec, Unsupported,
 };
 use physical_plan::{
-    Inner, InnerReuse, JoinCondition, JoinMethod, JoinOutput, PhysicalNode as Node, PhysicalPlan,
+    Inner, InnerReuse, JoinCondition, JoinMethod, JoinOutput, Operator as Node, PhysicalPlan,
     Projection, ProjectionItem,
 };
 use query::{ColumnRef, Comparison, Expr, JoinKind, Predicate, RelationIndex};
-use scalar::{InputSlot, PhysicalExpr};
+use physical_expr::{InputSlot, PhysicalExpr};
 use sql_types::{RowLayout, SqlType};
 use std::{collections::BTreeMap, sync::Arc};
 
@@ -220,12 +220,12 @@ impl Path {
             slots.push(scan.slots);
             origins.push(scan.origin);
         }
-        let mut lower = |mut predicate: Predicate, order: &[usize]| {
+        let mut bind_predicate = |mut predicate: Predicate, order: &[usize]| {
             predicate.substitute_columns(&mut |mut v, _| {
                 v.relation = RelationIndex(order.iter().position(|&i| i == v.relation.0)?);
                 Some(Expr::Column(ColumnRef::Column(v)))
             });
-            let mut l = Lowering::join(order.iter().map(|&i| slots[i].as_slice()).collect());
+            let mut l = PhysicalExprBuilder::join(order.iter().map(|&i| slots[i].as_slice()).collect());
             let result = l.predicate(&predicate)?;
             parameters.extend(l.parameter_types());
             Ok::<_, C::Error>(result)
@@ -234,7 +234,7 @@ impl Path {
             let scan = outer_node(sources[i].take().ok_or(Unsupported)?);
             let filtered = Node::Filter {
                 input: Box::new(scan),
-                predicates: vec![lower(p, &[i])?],
+                predicates: physical_expr::ExpressionGroup::predicates(vec![bind_predicate(p, &[i])?]),
             };
             sources[i] = Some(plan(filtered, layouts[i].clone()));
         }
@@ -279,7 +279,7 @@ impl Path {
                         )],
                         inner: slot(b, b_id)?,
                     },
-                    condition: condition(vec![lower(self.key, &order)?]),
+                    condition: condition(vec![bind_predicate(self.key, &order)?]),
                 }
             } else {
                 driver
@@ -293,7 +293,7 @@ impl Path {
                     outer: vec![slot(0, a_id)?],
                     inner: slot(b, b_id)?,
                 },
-                condition: condition(vec![lower(self.key, &[0, b])?]),
+                condition: condition(vec![bind_predicate(self.key, &[0, b])?]),
             };
             let (outer, inner, order) = if slots.len() == 4 {
                 let small = product(outer_node(take(2)?), take(3)?, vec![]);
@@ -302,7 +302,7 @@ impl Path {
             } else {
                 (hash, take(3 - b)?, vec![0, b, 3 - b])
             };
-            let root = product(outer, inner, vec![lower(self.residual, &order)?]);
+            let root = product(outer, inner, vec![bind_predicate(self.residual, &order)?]);
             (root, order)
         };
         let mut starts = vec![0; slots.len()];
@@ -321,10 +321,7 @@ impl Path {
         Ok((
             Node::Projection {
                 input: Box::new(root),
-                expressions: Projection::Expressions {
-                    items,
-                    memo_slots: 0,
-                },
+                expressions: Projection::from_items(items, 0),
             },
             slots,
             origins,
@@ -342,7 +339,7 @@ fn condition<T, I>(predicates: Vec<Arc<PhysicalExpr>>) -> JoinCondition<T, I> {
     JoinCondition {
         reuse: InnerReuse::Scan,
         on_probes: vec![],
-        predicates,
+        predicates: physical_expr::ExpressionGroup::predicates(predicates),
         output: JoinOutput::Matches,
         left_nulls: None,
         lateral: false,
@@ -470,16 +467,16 @@ pub(super) fn build_fixed<C: PlanCatalog>(
             }
             let mut scope = vec![&[][..]; i];
             scope.push(scan.slots.as_slice());
-            let mut lower = Lowering::join(scope);
+            let mut bindings = PhysicalExprBuilder::join(scope);
             let predicates = local
                 .iter()
-                .map(|p| lower.predicate(p))
+                .map(|p| bindings.predicate(p))
                 .collect::<Result<_, _>>()?;
-            parameters.extend(lower.parameter_types());
+            parameters.extend(bindings.parameter_types());
             source = plan(
                 Node::Filter {
                     input: Box::new(path),
-                    predicates,
+                    predicates: physical_expr::ExpressionGroup::predicates(predicates),
                 },
                 columns.clone(),
             );
@@ -505,14 +502,14 @@ pub(super) fn build_fixed<C: PlanCatalog>(
         root = Some(match root {
             None => outer_node(source),
             Some(outer) => {
-                let mut lower = Lowering::join(slots.iter().map(Vec::as_slice).collect());
+                let mut bindings = PhysicalExprBuilder::join(slots.iter().map(Vec::as_slice).collect());
                 let predicates = spec
                     .filter
                     .extract_if(.., |p| restrictions.as_ref().is_some_and(|q| q.local.len() == i + 1)
                         || access::prefix_filter(p, i + 1))
-                    .map(|p| lower.predicate(&p))
+                    .map(|p| bindings.predicate(&p))
                     .collect::<Result<_, _>>()?;
-                parameters.extend(lower.parameter_types());
+                parameters.extend(bindings.parameter_types());
                 let mut joined = product(outer, source, predicates);
                 if restrictions.as_ref().is_some_and(|q| q.materialize) {
                     if let Node::Join { condition, .. } = &mut joined {

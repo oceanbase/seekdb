@@ -11,5 +11,18 @@ SELECT n, (SELECT s.n FROM sample s) FROM sample;
 SELECT n,(SELECT n+s.n FROM sample AS s WHERE s.n=5) AS local_sum FROM sample ORDER BY n;
 SELECT n,(SELECT sample.n+s.n FROM sample AS s WHERE s.n=5) AS correlated_sum FROM sample ORDER BY n;
 SELECT n,(SELECT s.n FROM sample AS s ORDER BY s.n=sample.n DESC LIMIT 1) AS nearest FROM sample ORDER BY n;
+SELECT a.n, (SELECT (SELECT nextval('tick')) FROM sample b WHERE b.n=a.n) AS once_per_query
+FROM sample a ORDER BY a.n;
+SELECT currval('tick') AS calls;
+SELECT a.n, (SELECT (SELECT a.n) FROM sample b WHERE b.n=a.n) AS ancestor
+FROM sample a ORDER BY a.n;
+SELECT a.n, CASE WHEN a.n<0 THEN (SELECT nextval('tick')) ELSE 0 END AS skipped
+FROM sample a ORDER BY a.n;
+SELECT currval('tick') AS calls;
+SELECT a.n, q.v
+FROM sample a CROSS JOIN LATERAL (
+  SELECT (SELECT nextval('tick')) AS v FROM sample b WHERE b.n >= a.n
+) q ORDER BY a.n;
+SELECT currval('tick') AS calls;
 DROP SEQUENCE tick;
 DROP TABLE sample;

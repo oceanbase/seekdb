@@ -2012,7 +2012,10 @@ peg::parser! {
             = kw("add") value:domain_check() prop:constraint_property()? invalid:(kw("not") kw("valid"))? {
                 prop.unwrap_or_else(|| value.value(if invalid.is_some() { 2 } else { 1 }))
             }
-        rule add_check() -> Node = kw("add") value:check_constraint() invalid:(kw("not") kw("valid"))? { value.value(if invalid.is_some() { 2 } else { 1 }) }
+        rule add_check() -> Node = kw("add") value:check_constraint()
+            invalid:(kw("not") kw("valid") (kw("enforced"))?)? {
+                value.value(if invalid.is_some() { 2 } else { 1 })
+            }
         rule validate_constraint() -> Node = kw("validate") kw("constraint") name:ident() { Node::new(Kind::ValidateConstraint,vec![Node::name(name)]) }
         rule drop_constraint() -> Node = kw("drop") kw("constraint") present:if_exists()? name:ident() behavior:drop_behavior() { Node::new(Kind::DropConstraint,vec![Node::name(name)]).value(behavior | present.is_some() as u64) }
         rule check_constraint() -> Node = name:constraint_name()?
@@ -2068,6 +2071,10 @@ peg::parser! {
             = kw("with") "(" _ items:(pg_relation_option() ++ ("," _)) ")" _ {
                 Node::new(Kind::PgRelationOptions, items)
             }
+        rule pg_database_option() -> Node
+            = kind:(kw("encoding") { Kind::PgEncoding } / kw("lc_collate") { Kind::PgLcCollate }
+                / kw("lc_ctype") { Kind::PgLcCtype } / kw("template") { Kind::PgTemplate })
+                ("=" _)? value:(string() / name:ident() { Node::name(name) }) { value.with_kind(kind) }
         rule index_method() -> Node = kw("using") value:(kw("btree") { Node::missing() } / kw("hash") { Node::new(Kind::UsingHash,vec![]) }) { value }
         rule conflict_key() -> Node
             = start:position!() expression:(
@@ -2087,8 +2094,8 @@ peg::parser! {
                 Node::new(Kind::IndexColumn, parts).at(start,end).value(nulls.is_some().into())
             }
         rule index_column(allow_opclass: bool) -> Node = value:(
-                enabled(allow_opclass) &(ident() "(" _) start:position!() value:atom(0) end:position!() &kw("collate") { value.at(start,end) }
-                / &(ident() "(" _) start:position!() value:expr(0) end:position!() { value.at(start,end) }
+                enabled(allow_opclass) &(expression_name() "(" _) start:position!() value:atom(0) end:position!() &kw("collate") { value.at(start,end) }
+                / &(expression_name() "(" _) start:position!() value:expr(0) end:position!() { value.at(start,end) }
                 / name:ident() { Node::name(name) }
                 / "(" _ start:position!() value:expr(0) end:position!() ")" _ { value.at(start,end) })
             collation:(enabled(allow_opclass) kw("collate") value:expression_collation() { value.with_kind(Kind::Collation) })?
@@ -2458,7 +2465,7 @@ peg::parser! {
                 if value.has_returning() { crate::fragment::Statement::Returning }
                 else { crate::fragment::Statement::Command }
             }
-            / _ (ddl() / pg_set_constraints() / pg_maintenance() / pg_setting()) { crate::fragment::Statement::Command }
+            / _ (ddl() / pg_relation_privileges() / pg_set_constraints() / pg_maintenance() / pg_setting()) { crate::fragment::Statement::Command }
 
         rule sql_body() -> Node = string()
 
@@ -3100,8 +3107,9 @@ peg::parser! {
             / kw("tablespace") name:ident() kw("location") location:string() {
                 Node::new(Kind::CreateTablespace, vec![location]).text(name.text)
             }
-            / kw("database") name:ident() {
-                Node::name(name).with_kind(Kind::CreateDatabase)
+            / kw("database") name:ident()
+                options:(kw("with")? opts:pg_database_option()+ { opts })? {
+                Node::new(Kind::CreateDatabase, options.unwrap_or_default()).text(name.text)
             }
             / temporary:temporary()? unlogged:(kw("unlogged"))? kw("table") absent:if_not_exists()? name:relation_name()
                 aliases:("(" _ names:(ident() ++ ("," _)) ")" _ &(on_commit()? kw("as")) { names })?
@@ -3205,6 +3213,7 @@ peg::parser! {
             / kw("function") name:relation_name()
                 "(" _ args:(sql_argument(true) ** ("," _)) ")" _
                 action:(strict:function_strictness() { (u64::from(strict), None) }
+                    / kw("rename") kw("to") dest:ident() { (10, Some(Node::name(dest))) }
                     / kw("set") kw("schema") dest:ident() { (2, Some(Node::name(dest))) }
                     / kw("owner") kw("to") dest:ident() { (3, Some(Node::name(dest))) }
                     / definer:trigger_security() { (4 + u64::from(definer), None) }
@@ -3266,6 +3275,7 @@ peg::parser! {
                     value:(kw("set") kw("default") expr:expr(0) { expr } / kw("drop") kw("default") { Node::missing() }) {
                         (4, vec![Node::name(col),value])
                     }
+                / kw("owner") kw("to") dest:ident() { (5,vec![Node::name(dest)]) }
                 / options:pg_alter_options() { (3,vec![options]) }
                 / kw("rename") kw("to") dest:ident() { (0,vec![Node::name(dest)]) }
                 / kw("rename") kw("column")? src:ident() kw("to") dest:ident() { (1,vec![Node::name(src),Node::name(dest)]) }
@@ -3280,6 +3290,15 @@ peg::parser! {
             }
             / kw("schema") name:ident() kw("rename") kw("to") dest:ident() {
                 Node::new(Kind::RenameSchema, vec![Node::name(name),Node::name(dest)])
+            }
+            / kw("database") name:ident() kw("rename") kw("to") dest:ident() {
+                Node::new(Kind::PgDatabaseRename, vec![Node::name(name), Node::name(dest)])
+            }
+            / kw("database") name:ident() kw("with")?
+                (kw("connection_limit") / kw("connection") kw("limit")) ("=" _)? sign:("-" _)? size:type_size() {?
+                let n = size.text.as_str().parse::<i32>().map_err(|_| "connection limit")?;
+                let limit = if sign.is_some() { -n } else { n };
+                Ok(Node::new(Kind::PgDatabaseLimit, vec![Node::name(name)]).value(limit as u64))
             }
             / kw("database") name:ident() kw("owner") kw("to") role:pg_role_spec() {
                 Node::new(Kind::PgDatabaseOwner, vec![Node::name(name), role])
@@ -3417,6 +3436,7 @@ peg::parser! {
                     }
                     / kw("sequence") { (4,None) }
                     / kw("domain") { (8,None) }
+                    / kw("role") { (9,None) }
                     / kw("view") { (6,None) }
                     / kw("trigger") trigger:ident() kw("on") { (7, Some(Node::name(trigger))) }
                     / kw("index") { (2,None) } / kw("column") { (1,None) } / kw("table") { (0,None) })
@@ -3902,8 +3922,18 @@ peg::parser! {
                 Node::new(Kind::Privilege,vec![]).text(pair.0.into()).value(pair.1.into())
             }
 
+            / kw("connection") kw("limit") sign:("-" _)? size:type_size() {?
+                let n = size.text.as_str().parse::<i32>().map_err(|_| "connection limit")?;
+                let limit = if sign.is_some() { -n } else { n };
+                Ok(Node::new(Kind::Privilege, vec![]).text("connection limit".into()).value(limit as u64))
+            }
+            / kw("encrypted")? kw("password") value:(kw("null") { None } / value:string() { Some(value) }) {
+                Node::new(Kind::Password, value.into_iter().collect())
+            }
+
         rule pg_role_initial() -> Node
-            = kind:(kw("admin") { Kind::Roles } / (kw("user") / kw("role")) { Kind::Users }
+            = kw("sysid") type_size() { Node::new(Kind::Privilege, vec![]).text("sysid".into()) }
+            / kind:(kw("admin") { Kind::Roles } / (kw("user") / kw("role")) { Kind::Users }
                 / kw("in") (kw("role") / kw("group")) { Kind::ListedRoles })
               names:pg_role_names() { Node::new(kind, names) }
 
@@ -3916,9 +3946,7 @@ peg::parser! {
                 Node::new(Kind::PgRenameRole, vec![Node::name(name),Node::name(dest)])
             }
             / kw("alter") (kw("role") / kw("user")) name:ident() kw("with")?
-                opts:(pg_role_attribute() / kw("password") value:(kw("null") { 0 } / string() { 1 }) {
-                    Node::new(Kind::Password, vec![]).value(value)
-                })+ {
+                opts:pg_role_attribute()+ {
                 Node::new(Kind::PgAlterRole, opts).text(name.text)
             }
             / kw("drop") kw("owned") kw("by") roles:(pg_role_spec() ++ ("," _)) behavior:drop_behavior() {

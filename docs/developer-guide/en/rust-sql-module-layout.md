@@ -1,64 +1,101 @@
 # Rust SQL module layout
 
-The standalone server routes text queries and prepared executions through
-`Session::query`. The session owns the transaction and calls `sql-engine`
-to compile statements. The executor runs physical plans against a statement
-snapshot. [Server session](../../../rust/service/server/src/session.rs)
+The [PostgreSQL adapter](../../../rust/server/src/postgres.rs) sends text and
+prepared statements to `Session::query` in the [SQL session](../../../rust/sql/src/session.rs).
+The session owns the transaction, provides a statement snapshot and returns
+result batches to the adapter.
 
-The directories immediately under `rust/` group related crates. Each Rust product crate lives one level below its group, and its directory name matches its Cargo package name. For example, `rust/sql` groups the SQL crates and `rust/sql/sql-engine` contains the SQL entry crate.
+The [workspace manifest](../../../Cargo.toml) maps Cargo package names to their
+source directories. The optimizer, plan builder and executor each depend
+directly on [physical-plan](../../../rust/physical-plan/Cargo.toml) and
+[physical-expr](../../../rust/physical-expr/Cargo.toml). The optimizer and
+plan builder can construct plans without depending on the executor.
+For the earlier layout, see the [SQL pipeline history](rust-sql-pipeline.md).
 
-A module named `foo` starts in `foo.rs`. Its child modules live in `foo/`. Use `lib.rs` for a library root and `main.rs` for a binary root.
+## How a query becomes a physical plan
 
-## SQL dependencies
+1. [parser](../../../rust/parser/src/lib.rs) records syntax and source ranges.
+   [binding](../../../rust/binding/src/lib.rs) resolves names, types and operands
+   into the [query](../../../rust/query/src/lib.rs) model, including `Query`,
+   `BoundWrite` and the logical expression type [query::Expr](../../../rust/query/src/expression.rs).
+2. [rewrite](../../../rust/rewrite/src/lib.rs) expands stored definitions and
+   virtual columns. The [SQL read path](../../../rust/sql/src/select.rs) prepares
+   the bound query and supplies the optimizer with authorized catalog and storage
+   access.
+3. [optimizer](../../../rust/optimizer/src/lib.rs) builds and rewrites a logical
+   plan. Its [PhysicalPlanBuilder](../../../rust/optimizer/src/physical_planner/query.rs)
+   chooses scans, join methods and physical operators for each query block.
+   [PhysicalExprBuilder](../../../rust/optimizer/src/physical_planner/builder/expression.rs)
+   turns `query::Expr` into `physical_expr::PhysicalExpr` by binding column
+   references to input slots and resolving function calls. The resulting
+   [OptimizedPlan](../../../rust/optimizer/src/plan.rs)
+   carries the operator tree, output layout, parameter types, targets and column
+   origins.
+4. [plan-builder](../../../rust/plan-builder/src/query.rs) exposes `build_query`
+   and `build_init`. The first packages the tree and layout as a `PhysicalPlan`
+   and returns it with SQL result metadata in `BuiltQuery`. The second builds a
+   `PhysicalPlan` for an initialization query.
 
-The following dependencies are direct dependencies within the SQL pipeline. Shared crates such as `row-data`, `sql-types`, and `catalog-metadata` are declared separately in each manifest.
+For writes, [sql/src/write.rs](../../../rust/sql/src/write.rs) passes the result
+of `optimize_write` to [build_write](../../../rust/plan-builder/src/write.rs).
+The resulting `BuiltWrite` contains parameter types and a write operation with
+bound assignments and selection criteria. The [plan-builder API](../../../rust/plan-builder/src/lib.rs)
+also provides `build_row_expression`, `build_row_assignment`,
+`build_session_expression` and `build_row_projection` for callers that supply
+their own input rows.
 
-- `parser` owns the AST and the source ranges. It has no dependency on another SQL crate.
-- `bound-statement` owns the typed query and write descriptions. `BoundQuery` and `BoundWrite` contain resolved identifiers and operands. The model uses resolved facts and source ranges for diagnostics.
-- `binding` depends on `parser` and `bound-statement`. It resolves names, types, expressions, and statement-specific syntax.
-- `scalar` owns the scalar program, its evaluator, and `EvalContext`. Codegen builds programs. The executor supplies the statement clock and time zone when it evaluates a program.
-- `physical-plan` depends on `scalar`. It owns physical plan descriptions. A read root connects scans, row operators, blocking operators, and joins through child plans.
-- `rewrite` normalizes predicates in bound query blocks. It depends on `bound-statement`.
-- `logical-plan` defines relational operators over bound expressions and relation IDs.
-- `optimizer` builds the initial logical tree from the rewritten query. Its dependencies are logical types and SQL types.
-- `codegen` lowers that tree to a `PhysicalPlan` containing the operator root and output layout. It selects access paths and join implementations, assigns physical slots and identifies shared expressions within projections.
-- `executor` depends on `physical-plan` and `scalar`. It creates cursors, buffers, and partition workers on a statement snapshot. Consumers pull typed batches with a result layout. Adjacent row operators borrow storage input and produce owned values when a batch crosses the executor boundary.
-- `row-store` opens the main storage engine and uses resolved table descriptors to encode and decode rows, scan primary and secondary keys, and stage row and index mutations in the same statement.
-- `sql-engine` composes parsing, binding, planning, and execution. It owns compiled query and write plans and translates errors before they reach the caller.
+## Plans and execution state
 
-Each crate manifest declares its direct dependencies. The [workspace manifest](../../../Cargo.toml) defines local dependency paths under `[workspace.dependencies]`. Look there to find a package's source directory by name. The approved direct dependencies are listed in [the dependency policy](../../../rust/dependencies.txt).
+| Crate | Responsibility |
+| --- | --- |
+| `physical_plan` | [operator.rs](../../../rust/physical-plan/src/operator.rs) defines `PhysicalPlan` and its root `Operator`. [write.rs](../../../rust/physical-plan/src/write.rs) defines `WriteOperation` and assignments. |
+| `physical_expr` | [expression.rs](../../../rust/physical-expr/src/expression.rs) defines `PhysicalExpr` and `PhysicalExprKind`. The [evaluator](../../../rust/physical-expr/src/evaluate.rs) handles constants during planning and row values during execution. |
+| `executor` | [operator.rs](../../../rust/executor/src/operator.rs) exposes the runtime entry points, storage interfaces, memory budget and batch types. |
 
-## Service dependencies
+For example, a projection can forward an input slot directly or compute a
+value for an output column. The [expression layout](../../../rust/physical-expr/src/expression/layout.rs)
+records result destinations and function argument positions. At execution time,
+[EvalContext](../../../rust/physical-expr/src/context.rs) supplies statement
+state and services. The [expression workspace](../../../rust/physical-expr/src/workspace.rs)
+holds reusable argument slots and memoized values for the current row.
 
-- `server/src/main.rs` accepts TCP connections and starts one worker thread per
-  admitted connection. The worker runs a single-threaded Tokio runtime for
-  `pgwire` and executes SQL on the same thread.
-- `server/src/postgres.rs` integrates `pgwire` authentication, query dispatch,
-  and prepared statements. The adapter converts PostgreSQL parameters to SQL
-  values and encodes rows while the session produces them.
-- `server/src/session.rs` owns statement dispatch, session variables, and the
-  transaction handle. The session supplies catalog and storage access to
-  `sql-engine` and pulls typed batches from `CompiledQuery::execute`.
-- `server/src/rows.rs` looks up table definitions in the statement snapshot and adapts `row-store` reads and writes to the executor interfaces.
-- `server/src/session/ddl.rs` owns DDL execution and its transaction boundary,
-  including the lifecycle lock and online index backfill. It stages SQL
-  metadata changes and storage effects in the same transaction.
-- `native-catalog` owns database, table, and index definitions, relation
-  identity and revision checks, and staging catalog records.
-- `storage-engine` opens the storage directory, recovers WAL, and coordinates
-  tablet creation, retirement, and write fences. It installs storage effects
-  before publishing commits and reclaims retired tablets after the selected
-  checkpoint and snapshot floor cover the retirement.
-- `server/src/storage_maintenance.rs` schedules maintenance and stops its thread
-  on shutdown. Storage policy and progress belong to `storage-engine`.
+For a built-in aggregate, [AggregateCall](../../../rust/physical-plan/src/aggregate.rs)
+binds input slots and a prepared function. The executor creates an
+[accumulator](../../../rust/executor/src/operator/groups/call.rs) for each
+call in each group. It reads the bound inputs and delegates the transition
+and final calculation to [sql-function](../../../rust/sql-function/src/builtins/aggregate.rs).
 
-The old `mysql-service` and `sql-session` paths are documented in the
-[SQL pipeline history](rust-sql-pipeline.md). Archived C++ BUILD files
-reference incompatible bridge targets.
+[Query execution](../../../rust/executor/src/operator/query.rs) opens a read
+against a `StatementReader`. [OperatorState](../../../rust/executor/src/operator/query/state.rs)
+tracks progress such as the scan cursor, the current append branch and the
+remaining limit. A caller sets the requested row count on a `RowBatch` and
+calls [QueryBatches::read_into](../../../rust/executor/src/operator/query/batch.rs).
+A short batch can be followed by more rows. An empty batch signals the end
+of the stream.
+
+[WriteState](../../../rust/executor/src/operator/write.rs) evaluates write
+operations through a `StatementWriter`. The SQL session controls statement
+completion and transaction commit.
+
+## Service and storage boundaries
+
+- [server/src/main.rs](../../../rust/server/src/main.rs) accepts TCP connections
+  and starts a worker thread for each admitted connection. The PostgreSQL
+  adapter handles authentication, parameters and result encoding.
+- [sql/src/rows.rs](../../../rust/sql/src/rows.rs) adapts catalog lookups and
+  row storage to the planning and execution interfaces. [row-store](../../../rust/row-store/src/lib.rs)
+  handles row encoding, scans and row and index mutations.
+- [sql/src/session/ddl.rs](../../../rust/sql/src/session/ddl.rs) dispatches DDL
+  commands. The [ddl](../../../rust/ddl/src/lib.rs) crate stages changes inside
+  the caller's transaction.
+- [catalog](../../../rust/catalog/src/lib.rs) manages database object definitions.
+  [engine](../../../rust/engine/src/lib.rs) provides transactions and snapshots.
+  The [server instance](../../../rust/server/src/instance.rs) supplies the
+  underlying key-value store.
 
 ## MVCC reclamation diagnostics TODO
 
-Add a read-only diagnostic that answers these questions:
+A read-only diagnostic should answer three questions about reclamation.
 
 - What sets the instance read floor? Show the latest committed SCN, the
   configured history floor, the oldest live snapshot, and the oldest durable
@@ -77,33 +114,47 @@ active holds come from the engine's current state.
 
 ## Where to make a change
 
-- Add grammar and syntax details in `parser`. Return written facts through the existing AST accessors.
-- Resolve business rules in the binding code or the command that owns them. Put shared declaration validation in `sql-types`.
-- Normalize bound predicates in `rewrite`. Construct relational operators in `optimizer`. Select access paths and compile physical operators in `codegen`.
-- Change row processing in `executor` and scalar evaluation in `scalar`. Keep filtering and projection incremental.
-- Change PostgreSQL authentication, prepared statement handling, and result encoding in the `server/src/postgres.rs` module.
-- Keep session state and statement execution in `server/src/session.rs`.
-
-Introduce a crate dependency when the caller needs the dependency's public interface. Use `pub(crate)` for implementation shared inside a crate. Import plan types from their defining crate. Place a test that exercises several stages at the entry that composes them.
+Change syntax in `parser`, name resolution in `binding` and stored definition
+expansion in `rewrite`. Put access path selection and join planning in
+`optimizer`. Change result metadata and write plan construction in
+`plan-builder`. Use `physical-plan` for operator and write plan types,
+`physical-expr` for physical expressions and their evaluation, and `executor`
+for operator state and row processing.
 
 ## Split parallel changes at a crate interface
 
-Keep independent work in separate worktrees. Assign parser changes to syntax, binder changes to resolved expressions, codegen changes to access paths, and executor changes to row processing. Give each change the smallest test that exercises its public interface.
+Keep independent changes in separate worktrees. When a crate interface
+changes, update its consumers together and refresh the shared lockfile after
+integration. Test cross-stage behavior through the entry point that composes
+the stages.
 
-When an interface changes, update its consumers together before starting work that depends on the new interface. Coordinate manifest changes and refresh the shared lockfiles after integration. Keep protocol replay and other cross-stage tests at the entry that runs the complete path.
+Declare direct dependencies in the consuming crate's manifest. Check the
+[workspace boundary guide](../../../rust/README.md) and the
+[dependency policy](../../../tools/arch/check_arch.rs) before exposing a
+type from another crate.
 
 ## Verify a change
 
-Use Cargo to build the smallest crate that owns the changed interface. Build the standalone server with Cargo to check production integration.
+Run `./build.py init` to set up the build and analysis tools. From the
+repository root, select the packages affected by the change. The following
+commands cover the SQL pipeline and check the workspace boundaries.
 
 ```sh
-cargo metadata --offline --locked --no-deps --format-version 1
-cargo test --offline --locked -p binding -p rewrite -p optimizer -p logical-plan -p codegen -p executor -p sql-engine --lib
-python3 rust/check_dependencies.py
-cargo build --locked --release -p server
+cargo metadata --locked --no-deps --format-version 1
+cargo test --locked --lib -p parser -p query -p binding -p rewrite -p optimizer \
+    -p physical-expr -p physical-plan -p plan-builder -p executor -p sql
+./build.py check-arch
 ```
 
-For an entry or transport refactor, run the PostgreSQL client tests in
-`tests/recovery/native_server.py` against the standalone binary. The tests
-cover authentication, error responses, prepared statements, transactions,
-streamed results, disconnects, and recovery.
+For an end-to-end check, build the standalone server and run the existing
+[SQL regression cases](../../../tools/sqltest/README.md) against it. The
+[server integration tests](../../../tests/recovery/native_server.py) also
+exercise authentication, prepared statements, transactions and recovery.
+These commands use Go 1.25 or later and Cargo's default target directory.
+
+```sh
+./build.py build --release
+go -C tools/sqltest run . --test-root ../../tests/pgtest \
+    --seekdb "$PWD/target/release/seekdb" dml.expression_evaluation dml.empty_join
+python3 tests/recovery/native_server.py "$PWD/target/release/seekdb"
+```

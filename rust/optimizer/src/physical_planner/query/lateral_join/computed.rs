@@ -125,6 +125,7 @@ pub(in super::super) fn apply<C: PlanCatalog>(
             Projection::Expressions {
                 items,
                 memo_slots: 0,
+                layout: workspace,
             },
     } = &mut plan.root
     else {
@@ -171,7 +172,7 @@ pub(in super::super) fn apply<C: PlanCatalog>(
     }
     let result_type = expr.result_type().clone();
     items.push(Item::Compute {
-        expr,
+        expr: workspace.bind_output(expr, items.len()),
         result_type: result_type.clone(),
     });
     let mut layout = plan.output.columns().to_vec();
@@ -214,7 +215,7 @@ pub(in super::super) fn apply<C: PlanCatalog>(
         std::iter::once(InputSlot(n)),
         0,
     );
-    condition.predicates.clear();
+    condition.predicates = Default::default();
     let join = Node::Join {
         outer: Box::new(sorted),
         inner: Inner::Query(Box::new(PhysicalPlan {
@@ -229,17 +230,17 @@ pub(in super::super) fn apply<C: PlanCatalog>(
     // Remove the private sort key so all upstream slot numbers stay valid.
     plan.root = Node::Projection {
         input: Box::new(join),
-        expressions: Projection::Expressions {
-            items: (0..n)
+        expressions: Projection::from_items(
+            (0..n)
                 .chain(n + 1..n + 1 + right.len())
                 .map(|i| Item::Forward(InputSlot(i)))
                 .collect(),
-            memo_slots: 0,
-        },
+            0,
+        ),
     };
     plan.output = output;
     optional.output = JoinOutput::Matches;
-    optional.predicates.clear();
+    optional.predicates = Default::default();
     optional.reuse = InnerReuse::Scan;
     *root = *outer;
     Ok(())

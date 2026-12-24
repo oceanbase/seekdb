@@ -16,13 +16,13 @@
 //! before opening either scan. Only a declared order survives the CTE fence.
 use physical_plan::{
     AggregateExpr, IndexSearch, Inner, InnerReuse, JoinCondition, JoinMethod, JoinOutput,
-    PhysicalNode, PhysicalPlan, PrimaryKeySelection, PrimaryScan, Projection, ProjectionItem,
+    Operator, PhysicalPlan, PrimaryKeySelection, PrimaryScan, Projection, ProjectionItem,
     ScanAccess, SortKey, SubqueryTest, TupleSearch,
 };
-use scalar::InputSlot;
+use physical_expr::InputSlot;
 use sql_types::{ColumnDesc, Oid, RowLayout};
 use std::mem;
-type Node<T> = PhysicalNode<T, Oid>;
+type Node<T> = Operator<T, Oid>;
 
 pub struct Path {
     pub index: Oid,
@@ -63,7 +63,7 @@ impl Path {
             index: self.index,
             key: IndexSearch::Tuple(TupleSearch {
                 heap: None,
-                comparison: scalar::Comparison::Eq,
+                comparison: sql_types::postgres::Comparison::Eq,
                 bound: Vec::new(),
                 bitmap: false,
             }),
@@ -186,7 +186,7 @@ pub fn plan<T: Copy>(
         on_probes: Vec::new(),
         lateral: false,
         parent_width: 0,
-        predicates: vec![comparison.clone()],
+        predicates: physical_expr::ExpressionGroup::predicates(vec![comparison.clone()]),
         output: JoinOutput::Semi,
         left_nulls: None,
     };
@@ -195,7 +195,7 @@ pub fn plan<T: Copy>(
             // Reverse the join after eliminating repeated search keys.
             // Index hits preserve all duplicates from the original outer.
             condition.output = JoinOutput::Matches;
-            condition.predicates.clear();
+            condition.predicates = Default::default();
             let distinct = Node::Aggregate {
                 hashed: true,
                 input: Box::new(Node::Scan {

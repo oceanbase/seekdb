@@ -29,10 +29,11 @@ use super::types;
 const ROW_BUFFER_LIMIT: usize = 32 * 1024;
 
 pub(super) fn notice_message(notice: sql::Notice) -> pgwire::messages::response::NoticeResponse {
-    let sql::Notice { severity, state, message, detail, context, position } = notice;
+    let sql::Notice { severity, state, message, detail, hint, context, position } = notice;
     let mut info = pgwire::error::ErrorInfo::new(severity.into(), state.code().into(), message);
     info.severity_nonlocalized = Some(severity.into());
     info.detail = detail;
+    info.hint = hint;
     info.where_context = context;
     info.position = position.map(|p| p.to_string());
     info.into()

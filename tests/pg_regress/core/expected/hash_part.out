@@ -112,6 +112,15 @@ select satisfies_hash_partition('text_hashp'::regclass, 2, 0, 'xxx'::text) OR
  t
 (1 row)
 
+-- Ordinary arguments accept implicit binary casts, variadic arrays require the key type.
+SELECT satisfies_hash_partition('text_hashp'::regclass, 1, 0, 'abc'::varchar) AS compatible;
+ compatible 
+------------
+ t
+(1 row)
+
+SELECT satisfies_hash_partition('text_hashp'::regclass, 1, 0, VARIADIC ARRAY['abc'::varchar]);
+ERROR:  column 1 of the partition key has type "text", but supplied value is of type "character varying"
 -- cleanup
 DROP TABLE mchash;
 DROP TABLE mcinthash;

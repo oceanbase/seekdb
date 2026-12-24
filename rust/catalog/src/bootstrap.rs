@@ -104,10 +104,15 @@ impl ClusterCatalog {
     }
 
     pub fn initialize(&self, engine: &impl Bootstrap) -> Result<()> {
-        self.initialize_with_language(engine, None)
+        self.initialize_with_options(engine, None, None)
     }
 
-    pub fn initialize_with_language(&self, engine: &impl Bootstrap, package: Option<&LanguagePackage>) -> Result<()> {
+    pub fn initialize_with_options(
+        &self,
+        engine: &impl Bootstrap,
+        verifier: Option<String>,
+        package: Option<&LanguagePackage>,
+    ) -> Result<()> {
         let snapshot = engine.current_view()?;
         let marker = Records {
             snapshot: &snapshot,
@@ -146,6 +151,7 @@ impl ClusterCatalog {
                 })?;
             }
             let root = RoleOptions {
+                password: Some(verifier.clone()),
                 login: Some(true),
                 superuser: Some(true),
                 createrole: Some(true),

@@ -313,6 +313,29 @@ pub(super) fn cast(catalog: &dyn Builtins, value: Expr, oid: Oid, context: Coerc
         return Ok(value);
     }
     let fields = catalog.composite_fields(oid)?;
+    if let Some(source) = value.sql_type().filter(|ty| ty.is_composite()) {
+        if catalog.inherits_row_type(source.oid(), oid)? {
+            if matches!(&value, Expr::Call { function: Function::Cast, operands, .. }
+                if matches!(operands.as_ref(), [Expr::Null])) {
+                return super::call(Function::Cast, vec![Expr::Null], target);
+            }
+            // Parent fields need not be a prefix in multiple inheritance.
+            // Only project constructors whose fields can safely be reordered.
+            if let Expr::Call { function: Function::Record | Function::RecordLiteral | Function::WholeRow(..),
+                operands, nullable: false, .. } = &value {
+                let source_fields = catalog.composite_fields(source.oid())?;
+                let mut projected = Vec::with_capacity(fields.len());
+                if operands.len() != source_fields.len() || operands.iter().any(Expr::is_volatile) {
+                    return Err(sql_error::unsupported());
+                }
+                for field in &fields {
+                    let i = source_fields.iter().position(|f| f == field).ok_or_else(sql_error::invalid_row)?;
+                    projected.push(operands[i].clone());
+                }
+                return construct(Function::Record, projected, oid);
+            }
+        }
+    }
     let field_value = |value: Expr, ty: SqlType| {
         if ty.is_domain() && value.sql_type().as_ref() != Some(&ty) {
             let base = coerce(catalog, value, ty.base_type().clone(), Coercion::Explicit)?;

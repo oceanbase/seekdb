@@ -909,57 +909,52 @@ create table nv_child_2011 () inherits (nv_parent);
 alter table nv_child_2010 add check (d between '2010-01-01'::date and '2010-12-31'::date) not valid;
 alter table nv_child_2011 add check (d between '2011-01-01'::date and '2011-12-31'::date) not valid;
 explain (costs off) select * from nv_parent where d between '2011-08-01' and '2011-08-31';
-                                QUERY PLAN                                 
----------------------------------------------------------------------------
- Append
-   ->  Seq Scan on nv_parent nv_parent_1
-         Filter: ((d >= '08-01-2011'::date) AND (d <= '08-31-2011'::date))
-   ->  Seq Scan on nv_child_2010 nv_parent_2
-         Filter: ((d >= '08-01-2011'::date) AND (d <= '08-31-2011'::date))
-   ->  Seq Scan on nv_child_2011 nv_parent_3
-         Filter: ((d >= '08-01-2011'::date) AND (d <= '08-31-2011'::date))
-(7 rows)
+                             QUERY PLAN                              
+---------------------------------------------------------------------
+ Result
+   Filter: ((d >= '08-01-2011'::date) AND (d <= '08-31-2011'::date))
+   ->  Append
+         ->  Seq Scan on nv_parent nv_parent_1
+         ->  Seq Scan on nv_child_2010 nv_parent_2
+         ->  Seq Scan on nv_child_2011 nv_parent_3
+(6 rows)
 
 create table nv_child_2009 (check (d between '2009-01-01'::date and '2009-12-31'::date)) inherits (nv_parent);
 explain (costs off) select * from nv_parent where d between '2011-08-01'::date and '2011-08-31'::date;
-                                QUERY PLAN                                 
----------------------------------------------------------------------------
- Append
-   ->  Seq Scan on nv_parent nv_parent_1
-         Filter: ((d >= '08-01-2011'::date) AND (d <= '08-31-2011'::date))
-   ->  Seq Scan on nv_child_2010 nv_parent_2
-         Filter: ((d >= '08-01-2011'::date) AND (d <= '08-31-2011'::date))
-   ->  Seq Scan on nv_child_2011 nv_parent_3
-         Filter: ((d >= '08-01-2011'::date) AND (d <= '08-31-2011'::date))
-(7 rows)
+                             QUERY PLAN                              
+---------------------------------------------------------------------
+ Result
+   Filter: ((d >= '08-01-2011'::date) AND (d <= '08-31-2011'::date))
+   ->  Append
+         ->  Seq Scan on nv_parent nv_parent_1
+         ->  Seq Scan on nv_child_2010 nv_parent_2
+         ->  Seq Scan on nv_child_2011 nv_parent_3
+(6 rows)
 
 explain (costs off) select * from nv_parent where d between '2009-08-01'::date and '2009-08-31'::date;
-                                QUERY PLAN                                 
----------------------------------------------------------------------------
- Append
-   ->  Seq Scan on nv_parent nv_parent_1
-         Filter: ((d >= '08-01-2009'::date) AND (d <= '08-31-2009'::date))
-   ->  Seq Scan on nv_child_2010 nv_parent_2
-         Filter: ((d >= '08-01-2009'::date) AND (d <= '08-31-2009'::date))
-   ->  Seq Scan on nv_child_2011 nv_parent_3
-         Filter: ((d >= '08-01-2009'::date) AND (d <= '08-31-2009'::date))
-   ->  Seq Scan on nv_child_2009 nv_parent_4
-         Filter: ((d >= '08-01-2009'::date) AND (d <= '08-31-2009'::date))
-(9 rows)
+                             QUERY PLAN                              
+---------------------------------------------------------------------
+ Result
+   Filter: ((d >= '08-01-2009'::date) AND (d <= '08-31-2009'::date))
+   ->  Append
+         ->  Seq Scan on nv_parent nv_parent_1
+         ->  Seq Scan on nv_child_2010 nv_parent_2
+         ->  Seq Scan on nv_child_2011 nv_parent_3
+         ->  Seq Scan on nv_child_2009 nv_parent_4
+(7 rows)
 
 -- after validation, the constraint should be used
 alter table nv_child_2011 VALIDATE CONSTRAINT nv_child_2011_d_check;
 explain (costs off) select * from nv_parent where d between '2009-08-01'::date and '2009-08-31'::date;
-                                QUERY PLAN                                 
----------------------------------------------------------------------------
- Append
-   ->  Seq Scan on nv_parent nv_parent_1
-         Filter: ((d >= '08-01-2009'::date) AND (d <= '08-31-2009'::date))
-   ->  Seq Scan on nv_child_2010 nv_parent_2
-         Filter: ((d >= '08-01-2009'::date) AND (d <= '08-31-2009'::date))
-   ->  Seq Scan on nv_child_2009 nv_parent_3
-         Filter: ((d >= '08-01-2009'::date) AND (d <= '08-31-2009'::date))
-(7 rows)
+                             QUERY PLAN                              
+---------------------------------------------------------------------
+ Result
+   Filter: ((d >= '08-01-2009'::date) AND (d <= '08-31-2009'::date))
+   ->  Append
+         ->  Seq Scan on nv_parent nv_parent_1
+         ->  Seq Scan on nv_child_2010 nv_parent_2
+         ->  Seq Scan on nv_child_2009 nv_parent_4
+(6 rows)
 
 -- add an inherited NOT VALID constraint
 alter table nv_parent add check (d between '2001-01-01'::date and '2099-12-31'::date) not valid;
@@ -2915,11 +2910,13 @@ View definition:
    FROM at_view_1 v1;
 
 explain (verbose, costs off) select * from at_view_2;
-                        QUERY PLAN                        
-----------------------------------------------------------
- Seq Scan on public.at_base_table bt
-   Output: bt.id, bt.stuff, to_json(ROW(bt.id, bt.stuff))
-(2 rows)
+                             QUERY PLAN                              
+---------------------------------------------------------------------
+ Result
+   Output: bt.id, bt.stuff, to_json(ROW(bt.id, bt.stuff)::at_view_1)
+   ->  Seq Scan on public.at_base_table bt
+         Output: bt.id, bt.stuff
+(4 rows)
 
 select * from at_view_2;
  id | stuff  |             j              
@@ -2955,11 +2952,15 @@ View definition:
    FROM at_view_1 v1;
 
 explain (verbose, costs off) select * from at_view_2;
-                         QUERY PLAN                          
--------------------------------------------------------------
- Seq Scan on public.at_base_table bt
-   Output: bt.id, bt.stuff, to_json(ROW(bt.id, bt.stuff, 4))
-(2 rows)
+                                  QUERY PLAN                                  
+------------------------------------------------------------------------------
+ Result
+   Output: bt.id, bt.stuff, to_json(ROW(bt.id, bt.stuff, (2 + 2))::at_view_1)
+   ->  Result
+         Output: bt.id, bt.stuff, (2 + 2)
+         ->  Seq Scan on public.at_base_table bt
+               Output: id, stuff
+(6 rows)
 
 select * from at_view_2;
  id | stuff  |                  j                  
@@ -2981,14 +2982,14 @@ create temp table log (q1 int8, q2 int8);
 create rule v1_upd_rule as on update to v1
   do also insert into log values (new.*);
 update v2 set q1 = q1 + 1 where q1 = 123;
-select * from t1;
+select * from t1 order by q1, q2;
         q1        |        q2         
 ------------------+-------------------
- 4567890123456789 |               123
- 4567890123456789 |  4567890123456789
- 4567890123456789 | -4567890123456789
               124 |               456
               124 |  4567890123456789
+ 4567890123456789 | -4567890123456789
+ 4567890123456789 |               123
+ 4567890123456789 |  4567890123456789
 (5 rows)
 
 select * from log;
@@ -3839,6 +3840,8 @@ SELECT
 FROM pg_class,
     pg_filenode_relation(reltablespace, pg_relation_filenode(oid)) AS mapped_oid
 WHERE relkind IN ('r', 'i', 'S', 't', 'm')
+  -- Sequences without a physical file have no filenode to map.
+  AND NOT (relkind = 'S' AND relfilenode = 0)
   AND relpersistence != 't'
   AND mapped_oid IS DISTINCT FROM oid;
 SELECT m.* FROM filenode_mapping m LEFT JOIN pg_class c ON c.oid = m.oid

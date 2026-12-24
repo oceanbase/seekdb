@@ -14,7 +14,7 @@
 
 use binding::StatementContext;
 use catalog_types::Table;
-use executor::plan::write::WriteOperation;
+use physical_plan::write::WriteOperation;
 use sql_types::SqlType;
 
 use binding::state::Binder;
@@ -24,7 +24,7 @@ mod view;
 pub(crate) use view::{AlsoRule, ViewCommand, WriteView, ViewCheck, WriteInput};
 
 pub use binding::WriteKind;
-pub use codegen::{ColumnDefault, WriteColumn};
+pub use plan_builder::{ColumnDefault, WriteColumn};
 
 /// Only a stored destination owns a scan binding. A view with an
 /// INSTEAD OF trigger owns its output layout and its trigger descriptors.
@@ -378,11 +378,11 @@ impl PrimaryKeyLookup {
 pub(crate) fn plan_write(
     write: query::BoundWrite,
     columns: &[WriteColumn],
-) -> Result<codegen::LoweredWrite, codegen::LoweringError> {
+) -> Result<plan_builder::BuiltWrite, plan_builder::PlanBuildError> {
     let keys = columns.iter().filter_map(|column| {
         Some((column.key_position?, column.id, &column.sql_type))
     });
-    codegen::generate_write(optimizer::access::optimize_write(write, keys), columns)
+    plan_builder::build_write(optimizer::access::optimize_write(write, keys), columns)
 }
 
 pub fn prepare_write<T>(
@@ -552,7 +552,7 @@ pub(crate) fn lower_action<T>(
         }
     }
     let delete_key = PrimaryKeyLookup::bind(&bound);
-    let codegen::LoweredWrite { operation, parameter_types } = plan_write(bound, &table.columns)?;
+    let plan_builder::BuiltWrite { operation, parameter_types } = plan_write(bound, &table.columns)?;
     check_default_privileges(resolver, &table.columns)?;
     Ok(CompiledWrite {
         rule_image,
@@ -685,7 +685,7 @@ impl<T> CompiledWrite<T> {
     pub(crate) fn statement_rows<'w, 'a>(
         &'w self,
         writer: &'w mut crate::rows::Writer<'a>,
-        eval: scalar::EvalContext<'w>,
+        eval: physical_expr::EvalContext<'w>,
         control: executor::ExecContext<'w>,
     ) -> crate::rows::write::StatementRows<'w, 'a> {
         let mut rows = writer.statement(&self.checks, eval);
@@ -712,7 +712,7 @@ impl<T> CompiledWrite<T> {
     pub(crate) fn execute_joined(
         &self, writer: &mut crate::rows::Writer<'_>, storage: &catalog::Relation,
         parameters: &[values::ScalarValue], source_width: usize,
-        eval: scalar::EvalContext<'_>, control: executor::ExecContext<'_>,
+        eval: physical_expr::EvalContext<'_>, control: executor::ExecContext<'_>,
     ) -> error::Result<(u64, u64)> {
         let (leaf, parameters) = if storage.is_partitioned() && !matches!(self.kind, WriteKind::Insert) {
             let (oid, fields) = split_routed_input(parameters)?;
@@ -727,8 +727,9 @@ impl<T> CompiledWrite<T> {
         rows.source_leaf = leaf;
         rows.terms = self.terms.as_deref();
         rows.delete_key = self.delete_key;
-        let result = executor::execute_write_batch(&self.operation, mutation, &mut rows, storage, eval, control,
-            executor::WriteBatch::All, |_, _| Ok(true))?;
+        let result = executor::WriteState {
+            operation: &self.operation, writer: &mut rows, storage, eval, control,
+        }.execute(mutation, executor::WriteBatch::All)?;
         if captured.is_empty() { return Ok(result); }
         let images = writer.returned.as_mut().ok_or_else(sql_error::invalid_row)?;
         for image in &mut images[before..] {
@@ -741,17 +742,19 @@ impl<T> CompiledWrite<T> {
 
     pub fn execute(
         &self, writer: &mut crate::rows::Writer<'_>, storage: &catalog::Relation, parameters: &[values::ScalarValue],
-        eval: scalar::EvalContext<'_>, control: executor::ExecContext<'_>,
+        eval: physical_expr::EvalContext<'_>, control: executor::ExecContext<'_>,
     ) -> error::Result<(u64, u64)> {
         self.execute_batch(writer, storage, parameters, eval, control, executor::WriteBatch::All)
     }
 
     pub(crate) fn execute_batch(
         &self, writer: &mut crate::rows::Writer<'_>, storage: &catalog::Relation, parameters: &[values::ScalarValue],
-        eval: scalar::EvalContext<'_>, control: executor::ExecContext<'_>, batch: executor::WriteBatch<'_>,
+        eval: physical_expr::EvalContext<'_>, control: executor::ExecContext<'_>, batch: executor::WriteBatch<'_>,
     ) -> error::Result<(u64, u64)> {
         let mut rows = self.statement_rows(writer, eval, control);
-        executor::execute_write_batch(&self.operation, parameters, &mut rows, storage, eval, control, batch, |_, _| Ok(true))
+        executor::WriteState {
+            operation: &self.operation, writer: &mut rows, storage, eval, control,
+        }.execute(parameters, batch)
     }
 }
 
@@ -759,7 +762,7 @@ impl<T> CompiledWrite<T> {
 /// family or partition tree carry the source OID after all user inputs.
 pub(crate) fn split_routed_input(row: &[values::ScalarValue]) -> error::Result<(catalog::Oid, &[values::ScalarValue])> {
     let (oid, fields) = row.split_last().ok_or_else(sql_error::invalid_row)?;
-    let id = oid.as_i64().map_err(scalar::Error::from)?.ok_or_else(sql_error::invalid_row)?;
+    let id = oid.as_i64().map_err(physical_expr::Error::from)?.ok_or_else(sql_error::invalid_row)?;
     Ok((catalog::Oid(id.try_into().map_err(|_| sql_error::invalid_row())?), fields))
 }
 

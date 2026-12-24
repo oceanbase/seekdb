@@ -70,10 +70,17 @@ impl RowStore {
     }
 
     pub fn initialize(&self) -> error::Result<()> {
+        self.initialize_with_password(None)
+    }
+
+    pub fn initialize_with_password(&self, password: Option<&str>) -> error::Result<()> {
         let catalog = ClusterCatalog;
         if !catalog.initialized(self.engine().as_ref())? {
             let package = self.languages.preload()?;
-            catalog.initialize_with_language(self.engine().as_ref(), package.as_ref())?;
+            let verifier = password.map(|text| crate::session::scram_verifier(
+                text, std::num::NonZeroU32::new(4096).unwrap(),
+            )).transpose()?;
+            catalog.initialize_with_options(self.engine().as_ref(), verifier, package.as_ref())?;
         }
         catalog.validate_storage(self.engine().as_ref(), Some(super::compile_row_expression))?;
         Ok(())

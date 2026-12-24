@@ -17,8 +17,9 @@ use super::aggregate::Origins;
 use super::{
     expressions, sort_keys, Access, Description, Input, Label, Node, Operator, Slots, Source,
 };
-use executor::plan::{WindowCondition, WindowFrame, WindowInput, WindowValue};
-use scalar::{InputSlot, RowLayout};
+use physical_expr::InputSlot;
+use physical_plan::{WindowCondition, WindowFrame, WindowInput, WindowValue};
+use sql_types::RowLayout;
 
 fn value(slots: &Slots, slot: InputSlot) -> Option<&str> {
     slots.get(slot.0)?.as_ref()?.text()

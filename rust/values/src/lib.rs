@@ -17,6 +17,7 @@
 pub mod array;
 pub mod decimal;
 pub mod order_key;
+pub mod postgres_text;
 pub mod record;
 mod temporal;
 pub use temporal::{

@@ -16,7 +16,7 @@
 
 mod identity;
 mod polymorphic;
-pub use identity::{procedure_input, regtype_input, type_input};
+pub use identity::{registered_object, procedure_input, procedure_name_input, regtype_input, type_input};
 
 mod record;
 pub(crate) use record::{anonymous as anonymous_record, bind_json_rows, whole_row};
@@ -681,7 +681,9 @@ pub(crate) fn coerce(
             }
         }
     }
-    if matches!(to, Oid::REGTYPE | Oid::REGPROC | Oid::REGPROCEDURE | Oid::REGCLASS) {
+    if matches!(to, Oid::REGTYPE | Oid::REGPROC | Oid::REGPROCEDURE | Oid::REGCLASS
+        | Oid::REGROLE | Oid::REGNAMESPACE | Oid::REGDATABASE | Oid::REGCOLLATION
+        | Oid::REGOPER | Oid::REGOPERATOR | Oid::REGDICTIONARY) {
         if let Some(oid) = identity::literal(catalog, &value, to)? {
             return object_literal(oid, target);
         }
@@ -886,7 +888,13 @@ pub fn input_type(catalog: &dyn Builtins, raw: &str) -> error::Result<(Oid, i32)
     })?;
     let schema = spec.schema.as_deref();
     let oid = cast_type_oid(catalog, schema, &spec.name)?;
-    let modifier = if let Some(builtin) = Oid::as_builtin(oid) {
+    // Only the SQL keyword BIT implies length one. A quoted or qualified
+    // catalog name denotes the underlying type without a length modifier.
+    let modifier = if oid == Oid::BIT && spec.modifiers.is_empty()
+        && (schema.is_some() || raw.trim_start().starts_with('"'))
+    {
+        -1
+    } else if let Some(builtin) = Oid::as_builtin(oid) {
         builtin_declaration(builtin, &spec.name, &spec.modifiers)?.typmod()
     } else if spec.modifiers.is_empty() {
         -1
@@ -1663,6 +1671,11 @@ pub(super) fn bind_function(
                 .ok_or_else(|| Diagnostic::error(SqlState::UNDEFINED_FUNCTION,
                     format!("function {name} with the given arguments does not exist")).into())
         }).collect::<error::Result<Vec<_>>>()?
+    } else if matches!(syntax.schema, None | Some("pg_catalog")) && name == "random"
+        && syntax.source.iter().any(|node| node.named_argument().is_some()) {
+        argument_slots(name, &["min", "max"], values, syntax.source)?
+            .into_iter().collect::<Option<Vec<_>>>().ok_or_else(|| Diagnostic::error(
+                SqlState::UNDEFINED_FUNCTION, "function random with the given arguments does not exist"))?
     } else if matches!(syntax.schema, None | Some("pg_catalog")) && name == "parse_ident"
         && syntax.source.iter().any(|node| node.named_argument().is_some()) {
         let slots = argument_slots(name, &["str", "strict"], values, syntax.source)?;
@@ -1824,7 +1837,11 @@ pub(super) fn bind_function(
             let builtin = target.as_builtin().ok_or_else(sql_error::unsupported)?;
             let target = result_collation(builtin.sql_type(), values.iter())?;
             let value = values.into_iter().next().ok_or_else(sql_error::unsupported)?;
-            return coerce(catalog, value, target, Coercion::Explicit).map(BoundCall::Scalar);
+            return coerce(catalog, value, target, Coercion::Explicit).map(BoundCall::Scalar)
+                .map_err(|err| match err.downcast::<Diagnostic>() {
+                    Ok(d) => d.at_offset(syntax.source[0].span().start).into(),
+                    Err(err) => err,
+                });
         }
         FunctionMatch::Routine(selected) => selected,
     };

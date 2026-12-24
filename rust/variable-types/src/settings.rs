@@ -96,6 +96,7 @@ settings! {
     ClientMinMessages => client_min_messages: SessionDefault, Text(Cow::Borrowed("notice")), "minimum severity sent to the client";
     ComputeQueryId => compute_query_id: SessionDefault, Text(Cow::Borrowed("auto")), "compute identifiers for statements";
     ConstraintExclusion => constraint_exclusion: SessionDefault, Text(Cow::Borrowed("partition")), "exclude scans contradicted by validated constraints";
+    CreateroleSelfGrant => createrole_self_grant: SessionDefault, Text(Cow::Borrowed("")), "membership options granted to a non-superuser role creator";
     DataDirectory => data_directory: Bootstrap, Text(Cow::Borrowed("store")), "data directory for the instance";
     DateStyle => datestyle: SessionDefault, Text(Cow::Borrowed("ISO, MDY")), "date format and field order", report = true;
     DebugParallelQuery => debug_parallel_query: SessionDefault, Text(Cow::Borrowed("off")), "parallel query testing mode";
@@ -149,6 +150,7 @@ settings! {
     Port => port: Restart, Integer(5432) { min: 0, max: 65535, bytes: false }, "PostgreSQL port (0 lets the OS choose)";
     RestrictNonsystemRelationKind => restrict_nonsystem_relation_kind: SessionDefault, Text(Cow::Borrowed("")), "restrict access to non-system views and foreign tables";
     Role => role: ReadOnly, Text(Cow::Borrowed("none")), "active role";
+    ScramIterations => scram_iterations: SessionDefault, Integer(4096) { min: 1, max: 1000000, bytes: false }, "SCRAM password iteration count";
     SearchPath => search_path: SessionDefault, Text(Cow::Borrowed(r#""$user", public"#)), "schema search order";
     ServerEncoding => server_encoding: ReadOnly, Text(Cow::Borrowed("UTF8")), "database encoding", report = true;
     ServerVersion => server_version: ReadOnly, Text(Cow::Borrowed("19.0 (seekdb)")), "PostgreSQL compatibility version", report = true;
@@ -490,6 +492,13 @@ impl Key {
             if !names.iter().all(|name| name.eq_ignore_ascii_case("view") || name.eq_ignore_ascii_case("foreign-table")) {
                 return Err(invalid());
             }
+        }
+        if self == Self::CreateroleSelfGrant && !text.trim().is_empty() {
+            let options = text.split(',').map(str::trim).map(str::to_ascii_lowercase).collect::<Vec<_>>();
+            if options.iter().any(|name| !matches!(name.as_str(), "set" | "inherit")) {
+                return Err(invalid());
+            }
+            return Ok(Value::Text(Cow::Owned(options.join(", "))));
         }
         if self == Self::SearchPath {
             crate::session::parse_path(text).ok_or_else(|| {

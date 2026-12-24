@@ -162,14 +162,14 @@ impl Joined {
         )
         .ok()?;
         if count == 1 {
-            use executor::plan::PhysicalNode;
+            use physical_plan::Operator;
             let mut root = read.root();
-            while let PhysicalNode::Projection { input, .. } = root {
+            while let Operator::Projection { input, .. } = root {
                 root = input;
             }
             match (root, cte_slot) {
-                (PhysicalNode::OneRow, None) => {}
-                (PhysicalNode::Scan { table, .. }, Some(slot))
+                (Operator::OneRow, None) => {}
+                (Operator::Scan { table, .. }, Some(slot))
                     if table.common_slot() == Some(slot) => {}
                 _ => return None,
             }
@@ -196,7 +196,7 @@ impl Joined {
         access: &Access<'_>,
         control: ExecContext<'_>,
         params: &[ScalarValue],
-        eval: scalar::EvalContext<'_>,
+        eval: physical_expr::EvalContext<'_>,
         retained: &mut usize,
     ) -> Result<Vec<Keyed>> {
         let mut rows = Vec::new();
@@ -209,7 +209,7 @@ impl Joined {
                             .get(key)
                             .ok_or_else(sql_error::invalid_row)?
                             .as_i64()
-                            .map_err(scalar::Error::from)?
+                            .map_err(physical_expr::Error::from)?
                             .map(|n| n as i32);
                         control.account_rows(retained, std::slice::from_ref(&row))?;
                         control.account_bytes(retained, std::mem::size_of::<Keyed>())?;

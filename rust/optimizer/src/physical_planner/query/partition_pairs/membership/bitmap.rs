@@ -15,7 +15,7 @@
 //! Parameterized bitmap probes for a correlated anti join. The partition
 //! equality limits the search to one leaf, but still needs a row-level check.
 use super::*;
-use scalar::PhysicalExprKind as Kind;
+use physical_expr::PhysicalExprKind as Kind;
 
 fn outer_key(expr: &PhysicalExpr, width: usize) -> bool {
     match expr.kind() {
@@ -72,8 +72,8 @@ pub(super) fn build<C: PlanCatalog>(
     test: &crate::SubqueryTest,
     filters: &[Predicate],
 ) -> Result<Option<Node<C::Table, C::Index>>, C::Error> {
-    let mut lower = Lowering::join(vec![slots]);
-    let (mut quals, _) = lower.subquery(&inner.slots, conditions, test)?;
+    let mut bindings = PhysicalExprBuilder::join(vec![slots]);
+    let (mut quals, _) = bindings.subquery(&inner.slots, conditions, test)?;
     let mut pairs = vec![];
     for (i, qual) in quals.iter().enumerate() {
         let Some((r, key)) = probe(qual, slots.len()) else {
@@ -118,7 +118,7 @@ pub(super) fn build<C: PlanCatalog>(
     let output = RowLayout::new(columns);
     let tests = filters
         .iter()
-        .map(|p| lower.predicate(p))
+        .map(|p| bindings.predicate(p))
         .collect::<Result<Vec<_>, _>>()?;
     let mut children = vec![];
     for [(left, _), (right, _)] in pairs {
@@ -145,7 +145,7 @@ pub(super) fn build<C: PlanCatalog>(
             condition: JoinCondition {
                 output: JoinOutput::Anti,
                 left_nulls: None,
-                predicates: quals.clone(),
+                predicates: physical_expr::ExpressionGroup::predicates(quals.clone()),
                 lateral: true,
                 parent_width: 0,
                 on_probes: vec![],

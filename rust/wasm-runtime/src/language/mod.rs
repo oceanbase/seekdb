@@ -54,7 +54,7 @@ enum Entry {
 }
 
 impl LanguageComponent {
-    pub(super) fn compile(engine: &Engine, bytes: &[u8]) -> wasmtime::Result<Self> {
+    pub(super) fn compile(engine: &Engine, bytes: &[u8]) -> anyhow::Result<Self> {
         let component = Component::from_binary(engine, bytes)?;
         // Unknown WASI imports trap on use. Reject a mismatched SPI before registration.
         anyhow::ensure!(

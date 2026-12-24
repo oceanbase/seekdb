@@ -12,6 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+pub(crate) mod password;
 use super::Session;
 use crate::rows::table_name;
 use crate::{DdlStatement, TransactionCommand};
@@ -20,6 +21,33 @@ use error::transaction::Failure as TxFailure;
 
 #[cfg(test)]
 use catalog_types::native_table::VersionedColumns;
+
+/// Reserve each old database name once until commit or rollback of the
+/// scope that first acquired it. RELEASE keeps its reservations in the parent.
+#[derive(Default)]
+pub(super) struct DatabaseRenames {
+    guards: Vec<catalog::AdmissionGuard>,
+    savepoints: Vec<(Vec<u8>, usize)>,
+}
+
+impl DatabaseRenames {
+    pub(super) fn savepoint(&mut self, name: &[u8]) {
+        self.savepoints.push((name.to_vec(), self.guards.len()));
+    }
+
+    pub(super) fn rollback_to(&mut self, name: &[u8]) {
+        if let Some(i) = self.savepoints.iter().rposition(|(key, _)| key == name) {
+            self.guards.truncate(self.savepoints[i].1);
+            self.savepoints.truncate(i + 1);
+        }
+    }
+
+    pub(super) fn release(&mut self, name: &[u8]) {
+        if let Some(i) = self.savepoints.iter().rposition(|(key, _)| key == name) {
+            self.savepoints.truncate(i);
+        }
+    }
+}
 
 #[derive(Default)]
 pub(super) struct Notices(Vec<super::Notice>);
@@ -238,6 +266,20 @@ impl Session {
             )));
         }
         let directory = self.instance.directory.clone();
+        let rename = if let DdlStatement::RenameDatabase(name, _) = &command {
+            if *name == catalog::DEFAULT_DATABASE {
+                return Err(sql_error::unsupported());
+            }
+            if self.database_renames.guards.iter().any(|guard| guard.name() == *name) {
+                None
+            } else {
+                Some(directory.start_drop(name).ok_or_else(|| sql_error::Diagnostic::error(
+                    sql_error::SqlState::OBJECT_IN_USE, "database is being accessed by other users",
+                ))?)
+            }
+        } else {
+            None
+        };
         let _dropping = if let DdlStatement::DropDatabase { name, force, .. } = &command {
             Some(directory.start_drop(name).ok_or_else(|| {
                 if *force {
@@ -287,6 +329,9 @@ impl Session {
             })?;
         }
         if result.is_ok() {
+            if !implicit {
+                self.database_renames.guards.extend(rename);
+            }
             self.publish_settings(settings)?;
         }
         let (reply, build) = result.map_err(|error| parsed.locate(error))?;
@@ -656,11 +701,29 @@ impl Session {
                 }
                 if syntax.group { "ALTER ROLE" } else if syntax.grant { "GRANT ROLE" } else { "REVOKE ROLE" }
             }
-            CreateRole(definition) => {
+            CommentRole(name, text) => {
+                ddl.comment_role(name, text)?;
+                "COMMENT"
+            }
+            CreateRole { mut definition, sysid, password } => {
+                definition.options.password = self.role_password(password, notices)?;
+                if sysid {
+                    notices.push((sql_error::SqlState::SUCCESSFUL_COMPLETION, "SYSID can no longer be specified".into()));
+                }
+                if let Some(variables::Value::Text(options)) = self.execution_settings().get(variables::Key::CreateroleSelfGrant) {
+                    for option in options.split(',').map(str::trim) {
+                        match option {
+                            "set" => definition.self_grant.set = Some(true),
+                            "inherit" => definition.self_grant.inherit = Some(true),
+                            _ => {}
+                        }
+                    }
+                }
                 ddl.create_role(definition)?;
                 "CREATE ROLE"
             }
-            AlterRole { name, options } => {
+            AlterRole { name, mut options, password } => {
+                options.password = self.role_password(password, notices)?;
                 ddl.alter_role(name, options)?;
                 "ALTER ROLE"
             }
@@ -681,6 +744,10 @@ impl Session {
                         format!(r#"role "{name}" does not exist, skipping"#)));
                 }
                 "DROP ROLE"
+            }
+            RenameDatabase(name, dest) => {
+                ddl.rename_database(name, dest)?;
+                "ALTER DATABASE"
             }
             DatabaseOwner(name, owner) => {
                 ddl.change_database_owner(name, self.role_name(owner))?;

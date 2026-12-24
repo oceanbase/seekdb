@@ -16,6 +16,7 @@ use super::*;
 use query::{codec, Query};
 
 pub enum ViewChange<'a> {
+    Owner(&'a str),
     Rename(&'a str),
     RenameColumn(&'a str, &'a str),
     SetSchema(&'a str),
@@ -208,6 +209,19 @@ impl CatalogEdit<'_> {
         let w = self.writer();
         new._revision = old._revision.checked_add(1).ok_or(Error::IdExhausted)?;
         match change {
+            ViewChange::Owner(name) => {
+                let owner = w.read.role_id(name)?;
+                if old.relowner == owner { return Ok(()); }
+                if !w.read.role_privilege(self.actor, owner, "SET")? {
+                    return Err(Error::CannotSetRole(name.into()));
+                }
+                if !self.superuser()? && !w.read.schema_access(
+                    owner, old.relnamespace, sql_types::postgres::acl::Privileges::CREATE,
+                )? {
+                    return Err(Error::RelationPermission("schema", w.read.require::<Namespace>(old.relnamespace)?.nspname));
+                }
+                return self.reassign_relation(&old, owner);
+            }
             ViewChange::Rename(dest) => {
                 self.require_vacant_table(TableName {
                     schema: name.schema,

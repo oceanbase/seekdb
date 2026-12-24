@@ -77,6 +77,7 @@ impl Reader<'_> {
             self.verify_acl(&db)?;
             self.require::<Role>(db.datdba)?;
             ensure(db.datallowconn == 1)?;
+            ensure((-1..=i64::from(i32::MAX)).contains(&db.datconnlimit))?;
             let slot = owners
                 .iter()
                 .position(|d| d._key == i64::from(db.oid))

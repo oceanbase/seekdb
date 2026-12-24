@@ -97,13 +97,13 @@ impl CatalogEdit<'_> {
         self.lock_procedure(oid, AccessExclusive)?;
         let w = self.writer();
         let old = w.read.require::<Proc>(oid)?;
+        if !w.read.role_privilege(self.actor, old.proowner, "USAGE")? {
+            return Err(Error::NotOwner("function", old.proname));
+        }
         if old.pronamespace == ns {
             return Ok(());
         }
-        let key = procedure_key(&old.proname, &old.proargtypes, ns);
-        if w.read.lookup::<Proc>(Oid(2691), &key)?.is_some() {
-            return Err(Error::FunctionExists(old.proname));
-        }
+        self.check_function_destination(&old, &old.proname, ns)?;
         let next = Proc {
             pronamespace: ns,
             ..old.clone()

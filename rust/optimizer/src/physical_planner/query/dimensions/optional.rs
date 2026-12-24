@@ -113,11 +113,11 @@ pub(in super::super) fn build<C: PlanCatalog>(
         if let Some(filter) = [a_filter, b_filter].get(i) {
             let mut layout = vec![&[][..]; i];
             layout.push(&scan.slots);
-            let test = Lowering::join(layout).predicate(filter)?;
+            let test = PhysicalExprBuilder::join(layout).predicate(filter)?;
             source = plan(
                 Node::Filter {
                     input: Box::new(outer_node(source)),
-                    predicates: vec![test],
+                    predicates: physical_expr::ExpressionGroup::predicates(vec![test]),
                 },
                 output.clone(),
             );
@@ -130,7 +130,7 @@ pub(in super::super) fn build<C: PlanCatalog>(
     let [a, b, c, d] = scans.try_into().map_err(|_| Unsupported)?;
     let [a_cols, mut branch, _, mut d_cols] = columns.try_into().map_err(|_| Unsupported)?;
     let layout = vec![&[][..], slots[1].as_slice(), &[], slots[3].as_slice()];
-    let test = Lowering::join(layout).predicate(key)?;
+    let test = PhysicalExprBuilder::join(layout).predicate(key)?;
     let mut optional = condition(vec![test]);
     optional.output = JoinOutput::PreserveLeft {
         null_width: d_cols.len(),
@@ -174,10 +174,7 @@ pub(in super::super) fn build<C: PlanCatalog>(
     Ok((
         Node::Projection {
             input: Box::new(root),
-            expressions: Projection::Expressions {
-                items,
-                memo_slots: 0,
-            },
+            expressions: Projection::from_items(items, 0),
         },
         slots,
         origins,

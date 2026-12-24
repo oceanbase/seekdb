@@ -24,12 +24,9 @@ use wasmtime::{
     component::{Component, Linker},
 };
 
-fn main() -> wasmtime::Result<()> {
+fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut config = Config::new();
-    config
-        .async_support(true)
-        .wasm_component_model(true)
-        .consume_fuel(true);
+    config.wasm_component_model(true).consume_fuel(true);
     let engine = Engine::new(&config)?;
     let bytes = std::fs::read(std::env::args_os().nth(1).unwrap())?;
     let now = Instant::now();

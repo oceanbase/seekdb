@@ -14,8 +14,8 @@
 
 //! Index access bounds are independent of the row filter that rechecks them.
 use super::{expressions, Access, Relation, Slots};
-use executor::plan::{HeapFetch, IndexSearch};
-use scalar::{PhysicalExpr, PhysicalExprKind as Expr};
+use physical_expr::{PhysicalExpr, PhysicalExprKind as Expr};
+use physical_plan::{HeapFetch, IndexSearch};
 use sql_types::postgres::Comparison;
 use std::sync::Arc;
 
@@ -304,7 +304,7 @@ impl Index {
         };
         // A direct outer member (including a fixed prefix of an OuterTuple)
         // is bound as a value of the corresponding index column by the reader.
-        let member = |position, slot: &scalar::InputSlot| {
+        let member = |position, slot: &physical_expr::InputSlot| {
             let label = outer?.get(slot.0)?.as_ref()?;
             if label.text().is_none() {
                 let id = key_id(position)?;
@@ -316,7 +316,7 @@ impl Index {
             }
             label.text()
         };
-        let parameter = |slot: &scalar::InputSlot| member(0, slot);
+        let parameter = |slot: &physical_expr::InputSlot| member(0, slot);
         // These are access bounds supplied by the outer row. Keep separate
         // executor predicates as rechecks, including differently typed casts.
         index.condition = match key {
@@ -558,8 +558,8 @@ impl<'a> super::Description<'a> {
         outer: Option<&Slots>,
     ) -> Option<(Index, super::Id)> {
         use super::{Operator, Source};
-        use executor::plan::{PhysicalNode, ScanAccess};
-        let PhysicalNode::Scan { access: path, .. } = owner else {
+        use physical_plan::{Operator as PhysicalOperator, ScanAccess};
+        let PhysicalOperator::Scan { access: path, .. } = owner else {
             return None;
         };
         let mut children = Vec::new();

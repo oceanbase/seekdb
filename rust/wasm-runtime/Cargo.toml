@@ -6,7 +6,7 @@ publish = false
 
 [dependencies]
 anyhow = "1"
-wasmtime = { version = "=38.0.4", default-features = false, features = ["std", "runtime", "cranelift", "component-model", "async", "cache", "call-hook"] }
+wasmtime = { version = "=48.0.12", default-features = false, features = ["anyhow", "std", "runtime", "cranelift", "component-model", "async", "cache", "call-hook"] }
 
 sha2 = "0.11"
 serde = { workspace = true }

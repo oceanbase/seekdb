@@ -16,14 +16,14 @@
 //! Only the surviving target leaves need row locators. An inner lateral
 //! reference is still local to the probe, not a dependency on the target.
 use physical_plan::{
-    Inner, InnerReuse, JoinCondition, JoinMethod, JoinOutput, PhysicalNode, PhysicalPlan,
+    Inner, InnerReuse, JoinCondition, JoinMethod, JoinOutput, Operator, PhysicalPlan,
     PrimaryKeySelection, PrimaryScan, ProbeKind, Projection, ProjectionItem, ScanAccess,
 };
 use query::{ColumnRef, Expr, Predicate, Query, RangeTableEntry};
-use scalar::PhysicalExprKind as Kind;
+use physical_expr::PhysicalExprKind as Kind;
 use sql_types::RowLayout;
 
-type Node<T> = PhysicalNode<T, sql_types::Oid>;
+type Node<T> = Operator<T, sql_types::Oid>;
 
 pub struct Request {
     width: usize,
@@ -68,7 +68,7 @@ fn nested<T>(outer: Node<T>, inner: PhysicalPlan<T, sql_types::Oid>, lateral: bo
             parent_width: 0,
             left_nulls: None,
             on_probes: vec![],
-            predicates: vec![],
+            predicates: Default::default(),
             reuse: if lateral {
                 InnerReuse::Scan
             } else {
@@ -120,6 +120,7 @@ fn independent<T: Copy>(node: &Node<T>, stored: fn(&T) -> bool) -> Option<Node<T
             Projection::Expressions {
                 items,
                 memo_slots: 0,
+                ..
             },
     } = input
     else {
@@ -197,7 +198,7 @@ impl Request {
         &self,
         node: &Node<T>,
         stored: fn(&T) -> bool,
-    ) -> Option<(T, Node<T>, std::sync::Arc<scalar::PhysicalExpr>)> {
+    ) -> Option<(T, Node<T>, std::sync::Arc<physical_expr::PhysicalExpr>)> {
         let Node::Filter { input, predicates } = node else {
             return None;
         };
@@ -284,7 +285,7 @@ impl Request {
             .into_iter()
             .map(|t| Node::Filter {
                 input: Box::new(read(t)),
-                predicates: vec![test.clone()],
+                predicates: physical_expr::ExpressionGroup::predicates(vec![test.clone()]),
             })
             .collect();
         **input = nested(Node::Append { children }, zero_columns(probe), false);

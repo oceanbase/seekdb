@@ -16,7 +16,7 @@
 //! Compute the record above the append, retaining the parent row type.
 use super::*;
 use physical_plan::{Projection, ProjectionItem as Item, SortKey};
-use scalar::{PhysicalExpr, PhysicalExprKind as Kind};
+use physical_expr::{PhysicalExpr, PhysicalExprKind as Kind};
 use std::sync::Arc;
 
 pub(in super::super) fn candidate(node: &LogicalPlan<'_>, spec: &ProjectionSpec<'_>) -> bool {
@@ -78,10 +78,7 @@ fn side<T, I>(
     });
     let input = Node::Projection {
         input: Box::new(Node::Append { children }),
-        expressions: Projection::Expressions {
-            items,
-            memo_slots: 0,
-        },
+        expressions: Projection::from_items(items, 0),
     };
     let keys = [key, InputSlot(columns.len())]
         .map(|slot| SortKey {
@@ -136,6 +133,7 @@ pub(in super::super) fn apply<C: PlanCatalog>(
             Projection::Expressions {
                 items,
                 memo_slots: 0,
+                ..
             },
     } = input.as_ref()
     else {
@@ -235,15 +233,12 @@ pub(in super::super) fn apply<C: PlanCatalog>(
             lateral: false,
             parent_width: 0,
             on_probes: vec![],
-            predicates: vec![],
+            predicates: Default::default(),
         },
     };
     *root = Node::Projection {
         input: Box::new(join),
-        expressions: Projection::Expressions {
-            items,
-            memo_slots: 0,
-        },
+        expressions: Projection::from_items(items, 0),
     };
     Ok(())
 }

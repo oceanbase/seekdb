@@ -212,12 +212,14 @@ pub(crate) enum DdlStatement<'sql> {
     DropOwned(Vec<parser::RoleSpec<'sql>>, DropBehavior),
     ReassignOwned(Vec<parser::RoleSpec<'sql>>, parser::RoleSpec<'sql>),
     RoleMembership(parser::RoleMembership<'sql>),
-    CreateRole(catalog::RoleDefinition<'sql>),
-    AlterRole { name: &'sql str, options: catalog::RoleOptions },
+    CommentRole(&'sql str, Option<&'sql str>),
+    CreateRole { definition: catalog::RoleDefinition<'sql>, sysid: bool, password: Option<Option<&'sql str>> },
+    AlterRole { name: &'sql str, options: catalog::RoleOptions, password: Option<Option<&'sql str>> },
     DropRole {
         names: Vec<&'sql str>,
         if_exists: bool,
     },
+    RenameDatabase(&'sql str, &'sql str),
     DatabaseOwner(&'sql str, parser::RoleSpec<'sql>),
     CreateDatabase { name: &'sql str },
     DropDatabase {
@@ -284,6 +286,7 @@ pub(crate) fn prepare_ddl<'a>(
             if syntax.replication.is_some() {
                 return Err(sql_error::unsupported());
             }
+            if syntax.connection_limit.is_some() { return Err(sql_error::unsupported()); }
             let options = catalog::RoleOptions {
                 login: syntax.login,
                 inherit: syntax.inherit,
@@ -291,14 +294,17 @@ pub(crate) fn prepare_ddl<'a>(
                 createrole: syntax.createrole,
                 createdb: syntax.createdb,
                 bypassrls: syntax.bypassrls,
-                password: syntax.password,
+                password: None,
             };
             if node.kind() == NodeKind::PgAlterRole {
-                DdlStatement::AlterRole { name, options }
+                DdlStatement::AlterRole { name, options, password: syntax.password }
             } else {
-                DdlStatement::CreateRole(catalog::RoleDefinition {
-                    name, options, admins: syntax.admins, members: syntax.members, parents: syntax.parents,
-                })
+                DdlStatement::CreateRole {
+                    sysid: syntax.sysid, password: syntax.password,
+                    definition: catalog::RoleDefinition {
+                        name, options, self_grant: Default::default(), admins: syntax.admins, members: syntax.members, parents: syntax.parents,
+                    },
+                }
             }
         }
         NodeKind::PgDropOwned | NodeKind::PgReassignOwned => {
@@ -369,6 +375,10 @@ pub(crate) fn prepare_ddl<'a>(
                 parser::CommentTarget::Domain => return Ok(Some(DdlStatement::CommentDomain(owner, None, text))),
                 parser::CommentTarget::DomainConstraint(name) => {
                     return Ok(Some(DdlStatement::CommentDomain(owner, Some(name), text)));
+                }
+                parser::CommentTarget::Role => {
+                    if owner.schema.is_some() { return Err(sql_error::syntax()); }
+                    return Ok(Some(DdlStatement::CommentRole(std::str::from_utf8(owner.name)?, text)));
                 }
                 parser::CommentTarget::Table => catalog::CommentTarget::Table,
                 parser::CommentTarget::View => catalog::CommentTarget::View,
@@ -539,6 +549,7 @@ pub(crate) fn prepare_ddl<'a>(
                         std::str::from_utf8(column).map_err(|_| sql_error::syntax())?,
                         dest,
                     ),
+                    None if node.changes_view_owner() => ViewChange::Owner(dest),
                     None if schema => ViewChange::SetSchema(dest),
                     None => ViewChange::Rename(dest),
                 },
@@ -787,14 +798,29 @@ pub(crate) fn prepare_ddl<'a>(
                 behavior: drop_behavior(node),
             }
         }
+        NodeKind::PgDatabaseRename => {
+            let (name, dest) = node.database_rename().ok_or_else(sql_error::syntax)?;
+            DdlStatement::RenameDatabase(name, dest)
+        }
+        NodeKind::PgDatabaseLimit => return Err(sql_error::unsupported()),
         NodeKind::PgDatabaseOwner => {
             let (name, owner) = node.database_owner().ok_or_else(sql_error::syntax)?;
             DdlStatement::DatabaseOwner(name, owner)
         }
         NodeKind::CreateTablespace | NodeKind::DropTablespace => return Err(sql_error::unsupported()),
-        NodeKind::CreateDatabase => DdlStatement::CreateDatabase {
-            name: std::str::from_utf8(node.as_text()).map_err(|_| sql_error::syntax())?,
-        },
+        NodeKind::CreateDatabase => {
+            // The catalog bootstraps a fresh UTF-8 database with C locale.
+            for (kind, value) in node.database_options() {
+                let value = std::str::from_utf8(value).map_err(|_| sql_error::syntax())?;
+                match kind {
+                    NodeKind::PgEncoding if value.eq_ignore_ascii_case("utf8") || value.eq_ignore_ascii_case("utf-8") => {}
+                    NodeKind::PgLcCollate | NodeKind::PgLcCtype if matches!(value, "C" | "POSIX") => {}
+                    NodeKind::PgTemplate if value == "template0" => {}
+                    _ => return Err(sql_error::unsupported()),
+                }
+            }
+            DdlStatement::CreateDatabase { name: std::str::from_utf8(node.as_text())? }
+        }
         NodeKind::DropDatabase => {
             let syntax = node.drop_database().ok_or_else(sql_error::unsupported)?;
             DdlStatement::DropDatabase {
@@ -812,9 +838,9 @@ pub(crate) fn compile_assignment(
     expression: &query::Expr,
     input: &[u64],
     column: &catalog_types::column_history::ColumnDefinition,
-) -> error::Result<std::sync::Arc<scalar::PhysicalExpr>> {
+) -> error::Result<std::sync::Arc<physical_expr::PhysicalExpr>> {
     let target = row_store::RowCodec::column_type(column)?.sql_type;
-    codegen::row_assignment(expression, input, target).map_err(|_| sql_error::unsupported())
+    plan_builder::build_row_assignment(expression, input, target).map_err(|_| sql_error::unsupported())
 }
 
 pub(crate) fn column_collation(attributes: &[Node]) -> error::Result<Option<&Node>> {
@@ -1161,17 +1187,17 @@ pub(crate) fn column_error(error: binding::ddl::ColumnError) -> error::Error {
             sql_error::Diagnostic::error(sql_error::SqlState::SYNTAX_ERROR,
                 format!(r#"conflicting NO INHERIT {what} on column "{}""#, String::from_utf8_lossy(&column))).into()
         }
-        ColumnError::InvalidBoolean => scalar::Error::InvalidText.into(),
+        ColumnError::InvalidBoolean => physical_expr::Error::InvalidText.into(),
         ColumnError::TypeMismatch => sql_error::Diagnostic::error(
             sql_error::SqlState::DATATYPE_MISMATCH,
             "default expression has incompatible type",
         )
         .into(),
         ColumnError::IntegerDefault(DecodeError::Invalid) => {
-            scalar::Error::InvalidIntegerText.into()
+            physical_expr::Error::InvalidIntegerText.into()
         }
         ColumnError::IntegerDefault(DecodeError::OutOfRange) => {
-            scalar::Error::IntegerDomainOutOfRange.into()
+            physical_expr::Error::IntegerDomainOutOfRange.into()
         }
     }
 }
