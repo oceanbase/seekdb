@@ -28,6 +28,8 @@ pub use collapse::collapse_from;
 mod singleton;
 pub use singleton::grouped_scan;
 mod logical_plan;
+#[cfg(test)]
+mod tests;
 pub mod logical_optimizer;
 pub use logical_optimizer::Optimizer;
 pub mod physical_planner;
