@@ -233,7 +233,7 @@ pub(super) fn points(
         return None;
     };
     if *op != operator
-        || codegen::key_comparison(operator) != Some(query::Comparison::Eq)
+        || optimizer::access::key_comparison(operator) != Some(query::Comparison::Eq)
         || !matches!((key,subject),(Expr::Column(query::ColumnRef::Column(x)),Expr::Column(query::ColumnRef::Column(y))) if x.identity==y.identity)
         || !values
             .iter()

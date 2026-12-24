@@ -39,16 +39,12 @@ impl Optimizer {
         }
     }
 
-    pub fn optimize<'sql>(
-        &self,
-        query: query::Query<'sql>,
-    ) -> Result<crate::OptimizedQuery<'sql>, Unsupported> {
-        let mut result = crate::optimize(query)?;
-        result.plan.apply_rule(&self.predicates)?;
+    pub fn rewrite(&self, plan: &mut LogicalPlan<'_>) -> Result<(), Unsupported> {
+        plan.apply_rule(&self.predicates)?;
         for &rule in &self.plan_rules {
-            result.plan.apply_rule(rule)?;
+            plan.apply_rule(rule)?;
         }
-        Ok(result)
+        Ok(())
     }
 }
 

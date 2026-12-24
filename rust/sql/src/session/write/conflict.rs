@@ -38,7 +38,7 @@ fn implies(given: &query::Expr, required: &query::Expr) -> bool {
             return None;
         }
         let value = crate::select::constant_value(right)?.as_i64().ok()??;
-        Some((left, codegen::key_comparison(*operator)?, value))
+        Some((left, optimizer::access::key_comparison(*operator)?, value))
     }
     let (Some((x, op, a)), Some((y, needed, b))) = (bound(lhs), bound(rhs)) else { return false };
     if x != y { return false; }

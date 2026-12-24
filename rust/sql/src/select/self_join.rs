@@ -213,7 +213,7 @@ fn equality(p: &Predicate) -> Option<(&Expr, &Expr)> {
     else {
         return None;
     };
-    (codegen::key_comparison(*operator) == Some(Comparison::Eq)
+    (optimizer::access::key_comparison(*operator) == Some(Comparison::Eq)
         && left.sql_type()?.is_signed_integer()
         && right.sql_type()?.is_signed_integer())
     .then_some((left, right))
@@ -343,7 +343,7 @@ fn residuals(required: &[u64], tests: Vec<Predicate>) -> Vec<Predicate> {
             keep.push(p);
         }
     }
-    codegen::order_scan_filters(&mut keep);
+    optimizer::physical_planner::order_scan_filters(&mut keep);
     keep
 }
 
@@ -857,7 +857,7 @@ fn branch_equality(p: &Predicate) -> Option<(&Expr, &Expr)> {
         else {
             return None;
         };
-        (codegen::key_comparison(*operator) == Some(Comparison::Eq)
+        (optimizer::access::key_comparison(*operator) == Some(Comparison::Eq)
             && left.sql_type()?.builtin() == Some(sql_types::Oid::BOOL)
             && right.sql_type()?.builtin() == Some(sql_types::Oid::BOOL)
             && field(left)?.identity == field(right)?.identity)

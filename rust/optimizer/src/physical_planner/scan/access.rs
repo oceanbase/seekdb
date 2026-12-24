@@ -18,21 +18,7 @@ use query::{
     BoundParameter, BoundWrite, ColumnRef, Comparison, ComparisonOperator, Expr, Predicate, Var,
 };
 
-#[derive(Clone, Copy)]
-pub enum PrimaryKeyOperand {
-    Signed(i64),
-    Parameter(usize),
-}
-
-#[derive(Clone, Copy)]
-pub enum PrimaryKeySelection {
-    Full,
-    Point(PrimaryKeyOperand),
-    Range {
-        lower: std::ops::Bound<PrimaryKeyOperand>,
-        upper: std::ops::Bound<PrimaryKeyOperand>,
-    },
-}
+pub use physical_plan::{PrimaryKeyOperand, PrimaryKeySelection};
 
 pub struct SearchKey<'a> {
     column: &'a Var,
@@ -198,18 +184,36 @@ fn primary_access(keys: &[SearchKey<'_>], key_id: Option<u64>) -> PrimaryKeySele
 pub struct OptimizedWrite {
     pub statement: BoundWrite,
     pub selection: PrimaryKeySelection,
+    pub point: Option<Vec<physical_plan::KeyArgument>>,
 }
 
-pub fn optimize_write(statement: BoundWrite, primary: Option<u64>) -> OptimizedWrite {
-    let selection = match &statement {
-        BoundWrite::Insert { .. } => PrimaryKeySelection::Full,
-        BoundWrite::Update { filter, .. } | BoundWrite::Delete { filter } => {
-            primary_access(&search_keys(filter), primary)
+pub fn optimize_write<'a>(
+    statement: BoundWrite,
+    keys: impl Iterator<Item = (usize, u64, &'a sql_types::SqlType)>,
+) -> OptimizedWrite {
+    let mut selection = PrimaryKeySelection::Full;
+    let mut point = None;
+    if let BoundWrite::Update { filter, .. } | BoundWrite::Delete { filter } = &statement {
+        if !filter.is_empty() {
+            let mut parts: Vec<_> = keys.collect();
+            let primary = match parts.as_slice() {
+                [(_, id, ty)] if ty.base_type().is_signed_integer() => Some(*id),
+                _ => None,
+            };
+            selection = primary_access(&search_keys(filter), primary);
+            if matches!(selection, PrimaryKeySelection::Full) {
+                parts.sort_unstable_by_key(|part| part.0);
+                point = crate::physical_planner::access::point_arguments(
+                    filter,
+                    parts.into_iter().map(|(_, id, ty)| (id, ty)),
+                );
+            }
         }
-    };
+    }
     OptimizedWrite {
         statement,
         selection,
+        point,
     }
 }
 

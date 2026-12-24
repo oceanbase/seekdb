@@ -170,7 +170,7 @@ fn unique(
                     else {
                         return None;
                     };
-                    if codegen::key_comparison(*operator) != Some(query::Comparison::Eq) {
+                    if optimizer::access::key_comparison(*operator) != Some(query::Comparison::Eq) {
                         return None;
                     }
                     let (v, other) = match (left, right) {
@@ -468,7 +468,7 @@ pub(crate) fn empty_filter(q: &Query<'_>) -> bool {
             return false;
         };
         match kind {
-            JoinKind::Inner => codegen::contradiction(conditions) || rejects(q, *left) || rejects(q, *right),
+            JoinKind::Inner => optimizer::physical_planner::contradiction(conditions) || rejects(q, *left) || rejects(q, *right),
             JoinKind::Left => rejects(q, *left),
             JoinKind::Right => rejects(q, *right),
             JoinKind::Full => rejects(q, *left) && rejects(q, *right),
@@ -478,7 +478,7 @@ pub(crate) fn empty_filter(q: &Query<'_>) -> bool {
     let join = q.relations.len() >= 2;
     let filter = bounded || join && q.filter.iter().any(|p| matches!(p, Predicate::Truth(_)))
         || q.filter.len() >= 2 && !q.relations.is_empty() && q.relations.iter().all(plain_table);
-    (filter && codegen::contradiction(&q.filter)
+    (filter && optimizer::physical_planner::contradiction(&q.filter)
         || join && q.sources.roots.iter().any(|id| rejects(q, *id)))
         && q.grouping.is_none()
         && q.having.is_empty()

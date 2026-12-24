@@ -95,10 +95,20 @@ pub struct PruneRanges;
 
 impl PlanRule for PruneRanges {
     fn rewrite(&self, node: &mut crate::LogicalPlan<'_>) -> Result<(), crate::Unsupported> {
-        use query::{ColumnRef, ComparisonType};
-        let crate::LogicalPlan::Filter { predicates, .. } = node else {
+        let crate::LogicalPlan::Filter { predicates, input } = node else {
             return Ok(());
         };
+        if matches!(input.as_ref(), crate::LogicalPlan::Scan { .. }) {
+            // The access path may need all original terms for index rechecks.
+            return Ok(());
+        }
+        Self::apply(predicates)
+    }
+}
+
+impl PruneRanges {
+    pub(crate) fn apply(predicates: &mut Vec<Predicate>) -> Result<(), crate::Unsupported> {
+        use query::{ColumnRef, ComparisonType};
         if predicates.len() < 2 {
             return Ok(());
         }

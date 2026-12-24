@@ -34,7 +34,7 @@ impl Equality {
     fn capture(q: &query::Query<'_>) -> Option<Self> {
         let [query::RangeTableEntry::Table(_)] = q.relations.as_slice() else { return None };
         let [Predicate::Compare { left, right, operator, .. }] = q.filter.as_slice() else { return None };
-        if codegen::key_comparison(*operator) != Some(Comparison::Eq)
+        if optimizer::access::key_comparison(*operator) != Some(Comparison::Eq)
             || !left.sql_type()?.is_signed_integer() || left.sql_type() != right.sql_type() {
             return None;
         }

@@ -178,7 +178,7 @@ pub(super) struct Relation {
 
 impl Relation {
     pub fn capture(
-        scan: &codegen::ScanTable<BindingId>,
+        scan: &optimizer::physical_planner::ScanTable<BindingId>,
         labels: Option<&query::ColumnLabels<'_>>,
     ) -> Option<Self> {
         if scan.handle.is_virtual() && scan.handle.common_slot().is_none() {

@@ -12,7 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! Construct the initial logical operator tree from a rewritten bound query.
+//! Build the logical tree, apply registered rules and select the physical operators.
 
 mod cte;
 pub use cte::prune_scalar_outputs;
@@ -33,6 +33,9 @@ mod tests;
 pub mod logical_optimizer;
 pub use logical_optimizer::Optimizer;
 pub mod physical_planner;
+pub mod plan;
+pub use plan::OptimizedPlan;
+pub use physical_planner::PlanCatalog;
 
 pub use physical_planner::scan::access;
 
@@ -41,15 +44,24 @@ pub use logical_plan::{LogicalPlan, RecursiveAnchor, RowLimit, RowProbe, ScalarP
 use query::{Expr, Predicate, SubqueryKind, Query, RangeTableEntry, JoinKind, RelationIndex, SetInput, Source};
 use sql_types::query::SetOperator;
 
-pub struct OptimizedQuery<'sql> {
-    pub plan: LogicalPlan<'sql>,
-    /// Sources already resolved by the binder but not read by the plan.
-    pub unused_sources: Vec<query::RelationRef<'sql>>,
+/// Consume the bound query and its authorized catalog bindings before codegen.
+pub fn optimize<'sql, C: PlanCatalog>(
+    mut query: Query<'sql>,
+    catalog: &mut C,
+    parallel: bool,
+    optimizer: &Optimizer,
+) -> Result<OptimizedPlan<'sql, C::Table, C::Index>, C::Error> {
+    let unused = cte::localize(&mut query)?;
+    let mut logical = logical_plan(query)?;
+    optimizer.rewrite(&mut logical)?;
+    for source in unused {
+        catalog.discard(&source)?;
+    }
+    physical_planner::plan(logical, catalog, parallel)
 }
 
-pub fn optimize(mut query: Query<'_>) -> Result<OptimizedQuery<'_>, Unsupported> {
-    let unused_sources = cte::localize(&mut query)?;
-    Ok(OptimizedQuery { plan: optimize_block(query, false)?, unused_sources })
+pub fn logical_plan(query: Query<'_>) -> Result<LogicalPlan<'_>, Unsupported> {
+    optimize_block(query, false)
 }
 
 fn optimize_block(mut query: Query<'_>, lateral: bool) -> Result<LogicalPlan<'_>, Unsupported> {
