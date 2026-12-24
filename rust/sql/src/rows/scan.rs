@@ -719,10 +719,11 @@ impl ScanReader for Access<'_> {
     }
 
     fn validate(&self, table: &BindingId) -> error::Result<()> {
-        // LIMIT 0 skips scan(), including the sequence read permission check.
+        // LIMIT 0 skips scan(), but sequence permissions and TOAST access
+        // restrictions still apply even when no rows are requested.
         match table.source {
-            ScanSource::Virtual(VirtualSource::Sequence) => {
-                self.virtual_rows(VirtualSource::Sequence, table.version.oid).map(drop)
+            ScanSource::Virtual(source @ (VirtualSource::Sequence | VirtualSource::Toast)) => {
+                self.virtual_rows(source, table.version.oid).map(drop)
             }
             _ => self.prepare(table).map(drop),
         }
