@@ -188,12 +188,7 @@ impl Session {
 
 }
 
-pub(super) struct Compiler<'a, 'db> {
-    pub env: &'a Environment<'db>,
-    pub installation: Option<&'a super::extension::Installation<'a>>,
-}
-
-impl ::ddl::routine::Compiler for Compiler<'_, '_> {
+impl ::ddl::routine::Compiler for super::runtime::Runtime<'_, '_> {
     fn settings(&self, nodes: &[parser::Node]) -> error::Result<Vec<String>> {
         Ok(self.env.session.function_settings(nodes)?.into_iter()
             .map(|(key, value)| format!("{}={value}", key.name())).collect())
@@ -208,7 +203,7 @@ impl ::ddl::routine::Compiler for Compiler<'_, '_> {
     fn compile(&self, resolver: Resolver<'_, '_>, name: catalog::TableName<'_>,
         definition: ::ddl::routine::Definition<'_>, notices: &mut Notices,
     ) -> error::Result<FunctionDefinition> {
-        self.env.session.compile_routine(self.env, resolver, name, definition, notices, self.installation)
+        self.env.session.compile_routine(self.env, resolver, name, definition, notices)
     }
 }
 
@@ -216,9 +211,8 @@ impl Session {
     fn compile_routine(
         &self, env: &Environment<'_>, resolver: Resolver<'_, '_>, name: catalog::TableName<'_>,
         definition: ::ddl::routine::Definition<'_>, notices: &mut Notices,
-        installation: Option<&super::extension::Installation<'_>>,
     ) -> error::Result<FunctionDefinition> {
-        let ::ddl::routine::Definition { syntax, body, args, output_types, config, cost } = definition;
+        let ::ddl::routine::Definition { syntax, body, args, output_types, config, cost, module } = definition;
         let procedure = syntax.target == RoutineTarget::Procedure;
         let declared = if procedure { Some(Oid::VOID) } else { ::ddl::types::declared_type_oid(resolver, body.result)? };
         let handler = body.language.filter(|_| body.plpgsql)
@@ -448,7 +442,7 @@ impl Session {
                 return Err(sql_error::unsupported());
             }
             let module = match body.source {
-                b"MODULE_PATHNAME" => installation.and_then(|i| i.module).ok_or_else(sql_error::unsupported)?,
+                b"MODULE_PATHNAME" => module.ok_or_else(sql_error::unsupported)?,
                 path => std::str::from_utf8(path)?,
             };
             source = body.symbol.ok_or_else(sql_error::unsupported)?;

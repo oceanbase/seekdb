@@ -296,6 +296,7 @@ pub struct Definition<'a> {
     pub output_types: Vec<Oid>,
     pub config: Vec<String>,
     pub cost: f32,
+    pub module: Option<&'a str>,
 }
 
 pub trait Compiler {
@@ -310,18 +311,35 @@ pub trait Compiler {
     ) -> error::Result<catalog::FunctionDefinition>;
 }
 
-pub fn execute(
+pub(crate) fn commands(
+    ddl: &Ddl<'_, impl catalog_storage::SchemaChange>,
+    compiler: &impl Compiler,
+    functions: Vec<parser::FunctionSyntax<'_>>,
+    behavior: crate::DropBehavior,
+    notices: &mut Notices,
+    superuser: bool,
+) -> error::Result<&'static str> {
+    let mut tag = None;
+    for syntax in functions {
+        tag = Some(ddl.resolve(|resolver| {
+            execute(ddl, compiler, resolver, syntax, behavior, notices, None, superuser)
+        })?);
+    }
+    tag.ok_or_else(sql_error::syntax)
+}
+
+pub(crate) fn execute(
     ddl: &Ddl<'_, impl catalog_storage::SchemaChange>,
     compiler: &impl Compiler,
     resolver: Resolver<'_, '_>,
     mut syntax: parser::FunctionSyntax<'_>,
     behavior: crate::DropBehavior,
     notices: &mut Notices,
-    installation: Option<(&str, Oid)>,
+    installation: Option<&crate::extension::Installation<'_>>,
     superuser: bool,
 ) -> error::Result<&'static str> {
     let name = table_name(parser::TableReference {
-        schema: installation.map(|i| i.0.as_bytes()).or_else(|| syntax.name.schema.map(parser::Node::as_text)),
+        schema: installation.map(|i| i.schema.as_bytes()).or_else(|| syntax.name.schema.map(parser::Node::as_text)),
         name: syntax.name.table.as_text(),
     })?;
     let drop_tag = match syntax.target {
@@ -564,9 +582,9 @@ pub fn execute(
     let definition = compiler.compile(
         resolver,
         name,
-        Definition { syntax, body, args, output_types, config, cost },
+        Definition { syntax, body, args, output_types, config, cost, module: installation.and_then(|i| i.module) },
         notices,
     )?;
-    ddl.create_function(name, definition, installation.map(|(_, oid)| oid))?;
+    ddl.create_function(name, definition, installation.map(|i| i.oid))?;
     Ok(if procedure { "CREATE PROCEDURE" } else { "CREATE FUNCTION" })
 }

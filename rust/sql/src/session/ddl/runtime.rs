@@ -13,13 +13,12 @@
 // limitations under the License.
 
 //! SQL host for command execution. All work shares the current attempt's transaction.
-use super::{Ddl, Notices, Session};
+use super::{Notices, Session};
 use ::ddl::host::*;
 use parser::Node;
 
 pub(super) struct Runtime<'a, 'db> {
     pub env: &'a crate::session::environment::Environment<'db>,
-    pub ddl: &'a Ddl<'db>,
     pub pending: &'a mut crate::rows::DeferredChecks,
 }
 
@@ -142,10 +141,7 @@ impl Routines for Runtime<'_, '_> {
     ) -> error::Result<()> {
         self.env.session.call_procedure(name, args, notices)
     }
-    fn compiler(&self) -> impl ::ddl::routine::Compiler + '_ {
-        super::routine::Compiler { env: self.env, installation: None }
-    }
-    fn install_package(&self, name: &str, schema: &str, notices: &mut Notices) -> error::Result<bool> {
-        self.env.install_package(self.ddl, name, schema, notices)
+    fn package<'a>(&self, name: &'a str) -> error::Result<impl Package + 'a> {
+        self.env.package(name)
     }
 }

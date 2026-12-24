@@ -305,15 +305,7 @@ impl<'sql> Command<'sql> {
                 "CALL"
             }
             Function(functions, behavior) => {
-                let mut tag = None;
-                for syntax in functions {
-                    let snapshot = ddl.storage.view()?;
-                    let resolver = ddl.catalog.resolver(snapshot.as_ref()).with_search_path(ddl.path);
-                    tag = Some(routine::execute(
-                        ddl, &runtime.compiler(), resolver, syntax, behavior, notices, None, env.superuser,
-                    )?);
-                }
-                tag.ok_or_else(sql_error::syntax)?
+                routine::commands(ddl, runtime, functions, behavior, notices, env.superuser)?
             }
             CreateRange(target, options) => {
                 let snapshot = ddl.storage.view()?;
@@ -593,25 +585,11 @@ impl<'sql> Command<'sql> {
                 }
             }
             CreateExtension { name, schema, if_absent } => {
-                extension::create(ddl, runtime, notices, name, schema, if_absent)?;
+                extension::create(ddl, runtime, notices, name, schema, if_absent, env.superuser)?;
                 "CREATE EXTENSION"
             }
             DropExtension { name, if_exists, behavior } => {
-                if let Some(objects) = ddl.drop_extension(name, behavior, ddl.path)? {
-                    report_dropped(objects, notices);
-                } else {
-                    if !if_exists {
-                        return Err(sql_error::Diagnostic::error(
-                            sql_error::SqlState::UNDEFINED_OBJECT,
-                            format!(r#"extension "{name}" does not exist"#),
-                        )
-                        .into());
-                    }
-                    notices.push((
-                        sql_error::SqlState::UNDEFINED_OBJECT,
-                        format!(r#"extension "{name}" does not exist, skipping"#),
-                    ));
-                }
+                extension::drop(ddl, name, if_exists, behavior, notices)?;
                 "DROP EXTENSION"
             }
             CreateIndex(index) => {

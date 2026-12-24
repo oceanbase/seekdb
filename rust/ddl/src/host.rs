@@ -104,9 +104,18 @@ pub struct Destination<'a> {
     pub restricted: bool,
 }
 
+/// Reading the control file and parsing the script are separate. The script
+/// is opened only after the extension has been registered successfully.
+pub trait Package {
+    fn version(&self) -> &str;
+    fn relocatable(&self) -> bool;
+    fn module(&self) -> Option<&str>;
+    fn commands(&self, visit: impl FnMut(Command<'_>) -> error::Result<()>) -> error::Result<()>;
+}
+
 /// Language handlers, native validation and procedure execution.
-pub trait Routines {
-    fn install_package(&self, name: &str, schema: &str, notices: &mut Notices) -> error::Result<bool>;
+pub trait Routines: routine::Compiler {
+    fn package<'a>(&self, name: &'a str) -> error::Result<impl Package + 'a>;
     fn validate_io(&self, io: &catalog::TypeIo) -> error::Result<()>;
     fn validate_native_trigger(&self, library: &str, symbol: &str) -> error::Result<()>;
     fn validate_trigger(
@@ -128,7 +137,6 @@ pub trait Routines {
         args: &[Node],
         notices: &mut Notices,
     ) -> error::Result<()>;
-    fn compiler(&self) -> impl routine::Compiler + '_;
 }
 
 /// Keep name resolution, relation opening and expression evaluation on one

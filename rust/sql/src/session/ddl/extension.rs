@@ -12,19 +12,19 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! Install native extensions and server-managed packages in the same catalog.
-use super::{Ddl, DdlStatement, Notices, Session};
+//! Load managed extension files and parse them with the session's SQL settings.
+use super::Session;
 use crate::extensions::Control;
 use sql_error::{Diagnostic, SqlState};
 
-pub(super) struct Installation<'a> {
-    pub schema: &'a str,
-    pub oid: catalog::Oid,
-    pub module: Option<&'a str>,
+pub(super) struct Package<'a> {
+    name: &'a str,
+    control: Control,
+    settings: crate::CompileSettings,
 }
 
 impl crate::session::environment::Environment<'_> {
-    pub(super) fn install_package(&self, ddl: &Ddl<'_>, name: &str, schema: &str, notices: &mut Notices) -> error::Result<bool> {
+    pub(super) fn package<'a>(&self, name: &'a str) -> error::Result<Package<'a>> {
         self.session.require_extension_admin()?;
         let control = Control::load(name).map_err(|error| {
             if !Diagnostic::from_error(&error)
@@ -42,37 +42,39 @@ impl crate::session::environment::Environment<'_> {
             );
             report.into()
         })?;
-        if let Some(oid) =
-            ddl.register_extension(name, schema, &control.version, control.relocatable)?
-        {
-            let install = Installation {
-                oid,
-                schema,
-                module: control.module.as_deref(),
-            };
-            self.install_script(ddl, &control.script(name)?, &install, notices)?;
-            Ok(true)
-        } else {
-            Ok(false)
-        }
+        Ok(Package {
+            name,
+            control,
+            settings: Session::compile_settings_for(self.settings()),
+        })
+    }
+}
+
+impl ::ddl::host::Package for Package<'_> {
+    fn version(&self) -> &str {
+        &self.control.version
     }
 
-    fn install_script(
+    fn relocatable(&self) -> bool {
+        self.control.relocatable
+    }
+
+    fn module(&self) -> Option<&str> {
+        self.control.module.as_deref()
+    }
+
+    fn commands(
         &self,
-        ddl: &Ddl<'_>,
-        script: &[u8],
-        install: &Installation<'_>,
-        notices: &mut Notices,
+        mut visit: impl FnMut(::ddl::Command<'_>) -> error::Result<()>,
     ) -> error::Result<()> {
-        // Use the ordinary statement parser and the enclosing DDL savepoint.
-        // Do not let scripts take transaction control or replace existing objects.
-        let settings = Session::compile_settings_for(self.settings());
+        let script = self.control.script(self.name)?;
+        let settings = self.settings;
         let bounds = || parser::StackBounds {
             low: 0,
             high: usize::MAX,
         };
         let splits = parser::split_sql(
-            script,
+            &script,
             crate::statement::postgres_mode(settings),
             false,
             bounds(),
@@ -92,26 +94,10 @@ impl crate::session::environment::Environment<'_> {
             )
             .map_err(|_| sql_error::syntax())?;
             start = end;
-            let crate::Statement::Ddl(DdlStatement::Function(functions, behavior)) =
-                parsed.classify()?
-            else {
+            let crate::Statement::Ddl(command) = parsed.classify()? else {
                 return Err(sql_error::unsupported());
             };
-            for syntax in functions {
-                if syntax.target != parser::RoutineTarget::Function
-                    || syntax.name.schema.is_some()
-                    || syntax.body.as_ref().is_none_or(|body| body.replace)
-                {
-                    return Err(sql_error::unsupported());
-                }
-                let access = self.access()?;
-                let resolver = access.resolver()?;
-                let compiler = super::routine::Compiler { env: self, installation: Some(install) };
-                ::ddl::routine::execute(
-                    ddl, &compiler, resolver, syntax, behavior, notices,
-                    Some((install.schema, install.oid)), self.settings().superuser(),
-                )?;
-            }
+            visit(command)?;
         }
         Ok(())
     }

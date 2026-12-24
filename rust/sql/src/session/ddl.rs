@@ -281,7 +281,7 @@ impl Session {
                 _ => None,
             },
         };
-        let mut runtime = runtime::Runtime { env: &statement, ddl: &ddl, pending };
+        let mut runtime = runtime::Runtime { env: &statement, pending };
         Ok(match command.execute(&ddl, env, &mut runtime, notices)? {
             Outcome::Command(tag) => (super::Reply::Command(tag, None), None),
             Outcome::Index(build) => (super::Reply::Command("CREATE INDEX", None), build),

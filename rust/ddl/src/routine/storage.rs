@@ -58,33 +58,6 @@ impl<S: catalog_storage::SchemaChange> Ddl<'_, S> {
         })
     }
 
-    pub fn register_extension(
-        &self, name: &str, schema: &str, version: &str, relocatable: bool,
-    ) -> error::Result<Option<Oid>> {
-        self.execute(|catalog| Ok(catalog.register_extension(name, schema, version, relocatable)?
-            .map(|(oid, _)| oid)))
-    }
-
-    pub fn install_extension(
-        &self,
-        module: &catalog::NativeExtension,
-        schema: &str,
-    ) -> error::Result<bool> {
-        self.execute(|catalog| Ok(catalog.install_extension(module, schema)?))
-    }
-
-    pub fn drop_extension(
-        &self,
-        name: &str,
-        behavior: DropBehavior,
-        path: catalog::SearchPath<'_>,
-    ) -> error::Result<Option<Vec<String>>> {
-        self.execute(|catalog| {
-            let Some(target) = catalog.extension_for_drop(name)? else { return Ok(None) };
-            self.delete_with_notices(&catalog, &[target], behavior, &mut [], path).map(Some)
-        })
-    }
-
     pub fn create_aggregate(&self, name: TableName<'_>, spec: catalog::AggregateSpec) -> error::Result<()> {
         self.execute(|catalog| Ok(catalog.stage_aggregate(name, spec)?))
     }
