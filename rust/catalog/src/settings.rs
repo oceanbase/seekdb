@@ -55,6 +55,28 @@ impl Reader<'_> {
     }
 }
 
+/// Identity and verifier from one committed catalog snapshot. Never log key material.
+#[derive(PartialEq, Eq)]
+pub struct LoginRole {
+    pub id: u32,
+    pub name: String,
+    pub superuser: bool,
+    pub verifier: Option<String>,
+}
+
+impl ClusterCatalog {
+    pub fn login_role(&self, snapshot: &dyn catalog_storage::View, name: &str) -> Result<Option<LoginRole>> {
+        Ok(self.shared(snapshot).lookup::<Role>(Oid(2676), name.as_bytes())?
+            .filter(|r| r.rolcanlogin != 0)
+            .map(|r| LoginRole {
+                id: r.oid.0,
+                name: r.rolname,
+                superuser: r.rolsuper != 0,
+                verifier: r.rolpassword,
+            }))
+    }
+}
+
 impl DatabaseCatalog<'_> {
     // Serialize edits before reading the settings to be changed or removed.
     pub fn lock_settings(&self, tx: &dyn catalog_storage::Edit) -> Result<()> {
@@ -91,6 +113,7 @@ impl DatabaseCatalog<'_> {
         let read = self.local(snapshot);
         let db = Oid(self.db.0);
         let role = read.role_id(user)?;
+        read.require_database(role, sql_types::postgres::acl::Privileges::CONNECT)?;
         let get = |db, role| -> Result<Settings> {
             Ok(read
                 .get::<DbRoleSetting>(DbRoleSetting::id(db, role))?

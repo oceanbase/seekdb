@@ -33,11 +33,11 @@ impl ServerParameterProvider for Provider {
 }
 
 impl Login {
-    pub(super) fn admit(&self, client: &impl ClientInfo) -> PgWireResult<()> {
+    pub(super) fn admit(&self, client: &impl ClientInfo, role: &sql::LoginRole) -> PgWireResult<()> {
         let metadata = client.metadata();
         let mut session = self.session.lock().unwrap();
         session
-            .start(metadata.get("database").map(String::as_str))
+            .start_login(metadata.get("database").map(String::as_str), Some(role))
             .map_err(fatal)?;
         if let Some(options) = metadata.get("options") {
             apply_options(&mut session, options)?;

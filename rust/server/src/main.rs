@@ -97,12 +97,12 @@ fn run(config: Arc<Config>, instance_lock: &mut InstanceLock) -> io::Result<()> 
     let data_directory = Path::new(settings.effective.text(Key::DataDirectory));
     let instance = Instance::start(data_directory)?;
     let database = &instance.main;
-    database.initialize()
+    database.initialize_with_password(password.as_deref())
         .map_err(|error| io::Error::other(format!("open SQL catalog: {error:?}")))?;
     database.discard_orphan_namespaces()
         .map_err(|error| io::Error::other(format!("discard temporary schemas: {error:?}")))?;
     let running = unlogged::Running::start(data_directory, database)?;
-    let authentication = postgres::authentication(password.as_deref(), database.clone());
+    let authentication = postgres::authentication(database.clone())?;
     drop(password);
     let listener = listen(address)?;
     let settings = Arc::clone(&config);

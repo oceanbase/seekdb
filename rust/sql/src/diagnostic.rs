@@ -205,7 +205,7 @@ pub fn into_diagnostic(error: error::Error) -> Result<Diagnostic, io::Error> {
                 return Ok(report);
             }
             Catalog::NotParent(..) => Some(SqlState::UNDEFINED_TABLE),
-            Catalog::InheritanceConflict { .. } => Some(SqlState::INVALID_OBJECT_DEFINITION),
+            Catalog::InheritanceConflict { .. } | Catalog::CheckConflict { .. } => Some(SqlState::INVALID_OBJECT_DEFINITION),
             Catalog::OnlyConstraintValidation => Some(SqlState::INVALID_TABLE_DEFINITION),
             Catalog::InheritanceMismatch(_) => Some(SqlState::DATATYPE_MISMATCH),
             Catalog::RepeatedParent(_) | Catalog::DuplicateRelation(_) | Catalog::IndexExists | Catalog::TableExists => Some(SqlState::DUPLICATE_TABLE),
@@ -248,7 +248,8 @@ pub fn into_diagnostic(error: error::Error) -> Result<Diagnostic, io::Error> {
                 report.detail = Some("GRANT and REVOKE are not allowed on untrusted languages, because only superusers can use untrusted languages.".into());
                 return Ok(report);
             }
-            Catalog::RoleDependencies(_, detail) | Catalog::RolePermission(_, detail) => {
+            Catalog::DropCurrentUser => Some(SqlState::OBJECT_IN_USE),
+            Catalog::RoleCommentDenied(detail) | Catalog::RoleDependencies(_, detail) | Catalog::RolePermission(_, detail) => {
                 let code = if matches!(catalog, Catalog::RoleDependencies(..)) {
                     SqlState::DEPENDENT_OBJECTS_STILL_EXIST
                 } else {
@@ -271,9 +272,11 @@ pub fn into_diagnostic(error: error::Error) -> Result<Diagnostic, io::Error> {
             }
             Catalog::CannotGrantAs(_) | Catalog::CannotSetRole(_) | Catalog::NotOwner(..) | Catalog::SequencePermission(_) | Catalog::RelationPermission(..) | Catalog::PermissionDenied(_) => Some(SqlState::INSUFFICIENT_PRIVILEGE),
             Catalog::DeferredReference(..) | Catalog::MissingForeignHandler(_) | Catalog::IndexAlreadyOwned(_) => Some(SqlState::OBJECT_NOT_IN_PREREQUISITE_STATE),
-            Catalog::IndexNotUnique(_) | Catalog::IndexNonDefaultOrder(_) | Catalog::WrongTableIndex(..) => Some(SqlState::WRONG_OBJECT_TYPE),
+            Catalog::PrimaryNullsNotDistinct => Some(SqlState::INVALID_TABLE_DEFINITION),
+            Catalog::PartitionedIndexAdoption => Some(SqlState::FEATURE_NOT_SUPPORTED),
+            Catalog::IndexNotUnique(_) | Catalog::IndexNonDefaultOrder(..) | Catalog::WrongTableIndex(..) => Some(SqlState::WRONG_OBJECT_TYPE),
             Catalog::NoClusterIndex(_) => Some(SqlState::UNDEFINED_OBJECT),
-            Catalog::RolePasswordUnsupported | Catalog::PartialClusterIndex(_) => Some(SqlState::FEATURE_NOT_SUPPORTED),
+            Catalog::PartialClusterIndex(_) => Some(SqlState::FEATURE_NOT_SUPPORTED),
             Catalog::MissingTableIndex(..) | Catalog::IndexNotFound | Catalog::RoleNotFound
             | Catalog::ConcurrentRoleDrop(_) => Some(SqlState::UNDEFINED_OBJECT),
             Catalog::TableNotFound => Some(SqlState::UNDEFINED_TABLE),
@@ -306,7 +309,7 @@ pub fn into_diagnostic(error: error::Error) -> Result<Diagnostic, io::Error> {
             Catalog::PartitionCollationMismatch { .. } => Some(SqlState::COLLATION_MISMATCH),
             Catalog::PartitionColumnMismatch(_) => Some(SqlState::DATATYPE_MISMATCH),
             Catalog::RenameInheritedColumn(_) | Catalog::RenameColumnOnly(_)
-            | Catalog::RenameInheritedConstraint(_) | Catalog::RenameConstraintOnly(_) | Catalog::NonInheritableCheck(_) | Catalog::InheritedConstraint(..) | Catalog::InheritedColumn(_) | Catalog::InvalidColumnDefinition | Catalog::InvalidPartition | Catalog::PartitionKeyChange { .. } => Some(SqlState::INVALID_TABLE_DEFINITION),
+            | Catalog::RenameInheritedConstraint(_) | Catalog::RenameConstraintOnly(_) | Catalog::NonInheritableCheck(_) | Catalog::InheritedConstraint(..) | Catalog::InheritedColumn(_) | Catalog::AlterInheritedColumn(..) | Catalog::AlterInheritedConstraint(..) | Catalog::TemporaryParent(_) | Catalog::InvalidColumnDefinition | Catalog::InvalidPartition | Catalog::PartitionKeyChange { .. } => Some(SqlState::INVALID_TABLE_DEFINITION),
             Catalog::PartitionOverlap(_) | Catalog::NotPartitioned(_) => Some(SqlState::INVALID_OBJECT_DEFINITION),
             // Only the writer with the active authorization context may
             // attach the partition key and values.
@@ -406,7 +409,7 @@ pub fn into_diagnostic(error: error::Error) -> Result<Diagnostic, io::Error> {
             }
             Catalog::ActiveRelation(..) | Catalog::PendingTriggers(..) => Some(SqlState::OBJECT_IN_USE),
             Catalog::InvalidFunctionReplacement(_) | Catalog::RemoveFunctionDefaults => Some(SqlState::INVALID_FUNCTION_DEFINITION),
-            Catalog::FunctionExists(_) => Some(SqlState::DUPLICATE_FUNCTION),
+            Catalog::FunctionExists(_) | Catalog::FunctionNameConflict(..) => Some(SqlState::DUPLICATE_FUNCTION),
             Catalog::NoOperatorClass(..) => {
                 let mut report = catalog_report(catalog, SqlState::UNDEFINED_OBJECT);
                 report.hint = Some("You must specify an operator class for the index or define a default operator class for the data type.".into());
@@ -901,6 +904,15 @@ pub(crate) fn write_failure(
                     .map(|key| if exclusion {
                         format!("{key} conflicts with existing key {}.", key.trim_start_matches("Key "))
                     } else { format!("{key} already exists.") });
+            } else if matches!(details, RowDetails::All) {
+                report.detail = table.index_for_tablet(tablet).and_then(|index| {
+                    let (label, ty) = index.expression_key.as_ref()?;
+                    let target = table.index_target(index.oid).ok()?;
+                    let [row_store::KeyPart::Expression(expr, _)] = target.parts.as_slice() else { return None };
+                    let value = expr.evaluate(row).ok()?;
+                    let text = scalar::diagnostic_value(&value, *ty).ok()?;
+                    Some(format!("Key ({label})=({text}) already exists."))
+                });
             }
             report
         }

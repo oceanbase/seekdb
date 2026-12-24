@@ -2116,7 +2116,7 @@ impl<'a> Description<'a> {
                             (method, InnerReuse::Scan) if join::is_merge(method) => {
                                 Source::Probes(node)
                             }
-                            (JoinMethod::Hash { .. }, InnerReuse::Scan) => Source::InnerBuild(node),
+                            (JoinMethod::Hash { .. } | JoinMethod::RecordHash { .. }, InnerReuse::Scan) => Source::InnerBuild(node),
                             (
                                 JoinMethod::HashPairs {
                                     build_left: true, ..

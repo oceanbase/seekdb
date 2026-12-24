@@ -192,16 +192,16 @@ SELECT regnamespace('"pg_catalog"');
  pg_catalog
 (1 row)
 
-SELECT regdatabase('template1');
+SELECT regdatabase('regression');
  regdatabase 
 -------------
- template1
+ regression
 (1 row)
 
-SELECT regdatabase('"template1"');
+SELECT regdatabase('"regression"');
  regdatabase 
 -------------
- template1
+ regression
 (1 row)
 
 SELECT to_regrole('regress_regrole_test');
@@ -228,16 +228,31 @@ SELECT to_regnamespace('"pg_catalog"');
  pg_catalog
 (1 row)
 
-SELECT to_regdatabase('template1');
+SELECT to_regdatabase('regression');
  to_regdatabase 
 ----------------
- template1
+ regression
 (1 row)
 
-SELECT to_regdatabase('"template1"');
+SELECT to_regdatabase('"regression"');
  to_regdatabase 
 ----------------
- template1
+ regression
+(1 row)
+
+-- Built-in dictionary input and output share the same catalog identity.
+SELECT regdictionary('pg_catalog.simple')::oid AS dict_oid,
+       'pg_catalog.simple'::regdictionary::oid AS cast_oid,
+       'simple'::regdictionary::text AS dict_name;
+ dict_oid | cast_oid | dict_name 
+----------+----------+-----------
+     3765 |     3765 | simple
+(1 row)
+
+SELECT 'pg_catalog.simple'::regdictionary::text::regdictionary::oid AS round_trip;
+ round_trip 
+------------
+       3765
 (1 row)
 
 -- special "single dash" case
@@ -352,7 +367,7 @@ SELECT to_regdatabase('-')::oid;
 -- constant cannot be used here
 CREATE TABLE regrole_test (rolid OID DEFAULT 'regress_regrole_test'::regrole);
 ERROR:  constant of the type regrole cannot be used here
-CREATE TABLE regdatabase_test (datid OID DEFAULT 'template1'::regdatabase);
+CREATE TABLE regdatabase_test (datid OID DEFAULT 'regression'::regdatabase);
 ERROR:  constant of the type regdatabase cannot be used here
 /* If objects don't exist, raise errors. */
 DROP ROLE regress_regrole_test;

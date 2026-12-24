@@ -45,6 +45,15 @@ impl Session {
         for check in &columns.checks {
             if let Some(raw) = check.name {
                 let key = std::str::from_utf8(raw)?;
+                if let Some(inherited) = parents.copies.iter().flat_map(|c| &c.checks).find(|c| c.name == key) {
+                    if check.no_inherit || (inherited.enforced && !check.enforced) {
+                        return Err(catalog::Error::CheckConflict {
+                            name: key.to_owned(),
+                            kind: if check.no_inherit { "inherited" } else { "NOT ENFORCED" },
+                            table: name.table.into(),
+                        }.into());
+                    }
+                }
                 if parents.merge_local_check(key) {
                     merged.push(key.to_owned());
                 }
@@ -56,7 +65,10 @@ impl Session {
                     if columns.indexes.iter().any(|i| i.primary)
                         || columns.columns.iter().any(|c| c.key_position != 0)
                     {
-                        return Err(catalog::Error::MultiplePrimaryKeys.into());
+                        return Err(sql_error::Diagnostic::error(
+                            sql_error::SqlState::INVALID_TABLE_DEFINITION,
+                            format!(r#"multiple primary keys for table "{}" are not allowed"#, name.table),
+                        ).into());
                     }
                     columns.indexes.push(key);
                 }
@@ -446,6 +458,13 @@ impl Session {
                     let expr = self.bind_row_expression(
                         name, resolver, table.metadata(), key.expression, ddl::ExpressionUse::Index,
                     )?;
+                    if expr.sql_type().is_some_and(|ty| ty.record_fields().is_some() || ty.builtin() == Some(sql_types::Oid::RECORD)) {
+                        let field = key.expression.function_call().map_or("row", |(_, name, _)| name);
+                        return Err(sql_error::Diagnostic::error(
+                            sql_error::SqlState::INVALID_TABLE_DEFINITION,
+                            format!(r#"column "{field}" has pseudo-type record"#),
+                        ).into());
+                    }
                     parts.push(resolver.index_expression(table.oid(), expr, option)?);
                 }
             }

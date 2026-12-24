@@ -113,27 +113,49 @@ impl CatalogEdit<'_> {
         name: &str,
         expression: &Expr,
         state: CheckState,
+        inherited: bool,
+        scans: &mut Vec<crate::Check>,
     ) -> Result<bool, Error> {
         let w = self.writer();
         let Some(old) = w.read.children::<Constraint>(Oid(2665), table.oid())?
             .into_iter().find(|row| row.conname == name) else {
             return Ok(false);
         };
+        if !inherited && (old.conislocal != 0 || old.coninhcount == 0) {
+            return Ok(false);
+        }
         let (bytes, _) = codec::encode_expressions(table.oid(), vec![expression.clone()], &w.read.resolver())
             .map_err(|_| Error::UnsupportedConstraint)?;
         if old.contype != "c" || old.connoinherit != 0
             || old.conbin.as_deref().map(str::as_bytes) != Some(&bytes)
-            || (state.validated() && old.convalidated == 0)
-            || (state.enforced() && old.conenforced == 0)
         {
             return Err(Error::DuplicateConstraint(name.into(), table.name.clone()));
         }
-        // The final inheritance pass recomputes the count for multiple parents.
-        if old.coninhcount == 0 {
-            let mut next = old.clone();
-            next.coninhcount = 1;
-            w.change(Some(&old), Some(&next))?;
+        let conflict = |kind| Error::CheckConflict { name: name.into(), kind, table: table.name.clone() };
+        let previous = CheckState::from_constraint(&old);
+        let (parent, child) = if inherited { (state, previous) } else { (previous, state) };
+        if parent.enforced() && !child.enforced() {
+            return Err(conflict("NOT ENFORCED"));
         }
+        if inherited && parent.validated() && !child.validated() {
+            return Err(conflict("NOT VALID"));
+        }
+        let mut next = old.clone();
+        if inherited {
+            // The final pass recomputes the count for multiple parents.
+            next.coninhcount = next.coninhcount.max(1);
+        } else {
+            next.conislocal = 1;
+            next.conenforced = (previous.enforced() || state.enforced()).into();
+            if !previous.validated() && (state.validated() || (state.enforced() && !previous.enforced())) {
+                scans.push(crate::Check::compile(
+                    w.read.compiler.ok_or(Error::UnsupportedConstraint)?,
+                    table.oid(), table.codec(), table.virtual_columns(), name.into(), expression,
+                )?);
+                next.convalidated = 1;
+            }
+        }
+        if old != next { w.change(Some(&old), Some(&next))?; }
         Ok(true)
     }
 

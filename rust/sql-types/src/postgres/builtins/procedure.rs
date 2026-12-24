@@ -246,6 +246,7 @@ macro_rules! builtin_procedures {
             HASHTEXTEXTENDED = 448: hashtextextended(TEXT, INT8) -> INT8, null Strict, Immutable, Propagate, scalar(hash_text_extended);
             PG_SLEEP = 2626: pg_sleep(FLOAT8) -> VOID, null Strict, Volatile, Propagate, scalar(sleep);
             TIMEOFDAY = 274: timeofday() -> TEXT, null Strict, Volatile, Never, scalar(session), implementation Implementation::Session(SessionFunction::TimeOfDay);
+            NOW = 1299: now() -> TIMESTAMPTZ, null Strict, Stable, Propagate, scalar(session), implementation Implementation::Session(SessionFunction::TransactionTimestamp);
             CLOCK_TIMESTAMP = 2649: clock_timestamp() -> TIMESTAMPTZ, null Strict, Volatile, Propagate, scalar(clock_timestamp);
             UUIDV4 = 6428: uuidv4() -> UUID, null Strict, Volatile, Never, scalar(random_uuid);
             UUIDV7 = 6429: uuidv7() -> UUID, null Strict, Volatile, Never, scalar(uuid_v7);
@@ -351,8 +352,8 @@ macro_rules! builtin_procedures {
             RPAD_TEXT_INT4_TEXT = 874: rpad(TEXT, INT4, TEXT) -> TEXT, null Strict, Immutable, Always, scalar(session), implementation Implementation::Session(SessionFunction::Rpad);
             LPAD_TEXT_INT4 = 879: lpad(TEXT, INT4) -> TEXT, null Strict, Immutable, Always, scalar(session), implementation Implementation::Session(SessionFunction::Lpad);
             RPAD_TEXT_INT4 = 880: rpad(TEXT, INT4) -> TEXT, null Strict, Immutable, Always, scalar(session), implementation Implementation::Session(SessionFunction::Rpad);
-            LEFT = 3060: left(TEXT, INT4) -> TEXT, null Strict, Immutable, Always, scalar(session), implementation Implementation::Session(SessionFunction::Left);
-            RIGHT = 3061: right(TEXT, INT4) -> TEXT, null Strict, Immutable, Always, scalar(session), implementation Implementation::Session(SessionFunction::Right);
+            LEFT = 3060: left(TEXT, INT4) -> TEXT, null Strict, Immutable, Always, scalar(left_text);
+            RIGHT = 3061: right(TEXT, INT4) -> TEXT, null Strict, Immutable, Always, scalar(right_text);
             REGEXP_COUNT_TEXT_TEXT = 6254: regexp_count(TEXT, TEXT) -> INT4, null Strict, Immutable, Propagate, scalar(regexp_count);
             REGEXP_COUNT_TEXT_TEXT_INT4 = 6255: regexp_count(TEXT, TEXT, INT4) -> INT4, null Strict, Immutable, Propagate, scalar(regexp_count);
             REGEXP_COUNT_TEXT_TEXT_INT4_TEXT = 6256: regexp_count(TEXT, TEXT, INT4, TEXT) -> INT4, null Strict, Immutable, Propagate, scalar(regexp_count);
@@ -672,7 +673,15 @@ macro_rules! builtin_procedures {
             RANDOM = 1598: random() -> FLOAT8, null Strict, Volatile, Propagate, scalar(random);
             RANDOM_INT4_INT4 = 6339: random(INT4, INT4) -> INT4, null Strict, Volatile, Propagate, scalar(random);
             RANDOM_INT8_INT8 = 6340: random(INT8, INT8) -> INT8, null Strict, Volatile, Propagate, scalar(random);
+            TO_REGPROC = 3494: to_regproc(TEXT) -> REGPROC, null Strict, Stable, Always, scalar(session), implementation Implementation::Session(SessionFunction::ToRegproc);
+            TO_REGPROCEDURE = 3479: to_regprocedure(TEXT) -> REGPROCEDURE, null Strict, Stable, Always, scalar(session), implementation Implementation::Session(SessionFunction::ToRegprocedure);
+            TO_REGTYPE = 3493: to_regtype(TEXT) -> REGTYPE, null Strict, Stable, Always, scalar(session), implementation Implementation::Session(SessionFunction::ToRegtype);
+            TO_REGTYPEMOD = 6317: to_regtypemod(TEXT) -> INT4, null Strict, Stable, Always, scalar(session), implementation Implementation::Session(SessionFunction::ToRegtypemod);
             TO_REGCLASS = 3495: to_regclass(TEXT) -> REGCLASS, null Strict, Stable, Always, scalar(session), implementation Implementation::Session(SessionFunction::ToRegclass);
+            TO_REGOPER = 3492: to_regoper(TEXT) -> REGOPER, null Strict, Stable, Always, scalar(session), implementation Implementation::Session(SessionFunction::ToObject(Oid::REGOPER));
+            TO_REGOPERATOR = 3476: to_regoperator(TEXT) -> REGOPERATOR, null Strict, Stable, Always, scalar(session), implementation Implementation::Session(SessionFunction::ToObject(Oid::REGOPERATOR));
+            TO_REGCOLLATION = 4195: to_regcollation(TEXT) -> REGCOLLATION, null Strict, Stable, Always, scalar(session), implementation Implementation::Session(SessionFunction::ToObject(Oid::REGCOLLATION));
+            TO_REGDATABASE = 6487: to_regdatabase(TEXT) -> REGDATABASE, null Strict, Stable, Always, scalar(session), implementation Implementation::Session(SessionFunction::ToObject(Oid::REGDATABASE));
             TO_REGROLE = 4093: to_regrole(TEXT) -> REGROLE, null Strict, Stable, Always, scalar(session), implementation Implementation::Session(SessionFunction::ToRegrole);
             TO_REGNAMESPACE = 4086: to_regnamespace(TEXT) -> REGNAMESPACE, null Strict, Stable, Always, scalar(session), implementation Implementation::Session(SessionFunction::ToRegnamespace);
             AVG_INT8 = 2100: avg(INT8) -> NUMERIC, kind Aggregate, null CalledOnNullInput, Immutable, Always, aggregate;
@@ -904,6 +913,7 @@ macro_rules! builtin_procedures {
             PG_GET_PARTITION_CONSTRAINTDEF = 3408: pg_get_partition_constraintdef(OID) -> TEXT, null Strict, Stable, Always, scalar(session), implementation Implementation::Session(SessionFunction::PartitionConstraint);
             PG_RELATION_IS_UPDATABLE = 3842: pg_relation_is_updatable(REGCLASS, BOOL) -> INT4, null Strict, Stable, Always, scalar(session), implementation Implementation::Session(SessionFunction::RelationIsUpdatable);
             PG_COLUMN_IS_UPDATABLE = 3843: pg_column_is_updatable(REGCLASS, INT2, BOOL) -> BOOL, null Strict, Stable, Always, scalar(session), implementation Implementation::Session(SessionFunction::ColumnIsUpdatable);
+            SATISFIES_HASH_PARTITION = 5028: satisfies_hash_partition(OID, INT4, INT4, ANY) -> BOOL, variadic ANY, null CalledOnNullInput, Immutable, Never, scalar(session), implementation Implementation::Session(SessionFunction::HashPartition { variadic: false });
             PG_PARTITION_ROOT = 3424: pg_partition_root(REGCLASS) -> REGCLASS, null Strict, Immutable, Always, scalar(session), implementation Implementation::Session(SessionFunction::PartitionRoot);
             PG_RELATION_IS_PUBLISHABLE = 6121: pg_relation_is_publishable(REGCLASS) -> BOOL, null Strict, Stable, Always, scalar(session), implementation Implementation::Session(SessionFunction::Publishable);
             ARRAY_TO_STRING_NULL = 384: array_to_string(ANYARRAY, TEXT, TEXT) -> TEXT, null CalledOnNullInput, Stable, Always, scalar(array), implementation Implementation::ArrayToString;
@@ -1493,6 +1503,8 @@ macro_rules! builtin_procedures {
             BIT_OCTET_LENGTH = 1682: octet_length(BIT) -> INT4, null Strict, Immutable, Propagate, scalar(bit_operation);
             BIT_POSITION = 1698: position(BIT, BIT) -> INT4, null Strict, Immutable, Propagate, scalar(bit_operation);
             BIT_SUBSTRING = 1699: substring(BIT, INT4) -> BIT, null Strict, Immutable, Propagate, scalar(bit_operation);
+            BIT_LENGTH_BYTEA = 1810: bit_length(BYTEA) -> INT4, null Strict, Immutable, Propagate, scalar(bit_length);
+            BIT_LENGTH_TEXT = 1811: bit_length(TEXT) -> INT4, null Strict, Immutable, Propagate, scalar(bit_length);
             BIT_LENGTH_BIT = 1812: bit_length(BIT) -> INT4, null Strict, Immutable, Propagate, scalar(bit_operation);
             BIT_OVERLAY_LENGTH = 3030: overlay(BIT, BIT, INT4, INT4) -> BIT, null Strict, Immutable, Propagate, scalar(bit_operation);
             BIT_OVERLAY = 3031: overlay(BIT, BIT, INT4) -> BIT, null Strict, Immutable, Propagate, scalar(bit_operation);

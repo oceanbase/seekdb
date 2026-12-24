@@ -19,7 +19,7 @@ mod scan;
 
 pub use mutations::RowWriter;
 pub use storage_row::RowKey;
-pub use row_format::{row_key, like_trigram, set_missing_value, equality_key, integer_array, not_distinct_key, KeyFormat, KeyOrder, KeyPart, RecordKey, UniqueProbe, RowCall, RowExpression, RowTransform, key, Error, IndexEncoding, IndexTarget, LeafStorage, RowCodec};
+pub use row_format::{decode_default, row_key, like_trigram, set_missing_value, equality_key, integer_array, not_distinct_key, KeyFormat, KeyOrder, KeyPart, RecordKey, UniqueProbe, RowCall, RowExpression, RowTransform, key, Error, IndexEncoding, IndexTarget, LeafStorage, RowCodec};
 pub use scan::{prefix_end, signed_endpoint, packed_column, name_range, tuple_before, tuple_range, index_backward, LocatorBitmap, scan, scan_bytes, scan_physical, scan_projected, lookup, signed_range, signed_partition, IndexCursor, RowCursor};
 
 /// A statement's read handles for a referenced unique key. Each target can

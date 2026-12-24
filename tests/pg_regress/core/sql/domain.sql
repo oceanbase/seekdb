@@ -166,7 +166,7 @@ insert into dcomptable (d1.r) values(11);
 select * from dcomptable;
 select (d1).r, (d1).i, (d1).* from dcomptable;
 update dcomptable set d1.r = (d1).r + 1 where (d1).i > 0;
-select * from dcomptable;
+select * from dcomptable order by (d1).r;
 
 alter domain dcomptype add constraint c1 check ((value).r <= (value).i);
 alter domain dcomptype add constraint c2 check ((value).r > (value).i);  -- fail
@@ -179,7 +179,7 @@ insert into dcomptable (d1.r, d1.i) values(99, 100);
 insert into dcomptable (d1.r, d1.i) values(100, 99);  -- fail
 update dcomptable set d1.r = (d1).r + 1 where (d1).i > 0;  -- fail
 update dcomptable set d1.r = (d1).r - 1, d1.i = (d1).i + 1 where (d1).i > 0;
-select * from dcomptable;
+select * from dcomptable order by (d1).r;
 
 explain (verbose, costs off)
   update dcomptable set d1.r = (d1).r - 1, d1.i = (d1).i + 1 where (d1).i > 0;
@@ -238,7 +238,7 @@ select d1[2], d1[1].r, d1[1].i from dcomptable;
 update dcomptable set d1[2] = row(d1[2].i, d1[2].r);
 select * from dcomptable;
 update dcomptable set d1[1].r = d1[1].r + 1 where d1[1].i > 0;
-select * from dcomptable;
+select * from dcomptable order by d1[1].r;
 
 alter domain dcomptypea add constraint c1 check (value[1].r <= value[1].i);
 alter domain dcomptypea add constraint c2 check (value[1].r > value[1].i);  -- fail
@@ -252,7 +252,7 @@ insert into dcomptable (d1[1].r, d1[1].i) values(100, 99);  -- fail
 update dcomptable set d1[1].r = d1[1].r + 1 where d1[1].i > 0;  -- fail
 update dcomptable set d1[1].r = d1[1].r - 1, d1[1].i = d1[1].i + 1
   where d1[1].i > 0;
-select * from dcomptable;
+select * from dcomptable order by d1[1].r;
 
 explain (verbose, costs off)
   update dcomptable set d1[1].r = d1[1].r - 1, d1[1].i = d1[1].i + 1

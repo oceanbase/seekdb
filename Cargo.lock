@@ -1958,7 +1958,6 @@ dependencies = [
  "plpgsql",
  "postgres-protocol",
  "postgres-types",
- "rand",
  "rustix",
  "socket2",
  "sql",
@@ -2084,6 +2083,7 @@ dependencies = [
 name = "sql"
 version = "0.1.0"
 dependencies = [
+ "base64 0.22.1",
  "binding",
  "catalog",
  "catalog-storage",
@@ -2105,6 +2105,7 @@ dependencies = [
  "plpgsql",
  "query",
  "rewrite",
+ "ring",
  "row-store",
  "rustix",
  "scalar",
@@ -2116,6 +2117,7 @@ dependencies = [
  "sql-types",
  "stacker",
  "storage-row",
+ "stringprep",
  "tempfile",
  "thiserror",
  "values",

@@ -549,6 +549,11 @@ def main() -> int:
                 "stdout": server_log_fh,
                 "stderr": subprocess.STDOUT,
             }
+            if core:
+                # Only the server started for this run needs access to COPY fixtures.
+                server_env = os.environ.copy()
+                server_env.setdefault("SEEKDB_COPY_ROOT", str(input_dir / "data"))
+                popen_kwargs["env"] = server_env
             if os.name != "nt":
                 popen_kwargs["start_new_session"] = True
             spawned_proc = subprocess.Popen(seekdb_cmd, **popen_kwargs)

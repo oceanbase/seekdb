@@ -167,6 +167,7 @@ pub(super) fn prepare(node: &Node) -> error::Result<DdlStatement<'_>> {
             return Err(sql_error::unsupported());
         }
         if alter.actions.len() != 1
+            && !alter.actions.iter().all(|a| a.alter_inheritance().is_some())
             && matches!(
                 command,
                 AlterTableCmd::SetSchema(_) | AlterTableCmd::OfType(_) | AlterTableCmd::Inheritance { .. } | AlterTableCmd::Owner(_) | AlterTableCmd::Rename { .. } | AlterTableCmd::RenameConstraint { .. } | AlterTableCmd::Column(ColumnChange::Rename(..))

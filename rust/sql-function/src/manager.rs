@@ -151,7 +151,7 @@ fn comparison_layout(source: &SqlType, target: Oid) -> bool {
     match (source.oid(), target) {
         (Oid::VARCHAR, Oid::TEXT)
         | (
-            Oid::REGPROC | Oid::REGPROCEDURE | Oid::REGOPERATOR | Oid::REGCLASS | Oid::INT4,
+            Oid::REGPROC | Oid::REGPROCEDURE | Oid::REGOPERATOR | Oid::REGOPER | Oid::REGCOLLATION | Oid::REGDATABASE | Oid::REGDICTIONARY | Oid::REGCLASS | Oid::INT4,
             Oid::OID,
         )
         | (Oid::UNKNOWN | Oid::TEXT, Oid::CHAR | Oid::NAME) => true,

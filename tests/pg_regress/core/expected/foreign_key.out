@@ -74,12 +74,12 @@ SELECT * FROM FKTABLE;
 -- Update a row from PK TABLE
 UPDATE PKTABLE SET ptest1=1 WHERE ptest1=2;
 -- Check FKTABLE for update of matched row
-SELECT * FROM FKTABLE;
+SELECT * FROM FKTABLE ORDER BY 1, 2;
  ftest1 | ftest2 
 --------+--------
+      1 |      3
       3 |      4
         |      1
-      1 |      3
 (3 rows)
 
 DROP TABLE FKTABLE;
@@ -135,7 +135,7 @@ SELECT * FROM FKTABLE;
 -- Delete a row from PK TABLE
 DELETE FROM PKTABLE WHERE ptest1=1 and ptest2=2;
 -- Check FKTABLE for removal of matched row
-SELECT * FROM FKTABLE;
+SELECT * FROM FKTABLE ORDER BY 1, 2, 3;
  ftest1 | ftest2 | ftest3 
 --------+--------+--------
       1 |      3 |      5
@@ -148,7 +148,7 @@ SELECT * FROM FKTABLE;
 -- Delete another row from PK TABLE
 DELETE FROM PKTABLE WHERE ptest1=5 and ptest2=10;
 -- Check FKTABLE (should be no change)
-SELECT * FROM FKTABLE;
+SELECT * FROM FKTABLE ORDER BY 1, 2, 3;
  ftest1 | ftest2 | ftest3 
 --------+--------+--------
       1 |      3 |      5
@@ -161,7 +161,7 @@ SELECT * FROM FKTABLE;
 -- Update a row from PK TABLE
 UPDATE PKTABLE SET ptest1=1 WHERE ptest1=2;
 -- Check FKTABLE for update of matched row
-SELECT * FROM FKTABLE;
+SELECT * FROM FKTABLE ORDER BY 1, 2, 3;
  ftest1 | ftest2 | ftest3 
 --------+--------+--------
       1 |      3 |      5
@@ -180,23 +180,23 @@ UPDATE FKTABLE SET ftest1 = 1 WHERE ftest1 = 1;
 -- Try altering the column type where foreign keys are involved
 ALTER TABLE PKTABLE ALTER COLUMN ptest1 TYPE bigint;
 ALTER TABLE FKTABLE ALTER COLUMN ftest1 TYPE bigint;
-SELECT * FROM PKTABLE;
+SELECT * FROM PKTABLE ORDER BY 1, 2, 3;
  ptest1 | ptest2 | ptest3  
 --------+--------+---------
       1 |      3 | Test1-2
+      1 |      4 | Test2
       3 |      6 | Test3
       4 |      8 | Test4
-      1 |      4 | Test2
 (4 rows)
 
-SELECT * FROM FKTABLE;
+SELECT * FROM FKTABLE ORDER BY 1, 2, 3;
  ftest1 | ftest2 | ftest3 
 --------+--------+--------
+      1 |      3 |      5
       3 |      6 |     12
         |        |      0
         |        |      4
         |        |      8
-      1 |      3 |      5
 (5 rows)
 
 DROP TABLE PKTABLE CASCADE;
@@ -250,40 +250,40 @@ SELECT * FROM FKTABLE;
 -- Delete a row from PK TABLE
 DELETE FROM PKTABLE WHERE ptest1=1 and ptest2=2;
 -- Check FKTABLE to check for removal
-SELECT * FROM FKTABLE;
+SELECT * FROM FKTABLE ORDER BY 1, 2, 3;
  ftest1 | ftest2 | ftest3 
 --------+--------+--------
+     -1 |     -2 |      4
       1 |      3 |      5
       2 |      4 |      8
       3 |      6 |     12
         |        |      0
-     -1 |     -2 |      4
 (5 rows)
 
 -- Delete another row from PK TABLE
 DELETE FROM PKTABLE WHERE ptest1=5 and ptest2=10;
 -- Check FKTABLE (should be no change)
-SELECT * FROM FKTABLE;
+SELECT * FROM FKTABLE ORDER BY 1, 2, 3;
  ftest1 | ftest2 | ftest3 
 --------+--------+--------
+     -1 |     -2 |      4
       1 |      3 |      5
       2 |      4 |      8
       3 |      6 |     12
         |        |      0
-     -1 |     -2 |      4
 (5 rows)
 
 -- Update a row from PK TABLE
 UPDATE PKTABLE SET ptest1=1 WHERE ptest1=2;
 -- Check FKTABLE for update of matched row
-SELECT * FROM FKTABLE;
+SELECT * FROM FKTABLE ORDER BY 1, 2, 3;
  ftest1 | ftest2 | ftest3 
 --------+--------+--------
+     -1 |     -2 |      4
+     -1 |     -2 |      8
       1 |      3 |      5
       3 |      6 |     12
         |        |      0
-     -1 |     -2 |      4
-     -1 |     -2 |      8
 (5 rows)
 
 -- this should fail for lack of CASCADE
@@ -358,13 +358,13 @@ DETAIL:  Key (ptest1)=(2) is still referenced from table "fktable".
 -- Update a row from PK TABLE (should succeed)
 UPDATE PKTABLE SET ptest1=0 WHERE ptest1=4;
 -- Check PKTABLE for updates
-SELECT * FROM PKTABLE;
+SELECT * FROM PKTABLE ORDER BY 1, 2;
  ptest1 | ptest2 
 --------+--------
+      0 | Test4
       1 | Test1
       2 | Test2
       3 | Test3
-      0 | Test4
 (4 rows)
 
 DROP TABLE FKTABLE;
@@ -640,34 +640,34 @@ UPDATE PKTABLE set ptest2=5 where ptest2=2;
 -- Try to update something that should not cascade
 UPDATE PKTABLE set ptest1=1 WHERE ptest2=3;
 -- Show PKTABLE and FKTABLE
-SELECT * from PKTABLE;
+SELECT * from PKTABLE ORDER BY 1, 2, 3, 4;
  ptest1 | ptest2 | ptest3 | ptest4 
 --------+--------+--------+--------
-      2 |      4 |      5 | test4
-      1 |      5 |      3 | test1
       1 |      3 |      3 | test2
       1 |      3 |      4 | test3
+      1 |      5 |      3 | test1
+      2 |      4 |      5 | test4
 (4 rows)
 
-SELECT * from FKTABLE;
+SELECT * from FKTABLE ORDER BY 1, 2, 3, 4;
  ftest1 | ftest2 | ftest3 | ftest4 
 --------+--------+--------+--------
-        |      2 |      3 |      2
+      1 |      5 |      3 |      1
       2 |        |      3 |      3
+        |      2 |      3 |      2
         |      2 |      7 |      4
         |      3 |      4 |      5
-      1 |      5 |      3 |      1
 (5 rows)
 
 -- Try to delete something that should cascade
 DELETE FROM PKTABLE where ptest1=1 and ptest2=5 and ptest3=3;
 -- Show PKTABLE and FKTABLE
-SELECT * from PKTABLE;
+SELECT * from PKTABLE ORDER BY 1, 2, 3, 4;
  ptest1 | ptest2 | ptest3 | ptest4 
 --------+--------+--------+--------
-      2 |      4 |      5 | test4
       1 |      3 |      3 | test2
       1 |      3 |      4 | test3
+      2 |      4 |      5 | test4
 (3 rows)
 
 SELECT * from FKTABLE;
@@ -738,21 +738,21 @@ UPDATE PKTABLE set ptest2=5 where ptest2=2;
 -- Try to update something that should not set null
 UPDATE PKTABLE set ptest2=2 WHERE ptest2=3 and ptest1=1;
 -- Show PKTABLE and FKTABLE
-SELECT * from PKTABLE;
+SELECT * from PKTABLE ORDER BY 1, 2, 3, 4;
  ptest1 | ptest2 | ptest3 | ptest4 
 --------+--------+--------+--------
+      1 |      2 |      3 | test2
+      1 |      5 |      3 | test1
       2 |      3 |      4 | test3
       2 |      4 |      5 | test4
-      1 |      5 |      3 | test1
-      1 |      2 |      3 | test2
 (4 rows)
 
-SELECT * from FKTABLE;
+SELECT * from FKTABLE ORDER BY 1, 2, 3, 4;
  ftest1 | ftest2 | ftest3 | ftest4 
 --------+--------+--------+--------
       2 |      3 |      4 |      1
-        |      2 |      3 |      2
       2 |        |      3 |      3
+        |      2 |      3 |      2
         |      2 |      7 |      4
         |      3 |      4 |      5
         |        |        |      1
@@ -761,44 +761,44 @@ SELECT * from FKTABLE;
 -- Try to delete something that should set default
 DELETE FROM PKTABLE where ptest1=2 and ptest2=3 and ptest3=4;
 -- Show PKTABLE and FKTABLE
-SELECT * from PKTABLE;
+SELECT * from PKTABLE ORDER BY 1, 2, 3, 4;
  ptest1 | ptest2 | ptest3 | ptest4 
 --------+--------+--------+--------
-      2 |      4 |      5 | test4
-      1 |      5 |      3 | test1
       1 |      2 |      3 | test2
+      1 |      5 |      3 | test1
+      2 |      4 |      5 | test4
 (3 rows)
 
-SELECT * from FKTABLE;
+SELECT * from FKTABLE ORDER BY 1, 2, 3, 4;
  ftest1 | ftest2 | ftest3 | ftest4 
 --------+--------+--------+--------
-        |      2 |      3 |      2
+      0 |        |        |      1
       2 |        |      3 |      3
+        |      2 |      3 |      2
         |      2 |      7 |      4
         |      3 |      4 |      5
         |        |        |      1
-      0 |        |        |      1
 (6 rows)
 
 -- Try to delete something that should not set default
 DELETE FROM PKTABLE where ptest2=5;
 -- Show PKTABLE and FKTABLE
-SELECT * from PKTABLE;
+SELECT * from PKTABLE ORDER BY 1, 2, 3, 4;
  ptest1 | ptest2 | ptest3 | ptest4 
 --------+--------+--------+--------
-      2 |      4 |      5 | test4
       1 |      2 |      3 | test2
+      2 |      4 |      5 | test4
 (2 rows)
 
-SELECT * from FKTABLE;
+SELECT * from FKTABLE ORDER BY 1, 2, 3, 4;
  ftest1 | ftest2 | ftest3 | ftest4 
 --------+--------+--------+--------
-        |      2 |      3 |      2
+      0 |        |        |      1
       2 |        |      3 |      3
+        |      2 |      3 |      2
         |      2 |      7 |      4
         |      3 |      4 |      5
         |        |        |      1
-      0 |        |        |      1
 (6 rows)
 
 DROP TABLE FKTABLE;
@@ -849,72 +849,72 @@ UPDATE PKTABLE set ptest2=10 where ptest2=4;
 -- Try to update something that should not set default
 UPDATE PKTABLE set ptest2=2 WHERE ptest2=3 and ptest1=1;
 -- Show PKTABLE and FKTABLE
-SELECT * from PKTABLE;
+SELECT * from PKTABLE ORDER BY 1, 2, 3, 4;
  ptest1 | ptest2 | ptest3 | ptest4 
 --------+--------+--------+--------
-      2 |      3 |      4 | test3
-      2 |     -1 |      5 | test5
       0 |     -1 |     -2 | test1
-      2 |     10 |      5 | test4
       1 |      2 |      3 | test2
+      2 |     -1 |      5 | test5
+      2 |      3 |      4 | test3
+      2 |     10 |      5 | test4
 (5 rows)
 
-SELECT * from FKTABLE;
+SELECT * from FKTABLE ORDER BY 1, 2, 3, 4;
  ftest1 | ftest2 | ftest3 | ftest4 
 --------+--------+--------+--------
+      0 |     -1 |     -2 |      1
+      0 |     -1 |     -2 |      1
       2 |      3 |      4 |      1
-        |      2 |      3 |      2
       2 |        |      3 |      3
+        |      2 |      3 |      2
         |      2 |      7 |      4
         |      3 |      4 |      5
-      0 |     -1 |     -2 |      1
-      0 |     -1 |     -2 |      1
 (7 rows)
 
 -- Try to delete something that should set null
 DELETE FROM PKTABLE where ptest1=2 and ptest2=3 and ptest3=4;
 -- Show PKTABLE and FKTABLE
-SELECT * from PKTABLE;
+SELECT * from PKTABLE ORDER BY 1, 2, 3, 4;
  ptest1 | ptest2 | ptest3 | ptest4 
 --------+--------+--------+--------
-      2 |     -1 |      5 | test5
       0 |     -1 |     -2 | test1
-      2 |     10 |      5 | test4
       1 |      2 |      3 | test2
+      2 |     -1 |      5 | test5
+      2 |     10 |      5 | test4
 (4 rows)
 
-SELECT * from FKTABLE;
+SELECT * from FKTABLE ORDER BY 1, 2, 3, 4;
  ftest1 | ftest2 | ftest3 | ftest4 
 --------+--------+--------+--------
-        |      2 |      3 |      2
+      0 |     -1 |     -2 |      1
+      0 |     -1 |     -2 |      1
       2 |        |      3 |      3
+        |      2 |      3 |      2
         |      2 |      7 |      4
         |      3 |      4 |      5
-      0 |     -1 |     -2 |      1
-      0 |     -1 |     -2 |      1
         |        |        |      1
 (7 rows)
 
 -- Try to delete something that should not set null
 DELETE FROM PKTABLE where ptest2=-1 and ptest3=5;
 -- Show PKTABLE and FKTABLE
-SELECT * from PKTABLE;
+SELECT * from PKTABLE ORDER BY 1, 2, 3, 4;
  ptest1 | ptest2 | ptest3 | ptest4 
 --------+--------+--------+--------
       0 |     -1 |     -2 | test1
-      2 |     10 |      5 | test4
       1 |      2 |      3 | test2
+      2 |     10 |      5 | test4
 (3 rows)
 
-SELECT * from FKTABLE;
+SELECT * from FKTABLE ORDER BY 1, 2, 3, 4;
  ftest1 | ftest2 | ftest3 | ftest4 
 --------+--------+--------+--------
-        |      2 |      3 |      2
+      0 |     -1 |     -2 |      1
+      0 |     -1 |     -2 |      1
       2 |        |      3 |      3
+        |      2 |      3 |      2
         |      2 |      7 |      4
         |      3 |      4 |      5
-      0 |     -1 |     -2 |      1
-      0 |     -1 |     -2 |      1
         |        |        |      1
 (7 rows)
 
@@ -1464,21 +1464,21 @@ SELECT * FROM tasks;
 -- could fail with only 2 changes to make, if row was already updated
 BEGIN;
 UPDATE tasks set id=id WHERE id=2;
-SELECT * FROM tasks;
+SELECT * FROM tasks ORDER BY 1, 2, 3, 4;
  id | owner | worker | checked_by 
 ----+-------+--------+------------
   1 |     1 |        |           
-  3 |       |        |           
   2 |     2 |      2 |           
+  3 |       |        |           
 (3 rows)
 
 DELETE FROM users WHERE id = 2;
-SELECT * FROM tasks;
+SELECT * FROM tasks ORDER BY 1, 2, 3, 4;
  id | owner | worker | checked_by 
 ----+-------+--------+------------
   1 |     1 |        |           
-  3 |       |        |           
   2 |       |        |           
+  3 |       |        |           
 (3 rows)
 
 COMMIT;
@@ -1553,12 +1553,13 @@ DETAIL:  Key (f1)=(1) is still referenced from table "defc".
 --
 create temp table pp (f1 int primary key);
 create temp table cc (f1 int references pp on update no action on delete no action);
-insert into pp values(12);
-insert into pp values(11);
-update pp set f1=f1+1;
+-- Move keys in ascending scan order without an intermediate unique violation.
+insert into pp values(14);
+insert into pp values(15);
+update pp set f1=f1-1;
 insert into cc values(13);
-update pp set f1=f1+1;
-update pp set f1=f1+1; -- fail
+update pp set f1=f1-1;
+update pp set f1=f1-1; -- fail
 ERROR:  update or delete on table "pp" violates foreign key constraint "cc_f1_fkey" on table "cc"
 DETAIL:  Key (f1)=(13) is still referenced from table "cc".
 delete from pp where f1 = 13; -- fail
@@ -1567,11 +1568,12 @@ DETAIL:  Key (f1)=(13) is still referenced from table "cc".
 drop table pp, cc;
 create temp table pp (f1 int primary key);
 create temp table cc (f1 int references pp on update restrict on delete restrict);
-insert into pp values(12);
-insert into pp values(11);
-update pp set f1=f1+1;
+-- Move keys in ascending scan order without an intermediate unique violation.
+insert into pp values(14);
+insert into pp values(15);
+update pp set f1=f1-1;
 insert into cc values(13);
-update pp set f1=f1+1; -- fail
+update pp set f1=f1-1; -- fail
 ERROR:  update or delete on table "pp" violates RESTRICT setting of foreign key constraint "cc_f1_fkey" on table "cc"
 DETAIL:  Key (f1)=(13) is referenced from table "cc".
 delete from pp where f1 = 13; -- fail
@@ -3303,11 +3305,11 @@ SELECT tableoid::pg_catalog.regclass, * FROM fkpart11.fk_parted;
  fkpart11.fk3 | 4
 (2 rows)
 
-SELECT tableoid::pg_catalog.regclass, * FROM fkpart11.fk_another;
+SELECT tableoid::pg_catalog.regclass, * FROM fkpart11.fk_another ORDER BY 2;
       tableoid       | a 
 ---------------------+---
- fkpart11.fk_another | 4
  fkpart11.fk_another | 1
+ fkpart11.fk_another | 4
 (2 rows)
 
 -- 2. foreign key pointing into a single leaf partition

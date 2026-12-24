@@ -15,6 +15,9 @@
 //! Catalog inspection on the statement snapshot, with the caller's search path.
 use super::*;
 
+// PostgreSQL 19 pg_ts_dict.dat. Use the same catalog entries for input and output.
+const BUILTIN_DICTIONARIES: &[(Oid, &str)] = &[(Oid(3765), "simple")];
+
 // A clustered index or a logical TOAST relation shares storage with
 // its owner. Its OID reserves a distinct address in the same allocation
 // space as local tablet numbers, even though it owns no independent root.
@@ -180,6 +183,11 @@ impl Resolver<'_, '_> {
         Ok(self.reader.get::<Class>(relation)?.map(|c| c.reltuples.value()).filter(|n| *n >= 0.0))
     }
 
+    pub fn dictionary_oid(self, schema: Option<&str>, name: &str) -> Result<Option<Oid>> {
+        if !self.builtin_namespace(schema)? { return Ok(None); }
+        Ok(BUILTIN_DICTIONARIES.iter().find_map(|&(id, label)| (name == label).then_some(id)))
+    }
+
     pub fn namespace_oid(self, name: &str) -> Result<Option<Oid>> {
         self.reader.namespace(name)
     }
@@ -189,7 +197,10 @@ impl Resolver<'_, '_> {
         if root.relispartition == 0 && !matches!(root.relkind.as_str(), "p" | "I") {
             return Ok(Vec::new());
         }
-        let mut queue = std::collections::VecDeque::from([(root, None, 0)]);
+        // Depth is relative to the requested subtree, parent identity is not.
+        let parent = (root.relispartition != 0)
+            .then(|| self.reader.partition_link(oid).map(|edge| edge.inhparent)).transpose()?;
+        let mut queue = std::collections::VecDeque::from([(root, parent, 0)]);
         let mut rows = Vec::new();
         let mut seen = std::collections::HashSet::new();
         while let Some((class, parent, depth)) = queue.pop_front() {
@@ -222,6 +233,20 @@ impl Resolver<'_, '_> {
         Ok(self.reader.get::<Class>(oid)?.map(|c| matches!(c.relkind.as_str(), "r" | "p" | "S") && oid >= Oid(FIRST) && c.relpersistence == "p"))
     }
 
+    pub fn database_id_by_name(self, name: &str) -> Result<Option<Oid>> {
+        Ok(self.reader.database_by_name(name)?.map(|db| db.oid))
+    }
+
+    pub fn operator_ids(self, schema: Option<&str>, symbol: &str) -> Result<Vec<Oid>> {
+        let mut ids = Vec::new();
+        for op in self.reader.all::<Operator>()? {
+            if op.oprname == symbol && self.operator_oid(schema, symbol, op.oprleft, op.oprright)? == Some(op.oid) {
+                ids.push(op.oid);
+            }
+        }
+        Ok(ids)
+    }
+
     pub fn object_name(self, kind: Oid, oid: Oid) -> Result<String> {
         if oid == Oid::INVALID { return Ok("-".into()); }
         match kind {
@@ -235,6 +260,15 @@ impl Resolver<'_, '_> {
                 }
                 Ok(format!("{}({})", self.function_label(oid)?, types.join(",")))
             }
+            Oid::REGOPER => Ok(self.reader.get::<Operator>(oid)?
+                .map_or_else(|| oid.to_string(), |op| op.oprname)),
+            Oid::REGCOLLATION => Ok(self.reader.get::<Collation>(oid)?
+                .map_or_else(|| oid.to_string(), |c| identifier(&c.collname))),
+            Oid::REGDATABASE => Ok(self.reader.get::<Database>(oid)?
+                .map_or_else(|| oid.to_string(), |d| identifier(&d.datname))),
+            Oid::REGDICTIONARY => Ok(BUILTIN_DICTIONARIES.iter()
+                .find_map(|&(id, name)| (id == oid).then(|| identifier(name)))
+                .unwrap_or_else(|| oid.to_string())),
             Oid::REGOPERATOR => {
                 if self.reader.get::<Operator>(oid)?.is_none() { return Ok(oid.to_string()) }
                 Ok(self.operator_label(oid)?.trim_start_matches("operator ").to_owned())

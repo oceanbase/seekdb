@@ -78,6 +78,13 @@ impl CatalogEdit<'_> {
         Ok(scans)
     }
 
+    pub fn check_drop_requirement(&self, target: ColumnTarget<'_>, column: &[u8]) -> Result<(), Error> {
+        if let Some(row) = self.column_requirement(target, column)?.filter(|c| c.coninhcount != 0) {
+            return Err(Error::InheritedConstraint(row.conname, target.name().into()));
+        }
+        Ok(())
+    }
+
     pub fn inherited_requirement(&self, target: ColumnTarget<'_>, column: &[u8]) -> Result<bool, Error> {
         Ok(self.column_requirement(target, column)?.is_some_and(|c| c.coninhcount != 0))
     }
@@ -92,7 +99,8 @@ impl CatalogEdit<'_> {
         -> Result<NotNullName, Error> {
         let read = self.writer().read;
         let row = read.children::<Constraint>(Oid(2665), target.oid())?.into_iter()
-            .find(|c| c.conname.as_bytes() == name).ok_or(Error::ConstraintNotFound)?;
+            .find(|c| c.conname.as_bytes() == name).ok_or_else(||
+                Error::MissingConstraint(String::from_utf8_lossy(name).into_owned(), target.name().into()))?;
         if row.contype != "n" {
             return Err(Error::NotNullRequired(row.conname, target.name().into()));
         }
@@ -100,7 +108,7 @@ impl CatalogEdit<'_> {
             return Err(Error::PartitionNotNullChange(row.conname, target.name().into()));
         }
         if row.coninhcount != 0 {
-            return Err(Error::InheritedConstraint(row.conname, target.name().into()));
+            return Err(Error::AlterInheritedConstraint(row.conname, target.name().into()));
         }
         Ok(NotNullName {
             validated: row.convalidated != 0,
@@ -186,6 +194,9 @@ impl CatalogEdit<'_> {
             if (row.connoinherit != 0 || row.convalidated == 0)
                 && keys.iter().any(|key| key.as_slice() == attr.attname.as_bytes())
             {
+                if target.ordinary() && target.inherited() && row.connoinherit != 0 {
+                    return Err(Error::NotNullInheritance(row.conname, target.name().into()));
+                }
                 return Err(Error::PrimaryNotNull {
                     column: attr.attname,
                     table: target.name().into(),

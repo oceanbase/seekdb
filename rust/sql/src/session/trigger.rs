@@ -280,6 +280,19 @@ impl Session {
                 Returned::Tuple(row) if new.is_some() => candidate = Cow::Owned(row),
                 Returned::Tuple(_) => {}
             }
+            // UPDATE recomputes generated columns after the BEFORE chain.
+            // Virtual values never have a stored slot to carry between triggers.
+            if let Target::Table(relation) = table {
+                if new.is_some() && (event == TriggerEvent::Update || !relation.virtual_columns().is_empty()) {
+                    for (slot, column) in table.columns().iter().enumerate() {
+                        if column.generated && (event == TriggerEvent::Update
+                            || relation.virtual_columns().expression(column.id).is_some())
+                        {
+                            candidate.to_mut()[slot] = ScalarValue::NULL;
+                        }
+                    }
+                }
+            }
             if let Some(root) = insert_root.filter(|_| trigger.inherited) {
                 let Target::Table(leaf) = table else {
                     return Err(sql_error::invalid_row());

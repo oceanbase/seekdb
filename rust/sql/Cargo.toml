@@ -5,6 +5,9 @@ edition = "2021"
 publish = false
 
 [dependencies]
+base64 = "0.22"
+ring = "0.17"
+stringprep = "0.1"
 wasm-runtime = { path = "../wasm-runtime" }
 pg_interval = { version = "0.6", default-features = false }
 json = { workspace = true }

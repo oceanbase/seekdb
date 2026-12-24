@@ -42,8 +42,15 @@ impl<S: catalog_storage::SchemaChange> Ddl<'_, S> {
         let mut old = Vec::new();
         if action == StorageAction::Rewrite {
             old.extend(edit.table().tablets());
-            let new = self.stage_table_roots(catalog, schema, edit.table().indexes.len())?;
-            edit.rewrite(&new, schema)?;
+            // The copy still needs ADD defaults for new columns, but every
+            // tuple in the replacement storage will have its values materialized.
+            let mut materialized = schema.clone();
+            for column in &mut materialized.columns {
+                column.definition.storage.has_original_default = false;
+                column.definition.storage.original_default.clear();
+            }
+            let new = self.stage_table_roots(catalog, &materialized, edit.table().indexes.len())?;
+            edit.rewrite(&new, &materialized)?;
         } else {
             let changed = schema.generation != edit.table().schema().generation;
             if changed {

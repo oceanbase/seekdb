@@ -189,8 +189,8 @@ impl<S: catalog_storage::SchemaChange> Ddl<'_, S> {
                         } else {
                             name
                         };
-                        if let Some(name) = name.filter(|_| ordinary_child) {
-                            if catalog.merge_ordinary_check(table, name, &expression, state)? {
+                        if let Some(name) = name.filter(|_| !no_inherit) {
+                            if catalog.merge_ordinary_check(table, name, &expression, state, ordinary_child, &mut checks)? {
                                 merged.push(name.to_owned());
                                 return Ok(None);
                             }
