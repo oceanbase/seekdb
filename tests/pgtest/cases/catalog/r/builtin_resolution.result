@@ -25,6 +25,8 @@ k
 1
 proname
 int4eq
+missing
+0
 typ	sort_order
 character varying	"default"
 k	n

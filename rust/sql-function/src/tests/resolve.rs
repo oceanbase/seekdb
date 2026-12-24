@@ -114,9 +114,9 @@ fn a_missing_signature_is_distinct_from_a_catalog_failure_or_missing_kernel() {
         panic!("expected a routine")
     };
     assert_eq!(selected.routine.oid, procedure::JSONB_DELETE_INT4);
-    let missing_kernel = Catalog(&[procedure::POINT_SUB]);
+    let missing_kernel = Catalog(&[procedure::RANGE_EQ]);
     assert_eq!(
-        function(&missing_kernel, "point_sub", &[Some(Oid::POINT), Some(Oid::POINT)], true),
+        function(&missing_kernel, "range_eq", &[Some(Oid::INT4_RANGE), Some(Oid::INT4_RANGE)], true),
         Err(ResolutionError::Unsupported)
     );
 }
