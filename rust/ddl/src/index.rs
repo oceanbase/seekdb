@@ -159,11 +159,7 @@ impl<S: catalog_storage::SchemaChange> Ddl<'_, S> {
                 revision: table.revision,
                 concurrent_lock: concurrent.then(|| catalog.index_build_lock(table.oid)).transpose()?,
             };
-            if index.encoding == row_store::IndexEncoding::Brin {
-                self.backfill_brin(catalog, target, input, index.tablet, &mut project)?;
-            } else {
-                self.backfill_index(target, input, index.unique, index.unique.then_some(table), exclusion, &mut project)?;
-            }
+            self.backfill_index(target, input, index.unique, index.unique.then_some(table), exclusion, &mut project)?;
             catalog.publish_rebuilt_index(id)?;
         }
         catalog.stage_table(edit, TableChange::Storage)?;
@@ -452,9 +448,7 @@ impl<S: catalog_storage::SchemaChange> Ddl<'_, S> {
                 } else {
                     None
                 };
-                if access == catalog::IndexAccess::Brin {
-                    self.backfill_brin(&catalog, target, source, tablet, project)?;
-                } else if matches!(kind, IndexKind::Exclusion(timing) if timing != catalog::ConstraintTiming::Immediate) {
+                if matches!(kind, IndexKind::Exclusion(timing) if timing != catalog::ConstraintTiming::Immediate) {
                     let relation = table.clone().into_descriptor()?.in_schema(&edit.namespace);
                     let index = relation.index_target(oid)?;
                     self.backfill_index(target, source, false, None, None, &mut checked_projection(&relation, index, self.notice))?;

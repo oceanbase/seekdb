@@ -5111,15 +5111,13 @@ reset work_mem;
  pg_catalog | int8pl  | bigint           | bigint, bigint      | func
 (3 rows)
 
-\df acl* aclitem[]
+\df acl[ce]* aclitem[]
                                                                     List of functions
    Schema   |    Name     | Result data type |                                        Argument data types                                         | Type 
 ------------+-------------+------------------+----------------------------------------------------------------------------------------------------+------
  pg_catalog | aclcontains | boolean          | aclitem[], aclitem                                                                                 | func
  pg_catalog | aclexplode  | SETOF record     | acl aclitem[], OUT grantor oid, OUT grantee oid, OUT privilege_type text, OUT is_grantable boolean | func
- pg_catalog | aclinsert   | aclitem[]        | aclitem[], aclitem                                                                                 | func
- pg_catalog | aclremove   | aclitem[]        | aclitem[], aclitem                                                                                 | func
-(4 rows)
+(2 rows)
 
 \df has_database_privilege oid text
                                   List of functions

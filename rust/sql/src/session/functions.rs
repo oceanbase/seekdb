@@ -287,9 +287,9 @@ impl<'a> Calls<'a> {
         use super::parallel::Mode;
 
         let limit = super::output_batch_size(plan, self.access)?;
-        if let Mode::SingleCopy { invisible } = mode {
+        if let Mode::SingleCopy = mode {
             if let Some((batch, reads)) =
-                self.session.gather(self.access, plan, parameters, control, invisible)?
+                self.session.gather(self.access, plan, parameters, control)?
             {
                 deliver(batch)?;
                 return Ok(Some(reads));
@@ -834,7 +834,7 @@ Ok(self.access.resolver()?
                 let oid = oid_arg(id)?;
                 let fork = rest.first().map(text_arg).transpose()?.unwrap_or("main");
                 let bytes = if fork == "main" {
-                    resolver.relation_size(oid)?
+                    resolver.table_size(oid)?
                 } else if resolver.table_size(oid)?.is_none() {
                     None
                 } else if matches!(fork, "vm" | "fsm" | "init") {
@@ -1087,20 +1087,6 @@ Ok(self.access.resolver()?.constraint_definition(
             (MakeAclItem | AclContains | TablePrivilege | ColumnPrivilege | AnyColumnPrivilege | SequencePrivilege | FunctionPrivilege
                 | TypePrivilege | SchemaPrivilege | DatabasePrivilege | LanguagePrivilege | LargeObjectPrivilege | ObjectAcl, args) =>
                 self.privilege_function(function, args),
-            (BrinSummarize | BrinDesummarize, [index, block]) => {
-                let block = block.as_i64().ok().flatten().and_then(|n| u32::try_from(n).ok())
-                    .filter(|n| *n != u32::MAX)
-                    .ok_or_else(|| Diagnostic::error(SqlState::INVALID_PARAMETER_VALUE, "block number out of range"))?;
-                let tx = self.access.owner.ok_or(scalar::Error::MissingInput)?;
-                let engine = self.access.instance.engine();
-                let storage = engine.catalog_transaction(tx);
-                let snapshot = engine.catalog_snapshot(tx)?;
-                let catalog = self.access.instance.catalog()?.edit(&storage, &snapshot)
-                    .as_role(self.access.resolver()?.current_role()?)?;
-                let summarize = matches!(function, BrinSummarize);
-                let changed = catalog.brin_range(oid_arg(index)?, block, summarize)?;
-                Ok(if summarize { ScalarValue::bigint(changed.into()) } else { text("") })
-            }
             (LoCreate | LoUnlink | LoOpen | LoClose | LoRead | LoWrite | LoTruncate
                 | LoGet | LoPut | LoImport | LoExport, args) => self.large_object_function(function, args),
             (TerminateBackend, [pid, rest @ ..]) => {

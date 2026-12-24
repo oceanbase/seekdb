@@ -1,23 +1,24 @@
 --disable_query_log
+SELECT count(*) AS unavailable FROM pg_class WHERE relnamespace='pg_catalog'::regnamespace
+  AND relname IN ('pg_aios','pg_backend_memory_contexts','pg_shmem_allocations',
+                  'pg_shmem_allocations_numa','pg_dsm_registry_allocations');
 CREATE ROLE stats_view_reader;
-SELECT has_table_privilege('stats_view_reader','pg_aios','SELECT') AS can_read;
-SET ROLE stats_view_reader;
---disable_result_log
---error 42501
-SELECT count(*) FROM pg_backend_memory_contexts;
---enable_result_log
-RESET ROLE;
-GRANT pg_read_all_stats TO stats_view_reader;
-SET ROLE stats_view_reader;
-SELECT count(*) >= 0 AS accessible FROM pg_backend_memory_contexts;
-SELECT count(*) >= 0 AS accessible FROM pg_aios;
-RESET ROLE;
-REVOKE pg_read_all_stats FROM stats_view_reader;
-SELECT has_table_privilege('stats_view_reader','pg_shmem_allocations','SELECT') AS can_read;
+CREATE ROLE stats_view_group;
+CREATE VIEW private_activity AS SELECT pid FROM pg_stat_activity;
+GRANT SELECT ON private_activity TO stats_view_group;
+SELECT has_table_privilege('stats_view_reader','private_activity','SELECT') AS can_read;
 SET ROLE stats_view_reader;
 --error 42501
-SELECT count(*) FROM pg_backend_memory_contexts;
---error 42501
-SELECT count(*) FROM pg_aios;
+SELECT count(*) FROM private_activity;
 RESET ROLE;
-DROP ROLE stats_view_reader;
+GRANT stats_view_group TO stats_view_reader;
+SET ROLE stats_view_reader;
+SELECT count(*) = 1 AS accessible FROM private_activity WHERE pid=pg_backend_pid();
+RESET ROLE;
+REVOKE stats_view_group FROM stats_view_reader;
+SET ROLE stats_view_reader;
+--error 42501
+SELECT count(*) FROM private_activity;
+RESET ROLE;
+DROP VIEW private_activity;
+DROP ROLE stats_view_reader, stats_view_group;

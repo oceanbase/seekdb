@@ -21,17 +21,13 @@ pub use storage_row::RowKey;
 pub enum IndexEncoding {
     Signed,
     Tuple,
-    Brin,
     JsonbPath,
     JsonbOps,
     Trigram,
     IntArray,
     TextPrefix,
-    TextRange,
     ExclusionOps(sql_types::postgres::ExclusionOps),
     ScalarHash,
-    RecordHash,
-    RecordArray,
     BigEndianPrefix,
     NamePrefix,
     PackedColumn,
@@ -40,7 +36,7 @@ pub enum IndexEncoding {
 
 impl IndexEncoding {
     pub fn inverted(self) -> bool {
-        matches!(self, Self::JsonbOps | Self::JsonbPath | Self::Trigram | Self::IntArray | Self::RecordArray)
+        matches!(self, Self::JsonbOps | Self::JsonbPath | Self::Trigram | Self::IntArray)
     }
 }
 
@@ -61,7 +57,6 @@ pub struct IndexTarget {
     pub nulls_not_distinct: bool,
 }
 
-pub mod brin;
 mod trigram;
 pub use trigram::like_trigram;
 mod keys;

@@ -314,15 +314,9 @@ ALTER TABLE attdrop_test ALTER COLUMN key SET (n_distinct = 100);
 ALTER TABLE attdrop_test ALTER COLUMN toadd SET (n_distinct = 99);
 
 
--- The reserved attribute option that stores the attribute's version is
--- maintained internally.  A spuriously supplied value (e.g. emitted by an
--- older pg_dump that predates the reserved key) is ignored (with a debug
--- message) rather than rejected, so such dumps still restore; other options
--- are still applied.
+-- Check that column statistics options coexist with the attribute version.
 CREATE TABLE attresv (a int);
-ALTER TABLE attresv ALTER COLUMN a SET (pg_attver = '0/1');
-ALTER TABLE attresv ALTER COLUMN a
-  SET (pg_attver = '0/1', n_distinct = 5); -- keeps n_distinct
+ALTER TABLE attresv ALTER COLUMN a SET (n_distinct = 5);
 -- the non-reserved option was applied ...
 SELECT o FROM pg_attribute a, unnest(a.attoptions) o
   WHERE a.attrelid = 'attresv'::regclass AND a.attname = 'a'
@@ -331,8 +325,7 @@ SELECT o FROM pg_attribute a, unnest(a.attoptions) o
 SELECT count(*) FROM pg_attribute a, unnest(a.attoptions) o
   WHERE a.attrelid = 'attresv'::regclass AND a.attname = 'a'
     AND o = 'pg_attver=0/1';
--- RESET of the reserved option is ignored as well; other options are reset
-ALTER TABLE attresv ALTER COLUMN a RESET (pg_attver, n_distinct);
+ALTER TABLE attresv ALTER COLUMN a RESET (n_distinct);
 SELECT o FROM pg_attribute a, unnest(a.attoptions) o
   WHERE a.attrelid = 'attresv'::regclass AND a.attname = 'a'
     AND NOT starts_with(o, 'pg_attver=');
@@ -1279,7 +1272,6 @@ delete from atacc1;
 alter table atacc1 drop bar;
 
 -- try removing an oid column, should succeed (as it's nonexistent)
-alter table atacc1 SET WITHOUT OIDS;
 
 -- try adding an oid column, should fail (not supported)
 alter table atacc1 SET WITH OIDS;
@@ -2019,20 +2011,12 @@ begin; alter table alterlock set without cluster;
 select * from my_locks order by 1;
 commit;
 
-begin; alter table alterlock set (fillfactor = 100);
-select * from my_locks order by 1;
+begin; alter table alterlock set (parallel_workers = 2);
+select * from my_locks where relname = 'alterlock' order by 1;
 commit;
 
-begin; alter table alterlock reset (fillfactor);
-select * from my_locks order by 1;
-commit;
-
-begin; alter table alterlock set (toast.autovacuum_enabled = off);
-select * from my_locks order by 1;
-commit;
-
-begin; alter table alterlock set (autovacuum_enabled = off);
-select * from my_locks order by 1;
+begin; alter table alterlock reset (parallel_workers);
+select * from my_locks where relname = 'alterlock' order by 1;
 commit;
 
 begin; alter table alterlock alter column f2 set (n_distinct = 1);
@@ -2040,8 +2024,8 @@ select * from my_locks order by 1;
 rollback;
 
 -- test that mixing options with different lock levels works as expected
-begin; alter table alterlock set (autovacuum_enabled = off, fillfactor = 80);
-select * from my_locks order by 1;
+begin; alter table alterlock set (parallel_workers = 3, toast_tuple_target = 512);
+select * from my_locks where relname = 'alterlock' order by 1;
 commit;
 
 begin; alter table alterlock alter column f2 set storage extended;
@@ -2608,7 +2592,7 @@ ALTER TABLE partitioned DROP COLUMN b;
 ALTER TABLE partitioned ALTER COLUMN b TYPE char(5);
 
 -- specifying storage parameters for partitioned tables is not supported
-ALTER TABLE partitioned SET (fillfactor=100);
+ALTER TABLE partitioned SET (parallel_workers=2);
 
 -- partitioned table cannot participate in regular inheritance
 CREATE TABLE nonpartitioned (

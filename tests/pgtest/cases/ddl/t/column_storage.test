@@ -2,6 +2,7 @@
 CREATE TABLE wide(id int, payload text storage plain);
 CREATE INDEX idx_payload ON wide(payload);
 CREATE TABLE wide_child() INHERITS(wide);
+--error 42601
 ALTER TABLE wide SET WITHOUT OIDS;
 ALTER TABLE wide ALTER payload SET STORAGE EXTERNAL;
 BEGIN;

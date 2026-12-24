@@ -19,7 +19,7 @@
 use super::{Comparison, Oid, OperatorName, OperatorSignature, ProcedureKind, ProcedureSignature};
 
 use crate::postgres::routines::{
-    ArrayPredicate, Implementation, NullBehavior, ResultCollation,
+    ArrayPredicate, Implementation, NullBehavior,
     ResultNullability, SessionFunction, TransactionIdFormat, Volatility,
 };
 
@@ -39,8 +39,6 @@ macro_rules! procedures {
     (@support final_function) => { true };
     (@support support) => { true };
     (@support $entry:ident) => { false };
-    (@collation) => { ResultCollation::FromArguments };
-    (@collation $strategy:ident) => { ResultCollation::$strategy };
     (@text $operation:ident) => { "" };
     (@text $symbol:literal) => { $symbol };
     (@operator $offset:ident $operation:ident) => { OperatorName::Comparison(Comparison::$operation) };
@@ -58,7 +56,7 @@ macro_rules! procedures {
     ($($id:ident = $oid:literal: $name:ident($($arg:ident),*) -> $result:ident
         $(, kind $kind:ident)? $(, variadic $variadic:ident)?
         , null $null:ident, $volatility:ident, $nullable:ident, $entry:ident $(($handler:ident))?
-        $(, implementation $implementation:expr)? $(, collation $collation:ident)? $(, operator $op:literal $symbol:tt)*;)+) => {
+        $(, implementation $implementation:expr)? $(, operator $op:literal $symbol:tt)*;)+) => {
         $(pub const $id: Oid = Oid($oid);)+
 
         const PROCEDURE_IDS: &[Oid] = &[$($id),+];
@@ -82,7 +80,6 @@ macro_rules! procedures {
                     null_behavior: NullBehavior::$null,
                     volatility: Volatility::$volatility,
                     nullability: ResultNullability::$nullable,
-                    collation: procedures!(@collation $($collation)?),
                     comparison: procedures!(@comparison $($symbol)*),
                     executable: procedures!(@executable $entry),
                     support_only: procedures!(@support $entry),
@@ -840,8 +837,6 @@ macro_rules! builtin_procedures {
             MAKEACLITEM = 1365: makeaclitem(OID, OID, TEXT, BOOL) -> ACLITEM, null Strict, Immutable, Always, scalar(session), implementation Implementation::Session(SessionFunction::MakeAclItem);
             PG_INPUT_IS_VALID = 6210: pg_input_is_valid(TEXT, TEXT) -> BOOL, null Strict, Stable, Always, scalar(session), implementation Implementation::Session(SessionFunction::InputIsValid);
             PG_INPUT_ERROR_INFO = 6211: pg_input_error_info(TEXT, TEXT) -> RECORD, null Strict, Stable, Always, scalar(session), implementation Implementation::Session(SessionFunction::InputErrorInfo);
-            BRIN_SUMMARIZE_RANGE = 3999: brin_summarize_range(REGCLASS, INT8) -> INT4, null Strict, Volatile, Always, scalar(session), implementation Implementation::Session(SessionFunction::BrinSummarize);
-            BRIN_DESUMMARIZE_RANGE = 4014: brin_desummarize_range(REGCLASS, INT8) -> VOID, null Strict, Volatile, Always, scalar(session), implementation Implementation::Session(SessionFunction::BrinDesummarize);
             LO_CREATE = 715: lo_create(OID) -> OID, null Strict, Volatile, Always, scalar(session), implementation Implementation::Session(SessionFunction::LoCreate);
             LO_UNLINK = 964: lo_unlink(OID) -> INT4, null Strict, Volatile, Always, scalar(session), implementation Implementation::Session(SessionFunction::LoUnlink);
             HAS_LARGEOBJECT_PRIVILEGE_NAME_OID_TEXT = 6348: has_largeobject_privilege(NAME, OID, TEXT) -> BOOL, null Strict, Stable, Always, scalar(session), implementation Implementation::Session(SessionFunction::LargeObjectPrivilege);
@@ -1417,8 +1412,6 @@ macro_rules! builtin_procedures {
             LENGTH_BYTEA = 2010: length(BYTEA) -> INT4, null Strict, Immutable, Propagate, scalar(octets);
 
             // Local compatibility functions below the first user OID
-            CHARSET = 16382: charset(ANY) -> TEXT, null CalledOnNullInput, Immutable, Always, scalar(charset), collation Default;
-            COLLATION = 16383: collation(ANY) -> TEXT, null CalledOnNullInput, Immutable, Always, scalar(collation), collation Default;
 
             // Type conversions
             INT2_FROM_INT8 = 714: int2(INT8) -> INT2, null Strict, Immutable, Propagate, scalar(convert);
@@ -1835,14 +1828,11 @@ macro_rules! builtin_procedures {
             NUMERIC_UMINUS = 1771: numeric_uminus(NUMERIC) -> NUMERIC, null Strict, Immutable, Propagate, scalar(negate), operator 1751 "-";
             NUMERIC_UPLUS = 1915: numeric_uplus(NUMERIC) -> NUMERIC, null Strict, Immutable, Propagate, scalar(identity), operator 1921 "+";
 
-            // Overloads that participate in SQL resolution and regproc name
-            // qualification, even without local value representations.
+            // Range constructors and accessors.
             INT4_RANGE_2 = 3840: int4range(INT4, INT4) -> INT4_RANGE, null CalledOnNullInput, Immutable, Never, scalar(session), implementation Implementation::Session(SessionFunction::RangeConstructor(Oid::INT4_RANGE));
             INT4_RANGE_3 = 3841: int4range(INT4, INT4, TEXT) -> INT4_RANGE, null CalledOnNullInput, Immutable, Never, scalar(session), implementation Implementation::Session(SessionFunction::RangeConstructor(Oid::INT4_RANGE));
             LOWER_RANGE = 3848: lower(ANY_RANGE) -> ANYELEMENT, null Strict, Immutable, Always, scalar(session), implementation Implementation::Session(SessionFunction::RangeBound { upper: false, subtype: Oid::INVALID });
             UPPER_RANGE = 3849: upper(ANY_RANGE) -> ANYELEMENT, null Strict, Immutable, Always, scalar(session), implementation Implementation::Session(SessionFunction::RangeBound { upper: true, subtype: Oid::INVALID });
-            LOWER_MULTIRANGE = 4235: lower(ANY_MULTIRANGE) -> ANYELEMENT, null Strict, Immutable, Always, declaration_only;
-            UPPER_MULTIRANGE = 4236: upper(ANY_MULTIRANGE) -> ANYELEMENT, null Strict, Immutable, Always, declaration_only;
 
             CONSTRUCT_POINT = 1440: point(FLOAT8, FLOAT8) -> POINT, null Strict, Immutable, Propagate, scalar(construct_point);
             LSEG_CONSTRUCT = 993: lseg(POINT, POINT) -> LSEG, null Strict, Immutable, Propagate, scalar(construct_segment);
@@ -1868,11 +1858,6 @@ macro_rules! builtin_procedures {
             CIRCLE_CENTER = 1472: circle_center(CIRCLE) -> POINT, null Strict, Immutable, Propagate, scalar(circle_center);
             CIRCLE_OVERLAP = 1459: circle_overlap(CIRCLE, CIRCLE) -> BOOL, null Strict, Immutable, Propagate, scalar(circle_overlap), operator 1513 "&&";
             POINT_NE = 988: point_ne(POINT, POINT) -> BOOL, null Strict, Immutable, Propagate, scalar(point_ne), operator 713 Ne;
-            POINT_ADD = 1441: point_add(POINT, POINT) -> POINT, null Strict, Immutable, Always, declaration_only, operator 731 "+";
-            POINT_SUB = 1442: point_sub(POINT, POINT) -> POINT, null Strict, Immutable, Always, declaration_only, operator 732 "-";
-            POINT_MUL = 1443: point_mul(POINT, POINT) -> POINT, null Strict, Immutable, Always, declaration_only, operator 733 "*";
-            POINT_DIV = 1444: point_div(POINT, POINT) -> POINT, null Strict, Immutable, Always, declaration_only, operator 734 "/";
-            PATH_ADD = 1435: path_add(PATH, PATH) -> PATH, null Strict, Immutable, Always, declaration_only, operator 735 "+";
             PATH_N_LT = 982: path_n_lt(PATH, PATH) -> BOOL, null Strict, Immutable, Propagate, scalar(path_compare), operator 793 Lt;
             PATH_N_GT = 983: path_n_gt(PATH, PATH) -> BOOL, null Strict, Immutable, Propagate, scalar(path_compare), operator 794 Gt;
             PATH_N_EQ = 984: path_n_eq(PATH, PATH) -> BOOL, null Strict, Immutable, Propagate, scalar(path_compare), operator 792 Eq;
@@ -1880,14 +1865,6 @@ macro_rules! builtin_procedures {
             PATH_N_GE = 986: path_n_ge(PATH, PATH) -> BOOL, null Strict, Immutable, Propagate, scalar(path_compare), operator 796 Ge;
             PATH_INTER = 973: path_inter(PATH, PATH) -> BOOL, null Strict, Immutable, Propagate, scalar(path_inter), operator 798 "?#";
             PATH_INTERSECTION_POINT = 16381: path_intersection_point(PATH, PATH) -> POINT, null Strict, Immutable, Always, scalar(path_intersection_point);
-            PATH_ADD_PT = 1436: path_add_pt(PATH, POINT) -> PATH, null Strict, Immutable, Always, declaration_only, operator 736 "+";
-            PATH_SUB_PT = 1437: path_sub_pt(PATH, POINT) -> PATH, null Strict, Immutable, Always, declaration_only, operator 737 "-";
-            PATH_MUL_PT = 1438: path_mul_pt(PATH, POINT) -> PATH, null Strict, Immutable, Always, declaration_only, operator 738 "*";
-            PATH_DIV_PT = 1439: path_div_pt(PATH, POINT) -> PATH, null Strict, Immutable, Always, declaration_only, operator 739 "/";
-            BOX_ADD = 1422: box_add(BOX, POINT) -> BOX, null Strict, Immutable, Always, declaration_only, operator 804 "+";
-            BOX_SUB = 1423: box_sub(BOX, POINT) -> BOX, null Strict, Immutable, Always, declaration_only, operator 805 "-";
-            BOX_MUL = 1424: box_mul(BOX, POINT) -> BOX, null Strict, Immutable, Always, declaration_only, operator 806 "*";
-            BOX_DIV = 1425: box_div(BOX, POINT) -> BOX, null Strict, Immutable, Always, declaration_only, operator 807 "/";
             CASH_MUL_FLT4 = 846: cash_mul_flt4(MONEY, FLOAT4) -> MONEY, null Strict, Immutable, Always, scalar(cash), operator 843 "*";
             CASH_DIV_FLT4 = 847: cash_div_flt4(MONEY, FLOAT4) -> MONEY, null Strict, Immutable, Always, scalar(cash), operator 844 "/";
             FLT4_MUL_CASH = 848: flt4_mul_cash(FLOAT4, MONEY) -> MONEY, null Strict, Immutable, Always, scalar(cash), operator 845 "*";
@@ -1902,10 +1879,8 @@ macro_rules! builtin_procedures {
             FLT8_MUL_CASH = 919: flt8_mul_cash(FLOAT8, MONEY) -> MONEY, null Strict, Immutable, Always, scalar(cash), operator 916 "*";
             INT4_MUL_CASH = 862: int4_mul_cash(INT4, MONEY) -> MONEY, null Strict, Immutable, Always, scalar(cash), operator 917 "*";
             INT2_MUL_CASH = 863: int2_mul_cash(INT2, MONEY) -> MONEY, null Strict, Immutable, Always, scalar(cash), operator 918 "*";
-            ACLINSERT = 1035: aclinsert(ACLITEM_ARRAY, ACLITEM) -> ACLITEM_ARRAY, null Strict, Immutable, Always, declaration_only, operator 966 "+";
             ACLCONTAINS = 1037: aclcontains(ACLITEM_ARRAY, ACLITEM) -> BOOL, null Strict, Immutable, Propagate, scalar(session), implementation Implementation::Session(SessionFunction::AclContains), operator 968 "@>";
             ACLEXPLODE = 1689: aclexplode(ACLITEM_ARRAY) -> RECORD, null Strict, Stable, Always, scalar(session), implementation Implementation::Session(SessionFunction::AclExplode);
-            ACLREMOVE = 1036: aclremove(ACLITEM_ARRAY, ACLITEM) -> ACLITEM_ARRAY, null Strict, Immutable, Always, declaration_only, operator 967 "-";
             DATE_PL_INTERVAL = 2071: date_pl_interval(DATE, INTERVAL) -> TIMESTAMP, null Strict, Immutable, Always, scalar(date_pl_interval), operator 1076 "+";
             DATE_MI_INTERVAL = 2072: date_mi_interval(DATE, INTERVAL) -> TIMESTAMP, null Strict, Immutable, Always, scalar(date_mi_interval), operator 1077 "-";
             DATE_MI = 1140: date_mi(DATE, DATE) -> INT4, null Strict, Immutable, Always, scalar(date_difference), operator 1099 "-";
@@ -1934,10 +1909,6 @@ macro_rules! builtin_procedures {
             TIMEDATE_PL = 1296: timedate_pl(TIME, DATE) -> TIMESTAMP, null Strict, Immutable, Always, scalar(combine_datetime), operator 1363 "+";
             TIMETZDATE_PL = 1298: timetzdate_pl(TIME_WITH_TIME_ZONE, DATE) -> TIMESTAMPTZ, null Strict, Immutable, Always, scalar(combine_datetime), operator 1366 "+";
             TIME_MI_TIME = 1690: time_mi_time(TIME, TIME) -> INTERVAL, null Strict, Immutable, Always, scalar(clock_difference), operator 1399 "-";
-            CIRCLE_ADD_PT = 1146: circle_add_pt(CIRCLE, POINT) -> CIRCLE, null Strict, Immutable, Always, declaration_only, operator 1516 "+";
-            CIRCLE_SUB_PT = 1147: circle_sub_pt(CIRCLE, POINT) -> CIRCLE, null Strict, Immutable, Always, declaration_only, operator 1517 "-";
-            CIRCLE_MUL_PT = 1148: circle_mul_pt(CIRCLE, POINT) -> CIRCLE, null Strict, Immutable, Always, declaration_only, operator 1518 "*";
-            CIRCLE_DIV_PT = 1149: circle_div_pt(CIRCLE, POINT) -> CIRCLE, null Strict, Immutable, Always, declaration_only, operator 1519 "/";
             INTERVAL_MUL = 1618: interval_mul(INTERVAL, FLOAT8) -> INTERVAL, null Strict, Immutable, Always, scalar(interval_mul), operator 1583 "*";
             MUL_D_INTERVAL = 1624: mul_d_interval(FLOAT8, INTERVAL) -> INTERVAL, null Strict, Immutable, Always, scalar(mul_d_interval), operator 1584 "*";
             INTERVAL_DIV = 1326: interval_div(INTERVAL, FLOAT8) -> INTERVAL, null Strict, Immutable, Always, scalar(interval_div), operator 1585 "/";
@@ -1954,10 +1925,6 @@ macro_rules! builtin_procedures {
             INTERVAL_PL_TIMESTAMP = 2548: interval_pl_timestamp(INTERVAL, TIMESTAMP) -> TIMESTAMP, null Strict, Immutable, Always, scalar(interval_pl_timestamp), operator 2553 "+";
             INTERVAL_PL_TIMESTAMPTZ = 2549: interval_pl_timestamptz(INTERVAL, TIMESTAMPTZ) -> TIMESTAMPTZ, null Strict, Stable, Always, scalar(interval_pl_timestamptz), operator 2554 "+";
             INTEGER_PL_DATE = 2550: integer_pl_date(INT4, DATE) -> DATE, null Strict, Immutable, Always, scalar(integer_pl_date), operator 2555 "+";
-            INETPL = 2630: inetpl(INET, INT8) -> INET, null Strict, Immutable, Always, declaration_only, operator 2637 "+";
-            INT8PL_INET = 2631: int8pl_inet(INT8, INET) -> INET, null Strict, Immutable, Always, declaration_only, operator 2638 "+";
-            INETMI_INT8 = 2632: inetmi_int8(INET, INT8) -> INET, null Strict, Immutable, Always, declaration_only, operator 2639 "-";
-            INETMI = 2633: inetmi(INET, INET) -> INT8, null Strict, Immutable, Always, declaration_only, operator 2640 "-";
             NUMERIC_PG_LSN = 6103: pg_lsn(NUMERIC) -> PG_LSN, null Strict, Immutable, Propagate, scalar(lsn_arithmetic);
             PG_LSN_MI = 3237: pg_lsn_mi(PG_LSN, PG_LSN) -> NUMERIC, null Strict, Immutable, Always, scalar(lsn_arithmetic), operator 3228 "-";
             JSONB_DELETE_TEXT = 3302: jsonb_delete(JSONB, TEXT) -> JSONB, null Strict, Immutable, Always, scalar(session), implementation Implementation::Session(SessionFunction::JsonbDeleteKey), operator 3285 "-";
@@ -1967,15 +1934,10 @@ macro_rules! builtin_procedures {
             INT8_MUL_CASH = 3399: int8_mul_cash(INT8, MONEY) -> MONEY, null Strict, Immutable, Always, scalar(cash), operator 3349 "*";
             JSONB_DELETE_TEXT_ARRAY = 3343: jsonb_delete(JSONB, TEXT_ARRAY) -> JSONB, variadic TEXT, null Strict, Immutable, Always, scalar(jsonb_delete_keys), operator 3398 "-";
             CASH_DIV_CASH = 3822: cash_div_cash(MONEY, MONEY) -> FLOAT8, null Strict, Immutable, Always, scalar(cash), operator 3825 "/";
+            // Exclusion constraints store and resolve these operator OIDs.
             RANGE_EQ = 3855: range_eq(ANY_RANGE, ANY_RANGE) -> BOOL, null Strict, Immutable, Propagate, declaration_only, operator 3882 "=";
             RANGE_OVERLAPS = 3857: range_overlaps(ANY_RANGE, ANY_RANGE) -> BOOL, null Strict, Immutable, Propagate, declaration_only, operator 3888 "&&";
             RANGE_ADJACENT = 3862: range_adjacent(ANY_RANGE, ANY_RANGE) -> BOOL, null Strict, Immutable, Propagate, declaration_only, operator 3897 "-|-";
-            RANGE_UNION = 3867: range_union(ANY_RANGE, ANY_RANGE) -> ANY_RANGE, null Strict, Immutable, Always, declaration_only, operator 3898 "+";
-            RANGE_MINUS = 3869: range_minus(ANY_RANGE, ANY_RANGE) -> ANY_RANGE, null Strict, Immutable, Always, declaration_only, operator 3899 "-";
-            RANGE_INTERSECT = 3868: range_intersect(ANY_RANGE, ANY_RANGE) -> ANY_RANGE, null Strict, Immutable, Always, declaration_only, operator 3900 "*";
-            MULTIRANGE_UNION = 4270: multirange_union(ANY_MULTIRANGE, ANY_MULTIRANGE) -> ANY_MULTIRANGE, null Strict, Immutable, Always, declaration_only, operator 4392 "+";
-            MULTIRANGE_MINUS = 4271: multirange_minus(ANY_MULTIRANGE, ANY_MULTIRANGE) -> ANY_MULTIRANGE, null Strict, Immutable, Always, declaration_only, operator 4393 "-";
-            MULTIRANGE_INTERSECT = 4272: multirange_intersect(ANY_MULTIRANGE, ANY_MULTIRANGE) -> ANY_MULTIRANGE, null Strict, Immutable, Always, declaration_only, operator 4394 "*";
             PG_LSN_PLI = 5022: pg_lsn_pli(PG_LSN, NUMERIC) -> PG_LSN, null Strict, Immutable, Always, scalar(lsn_arithmetic), operator 5025 "+";
             NUMERIC_PL_PG_LSN = 5023: numeric_pl_pg_lsn(NUMERIC, PG_LSN) -> PG_LSN, null Strict, Immutable, Always, scalar(lsn_arithmetic), operator 5026 "+";
             PG_LSN_MII = 5024: pg_lsn_mii(PG_LSN, NUMERIC) -> PG_LSN, null Strict, Immutable, Always, scalar(lsn_arithmetic), operator 5027 "-";

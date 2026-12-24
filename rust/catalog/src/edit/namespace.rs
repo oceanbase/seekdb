@@ -248,10 +248,8 @@ impl CatalogEdit<'_> {
         let read = self.writer().read;
         let mode = if !concurrently {
             ObjectLockMode::AccessExclusive
-        } else if read.require::<IndexEntry>(address.object_id)?.indisprimary != 0
-            || read.require::<Class>(address.object_id)?.relam == crate::IndexAccess::Brin.oid()
-        {
-            // Heap rewrites and range summaries need a stable source.
+        } else if read.require::<IndexEntry>(address.object_id)?.indisprimary != 0 {
+            // Heap rewrites need a stable source.
             ObjectLockMode::ShareRowExclusive
         } else {
             // Backfill tracks concurrent changes and takes Share to drain

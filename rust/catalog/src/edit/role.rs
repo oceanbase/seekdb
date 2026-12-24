@@ -27,7 +27,7 @@ impl Role {
             rolcreaterole: options.createrole.unwrap_or(false).into(),
             rolcreatedb: options.createdb.unwrap_or(false).into(),
             rolcanlogin: options.login.unwrap_or(false).into(),
-            rolreplication: options.replication.unwrap_or(false).into(),
+            rolreplication: 0,
             rolbypassrls: options.bypassrls.unwrap_or(false).into(),
             rolconnlimit: -1,
             rolpassword: None,
@@ -79,7 +79,6 @@ pub struct RoleOptions {
     pub superuser: Option<bool>,
     pub createrole: Option<bool>,
     pub createdb: Option<bool>,
-    pub replication: Option<bool>,
     pub bypassrls: Option<bool>,
     /// Some(false) clears the credential. Never retain plaintext in the catalog command.
     pub password: Option<bool>,
@@ -161,7 +160,7 @@ impl ClusterEdit<'_> {
             }
         }
         let attributes = [options.login, options.inherit, options.superuser, options.createdb,
-            options.createrole, options.replication, options.bypassrls];
+            options.createrole, options.bypassrls];
         if before.oid < Oid(FIRST) || (!superuser && attributes.iter().any(Option::is_some)) {
             return Err(Error::PermissionDenied("alter role"));
         }
@@ -185,9 +184,6 @@ impl ClusterEdit<'_> {
         }
         if let Some(value) = options.createdb {
             after.rolcreatedb = value.into();
-        }
-        if let Some(value) = options.replication {
-            after.rolreplication = value.into();
         }
         if let Some(value) = options.bypassrls {
             after.rolbypassrls = value.into();

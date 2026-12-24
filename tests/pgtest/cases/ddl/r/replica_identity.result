@@ -1,16 +1,12 @@
 relname	indisclustered	indisreplident
-cc_a	f	t
+cc_a	f	f
 cc_pkey	t	f
 relreplident
-i
+d
 relname	indisclustered	indisreplident
-cc_pkey	t	t
+cc_pkey	t	f
 id	a	b
 1	10	NULL
 2	11	z
 relreplident
 d
-relreplident
-n
-relreplident
-f

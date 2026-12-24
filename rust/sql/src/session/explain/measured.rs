@@ -155,7 +155,7 @@ impl<'a> Analysis<'a> {
         self.pending.append(checks.into_inner());
         Ok((
             rows,
-            matches!(mode, Mode::SingleCopy { .. }).then_some((usize::from(worker_reads.is_some()), delivered)),
+            matches!(mode, Mode::SingleCopy).then_some((usize::from(worker_reads.is_some()), delivered)),
         ))
     }
 }

@@ -2147,7 +2147,6 @@ peg::parser! {
             = kw("with") "(" _ items:(pg_relation_option() ++ ("," _)) ")" _ {
                 Node::new(Kind::PgRelationOptions, items)
             }
-            / kw("without") kw("oids") { Node::new(Kind::PgRelationOptions, vec![]) }
         rule index_method() -> Node = kw("using") value:(kw("btree") { Node::missing() } / kw("hash") { Node::new(Kind::UsingHash,vec![]) }) { value }
         rule conflict_key() -> Node
             = start:position!() expression:(
@@ -2331,9 +2330,6 @@ peg::parser! {
             }
             / kw("set") kw("without") kw("cluster") {
                 Node::new(Kind::PgCluster, vec![])
-            }
-            / kw("set") kw("without") kw("oids") {
-                Node::new(Kind::PgWithoutOids,vec![])
             }
             / kw("alter") kw("column")? name:ident() kw("set") storage:pg_storage() {
                 Node::new(storage.kind(),vec![storage]).text(name.text)

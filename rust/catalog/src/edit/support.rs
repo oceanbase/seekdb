@@ -17,35 +17,10 @@
 use super::*;
 use catalog_storage::{
     ObjectLockKind::SchemaMember,
-    ObjectLockMode::{AccessExclusive, AccessShare},
+    ObjectLockMode::AccessExclusive,
 };
 use sql_types::postgres::identifier::quote;
 use std::collections::BTreeSet;
-
-pub enum SupportDefinition {
-    Conversion {
-        from: i64,
-        to: i64,
-        procedure: Oid,
-    },
-    Parser {
-        start: Oid,
-        token: Oid,
-        end: Oid,
-        types: Oid,
-    },
-    Configuration {
-        parser: Oid,
-    },
-    Template {
-        init: Oid,
-        lexize: Oid,
-    },
-    Dictionary {
-        template: Oid,
-        options: Option<String>,
-    },
-}
 
 trait Member: Record<Key = Oid> + PartialEq {
     const KIND: SupportKind;
@@ -153,16 +128,6 @@ impl CatalogEdit<'_> {
         Ok(())
     }
 
-    fn insert_member<T: Member>(&self, row: T) -> Result<(), Error> {
-        let w = self.writer();
-        self.ensure_free(&row, T::KIND)?;
-        w.insert(&row)?;
-        for dep in member_edges(&row) {
-            w.record_dependency(dep.dependent, dep.referenced, dep.kind)?;
-        }
-        Ok(())
-    }
-
     fn move_member<T: Member>(&self, oid: Oid, ns: Oid) -> Result<(), Error> {
         let w = self.writer();
         if oid < Oid(crate::FIRST) { return Err(Error::ProtectedSchema); }
@@ -181,84 +146,5 @@ impl CatalogEdit<'_> {
     pub fn support_for_drop(&self, kind: SupportKind, oid: Oid) -> Result<ObjectAddress, Error> {
         if oid < Oid(crate::FIRST) { return Err(Error::ProtectedSchema); }
         kind.lock(self, oid)
-    }
-
-    pub fn stage_support(
-        &self,
-        name: TableName<'_>,
-        definition: SupportDefinition,
-    ) -> Result<(), Error> {
-        check_name(name.table)?;
-        let w = self.writer();
-        let ns = self.creation_namespace(w.read, name.schema)?.oid;
-        let oid = w.oid()?;
-        let name = name.table.to_owned();
-        match definition {
-            SupportDefinition::Conversion {
-                from,
-                to,
-                procedure,
-            } => self.insert_member(Conversion {
-                oid,
-                conname: name,
-                connamespace: ns,
-                conowner: self.actor,
-                conforencoding: from,
-                contoencoding: to,
-                conproc: procedure,
-                condefault: 0,
-            }),
-            SupportDefinition::Parser {
-                start,
-                token,
-                end,
-                types,
-            } => self.insert_member(TextParser {
-                oid,
-                prsname: name,
-                prsnamespace: ns,
-                prsstart: start,
-                prstoken: token,
-                prsend: end,
-                prsheadline: Oid::INVALID,
-                prslextype: types,
-            }),
-            SupportDefinition::Configuration { parser } => {
-                self.lock_record(
-                    &w.read.require::<TextParser>(parser)?,
-                    SchemaMember,
-                    AccessShare,
-                )?;
-                self.insert_member(TextConfig {
-                    oid,
-                    cfgname: name,
-                    cfgnamespace: ns,
-                    cfgowner: self.actor,
-                    cfgparser: parser,
-                })
-            }
-            SupportDefinition::Template { init, lexize } => self.insert_member(TextTemplate {
-                oid,
-                tmplname: name,
-                tmplnamespace: ns,
-                tmplinit: init,
-                tmpllexize: lexize,
-            }),
-            SupportDefinition::Dictionary { template, options } => {
-                self.lock_record(
-                    &w.read.require::<TextTemplate>(template)?,
-                    SchemaMember,
-                    AccessShare,
-                )?;
-                self.insert_member(TextDictionary {
-                    oid,
-                    dictname: name,
-                    dictnamespace: ns,
-                    dictowner: self.actor,
-                    dicttemplate: template,
-                    dictinitoption: options,
-                })
-            }
-        }
     }
 }

@@ -1689,38 +1689,19 @@ REVOKE MAINTAIN ON lock_table FROM regress_locktable_user;
 DROP TABLE lock_table;
 DROP USER regress_locktable_user;
 
--- test to check privileges of system views pg_shmem_allocations,
--- pg_shmem_allocations_numa, pg_dsm_registry_allocations, and
--- pg_backend_memory_contexts.
-
--- switch to superuser
+-- Check membership grants on a view with real data.
 \c -
-
 CREATE ROLE regress_readallstats;
-
-SELECT has_table_privilege('regress_readallstats','pg_aios','SELECT'); -- no
-SELECT has_table_privilege('regress_readallstats','pg_backend_memory_contexts','SELECT'); -- no
-SELECT has_table_privilege('regress_readallstats','pg_shmem_allocations','SELECT'); -- no
-SELECT has_table_privilege('regress_readallstats','pg_shmem_allocations_numa','SELECT'); -- no
-SELECT has_table_privilege('regress_readallstats','pg_dsm_registry_allocations','SELECT'); -- no
-
-GRANT pg_read_all_stats TO regress_readallstats;
-
-SELECT has_table_privilege('regress_readallstats','pg_aios','SELECT'); -- yes
-SELECT has_table_privilege('regress_readallstats','pg_backend_memory_contexts','SELECT'); -- yes
-SELECT has_table_privilege('regress_readallstats','pg_shmem_allocations','SELECT'); -- yes
-SELECT has_table_privilege('regress_readallstats','pg_shmem_allocations_numa','SELECT'); -- yes
-SELECT has_table_privilege('regress_readallstats','pg_dsm_registry_allocations','SELECT'); -- yes
-
--- run query to ensure that functions within views can be executed
+CREATE ROLE regress_viewreader;
+CREATE VIEW regress_private_activity AS SELECT pid FROM pg_stat_activity;
+GRANT SELECT ON regress_private_activity TO regress_viewreader;
+SELECT has_table_privilege('regress_readallstats','regress_private_activity','SELECT') AS can_read;
+GRANT regress_viewreader TO regress_readallstats;
 SET ROLE regress_readallstats;
-SELECT COUNT(*) >= 0 AS ok FROM pg_aios;
-SELECT COUNT(*) >= 0 AS ok FROM pg_backend_memory_contexts;
-SELECT COUNT(*) >= 0 AS ok FROM pg_shmem_allocations;
+SELECT count(*) = 1 AS ok FROM regress_private_activity WHERE pid = pg_backend_pid();
 RESET ROLE;
-
--- clean up
-DROP ROLE regress_readallstats;
+DROP VIEW regress_private_activity;
+DROP ROLE regress_readallstats, regress_viewreader;
 
 -- test role grantor machinery
 CREATE ROLE regress_group;

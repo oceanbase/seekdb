@@ -34,10 +34,14 @@ n
 first_value
 1
 QUERY PLAN
-Result
-  Output: gather_read()
+Gather
+  Output: (gather_read())
+  Workers Planned: 1
+  Single Copy: true
+  ->  Result
+        Output: gather_read()
 QUERY PLAN
-[{"Plan":{"Actual Loops":1,"Actual Rows":1.0,"Node Type":"Result"}}]
+[{"Plan":{"Actual Loops":1,"Actual Rows":1.0,"Node Type":"Gather","Plans":[{"Actual Loops":1,"Actual Rows":1.0,"Node Type":"Result","Parent Relationship":"Outer"}],"Single Copy":true,"Workers Launched":1,"Workers Planned":1}}]
 inside_transaction
 40
 debug_parallel_query

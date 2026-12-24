@@ -425,7 +425,7 @@ impl Reader<'_> {
                         || c.relispartition == i64::from(c.relpartbound.is_some())),
             )?;
             if matches!(c.relkind.as_str(), "i" | "I") {
-                crate::IndexAccess::from_oid(c.relam)?;
+                ensure(matches!(c.relam, crate::opclass::BTREE | crate::opclass::HASH | crate::opclass::GIN | crate::opclass::GIST | crate::opclass::SPGIST))?;
                 ensure(c.relpartbound.is_none()
                     && (c.relkind != "I" || c.relfilenode.0 == 0))?;
                 ensure(c.reltype == Oid::INVALID && c.relnatts >= 1 && indexes.insert(c.oid))?;
@@ -1357,30 +1357,20 @@ impl Reader<'_> {
         let descriptor = table.clone().into_descriptor()?;
         for index in &table.indexes {
             let mut keys = BTreeMap::new();
-            let mut ranges = row_store::brin::Summaries::default();
-            let brin = index.access == crate::IndexAccess::Brin;
             records(table.tablet).scan(&[], None, &mut |key, row| {
                 for encoded in descriptor
                     .index_target(index.oid)?
                     .backfill(descriptor.codec(), key, row)
                     .map_err(|_| Error::InvalidCatalog)?
                 {
-                    if brin {
-                        ranges.add(key, &encoded.key).map_err(|_| Error::InvalidCatalog)?;
-                    } else {
-                        ensure(keys.insert(encoded.key, encoded.value.unwrap_or_else(|| key.to_vec())).is_none())?;
-                    }
+                    ensure(keys.insert(encoded.key, encoded.value.unwrap_or_else(|| key.to_vec())).is_none())?;
                 }
                 Ok(())
             })?;
-            if brin {
-                keys.extend(ranges.entries().map(|(key, value)| (key.to_vec(), value.to_vec())));
-            }
             records(index.tablet).scan(&[], None, &mut |key, locator| {
                 ensure(keys.remove(key).as_deref() == Some(locator))
             })?;
-            // Missing ranges are legal after invalidation or desummarization.
-            ensure(brin || keys.is_empty())?;
+            ensure(keys.is_empty())?;
         }
         Ok(())
     }

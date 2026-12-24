@@ -2126,23 +2126,18 @@ impl Session {
                 };
                 let xmax = ScalarValue::bigint(i64::from(xmax));
                 if system {
-                    let Target::Table(table) = destination else { return Err(sql_error::unsupported()) };
+                    let Target::Table(_) = destination else { return Err(sql_error::unsupported()) };
                     let mut combined = Vec::new();
                     let append = |combined: &mut Vec<ScalarValue>, offset: usize, relation: catalog::Oid, present: bool| -> error::Result<()> {
                         if !present {
                             // An absent version has the exact same slot layout
                             // as the target including the system attributes.
-                            let extra = 2 * usize::from(table.is_temporary() && crate::rows::has_heap_locator(table));
-                            combined.resize(combined.len() + width + 3 + extra, ScalarValue::NULL);
+                            combined.resize(combined.len() + width + 3, ScalarValue::NULL);
                             return Ok(());
                         }
                         let mut row = values.get(offset..offset + width).ok_or_else(sql_error::invalid_row)?.to_vec();
                         row.push(ScalarValue::bigint(relation.into()));
                         row.push(xmin.clone());
-                        if table.is_temporary() && crate::rows::has_heap_locator(table) {
-                            let word = crate::rows::command_word(access.commands, table, &row)?;
-                            row.extend([ScalarValue::bigint(word.into()), ScalarValue::bigint(word.into())]);
-                        }
                         row.push(xmax.clone());
                         combined.extend(row);
                         Ok(())
@@ -2241,7 +2236,6 @@ impl Session {
             Some(txn) => txn,
             None => self.begin_transaction(!implicit)?,
         };
-        self.commands.get_mut().begin(txn.id())?;
         let instance = self.instance.clone();
         let engine = instance.engine();
         let can_rebind = super::can_rebind_statement(txn.isolation(), implicit);
@@ -2256,7 +2250,6 @@ impl Session {
             let mut pending = crate::rows::DeferredChecks::default();
             let changes = std::cell::RefCell::default();
             let mut read_version = None;
-            let command_mark = self.commands.borrow().mark();
             let attempt = self.activity.constraints.attempt(|| {
                 let mut access = self.access_for(Some(&txn), Some(&statement))?;
                 read_version = Some(access.snapshot.version());
@@ -2269,9 +2262,6 @@ impl Session {
                 control.check()?;
                 Ok::<_, error::Error>(result)
             });
-            if attempt.is_err() {
-                self.commands.get_mut().restore(command_mark);
-            }
             if let Err(error) = engine.end_statement(&txn, &statement, attempt.is_err()) {
                 finish_failed = true;
                 return match attempt {
@@ -2360,18 +2350,15 @@ impl Session {
             let keep = match ready.and_then(|actions| self.apply_on_commit(&txn, &actions)) {
                 Ok(keep) => keep,
                 Err(error) => {
-                    self.commands.get_mut().finish(false);
                     let _ = engine.abort(&txn);
                     return Err(error);
                 }
             };
             let settings = successful_settings.as_deref().unwrap_or(&self.settings);
             if let Err(error) = self.commit_transaction(&txn, settings) {
-                self.commands.get_mut().finish(false);
                 let _ = engine.abort(&txn);
                 return Err(error.into());
             }
-            self.commands.get_mut().finish(true);
             self.delete_rows = keep;
         } else if implicit
             || finish_failed
@@ -2389,7 +2376,6 @@ impl Session {
                     )
             })
         {
-            self.commands.get_mut().finish(false);
             if let Err(error) = engine.abort(&txn) {
                 if !implicit {
                     self.active = Some(txn);

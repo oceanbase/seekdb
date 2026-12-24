@@ -1,13 +1,13 @@
 reloptions
-{fillfactor=70,autovacuum_enabled=off,parallel_workers=0}
+{toast_tuple_target=512,parallel_workers=0}
 reloptions
-{autovacuum_enabled=off,parallel_workers=0,fillfactor=80}
+{parallel_workers=0,toast_tuple_target=256}
 reloptions
-{fillfactor=70,autovacuum_enabled=off,parallel_workers=0}
+{toast_tuple_target=512,parallel_workers=0}
 relname	reloptions
-copied	{autovacuum_enabled=true,autovacuum_analyze_scale_factor=0.2}
-leaf_opts	{fillfactor=90}
-opts	{fillfactor=70}
+copied	{parallel_workers=1}
+leaf_opts	{parallel_workers=2}
+opts	{toast_tuple_target=512}
 root_opts	NULL
 i
 10

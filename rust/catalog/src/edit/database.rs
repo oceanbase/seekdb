@@ -79,51 +79,6 @@ impl CatalogEdit<'_> {
 }
 
 impl ClusterEdit<'_> {
-    pub fn create_tablespace(&self, actor: Oid, name: &str) -> Result<(), Error> {
-        check_name(name)?;
-        let w = self.shared();
-        if !w.read.superuser(actor)? {
-            return Err(Error::PermissionDenied("create tablespace"));
-        }
-        if w.read.lookup::<Tablespace>(Oid(2698), name.as_bytes())?.is_some() {
-            return Err(Error::MemberExists("tablespace", name.into()));
-        }
-        let oid = w.oid()?;
-        w.insert(&Tablespace {
-            oid,
-            spcname: name.into(),
-            spcowner: actor,
-            spcacl: None,
-            spcoptions: None,
-        })?;
-        w.insert(&SharedDependency {
-            _key: oid.into(),
-            dbid: Oid::INVALID,
-            classid: Tablespace::DEF.oid,
-            objid: oid,
-            objsubid: 0,
-            refclassid: Role::DEF.oid,
-            refobjid: actor,
-            deptype: "o".into(),
-        })
-    }
-
-    pub fn drop_tablespace(&self, actor: Oid, name: &str) -> Result<bool, Error> {
-        let w = self.shared();
-        let Some(space) = w.read.lookup::<Tablespace>(Oid(2698), name.as_bytes())? else {
-            return Ok(false);
-        };
-        if actor != space.spcowner && !w.read.superuser(actor)? {
-            return Err(Error::NotOwner("tablespace", name.into()));
-        }
-        if space.oid < Oid(FIRST) {
-            return Err(Error::RelationPermission("tablespace", name.into()));
-        }
-        w.remove(&w.read.require::<SharedDependency>(i64::from(space.oid))?)?;
-        w.remove(&space)?;
-        Ok(true)
-    }
-
     pub fn stage_create_database(&self, actor: Oid, name: &str) -> Result<(), Error> {
         let w = self.shared();
         // CREATEDB belongs to the effective role and is never inherited.

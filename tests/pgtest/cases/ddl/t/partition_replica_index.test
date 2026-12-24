@@ -3,6 +3,7 @@ create table br (id int not null) partition by range(id);
 create table subbr (id int not null) partition by range(id);
 create table brleaf partition of subbr default;
 create unique index sub_uk on only subbr (id);
+--error 0A000
 alter table only subbr replica identity using index sub_uk;
 create unique index br_uk on br (id);
 alter table br attach partition subbr default;

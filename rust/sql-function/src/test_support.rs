@@ -20,7 +20,7 @@ use crate::{
 };
 use sql_session::SessionState;
 use sql_types::{
-    postgres::routines::{Implementation, NullBehavior, ProcedureKind, ResultCollation, ResultNullability, Routine, Volatility},
+    postgres::routines::{Implementation, NullBehavior, ProcedureKind, ResultNullability, Routine, Volatility},
     Oid,
 };
 use std::borrow::Cow;
@@ -103,7 +103,7 @@ macro_rules! fixtures {
                         oid: $id, name: stringify!($name), args: &[$(Oid::$argument),*],
                         result: Oid::$result, kind: ProcedureKind::Function, variadic: Oid::INVALID,
                         null_behavior: NullBehavior::Strict, volatility: Volatility::$volatility,
-                        nullability: ResultNullability::Propagate, collation: ResultCollation::FromArguments,
+                        nullability: ResultNullability::Propagate,
                         comparison: None, executable: true, operator: None, implementation: Implementation::Builtin,
                     },
                     function: $name,

@@ -1,11 +1,12 @@
 --disable_query_log
 CREATE TABLE estimate (a int,b int);
 --let $before = `SELECT attoptions FROM pg_attribute WHERE attrelid='estimate'::regclass AND attname='a'`
+--error 0A000
 ALTER TABLE estimate ALTER COLUMN a SET (pg_attver='0/1');
 if ($before != `SELECT attoptions FROM pg_attribute WHERE attrelid='estimate'::regclass AND attname='a'`) {
   --die reserved attribute version changed
 }
-ALTER TABLE estimate ALTER a SET (n_distinct_inherited=-0.5,pg_attver='0/1',n_distinct=20), ALTER a SET STATISTICS 30;
+ALTER TABLE estimate ALTER a SET (n_distinct_inherited=-0.5,n_distinct=20), ALTER a SET STATISTICS 30;
 --error 22023
 ALTER TABLE estimate ALTER a SET (x.pg_attver='0/1');
 --error 22023
@@ -22,7 +23,14 @@ ALTER TABLE estimate ADD c int;
 --start
 SELECT a.attname, a.attstattarget, opt FROM pg_attribute a, unnest(a.attoptions) opt WHERE a.attrelid='estimate'::regclass AND NOT starts_with(opt,'pg_attver=') ORDER BY opt;
 SELECT count(*) FROM pg_attribute a, unnest(a.attoptions) opt WHERE a.attrelid='estimate'::regclass AND opt='pg_attver=0/1';
-ALTER TABLE estimate ALTER a RESET (pg_attver,n_distinct,n_distinct_inherited);
+INSERT INTO estimate(a) SELECT i%4 FROM generate_series(1,100) i;
+ANALYZE estimate;
+SELECT stadistinct FROM pg_statistic WHERE starelid='estimate'::regclass AND staattnum=1;
+--error 0A000
+ALTER TABLE estimate ALTER a RESET (pg_attver,n_distinct);
+ALTER TABLE estimate ALTER a RESET (n_distinct,n_distinct_inherited);
+ANALYZE estimate;
+SELECT stadistinct FROM pg_statistic WHERE starelid='estimate'::regclass AND staattnum=1;
 if ($before != `SELECT attoptions FROM pg_attribute WHERE attrelid='estimate'::regclass AND attname='a'`) {
   --die reset changed reserved version
 }

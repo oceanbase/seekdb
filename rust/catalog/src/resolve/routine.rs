@@ -376,11 +376,6 @@ impl Resolver<'_, '_> {
         })
     }
 
-    pub fn text_config_parser(self, name: TableName<'_>) -> Result<Oid> {
-        let id = self.support_oid(crate::SupportKind::Configuration, name)?;
-        Ok(self.reader.require::<TextConfig>(id)?.cfgparser)
-    }
-
     pub fn language_oid(self, name: &str) -> Result<Option<Oid>> {
         Ok(self.reader.lookup::<Language>(Oid(2681), name.as_bytes())?.map(|row| row.oid))
     }
@@ -393,17 +388,6 @@ impl Resolver<'_, '_> {
         let schema = (!name.schema.is_empty()).then_some(name.schema);
         self.find_in_path(schema, |ns| kind.lookup(self.reader, &qualified(name.table, ns)))?
             .ok_or_else(|| Error::MissingMember(kind.label(), name.table.into()))
-    }
-
-    pub fn callback_oid(self, name: TableName<'_>, args: &str, result: Oid) -> Result<Oid> {
-        let schema = (!name.schema.is_empty()).then_some(name.schema);
-        let oid = self.signature(schema, name.table, args)?
-            .ok_or_else(|| Error::MissingMember("function", name.table.into()))?;
-        let row = self.reader.require::<Proc>(oid)?;
-        if row.user_defined() || row.prorettype != result {
-            return Err(Error::WrongObjectType);
-        }
-        Ok(oid)
     }
 
     pub fn typed_function_oid(
