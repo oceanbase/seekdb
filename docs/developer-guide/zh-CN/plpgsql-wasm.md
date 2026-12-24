@@ -1,5 +1,7 @@
 # 将 PL/pgSQL 作为 Wasm 语言扩展交付
 
+> 下文记录初始设计和验收设想。[落地目标与验证记录](plpgsql-wasm-goal.md) 说明当前实现、命令和限制。附录 A、B 是迁移前的历史实验。
+
 设计提案 · 基线 `04a96956f61474ec1ae530515c76695b75efaeab` · 参考 PostgreSQL 19.0
 
 ## 1. 交付定义
@@ -45,14 +47,14 @@ PG 的关键是区分**谁实现入口**与**当前执行谁的函数**。例如
 
 | 位置 | 改造与边界 |
 |---|---|
-| [extensions](../../../extensions/Cargo.toml) | 增加 plpgsql 组件 crate、安装文件和版本化 wit 目录。沿用独立 workspace、wit-bindgen 与 wasm32-wasip2。现有 [解释器](../../../rust/plpgsql/src/lib.rs) 可作为纯 Rust 库保留，由组件单向依赖 |
+| [extensions](../../../extensions/Cargo.toml) | 增加 plpgsql 组件 crate、安装文件和版本化 wit 目录。沿用独立 workspace、wit-bindgen 与 wasm32-wasip2。现有 [解释器](../../../extensions/plpgsql/interpreter/src/lib.rs) 可作为纯 Rust 库保留，由组件单向依赖 |
 | [sql-spi](../../../rust/sql-spi/src/lib.rs) | 保留原生 Rust 契约。Guest 适配器实现 Host 等 trait，宿主适配器调用 Session 的实现。WIT 只传可验证的数据和资源 |
 | [wasm-runtime](../../../rust/wasm-runtime/src/lib.rs) | 持有 Engine、组件缓存、链接器、Store、限额和生成的绑定。对 SQL 暴露一次调用接口，不依赖 Session、Catalog 或 plpgsql |
 | [sql](../../../rust/sql/src/languages.rs) | 按快照解析入口、构造 Invocation、提供 SPI 和清理作用域。可用 Rust trait 组织代码，移除按语言静态注册的最终分发路径 |
 | [catalog](../../../rust/catalog/src/resolve/routine.rs) | 语言行、入口引用、成员关系、权限和依赖是持久化事实。运行时只缓存已校验的派生信息 |
 | [server](../../../rust/server/src/instance.rs) | 删除直接注册和 Cargo 依赖。初始化配置决定预装包清单，标准配置包含 plpgsql |
 
-保留 Guest 对 SQL 片段语法库的依赖，复用 [syntax.rs](../../../rust/plpgsql/src/syntax.rs) 的原始字节位置。SQL 语义绑定、优化、执行仍在 Host。若实测包体过大，先裁剪目标无关依赖并提取共享片段语法。不要在 Host 增加 PL 专用解析 RPC。依赖验收分两层，Server 的正常依赖树无解释器，且在不提供解释器源码的构建上下文中可解析 Cargo workspace。后者需要把解释器移出主 workspace 或独立打包，清除根 members、workspace.dependencies 和 SQL dev-dependency 对缺失路径的引用。
+保留 Guest 对 SQL 片段语法库的依赖，复用 [syntax.rs](../../../extensions/plpgsql/interpreter/src/syntax.rs) 的原始字节位置。SQL 语义绑定、优化、执行仍在 Host。若实测包体过大，先裁剪目标无关依赖并提取共享片段语法。不要在 Host 增加 PL 专用解析 RPC。依赖验收分两层，Server 的正常依赖树无解释器，且在不提供解释器源码的构建上下文中可解析 Cargo workspace。后者需要把解释器移出主 workspace 或独立打包，清除根 members、workspace.dependencies 和 SQL dev-dependency 对缺失路径的引用。
 
 ## 4. 安装与目录契约
 
@@ -214,7 +216,7 @@ SELECT count(*) FROM audit_wasm;
 
 **权限边界**。包由管理员部署，复用现有文件名、普通文件、路径及大小检查。以一次读取的字节同时做摘要和编译，摘要只用于匹配安装版本。禁止默认 WASI、文件、网络、进程和任意内存访问。仅经批准的语言实现可标为 TRUSTED。语言可以执行用户定义的代码，沙箱不能替代 SQL 权限。每次 SPI 使用宿主确定的有效角色、事务、快照和 search_path。对只读、并行、触发器和验证阶段的限制在 Host 再次执行。不能从 Guest 参数切换身份。仅在调用成功且协议完整时发布结果。
 
-**限额**。当前标量路径限制模块 8 MiB、线性内存 16 MiB、每次调用一百万 fuel。语言路径单独配置并实测，首轮以相同限制探测。语句统一核算所有嵌套调用的 fuel、总内存、Wasm 栈、Host 栈、实例数、句柄数、行和字节数、诊断大小及 SPI 次数。给子调用划拨剩余配额，退出归还未用部分，禁止递归重置额度。限制解码前的长度和分配量，宿主侧复制与 SQL 工作也要计费。纯计算循环通过 Wasmtime epoch 中断和 fuel 终止，SPI 使用原有取消机制。超时后关闭全部活动帧，验证下一条语句仍能工作。[parser 的 Wasm 栈检查](../../../rust/parser/src/budget.rs) 无法通过栈指针估算剩余空间，[循环](../../../rust/plpgsql/src/exec/loops.rs) 使用 stacker。需要显式语法和解释器深度预算、深嵌套及栈耗尽测试。
+**限额**。当前标量路径限制模块 8 MiB、线性内存 16 MiB、每次调用一百万 fuel。语言路径单独配置并实测，首轮以相同限制探测。语句统一核算所有嵌套调用的 fuel、总内存、Wasm 栈、Host 栈、实例数、句柄数、行和字节数、诊断大小及 SPI 次数。给子调用划拨剩余配额，退出归还未用部分，禁止递归重置额度。限制解码前的长度和分配量，宿主侧复制与 SQL 工作也要计费。纯计算循环通过 Wasmtime epoch 中断和 fuel 终止，SPI 使用原有取消机制。超时后关闭全部活动帧，验证下一条语句仍能工作。[parser 的 Wasm 栈检查](../../../rust/parser/src/budget.rs) 无法通过栈指针估算剩余空间，[循环](../../../extensions/plpgsql/interpreter/src/exec/loops.rs) 使用 stacker。需要显式语法和解释器深度预算、深嵌套及栈耗尽测试。
 
 **缓存策略**。
 
@@ -260,70 +262,10 @@ SELECT count(*) FROM audit_wasm;
 
 **下游决定**。本次只交付设计文档，不改变行为。对本地 seekdb_test 版本 a1474a517 按跟踪路径查找 plpgsql、Wasm、pg_regress 和 PG 协议，未找到可直接替代上述扩展用例的专用套件。实现阶段仍须检查实例初始化、安装布局、就绪、事务回滚、并发、内存限制与关闭场景。按实际修改在 PR 验证中附测试 SHA、平台和流水线结果，不能覆盖时提交有等价证据的跳过申请。当前未运行下游任务。
 
-## 附录 A. 已完成的最小实验
+## 附录 A. 最小实验记录
 
-在基线源码上使用 Rust 1.100.0，`cargo build --locked --offline --target wasm32-wasip2 -p plpgsql` 成功，有一处 parser/budget.rs 在 Wasm 上未使用参数的警告。库构建通过并不意味着已有语言组件。进一步在独立临时 workspace 中创建一个 cdylib，导出真实的触发器语法校验。以下为从仓库根目录复现实验的脚本，需预装目标、依赖缓存和 Wasmtime CLI。
+迁移前验证了 Rust 解释器及其语法和类型依赖可在 wasm32-wasip2 目标编译。随后将解释器移到 [extensions/plpgsql/interpreter](../../../extensions/plpgsql/interpreter)。现用 [独立构建脚本](../../../extensions/build_plpgsql.py) 生成包含三个入口的语言组件。
 
-```bash
-set -eu
-mkdir -p target
-probe=$(mktemp -d "$PWD/target/pl-probe.XXXXXX")
-cp Cargo.lock "$probe/"
-mkdir "$probe/src"
-cat > "$probe/Cargo.toml" <<TOML
-[workspace]
-[package]
-name = "probe"
-version = "0.1.0"
-edition = "2024"
-[lib]
-crate-type = ["cdylib"]
-[dependencies]
-wit-bindgen = "=0.46.0"
-plpgsql = { path = "$PWD/rust/plpgsql" }
-sql-spi = { path = "$PWD/rust/sql-spi" }
-[profile.release]
-opt-level = "s"
-strip = true
-TOML
-head -14 rust/plpgsql/src/lib.rs > "$probe/src/lib.rs"
-cat >> "$probe/src/lib.rs" <<'RS'
-use sql_spi::{Language, Validation};
-wit_bindgen::generate!({
-    world: "probe",
-    inline: "package local:probe; world probe { export validate: func(body: string) -> bool; }",
-});
-struct Probe;
-impl Guest for Probe {
-    fn validate(body: String) -> bool {
-        plpgsql::Handler.validate(Validation::Trigger(body.as_bytes())).is_ok()
-    }
-}
-export!(Probe);
-RS
-export TMPDIR="$probe" CARGO_TARGET_DIR="$probe/target" RUSTC_WRAPPER=''
-cargo build --offline --release --target wasm32-wasip2 --manifest-path "$probe/Cargo.toml"
-file="$CARGO_TARGET_DIR/wasm32-wasip2/release/probe.wasm"
-for body in 'BEGIN RETURN NEW; END' 'BEGIN IF ; END'; do
-  wasmtime run -S cli=n -W unknown-imports-trap=y -W fuel=1000000 \
-    --invoke "validate(\"$body\")" "$file"
-done
-```
+## 附录 B. 嵌套调用实验记录
 
-实测文件 1,141,341 字节，Wasmtime CLI 46.0.0 依次返回 true、false。使用根锁文件作为独立 workspace 的解析起点，避免重新挑选被撤回的精确依赖。正式构建应提交扩展 workspace 自己的锁文件并使用 --locked。此实验会被链接器裁掉未引用的执行逻辑，不能推断完整模块大小、性能、Server 所用 Wasmtime 38.0.4 的执行结果或 SPI 可用性。
-
-## 附录 B. P1 嵌套调用实验
-
-运行 [tests/pgtest/wasm_spi.sh](../../../tests/pgtest/wasm_spi.sh)。需要仓库工具链和 wasm32-wasip2 目标。脚本从源码构建 [plpgsql.wasm](../../../extensions/plpgsql/src/lib.rs)，再显式运行需要该产物的 [SQL Session 测试](../../../rust/sql/src/session/tests/wasm_spi.rs)。默认产物在 `extensions/target/wasm32-wasip2/release/plpgsql.wasm`。可通过 WASM_GUEST_TARGET_DIR 指定其他 Guest 构建目录。
-
-```text
-Session A → LanguageRegistry 中的实验入口 → Store A → PL/pgSQL 解释器
-    → execute 导入挂起 A → Session A 执行 PERFORM nested_write(v)
-        → Store B → 同一个组件的独立实例 → execute 导入挂起 B
-            → Session A 插入记录 → B 恢复并返回
-    → A 恢复 → RAISE → Host 回滚保存点 → WHEN 中再次读表
-```
-
-[宿主](../../../rust/wasm-language/src/lib.rs) 使用 Wasmtime 38.0.4 的异步 fiber。当前线程只驱动这一次调用，挂起原因限定为同步 SPI 请求和固定燃料间隔。后者让纯计算循环也能周期性检查 Session 取消状态。每次调用使用独立 Store，限制 16 MiB 线性内存和五千万 fuel。异常块在已有 Host::subtransaction 闭包内继续推进同一 Future。只有该闭包返回后才允许 Guest 继续执行异常处理。SPI 的可捕获失败强制当前块回滚，trap 直接退出宿主驱动。
-
-**范围**。这是开发依赖中的实验入口，生产 Server 继续使用原生 Handler。DDL 校验仍用原生解释器，测试丢弃可内联投影，执行阶段只走 Wasm。当前 [WIT](../../../extensions/plpgsql/wit/language.wit) 限制为一个具名 int4 参数、可空 int4 返回、丢弃结果的语句和单列整数表达式。支持 SQLSTATE 和主消息。未实现完整诊断、配置、局部变量作用域绑定、流与游标、触发器、集合、跨调用总预算、组件安装和生产权限模型。只在测试中加载自行构建的可信组件。该实验不满足完整 P1 或生产切换条件。
+早期 P1 使用单整数调用和原生校验，验证 Session 能在 Wasm 挂起后执行嵌套 SPI 并回滚。该临时入口已经删除。[定向测试](../../../tests/pgtest/wasm_spi.sh) 现在使用与 Server 相同的组件和目录调度。相关代码见 [WIT](../../../rust/sql-spi/wit/language.wit)、[驱动器](../../../rust/wasm-language/src/driver.rs) 和 [Session 场景](../../../rust/sql/src/session/tests/wasm_spi.rs)。
