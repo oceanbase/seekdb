@@ -1669,6 +1669,22 @@ struct DmlDelta {
     counts: DmlCounts,
 }
 
+impl DmlDelta {
+    // A heap replacement writes DELETE then INSERT in one statement.
+    // Preserve each undo position while reporting one logical UPDATE.
+    fn record_replacement(deltas: &mut [Self], tablet: TabletId, sequence: u64) {
+        let [.., old, new] = deltas else { return };
+        if old.tablet == tablet && new.tablet == tablet
+            && old.first + 1 == sequence && new.first == sequence
+            && old.counts.deleted == 1 && new.counts.inserted == 1
+        {
+            old.counts.deleted = 0;
+            new.counts.inserted = 0;
+            new.counts.updated = 1;
+        }
+    }
+}
+
 #[derive(Default)]
 struct ActiveWriter {
     tablets: BTreeMap<TabletId, ActiveTabletWrite>,

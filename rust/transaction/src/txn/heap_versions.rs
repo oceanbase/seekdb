@@ -41,20 +41,7 @@ impl Engine {
         let mut writer = entry.workspace().writer.lock().unwrap();
         let sequence = entry.current_sequence();
         writer.heap_versions.link(tablet, sequence, old, new);
-        // These adjacent writes are one unindexed heap update.
-        if let [.., retired, installed] = &mut writer.dml_stats[..] {
-            if retired.tablet == tablet
-                && installed.tablet == tablet
-                && installed.first == sequence
-                && retired.first + 1 == sequence
-                && retired.counts.deleted == 1
-                && installed.counts.inserted == 1
-            {
-                retired.counts.deleted = 0;
-                installed.counts.inserted = 0;
-                installed.counts.updated = 1;
-            }
-        }
+        DmlDelta::record_replacement(&mut writer.dml_stats, tablet, sequence);
         Ok(())
     }
 }
@@ -125,6 +112,45 @@ impl HeapVersions {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn replacement_stats_require_adjacent_writes_on_the_same_tablet() {
+        let tablet = TabletId(7);
+        let deleted = DmlCounts {
+            deleted: 1,
+            ..Default::default()
+        };
+        let inserted = DmlCounts {
+            inserted: 1,
+            ..Default::default()
+        };
+        let mut deltas = [
+            DmlDelta {
+                tablet,
+                first: 1,
+                counts: deleted,
+            },
+            DmlDelta {
+                tablet,
+                first: 3,
+                counts: inserted,
+            },
+        ];
+        DmlDelta::record_replacement(&mut deltas, tablet, 3);
+        assert_eq!([deltas[0].counts, deltas[1].counts], [deleted, inserted]);
+        deltas[0].first = 2;
+        DmlDelta::record_replacement(&mut deltas, TabletId(8), 3);
+        assert_eq!([deltas[0].counts, deltas[1].counts], [deleted, inserted]);
+        DmlDelta::record_replacement(&mut deltas, tablet, 3);
+        assert_eq!(deltas[0].counts, DmlCounts::default());
+        assert_eq!(
+            deltas[1].counts,
+            DmlCounts {
+                updated: 1,
+                ..Default::default()
+            }
+        );
+    }
 
     #[test]
     fn key_shares_follow_only_the_published_version() {
