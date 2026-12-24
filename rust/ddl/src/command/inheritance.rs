@@ -14,15 +14,14 @@
 
 //! Expand LIKE in declaration order before binding inherited and local columns.
 
-use super::super::column_changes::{check_bound_merge, check_generation, check_merge};
 use super::{CreateTable, Ddl, Notices};
 use catalog::{Parents, Resolver, TableCopy};
 use catalog_types::column_history::ColumnDefinition;
 use parser::{ColumnGeneration, NodeKind};
 use sql_error::{Diagnostic, SqlState};
 
-pub(super) fn expand(
-    ddl: &Ddl<'_>,
+pub fn expand(
+    ddl: &Ddl<'_, impl catalog_storage::SchemaChange>,
     resolver: Resolver<'_, '_>,
     table: &CreateTable<'_>,
     notices: &mut Notices,
@@ -37,7 +36,7 @@ pub(super) fn expand(
             .into());
         }
         for &parent in &table.inherits {
-            let parent = crate::rows::table_name(parent)?;
+            let parent = super::table_name(parent)?;
             let relation = resolver.relation(parent)?.ok_or_else(|| {
                 Diagnostic::error(
                     SqlState::UNDEFINED_TABLE,
@@ -76,7 +75,7 @@ pub(super) fn expand(
     }
     let mut copies = Vec::new();
     for clause in table.elements.iter().filter_map(parser::Node::like_clause) {
-        let source = crate::rows::table_name(crate::TableReference {
+        let source = super::table_name(parser::TableReference {
             schema: clause.source.schema.map(parser::Node::as_text),
             name: clause.source.table.as_text(),
         })?;
@@ -187,8 +186,8 @@ fn merge_locals(
     }
     for (position, (column, local)) in columns.into_iter().enumerate() {
         if !parents.local.insert(column.to_vec()) {
-            return Err(::ddl::command::column_error(
-                ::ddl::command::columns::ColumnError::DuplicateColumn(column.to_vec()),
+            return Err(super::column_error(
+                super::columns::ColumnError::DuplicateColumn(column.to_vec()),
             ));
         }
         let Some((index, parent)) = parents
@@ -263,6 +262,93 @@ fn merge_locals(
             for copy in &mut parents.copies {
                 copy.generated.retain(|(n, _)| n != column);
             }
+        }
+    }
+    Ok(())
+}
+
+pub fn check_generation(
+    name: &str,
+    inherited: bool,
+    virtual_only: bool,
+    generation: parser::ColumnGeneration,
+    conflict: Option<&str>,
+) -> error::Result<()> {
+    use parser::ColumnGeneration;
+    use sql_error::{Diagnostic, SqlState};
+    let invalid = |message| Diagnostic::error(SqlState::INVALID_COLUMN_DEFINITION, message);
+    if !inherited {
+        if generation != ColumnGeneration::None {
+            let mut error = invalid(format!(r#"child column "{name}" specifies generation expression"#));
+            error.hint = Some("A child table column cannot be generated unless its parent column is.".into());
+            return Err(error.into());
+        }
+        return Ok(());
+    }
+    if generation == ColumnGeneration::None {
+        if let Some(conflict) = conflict {
+            return Err(invalid(format!(
+                r#"column "{name}" inherits from generated column but specifies {conflict}"#,
+            )).into());
+        }
+    } else if (generation == ColumnGeneration::Virtual) != virtual_only {
+        let mut error = invalid(format!(r#"column "{name}" inherits from generated column of different kind"#));
+        let (parent, child) = if virtual_only { ("VIRTUAL", "STORED") } else { ("STORED", "VIRTUAL") };
+        error.detail = Some(format!("Parent column is {parent}, child column is {child}."));
+        return Err(error.into());
+    }
+    Ok(())
+}
+
+pub fn check_merge(
+    resolver: catalog::Resolver<'_, '_>,
+    existing: &catalog_types::column_history::ColumnDefinition,
+    data_type: &parser::Node,
+    attributes: &[parser::Node],
+) -> error::Result<()> {
+    let mut local = super::columns::bind_column_type(existing.id, &existing.name, data_type, true, true)
+        .map_err(super::column_error)?;
+    super::resolve_column_declaration(resolver, data_type, attributes, &mut local)?;
+    check_bound_merge(resolver, existing, &local, false)
+}
+
+fn check_bound_merge(
+    resolver: catalog::Resolver<'_, '_>,
+    existing: &catalog_types::column_history::ColumnDefinition,
+    local: &catalog_types::column_history::ColumnDefinition,
+    inherited: bool,
+) -> error::Result<()> {
+    use sql_error::{Diagnostic, SqlState};
+    let prefix = if inherited { "inherited column" } else { "column" };
+    let parent = existing.sql_type.as_ref().ok_or_else(sql_error::unsupported)?;
+    let child = local.sql_type.as_ref().ok_or_else(sql_error::unsupported)?;
+    let name = std::str::from_utf8(&existing.name)?;
+    if parent.oid() != child.oid() || parent.typmod() != child.typmod() {
+        let mut report = Diagnostic::error(SqlState::DATATYPE_MISMATCH,
+            format!(r#"{prefix} "{name}" has a type conflict"#));
+        report.detail = Some(format!("{} versus {}",
+            resolver.format_type(parent.oid(), Some(parent.typmod()))?,
+            resolver.format_type(child.oid(), Some(child.typmod()))?));
+        return Err(report.into());
+    }
+    if parent.collation_oid() != child.collation_oid() {
+        let label = |oid| sql_types::postgres::COLLATIONS.iter().find(|c| c.0 == oid)
+            .map(|c| c.1).ok_or(catalog::Error::InvalidCatalog);
+        let mut report = Diagnostic::error(SqlState::COLLATION_MISMATCH,
+            format!(r#"{prefix} "{name}" has a collation conflict"#));
+        report.detail = Some(format!(
+            r#""{}" versus "{}""#,
+            label(parent.collation_oid())?,
+            label(child.collation_oid())?
+        ));
+        return Err(report.into());
+    }
+    if let (Some(left), Some(right)) = (existing.storage_strategy, local.storage_strategy) {
+        if left != right {
+            let mut report = Diagnostic::error(SqlState::DATATYPE_MISMATCH,
+                format!(r#"{prefix} "{name}" has a storage parameter conflict"#));
+            report.detail = Some(format!("{} versus {}", left.name(), right.name()));
+            return Err(report.into());
         }
     }
     Ok(())

@@ -16,8 +16,9 @@
 //! Keep invocation state out of the catalog and the PL/pgSQL interpreter.
 use super::{
     Notices, Session,
-    routine::{check_routine_kind, resolve_function},
+
 };
+use ::ddl::command::routine::{check_routine_kind, resolve_function};
 use crate::session::{Access, Parameters, functions, nested::NestedSql, parse};
 use crate::rows::DeferredChecks;
 use catalog::Oid;

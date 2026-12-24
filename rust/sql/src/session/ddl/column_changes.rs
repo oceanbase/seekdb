@@ -235,7 +235,7 @@ impl Session {
                                     if !root {
                                         if let Some(column) = prior {
                                             let col = definition.as_column_definition().ok_or_else(sql_error::unsupported)?;
-                                            check_merge(resolver, column, col.data_type, col.attributes)?;
+                                            ::ddl::command::inheritance::check_merge(resolver, column, col.data_type, col.attributes)?;
                                         }
                                         // The lock walk visits a diamond child once. Its first
                                         // incoming edge creates a missing column, the rest merge.
@@ -835,93 +835,6 @@ fn convert_generation(
         query::codec::encode_expressions(owner, vec![assigned], &resolver)
             .map_err(|_| sql_error::unsupported())?;
     Ok(bytes)
-}
-
-pub(super) fn check_generation(
-    name: &str,
-    inherited: bool,
-    virtual_only: bool,
-    generation: parser::ColumnGeneration,
-    conflict: Option<&str>,
-) -> error::Result<()> {
-    use parser::ColumnGeneration;
-    use sql_error::{Diagnostic, SqlState};
-    let invalid = |message| Diagnostic::error(SqlState::INVALID_COLUMN_DEFINITION, message);
-    if !inherited {
-        if generation != ColumnGeneration::None {
-            let mut error = invalid(format!(r#"child column "{name}" specifies generation expression"#));
-            error.hint = Some("A child table column cannot be generated unless its parent column is.".into());
-            return Err(error.into());
-        }
-        return Ok(());
-    }
-    if generation == ColumnGeneration::None {
-        if let Some(conflict) = conflict {
-            return Err(invalid(format!(
-                r#"column "{name}" inherits from generated column but specifies {conflict}"#,
-            )).into());
-        }
-    } else if (generation == ColumnGeneration::Virtual) != virtual_only {
-        let mut error = invalid(format!(r#"column "{name}" inherits from generated column of different kind"#));
-        let (parent, child) = if virtual_only { ("VIRTUAL", "STORED") } else { ("STORED", "VIRTUAL") };
-        error.detail = Some(format!("Parent column is {parent}, child column is {child}."));
-        return Err(error.into());
-    }
-    Ok(())
-}
-
-pub(super) fn check_merge(
-    resolver: catalog::Resolver<'_, '_>,
-    existing: &catalog_types::column_history::ColumnDefinition,
-    data_type: &parser::Node,
-    attributes: &[parser::Node],
-) -> error::Result<()> {
-    let mut local = ::ddl::command::columns::bind_column_type(existing.id, &existing.name, data_type, true, true)
-        .map_err(::ddl::command::column_error)?;
-    ::ddl::command::resolve_column_declaration(resolver, data_type, attributes, &mut local)?;
-    check_bound_merge(resolver, existing, &local, false)
-}
-
-pub(super) fn check_bound_merge(
-    resolver: catalog::Resolver<'_, '_>,
-    existing: &catalog_types::column_history::ColumnDefinition,
-    local: &catalog_types::column_history::ColumnDefinition,
-    inherited: bool,
-) -> error::Result<()> {
-    use sql_error::{Diagnostic, SqlState};
-    let prefix = if inherited { "inherited column" } else { "column" };
-    let parent = existing.sql_type.as_ref().ok_or_else(sql_error::unsupported)?;
-    let child = local.sql_type.as_ref().ok_or_else(sql_error::unsupported)?;
-    let name = std::str::from_utf8(&existing.name)?;
-    if parent.oid() != child.oid() || parent.typmod() != child.typmod() {
-        let mut report = Diagnostic::error(SqlState::DATATYPE_MISMATCH,
-            format!(r#"{prefix} "{name}" has a type conflict"#));
-        report.detail = Some(format!("{} versus {}",
-            resolver.format_type(parent.oid(), Some(parent.typmod()))?,
-            resolver.format_type(child.oid(), Some(child.typmod()))?));
-        return Err(report.into());
-    }
-    if parent.collation_oid() != child.collation_oid() {
-        let label = |oid| sql_types::postgres::COLLATIONS.iter().find(|c| c.0 == oid)
-            .map(|c| c.1).ok_or(catalog::Error::InvalidCatalog);
-        let mut report = Diagnostic::error(SqlState::COLLATION_MISMATCH,
-            format!(r#"{prefix} "{name}" has a collation conflict"#));
-        report.detail = Some(format!(
-            r#""{}" versus "{}""#,
-            label(parent.collation_oid())?,
-            label(child.collation_oid())?
-        ));
-        return Err(report.into());
-    }
-    if let (Some(left), Some(right)) = (existing.storage_strategy, local.storage_strategy) {
-        if left != right {
-            let mut report = Diagnostic::error(SqlState::DATATYPE_MISMATCH,
-                format!(r#"{prefix} "{name}" has a storage parameter conflict"#));
-            report.detail = Some(format!("{} versus {}", left.name(), right.name()));
-            return Err(report.into());
-        }
-    }
-    Ok(())
 }
 
 pub(super) fn bind_type(

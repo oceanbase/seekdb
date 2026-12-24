@@ -84,7 +84,7 @@ impl Session {
                     NodeKind::Collation => (),
                     NodeKind::GeneratedColumn => {
                         let (kind, value) = attr.partition_generation().ok_or_else(sql_error::syntax)?;
-                        super::super::column_changes::check_generation(
+                        ::ddl::command::inheritance::check_generation(
                             label, inherited, column.storage.virtual_only, kind, None,
                         )?;
                         generated.push((name, value));
@@ -125,7 +125,7 @@ impl Session {
                 }
             }
             if let Some(value) = default {
-                super::super::column_changes::check_generation(
+                ::ddl::command::inheritance::check_generation(
                     label, inherited, column.storage.virtual_only, parser::ColumnGeneration::None, Some("default"),
                 )?;
                 let expression = crate::column_defaults::current(resolver, context, column, Some(value))?;

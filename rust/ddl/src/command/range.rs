@@ -19,7 +19,7 @@ use catalog::{IndexMethod, Oid, RangeSpec, Resolver};
 use parser::{Node, RangeOption};
 use sql_error::{Diagnostic, SqlState};
 
-pub(super) fn bind<'a>(
+pub fn bind<'a>(
     resolver: Resolver<'_, 'a>,
     options: &'a [Node],
 ) -> error::Result<RangeSpec<'a>> {
@@ -51,7 +51,7 @@ pub(super) fn bind<'a>(
         )
     })?;
     let subtype =
-        ::ddl::command::declared_type_oid(resolver, ty)?.ok_or_else(sql_error::unsupported)?;
+        crate::command::declared_type_oid(resolver, ty)?.ok_or_else(sql_error::unsupported)?;
     let row = resolver
         .type_definition(subtype)?
         .ok_or(catalog::Error::InvalidCatalog)?;

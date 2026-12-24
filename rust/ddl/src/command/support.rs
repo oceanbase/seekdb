@@ -17,7 +17,7 @@ use catalog::{Oid, Resolver, SupportKind, TableName};
 use parser::{SupportCommand, SupportSyntax, TableNameSyntax};
 
 fn object(name: TableNameSyntax<'_>) -> error::Result<TableName<'_>> {
-    crate::rows::table_name(crate::TableReference {
+    super::table_name(parser::TableReference {
         schema: name.schema.map(parser::Node::as_text),
         name: name.table.as_text(),
     })
@@ -25,9 +25,10 @@ fn object(name: TableNameSyntax<'_>) -> error::Result<TableName<'_>> {
 
 mod aggregate;
 
-pub(super) fn execute(
-    ddl: &Ddl<'_>,
+pub fn execute(
+    ddl: &Ddl<'_, impl catalog_storage::SchemaChange>,
     resolver: Resolver<'_, '_>,
+    validate_input: impl Fn(String, sql_types::Oid) -> error::Result<()>,
     syntax: SupportSyntax<'_>,
     path: catalog::SearchPath<'_>,
     notices: &mut Notices,
@@ -52,7 +53,7 @@ pub(super) fn execute(
     }
     if let SupportCommand::Aggregate(options, names) = &syntax.command {
         let target = resolver.creation_target(name)?;
-        ddl.create_aggregate(target, aggregate::bind(resolver, options, names)?)?;
+        ddl.create_aggregate(target, aggregate::bind(resolver, options, names, validate_input)?)?;
         return Ok("CREATE AGGREGATE");
     }
     if let SupportCommand::Drop { if_exists, .. } = syntax.command {
@@ -126,9 +127,9 @@ pub(super) fn execute(
                 Err(error) => return Err(error.into()),
             };
             let behavior = if cascade {
-                ddl::DropBehavior::Cascade
+                crate::DropBehavior::Cascade
             } else {
-                ddl::DropBehavior::Restrict
+                crate::DropBehavior::Restrict
             };
             super::report_dropped(ddl.drop_support(kind, oid, behavior, path)?, notices);
             Ok(drop)

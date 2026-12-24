@@ -167,10 +167,10 @@ pub(super) fn signature(
         if star {
             continue;
         }
-        let ty = if ::ddl::command::declared_type_oid(resolver, node)? == Some(Oid::ANY) {
+        let ty = if crate::command::declared_type_oid(resolver, node)? == Some(Oid::ANY) {
             Oid::ANY
         } else {
-            ::ddl::command::signature_type(resolver, node)?.oid()
+            crate::command::signature_type(resolver, node)?.oid()
         };
         if ordered {
             direct.get_or_insert(inputs.len());
@@ -200,6 +200,7 @@ pub(super) fn bind(
     resolver: Resolver<'_, '_>,
     options: &[(&[u8], &parser::Node)],
     names: &[&[u8]],
+    validate_input: impl Fn(String, sql_types::Oid) -> error::Result<()>,
 ) -> error::Result<AggregateSpec> {
     let option = |key: &[u8]| {
         options
@@ -228,7 +229,7 @@ pub(super) fn bind(
     let ordered = if let Some(count) = direct {
         use catalog::AggregateFinalModify;
         use sql_types::postgres::builtins::procedure;
-        if ::ddl::command::declared_type_oid(resolver, required(b"stype", "stype")?)?
+        if crate::command::declared_type_oid(resolver, required(b"stype", "stype")?)?
             != Some(Oid::INTERNAL)
             || option(b"initcond").is_some()
             || option(b"msfunc").is_some()
@@ -283,7 +284,7 @@ pub(super) fn bind(
         };
         let func = required(step_key.as_bytes(), step_key)?;
         let state =
-            ::ddl::command::signature_type(resolver, required(state_key.as_bytes(), state_key)?)?.oid();
+            crate::command::signature_type(resolver, required(state_key.as_bytes(), state_key)?)?.oid();
         let mut args = vec![state];
         args.extend_from_slice(&inputs);
         let check = |node: &parser::Node| -> error::Result<Support> {
@@ -307,7 +308,7 @@ pub(super) fn bind(
             .transpose()?;
         if let Some(seed) = &initial {
             if state.is_builtin() && !state.pseudo() {
-                crate::postgres_input(seed.clone(), state, -1)?;
+                validate_input(seed.clone(), state)?;
             }
         } else if step.strict && inputs.first() != Some(&state) {
             return Err(invalid("must not omit initial value when transition function is strict and transition type is not compatible with input type").into());

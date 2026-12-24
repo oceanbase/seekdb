@@ -18,7 +18,7 @@ use super::{missing_object, Notices};
 use catalog::{Oid, Resolver, TableName};
 use sql_error::{Diagnostic, SqlState};
 
-pub(super) fn signature_exists(
+pub fn signature_exists(
     resolver: Resolver<'_, '_>, mut node: &parser::Node, notices: &mut Notices,
 ) -> error::Result<bool> {
     while let Some(parser::CollectionChildren::Array(element)) = node.collection_children() {
@@ -31,7 +31,7 @@ pub(super) fn signature_exists(
 
 /// IF EXISTS uses the parsed type spelling, including system schema
 /// qualification introduced by SQL aliases, before lookup normalizes it.
-pub(super) fn signature_label(
+pub fn signature_label(
     resolver: Resolver<'_, '_>, mut node: &parser::Node, oid: Oid,
 ) -> Result<String, catalog::Error> {
     let mut suffix = String::new();
@@ -48,7 +48,7 @@ pub(super) fn signature_label(
     })
 }
 
-pub(super) fn lookup(
+pub fn lookup(
     resolver: Resolver<'_, '_>,
     name: TableName<'_>,
     if_exists: bool,
@@ -86,7 +86,7 @@ pub(super) fn lookup(
     Ok(Some(oid))
 }
 
-pub(super) fn resolve<'a>(
+pub fn resolve<'a>(
     resolver: Resolver<'_, 'a>,
     name: TableName<'a>,
     domain: bool,

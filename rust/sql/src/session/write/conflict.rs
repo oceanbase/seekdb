@@ -241,7 +241,7 @@ impl Conflict {
                         Diagnostic::error(SqlState::SYNTAX_ERROR, message).at_offset(node.span().start))?;
                     let name = element.expression;
                     let mut require = |key, mut ty: sql_types::SqlType| -> error::Result<()> {
-                        use crate::session::ddl::opclass;
+                        use ::ddl::command::opclass;
                         let mut options = catalog::ColumnKey::default();
                         if let Some(collation) = element.collation {
                             ::ddl::command::resolve_collation(resolver, collation, &mut ty)?;

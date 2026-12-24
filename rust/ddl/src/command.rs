@@ -13,6 +13,15 @@
 // limitations under the License.
 
 pub mod notices;
+use notices::*;
+use crate::Ddl;
+pub mod opclass;
+pub mod range;
+pub mod cast;
+pub mod type_drop;
+pub mod routine;
+pub mod support;
+pub mod inheritance;
 mod requirements;
 pub mod alter;
 mod create;
@@ -1137,4 +1146,13 @@ pub fn column_error(error: columns::ColumnError) -> error::Error {
             sql_error::Diagnostic::error(sql_error::SqlState::NUMERIC_VALUE_OUT_OF_RANGE, "numeric value out of range").into()
         }
     }
+}
+
+pub fn table_name<'a>(source: TableReference<'a>) -> error::Result<catalog::TableName<'a>> {
+    let table = std::str::from_utf8(source.name).map_err(|_| sql_error::syntax())?;
+    let schema = match source.schema {
+        Some(name) => std::str::from_utf8(name).map_err(|_| sql_error::syntax())?,
+        None => "",
+    };
+    Ok(catalog::TableName { schema, table })
 }

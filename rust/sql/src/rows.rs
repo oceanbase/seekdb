@@ -191,14 +191,7 @@ pub(crate) struct Access<'a> {
     pub snapshot: Snapshot,
 }
 
-pub(crate) fn table_name<'a>(source: TableReference<'a>) -> error::Result<catalog::TableName<'a>> {
-    let table = std::str::from_utf8(source.name).map_err(|_| sql_error::syntax())?;
-    let schema = match source.schema {
-        Some(name) => std::str::from_utf8(name).map_err(|_| sql_error::syntax())?,
-        None => "",
-    };
-    Ok(catalog::TableName { schema, table })
-}
+pub(crate) use ddl::command::table_name;
 
 impl catalog::ILiteralOutput for Access<'_> {
     fn interval_style(&self) -> &str {

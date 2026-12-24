@@ -14,7 +14,7 @@
 
 use super::{opclass::object_name, routine, type_drop, Ddl, Notices};
 use catalog::{Oid, Resolver, TableName};
-use ddl::DropBehavior;
+use crate::DropBehavior;
 use sql_types::postgres::routines::CastMethod;
 use parser::{CastAction, CastSyntax, Node};
 use sql_error::{Diagnostic, SqlState};
@@ -35,8 +35,8 @@ fn endpoint(
     Ok(Some(routine::signature_type(resolver, node)?.oid()))
 }
 
-pub(super) fn execute(
-    ddl: &Ddl<'_>,
+pub fn execute(
+    ddl: &Ddl<'_, impl catalog_storage::SchemaChange>,
     resolver: Resolver<'_, '_>,
     syntax: CastSyntax<'_>,
     behavior: DropBehavior,

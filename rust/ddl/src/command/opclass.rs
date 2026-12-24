@@ -14,18 +14,18 @@
 
 use super::{routine::signature_type, table_name, Ddl, Notices};
 use catalog::{Oid, OperatorClassDefinition, Resolver, TableName};
-use ddl::DropBehavior;
+use crate::DropBehavior;
 use parser::{MemberObject, OperatorClassAction, OperatorClassSyntax, TableNameSyntax};
 use sql_error::{Diagnostic, SqlState};
 
-pub(in crate::session) fn object_name<'a>(syntax: &TableNameSyntax<'a>) -> error::Result<TableName<'a>> {
-    table_name(crate::TableReference {
+pub fn object_name<'a>(syntax: &TableNameSyntax<'a>) -> error::Result<TableName<'a>> {
+    table_name(parser::TableReference {
         name: syntax.table.as_text(),
         schema: syntax.schema.map(parser::Node::as_text),
     })
 }
 
-pub(in crate::session) fn resolve_class(
+pub fn resolve_class(
     resolver: Resolver<'_, '_>,
     access: catalog::IndexMethod,
     ty: sql_types::postgres::Oid,
@@ -65,7 +65,7 @@ pub(in crate::session) fn resolve_class(
     }
 }
 
-pub(super) fn gin_class(
+pub fn gin_class(
     resolver: Resolver<'_, '_>,
     class: &TableNameSyntax<'_>,
     ty: sql_types::postgres::Oid,
@@ -86,7 +86,7 @@ pub(super) fn gin_class(
 
 /// The native index encoders implement default ordering only. Resolve the
 /// explicit name through pg_opclass before selecting an encoding.
-pub(super) fn btree_class(
+pub fn btree_class(
     resolver: Resolver<'_, '_>,
     class: &TableNameSyntax<'_>,
     ty: sql_types::postgres::Oid,
@@ -103,8 +103,8 @@ pub(super) fn btree_class(
     Ok(None)
 }
 
-pub(super) fn binary_operator(
-    ddl: &Ddl<'_>,
+pub fn binary_operator(
+    ddl: &Ddl<'_, impl catalog_storage::SchemaChange>,
     resolver: Resolver<'_, '_>,
     syntax: parser::OperatorSyntax<'_>,
     behavior: DropBehavior,
@@ -125,7 +125,7 @@ pub(super) fn binary_operator(
         }
     }
     let resolve = if matches!(syntax.action, OperatorAction::Drop { .. }) {
-        ::ddl::command::identity_type
+        crate::command::identity_type
     } else { signature_type };
     let left = syntax.left.map(|node| resolve(resolver, node)).transpose()?;
     let lhs = left.as_ref().map_or(Oid::INVALID, |ty| ty.oid());
@@ -231,8 +231,8 @@ pub(super) fn binary_operator(
     }
 }
 
-pub(super) fn execute(
-    ddl: &Ddl<'_>,
+pub fn execute(
+    ddl: &Ddl<'_, impl catalog_storage::SchemaChange>,
     resolver: Resolver<'_, '_>,
     syntax: OperatorClassSyntax<'_>,
     behavior: DropBehavior,

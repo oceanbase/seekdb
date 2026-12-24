@@ -66,16 +66,16 @@ mod routine;
 mod sql_body;
 mod restricted;
 mod extension;
-mod support;
+use ::ddl::command::support;
 mod rule;
 mod trigger;
 mod language;
 mod sql_source;
-mod cast;
-pub(super) mod opclass;
-mod range;
+use ::ddl::command::cast;
+use ::ddl::command::opclass;
+use ::ddl::command::range;
 mod domain;
-mod type_drop;
+use ::ddl::command::type_drop;
 #[cfg(test)]
 mod tests;
 mod view;
@@ -448,7 +448,7 @@ impl Session {
                         let warnings = ddl.change_function_privileges(kind.label(), grantees, rights, change, |resolver| {
                             match target {
                                 parser::FunctionTargets::Named(names) => names.into_iter()
-                                    .map(|name| routine::grant_function(resolver, name, kind, notices))
+                                    .map(|name| ::ddl::command::routine::grant_function(resolver, name, kind, notices))
                                     .collect(),
                                 parser::FunctionTargets::InSchemas(schemas) => Ok(resolver.functions_in_schemas(&schemas, kind)?),
                             }
@@ -716,7 +716,7 @@ impl Session {
             Support(syntax) => {
                 let snapshot = self.instance.engine().catalog_snapshot(tx)?;
                 let resolver = self.instance.catalog()?.resolver(&snapshot).with_search_path(self.search_path());
-                support::execute(ddl, resolver, syntax, self.search_path(), notices)?
+                support::execute(ddl, resolver, |value, ty| crate::postgres_input(value, ty, -1).map(drop), syntax, self.search_path(), notices)?
             }
             StatementRule(rule) => {
                 self.create_statement_rule(ddl, rule)?;
@@ -851,7 +851,7 @@ impl Session {
             CommentFunction(reference, text) => {
                 let snapshot = self.instance.engine().catalog_snapshot(tx)?;
                 let resolver = self.instance.catalog()?.resolver(&snapshot).with_search_path(self.search_path());
-                let oid = routine::function_reference(resolver, reference, notices)?;
+                let oid = ::ddl::command::routine::function_reference(resolver, reference, notices)?;
                 ddl.alter_function(oid, catalog::FunctionChange::CommentFunction(text))?;
                 "COMMENT"
             }

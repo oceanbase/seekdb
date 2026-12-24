@@ -17,7 +17,7 @@ use ::ddl::command::{CreateIndex, CreateTable};
 use catalog_types::native_table::VersionedColumns;
 use row_store::RowCodec;
 
-mod sources;
+use ::ddl::command::inheritance;
 
 impl Session {
     pub(super) fn create_table<'sql>(
@@ -37,7 +37,7 @@ impl Session {
         if table.if_not_exists && resolver.relation(name)?.is_some() {
             return relation_exists(name.table, true, notices);
         }
-        let (mut parents, mut copies) = sources::expand(ddl, resolver, &table, notices)?;
+        let (mut parents, mut copies) = inheritance::expand(ddl, resolver, &table, notices)?;
         let mut columns = ::ddl::command::definition::TableElements::bind_expanded(
             table.target.name, table.elements, std::mem::take(&mut parents.columns), copies.iter_mut().map(|c| std::mem::take(&mut c.columns)),
         )?;
