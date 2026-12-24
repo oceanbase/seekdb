@@ -14,7 +14,8 @@
 
 //! Expand stored definitions and virtual columns in the caller's scope.
 
-use query::{BoundMerge, BoundStatement, Query, QueryBlock};
+use query::{codec::Oid, BoundMerge, BoundStatement, Query, QueryBlock, RelationRef};
+use std::collections::BTreeSet;
 
 mod generated;
 pub mod write;
@@ -22,13 +23,15 @@ pub use generated::{expand_virtuals, expand_write, nullable_inputs};
 
 /// The SQL adapter provides the lookup appropriate for each command.
 /// No catalog, session, or physical plan type crosses this boundary.
-type ViewLookup<'a, E> =
-    dyn FnMut(&query::RelationRef<'_>, &[query::codec::Oid]) -> Result<Option<Box<Query<'static>>>, E> + 'a;
+type ViewLookup<'a, E> = dyn FnMut(&RelationRef<'_>, Option<Oid>) -> Result<Option<Box<Query<'static>>>, E> + 'a;
 
 type ActionLookup<'a, T, A, E> = dyn FnMut(&T, Option<&query::Expr>, A) -> Result<write::Event<T, A>, E> + 'a;
 
 pub struct Read<'a, 'q, 'sql, E> {
     pub query: &'q mut Query<'sql>,
+    /// Restrict lookups in the original query to known views. Stored
+    /// queries must resolve every relation under their owner's privileges.
+    pub root_views: Option<&'a BTreeSet<Oid>>,
     pub resolve: &'a mut ViewLookup<'a, E>,
 }
 
@@ -46,8 +49,15 @@ impl<E> Rewriter<E> {
     /// write or emit several commands. MERGE keeps its arms together.
     pub fn rewrite<'a, 'sql, T, A>(&self, input: Input<'_, 'a, 'sql, E, T, A>) -> Result<Vec<Product<'a, 'sql, T>>, E> {
         match input {
-            Input::Select(Read { query, resolve }) => {
-                expand_block(query.block_mut(), resolve, &mut Vec::new())?;
+            Input::Select(Read { query, root_views, resolve }) => {
+                let mut visited = 0;
+                expand_block(query.block_mut(), &mut Vec::new(), &mut |table, path| {
+                    if path.is_empty() && root_views.is_some_and(|views| !views.contains(&table.id)) {
+                        return Ok(None);
+                    }
+                    self.visit(ExpansionKind::View, path, &table.id, &mut visited)?;
+                    resolve(table, path.last().copied())
+                })?;
                 Ok(vec![Product::Select(query)])
             }
             Input::Write(Write { event, fire }) => {
@@ -60,36 +70,42 @@ impl<E> Rewriter<E> {
 
 fn expand_block<E>(
     block: QueryBlock<'_, '_>,
-    resolve: &mut ViewLookup<'_, E>,
-    path: &mut Vec<query::codec::Oid>,
+    path: &mut Vec<Oid>,
+    resolve: &mut impl FnMut(&RelationRef<'_>, &[Oid]) -> Result<Option<Box<Query<'static>>>, E>,
 ) -> Result<(), E> {
     use query::RangeTableEntry as Entry;
     for mut entry in std::mem::take(block.relations) {
-        match &mut entry {
+        match entry {
             Entry::Table(table) => {
-                if let Some(mut child) = resolve(table, path)? {
+                entry = if let Some(mut child) = resolve(&table, path)? {
                     path.push(table.id);
-                    expand_block(child.block_mut(), resolve, path)?;
+                    expand_block(child.block_mut(), path, resolve)?;
                     path.pop();
-                    let Entry::Table(table) = entry else { unreachable!() };
-                    entry = Entry::View { table, query: child };
-                }
+                    Entry::View { table, query: child }
+                } else {
+                    Entry::Table(table)
+                };
             }
-            Entry::Derived { query, .. } => expand_block(query.block_mut(), resolve, path)?,
+            Entry::Derived { ref mut query, .. } => expand_block(query.block_mut(), path, resolve)?,
             _ => {}
         }
         block.relations.push(entry);
     }
     for child in block.nested_queries() {
-        expand_block(child.block_mut(), resolve, path)?;
+        expand_block(child.block_mut(), path, resolve)?;
     }
     Ok(())
 }
 
+pub enum ExpansionKind {
+    View,
+    Rule,
+}
+
 pub enum Failure {
     InvalidViewColumn,
-    Recursion,
-    Limit,
+    Recursion(ExpansionKind),
+    Limit(ExpansionKind),
 }
 
 /// Shared rewrite policy. Each invocation owns its expansion budget.
@@ -102,13 +118,13 @@ impl<E> Rewriter<E> {
         Self { fail }
     }
 
-    fn visit<K: PartialEq>(&self, path: &[K], key: &K, visited: &mut usize) -> Result<(), E> {
+    fn visit<K: PartialEq>(&self, kind: ExpansionKind, path: &[K], key: &K, visited: &mut usize) -> Result<(), E> {
         if path.contains(key) {
-            return Err((self.fail)(Failure::Recursion));
+            return Err((self.fail)(Failure::Recursion(kind)));
         }
         *visited += 1;
         if path.len() >= 32 || *visited > 4096 {
-            return Err((self.fail)(Failure::Limit));
+            return Err((self.fail)(Failure::Limit(kind)));
         }
         Ok(())
     }

@@ -142,6 +142,20 @@ fn instead_survives_rename_restart_and_cascade() {
 }
 
 #[test]
+fn view_depth_limit_does_not_affect_the_next_statement() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut s = session(dir.path(), false);
+    run(&mut s, "CREATE TABLE v0(id INT PRIMARY KEY)");
+    run(&mut s, "INSERT INTO v0 VALUES (7)");
+    for i in 1..=32 {
+        run(&mut s, &format!("CREATE VIEW v{i} AS SELECT id FROM v{}", i - 1));
+    }
+    let err = query(&mut s, "SELECT id FROM v32").unwrap_err();
+    assert_eq!(crate::into_diagnostic(err).unwrap().state, sql_error::SqlState::PROGRAM_LIMIT_EXCEEDED);
+    ids(&mut s, "v1", &[7]);
+}
+
+#[test]
 fn existing_view_write_rules_still_route_rows() {
     let dir = tempfile::tempdir().unwrap();
     let mut s = session(dir.path(), false);

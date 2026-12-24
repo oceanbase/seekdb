@@ -21,7 +21,7 @@ mod view;
 pub use expand::{ActionInput, BoundAction, Catalog, Expansion, Source, Target};
 pub use view::{base_field, View};
 
-use super::Rewriter;
+use super::{ExpansionKind, Rewriter};
 use query::{codec::Oid, dml_rule::TARGET, BoundParameter, BoundWrite, DmlRule, Expr, Var, WriteKind};
 
 /// Replace event fields with typed slots local to this action. Repeated
@@ -134,7 +134,7 @@ impl<E, F> Traversal<'_, E, F> {
     {
         let Event { relation, target, kind, rules } = statement;
         let event = (relation, kind);
-        self.rewriter.visit(&self.path, &event, &mut self.visited)?;
+        self.rewriter.visit(ExpansionKind::Rule, &self.path, &event, &mut self.visited)?;
         let start = products.len();
         let mut keep = true;
         let mut exclusions = Vec::new();
@@ -182,7 +182,7 @@ mod tests {
         let commands: Vec<_> = products.iter().map(|p| (p.target, p.can_set_tag)).collect();
         assert_eq!(commands, [(1, true), (2, false), (2, false)]);
         let recursive = REWRITER.write(insert(1, vec![also()]), |_, _, id| Ok(insert(id, vec![also()])));
-        assert!(matches!(recursive, Err(Failure::Recursion)));
+        assert!(matches!(recursive, Err(Failure::Recursion(ExpansionKind::Rule))));
     }
 
     #[test]
@@ -218,7 +218,17 @@ mod tests {
     fn long_acyclic_chains_stop_at_the_budget() {
         let next = |id| DmlRule { condition: None, instead: true, actions: vec![id + 1] };
         let result = REWRITER.write(insert(1, vec![next(1)]), |_, _, id| Ok(insert(id, vec![next(id)])));
-        assert!(matches!(result, Err(Failure::Limit)));
+        assert!(matches!(result, Err(Failure::Limit(ExpansionKind::Rule))));
+    }
+
+    #[test]
+    fn siblings_share_the_statement_budget() {
+        let expand = |count| {
+            let rule = DmlRule { condition: None, instead: false, actions: vec![2; count] };
+            REWRITER.write(insert(1, vec![rule]), |_, _, id| Ok(insert(id, vec![])))
+        };
+        assert_eq!(expand(4095).ok().unwrap().len(), 4096);
+        assert!(matches!(expand(4096), Err(Failure::Limit(ExpansionKind::Rule))));
     }
 
     #[test]

@@ -161,13 +161,24 @@ use write::{prepare_write, ColumnDefault, CompiledWrite, WriteColumn, WriteKind,
 mod tests;
 
 const REWRITER: rewrite::Rewriter<error::Error> = rewrite::Rewriter::new(|failure| {
+    use rewrite::{ExpansionKind, Failure};
     use sql_error::{Diagnostic, SqlState};
     match failure {
-        rewrite::Failure::InvalidViewColumn => return sql_error::unsupported(),
-        rewrite::Failure::Recursion => {
-            Diagnostic::error(SqlState::INVALID_OBJECT_DEFINITION, "infinite recursion detected in rules for relation")
+        Failure::InvalidViewColumn => return sql_error::unsupported(),
+        Failure::Recursion(kind) => {
+            let state = match kind {
+                ExpansionKind::View => SqlState::INVALID_RECURSION,
+                ExpansionKind::Rule => SqlState::INVALID_OBJECT_DEFINITION,
+            };
+            Diagnostic::error(state, "infinite recursion detected in rules for relation")
         }
-        rewrite::Failure::Limit => Diagnostic::error(SqlState::PROGRAM_LIMIT_EXCEEDED, "rule expansion limit exceeded"),
+        Failure::Limit(kind) => {
+            let message = match kind {
+                ExpansionKind::View => "view nesting limit exceeded",
+                ExpansionKind::Rule => "rule expansion limit exceeded",
+            };
+            Diagnostic::error(SqlState::PROGRAM_LIMIT_EXCEEDED, message)
+        }
     }
     .into()
 });
