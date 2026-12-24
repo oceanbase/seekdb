@@ -69,6 +69,9 @@ INSERT INTO low_only VALUES ('low');
 --error 23514
 INSERT INTO low_only VALUES ('high');
 SELECT * FROM low_only;
+CREATE VIEW non_low_jobs AS SELECT id FROM jobs WHERE v IS DISTINCT FROM 'low';
+SELECT * FROM non_low_jobs ORDER BY id;
+DROP VIEW non_low_jobs;
 DROP TABLE low_only;
 DROP VIEW low_jobs;
 DROP TABLE jobs;

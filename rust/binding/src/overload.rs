@@ -643,6 +643,10 @@ pub(crate) fn coerce(
         return record::array(catalog, value, target, element, context);
     }
     if target.is_named_enum() {
+        if let Expr::Parameter(BoundParameter::Prepare { index, sql_type: None }) = &value {
+            catalog.parameter_inference().infer(*index, &target)?;
+            return Ok(Expr::Parameter(BoundParameter::Prepare { index: *index, sql_type: Some(target) }));
+        }
         if value.sql_type().as_ref() == Some(&target) {
             return Ok(value);
         }

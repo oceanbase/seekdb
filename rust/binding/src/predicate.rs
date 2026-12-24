@@ -558,9 +558,18 @@ impl<'sql> PredicateInput<'sql> {
                 } else {
                     (bind!(left), bind!(right))
                 };
-                if let Some(catalog) = parameters.builtins().filter(|_| !row_comparison && *operator != Comparison::NullSafeEq) {
-                    return catalog_comparison(catalog, *operator, left, right)
-                        .map_err(|err| crate::diagnostic::locate(err, *offset)).map(Some);
+                if let Some(catalog) = parameters.builtins().filter(|_| !row_comparison) {
+                    if *operator != Comparison::NullSafeEq {
+                        return catalog_comparison(catalog, *operator, left, right)
+                            .map_err(|err| crate::diagnostic::locate(err, *offset)).map(Some);
+                    }
+                    // DISTINCT uses equality's enum conversions and keeps its own NULL semantics.
+                    if [&left, &right].into_iter().any(|expr| {
+                        expr.try_return_type().is_some_and(|ty| ty.base_type().is_named_enum())
+                    }) {
+                        crate::overload::comparison(catalog, Comparison::Eq, &mut left, &mut right)
+                            .map_err(|err| crate::diagnostic::locate(err, *offset))?;
+                    }
                 }
                 crate::type_rules::explicit_collation([&left, &right])?;
                 let Some(comparison_type) = bind_comparison(&mut left, &mut right) else { return Ok(None) };
