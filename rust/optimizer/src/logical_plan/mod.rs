@@ -15,6 +15,7 @@
 //! Build the relational tree and preserve range identities across query scopes.
 
 mod nodes;
+pub(crate) mod join;
 pub use nodes::{JoinScope, LogicalPlan, RecursiveAnchor, RowLimit, RowProbe, ScalarProbe,
     SubqueryTest, Unsupported, WorkTable};
 pub(crate) mod cte;

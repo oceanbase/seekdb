@@ -1111,7 +1111,8 @@ impl WritePlan {
                 projection.sql_type = Some(column.column_type.sql_type.clone());
             }
         }
-        analyzed.write_input = locator.map(|(columns, inherited)| WriteInput::Key { columns, inherited });
+        analyzed.write_input = locator.map(|(columns, inherited)| WriteInput::Key { columns, inherited })
+            .or_else(|| (key_width > 0).then_some(WriteInput::Projected));
         let output = &mut analyzed.query.projection;
         let projected = output.iter().map(|column| match &column.expression {
             query::Expr::Null => None,

@@ -41,6 +41,10 @@ static OPTIMIZER: std::sync::LazyLock<optimizer::Optimizer> = std::sync::LazyLoc
     optimizer::Optimizer::new(&optimizer::logical_optimizer::FoldIntegerKeys(constant_integer))
 });
 
+static WRITE_OPTIMIZER: std::sync::LazyLock<optimizer::Optimizer> = std::sync::LazyLock::new(|| {
+    optimizer::Optimizer::for_write(&optimizer::logical_optimizer::FoldIntegerKeys(constant_integer))
+});
+
 pub(crate) enum ReadSource<T, V = Table> {
     Base(ReadTable<T>),
     View(V),
@@ -1161,7 +1165,8 @@ pub(crate) fn plan_with_origins<C: ReadCatalog>(
     for source in discarded {
         storage.take_handle(&source)?;
     }
-    let mut optimized = optimizer::optimize(bound, &mut storage, parallel, &OPTIMIZER)?;
+    let rules = if has_write_target { &WRITE_OPTIMIZER } else { &OPTIMIZER };
+    let mut optimized = optimizer::optimize(bound, &mut storage, parallel, rules)?;
     if !storage.tables.is_empty() { return Err(sql_error::unsupported()); }
     optimizer::physical_planner::finish_statement(
         &mut optimized, &mut storage, reject,

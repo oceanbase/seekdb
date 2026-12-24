@@ -53,6 +53,8 @@ fn locator_field(column: &catalog_types::Column) -> Expr {
 /// physical target needs its locator. A view needs every attribute of
 /// OLD, including those omitted by an outer automatically updatable view.
 pub(crate) enum WriteInput {
+    /// The joined source already returns the target primary key.
+    Projected,
     Key { columns: Vec<catalog_types::Column>, inherited: bool },
     View(Table),
 }
@@ -61,6 +63,7 @@ impl WriteInput {
     pub fn project(self, query: &mut query::Query<'_>) -> error::Result<()> {
         let target = query.relations.first_mut().ok_or_else(sql_error::invalid_row)?;
         match self {
+            Self::Projected => {}
             Self::Key { columns, inherited } => {
                 for (i, column) in columns.iter().enumerate() {
                     let key = query.projection.get_mut(i).ok_or_else(sql_error::invalid_row)?;

@@ -19,6 +19,7 @@ mod pair;
 pub mod placement;
 
 use super::{Block, PlanCatalog};
+use crate::logical_plan::join::Spine;
 use crate::{JoinScope, LogicalPlan};
 use query::{ColumnRef, Comparison, Expr, JoinKind, Predicate};
 
@@ -218,50 +219,14 @@ pub(super) fn reorder<C: PlanCatalog>(catalog: &C, block: &mut Block<'_>) -> Res
     Ok(())
 }
 
-/// A left-deep chain of unlocked inner joins over plain scans. Borrowing
-/// keeps the tree intact when the search declines or costs tie.
-struct Spine<'a, 'sql> {
-    tables: Vec<&'a mut query::RelationRef<'sql>>,
-    joins: Vec<&'a mut Vec<Predicate>>,
-}
-
-impl<'a, 'sql> Spine<'a, 'sql> {
-    fn borrow(mut node: &'a mut LogicalPlan<'sql>, n: usize) -> Option<Self> {
-        let mut tables = Vec::with_capacity(n);
-        let mut joins = Vec::with_capacity(n - 1);
-        for slot in (1..n).rev() {
-            let LogicalPlan::Join {
-                left,
-                right,
-                kind: JoinKind::Inner,
-                lock: None,
-                conditions,
-                on_probes,
-            } = node
-            else {
-                return None;
-            };
-            if !on_probes.is_empty() {
-                return None;
-            }
-            tables.push(scan(right, slot)?);
-            joins.push(conditions);
-            node = left;
-        }
-        tables.push(scan(node, 0)?);
-        tables.reverse();
-        joins.reverse();
-        Some(Self { tables, joins })
-    }
-
+impl Spine<'_, '_> {
     fn graph<C: PlanCatalog>(
         &self,
         catalog: &C,
         filters: &[Predicate],
         genetic: bool,
     ) -> Result<Option<Graph>, C::Error> {
-        let tables = &self.tables;
-        let n = tables.len();
+        let n = self.tables.len();
         if filters.len() + self.joins.iter().map(|on| on.len()).sum::<usize>() > n * 4 {
             return Ok(None);
         }
@@ -269,21 +234,22 @@ impl<'a, 'sql> Spine<'a, 'sql> {
             rows: Vec::with_capacity(n),
             edges: vec![vec![]; n],
         };
-        for t in tables {
-            if t.sampling.is_some()
-                || t.snapshot.is_some()
-                || t.index_hints.is_some()
-                || t.partitions.is_some()
-            {
-                return Ok(None);
-            }
+        for leaf in &self.tables {
+            let (table, local) = scan_parts(leaf);
             let Some(rows) = catalog
-                .analyzed_rows(t)?
+                .analyzed_rows(table)?
                 .filter(|n| n.is_finite() && *n >= 0.)
             else {
                 return Ok(None);
             };
-            graph.rows.push(f64::from(rows.max(1.)));
+            let mut rows = f64::from(rows.max(1.));
+            for test in local {
+                let Some(fraction) = selectivity(catalog, table, test, rows)? else {
+                    return Ok(None);
+                };
+                rows = (rows * fraction).max(1.);
+            }
+            graph.rows.push(rows);
         }
         for test in filters
             .iter()
@@ -317,7 +283,7 @@ impl<'a, 'sql> Spine<'a, 'sql> {
                     };
                     let distinct = |i: usize, id| -> Result<f64, C::Error> {
                         Ok(catalog
-                            .estimated_groups(tables[i], id)?
+                            .estimated_groups(scan_parts(self.tables[i]).0, id)?
                             .map(f64::from)
                             .unwrap_or(graph.rows[i].min(200.))
                             .max(1.))
@@ -376,6 +342,22 @@ impl<'a, 'sql> Spine<'a, 'sql> {
             };
             joins[a.relation.0.max(b.relation.0) - 1].push(test);
         }
+        // Each leaf carries its own filters through the permutation.
+        for node in &mut tables {
+            let scan = match &mut **node {
+                LogicalPlan::Filter { input, predicates } => {
+                    for predicate in predicates {
+                        predicate.substitute_columns(&mut remap);
+                    }
+                    input.as_mut()
+                }
+                scan => scan,
+            };
+            let LogicalPlan::Scan { relation, .. } = scan else {
+                unreachable!()
+            };
+            relation.0 = positions[relation.0];
+        }
         // Slots stay fixed. Move the authorized table references and aliases
         // by permutation cycles, without cloning a scan or an expression tree.
         for i in 0..n {
@@ -389,18 +371,65 @@ impl<'a, 'sql> Spine<'a, 'sql> {
     }
 }
 
-fn scan<'a, 'sql>(
-    node: &'a mut LogicalPlan<'sql>,
-    slot: usize,
-) -> Option<&'a mut query::RelationRef<'sql>> {
-    match node {
-        LogicalPlan::Scan {
-            table,
-            relation,
-            lock: None,
-        } if relation.0 == slot => Some(table),
+fn scan_parts<'a, 'sql>(
+    leaf: &'a LogicalPlan<'sql>,
+) -> (&'a query::RelationRef<'sql>, &'a [Predicate]) {
+    let (scan, filters) = match leaf {
+        LogicalPlan::Filter { input, predicates } => (input.as_ref(), predicates.as_slice()),
+        node => (node, &[][..]),
+    };
+    let LogicalPlan::Scan { table, .. } = scan else {
+        unreachable!()
+    };
+    (table, filters)
+}
+
+// Use a measured distinct count for equality. Inequalities without a
+// compatible histogram use the same fallback as the two-input planner.
+fn selectivity<C: PlanCatalog>(
+    catalog: &C,
+    table: &query::RelationRef<'_>,
+    test: &Predicate,
+    rows: f64,
+) -> Result<Option<f64>, C::Error> {
+    let Predicate::Compare {
+        left,
+        right,
+        operator,
+        ..
+    } = test
+    else {
+        return Ok(None);
+    };
+    let (Expr::Column(ColumnRef::Column(var)), Expr::SignedInteger { value, .. }) = (left, right)
+    else {
+        return Ok(None);
+    };
+    let Some(column) = var.catalog_id() else {
+        return Ok(None);
+    };
+    Ok(match crate::access::key_comparison(*operator) {
+        Some(op @ (Comparison::Eq | Comparison::Ne)) => {
+            let distinct = catalog
+                .estimated_groups(table, column.0)?
+                .map(f64::from)
+                .unwrap_or(rows.min(200.))
+                .max(1.);
+            let eq = 1. / distinct;
+            Some(if op == Comparison::Eq { eq } else { 1. - eq })
+        }
+        Some(Comparison::Lt | Comparison::Gt | Comparison::Le | Comparison::Ge) => {
+            let fraction = match operator {
+                query::ComparisonOperator::Catalog(proc) => match proc.operator {
+                    Some(op) => catalog.scalar_selectivity(table, None, op, left, *value)?,
+                    None => None,
+                },
+                _ => None,
+            };
+            Some(fraction.unwrap_or(1.0 / 3.0))
+        }
         _ => None,
-    }
+    })
 }
 
 fn plain_projection(columns: &[query::TargetEntry<'_>], n: usize) -> bool {

@@ -672,6 +672,12 @@ fn join_tree<C: PlanCatalog>(
         inputs.push((*right, kind, conditions, on_probes));
         node = *left;
     }
+    // Restore driver restrictions to the first prefix so its point and
+    // covering paths see the same tests as the logical scan.
+    if let LogicalPlan::Filter { input, predicates } = node {
+        filters.extend(predicates);
+        node = *input;
+    }
     let ordered_extension = base == 0 && parents.is_empty() && !first_row && catalog.sort_enabled()
         && catalog.join_methods().merge && matches!(inputs.first(),
             Some((right, query::JoinKind::Left, _, _)) if sorted_inputs::forwards_join_key(right));
@@ -1126,6 +1132,12 @@ fn join_tree<C: PlanCatalog>(
         let mut subtree = None;
         let singleton_left = kind == query::JoinKind::Left
             && (full_keys::singleton(&root) || matches!(&root, PhysicalNode::Values { rows } if rows.len() == 1));
+        // Keep the table available for index probes and hash key binding.
+        // Wrapping it in a subplan here would hide both access paths.
+        let (right, local_filters) = match right {
+            LogicalPlan::Filter { input, predicates } => (*input, predicates),
+            input => (input, Vec::new()),
+        };
         let mut scan_only = false;
         let mut inner = if matches!(right, LogicalPlan::Join { .. }) {
             let mut columns = Vec::new();
@@ -1181,16 +1193,17 @@ fn join_tree<C: PlanCatalog>(
                 }
             }
             scan_only = singleton_left && !conditions.is_empty() && restrictions.len() == conditions.len();
+            let restrictions = if local_filters.is_empty() { &restrictions } else { &local_filters };
             if preserved_inline {
-                input(right, &restrictions, preceding, parents, catalog, parameters)?
+                input(right, restrictions, preceding, parents, catalog, parameters)?
             } else if external {
                 // The sibling rows are in the same SQL scope, even when
                 // a binary join lives inside another join's right subtree.
                 let mut visible=slots.clone();
                 visible[..base].clone_from_slice(preceding);
-                input(right, &restrictions, &visible, parents, catalog, parameters)?
+                input(right, restrictions, &visible, parents, catalog, parameters)?
             } else {
-                input(right, &restrictions, &slots, parents, catalog, parameters)?
+                input(right, restrictions, &slots, parents, catalog, parameters)?
             }
         };
         if (inject || buffered) && slots.len()==1 {
@@ -1461,6 +1474,14 @@ fn join_tree<C: PlanCatalog>(
                         method = Some(JoinMethod::Merge { keys: vec![(*outer, inner)] });
                     }
                 }
+            }
+        }
+        if !local_filters.is_empty() {
+            if probe.is_some() || index_probe.is_some() {
+                // Probe the physical table directly and recheck on matches.
+                conditions.extend(local_filters);
+            } else {
+                inner = product::filtered_scan::<C>(inner, relation.0, &local_filters, parameters)?;
             }
         }
         // With a filtered driver, a null-only extension adds no probes.

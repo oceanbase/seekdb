@@ -15,10 +15,12 @@
 //! Structural and predicate rewrites over bound plans.
 
 mod predicate;
+mod push_down;
 mod rules;
 mod tree;
 
 pub use predicate::{Phase, Pipeline, PredicateRule};
+pub use push_down::PredicatePushDown;
 pub use rules::{FoldIntegerKeys, PruneRanges};
 pub use tree::{PlanRule, Traversal};
 
@@ -33,6 +35,15 @@ pub struct Optimizer {
 
 impl Optimizer {
     pub fn new(fold: &'static FoldIntegerKeys) -> Self {
+        Self {
+            predicates: Pipeline::new(vec![fold]),
+            plan_rules: vec![&PredicatePushDown, &PruneRanges],
+        }
+    }
+
+    /// Joined updates and deletes depend on the original target row
+    /// identity. Leave their predicate placement to the write planner.
+    pub fn for_write(fold: &'static FoldIntegerKeys) -> Self {
         Self {
             predicates: Pipeline::new(vec![fold]),
             plan_rules: vec![&PruneRanges],
