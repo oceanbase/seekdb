@@ -28,6 +28,10 @@ fn message(rows: &[Row]) -> Vec<u8> {
     if rows.len() == 1 {
         return wire::encode(&rows[0]).unwrap();
     }
+    batch_message(rows)
+}
+
+fn batch_message(rows: &[Row]) -> Vec<u8> {
     let mut batch = wire::Batch::default();
     let mut frame = None;
     let mut send = |batch| {
@@ -126,8 +130,7 @@ fn columnar(rows: &[Row], kinds: &[fb::Kind]) -> (Vec<u8>, usize) {
     b.collapse()
 }
 
-const MODES: usize = 10;
-fn medians(mut call: impl FnMut(usize) -> i64, expected: i64) -> [f64; MODES] {
+fn medians<const MODES: usize>(mut call: impl FnMut(usize) -> i64, expected: i64) -> [f64; MODES] {
     let mut samples = [[0.; 10]; MODES];
     let mut runs = [1; MODES];
     for mode in 0..MODES {
@@ -200,18 +203,41 @@ fn main() {
     let close = instance
         .get_typed_func::<(&[u8],), ()>(&mut store, "end-stream")
         .unwrap();
-    println!(
-        "case,mp_bytes,fb_bytes,col_bytes,mp_ns,fb_owned_ns,fb_view_ns,col_owned_ns,col_view_ns,schema_bytes,stream_bytes,batch_bytes,ipc_owned_ns,ipc_view_ns,reuse_owned_ns,reuse_view_ns,ready_view_ns"
-    );
-    for (name, count, width, size) in [
-        ("pair", 1, 2, 0),
-        ("ints8", 8, 4, 0),
-        ("ints64", 64, 4, 0),
-        ("ints", 256, 4, 0),
-        ("mixed", 64, 100, 32),
-        ("text", 64, 4, 1024),
-        ("blob", 64, 4, 1024),
-    ] {
+    let small = std::env::args_os().nth(2).as_deref() == Some(std::ffi::OsStr::new("--small"));
+    let cases: &[(&str, usize, usize, usize)] = if small {
+        println!("case,rows,mp_bytes,frame_bytes,mp_ns,full_ns,stream_ns,recycle_ns,owned_ns,preencoded_ns,mp_batch_ns,mp_preencoded_ns");
+        &[
+            ("int", 1, 1, 0),
+            ("int", 2, 1, 0),
+            ("int", 4, 1, 0),
+            ("int", 8, 1, 0),
+            ("int", 16, 1, 0),
+            ("int", 32, 1, 0),
+            ("four", 1, 4, 0),
+            ("four", 4, 4, 0),
+            ("four", 8, 4, 0),
+            ("four", 16, 4, 0),
+            ("four", 32, 4, 0),
+            ("binary", 1, 2, 128),
+            ("binary", 4, 2, 128),
+            ("binary", 16, 2, 128),
+            ("binary", 32, 2, 128),
+        ]
+    } else {
+        println!(
+            "case,mp_bytes,fb_bytes,col_bytes,mp_ns,fb_owned_ns,fb_view_ns,col_owned_ns,col_view_ns,schema_bytes,stream_bytes,batch_bytes,ipc_owned_ns,ipc_view_ns,reuse_owned_ns,reuse_view_ns,ready_view_ns"
+        );
+        &[
+            ("pair", 1, 2, 0),
+            ("ints8", 8, 4, 0),
+            ("ints64", 64, 4, 0),
+            ("ints", 256, 4, 0),
+            ("mixed", 64, 100, 32),
+            ("text", 64, 4, 1024),
+            ("blob", 64, 4, 1024),
+        ]
+    };
+    for &(name, count, width, size) in cases {
         let rows: Vec<Row> = (0..count)
             .map(|r| {
                 (0..width)
@@ -268,6 +294,67 @@ fn main() {
         open.call(&mut store, (&header,)).unwrap();
         let frame = arrow_write::next(&mut writer, &batch);
         assert!(full.len() <= 256 * 1024);
+        if small {
+            let expected = rows.iter().map(|r| score(r, width)).sum();
+            let [mp_ns, full_ns, stream_ns, recycle_ns, owned_ns, preencoded_ns, mp_batch_ns, mp_preencoded_ns] =
+                medians(
+                    |mode| {
+                        let buf;
+                        let (data, codec): (&[u8], u32) = match mode {
+                            0 => {
+                                buf = message(&rows);
+                                (&buf, 0)
+                            }
+                            1 => {
+                                buf = arrow_write::standalone(&arrow_write::batch(&rows, &schema));
+                                (&buf, 6)
+                            }
+                            2 => {
+                                buf = arrow_write::next(
+                                    &mut writer,
+                                    &arrow_write::batch(&rows, &schema),
+                                );
+                                (&buf, 8)
+                            }
+                            3 | 4 => {
+                                writer.write(&arrow_write::batch(&rows, &schema)).unwrap();
+                                (writer.get_ref(), if mode == 3 { 8 } else { 7 })
+                            }
+                            // Replay a valid message to isolate the boundary and Guest decoder.
+                            5 => (&frame, 8),
+                            6 => {
+                                buf = batch_message(&rows);
+                                (&buf, 0)
+                            }
+                            7 => (&mp, 0),
+                            _ => unreachable!(),
+                        };
+                        let sum = consume
+                            .call(
+                                &mut store,
+                                (data, codec, count == 1 && mode != 6, width as u32),
+                            )
+                            .unwrap()
+                            .0;
+                        if matches!(mode, 3 | 4) {
+                            writer.get_mut().clear();
+                        }
+                        sum
+                    },
+                    expected,
+                );
+            println!(
+                "{name},{count},{},{},{mp_ns:.1},{full_ns:.1},{stream_ns:.1},{recycle_ns:.1},\
+                 {owned_ns:.1},{preencoded_ns:.1},{mp_batch_ns:.1},{mp_preencoded_ns:.1}",
+                mp.len(),
+                frame.len()
+            );
+            close
+                .call(&mut store, (&writer.into_inner().unwrap(),))
+                .unwrap();
+            continue;
+        }
+
         assert_eq!(full.len(), header.len() + frame.len() + 8);
         // Send the first batch after the schema before timing steady state.
         assert_eq!(
