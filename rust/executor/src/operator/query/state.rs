@@ -271,6 +271,9 @@ impl<
         let Some(mut root) = root else {
             return instantiate_scoped(node, inputs, reader, control, eval, memory, run);
         };
+        // The bound accumulated while descending the prefix belongs only to
+        // its scoped input. Lateral and scalar subplans have their own limits.
+        ctx.control = control.with_sort_bound(None);
         let mut measurements = control.metrics.map(Measurements::new);
         if let Some(input) = tail {
             instantiate_scoped(
