@@ -125,7 +125,7 @@ fn layout<'a>(
 pub struct CreateAs<'sql> {
     pub(crate) target: TableReference<'sql>,
     pub(crate) explain: Option<parser::query::PgExplainOptions>,
-    pub(crate) if_not_exists: bool,
+    if_not_exists: bool,
     query: QuerySource<'sql>,
     aliases: &'sql [parser::Node],
     data: bool,
@@ -194,7 +194,7 @@ impl<'sql> CreateAs<'sql> {
         access: &A,
         ddl: &Ddl<'_, impl catalog_storage::SchemaChange>,
         notices: &mut Notices,
-    ) -> error::Result<Outcome<A::Output>> {
+    ) -> error::Result<(Outcome<A::Output>, Option<catalog::Oid>)> {
         let resolver = access.resolver()?;
         let target = table_name(self.target)?;
         // A plain EXPLAIN can be the session's first reference to pg_temp.
@@ -206,7 +206,7 @@ impl<'sql> CreateAs<'sql> {
         };
         let skipped = |notices: &mut Notices, planned| {
             crate::notices::relation_exists(name.table, self.if_not_exists, notices)?;
-            Ok(Outcome::Skipped { explain: self.explain, planned })
+            Ok((Outcome::Skipped { explain: self.explain, planned }, None))
         };
         // A normal SELECT must still be analyzed when the target exists.
         // EXECUTE and EXPLAIN skip before resolving the prepared statement or source.
@@ -228,21 +228,21 @@ impl<'sql> CreateAs<'sql> {
         // Freeze the source's EXPLAIN labels before publishing any target.
         let execute = plan.execution()?;
         if self.plan_only() {
-            return execute(None).map(Outcome::Query);
+            return execute(None).map(|output| (Outcome::Query(output), None));
         }
         let destination = self.data.then_some(Destination { name, restricted: definition.is_some() });
         let result = ddl.storage.with_savepoint(|| {
-            ddl.create_table(name, catalog::TableDefinition { unlogged, options, ..(&schema).into() })?;
+            let oid = ddl.create_table(name, catalog::TableDefinition { unlogged, options, ..(&schema).into() })?;
             if let Some(definition) = definition {
                 ddl.materialize_view(name, definition, self.data)?;
             }
-            execute(destination)
+            Ok((Outcome::Query(execute(destination)?), Some(oid)))
         });
         match result {
             Err(error) if matches!(error.downcast_ref(), Some(catalog::Error::TableExists)) => {
                 skipped(notices, true)
             }
-            other => other.map(Outcome::Query),
+            other => other,
         }
     }
 }

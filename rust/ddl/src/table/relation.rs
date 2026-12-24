@@ -34,7 +34,7 @@ impl<S: catalog_storage::SchemaChange> Ddl<'_, S> {
         &self,
         name: impl Into<TableName<'n>>,
         definition: impl Into<catalog::TableDefinition<'d>>,
-    ) -> error::Result<()> {
+    ) -> error::Result<catalog::Oid> {
         self.define_table(CreateTable {
             name: name.into(),
             definition: definition.into(),
@@ -104,11 +104,10 @@ impl<S: catalog_storage::SchemaChange> Ddl<'_, S> {
         })
     }
 
-    pub(crate) fn define_table(&self, create: CreateTable<'_>) -> error::Result<()> {
+    pub(crate) fn define_table(&self, create: CreateTable<'_>) -> error::Result<catalog::Oid> {
         self.execute(|catalog| {
             catalog.require_vacant_table(create.name)?;
-            self.stage_new_table(catalog, create, None)?;
-            Ok(())
+            self.stage_new_table(catalog, create, None).map(|(oid, _)| oid)
         })
     }
 
@@ -119,14 +118,14 @@ impl<S: catalog_storage::SchemaChange> Ddl<'_, S> {
         mut catalog: catalog::CatalogEdit<'_>,
         create: CreateTable<'_>,
         membership: Option<(&catalog::PartitionEdit, &catalog::partition::Bound)>,
-    ) -> error::Result<Vec<String>> {
+    ) -> error::Result<(catalog::Oid, Vec<String>)> {
         let CreateTable { name, definition, partition, expressions } = create;
         catalog.reserve_constraints(
             expressions.checks.iter().filter_map(crate::CheckChange::explicit_name),
         );
         let schema = definition.schema;
         let parent = partition.is_some();
-        if let Some(key) = partition {
+        let oid = if let Some(key) = partition {
             if definition.unlogged {
                 return Err(catalog::Error::UnsupportedConstraint.into());
             }
@@ -142,6 +141,7 @@ impl<S: catalog_storage::SchemaChange> Ddl<'_, S> {
                 Ok(catalog.stage_partition_key(&table, schema, key.strategy, keys)?)
             })?;
             self.populate_indexes(self.stage_partition_keys(name, definition.indexes)?)?;
+            table.id
         } else {
             let roots = catalog.new_relations(1 + definition.indexes.len())?;
             let tablets = roots.iter().map(catalog::NewRelation::tablet).collect::<Vec<_>>();
@@ -153,7 +153,8 @@ impl<S: catalog_storage::SchemaChange> Ddl<'_, S> {
                 catalog.stage_create_table(name, definition, &roots)?;
             }
             self.create_identities(name, schema)?;
-        }
+            roots[0].oid()
+        };
 
         let mut merged = Vec::new();
         let inherited = membership.map(|(owner, _)| owner).filter(|owner| {
@@ -177,7 +178,7 @@ impl<S: catalog_storage::SchemaChange> Ddl<'_, S> {
                 self.stage_checks(&table, expressions.checks, false, &mut Vec::new(), &mut merged)?;
             }
         }
-        Ok(merged)
+        Ok((oid, merged))
     }
 
     pub(crate) fn create_identities(

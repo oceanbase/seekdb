@@ -26,7 +26,7 @@ pub fn create_table(
     name: &str,
     columns: &VersionedColumns,
 ) -> error::Result<()> {
-    ddl.create_table(name, columns)
+    ddl.create_table(name, columns).map(|_| ())
 }
 
 pub fn drop_table(ddl: &Ddl<'_, impl SchemaChange>, name: &str) -> error::Result<()> {

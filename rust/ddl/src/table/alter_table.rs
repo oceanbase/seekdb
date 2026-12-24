@@ -227,7 +227,7 @@ pub(crate) fn execute(
                     }
                 },
                 notices,
-            );
+            ).map(|_| ());
         }
         [Cmd::Column(ColumnChange::Rename(from, to))] => {
             crate::types::check_column_name(to)?;

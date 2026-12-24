@@ -197,6 +197,10 @@ pub struct NewRelation {
 }
 
 impl NewRelation {
+    pub fn oid(&self) -> Oid {
+        self.oid
+    }
+
     pub fn tablet(&self) -> TabletId {
         self.tablet
     }

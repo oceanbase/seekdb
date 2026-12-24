@@ -44,14 +44,14 @@ pub(crate) fn create_table<'sql>(
     table: CreateTable<'sql>,
     notices: &mut Notices,
     references: Option<&mut Vec<crate::table::definition::ForeignKey<'sql>>>,
-) -> error::Result<()> {
+) -> error::Result<Option<catalog::Oid>> {
     let snapshot = ddl.storage.view()?;
     let resolver = ddl.catalog.resolver(snapshot.as_ref()).with_search_path(ddl.path);
     let name = resolver.creation_target(binding::declaration::table_name(table.target)?)?;
     // Only the creation namespace matters. Concurrent creators arbitrate
     // through unique catalog keys.
     if table.if_not_exists && resolver.relation(name)?.is_some() {
-        return relation_exists(name.table, true, notices);
+        return relation_exists(name.table, true, notices).map(|_| None);
     }
     let (mut parents, mut copies) = inheritance::expand(ddl, resolver, &table, notices)?;
     let mut columns = crate::table::definition::TableElements::bind_expanded(
@@ -187,7 +187,7 @@ pub(crate) fn create_table<'sql>(
         for copy in parents.copies.iter().chain(&copies) {
             ddl.copy_expressions(copy, &mut expressions);
         }
-        ddl.define_table(crate::CreateTable { name, definition, partition, expressions })?;
+        let oid = ddl.define_table(crate::CreateTable { name, definition, partition, expressions })?;
         for copy in &copies {
             ddl.finish_copy(name, copy).map_err(|err| {
                 if matches!(err.downcast_ref(), Some(catalog::Error::MultiplePrimaryKeys)) {
@@ -213,20 +213,20 @@ pub(crate) fn create_table<'sql>(
         }
         if let Some(references) = references {
             references.extend(columns.foreign_keys);
-            Ok(())
         } else {
-            ddl.add_foreign_keys(name, columns.foreign_keys)
+            ddl.add_foreign_keys(name, columns.foreign_keys)?;
         }
+        Ok(oid)
     };
     match ddl.storage.with_savepoint(create) {
         Err(e) if matches!(e.downcast_ref(), Some(catalog::Error::TableExists)) => {
-            relation_exists(name.table, table.if_not_exists, notices)
+            relation_exists(name.table, table.if_not_exists, notices).map(|_| None)
         }
-        Ok(()) => {
+        Ok(oid) => {
             crate::notices::merged_constraints(notices, merged);
-            Ok(())
+            Ok(Some(oid))
         }
-        other => other,
+        Err(error) => Err(error),
     }
 }
 

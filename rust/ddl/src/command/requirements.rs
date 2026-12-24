@@ -193,14 +193,4 @@ impl<'sql> Command<'sql> {
         };
         !self.plan_only() && target.is_some_and(|target| target.schema == Some(b"pg_temp"))
     }
-
-    pub(super) fn on_commit(&self) -> Option<(TableReference<'sql>, bool, parser::OnCommit)> {
-        use Operation::*;
-        match &self.0 {
-            CreateTable(table) => Some((table.target, table.if_not_exists, table.on_commit)),
-            CreateAs(command) => Some((command.target, command.if_not_exists, command.on_commit())),
-            CreatePartition { target, on_commit, .. } => Some((*target, false, *on_commit)),
-            _ => None,
-        }
-    }
 }

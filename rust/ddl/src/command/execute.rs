@@ -37,26 +37,12 @@ impl<'sql> Command<'sql> {
         R: Effects + Routines + Execution,
     {
         use Operation::*;
-        let plan_only = self.plan_only();
-        let action = self.on_commit();
-        let lookup = |target| -> error::Result<Option<catalog::Oid>> {
-            let snapshot = ddl.storage.view()?;
-            let resolver = ddl.catalog.resolver(snapshot.as_ref()).with_search_path(ddl.path);
-            Ok(resolver.relation(table_name(target)?)?.map(|table| table.oid()))
-        };
-        let mut register = None;
-        if let Some((target, if_not_exists, action @ (parser::OnCommit::Drop | parser::OnCommit::DeleteRows))) =
-            action
-        {
-            if !if_not_exists || lookup(target)?.is_none() {
-                register = Some((target, action));
+        // Only a successfully staged table has an OID. Never resolve a skipped
+        // target by name or register a plan-only EXPLAIN for commit processing.
+        let register = |runtime: &mut R, created, action| {
+            if let (Some(oid), parser::OnCommit::Drop | parser::OnCommit::DeleteRows) = (created, action) {
+                runtime.on_commit(oid, action);
             }
-        }
-        let register_action = |runtime: &mut R| -> error::Result<()> {
-            if let Some((target, action)) = register {
-                runtime.on_commit(lookup(target)?.ok_or_else(sql_error::invalid_row)?, action);
-            }
-            Ok(())
         };
         let tag = match self.0 {
             Statistics(command) => {
@@ -102,19 +88,18 @@ impl<'sql> Command<'sql> {
                 "REFRESH MATERIALIZED VIEW"
             }
             CreateAs(command) => {
-                let result = command.execute(&runtime.access()?, ddl, notices)?;
-                if !plan_only && matches!(&result, Outcome::Query(_)) {
-                    register_action(runtime)?;
-                }
-                return Ok(result);
+                let action = command.on_commit();
+                let (outcome, created) = command.execute(&runtime.access()?, ddl, notices)?;
+                register(runtime, created, action);
+                return Ok(outcome);
             }
-            CreatePartition { on_commit: _, storage, partition, options, unlogged, target, parent, bound } => {
-                partition::execute(
+            CreatePartition { on_commit, storage, partition, options, unlogged, target, parent, bound } => {
+                let created = partition::execute(
                     ddl, runtime, ddl.lookup_name(parent)?, table_name(target)?,
                     partition::Action::Create { bound, unlogged, options, partition, storage: &storage },
                     notices,
                 )?;
-                register_action(runtime)?;
+                register(runtime, created, on_commit);
                 "CREATE TABLE"
             }
             Support(syntax) => ddl.resolve(|resolver| {
@@ -226,8 +211,9 @@ impl<'sql> Command<'sql> {
                 "CREATE TABLE"
             }
             CreateTable(table) => {
-                table::create_table(runtime, ddl, table, notices, None)?;
-                register_action(runtime)?;
+                let action = table.on_commit;
+                let created = table::create_table(runtime, ddl, table, notices, None)?;
+                register(runtime, created, action);
                 "CREATE TABLE"
             }
             ClusterTable(table, index) => {

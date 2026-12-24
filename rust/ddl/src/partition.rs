@@ -220,7 +220,7 @@ pub(crate) fn execute(
     target: TableName<'_>,
     action: Action<'_>,
     notices: &mut Notices,
-) -> error::Result<()> {
+) -> error::Result<Option<catalog::Oid>> {
     let access = runtime.access()?;
     let resolver = access.resolver()?;
     let target = match action {
@@ -232,7 +232,7 @@ pub(crate) fn execute(
             (bound, Some((unlogged, options, partition, storage)))
         }
         Action::Attach(node) => (node, None),
-        Action::Detach => return ddl.alter_partition(parent, target, |_| Ok(None)),
+        Action::Detach => return ddl.alter_partition(parent, target, |_| Ok(None)).map(|_| None),
     };
     let bind = |map: &PartitionMap| {
         bind_bound(node, map, target.table, |item, i| {
@@ -258,17 +258,18 @@ pub(crate) fn execute(
             bound.partition = prepare_key(runtime, target, unlogged, partition)?;
             Ok(bound)
         })
-        .and_then(|merged| {
+        .and_then(|(oid, merged)| {
             crate::notices::merged_constraints(notices, merged);
             let keys = options
                 .iter()
                 .filter_map(Node::foreign_key)
                 .map(|key| crate::table::definition::ForeignKey { inline: None, key })
                 .collect();
-            ddl.add_foreign_keys(target, keys)
+            ddl.add_foreign_keys(target, keys)?;
+            Ok(Some(oid))
         })
     } else {
-        ddl.alter_partition(parent, target, |map| bind(map).map(Some))
+        ddl.alter_partition(parent, target, |map| bind(map).map(Some)).map(|_| None)
     };
     result.map_err(|error| diagnostic::partition(error, resolver, target.table, node))
 }

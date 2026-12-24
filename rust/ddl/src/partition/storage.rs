@@ -43,7 +43,7 @@ impl<S: catalog_storage::SchemaChange> Ddl<'_, S> {
         options: &[catalog::RelationOption<'_>],
         bind: impl FnOnce(&catalog::partition::PartitionMap) -> error::Result<Bound>,
         configure: impl FnOnce(&mut VersionedColumns, &VersionedColumns) -> error::Result<PartitionOptions<'a>>,
-    ) -> error::Result<Vec<String>> {
+    ) -> error::Result<(catalog::Oid, Vec<String>)> {
         self.execute(|catalog| {
             let edit = catalog.lock_parent(parent)?;
             self.check_inactive(edit.columns().oid(), parent.table, "CREATE TABLE .. PARTITION OF")?;
@@ -91,10 +91,10 @@ impl<S: catalog_storage::SchemaChange> Ddl<'_, S> {
                 partition,
                 expressions: crate::TableExpressions { checks, generated },
             };
-            let merged = self.stage_new_table(catalog, create, Some((&edit, &bound)))?;
+            let created = self.stage_new_table(catalog, create, Some((&edit, &bound)))?;
             self.inherit_indexes(name)?;
             self.with_catalog(|catalog| Ok(catalog.inherit_triggers(edit.columns().oid(), name)?))?;
-            Ok(merged)
+            Ok(created)
         })
     }
 
