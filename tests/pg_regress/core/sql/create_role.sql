@@ -5,6 +5,20 @@ GRANT CREATE ON DATABASE regression TO regress_role_admin WITH GRANT OPTION;
 CREATE ROLE regress_role_limited_admin CREATEROLE;
 CREATE ROLE regress_role_normal;
 
+-- ADMIN OPTION alone cannot overwrite another role's shared comment.
+COMMENT ON ROLE regress_role_normal IS 'original';
+CREATE ROLE regress_comment_admin NOCREATEROLE;
+GRANT regress_role_normal TO regress_comment_admin WITH ADMIN OPTION;
+SET ROLE regress_comment_admin;
+COMMENT ON ROLE regress_role_normal IS 'unexpected';
+RESET ROLE;
+SELECT shobj_description('regress_role_normal'::regrole, 'pg_authid') AS preserved;
+DROP ROLE regress_comment_admin;
+COMMENT ON ROLE regress_role_normal IS NULL;
+SET ROLE regress_role_limited_admin;
+COMMENT ON ROLE regress_role_super IS 'unexpected';
+RESET ROLE;
+
 -- fail, CREATEROLE user can't give away role attributes without having them
 SET SESSION AUTHORIZATION regress_role_limited_admin;
 CREATE ROLE regress_nosuch_superuser SUPERUSER;

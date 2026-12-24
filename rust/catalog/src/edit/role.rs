@@ -17,6 +17,12 @@ use super::membership::MembershipWrites;
 
 pub(super) const SUPERUSER: Oid = Oid(10);
 
+pub(super) enum MissingRolePrivilege {
+    Superuser,
+    CreateRole,
+    Admin,
+}
+
 impl Role {
     pub(crate) fn new(oid: Oid, name: &str, options: RoleOptions) -> Self {
         Self {
@@ -67,18 +73,27 @@ impl Reader<'_> {
         Ok(())
     }
 
-    fn check_role_admin(self, actor: Oid, target: &Role, verb: &str) -> Result<(), Error> {
-        if self.superuser(actor)? {
-            return Ok(());
-        }
-        let detail = if target.rolsuper != 0 {
-            format!("Only roles with the SUPERUSER attribute may {verb} roles with the SUPERUSER attribute.")
-        } else if self.require::<Role>(actor)?.rolcreaterole == 0
-            || !self.role_privilege(actor, target.oid, "MEMBER WITH ADMIN OPTION")?
-        {
-            format!(r#"Only roles with the CREATEROLE attribute and the ADMIN option on role "{}" may {verb} this role."#, target.rolname)
+    pub(super) fn missing_role_privilege(self, actor: Oid, target: &Role) -> Result<Option<MissingRolePrivilege>, Error> {
+        Ok(if self.superuser(actor)? {
+            None
+        } else if target.rolsuper != 0 {
+            Some(MissingRolePrivilege::Superuser)
+        } else if self.require::<Role>(actor)?.rolcreaterole == 0 {
+            Some(MissingRolePrivilege::CreateRole)
+        } else if !self.role_privilege(actor, target.oid, "MEMBER WITH ADMIN OPTION")? {
+            Some(MissingRolePrivilege::Admin)
         } else {
-            return Ok(());
+            None
+        })
+    }
+
+    fn check_role_admin(self, actor: Oid, target: &Role, verb: &str) -> Result<(), Error> {
+        let detail = match self.missing_role_privilege(actor, target)? {
+            None => return Ok(()),
+            Some(MissingRolePrivilege::Superuser) =>
+                format!("Only roles with the SUPERUSER attribute may {verb} roles with the SUPERUSER attribute."),
+            Some(MissingRolePrivilege::CreateRole | MissingRolePrivilege::Admin) =>
+                format!(r#"Only roles with the CREATEROLE attribute and the ADMIN option on role "{}" may {verb} this role."#, target.rolname),
         };
         Err(Error::RolePermission(format!("{verb} role"), detail))
     }

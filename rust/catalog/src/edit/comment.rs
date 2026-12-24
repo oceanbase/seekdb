@@ -21,8 +21,15 @@ impl ClusterEdit<'_> {
         let w = self.shared();
         let oid = w.read.role_id(name)?;
         self.lock_role(oid, catalog_storage::ObjectLockMode::ShareUpdateExclusive)?;
-        if !w.read.role_privilege(actor, oid, "MEMBER WITH ADMIN OPTION")? {
-            return Err(Error::RoleCommentDenied(name.into()));
+        use super::role::MissingRolePrivilege;
+        let target = w.read.require::<Role>(oid)?;
+        if let Some(missing) = w.read.missing_role_privilege(actor, &target)? {
+            let detail = match missing {
+                MissingRolePrivilege::Superuser => "The current user must have the SUPERUSER attribute.".into(),
+                MissingRolePrivilege::CreateRole => "The current user must have the CREATEROLE attribute.".into(),
+                MissingRolePrivilege::Admin => format!(r#"The current user must have the ADMIN option on role "{name}"."#),
+            };
+            return Err(Error::RoleCommentDenied(detail));
         }
         w.set_role_comment(oid, text)
     }
