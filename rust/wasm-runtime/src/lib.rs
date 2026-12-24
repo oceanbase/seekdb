@@ -102,12 +102,12 @@ impl Runtime {
         let function = instance
             .get_func(&mut store, export)
             .context("missing component export")?;
-        let params = function.params(&store);
+        let signature = function.ty(&store);
         let expected = if boolean { Type::Bool } else { Type::Float64 };
         ensure!(
-            params.len() == arity
-                && params.iter().all(|(_, t)| *t == Type::Float64)
-                && *function.results(&store) == [expected],
+            signature.params().len() == arity
+                && signature.params().all(|(_, t)| t == Type::Float64)
+                && signature.results().eq([expected]),
             "component signature mismatch for {export}"
         );
         Ok(Execution {
@@ -128,7 +128,6 @@ impl Execution {
         let mut result = [Val::Bool(false)];
         self.function
             .call(&mut self.store, &self.inputs, &mut result)?;
-        self.function.post_return(&mut self.store)?;
         match result[0] {
             Val::Float64(value) => Ok(Output::Double(value)),
             Val::Bool(value) => Ok(Output::Boolean(value)),
