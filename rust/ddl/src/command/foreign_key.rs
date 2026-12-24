@@ -12,40 +12,31 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use super::{Ddl, Session};
-use ::ddl::command::definition::ForeignKey;
+use crate::Ddl;
+use crate::command::definition::ForeignKey;
 use catalog::{ForeignKeySpec, ReferenceAction, TableName};
 
 fn text(bytes: &[u8]) -> error::Result<&str> {
     std::str::from_utf8(bytes).map_err(|_| sql_error::syntax())
 }
 
-impl Session {
-    pub(super) fn add_foreign_keys(
-        &self,
-        ddl: &Ddl<'_>,
-        child: TableName<'_>,
-        keys: Vec<ForeignKey<'_>>,
-    ) -> error::Result<()> {
+impl<S: catalog_storage::SchemaChange> Ddl<'_, S> {
+    pub fn add_foreign_keys(&self, child: TableName<'_>, keys: Vec<ForeignKey<'_>>) -> error::Result<()> {
         if keys.is_empty() {
             return Ok(());
         }
-        let snapshot = self.instance.engine().catalog_snapshot(ddl.storage().transaction())?;
-        let resolver = self
-            .instance
-            .catalog()?
-            .resolver(&snapshot)
-            .with_search_path(self.search_path());
+        let snapshot = self.storage.view()?;
+        let resolver = self.catalog.resolver(snapshot.as_ref()).with_search_path(self.path);
         for key in keys {
-            ddl.add_foreign_key(child, bind(resolver, &key)?)?;
+            self.add_foreign_key(child, bind(resolver, &key)?)?;
         }
         Ok(())
     }
 }
 
-pub(super) use ::ddl::command::definition::key_timing as timing;
+pub use crate::command::definition::key_timing as timing;
 
-pub(super) fn bind<'a>(
+pub fn bind<'a>(
     resolver: catalog::Resolver<'_, 'a>,
     ForeignKey { inline, key }: &ForeignKey<'a>,
 ) -> error::Result<ForeignKeySpec<'a>> {

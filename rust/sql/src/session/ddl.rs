@@ -57,18 +57,16 @@ mod column_changes;
 mod composite;
 mod runtime;
 mod create;
-mod statistics;
+use ::ddl::command::foreign_key;
 mod schema;
 mod partition;
 mod create_as;
 mod checks;
-mod foreign_key;
 mod routine;
 mod sql_body;
 mod restricted;
 mod extension;
 mod rule;
-mod trigger;
 mod language;
 mod sql_source;
 use ::ddl::command::opclass;
@@ -291,6 +289,7 @@ impl Session {
         }
 
         let env = Environment {
+            superuser: self.execution_settings().superuser(),
             current_user: self.execution_settings().current_user(),
             session_user: self.settings.session_user(),
             session_role: catalog::Oid(self.settings.session_role()),

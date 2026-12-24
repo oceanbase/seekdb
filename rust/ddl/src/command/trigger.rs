@@ -13,14 +13,13 @@
 // limitations under the License.
 
 //! CREATE, ALTER and DROP TRIGGER.
-use super::{Ddl, Notices, Session};
-use crate::rows::table_name;
+use super::{Ddl, Notices, execute::Routines, table_name};
 use catalog::{Resolver, TableName};
 use parser::{StatementTrigger, TableNameSyntax};
 use sql_error::{Diagnostic, SqlState};
 
 fn object(syntax: TableNameSyntax<'_>) -> error::Result<TableName<'_>> {
-    table_name(crate::TableReference {
+    table_name(parser::TableReference {
         name: syntax.table.as_text(),
         schema: syntax.schema.map(parser::Node::as_text),
     })
@@ -108,8 +107,9 @@ fn validate_target<'a>(
 }
 
 pub(super) fn execute(
-    session: &Session,
-    ddl: &Ddl<'_>,
+    runtime: &impl Routines,
+    superuser: bool,
+    ddl: &Ddl<'_, impl catalog_storage::SchemaChange>,
     resolver: Resolver<'_, '_>,
     syntax: StatementTrigger<'_>,
     notices: &mut Notices,
@@ -124,12 +124,11 @@ pub(super) fn execute(
             let target = resolver.creation_target(object(name)?)?;
             let program = match body {
                 parser::TriggerBody::Block { language, source } => {
-                    session.instance.languages.resolve(resolver, language)?
-                        .validate(sql_spi::Validation::Trigger(source))?;
+                    runtime.validate_trigger(resolver, language, source)?;
                     catalog::TriggerProgram::Block(text(source)?.into())
                 }
                 parser::TriggerBody::Native { library, symbol } => {
-                    if !session.execution_settings().superuser() {
+                    if !superuser {
                         return Err(Diagnostic::error(SqlState::INSUFFICIENT_PRIVILEGE,
                             "permission denied for language c").into());
                     }
@@ -138,7 +137,7 @@ pub(super) fn execute(
                         None | Some(b"-") => target.table,
                         Some(value) => text(value)?,
                     };
-                    session.validate_native_trigger(ddl.storage().transaction(), library, symbol)?;
+                    runtime.validate_native_trigger(library, symbol)?;
                     catalog::TriggerProgram::Native { library: library.into(), symbol: symbol.into() }
                 }
             };
@@ -171,7 +170,7 @@ pub(super) fn execute(
                 let linked = constraint.from.map(|source| {
                     let name = object(source)?;
                     let relation = resolver.relation(name)?
-                        .ok_or_else(|| crate::diagnostic::missing_relation(name.table))?;
+                        .ok_or_else(|| sql_error::missing_relation(name.table))?;
                     Ok::<_, error::Error>(relation.name())
                 }).transpose()?;
                 (Some(constraint.timing), linked)
@@ -246,14 +245,12 @@ pub(super) fn execute(
                 }
             }
             let condition = condition.map(|(_, expr)| {
-                let lookup = binding::state::Binder::simple(resolver);
-                let context = session.compile_settings().binding(target.name().schema.as_bytes(), false);
-                binding::bind_trigger_condition(expr, input, context, &lookup)
+                runtime.bind_trigger_condition(resolver, target.name().schema, expr, input)
             }).transpose()?;
             ddl.create_trigger(target.name(), text(name)?, &catalog::TriggerDefinition {
                 function: oid, linked, event, arguments: &arguments, old_table, new_table, columns: &columns,
                 condition: condition.as_ref(),
-                replace, timing: timing.map(::ddl::command::definition::key_timing),
+                replace, timing: timing.map(crate::command::definition::key_timing),
             })?;
             Ok("CREATE TRIGGER")
         }

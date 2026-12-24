@@ -303,7 +303,7 @@ impl Session {
                     super::merged_constraints(notices, merged);
                     let keys = options.iter().filter_map(Node::foreign_key)
                         .map(|key| ::ddl::command::definition::ForeignKey { inline: None, key }).collect();
-                    self.add_foreign_keys(ddl, target, keys)
+                    ddl.add_foreign_keys(target, keys)
                 })
             } else {
                 ddl.alter_partition(parent, target, |map| bind(map).map(Some))

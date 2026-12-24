@@ -39,6 +39,16 @@ impl Effects for Runtime<'_, '_> {
 }
 
 impl Expressions for Runtime<'_, '_> {
+    fn validate_default(&self, value: &query::Expr, ty: &sql_types::SqlType, literal: bool) -> error::Result<()> {
+        let program = codegen::default_assignment(value, ty.clone()).map_err(|_| sql_error::unsupported())?;
+        if literal {
+            program.evaluate(&[])?;
+        }
+        Ok(())
+    }
+    fn bind_domain_predicate(&self, name: catalog::TableName<'_>, resolver: catalog::Resolver<'_, '_>, ty: &sql_types::SqlType, expression: &Node) -> error::Result<query::Expr> {
+        self.session.bind_domain_predicate(name, resolver, ty, expression)
+    }
     fn validate_input(&self, value: String, ty: sql_types::Oid) -> error::Result<()> {
         crate::postgres_input(value, ty, -1).map(drop)
     }
@@ -56,8 +66,18 @@ impl Expressions for Runtime<'_, '_> {
     }
 }
 
-impl<'sql> Queries<crate::QuerySource<'sql>> for Runtime<'_, '_> {
+impl<'sql> Queries<'sql, crate::QuerySource<'sql>> for Runtime<'_, '_> {
     type Output = super::super::Reply;
+    fn query_source(&self, node: &'sql Node, source: &'sql [u8]) -> crate::QuerySource<'sql> {
+        crate::QuerySource { node, source, settings: self.session.compile_settings() }
+    }
+    fn nested(&mut self, command: crate::DdlStatement<'sql>, notices: &mut Notices) -> error::Result<()> {
+        let tx = self.ddl.storage().transaction();
+        let notice = |message| self.session.function_notice(message);
+        let context = self.session.ddl_context(tx)?.with_notice(&notice);
+        self.session.stage_utility(&context, command, notices, &mut None, self.pending, &[])?;
+        Ok(())
+    }
     fn policy_query<'a>(&self, resolver: catalog::Resolver<'_, '_>, node: &'a Node, source: &'a [u8]) -> error::Result<query::Query<'a>> {
         let input = crate::QuerySource { node, source, settings: self.session.compile_settings() };
         let access = self.session.access_for(Some(self.ddl.storage().transaction()), None)?;
@@ -78,6 +98,17 @@ impl<'sql> Queries<crate::QuerySource<'sql>> for Runtime<'_, '_> {
 }
 
 impl Routines for Runtime<'_, '_> {
+    fn bind_trigger_condition(&self, resolver: catalog::Resolver<'_, '_>, schema: &str, expr: &Node, input: Option<(catalog_types::Table, &[u8])>) -> error::Result<query::Expr> {
+        let lookup = binding::state::Binder::simple(resolver);
+        let context = self.session.compile_settings().binding(schema.as_bytes(), false);
+        binding::bind_trigger_condition(expr, input, context, &lookup)
+    }
+    fn validate_native_trigger(&self, library: &str, symbol: &str) -> error::Result<()> {
+        self.session.validate_native_trigger(self.ddl.storage().transaction(), library, symbol)
+    }
+    fn validate_trigger(&self, resolver: catalog::Resolver<'_, '_>, language: &[u8], source: &[u8]) -> error::Result<()> {
+        self.session.instance.languages.resolve(resolver, language)?.validate(sql_spi::Validation::Trigger(source))
+    }
     fn run_inline(&mut self, language: Option<&[u8]>, source: &[u8], span: parser::Span, notices: &mut Notices) -> error::Result<()> {
         let attempt = super::super::AttemptSettings::from(self.settings.take());
         let result = self.session.run_inline(self.ddl, language, source, notices, &attempt, self.pending);
@@ -86,9 +117,6 @@ impl Routines for Runtime<'_, '_> {
     }
     fn call_procedure(&self, name: parser::TableNameSyntax<'_>, args: &[Node], notices: &mut Notices) -> error::Result<()> {
         self.session.call_procedure(name, args, notices)
-    }
-    fn trigger(&self, resolver: catalog::Resolver<'_, '_>, syntax: parser::StatementTrigger<'_>, notices: &mut Notices) -> error::Result<&'static str> {
-        super::trigger::execute(self.session, self.ddl, resolver, syntax, notices)
     }
     fn function_ddl(&self, resolver: catalog::Resolver<'_, '_>, syntax: parser::FunctionSyntax<'_>, behavior: DropBehavior, notices: &mut Notices) -> error::Result<&'static str> {
         self.session.function_ddl(self.ddl, resolver, syntax, behavior, notices, None)
@@ -99,8 +127,14 @@ impl Routines for Runtime<'_, '_> {
 }
 
 impl Definitions for Runtime<'_, '_> {
-    fn statistics(&self, command: parser::StatisticsCommand<'_>, notices: &mut Notices) -> error::Result<&'static str> {
-        self.session.statistics(self.ddl, command, notices)
+    fn table_expressions<'a>(&'a self, owner: catalog::TableName<'a>, resolver: catalog::Resolver<'a, 'a>, generated: Vec<(&'a [u8], &'a Node)>, checks: Vec<parser::CheckConstraintSyntax<'a>>) -> error::Result<::ddl::TableExpressions<'a>> {
+        self.session.table_expressions(owner, resolver, generated, checks)
+    }
+    fn serial_column(&self, name: catalog::TableName<'_>, unlogged: bool, column: &mut catalog_types::column_history::ColumnDefinition) -> error::Result<catalog::Oid> {
+        self.session.serial_column(self.ddl, name, unlogged, column, None).map(|(oid, _)| oid)
+    }
+    fn prepare_partition_key<'a>(&'a self, name: catalog::TableName<'a>, unlogged: bool, partition: Option<(&'a Node, &'a [Node])>) -> error::Result<Option<::ddl::PartitionKey<'a>>> {
+        self.session.prepare_partition_key(self.ddl.storage().transaction(), name, unlogged, partition)
     }
     fn create_statement_rule(&self, rule: parser::StatementRuleSyntax<'_>) -> error::Result<()> {
         self.session.create_statement_rule(self.ddl, rule)
@@ -108,24 +142,12 @@ impl Definitions for Runtime<'_, '_> {
     fn create_view_rule(&self, rule: parser::ViewRuleSyntax<'_>) -> error::Result<()> {
         self.session.create_view_rule(self.ddl, rule)
     }
-    fn create_schema(&mut self, name: &str, if_absent: bool, elements: &[Node], source: &[u8], notices: &mut Notices) -> error::Result<()> {
-        self.session.create_schema(self.ddl, name, if_absent, elements, source, notices, self.pending)
-    }
-    fn create_domain(&self, resolver: catalog::Resolver<'_, '_>, target: TableReference<'_>, base: &Node, attributes: &[Node]) -> error::Result<()> {
-        self.session.create_domain(self.ddl, resolver, target, base, attributes)
-    }
-    fn alter_domain(&self, resolver: catalog::Resolver<'_, '_>, name: catalog::TableName<'_>, action: &Node, behavior: DropBehavior, notices: &mut Notices) -> error::Result<()> {
-        self.session.alter_domain(self.ddl, resolver, name, action, behavior, notices)
-    }
     fn alter_composite(&self, target: TableReference<'_>, actions: Vec<alter::AttributeAction<'_>>, notices: &mut Notices) -> error::Result<()> {
         self.session.alter_composite(self.ddl, target, actions, notices)
     }
     fn create_extension(&self, name: &str, schema: Option<&str>, if_absent: bool, notices: &mut Notices) -> error::Result<()> {
         let access = self.session.access_for(Some(self.ddl.storage().transaction()), None)?;
         super::extension::create(self.session, self.ddl, access.resolver()?, notices, name, schema, if_absent)
-    }
-    fn create_table(&self, table: CreateTable<'_>, notices: &mut Notices) -> error::Result<()> {
-        self.session.create_table(self.ddl, self.ddl.storage().transaction(), table, notices, None)
     }
     fn alter_table(&mut self, target: TableReference<'_>, actions: alter::AlterTable<'_>, notices: &mut Notices) -> error::Result<()> {
         self.session.alter_table(self.ddl, target, actions, notices, self.settings)

@@ -24,6 +24,7 @@ pub enum Outcome<T> {
 }
 
 pub struct Environment<'a> {
+    pub superuser: bool,
     pub current_user: &'a str,
     pub session_user: &'a str,
     pub session_role: catalog::Oid,
@@ -43,7 +44,7 @@ impl Environment<'_> {
 }
 
 impl<'db, S: SchemaChange> Ddl<'db, S> {
-    fn lookup_name<'a>(&'a self, source: TableReference<'a>) -> error::Result<catalog::TableName<'a>> {
+    pub(super) fn lookup_name<'a>(&'a self, source: TableReference<'a>) -> error::Result<catalog::TableName<'a>> {
         let name = table_name(source)?;
         let snapshot = self.storage.view()?;
         let resolver = self.catalog.resolver(snapshot.as_ref()).with_search_path(self.path);
@@ -114,6 +115,8 @@ pub trait Effects {
 }
 
 pub trait Expressions {
+    fn validate_default(&self, value: &query::Expr, ty: &sql_types::SqlType, literal: bool) -> error::Result<()>;
+    fn bind_domain_predicate(&self, name: catalog::TableName<'_>, resolver: catalog::Resolver<'_, '_>, ty: &sql_types::SqlType, expression: &Node) -> error::Result<query::Expr>;
     fn validate_input(&self, value: String, ty: sql_types::Oid) -> error::Result<()>;
     fn table(&self, target: TableReference<'_>) -> error::Result<catalog::Relation>;
     fn view_metadata(&self, relation: &catalog::ResolvedRelation<'_, '_>) -> error::Result<catalog_types::Table>;
@@ -121,8 +124,10 @@ pub trait Expressions {
     fn resolve_types(&self, table: &CreateTable<'_>, resolver: catalog::Resolver<'_, '_>, bound: &mut definition::TableElements<'_>, schema: &str) -> error::Result<()>;
 }
 
-pub trait Queries<Q> {
+pub trait Queries<'sql, Q> {
     type Output;
+    fn query_source(&self, node: &'sql Node, source: &'sql [u8]) -> Q;
+    fn nested(&mut self, command: Command<'sql, Q>, notices: &mut Notices) -> error::Result<()>;
     fn policy_query<'a>(&self, resolver: catalog::Resolver<'_, '_>, node: &'a Node, source: &'a [u8]) -> error::Result<query::Query<'a>>;
     fn create_view(&self, target: TableReference<'_>, columns: &[Node], query: Q, replace: bool, options: &[catalog::RelationOption<'_>], notices: &mut Notices) -> error::Result<()>;
     fn refresh_materialized_view(&self, name: catalog::TableName<'_>, data: bool, concurrently: bool) -> error::Result<()>;
@@ -130,34 +135,34 @@ pub trait Queries<Q> {
 }
 
 pub trait Routines {
+    fn bind_trigger_condition(&self, resolver: catalog::Resolver<'_, '_>, schema: &str, expr: &Node, input: Option<(catalog_types::Table, &[u8])>) -> error::Result<query::Expr>;
+    fn validate_native_trigger(&self, library: &str, symbol: &str) -> error::Result<()>;
+    fn validate_trigger(&self, resolver: catalog::Resolver<'_, '_>, language: &[u8], source: &[u8]) -> error::Result<()>;
     fn run_inline(&mut self, language: Option<&[u8]>, source: &[u8], span: parser::Span, notices: &mut Notices) -> error::Result<()>;
     fn call_procedure(&self, name: parser::TableNameSyntax<'_>, args: &[Node], notices: &mut Notices) -> error::Result<()>;
-    fn trigger(&self, resolver: catalog::Resolver<'_, '_>, syntax: parser::StatementTrigger<'_>, notices: &mut Notices) -> error::Result<&'static str>;
     fn function_ddl(&self, resolver: catalog::Resolver<'_, '_>, syntax: parser::FunctionSyntax<'_>, behavior: DropBehavior, notices: &mut Notices) -> error::Result<&'static str>;
     fn complete_fixed_type(&self, resolver: catalog::Resolver<'_, '_>, name: catalog::TableName<'_>, options: &[Node]) -> error::Result<()>;
 }
 
 pub trait Definitions {
-    fn statistics(&self, command: parser::StatisticsCommand<'_>, notices: &mut Notices) -> error::Result<&'static str>;
+    fn table_expressions<'a>(&'a self, owner: catalog::TableName<'a>, resolver: catalog::Resolver<'a, 'a>, generated: Vec<(&'a [u8], &'a Node)>, checks: Vec<parser::CheckConstraintSyntax<'a>>) -> error::Result<crate::TableExpressions<'a>>;
+    fn serial_column(&self, name: catalog::TableName<'_>, unlogged: bool, column: &mut catalog_types::column_history::ColumnDefinition) -> error::Result<catalog::Oid>;
+    fn prepare_partition_key<'a>(&'a self, name: catalog::TableName<'a>, unlogged: bool, partition: Option<(&'a Node, &'a [Node])>) -> error::Result<Option<crate::PartitionKey<'a>>>;
     fn create_statement_rule(&self, rule: parser::StatementRuleSyntax<'_>) -> error::Result<()>;
     fn create_view_rule(&self, rule: parser::ViewRuleSyntax<'_>) -> error::Result<()>;
-    fn create_schema(&mut self, name: &str, if_absent: bool, elements: &[Node], source: &[u8], notices: &mut Notices) -> error::Result<()>;
-    fn create_domain(&self, resolver: catalog::Resolver<'_, '_>, target: TableReference<'_>, base: &Node, attributes: &[Node]) -> error::Result<()>;
-    fn alter_domain(&self, resolver: catalog::Resolver<'_, '_>, name: catalog::TableName<'_>, action: &Node, behavior: DropBehavior, notices: &mut Notices) -> error::Result<()>;
     fn alter_composite(&self, target: TableReference<'_>, actions: Vec<alter::AttributeAction<'_>>, notices: &mut Notices) -> error::Result<()>;
     fn create_extension(&self, name: &str, schema: Option<&str>, if_absent: bool, notices: &mut Notices) -> error::Result<()>;
-    fn create_table(&self, table: CreateTable<'_>, notices: &mut Notices) -> error::Result<()>;
     fn alter_table(&mut self, target: TableReference<'_>, actions: alter::AlterTable<'_>, notices: &mut Notices) -> error::Result<()>;
     fn create_partition(&mut self, parent: catalog::TableName<'_>, target: catalog::TableName<'_>, bound: &Node, unlogged: bool, options: &[Node], partition: Option<(&Node, &[Node])>, storage: &[catalog::RelationOption<'_>], notices: &mut Notices) -> error::Result<()>;
     fn create_index(&self, index: CreateIndex<'_>, kind: crate::IndexKind, notices: &mut Notices) -> error::Result<Option<catalog::Oid>>;
 }
 
-impl<Q> Command<'_, Q> {
+impl<'sql, Q> Command<'sql, Q> {
     pub fn execute<S, R>(self, ddl: &Ddl<'_, S>, env: Environment<'_>, runtime: &mut R, notices: &mut Notices)
         -> error::Result<Outcome<R::Output>>
     where
         S: SchemaChange,
-        R: Effects + Expressions + Queries<Q> + Routines + Definitions,
+        R: Effects + Expressions + Queries<'sql, Q> + Routines + Definitions,
     {
         use Command::*;
         let plan_only = self.plan_only();
@@ -180,7 +185,7 @@ impl<Q> Command<'_, Q> {
             Ok(())
         };
         let tag = match self {
-            Statistics(command) => runtime.statistics(command, notices)?,
+            Statistics(command) => statistics::execute(runtime, ddl, command, notices)?,
             Policy(target, action, source) => {
                 let snapshot = ddl.storage.view()?;
                 let resolver = ddl.catalog.resolver(snapshot.as_ref()).with_search_path(ddl.path);
@@ -456,7 +461,7 @@ impl<Q> Command<'_, Q> {
             }
             CreateSchema { name, if_absent, elements, source, .. } => {
                 let name = if name.is_empty() { env.current_user } else { name };
-                runtime.create_schema(name, if_absent, elements, source, notices)?;
+                schema::create(runtime, ddl, name, if_absent, elements, source, notices)?;
                 "CREATE SCHEMA"
             }
             SchemaOwner { name, owner } => {
@@ -736,7 +741,7 @@ impl<Q> Command<'_, Q> {
             Trigger(syntax) => {
                 let snapshot = ddl.storage.view()?;
                 let resolver = ddl.catalog.resolver(snapshot.as_ref()).with_search_path(ddl.path);
-                runtime.trigger(resolver, syntax, notices)?
+                trigger::execute(runtime, env.superuser, ddl, resolver, syntax, notices)?
             }
             Call(name, args) => {
                 runtime.call_procedure(name, args, notices)?;
@@ -813,13 +818,13 @@ impl<Q> Command<'_, Q> {
             CreateDomain(target, base, attributes) => {
                 let snapshot = ddl.storage.view()?;
                 let resolver = ddl.catalog.resolver(snapshot.as_ref()).with_search_path(ddl.path);
-                runtime.create_domain(resolver, target, base, attributes)?;
+                domain::create_domain(runtime, ddl, resolver, target, base, attributes)?;
                 "CREATE DOMAIN"
             }
             AlterDomain(target, action, behavior) => {
                 let snapshot = ddl.storage.view()?;
                 let resolver = ddl.catalog.resolver(snapshot.as_ref()).with_search_path(ddl.path);
-                runtime.alter_domain(resolver, table_name(target)?, action, behavior, notices)?;
+                domain::alter_domain(runtime, ddl, resolver, table_name(target)?, action, behavior, notices)?;
                 "ALTER DOMAIN"
             }
             DropType { targets, behavior, if_exists, domain } => {
@@ -909,7 +914,7 @@ impl<Q> Command<'_, Q> {
                 "ALTER TYPE"
             }
             CreateTable(table) => {
-                runtime.create_table(table, notices)?;
+                table::create_table(runtime, ddl, table, notices, None)?;
                 register_action(runtime)?;
                 "CREATE TABLE"
             }
