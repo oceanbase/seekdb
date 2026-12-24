@@ -16,12 +16,14 @@
 mod arrow_read;
 mod common;
 mod ipc_view;
+mod type_probe;
 use common::{bytes_score, fb, score};
 use sql_spi::wire;
 use values::ScalarValue as Value;
 
 wit_bindgen::generate!({
     inline: "package bench:codec; world codec {
+        export roundtrip: func(data: list<u8>) -> list<u8>;
         export inspect: func(data: list<u8>, sample: bool) -> tuple<u32, u32>;
         export start-stream: func(data: list<u8>);
         export end-stream: func(data: list<u8>);
@@ -31,6 +33,9 @@ wit_bindgen::generate!({
 
 struct Reader;
 impl Guest for Reader {
+    fn roundtrip(data: Vec<u8>) -> Vec<u8> {
+        type_probe::encode(&type_probe::decode(&data))
+    }
     fn inspect(data: Vec<u8>, sample: bool) -> (u32, u32) {
         arrow_read::inspect(data, sample)
     }

@@ -256,3 +256,41 @@ direct_rows 通过 Forward 让 Host 执行计划并接收结果，不经过逐�
 | wide | 5.57 | 5.49 | 22.79 | 15.66 | 4.61 | 2.35 | 2.41 |
 
 scan 为 4 整数列扫表，one 和 series 分别为 1 列和 4 列整数序列，text 为整数和文本，wide 为 32 列宽表。逐行用视图还原比标准解码减少约 24%～31% 的查询耗时，但仍慢于两种 MP 逐行对照。合批后两种 IPC 解码方式没有稳定的性能差异。鉴于原型只支持两种物理类型且校验不完整，不建议在产品维护这套手写读取器。若继续统一 IPC，优先验证成熟的视图库，并单独评估 Host 组帧的固定成本。
+
+## 双向 SQL 值往返
+
+使用文首的 Release 构建命令重新生成 Host 和 Guest。运行以下独立探针。
+
+```bash
+"$CARGO_TARGET_DIR/release/wasm-codec" \
+  "$CARGO_TARGET_DIR/wasm32-wasip2/release/wasm_codec.wasm" --types
+```
+
+探针从真实 ScalarValue 构造固定六列 RecordBatch，经 IPC 和 WIT 送入 Wasm。Guest 使用同一份 Rust 适配代码解码为 ScalarValue，重新构建 RecordBatch 并编码回传。Host 对比 SQL 值、浮点位模式和额外属性。每个方向各发一个完整 IPC 流，V5、8 字节对齐。输入来自基准构造器，未接入 Server 或 PL 解释器。
+
+| SQL 值 | 试验中的 Arrow 表示 | 核对内容 |
+|---|---|---|
+| BOOL | Boolean | true、false、NULL |
+| INT8 | Int64 | 最小值、最大值、NULL |
+| FLOAT8 | Float64 | 正负零、自定义 NaN 位模式、正负无穷、最小正正规数、最小正次正规数 |
+| NUMERIC | Utf8 | 用 Decimal::to_sql_text 和 postgres_input 往返，保留 1.2300、负数、100 位整数、小数点后第 100 位、NaN、正负无穷 |
+| BYTEA | Struct 包含 Binary、UInt64、Boolean | 空串、非 UTF-8、嵌入零、存储大小和 PGLZ 标记。仅构造标记，不执行压缩 |
+| RECORD | Struct 包含 Binary 和 UInt32 | 同一列内相同的 (1) 字节，字段 v 交替为 INT4 和 TEXT。逐值携带字段 OID，比较还原后的记录描述和字节 |
+
+每列都保留 sql.oid，覆盖零行、全 NULL 单行、单个非空行和混合八行。零行仍有六列，未测试零列的无参调用。此探针的 RECORD 固定只有一个名为 v 的字段，不能据此声称支持任意嵌套记录。字段名、列数和修饰符都可能变化，顶层 RECORD OID 无法单独确定布局。
+
+| 输入 | 每个方向的完整 IPC 字节数 |
+|---|---:|
+| 零行 | 1576 |
+| 一行全 NULL | 1720 |
+| 一行非空，首个样本 | 1664 |
+| 八行混合 | 2432 |
+
+这里的完整流含 Schema、数据帧和 EOS。全 NULL 样本包含额外的有效性位图，因此比首个非空样本大。不能用这些字节数估计已经协商 Schema 的连续数据帧。
+
+### 协议边界
+
+- [ADBC PostgreSQL 驱动](https://arrow.apache.org/adbc/25/driver/postgresql.html)读取 NUMERIC 时也用字符串避免丢失信息。当前 arrow-rs 的 [Decimal256 精度上限](https://docs.rs/arrow-schema/latest/arrow_schema/constant.DECIMAL256_MAX_PRECISION.html)为 76 位。即使某个批次中的数都能容纳，后续批次的精度、scale 和特殊值仍可能变化。建议按 SQL 声明统一决定映射，避免用首行猜测。
+- 空向量与空数组在本地 ScalarValue 中可能同为字节串 `{}`，但含义不同。探针仅验证这对歧义，未跨 Wasm 往返数组。动态记录数组、数组维度及下界、枚举、域、原生非 UTF-8 文本、FLOAT4 位模式和日期时间仍需专门验证。标准 [arrow.opaque](https://arrow.apache.org/docs/format/CanonicalExtensions.html#opaque) 可以标记不可解释的数据，不能代替 SQL 语义约定。
+- 固定类型信息取自 Routine、Plan::columns 或绑定参数的 SqlType。列级元数据承载声明，逐值变化的布局必须另行表示。此处的 sql.oid 与 Struct 字段只是实验约定，其他语言只能自动理解 Arrow 物理类型。
+- 接入范围还包括 Invoke 的参数和触发器行、Callback::Value 与 Fetch、Read 的响应、Stream 的 Rows、Emit，以及 Assign、Record、CheckDomain 等携带 SQL 值的请求。仅替换 Batch 会遗漏这些入口。应由双方共享的适配器负责类型映射和边界校验，控制消息继续传递操作、句柄和错误。

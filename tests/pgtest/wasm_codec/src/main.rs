@@ -18,6 +18,7 @@ use values::ScalarValue as Value;
 
 mod arrow_write;
 mod common;
+mod type_probe;
 use common::{fb, score};
 use wasmtime::{
     component::{Component, Linker},
@@ -182,6 +183,13 @@ fn main() {
     let mut store = Store::new(&engine, ());
     store.set_epoch_deadline(1);
     let instance = linker.instantiate(&mut store, &component).unwrap();
+    if std::env::args_os().nth(2).as_deref() == Some(std::ffi::OsStr::new("--types")) {
+        let roundtrip = instance
+            .get_typed_func::<(&[u8],), (Vec<u8>,)>(&mut store, "roundtrip")
+            .unwrap();
+        type_probe::verify(|input| roundtrip.call(&mut store, (input,)).unwrap().0);
+        return;
+    }
     let inspect = instance
         .get_typed_func::<(&[u8], bool), ((u32, u32),)>(&mut store, "inspect")
         .unwrap();

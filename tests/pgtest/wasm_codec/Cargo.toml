@@ -13,6 +13,7 @@ arrow-ipc = { version = "=60.2.0", default-features = false }
 arrow-schema = "=60.2.0"
 flatbuffers = "=25.2.10"
 sql-spi = { path = "../../../rust/sql-spi" }
+sql-types = { path = "../../../rust/sql-types" }
 values = { path = "../../../rust/values" }
 
 [profile.release]

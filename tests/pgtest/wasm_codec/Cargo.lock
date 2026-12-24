@@ -1413,6 +1413,7 @@ dependencies = [
  "arrow-schema",
  "flatbuffers",
  "sql-spi",
+ "sql-types",
  "values",
  "wasmtime",
  "wit-bindgen",
