@@ -5,18 +5,19 @@ prepared statements to `Session::query` in the [SQL session](../../../rust/sql/s
 The session owns the transaction, provides a statement snapshot and returns
 result batches to the adapter.
 
-Most crates live directly under `rust/`. The [workspace manifest](../../../Cargo.toml)
-maps Cargo package names to their source directories. The shared `physical-plan`
-package lives in [rust/executor/plan](../../../rust/executor/plan/Cargo.toml)
-and has its own manifest. Both the optimizer and the executor depend on it.
+The [workspace manifest](../../../Cargo.toml) maps Cargo package names to their
+source directories. The optimizer, plan builder and executor each depend
+directly on [physical-plan](../../../rust/physical-plan/Cargo.toml) and
+[physical-expr](../../../rust/physical-expr/Cargo.toml). The optimizer and
+plan builder can construct plans without depending on the executor.
 For the earlier layout, see the [SQL pipeline history](rust-sql-pipeline.md).
 
 ## How a query becomes a physical plan
 
 1. [parser](../../../rust/parser/src/lib.rs) records syntax and source ranges.
    [binding](../../../rust/binding/src/lib.rs) resolves names, types and operands
-   into the [query](../../../rust/query/src/lib.rs) model, including `Query` and
-   `BoundWrite`.
+   into the [query](../../../rust/query/src/lib.rs) model, including `Query`,
+   `BoundWrite` and the logical expression type [query::Expr](../../../rust/query/src/expression.rs).
 2. [rewrite](../../../rust/rewrite/src/lib.rs) expands stored definitions and
    virtual columns. The [SQL read path](../../../rust/sql/src/select.rs) prepares
    the bound query and supplies the optimizer with authorized catalog and storage
@@ -25,8 +26,9 @@ For the earlier layout, see the [SQL pipeline history](rust-sql-pipeline.md).
    plan. Its [PhysicalPlanBuilder](../../../rust/optimizer/src/physical_planner/query.rs)
    chooses scans, join methods and physical operators for each query block.
    [PhysicalExprBuilder](../../../rust/optimizer/src/physical_planner/builder/expression.rs)
-   binds column identities to input slots and resolves function calls against the
-   chosen layouts. The resulting [OptimizedPlan](../../../rust/optimizer/src/plan.rs)
+   turns `query::Expr` into `physical_expr::PhysicalExpr` by binding column
+   references to input slots and resolving function calls. The resulting
+   [OptimizedPlan](../../../rust/optimizer/src/plan.rs)
    carries the operator tree, output layout, parameter types, targets and column
    origins.
 4. [plan-builder](../../../rust/plan-builder/src/query.rs) exposes `build_query`
@@ -44,19 +46,18 @@ their own input rows.
 
 ## Plans and execution state
 
-The [executor crate](../../../rust/executor/src/lib.rs) exposes three modules.
-
-| Module | Responsibility |
+| Crate | Responsibility |
 | --- | --- |
-| `executor::plan` | [operator.rs](../../../rust/executor/plan/src/operator.rs) defines `PhysicalPlan` and its root `Operator`. [physical_expr.rs](../../../rust/executor/plan/src/physical_expr.rs) defines `PhysicalExpr` and `PhysicalExprKind`. |
-| `executor::expression` | [expression.rs](../../../rust/executor/plan/src/expression.rs) and its [submodules](../../../rust/executor/plan/src/expression) implement shared evaluation, including constant evaluation during planning and row evaluation during execution. |
-| `executor::operator` | [operator.rs](../../../rust/executor/src/operator.rs) exposes the runtime entry points, storage interfaces, memory budget and batch types. |
+| `physical_plan` | [operator.rs](../../../rust/physical-plan/src/operator.rs) defines `PhysicalPlan` and its root `Operator`. [write.rs](../../../rust/physical-plan/src/write.rs) defines `WriteOperation` and assignments. |
+| `physical_expr` | [expression.rs](../../../rust/physical-expr/src/expression.rs) defines `PhysicalExpr` and `PhysicalExprKind`. The [evaluator](../../../rust/physical-expr/src/evaluate.rs) handles constants during planning and row values during execution. |
+| `executor` | [operator.rs](../../../rust/executor/src/operator.rs) exposes the runtime entry points, storage interfaces, memory budget and batch types. |
 
 For example, a projection can forward an input slot directly or compute a
-value for an output column. The [expression layout](../../../rust/executor/plan/src/physical_expr/layout.rs)
-records result destinations and function argument positions. The
-[expression workspace](../../../rust/executor/plan/src/expression/workspace.rs)
-allocates reusable argument and memo storage for an execution.
+value for an output column. The [expression layout](../../../rust/physical-expr/src/expression/layout.rs)
+records result destinations and function argument positions. At execution time,
+[EvalContext](../../../rust/physical-expr/src/context.rs) supplies statement
+state and services. The [expression workspace](../../../rust/physical-expr/src/workspace.rs)
+holds reusable argument slots and memoized values for the current row.
 
 [Query execution](../../../rust/executor/src/operator/query.rs) opens a read
 against a `StatementReader`. [OperatorState](../../../rust/executor/src/operator/query/state.rs)
@@ -110,8 +111,9 @@ active holds come from the engine's current state.
 Change syntax in `parser`, name resolution in `binding` and stored definition
 expansion in `rewrite`. Put access path selection and join planning in
 `optimizer`. Change result metadata and write plan construction in
-`plan-builder`. Use `physical-plan` for shared plan types and expression
-evaluation, and `executor` for operator state and row processing.
+`plan-builder`. Use `physical-plan` for operator and write plan types,
+`physical-expr` for physical expressions and their evaluation, and `executor`
+for operator state and row processing.
 
 ## Split parallel changes at a crate interface
 
@@ -134,7 +136,7 @@ commands cover the SQL pipeline and check the workspace boundaries.
 ```sh
 cargo metadata --locked --no-deps --format-version 1
 cargo test --locked --lib -p parser -p query -p binding -p rewrite -p optimizer \
-    -p physical-plan -p plan-builder -p executor -p sql
+    -p physical-expr -p physical-plan -p plan-builder -p executor -p sql
 ./build.py check-arch
 ```
 
