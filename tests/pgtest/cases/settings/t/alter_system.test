@@ -9,7 +9,8 @@ ALTER SYSTEM SET syslog_level='WARN';
 --eval $log_setting
 --eval $log_file
 -- Persisting an unrelated setting must not save the worker's command-line port.
---eval SELECT source, pending_restart, setting = '$port' AS bound FROM pg_settings WHERE name='port'
+SHOW port;
+SELECT source, pending_restart, setting FROM pg_settings WHERE name='port';
 SELECT setting FROM pg_file_settings WHERE name='port';
 
 -- A bad assignment must leave the whole batch unapplied.
@@ -45,12 +46,12 @@ ALTER SYSTEM SET syslog_level='DEBUG';
 --eval $log_file
 --kill
 --start
---eval SELECT current_setting('port') = '$port' AND $port = $obmysql_port AS reconnected
+--eval SELECT current_setting('port') AS configured, $port > 0 AND $port = $obmysql_port AS valid_endpoint
 --eval $log_setting
 --eval $log_file
 
 -- Existing sessions keep their transaction defaults. New sessions inherit the change.
---connect observer
+--connect (observer,127.0.0.1,,,,$port)
 --switch default
 ALTER SYSTEM SET syslog_level='WARN', transaction_read_only=true;
 --switch observer

@@ -106,13 +106,6 @@ impl Config {
         Arc::clone(&self.snapshot.read().expect("configuration snapshot lock"))
     }
 
-    /// Publish the kernel-assigned port before admitting connections, without saving it.
-    pub fn set_bound_port(&self, port: u16) {
-        let _writer = self.writer.lock().expect("configuration writer lock");
-        let mut snapshot = self.snapshot.write().expect("configuration snapshot lock");
-        Arc::make_mut(&mut snapshot).set_bound_port(port);
-    }
-
     /// Inspect the file on disk without publishing it as the active configuration.
     pub fn file_settings(&self) -> io::Result<(PathBuf, Vec<FileSetting>)> {
         let snapshot = self.snapshot();
@@ -122,7 +115,7 @@ impl Config {
         let mut invalid = false;
         for entry in entries(&contents) {
             let error = match entry.parsed {
-                Ok((key, value)) if snapshot.requires_restart(key, &value) => {
+                Ok((key, value)) if key.restart() && snapshot.effective.get(key) != &value => {
                     Some(format!("{} requires a server restart", key.name()))
                 }
                 Ok(_) => None,
@@ -458,25 +451,6 @@ mod tests {
             let reopened = Config::open(&path, Values::new()).unwrap();
             assert_eq!(reopened.snapshot().effective.text(key), expected);
         }
-    }
-
-    #[test]
-    fn assigned_port_is_effective_but_never_saved() {
-        let directory = Directory::new();
-        let path = directory.0.join(PATH);
-        let config = Config::open(&path, Values::from([(Key::Port, "0".into())])).unwrap();
-        config.set_bound_port(32123);
-        config.update(&[Change::new(Key::Port, Some(Input::Text("0".into())))]).unwrap();
-        let current = config.snapshot();
-        assert_eq!(current.effective.port(), 32123);
-        assert!(!current.pending_restart(Key::Port));
-        assert!(config.file_settings().unwrap().1[0].applied);
-
-        let reopened = Config::open(&path, Values::new()).unwrap();
-        assert_eq!(reopened.snapshot().effective.port(), 0);
-        reopened.set_bound_port(32124);
-        assert!(reopened.file_settings().unwrap().1[0].applied);
-        assert_eq!(reopened.snapshot().effective.port(), 32124);
     }
 
     #[test]

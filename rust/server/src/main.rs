@@ -105,21 +105,18 @@ fn run(config: Arc<Config>, instance_lock: &mut InstanceLock) -> io::Result<()> 
     let authentication = postgres::authentication(password.as_deref(), database.clone());
     drop(password);
     let listener = listen(address)?;
-    let bound = listener.local_addr()?;
-    if address.port() == 0 {
-        config.set_bound_port(bound.port());
-    }
     let settings = Arc::clone(&config);
     let maintenance = database.start_maintenance(move || {
         let config = settings.snapshot();
         let interval = std::time::Duration::from_millis(config.effective.integer(Key::MaintenanceIntervalMs));
         (interval, config.effective.integer(Key::MaintenanceWorkers) as usize)
     })?;
+    let address = listener.local_addr()?;
     config.save_data_directory()?;
-    instance_lock.publish(bound.port())?;
-    tracing::info!(address = %bound, "server ready");
+    instance_lock.publish(address.port())?;
+    tracing::info!(%address, "server ready");
     // Process supervisors consume this readiness notification.
-    eprintln!("listening on {bound}");
+    eprintln!("listening on {address}");
     let mut connections = Connections(Vec::new());
     let result = connections.accept(&listener, database, &config, &authentication);
     tracing::info!("stopping listener");

@@ -3,8 +3,10 @@ setting	source	pending_restart
 WARN	configuration file	f
 setting	applied	error
 WARN	t	NULL
-source	pending_restart	bound
-command line	f	t
+port
+0
+source	pending_restart	setting
+command line	f	0
 setting
 level
 WARN
@@ -12,8 +14,8 @@ setting	source	pending_restart
 DEBUG	configuration file	f
 setting	applied	error
 DEBUG	t	NULL
-reconnected
-t
+configured	valid_endpoint
+0	t
 setting	source	pending_restart
 DEBUG	configuration file	f
 setting	applied	error
