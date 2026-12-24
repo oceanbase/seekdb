@@ -13,37 +13,19 @@
 // limitations under the License.
 
 //! Execute one command inside the caller's transaction. A retry must lower a fresh command.
-use super::*;
+use super::{table_name, Command};
+use crate::host::*;
+use crate::notices::*;
+use crate::routine::{support, trigger};
+use crate::table::alter_table;
+use crate::types::{cast, composite, domain, range, type_drop};
+use crate::view::{as_query, rule};
+use crate::{extension, index, opclass, partition, privileges, routine, schema, statistics, table, Ddl};
+use parser::TableReference;
 use catalog_storage::SchemaChange;
-use sql_error::{Diagnostic, SqlState};
-
-pub enum Outcome<T> {
-    Command(&'static str),
-    Index(Option<catalog::Oid>),
-    Query(T),
-}
-
-pub struct Environment<'a> {
-    pub superuser: bool,
-    pub current_user: &'a str,
-    pub session_user: &'a str,
-    pub session_role: catalog::Oid,
-    pub self_grant: Option<&'a str>,
-    pub statistics_target: Option<i64>,
-}
-
-impl Environment<'_> {
-    pub(super) fn role_name<'a>(&'a self, role: parser::RoleSpec<'a>) -> &'a str {
-        match role {
-            parser::RoleSpec::Named(name) => name,
-            parser::RoleSpec::Current => self.current_user,
-            parser::RoleSpec::Session => self.session_user,
-        }
-    }
-}
 
 impl<'db, S: SchemaChange> Ddl<'db, S> {
-    pub(super) fn lookup_name<'a>(&'a self, source: TableReference<'a>) -> error::Result<catalog::TableName<'a>> {
+    pub(crate) fn lookup_name<'a>(&'a self, source: TableReference<'a>) -> error::Result<catalog::TableName<'a>> {
         let name = table_name(source)?;
         let snapshot = self.storage.view()?;
         let resolver = self.catalog.resolver(snapshot.as_ref()).with_search_path(self.path);
@@ -51,182 +33,11 @@ impl<'db, S: SchemaChange> Ddl<'db, S> {
     }
 }
 
-pub(super) fn type_source<'a>(
-    resolver: catalog::Resolver<'_, 'a>,
-    ty: TableReference<'a>,
-) -> error::Result<catalog::TableName<'a>> {
-    let name = table_name(ty)?;
-    if let Some(relation) = resolver.relation(name)?.filter(|r| r.is_composite()) {
-        return Ok(relation.name());
-    }
-    let schema = (!name.schema.is_empty()).then_some(name.schema);
-    if resolver.type_oid(schema, name.table)?.is_none() {
-        return Err(Diagnostic::error(
-            SqlState::UNDEFINED_OBJECT,
-            format!(r#"type "{}" does not exist"#, name.table),
-        )
-        .into());
-    }
-    Err(Diagnostic::error(SqlState::WRONG_OBJECT_TYPE, format!("type {} is not a composite type", name.table))
-        .into())
-}
-
-/// Effects accumulated by the current attempt and hooks into its transaction.
-pub trait Effects {
-    fn on_commit(&mut self, oid: catalog::Oid, action: parser::OnCommit);
-    fn fire_truncate(&mut self, oid: catalog::Oid, before: bool) -> error::Result<()>;
-    fn role_password(
-        &self,
-        password: Option<Option<&str>>,
-        notices: &mut Notices,
-    ) -> error::Result<Option<Option<String>>>;
-}
-
-/// Bind against the live statement snapshot, including literal and date settings.
-pub trait Expressions {
-    fn access(&self) -> error::Result<impl StatementAccess + '_>;
-
-    fn with_resolver<T>(
-        &self,
-        bind: impl FnOnce(catalog::Resolver<'_, '_>) -> error::Result<T>,
-    ) -> error::Result<T> {
-        bind(self.access()?.resolver()?)
-    }
-    fn write_target<'a>(&self, action: &'a Node) -> error::Result<(TableReference<'a>, catalog::TriggerEvent)>;
-    fn rule_key(&self, relation: &catalog::Relation, id: u64, insert: bool) -> bool;
-    fn stored_domain_predicate(
-        &self,
-        name: catalog::TableName<'_>,
-        resolver: catalog::Resolver<'_, '_>,
-        ty: &sql_types::SqlType,
-        sql: &str,
-    ) -> error::Result<query::Expr>;
-    fn validate_default(&self, value: &query::Expr, ty: &sql_types::SqlType, literal: bool) -> error::Result<()>;
-    fn bind_domain_predicate(
-        &self,
-        name: catalog::TableName<'_>,
-        resolver: catalog::Resolver<'_, '_>,
-        ty: &sql_types::SqlType,
-        expression: &Node,
-    ) -> error::Result<query::Expr>;
-    fn validate_input(&self, value: String, ty: sql_types::Oid) -> error::Result<()>;
-    fn table(&self, target: TableReference<'_>) -> error::Result<catalog::Relation> {
-        self.access()?.table(target)
-    }
-    fn view_metadata(&self, relation: &catalog::ResolvedRelation<'_, '_>) -> error::Result<catalog_types::Table>;
-    fn bind_row_expression(
-        &self,
-        name: catalog::TableName<'_>,
-        resolver: catalog::Resolver<'_, '_>,
-        table: catalog_types::Table,
-        node: &Node,
-        usage: crate::ExpressionUse,
-    ) -> error::Result<query::Expr>;
-    fn serial_default(
-        &self,
-        column: &mut catalog_types::column_history::ColumnDefinition,
-        sequence: catalog::Oid,
-    ) -> error::Result<()>;
-    fn column_default(
-        &self,
-        resolver: catalog::Resolver<'_, '_>,
-        schema: &str,
-        column: &catalog_types::column_history::ColumnDefinition,
-        value: Option<&Node>,
-    ) -> error::Result<Option<Vec<u8>>>;
-}
-
-/// SQL owns query sources, executable plans and result streams.
-pub trait Queries<'sql, Q> {
-    type Output;
-    fn analyze_view(&self, resolver: catalog::Resolver<'_, '_>, query: Q) -> error::Result<query::Query<'sql>>;
-    fn query_source(&self, node: &'sql Node, source: &'sql [u8]) -> Q;
-    fn nested(&mut self, command: Command<'sql, Q>, notices: &mut Notices) -> error::Result<()>;
-    fn policy_query<'a>(
-        &self,
-        resolver: catalog::Resolver<'_, '_>,
-        node: &'a Node,
-        source: &'a [u8],
-    ) -> error::Result<query::Query<'a>>;
-    fn refresh_materialized_view(
-        &self,
-        name: catalog::TableName<'_>,
-        data: bool,
-        concurrently: bool,
-    ) -> error::Result<()>;
-    fn create_as(
-        &mut self,
-        target: TableReference<'_>,
-        query: Q,
-        aliases: &[Node],
-        data: bool,
-        materialized: bool,
-        if_not_exists: bool,
-        unlogged: bool,
-        storage: &[catalog::RelationOption<'_>],
-        explain: Option<parser::query::PgExplainOptions>,
-        notices: &mut Notices,
-    ) -> error::Result<Self::Output>;
-}
-
-/// Language handlers, native validation and procedure execution.
-pub trait Routines {
-    fn install_package(&self, name: &str, schema: &str, notices: &mut Notices) -> error::Result<bool>;
-    fn validate_io(&self, io: &catalog::TypeIo) -> error::Result<()>;
-    fn bind_trigger_condition(
-        &self,
-        resolver: catalog::Resolver<'_, '_>,
-        schema: &str,
-        expr: &Node,
-        input: Option<(catalog_types::Table, &[u8])>,
-    ) -> error::Result<query::Expr>;
-    fn validate_native_trigger(&self, library: &str, symbol: &str) -> error::Result<()>;
-    fn validate_trigger(
-        &self,
-        resolver: catalog::Resolver<'_, '_>,
-        language: &[u8],
-        source: &[u8],
-    ) -> error::Result<()>;
-    fn run_inline(
-        &mut self,
-        language: Option<&[u8]>,
-        source: &[u8],
-        span: parser::Span,
-        notices: &mut Notices,
-    ) -> error::Result<()>;
-    fn call_procedure(
-        &self,
-        name: parser::TableNameSyntax<'_>,
-        args: &[Node],
-        notices: &mut Notices,
-    ) -> error::Result<()>;
-    fn compiler(&self) -> impl routine::Compiler + '_;
-}
-
-/// Keep name resolution, relation opening and expression evaluation on one
-/// snapshot. A subsequent access may observe earlier edits in the transaction.
-pub trait StatementAccess {
-    fn resolver(&self) -> error::Result<catalog::Resolver<'_, '_>>;
-    fn table(&self, target: TableReference<'_>) -> error::Result<catalog::Relation>;
-    fn with_columns<T>(
-        &self,
-        owner: catalog::TableName<'_>,
-        bind: impl FnOnce(&dyn batch::Binding) -> error::Result<T>,
-    ) -> error::Result<T>;
-    fn partition_bound(
-        &self,
-        schema: &str,
-        map: &catalog::partition::PartitionMap,
-        node: &Node,
-        slot: usize,
-    ) -> error::Result<catalog::partition::Datum>;
-}
-
 impl<'sql, Q> Command<'sql, Q> {
     pub fn execute<S, R>(
         self,
         ddl: &Ddl<'_, S>,
-        env: Environment<'_>,
+        env: StatementOptions<'_>,
         runtime: &mut R,
         notices: &mut Notices,
     ) -> error::Result<Outcome<R::Output>>
@@ -347,7 +158,7 @@ impl<'sql, Q> Command<'sql, Q> {
                 let resolver = ddl.catalog.resolver(snapshot.as_ref()).with_search_path(ddl.path);
                 let name = resolver.creation_target(table_name(target)?)?;
                 let width = ty
-                    .map(|node| crate::command::sequence_width(resolver, node))
+                    .map(|node| crate::types::sequence_width(resolver, node))
                     .transpose()?
                     .unwrap_or(sql_types::IntegerWidth::I64);
                 let ty = sql_types::SqlType::integer(width).ok_or_else(sql_error::syntax)?.oid();
@@ -356,7 +167,7 @@ impl<'sql, Q> Command<'sql, Q> {
                 }
                 let options =
                     changes.apply(catalog_types::column_history::ColumnKind::Signed(width), None).map_err(
-                        |e| crate::command::column_error(crate::command::columns::ColumnError::IdentityOptions(e)),
+                        |e| crate::types::column_error(crate::table::columns::ColumnError::IdentityOptions(e)),
                     )?;
                 match ddl.create_sequence(name, ty, options, unlogged) {
                     Err(e) if matches!(e.downcast_ref(), Some(catalog::Error::TableExists)) => {
@@ -414,7 +225,7 @@ impl<'sql, Q> Command<'sql, Q> {
                 let result = ddl.lookup_name(target).and_then(|name| {
                     if let Some(mut changes) = changes {
                         if let Some(ty) = ty {
-                            changes.width = Some(crate::command::sequence_width(
+                            changes.width = Some(crate::types::sequence_width(
                                 ddl.catalog.resolver(ddl.storage.view()?.as_ref()).with_search_path(ddl.path),
                                 ty,
                             )?);
@@ -553,7 +364,7 @@ impl<'sql, Q> Command<'sql, Q> {
             CommentFunction(reference, text) => {
                 let snapshot = ddl.storage.view()?;
                 let resolver = ddl.catalog.resolver(snapshot.as_ref()).with_search_path(ddl.path);
-                let oid = crate::command::routine::function_reference(resolver, reference, notices)?;
+                let oid = crate::routine::function_reference(resolver, reference, notices)?;
                 ddl.alter_function(oid, catalog::FunctionChange::CommentFunction(text))?;
                 "COMMENT"
             }
@@ -634,7 +445,7 @@ impl<'sql, Q> Command<'sql, Q> {
                     };
                     let input = function(&options[0], catalog::Oid::CSTRING)?;
                     let output = function(&options[1], id)?;
-                    let storage = routine::signature_type(resolver, &options[2])?.oid();
+                    let storage = crate::types::signature_type(resolver, &options[2])?.oid();
                     ddl.complete_base_type(
                         id,
                         input,
@@ -770,7 +581,7 @@ impl<'sql, Q> Command<'sql, Q> {
                     }
                     TypeNameChange::SetSchema(schema) => {
                         let object = if row.typtype == "c" {
-                            catalog::SchemaObject::Composite(type_source(resolver, target)?)
+                            catalog::SchemaObject::Composite(crate::types::type_source(resolver, target)?)
                         } else {
                             catalog::SchemaObject::ScalarType { oid, domain }
                         };
@@ -787,7 +598,7 @@ impl<'sql, Q> Command<'sql, Q> {
                 let snapshot = ddl.storage.view()?;
                 let resolver = ddl.catalog.resolver(snapshot.as_ref()).with_search_path(ddl.path);
                 let table = resolver.creation_target(table_name(target)?)?;
-                ddl.create_typed_table(table, type_source(resolver, ty)?)?;
+                ddl.create_typed_table(table, crate::types::type_source(resolver, ty)?)?;
                 "CREATE TABLE"
             }
             AlterComposite(target, actions) => {
@@ -862,7 +673,7 @@ impl<'sql, Q> Command<'sql, Q> {
                 "TRUNCATE TABLE"
             }
             AlterTable { table, actions } => {
-                use crate::command::alter::AlterTableCmd;
+                use crate::table::alter::AlterTableCmd;
                 let index = matches!(
                     actions.commands.first(),
                     Some(
@@ -870,7 +681,7 @@ impl<'sql, Q> Command<'sql, Q> {
                             | AlterTableCmd::Rename { index: true, .. }
                     )
                 );
-                let view = actions.origin == crate::command::alter::AlterOrigin::View;
+                let view = actions.origin == crate::table::alter::AlterOrigin::View;
                 alter_table::execute(ddl, runtime, table, actions, notices)?;
                 if index {
                     "ALTER INDEX"

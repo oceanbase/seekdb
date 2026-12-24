@@ -18,7 +18,7 @@ use super::{
     Notices, Session,
 
 };
-use ::ddl::command::routine::{check_routine_kind, resolve_function};
+use ::ddl::routine::{check_routine_kind, resolve_function};
 use crate::session::{Access, Parameters, functions, nested::NestedSql, parse};
 use crate::rows::DeferredChecks;
 use catalog::Oid;

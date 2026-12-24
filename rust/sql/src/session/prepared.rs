@@ -118,10 +118,10 @@ impl Session {
             types
                 .iter()
                 .map(|ty| {
-                    if ::ddl::command::declared_type_oid(resolver, ty)? == Some(catalog::Oid::UNKNOWN) {
+                    if ::ddl::types::declared_type_oid(resolver, ty)? == Some(catalog::Oid::UNKNOWN) {
                         Ok(None)
                     } else {
-                        ::ddl::command::signature_type(resolver, ty).map(Some)
+                        ::ddl::types::signature_type(resolver, ty).map(Some)
                     }
                 })
                 .collect::<error::Result<Vec<_>>>()?

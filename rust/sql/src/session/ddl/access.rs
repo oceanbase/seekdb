@@ -16,7 +16,7 @@
 use super::Session;
 use crate::session::environment::Environment;
 use catalog::partition::{Datum, PartitionMap};
-use ddl::command::{batch, execute::StatementAccess};
+use ddl::{host::StatementAccess, table::batch};
 
 pub(super) struct Binding<'a> {
     pub env: &'a Environment<'a>,
@@ -41,7 +41,10 @@ impl StatementAccess for Binding<'_> {
         let functions = crate::session::functions::Calls::new(self.env.session, &self.access);
         functions.evaluate(|eval| {
             bind(&super::column_changes::Binding {
-                env: self.env, resolver, owner, eval,
+                env: self.env,
+                resolver,
+                owner,
+                eval,
             })
         })
     }
@@ -55,12 +58,13 @@ impl StatementAccess for Binding<'_> {
     ) -> error::Result<Datum> {
         let lookup = binding::state::Binder::simple(self.resolver()?);
         let context = Session::compile_settings_for(self.env.settings()).binding(schema.as_bytes(), false);
-        let value = binding::bind_scalar_expression(node, context, &lookup, binding::ScalarUse::PartitionBound)?;
+        let value =
+            binding::bind_scalar_expression(node, context, &lookup, binding::ScalarUse::PartitionBound)?;
         if matches!(value, query::Expr::Null) {
             return Ok(Datum::Null);
         }
         let assigned = binding::assignment_expression(&lookup, value, map.key_type(slot))
-            .map_err(|err| ddl::command::partition::cast(err, map, slot, node))?;
+            .map_err(|err| ddl::partition::cast(err, map, slot, node))?;
         let program = codegen::row_expression(&assigned, &[]).map_err(|_| sql_error::unsupported())?;
         let functions = crate::session::functions::Calls::new(self.env.session, &self.access);
         functions.evaluate(|eval| Ok(Datum::from_value(&program.evaluate_with_context(&[], eval)?)?))

@@ -13,7 +13,7 @@
 // limitations under the License.
 
 //! Requirements inspected before opening a transaction or staging any changes.
-use super::{alter::AlterTableCmd, Command};
+use crate::{table::alter::AlterTableCmd, Command};
 use parser::TableReference;
 use sql_error::{Diagnostic, SqlState};
 

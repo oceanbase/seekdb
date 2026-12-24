@@ -21,37 +21,36 @@ use catalog_types::native_table::VersionedColumns;
 use storage_row::TabletId;
 
 pub mod command;
-pub use command::Command;
-mod columns;
-mod composite;
-pub use composite::CompositeChanges;
-mod constraint;
-mod foreign_key;
-mod statistics;
-mod like;
+pub mod host;
+pub mod index;
+pub mod notices;
+pub mod opclass;
+pub mod partition;
+pub mod routine;
+pub mod table;
+pub mod types;
+pub mod view;
+
 mod deletion;
 mod drop_relation;
-pub use drop_relation::DropRelations;
-mod domain;
-mod routine;
-mod cast;
-mod opclass;
-mod index;
+mod extension;
 mod namespace;
-mod temporary;
-mod index_backfill;
-mod relation;
-mod sequence;
-mod partition;
+mod privileges;
 mod rewrite;
-mod view;
+mod schema;
+mod sequence;
+mod statistics;
+mod temporary;
 
 pub use catalog::DropBehavior;
-pub use relation::CreateTable;
-pub use columns::{append_column, retype_column, AttributeChange, ColumnAddition, ExpressionUse, Alteration, AlterNotices, AlterMode, LockedTable};
-pub use constraint::{CheckChange, GeneratedColumn, TableExpressions};
-pub use index::{IndexKind, IndexProjection};
-pub use partition::{PartitionKey, PartitionOptions};
+pub use command::Command;
+pub use drop_relation::DropRelations;
+pub use index::storage::{IndexKind, IndexProjection};
+pub use partition::storage::{PartitionKey, PartitionOptions};
+pub use table::constraint::{CheckChange, GeneratedColumn, TableExpressions};
+pub use table::layout::{append_column, retype_column, AttributeChange, ColumnAddition, ExpressionUse, Alteration, AlterNotices, AlterMode, LockedTable};
+pub use table::relation::CreateTable;
+pub use types::composite::storage::CompositeChanges;
 
 /// Session-local uses are invisible to the transaction's own lock requests.
 pub trait RelationUse {

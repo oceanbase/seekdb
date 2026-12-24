@@ -106,7 +106,7 @@ impl Session {
         if if_not_exists && resolver.relation(name)?.is_some() {
             return super::relation_exists(name.table, true, notices).map(|()| 0);
         }
-        let schema = ::ddl::command::as_query::layout(resolver, aliases,
+        let schema = ::ddl::view::as_query::layout(resolver, aliases,
             plan.columns().iter().map(|c| (c.name.as_slice(), &c.descriptor.sql_type)))?;
         // Resolve the source against its original snapshot, before publishing
         // the target. WITH NO DATA keeps the plan and opens no read cursors.
@@ -126,7 +126,7 @@ impl Session {
         }
         let metrics = explain.as_ref().map(|_| executor::PlanMetrics::with_timing(display.timing));
         let execution = explain::Summary::start(&summary);
-        ::ddl::command::as_query::create(ddl, name, &schema, options, unlogged, definition,
+        ::ddl::view::as_query::create(ddl, name, &schema, options, unlogged, definition,
             data, if_not_exists, notices, || -> error::Result<u64> {
             let start = (display.json && display.buffers).then(engine::thread_block_reads);
             let count = if data {

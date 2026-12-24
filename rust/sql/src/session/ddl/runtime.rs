@@ -14,7 +14,7 @@
 
 //! SQL host for command execution. All work shares the current attempt's transaction.
 use super::{Ddl, Notices, Session};
-use ::ddl::command::execute::*;
+use ::ddl::host::*;
 use parser::{Node, TableReference};
 
 pub(super) struct Runtime<'a, 'db> {
@@ -28,7 +28,9 @@ impl Effects for Runtime<'_, '_> {
         self.pending.on_commit.push((oid, action));
     }
     fn fire_truncate(&mut self, oid: catalog::Oid, before: bool) -> error::Result<()> {
-        self.env.session.fire_truncate(self.env.tx, oid, before, self.pending)
+        self.env
+            .session
+            .fire_truncate(self.env.tx, oid, before, self.pending)
     }
     fn role_password(
         &self,
@@ -41,9 +43,15 @@ impl Effects for Runtime<'_, '_> {
 
 impl Expressions for Runtime<'_, '_> {
     fn access(&self) -> error::Result<impl StatementAccess + '_> {
-        Ok(super::access::Binding { env: self.env, access: self.env.access()? })
+        Ok(super::access::Binding {
+            env: self.env,
+            access: self.env.access()?,
+        })
     }
-    fn write_target<'a>(&self, action: &'a Node) -> error::Result<(TableReference<'a>, catalog::TriggerEvent)> {
+    fn write_target<'a>(
+        &self,
+        action: &'a Node,
+    ) -> error::Result<(TableReference<'a>, catalog::TriggerEvent)> {
         let target = binding::write_target(action).ok_or_else(sql_error::unsupported)?;
         let event = match target.kind {
             crate::WriteKind::Insert => catalog::TriggerEvent::Insert,
@@ -54,7 +62,9 @@ impl Expressions for Runtime<'_, '_> {
     }
     fn rule_key(&self, relation: &catalog::Relation, id: u64, insert: bool) -> bool {
         if insert {
-            (crate::write::PrimaryKeyLookup { column: id, value: 0 }).index(relation).is_some()
+            (crate::write::PrimaryKeyLookup { column: id, value: 0 })
+                .index(relation)
+                .is_some()
         } else {
             crate::write::unique_rule_key(relation, id)
         }
@@ -66,10 +76,18 @@ impl Expressions for Runtime<'_, '_> {
         ty: &sql_types::SqlType,
         sql: &str,
     ) -> error::Result<query::Expr> {
-        let syntax = crate::statement::parse_stored_expression(sql, Session::compile_settings_for(self.env.settings()))?;
+        let syntax = crate::statement::parse_stored_expression(
+            sql,
+            Session::compile_settings_for(self.env.settings()),
+        )?;
         self.env.bind_domain_predicate(name, resolver, ty, syntax.root())
     }
-    fn validate_default(&self, value: &query::Expr, ty: &sql_types::SqlType, literal: bool) -> error::Result<()> {
+    fn validate_default(
+        &self,
+        value: &query::Expr,
+        ty: &sql_types::SqlType,
+        literal: bool,
+    ) -> error::Result<()> {
         let program = codegen::default_assignment(value, ty.clone()).map_err(|_| sql_error::unsupported())?;
         if literal {
             program.evaluate(&[])?;
@@ -88,7 +106,10 @@ impl Expressions for Runtime<'_, '_> {
     fn validate_input(&self, value: String, ty: sql_types::Oid) -> error::Result<()> {
         crate::postgres_input(value, ty, -1).map(drop)
     }
-    fn view_metadata(&self, relation: &catalog::ResolvedRelation<'_, '_>) -> error::Result<catalog_types::Table> {
+    fn view_metadata(
+        &self,
+        relation: &catalog::ResolvedRelation<'_, '_>,
+    ) -> error::Result<catalog_types::Table> {
         crate::rows::view_metadata(relation)
     }
     fn bind_row_expression(
@@ -128,16 +149,29 @@ impl<'sql> Queries<'sql, crate::QuerySource<'sql>> for Runtime<'_, '_> {
         query: crate::QuerySource<'sql>,
     ) -> error::Result<query::Query<'sql>> {
         let access = self.env.access()?;
-        Ok(crate::select::analyze_select(resolver, b"", query, crate::select::SelectPurpose::View, || {
-            Ok(&access)
-        })?
-        .query)
+        Ok(
+            crate::select::analyze_select(resolver, b"", query, crate::select::SelectPurpose::View, || {
+                Ok(&access)
+            })?
+            .query,
+        )
     }
     fn query_source(&self, node: &'sql Node, source: &'sql [u8]) -> crate::QuerySource<'sql> {
-        crate::QuerySource { node, source, settings: Session::compile_settings_for(self.env.settings()) }
+        crate::QuerySource {
+            node,
+            source,
+            settings: Session::compile_settings_for(self.env.settings()),
+        }
     }
     fn nested(&mut self, command: crate::DdlStatement<'sql>, notices: &mut Notices) -> error::Result<()> {
-        self.env.session.stage_utility(self.env.tx, command, notices, self.env.attempt, self.pending, self.env.transitions)?;
+        self.env.session.stage_utility(
+            self.env.tx,
+            command,
+            notices,
+            self.env.attempt,
+            self.pending,
+            self.env.transitions,
+        )?;
         Ok(())
     }
     fn policy_query<'a>(
@@ -146,12 +180,18 @@ impl<'sql> Queries<'sql, crate::QuerySource<'sql>> for Runtime<'_, '_> {
         node: &'a Node,
         source: &'a [u8],
     ) -> error::Result<query::Query<'a>> {
-        let input = crate::QuerySource { node, source, settings: Session::compile_settings_for(self.env.settings()) };
+        let input = crate::QuerySource {
+            node,
+            source,
+            settings: Session::compile_settings_for(self.env.settings()),
+        };
         let access = self.env.access()?;
-        Ok(crate::select::analyze_select(resolver, b"", input, crate::select::SelectPurpose::View, || {
-            Ok(&access)
-        })?
-        .query)
+        Ok(
+            crate::select::analyze_select(resolver, b"", input, crate::select::SelectPurpose::View, || {
+                Ok(&access)
+            })?
+            .query,
+        )
     }
     fn refresh_materialized_view(
         &self,
@@ -159,7 +199,9 @@ impl<'sql> Queries<'sql, crate::QuerySource<'sql>> for Runtime<'_, '_> {
         data: bool,
         concurrently: bool,
     ) -> error::Result<()> {
-        self.env.session.refresh_materialized_view(self.ddl, name, data, concurrently)
+        self.env
+            .session
+            .refresh_materialized_view(self.ddl, name, data, concurrently)
     }
     fn create_as(
         &mut self,
@@ -189,7 +231,9 @@ impl<'sql> Queries<'sql, crate::QuerySource<'sql>> for Runtime<'_, '_> {
             self.env,
             explain.zip(output.as_mut()),
         )?;
-        Ok(output.map(super::super::Reply::Plan).unwrap_or(super::super::Reply::Command("SELECT", Some(rows))))
+        Ok(output
+            .map(super::super::Reply::Plan)
+            .unwrap_or(super::super::Reply::Command("SELECT", Some(rows))))
     }
 }
 
@@ -209,7 +253,9 @@ impl Routines for Runtime<'_, '_> {
         binding::bind_trigger_condition(expr, input, context, &lookup)
     }
     fn validate_native_trigger(&self, library: &str, symbol: &str) -> error::Result<()> {
-        self.env.session.validate_native_trigger(self.env.tx, library, symbol)
+        self.env
+            .session
+            .validate_native_trigger(self.env.tx, library, symbol)
     }
     fn validate_trigger(
         &self,
@@ -217,7 +263,12 @@ impl Routines for Runtime<'_, '_> {
         language: &[u8],
         source: &[u8],
     ) -> error::Result<()> {
-        self.env.session.instance.languages.resolve(resolver, language)?.validate(sql_spi::Validation::Trigger(source))
+        self.env
+            .session
+            .instance
+            .languages
+            .resolve(resolver, language)?
+            .validate(sql_spi::Validation::Trigger(source))
     }
     fn run_inline(
         &mut self,
@@ -226,7 +277,14 @@ impl Routines for Runtime<'_, '_> {
         span: parser::Span,
         notices: &mut Notices,
     ) -> error::Result<()> {
-        let result = self.env.session.run_inline(self.env.tx, language, source, notices, self.env.attempt, self.pending);
+        let result = self.env.session.run_inline(
+            self.env.tx,
+            language,
+            source,
+            notices,
+            self.env.attempt,
+            self.pending,
+        );
         result.map_err(|e| super::super::spi::locate_body(e, source, span))
     }
     fn call_procedure(
@@ -237,8 +295,11 @@ impl Routines for Runtime<'_, '_> {
     ) -> error::Result<()> {
         self.env.session.call_procedure(name, args, notices)
     }
-    fn compiler(&self) -> impl ::ddl::command::routine::Compiler + '_ {
-        super::routine::Compiler { env: self.env, installation: None }
+    fn compiler(&self) -> impl ::ddl::routine::Compiler + '_ {
+        super::routine::Compiler {
+            env: self.env,
+            installation: None,
+        }
     }
     fn install_package(&self, name: &str, schema: &str, notices: &mut Notices) -> error::Result<bool> {
         self.env.install_package(self.ddl, name, schema, notices)

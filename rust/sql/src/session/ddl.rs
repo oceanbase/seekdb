@@ -48,24 +48,24 @@ impl DatabaseRenames {
     }
 }
 
-pub(super) use ::ddl::command::notices::Notices;
-use ::ddl::command::notices::relation_exists;
+pub(super) use ::ddl::notices::Notices;
+use ::ddl::notices::relation_exists;
 
 mod access;
 mod column_changes;
 mod runtime;
-mod create;
+mod index;
 mod schema;
-mod partition;
+mod detach;
 mod create_as;
-mod checks;
+mod expressions;
 mod routine;
 mod sql_body;
 mod restricted;
 mod extension;
 mod language;
 mod sql_source;
-use ::ddl::command::opclass;
+use ::ddl::opclass;
 mod domain;
 #[cfg(test)]
 mod tests;
@@ -250,7 +250,7 @@ impl Session {
         pending: &mut crate::rows::DeferredChecks,
         relations: &[crate::rows::CommonRows],
     ) -> error::Result<(super::Reply, Option<catalog::Oid>)> {
-        use ::ddl::command::execute::{Environment, Outcome};
+        use ::ddl::host::{StatementOptions, Outcome};
         if command.creates_temporary_type() {
             self.check_restricted("create a type in a temporary schema")?;
         }
@@ -269,7 +269,7 @@ impl Session {
             ddl.ensure_temporary_namespace(namespace)?;
             namespace.record_access();
         }
-        let env = Environment {
+        let env = StatementOptions {
             superuser: current.superuser(),
             current_user: current.current_user(),
             session_user: current.session_user(),

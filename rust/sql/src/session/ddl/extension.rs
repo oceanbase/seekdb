@@ -107,7 +107,7 @@ impl crate::session::environment::Environment<'_> {
                 let access = self.access()?;
                 let resolver = access.resolver()?;
                 let compiler = super::routine::Compiler { env: self, installation: Some(install) };
-                ::ddl::command::routine::execute(
+                ::ddl::routine::execute(
                     ddl, &compiler, resolver, syntax, behavior, notices,
                     Some((install.schema, install.oid)), self.settings().superuser(),
                 )?;

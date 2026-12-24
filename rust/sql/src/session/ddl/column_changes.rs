@@ -71,7 +71,7 @@ pub(super) struct Binding<'a, 'db> {
     pub eval: scalar::EvalContext<'a>,
 }
 
-impl ::ddl::command::batch::Binding for Binding<'_, '_> {
+impl ::ddl::table::batch::Binding for Binding<'_, '_> {
     fn addition_default(&self, attributes: &[parser::Node], column: &mut ColumnDefinition) -> error::Result<Option<row_store::RowTransform<'_>>> {
         let context = Session::compile_settings_for(self.env.settings()).binding(self.owner.schema.as_bytes(), false);
         crate::column_defaults::addition(self.resolver, context, column, attributes, self.eval)

@@ -12,456 +12,426 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use super::{Ddl, DropBehavior};
-use catalog::{CatalogEdit, Index, RelationVersion, TableChange, TableName};
-use catalog::{ObjectAddress, TableEdit};
-use catalog_storage::IndexSource;
-use std::collections::BTreeSet;
+//! Build a physical or partitioned index from its SQL definition.
+pub(crate) mod storage;
+pub(crate) mod backfill;
 
-/// Projected key and optional covering value for index backfill.
-pub struct IndexProjection {
-    pub key: Vec<u8>,
-    pub value: Option<Vec<u8>>,
+use crate::host::{Expressions, StatementAccess};
+use crate::notices::relation_exists;
+use parser::{IndexKind, IndexMethod, Node};
+use crate::Ddl;
+use crate::notices::Notices;
+
+pub struct CreateIndex<'a> {
+    pub timing: parser::ConstraintTiming,
+    pub only: bool,
+    pub concurrently: bool,
+    pub method: IndexMethod,
+    pub include: &'a [Node],
+    pub predicate: Option<&'a Node>,
+    pub keys: Vec<parser::IndexColumnSyntax<'a>>,
+    pub schema: Option<&'a [u8]>,
+    pub table: &'a [u8],
+    pub name: Option<&'a [u8]>,
+    pub column: Vec<u8>,
+    pub unique: bool,
+    pub nulls_not_distinct: bool,
+    pub if_not_exists: bool,
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub enum IndexKind {
-    Ordinary,
-    Unique,
-    UniqueNullsNotDistinct,
-    Exclusion(catalog::ConstraintTiming),
+pub(crate) fn prepare(node: &Node) -> Option<CreateIndex<'_>> {
+    let index = node.create_index()?;
+    let keys: Vec<_> = index.columns().collect();
+    let key_name = keys.first()?.plain_name.unwrap_or_default();
+    if index.name.as_ref().is_some_and(|name| name.schema.is_some())
+        || keys.iter().any(|k| k.explicit_direction && index.method != parser::IndexMethod::Default)
+    {
+        return None;
+    }
+    Some(CreateIndex {
+        timing: Default::default(),
+        only: index.only,
+        concurrently: index.concurrently,
+        method: index.method,
+        include: index.include,
+        predicate: index.predicate,
+        schema: index.table.schema.map(Node::as_text),
+        table: index.table.table.as_text(),
+        name: index.name.map(|n| n.table.as_text()),
+        column: key_name.to_vec(),
+        keys,
+        nulls_not_distinct: index.nulls_not_distinct,
+        unique: index.kind == IndexKind::Unique,
+        if_not_exists: index.if_not_exists,
+    })
 }
 
-impl<S: catalog_storage::SchemaChange> Ddl<'_, S> {
-    pub fn cluster_table(&self, name: TableName<'_>, index: Option<&str>) -> error::Result<()> {
-        self.execute(|catalog| {
-            let (edit, sort) = catalog.lock_cluster_table(name, index)?;
-            self.rewrite_table(&catalog, edit, sort)
-        })
-    }
+pub trait Binding: Expressions {
+    fn compile(&self) -> catalog::RowExpressionCompiler;
+    fn simplify(&self, actor: catalog::Oid, predicate: &mut Option<Box<query::Expr>>) -> error::Result<()>;
+    fn duplicate_key(&self, error: &error::Error) -> bool;
+    fn duplicate_index(&self, table: &catalog::Relation, name: &[u8]) -> error::Error;
+    fn diagnostic(&self, error: error::Error) -> error::Result<sql_error::Diagnostic>;
+}
 
-    pub fn vacuum_full(&self, name: TableName<'_>, columns: &[&str]) -> error::Result<()> {
-        self.execute(|catalog| {
-            let edit = catalog.lock_for_maintenance(name, columns, catalog_storage::ObjectLockMode::AccessExclusive)?;
-            self.rewrite_table(&catalog, edit, None)
-        })
+pub(crate) fn create(
+    ddl: &Ddl<'_, impl catalog_storage::SchemaChange>,
+    binding: &impl Binding,
+    index: CreateIndex<'_>,
+    kind: crate::IndexKind,
+    notices: &mut Notices,
+) -> error::Result<Option<catalog::Oid>> {
+    let access = binding.access()?;
+    let table = &access.table(parser::TableReference { schema: index.schema, name: index.table })?;
+    let resolver = access.resolver()?;
+    if matches!(kind, crate::IndexKind::Exclusion(timing) if timing != catalog::ConstraintTiming::Immediate)
+        && (table.is_partitioned() || index.method == IndexMethod::Gist)
+    {
+        return Err(sql_error::unsupported());
     }
-
-    fn rebuild_table_indexes(&self, catalog: &CatalogEdit<'_>, edit: TableEdit) -> error::Result<()> {
-        if edit.table().has_clustered_primary() {
-            // The primary index is the row store. Rebuild all roots in one pass.
-            return self.rewrite_table(catalog, edit, None);
-        }
-        let ids: Vec<_> = edit.table().indexes.iter().map(|index| index.oid).collect();
-        if ids.is_empty() {
-            return Ok(());
-        }
-        self.reindex_secondary(catalog, edit, &ids, false)
-    }
-
-    pub fn reindex_table(&self, name: TableName<'_>, concurrently: bool) -> error::Result<()> {
-        self.execute(|catalog| {
-            for edit in catalog.lock_reindex_table(name, concurrently)? {
-                self.rebuild_table_indexes(&catalog, edit)?;
-            }
-            Ok(())
-        })
-    }
-
-    pub fn reindex_schema(&self, schema: &str) -> error::Result<()> {
-        self.execute(|catalog| {
-            for edit in catalog.lock_reindex_schema(schema)? {
-                self.rebuild_table_indexes(&catalog, edit)?;
-            }
-            Ok(())
-        })
-    }
-
-    fn rewrite_table(
-        &self, catalog: &CatalogEdit<'_>, mut edit: TableEdit, sort: Option<catalog::Oid>,
-    ) -> error::Result<()> {
-        let source = edit.table().clone().into_descriptor()?;
-        let schema = edit.table().schema().clone();
-        let action = super::columns::StorageAction::Rewrite;
-        let retired = self.stage_altered_layout(catalog, &mut edit, &schema, action)?;
-        let target = edit.table().clone().into_descriptor()?;
-        catalog.stage_table(edit, TableChange::Storage)?;
-        if let Some(id) = sort {
-            self.cluster_heap(&source, &target, id)?;
-            self.retire(&retired)
-        } else {
-            self.apply_rows(super::rewrite::RowWork {
-                source, target, schema, action, retired,
-                checks: Vec::new(), transforms: Default::default(),
-                generated: Vec::new(), identities: Vec::new(),
+    let name = catalog::TableName { schema: &table.schema_name, table: &table.name };
+    let column = |name: &[u8], expression: &parser::Node| {
+        table
+            .codec()
+            .columns()
+            .iter()
+            .find(|c| c.name == name && c.visibility == catalog_types::ColumnVisibility::Visible)
+            .ok_or_else(|| {
+                sql_error::Diagnostic::error(
+                    sql_error::SqlState::UNDEFINED_COLUMN,
+                    format!(r#"column "{}" does not exist"#, String::from_utf8_lossy(name)),
+                )
+                .at_offset(expression.span().start)
             })
-        }
-    }
-
-    fn cluster_heap(
-        &self, source: &catalog::Relation, target: &catalog::Relation, id: catalog::Oid,
-    ) -> error::Result<()> {
-        let index = source.index_target(id)?;
-        let read = self.storage.read(source.leaf()?.base.tablet)?;
-        let mut rows = row_store::scan(source.codec(), &read, None, None)?;
-        let mut sorted = Vec::new();
-        while let Some(row) = rows.advance()? {
-            let primary = row_store::row_key(source.codec(), row.values())?;
-            let mut entries = index.entries_with_notice(source.codec(), &primary, row.values(), self.notice)?;
-            let key = entries.pop().ok_or(catalog::Error::InvalidCatalog)?.key;
-            sorted.push((key, row));
-        }
-        sorted.sort_unstable_by(|a, b| a.0.cmp(&b.0));
-        let leaf = target.leaf()?;
-        self.storage.with_statement(|statement| {
-            let writer = row_store::RowWriter::new(statement);
-            for (_, row) in sorted {
-                writer.insert_rewritten_with_notice(leaf, row.values(), self.notice)
-                    .map_err(|error| super::index_backfill::index_build_error(target, error, row.values()))?;
-            }
-            Ok(())
-        })
-    }
-
-    pub(super) fn rebuild_record_indexes(&self, indexes: catalog::RecordIndexes) -> error::Result<()> {
-        if indexes.is_empty() {
-            return Ok(());
-        }
-        self.with_catalog(|catalog| {
-            for (edit, ids) in indexes.stage(&catalog)? {
-                self.reindex_secondary(&catalog, edit, &ids, false)?;
-            }
-            Ok(())
-        })
-    }
-
-    fn reindex_secondary(
-        &self,
-        catalog: &CatalogEdit<'_>,
-        mut edit: TableEdit,
-        ids: &[catalog::Oid],
-        concurrent: bool,
-    ) -> error::Result<()> {
-        let roots = catalog.new_tablets(ids.len())?;
-        let retired = edit.replace_index_roots(ids, &roots)?;
-        let table = edit.table();
-        let source = table.clone().into_descriptor()?.in_schema(&edit.namespace);
-        for &id in ids {
-            let index = source.index_target(id)?;
-            let target = self.storage.stage_index(index.tablet)?;
-            let exclusion = gist_exclusion(&source, index)?;
-            if concurrent && (exclusion.is_some() || source.deferred_index(index.tablet)) {
-                return Err(catalog::Error::UnsupportedConstraint.into());
-            }
-            let mut project = checked_projection(&source, index, self.notice);
-            let input = IndexSource {
-                tablet: table.tablet,
-                revision: table.revision,
-                concurrent_lock: concurrent.then(|| catalog.index_build_lock(table.oid)).transpose()?,
-            };
-            self.backfill_index(target, input, index.unique, index.unique.then_some(table), exclusion, &mut project)?;
-            catalog.publish_rebuilt_index(id)?;
-        }
-        catalog.stage_table(edit, TableChange::Storage)?;
-        self.retire(&retired)
-    }
-
-    pub fn finish_index_build(&self, id: catalog::Oid) -> error::Result<()> {
-        self.execute(|catalog| {
-            let edit = catalog.lock_index_table(id, true)?;
-            self.reindex_secondary(&catalog, edit, &[id], true)
-        })
-    }
-
-    pub fn reindex(&self, name: TableName<'_>, concurrently: bool) -> error::Result<()> {
-        self.execute(|catalog| {
-            for (edit, secondary) in catalog.lock_reindex(name, concurrently)? {
-                if let Some(id) = secondary {
-                    self.reindex_secondary(&catalog, edit, &[id], concurrently)?;
-                } else {
-                    self.reindex_primary(&catalog, edit)?;
-                }
-            }
-            Ok(())
-        })
-    }
-
-    fn reindex_primary(&self, catalog: &CatalogEdit<'_>, mut edit: TableEdit) -> error::Result<()> {
-        let source = edit.table().clone().into_descriptor()?;
-        let new = catalog.new_tablets(1)?[0];
-        let old = edit.replace_primary_root(new)?;
-        let table = edit.table();
-        // A clustered primary key owns the row storage. Secondary
-        // keys refer to unchanged primary values, not row addresses.
-        self.storage.stage_roots(&[new])?;
-        self.stage_layout(new, table.schema())?;
-        let mut base = table.clone();
-        base.indexes.clear();
-        let dest = base.into_descriptor()?;
-        self.apply_rows(super::rewrite::RowWork {
-            source,
-            target: dest,
-            schema: table.schema().clone(),
-            checks: Vec::new(),
-            transforms: Default::default(),
-            generated: Vec::new(),
-            identities: Vec::new(),
-            action: super::columns::StorageAction::Rewrite,
-            retired: Vec::new(),
-        })?;
-        catalog.stage_table(edit, TableChange::Storage)?;
-        self.retire(&[old])
-    }
-
-    pub fn choose_index_name(&self, name: TableName<'_>, fields: &[&str], exclusion: bool) -> error::Result<String> {
-        self.with_catalog(|catalog| Ok(catalog.choose_index_name(name, fields, exclusion)?))
-    }
-
-    pub fn attach_index(&self, parent: TableName<'_>, child: TableName<'_>) -> error::Result<()> {
-        self.execute(|edit| Ok(edit.attach_index(parent, child)?))
-    }
-
-    pub fn create_index_tree(
-        &self, name: TableName<'_>, expected: RelationVersion, index: &[u8], access: catalog::IndexAccess, only: bool, unique: bool, nulls_not_distinct: bool,
-        parts: Vec<catalog::IndexPart>, predicate: Option<Box<query::Expr>>,
-    ) -> error::Result<()> {
-        self.execute(|catalog| {
-            self.check_relation_use(expected.oid, name.table, "CREATE INDEX")?;
-            let builds = catalog.create_index_tree(name, expected, index, access, only, unique, nulls_not_distinct, parts, predicate)?;
-            self.populate_indexes(builds)
-        })
-    }
-
-    pub(super) fn stage_partition_keys(
-        &self,
-        name: TableName<'_>,
-        keys: &[catalog::InlineIndex],
-    ) -> error::Result<Vec<catalog::IndexBuild>> {
-        let mut builds = Vec::new();
-        for key in keys {
-            builds.extend(self.with_catalog(|catalog| Ok(catalog.create_key_tree(name, key)?))?);
-        }
-        Ok(builds)
-    }
-
-    pub(super) fn inherit_indexes(&self, name: TableName<'_>) -> error::Result<()> {
-        self.with_catalog(|catalog| self.populate_indexes(catalog.inherit_indexes(name)?))?;
-        // The referenced partition's unique index must be attached before
-        // its foreign key action triggers can link to that index.
-        self.with_catalog(|catalog| Ok(catalog.inherit_foreign_keys(name)?))
-    }
-
-    pub(super) fn populate_indexes(&self, builds: Vec<catalog::IndexBuild>) -> error::Result<()> {
-        for catalog::IndexBuild { relation, indexes } in builds {
-            let revision = relation.version().revision;
-            let source = relation.leaf()?.base.tablet;
-            for oid in indexes {
-                let index = relation.index_target(oid)?;
-                let target = self.storage.stage_index(index.tablet)?;
-                self.backfill_index(target, IndexSource {
-                    tablet: source, revision, concurrent_lock: None,
-                }, index.unique, None, gist_exclusion(&relation, index)?,
-                    &mut checked_projection(&relation, index, self.notice))?;
-            }
-        }
-        Ok(())
-    }
-
-    pub fn create_index(
-        &self,
-        name: TableName<'_>,
-        expected: RelationVersion,
-        codec: &row_store::RowCodec,
-        index_name: &[u8],
-        column_name: &[u8],
-        kind: IndexKind,
-        concurrently: bool,
-    ) -> error::Result<()> {
-        let column = codec.index_column(column_name)?;
-        let unique = kind != IndexKind::Ordinary;
-        let (encoding, parts) = codec.column_key(column)?;
-        let target = row_store::IndexTarget {
-            tablet: storage_row::TabletId(0),
-            encoding, parts, column, unique, predicate: None,
-            nulls_not_distinct: kind == IndexKind::UniqueNullsNotDistinct,
-        };
-        self.create_projected_index(
-            name, expected, index_name, kind, concurrently, catalog::IndexAccess::Btree,
-            Vec::new(), None, &target, codec,
-        ).map(drop)
-    }
-
-    /// Execute a projection against the locked source revision.
-    pub fn create_index_with<'n>(
-        &self,
-        name: impl Into<TableName<'n>>,
-        expected: RelationVersion,
-        index_name: &[u8],
-        column: u64,
-        kind: IndexKind,
-        concurrently: bool,
-        mut project: impl FnMut(&[u8], &[u8]) -> error::Result<Option<IndexProjection>>,
-    ) -> error::Result<()> {
-        self.build_projected_index(
-            name.into(),
-            expected,
-            index_name,
-            column,
-            kind,
-            concurrently,
-            catalog::IndexAccess::Btree,
-            Vec::new(),
-            None,
-            &mut |key, row| Ok(project(key, row)?.into_iter()
-                .map(|entry| storage_row::IndexRow { key: entry.key, value: entry.value })
-                .collect()),
-        ).map(|_| ())
-    }
-
-    pub fn create_projected_index(
-        &self,
-        name: TableName<'_>,
-        expected: RelationVersion,
-        index_name: &[u8],
-        kind: IndexKind,
-        concurrently: bool,
-        access: catalog::IndexAccess,
-        parts: Vec<catalog::IndexPart>,
-        predicate: Option<Box<query::Expr>>,
-        target: &row_store::IndexTarget,
-        codec: &row_store::RowCodec,
-    ) -> error::Result<Option<catalog::Oid>> {
-        self.build_projected_index(
-            name, expected, index_name, target.column, kind, concurrently, access, parts, predicate,
-            &mut |primary, row| {
-                let row = codec.decode(primary, row, None)?;
-                Ok(target.entries_with_notice(codec, primary, row.values(), self.notice)?)
-            },
+    };
+    if index.concurrently && table.is_partitioned() {
+        return Err(sql_error::Diagnostic::error(
+            sql_error::SqlState::FEATURE_NOT_SUPPORTED,
+            format!(r#"cannot create index on partitioned table "{}" concurrently"#, name.table),
         )
+        .into());
     }
-
-    fn build_projected_index(
-        &self,
-        name: TableName<'_>,
-        expected: RelationVersion,
-        index_name: &[u8],
-        column: u64,
-        kind: IndexKind,
-        concurrently: bool,
-        access: catalog::IndexAccess,
-        parts: Vec<catalog::IndexPart>,
-        predicate: Option<Box<query::Expr>>,
-        project: &mut super::index_backfill::IndexKey<'_>,
-    ) -> error::Result<Option<catalog::Oid>> {
-        self.execute(|catalog| {
-            let unique = kind != IndexKind::Ordinary;
-            let separate_build = concurrently && !unique && access == catalog::IndexAccess::Btree
-                && parts.iter().any(|part| matches!(part, catalog::IndexPart::Expression(..)));
-            let mode = if matches!(kind, IndexKind::Exclusion(_)) {
-                catalog_storage::ObjectLockMode::AccessExclusive
-            } else if concurrently {
-                catalog_storage::ObjectLockMode::ShareUpdateExclusive
+    let mut gin = None;
+    let mut options = Vec::with_capacity(index.keys.len());
+    for key in &index.keys {
+        let mut option = catalog::ColumnKey {
+            order: row_store::KeyOrder { descending: key.descending, nulls_first: key.nulls_first },
+            ..Default::default()
+        };
+        // Class and collation belong to the index key, not the
+        // expression tree used for predicate and arbiter matching.
+        let expression_type = if key.plain_name.is_none()
+            && (key.class.is_some() || key.collation.is_some() || index.method == IndexMethod::Gin)
+        {
+            binding.bind_row_expression(name, resolver, table.metadata(), key.expression, crate::ExpressionUse::Index)?.sql_type()
+        } else {
+            None
+        };
+        if index.method == IndexMethod::Gin
+            && key.class.is_none()
+            && expression_type.as_ref().and_then(|ty| ty.builtin()) == Some(sql_types::Oid::JSONB)
+        {
+            gin = Some(catalog::IndexAccess::GinJsonb);
+        }
+        if let Some(clause) = key.collation {
+            if index.method != IndexMethod::Default {
+                return Err(sql_error::unsupported());
+            }
+            let mut ty = if let Some(name) = key.plain_name {
+                column(name, key.expression)?.column_type.sql_type.clone()
             } else {
-                catalog_storage::ObjectLockMode::Share
+                expression_type.clone().ok_or_else(sql_error::unsupported)?
             };
-            let mut edit = catalog.lock_index_owner(name, mode)?;
-            edit.require_identity(expected)?;
-            self.check_relation_use(expected.oid, name.table, "CREATE INDEX")?;
-            // Resolve namespace collisions before allocating a root or
-            // checking data uniqueness. The catalog key arbitrates concurrent DDL.
-            let (oid, tablet, index_name) = catalog.allocate_index(&edit, index_name, false, false)?;
-            let target = self.storage.stage_index(tablet)?;
-            let index = Index {
-                timing: match kind {
-                    IndexKind::Exclusion(timing) => timing,
-                    _ => Default::default(),
-                },
-                access,
-                exclusion: matches!(kind, IndexKind::Exclusion(_)),
-                nulls_not_distinct: kind == IndexKind::UniqueNullsNotDistinct,
-                primary: false,
-                oid,
-                ready: !separate_build, catalog_encoding: None,
-                predicate,
-                parts,
-                tablet,
-                column,
-                name: index_name,
-                unique,
-            };
-            edit.add_index(index)?;
-            edit.advance_revision()?;
-            let table = edit.table();
-            let source = IndexSource {
-                tablet: table.tablet,
-                revision: table.revision,
-                concurrent_lock: concurrently.then(|| catalog.index_build_lock(table.oid)).transpose()?,
-            };
-            if !separate_build {
-                let exclusion = if let catalog::IndexAccess::GistExclusion(_) = access {
-                    let relation = table.clone().into_descriptor()?.in_schema(&edit.namespace);
-                    gist_exclusion(&relation, relation.index_target(oid)?)?
+            let original = ty.collation_oid();
+            crate::types::resolve_collation(resolver, clause, &mut ty)?;
+            if ty.collation_oid() != original {
+                option.collation = Some(ty.collation_oid());
+            }
+        }
+        if let Some(class) = &key.class {
+            let ty = if let Some(column_name) = key.plain_name {
+                let ty = &column(column_name, key.expression)?.column_type.sql_type;
+                if ty.is_composite() {
+                    Some(sql_types::Oid::RECORD)
                 } else {
-                    None
-                };
-                if matches!(kind, IndexKind::Exclusion(timing) if timing != catalog::ConstraintTiming::Immediate) {
-                    let relation = table.clone().into_descriptor()?.in_schema(&edit.namespace);
-                    let index = relation.index_target(oid)?;
-                    self.backfill_index(target, source, false, None, None, &mut checked_projection(&relation, index, self.notice))?;
-                } else {
-                    self.backfill_index(target, source, unique, unique.then_some(table), exclusion, project)?;
+                    ty.builtin()
                 }
+            } else {
+                expression_type.and_then(|ty| ty.builtin())
             }
-            catalog.stage_table(edit, TableChange::Index { constraint: false })?;
-            Ok(separate_build.then_some(oid))
-        })
-    }
+            .ok_or_else(sql_error::unsupported)?;
+            if index.method == IndexMethod::Gin {
+                gin = Some(crate::opclass::gin_class(resolver, class, ty)?);
+            } else if index.method == IndexMethod::Hash {
+                let method = catalog::IndexMethod::Hash;
 
-    pub(super) fn remove_indexes(
-        &self,
-        catalog: &CatalogEdit<'_>,
-        mut edits: Vec<TableEdit>,
-        roots: &[ObjectAddress],
-        behavior: DropBehavior,
-    ) -> error::Result<()> {
-        self.delete_objects(catalog, roots, behavior, &mut edits)?;
-        for edit in &mut edits {
-            edit.advance_revision()?;
-            let table = edit.table();
-            self.storage
-                .stage_revision(table.tablet, table.revision)?;
-        }
-        for edit in edits {
-            catalog.stage_table(edit, TableChange::Storage)?;
-        }
-        Ok(())
-    }
-}
-
-fn checked_projection<'a>(
-    table: &'a catalog::Relation, index: &'a row_store::IndexTarget, notice: Option<&'a dyn Fn(String)>,
-) -> impl FnMut(&[u8], &[u8]) -> error::Result<storage_row::IndexRows> + 'a {
-    let mut seen = table.deferred_index(index.tablet).then(BTreeSet::new);
-    move |primary, bytes| {
-        let row = table.codec().decode(primary, bytes, None)?;
-        if let Some(keys) = &mut seen {
-            if index.constraint_key(table.codec(), row.values())?.is_some_and(|key| !keys.insert(key)) {
-                return Err(super::index_backfill::index_build_error(table,
-                    row_store::Error::DuplicateKey { tablet: index.tablet }, row.values()));
+                let opclass = crate::opclass::object_name(class)?;
+                if crate::opclass::resolve_class(resolver, method, ty, Some(opclass))?
+                    != crate::opclass::resolve_class(resolver, method, ty, None)?
+                {
+                    return Err(sql_error::unsupported());
+                }
+            } else {
+                option.opclass = crate::opclass::btree_class(resolver, class, ty)?;
             }
         }
-        Ok(index.entries_with_notice(table.codec(), primary, row.values(), notice)?)
+        options.push(option);
     }
-}
+    let simple_type = match index.keys.as_slice() {
+        [key]
+            if !index.unique
+                && !index.nulls_not_distinct
+                && index.include.is_empty()
+                && key.class.is_none()
+                && !key.explicit_direction
+                && kind == crate::IndexKind::Ordinary =>
+        {
+            key.plain_name
+                .map(|name| column(name, key.expression))
+                .transpose()?
+                .and_then(|def| def.column_type.sql_type.builtin())
+        }
+        _ => None,
+    };
+    let method = match index.method {
+        IndexMethod::Gin if simple_type == Some(sql_types::Oid::JSONB) => catalog::IndexAccess::GinJsonb,
+        IndexMethod::Gin if simple_type == Some(sql_types::Oid::INT4_ARRAY) => catalog::IndexAccess::GinIntArray,
+        IndexMethod::Spgist if simple_type == Some(sql_types::Oid::TEXT) => catalog::IndexAccess::SpgistText,
+        IndexMethod::Default => catalog::IndexAccess::Btree,
+        IndexMethod::Hash | IndexMethod::Gin if index.include.is_empty() => {
+            let [key] = index.keys.as_slice() else {
+                return Err(sql_error::unsupported());
+            };
+            let access = match (index.method, gin) {
+                (IndexMethod::Gin, Some(access)) => access,
+                (IndexMethod::Hash, None) => match key.plain_name {
+                    Some(name) => {
+                        let ty = &column(name, key.expression)?.column_type.sql_type;
+                        let input = if ty.is_named_enum() { catalog::Oid::ANYENUM } else { ty.oid() };
+                        catalog::IndexAccess::scalar_hash(input).ok_or_else(sql_error::unsupported)?
+                    }
+                    _ => return Err(sql_error::unsupported()),
+                },
+                _ => return Err(sql_error::unsupported()),
+            };
+            if key.descending
+                || key.nulls_first
+                || index.unique
+                || table.is_partitioned()
+                || matches!(kind, crate::IndexKind::Exclusion(_))
+                || index.nulls_not_distinct
+            {
+                return Err(sql_error::unsupported());
+            }
+            access
+        }
+        IndexMethod::Hash | IndexMethod::Gin => {
+            let method = match index.method {
+                IndexMethod::Hash => "hash",
+                _ => "gin",
+            };
+            if !index.include.is_empty() {
+                return Err(sql_error::Diagnostic::error(
+                    sql_error::SqlState::FEATURE_NOT_SUPPORTED,
+                    format!(r#"access method "{method}" does not support included columns"#),
+                )
+                .into());
+            }
+            return Err(sql_error::unsupported());
+        }
+        IndexMethod::Gist if matches!(kind, crate::IndexKind::Exclusion(_)) && index.include.is_empty() => {
+            use sql_types::postgres::{ExclusionOperator, ExclusionOps};
+            let mut operators = Vec::new();
+            for key in &index.keys {
+                let ty = if let Some(field) = key.plain_name {
+                    column(field, key.expression)?.column_type.sql_type.builtin()
+                } else {
+                    binding
+                        .bind_row_expression(name, resolver, table.metadata(), key.expression, crate::ExpressionUse::Index)?
+                        .sql_type()
+                        .and_then(|t| t.builtin())
+                };
+                operators.push(match (ty, key.exclusion_operator) {
+                    (Some(sql_types::Oid::INT4_RANGE), b"=") => ExclusionOperator::Equal,
+                    (Some(sql_types::Oid::INT4_RANGE), b"&&") => ExclusionOperator::Overlaps,
+                    (Some(sql_types::Oid::INT4_RANGE), b"-|-") => ExclusionOperator::Adjacent,
+                    (Some(sql_types::Oid::BOX), b"&&") => ExclusionOperator::BoxOverlap,
+                    (Some(sql_types::Oid::CIRCLE), b"&&") => ExclusionOperator::CircleOverlap,
+                    _ => return Err(sql_error::unsupported()),
+                });
+            }
+            catalog::IndexAccess::GistExclusion(ExclusionOps::new(&operators).ok_or_else(sql_error::unsupported)?)
+        }
+        IndexMethod::Gist | IndexMethod::Spgist | IndexMethod::Rtree | IndexMethod::Brin => {
+            return Err(sql_error::unsupported());
+        }
+    };
+    let exclusion = matches!(kind, crate::IndexKind::Exclusion(_));
+    if exclusion && table.is_partitioned() && !matches!(method, catalog::IndexAccess::GistExclusion(_)) {
+        return Err(sql_error::unsupported());
+    }
+    let generated;
+    let index_name = if let Some(explicit) = index.name {
+        explicit
+    } else {
+        let fields = index
+            .keys
+            .iter()
+            .map(|key| match key.plain_name {
+                Some(name) => std::str::from_utf8(name),
+                None => {
+                    let mut expr = key.expression;
+                    while let Some((arg, _)) = expr.cast_parts() {
+                        expr = arg;
+                    }
+                    if let Some(last) = expr.column_path().and_then(|parts| parts.last()) {
+                        std::str::from_utf8(last.as_text())
+                    } else {
+                        Ok(expr.function_call().map_or("expr", |(_, name, _)| name))
+                    }
+                }
+            })
+            .chain(index.include.iter().map(|node| std::str::from_utf8(node.as_text())))
+            .collect::<Result<Vec<_>, _>>()?;
+        generated = ddl.choose_index_name(name, &fields, exclusion)?;
+        generated.as_bytes()
+    };
+    let result = if method == catalog::IndexAccess::Btree
+        && index.include.is_empty()
+        && !index.nulls_not_distinct
+        && !exclusion
+        && !table.is_partitioned()
+        && (index.keys.is_empty()
+            || (index.predicate.is_none()
+                && index.keys.len() == 1
+                && options[0] == catalog::ColumnKey::default()
+                && index.keys[0].plain_name.is_some()
+                && table.codec().index_column(&index.column).is_ok()))
+    {
+        ddl.create_index(name, table.version(), table.codec(), index_name, &index.column, kind, index.concurrently)
+            .map(|_| None)
+    } else {
+        let mut parts = Vec::new();
 
-fn gist_exclusion(
-    relation: &catalog::Relation, target: &row_store::IndexTarget,
-) -> error::Result<Option<super::index_backfill::GistBuild>> {
-    let row_store::IndexEncoding::ExclusionOps(ops) = target.encoding else { return Ok(None) };
-    let index = relation.index_for_tablet(target.tablet).ok_or(catalog::Error::InvalidCatalog)?;
-    let name = String::from_utf8_lossy(&index.name).into_owned();
-    let columns = index.exclusion_fields.clone();
-    Ok(Some(super::index_backfill::GistBuild {
-        ops, name, schema: relation.schema_name.to_string(), table: relation.name.to_string(), columns,
-    }))
+        for (key, option) in index.keys.iter().zip(options) {
+            if let Some(name) = key.plain_name {
+                let def = column(name, key.expression)?;
+                parts.push(catalog::IndexPart::Column(def.id, option));
+            } else {
+                let expr =
+                    binding.bind_row_expression(name, resolver, table.metadata(), key.expression, crate::ExpressionUse::Index)?;
+                if expr
+                    .sql_type()
+                    .is_some_and(|ty| ty.record_fields().is_some() || ty.builtin() == Some(sql_types::Oid::RECORD))
+                {
+                    let field = key.expression.function_call().map_or("row", |(_, name, _)| name);
+                    return Err(sql_error::Diagnostic::error(
+                        sql_error::SqlState::INVALID_TABLE_DEFINITION,
+                        format!(r#"column "{field}" has pseudo-type record"#),
+                    )
+                    .into());
+                }
+                parts.push(resolver.index_expression(table.oid(), expr, option)?);
+            }
+        }
+        for node in index.include {
+            let def = column(node.as_text(), node)?;
+            parts.push(catalog::IndexPart::Included(def.id));
+        }
+        let column = match parts.first() {
+            Some(catalog::IndexPart::Column(id, _)) => *id,
+            _ => 0,
+        };
+        let predicate = index
+            .predicate
+            .map(|node| {
+                let expression =
+                    binding.bind_row_expression(name, resolver, table.metadata(), node, crate::ExpressionUse::IndexPredicate)?;
+                if expression.sql_type() != Some(sql_types::postgres::Oid::BOOL.sql_type()) {
+                    return Err(error::Error::from(sql_error::Diagnostic::error(
+                        sql_error::SqlState::DATATYPE_MISMATCH,
+                        "argument of WHERE must be type boolean",
+                    )));
+                }
+                Ok(Box::new(expression))
+            })
+            .transpose()?;
+        if table.is_partitioned() {
+            ddl.create_index_tree(
+                name,
+                table.version(),
+                index_name,
+                method,
+                index.only,
+                index.unique,
+                index.nulls_not_distinct,
+                parts,
+                predicate,
+            )
+            .map(|_| None)
+        } else {
+            let owner = resolver.index_owner(table.oid())?;
+            let mut physical_predicate = predicate.clone();
+            if physical_predicate.as_deref().is_some_and(|expr| !expr.depends_on_row()) {
+                binding.simplify(resolver.role_id(&owner)?, &mut physical_predicate)?;
+            }
+            let target = row_store::IndexTarget {
+                predicate: catalog::compile_index_predicate(
+                    physical_predicate.as_deref(),
+                    Some(binding.compile()),
+                    table.codec(),
+                    Some(&owner),
+                    table.virtual_columns(),
+                )?,
+                tablet: table.leaf()?.base.tablet,
+                column,
+                unique: index.unique,
+                nulls_not_distinct: index.nulls_not_distinct,
+                encoding: method.projected_encoding().unwrap_or(row_store::IndexEncoding::Tuple),
+                parts: catalog::compile_parts(
+                    &parts,
+                    Some(binding.compile()),
+                    table.codec(),
+                    Some(&owner),
+                    table.virtual_columns(),
+                )?,
+            };
+            ddl.create_projected_index(
+                name,
+                table.version(),
+                index_name,
+                kind,
+                index.concurrently,
+                method,
+                parts,
+                predicate,
+                &target,
+                table.codec(),
+            )
+        }
+    };
+    if index.unique && result.as_ref().is_err_and(|error| binding.duplicate_key(error)) {
+        if exclusion {
+            let constraint = String::from_utf8_lossy(index_name);
+            return Err(sql_error::Diagnostic::error(
+                sql_error::SqlState::EXCLUSION_VIOLATION,
+                format!(r#"could not create exclusion constraint "{constraint}""#),
+            )
+            .into());
+        }
+        return Err(binding.duplicate_index(table, index_name));
+    }
+    match result {
+        Err(e) if matches!(e.downcast_ref(), Some(catalog::Error::IndexBuildConflict { .. })) => {
+            // Backfill has the duplicate key, but only the resolved relation has the schema.
+            let mut report = binding.diagnostic(e)?;
+            report.schema = Some(table.schema_name.to_string());
+            report.table = Some(table.name.to_string());
+            Err(report.into())
+        }
+        Err(e) if matches!(e.downcast_ref(), Some(catalog::Error::IndexExists)) => {
+            relation_exists(&String::from_utf8_lossy(index_name), index.if_not_exists, notices).map(|_| None)
+        }
+        other => other,
+    }
 }

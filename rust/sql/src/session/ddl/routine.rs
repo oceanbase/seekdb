@@ -21,7 +21,7 @@ use sql_error::{Diagnostic, SqlState};
 use sql_types::{postgres::routines::{ProcedureKind, Volatility}, SqlType};
 use parser::RoutineTarget;
 
-use ::ddl::command::routine::{argument_type, referenced_column_type};
+use ::ddl::routine::{argument_type, referenced_column_type};
 
 impl Session {
     fn routine_statement<'sql>(
@@ -193,7 +193,7 @@ pub(super) struct Compiler<'a, 'db> {
     pub installation: Option<&'a super::extension::Installation<'a>>,
 }
 
-impl ::ddl::command::routine::Compiler for Compiler<'_, '_> {
+impl ::ddl::routine::Compiler for Compiler<'_, '_> {
     fn settings(&self, nodes: &[parser::Node]) -> error::Result<Vec<String>> {
         Ok(self.env.session.function_settings(nodes)?.into_iter()
             .map(|(key, value)| format!("{}={value}", key.name())).collect())
@@ -206,7 +206,7 @@ impl ::ddl::command::routine::Compiler for Compiler<'_, '_> {
     }
 
     fn compile(&self, resolver: Resolver<'_, '_>, name: catalog::TableName<'_>,
-        definition: ::ddl::command::routine::Definition<'_>, notices: &mut Notices,
+        definition: ::ddl::routine::Definition<'_>, notices: &mut Notices,
     ) -> error::Result<FunctionDefinition> {
         self.env.session.compile_routine(self.env, resolver, name, definition, notices, self.installation)
     }
@@ -215,12 +215,12 @@ impl ::ddl::command::routine::Compiler for Compiler<'_, '_> {
 impl Session {
     fn compile_routine(
         &self, env: &Environment<'_>, resolver: Resolver<'_, '_>, name: catalog::TableName<'_>,
-        definition: ::ddl::command::routine::Definition<'_>, notices: &mut Notices,
+        definition: ::ddl::routine::Definition<'_>, notices: &mut Notices,
         installation: Option<&super::extension::Installation<'_>>,
     ) -> error::Result<FunctionDefinition> {
-        let ::ddl::command::routine::Definition { syntax, body, args, output_types, config, cost } = definition;
+        let ::ddl::routine::Definition { syntax, body, args, output_types, config, cost } = definition;
         let procedure = syntax.target == RoutineTarget::Procedure;
-        let declared = if procedure { Some(Oid::VOID) } else { ::ddl::command::declared_type_oid(resolver, body.result)? };
+        let declared = if procedure { Some(Oid::VOID) } else { ::ddl::types::declared_type_oid(resolver, body.result)? };
         let handler = body.language.filter(|_| body.plpgsql)
             .map(|language| self.instance.languages.resolve(resolver, language)).transpose()?;
         let mut outputs = Vec::new();
@@ -301,10 +301,7 @@ impl Session {
             Some(Oid::RECORD) if !body.language_c && !body.internal && outputs.len() >= 2 => Oid::RECORD.sql_type(),
             _ if !outputs.is_empty() => return Err(sql_error::unsupported()),
             _ => {
-                let mut output = ::ddl::command::columns::bind_column_type(1, b"result", body.result, true, true)
-                    .map_err(::ddl::command::column_error)?;
-                ::ddl::command::resolve_column_type(resolver, body.result, &mut output)?;
-                let result = output.sql_type.ok_or_else(sql_error::unsupported)?;
+                let result = ::ddl::types::declaration_type(resolver, body.result, b"result")?;
                 if result.builtin().is_some_and(|t| t.pseudo())
                     || (result.is_domain() && (body.returns_set || body.language_c || body.internal || body.standard
                         || (result.base_type().builtin().is_none() && (body.plpgsql || !result.base_type().is_composite()))))

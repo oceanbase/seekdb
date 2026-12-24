@@ -241,10 +241,10 @@ impl Conflict {
                         Diagnostic::error(SqlState::SYNTAX_ERROR, message).at_offset(node.span().start))?;
                     let name = element.expression;
                     let mut require = |key, mut ty: sql_types::SqlType| -> error::Result<()> {
-                        use ::ddl::command::opclass;
+                        use ::ddl::opclass;
                         let mut options = catalog::ColumnKey::default();
                         if let Some(collation) = element.collation {
-                            ::ddl::command::resolve_collation(resolver, collation, &mut ty)?;
+                            ::ddl::types::resolve_collation(resolver, collation, &mut ty)?;
                             options.collation = Some(ty.collation_oid());
                         }
                         if let Some(class) = &element.class {
