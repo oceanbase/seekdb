@@ -262,6 +262,16 @@ impl Session {
             namespace.record_access();
         }
 
+        // A nested command can create the first temporary namespace after
+        // its caller captured the search path. Preserve the caller's role,
+        // configured path and hooks while making that namespace visible.
+        let scoped;
+        let ddl = if let Some(namespace) = self.temporary.get() {
+            scoped = ddl.clone().with_temporary_namespace(namespace);
+            &scoped
+        } else {
+            ddl
+        };
         let env = Environment {
             superuser: self.execution_settings().superuser(),
             current_user: self.execution_settings().current_user(),

@@ -59,6 +59,7 @@ pub trait RelationUse {
     fn has_pending(&self, relation: catalog::Oid) -> bool;
 }
 
+#[derive(Clone)]
 pub struct Ddl<'a, S> {
     usage: Option<&'a dyn RelationUse>,
     notice: Option<&'a dyn Fn(String)>,
@@ -105,6 +106,11 @@ impl<'a, S: SchemaChange> Ddl<'a, S> {
 
     pub fn with_search_path(mut self, path: catalog::SearchPath<'a>) -> Self {
         self.path = path;
+        self
+    }
+
+    pub fn with_temporary_namespace(mut self, namespace: &'a catalog::TemporaryNamespace) -> Self {
+        self.path = self.path.with_temporary(Some(namespace));
         self
     }
 
