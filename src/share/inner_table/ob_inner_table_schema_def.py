@@ -2483,29 +2483,6 @@ all_property_graph_def = dict(
 def_table_schema(**all_property_graph_def)
 def_table_schema(**gen_history_table_def(1136, all_property_graph_def))
 
-def_table_schema(
-    owner = 'wangyunlai.wyl',
-    table_name = '__all_vector_delta_checkpoint',
-    table_id = '1137',
-    table_type = 'SYSTEM_TABLE',
-    gm_columns = ['gmt_create', 'gmt_modified'],
-    rowkey_columns = [
-        ('index_id', 'uint'),
-        ('tablet_id', 'uint'),
-        ('base_version', 'int'),
-        ('fingerprint', 'uint'),
-        ('generation', 'int'),
-        ('chunk_id', 'int')
-    ],
-    is_cluster_private = False,
-    meta_record_in_sys = False,
-    normal_columns = [
-        ('payload_length', 'int', 'false'),
-        ('payload_checksum', 'uint', 'false'),
-        ('payload', 'longblob', 'false')
-    ]
-)
-
 
 
 # Reserved position (placeholder before this line)

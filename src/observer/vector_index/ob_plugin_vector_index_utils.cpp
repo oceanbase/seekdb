@@ -17,6 +17,7 @@
 #include "observer/vector_index/ob_plugin_vector_index_utils.h"
 #include <inttypes.h>
 #include "share/rc/ob_server_runtime.h"
+#include "observer/vector_index/delta_checkpoint_store.h"
 #include "observer/vector_index/ob_plugin_vector_index_service.h"
 #include "sql/resolver/ddl/ob_vec_index_builder_util.h"
 #include "storage/ls/ob_ls.h"
@@ -88,6 +89,21 @@ int ObPluginVectorIndexUtils::iter_table_rescan(storage::ObTableScanParam &scan_
   } else if (OB_FAIL(tsc_service->table_rescan(scan_param, iter))) {
   }
 
+  return ret;
+}
+
+int ObPluginVectorIndexUtils::next_base_row(storage::ObTableScanIterator &iter, blocksstable::ObDatumRow *&row)
+{
+  int ret = OB_SUCCESS;
+  // Both the first key lookup and the LOB rescan must skip checkpoints, even when the Base is empty.
+  while (OB_SUCCESS == (ret = iter.get_next_row(row))) {
+    if (OB_ISNULL(row) || row->get_column_count() < 2) {
+      ret = OB_ERR_UNEXPECTED;
+      break;
+    } else if (!observer::DeltaCheckpointStore::is_delta_key(row->storage_datums_[0].get_string())) {
+      break;
+    }
+  }
   return ret;
 }
 
@@ -662,13 +678,10 @@ int ObPluginVectorIndexUtils::try_sync_snapshot_memdata(ObPluginVectorIndexAdapt
   } else {
     blocksstable::ObDatumRow *row = nullptr;
     ObTableScanIterator *table_scan_iter = static_cast<ObTableScanIterator *>(snapshot_idx_iter);
-    if (OB_FAIL(table_scan_iter->get_next_row(row))) {
+    if (OB_FAIL(next_base_row(*table_scan_iter, row))) {
       if (OB_ITER_END == ret) {
         ret = OB_SUCCESS;
-      } else {
       }
-    } else if (OB_ISNULL(row) || row->get_column_count() < 2) {
-      ret = OB_ERR_UNEXPECTED;
     } else if (adapter->get_snapshot_key_prefix().empty() || 
                !row->storage_datums_[0].get_string().prefix_match(adapter->get_snapshot_key_prefix())) {
       ObString key_prefix;

@@ -804,17 +804,13 @@ public:
 
   int check_if_need_optimize(ObVectorQueryAdaptorResultContext *ctx = nullptr);
 
-  void vector_index_task_finish()
+  void vector_index_task_finish(bool clear_optimize_request = true)
   {
     common::ObSpinLockGuard ctx_guard(opt_task_lock_);
-    is_in_opt_task_ = false;  // multiple thread modify is_in_opt_task_
-    need_be_optimized_ = false;   // single thread modify need_be_optimized_
-  }
-
-  void vector_embedding_task_finish()
-  {
-    common::ObSpinLockGuard ctx_guard(opt_task_lock_);
-    is_in_opt_task_ = false;  // multiple thread modify is_in_opt_task_
+    is_in_opt_task_ = false;
+    if (clear_optimize_request) {
+      need_be_optimized_ = false;
+    }
   }
 
   ObString &get_snapshot_key_prefix() { return snapshot_key_prefix_; }

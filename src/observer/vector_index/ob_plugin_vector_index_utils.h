@@ -90,6 +90,7 @@ public:
   static int add_key_ranges(uint64_t table_id, ObRowkey& rowkey, storage::ObTableScanParam &scan_param);
   static int add_key_ranges(uint64_t table_id, ObRowkey& start_key, ObRowkey& end_key, storage::ObTableScanParam &scan_param);
   static int iter_table_rescan(storage::ObTableScanParam &scan_param, common::ObNewRowIterator *iter);
+  static int next_base_row(storage::ObTableScanIterator &iter, blocksstable::ObDatumRow *&row);
 
   static int read_object_from_vid_rowkey_table_iter(ObObj *input_obj, 
                                                     uint64_t table_id, 

@@ -82,13 +82,12 @@ int read_checkpoint_key(ObPluginVectorIndexAdaptor &adapter, SCN scn, DeltaCheck
                  schema::INDEX_TYPE_VEC_INDEX_SNAPSHOT_DATA_LOCAL, arena, arena, scan, table, iter))) {
   } else {
     blocksstable::ObDatumRow *row = nullptr;
-    if (OB_FAIL(static_cast<storage::ObTableScanIterator *>(iter)->get_next_row(row))) {
+    auto *table_scan_iter = static_cast<storage::ObTableScanIterator *>(iter);
+    if (OB_FAIL(ObPluginVectorIndexUtils::next_base_row(*table_scan_iter, row))) {
       if (ret == OB_ITER_END) {
         key.base_version_ = 0; // Bound to the empty Base by table and tablet IDs below.
         ret = OB_SUCCESS;
       }
-    } else if (OB_ISNULL(row) || row->get_column_count() < 2) {
-      ret = OB_ERR_UNEXPECTED;
     } else {
       const ObString raw = row->storage_datums_[0].get_string();
       const std::string_view part(raw.ptr(), raw.length());
@@ -376,12 +375,21 @@ int DeltaCheckpoint::capture(ObPluginVectorIndexMgr &manager, ObPluginVectorInde
     header.observed_scn_ = scn.get_val_for_inner_table_field();
     const int64_t generation = static_cast<int64_t>(header.observed_scn_);
     if (OB_FAIL(encode_checkpoint(adapter, *view.get_bitmaps(), header, buffer, blob, changes))) {
-    } else if (OB_FAIL(manager.get_adapter_inst_guard(adapter.get_inc_tablet_id(), current))) {
-    } else if (current.get_adatper() != &adapter || data != adapter.get_incr_data()
-               || !manager.is_leader()) {
+    } else if (adapter.has_doing_vector_index_task()) {
       ret = OB_EAGAIN;
-    } else if (OB_FAIL(DeltaCheckpointStore::publish(key, generation, blob))) {
     } else {
+      // Serialize snapshot tablet writers with OPTIMIZE. Recheck after acquiring
+      // the task slot in case Base was replaced while the graph was encoded.
+      if (OB_FAIL(manager.get_adapter_inst_guard(adapter.get_inc_tablet_id(), current))) {
+      } else if (current.get_adatper() != &adapter || data != adapter.get_incr_data()
+                 || !manager.is_leader()) {
+        ret = OB_EAGAIN;
+      } else {
+        ret = DeltaCheckpointStore::publish(adapter, key, generation, blob);
+      }
+      adapter.vector_index_task_finish(false /* clear_optimize_request */);
+    }
+    if (OB_SUCC(ret)) {
       ATOMIC_STORE(&data->checkpoint_saved_changes_, changes);
       ATOMIC_STORE(&data->checkpoint_dirty_since_, 0);
       if (changes != ATOMIC_LOAD(&data->checkpoint_changes_)) {
@@ -485,9 +493,6 @@ void DeltaCheckpoint::run(ObPluginVectorIndexMgr &manager)
       }
     }
   }
-  if (REACH_TIME_INTERVAL(600 * 1000 * 1000) && OB_FAIL(DeltaCheckpointStore::purge_obsolete())) {
-    LOG_WARN("cannot purge obsolete HNSW delta checkpoints", K(ret));
-  }
 }
 
 bool DeltaCheckpoint::supports(ObPluginVectorIndexAdaptor &adapter)
@@ -542,8 +547,8 @@ bool DeltaCheckpoint::try_restore(ObPluginVectorIndexAdaptor &adapter,
     int64_t nodes = 0;
     int64_t missing_count = 0;
     int64_t final_nodes = 0;
-    ret = DeltaCheckpointStore::load(key, before, arena, blob, generation);
-    if (OB_ENTRY_NOT_EXIST == ret) {
+    ret = DeltaCheckpointStore::load(metadata, read_scn, key, before, arena, blob, generation);
+    if (OB_ENTRY_NOT_EXIST == ret && generation == 0) {
       LOG_INFO("no matching HNSW delta checkpoint", K(key.index_id_), K(key.tablet_id_),
                K(key.base_version_), K(key.fingerprint_), K(before));
       break;

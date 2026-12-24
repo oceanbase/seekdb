@@ -3984,13 +3984,10 @@ int ObPluginVectorIndexAdaptor::query_result(ObVectorQueryAdaptorResultContext *
     } else {
       blocksstable::ObDatumRow *row = nullptr;
       ObTableScanIterator *table_scan_iter = static_cast<ObTableScanIterator *>(query_cond->row_iter_);
-      if (OB_FAIL(table_scan_iter->get_next_row(row))) {
+      if (OB_FAIL(ObPluginVectorIndexUtils::next_base_row(*table_scan_iter, row))) {
         if (OB_ITER_END == ret) {
           ret = OB_SUCCESS;
-        } else {
         }
-      } else if (OB_ISNULL(row) || row->get_column_count() < 2) {
-        ret = OB_ERR_UNEXPECTED;
       } else if (get_snapshot_key_prefix().empty() ||
           !row->storage_datums_[0].get_string().prefix_match(get_snapshot_key_prefix()))
       {

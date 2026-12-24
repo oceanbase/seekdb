@@ -10,6 +10,7 @@ from collections import deque
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 from pathlib import Path
+import re
 import socket
 import subprocess
 import tempfile
@@ -19,7 +20,7 @@ import threading
 import pymysql
 
 
-CHECKPOINTS = "oceanbase.__all_vector_delta_checkpoint"
+DELTA_KEY = re.compile(r"zdelta_([0-9]{19})_[0-9a-fA-F]{16}_[0-9a-fA-F]{16}")
 QUERY = ("SELECT /*+ INDEX(items vi) */ id FROM items "
          "ORDER BY l2_distance(v,'[0,0,0]') APPROXIMATE LIMIT 4")
 
@@ -56,13 +57,36 @@ def server(binary, directory, port):
                 process.kill()
 
 
+def checkpoint_generations(cursor):
+    # The generated key column varies across indexes and table organizations.
+    # Discover its name without fetching any serialized graph data.
+    cursor.execute("SELECT table_id FROM oceanbase.__all_table WHERE table_name='items'")
+    (table_id,), = cursor.fetchall()
+    table = f"__idx_{table_id}_vi_index_snapshot_data_table"
+    cursor.execute("SET ob_enable_index_direct_select=1")
+    try:
+        cursor.execute(f"SELECT * FROM `{table}` LIMIT 0")
+        key, = (col[0] for col in cursor.description if col[0].startswith("__key_"))
+        cursor.execute(f"SELECT `{key}` FROM `{table}` WHERE `{key}` LIKE 'zdelta%'")
+        generations = []
+        for (value,) in cursor.fetchall():
+            match = DELTA_KEY.fullmatch(value)
+            if not match:
+                raise AssertionError(f"malformed delta checkpoint key {value!r}")
+            generations.append(int(match[1]))
+        return sorted(generations)
+    finally:
+        cursor.execute("SET ob_enable_index_direct_select=0")
+
+
 def wait_for_checkpoint(cursor, previous=0):
     deadline = time.monotonic() + 120
     while time.monotonic() < deadline:
-        cursor.execute(f"SELECT MAX(generation) FROM {CHECKPOINTS}")
-        generation = cursor.fetchone()[0]
-        if generation is not None and generation > previous:
-            return generation
+        generations = checkpoint_generations(cursor)
+        if generations and generations[-1] > previous:
+            if generations[:-1] != ([previous] if previous else []):
+                raise AssertionError(f"unexpected retained generations {generations} after {previous}")
+            return generations[-1]
         time.sleep(0.25)
     raise AssertionError(f"no committed checkpoint newer than {previous}")
 
@@ -156,29 +180,31 @@ def exercise(binary, directory, port, empty_base):
         verify_replay(directory, first, 2, offset)
         insert_batch(cursor, 3000)
         second = wait_for_checkpoint(cursor, first)
-        cursor.execute(f"UPDATE {CHECKPOINTS} SET payload_checksum=payload_checksum ^ 1 "
-                       "WHERE generation=%s", (second,))
-        if cursor.rowcount == 0:
-            raise AssertionError("failed to damage test checkpoint")
 
     offset = log.stat().st_size
     with server(binary, directory, port) as cursor:
         check_query(cursor, expected)
-        verify_replay(directory, first, 1026, offset)
-        cursor.execute(f"UPDATE {CHECKPOINTS} SET payload_checksum=payload_checksum ^ 1 "
-                       "WHERE generation=%s", (first,))
-        if cursor.rowcount == 0:
-            raise AssertionError("previous generation was not retained")
+        verify_replay(directory, second, 0, offset)
+        insert_batch(cursor, 5000)
+        third = wait_for_checkpoint(cursor, second)
 
+    offset = log.stat().st_size
     with server(binary, directory, port) as cursor:
         check_query(cursor, expected)
-        # A cold start without any saved generation must also replay the Delta.
-        cursor.execute(f"DELETE FROM {CHECKPOINTS}")
-        if cursor.rowcount == 0:
-            raise AssertionError("no checkpoints to remove")
+        verify_replay(directory, third, 0, offset)
+        retained = checkpoint_generations(cursor)
+        if retained != [second, third]:
+            raise AssertionError(f"expected only {second} and {third} after restart, got {retained}")
+
+        # Replacing the Base discards both old generations. Crash with a new
+        # committed tail too small to trigger another checkpoint.
+        cursor.execute("CALL dbms_vector.rebuild_index('vi','items','v',0)")
+        cursor.execute("INSERT INTO items VALUES (7001,'[0.125,0,0]')")
+        if checkpoint_generations(cursor):
+            raise AssertionError("unexpected checkpoint after rebuilding the index")
 
     with server(binary, directory, port) as cursor:
-        check_query(cursor, expected)
+        check_query(cursor, (7001, *expected[:3]))
 
 
 def exercise_deletes(binary, directory, port):
