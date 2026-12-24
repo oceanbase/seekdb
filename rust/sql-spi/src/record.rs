@@ -28,6 +28,9 @@ impl RecordLayouts {
         let mut pending: Vec<SqlType> = columns.into_iter().cloned().collect();
         while let Some(ty) = pending.pop() {
             let ty = ty.base_type();
+            if ty.domain_array_storage().is_some() {
+                continue;
+            }
             if let Some(fields) = ty.record_fields() {
                 pending.extend(fields.iter().map(|(_, ty)| ty.clone()));
                 continue;
@@ -64,9 +67,20 @@ impl RecordLayouts {
 
     pub fn validate(
         &self,
+        slots: impl FnMut(Oid) -> error::Result<Vec<Slot>>,
+    ) -> error::Result<()> {
+        self.validate_except(|_| false, slots)
+    }
+
+    pub fn validate_except(
+        &self,
+        retained: impl Fn(Oid) -> bool,
         mut slots: impl FnMut(Oid) -> error::Result<Vec<Slot>>,
     ) -> error::Result<()> {
         for (oid, prior) in &self.0 {
+            if retained(*oid) {
+                continue;
+            }
             let current = slots(*oid)?;
             Self::check(prior, &current)?;
         }

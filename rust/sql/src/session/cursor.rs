@@ -132,12 +132,10 @@ impl Cursor {
     fn validate_records(&self, access: &super::Access<'_>, retain_layout: bool) -> error::Result<()> {
         let resolver = access.resolver()?;
         self.casts.validate(resolver, false)?;
-        self.layouts.validate(|oid| {
-            if retain_layout && self.columns.iter().any(|c| c.descriptor.sql_type.oid() == oid) {
-                return Ok(self.layouts.slots(oid).ok_or_else(sql_error::invalid_row)?.to_vec());
-            }
-            Ok(resolver.composite_slots(oid)?)
-        })
+        self.layouts.validate_except(
+            |oid| retain_layout && self.columns.iter().any(|c| c.descriptor.sql_type.oid() == oid),
+            |oid| Ok(resolver.composite_slots(oid)?),
+        )
     }
 
     // A forward locking cursor must ignore versions this transaction has
@@ -252,7 +250,7 @@ enum State {
     Opening,
     Running,
     Failed,
-    Ready(Cursor),
+    Ready(Box<Cursor>),
     Bound,
     Executing,
 }
@@ -388,7 +386,7 @@ impl Portals {
     pub(super) fn finish(&mut self, name: &str, result: error::Result<Cursor>) -> error::Result<()> {
         match result {
             Ok(cursor) => {
-                self.entries.get_mut(name).ok_or_else(|| missing(name))?.state = State::Ready(cursor);
+                self.entries.get_mut(name).ok_or_else(|| missing(name))?.state = State::Ready(Box::new(cursor));
                 Ok(())
             }
             Err(err) => {

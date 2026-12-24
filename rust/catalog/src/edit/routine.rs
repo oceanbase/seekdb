@@ -508,8 +508,11 @@ impl CatalogEdit<'_> {
                 w.change(Some(&old), Some(&next))?;
             }
             FunctionChange::Security(definer) => {
+                if old.prolang == Proc::SQL && old.prosqlbody.is_some() {
+                    return Err(Error::UnsupportedRoutineSecurity);
+                }
                 if old.prorettype != Oid::TRIGGER
-                    && !(old.prolang == Proc::SQL && old.prosqlbody.is_none())
+                    && old.prolang != Proc::SQL
                     && old.prolang != Proc::PLPGSQL
                 {
                     return Err(Error::WrongObjectType);

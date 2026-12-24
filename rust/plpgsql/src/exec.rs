@@ -602,10 +602,14 @@ impl Execution<'_> {
             if ty == *oid {
                 let current;
                 let target = match &self.frame.slots[slot] {
-                    Datum::Named(_, _, target) => target,
-                    _ => {
+                    Datum::Named(_, _, saved) if saved == source => saved,
+                    previous => {
                         current = self.host.types().composite_slots(ty)?;
-                        &current
+                        match previous {
+                            Datum::Named(_, _, saved)
+                                if sql_spi::RecordLayouts::check(saved, &current).is_err() => saved,
+                            _ => &current,
+                        }
                     }
                 };
                 if sql_spi::RecordLayouts::check(source, target).is_err() {

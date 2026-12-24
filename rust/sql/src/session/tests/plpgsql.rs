@@ -1333,3 +1333,85 @@ fn infinite_random_bounds_take_precedence_over_ordering() {
         }
     });
 }
+
+#[test]
+fn routine_values_follow_compatible_column_changes_and_scalar_domain_arrays() {
+    with_session(|s| {
+        query(s, "SELECT ARRAY['a'::information_schema.sql_identifier, 'b'::information_schema.sql_identifier]").unwrap();
+        query(s, "CREATE TABLE point_data(x int, label text, y int)").unwrap();
+        query(s, "INSERT INTO point_data VALUES (1, 'discard', 2)").unwrap();
+        query(
+            s,
+            "DO $$ DECLARE p point_data; BEGIN
+            SELECT * INTO p FROM point_data;
+            ALTER TABLE point_data DROP COLUMN label;
+            ALTER TABLE point_data ADD COLUMN z int;
+            p := t FROM point_data t;
+            ASSERT p.x = 1 AND p.y = 2 AND p.z IS NULL;
+        END $$",
+        )
+        .unwrap();
+    });
+}
+
+#[test]
+fn nested_old_records_obey_the_new_field_domain() {
+    with_session(|s| {
+        query(s, "CREATE DOMAIN blocked AS text CHECK (false)").unwrap();
+        query(s, "CREATE TYPE item AS (i int)").unwrap();
+        query(s, "CREATE TYPE holder AS (v item)").unwrap();
+        for (ty, value) in [
+            ("item", "ROW(10)"),
+            ("item[]", "ARRAY[ROW(10)]"),
+            ("holder", "ROW(ROW(10)::item)"),
+        ] {
+            let err = failure(
+                s,
+                &format!(
+                    "DO $$ DECLARE v {ty}; BEGIN
+                v := {value};
+                ALTER TYPE item ALTER ATTRIBUTE i TYPE blocked;
+                CREATE TABLE sink (c {ty});
+                INSERT INTO sink VALUES (v);
+            END $$"
+                ),
+            );
+            assert_eq!(err.state, SqlState::CHECK_VIOLATION, "{ty}: {err:?}");
+        }
+    });
+}
+
+#[test]
+fn unsupported_ddl_identifies_the_object_and_feature() {
+    with_session(|s| {
+        query(s, "CREATE TABLE row_data (i int)").unwrap();
+        let error = failure(s, "CREATE TYPE row_range AS RANGE (SUBTYPE = row_data)");
+        assert!(error.message.contains("row_data"), "{error:?}");
+        query(
+            s,
+            "CREATE FUNCTION atomic_example() RETURNS int BEGIN ATOMIC SELECT 1; END",
+        )
+        .unwrap();
+        let error = failure(s, "ALTER FUNCTION atomic_example() SECURITY DEFINER");
+        assert_eq!(error.state, SqlState::FEATURE_NOT_SUPPORTED, "{error:?}");
+    });
+}
+
+#[test]
+fn assigning_matching_saved_layouts_keeps_field_validation_lazy() {
+    with_session(|s| {
+        query(s, "CREATE TYPE item AS (i int)").unwrap();
+        let error = failure(
+            s,
+            "DO $$ DECLARE src item; dst item; BEGIN
+            src := ROW(4);
+            dst := src;
+            ALTER TYPE item ALTER ATTRIBUTE i TYPE text;
+            dst := src;
+            RAISE NOTICE '%', dst;
+        END $$",
+        );
+        assert_eq!(error.state, SqlState::DATUM_VERSION_MISMATCH, "{error:?}");
+        assert!(error.context.as_deref().unwrap().contains("at RAISE"));
+    });
+}
