@@ -12,6 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+use crate::projection::ProjectionExt;
 use sql_types::{postgres::{builtins::procedure, routines::Arithmetic}, Oid};
 use scalar::test_call;
 use super::*;

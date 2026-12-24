@@ -469,6 +469,7 @@ dependencies = [
  "charset",
  "error",
  "fulltext",
+ "physical-plan",
  "scalar",
  "sql-error",
  "sql-function",
@@ -1080,6 +1081,18 @@ dependencies = [
  "tokio-rustls",
  "tokio-util",
  "x509-certificate",
+]
+
+[[package]]
+name = "physical-plan"
+version = "0.1.0"
+dependencies = [
+ "catalog-types",
+ "charset",
+ "scalar",
+ "sql-function",
+ "sql-types",
+ "values",
 ]
 
 [[package]]

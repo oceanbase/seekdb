@@ -41,10 +41,11 @@ const CRATES: &[Crate] = &[
         .private(&[
             member("sql_session").used_by(&["binding", "scalar", "executor", "codegen"]).used_and_exposed_by(&["sql_function"]),
             // Executor re-exports the same interruption reason as ReadInterruption.
-            member("sql_function").used_by(&["codegen"]).used_and_exposed_by(&["binding", "scalar", "executor"]),
+            member("sql_function").used_by(&["codegen"]).used_and_exposed_by(&["physical_plan", "binding", "scalar", "executor"]),
             member("codegen"),
+            member("physical_plan").used_and_exposed_by(&["codegen", "executor", "optimizer"]),
             member("executor").used_and_exposed_by(&["codegen"]),
-            member("scalar").used_and_exposed_by(&["codegen", "executor"]),
+            member("scalar").used_and_exposed_by(&["physical_plan", "codegen", "executor"]),
             member("optimizer").used_and_exposed_by(&["codegen"]),
             member("rewrite"),
             member("binding"),
@@ -79,19 +80,19 @@ const CRATES: &[Crate] = &[
         .used_and_exposed_by(&["catalog", "ddl", "engine"]),
     member("catalog_types")
         .used_by(&["executor", "optimizer", "rewrite", "sql"])
-        .used_and_exposed_by(&["binding", "catalog", "codegen", "ddl", "query", "row_format", "row_store"]),
+        .used_and_exposed_by(&["physical_plan", "binding", "catalog", "codegen", "ddl", "query", "row_format", "row_store"]),
     member("row_format")
         .used_by(&["binding", "sql"])
         .used_and_exposed_by(&["catalog", "ddl", "row_store"]),
     member("values")
         .used_by(&["plpgsql", "binding", "ddl", "server"])
-        .used_and_exposed_by(&["sql_spi", "catalog", "codegen", "executor", "row_format", "row_store", "scalar", "sql", "sql_function"]),
+        .used_and_exposed_by(&["physical_plan", "sql_spi", "catalog", "codegen", "executor", "row_format", "row_store", "scalar", "sql", "sql_function"]),
     member("query")
         .used_by(&["sql"])
         .used_and_exposed_by(&["binding", "catalog", "codegen", "ddl", "optimizer", "rewrite"]),
     member("sql_types")
         .used_by(&["plpgsql", "row_store", "server"])
-        .used_and_exposed_by(&["sql_spi",
+        .used_and_exposed_by(&["physical_plan", "sql_spi",
             "binding", "catalog", "catalog_types", "codegen", "ddl", "executor", "optimizer",
             "parser", "query", "rewrite", "row_format", "scalar", "sql", "sql_function", "values",
         ]),
@@ -100,7 +101,7 @@ const CRATES: &[Crate] = &[
             "catalog", "codegen", "ddl", "executor", "optimizer", "parser", "plpgsql", "sql_spi", "rewrite",
             "row_format", "row_store", "server", "sql", "sql_function",
         ])
-        .used_and_exposed_by(&[
+        .used_and_exposed_by(&["physical_plan",
             "binding", "catalog_types", "query", "scalar", "sql_types", "values",
         ]),
     member("variable_types")

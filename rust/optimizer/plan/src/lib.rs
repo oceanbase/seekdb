@@ -12,7 +12,10 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use scalar::{ColumnDesc, InputSlot, PhysicalExpr, RowLayout, SqlType, ScalarValue};
+//! Physical operators shared by the planner, code generator and executor.
+//! They describe a selected path without owning storage or execution state.
+
+use scalar::{PhysicalExprKind, ColumnDesc, InputSlot, PhysicalExpr, RowLayout, SqlType, ScalarValue};
 use std::ops::{Bound, RangeInclusive};
 use std::sync::Arc;
 
@@ -172,13 +175,13 @@ pub struct SortKey {
     pub nulls_first: bool,
 }
 
-pub(super) struct BoundSortKey<'a> {
-    pub(super) key: SortKey,
-    pub(super) declaration: &'a SqlType,
+pub struct BoundSortKey<'a> {
+    pub key: SortKey,
+    pub declaration: &'a SqlType,
 }
 
 impl SortKey {
-    pub(super) fn bind_all<'a>(
+    pub fn bind_all<'a>(
         keys: &[Self],
         layout: &'a RowLayout,
     ) -> Result<Vec<BoundSortKey<'a>>, scalar::Error> {
@@ -482,7 +485,7 @@ impl Projection {
     }
 }
 
-pub(super) fn validate_projection_result(
+pub fn validate_projection_result(
     value: &ScalarValue,
     source: &SqlType,
     target: &SqlType,
@@ -535,7 +538,7 @@ impl<T, I> PhysicalPlan<T, I> {
                 PhysicalNode::Filter { input, predicates }
                     if predicates
                         .iter()
-                        .all(|p| crate::projection::simple_predicate(p)) =>
+                        .all(|p| simple_predicate(p)) =>
                 {
                     node = input
                 }
@@ -1026,7 +1029,7 @@ impl<T, I> PhysicalNode<T, I> {
     }
 
     pub fn scan_slots(&self) -> Option<Vec<usize>> {
-        crate::projection::scan_slots(self)
+        scan_slots(self)
     }
 
     /// A direct function depending on preceding input slots is opened
@@ -1074,3 +1077,60 @@ impl<T, I> PhysicalNode<T, I> {
 }
 
 pub mod write;
+
+// Only the projection nearest the scan and filters below it name table slots.
+// A blocking operator or join in between needs the complete input layout.
+pub fn scan_slots<T, I>(mut node: &crate::PhysicalNode<T, I>) -> Option<Vec<usize>> {
+    let mut selected = None;
+    loop {
+        match node {
+            PhysicalNode::Projection { expressions, .. } => {
+                let mut slots = Vec::new();
+                match expressions {
+                    Projection::Prefix(width) => slots.extend(0..*width),
+                    Projection::Expressions { items, .. } => {
+                        for item in items {
+                            match item {
+                                ProjectionItem::Forward(slot) => slots.push(slot.0),
+                                ProjectionItem::Constant(_) => (),
+                                ProjectionItem::Compute { expr, .. } => {
+                                    expr.visit_inputs(&mut |slot| slots.push(slot.0));
+                                }
+                            }
+                        }
+                    }
+                }
+                selected = Some(slots);
+            }
+            PhysicalNode::Filter { predicates, .. } => {
+                if let Some(slots) = &mut selected {
+                    for expr in predicates {
+                        expr.visit_inputs(&mut |slot| slots.push(slot.0));
+                    }
+                }
+            }
+            PhysicalNode::Scan { .. } | PhysicalNode::Append { .. } => {
+                let mut slots = selected?;
+                slots.sort_unstable();
+                slots.dedup();
+                return Some(slots);
+            }
+            PhysicalNode::IndexNestedLoopJoin(join) => return scan_slots(&join.outer),
+            _ => selected = None,
+        }
+        node = node.unary_input()?;
+    }
+}
+
+pub fn simple_predicate(expr: &PhysicalExpr) -> bool {
+    use PhysicalExprKind::*;
+    let operand = |e: &PhysicalExpr| matches!(e.kind(), Input(_) | Constant(_));
+    match expr.kind() {
+        Input(_) | Constant(_) => true,
+        NativeCompare(_, _, l, r) => operand(l) && operand(r),
+        IsNull(e) | IsNotNull(e) => operand(e),
+        Truth(e) | Not(e) => simple_predicate(e),
+        And(args) | Or(args) => args.iter().all(|arg| simple_predicate(arg)),
+        _ => false,
+    }
+}

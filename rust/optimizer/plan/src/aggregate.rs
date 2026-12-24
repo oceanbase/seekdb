@@ -78,11 +78,11 @@ impl AggregateCall {
     pub fn is_partial(&self) -> bool { self.function.is_partial() }
     pub fn is_combine(&self) -> bool { self.function.is_combine() }
 
-    pub(crate) fn initial(&self) -> AggregateState {
+    pub fn initial(&self) -> AggregateState {
         self.function.initial.clone()
     }
 
-    pub(crate) fn advance(
+    pub fn advance(
         &self,
         state: AggregateState,
         row: &[ScalarValue],
@@ -96,7 +96,7 @@ impl AggregateCall {
         Ok(self.function.advance_inputs(state, input, second, Some(context))?)
     }
 
-    pub(crate) fn finish(&self, state: AggregateState) -> Result<ScalarValue, Error> {
+    pub fn finish(&self, state: AggregateState) -> Result<ScalarValue, Error> {
         Ok(self.function.finish(state)?)
     }
 
