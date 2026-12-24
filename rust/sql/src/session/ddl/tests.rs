@@ -381,12 +381,12 @@ fn truncating_a_table_replaces_all_roots_and_keeps_older_reads() {
             .unwrap();
         engine.end_statement(&writer, &statement, false).unwrap();
         assert!(matches!(
-            run_ddl(&instance, |ddl| ddl.truncate_table("events")),
+            run_ddl(&instance, |ddl| fixture::truncate_table(&ddl, "events")),
             Err(ref error) if matches!(engine::transaction_failure(error), Some(TxFailure::Conflict))
         ));
         engine.abort(&writer).unwrap();
 
-        run_ddl(&instance, |ddl| ddl.truncate_table("events")).unwrap();
+        run_ddl(&instance, |ddl| fixture::truncate_table(&ddl, "events")).unwrap();
         let new_base = base_tablet(&instance, database(&instance), "events");
         let latest = engine.snapshot(None).unwrap();
         let table = database(&instance)
@@ -1098,7 +1098,7 @@ fn replacing_a_tablet_preserves_relation_identity() {
     assert_eq!(original.tablet, tablet);
     assert_ne!(u64::from(original.oid.0), tablet.0);
 
-    run_ddl(&instance, |ddl| ddl.truncate_table("events")).unwrap();
+    run_ddl(&instance, |ddl| fixture::truncate_table(&ddl, "events")).unwrap();
     let replacement = base_tablet(&instance, database(&instance), "events");
     assert_ne!(replacement, tablet);
     let current = instance.snapshot(None).unwrap();
@@ -1154,7 +1154,7 @@ fn cached_lookups_match_cold_snapshots_across_ddl() {
     run_ddl(engine, |ddl| fixture::rename_table(&ddl, "a", "b")).unwrap();
     assert!(lookup(&snapshot(), "a").is_none());
     assert_eq!(lookup(&snapshot(), "b").unwrap().oid, first.oid);
-    run_ddl(engine, |ddl| ddl.truncate_table("b")).unwrap();
+    run_ddl(engine, |ddl| fixture::truncate_table(&ddl, "b")).unwrap();
     assert_ne!(lookup(&snapshot(), "b").unwrap().tablet, first.tablet);
     run_ddl(engine, |ddl| fixture::drop_table(&ddl, "b")).unwrap();
     run_ddl(engine, |ddl| fixture::create_table(&ddl, "a", &schema(b"changed"))).unwrap();

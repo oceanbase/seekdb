@@ -29,6 +29,10 @@ pub fn create_table(
     ddl.create_table(name, columns).map(|_| ())
 }
 
+pub fn truncate_table(ddl: &Ddl<'_, impl SchemaChange>, name: &str) -> error::Result<()> {
+    ddl.truncate_table(name)
+}
+
 pub fn drop_table(ddl: &Ddl<'_, impl SchemaChange>, name: &str) -> error::Result<()> {
     ddl.drop_tables(vec![name.into()], catalog::DropBehavior::Restrict)
 }

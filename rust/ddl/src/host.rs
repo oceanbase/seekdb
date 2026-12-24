@@ -13,6 +13,7 @@
 // limitations under the License.
 
 //! SQL services borrowed during a command. No host method owns a transaction.
+pub use crate::temporary::OnCommit;
 use crate::{command::QuerySource, notices::Notices, routine, Command};
 use parser::{Node, TableReference};
 
@@ -47,7 +48,7 @@ impl StatementOptions<'_> {
 /// Effects accumulated by the current attempt and hooks into its transaction.
 pub trait Effects {
     fn nested(&mut self, command: Command<'_>, notices: &mut Notices) -> error::Result<()>;
-    fn on_commit(&mut self, oid: catalog::Oid, action: parser::OnCommit);
+    fn on_commit(&mut self, action: OnCommit);
     fn fire_truncate(&mut self, oid: catalog::Oid, before: bool) -> error::Result<()>;
     fn role_password(
         &self,

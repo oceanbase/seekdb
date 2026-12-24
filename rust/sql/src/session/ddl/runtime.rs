@@ -34,8 +34,8 @@ impl Effects for Runtime<'_, '_> {
         )?;
         Ok(())
     }
-    fn on_commit(&mut self, oid: catalog::Oid, action: parser::OnCommit) {
-        self.pending.on_commit.push((oid, action));
+    fn on_commit(&mut self, action: OnCommit) {
+        self.pending.on_commit.push(action);
     }
     fn fire_truncate(&mut self, oid: catalog::Oid, before: bool) -> error::Result<()> {
         self.env.session.fire_truncate(self.env.tx, oid, before, self.pending)

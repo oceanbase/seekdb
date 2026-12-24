@@ -2365,7 +2365,7 @@ impl Session {
                 let _ = engine.abort(&txn);
                 return Err(error.into());
             }
-            self.delete_rows = keep;
+            self.on_commit = keep;
         } else if implicit
             || finish_failed
             || result.as_ref().is_err_and(|error| {

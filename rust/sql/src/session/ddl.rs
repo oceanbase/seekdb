@@ -154,49 +154,15 @@ impl Session {
     /// Keep the next registration set private until commit succeeds. A
     /// failed transaction may roll back a DROP or a new registration.
     pub(super) fn apply_on_commit(
-        &self, tx: &engine::Transaction, actions: &[(catalog::Oid, parser::OnCommit)],
-    ) -> error::Result<Vec<catalog::Oid>> {
-        use parser::OnCommit;
-        if actions.is_empty() && self.delete_rows.is_empty() { return Ok(Vec::new()); }
+        &self,
+        tx: &engine::Transaction,
+        actions: &[::ddl::host::OnCommit],
+    ) -> error::Result<Vec<::ddl::host::OnCommit>> {
+        if actions.is_empty() && self.on_commit.is_empty() { return Ok(Vec::new()); }
         let namespace = self.temporary.get().ok_or_else(sql_error::invalid_row)?;
         let snapshot = self.instance.engine().catalog_snapshot(tx)?;
-        if actions.is_empty() && !snapshot.has_transaction_writes() { return Ok(self.delete_rows.clone()); }
-        let resolver = self.instance.catalog()?.resolver(&snapshot);
-        let mut keep = Vec::new();
-        let mut truncate = Vec::new();
-        let mut drop = Vec::new();
-        for (oid, action) in self.delete_rows.iter().map(|&oid| (oid, OnCommit::DeleteRows)).chain(actions.iter().copied()) {
-            let delete = action == OnCommit::DeleteRows;
-            if let Some(name) = resolver.temporary_table_name(namespace, oid, delete)? {
-                if delete {
-                    keep.push(oid);
-                    truncate.push(name);
-                } else {
-                    drop.push(name);
-                }
-            }
-        }
-        let table = |name| catalog::TableName { schema: namespace.name(), table: name };
-        // Each storage relation acts independently. In particular an
-        // inherited child or partition may preserve its own rows.
-        if !truncate.is_empty() {
-            let names = truncate.iter().map(|s| (table(s.as_str()), true)).collect::<Vec<_>>();
-            self.ddl_context(tx)?.truncate_tables(&names, false, false, |_, _| Ok(()))
-                .map_err(|err| {
-                    if let Some(catalog::Error::TruncateReferenced { referencing, referenced }) = err.find::<catalog::Error>() {
-                        let mut report = sql_error::Diagnostic::error(sql_error::SqlState::FEATURE_NOT_SUPPORTED,
-                            "unsupported ON COMMIT and foreign key combination");
-                        report.detail = Some(format!(r#"Table "{referencing}" references "{referenced}", but they do not have the same ON COMMIT setting."#));
-                        return error::Error::from(report);
-                    }
-                    err
-                })?;
-        }
-        if !drop.is_empty() {
-            let names = drop.iter().map(|s| table(s.as_str())).collect();
-            self.ddl_context(tx)?.drop_tables(names, catalog::DropBehavior::Cascade)?;
-        }
-        Ok(keep)
+        if actions.is_empty() && !snapshot.has_transaction_writes() { return Ok(self.on_commit.clone()); }
+        self.ddl_context(tx)?.apply_on_commit(namespace, &snapshot, self.on_commit.iter().chain(actions).copied())
     }
 
     fn stage_ddl(

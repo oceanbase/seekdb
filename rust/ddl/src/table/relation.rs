@@ -264,11 +264,11 @@ impl<S: catalog_storage::SchemaChange> Ddl<'_, S> {
         Ok(())
     }
 
-    pub fn truncate_table<'n>(&self, name: impl Into<TableName<'n>>) -> error::Result<()> {
+    pub(crate) fn truncate_table<'n>(&self, name: impl Into<TableName<'n>>) -> error::Result<()> {
         self.truncate_tables(&[(name.into(), false)], false, false, |_, _| Ok(())).map(drop)
     }
 
-    pub fn truncate_tables(
+    pub(crate) fn truncate_tables(
         &self,
         names: &[(TableName<'_>, bool)],
         restart: bool,
@@ -301,7 +301,13 @@ impl<S: catalog_storage::SchemaChange> Ddl<'_, S> {
 }
 
 impl<S: catalog_storage::SchemaChange> Ddl<'_, S> {
-    pub fn reset_unlogged_sequence(&self, name: TableName<'_>) -> error::Result<()> {
-        self.execute(|catalog| Ok(catalog.reset_unlogged_sequence(name)?))
+    /// Startup owns the recovery transaction. Reset each relation without firing user triggers.
+    pub fn reset_unlogged(&self, schema: &str, relation: catalog::UnloggedRelation) -> error::Result<()> {
+        match relation {
+            catalog::UnloggedRelation::Table(table) => self.truncate_table(TableName { schema, table: &table }),
+            catalog::UnloggedRelation::Sequence(table) => self.execute(|catalog| {
+                Ok(catalog.reset_unlogged_sequence(TableName { schema, table: &table })?)
+            }),
+        }
     }
 }

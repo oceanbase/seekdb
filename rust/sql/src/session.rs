@@ -301,7 +301,7 @@ pub struct Session {
     temporary: std::sync::OnceLock<catalog::TemporaryNamespace>,
     // A transactional rename must keep new connections out of the old name until commit.
     database_renames: ddl::DatabaseRenames,
-    delete_rows: Vec<catalog::Oid>,
+    on_commit: Vec<::ddl::host::OnCommit>,
     point_reads: PointReads,
     statements: prepared::Statements,
     notices: std::cell::RefCell<Vec<Notice>>,
@@ -425,7 +425,7 @@ impl Session {
             implicit_block: false,
             temporary: Default::default(),
             database_renames: Default::default(),
-            delete_rows: Vec::new(),
+            on_commit: Vec::new(),
             point_reads: PointReads::default(),
             statements: Default::default(),
             notices: Default::default(),
@@ -1993,7 +1993,7 @@ impl Session {
                     .and_then(|actions| self.apply_on_commit(&tx, &actions))
                     .and_then(|keep| {
                         self.commit_transaction(&tx, &self.settings)?;
-                        self.delete_rows = keep;
+                        self.on_commit = keep;
                         Ok(())
                     })
             };

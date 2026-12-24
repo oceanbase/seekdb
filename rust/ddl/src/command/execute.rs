@@ -37,13 +37,6 @@ impl<'sql> Command<'sql> {
         R: Effects + Routines + Execution,
     {
         use Operation::*;
-        // Only a successfully staged table has an OID. Never resolve a skipped
-        // target by name or register a plan-only EXPLAIN for commit processing.
-        let register = |runtime: &mut R, created, action| {
-            if let (Some(oid), parser::OnCommit::Drop | parser::OnCommit::DeleteRows) = (created, action) {
-                runtime.on_commit(oid, action);
-            }
-        };
         let tag = match self.0 {
             Statistics(command) => {
                 runtime.with_resolver(|resolver| statistics::execute(runtime, ddl, resolver, command, notices))?
@@ -90,12 +83,12 @@ impl<'sql> Command<'sql> {
             CreateAs(command) => {
                 let action = command.on_commit();
                 let (outcome, created) = command.execute(&runtime.access()?, ddl, notices)?;
-                register(runtime, created, action);
+                OnCommit::register(runtime, created, action);
                 return Ok(outcome);
             }
             CreatePartition(partition) => {
                 let oid = partition.execute(ddl, runtime, notices)?;
-                register(runtime, Some(oid), partition.on_commit);
+                OnCommit::register(runtime, Some(oid), partition.on_commit);
                 "CREATE TABLE"
             }
             Support(syntax) => ddl.resolve(|resolver| {
@@ -209,7 +202,7 @@ impl<'sql> Command<'sql> {
             CreateTable(table) => {
                 let action = table.on_commit;
                 let created = table::create_table(runtime, ddl, table, notices, None)?;
-                register(runtime, created, action);
+                OnCommit::register(runtime, created, action);
                 "CREATE TABLE"
             }
             ClusterTable(table, index) => {
