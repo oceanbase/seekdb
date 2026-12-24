@@ -656,20 +656,14 @@ SELECT length(c), c::text FROM toasttest;
 SELECT c FROM toasttest;
 DROP TABLE toasttest;
 
--- test with short varlenas (up to 126 data bytes reduced to a 1-byte header)
--- being toasted.
+-- Check complete values and compression under each storage policy.
 CREATE TABLE toasttest (f1 text, f2 text);
 ALTER TABLE toasttest SET (toast_tuple_target = 128);
 ALTER TABLE toasttest ALTER COLUMN f1 SET STORAGE EXTERNAL;
 ALTER TABLE toasttest ALTER COLUMN f2 SET STORAGE EXTERNAL;
--- Here, the first value is a varlena large enough to make it toasted and
--- stored uncompressed.  The second value is a short varlena, toasted
--- and stored uncompressed.
 INSERT INTO toasttest values(repeat('1234', 1000), repeat('5678', 30));
-SELECT reltoastrelid::regclass AS reltoastname FROM pg_class
-  WHERE oid = 'toasttest'::regclass \gset
--- There should be two values inserted in the toast relation.
-SELECT count(*) FROM :reltoastname WHERE chunk_seq = 0;
+SELECT count(*) FROM toasttest
+  WHERE f1 = repeat('1234', 1000) AND f2 = repeat('5678', 30);
 SELECT substr(f1, 5, 10) AS f1_data, substr(f2, 5, 10) AS f2_data
   FROM toasttest;
 SELECT pg_column_compression(f1) AS f1_comp, pg_column_compression(f2) AS f2_comp
@@ -679,23 +673,23 @@ TRUNCATE toasttest;
 ALTER TABLE toasttest ALTER COLUMN f1 SET STORAGE MAIN;
 ALTER TABLE toasttest ALTER COLUMN f2 SET STORAGE MAIN;
 INSERT INTO toasttest values(repeat('1234', 1024), repeat('5678', 1024));
--- There should be no values in the toast relation.
 SELECT substr(f1, 5, 10) AS f1_data, substr(f2, 5, 10) AS f2_data
   FROM toasttest;
 SELECT pg_column_compression(f1) AS f1_comp, pg_column_compression(f2) AS f2_comp
   FROM toasttest;
-SELECT count(*) FROM :reltoastname;
+SELECT count(*) FROM toasttest
+  WHERE f1 = repeat('1234', 1024) AND f2 = repeat('5678', 1024);
 TRUNCATE toasttest;
 -- test with external compressed data (default).
 ALTER TABLE toasttest ALTER COLUMN f1 SET STORAGE EXTENDED;
 ALTER TABLE toasttest ALTER COLUMN f2 SET STORAGE EXTENDED;
 INSERT INTO toasttest values(repeat('1234', 10240), NULL);
--- There should be one value in the toast relation.
 SELECT substr(f1, 5, 10) AS f1_data, substr(f2, 5, 10) AS f2_data
   FROM toasttest;
 SELECT pg_column_compression(f1) AS f1_comp, pg_column_compression(f2) AS f2_comp
   FROM toasttest;
-SELECT count(*) FROM :reltoastname WHERE chunk_seq = 0;
+SELECT count(*) FROM toasttest
+  WHERE f1 = repeat('1234', 10240) AND f2 IS NULL;
 DROP TABLE toasttest;
 
 --

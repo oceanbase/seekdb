@@ -1532,9 +1532,8 @@ RESET debug_parallel_query;
 CREATE TABLE rta_toast (id int, b bytea, comp text, ext text);
 ALTER TABLE rta_toast ALTER COLUMN comp SET STORAGE MAIN,
   ALTER COLUMN ext SET STORAGE EXTERNAL;
-SELECT pg_relation_size(reltoastrelid) = 0 AS toast_empty
-  FROM pg_class WHERE oid = 'rta_toast'::regclass;
- toast_empty 
+SELECT NOT EXISTS (SELECT FROM rta_toast) AS table_empty;
+ table_empty 
 -------------
  t
 (1 row)

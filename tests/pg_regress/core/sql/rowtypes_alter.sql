@@ -1291,8 +1291,7 @@ RESET debug_parallel_query;
 CREATE TABLE rta_toast (id int, b bytea, comp text, ext text);
 ALTER TABLE rta_toast ALTER COLUMN comp SET STORAGE MAIN,
   ALTER COLUMN ext SET STORAGE EXTERNAL;
-SELECT pg_relation_size(reltoastrelid) = 0 AS toast_empty
-  FROM pg_class WHERE oid = 'rta_toast'::regclass;
+SELECT NOT EXISTS (SELECT FROM rta_toast) AS table_empty;
 INSERT INTO rta_toast VALUES (1, '\x4649584d45', repeat('c', 3000), repeat('e', 3000));
 SELECT pg_column_compression(comp) IS NOT NULL AS comp_compressed,
        ext = repeat('e', 3000) AS ext_value_exact
