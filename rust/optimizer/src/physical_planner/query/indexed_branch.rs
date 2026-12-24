@@ -200,7 +200,7 @@ impl Path {
             },
             self.columns.split_off(a.len()),
         );
-        pair.condition.predicates.clear();
+        pair.condition.predicates = Default::default();
         pair.condition.lateral = true;
         pair.condition.reuse = InnerReuse::Scan;
         let Inner::Table(table) = std::mem::replace(inner, probe) else {

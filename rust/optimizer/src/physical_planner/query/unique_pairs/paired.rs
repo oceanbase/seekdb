@@ -427,14 +427,14 @@ impl Request {
         // The second witness can have a different fixed prefix.
         let matched = Node::Projection {
             input: Box::new(matched),
-            expressions: Projection::Expressions {
-                items: vec![
+            expressions: Projection::from_items(
+                vec![
                     ProjectionItem::Forward(InputSlot(0)),
                     ProjectionItem::Forward(InputSlot(1)),
                     ProjectionItem::Constant(ScalarValue::bigint(b.value)),
                 ],
-                memo_slots: 0,
-            },
+                0,
+            ),
         };
         let pair = scan_index(
             take(r.witness),
@@ -453,10 +453,10 @@ impl Request {
         semi.output = JoinOutput::Semi;
         let checked = nested(matched, query(project(guard, []), vec![]), semi);
         let mut check = condition(InnerReuse::Scan, true);
-        check.predicates.push(recheck);
+        check.predicates.push_predicate(recheck);
         let both = nested(checked, lookup(l.key, ka.storage, &a, 1), check);
         let mut final_join = condition(InnerReuse::Scan, false);
-        final_join.predicates.push(test);
+        final_join.predicates.push_predicate(test);
         self.columns.truncate(width);
         let joined = nested(both, query(take(base), self.columns), final_join);
         *root = project(joined, (4..4 + width).chain([3, 1]));

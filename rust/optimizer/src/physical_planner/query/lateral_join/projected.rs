@@ -168,9 +168,9 @@ pub(in super::super) fn reduce<C: PlanCatalog>(
             let source = std::mem::replace(input, Box::new(Node::OneRow));
             **input = Node::Filter {
                 input: source,
-                predicates: vec![test],
+                predicates: scalar::ExpressionGroup::predicates(vec![test]),
             };
-            condition.predicates.clear();
+            condition.predicates = Default::default();
             condition.reuse = InnerReuse::Materialize;
             top.reuse = InnerReuse::Scan;
             *strategy = JoinMethod::HashPairs {

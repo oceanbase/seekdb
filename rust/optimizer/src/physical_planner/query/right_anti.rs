@@ -14,7 +14,7 @@
 
 //! Plan a merge right anti join for a filtered set of candidates against
 //! an indexed integer equality. The exclusion side needs only its key.
-use super::{access, Input, Lowering, PlanCatalog};
+use super::{access, Input, PhysicalExprBuilder, PlanCatalog};
 use physical_plan::{
     HeapFetch, IndexSearch, Inner, InnerReuse, JoinCondition, JoinMethod, JoinOutput,
     PhysicalNode as Node, PhysicalPlan, ScanAccess, SortKey, TupleSearch,
@@ -148,11 +148,11 @@ impl<I> Path<I> {
         exclude: Inner<T, I>,
         columns: &[catalog_types::Column],
         slots: &[u64],
-        lower: &mut Lowering<'_>,
+        bindings: &mut PhysicalExprBuilder<'_>,
         filters: &mut Vec<Predicate>,
-    ) -> Result<Node<T, I>, super::LoweringError> {
+    ) -> Result<Node<T, I>, super::PlanBuildError> {
         let (Node::Scan { table, .. }, Inner::Table(probe)) = (source, exclude) else {
-            return Err(super::LoweringError::Unsupported);
+            return Err(super::PlanBuildError::Unsupported);
         };
         let layout = RowLayout::new(
             slots
@@ -162,7 +162,7 @@ impl<I> Path<I> {
                         .iter()
                         .find(|c| c.id == *id)
                         .map(|c| c.column_type.clone())
-                        .ok_or(super::LoweringError::Unsupported)
+                        .ok_or(super::PlanBuildError::Unsupported)
                 })
                 .collect::<Result<_, _>>()?,
         );
@@ -180,10 +180,10 @@ impl<I> Path<I> {
         };
         let input = Node::Filter {
             input: Box::new(candidates),
-            predicates: filters
+            predicates: scalar::ExpressionGroup::predicates(filters
                 .drain(..)
-                .map(|p| lower.predicate(&p))
-                .collect::<Result<_, _>>()?,
+                .map(|p| bindings.predicate(&p))
+                .collect::<Result<_, _>>()?),
         };
         let root = Node::Sort {
             input: Box::new(input),
@@ -224,7 +224,7 @@ impl<I> Path<I> {
                 on_probes: Vec::new(),
                 lateral: false,
                 parent_width: 0,
-                predicates: Vec::new(),
+                predicates: Default::default(),
                 output: JoinOutput::Anti,
                 left_nulls: None,
             },

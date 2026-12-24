@@ -14,7 +14,7 @@
 
 //! Bind the output of the selected tree. No catalog access or path search.
 
-use crate::LoweringError;
+use crate::PlanBuildError;
 use executor::plan::PhysicalPlan;
 use optimizer::{physical_planner::ColumnOrigins, OptimizedPlan};
 use query::{CatalogColumnId, ColumnRef, Expr, RelationIndex};
@@ -31,21 +31,23 @@ pub struct OutputColumn {
     pub original_name: Vec<u8>,
 }
 
-pub struct LoweredQuery<T, I> {
+pub struct BuiltQuery<T, I> {
     pub plan: PhysicalPlan<T, I>,
     pub parameter_types: BTreeMap<usize, SqlType>,
     pub columns: Vec<OutputColumn>,
     pub origins: ColumnOrigins,
 }
 
-pub fn generate_init<T, I>(plan: OptimizedPlan<'_, T, I>) -> PhysicalPlan<T, I> {
+pub fn build_init<T, I>(plan: OptimizedPlan<'_, T, I>) -> PhysicalPlan<T, I> {
     PhysicalPlan {
         root: plan.root,
         output: plan.output,
     }
 }
 
-pub fn generate<T, I>(plan: OptimizedPlan<'_, T, I>) -> Result<LoweredQuery<T, I>, LoweringError> {
+pub fn build_query<T, I>(
+    plan: OptimizedPlan<'_, T, I>,
+) -> Result<BuiltQuery<T, I>, PlanBuildError> {
     let OptimizedPlan {
         root,
         output,
@@ -59,7 +61,7 @@ pub fn generate<T, I>(plan: OptimizedPlan<'_, T, I>) -> Result<LoweredQuery<T, I
         .map(|(slot, item)| {
             let descriptor = output
                 .column(slot)
-                .ok_or(LoweringError::Unsupported)?
+                .ok_or(PlanBuildError::Unsupported)?
                 .clone();
             let id = match &item.expression {
                 Expr::Column(ColumnRef::Column(column)) => column.catalog_id(),
@@ -81,8 +83,8 @@ pub fn generate<T, I>(plan: OptimizedPlan<'_, T, I>) -> Result<LoweredQuery<T, I
                     .map_or_else(Vec::new, |name| name.into_owned()),
             })
         })
-        .collect::<Result<_, LoweringError>>()?;
-    Ok(LoweredQuery {
+        .collect::<Result<_, PlanBuildError>>()?;
+    Ok(BuiltQuery {
         plan: PhysicalPlan { root, output },
         parameter_types: parameters,
         columns,

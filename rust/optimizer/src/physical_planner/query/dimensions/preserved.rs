@@ -182,14 +182,14 @@ pub(in super::super) fn build<C: PlanCatalog>(
         let Node::Join { outer, .. } = &mut prefix else {
             return Err(Unsupported.into());
         };
-        let mut lower =
-            Lowering::join(slots[..slots.len() - 1].iter().map(Vec::as_slice).collect());
+        let mut bindings =
+            PhysicalExprBuilder::join(slots[..slots.len() - 1].iter().map(Vec::as_slice).collect());
         let predicates = local
             .iter()
-            .map(|p| lower.predicate(p))
+            .map(|p| bindings.predicate(p))
             .collect::<Result<_, _>>()?;
         let input = std::mem::replace(outer, Box::new(Node::OneRow));
-        **outer = Node::Filter { input, predicates };
+        **outer = Node::Filter { input, predicates: scalar::ExpressionGroup::predicates(predicates)};
     }
     if buffer_prefix {
         prefix = reverse(prefix, &columns, slots.last().ok_or(Unsupported)?.len());
@@ -214,10 +214,7 @@ pub(in super::super) fn build<C: PlanCatalog>(
     Ok((
         Node::Projection {
             input: Box::new(join),
-            expressions: Projection::Expressions {
-                items,
-                memo_slots: 0,
-            },
+            expressions: Projection::from_items(items, 0),
         },
         slots,
         origins,
@@ -295,9 +292,6 @@ fn reverse<T, I>(root: Node<T, I>, cols: &[sql_types::ColumnDesc], width: usize)
         .collect();
     Node::Projection {
         input: Box::new(input),
-        expressions: Projection::Expressions {
-            items,
-            memo_slots: 0,
-        },
+        expressions: Projection::from_items(items, 0),
     }
 }

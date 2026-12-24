@@ -14,7 +14,7 @@
 
 //! Cost independent, bounded integer series under ordered DISTINCT. Local
 //! filters run at their own scans and the smaller product can be reused.
-use super::{input, LogicalPlan, Lowering, PlanCatalog, ProjectionSpec, Unsupported};
+use super::{input, LogicalPlan, PhysicalExprBuilder, PlanCatalog, ProjectionSpec, Unsupported};
 use physical_plan::{
     Inner, InnerReuse, JoinCondition, JoinMethod, JoinOutput, PhysicalNode, PhysicalPlan,
     Projection, ProjectionItem,
@@ -158,10 +158,10 @@ pub(super) fn build<C: PlanCatalog>(
         let mut rows = cardinality(&scan).ok_or(Unsupported)? as f64;
         let mut slots = vec![&[][..]; width];
         slots[pos] = &[0];
-        let mut lower = Lowering::join(slots);
+        let mut bindings = PhysicalExprBuilder::join(slots);
         let mut predicates = Vec::new();
         for p in spec.filter.iter().filter(|p| local_filter(p) == Some(pos)) {
-            predicates.push(lower.predicate(p)?);
+            predicates.push(bindings.predicate(p)?);
             rows = (rows / 3.0).max(1.0);
         }
         let Inner::Query(plan) = input(scan, &[], &[], &[], catalog, parameters)?.source else {
@@ -174,7 +174,7 @@ pub(super) fn build<C: PlanCatalog>(
         if !predicates.is_empty() {
             root = PhysicalNode::Filter {
                 input: Box::new(root),
-                predicates,
+                predicates: scalar::ExpressionGroup::predicates(predicates),
             };
         }
         inputs.push((rows, pos, PhysicalPlan { root, output }));
@@ -224,7 +224,7 @@ pub(super) fn build<C: PlanCatalog>(
                     InnerReuse::Scan
                 },
                 on_probes: Vec::new(),
-                predicates: Vec::new(),
+                predicates: Default::default(),
                 output: JoinOutput::Matches,
                 left_nulls: None,
                 lateral: false,
@@ -238,10 +238,7 @@ pub(super) fn build<C: PlanCatalog>(
     for (slot, pos) in order.into_iter().enumerate() {
         items[pos] = scalar::InputSlot(slot);
     }
-    let expressions = Projection::Expressions {
-        items: items.into_iter().map(ProjectionItem::Forward).collect(),
-        memo_slots: 0,
-    };
+    let expressions = Projection::from_items(items.into_iter().map(ProjectionItem::Forward).collect(), 0);
     Ok((
         PhysicalNode::Projection {
             input: Box::new(plan.root),
@@ -284,7 +281,7 @@ pub(super) fn buffer_left<T,I>(root:PhysicalNode<T,I>, lhs:usize, rhs:usize) -> 
     };
     let items = (rhs..rhs+lhs).chain(0..rhs)
         .map(|slot| ProjectionItem::Forward(scalar::InputSlot(slot))).collect();
-    let projection=Node::Projection{input:Box::new(join),expressions:Projection::Expressions{items,memo_slots:0}};
+    let projection=Node::Projection{input:Box::new(join),expressions:Projection::from_items(items, 0)};
     if predicates.is_empty() {projection} else {Node::Filter{input:Box::new(projection), predicates}}
 }
 
@@ -386,24 +383,24 @@ pub(super) fn build_reversed<C: PlanCatalog>(
     } else { (left, right) };
     let mut outer = super::outer_node(right.source);
     if filter_outer {
-        let mut lower = Lowering::join(vec![&[], &right.slots]);
-        let predicates = spec.filter.drain(..).map(|p| lower.predicate(&p)).collect::<Result<_, _>>()?;
-        parameters.extend(lower.parameter_types());
-        outer = PhysicalNode::Filter { input: Box::new(outer), predicates };
+        let mut bindings = PhysicalExprBuilder::join(vec![&[], &right.slots]);
+        let predicates = spec.filter.drain(..).map(|p| bindings.predicate(&p)).collect::<Result<_, _>>()?;
+        parameters.extend(bindings.parameter_types());
+        outer = PhysicalNode::Filter { input: Box::new(outer), predicates: scalar::ExpressionGroup::predicates(predicates)};
     }
     let outer_width = right.slots.len();
     let width = outer_width + left.slots.len();
     // Compile the left predicates at their physical offset after the right columns.
     let prefix = [right.slots];
     let local = [left.slots];
-    let mut lower = if quals.is_none() {
-        Lowering::correlated(&[&prefix], &local)
+    let mut bindings = if quals.is_none() {
+        PhysicalExprBuilder::correlated(&[&prefix], &local)
     } else {
-        Lowering::join(vec![&local[0], &prefix[0]])
+        PhysicalExprBuilder::join(vec![&local[0], &prefix[0]])
     };
     let mut predicates = Vec::new();
     for p in spec.filter.drain(..) {
-        let expr = lower.predicate(&p)?;
+        let expr = bindings.predicate(&p)?;
         predicates.push(if quals.is_none() {
             expr
         } else {
@@ -411,7 +408,7 @@ pub(super) fn build_reversed<C: PlanCatalog>(
                 .ok_or(Unsupported)?
         });
     }
-    parameters.extend(lower.parameter_types());
+    parameters.extend(bindings.parameter_types());
     let join = PhysicalNode::Join {
         outer: Box::new(outer),
         inner: left.source,
@@ -425,7 +422,7 @@ pub(super) fn build_reversed<C: PlanCatalog>(
                 InnerReuse::Filtered { outer_width }
             },
             on_probes: Vec::new(),
-            predicates,
+            predicates: scalar::ExpressionGroup::predicates(predicates),
             output: JoinOutput::Matches,
             left_nulls: None,
             lateral: false,
@@ -438,10 +435,7 @@ pub(super) fn build_reversed<C: PlanCatalog>(
         .collect();
     let root = PhysicalNode::Projection {
         input: Box::new(join),
-        expressions: Projection::Expressions {
-            items,
-            memo_slots: 0,
-        },
+        expressions: Projection::from_items(items, 0),
     };
     Ok((
         root,
@@ -487,7 +481,7 @@ pub(super) fn startup(filters: &[Predicate]) -> Option<std::sync::Arc<scalar::Ph
     if p.any_child(|e| e.depends_on_row() || e.references_outer() || e.uses_parameter()) {
         return None;
     }
-    let expr = Lowering::join(vec![]).predicate(p).ok()?;
+    let expr = PhysicalExprBuilder::join(vec![]).predicate(p).ok()?;
     scalar::startup_test(&expr).then_some(expr)
 }
 
@@ -514,7 +508,7 @@ pub(super) fn gate_right<T, I>(
     condition.reuse = InnerReuse::Materialize;
     condition.left_nulls = None;
     condition.output = JoinOutput::PreserveLeft { null_width: width };
-    condition.predicates.clear();
+    condition.predicates = Default::default();
     let join = Node::Join {
         outer: Box::new(super::outer_node(Inner::Table(table))),
         inner: Inner::Query(Box::new(PhysicalPlan {
@@ -527,7 +521,7 @@ pub(super) fn gate_right<T, I>(
     filters.clear();
     let input = Node::Filter {
         input: Box::new(join),
-        predicates: vec![test],
+        predicates: scalar::ExpressionGroup::predicates(vec![test]),
     };
     let items = (right_width..right_width + width)
         .chain(0..right_width)
@@ -535,10 +529,7 @@ pub(super) fn gate_right<T, I>(
         .collect();
     Node::Projection {
         input: Box::new(input),
-        expressions: Projection::Expressions {
-            items,
-            memo_slots: 0,
-        },
+        expressions: Projection::from_items(items, 0),
     }
 }
 
@@ -598,11 +589,11 @@ pub(super) fn gate_parameter<T, I>(mut node: PhysicalNode<T, I>) -> PhysicalNode
     if !parent || !scalar::startup_test(&test) {
         return node;
     }
-    condition.predicates.clear();
+    condition.predicates = Default::default();
     condition.reuse = InnerReuse::Materialize;
     PhysicalNode::Filter {
         input: Box::new(node),
-        predicates: vec![test],
+        predicates: scalar::ExpressionGroup::predicates(vec![test]),
     }
 }
 
@@ -658,7 +649,7 @@ pub(super) fn filter_buffer<T, I>(
     let input = std::mem::replace(&mut plan.root, PhysicalNode::OneRow);
     plan.root = PhysicalNode::Filter {
         input: Box::new(input),
-        predicates: local,
+        predicates: scalar::ExpressionGroup::predicates(local),
     };
     vec![]
 }
@@ -673,15 +664,15 @@ pub(super) fn filtered_scan<C: PlanCatalog>(
     input.append_columns(&mut columns)?;
     let mut layout = vec![&[][..]; pos];
     layout.push(&input.slots);
-    let mut lower = Lowering::join(layout);
+    let mut bindings = PhysicalExprBuilder::join(layout);
     let predicates = tests
         .iter()
-        .map(|p| lower.predicate(p))
+        .map(|p| bindings.predicate(p))
         .collect::<Result<_, _>>()?;
-    params.extend(lower.parameter_types());
+    params.extend(bindings.parameter_types());
     let root = PhysicalNode::Filter {
         input: Box::new(super::outer_node(input.source)),
-        predicates,
+        predicates: scalar::ExpressionGroup::predicates(predicates),
     };
     let source = Inner::Query(Box::new(PhysicalPlan {
         root,
@@ -698,7 +689,7 @@ pub(super) fn lateral_row<T, I>(inner: &Inner<T, I>, width: usize) -> Option<Pro
     };
     let PhysicalNode::Projection {
         input,
-        expressions: Projection::Expressions { items, memo_slots },
+        expressions: Projection::Expressions { items, memo_slots, .. },
     } = &plan.root
     else {
         return None;
@@ -711,8 +702,5 @@ pub(super) fn lateral_row<T, I>(inner: &Inner<T, I>, width: usize) -> Option<Pro
         .map(|i| ProjectionItem::Forward(scalar::InputSlot(i)))
         .chain(items.iter().cloned())
         .collect();
-    Some(Projection::Expressions {
-        items: fields,
-        memo_slots: *memo_slots,
-    })
+    Some(Projection::from_items(fields, *memo_slots))
 }

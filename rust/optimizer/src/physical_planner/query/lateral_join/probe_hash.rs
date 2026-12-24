@@ -15,7 +15,7 @@
 //! A scalar index endpoint parameterized only by the hash build side
 //! is constant across all matches of that row. Compute it once and
 //! store it as an extra key, keeping both ON tests as rechecks.
-use super::super::{Lowering, PlanCatalog};
+use super::super::{PhysicalExprBuilder, PlanCatalog};
 use super::*;
 use physical_plan::{IndexSearch, ProbeKind, ScanAccess, TupleSearch};
 use query::{Comparison, Predicate};
@@ -30,6 +30,7 @@ fn endpoint<T, I>(n: &mut Node<T, I>) -> Option<(&mut InputSlot, sql_types::SqlT
         Projection::Expressions {
             items,
             memo_slots: 0,
+            ..
         } if matches!(items.as_slice(), [Item::Forward(InputSlot(0))]) => (),
         _ => return None,
     }
@@ -135,7 +136,7 @@ pub(in super::super) fn apply<C: PlanCatalog>(
         return Ok(());
     };
     let probe = &mut condition.on_probes[0];
-    if probe.independent || !matches!(probe.kind, ProbeKind::Scalar(_)) {
+    if probe.fixed_for_scan() || !matches!(probe.kind, ProbeKind::Scalar(_)) {
         return Ok(());
     }
     let Some((parameter, ty)) = endpoint(&mut probe.input) else {
@@ -164,7 +165,7 @@ pub(in super::super) fn apply<C: PlanCatalog>(
     {
         return Ok(());
     }
-    let filter = Lowering::join(vec![a, b]).predicate(filter)?;
+    let filter = PhysicalExprBuilder::join(vec![a, b]).predicate(filter)?;
     let Some(local) = remap(&filter, &|slot| slot.checked_sub(a.len())) else {
         return Ok(());
     };
@@ -212,7 +213,7 @@ pub(in super::super) fn apply<C: PlanCatalog>(
     };
     let build = Node::Filter {
         input: Box::new(scan),
-        predicates: vec![local],
+        predicates: scalar::ExpressionGroup::predicates(vec![local]),
     };
     let applied = Node::ScalarApply {
         outer: Box::new(build),
@@ -223,10 +224,7 @@ pub(in super::super) fn apply<C: PlanCatalog>(
     };
     plan.root = Node::Projection {
         input: Box::new(applied),
-        expressions: Projection::Expressions {
-            items: (0..=b.len()).map(|i| Item::Forward(InputSlot(i))).collect(),
-            memo_slots: 0,
-        },
+        expressions: Projection::from_items((0..=b.len()).map(|i| Item::Forward(InputSlot(i))).collect(), 0),
     };
     *method = JoinMethod::HashPairs {
         keys,

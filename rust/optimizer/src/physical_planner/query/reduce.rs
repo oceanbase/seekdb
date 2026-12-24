@@ -164,7 +164,7 @@ pub(super) fn null_extend(left: usize, right: usize) -> physical_plan::Projectio
     let items = (0..left).map(|i| ProjectionItem::Forward(scalar::InputSlot(i)))
         .chain((0..right).map(|_| ProjectionItem::Constant(values::ScalarValue::NULL)))
         .collect();
-    Projection::Expressions { items, memo_slots: 0 }
+    Projection::from_items(items, 0)
 }
 
 pub(super) fn outer<C: PlanCatalog>(
@@ -261,18 +261,18 @@ pub(super) fn prefer_merge<C: PlanCatalog>(
 pub(super) fn preserving_merge(
     conditions: &[Predicate],
     width: usize,
-    lower: &mut super::Lowering<'_>,
+    bindings: &mut super::PhysicalExprBuilder<'_>,
 ) -> Option<physical_plan::JoinMethod> {
     use physical_plan::JoinMethod;
     use scalar::InputSlot;
-    fn slots(expr: &Expr, lower: &mut super::Lowering<'_>, out: &mut Vec<InputSlot>) -> Option<()> {
+    fn slots(expr: &Expr, bindings: &mut super::PhysicalExprBuilder<'_>, out: &mut Vec<InputSlot>) -> Option<()> {
         match expr {
             Expr::Coalesce { operands, .. } => {
                 for operand in operands {
-                    slots(operand, lower, out)?;
+                    slots(operand, bindings, out)?;
                 }
             }
-            Expr::Column(_) => out.push(lower.expression(expr).ok()?.input_slot()?),
+            Expr::Column(_) => out.push(bindings.expression(expr).ok()?.input_slot()?),
             _ => return None,
         }
         Some(())
@@ -300,8 +300,8 @@ pub(super) fn preserving_merge(
         }
         let mut x = Vec::new();
         let mut y = Vec::new();
-        if slots(left, lower, &mut x).is_none()
-            || slots(right, lower, &mut y).is_none()
+        if slots(left, bindings, &mut x).is_none()
+            || slots(right, bindings, &mut y).is_none()
             || x.is_empty()
             || y.is_empty()
         {
@@ -352,10 +352,7 @@ pub(super) fn append_constants<T, I>(
         .map(|i| ProjectionItem::Forward(scalar::InputSlot(i)))
         .chain(items.iter().cloned())
         .collect();
-    Some(Projection::Expressions {
-        items,
-        memo_slots: 0,
-    })
+    Some(Projection::from_items(items, 0))
 }
 
 /// Materialized subtrees expose one row layout for all their relations.
@@ -363,7 +360,7 @@ pub(super) fn append_constants<T, I>(
 pub(super) fn subtree_key(
     conditions: &[Predicate],
     width: usize,
-    lower: &mut super::Lowering<'_>,
+    bindings: &mut super::PhysicalExprBuilder<'_>,
 ) -> Option<(scalar::InputSlot, scalar::InputSlot)> {
     conditions.iter().find_map(|p| {
         let Predicate::Compare {
@@ -382,8 +379,8 @@ pub(super) fn subtree_key(
         {
             return None;
         }
-        let mut a = lower.expression(left).ok()?.input_slot()?;
-        let mut b = lower.expression(right).ok()?.input_slot()?;
+        let mut a = bindings.expression(left).ok()?.input_slot()?;
+        let mut b = bindings.expression(right).ok()?.input_slot()?;
         if a.0 >= width {
             std::mem::swap(&mut a, &mut b);
         }
@@ -800,10 +797,7 @@ pub(super) fn prepend_constants<T,I>(
         .cloned()
         .chain((0..width).map(|i| Item::Forward(scalar::InputSlot(i))))
         .collect();
-    Some(Projection::Expressions {
-        items,
-        memo_slots: 0,
-    })
+    Some(Projection::from_items(items, 0))
 }
 
 /// In (A FULL B) RIGHT C on B.k = C.k an unmatched A has no B.k,
@@ -866,14 +860,14 @@ pub(super) fn discard_unmatched_prefix(node: &mut LogicalPlan<'_>) {
 pub(super) fn hash_right_prefix(
     predicates: &[Predicate],
     widths: (usize, usize),
-    lower: &mut super::Lowering<'_>,
+    bindings: &mut super::PhysicalExprBuilder<'_>,
 ) -> Option<physical_plan::JoinMethod> {
     if predicates.is_empty() {
         return None;
     }
     let keys = predicates
         .iter()
-        .map(|p| subtree_key(std::slice::from_ref(p), widths.0, lower))
+        .map(|p| subtree_key(std::slice::from_ref(p), widths.0, bindings))
         .collect::<Option<_>>()?;
     Some(physical_plan::JoinMethod::HashPairs {
         keys,
@@ -928,10 +922,11 @@ pub(super) fn discard_empty_join<T, I>(
 
     if matches!(root, Node::Join { .. }) {
         if let Some(test) = proof(root) {
-            observe(test, root);
+            let predicates = scalar::ExpressionGroup::predicates(vec![test.clone()]);
+            observe(&predicates[0], root);
             *root = Node::Filter {
                 input: Box::new(Node::OneRow),
-                predicates: vec![test.clone()],
+                predicates,
             };
         }
     }

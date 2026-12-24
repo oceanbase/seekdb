@@ -14,10 +14,34 @@
 
 //! One execution state per plan node. Only a rescan with a new correlated
 //! input reinitializes a subtree. Returning a batch leaves every node live.
-use crate::projection::ProjectionExt;
 use super::*;
 use crate::groups::StreamingRows;
 use crate::memory::Reservation;
+use crate::projection::ProjectionExt;
+
+// A rescanned subtree owns its measurements until the parent moves to the
+// next outer row, reaches EOF, or stops pulling. Scoped nodes use instantiate()
+// and already have their own Invocation.
+pub(super) struct Measurements<'a, T, I> {
+    metrics: &'a crate::PlanMetrics,
+    active: std::collections::HashMap<usize, Invocation<'a, T, I>>,
+    nested: std::collections::HashMap<usize, Self>,
+}
+
+impl<'a, T, I> Measurements<'a, T, I> {
+    pub(super) fn new(metrics: &'a crate::PlanMetrics) -> Self {
+        Self {
+            metrics,
+            active: Default::default(),
+            nested: Default::default(),
+        }
+    }
+
+    pub(super) fn restart(&mut self) {
+        self.active.clear();
+        self.nested.clear();
+    }
+}
 
 impl<E> BatchSource for OwnedScan<E> {
     type Row = Row;
@@ -40,12 +64,143 @@ pub(super) struct HashProbe<E> {
     tests: Option<JoinState>,
 }
 
+/// Bind once per invocation. A startup predicate can avoid opening the
+/// child altogether, including an inner scan with side effects.
+pub(super) enum FilterState {
+    Pass,
+    Reject,
+    Check {
+        specialized: Option<scalar::ExpressionGroup>,
+        workspace: scalar::ExpressionWorkspace,
+        recheck: Option<usize>,
+    },
+}
+
+impl FilterState {
+    pub(super) fn start<T, I, E: From<Error>>(
+        node: &PhysicalNode<T, I>,
+        params: &[ScalarValue],
+        eval: EvalContext<'_>,
+        control: ExecContext<'_>,
+        check: impl Fn() -> Result<(), E>,
+    ) -> Result<Self, E> {
+        let PhysicalNode::Filter { input, predicates } = node else {
+            return Err(Error::InvalidProgram.into());
+        };
+        let gate = |pass| if pass { Self::Pass } else { Self::Reject };
+        if let (Some(slot), Some(row)) = (node.comparison_slot(), eval.outer) {
+            if slot.0 < row.len() {
+                check()?;
+                let value = predicates[0].evaluate_with_values(row, params, eval)?;
+                return Ok(gate(
+                    value.truth().map_err(Error::from)? == scalar::Truth::True,
+                ));
+            }
+        }
+        if let Some((slot, negated)) = node.outer_null_test() {
+            if let Some(value) = eval.outer.and_then(|row| row.get(slot.0)) {
+                check()?;
+                return Ok(gate(value.is_null() != negated));
+            }
+        }
+        if let [predicate] = predicates.as_slice() {
+            if matches!(**input, PhysicalNode::Join { .. }) && scalar::startup_test(predicate) {
+                check()?;
+                let value = predicate.evaluate_without_row(params, eval)?;
+                return Ok(gate(
+                    value.truth().map_err(Error::from)? == scalar::Truth::True,
+                ));
+            }
+            if let scalar::PhysicalExprKind::Constant(value) = predicate.kind() {
+                if value.truth().map_err(Error::from)? != scalar::Truth::True {
+                    return Ok(Self::Reject);
+                }
+            }
+        }
+        let mut recheck = control.metrics.and_then(|_| input.bitmap_recheck());
+        let mut skip = 0;
+        if let (Some(row), Some(last)) = (eval.outer, node.parameter_comparison()) {
+            if last.0 < row.len() {
+                check()?;
+                let value = predicates[0].evaluate_with_values(row, params, eval)?;
+                if value.truth().map_err(Error::from)? != scalar::Truth::True {
+                    return Ok(Self::Reject);
+                }
+                skip = 1;
+                recheck = recheck.and_then(|i| i.checked_sub(1));
+            }
+        }
+        let bound = predicates.bind_constants(skip, params, eval)?;
+        let workspace = bound.workspace();
+        let specialized = match bound {
+            std::borrow::Cow::Borrowed(_) => None,
+            std::borrow::Cow::Owned(predicates) => Some(predicates),
+        };
+        Ok(Self::Check {
+            specialized,
+            workspace,
+            recheck,
+        })
+    }
+
+    pub(super) fn pull<T, I, E: From<Error>>(
+        &self,
+        node: &PhysicalNode<T, I>,
+        predicates: &scalar::ExpressionGroup,
+        params: &[ScalarValue],
+        eval: EvalContext<'_>,
+        control: ExecContext<'_>,
+        check: impl Fn() -> Result<(), E>,
+        child: &mut Pull<'_, E>,
+        max: NonZeroUsize,
+    ) -> Batch<E> {
+        let (predicates, workspace, recheck) = match self {
+            Self::Pass => return child(max),
+            Self::Reject => return Ok(None),
+            Self::Check {
+                specialized,
+                workspace,
+                recheck,
+            } => (
+                specialized.as_ref().unwrap_or(predicates),
+                workspace,
+                *recheck,
+            ),
+        };
+        let mut removed = 0;
+        let mut rechecked = 0;
+        let rows = collect_rows::<E>(max, |request| {
+            check()?;
+            let Some(batch) = child(request)? else {
+                return Ok(None);
+            };
+            let before = batch.len();
+            let passed = match recheck {
+                Some(slot) => filter(batch, predicates, params, eval, workspace, |i| {
+                    rechecked += u64::from(i == slot);
+                })?,
+                None => filter(batch, predicates, params, eval, workspace, |_| {})?,
+            };
+            removed += (before - passed.len()) as u64;
+            Ok(Some(passed))
+        })?;
+        if let Some(metrics) = control.metrics {
+            metrics.record_filter(node, removed);
+            if recheck.is_some() {
+                metrics.record_recheck(node, rechecked);
+            }
+        }
+        Ok(rows)
+    }
+}
+
 pub(super) enum PlanState<E> {
     Hash(Box<Self>, Box<HashProbe<E>>),
+    Lateral(Box<Self>, Option<Box<memoize::Lateral<E>>>),
     Exists(Box<Self>, Option<Box<inner::Suspended>>, Option<bool>),
     Join(Box<Self>, Box<Join<E>>),
     One(bool),
-    Values(usize),
+    Values(usize, scalar::ExpressionWorkspace),
     Function(Option<(scalar::SetRows, Reservation)>),
     Scan(source::Source<E>),
     Append {
@@ -54,8 +209,9 @@ pub(super) enum PlanState<E> {
     },
     Bind(Box<Self>),
     Apply(Box<Self>, Option<Box<apply::Cache>>),
-    Project(Box<Self>),
-    Filter(Box<Self>),
+    Project(Box<Self>, scalar::ExpressionWorkspace),
+    Filter(Box<Self>, Option<Box<FilterState>>),
+    Input,
     Scalar(Box<Self>, bool),
     Limit {
         child: Box<Self>,
@@ -72,6 +228,128 @@ pub(super) enum PlanState<E> {
 impl<E: Send + From<ReadInterruption> + From<Error> + From<crate::MemoryLimit> + 'static>
     PlanState<E>
 {
+    /// Build only the streaming prefix. The first scoped operator keeps its
+    /// own borrowed cursors, worker scope and sort bounds; its output feeds
+    /// the Input state directly, without collecting a temporary relation.
+    pub(super) fn run<R: StatementReader<Error = E>>(
+        node: &PhysicalNode<R::Table, R::Index>,
+        mut ctx: Context<'_, R>,
+        run: &mut Run<'_, E>,
+    ) -> Result<(), E> {
+        let mut tail = None;
+        let root = Self::prefix(node, &mut ctx, &mut tail)?;
+        let Context {
+            inputs,
+            reader,
+            control,
+            eval,
+            memory,
+        } = ctx;
+        let Some(mut root) = root else {
+            return instantiate_scoped(node, inputs, reader, control, eval, memory, run);
+        };
+        let mut measurements = control.metrics.map(Measurements::new);
+        if let Some(input) = tail {
+            instantiate_scoped(
+                input,
+                inputs,
+                reader,
+                control,
+                eval,
+                memory,
+                &mut |source| {
+                    let mut stream = Some(source);
+                    run(&mut |max| root.next(node, &ctx, &mut measurements, &mut stream, max))
+                },
+            )
+        } else {
+            run(&mut |max| root.next(node, &ctx, &mut measurements, &mut None, max))
+        }
+    }
+
+    fn prefix<'a, R: StatementReader<Error = E>>(
+        node: &'a PhysicalNode<R::Table, R::Index>,
+        ctx: &mut Context<'_, R>,
+        tail: &mut Option<&'a PhysicalNode<R::Table, R::Index>>,
+    ) -> Result<Option<Box<Self>>, E> {
+        use PhysicalNode as N;
+        let mut child = |input: &'a PhysicalNode<R::Table, R::Index>, ctx: &mut Context<'_, R>| {
+            Ok::<_, E>(Self::prefix(input, ctx, tail)?.unwrap_or_else(|| {
+                *tail = Some(input);
+                Box::new(Self::Input)
+            }))
+        };
+        if let Some(application) = node.scalar_application() {
+            ctx.control = ctx.control.with_sort_bound(None);
+            let state = match apply::Cache::start(&application, ctx)? {
+                Some(cache) => Self::Apply(child(application.outer, ctx)?, Some(cache)),
+                None => Self::Empty,
+            };
+            return Ok(Some(Box::new(state)));
+        }
+        let state = match node {
+            N::Projection { input, expressions } => {
+                Self::Project(child(input, ctx)?, expressions.workspace())
+            }
+            N::Filter { input, .. } => {
+                ctx.control = ctx.control.with_sort_bound(None);
+                let filter =
+                    FilterState::start(node, ctx.inputs.parameters, ctx.eval, ctx.control, || {
+                        ctx.control.check().map_err(E::from)
+                    })?;
+                let input = if matches!(filter, FilterState::Reject) {
+                    Box::new(Self::Empty)
+                } else {
+                    child(input, ctx)?
+                };
+                Self::Filter(input, Some(Box::new(filter)))
+            }
+            N::Limit {
+                input, count: 0, ..
+            } => {
+                validate_tables(input, ctx.reader)?;
+                Self::Limit {
+                    child: Box::new(Self::Empty),
+                    skip: 0,
+                    remaining: 0,
+                }
+            }
+            // The fused Append path skips branches before opening their cursors.
+            N::Limit {
+                input,
+                count,
+                offset,
+            } if !matches!(**input, N::Append { .. } | N::ValueRows { .. }) => {
+                ctx.control = ctx
+                    .control
+                    .with_sort_bound(count.checked_add(*offset).and_then(|n| n.try_into().ok()));
+                Self::Limit {
+                    child: child(input, ctx)?,
+                    skip: *offset,
+                    remaining: *count,
+                }
+            }
+            N::BindOuter { input } => {
+                ctx.eval.outer.ok_or(Error::MissingInput)?;
+                ctx.control = ctx.control.with_sort_bound(None);
+                Self::Bind(child(input, ctx)?)
+            }
+            N::ScalarSubquery { input, .. } => {
+                ctx.control = ctx.control.with_sort_bound(None);
+                Self::Scalar(child(input, ctx)?, true)
+            }
+            N::Join {
+                outer, condition, ..
+            } if condition.lateral => {
+                ctx.control = ctx.control.with_sort_bound(None);
+                Self::Lateral(child(outer, ctx)?, None)
+            }
+            N::OneRow | N::Values { .. } => return Ok(Some(Self::start(node, ctx.memory))),
+            _ => return Ok(None),
+        };
+        Ok(Some(Box::new(state)))
+    }
+
     pub fn start<T, I>(node: &PhysicalNode<T, I>, memory: &MemoryBudget) -> Box<Self> {
         use PhysicalNode as N;
         let child = |input: &PhysicalNode<T, I>| Self::start(input, memory);
@@ -79,6 +357,9 @@ impl<E: Send + From<ReadInterruption> + From<Error> + From<crate::MemoryLimit> +
             return Box::new(Self::Apply(child(application.outer), None));
         }
         Box::new(match node {
+            N::Join {
+                outer, condition, ..
+            } if condition.lateral => Self::Lateral(child(outer), None),
             N::IndexNestedLoopJoin(crate::plan::IndexNestedLoopJoin {
                 outer,
                 suffix: None,
@@ -134,7 +415,9 @@ impl<E: Send + From<ReadInterruption> + From<Error> + From<crate::MemoryLimit> +
                 ..
             } if local.is_empty() => Self::Exists(child(outer), None, None),
             N::OneRow => Self::One(true),
-            N::Values { .. } => Self::Values(0),
+            N::Values { rows } => {
+                Self::Values(0, scalar::ExpressionWorkspace::for_groups(rows.iter()))
+            }
             N::FunctionScan { input: None, .. } => Self::Function(None),
             N::Scan {
                 access:
@@ -153,8 +436,10 @@ impl<E: Send + From<ReadInterruption> + From<Error> + From<crate::MemoryLimit> +
                 current: 0,
             },
             N::BindOuter { input } => Self::Bind(child(input)),
-            N::Filter { input, .. } => Self::Filter(child(input)),
-            N::Projection { input, .. } => Self::Project(child(input)),
+            N::Filter { input, .. } => Self::Filter(child(input), None),
+            N::Projection { input, expressions } => {
+                Self::Project(child(input), expressions.workspace())
+            }
 
             N::ScalarSubquery { input, .. } => Self::Scalar(child(input), true),
             N::Limit { count: 0, .. } => Self::Empty,
@@ -198,9 +483,11 @@ impl<E: Send + From<ReadInterruption> + From<Error> + From<crate::MemoryLimit> +
     fn has_scoped_input(&self) -> bool {
         match self {
             Self::Scoped(_) => true,
-            Self::Hash(child, _) | Self::Exists(child, ..) => child.has_scoped_input(),
-            Self::Project(child)
-            | Self::Filter(child)
+            Self::Hash(child, _) | Self::Exists(child, ..) | Self::Lateral(child, _) => {
+                child.has_scoped_input()
+            }
+            Self::Project(child, _)
+            | Self::Filter(child, _)
             | Self::Bind(child)
             | Self::Apply(child, _)
             | Self::Window(child, _) => child.has_scoped_input(),
@@ -208,10 +495,36 @@ impl<E: Send + From<ReadInterruption> + From<Error> + From<crate::MemoryLimit> +
         }
     }
 
-    pub fn next<R: ResumableReader + StatementReader<Error = E>>(
+    pub fn next<'a, R: StatementReader<Error = E>>(
         &mut self,
-        node: &PhysicalNode<R::Table, R::Index>,
+        node: &'a PhysicalNode<R::Table, R::Index>,
         ctx: &Context<'_, R>,
+        measurements: &mut Option<Measurements<'a, R::Table, R::Index>>,
+        stream: &mut Option<&mut Pull<'_, E>>,
+        max: NonZeroUsize,
+    ) -> Batch<E> {
+        if matches!(self, Self::Input) {
+            return stream.as_mut().ok_or_else(R::invalid_row)?(max);
+        }
+        if measurements.is_none() || matches!(self, Self::Scoped(_)) {
+            return self.pull(node, ctx, measurements, stream, max);
+        }
+        let key = std::ptr::from_ref(node).addr();
+        let samples = measurements.as_mut().unwrap();
+        let mut sample = samples
+            .active
+            .remove(&key)
+            .unwrap_or_else(|| Invocation::new(samples.metrics, node));
+        let result = sample.pull(|| self.pull(node, ctx, measurements, stream, max), Vec::len);
+        measurements.as_mut().unwrap().active.insert(key, sample);
+        result
+    }
+
+    fn pull<'a, R: StatementReader<Error = E>>(
+        &mut self,
+        node: &'a PhysicalNode<R::Table, R::Index>,
+        ctx: &Context<'_, R>,
+        measurements: &mut Option<Measurements<'a, R::Table, R::Index>>,
         stream: &mut Option<&mut Pull<'_, E>>,
         max: NonZeroUsize,
     ) -> Batch<E> {
@@ -224,10 +537,32 @@ impl<E: Send + From<ReadInterruption> + From<Error> + From<crate::MemoryLimit> +
         let check = || control.check().map_err(E::from);
         macro_rules! pull {
             ($child:expr, $plan:expr) => {
-                &mut |n| $child.next($plan, ctx, stream, n)
+                &mut |n| $child.next($plan, ctx, measurements, stream, n)
             };
         }
         match (self, node) {
+            (
+                Self::Lateral(child, join),
+                N::Join {
+                    outer, condition, ..
+                },
+            ) => {
+                let join = join.get_or_insert_with(|| {
+                    Box::new(memoize::Lateral::new(condition, control, memory))
+                });
+                let key = std::ptr::from_ref(node).addr();
+                let mut inner = measurements.as_mut().map(|samples| {
+                    samples
+                        .nested
+                        .remove(&key)
+                        .unwrap_or_else(|| Measurements::new(samples.metrics))
+                });
+                let result = join.pull(node, ctx, pull!(child, outer), &mut inner);
+                if let (Some(samples), Some(inner)) = (measurements, inner) {
+                    samples.nested.insert(key, inner);
+                }
+                result
+            }
             (
                 Self::Hash(child, hash),
                 N::Join {
@@ -249,7 +584,7 @@ impl<E: Send + From<ReadInterruption> + From<Error> + From<crate::MemoryLimit> +
                 let mut next = |left: bool| {
                     check()?;
                     if left {
-                        match child.next(outer, ctx, stream, NonZeroUsize::MIN)? {
+                        match child.next(outer, ctx, measurements, stream, NonZeroUsize::MIN)? {
                             Some(mut rows) if rows.len() == 1 => Ok(rows.pop()),
                             None => Ok(None),
                             _ => Err(R::invalid_row()),
@@ -280,7 +615,11 @@ impl<E: Send + From<ReadInterruption> + From<Error> + From<crate::MemoryLimit> +
                     *build_left && condition.output == crate::plan::JoinOutput::Semi,
                     control,
                     max,
-                    |row| qualify(row, condition, params, eval, reader, control, memory, tests),
+                    |row| {
+                        qualify(
+                            row, condition, ctx.inputs, eval, reader, control, memory, tests,
+                        )
+                    },
                 )
             }
             (Self::Join(child, state), N::IndexNestedLoopJoin(join)) => {
@@ -303,7 +642,7 @@ impl<E: Send + From<ReadInterruption> + From<Error> + From<crate::MemoryLimit> +
                         qualify(
                             row,
                             &join.condition,
-                            params,
+                            ctx.inputs,
                             eval,
                             reader,
                             control,
@@ -332,8 +671,9 @@ impl<E: Send + From<ReadInterruption> + From<Error> + From<crate::MemoryLimit> +
                 if state.inner.is_none() {
                     use inner::{Prepared, Suspended};
                     state.inner = Some(
-                        if matches!(method, JoinMethod::NestedLoop { .. })
-                            && condition.reuse == crate::plan::InnerReuse::Scan
+                        if !reader.cacheable(table)
+                            || (matches!(method, JoinMethod::NestedLoop { .. })
+                                && condition.reuse == crate::plan::InnerReuse::Scan)
                         {
                             Suspended::Rescan
                         } else {
@@ -384,7 +724,11 @@ impl<E: Send + From<ReadInterruption> + From<Error> + From<crate::MemoryLimit> +
                         inner.probe(reader, table, bounds, memory, left, slots)
                     },
                     condition.output,
-                    |row| qualify(row, condition, params, eval, reader, control, memory, tests),
+                    |row| {
+                        qualify(
+                            row, condition, ctx.inputs, eval, reader, control, memory, tests,
+                        )
+                    },
                     max,
                 )
             }
@@ -400,7 +744,7 @@ impl<E: Send + From<ReadInterruption> + From<Error> + From<crate::MemoryLimit> +
                 use inner::{Prepared, Suspended};
                 if storage.is_none() {
                     let mut base = Prepared::Table(reader.prepare(table)?, None);
-                    if test.materializes(predicates.len()) {
+                    if reader.cacheable(table) && test.materializes(predicates.len()) {
                         base = base.reuse(
                             reader,
                             crate::plan::InnerReuse::Materialize,
@@ -419,7 +763,7 @@ impl<E: Send + From<ReadInterruption> + From<Error> + From<crate::MemoryLimit> +
                 }
                 let input = storage.as_ref().ok_or_else(R::invalid_row)?;
                 collect_rows(max, |request| {
-                    let Some(batch) = child.next(outer, ctx, stream, request)? else {
+                    let Some(batch) = child.next(outer, ctx, measurements, stream, request)? else {
                         return Ok(None);
                     };
                     let mut selected = Vec::new();
@@ -473,16 +817,13 @@ impl<E: Send + From<ReadInterruption> + From<Error> + From<crate::MemoryLimit> +
                 })
             }
             (Self::One(pending), _) => Ok(std::mem::take(pending).then(|| vec![Vec::new()])),
-            (Self::Values(pos), N::Values { rows }) => Scan(|| {
+            (Self::Values(pos, workspace), N::Values { rows }) => Scan(|| {
                 check()?;
                 let Some(row) = rows.get(*pos) else {
                     return Ok(None);
                 };
                 *pos += 1;
-                let values = row
-                    .iter()
-                    .map(|e| e.evaluate_without_row(params, eval))
-                    .collect::<Result<_, _>>()?;
+                let values = row.evaluate_values(params, eval, workspace)?;
                 Ok(Some(values))
             })
             .next_batch(max),
@@ -506,63 +847,78 @@ impl<E: Send + From<ReadInterruption> + From<Error> + From<crate::MemoryLimit> +
                 })
                 .next_batch(max)
             }
-            (Self::Scan(source), N::Scan { table, access }) => match stream {
-                Some(pull) => pull(max),
-                None => source.read(table, access, ctx, max),
-            },
+            (Self::Scan(source), N::Scan { table, access }) => source.read(table, access, ctx, max),
             (
                 Self::Append { branches, current },
                 N::Append { children } | N::ValueRows { children },
-            ) => collect_rows(max, |request| loop {
+            ) => loop {
                 let Some(branch) = branches.get_mut(*current) else {
                     return Ok(None);
                 };
                 check()?;
-                if let Some(batch) = branch.next(&children[*current], ctx, &mut None, request)? {
+                let child = &children[*current];
+                let request = if crate::projection::needs_row_order(child) {
+                    NonZeroUsize::MIN
+                } else {
+                    max
+                };
+                if let Some(batch) = branch.next(child, ctx, measurements, stream, request)? {
                     return Ok(Some(batch));
                 }
                 **branch = Self::Empty;
                 *current += 1;
-            }),
+            },
             (Self::Apply(child, cache), _) => {
                 let application = node.scalar_application().ok_or_else(R::invalid_row)?;
                 if cache.is_none() {
-                    let state = apply::Cache::new(application.probes, memory);
-                    if !state.startup(application.probes, ctx)? {
+                    *cache = apply::Cache::start(&application, ctx)?;
+                    if cache.is_none() {
                         return Ok(None);
                     }
-                    *cache = Some(Box::new(state));
                 }
-                let filters = scalar::bind_filter_constants(application.filters, params, eval)?;
-                cache.as_mut().unwrap().pull(
+                let mut rejected = control
+                    .metrics
+                    .filter(|_| !application.filters.is_empty())
+                    .map(|_| 0);
+                let result = cache.as_mut().unwrap().pull(
                     node,
                     &application,
                     ctx,
-                    &filters,
                     pull!(child, application.outer),
                     max,
-                    &mut None,
-                )
+                    &mut rejected,
+                );
+                if let (Some(metrics), Some(count)) = (control.metrics, rejected) {
+                    metrics.record_filter(node, count);
+                }
+                result
             }
             (Self::Bind(child), N::BindOuter { input }) => {
                 let outer = eval.outer.ok_or(Error::MissingInput)?;
                 Ok(child
-                    .next(input, ctx, stream, max)?
+                    .next(input, ctx, measurements, stream, max)?
                     .map(|rows| rows.into_iter().map(|r| [outer, &r].concat()).collect()))
             }
-            (Self::Filter(child), N::Filter { input, predicates }) => {
-                collect_rows(max, |request| {
-                    check()?;
-                    child
-                        .next(input, ctx, stream, request)?
-                        .map(|b| filter(b, predicates, params, eval, |_| {}))
-                        .transpose()
-                        .map_err(E::from)
-                })
+            (Self::Filter(child, state), N::Filter { input, predicates }) => {
+                if state.is_none() {
+                    *state = Some(Box::new(FilterState::start(
+                        node, params, eval, control, check,
+                    )?));
+                }
+                state.as_ref().unwrap().pull(
+                    node,
+                    predicates,
+                    params,
+                    eval,
+                    control,
+                    check,
+                    pull!(child, input),
+                    max,
+                )
             }
-            (Self::Project(child), N::Projection { input, expressions }) => child
-                .next(input, ctx, stream, max)?
-                .map(|rows| expressions.apply(rows, params, eval))
+            (Self::Project(child, workspace), N::Projection { input, expressions }) => child
+                .next(input, ctx, measurements, stream, max)?
+                .map(|rows| expressions.project(rows, params, eval, workspace))
                 .transpose()
                 .map_err(E::from),
             (
@@ -575,13 +931,18 @@ impl<E: Send + From<ReadInterruption> + From<Error> + From<crate::MemoryLimit> +
                     return Ok(None);
                 }
                 check()?;
-                let Some(result) = child.next(input, ctx, stream, NonZeroUsize::MIN)? else {
+                let Some(result) =
+                    child.next(input, ctx, measurements, stream, NonZeroUsize::MIN)?
+                else {
                     return Ok(Some(vec![vec![ScalarValue::NULL]]));
                 };
                 if result.first().is_none_or(|row| row.len() != 1) {
                     return Err(Error::InvalidRow.into());
                 }
-                if result.len() != 1 || child.next(input, ctx, stream, NonZeroUsize::MIN)?.is_some()
+                if result.len() != 1
+                    || child
+                        .next(input, ctx, measurements, stream, NonZeroUsize::MIN)?
+                        .is_some()
                 {
                     return Err(Error::SubqueryCardinality.into());
                 }
@@ -594,6 +955,7 @@ impl<E: Send + From<ReadInterruption> + From<Error> + From<crate::MemoryLimit> +
                 validate_tables(input, reader)?;
                 Ok(None)
             }
+            (Self::Empty, _) => Ok(None),
             (
                 Self::Limit {
                     child,

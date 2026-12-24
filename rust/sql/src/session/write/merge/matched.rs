@@ -163,7 +163,7 @@ impl MatchedJoin {
                         .then(|| super::super::capture_column(var, &mut captured, output, fixed))
                 });
                 slots.resize(output.len(), 0);
-                projection.push(codegen::row_expression(&expression, &slots)?);
+                projection.push(plan_builder::build_row_expression(&expression, &slots)?);
             }
             arms.push(Some(projection));
         }

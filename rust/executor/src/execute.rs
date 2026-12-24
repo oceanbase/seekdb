@@ -28,8 +28,8 @@ use crate::plan::IndexSearch;
 use crate::reader::{Invocation, LoopEnd};
 
 impl<'a> Inputs<'a> {
-    fn new(parameters: &'a [ScalarValue]) -> Self {
-        Self { parameters, scan_slots: None, worker: None }
+    fn subquery(self) -> Self {
+        Self { scan_slots: None, worker: None, ..self }
     }
 
     // An assigned branch runs serially on one owner. A shared branch
@@ -62,14 +62,14 @@ impl<'a> Inputs<'a> {
 // One state per join invocation, shared by its candidate checks. A
 // rejected pair is distinct from a row discarded by a later Filter.
 struct JoinState {
-    constants: Vec<std::cell::OnceCell<(ScalarValue, crate::memory::Reservation)>>,
+    workspace: scalar::ExpressionWorkspace,
     rejected: Option<u64>,
 }
 
 impl JoinState {
     fn new<T, I>(condition: &crate::plan::JoinCondition<T, I>, control: ExecContext<'_>) -> Self {
         Self {
-            constants: condition.on_probes.iter().map(|_| std::cell::OnceCell::new()).collect(),
+            workspace: condition.predicates.workspace(),
             rejected: control.metrics.filter(|_| !condition.predicates.is_empty()).map(|_| 0),
         }
     }
@@ -84,76 +84,65 @@ impl JoinState {
 fn qualify<'a, R: StatementReader>(
     row: &[ScalarValue],
     condition: &crate::plan::JoinCondition<R::Table, R::Index>,
-    parameters: &[ScalarValue],
+    inputs: Inputs<'_>,
     eval: EvalContext<'_>,
     reader: &R,
     control: ExecContext<'_>,
     memory: &'a MemoryBudget,
     state: &mut JoinState,
 ) -> Result<bool, R::Error> {
+    let parameters = inputs.parameters;
     let parent = eval.outer.unwrap_or_default()
         .get(..condition.parent_width).ok_or(Error::MissingInput)?;
     let slots: Vec<std::cell::OnceCell<Result<ScalarValue, R::Error>>> =
         condition.on_probes.iter().map(|_| std::cell::OnceCell::new()).collect();
-    for expr in &condition.predicates {
-        let value = expr.evaluate_with_borrowed_input(
-            |slot, declaration| {
-                if let Some(input) = parent.get(slot.0) {
-                    return Ok(input.view(declaration)?);
-                }
-                let local = slot.0 - parent.len();
-                if let Some(input) = row.get(local) {
-                    return Ok(input.view(declaration)?);
-                }
-                let index = local - row.len();
-                let cell = slots.get(index).ok_or(Error::MissingInput)?;
-                if let Some((value, _)) = state.constants[index].get() {
-                    return Ok(value.view(declaration)?);
-                }
-                let value = cell.get_or_init(|| {
-                    let probe = &condition.on_probes[index];
-                    let prefixed;
-                    let pair = if parent.is_empty() {
-                        row
-                    } else {
-                        prefixed = [parent, row].concat();
-                        &prefixed
-                    };
-                    let context = EvalContext { outer: Some(pair), ..eval };
-                    let value = evaluate_probe(probe, parameters, reader, control, context, memory)?;
-                    if probe.independent {
-                        let mut held = memory.reserve();
-                        held.grow(size_of::<ScalarValue>() + value.retained_payload_bytes())?;
-                        state.constants[index].get_or_init(|| (value.clone(), held));
-                    }
-                    Ok(value)
-                });
-                Ok(value.as_ref().map_err(|_| Error::InvalidRow)?.view(declaration)?)
-            },
-            parameters,
-            eval,
-        );
-        let value = match value {
-            Ok(value) => value,
-            Err(error) => {
-                // The expression interface only transports scalar errors.
-                // Prefer the original SQL error, e.g. a cardinality violation.
-                for slot in slots {
-                    if let Some(Err(error)) = slot.into_inner() {
-                        return Err(error);
-                    }
-                }
-                return Err(error.into());
+    let result = condition.predicates.matches_with_input(
+        |slot, declaration| {
+            if let Some(input) = parent.get(slot.0) {
+                return Ok(input.view(declaration)?);
             }
-        };
-        if value.truth().map_err(Error::from)? != scalar::Truth::True {
-            if let Some(count) = &mut state.rejected {
-                *count += 1;
+            let local = slot.0 - parent.len();
+            if let Some(input) = row.get(local) {
+                return Ok(input.view(declaration)?);
             }
-            return Ok(false);
+            let index = local - row.len();
+            let cell = slots.get(index).ok_or(Error::MissingInput)?;
+            let value = cell.get_or_init(|| {
+                let probe = &condition.on_probes[index];
+                let prefixed;
+                let pair = if parent.is_empty() {
+                    row
+                } else {
+                    prefixed = [parent, row].concat();
+                    &prefixed
+                };
+                let context = EvalContext { outer: Some(pair), ..eval };
+                evaluate_probe(probe, inputs, reader, control, context, memory)
+            });
+            Ok(value.as_ref().map_err(|_| Error::InvalidRow)?.view(declaration)?)
+        },
+        parameters,
+        eval,
+        &state.workspace,
+    );
+    let matched = match result {
+        Ok(matched) => matched,
+        Err(error) => {
+            // Prefer the original SQL error, e.g. a cardinality violation.
+            for slot in slots {
+                if let Some(Err(error)) = slot.into_inner() {
+                    return Err(error);
+                }
+            }
+            return Err(error.into());
+        }
+    };
+    if !matched {
+        if let Some(count) = &mut state.rejected {
+            *count += 1;
         }
     }
-    Ok(true)
+    Ok(matched)
 }
 
 use crate::operators::Sort;
@@ -221,33 +210,8 @@ pub(super) fn send_rows<E>(
     run(&mut |max| source.next_batch(max))
 }
 
-pub struct QueryBatches<'a, E> {
-    layout: &'a RowLayout,
-    root: Option<&'a mut Pull<'a, E>>,
-    control: ExecContext<'a>,
-}
-
-impl<E: From<ReadInterruption>> QueryBatches<'_, E> {
-    pub fn layout(&self) -> &RowLayout {
-        self.layout
-    }
-
-    /// Pull up to `max_rows` owned rows. EOF or an error closes the stream.
-    pub fn next_batch(&mut self, max_rows: NonZeroUsize) -> Result<Option<Vec<Vec<ScalarValue>>>, E> {
-        let Some(root) = &mut self.root else {
-            return Ok(None);
-        };
-        let result = self.control.check().map_err(E::from).and_then(|()| {
-            let rows = root(max_rows)?;
-            self.control.check()?;
-            Ok(rows)
-        });
-        if !matches!(result, Ok(Some(_))) {
-            self.root = None;
-        }
-        result
-    }
-}
+mod batch;
+pub use batch::{QueryBatches, RowBatch};
 
 pub fn execute<R: StatementReader>(
     plan: &PhysicalPlan<R::Table, R::Index>,
@@ -271,7 +235,7 @@ pub fn execute<R: StatementReader>(
     let slots = crate::projection::scan_slots(&plan.root);
     instantiate(
         &plan.root,
-        Inputs { parameters, worker: None, scan_slots: slots.as_deref() },
+        Inputs { parameters, worker: None, scan_slots: slots.as_deref(), constants: &apply::Constants::default() },
         reader,
         control,
         eval,
@@ -292,9 +256,22 @@ struct Inputs<'a> {
     worker: Option<(usize, &'a [Option<usize>])>,
     parameters: &'a [ScalarValue],
     scan_slots: Option<&'a [usize]>,
+    constants: &'a apply::Constants,
 }
 
 fn instantiate<R: StatementReader>(
+    node: &PhysicalNode<R::Table, R::Index>,
+    inputs: Inputs<'_>,
+    reader: &R,
+    control: ExecContext<'_>,
+    eval: EvalContext<'_>,
+    memory: &MemoryBudget,
+    run: &mut Run<'_, R::Error>,
+) -> Result<(), R::Error> {
+    PlanState::run(node, Context { inputs, reader, control, eval, memory }, run)
+}
+
+fn instantiate_scoped<R: StatementReader>(
     node: &PhysicalNode<R::Table, R::Index>,
     inputs: Inputs<'_>,
     reader: &R,
@@ -388,23 +365,6 @@ fn instantiate_node<R: StatementReader>(
     };
     let params = inputs.parameters;
     let check = || control.check().map_err(R::Error::from);
-    if let Some(crate::plan::ScalarApplication { outer, probes, filters, projection }) = node.scalar_application() {
-        let mut rejected = control.metrics.filter(|_| !filters.is_empty()).map(|_| 0u64);
-        let filters = scalar::bind_filter_constants(filters, params, eval)?;
-        let ctx = Context { reader, control, inputs, eval, memory };
-        let mut cache = apply::Cache::new(probes, memory);
-        if !cache.startup(probes, &ctx)? {
-            return run(&mut |_| Ok(None));
-        }
-        let application = crate::plan::ScalarApplication { outer, probes, filters: &filters, projection };
-        instantiate(outer, inputs, reader, control, eval, memory, &mut |child| {
-            run(&mut |max| cache.pull(node, &application, &ctx, &filters, child, max, &mut rejected))
-        })?;
-        if let (Some(metrics), Some(count)) = (control.metrics, rejected) {
-            metrics.record_filter(node, count);
-        }
-        return Ok(());
-    }
     // Do not read beyond a directly enclosing LIMIT. Filters, ordering and
     // DISTINCT between the nodes must see the complete input.
     let (append, mut remaining, mut skip) = match node {
@@ -424,12 +384,13 @@ fn instantiate_node<R: StatementReader>(
                 });
             }
             let mut children = children.iter().enumerate();
-            let mut rows = Vec::new().into_iter();
+            let mut rows = Vec::<Row>::new().into_iter();
             let mut reservation = memory.reserve();
-            send_rows(
-                Scan(|| loop {
-                    if let Some(row) = rows.next() {
-                        return Ok(Some(row));
+            // Return a short batch at an arm boundary. The next arm can raise
+            // a diagnostic and the caller may already have enough rows.
+            run(&mut |max| loop {
+                    if !rows.as_slice().is_empty() {
+                        return Ok(Some(rows.by_ref().take(max.get()).collect()));
                     }
                     if remaining == 0 {
                         return Ok(None);
@@ -446,7 +407,12 @@ fn instantiate_node<R: StatementReader>(
                         branch.scan_slots = selected.as_deref();
                     }
                     instantiate(child, branch, reader, control, eval, memory, &mut |source| {
-                        while let Some(batch) = page(source, &mut skip, &mut remaining, NonZeroUsize::new(64).unwrap())? {
+                        let request = if crate::projection::needs_row_order(child) {
+                            NonZeroUsize::MIN
+                        } else {
+                            NonZeroUsize::new(64).unwrap()
+                        };
+                        while let Some(batch) = page(source, &mut skip, &mut remaining, request)? {
                             check()?;
                             for row in batch {
                                 if values && !buffer.is_empty() { return Err(Error::InvalidProgram.into()); }
@@ -457,9 +423,7 @@ fn instantiate_node<R: StatementReader>(
                         Ok(())
                     })?;
                     rows = buffer.into_iter();
-                }),
-                run,
-            )
+            })
         };
         // The fused limit bypasses instantiate(append). The page counters
         // include skipped rows, even when the requested offset exceeds EOF.
@@ -487,12 +451,15 @@ fn instantiate_node<R: StatementReader>(
         return result;
     }
     match node {
-        PhysicalNode::ScalarApply { .. } => unreachable!(),
+        PhysicalNode::ScalarApply { .. } | PhysicalNode::BindOuter { .. }
+        | PhysicalNode::OneRow | PhysicalNode::Values { .. } | PhysicalNode::ScalarSubquery { .. }
+        | PhysicalNode::Filter { .. } | PhysicalNode::Projection { .. } | PhysicalNode::Limit { .. }
+            => unreachable!("streaming operator handled by PlanState"),
         PhysicalNode::Recursive { input, lookup, traversal, joined, distinct, predicates, expressions, parent_width } => {
             if eval.outer.unwrap_or_default().len() != *parent_width {
                 return Err(Error::MissingInput.into());
             }
-            instantiate(input, Inputs::new(params), reader, control, eval, memory, &mut |child| {
+            instantiate(input, inputs.subquery(), reader, control, eval, memory, &mut |child| {
                 let mut stats = control.metrics.map(|_| crate::RecursiveStats::default());
                 recursive::iterate(child, reader, *lookup, traversal.as_deref(), joined.as_ref(),
                     *distinct, predicates, expressions, params, eval, memory, &check, stats.as_mut(), run)?;
@@ -505,7 +472,7 @@ fn instantiate_node<R: StatementReader>(
         PhysicalNode::Sample { input, block, percent, seed } => {
             let mut sample = sample::Sample::new(*block,percent,seed.as_deref(),params,eval)?;
             if sample.empty() {return run(&mut |_| Ok(None));}
-            instantiate(input, Inputs::new(params), reader, control, eval, memory, &mut |child| {
+            instantiate(input, inputs.subquery(), reader, control, eval, memory, &mut |child| {
                 run(&mut |max| collect_rows(max, |request| {
                     let Some(batch) = child(request)? else {return Ok(None)};
                     let mut kept = Vec::new();
@@ -515,14 +482,6 @@ fn instantiate_node<R: StatementReader>(
                     }
                     Ok(Some(kept))
                 }))
-            })
-        }
-        PhysicalNode::BindOuter { input } => {
-            let outer = eval.outer.ok_or(Error::MissingInput)?;
-            instantiate(input, inputs, reader, control, eval, memory, &mut |child| {
-                run(&mut |max| {
-                    Ok(child(max)?.map(|rows| rows.into_iter().map(|r| [outer, &r].concat()).collect()))
-                })
             })
         }
         PhysicalNode::FunctionScan { input, function, ordinality, .. } => {
@@ -554,8 +513,8 @@ fn instantiate_node<R: StatementReader>(
             let bound = crate::plan::SortKey::bind_all(keys, &layout)?;
             let lhs = crate::projection::scan_slots(&children[0]);
             let rhs = crate::projection::scan_slots(&children[1]);
-            let left_inputs = Inputs { parameters: params, worker: None, scan_slots: lhs.as_deref() };
-            let right_inputs = Inputs { parameters: params, worker: None, scan_slots: rhs.as_deref() };
+            let left_inputs = Inputs { scan_slots: lhs.as_deref(), ..inputs.subquery() };
+            let right_inputs = Inputs { scan_slots: rhs.as_deref(), ..inputs.subquery() };
             instantiate(&children[0], left_inputs, reader, control, eval, memory, &mut |left| {
                 instantiate(&children[1], right_inputs, reader, control, eval, memory, &mut |right| {
                     crate::operators::merge(left, right, &bound, memory, &check, run)
@@ -580,10 +539,6 @@ fn instantiate_node<R: StatementReader>(
                 }), run)
             })
         }
-        PhysicalNode::OneRow => {
-            let mut pending = Some(vec![Vec::new()]);
-            run(&mut |_| Ok(pending.take()))
-        }
         PhysicalNode::Images { rows } => {
             let mut rows = rows.iter();
             send_rows(Scan(|| {
@@ -591,99 +546,12 @@ fn instantiate_node<R: StatementReader>(
                 Ok(rows.next().cloned())
             }), run)
         }
-        PhysicalNode::Values { rows } => {
-            let mut rows = rows.iter();
-            send_rows(
-                Scan(|| {
-                    check()?;
-                    rows.next()
-                        .map(|row| {
-                            row.iter().map(|e| e.evaluate_without_row(params, eval)).collect::<Result<_, _>>()
-                        })
-                        .transpose()
-                        .map_err(R::Error::from)
-                }),
-                run,
-            )
-        }
-        PhysicalNode::ScalarSubquery { input, result_type, .. } => {
-            instantiate(input, inputs, reader, control, eval, memory, &mut |child| {
-                let mut pending = true;
-                run(&mut |_| {
-                    if !std::mem::take(&mut pending) {
-                        return Ok(None);
-                    }
-                    check()?;
-                    let Some(result) = child(NonZeroUsize::MIN)? else {
-                        return Ok(Some(vec![vec![ScalarValue::NULL]]));
-                    };
-                    if result.first().is_none_or(|row| row.len() != 1) {
-                        return Err(Error::InvalidRow.into());
-                    }
-                    if result.len() != 1 || child(NonZeroUsize::MIN)?.is_some() {
-                        return Err(Error::SubqueryCardinality.into());
-                    }
-                    result[0][0].validate_type(result_type).map_err(Error::from)?;
-                    Ok(Some(result))
-                })
-            })
-        }
         PhysicalNode::Join { outer, inner:crate::plan::Inner::Query(build),
             method:crate::plan::JoinMethod::CountedHash{probe}, .. } => {
             instantiate(&build.root, inputs, reader, control, eval, memory, &mut |keys| {
                 let counts=crate::full_hash::Counts::build(keys,control,memory)?;
                 instantiate(outer,inputs,reader,control,eval,memory,&mut |rows|counts.probe(rows,*probe,control,run))
             })
-        }
-        PhysicalNode::Join { outer, inner, condition, .. } if condition.lateral => {
-            let mut state = JoinState::new(condition, control);
-            let mut cache = memoize::Cache::new(condition.reuse, memory);
-            let mut samples = control.metrics.map(|_| crate::ProbeStats::default());
-            let mut events = control.metrics.map(|_| crate::CacheStats::default());
-            instantiate(outer, inputs, reader, control, eval, memory, &mut |child| {
-                crate::nested_loop::join_where(
-                    child,
-                    None,
-                    samples.as_mut(),
-                    |left, _| {
-                        // A lateral child may reference both its left input
-                        // and ancestors of the enclosing correlated query.
-                        let prefixed;
-                        let outer = if condition.parent_width == 0 {
-                            left
-                        } else {
-                            let parent = eval.outer.unwrap_or_default()
-                                .get(..condition.parent_width).ok_or(Error::MissingInput)?;
-                            prefixed = [parent, left].concat();
-                            &prefixed
-                        };
-                        let context = EvalContext { outer: Some(outer), ..eval };
-                        let mut rows = cache.rows(left, events.as_mut(), || {
-                            let crate::plan::Inner::Query(plan) = inner else { return Err(R::invalid_row()) };
-                            let inner::Prepared::Rows { values, _memory, .. } =
-                                inner::materialize(plan, params, reader, control, context, memory)?
-                            else { return Err(R::invalid_row()) };
-                            Ok::<_, R::Error>((values, _memory))
-                        })?;
-                        Ok(Scan(move || {
-                            control.check()?;
-                            Ok(rows.next())
-                        }))
-                    },
-                    memory,
-                    run,
-                    condition.output,
-                    |row| qualify(row, condition, params, eval, reader, control, memory, &mut state),
-                )
-            })?;
-            state.record(control, node);
-            if let (Some(metrics), Some(samples), Some(events)) = (control.metrics, samples, events) {
-                metrics.record_probes(node, samples);
-                if events.hits != 0 || events.misses != 0 {
-                    metrics.record_cache(node, events);
-                }
-            }
-            Ok(())
         }
         PhysicalNode::Join { outer, inner, method, condition } => {
             let mut state = JoinState::new(condition, control);
@@ -695,10 +563,12 @@ fn instantiate_node<R: StatementReader>(
                     (crate::plan::Inner::Query(plan), InnerReuse::Empty) => inner::Prepared::Rows {
                         layout: &plan.output, values: Vec::new(), _memory: memory.reserve(),
                     },
-                    _ => inner::prepare(inner, params, reader, control, eval, memory, node)?,
+                    _ => inner::prepare(inner, inputs, reader, control, eval, memory, node)?,
                 };
                 let mut rejected = control.metrics.map(|_| 0u64);
+                let reusable = !matches!(inner, crate::plan::Inner::Table(table) if !reader.cacheable(table));
                 let storage = match condition.reuse {
+                    InnerReuse::Materialize | InnerReuse::Filtered { .. } if !reusable => storage,
                     InnerReuse::Filtered { outer_width } => {
                         storage.reuse(reader, InnerReuse::Materialize, control, memory, |row| {
                             for predicate in &condition.predicates {
@@ -723,6 +593,7 @@ fn instantiate_node<R: StatementReader>(
                 use crate::plan::JoinMethod;
                 let (storage, probe) = match method {
                     JoinMethod::NestedLoop { probe } => (storage, *probe),
+                    JoinMethod::Hash { .. } if !reusable => (storage, None),
                     JoinMethod::Hash { outer, inner } =>
                         (storage.with_lookup(reader, outer, *inner, control, memory, node)?, None),
                     JoinMethod::HashPairs { keys, widths, .. } | JoinMethod::HashRightSemi { keys, widths } => {
@@ -750,7 +621,7 @@ fn instantiate_node<R: StatementReader>(
                                 metrics.record_build(node, stored as u64, Some(stored));
                             }
                         }, control, memory, run,
-                        |row| qualify(row, condition, params, eval, reader, control, memory, &mut state))?;
+                        |row| qualify(row, condition, inputs, eval, reader, control, memory, &mut state))?;
                         if let (Some(metrics), Some(probe)) = (control.metrics, probe) {
                             metrics.record_probes(node, probe);
                         }
@@ -778,13 +649,13 @@ fn instantiate_node<R: StatementReader>(
                         if let JoinMethod::MergeRightAnti { exclusion, candidate } = method {
                             crate::merge_join::right_anti(child, next, *exclusion, *candidate, control, run)?;
                         } else {
-                            let mut inputs = control.metrics.map(|_| Default::default());
+                            let mut merge_inputs = control.metrics.map(|_| Default::default());
                             crate::merge_join::execute(
-                                child, next, method, inputs.as_mut(), control, memory, run,
+                                child, next, method, merge_inputs.as_mut(), control, memory, run,
                                 condition.output, condition.left_nulls,
-                                |row| qualify(row, condition, params, eval, reader, control, memory, &mut state),
+                                |row| qualify(row, condition, inputs, eval, reader, control, memory, &mut state),
                             )?;
-                            if let (Some(metrics), Some(inputs)) = (control.metrics, inputs) {
+                            if let (Some(metrics), Some(inputs)) = (control.metrics, merge_inputs) {
                                 metrics.record_merge(node, inputs);
                             }
                         }
@@ -810,7 +681,7 @@ fn instantiate_node<R: StatementReader>(
                         }).transpose()
                     }, memory, run, counts.as_mut(), width, null_width, |row| {
                         control.check()?;
-                        qualify(row, condition, params, eval, reader, control, memory, &mut state)
+                        qualify(row, condition, inputs, eval, reader, control, memory, &mut state)
                     })?;
                     if let (Some(metrics), Some((stored, reads))) = (control.metrics, counts) {
                         metrics.record_build(node, stored as u64, Some(stored));
@@ -846,7 +717,7 @@ fn instantiate_node<R: StatementReader>(
                     run,
                     condition.output,
                     |row| if prefiltered { Ok(true) } else {
-                        qualify(row, condition, params, eval, reader, control, memory, &mut state)
+                        qualify(row, condition, inputs, eval, reader, control, memory, &mut state)
                     },
                 )?;
                 if let (Some(metrics), Some(probes)) = (measure, probes) {
@@ -871,7 +742,7 @@ fn instantiate_node<R: StatementReader>(
         PhysicalNode::SubqueryFilter { outer, inner, predicates, test } => {
             use crate::plan::SubqueryTest;
             instantiate(outer, inputs, reader, control, eval, memory, &mut |child| {
-                let storage = inner::prepare(inner, params, reader, control, eval, memory, node)?;
+                let storage = inner::prepare(inner, inputs, reader, control, eval, memory, node)?;
                 // Building a key set, reading a saved batch, and probing
                 // after a failed build are separate physical operations.
                 let mut build_rows = control.metrics.map(|_| 0u64);
@@ -902,7 +773,14 @@ fn instantiate_node<R: StatementReader>(
                     _ => None,
                 };
                 let mut text_keys = None;
-                let buffer = matches!(storage, inner::Prepared::Table(..))
+                let reusable = !matches!(inner, crate::plan::Inner::Table(table) if !reader.cacheable(table));
+                if !reusable {
+                    membership = None;
+                    pair = None;
+                    floating = None;
+                    text = None;
+                }
+                let buffer = reusable && matches!(storage, inner::Prepared::Table(..))
                     && test.materializes(predicates.len());
                 let storage = match test {
                     SubqueryTest::Quantified { .. } if buffer =>
@@ -939,6 +817,7 @@ fn instantiate_node<R: StatementReader>(
                 let mut decision = None;
                 run(&mut |max| {
                     collect_rows(max, |request| {
+                        let request = if reusable { request } else { NonZeroUsize::MIN };
                         let Some(batch) = child(request)? else { return Ok(None) };
                         let candidates = batch.len();
                         let mut selected = Vec::new();
@@ -1227,14 +1106,9 @@ fn instantiate_node<R: StatementReader>(
                 })
             })
         }
-        PhysicalNode::Limit { input, count: 0, .. } => {
-            validate_tables(input, reader)?;
-            run(&mut |_| Ok(None))
-        }
-        PhysicalNode::Filter { input, .. } | PhysicalNode::Projection { input, .. }
-        | PhysicalNode::Sort { input, .. } | PhysicalNode::Distinct { input, .. }
+        PhysicalNode::Sort { input, .. } | PhysicalNode::Distinct { input, .. }
         | PhysicalNode::SetOp { input, .. }
-        | PhysicalNode::Aggregate { input, .. } | PhysicalNode::Limit { input, .. } =>
+        | PhysicalNode::Aggregate { input, .. } =>
             unary(node, params, eval, memory, control, check, |child| {
                 let child_control = if matches!(node, PhysicalNode::Sort { .. }) {
                     control.with_sort_bound(None)
@@ -1252,94 +1126,21 @@ pub(super) fn unary<T, I, E: From<Error> + From<crate::MemoryLimit>>(
     open: impl FnOnce(&mut Run<'_, E>) -> Result<(), E>, run: &mut Run<'_, E>,
 ) -> Result<(), E> {
     match node {
-        PhysicalNode::Filter { predicates, input } => {
-            if let (Some(slot), Some(row)) = (node.comparison_slot(), eval.outer) {
-                if slot.0 < row.len() {
-                    check()?;
-                    let value = predicates[0].evaluate_with_values(row, params, eval)?;
-                    return if value.truth().map_err(scalar::Error::from)? == scalar::Truth::True {
-                        open(run)
-                    } else {
-                        run(&mut |_| Ok(None))
-                    };
-                }
+        PhysicalNode::Filter { predicates, .. } => {
+            let state = state::FilterState::start(node, params, eval, control, &check)?;
+            if matches!(state, state::FilterState::Reject) {
+                return run(&mut |_| Ok(None));
             }
-            if let Some((slot, negated)) = node.outer_null_test() {
-                if let Some(value) = eval.outer.and_then(|row| row.get(slot.0)) {
-                    check()?;
-                    return if value.is_null() != negated {
-                        open(run)
-                    } else {
-                        run(&mut |_| Ok(None))
-                    };
-                }
-            }
-            if let [predicate] = predicates.as_slice() {
-                if matches!(**input, PhysicalNode::Join { .. }) && scalar::startup_test(predicate) {
-                    check()?;
-                    return if predicate.evaluate_without_row(params, eval)?.truth().map_err(scalar::Error::from)? == scalar::Truth::True {
-                        open(run)
-                    } else {
-                        run(&mut |_| Ok(None))
-                    };
-                }
-                if let scalar::PhysicalExprKind::Constant(value) = predicate.kind() {
-                    if value.truth().map_err(scalar::Error::from)? != scalar::Truth::True {
-                        return run(&mut |_| Ok(None));
-                    }
-                }
-            }
-            let mut recheck = control.metrics.and_then(|_| input.bitmap_recheck());
-            let mut predicates = predicates.as_slice();
-            if let (Some(row), Some(last)) = (eval.outer, node.parameter_comparison()) {
-                if last.0 < row.len() {
-                    check()?;
-                    let value = predicates[0].evaluate_with_values(row, params, eval)?;
-                    if value.truth().map_err(scalar::Error::from)? != scalar::Truth::True {
-                        return run(&mut |_| Ok(None));
-                    }
-                    predicates = &predicates[1..];
-                    recheck = recheck.and_then(|i| i.checked_sub(1));
-                }
-            }
-            let predicates = scalar::bind_filter_constants(predicates, params, eval)?;
-            open(&mut |child| {
-                // Opening a filter does not imply the parent requested rows.
-                let mut removed = None;
-                let mut rechecked = 0;
-                run(&mut |max| {
-                    let removed = removed.get_or_insert(0);
-                    collect_rows(max, |request| {
-                        check()?;
-                        let Some(batch) = child(request)? else { return Ok(None) };
-                        let before = batch.len();
-                        // Specialize the ordinary path with an empty observer.
-                        // Never evaluate a losing predicate a second time.
-                        let passed = match recheck {
-                            Some(slot) => filter(batch, &predicates, params, eval, |i| {
-                                rechecked += u64::from(i == slot);
-                            })?,
-                            None => filter(batch, &predicates, params, eval, |_| {})?,
-                        };
-                        if control.metrics.is_some() { *removed += (before - passed.len()) as u64; }
-                        Ok(Some(passed))
-                    })
-                })?;
-                if let (Some(metrics), Some(removed)) = (control.metrics, removed) {
-                    metrics.record_filter(node, removed);
-                    if recheck.is_some() {
-                        metrics.record_recheck(node, rechecked);
-                    }
-                }
-                Ok(())
-            })
+            open(&mut |child| run(&mut |max| {
+                state.pull(node, predicates, params, eval, control, &check, child, max)
+            }))
         }
         PhysicalNode::Projection { expressions, .. } => {
-            let projection = expressions;
+            let workspace = expressions.workspace();
             open(&mut |child| {
                 run(&mut |max| {
                     child(max)?
-                        .map(|rows| projection.apply(rows, params, eval))
+                        .map(|rows| expressions.project(rows, params, eval, &workspace))
                         .transpose()
                         .map_err(E::from)
                 })
@@ -1438,7 +1239,7 @@ fn validate_tables<R: StatementReader>(
         | PhysicalNode::Images { .. }
         | PhysicalNode::Values { .. } => {}
         PhysicalNode::Scan { table, .. } => {
-            reader.prepare(table)?;
+            reader.validate(table)?;
         }
         PhysicalNode::ScalarApply { outer, probes } => {
             validate_tables(outer, reader)?;
@@ -1450,14 +1251,14 @@ fn validate_tables<R: StatementReader>(
             validate_tables(outer, reader)?;
             match inner {
                 crate::plan::Inner::Table(table) => {
-                    reader.prepare(table)?;
+                    reader.validate(table)?;
                 }
                 crate::plan::Inner::Query(plan) => validate_tables(&plan.root, reader)?,
             }
         }
         PhysicalNode::IndexNestedLoopJoin(join) => {
             validate_tables(&join.outer, reader)?;
-            reader.prepare(&join.inner.table)?;
+            reader.validate(&join.inner.table)?;
         }
         _ => unreachable!("unary inputs have been traversed"),
     }
@@ -1848,7 +1649,7 @@ fn join_rows<'a, R: StatementReader>(
             memory,
             run,
             join.condition.output,
-            |row| qualify(row, &join.condition, inputs.parameters, eval, reader, control, memory, &mut state),
+            |row| qualify(row, &join.condition, inputs, eval, reader, control, memory, &mut state),
         )
     })?;
     Ok(state)
@@ -1892,17 +1693,31 @@ fn compare_probe_row(
 
 fn evaluate_probe<R: StatementReader>(
     probe: &crate::plan::ScalarProbe<R::Table, R::Index>,
-    parameters: &[ScalarValue],
+    inputs: Inputs<'_>,
+    reader: &R,
+    control: ExecContext<'_>,
+    context: EvalContext<'_>,
+    memory: &MemoryBudget,
+) -> Result<ScalarValue, R::Error> {
+    inputs.constants.get_or_evaluate(probe, memory, || {
+        execute_probe(probe, inputs, reader, control, context, memory)
+    })
+}
+
+fn execute_probe<R: StatementReader>(
+    probe: &crate::plan::ScalarProbe<R::Table, R::Index>,
+    inputs: Inputs<'_>,
     reader: &R,
     control: ExecContext<'_>,
     context: EvalContext<'_>,
     memory: &MemoryBudget,
 ) -> Result<ScalarValue, R::Error> {
     use crate::plan::ProbeKind;
+    let parameters = inputs.parameters;
     let mut result = None;
     let mut elements = Vec::new();
     let mut reservation = memory.reserve();
-    instantiate(&probe.input, Inputs::new(parameters), reader, control, context, memory, &mut |inner| {
+    instantiate(&probe.input, inputs.subquery(), reader, control, context, memory, &mut |inner| {
         if matches!(probe.kind, ProbeKind::Exists(_)) {
             result = Some(ScalarValue::bigint(inner(NonZeroUsize::MIN)?.is_some().into()));
             return Ok(());
@@ -1993,6 +1808,7 @@ pub struct QueryExecution<T, I, E> {
     parameters: Vec<ScalarValue>,
     root: Option<Box<PlanState<E>>>,
     slots: Option<Vec<usize>>,
+    constants: apply::Constants,
     memory: MemoryBudget,
 }
 
@@ -2001,6 +1817,7 @@ impl<T, I, E: Send + From<Error> + From<ReadInterruption> + From<crate::MemoryLi
         Self {
             root: Some(PlanState::start(&plan.root, memory)),
             slots: crate::projection::scan_slots(&plan.root),
+            constants: apply::Constants::default(),
             memory: memory.clone(),
             plan,
             parameters,
@@ -2015,12 +1832,12 @@ impl<T, I, E: Send + From<Error> + From<ReadInterruption> + From<crate::MemoryLi
         let execution = control.execution();
         let ctx = Context {
             reader, control, eval: eval.with_control(&execution),
-            inputs: Inputs { worker: None, parameters: &self.parameters, scan_slots: self.slots.as_deref() },
+            inputs: Inputs { worker: None, parameters: &self.parameters, scan_slots: self.slots.as_deref(), constants: &self.constants },
             memory: &self.memory,
         };
         let result = (|| {
             control.check()?;
-            let batch = root.next(&self.plan.root, &ctx, &mut None, NonZeroUsize::MIN)?;
+            let batch = root.next(&self.plan.root, &ctx, &mut None, &mut None, NonZeroUsize::MIN)?;
             control.check()?;
             Ok(batch.and_then(|mut rows| rows.pop()))
         })();

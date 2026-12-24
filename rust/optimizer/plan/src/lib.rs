@@ -12,10 +12,13 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! Physical operators shared by the planner, code generator and executor.
+//! Physical operators shared by the optimizer, plan builder and executor.
 //! They describe a selected path without owning storage or execution state.
 
-use scalar::{PhysicalExprKind, ColumnDesc, InputSlot, PhysicalExpr, RowLayout, SqlType, ScalarValue};
+use scalar::{
+    ColumnDesc, ExpressionGroup, InputSlot, PhysicalExpr, PhysicalExprKind, RowLayout, ScalarValue,
+    SqlType, WorkspaceLayout,
+};
 use std::ops::{Bound, RangeInclusive};
 use std::sync::Arc;
 
@@ -399,7 +402,7 @@ pub struct JoinCondition<T, I> {
     pub lateral: bool,
     /// Enclosing query columns precede the two local inputs only in ON predicates.
     pub parent_width: usize,
-    pub predicates: Vec<Arc<PhysicalExpr>>,
+    pub predicates: ExpressionGroup,
     pub output: JoinOutput,
     /// Number of NULLs to prepend to each unmatched right row.
     pub left_nulls: Option<usize>,
@@ -416,7 +419,11 @@ pub struct IndexNestedLoopJoin<T, I> {
 
 #[derive(Clone)]
 pub enum Projection {
-    Expressions { items: Vec<ProjectionItem>, memo_slots: usize },
+    Expressions {
+        items: Vec<ProjectionItem>,
+        memo_slots: usize,
+        layout: WorkspaceLayout,
+    },
     /// Keep the leading output columns, discarding hidden sort keys.
     Prefix(usize),
 }
@@ -432,6 +439,32 @@ pub enum ProjectionItem {
 }
 
 impl Projection {
+    /// A contiguous prefix can be returned in the child's output buffer.
+    pub fn prefix_width(&self) -> Option<usize> {
+        match self {
+            Self::Prefix(width) => Some(*width),
+            Self::Expressions { items, .. } => items
+                .iter()
+                .enumerate()
+                .all(|(index, item)| matches!(item, ProjectionItem::Forward(slot) if slot.0 == index))
+                .then_some(items.len()),
+        }
+    }
+
+    /// Planner rewrites can move computed items to a different output slot.
+    /// Bind their destinations after the final item order has been chosen.
+    pub fn from_items(items: Vec<ProjectionItem>, memo_slots: usize) -> Self {
+        let mut layout = WorkspaceLayout::default();
+        let items = items.into_iter().enumerate().map(|(slot, item)| match item {
+            ProjectionItem::Compute { expr, result_type } => ProjectionItem::Compute {
+                expr: layout.bind_output(expr, slot),
+                result_type,
+            },
+            other => other,
+        }).collect();
+        Self::Expressions { items, memo_slots, layout }
+    }
+
     pub fn bind(
         expressions: Vec<Arc<PhysicalExpr>>,
         columns: &[ColumnDesc],
@@ -481,7 +514,7 @@ impl Projection {
                 })
             })
             .collect::<Result<_, scalar::Error>>()?;
-        Ok(Self::Expressions { items, memo_slots })
+        Ok(Self::from_items(items, memo_slots))
     }
 }
 
@@ -650,22 +683,37 @@ pub enum ProbeKind {
     IntegerLookup { key: Arc<PhysicalExpr>, inner: InputSlot, output: InputSlot, first_only: bool },
 }
 
+/// Lifetime of a lazily evaluated subquery result.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum ProbeScope {
+    /// Depends on the current row.
+    Row,
+    /// Depends on an ancestor binding. A rescan supplies new bindings.
+    Scan,
+    /// Independent of all outer bindings, including across rescans.
+    Statement,
+}
+
 pub struct ScalarProbe<T, I> {
     pub input: PhysicalNode<T, I>,
     pub kind: ProbeKind,
-    pub independent: bool,
+    pub scope: ProbeScope,
 }
 
 impl<T, I> ScalarProbe<T, I> {
+    pub fn fixed_for_scan(&self) -> bool {
+        self.scope != ProbeScope::Row
+    }
+
     /// Only a single literal over one row is independent of evaluation
     /// order, errors and side effects. Never merge a general expression.
     pub fn literal(&self) -> Option<&ScalarValue> {
-        if !self.independent || !matches!(self.kind, ProbeKind::Scalar(_)) {
+        if !self.fixed_for_scan() || !matches!(self.kind, ProbeKind::Scalar(_)) {
             return None;
         }
         let PhysicalNode::Projection {
             input,
-            expressions: Projection::Expressions { items, memo_slots: 0 },
+            expressions: Projection::Expressions { items, memo_slots: 0, .. },
         } = &self.input else { return None };
         let [ProjectionItem::Constant(value)] = items.as_slice() else { return None };
         let row = match input.as_ref() {
@@ -836,13 +884,13 @@ pub enum PhysicalNode<T, I> {
         input_layout: Arc<RowLayout>,
         keys: Vec<SortKey>,
     },
-    Values { rows: Vec<Vec<Arc<PhysicalExpr>>> },
+    Values { rows: Vec<ExpressionGroup> },
     /// Already evaluated row images from the statement's writer.
     Images { rows: Vec<Vec<ScalarValue>> },
     ScalarSubquery { input: Box<Self>, result_type: SqlType, replaces_minmax: bool },
     ScalarApply { outer: Box<Self>, probes: Vec<ScalarProbe<T, I>> },
     Scan { table: T, access: ScanAccess<I> },
-    Filter { input: Box<Self>, predicates: Vec<Arc<PhysicalExpr>> },
+    Filter { input: Box<Self>, predicates: ExpressionGroup },
     Projection { input: Box<Self>, expressions: Projection },
     ProjectSet { input: Box<Self>, targets: Vec<Arc<PhysicalExpr>> },
     Sort { input: Box<Self>, input_layout: Arc<RowLayout>, keys: Vec<SortKey>, presorted: usize, window_order: bool },
@@ -889,7 +937,7 @@ pub enum PhysicalNode<T, I> {
     SubqueryFilter {
         outer: Box<Self>,
         inner: Inner<T, I>,
-        predicates: Vec<Arc<PhysicalExpr>>,
+        predicates: ExpressionGroup,
         test: SubqueryTest,
     },
     Join { outer: Box<Self>, inner: Inner<T, I>, method: JoinMethod, condition: JoinCondition<T, I> },

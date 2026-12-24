@@ -18,7 +18,7 @@ thiserror = { workspace = true }
 error = { workspace = true }
 binding = { workspace = true }
 catalog-types = { workspace = true }
-codegen = { workspace = true }
+plan-builder = { workspace = true }
 engine = { workspace = true }
 executor = { workspace = true }
 fulltext = { workspace = true }

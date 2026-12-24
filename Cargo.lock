@@ -276,17 +276,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "0c9ea0ac24bc397ab3c98583a3c9ba74fa56b09a4449bbe172b9b1ddb016027a"
 
 [[package]]
-name = "codegen"
-version = "0.1.0"
-dependencies = [
- "executor",
- "optimizer",
- "query",
- "scalar",
- "sql-types",
-]
-
-[[package]]
 name = "compression"
 version = "0.1.0"
 dependencies = [
@@ -1108,6 +1097,17 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "f6b464fbc74e149a392436b17d523f769e057cb6877f6a5c4618bc6f11800548"
 
 [[package]]
+name = "plan-builder"
+version = "0.1.0"
+dependencies = [
+ "executor",
+ "optimizer",
+ "query",
+ "scalar",
+ "sql-types",
+]
+
+[[package]]
 name = "plpgsql"
 version = "0.1.0"
 dependencies = [
@@ -1622,7 +1622,6 @@ dependencies = [
  "catalog-types",
  "charset",
  "chrono",
- "codegen",
  "ddl",
  "engine",
  "error",
@@ -1634,6 +1633,7 @@ dependencies = [
  "optimizer",
  "parser",
  "pg_interval",
+ "plan-builder",
  "plpgsql",
  "query",
  "rewrite",

@@ -408,7 +408,7 @@ pub(super) fn reject_missing<T, I>(
         let check = super::lateral_join::remap(test, &|i| (i == slot).then_some(source.0))?;
         super::wrap_filter(bound.as_mut(), vec![check]);
         condition.output = JoinOutput::Matches;
-        condition.predicates.clear();
+        condition.predicates = Default::default();
         *root = std::mem::replace(input.as_mut(), Node::OneRow);
         return Some(());
     }
@@ -577,7 +577,7 @@ pub(super) fn scalar_field<T, I>(node: &PhysicalNode<T, I>) -> Option<InputSlot>
     };
     // fixed_for_scan marks a grandparent parameter independent only
     // for this invocation of the enclosing LATERAL input.
-    if (probe.independent && !matches!(**outer, Node::BindOuter { .. }))
+    if (probe.fixed_for_scan() && !matches!(**outer, Node::BindOuter { .. }))
         || !matches!(probe.kind, ProbeKind::Scalar(_))
     {
         return None;
@@ -682,7 +682,7 @@ pub(super) fn forwarded_group<T, I>(
         if let Node::Projection { input, .. } = &mut plan.root {
             if let Node::BindOuter { input } = &mut **input {
                 if let Node::Join { condition, .. } = &mut **input {
-                    condition.predicates.clear();
+                    condition.predicates = Default::default();
                     condition.reuse = InnerReuse::Materialize;
                 }
             }

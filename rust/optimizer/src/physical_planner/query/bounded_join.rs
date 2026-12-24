@@ -273,7 +273,7 @@ pub(super) fn drive_right<T, I>(
         unreachable!()
     };
     condition.reuse = InnerReuse::Scan;
-    condition.predicates = predicates;
+    condition.predicates = scalar::ExpressionGroup::predicates(predicates);
     let input = Node::Join {
         outer: Box::new(outer_node(inner)),
         inner: Inner::Table(table),
@@ -286,9 +286,6 @@ pub(super) fn drive_right<T, I>(
         .collect();
     Node::Projection {
         input: Box::new(input),
-        expressions: Projection::Expressions {
-            items,
-            memo_slots: 0,
-        },
+        expressions: Projection::from_items(items, 0),
     }
 }

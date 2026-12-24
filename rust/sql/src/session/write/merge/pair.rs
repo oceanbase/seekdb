@@ -270,7 +270,7 @@ impl Arm {
                 {
                     return None;
                 }
-                codegen::row_expression(expr, &columns).ok()
+                plan_builder::build_row_expression(expr, &columns).ok()
             };
             for predicate in &sub.filter {
                 if let Predicate::Compare { operator, .. } = predicate {
@@ -356,7 +356,7 @@ impl Arm {
             if !expr.is_immutable() {
                 return None;
             }
-            codegen::row_expression(&expr, &layout).ok()
+            plan_builder::build_row_expression(&expr, &layout).ok()
         };
         let category = if insert {
             Category::SourceOnly
@@ -552,7 +552,7 @@ impl PairJoin {
             };
             let columns: Vec<_> = side.table.codec().columns().iter().map(|c| c.id).collect();
             side.filters
-                .push(codegen::row_expression(&expr, &columns).ok()?);
+                .push(plan_builder::build_row_expression(&expr, &columns).ok()?);
         }
         if !found_key {
             return None;

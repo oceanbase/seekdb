@@ -343,7 +343,7 @@ fn empty_set_input(q: &query::Query<'_>) -> bool {
 }
 
 // INTERSECT can build on either input, including for bag intersection.
-// Choose before EXPLAIN captures range names and before lowering binds scans.
+// Choose before EXPLAIN captures range names and the planner binds scans.
 // The parent target list retains the original result names and types.
 pub(super) fn plan<C: Catalog>(
     resolver: C,

@@ -353,7 +353,7 @@ pub(super) fn indexed_path<C: PlanCatalog>(
             })
             .collect::<Option<Vec<_>>>();
         if let Some(requested) = requested {
-            let groups = super::lower::group_sequence(count, requested.into_iter());
+            let groups = super::builder::group_sequence(count, requested.into_iter());
             let common = groups
                 .iter()
                 .zip(&path.positions)
@@ -425,6 +425,7 @@ pub(super) fn lift_optional<T, I>(
             Projection::Expressions {
                 items,
                 memo_slots: 0,
+                ..
             },
     } = &mut plan.root
     else {
@@ -450,15 +451,12 @@ pub(super) fn lift_optional<T, I>(
         unreachable!()
     };
     *inner = Inner::Table(table);
-    c.predicates.clear();
+    c.predicates = Default::default();
     c.reuse = InnerReuse::Scan;
     c.output = JoinOutput::PreserveLeft { null_width: right };
     *root = Node::Projection {
         input: Box::new(std::mem::replace(root, Node::OneRow)),
-        expressions: Projection::Expressions {
-            items: output,
-            memo_slots: 0,
-        },
+        expressions: Projection::from_items(output, 0),
     };
     Some(())
 }

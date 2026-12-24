@@ -116,7 +116,7 @@ fn shorten<T, I>(root: &mut Node<T, I>, start: usize, end: usize) -> Option<()> 
     // constant. Neither consumes ancestor slots after the move.
     c.parent_width = 0;
     *items = forwarded;
-    *predicates = mapped;
+    *predicates = scalar::ExpressionGroup::predicates(mapped);
     Some(())
 }
 
@@ -209,7 +209,7 @@ pub(in super::super) fn reuse<T, I>(
     }
     optional.lateral = false;
     optional.reuse = InnerReuse::Materialize;
-    optional.predicates.clear();
+    optional.predicates = Default::default();
     let Node::Join {
         outer,
         inner,
@@ -308,6 +308,7 @@ pub(in super::super) fn postpone<T, I>(root: &mut Node<T, I>, slots: &[Vec<u64>]
             Projection::Expressions {
                 items,
                 memo_slots: 0,
+                ..
             },
     } = &mut right.root
     else {
@@ -344,7 +345,7 @@ pub(in super::super) fn postpone<T, I>(root: &mut Node<T, I>, slots: &[Vec<u64>]
         return None;
     }
     **base = Node::OneRow;
-    predicates.append(&mut condition.predicates);
+    predicates.append_predicates(&mut condition.predicates);
     condition.predicates = std::mem::take(predicates);
     condition.lateral = false;
     condition.reuse = InnerReuse::Scan;

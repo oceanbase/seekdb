@@ -75,6 +75,7 @@ struct QueryCopy {
 }
 
 struct CopyInsert {
+    layout: scalar::WorkspaceLayout,
     row: Vec<WriteAssignment>,
     // Indexed by input position, independent of the target column order.
     defaults: Vec<Option<WriteValue>>,
@@ -123,11 +124,12 @@ impl TableCopy {
         };
         let mut count = 0;
         let mut row = plan.row.clone();
+        let workspace = plan.layout.workspace(0);
         let insert = |values: &[values::ScalarValue], markers: &[usize]| {
             for &i in markers {
                 row[i].value.clone_from(plan.defaults[i].as_ref().ok_or_else(sql_error::invalid_row)?);
             }
-            let (_, written) = executor::execute_insert(std::slice::from_ref(&row), values, writer, target, eval, control,
+            let (_, written) = executor::execute_insert(std::slice::from_ref(&row), &workspace, values, writer, target, eval, control,
                 |writer, row| {
                     if let Some(predicate) = &self.predicate {
                         let test = predicate.evaluate_with_values(row, &[], eval)?;
@@ -468,7 +470,7 @@ impl Session {
                 }
                 slots.push(column.id);
             }
-            Some(codegen::row_expression(&bound, &slots)?)
+            Some(plan_builder::build_row_expression(&bound, &slots)?)
         } else { None };
         if let Some(rights) = rights {
             use sql_types::postgres::acl::Privileges;
@@ -502,7 +504,7 @@ impl Session {
                 BoundWrite::Insert { rows, on_conflict_do_nothing: false }, &columns,
             )?;
             crate::write::check_default_privileges(access.resolver()?, &columns)?;
-            let WriteOperation::Insert { mut rows, .. } = plan.operation else {
+            let WriteOperation::Insert { mut rows, layout, .. } = plan.operation else {
                 return Err(sql_error::invalid_row());
             };
             let all = if options.default.is_some() { rows.pop() } else { None };
@@ -510,7 +512,7 @@ impl Session {
             let needed = all.as_deref().unwrap_or(&row[fields.len()..]);
             for assignment in needed {
                 let col = &columns[assignment.slot.0];
-                let (codegen::ColumnDefault::Expression { value, .. }, WriteValue::Expression(program))
+                let (plan_builder::ColumnDefault::Expression { value, .. }, WriteValue::Expression(program))
                     = (&col.default, &assignment.value) else { continue };
                     if (col.sql_type.is_varchar() || col.sql_type.is_char())
                     && !value.exceeds_volatility(sql_types::postgres::routines::Volatility::Immutable)
@@ -524,7 +526,7 @@ impl Session {
             }
             let defaults = fields.iter().map(|field| needed.iter()
                 .find(|a| a.slot.0 == field.slot).map(|a| a.value.clone())).collect();
-            Some(CopyInsert { row, defaults })
+            Some(CopyInsert { row, defaults, layout })
         } else {
             None
         };

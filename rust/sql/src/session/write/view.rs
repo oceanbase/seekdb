@@ -255,16 +255,9 @@ impl super::WritePlan {
             old,
             captured,
         };
-        let counts = executor::execute_write_batch(
-            &self.target.operation,
-            mutation,
-            &mut rows,
-            view,
-            eval,
-            control,
-            input_batch,
-            |_, _| Ok(true),
-        )?;
+        let counts = executor::WriteState {
+            operation: &self.target.operation, writer: &mut rows, storage: view, eval, control,
+        }.execute(mutation, input_batch)?;
         if let Some(joined) = rows.joined {
             let join = view.join.as_deref().ok_or_else(sql_error::invalid_row)?;
             let count = if let Some(stats) = rows.terms.and_then(|t| t.view_join.as_deref()) {

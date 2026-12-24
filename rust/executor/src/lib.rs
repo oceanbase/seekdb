@@ -19,7 +19,7 @@ pub mod plan {
         GroupingSet, HeapFetch, IndexEndpoint, IndexNestedLoopJoin, IndexProbe, IndexSearch, Inner,
         InnerReuse, JoinCondition, JoinMethod, JoinOutput, KeyArgument, LockPolicy, LockSource,
         OrderedSetCall, PhysicalNode, PhysicalPlan, PrimaryKeyOperand, PrimaryKeySelection,
-        PrimaryScan, ProbeKind, Projection, ProjectionItem, RecordKey, RowBound, RowMark,
+        PrimaryScan, ProbeKind, ProbeScope, Projection, ProjectionItem, RecordKey, RowBound, RowMark,
         ScalarApplication, ScalarOutput, ScalarProbe, ScanAccess, SortKey, SubqueryTest, TextProbe,
         Transition, TransitionPhase, TupleSearch, WindowCondition, WindowConditions, WindowFrame,
         WindowInput, WindowValue, hash_group_keys, hashable_group_column, write,
@@ -39,7 +39,7 @@ mod operators;
 mod memory;
 mod spill;
 pub use memory::{MemoryBudget, MemoryLimit, Reservation};
-pub use execute::{execute, QueryBatches, QueryExecution, ResumableReader, OwnedScan};
+pub use execute::{execute, QueryBatches, RowBatch, QueryExecution, ResumableReader, OwnedScan};
 pub use access::ScanBounds;
 
 mod reader;
@@ -127,4 +127,4 @@ mod tests {
 }
 
 mod write;
-pub use write::{read_images, execute_insert, execute_write, execute_write_batch, execute_write_checked, ImageStats, StatementWriter, WriteBatch};
+pub use write::{read_images, execute_insert, WriteState, ImageStats, StatementWriter, WriteBatch};

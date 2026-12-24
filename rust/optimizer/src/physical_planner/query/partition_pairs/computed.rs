@@ -55,7 +55,7 @@ fn keyed<T, I>(
     if !filters.is_empty() {
         node = Node::Filter {
             input: Box::new(node),
-            predicates: filters.to_vec(),
+            predicates: scalar::ExpressionGroup::predicates(filters.to_vec()),
         };
     }
     with_key(node, width, expr)
@@ -71,10 +71,7 @@ fn with_key<T, I>(node: Node<T, I>, width: usize, expr: &Arc<PhysicalExpr>) -> N
     });
     Node::Projection {
         input: Box::new(node),
-        expressions: Projection::Expressions {
-            items,
-            memo_slots: 0,
-        },
+        expressions: Projection::from_items(items, 0),
     }
 }
 
@@ -172,8 +169,8 @@ impl Request {
         if pairs.is_empty() && self.filters.iter().any(|v| !v.is_empty()) {
             return Ok(());
         }
-        let left_key = Lowering::join(vec![l]).expression(a)?;
-        let right_key = Lowering::join(vec![r]).expression(b)?;
+        let left_key = PhysicalExprBuilder::join(vec![l]).expression(a)?;
+        let right_key = PhysicalExprBuilder::join(vec![r]).expression(b)?;
         let mut columns = self.columns[x..].to_vec();
         columns.push(ColumnDesc::new(right_key.result_type().clone(), true));
         let layout = RowLayout::new(columns);
@@ -181,9 +178,9 @@ impl Request {
         for (i, tests) in self.filters.iter().enumerate() {
             let mut spaces = vec![&[][..]; 2];
             spaces[i] = &slots[i];
-            let mut lower = Lowering::join(spaces);
+            let mut bindings = PhysicalExprBuilder::join(spaces);
             for test in tests {
-                filters[i].push(lower.predicate(test)?)
+                filters[i].push(bindings.predicate(test)?)
             }
         }
         let visible = (0..x)
@@ -215,10 +212,7 @@ impl Request {
             );
             *root = Node::Projection {
                 input: Box::new(join),
-                expressions: Projection::Expressions {
-                    items: visible,
-                    memo_slots: 0,
-                },
+                expressions: Projection::from_items(visible, 0),
             };
             spec.filter.clear();
             return Ok(());
@@ -269,17 +263,14 @@ impl Request {
                         on_probes: vec![],
                         lateral: false,
                         parent_width: 0,
-                        predicates: vec![],
+                        predicates: Default::default(),
                         output: JoinOutput::Matches,
                         left_nulls: None,
                     },
                 });
                 Node::Projection {
                     input: Box::new(lookup),
-                    expressions: Projection::Expressions {
-                        items,
-                        memo_slots: 0,
-                    },
+                    expressions: Projection::from_items(items, 0),
                 }
             } else {
                 Node::Join {
@@ -298,7 +289,7 @@ impl Request {
                         on_probes: vec![],
                         lateral: false,
                         parent_width: 0,
-                        predicates: vec![],
+                        predicates: Default::default(),
                         output: JoinOutput::Matches,
                         left_nulls: None,
                     },
@@ -306,10 +297,7 @@ impl Request {
             };
             children.push(Node::Projection {
                 input: Box::new(join),
-                expressions: Projection::Expressions {
-                    items: visible.clone(),
-                    memo_slots: 0,
-                },
+                expressions: Projection::from_items(visible.clone(), 0),
             });
         }
         spec.filter.clear();

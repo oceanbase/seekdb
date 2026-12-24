@@ -63,6 +63,7 @@ pub(super) fn gather<R: StatementReader>(
                             parameters,
                             worker: Some((id, owners)),
                             scan_slots: slots.as_deref(),
+                            constants: &apply::Constants::default(),
                         };
                         instantiate(
                             input,

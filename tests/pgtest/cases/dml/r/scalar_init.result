@@ -26,3 +26,19 @@ n	nearest
 5	5
 6	6
 7	7
+n	once_per_query
+5	3
+6	3
+7	3
+calls
+3
+n	ancestor
+5	5
+6	6
+7	7
+n	skipped
+5	0
+6	0
+7	0
+calls
+3

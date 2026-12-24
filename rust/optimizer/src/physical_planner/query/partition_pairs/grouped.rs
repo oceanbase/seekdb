@@ -106,6 +106,7 @@ pub(in super::super) fn apply<C: PlanCatalog>(
     let Projection::Expressions {
         items,
         memo_slots: 0,
+        ..
     } = projection
     else {
         return Ok(());
@@ -199,7 +200,7 @@ pub(in super::super) fn apply<C: PlanCatalog>(
         if !filters.is_empty() {
             node = Node::Filter {
                 input: Box::new(node),
-                predicates: filters.to_vec(),
+                predicates: scalar::ExpressionGroup::predicates(filters.to_vec()),
             }
         }
         let projection = Node::Projection {

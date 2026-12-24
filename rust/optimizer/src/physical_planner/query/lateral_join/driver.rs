@@ -122,10 +122,7 @@ fn forward(i: usize) -> Item {
 fn project<T, I>(node: Node<T, I>, items: Vec<Item>) -> Node<T, I> {
     Node::Projection {
         input: Box::new(node),
-        expressions: Projection::Expressions {
-            items,
-            memo_slots: 0,
-        },
+        expressions: Projection::from_items(items, 0),
     }
 }
 
@@ -151,6 +148,7 @@ impl Request {
                 Projection::Expressions {
                     items,
                     memo_slots: 0,
+                    ..
                 },
         } = &sub.root
         else {
@@ -189,6 +187,7 @@ impl Request {
                 Projection::Expressions {
                     items: fields,
                     memo_slots: 0,
+                    ..
                 },
         } = &probe.root
         else {
@@ -267,7 +266,7 @@ impl Request {
         let child = std::mem::replace(input, Box::new(Node::OneRow));
         **input = Node::Filter {
             input: child,
-            predicates: checks,
+            predicates: scalar::ExpressionGroup::predicates(checks),
         };
         local.parent_width = 0;
         let bound = project(

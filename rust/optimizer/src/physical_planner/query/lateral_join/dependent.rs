@@ -147,7 +147,7 @@ fn rebind<T, I>(root: &mut Node<T, I>, skip: usize, width: usize) -> Option<()> 
         })
         .collect::<Option<Vec<_>>>()?;
     *items = shifted;
-    *predicates = local;
+    *predicates = scalar::ExpressionGroup::predicates(local);
     if let Some((method, key, widths)) = build {
         *method = JoinMethod::HashPairs {
             keys: vec![key],
@@ -289,16 +289,16 @@ pub(super) fn regroup<T, I>(
             input: Box::new(Node::BindOuter {
                 input: Box::new(original),
             }),
-            predicates: vec![check],
+            predicates: scalar::ExpressionGroup::predicates(vec![check]),
         }),
-        expressions: Projection::Expressions {
-            items: (width..width + n)
+        expressions: Projection::from_items(
+            (width..width + n)
                 .map(|i| Item::Forward(InputSlot(i)))
                 .collect(),
-            memo_slots: 0,
-        },
+            0,
+        ),
     };
-    condition.predicates.clear();
+    condition.predicates = Default::default();
     let Node::Join {
         outer,
         inner,
@@ -422,7 +422,7 @@ pub(in super::super) fn inject<T, I>(
         unreachable!()
     };
     condition.lateral = false;
-    condition.predicates = vec![check];
+    condition.predicates = scalar::ExpressionGroup::predicates(vec![check]);
     let branch = Node::Join {
         outer: Box::new(super::super::outer_node(side)),
         inner: probe,

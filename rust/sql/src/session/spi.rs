@@ -204,7 +204,7 @@ pub(super) fn assignment(
         parameter_type: source.sql_type(),
     });
     let assigned = binding::assignment_expression(&catalog, input, target.sql_type())?;
-    let program = codegen::row_assignment(&assigned, &[], target.sql_type())?;
+    let program = plan_builder::build_row_assignment(&assigned, &[], target.sql_type())?;
     let functions = Calls::new(session, access);
     let result = functions.evaluate(|ctx| {
         Ok(program.evaluate_with_values(&[], std::slice::from_ref(value), ctx)?)

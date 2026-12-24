@@ -23,3 +23,13 @@ id
 id
 1
 2
+copied
+0
+id	x
+1	-1
+id	total	guarded	label	repeated
+7	17	2	First	firstFirst
+8	NULL	4	NULL	NULL
+9	12	6	Last	lastLast
+x
+1

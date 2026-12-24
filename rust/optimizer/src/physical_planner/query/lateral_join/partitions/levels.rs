@@ -104,6 +104,7 @@ pub(super) fn probes<C: PlanCatalog>(
     let Projection::Expressions {
         items,
         memo_slots: 0,
+        ..
     } = expressions
     else {
         return Ok(false);
@@ -190,7 +191,7 @@ pub(super) fn probes<C: PlanCatalog>(
                 input: Box::new(Node::BindOuter {
                     input: Box::new(scan),
                 }),
-                predicates: tests.clone(),
+                predicates: scalar::ExpressionGroup::predicates(tests.clone()),
             }),
             expressions: expressions.clone(),
         };
@@ -206,7 +207,7 @@ pub(super) fn probes<C: PlanCatalog>(
                 reuse: InnerReuse::Scan,
                 parent_width: 0,
                 on_probes: vec![],
-                predicates: vec![],
+                predicates: Default::default(),
                 left_nulls: None,
                 output: JoinOutput::Matches,
             },
@@ -352,6 +353,7 @@ impl Groups {
         let Projection::Expressions {
             items,
             memo_slots: 0,
+            ..
         } = expressions
         else {
             return Ok(());
@@ -429,7 +431,7 @@ impl Groups {
                         } else {
                             Node::Filter {
                                 input: Box::new(scan),
-                                predicates: filters.to_vec(),
+                                predicates: scalar::ExpressionGroup::predicates(filters.to_vec()),
                             }
                         }
                     })
@@ -445,14 +447,14 @@ impl Groups {
                             input: Box::new(Node::BindOuter {
                                 input: Box::new(outer_node(Inner::Table(t))),
                             }),
-                            predicates: tests.clone(),
+                            predicates: scalar::ExpressionGroup::predicates(tests.clone()),
                         }),
-                        expressions: Projection::Expressions {
-                            items: (w..w + self.left_width)
+                        expressions: Projection::from_items(
+                            (w..w + self.left_width)
                                 .map(|s| Item::Forward(InputSlot(s)))
                                 .collect(),
-                            memo_slots: 0,
-                        },
+                            0,
+                        ),
                     })
                     .collect(),
             );
@@ -502,7 +504,7 @@ fn condition<T, I>(lateral: bool, output: JoinOutput) -> JoinCondition<T, I> {
         reuse: InnerReuse::Scan,
         parent_width: 0,
         on_probes: vec![],
-        predicates: vec![],
+        predicates: Default::default(),
         left_nulls: None,
         output,
     }

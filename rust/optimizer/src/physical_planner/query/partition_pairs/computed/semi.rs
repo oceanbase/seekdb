@@ -45,8 +45,8 @@ pub(in super::super) fn build<C: PlanCatalog>(
     if leaves.is_empty() {
         return Ok(None);
     }
-    let mut l = Lowering::join(vec![slots]);
-    let mut r = Lowering::join(vec![&inner.slots]);
+    let mut l = PhysicalExprBuilder::join(vec![slots]);
+    let mut r = PhysicalExprBuilder::join(vec![&inner.slots]);
     let Some(key) = l.expression(lhs)?.input_slot() else {
         return Ok(None);
     };
@@ -89,7 +89,7 @@ pub(in super::super) fn build<C: PlanCatalog>(
             if !tests.is_empty() {
                 outer = Node::Filter {
                     input: Box::new(outer),
-                    predicates: tests.clone(),
+                    predicates: scalar::ExpressionGroup::predicates(tests.clone()),
                 }
             }
             let inner = keyed(b, n, &expr, &rhs_tests);
@@ -117,7 +117,7 @@ pub(in super::super) fn build<C: PlanCatalog>(
                     lateral: false,
                     left_nulls: None,
                     parent_width: 0,
-                    predicates: vec![qual.clone()],
+                    predicates: scalar::ExpressionGroup::predicates(vec![qual.clone()]),
                     on_probes: vec![],
                     output: JoinOutput::Semi,
                 },

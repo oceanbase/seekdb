@@ -14,7 +14,7 @@
 
 use crate::projection::ProjectionExt;
 use sql_types::{postgres::{builtins::procedure, routines::Arithmetic}, Oid};
-use scalar::test_call;
+use scalar::{test_call, PhysicalExpr};
 use super::*;
 use scalar::{ColumnDesc, InputSlot, SqlType};
 

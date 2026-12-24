@@ -8,7 +8,7 @@ members = [
     "rust/sql-types",
     "rust/charset",
     "rust/checksum",
-    "rust/codegen",
+    "rust/plan-builder",
     "rust/compression",
     "rust/engine",
     "rust/error",
@@ -70,7 +70,7 @@ values = { path = "rust/values" }
 sql-types = { path = "rust/sql-types" }
 charset = { path = "rust/charset" }
 checksum = { path = "rust/checksum" }
-codegen = { path = "rust/codegen" }
+plan-builder = { path = "rust/plan-builder" }
 compression = { path = "rust/compression" }
 engine = { path = "rust/engine" }
 error = { path = "rust/error" }

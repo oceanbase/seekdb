@@ -79,7 +79,7 @@ impl Conditions {
         if invalid {
             return Err(catalog::Error::InvalidCatalog.into());
         }
-        let predicate = codegen::row_expression(&bound, &vec![0; inputs.len()])?;
+        let predicate = plan_builder::build_row_expression(&bound, &vec![0; inputs.len()])?;
         let plan = Arc::new(Condition { inputs, predicate });
         plans.push((expr.clone(), plan.clone()));
         Ok(plan)

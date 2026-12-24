@@ -14,7 +14,7 @@
 
 //! Choose a covering equijoin for a bounded window. Only use an ordered
 //! input when the window's complete key is the outer equality column.
-use super::{access, Input, LogicalPlan, Lowering, PlanCatalog, ProjectionSpec, Unsupported};
+use super::{access, Input, LogicalPlan, PhysicalExprBuilder, PlanCatalog, ProjectionSpec, Unsupported};
 use physical_plan::{
     IndexSearch, Inner, JoinMethod, PhysicalNode as Node, PhysicalPlan, ScanAccess, TupleSearch,
 };
@@ -303,10 +303,10 @@ impl Request {
                 }
             }
         };
-        let mut lower = Lowering::join(vec![&[], &inner.slots]);
+        let mut bindings = PhysicalExprBuilder::join(vec![&[], &inner.slots]);
         let predicates = filters
             .iter()
-            .map(|p| lower.predicate(p))
+            .map(|p| bindings.predicate(p))
             .collect::<Result<Vec<_>, _>>()?;
         filters.clear();
         *access = full(path.storage);
@@ -324,7 +324,7 @@ impl Request {
         if !predicates.is_empty() {
             input = Node::Filter {
                 input: Box::new(input),
-                predicates,
+                predicates: scalar::ExpressionGroup::predicates(predicates),
             };
         }
         let Inner::Query(plan) = &mut inner.source else {

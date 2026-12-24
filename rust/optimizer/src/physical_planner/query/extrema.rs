@@ -125,11 +125,11 @@ pub(super) fn inherited<'sql, C: PlanCatalog>(
         });
         probes.push(ScalarProbe {
             input: Node::Limit { input: Box::new(merge), count: 1, offset: 0 },
-            kind: ProbeKind::Scalar(physical_plan::ScalarOutput::MinMax), independent: true,
+            kind: ProbeKind::Scalar(physical_plan::ScalarOutput::MinMax), scope: physical_plan::ProbeScope::Statement,
         });
     }
     let mut spec = std::mem::take(spec);
-    let lower = super::Lowering::new(&[]).with_scalars(probes.len());
+    let bindings = super::PhysicalExprBuilder::new(&[]).with_scalars(probes.len());
     let root = Node::ScalarApply { outer: Box::new(Node::OneRow), probes };
     let mut originals = Vec::new();
     for (target, replacement) in spec.projection.iter_mut().zip(replacements) {
@@ -139,7 +139,7 @@ pub(super) fn inherited<'sql, C: PlanCatalog>(
         originals.push(std::mem::replace(&mut target.expression, replacement));
     }
     spec.hash_distinct = false;
-    let mut plan = super::lower::project_query(spec, lower, root, Default::default())?;
+    let mut plan = super::builder::project_query(spec, bindings, root, Default::default())?;
     for (item, expr) in plan.output_columns.iter_mut().zip(originals) {
         item.expression = expr;
     }
@@ -185,7 +185,7 @@ fn bounds(spec: &ProjectionSpec<'_>) -> Option<(Vec<u64>, IndexEndpoint)> {
 /// non-null key, so a filtered heap scan can stop at its first match.
 pub(super) fn correlated<'sql, C: PlanCatalog>(
     spec: &mut ProjectionSpec<'sql>, root: &mut super::PhysicalNode<C::Table, C::Index>,
-    lower: &mut super::Lowering<'_>, width: usize, catalog: &C,
+    bindings: &mut super::PhysicalExprBuilder<'_>, width: usize, catalog: &C,
 ) -> Result<Option<super::PlannedBlock<'sql, C::Table, C::Index>>, C::Error> {
     use physical_plan::{PhysicalNode as Node, Projection, ProjectionItem};
     let Some((id, reverse)) = extremum(spec) else { return Ok(None) };
@@ -208,7 +208,7 @@ pub(super) fn correlated<'sql, C: PlanCatalog>(
     }
     let Some(op @ (Comparison::Eq | Comparison::Lt | Comparison::Le | Comparison::Gt | Comparison::Ge))
         = access::key_comparison(*operator) else { return Ok(None) };
-    let Some(slot) = lower.expression(right)?.input_slot().filter(|s| s.0 < width) else { return Ok(None) };
+    let Some(slot) = bindings.expression(right)?.input_slot().filter(|s| s.0 < width) else { return Ok(None) };
     let covering = if catalog.index_scans_enabled() {
         catalog.covering_index(table, &[id], &[id])?.filter(|p| !p.fetch_heap && p.positions.as_slice() == [0])
     } else { None };
@@ -220,13 +220,13 @@ pub(super) fn correlated<'sql, C: PlanCatalog>(
         };
         Node::Scan { table, access: ScanAccess::Secondary { index: path.storage, key: IndexSearch::Endpoint(bounds) } }
     } else if op == Comparison::Eq {
-        let Some(output) = lower.expression(left)?.input_slot() else { return Ok(None) };
+        let Some(output) = bindings.expression(left)?.input_slot() else { return Ok(None) };
         let nonnull = Predicate::NullTest { row_width: None, operand: left.clone(), negated: true };
-        let predicates = vec![lower.predicate(&nonnull)?, lower.predicate(predicate)?];
+        let predicates = vec![bindings.predicate(&nonnull)?, bindings.predicate(predicate)?];
         let input = Box::new(std::mem::replace(root, Node::OneRow));
         Node::Projection {
-            input: Box::new(Node::Filter { input, predicates }),
-            expressions: Projection::Expressions { items: vec![ProjectionItem::Forward(output)], memo_slots: 0 },
+            input: Box::new(Node::Filter { input, predicates: scalar::ExpressionGroup::predicates(predicates)}),
+            expressions: Projection::from_items(vec![ProjectionItem::Forward(output)], 0),
         }
     } else {
         return Ok(None);
@@ -263,8 +263,8 @@ pub(super) fn project<'a, T, I>(
     mut spec: ProjectionSpec<'a>,
     scan: super::PhysicalNode<T, I>,
     hash: bool,
-) -> Result<super::PlannedBlock<'a, T, I>, super::LoweringError> {
-    use super::{lower, Lowering, LoweringError};
+) -> Result<super::PlannedBlock<'a, T, I>, super::PlanBuildError> {
+    use super::{builder, PhysicalExprBuilder, PlanBuildError};
     use physical_plan::PhysicalNode as Node;
     fn replace(e: &mut Expr, agg: &Expr, var: &Expr) {
         if e == agg {
@@ -275,12 +275,12 @@ pub(super) fn project<'a, T, I>(
     }
     let original = spec.projection[0].expression.clone();
     let Expr::Aggregate(agg) = &original else {
-        return Err(LoweringError::Unsupported);
+        return Err(PlanBuildError::Unsupported);
     };
     let [Expr::Column(ColumnRef::Column(column))] = agg.arguments.as_slice() else {
-        return Err(LoweringError::Unsupported);
+        return Err(PlanBuildError::Unsupported);
     };
-    let id = column.catalog_id().ok_or(LoweringError::Unsupported)?.0;
+    let id = column.catalog_id().ok_or(PlanBuildError::Unsupported)?.0;
     let mut column = column.clone();
     column.column_type.nullable = true;
     let result_type = column.column_type.sql_type.clone();
@@ -305,7 +305,7 @@ pub(super) fn project<'a, T, I>(
             count: 1,
         }),
     };
-    let mut plan = lower::project_query(spec, Lowering::new(&[id]), root, Default::default())?;
+    let mut plan = builder::project_query(spec, PhysicalExprBuilder::new(&[id]), root, Default::default())?;
     if hashed {
         if let Node::Aggregate { hashed, sets, .. } = &mut plan.plan.root {
             *hashed = true;
@@ -357,7 +357,7 @@ pub(super) fn constant(spec: &ProjectionSpec<'_>) -> Option<scalar::ScalarValue>
         return None;
     }
     procedure::extremum(def.transition)?;
-    super::Lowering::new(&[])
+    super::PhysicalExprBuilder::new(&[])
         .expression(arg)
         .ok()?
         .evaluate(&[])
@@ -368,12 +368,12 @@ pub(super) fn first_row<'a, T, I>(
     spec: ProjectionSpec<'a>,
     table: T,
     value: scalar::ScalarValue,
-) -> Result<super::PlannedBlock<'a, T, I>, super::LoweringError> {
+) -> Result<super::PlannedBlock<'a, T, I>, super::PlanBuildError> {
     use physical_plan::{
         PhysicalNode as Node, PhysicalPlan, PrimaryKeySelection, PrimaryScan, Projection,
         ProjectionItem,
     };
-    let column = super::lower::output_column(&spec.projection[0].expression)?;
+    let column = super::builder::output_column(&spec.projection[0].expression)?;
     let mut input = Node::Scan {
         table,
         access: ScanAccess::Table(PrimaryScan::Serial(PrimaryKeySelection::Full)),
@@ -385,15 +385,12 @@ pub(super) fn first_row<'a, T, I>(
         );
         input = Node::Filter {
             input: Box::new(input),
-            predicates: vec![guard],
+            predicates: scalar::ExpressionGroup::predicates(vec![guard]),
         };
     }
     let project = Node::Projection {
         input: Box::new(input),
-        expressions: Projection::Expressions {
-            items: vec![ProjectionItem::Constant(value)],
-            memo_slots: 0,
-        },
+        expressions: Projection::from_items(vec![ProjectionItem::Constant(value)], 0),
     };
     let root = Node::ScalarSubquery {
         replaces_minmax: true,

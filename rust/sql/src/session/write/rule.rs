@@ -49,7 +49,7 @@ impl crate::rows::KeyUpdate {
                 for oid in expr.called_functions() {
                     access.resolver()?.require_execute(oid)?;
                 }
-                fields.push((slot(id)?, codegen::row_expression(&expr, ids)?));
+                fields.push((slot(id)?, plan_builder::build_row_expression(&expr, ids)?));
             }
             return Ok(Some(Self {
                 key,
@@ -135,7 +135,7 @@ impl BoundRules {
                     for oid in expr.called_functions() {
                         resolver.require_execute(oid)?;
                     }
-                    let program = codegen::row_expression(&expr, &ids)
+                    let program = plan_builder::build_row_expression(&expr, &ids)
                         .map_err(|_| sql_error::unsupported())?;
                     fields.push((old, program));
                 }
@@ -442,16 +442,9 @@ impl super::WritePlan {
                                 );
                             }
                         };
-                        executor::execute_write_batch(
-                            &self.target.operation,
-                            &p[..params(p)?],
-                            rows,
-                            table,
-                            eval,
-                            control,
-                            input.batch,
-                            |_, _| Ok(true),
-                        )
+                        executor::WriteState {
+                            operation: &self.target.operation, writer: rows, storage: table, eval, control,
+                        }.execute(&p[..params(p)?], input.batch)
                     })?;
                     Ok(())
                 })?;
@@ -476,16 +469,9 @@ impl super::WritePlan {
                         self.for_inputs(access, source, input, eval, control, None, terms, |p| {
                             let mut rows = nested.direct();
                             rows.terms = terms;
-                            executor::execute_write_batch(
-                                operation,
-                                &p[..params(p)?],
-                                &mut rows,
-                                target,
-                                eval,
-                                control,
-                                input.batch,
-                                |_, _| Ok(true),
-                            )
+                            executor::WriteState {
+                                operation, writer: &mut rows, storage: target, eval, control,
+                            }.execute(&p[..params(p)?], input.batch)
                         })?;
                         Ok(())
                     },

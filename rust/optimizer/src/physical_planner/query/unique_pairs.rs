@@ -330,13 +330,13 @@ fn key(slot: InputSlot) -> SortKey {
 fn project<T, I>(input: Node<T, I>, slots: impl IntoIterator<Item = usize>) -> Node<T, I> {
     Node::Projection {
         input: Box::new(input),
-        expressions: Projection::Expressions {
-            items: slots
+        expressions: Projection::from_items(
+            slots
                 .into_iter()
                 .map(|i| ProjectionItem::Forward(InputSlot(i)))
                 .collect(),
-            memo_slots: 0,
-        },
+            0,
+        ),
     }
 }
 fn condition<T, I>(reuse: InnerReuse, lateral: bool) -> JoinCondition<T, I> {
@@ -345,7 +345,7 @@ fn condition<T, I>(reuse: InnerReuse, lateral: bool) -> JoinCondition<T, I> {
         lateral,
         on_probes: vec![],
         parent_width: 0,
-        predicates: vec![],
+        predicates: Default::default(),
         output: JoinOutput::Matches,
         left_nulls: None,
     }

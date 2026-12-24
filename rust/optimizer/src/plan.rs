@@ -12,7 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! The complete operator tree handed to codegen. Subplans use the same
+//! The complete operator tree returned by the optimizer. Subplans use the same
 //! operator types as the root, including recursive and partitioned inputs.
 
 use crate::physical_planner::ColumnOrigins;

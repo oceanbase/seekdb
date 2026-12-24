@@ -53,7 +53,7 @@ fn join<T, I>(
         inner: Inner::Query(Box::new(inner)),
         method: JoinMethod::NestedLoop { probe: None },
         condition: JoinCondition {
-            predicates: vec![],
+            predicates: Default::default(),
             output,
             reuse: InnerReuse::Materialize,
             lateral: false,
@@ -77,15 +77,15 @@ pub(super) fn build<'s, C: PlanCatalog>(
         let table = input(node, tests, &[], &[], catalog, &mut params)?;
         let mut columns = vec![];
         table.append_columns(&mut columns)?;
-        let mut lower = Lowering::join(vec![&table.slots]);
+        let mut bindings = PhysicalExprBuilder::join(vec![&table.slots]);
         let predicates = tests
             .iter()
-            .map(|p| lower.predicate(p))
+            .map(|p| bindings.predicate(p))
             .collect::<Result<_, _>>()?;
         let plan = PhysicalPlan {
             root: PhysicalNode::Filter {
                 input: Box::new(outer_node(table.source)),
-                predicates,
+                predicates: scalar::ExpressionGroup::predicates(predicates),
             },
             output: sql_types::RowLayout::new(columns),
         };
@@ -107,8 +107,8 @@ pub(super) fn build<'s, C: PlanCatalog>(
     }
     let (inner, _, _) = scan(inner, &keys.inner)?;
     let root = join(outer, inner, JoinOutput::Semi);
-    let lower = Lowering::join(slots.iter().map(Vec::as_slice).collect());
-    let mut plan = lower::project_query(spec, lower, root, limit)?;
+    let bindings = PhysicalExprBuilder::join(slots.iter().map(Vec::as_slice).collect());
+    let mut plan = builder::project_query(spec, bindings, root, limit)?;
     plan.parameter_types.extend(params);
     Ok((plan, ColumnOrigins::Relations(origins)))
 }

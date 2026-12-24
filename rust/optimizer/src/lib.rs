@@ -33,7 +33,7 @@ use query::Query;
 #[cfg(test)]
 mod tests;
 
-/// Consume the bound query and its authorized catalog bindings before codegen.
+/// Build an executable operator tree using the authorized catalog bindings.
 pub fn optimize<'sql, C: PlanCatalog>(
     mut query: Query<'sql>,
     catalog: &mut C,

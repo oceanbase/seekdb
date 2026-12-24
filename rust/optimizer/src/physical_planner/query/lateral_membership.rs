@@ -54,7 +54,7 @@ impl<T, I> Membership<T, I> {
                 outer,
                 inner,
                 test,
-                predicates: Vec::new(),
+                predicates: Default::default(),
             },
             Self::Indexed(inner, condition) => Node::Join {
                 outer,
@@ -115,7 +115,7 @@ pub(super) fn take<T, I>(
             lateral: false,
             parent_width: 0,
             on_probes: Vec::new(),
-            predicates: vec![comparison.clone()],
+            predicates: scalar::ExpressionGroup::predicates(vec![comparison.clone()]),
             output: JoinOutput::Semi,
             left_nulls: None,
         };
@@ -152,7 +152,7 @@ pub(super) fn take<T, I>(
 pub(super) fn constrain_equal_keys<T, I>(filters: &mut [Predicate], probes: &[ScalarProbe<T, I>]) {
     let [ScalarProbe {
         kind: ProbeKind::Array(_),
-        independent: true,
+        scope: physical_plan::ProbeScope::Statement | physical_plan::ProbeScope::Scan,
         ..
     }] = probes
     else {
@@ -312,7 +312,7 @@ pub(super) fn build_right<C: super::PlanCatalog>(
     ),
     C::Error,
 > {
-    use super::{input, outer_node, Lowering, Unsupported};
+    use super::{input, outer_node, PhysicalExprBuilder, Unsupported};
     use physical_plan::{InnerReuse, JoinCondition, JoinMethod, JoinOutput};
     let super::LogicalPlan::SubqueryFilter { outer, inner, .. } = node else {
         return Err(Unsupported.into());
@@ -328,27 +328,27 @@ pub(super) fn build_right<C: super::PlanCatalog>(
     let mut columns = Vec::new();
     candidates.append_columns(&mut columns)?;
     let slots = vec![candidates.slots];
-    let mut lower = Lowering::join(vec![&slots[0]]);
+    let mut bindings = PhysicalExprBuilder::join(vec![&slots[0]]);
     let predicates = filters
         .drain(..)
-        .map(|p| lower.predicate(&p))
+        .map(|p| bindings.predicate(&p))
         .collect::<Result<_, _>>()?;
-    parameters.extend(lower.parameter_types());
+    parameters.extend(bindings.parameter_types());
     let root = Node::Filter {
         input: Box::new(outer_node(candidates.source)),
-        predicates,
+        predicates: scalar::ExpressionGroup::predicates(predicates),
     };
     let probe_slots = [probe.slots];
-    let mut lower = Lowering::correlated(parents, &probe_slots);
-    let computed = lower.expression(&key)?;
-    parameters.extend(lower.parameter_types());
-    let expressions = Projection::Expressions {
-        items: vec![ProjectionItem::Compute {
+    let mut bindings = PhysicalExprBuilder::correlated(parents, &probe_slots);
+    let computed = bindings.expression(&key)?;
+    parameters.extend(bindings.parameter_types());
+    let expressions = Projection::from_items(
+        vec![ProjectionItem::Compute {
             result_type: computed.result_type().clone(),
             expr: computed,
         }],
-        memo_slots: 0,
-    };
+        0,
+    );
     let bound = Node::BindOuter {
         input: Box::new(outer_node(probe.source)),
     };
@@ -371,7 +371,7 @@ pub(super) fn build_right<C: super::PlanCatalog>(
             on_probes: Vec::new(),
             lateral: false,
             parent_width: 0,
-            predicates: Vec::new(),
+            predicates: Default::default(),
             output: JoinOutput::Semi,
             left_nulls: None,
         },
@@ -391,6 +391,7 @@ fn indexed<T, I>(input: &mut Node<T, I>, prefix: usize, width: usize) -> Option<
             Projection::Expressions {
                 items,
                 memo_slots: 0,
+                ..
             },
     } = input
     else {
@@ -422,7 +423,7 @@ fn indexed<T, I>(input: &mut Node<T, I>, prefix: usize, width: usize) -> Option<
     if slot.0 >= prefix {
         return None;
     }
-    let [test] = predicates.as_mut_slice() else {
+    let [test] = predicates.as_slice() else {
         return None;
     };
     let PhysicalExprKind::Call {
@@ -449,7 +450,7 @@ fn indexed<T, I>(input: &mut Node<T, I>, prefix: usize, width: usize) -> Option<
             None
         }
     })?;
-    *test = rebound;
+    *predicates = scalar::ExpressionGroup::predicates(vec![rebound]);
     result.0 -= width;
     Some(())
 }

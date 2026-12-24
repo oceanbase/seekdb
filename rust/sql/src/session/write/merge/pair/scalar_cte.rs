@@ -180,7 +180,7 @@ impl Probe {
             if !valid || expr.references_outer() {
                 return None;
             }
-            codegen::row_expression(&expr, &layout).ok()
+            plan_builder::build_row_expression(&expr, &layout).ok()
         };
         let predicates = sub
             .filter

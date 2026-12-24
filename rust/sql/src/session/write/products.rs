@@ -58,7 +58,7 @@ pub(super) fn bind_filter(
             .map(|col| col.id)
             .collect::<Vec<_>>();
         filter.old = *old;
-        filter.expr = Some(codegen::row_expression(&expr, &ids)?);
+        filter.expr = Some(plan_builder::build_row_expression(&expr, &ids)?);
     }
     Ok(filter)
 }

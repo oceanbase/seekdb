@@ -79,12 +79,12 @@ pub(super) fn candidate(
 fn forward<T, I>(node: Node<T, I>, start: usize, n: usize) -> Node<T, I> {
     Node::Projection {
         input: Box::new(node),
-        expressions: Projection::Expressions {
-            items: (start..start + n)
+        expressions: Projection::from_items(
+            (start..start + n)
                 .map(|i| ProjectionItem::Forward(InputSlot(i)))
                 .collect(),
-            memo_slots: 0,
-        },
+            0,
+        ),
     }
 }
 
@@ -180,10 +180,10 @@ fn single<T, I>(
         input: Box::new(Node::BindOuter {
             input: Box::new(input),
         }),
-        predicates: local,
+        predicates: scalar::ExpressionGroup::predicates(local),
     };
     let mut condition = j.condition;
-    condition.predicates = other;
+    condition.predicates = scalar::ExpressionGroup::predicates(other);
     condition.lateral = true;
     *node = Node::Join {
         outer: j.outer,
@@ -313,7 +313,7 @@ pub(super) fn bind<C: PlanCatalog>(
     };
     let n = slots[prefix].len();
     let layout = RowLayout::new(pair.output.columns()[n..].to_vec());
-    local.predicates = tests;
+    local.predicates = scalar::ExpressionGroup::predicates(tests);
     local.reuse = InnerReuse::Scan;
     let branch = Node::Join {
         outer: Box::new(Node::BindOuter {
@@ -327,7 +327,7 @@ pub(super) fn bind<C: PlanCatalog>(
         method: JoinMethod::NestedLoop { probe: None },
     };
     pair.root = forward(branch, width, pair.output.columns().len());
-    condition.predicates.clear();
+    condition.predicates = Default::default();
     condition.lateral = true;
     *method = JoinMethod::NestedLoop { probe: None };
     Ok(())

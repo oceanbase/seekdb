@@ -46,7 +46,7 @@ fn target<'sql>(expression: Expr) -> TargetEntry<'sql> {
 
 // Allocate each volatile aggregate and bind its result in the same visit.
 // Equal calls can have different effects and must not read the first slot.
-fn bind_input(expr: &mut Expr, inputs: &mut Vec<TargetEntry<'_>>) -> Result<(), LoweringError> {
+fn bind_input(expr: &mut Expr, inputs: &mut Vec<TargetEntry<'_>>) -> Result<(), PlanBuildError> {
     let existing = if matches!(expr, Expr::Aggregate(_)) && expr.is_volatile() {
         None
     } else {
@@ -72,11 +72,11 @@ fn bind_input(expr: &mut Expr, inputs: &mut Vec<TargetEntry<'_>>) -> Result<(), 
 
 pub(super) fn project<'sql, T, I>(
     mut spec: ProjectionSpec<'sql>,
-    lowering: Lowering<'_>,
+    bindings: PhysicalExprBuilder<'_>,
     input: PhysicalNode<T, I>,
     limit: crate::RowLimit,
     probes: Vec<(usize, physical_plan::ScalarProbe<T, I>)>,
-) -> Result<PlannedBlock<'sql, T, I>, LoweringError> {
+) -> Result<PlannedBlock<'sql, T, I>, PlanBuildError> {
     let mut keys = std::mem::take(&mut spec.group_keys);
     let mut projection = Vec::with_capacity(keys.len());
     for key in &mut keys {
@@ -98,7 +98,7 @@ pub(super) fn project<'sql, T, I>(
     }
     let grouped = ProjectionSpec {
         projection,
-        // Both stages are lowered independently. Keep aggregate identities
+        // Both stages bind their inputs independently. Keep aggregate identities
         // on the child layout even when only a window reads their outputs.
         target_observer: spec.target_observer.clone(),
         definitions: spec.definitions.clone(),
@@ -113,7 +113,7 @@ pub(super) fn project<'sql, T, I>(
     };
     let child = project_with_probes(
         grouped,
-        lowering,
+        bindings,
         input,
         crate::RowLimit::default(),
         probes,
@@ -121,7 +121,7 @@ pub(super) fn project<'sql, T, I>(
     let columns = vec![0; child.plan.output.len()];
     spec.input_order.clear();
     spec.final_outputs.clear();
-    let mut result = project_query(spec, Lowering::new(&columns), child.plan.root, limit)?;
+    let mut result = project_query(spec, PhysicalExprBuilder::new(&columns), child.plan.root, limit)?;
     result.parameter_types.extend(child.parameter_types);
     for (target, expr) in result.output_columns.iter_mut().zip(original) {
         target.expression = expr;

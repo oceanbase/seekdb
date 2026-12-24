@@ -17,7 +17,7 @@
 //! independently. This relies on each key becoming NULL when its entire
 //! input is absent. In particular COALESCE inside a key is unsafe unless
 //! it represents an already merged column.
-use super::{access, Input, LogicalPlan, Lowering, PlanCatalog};
+use super::{access, Input, LogicalPlan, PhysicalExprBuilder, PlanCatalog};
 use physical_plan::{
     Inner, InnerReuse, JoinCondition, JoinMethod, JoinOutput, PhysicalNode as Node, PhysicalPlan,
 };
@@ -273,22 +273,22 @@ impl Step {
             if slots.len() == 1 && catalog.index_scans_enabled() {
                 super::point_join::seek(catalog, &mut outer, std::slice::from_ref(&p), false)?;
             }
-            let mut lower = Lowering::join(slots.iter().map(Vec::as_slice).collect());
+            let mut bindings = PhysicalExprBuilder::join(slots.iter().map(Vec::as_slice).collect());
             outer = Node::Filter {
                 input: Box::new(outer),
-                predicates: vec![lower.predicate(&p)?],
+                predicates: scalar::ExpressionGroup::predicates(vec![bindings.predicate(&p)?]),
             };
         }
         let mut layout = vec![&[][..]; slots.len()];
         layout.push(&inner.slots);
-        let mut lower = Lowering::join(layout);
+        let mut bindings = PhysicalExprBuilder::join(layout);
         let mut scan = super::outer_node(inner.source);
         if catalog.index_scans_enabled() {
             super::point_join::seek(catalog, &mut scan, std::slice::from_ref(&self.right), false)?;
         }
         let right = Node::Filter {
             input: Box::new(scan),
-            predicates: vec![lower.predicate(&self.right)?],
+            predicates: scalar::ExpressionGroup::predicates(vec![bindings.predicate(&self.right)?]),
         };
         if gate.is_some() {
             prefix.extend_from_slice(&columns);
@@ -308,7 +308,7 @@ impl Step {
                     InnerReuse::Scan
                 },
                 on_probes: vec![],
-                predicates: vec![],
+                predicates: Default::default(),
                 parent_width: 0,
                 lateral: false,
                 output: if self.full {
@@ -350,7 +350,7 @@ impl<T, I> Gate<T, I> {
         };
         let test = Node::Filter {
             input: Box::new(values),
-            predicates: vec![self.predicate],
+            predicates: scalar::ExpressionGroup::predicates(vec![self.predicate]),
         };
         let driver = Node::Projection {
             input: Box::new(test),
@@ -365,7 +365,7 @@ impl<T, I> Gate<T, I> {
             condition: JoinCondition {
                 reuse: InnerReuse::Scan,
                 on_probes: vec![],
-                predicates: vec![],
+                predicates: Default::default(),
                 parent_width: 0,
                 lateral: false,
                 output: JoinOutput::Matches,

@@ -54,10 +54,7 @@ fn keys(test: &PhysicalExpr, left: usize, right: usize) -> Option<[Arc<PhysicalE
 fn projection<T, I>(node: &mut Node<T, I>, items: Vec<Item>) {
     *node = Node::Projection {
         input: Box::new(std::mem::replace(node, Node::OneRow)),
-        expressions: Projection::Expressions {
-            items,
-            memo_slots: 0,
-        },
+        expressions: Projection::from_items(items, 0),
     };
 }
 
@@ -112,7 +109,7 @@ pub(super) fn hash<T, I>(root: &mut Node<T, I>, left: usize, right: usize) {
     let pair = (append(outer, left, x), append(&mut inner.root, right, y));
     // HashPairs rechecks the exact signed integer equality on every hit.
     // No other ON clause can see the temporary columns.
-    condition.predicates.clear();
+    condition.predicates = Default::default();
     condition.left_nulls = Some(lw);
     condition.output = JoinOutput::PreserveLeft { null_width: rw };
     *method = JoinMethod::HashPairs {
@@ -192,7 +189,7 @@ pub(super) fn merge_right<T, I>(
     let key = append(&mut input, right, y);
     // The merge executor checks exact signed equality and excludes NULL keys.
     condition.reuse = physical_plan::InnerReuse::Scan;
-    condition.predicates.clear();
+    condition.predicates = Default::default();
     condition.output = JoinOutput::PreserveLeft {
         null_width: right + 1,
     };
@@ -289,7 +286,7 @@ pub(super) fn restrict_group<T, I>(root: &mut Node<T, I>) {
     };
     super::wrap_filter(&mut group.root, vec![local]);
     condition.reuse = physical_plan::InnerReuse::Scan;
-    condition.predicates.clear();
+    condition.predicates = Default::default();
 }
 
 /// Qualifiers on the preserved scan of an optional join group can
@@ -349,7 +346,7 @@ pub(super) fn restrict_preserved<T, I>(root: &mut Node<T, I>, slots: &[Vec<u64>]
         return;
     }
     super::wrap_filter(outer.as_mut(), predicates);
-    condition.predicates.clear();
+    condition.predicates = Default::default();
     condition.reuse = physical_plan::InnerReuse::Scan;
     nested.reuse = physical_plan::InnerReuse::Scan;
 }

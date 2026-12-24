@@ -397,7 +397,7 @@ impl Conflict {
                                 .ok_or_else(sql_error::unsupported)?;
                             table.virtual_columns().expand_row(&mut expr);
                             for oid in expr.called_functions() { access.resolver()?.require_execute(oid)?; }
-                            Some(codegen::row_expression(&expr, &ids)?)
+                            Some(plan_builder::build_row_expression(&expr, &ids)?)
                         } else { None };
                         projected.push(field);
                     }
@@ -516,7 +516,7 @@ impl Conflict {
                             .and_then(|(input,_)| input.conflict_image());
                     }
                     guard = match plan.operation {
-                        WriteOperation::Update { rows, .. } | WriteOperation::Delete(rows) => rows.condition,
+                        WriteOperation::Update { rows, .. } | WriteOperation::Delete(rows) => rows.condition.into_expressions(),
                         _ => return Err(sql_error::unsupported()),
                     };
                 }
@@ -685,10 +685,12 @@ impl Conflict {
                 if !check(writer, before)? { return Ok(false); }
                 let mut args = values.to_vec();
                 args.extend(query.project(before, values, access, eval, control, demand(super::commands::Demand::Assignment)?)?.ok_or_else(sql_error::invalid_row)?);
-                executor::execute_write_batch(&update.operation, &args, writer, table, eval, control,
-                    executor::WriteBatch::Image(0, before), |_, _| Ok(true))
+                executor::WriteState {
+                    operation: &update.operation, writer, storage: table, eval, control,
+                }.execute(&args, executor::WriteBatch::Image(0, before))
             } else {
-                executor::execute_write_checked(&update.operation, values, writer, table, eval, control, check)
+                executor::WriteState { operation: &update.operation, writer, storage: table, eval, control }
+                    .execute_checked(values, executor::WriteBatch::All, check)
             };
             writer.probing_conflict = false;
             let (matched, _) = result?;

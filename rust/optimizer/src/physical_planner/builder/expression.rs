@@ -12,7 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! Lower bound single-table expressions into the shared Rust evaluator.
+//! Bind expressions to physical inputs, parameters and function calls.
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -25,21 +25,21 @@ use scalar::{PreparedComparison, Decimal, OverflowPolicy, PhysicalExpr, Physical
 use sql_types::{postgres::routines::routine, Oid, SqlType};
 
 #[derive(Debug)]
-pub enum LoweringError {
+pub enum PlanBuildError {
     Unsupported,
     Evaluation(scalar::Error),
 }
 
-impl From<LoweringError> for error::Error {
-    fn from(error: LoweringError) -> Self {
+impl From<PlanBuildError> for error::Error {
+    fn from(error: PlanBuildError) -> Self {
         match error {
-            LoweringError::Unsupported => sql_error::unsupported(),
-            LoweringError::Evaluation(error) => error.into(),
+            PlanBuildError::Unsupported => sql_error::unsupported(),
+            PlanBuildError::Evaluation(error) => error.into(),
         }
     }
 }
 
-impl From<scalar::Error> for LoweringError {
+impl From<scalar::Error> for PlanBuildError {
     fn from(value: scalar::Error) -> Self {
         Self::Evaluation(value)
     }
@@ -53,7 +53,7 @@ struct GroupProjection {
     probes: BTreeMap<usize, scalar::InputSlot>,
 }
 
-pub struct Lowering<'a> {
+pub struct PhysicalExprBuilder<'a> {
     standalone: bool,
     set_width: usize,
     next_site: usize,
@@ -64,7 +64,7 @@ pub struct Lowering<'a> {
     parameter_types: BTreeMap<usize, sql_types::SqlType>,
 }
 
-impl<'a> Lowering<'a> {
+impl<'a> PhysicalExprBuilder<'a> {
     pub fn new(columns: &'a [u64]) -> Self {
         Self::join(vec![columns])
     }
@@ -82,13 +82,13 @@ impl<'a> Lowering<'a> {
     }
 
     pub(crate) fn correlated(parents: &[&'a [Vec<u64>]], local: &'a [Vec<u64>]) -> Self {
-        let mut lower = Self::join(Vec::new());
+        let mut bindings = Self::join(Vec::new());
         for scope in parents {
-            lower.inputs.extend(scope.iter().map(Vec::as_slice));
-            lower.outer_ends.push(lower.inputs.len());
+            bindings.inputs.extend(scope.iter().map(Vec::as_slice));
+            bindings.outer_ends.push(bindings.inputs.len());
         }
-        lower.inputs.extend(local.iter().map(Vec::as_slice));
-        lower
+        bindings.inputs.extend(local.iter().map(Vec::as_slice));
+        bindings
     }
 
     pub(crate) fn with_scalars(mut self, count: usize) -> Self {
@@ -106,7 +106,7 @@ impl<'a> Lowering<'a> {
         columns: &'a [u64],
         predicates: &[Predicate],
         test: &crate::SubqueryTest,
-    ) -> Result<(Vec<Arc<PhysicalExpr>>, physical_plan::SubqueryTest), LoweringError> {
+    ) -> Result<(Vec<Arc<PhysicalExpr>>, physical_plan::SubqueryTest), PlanBuildError> {
         use physical_plan::SubqueryTest;
         let left = match test {
             crate::SubqueryTest::Quantified { left: Expr::Row(fields), .. } =>
@@ -129,7 +129,7 @@ impl<'a> Lowering<'a> {
             crate::SubqueryTest::Quantified { operator, right: Expr::Row(fields), any, .. } => {
                 // The binder verifies a common routine or native field comparisons.
                 // Combine nullable booleans before ANY/ALL examines each inner row.
-                if fields.len() != left.len() { return Err(LoweringError::Unsupported); }
+                if fields.len() != left.len() { return Err(PlanBuildError::Unsupported); }
                 use query::Comparison::{Eq, Ne, Lt, Le, Gt, Ge};
                 let mut pair = None;
                 let comparison = match operator.operation() {
@@ -163,7 +163,7 @@ impl<'a> Lowering<'a> {
                             let rhs = self.expression(field)?;
                             for term in [&lhs, &rhs] {
                                 if term.input_slot().is_none() || !term.result_type().is_signed_integer() {
-                                    return Err(LoweringError::Unsupported);
+                                    return Err(PlanBuildError::Unsupported);
                                 }
                             }
                             let compare = |test| Self::build(
@@ -179,9 +179,9 @@ impl<'a> Lowering<'a> {
                                 }, Oid::BOOL.sql_type())?,
                             });
                         }
-                        tail.ok_or(LoweringError::Unsupported)?
+                        tail.ok_or(PlanBuildError::Unsupported)?
                     }
-                    _ => return Err(LoweringError::Unsupported),
+                    _ => return Err(PlanBuildError::Unsupported),
                 };
                 SubqueryTest::Quantified { comparison, any: *any, text: None, floating: None, pair, membership: None }
             }
@@ -204,7 +204,7 @@ impl<'a> Lowering<'a> {
                     )?,
                     _ => self.expression(right)?,
                 };
-                let [left] = left.try_into().map_err(|_| LoweringError::Unsupported)?;
+                let [left] = left.try_into().map_err(|_| PlanBuildError::Unsupported)?;
                 let membership = if independent {
                     let width = outer_width;
                     left.input_slot().zip(right.input_slot()).and_then(|(l, r)| {
@@ -229,7 +229,7 @@ impl<'a> Lowering<'a> {
         self.parameter_types
     }
 
-    fn build(kind: PhysicalExprKind, result_type: SqlType) -> Result<Arc<PhysicalExpr>, LoweringError> {
+    fn build(kind: PhysicalExprKind, result_type: SqlType) -> Result<Arc<PhysicalExpr>, PlanBuildError> {
         Ok(PhysicalExpr::try_new(kind, result_type)?)
     }
 
@@ -242,7 +242,7 @@ impl<'a> Lowering<'a> {
     fn compare(
         &mut self, operator: query::ComparisonOperator, comparison_type: ComparisonType,
         left: Arc<PhysicalExpr>, right: Arc<PhysicalExpr>,
-    ) -> Result<PhysicalExprKind, LoweringError> {
+    ) -> Result<PhysicalExprKind, PlanBuildError> {
         // Record ordering and equality inspect the component values, including
         // NULLs. Comparing a rendered record as plain text loses that information.
         if matches!(left.kind(), PhysicalExprKind::Record { .. })
@@ -274,7 +274,7 @@ impl<'a> Lowering<'a> {
 
     fn function(
         &mut self, function: query::Function, operands: &[Expr], result: &SqlType,
-    ) -> Result<PhysicalExprKind, LoweringError> {
+    ) -> Result<PhysicalExprKind, PlanBuildError> {
         use query::Function::*;
         let (procedure, arguments, types) = match (function, operands) {
             (ViewPredicate(oid), _) => {
@@ -303,7 +303,7 @@ impl<'a> Lowering<'a> {
             }),
             (EnumCast(_) | DomainCast(..) | RecordInput(_), [value]) => {
                 let Some(sql_types::postgres::routines::Implementation::Session(function)) = function.implementation() else {
-                    return Err(LoweringError::Unsupported);
+                    return Err(PlanBuildError::Unsupported);
                 };
                 return Ok(PhysicalExprKind::SessionCall { function, arguments: vec![self.expression(value)?], fields: Box::default() });
             }
@@ -319,7 +319,7 @@ impl<'a> Lowering<'a> {
                 return Ok(PhysicalExprKind::BinaryCast { input: self.expression(value)? });
             }
             (CatalogCast { cast, context }, [value]) if cast.method == sql_types::postgres::routines::CastMethod::Function => {
-                let signature = routine(cast.function).ok_or(LoweringError::Unsupported)?;
+                let signature = routine(cast.function).ok_or(PlanBuildError::Unsupported)?;
                 let mut arguments = vec![self.expression(value)?];
                 // pg_cast support functions may take a destination typmod
                 // and an explicit-cast flag in addition to the source.
@@ -331,13 +331,13 @@ impl<'a> Lowering<'a> {
                             arguments.push(PhysicalExpr::constant(ScalarValue::boolean(context == sql_types::postgres::routines::Coercion::Explicit), Oid::BOOL.sql_type()));
                         }
                     }
-                    _ => return Err(LoweringError::Unsupported),
+                    _ => return Err(PlanBuildError::Unsupported),
                 }
                 let types = arguments.iter().map(|value| value.result_type().clone()).collect();
                 (signature.into(), arguments.into_boxed_slice(), types)
             }
             (Cast | AssignmentCast | RegclassLiteral | RegprocLiteral | CatalogCast { .. }, [value]) => return Ok(PhysicalExprKind::Convert { input: self.expression(value)? }),
-            _ => return Err(LoweringError::Unsupported),
+            _ => return Err(PlanBuildError::Unsupported),
         };
         let mut function = prepare(procedure, types, result.clone(), query::input_collation(operands))?;
         if matches!(operands, [Expr::Column(_) | Expr::OuterColumn { .. }]) {
@@ -346,7 +346,7 @@ impl<'a> Lowering<'a> {
         Ok(self.call(function, procedure.volatility, arguments))
     }
 
-    /// Lower scalar operations above the aggregate, replacing each group
+    /// Build scalar operations above the aggregate, replacing each group
     /// key or aggregate call by a reference to the corresponding output.
     pub(super) fn group_projection<'e>(
         &mut self,
@@ -354,7 +354,7 @@ impl<'a> Lowering<'a> {
         targets: impl Iterator<Item = &'e Expr> + Clone,
         having: &[Predicate],
         probe_ids: &[usize],
-    ) -> Result<(Vec<Expr>, Vec<Arc<PhysicalExpr>>, Vec<Arc<PhysicalExpr>>), LoweringError> {
+    ) -> Result<(Vec<Expr>, Vec<Arc<PhysicalExpr>>, Vec<Arc<PhysicalExpr>>), PlanBuildError> {
         // ScalarApply appends independent results to the aggregate row. The
         // width includes aggregates referenced only in HAVING or ORDER BY.
         let mut probes = BTreeMap::new();
@@ -373,31 +373,31 @@ impl<'a> Lowering<'a> {
         let expressions = targets.map(|t| self.expression(t)).collect::<Result<_, _>>()?;
         // HAVING can consume aggregates that are absent from SELECT.
         let predicates = having.iter().map(|p| self.predicate(p)).collect::<Result<_, _>>()?;
-        let group = self.grouped.take().ok_or(LoweringError::Unsupported)?;
+        let group = self.grouped.take().ok_or(PlanBuildError::Unsupported)?;
         if let Some(first) = group.probes.values().map(|slot| slot.0).min() {
             if first != group.inputs.len() {
-                return Err(LoweringError::Unsupported);
+                return Err(PlanBuildError::Unsupported);
             }
         }
         Ok((group.inputs, expressions, predicates))
     }
 
-    pub fn expression(&mut self, expression: &Expr) -> Result<Arc<PhysicalExpr>, LoweringError> {
-        self.lower_expression(expression, false)
+    pub fn expression(&mut self, expression: &Expr) -> Result<Arc<PhysicalExpr>, PlanBuildError> {
+        self.build_expression(expression, false)
     }
 
-    pub(crate) fn function_scan(&mut self, expression: &Expr) -> Result<Arc<PhysicalExpr>, LoweringError> {
+    pub(crate) fn function_scan(&mut self, expression: &Expr) -> Result<Arc<PhysicalExpr>, PlanBuildError> {
         // Inline expression-only SQL functions before folding a literal
         // record constructor. Keep the named result type on the scan.
         if let Expr::Call { sql: Some(def), operands, return_type, .. } = expression {
             if !def.result_fields.is_empty() && !def.language.is_procedural() && operands.iter().all(|arg|
                 !arg.depends_on_row() && !arg.uses_parameter() && arg.is_immutable()
-                    && Lowering::new(&[]).expression(arg).is_ok_and(|expr| expr.evaluate(&[]).is_ok()))
+                    && PhysicalExprBuilder::new(&[]).expression(arg).is_ok_and(|expr| expr.evaluate(&[]).is_ok()))
             {
                 if let Some(body) = def.inline(operands).filter(|body|
                     !body.depends_on_row() && !body.uses_parameter() && body.is_immutable())
                 {
-                    if let Some(value) = Lowering::new(&[]).expression(&body).ok()
+                    if let Some(value) = PhysicalExprBuilder::new(&[]).expression(&body).ok()
                         .and_then(|expr| expr.evaluate(&[]).ok())
                     {
                         return Ok(PhysicalExpr::constant(value, return_type.clone()));
@@ -407,14 +407,14 @@ impl<'a> Lowering<'a> {
         }
         // OUT columns describe the row layout even for a single RECORD.
         let fields = !expression.output_fields().is_empty();
-        self.lower_expression(expression, fields)
+        self.build_expression(expression, fields)
     }
 
-    fn lower_expression(
+    fn build_expression(
         &mut self,
         expression: &Expr,
         has_output_fields: bool,
-    ) -> Result<Arc<PhysicalExpr>, LoweringError> {
+    ) -> Result<Arc<PhysicalExpr>, PlanBuildError> {
         let result_type = match expression.try_return_type() {
             Some(declaration) if declaration.oid() == Oid::RECORD && (has_output_fields
                 || matches!(expression, Expr::Call { sql: Some(def), .. }
@@ -437,17 +437,17 @@ impl<'a> Lowering<'a> {
                 return Self::build(PhysicalExprKind::Input(slot), result_type);
             }
             if let Expr::Subquery { index, width: 1, .. } = expression {
-                let slot = group.probes.get(index).ok_or(LoweringError::Unsupported)?;
+                let slot = group.probes.get(index).ok_or(PlanBuildError::Unsupported)?;
                 return Self::build(PhysicalExprKind::Input(*slot), result_type);
             }
             if matches!(expression, Expr::Column(_)) {
-                return Err(LoweringError::Unsupported);
+                return Err(PlanBuildError::Unsupported);
             }
         }
         if let Expr::Call { function, operands, .. } = expression {
             use sql_types::postgres::routines::{Implementation, SessionFunction};
             if let Some(Implementation::Session(SessionFunction::JsonPopulate { mode, .. })) = function.implementation() {
-                let target = operands.first().and_then(Expr::sql_type).ok_or(LoweringError::Unsupported)?.oid();
+                let target = operands.first().and_then(Expr::sql_type).ok_or(PlanBuildError::Unsupported)?.oid();
                 let arguments = operands.iter().map(|v| self.expression(v)).collect::<Result<Vec<_>, _>>()?;
                 return Self::build(PhysicalExprKind::SessionCall { fields: Box::default(),
                     function: SessionFunction::JsonPopulate { mode, target, scan: has_output_fields },
@@ -475,7 +475,7 @@ impl<'a> Lowering<'a> {
             Expr::SignedInteger { value, .. } => {
                 let width = result_type
                     .integer_width()
-                    .ok_or(LoweringError::Unsupported)?;
+                    .ok_or(PlanBuildError::Unsupported)?;
                 PhysicalExprKind::Constant(
                     ScalarValue::signed_integer(width, *value).map_err(scalar::Error::from)?,
                 )
@@ -500,7 +500,7 @@ impl<'a> Lowering<'a> {
             }
             Expr::Literal(literal) if literal.form == LiteralForm::Temporal => {
                 PhysicalExprKind::Constant(ScalarValue::bigint(i64::from_le_bytes(
-                    literal.bytes.as_ref().try_into().map_err(|_| LoweringError::Unsupported)?,
+                    literal.bytes.as_ref().try_into().map_err(|_| PlanBuildError::Unsupported)?,
                 )))
             }
             Expr::Literal(literal) if literal.form == LiteralForm::Decimal => {
@@ -511,7 +511,7 @@ impl<'a> Lowering<'a> {
                 )
             }
             Expr::Subquery { index, width: 1, .. } => {
-                let slot = self.scalar_ids.binary_search(index).map_err(|_| LoweringError::Unsupported)?;
+                let slot = self.scalar_ids.binary_search(index).map_err(|_| PlanBuildError::Unsupported)?;
                 PhysicalExprKind::Input(scalar::InputSlot(self.inputs.iter().map(|v| v.len()).sum::<usize>() + slot))
             }
             Expr::Call { function: query::Function::Sql { .. }, sql: Some(def), operands, .. } => {
@@ -575,7 +575,7 @@ impl<'a> Lowering<'a> {
                     );
                 };
                 let query::FunctionBody::Expression(expr) = &def.body else {
-                    return Err(LoweringError::Unsupported);
+                    return Err(PlanBuildError::Unsupported);
                 };
                 let ids: Vec<_> = (1..=def.args.len() as u64).collect();
                 let mut body = std::borrow::Cow::Borrowed(expr.as_ref());
@@ -590,14 +590,14 @@ impl<'a> Lowering<'a> {
                 PhysicalExprKind::SqlCall {
                     function: def.oid, plpgsql: def.language.is_procedural(),
                     arguments,
-                    body: Lowering::new(&ids).expression(&body)?,
+                    body: PhysicalExprBuilder::new(&ids).expression(&body)?,
                     assertions: def.assertions.iter().map(|check| {
-                        let mut lower = Lowering::new(&ids);
+                        let mut bindings = PhysicalExprBuilder::new(&ids);
                         Ok(scalar::FunctionAssertion {
-                            condition: lower.expression(&check.condition)?,
-                            message: check.message.as_ref().map(|msg| lower.expression(msg)).transpose()?,
+                            condition: bindings.expression(&check.condition)?,
+                            message: check.message.as_ref().map(|msg| bindings.expression(msg)).transpose()?,
                         })
-                    }).collect::<Result<_, LoweringError>>()?,
+                    }).collect::<Result<_, PlanBuildError>>()?,
                     returns_set: def.returns_set,
                     strict: def.strict,
                     notices: def
@@ -615,7 +615,7 @@ impl<'a> Lowering<'a> {
                                             NoticeArgument::Input(i) => NoticeArgument::Input((
                                                 *i, if def.args[*i].oid() == sql_types::Oid::ANYELEMENT {
                                                     operands[*i].sql_type().and_then(|ty| ty.builtin())
-                                                } else { def.args[*i].builtin() }.ok_or(LoweringError::Unsupported)?,
+                                                } else { def.args[*i].builtin() }.ok_or(PlanBuildError::Unsupported)?,
                                             )),
                                             NoticeArgument::Setting(key) => NoticeArgument::Setting(key.clone()),
                                             NoticeArgument::RowJson { input, fields } => NoticeArgument::RowJson {
@@ -623,10 +623,10 @@ impl<'a> Lowering<'a> {
                                             },
                                         })
                                     })
-                                    .collect::<Result<_, LoweringError>>()?,
+                                    .collect::<Result<_, PlanBuildError>>()?,
                             })
                         })
-                        .collect::<Result<_, LoweringError>>()?,
+                        .collect::<Result<_, PlanBuildError>>()?,
                 }
             }
             Expr::Column(ColumnRef::Column(column))
@@ -635,14 +635,14 @@ impl<'a> Lowering<'a> {
                     Expr::OuterColumn { levels, .. } => *levels,
                     _ => 0,
                 };
-                let scope = self.outer_ends.len().checked_sub(levels).ok_or(LoweringError::Unsupported)?;
+                let scope = self.outer_ends.len().checked_sub(levels).ok_or(PlanBuildError::Unsupported)?;
                 let start = if scope == 0 { 0 } else { self.outer_ends[scope - 1] };
                 let end = self.outer_ends.get(scope).copied().unwrap_or(self.inputs.len());
                 if column.relation.0 >= end - start {
-                    return Err(LoweringError::Unsupported);
+                    return Err(PlanBuildError::Unsupported);
                 }
                 let relation = start + column.relation.0;
-                let ids = self.inputs.get(relation).ok_or(LoweringError::Unsupported)?;
+                let ids = self.inputs.get(relation).ok_or(PlanBuildError::Unsupported)?;
                 let offset: usize = self.inputs[..relation].iter().map(|c| c.len()).sum();
                 let index = match column.identity {
                     query::ColumnIdentity::Stale { number, current } => {
@@ -654,7 +654,7 @@ impl<'a> Lowering<'a> {
                     }
                     _ => None,
                 }
-                .ok_or(LoweringError::Unsupported)?;
+                .ok_or(PlanBuildError::Unsupported)?;
                 let slot = scalar::InputSlot(offset + index);
                 if levels > 0 && self.grouped.is_some() {
                     PhysicalExprKind::OuterInput(slot)
@@ -689,13 +689,13 @@ impl<'a> Lowering<'a> {
                     function: query::Function::Record | query::Function::RecordLiteral | query::Function::WholeRow(..),
                     operands: fields, ..
                 }, names)) = operands.split_first() else {
-                    return Err(LoweringError::Unsupported);
+                    return Err(PlanBuildError::Unsupported);
                 };
                 let (pretty, names) = if *pretty {
-                    let (flag, names) = names.split_first().ok_or(LoweringError::Unsupported)?;
+                    let (flag, names) = names.split_first().ok_or(PlanBuildError::Unsupported)?;
                     (Some(self.expression(flag)?), names)
                 } else { (None, names) };
-                if names.len() != fields.len() { return Err(LoweringError::Unsupported); }
+                if names.len() != fields.len() { return Err(PlanBuildError::Unsupported); }
                 let mut arguments = Vec::with_capacity(2 * fields.len());
                 for (name, field) in names.iter().zip(fields) {
                     arguments.push(self.expression(name)?);
@@ -722,21 +722,21 @@ impl<'a> Lowering<'a> {
                         operands.first().and_then(Expr::sql_type).and_then(|ty| ty.base_type().builtin())
                             .filter(|oid| !oid.is_true_array()).unwrap_or(Oid::TEXT)
                     } else {
-                        return_type.oid().array_element().ok_or(LoweringError::Unsupported)?
+                        return_type.oid().array_element().ok_or(PlanBuildError::Unsupported)?
                     },
                 },
             Expr::Call { function: query::Function::ArrayComparison { procedure, all }, operands, .. } => {
-                let [input, array] = operands.as_ref() else { return Err(LoweringError::Unsupported) };
-                let declaration = array.sql_type().ok_or(LoweringError::Unsupported)?;
+                let [input, array] = operands.as_ref() else { return Err(PlanBuildError::Unsupported) };
+                let declaration = array.sql_type().ok_or(PlanBuildError::Unsupported)?;
                 let mut types = procedure.argument_types(operands);
                 types[1] = if let Some(element) = declaration.record_element() {
-                    sql_types::SqlType::composite(element).ok_or(LoweringError::Unsupported)?
+                    sql_types::SqlType::composite(element).ok_or(PlanBuildError::Unsupported)?
                 } else if let Some(element) = declaration.enum_element() {
                     element.clone()
                 } else if let Some(element) = declaration.base_type().oid().array_element() {
                     element.sql_type()
                 } else {
-                    return Err(LoweringError::Unsupported);
+                    return Err(PlanBuildError::Unsupported);
                 };
                 PhysicalExprKind::ArrayComparison {
                     input: self.expression(input)?,
@@ -746,7 +746,7 @@ impl<'a> Lowering<'a> {
                 }
             }
             Expr::Call { function: query::Function::ArraySubscript(spec), operands, .. } => {
-                let (array, bounds) = operands.split_first().ok_or(LoweringError::Unsupported)?;
+                let (array, bounds) = operands.split_first().ok_or(PlanBuildError::Unsupported)?;
                 PhysicalExprKind::Subscript {
                     array: self.expression(array)?,
                     bounds: bounds.iter().map(|value| self.expression(value)).collect::<Result<_,_>>()?,
@@ -758,12 +758,12 @@ impl<'a> Lowering<'a> {
                 operands,
                 ..
             } => {
-                let [array, key] = operands.as_ref() else { return Err(LoweringError::Unsupported) };
-                let declaration = array.sql_type().ok_or(LoweringError::Unsupported)?;
+                let [array, key] = operands.as_ref() else { return Err(PlanBuildError::Unsupported) };
+                let declaration = array.sql_type().ok_or(PlanBuildError::Unsupported)?;
                 let ty = if declaration.enum_element().is_some() {
                     declaration.oid()
                 } else {
-                    declaration.builtin().ok_or(LoweringError::Unsupported)?
+                    declaration.builtin().ok_or(PlanBuildError::Unsupported)?
                 };
                 PhysicalExprKind::ArrayAccess {
                     array: self.expression(array)?,
@@ -772,7 +772,7 @@ impl<'a> Lowering<'a> {
                 }
             }
             Expr::Call { function: query::Function::Field(slot), operands, return_type: result, .. } => {
-                let [input] = operands.as_ref() else { return Err(LoweringError::Unsupported) };
+                let [input] = operands.as_ref() else { return Err(PlanBuildError::Unsupported) };
                 PhysicalExprKind::Field { input: self.expression(input)?, slot: *slot, ty: result.clone() }
             }
             Expr::Call { function: query::Function::Range, operands, .. } => PhysicalExprKind::Range {
@@ -791,16 +791,16 @@ impl<'a> Lowering<'a> {
             Expr::Collate { value, .. } => {
                 let input = self.expression(value)?;
                 let target = resolved_type(expression)?;
-                let collation = target.text_collation().ok_or(LoweringError::Unsupported)?;
+                let collation = target.text_collation().ok_or(PlanBuildError::Unsupported)?;
                 if value.try_return_type().and_then(SqlType::text_collation)
                     .is_some_and(|source| source.charset() != collation.charset()) {
-                    return Err(LoweringError::Unsupported);
+                    return Err(PlanBuildError::Unsupported);
                 }
                 PhysicalExprKind::Collate { input, target }
             }
             Expr::ConvertCharset { value, return_type } => PhysicalExprKind::ConvertCharset {
                 input: self.expression(value)?,
-                target: return_type.text_collation().ok_or(LoweringError::Unsupported)?,
+                target: return_type.text_collation().ok_or(PlanBuildError::Unsupported)?,
             },
             Expr::Coalesce { operands, .. } => PhysicalExprKind::FirstNonNull {
                 inputs: operands.iter().map(|v|self.expression(v)).collect::<Result<_,_>>()?,
@@ -829,7 +829,7 @@ impl<'a> Lowering<'a> {
                 };
                 let selector = if let Some(subject) = &case.operand {
                     if arms.len() != case.comparisons.len() {
-                        return Err(LoweringError::Unsupported);
+                        return Err(PlanBuildError::Unsupported);
                     }
                     let input = self.expression(subject)?;
                     let comparisons = arms.iter().zip(&case.comparisons)
@@ -848,7 +848,7 @@ impl<'a> Lowering<'a> {
                 }
             }
             Expr::Predicate(predicate) => return self.predicate(predicate),
-            _ => return Err(LoweringError::Unsupported),
+            _ => return Err(PlanBuildError::Unsupported),
         };
         Self::build(node, result_type)
     }
@@ -905,7 +905,7 @@ impl<'a> Lowering<'a> {
         (outer.0 < width && inner.0 >= width).then(|| (outer, scalar::InputSlot(inner.0 - width)))
     }
 
-    pub fn predicate(&mut self, predicate: &Predicate) -> Result<Arc<PhysicalExpr>, LoweringError> {
+    pub fn predicate(&mut self, predicate: &Predicate) -> Result<Arc<PhysicalExpr>, PlanBuildError> {
         let node = match predicate {
             Predicate::Compare {
                 operator,
@@ -933,7 +933,7 @@ impl<'a> Lowering<'a> {
                 let input = self.expression(subject)?;
                 let members = values.iter().map(|value| self.expression(value)).collect::<Result<Vec<_>, _>>()?;
                 let member = members.iter().find(|value| value.result_type() != &SqlType::NULL)
-                    .or_else(|| members.first()).ok_or(LoweringError::Unsupported)?;
+                    .or_else(|| members.first()).ok_or(PlanBuildError::Unsupported)?;
                 let index = match operator {
                     query::ComparisonOperator::HashedMembership { equality, .. } =>
                         scalar::IntegerMembership::prepare(*equality, &members),
@@ -997,7 +997,7 @@ impl<'a> Lowering<'a> {
             },
             Predicate::Not(expression) => PhysicalExprKind::Not(self.expression(expression)?),
             Predicate::Truth(expression) => PhysicalExprKind::Truth(self.expression(expression)?),
-            _ => return Err(LoweringError::Unsupported),
+            _ => return Err(PlanBuildError::Unsupported),
         };
         Self::build(node, Oid::BOOL.sql_type())
     }
@@ -1006,7 +1006,7 @@ impl<'a> Lowering<'a> {
         &mut self,
         expression: &Expr,
         target: SqlType,
-    ) -> Result<Arc<PhysicalExpr>, LoweringError> {
+    ) -> Result<Arc<PhysicalExpr>, PlanBuildError> {
         let input = self.expression(expression)?;
         self.assign_input(input, target)
     }
@@ -1015,12 +1015,12 @@ impl<'a> Lowering<'a> {
         &mut self,
         value: ScalarValue,
         target: SqlType,
-    ) -> Result<Arc<PhysicalExpr>, LoweringError> {
+    ) -> Result<Arc<PhysicalExpr>, PlanBuildError> {
         let input = PhysicalExpr::constant(value, target.clone());
         self.assign_input(input, target)
     }
 
-    fn assign_input(&mut self, mut input: Arc<PhysicalExpr>, target: SqlType) -> Result<Arc<PhysicalExpr>, LoweringError> {
+    fn assign_input(&mut self, mut input: Arc<PhysicalExpr>, target: SqlType) -> Result<Arc<PhysicalExpr>, PlanBuildError> {
         super::check_declaration(&target)?;
         let target = target.base_type().clone();
         if target.range_subtype().is_some() || target.is_composite() || target.record_element().is_some() || target.is_named_enum() || target.is_blob() {
@@ -1036,14 +1036,14 @@ impl<'a> Lowering<'a> {
             );
         }
         let assignment = PhysicalExprKind::assignment(input, &target, OverflowPolicy::Error)
-            .ok_or(LoweringError::Unsupported)?;
+            .ok_or(PlanBuildError::Unsupported)?;
         Self::build(assignment, target)
     }
 }
 
 fn prepare(
     procedure: query::ProcedureRef, argument_types: Box<[SqlType]>, return_type: SqlType, input_collation: Option<Oid>,
-) -> Result<Arc<FunctionInfo>, LoweringError> {
+) -> Result<Arc<FunctionInfo>, PlanBuildError> {
     let description = CallDescription {
         function_oid: procedure.oid,
         operator_oid: procedure.operator,
@@ -1053,7 +1053,7 @@ fn prepare(
         input_collation,
         null_behavior: procedure.null_behavior,
     };
-    FunctionManager::prepare(description).map(Arc::new).map_err(|_| LoweringError::Unsupported)
+    FunctionManager::prepare(description).map(Arc::new).map_err(|_| PlanBuildError::Unsupported)
 }
 
 fn prepare_subject_comparison(
@@ -1061,7 +1061,7 @@ fn prepare_subject_comparison(
     comparison: ComparisonType,
     left: &PhysicalExpr,
     right: &PhysicalExpr,
-) -> Result<scalar::PreparedSubjectComparison, LoweringError> {
+) -> Result<scalar::PreparedSubjectComparison, PlanBuildError> {
     let Some(cast) = bound.cast else {
         return prepare_comparison(bound.operator, comparison, left, right).map(Into::into);
     };
@@ -1069,12 +1069,12 @@ fn prepare_subject_comparison(
     let mut target = cast.target.sql_type();
     let collation = source.collation_oid();
     if collation != Oid::INVALID && target.collation_oid() != Oid::INVALID {
-        target = target.with_collation_oid(collation).ok_or(LoweringError::Unsupported)?;
+        target = target.with_collation_oid(collation).ok_or(PlanBuildError::Unsupported)?;
     }
     let function = if cast.function == Oid::INVALID {
         None
     } else {
-        let signature = routine(cast.function).ok_or(LoweringError::Unsupported)?;
+        let signature = routine(cast.function).ok_or(PlanBuildError::Unsupported)?;
         Some(prepare(
             signature.into(), Box::new([source.clone()]), target.clone(),
             (collation != Oid::INVALID).then_some(collation),
@@ -1089,13 +1089,13 @@ fn prepare_subject_comparison(
 
 fn prepare_comparison(
     operator: query::ComparisonOperator, comparison: ComparisonType, left: &PhysicalExpr, right: &PhysicalExpr,
-) -> Result<PreparedComparison, LoweringError> {
+) -> Result<PreparedComparison, PlanBuildError> {
     prepare_comparison_types(operator, comparison, left.result_type(), right.result_type())
 }
 
 fn prepare_comparison_types(
     operator: query::ComparisonOperator, comparison: ComparisonType, left: &SqlType, right: &SqlType,
-) -> Result<PreparedComparison, LoweringError> {
+) -> Result<PreparedComparison, PlanBuildError> {
     match operator {
         query::ComparisonOperator::UserComparison(oid)
         | query::ComparisonOperator::NamedComparison { procedure: oid, .. }
@@ -1106,7 +1106,7 @@ fn prepare_comparison_types(
             for (index, argument) in types.iter_mut().enumerate() {
                 if *argument == SqlType::NULL {
                     *argument = routine(procedure.oid).and_then(|signature| signature.args.get(index))
-                        .ok_or(LoweringError::Unsupported)?.sql_type();
+                        .ok_or(PlanBuildError::Unsupported)?.sql_type();
                 }
             }
             let collation = match comparison {
@@ -1119,11 +1119,11 @@ fn prepare_comparison_types(
     }
 }
 
-fn resolved_type(expression: &Expr) -> Result<SqlType, LoweringError> {
+fn resolved_type(expression: &Expr) -> Result<SqlType, PlanBuildError> {
     expression
         .try_return_type()
         .cloned()
-        .ok_or(LoweringError::Unsupported)
+        .ok_or(PlanBuildError::Unsupported)
 }
 
 #[test]
@@ -1137,7 +1137,7 @@ fn postgres_concat_uses_type_output_and_stays_distinct_from_textcat() {
             let operands = types.iter().enumerate().map(|(index, ty)| {
                 Expr::Parameter(BoundParameter::Prepare { index, sql_type: Some(ty.sql_type()) })
             }).collect();
-            Lowering::new(&[]).expression(&Expr::Call {
+            PhysicalExprBuilder::new(&[]).expression(&Expr::Call {
                 sql: None,
                 function: routine(oid).unwrap().into(),
                 operands,
@@ -1169,17 +1169,34 @@ fn postgres_concat_uses_type_output_and_stays_distinct_from_textcat() {
 
         let calls = [procedure::TEXTCAT, procedure::CONCAT, procedure::TEXTCAT, procedure::CONCAT].map(|oid| compile(oid, &[Oid::TEXT, Oid::TEXT]));
         let columns = vec![sql_types::ColumnDesc::new(Oid::TEXT.sql_type(), true); calls.len()];
-        let Projection::Expressions { items, memo_slots } = super::share_projection(calls.into(), &columns).unwrap()
-        else { panic!("expected expression projection") };
-        let expressions = items.into_iter().map(|item| match item {
-            ProjectionItem::Compute { expr, .. } => expr,
-            _ => panic!("expected computed call"),
-        }).collect::<Vec<_>>();
+        let projection = super::share_projection(calls.into(), &columns).unwrap();
+        let Projection::Expressions { mut items, memo_slots, .. } = projection else {
+            panic!("expected expression projection")
+        };
+        // A join rewrite prepends a forwarded key. Computed outputs must move
+        // one slot while the shared calls retain their per-row memo slots.
+        items.insert(0, ProjectionItem::Forward(scalar::InputSlot(0)));
+        let Projection::Expressions { items, memo_slots, layout } = Projection::from_items(items, memo_slots) else {
+            panic!("expected expression projection")
+        };
+        let workspace = layout.workspace(memo_slots);
         for (value, expected) in [(text("A"), text("A")), (ScalarValue::NULL, text(""))] {
-            let results = PhysicalExpr::evaluate_projection(
-                &expressions, memo_slots, |_, _| unreachable!(), &[value, ScalarValue::NULL], context,
+            let mut results = vec![text("key"); items.len()];
+            let computed = items.iter().filter_map(|item| match item {
+                ProjectionItem::Compute { expr, .. } => Some(expr.as_ref()),
+                _ => None,
+            });
+            workspace.evaluate_projection_into(
+                computed,
+                |_, _| unreachable!(),
+                &[value, ScalarValue::NULL],
+                context,
+                |slot, value| {
+                    results[slot] = value;
+                    Ok(())
+                },
             ).unwrap();
-            assert_eq!(results, [ScalarValue::NULL, expected.clone(), ScalarValue::NULL, expected]);
+            assert_eq!(results, [text("key"), ScalarValue::NULL, expected.clone(), ScalarValue::NULL, expected]);
         }
     })
 }
@@ -1192,7 +1209,7 @@ fn array_comparisons_use_the_selected_operator_and_sql_null_rules() {
         index, sql_type: Some(oid.sql_type()),
     });
     let comparison = |oid, all| {
-        Lowering::new(&[]).expression(&Expr::Call {
+        PhysicalExprBuilder::new(&[]).expression(&Expr::Call {
             sql: None,
             function: query::Function::ArrayComparison { procedure: routine(oid).unwrap().into(), all },
             operands: Box::new([operand(0, Oid::TEXT), operand(1, Oid::TEXT_ARRAY)]),
@@ -1234,7 +1251,7 @@ fn character_typmod_distinguishes_assignment_from_explicit_cast() {
                     nullable: false,
                 };
                 let value = ScalarValue::from_bytes(&oid.sql_type(), value.as_bytes()).unwrap();
-                Lowering::new(&[]).expression(&expr).unwrap().evaluate_without_row(&[value], context)
+                PhysicalExprBuilder::new(&[]).expression(&expr).unwrap().evaluate_without_row(&[value], context)
             };
             let expected = ScalarValue::from_bytes(&oid.sql_type(), "海".as_bytes()).unwrap();
             assert_eq!(coerce("海星", Assignment), Err(scalar::Error::StringTooLong));

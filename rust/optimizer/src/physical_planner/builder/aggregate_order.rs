@@ -167,7 +167,7 @@ pub(super) fn group_prefix(
 }
 
 // An order may have moved out of the transition into the shared group
-// sort. Bind the requested keys to that sort's input before lowering
+// sort. Bind the requested keys to that sort's input before projection
 // discards the correspondence between expressions and slots.
 pub(super) fn input_order(
     agg: &Aggregate,

@@ -100,10 +100,10 @@ pub(super) fn build<C: PlanCatalog>(
     let mut columns = vec![];
     inner.append_columns(&mut columns)?;
     let output = RowLayout::new(columns);
-    let mut lower = Lowering::join(vec![slots]);
+    let mut bindings = PhysicalExprBuilder::join(vec![slots]);
     let predicates = filters
         .iter()
-        .map(|p| lower.predicate(p))
+        .map(|p| bindings.predicate(p))
         .collect::<Result<Vec<_>, _>>()?;
     let branch = |leaves: Vec<(C::Table, f32)>, conditions: &[Arc<PhysicalExpr>]| {
         let mut children = leaves
@@ -140,7 +140,7 @@ pub(super) fn build<C: PlanCatalog>(
                 reuse: InnerReuse::Scan,
                 lateral: false,
                 parent_width: 0,
-                predicates: vec![],
+                predicates: Default::default(),
             },
         })
         .collect();

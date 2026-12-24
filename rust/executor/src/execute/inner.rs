@@ -93,7 +93,7 @@ pub(super) enum Prepared<'a, S> {
 
 pub(super) fn prepare<'a, R: StatementReader>(
     inner: &'a Inner<R::Table, R::Index>,
-    parameters: &[ScalarValue],
+    inputs: Inputs<'_>,
     reader: &R,
     control: ExecContext<'a>,
     eval: EvalContext<'_>,
@@ -106,16 +106,15 @@ pub(super) fn prepare<'a, R: StatementReader>(
             if let Some((function, ordinality)) = plan.root.parameterized_function() {
                 return Ok(Prepared::Function(&plan.output, function, ordinality, memory));
             }
-            materialize(plan, parameters, reader, control, eval, memory)
+            materialize(plan, inputs, reader, control, eval, memory)
         }
     }
 }
 
-// A lateral cache miss has already bound its outer tuple. Evaluate a
-// function scan here as well, instead of returning a deferred generator.
-pub(super) fn materialize<'a, R: StatementReader>(
+// Only uncorrelated inner plans may be drained before probing starts.
+fn materialize<'a, R: StatementReader>(
     plan: &'a PhysicalPlan<R::Table, R::Index>,
-    parameters: &[ScalarValue],
+    inputs: Inputs<'_>,
     reader: &R,
     control: ExecContext<'_>,
     eval: EvalContext<'_>,
@@ -125,7 +124,7 @@ pub(super) fn materialize<'a, R: StatementReader>(
     let mut values = Vec::new();
     instantiate(
         &plan.root,
-        Inputs::new(parameters),
+        inputs.subquery(),
         reader,
         control,
         eval,
@@ -172,6 +171,9 @@ pub(super) fn right_semi_join<R: StatementReader>(
     reservation: &mut Reservation,
 ) -> Result<(std::collections::VecDeque<Vec<ScalarValue>>, bool), R::Error> {
     let PhysicalNode::Scan { table, .. } = node else { return Err(R::invalid_row()) };
+    if !reader.cacheable(table) {
+        return Ok((std::collections::VecDeque::new(), false));
+    }
     const MAX_BUILD: usize = 1024;
     let mut rows = std::collections::VecDeque::new();
     while let Some(batch) = child(NonZeroUsize::new(64).unwrap())? {
@@ -230,6 +232,7 @@ pub(super) fn exists<'a, R: StatementReader>(
         Some(None) => return Ok(ScalarValue::bigint(0)),
         _ => return Err(R::invalid_row()),
     };
+    let cache = cache.filter(|_| reader.cacheable(table));
     if let Some(cache) = cache.filter(|cache| cache.get().is_none()) {
         let mut read = control.metrics.map(|_| 0u64);
         let keys = if matches!(access, ScanAccess::Secondary { .. }) {
@@ -301,6 +304,9 @@ pub(super) fn integer_lookup<'a, R: StatementReader>(
     let mut entries: Vec<FirstEntry> = Vec::new();
     let mut reservation = memory.reserve();
     let PhysicalNode::Scan { table, .. } = node else { return Err(R::invalid_row()) };
+    if !reader.cacheable(table) {
+        let _ = cache.set(None);
+    }
     let storage = reader.prepare(table)?;
     let (mut rows, mut read) = open_probe(reader, &storage, node, control)?;
     // An empty scan must not evaluate a possibly failing outer expression.

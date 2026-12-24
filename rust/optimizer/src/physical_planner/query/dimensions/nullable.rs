@@ -92,7 +92,7 @@ fn test<T, I>(c: &JoinCondition<T, I>) -> Option<&Test> {
 fn filter<T, I>(input: Node<T, I>, predicate: Test) -> Node<T, I> {
     Node::Filter {
         input: Box::new(input),
-        predicates: vec![predicate],
+        predicates: scalar::ExpressionGroup::predicates(vec![predicate]),
     }
 }
 
@@ -239,7 +239,7 @@ pub(in super::super) fn apply<T, I>(
     }
     let derived = remap(local, &|_| Some(key))?;
     **first = filter(replace(first), local.clone());
-    c.predicates.clear();
+    c.predicates = Default::default();
     c.reuse = InnerReuse::Scan;
     probe.root = filter(replace(&mut probe.root), derived);
     *root = replace(input);

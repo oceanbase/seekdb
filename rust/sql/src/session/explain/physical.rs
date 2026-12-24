@@ -732,8 +732,8 @@ impl crate::select::PlanOrigins<BindingId, catalog::Oid> for Origins {
                 scope.retained_output = Some(plan.output.clone());
             }
             scope.merged = matches!(plan.root, PhysicalNode::MergeAppend { .. });
-            // The lowered node may move. A weak expression reference
-            // identifies its output without retaining a discarded branch.
+            // The plan may move. Record the bound projection or VALUES output
+            // so EXPLAIN can identify it without retaining a discarded branch.
             scope.marker = Derived::marker(&plan.root).map(std::sync::Arc::downgrade);
         }
     }

@@ -13,13 +13,48 @@
 // limitations under the License.
 
 //! Per-execution scalar subquery slots, shared by scoped and suspended pulls.
-use crate::projection::ProjectionExt;
 use super::*;
+use crate::plan::{ProbeScope, ScalarApplication, ScalarProbe};
+use crate::projection::ProjectionExt;
 use crate::Reservation;
-use crate::plan::{ScalarApplication, ScalarProbe};
-use std::cell::OnceCell;
+use std::cell::{OnceCell, RefCell};
+
+// An independent probe can be nested inside a correlated subtree. Reopening
+// that subtree must not repeat a volatile expression in its initplan. Probes
+// live in the plan's vectors and their addresses stay stable for this run.
+#[derive(Default)]
+pub(super) struct Constants(RefCell<std::collections::HashMap<usize, (ScalarValue, Reservation)>>);
+
+impl Constants {
+    pub(super) fn get_or_evaluate<T, I, E: From<crate::MemoryLimit>>(
+        &self,
+        probe: &ScalarProbe<T, I>,
+        memory: &MemoryBudget,
+        evaluate: impl FnOnce() -> Result<ScalarValue, E>,
+    ) -> Result<ScalarValue, E> {
+        if probe.scope != ProbeScope::Statement || matches!(probe.kind, crate::plan::ProbeKind::StartupFilter) {
+            return evaluate();
+        }
+        let key = std::ptr::from_ref(probe).addr();
+        if let Some((value, _)) = self.0.borrow().get(&key) {
+            return Ok(value.clone());
+        }
+        // Nested probes may consult this cache while evaluating the value.
+        let value = evaluate()?;
+        let mut reservation = memory.reserve();
+        reservation.grow(size_of::<ScalarValue>() + value.retained_payload_bytes())?;
+        self.0
+            .borrow_mut()
+            .insert(key, (value.clone(), reservation));
+        Ok(value)
+    }
+}
 
 pub(super) struct Cache {
+    filters: scalar::ExpressionGroup,
+    filter_workspace: scalar::ExpressionWorkspace,
+    projection_workspace: scalar::ExpressionWorkspace,
+    live_scan: bool,
     shared: Option<Vec<usize>>,
     memberships: Vec<OnceCell<Option<inner::NumericKeys>>>,
     lookups: Vec<OnceCell<Option<inner::FirstRows>>>,
@@ -32,7 +67,21 @@ pub(super) struct Cache {
 }
 
 impl Cache {
-    pub fn new<T, I>(probes: &[ScalarProbe<T, I>], memory: &MemoryBudget) -> Self {
+    pub fn start<R: StatementReader>(
+        application: &ScalarApplication<'_, R::Table, R::Index>,
+        ctx: &Context<'_, R>,
+    ) -> Result<Option<Box<Self>>, R::Error> {
+        let probes = application.probes;
+        let memory = ctx.memory;
+        let filters = scalar::ExpressionGroup::predicates(
+            scalar::bind_filter_constants(application.filters, ctx.inputs.parameters, ctx.eval)?
+                .into_owned(),
+        );
+        let live_scan = probes.iter().any(|probe| {
+            matches!(&probe.input,
+            PhysicalNode::Scan { table, .. } if !ctx.reader.cacheable(table))
+        });
+
         let build = probes.iter().enumerate().find_map(|(i, probe)| {
             let crate::plan::ProbeKind::IntegerExists {
                 outer,
@@ -48,7 +97,14 @@ impl Cache {
             Some((i, outer, inner))
         });
 
-        Self {
+        let state = Box::new(Self {
+            filter_workspace: filters.workspace(),
+            filters,
+            projection_workspace: application
+                .projection
+                .map(ProjectionExt::workspace)
+                .unwrap_or_default(),
+            live_scan,
             shared: ScalarProbe::shared_slots(probes),
             memberships: probes.iter().map(|_| OnceCell::new()).collect(),
             lookups: probes.iter().map(|_| OnceCell::new()).collect(),
@@ -58,14 +114,7 @@ impl Cache {
             joined: None,
             reservation: memory.reserve(),
             build,
-        }
-    }
-
-    pub fn startup<R: StatementReader>(
-        &self,
-        probes: &[ScalarProbe<R::Table, R::Index>],
-        ctx: &Context<'_, R>,
-    ) -> Result<bool, R::Error> {
+        });
         let Context {
             reader,
             control,
@@ -73,24 +122,23 @@ impl Cache {
             memory,
             ..
         } = *ctx;
-        let params = ctx.inputs.parameters;
         // This test reads only ancestor slots. Run it before opening the
         // local scan, with a new value for each enclosing invocation.
-        for (probe, cell) in probes.iter().zip(&self.constants) {
+        for (probe, cell) in probes.iter().zip(&state.constants) {
             if !matches!(probe.kind, crate::plan::ProbeKind::StartupFilter) {
                 continue;
             }
             control.check()?;
-            let value = evaluate_probe(probe, params, reader, control, eval, memory)?;
+            let value = evaluate_probe(probe, ctx.inputs, reader, control, eval, memory)?;
             if value.truth().map_err(scalar::Error::from)? != scalar::Truth::True {
-                return Ok(false);
+                return Ok(None);
             }
             let mut held = memory.reserve();
             held.grow(size_of::<ScalarValue>() + value.retained_payload_bytes())?;
             cell.get_or_init(|| (value, held));
         }
 
-        Ok(true)
+        Ok(Some(state))
     }
 
     pub fn pull<R: StatementReader>(
@@ -98,12 +146,15 @@ impl Cache {
         node: &PhysicalNode<R::Table, R::Index>,
         application: &ScalarApplication<'_, R::Table, R::Index>,
         ctx: &Context<'_, R>,
-        filters: &[std::sync::Arc<scalar::PhysicalExpr>],
         child: &mut Pull<'_, R::Error>,
         max: NonZeroUsize,
         rejected: &mut Option<u64>,
     ) -> Batch<R::Error> {
         let Self {
+            filters,
+            filter_workspace,
+            projection_workspace,
+            live_scan,
             shared,
             memberships,
             lookups,
@@ -147,7 +198,11 @@ impl Cache {
                     .collect()
             } else if joined.is_some() {
                 return Ok(None);
-            } else if let Some(rows) = child(request)? {
+            } else if let Some(rows) = child(if *live_scan {
+                NonZeroUsize::MIN
+            } else {
+                request
+            })? {
                 rows
             } else {
                 return Ok(None);
@@ -268,7 +323,7 @@ impl Cache {
                                 let mut complete = true;
                                 instantiate(
                                     &probes[index].input,
-                                    Inputs::new(params),
+                                    inputs.subquery(),
                                     reader,
                                     control,
                                     eval,
@@ -333,40 +388,39 @@ impl Cache {
                                 return Ok(answer);
                             }
                         }
-                        let value = evaluate_probe(
-                            &probes[index],
-                            params,
-                            reader,
-                            control,
-                            context,
-                            memory,
-                        )?;
-                        if probes[index].independent {
-                            let mut reservation = memory.reserve();
-                            reservation
-                                .grow(size_of::<ScalarValue>() + value.retained_payload_bytes())?;
-                            constants[index].get_or_init(|| (value.clone(), reservation));
+                        let probe = &probes[index];
+                        let value = evaluate_probe(probe, inputs, reader, control, context, memory)?;
+                        if probe.scope == ProbeScope::Scan {
+                            // Reopening the enclosing subtree discards this value.
+                            let mut held = memory.reserve();
+                            held.grow(size_of::<ScalarValue>() + value.retained_payload_bytes())?;
+                            constants[index].get_or_init(|| (value.clone(), held));
                         }
                         Ok(value)
                     });
                     value.as_ref().map_err(|_| Error::InvalidRow)
                 };
                 let row = (|| -> Result<_, Error> {
-                    for filter in filters.iter() {
-                        let result = filter.evaluate_with_borrowed_input(
-                            |slot, ty| Ok(get(slot.0)?.view(ty)?),
-                            params,
-                            eval,
-                        )?;
-                        if result.truth()? != scalar::Truth::True {
-                            if let Some(count) = rejected {
-                                *count += 1;
-                            }
-                            return Ok(None);
+                    if !filters.matches_with_input(
+                        |slot, ty| Ok(get(slot.0)?.view(ty)?),
+                        params,
+                        eval,
+                        filter_workspace,
+                    )? {
+                        if let Some(count) = rejected {
+                            *count += 1;
                         }
+                        return Ok(None);
                     }
                     match &projection {
-                        Some(project) => project.project_slots(get, params, eval).map(Some),
+                        Some(project) => crate::projection::project_slots(
+                            project,
+                            get,
+                            params,
+                            eval,
+                            projection_workspace,
+                        )
+                        .map(Some),
                         None => (0..left.len() + probes.len())
                             .map(|slot| get(slot).cloned())
                             .collect::<Result<Vec<_>, _>>()

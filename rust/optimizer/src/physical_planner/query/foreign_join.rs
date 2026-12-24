@@ -228,7 +228,7 @@ fn hash<T, I>(
             lateral: false,
             parent_width: 0,
             on_probes: vec![],
-            predicates: vec![],
+            predicates: Default::default(),
             output: JoinOutput::Matches,
             left_nulls: None,
         },
@@ -278,7 +278,7 @@ impl Path {
         };
         let child = Node::Filter {
             input: Box::new(scan(first.inner.table)),
-            predicates: vec![bound],
+            predicates: scalar::ExpressionGroup::predicates(vec![bound]),
         };
         let parent = *first.outer;
         let mut columns = self.columns.split_off(a.len());

@@ -184,9 +184,9 @@ pub(super) fn restrict_right<C: super::PlanCatalog>(
         &mut test,
         false,
     );
-    let mut lowering = super::Lowering::join(vec![&input.slots]);
-    let (_, test) = lowering.subquery(&rhs.slots, &[], &test)?;
-    parameters.extend(lowering.parameter_types());
+    let mut bindings = super::PhysicalExprBuilder::join(vec![&input.slots]);
+    let (_, test) = bindings.subquery(&rhs.slots, &[], &test)?;
+    parameters.extend(bindings.parameter_types());
     let mut columns = Vec::new();
     input.append_columns(&mut columns)?;
     let outer = Box::new(super::outer_node(input.source));
@@ -203,7 +203,7 @@ pub(super) fn restrict_right<C: super::PlanCatalog>(
                 on_probes: Vec::new(),
                 lateral: false,
                 parent_width: 0,
-                predicates: vec![comparison],
+                predicates: scalar::ExpressionGroup::predicates(vec![comparison]),
                 output: JoinOutput::Anti,
                 left_nulls: None,
             },
@@ -212,7 +212,7 @@ pub(super) fn restrict_right<C: super::PlanCatalog>(
         Node::SubqueryFilter {
             outer,
             inner: rhs.source,
-            predicates: Vec::new(),
+            predicates: Default::default(),
             test,
         }
     };
@@ -305,7 +305,7 @@ pub(super) fn projected<C: super::PlanCatalog>(
     outer: &mut physical_plan::PhysicalNode<C::Table, C::Index>,
     inner: &mut Input<C::Table, C::Index>,
     test: &SubqueryTest,
-    lower: &mut super::Lowering<'_>,
+    bindings: &mut super::PhysicalExprBuilder<'_>,
     merge: bool,
 ) -> Result<Option<(JoinMethod, std::sync::Arc<scalar::PhysicalExpr>)>, C::Error> {
     use physical_plan::{PhysicalNode as Node, Projection, ProjectionItem};
@@ -369,7 +369,7 @@ pub(super) fn projected<C: super::PlanCatalog>(
     let lhs = if let Some(slot) = key(left, columns, layout, &[]) {
         slot
     } else if matches!(left, Expr::Coalesce { .. }) {
-        let expr = lower.expression(left)?;
+        let expr = bindings.expression(left)?;
         if !coalesced(&expr) {
             return Ok(None);
         }
@@ -382,10 +382,7 @@ pub(super) fn projected<C: super::PlanCatalog>(
         });
         *outer = Node::Projection {
             input: Box::new(std::mem::replace(outer, Node::OneRow)),
-            expressions: Projection::Expressions {
-                items,
-                memo_slots: 0,
-            },
+            expressions: Projection::from_items(items, 0),
         };
         width += 1;
         InputSlot(width - 1)

@@ -15,7 +15,7 @@
 //! Authorized storage handles, statistics and statement settings available
 //! to the physical planner. No executor or SQL session dependency.
 
-use super::lower::LoweringError;
+use super::builder::PlanBuildError;
 use crate::Unsupported;
 use catalog_types::FulltextIndex;
 use physical_plan::{Inner, PhysicalNode};
@@ -112,7 +112,7 @@ pub struct ParallelScan {
     pub splits: Vec<i64>,
 }
 
-/// Optional lowering observer. Layout identity and the destination slot
+/// Record the origin of a projected target. Layout identity and the destination slot
 /// identify the output even when several calls share a transition.
 pub enum TargetOrigin {
     Window(Option<Vec<u8>>),
@@ -187,7 +187,7 @@ pub trait PlanCatalog {
     ) {
     }
 
-    /// Report the completed block last, after any nested generation.
+    /// Report the completed block after all its subplans.
     fn observe_root(&mut self, _replaced_aggregate: bool) {}
 
     /// A false gate can replace an entire physical join, leaving only its layout.
@@ -522,7 +522,7 @@ pub trait PlanCatalog {
     }
     type Table;
     type Index;
-    type Error: From<Unsupported> + From<LoweringError>;
+    type Error: From<Unsupported> + From<PlanBuildError>;
 
     fn function_type(&self, oid: sql_types::Oid) -> Result<sql_types::SqlType, Self::Error>;
     fn routine_support(&self, _oid: sql_types::Oid) -> Result<sql_types::Oid, Self::Error> {

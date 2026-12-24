@@ -313,7 +313,7 @@ pub(super) fn restrict_preserved<C: PlanCatalog>(
             on_probes: vec![],
             lateral: false,
             parent_width: 0,
-            predicates: vec![equality],
+            predicates: scalar::ExpressionGroup::predicates(vec![equality]),
             output: JoinOutput::Anti,
             left_nulls: None,
         },
@@ -431,7 +431,7 @@ pub(super) fn repeated_key<T, I>(
     let input = Box::new(std::mem::replace(&mut plan.root, Node::OneRow));
     plan.root = Node::Filter {
         input,
-        predicates: vec![equality],
+        predicates: scalar::ExpressionGroup::predicates(vec![equality]),
     };
     if hash {
         *test = SubqueryTest::Quantified {
@@ -449,7 +449,7 @@ pub(super) fn repeated_key<T, I>(
         on_probes: Vec::new(),
         lateral: false,
         parent_width: 0,
-        predicates: vec![join.clone()],
+        predicates: scalar::ExpressionGroup::predicates(vec![join.clone()]),
         output: JoinOutput::Semi,
         left_nulls: None,
     }))

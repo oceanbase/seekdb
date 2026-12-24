@@ -14,7 +14,7 @@
 
 //! Specialize immutable input conversions once for a scan, including empty scans.
 
-use super::{Error, EvalContext, PhysicalExpr, PhysicalExprKind as Kind, ScalarValue, Truth};
+use super::{Error, EvalContext, ExpressionGroup, PhysicalExpr, PhysicalExprKind as Kind, ScalarValue, Truth};
 use sql_types::postgres::{
     Oid,
     routines::Volatility,
@@ -128,6 +128,23 @@ pub fn bind_filter_constants<'a>(
         }
     }
     Ok(bound)
+}
+
+impl ExpressionGroup {
+    /// A startup test can consume a prefix before scan constants are evaluated.
+    /// Keep the prepared destinations when the entire predicate list is unchanged.
+    pub fn bind_constants(
+        &self,
+        skip: usize,
+        params: &[ScalarValue],
+        eval: EvalContext<'_>,
+    ) -> Result<Cow<'_, Self>, Error> {
+        let remaining = self.get(skip..).ok_or(Error::InvalidProgram)?;
+        match bind_filter_constants(remaining, params, eval)? {
+            Cow::Borrowed(_) if skip == 0 => Ok(Cow::Borrowed(self)),
+            expressions => Ok(Cow::Owned(Self::predicates(expressions.into_owned()))),
+        }
+    }
 }
 
 /// A comparison between execution constants can gate an entire input.

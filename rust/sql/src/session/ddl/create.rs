@@ -233,7 +233,7 @@ impl Session {
         }
         // A constant predicate may invoke a procedural routine. Evaluate it in
         // the maintenance session before compiling the per-row index program.
-        let program = codegen::session_expression(expr, &[]).map_err(|_| sql_error::unsupported())?;
+        let program = plan_builder::build_session_expression(expr, &[]).map_err(|_| sql_error::unsupported())?;
         let calls = super::super::functions::Calls::new(self, access);
         calls.restrict_search_path();
         let value = calls.evaluate(|eval| Ok(program.evaluate_with_context(&[], eval)?))?;

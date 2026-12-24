@@ -16,9 +16,13 @@
 //! The cache and its memory charges are local to a nested-loop invocation.
 use super::*;
 use crate::{memory::Reservation, plan::InnerReuse};
-use std::{collections::HashMap, rc::Rc};
+use std::{
+    cell::{Cell, RefCell},
+    collections::HashMap,
+    sync::Arc,
+};
 
-type Batch = (Vec<Vec<ScalarValue>>, Reservation);
+type CachedRows = (Vec<Row>, Reservation);
 
 #[derive(PartialEq, Eq, Hash)]
 enum Key {
@@ -36,7 +40,11 @@ impl Key {
         } else if let Ok(Some(n)) = value.as_i64() {
             Ok(Self::Integer(n))
         } else {
-            Ok(Self::Text(value.clone().into_bytes()?, value.stored_size(), value.is_pglz()))
+            Ok(Self::Text(
+                value.clone().into_bytes()?,
+                value.stored_size(),
+                value.is_pglz(),
+            ))
         }
     }
 
@@ -48,30 +56,40 @@ impl Key {
     }
 }
 
-pub(super) struct Cache {
+struct Cache {
     strategy: InnerReuse,
-    entries: HashMap<[Key; 2], Rc<Batch>>,
-    remaining: usize,
+    entries: RefCell<HashMap<[Key; 2], Arc<CachedRows>>>,
+    remaining: Cell<usize>,
+    stats: Cell<crate::CacheStats>,
 }
 
 impl Cache {
-    pub(super) fn new(strategy: InnerReuse, memory: &MemoryBudget) -> Self {
+    fn new(strategy: InnerReuse, memory: &MemoryBudget) -> Self {
         Self {
             strategy,
-            entries: HashMap::new(),
-            remaining: memory
-                .sort_target
-                .unwrap_or(crate::memory::DEFAULT_MEMORY_BUDGET_BYTES / 16),
+            entries: RefCell::default(),
+            remaining: Cell::new(
+                memory
+                    .sort_target
+                    .unwrap_or(crate::memory::DEFAULT_MEMORY_BUDGET_BYTES / 16),
+            ),
+            stats: Cell::default(),
         }
     }
 
-    pub(super) fn rows<E: From<Error>>(
-        &mut self,
-        outer: &[ScalarValue],
-        mut stats: Option<&mut crate::CacheStats>,
-        run: impl FnOnce() -> Result<Batch, E>,
-    ) -> Result<Rows, E> {
-        let read = |slot: scalar::InputSlot| Key::read(outer.get(slot.0).ok_or(Error::MissingInput)?);
+    fn take_stats(&self) -> crate::CacheStats {
+        self.stats.take()
+    }
+
+    fn record(&self, update: impl FnOnce(&mut crate::CacheStats)) {
+        let mut stats = self.stats.get();
+        update(&mut stats);
+        self.stats.set(stats);
+    }
+
+    fn rows(&self, outer: &[ScalarValue], memory: &MemoryBudget) -> Result<Rows, Error> {
+        let read =
+            |slot: scalar::InputSlot| Key::read(outer.get(slot.0).ok_or(Error::MissingInput)?);
         let key = match self.strategy {
             InnerReuse::Memoize { slot, .. } => {
                 // Lookup results depend on equality of the search values.
@@ -83,54 +101,303 @@ impl Cache {
                 [logical, Key::Null]
             }
             InnerReuse::MemoizeBinary { first, second } => [
-                read(first)?, second.map(read).transpose()?.unwrap_or(Key::Null)
+                read(first)?,
+                second.map(read).transpose()?.unwrap_or(Key::Null),
             ],
             InnerReuse::MemoizePair { slots: [a, b] } => [read(a)?, read(b)?],
-            _ => return run().map(Rows::consume),
+            _ => return Ok(Rows::Stream),
         };
-        if let Some(batch) = self.entries.get(&key) {
-            if let Some(stats) = stats { stats.hits += 1; }
+        if let Some(batch) = self.entries.borrow().get(&key) {
+            self.record(|stats| stats.hits += 1);
             return Ok(Rows::Shared(batch.clone(), 0));
         }
-        if let Some(stats) = &mut stats { stats.misses += 1; }
-        let (values, mut reservation) = run()?;
-        // A large result or a full cache can always fall back to a scan.
-        let overhead = std::mem::size_of::<Batch>()
-            + std::mem::size_of_val(&key)
-            + key[0].payload() + key[1].payload()
-            + 3 * std::mem::size_of::<usize>();
-        let bytes = values
-            .iter()
-            .fold(overhead, |n, row| n.saturating_add(row_bytes(row)));
-        if bytes > self.remaining || reservation.grow(overhead).is_err() {
-            if let Some(stats) = stats { stats.overflows += 1; }
-            return Ok(Rows::consume((values, reservation)));
+        self.record(|stats| stats.misses += 1);
+        let overhead = size_of::<CachedRows>()
+            + size_of_val(&key)
+            + key[0].payload()
+            + key[1].payload()
+            + 3 * size_of::<usize>();
+        let mut reservation = memory.reserve();
+        if overhead > self.remaining.get() || reservation.grow(overhead).is_err() {
+            self.record(|stats| stats.overflows += 1);
+            return Ok(Rows::Stream);
         }
-        self.remaining -= bytes;
-        let batch = Rc::new((values, reservation));
-        self.entries.insert(key, batch.clone());
-        Ok(Rows::Shared(batch, 0))
+        Ok(Rows::Filling(Box::new(Pending {
+            key,
+            rows: Vec::new(),
+            reservation,
+        })))
     }
 }
 
-pub(super) enum Rows {
-    Owned(std::vec::IntoIter<Vec<ScalarValue>>, Reservation),
-    Shared(Rc<Batch>, usize),
+// The pending entry belongs to the live probe, so stopping early or unwinding
+// an error releases every retained row without publishing an incomplete key.
+struct Pending {
+    key: [Key; 2],
+    rows: Vec<Row>,
+    reservation: Reservation,
+}
+
+enum Rows {
+    Stream,
+    Filling(Box<Pending>),
+    Shared(Arc<CachedRows>, usize),
 }
 
 impl Rows {
-    fn consume((values, reservation): Batch) -> Self {
-        Self::Owned(values.into_iter(), reservation)
+    fn next<E>(
+        &mut self,
+        cache: &Cache,
+        read: impl FnOnce() -> Result<Option<Row>, E>,
+    ) -> Result<Option<Row>, E> {
+        match self {
+            Self::Stream => return read(),
+            Self::Shared(batch, index) => {
+                let row = batch.0.get(*index).cloned();
+                *index += usize::from(row.is_some());
+                return Ok(row);
+            }
+            Self::Filling(_) => {}
+        }
+        let Self::Filling(mut entry) = std::mem::replace(self, Self::Stream) else {
+            unreachable!()
+        };
+        let next = read()?;
+        if let Some(row) = &next {
+            if entry.reservation.reserve_slot(&mut entry.rows).is_err()
+                || entry.reservation.grow(row_bytes(row)).is_err()
+                || entry.reservation.bytes() > cache.remaining.get()
+            {
+                cache.record(|stats| stats.overflows += 1);
+            } else {
+                entry.rows.push(row.clone());
+                *self = Self::Filling(entry);
+            }
+        } else {
+            let Pending {
+                key,
+                rows,
+                reservation,
+            } = *entry;
+            cache
+                .remaining
+                .set(cache.remaining.get() - reservation.bytes());
+            cache
+                .entries
+                .borrow_mut()
+                .insert(key, Arc::new((rows, reservation)));
+        }
+        Ok(next)
+    }
+}
+
+struct Probe<E> {
+    rows: Rows,
+    inner: Option<Box<PlanState<E>>>,
+    prefixed: Option<(Row, Reservation)>,
+}
+
+/// Both scoped queries and suspended portals keep a single active inner
+/// execution. Its outer tuple belongs to the nested loop until the probe ends.
+pub(super) struct Lateral<E> {
+    active: crate::nested_loop::JoinState<Probe<E>>,
+    cache: Cache,
+    tests: JoinState,
+}
+
+impl<E: Send + From<Error> + From<ReadInterruption> + From<crate::MemoryLimit> + 'static>
+    Lateral<E>
+{
+    pub(super) fn new<T, I>(
+        condition: &crate::plan::JoinCondition<T, I>,
+        control: ExecContext<'_>,
+        memory: &MemoryBudget,
+    ) -> Self {
+        Self {
+            active: crate::nested_loop::JoinState::new(memory),
+            cache: Cache::new(condition.reuse, memory),
+            tests: JoinState::new(condition, control),
+        }
     }
 
-    pub(super) fn next(&mut self) -> Option<Vec<ScalarValue>> {
-        match self {
-            Self::Owned(values, _hold) => values.next(),
-            Self::Shared(batch, index) => {
-                let row = batch.0.get(*index)?;
-                *index += 1;
-                Some(row.clone())
+    pub(super) fn pull<'a, R: StatementReader<Error = E>>(
+        &mut self,
+        node: &'a PhysicalNode<R::Table, R::Index>,
+        ctx: &Context<'_, R>,
+        child: &mut Pull<'_, E>,
+        measurements: &mut Option<state::Measurements<'a, R::Table, R::Index>>,
+    ) -> super::Batch<E> {
+        let PhysicalNode::Join {
+            inner: crate::plan::Inner::Query(plan),
+            condition,
+            ..
+        } = node
+        else {
+            return Err(R::invalid_row());
+        };
+        let Context {
+            reader,
+            inputs,
+            control,
+            eval,
+            memory,
+        } = *ctx;
+        let Self {
+            active,
+            cache,
+            tests,
+        } = self;
+        let mut samples = control.metrics.map(|_| crate::ProbeStats::default());
+        let result = active.pull_with(
+            child,
+            None,
+            samples.as_mut(),
+            |left, _| {
+                let prefixed = if condition.parent_width == 0 {
+                    None
+                } else {
+                    let parent = eval
+                        .outer
+                        .unwrap_or_default()
+                        .get(..condition.parent_width)
+                        .ok_or(Error::MissingInput)?;
+                    let bindings = [parent, left].concat();
+                    let mut held = memory.reserve();
+                    held.grow(row_bytes(&bindings))?;
+                    Some((bindings, held))
+                };
+                Ok(Probe {
+                    rows: cache.rows(left, memory)?,
+                    inner: None,
+                    prefixed,
+                })
+            },
+            |probe, left, _| {
+                control.check()?;
+                let row = probe.rows.next(cache, || {
+                    let inner = probe.inner.get_or_insert_with(|| {
+                        if let Some(samples) = measurements {
+                            samples.restart();
+                        }
+                        PlanState::start(&plan.root, memory)
+                    });
+                    let outer = probe
+                        .prefixed
+                        .as_ref()
+                        .map_or(left, |(row, _)| row.as_slice());
+                    let context = Context {
+                        inputs: inputs.subquery(),
+                        eval: EvalContext {
+                            outer: Some(outer),
+                            ..eval
+                        },
+                        reader,
+                        control,
+                        memory,
+                    };
+                    let Some(mut batch) = inner.next(
+                        &plan.root,
+                        &context,
+                        measurements,
+                        &mut None,
+                        NonZeroUsize::MIN,
+                    )?
+                    else {
+                        return Ok(None);
+                    };
+                    if batch.len() != 1 {
+                        return Err(R::invalid_row());
+                    }
+                    Ok(batch.pop())
+                })?;
+                Ok(row.map(|row| vec![row]))
+            },
+            condition.output,
+            |row| qualify(row, condition, inputs, eval, reader, control, memory, tests),
+            // The parent may report a diagnostic or stop after this match.
+            NonZeroUsize::MIN,
+        );
+        if let (Some(metrics), Some(samples)) = (control.metrics, samples) {
+            if let Some(count) = &mut tests.rejected {
+                metrics.record_filter(node, std::mem::take(count));
+            }
+            metrics.record_probes(node, samples);
+            let events = cache.take_stats();
+            if events.hits != 0 || events.misses != 0 || events.overflows != 0 {
+                metrics.record_cache(node, events);
             }
         }
+        result
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn memoize(memory: &MemoryBudget) -> Cache {
+        Cache::new(
+            InnerReuse::Memoize {
+                slot: scalar::InputSlot(0),
+                column: 1,
+            },
+            memory,
+        )
+    }
+
+    #[test]
+    fn only_eof_publishes_a_lateral_result() {
+        let memory = MemoryBudget::new(4096, None);
+        let cache = memoize(&memory);
+        let key = [ScalarValue::bigint(1)];
+        let value = || Ok::<_, Error>(Some(vec![ScalarValue::bigint(7)]));
+        let mut stopped = cache.rows(&key, &memory).unwrap();
+        assert!(stopped.next(&cache, value).unwrap().is_some());
+        drop(stopped);
+        assert!(memory.reserve().grow(4096).is_ok());
+
+        let mut failed = cache.rows(&key, &memory).unwrap();
+        assert!(failed.next(&cache, value).unwrap().is_some());
+        assert!(failed.next(&cache, || Err(Error::InvalidRow)).is_err());
+        assert!(memory.reserve().grow(4096).is_ok());
+
+        let mut complete = cache.rows(&key, &memory).unwrap();
+        assert!(complete.next(&cache, value).unwrap().is_some());
+        assert!(complete
+            .next::<Error>(&cache, || Ok(None))
+            .unwrap()
+            .is_none());
+        let mut replay = cache.rows(&key, &memory).unwrap();
+        let unexpected =
+            || -> Result<Option<Row>, Error> { panic!("reopened a complete lateral probe") };
+        let row = replay.next(&cache, unexpected).unwrap().unwrap();
+        assert_eq!(row[0].as_i64().unwrap(), Some(7));
+        assert!(replay.next(&cache, unexpected).unwrap().is_none());
+        let stats = cache.take_stats();
+        assert_eq!((stats.misses, stats.hits, stats.overflows), (3, 1, 0));
+    }
+
+    #[test]
+    fn memoize_overflow_keeps_streaming_the_same_probe() {
+        let mut memory = MemoryBudget::new(4096, None);
+        memory.sort_target = Some(512);
+        let cache = memoize(&memory);
+        let key = [ScalarValue::bigint(1)];
+        let mut rows = cache.rows(&key, &memory).unwrap();
+        let mut input = (0..32).map(|n| vec![ScalarValue::bigint(n)]);
+        for n in 0..32 {
+            let row = rows
+                .next::<Error>(&cache, || Ok(input.next()))
+                .unwrap()
+                .unwrap();
+            assert_eq!(row[0].as_i64().unwrap(), Some(n));
+        }
+        assert!(rows
+            .next::<Error>(&cache, || Ok(input.next()))
+            .unwrap()
+            .is_none());
+        assert!(memory.reserve().grow(4096).is_ok());
+        assert!(cache.entries.borrow().is_empty());
+        assert_eq!(cache.take_stats().overflows, 1);
     }
 }

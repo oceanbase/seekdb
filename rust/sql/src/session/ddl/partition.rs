@@ -287,7 +287,7 @@ impl Session {
                     }
                     let assigned = binding::assignment_expression(&lookup, value, ty)
                         .map_err(|error| diagnostic::cast(error, map, i, item))?;
-                    let program = codegen::row_expression(&assigned, &[])
+                    let program = plan_builder::build_row_expression(&assigned, &[])
                         .map_err(|_| sql_error::unsupported())?;
                     let result = program.evaluate_with_context(&[], eval)?;
                     Ok(Datum::from_value(&result)?)

@@ -172,6 +172,7 @@ impl Shape {
                 Projection::Expressions {
                     items,
                     memo_slots: 0,
+                    ..
                 },
         } = &derived.root
         else {
@@ -308,7 +309,7 @@ pub(super) fn reduce<T, I>(
             })
             .ok_or(Unsupported)?;
             super::wrap_filter(input.as_mut(), vec![check]);
-            condition.predicates.clear();
+            condition.predicates = Default::default();
         }
         return Ok(());
     }
@@ -371,7 +372,8 @@ pub(super) fn reduce<T, I>(
     condition.reuse = InnerReuse::Scan;
     let drop = |i: usize, offset: usize| Some(if i > offset { i - 1 } else { i });
     let shift = s.first + s.prefix;
-    top.predicates[0] = remap(&top.predicates[0], &|i| drop(i, shift)).ok_or(Unsupported)?;
+    let parent_test = remap(&top.predicates[0], &|i| drop(i, shift)).ok_or(Unsupported)?;
+    top.predicates = scalar::ExpressionGroup::predicates(vec![parent_test]);
     let parent = (
         s.parent.0,
         InputSlot(drop(s.parent.1 .0, s.prefix).ok_or(Unsupported)?),
@@ -379,10 +381,11 @@ pub(super) fn reduce<T, I>(
     let child = (s.child.0, InputSlot(s.child.1 .0 - 1));
     let associate = s.nullable && s.parent.1 .0 < s.prefix;
     let offset = if associate { s.first } else { 0 };
-    condition.predicates[0] = remap(&condition.predicates[0], &|i| {
+    let child_test = remap(&condition.predicates[0], &|i| {
         Some(offset + drop(i, s.prefix)?)
     })
     .ok_or(Unsupported)?;
+    condition.predicates = scalar::ExpressionGroup::predicates(vec![child_test]);
     if s.nullable {
         condition.output = JoinOutput::PreserveLeft { null_width: width };
     }
@@ -446,10 +449,7 @@ pub(super) fn reduce<T, I>(
     items.extend((shift..shift + width).map(|i| Item::Forward(InputSlot(i))));
     *root = Node::Projection {
         input: Box::new(std::mem::replace(root, Node::OneRow)),
-        expressions: Projection::Expressions {
-            items,
-            memo_slots: 0,
-        },
+        expressions: Projection::from_items(items, 0),
     };
     Ok(())
 }
@@ -524,8 +524,8 @@ pub(super) fn function_filter<T, I>(
     if !reads_outer {
         return None;
     }
-    let mut lower = super::Lowering::join(vec![base.as_slice(), result.as_slice()]);
-    let predicate = filter(&lower.predicate(test).ok()?, base.len())?;
+    let mut bindings = super::PhysicalExprBuilder::join(vec![base.as_slice(), result.as_slice()]);
+    let predicate = filter(&bindings.predicate(test).ok()?, base.len())?;
     let rebound = filter(function, base.len())?;
     rebind(function, &rebound);
     *function = rebound;
@@ -562,6 +562,7 @@ pub(super) fn sample<T, I>(root: &mut Node<T, I>, slots: &[Vec<u64>], memoize: b
             Projection::Expressions {
                 items,
                 memo_slots: 0,
+                ..
             },
     } = &mut q.root
     else {
@@ -612,9 +613,9 @@ pub(super) fn sample<T, I>(root: &mut Node<T, I>, slots: &[Vec<u64>], memoize: b
     let child = std::mem::replace(&mut **input, Node::OneRow);
     **input = Node::Filter {
         input: Box::new(child),
-        predicates: vec![test],
+        predicates: scalar::ExpressionGroup::predicates(vec![test]),
     };
-    condition.predicates.clear();
+    condition.predicates = Default::default();
     if memoize {
         condition.reuse = InnerReuse::MemoizeBinary {
             first: key,
@@ -655,7 +656,7 @@ pub(super) fn group_forward<T, I>(
     let Node::Filter { input, predicates } = input.as_mut() else {
         return None;
     };
-    let [test] = predicates.as_mut_slice() else {
+    let [test] = predicates.as_slice() else {
         return None;
     };
     let Kind::IsNotNull(cast) = test.kind() else {
@@ -702,7 +703,7 @@ pub(super) fn group_forward<T, I>(
         return None;
     }
     let check = remap(test, &|i| (i == width).then_some(slot.0))?;
-    *test = check;
+    *predicates = scalar::ExpressionGroup::predicates(vec![check]);
     *group = *slot;
     if use_hash {
         if let Node::Join {
@@ -795,7 +796,7 @@ pub(super) fn scan_equality<T, I>(node: &mut Node<T, I>, slots: &[Vec<u64>]) -> 
         Some(slot.0)
     })?;
     super::wrap_filter(input.as_mut(), vec![check]);
-    condition.predicates.clear();
+    condition.predicates = Default::default();
     Some(())
 }
 

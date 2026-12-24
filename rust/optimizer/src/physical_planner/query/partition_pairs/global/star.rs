@@ -177,17 +177,17 @@ impl Path {
             .into_iter()
             .map(|(id, _, _, t)| (id, t))
             .collect::<BTreeMap<_, _>>();
-        let mut lower = Lowering::join(vec![a]);
+        let mut bindings = PhysicalExprBuilder::join(vec![a]);
         let filters = self
             .filters
             .iter()
-            .map(|p| lower.predicate(p))
+            .map(|p| bindings.predicate(p))
             .collect::<Result<Vec<_>, _>>()?;
-        let mut lower = Lowering::join(vec![a, b, c]);
+        let mut bindings = PhysicalExprBuilder::join(vec![a, b, c]);
         let post = self
             .post
             .iter()
-            .map(|p| lower.predicate(p))
+            .map(|p| bindings.predicate(p))
             .collect::<Result<Vec<_>, _>>()?;
         let mut children = vec![];
         for (id, driver, n, third) in last {
@@ -208,7 +208,7 @@ impl Path {
                 let layout = &self.layouts[side];
                 let keys = &fields[side];
                 spaces[side + 1] = &slots[side + 1];
-                let mut lower = Lowering::join(spaces.clone());
+                let mut bindings = PhysicalExprBuilder::join(spaces.clone());
                 let mut predicates = vec![];
                 let mut method = JoinMethod::HashPairs {
                     keys: keys.clone(),
@@ -223,7 +223,7 @@ impl Path {
                     if count <= 1. && !self.inner {
                         predicates = self.tests[side]
                             .iter()
-                            .map(|p| lower.predicate(p))
+                            .map(|p| bindings.predicate(p))
                             .collect::<Result<Vec<_>, _>>()?;
                         method = JoinMethod::NestedLoop { probe: None };
                     } else if catalog.index_scans_enabled()
@@ -261,7 +261,7 @@ impl Path {
                             }
                         },
                         left_nulls: (self.full && side == 1).then_some(width),
-                        predicates,
+                        predicates: scalar::ExpressionGroup::predicates(predicates),
                         lateral,
                         parent_width: 0,
                         on_probes: vec![],
@@ -278,16 +278,13 @@ impl Path {
                     .collect();
                 plan = Node::Projection {
                     input: Box::new(plan),
-                    expressions: Projection::Expressions {
-                        items,
-                        memo_slots: 0,
-                    },
+                    expressions: Projection::from_items(items, 0),
                 };
             }
             if !post.is_empty() {
                 plan = Node::Filter {
                     input: Box::new(plan),
-                    predicates: post.clone(),
+                    predicates: scalar::ExpressionGroup::predicates(post.clone()),
                 };
             }
             children.push(plan);

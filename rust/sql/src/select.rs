@@ -282,9 +282,9 @@ impl<T, I> CompiledQuery<T, I> {
             if row.len() != columns.len() {
                 return Err(sql_error::invalid_row());
             }
-            rows.push(row.into_iter().zip(&columns).map(|(value, column)| {
+            rows.push(scalar::ExpressionGroup::values(row.into_iter().zip(&columns).map(|(value, column)| {
                 scalar::PhysicalExpr::constant(value, column.descriptor.sql_type.clone())
-            }).collect());
+            }).collect()));
         }
         let output = sql_types::RowLayout::new(columns.iter().map(|c| c.descriptor.clone()).collect());
         Ok(Self {
@@ -1073,9 +1073,9 @@ pub(crate) struct PlannedRead<'sql, T, I> {
 
 impl<T, I> PlannedRead<'_, T, I> {
     pub(crate) fn generate(self) -> error::Result<CompiledQuery<T, I>> {
-        let mut plan = make_plan(codegen::generate(self.optimized)?);
+        let mut plan = make_plan(plan_builder::build_query(self.optimized)?);
         plan.retained_ctes = self.init_plans.map(|plans| plans.into_iter()
-            .map(|(slot, init)| (slot, codegen::generate_init(init))).collect());
+            .map(|(slot, init)| (slot, plan_builder::build_init(init))).collect());
         plan.scalar_safety = self.scalar_safety;
         plan.requires_transaction = self.requires_transaction;
         plan.locks_rows = self.locks_rows;
@@ -1167,7 +1167,7 @@ pub(crate) fn optimize_with_origins<'sql, C: ReadCatalog>(
     observe(&bound)?;
     presence::guard(&mut bound, &tables);
     let reject = query_optimizer::constant_gate(&bound, matches!(scans, ScanParameters::Execute(_)))?;
-    if let Some(gate) = &reject {
+    if let Some(gate) = reject.as_ref().and_then(|predicates| predicates.first()) {
         if let Some(observer) = &mut origins_observer {
             observer.rejected(gate, &bound, resolver);
         }
@@ -1344,7 +1344,7 @@ impl<C: ReadCatalog> PlanCatalog for StorageCatalog<'_, '_, C> {
             let callback = self.resolver.aggregate_callback(oid)?;
             let expr = binding::aggregate_callback(&binder, callback, types)?;
             let ids = (1..=types.len() as u64).collect::<Vec<_>>();
-            Ok(codegen::session_expression(&expr, &ids)?)
+            Ok(plan_builder::build_session_expression(&expr, &ids)?)
         };
         let mut args = vec![state.clone()];
         args.extend_from_slice(inputs);
@@ -1362,7 +1362,7 @@ impl<C: ReadCatalog> PlanCatalog for StorageCatalog<'_, '_, C> {
                 Some(s) if state.oid() == Oid::RECORD_ARRAY => scalar::record::anonymous_array_input(&s)?,
                 Some(s) if state.record_element().is_some() || state.is_composite() => {
                     let expr = binding::aggregate_seed(&binder, s, state)?;
-                    codegen::row_expression(&expr, &[])?.evaluate(&[])?
+                    plan_builder::build_row_expression(&expr, &[])?.evaluate(&[])?
                 }
                 Some(s) => crate::postgres_input(s, state.oid(), -1)?,
                 None => values::ScalarValue::NULL,
@@ -1771,8 +1771,8 @@ impl<C: ReadCatalog> PlanCatalog for StorageCatalog<'_, '_, C> {
     }
 }
 
-fn make_plan<T, I>(lowered: codegen::LoweredQuery<T, I>) -> CompiledQuery<T, I> {
-    let codegen::LoweredQuery { plan, parameter_types, columns, origins } = lowered;
+fn make_plan<T, I>(built: plan_builder::BuiltQuery<T, I>) -> CompiledQuery<T, I> {
+    let plan_builder::BuiltQuery { plan, parameter_types, columns, origins } = built;
     let columns = columns.into_iter().map(|column| {
         let empty = ColumnOrigin::default();
         let ColumnOrigin { schema, alias, table, row_key, .. } =

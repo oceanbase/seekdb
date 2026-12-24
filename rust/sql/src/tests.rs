@@ -33,6 +33,7 @@ use sql_types::{SqlType, postgres::builtins::procedure};
 use crate::{parse_statement, ReadCatalog, ReadTable, StackBounds, Statement,
     TableReference};
 
+mod execution;
 mod function_calls;
 
 impl crate::CompiledQuery<(), ()> {
@@ -919,6 +920,7 @@ fn a_failed_projection_emits_only_warnings_from_reached_input_rows() {
     let binary = Oid::BYTEA.sql_type();
     let rows = [0xff, 0xfe]
         .map(|b| vec![PhysicalExpr::constant(ScalarValue::binary(vec![b].into()), binary.clone())])
+        .map(scalar::ExpressionGroup::values)
         .into();
     let convert = PhysicalExpr::try_new(Kind::ConvertCharset {
         input: PhysicalExpr::input(InputSlot(0), binary),

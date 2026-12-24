@@ -15,7 +15,7 @@
 //! Drive a covering tuple lookup from independent, one-row aggregates.
 //! A key can depend on both results. Their mutual equality is still a
 //! join filter, even when an equivalent term is also an index bound.
-use super::super::{LogicalPlan, Lowering, PlanCatalog, ProjectionSpec};
+use super::super::{LogicalPlan, PhysicalExprBuilder, PlanCatalog, ProjectionSpec};
 use super::*;
 use physical_plan::{IndexSearch, ScanAccess};
 use query::{ColumnRef, Comparison, Expr, JoinKind};
@@ -132,7 +132,7 @@ impl Lookup {
             return None;
         }
         let width = table.len();
-        let mut lower = Lowering::join(vec![table, first, second]);
+        let mut bindings = PhysicalExprBuilder::join(vec![table, first, second]);
         let local = |slot: usize| slot.checked_sub(width).filter(|i| *i < 2);
         let mut path = Self {
             ids: vec![],
@@ -140,7 +140,7 @@ impl Lookup {
             checks: vec![],
         };
         for test in &spec.filter {
-            let expr = lower.predicate(test).ok()?;
+            let expr = bindings.predicate(test).ok()?;
             let (Comparison::Eq, a, b) = product::operands(&expr)? else {
                 return None;
             };
@@ -167,7 +167,7 @@ impl Lookup {
             path.ids.push(id);
             path.keys.push(remap(value, &local)?);
         }
-        if path.checks.is_empty() || path.keys.len() < 2 || !lower.parameter_types().is_empty() {
+        if path.checks.is_empty() || path.keys.len() < 2 || !bindings.parameter_types().is_empty() {
             return None;
         }
         for target in &spec.projection {
@@ -245,10 +245,7 @@ pub(in super::super) fn apply<C: PlanCatalog>(
         input: Box::new(Node::BindOuter {
             input: Box::new(second.root),
         }),
-        expressions: Projection::Expressions {
-            items,
-            memo_slots: 0,
-        },
+        expressions: Projection::from_items(items, 0),
     };
     let index = Node::Scan {
         table,
@@ -266,7 +263,7 @@ pub(in super::super) fn apply<C: PlanCatalog>(
     let Node::Join { condition, .. } = &mut lookup else {
         unreachable!()
     };
-    condition.predicates = path.checks;
+    condition.predicates = scalar::ExpressionGroup::predicates(path.checks);
     let result = seek::dependent(first.root, lookup, driver);
     // Drop the duplicate parent prefix and the temporary key expressions.
     let items = (start..start + n)
@@ -275,10 +272,7 @@ pub(in super::super) fn apply<C: PlanCatalog>(
         .collect();
     *node = Node::Projection {
         input: Box::new(result),
-        expressions: Projection::Expressions {
-            items,
-            memo_slots: 0,
-        },
+        expressions: Projection::from_items(items, 0),
     };
     spec.filter.clear();
     Ok(())

@@ -1014,3 +1014,190 @@ fn character_count_checks_cancellation_after_retrieving_the_operand() {
         assert_eq!(result, Err(Error::Interrupted(ExecutionInterruption::Cancelled)));
     })
 }
+
+#[test]
+fn values_reuse_nested_argument_slots_without_reusing_values() {
+    // One row has two binary calls. A second row has just a unary call at site zero.
+    let expressions = prepare_expressions([
+        Node::Parameter { slot: 0 },
+        Node::Parameter { slot: 1 },
+        signed(10),
+        test_call(procedure::INT8DIV, [2, 1]),
+        test_call(procedure::INT8PL, [0, 3]),
+        test_call(procedure::ABS_INT8, [0]),
+    ], [BIGINT; 6]).unwrap();
+    let expressions = [
+        ExpressionGroup::values(vec![expressions[4].clone()]),
+        ExpressionGroup::values(vec![expressions[5].clone()]),
+    ];
+    let workspace = ExpressionWorkspace::for_groups(expressions.iter());
+    with_test_context(|context| {
+        let evaluate = |group: usize, first, divisor| {
+            expressions[group].evaluate_values(&[first, ScalarValue::bigint(divisor)], context, &workspace)
+        };
+        assert_eq!(evaluate(0, ScalarValue::bigint(8), 2), Ok(vec![ScalarValue::bigint(13)]));
+        assert_eq!(evaluate(0, ScalarValue::NULL, 2), Ok(vec![ScalarValue::NULL]));
+        // Strict calls still evaluate later arguments after a NULL first argument.
+        assert_eq!(evaluate(0, ScalarValue::NULL, 0), Err(Error::DivisionByZero));
+        assert_eq!(evaluate(1, ScalarValue::bigint(-6), 0), Ok(vec![ScalarValue::bigint(6)]));
+        assert_eq!(evaluate(0, ScalarValue::bigint(1), 5), Ok(vec![ScalarValue::bigint(3)]));
+    });
+}
+
+#[test]
+fn bound_predicates_keep_three_valued_short_circuiting() {
+    let expressions = prepare_expressions([
+        Node::Input(InputSlot(0)),
+        signed(1),
+        Node::Parameter { slot: 0 },
+        test_call(procedure::INT8DIV, [1, 2]),
+        Node::NativeCompare(Comparison::Eq, None, 3, 1),
+        Node::Or(vec![0, 4]),
+    ], [BOOLEAN, BIGINT, BIGINT, BIGINT, BOOLEAN, BOOLEAN]).unwrap();
+    let predicates = ExpressionGroup::predicates(vec![expressions[5].clone()]);
+    let workspace = predicates.workspace();
+    with_test_context(|context| {
+        let evaluate = |flag, divisor| {
+            predicates.matches(&[flag], &[ScalarValue::bigint(divisor)], context, &workspace)
+        };
+        assert_eq!(evaluate(ScalarValue::boolean(true), 0), Ok(true));
+        assert_eq!(evaluate(ScalarValue::NULL, 0), Err(Error::DivisionByZero));
+        assert_eq!(evaluate(ScalarValue::NULL, 1), Ok(true));
+        assert_eq!(evaluate(ScalarValue::NULL, 2), Ok(false));
+    });
+}
+
+#[test]
+fn only_explicit_memo_slots_share_a_result_and_only_for_one_row() {
+    use std::cell::Cell;
+
+    let addition = test_call(procedure::INT8PL, [
+        PhysicalExpr::input(InputSlot(0), BIGINT),
+        PhysicalExpr::constant(ScalarValue::bigint(1), BIGINT),
+    ]);
+    let plain = PhysicalExpr::try_new(addition.clone(), BIGINT).unwrap();
+    let shared = PhysicalExpr::with_projection_slot(addition, BIGINT, Some(0)).unwrap();
+    let mut layout = WorkspaceLayout::default();
+    let expressions = [shared.clone(), shared, plain.clone(), plain]
+        .into_iter()
+        .enumerate()
+        .map(|(column, expression)| layout.bind_output(expression, column))
+        .collect::<Vec<_>>();
+    let workspace = layout.workspace(1);
+    with_test_context(|context| {
+        for (input, fail) in [(Some(1), true), (Some(4), false), (None, false), (Some(9), false)] {
+            let source = input.map_or(ScalarValue::NULL, ScalarValue::bigint);
+            let reads = Cell::new(0);
+            let mut output = Vec::new();
+            let result = workspace.evaluate_projection_into(
+                expressions.iter().map(AsRef::as_ref),
+                |_, declaration| {
+                    reads.set(reads.get() + 1);
+                    Ok(source.view(declaration)?)
+                },
+                &[],
+                context,
+                |column, value| {
+                    if fail { return Err(Error::InvalidRow); }
+                    assert_eq!(column, output.len());
+                    output.push(value);
+                    Ok(())
+                },
+            );
+            if fail {
+                assert_eq!(result, Err(Error::InvalidRow));
+                assert_eq!(reads.get(), 1);
+            } else {
+                result.unwrap();
+                let expected = input.map_or(ScalarValue::NULL, |value| ScalarValue::bigint(value + 1));
+                assert_eq!(output, vec![expected; 4]);
+                // A computed NULL must be reused too. Merely sharing an Arc is insufficient.
+                assert_eq!(reads.get(), 3);
+            }
+        }
+    });
+}
+
+#[test]
+fn bound_case_selects_one_argument_and_sql_calls_keep_their_own_inputs() {
+    let expressions = prepare_expressions([
+        Node::Parameter { slot: 0 },
+        Node::Parameter { slot: 1 },
+        signed(6),
+        test_call(procedure::INT8DIV, [2, 1]),
+        Node::Case {
+            selector: None,
+            arms: vec![(0, 2)],
+            otherwise: Some(3),
+            text_type: None,
+        },
+        Node::SqlCall {
+            function: Oid::INVALID,
+            plpgsql: false,
+            arguments: vec![4],
+            body: PhysicalExpr::input(InputSlot(0), BIGINT),
+            returns_set: false,
+            strict: true,
+            assertions: vec![],
+            notices: vec![],
+        },
+        test_call(procedure::INT8PL, [2, 5]),
+    ], [BOOLEAN, BIGINT, BIGINT, BIGINT, BIGINT, BIGINT, BIGINT]).unwrap();
+    let group = ExpressionGroup::values(vec![expressions[6].clone()]);
+    let workspace = group.workspace();
+    with_test_context(|context| {
+        let run = |flag, divisor| group.evaluate_values(&[flag, divisor], context, &workspace);
+        assert_eq!(run(ScalarValue::boolean(true), ScalarValue::bigint(0)), Ok(vec![ScalarValue::bigint(12)]));
+        assert_eq!(run(ScalarValue::NULL, ScalarValue::bigint(0)), Err(Error::DivisionByZero));
+        assert_eq!(run(ScalarValue::boolean(false), ScalarValue::NULL), Ok(vec![ScalarValue::NULL]));
+        assert_eq!(run(ScalarValue::NULL, ScalarValue::bigint(2)), Ok(vec![ScalarValue::bigint(9)]));
+    });
+}
+
+#[test]
+fn bitmap_rejection_index_is_relative_to_the_remaining_predicates() {
+    let predicates = ExpressionGroup::predicates(vec![
+        PhysicalExpr::constant(ScalarValue::boolean(true), BOOLEAN),
+        PhysicalExpr::input(InputSlot(0), BOOLEAN),
+        PhysicalExpr::input(InputSlot(1), BOOLEAN),
+        PhysicalExpr::input(InputSlot(2), BOOLEAN),
+    ]);
+    with_test_context(|context| {
+        assert!(matches!(predicates.bind_constants(0, &[], context), Ok(std::borrow::Cow::Borrowed(_))));
+        let remaining = predicates.bind_constants(1, &[], context).unwrap();
+        let mut rejected = Vec::new();
+        let result = remaining.matches_observed(
+            &[ScalarValue::boolean(true), ScalarValue::NULL],
+            &[],
+            context,
+            &remaining.workspace(),
+            |position| rejected.push(position),
+        );
+        assert_eq!(result, Ok(false));
+        assert_eq!(rejected, [1]);
+    });
+}
+
+#[test]
+fn bound_projection_preserves_record_array_layouts() {
+    let array = ScalarValue::record_array(br#"{"(42)"}"#.as_slice().into(), vec![INTEGER]);
+    let group = ExpressionGroup::values(vec![
+        PhysicalExpr::input(InputSlot(0), Oid::RECORD_ARRAY.sql_type()),
+    ]);
+    with_test_context(|context| {
+        let mut written = 0;
+        group.workspace().evaluate_projection_with_values_into(
+            group.iter().map(AsRef::as_ref),
+            |_| Ok(&array),
+            &[],
+            context,
+            |column, value| {
+                assert_eq!(column, 0);
+                assert_eq!(value.record_array_types(), array.record_array_types());
+                written += 1;
+                Ok(())
+            },
+        ).unwrap();
+        assert_eq!(written, 1);
+    });
+}

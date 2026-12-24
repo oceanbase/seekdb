@@ -565,7 +565,7 @@ impl Returning {
                 if !images.is_empty() {
                     guard_records(&mut expression, 0, &|relation| Some(image_flag(presence(relation)?)));
                 }
-                expressions.push(codegen::session_expression(&expression, &slots)?);
+                expressions.push(plan_builder::build_session_expression(&expression, &slots)?);
             }
             Ok(())
         })?;
@@ -1220,9 +1220,12 @@ impl WritePlan {
         // Drain the join against its statement snapshot before
         // modifying any family member, including self joins.
         let mut execute = |context: ExecContext<'_>| source.execute(parameters, access, context, eval, |mut batches| {
-            while let Some(batch) = batches.next_batch(std::num::NonZeroUsize::new(64).unwrap())? {
+            let mut batch = executor::RowBatch::new(std::num::NonZeroUsize::new(64).unwrap());
+            loop {
+                batches.read_into(&mut batch)?;
+                if batch.is_empty() { break; }
                 if let Some(input) = observation { input.admit(batch.len()); }
-                for row in batch {
+                for row in batch.drain() {
                     let (oid, fields) = crate::write::split_routed_input(&row)?;
                     if merging || seen.insert((oid, row_store::not_distinct_key(&fields[..self.key_width])?)) {
                         routed.entry(oid).or_default().push(fields.to_vec());
@@ -1261,10 +1264,10 @@ impl WritePlan {
                 Target::Table(table) => table,
             };
             if let Some(conflict) = &self.conflict {
-                let executor::plan::write::WriteOperation::Insert { rows, .. } = &self.target.operation else {
+                let executor::plan::write::WriteOperation::Insert { rows, layout, .. } = &self.target.operation else {
                     return Err(sql_error::unsupported());
                 };
-                return executor::execute_insert(rows, parameters, &mut self.target.statement_rows(writer, eval, control), table, eval, control,
+                return executor::execute_insert(rows, &layout.workspace(0), parameters, &mut self.target.statement_rows(writer, eval, control), table, eval, control,
                     |writer, row| conflict.apply(access, writer, table, row, external, eval, control,
                         |phase| input.demand.map(|f| f(phase, pending, after)).transpose()));
             }
@@ -1323,9 +1326,12 @@ impl WritePlan {
             }
         };
         let mut read = |control: ExecContext<'_>| source.execute(parameters, access, control, eval, |mut batches| {
-            while let Some(batch) = batches.next_batch(std::num::NonZeroUsize::new(64).unwrap())? {
+            let mut batch = executor::RowBatch::new(std::num::NonZeroUsize::new(64).unwrap());
+            loop {
+                batches.read_into(&mut batch)?;
+                if batch.is_empty() { break; }
                 if let Some(input) = observation { input.admit(batch.len()); }
-                for row in batch {
+                for row in batch.drain() {
                     if self.key_width > 0 {
                         if merge.is_some() || seen.insert((source_oid(&row)?, row_store::not_distinct_key(&row[..self.key_width])?)) {
                             pending.push(row);

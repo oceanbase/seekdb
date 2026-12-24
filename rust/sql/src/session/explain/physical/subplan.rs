@@ -84,7 +84,7 @@ impl Name {
         };
         *number += 1;
         Self {
-            init: probe.independent,
+            init: probe.fixed_for_scan(),
             kind,
             number: *number,
         }

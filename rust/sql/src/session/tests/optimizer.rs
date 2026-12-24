@@ -118,3 +118,49 @@ fn join_search_preserves_on_bindings_and_outer_nulls() {
         );
     });
 }
+
+#[test]
+fn reordered_slots_retain_residuals_and_output_identity() {
+    with_tables(|s| {
+        query(s, "CREATE TABLE shipments(id INT PRIMARY KEY, item INT)").unwrap();
+        query(s, "INSERT INTO shipments VALUES (11,5),(12,2)").unwrap();
+        let sql = "SELECT o.id AS order_id, b.region, s.id AS shipment_id
+                   FROM orders o JOIN buyers b ON o.buyer=b.id
+                   JOIN shipments s ON o.id=s.item AND 10+1=s.id
+                   WHERE b.region=9 ORDER BY o.region";
+        let mut origins = Vec::new();
+        s.query(sql.as_bytes(), None, false, |columns, _, _| {
+            assert_eq!(columns[0].table, b"o");
+            assert_eq!(columns[0].name, b"order_id");
+            assert_eq!(columns[0].original_name, b"id");
+            assert_eq!(columns[2].table, b"s");
+            assert_eq!(columns[2].name, b"shipment_id");
+            assert_eq!(columns[2].original_name, b"id");
+            origins = columns
+                .iter()
+                .map(|c| (c.original_table.clone(), c.primary_key))
+                .collect();
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!(
+            origins,
+            [
+                (b"orders".to_vec(), true),
+                (b"buyers".to_vec(), false),
+                (b"shipments".to_vec(), true)
+            ]
+        );
+        assert_eq!(
+            query(s, sql).unwrap(),
+            [vec![
+                ScalarValue::integer(5),
+                ScalarValue::integer(9),
+                ScalarValue::integer(11)
+            ]]
+        );
+        assert!(query(s, &sql.replace("b.region=9", "b.region=8"))
+            .unwrap()
+            .is_empty());
+    });
+}

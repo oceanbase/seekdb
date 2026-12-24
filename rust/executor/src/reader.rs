@@ -472,6 +472,12 @@ pub trait ScanReader: ReadTypes {
         Err(scalar::Error::MissingInput.into())
     }
     fn prepare(&self, table: &Self::Table) -> Result<Self::Storage, Self::Error>;
+    /// Check access even when a zero demand prevents opening a cursor.
+    fn validate(&self, table: &Self::Table) -> Result<(), Self::Error> {
+        self.prepare(table).map(drop)
+    }
+    /// Live inputs must be read anew when the inner side is rescanned.
+    fn cacheable(&self, _table: &Self::Table) -> bool { true }
     fn prepare_selected(&self, table: &Self::Table, _slots: &[usize]) -> Result<Self::Storage, Self::Error> {
         self.prepare(table)
     }
@@ -562,9 +568,9 @@ pub trait PartitionedReader: IndexReader {
 }
 
 /// The SQL dispatcher can instantiate any access path supported by a plan.
-pub trait StatementReader: IndexReader<Error: Send, Table: Sync, Index: Sync> + AnnReader + FulltextReader + PartitionedReader {}
+pub trait StatementReader: crate::ResumableReader<Error: Send + 'static, Table: Sync, Index: Sync> + AnnReader + FulltextReader + PartitionedReader {}
 
 impl<R> StatementReader for R
 where
-    R: IndexReader<Error: Send, Table: Sync, Index: Sync> + AnnReader + FulltextReader + PartitionedReader,
+    R: crate::ResumableReader<Error: Send + 'static, Table: Sync, Index: Sync> + AnnReader + FulltextReader + PartitionedReader,
 {}

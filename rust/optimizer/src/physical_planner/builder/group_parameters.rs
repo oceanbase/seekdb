@@ -16,7 +16,7 @@
 //! representative input row. Make their group keys and outer aggregates
 //! explicit prefix slots of that row before compiling the inner scan.
 
-use super::{visit_group_inputs, LoweringError, ProjectionSpec};
+use super::{visit_group_inputs, PlanBuildError, ProjectionSpec};
 use crate::ScalarProbe;
 use query::{ColumnIdentity, ColumnRef, Expr, OutputOrdinal, RelationIndex, Var};
 
@@ -28,19 +28,19 @@ fn localize(expr: &mut Expr) {
     }
 }
 
-fn rebind(expr: &mut Expr, keys: &[Expr], params: &mut Vec<Expr>) -> Result<(), LoweringError> {
+fn rebind(expr: &mut Expr, keys: &[Expr], params: &mut Vec<Expr>) -> Result<(), PlanBuildError> {
     if !expr.references_outer() {
         return Ok(());
     }
     if expr.references_beyond(1) {
-        return Err(LoweringError::Unsupported);
+        return Err(PlanBuildError::Unsupported);
     }
     let mut candidate = expr.clone();
     localize(&mut candidate);
     if !expr.references_local_input()
         && (matches!(expr, Expr::Aggregate(_)) || keys.contains(&candidate))
     {
-        let ty = candidate.sql_type().ok_or(LoweringError::Unsupported)?;
+        let ty = candidate.sql_type().ok_or(PlanBuildError::Unsupported)?;
         let column_type = sql_types::ColumnDesc::new(ty, candidate.nullable());
         let width = candidate.width();
         let slot = params
@@ -66,7 +66,7 @@ fn rebind(expr: &mut Expr, keys: &[Expr], params: &mut Vec<Expr>) -> Result<(), 
         expr,
         Expr::OuterColumn { .. } | Expr::OuterOutput { .. } | Expr::Aggregate(_)
     ) {
-        return Err(LoweringError::Unsupported);
+        return Err(PlanBuildError::Unsupported);
     }
     expr.try_for_each_child_mut(|e| rebind(e, keys, params))
 }
@@ -90,7 +90,7 @@ impl ProjectionSpec<'_> {
     pub(crate) fn bind_group_parameters(
         &mut self,
         probes: &mut [(usize, ScalarProbe<'_>)],
-    ) -> Result<Option<usize>, LoweringError> {
+    ) -> Result<Option<usize>, PlanBuildError> {
         let mut ids = self.group_probe_ids()?;
         // An aggregate can be the only reference to the parent group,
         // inside the scalar query that will consume its result.
@@ -130,7 +130,7 @@ impl ProjectionSpec<'_> {
                     .iter()
                     .any(|t| t.expression.contains_window())
             {
-                return Err(LoweringError::Unsupported);
+                return Err(PlanBuildError::Unsupported);
             }
             for predicate in &mut row.predicates {
                 predicate

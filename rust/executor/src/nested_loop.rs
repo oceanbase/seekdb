@@ -57,20 +57,39 @@ impl<S> JoinState<S> {
         &mut self,
         outer: &mut Pull<'_, E>,
         slot: Option<InputSlot>,
-        mut stats: Option<&mut crate::ProbeStats>,
-        mut probe: impl FnMut(&[ScalarValue], Option<&ScalarValue>) -> Result<S, E>,
+        stats: Option<&mut crate::ProbeStats>,
+        probe: impl FnMut(&[ScalarValue], Option<&ScalarValue>) -> Result<S, E>,
         output: JoinOutput,
-        mut accept: impl FnMut(&[ScalarValue]) -> Result<bool, E>,
+        accept: impl FnMut(&[ScalarValue]) -> Result<bool, E>,
         max: NonZeroUsize,
     ) -> crate::execute::Batch<E>
     where
         S: BatchSource<Row = Vec<ScalarValue>, Error = E>,
         E: From<Error> + From<MemoryLimit>,
     {
+        self.pull_with(outer, slot, stats, probe, |source, _, max| source.next_batch(max), output, accept, max)
+    }
+
+    // A suspended lateral probe retains its position and borrows the reader
+    // and outer tuple only for the duration of each pull.
+    pub(super) fn pull_with<E>(
+        &mut self,
+        outer: &mut Pull<'_, E>,
+        slot: Option<InputSlot>,
+        mut stats: Option<&mut crate::ProbeStats>,
+        mut probe: impl FnMut(&[ScalarValue], Option<&ScalarValue>) -> Result<S, E>,
+        mut advance: impl FnMut(&mut S, &[ScalarValue], NonZeroUsize) -> crate::execute::Batch<E>,
+        output: JoinOutput,
+        mut accept: impl FnMut(&[ScalarValue]) -> Result<bool, E>,
+        max: NonZeroUsize,
+    ) -> crate::execute::Batch<E>
+    where
+        E: From<Error> + From<MemoryLimit>,
+    {
         let Self { inner, unmatched, held, reservation } = self;
         loop {
             if let Some(source) = inner {
-                if let Some(rows) = source.next_batch(max)? {
+                if let Some(rows) = advance(source, held, max)? {
                     if let Some(sample) = &mut stats { sample.rows += rows.len() as u64; }
                     let mut accepted = Vec::new();
                     for right in rows {

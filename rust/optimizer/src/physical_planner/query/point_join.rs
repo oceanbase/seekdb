@@ -375,10 +375,10 @@ impl Chain {
             } else {
                 Node::Filter {
                     input: Box::new(outer_node(Inner::Table(table))),
-                    predicates: vec![comparison(
+                    predicates: scalar::ExpressionGroup::predicates(vec![comparison(
                         key,
                         PhysicalExpr::constant(bound, Oid::INT4.sql_type()),
-                    )?],
+                    )?]),
                 }
             };
             let current = InputSlot(width + key.0);
@@ -403,7 +403,7 @@ impl Chain {
                     })),
                     method: JoinMethod::NestedLoop { probe: None },
                     condition: JoinCondition {
-                        predicates,
+                        predicates: scalar::ExpressionGroup::predicates(predicates),
                         output: if self.kind == JoinKind::Inner {
                             JoinOutput::Matches
                         } else {
@@ -439,10 +439,10 @@ impl Chain {
                     inner: first,
                 },
                 condition: JoinCondition {
-                    predicates: vec![comparison(
+                    predicates: scalar::ExpressionGroup::predicates(vec![comparison(
                         key,
                         PhysicalExpr::input(rhs, Oid::INT4.sql_type()),
-                    )?],
+                    )?]),
                     output: JoinOutput::PreserveLeft { null_width: width },
                     reuse: InnerReuse::Scan,
                     on_probes: vec![],
@@ -461,10 +461,7 @@ impl Chain {
                 .collect();
             root = Node::Projection {
                 input: Box::new(root),
-                expressions: Projection::Expressions {
-                    items,
-                    memo_slots: 0,
-                },
+                expressions: Projection::from_items(items, 0),
             };
             slots.reverse();
             origins.reverse();
@@ -990,7 +987,7 @@ pub(super) fn restrict_nested<C: PlanCatalog>(
             bitmap: false,
         }),
     };
-    condition.predicates.clear();
+    condition.predicates = Default::default();
     Ok(())
 }
 

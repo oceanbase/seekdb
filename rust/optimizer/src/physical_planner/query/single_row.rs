@@ -220,7 +220,7 @@ impl Request {
         };
         condition.reuse = InnerReuse::Scan;
         // The only ON predicate is enforced by the exact equality bound.
-        condition.predicates.clear();
+        condition.predicates = Default::default();
         // request() only accepts an empty WHERE or this same single
         // equality for an implicit inner join.
         filters.clear();
@@ -239,10 +239,7 @@ impl Request {
             .collect();
         *root = Node::Projection {
             input: Box::new(join),
-            expressions: Projection::Expressions {
-                items,
-                memo_slots: 0,
-            },
+            expressions: Projection::from_items(items, 0),
         };
         Ok(())
     }
@@ -303,6 +300,7 @@ pub(super) fn discard_unit<T, I>(root: &mut Node<T, I>, filters: &[Predicate]) {
             Projection::Expressions {
                 items: constants,
                 memo_slots: 0,
+                ..
             },
     } = outer.as_mut()
     else {
@@ -317,6 +315,7 @@ pub(super) fn discard_unit<T, I>(root: &mut Node<T, I>, filters: &[Predicate]) {
             Projection::Expressions {
                 items,
                 memo_slots: 0,
+                ..
             },
         ..
     } = &mut branch.root

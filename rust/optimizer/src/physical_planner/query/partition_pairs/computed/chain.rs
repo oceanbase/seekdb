@@ -62,7 +62,7 @@ pub(in super::super) fn filtered<T, I>(table: T, tests: &[Arc<PhysicalExpr>]) ->
     } else {
         Node::Filter {
             input: Box::new(n),
-            predicates: tests.to_vec(),
+            predicates: scalar::ExpressionGroup::predicates(tests.to_vec()),
         }
     }
 }
@@ -74,7 +74,7 @@ fn condition<T, I>(output: JoinOutput, left_nulls: Option<usize>) -> JoinConditi
         lateral: false,
         parent_width: 0,
         on_probes: vec![],
-        predicates: vec![],
+        predicates: Default::default(),
         reuse: InnerReuse::Scan,
     }
 }
@@ -277,14 +277,14 @@ impl Request {
         let mut spaces = vec![&[][..]; 3];
         let selected = if right { 2 } else { 0 };
         spaces[selected] = &slots[selected];
-        let mut lower = Lowering::join(spaces);
+        let mut bindings = PhysicalExprBuilder::join(spaces);
         let tests = self
             .filters
             .iter()
-            .map(|p| lower.predicate(p))
+            .map(|p| bindings.predicate(p))
             .collect::<Result<Vec<_>, _>>()?;
-        let check = Lowering::join(vec![l, r, t]).predicate(&self.link)?;
-        let computed = Lowering::join(vec![t]).expression(right_key)?;
+        let check = PhysicalExprBuilder::join(vec![l, r, t]).predicate(&self.link)?;
+        let computed = PhysicalExprBuilder::join(vec![t]).expression(right_key)?;
         let mut computed_layout = self.columns[x + y..].to_vec();
         computed_layout.push(ColumnDesc::new(computed.result_type().clone(), true));
         let probes = catalog.join_methods().nested_loop && catalog.index_scans_enabled();
@@ -339,10 +339,7 @@ impl Request {
                     .collect();
                 children.push(Node::Projection {
                     input: Box::new(join),
-                    expressions: Projection::Expressions {
-                        items,
-                        memo_slots: 0,
-                    },
+                    expressions: Projection::from_items(items, 0),
                 });
                 continue;
             }
@@ -359,7 +356,7 @@ impl Request {
             if probes && self.kind == JoinKind::Inner && n < p {
                 if let Some((index, 0)) = catalog.parameter_index(&last, right_key)? {
                     let mut on = condition(JoinOutput::Matches, None);
-                    on.predicates.push(check.clone());
+                    on.predicates.push_predicate(check.clone());
                     children.push(Node::IndexNestedLoopJoin(IndexNestedLoopJoin {
                         outer: Box::new(prefix),
                         inner: IndexProbe { table: last, index },

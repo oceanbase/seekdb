@@ -345,7 +345,7 @@ impl Reverse {
         else {
             return Ok(());
         };
-        let test = super::Lowering::join(vec![&[], &slots[1]]).predicate(test)?;
+        let test = super::PhysicalExprBuilder::join(vec![&[], &slots[1]]).predicate(test)?;
         *access = ScanAccess::Secondary {
             index: index.storage,
             key: IndexSearch::Outer {
@@ -362,7 +362,7 @@ impl Reverse {
         }));
         let outer = Box::new(Node::Filter {
             input: Box::new(right),
-            predicates: vec![test],
+            predicates: scalar::ExpressionGroup::predicates(vec![test]),
         });
         let join = Node::Join {
             outer,
@@ -373,7 +373,7 @@ impl Reverse {
                 lateral: true,
                 parent_width: 0,
                 on_probes: vec![],
-                predicates: vec![],
+                predicates: Default::default(),
                 output: JoinOutput::Matches,
                 left_nulls: None,
             },
@@ -386,10 +386,7 @@ impl Reverse {
             .collect();
         *root = Node::Projection {
             input: Box::new(join),
-            expressions: Projection::Expressions {
-                items,
-                memo_slots: 0,
-            },
+            expressions: Projection::from_items(items, 0),
         };
         filters.clear();
         Ok(())

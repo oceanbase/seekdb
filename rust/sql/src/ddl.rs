@@ -864,7 +864,7 @@ pub(crate) fn compile_assignment(
     column: &catalog_types::column_history::ColumnDefinition,
 ) -> error::Result<std::sync::Arc<scalar::PhysicalExpr>> {
     let target = row_store::RowCodec::column_type(column)?.sql_type;
-    codegen::row_assignment(expression, input, target).map_err(|_| sql_error::unsupported())
+    plan_builder::build_row_assignment(expression, input, target).map_err(|_| sql_error::unsupported())
 }
 
 pub(crate) fn column_collation(attributes: &[Node]) -> error::Result<Option<&Node>> {

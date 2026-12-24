@@ -129,6 +129,7 @@ impl<'a, T> Scan<'a, T> {
         let Projection::Expressions {
             items,
             memo_slots: 0,
+            ..
         } = projection
         else {
             return None;
@@ -163,7 +164,7 @@ impl<'a, T> Scan<'a, T> {
         if !self.filters.is_empty() {
             node = Node::Filter {
                 input: Box::new(node),
-                predicates: self.filters.to_vec(),
+                predicates: scalar::ExpressionGroup::predicates(self.filters.to_vec()),
             };
         }
         node = Node::Projection {
@@ -175,7 +176,7 @@ impl<'a, T> Scan<'a, T> {
         } else {
             Node::Filter {
                 input: Box::new(node),
-                predicates: self.above.to_vec(),
+                predicates: scalar::ExpressionGroup::predicates(self.above.to_vec()),
             }
         }
     }
@@ -260,12 +261,12 @@ impl Request {
         root: &mut Node<C::Table, C::Index>,
     ) -> Result<(), C::Error> {
         if catalog.join_methods().hash {
-            return self.lower(catalog, root);
+            return self.rewrite_join(catalog, root);
         }
         if self.continuation.is_some() {
             return Ok(());
         }
-        self.lower(catalog, root)?;
+        self.rewrite_join(catalog, root)?;
         // A merge left join preserves the order of its left input only.
         // Use that prefix when a subsequent sort includes nullable columns.
         let Node::Sort {
@@ -320,7 +321,7 @@ impl Request {
         Ok(())
     }
 
-    fn lower<C: PlanCatalog>(
+    fn rewrite_join<C: PlanCatalog>(
         mut self,
         catalog: &C,
         mut root: &mut Node<C::Table, C::Index>,
@@ -409,7 +410,7 @@ impl Request {
             } else {
                 Node::Filter {
                     input: Box::new(join),
-                    predicates: post.to_vec(),
+                    predicates: scalar::ExpressionGroup::predicates(post.to_vec()),
                 }
             }
         };

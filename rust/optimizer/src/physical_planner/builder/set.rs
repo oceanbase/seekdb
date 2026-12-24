@@ -19,13 +19,13 @@ use query::Expr;
 use scalar::{InputSlot, PhysicalExpr, ScalarValue};
 use sql_types::{ColumnDesc, Oid, RowLayout, SqlType};
 
-use super::{PlannedBlock, Lowering, LoweringError, ProjectionSpec, target_column};
+use super::{PlannedBlock, PhysicalExprBuilder, PlanBuildError, ProjectionSpec, target_column};
 
-pub(crate) fn generate_set_values<T, I>(
+pub(crate) fn build_set_values<T, I>(
     query: ProjectionSpec<'_>,
     rows: Vec<Expr>,
     limit: crate::RowLimit,
-) -> Result<PlannedBlock<'_, T, I>, LoweringError> {
+) -> Result<PlannedBlock<'_, T, I>, PlanBuildError> {
     let output = query
         .projection
         .iter()
@@ -40,20 +40,20 @@ pub(crate) fn generate_set_values<T, I>(
         })
         .collect::<Result<Vec<_>, _>>()?;
     if output.is_empty() || !rows.len().is_multiple_of(output.len()) {
-        return Err(LoweringError::Unsupported);
+        return Err(PlanBuildError::Unsupported);
     }
-    let mut lowering = Lowering::new(&[]);
+    let mut bindings = PhysicalExprBuilder::new(&[]);
     let rows = rows.chunks_exact(output.len()).map(|row| {
         row.iter().zip(&output).map(|(cell, target)| {
             super::check_projection(cell)?;
             if target.sql_type == SqlType::NULL {
-                lowering.expression(cell)
+                bindings.expression(cell)
             } else {
-                lowering.assignment(cell, target.sql_type.clone())
+                bindings.assignment(cell, target.sql_type.clone())
             }
-        }).collect::<Result<_, _>>()
+        }).collect::<Result<_, _>>().map(scalar::ExpressionGroup::values)
     }).collect::<Result<_, _>>()?;
-    finish_set(query, PhysicalNode::Values { rows }, output, limit, lowering.parameter_types())
+    finish_set(query, PhysicalNode::Values { rows }, output, limit, bindings.parameter_types())
 }
 
 // Place all right rows before left rows within each key. The grouping
@@ -63,9 +63,9 @@ pub(crate) fn set_groups<T, I>(
     output: &[ColumnDesc],
     operator: sql_types::query::SetOperator,
     hashed: bool,
-) -> Result<PhysicalNode<T, I>, LoweringError> {
+) -> Result<PhysicalNode<T, I>, PlanBuildError> {
     if branches.len() != 2 {
-        return Err(LoweringError::Unsupported);
+        return Err(PlanBuildError::Unsupported);
     }
     use sql_types::query::SetOperator;
     // Hash intersection builds on the first (smaller) input. EXCEPT must
@@ -99,7 +99,7 @@ pub(crate) fn set_groups<T, I>(
         PhysicalNode::Append { children }
     } else {
         PhysicalNode::MergeAppend {
-            children: Box::new(children.try_into().map_err(|_| LoweringError::Unsupported)?),
+            children: Box::new(children.try_into().map_err(|_| PlanBuildError::Unsupported)?),
             input_layout: input_layout.clone(), keys,
         }
     };
@@ -110,9 +110,9 @@ pub(crate) fn set_groups<T, I>(
 
 pub(crate) fn project_set_output<T, I>(
     spec: &ProjectionSpec<'_>, input: PhysicalNode<T, I>, output: &[ColumnDesc],
-) -> Result<PhysicalNode<T, I>, LoweringError> {
-    let mut lowering = Lowering::set_output(output.len());
-    let expressions = spec.projection.iter().map(|item| lowering.expression(&item.expression))
+) -> Result<PhysicalNode<T, I>, PlanBuildError> {
+    let mut bindings = PhysicalExprBuilder::set_output(output.len());
+    let expressions = spec.projection.iter().map(|item| bindings.expression(&item.expression))
         .collect::<Result<_, _>>()?;
     let expressions = super::share_projection(expressions, output)?;
     Ok(PhysicalNode::Projection { input: Box::new(input), expressions })
@@ -124,11 +124,11 @@ pub(crate) fn finish_set<T, I>(
     output: Vec<ColumnDesc>,
     limit: crate::RowLimit,
     parameter_types: std::collections::BTreeMap<usize, sql_types::SqlType>,
-) -> Result<PlannedBlock<'_, T, I>, LoweringError> {
+) -> Result<PlannedBlock<'_, T, I>, PlanBuildError> {
     let distinct = query.distinct;
     let mut keys = Vec::new();
     for order in &query.order {
-        let Expr::OutputRef { index, .. } = order.expression else { return Err(LoweringError::Unsupported) };
+        let Expr::OutputRef { index, .. } = order.expression else { return Err(PlanBuildError::Unsupported) };
         keys.push(SortKey { comparison: sql_types::query::SortComparison::Default, slot: InputSlot(index.0), descending: order.descending, nulls_first: order.nulls_first });
     }
     let hash = distinct && query.hash_distinct && !output.is_empty()

@@ -244,10 +244,10 @@ impl Path {
         let mut layout = Vec::new();
         d.append_columns(&mut layout)?;
         let restricted = |source, slots: &[u64], test: &Predicate| -> Result<_, C::Error> {
-            let predicate = Lowering::join(vec![slots]).predicate(test)?;
+            let predicate = PhysicalExprBuilder::join(vec![slots]).predicate(test)?;
             Ok(Node::Filter {
                 input: Box::new(outer_node(source)),
-                predicates: vec![predicate],
+                predicates: scalar::ExpressionGroup::predicates(vec![predicate]),
             })
         };
         let left = restricted(b.source, &b.slots, &self.propagated)?;
@@ -260,7 +260,7 @@ impl Path {
         let root = Node::Join {
             outer: Box::new(probe),
             inner: c.source,
-            condition: condition(vec![Lowering::join(vec![
+            condition: condition(vec![PhysicalExprBuilder::join(vec![
                 &b.slots, &d.slots, &a.slots, &c.slots,
             ])
             .predicate(&self.recheck)?]),
@@ -292,10 +292,7 @@ impl Path {
         }
         let prefix = Node::Projection {
             input: Box::new(root),
-            expressions: Projection::Expressions {
-                items,
-                memo_slots: 0,
-            },
+            expressions: Projection::from_items(items, 0),
         };
         let mut slots = vec![a.slots, b.slots, (1..=columns.len() as u64).collect()];
         let last = input(*last, &[], &slots, &[], catalog, parameters)?;

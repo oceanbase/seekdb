@@ -239,7 +239,7 @@ pub(super) fn reverse<T, I>(
     if !predicates.is_empty() {
         outer = Node::Filter {
             input: Box::new(outer),
-            predicates,
+            predicates: scalar::ExpressionGroup::predicates(predicates),
         };
     }
     let join = Node::Join {
@@ -252,7 +252,7 @@ pub(super) fn reverse<T, I>(
         condition: JoinCondition {
             reuse: InnerReuse::Scan,
             on_probes: Vec::new(),
-            predicates: Vec::new(),
+            predicates: Default::default(),
             output: JoinOutput::Matches,
             left_nulls: None,
             lateral: true,
@@ -265,10 +265,7 @@ pub(super) fn reverse<T, I>(
         .collect();
     Node::Projection {
         input: Box::new(join),
-        expressions: Projection::Expressions {
-            items,
-            memo_slots: 0,
-        },
+        expressions: Projection::from_items(items, 0),
     }
 }
 
@@ -342,7 +339,7 @@ pub(super) fn bind_lateral<C: PlanCatalog>(
         .map(Vec::len)
         .sum();
     let Some((slot, _)) =
-        super::Lowering::correlated(parents, slots).integer_correlation(filters, width)
+        super::PhysicalExprBuilder::correlated(parents, slots).integer_correlation(filters, width)
     else {
         return Ok(());
     };

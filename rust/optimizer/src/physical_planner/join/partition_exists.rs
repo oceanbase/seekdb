@@ -68,7 +68,7 @@ fn nested<T>(outer: Node<T>, inner: PhysicalPlan<T, sql_types::Oid>, lateral: bo
             parent_width: 0,
             left_nulls: None,
             on_probes: vec![],
-            predicates: vec![],
+            predicates: Default::default(),
             reuse: if lateral {
                 InnerReuse::Scan
             } else {
@@ -120,6 +120,7 @@ fn independent<T: Copy>(node: &Node<T>, stored: fn(&T) -> bool) -> Option<Node<T
             Projection::Expressions {
                 items,
                 memo_slots: 0,
+                ..
             },
     } = input
     else {
@@ -284,7 +285,7 @@ impl Request {
             .into_iter()
             .map(|t| Node::Filter {
                 input: Box::new(read(t)),
-                predicates: vec![test.clone()],
+                predicates: scalar::ExpressionGroup::predicates(vec![test.clone()]),
             })
             .collect();
         **input = nested(Node::Append { children }, zero_columns(probe), false);

@@ -13,19 +13,22 @@
 // limitations under the License.
 
 use crate::plan::{validate_projection_result, Projection, ProjectionItem};
-use values::{ScalarValue, Truth};
-use scalar::{Error, EvalContext, PhysicalExpr, PhysicalExprKind};
-use std::sync::Arc;
+use values::ScalarValue;
+use scalar::{Error, EvalContext, ExpressionGroup, ExpressionWorkspace, PhysicalExprKind};
 #[cfg(test)]
 mod tests;
 
 // Two diagnostic-producing stages must finish the first row before starting
 // the second. In particular a later input error must not hide an earlier
 // projection error, or emit warnings past that error.
-pub(super) fn needs_row_order<T, I>(mut node: &crate::plan::PhysicalNode<T, I>) -> bool {
-    use crate::plan::PhysicalNode::*;
-    let mut earlier = false;
+pub(super) fn needs_row_order<T, I>(node: &crate::plan::PhysicalNode<T, I>) -> bool {
+    check_stages(node, false)
+}
+
+fn check_stages<T, I>(mut node: &crate::plan::PhysicalNode<T, I>, mut earlier: bool) -> bool {
+    use crate::plan::{Inner, PhysicalNode::*};
     loop {
+        let mut input = node.unary_input();
         let may_report = match node {
             Projection {
                 expressions: crate::plan::Projection::Expressions { items, .. },
@@ -41,10 +44,22 @@ pub(super) fn needs_row_order<T, I>(mut node: &crate::plan::PhysicalNode<T, I>) 
                         .flatten()
                         .any(|expr| !matches!(expr.kind(), PhysicalExprKind::Constant(_)))
             }
+            Append { children } | ValueRows { children } => {
+                return earlier && children.iter().any(|child| check_stages(child, true));
+            }
+            ScalarApply { outer, .. } => {
+                input = Some(outer);
+                false
+            }
+            Join { outer, inner: Inner::Query(plan), condition, .. } if condition.lateral => {
+                if needs_row_order(outer) { return true; }
+                input = Some(&plan.root);
+                condition.predicates.iter().any(|expr| !simple_predicate(expr))
+            }
             IndexNestedLoopJoin(join) => return needs_row_order(&join.outer),
             Join { outer, .. } => return needs_row_order(outer),
             SubqueryFilter { outer, .. } => return earlier || needs_row_order(outer),
-            Projection { .. } => false,
+            Projection { .. } | BindOuter { .. } | Limit { .. } => false,
             _ => {
                 earlier = false;
                 false
@@ -54,7 +69,7 @@ pub(super) fn needs_row_order<T, I>(mut node: &crate::plan::PhysicalNode<T, I>) 
             return true;
         }
         earlier |= may_report;
-        let Some(child) = node.unary_input() else {
+        let Some(child) = input else {
             return false;
         };
         node = child;
@@ -65,120 +80,104 @@ pub(super) use crate::plan::scan_slots;
 use crate::plan::simple_predicate;
 
 pub(crate) trait ProjectionExt {
+    fn workspace(&self) -> ExpressionWorkspace;
+
+    #[cfg(test)]
     fn apply(
-        &self,
-        rows: Vec<Vec<ScalarValue>>,
-        params: &[ScalarValue],
-        eval: EvalContext<'_>,
+        &self, rows: Vec<Vec<ScalarValue>>, params: &[ScalarValue], eval: EvalContext<'_>,
+    ) -> Result<Vec<Vec<ScalarValue>>, Error> {
+        self.project(rows, params, eval, &self.workspace())
+    }
+
+    fn project(
+        &self, rows: Vec<Vec<ScalarValue>>, params: &[ScalarValue], eval: EvalContext<'_>,
+        workspace: &ExpressionWorkspace,
     ) -> Result<Vec<Vec<ScalarValue>>, Error>;
-    fn project_row(
-        &self,
-        row: Vec<ScalarValue>,
-        params: &[ScalarValue],
-        eval: EvalContext<'_>,
-    ) -> Result<Vec<ScalarValue>, Error>;
-    fn project_slots<'v>(
-        &self,
-        get: impl Fn(usize) -> Result<&'v ScalarValue, Error>,
-        params: &[ScalarValue],
-        eval: EvalContext<'_>,
-    ) -> Result<Vec<ScalarValue>, Error>;
 }
 
 impl ProjectionExt for Projection {
-    fn apply(
-        &self,
-        rows: Vec<Vec<ScalarValue>>,
-        params: &[ScalarValue],
-        eval: EvalContext<'_>,
+    fn workspace(&self) -> ExpressionWorkspace {
+        match self {
+            Self::Prefix(_) => ExpressionWorkspace::default(),
+            Self::Expressions { layout, memo_slots, .. } => layout.workspace(*memo_slots),
+        }
+    }
+
+    fn project(
+        &self, mut rows: Vec<Vec<ScalarValue>>, params: &[ScalarValue], eval: EvalContext<'_>,
+        workspace: &ExpressionWorkspace,
     ) -> Result<Vec<Vec<ScalarValue>>, Error> {
-        rows.into_iter()
-            .enumerate()
-            .map(|(index, row)| {
-                eval.check_iteration(index)?;
-                self.project_row(row, params, eval)
-            })
-            .collect()
-    }
-
-    fn project_row(
-        &self,
-        mut row: Vec<ScalarValue>,
-        params: &[ScalarValue],
-        eval: EvalContext<'_>,
-    ) -> Result<Vec<ScalarValue>, Error> {
-        if let Projection::Prefix(width) = self {
-            if *width > row.len() {
-                return Err(Error::InvalidRow);
-            }
-            row.truncate(*width);
-            return Ok(row);
-        }
-        self.project_slots(|slot| row.get(slot).ok_or(Error::MissingInput), params, eval)
-    }
-
-    fn project_slots<'v>(
-        &self,
-        get: impl Fn(usize) -> Result<&'v ScalarValue, Error>,
-        params: &[ScalarValue],
-        eval: EvalContext<'_>,
-    ) -> Result<Vec<ScalarValue>, Error> {
-        let (items, memo) = match self {
-            Projection::Prefix(width) => return (0..*width).map(|i|get(i).cloned()).collect(),
-            Projection::Expressions { items, memo_slots } => (items, *memo_slots),
-        };
-        let mut result = Vec::with_capacity(items.len());
-        for item in items {
-            let value = match item {
-                ProjectionItem::Forward(slot) => get(slot.0)?.clone(),
-                ProjectionItem::Constant(value) => value.clone(),
-                ProjectionItem::Compute { .. } => ScalarValue::NULL,
-            };
-            result.push(value);
-        }
-        PhysicalExpr::evaluate_projection_into(
-            items.iter().enumerate().filter_map(|(index, item)| match item {
-                ProjectionItem::Compute { expr, .. } => Some((index, expr.as_ref())),
-                _ => None,
-            }),
-            memo,
-            |slot| get(slot.0),
-            params,
-            eval,
-            |slot, value| {
-                let ProjectionItem::Compute { expr, result_type } = &items[slot] else {
+        let prefix = self.prefix_width();
+        for (index, row) in rows.iter_mut().enumerate() {
+            eval.check_iteration(index)?;
+            if let Some(width) = prefix {
+                if width > row.len() {
                     return Err(Error::InvalidRow);
-                };
-                validate_projection_result(&value, expr.result_type(), result_type)?;
-                result[slot] = value;
-                Ok(())
-            },
-        )?;
-        Ok(result)
+                }
+                row.truncate(width);
+            } else {
+                *row = project_slots(self, |slot| row.get(slot).ok_or(Error::MissingInput), params, eval, workspace)?;
+            }
+        }
+        Ok(rows)
     }
 }
 
-pub(super) fn filter(
-    rows: Vec<Vec<ScalarValue>>,
-    predicates: &[Arc<PhysicalExpr>],
+pub(super) fn project_slots<'v>(
+    projection: &Projection,
+    get: impl Fn(usize) -> Result<&'v ScalarValue, Error>,
     params: &[ScalarValue],
     eval: EvalContext<'_>,
+    workspace: &ExpressionWorkspace,
+) -> Result<Vec<ScalarValue>, Error> {
+    let items = match projection {
+        Projection::Prefix(width) => return (0..*width).map(|i| get(i).cloned()).collect(),
+        Projection::Expressions { items, .. } => items,
+    };
+    let mut result = Vec::with_capacity(items.len());
+    for item in items {
+        result.push(match item {
+            ProjectionItem::Forward(slot) => get(slot.0)?.clone(),
+            ProjectionItem::Constant(value) => value.clone(),
+            ProjectionItem::Compute { .. } => ScalarValue::NULL,
+        });
+    }
+    workspace.evaluate_projection_with_values_into(
+        items.iter().filter_map(|item| match item {
+            ProjectionItem::Compute { expr, .. } => Some(expr.as_ref()),
+            _ => None,
+        }),
+        |slot| get(slot.0),
+        params,
+        eval,
+        |slot, value| {
+            let Some(ProjectionItem::Compute { expr, result_type }) = items.get(slot) else {
+                return Err(Error::InvalidProgram);
+            };
+            validate_projection_result(&value, expr.result_type(), result_type)?;
+            result[slot] = value;
+            Ok(())
+        },
+    )?;
+    Ok(result)
+}
+
+pub(super) fn filter(
+    mut rows: Vec<Vec<ScalarValue>>,
+    predicates: &ExpressionGroup,
+    params: &[ScalarValue],
+    eval: EvalContext<'_>,
+    workspace: &ExpressionWorkspace,
     mut rejected: impl FnMut(usize),
 ) -> Result<Vec<Vec<ScalarValue>>, Error> {
-    let mut selected = Vec::new();
-    'rows: for (index, row) in rows.into_iter().enumerate() {
+    let mut selected = 0;
+    for index in 0..rows.len() {
         eval.check_iteration(index)?;
-        for (position, predicate) in predicates.iter().enumerate() {
-            if predicate
-                .evaluate_with_values(&row, params, eval)?
-                .truth()?
-                != Truth::True
-            {
-                rejected(position);
-                continue 'rows;
-            }
+        if predicates.matches_observed(&rows[index], params, eval, workspace, &mut rejected)? {
+            rows.swap(selected, index);
+            selected += 1;
         }
-        selected.push(row);
     }
-    Ok(selected)
+    rows.truncate(selected);
+    Ok(rows)
 }

@@ -107,7 +107,7 @@ impl Request {
             if a!=b && super::super::access::key_comparison(*operator)==Some(query::Comparison::Eq)));
         let fields = columns
             .iter()
-            .map(|c| crate::physical_planner::lower::output_column(&c.expression).ok())
+            .map(|c| crate::physical_planner::builder::output_column(&c.expression).ok())
             .collect::<Option<Vec<_>>>()?;
         let ordered_call = columns.iter().any(
             |c| matches!(&c.expression,Expr::Aggregate(a) if !a.order.is_empty() || a.distinct),
@@ -419,7 +419,7 @@ fn scan_leaf<T, I>(table: T, tests: &[Arc<PhysicalExpr>]) -> Node<T, I> {
     } else {
         Node::Filter {
             input: Box::new(scan),
-            predicates: tests.to_vec(),
+            predicates: scalar::ExpressionGroup::predicates(tests.to_vec()),
         }
     }
 }
@@ -469,7 +469,7 @@ impl Local<'_> {
         } else {
             Node::Filter {
                 input: Box::new(input),
-                predicates: self.having.to_vec(),
+                predicates: scalar::ExpressionGroup::predicates(self.having.to_vec()),
             }
         }
     }

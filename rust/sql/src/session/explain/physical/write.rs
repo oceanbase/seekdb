@@ -368,7 +368,7 @@ impl Plan {
             .describe(base, &input.plan, verbose)
             .ok_or_else(sql_error::unsupported)?;
         let (rows, assignments) = match &plan.target.operation {
-            WriteOperation::Update { rows, assignments } => (rows, assignments.as_slice()),
+            WriteOperation::Update { rows, assignments, .. } => (rows, assignments.as_slice()),
             WriteOperation::Delete(rows) => (rows, &[][..]),
             WriteOperation::Insert { .. } => return Err(sql_error::invalid_row()),
         };

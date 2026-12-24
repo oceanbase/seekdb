@@ -165,7 +165,7 @@ struct Branch<T, I> {
 fn condition<T, I>(output: JoinOutput) -> JoinCondition<T, I> {
     JoinCondition {
         output,
-        predicates: vec![],
+        predicates: Default::default(),
         on_probes: vec![],
         reuse: InnerReuse::Scan,
         lateral: false,
@@ -194,7 +194,7 @@ impl Request {
             let left = self.branch(*left, catalog, params, start, probe)?;
             let split = *start;
             let right = self.branch(*right, catalog, params, start, false)?;
-            let mut lower = Lowering::join(
+            let mut bindings = PhysicalExprBuilder::join(
                 self.fields[..*start]
                     .iter()
                     .enumerate()
@@ -202,11 +202,11 @@ impl Request {
                     .collect(),
             );
             let width = left.plan.output.len();
-            let (a, b) = reduce::subtree_key(&conditions, width, &mut lower).ok_or(Unsupported)?;
+            let (a, b) = reduce::subtree_key(&conditions, width, &mut bindings).ok_or(Unsupported)?;
             let mut guard = condition(JoinOutput::PreserveLeft {
                 null_width: right.plan.output.len(),
             });
-            guard.predicates.push(lower.predicate(&conditions[0])?);
+            guard.predicates.push_predicate(bindings.predicate(&conditions[0])?);
             let ordered = probe
                 && catalog.join_methods().merge
                 && split == begin + 1
@@ -280,10 +280,7 @@ impl Request {
         };
         let root = Node::Projection {
             input: Box::new(source),
-            expressions: Projection::Expressions {
-                items,
-                memo_slots: 0,
-            },
+            expressions: Projection::from_items(items, 0),
         };
         Ok(Branch {
             plan: PhysicalPlan {
@@ -329,12 +326,12 @@ pub(super) fn build<C: PlanCatalog>(
     };
     let mut start = 0;
     let branch = path.branch(*input, catalog, params, &mut start, true)?.plan;
-    let mut lower = Lowering::join(path.fields.iter().map(Vec::as_slice).collect());
+    let mut bindings = PhysicalExprBuilder::join(path.fields.iter().map(Vec::as_slice).collect());
     let predicates = predicates
         .iter()
-        .map(|p| lower.predicate(p))
+        .map(|p| bindings.predicate(p))
         .collect::<Result<_, _>>()?;
-    params.extend(lower.parameter_types());
+    params.extend(bindings.parameter_types());
     let (i, key) = path.result;
     let slot = path.fields[..i].iter().map(Vec::len).sum::<usize>()
         + path.fields[i]
@@ -345,12 +342,9 @@ pub(super) fn build<C: PlanCatalog>(
     let root = Node::Projection {
         input: Box::new(Node::Filter {
             input: Box::new(branch.root),
-            predicates,
+            predicates: scalar::ExpressionGroup::predicates(predicates),
         }),
-        expressions: Projection::Expressions {
-            items: vec![ProjectionItem::Forward(InputSlot(slot))],
-            memo_slots: 0,
-        },
+        expressions: Projection::from_items(vec![ProjectionItem::Forward(InputSlot(slot))], 0),
     };
     Ok(Input {
         source: Inner::Query(Box::new(PhysicalPlan {

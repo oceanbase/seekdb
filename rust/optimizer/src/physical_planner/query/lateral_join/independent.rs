@@ -137,6 +137,7 @@ pub(in super::super) fn apply<C: PlanCatalog>(
             Projection::Expressions {
                 items,
                 memo_slots: 0,
+                ..
             },
     } = &q.root
     else {
@@ -229,7 +230,7 @@ pub(in super::super) fn apply<C: PlanCatalog>(
                 on_probes: vec![],
                 lateral: false,
                 parent_width: 0,
-                predicates: vec![local_test.clone()],
+                predicates: scalar::ExpressionGroup::predicates(vec![local_test.clone()]),
                 output: JoinOutput::Matches,
                 left_nulls: None,
             },
@@ -237,10 +238,7 @@ pub(in super::super) fn apply<C: PlanCatalog>(
         .collect();
     let local = Node::Projection {
         input: Box::new(Node::Append { children }),
-        expressions: Projection::Expressions {
-            items: local_items,
-            memo_slots: 0,
-        },
+        expressions: Projection::from_items(local_items, 0),
     };
     let output = RowLayout::new(q.output.columns()[..keep].to_vec());
     let driver = Node::Append {

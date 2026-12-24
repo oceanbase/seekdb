@@ -24,7 +24,7 @@ fn compile_row_expression(
     expr: &query::Expr,
     columns: &[u64],
 ) -> Result<row_store::RowExpression, ::catalog::Error> {
-    let program = codegen::row_expression(expr, columns)
+    let program = plan_builder::build_row_expression(expr, columns)
         .map_err(|_| ::catalog::Error::UnsupportedConstraint)?;
     Ok(row_store::RowExpression::new(program.retained_bytes(), move |row, notice, relation, calls, owner| {
         let failure = std::cell::RefCell::new(None);

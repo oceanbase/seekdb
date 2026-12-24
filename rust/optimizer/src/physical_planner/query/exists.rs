@@ -292,7 +292,7 @@ pub(super) fn partition<C: PlanCatalog>(
                 inner: right,
                 strategy: ExistsStrategy::HashInner,
             },
-        independent: false,
+        scope: physical_plan::ProbeScope::Row,
     }] = probes.as_slice()
     else {
         return Ok(());
@@ -321,7 +321,7 @@ pub(super) fn partition<C: PlanCatalog>(
             };
             let local = ScalarProbe {
                 input: scan(inner),
-                independent: false,
+                scope: physical_plan::ProbeScope::Row,
                 kind: ProbeKind::IntegerExists {
                     outer: *left,
                     inner: *right,

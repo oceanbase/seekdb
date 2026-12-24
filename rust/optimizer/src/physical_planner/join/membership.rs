@@ -186,7 +186,7 @@ pub fn plan<T: Copy>(
         on_probes: Vec::new(),
         lateral: false,
         parent_width: 0,
-        predicates: vec![comparison.clone()],
+        predicates: scalar::ExpressionGroup::predicates(vec![comparison.clone()]),
         output: JoinOutput::Semi,
         left_nulls: None,
     };
@@ -195,7 +195,7 @@ pub fn plan<T: Copy>(
             // Reverse the join after eliminating repeated search keys.
             // Index hits preserve all duplicates from the original outer.
             condition.output = JoinOutput::Matches;
-            condition.predicates.clear();
+            condition.predicates = Default::default();
             let distinct = Node::Aggregate {
                 hashed: true,
                 input: Box::new(Node::Scan {

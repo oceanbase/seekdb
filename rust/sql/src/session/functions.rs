@@ -568,7 +568,7 @@ Ok(text(self.access.resolver()?.user_name(Oid(oid as u32))?))
                         function: query::Function::Sql { oid, supplied: 2, operator: None }, operands,
                         return_type: def.result.clone(), nullable: true, sql: Some(def),
                     };
-                    let program = codegen::session_expression(&call, &[1, 2]).map_err(|_| sql_error::unsupported())?;
+                    let program = plan_builder::build_session_expression(&call, &[1, 2]).map_err(|_| sql_error::unsupported())?;
                     self.comparisons.borrow_mut().insert(oid, program.clone());
                     program
                 };

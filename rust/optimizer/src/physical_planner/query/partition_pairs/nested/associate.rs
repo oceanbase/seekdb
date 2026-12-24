@@ -95,10 +95,7 @@ impl<T, I> Path<'_, T, I> {
                 },
             });
         }
-        Some(Projection::Expressions {
-            items,
-            memo_slots: 0,
-        })
+        Some(Projection::from_items(items, 0))
     }
 
     pub(super) fn build<C: PlanCatalog<Table = T, Index = I>>(
@@ -171,7 +168,7 @@ impl<T, I> Path<'_, T, I> {
             }
             let filtered = Node::Filter {
                 input: Box::new(outer_node(Inner::Table(driver))),
-                predicates: branch.filters.to_vec(),
+                predicates: scalar::ExpressionGroup::predicates(branch.filters.to_vec()),
             };
             let hash = Node::Join {
                 outer: Box::new(outer_node(Inner::Table(target))),
@@ -202,7 +199,7 @@ impl<T, I> Path<'_, T, I> {
             };
             parts.push(Node::Filter {
                 input: Box::new(projected),
-                predicates: vec![self.condition.predicates[0].clone(), self.eq.clone()],
+                predicates: scalar::ExpressionGroup::predicates(vec![self.condition.predicates[0].clone(), self.eq.clone()]),
             });
         }
         Ok(Some(Node::Append { children: parts }))

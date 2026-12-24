@@ -15,7 +15,7 @@
 //! Parameterize the preserved scan of an inner join below a LEFT JOIN.
 //! Conditions on the completed pair must run inside the right branch:
 //! an empty branch still gives the outer tuple its null extension.
-use super::{access, LogicalPlan, Lowering, PlanCatalog};
+use super::{access, LogicalPlan, PhysicalExprBuilder, PlanCatalog};
 use physical_plan::{
     IndexSearch, Inner, InnerReuse, JoinMethod, JoinOutput, PhysicalNode as Node, ScanAccess,
 };
@@ -142,7 +142,7 @@ impl Request {
             return Ok(());
         };
         let key =
-            Lowering::join(slots.iter().map(Vec::as_slice).collect()).predicate(&self.inner_key)?;
+            PhysicalExprBuilder::join(slots.iter().map(Vec::as_slice).collect()).predicate(&self.inner_key)?;
         *access = ScanAccess::Secondary {
             index,
             key: IndexSearch::OuterBitmap(InputSlot(slot)),
@@ -151,8 +151,8 @@ impl Request {
         // old inner equality in that larger layout before moving the ON
         // predicates, which already refer to all three ranges.
         join.condition.parent_width = slots[0].len();
-        join.condition.predicates = vec![key];
-        join.condition.predicates.append(&mut condition.predicates);
+        join.condition.predicates = scalar::ExpressionGroup::predicates(vec![key]);
+        join.condition.predicates.append_predicates(&mut condition.predicates);
         *method = JoinMethod::NestedLoop { probe: None };
         condition.reuse = InnerReuse::Scan;
         condition.lateral = true;
