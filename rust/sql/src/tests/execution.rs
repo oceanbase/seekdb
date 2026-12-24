@@ -128,6 +128,40 @@ fn append_respects_demand_inside_the_active_arm() {
 }
 
 #[test]
+fn append_reuses_the_scalar_budget_after_each_arm() {
+    let plan = postgres_select(
+        b"SELECT (SELECT $1::int) FROM (VALUES (1), (2)) AS a(id)
+          UNION ALL
+          SELECT (SELECT $2::int) FROM (VALUES (3), (4)) AS b(id)",
+        2,
+    );
+    // Each arm needs one scalar across pulls. Two live results would exceed the limit.
+    let run = |bytes| {
+        let control = ExecContext::default().with_memory_budget_bytes(bytes);
+        let mut rows = Vec::new();
+        plan.execute_test(
+            &[ScalarValue::integer(7), ScalarValue::integer(9)],
+            &PointReader::default(),
+            control,
+            None,
+            |mut batches| {
+                while let Some(batch) = batches.next_batch(NonZeroUsize::MIN)? {
+                    rows.extend(batch);
+                }
+                Ok(())
+            },
+        )?;
+        Ok(rows)
+    };
+    let slot = size_of::<ScalarValue>();
+    assert_eq!(run(slot - 1), Err(StorageError::MemoryLimit));
+    assert_eq!(
+        run(slot).unwrap(),
+        [7, 7, 9, 9].map(|id| vec![ScalarValue::integer(id)])
+    );
+}
+
+#[test]
 fn append_delivers_an_ordinary_batch_before_a_diagnostic_arm() {
     let plan = postgres_select(
         b"SELECT id FROM sample WHERE id BETWEEN 1 AND 3
