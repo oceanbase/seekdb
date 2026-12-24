@@ -759,10 +759,20 @@ int ObPluginVectorIndexAdaptor::fill_vector_index_info(ObVectorIndexInfo &info)
                "all_index_bitmap_used=%" PRIu64 ";", mem_mgr->get_vec_idx_used()))) {
     }
   }
+  // The follower watermark can lag the last small batch indefinitely.
+  // Report physical Delta nodes without moving that scheduling watermark.
+  uint64_t incr_count = follower_sync_statistics_.incr_count_;
+  if (OB_SUCC(ret) && DeltaCheckpoint::supports(*this) && is_mem_data_init_atomic(VIRT_INC)) {
+    int64_t nodes = 0;
+    TCRLockGuard guard(incr_data_->mem_data_rwlock_);
+    if (OB_SUCCESS == get_inc_index_row_cnt(nodes)) {
+      incr_count = nodes;
+    }
+  }
   pos = 0;
   if (OB_FAIL(ret)) {
   } else if (OB_FAIL(databuff_printf(info.sync_info_, sizeof(info.sync_info_), pos,
-             "incr_cnt=%" PRIu64 ";", follower_sync_statistics_.incr_count_))) {
+             "incr_cnt=%" PRIu64 ";", incr_count))) {
   } else if (OB_FAIL(databuff_printf(info.sync_info_, sizeof(info.sync_info_), pos,
              "vbitmap_cnt=%" PRIu64 ";", follower_sync_statistics_.vbitmap_count_))) {
   } else if (OB_FAIL(databuff_printf(info.sync_info_, sizeof(info.sync_info_), pos,
