@@ -163,3 +163,29 @@ fn forwarded_results_preserve_diagnostics_and_reject_mismatched_rows() {
     );
     assert_eq!(scalar(&mut session, "SELECT count(*) FROM forwarded()"), 6);
 }
+
+#[test]
+fn table_results_mix_forwarded_and_generated_columns() {
+    let dir = tempfile::tempdir().unwrap();
+    let instance = Instance::open(dir.path()).unwrap();
+    let config = Config::open(&dir.path().join("etc/test.conf"), Default::default()).unwrap();
+    let mut session = Session::new(instance.main, Arc::new(config), || false, 1);
+    query(
+        &mut session,
+        "CREATE FUNCTION pairs(n int) RETURNS TABLE (v int, cnt int) LANGUAGE plpgsql AS $$
+        BEGIN
+          v := n; cnt := -1;
+          RETURN NEXT;
+          RETURN QUERY SELECT g, g*10 FROM generate_series(1,n) s(g);
+          GET DIAGNOSTICS cnt = ROW_COUNT;
+          IF FOUND THEN RETURN NEXT; END IF;
+        END $$",
+    )
+    .unwrap();
+    let rows = query(&mut session, "SELECT * FROM pairs(2)").unwrap();
+    let values: Vec<Vec<_>> = rows
+        .iter()
+        .map(|row| row.iter().map(|v| v.as_i64().unwrap().unwrap()).collect())
+        .collect();
+    assert_eq!(values, [[2, -1], [1, 10], [2, 20], [2, 2]]);
+}

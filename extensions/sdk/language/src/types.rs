@@ -51,7 +51,12 @@ impl TypeCatalog for Session {
         rpc(Request::CompositeSlots(o))
     }
     fn function_type(&self, o: Oid) -> Result<SqlType> {
-        rpc(Request::FunctionType(o))
+        // Built-ins have a fixed signature type, including unbound RECORD
+        // which cannot be decoded as a stored row layout.
+        match o.as_builtin() {
+            Some(ty) => Ok(ty.sql_type()),
+            None => rpc(Request::FunctionType(o)),
+        }
     }
     fn resolve_type(&self, o: Oid, m: i32, c: Oid) -> Result<SqlType> {
         rpc(Request::ResolveType(o, m, c))

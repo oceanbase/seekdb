@@ -72,13 +72,21 @@ impl Failure {
 }
 pub type Outcome<T> = std::result::Result<T, Box<Failure>>;
 
+// An unbound RECORD is legal in a routine signature. Stored SQL types
+// require a known column layout, so represent this case only in the SPI.
+#[derive(Serialize, Deserialize)]
+enum RoutineResult {
+    Record,
+    Typed(SqlType),
+}
+
 #[derive(Serialize, Deserialize)]
 pub struct Routine {
     pub name: String,
     pub source: Vec<u8>,
     pub names: Vec<String>,
     pub args: Vec<SqlType>,
-    pub result: SqlType,
+    result: RoutineResult,
     pub returns_set: bool,
     pub outputs: Vec<(String, Oid)>,
     pub bindings: Vec<OutputBinding>,
@@ -90,7 +98,11 @@ impl From<Definition<'_>> for Routine {
             source: d.source.into(),
             names: d.names.into(),
             args: d.args.into(),
-            result: d.result.clone(),
+            result: if d.result.oid() == Oid::RECORD && d.result.record_fields().is_none() {
+                RoutineResult::Record
+            } else {
+                RoutineResult::Typed(d.result.clone())
+            },
             returns_set: d.returns_set,
             outputs: d.outputs.into(),
             bindings: d.bindings.into(),
@@ -104,7 +116,13 @@ impl Routine {
             source: &self.source,
             names: &self.names,
             args: &self.args,
-            result: &self.result,
+            result: match &self.result {
+                RoutineResult::Record => {
+                    static RECORD: SqlType = Oid::RECORD.sql_type();
+                    &RECORD
+                }
+                RoutineResult::Typed(ty) => ty,
+            },
             returns_set: self.returns_set,
             outputs: &self.outputs,
             bindings: &self.bindings,
