@@ -1,0 +1,2 @@
+# pgtest compares raw CHAR padding, empty fields and terminal tabs.
+*.result whitespace=-blank-at-eol,-blank-at-eof,-space-before-tab

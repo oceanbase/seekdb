@@ -67,3 +67,6 @@ SELECT (repeat('a',16384)||'ccbé') LIKE '%a_b%' AS late_literal,
        (repeat('a',16384)||'cczé') LIKE '%a_b%' AS absent_literal,
        'aaa雪b' LIKE '%a_b%' AS wide_match,
        'a😄🎉b' LIKE '%a__b%' AS two_chars;
+select ('é😀Z' like '%é_Z%') as four, ('éZ' like 'e_Z') as combining, ('İbc' collate pg_unicode_fast ilike '_bc') as expanded;
+select '😀!b' like '%😀!!b' escape '!' as escaped, 'aé😃z' like '%a__z%' as exact_width;
+select (repeat('a',131072)||'ccbé') like '%a_b%' as late_miss, (repeat('a',131072)||'aéb') like '%a_b%' as late_hit;

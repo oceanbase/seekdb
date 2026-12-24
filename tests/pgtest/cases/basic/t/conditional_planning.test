@@ -111,3 +111,44 @@ EXECUTE fold_bound(1);
 DEALLOCATE fold_bound;
 RESET plan_cache_mode;
 DROP TABLE preserved, missing;
+select case when false then 1/0 else 1 end as ok;
+select coalesce(nullif(3,4),1/0) as ok;
+select row(null,null) is distinct from null as distinct_row, row(null,null) is null as null_fields;
+select case when true then 1 else (select 1/0) end as v;
+select coalesce(case when v=1 then 2 else 3 end,1/0) as v from (values(1),(2)) t(v) order by 1;
+create table rx_l(k int not null);
+create table rx_r(k int not null);
+insert into rx_l values(1);
+select coalesce(l.k,1/0) as v from rx_l l left join rx_r r on l.k=r.k;
+--error 22012
+select coalesce(r.k,1/0) as v from rx_l l left join rx_r r on l.k=r.k where false;
+select case when not (not (l.k is null)) then 1/0 else 7 end as v from rx_l l left join rx_r r on l.k=r.k;
+--error 22012
+select coalesce(v,1/0) from (select k as v from rx_l) l full join rx_r r on v=k where false;
+drop table rx_l,rx_r;
+create table rx_b(i int not null);
+insert into rx_b values (1),(2);
+select case when not(not (i is not null)) then i else 1/0 end as k from rx_b order by 1;
+select coalesce((i is null),1/0>0) as k from rx_b order by 1;
+select exists(select i from rx_b group by i having sum(i)<0) as v;
+select exists(select 1 from rx_b where false group by i) as v;
+select exists(select 1 from rx_b where false order by count(*)) as v;
+select exists(select 1 from rx_b order by i fetch first 0 rows with ties) as v;
+drop table rx_b;
+create table rx_exist(v int);
+insert into rx_exist values (1),(1);
+set plan_cache_mode=force_custom_plan;
+prepare bounds(int) as select exists(select 1/0 from rx_exist limit $1+1) as e;
+execute bounds(1);
+--error 22012
+execute bounds(-1);
+execute bounds(null);
+--error 22012
+execute bounds(-2);
+set plan_cache_mode=force_generic_plan;
+--error 22012
+execute bounds(1);
+select exists(select 1/0 from rx_exist order by v fetch first 1 row with ties) as e;
+deallocate bounds;
+drop table rx_exist;
+RESET plan_cache_mode;

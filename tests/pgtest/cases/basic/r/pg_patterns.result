@@ -44,3 +44,9 @@ wider_retry	narrower_retry	binary_width
 t	t	t
 late_literal	ascii_text	absent_literal	wide_match	two_chars
 f	f	f	t	t
+four	combining	expanded
+t	t	f
+escaped	exact_width
+t	t
+late_miss	late_hit
+f	t

@@ -1,0 +1,162 @@
+f1
+0
+1234
+-1234
+32767
+-32767
+pg_input_is_valid
+t
+pg_input_is_valid
+f
+pg_input_is_valid
+f
+message	detail	hint	sql_error_code
+value "50000" is out of range for type smallint	NULL	NULL	22003
+pg_input_is_valid
+t
+message	detail	hint	sql_error_code
+invalid input syntax for type smallint: "asdf"	NULL	NULL	22P02
+message	detail	hint	sql_error_code
+value "50000" is out of range for type smallint	NULL	NULL	22003
+f1
+1234
+-1234
+32767
+-32767
+f1
+1234
+-1234
+32767
+-32767
+f1
+0
+f1
+0
+f1
+-1234
+-32767
+f1
+-1234
+-32767
+f1
+0
+-1234
+-32767
+f1
+0
+-1234
+-32767
+f1
+1234
+32767
+f1
+1234
+32767
+f1
+0
+1234
+32767
+f1
+0
+1234
+32767
+f1
+32767
+f1
+0
+1234
+-1234
+f1	x
+0	0
+1234	2468
+-1234	-2468
+f1	x
+0	0
+1234	2468
+-1234	-2468
+32767	65534
+-32767	-65534
+f1	x
+0	2
+1234	1236
+-1234	-1232
+-32767	-32765
+f1	x
+0	2
+1234	1236
+-1234	-1232
+32767	32769
+-32767	-32765
+f1	x
+0	-2
+1234	1232
+-1234	-1236
+32767	32765
+f1	x
+0	-2
+1234	1232
+-1234	-1236
+32767	32765
+-32767	-32769
+f1	x
+0	0
+1234	617
+-1234	-617
+32767	16383
+-32767	-16383
+f1	x
+0	0
+1234	617
+-1234	-617
+32767	16383
+-32767	-16383
+text
+-32768
+text
+-32767
+?column?
+0
+x	int2_value
+-2.5	-2
+-1.5	-2
+-0.5	0
+0	0
+0.5	0
+1.5	2
+2.5	2
+x	int2_value
+-2.5	-3
+-1.5	-2
+-0.5	-1
+0.0	0
+0.5	1
+1.5	2
+2.5	3
+int2
+37
+int2
+187
+int2
+1071
+int2
+32767
+int2
+32767
+int2
+32767
+int2
+-32768
+int2
+-32768
+int2
+-32768
+int2
+1000
+int2
+123
+int2
+3839
+int2
+187
+int2
+37
