@@ -149,22 +149,6 @@ impl<S: catalog_storage::SchemaChange> Ddl<'_, S> {
         Ok(())
     }
 
-    pub(crate) fn begin_detach(
-        &self, parent: TableName<'_>, child: TableName<'_>,
-    ) -> error::Result<(catalog::Oid, catalog::Oid)> {
-        self.execute(|catalog| Ok(catalog.begin_detach(parent, child)?))
-    }
-
-    pub fn finish_detach(&self, parent: catalog::Oid, child: catalog::Oid) -> error::Result<()> {
-        self.execute(|catalog| {
-            for leaf in catalog.finish_detach(parent, child)?.into_tables() {
-                let table = leaf.table();
-                self.storage.stage_revision(table.tablet, table.revision)?;
-            }
-            Ok(())
-        })
-    }
-
     pub(crate) fn alter_partition(
         &self,
         parent: TableName<'_>,

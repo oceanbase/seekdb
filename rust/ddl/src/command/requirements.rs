@@ -13,7 +13,7 @@
 // limitations under the License.
 
 //! Requirements inspected before opening a transaction or staging any changes.
-use super::{Command, Operation};
+use super::{Command, ConcurrentDetach, Operation};
 use crate::table::alter::AlterTableCmd;
 use parser::TableReference;
 use sql_error::{Diagnostic, SqlState};
@@ -59,14 +59,14 @@ impl<'sql> Command<'sql> {
         }
     }
 
-    pub fn concurrent_detach(&self) -> Option<(TableReference<'sql>, TableReference<'sql>)> {
+    pub fn concurrent_detach(&self) -> Option<ConcurrentDetach<'sql>> {
         let Operation::AlterTable { table, actions } = &self.0 else { return None };
         let [AlterTableCmd::Partition { child, action: parser::PartitionAction::Concurrent }] =
             actions.commands.as_slice()
         else {
             return None;
         };
-        Some((*table, *child))
+        Some(ConcurrentDetach { parent: *table, child: *child })
     }
 
     pub fn check_transaction_block(&self, active: bool) -> error::Result<()> {
@@ -75,6 +75,7 @@ impl<'sql> Command<'sql> {
         }
         let message = match &self.0 {
             Operation::DropRelations(drop) => return drop.check_transaction_block(active),
+            Operation::AlterTable { .. } if self.concurrent_detach().is_some() => crate::partition::DETACH_IN_TRANSACTION,
             Operation::CreateIndex(index) if index.concurrently => {
                 "CREATE INDEX CONCURRENTLY cannot run inside a transaction block"
             }

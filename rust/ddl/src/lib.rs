@@ -23,7 +23,7 @@ use storage_row::TabletId;
 pub mod command;
 pub mod host;
 pub mod notices;
-pub mod partition;
+mod partition;
 pub mod routine;
 mod types;
 #[cfg(feature = "test-support")]

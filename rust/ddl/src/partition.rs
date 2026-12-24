@@ -173,23 +173,54 @@ fn keys(
         .collect()
 }
 
-pub fn begin_detach(
-    ddl: &Ddl<'_, impl catalog_storage::SchemaChange>,
-    resolver: Resolver<'_, '_>,
-    parent: TableReference<'_>,
-    child: TableReference<'_>,
-) -> error::Result<(catalog::Oid, catalog::Oid)> {
-    let parent = crate::table::relation::require(resolver, parent)?;
-    if !parent.is_partitioned_table() {
-        return Err(catalog::Error::UnsupportedAlter {
-            action: "DETACH PARTITION",
-            relation: parent.name().table.into(),
-            kind: "tables",
+pub(crate) const DETACH_IN_TRANSACTION: &str =
+    "ALTER TABLE ... DETACH CONCURRENTLY cannot run inside a transaction block";
+
+pub struct ConcurrentDetach<'sql> {
+    pub(crate) parent: TableReference<'sql>,
+    pub(crate) child: TableReference<'sql>,
+}
+
+/// The first transaction fixes both identities before the session releases locks.
+pub struct PendingDetach {
+    parent: catalog::Oid,
+    child: catalog::Oid,
+}
+
+impl ConcurrentDetach<'_> {
+    pub fn begin(
+        &self,
+        ddl: &Ddl<'_, impl catalog_storage::SchemaChange>,
+        resolver: Resolver<'_, '_>,
+    ) -> error::Result<PendingDetach> {
+        let parent = crate::table::relation::require(resolver, self.parent)?;
+        if !parent.is_partitioned_table() {
+            return Err(catalog::Error::UnsupportedAlter {
+                action: "DETACH PARTITION",
+                relation: parent.name().table.into(),
+                kind: "tables",
+            }
+            .into());
         }
-        .into());
+        let child = crate::table::relation::require(resolver, self.child)?;
+        ddl.execute(|catalog| {
+            let (parent, child) = catalog.begin_detach(parent.name(), child.name())?;
+            Ok(PendingDetach { parent, child })
+        })
     }
-    let child = crate::table::relation::require(resolver, child)?;
-    ddl.begin_detach(parent.name(), child.name())
+}
+
+impl PendingDetach {
+    /// A statement retry in the second transaction reuses the original OIDs.
+    pub fn finish(&self, ddl: &Ddl<'_, impl catalog_storage::SchemaChange>) -> error::Result<()> {
+        ddl.execute(|catalog| {
+            for leaf in catalog.finish_detach(self.parent, self.child)?.into_tables() {
+                let table = leaf.table();
+                ddl.storage.stage_revision(table.tablet, table.revision)?;
+            }
+            Ok(())
+        })
+    }
 }
 
 pub(crate) struct CreatePartition<'sql> {
@@ -292,10 +323,7 @@ pub(crate) fn alter(
             }).map_err(|error| diagnostic::partition(error, resolver, target.table, node))
         }
         PartitionAction::Detach => ddl.alter_partition(owner, child.name(), |_| Ok(None)),
-        PartitionAction::Finalize => ddl.finish_detach(relation.oid(), child.oid()),
-        PartitionAction::Concurrent => Err(Diagnostic::error(
-            SqlState::ACTIVE_SQL_TRANSACTION,
-            "ALTER TABLE ... DETACH CONCURRENTLY cannot run inside a transaction block",
-        ).into()),
+        PartitionAction::Finalize => PendingDetach { parent: relation.oid(), child: child.oid() }.finish(ddl),
+        PartitionAction::Concurrent => Err(Diagnostic::error(SqlState::ACTIVE_SQL_TRANSACTION, DETACH_IN_TRANSACTION).into()),
     }
 }

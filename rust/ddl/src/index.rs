@@ -126,7 +126,7 @@ pub(crate) fn create(
     binding: &impl Execution,
     index: CreateIndex<'_>,
     notices: &mut Notices,
-) -> error::Result<Option<catalog::Oid>> {
+) -> error::Result<Option<storage::IndexBuild>> {
     let access = binding.access()?;
     let table = &access.table(index.target)?;
     let kind = index.kind;

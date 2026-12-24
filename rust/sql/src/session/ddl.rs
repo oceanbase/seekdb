@@ -53,7 +53,6 @@ pub(super) use ::ddl::notices::Notices;
 mod access;
 mod runtime;
 mod schema;
-mod detach;
 mod create_as;
 mod routine;
 mod sql_body;
@@ -70,10 +69,10 @@ impl Session {
         command: DdlStatement<'s>,
         parsed: &'s crate::ParsedStatement<'_>,
     ) -> error::Result<super::Reply> {
-        if let Some((table, child)) = command.concurrent_detach() {
-            return self.concurrent_detach(table, child).map_err(|error| parsed.locate(error));
-        }
         command.check_transaction_block(self.active.is_some())?;
+        if let Some(detach) = command.concurrent_detach() {
+            return self.concurrent_detach(detach).map_err(|error| parsed.locate(error));
+        }
         let directory = self.instance.directory.clone();
         use ::ddl::command::DatabaseAccess;
         let mut rename = None;
@@ -128,16 +127,29 @@ impl Session {
             self.publish_settings(settings)?;
         }
         let (reply, build) = result.map_err(|error| parsed.locate(error))?;
-        if let Some(id) = build {
+        if let Some(build) = build {
             // The registered expression index is now visible but unready.
             // A failed scan leaves that definition available for REINDEX.
             self.active = Some(self.begin_transaction(false)?);
             let built = self.active.as_ref().ok_or_else(sql_error::invalid_row)
-                .and_then(|tx| self.ddl_context(tx)?.finish_index_build(id));
+                .and_then(|tx| build.finish(&self.ddl_context(tx)?));
             self.transaction(if built.is_ok() { TransactionCommand::Commit } else { TransactionCommand::Rollback })?;
             built.map_err(|error| parsed.locate(error))?;
         }
         Ok(reply)
+    }
+
+    fn concurrent_detach(&mut self, detach: ::ddl::command::ConcurrentDetach<'_>) -> error::Result<super::Reply> {
+        // An interruption after this commit leaves a durable pending link.
+        // FINALIZE re-enters exactly the same second transaction.
+        let pending = self.with_statement(true, |session, access, writer, _, _| {
+            let resolver = access.resolver()?;
+            detach.begin(&session.ddl_context(writer.tx)?, resolver)
+        })?;
+        self.with_statement(true, |session, _, writer, _, _| {
+            pending.finish(&session.ddl_context(writer.tx)?)
+        })?;
+        Ok(super::Reply::Command("ALTER TABLE", None))
     }
 
     pub(super) fn ddl_context<'a>(&'a self, tx: &'a engine::Transaction) -> error::Result<Ddl<'a>> {
@@ -172,7 +184,7 @@ impl Session {
         command: DdlStatement<'_>,
         notices: &mut Notices,
         settings: &mut Option<Box<variables::SessionSettings>>,
-    ) -> error::Result<(super::Reply, Option<catalog::Oid>)> {
+    ) -> error::Result<(super::Reply, Option<::ddl::host::IndexBuild>)> {
         let saved = command.schema_scope().map(|(name, owner)| self.enter_schema(name, owner)).transpose()?;
         let result = self.stage_command(command, notices, settings);
         if let Some(saved) = saved {
@@ -186,7 +198,7 @@ impl Session {
         command: DdlStatement<'_>,
         notices: &mut Notices,
         settings: &mut Option<Box<variables::SessionSettings>>,
-    ) -> error::Result<(super::Reply, Option<catalog::Oid>)> {
+    ) -> error::Result<(super::Reply, Option<::ddl::host::IndexBuild>)> {
         let tx = self.active.as_ref().ok_or_else(sql_error::invalid_row)?;
         let mut pending = crate::rows::DeferredChecks::default();
         // One statement may stage several DDL operations, e.g. create a
@@ -211,7 +223,7 @@ impl Session {
         settings: &super::AttemptSettings,
         pending: &mut crate::rows::DeferredChecks,
         relations: &[crate::rows::CommonRows],
-    ) -> error::Result<(super::Reply, Option<catalog::Oid>)> {
+    ) -> error::Result<(super::Reply, Option<::ddl::host::IndexBuild>)> {
         use ::ddl::host::{StatementOptions, Outcome};
         if command.creates_temporary_type() {
             self.check_restricted("create a type in a temporary schema")?;

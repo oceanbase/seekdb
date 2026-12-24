@@ -13,13 +13,14 @@
 // limitations under the License.
 
 //! SQL services borrowed during a command. No host method owns a transaction.
+pub use crate::index::storage::IndexBuild;
 pub use crate::temporary::OnCommit;
 use crate::{command::QuerySource, notices::Notices, routine, Command};
 use parser::{Node, TableReference};
 
 pub enum Outcome<T> {
     Command(&'static str),
-    Index(Option<catalog::Oid>),
+    Index(Option<IndexBuild>),
     Query(T),
     Skipped { explain: Option<parser::query::PgExplainOptions>, planned: bool },
 }

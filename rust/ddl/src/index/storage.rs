@@ -19,6 +19,18 @@ use catalog::{ObjectAddress, TableEdit};
 use catalog_storage::IndexSource;
 use std::collections::BTreeSet;
 
+/// A registered expression index that needs a scan in a fresh transaction.
+pub struct IndexBuild(catalog::Oid);
+
+impl IndexBuild {
+    pub fn finish(self, ddl: &Ddl<'_, impl catalog_storage::SchemaChange>) -> error::Result<()> {
+        ddl.execute(|catalog| {
+            let edit = catalog.lock_index_table(self.0, true)?;
+            ddl.reindex_secondary(&catalog, edit, &[self.0], true)
+        })
+    }
+}
+
 impl<S: catalog_storage::SchemaChange> Ddl<'_, S> {
     fn rebuild_table_indexes(&self, catalog: &CatalogEdit<'_>, edit: TableEdit) -> error::Result<()> {
         if edit.table().has_clustered_primary() {
@@ -91,13 +103,6 @@ impl<S: catalog_storage::SchemaChange> Ddl<'_, S> {
         }
         catalog.stage_table(edit, TableChange::Storage)?;
         self.retire(&retired)
-    }
-
-    pub fn finish_index_build(&self, id: catalog::Oid) -> error::Result<()> {
-        self.execute(|catalog| {
-            let edit = catalog.lock_index_table(id, true)?;
-            self.reindex_secondary(&catalog, edit, &[id], true)
-        })
     }
 
     pub(crate) fn reindex(&self, name: TableName<'_>, concurrently: bool) -> error::Result<()> {
@@ -203,7 +208,7 @@ impl<S: catalog_storage::SchemaChange> Ddl<'_, S> {
         column: u64,
         kind: IndexKind,
         concurrently: bool,
-    ) -> error::Result<Option<catalog::Oid>> {
+    ) -> error::Result<Option<IndexBuild>> {
         let unique = kind != IndexKind::Ordinary;
         let (encoding, parts) = codec.column_key(column)?;
         let target = row_store::IndexTarget {
@@ -229,7 +234,7 @@ impl<S: catalog_storage::SchemaChange> Ddl<'_, S> {
         predicate: Option<Box<query::Expr>>,
         target: &row_store::IndexTarget,
         codec: &row_store::RowCodec,
-    ) -> error::Result<Option<catalog::Oid>> {
+    ) -> error::Result<Option<IndexBuild>> {
         self.build_projected_index(
             name, expected, index_name, target.column, kind, concurrently, access, parts, predicate,
             &mut |primary, row| {
@@ -251,7 +256,7 @@ impl<S: catalog_storage::SchemaChange> Ddl<'_, S> {
         parts: Vec<catalog::IndexPart>,
         predicate: Option<Box<query::Expr>>,
         project: &mut crate::index::backfill::IndexKey<'_>,
-    ) -> error::Result<Option<catalog::Oid>> {
+    ) -> error::Result<Option<IndexBuild>> {
         self.execute(|catalog| {
             let unique = kind != IndexKind::Ordinary;
             let separate_build = concurrently && !unique && access == catalog::IndexAccess::Btree
@@ -312,7 +317,7 @@ impl<S: catalog_storage::SchemaChange> Ddl<'_, S> {
                 }
             }
             catalog.stage_table(edit, TableChange::Index { constraint: false })?;
-            Ok(separate_build.then_some(oid))
+            Ok(separate_build.then_some(IndexBuild(oid)))
         })
     }
 

@@ -16,6 +16,7 @@
 mod execute;
 mod requirements;
 pub use crate::database::DatabaseAccess;
+pub use crate::partition::{ConcurrentDetach, PendingDetach};
 use crate::database::Database;
 use crate::privileges::role::Role;
 
