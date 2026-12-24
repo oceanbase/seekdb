@@ -32,7 +32,7 @@ use std::{
     fmt,
     ops::Bound::{self, Excluded, Included, Unbounded},
 };
-use values::{Decimal, ScalarValue};
+use values::ScalarValue;
 
 type Result<T> = std::result::Result<T, Error>;
 fn malformed(e: LiteralError<'_>) -> Error {
@@ -45,13 +45,13 @@ fn malformed(e: LiteralError<'_>) -> Error {
     Error::Function(Box::new(d))
 }
 
+// A range has one declared subtype. Retain typed values independently
+// of their display text, including numeric scale and array dimensions.
 #[derive(Clone, Debug)]
 enum Key {
     Signed(i64),
-    Numeric(Decimal),
-    Float(f64),
+    Scalar(Oid, ScalarValue),
     Record(Vec<Field>),
-    Text,
 }
 
 // PostgreSQL record_cmp orders null fields after non-null fields.
@@ -75,11 +75,14 @@ impl Ord for Endpoint {
         match (&self.key, &rhs.key) {
             (Key::Record(a), Key::Record(b)) => a.cmp(b),
             (Key::Signed(a), Key::Signed(b)) => a.cmp(b),
-            (Key::Float(a), Key::Float(b)) => a
-                .partial_cmp(b)
-                .unwrap_or_else(|| a.is_nan().cmp(&b.is_nan())),
-            (Key::Numeric(a), Key::Numeric(b)) => a.compare(b),
-            _ => self.text.cmp(&rhs.text),
+            (Key::Scalar(oid, a), Key::Scalar(other, b)) => {
+                debug_assert_eq!(oid, other);
+                let ty = oid.sql_type();
+                a.view(&ty)
+                    .and_then(|left| left.compare(b.view(&ty)?))
+                    .expect("validated endpoints of the same subtype")
+            }
+            _ => unreachable!("range endpoints have the same subtype"),
         }
     }
 }
@@ -140,12 +143,19 @@ fn endpoint(
     // Persist ISO/UTC. Apply DateStyle and TimeZone once, on output.
     let text = render(None, value.view(&ty)?, subtype)?;
     let key = match subtype {
-        Oid::FLOAT8 | Oid::FLOAT4 => Key::Float(value.as_float()?.ok_or(Error::TypeMismatch)?),
-        Oid::NUMERIC => Key::Numeric(value.as_decimal()?.ok_or(Error::TypeMismatch)?.clone()),
         Oid::INT4 | Oid::INT8 | Oid::DATE | Oid::TIMESTAMP | Oid::TIMESTAMPTZ => {
             Key::Signed(value.as_i64()?.ok_or(Error::TypeMismatch)?)
         }
-        _ => Key::Text,
+        _ => {
+            // Range<T> requires total ordering. Validate the comparator here,
+            // before a bound can participate in sorting or canonicalization.
+            if subtype.is_true_array() && !values::array::supports_order(&ty) {
+                return Err(Error::TypeMismatch);
+            }
+            let bound = value.view(&ty)?;
+            bound.compare(bound)?;
+            Key::Scalar(subtype, value)
+        }
     };
     Ok(Endpoint { text, key })
 }
@@ -504,6 +514,19 @@ mod tests {
         let within = RangeProbe::new(RANGE_CONTAINED_BY, Oid::INT4_RANGE, &range("[1,5)")).unwrap();
         assert!(within.matches(&range("empty")).unwrap());
         assert!(!within.matches(&range("[1,5]")).unwrap());
+    }
+
+    #[test]
+    fn array_bounds_use_element_order_and_dimensions() {
+        let array = |s| range_input(None, Oid(20000), Oid::INT4_ARRAY, false, s);
+        assert_eq!(array("[{2},{10})").unwrap(), "[{2},{10})");
+        assert!(array("[{10},{2})").is_err());
+        assert_eq!(array("[{2},{2})").unwrap(), "empty");
+        assert!(array(r#"["{2,3}","{2,NULL}")"#).is_ok());
+        assert!(array(r#"["[0:0]={2}",{2})"#).is_ok());
+        // These use the subtype comparator even without an index key encoder.
+        assert!(range_input(None, Oid(20001), Oid::BOOL_ARRAY, false, "[{f},{t})").is_ok());
+        assert!(range_input(None, Oid(20001), Oid::BOOL_ARRAY, false, "[{t},{f})").is_err());
     }
 
     #[test]

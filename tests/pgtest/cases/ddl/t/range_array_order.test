@@ -1,0 +1,15 @@
+--disable_query_log
+CREATE TYPE review_array_range AS RANGE (subtype = int[]);
+SELECT review_array_range(ARRAY[2], ARRAY[10]) AS span;
+--error 22000
+SELECT review_array_range(ARRAY[10], ARRAY[2]);
+SELECT isempty(review_array_range(ARRAY[2], ARRAY[2])) AS equal_bounds;
+SELECT ARRAY[3] <@ review_array_range(ARRAY[2], ARRAY[10]) AS inside,
+       ARRAY[10] <@ review_array_range(ARRAY[2], ARRAY[10]) AS at_upper;
+SELECT review_array_range(ARRAY[2,3], ARRAY[2,NULL]) AS null_last;
+SELECT review_array_range('[0:0]={2}'::int[], ARRAY[2]) AS dimensions;
+CREATE TABLE spans (r review_array_range);
+INSERT INTO spans VALUES ('[{2},{10})'), ('[{10},{15})');
+SELECT r FROM spans WHERE ARRAY[11] <@ r;
+DROP TABLE spans;
+DROP TYPE review_array_range;

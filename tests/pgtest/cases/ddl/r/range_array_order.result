@@ -1,0 +1,12 @@
+span
+[{2},{10})
+equal_bounds
+t
+inside	at_upper
+t	f
+null_last
+["{2,3}","{2,NULL}")
+dimensions
+["[0:0]={2}",{2})
+r
+[{10},{15})
