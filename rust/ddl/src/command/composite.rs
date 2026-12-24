@@ -15,7 +15,7 @@
 //! ALTER TYPE uses the same ordered column passes as ALTER TABLE. All edits
 //! in one statement yield a single replacement descriptor for dependent rows.
 use super::{
-    execute::{Definitions, Expressions},
+    execute::Definitions,
     Ddl, Notices,
 };
 use super::{ColumnChange, TableReference};
@@ -24,7 +24,7 @@ use crate::command::batch::bind_type;
 use sql_error::{Diagnostic, SqlState};
 
 pub(super) fn alter_composite(
-    runtime: &(impl Expressions + Definitions),
+    runtime: &impl Definitions,
     ddl: &Ddl<'_, impl catalog_storage::SchemaChange>,
     target: TableReference<'_>,
     actions: Vec<AttributeAction<'_>>,
@@ -125,7 +125,7 @@ pub(super) fn alter_composite(
                 if_exists: false,
                 commands,
             };
-            runtime.alter_typed_table(target, changes, &mut table_notices)
+            super::alter_table::execute(ddl, runtime, target, changes, &mut table_notices)
         },
     )?;
     super::report_dropped(dropped, notices);

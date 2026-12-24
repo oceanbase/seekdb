@@ -18,7 +18,7 @@ use catalog_types::native_table::VersionedColumns;
 use row_store::RowCodec;
 
 pub(super) fn create_table<'sql>(
-    runtime: &(impl Definitions + Expressions),
+    runtime: &impl Definitions,
     ddl: &Ddl<'_, impl catalog_storage::SchemaChange>,
     table: CreateTable<'sql>,
     notices: &mut Notices,
@@ -114,7 +114,7 @@ pub(super) fn create_table<'sql>(
             return Err(catalog::Error::VirtualPrimary.into());
         }
     }
-    runtime.resolve_types(&table, resolver, &mut columns, name.schema)?;
+    resolve_types(runtime, &table, resolver, &mut columns, name.schema)?;
     // A partitioned parent owns a logical index tree. Each child resolves
     // its physical key when the leaf schema is created.
     if let Some(key) = columns.columns.iter_mut().find(|c| table.partition.is_some() && c.key_position != 0) {
@@ -161,7 +161,7 @@ pub(super) fn create_table<'sql>(
             indexes: &columns.indexes,
             not_null: &columns.not_null,
         };
-        let mut expressions = runtime.table_expressions(name, resolver, columns.generated, columns.checks)?;
+        let mut expressions = super::checks::table_expressions(runtime, name, resolver, columns.generated, columns.checks)?;
         for copy in parents.copies.iter().chain(&copies) {
             ddl.copy_expressions(copy, &mut expressions);
         }
@@ -187,7 +187,7 @@ pub(super) fn create_table<'sql>(
                 .ok_or_else(sql_error::unsupported)?;
             index.schema = Some(name.schema.as_bytes());
             let timing = super::foreign_key::timing(index.timing);
-            runtime.create_index(index, crate::IndexKind::Exclusion(timing), notices)?;
+            super::index::create(ddl, runtime, index, crate::IndexKind::Exclusion(timing), notices)?;
         }
         if let Some(references) = references {
             references.extend(columns.foreign_keys);
@@ -206,4 +206,23 @@ pub(super) fn create_table<'sql>(
         }
         other => other,
     }
+}
+
+pub(super) fn resolve_types(
+    runtime: &impl Expressions,
+    table: &CreateTable<'_>,
+    resolver: catalog::Resolver<'_, '_>,
+    bound: &mut super::definition::TableElements<'_>,
+    schema: &str,
+) -> error::Result<()> {
+    for column in table.elements.iter().filter_map(parser::Node::as_column_definition) {
+        let [name] = parser::name_parts(column.name) else { return Err(sql_error::syntax()) };
+        let def = bound.columns.iter_mut().find(|c| c.name == name.as_text()).ok_or(catalog::Error::MissingColumn)?;
+        super::resolve_column_declaration(resolver, column.data_type, column.attributes, def)?;
+        if let Some(node) = column.attributes.iter().find(|n| n.kind() == parser::NodeKind::ColumnDefault) {
+            let value = runtime.column_default(resolver, schema, def, Some(node))?;
+            def.storage.replace_default_expression(value);
+        }
+    }
+    bound.validate_index_types()
 }

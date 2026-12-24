@@ -22,9 +22,9 @@ use crate::{Alteration, Ddl};
 use catalog_types::column_history::ColumnDefinition;
 
 pub trait Binding {
-    fn resolve_column(
+    fn addition_default(
         &self,
-        target: parser::ColumnDefinition<'_>,
+        attributes: &[parser::Node],
         column: &mut ColumnDefinition,
     ) -> error::Result<Option<row_store::RowTransform<'_>>>;
     fn serial(
@@ -43,11 +43,6 @@ pub trait Binding {
         plan: &mut Alteration<'a>,
         conversions: Vec<(u64, &parser::Node, bool)>,
     ) -> error::Result<()>;
-    fn expressions<'a>(
-        &'a self,
-        generated: Vec<(&'a [u8], &'a parser::Node)>,
-        checks: Vec<parser::CheckConstraintSyntax<'a>>,
-    ) -> error::Result<crate::TableExpressions<'a>>;
     fn rebind(
         &self,
         name: catalog::TableName<'_>,
@@ -57,9 +52,10 @@ pub trait Binding {
     ) -> error::Result<query::Expr>;
 }
 
-pub fn plan(
+pub(super) fn plan(
     ddl: &Ddl<'_, impl catalog_storage::SchemaChange>,
-    binding: &impl Binding,
+    runtime: &impl super::execute::Expressions,
+    binding: &dyn Binding,
     resolver: catalog::Resolver<'_, '_>,
     relation: &catalog::ResolvedRelation<'_, '_>,
     expected: catalog::RelationVersion,
@@ -355,7 +351,7 @@ pub fn plan(
             }
         }
         let local = root || locked.target.ordinary();
-        let mut expressions = binding.expressions(edits.generated,
+        let mut expressions = super::checks::table_expressions(runtime, owner, resolver, edits.generated,
             if local { edits.checks } else { Vec::new() })?;
         // The ALTER rewrite binds row definitions separately from the client
         // statement. Only the USING expression retains client offsets.
@@ -418,7 +414,7 @@ fn apply_column<'a, 'eval>(
     locked: &crate::LockedTable<'_>,
     plan: &mut Alteration<'eval>,
     resolver: catalog::Resolver<'_, '_>,
-    binding: &'eval impl Binding,
+    binding: &'eval dyn Binding,
     change: ColumnChange<'a>,
     edits: &mut ColumnEdits<'a>,
     relname: &str,
@@ -514,7 +510,8 @@ fn apply_column<'a, 'eval>(
         let mut fields =
             crate::command::definition::TableElements::bind(relname.as_bytes(), std::slice::from_ref(definition))?;
         let column = fields.columns.last_mut().ok_or_else(sql_error::unsupported)?;
-        let mut per_row = binding.resolve_column(target, column)?;
+        super::resolve_column_declaration(resolver, target.data_type, target.attributes, column)?;
+        let mut per_row = binding.addition_default(target.attributes, column)?;
         fields.validate_index_types()?;
         let mut column = fields.columns.pop().ok_or_else(sql_error::unsupported)?;
         let sequence = if fields.serials.is_empty() {

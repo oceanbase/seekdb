@@ -12,8 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use super::{Ddl, Notices, Session, TxFailure};
-use ::ddl::command::CreateIndex;
+use super::{Ddl, Session, TxFailure};
 
 impl Session {
     pub(super) fn serial_column<'a>(
@@ -59,49 +58,18 @@ impl Session {
             .then(|| Box::new(query::Expr::Boolean(false)));
         Ok(())
     }
-
-    pub(super) fn create_index(
-        &self,
-        ddl: &Ddl<'_>,
-        index: CreateIndex<'_>,
-        kind: ::ddl::IndexKind,
-        notices: &mut Notices,
-        env: &crate::session::environment::Environment<'_>,
-    ) -> error::Result<Option<catalog::Oid>> {
-        let access = env.access()?;
-        let reference = crate::TableReference { schema: index.schema, name: index.table };
-        let table = access.table(reference)?;
-        let binding = IndexBinding { session: self, tx: ddl.storage().transaction() };
-        ::ddl::command::index::create(ddl, &binding, access.resolver()?, &table, index, kind, notices)
-    }
 }
 
-struct IndexBinding<'a> {
-    session: &'a Session,
-    tx: &'a engine::Transaction,
-}
-
-impl ::ddl::command::index::Binding for IndexBinding<'_> {
+impl ::ddl::command::index::Binding for super::runtime::Runtime<'_, '_> {
     fn compile(&self) -> catalog::RowExpressionCompiler {
         crate::compile_row_expression
     }
 
-    fn bind(
-        &self,
-        name: catalog::TableName<'_>,
-        resolver: catalog::Resolver<'_, '_>,
-        table: catalog_types::Table,
-        node: &parser::Node,
-        usage: ::ddl::ExpressionUse,
-    ) -> error::Result<query::Expr> {
-        self.session.bind_row_expression(name, resolver, table, node, usage)
-    }
-
     fn simplify(&self, actor: catalog::Oid, predicate: &mut Option<Box<query::Expr>>) -> error::Result<()> {
-        self.session.with_execution_role(self.tx, actor, || {
-            self.session.restricted_operation(|| {
-                let restricted = self.session.access_for(Some(self.tx), None)?;
-                self.session.simplify_predicate(&restricted, predicate)
+        self.env.session.with_execution_role(self.env.tx, actor, || {
+            self.env.session.restricted_operation(|| {
+                let restricted = self.env.session.access_for(Some(self.env.tx), None)?;
+                self.env.session.simplify_predicate(&restricted, predicate)
             })
         })
     }

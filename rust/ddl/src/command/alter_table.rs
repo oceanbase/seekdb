@@ -15,67 +15,21 @@
 //! Resolve a target once. Batch changes bind against locked descriptors and publish one layout.
 use super::{
     alter::{AlterTable, AlterTableCmd as Cmd},
-    ColumnChange, CreateIndex, Ddl, Notices,
+    ColumnChange, Ddl, Notices,
 };
-use parser::{Node, TableReference};
+use parser::TableReference;
 
-#[derive(Clone, Copy)]
-pub enum Partition<'a> {
-    Create {
-        bound: &'a Node,
-        unlogged: bool,
-        storage: &'a [catalog::RelationOption<'a>],
-        options: &'a [Node],
-        partition: Option<(&'a Node, &'a [Node])>,
-    },
-    Attach(&'a Node),
-    Detach,
-}
+use super::execute::{Definitions, StatementAccess};
 
-pub trait Binding {
-    fn refresh(
-        &mut self,
-        table: TableReference<'_>,
-        actions: AlterTable<'_>,
-        notices: &mut Notices,
-    ) -> error::Result<()>;
-    fn partition(
-        &mut self,
-        owner: catalog::TableName<'_>,
-        child: catalog::TableName<'_>,
-        action: Partition<'_>,
-        notices: &mut Notices,
-    ) -> error::Result<()>;
-    fn bind_default(
-        &self,
-        def: &catalog_types::column_history::ColumnDefinition,
-        resolver: catalog::Resolver<'_, '_>,
-        owner: catalog::TableName<'_>,
-        value: Option<&Node>,
-    ) -> error::Result<Option<Vec<u8>>>;
-    fn plan_batch(
-        &mut self,
-        relation: &catalog::ResolvedRelation<'_, '_>,
-        expected: catalog::RelationVersion,
-        actions: AlterTable<'_>,
-        notices: &mut Notices,
-    ) -> error::Result<()>;
-    fn exclusion(
-        &self,
-        index: CreateIndex<'_>,
-        timing: catalog::ConstraintTiming,
-        notices: &mut Notices,
-    ) -> error::Result<()>;
-}
-
-pub fn execute(
+pub(super) fn execute(
     ddl: &Ddl<'_, impl catalog_storage::SchemaChange>,
-    binding: &mut impl Binding,
-    resolver: catalog::Resolver<'_, '_>,
+    binding: &impl Definitions,
     table: TableReference<'_>,
     mut actions: AlterTable<'_>,
     notices: &mut Notices,
 ) -> error::Result<()> {
+    let access = binding.access()?;
+    let resolver = access.resolver()?;
     let Some(relation) = resolver.relation(super::table_name(table)?)? else {
         if actions.if_exists {
             super::missing_relation(notices, table.name);
@@ -147,7 +101,7 @@ pub fn execute(
     });
     if !switches.is_empty() {
         if !actions.commands.is_empty() {
-            binding.refresh(table, actions, notices)?;
+            execute(ddl, binding, table, actions, notices)?;
         }
         for change in switches {
             ddl.alter_trigger_mode(owner, change)?;
@@ -175,7 +129,8 @@ pub fn execute(
         // Refresh the catalog snapshot after each membership change.
         // The enclosing ALTER statement owns the transaction.
         for command in std::mem::take(&mut actions.commands) {
-            binding.refresh(
+            execute(
+                ddl, binding,
                 table,
                 AlterTable {
                     origin: actions.origin,
@@ -231,7 +186,7 @@ pub fn execute(
         }
         [Cmd::Partition { child, action }] => {
             use parser::PartitionAction;
-            use Partition as Action;
+            use super::partition::Action;
             if !relation.is_partitioned_table() {
                 if relation.is_partitioned_index() && matches!(action, PartitionAction::Attach(_)) {
                     return Err(catalog::Error::WrongRelationKind(owner.table.into(), "partitioned table").into());
@@ -255,7 +210,8 @@ pub fn execute(
             }
             let name = super::table_name(*child)?;
             let child = resolver.relation(name)?.ok_or_else(|| sql_error::missing_relation(name.table))?;
-            return binding.partition(
+            return super::partition::execute(
+                ddl, binding,
                 owner,
                 child.name(),
                 match action {
@@ -279,7 +235,9 @@ pub fn execute(
         }
         [Cmd::Column(ColumnChange::Default(column, value))] => {
             return ddl.alter_default(owner, expected, text(column)?, |def| {
-                binding.bind_default(def, resolver, owner, *value)
+                super::batch::bind_default(def, owner.table, *value, || {
+                    binding.column_default(resolver, owner.schema, def, *value)
+                })
             });
         }
         _ => {}
@@ -302,7 +260,9 @@ pub fn execute(
         })
         .collect();
     if !actions.commands.is_empty() {
-        binding.plan_batch(&relation, expected, actions, notices).map_err(|error| {
+        access.with_columns(owner, |columns| {
+            super::batch::plan(ddl, binding, columns, resolver, &relation, expected, actions, notices)
+        }).map_err(|error| {
             if matches!(error.downcast_ref(), Some(catalog::Error::MultiplePrimaryKeys)) {
                 return sql_error::Diagnostic::error(
                     sql_error::SqlState::INVALID_TABLE_DEFINITION,
@@ -317,7 +277,7 @@ pub fn execute(
     for mut index in exclusions {
         index.schema = Some(owner.schema.as_bytes());
         let timing = super::foreign_key::timing(index.timing);
-        binding.exclusion(index, timing, notices)?;
+        super::index::create(ddl, binding, index, crate::IndexKind::Exclusion(timing), notices)?;
     }
     if !attributes.is_empty() {
         ddl.alter_attribute_settings(owner, expected.oid, &attributes)?;

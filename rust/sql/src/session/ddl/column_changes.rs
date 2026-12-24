@@ -18,24 +18,6 @@ use ddl::Alteration;
 use super::{Ddl, Session};
 
 impl Session {
-    pub(super) fn plan_alter_commands(
-        &self,
-        ddl: &Ddl<'_>,
-        access: &crate::rows::Access<'_>,
-        relation: &catalog::ResolvedRelation<'_, '_>,
-        expected: catalog::RelationVersion,
-        actions: ::ddl::command::alter::AlterTable<'_>,
-        notices: &mut super::Notices,
-    ) -> error::Result<()> {
-        let owner = relation.name();
-        let resolver = access.resolver()?;
-        let functions = super::super::functions::Calls::new(self, access);
-        functions.evaluate(|eval| {
-            let binding = Binding { session: self, ddl, resolver, owner, eval };
-            ::ddl::command::batch::plan(ddl, &binding, resolver, relation, expected, actions, notices)
-        })
-    }
-
     fn prepare_conversions<'eval>(
         &self,
         name: catalog::TableName<'_>,
@@ -82,48 +64,33 @@ impl Session {
     }
 }
 
-struct Binding<'a, 'db> {
-    session: &'a Session,
-    ddl: &'a Ddl<'db>,
-    resolver: catalog::Resolver<'a, 'a>,
-    owner: catalog::TableName<'a>,
-    eval: scalar::EvalContext<'a>,
+pub(super) struct Binding<'a, 'db> {
+    pub env: &'a crate::session::environment::Environment<'db>,
+    pub ddl: &'a Ddl<'db>,
+    pub resolver: catalog::Resolver<'a, 'a>,
+    pub owner: catalog::TableName<'a>,
+    pub eval: scalar::EvalContext<'a>,
 }
 
 impl ::ddl::command::batch::Binding for Binding<'_, '_> {
-    fn resolve_column(&self, target: parser::ColumnDefinition<'_>, column: &mut ColumnDefinition) -> error::Result<Option<row_store::RowTransform<'_>>> {
-        let context = self.session.compile_settings().binding(self.owner.schema.as_bytes(), false);
-        crate::column_defaults::resolve_column(self.resolver, context, target, column, Some(self.eval))
+    fn addition_default(&self, attributes: &[parser::Node], column: &mut ColumnDefinition) -> error::Result<Option<row_store::RowTransform<'_>>> {
+        let context = Session::compile_settings_for(self.env.settings()).binding(self.owner.schema.as_bytes(), false);
+        crate::column_defaults::addition(self.resolver, context, column, attributes, self.eval)
     }
     fn serial(&self, column: &mut ColumnDefinition, unlogged: bool) -> error::Result<(catalog::Oid, Option<row_store::RowTransform<'_>>)> {
-        self.session.serial_column(self.ddl, self.owner, unlogged, column, Some(self.eval))
+        self.env.session.serial_column(self.ddl, self.owner, unlogged, column, Some(self.eval))
     }
     fn current_default(&self, column: &ColumnDefinition, value: Option<&parser::Node>) -> error::Result<Option<Vec<u8>>> {
-        let context = self.session.compile_settings().binding(self.owner.schema.as_bytes(), false);
+        let context = Session::compile_settings_for(self.env.settings()).binding(self.owner.schema.as_bytes(), false);
         crate::column_defaults::current(self.resolver, context, column, value)
     }
     fn conversions<'a>(&'a self, source: catalog::ColumnTarget<'_>, plan: &mut Alteration<'a>, conversions: Vec<(u64, &parser::Node, bool)>) -> error::Result<()> {
-        self.session.prepare_conversions(self.owner, self.resolver, source, plan, conversions, self.eval)
-    }
-    fn expressions<'a>(&'a self, generated: Vec<(&'a [u8], &'a parser::Node)>, checks: Vec<parser::CheckConstraintSyntax<'a>>) -> error::Result<::ddl::TableExpressions<'a>> {
-        self.session.table_expressions(self.owner, self.resolver, generated, checks)
+        self.env.session.prepare_conversions(self.owner, self.resolver, source, plan, conversions, self.eval)
     }
     fn rebind(&self, name: catalog::TableName<'_>, metadata: catalog_types::Table, sql: &str, usage: ::ddl::ExpressionUse) -> error::Result<query::Expr> {
-        let syntax = crate::statement::parse_stored_expression(sql, self.session.compile_settings())?;
-        self.session.bind_row_expression(name, self.resolver, metadata, syntax.root(), usage)
+        let syntax = crate::statement::parse_stored_expression(sql, Session::compile_settings_for(self.env.settings()))?;
+        self.env.session.bind_row_expression(name, self.resolver, metadata, syntax.root(), usage)
     }
-}
-
-pub(super) fn bind_default(
-    column: &catalog_types::column_history::ColumnDefinition,
-    resolver: catalog::Resolver<'_, '_>,
-    context: binding::BindingContext<'_>,
-    relname: &str,
-    value: Option<&parser::Node>,
-) -> error::Result<Option<Vec<u8>>> {
-    ::ddl::command::batch::bind_default(column, relname, value, || {
-        crate::column_defaults::current(resolver, context, column, value)
-    })
 }
 
 fn convert_generation(

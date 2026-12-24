@@ -13,7 +13,7 @@
 // limitations under the License.
 
 //! Partition definition, validation and edit ordering inside one statement.
-use super::{alter_table::Partition as Action, Ddl, Notices, TableReference};
+use super::{execute::{Definitions, StatementAccess}, Ddl, Notices, TableReference};
 use catalog::{
     partition::{Bound, Conflict, Datum, PartitionMap, Strategy},
     Resolver, TableName,
@@ -24,7 +24,7 @@ use sql_error::{Diagnostic, SqlState};
 mod diagnostic;
 mod options;
 pub use diagnostic::cast;
-pub use options::options;
+
 
 pub fn strategy(node: &Node, keys: &[Node], unlogged: bool) -> error::Result<Strategy> {
     if unlogged {
@@ -176,23 +176,29 @@ pub fn begin_detach(
     ddl.begin_detach(parent.name(), child.name())
 }
 
-pub fn execute<'a>(
+#[derive(Clone, Copy)]
+pub(super) enum Action<'a> {
+    Create {
+        bound: &'a Node,
+        unlogged: bool,
+        storage: &'a [catalog::RelationOption<'a>],
+        options: &'a [Node],
+        partition: Option<(&'a Node, &'a [Node])>,
+    },
+    Attach(&'a Node),
+    Detach,
+}
+
+pub(super) fn execute(
     ddl: &Ddl<'_, impl catalog_storage::SchemaChange>,
-    resolver: Resolver<'_, 'a>,
+    runtime: &impl Definitions,
     parent: TableName<'_>,
-    target: TableName<'a>,
-    action: Action<'a>,
+    target: TableName<'_>,
+    action: Action<'_>,
     notices: &mut Notices,
-    evaluate: impl Fn(&PartitionMap, &Node, usize) -> error::Result<Datum>,
-    configure: impl FnOnce(
-        TableName<'a>,
-        &mut catalog_types::native_table::VersionedColumns,
-        &catalog_types::native_table::VersionedColumns,
-        &'a [Node],
-        bool,
-        Option<(&'a Node, &'a [Node])>,
-    ) -> error::Result<crate::PartitionOptions<'a>>,
 ) -> error::Result<()> {
+    let access = runtime.access()?;
+    let resolver = access.resolver()?;
     let target = match action {
         Action::Create { .. } => resolver.creation_target(target)?,
         Action::Attach(_) | Action::Detach => target,
@@ -204,10 +210,17 @@ pub fn execute<'a>(
         Action::Attach(node) => (node, None),
         Action::Detach => return ddl.alter_partition(parent, target, |_| Ok(None)),
     };
-    let bind = |map: &PartitionMap| bind_bound(node, map, target.table, |item, i| evaluate(map, item, i));
+    let bind = |map: &PartitionMap| bind_bound(node, map, target.table, |item, i| access.partition_bound(parent.schema, map, item, i));
     let result = if let Some((unlogged, options, partition, storage)) = create {
         ddl.create_partition(target, parent, unlogged, storage, bind, |schema, parent| {
-            configure(target, schema, parent, options, unlogged, partition)
+            let mut bound = options::options(
+                target, schema, parent, options,
+                |check| super::checks::prepare_check(runtime, target, resolver, check),
+                |column, value| runtime.column_default(resolver, target.schema, column, Some(value)),
+                |generated| super::checks::prepare_generation(runtime, target, resolver, generated),
+            )?;
+            bound.partition = runtime.prepare_partition_key(target, unlogged, partition)?;
+            Ok(bound)
         })
         .and_then(|merged| {
             super::merged_constraints(notices, merged);

@@ -51,7 +51,7 @@ impl DatabaseRenames {
 pub(super) use ::ddl::command::notices::Notices;
 use ::ddl::command::notices::relation_exists;
 
-mod alter_table;
+mod access;
 mod column_changes;
 mod runtime;
 mod create;

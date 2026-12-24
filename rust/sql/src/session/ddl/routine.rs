@@ -16,7 +16,6 @@ mod atomic;
 mod record;
 use super::{Ddl, Notices, Session};
 use catalog::{FunctionDefinition, Oid, Resolver};
-use ddl::DropBehavior;
 use sql_error::{Diagnostic, SqlState};
 use sql_types::{postgres::routines::{ProcedureKind, Volatility}, SqlType};
 use parser::RoutineTarget;
@@ -186,27 +185,12 @@ impl Session {
         Ok(Some(value))
     }
 
-    pub(super) fn function_ddl(
-        &self,
-        ddl: &Ddl<'_>,
-        resolver: Resolver<'_, '_>,
-        syntax: parser::FunctionSyntax<'_>,
-        behavior: DropBehavior,
-        notices: &mut Notices,
-        installation: Option<&super::extension::Installation<'_>>,
-    ) -> error::Result<&'static str> {
-        let compiler = Compiler { session: self, ddl, installation };
-        ::ddl::command::routine::execute(
-            ddl, &compiler, resolver, syntax, behavior, notices,
-            installation.map(|i| (i.schema, i.oid)), self.execution_settings().superuser(),
-        )
-    }
 }
 
-struct Compiler<'a, 'db> {
-    session: &'a Session,
-    ddl: &'a Ddl<'db>,
-    installation: Option<&'a super::extension::Installation<'a>>,
+pub(super) struct Compiler<'a, 'db> {
+    pub session: &'a Session,
+    pub ddl: &'a Ddl<'db>,
+    pub installation: Option<&'a super::extension::Installation<'a>>,
 }
 
 impl ::ddl::command::routine::Compiler for Compiler<'_, '_> {

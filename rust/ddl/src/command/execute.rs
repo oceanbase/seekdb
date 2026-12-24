@@ -84,10 +84,14 @@ pub trait Effects {
 
 /// Bind against the live statement snapshot, including literal and date settings.
 pub trait Expressions {
+    fn access(&self) -> error::Result<impl StatementAccess + '_>;
+
     fn with_resolver<T>(
         &self,
         bind: impl FnOnce(catalog::Resolver<'_, '_>) -> error::Result<T>,
-    ) -> error::Result<T>;
+    ) -> error::Result<T> {
+        bind(self.access()?.resolver()?)
+    }
     fn write_target<'a>(&self, action: &'a Node) -> error::Result<(TableReference<'a>, catalog::TriggerEvent)>;
     fn rule_key(&self, relation: &catalog::Relation, id: u64, insert: bool) -> bool;
     fn stored_domain_predicate(
@@ -106,7 +110,9 @@ pub trait Expressions {
         expression: &Node,
     ) -> error::Result<query::Expr>;
     fn validate_input(&self, value: String, ty: sql_types::Oid) -> error::Result<()>;
-    fn table(&self, target: TableReference<'_>) -> error::Result<catalog::Relation>;
+    fn table(&self, target: TableReference<'_>) -> error::Result<catalog::Relation> {
+        self.access()?.table(target)
+    }
     fn view_metadata(&self, relation: &catalog::ResolvedRelation<'_, '_>) -> error::Result<catalog_types::Table>;
     fn bind_row_expression(
         &self,
@@ -116,13 +122,13 @@ pub trait Expressions {
         node: &Node,
         usage: crate::ExpressionUse,
     ) -> error::Result<query::Expr>;
-    fn resolve_types(
+    fn column_default(
         &self,
-        table: &CreateTable<'_>,
         resolver: catalog::Resolver<'_, '_>,
-        bound: &mut definition::TableElements<'_>,
         schema: &str,
-    ) -> error::Result<()>;
+        column: &catalog_types::column_history::ColumnDefinition,
+        value: Option<&Node>,
+    ) -> error::Result<Option<Vec<u8>>>;
 }
 
 /// SQL owns query sources, executable plans and result streams.
@@ -188,31 +194,31 @@ pub trait Routines {
         args: &[Node],
         notices: &mut Notices,
     ) -> error::Result<()>;
-    fn function_ddl(
-        &self,
-        resolver: catalog::Resolver<'_, '_>,
-        syntax: parser::FunctionSyntax<'_>,
-        behavior: DropBehavior,
-        notices: &mut Notices,
-    ) -> error::Result<&'static str>;
+    fn compiler(&self) -> impl routine::Compiler + '_;
 }
 
-/// Operations requiring a scoped binder, evaluation context or package loader.
-pub trait Definitions {
-    fn install_package(&self, name: &str, schema: &str, notices: &mut Notices) -> error::Result<bool>;
-    fn alter_typed_table(
+/// Keep name resolution, relation opening and expression evaluation on one
+/// snapshot. A subsequent access may observe earlier edits in the transaction.
+pub trait StatementAccess {
+    fn resolver(&self) -> error::Result<catalog::Resolver<'_, '_>>;
+    fn table(&self, target: TableReference<'_>) -> error::Result<catalog::Relation>;
+    fn with_columns<T>(
         &self,
-        target: TableReference<'_>,
-        changes: alter::AlterTable<'_>,
-        notices: &mut Notices,
-    ) -> error::Result<()>;
-    fn table_expressions<'a>(
-        &'a self,
-        owner: catalog::TableName<'a>,
-        resolver: catalog::Resolver<'a, 'a>,
-        generated: Vec<(&'a [u8], &'a Node)>,
-        checks: Vec<parser::CheckConstraintSyntax<'a>>,
-    ) -> error::Result<crate::TableExpressions<'a>>;
+        owner: catalog::TableName<'_>,
+        bind: impl FnOnce(&dyn batch::Binding) -> error::Result<T>,
+    ) -> error::Result<T>;
+    fn partition_bound(
+        &self,
+        schema: &str,
+        map: &catalog::partition::PartitionMap,
+        node: &Node,
+        slot: usize,
+    ) -> error::Result<catalog::partition::Datum>;
+}
+
+/// Host operations needed when defining objects.
+pub trait Definitions: Expressions + index::Binding {
+    fn install_package(&self, name: &str, schema: &str, notices: &mut Notices) -> error::Result<bool>;
     fn serial_column(
         &self,
         name: catalog::TableName<'_>,
@@ -225,29 +231,7 @@ pub trait Definitions {
         unlogged: bool,
         partition: Option<(&'a Node, &'a [Node])>,
     ) -> error::Result<Option<crate::PartitionKey<'a>>>;
-    fn alter_table(
-        &mut self,
-        target: TableReference<'_>,
-        actions: alter::AlterTable<'_>,
-        notices: &mut Notices,
-    ) -> error::Result<()>;
-    fn create_partition(
-        &mut self,
-        parent: catalog::TableName<'_>,
-        target: catalog::TableName<'_>,
-        bound: &Node,
-        unlogged: bool,
-        options: &[Node],
-        partition: Option<(&Node, &[Node])>,
-        storage: &[catalog::RelationOption<'_>],
-        notices: &mut Notices,
-    ) -> error::Result<()>;
-    fn create_index(
-        &self,
-        index: CreateIndex<'_>,
-        kind: crate::IndexKind,
-        notices: &mut Notices,
-    ) -> error::Result<Option<catalog::Oid>>;
+
 }
 
 impl<'sql, Q> Command<'sql, Q> {
@@ -260,7 +244,7 @@ impl<'sql, Q> Command<'sql, Q> {
     ) -> error::Result<Outcome<R::Output>>
     where
         S: SchemaChange,
-        R: Effects + Expressions + Queries<'sql, Q> + Routines + Definitions,
+        R: Effects + Queries<'sql, Q> + Routines + Definitions,
     {
         use Command::*;
         let plan_only = self.plan_only();
@@ -509,14 +493,9 @@ impl<'sql, Q> Command<'sql, Q> {
                 return Ok(Outcome::Query(reply));
             }
             CreatePartition { on_commit: _, storage, partition, options, unlogged, target, parent, bound } => {
-                runtime.create_partition(
-                    ddl.lookup_name(parent)?,
-                    table_name(target)?,
-                    bound,
-                    unlogged,
-                    options,
-                    partition,
-                    &storage,
+                partition::execute(
+                    ddl, runtime, ddl.lookup_name(parent)?, table_name(target)?,
+                    partition::Action::Create { bound, unlogged, options, partition, storage: &storage },
                     notices,
                 )?;
                 register_action(runtime)?;
@@ -630,7 +609,9 @@ impl<'sql, Q> Command<'sql, Q> {
                 for syntax in functions {
                     let snapshot = ddl.storage.view()?;
                     let resolver = ddl.catalog.resolver(snapshot.as_ref()).with_search_path(ddl.path);
-                    tag = Some(runtime.function_ddl(resolver, syntax, behavior, notices)?);
+                    tag = Some(routine::execute(
+                        ddl, &runtime.compiler(), resolver, syntax, behavior, notices, None, env.superuser,
+                    )?);
                 }
                 tag.ok_or_else(sql_error::syntax)?
             }
@@ -746,7 +727,7 @@ impl<'sql, Q> Command<'sql, Q> {
                 let resolver = ddl.catalog.resolver(snapshot.as_ref()).with_search_path(ddl.path);
                 let name = resolver.creation_target(table_name(table.target)?)?;
                 let mut bound = table.bind_elements()?;
-                runtime.resolve_types(&table, resolver, &mut bound, name.schema)?;
+                table::resolve_types(runtime, &table, resolver, &mut bound, name.schema)?;
                 if !bound.indexes.is_empty()
                     || !bound.checks.is_empty()
                     || bound
@@ -902,7 +883,7 @@ impl<'sql, Q> Command<'sql, Q> {
                     )
                 );
                 let view = actions.origin == crate::command::alter::AlterOrigin::View;
-                runtime.alter_table(table, actions, notices)?;
+                alter_table::execute(ddl, runtime, table, actions, notices)?;
                 if index {
                     "ALTER INDEX"
                 } else if view {
@@ -941,7 +922,7 @@ impl<'sql, Q> Command<'sql, Q> {
                 } else {
                     crate::IndexKind::Ordinary
                 };
-                let build = runtime.create_index(index, kind, notices)?;
+                let build = index::create(ddl, runtime, index, kind, notices)?;
                 return Ok(Outcome::Index(build));
             }
             DropRelations(drop) => {

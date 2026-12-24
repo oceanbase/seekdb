@@ -13,33 +13,26 @@
 // limitations under the License.
 
 //! Build a physical or partitioned index from its SQL definition.
-use super::{relation_exists, CreateIndex, Ddl, Notices};
+use super::{execute::{Expressions, StatementAccess}, relation_exists, CreateIndex, Ddl, Notices};
 
 pub trait Binding {
     fn compile(&self) -> catalog::RowExpressionCompiler;
-    fn bind(
-        &self,
-        name: catalog::TableName<'_>,
-        resolver: catalog::Resolver<'_, '_>,
-        table: catalog_types::Table,
-        node: &parser::Node,
-        usage: crate::ExpressionUse,
-    ) -> error::Result<query::Expr>;
     fn simplify(&self, actor: catalog::Oid, predicate: &mut Option<Box<query::Expr>>) -> error::Result<()>;
     fn duplicate_key(&self, error: &error::Error) -> bool;
     fn duplicate_index(&self, table: &catalog::Relation, name: &[u8]) -> error::Error;
     fn diagnostic(&self, error: error::Error) -> error::Result<sql_error::Diagnostic>;
 }
 
-pub fn create(
+pub(super) fn create(
     ddl: &Ddl<'_, impl catalog_storage::SchemaChange>,
-    binding: &impl Binding,
-    resolver: catalog::Resolver<'_, '_>,
-    table: &catalog::Relation,
+    binding: &(impl Binding + Expressions),
     index: CreateIndex<'_>,
     kind: crate::IndexKind,
     notices: &mut Notices,
 ) -> error::Result<Option<catalog::Oid>> {
+    let access = binding.access()?;
+    let table = &access.table(parser::TableReference { schema: index.schema, name: index.table })?;
+    let resolver = access.resolver()?;
     if matches!(kind, crate::IndexKind::Exclusion(timing) if timing != catalog::ConstraintTiming::Immediate)
         && (table.is_partitioned() || index.method == IndexMethod::Gist)
     {
@@ -79,7 +72,7 @@ pub fn create(
         let expression_type = if key.plain_name.is_none()
             && (key.class.is_some() || key.collation.is_some() || index.method == IndexMethod::Gin)
         {
-            binding.bind(name, resolver, table.metadata(), key.expression, crate::ExpressionUse::Index)?.sql_type()
+            binding.bind_row_expression(name, resolver, table.metadata(), key.expression, crate::ExpressionUse::Index)?.sql_type()
         } else {
             None
         };
@@ -204,7 +197,7 @@ pub fn create(
                     column(field, key.expression)?.column_type.sql_type.builtin()
                 } else {
                     binding
-                        .bind(name, resolver, table.metadata(), key.expression, crate::ExpressionUse::Index)?
+                        .bind_row_expression(name, resolver, table.metadata(), key.expression, crate::ExpressionUse::Index)?
                         .sql_type()
                         .and_then(|t| t.builtin())
                 };
@@ -276,7 +269,7 @@ pub fn create(
                 parts.push(catalog::IndexPart::Column(def.id, option));
             } else {
                 let expr =
-                    binding.bind(name, resolver, table.metadata(), key.expression, crate::ExpressionUse::Index)?;
+                    binding.bind_row_expression(name, resolver, table.metadata(), key.expression, crate::ExpressionUse::Index)?;
                 if expr
                     .sql_type()
                     .is_some_and(|ty| ty.record_fields().is_some() || ty.builtin() == Some(sql_types::Oid::RECORD))
@@ -303,7 +296,7 @@ pub fn create(
             .predicate
             .map(|node| {
                 let expression =
-                    binding.bind(name, resolver, table.metadata(), node, crate::ExpressionUse::IndexPredicate)?;
+                    binding.bind_row_expression(name, resolver, table.metadata(), node, crate::ExpressionUse::IndexPredicate)?;
                 if expression.sql_type() != Some(sql_types::postgres::Oid::BOOL.sql_type()) {
                     return Err(error::Error::from(sql_error::Diagnostic::error(
                         sql_error::SqlState::DATATYPE_MISMATCH,

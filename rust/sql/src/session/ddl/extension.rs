@@ -122,7 +122,11 @@ impl Session {
                     .catalog()?
                     .resolver(&snapshot)
                     .with_search_path(self.search_path());
-                self.function_ddl(ddl, resolver, syntax, behavior, notices, Some(install))?;
+                let compiler = super::routine::Compiler { session: self, ddl, installation: Some(install) };
+                ::ddl::command::routine::execute(
+                    ddl, &compiler, resolver, syntax, behavior, notices,
+                    Some((install.schema, install.oid)), self.execution_settings().superuser(),
+                )?;
             }
         }
         Ok(())

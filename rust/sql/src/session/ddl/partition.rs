@@ -15,10 +15,9 @@
 //! Resolve keys against the new parent, and evaluate bounds exactly once
 //! against the locked partition map for CREATE and ATTACH alike.
 use super::{Ddl, Session};
-pub(super) use ::ddl::command::alter_table::Partition as Action;
 use binding::state::Binder;
 use catalog::{
-    partition::{Datum, Strategy},
+    partition::Strategy,
     TableName,
 };
 use parser::Node;
@@ -96,63 +95,5 @@ impl Session {
                 .finish_detach(parent_id, child_id)
         })?;
         Ok(crate::session::Reply::Command("ALTER TABLE", None))
-    }
-
-    pub(super) fn partition_command(
-        &self,
-        ddl: &Ddl<'_>,
-        parent: TableName<'_>,
-        target: TableName<'_>,
-        action: Action<'_>,
-        env: &crate::session::environment::Environment<'_>,
-        notices: &mut super::Notices,
-    ) -> error::Result<()> {
-        let tx = ddl.storage().transaction();
-        let access = env.access()?;
-        let resolver = access.resolver()?;
-        let functions = super::super::functions::Calls::new(self, &access);
-        functions.evaluate(|eval| {
-            partition::execute(
-                ddl,
-                resolver,
-                parent,
-                target,
-                action,
-                notices,
-                |map, item, i| {
-                    let lookup = Binder::simple(resolver);
-                    let context = self.compile_settings().binding(parent.schema.as_bytes(), false);
-                    let ty = map.key_type(i);
-                    let value = binding::bind_scalar_expression(
-                        item,
-                        context,
-                        &lookup,
-                        binding::ScalarUse::PartitionBound,
-                    )?;
-                    if matches!(value, query::Expr::Null) {
-                        return Ok(Datum::Null);
-                    }
-                    let assigned = binding::assignment_expression(&lookup, value, ty)
-                        .map_err(|error| partition::cast(error, map, i, item))?;
-                    let program = codegen::row_expression(&assigned, &[]).map_err(|_| sql_error::unsupported())?;
-                    let result = program.evaluate_with_context(&[], eval)?;
-                    Ok(Datum::from_value(&result)?)
-                },
-                |target, schema, parent, options, unlogged, keys| {
-                    let context = self.compile_settings().binding(target.schema.as_bytes(), false);
-                    let mut options = partition::options(
-                        target,
-                        schema,
-                        parent,
-                        options,
-                        |check| self.prepare_check(target, resolver, check),
-                        |column, value| crate::column_defaults::current(resolver, context, column, Some(value)),
-                        |generated| self.prepare_generation(target, resolver, generated),
-                    )?;
-                    options.partition = self.prepare_partition_key(tx, target, unlogged, keys)?;
-                    Ok(options)
-                },
-            )
-        })
     }
 }

@@ -20,35 +20,30 @@ use catalog::Resolver;
 use catalog_types::column_history::ColumnDefinition;
 use parser::{Node, NodeKind};
 
-pub(crate) fn declaration<'a>(
+pub(crate) fn addition<'a>(
     resolver: Resolver<'_, '_>,
     context: BindingContext<'_>,
     column: &mut ColumnDefinition,
     attributes: &[Node],
-    addition: Option<scalar::EvalContext<'a>>,
+    addition: scalar::EvalContext<'a>,
 ) -> error::Result<Option<row_store::RowTransform<'a>>> {
     if let Some(node) = attributes
         .iter()
         .find(|n| n.kind() == NodeKind::ColumnDefault)
     {
-        if addition.is_none() {
-            let expression = current(resolver, context, column, Some(node))?;
-            column.storage.replace_default_expression(expression);
-            return Ok(None);
-        }
         let Some(assigned) = bind(resolver, context, column, Some(node))? else {
             column.storage.replace_default_expression(None);
             return Ok(None);
         };
-        return install(resolver, column, assigned, addition);
+        return install(resolver, column, assigned, Some(addition));
     }
-    if let Some(context) = addition.filter(|_| !column.generated && column.identity.is_none()) {
+    if !column.generated && column.identity.is_none() {
         if let Some(ty) = column.sql_type.as_ref().filter(|ty| ty.is_domain()) {
             if let Some(value) = resolver.domain_default(ty.oid())? {
                 // ADD needs the historical value, but future writes should
                 // still consult the type, not a copied column default.
                 let program = compile(&value, column)?;
-                return backfill(column, program, &value, context);
+                return backfill(column, program, &value, addition);
             }
         }
     }
@@ -173,29 +168,4 @@ pub(crate) fn compile_assignment(
 ) -> error::Result<std::sync::Arc<scalar::PhysicalExpr>> {
     let target = row_store::RowCodec::column_type(column)?.sql_type;
     codegen::row_assignment(expression, input, target).map_err(|_| sql_error::unsupported())
-}
-
-pub(crate) fn resolve_column<'a>(
-    resolver: catalog::Resolver<'_, '_>,
-    context: binding::BindingContext<'_>,
-    syntax: parser::ColumnDefinition<'_>,
-    column: &mut ColumnDefinition,
-    addition: Option<scalar::EvalContext<'a>>,
-) -> error::Result<Option<row_store::RowTransform<'a>>> {
-    ddl::command::resolve_column_declaration(resolver, syntax.data_type, syntax.attributes, column)?;
-    declaration(resolver, context, column, syntax.attributes, addition)
-}
-
-pub(crate) fn resolve_types(
-    table: &ddl::command::CreateTable<'_>,
-    resolver: catalog::Resolver<'_, '_>,
-    bound: &mut ddl::command::definition::TableElements<'_>,
-    context: binding::BindingContext<'_>,
-) -> error::Result<()> {
-    for column in table.elements.iter().filter_map(Node::as_column_definition) {
-        let [name] = parser::name_parts(column.name) else { return Err(sql_error::syntax()) };
-        let def = bound.columns.iter_mut().find(|c| c.name == name.as_text()).ok_or(catalog::Error::MissingColumn)?;
-        resolve_column(resolver, context, column, def, None)?;
-    }
-    bound.validate_index_types()
 }

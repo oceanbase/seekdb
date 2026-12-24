@@ -14,8 +14,7 @@
 
 //! SQL host for command execution. All work shares the current attempt's transaction.
 use super::{Ddl, Notices, Session};
-use ::ddl::command::{alter, definition, execute::*, CreateIndex, CreateTable};
-use ::ddl::DropBehavior;
+use ::ddl::command::execute::*;
 use parser::{Node, TableReference};
 
 pub(super) struct Runtime<'a, 'db> {
@@ -41,12 +40,8 @@ impl Effects for Runtime<'_, '_> {
 }
 
 impl Expressions for Runtime<'_, '_> {
-    fn with_resolver<T>(
-        &self,
-        bind: impl FnOnce(catalog::Resolver<'_, '_>) -> error::Result<T>,
-    ) -> error::Result<T> {
-        let access = self.env.access()?;
-        bind(access.resolver()?)
+    fn access(&self) -> error::Result<impl StatementAccess + '_> {
+        Ok(super::access::Binding { env: self.env, ddl: self.ddl, access: self.env.access()? })
     }
     fn write_target<'a>(&self, action: &'a Node) -> error::Result<(TableReference<'a>, catalog::TriggerEvent)> {
         let target = binding::write_target(action).ok_or_else(sql_error::unsupported)?;
@@ -93,9 +88,6 @@ impl Expressions for Runtime<'_, '_> {
     fn validate_input(&self, value: String, ty: sql_types::Oid) -> error::Result<()> {
         crate::postgres_input(value, ty, -1).map(drop)
     }
-    fn table(&self, target: TableReference<'_>) -> error::Result<catalog::Relation> {
-        self.env.access()?.table(target)
-    }
     fn view_metadata(&self, relation: &catalog::ResolvedRelation<'_, '_>) -> error::Result<catalog_types::Table> {
         crate::rows::view_metadata(relation)
     }
@@ -109,19 +101,15 @@ impl Expressions for Runtime<'_, '_> {
     ) -> error::Result<query::Expr> {
         self.env.session.bind_row_expression(name, resolver, table, node, usage)
     }
-    fn resolve_types(
+    fn column_default(
         &self,
-        table: &CreateTable<'_>,
         resolver: catalog::Resolver<'_, '_>,
-        bound: &mut definition::TableElements<'_>,
         schema: &str,
-    ) -> error::Result<()> {
-        crate::column_defaults::resolve_types(
-            table,
-            resolver,
-            bound,
-            Session::compile_settings_for(self.env.settings()).binding(schema.as_bytes(), false),
-        )
+        column: &catalog_types::column_history::ColumnDefinition,
+        value: Option<&Node>,
+    ) -> error::Result<Option<Vec<u8>>> {
+        let context = Session::compile_settings_for(self.env.settings()).binding(schema.as_bytes(), false);
+        crate::column_defaults::current(resolver, context, column, value)
     }
 }
 
@@ -242,37 +230,14 @@ impl Routines for Runtime<'_, '_> {
     ) -> error::Result<()> {
         self.env.session.call_procedure(name, args, notices)
     }
-    fn function_ddl(
-        &self,
-        resolver: catalog::Resolver<'_, '_>,
-        syntax: parser::FunctionSyntax<'_>,
-        behavior: DropBehavior,
-        notices: &mut Notices,
-    ) -> error::Result<&'static str> {
-        self.env.session.function_ddl(self.ddl, resolver, syntax, behavior, notices, None)
+    fn compiler(&self) -> impl ::ddl::command::routine::Compiler + '_ {
+        super::routine::Compiler { session: self.env.session, ddl: self.ddl, installation: None }
     }
 }
 
 impl Definitions for Runtime<'_, '_> {
     fn install_package(&self, name: &str, schema: &str, notices: &mut Notices) -> error::Result<bool> {
         self.env.session.install_package(self.ddl, name, schema, notices)
-    }
-    fn alter_typed_table(
-        &self,
-        target: TableReference<'_>,
-        changes: alter::AlterTable<'_>,
-        notices: &mut Notices,
-    ) -> error::Result<()> {
-        self.env.session.alter_table(self.ddl, target, changes, notices, self.env)
-    }
-    fn table_expressions<'a>(
-        &'a self,
-        owner: catalog::TableName<'a>,
-        resolver: catalog::Resolver<'a, 'a>,
-        generated: Vec<(&'a [u8], &'a Node)>,
-        checks: Vec<parser::CheckConstraintSyntax<'a>>,
-    ) -> error::Result<::ddl::TableExpressions<'a>> {
-        self.env.session.table_expressions(owner, resolver, generated, checks)
     }
     fn serial_column(
         &self,
@@ -289,41 +254,5 @@ impl Definitions for Runtime<'_, '_> {
         partition: Option<(&'a Node, &'a [Node])>,
     ) -> error::Result<Option<::ddl::PartitionKey<'a>>> {
         self.env.session.prepare_partition_key(self.env.tx, name, unlogged, partition)
-    }
-    fn alter_table(
-        &mut self,
-        target: TableReference<'_>,
-        actions: alter::AlterTable<'_>,
-        notices: &mut Notices,
-    ) -> error::Result<()> {
-        self.env.session.alter_table(self.ddl, target, actions, notices, self.env)
-    }
-    fn create_partition(
-        &mut self,
-        parent: catalog::TableName<'_>,
-        target: catalog::TableName<'_>,
-        bound: &Node,
-        unlogged: bool,
-        options: &[Node],
-        partition: Option<(&Node, &[Node])>,
-        storage: &[catalog::RelationOption<'_>],
-        notices: &mut Notices,
-    ) -> error::Result<()> {
-        self.env.session.partition_command(
-            self.ddl,
-            parent,
-            target,
-            super::partition::Action::Create { bound, unlogged, options, partition, storage },
-            self.env,
-            notices,
-        )
-    }
-    fn create_index(
-        &self,
-        index: CreateIndex<'_>,
-        kind: ::ddl::IndexKind,
-        notices: &mut Notices,
-    ) -> error::Result<Option<catalog::Oid>> {
-        self.env.session.create_index(self.ddl, index, kind, notices, self.env)
     }
 }
