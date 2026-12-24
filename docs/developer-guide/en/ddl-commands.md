@@ -47,6 +47,13 @@ Derive the DDL actor, path, `StatementOptions` and SQL binding settings
 from that environment. A nested statement sees its caller's pending changes.
 The outer attempt controls publication and rollback.
 
+The command requirements also determine which names can refer to trigger
+rows. Ordinary view definitions resolve catalog relations. CTAS can consume
+a transition table. A materialized view uses the same query path as CTAS
+and rejects a reference to a transition table because its query must be
+stored. The [transition persistence case](../../../tests/pgtest/cases/ddl/t/transition_persistence.test)
+checks all three behaviors and reopens the database.
+
 The lifetime of a catalog snapshot is shorter. For example, a new serial
 sequence must be visible when binding its default. ALTER may also need a
 new snapshot after changing inheritance. Ask for another

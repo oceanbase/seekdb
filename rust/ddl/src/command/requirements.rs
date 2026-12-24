@@ -130,6 +130,13 @@ impl<'sql, Q> Command<'sql, Q> {
         Ok(())
     }
 
+    /// CTAS can consume trigger rows. Materialized views use the same query
+    /// path and must reject references to them. Ordinary view definitions
+    /// resolve only catalog relations, even when a transition table shadows one.
+    pub fn uses_transition_tables(&self) -> bool {
+        matches!(self, Self::CreateAs { .. })
+    }
+
     pub fn plan_only(&self) -> bool {
         matches!(self, Self::CreateAs { explain: Some(options), .. } if !options.analyze)
     }

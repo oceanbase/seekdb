@@ -261,7 +261,9 @@ impl Session {
         // namespace between statements. Freeze settings here, never at call entry.
         let namespace = command.needs_temporary_namespace().then(|| self.temporary.get_or_init(Default::default));
         let mut statement = self.environment(tx, settings);
-        statement.transitions = relations;
+        if command.uses_transition_tables() {
+            statement.transitions = relations;
+        }
         let current = statement.settings();
         let notice = |message| self.function_notice(message);
         let ddl = self.ddl_for(tx, current)?.with_notice(&notice);
