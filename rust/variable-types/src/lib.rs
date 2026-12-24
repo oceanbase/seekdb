@@ -85,11 +85,25 @@ impl Snapshot {
         }
     }
 
+    /// Compare requested settings, since a configured port of zero resolves to a real port.
+    pub fn requires_restart(&self, key: Key, value: &Value) -> bool {
+        key.restart()
+            && self
+                .overrides
+                .get(&key)
+                .or_else(|| self.startup_file.get(&key))
+                .unwrap_or_else(|| key.default_value())
+                != value
+    }
+
+    pub fn set_bound_port(&mut self, port: u16) {
+        self.effective.set(Key::Port, Value::Integer(port.into()));
+    }
+
     pub fn pending_restart(&self, key: Key) -> bool {
         // A command-line override alone is not a pending file change.
-        key.restart()
-            && self.startup_file.get(&key) != self.file.get(&key)
-            && self.effective.get(key) != self.file.get(&key).unwrap_or_else(|| key.default_value())
+        self.startup_file.get(&key) != self.file.get(&key)
+            && self.requires_restart(key, self.file.get(&key).unwrap_or_else(|| key.default_value()))
     }
 }
 

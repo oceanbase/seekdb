@@ -47,7 +47,7 @@ fn main() -> io::Result<()> {
                 io::Error::new(error.kind(), format!("--base-dir {}: {error}", base_dir.display()))
             })?;
     }
-    let _lock = InstanceLock::acquire()
+    let mut instance_lock = InstanceLock::acquire()
         .map_err(|error| io::Error::other(format!("lock run/instance.lock: {error}")))?;
     let configuration = Path::new(variables::instance::PATH);
     let mut config = Config::open(configuration, options.values)
@@ -55,7 +55,7 @@ fn main() -> io::Result<()> {
     configure_logging(&mut config);
     let config = Arc::new(config);
     tracing::info!("server starting");
-    let result = run(Arc::clone(&config));
+    let result = run(Arc::clone(&config), &mut instance_lock);
     match &result {
         Ok(()) => tracing::info!("server stopped"),
         Err(error) => tracing::error!(%error, "server failed"),
@@ -85,7 +85,7 @@ fn configure_logging(config: &mut Config) {
     });
 }
 
-fn run(config: Arc<Config>) -> io::Result<()> {
+fn run(config: Arc<Config>, instance_lock: &mut InstanceLock) -> io::Result<()> {
     let settings = config.snapshot();
     let address = settings.effective.socket_address();
     let password = match env::var("SEEKDB_ROOT_PASSWORD") {
@@ -105,17 +105,21 @@ fn run(config: Arc<Config>) -> io::Result<()> {
     let authentication = postgres::authentication(password.as_deref(), database.clone());
     drop(password);
     let listener = listen(address)?;
+    let bound = listener.local_addr()?;
+    if address.port() == 0 {
+        config.set_bound_port(bound.port());
+    }
     let settings = Arc::clone(&config);
     let maintenance = database.start_maintenance(move || {
         let config = settings.snapshot();
         let interval = std::time::Duration::from_millis(config.effective.integer(Key::MaintenanceIntervalMs));
         (interval, config.effective.integer(Key::MaintenanceWorkers) as usize)
     })?;
-    let address = listener.local_addr()?;
     config.save_data_directory()?;
-    tracing::info!(%address, "server ready");
-    // Process supervisors and sqltest consume this readiness notification.
-    eprintln!("listening on {address}");
+    instance_lock.publish(bound.port())?;
+    tracing::info!(address = %bound, "server ready");
+    // Process supervisors consume this readiness notification.
+    eprintln!("listening on {bound}");
     let mut connections = Connections(Vec::new());
     let result = connections.accept(&listener, database, &config, &authentication);
     tracing::info!("stopping listener");

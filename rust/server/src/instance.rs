@@ -21,7 +21,7 @@ use kv::KVStore;
 use sql::{RowDirectory, RowStore};
 use variables::{Key, Settings};
 
-fn lock_file(path: &Path) -> io::Result<File> {
+fn open_lock_file(path: &Path) -> io::Result<File> {
     let mut options = OpenOptions::new();
     options.read(true).write(true).create(true).truncate(false);
     #[cfg(unix)]
@@ -45,20 +45,27 @@ fn lock_file(path: &Path) -> io::Result<File> {
             return Err(io::Error::other("lock file is a reparse point"));
         }
     }
-    file.try_lock()?;
     Ok(file)
 }
 
-/// Keep the same inode across restarts. Only the lock owner may change the PID.
+/// Keep the same inode across restarts. Only the lock owner may publish the endpoint.
 pub(crate) struct InstanceLock(File);
 
 impl InstanceLock {
     pub(crate) fn acquire() -> io::Result<Self> {
         fs::create_dir_all("run")?;
-        let mut file = lock_file(Path::new("run/instance.lock"))?;
+        let file = open_lock_file(Path::new("run/instance.lock"))?;
+        // Windows FILE_SHARE_READ already excludes other writers. A byte-range
+        // lock would also prevent supervisors from reading the published endpoint.
+        #[cfg(not(windows))]
+        file.try_lock()?;
         file.set_len(0)?;
-        writeln!(file, "{}", std::process::id())?;
         Ok(Self(file))
+    }
+
+    pub(crate) fn publish(&mut self, port: u16) -> io::Result<()> {
+        let record = format!("{}\n{port}\n", std::process::id());
+        self.0.write_all(record.as_bytes())
     }
 }
 
@@ -108,14 +115,11 @@ impl Instance {
             fs::create_dir_all(data_directory)?;
         }
         #[cfg(unix)]
-        let owner = {
-            let directory = File::open(data_directory)?;
-            directory.try_lock().map_err(io::Error::from)?;
-            directory
-        };
+        let owner = File::open(data_directory)?;
         // LockFileEx operates on byte ranges of files, not directories.
         #[cfg(windows)]
-        let owner = lock_file(&data_directory.join(".instance.lock"))?;
+        let owner = open_lock_file(&data_directory.join(".instance.lock"))?;
+        owner.try_lock().map_err(io::Error::from)?;
         let row_path = StoreId::DEFAULT_ROW.path(data_directory);
         let row = RowDirectory::open(&row_path, create)?;
         let kv_path = StoreId::KV.path(data_directory);

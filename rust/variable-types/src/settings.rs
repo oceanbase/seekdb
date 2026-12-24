@@ -146,7 +146,7 @@ settings! {
     PlpgsqlExtraWarnings => plpgsql.extra_warnings: SessionDefault, Text(Cow::Borrowed("none")), "PL/pgSQL extra warning checks";
     PlpgsqlPrintStrictParams => plpgsql.print_strict_params: SessionDefault, Bool(false), "show PL/pgSQL parameters on STRICT violations";
     PlpgsqlVariableConflict => plpgsql.variable_conflict: SessionDefault, Text(Cow::Borrowed("error")), "resolve conflicting PL/pgSQL and SQL names";
-    Port => port: Restart, Integer(5432) { min: 1, max: 65535, bytes: false }, "PostgreSQL port";
+    Port => port: Restart, Integer(5432) { min: 0, max: 65535, bytes: false }, "PostgreSQL port (0 lets the OS choose)";
     RestrictNonsystemRelationKind => restrict_nonsystem_relation_kind: SessionDefault, Text(Cow::Borrowed("")), "restrict access to non-system views and foreign tables";
     Role => role: ReadOnly, Text(Cow::Borrowed("none")), "active role";
     SearchPath => search_path: SessionDefault, Text(Cow::Borrowed(r#""$user", public"#)), "schema search order";
