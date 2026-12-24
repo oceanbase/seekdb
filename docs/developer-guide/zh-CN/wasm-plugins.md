@@ -111,6 +111,8 @@ taskset -c 1-4 python3 tests/pgtest/wasm_bench.py "$ON/seekdb" --previous "$OFF/
 
 另用独立测试组件在全局变量中记录调用次数。同一连接连续执行两条四行查询，每条都得到 1、2、3、4。关闭声明后各行均为 1。交替调用两个不同函数时计数始终为 1。开启复用后让第二行临时分配 3 MiB，四行得到 1、2、1、2。触发 trap 后同一连接的下一条查询从 1 开始。计数器仅用于观察实例生命周期，生产插件不得依赖这种状态。
 
+进一步的[逐行调用分段计时与计划复用实验](wasm-call-profile.md)覆盖真实表扫描、相同表达式的过程循环及插件入口开销。
+
 ## 逐行调用和过程循环的 Release 对照
 
 构建脚本对 Rust Guest 使用 `opt-level=3`、`lto=fat`、`codegen-units=1` 并移除调试符号。对照时为每个 Server 分别准备相邻的 `plugins/plpgsql` 目录。可以只指定当前版本，也可以加入原生版本和先前的 Wasm 版本。
