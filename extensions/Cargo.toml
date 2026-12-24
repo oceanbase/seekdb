@@ -1,3 +1,3 @@
 [workspace]
 resolver = "2"
-members = ["math", "plpgsql", "plpgsql/interpreter"]
+members = ["sdk/scalar", "sdk/language", "math", "plpgsql", "plpgsql/interpreter"]

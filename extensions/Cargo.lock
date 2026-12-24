@@ -271,6 +271,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "language-sdk"
+version = "0.1.0"
+dependencies = [
+ "error",
+ "serde",
+ "sql-error",
+ "sql-spi",
+ "sql-types",
+ "values",
+ "wit-bindgen",
+]
+
+[[package]]
 name = "leb128fmt"
 version = "0.1.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -292,7 +305,7 @@ checksum = "f9f8bd3e56ce4dfc153cf470fffbfa98c7620958b312ca5c3a4b8d5181fd13c6"
 name = "math-component"
 version = "0.1.0"
 dependencies = [
- "wit-bindgen",
+ "scalar-sdk",
 ]
 
 [[package]]
@@ -396,14 +409,8 @@ dependencies = [
 name = "plpgsql-component"
 version = "0.1.0"
 dependencies = [
- "error",
+ "language-sdk",
  "plpgsql",
- "serde",
- "sql-error",
- "sql-spi",
- "sql-types",
- "values",
- "wit-bindgen",
 ]
 
 [[package]]
@@ -469,6 +476,13 @@ name = "ryu"
 version = "1.0.23"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "9774ba4a74de5f7b1c1451ed6cd5285a32eddb5cccb8cc655a4e50009e06477f"
+
+[[package]]
+name = "scalar-sdk"
+version = "0.1.0"
+dependencies = [
+ "wit-bindgen",
+]
 
 [[package]]
 name = "semver"

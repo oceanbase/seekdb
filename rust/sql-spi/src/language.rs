@@ -119,6 +119,7 @@ pub trait Language: Sync {
     fn inline(&self, host: &dyn Host, source: &[u8]) -> Result<()>;
     fn call(&self, host: &dyn Host, input: Invocation<'_, '_>) -> Result<Returned>;
 
+    fn return_context(&self, _signature: &str, _source: &[u8]) -> Option<String> { None }
     fn context(&self, signature: &str, line: usize, label: &str) -> String {
         format!("function {signature} line {line} at {label}")
     }
