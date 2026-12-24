@@ -20,29 +20,6 @@ use ::ddl::command::alter::AttributeAction;
 use crate::{ColumnChange, TableReference};
 use sql_error::{Diagnostic, SqlState};
 
-pub(super) fn type_source<'a>(
-    resolver: catalog::Resolver<'_, 'a>,
-    ty: TableReference<'a>,
-) -> error::Result<catalog::TableName<'a>> {
-    let name = crate::rows::table_name(ty)?;
-    if let Some(relation) = resolver.relation(name)?.filter(|r| r.is_composite()) {
-        return Ok(relation.name());
-    }
-    let schema = (!name.schema.is_empty()).then_some(name.schema);
-    if resolver.type_oid(schema, name.table)?.is_none() {
-        return Err(Diagnostic::error(
-            SqlState::UNDEFINED_OBJECT,
-            format!(r#"type "{}" does not exist"#, name.table),
-        )
-        .into());
-    }
-    Err(Diagnostic::error(
-        SqlState::WRONG_OBJECT_TYPE,
-        format!("type {} is not a composite type", name.table),
-    )
-    .into())
-}
-
 impl Session {
     pub(super) fn alter_composite(
         &self,

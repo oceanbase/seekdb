@@ -168,7 +168,7 @@ impl Session {
             }
             [Cmd::SetSchema(schema)] => return ddl.transfer(catalog::SchemaObject::Table(owner, expected), schema),
             [Cmd::OfType(ty)] => {
-                let source = ty.map(|ty| super::composite::type_source(resolver, ty)).transpose()?;
+                let source = ty.map(|ty| ::ddl::command::execute::type_source(resolver, ty)).transpose()?;
                 return ddl.set_typed_table(owner, expected, source);
             }
             [Cmd::Owner(name)] => return ddl.change_owner(owner, expected, text(name)?),
