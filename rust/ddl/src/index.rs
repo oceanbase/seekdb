@@ -23,20 +23,20 @@ use crate::Ddl;
 use crate::notices::Notices;
 
 pub struct CreateIndex<'a> {
-    pub timing: parser::ConstraintTiming,
-    pub only: bool,
-    pub concurrently: bool,
-    pub method: IndexMethod,
-    pub include: &'a [Node],
-    pub predicate: Option<&'a Node>,
-    pub keys: Vec<parser::IndexColumnSyntax<'a>>,
-    pub schema: Option<&'a [u8]>,
-    pub table: &'a [u8],
-    pub name: Option<&'a [u8]>,
-    pub column: Vec<u8>,
-    pub unique: bool,
-    pub nulls_not_distinct: bool,
-    pub if_not_exists: bool,
+    pub(crate) timing: parser::ConstraintTiming,
+    pub(crate) only: bool,
+    pub(crate) concurrently: bool,
+    pub(crate) method: IndexMethod,
+    pub(crate) include: &'a [Node],
+    pub(crate) predicate: Option<&'a Node>,
+    pub(crate) keys: Vec<parser::IndexColumnSyntax<'a>>,
+    pub(crate) schema: Option<&'a [u8]>,
+    pub(crate) table: &'a [u8],
+    pub(crate) name: Option<&'a [u8]>,
+    pub(crate) column: Vec<u8>,
+    pub(crate) unique: bool,
+    pub(crate) nulls_not_distinct: bool,
+    pub(crate) if_not_exists: bool,
 }
 
 pub(crate) fn prepare(node: &Node) -> Option<CreateIndex<'_>> {

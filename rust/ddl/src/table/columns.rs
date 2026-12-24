@@ -25,7 +25,7 @@ use parser::{
 };
 
 #[derive(Debug)]
-pub enum ColumnError {
+pub(crate) enum ColumnError {
     IdentityType,
     IdentityOptions(catalog_types::column_history::SequenceError),
     Unsupported,
@@ -62,7 +62,7 @@ fn bind_columns_with_default<'a>(
 }
 
 #[derive(Default)]
-pub struct InlineConstraints<'a> {
+pub(crate) struct InlineConstraints<'a> {
     pub serials: Vec<usize>,
     pub generated: Vec<(&'a [u8], &'a parser::Node)>,
     pub checks: Vec<parser::CheckConstraintSyntax<'a>>,
@@ -110,7 +110,7 @@ pub(crate) fn bind_expanded_columns<'a>(
     )
 }
 
-pub fn bind_added_column(definition: &Node) -> Result<(ColumnDefinition, InlineConstraints<'_>), ColumnError> {
+pub(crate) fn bind_added_column(definition: &Node) -> Result<(ColumnDefinition, InlineConstraints<'_>), ColumnError> {
     let mut constraints = InlineConstraints::default();
     let mut columns = bind_create_columns([definition], true, &mut constraints)?;
     Ok((columns.pop().ok_or(ColumnError::Unsupported)?, constraints))
@@ -118,7 +118,7 @@ pub fn bind_added_column(definition: &Node) -> Result<(ColumnDefinition, InlineC
 
 /// Parse the same declaration for CREATE, ADD COLUMN and ALTER TYPE.
 /// Named types are resolved by the caller against its catalog snapshot.
-pub fn bind_column_type(
+pub(crate) fn bind_column_type(
     id: i64,
     name: &[u8],
     data_type: &Node,
@@ -613,7 +613,7 @@ fn lob_kind(syntax: &parser::TypeSyntax<'_>, text: TextCollation, raw_bytes: boo
     }
 }
 
-pub fn bind_identity(node: &Node, kind: ColumnKind) -> Result<catalog_types::column_history::Identity, ColumnError> {
+pub(crate) fn bind_identity(node: &Node, kind: ColumnKind) -> Result<catalog_types::column_history::Identity, ColumnError> {
     use catalog_types::column_history::Identity;
     if catalog_types::column_history::SequenceOptions::bounds(kind).is_none() {
         return Err(ColumnError::IdentityType);
@@ -638,13 +638,13 @@ pub(crate) fn create_serial(
     ddl.create_serial_sequence(name, column_name, ty.oid(), options, unlogged)
 }
 
-pub fn bind_sequence(
+pub(crate) fn bind_sequence(
     options: impl Iterator<Item = (NodeKind, i64)>, kind: ColumnKind,
 ) -> Result<catalog_types::column_history::SequenceOptions, ColumnError> {
     sequence_changes(options)?.apply(kind, None).map_err(ColumnError::IdentityOptions)
 }
 
-pub fn sequence_changes(
+pub(crate) fn sequence_changes(
     options: impl Iterator<Item = (NodeKind, i64)>,
 ) -> Result<catalog_types::column_history::SequenceChanges, ColumnError> {
     let mut changes = catalog_types::column_history::SequenceChanges::default();

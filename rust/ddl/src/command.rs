@@ -18,10 +18,11 @@ mod requirements;
 pub use requirements::DatabaseAccess;
 
 use crate::DropBehavior;
-use crate::view::rule::RowRule;
+pub use crate::view::rule::RowRule;
 use crate::table::{alter, columns, create, options};
 use crate::index::CreateIndex;
-use crate::table::create::CreateTable;
+pub use crate::table::create::CreateTable;
+pub use crate::table::alter::{AlterTable, AttributeAction};
 use crate::types::column_error;
 use parser::{Node, NodeKind, TableMutationSyntax, TableNameSyntax, TableReference};
 
@@ -119,7 +120,7 @@ pub enum Command<'sql, Q> {
         domain: bool,
     },
     CreateTyped(TableReference<'sql>, TableReference<'sql>),
-    AlterComposite(TableReference<'sql>, Vec<alter::AttributeAction<'sql>>),
+    AlterComposite(TableReference<'sql>, Vec<AttributeAction<'sql>>),
     CreateTable(CreateTable<'sql>),
     AlterSequence {
         target: TableReference<'sql>,
@@ -159,7 +160,7 @@ pub enum Command<'sql, Q> {
     },
     AlterTable {
         table: TableReference<'sql>,
-        actions: alter::AlterTable<'sql>,
+        actions: AlterTable<'sql>,
     },
     DropRelations(crate::DropRelations<'sql>),
     CreateExtension { name: &'sql str, schema: Option<&'sql str>, if_absent: bool },
@@ -205,7 +206,7 @@ pub enum Command<'sql, Q> {
 }
 
 #[derive(Clone, Copy)]
-pub enum ColumnChange<'sql> {
+pub(crate) enum ColumnChange<'sql> {
     Identity { name: &'sql [u8], change: parser::IdentityChange<'sql> },
     Add { name: &'sql [u8], definition: &'sql Node, if_not_exists: bool },
     Drop { name: &'sql [u8], behavior: DropBehavior, if_exists: bool },

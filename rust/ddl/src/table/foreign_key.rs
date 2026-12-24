@@ -21,7 +21,7 @@ fn text(bytes: &[u8]) -> error::Result<&str> {
 }
 
 impl<S: catalog_storage::SchemaChange> Ddl<'_, S> {
-    pub fn add_foreign_keys(&self, child: TableName<'_>, keys: Vec<ForeignKey<'_>>) -> error::Result<()> {
+    pub(crate) fn add_foreign_keys(&self, child: TableName<'_>, keys: Vec<ForeignKey<'_>>) -> error::Result<()> {
         if keys.is_empty() {
             return Ok(());
         }
@@ -34,7 +34,7 @@ impl<S: catalog_storage::SchemaChange> Ddl<'_, S> {
     }
 }
 
-pub use crate::table::definition::key_timing as timing;
+pub(crate) use crate::table::definition::key_timing as timing;
 
 pub fn bind<'a>(
     resolver: catalog::Resolver<'_, 'a>,

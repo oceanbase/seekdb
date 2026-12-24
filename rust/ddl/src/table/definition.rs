@@ -19,7 +19,7 @@ use catalog::InlineIndex;
 use catalog_types::{change::NotNullName, column_history::ColumnDefinition};
 use parser::{IndexKind, IndexMethod, Node, TableIndexSource, TableIndexSyntax};
 
-pub fn not_null(column: &[u8], node: &Node) -> error::Result<NotNullName> {
+pub(crate) fn not_null(column: &[u8], node: &Node) -> error::Result<NotNullName> {
     Ok(NotNullName {
         validated: !node.not_null_not_valid(),
         column: column.to_vec(),
@@ -28,12 +28,12 @@ pub fn not_null(column: &[u8], node: &Node) -> error::Result<NotNullName> {
     })
 }
 
-pub struct ForeignKey<'a> {
+pub(crate) struct ForeignKey<'a> {
     pub inline: Option<Vec<u8>>,
     pub key: parser::ForeignKeySyntax<'a>,
 }
 
-pub struct TableElements<'a> {
+pub(crate) struct TableElements<'a> {
     pub exclusions: Vec<&'a Node>,
     pub foreign_keys: Vec<ForeignKey<'a>>,
     pub serials: Vec<usize>,
@@ -45,7 +45,7 @@ pub struct TableElements<'a> {
     pub not_null: Vec<NotNullName>,
 }
 
-pub fn key_timing(value: parser::ConstraintTiming) -> catalog::ConstraintTiming {
+pub(crate) fn key_timing(value: parser::ConstraintTiming) -> catalog::ConstraintTiming {
     match value {
         parser::ConstraintTiming::Immediate => catalog::ConstraintTiming::Immediate,
         parser::ConstraintTiming::Deferrable => catalog::ConstraintTiming::Deferrable,
@@ -60,7 +60,7 @@ fn check_properties(issue: Option<(usize, &'static str)>) -> error::Result<()> {
     Ok(())
 }
 
-pub fn exclusion<'a>(table: &'a [u8], action: &'a Node) -> error::Result<Option<crate::index::CreateIndex<'a>>> {
+pub(crate) fn exclusion<'a>(table: &'a [u8], action: &'a Node) -> error::Result<Option<crate::index::CreateIndex<'a>>> {
     let Some((method, name, keys, include, predicate)) = action.exclusion() else { return Ok(None) };
     if keys.iter().any(|k| k.explicit_direction
         || (method == IndexMethod::Default && k.exclusion_operator != b"=")) {
@@ -217,7 +217,7 @@ impl<'a> TableElements<'a> {
     }
 }
 
-pub fn merge_not_null_name(old: &mut NotNullName, name: String) -> error::Result<()> {
+pub(crate) fn merge_not_null_name(old: &mut NotNullName, name: String) -> error::Result<()> {
     if old.constraint.is_empty() {
         old.constraint = name;
     } else if !name.is_empty() && old.constraint != name {
@@ -281,7 +281,7 @@ fn check_column_clauses(table: &[u8], node: &Node) -> error::Result<()> {
     Ok(())
 }
 
-pub fn primary(table: &[u8], columns: Vec<Vec<u8>>, include: Vec<Vec<u8>>, explicit: Option<&[u8]>) -> InlineIndex {
+pub(crate) fn primary(table: &[u8], columns: Vec<Vec<u8>>, include: Vec<Vec<u8>>, explicit: Option<&[u8]>) -> InlineIndex {
     InlineIndex {
         timing: Default::default(),
         only: false,
@@ -295,7 +295,7 @@ pub fn primary(table: &[u8], columns: Vec<Vec<u8>>, include: Vec<Vec<u8>>, expli
     }
 }
 
-pub fn unique(table: &[u8], columns: Vec<Vec<u8>>, include: Vec<Vec<u8>>, explicit: Option<&[u8]>, nulls_not_distinct: bool) -> error::Result<InlineIndex> {
+pub(crate) fn unique(table: &[u8], columns: Vec<Vec<u8>>, include: Vec<Vec<u8>>, explicit: Option<&[u8]>, nulls_not_distinct: bool) -> error::Result<InlineIndex> {
     let name = match explicit {
         Some(name) => name.to_vec(),
         None => {

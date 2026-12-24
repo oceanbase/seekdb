@@ -27,7 +27,7 @@ fn column_name(node: &Node) -> error::Result<&[u8]> {
     }
 }
 #[derive(Clone, Copy, PartialEq, Eq)]
-pub enum AlterOrigin {
+pub(crate) enum AlterOrigin {
     Table,
     View,
     Composite,
@@ -36,13 +36,13 @@ pub enum AlterOrigin {
 /// Each SQL subcommand has one owner. Stable sorting keeps source order
 /// within a pass, including repeated options and constraint names.
 pub struct AlterTable<'a> {
-    pub origin: AlterOrigin,
-    pub only: bool,
-    pub if_exists: bool,
-    pub commands: Vec<AlterTableCmd<'a>>,
+    pub(crate) origin: AlterOrigin,
+    pub(crate) only: bool,
+    pub(crate) if_exists: bool,
+    pub(crate) commands: Vec<AlterTableCmd<'a>>,
 }
 
-pub enum AlterTableCmd<'a> {
+pub(crate) enum AlterTableCmd<'a> {
     Rename { to: &'a [u8], index: bool },
     RenameConstraint { from: &'a [u8], to: &'a [u8], only: bool },
     Attribute(catalog::AttributeChange<'a>),
@@ -123,7 +123,7 @@ impl<'a> AlterTable<'a> {
         }
     }
 
-    pub fn mode(&self) -> crate::AlterMode {
+    pub(crate) fn mode(&self) -> crate::AlterMode {
         use crate::AlterMode;
         self.commands
             .iter()
@@ -350,8 +350,8 @@ impl ColumnChange<'_> {
 }
 
 pub struct AttributeAction<'a> {
-    pub change: ColumnChange<'a>,
-    pub behavior: crate::DropBehavior,
+    pub(crate) change: ColumnChange<'a>,
+    pub(crate) behavior: crate::DropBehavior,
 }
 
 pub(crate) fn attributes(actions: &[Node]) -> error::Result<Vec<AttributeAction<'_>>> {

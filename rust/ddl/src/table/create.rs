@@ -26,14 +26,14 @@ fn create_table(node: &Node) -> Option<parser::CreateTableSyntax<'_>> {
 }
 
 pub struct CreateTable<'sql> {
-    pub on_commit: parser::OnCommit,
-    pub storage: Vec<catalog::RelationOption<'sql>>,
-    pub inherits: Vec<TableReference<'sql>>,
-    pub target: TableReference<'sql>,
-    pub if_not_exists: bool,
-    pub unlogged: bool,
-    pub partition: Option<(&'sql Node, &'sql [Node])>,
-    pub elements: &'sql [Node],
+    pub(crate) on_commit: parser::OnCommit,
+    pub(crate) storage: Vec<catalog::RelationOption<'sql>>,
+    pub(crate) inherits: Vec<TableReference<'sql>>,
+    pub(crate) target: TableReference<'sql>,
+    pub(crate) if_not_exists: bool,
+    pub(crate) unlogged: bool,
+    pub(crate) partition: Option<(&'sql Node, &'sql [Node])>,
+    pub(crate) elements: &'sql [Node],
 }
 
 pub(crate) fn table_target(
