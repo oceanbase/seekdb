@@ -57,7 +57,7 @@ impl Calls<'_> {
         for (i, pair) in keys.chunks_exact(2).enumerate() {
             let actual = oid_arg(&pair[0])?;
             let expected = map.types()[i];
-            if actual != expected {
+            if actual != expected && (variadic || !resolver.binary_coercible(actual, expected)?) {
                 let quote = if variadic { "\"" } else { "" };
                 let want = resolver.format_type(expected, None)?;
                 let got = resolver.format_type(actual, None)?;

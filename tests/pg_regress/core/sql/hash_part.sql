@@ -83,6 +83,10 @@ create table text_hashp1 partition of text_hashp for values with (modulus 2, rem
 select satisfies_hash_partition('text_hashp'::regclass, 2, 0, 'xxx'::text) OR
 	   satisfies_hash_partition('text_hashp'::regclass, 2, 1, 'xxx'::text) AS satisfies;
 
+-- Ordinary arguments accept implicit binary casts, variadic arrays require the key type.
+SELECT satisfies_hash_partition('text_hashp'::regclass, 1, 0, 'abc'::varchar) AS compatible;
+SELECT satisfies_hash_partition('text_hashp'::regclass, 1, 0, VARIADIC ARRAY['abc'::varchar]);
+
 -- cleanup
 DROP TABLE mchash;
 DROP TABLE mcinthash;
