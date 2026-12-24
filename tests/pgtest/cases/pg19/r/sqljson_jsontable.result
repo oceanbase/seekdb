@@ -1,0 +1,495 @@
+js2
+id	comp
+1	(1,2)
+foo
+js2
+item	foo
+123	NULL
+js	id	int	text	char(4)	bool	numeric	domain	js	jb
+1	1	1	1	1   	t	1	1	1	1
+[]	NULL	NULL	NULL	NULL	NULL	NULL	NULL	NULL	NULL
+{}	1	NULL	NULL	NULL	NULL	NULL	NULL	{}	{}
+[1, 1.23, "2", "aaaaaaa", "foo", null, false, true, {"aaa": 123}, "[1,2]", "\"str\""]	1	1	1	1   	t	1	1	1	1
+[1, 1.23, "2", "aaaaaaa", "foo", null, false, true, {"aaa": 123}, "[1,2]", "\"str\""]	2	NULL	1.23	1.23	NULL	1.23	1.23	1.23	1.23
+[1, 1.23, "2", "aaaaaaa", "foo", null, false, true, {"aaa": 123}, "[1,2]", "\"str\""]	3	2	2	2   	NULL	2	2	"2"	"2"
+[1, 1.23, "2", "aaaaaaa", "foo", null, false, true, {"aaa": 123}, "[1,2]", "\"str\""]	4	NULL	aaaaaaa	NULL	NULL	NULL	aaaaaaa	"aaaaaaa"	"aaaaaaa"
+[1, 1.23, "2", "aaaaaaa", "foo", null, false, true, {"aaa": 123}, "[1,2]", "\"str\""]	5	NULL	foo	foo 	NULL	NULL	NULL	"foo"	"foo"
+[1, 1.23, "2", "aaaaaaa", "foo", null, false, true, {"aaa": 123}, "[1,2]", "\"str\""]	6	NULL	NULL	NULL	NULL	NULL	NULL	null	null
+[1, 1.23, "2", "aaaaaaa", "foo", null, false, true, {"aaa": 123}, "[1,2]", "\"str\""]	7	NULL	f	f   	f	NULL	false	false	false
+[1, 1.23, "2", "aaaaaaa", "foo", null, false, true, {"aaa": 123}, "[1,2]", "\"str\""]	8	NULL	t	t   	t	NULL	true	true	true
+[1, 1.23, "2", "aaaaaaa", "foo", null, false, true, {"aaa": 123}, "[1,2]", "\"str\""]	9	NULL	NULL	NULL	NULL	NULL	NULL	{"aaa": 123}	{"aaa": 123}
+[1, 1.23, "2", "aaaaaaa", "foo", null, false, true, {"aaa": 123}, "[1,2]", "\"str\""]	10	NULL	[1,2]	NULL	NULL	NULL	[1,2]	"[1,2]"	"[1,2]"
+[1, 1.23, "2", "aaaaaaa", "foo", null, false, true, {"aaa": 123}, "[1,2]", "\"str\""]	11	NULL	"str"	NULL	NULL	NULL	"str"	"\"str\""	"\"str\""
+js	id	jst	jsc	jsv	jsb	jsbq
+1	1	1	1   	1	1	1
+[]	NULL	NULL	NULL	NULL	NULL	NULL
+{}	1	{}	{}  	{}	{}	{}
+[1, 1.23, "2", "aaaaaaa", "foo", null, false, true, {"aaa": 123}, "[1,2]", "\"str\""]	1	1	1   	1	1	1
+[1, 1.23, "2", "aaaaaaa", "foo", null, false, true, {"aaa": 123}, "[1,2]", "\"str\""]	2	1.23	1.23	1.23	1.23	1.23
+[1, 1.23, "2", "aaaaaaa", "foo", null, false, true, {"aaa": 123}, "[1,2]", "\"str\""]	3	"2"	"2" 	"2"	"2"	2
+[1, 1.23, "2", "aaaaaaa", "foo", null, false, true, {"aaa": 123}, "[1,2]", "\"str\""]	4	"aaaaaaa"	NULL	NULL	"aaaaaaa"	NULL
+[1, 1.23, "2", "aaaaaaa", "foo", null, false, true, {"aaa": 123}, "[1,2]", "\"str\""]	5	"foo"	NULL	NULL	"foo"	NULL
+[1, 1.23, "2", "aaaaaaa", "foo", null, false, true, {"aaa": 123}, "[1,2]", "\"str\""]	6	null	null	null	null	null
+[1, 1.23, "2", "aaaaaaa", "foo", null, false, true, {"aaa": 123}, "[1,2]", "\"str\""]	7	false	NULL	NULL	false	false
+[1, 1.23, "2", "aaaaaaa", "foo", null, false, true, {"aaa": 123}, "[1,2]", "\"str\""]	8	true	true	true	true	true
+[1, 1.23, "2", "aaaaaaa", "foo", null, false, true, {"aaa": 123}, "[1,2]", "\"str\""]	9	{"aaa": 123}	NULL	NULL	{"aaa": 123}	{"aaa": 123}
+[1, 1.23, "2", "aaaaaaa", "foo", null, false, true, {"aaa": 123}, "[1,2]", "\"str\""]	10	"[1,2]"	NULL	NULL	"[1,2]"	[1, 2]
+[1, 1.23, "2", "aaaaaaa", "foo", null, false, true, {"aaa": 123}, "[1,2]", "\"str\""]	11	"\"str\""	NULL	NULL	"\"str\""	"str"
+js	id	exists1	exists2	exists3	exists4
+1	1	f	0	NULL	false
+[]	NULL	NULL	NULL	NULL	NULL
+{}	1	f	0	NULL	false
+[1, 1.23, "2", "aaaaaaa", "foo", null, false, true, {"aaa": 123}, "[1,2]", "\"str\""]	1	f	0	NULL	false
+[1, 1.23, "2", "aaaaaaa", "foo", null, false, true, {"aaa": 123}, "[1,2]", "\"str\""]	2	f	0	NULL	false
+[1, 1.23, "2", "aaaaaaa", "foo", null, false, true, {"aaa": 123}, "[1,2]", "\"str\""]	3	f	0	NULL	false
+[1, 1.23, "2", "aaaaaaa", "foo", null, false, true, {"aaa": 123}, "[1,2]", "\"str\""]	4	f	0	NULL	false
+[1, 1.23, "2", "aaaaaaa", "foo", null, false, true, {"aaa": 123}, "[1,2]", "\"str\""]	5	f	0	NULL	false
+[1, 1.23, "2", "aaaaaaa", "foo", null, false, true, {"aaa": 123}, "[1,2]", "\"str\""]	6	f	0	NULL	false
+[1, 1.23, "2", "aaaaaaa", "foo", null, false, true, {"aaa": 123}, "[1,2]", "\"str\""]	7	f	0	NULL	false
+[1, 1.23, "2", "aaaaaaa", "foo", null, false, true, {"aaa": 123}, "[1,2]", "\"str\""]	8	f	0	NULL	false
+[1, 1.23, "2", "aaaaaaa", "foo", null, false, true, {"aaa": 123}, "[1,2]", "\"str\""]	9	t	1	1	true
+[1, 1.23, "2", "aaaaaaa", "foo", null, false, true, {"aaa": 123}, "[1,2]", "\"str\""]	10	f	0	NULL	false
+[1, 1.23, "2", "aaaaaaa", "foo", null, false, true, {"aaa": 123}, "[1,2]", "\"str\""]	11	f	0	NULL	false
+js	id	aaa	aaa1	js2	jsb2w	jsb2q	ia	ta	jba
+1	1	NULL	NULL	1	[1]	1	NULL	NULL	NULL
+[]	NULL	NULL	NULL	NULL	NULL	NULL	NULL	NULL	NULL
+{}	1	NULL	NULL	{}	[{}]	{}	NULL	NULL	NULL
+[1, 1.23, "2", "aaaaaaa", "foo", null, false, true, {"aaa": 123}, "[1,2]", "\"str\""]	1	NULL	NULL	1	[1]	1	NULL	NULL	NULL
+[1, 1.23, "2", "aaaaaaa", "foo", null, false, true, {"aaa": 123}, "[1,2]", "\"str\""]	2	NULL	NULL	1.23	[1.23]	1.23	NULL	NULL	NULL
+[1, 1.23, "2", "aaaaaaa", "foo", null, false, true, {"aaa": 123}, "[1,2]", "\"str\""]	3	NULL	NULL	"2"	["2"]	2	NULL	NULL	NULL
+[1, 1.23, "2", "aaaaaaa", "foo", null, false, true, {"aaa": 123}, "[1,2]", "\"str\""]	4	NULL	NULL	"aaaaaaa"	["aaaaaaa"]	NULL	NULL	NULL	NULL
+[1, 1.23, "2", "aaaaaaa", "foo", null, false, true, {"aaa": 123}, "[1,2]", "\"str\""]	5	NULL	NULL	"foo"	["foo"]	NULL	NULL	NULL	NULL
+[1, 1.23, "2", "aaaaaaa", "foo", null, false, true, {"aaa": 123}, "[1,2]", "\"str\""]	6	NULL	NULL	null	[null]	null	NULL	NULL	NULL
+[1, 1.23, "2", "aaaaaaa", "foo", null, false, true, {"aaa": 123}, "[1,2]", "\"str\""]	7	NULL	NULL	false	[false]	false	NULL	NULL	NULL
+[1, 1.23, "2", "aaaaaaa", "foo", null, false, true, {"aaa": 123}, "[1,2]", "\"str\""]	8	NULL	NULL	true	[true]	true	NULL	NULL	NULL
+[1, 1.23, "2", "aaaaaaa", "foo", null, false, true, {"aaa": 123}, "[1,2]", "\"str\""]	9	123	123	{"aaa": 123}	[{"aaa": 123}]	{"aaa": 123}	NULL	NULL	NULL
+[1, 1.23, "2", "aaaaaaa", "foo", null, false, true, {"aaa": 123}, "[1,2]", "\"str\""]	10	NULL	NULL	"[1,2]"	["[1,2]"]	[1, 2]	NULL	NULL	NULL
+[1, 1.23, "2", "aaaaaaa", "foo", null, false, true, {"aaa": 123}, "[1,2]", "\"str\""]	11	NULL	NULL	"\"str\""	["\"str\""]	"str"	NULL	NULL	NULL
+js1
+"foo1"
+js1
+foo1
+js1
+foo2
+js1
+{1}
+c
+NULL
+pg_get_viewdef
+ SELECT "int",
+    text,
+    "char(4)",
+    bool,
+    "numeric",
+    domain
+   FROM JSON_TABLE(
+            'null'::jsonb, '$[*]' AS json_table_path_0
+            PASSING
+                1 + 2 AS a,
+                '"foo"'::json AS "b c"
+            COLUMNS (
+                "int" integer PATH '$',
+                text text PATH '$',
+                "char(4)" character(4) PATH '$',
+                bool boolean PATH '$',
+                "numeric" numeric PATH '$',
+                domain jsonb_test_domain PATH '$'
+            )
+        );
+pg_get_viewdef
+ SELECT js,
+    jb,
+    jst,
+    jsc,
+    jsv
+   FROM JSON_TABLE(
+            'null'::jsonb, '$[*]' AS json_table_path_0
+            PASSING
+                1 + 2 AS a,
+                '"foo"'::json AS "b c"
+            COLUMNS (
+                js json PATH '$' WITHOUT WRAPPER KEEP QUOTES,
+                jb jsonb PATH '$' WITHOUT WRAPPER KEEP QUOTES,
+                jst text FORMAT JSON PATH '$' WITHOUT WRAPPER KEEP QUOTES,
+                jsc character(4) FORMAT JSON PATH '$' WITHOUT WRAPPER KEEP QUOTES,
+                jsv character varying(4) FORMAT JSON PATH '$' WITHOUT WRAPPER KEEP QUOTES
+            )
+        );
+pg_get_viewdef
+ SELECT jsb,
+    jsbq,
+    aaa,
+    aaa1
+   FROM JSON_TABLE(
+            'null'::jsonb, '$[*]' AS json_table_path_0
+            PASSING
+                1 + 2 AS a,
+                '"foo"'::json AS "b c"
+            COLUMNS (
+                jsb jsonb PATH '$' WITHOUT WRAPPER KEEP QUOTES,
+                jsbq jsonb PATH '$' WITHOUT WRAPPER OMIT QUOTES,
+                aaa integer PATH '$."aaa"',
+                aaa1 integer PATH '$."aaa"'
+            )
+        );
+pg_get_viewdef
+ SELECT exists1,
+    exists2,
+    exists3
+   FROM JSON_TABLE(
+            'null'::jsonb, '$[*]' AS json_table_path_0
+            PASSING
+                1 + 2 AS a,
+                '"foo"'::json AS "b c"
+            COLUMNS (
+                exists1 boolean EXISTS PATH '$."aaa"',
+                exists2 integer EXISTS PATH '$."aaa"' TRUE ON ERROR,
+                exists3 text EXISTS PATH 'strict $."aaa"' UNKNOWN ON ERROR
+            )
+        );
+pg_get_viewdef
+ SELECT js2,
+    jsb2w,
+    jsb2q,
+    ia,
+    ta,
+    jba
+   FROM JSON_TABLE(
+            'null'::jsonb, '$[*]' AS json_table_path_0
+            PASSING
+                1 + 2 AS a,
+                '"foo"'::json AS "b c"
+            COLUMNS (
+                js2 json PATH '$' WITHOUT WRAPPER KEEP QUOTES,
+                jsb2w jsonb PATH '$' WITH UNCONDITIONAL WRAPPER KEEP QUOTES,
+                jsb2q jsonb PATH '$' WITHOUT WRAPPER OMIT QUOTES,
+                ia integer[] PATH '$' WITHOUT WRAPPER KEEP QUOTES,
+                ta text[] PATH '$' WITHOUT WRAPPER KEEP QUOTES,
+                jba jsonb[] PATH '$' WITHOUT WRAPPER KEEP QUOTES
+            )
+        );
+QUERY PLAN
+Table Function Scan on "json_table"
+  Output: "json_table"."int", "json_table".text, "json_table"."char(4)", "json_table".bool, "json_table"."numeric", "json_table".domain
+  Table Function Call: JSON_TABLE('null'::jsonb, '$[*]' AS json_table_path_0 PASSING 3 AS a, '"foo"'::jsonb AS "b c" COLUMNS ("int" integer PATH '$', text text PATH '$', "char(4)" character(4) PATH '$', bool boolean PATH '$', "numeric" numeric PATH '$', domain jsonb_test_domain PATH '$'))
+QUERY PLAN
+Table Function Scan on "json_table"
+  Output: "json_table".js, "json_table".jb, "json_table".jst, "json_table".jsc, "json_table".jsv
+  Table Function Call: JSON_TABLE('null'::jsonb, '$[*]' AS json_table_path_0 PASSING 3 AS a, '"foo"'::jsonb AS "b c" COLUMNS (js json PATH '$' WITHOUT WRAPPER KEEP QUOTES, jb jsonb PATH '$' WITHOUT WRAPPER KEEP QUOTES, jst text FORMAT JSON PATH '$' WITHOUT WRAPPER KEEP QUOTES, jsc character(4) FORMAT JSON PATH '$' WITHOUT WRAPPER KEEP QUOTES, jsv character varying(4) FORMAT JSON PATH '$' WITHOUT WRAPPER KEEP QUOTES))
+QUERY PLAN
+Table Function Scan on "json_table"
+  Output: "json_table".jsb, "json_table".jsbq, "json_table".aaa, "json_table".aaa1
+  Table Function Call: JSON_TABLE('null'::jsonb, '$[*]' AS json_table_path_0 PASSING 3 AS a, '"foo"'::jsonb AS "b c" COLUMNS (jsb jsonb PATH '$' WITHOUT WRAPPER KEEP QUOTES, jsbq jsonb PATH '$' WITHOUT WRAPPER OMIT QUOTES, aaa integer PATH '$."aaa"', aaa1 integer PATH '$."aaa"'))
+QUERY PLAN
+Table Function Scan on "json_table"
+  Output: "json_table".exists1, "json_table".exists2, "json_table".exists3
+  Table Function Call: JSON_TABLE('null'::jsonb, '$[*]' AS json_table_path_0 PASSING 3 AS a, '"foo"'::jsonb AS "b c" COLUMNS (exists1 boolean EXISTS PATH '$."aaa"', exists2 integer EXISTS PATH '$."aaa"' TRUE ON ERROR, exists3 text EXISTS PATH 'strict $."aaa"' UNKNOWN ON ERROR))
+QUERY PLAN
+Table Function Scan on "json_table"
+  Output: "json_table".js2, "json_table".jsb2w, "json_table".jsb2q, "json_table".ia, "json_table".ta, "json_table".jba
+  Table Function Call: JSON_TABLE('null'::jsonb, '$[*]' AS json_table_path_0 PASSING 3 AS a, '"foo"'::jsonb AS "b c" COLUMNS (js2 json PATH '$' WITHOUT WRAPPER KEEP QUOTES, jsb2w jsonb PATH '$' WITH UNCONDITIONAL WRAPPER KEEP QUOTES, jsb2q jsonb PATH '$' WITHOUT WRAPPER OMIT QUOTES, ia integer[] PATH '$' WITHOUT WRAPPER KEEP QUOTES, ta text[] PATH '$' WITHOUT WRAPPER KEEP QUOTES, jba jsonb[] PATH '$' WITHOUT WRAPPER KEEP QUOTES))
+QUERY PLAN
+Table Function Scan on "json_table" json_table_func
+  Output: id, "int", text
+  Table Function Call: JSON_TABLE('null'::jsonb, '$[*]' AS json_table_path_0 PASSING 3 AS a, '"foo"'::jsonb AS "b c" COLUMNS (id FOR ORDINALITY, "int" integer PATH '$', text text PATH '$'))
+QUERY PLAN
+[
+  {
+    "Plan": {
+      "Node Type": "Table Function Scan",
+      "Parallel Aware": false,
+      "Async Capable": false,
+      "Table Function Name": "json_table",
+      "Alias": "json_table_func",
+      "Disabled": false,
+      "Output": ["id", "\"int\"", "text"],
+      "Table Function Call": "JSON_TABLE('null'::jsonb, '$[*]' AS json_table_path_0 PASSING 3 AS a, '\"foo\"'::jsonb AS \"b c\" COLUMNS (id FOR ORDINALITY, \"int\" integer PATH '$', text text PATH '$'))"
+    }
+  }
+]
+id	a
+1	1
+js	a
+1	1
+"err"	NULL
+a
+2
+a
+2
+a
+1
+a
+0
+a
+1
+a
+false
+a
+false
+a
+false
+a	a
+0	f
+a	a
+1	t
+item
+"world"
+item
+world
+item
+"world"
+item
+world
+item
+"world"
+item
+world
+item
+["world"]
+item
+["world"]
+y
+1
+2
+a
+1
+2
+NULL
+a	b	c
+1	NULL	f
+2	2	t
+x	z	e	i	arr
+1	1	f	f	[1]
+1	2	f	f	[1]
+1	3	f	f	[1]
+2	2	t	t	[2]
+2	3	t	t	[2]
+3	3	t	f	[3]
+pg_get_viewdef
+ SELECT a,
+    b
+   FROM JSON_TABLE(
+            '[1, 2, 3]'::jsonb, '$[*]?(@ < $"x")' AS json_table_path_0
+            PASSING
+                ( SELECT 3) AS x
+            COLUMNS (
+                a integer PATH '$',
+                b boolean EXISTS PATH '$?(@ == $"x" - 1)'
+            )
+        ) jt;
+a	b
+1	f
+2	t
+b	c
+NULL	NULL
+n	a	b_id	b	c_id	c
+1	1	NULL	NULL	NULL	NULL
+2	2	1	1	NULL	NULL
+2	2	2	2	NULL	NULL
+2	2	3	3	NULL	NULL
+2	2	NULL	NULL	1	10
+2	2	NULL	NULL	2	NULL
+2	2	NULL	NULL	3	20
+3	3	1	1	NULL	NULL
+3	3	2	2	NULL	NULL
+4	-1	1	1	NULL	NULL
+4	-1	2	2	NULL	NULL
+x	y	y	z
+1	1	[1, 2, 3]	1
+2	1	[1, 2, 3]	1
+2	1	[2, 3, 4, 5]	NULL
+3	1	[1, 2, 3]	1
+3	1	[2, 3, 4, 5]	NULL
+3	1	[3, 4, 5, 6]	NULL
+1	2	[1, 2, 3]	2
+2	2	[1, 2, 3]	2
+2	2	[2, 3, 4, 5]	2
+3	2	[1, 2, 3]	2
+3	2	[2, 3, 4, 5]	2
+3	2	[3, 4, 5, 6]	NULL
+1	3	[1, 2, 3]	3
+2	3	[1, 2, 3]	3
+2	3	[2, 3, 4, 5]	3
+3	3	[1, 2, 3]	3
+3	3	[2, 3, 4, 5]	3
+3	3	[3, 4, 5, 6]	3
+pg_get_viewdef
+ SELECT id,
+    a1,
+    b1,
+    a11,
+    a21,
+    a22
+   FROM JSON_TABLE(
+            'null'::jsonb, '$[*]' AS json_table_path_0
+            PASSING
+                1 + 2 AS a,
+                '"foo"'::json AS "b c"
+            COLUMNS (
+                id FOR ORDINALITY,
+                NESTED PATH '$[1]' AS p1
+                COLUMNS (
+                    a1 integer PATH '$."a1"',
+                    b1 text PATH '$."b1"',
+                    NESTED PATH '$[*]' AS "p1 1"
+                    COLUMNS (
+                        a11 text PATH '$."a11"'
+                    )
+                ),
+                NESTED PATH '$[2]' AS p2
+                COLUMNS (
+                    NESTED PATH '$[*]' AS "p2:1"
+                    COLUMNS (
+                        a21 text PATH '$."a21"'
+                    ),
+                    NESTED PATH '$[*]' AS p22
+                    COLUMNS (
+                        a22 text PATH '$."a22"'
+                    )
+                )
+            )
+        );
+xx	z21
+3	NULL
+3	234
+3	2345
+10	32
+10	134
+10	1345
+xx1	xx	c	d	a	b
+3	3	32	NULL	NULL	NULL
+3	3	204	NULL	NULL	NULL
+3	3	145	NULL	NULL	NULL
+3	3	NULL	{22,234,2345}	NULL	NULL
+3	3	NULL	NULL	11	NULL
+3	3	NULL	NULL	2222	NULL
+3	3	NULL	NULL	NULL	22
+3	3	NULL	NULL	NULL	234
+3	3	NULL	NULL	NULL	2345
+10	10	NULL	{32,134,1345}	NULL	NULL
+10	10	NULL	NULL	21	NULL
+10	10	NULL	NULL	4222	NULL
+10	10	NULL	NULL	NULL	32
+10	10	NULL	NULL	NULL	134
+10	10	NULL	NULL	NULL	1345
+xx1	a	b
+3	NULL	NULL
+3	2222	NULL
+3	NULL	2222
+10	21	NULL
+10	4222	NULL
+10	NULL	21
+10	NULL	4222
+xx1	b	a	c
+3	22	NULL	NULL
+3	234	NULL	NULL
+3	2345	NULL	NULL
+3	NULL	NULL	NULL
+3	NULL	234	NULL
+3	NULL	2345	NULL
+3	NULL	NULL	234
+3	NULL	NULL	2345
+10	32	NULL	NULL
+10	134	NULL	NULL
+10	1345	NULL	NULL
+10	NULL	32	NULL
+10	NULL	134	NULL
+10	NULL	1345	NULL
+10	NULL	NULL	NULL
+10	NULL	NULL	1345
+xx1	c	d	a	b
+3	32	NULL	NULL	NULL
+3	204	NULL	NULL	NULL
+3	145	NULL	NULL	NULL
+3	NULL	{"z21": [22, 234, 2345]}	NULL	NULL
+3	NULL	NULL	2222	NULL
+3	NULL	NULL	NULL	234
+3	NULL	NULL	NULL	2345
+10	NULL	NULL	NULL	NULL
+10	NULL	NULL	21	NULL
+10	NULL	NULL	4222	NULL
+10	NULL	NULL	NULL	0
+10	NULL	NULL	NULL	1345
+pg_get_viewdef
+ SELECT sub.xx1,
+    sub.c,
+    sub.d,
+    sub.a,
+    sub.b
+   FROM s,
+    ( VALUES (23)) x(x),
+    generate_series(13, 13) y(y),
+    LATERAL JSON_TABLE(
+            s.js, '$' AS c1
+            PASSING
+                x.x AS x,
+                y.y AS y
+            COLUMNS (
+                xx1 integer PATH '$."c"',
+                NESTED PATH '$."a"."za"[2]' AS json_table_path_0
+                COLUMNS (
+                    NESTED PATH '$."z22"[*]' AS z22
+                    COLUMNS (
+                        c integer PATH '$' WITHOUT WRAPPER OMIT QUOTES
+                    )
+                ),
+                NESTED PATH '$."a"."za"[1]' AS json_table_path_1
+                COLUMNS (
+                    d json PATH '$?(@."z21"[*] == $"x" - 1)' WITH UNCONDITIONAL WRAPPER KEEP QUOTES
+                ),
+                NESTED PATH '$."a"."za"[0]' AS json_table_path_2
+                COLUMNS (
+                    NESTED PATH '$."z1"[*]?(@ >= $"x" - 2)' AS z1
+                    COLUMNS (
+                        a integer PATH '$' WITHOUT WRAPPER KEEP QUOTES
+                    )
+                ),
+                NESTED PATH '$."a"."za"[1]' AS json_table_path_3
+                COLUMNS (
+                    NESTED PATH '$."z21"[*]?(@ >= $"y" + 121)' AS z21
+                    COLUMNS (
+                        b integer PATH '$?(@ > $"x" + 111)' DEFAULT 0 ON EMPTY
+                    )
+                )
+            )
+        ) sub;
+pg_get_viewdef
+ SELECT a
+   FROM JSON_TABLE(
+            '"a"'::text, '$' AS json_table_path_0
+            COLUMNS (
+                a text PATH '$'
+            )
+        );
+pg_get_viewdef
+ SELECT a
+   FROM JSON_TABLE(
+            '"a"'::text, '$' AS json_table_path_0
+            COLUMNS (
+                a text PATH '$'
+            ) ERROR ON ERROR
+        );
+pg_get_viewdef
+ SELECT a
+   FROM JSON_TABLE(
+            '"a"'::text, '$' AS json_table_path_0
+            COLUMNS (
+                a text PATH '$'
+            )
+        );
+pg_get_viewdef
+ SELECT a
+   FROM JSON_TABLE(
+            '"a"'::text, '$' AS json_table_path_0
+            COLUMNS (
+                a text PATH '$'
+            )
+        );
+a
+t
+a
+t
+a
+t
+a
+t

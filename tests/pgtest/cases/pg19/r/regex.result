@@ -1,0 +1,207 @@
+t
+t
+t
+t
+f
+f
+f
+f
+t
+t
+t
+t
+f
+f
+f
+f
+t
+t
+f
+f
+f
+f
+substring
+foo
+substring
+a
+substring
+a
+regexp_match
+{""}
+regexp_match
+{bc}
+?column?
+t
+regexp_match
+{b,c}
+regexp_matches
+{ab}
+regexp_matches
+regexp_matches
+{abc}
+regexp_matches
+regexp_matches
+regexp_matches
+{a}
+regexp_matches
+{b}
+regexp_matches
+regexp_matches
+{bb}
+regexp_matches
+{a}
+regexp_matches
+{abc}
+regexp_matches
+{ab}
+regexp_matches
+{""}
+regexp_matches
+regexp_matches
+{b}
+regexp_matches
+regexp_matches
+regexp_matches
+regexp_matches
+{b}
+regexp_matches
+{b}
+?column?
+f
+?column?
+t
+?column?
+t
+?column?
+f
+?column?
+t
+?column?
+t
+?column?
+f
+?column?
+f
+?column?
+t
+QUERY PLAN
+Seq Scan on pg_proc
+  Filter: (proname ~ 'abc'::text)
+QUERY PLAN
+Index Scan using pg_proc_proname_args_nsp_index on pg_proc
+  Index Cond: ((proname >= 'abc'::text) AND (proname < 'abd'::text))
+  Filter: (proname ~ '^abc'::text)
+QUERY PLAN
+Index Scan using pg_proc_proname_args_nsp_index on pg_proc
+  Index Cond: (proname = 'abc'::text)
+  Filter: (proname ~ '^abc$'::text)
+QUERY PLAN
+Index Scan using pg_proc_proname_args_nsp_index on pg_proc
+  Index Cond: ((proname >= 'abc'::text) AND (proname < 'abd'::text))
+  Filter: (proname ~ '^abcd*e'::text)
+QUERY PLAN
+Index Scan using pg_proc_proname_args_nsp_index on pg_proc
+  Index Cond: ((proname >= 'abc'::text) AND (proname < 'abd'::text))
+  Filter: (proname ~ '^abc+d'::text)
+QUERY PLAN
+Index Scan using pg_proc_proname_args_nsp_index on pg_proc
+  Index Cond: ((proname >= 'abcdef'::text) AND (proname < 'abcdeg'::text))
+  Filter: (proname ~ '^(abc)(def)'::text)
+QUERY PLAN
+Index Scan using pg_proc_proname_args_nsp_index on pg_proc
+  Index Cond: (proname = 'abc'::text)
+  Filter: (proname ~ '^(abc)$'::text)
+QUERY PLAN
+Seq Scan on pg_proc
+  Filter: (proname ~ '^(abc)?d'::text)
+QUERY PLAN
+Index Scan using pg_proc_proname_args_nsp_index on pg_proc
+  Index Cond: ((proname >= 'abcd'::text) AND (proname < 'abce'::text))
+  Filter: (proname ~ '^abcd(x|(?=\w\w)q)'::text)
+?column?
+t
+?column?
+t
+?column?
+t
+?column?
+f
+?column?
+t
+?column?
+f
+?column?
+f
+?column?
+f
+?column?
+f
+?column?
+t
+?column?
+t
+?column?
+t
+?column?
+f
+?column?
+f
+?column?
+f
+?column?
+f
+?column?
+t
+t
+t
+regexp_matches
+{r,ogr}
+{m,m}
+regexp_matches
+{foo,bar,baz}
+regexp_matches
+{ll,mmmfff,""}
+regexp_matches
+{ll,mmmfff,""}
+regexp_matches
+{"",llmmmfff,""}
+regexp_matches
+{"",llmmm,fff}
+regexp_matches
+{"",llmmmfff,""}
+regexp_matches
+{ll,mmmfff,""}
+regexp_matches
+{"",llmmmfff,""}
+regexp_matches
+{"",llmmm,fff}
+?column?
+f
+?column?
+f
+?column?
+t
+?column?
+t
+f
+f
+f
+f
+t
+t
+f
+f
+f
+f
+regexp_match
+{x}
+regexp_match
+{xyz}
+regexp_match
+{xy}
+regexp_match
+{foob}
+regexp_match
+NULL
+regexp_match
+{foo}

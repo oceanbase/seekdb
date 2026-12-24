@@ -1,0 +1,113 @@
+-- Adapted from PostgreSQL 19 src/test/regress/sql/json_encoding.sql (154617c64f).
+-- PostgreSQL License and copyright notices in tests/pg_regress/upstream/COPYRIGHT.
+--disable_query_log
+CREATE DATABASE pg19_json_encoding;
+--connect (regress,,,,pg19_json_encoding)
+
+-- Error responses may include partial rows. Check SQLSTATE instead of those rows.
+
+-- encoding-sensitive tests for json and jsonb
+SELECT getdatabaseencoding() NOT IN ('UTF8', 'SQL_ASCII')
+       AS skip_test;
+SELECT getdatabaseencoding();
+
+-- first json
+-- basic unicode input
+--disable_result_log ONCE
+--error 22P02
+SELECT '"\u"'::json;
+--disable_result_log ONCE
+--error 22P02
+SELECT '"\u00"'::json;
+--disable_result_log ONCE
+--error 22P02
+SELECT '"\u000g"'::json;
+SELECT '"\u0000"'::json;
+SELECT '"\uaBcD"'::json;
+
+-- handling of unicode surrogate pairs
+select json '{ "a":  "\ud83d\ude04\ud83d\udc36" }' -> 'a' as correct_in_utf8;
+--disable_result_log ONCE
+--error 22P02
+select json '{ "a":  "\ud83d\ud83d" }' -> 'a';
+--disable_result_log ONCE
+--error 22P02
+select json '{ "a":  "\ude04\ud83d" }' -> 'a';
+--disable_result_log ONCE
+--error 22P02
+select json '{ "a":  "\ud83dX" }' -> 'a';
+--disable_result_log ONCE
+--error 22P02
+select json '{ "a":  "\ude04X" }' -> 'a';
+
+-- handling of simple unicode escapes
+select json '{ "a":  "the Copyright \u00a9 sign" }' as correct_in_utf8;
+select json '{ "a":  "dollar \u0024 character" }' as correct_everywhere;
+select json '{ "a":  "dollar \\u0024 character" }' as not_an_escape;
+select json '{ "a":  "null \u0000 escape" }' as not_unescaped;
+select json '{ "a":  "null \\u0000 escape" }' as not_an_escape;
+select json '{ "a":  "the Copyright \u00a9 sign" }' ->> 'a' as correct_in_utf8;
+select json '{ "a":  "dollar \u0024 character" }' ->> 'a' as correct_everywhere;
+select json '{ "a":  "dollar \\u0024 character" }' ->> 'a' as not_an_escape;
+--disable_result_log ONCE
+--error 22P05
+select json '{ "a":  "null \u0000 escape" }' ->> 'a' as fails;
+select json '{ "a":  "null \\u0000 escape" }' ->> 'a' as not_an_escape;
+
+-- then jsonb
+-- basic unicode input
+--disable_result_log ONCE
+--error 22P02
+SELECT '"\u"'::jsonb;
+--disable_result_log ONCE
+--error 22P02
+SELECT '"\u00"'::jsonb;
+--disable_result_log ONCE
+--error 22P02
+SELECT '"\u000g"'::jsonb;
+SELECT '"\u0045"'::jsonb;
+--disable_result_log ONCE
+--error 22P05
+SELECT '"\u0000"'::jsonb;
+
+-- use octet_length here so we don't get an odd unicode char in the
+-- output
+SELECT octet_length('"\uaBcD"'::jsonb::text);
+
+-- handling of unicode surrogate pairs
+SELECT octet_length((jsonb '{ "a":  "\ud83d\ude04\ud83d\udc36" }' -> 'a')::text) AS correct_in_utf8;
+--disable_result_log ONCE
+--error 22P02
+SELECT jsonb '{ "a":  "\ud83d\ud83d" }' -> 'a';
+--disable_result_log ONCE
+--error 22P02
+SELECT jsonb '{ "a":  "\ude04\ud83d" }' -> 'a';
+--disable_result_log ONCE
+--error 22P02
+SELECT jsonb '{ "a":  "\ud83dX" }' -> 'a';
+--disable_result_log ONCE
+--error 22P02
+SELECT jsonb '{ "a":  "\ude04X" }' -> 'a';
+
+-- handling of simple unicode escapes
+SELECT jsonb '{ "a":  "the Copyright \u00a9 sign" }' as correct_in_utf8;
+SELECT jsonb '{ "a":  "dollar \u0024 character" }' as correct_everywhere;
+SELECT jsonb '{ "a":  "dollar \\u0024 character" }' as not_an_escape;
+--disable_result_log ONCE
+--error 22P05
+SELECT jsonb '{ "a":  "null \u0000 escape" }' as fails;
+SELECT jsonb '{ "a":  "null \\u0000 escape" }' as not_an_escape;
+SELECT jsonb '{ "a":  "the Copyright \u00a9 sign" }' ->> 'a' as correct_in_utf8;
+SELECT jsonb '{ "a":  "dollar \u0024 character" }' ->> 'a' as correct_everywhere;
+SELECT jsonb '{ "a":  "dollar \\u0024 character" }' ->> 'a' as not_an_escape;
+--disable_result_log ONCE
+--error 22P05
+SELECT jsonb '{ "a":  "null \u0000 escape" }' ->> 'a' as fails;
+SELECT jsonb '{ "a":  "null \\u0000 escape" }' ->> 'a' as not_an_escape;
+
+-- soft error for input-time failure
+select * from pg_input_error_info('{ "a":  "\ud83d\ude04\ud83d\udc36" }', 'jsonb');
+
+--switch default
+--disconnect regress
+DROP DATABASE pg19_json_encoding;

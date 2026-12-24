@@ -1,0 +1,1868 @@
+jsonb
+""
+jsonb
+"abc"
+jsonb
+"\n\"\\"
+jsonb
+1
+jsonb
+0
+jsonb
+0.1
+jsonb
+9223372036854775808
+jsonb
+10000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000
+jsonb
+13000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000
+jsonb
+[]
+jsonb
+[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]
+jsonb
+[1, 2]
+jsonb
+{}
+jsonb
+{"abc": 1}
+jsonb
+{"abc": 1, "def": 2, "ghi": [3, 4], "hij": {"klm": 5, "nop": [6]}}
+jsonb
+true
+jsonb
+false
+jsonb
+null
+jsonb
+true
+jsonb
+{"one": 1, "two": "two", "three": true}
+pg_input_is_valid
+t
+pg_input_is_valid
+f
+message	detail	hint	sql_error_code
+invalid input syntax for type json	The input string ended unexpectedly.	NULL	22P02
+message	detail	hint	sql_error_code
+value overflows numeric format	NULL	NULL	22003
+array_to_json
+[{"a": 1},{"b": [2, 3]}]
+attname	histogram_bounds
+x	[1, 2, 3]
+y	["txt1", "txt2", "txt3"]
+to_jsonb
+"2014-05-28T12:22:35.614298"
+to_jsonb
+"2014-05-29T02:52:35.614298+10:30"
+to_jsonb
+"2014-05-28T08:22:35.614298-08:00"
+to_jsonb
+"2014-05-28"
+to_jsonb
+"infinity"
+to_jsonb
+"-infinity"
+to_jsonb
+"infinity"
+to_jsonb
+"-infinity"
+to_jsonb
+"infinity"
+to_jsonb
+"-infinity"
+jsonb_agg
+[{"b": "a1", "c": 4, "z": [{"f1": 1, "f2": [1, 2, 3]}, {"f1": 4, "f2": [4, 5, 6]}]}, {"b": "a1", "c": 5, "z": [{"f1": 1, "f2": [1, 2, 3]}, {"f1": 5, "f2": [4, 5, 6]}]}, {"b": "a2", "c": 4, "z": [{"f1": 2, "f2": [1, 2, 3]}, {"f1": 4, "f2": [4, 5, 6]}]}, {"b": "a2", "c": 5, "z": [{"f1": 2, "f2": [1, 2, 3]}, {"f1": 5, "f2": [4, 5, 6]}]}]
+jsonb_agg
+[{"x": 1, "y": "txt1"}, {"x": 2, "y": "txt2"}, {"x": 3, "y": "txt3"}]
+jsonb_agg
+[{"x": null, "y": "txt1"}, {"x": 2, "y": "txt2"}, {"x": 3, "y": "txt3"}]
+?column?
+NULL
+?column?
+NULL
+?column?
+NULL
+?column?
+"val2"
+?column?
+NULL
+?column?
+NULL
+?column?
+val2
+?column?
+NULL
+?column?
+"two"
+?column?
+NULL
+?column?
+NULL
+?column?
+[1, 2, 3]
+?column?
+{"f1": 9}
+?column?
+4
+?column?
+[1, 2, 3]
+?column?
+{"f1": 9}
+?column?
+NULL
+?column?
+two
+?column?
+NULL
+jsonb_object_keys
+field1
+field2
+field3
+field4
+field5
+field6
+expect_false
+f
+expect_true
+t
+expect_false
+f
+expect_true
+t
+?column?
+NULL
+?column?
+NULL
+?column?
+NULL
+?column?
+NULL
+?column?
+NULL
+?column?
+{"b": "cc"}
+?column?
+NULL
+?column?
+NULL
+?column?
+null
+?column?
+NULL
+?column?
+NULL
+?column?
+NULL
+?column?
+NULL
+?column?
+NULL
+?column?
+NULL
+?column?
+NULL
+?column?
+NULL
+?column?
+{"b": "cc"}
+?column?
+NULL
+?column?
+NULL
+?column?
+NULL
+?column?
+NULL
+?column?
+NULL
+?column?
+NULL
+?column?
+t
+?column?
+f
+?column?
+f
+?column?
+t
+jsonb_contains
+t
+jsonb_contains
+t
+jsonb_contains
+f
+jsonb_contains
+f
+jsonb_contains
+f
+jsonb_contains
+t
+jsonb_contains
+f
+?column?
+t
+?column?
+t
+?column?
+f
+?column?
+f
+?column?
+f
+?column?
+t
+?column?
+f
+?column?
+t
+?column?
+t
+?column?
+t
+?column?
+t
+?column?
+t
+?column?
+t
+jsonb_contained
+t
+jsonb_contained
+t
+jsonb_contained
+f
+jsonb_contained
+f
+jsonb_contained
+f
+jsonb_contained
+t
+jsonb_contained
+f
+?column?
+t
+?column?
+t
+?column?
+f
+?column?
+f
+?column?
+f
+?column?
+t
+?column?
+f
+?column?
+t
+?column?
+t
+?column?
+t
+?column?
+f
+?column?
+t
+?column?
+t
+?column?
+f
+jsonb_array_length
+5
+jsonb_array_length
+0
+jsonb_each
+(f1,"[1, 2, 3]")
+(f2,"{""f3"": 1}")
+(f4,null)
+q
+(1,"""first""")
+(a,"{""1"": ""first"", ""b"": ""c"", ""c"": ""b""}")
+(b,"[1, 2]")
+(c,"""cc""")
+(n,null)
+key	value
+f1	[1, 2, 3]
+f2	{"f3": 1}
+f4	null
+f5	99
+f6	"stringy"
+key	value
+1	"first"
+a	{"1": "first", "b": "c", "c": "b"}
+b	[1, 2]
+c	"cc"
+n	null
+jsonb_each_text
+(f1,"[1, 2, 3]")
+(f2,"{""f3"": 1}")
+(f4,)
+(f5,null)
+q
+(1,first)
+(a,"{""1"": ""first"", ""b"": ""c"", ""c"": ""b""}")
+(b,"[1, 2]")
+(c,cc)
+(n,)
+key	value
+f1	[1, 2, 3]
+f2	{"f3": 1}
+f4	NULL
+f5	99
+f6	stringy
+key	value
+1	first
+a	{"1": "first", "b": "c", "c": "b"}
+b	[1, 2]
+c	cc
+n	NULL
+jsonb_exists
+t
+jsonb_exists
+t
+jsonb_exists
+f
+jsonb_exists
+t
+?column?
+t
+?column?
+t
+?column?
+f
+?column?
+t
+count
+3
+count
+0
+count
+1
+jsonb_exists_any
+t
+jsonb_exists_any
+t
+jsonb_exists_any
+t
+jsonb_exists_any
+f
+jsonb_exists_any
+f
+?column?
+t
+?column?
+t
+?column?
+t
+?column?
+f
+?column?
+f
+jsonb_exists_all
+t
+jsonb_exists_all
+t
+jsonb_exists_all
+f
+jsonb_exists_all
+f
+jsonb_exists_all
+t
+?column?
+t
+?column?
+t
+?column?
+f
+?column?
+f
+?column?
+t
+?column?
+t
+object
+object
+object
+object
+array
+array
+array
+array
+null
+null
+number
+number
+number
+number
+number
+number
+number
+number
+number
+number
+boolean
+boolean
+boolean
+boolean
+string
+string
+string
+string
+string
+string
+jsonb_build_array
+["a", 1, "b", 1.2, "c", true, "d", null, "e", {"x": 3, "y": [1, 2, 3]}]
+jsonb_build_array
+["a", null]
+jsonb_build_array
+NULL
+jsonb_build_array
+[]
+jsonb_build_array
+["a", "b", "c"]
+jsonb_build_array
+["a", null]
+jsonb_build_array
+["1", "2", "3", "4"]
+jsonb_build_array
+[1, 2, 3, 4]
+jsonb_build_array
+[1, 4, 2, 5, 3, 6]
+jsonb_build_object
+{"a": 1, "b": 1.2, "c": true, "d": null, "e": {"x": 3, "y": [1, 2, 3]}}
+jsonb_build_object
+{"a": {"b": false, "c": 99}, "d": {"e": [9, 8, 7], "f": {"name": "pg_class", "relkind": "r"}}}
+jsonb_build_object
+{"a": null}
+jsonb_build_object
+NULL
+jsonb_build_object
+{}
+jsonb_build_object
+{"a": null}
+jsonb_build_object
+{"1": "2", "3": "4"}
+jsonb_build_object
+{"1": 2, "3": 4}
+jsonb_build_object
+{"1": 4, "2": 5, "3": 6}
+jsonb_build_array
+[]
+jsonb_build_object
+{}
+jsonb_build_object
+{"1": 2}
+jsonb_object_agg
+{"1": null}
+jsonb_object_agg_unique
+{"1": null}
+{"1": null, "2": null}
+{"1": null, "2": null, "3": null}
+{"1": null, "2": null, "3": null, "4": null}
+{"1": null, "2": null, "3": null, "4": null, "5": null}
+{"1": null, "2": null, "3": null, "4": null, "5": null, "6": null}
+{"1": null, "2": null, "3": null, "4": null, "5": null, "6": null, "7": null}
+{"1": null, "2": null, "3": null, "4": null, "5": null, "6": null, "7": null, "8": null}
+{"1": null, "2": null, "3": null, "4": null, "5": null, "6": null, "7": null, "8": null, "9": null}
+{"1": null, "2": null, "3": null, "4": null, "5": null, "6": null, "7": null, "8": null, "9": null, "10": null}
+jsonb_object_agg_unique_strict
+{}
+{}
+{}
+{}
+{}
+{}
+{}
+{}
+{}
+{}
+jsonb_build_object
+{"turbines": {"847001": {"name": "t15", "type": "GE1043"}, "847002": {"name": "t16", "type": "GE1043"}, "847003": {"name": "sub-alpha", "type": "GESS90"}}}
+jsonb_object_agg
+{"t15": "GE1043", "t16": "GE1043", "sub-alpha": "GESS90"}
+g	jsonb_object_agg
+1	{"a": 3, "b": 5}
+1	{"a": 3, "b": 5}
+1	{"a": 3, "b": 5}
+1	{"a": 3, "b": 5}
+2	{"a": 3, "b": 6}
+3	{"a": 7, "b": 6}
+jsonb_object_agg
+{"a": "abc"}
+jsonb_object
+{}
+jsonb_object
+{}
+jsonb_object
+{"3": null, "a": "1", "b": "2", "d e f": "a b c"}
+jsonb_object
+{"3": null, "a": "1", "b": "2", "d e f": "a b c"}
+jsonb_object
+{"a": "1", "b": "2", "c": "3", "d e f": "a b c"}
+jsonb_object
+{"": "3", "a": "1", "b": "2", "d e f": "a b c"}
+jsonb_extract_path
+"stringy"
+jsonb_extract_path
+{"f3": 1}
+jsonb_extract_path
+"f3"
+jsonb_extract_path
+1
+jsonb_extract_path_text
+stringy
+jsonb_extract_path_text
+{"f3": 1}
+jsonb_extract_path_text
+f3
+jsonb_extract_path_text
+1
+expect_false
+f
+expect_true
+t
+expect_false
+f
+expect_true
+t
+?column?
+"stringy"
+?column?
+{"f3": 1}
+?column?
+"f3"
+?column?
+1
+?column?
+stringy
+?column?
+{"f3": 1}
+?column?
+f3
+?column?
+1
+?column?
+{"a": {"b": {"c": "foo"}}}
+?column?
+[1, 2, 3]
+?column?
+"foo"
+?column?
+42
+?column?
+null
+?column?
+{"b": {"c": "foo"}}
+?column?
+NULL
+?column?
+NULL
+?column?
+{"c": "foo"}
+?column?
+"foo"
+?column?
+NULL
+?column?
+NULL
+?column?
+"cc"
+?column?
+NULL
+?column?
+"cc"
+?column?
+NULL
+?column?
+null
+?column?
+NULL
+?column?
+NULL
+?column?
+NULL
+?column?
+{"a": {"b": {"c": "foo"}}}
+?column?
+[1, 2, 3]
+?column?
+foo
+?column?
+42
+?column?
+NULL
+?column?
+{"b": {"c": "foo"}}
+?column?
+NULL
+?column?
+NULL
+?column?
+{"c": "foo"}
+?column?
+foo
+?column?
+NULL
+?column?
+NULL
+?column?
+cc
+?column?
+NULL
+?column?
+cc
+?column?
+NULL
+?column?
+NULL
+?column?
+NULL
+?column?
+NULL
+?column?
+NULL
+jsonb_array_elements
+1
+true
+[1, [2, 3]]
+null
+{"f1": 1, "f2": [7, 8, 9]}
+false
+value
+1
+true
+[1, [2, 3]]
+null
+{"f1": 1, "f2": [7, 8, 9]}
+false
+jsonb_array_elements_text
+1
+true
+[1, [2, 3]]
+NULL
+{"f1": 1, "f2": [7, 8, 9]}
+false
+stringy
+value
+1
+true
+[1, [2, 3]]
+NULL
+{"f1": 1, "f2": [7, 8, 9]}
+false
+stringy
+a	b	c
+blurfl	NULL	NULL
+a	b	c
+blurfl	3	2012-12-31 15:30:56
+a	b	c
+blurfl	NULL	NULL
+a	b	c
+blurfl	3	2012-12-31 15:30:56
+a	b	c
+[100, 200, false]	NULL	NULL
+a	b	c
+[100, 200, false]	3	2012-12-31 15:30:56
+a	b	c
+x	3	2012-12-31 15:30:56
+i
+12345
+ia
+NULL
+ia
+{1,2,NULL,4}
+ia
+{{1,2},{3,4}}
+ia
+{1,2,3}
+ia1
+NULL
+ia1
+{1,2,NULL,4}
+ia1
+{{1,2,3}}
+ia1d
+NULL
+ia1d
+{1,2,NULL}
+ia2
+{1,2,NULL,4}
+ia2
+{{1,2},{NULL,4}}
+ia2
+{}
+ia2d
+{{1,2,3},{NULL,5,6}}
+ia3
+{1,2,NULL,4}
+ia3
+{{1,2},{NULL,4}}
+ia3
+{}
+ia3
+{{{1,2}},{{3,4}}}
+ia3
+{{{1,2},{3,4}},{{5,6},{7,8}}}
+ta
+NULL
+ta
+{1,2,NULL,4}
+c
+NULL
+c
+aaa       
+c
+aaaaaaaaaa
+ca
+NULL
+ca
+{"1         ","2         ",NULL,"4         "}
+js
+NULL
+js
+true
+js
+123.45
+js
+"123.45"
+js
+"abc"
+js
+[123, "123", null, {"key": "value"}]
+js
+{"a": "bbb", "b": null, "c": 123.45}
+jsb
+NULL
+jsb
+true
+jsb
+123.45
+jsb
+"123.45"
+jsb
+"abc"
+jsb
+[123, "123", null, {"key": "value"}]
+jsb
+{"a": "bbb", "b": null, "c": 123.45}
+jsa
+NULL
+jsa
+{1,"\"2\"",NULL,4}
+jsa
+{"\"aaa\"",NULL,"[1, 2, \"3\", {}]","{\"k\": \"v\"}"}
+rec
+(abc,,"2003-01-02 00:00:00")
+rec
+(abc,42,"2003-01-02 00:00:00")
+reca
+{"(abc,456,)",NULL,"(,,\"2003-01-02 00:00:00\")"}
+reca
+{"(abc,42,\"2003-01-02 00:00:00\")"}
+reca
+{"(abc,42,\"2003-01-02 00:00:00\")"}
+rec
+(abc,3,"2003-01-02 00:00:00")
+jsonb_populate_record_valid
+f
+jsonb_populate_record_valid
+t
+a
+aa
+jsonb_populate_record_valid
+f
+jsonb_populate_record_valid
+t
+a
+{1,2}
+jsonb_populate_record_valid
+f
+jsonb_populate_record_valid
+t
+a
+{{1,0},{2,3}}
+jsonb_populate_record_valid
+f
+jsonb_populate_record_valid
+t
+a
+1
+jsonb_populate_record_valid
+f
+jsonb_populate_record_valid
+t
+a
+2
+jsonb_populate_record
+(0,1)
+x	y
+776	NULL
+jsonb_populate_record
+(0,1)
+jsonb_populate_record
+(0,2)
+a	b	c
+blurfl	NULL	NULL
+NULL	3	2012-01-20 10:42:53
+a	b	c
+blurfl	99	NULL
+def	3	2012-01-20 10:42:53
+a	b	c
+blurfl	NULL	NULL
+NULL	3	2012-01-20 10:42:53
+a	b	c
+blurfl	99	NULL
+def	3	2012-01-20 10:42:53
+a	b	c
+[100, 200, 300]	99	NULL
+{"z": true}	3	2012-01-20 10:42:53
+a	b	c
+blurfl	NULL	NULL
+NULL	3	2012-01-20 10:42:53
+a	b	c
+blurfl	99	NULL
+def	3	2012-01-20 10:42:53
+a	b	c
+[100, 200, 300]	99	NULL
+{"z": true}	3	2012-01-20 10:42:53
+jsonb_populate_recordset
+(0,1)
+i	jsonb_populate_recordset
+1	(42,50)
+1	(1,43)
+2	(42,50)
+2	(2,43)
+x	y
+776	NULL
+jsonb_populate_recordset
+a	b	c
+x	y
+jsonb_populate_recordset
+(0,1)
+jsonb_populate_recordset
+(0,2)
+(1,3)
+a	b	d
+1	foo	NULL
+a	b	c
+1	foo	NULL
+2	bar	t
+a	b	c	x	ca	ia	r	c_is_null
+1	{"c": 16, "d": 2}	NULL	8	{"1 2  ","3    "}	{{1,2},{3,4}}	(aaa,123,)	t
+a	b	c	x	c_is_null
+1	{"c": 16, "d": 2}	NULL	8	t
+ia
+NULL
+ia
+{1,2,NULL,4}
+ia
+{{1,2},{3,4}}
+ia2
+{1,2,3}
+ia2
+{{1,2},{3,4}}
+ia2
+{{{1},{2},{3}}}
+out
+{"key": 1}
+out
+[{"key": 1}]
+out
+"{\"key\": 1}"
+out
+{"key": 1}
+out
+[{"key": 1}]
+out
+"{\"key\": 1}"
+i	ia	ia1	ia2	ia3	ia1d	ia2d	t	ta	c	ca	ts	js	jsb	jsa	rec	reca
+NULL	NULL	NULL	NULL	NULL	NULL	NULL	NULL	NULL	NULL	NULL	NULL	NULL	NULL	{1,"\"2\"",NULL,4}	(abc,,"2003-01-02 00:00:00")	{"(abc,456,)",NULL,"(,,\"2003-01-02 00:00:00\")"}
+NULL	NULL	NULL	NULL	NULL	NULL	NULL	NULL	NULL	NULL	NULL	NULL	NULL	NULL	{1,"\"2\"",NULL,4}	(abc,,"2003-01-02 00:00:00")	{"(abc,456,)",NULL,"(,,\"2003-01-02 00:00:00\")"}
+NULL	NULL	NULL	NULL	NULL	NULL	NULL	NULL	NULL	NULL	NULL	NULL	NULL	NULL	{1,"\"2\"",NULL,4}	(abc,,"2003-01-02 00:00:00")	{"(abc,456,)",NULL,"(,,\"2003-01-02 00:00:00\")"}
+count
+1
+count
+15
+count
+2
+count
+2
+count
+2
+count
+194
+count
+0
+count
+337
+count
+42
+count
+1
+count
+15
+count
+2
+count
+2
+count
+2
+count
+2
+count
+1012
+count
+194
+count
+0
+count
+337
+count
+42
+count
+1
+count
+15
+count
+2
+count
+2
+count
+2
+count
+1012
+count
+194
+count
+0
+count
+1
+count
+15
+count
+2
+count
+2
+count
+2
+count
+3
+count
+3
+count
+1012
+count
+194
+count
+0
+count
+337
+count
+42
+QUERY PLAN
+Aggregate
+  ->  Bitmap Heap Scan on testjsonb
+        Recheck Cond: (j @@ '($."wait" == null)'::jsonpath)
+        ->  Bitmap Index Scan on jidx
+              Index Cond: (j @@ '($."wait" == null)'::jsonpath)
+count
+1
+count
+1
+count
+1
+count
+15
+count
+2
+count
+2
+count
+2
+count
+2
+count
+3
+count
+3
+count
+850
+count
+3
+count
+3
+count
+3
+count
+1012
+count
+194
+count
+0
+count
+337
+count
+42
+QUERY PLAN
+Aggregate
+  ->  Bitmap Heap Scan on testjsonb
+        Recheck Cond: (j @? '$."wait"?(@ == null)'::jsonpath)
+        ->  Bitmap Index Scan on jidx
+              Index Cond: (j @? '$."wait"?(@ == null)'::jsonpath)
+count
+1
+count
+15
+count
+2
+count
+2
+count
+2
+count
+3
+count
+3
+count
+3
+count
+1012
+count
+194
+count
+0
+count
+1
+count
+1
+count
+1
+count
+1
+count
+3
+count
+0
+count
+1
+count
+4791
+key	count
+line	884
+query	207
+pos	203
+node	202
+space	197
+status	195
+public	194
+title	190
+wait	190
+org	189
+user	189
+coauthors	188
+disabled	185
+indexed	184
+cleaned	180
+bad	179
+date	179
+world	176
+state	172
+subtitle	169
+auth	168
+abstract	161
+array	5
+age	2
+foo	2
+fool	1
+count
+894
+count
+894
+count
+894
+j
+{}
+count
+884
+count
+1
+count
+1
+count
+15
+count
+2
+count
+2
+count
+2
+count
+1012
+count
+1
+count
+1
+count
+1
+count
+15
+count
+2
+count
+2
+count
+2
+count
+2
+count
+3
+count
+3
+count
+850
+count
+3
+count
+3
+count
+3
+count
+1012
+QUERY PLAN
+Aggregate
+  ->  Bitmap Heap Scan on testjsonb
+        Recheck Cond: (j @? '$."wait"?(@ == null)'::jsonpath)
+        ->  Bitmap Index Scan on jidx
+              Index Cond: (j @? '$."wait"?(@ == null)'::jsonpath)
+count
+1
+count
+15
+count
+2
+count
+2
+count
+2
+count
+3
+count
+3
+count
+3
+count
+1012
+count
+194
+count
+0
+jsonb
+{"ff": {"a": 12, "b": 16}}
+jsonb
+{"ff": {"a": 12, "b": 16}, "qq": 123}
+jsonb
+{"aa": ["a", "aaa"], "qq": {"a": 12, "b": 16, "c": ["c1", "c2"], "d": {"d1": "d3", "d2": "d2"}}}
+jsonb
+{"aa": ["a", "aaa"], "qq": {"a": "12", "b": "16", "c": ["c1", "c2"], "d": {"d1": "d1", "d2": "d2"}}}
+jsonb
+{"aa": ["a", "aaa"], "qq": {"a": "12", "b": "16", "c": ["c1", "c2", ["c3"], {"c4": 4}], "d": {"d1": "d1", "d2": "d2"}}}
+jsonb
+{"ff": ["a", "aaa"]}
+?column?	?column?	f	t	?column?
+{"a": 12, "b": 16}	123	f	t	[1, 2]
+?column?
+t
+?column?
+t
+?column?
+f
+?column?
+f
+?column?
+t
+?column?
+f
+?column?
+f
+?column?
+t
+?column?
+t
+?column?
+t
+?column?
+t
+?column?
+t
+?column?
+f
+?column?
+t
+?column?
+t
+?column?
+f
+?column?
+t
+j
+{"a": [["b", {"x": 1}], ["b", {"x": 2}]], "c": 3}
+j
+{"a": [["b", {"x": 1}], ["b", {"x": 2}]], "c": 3}
+j
+[[14, 2, 3]]
+[1, [14, 2, 3]]
+j
+{"a": [["b", {"x": 1}], ["b", {"x": 2}]], "c": 3}
+j
+{"a": [["b", {"x": 1}], ["b", {"x": 2}]], "c": 3}
+j
+[[14, 2, 3]]
+[1, [14, 2, 3]]
+?column?
+null
+?column?
+1
+?column?
+[1, 2]
+?column?
+{"1": 2}
+?column?
+{"1": [2, 3]}
+?column?
+[2, 3]
+?column?
+NULL
+?column?
+NULL
+?column?
+"a"
+?column?
+"b"
+?column?
+"c"
+?column?
+[1, 2]
+?column?
+2
+?column?
+null
+?column?
+NULL
+?column?
+null
+?column?
+"a"
+?column?
+NULL
+?column?
+NULL
+?column?
+"b"
+?column?
+[1, 2, 3]
+?column?
+1
+?column?
+2
+?column?
+3
+?column?
+NULL
+?column?
+3
+?column?
+1
+?column?
+NULL
+?column?
+0
+?column?
+[3, 4]
+?column?
+{"5": "five"}
+?column?
+"five"
+?column?
+t
+?column?
+t
+?column?
+t
+?column?
+t
+?column?
+t
+?column?
+f
+jsonb_strip_nulls
+NULL
+jsonb_strip_nulls
+1
+jsonb_strip_nulls
+"a string"
+jsonb_strip_nulls
+null
+jsonb_strip_nulls
+[1, 2, null, 3, 4]
+jsonb_strip_nulls
+{"a": 1, "c": [2, null, 3], "d": {"e": 4}}
+jsonb_strip_nulls
+[1, {"a": 1, "c": 2}, 3]
+jsonb_strip_nulls
+{"a": {}, "d": {}}
+jsonb_strip_nulls
+NULL
+jsonb_strip_nulls
+1
+jsonb_strip_nulls
+"a string"
+jsonb_strip_nulls
+null
+jsonb_strip_nulls
+[1, 2, 3, 4]
+jsonb_strip_nulls
+{"a": 1, "c": [2, 3], "d": {"e": 4}}
+jsonb_strip_nulls
+[1, {"a": 1, "c": 2}, 3]
+jsonb_strip_nulls
+{"a": {}, "d": {}}
+jsonb_pretty
+{
+    "a": "test",
+    "b": [
+        1,
+        2,
+        3
+    ],
+    "c": "test3",
+    "d": {
+        "dd": "test4",
+        "dd2": {
+            "ddd": "test5"
+        }
+    }
+}
+jsonb_pretty
+[
+    {
+        "f1": 1,
+        "f2": null
+    },
+    2,
+    null,
+    [
+        [
+            {
+                "x": true
+            },
+            6,
+            7
+        ],
+        8
+    ],
+    3
+]
+jsonb_pretty
+{
+    "a": [
+        "b",
+        "c"
+    ],
+    "d": {
+        "e": "f"
+    }
+}
+jsonb_concat
+{"a": [1, 2], "c": {"c1": 1, "c2": 2}, "d": "test", "g": "test2"}
+?column?
+{"b": "g", "aa": 1, "cq": "l", "fg": false}
+?column?
+{"b": 2, "aa": 1, "aq": "l", "cq": 3}
+?column?
+{"b": 2, "aa": "l", "cq": 3}
+?column?
+{"b": 2, "aa": 1, "cq": 3}
+?column?
+["a", "b", "c"]
+?column?
+["a", "b", "c", "d"]
+?column?
+["c", "a", "b"]
+?column?
+["a", "b", "c"]
+?column?
+["c", "a", "b"]
+?column?
+["a"]
+?column?
+["a"]
+?column?
+["b", "a"]
+?column?
+{"a": "b"}
+?column?
+[{"a": "b"}]
+?column?
+[{"a": "b"}]
+?column?
+["a", {"a": 1}]
+?column?
+[{"a": 1}, "a"]
+?column?
+[3, {}]
+?column?
+[3]
+?column?
+[3, 4]
+?column?
+[3, {}]
+?column?
+["a", "b", {"c": 1}]
+?column?
+[{"c": 1}, "a", "b"]
+?column?
+{"b": "g", "cq": "l", "fg": false}
+?column?
+t
+?column?
+t
+?column?
+t
+?column?
+t
+jsonb_delete
+{"b": 2, "c": 3}
+jsonb_delete
+{"b": 2, "c": 3}
+jsonb_delete
+{"a": 1, "c": 3}
+jsonb_delete
+{"a": 1, "b": 2}
+jsonb_delete
+{"a": 1, "b": 2, "c": 3}
+?column?
+{"b": 2, "c": 3}
+?column?
+{"b": 2, "c": 3}
+?column?
+{"a": 1, "c": 3}
+?column?
+{"a": 1, "b": 2}
+?column?
+{"a": 1, "b": 2, "c": 3}
+?column?
+t
+?column?
+["a", "b", "c"]
+?column?
+["a", "b"]
+?column?
+["a", "c"]
+?column?
+["b", "c"]
+?column?
+["a", "b"]
+?column?
+["a", "c"]
+?column?
+["b", "c"]
+?column?
+["a", "b", "c"]
+?column?
+{"a": 1, "c": 3}
+?column?
+{"a": 1}
+?column?
+{"a": 1, "b": 2, "c": 3}
+jsonb_set
+{"a": 1, "b": [1, 2], "c": {"1": 2}, "d": {"1": [2, 3]}, "n": [1, 2, 3]}
+jsonb_set
+{"a": 1, "b": [1, [1, 2, 3]], "c": {"1": 2}, "d": {"1": [2, 3]}, "n": null}
+jsonb_set
+{"a": 1, "b": [1, 2], "c": {"1": 2}, "d": {"1": [[1, 2, 3], 3]}, "n": null}
+jsonb_set
+{"a": 1, "b": [1, 2], "c": {"1": 2}, "d": {"1": [2, 3]}, "n": {"1": 2}}
+jsonb_set
+{"a": 1, "b": [1, {"1": 2}], "c": {"1": 2}, "d": {"1": [2, 3]}, "n": null}
+jsonb_set
+{"a": 1, "b": [1, 2], "c": {"1": 2}, "d": {"1": [{"1": 2}, 3]}, "n": null}
+jsonb_set
+{"a": 1, "b": [1, "test"], "c": {"1": 2}, "d": {"1": [2, 3]}, "n": null}
+jsonb_set
+{"a": 1, "b": [1, {"f": "test"}], "c": {"1": 2}, "d": {"1": [2, 3]}, "n": null}
+jsonb_delete_path
+{"a": 1, "b": [1, 2], "c": {"1": 2}, "d": {"1": [2, 3]}}
+jsonb_delete_path
+{"a": 1, "b": [1], "c": {"1": 2}, "d": {"1": [2, 3]}, "n": null}
+jsonb_delete_path
+{"a": 1, "b": [1, 2], "c": {"1": 2}, "d": {"1": [3]}, "n": null}
+jsonb_delete_path
+{"a": []}
+?column?
+{"a": 1, "b": [1, 2], "c": {"1": 2}, "d": {"1": [2, 3]}}
+?column?
+{"a": 1, "b": [1], "c": {"1": 2}, "d": {"1": [2, 3]}, "n": null}
+?column?
+{"a": 1, "b": [1, 2], "c": {"1": 2}, "d": {"1": [3]}, "n": null}
+?column?
+{}
+?column?
+[]
+?column?
+[]
+?column?
+{}
+?column?
+[]
+jsonb_set
+{}
+jsonb_set
+[]
+jsonb_set
+[[2, 3, 4], 2, null, 3]
+jsonb_set
+{"a": 1, "b": [{"foo": 123}, 0, 1, 2], "c": {"d": 4}}
+jsonb_set
+{"a": 1, "b": [0, 1, 2, {"foo": 123}], "c": {"d": 4}}
+jsonb_set
+{"a": 1, "b": [4, 5, [0, 1, 2, {"foo": 123}], 6, 7], "c": {"d": 4}}
+jsonb_set
+{"a": 1, "b": [0, 1, 2], "c": {"d": 4, "e": {"foo": 123}}}
+jsonb_set
+{"a": 1, "b": [0, 1, 2], "c": {"d": 4}}
+jsonb_set
+{"a": 1, "b": [0, 1, 2], "c": {"d": 4}}
+jsonb_set
+{"x": {"foo": 123}}
+jsonb_set
+[{"foo": 123}]
+jsonb_set
+[{"foo": 123}]
+jsonb_set
+[{"foo": 123}]
+jsonb_set_lax
+{"a": 1, "b": 5}
+jsonb_set_lax
+{"a": 1, "b": 2, "d": 6}
+jsonb_set_lax
+{"a": 1, "b": null}
+jsonb_set_lax
+{"a": 1, "b": 2, "d": null}
+return_target
+{"a": 1, "b": 2}
+delete_key
+{"a": 1}
+use_json_null
+{"a": 1, "b": null}
+jsonb_set_lax
+{"a": null}
+{}
+jsonb_set_lax
+{"a": null}
+{"a": 1}
+jsonb_set_lax
+{"a": null}
+{"a": null}
+{"a": null}
+jsonb_insert
+{"a": [0, "new_value", 1, 2]}
+jsonb_insert
+{"a": [0, 1, "new_value", 2]}
+jsonb_insert
+{"a": {"b": {"c": [0, 1, "new_value", "test1", "test2"]}}}
+jsonb_insert
+{"a": {"b": {"c": [0, 1, "test1", "new_value", "test2"]}}}
+jsonb_insert
+{"a": [0, {"b": "value"}, 1, 2]}
+jsonb_insert
+{"a": [0, ["value1", "value2"], 1, 2]}
+jsonb_insert
+{"a": ["new_value", 0, 1, 2]}
+jsonb_insert
+{"a": [0, "new_value", 1, 2]}
+jsonb_insert
+{"a": [0, 1, "new_value", 2]}
+jsonb_insert
+{"a": [0, 1, 2, "new_value"]}
+jsonb_insert
+{"a": [0, 1, "new_value", 2]}
+jsonb_insert
+{"a": [0, 1, 2, "new_value"]}
+jsonb_insert
+["new_value"]
+jsonb_insert
+["new_value"]
+jsonb_insert
+{"a": ["new_value"]}
+jsonb_insert
+{"a": ["new_value"]}
+jsonb_insert
+{"a": [0, 1, 2, "new_value"]}
+jsonb_insert
+{"a": ["new_value", 0, 1, 2]}
+jsonb_insert
+{"a": {"b": "value", "c": "new_value"}}
+jsonb_insert
+{"a": {"b": "value", "c": "new_value"}}
+jsonb
+NULL
+jsonb
+NULL
+jsonb
+NULL
+jsonb
+1
+jsonb
+NULL
+jsonb
+NULL
+jsonb
+NULL
+jsonb
+NULL
+jsonb
+1
+jsonb
+"2"
+jsonb
+null
+jsonb
+NULL
+jsonb
+"2"
+jsonb
+NULL
+jsonb
+NULL
+jsonb
+"c"
+jsonb
+[1, 2, 3]
+jsonb
+2
+jsonb
+NULL
+jsonb
+{"a2": "aaa"}
+jsonb
+"aaa"
+jsonb
+NULL
+jsonb
+["aaa", "bbb", "ccc"]
+jsonb
+"ccc"
+id	test_json
+2	{"key": "value"}
+1	{"a": 1}
+id	test_json
+1	{"a": 1}
+2	{"a": 1, "key": "value"}
+id	test_json
+1	{"a": "test"}
+2	{"a": "test", "key": "value"}
+id	test_json
+1	{"a": {"b": 1}}
+2	{"a": {"b": 1}, "key": "value"}
+id	test_json
+1	{"a": [1, 2, 3]}
+2	{"a": [1, 2, 3], "key": "value"}
+id	test_json
+2	{"a": [1, 2, 3], "key": "value"}
+id	test_json
+id	test_json
+id	test_json
+1	{"a": [1, 2, 3], "another_key": null}
+2	{"a": [1, 2, 3], "key": "value", "another_key": null}
+id	test_json
+1	{"a": [1, 2, 3], "another_key": null}
+2	{"a": [1, 2, 3], "key": "value", "another_key": null}
+3	{"a": 1}
+id	test_json
+1	{"0": 1, "a": [1, 2, 3], "another_key": null}
+2	{"0": 1, "a": [1, 2, 3], "key": "value", "another_key": null}
+3	[1]
+id	test_json
+1	[0, null, null, null, null, 1]
+id	test_json
+1	[0, null, 1, null, null, 1]
+id	test_json
+1	[0, null, 1, null, null, 1]
+id	test_json
+1	[null, null, null, null, null, 1]
+id	test_json
+1	{"a": [{"b": [{"c": 1}]}]}
+id	test_json
+1	{"a": [null, null, {"b": [null, null, {"c": [null, null, 1]}]}]}
+id	test_json
+1	{"a": [2], "b": 1}
+id	test_json
+1	{"0": {"a": 1}}
+id	test_json
+1	[{"a": 1}, null, {"b": 2}]
+id	test_json
+1	{"a": {"b": [null, 1, null, null, null, null, null, null, null, null, 1]}}
+id	test_json
+1	[[[1, 1]]]
+id	test_json
+1	{"a": {"b": [null, null, null, null, null, null, null, null, null, null, 1], "10": [null, null, null, null, null, null, null, null, null, null, 1]}}
+id	test_json
+1	{"a": {"b": {"c": [null, null, 1]}}}
+id	test_json
+1	{"a": [null, {"c": [null, null, 1]}]}
+length	test_json
+3	"bar"
+2500	"bar"
+length	test_json
+3	"baz"
+2500	"baz"
+id	test_json
+foo	{"foo": "baz"}
+xyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzy	{"xyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzyxyzzy": "baz"}
+to_tsvector
+'aaa':1 'bbb':2 'ccc':4 'ddd':3 'eee':6 'fff':7 'ggg':8 'hhh':10 'iii':11
+to_tsvector
+'aaa':1 'bbb':2 'ccc':4 'ddd':3 'eee':6 'fff':7 'ggg':8 'hhh':10 'iii':11
+to_tsvector
+'aaa':1 'bbb':3 'ccc':5 'ddd':4 'eee':8 'fff':9 'ggg':10 'hhh':12 'iii':13
+to_tsvector
+'aaa':1 'bbb':3 'ccc':5 'ddd':4
+jsonb_to_tsvector
+'123':8 '456':12 'aaa':2 'b':6 'bbb':4 'c':10 'd':14 'f':18 'fals':20 'g':22 'true':16
+jsonb_to_tsvector
+'b':2 'c':4 'd':6 'f':8 'g':10
+jsonb_to_tsvector
+'aaa':1 'bbb':3
+jsonb_to_tsvector
+'123':1 '456':3
+jsonb_to_tsvector
+'fals':3 'true':1
+jsonb_to_tsvector
+'123':5 '456':7 'aaa':1 'bbb':3
+jsonb_to_tsvector
+'123':8 '456':12 'aaa':2 'b':6 'bbb':4 'c':10 'd':14 'f':18 'fals':20 'g':22 'true':16
+jsonb_to_tsvector
+'b':2 'c':4 'd':6 'f':8 'g':10
+jsonb_to_tsvector
+'aaa':1 'bbb':3
+jsonb_to_tsvector
+'123':1 '456':3
+jsonb_to_tsvector
+'fals':3 'true':1
+jsonb_to_tsvector
+'123':5 '456':7 'aaa':1 'bbb':3
+to_tsvector
+
+to_tsvector
+
+to_tsvector
+
+to_tsvector
+
+jsonb_to_tsvector
+
+jsonb_to_tsvector
+
+jsonb_to_tsvector
+
+jsonb_to_tsvector
+
+jsonb_to_tsvector
+
+ts_headline
+{"a": "aaa <b>bbb</b>", "b": {"c": "ccc <b>ddd</b> fff", "c1": "ccc1 ddd1"}, "d": ["ggg <b>hhh</b>", "iii jjj"]}
+ts_headline
+{"a": "aaa <b>bbb</b>", "b": {"c": "ccc <b>ddd</b> fff"}, "d": ["ggg <b>hhh</b>", "iii jjj"]}
+ts_headline
+{"a": "aaa <bbb>", "b": {"c": "ccc <ddd> fff", "c1": "ccc1 ddd1"}, "d": ["ggg <hhh>", "iii jjj"]}
+ts_headline
+{"a": "aaa <bbb>", "b": {"c": "ccc <ddd> fff", "c1": "ccc1 ddd1"}, "d": ["ggg <hhh>", "iii jjj"]}
+ts_headline
+null
+ts_headline
+{}
+ts_headline
+[]
+bool
+t
+bool
+NULL
+float8
+1
+float8
+NULL
+float4
+1
+float4
+NULL
+int2
+12345
+int2
+NULL
+int4
+12345
+int4
+NULL
+int8
+12345
+int8
+NULL
+numeric
+12345
+numeric
+NULL
+numeric
+12345.05
+float4
+12345.05
+float8
+12345.05
+int2
+12345
+int4
+12345
+int8
+12345
+numeric
+12345.0000000000000000000000000000000000000000000005
+float4
+12345
+float8
+12345
+int2
+12345
+int4
+12345
+int8
+12345
+jsonb_typeof
+object
+jsonb_typeof
+object
+jsonb_array_length
+3
+jsonb_array_length
+3
+jsonb_object_keys
+a
+b
+jsonb_object_keys
+a
+b
+numeric
+123.45
+numeric
+123.45
+name
+[{"name": "alice"}, {"name": "bob"}]
+name
+[{"name": "alice"}, {"name": "bob"}]
+bool
+t
+bool
+t
+text
+{"text": "hello"}
+text
+{"text": "hello"}
