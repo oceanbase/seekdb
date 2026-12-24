@@ -143,11 +143,19 @@ impl<'a, S: SchemaChange> Ddl<'a, S> {
         &self,
         stage: impl FnOnce(CatalogEdit<'_>) -> error::Result<T>,
     ) -> error::Result<T> {
+        let snapshot = self.catalog_snapshot()?;
+        stage(self.catalog_edit(snapshot.as_ref())?)
+    }
+
+    fn catalog_snapshot(&self) -> error::Result<Box<dyn catalog_storage::View>> {
         // Even a superuser can create objects with default grants to
         // removable roles. Pin the grant sources before taking the snapshot.
         self.catalog.pin_roles(&self.storage)?;
-        let snapshot = self.storage.view()?;
-        stage(self.catalog.edit(&self.storage, snapshot.as_ref()).with_search_path(self.path).as_role(self.actor)?)
+        self.storage.view()
+    }
+
+    fn catalog_edit<'s>(&'s self, snapshot: &'s dyn catalog_storage::View) -> error::Result<CatalogEdit<'s>> {
+        Ok(self.catalog.edit(&self.storage, snapshot).with_search_path(self.path).as_role(self.actor)?)
     }
 
     /// Root order matches the catalog definition. The base table is first.

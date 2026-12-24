@@ -62,7 +62,7 @@ pub(super) fn comparison_links(name: OperatorName, left: Oid, right: Oid) -> (Oi
     };
     let find = |cmp, args: [Oid; 2]| OPERATORS.iter()
         .find(|entry| matches!(entry.name, OperatorName::Comparison(c) if c == cmp)
-            && entry.procedure.args == args)
+            && entry.procedure.args() == args)
         .map_or(Oid::INVALID, |entry| entry.oid);
     let merge = op == Eq && MEMBERS.iter().any(|(types, _)| *types == [left, right]);
     (find(commuted, [right, left]), find(negated, [left, right]), merge.into())
@@ -72,7 +72,7 @@ pub(super) fn members() -> impl Iterator<Item = AccessOperator> {
     OPERATORS.iter().filter_map(|operator| {
         let OperatorName::Comparison(operation) = operator.name else { return None };
         let index = BTREE_STRATEGIES.iter().position(|&strategy| strategy == operation)?;
-        let &[left, right] = operator.procedure.args else { return None };
+        let &[left, right] = operator.procedure.args() else { return None };
         let (_, rows) = MEMBERS.iter().find(|entry| entry.0 == [left, right])?;
         let family = opclass::btree_family(left)?;
         Some(AccessOperator {

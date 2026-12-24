@@ -112,33 +112,35 @@ impl AttributeMap {
         if parent.clone().eq(child.clone()) {
             return Ok(None);
         }
-        let locator = child.clone().enumerate().find(|(_, c)| c.locator && c.visible);
-        let mut by_name: BTreeMap<_, _> = child
+        let columns: Vec<_> = child.collect();
+        let locator = columns.iter().enumerate().find(|(_, c)| c.locator && c.visible);
+        let mut by_name: BTreeMap<_, _> = columns.iter()
             .enumerate()
-            .map(|(i, c)| ((c.visible, c.name), (i, c)))
+            .map(|(i, c)| ((c.visible, c.name), i))
             .collect();
         let mut virtual_locator = None;
-        let mut to_parent = vec![0; by_name.len()];
+        let mut to_parent = vec![0; columns.len()];
         let mut ids = BTreeMap::new();
         let mut to_leaf = Vec::with_capacity(by_name.len());
         for (slot, p) in parent.enumerate() {
             if !p.visible && p.locator {
-                if let Some((index, c)) = &locator {
+                if let Some((index, c)) = locator {
                     // A hidden parent locator has no SQL column counterpart.
                     // The leaf uses its own primary column for row identity.
                     virtual_locator = Some(slot);
                     ids.insert(p.id, c.id);
-                    to_leaf.push(*index);
+                    to_leaf.push(index);
                     continue;
                 }
             }
-            let (index, c) = by_name.remove(&(p.visible, p.name)).ok_or(if p.visible {
+            let index = by_name.remove(&(p.visible, p.name)).ok_or(if p.visible {
                 Mismatch::Missing(p.name)
             } else {
                 Mismatch::Locator
             })?;
+            let c = &columns[index];
             if p.ty != c.ty {
-                if let (Some(parent), Some(child)) = (p.ty, c.ty) {
+                if let (Some(parent), Some(child)) = (&p.ty, &c.ty) {
                     if parent.oid() == child.oid() && parent.typmod() == child.typmod() && parent.collation_oid() != child.collation_oid() {
                         return Err(Mismatch::Collation(p.name));
                     }
@@ -152,8 +154,8 @@ impl AttributeMap {
             to_parent[index] = slot;
             ids.insert(p.id, c.id);
         }
-        if let Some((_, c)) = by_name.into_values().min_by_key(|(i, _)| *i) {
-            return Err(Mismatch::Extra(c.name));
+        if let Some(index) = by_name.into_values().min() {
+            return Err(Mismatch::Extra(columns[index].name));
         }
         Ok(Some(Self {
             virtual_locator,

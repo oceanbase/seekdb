@@ -1039,7 +1039,7 @@ impl<'n> ResolvedRelation<'_, 'n> {
         let tablet = d.tablet(reader.db);
         // Keep the bootstrap storage layout. Visible declarations must
         // resolve through this snapshot's pg_attribute and pg_type rows.
-        let mut schema = (d.schema)();
+        let mut schema = d.schema();
         let mut attributes = reader.attributes(self.class.oid)?.into_iter();
         for column in schema.columns.iter_mut().filter(|c| c.definition.visible) {
             let attribute = attributes.next().ok_or(Error::InvalidCatalog)?;

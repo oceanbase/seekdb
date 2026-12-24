@@ -168,7 +168,7 @@ impl<'sql> CallInput<'sql> {
         scope: &Namespace<'_, 'sql>,
         context: BindingContext<'_>,
         location: ColumnScope,
-        catalog: &impl BindingCatalog,
+        catalog: &dyn BindingCatalog,
     ) -> error::Result<Option<Expr>> {
         let builtins = catalog.builtins().ok_or_else(sql_error::unsupported)?;
         // HAVING must see the input columns while resolving arguments.

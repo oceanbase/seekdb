@@ -34,30 +34,90 @@ pub(crate) struct Definition {
     pub oid: Oid,
     pub name: &'static str,
     pub shared: bool,
-    pub schema: fn() -> VersionedColumns,
+    columns: &'static [ColumnSpec],
 }
 
-impl Definition {
-    pub fn includes(&self, oid: Oid) -> bool {
-        self.oid == oid || self.indexes.iter().any(|i| i.oid == oid)
-    }
+/// Only the image and index keys are needed once a change has been
+/// checked against the concrete row type and primary key.
+pub(crate) trait RowImage {
+    fn encode(&self, writer: Option<u32>) -> Result<Vec<u8>>;
+    fn indexes(&self) -> Vec<(Oid, Vec<u8>)>;
 }
 
-pub(crate) trait Record: Clone + Eq + Send + Sync + 'static {
+pub(crate) trait Record: RowImage + Clone + Eq + Send + Sync + 'static {
     const DEF: Definition;
     type Key: Copy + Eq + Into<i64> + TryFrom<i64>;
     fn key(&self) -> Self::Key;
     fn heap_bytes(&self) -> usize;
-    fn encode(&self, writer: Option<u32>) -> Result<Vec<u8>>;
     fn decode(key: i64, bytes: &[u8]) -> Result<Self>;
-    fn indexes(&self) -> Vec<(Oid, Vec<u8>)>;
+}
+
+// The primary key occupies column 16 and is stored separately from the image.
+const KEY_COLUMN: u32 = 16;
+
+struct RowEncoder {
+    fields: Encoder,
+    column: u32,
+}
+
+impl RowEncoder {
+    fn new() -> Self {
+        Self { fields: Encoder::with_capacity(128), column: KEY_COLUMN }
+    }
+
+    fn push(&mut self, bytes: Option<&[u8]>) -> Result<()> {
+        self.column += 1;
+        self.fields.push(self.column, bytes).ok_or(Error::InvalidCatalog)
+    }
+
+    fn finish(mut self, writer: Option<u32>) -> Result<Vec<u8>> {
+        if let Some(xid) = writer {
+            self.fields.push(Layout::WRITER_XID, Some(&xid.to_le_bytes())).ok_or(Error::InvalidCatalog)?;
+        }
+        self.fields.finish_image(0).ok_or(Error::InvalidCatalog)
+    }
+}
+
+struct RowDecoder<'a> {
+    fields: Fields<'a>,
+    column: u32,
+}
+
+impl<'a> RowDecoder<'a> {
+    fn new(bytes: &'a [u8]) -> Result<Self> {
+        Ok(Self { fields: Fields::new(bytes).ok_or(Error::InvalidCatalog)?, column: KEY_COLUMN })
+    }
+
+    fn next(&mut self) -> Result<Option<&'a [u8]>> {
+        let (id, bytes) = self.fields.next_value().flatten().ok_or(Error::InvalidCatalog)?;
+        self.column += 1;
+        if id != self.column {
+            return Err(Error::InvalidCatalog);
+        }
+        Ok(bytes)
+    }
+
+    fn read<T: Field>(&mut self) -> Result<T> {
+        T::parse(self.next()?).ok_or(Error::InvalidCatalog)
+    }
+
+    fn finish(mut self) -> Result<()> {
+        let mut trailer = self.fields.next_value().flatten().ok_or(Error::InvalidCatalog)?;
+        if let (Layout::WRITER_XID, Some([_, _, _, _])) = trailer {
+            trailer = self.fields.next_value().flatten().ok_or(Error::InvalidCatalog)?;
+        }
+        if trailer != (Layout::GENERATION, Some(&[0; 4][..])) || self.fields.next_encoded_field() != Some(None) {
+            return Err(Error::InvalidCatalog);
+        }
+        Ok(())
+    }
 }
 
 trait Field: Sized {
     const KIND: ColumnKind;
     const NULLABLE: bool = false;
     fn heap_bytes(&self) -> usize;
-    fn field_bytes(&self) -> Option<Vec<u8>>;
+    fn write_field(&self, row: &mut RowEncoder) -> Result<()>;
     fn parse(bytes: Option<&[u8]>) -> Option<Self>;
 }
 // Keep the exact float4 representation for equality of catalog row images.
@@ -81,8 +141,8 @@ impl Field for Float4 {
     fn heap_bytes(&self) -> usize {
         0
     }
-    fn field_bytes(&self) -> Option<Vec<u8>> {
-        Some(f64::from(self.value()).to_le_bytes().to_vec())
+    fn write_field(&self, row: &mut RowEncoder) -> Result<()> {
+        row.push(Some(&f64::from(self.value()).to_le_bytes()))
     }
     fn parse(bytes: Option<&[u8]>) -> Option<Self> {
         Some((f64::from_le_bytes(bytes?.try_into().ok()?) as f32).into())
@@ -94,8 +154,8 @@ impl Field for i64 {
         0
     }
     const KIND: ColumnKind = ColumnKind::Signed(IntegerWidth::I64);
-    fn field_bytes(&self) -> Option<Vec<u8>> {
-        Some(self.to_le_bytes().to_vec())
+    fn write_field(&self, row: &mut RowEncoder) -> Result<()> {
+        row.push(Some(&self.to_le_bytes()))
     }
     fn parse(bytes: Option<&[u8]>) -> Option<Self> {
         Some(Self::from_le_bytes(bytes?.try_into().ok()?))
@@ -107,8 +167,8 @@ impl Field for Oid {
     fn heap_bytes(&self) -> usize {
         0
     }
-    fn field_bytes(&self) -> Option<Vec<u8>> {
-        i64::from(*self).field_bytes()
+    fn write_field(&self, row: &mut RowEncoder) -> Result<()> {
+        i64::from(*self).write_field(row)
     }
     fn parse(bytes: Option<&[u8]>) -> Option<Self> {
         i64::parse(bytes)?.try_into().ok()
@@ -119,8 +179,8 @@ impl Field for LocalTabletId {
     fn heap_bytes(&self) -> usize {
         0
     }
-    fn field_bytes(&self) -> Option<Vec<u8>> {
-        i64::from(self.0).field_bytes()
+    fn write_field(&self, row: &mut RowEncoder) -> Result<()> {
+        i64::from(self.0).write_field(row)
     }
     fn parse(bytes: Option<&[u8]>) -> Option<Self> {
         Some(Self(i64::parse(bytes)?.try_into().ok()?))
@@ -132,8 +192,8 @@ impl Field for String {
         self.capacity()
     }
     const KIND: ColumnKind = ColumnKind::Varchar(charset::TextCollation::C);
-    fn field_bytes(&self) -> Option<Vec<u8>> {
-        Some(self.as_bytes().to_vec())
+    fn write_field(&self, row: &mut RowEncoder) -> Result<()> {
+        row.push(Some(self.as_bytes()))
     }
     fn parse(bytes: Option<&[u8]>) -> Option<Self> {
         Self::from_utf8(bytes?.to_vec()).ok()
@@ -144,8 +204,8 @@ impl Field for Vec<u8> {
         self.capacity()
     }
     const KIND: ColumnKind = ColumnKind::Varbinary;
-    fn field_bytes(&self) -> Option<Vec<u8>> {
-        Some(self.clone())
+    fn write_field(&self, row: &mut RowEncoder) -> Result<()> {
+        row.push(Some(self))
     }
     fn parse(bytes: Option<&[u8]>) -> Option<Self> {
         Some(bytes?.to_vec())
@@ -160,8 +220,11 @@ impl<T: Field> Field for Option<T> {
         self.as_ref().map_or(0, Field::heap_bytes)
     }
 
-    fn field_bytes(&self) -> Option<Vec<u8>> {
-        self.as_ref().and_then(Field::field_bytes)
+    fn write_field(&self, row: &mut RowEncoder) -> Result<()> {
+        match self {
+            Some(value) => value.write_field(row),
+            None => row.push(None),
+        }
     }
 
     fn parse(bytes: Option<&[u8]>) -> Option<Self> {
@@ -172,23 +235,41 @@ impl<T: Field> Field for Option<T> {
     }
 }
 
-fn column<T: Field>(name: &str, slot: usize, logical: Option<Oid>) -> ColumnDefinition {
-    let kind = T::KIND;
-    let mut c = ColumnDefinition::for_create(
-        slot as i64 + 16,
-        name.as_bytes().to_vec(),
-        kind,
-        if matches!(kind, ColumnKind::Signed(_)) {
-            8
-        } else {
-            65535
-        },
-        i64::from(slot == 0),
-        T::NULLABLE,
-    );
-    c.sql_type = logical.map(Oid::sql_type);
-    c.visible = logical.is_some();
-    c
+struct ColumnSpec {
+    name: &'static str,
+    kind: ColumnKind,
+    logical: Option<Oid>,
+    nullable: bool,
+}
+
+impl ColumnSpec {
+    const fn new<T: Field>(name: &'static str, logical: Option<Oid>) -> Self {
+        Self { name, kind: T::KIND, logical, nullable: T::NULLABLE }
+    }
+}
+
+impl Definition {
+    pub fn includes(&self, oid: Oid) -> bool {
+        self.oid == oid || self.indexes.iter().any(|i| i.oid == oid)
+    }
+
+    pub(crate) fn schema(&self) -> VersionedColumns {
+        let mut columns = Vec::with_capacity(self.columns.len());
+        for (slot, spec) in self.columns.iter().enumerate() {
+            let mut column = ColumnDefinition::for_create(
+                i64::from(KEY_COLUMN) + slot as i64,
+                spec.name.as_bytes().to_vec(),
+                spec.kind,
+                if matches!(spec.kind, ColumnKind::Signed(_)) { 8 } else { 65535 },
+                i64::from(slot == 0),
+                spec.nullable,
+            );
+            column.sql_type = spec.logical.map(Oid::sql_type);
+            column.visible = spec.logical.is_some();
+            columns.push(column);
+        }
+        VersionedColumns::initial(columns)
+    }
 }
 
 // Field order fixes the physical column IDs. Underscore fields participate in
@@ -338,10 +419,10 @@ pub(crate) use codes::*;
 
 // The DDL model uses an empty string for an unset flag. Its PostgreSQL
 // "char" representation is one zero byte, including during SQL heap scans.
-fn encode_flag(flag: &str) -> Result<Vec<u8>> {
+fn encode_flag(flag: &str) -> Result<[u8; 1]> {
     match flag.as_bytes() {
-        [] => Ok(vec![0]),
-        [byte] if byte.is_ascii() && *byte != 0 => Ok(vec![*byte]),
+        [] => Ok([0]),
+        [byte] if byte.is_ascii() && *byte != 0 => Ok([*byte]),
         _ => Err(Error::InvalidCatalog),
     }
 }
@@ -369,12 +450,10 @@ fn catalog_flags_store_exactly_one_byte() {
 }
 
 macro_rules! field_codec {
-    (encode $value:expr, CHAR) => { Some(encode_flag(&$value)?) };
-    (decode $value:expr, CHAR) => { decode_flag($value) };
-    (encode $value:expr, $ty:ident $(($domain:ident))?) => { $value.field_bytes() };
-    (decode $value:expr, $ty:ident $(($domain:ident))?) => {
-        <stored!($ty $(($domain))?)>::parse($value)
-    };
+    (encode $row:ident, $value:expr, CHAR) => { $row.push(Some(&encode_flag(&$value)?)) };
+    (decode $row:ident, CHAR) => { decode_flag($row.next()?).ok_or(Error::InvalidCatalog) };
+    (encode $row:ident, $value:expr, $ty:ident $(($domain:ident))?) => { $value.write_field(&mut $row) };
+    (decode $row:ident, $ty:ident $(($domain:ident))?) => { $row.read::<stored!($ty $(($domain))?)>() };
 }
 
 macro_rules! relations {
@@ -392,27 +471,39 @@ macro_rules! relations {
             $($(pub(crate) const $access: Oid = Oid($id);)?)*
         }
         impl Record for $row {
-            const DEF: Definition = Definition {
-                oid:Oid($oid), name:stringify!($name), shared:$shared,
-                indexes: &[
-                    $(IndexDefinition {
-                        oid: Oid($pk), name: stringify!($pkname),
-                        keys: &[$(stringify!($pkfield)),+], unique: true, primary: true,
-                    },)?
-                    $(IndexDefinition {
-                        oid: Oid($id), name: stringify!($index),
-                        keys: &[$(stringify!($part)),+], unique: $unique, primary: false,
-                    },)*
-                ],
-                schema: || {
-                    let mut columns = vec![column::<stored!($key_ty)>(stringify!($key), 0, field_type!($key_ty))];
-                    $(columns.push(column::<stored!($ty $(($domain))?)>(stringify!($field), columns.len(), field_type!($ty)));)+
-                    VersionedColumns::initial(columns)
+            const DEF: Definition = {
+                // One named allocation per catalog, even when DEF is inlined
+                // into multiple readers, writers and bootstrap paths.
+                static COLUMNS: [ColumnSpec; 1 + [$(stringify!($field)),+].len()] = [
+                    ColumnSpec::new::<stored!($key_ty)>(stringify!($key), field_type!($key_ty)),
+                    $(ColumnSpec::new::<stored!($ty $(($domain))?)>(stringify!($field), field_type!($ty)),)+
+                ];
+                Definition {
+                    oid:Oid($oid), name:stringify!($name), shared:$shared,
+                    indexes: &[
+                        $(IndexDefinition {
+                            oid: Oid($pk), name: stringify!($pkname),
+                            keys: &[$(stringify!($pkfield)),+], unique: true, primary: true,
+                        },)?
+                        $(IndexDefinition {
+                            oid: Oid($id), name: stringify!($index),
+                            keys: &[$(stringify!($part)),+], unique: $unique, primary: false,
+                        },)*
+                    ],
+                    columns: &COLUMNS,
                 }
             };
             type Key = stored!($key_ty);
             fn key(&self) -> Self::Key {self.$key}
             fn heap_bytes(&self) -> usize { 0 $(+ self.$field.heap_bytes())+ }
+            fn decode(key: i64, bytes: &[u8]) -> Result<Self> {
+                let mut row = RowDecoder::new(bytes)?;
+                $(let $field = field_codec!(decode row, $ty $(($domain))?)?;)+
+                row.finish()?;
+                Ok(Self { $key: key.try_into().map_err(|_| Error::InvalidCatalog)?, $($field,)+ })
+            }
+        }
+        impl RowImage for $row {
             fn indexes(&self) -> Vec<(Oid,Vec<u8>)> {
                 vec![$((Oid($id), {
                     let mut bytes = Vec::new();
@@ -424,32 +515,9 @@ macro_rules! relations {
                 })),*]
             }
             fn encode(&self, writer: Option<u32>) -> Result<Vec<u8>> {
-                let mut encoder = Encoder::with_capacity(128);
-                let mut id = 16;
-                $(id += 1;
-                encoder.push(id, field_codec!(encode self.$field, $ty $(($domain))?).as_deref()).ok_or(Error::InvalidCatalog)?;)+
-                // Only the version being installed owns a writer ID.
-                if let Some(xid) = writer {
-                    encoder.push(Layout::WRITER_XID, Some(&xid.to_le_bytes())).ok_or(Error::InvalidCatalog)?;
-                }
-                encoder.finish_image(0).ok_or(Error::InvalidCatalog)
-            }
-            fn decode(key:i64,bytes:&[u8]) -> Result<Self> {
-                let bad = || Error::InvalidCatalog;
-                let mut fields = Fields::new(bytes).ok_or_else(bad)?;
-                let mut id = 16;
-                $(id += 1;
-                let (actual,raw) = fields.next_value().flatten().ok_or_else(bad)?;
-                if id != actual {return Err(bad());}
-                let $field = field_codec!(decode raw, $ty $(($domain))?).ok_or_else(bad)?;)+
-                let mut trailer = fields.next_value().flatten().ok_or_else(bad)?;
-                if let (Layout::WRITER_XID, Some([_, _, _, _])) = trailer {
-                    trailer = fields.next_value().flatten().ok_or_else(bad)?;
-                }
-                if trailer != (Layout::GENERATION, Some(&[0;4][..])) || fields.next_encoded_field() != Some(None) {
-                    return Err(bad());
-                }
-                Ok(Self { $key:key.try_into().map_err(|_|bad())?, $($field,)+ })
+                let mut row = RowEncoder::new();
+                $(field_codec!(encode row, self.$field, $ty $(($domain))?)?;)+
+                row.finish(writer)
             }
         }
         )+
@@ -481,15 +549,28 @@ pub(crate) fn qualified(name: &str, namespace: Oid) -> Vec<u8> {
     bytes
 }
 
-pub(crate) fn signature_vector(args: &[sql_types::SqlType]) -> String {
-    args.iter().map(|arg| arg.oid().to_string()).collect::<Vec<_>>().join(" ")
+fn format_arguments(args: impl Iterator<Item = Oid>) -> String {
+    use std::fmt::Write;
+    let mut result = String::new();
+    for oid in args {
+        if !result.is_empty() {
+            result.push(' ');
+        }
+        write!(result, "{oid}").expect("writing to a String cannot fail");
+    }
+    result
 }
 
-pub(crate) fn argument_vector(args: &[sql_types::postgres::Oid]) -> String {
-    args.iter()
-        .map(|arg| arg.to_string())
-        .collect::<Vec<_>>()
-        .join(" ")
+pub(crate) fn signature_vector(args: &[sql_types::SqlType]) -> String {
+    format_arguments(args.iter().map(|arg| arg.oid()))
+}
+
+pub(crate) fn argument_vector(args: &[Oid]) -> String {
+    format_arguments(args.iter().copied())
+}
+
+pub(crate) fn known_argument_vector(args: &[Option<Oid>]) -> Option<String> {
+    args.iter().all(Option::is_some).then(|| format_arguments(args.iter().flatten().copied()))
 }
 
 pub(crate) fn member_key(family: Oid, input: Oid, number: i64) -> Vec<u8> {
@@ -961,7 +1042,7 @@ fn fixed_relations_have_distinct_ids_and_valid_index_keys() {
     let mut names = std::collections::HashSet::new();
     for d in TABLES {
         assert!((2..super::FIRST).contains(&d.oid.0) && ids.insert(d.oid) && names.insert(d.name));
-        let schema = (d.schema)();
+        let schema = d.schema();
         let mut columns = std::collections::HashSet::new();
         for column in &schema.columns {
             let def = &column.definition;

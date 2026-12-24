@@ -188,15 +188,13 @@ impl Session {
             }
             pending.append(checks.into_inner());
         }
-        if table.is_some() {
-            if !positions.is_sorted() {
-                let mut ordered: Vec<_> = positions.into_iter().zip(candidates).collect();
-                ordered.sort_by(|a, b| a.0.cmp(&b.0));
-                candidates = ordered
-                    .into_iter()
-                    .map(|(_, candidate)| candidate)
-                    .collect();
-            }
+        if table.is_some() && !positions.is_sorted() {
+            // WHEN branches can target the same key. Preserve input order
+            // for duplicate detection, trigger execution and RETURNING.
+            let order = query::permutation::stable_order(positions.len(), &mut |i, j| {
+                positions[i].cmp(&positions[j])
+            });
+            query::permutation::apply(order, |i, j| candidates.swap(i, j));
         }
         Ok(candidates)
     }

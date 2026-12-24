@@ -34,7 +34,7 @@ fn description(oid: Oid) -> CallDescription {
         function_oid: oid,
         operator_oid: None,
         variadic_array: false,
-        argument_types: signature.args.iter().map(|oid| oid.sql_type()).collect(),
+        argument_types: signature.args().iter().map(|oid| oid.sql_type()).collect(),
         return_type: signature.result.sql_type(),
         input_collation: None,
         null_behavior: signature.null_behavior,
@@ -172,10 +172,10 @@ fn only_executable_scalar_signatures_can_be_prepared_as_ordinary_calls() {
         if signature.variadic != Oid::INVALID {
             *call.argument_types.last_mut().unwrap() = signature.variadic.sql_type();
         }
-        if signature.args.contains(&Oid::ANYENUM) {
+        if signature.args().contains(&Oid::ANYENUM) {
             // A polymorphic call is executable only after type resolution.
             let concrete = SqlType::named_enum(Oid(20001), [(Oid(20002), "ready".into())]).unwrap();
-            for (arg, ty) in call.argument_types.iter_mut().zip(signature.args) {
+            for (arg, ty) in call.argument_types.iter_mut().zip(signature.args()) {
                 if *ty == Oid::ANYENUM {
                     *arg = concrete.clone();
                 }

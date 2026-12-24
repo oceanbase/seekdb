@@ -20,8 +20,30 @@ use sql_types::{
     postgres::{encode_text_array, Oid},
     SqlType,
 };
-use std::collections::HashMap;
+use std::cmp::Reverse;
+use std::collections::{BinaryHeap, HashMap};
 use values::{ScalarValue, ScalarValueView};
+
+// The root is the worst retained candidate: lowest frequency, then
+// greatest code. Break ties before discarding rows, even for unordered input.
+fn most_common<K: Ord>(
+    values: impl Iterator<Item = (K, usize)>, target: usize,
+) -> impl Iterator<Item = (K, usize)> {
+    let mut best = BinaryHeap::new();
+    if target != 0 {
+        for (key, count) in values {
+            let candidate = (Reverse(count), key);
+            if best.len() < target {
+                best.push(candidate);
+            } else if let Some(mut worst) = best.peek_mut() {
+                if candidate < *worst {
+                    *worst = candidate;
+                }
+            }
+        }
+    }
+    best.into_sorted_vec().into_iter().map(|(Reverse(count), key)| (key, count))
+}
 
 pub(super) struct Dimension {
     attribute: i16,
@@ -98,14 +120,11 @@ impl Dimension {
     }
 
     fn common(&self, target: usize) -> Vec<usize> {
-        let mut common = (1..self.counts.len())
-            .filter(|&i| {
-                self.counts[i] > 1 && self.values[i].as_ref().is_some_and(|v| v.len() <= 1024)
-            })
-            .collect::<Vec<_>>();
-        common.sort_unstable_by_key(|&i| (std::cmp::Reverse(self.counts[i]), i));
-        common.truncate(target);
-        common
+        let candidates = self.counts.iter().copied().enumerate().skip(1)
+            .filter(|&(i, count)| {
+                count > 1 && self.values[i].as_ref().is_some_and(|v| v.len() <= 1024)
+            });
+        most_common(candidates, target).map(|(i, _)| i).collect()
     }
 
     pub(super) fn summary(&self, population: u64, equality: Option<Oid>, target: usize) -> String {
@@ -301,9 +320,7 @@ fn common_values(
     target: usize,
 ) -> Result<Vec<u8>, Error> {
     let n = dims[0].codes.len() as f64;
-    let mut ranked: Vec<_> = groups.into_iter().collect();
-    ranked.sort_unstable_by_key(|&(key, count)| (std::cmp::Reverse(count), key));
-    let items = ranked.into_iter().take(target).map(|(key, count)| {
+    let items = most_common(groups.into_iter(), target).map(|(key, count)| {
         let mut base = 1.0;
         let values: Vec<_> = dims.iter().zip(key).map(|(dim, code)| {
             base *= dim.counts[code as usize] as f64 / n;

@@ -14,7 +14,7 @@
 
 //! Transfer collection states across Gather without exposing internal framing
 //! to SQL casts or interpreting binary strings as text.
-use super::{AggregateExpr, Error, MemoryLimit, ScalarValue, State};
+use super::{AggregateExpr, Error, GroupError, ScalarValue, State};
 use crate::memory::Reservation;
 
 fn buffer(state: &mut State) -> Result<&mut Vec<u8>, Error> {
@@ -33,12 +33,12 @@ fn length(input: &mut &[u8]) -> Result<u64, Error> {
     Ok(u64::from_le_bytes(*len))
 }
 
-pub(super) fn advance<E: From<Error> + From<MemoryLimit>>(
+pub(super) fn advance(
     expr: &AggregateExpr,
     state: &mut State,
     row: &[ScalarValue],
     memory: &mut Reservation,
-) -> Result<(), E> {
+) -> Result<(), GroupError> {
     let get = |slot: scalar::InputSlot| row.get(slot.0).ok_or(Error::InvalidRow);
     let bytes = |slot| get(slot)?.as_bytes().map_err(Error::from);
     match *expr {
@@ -116,7 +116,7 @@ pub(super) fn advance<E: From<Error> + From<MemoryLimit>>(
                         )
                     }
                 };
-                array.push::<E>(item, &[], &[], memory)?;
+                array.push(item, &[], &[], memory)?;
             }
         }
         _ => return Err(Error::InvalidProgram.into()),

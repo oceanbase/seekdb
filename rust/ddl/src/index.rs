@@ -360,7 +360,7 @@ impl<S: catalog_storage::SchemaChange> Ddl<'_, S> {
             catalog::IndexAccess::Btree,
             Vec::new(),
             None,
-            |key, row| Ok(project(key, row)?.into_iter()
+            &mut |key, row| Ok(project(key, row)?.into_iter()
                 .map(|entry| storage_row::IndexRow { key: entry.key, value: entry.value })
                 .collect()),
         ).map(|_| ())
@@ -381,7 +381,7 @@ impl<S: catalog_storage::SchemaChange> Ddl<'_, S> {
     ) -> error::Result<Option<catalog::Oid>> {
         self.build_projected_index(
             name, expected, index_name, target.column, kind, concurrently, access, parts, predicate,
-            |primary, row| {
+            &mut |primary, row| {
                 let row = codec.decode(primary, row, None)?;
                 Ok(target.entries_with_notice(codec, primary, row.values(), self.notice)?)
             },
@@ -399,7 +399,7 @@ impl<S: catalog_storage::SchemaChange> Ddl<'_, S> {
         access: catalog::IndexAccess,
         parts: Vec<catalog::IndexPart>,
         predicate: Option<Box<query::Expr>>,
-        mut project: impl FnMut(&[u8], &[u8]) -> error::Result<storage_row::IndexRows>,
+        project: &mut super::index_backfill::IndexKey<'_>,
     ) -> error::Result<Option<catalog::Oid>> {
         self.execute(|catalog| {
             let unique = kind != IndexKind::Ordinary;
@@ -453,13 +453,13 @@ impl<S: catalog_storage::SchemaChange> Ddl<'_, S> {
                     None
                 };
                 if access == catalog::IndexAccess::Brin {
-                    self.backfill_brin(&catalog, target, source, tablet, &mut project)?;
+                    self.backfill_brin(&catalog, target, source, tablet, project)?;
                 } else if matches!(kind, IndexKind::Exclusion(timing) if timing != catalog::ConstraintTiming::Immediate) {
                     let relation = table.clone().into_descriptor()?.in_schema(&edit.namespace);
                     let index = relation.index_target(oid)?;
                     self.backfill_index(target, source, false, None, None, &mut checked_projection(&relation, index, self.notice))?;
                 } else {
-                    self.backfill_index(target, source, unique, unique.then_some(table), exclusion, &mut project)?;
+                    self.backfill_index(target, source, unique, unique.then_some(table), exclusion, project)?;
                 }
             }
             catalog.stage_table(edit, TableChange::Index { constraint: false })?;

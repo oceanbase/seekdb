@@ -287,10 +287,7 @@ pub(super) fn restrict_group<T, I>(root: &mut Node<T, I>) {
     ) else {
         return;
     };
-    group.root = Node::Filter {
-        input: Box::new(std::mem::replace(&mut group.root, Node::OneRow)),
-        predicates: vec![local],
-    };
+    crate::query::wrap_filter(&mut group.root, vec![local]);
     condition.reuse = executor::plan::InnerReuse::Scan;
     condition.predicates.clear();
 }
@@ -351,10 +348,7 @@ pub(super) fn restrict_preserved<T, I>(root: &mut Node<T, I>, slots: &[Vec<u64>]
     {
         return;
     }
-    **outer = Node::Filter {
-        input: std::mem::replace(outer, Box::new(Node::OneRow)),
-        predicates,
-    };
+    crate::query::wrap_filter(outer.as_mut(), predicates);
     condition.predicates.clear();
     condition.reuse = executor::plan::InnerReuse::Scan;
     nested.reuse = executor::plan::InnerReuse::Scan;

@@ -290,14 +290,10 @@ impl CatalogEdit<'_> {
                 continue;
             }
             let ordinary = class.relkind == "r";
-            let mut children = self
-                .writer()
-                .read
-                .children::<Inheritance>(Oid(2187), class.oid)?;
+            let children = self.writer().read.children_in_lock_order(class.oid)?;
             if children.iter().any(|edge| edge.inhdetachpending != 0) {
                 self.check_no_detach(class)?;
             }
-            children.sort_unstable_by_key(|link| link.inhrelid);
             for link in children {
                 if ordinary {
                     edges.entry(link.inhparent).or_default().push(link.inhrelid);

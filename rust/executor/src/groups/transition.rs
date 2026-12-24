@@ -167,7 +167,7 @@ impl Accumulator {
     }
 }
 
-use super::{MemoryLimit, RowLayout, SortKey};
+use super::{GroupError, MemoryLimit, RowLayout, SortKey};
 use crate::memory::Reservation;
 use crate::spill::SortRow;
 
@@ -179,7 +179,7 @@ pub(super) struct Ordered {
 }
 
 impl Ordered {
-    pub(super) fn push<E: From<Error> + From<MemoryLimit>>(
+    pub(super) fn push(
         &mut self,
         program: &Transition,
         row: &[ScalarValue],
@@ -187,7 +187,7 @@ impl Ordered {
         filter: Option<InputSlot>,
         order: &[SortKey],
         memory: &mut Reservation,
-    ) -> Result<(), E> {
+    ) -> Result<(), GroupError> {
         if Accumulator::input(program, row, slot, filter)?.is_none() {
             return Ok(());
         }
@@ -198,11 +198,11 @@ impl Ordered {
         self.store(row.get(slot.0..end).ok_or(Error::InvalidRow)?, memory)
     }
 
-    pub(super) fn store<E: From<Error> + From<MemoryLimit>>(
+    pub(super) fn store(
         &mut self,
         tuple: &[ScalarValue],
         memory: &mut Reservation,
-    ) -> Result<(), E> {
+    ) -> Result<(), GroupError> {
         let entry = SortRow::new(tuple.to_vec(), self.rows.len(), false)?;
         memory.grow(entry.retained_bytes())?;
         super::array::reserve(&mut self.rows, memory)?;

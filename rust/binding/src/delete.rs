@@ -18,8 +18,8 @@ use crate::{
     bind_write_from, bound_write_target, supported_identifier, table_name_matches,
     tail::{BoundTail, TailInput, TailScope},
     view::WriteTargetMode,
-    RangeTableEntry, BoundWriteFrom, CatalogSnapshot, ColumnScope, Conditions,
-    ParameterFacts, Predicate, BindingContext, RelationIndex, Scope, StatementContext, ParseState,
+    RangeTableEntry, BoundWriteFrom, BindingCatalog, ColumnScope, Conditions,
+    Predicate, BindingContext, RelationIndex, Scope, StatementContext, ParseState,
 };
 
 pub struct BoundDelete<'sql> {
@@ -29,11 +29,11 @@ pub struct BoundDelete<'sql> {
     pub tail: error::Result<Option<BoundTail>>,
 }
 
-pub(crate) fn bind_delete<'sql, C: CatalogSnapshot + ParameterFacts>(
+pub(crate) fn bind_delete<'sql>(
     syntax: &'sql Node,
     original_sql: &'sql [u8],
     context: StatementContext<'sql>,
-    catalog: &C,
+    catalog: &dyn BindingCatalog,
 ) -> error::Result<Option<BoundDelete<'sql>>> {
     let Some(delete) = syntax.as_delete() else {
         return Ok(None);

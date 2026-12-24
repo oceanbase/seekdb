@@ -40,7 +40,7 @@ impl Resolver<'_, '_> {
         if row.aggkind != base.aggkind || row.aggnumdirectargs != base.aggnumdirectargs
             || row.aggtransfn != base.aggtransfn || row.aggtranstype != base.aggtranstype
             || row.aggfinalextra != base.aggfinalextra || row.agginitval.is_some()
-            || p.proargtypes != crate::records::argument_vector(signature.args)
+            || p.proargtypes != crate::records::argument_vector(signature.args())
             || p.prorettype != signature.result || p.provariadic != signature.variadic
         {
             return Err(Error::InvalidCatalog);
@@ -106,7 +106,7 @@ impl Resolver<'_, '_> {
                 || row.aggnumdirectargs as usize != direct || row.aggtransfn != transition
                 || row.aggfinalmodify != modify || row.aggfinalextra != i64::from(extra)
                 || row.aggtranstype != Oid::INTERNAL || row.agginitval.is_some()
-                || final_fn.args.split_first() != Some((&Oid::INTERNAL, args)) || final_fn.result != function.result
+                || final_fn.args().split_first() != Some((&Oid::INTERNAL, args)) || final_fn.result != function.result
                 || final_fn.variadic != function.variadic
             {
                 return Err(Error::InvalidCatalog);
@@ -128,7 +128,7 @@ impl Resolver<'_, '_> {
 
         let state = row.aggtranstype;
         let transition = self.aggregate_support_signature(row.aggtransfn)?;
-        if transition.args.split_first() != Some((&state, function.args)) || transition.result != state {
+        if transition.args().split_first() != Some((&state, function.args)) || transition.result != state {
             return Err(Error::InvalidCatalog);
         }
         if row.aggfinalfn == Oid::INVALID {
@@ -138,7 +138,7 @@ impl Resolver<'_, '_> {
         } else {
             let final_function = self.aggregate_support_signature(row.aggfinalfn)?;
             let extra = if row.aggfinalextra == 1 { function.args } else { &[] };
-            if final_function.args.split_first() != Some((&state, extra))
+            if final_function.args().split_first() != Some((&state, extra))
                 || final_function.result != function.result
             {
                 return Err(Error::InvalidCatalog);

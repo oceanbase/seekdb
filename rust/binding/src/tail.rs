@@ -224,7 +224,7 @@ impl<'sql> TailInput<'sql> {
         &self,
         scope: &Namespace<'_, 'sql>,
         context: BindingContext<'_>,
-        parameters: &impl crate::BindingCatalog,
+        parameters: &dyn crate::BindingCatalog,
     ) -> error::Result<Option<BoundTail>> {
         let output = scope.output.unwrap_or_default();
         let mut order = Vec::with_capacity(self.order.len());
@@ -325,7 +325,7 @@ fn bind_page_value<'sql>(
     clause: &str,
     scope: &Namespace<'_, 'sql>,
     context: BindingContext<'_>,
-    parameters: &impl crate::BindingCatalog,
+    parameters: &dyn crate::BindingCatalog,
 ) -> error::Result<Option<LimitValue>> {
     let Some(mut expression) = input.bind(scope, context, ColumnScope::Order, parameters)? else {
         return Ok(None);
@@ -377,7 +377,7 @@ pub(crate) fn catalog_output_column(
     scope: &Namespace<'_, '_>,
     name: &[u8],
     location: ColumnScope,
-    catalog: &impl crate::BindingCatalog,
+    catalog: &dyn crate::BindingCatalog,
 ) -> error::Result<OutputReference> {
     find_output_column(scope, name, location, |left, right| {
         catalog.identifier_names_equal(left, right)

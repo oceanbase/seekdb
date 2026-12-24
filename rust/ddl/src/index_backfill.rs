@@ -23,7 +23,7 @@ pub(super) struct GistBuild {
     pub columns: Vec<String>,
 }
 
-type IndexKey<'a> = dyn FnMut(&[u8], &[u8]) -> error::Result<storage_row::IndexRows> + 'a;
+pub(super) type IndexKey<'a> = dyn FnMut(&[u8], &[u8]) -> error::Result<storage_row::IndexRows> + 'a;
 
 pub(super) fn index_build_error(table: &catalog::Relation, error: row_store::Error, row: &[values::ScalarValue]) -> error::Error {
     let row_store::Error::DuplicateKey { tablet } = error else { return error.into() };

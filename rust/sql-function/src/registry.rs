@@ -21,100 +21,103 @@ use crate::builtins::{
 };
 use crate::{PrepareError, ScalarFunction};
 use sql_types::{
-    postgres::builtins::{procedure, ProcedureSignature},
+    postgres::{builtins::procedure, routines::Routine},
     Oid,
 };
 
+#[derive(Clone, Copy)]
 pub(crate) struct ScalarEntry {
-    pub(crate) implementation: sql_types::postgres::routines::Implementation,
-    pub(crate) signature: &'static ProcedureSignature,
+    pub(crate) signature: Routine,
     pub(crate) function: ScalarFunction,
 }
 
 // Only the calling convention is tagged, not the individual function.
+#[derive(Clone, Copy)]
 enum Entry {
-    Scalar(ScalarEntry),
+    Scalar(ScalarFunction),
     Transition(Transition),
-    Dual(ScalarEntry, Transition),
+    IntegerTransition(Transition),
     Finalize(Finalize),
     Window(Window),
 }
 
 macro_rules! emit_registry {
-    (@entry $id:ident scalar($handler:ident)) => {
-        Some(Entry::Scalar(ScalarEntry {
-            signature: const { procedure::signature(procedure::$id).unwrap() },
-            implementation: const { procedure::implementation(procedure::$id) },
-            function: builtins::$handler,
-        }))
+    (@entry scalar($handler:ident)) => { Some(Entry::Scalar(builtins::$handler)) };
+    (@entry integer_transition($handler:ident)) => {
+        Some(Entry::IntegerTransition(aggregate::$handler))
     };
-    (@entry $id:ident integer_transition($handler:ident)) => {
-        Some(Entry::Dual(ScalarEntry {
-            signature: const { procedure::signature(procedure::$id).unwrap() },
-            implementation: const { procedure::implementation(procedure::$id) },
-            function: builtins::integer_step,
-        }, aggregate::$handler))
-    };
-    (@entry $id:ident transition($handler:ident)) => {
+    (@entry transition($handler:ident)) => {
         Some(Entry::Transition(aggregate::$handler))
     };
-    (@entry $id:ident final_function($handler:ident)) => {
+    (@entry final_function($handler:ident)) => {
         Some(Entry::Finalize(aggregate::$handler))
     };
-    (@entry $id:ident window($handler:ident)) => {
+    (@entry window($handler:ident)) => {
         Some(Entry::Window(aggregate::$handler))
     };
-    (@entry $id:ident aggregate) => { None };
-    (@entry $id:ident window) => { None };
-    (@entry $id:ident support) => { None };
-    (@entry $id:ident declaration_only) => { None };
+    (@entry aggregate) => { None };
+    (@entry window) => { None };
+    (@entry support) => { None };
+    (@entry declaration_only) => { None };
     ($($id:ident = $oid:literal: $name:ident($($arg:ident),*) -> $result:ident
         $(, kind $kind:ident)? $(, variadic $variadic:ident)?
         , null $null:ident, $volatility:ident, $nullable:ident, $entry:ident $(($handler:ident))?
         $(, implementation $implementation:expr)? $(, collation $collation:ident)? $(, operator $op:literal $symbol:tt)*;)+) => {
-        #[deny(unreachable_patterns)]
-        fn lookup(oid: Oid) -> Option<Entry> {
-            #[cfg(any(test, feature = "test-support"))]
-            crate::test_support::record(|counts| counts.lookup += 1);
-            match oid {
-                $(procedure::$id => emit_registry!(@entry $id $entry $(($handler))?),)+
-                #[cfg(any(test, feature = "test-support"))]
-                _ => crate::test_support::fixture(oid).map(Entry::Scalar),
-                #[cfg(not(any(test, feature = "test-support")))]
-                _ => None,
-            }
-        }
+        // Keep the entry points in declaration order, aligned with PROCEDURES.
+        static ENTRIES: [Option<Entry>; procedure::PROCEDURES.len()] = [
+            $(emit_registry!(@entry $entry $(($handler))?),)+
+        ];
     };
 }
 
 sql_types::builtin_procedures!(emit_registry);
 
+fn lookup(oid: Oid) -> Option<usize> {
+    #[cfg(any(test, feature = "test-support"))]
+    crate::test_support::record(|counts| counts.lookup += 1);
+    procedure::index(oid)
+}
+
 pub(crate) struct FunctionRegistry;
 
 impl FunctionRegistry {
     pub(crate) fn scalar(oid: Oid) -> Result<ScalarEntry, PrepareError> {
-        match lookup(oid) {
-            Some(Entry::Scalar(entry) | Entry::Dual(entry, _)) => Ok(entry),
-            _ => Err(PrepareError::NoScalarEntry(oid)),
-        }
+        let Some(i) = lookup(oid) else {
+            #[cfg(any(test, feature = "test-support"))]
+            if let Some(entry) = crate::test_support::fixture(oid) {
+                return Ok(entry);
+            }
+            return Err(PrepareError::NoScalarEntry(oid));
+        };
+        // The two arrays share declaration order. Build the bound descriptor
+        // once per call site, keeping only the typed handler in the table.
+        let function: ScalarFunction = match ENTRIES[i] {
+            Some(Entry::Scalar(function)) => function,
+            Some(Entry::IntegerTransition(_)) => builtins::integer_step,
+            _ => return Err(PrepareError::NoScalarEntry(oid)),
+        };
+        Ok(ScalarEntry {
+            signature: procedure::PROCEDURES[i].routine().ok_or(PrepareError::NoScalarEntry(oid))?,
+            function,
+        })
     }
 
     pub(crate) fn transition(oid: Oid) -> Option<Transition> {
-        match lookup(oid) {
-            Some(Entry::Transition(entry) | Entry::Dual(_, entry)) => Some(entry),
+        match ENTRIES[lookup(oid)?] {
+            Some(Entry::Transition(entry) | Entry::IntegerTransition(entry)) => Some(entry),
             _ => None,
         }
     }
 
     pub(crate) fn final_function(oid: Oid) -> Option<Finalize> {
-        match lookup(oid) {
+        match ENTRIES[lookup(oid)?] {
             Some(Entry::Finalize(entry)) => Some(entry),
             _ => None,
         }
     }
 
     pub(crate) fn window(oid: Oid) -> Option<Window> {
-        match lookup(oid) {
+        match ENTRIES[lookup(oid)?] {
             Some(Entry::Window(entry)) => Some(entry),
             _ => None,
         }
