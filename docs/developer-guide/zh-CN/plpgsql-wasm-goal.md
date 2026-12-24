@@ -40,8 +40,8 @@ DROP EXTENSION plpgsql;
 
 - [解释器](../../../extensions/plpgsql/interpreter) 负责 PL 语义、编译、执行和诊断定位。[组件入口](../../../extensions/plpgsql/src/lib.rs) 负责转换参数。一次构建生成一个语言组件，各 SQL 函数仍在目录中保存源码。
 - [安装语法](../../../rust/parser/src/grammar.rs) 限定三个 Wasm 处理函数和一条绑定它们的 `CREATE TRUSTED LANGUAGE`，校验签名、符号和引用，拒绝多余语句。[目录写入](../../../rust/catalog/src/edit/language.rs) 由预装和显式安装共用。当前支持这套固定声明，未开放任意语言安装 SQL。
-- [WIT](../../../rust/sql-spi/wit/language.wit) 定义三个导出和 SPI 导入。[共享消息](../../../rust/sql-spi/src/wire.rs) 使用 Serde MessagePack 编解码，WIT 承载字节。更改消息时须同时验证宿主和组件。预链接要求 spi-v2。
-- [宿主](../../../rust/wasm-runtime/src/language/mod.rs) 复用预链接组件，每次调用新建 Store。Session 持有事务、角色、查询计划、游标及子事务。集合结果分批传输，由宿主逐行计费。允许既有的 SQL 表达式投影优化，投影由组件在校验时提供。Server 没有第二份解释器。
+- [WIT](../../../rust/sql-spi/wit/language.wit) 定义三个导出和 SPI 导入。[共享消息](../../../rust/sql-spi/src/wire.rs) 使用 Serde MessagePack 编解码，WIT 承载字节。更改消息时须同时验证宿主和组件。预链接要求 spi-v3。
+- [宿主](../../../rust/wasm-runtime/src/language/mod.rs) 复用预链接组件，每次调用新建 Store。Session 持有事务、角色、查询计划、游标及子事务。可原样输出的查询通过计划句柄交给宿主。需要插件处理的行分批传输，两种方式都由宿主逐行计费。允许既有的 SQL 表达式投影优化，投影由组件在校验时提供。Server 没有第二份解释器。
 - 单组件文件最多 8 MiB，每个 Store 的线性内存最多 64 MiB。每次调用分配 fuel，集合返回使用较大额度。取消检查由 Wasmtime 定期让出执行权及 SPI 检查驱动。嵌套调用共享语句级 fuel 和线性内存上限。当前仅部署管理员审核过的包。
 
 ## 验证和操作记录

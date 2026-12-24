@@ -13,7 +13,7 @@ PL/pgSQL 的解析、解释执行和报错定位随 `plpgsql.wasm` 交付。Serv
 | [PL/pgSQL](../../../extensions/plpgsql) | 实现 Language 和 PL/pgSQL 语义 |
 | [标量 SDK](../../../extensions/sdk/scalar) | 固定绑定生成器版本，导出签名由插件自己的 WIT 声明，示例见 [math](../../../extensions/math) |
 
-`CREATE EXTENSION` 校验 control、安装脚本、模块大小和入口签名。单文件最大 8 MiB。过程语言包安装时要求导入 `spi-v2`。预链接失败时不注册语言。普通标量函数限制为严格的 float8 参数，返回 float8 或 bool。
+`CREATE EXTENSION` 校验 control、安装脚本、模块大小和入口签名。单文件最大 8 MiB。过程语言包安装时要求导入 `spi-v3`。预链接失败时不注册语言。普通标量函数限制为严格的 float8 参数，返回 float8 或 bool。
 
 每个运行时按同步和异步配置各延迟创建一个 Engine。每类按插件名持有一个当前版本，文件变化时重新检查摘要。编译只占用同名槽位。调用持有预链接对象的 Arc，卸载移除槽位，正在执行的调用仍有自己的引用。DDL 回滚或其他数据库继续使用该语言时可从有效目录重新加载。缺包、坏包、摘要不符都报错。更新插件时先处理依赖并卸载，再换包和重装，多个库共用文件时要一起安排。
 
@@ -22,7 +22,7 @@ PL/pgSQL 的解析、解释执行和报错定位随 `plpgsql.wasm` 交付。Serv
 ## 新增过程语言
 
 1. 在 `extensions/` 下新建独立 crate 并加入该目录的工作区，参考 [组件清单](../../../extensions/plpgsql/Cargo.toml)。使用 cdylib 和 wasm32-wasip2。实现 [sql_spi::Language](../../../rust/sql-spi/src/language.rs) 和 Default。校验只做静态检查，inline 执行匿名块，call 按 Invocation 区分函数和触发器。仅在需要投影或语言特有诊断时实现可选方法。
-2. 使用下面的薄入口。SDK 生成 [WIT 2.0.0](../../../rust/sql-spi/wit/language.wit) 的 validator、inline-handler、call-handler 导出。需要数据库能力时通过 Host 请求，不跨调用保存 Session、计划、游标或回调引用。
+2. 使用下面的薄入口。SDK 生成 [WIT 3.0.0](../../../rust/sql-spi/wit/language.wit) 的 validator、inline-handler、call-handler 导出。需要数据库能力时通过 Host 请求，不跨调用保存 Session、计划、游标或回调引用。
 
    ```rust
    type Plugin = language_sdk::Component<interpreter::Handler>;
@@ -34,7 +34,20 @@ PL/pgSQL 的解析、解释执行和报错定位随 `plpgsql.wasm` 交付。Serv
 
 ## 消息和资源
 
-[协议](../../../rust/sql-spi/src/wire.rs) 使用具名 MessagePack 字段，兼容 SQL 类型中省略默认字段的编码。行直接写入批次缓冲，按二进制字节串发送。每批最多 256 行、256 KiB。单行超过字节阈值时单独发送，仍受内存限制。只收集结果的流可以批量回调。循环体能执行其他 SQL 的流每行刷新，以维持取行和写入顺序。对 4096 个小整数，按上限计算，收集与输出各 16 批，原先各 4096 次。这个计算不含准备、应答和诊断。SPI 不认识 RETURN QUERY。
+[协议](../../../rust/sql-spi/src/wire.rs) 使用具名 MessagePack 字段，兼容 SQL 类型中省略默认字段的编码。行直接写入批次缓冲，按二进制字节串发送。每批最多 256 行、256 KiB。单行超过字节阈值时单独发送，仍受内存限制。只收集结果的流可以批量回调。循环体能执行其他 SQL 的流每行刷新，以维持取行和写入顺序。
+
+### 将查询结果直接交给调用方
+
+在返回集合的函数中，插件通过 [RowReceiver](../../../rust/sql-spi/src/language.rs) 选择输出方式。
+
+- `emit(row)` 输出插件生成或修改的行。SDK 会缓冲这些行，达到批次阈值或函数正常结束时发送。
+- `append_plan(plan)` 按查询的输出顺序追加整条结果流，返回实际追加的行数。调用之前插件要核对列数和类型，并确认每行无需额外转换。若要执行循环体、包装复合值或变换列，仍通过 `Plan::stream` 读取行。
+
+[SDK](../../../extensions/sdk/language/src/lib.rs) 先发送此前缓冲的行，再发送 `Forward(id)`。[宿主](../../../rust/wasm-runtime/src/language/spi.rs) 在当前调用的计划表中查找已有句柄，将查询流直接接到当前集合的接收器。未绑定结果接收器、无效句柄或已释放的句柄都会报错。计划仍按已有的 Release 规则释放，无需额外的结果表或跨调用引用。
+
+对 4096 个小整数，旧协议按 256 行分批，需要 16 批输入和 16 批输出。现在原样转发时只需一次转发请求及行数应答，仍有准备计划、校验列类型和释放计划等操作。SQL 端仍逐行收集结果、核算内存并执行外层聚合。插件只在需要数据时才接收行。
+
+WIT 3.0.0 增加了转发操作并更新了准备查询的用途枚举。Server 和过程语言组件需要配套构建，先前使用 `spi-v2` 的组件会在安装时被拒绝。标量接口保持不变。
 
 过程语言每次调用新建 Store 和 Instance。Store 持有本次内存、计量和消息状态。标量调用在一次表达式执行期间复用绑定的 Store。两类都不跨会话复用可变状态。语言驱动在挂起时检查取消，陷阱、超时和内存错误沿用 SQL 错误处理。离开调用时释放计划、Store 和内存预留。
 
@@ -60,7 +73,7 @@ python3 tests/pgtest/wasm_bench.py target/release/seekdb
 
 上面使用默认输出目录。需安装 wasm32-wasip2 和 psql。标准构建只附带 plpgsql。测试脚本额外构建 math。最小部署的无插件场景使用独立空插件目录启动，随后动态补包。显式设置 SEEKDB_PLUGIN_DIR 时它优先于可执行文件旁的 plugins。
 
-## Release 测量方法
+## 批传输版本的 Release 测量方法
 
 Linux x86_64，Rust 1.100.0，Wasmtime 38.0.4，Server 使用 release，组件使用 release、opt-level=s 和 strip。先在 `40697f55e8` 保存二进制和插件，再修改运行时。复测时使用同一台机器、同一脚本、各自的独立新数据目录。脚本用 psql 计时并断言结果。安装和重启各取一次，其余 SQL 每组在同一连接执行五次取中位数。首次安装包含编译、校验和目录写入。重启指标从 Server 就绪后发出第一条函数调用算起，不包含进程启动。RSS 取整个 Server 进程的 VmHWM。
 
@@ -81,9 +94,9 @@ target/wasm-instance target/release/plugins/plpgsql/plpgsql.wasm
 | 创建 Store | 928 ns | 629 ns |
 | 创建 Instance | 33.002 µs | 22.592 µs |
 
-单独实例化的耗时远小于这组简单函数的 SQL 端到端耗时。暂不引入 Store 池。首次编译和组件体积仍有成本，原生磁盘缓存主要帮助再次加载。只改 MessagePack 且仍逐行传输的中间版本，4096 行耗时约 49 ms。分批已显著减少往返，本轮不再为结果传递引入额外句柄和接收器。若以后实测表明宽行复制成为瓶颈，再评估通用接口。
+单独实例化的耗时远小于这组简单函数的 SQL 端到端耗时。暂不引入 Store 池。首次编译和组件体积仍有成本，原生磁盘缓存主要帮助再次加载。只改 MessagePack 且仍逐行传输的中间版本，4096 行耗时约 49 ms。分批减少了往返次数，仍要为每一行做两次编码和两次解码。下文单独对照使用原生解释器及计划转发的结果。
 
-## SQL 端到端结果
+## 批传输版本的 SQL 端到端结果
 
 最后一组使用相同的基准脚本，等本次构建和定向测试结束后依次启动两版 Server。优化后的二进制在提交 a7e2e0b1a0 前以该提交的源码构建，内嵌版本号为 08b44650ff。
 
@@ -105,7 +118,7 @@ target/wasm-instance target/release/plugins/plpgsql/plpgsql.wasm
 
 同机还有其他作业，短查询受调度影响。另一次与架构检查重叠的复测中，100 次逐行调用为 66.525 ms、递归为 6.987 ms、4096 行为 16.870 ms、重启首次调用为 114.997 ms。不能据此承诺单行调用、循环或递归的稳定提速。缓存目录观测到约 4.8 MB 的文件。
 
-## 4096 行与原生解释器对照
+## 批传输版本与原生解释器对照
 
 此前的 14.587 ms 来自 Wasm 优化前后对照。这里单独用迁移前的 SeekDB 原生 Rust PL/pgSQL 作为基准，重新测量两版，并在每个版本内执行纯 SQL。两版均为 Release，使用独立的新数据目录。原生版来自 `04a96956f6`，当前版使用上表的 Wasm 二进制。计时不含启动、插件安装和创建函数。
 
@@ -131,7 +144,32 @@ SELECT sum(v) FROM seq1() t(v);
 python3 tests/pgtest/wasm_bench.py target/release/seekdb --native "$NATIVE_SERVER"
 ```
 
-## 验证与操作记录
+## 计划转发的 Release 对照
+
+使用上面的 seq1 函数和纯 SQL，新增一组批传输版本对照。三个独立 Server 依次交替执行，顺序为原生、转发、批传输，再反向执行，重复两轮。每项取 40 次预热后计时的中位数。每次仍校验 SUM 为 8390656。
+
+| 实现 | 纯 SQL | seq1 返回 4096 行，外层求和 |
+|---|---:|---:|
+| 原生 Rust PL/pgSQL | 2.562 ms | 5.008 ms |
+| SPI v2 分批往返 | 2.991 ms | 14.179 ms |
+| SPI v3 计划转发 | 2.740 ms | 5.924 ms |
+
+转发版耗时较批传输版降低 58.2%，为本轮原生版的 1.18 倍。对照的是整个 SQL 的延迟，包含集合收集和聚合。此结果只适用于这里的单列整数、原样输出场景。运行时仍需实例化组件，执行解释器，并向 SQL 结果集追加行。转发版还在 Guest 本地解析内置函数签名类型，省掉了对应的 SPI 查询。
+
+原生基准版本为 `04a96956f6`，批传输沿用前文的 v2 二进制。转发版使用 `7e41ad513c` 的源码，构建时内嵌版本号为 `27d66ee5ac`。复现时要为两个 Wasm 版本分别提供匹配的同级插件目录。
+
+```bash
+python3 tests/pgtest/wasm_bench.py target/release/seekdb \
+  --native "$NATIVE_SERVER" --previous "$BATCH_SERVER"
+```
+
+### 本轮操作与验证
+
+- 复用调用内计划表，增加通用转发请求。保留复合值包装和可重入循环的逐行处理。旧版 SPI 安装被拒绝，换回新组件后可注册。
+- 复现旧版多列函数在创建时发生的 22000 错误。SPI 单独表示未绑定列结构的 RECORD，保留持久化类型的校验规则。内置签名类型通过共享的 SQL 类型定义解析。
+- Release Server 上执行了 plpgsql_sets.test 的混合输出、匿名输出列、动态列、展开行和复合值用例。验证顺序、ROW_COUNT、FOUND、空结果、列类型错误、内存不足、异常及回滚。定向 SQL 17 项、SPI 和运行时 3 项、解释器 3 项通过。构建、架构检查、安装重装和标量插件验证通过。
+
+## 批传输版本的验证与操作记录
 
 | 操作 | 原因与验证结果 |
 |---|---|

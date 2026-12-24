@@ -98,14 +98,17 @@ def set_samples(run):
     return [[t for i, t in zip(order, times) if i == index][6:] for index in (0, 1)]
 
 
-def compare_set(native, wasm):
-    """Time the same function and its SQL control on two isolated servers."""
+def compare_set(native, wasm, previous=None):
+    """Time the same function and its SQL control on isolated servers."""
     with ExitStack() as stack:
         servers = {}
-        for label, binary in (("native", native), ("wasm", wasm)):
+        binaries = {"native": native, "wasm": wasm}
+        if previous:
+            binaries["previous"] = previous
+        for label, binary in binaries.items():
             data = Path(stack.enter_context(tempfile.TemporaryDirectory()))
             run = stack.enter_context(server(binary, data))
-            if label == "wasm":
+            if label != "native":
                 shutil.copytree(binary.parent / "plugins/plpgsql", data / "plugins/plpgsql")
                 run("CREATE EXTENSION plpgsql;")
             run("""
@@ -116,13 +119,16 @@ BEGIN RETURN QUERY SELECT i FROM generate_series(1,4096) t(i); END $$;
 
         # Balance time drift across binaries. Only one session runs queries at a time.
         samples = {(label, name): [] for label in servers for name in ("direct", "seq1")}
-        for label in ("native", "wasm", "wasm", "native") * 2:
+        order = list(servers)
+        for label in (order + order[::-1]) * 2:
             direct, function = set_samples(servers[label])
             samples[label, "direct"].extend(direct)
             samples[label, "seq1"].extend(function)
         medians = {key: statistics.median(times) for key, times in samples.items()}
         for key, times in samples.items():
             print(*key, "median ms", medians[key], "samples", times, flush=True)
+        if previous:
+            print("Previous / Wasm", medians["previous", "seq1"] / medians["wasm", "seq1"])
         print("Wasm / native", medians["wasm", "seq1"] / medians["native", "seq1"])
         print("Wasm / direct", medians["wasm", "seq1"] / medians["wasm", "direct"])
 
@@ -131,9 +137,12 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("binary", type=Path)
     parser.add_argument("--native", type=Path, help="compare seq1 with a pre-migration release server")
+    parser.add_argument("--previous", type=Path, help="include an earlier Wasm server and its plugin")
     args = parser.parse_args()
+    if args.previous and not args.native:
+        parser.error("--previous requires --native")
     if args.native:
-        compare_set(args.native.resolve(), args.binary.resolve())
+        compare_set(args.native.resolve(), args.binary.resolve(), args.previous and args.previous.resolve())
     else:
         with tempfile.TemporaryDirectory() as directory:
             bench(args.binary.resolve(), Path(directory))
