@@ -350,13 +350,14 @@ impl StreamingRows {
     }
 }
 
+mod call;
 mod transition;
 mod array;
 mod json;
 
 #[derive(Default)]
 enum State {
-    Call(sql_function::AggregateState),
+    Call(call::Accumulator),
     User(transition::Accumulator),
     Ordered(transition::Ordered),
     #[default]
@@ -612,15 +613,11 @@ impl Group {
                     continue;
                 }
                 AggregateExpr::Call(call) => {
-                    let prev = match state {
-                        State::Empty => call.initial(),
-                        State::Call(s) => std::mem::take(s),
-                        _ => return Err(Error::InvalidProgram.into()),
-                    };
-                    memory.release(prev.retained_bytes());
-                    let next = call.advance(prev, row, &eval.functions)?;
-                    memory.grow(next.retained_bytes())?;
-                    *state = State::Call(next);
+                    if matches!(state, State::Empty) {
+                        *state = State::Call(call::Accumulator::new(call));
+                    }
+                    let State::Call(accumulator) = state else { return Err(Error::InvalidProgram.into()) };
+                    accumulator.advance(call, row, &eval.functions, memory)?;
                     continue;
                 }
                 AggregateExpr::CountAll => 1,
@@ -719,9 +716,9 @@ impl Group {
                 let AggregateExpr::User {program,..} = expr else {return Err(Error::InvalidProgram)};
                 transition::Accumulator::new(program).finish(program,eval)
             }
-            State::Call(state) => {
+            State::Call(accumulator) => {
                 let AggregateExpr::Call(call) = expr else { return Err(Error::InvalidProgram); };
-                call.finish(state.clone())
+                accumulator.clone().finish(call)
             }
             State::Json { data, .. } => data.finish(expr),
             State::Array { array, .. } => {
@@ -766,12 +763,12 @@ impl Group {
             }
             let state = std::mem::take(self.states.get_mut(index).ok_or(Error::InvalidProgram)?);
             if let AggregateExpr::Call(call) = expr {
-                let state = match state {
-                    State::Empty => call.initial(),
-                    State::Call(s) => s,
+                let accumulator = match state {
+                    State::Empty => call::Accumulator::new(call),
+                    State::Call(accumulator) => accumulator,
                     _ => return Err(Error::InvalidProgram),
                 };
-                row.push(call.finish(state)?);
+                row.push(accumulator.finish(call)?);
                 continue;
             }
             let state=match state {

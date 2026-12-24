@@ -59,6 +59,12 @@ records result destinations and function argument positions. At execution time,
 state and services. The [expression workspace](../../../rust/physical-expr/src/workspace.rs)
 holds reusable argument slots and memoized values for the current row.
 
+For a built-in aggregate, [AggregateCall](../../../rust/physical-plan/src/aggregate.rs)
+binds input slots and a prepared function. The executor creates an
+[accumulator](../../../rust/executor/src/operator/groups/call.rs) for each
+call in each group. It reads the bound inputs and delegates the transition
+and final calculation to [sql-function](../../../rust/sql-function/src/builtins/aggregate.rs).
+
 [Query execution](../../../rust/executor/src/operator/query.rs) opens a read
 against a `StatementReader`. [OperatorState](../../../rust/executor/src/operator/query/state.rs)
 tracks progress such as the scan cursor, the current append branch and the

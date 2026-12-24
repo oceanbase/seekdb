@@ -12,13 +12,11 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! Install aggregate support functions once when building the execution plan.
-//! Each group owns an independent copy of the initial transition state.
+//! Bind aggregate functions to input slots and plan partial and final calls.
 
-use physical_expr::{Error, InputSlot};
+use physical_expr::InputSlot;
 use sql_function::{AggregateInfo, AggregateState, FunctionManager};
 use sql_types::postgres::routines::AggregateDefinition;
-use values::ScalarValue;
 
 #[derive(Clone, Debug)]
 pub struct AggregateCall {
@@ -78,26 +76,8 @@ impl AggregateCall {
     pub fn is_partial(&self) -> bool { self.function.is_partial() }
     pub fn is_combine(&self) -> bool { self.function.is_combine() }
 
-    pub fn initial(&self) -> AggregateState {
-        self.function.initial.clone()
-    }
-
-    pub fn advance(
-        &self,
-        state: AggregateState,
-        row: &[ScalarValue],
-        context: &sql_function::FunctionContext<'_>,
-    ) -> Result<AggregateState, Error> {
-        let input = self
-            .input
-            .map(|slot| row.get(slot.0).ok_or(Error::MissingInput))
-            .transpose()?;
-        let second = self.second.map(|slot| row.get(slot.0).ok_or(Error::MissingInput)).transpose()?;
-        Ok(self.function.advance_inputs(state, input, second, Some(context))?)
-    }
-
-    pub fn finish(&self, state: AggregateState) -> Result<ScalarValue, Error> {
-        Ok(self.function.finish(state)?)
+    pub fn function(&self) -> &AggregateInfo {
+        &self.function
     }
 
     #[cfg(test)]
@@ -142,16 +122,4 @@ fn aggregate_call_requires_compatible_input_and_seed() {
     assert!(AggregateCall::fixture(INT4_SUM, None, None).is_none());
     assert!(AggregateCall::fixture(INT8_AVG_ACCUM, None, None).is_none());
     assert!(AggregateCall::fixture(INT8_AVG_ACCUM, slot, Some(0)).is_none());
-}
-
-#[test]
-fn count_checks_overflow_on_each_row() {
-    use sql_types::postgres::builtins::procedure::{INT8DEC, INT8INC};
-    for (transition, seed) in [(INT8INC, i64::MAX), (INT8DEC, i64::MIN)] {
-        let call = AggregateCall::fixture(transition, None, Some(seed)).unwrap();
-        assert!(matches!(
-            sql_function::with_standalone_context(|ctx| call.advance(call.initial(), &[], &ctx)),
-            Err(Error::IntegerDomainOutOfRange)
-        ));
-    }
 }
