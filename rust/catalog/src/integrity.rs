@@ -258,8 +258,16 @@ impl Reader<'_> {
             referenced,
             kind,
         };
+        let mut handlers = BTreeSet::new();
         for row in self.all::<Language>()? {
             self.verify_acl(&row)?;
+            if row.lanispl != 0 {
+                self.language_package(&row)?;
+                for id in [row.lanplcallfoid,row.laninline,row.lanvalidator] {
+                    ensure(handlers.insert(id))?;
+                    ensure(edges.remove(&edge(Address::whole(Language::DEF.oid,row.oid),Address::procedure(id),Normal)))?;
+                }
+            }
         }
         for row in self.all::<LargeObjectMetadata>()? {
             self.verify_owner(&row)?;
@@ -838,6 +846,14 @@ impl Reader<'_> {
             self.verify_owner(&p)?;
             self.require::<Namespace>(p.pronamespace)?;
             ensure(edges.remove(&edge(Address::procedure(p.oid), Address::namespace(p.pronamespace), Normal)))?;
+            if p.language_entry() {
+                ensure(handlers.remove(&p.oid))?;
+                continue;
+            }
+            if p.procedural() {
+                self.check_procedural_language(p.prolang)?;
+                ensure(edges.remove(&edge(Address::procedure(p.oid),Address::whole(Language::DEF.oid,p.prolang),Normal)))?;
+            }
             if let Some((id, _, _)) = p.base_io() {
                 ensure(self.require::<TypeDefinition>(id)?.is_base_definition()
                     && edges.remove(&edge(Address::procedure(p.oid), Address::row_type(id), Normal)))?;
@@ -853,6 +869,7 @@ impl Reader<'_> {
                 consume_references(&mut edges, address, &refs, None)?;
             }
         }
+        ensure(handlers.is_empty())?;
         let mut creation = BTreeMap::<Oid, BTreeSet<i64>>::new();
         for label in self.all::<EnumMember>()? {
             ensure(label._created > 0 && creation.entry(label.enumtypid).or_default().insert(label._created))?;

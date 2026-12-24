@@ -32,7 +32,7 @@ pub(crate) mod aggregate;
 mod cardinal;
 mod index;
 
-const FORMAT: &[u8] = b"pg-catalog-v32";
+const FORMAT: &[u8] = b"pg-catalog-v33";
 const MARKER: &[u8] = &[0];
 const TEST_DB: DatabaseId = DatabaseId(5);
 const MAINTENANCE_DB: DatabaseId = DatabaseId(6);
@@ -93,7 +93,21 @@ impl ClusterCatalog {
     }
 
     /// The marker, fixed roots, indexes and seed rows have one WAL decision.
+    pub fn initialized(&self, engine: &impl Bootstrap) -> Result<bool> {
+        let snapshot = engine.current_view()?;
+        let marker = Records { snapshot: &snapshot, tablet: METADATA_TABLET };
+        match marker.get(MARKER)? {
+            None => Ok(false),
+            Some(found) if found == FORMAT => Ok(true),
+            _ => Err(Error::InvalidCatalog),
+        }
+    }
+
     pub fn initialize(&self, engine: &impl Bootstrap) -> Result<()> {
+        self.initialize_with_language(engine, None)
+    }
+
+    pub fn initialize_with_language(&self, engine: &impl Bootstrap, package: Option<&LanguagePackage>) -> Result<()> {
         let snapshot = engine.current_view()?;
         let marker = Records {
             snapshot: &snapshot,
@@ -144,8 +158,8 @@ impl ClusterCatalog {
                 shared.insert(&Role::new(oid, name, RoleOptions::default()))?;
             }
             storage_row::catalog_step("shared");
-            shared.create_database(TEST_DB, DEFAULT_DATABASE, Oid(10))?;
-            shared.create_database(MAINTENANCE_DB, "postgres", Oid(10))?;
+            shared.create_database(TEST_DB, DEFAULT_DATABASE, Oid(10), package)?;
+            shared.create_database(MAINTENANCE_DB, "postgres", Oid(10), package)?;
             storage_row::catalog_step("local");
             marker.change(tx, MARKER, None, Some(FORMAT))?;
             storage_row::catalog_step("marker");
@@ -314,7 +328,7 @@ impl Writer<'_> {
         Ok(())
     }
 
-    pub fn create_database(self, id: DatabaseId, name: &str, owner: Oid) -> Result<()> {
+    pub fn create_database(self, id: DatabaseId, name: &str, owner: Oid, package: Option<&LanguagePackage>) -> Result<()> {
         // Reserve the name before locking the owner, as in PG's createdb().
         // A failed OID recheck rolls the insert back with its unique index.
         self.insert(&Database::new(Oid(id.0), name.into(), owner))?;
@@ -337,7 +351,11 @@ impl Writer<'_> {
             tx: self.tx,
         };
         local.create_roots()?;
-        local.seed()
+        local.seed()?;
+        if let Some(package) = package {
+            local.install_language(package)?;
+        }
+        Ok(())
     }
 }
 
@@ -460,7 +478,6 @@ trait Seed: Copy {
             (Proc::C, "c", false, 0),
             (Proc::WASM, "wasm", false, 0),
             (Proc::SQL, "sql", true, 0),
-            (Proc::PLPGSQL, "plpgsql", true, Proc::PLPGSQL_HANDLER.0),
         ] {
             self.accept_language(Language {
                 oid, lanname: name.into(), lanowner: Oid(10), lanispl: (handler != 0).into(),
@@ -808,7 +825,6 @@ fn builtin_procedures() -> impl Iterator<Item = Proc> {
         (3, "heap_tableam_handler", "2281", 269, 12),
         (330, "bthandler", "2281", 325, 12),
         (331, "hashhandler", "2281", 325, 12),
-        (Proc::PLPGSQL_HANDLER.0, "plpgsql_call_handler", "", 2280, 13),
         (Trigger::UNIQUE_RECHECK.0, "unique_key_recheck", "", 2279, 12),
         (1291, "suppress_redundant_updates_trigger", "", 2279, 12),
         (3717, "prsd_start", "2281 23", 2281, 12),
@@ -828,7 +844,7 @@ fn builtin_procedures() -> impl Iterator<Item = Proc> {
         probin: None,
         proallargtypes: None, proargmodes: None, proargnames: None, pronargdefaults: 0, proargdefaults: None, prosqlbody: None, proconfig: None, _body: Vec::new(), pronamespace: PG_CATALOG, prorettype: Oid(result),
         pronargs: args.split_ascii_whitespace().count() as i64, proargtypes: args.into(), provariadic: Oid::INVALID,
-        proisstrict: (Oid(id) != Proc::PLPGSQL_HANDLER).into(), proretset: 0,
+        proisstrict: 1, proretset: 0,
         provolatile: if matches!(result, 269 | 325 | 2280) || Oid(id) == Trigger::UNIQUE_RECHECK { Volatility::Volatile } else { Volatility::Immutable },
         prokind: ProcedureKind::Function,
     }))

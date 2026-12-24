@@ -60,6 +60,9 @@ impl CatalogEdit<'_> {
         use sql_types::postgres::acl::Privileges;
         let read = self.writer().read;
         let row = read.require::<Language>(oid)?;
+        if row.lanispl != 0 {
+            self.lock_record(&row, catalog_storage::ObjectLockKind::SchemaMember, ObjectLockMode::AccessShare)?;
+        }
         if !self.superuser()? && (row.lanpltrusted == 0
             || !read.has_acl(&row, self.actor, Privileges::USAGE, Privileges::default())?)
         {
@@ -276,6 +279,9 @@ impl CatalogEdit<'_> {
             ObjectAddress::namespace(ns.oid),
             DependencyKind::Normal,
         )?;
+        if row.procedural() {
+            w.record_dependency(ObjectAddress::procedure(oid), ObjectAddress::whole(Language::DEF.oid, language), DependencyKind::Normal)?;
+        }
         Ok((oid, indexes))
     }
 
@@ -315,6 +321,7 @@ impl CatalogEdit<'_> {
         if !w.read.role_privilege(self.actor, old.proowner, "USAGE")? {
             return Err(Error::NotOwner("function", old.proname));
         }
+        if old.language_entry() { return Err(Error::DependentObjects); }
         let mut next = old.clone();
         match change {
             FunctionChange::CommentFunction(text) => {
@@ -373,7 +380,7 @@ impl CatalogEdit<'_> {
                 if value.is_some() {
                     if !old.user_defined() || old.prokind != sql_types::postgres::routines::ProcedureKind::Function
                         || old.prorettype == Oid::TRIGGER || old.prosqlbody.is_some()
-                        || (old.prolang != Proc::PLPGSQL && (old.prolang != Proc::SQL
+                        || (!old.procedural() && (old.prolang != Proc::SQL
                             || old.proretset != 0 || old.provolatile != Volatility::Volatile))
                     {
                         return Err(Error::UnsupportedConstraint);

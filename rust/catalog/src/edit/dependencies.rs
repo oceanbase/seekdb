@@ -493,6 +493,10 @@ impl CatalogEdit<'_> {
                 self.lock_record(&writer.read.require::<ForeignServer>(address.object_id)?,
                     catalog_storage::ObjectLockKind::SchemaMember, catalog_storage::ObjectLockMode::AccessExclusive)?;
             }
+            if address.class_id == Language::DEF.oid {
+                self.lock_record(&writer.read.require::<Language>(address.object_id)?,
+                    catalog_storage::ObjectLockKind::SchemaMember, catalog_storage::ObjectLockMode::AccessExclusive)?;
+            }
             if address.class_id == Extension::DEF.oid && !roots.contains_key(address) {
                 self.lock_extension(&writer.read.require::<Extension>(address.object_id)?)?;
             }
@@ -1362,6 +1366,11 @@ impl Writer<'_> {
             }
             id if id == ForeignServer::DEF.oid => self.change_owned(Some(&self.read.require::<ForeignServer>(oid)?), None)?,
             id if id == ForeignDataWrapper::DEF.oid => self.change_owned(Some(&self.read.require::<ForeignDataWrapper>(oid)?), None)?,
+            id if id == Language::DEF.oid => {
+                let language = self.read.require::<Language>(oid)?;
+                self.remove_acl(&language)?;
+                self.remove(&language)?;
+            }
             id if id == Extension::DEF.oid => self.change_owned(Some(&self.read.require::<Extension>(oid)?), None)?,
             id if id == Publication::DEF.oid => self.change_owned(Some(&self.read.require::<Publication>(oid)?), None)?,
             id if id == PublicationRelation::DEF.oid => self.remove(&self.read.require::<PublicationRelation>(oid)?)?,

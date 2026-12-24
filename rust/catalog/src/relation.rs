@@ -406,7 +406,7 @@ pub struct TriggerDefinition<'a> {
 
 pub enum TriggerProgram {
     SuppressRedundantUpdates,
-    Block(String),
+    Block(Oid, String),
     Native { library: String, symbol: String },
 }
 

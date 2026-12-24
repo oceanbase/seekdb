@@ -14,6 +14,8 @@
 
 use super::{DependencyKind, ObjectAddress, TemporaryNamespace, temporary_schema};
 mod dependencies;
+mod language;
+pub use language::LanguagePackage;
 mod namespace;
 use super::records::*;
 use super::storage::*;

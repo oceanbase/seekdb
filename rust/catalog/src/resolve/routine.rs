@@ -48,15 +48,14 @@ impl Proc {
     pub(crate) const WASM: Oid = Oid(15991);
     pub(crate) const C: Oid = Oid(13);
     pub(crate) const SQL: Oid = Oid(14);
-    pub(crate) const PLPGSQL: Oid = sql_types::postgres::routines::PLPGSQL_LANGUAGE;
-    pub(crate) const PLPGSQL_HANDLER: Oid = Oid(13808);
+
 
     /// SQL procedures can discard a SELECT result. A PL/pgSQL procedure
     /// stores its complete block without an output signature.
     pub(crate) fn valid_procedure_body(language: Oid, body: &query::FunctionBody) -> bool {
         match language {
             Self::SQL => body.sql_type().is_some(),
-            Self::PLPGSQL => matches!(body,
+            oid if oid >= Oid(crate::FIRST) => matches!(body,
                 query::FunctionBody::Block { result: Oid::VOID, outputs, bindings }
                     if outputs.is_empty() && bindings.is_empty()),
             _ => false,
@@ -64,7 +63,7 @@ impl Proc {
     }
 
     pub(crate) fn user_defined(&self) -> bool {
-        matches!(self.prolang, Self::SQL | Self::PLPGSQL)
+        self.prolang == Self::SQL || self.procedural()
             || (matches!(self.prolang, Oid(12) | Self::C | Self::WASM) && self.oid >= Oid(crate::FIRST))
     }
 
@@ -78,7 +77,7 @@ impl Proc {
             return Err(Error::WrongObjectType);
         }
         match (self.prolang, &self.probin) {
-            (Self::PLPGSQL, None) => Ok(crate::TriggerProgram::Block(self.prosrc.clone())),
+            (oid, None) if self.procedural() => Ok(crate::TriggerProgram::Block(oid, self.prosrc.clone())),
             (Self::C, Some(library)) if !library.is_empty() && !self.prosrc.is_empty()
                 && !library.contains('\0') && !self.prosrc.contains('\0') => {
                 Ok(crate::TriggerProgram::Native { library: library.clone(), symbol: self.prosrc.clone() })
@@ -160,9 +159,9 @@ impl Resolver<'_, '_> {
         Ok(def)
     }
 
-    pub fn plpgsql_source(self, oid: Oid) -> Result<String> {
+    pub fn procedural_source(self, oid: Oid) -> Result<String> {
         let row = self.reader.require::<Proc>(oid)?;
-        if row.prolang != Proc::PLPGSQL { return Err(Error::InvalidCatalog); }
+        if !row.procedural() { return Err(Error::InvalidCatalog); }
         Ok(row.prosrc)
     }
 
@@ -287,7 +286,7 @@ impl Resolver<'_, '_> {
             }
         }
         if matches!(&body, query::FunctionBody::Block { .. })
-            && (p.prolang != Proc::PLPGSQL || !body.valid_pl_outputs(&args, p.proretset != 0) || !notices.is_empty())
+            && (!p.procedural() || !body.valid_pl_outputs(&args, p.proretset != 0) || !notices.is_empty())
         {
             return Err(Error::InvalidCatalog);
         }
@@ -353,7 +352,7 @@ impl Resolver<'_, '_> {
         Ok((Arc::new(SqlFunction {
             result_fields,
             variadic: p.provariadic,
-            language: if p.prolang == Proc::PLPGSQL {
+            language: if p.procedural() {
                 RoutineLanguage::Procedural(p.prolang)
             } else {
                 RoutineLanguage::Sql
@@ -383,6 +382,10 @@ impl Resolver<'_, '_> {
                 .lookup::<Proc>(Proc::SIGNATURE_INDEX, &procedure_key(name, args, ns))?
                 .map(|p| p.oid))
         })
+    }
+
+    pub fn language_package(self, oid: Oid) -> Result<crate::LanguagePackage> {
+        self.reader.language_package(&self.reader.require::<Language>(oid)?)
     }
 
     pub fn language_oid(self, name: &str) -> Result<Option<Oid>> {
@@ -444,6 +447,7 @@ impl Resolver<'_, '_> {
     }
 
     pub(super) fn candidate(self, p: Proc) -> Result<Candidate> {
+        if p.language_entry() { return Err(Error::WrongObjectType); }
         if p.user_defined() {
             if p.prorettype == Oid::TRIGGER || p.prokind == ProcedureKind::Procedure {
                 return Err(Error::WrongObjectType);
@@ -463,7 +467,7 @@ impl Resolver<'_, '_> {
         } else {
             // Internal callback signatures are resolvable by catalog DDL but
             // cannot be called by SQL expressions.
-            if p.oid == Proc::PLPGSQL_HANDLER || p.proargtypes.split_ascii_whitespace().any(|arg| arg == "2281") {
+            if p.proargtypes.split_ascii_whitespace().any(|arg| arg == "2281") {
                 return Err(Error::WrongObjectType);
             }
             Ok(Candidate::Builtin(self.validate_procedure(p)?))

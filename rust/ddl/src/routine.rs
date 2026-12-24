@@ -65,6 +65,10 @@ impl<S: catalog_storage::SchemaChange> Ddl<'_, S> {
             .map(|(oid, _)| oid)))
     }
 
+    pub fn install_language(&self, package: &catalog::LanguagePackage) -> error::Result<bool> {
+        self.execute(|catalog| Ok(catalog.install_language(package)?))
+    }
+
     pub fn install_extension(
         &self,
         module: &catalog::NativeExtension,

@@ -204,6 +204,11 @@ impl Reader<'_> {
                 }
                 let id = edge.dependent.object_id;
                 match (members, edge.dependent.class_id) {
+                    (None, ty) if ty == Language::DEF.oid => {
+                        if self.require::<Language>(id)?.lanname != row.extname {
+                            return Err(Error::InvalidCatalog);
+                        }
+                    }
                     (None | Some(Members::Functions(_)), ty) if ty == Proc::DEF.oid => {
                         if !self.require::<Proc>(id)?.user_defined() {
                             return Err(Error::InvalidCatalog);

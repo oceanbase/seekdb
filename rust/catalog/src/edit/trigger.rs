@@ -61,7 +61,7 @@ impl CatalogEdit<'_> {
     ) -> Result<(), Error> {
         check_name(name.table)?;
         let (prolang, prosrc, probin) = match program {
-            crate::TriggerProgram::Block(source) => (Proc::PLPGSQL, source, None),
+            crate::TriggerProgram::Block(oid, source) => (oid, source, None),
             crate::TriggerProgram::Native { library, symbol } => {
                 if !self.superuser()? {
                     return Err(Error::PermissionDenied("language c"));
@@ -72,7 +72,7 @@ impl CatalogEdit<'_> {
         };
         let w = self.writer();
         let ns = self.creation_namespace(w.read, name.schema)?;
-        self.require_language(Proc::PLPGSQL)?;
+        self.require_language(prolang)?;
         let key = procedure_key(name.table, "", ns.oid);
         let previous = w.read.lookup::<Proc>(Oid(2691), &key)?;
         let oid = if let Some(old) = &previous {
@@ -111,9 +111,13 @@ impl CatalogEdit<'_> {
             }
             row.proowner = old.proowner;
             row.proacl = old.proacl.clone();
+            if old.prolang != prolang { return Err(Error::UnsupportedConstraint); }
             return w.change(Some(&old), Some(&row));
         }
         w.insert_with_defaults(&row, ns.oid)?;
+        if row.procedural() {
+            w.record_dependency(ObjectAddress::procedure(oid), ObjectAddress::whole(Language::DEF.oid, prolang), DependencyKind::Normal)?;
+        }
         w.record_dependency(
             ObjectAddress::procedure(oid),
             ObjectAddress::namespace(ns.oid),

@@ -80,13 +80,17 @@ impl CatalogEdit<'_> {
 
 impl ClusterEdit<'_> {
     pub fn stage_create_database(&self, actor: Oid, name: &str) -> Result<(), Error> {
+        self.create_database_with_language(actor, name, None)
+    }
+
+    pub fn create_database_with_language(&self, actor: Oid, name: &str, package: Option<&crate::LanguagePackage>) -> Result<(), Error> {
         let w = self.shared();
         // CREATEDB belongs to the effective role and is never inherited.
         w.read.check_createdb(actor, "create database")?;
         if self.catalog.database_exists(self.snapshot, name)? {
             return Err(Error::DatabaseExists);
         }
-        w.create_database(DatabaseId(w.oid()?.0), name, actor)
+        w.create_database(DatabaseId(w.oid()?.0), name, actor, package)
     }
 
     pub fn prepare_drop_database(&self, name: &str) -> Result<DatabaseDrop, Error> {

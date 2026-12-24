@@ -258,6 +258,10 @@ impl<S: catalog_storage::SchemaChange> Ddl<'_, S> {
         self.execute_with_role_dependencies(|edit| Ok(edit.change_database_owner(name, owner)?))
     }
 
+    pub fn create_database_with_language(&self, name: &str, package: Option<&catalog::LanguagePackage>) -> error::Result<()> {
+        self.execute_cluster(|catalog| Ok(catalog.create_database_with_language(self.actor, name, package)?))
+    }
+
     pub fn create_database(&self, name: &str) -> error::Result<()> {
         self.execute_cluster(|catalog| Ok(catalog.stage_create_database(self.actor, name)?))
     }

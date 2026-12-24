@@ -159,9 +159,6 @@ pub enum RoutineLanguage {
     Procedural(Oid),
 }
 
-/// Stable pg_language OID shared by the bootstrap catalog and the handler.
-pub const PLPGSQL_LANGUAGE: Oid = Oid(14534);
-
 impl RoutineLanguage {
     pub fn is_procedural(self) -> bool {
         matches!(self, Self::Procedural(_))
