@@ -303,7 +303,7 @@ pub struct Session {
     backend_activity: Option<Arc<crate::system_view::BackendActivity>>,
     config: Arc<dyn Configuration>,
     active: Option<Transaction>,
-    pub(crate) commands: RefCell<crate::rows::commands::HeapCommands>,
+    pub(crate) temporary_locators: RefCell<std::collections::BTreeMap<engine::TabletId, u64>>,
     deferred: crate::rows::DeferredChecks,
     sequences: std::cell::RefCell<catalog::SequenceSession>,
     large_objects: RefCell<functions::Descriptors>,
@@ -410,7 +410,7 @@ impl Session {
             backend_activity: Default::default(),
             config,
             active: None,
-            commands: Default::default(),
+            temporary_locators: Default::default(),
             deferred: Default::default(),
             sequences: Default::default(),
             large_objects: Default::default(),
@@ -581,7 +581,6 @@ impl Session {
             if let Some(name) = self.settings.last_savepoint() {
                 if self.instance.engine().rollback_to_named(tx, name).is_ok() {
                     self.activity.cursors.get_mut().rollback_to(name);
-                    self.commands.get_mut().rollback_to(name);
                     self.portals.restore(name, true);
                     self.deferred.rollback_to(name, &self.activity.constraints);
                     self.settings.restore_savepoint();
@@ -890,7 +889,6 @@ impl Session {
             statement,
             prepared: Some(&self.statements),
             cursors: Some(crate::session::cursor::View { sql: &self.activity.cursors, procedural: &self.portals }),
-            commands: Some(&self.commands),
             settings: Some((self.config.as_ref(), self.execution_settings())),
             path: self.search_path(),
             statement_settings: None,
@@ -1242,7 +1240,7 @@ impl Session {
                 }
                 self.point_reads = PointReads::default();
                 *self.sequences.get_mut() = Default::default();
-                *self.commands.get_mut() = Default::default();
+                self.temporary_locators.get_mut().clear();
                 Ok(Reply::DiscardAll(std::mem::take(&mut self.statements).into_keys().collect()))
             }
             Statement::Session(SessionCommand::DiscardSequences) => {
@@ -1463,7 +1461,6 @@ impl Session {
                 statement: None,
                 prepared: Some(&self.statements),
                 cursors: Some(crate::session::cursor::View { sql: &self.activity.cursors, procedural: &self.portals }),
-                commands: Some(&self.commands),
                 settings: Some((self.config.as_ref(), &self.settings)),
                 path: catalog::SearchPath::new(self.settings.search_path(), self.settings.current_user())
                     .with_temporary(self.temporary.get()),
@@ -1532,7 +1529,6 @@ impl Session {
                 statement: None,
                 prepared: Some(&self.statements),
                 cursors: Some(crate::session::cursor::View { sql: &self.activity.cursors, procedural: &self.portals }),
-                commands: Some(&self.commands),
                 settings: Some((self.config.as_ref(), &self.settings)),
                 path: catalog::SearchPath::new(self.settings.search_path(), self.settings.current_user())
                     .with_temporary(self.temporary.get()),
@@ -1911,12 +1907,10 @@ impl Session {
                     self.portals.savepoint(name);
                 self.deferred.savepoint(name, &self.activity.constraints);
                     self.activity.cursors.get_mut().savepoint(name);
-                    self.commands.get_mut().savepoint(name);
                     self.settings.savepoint(name);
                 }
                 SavepointCommand::Rollback(name) => {
                     self.activity.cursors.get_mut().rollback_to(name);
-                    self.commands.get_mut().rollback_to(name);
                     self.portals.restore(name, true);
                     self.deferred.rollback_to(name, &self.activity.constraints);
                     self.settings.rollback_to(name);
@@ -1929,7 +1923,6 @@ impl Session {
                     self.portals.restore(name, false);
                 self.deferred.release(name, &self.activity.constraints);
                     self.activity.cursors.get_mut().release(name);
-                    self.commands.get_mut().release(name);
                     self.settings.release(name);
                 }
             }
@@ -1979,7 +1972,6 @@ impl Session {
             self.activity.constraints = Default::default();
             let committed = result.is_ok() && !matches!(command, TransactionCommand::Rollback);
             self.activity.cursors.get_mut().end_transaction(committed);
-            self.commands.get_mut().finish(committed);
             self.settings.finish(committed);
             if let Err(error) = result {
                 let _ = self.instance.engine.abort(&tx);

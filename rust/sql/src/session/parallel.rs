@@ -173,7 +173,6 @@ impl Session {
             statement: None,
             prepared: Some(&self.statements),
             cursors: Some(crate::session::cursor::View { sql: &self.activity.cursors, procedural: &self.portals }),
-            commands: Some(&self.commands),
             statement_settings: None,
             common: &[],
             transition_tables: &[],

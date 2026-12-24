@@ -40,7 +40,6 @@ impl Session {
             path: self.path_for(effective),
             prepared: Some(&self.statements),
             cursors: Some(crate::session::cursor::View { sql: &self.activity.cursors, procedural: &self.portals }),
-            commands: Some(&self.commands),
             settings: Some((self.config.as_ref(), effective)),
             statement_settings: None,
             bindings: Default::default(),
