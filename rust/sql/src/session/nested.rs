@@ -214,7 +214,7 @@ impl<'a> NestedSql<'a> {
             | CreateView { .. }
             | AlterTable { .. }
             | TruncateTable { .. }
-            | DropRelations { .. }
+            | DropRelations(_)
             | CreateSequence { .. }
             | AlterSequence { .. }
             | Trigger(_)

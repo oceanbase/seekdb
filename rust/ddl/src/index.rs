@@ -213,50 +213,6 @@ impl<S: catalog_storage::SchemaChange> Ddl<'_, S> {
         self.retire(&[old])
     }
 
-    pub fn drop_indexes(
-        &self,
-        mut names: Vec<TableName<'_>>,
-        concurrently: bool,
-        if_exists: bool,
-        behavior: DropBehavior,
-    ) -> error::Result<()> {
-        if concurrently && (names.len() > 1 || matches!(behavior, DropBehavior::Cascade)) {
-            return Err(catalog::Error::UnsupportedConstraint.into());
-        }
-        names.sort_unstable_by_key(|n| (n.schema, n.table));
-        names.dedup_by_key(|n| (n.schema, n.table));
-        self.execute(|catalog| {
-            let mut owners = BTreeSet::new();
-            let mut roots = Vec::new();
-            for name in names {
-                let (owner, address) = match catalog.index_for_drop(name) {
-                    Err(catalog::Error::IndexNotFound | catalog::Error::SchemaNotFound)
-                        if if_exists =>
-                    {
-                        continue
-                    }
-                    result => result?,
-                };
-                if concurrently && catalog.concurrent_index_drop(address)? {
-                    let edit = catalog.lock_concurrent_index_drop(
-                        TableName { schema: name.schema, table: &owner }, address,
-                    )?;
-                    return self.remove_indexes(catalog, vec![edit], &[address], behavior);
-                }
-                owners.insert((name.schema, owner));
-                roots.push(address);
-            }
-            let mut edits = Vec::new();
-            for (schema, table) in owners {
-                let owner = TableName { schema, table: &table };
-                if catalog.lock_partition_tree(owner)?.is_none() {
-                    edits.push(catalog.lock_index_owner(owner, catalog_storage::ObjectLockMode::AccessExclusive)?);
-                }
-            }
-            self.remove_indexes(catalog, edits, &roots, behavior)
-        })
-    }
-
     pub fn choose_index_name(&self, name: TableName<'_>, fields: &[&str], exclusion: bool) -> error::Result<String> {
         self.with_catalog(|catalog| Ok(catalog.choose_index_name(name, fields, exclusion)?))
     }
@@ -461,34 +417,14 @@ impl<S: catalog_storage::SchemaChange> Ddl<'_, S> {
         })
     }
 
-    pub fn drop_index<'n>(
-        &self,
-        name: impl Into<TableName<'n>>,
-        index: &[u8],
-    ) -> error::Result<()> {
-        self.execute(|catalog| {
-            let name = name.into();
-            let index = std::str::from_utf8(index).map_err(|_| catalog::Error::IndexNotFound)?;
-            let (owner, address) = catalog.index_owner(TableName {
-                table: index,
-                ..name
-            })?;
-            if owner != name.table {
-                return Err(catalog::Error::IndexNotFound.into());
-            }
-            let edit = catalog.table(name)?;
-            self.remove_indexes(catalog, vec![edit], &[address], DropBehavior::Restrict)
-        })
-    }
-
     pub(super) fn remove_indexes(
         &self,
-        catalog: CatalogEdit<'_>,
+        catalog: &CatalogEdit<'_>,
         mut edits: Vec<TableEdit>,
         roots: &[ObjectAddress],
         behavior: DropBehavior,
     ) -> error::Result<()> {
-        self.delete_objects(&catalog, roots, behavior, &mut edits)?;
+        self.delete_objects(catalog, roots, behavior, &mut edits)?;
         for edit in &mut edits {
             edit.advance_revision()?;
             let table = edit.table();

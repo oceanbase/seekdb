@@ -12,7 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use super::{Ddl, DropBehavior};
+use super::Ddl;
 use catalog::{Oid, TableName};
 use catalog_types::column_history::SequenceOptions;
 
@@ -63,17 +63,5 @@ impl<S: catalog_storage::SchemaChange> Ddl<'_, S> {
             return Ok(());
         }
         self.with_catalog(|catalog| Ok(catalog.own_sequences(name, owners)?))
-    }
-
-    pub fn drop_sequences(
-        &self,
-        names: Vec<TableName<'_>>,
-        if_exists: bool,
-        behavior: DropBehavior,
-        path: catalog::SearchPath<'_>,
-    ) -> error::Result<Vec<String>> {
-        self.drop_relations(names, if_exists, behavior, path, |catalog, name| {
-            catalog.lock_sequence_for_drop(name)
-        })
     }
 }

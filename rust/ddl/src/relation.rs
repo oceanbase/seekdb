@@ -212,46 +212,6 @@ impl<S: catalog_storage::SchemaChange> Ddl<'_, S> {
         self.with_catalog(|catalog| Ok(catalog.stage_identity_sequences(name, schema)?))
     }
 
-    pub fn drop_table<'n>(&self, name: impl Into<TableName<'n>>) -> error::Result<()> {
-        self.drop_tables(vec![name.into()], false, catalog::DropBehavior::Restrict, catalog::SearchPath::new(&[], "")).map(drop)
-    }
-
-    pub fn drop_tables(
-        &self,
-        mut names: Vec<TableName<'_>>,
-        if_exists: bool,
-        behavior: catalog::DropBehavior,
-        path: catalog::SearchPath<'_>,
-    ) -> error::Result<Vec<String>> {
-        names.sort_unstable_by_key(|name| (name.schema, name.table));
-        names.dedup_by_key(|name| (name.schema, name.table));
-        self.execute(|catalog| {
-            let mut roots = Vec::new();
-            let mut locked = Vec::new();
-            for name in names {
-                if let Some(root) = catalog.lock_partition_tree(name)? {
-                    self.check_relation_use(root, name.table, "DROP TABLE")?;
-                    roots.push(catalog::ObjectAddress::relation(root));
-                    continue;
-                }
-                match catalog.table(name) {
-                    Err(catalog::Error::TableNotFound | catalog::Error::SchemaNotFound)
-                        if if_exists =>
-                    {
-                        continue
-                    }
-                    result => {
-                        let edit = result?;
-                        self.check_relation_use(edit.table().oid, name.table, "DROP TABLE")?;
-                        roots.push(catalog::ObjectAddress::relation(edit.table().oid));
-                        locked.push(edit);
-                    }
-                }
-            }
-            self.delete_with_notices(&catalog, &roots, behavior, &mut locked, path)
-        })
-    }
-
     pub fn rename_table(&self, from: TableName<'_>, to: TableName<'_>) -> error::Result<()> {
         self.execute(|catalog| {
             catalog

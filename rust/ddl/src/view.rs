@@ -13,7 +13,7 @@
 // limitations under the License.
 
 //! Views have no storage roots to allocate or retire.
-use super::{Ddl, DropBehavior};
+use super::Ddl;
 use catalog::TableName;
 
 impl<S: catalog_storage::SchemaChange> Ddl<'_, S> {
@@ -91,26 +91,6 @@ impl<S: catalog_storage::SchemaChange> Ddl<'_, S> {
             let target = edit.table().clone();
             catalog.stage_refresh(edit, data)?;
             Ok((owner, definition, target, populated))
-        })
-    }
-
-    pub fn drop_materialized_views(
-        &self, names: Vec<TableName<'_>>, if_exists: bool, behavior: DropBehavior, path: catalog::SearchPath<'_>,
-    ) -> error::Result<Vec<String>> {
-        self.drop_relations(names, if_exists, behavior, path, |catalog, name| {
-            catalog.lock_materialized_view_for_drop(name)
-        })
-    }
-
-    pub fn drop_views(
-        &self,
-        names: Vec<TableName<'_>>,
-        if_exists: bool,
-        behavior: DropBehavior,
-        path: catalog::SearchPath<'_>,
-    ) -> error::Result<Vec<String>> {
-        self.drop_relations(names, if_exists, behavior, path, |catalog, name| {
-            catalog.lock_view_for_drop(name)
         })
     }
 }

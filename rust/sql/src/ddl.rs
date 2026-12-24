@@ -49,14 +49,6 @@ pub(crate) enum TypeNameChange<'a> {
     SetSchema(&'a str),
 }
 
-pub(crate) enum DropKind {
-    Sequence,
-    View,
-    MaterializedView,
-    Table,
-    Index,
-}
-
 pub(crate) enum DdlStatement<'sql> {
     Policy(parser::TableNameSyntax<'sql>, parser::PolicyAction<'sql>, &'sql [u8]),
     Privileges(parser::RelationPrivileges<'sql>),
@@ -180,13 +172,7 @@ pub(crate) enum DdlStatement<'sql> {
         table: TableReference<'sql>,
         actions: alter::AlterTable<'sql>,
     },
-    DropRelations {
-        concurrently: bool,
-        kind: DropKind,
-        behavior: DropBehavior,
-        relations: Vec<TableReference<'sql>>,
-        if_exists: bool,
-    },
+    DropRelations(::ddl::DropRelations<'sql>),
     CreateExtension { name: &'sql str, schema: Option<&'sql str>, if_absent: bool },
     DropExtension { name: &'sql str, if_exists: bool, behavior: DropBehavior },
     CreateIndex(CreateIndex<'sql>),
@@ -266,6 +252,9 @@ pub(crate) fn prepare_ddl<'a>(
         };
         *explain = Some(options);
         return Ok(command);
+    }
+    if let Some(command) = ::ddl::DropRelations::parse(node)? {
+        return Ok(Some(DdlStatement::DropRelations(command)));
     }
     let ddl = match node.kind() {
         NodeKind::PgCreateStatistics | NodeKind::PgDropStatistics
@@ -706,43 +695,6 @@ pub(crate) fn prepare_ddl<'a>(
                 targets: target_names(names),
                 domain: node.kind() == NodeKind::DropDomain,
                 behavior: drop_behavior(node),
-                if_exists,
-            }
-        }
-        NodeKind::DropView | NodeKind::DropMaterializedView | NodeKind::DropTable | NodeKind::DropNamedIndex | NodeKind::DropSequence => {
-            let (kind, relations, if_exists) = if matches!(node.kind(), NodeKind::DropNamedIndex | NodeKind::DropSequence) {
-                let (names, optional) = node.drop_targets().ok_or_else(sql_error::unsupported)?;
-                let kind = if node.kind() == NodeKind::DropSequence { DropKind::Sequence } else { DropKind::Index };
-                (kind, names, optional)
-            } else {
-                let Some(TableMutationSyntax::Drop {
-                    relations,
-                    view,
-                    if_exists,
-                }) = node.table_mutation()
-                else {
-                    return Err(sql_error::unsupported());
-                };
-                (
-                    if node.kind() == NodeKind::DropMaterializedView {
-                        DropKind::MaterializedView
-                    } else if view {
-                        DropKind::View
-                    } else if node.drop_foreign_table() {
-                        return Err(sql_error::unsupported());
-                    } else {
-                        DropKind::Table
-                    },
-                    relations,
-                    if_exists,
-                )
-            };
-            let relations = target_names(relations);
-            DdlStatement::DropRelations {
-                concurrently: node.drop_index_concurrently(),
-                kind,
-                behavior: drop_behavior(node),
-                relations,
                 if_exists,
             }
         }

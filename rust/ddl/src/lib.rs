@@ -28,6 +28,8 @@ mod foreign_key;
 mod statistics;
 mod like;
 mod deletion;
+mod drop_relation;
+pub use drop_relation::DropRelations;
 mod domain;
 mod routine;
 mod cast;

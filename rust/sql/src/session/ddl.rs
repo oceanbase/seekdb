@@ -234,10 +234,8 @@ impl Session {
             command,
             DdlStatement::CreateDatabase { .. } | DdlStatement::DropDatabase { .. }
         );
-        if self.active.is_some() && matches!(&command, DdlStatement::DropRelations { concurrently: true, .. }) {
-            return Err(sql_error::Diagnostic::error(
-                sql_error::SqlState::ACTIVE_SQL_TRANSACTION, "DROP INDEX CONCURRENTLY cannot run inside a transaction block",
-            ).into());
+        if let DdlStatement::DropRelations(drop) = &command {
+            drop.check_transaction_block(self.active.is_some())?;
         }
         if self.active.is_some() && matches!(&command, DdlStatement::CreateIndex(index) if index.concurrently) {
             return Err(sql_error::Diagnostic::error(
@@ -397,7 +395,7 @@ impl Session {
         }
         if !drop.is_empty() {
             let names = drop.iter().map(|s| table(s.as_str())).collect();
-            self.ddl_context(tx)?.drop_tables(names, false, catalog::DropBehavior::Cascade, self.search_path())?;
+            self.ddl_context(tx)?.drop_tables(names, catalog::DropBehavior::Cascade)?;
         }
         Ok(keep)
     }
@@ -471,7 +469,7 @@ impl Session {
             return Err(match command {
                 CreateAs { .. } => crate::diagnostic::read_only("CREATE TABLE AS"),
                 CreateTable(_) | CreatePartition { .. } => crate::diagnostic::read_only("CREATE TABLE"),
-                DropRelations { kind: crate::ddl::DropKind::Table, .. } => crate::diagnostic::read_only("DROP TABLE"),
+                DropRelations(drop) => drop.read_only_tag().map_or_else(|| TxFailure::ReadOnly.into(), crate::diagnostic::read_only),
                 _ => TxFailure::ReadOnly.into(),
             });
         }
@@ -1361,69 +1359,12 @@ impl Session {
                 let build = self.create_index(ddl, index, kind, notices)?;
                 return Ok((super::Reply::Command("CREATE INDEX", None), build));
             }
-            DropRelations {
-                concurrently,
-                relations,
-                kind,
-                if_exists,
-                behavior,
-            } => {
-                use crate::ddl::DropKind;
-                if concurrently {
-                    if relations.len() != 1 {
-                        return Err(sql_error::Diagnostic::error(sql_error::SqlState::FEATURE_NOT_SUPPORTED,
-                            "DROP INDEX CONCURRENTLY does not support dropping multiple objects").into());
-                    }
-                    if matches!(behavior, ::ddl::DropBehavior::Cascade) {
-                        return Err(sql_error::Diagnostic::error(sql_error::SqlState::FEATURE_NOT_SUPPORTED,
-                            "DROP INDEX CONCURRENTLY does not support CASCADE").into());
-                    }
-                }
-                let snapshot = self.instance.engine().catalog_snapshot(tx)?;
-                let resolver = self.instance.catalog()?.resolver(&snapshot).with_search_path(self.search_path());
-                let mut names = Vec::with_capacity(relations.len());
-                for relation in relations {
-                    let name = table_name(relation)?;
-                    if let Some(resolved) = resolver.relation(name)? {
-                        names.push(resolved.name());
-                        continue;
-                    }
-                    use sql_error::SqlState;
-                    let (object, label, state) = if !name.schema.is_empty() && resolver.namespace_oid(name.schema)?.is_none() {
-                        ("schema", name.schema, SqlState::INVALID_SCHEMA_NAME)
-                    } else {
-                        match kind {
-                            DropKind::Table => ("table", name.table, SqlState::UNDEFINED_TABLE),
-                            DropKind::MaterializedView => ("materialized view", name.table, SqlState::UNDEFINED_TABLE),
-                            DropKind::View => ("view", name.table, SqlState::UNDEFINED_TABLE),
-                            DropKind::Index => ("index", name.table, SqlState::UNDEFINED_OBJECT),
-                            DropKind::Sequence => ("sequence", name.table, SqlState::UNDEFINED_TABLE),
-                        }
-                    };
-                    missing_object(object, label, state, if_exists, notices)?;
-                }
-                match kind {
-                    DropKind::Sequence => {
-                        report_dropped(ddl.drop_sequences(names, if_exists, behavior, self.search_path())?, notices);
-                        "DROP SEQUENCE"
-                    }
-                    DropKind::MaterializedView => {
-                        report_dropped(ddl.drop_materialized_views(names, if_exists, behavior, self.search_path())?, notices);
-                        "DROP MATERIALIZED VIEW"
-                    }
-                    DropKind::View => {
-                        report_dropped(ddl.drop_views(names, if_exists, behavior, self.search_path())?, notices);
-                        "DROP VIEW"
-                    }
-                    DropKind::Table => {
-                        report_dropped(ddl.drop_tables(names, if_exists, behavior, self.search_path())?, notices);
-                        "DROP TABLE"
-                    }
-                    DropKind::Index => {
-                        ddl.drop_indexes(names, concurrently, if_exists, behavior)?;
-                        "DROP INDEX"
-                    }
-                }
+            DropRelations(drop) => {
+                let objects = drop.execute(ddl, |message| {
+                    notices.push((sql_error::SqlState::SUCCESSFUL_COMPLETION, message));
+                })?;
+                report_dropped(objects, notices);
+                drop.tag()
             }
         };
         Ok((super::Reply::Command(tag, None), None))

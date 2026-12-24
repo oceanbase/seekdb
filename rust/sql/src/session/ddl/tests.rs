@@ -913,6 +913,16 @@ fn removing_an_index_fences_old_writes_and_reclaims_its_tablet_after_recovery() 
         let index = table.indexes[0].tablet;
         instance.maintain(pinned.version()).unwrap();
 
+        let drop_index = |sql: &[u8]| {
+            let bounds = crate::StackBounds { low: 0, high: usize::MAX };
+            let parsed = crate::statement::parse_postgres(sql, bounds, Default::default())
+                .unwrap_or_else(|error| panic!("{}", error.description));
+            let crate::statement::Statement::Ddl(crate::DdlStatement::DropRelations(command)) = parsed.classify().unwrap() else {
+                panic!("expected DROP INDEX");
+            };
+            run_ddl(&instance, |ddl| command.execute(&ddl, |_| panic!("unexpected notice")))
+        };
+
         let writer = engine.begin(Isolation::ReadCommitted, false).unwrap();
         let statement = engine.begin_statement(&writer).unwrap();
         test_support::write_statement_batch(
@@ -924,17 +934,17 @@ fn removing_an_index_fences_old_writes_and_reclaims_its_tablet_after_recovery() 
             .unwrap();
         engine.end_statement(&writer, &statement, false).unwrap();
         assert!(matches!(
-            run_ddl(&instance, |ddl| ddl.drop_index("events", b"by_value")),
+            drop_index(b"DROP INDEX public.by_value"),
             Err(ref error) if matches!(engine::transaction_failure(error), Some(TxFailure::Conflict))
         ));
         engine.abort(&writer).unwrap();
 
-        // Internal DDL takes normalized names. Only the lexer folds unquoted SQL.
+        // Quoted identifiers retain their case.
         assert!(matches!(
-            run_ddl(&instance, |ddl| ddl.drop_index("events", b"BY_VALUE")),
-            Err(error) if matches!(error.downcast_ref(), Some(catalog::Error::IndexNotFound))
+            drop_index(br#"DROP INDEX public."BY_VALUE""#),
+            Err(error) if error.downcast_ref::<sql_error::Diagnostic>().is_some_and(|d| d.state == sql_error::SqlState::UNDEFINED_OBJECT)
         ));
-        run_ddl(&instance, |ddl| ddl.drop_index("events", b"by_value")).unwrap();
+        drop_index(b"DROP INDEX public.by_value").unwrap();
         let old_index = instance.read(index, &pinned, None).unwrap();
         assert!(old_index.get_many(&[b"first"]).unwrap()[0].is_some());
         let writer = engine.begin(Isolation::ReadCommitted, false).unwrap();

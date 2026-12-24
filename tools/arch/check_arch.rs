@@ -37,7 +37,7 @@ const CRATES: &[Crate] = &[
     member("wasm_runtime").used_by(&["sql"]),
     member("plpgsql").used_by(&["server"]),
     member("sql_spi").used_and_exposed_by(&["plpgsql", "sql"]).used_by(&["server"]),
-    member("parser").used_by(&["plpgsql", "sql"]).used_and_exposed_by(&["binding"]),
+    member("parser").used_by(&["plpgsql", "sql"]).used_and_exposed_by(&["binding", "ddl"]),
     member("sql").used_by(&["server"])
         .private(&[
             member("sql_session").used_by(&["binding", "scalar", "executor", "codegen", "optimizer", "physical_plan"]).used_and_exposed_by(&["sql_function"]),
@@ -74,7 +74,7 @@ const CRATES: &[Crate] = &[
         .used_by(&["server"])
         .used_and_exposed_by(&["sql", "kv", "local", "engine"]),
     member("sql_error")
-        .used_by(&["plpgsql", "binding", "codegen", "executor", "optimizer", "physical_plan", "server"])
+        .used_by(&["plpgsql", "binding", "codegen", "ddl", "executor", "optimizer", "physical_plan", "server"])
         .used_and_exposed_by(&["sql_spi", "scalar", "sql", "sql_function"]),
     member("catalog_storage")
         .used_by(&["binding", "kv", "sql"])
