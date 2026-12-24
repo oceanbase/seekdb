@@ -306,8 +306,12 @@ pub enum Error {
     ExistingNull { schema: String, table: String, column: String },
     #[error(r#"could not create exclusion constraint "{name}""#)]
     GistBuildConflict {
-        name: String, schema: String, table: String, columns: Vec<String>,
-        first: Vec<String>, second: Vec<String>,
+        name: String,
+        schema: String,
+        table: String,
+        columns: Box<[String]>,
+        first: Box<[String]>,
+        second: Box<[String]>,
     },
     #[error(r#"could not create exclusion constraint "{name}""#)]
     ExclusionBuildConflict { name: String, schema: String, table: String, key: Option<Vec<(String, Option<Oid>, values::ScalarValue)>> },
