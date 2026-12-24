@@ -26,7 +26,7 @@ use wasmtime::{
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut config = Config::new();
-    config.wasm_component_model(true).consume_fuel(true);
+    config.wasm_component_model(true).epoch_interruption(true);
     let engine = Engine::new(&config)?;
     let bytes = std::fs::read(std::env::args_os().nth(1).unwrap())?;
     let now = Instant::now();
@@ -39,8 +39,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     for _ in 0..1001 {
         let start = Instant::now();
         let mut store = Store::new(&engine, ());
-        store.set_fuel(500_000_000)?;
-        store.fuel_async_yield_interval(Some(100_000))?;
+        store.set_epoch_deadline(1);
+        store.epoch_deadline_async_yield_and_update(1);
         let created = Instant::now();
         let mut task = std::pin::pin!(pre.instantiate_async(&mut store));
         loop {

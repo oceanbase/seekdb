@@ -74,14 +74,15 @@ fn nested_calls_share_the_transaction_and_rollback_before_when() {
     assert_eq!(scalar(&mut session, "SELECT count(*) FROM audit_wasm"), 0);
 
     assert_eq!(scalar(&mut session, "SELECT recursive_sum(4)"), 10);
+    query(&mut session, "SET statement_timeout='25ms'").unwrap();
     let trap = query(&mut session, "SELECT trap_parent(9)").unwrap_err();
     let report = crate::into_diagnostic(trap).unwrap();
     assert_eq!(
         report.state,
-        sql_error::SqlState::EXTERNAL_ROUTINE_EXCEPTION,
+        sql_error::SqlState::QUERY_CANCELED,
         "{report:?}"
     );
-    assert!(report.message.contains("fuel"), "{report:?}");
+    query(&mut session, "RESET statement_timeout").unwrap();
     assert_eq!(scalar(&mut session, "SELECT count(*) FROM audit_wasm"), 0);
     query(&mut session, "SET statement_timeout='2ms'").unwrap();
     for _ in 0..10 {

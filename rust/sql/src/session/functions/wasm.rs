@@ -14,13 +14,7 @@
 
 use super::{Calls, Oid, ScalarValue, Session};
 
-fn failure(reason: impl std::fmt::Display) -> error::Error {
-    sql_error::Diagnostic::error(
-        sql_error::SqlState::EXTERNAL_ROUTINE_EXCEPTION,
-        format!("WASM: {reason}"),
-    )
-    .into()
-}
+use wasm_runtime::scalar::failure;
 
 fn read_module(path: &str) -> error::Result<Vec<u8>> {
     let name = path.strip_prefix("$libdir/").ok_or_else(|| {
@@ -33,6 +27,12 @@ fn read_module(path: &str) -> error::Result<Vec<u8>> {
 }
 
 impl Session {
+    fn wasm_check(&self) -> impl Fn() -> error::Result<()> + Send + Sync + use<> {
+        let probe = self.cancellation_probe();
+        let deadlines = self.read_deadlines();
+        move || Ok(deadlines.with_cancellation_probe(&probe).check()?)
+    }
+
     pub(in crate::session) fn bind_wasm(
         &self,
         module: &str,
@@ -46,17 +46,15 @@ impl Session {
             return Err(sql_error::unsupported());
         }
         let bytes = read_module(module)?;
-        self.instance
-            .wasm
-            .bind(
-                Default::default(),
-                module.trim_start_matches("$libdir/"),
-                &bytes,
-                export,
-                args.len(),
-                result == Oid::BOOL,
-            )
-            .map_err(failure)?;
+        self.instance.wasm.bind(
+            Default::default(),
+            module.trim_start_matches("$libdir/"),
+            &bytes,
+            export,
+            args.len(),
+            result == Oid::BOOL,
+            self.wasm_check(),
+        )?;
         Ok(query::FunctionBody::Wasm {
             library: module.to_owned(),
             digest: wasm_runtime::Runtime::digest(&bytes),
@@ -98,26 +96,18 @@ impl Calls<'_> {
                     .session
                     .wasm_budget
                     .call(move |bytes| memory.grow(bytes).is_ok());
-                entry.insert(
-                    self.session
-                        .instance
-                        .wasm
-                        .bind(
-                            budget,
-                            library.trim_start_matches("$libdir/"),
-                            &bytes,
-                            &export,
-                            def.args.len(),
-                            *result == Oid::BOOL,
-                        )
-                        .map_err(failure)?,
-                )
+                entry.insert(self.session.instance.wasm.bind(
+                    budget,
+                    library.trim_start_matches("$libdir/"),
+                    &bytes,
+                    &export,
+                    def.args.len(),
+                    *result == Oid::BOOL,
+                    self.session.wasm_check(),
+                )?)
             }
         };
-        match execution
-            .invoke(args.iter().map(|v| v.as_float().ok().flatten()))
-            .map_err(failure)?
-        {
+        match execution.invoke(args.iter().map(|v| v.as_float().ok().flatten()))? {
             Output::Double(value) => Ok(ScalarValue::double(value)),
             Output::Boolean(value) => Ok(ScalarValue::boolean(value)),
         }

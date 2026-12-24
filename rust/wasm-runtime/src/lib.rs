@@ -19,7 +19,7 @@ pub use budget::{CallBudget, StatementBudget};
 mod component;
 mod engine;
 pub mod language;
-mod scalar;
+pub mod scalar;
 use component::Components;
 use engine::Engines;
 use language::LanguageComponent;

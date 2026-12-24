@@ -86,6 +86,11 @@ def check(binary, package, directory, standard=False):
         print(f"cold install {time.monotonic()-start:.3f}s", flush=True)
         sql("CREATE FUNCTION answer() RETURNS int LANGUAGE plpgsql AS $$ BEGIN RETURN 42; END $$")
         assert sql("SELECT answer()") == "42"
+        # This finite scalar loop used to exhaust the per-call fuel allowance.
+        sql("""CREATE FUNCTION sum_scalar(n int) RETURNS bigint LANGUAGE plpgsql AS $$
+            DECLARE s bigint := 0;
+            BEGIN FOR i IN 1..n LOOP s := s+i; END LOOP; RETURN s; END $$""")
+        assert sql("SELECT sum_scalar(10000)") == "50005000"
         wasm.unlink()
         sql("SELECT answer()", "42704")
         wasm.write_bytes(original + b"x")

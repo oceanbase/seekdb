@@ -1806,27 +1806,29 @@ impl Session {
         &self,
         probe: &'a (dyn Fn(Instant) -> bool + Sync),
     ) -> ExecContext<'a> {
+        self.read_deadlines().with_cancellation_probe(probe)
+    }
+
+    fn read_deadlines(&self) -> ExecContext<'static> {
         if let Some(worker) = &self.worker {
-            let control = match worker.deadline {
+            return match worker.deadline {
                 Some(at) if Some(at) == worker.transaction_deadline => ExecContext::transaction_deadline(at, None),
                 Some(at) => ExecContext::new(at, None),
                 None => ExecContext::default(),
             };
-            return control.with_cancellation_probe(probe);
         }
         let statement = self
             .timeout(variables::Key::StatementTimeout)
             .and_then(|timeout| Instant::now().checked_add(timeout));
         let transaction = self.active.as_ref().map_or(self.implicit_deadline, engine::Transaction::deadline);
-        let control = match (statement, transaction) {
+        match (statement, transaction) {
             (Some(end), Some(transaction)) if transaction <= end => {
                 ExecContext::transaction_deadline(transaction, None)
             }
             (Some(end), _) => ExecContext::new(end, None),
             (None, Some(transaction)) => ExecContext::transaction_deadline(transaction, None),
             (None, None) => ExecContext::default(),
-        };
-        control.with_cancellation_probe(probe)
+        }
     }
 
     pub(super) fn publish_read(

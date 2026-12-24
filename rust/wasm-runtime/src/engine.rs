@@ -48,7 +48,7 @@ impl Engines {
             config
                 .wasm_component_model(true)
                 .max_wasm_stack(512 << 10)
-                .consume_fuel(true);
+                .epoch_interruption(true);
             if unoptimized {
                 config.cranelift_opt_level(wasmtime::OptLevel::None);
             }
@@ -80,7 +80,19 @@ impl Engines {
                 Cache::new(settings).ok()
             });
             config.cache(cache.clone());
-            Ok(Engine::new(&config)?)
+            let engine = Engine::new(&config)?;
+            // Epochs only schedule cancellation checks. No tick count limits execution.
+            let weak = engine.weak();
+            std::thread::Builder::new()
+                .name("wasm-epoch".into())
+                .spawn(move || {
+                    loop {
+                        std::thread::sleep(std::time::Duration::from_millis(10));
+                        let Some(engine) = weak.upgrade() else { break };
+                        engine.increment_epoch();
+                    }
+                })?;
+            Ok(engine)
         })
         .as_ref()
         .map_err(|e| anyhow::anyhow!("{e:#}"))

@@ -91,19 +91,8 @@ impl LanguageComponent {
         let slot = state.slot.clone();
         let mut store = Store::new(&self.engine, state);
         store.limiter(|s| &mut s.limits);
-        crate::budget::Limits::meter(
-            &mut store,
-            |s| &s.limits,
-            if access.receiver.is_some() {
-                20_000_000_000
-            } else {
-                500_000_000
-            },
-        )
-        .map_err(failure)?;
-        store
-            .fuel_async_yield_interval(Some(100_000))
-            .map_err(failure)?;
+        store.set_epoch_deadline(1);
+        store.epoch_deadline_async_yield_and_update(1);
         let task = async {
             let instance = self.pre.instantiate_async(&mut store).await?;
             match entry {

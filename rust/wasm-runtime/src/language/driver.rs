@@ -200,7 +200,7 @@ impl<'a, 't> Driver<'a, 't> {
                 }
                 return Ok(Stop::Return(bytes));
             }
-            // The only Pending states are an import and a bounded fuel yield.
+            // The only Pending states are an import and an epoch yield.
             let request = match std::mem::take(&mut *self.slot.lock().unwrap()) {
                 Slot::Waiting(bytes) => decode::<Request>(&bytes)?,
                 Slot::Idle => continue,

@@ -12,32 +12,21 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! Stores belong to one invocation. Only counters survive across nested calls.
+//! Stores belong to one invocation. Only memory accounting survives across nested calls.
 use std::sync::{
     Arc, OnceLock,
-    atomic::{AtomicU64, AtomicUsize, Ordering::Relaxed},
+    atomic::{AtomicUsize, Ordering::Relaxed},
 };
-use wasmtime::{ResourceLimiter, Store, StoreLimits};
+use wasmtime::{ResourceLimiter, StoreLimits};
 
 const MEMORY: usize = 64 << 20;
-const FUEL: u64 = 20_000_000_000;
 const IMAGE_ALLOWANCE: usize = 2 << 20;
 
 #[derive(Default)]
-pub struct StatementBudget(OnceLock<Arc<Counters>>);
-struct Counters {
-    fuel: AtomicU64,
-    memory: AtomicUsize,
-}
-
+pub struct StatementBudget(OnceLock<Arc<AtomicUsize>>);
 impl StatementBudget {
     pub fn call(&self, reserve: impl FnMut(usize) -> bool + Send + Sync + 'static) -> CallBudget {
-        let shared = self.0.get_or_init(|| {
-            Arc::new(Counters {
-                fuel: AtomicU64::new(FUEL),
-                memory: AtomicUsize::new(0),
-            })
-        });
+        let shared = self.0.get_or_init(Default::default);
         CallBudget {
             shared: shared.clone(),
             reserve: Box::new(reserve),
@@ -46,7 +35,7 @@ impl StatementBudget {
 }
 
 pub struct CallBudget {
-    shared: Arc<Counters>,
+    shared: Arc<AtomicUsize>,
     reserve: Box<dyn FnMut(usize) -> bool + Send + Sync>,
 }
 
@@ -73,38 +62,6 @@ pub(crate) struct Limits {
     held: usize,
     pub denied: bool,
 }
-impl Limits {
-    /// Debit before entering SPI so nested Stores see their parent's consumption.
-    /// Clamp again on return because the nested invocation also consumed fuel.
-    pub fn meter<T: 'static>(
-        store: &mut Store<T>,
-        limits: fn(&T) -> &Self,
-        fuel: u64,
-    ) -> wasmtime::Result<()> {
-        let shared = limits(store.data()).budget.shared.clone();
-        store.set_fuel(fuel)?;
-        let mut assigned = 0u64;
-        store.call_hook(move |mut cx, event| {
-            let left = cx.get_fuel()?;
-            if event.entering_host() {
-                let used = assigned.saturating_sub(left);
-                shared
-                    .fuel
-                    .try_update(Relaxed, Relaxed, |n| n.checked_sub(used))
-                    .map_err(|_| wasmtime::format_err!("statement fuel exhausted"))?;
-                assigned = 0;
-            } else {
-                assigned = left.min(shared.fuel.load(Relaxed));
-                if assigned != left {
-                    cx.set_fuel(assigned)?;
-                }
-            }
-            Ok(())
-        });
-        Ok(())
-    }
-}
-
 impl ResourceLimiter for Limits {
     fn memory_growing(
         &mut self,
@@ -117,7 +74,6 @@ impl ResourceLimiter for Limits {
             && self
                 .budget
                 .shared
-                .memory
                 .try_update(Relaxed, Relaxed, |n| {
                     n.checked_add(delta).filter(|v| *v <= MEMORY)
                 })
@@ -154,7 +110,7 @@ impl ResourceLimiter for Limits {
 }
 impl Drop for Limits {
     fn drop(&mut self) {
-        self.budget.shared.memory.fetch_sub(self.held, Relaxed);
+        self.budget.shared.fetch_sub(self.held, Relaxed);
     }
 }
 
