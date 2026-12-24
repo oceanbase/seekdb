@@ -535,7 +535,7 @@ trait Seed: Copy {
             if function.oid == procedure::PARSE_IDENT {
                 function.proargnames = Some("{str,strict}".into());
             }
-            if let Some(names) = sql_types::postgres::routines::json_path_arguments(function.oid) {
+            if let Some(names) = sql_types::postgres::routines::argument_names(function.oid) {
                 function.proargnames = Some(sql_types::postgres::encode_text_array(
                     names.iter().map(|name| (*name).to_owned()),
                 ));

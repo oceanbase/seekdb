@@ -13,6 +13,7 @@
 // limitations under the License.
 
 mod math;
+mod random;
 mod statistics;
 pub use statistics::NumericAccumulator;
 mod numeric;

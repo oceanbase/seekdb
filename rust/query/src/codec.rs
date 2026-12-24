@@ -483,6 +483,11 @@ fn argument_defaults<C: Catalog>(
 pub fn builtin_default(value: ::sql_types::postgres::routines::ArgumentDefault) -> Expr {
     use ::sql_types::postgres::routines::ArgumentDefault;
     match value {
+        ArgumentDefault::Double(v) => Expr::Literal(Box::new(Literal {
+            bytes: v.as_bytes().into(),
+            return_type: Oid::FLOAT8.sql_type(),
+            form: LiteralForm::Double,
+        })),
         ArgumentDefault::Boolean(v) => Expr::Boolean(v),
         ArgumentDefault::Text(v) => Expr::Literal(Box::new(Literal {
             bytes: v.as_bytes().into(), return_type: Oid::TEXT.sql_type(), form: LiteralForm::Text,

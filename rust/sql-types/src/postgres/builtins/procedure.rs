@@ -329,6 +329,9 @@ macro_rules! builtin_procedures {
             FLOAT8_FROM_JSONB = 2580: float8(JSONB) -> FLOAT8, null Strict, Immutable, Always, scalar(convert);
             JSONB_TYPEOF = 3210: jsonb_typeof(JSONB) -> TEXT, null Strict, Immutable, Propagate, scalar(json_type_of);
             PG_COLUMN_COMPRESSION = 2121: pg_column_compression(ANY) -> TEXT, null Strict, Stable, Always, scalar(column_compression);
+            NUM_NULLS = 438: num_nulls(ANY) -> INT4, variadic ANY, null CalledOnNullInput, Immutable, Always, scalar(count_nulls);
+            NUM_NONNULLS = 440: num_nonnulls(ANY) -> INT4, variadic ANY, null CalledOnNullInput, Immutable, Always, scalar(count_nulls);
+            ERROR_ON_NULL = 6497: error_on_null(ANYELEMENT) -> ANYELEMENT, null CalledOnNullInput, Immutable, Always, scalar(error_on_null);
             PG_COLUMN_SIZE = 1269: pg_column_size(ANY) -> INT4, null Strict, Stable, Propagate, scalar(column_size);
             JSONB_INSERT = 3579: jsonb_insert(JSONB, TEXT_ARRAY, JSONB, BOOL) -> JSONB, null Strict, Immutable, Always, scalar(session), implementation Implementation::Session(SessionFunction::JsonbInsert);
             JSONB_SET_LAX = 5054: jsonb_set_lax(JSONB, TEXT_ARRAY, JSONB, BOOL, TEXT) -> JSONB, null CalledOnNullInput, Immutable, Always, scalar(session), implementation Implementation::Session(SessionFunction::JsonbSetLax);
@@ -670,6 +673,12 @@ macro_rules! builtin_procedures {
             PG_GET_VIEWDEF_TEXT_BOOL = 2505: pg_get_viewdef(TEXT, BOOL) -> TEXT, null Strict, Stable, Always, scalar(view_definition), implementation Implementation::ViewDefinition;
             PG_GET_VIEWDEF_OID_BOOL = 2506: pg_get_viewdef(OID, BOOL) -> TEXT, null Strict, Stable, Always, scalar(view_definition), implementation Implementation::ViewDefinition;
             PG_GET_VIEWDEF_OID_INT4 = 3159: pg_get_viewdef(OID, INT4) -> TEXT, null Strict, Stable, Always, scalar(view_definition), implementation Implementation::ViewDefinition;
+            SETSEED = 1599: setseed(FLOAT8) -> VOID, null Strict, Volatile, Propagate, scalar(setseed);
+            RANDOM_NORMAL = 6212: random_normal(FLOAT8, FLOAT8) -> FLOAT8, null Strict, Volatile, Propagate, scalar(random_normal);
+            RANDOM_NUMERIC_NUMERIC = 6341: random(NUMERIC, NUMERIC) -> NUMERIC, null Strict, Volatile, Propagate, scalar(random);
+            RANDOM_DATE_DATE = 6431: random(DATE, DATE) -> DATE, null Strict, Volatile, Propagate, scalar(random);
+            RANDOM_TIMESTAMP_TIMESTAMP = 6432: random(TIMESTAMP, TIMESTAMP) -> TIMESTAMP, null Strict, Volatile, Propagate, scalar(random);
+            RANDOM_TIMESTAMPTZ_TIMESTAMPTZ = 6433: random(TIMESTAMPTZ, TIMESTAMPTZ) -> TIMESTAMPTZ, null Strict, Volatile, Propagate, scalar(random);
             RANDOM = 1598: random() -> FLOAT8, null Strict, Volatile, Propagate, scalar(random);
             RANDOM_INT4_INT4 = 6339: random(INT4, INT4) -> INT4, null Strict, Volatile, Propagate, scalar(random);
             RANDOM_INT8_INT8 = 6340: random(INT8, INT8) -> INT8, null Strict, Volatile, Propagate, scalar(random);
@@ -906,6 +915,7 @@ macro_rules! builtin_procedures {
             QUOTE_LITERAL_ANYELEMENT = 1285: quote_literal(ANYELEMENT) -> TEXT, null Strict, Stable, Always, scalar(session), implementation Implementation::Session(SessionFunction::QuoteLiteralAny);
             QUOTE_LITERAL_TEXT = 1283: quote_literal(TEXT) -> TEXT, null Strict, Immutable, Always, scalar(session), implementation Implementation::Session(SessionFunction::QuoteLiteral);
             PG_SHOW_ALL_SETTINGS = 2084: pg_show_all_settings() -> RECORD, null Strict, Stable, Always, scalar(session), implementation Implementation::Session(SessionFunction::ShowAllSettings);
+            PG_TIMEZONE_NAMES = 2856: pg_timezone_names() -> RECORD, null Strict, Stable, Always, scalar(session), implementation Implementation::Session(SessionFunction::TimeZoneNames);
             PG_OPTIONS_TO_TABLE = 2289: pg_options_to_table(TEXT_ARRAY) -> RECORD, null Strict, Stable, Always, scalar(session), implementation Implementation::Session(SessionFunction::OptionsToTable);
             PG_GET_FUNCTIONDEF = 2098: pg_get_functiondef(OID) -> TEXT, null Strict, Stable, Always, scalar(session), implementation Implementation::Session(SessionFunction::FunctionDefinition);
             PG_PARTITION_ANCESTORS = 3425: pg_partition_ancestors(REGCLASS) -> REGCLASS, null Strict, Volatile, Always, scalar(session), implementation Implementation::Session(SessionFunction::PartitionAncestors);

@@ -1161,6 +1161,7 @@ pub(super) fn term(
                 AclExplode => "aclexplode",
                 AclContains => "aclcontains",
                 ShowAllSettings => "pg_show_all_settings",
+                TimeZoneNames => "pg_timezone_names",
                 OptionsToTable => "pg_options_to_table",
                 PartitionTree => "pg_partition_tree",
                 PartitionAncestors => "pg_partition_ancestors",

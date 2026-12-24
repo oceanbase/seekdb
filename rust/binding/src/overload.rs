@@ -1654,15 +1654,24 @@ pub(super) fn bind_function(
     let values = if matches!(syntax.schema, None | Some("pg_catalog")) && name == "make_interval" {
         interval_arguments(values, syntax.source)?
     } else if matches!(syntax.schema, None | Some("pg_catalog"))
-        && matches!(name, "jsonb_set" | "jsonb_set_lax" | "jsonb_insert")
-        && syntax.source.iter().any(|node| node.named_argument().is_some()) {
+        && matches!(
+            name,
+            "jsonb_set" | "jsonb_set_lax" | "jsonb_insert" | "random_normal" | "random"
+        )
+        && syntax
+            .source
+            .iter()
+            .any(|node| node.named_argument().is_some())
+    {
         use sql_types::postgres::{builtins::procedure, routines};
         let oid = match name {
+            "random_normal" => procedure::RANDOM_NORMAL,
+            "random" => procedure::RANDOM_INT4_INT4,
             "jsonb_set_lax" => procedure::JSONB_SET_LAX,
             "jsonb_insert" => procedure::JSONB_INSERT,
             _ => procedure::JSONB_SET,
         };
-        let names = routines::json_path_arguments(oid).ok_or_else(sql_error::unsupported)?;
+        let names = routines::argument_names(oid).ok_or_else(sql_error::unsupported)?;
         let defaults = routines::trailing_defaults(oid);
         let required = names.len() - defaults.len();
         let slots = argument_slots(name, names, values, syntax.source)?;
@@ -1671,11 +1680,6 @@ pub(super) fn bind_function(
                 .ok_or_else(|| Diagnostic::error(SqlState::UNDEFINED_FUNCTION,
                     format!("function {name} with the given arguments does not exist")).into())
         }).collect::<error::Result<Vec<_>>>()?
-    } else if matches!(syntax.schema, None | Some("pg_catalog")) && name == "random"
-        && syntax.source.iter().any(|node| node.named_argument().is_some()) {
-        argument_slots(name, &["min", "max"], values, syntax.source)?
-            .into_iter().collect::<Option<Vec<_>>>().ok_or_else(|| Diagnostic::error(
-                SqlState::UNDEFINED_FUNCTION, "function random with the given arguments does not exist"))?
     } else if matches!(syntax.schema, None | Some("pg_catalog")) && name == "parse_ident"
         && syntax.source.iter().any(|node| node.named_argument().is_some()) {
         let slots = argument_slots(name, &["str", "strict"], values, syntax.source)?;
@@ -1718,6 +1722,7 @@ pub(super) fn bind_function(
             return bind_window_alias(catalog,syntax,def,values);
         }
     }
+    let missing_arity = available.is_empty();
     let wrong_arity = array_arg.is_some() && available.iter().any(|candidate| {
         matches!(candidate, Candidate::Builtin(r) if r.variadic != Oid::INVALID && r.args.len() != inputs.len())
     });
@@ -1826,6 +1831,8 @@ pub(super) fn bind_function(
                 } else {
                     NoMatch::Name
                 }
+            } else if missing_arity {
+                NoMatch::Arity
             } else {
                 NoMatch::Types
             };
@@ -2006,9 +2013,31 @@ fn apply_signature(
         ).ok_or_else(sql_error::unsupported)?,
         ty => ty,
     };
-    let result_type = if proc.result == Oid::ANYELEMENT && matches!(proc.implementation,
-        Implementation::Session(sql_types::postgres::routines::SessionFunction::JsonPopulate { .. })) {
-        values.first().and_then(Expr::sql_type).ok_or_else(sql_error::unsupported)?
+    let result_type = if proc.result == Oid::ANYELEMENT && proc.args == [Oid::ANYELEMENT] {
+        if let [v @ Expr::Row(_)] = values.as_mut_slice() {
+            let Expr::Row(fields) = std::mem::replace(v, Expr::Null) else {
+                unreachable!()
+            };
+            *v = anonymous_record(fields)?;
+        }
+        values[0].sql_type().ok_or_else(|| {
+            Diagnostic::error(
+                SqlState::DATATYPE_MISMATCH,
+                "could not determine polymorphic type because input has type unknown",
+            )
+        })?
+    } else if proc.result == Oid::ANYELEMENT
+        && matches!(
+            proc.implementation,
+            Implementation::Session(
+                sql_types::postgres::routines::SessionFunction::JsonPopulate { .. }
+            )
+        )
+    {
+        values
+            .first()
+            .and_then(Expr::sql_type)
+            .ok_or_else(sql_error::unsupported)?
     } else if let Some(array) = enum_array {
         array
     } else if result == Oid::RECORD && proc.kind == ProcedureKind::Aggregate

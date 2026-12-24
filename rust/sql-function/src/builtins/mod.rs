@@ -57,6 +57,8 @@ pub(crate) mod numeric;
 mod arrays;
 pub(crate) use arrays::*;
 mod postgres;
+mod random;
+pub(crate) use random::{random, random_normal, setseed};
 pub(crate) mod like;
 pub(crate) use like::text_like;
 pub(crate) mod regexp;

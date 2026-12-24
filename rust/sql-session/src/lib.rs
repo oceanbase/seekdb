@@ -16,6 +16,8 @@
 //! The SQL layer notifies us only after the corresponding engine operation.
 
 mod environment;
+mod random;
+pub use random::RandomStream;
 mod state;
 mod statement;
 

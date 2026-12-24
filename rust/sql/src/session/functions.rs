@@ -1463,6 +1463,10 @@ impl Calls<'_> {
                 let rows = self.explode_acl(raw).map_err(function_error)?;
                 Ok(Box::new(rows.into_iter()))
             }
+            (SessionFunction::TimeZoneNames, []) => {
+                let rows = sql_function::time_zone_names(self.session.transaction_timestamp)?;
+                Ok(Box::new(rows))
+            }
             (SessionFunction::OptionsToTable, [raw]) => {
                 let raw = text_arg(raw).map_err(function_error)?;
                 let options = sql_types::postgres::decode_text_array(raw).ok_or(physical_expr::Error::InvalidText)?;

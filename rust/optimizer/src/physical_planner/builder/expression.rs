@@ -504,6 +504,13 @@ impl<'a> PhysicalExprBuilder<'a> {
                     literal.bytes.as_ref().try_into().map_err(|_| PlanBuildError::Unsupported)?,
                 )))
             }
+            Expr::Literal(literal) if literal.form == LiteralForm::Double => {
+                let text = String::from_utf8(literal.bytes.to_vec())
+                    .map_err(|_| LoweringError::Unsupported)?;
+                let value = sql_function::conversion::input_value(None, text, &literal.return_type)
+                    .map_err(scalar::Error::from)?;
+                PhysicalExprKind::Constant(value)
+            }
             Expr::Literal(literal) if literal.form == LiteralForm::Decimal => {
                 let ty = &literal.return_type;
                 let value = Decimal::parse_literal(&literal.bytes, ty).map_err(physical_expr::Error::Decimal)?;
