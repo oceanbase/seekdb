@@ -922,29 +922,6 @@ pub(crate) fn jsonb_concat(call: &FunctionCall<'_>) -> Result<ScalarValue, Error
     apply_jsonb_concat(call.value(0)?, call.value(1)?)
 }
 
-pub(crate) fn jsonb_path_operator(call: &FunctionCall<'_>) -> Result<ScalarValue, Error> {
-    let exists = call.info.description.function_oid == sql_types::postgres::builtins::procedure::JSONB_PATH_EXISTS_OPR;
-    let document = json_input(call.value(0)?)?;
-    let path = json_input(call.value(1)?)?;
-    use json::postgres::jsonpath::{evaluate, EvaluationError};
-    let control = call.context().control;
-    // Keep the bounded, streaming evaluator for simple indexable paths.
-    // Computed accessors and predicates use the full SQL/JSON evaluator.
-    let evaluated = evaluate(document, path, exists, control.memory_budget_bytes(), || control.check());
-    if matches!(evaluated, Err(EvaluationError::InvalidPath)) {
-        return super::jsonpath::jsonb_path(call);
-    }
-    evaluated.map(|value| value.map_or(ScalarValue::NULL, ScalarValue::boolean))
-        .map_err(|error| match error {
-            EvaluationError::InvalidPath => Error::InvalidText,
-            EvaluationError::Input(error) => super::cast::json_error(document, error),
-            EvaluationError::MemoryLimit => Error::Function(Box::new(sql_error::Diagnostic::error(
-                sql_error::SqlState::OUT_OF_MEMORY, "query memory limit exceeded",
-            ))),
-            EvaluationError::Interrupted(error) => error,
-        })
-}
-
 pub(crate) fn jsonb_contains(call: &FunctionCall<'_>) -> Result<ScalarValue, Error> {
     apply_jsonb_contains(call.value(0)?, call.value(1)?)
 }

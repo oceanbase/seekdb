@@ -37,12 +37,10 @@ fn pair(cx: &Context<'_>, op: &str, a: &Item, b: &Item) -> Result<Option<bool>> 
     if op == "starts with" && (!left.starts_with('"') || !right.starts_with('"')) {
         return Ok(None);
     }
-    if left == "null" || right == "null" {
-        return Ok(Some(match op {
-            "==" => left == right,
-            "!=" => left != right,
-            _ => false,
-        }));
+    // A JSON null sorts equal to another JSON null. Only mixed-type
+    // comparisons against null bypass the ordinary comparison operators.
+    if (left == "null") != (right == "null") {
+        return Ok(Some(op == "!="));
     }
     if kind(left) != kind(right) || matches!(kind(left), "object" | "array") {
         return Ok(None);

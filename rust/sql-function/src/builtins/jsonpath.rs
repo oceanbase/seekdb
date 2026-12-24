@@ -32,6 +32,7 @@ mod methods;
 mod mutability;
 pub use mutability::path_is_mutable;
 mod predicate;
+mod walk;
 
 type Result<T> = std::result::Result<T, Error>;
 #[derive(Clone)]
@@ -62,6 +63,7 @@ impl std::ops::Deref for Item {
 struct Items {
     values: Vec<Item>,
     bytes: usize,
+    limit: Option<usize>,
 }
 
 impl std::ops::Deref for Items {
@@ -155,6 +157,16 @@ fn soft(err: &Error) -> bool {
         || matches!(err,Error::Function(d) if d.state.code().starts_with("22"))
 }
 
+/// EXISTS needs one match, MATCH must distinguish one item from many.
+/// Only the query family returns a prefix on a suppressed path error.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Mode {
+    Exists,
+    Match,
+    Query,
+    Table,
+}
+
 struct Context<'a> {
     root: &'a str,
     vars: &'a str,
@@ -166,8 +178,8 @@ struct Context<'a> {
     warn: &'a dyn Fn(String),
     with_ids: bool,
     generated: Cell<u64>,
+    mode: Mode,
     silent: bool,
-    exists: bool,
     ticks: Cell<usize>,
 }
 
@@ -189,6 +201,9 @@ impl Context<'_> {
 
     fn push(&self, dest: &mut Items, item: impl Into<Item>) -> Result<()> {
         self.poll()?;
+        if dest.limit.is_some_and(|limit| dest.len() >= limit) {
+            return Ok(());
+        }
         let item = item.into();
         dest.bytes = dest
             .bytes
@@ -247,26 +262,8 @@ impl Context<'_> {
             Expr::Bool(b) => b.to_string().into(),
             Expr::String(s) => quote(s).into(),
             Expr::Access(base, steps) => {
-                let mut seq = self.values(base, scope, false)?;
-                for (pos, step) in steps.iter().enumerate() {
-                    let mut next = Items::default();
-                    for item in seq.values {
-                        if let Err(e) = self.apply(step, &item, scope, &mut next) {
-                            // A silent set-returning query retains items emitted
-                            // before the error. Boolean operators see unknown.
-                            if self.silent
-                                && terminal
-                                && pos + 1 == steps.len()
-                                && !next.is_empty()
-                                && soft(&e)
-                            {
-                                return Ok(next);
-                            }
-                            return Err(e);
-                        }
-                    }
-                    seq = next;
-                }
+                let roots = self.values(base, scope, false)?;
+                let seq = self.walk(roots, steps, scope, terminal)?;
                 if unwrap && self.lax {
                     let mut flat = Items::default();
                     for value in seq.values {
@@ -294,10 +291,10 @@ impl Context<'_> {
                 let mut items = Items::default();
                 for value in self.values(arg, scope, true)?.values {
                     let Some(n) = numeric(&value) else {
-                        if terminal && self.exists && self.lax {
+                        if terminal && self.mode == Mode::Exists && self.lax {
                             continue;
                         }
-                        if terminal && self.silent && !items.is_empty() {
+                        if terminal && self.keep_prefix() && !items.is_empty() {
                             break;
                         }
                         return Err(report(
@@ -343,146 +340,6 @@ impl Context<'_> {
         }
     }
 
-    fn apply(&self, step: &Step, value: &Item, scope: Scope<'_>, dest: &mut Items) -> Result<()> {
-        self.poll()?;
-        let unwrap = match step {
-            Step::Key(_) | Step::Members | Step::Filter(_) => true,
-            Step::Method(name, _) => !matches!(name.as_str(), "type" | "size"),
-            _ => false,
-        };
-        if self.lax && unwrap && value.starts_with('[') {
-            for (_, v) in value.children(self.with_ids)? {
-                self.one(step, &v, scope, dest)?;
-            }
-            Ok(())
-        } else {
-            self.one(step, value, scope, dest)
-        }
-    }
-
-    fn one(&self, step: &Step, value: &Item, scope: Scope<'_>, dest: &mut Items) -> Result<()> {
-        match step {
-            Step::Key(_) | Step::Members if !value.starts_with('{') => {
-                if !self.lax {
-                    let prefix = if matches!(step, Step::Members) {
-                        "wildcard "
-                    } else {
-                        ""
-                    };
-                    return Err(report(
-                        SqlState::SQL_JSON_OBJECT_NOT_FOUND,
-                        format!(
-                            "jsonpath {prefix}member accessor can only be applied to an object"
-                        ),
-                    ));
-                }
-            }
-            Step::Key(key) => {
-                let field = if self.with_ids {
-                    value
-                        .children(true)?
-                        .into_iter()
-                        .find(|(k, _)| k.as_ref() == Some(key))
-                        .map(|(_, v)| v)
-                } else {
-                    member(value, key)?.map(Item::from)
-                };
-                if let Some(v) = field {
-                    self.push(dest, v)?;
-                } else if !self.lax {
-                    return Err(report(
-                        SqlState::SQL_JSON_MEMBER_NOT_FOUND,
-                        format!(r#"JSON object does not contain key "{key}""#),
-                    ));
-                }
-            }
-            Step::Members => {
-                for (_, v) in value.children(self.with_ids)? {
-                    self.push(dest, v)?;
-                }
-            }
-            Step::Filter(expr) => {
-                if self.test(
-                    expr,
-                    Scope {
-                        current: Some(value),
-                        ..scope
-                    },
-                )? == Some(true)
-                {
-                    self.push(dest, value.to_owned())?;
-                }
-            }
-            Step::Elements | Step::Index(_) => {
-                let array = if value.starts_with('[') {
-                    value
-                        .children(self.with_ids)?
-                        .into_iter()
-                        .map(|(_, v)| v)
-                        .collect::<Vec<_>>()
-                } else if self.lax {
-                    vec![value.clone()]
-                } else {
-                    let prefix = if matches!(step, Step::Elements) {
-                        "wildcard "
-                    } else {
-                        ""
-                    };
-                    return Err(report(
-                        SqlState::SQL_JSON_ARRAY_NOT_FOUND,
-                        format!("jsonpath {prefix}array accessor can only be applied to an array"),
-                    ));
-                };
-                if let Step::Index(ranges) = step {
-                    let last = array.len() as i64 - 1;
-                    let scope = Scope {
-                        last: Some(last),
-                        ..scope
-                    };
-                    for (a, b) in ranges {
-                        let lo = self.index(a, scope)?;
-                        let hi = if let Some(b) = b {
-                            self.index(b, scope)?
-                        } else {
-                            lo
-                        };
-                        if !self.lax && (lo < 0 || hi > last || lo > hi) {
-                            return Err(report(
-                                SqlState::INVALID_SQL_JSON_SUBSCRIPT,
-                                "jsonpath array subscript is out of bounds",
-                            ));
-                        }
-                        for i in lo.max(0)..=hi.min(last) {
-                            self.push(dest, array[i as usize].to_owned())?;
-                        }
-                    }
-                } else {
-                    for v in array {
-                        self.push(dest, v)?;
-                    }
-                }
-            }
-            Step::Descend(bounds) => {
-                let (lo, hi) = bounds.unwrap_or((0, u32::MAX));
-                let mut stack = vec![(value.to_owned(), 0u32)];
-                while let Some((item, depth)) = stack.pop() {
-                    self.poll()?;
-                    let scalar = !item.starts_with(['{', '[']);
-                    if depth < hi && !scalar {
-                        for (_, child) in item.children(self.with_ids)?.into_iter().rev() {
-                            stack.push((child, depth + 1));
-                        }
-                    }
-                    if depth >= lo || (lo == u32::MAX && scalar) {
-                        self.push(dest, item)?;
-                    }
-                }
-            }
-            Step::Method(name, args) => self.method(value, name, args, dest)?,
-        }
-        Ok(())
-    }
-
     fn index(&self, expr: &Expr, scope: Scope<'_>) -> Result<i64> {
         let seq = self.values(expr, scope, true)?;
         let Some(n) = (match &seq[..] {
@@ -511,8 +368,7 @@ fn execute(
     control: &dyn ExecutionControl,
     services: &dyn crate::ExecutionServices,
     warn: &dyn Fn(String),
-    exists: bool,
-    keep_partial: bool,
+    mode: Mode,
     passing:&[(ScalarValue,Oid)],
 ) -> Result<(Option<Items>, bool)> {
     let (doc, path, vars, silent) = match args {
@@ -540,8 +396,8 @@ fn execute(
         control,
         services,
         warn,
-        exists,
-        silent: silent && keep_partial,
+        mode,
+        silent,
         with_ids: input(path)?.contains(".keyvalue("),
         generated: Cell::new(2),
         ticks: Cell::new(0),
@@ -560,7 +416,7 @@ pub fn json_table_items(doc:&ScalarValue,path:&ScalarValue,passing:&[(ScalarValu
     ctx:crate::FunctionContext<'_>,raise:bool) -> Result<Vec<ScalarValue>> {
     if doc.is_null() {return Ok(Vec::new());}
     let inputs=[doc.clone(),path.clone(),output("{}")?,ScalarValue::boolean(!raise)];
-    let items=execute(&inputs,true,ctx.control,ctx.services,&|_|{},false,false,passing)?.0.unwrap_or_default();
+    let items=execute(&inputs,true,ctx.control,ctx.services,&|_|{},Mode::Table,passing)?.0.unwrap_or_default();
     items.values.iter().map(|item|output(item)).collect()
 }
 
@@ -574,7 +430,7 @@ pub fn jsonb_path_rows(
     if args.iter().any(ScalarValue::is_null) {
         return Ok(vec![]);
     }
-    execute(args, tz, control, services, warn, false, true, &[])?
+    execute(args, tz, control, services, warn, Mode::Query, &[])?
         .0
         .unwrap_or_default()
         .values
@@ -598,17 +454,11 @@ pub(crate) fn jsonb_path(call: &FunctionCall<'_>) -> Result<ScalarValue> {
         call.context().control,
         call.context().services,
         &|_| {},
-        matches!(
-            id,
-            JSONB_PATH_EXISTS | JSONB_PATH_EXISTS_TZ | JSONB_PATH_EXISTS_OPR
-        ),
-        matches!(
-            id,
-            JSONB_PATH_QUERY_ARRAY
-                | JSONB_PATH_QUERY_ARRAY_TZ
-                | JSONB_PATH_QUERY_FIRST
-                | JSONB_PATH_QUERY_FIRST_TZ
-        ),
+        match id {
+            JSONB_PATH_EXISTS | JSONB_PATH_EXISTS_TZ | JSONB_PATH_EXISTS_OPR => Mode::Exists,
+            JSONB_PATH_MATCH | JSONB_PATH_MATCH_TZ | JSONB_PATH_MATCH_OPR => Mode::Match,
+            _ => Mode::Query,
+        },
         &[],
     )?;
     match id {

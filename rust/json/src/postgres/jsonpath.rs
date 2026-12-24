@@ -13,14 +13,11 @@
 // limitations under the License.
 
 //! PostgreSQL SQL/JSON paths. Canonical output is also the stored text form.
-use super::{containment::Item, Error};
-use crate::path::ArrayIndex;
+use super::Error;
 use crate::sql_path::{
-    parse_postgres, ArraySelector, Comparison, Expression, FilterExpr as Predicate,
-    FilterLiteral as Literal, ItemMethod, Operand, PathRoot, SqlPath, SqlPathStep as Step,
+    parse_postgres, Comparison, Expression, FilterExpr as Predicate,
+    FilterLiteral as Literal, Operand, PathRoot, SqlPath, SqlPathStep as Step,
 };
-
-mod evaluate;
 
 fn literal(value: &Literal) -> Result<String, Error> {
     Ok(match value {
@@ -39,8 +36,6 @@ pub use input::{normalize_checked, InputError};
 pub fn normalize(input: &str) -> Result<String, Error> {
     normalize_checked(input, |_, _| {}).map_err(|_| Error::Syntax)
 }
-
-pub use evaluate::{evaluate, EvaluationError};
 
 /// Extract a necessary scalar equality for a lossy GIN probe. The document
 /// is only used to build index keys. Neither opclass indexes array positions.

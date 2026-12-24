@@ -1,0 +1,22 @@
+--disable_query_log
+SELECT 'null'::jsonb @@ '$ <= null' AS op_le,
+       jsonb_path_match('null', '$ <= null') AS fn_le,
+       'null'::jsonb @@ '$ >= null' AS op_ge,
+       jsonb_path_match('null', '$ >= null') AS fn_ge;
+SELECT '{"a":null}'::jsonb @? '$.a ? (@ <= null)' AS op_exists,
+       jsonb_path_exists('{"a":null}', '$.a ? (@ <= null)') AS fn_exists,
+       jsonb_path_match('null', '$ >= 1') AS mixed,
+       jsonb_path_match('null', '$ != 1') AS unequal;
+CREATE TABLE paths(doc jsonb);
+INSERT INTO paths VALUES ('[{"a":-1},{"a":2},{},{"a":3}]');
+SELECT jsonb_path_query_array(doc, 'strict $[*].a.abs()', '{}', true) AS completed,
+       jsonb_path_query_first(doc, 'strict $[*].a.abs()', '{}', true) AS first_value,
+       jsonb_path_exists(doc, 'strict $[*].a.abs()', '{}', true) IS NULL AS strict_error
+FROM paths;
+SELECT jsonb_path_query(doc, 'strict $[*].a.abs()', '{}', true) AS value FROM paths;
+--error 2203A
+SELECT jsonb_path_query_array(doc, 'strict $[*].a.abs()') FROM paths;
+SELECT jsonb_path_query_array('[1,"x",3]', '$[*].integer().abs()', '{}', true) AS prefix,
+       jsonb_path_query_array('[{},{"a":3}]', 'strict $[*].a.abs()', '{}', true) AS no_prefix;
+SELECT jsonb_path_query_array('[{"a":1},{"b":2}]', '$[*].keyvalue().keyvalue().id') AS ids;
+DROP TABLE paths;

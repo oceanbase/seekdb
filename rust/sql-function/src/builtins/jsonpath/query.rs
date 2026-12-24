@@ -83,8 +83,7 @@ pub fn sql_path_item(
         ctx.control,
         ctx.services,
         warn,
-        exists,
-        false,
+        if exists { Mode::Exists } else { Mode::Query },
         vars,
     )?
     .0

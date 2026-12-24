@@ -1,0 +1,13 @@
+op_le	fn_le	op_ge	fn_ge
+t	t	t	t
+op_exists	fn_exists	mixed	unequal
+t	t	f	t
+completed	first_value	strict_error
+[1, 2]	1	t
+value
+1
+2
+prefix	no_prefix
+[1]	[]
+ids
+[20000000000, 20000000000, 20000000000, 60000000000, 60000000000, 60000000000]

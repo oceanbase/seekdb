@@ -519,8 +519,8 @@ macro_rules! builtin_procedures {
             JSONB_PATH_QUERY_ARRAY_TZ = 1180: jsonb_path_query_array_tz(JSONB, JSONPATH, JSONB, BOOL) -> JSONB, null Strict, Stable, Always, scalar(jsonb_path);
             JSONB_PATH_QUERY_FIRST_TZ = 2023: jsonb_path_query_first_tz(JSONB, JSONPATH, JSONB, BOOL) -> JSONB, null Strict, Stable, Always, scalar(jsonb_path);
             JSONB_PATH_MATCH_TZ = 2030: jsonb_path_match_tz(JSONB, JSONPATH, JSONB, BOOL) -> BOOL, null Strict, Stable, Always, scalar(jsonb_path);
-            JSONB_PATH_EXISTS_OPR = 4010: jsonb_path_exists_opr(JSONB, JSONPATH) -> BOOL, null Strict, Immutable, Propagate, scalar(jsonb_path_operator), operator 4012 "@?";
-            JSONB_PATH_MATCH_OPR = 4011: jsonb_path_match_opr(JSONB, JSONPATH) -> BOOL, null Strict, Immutable, Propagate, scalar(jsonb_path_operator), operator 4013 "@@";
+            JSONB_PATH_EXISTS_OPR = 4010: jsonb_path_exists_opr(JSONB, JSONPATH) -> BOOL, null Strict, Immutable, Propagate, scalar(jsonb_path), operator 4012 "@?";
+            JSONB_PATH_MATCH_OPR = 4011: jsonb_path_match_opr(JSONB, JSONPATH) -> BOOL, null Strict, Immutable, Propagate, scalar(jsonb_path), operator 4013 "@@";
             JSONB_CONTAINS = 4046: jsonb_contains(JSONB, JSONB) -> BOOL, null Strict, Immutable, Propagate, scalar(jsonb_contains), operator 3246 "@>";
             JSONB_CONTAINED = 4050: jsonb_contained(JSONB, JSONB) -> BOOL, null Strict, Immutable, Propagate, scalar(jsonb_contained), operator 3250 "<@";
             JSONB_EXISTS = 4047: jsonb_exists(JSONB, TEXT) -> BOOL, null Strict, Immutable, Propagate, scalar(jsonb_exists), operator 3247 "?";

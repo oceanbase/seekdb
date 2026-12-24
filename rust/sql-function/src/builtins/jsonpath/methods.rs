@@ -255,11 +255,7 @@ impl Context<'_> {
                                 value.id,
                                 quote(&key)
                             ),
-                            id: {
-                                let base = self.generated.get();
-                                self.generated.set(base + 1);
-                                base * 10_000_000_000
-                            },
+                            id: 0,
                             datetime: None,
                         },
                     )?;

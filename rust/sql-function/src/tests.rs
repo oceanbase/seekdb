@@ -75,6 +75,34 @@ fn jsonpath_named_functions_distinguish_missing_and_json_null() {
 }
 
 #[test]
+fn jsonpath_predicates_share_json_null_ordering() {
+    for (path, expected) in [
+        ("$ <= null", true), ("$ >= null", true), ("$ == null", true),
+        ("$ < null", false), ("$ != null", false), ("$ != 1", true),
+        ("$ >= 1", false),
+    ] {
+        let args = [text("null"), text(path), text("{}"), ScalarValue::boolean(false)];
+        let want = Ok(ScalarValue::boolean(expected));
+        assert_eq!(invoke(procedure::JSONB_PATH_MATCH_OPR, &args[..2]), want, "{path}");
+        assert_eq!(invoke(procedure::JSONB_PATH_MATCH, &args), want, "{path}");
+    }
+}
+
+#[test]
+fn jsonpath_silent_errors_preserve_only_completed_matches() {
+    let mut args = [
+        text(r#"[{"a":-1},{"a":2},{},{"a":3}]"#), text("strict $[*].a.abs()"),
+        text("{}"), ScalarValue::boolean(true),
+    ];
+    assert_eq!(invoke(procedure::JSONB_PATH_QUERY_ARRAY, &args), Ok(text("[1, 2]")));
+    assert_eq!(invoke(procedure::JSONB_PATH_QUERY_FIRST, &args), Ok(text("1")));
+    assert_eq!(invoke(procedure::JSONB_PATH_EXISTS_OPR, &args[..2]), Ok(ScalarValue::NULL));
+    args[3] = ScalarValue::boolean(false);
+    assert!(matches!(invoke(procedure::JSONB_PATH_QUERY_ARRAY, &args),
+        Err(FunctionError::Function(d)) if d.state == sql_error::SqlState::SQL_JSON_MEMBER_NOT_FOUND));
+}
+
+#[test]
 fn jsonpath_retains_datetime_type_through_filters() {
     let all = prepare(procedure::JSONB_PATH_QUERY_ARRAY);
     with_context(|context| {
