@@ -16,7 +16,6 @@ use crate::TableReference;
 use parser::Node;
 
 pub(crate) struct CreateTable<'sql> {
-    pub foreign_server: Option<&'sql str>,
     pub on_commit: parser::OnCommit,
     pub storage: Vec<catalog::RelationOption<'sql>>,
     pub inherits: Vec<TableReference<'sql>>,
@@ -54,9 +53,11 @@ pub(super) fn table_target(
 }
 
 pub(super) fn prepare(node: &Node) -> error::Result<CreateTable<'_>> {
+    if node.foreign_server().is_some() {
+        return Err(sql_error::unsupported());
+    }
     let syntax = binding::ddl::create_table(node).ok_or_else(sql_error::unsupported)?;
     Ok(CreateTable {
-        foreign_server: node.foreign_server().map(std::str::from_utf8).transpose()?,
         on_commit: syntax.on_commit,
         storage: super::options::bind(syntax.storage, false, syntax.partition.is_some())?,
         inherits: syntax.inherits.iter().map(|parent| {

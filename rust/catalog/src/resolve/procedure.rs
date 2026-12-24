@@ -78,8 +78,8 @@ impl Resolver<'_, '_> {
     }
 
     fn check_signature(self, row: &Proc, signature: &ProcedureSignature) -> Result<()> {
+        let args = signature.args();
         let ProcedureSignature {
-            args,
             result,
             kind,
             variadic,
@@ -114,14 +114,14 @@ impl Resolver<'_, '_> {
 
     pub(super) fn validate_procedure(self, row: Proc) -> Result<Routine> {
         if row.prokind == ProcedureKind::Aggregate && row.user_defined() {
-            use ::sql_types::postgres::routines::{Implementation, ResultCollation, ResultNullability};
+            use ::sql_types::postgres::routines::{Implementation, ResultNullability};
             let agg = self.reader.require::<Aggregate>(row.oid)?;
             let support = self.aggregate_support_signature(agg.aggtransfn)?;
             let input = Oid(row.proargtypes.parse().map_err(|_| Error::InvalidCatalog)?);
             let base = self.domain_type(input)?.map_or(input, |ty| ty.base_type().oid());
             if !matches!(agg.aggtransfn, procedure::INT4PL | procedure::INT4_SUM)
                 || row.pronargs != 1 || row.prosrc != "aggregate_dummy" || row.proretset != 0
-                || row.prorettype != support.result || support.args != [row.prorettype, base]
+                || row.prorettype != support.result || support.args() != [row.prorettype, base]
             {
                 return Err(Error::InvalidCatalog);
             }
@@ -129,10 +129,10 @@ impl Resolver<'_, '_> {
             // signature is needed for the kernel's input and state types.
             return Ok(Routine {
                 oid: row.oid, name: "aggregate_dummy", implementation: Implementation::Builtin,
-                kind: row.prokind, variadic: Oid::INVALID, operator: None, args: &support.args[1..],
+                kind: row.prokind, variadic: Oid::INVALID, operator: None, args: &support.args()[1..],
                 result: row.prorettype, executable: true, null_behavior: NullBehavior::CalledOnNullInput,
                 volatility: row.provolatile, nullability: ResultNullability::Always,
-                collation: ResultCollation::FromArguments, comparison: None,
+                comparison: None,
             });
         }
         let function = routine(row.oid).ok_or(Error::InvalidCatalog)?;

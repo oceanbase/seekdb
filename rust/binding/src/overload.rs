@@ -27,7 +27,7 @@ use sql_function::resolve::{self, ArgumentConversion, FunctionMatch, ResolutionE
 use sql_error::{Diagnostic, SqlState};
 use ::sql_types::{ColumnDesc, SqlType};
 use ::sql_types::postgres::routines::{
-    CallName, Cast, Coercion, Implementation, ProcedureKind, ResultCollation, ResultNullability, Routine,
+    CallName, Cast, Coercion, Implementation, ProcedureKind, ResultNullability, Routine,
 };
 use ::sql_types::postgres::Oid;
 
@@ -445,7 +445,7 @@ pub(super) fn sql_call(
     }
     let mut element = array.and_then(Oid::array_element).map(Oid::sql_type);
     if def.args.iter().any(|ty| matches!(ty.oid(), Oid::ANYELEMENT | Oid::ANYCOMPATIBLE))
-        && matches!(def.body, query::FunctionBody::SqlQuery { .. } | query::FunctionBody::Native { .. })
+        && matches!(def.body, query::FunctionBody::SqlQuery { .. } | query::FunctionBody::Native { .. } | query::FunctionBody::Wasm { .. })
     {
         for (arg, ty) in values.iter().zip(&def.args) {
             if matches!(ty.oid(), Oid::ANYELEMENT | Oid::ANYCOMPATIBLE) {
@@ -487,7 +487,7 @@ pub(super) fn sql_call(
     let body = match &def.body {
         query::FunctionBody::Window { .. } => return Err(sql_error::unsupported()),
         query::FunctionBody::Expression(expr) => Some(expr.as_ref()),
-        query::FunctionBody::Block { .. } | query::FunctionBody::SqlQuery { .. } | query::FunctionBody::Native { .. } => None,
+        query::FunctionBody::Block { .. } | query::FunctionBody::SqlQuery { .. } | query::FunctionBody::Native { .. } | query::FunctionBody::Wasm { .. } => None,
     };
     for expr in defaults.iter().chain(body) {
         for oid in expr.called_functions() {
@@ -665,6 +665,10 @@ pub(crate) fn coerce(
         return record::array(catalog, value, target, element, context);
     }
     if target.is_named_enum() {
+        if let Expr::Parameter(BoundParameter::Prepare { index, sql_type: None }) = &value {
+            catalog.parameter_inference().infer(*index, &target)?;
+            return Ok(Expr::Parameter(BoundParameter::Prepare { index: *index, sql_type: Some(target) }));
+        }
         if value.sql_type().as_ref() == Some(&target) {
             return Ok(value);
         }
@@ -2079,10 +2083,7 @@ fn apply_signature(
         values.first().and_then(Expr::sql_type).filter(SqlType::is_named_enum)
             .ok_or_else(sql_error::unsupported)?
     } else {
-        match proc.collation {
-            ResultCollation::FromArguments => result_collation(result.sql_type(), values.iter())?,
-            ResultCollation::Default => result.sql_type(),
-        }
+        result_collation(result.sql_type(), values.iter())?
     };
     let mut arguments: Vec<_> = values.into_iter().enumerate()
         .map(|(i, value)| {

@@ -18,12 +18,20 @@
 use crate::{Expr, Predicate};
 
 macro_rules! child_visitors {
-    ($method:ident, $iter:ident $(, $mutable:tt)?) => {
+    ($method:ident, $walk:ident, $iter:ident $(, $mutable:tt)?) => {
         impl Expr {
             /// Visit each direct child in syntax order, stopping on the first error.
             pub fn $method<E>(
                 & $($mutable)? self,
                 mut visit: impl FnMut(& $($mutable)? Expr) -> Result<(), E>,
+            ) -> Result<(), E> {
+                self.$walk(&mut visit)
+            }
+
+            // Share the full match across visitors with the same error type.
+            fn $walk<E>(
+                & $($mutable)? self,
+                visit: &mut dyn FnMut(& $($mutable)? Expr) -> Result<(), E>,
             ) -> Result<(), E> {
                 match self {
                     Self::DefaultColumn(value)
@@ -35,15 +43,15 @@ macro_rules! child_visitors {
                         operands.$iter().try_for_each(visit)
                     }
                     Self::Row(items) => items.$iter().try_for_each(visit),
-                    Self::Predicate(predicate) => predicate.$method(visit),
+                    Self::Predicate(predicate) => predicate.$walk(visit),
                     Self::Case(case) => {
-                        case.operand.$iter().try_for_each(&mut visit)?;
-                        case.arms.$iter().flatten().try_for_each(&mut visit)?;
+                        case.operand.$iter().try_for_each(&mut *visit)?;
+                        case.arms.$iter().flatten().try_for_each(&mut *visit)?;
                         visit(& $($mutable)? case.otherwise)
                     }
                     Self::Aggregate(aggregate) => {
-                        aggregate.arguments.$iter().try_for_each(&mut visit)?;
-                        aggregate.filter.$iter().try_for_each(&mut visit)?;
+                        aggregate.arguments.$iter().try_for_each(&mut *visit)?;
+                        aggregate.filter.$iter().try_for_each(&mut *visit)?;
                         for key in aggregate.order.$iter() {
                             visit(& $($mutable)? key.expression)?;
                         }
@@ -51,8 +59,8 @@ macro_rules! child_visitors {
                     }
                     Self::Window(window) => {
                         window.filter.$iter().try_for_each(|test| visit(test))?;
-                        window.arguments.$iter().try_for_each(&mut visit)?;
-                        window.specification.partition.$iter().try_for_each(&mut visit)?;
+                        window.arguments.$iter().try_for_each(&mut *visit)?;
+                        window.specification.partition.$iter().try_for_each(&mut *visit)?;
                         for key in window.specification.order.$iter() {
                             visit(& $($mutable)? key.expression)?;
                         }
@@ -93,6 +101,14 @@ macro_rules! child_visitors {
                 & $($mutable)? self,
                 mut visit: impl FnMut(& $($mutable)? Expr) -> Result<(), E>,
             ) -> Result<(), E> {
+                self.$walk(&mut visit)
+            }
+
+            // Share the full match across visitors with the same error type.
+            fn $walk<E>(
+                & $($mutable)? self,
+                visit: &mut dyn FnMut(& $($mutable)? Expr) -> Result<(), E>,
+            ) -> Result<(), E> {
                 match self {
                     Self::NullTest { operand, .. }
                     | Self::AutoIncrementNullTest { operand, .. }
@@ -120,8 +136,8 @@ macro_rules! child_visitors {
     };
 }
 
-child_visitors!(try_for_each_child, iter);
-child_visitors!(try_for_each_child_mut, iter_mut, mut);
+child_visitors!(try_for_each_child, walk_children, iter);
+child_visitors!(try_for_each_child_mut, walk_children_mut, iter_mut, mut);
 
 macro_rules! child_helpers {
     ($node:ty) => {
@@ -231,6 +247,22 @@ mod tests {
             descending: false,
             nulls_first: false,
         }
+    }
+
+    #[test]
+    fn cloned_predicate_preserves_flags_and_independent_operands() {
+        let null_test = |operand, negated, row_width| {
+            Expr::Predicate(Box::new(Predicate::NullTest { operand, negated, row_width }))
+        };
+        let original = null_test(Expr::Row(vec![parameter(0)]), true, Some(1));
+        let mut copy = original.clone();
+        assert!(copy == original);
+        assert!(copy != null_test(Expr::Row(vec![parameter(0)]), false, Some(1)));
+        assert!(copy != null_test(Expr::Row(vec![parameter(0)]), true, None));
+        copy.for_each_child_mut(|operand| *operand = Expr::Null);
+        assert!(copy == null_test(Expr::Null, true, Some(1)));
+        assert!(original.uses_parameter());
+        assert!(copy != original);
     }
 
     #[test]

@@ -35,8 +35,8 @@ use crate::predicate::{Comparison, Conditions, Predicate};
 use crate::type_rules::comparable_columns;
 use crate::{
     append_relation, bind_query_block, ordinary_identifier, read_catalog_tables, source_names,
-    table_name_matches, RangeTableEntry, CatalogSnapshot, Column, ColumnScope,
-    ColumnVisibility, Expr, OperandInput, TargetEntry, ParameterFacts, BindingContext,
+    table_name_matches, RangeTableEntry, BindingCatalog, Column, ColumnScope,
+    ColumnVisibility, Expr, OperandInput, TargetEntry, BindingContext,
     QueryUse, RelationIndex, Scope, ScopedTable, ColumnRef,
 };
 
@@ -275,8 +275,12 @@ impl JoinRow {
         }
     }
 
+    fn visible_names(&self) -> impl Iterator<Item = &[u8]> {
+        self.columns.iter().filter(|column| column.visible).map(|column| column.name.as_slice())
+    }
+
     fn using_value(
-        &self, name: &[u8], catalog: &impl crate::BindingCatalog,
+        &self, name: &[u8], catalog: &dyn crate::BindingCatalog,
     ) -> Result<ColumnRef, LookupError> {
         unique(
             self.columns
@@ -504,11 +508,11 @@ impl<'sql> SourceInput<'sql> {
         Some(input)
     }
 
-    pub(crate) fn bind<C: CatalogSnapshot + ParameterFacts>(
+    pub(crate) fn bind(
         self,
         frame: QueryScope<'_, 'sql>,
         context: BindingContext<'_>,
-        catalog: &C,
+        catalog: &dyn BindingCatalog,
         write_target: bool,
     ) -> error::Result<Option<BoundFrom<'sql>>> {
         let count = self.leaves;
@@ -796,13 +800,13 @@ fn allocate_scoped_source_name(
     Some(result)
 }
 
-fn bind_derived_table<'sql, C: CatalogSnapshot + ParameterFacts>(
+fn bind_derived_table<'sql>(
     table: DerivedTable<'sql>,
     scope: &mut crate::RangeTable<'sql>,
     lateral: Option<&LateralScope>,
     frame: QueryScope<'_, 'sql>,
     context: BindingContext<'_>,
-    catalog: &C,
+    catalog: &dyn BindingCatalog,
     write_target: bool,
     lateral_limits: &[LateralLimit],
 ) -> error::Result<Option<RelationIndex>> {
@@ -916,10 +920,10 @@ fn append_derived_table<'sql>(
     Ok(Some(id))
 }
 
-fn bind_snapshot<C: CatalogSnapshot + ParameterFacts>(
+fn bind_snapshot(
     syntax: &Node,
     context: BindingContext<'_>,
-    catalog: &C,
+    catalog: &dyn BindingCatalog,
 ) -> error::Result<Option<Expr>> {
     use crate::OperandInput;
 
@@ -971,12 +975,12 @@ fn check_alias_conflict(
     Ok(())
 }
 
-fn bind_json_table_source<'sql, C: CatalogSnapshot + ParameterFacts>(
+fn bind_json_table_source<'sql>(
     table: JsonTable<'sql>,
     scope: &crate::RangeTable<'sql>,
     frame: QueryScope<'_, 'sql>,
     context: BindingContext<'_>,
-    catalog: &C,
+    catalog: &dyn BindingCatalog,
 ) -> error::Result<Option<(RangeTableEntry<'sql>, Vec<Column>)>> {
     let Some(alias) = table.alias else { return Ok(None) };
     let name = alias.as_text();
@@ -1100,7 +1104,7 @@ impl<'sql> JoinInput<'sql> {
         rows: Option<&mut JoinRows>,
         frame: QueryScope<'_, 'sql>,
         context: BindingContext<'_>,
-        parameters: &impl crate::BindingCatalog,
+        parameters: &dyn crate::BindingCatalog,
     ) -> error::Result<Option<Source>> {
         let using_alias = match &self.constraint {
             ConstraintInput::Using(_, alias) => *alias,
@@ -1248,7 +1252,7 @@ impl<'sql> JoinInput<'sql> {
         frame: QueryScope<'_, 'sql>,
         context: BindingContext<'_>,
         next_coalesced: &mut usize,
-        parameters: &impl crate::BindingCatalog,
+        parameters: &dyn crate::BindingCatalog,
     ) -> error::Result<Option<JoinConstraintBinding>> {
         let [left_row, right_row] = inputs;
         let names: Vec<&[u8]> = match &self.constraint {
@@ -1273,6 +1277,11 @@ impl<'sql> JoinInput<'sql> {
                     .map(|conditions| conditions.map(|conditions| (conditions, Vec::new())));
             }
             ConstraintInput::Using(names, _) => names.iter().map(Node::as_text).collect(),
+            ConstraintInput::Natural if context.catalog_types => {
+                // Match the actual input rows, including any prior USING merges.
+                let right: HashSet<_> = right_row.visible_names().collect();
+                left_row.visible_names().filter(|name| right.contains(name)).collect()
+            }
             ConstraintInput::Natural => natural_names(scope, self.left_tables.clone(), self.right_tables.clone(),
                 |left, right| parameters.identifier_names_equal(left, right)),
         };
@@ -1282,12 +1291,21 @@ impl<'sql> JoinInput<'sql> {
         let mut keys: Vec<JoinKey> = Vec::new();
         let mut conditions = Vec::new();
         for name in names {
-            let repeated = if unicode_names {
+            // PostgreSQL has already folded unquoted names in the lexer.
+            let repeated = if context.catalog_types {
+                !seen.insert(name.to_vec())
+            } else if unicode_names {
                 keys.iter().any(|key| parameters.identifier_names_equal(&key.name, name))
             } else {
                 !seen.insert(name.to_ascii_lowercase())
             };
             if repeated {
+                if context.catalog_types {
+                    return Err(sql_error::Diagnostic::error(
+                        sql_error::SqlState::DUPLICATE_COLUMN,
+                        format!(r#"column name "{}" appears more than once in USING clause"#, String::from_utf8_lossy(name)),
+                    ).into());
+                }
                 continue;
             }
             let right = right_row.using_value(name, parameters)?;
@@ -1561,7 +1579,7 @@ fn bind_function_columns(
 
 fn bind_table_sample<'sql>(
     syntax: &'sql Node, frame: QueryScope<'_, 'sql>, context: BindingContext<'_>,
-    catalog: &impl crate::BindingCatalog,
+    catalog: &dyn crate::BindingCatalog,
 ) -> error::Result<query::SampleClause> {
     use sql_types::postgres::{Oid, routines::Coercion};
     let sample = parser::query::sampling_clause(syntax);

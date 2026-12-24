@@ -525,13 +525,7 @@ impl Resolver<'_, '_> {
     }
 
     pub fn tablespace_location(self, oid: Oid) -> Result<Option<String>> {
-        Ok(self.reader.get::<Tablespace>(oid)?.map(|_| {
-            if oid < Oid(crate::FIRST) {
-                String::new()
-            } else {
-                format!("pg_tblspc/{oid}")
-            }
-        }))
+        Ok(self.reader.get::<Tablespace>(oid)?.map(|_| String::new()))
     }
 
     fn stored_bytes(self, shared: bool) -> Result<u64> {
@@ -589,9 +583,9 @@ impl Resolver<'_, '_> {
 
     pub fn table_size(self, oid: Oid) -> Result<Option<u64>> {
         let Some(class) = self.reader.get::<Class>(oid)? else { return Ok(None) };
-        if class.relkind == "t" {
-            return self.toast_size(&class);
-        }
+        // External values live in the owning row version. The auxiliary
+        // catalog entry has no separately allocated storage.
+        if class.relkind == "t" { return Ok(Some(0)); }
         if class.relfilenode.0 == 0 { return Ok(Some(0)); }
         let db = if class.relisshared != 0 { GLOBAL } else { self.reader.db };
         Ok(Some(self.reader.snapshot.sstable_bytes(class.root(db)?)?))
@@ -1360,11 +1354,11 @@ impl Resolver<'_, '_> {
     /// Report an internally owned column as its table. A leaf column is
     /// separately reportable unless an ancestor will be removed as a whole.
     pub(crate) fn type_dependents(self, oid: Oid) -> Result<Vec<String>> {
-        Ok(self.type_dependents_except(oid, |_| false)?.into_iter().map(|d| d.object).collect())
+        Ok(self.type_dependents_except(oid, &|_| false)?.into_iter().map(|d| d.object).collect())
     }
 
     pub(crate) fn type_dependents_except(
-        self, oid: Oid, explicit: impl Fn(ObjectAddress) -> bool,
+        self, oid: Oid, explicit: &dyn Fn(ObjectAddress) -> bool,
     ) -> Result<Vec<crate::Dependent>> {
         use std::collections::BTreeSet;
         let r = self.reader;

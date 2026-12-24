@@ -71,12 +71,14 @@ pub(crate) fn slot(tablet: TabletId, key: &[u8]) -> u16 {
     (h.finish() % CAPACITY as u64) as u16
 }
 
+type SharedValue = std::sync::Arc<dyn std::any::Any + Send + Sync>;
+
 struct Entry {
     charge: usize,
     tablet: TabletId,
     key: Vec<u8>,
     generation: u64,
-    value: std::sync::Arc<dyn std::any::Any + Send + Sync>,
+    value: SharedValue,
 }
 
 #[derive(Default)]
@@ -101,26 +103,78 @@ impl Default for Cache {
     }
 }
 
+// The lookup and a possible fill use the same slot and snapshot generation.
+// This handle never holds a lock while the caller reads storage.
+struct CacheSlot<'a> {
+    group: &'a Mutex<Group>,
+    snapshot: &'a dyn View,
+    offset: usize,
+    id: u16,
+    generation: u64,
+    tablet: TabletId,
+    key: &'a [u8],
+}
+
+impl CacheSlot<'_> {
+    fn hit<T: CacheValue>(&self) -> Result<Option<T>> {
+        let group = self.group.lock().unwrap();
+        group.slots[self.offset].as_ref()
+            .filter(|hit| hit.tablet == self.tablet && hit.key == self.key && hit.generation == self.generation)
+            .map(|hit| hit.value.downcast_ref::<T>().cloned().ok_or(Error::InvalidCatalog))
+            .transpose()
+    }
+
+    fn fill(&self, payload: usize, limit: usize, copy: &dyn Fn() -> SharedValue) {
+        let charge = self.key.len() + 2 * size_of::<usize>() + payload;
+        if charge > limit {
+            return;
+        }
+        let mut group = self.group.lock().unwrap();
+        let retained = group.bytes - group.slots[self.offset].as_ref().map_or(0, |old| old.charge);
+        if charge > GROUP_BYTES - retained || self.snapshot.cache_generation(self.id) != Some(self.generation) {
+            return;
+        }
+        group.slots[self.offset] = Some(Entry {
+            charge,
+            tablet: self.tablet,
+            key: self.key.to_vec(),
+            generation: self.generation,
+            value: copy(),
+        });
+        group.bytes = retained + charge;
+    }
+}
+
 impl Cache {
+    fn locate<'a>(
+        &'a self, snapshot: &'a dyn View, tablet: TabletId, key: &'a [u8],
+        position: fn(u16) -> usize,
+    ) -> Option<CacheSlot<'a>> {
+        #[cfg(feature = "catalog-test")]
+        if std::env::var_os("SEEKDB_TEST_BYPASS_CACHE").is_some() {
+            return None;
+        }
+        let id = slot(tablet, key);
+        let generation = snapshot.cache_generation(id)?;
+        let position = position(id);
+        Some(CacheSlot {
+            group: &self.groups[position / GROUP_SLOTS],
+            snapshot,
+            offset: position % GROUP_SLOTS,
+            id,
+            generation,
+            tablet,
+            key,
+        })
+    }
+
     pub(crate) fn lookup<T: CacheValue>(
         &self, snapshot: &dyn View, tablet: TabletId, key: &[u8],
     ) -> Result<Option<T>> {
-        #[cfg(feature = "catalog-test")]
-        if std::env::var_os("SEEKDB_TEST_BYPASS_CACHE").is_some() {
-            return Ok(None);
+        match self.locate(snapshot, tablet, key, T::position) {
+            Some(slot) => slot.hit(),
+            None => Ok(None),
         }
-        let id = slot(tablet, key);
-        let Some(generation) = snapshot.cache_generation(id) else { return Ok(None) };
-        self.hit(id, tablet, key, generation)
-    }
-
-    fn hit<T: CacheValue>(&self, id: u16, tablet: TabletId, key: &[u8], generation: u64) -> Result<Option<T>> {
-        let position = T::position(id);
-        let group = self.groups[position / GROUP_SLOTS].lock().unwrap();
-        group.slots[position % GROUP_SLOTS].as_ref()
-            .filter(|hit| hit.tablet == tablet && hit.key == key && hit.generation == generation)
-            .map(|hit| hit.value.downcast_ref::<T>().cloned().ok_or(Error::InvalidCatalog))
-            .transpose()
     }
 
     pub(crate) fn load<T: CacheValue>(
@@ -130,38 +184,15 @@ impl Cache {
         key: &[u8],
         read: impl FnOnce() -> Result<T>,
     ) -> Result<T> {
-        #[cfg(feature = "catalog-test")]
-        if std::env::var_os("SEEKDB_TEST_BYPASS_CACHE").is_some() {
-            return read();
-        }
-        let id = slot(tablet, key);
-        let Some(generation) = snapshot.cache_generation(id) else {
+        let Some(slot) = self.locate(snapshot, tablet, key, T::position) else {
             return read();
         };
-        let position = T::position(id);
-        let group = &self.groups[position / GROUP_SLOTS];
-        let offset = position % GROUP_SLOTS;
-        if let Some(hit) = self.hit(id, tablet, key, generation)? {
+        if let Some(hit) = slot.hit()? {
             return Ok(hit);
         }
-        // Never hold the cache mutex during storage access.
         let value = read()?;
-        let charge = key.len() + 2 * size_of::<usize>() + size_of::<T>() + value.heap_bytes();
-        if charge > T::MAX_BYTES {
-            return Ok(value);
-        }
-        let mut guard = group.lock().unwrap();
-        let retained = guard.bytes - guard.slots[offset].as_ref().map_or(0, |old| old.charge);
-        if charge <= GROUP_BYTES - retained && snapshot.cache_generation(id) == Some(generation) {
-            guard.bytes = retained + charge;
-            guard.slots[offset] = Some(Entry {
-                charge,
-                tablet,
-                key: key.to_vec(),
-                generation,
-                value: std::sync::Arc::new(value.clone()),
-            });
-        }
+        let payload = size_of::<T>() + value.heap_bytes();
+        slot.fill(payload, T::MAX_BYTES, &|| std::sync::Arc::new(value.clone()));
         Ok(value)
     }
 

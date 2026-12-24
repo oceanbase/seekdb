@@ -36,7 +36,7 @@ mod view;
 pub(super) use view::ViewRows;
 pub(crate) use view::JoinMetrics as ViewJoinMetrics;
 mod conflict;
-pub(super) mod partition_exists;
+use optimizer::physical_planner::join::partition_exists;
 pub(super) mod exists;
 pub(super) mod cte;
 pub(super) mod commands;
@@ -1111,7 +1111,8 @@ impl WritePlan {
                 projection.sql_type = Some(column.column_type.sql_type.clone());
             }
         }
-        analyzed.write_input = locator.map(|(columns, inherited)| WriteInput::Key { columns, inherited });
+        analyzed.write_input = locator.map(|(columns, inherited)| WriteInput::Key { columns, inherited })
+            .or_else(|| (key_width > 0).then_some(WriteInput::Projected));
         let output = &mut analyzed.query.projection;
         let projected = output.iter().map(|column| match &column.expression {
             query::Expr::Null => None,
@@ -1150,30 +1151,27 @@ impl WritePlan {
         }
         let action_filter = matches!(target.kind, crate::WriteKind::Insert)
             && target.views.is_empty() && merge::inline_values(&mut analyzed.query).is_some();
-        // Stable conjuncts independent of the joined row guard the whole
-        // source. A false or unknown result must not open its subplans.
-        let mut startup = Vec::new();
-        if key_width > 0 {
-            analyzed.query.filter.retain(|predicate| {
-                let expr = query::Expr::Predicate(Box::new(predicate.clone()));
-                if expr.depends_on_row() || expr.references_outer() || expr.uses_parameter()
-                    || expr.exceeds_volatility(sql_types::postgres::routines::Volatility::Stable) {
-                    return true;
-                }
-                let Ok(test) = codegen::row_expression(&expr, &[]) else { return true };
-                startup.push(test);
-                false
-            });
-        }
+        let startup = if key_width > 0 {
+            optimizer::query_optimizer::write_startup(&mut analyzed.query)
+        } else { Vec::new() };
         let partition_probe = if key_width > 0 && matches!(target.kind, crate::WriteKind::Delete)
             && target.views.is_empty() && input.settings.joins.nested_loop {
             partition_exists::Request::choose(&analyzed.query, analyzed.range_slots(0))
         } else { None };
         let describe = input.settings.explain_write;
-        let (mut source, mut origins) = super::explain::Origins::nested(resolver, analyzed, describe.is_some())?;
+        let (mut planned, mut origins) = super::explain::Origins::optimize_nested(resolver, analyzed, describe.is_some())?;
         if let Some(probe) = partition_probe {
-            probe.apply(access, source.root_mut(), origins.as_deref_mut())?;
+            probe.apply(&mut planned.optimized, |table| !table.is_virtual(), |target, column| -> error::Result<_> {
+                let scans = access.null_scans(&target, column)?;
+                if !scans.is_empty() {
+                    if let Some(observer) = origins.as_deref_mut() {
+                        observer.write_partitions(target, &scans)?;
+                    }
+                }
+                Ok(scans)
+            })?;
         }
+        let source = planned.generate()?;
         if let (Some(options), Some(origins)) = (describe, origins) {
             let terms = target.terms.as_mut().ok_or_else(sql_error::invalid_row)?;
             terms.source = Some(Box::new(super::WriteSourcePlan::new(origins, options, access, &startup, action_filter)?));
@@ -2128,23 +2126,18 @@ impl Session {
                 };
                 let xmax = ScalarValue::bigint(i64::from(xmax));
                 if system {
-                    let Target::Table(table) = destination else { return Err(sql_error::unsupported()) };
+                    let Target::Table(_) = destination else { return Err(sql_error::unsupported()) };
                     let mut combined = Vec::new();
                     let append = |combined: &mut Vec<ScalarValue>, offset: usize, relation: catalog::Oid, present: bool| -> error::Result<()> {
                         if !present {
                             // An absent version has the exact same slot layout
                             // as the target including the system attributes.
-                            let extra = 2 * usize::from(table.is_temporary() && crate::rows::has_heap_locator(table));
-                            combined.resize(combined.len() + width + 3 + extra, ScalarValue::NULL);
+                            combined.resize(combined.len() + width + 3, ScalarValue::NULL);
                             return Ok(());
                         }
                         let mut row = values.get(offset..offset + width).ok_or_else(sql_error::invalid_row)?.to_vec();
                         row.push(ScalarValue::bigint(relation.into()));
                         row.push(xmin.clone());
-                        if table.is_temporary() && crate::rows::has_heap_locator(table) {
-                            let word = crate::rows::command_word(access.commands, table, &row)?;
-                            row.extend([ScalarValue::bigint(word.into()), ScalarValue::bigint(word.into())]);
-                        }
                         row.push(xmax.clone());
                         combined.extend(row);
                         Ok(())
@@ -2243,7 +2236,6 @@ impl Session {
             Some(txn) => txn,
             None => self.begin_transaction(!implicit)?,
         };
-        self.commands.get_mut().begin(txn.id())?;
         let instance = self.instance.clone();
         let engine = instance.engine();
         let can_rebind = super::can_rebind_statement(txn.isolation(), implicit);
@@ -2258,7 +2250,6 @@ impl Session {
             let mut pending = crate::rows::DeferredChecks::default();
             let changes = std::cell::RefCell::default();
             let mut read_version = None;
-            let command_mark = self.commands.borrow().mark();
             let attempt = self.activity.constraints.attempt(|| {
                 let mut access = self.access_for(Some(&txn), Some(&statement))?;
                 read_version = Some(access.snapshot.version());
@@ -2271,9 +2262,6 @@ impl Session {
                 control.check()?;
                 Ok::<_, error::Error>(result)
             });
-            if attempt.is_err() {
-                self.commands.get_mut().restore(command_mark);
-            }
             if let Err(error) = engine.end_statement(&txn, &statement, attempt.is_err()) {
                 finish_failed = true;
                 return match attempt {
@@ -2362,18 +2350,15 @@ impl Session {
             let keep = match ready.and_then(|actions| self.apply_on_commit(&txn, &actions)) {
                 Ok(keep) => keep,
                 Err(error) => {
-                    self.commands.get_mut().finish(false);
                     let _ = engine.abort(&txn);
                     return Err(error);
                 }
             };
             let settings = successful_settings.as_deref().unwrap_or(&self.settings);
             if let Err(error) = self.commit_transaction(&txn, settings) {
-                self.commands.get_mut().finish(false);
                 let _ = engine.abort(&txn);
                 return Err(error.into());
             }
-            self.commands.get_mut().finish(true);
             self.delete_rows = keep;
         } else if implicit
             || finish_failed
@@ -2391,7 +2376,6 @@ impl Session {
                     )
             })
         {
-            self.commands.get_mut().finish(false);
             if let Err(error) = engine.abort(&txn) {
                 if !implicit {
                     self.active = Some(txn);

@@ -96,7 +96,10 @@ impl Access<'_> {
                     let role = Oid(settings.current_role());
                     let resolver = self.resolver()?;
                     match source {
-                        VirtualSource::Toast => resolver.toast_rows(version.version.oid, role)?,
+                        VirtualSource::Toast => {
+                            resolver.check_toast_access(version.version.oid, role)?;
+                            return Err(sql_error::unsupported());
+                        }
                         VirtualSource::Sequence => vec![resolver.sequence_row(version.version.oid, role, tx)?],
                         VirtualSource::System(view) => resolver.metadata(view, role, tx)?,
                     }
@@ -110,17 +113,12 @@ impl Access<'_> {
         let table = self.resolve(version)?;
         let layout = table.codec().layout();
         let xid_slot = layout.len() + 1;
-        let need_cid = super::has_heap_locator(&table) && table.is_temporary()
-            && slots.is_none_or(|s| s.iter().any(|&slot| slot > xid_slot));
-        let need_xid = need_cid || slots.is_none_or(|s| s.contains(&xid_slot));
+        let need_xid = slots.is_none_or(|s| s.contains(&xid_slot));
         let extended = slots.is_none_or(|s| s.iter().any(|&i| i >= layout.len())).then(|| {
             let mut columns: Vec<_> = (0..layout.len()).map(|i| layout.column(i).unwrap().clone()).collect();
             columns.push(sql_types::ColumnDesc { sql_type: sql_types::Oid::OID.sql_type(), nullable: false });
             if need_xid {
                 columns.push(sql_types::ColumnDesc { sql_type: sql_types::Oid::XID.sql_type(), nullable: false });
-            }
-            if need_cid {
-                columns.extend((0..2).map(|_| sql_types::ColumnDesc::new(sql_types::Oid::CID.sql_type(), false)));
             }
             RowLayout::new(columns)
         });
@@ -349,7 +347,7 @@ fn resume_leaf(
             let data = leaf.parent_row(parent, data)?;
             if !table.policy_allows(data.values(), false)? { return Ok(None); }
             let row = ScanRow {
-                data, origin: extended.as_ref().map(|l| (l, leaf.oid(), writer, None)),
+                data, origin: extended.as_ref().map(|l| (l, leaf.oid(), writer)),
             };
             Ok(Some(row.into_row_values(extended.as_ref().unwrap_or(parent)).map_err(scalar::Error::from)?))
         };
@@ -371,17 +369,15 @@ impl executor::ResumableReader for Access<'_> {
                 let read = Resumable::new(memory, self, read, leaf.leaf()?.base.tablet);
                 resume_leaf(table.clone(), *index, extended.clone(), read, range)
             };
-            if !extended.as_ref().is_some_and(has_command) {
-                match key {
-                    IndexSearch::Tuple(search) if !matches!(search.heap, Some(
-                        HeapFetch::BitmapPoints | HeapFetch::BitmapRecheck { points: true, .. }
-                    )) => {
-                        return Ok(clustered_tuple(leaf.codec(), search, open)?
-                            .unwrap_or_else(|| Box::new(std::iter::empty())));
-                    }
-                    IndexSearch::Tuple(_) => {}
-                    _ => return clustered_range(leaf.codec(), key, open),
+            match key {
+                IndexSearch::Tuple(search) if !matches!(search.heap, Some(
+                    HeapFetch::BitmapPoints | HeapFetch::BitmapRecheck { points: true, .. }
+                )) => {
+                    return Ok(clustered_tuple(leaf.codec(), search, open)?
+                        .unwrap_or_else(|| Box::new(std::iter::empty())));
                 }
+                IndexSearch::Tuple(_) => {}
+                _ => return clustered_range(leaf.codec(), key, open),
             }
         }
         if let IndexSearch::Tuple(bounds) = key {
@@ -413,15 +409,6 @@ impl executor::ResumableReader for Access<'_> {
         slots: Option<&[usize]>, bounds: ScanBounds<'_>,
     ) -> error::Result<executor::OwnedScan<error::Error>> {
         let base = self.open_base(version, slots)?;
-        let layout = Self::layout(&base);
-        if matches!(&base, BaseRead::Stored { extended: Some(_), .. }) && has_command(layout) {
-            let mut cursor = self.scan(&base, bounds)?;
-            return memory.retain_scan(std::iter::from_fn(|| {
-                cursor.advance().and_then(|row| row.map(|r|
-                    r.into_row_values(layout).map_err(|e| scalar::Error::from(e).into())
-                ).transpose()).transpose()
-            }));
-        }
         match base {
             BaseRead::Virtual { rows, .. } if matches!(bounds, ScanBounds::Full) =>
                 Ok(Box::new(rows.into_iter().map(Ok))),
@@ -507,7 +494,7 @@ pub(crate) enum QueryCursor<'a> {
 /// stored row or growing its value buffer.
 struct ScanRow<'a> {
     data: values::Row,
-    origin: Option<(&'a RowLayout, Oid, Option<u32>, Option<u32>)>,
+    origin: Option<(&'a RowLayout, Oid, Option<u32>)>,
 }
 
 impl RowAccess for ScanRow<'_> {
@@ -519,10 +506,7 @@ impl RowAccess for ScanRow<'_> {
         slot: usize,
         ty: &'a sql_types::SqlType,
     ) -> Result<values::ScalarValueView<'a>, values::Error> {
-        if let Some((layout, oid, writer, command)) = self.origin {
-            if slot > self.data.column_count() && layout.column(slot).is_some_and(|c| c.sql_type.oid() == sql_types::Oid::CID) {
-                return values::ScalarValueView::signed_with_type(ty, i64::from(command.ok_or(values::Error::InvalidRow)?));
-            }
+        if let Some((layout, oid, writer)) = self.origin {
             if slot == self.data.column_count() {
                 return values::ScalarValueView::signed_with_type(ty, oid.into());
             }
@@ -554,23 +538,9 @@ impl RowAccess for ScanRow<'_> {
     }
 }
 
-fn has_command(layout: &RowLayout) -> bool {
-    layout.columns().last().is_some_and(|column| column.sql_type.oid() == sql_types::Oid::CID)
-}
-
-pub(crate) fn command_word(
-    commands: Option<&std::cell::RefCell<super::commands::HeapCommands>>,
-    table: &Relation, row: &[ScalarValue],
-) -> error::Result<u32> {
-    let key = row[table.codec().primary_slot()].as_i64().map_err(scalar::Error::from)?
-        .ok_or_else(sql_error::invalid_row)?;
-    Ok(commands.ok_or_else(sql_error::unsupported)?.borrow().raw(table.leaf()?.base.tablet, key))
-}
-
 pub(crate) struct StoredCursor<'a> {
     cursors: std::vec::IntoIter<LeafCursor<'a>>,
     extended: Option<&'a RowLayout>,
-    commands: Option<&'a std::cell::RefCell<super::commands::HeapCommands>>,
 }
 
 impl<'a> StoredCursor<'a> {
@@ -581,12 +551,9 @@ impl<'a> StoredCursor<'a> {
             let next = cursor.advance_with_writer()?;
             visited(remaining, next.is_some());
             if let Some((row, writer)) = next {
-                let command = if self.extended.is_some_and(has_command) {
-                    Some(command_word(self.commands, cursor.table, row.values())?)
-                } else { None };
                 return Ok(Some(ScanRow {
                     data: row,
-                    origin: self.extended.map(|layout| (layout, cursor.table.oid(), writer, command)),
+                    origin: self.extended.map(|layout| (layout, cursor.table.oid(), writer)),
                 }));
             }
             self.cursors.next();
@@ -701,7 +668,7 @@ impl ScanReader for Access<'_> {
                     .map(|(i, read)| scan(table, &table.leaves()[*i], read, selection))
                     .collect::<error::Result<Vec<_>>>()?;
                 Ok(QueryCursor::Stored(StoredCursor {
-                    cursors: cursors.into_iter(), extended: extended.as_ref(), commands: self.commands,
+                    cursors: cursors.into_iter(), extended: extended.as_ref(),
                 }))
             }
             BaseRead::Virtual { layout, rows } if matches!(selection, ScanBounds::Full) => {
@@ -795,8 +762,7 @@ impl<'tx> IndexReader for Access<'tx> {
         if searches.len() > 1 && !key.bitmap { return Err(sql_error::invalid_row()); }
         let lower = (!key.bound.is_empty() && key.comparison != Comparison::Le).then_some(key.bound.as_slice());
         let upper = (!key.bound.is_empty() && key.comparison != Comparison::Ge).then_some(key.bound.as_slice());
-        let need_cid = extended.as_ref().is_some_and(has_command);
-        let need_xid = need_cid || extended.as_ref().is_some_and(|layout| {
+        let need_xid = extended.as_ref().is_some_and(|layout| {
             layout.column(layout.len() - 1).is_some_and(|c| c.sql_type.oid() == sql_types::Oid::XID)
         });
         let key_only = matches!(key.heap, Some(executor::plan::HeapFetch::Member { covered: true, .. }
@@ -813,10 +779,6 @@ impl<'tx> IndexReader for Access<'tx> {
             }
             if need_xid {
                 values.push(ScalarValue::bigint(i64::from(writer.ok_or_else(sql_error::invalid_row)?)));
-            }
-            if need_cid {
-                let word = command_word(self.commands, leaf, &values)?;
-                values.extend([ScalarValue::bigint(word.into()), ScalarValue::bigint(word.into())]);
             }
             Ok(values)
         };
@@ -1011,7 +973,6 @@ impl<'tx> IndexReader for Access<'tx> {
             }
             IndexEncoding::Signed if key.bound.is_empty() =>
                 row_store::tuple_range(index, leaf.index_target(*id)?, None, None)?,
-            IndexEncoding::TextRange => row_store::tuple_range(index, leaf.index_target(*id)?, None, None)?,
             IndexEncoding::Tuple if key.comparison == Comparison::Lt && !key.bitmap =>
                 row_store::tuple_before(index, leaf.index_target(*id)?, &key.bound)?,
             IndexEncoding::Tuple | IndexEncoding::JsonbOps | IndexEncoding::JsonbPath | IndexEncoding::Trigram
@@ -1034,14 +995,9 @@ impl<'tx> IndexReader for Access<'tx> {
         // An unchanged covering index entry can outlive several base-row versions.
         if key.bitmap || (need_xid && !key_only) {
             let mut bitmap = row_store::LocatorBitmap::default();
-            if *encoding == IndexEncoding::TextRange && leaf.codec().compact_primary() {
-                let [bound] = key.bound.as_slice() else { return Err(sql_error::invalid_row()) };
-                bitmap = row_store::range_bitmap(rows, bound, check)?;
-            } else {
-                for row in rows {
-                    check()?;
-                    bitmap.insert_entry(leaf.codec(), row?)?;
-                }
+            for row in rows {
+                check()?;
+                bitmap.insert_entry(leaf.codec(), row?)?;
             }
             let [(_, read)] = reads.as_slice() else { return Err(sql_error::invalid_row()) };
             if let Some(rows) = bitmap_rows {
@@ -1090,7 +1046,7 @@ impl<'tx> IndexReader for Access<'tx> {
         })?;
         let cursor = LeafCursor { parent: table, table: leaf, rows };
         Ok(Some(QueryCursor::Stored(StoredCursor {
-            cursors: vec![cursor].into_iter(), extended: extended.as_ref(), commands: self.commands,
+            cursors: vec![cursor].into_iter(), extended: extended.as_ref(),
         })))
     }
 
@@ -1167,7 +1123,7 @@ impl PartitionedReader for Access<'_> {
             memory,
             instance, path, snapshot, bindings: std::cell::RefCell::new(bindings),
             transaction_micros: None,
-            statement_settings: None, prepared: None, commands: None, cursors: None,
+            statement_settings: None, prepared: None, cursors: None,
             common: &[], transition_tables: &[], settings: None, owner: None,
             statement: None, reads: None,
         })
@@ -1213,7 +1169,7 @@ impl PartitionReader for WorkerRead<'_> {
                 Ok(LeafCursor { parent: self.table, table, rows })
             })
             .collect::<error::Result<Vec<_>>>()?;
-        Ok(QueryCursor::Stored(StoredCursor { cursors: cursors.into_iter(), extended: self.extended, commands: None }))
+        Ok(QueryCursor::Stored(StoredCursor { cursors: cursors.into_iter(), extended: self.extended }))
     }
 
     fn ordered(&self, range: RangeInclusive<i64>) -> error::Result<Box<dyn Iterator<Item = error::Result<Vec<ScalarValue>>> + '_>> {

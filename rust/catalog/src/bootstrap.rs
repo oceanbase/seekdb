@@ -136,7 +136,6 @@ impl ClusterCatalog {
                 superuser: Some(true),
                 createrole: Some(true),
                 createdb: Some(true),
-                replication: Some(true),
                 bypassrls: Some(true),
                 ..RoleOptions::default()
             };
@@ -224,7 +223,7 @@ impl Reader<'_> {
         for d in native_tables(self.db) {
             let root = d.tablet(self.db);
             layouts.insert(root);
-            let physical = row_store::RowCodec::physical_layout(&(d.schema)())
+            let physical = row_store::RowCodec::physical_layout(&d.schema())
                 .map_err(|_| Error::InvalidCatalog)?;
             if self.snapshot.physical_layout(root)?.is_none_or(|l| l.encode() != physical.encode()) {
                 return Err(Error::InvalidCatalog);
@@ -308,7 +307,7 @@ impl Writer<'_> {
             metadata.change(self.tx, key, None, Some(&1u64.to_be_bytes()))?;
         }
         for d in native_tables(db) {
-            let layout = row_store::RowCodec::physical_layout(&(d.schema)())
+            let layout = row_store::RowCodec::physical_layout(&d.schema())
                 .map_err(|_| Error::InvalidCatalog)?;
             self.tx.stage_layout(d.tablet(db), Some(&layout))?;
         }
@@ -382,10 +381,9 @@ const METHODS: &[(u32, &str, AccessMethodKind, u32)] = &[
     (2, "heap", AccessMethodKind::Table, 3),
     (403, "btree", AccessMethodKind::Index, 330),
     (405, "hash", AccessMethodKind::Index, 331),
-    (783, "gist", AccessMethodKind::Index, 332),
-    (2742, "gin", AccessMethodKind::Index, 333),
-    (4000, "spgist", AccessMethodKind::Index, 334),
-    (3580, "brin", AccessMethodKind::Index, 335),
+    (783, "gist", AccessMethodKind::Index, 0),
+    (2742, "gin", AccessMethodKind::Index, 0),
+    (4000, "spgist", AccessMethodKind::Index, 0),
 ];
 
 const NAMESPACES: &[(Oid, &str)] = &[
@@ -404,8 +402,7 @@ impl Reader<'_> {
         let procedures = self.all::<Proc>()?;
         // seed() verifies every builtin tuple. Each additional aggregate
         // must correspond to exactly one user aggregate procedure.
-        let mut aggregate_ids: std::collections::BTreeSet<_> = aggregate::entries()
-            .into_iter().map(|a| a.aggfnoid).collect();
+        let mut aggregate_ids: BTreeSet<_> = aggregate::function_ids().collect();
         aggregate_ids.extend(procedures.iter()
             .filter(|p| p.user_defined() && p.prokind == ProcedureKind::Aggregate)
             .map(|p| p.oid));
@@ -461,6 +458,7 @@ trait Seed: Copy {
         for (oid, name, trusted, handler) in [
             (Oid(12), "internal", false, 0),
             (Proc::C, "c", false, 0),
+            (Proc::WASM, "wasm", false, 0),
             (Proc::SQL, "sql", true, 0),
             (Proc::PLPGSQL, "plpgsql", true, Proc::PLPGSQL_HANDLER.0),
         ] {
@@ -546,7 +544,7 @@ trait Seed: Copy {
         }
         for operator in OPERATORS {
             let procedure = operator.procedure;
-            let (left, right) = match *procedure.args {
+            let (left, right) = match *procedure.args() {
                 [right] => (Oid::INVALID, right),
                 [left, right] => (left, right),
                 _ => unreachable!(),
@@ -588,7 +586,7 @@ trait Seed: Copy {
             }
         }
         for d in TABLES {
-            let schema = (d.schema)();
+            let schema = d.schema();
             let visible: Vec<_> = schema
                 .columns
                 .iter()
@@ -726,33 +724,36 @@ pub(crate) fn builtin_namespace(oid: Oid) -> Oid {
 }
 
 fn procedure(p: &ProcedureSignature) -> Proc {
+    let implementation = procedure::implementation(p.oid);
+    let name = p.name();
+    let args = p.args();
     let mut row = Proc {
         oid: p.oid,
-        proname: p.name.into(),
+        proname: name.into(),
         proowner: Oid(10),
         prosupport: {
             use sql_types::postgres::builtins::procedure::{COUNT_STAR, COUNT_ANY, INT8INC_SUPPORT};
             if matches!(p.oid, COUNT_STAR | COUNT_ANY) { INT8INC_SUPPORT } else { Oid::INVALID }
         },
-        proparallel: match sql_types::postgres::builtins::procedure::implementation(p.oid) {
+        proparallel: match implementation {
             _ if p.oid == sql_types::postgres::builtins::procedure::PG_SLEEP => "s",
             Implementation::Session(SessionFunction::BlockingPids | SessionFunction::Repeat | SessionFunction::Lpad
                 | SessionFunction::Rpad | SessionFunction::EnumEndpoint { .. } | SessionFunction::EnumRange(_) | SessionFunction::ArrayPosition(_) | SessionFunction::ArrayPositions(_)) => "s",
             _ => "u",
         }.into(),
-        prosecdef: 0, proleakproof: 0, proacl: matches!(p.name, "lo_import" | "lo_export").then(|| "{root=X/root}".into()),
+        prosecdef: 0, proleakproof: 0, proacl: matches!(name, "lo_import" | "lo_export").then(|| "{root=X/root}".into()),
         prolang: Oid(12),
-        prosrc: p.name.into(),
+        prosrc: name.into(),
         probin: None,
         proallargtypes: None, proargmodes: None, proargnames: None, pronargdefaults: 0, proargdefaults: None, prosqlbody: None, proconfig: None,
         _body: Vec::new(),
         pronamespace: builtin_namespace(p.oid),
         prorettype: p.result,
-        pronargs: p.args.len() as i64,
-        proargtypes: argument_vector(p.args),
+        pronargs: args.len() as i64,
+        proargtypes: argument_vector(args),
         provariadic: p.variadic,
         proisstrict: p.null_behavior.is_strict().into(),
-        proretset: matches!(procedure::implementation(p.oid), Implementation::Session(f) if f.returns_set()).into(),
+        proretset: matches!(implementation, Implementation::Session(f) if f.returns_set()).into(),
         provolatile: p.volatility,
         prokind: p.kind,
     };
@@ -768,21 +769,21 @@ fn procedure(p: &ProcedureSignature) -> Proc {
     }
     // proargtypes is the input signature used to resolve calls. The parallel
     // arrays describe *all* parameters when the modes carry extra information.
-    let fields = match procedure::implementation(p.oid) {
+    let fields = match implementation {
         Implementation::Session(f) => f.output_fields(),
         _ => &[],
     };
     if !fields.is_empty() || p.variadic != Oid::INVALID {
         use sql_types::postgres::encode_text_array;
-        let types = p.args.iter().copied().chain(fields.iter().map(|(_, ty)| *ty));
+        let types = args.iter().copied().chain(fields.iter().map(|(_, ty)| *ty));
         row.proallargtypes = Some(encode_text_array(types.map(|oid| oid.0.to_string())));
-        let input_modes = (0..p.args.len()).map(|i| {
-            if p.variadic != Oid::INVALID && i + 1 == p.args.len() { "v" } else { "i" }
+        let input_modes = (0..args.len()).map(|i| {
+            if p.variadic != Oid::INVALID && i + 1 == args.len() { "v" } else { "i" }
         });
         let modes = input_modes.chain(fields.iter().map(|_| "o"));
         row.proargmodes = Some(encode_text_array(modes.map(str::to_owned)));
         if !fields.is_empty() {
-            let inputs: &[&str] = match procedure::implementation(p.oid) {
+            let inputs: &[&str] = match implementation {
                 Implementation::Session(SessionFunction::InputErrorInfo) => &["value", "type_name"],
                 Implementation::Session(SessionFunction::JsonArrayElements | SessionFunction::JsonArrayElementsText
                     | SessionFunction::JsonEach | SessionFunction::JsonEachText | SessionFunction::JsonbArrayElementsText
@@ -795,7 +796,7 @@ fn procedure(p: &ProcedureSignature) -> Proc {
                 Implementation::Session(SessionFunction::PartitionAncestors) => &["relid"],
                 _ => &[],
             };
-            let names = (0..p.args.len()).map(|i| inputs.get(i).copied().unwrap_or(""))
+            let names = (0..args.len()).map(|i| inputs.get(i).copied().unwrap_or(""))
                 .chain(fields.iter().map(|(name, _)| *name));
             row.proargnames = Some(encode_text_array(names.map(str::to_owned)));
         }
@@ -804,7 +805,7 @@ fn procedure(p: &ProcedureSignature) -> Proc {
 }
 
 fn builtin_procedures() -> impl Iterator<Item = Proc> {
-    PROCEDURES.iter().copied().map(procedure).chain([
+    PROCEDURES.iter().map(procedure).chain([
         (3, "heap_tableam_handler", "2281", 269, 12),
         (330, "bthandler", "2281", 325, 12),
         (331, "hashhandler", "2281", 325, 12),

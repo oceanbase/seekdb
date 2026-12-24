@@ -68,6 +68,12 @@ impl OwnedRecord for Namespace {
     }
 }
 
+impl OwnedRecord for Extension {
+    fn owner(&self) -> Option<Oid> {
+        Some(self.extowner)
+    }
+}
+
 impl OwnedRecord for LargeObjectMetadata {
     fn owner(&self) -> Option<Oid> { Some(self.lomowner) }
     fn owner_address(&self) -> ObjectAddress { self.acl_address() }
@@ -330,6 +336,15 @@ impl CatalogEdit<'_> {
                 if let Some(owner) = target {
                     writer.pin_owner(owner)?;
                     writer.transfer_type(id, owner)?;
+                }
+            }
+            kind if kind == Extension::DEF.oid => {
+                let old = read.require::<Extension>(id)?;
+                self.lock_extension(&old)?;
+                if let Some(owner) = target {
+                    let mut next = old.clone();
+                    next.extowner = owner;
+                    writer.change_owned(Some(&old), Some(&next))?;
                 }
             }
             kind if kind == LargeObject::DEF.oid => {

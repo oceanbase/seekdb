@@ -28,6 +28,7 @@ use values::ScalarValue;
 
 mod format;
 mod input;
+mod wasm;
 mod json;
 mod populate;
 pub(super) use json::json_value;
@@ -196,6 +197,7 @@ pub(super) struct Calls<'a> {
     statement: sql_session::StatementSession<'a>,
     clock: crate::temporal::StatementClock,
     names: crate::RelationNames<'a>,
+    wasm: RefCell<std::collections::BTreeMap<Oid, wasm_runtime::Execution>>,
     counters: RefCell<std::collections::BTreeMap<Oid, catalog::SequenceCounter>>,
     control: ExecControl<'a>,
     expressions: ExpressionState,
@@ -226,6 +228,7 @@ impl<'a> Calls<'a> {
             statement: session.state.begin_statement(),
             clock: session.statement_clock(),
             names: crate::RelationNames::new(access),
+            wasm: RefCell::default(),
             counters: RefCell::default(),
             control: ExecControl::default(),
             expressions: ExpressionState::default(),
@@ -287,9 +290,9 @@ impl<'a> Calls<'a> {
         use super::parallel::Mode;
 
         let limit = super::output_batch_size(plan, self.access)?;
-        if let Mode::SingleCopy { invisible } = mode {
+        if let Mode::SingleCopy = mode {
             if let Some((batch, reads)) =
-                self.session.gather(self.access, plan, parameters, control, invisible)?
+                self.session.gather(self.access, plan, parameters, control)?
             {
                 deliver(batch)?;
                 return Ok(Some(reads));
@@ -574,6 +577,7 @@ Ok(text(self.access.resolver()?.user_name(Oid(oid as u32))?))
                 };
                 self.evaluate(|ctx| Ok(program.evaluate_with_context(args, ctx)?))
             }
+            (Wasm(oid), args) => self.invoke_wasm(oid, args),
             (Native { oid, element, .. }, args) => {
                 let owner = self.access.owner.ok_or_else(sql_error::unsupported)?;
                 let resolver = self.access.resolver()?;
@@ -834,7 +838,7 @@ Ok(self.access.resolver()?
                 let oid = oid_arg(id)?;
                 let fork = rest.first().map(text_arg).transpose()?.unwrap_or("main");
                 let bytes = if fork == "main" {
-                    resolver.relation_size(oid)?
+                    resolver.table_size(oid)?
                 } else if resolver.table_size(oid)?.is_none() {
                     None
                 } else if matches!(fork, "vm" | "fsm" | "init") {
@@ -1087,20 +1091,6 @@ Ok(self.access.resolver()?.constraint_definition(
             (MakeAclItem | AclContains | TablePrivilege | ColumnPrivilege | AnyColumnPrivilege | SequencePrivilege | FunctionPrivilege
                 | TypePrivilege | SchemaPrivilege | DatabasePrivilege | LanguagePrivilege | LargeObjectPrivilege | ObjectAcl, args) =>
                 self.privilege_function(function, args),
-            (BrinSummarize | BrinDesummarize, [index, block]) => {
-                let block = block.as_i64().ok().flatten().and_then(|n| u32::try_from(n).ok())
-                    .filter(|n| *n != u32::MAX)
-                    .ok_or_else(|| Diagnostic::error(SqlState::INVALID_PARAMETER_VALUE, "block number out of range"))?;
-                let tx = self.access.owner.ok_or(scalar::Error::MissingInput)?;
-                let engine = self.access.instance.engine();
-                let storage = engine.catalog_transaction(tx);
-                let snapshot = engine.catalog_snapshot(tx)?;
-                let catalog = self.access.instance.catalog()?.edit(&storage, &snapshot)
-                    .as_role(self.access.resolver()?.current_role()?)?;
-                let summarize = matches!(function, BrinSummarize);
-                let changed = catalog.brin_range(oid_arg(index)?, block, summarize)?;
-                Ok(if summarize { ScalarValue::bigint(changed.into()) } else { text("") })
-            }
             (LoCreate | LoUnlink | LoOpen | LoClose | LoRead | LoWrite | LoTruncate
                 | LoGet | LoPut | LoImport | LoExport, args) => self.large_object_function(function, args),
             (TerminateBackend, [pid, rest @ ..]) => {
@@ -1420,7 +1410,12 @@ impl Calls<'_> {
                 let rows = catalog::NATIVE_EXTENSIONS.iter().map(|ext| vec![
                     system_view::text(ext.name), system_view::text(ext.version),
                     system_view::text(ext.description),
-                ]);
+                ]).chain(crate::extensions::available().into_iter()
+                    .filter(|(name, _)| !catalog::NATIVE_EXTENSIONS.iter().any(|ext| ext.name == name))
+                    .map(|(name, control)| vec![
+                        system_view::text(name), system_view::text(control.version),
+                        control.comment.map_or(ScalarValue::NULL, system_view::text),
+                    ]));
                 Ok(Box::new(rows))
             }
             (SessionFunction::AclExplode, [raw]) => {

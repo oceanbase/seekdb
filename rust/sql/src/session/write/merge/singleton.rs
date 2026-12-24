@@ -73,7 +73,7 @@ pub(in crate::session::write) fn inline_values(
         let Expr::Column(ColumnRef::Column(r)) = right else {
             return None;
         };
-        if codegen::key_comparison(*operator) != Some(query::Comparison::Eq)
+        if optimizer::access::key_comparison(*operator) != Some(query::Comparison::Eq)
             || l.relation.0 != 1
             || r.relation.0 != 0
         {

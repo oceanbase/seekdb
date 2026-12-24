@@ -18,8 +18,8 @@ use crate::namespace::{bind_catalog_column, bind_column};
 use crate::subscript::Subscript;
 use crate::tail::{BoundTail, TailInput, TailScope};
 use crate::{
-    BoundWriteFrom, CatalogSnapshot, Var, ColumnScope, Conditions,
-    Namespace, OperandInput, ParameterFacts, Predicate, BindingContext, ColumnRef, ParseState,
+    BoundWriteFrom, BindingCatalog, Var, ColumnScope, Conditions,
+    Namespace, OperandInput, Predicate, BindingContext, ColumnRef, ParseState,
     bind_write_from, bound_write_target, ordinary_column_path, unicode_column_path,
 };
 
@@ -74,11 +74,11 @@ impl<'sql> AssignmentInput<'sql> {
         })
     }
 
-    pub(crate) fn bind<C: CatalogSnapshot + ParameterFacts>(
+    pub(crate) fn bind(
         &self,
         scope: &Namespace<'_, 'sql>,
         context: BindingContext<'_>,
-        catalog: &C,
+        catalog: &dyn BindingCatalog,
     ) -> error::Result<Option<BoundAssignment>> {
         // In PostgreSQL a dotted assignment starts with a column,
         // including when a field name happens to match the table alias.
@@ -138,12 +138,12 @@ impl<'sql> AssignmentInput<'sql> {
     }
 }
 
-pub(crate) fn bind_update<'sql, C: CatalogSnapshot + ParameterFacts>(
+pub(crate) fn bind_update<'sql>(
     syntax: &'sql Node,
     original_sql: &'sql [u8],
     context: BindingContext<'sql>,
     resolved: Option<&catalog_types::Table>,
-    catalog: &C,
+    catalog: &dyn BindingCatalog,
 ) -> error::Result<Option<BoundUpdate<'sql>>> {
     let Some(update) = syntax.as_update() else {
         return Ok(None);

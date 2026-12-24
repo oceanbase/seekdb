@@ -23,7 +23,7 @@ pub(super) struct GistBuild {
     pub columns: Vec<String>,
 }
 
-type IndexKey<'a> = dyn FnMut(&[u8], &[u8]) -> error::Result<storage_row::IndexRows> + 'a;
+pub(super) type IndexKey<'a> = dyn FnMut(&[u8], &[u8]) -> error::Result<storage_row::IndexRows> + 'a;
 
 pub(super) fn index_build_error(table: &catalog::Relation, error: row_store::Error, row: &[values::ScalarValue]) -> error::Error {
     let row_store::Error::DuplicateKey { tablet } = error else { return error.into() };
@@ -45,25 +45,6 @@ pub(super) fn index_build_error(table: &catalog::Relation, error: row_store::Err
 }
 
 impl<S: catalog_storage::SchemaChange> Ddl<'_, S> {
-    pub(super) fn backfill_brin(
-        &self,
-        catalog: &catalog::CatalogEdit<'_>,
-        target: impl catalog_storage::NewIndex,
-        source: IndexSource,
-        tablet: storage_row::TabletId,
-        project: &mut IndexKey<'_>,
-    ) -> error::Result<()> {
-        let mut ranges = row_store::brin::Summaries::default();
-        self.backfill_index(target, source, false, None, None, &mut |primary, row| {
-            for entry in project(primary, row)? {
-                ranges.add(primary, &entry.key)?;
-            }
-            Ok(Default::default())
-        })?;
-        catalog.store_brin_ranges(tablet, ranges)?;
-        Ok(())
-    }
-
     pub(super) fn backfill_index(
         &self,
         target: impl catalog_storage::NewIndex,

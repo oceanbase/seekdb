@@ -16,37 +16,12 @@
 
 use crate::{FunctionCall, FunctionError};
 use sql_session::SettingScope;
-use sql_types::{postgres::routines::SessionFunction, Oid};
+use sql_types::postgres::routines::SessionFunction;
 use std::borrow::Cow;
 use values::ScalarValue;
 
 pub(crate) fn pg_typeof(call: &FunctionCall<'_>) -> Result<ScalarValue, FunctionError> {
     Ok(ScalarValue::bigint(call.argument_type(0)?.oid().into()))
-}
-
-// Both bare NULL and unconstrained string literals reach ANY as UNKNOWN.
-// Only a string literal has a text representation with a character set.
-fn argument_collation(
-    call: &FunctionCall<'_>,
-) -> Result<Option<charset::TextCollation>, FunctionError> {
-    let argument = call.argument_type(0)?;
-    if argument.oid() == Oid::UNKNOWN && call.is_null(0)? {
-        Ok(None)
-    } else {
-        Ok(argument.text_collation())
-    }
-}
-
-pub(crate) fn charset(call: &FunctionCall<'_>) -> Result<ScalarValue, FunctionError> {
-    match argument_collation(call)? {
-        Some(rule) => call.text_result(rule.charset().sql_name()),
-        None => Ok(ScalarValue::NULL),
-    }
-}
-
-pub(crate) fn collation(call: &FunctionCall<'_>) -> Result<ScalarValue, FunctionError> {
-    let rule = argument_collation(call)?;
-    call.text_result(rule.map_or("binary", |rule| rule.sql_name()))
 }
 
 pub(crate) fn pg_collation_for(call: &FunctionCall<'_>) -> Result<ScalarValue, FunctionError> {

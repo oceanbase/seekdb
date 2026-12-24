@@ -38,13 +38,14 @@ impl Proc {
         // information only to a builtin still bearing its original name.
         if self.pronamespace == PG_CATALOG
             && sql_types::postgres::builtins::procedure::signature(self.oid)
-                .is_some_and(|entry| entry.name == self.proname)
+                .is_some_and(|entry| entry.name() == self.proname)
         {
             return sql_types::postgres::routines::procedure_label(self.oid).into_owned();
         }
         identifier::quote(self.proname.clone())
     }
 
+    pub(crate) const WASM: Oid = Oid(15991);
     pub(crate) const C: Oid = Oid(13);
     pub(crate) const SQL: Oid = Oid(14);
     pub(crate) const PLPGSQL: Oid = sql_types::postgres::routines::PLPGSQL_LANGUAGE;
@@ -64,7 +65,7 @@ impl Proc {
 
     pub(crate) fn user_defined(&self) -> bool {
         matches!(self.prolang, Self::SQL | Self::PLPGSQL)
-            || (matches!(self.prolang, Oid(12) | Self::C) && self.oid >= Oid(crate::FIRST))
+            || (matches!(self.prolang, Oid(12) | Self::C | Self::WASM) && self.oid >= Oid(crate::FIRST))
     }
 
     pub(crate) fn trigger_program(&self) -> Result<crate::TriggerProgram> {
@@ -117,6 +118,10 @@ pub struct BlockFunction {
 }
 
 impl Resolver<'_, '_> {
+    pub fn extension_exists(self, name: &str) -> Result<bool> {
+        Ok(self.reader.lookup::<Extension>(Extension::NAME_INDEX, name.as_bytes())?.is_some())
+    }
+
     pub fn procedure_name_exists(self, name: &str) -> Result<bool> {
         Ok(!self.reader.procedures_named(name)?.is_empty())
     }
@@ -307,6 +312,10 @@ impl Resolver<'_, '_> {
         }
         if matches!(&body, query::FunctionBody::SqlQuery { outputs, .. } if
                 p.prolang != Proc::SQL || (p.proretset == 0 && p.prorettype != Oid::RECORD && !outputs.is_empty()) || !notices.is_empty())
+            || matches!(&body, query::FunctionBody::Wasm { .. }) != (p.prolang == Proc::WASM)
+            || matches!(&body, query::FunctionBody::Wasm { library, .. } if
+                library.is_empty() || Some(library) != p.probin.as_ref() || p.proretset != 0
+                || p.proisstrict == 0 || !notices.is_empty())
             || matches!(&body, query::FunctionBody::Native { .. }) != (p.prolang == Proc::C)
             || matches!(&body, query::FunctionBody::Native { library, .. } if
                 library.is_empty() || Some(library) != p.probin.as_ref() || p.proretset != 0 || !notices.is_empty())
@@ -376,11 +385,6 @@ impl Resolver<'_, '_> {
         })
     }
 
-    pub fn text_config_parser(self, name: TableName<'_>) -> Result<Oid> {
-        let id = self.support_oid(crate::SupportKind::Configuration, name)?;
-        Ok(self.reader.require::<TextConfig>(id)?.cfgparser)
-    }
-
     pub fn language_oid(self, name: &str) -> Result<Option<Oid>> {
         Ok(self.reader.lookup::<Language>(Oid(2681), name.as_bytes())?.map(|row| row.oid))
     }
@@ -393,17 +397,6 @@ impl Resolver<'_, '_> {
         let schema = (!name.schema.is_empty()).then_some(name.schema);
         self.find_in_path(schema, |ns| kind.lookup(self.reader, &qualified(name.table, ns)))?
             .ok_or_else(|| Error::MissingMember(kind.label(), name.table.into()))
-    }
-
-    pub fn callback_oid(self, name: TableName<'_>, args: &str, result: Oid) -> Result<Oid> {
-        let schema = (!name.schema.is_empty()).then_some(name.schema);
-        let oid = self.signature(schema, name.table, args)?
-            .ok_or_else(|| Error::MissingMember("function", name.table.into()))?;
-        let row = self.reader.require::<Proc>(oid)?;
-        if row.user_defined() || row.prorettype != result {
-            return Err(Error::WrongObjectType);
-        }
-        Ok(oid)
     }
 
     pub fn typed_function_oid(
@@ -483,11 +476,7 @@ impl Resolver<'_, '_> {
         name: &str,
         args: &[Option<Oid>],
     ) -> Result<Vec<Candidate>> {
-        let known = args
-            .iter()
-            .copied()
-            .collect::<Option<Vec<_>>>()
-            .map(|v| argument_vector(&v));
+        let known = known_argument_vector(args);
         self.matching_procedures(schema, name, Some(args.len()), known.as_deref())?
             .into_iter()
             .filter(|p| p.prokind != ProcedureKind::Procedure)
@@ -619,14 +608,38 @@ impl Resolver<'_, '_> {
             })
                 && path.contains(&p.pronamespace)
         });
-        rows.sort_by_key(|p| path.iter().position(|ns| *ns == p.pronamespace));
+        if rows.first().is_none_or(|first| rows.iter().all(|p| p.pronamespace == first.pronamespace)) {
+            return Ok(rows);
+        }
+
+        // Extract in search order. A repeated namespace cannot contribute
+        // its rows twice. Overloads in the same namespace remain ambiguous.
+        let mut visible = Vec::with_capacity(rows.len());
         let mut seen = std::collections::BTreeMap::new();
-        rows.retain(|p| {
-            let signature = p.proargtypes.split_ascii_whitespace()
-                .take(arity.unwrap_or(usize::MAX)).collect::<Vec<_>>().join(" ");
-            *seen.entry(signature).or_insert(p.pronamespace) == p.pronamespace
-        });
-        Ok(rows)
+        let mut signature = String::new();
+        for ns in path {
+            for row in rows.extract_if(.., |row| row.pronamespace == ns) {
+                signature.clear();
+                for arg in row.proargtypes.split_ascii_whitespace().take(arity.unwrap_or(usize::MAX)) {
+                    if !signature.is_empty() {
+                        signature.push(' ');
+                    }
+                    signature.push_str(arg);
+                }
+                if let Some(&owner) = seen.get(&signature) {
+                    if owner != ns {
+                        continue;
+                    }
+                } else {
+                    seen.insert(std::mem::take(&mut signature), ns);
+                }
+                visible.push(row);
+            }
+            if rows.is_empty() {
+                break;
+            }
+        }
+        Ok(visible)
     }
 
     pub fn class_dependents(self, oid: Oid) -> Result<Vec<String>> {

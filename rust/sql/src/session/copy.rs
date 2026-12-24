@@ -231,18 +231,53 @@ fn bind_flags(
     Ok(())
 }
 
-fn emit_record(sink: &mut impl CopyOutput, options: &Options, bytes: &[u8], progress: &CopyActivity, data: bool) -> error::Result<()> {
-    // Binary frames already contain individually encoded field payloads.
-    if options.binary || matches!(options.encoding, Encoding::Utf8 | Encoding::SqlAscii) {
-        sink.record(bytes)?;
-        progress.advance(bytes.len(), data.into(), 0, 0);
-    } else {
-        let encoded = sql_function::conversion::encode_text(options.encoding, std::str::from_utf8(bytes)?)
-            .map_err(scalar::Error::from)?;
-        sink.record(&encoded)?;
-        progress.advance(encoded.len(), data.into(), 0, 0);
+// Table scans and query results share the framing and encoding of one stream.
+// Only a successful export writes the trailer and flushes the destination.
+struct CopyWriter<'a> {
+    sink: &'a mut dyn CopyOutput,
+    options: &'a Options,
+    progress: &'a CopyActivity,
+}
+
+impl<'a> CopyWriter<'a> {
+    fn start(
+        sink: &'a mut dyn CopyOutput, options: &'a Options, progress: &'a CopyActivity,
+    ) -> error::Result<Self> {
+        let mut writer = Self { sink, options, progress };
+        if options.binary {
+            writer.record(binary::HEADER, false)?;
+        }
+        if options.force_array {
+            writer.record(b"[\n", false)?;
+        }
+        Ok(writer)
     }
-    Ok(())
+
+    fn record(&mut self, bytes: &[u8], data: bool) -> error::Result<()> {
+        // Binary frames already contain individually encoded field payloads.
+        let encoded;
+        let bytes = if self.options.binary || matches!(self.options.encoding, Encoding::Utf8 | Encoding::SqlAscii) {
+            bytes
+        } else {
+            encoded = sql_function::conversion::encode_text(self.options.encoding, std::str::from_utf8(bytes)?)
+                .map_err(scalar::Error::from)?;
+            &encoded[..]
+        };
+        self.sink.record(bytes)?;
+        self.progress.advance(bytes.len(), data.into(), 0, 0);
+        Ok(())
+    }
+
+    fn finish(mut self) -> error::Result<()> {
+        if self.options.binary {
+            self.record(binary::TRAILER, false)?;
+        }
+        if self.options.force_array {
+            self.record(b"]\n", false)?;
+        }
+        self.sink.flush()?;
+        Ok(())
+    }
 }
 
 impl Session {
@@ -463,7 +498,7 @@ impl Session {
             // columns which can switch to DEFAULT on a per-record basis.
             let mut rows = vec![assignments];
             if options.default.is_some() { rows.push(Vec::new()); }
-            let plan = codegen::plan_write(
+            let plan = crate::write::plan_write(
                 BoundWrite::Insert { rows, on_conflict_do_nothing: false }, &columns,
             )?;
             crate::write::check_default_privileges(access.resolver()?, &columns)?;
@@ -558,7 +593,7 @@ impl Session {
         Ok(count)
     }
 
-    pub fn copy_to(&mut self, copy: CopyRequest, sink: &mut impl CopyOutput) -> error::Result<CopySummary> {
+    pub fn copy_to(&mut self, copy: CopyRequest, sink: &mut dyn CopyOutput) -> error::Result<CopySummary> {
         let result = (|| {
             let copy = match copy.operation {
                 Operation::Table(table) => table,
@@ -570,11 +605,10 @@ impl Session {
             let mut bytes = Vec::new();
             let output = &mut bytes;
             let mut count = 0;
-            if copy.options.binary { emit_record(sink, &copy.options, binary::HEADER, &progress, false)?; }
-            if copy.options.force_array { emit_record(sink, &copy.options, b"[\n", &progress, false)?; }
+            let mut writer = CopyWriter::start(sink, &copy.options, &progress)?;
             if copy.options.header != 0 {
                 text::write_header(&copy.options, copy.fields.iter().map(|f| table.codec().columns()[f.slot].name.as_slice()), output)?;
-                emit_record(sink, &copy.options, output, &progress, false)?;
+                writer.record(output, false)?;
                 output.clear();
             }
             let functions = super::functions::Calls::new(self, &access);
@@ -614,14 +648,12 @@ impl Session {
                             self.type_io(access.owner, io, Some(bytes))
                         })?;
                     }
-                    emit_record(sink, &copy.options, output, &progress, true)?;
+                    writer.record(output, true)?;
                     output.clear();
                     count += 1;
                 }
             }
-            if copy.options.binary { emit_record(sink, &copy.options, binary::TRAILER, &progress, false)?; }
-            if copy.options.force_array { emit_record(sink, &copy.options, b"]\n", &progress, false)?; }
-            sink.flush()?;
+            writer.finish()?;
             Ok(CopySummary { columns: copy.fields.len(), rows: count, leading_notices: Vec::new() })
         })();
         if copy.implicit {
@@ -634,14 +666,13 @@ impl Session {
         result
     }
 
-    fn export_query(&mut self, copy: QueryCopy, sink: &mut impl CopyOutput) -> error::Result<CopySummary> {
+    fn export_query(&mut self, copy: QueryCopy, sink: &mut dyn CopyOutput) -> error::Result<CopySummary> {
         let progress = CopyActivity::start(&self.backend_activity, 0, false, copy.path.is_some(), 0);
         let clock = self.statement_clock();
         let mut fields = None;
         let mut count = 0;
         let mut bytes = Vec::new();
-        if copy.options.binary { emit_record(sink, &copy.options, binary::HEADER, &progress, false)?; }
-        if copy.options.force_array { emit_record(sink, &copy.options, b"[\n", &progress, false)?; }
+        let mut writer = CopyWriter::start(sink, &copy.options, &progress)?;
         let mut emit = |columns: &[crate::SelectColumn], rows: Vec<Vec<values::ScalarValue>>, names: super::ObjectNames<'_>| {
             let output = &mut bytes;
             if fields.is_none() {
@@ -656,7 +687,7 @@ impl Session {
                 bind_flags(&copy.options, &mut schema, &names, &[])?;
                 if copy.options.header != 0 {
                     text::write_header(&copy.options, columns.iter().map(|c| c.name.as_slice()), output)?;
-                    emit_record(sink, &copy.options, output, &progress, false)?;
+                    writer.record(output, false)?;
                     output.clear();
                 }
                 fields = Some(schema);
@@ -689,7 +720,7 @@ impl Session {
                 } else {
                     text::write_row(schema, &copy.options, &row, output, |io, bytes| names.render_native(io, bytes))?;
                 }
-                emit_record(sink, &copy.options, output, &progress, true)?;
+                writer.record(output, true)?;
                 output.clear();
                 count += 1;
             }
@@ -705,9 +736,7 @@ impl Session {
             let (_, notices) = self.write(crate::WriteSource { node, source, settings }, None, &mut emit)?;
             notices
         };
-        if copy.options.binary { emit_record(sink, &copy.options, binary::TRAILER, &progress, false)?; }
-        if copy.options.force_array { emit_record(sink, &copy.options, b"]\n", &progress, false)?; }
-        sink.flush()?;
+        writer.finish()?;
         Ok(CopySummary {
             columns: fields.ok_or_else(sql_error::invalid_row)?.len(),
             rows: count,

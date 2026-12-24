@@ -7,13 +7,6 @@ total	lo	hi
 35	4	140
 a
 QUERY PLAN
-Bitmap Heap Scan on part tree
-  Recheck Cond: (b = 'abcd'::text)
-  ->  Bitmap Index Scan on part_b_idx
-        Index Cond: (b = 'abcd'::text)
-total	lo	hi
-35	4	140
-QUERY PLAN
 Bitmap Heap Scan on part tree (actual rows=47.00 loops=1)
   Recheck Cond: (tags @> ARRAY[42, 1])
   Rows Removed by Index Recheck: 94

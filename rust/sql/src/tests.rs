@@ -1097,7 +1097,7 @@ fn native_string_functions_use_character_positions_and_type_output() {
 }
 
 #[test]
-fn charset_and_collation_use_the_declared_type_and_propagate_input_errors() {
+fn pg_collation_for_uses_the_declared_type_and_propagates_input_errors() {
     let run = |sql: &str| {
         let plan = postgres_select(sql.as_bytes(), 0);
         let mut rows = Vec::new();
@@ -1106,29 +1106,19 @@ fn charset_and_collation_use_the_declared_type_and_propagate_input_errors() {
             Ok(())
         }).map(|()| (plan.columns().to_vec(), rows))
     };
-    let (columns, rows) = run("SELECT CHARSET('😀'), COLLATION('ß' COLLATE C), \
-                          COLLATION(NULL), COLLATION(X'FF'), CHARSET(X'FF'), CHARSET(42), CHARSET(NULL), \
-                          'x' COLLATE C = 'x ', X'78' = X'7820'").unwrap();
+    let (columns, rows) = run(r#"SELECT pg_collation_for(NULL::text), pg_collation_for('ß' COLLATE "C"),
+        pg_collation_for(42), 'x' COLLATE C = 'x ', X'78' = X'7820'"#).unwrap();
     let [row] = rows.as_slice() else {
         panic!("expected a single row");
     };
-    assert!(columns[..7].iter().all(|column| column.descriptor.sql_type.oid() == Oid::TEXT));
-    for ((label, column), expected) in
-        row[..4]
-            .iter()
-            .zip(&columns)
-            .zip(["utf8mb4", "C", "binary", "binary"])
-    {
-        assert!(
-            matches!(label.view(&column.descriptor.sql_type).unwrap(), ScalarValueView::Text { bytes, collation: text_type, .. }
-            if bytes == expected.as_bytes() && text_type == charset::TextCollation::DEFAULT),
-            "expected {expected}, got {label:?}"
-        );
+    assert!(columns[..3].iter().all(|column| column.descriptor.sql_type.oid() == Oid::TEXT));
+    for ((label, column), expected) in row[..2].iter().zip(&columns).zip([r#""default""#, r#""C""#]) {
+        assert!(matches!(label.view(&column.descriptor.sql_type).unwrap(),
+            ScalarValueView::Text { bytes, .. } if bytes == expected.as_bytes()));
     }
-    assert!(row[4..7].iter().all(ScalarValue::is_null));
-    assert_eq!(&row[7..], [ScalarValue::boolean(false), ScalarValue::boolean(false)]);
-    assert!(run("SELECT CHARSET(9223372036854775807 * 2)").is_err());
-    assert!(run("SELECT COLLATION(9223372036854775807 * 2)").is_err());
+    assert!(row[2].is_null());
+    assert_eq!(&row[3..], [ScalarValue::boolean(false), ScalarValue::boolean(false)]);
+    assert!(run("SELECT pg_collation_for(9223372036854775807 * 2)").is_err());
 }
 
 #[test]

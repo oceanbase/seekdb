@@ -9,3 +9,12 @@ sql-error = { workspace = true }
 error = { workspace = true }
 query = { workspace = true }
 sql-types = { workspace = true }
+physical-plan = { workspace = true }
+charset = { workspace = true }
+catalog-types = { workspace = true }
+values = { workspace = true }
+scalar = { workspace = true }
+sql-function = { workspace = true }
+
+[dev-dependencies]
+scalar = { workspace = true, features = ["test-support"] }

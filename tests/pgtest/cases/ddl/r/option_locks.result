@@ -1,6 +1,5 @@
 relkind	reloptions	mode
-r	{fillfactor=75}	ShareUpdateExclusiveLock
-t	{autovacuum_enabled=off}	ShareUpdateExclusiveLock
+r	{parallel_workers=2}	ShareUpdateExclusiveLock
 changed
 0
 reloptions

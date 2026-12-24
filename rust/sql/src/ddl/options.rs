@@ -23,39 +23,19 @@ fn invalid(message: String) -> error::Error {
 enum Parameter {
     Boolean,
     Integer(i32, i32),
-    Real(f64),
-    Cleanup,
     ViewCheck,
 }
 
 fn parameter(name: &str) -> error::Result<Parameter> {
     use Parameter::*;
     Ok(match name {
-        "autovacuum_enabled" | "vacuum_truncate" | "user_catalog_table" | "oids" => Boolean,
-        "vacuum_index_cleanup" => Cleanup,
-        "fillfactor" => Integer(10, 100),
         "parallel_workers" => Integer(0, 1024),
-        "autovacuum_parallel_workers" => Integer(-1, 1024),
         "toast_tuple_target" => Integer(128, 8160),
-        "autovacuum_vacuum_threshold" | "autovacuum_analyze_threshold" => Integer(0, i32::MAX),
-        "autovacuum_vacuum_max_threshold"
-        | "autovacuum_vacuum_insert_threshold"
-        | "log_autovacuum_min_duration"
-        | "log_autoanalyze_min_duration" => Integer(-1, i32::MAX),
-        "autovacuum_vacuum_cost_limit" => Integer(1, 10000),
-        "autovacuum_freeze_min_age" | "autovacuum_multixact_freeze_min_age" => {
-            Integer(0, 1_000_000_000)
+        "oids" | "fillfactor" | "log_autoanalyze_min_duration" | "log_autovacuum_min_duration"
+        | "user_catalog_table" => return Err(sql_error::unsupported()),
+        _ if name.starts_with("autovacuum_") || name.starts_with("vacuum_") || name.starts_with("toast.") => {
+            return Err(sql_error::unsupported());
         }
-        "autovacuum_freeze_max_age" => Integer(100_000, 2_000_000_000),
-        "autovacuum_multixact_freeze_max_age" => Integer(10_000, 2_000_000_000),
-        "autovacuum_freeze_table_age" | "autovacuum_multixact_freeze_table_age" => {
-            Integer(0, 2_000_000_000)
-        }
-        "autovacuum_vacuum_scale_factor"
-        | "autovacuum_vacuum_insert_scale_factor"
-        | "autovacuum_analyze_scale_factor"
-        | "autovacuum_vacuum_cost_delay" => Real(100.0),
-        "vacuum_max_eager_freeze_failure_rate" => Real(1.0),
         _ => return Err(invalid(format!("unrecognized parameter \"{name}\""))),
     })
 }
@@ -65,18 +45,8 @@ fn validate(name: &str, value: &str, kind: Parameter) -> error::Result<()> {
         Parameter::Integer(min, max) => {
             value.parse::<i32>().is_ok_and(|n| (min..=max).contains(&n))
         }
-        Parameter::Real(max) => value.parse::<f64>().is_ok_and(|n| (0.0..=max).contains(&n)),
         Parameter::Boolean => match value.to_ascii_lowercase().as_str() {
-            "true" | "yes" | "on" | "1" | "t" | "y" => {
-                if name == "oids" {
-                    return Err(Diagnostic::error(
-                        SqlState::FEATURE_NOT_SUPPORTED,
-                        "tables declared WITH OIDS are not supported",
-                    )
-                    .into());
-                }
-                true
-            }
+            "true" | "yes" | "on" | "1" | "t" | "y" => true,
             "false" | "no" | "off" | "0" | "f" | "n" => true,
             _ => {
                 return Err(invalid(format!(
@@ -95,10 +65,6 @@ fn validate(name: &str, value: &str, kind: Parameter) -> error::Result<()> {
             }
             true
         }
-        Parameter::Cleanup => matches!(
-            value.to_ascii_lowercase().as_str(),
-            "auto" | "on" | "off" | "true" | "false" | "yes" | "no" | "1" | "0"
-        ),
     };
     if !valid {
         return Err(invalid(format!(
@@ -169,7 +135,7 @@ fn bind_options(
     for node in nodes {
         let (key, arg) = node.storage_parameter().ok_or_else(sql_error::syntax)?;
         let name = std::str::from_utf8(key).map_err(|_| sql_error::syntax())?;
-        if matches!(target, Target::Create { partitioned: true }) && name != "oids" {
+        if matches!(target, Target::Create { partitioned: true }) {
             return Err(partition_options_error());
         }
         if !names.insert(name) {
@@ -177,36 +143,27 @@ fn bind_options(
                 "parameter \"{name}\" specified more than once"
             )));
         }
+        let kind = if matches!(target, Target::View) {
+            match name {
+                "security_barrier" | "security_invoker" => Parameter::Boolean,
+                "check_option" => Parameter::ViewCheck,
+                _ if reset => continue,
+                _ => return Err(invalid(format!("unrecognized parameter \"{name}\""))),
+            }
+        } else {
+            parameter(name)?
+        };
         let value = if reset {
             if arg.is_some() {
                 return Err(sql_error::syntax());
             }
             None
         } else {
-            let value =
-                std::str::from_utf8(arg.unwrap_or(b"true")).map_err(|_| sql_error::syntax())?;
-            let invalid_option = || invalid(format!("unrecognized parameter \"{name}\""));
-            let kind = if matches!(target, Target::View) {
-                match name {
-                    "security_barrier" | "security_invoker" => Parameter::Boolean,
-                    "check_option" => Parameter::ViewCheck,
-                    _ => return Err(invalid_option()),
-                }
-            } else if let Some(key) = name.strip_prefix("toast.").filter(|_| matches!(target, Target::Table)) {
-                if !key.starts_with("autovacuum_") && !matches!(key,
-                    "log_autovacuum_min_duration" | "vacuum_index_cleanup" | "vacuum_truncate") {
-                    return Err(invalid_option());
-                }
-                parameter(key)?
-            } else {
-                parameter(name)?
-            };
+            let value = std::str::from_utf8(arg.unwrap_or(b"true")).map_err(|_| sql_error::syntax())?;
             validate(name, value, kind)?;
             Some(value)
         };
-        if name != "oids" {
-            changes.push(RelationOption { name, value });
-        }
+        changes.push(RelationOption { name, value });
     }
     Ok(changes)
 }
@@ -224,9 +181,11 @@ pub(super) fn bind_attribute(
                 "unrecognized parameter namespace \"{namespace}\""
             )));
         }
-        // pg_attver belongs to the catalog, even during a combined SET/RESET.
         if name == "pg_attver" {
-            continue;
+            return Err(sql_error::unsupported());
+        }
+        if !matches!(name, "n_distinct" | "n_distinct_inherited") {
+            return Err(invalid(format!("unrecognized parameter \"{name}\"")));
         }
         let value = if reset {
             if arg.is_some() {
@@ -234,23 +193,20 @@ pub(super) fn bind_attribute(
             }
             None
         } else {
-            if !matches!(name, "n_distinct" | "n_distinct_inherited") {
-                return Err(invalid(format!("unrecognized parameter \"{name}\"")));
-            }
             let raw = std::str::from_utf8(arg.unwrap_or(b"true"))?;
-            let value = raw.parse::<f64>().map_err(|_| {
+            let value = raw.parse::<f32>().map_err(|_| {
                 invalid(format!(
                     "invalid value for floating point option \"{name}\": {raw}"
                 ))
             })?;
-            if !(-1.0..=f64::MAX).contains(&value) {
+            if !(-1.0..=f32::MAX).contains(&value) {
                 let mut report = Diagnostic::error(
                     SqlState::INVALID_PARAMETER_VALUE,
                     format!("value {raw} out of bounds for option \"{name}\""),
                 );
                 report.detail = Some(format!(
                     "Valid values are between \"-1.000000\" and \"{:.6}\".",
-                    f64::MAX
+                    f32::MAX
                 ));
                 return Err(report.into());
             }
@@ -259,50 +215,4 @@ pub(super) fn bind_attribute(
         changes.push(RelationOption { name, value });
     }
     Ok(changes)
-}
-
-pub(super) fn publication(node: &Node) -> error::Result<catalog::PublicationOptions> {
-    let (all_tables, all_sequences) = node.publication_targets();
-    let mut options = catalog::PublicationOptions {
-        all_tables,
-        all_sequences,
-        insert: true,
-        update: true,
-        delete: true,
-        truncate: true,
-        via_root: false,
-    };
-    let mut seen = std::collections::HashSet::new();
-    for option in node.publication_options() {
-        let (name, value) = option.storage_parameter().ok_or_else(sql_error::syntax)?;
-        let name = std::str::from_utf8(name)?;
-        if !seen.insert(name) {
-            return Err(invalid(format!("parameter \"{name}\" specified more than once")));
-        }
-        let value = std::str::from_utf8(value.unwrap_or(b"true"))?;
-        match name {
-            "publish" => {
-                let mut actions = std::collections::HashSet::new();
-                if !value.is_empty() {
-                    for action in value.split(',').map(str::trim) {
-                        let action = action.to_ascii_lowercase();
-                        if !matches!(action.as_str(), "insert" | "update" | "delete" | "truncate") {
-                            return Err(invalid(format!("unrecognized publish action: \"{action}\"")));
-                        }
-                        actions.insert(action);
-                    }
-                }
-                options.insert = actions.contains("insert");
-                options.update = actions.contains("update");
-                options.delete = actions.contains("delete");
-                options.truncate = actions.contains("truncate");
-            }
-            "publish_via_partition_root" => {
-                validate(name, value, Parameter::Boolean)?;
-                options.via_root = matches!(value.to_ascii_lowercase().as_str(), "true" | "yes" | "on" | "1" | "t" | "y");
-            }
-            _ => return Err(invalid(format!("unrecognized publication parameter: \"{name}\""))),
-        }
-    }
-    Ok(options)
 }

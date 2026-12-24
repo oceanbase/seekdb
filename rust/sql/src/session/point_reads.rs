@@ -363,7 +363,7 @@ mod tests {
         let access = || Access {
             memory: &memory,
             statement: None,
-            prepared: None, cursors: None, commands: None,
+            prepared: None, cursors: None,
             settings: None,
             path: catalog::SearchPath::new(&names, "root"),
             transaction_micros: None,

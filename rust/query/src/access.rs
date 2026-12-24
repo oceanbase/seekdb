@@ -16,7 +16,7 @@
 use crate::{ColumnRef, Expr, Function, Query, RangeTableEntry, SetInput, Source};
 use sql_types::postgres::routines::Implementation;
 use sql_types::Oid;
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
 
 impl crate::Predicate {
     // WHERE, HAVING and JOIN store predicates directly, while SELECT embeds
@@ -152,7 +152,7 @@ impl Expr {
         matches!(self, Self::Call { function, .. }
             if matches!(function.implementation(), Some(Implementation::NextValue |
                 Implementation::Session(LoOpen | LoClose | LoRead | LoWrite | LoTruncate | LoGet | LoPut | LoImport | LoExport |
-                    BrinSummarize | BrinDesummarize | LoCreate | LoUnlink | DomainInput(..) | CurrentSchema | MyTempSchema | CurrentXactId(_) | ExportSnapshot | CurrentValue | SetValue | SequenceData | SequenceLastValue |
+                    LoCreate | LoUnlink | DomainInput(..) | CurrentSchema | MyTempSchema | CurrentXactId(_) | ExportSnapshot | CurrentValue | SetValue | SequenceData | SequenceLastValue |
                     LastValue | AdvisoryLock(_) | TryAdvisoryLock(_) | AdvisoryXactLock(_) |
                     TryAdvisoryXactLock(_)))))
             || self.case_functions().next().is_some()
@@ -165,7 +165,8 @@ impl Expr {
 struct AccessScope<'q, 'sql> {
     query: &'q Query<'sql>,
     used: Vec<bool>,
-    join_outputs: BTreeMap<usize, BTreeSet<usize>>,
+    // Allocate output flags only for join aliases referenced in this scope.
+    join_outputs: Vec<Vec<bool>>,
 }
 
 impl<'sql> Query<'sql> {
@@ -272,7 +273,7 @@ impl<'sql> Query<'sql> {
         via: Option<Oid>,
         levels: &mut Vec<AccessScope<'q, 'sql>>,
         returning: bool,
-        outputs: Option<BTreeSet<usize>>,
+        outputs: Option<Vec<bool>>,
         visit: &mut impl FnMut(Option<Oid>, Oid, Option<u64>) -> bool,
     ) -> bool {
         // References in correlated subqueries can mark an outer alias.
@@ -281,7 +282,7 @@ impl<'sql> Query<'sql> {
         if returning && !used.is_empty() {
             used[0] = true;
         }
-        levels.push(AccessScope { query: self, used, join_outputs: BTreeMap::new() });
+        levels.push(AccessScope { query: self, used, join_outputs: Vec::new() });
         let mut column = |col: &ColumnRef, depth: usize| {
             let ColumnRef::Column(var) = col else {
                 return false;
@@ -300,7 +301,10 @@ impl<'sql> Query<'sql> {
                 RangeTableEntry::Derived { joined: true, query, .. } => {
                     let crate::ColumnIdentity::Output(slot) = var.identity else { return true };
                     if slot.0 >= query.projection.len() { return true; }
-                    scope.join_outputs.entry(var.relation.0).or_default().insert(slot.0);
+                    scope.join_outputs.resize_with(scope.query.relations.len(), Vec::new);
+                    let selected = &mut scope.join_outputs[var.relation.0];
+                    selected.resize(query.projection.len(), false);
+                    selected[slot.0] = true;
                     false
                 }
                 _ => false,
@@ -313,7 +317,7 @@ impl<'sql> Query<'sql> {
                     .any(|k| column(&k.left, 0) || column(&k.right, 0)))
             })
             || self.projection.iter().enumerate().any(|(slot, item)| {
-                outputs.as_ref().is_none_or(|selected| selected.contains(&slot))
+                outputs.as_ref().is_none_or(|selected| selected.get(slot) == Some(&true))
                     && item.expression.any_column(&mut column)
             })
             || self.any_non_projection(&mut |e| e.any_column(&mut column))
@@ -323,8 +327,9 @@ impl<'sql> Query<'sql> {
             // Visit LATERAL consumers first so they can mark earlier ranges.
             || self.relations.iter().enumerate().rev().any(|(index, entry)| match entry {
                 RangeTableEntry::Derived { query, joined, .. } => {
+                    // None visits every column. An unreferenced join visits none.
                     let selected = joined.then(|| levels.last_mut().expect("current query scope")
-                        .join_outputs.remove(&index).unwrap_or_default());
+                        .join_outputs.get_mut(index).map(std::mem::take).unwrap_or_default());
                     query.visit_scope(via, levels, false, selected, visit)
                 }
                 RangeTableEntry::View { query, table } =>

@@ -127,13 +127,13 @@ impl<'sql> ViewScope<'_, 'sql> {
 
 }
 
-pub(crate) fn bind_view<'sql, C: BindingCatalog>(
+pub(crate) fn bind_view<'sql>(
     source: SourceName<'sql>,
     view: View,
     scope: &mut crate::RangeTable<'sql>,
     frame: QueryScope<'_, 'sql>,
     context: BindingContext<'_>,
-    catalog: &C,
+    catalog: &dyn BindingCatalog,
 ) -> error::Result<Option<RelationIndex>> {
     let Some(definitions) = frame.view.definitions else {
         return Ok(None);

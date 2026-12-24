@@ -111,7 +111,7 @@ fn specialize(
         _ => None,
     };
     let mut done = false;
-    let kind = expr.kind().clone().try_map_children(|child| {
+    let kind = expr.try_map_children(|child| {
         let child = if !done && candidate(&child, eval.generic_plan) {
             specialize(&child, params, eval)?
         } else {

@@ -134,7 +134,7 @@ pub fn assignment_expression(
 }
 
 pub(crate) fn bind_assignment(
-    catalog: &impl crate::catalog::CatalogSnapshot,
+    catalog: &dyn crate::catalog::CatalogSnapshot,
     column: crate::CatalogColumnId,
     target_type: SqlType,
     mut value: AssignmentValue,

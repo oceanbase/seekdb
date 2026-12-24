@@ -126,8 +126,8 @@ fn stored_columns_follow_identity_across_renames_but_never_rebind_by_name() {
         bytes
     );
     drop(snap);
-    rewrite::query(&mut restored);
-    assert!(optimizer::optimize(restored).is_ok());
+    optimizer::query_optimizer::normalize(&mut restored);
+    assert!(optimizer::logical_plan(restored).is_ok());
     run("ALTER TABLE changed DROP COLUMN cost");
     run("ALTER TABLE changed ADD COLUMN cost INT");
     assert!(matches!(
@@ -147,7 +147,7 @@ fn stored_comparisons_keep_both_identities_and_revalidate_the_snapshot() {
     query(&mut session, "CREATE TABLE t(id bigint PRIMARY KEY)").unwrap();
     let bytes = store(&instance, b"SELECT id FROM t WHERE id=2").unwrap();
     let mut query_tree = load(&instance, &bytes).unwrap();
-    rewrite::query(&mut query_tree);
+    optimizer::query_optimizer::normalize(&mut query_tree);
     let [Predicate::Compare { operator: ComparisonOperator::Catalog(procedure), .. }] =
         query_tree.filter.as_slice() else { panic!("missing comparison") };
     assert_eq!((procedure.oid, procedure.operator), (procedure::INT84EQ, Some(Oid(416))));
@@ -345,17 +345,17 @@ fn exact_signatures_outweigh_any_before_selecting_the_function_kind() {
     let snapshot = engine.catalog_snapshot(tx).unwrap();
     let transaction = engine.catalog_transaction(tx);
     let edit = database(engine).edit(&transaction, &snapshot);
-    // Keep collation(any) visible alongside scalar, aggregate and window overloads.
+    // Keep pg_typeof(any) visible alongside scalar, aggregate and window overloads.
     for oid in [procedure::UPPER, procedure::SUM_INT4, procedure::ROW_NUMBER] {
-        edit.rename_procedure_for_test(oid, "collation").unwrap();
+        edit.rename_procedure_for_test(oid, "pg_typeof").unwrap();
     }
     let expected = ScalarValue::from_bytes(&Oid::TEXT.sql_type(), b"ABC").unwrap();
-    assert_eq!(query(&mut session, "SELECT collation('abc'::text)").unwrap(), [vec![expected]]);
-    let binary = ScalarValue::from_bytes(&Oid::TEXT.sql_type(), b"binary").unwrap();
-    assert_eq!(query(&mut session, "SELECT collation(true)").unwrap(), [vec![binary]]);
-    assert_eq!(query(&mut session, "SELECT collation(id) FROM items").unwrap(),
+    assert_eq!(query(&mut session, "SELECT pg_typeof('abc'::text)").unwrap(), [vec![expected]]);
+    let boolean = ScalarValue::bigint(Oid::BOOL.into());
+    assert_eq!(query(&mut session, "SELECT pg_typeof(true)").unwrap(), [vec![boolean]]);
+    assert_eq!(query(&mut session, "SELECT pg_typeof(id) FROM items").unwrap(),
                [vec![ScalarValue::bigint(7)]]);
-    assert_eq!(query(&mut session, "SELECT collation() OVER (ORDER BY id) FROM items").unwrap(),
+    assert_eq!(query(&mut session, "SELECT pg_typeof() OVER (ORDER BY id) FROM items").unwrap(),
                [vec![ScalarValue::bigint(1)], vec![ScalarValue::bigint(2)]]);
     query(&mut session, "ROLLBACK").unwrap();
 }
@@ -387,9 +387,9 @@ fn character_metadata_calls_retain_the_visible_procedure_identity() {
     let db = database(engine);
     let snapshot = engine.snapshot(None).unwrap();
     let resolver = db.resolver(&snapshot);
-    let stored = store(&instance, br#"SELECT pg_catalog.charset('a'), "collation"(NULL)"#).unwrap();
+    let stored = store(&instance, br#"SELECT pg_catalog.pg_collation_for('a'::text), "quote_ident"('abc')"#).unwrap();
     let restored = load(&instance, &stored).unwrap();
-    let calls = [("charset", "utf8mb4"), ("collation", "C")];
+    let calls = [("pg_collation_for", r#""default""#), ("quote_ident", "abc")];
     assert_eq!(restored.projection.len(), calls.len());
     for (column, (name, label)) in restored.projection.iter().zip(calls) {
         let Expr::Call { function: Function::Procedure(procedure), .. } = &column.expression else {
@@ -399,7 +399,7 @@ fn character_metadata_calls_retain_the_visible_procedure_identity() {
         assert_eq!(procedure.operator, None);
 
         let expected = ScalarValue::from_bytes(&Oid::TEXT.sql_type(), label.as_bytes()).unwrap();
-        check_procedure_rename(name, procedure.oid, &format!("SELECT {name}('abc')"), &[vec![expected]]);
+        check_procedure_rename(name, procedure.oid, &format!("SELECT {name}('abc'::text)"), &[vec![expected]]);
     }
 }
 
@@ -900,7 +900,7 @@ fn stored_calls_are_checked_and_rewritten_inside_conditional_branches() {
         predicate
     }
     assert!(matches!(condition(&restored), Predicate::Membership { .. }));
-    rewrite::query(&mut restored);
+    optimizer::query_optimizer::normalize(&mut restored);
     assert!(matches!(condition(&restored), Predicate::Compare { .. }));
 
     let encoded = String::from_utf8(bytes).unwrap();

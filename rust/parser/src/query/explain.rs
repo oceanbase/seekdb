@@ -57,7 +57,7 @@ impl Setting {
 impl Node {
     pub(crate) fn pg_explain_options(&self) -> Option<super::PgExplainOptions> {
         use Setting::*;
-        if self.kind != Kind::ExplainPgOptions {
+        if self.kind != Kind::ExplainPgOptions || Costs.get(self) == Some(true) {
             return None;
         }
         let analyze = Analyze.get(self).unwrap_or(false);

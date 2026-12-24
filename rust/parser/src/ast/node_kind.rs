@@ -299,7 +299,6 @@ pub enum NodeKind {
     PgMaintenance,
     PgStorage,
     PgCompression,
-    PgWithoutOids,
     PgCluster,
     PgReplicaIdentity,
     ClusterTable,

@@ -155,7 +155,7 @@ impl<'a> Analysis<'a> {
         self.pending.append(checks.into_inner());
         Ok((
             rows,
-            matches!(mode, Mode::SingleCopy { .. }).then_some((usize::from(worker_reads.is_some()), delivered)),
+            matches!(mode, Mode::SingleCopy).then_some((usize::from(worker_reads.is_some()), delivered)),
         ))
     }
 }
@@ -408,32 +408,40 @@ impl physical::Origins {
         analyzed: select::AnalyzedSelect<'_, &Access<'_>>,
         explain: bool,
     ) -> error::Result<(crate::session::ReadPlan, Option<Box<Self>>)> {
-        if !explain {
-            return Ok((analyzed.plan(resolver)?, None));
+        let (planned, origins) = Self::optimize_nested(resolver, analyzed, explain)?;
+        Ok((planned.generate()?, origins))
+    }
+
+    pub(in crate::session) fn optimize_nested<'sql>(
+        resolver: catalog::Resolver<'_, '_>,
+        analyzed: select::AnalyzedSelect<'sql, &Access<'_>>,
+        explain: bool,
+    ) -> error::Result<(select::PlannedRead<'sql, crate::rows::BindingId, catalog::Oid>, Option<Box<Self>>)> {
+        let mut origins = explain.then(|| Box::new(Self::new(&analyzed.query)));
+        if let Some(observer) = &mut origins {
+            if matches!(
+                &analyzed.write_input,
+                Some(crate::write::WriteInput::Key { columns, .. })
+                    if columns.len() == 1 && columns[0].id == catalog_types::ROWID_COLUMN
+            ) {
+                let target = analyzed
+                    .query
+                    .relations
+                    .first()
+                    .ok_or_else(sql_error::invalid_row)?;
+                observer.heap_input = Some(sql_types::postgres::identifier::quote(
+                    std::str::from_utf8(target.visible_name())?.to_owned(),
+                ));
+            }
         }
-        let mut origins = Box::new(Self::new(&analyzed.query));
-        if matches!(
-            &analyzed.write_input,
-            Some(crate::write::WriteInput::Key { columns, .. })
-                if columns.len() == 1 && columns[0].id == catalog_types::ROWID_COLUMN
-        ) {
-            let target = analyzed
-                .query
-                .relations
-                .first()
-                .ok_or_else(sql_error::invalid_row)?;
-            origins.heap_input = Some(sql_types::postgres::identifier::quote(
-                std::str::from_utf8(target.visible_name())?.to_owned(),
-            ));
-        }
-        let plan = select::plan_with_origins(
+        let plan = select::optimize_with_origins(
             resolver,
             analyzed,
             select::ScanParameters::Execute(&[]),
-            Some(origins.as_mut()),
+            origins.as_deref_mut().map(|o| o as &mut dyn select::PlanOrigins<_, _>),
             |_| Ok(()),
         )?;
-        Ok((plan, Some(origins)))
+        Ok((plan, origins))
     }
 
     pub(in crate::session) fn describe<'a>(

@@ -81,7 +81,7 @@ pub(crate) trait BindPredicate: Sized {
     ) -> Option<Self>;
     fn null_test(
         operand: Expr, negated: bool, location: ColumnScope, scope: &Namespace<'_, '_>,
-        sql_auto_is_null: bool, catalog: &impl crate::BindingCatalog,
+        sql_auto_is_null: bool, catalog: &dyn crate::BindingCatalog,
     ) -> error::Result<Self>;
 }
 
@@ -120,7 +120,7 @@ impl BindPredicate for Predicate {
 
     fn null_test(
         operand: Expr, negated: bool, location: ColumnScope, scope: &Namespace<'_, '_>,
-        sql_auto_is_null: bool, catalog: &impl crate::BindingCatalog,
+        sql_auto_is_null: bool, catalog: &dyn crate::BindingCatalog,
     ) -> error::Result<Self> {
         let column = match &operand {
             Expr::Column(ColumnRef::Column(reference)) if location == ColumnScope::Where && !negated => {
@@ -339,7 +339,7 @@ impl<'sql> PredicateInput<'sql> {
         scope: &Namespace<'_, 'sql>,
         context: BindingContext<'_>,
         location: ColumnScope,
-        parameters: &impl crate::BindingCatalog,
+        parameters: &dyn crate::BindingCatalog,
     ) -> error::Result<Option<Predicate>> {
         macro_rules! bind {
             ($expr:expr) => {
@@ -563,9 +563,18 @@ impl<'sql> PredicateInput<'sql> {
                     let operand = if matches!(left, Expr::Null) { right } else { left };
                     return Ok(Some(Predicate::NullTest { operand, negated: false, row_width: None }));
                 }
-                if let Some(catalog) = parameters.builtins().filter(|_| !row_comparison && *operator != Comparison::NullSafeEq) {
-                    return catalog_comparison(catalog, *operator, left, right)
-                        .map_err(|err| crate::diagnostic::locate(err, *offset)).map(Some);
+                if let Some(catalog) = parameters.builtins().filter(|_| !row_comparison) {
+                    if *operator != Comparison::NullSafeEq {
+                        return catalog_comparison(catalog, *operator, left, right)
+                            .map_err(|err| crate::diagnostic::locate(err, *offset)).map(Some);
+                    }
+                    // DISTINCT uses equality's enum conversions and keeps its own NULL semantics.
+                    if [&left, &right].into_iter().any(|expr| {
+                        expr.try_return_type().is_some_and(|ty| ty.base_type().is_named_enum())
+                    }) {
+                        crate::overload::comparison(catalog, Comparison::Eq, &mut left, &mut right)
+                            .map_err(|err| crate::diagnostic::locate(err, *offset))?;
+                    }
                 }
                 crate::type_rules::explicit_collation([&left, &right])?;
                 let Some(comparison_type) = bind_comparison(&mut left, &mut right) else { return Ok(None) };
@@ -811,7 +820,7 @@ impl<'sql> Conditions<'sql> {
         scope: &Namespace<'_, 'sql>,
         context: BindingContext<'_>,
         location: ColumnScope,
-        parameters: &impl crate::BindingCatalog,
+        parameters: &dyn crate::BindingCatalog,
     ) -> error::Result<Option<Vec<Predicate>>> {
         if location == ColumnScope::Where {
             let size: usize = self.0.iter().map(PredicateInput::membership_size).sum();

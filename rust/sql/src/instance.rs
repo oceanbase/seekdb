@@ -44,6 +44,7 @@ impl RowStore {
         languages: crate::LanguageRegistry,
     ) -> Result<Self, engine::Error> {
         Ok(Self {
+            wasm: Default::default(),
             languages,
             cache: Default::default(),
             engine: std::sync::Arc::new(engine::DatabaseStore::open_rows(directory, metadata)?),

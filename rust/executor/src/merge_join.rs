@@ -41,6 +41,19 @@ fn key_bytes((first, rest): &Key) -> usize {
 type Entry = (Option<Key>, usize, Row);
 type Slots = (InputSlot, InputSlot);
 
+fn sort_input(rows: &mut [Entry], descending: bool) -> bool {
+    let compare = |a: &Entry, b: &Entry| {
+        let order = (a.0.is_none(), &a.0).cmp(&(b.0.is_none(), &b.0));
+        if descending { order.reverse() } else { order }
+    };
+    if rows.is_sorted_by(|a, b| !compare(a, b).is_gt()) {
+        return false;
+    }
+    // Reverse only the key order. Ties always keep their input order.
+    rows.sort_unstable_by(|a, b| compare(a, b).then_with(|| a.1.cmp(&b.1)));
+    true
+}
+
 fn extract(row: &[ScalarValue], keys: &JoinMethod, left: bool) -> Result<Option<Key>, Error> {
     let field = |slot: &InputSlot| {
         let value = row.get(slot.0).ok_or(Error::MissingInput)?;
@@ -242,17 +255,8 @@ where
     }
     let descending = matches!(keys, JoinMethod::MergeDescending { .. });
     for (side, rows) in [&mut lhs, &mut rhs].into_iter().enumerate() {
-        let mut sorted = false;
         // A covering path can already supply the merge key in order.
-        if descending {
-            if !rows.is_sorted_by(|a,b| (a.0.is_none(), &a.0) >= (b.0.is_none(), &b.0)) {
-                sorted = true;
-                rows.sort_unstable_by(|a, b| (b.0.is_none(), &b.0, a.1).cmp(&(a.0.is_none(), &a.0, b.1)));
-            }
-        } else if !rows.is_sorted_by(|a,b| (a.0.is_none(), &a.0) <= (b.0.is_none(), &b.0)) {
-            sorted = true;
-            rows.sort_unstable_by(|a, b| (a.0.is_none(), &a.0, a.1).cmp(&(b.0.is_none(), &b.0, b.1)));
-        }
+        let sorted = sort_input(rows, descending);
         if let Some(inputs) = &mut samples {
             inputs[side] = crate::MergeInputStats { loops: 1, rows: rows.len() as u64, sorts: u64::from(sorted) };
         }

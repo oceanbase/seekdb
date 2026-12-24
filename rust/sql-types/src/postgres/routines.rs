@@ -248,6 +248,7 @@ pub enum SessionFunction {
     Stored(RoutineCall),
     RangeConstructor(Oid),
     RangeBound { upper: bool, subtype: Oid },
+    Wasm(Oid),
     Native { oid: Oid, strict: bool, element: Option<Oid> },
     ToJson(Option<Oid>),
     StartsWith,
@@ -316,8 +317,6 @@ pub enum SessionFunction {
     LoPut,
     LoImport,
     LoExport,
-    BrinSummarize,
-    BrinDesummarize,
     LoCreate,
     LoUnlink,
     SequenceParameters,
@@ -479,12 +478,6 @@ pub enum ResultNullability {
     Always,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum ResultCollation {
-    FromArguments,
-    Default,
-}
-
 /// PostgreSQL routine categories. Only expression-callable kinds have kernels.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[repr(u8)]
@@ -556,7 +549,6 @@ pub struct Routine {
     pub null_behavior: NullBehavior,
     pub volatility: Volatility,
     pub nullability: ResultNullability,
-    pub collation: ResultCollation,
     pub comparison: Option<Comparison>,
 }
 
@@ -627,26 +619,31 @@ impl Routine {
 /// SQL-callable declarations, including unimplemented overloads. Internal
 /// support signatures are reached through pg_aggregate instead.
 pub fn routine(oid: Oid) -> Option<Routine> {
-    let signature = procedure::signature(oid)?;
-    if signature.support_only {
-        return None;
+    procedure::signature(oid)?.routine()
+}
+
+impl super::builtins::ProcedureSignature {
+    /// Resolve a declaration already selected by its position or OID.
+    pub fn routine(&self) -> Option<Routine> {
+        if self.support_only {
+            return None;
+        }
+        Some(Routine {
+            oid: self.oid,
+            name: self.name(),
+            implementation: procedure::implementation(self.oid),
+            kind: self.kind,
+            variadic: self.variadic,
+            operator: None,
+            args: self.args(),
+            result: self.result,
+            executable: self.executable,
+            null_behavior: self.null_behavior,
+            volatility: self.volatility,
+            nullability: self.nullability,
+            comparison: self.comparison,
+        })
     }
-    Some(Routine {
-        oid,
-        name: signature.name,
-        implementation: procedure::implementation(oid),
-        kind: signature.kind,
-        variadic: signature.variadic,
-        operator: None,
-        args: signature.args,
-        result: signature.result,
-        executable: signature.executable,
-        null_behavior: signature.null_behavior,
-        volatility: signature.volatility,
-        nullability: signature.nullability,
-        collation: signature.collation,
-        comparison: signature.comparison,
-    })
 }
 
 /// regproc output is qualified for overloaded PostgreSQL names. A numeric
@@ -656,7 +653,7 @@ pub fn procedure_label(oid: Oid) -> std::borrow::Cow<'static, str> {
     if oid == Oid::INVALID {
         return Borrowed("-");
     }
-    let Some(name) = procedure::signature(oid).map(|p| p.name) else {
+    let Some(name) = procedure::signature(oid).map(|p| p.name()) else {
         return Owned(oid.to_string());
     };
     let label = if super::identifier::unquoted(name) {
@@ -667,7 +664,7 @@ pub fn procedure_label(oid: Oid) -> std::borrow::Cow<'static, str> {
     // Some names have additional PostgreSQL overloads outside the local seed.
     if matches!(name, "char" | "varchar" | "numeric" | "unnest" | "pg_size_pretty"
         | "pow" | "power" | "generate_series" | "rank" | "array_agg" | "string_agg" | "array_to_string" | "bool" | "lower" | "upper")
-        || procedure::PROCEDURES.iter().filter(|p| p.name == name).nth(1).is_some()
+        || procedure::PROCEDURES.iter().filter(|p| p.name() == name).nth(1).is_some()
     {
         Owned(format!("pg_catalog.{label}"))
     } else {

@@ -90,7 +90,6 @@ const fn validate(entries: &[Definition]) {
 }
 
 settings! {
-    AllowInPlaceTablespaces => allow_in_place_tablespaces: SessionDefault, Bool(false), "allow tablespaces inside the data directory";
     ApplicationName => application_name: SessionDefault, Text(Cow::Borrowed("")), "application name", report = true;
     ByteaOutput => bytea_output: SessionDefault, Text(Cow::Borrowed("hex")), "format for bytea output";
     ClientEncoding => client_encoding: SessionDefault, Text(Cow::Borrowed("UTF8")), "client character encoding", report = true;
@@ -149,7 +148,7 @@ settings! {
     PlpgsqlExtraWarnings => plpgsql.extra_warnings: SessionDefault, Text(Cow::Borrowed("none")), "PL/pgSQL extra warning checks";
     PlpgsqlPrintStrictParams => plpgsql.print_strict_params: SessionDefault, Bool(false), "show PL/pgSQL parameters on STRICT violations";
     PlpgsqlVariableConflict => plpgsql.variable_conflict: SessionDefault, Text(Cow::Borrowed("error")), "resolve conflicting PL/pgSQL and SQL names";
-    Port => port: Restart, Integer(5432) { min: 1, max: 65535, bytes: false }, "PostgreSQL port";
+    Port => port: Restart, Integer(5432) { min: 0, max: 65535, bytes: false }, "PostgreSQL port (0 lets the OS choose)";
     RestrictNonsystemRelationKind => restrict_nonsystem_relation_kind: SessionDefault, Text(Cow::Borrowed("")), "restrict access to non-system views and foreign tables";
     Role => role: ReadOnly, Text(Cow::Borrowed("none")), "active role";
     SearchPath => search_path: SessionDefault, Text(Cow::Borrowed(r#""$user", public"#)), "schema search order";
@@ -203,7 +202,7 @@ impl Key {
     pub fn category(self) -> &'static str {
         use Key::*;
         match self {
-            AllowInPlaceTablespaces | DebugParallelQuery => "Developer Options",
+            DebugParallelQuery => "Developer Options",
             ApplicationName => "Reporting and Logging / What to Log",
             IntegerDatetimes | ServerEncoding | ServerVersion | ServerVersionNum => "Preset Options",
             ByteaOutput | ClientMinMessages | DefaultToastCompression |
@@ -259,7 +258,7 @@ impl Key {
     }
 
     pub fn superuser_only(self) -> bool {
-        matches!(self, Self::LoCompatPrivileges | Self::SessionReplicationRole | Self::AllowInPlaceTablespaces
+        matches!(self, Self::LoCompatPrivileges | Self::SessionReplicationRole
             | Self::ComputeQueryId | Self::TrackActivities)
     }
 
@@ -298,12 +297,12 @@ impl Key {
             Self::DefaultIsolation | Self::TransactionIsolation => Some(&["read committed", "repeatable read", "serializable"]),
             Self::PlpgsqlVariableConflict => Some(&["error", "use_variable", "use_column"]),
             Self::ClientMinMessages => Some(&["debug5","debug4","debug3","debug2","debug1","log","notice","warning","error"]),
-            Self::ComputeQueryId => Some(&["auto", "regress", "on", "off"]),
+            Self::ComputeQueryId => Some(&["auto", "on", "off"]),
             Self::ConstraintExclusion => Some(&["on", "off", "partition"]),
-            Self::DebugParallelQuery => Some(&["off", "on", "regress"]),
+            Self::DebugParallelQuery => Some(&["off", "on"]),
             Self::PlanCacheMode => Some(&["auto", "force_generic_plan", "force_custom_plan"]),
             Self::SessionReplicationRole => Some(&["origin", "replica", "local"]),
-            Self::SynchronousCommit => Some(&["local", "remote_write", "remote_apply", "on", "off"]),
+            Self::SynchronousCommit => Some(&["local", "on", "off"]),
             Self::ByteaOutput => Some(&["escape", "hex"]),
             Self::DefaultToastCompression => Some(&["pglz"]),
             Self::IntervalStyle => Some(&["postgres", "postgres_verbose", "sql_standard", "iso_8601"]),
@@ -689,11 +688,15 @@ impl Kind {
 }
 
 #[derive(Clone, Default)]
-pub struct Settings(BTreeMap<Key, Value>);
+pub struct Settings(Box<[Option<Value>]>);
 
 impl Settings {
-    pub(crate) fn from_values(values: BTreeMap<Key, Value>) -> Self {
-        Self(values)
+    pub(crate) fn from_values(values: &BTreeMap<Key, Value>) -> Self {
+        let mut settings = Self::default();
+        for (&key, value) in values {
+            settings.set(key, value.clone());
+        }
+        settings
     }
 
     pub fn get(&self, key: Key) -> &Value {
@@ -701,7 +704,7 @@ impl Settings {
     }
 
     pub(crate) fn find(&self, key: Key) -> Option<&Value> {
-        self.0.get(&key)
+        self.0.get(key as usize)?.as_ref()
     }
 
     pub fn boolean(&self, key: Key) -> bool {
@@ -745,7 +748,12 @@ impl Settings {
     }
 
     pub(crate) fn set(&mut self, key: Key, value: Value) {
-        self.0.insert(key, value);
+        // Only the shared effective snapshot uses a dense array. Keep the
+        // default snapshot allocation-free and session overrides sparse.
+        if self.0.is_empty() {
+            self.0 = vec![None; CATALOG.len()].into_boxed_slice();
+        }
+        self.0[key as usize] = Some(value);
     }
 }
 
@@ -757,11 +765,10 @@ mod tests {
     fn parallel_debug_settings_have_canonical_enum_values_and_worker_limits() {
         let debug = Key::named(b"debug_parallel_query").unwrap();
         assert_eq!(debug.default_value().to_string(), "off");
-        assert_eq!(debug.choices().unwrap(), &["off", "on", "regress"]);
+        assert_eq!(debug.choices().unwrap(), &["off", "on"]);
         for (input, value) in [
             ("ON", "on"), ("true", "on"), ("yes", "on"), ("1", "on"),
             ("off", "off"), ("FALSE", "off"), ("no", "off"), ("0", "off"),
-            ("ReGrEsS", "regress"),
         ] {
             assert_eq!(debug.parse(input).unwrap().to_string(), value);
         }

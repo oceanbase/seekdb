@@ -475,6 +475,9 @@ impl<C: Catalog> Context<'_, C> {
                     ComparisonOperator::Native(Comparison::NullSafeEq)
                         if self.row_expression || (matches!(right, Expr::Boolean(_))
                             && left.try_return_type().is_some_and(|ty| ty.base_type().oid() == TypeOid::BOOL)) => {}
+                    ComparisonOperator::Native(Comparison::NullSafeEq)
+                        if left.try_return_type().zip(right.try_return_type()).is_some_and(|(a, b)|
+                            a.base_type().is_named_enum() && a.base_type() == b.base_type()) => {}
                     ComparisonOperator::Native(Comparison::Eq | Comparison::Ne) => {
                         let operand = match &*right {
                             Expr::Quantified { query, .. } => query.as_ref(),

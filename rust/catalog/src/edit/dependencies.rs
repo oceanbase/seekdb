@@ -26,7 +26,7 @@ pub use catalog_types::change::DropBehavior;
 /// objects that disappear automatically with their owning relation.
 fn drop_dependents(
     read: Reader<'_>, root: ObjectAddress, path: crate::SearchPath<'_>,
-    dropping: impl Fn(ObjectAddress) -> bool,
+    dropping: &dyn Fn(ObjectAddress) -> bool,
 ) -> Result<Vec<crate::Dependent>, Error> {
     if root.class_id == TypeDefinition::DEF.oid {
         return read.resolver().with_search_path(path).type_dependents_except(root.object_id, dropping);
@@ -252,7 +252,7 @@ impl CatalogEdit<'_> {
                     return Ok(Some(Error::ObjectInUse(name, blockers.into_values().collect())));
                 }
             }
-            let mut dependents = drop_dependents(read, root, path, |id| roots.contains(&id))?;
+            let mut dependents = drop_dependents(read, root, path, &|id| roots.contains(&id))?;
             dependents.extend(sequence_blockers(read, root, path, |id| roots.contains(&id))?);
             if !dependents.is_empty() {
                 let source = if root.class_id == TypeDefinition::DEF.oid {
@@ -360,7 +360,13 @@ impl CatalogEdit<'_> {
         &self,
         targets: impl Iterator<Item = (ObjectAddress, DropBehavior)>,
     ) -> Result<DependencyClosure<'_>, Error> {
-        let roots: BTreeMap<_, _> = targets.collect();
+        self.plan_deletion_roots(targets.collect())
+    }
+
+    fn plan_deletion_roots(
+        &self,
+        roots: BTreeMap<ObjectAddress, DropBehavior>,
+    ) -> Result<DependencyClosure<'_>, Error> {
         let writer = self.writer();
         let order = deletion_order(&roots, |object, direction| {
             let rows = match direction {
@@ -374,7 +380,7 @@ impl CatalogEdit<'_> {
                     if root.class_id != Constraint::DEF.oid || mode != DropBehavior::Restrict {
                         continue;
                     }
-                    let blockers = drop_dependents(writer.read, root, self.path, |id| roots.contains_key(&id))?;
+                    let blockers = drop_dependents(writer.read, root, self.path, &|id| roots.contains_key(&id))?;
                     if !blockers.is_empty() {
                         let key = writer.read.require::<Constraint>(root.object_id)?;
                         let table = writer.read.resolver().with_search_path(self.path)
@@ -810,7 +816,7 @@ impl DependencyClosure<'_> {
             } else {
                 self.selected.contains(&id)
             };
-            for dependent in drop_dependents(read, root, path, hidden)? {
+            for dependent in drop_dependents(read, root, path, &hidden)? {
                 if !tables.contains(&dependent.object) {
                     tables.push(dependent.object);
                 }
@@ -828,7 +834,7 @@ impl DependencyClosure<'_> {
                 let label = format!("type {}", resolver.format_type(ty.oid, None)?);
                 let Some(parent) = tables.iter().position(|name| name == &label) else { continue };
                 let mut pos = parent + 1;
-                for user in resolver.type_dependents_except(ty.oid, |object| roots.contains(&object))? {
+                for user in resolver.type_dependents_except(ty.oid, &|object| roots.contains(&object))? {
                     if !tables.contains(&user.object) {
                         tables.insert(pos, user.object);
                         pos += 1;
@@ -839,25 +845,31 @@ impl DependencyClosure<'_> {
         let dropping_schema = roots.iter().any(|r| r.class_id == Namespace::DEF.oid);
         // Deletion is topological. Namespace members are reported in
         // creation order, independently of their catalog's class OID.
-        let mut order = self.order.iter().rev().collect::<Vec<_>>();
         let dropping_extension = roots.iter().any(|r| r.class_id == Extension::DEF.oid);
-        if dropping_schema && roots.len() > 1 {
-            // The deletion report walks the root list backwards, while
-            // retaining creation order inside each dropped namespace.
-            let mut groups = std::collections::BTreeMap::new();
-            for &object in &order {
-                for dep in read.outgoing(*object)? {
-                    if dep.refclassid == Namespace::DEF.oid {
-                        if let Some(rank) = roots.iter().rev().position(|r| r.object_id == dep.refobjid) {
-                            groups.insert(*object, rank);
+        let mut order: Vec<_> = self.order.iter().rev().collect();
+        if dropping_schema || dropping_extension {
+            // Walk roots backwards, then use creation order within a namespace.
+            // Resolve each object's namespace once before sorting.
+            let mut ranks = Vec::new();
+            if dropping_schema && roots.len() > 1 {
+                ranks.reserve(order.len());
+                for &object in &order {
+                    let mut rank = roots.len();
+                    for dep in read.outgoing(*object)? {
+                        if dep.refclassid == Namespace::DEF.oid {
+                            rank = roots.iter().rev().position(|r| r.object_id == dep.refobjid)
+                                .unwrap_or(roots.len());
+                            break;
                         }
-                        break;
                     }
+                    ranks.push(rank);
                 }
             }
-            order.sort_by_key(|o| (groups.get(o).copied().unwrap_or(roots.len()), o.object_id));
-        } else if dropping_schema || dropping_extension {
-            order.sort_by_key(|o| o.object_id);
+            let positions = query::permutation::stable_order(order.len(), &mut |a, b| {
+                ranks.get(a).cmp(&ranks.get(b))
+                    .then_with(|| order[a].object_id.cmp(&order[b].object_id))
+            });
+            query::permutation::apply(positions, |a, b| order.swap(a, b));
         }
         if dropping_schema || roots.iter().all(|r| r.class_id == Class::DEF.oid && r.sub_id == 0) {
             self.order_external_views(&mut order, roots)?;
@@ -1350,7 +1362,7 @@ impl Writer<'_> {
             }
             id if id == ForeignServer::DEF.oid => self.change_owned(Some(&self.read.require::<ForeignServer>(oid)?), None)?,
             id if id == ForeignDataWrapper::DEF.oid => self.change_owned(Some(&self.read.require::<ForeignDataWrapper>(oid)?), None)?,
-            id if id == Extension::DEF.oid => self.remove(&self.read.require::<Extension>(oid)?)?,
+            id if id == Extension::DEF.oid => self.change_owned(Some(&self.read.require::<Extension>(oid)?), None)?,
             id if id == Publication::DEF.oid => self.change_owned(Some(&self.read.require::<Publication>(oid)?), None)?,
             id if id == PublicationRelation::DEF.oid => self.remove(&self.read.require::<PublicationRelation>(oid)?)?,
             id if id == PublicationNamespace::DEF.oid => self.remove(&self.read.require::<PublicationNamespace>(oid)?)?,
@@ -1508,29 +1520,44 @@ impl CatalogEdit<'_> {
     pub(super) fn lock_record<T: Record<Key = Oid> + PartialEq>(
         &self, row: &T, kind: catalog_storage::ObjectLockKind, mode: catalog_storage::ObjectLockMode,
     ) -> Result<(), Error> {
-        use catalog_storage::ObjectLockMode;
-        let r = self.writer().read;
+        let address = ObjectAddress::whole(T::DEF.oid, row.key());
+        self.lock_and_recheck(address, kind, mode, &|current| {
+            Ok(current.get::<T>(address.object_id)?.as_ref() == Some(row))
+        })
+    }
+
+    fn lock_and_recheck(
+        &self,
+        address: ObjectAddress,
+        kind: catalog_storage::ObjectLockKind,
+        mode: catalog_storage::ObjectLockMode,
+        unchanged: &dyn Fn(Reader<'_>) -> Result<bool, Error>,
+    ) -> Result<(), Error> {
+        let original = self.writer().read;
         let object = catalog_storage::LockObject {
             kind,
-            id: r.db.lock_key(row.key())?,
+            id: original.db.lock_key(address.object_id)?,
         };
         self.tx.lock(object, mode, false)?;
         let snapshot = self.tx.view()?;
-        if snapshot.version() != r.snapshot.version() {
-            let current = self.catalog.local(snapshot.as_ref());
-            let address = ObjectAddress::whole(T::DEF.oid, row.key());
-            if current.get::<T>(row.key())?.as_ref() != Some(row)
-                || (mode == ObjectLockMode::AccessExclusive
-                    && if address.class_id == TypeDefinition::DEF.oid {
-                        r.type_references(address.object_id)? != current.type_references(address.object_id)?
-                    } else {
-                        r.incoming(address)? != current.incoming(address)?
-                    })
-            {
+        if snapshot.version() == original.snapshot.version() {
+            return Ok(());
+        }
+
+        let current = self.catalog.local(snapshot.as_ref());
+        if !unchanged(current)? {
+            return Err(Error::Transaction(error::transaction::Failure::StaleSchema));
+        }
+        if mode == catalog_storage::ObjectLockMode::AccessExclusive {
+            let changed = if address.class_id == TypeDefinition::DEF.oid {
+                original.type_references(address.object_id)? != current.type_references(address.object_id)?
+            } else {
+                original.incoming(address)? != current.incoming(address)?
+            };
+            if changed {
                 return Err(Error::Transaction(error::transaction::Failure::StaleSchema));
             }
         }
         Ok(())
     }
-
 }

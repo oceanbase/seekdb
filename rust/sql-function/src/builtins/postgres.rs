@@ -196,16 +196,19 @@ pub(crate) fn regex(call: &FunctionCall<'_>) -> Result<ScalarValue, Error> {
     let input = call.text(0)?;
     let pattern = call.text(1)?;
     let cache = &call.info.pattern;
-    let compiled;
     let error = |e| Error::Function(Box::new(e));
-    let regex = if let Some(re) = cache.get().filter(|re| re.source == pattern) {
-        re
-    } else {
-        compiled = super::regexp::Pattern::compile(&pattern, if insensitive { "i" } else { "" }).map_err(error)?;
-        cache.get_or_init(|| compiled.clone());
-        &compiled
+    let matched = match cache.get() {
+        Some(re) if re.source == pattern => re.is_match(&input),
+        cached => {
+            let re = super::regexp::Pattern::compile(&pattern, if insensitive { "i" } else { "" }).map_err(error)?;
+            let matched = re.is_match(&input);
+            if cached.is_none() {
+                let _ = cache.set(re.into());
+            }
+            matched
+        }
     };
-    Ok(ScalarValue::boolean(regex.is_match(&input).map_err(error)? != negate))
+    Ok(ScalarValue::boolean(matched.map_err(error)? != negate))
 }
 
 pub(crate) fn array(call: &FunctionCall<'_>) -> Result<ScalarValue, Error> {

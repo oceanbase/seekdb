@@ -778,6 +778,13 @@ impl<T> PhysicalExprKind<T> {
         self,
         mut map: impl FnMut(T) -> Result<U, E>,
     ) -> Result<PhysicalExprKind<U>, E> {
+        self.map_children(&mut map)
+    }
+
+    fn map_children<U, E>(
+        self,
+        mut map: &mut dyn FnMut(T) -> Result<U, E>,
+    ) -> Result<PhysicalExprKind<U>, E> {
         Ok(match self {
             Self::Input(value) => PhysicalExprKind::Input(value),
             Self::OuterInput(value) => PhysicalExprKind::OuterInput(value),
@@ -1057,7 +1064,7 @@ const MAX_DEPTH: usize = 64;
 const MAX_EVALUATION_NODES: usize = 65_536;
 
 /// An immutable executable expression. Each child is independently owned.
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub struct PhysicalExpr {
     kind: PhysicalExprKind,
     result_type: SqlType,
@@ -1107,6 +1114,26 @@ impl EvalValue<'_> {
 }
 
 impl PhysicalExpr {
+    /// Consume a node for rewriting. Rebuild derived depth and size after
+    /// mapping its children, and leave shared plans unchanged.
+    pub fn into_parts(self: Arc<Self>) -> (PhysicalExprKind, SqlType) {
+        let node = Arc::unwrap_or_clone(self);
+        (node.kind, node.result_type)
+    }
+
+    /// The memo slot does not affect the validated tree shape.
+    pub fn with_memo_slot(mut self: Arc<Self>, slot: usize) -> Arc<Self> {
+        Arc::make_mut(&mut self).projection_slot = Some(slot);
+        self
+    }
+
+    pub fn try_map_children<E>(
+        &self,
+        mut map: impl FnMut(Arc<Self>) -> Result<Arc<Self>, E>,
+    ) -> Result<PhysicalExprKind, E> {
+        self.kind.clone().map_children(&mut map)
+    }
+
     pub fn try_new(kind: PhysicalExprKind, result_type: SqlType) -> Result<Arc<Self>, Error> {
         Self::with_projection_slot(kind, result_type, None)
     }
@@ -1418,7 +1445,7 @@ impl PhysicalExpr {
 
     fn operand<'a>(
         &'a self,
-        input: &impl Fn(InputSlot, &'a SqlType) -> Result<EvalValue<'a>, Error>,
+        input: &dyn Fn(InputSlot, &'a SqlType) -> Result<EvalValue<'a>, Error>,
         parameters: &'a [ScalarValue],
         context: EvalContext<'_>,
         memo: Option<&ProjectionMemo>,
@@ -1436,7 +1463,7 @@ impl PhysicalExpr {
 
     fn eval<'a>(
         &'a self,
-        input: &impl Fn(InputSlot, &'a SqlType) -> Result<EvalValue<'a>, Error>,
+        input: &dyn Fn(InputSlot, &'a SqlType) -> Result<EvalValue<'a>, Error>,
         parameters: &'a [ScalarValue],
         context: EvalContext<'_>,
         memo: Option<&ProjectionMemo>,
@@ -1454,7 +1481,7 @@ impl PhysicalExpr {
 
     fn eval_kind<'a>(
         &'a self,
-        input: &impl Fn(InputSlot, &'a SqlType) -> Result<EvalValue<'a>, Error>,
+        input: &dyn Fn(InputSlot, &'a SqlType) -> Result<EvalValue<'a>, Error>,
         parameters: &'a [ScalarValue],
         context: EvalContext<'_>,
         memo: Option<&ProjectionMemo>,

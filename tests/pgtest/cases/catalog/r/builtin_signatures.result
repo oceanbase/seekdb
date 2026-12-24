@@ -33,3 +33,9 @@ oid	castsource	casttarget	castcontext	castmethod
 10073	2204	23	a	b
 proname	proisstrict	provolatile
 plpgsql_call_handler	f	v
+oid	lanname
+12	internal
+13	c
+14	sql
+14534	plpgsql
+15991	wasm

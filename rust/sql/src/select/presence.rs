@@ -92,7 +92,7 @@ fn block<T>(q: &mut Query<'_>, tables: &[ReadTable<T>], scopes: &mut Vec<Scope>)
         .iter()
         .enumerate()
         .map(|(i, entry)| {
-            if !nullable.contains(&i) {
+            if !nullable(i) {
                 return None;
             }
             let (identity, ty) = match entry {

@@ -61,66 +61,32 @@ pub(super) fn needs_row_order<T, I>(mut node: &crate::plan::PhysicalNode<T, I>) 
     }
 }
 
-// Only the projection nearest the scan and filters below it name table slots.
-// A blocking operator or join in between needs the complete input layout.
-pub(super) fn scan_slots<T, I>(mut node: &crate::plan::PhysicalNode<T, I>) -> Option<Vec<usize>> {
-    use crate::plan::PhysicalNode;
-    let mut selected = None;
-    loop {
-        match node {
-            PhysicalNode::Projection { expressions, .. } => {
-                let mut slots = Vec::new();
-                match expressions {
-                    Projection::Prefix(width) => slots.extend(0..*width),
-                    Projection::Expressions { items, .. } => {
-                        for item in items {
-                            match item {
-                                ProjectionItem::Forward(slot) => slots.push(slot.0),
-                                ProjectionItem::Constant(_) => (),
-                                ProjectionItem::Compute { expr, .. } => {
-                                    expr.visit_inputs(&mut |slot| slots.push(slot.0));
-                                }
-                            }
-                        }
-                    }
-                }
-                selected = Some(slots);
-            }
-            PhysicalNode::Filter { predicates, .. } => {
-                if let Some(slots) = &mut selected {
-                    for expr in predicates {
-                        expr.visit_inputs(&mut |slot| slots.push(slot.0));
-                    }
-                }
-            }
-            PhysicalNode::Scan { .. } | PhysicalNode::Append { .. } => {
-                let mut slots = selected?;
-                slots.sort_unstable();
-                slots.dedup();
-                return Some(slots);
-            }
-            PhysicalNode::IndexNestedLoopJoin(join) => return scan_slots(&join.outer),
-            _ => selected = None,
-        }
-        node = node.unary_input()?;
-    }
+pub(super) use crate::plan::scan_slots;
+use crate::plan::simple_predicate;
+
+pub(crate) trait ProjectionExt {
+    fn apply(
+        &self,
+        rows: Vec<Vec<ScalarValue>>,
+        params: &[ScalarValue],
+        eval: EvalContext<'_>,
+    ) -> Result<Vec<Vec<ScalarValue>>, Error>;
+    fn project_row(
+        &self,
+        row: Vec<ScalarValue>,
+        params: &[ScalarValue],
+        eval: EvalContext<'_>,
+    ) -> Result<Vec<ScalarValue>, Error>;
+    fn project_slots<'v>(
+        &self,
+        get: impl Fn(usize) -> Result<&'v ScalarValue, Error>,
+        params: &[ScalarValue],
+        eval: EvalContext<'_>,
+    ) -> Result<Vec<ScalarValue>, Error>;
 }
 
-pub(crate) fn simple_predicate(expr: &PhysicalExpr) -> bool {
-    use PhysicalExprKind::*;
-    let operand = |e: &PhysicalExpr| matches!(e.kind(), Input(_) | Constant(_));
-    match expr.kind() {
-        Input(_) | Constant(_) => true,
-        NativeCompare(_, _, l, r) => operand(l) && operand(r),
-        IsNull(e) | IsNotNull(e) => operand(e),
-        Truth(e) | Not(e) => simple_predicate(e),
-        And(args) | Or(args) => args.iter().all(|arg| simple_predicate(arg)),
-        _ => false,
-    }
-}
-
-impl Projection {
-    pub(super) fn apply(
+impl ProjectionExt for Projection {
+    fn apply(
         &self,
         rows: Vec<Vec<ScalarValue>>,
         params: &[ScalarValue],
@@ -135,7 +101,7 @@ impl Projection {
             .collect()
     }
 
-    pub(super) fn project_row(
+    fn project_row(
         &self,
         mut row: Vec<ScalarValue>,
         params: &[ScalarValue],
@@ -151,7 +117,7 @@ impl Projection {
         self.project_slots(|slot| row.get(slot).ok_or(Error::MissingInput), params, eval)
     }
 
-    pub(super) fn project_slots<'v>(
+    fn project_slots<'v>(
         &self,
         get: impl Fn(usize) -> Result<&'v ScalarValue, Error>,
         params: &[ScalarValue],

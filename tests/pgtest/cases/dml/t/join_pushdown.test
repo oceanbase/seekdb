@@ -1,0 +1,33 @@
+--disable_query_log
+BEGIN;
+CREATE TEMP TABLE ja (k int, v int);
+CREATE TEMP TABLE jb (k int, id int);
+CREATE TEMP TABLE jc (id int);
+INSERT INTO ja SELECT 1, i FROM generate_series(1,32) AS i;
+INSERT INTO jb SELECT 1, i FROM generate_series(1,32) AS i;
+INSERT INTO jc SELECT i FROM generate_series(1,32) AS i;
+ANALYZE ja;
+ANALYZE jb;
+ANALYZE jc;
+SET LOCAL geqo=off;
+EXPLAIN (ANALYZE, COSTS OFF, TIMING OFF, SUMMARY OFF, BUFFERS OFF)
+SELECT a.v,b.id,c.id FROM ja a JOIN jb b ON a.k=b.k JOIN jc c ON b.id=c.id WHERE c.id=7;
+SELECT count(*), sum(v), min(mid), max(rid)
+FROM (SELECT a.v,b.id AS mid,c.id AS rid FROM ja a, jb b, jc c
+      WHERE a.k=b.k AND b.id=c.id AND c.id=7 AND a.v>4 AND a.v<10) AS joined;
+SET LOCAL geqo=on;
+SET LOCAL geqo_threshold=2;
+SELECT a.v,b.id,c.id FROM ja a JOIN jb b ON a.k=b.k JOIN jc c ON b.id=c.id
+WHERE a.v=3 AND c.id=7;
+SET LOCAL join_collapse_limit=1;
+SELECT a.v,b.id,c.id FROM ja a JOIN jb b ON a.k=b.k JOIN jc c ON b.id=c.id
+WHERE a.v=5 AND c.id=11;
+CREATE TEMP TABLE jd (id int PRIMARY KEY, v int);
+INSERT INTO jd SELECT i,i+1 FROM generate_series(1,32) AS i;
+ANALYZE jd;
+SET LOCAL enable_hashjoin=off;
+SET LOCAL enable_mergejoin=off;
+EXPLAIN (COSTS OFF) SELECT b.id,d.v FROM jb b JOIN jd d ON b.id=d.id WHERE d.v=7;
+SELECT b.id,d.v FROM jb b JOIN jd d ON b.id=d.id WHERE d.v=7;
+SELECT b.id,d.v FROM jb b LEFT JOIN jd d ON b.id=d.id WHERE d.v=7;
+ROLLBACK;

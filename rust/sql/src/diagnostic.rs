@@ -145,6 +145,12 @@ fn row_failure(error: crate::RowStoreError) -> Result<Diagnostic, error::Error> 
     Ok(Diagnostic::error(state, error.to_string()))
 }
 
+#[cold]
+#[inline(never)]
+fn catalog_report(catalog: &Catalog, state: SqlState) -> Diagnostic {
+    Diagnostic::error(state, catalog.to_string())
+}
+
 /// Called after retry and rollback. Only explicit transport failures escape
 /// as connection errors. All other unrecognized details stay in server logs.
 pub fn into_diagnostic(error: error::Error) -> Result<Diagnostic, io::Error> {
@@ -155,10 +161,14 @@ pub fn into_diagnostic(error: error::Error) -> Result<Diagnostic, io::Error> {
         },
         Err(error) => error,
     };
-    let error = match error.downcast::<Catalog>() {
-        Ok(Catalog::PartitionComparison(cause)) => cause,
-        Ok(other) => other.into(),
-        Err(error) => error,
+    // Keep the original allocation and source chain for ordinary catalog errors.
+    let error = if matches!(error.downcast_ref::<Catalog>(), Some(Catalog::PartitionComparison(_))) {
+        let Ok(Catalog::PartitionComparison(cause)) = error.downcast::<Catalog>() else {
+            unreachable!("partition comparison was just identified")
+        };
+        cause
+    } else {
+        error
     };
     let error = match error.downcast::<Diagnostic>() {
         Ok(diagnostic) => return Ok(diagnostic),
@@ -185,12 +195,12 @@ pub fn into_diagnostic(error: error::Error) -> Result<Diagnostic, io::Error> {
     if let Some(catalog) = error.downcast_ref::<Catalog>() {
         let state = match catalog {
             Catalog::ColumnUsedByView(rule, column) => {
-                let mut report = Diagnostic::error(SqlState::FEATURE_NOT_SUPPORTED, catalog.to_string());
+                let mut report = catalog_report(catalog, SqlState::FEATURE_NOT_SUPPORTED);
                 report.detail = Some(format!(r#"{rule} depends on column "{column}"."#));
                 return Ok(report);
             }
             Catalog::InheritanceCycle { child, parent } => {
-                let mut report = Diagnostic::error(SqlState::DUPLICATE_TABLE, catalog.to_string());
+                let mut report = catalog_report(catalog, SqlState::DUPLICATE_TABLE);
                 report.detail = Some(format!(r#""{parent}" is already a child of "{child}"."#));
                 return Ok(report);
             }
@@ -203,34 +213,29 @@ pub fn into_diagnostic(error: error::Error) -> Result<Diagnostic, io::Error> {
             Catalog::MissingMember("schema", _) => Some(SqlState::INVALID_SCHEMA_NAME),
             Catalog::InvalidLargeObjectRange => Some(SqlState::INVALID_PARAMETER_VALUE),
             Catalog::DuplicateLargeObject => Some(SqlState::UNIQUE_VIOLATION),
-            Catalog::MissingLargeObject(_) | Catalog::MissingMember(..) | Catalog::PublicationNotFound(_) => Some(SqlState::UNDEFINED_OBJECT),
+            Catalog::MissingLargeObject(_) | Catalog::MissingMember(..) => Some(SqlState::UNDEFINED_OBJECT),
             Catalog::PartitionKeyOperator(..) => Some(SqlState::FEATURE_NOT_SUPPORTED),
             Catalog::PartitionKeyExpression(kind) => {
-                let mut report = Diagnostic::error(SqlState::FEATURE_NOT_SUPPORTED, catalog.to_string());
+                let mut report = catalog_report(catalog, SqlState::FEATURE_NOT_SUPPORTED);
                 report.detail = Some(format!("{kind} constraints cannot be used when partition keys include expressions."));
                 return Ok(report);
             }
             Catalog::PartitionKeyMissing(kind, table, key) => {
-                let mut report = Diagnostic::error(SqlState::FEATURE_NOT_SUPPORTED, catalog.to_string());
+                let mut report = catalog_report(catalog, SqlState::FEATURE_NOT_SUPPORTED);
                 report.detail = Some(format!(
                     r#"{kind} constraint on table "{table}" lacks column "{key}" which is part of the partition key."#
                 ));
                 return Ok(report);
             }
-            Catalog::PublicationColumnList(..) => {
-                let mut report = Diagnostic::error(SqlState::INVALID_PARAMETER_VALUE, catalog.to_string());
-                report.detail = Some("Column lists cannot be specified in publications containing FOR TABLES IN SCHEMA elements.".into());
-                return Ok(report);
-            }
-            Catalog::MemberExists(..) | Catalog::PublicationExists(_) | Catalog::DuplicatePublicationMember(..) | Catalog::RoleExists(_) => Some(SqlState::DUPLICATE_OBJECT),
+            Catalog::MemberExists(..) | Catalog::RoleExists(_) => Some(SqlState::DUPLICATE_OBJECT),
             Catalog::ArrayPrivilege | Catalog::MultirangePrivilege => {
-                let mut report = Diagnostic::error(SqlState::INVALID_GRANT_OPERATION, catalog.to_string());
+                let mut report = catalog_report(catalog, SqlState::INVALID_GRANT_OPERATION);
                 let owner = if matches!(catalog, Catalog::ArrayPrivilege) { "element" } else { "range" };
                 report.hint = Some(format!("Set the privileges of the {owner} type instead."));
                 return Ok(report);
             }
             Catalog::ConflictingTypeName(name, ns) => {
-                let mut report = Diagnostic::error(SqlState::UNIQUE_VIOLATION, catalog.to_string());
+                let mut report = catalog_report(catalog, SqlState::UNIQUE_VIOLATION);
                 report.detail = Some(format!("Key (typname, typnamespace)=({name}, {}) already exists.", ns.0));
                 return Ok(report);
             }
@@ -239,7 +244,7 @@ pub fn into_diagnostic(error: error::Error) -> Result<Diagnostic, io::Error> {
             Catalog::MembershipCycle(..) | Catalog::CircularAdminGrant => Some(SqlState::INVALID_GRANT_OPERATION),
             Catalog::InvalidRolePrivilege(_) => Some(SqlState::INVALID_PARAMETER_VALUE),
             Catalog::UntrustedLanguage(_) => {
-                let mut report = Diagnostic::error(SqlState::WRONG_OBJECT_TYPE, catalog.to_string());
+                let mut report = catalog_report(catalog, SqlState::WRONG_OBJECT_TYPE);
                 report.detail = Some("GRANT and REVOKE are not allowed on untrusted languages, because only superusers can use untrusted languages.".into());
                 return Ok(report);
             }
@@ -249,18 +254,18 @@ pub fn into_diagnostic(error: error::Error) -> Result<Diagnostic, io::Error> {
                 } else {
                     SqlState::INSUFFICIENT_PRIVILEGE
                 };
-                let mut report = Diagnostic::error(code, catalog.to_string());
+                let mut report = catalog_report(catalog, code);
                 report.detail = Some(detail.clone());
                 return Ok(report);
             }
             Catalog::DependentPrivileges => {
-                let mut report = Diagnostic::error(SqlState::DEPENDENT_OBJECTS_STILL_EXIST, catalog.to_string());
+                let mut report = catalog_report(catalog, SqlState::DEPENDENT_OBJECTS_STILL_EXIST);
                 report.hint = Some("Use CASCADE to revoke them too.".into());
                 return Ok(report);
             }
             Catalog::LeakproofRequiresSuperuser => Some(SqlState::INSUFFICIENT_PRIVILEGE),
             Catalog::ReferencePermission(_, context) => {
-                let mut report = Diagnostic::error(SqlState::INSUFFICIENT_PRIVILEGE, catalog.to_string());
+                let mut report = catalog_report(catalog, SqlState::INSUFFICIENT_PRIVILEGE);
                 report.context = Some(context.clone());
                 return Ok(report);
             }
@@ -268,8 +273,7 @@ pub fn into_diagnostic(error: error::Error) -> Result<Diagnostic, io::Error> {
             Catalog::DeferredReference(..) | Catalog::MissingForeignHandler(_) | Catalog::IndexAlreadyOwned(_) => Some(SqlState::OBJECT_NOT_IN_PREREQUISITE_STATE),
             Catalog::IndexNotUnique(_) | Catalog::IndexNonDefaultOrder(_) | Catalog::WrongTableIndex(..) => Some(SqlState::WRONG_OBJECT_TYPE),
             Catalog::NoClusterIndex(_) => Some(SqlState::UNDEFINED_OBJECT),
-            Catalog::ReplicaNotUnique(_) | Catalog::ReplicaNullable(..) => Some(SqlState::WRONG_OBJECT_TYPE),
-            Catalog::RolePasswordUnsupported | Catalog::InvalidReplicaIndex(..) | Catalog::PartialClusterIndex(_) => Some(SqlState::FEATURE_NOT_SUPPORTED),
+            Catalog::RolePasswordUnsupported | Catalog::PartialClusterIndex(_) => Some(SqlState::FEATURE_NOT_SUPPORTED),
             Catalog::MissingTableIndex(..) | Catalog::IndexNotFound | Catalog::RoleNotFound
             | Catalog::ConcurrentRoleDrop(_) => Some(SqlState::UNDEFINED_OBJECT),
             Catalog::TableNotFound => Some(SqlState::UNDEFINED_TABLE),
@@ -280,20 +284,20 @@ pub fn into_diagnostic(error: error::Error) -> Result<Diagnostic, io::Error> {
             Catalog::SchemaExists => Some(SqlState::DUPLICATE_SCHEMA),
             Catalog::SchemaNotFound | Catalog::MissingSchema(_) => Some(SqlState::INVALID_SCHEMA_NAME),
             Catalog::ProtectedCreation(..) => {
-                let mut report = Diagnostic::error(SqlState::INSUFFICIENT_PRIVILEGE, catalog.to_string());
+                let mut report = catalog_report(catalog, SqlState::INSUFFICIENT_PRIVILEGE);
                 report.detail = Some("System catalog modifications are currently disallowed.".into());
                 return Ok(report);
             }
             Catalog::ProtectedSchema => Some(SqlState::INSUFFICIENT_PRIVILEGE),
             Catalog::ExtraPartitionColumn { .. } => {
-                let mut report = Diagnostic::error(SqlState::DATATYPE_MISMATCH, catalog.to_string());
+                let mut report = catalog_report(catalog, SqlState::DATATYPE_MISMATCH);
                 report.detail = Some("The new partition may contain only the columns present in parent.".into());
                 return Ok(report);
             }
             Catalog::ForeignKeyPersistence(_) => Some(SqlState::INVALID_TABLE_DEFINITION),
             Catalog::DetachConflict(_) => Some(SqlState::OBJECT_NOT_IN_PREREQUISITE_STATE),
             Catalog::NoPendingDetach(_) => {
-                let mut report = Diagnostic::error(SqlState::OBJECT_NOT_IN_PREREQUISITE_STATE, catalog.to_string());
+                let mut report = catalog_report(catalog, SqlState::OBJECT_NOT_IN_PREREQUISITE_STATE);
                 report.detail = Some("There's no pending concurrent detach.".into());
                 return Ok(report);
             }
@@ -308,7 +312,7 @@ pub fn into_diagnostic(error: error::Error) -> Result<Diagnostic, io::Error> {
             // attach the partition key and values.
             Catalog::NoPartition { .. } => Some(SqlState::CHECK_VIOLATION),
             Catalog::InvalidCheckData { schema, table, constraint } => {
-                let mut report = Diagnostic::error(SqlState::CHECK_VIOLATION, catalog.to_string());
+                let mut report = catalog_report(catalog, SqlState::CHECK_VIOLATION);
                 report.schema = Some(schema.clone());
                 report.table = Some(table.clone());
                 report.constraint = Some(constraint.clone());
@@ -316,33 +320,33 @@ pub fn into_diagnostic(error: error::Error) -> Result<Diagnostic, io::Error> {
             }
             Catalog::NullDomainData(..) => Some(SqlState::NOT_NULL_VIOLATION),
             Catalog::DomainCheckViolation { schema, domain, constraint } => {
-                let mut report = Diagnostic::error(SqlState::CHECK_VIOLATION, catalog.to_string());
+                let mut report = catalog_report(catalog, SqlState::CHECK_VIOLATION);
                 report.schema = Some(schema.clone());
                 report.datatype = Some(domain.clone());
                 report.constraint = Some(constraint.clone());
                 return Ok(report);
             }
             Catalog::DomainNull { domain, schema } => {
-                let mut report = Diagnostic::error(SqlState::NOT_NULL_VIOLATION, catalog.to_string());
+                let mut report = catalog_report(catalog, SqlState::NOT_NULL_VIOLATION);
                 report.schema = Some(schema.clone());
                 report.datatype = Some(domain.clone());
                 return Ok(report);
             }
             Catalog::InvalidDomainData(..) | Catalog::PartitionViolation | Catalog::DefaultPartitionViolation(_) | Catalog::CheckViolation { .. } => Some(SqlState::CHECK_VIOLATION),
             Catalog::OnlyPartitionConstraint => {
-                let mut report = Diagnostic::error(SqlState::INVALID_TABLE_DEFINITION, catalog.to_string());
+                let mut report = catalog_report(catalog, SqlState::INVALID_TABLE_DEFINITION);
                 report.hint = Some("Do not specify the ONLY keyword.".into());
                 return Ok(report);
             }
             Catalog::PartitionNotNullChange(..) | Catalog::PartitionNotNull => Some(SqlState::FEATURE_NOT_SUPPORTED),
             Catalog::NotNullNameConflict { existing, .. } => {
-                let mut report = Diagnostic::error(SqlState::OBJECT_NOT_IN_PREREQUISITE_STATE, catalog.to_string());
+                let mut report = catalog_report(catalog, SqlState::OBJECT_NOT_IN_PREREQUISITE_STATE);
                 report.detail = Some(format!(r#"A not-null constraint named "{existing}" already exists for this column."#));
                 return Ok(report);
             }
             Catalog::SetNotNullInheritance(..) => Some(SqlState::FEATURE_NOT_SUPPORTED),
             Catalog::DerivedForeignKey { name, root, .. } => {
-                let mut report = Diagnostic::error(SqlState::OBJECT_NOT_IN_PREREQUISITE_STATE, catalog.to_string());
+                let mut report = catalog_report(catalog, SqlState::OBJECT_NOT_IN_PREREQUISITE_STATE);
                 let (constraint, relation) = &**root;
                 report.detail = Some(format!(
                     r#"Constraint "{name}" is derived from constraint "{constraint}" of relation "{relation}"."#
@@ -352,7 +356,7 @@ pub fn into_diagnostic(error: error::Error) -> Result<Diagnostic, io::Error> {
             }
             Catalog::CheckNotEnforced => Some(SqlState::OBJECT_NOT_IN_PREREQUISITE_STATE),
             Catalog::NotNullInheritance(..) | Catalog::UnvalidatedNotNull(..) | Catalog::PrimaryNotNull { .. } => {
-                let mut report = Diagnostic::error(SqlState::OBJECT_NOT_IN_PREREQUISITE_STATE, catalog.to_string());
+                let mut report = catalog_report(catalog, SqlState::OBJECT_NOT_IN_PREREQUISITE_STATE);
                 let inherit = matches!(catalog,
                     Catalog::NotNullInheritance(..) | Catalog::PrimaryNotNull { no_inherit: true, .. });
                 if let Catalog::PrimaryNotNull { column, constraint, table, .. } = catalog {
@@ -370,12 +374,12 @@ pub fn into_diagnostic(error: error::Error) -> Result<Diagnostic, io::Error> {
             }
             Catalog::MissingTrigger(..) | Catalog::MissingRule(..) => Some(SqlState::UNDEFINED_OBJECT),
             Catalog::DropChildTrigger(name, _, parent) => {
-                let mut report = Diagnostic::error(SqlState::DEPENDENT_OBJECTS_STILL_EXIST, catalog.to_string());
+                let mut report = catalog_report(catalog, SqlState::DEPENDENT_OBJECTS_STILL_EXIST);
                 report.hint = Some(format!("You can drop trigger {name} on table {parent} instead."));
                 return Ok(report);
             }
             Catalog::TransitionTriggerOnChild { partition, .. } => {
-                let mut report = Diagnostic::error(SqlState::FEATURE_NOT_SUPPORTED, catalog.to_string());
+                let mut report = catalog_report(catalog, SqlState::FEATURE_NOT_SUPPORTED);
                 report.detail = Some(if *partition {
                     "ROW triggers with transition tables are not supported on partitions."
                 } else {
@@ -384,7 +388,7 @@ pub fn into_diagnostic(error: error::Error) -> Result<Diagnostic, io::Error> {
                 return Ok(report);
             }
             Catalog::RenameChildTrigger(_, _, parent) => {
-                let mut report = Diagnostic::error(SqlState::FEATURE_NOT_SUPPORTED, catalog.to_string());
+                let mut report = catalog_report(catalog, SqlState::FEATURE_NOT_SUPPORTED);
                 report.hint = Some(format!(r#"Rename the trigger on the partitioned table "{parent}" instead."#));
                 return Ok(report);
             }
@@ -395,7 +399,7 @@ pub fn into_diagnostic(error: error::Error) -> Result<Diagnostic, io::Error> {
             Catalog::SystemCast(_) => Some(SqlState::DEPENDENT_OBJECTS_STILL_EXIST),
             Catalog::InvalidCast(_) | Catalog::InvalidTriggerFunction(_) => Some(SqlState::INVALID_OBJECT_DEFINITION),
             Catalog::ChangedOutputColumns(signature) => {
-                let mut report = Diagnostic::error(SqlState::INVALID_FUNCTION_DEFINITION, catalog.to_string());
+                let mut report = catalog_report(catalog, SqlState::INVALID_FUNCTION_DEFINITION);
                 report.detail = Some("Row type defined by OUT parameters is different.".into());
                 report.hint = Some(format!("Use DROP FUNCTION {signature} first."));
                 return Ok(report);
@@ -404,13 +408,13 @@ pub fn into_diagnostic(error: error::Error) -> Result<Diagnostic, io::Error> {
             Catalog::InvalidFunctionReplacement(_) | Catalog::RemoveFunctionDefaults => Some(SqlState::INVALID_FUNCTION_DEFINITION),
             Catalog::FunctionExists(_) => Some(SqlState::DUPLICATE_FUNCTION),
             Catalog::NoOperatorClass(..) => {
-                let mut report = Diagnostic::error(SqlState::UNDEFINED_OBJECT, catalog.to_string());
+                let mut report = catalog_report(catalog, SqlState::UNDEFINED_OBJECT);
                 report.hint = Some("You must specify an operator class for the index or define a default operator class for the data type.".into());
                 return Ok(report);
             }
             Catalog::TypeExists(_) | Catalog::OperatorClassExists(..) => Some(SqlState::DUPLICATE_OBJECT),
             Catalog::InvalidEnumDefinition|Catalog::InvalidEnumLabel(_) => {
-                let mut report = Diagnostic::error(SqlState::INVALID_NAME, catalog.to_string());
+                let mut report = catalog_report(catalog, SqlState::INVALID_NAME);
                 report.detail = Some("Labels must be 63 bytes or less.".into());
                 return Ok(report);
             }
@@ -422,8 +426,7 @@ pub fn into_diagnostic(error: error::Error) -> Result<Diagnostic, io::Error> {
                     Catalog::ObjectInUse(name, _) => name.as_str(),
                     _ => "desired object(s)",
                 };
-                let mut report =
-                    Diagnostic::error(SqlState::DEPENDENT_OBJECTS_STILL_EXIST, catalog.to_string());
+                let mut report = catalog_report(catalog, SqlState::DEPENDENT_OBJECTS_STILL_EXIST);
                 report.detail = Some(
                     objects
                         .iter()
@@ -437,21 +440,19 @@ pub fn into_diagnostic(error: error::Error) -> Result<Diagnostic, io::Error> {
             }
             Catalog::ConcurrentPartitionIndexDrop(_) => Some(SqlState::FEATURE_NOT_SUPPORTED),
             Catalog::DependentIndex(_, parent) => {
-                let mut report = Diagnostic::error(SqlState::DEPENDENT_OBJECTS_STILL_EXIST, catalog.to_string());
+                let mut report = catalog_report(catalog, SqlState::DEPENDENT_OBJECTS_STILL_EXIST);
                 report.hint = Some(format!("You can drop index {parent} instead."));
                 return Ok(report);
             }
             Catalog::ConstraintIndex { constraint, table, .. } => {
-                let mut report = Diagnostic::error(
-                    SqlState::DEPENDENT_OBJECTS_STILL_EXIST, catalog.to_string(),
-                );
+                let mut report = catalog_report(catalog, SqlState::DEPENDENT_OBJECTS_STILL_EXIST);
                 report.hint = Some(format!(
                     "You can drop constraint {constraint} on table {table} instead."
                 ));
                 return Ok(report);
             }
             Catalog::TruncateReferenced { referencing, referenced } => {
-                let mut report = Diagnostic::error(SqlState::FEATURE_NOT_SUPPORTED, catalog.to_string());
+                let mut report = catalog_report(catalog, SqlState::FEATURE_NOT_SUPPORTED);
                 report.detail = Some(format!(r#"Table "{referencing}" references "{referenced}"."#));
                 report.hint = Some(format!(r#"Truncate table "{referencing}" at the same time, or use TRUNCATE ... CASCADE."#));
                 return Ok(report);
@@ -459,56 +460,56 @@ pub fn into_diagnostic(error: error::Error) -> Result<Diagnostic, io::Error> {
             Catalog::SequenceBounds(_) => Some(SqlState::INVALID_PARAMETER_VALUE),
             Catalog::ConflictingPersistence => Some(SqlState::FEATURE_NOT_SUPPORTED),
             Catalog::GenerationKind(_, parent_virtual) => {
-                let mut report = Diagnostic::error(SqlState::DATATYPE_MISMATCH, catalog.to_string());
+                let mut report = catalog_report(catalog, SqlState::DATATYPE_MISMATCH);
                 let (parent, child) = if *parent_virtual { ("VIRTUAL", "STORED") } else { ("STORED", "VIRTUAL") };
                 report.detail = Some(format!("Parent column is {parent}, child column is {child}."));
                 return Ok(report);
             }
             Catalog::GenerationConflict(_) => {
-                let mut report = Diagnostic::error(SqlState::INVALID_COLUMN_DEFINITION, catalog.to_string());
+                let mut report = catalog_report(catalog, SqlState::INVALID_COLUMN_DEFINITION);
                 report.hint = Some("To resolve the conflict, specify a generation expression explicitly.".into());
                 return Ok(report);
             }
             Catalog::PartitionIdentity { .. } => {
-                let mut report = Diagnostic::error(SqlState::OBJECT_NOT_IN_PREREQUISITE_STATE, catalog.to_string());
+                let mut report = catalog_report(catalog, SqlState::OBJECT_NOT_IN_PREREQUISITE_STATE);
                 report.detail = Some("The new partition may not contain an identity column.".into());
                 return Ok(report);
             }
             Catalog::IdentitySequenceOwner { sequence, table } => {
-                let mut report = Diagnostic::error(SqlState::FEATURE_NOT_SUPPORTED, catalog.to_string());
+                let mut report = catalog_report(catalog, SqlState::FEATURE_NOT_SUPPORTED);
                 report.detail = Some(format!(r#"Sequence "{sequence}" is linked to table "{table}"."#));
                 return Ok(report);
             }
             Catalog::SequenceOwnership | Catalog::SequenceNamespace => Some(SqlState::OBJECT_NOT_IN_PREREQUISITE_STATE),
             Catalog::TruncateOnlyParent => {
-                let mut report = Diagnostic::error(SqlState::WRONG_OBJECT_TYPE, catalog.to_string());
+                let mut report = catalog_report(catalog, SqlState::WRONG_OBJECT_TYPE);
                 report.hint = Some("Do not specify the ONLY keyword, or use TRUNCATE ONLY on the partitions directly.".into());
                 return Ok(report);
             }
             Catalog::TypedDependents(_) => {
-                let mut report = Diagnostic::error(SqlState::DEPENDENT_OBJECTS_STILL_EXIST, catalog.to_string());
+                let mut report = catalog_report(catalog, SqlState::DEPENDENT_OBJECTS_STILL_EXIST);
                 report.hint = Some("Use ALTER ... CASCADE to alter the typed tables too.".into());
                 return Ok(report);
             }
             Catalog::DependentObjects | Catalog::PinnedRole(_) | Catalog::PinnedOwnership(..) => Some(SqlState::DEPENDENT_OBJECTS_STILL_EXIST),
             Catalog::NotForeignKey(..) => Some(SqlState::WRONG_OBJECT_TYPE),
             Catalog::CannotChangeEnforcement(..) => {
-                let mut report = Diagnostic::error(SqlState::WRONG_OBJECT_TYPE, catalog.to_string());
+                let mut report = catalog_report(catalog, SqlState::WRONG_OBJECT_TYPE);
                 report.hint = Some("Only foreign key and check constraints can change enforceability.".into());
                 return Ok(report);
             }
             Catalog::AlterConstraintChildren => {
-                let mut report = Diagnostic::error(SqlState::INVALID_TABLE_DEFINITION, catalog.to_string());
+                let mut report = catalog_report(catalog, SqlState::INVALID_TABLE_DEFINITION);
                 report.hint = Some("Do not specify the ONLY keyword.".into());
                 return Ok(report);
             }
             Catalog::EnforcedParent(_, parent) => {
-                let mut report = Diagnostic::error(SqlState::INVALID_OBJECT_DEFINITION, catalog.to_string());
+                let mut report = catalog_report(catalog, SqlState::INVALID_OBJECT_DEFINITION);
                 report.detail = Some(format!(r#"The matching constraint on parent table "{parent}" is ENFORCED."#));
                 return Ok(report);
             }
             Catalog::UnvalidatedChild(_, child) => {
-                let mut report = Diagnostic::error(SqlState::INVALID_OBJECT_DEFINITION, catalog.to_string());
+                let mut report = catalog_report(catalog, SqlState::INVALID_OBJECT_DEFINITION);
                 report.hint = Some(format!(r#"You may need to use ALTER TABLE ... VALIDATE CONSTRAINT on table "{child}" first."#));
                 return Ok(report);
             }
@@ -518,12 +519,12 @@ pub fn into_diagnostic(error: error::Error) -> Result<Diagnostic, io::Error> {
             }
             Catalog::ConstraintExists | Catalog::DuplicateConstraint(..) | Catalog::DuplicateDomainConstraint(..) => Some(SqlState::DUPLICATE_OBJECT),
             Catalog::InvalidViewCheck(reason) => {
-                let mut report = Diagnostic::error(SqlState::FEATURE_NOT_SUPPORTED, catalog.to_string());
+                let mut report = catalog_report(catalog, SqlState::FEATURE_NOT_SUPPORTED);
                 report.hint = Some((*reason).into());
                 return Ok(report);
             }
             Catalog::RenameViewColumn(..) => {
-                let mut report = Diagnostic::error(SqlState::INVALID_TABLE_DEFINITION, catalog.to_string());
+                let mut report = catalog_report(catalog, SqlState::INVALID_TABLE_DEFINITION);
                 report.hint = Some("Use ALTER VIEW ... RENAME COLUMN ... to change name of view column instead.".into());
                 return Ok(report);
             }
@@ -534,7 +535,7 @@ pub fn into_diagnostic(error: error::Error) -> Result<Diagnostic, io::Error> {
             Catalog::IndexAttachment { detail, definition, .. } => {
                 let state = if *definition { SqlState::INVALID_OBJECT_DEFINITION }
                     else { SqlState::OBJECT_NOT_IN_PREREQUISITE_STATE };
-                let mut report = Diagnostic::error(state, catalog.to_string());
+                let mut report = catalog_report(catalog, state);
                 report.detail = Some(detail.clone());
                 return Ok(report);
             }
@@ -542,7 +543,7 @@ pub fn into_diagnostic(error: error::Error) -> Result<Diagnostic, io::Error> {
                 Some(SqlState::UNDEFINED_COLUMN),
             Catalog::NumberedTableColumn | Catalog::IncludedColumnStatistics(..) => Some(SqlState::FEATURE_NOT_SUPPORTED),
             Catalog::IndexColumnStatistics(..) => {
-                let mut report = Diagnostic::error(SqlState::FEATURE_NOT_SUPPORTED, catalog.to_string());
+                let mut report = catalog_report(catalog, SqlState::FEATURE_NOT_SUPPORTED);
                 report.hint = Some("Alter statistics on table column instead.".into());
                 return Ok(report);
             }
@@ -551,20 +552,20 @@ pub fn into_diagnostic(error: error::Error) -> Result<Diagnostic, io::Error> {
             Catalog::GeneratedReference(_) => Some(SqlState::INVALID_OBJECT_DEFINITION),
             Catalog::VirtualDomain(_) => Some(SqlState::FEATURE_NOT_SUPPORTED),
             Catalog::VirtualType(_) => {
-                let mut report = Diagnostic::error(SqlState::FEATURE_NOT_SUPPORTED, catalog.to_string());
+                let mut report = catalog_report(catalog, SqlState::FEATURE_NOT_SUPPORTED);
                 report.detail = Some("Virtual generated columns that make use of user-defined types are not yet supported.".into());
                 return Ok(report);
             }
             Catalog::GeneratedAction(_) => Some(SqlState::SYNTAX_ERROR),
             Catalog::GeneratedDependency(source, generated) => {
-                let mut report = Diagnostic::error(SqlState::FEATURE_NOT_SUPPORTED, catalog.to_string());
+                let mut report = catalog_report(catalog, SqlState::FEATURE_NOT_SUPPORTED);
                 report.detail = Some(format!(r#"Column "{source}" is used by generated column "{generated}"."#));
                 return Ok(report);
             }
             Catalog::VirtualForeignKey | Catalog::VirtualIndex | Catalog::VirtualUnique | Catalog::VirtualPrimary => Some(SqlState::FEATURE_NOT_SUPPORTED),
             Catalog::TooManyColumns(_) => Some(SqlState::TOO_MANY_COLUMNS),
             Catalog::IncompatibleForeignKey { columns, .. } => {
-                let mut report = Diagnostic::error(SqlState::DATATYPE_MISMATCH, catalog.to_string());
+                let mut report = catalog_report(catalog, SqlState::DATATYPE_MISMATCH);
                 let (source, target, left, right) = &**columns;
                 report.detail = Some(format!(
                     r#"Key columns "{source}" of the referencing table and "{target}" of the referenced table are of incompatible types: {} and {}."#,
@@ -573,7 +574,7 @@ pub fn into_diagnostic(error: error::Error) -> Result<Diagnostic, io::Error> {
                 return Ok(report);
             }
             Catalog::ExistingNull { schema, table, column } => {
-                let mut report = Diagnostic::error(SqlState::NOT_NULL_VIOLATION, catalog.to_string());
+                let mut report = catalog_report(catalog, SqlState::NOT_NULL_VIOLATION);
                 report.schema = Some(schema.clone());
                 report.table = Some(table.clone());
                 report.column = Some(column.clone());
@@ -581,7 +582,7 @@ pub fn into_diagnostic(error: error::Error) -> Result<Diagnostic, io::Error> {
             }
             Catalog::MissingKeyColumn(_) => Some(SqlState::UNDEFINED_COLUMN),
             Catalog::GistBuildConflict { name, schema, table, columns, first, second } => {
-                let mut report = Diagnostic::error(SqlState::EXCLUSION_VIOLATION, catalog.to_string());
+                let mut report = catalog_report(catalog, SqlState::EXCLUSION_VIOLATION);
                 report.constraint = Some(name.clone());
                 report.schema = Some(schema.clone());
                 report.table = Some(table.clone());
@@ -591,7 +592,7 @@ pub fn into_diagnostic(error: error::Error) -> Result<Diagnostic, io::Error> {
                 return Ok(report);
             }
             Catalog::ExclusionBuildConflict { name, schema, table, key } => {
-                let mut report = Diagnostic::error(SqlState::EXCLUSION_VIOLATION, catalog.to_string());
+                let mut report = catalog_report(catalog, SqlState::EXCLUSION_VIOLATION);
                 report.constraint = Some(name.clone());
                 report.schema = (!schema.is_empty()).then(|| schema.clone());
                 report.table = Some(table.clone());
@@ -600,7 +601,7 @@ pub fn into_diagnostic(error: error::Error) -> Result<Diagnostic, io::Error> {
                 return Ok(report);
             }
             Catalog::IndexBuildConflict { name, schema, table, key } => {
-                let mut report = Diagnostic::error(SqlState::UNIQUE_VIOLATION, catalog.to_string());
+                let mut report = catalog_report(catalog, SqlState::UNIQUE_VIOLATION);
                 report.constraint = Some(name.clone());
                 report.schema = (!schema.is_empty()).then(|| schema.clone());
                 report.table = Some(table.clone());
@@ -610,7 +611,7 @@ pub fn into_diagnostic(error: error::Error) -> Result<Diagnostic, io::Error> {
             }
             Catalog::MissingReference { schema, table, constraint, reason } => {
                 use ::catalog::ReferenceFailure;
-                let mut report = Diagnostic::error(SqlState::FOREIGN_KEY_VIOLATION, catalog.to_string());
+                let mut report = catalog_report(catalog, SqlState::FOREIGN_KEY_VIOLATION);
                 report.schema = Some(schema.to_string());
                 report.table = Some(table.clone());
                 report.constraint = Some(constraint.clone());
@@ -630,7 +631,7 @@ pub fn into_diagnostic(error: error::Error) -> Result<Diagnostic, io::Error> {
             }
             Catalog::ForeignActionColumn(_) | Catalog::ForeignSystemColumn | Catalog::InvalidForeignKey(_) | Catalog::MissingPrimaryKey(_) | Catalog::ForeignKeyArity => Some(SqlState::INVALID_FOREIGN_KEY),
             Catalog::SingleStatisticsColumn => {
-                let mut report = Diagnostic::error(SqlState::INVALID_OBJECT_DEFINITION, catalog.to_string());
+                let mut report = catalog_report(catalog, SqlState::INVALID_OBJECT_DEFINITION);
                 report.detail = Some("Univariate statistics are already built for each individual non-virtual table column.".into());
                 return Ok(report);
             }
@@ -639,7 +640,7 @@ pub fn into_diagnostic(error: error::Error) -> Result<Diagnostic, io::Error> {
             Catalog::UnknownStatisticsKind(_) => Some(SqlState::SYNTAX_ERROR),
             Catalog::ColumnNameCollision(..) | Catalog::DuplicateStatisticsKey(_) | Catalog::DuplicateColumn => Some(SqlState::DUPLICATE_COLUMN),
             Catalog::UnsupportedAlter { kind, .. } | Catalog::InvalidSequenceOwner { kind, .. } => {
-                let mut report = Diagnostic::error(SqlState::WRONG_OBJECT_TYPE, catalog.to_string());
+                let mut report = catalog_report(catalog, SqlState::WRONG_OBJECT_TYPE);
                 report.detail = Some(format!("This operation is not supported for {kind}."));
                 return Ok(report);
             }
@@ -654,7 +655,7 @@ pub fn into_diagnostic(error: error::Error) -> Result<Diagnostic, io::Error> {
             | Catalog::Transaction(_) => None,
         };
         if let Some(state) = state {
-            return Ok(Diagnostic::error(state, catalog.to_string()));
+            return Ok(catalog_report(catalog, state));
         }
     }
 

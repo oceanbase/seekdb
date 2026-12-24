@@ -13,6 +13,7 @@
 // limitations under the License.
 
 //! Per-execution scalar subquery slots, shared by scoped and suspended pulls.
+use crate::projection::ProjectionExt;
 use super::*;
 use crate::Reservation;
 use crate::plan::{ScalarApplication, ScalarProbe};

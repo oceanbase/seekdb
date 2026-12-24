@@ -6,4 +6,4 @@ id
 id
 1
 reloptions
-{fillfactor=80,parallel_workers=2}
+{toast_tuple_target=512,parallel_workers=2}

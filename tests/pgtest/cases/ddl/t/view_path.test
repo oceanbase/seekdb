@@ -1,7 +1,7 @@
 --disable_query_log
+--error 0A000
 CREATE FUNCTION interpt_pp(path, path) RETURNS point AS '/nonexistent/regress.so' LANGUAGE C STRICT;
 select '[(0,0),(2,2)]'::path ?#
-  '[(2,0),(0,2)]'::path as intersects, interpt_pp('[(0,0),(2,2)]'::path,'[(2,0),(0,2)]'::path) as crossing;
+  '[(2,0),(0,2)]'::path as intersects, pg_catalog.path_intersection_point('[(0,0),(2,2)]'::path,'[(2,0),(0,2)]'::path) as crossing;
 select '((0,0),(2,0),(2,2))'::path ?#
-  '[(0,1),(1,1)]'::path as with_closure, interpt_pp('((0,0),(2,0),(2,2))'::path,'[(0,1),(1,1)]'::path) is null as skipped_edge;
-drop function interpt_pp(path,path);
+  '[(0,1),(1,1)]'::path as with_closure, pg_catalog.path_intersection_point('((0,0),(2,0),(2,2))'::path,'[(0,1),(1,1)]'::path) is null as skipped_edge;

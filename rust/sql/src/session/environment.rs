@@ -44,7 +44,6 @@ impl Environment<'_> {
             memory: &self.session.memory,
             statement: None, prepared: Some(&self.session.statements),
             cursors: Some(crate::session::cursor::View { sql: &self.session.activity.cursors, procedural: &self.session.portals }),
-            commands: Some(&self.session.commands),
             common: &[], transition_tables: self.transitions,
             transaction_micros: Some(self.session.transaction_timestamp),
             statement_settings: Some(self.attempt),

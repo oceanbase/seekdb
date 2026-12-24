@@ -46,19 +46,8 @@ impl TryFrom<Vec<(Oid, Box<str>, u64)>> for EnumMembers {
         {
             return Err("invalid enum member");
         }
-        let mut by_oid: Box<[_]> = (0..entries.len()).collect();
-        let mut by_name = by_oid.clone();
-        by_oid.sort_unstable_by_key(|&i| entries[i].0);
-        by_name.sort_unstable_by(|&a, &b| entries[a].1.cmp(&entries[b].1));
-        if by_oid
-            .windows(2)
-            .any(|pair| entries[pair[0]].0 == entries[pair[1]].0)
-            || by_name
-                .windows(2)
-                .any(|pair| entries[pair[0]].1 == entries[pair[1]].1)
-        {
-            return Err("duplicate enum member");
-        }
+        let by_oid = member_index(&entries, false)?;
+        let by_name = member_index(&entries, true)?;
         Ok(Self {
             entries: entries.into(),
             created: created.into(),
@@ -67,6 +56,23 @@ impl TryFrom<Vec<(Oid, Box<str>, u64)>> for EnumMembers {
             by_name,
         })
     }
+}
+
+// Both lookup indexes address the same immutable member sequence.
+fn member_index(entries: &[(Oid, Box<str>)], by_name: bool) -> Result<Box<[usize]>, &'static str> {
+    let mut indices: Box<[_]> = (0..entries.len()).collect();
+    let compare = |&a: &usize, &b: &usize| {
+        if by_name {
+            entries[a].1.cmp(&entries[b].1)
+        } else {
+            entries[a].0.cmp(&entries[b].0)
+        }
+    };
+    indices.sort_unstable_by(compare);
+    if indices.windows(2).any(|pair| compare(&pair[0], &pair[1]).is_eq()) {
+        return Err("duplicate enum member");
+    }
+    Ok(indices)
 }
 
 /// Replay insertions against the final relative order. Each insertion

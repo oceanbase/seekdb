@@ -18,17 +18,29 @@ use query::{
     codec::Oid, BoundWrite, Query, RangeTableEntry, SetInput, Source,
     VirtualColumns,
 };
-use std::collections::BTreeMap;
 
 type Definition<'a> = (&'a VirtualColumns, Option<query::Var>);
 
-pub fn nullable_inputs(q: &Query<'_>) -> std::collections::BTreeSet<usize> {
+/// Track relation slots, including separate slots for self joins. Ordinary
+/// queries without null extension need no flag allocation.
+pub fn nullable_inputs(q: &Query<'_>) -> impl Fn(usize) -> bool {
     use query::JoinKind::{Left, Right, Full};
+    let mut inputs = Vec::new();
+    let mut mark = |slot: usize| {
+        if inputs.is_empty() {
+            inputs.resize(q.relations.len(), false);
+        }
+        if let Some(flag) = inputs.get_mut(slot) {
+            *flag = true;
+        }
+    };
     // RETURNING images are null-extended by the writer, outside the join
     // tree. Non-strict virtual expressions still need a presence guard.
-    let mut inputs = q.relations.iter().enumerate().filter_map(|(slot, r)|
-        matches!(r, RangeTableEntry::Table(table) if table.returning_image).then_some(slot)
-    ).collect::<std::collections::BTreeSet<_>>();
+    for (slot, entry) in q.relations.iter().enumerate() {
+        if matches!(entry, RangeTableEntry::Table(table) if table.returning_image) {
+            mark(slot);
+        }
+    }
     let mut pending = Vec::new();
     for (_, source) in &q.sources.nodes {
         if let Source::Join { left, right, kind, .. } = source {
@@ -38,27 +50,28 @@ pub fn nullable_inputs(q: &Query<'_>) -> std::collections::BTreeSet<usize> {
     }
     while let Some(id) = pending.pop() {
         match q.sources.get(id) {
-            Some(Source::Table(table)) => { inputs.insert(table.0); }
+            Some(Source::Table(table)) => mark(table.0),
             Some(Source::Join { left, right, .. }) => pending.extend([*left, *right]),
             None => {}
         }
     }
-    inputs
+    move |slot| inputs.get(slot).copied().unwrap_or(false)
 }
 
 pub fn expand_virtuals<'a>(
     query: &mut Query<'_>,
     tables: impl Iterator<Item = (Oid, Definition<'a>)>,
 ) {
-    let definitions: BTreeMap<_, _> = tables.collect();
+    let mut definitions: Vec<_> = tables.collect();
     if !definitions.is_empty() {
+        definitions.sort_by_key(|(oid, _)| *oid);
         expand(query, &definitions, &mut Vec::new());
     }
 }
 
 fn expand<'a>(
     q: &mut Query<'_>,
-    definitions: &BTreeMap<Oid, Definition<'a>>,
+    definitions: &[(Oid, Definition<'a>)],
     scopes: &mut Vec<Vec<Option<Definition<'a>>>>,
 ) {
     let nullable = nullable_inputs(q);
@@ -69,7 +82,7 @@ fn expand<'a>(
         let Predicate::Logical { operator: LogicalOperator::Or, operands } = predicate else { continue };
         let impossible = |e: &Expr| matches!(e, Expr::Predicate(test) if matches!(test.as_ref(),
             Predicate::NullTest { operand: Expr::Column(ColumnRef::Column(v)), negated: false, row_width: None }
-            if !v.generated && !v.column_type.nullable && !nullable.contains(&v.relation.0)
+            if !v.generated && !v.column_type.nullable && !nullable(v.relation.0)
                 && matches!(q.relations.get(v.relation.0), Some(RangeTableEntry::Table(_)))));
         operands.retain(|e| !impossible(e));
         if operands.len() <= 1 {
@@ -83,11 +96,12 @@ fn expand<'a>(
         q.relations
             .iter()
             .enumerate()
-            .map(|(slot, entry)| match entry {
-                RangeTableEntry::Table(table) => definitions.get(&table.id).map(|(columns, presence)| {
-                    (*columns, presence.clone().filter(|_| nullable.contains(&slot)))
-                }),
-                _ => None,
+            .map(|(slot, entry)| {
+                let RangeTableEntry::Table(table) = entry else { return None };
+                // Stable order keeps the last definition for a repeated OID.
+                let end = definitions.partition_point(|(oid, _)| *oid <= table.id);
+                let (_, (columns, presence)) = definitions[..end].last().filter(|(oid, _)| *oid == table.id)?;
+                Some((*columns, presence.clone().filter(|_| nullable(slot))))
             })
             .collect(),
     );
