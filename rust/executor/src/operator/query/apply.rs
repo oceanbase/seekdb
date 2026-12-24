@@ -14,9 +14,9 @@
 
 //! Per-execution scalar subquery slots, shared by scoped and suspended pulls.
 use super::*;
-use crate::plan::{ProbeScope, ScalarApplication, ScalarProbe};
 use crate::operator::projection::ProjectionExt;
 use crate::operator::Reservation;
+use crate::plan::{ProbeScope, ScalarApplication, ScalarProbe};
 use std::cell::{OnceCell, RefCell};
 
 // An independent probe can be nested inside a correlated subtree. Reopening
@@ -32,7 +32,9 @@ impl Constants {
         memory: &MemoryBudget,
         evaluate: impl FnOnce() -> Result<ScalarValue, E>,
     ) -> Result<ScalarValue, E> {
-        if probe.scope != ProbeScope::Statement || matches!(probe.kind, crate::plan::ProbeKind::StartupFilter) {
+        if probe.scope != ProbeScope::Statement
+            || matches!(probe.kind, crate::plan::ProbeKind::StartupFilter)
+        {
             return evaluate();
         }
         let key = std::ptr::from_ref(probe).addr();
@@ -74,8 +76,12 @@ impl Cache {
         let probes = application.probes;
         let memory = ctx.memory;
         let filters = crate::plan::ExpressionGroup::predicates(
-            crate::expression::bind_filter_constants(application.filters, ctx.inputs.parameters, ctx.eval)?
-                .into_owned(),
+            crate::expression::bind_filter_constants(
+                application.filters,
+                ctx.inputs.parameters,
+                ctx.eval,
+            )?
+            .into_owned(),
         );
         let live_scan = probes.iter().any(|probe| {
             matches!(&probe.input,
@@ -130,7 +136,9 @@ impl Cache {
             }
             control.check()?;
             let value = evaluate_probe(probe, ctx.inputs, reader, control, eval, memory)?;
-            if value.truth().map_err(crate::expression::Error::from)? != crate::expression::Truth::True {
+            if value.truth().map_err(crate::expression::Error::from)?
+                != crate::expression::Truth::True
+            {
                 return Ok(None);
             }
             let mut held = memory.reserve();
@@ -222,7 +230,9 @@ impl Cache {
                         .and_then(|map| map.get(index))
                         .copied()
                         .unwrap_or(index);
-                    let cell = slots.get(index).ok_or(crate::expression::Error::MissingInput)?;
+                    let cell = slots
+                        .get(index)
+                        .ok_or(crate::expression::Error::MissingInput)?;
                     if let Some((value, _)) = constants[index].get() {
                         return Ok(value);
                     }
@@ -293,8 +303,9 @@ impl Cache {
                                 memory,
                             )?;
                             if let Some(metrics) = control.metrics {
-                                let matched = value.truth().map_err(crate::expression::Error::from)?
-                                    == crate::expression::Truth::True;
+                                let matched =
+                                    value.truth().map_err(crate::expression::Error::from)?
+                                        == crate::expression::Truth::True;
                                 metrics.record_probes(
                                     &probes[index].input,
                                     crate::operator::ProbeStats {
@@ -368,7 +379,9 @@ impl Cache {
                                             .truth()
                                             .map_err(Error::from)?;
                                     match truth {
-                                        crate::expression::Truth::Unknown => answer = ScalarValue::NULL,
+                                        crate::expression::Truth::Unknown => {
+                                            answer = ScalarValue::NULL
+                                        }
                                         t if (t == crate::expression::Truth::True) == *any => {
                                             answer = ScalarValue::bigint(i64::from(*any));
                                             break;
@@ -389,7 +402,8 @@ impl Cache {
                             }
                         }
                         let probe = &probes[index];
-                        let value = evaluate_probe(probe, inputs, reader, control, context, memory)?;
+                        let value =
+                            evaluate_probe(probe, inputs, reader, control, context, memory)?;
                         if probe.scope == ProbeScope::Scan {
                             // Reopening the enclosing subtree discards this value.
                             let mut held = memory.reserve();

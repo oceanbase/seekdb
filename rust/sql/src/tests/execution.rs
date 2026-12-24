@@ -13,12 +13,11 @@
 // limitations under the License.
 
 use super::*;
+use executor::plan::{ExpressionGroup, InputSlot, PhysicalExpr, PhysicalExprKind};
 use executor::plan::{
-    Inner, InnerReuse, JoinCondition, JoinMethod, JoinOutput, Operator, PhysicalPlan,
-    Projection,
+    Inner, InnerReuse, JoinCondition, JoinMethod, JoinOutput, Operator, PhysicalPlan, Projection,
 };
 use executor::{MemoryBudget, PlanMetrics, QueryExecution, RowBatch};
-use executor::plan::{ExpressionGroup, InputSlot, PhysicalExpr, PhysicalExprKind};
 use std::sync::Arc;
 
 #[test]
@@ -103,6 +102,29 @@ fn failed_projection_discards_previous_and_partial_rows_and_closes_the_stream() 
     })
     .unwrap();
     assert_eq!(reader.closed.load(Ordering::Relaxed), 1);
+}
+
+#[test]
+fn append_respects_demand_inside_the_active_arm() {
+    let plan = postgres_select(
+        b"SELECT 10 / (id - 2) FROM sample WHERE id BETWEEN 1 AND 3 UNION ALL SELECT 7",
+        0,
+    );
+    plan.execute_test(
+        &[],
+        &PointReader::default(),
+        ExecContext::default(),
+        None,
+        |mut batches| {
+            let mut output = RowBatch::new(NonZeroUsize::MIN);
+            batches.read_into(&mut output)?;
+            assert_eq!(output.rows(), [vec![ScalarValue::integer(-10)]]);
+            assert_eq!(batches.read_into(&mut output), Err(StorageError::Storage));
+            assert!(output.is_empty());
+            Ok(())
+        },
+    )
+    .unwrap();
 }
 
 #[test]

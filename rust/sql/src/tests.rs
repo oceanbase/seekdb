@@ -229,9 +229,15 @@ impl ScanReader for PointReader {
 
 impl executor::ResumableReader for PointReader {
     fn resume_scan(
-        &self, _: &executor::MemoryBudget, _: &Self::Table, _: Option<&[usize]>, _: ScanBounds,
+        &self, memory: &executor::MemoryBudget, table: &Self::Table, _: Option<&[usize]>, bounds: ScanBounds,
     ) -> Result<executor::OwnedScan<Self::Error>, Self::Error> {
-        Err(Self::invalid_row())
+        let layout = self.prepare(table)?;
+        let mut scan = self.scan(&layout, bounds)?;
+        memory.retain_scan(std::iter::from_fn(|| {
+            scan.advance().and_then(|row| row.map(|row| {
+                row.into_row_values(&layout).map_err(|_| Self::invalid_row())
+            }).transpose()).transpose()
+        }))
     }
 
     fn resume_index(

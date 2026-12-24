@@ -466,7 +466,8 @@ impl<
             }
 
             N::ScalarSubquery { input, .. } => Self::Scalar(child(input), true),
-            N::Limit { count: 0, .. } => Self::Empty,
+            // The scoped path validates access even when no row is requested.
+            N::Limit { count: 0, .. } => Self::Scoped(None),
             N::Limit {
                 input,
                 offset,
@@ -504,9 +505,15 @@ impl<
         })
     }
 
-    fn has_scoped_input(&self) -> bool {
+    pub(super) fn has_scoped_input(&self) -> bool {
         match self {
             Self::Scoped(_) => true,
+            Self::Append { branches, .. } => {
+                branches.iter().any(|branch| branch.has_scoped_input())
+            }
+            Self::Join(child, _) | Self::Limit { child, .. } | Self::Scalar(child, _) => {
+                child.has_scoped_input()
+            }
             Self::Hash(child, _) | Self::Exists(child, ..) | Self::Lateral(child, _) => {
                 child.has_scoped_input()
             }
@@ -544,7 +551,7 @@ impl<
         result
     }
 
-    fn pull<'a, R: StatementReader<Error = E>>(
+    pub(super) fn pull<'a, R: StatementReader<Error = E>>(
         &mut self,
         node: &'a Operator<R::Table, R::Index>,
         ctx: &Context<'_, R>,
@@ -959,7 +966,24 @@ impl<
                 } else {
                     max
                 };
-                if let Some(batch) = branch.next(child, ctx, measurements, stream, request)? {
+                // Parent slots refer to the Append output. Only a direct table
+                // scan is guaranteed to use that same layout.
+                let selected;
+                let mut inputs = ctx.inputs;
+                if !matches!(
+                    child,
+                    N::Scan {
+                        access: ScanAccess::Table(_),
+                        ..
+                    }
+                ) {
+                    selected = crate::operator::projection::scan_slots(child);
+                    inputs.scan_slots = selected.as_deref();
+                }
+                let branch_ctx = Context { inputs, ..*ctx };
+                if let Some(batch) =
+                    branch.next(child, &branch_ctx, measurements, stream, request)?
+                {
                     return Ok(Some(batch));
                 }
                 **branch = Self::Empty;

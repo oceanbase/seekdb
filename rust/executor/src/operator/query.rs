@@ -376,46 +376,62 @@ fn instantiate_node<R: StatementReader>(
                     run(&mut |max| page(pull, &mut skip, &mut remaining, max))
                 });
             }
+            // A resumable arm can return a short batch without running its
+            // sibling or evaluating later rows of its own projection.
+            if !values && inputs.worker.is_none() {
+                let mut state = OperatorState::start(append, memory);
+                if !state.has_scoped_input() {
+                    let ctx = Context { inputs, reader, control, eval, memory };
+                    let mut measurements = control.metrics.map(state::Measurements::new);
+                    // The enclosing invocation already measures Append itself.
+                    let mut pull = |max| state.pull(append, &ctx, &mut measurements, &mut None, max);
+                    return run(&mut |max| page(&mut pull, &mut skip, &mut remaining, max));
+                }
+            }
+            // Workers and scoped subplans must release their borrowed cursor
+            // inside the branch. Charge unread rows until they are delivered.
             let mut children = children.iter().enumerate();
             let mut rows = Vec::<Row>::new().into_iter();
             let mut reservation = memory.reserve();
-            // Return a short batch at an arm boundary. The next arm can raise
-            // a diagnostic and the caller may already have enough rows.
             run(&mut |max| loop {
-                    if !rows.as_slice().is_empty() {
-                        return Ok(Some(rows.by_ref().take(max.get()).collect()));
+                if !rows.as_slice().is_empty() {
+                    let batch = rows.by_ref().take(max.get()).collect::<Vec<_>>();
+                    for row in &batch {
+                        reservation.release(row_bytes(row));
                     }
-                    if remaining == 0 {
-                        return Ok(None);
-                    }
-                    let Some((index,child)) = children.next() else { return Ok(None) };
-                    let Some(mut branch) = inputs.append_child(index)? else { continue };
-                    reservation.resize(0)?;
-                    let mut buffer = Vec::new();
-                    // Other branches can change the layout or require extra
-                    // slots for filters or index probes. Bind those locally.
-                    let selected;
-                    if values || !matches!(child, Operator::Scan { access: ScanAccess::Table(_), .. }) {
-                        selected = crate::operator::projection::scan_slots(child);
-                        branch.scan_slots = selected.as_deref();
-                    }
-                    instantiate(child, branch, reader, control, eval, memory, &mut |source| {
-                        let request = if crate::operator::projection::needs_row_order(child) {
-                            NonZeroUsize::MIN
-                        } else {
-                            NonZeroUsize::new(64).unwrap()
-                        };
-                        while let Some(batch) = page(source, &mut skip, &mut remaining, request)? {
-                            check()?;
-                            for row in batch {
-                                if values && !buffer.is_empty() { return Err(Error::InvalidProgram.into()); }
-                                reservation.grow(size_of::<Vec<ScalarValue>>().saturating_add(row_bytes(&row)))?;
-                                buffer.push(row);
-                            }
+                    return Ok(Some(batch));
+                }
+                if remaining == 0 {
+                    return Ok(None);
+                }
+                let Some((index, child)) = children.next() else { return Ok(None) };
+                let Some(mut branch) = inputs.append_child(index)? else { continue };
+                drop(std::mem::take(&mut rows));
+                reservation.resize(0)?;
+                let mut buffer = Vec::new();
+                let selected;
+                if values || !matches!(child, Operator::Scan { access: ScanAccess::Table(_), .. }) {
+                    selected = crate::operator::projection::scan_slots(child);
+                    branch.scan_slots = selected.as_deref();
+                }
+                instantiate(child, branch, reader, control, eval, memory, &mut |source| {
+                    let request = if crate::operator::projection::needs_row_order(child) {
+                        NonZeroUsize::MIN
+                    } else {
+                        NonZeroUsize::new(64).unwrap()
+                    };
+                    while let Some(batch) = page(source, &mut skip, &mut remaining, request)? {
+                        check()?;
+                        for row in batch {
+                            if values && !buffer.is_empty() { return Err(Error::InvalidProgram.into()); }
+                            reservation.reserve_slot(&mut buffer)?;
+                            reservation.grow(row_bytes(&row))?;
+                            buffer.push(row);
                         }
-                        Ok(())
-                    })?;
-                    rows = buffer.into_iter();
+                    }
+                    Ok(())
+                })?;
+                rows = buffer.into_iter();
             })
         };
         // The fused limit bypasses instantiate(append). The page counters
