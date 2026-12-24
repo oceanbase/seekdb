@@ -15,7 +15,6 @@
 //! PostgreSQL role password verifiers. Only encoded values cross the catalog boundary.
 use super::{Notices, Session};
 use base64::{engine::general_purpose::STANDARD, Engine};
-use md5::{Digest, Md5};
 use ring::{
     digest, hmac, pbkdf2,
     rand::{SecureRandom, SystemRandom},
@@ -23,19 +22,6 @@ use ring::{
 use sql_error::{Diagnostic, SqlState};
 use std::num::NonZeroU32;
 use variables::{Key, Value};
-
-fn legacy_verifier(role: &str, password: &str) -> String {
-    let digest = Md5::new()
-        .chain_update(password.as_bytes())
-        .chain_update(role.as_bytes())
-        .finalize();
-    use std::fmt::Write;
-    let mut encoded = String::from("md5");
-    for byte in digest {
-        write!(encoded, "{byte:02x}").unwrap();
-    }
-    encoded
-}
 
 fn scram_keys(password: &str, salt: &[u8], iterations: NonZeroU32) -> ([u8; 32], [u8; 32]) {
     let password = stringprep::saslprep(password).unwrap_or_else(|_| password.into());
@@ -57,7 +43,7 @@ fn scram_keys(password: &str, salt: &[u8], iterations: NonZeroU32) -> ([u8; 32],
     )
 }
 
-fn scram_verifier(password: &str, iterations: NonZeroU32) -> error::Result<String> {
+pub(crate) fn scram_verifier(password: &str, iterations: NonZeroU32) -> error::Result<String> {
     let mut salt = [0; 16];
     SystemRandom::new()
         .fill(&mut salt)
@@ -72,22 +58,28 @@ fn scram_verifier(password: &str, iterations: NonZeroU32) -> error::Result<Strin
 }
 
 // Malformed verifier-shaped strings are passwords, including keys of the wrong length.
-fn parse_scram(value: &str) -> Option<(NonZeroU32, Vec<u8>, [u8; 32])> {
+pub struct ScramVerifier {
+    pub iterations: NonZeroU32,
+    pub salt: Vec<u8>,
+    pub stored: [u8; 32],
+    pub server: [u8; 32],
+}
+
+pub fn parse_scram(value: &str) -> Option<ScramVerifier> {
     let (parameters, keys) = value.strip_prefix("SCRAM-SHA-256$")?.split_once('$')?;
     let (count, salt) = parameters.split_once(':')?;
     let (stored, server) = keys.split_once(':')?;
-    let _: [u8; 32] = STANDARD.decode(server).ok()?.try_into().ok()?;
-    Some((
-        count.parse().ok()?,
-        STANDARD.decode(salt).ok()?,
-        STANDARD.decode(stored).ok()?.try_into().ok()?,
-    ))
+    Some(ScramVerifier {
+        iterations: count.parse().ok()?,
+        salt: STANDARD.decode(salt).ok()?,
+        stored: STANDARD.decode(stored).ok()?.try_into().ok()?,
+        server: STANDARD.decode(server).ok()?.try_into().ok()?,
+    })
 }
 
 impl Session {
     pub(super) fn role_password(
         &self,
-        name: &str,
         input: Option<Option<&str>>,
         notices: &mut Notices,
     ) -> error::Result<Option<Option<String>>> {
@@ -98,6 +90,7 @@ impl Session {
         let md5 = password
             .strip_prefix("md5")
             .is_some_and(|s| s.len() == 32 && s.bytes().all(|b| b.is_ascii_hexdigit()));
+        if md5 { return Err(sql_error::unsupported()); }
         let scram = parse_scram(password);
         if scram.is_some() && password.len() > 512 {
             let mut report = Diagnostic::error(
@@ -107,7 +100,7 @@ impl Session {
             report.detail = Some("Encrypted passwords must be no longer than 512 bytes.".into());
             return Err(report.into());
         }
-        let empty = if let Some((iterations, salt, stored)) = &scram {
+        let empty = if let Some(ScramVerifier { iterations, salt, stored, .. }) = &scram {
             if iterations.get() > 1_000_000 {
                 return Err(Diagnostic::error(
                     SqlState::INVALID_PARAMETER_VALUE,
@@ -117,7 +110,7 @@ impl Session {
             }
             scram_keys("", salt, *iterations).0 == *stored
         } else {
-            password.is_empty() || md5 && password == legacy_verifier(name, "")
+            password.is_empty()
         };
         if empty {
             notices.push((
@@ -127,11 +120,8 @@ impl Session {
             return Ok(Some(None));
         }
         let settings = self.execution_settings();
-        let encoded = if md5 || scram.is_some() {
+        let encoded = if scram.is_some() {
             password.to_owned()
-        } else if matches!(settings.get(Key::PasswordEncryption), Some(Value::Text(value)) if value == "md5")
-        {
-            legacy_verifier(name, password)
         } else {
             let Some(Value::Integer(n)) = settings.get(Key::ScramIterations) else {
                 return Err(sql_error::invalid_row());
@@ -141,16 +131,6 @@ impl Session {
                 NonZeroU32::new(*n as u32).ok_or_else(sql_error::invalid_row)?,
             )?
         };
-        if encoded.starts_with("md5") {
-            let mut notice = crate::Notice::new(
-                "WARNING",
-                SqlState::WARNING,
-                "setting an MD5-encrypted password".into(),
-            );
-            notice.detail = Some("MD5 password support is deprecated and will be removed in a future release of PostgreSQL.".into());
-            notice.hint = Some("Refer to the PostgreSQL documentation for details about migrating to another password type.".into());
-            notices.0.push(notice);
-        }
         Ok(Some(Some(encoded)))
     }
 }

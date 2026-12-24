@@ -35,6 +35,8 @@ use engine::{Isolation, Transaction};
 use crate::system_view;
 
 mod ddl;
+pub(crate) use ddl::password::scram_verifier;
+pub use ddl::password::ScramVerifier;
 pub(crate) mod cursor;
 mod point_reads;
 pub(crate) mod prepared;
@@ -341,7 +343,24 @@ struct TransactionOverrides {
     read_only: Option<bool>,
 }
 
+/// Opaque account snapshot bound to one authentication exchange.
+pub struct LoginRole(catalog::LoginRole);
+
+impl LoginRole {
+    pub fn has_password(&self) -> bool {
+        self.0.verifier.is_some()
+    }
+
+    pub fn scram(&self) -> Option<ScramVerifier> {
+        ddl::password::parse_scram(self.0.verifier.as_deref()?)
+    }
+}
+
 impl RowStore {
+    pub fn login_role(&self, name: &str) -> error::Result<Option<LoginRole>> {
+        Ok(ClusterCatalog.login_role(&self.engine().snapshot(None)?, name)?.map(LoginRole))
+    }
+
     pub fn database_exists(&self, database: &str) -> error::Result<bool> {
         let snapshot = self.engine().snapshot(None)?;
         Ok(ClusterCatalog.database_exists(&snapshot, database)?)
@@ -494,11 +513,29 @@ impl Session {
     }
 
     pub fn start(&mut self, database: Option<&str>) -> error::Result<()> {
+        self.start_login(database, None)
+    }
+
+    pub fn start_login(&mut self, database: Option<&str>, login: Option<&LoginRole>) -> error::Result<()> {
         if self.instance.connection.is_none() {
             let name = database.unwrap_or(catalog::DEFAULT_DATABASE);
-            let connection = self.instance.directory.connect(self.instance.engine().as_ref(), name)?;
+            let connection = match self.instance.directory.connect(self.instance.engine().as_ref(), name) {
+                Err(catalog::Error::DatabaseNotFound) => return Err(sql_error::Diagnostic::error(
+                    sql_error::SqlState::INVALID_CATALOG_NAME, format!("database {name:?} does not exist"),
+                ).into()),
+                result => result?,
+            };
             let engine = self.instance.engine();
-            let defaults = connection.catalog().login_defaults(&engine.snapshot(None)?, "root")?;
+            let snapshot = engine.snapshot(None)?;
+            if let Some(LoginRole(login)) = login {
+                // A rename, DROP/CREATE or password change during SCRAM invalidates the challenge.
+                if ClusterCatalog.login_role(&snapshot, &login.name)?.as_ref() != Some(login) {
+                    return Err(sql_error::Diagnostic::error(sql_error::SqlState::INSUFFICIENT_PRIVILEGE,
+                        "login role changed during authentication").into());
+                }
+                self.settings.set_login(login.id, login.name.clone(), login.superuser);
+            }
+            let defaults = connection.catalog().login_defaults(&snapshot, self.settings.session_user())?;
             for (source, values) in [
                 (variables::Source::Global, defaults.global),
                 (variables::Source::Database, defaults.database),
@@ -1064,6 +1101,10 @@ impl Session {
                     let resolver = access.resolver()?;
                     let (id, superuser) = resolver.role_identity(name)?;
                     let session = self.settings.session_role();
+                    if authorization && !self.settings.can_authorize(id.0) {
+                        return Err(sql_error::Diagnostic::error(sql_error::SqlState::INSUFFICIENT_PRIVILEGE,
+                            "permission denied to set session authorization").into());
+                    }
                     if !authorization && !self.settings.session_superuser() && session != id.0
                         && !resolver.has_role_id(catalog::Oid(session), id, "SET")? {
                         return Err(sql_error::Diagnostic::error(sql_error::SqlState::INSUFFICIENT_PRIVILEGE,

@@ -175,7 +175,7 @@ impl ClusterEdit<'_> {
         w.initial_members(actor, self_grant, &role, &admins, &members, &parents)
     }
 
-    pub fn rename_role(&self, actor: Oid, session: Oid, name: &str, dest: &str) -> Result<bool, Error> {
+    pub fn rename_role(&self, actor: Oid, session: Oid, name: &str, dest: &str) -> Result<(), Error> {
         use catalog_storage::RowLockResult;
         check_name(dest)?;
         let writer = self.shared();
@@ -195,11 +195,8 @@ impl ClusterEdit<'_> {
             RowLockResult::Updated => return Err(Error::TupleUpdated),
             RowLockResult::Deleted => return Err(Error::TupleDeleted),
         }
-        let mut after = Role { rolname: dest.into(), ..before.clone() };
-        let cleared = before.rolpassword.as_deref().is_some_and(|p| p.starts_with("md5"));
-        if cleared { after.rolpassword = None; }
-        writer.change(Some(&before), Some(&after))?;
-        Ok(cleared)
+        let after = Role { rolname: dest.into(), ..before.clone() };
+        writer.change(Some(&before), Some(&after))
     }
 
     pub fn alter_role(&self, actor: Oid, name: &str, options: RoleOptions) -> Result<(), Error> {
@@ -220,7 +217,10 @@ impl ClusterEdit<'_> {
         }
         let attributes = [options.login, options.inherit, options.superuser, options.createdb,
             options.createrole, options.bypassrls];
-        if before.oid < Oid(FIRST) {
+        // Never turn password authentication back into passwordless local access.
+        let root_password_change = before.oid == SUPERUSER && superuser
+            && attributes.iter().all(Option::is_none) && matches!(options.password, Some(Some(_)));
+        if before.oid < Oid(FIRST) && !root_password_change {
             return Err(Error::PermissionDenied("alter role"));
         }
         if attributes.iter().any(Option::is_some) {

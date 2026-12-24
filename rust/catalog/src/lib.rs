@@ -33,7 +33,7 @@ mod temporary;
 pub use temporary::TemporaryNamespace;
 use temporary::temporary_schema;
 mod settings;
-pub use settings::LoginDefaults;
+pub use settings::{LoginDefaults, LoginRole};
 pub use directory::{AdmissionGuard, Connection, Directory};
 pub mod partition;
 mod descriptor;

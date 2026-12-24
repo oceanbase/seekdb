@@ -141,7 +141,6 @@ settings! {
     ParallelLeaderParticipation => parallel_leader_participation: SessionDefault, Bool(true), "allow the gather leader to participate in parallel scans";
     ParallelSetupCost => parallel_setup_cost: SessionDefault, Text(Cow::Borrowed("1000")), "cost of starting a parallel query";
     ParallelTupleCost => parallel_tuple_cost: SessionDefault, Text(Cow::Borrowed("0.1")), "cost of transferring a tuple from a worker";
-    PasswordEncryption => password_encryption: SessionDefault, Text(Cow::Borrowed("scram-sha-256")), "role password storage format";
     PlanCacheMode => plan_cache_mode: SessionDefault, Text(Cow::Borrowed("auto")), "select generic or custom plans for prepared statements";
     PlpgsqlCheckAsserts => plpgsql.check_asserts: SessionDefault, Bool(true), "check PL/pgSQL assertions";
     PlpgsqlExtraErrors => plpgsql.extra_errors: SessionDefault, Text(Cow::Borrowed("none")), "PL/pgSQL extra error checks";
@@ -298,7 +297,6 @@ impl Key {
             Self::DefaultIsolation | Self::TransactionIsolation => Some(&["read committed", "repeatable read", "serializable"]),
             Self::PlpgsqlVariableConflict => Some(&["error", "use_variable", "use_column"]),
             Self::ClientMinMessages => Some(&["debug5","debug4","debug3","debug2","debug1","log","notice","warning","error"]),
-            Self::PasswordEncryption => Some(&["md5", "scram-sha-256"]),
             Self::ComputeQueryId => Some(&["auto", "on", "off"]),
             Self::ConstraintExclusion => Some(&["on", "off", "partition"]),
             Self::DebugParallelQuery => Some(&["off", "on"]),
