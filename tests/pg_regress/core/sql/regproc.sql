@@ -57,6 +57,12 @@ SELECT to_regnamespace('"pg_catalog"');
 SELECT to_regdatabase('regression');
 SELECT to_regdatabase('"regression"');
 
+-- Built-in dictionary input and output share the same catalog identity.
+SELECT regdictionary('pg_catalog.simple')::oid AS dict_oid,
+       'pg_catalog.simple'::regdictionary::oid AS cast_oid,
+       'simple'::regdictionary::text AS dict_name;
+SELECT 'pg_catalog.simple'::regdictionary::text::regdictionary::oid AS round_trip;
+
 -- special "single dash" case
 
 SELECT regproc('-')::oid;

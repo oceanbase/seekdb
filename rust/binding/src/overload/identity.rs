@@ -208,7 +208,8 @@ pub fn registered_object(resolver: ::catalog::Resolver<'_, '_>, ty: Oid, raw: &s
             };
             ("collation", id, SqlState::UNDEFINED_OBJECT)
         }
-        Oid::REGDICTIONARY => ("text search dictionary", None, SqlState::UNDEFINED_OBJECT),
+        Oid::REGDICTIONARY => ("text search dictionary",
+            resolver.dictionary_oid(schema.as_deref(), &name)?, SqlState::UNDEFINED_OBJECT),
         _ => return Err(sql_error::unsupported()),
     };
     id.ok_or_else(|| Diagnostic::error(state, format!(r#"{kind} "{name}" does not exist"#)).into())

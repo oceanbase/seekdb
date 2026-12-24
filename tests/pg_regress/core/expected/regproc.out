@@ -240,6 +240,21 @@ SELECT to_regdatabase('"regression"');
  regression
 (1 row)
 
+-- Built-in dictionary input and output share the same catalog identity.
+SELECT regdictionary('pg_catalog.simple')::oid AS dict_oid,
+       'pg_catalog.simple'::regdictionary::oid AS cast_oid,
+       'simple'::regdictionary::text AS dict_name;
+ dict_oid | cast_oid | dict_name 
+----------+----------+-----------
+     3765 |     3765 | simple
+(1 row)
+
+SELECT 'pg_catalog.simple'::regdictionary::text::regdictionary::oid AS round_trip;
+ round_trip 
+------------
+       3765
+(1 row)
+
 -- special "single dash" case
 SELECT regproc('-')::oid;
  regproc 
