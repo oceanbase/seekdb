@@ -14,8 +14,7 @@
 
 mod storage;
 
-use binding::declaration::object_name;
-use crate::routine;
+use binding::declaration::{object_name, RoutineSignature};
 use crate::types::type_drop;
 use crate::Ddl;
 use crate::notices::Notices;
@@ -71,16 +70,11 @@ pub fn execute(
                 .iter()
                 .map(|node| binding::declaration::signature_type(resolver, node))
                 .collect::<error::Result<Vec<_>>>()?;
-            let function = routine::resolve_function(
-                resolver,
-                object_name(&function)?,
-                &args,
-                sql_types::postgres::routines::RoutineTarget::Function,
-                signature.is_none(),
-                false,
-                notices,
-            )?
-            .ok_or_else(sql_error::unsupported)?;
+            let function = RoutineSignature {
+                name: object_name(&function)?,
+                target: parser::RoutineTarget::Function,
+                args: signature.map(|_| args.as_slice()),
+            }.resolve(resolver)?;
             ddl.create_cast(source, target, function, context, CastMethod::Function)?;
             for (oid, side) in [(source, "source"), (target, "target")] {
                 if resolver.is_domain(oid)? {

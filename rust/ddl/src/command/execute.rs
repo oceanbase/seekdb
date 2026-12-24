@@ -110,7 +110,7 @@ impl<'sql> Command<'sql> {
                 Ok("COMMENT")
             })?,
             CommentFunction(reference, text) => ddl.resolve(|resolver| {
-                let oid = crate::routine::function_reference(resolver, reference, notices)?;
+                let oid = routine::grant_function(resolver, reference, parser::RoutineTarget::Function)?;
                 ddl.alter_function(oid, catalog::FunctionChange::CommentFunction(text))?;
                 Ok("COMMENT")
             })?,
@@ -136,7 +136,7 @@ impl<'sql> Command<'sql> {
                 trigger::execute(runtime, env.superuser, ddl, resolver, syntax, notices)
             })?,
             Call(name, args) => {
-                runtime.call_procedure(name, args, notices)?;
+                runtime.call_procedure(name, args)?;
                 "CALL"
             }
             Function(functions, behavior) => {

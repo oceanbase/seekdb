@@ -38,9 +38,9 @@ pub fn execute(
         use catalog::FunctionChange;
         let types = aggregate::signature(resolver, options)?.inputs.into_iter()
             .map(|ty| resolver.aggregate_type(ty)).collect::<Result<Vec<_>, _>>()?;
-        let oid = crate::routine::resolve_routine(
-            resolver, name, &types, false, false, notices, parser::RoutineTarget::Aggregate, &[],
-        )?.ok_or_else(sql_error::invalid_row)?;
+        let oid = binding::declaration::RoutineSignature {
+            name, args: Some(&types), target: parser::RoutineTarget::Aggregate,
+        }.resolve(resolver)?;
         let (tag, change) = match syntax.command {
             SupportCommand::RenameAggregate(_, dest) =>
                 ("ALTER AGGREGATE", FunctionChange::RenameAggregate(std::str::from_utf8(dest)?)),

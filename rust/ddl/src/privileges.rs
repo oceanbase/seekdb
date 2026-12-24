@@ -193,7 +193,7 @@ pub(crate) fn privileges(
                 ddl.change_function_privileges(kind.label(), grantees, rights, change, |resolver| match target {
                     parser::FunctionTargets::Named(names) => names
                         .into_iter()
-                        .map(|name| crate::routine::grant_function(resolver, name, kind, notices))
+                        .map(|name| crate::routine::grant_function(resolver, name, kind))
                         .collect(),
                     parser::FunctionTargets::InSchemas(schemas) => {
                         Ok(resolver.functions_in_schemas(&schemas, kind)?)

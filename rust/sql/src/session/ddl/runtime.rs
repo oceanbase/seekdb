@@ -137,9 +137,8 @@ impl Routines for Runtime<'_, '_> {
         &self,
         name: parser::TableNameSyntax<'_>,
         args: &[Node],
-        notices: &mut Notices,
     ) -> error::Result<()> {
-        self.env.session.call_procedure(name, args, notices)
+        self.env.session.call_procedure(name, args)
     }
     fn package<'a>(&self, name: &'a str) -> error::Result<impl Package + 'a> {
         self.env.package(name)

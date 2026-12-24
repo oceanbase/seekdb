@@ -14,11 +14,8 @@
 
 //! SQL routines share the session's expression and read engines.
 //! Keep invocation state out of the catalog and the PL/pgSQL interpreter.
-use super::{
-    Notices, Session,
-
-};
-use ::ddl::routine::{check_routine_kind, resolve_function};
+use super::{Notices, Session};
+use binding::declaration::RoutineSignature;
 use crate::session::{Access, Parameters, functions, nested::NestedSql, parse};
 use crate::rows::DeferredChecks;
 use catalog::Oid;
@@ -31,7 +28,6 @@ impl Session {
         &self,
         target: parser::TableNameSyntax<'_>,
         arguments: &[parser::Node],
-        notices: &mut Notices,
     ) -> error::Result<()> {
         let access = self.read_access()?;
         let resolver = access.resolver()?;
@@ -48,17 +44,9 @@ impl Session {
             parameters
                 .push(codegen::row_expression(&value, &[]).map_err(|_| sql_error::unsupported())?);
         }
-        let oid = resolve_function(
-            resolver,
-            name,
-            &types,
-            RoutineTarget::Procedure,
-            false,
-            false,
-            notices,
-        )?
-        .ok_or_else(sql_error::unsupported)?;
-        check_routine_kind(resolver, oid, RoutineTarget::Procedure, false)?;
+        let oid = RoutineSignature {
+            name, target: RoutineTarget::Procedure, args: Some(&types),
+        }.resolve(resolver)?;
         let procedure = resolver.sql_procedure(oid)?;
         let query::FunctionBody::Expression(expr) = &procedure.body else {
             return Err(sql_error::unsupported());

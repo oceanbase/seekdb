@@ -14,10 +14,12 @@
 
 //! Names and type properties shared by declarations and conflict inference.
 mod datatype;
+mod routine;
 pub use datatype::{
     declaration_type, declared_type_oid, identity_type, resolve_named_type, signature_type,
     DeclaredType,
 };
+pub use routine::RoutineSignature;
 
 use ::catalog::{Resolver, TableName};
 use parser::{Node, TableNameSyntax, TableReference};

@@ -136,7 +136,6 @@ pub trait Routines: routine::Compiler {
         &self,
         name: parser::TableNameSyntax<'_>,
         args: &[Node],
-        notices: &mut Notices,
     ) -> error::Result<()>;
 }
 
