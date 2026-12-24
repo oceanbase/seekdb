@@ -653,7 +653,17 @@ impl<'sql> PredicateInput<'sql> {
                         (false, true) => "~~*",
                         (true, true) => "!~~*",
                     };
-                    (crate::overload::like_operands(catalog, symbol, operands, escape)?, None)
+                    let call = crate::overload::like_operator(catalog, symbol, operands, escape)?;
+                    // Index probes are valid only for the matching built-in operator.
+                    match call {
+                        Expr::Call { function: query::Function::Procedure(proc), operands, .. }
+                            if proc.operator.and_then(sql_types::postgres::builtins::procedure::operator)
+                                .is_some_and(|op| op.name.symbol() == symbol) => {
+                            let pair = operands.into_vec().try_into().map_err(|_| sql_error::unsupported())?;
+                            (pair, None)
+                        }
+                        other => return Ok(Some(Predicate::Truth(other))),
+                    }
                 } else {
                     (operands, escape)
                 };

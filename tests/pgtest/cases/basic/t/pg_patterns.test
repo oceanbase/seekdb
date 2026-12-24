@@ -10,3 +10,25 @@ SELECT regexp_matches('中' COLLATE pg_unicode_fast, '\w') AS unicode_word;
 SELECT regexp_split_to_table('a٢b' COLLATE pg_unicode_fast, '\d') AS part;
 --error 2201B
 SELECT regexp_like('aa', '\(a\)\1');
+SELECT regexp_replace('abab','(a|ab)','x','g') AS captured,
+       regexp_replace('abab','(?:a|ab)','x','g') AS grouped,
+       regexp_match('ab','(a|ab)(b?)') AS parts;
+SELECT regexp_match('abc','((a|ab)(c|bc))') AS nested,
+       regexp_match('aab','(a|aa)+?') AS shortest,
+       regexp_match('aaab','(a|aa)*?(ab)') AS subgroups,
+       regexp_match('ab','(?=a)(a|ab)') AS constrained;
+SELECT regexp_match('ab','(?:a|ab)(b?)') AS after_prefix,
+       regexp_match('aaa','(a|aa)*') AS odd_run,
+       regexp_match('aaaa','(a|aa)*') AS even_run;
+SELECT regexp_match(E'a\nb','[^z]+','n') AS line, 'É' COLLATE "C" ~* 'é' AS ascii_only;
+SELECT repeat('a',4096) LIKE ('%' || repeat('a',256) || 'b') AS suffix,
+       repeat('a',4096) LIKE ('%' || repeat('a',256) || 'b%') AS contains;
+BEGIN;
+CREATE DOMAIN item AS text;
+CREATE FUNCTION no_match(item,item) RETURNS boolean AS 'SELECT false' LANGUAGE sql IMMUTABLE;
+CREATE OPERATOR ~~ (FUNCTION=no_match, LEFTARG=item, RIGHTARG=item);
+CREATE TABLE items (v item);
+INSERT INTO items VALUES ('a');
+SELECT v ~~ 'a'::item AS op, v LIKE 'a'::item AS keyword FROM items;
+SELECT v FROM items WHERE v LIKE 'a'::item;
+ROLLBACK;

@@ -429,6 +429,12 @@ fn render(
         } => {
             let mut result = String::new();
             append_text(&mut result, bytes, collation, source)?;
+            if source == Oid::DATE_ARRAY {
+                if let Some(ctx) = context {
+                    return values::array::date_array_text(&result, ctx.services.date_style())
+                        .ok_or(FunctionError::InvalidTemporal);
+                }
+            }
             if source == Oid::INTERVAL {
                 if let Some(ctx) = context {
                     let span = super::extended::interval::parse(&result)?;
@@ -940,10 +946,12 @@ fn convert_representation(
             };
             let mut array = if matches!(ty, Oid::BYTEA_ARRAY | Oid::JSON_ARRAY | Oid::JSONPATH_ARRAY | Oid::JSONB_ARRAY | Oid::INTERVAL_ARRAY | Oid::TIMESTAMPTZ_ARRAY | Oid::TIMESTAMP_ARRAY | Oid::DATE_ARRAY | Oid::TIME_ARRAY | Oid::XID_ARRAY | Oid::INT2_ARRAY | Oid::INT4_ARRAY | Oid::INT8_ARRAY) {
                 let element = ty.array_element().ok_or(FunctionError::InvalidProgram)?;
+                let element_type = SqlType::from_catalog(element, result.typmod(), element.default_collation())
+                    .ok_or(FunctionError::InvalidProgram)?;
                 let mut items = Vec::new();
                 let mut failure = None;
                 let dimensions = Array::try_visit(&input, ty, |item| {
-                    match item.map(|raw| input_value(context, raw.to_owned(), &element.sql_type())
+                    match item.map(|raw| input_value(context, raw.to_owned(), &element_type)
                         .and_then(|number| postgres_text(&number, element))).transpose()
                     {
                         Ok(value) => { items.push(value); Some(()) }

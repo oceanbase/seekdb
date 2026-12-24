@@ -13,6 +13,14 @@ SELECT i > 100 AND 1/0=1 FROM fold_input;
 SELECT i IN (i, 1/0) FROM fold_input;
 SELECT CASE WHEN false THEN 1/0 ELSE i END AS known, CASE WHEN i < 0 THEN 1/(i-i) ELSE i END AS per_row, COALESCE(1, 1/0) AS first_value FROM fold_input ORDER BY i;
 SELECT i FROM fold_input WHERE NULLIF(1, 1) IS NOT NULL;
+SELECT i AS unreachable FROM fold_input WHERE false AND COALESCE(i, 1/0) > 0;
+SELECT i AS folded_false FROM fold_input WHERE 1=2 AND (CASE WHEN i=1 THEN 1 ELSE 1/0 END)>0;
+--error 22012
+SELECT i FROM fold_input WHERE COALESCE(i, 1/0) > 0 AND false;
+--error 22012
+SELECT abs(COALESCE(i, 1/0)) FROM fold_input;
+--error 22012
+SELECT CASE 1 WHEN i THEN 1 ELSE 1/0 END FROM fold_input;
 DROP TABLE fold_input;
 --error 42883
 SELECT '(0,0)'::point IN ('(0,0,0,0)'::box, point(0,0));

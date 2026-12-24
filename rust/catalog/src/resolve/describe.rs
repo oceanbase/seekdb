@@ -607,6 +607,11 @@ impl Resolver<'_, '_> {
     pub fn format_type(self, oid: Oid, typmod: Option<i32>) -> Result<String> {
         if let Some(ty) = Oid::as_builtin(oid) {
             let m = typmod.unwrap_or(-1);
+            if m >= 0 && ty.is_true_array() {
+                if let Some(element) = ty.array_element() {
+                    return Ok(format!("{}[]", self.format_type(element, typmod)?));
+                }
+            }
             return Ok(match ty {
                 Oid::BIT if typmod == Some(-1) => "\"bit\"".into(),
                 Oid::BIT | Oid::VARBIT if m >= 1 => format!("{}({m})", oid.display_name()),

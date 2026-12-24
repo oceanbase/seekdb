@@ -844,7 +844,7 @@ impl<'a> Lowering<'a> {
                     let input = self.expression(subject)?;
                     let comparisons = arms.iter().zip(&case.comparisons)
                         .map(|((condition, _), &operator)| prepare_subject_comparison(
-                            operator, ComparisonType::Value, &input, condition,
+                            operator, ComparisonType::Value, input.result_type(), condition.result_type(),
                         )).collect::<Result<_, _>>()?;
                     Some(scalar::CaseSelector { input, comparisons })
                 } else {
@@ -933,8 +933,8 @@ impl<'a> Lowering<'a> {
                 let upper = self.expression(upper)?;
                 PhysicalExprKind::Between {
                     operators: [
-                        prepare_subject_comparison(operators[0], comparison_types[0], &input, &lower)?,
-                        prepare_subject_comparison(operators[1], comparison_types[1], &input, &upper)?,
+                        prepare_subject_comparison(operators[0], comparison_types[0], input.result_type(), lower.result_type())?,
+                        prepare_subject_comparison(operators[1], comparison_types[1], input.result_type(), upper.result_type())?,
                     ],
                     input, lower, upper, negated: *negated,
                 }
@@ -1067,16 +1067,16 @@ fn prepare(
     FunctionManager::prepare(description).map(Arc::new).map_err(|_| LoweringError::Unsupported)
 }
 
-fn prepare_subject_comparison(
+pub fn prepare_subject_comparison(
     bound: query::SubjectComparison,
     comparison: ComparisonType,
-    left: &PhysicalExpr,
-    right: &PhysicalExpr,
+    left: &SqlType,
+    right: &SqlType,
 ) -> Result<scalar::PreparedSubjectComparison, LoweringError> {
     let Some(cast) = bound.cast else {
-        return prepare_comparison(bound.operator, comparison, left, right).map(Into::into);
+        return prepare_comparison_types(bound.operator, comparison, left, right).map(Into::into);
     };
-    let source = left.result_type();
+    let source = left;
     let mut target = cast.target.sql_type();
     let collation = source.collation_oid();
     if collation != Oid::INVALID && target.collation_oid() != Oid::INVALID {
@@ -1091,7 +1091,7 @@ fn prepare_subject_comparison(
             (collation != Oid::INVALID).then_some(collation),
         )?)
     };
-    let comparison = prepare_comparison_types(bound.operator, comparison, &target, right.result_type())?;
+    let comparison = prepare_comparison_types(bound.operator, comparison, &target, right)?;
     Ok(scalar::PreparedSubjectComparison {
         comparison,
         cast: Some(Arc::new(scalar::SubjectCast { target, function })),

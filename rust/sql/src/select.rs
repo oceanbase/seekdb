@@ -64,26 +64,6 @@ fn execution_constant(expr: &query::Expr, params: &[ScalarValue]) -> Option<Resu
     Some(scalar::with_standalone_context(|context| test.evaluate_without_row(params, context)))
 }
 
-// Simplify a searched CASE test using the current execution's bindings.
-// A decisive AND/OR operand can determine the result even with row inputs.
-fn known_truth(expr: &query::Expr, params: &[ScalarValue]) -> Option<values::Truth> {
-    use query::{Expr, LogicalOperator, Predicate};
-    use values::Truth;
-    if let Expr::Predicate(predicate) = expr {
-        if let Predicate::Logical { operator, operands } = predicate.as_ref() {
-            let decisive = match operator {
-                LogicalOperator::And => Truth::False,
-                LogicalOperator::Or => Truth::True,
-                LogicalOperator::Xor => return None,
-            };
-            if operands.iter().any(|v| known_truth(v, params) == Some(decisive)) {
-                return Some(decisive);
-            }
-        }
-    }
-    execution_constant(expr, params)?.ok()?.truth().ok()
-}
-
 // As in PG expr_is_nonnullable, use constraints that hold for this
 // relation input. A strict function, unlike a NOT NULL column, need not
 // return a non-NULL value for non-NULL arguments.
@@ -103,74 +83,122 @@ fn proven_non_null(expr: &query::Expr) -> bool {
     }
 }
 
-// Check immutable subexpressions in conditional operands which may be
-// reached at execution. Preserve left-to-right simplification: a known
-// non-NULL COALESCE argument or decisive logical input cuts off the tail.
-fn plan_conditional_constants(expr: &query::Expr, params: &[ScalarValue]) -> error::Result<()> {
-    use query::{Expr, LogicalOperator, Predicate};
-    let check = |value: &Expr| -> error::Result<Option<ScalarValue>> {
-        match execution_constant(value, params) {
-            Some(Err(scalar::Error::MissingInput)) => Ok(None),
+// Planning may evaluate immutable expressions even for an empty scan. Walk
+// conditional branches in SQL order before applying any filter pruning.
+struct ConditionalPlanner<'a> {
+    params: &'a [ScalarValue],
+}
+
+impl ConditionalPlanner<'_> {
+    fn check(&self, expr: &Expr) -> error::Result<Option<ScalarValue>> {
+        match execution_constant(expr, self.params) {
             Some(Ok(value)) => Ok(Some(value)),
+            Some(Err(scalar::Error::MissingInput)) => Ok(None),
             Some(Err(error)) => Err(error.into()),
             None => {
-                plan_conditional_constants(value, params)?;
+                self.visit(expr, true)?;
                 Ok(None)
             }
         }
-    };
-    let case = match expr {
-        Expr::Case(case) => case,
-        Expr::Coalesce { operands, .. } => {
-            for operand in operands {
-                match check(operand)? {
-                    Some(value) if !value.is_null() => break,
-                    None if proven_non_null(operand) => break,
-                    _ => (),
-                }
-            }
-            return Ok(());
+    }
+
+    fn truth(&self, expr: &Expr) -> error::Result<Option<values::Truth>> {
+        if let Expr::Predicate(p) = expr {
+            return self.predicate(p, true);
         }
-        Expr::Predicate(predicate) => {
-            match predicate.as_ref() {
-                Predicate::Logical { operator, operands } => {
-                    for operand in operands {
-                        let truth = check(operand)?.and_then(|value| value.truth().ok());
-                        if matches!((operator, truth),
-                            (LogicalOperator::And, Some(values::Truth::False)) |
-                            (LogicalOperator::Or, Some(values::Truth::True))) {
-                            break;
-                        }
+        Ok(self.check(expr)?.and_then(|v| v.truth().ok()))
+    }
+
+    fn predicate(&self, p: &query::Predicate, fold: bool) -> error::Result<Option<values::Truth>> {
+        use query::{LogicalOperator, Predicate};
+        use values::Truth;
+        match p {
+            Predicate::Logical { operator, operands } if *operator != LogicalOperator::Xor => {
+                let stop = if *operator == LogicalOperator::And { Truth::False } else { Truth::True };
+                let mut result = Some(stop.negated());
+                for input in operands {
+                    match self.truth(input)? {
+                        Some(v) if v == stop => return Ok(Some(stop)),
+                        None => result = None,
+                        Some(Truth::Unknown) if result.is_some() => result = Some(Truth::Unknown),
+                        _ => (),
                     }
                 }
-                Predicate::Membership { subject, values, .. } => {
-                    check(subject)?;
-                    for value in values { check(value)?; }
+                return Ok(result);
+            }
+            Predicate::Not(value) => return Ok(self.truth(value)?.map(Truth::negated)),
+            Predicate::Truth(value) => return self.truth(value),
+            _ => (),
+        }
+        if fold && !p.any_child(Expr::depends_on_row) && p.is_immutable() {
+            if let Ok(test) = codegen::row_predicate(p) {
+                let result = scalar::with_standalone_context(|cx| test.evaluate_without_row(self.params, cx));
+                match result {
+                    Ok(value) => return Ok(value.truth().ok()),
+                    Err(scalar::Error::MissingInput) => (),
+                    Err(e) => return Err(e.into()),
                 }
-                _ => (),
             }
-            return Ok(());
         }
-        _ => return Ok(()),
-    };
-    // Only a constant selector can eliminate arms before planning their
-    // results. Row-independent stable or volatile calls still run at execution.
-    if case.operand.as_ref().is_some_and(|v| !v.depends_on_row() && v.is_immutable()) {
-        return Ok(());
+        let check = fold || matches!(p, Predicate::Membership { .. });
+        p.try_for_each_child(|v| self.child(v, check))?;
+        Ok(None)
     }
-    for [condition, result] in &case.arms {
-        if case.operand.is_some() {
-            check(condition)?;
+
+    fn child(&self, expr: &Expr, fold: bool) -> error::Result<()> {
+        if fold {
+            self.check(expr).map(|_| ())
         } else {
-            match known_truth(condition, params) {
-                Some(values::Truth::True) => return check(result).map(|_| ()),
-                Some(_) => continue,
-                None => (),
-            }
+            self.visit(expr, false)
         }
-        check(result)?;
     }
-    check(&case.otherwise).map(|_| ())
+
+    fn visit(&self, expr: &Expr, fold: bool) -> error::Result<()> {
+        match expr {
+            Expr::Case(case) => {
+                let selector = case.operand.as_ref().map(|v| self.check(v)).transpose()?.flatten();
+                for (index, [condition, result]) in case.arms.iter().enumerate() {
+                    let truth = if let Some(input) = &case.operand {
+                        let value = self.check(condition)?;
+                        let op = *case.comparisons.get(index).ok_or_else(sql_error::unsupported)?;
+                        match (&selector, value, input.try_return_type(), condition.try_return_type()) {
+                            (Some(subject), Some(value), Some(lhs), Some(rhs)) if op.is_immutable() => {
+                                let cmp = codegen::prepare_subject_comparison(op, query::ComparisonType::Value, lhs, rhs)?;
+                                let test = scalar::with_standalone_context(|cx|
+                                    cmp.test(subject, || Ok(value), lhs, rhs, cx));
+                                match test {
+                                    Ok(truth) => Some(truth),
+                                    Err(scalar::Error::MissingInput) => None,
+                                    Err(e) => return Err(e.into()),
+                                }
+                            }
+                            _ => None,
+                        }
+                    } else {
+                        self.truth(condition)?
+                    };
+                    match truth {
+                        Some(values::Truth::True) => return self.child(result, true),
+                        Some(_) => (),
+                        None => self.child(result, true)?,
+                    }
+                }
+                self.child(&case.otherwise, true)
+            }
+            Expr::Coalesce { operands, .. } => {
+                for operand in operands {
+                    match self.check(operand)? {
+                        Some(value) if !value.is_null() => break,
+                        None if proven_non_null(operand) => break,
+                        _ => (),
+                    }
+                }
+                Ok(())
+            }
+            Expr::Predicate(p) => self.predicate(p, fold).map(|_| ()),
+            _ => expr.try_for_each_child(|child| self.child(child, fold)),
+        }
+    }
 }
 
 pub(crate) enum ReadSource<T, V = Table> {
@@ -1397,11 +1425,16 @@ pub(crate) fn plan_with_origins<C: ReadCatalog>(
     observe(&bound)?;
     presence::guard(&mut bound, &tables);
     if let ScanParameters::Execute(params) = scans {
+        let planner = ConditionalPlanner { params };
         for item in &bound.projection {
-            plan_conditional_constants(&item.expression, params)?;
+            planner.visit(&item.expression, false)?;
         }
-        for predicate in &bound.filter {
-            predicate.try_for_each_child(|expr| plan_conditional_constants(expr, params))?;
+        // A filter list is an implicit AND. Do not visit later clauses
+        // after a decisive false, even when the optimizer split the AND.
+        for (i, predicate) in bound.filter.iter().enumerate() {
+            if planner.predicate(predicate, i + 1 < bound.filter.len())? == Some(values::Truth::False) {
+                break;
+            }
         }
     }
     let reject = prune::empty_filter(&bound).then(|| {

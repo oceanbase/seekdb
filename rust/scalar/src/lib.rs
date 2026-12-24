@@ -384,7 +384,7 @@ impl From<PreparedComparison> for PreparedSubjectComparison {
 }
 
 impl PreparedSubjectComparison {
-    fn test(
+    pub fn test(
         &self,
         left: &ScalarValue,
         right: impl FnOnce() -> Result<ScalarValue, Error>,

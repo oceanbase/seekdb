@@ -298,7 +298,7 @@ fn replace_into(
     let mut last = None;
     re.visit(input, start, occurrence, |group| {
         let matched = group.get(0).unwrap();
-        emit(Piece::Source(last.unwrap_or(0), matched.start()));
+        emit(Piece::Source(last.unwrap_or(0), matched.start));
         let mut chars = replacement.chars();
         while let Some(ch) = chars.next() {
             if ch != '\\' {
@@ -306,10 +306,10 @@ fn replace_into(
                 continue;
             }
             match chars.next() {
-                Some('&') => emit(Piece::Source(matched.start(), matched.end())),
+                Some('&') => emit(Piece::Source(matched.start, matched.end)),
                 Some(n @ '1'..='9') => {
                     if let Some(value) = group.get(n as usize - '0' as usize) {
-                        emit(Piece::Source(value.start(), value.end()));
+                        emit(Piece::Source(value.start, value.end));
                     }
                 }
                 Some('\\') | None => emit(Piece::Literal('\\')),
@@ -319,7 +319,7 @@ fn replace_into(
                 }
             }
         }
-        last = Some(matched.end());
+        last = Some(matched.end);
     })?;
     Ok(last)
 }

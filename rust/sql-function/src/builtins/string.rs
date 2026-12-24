@@ -272,7 +272,7 @@ pub(crate) fn regex_substring(call: &FunctionCall<'_>) -> Result<ScalarValue, Fu
     let re = super::regexp::Pattern::compile(&call.text(1)?, "", call.input_collation()).map_err(FunctionError::Function)?;
     let input = call.text(0)?;
     let hit = re.captures(&input, 0).map_err(error)?.and_then(|c| c.get(usize::from(c.len() > 1)));
-    hit.map_or(Ok(ScalarValue::NULL), |m| call.text_result(m.as_str()))
+    hit.map_or(Ok(ScalarValue::NULL), |m| call.text_result(&input[m]))
 }
 
 fn trim_text(call: &FunctionCall<'_>, left: bool, right: bool) -> Result<ScalarValue, FunctionError> {

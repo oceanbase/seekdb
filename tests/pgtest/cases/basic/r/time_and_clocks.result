@@ -68,6 +68,12 @@ slot_time	slot_cnt
 id	m_id
 1	10
 2	10
+atttypmod	decl
+1	time(1) without time zone[]
+slots	rounded
+{12:00:00.1}	{12:34:56.8}
+dates
+{07/02/2023,NULL}
 id	event_date	slot_time
 1	2024-05-06	00:00:00
 2	2024-05-06	09:30:15.68

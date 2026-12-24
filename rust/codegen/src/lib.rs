@@ -19,11 +19,15 @@ mod lower;
 mod query;
 
 pub use access::{full_hash_clause, integer_intervals, key_comparison};
-pub use lower::{project_row, RowProjection, ColumnDefault, LoweredQuery, LoweredWrite, LoweringError, WriteColumn};
+pub use lower::{prepare_subject_comparison, project_row, RowProjection, ColumnDefault, LoweredQuery, LoweredWrite, LoweringError, WriteColumn};
 pub use query::{order_scan_filters, contradiction, generate, ColumnOrigin, ColumnOrigins, ExtremumPath, JoinMethods, JoinPartition, OrderedIndex, ParallelScan, PartitionParallelism, PlanCatalog, ScanTable, TargetObserver, TargetOrigin};
 
 use ::query::BoundWrite;
 use executor::plan::PrimaryKeySelection;
+
+pub fn row_predicate(predicate: &::query::Predicate) -> Result<std::sync::Arc<scalar::PhysicalExpr>, LoweringError> {
+    lower::Lowering::standalone(&[]).predicate(predicate)
+}
 
 /// Compile a bound schema expression against the actual physical column order.
 pub fn row_expression(

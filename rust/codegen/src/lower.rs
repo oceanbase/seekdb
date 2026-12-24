@@ -17,7 +17,7 @@
 mod expression;
 mod grouped_window;
 pub(crate) use expression::Lowering;
-pub use expression::LoweringError;
+pub use expression::{LoweringError, prepare_subject_comparison};
 mod set;
 pub(super) use set::{set_groups, project_set_output, finish_set, generate_set_values};
 

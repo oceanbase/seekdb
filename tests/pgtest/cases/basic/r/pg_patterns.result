@@ -19,3 +19,16 @@ unicode_word
 part
 a
 b
+captured	grouped	parts
+xx	xx	{ab,""}
+nested	shortest	subgroups	constrained
+{abc,ab,c}	{a}	{aa,ab}	{ab}
+after_prefix	odd_run	even_run
+{""}	{a}	{aa}
+line	ascii_only
+{a}	f
+suffix	contains
+f	f
+op	keyword
+f	f
+v

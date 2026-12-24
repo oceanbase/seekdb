@@ -111,6 +111,24 @@ fn matches<I: Iterator<Item = u32> + Clone>(mut text: I, mut pattern: I) -> Resu
     Ok(pattern.all(|p| p == MANY))
 }
 
+// With only '%' wildcards, each literal must occur after the previous
+// one, and the two end pieces are anchored. UTF-8 literal byte matches
+// cannot start inside a character. The same search works for bytea.
+fn literal_runs(mut input: &[u8], pattern: &[u8]) -> bool {
+    let mut pieces = pattern.split(|&b| b == b'%');
+    let prefix = pieces.next().unwrap_or_default();
+    let Some(suffix) = pieces.next_back() else { return input == prefix };
+    let Some(middle) = input.strip_prefix(prefix).and_then(|s| s.strip_suffix(suffix)) else {
+        return false;
+    };
+    input = middle;
+    for literal in pieces.filter(|part| !part.is_empty()) {
+        let Some(at) = memchr::memmem::find(input, literal) else { return false };
+        input = &input[at + literal.len()..];
+    }
+    true
+}
+
 pub fn match_like(
     input: &ScalarValue,
     pattern: &ScalarValue,
@@ -124,14 +142,28 @@ pub fn match_like(
     };
     let pattern = normalize(pattern, escape, binary)?;
     let Some(input) = input.as_bytes()? else { return Ok(ScalarValue::NULL) };
+    let literals = memchr::memchr2(b'_', b'\\', &pattern).is_none();
     let matched = if binary {
-        matches(input.iter().copied().map(u32::from), pattern.iter().copied().map(u32::from))?
-    } else {
-        let (input, pattern) = (utf8(input)?, utf8(&pattern)?);
-        if insensitive && collation == Some(Oid::UNICODE_FAST_COLLATION) {
-            matches(input.to_lowercase().chars().map(u32::from), pattern.to_lowercase().chars().map(u32::from))?
+        if literals {
+            literal_runs(input, &pattern)
         } else {
-            let fold = |c: char| u32::from(if insensitive { c.to_ascii_lowercase() } else { c });
+            matches(input.iter().copied().map(u32::from), pattern.iter().copied().map(u32::from))?
+        }
+    } else {
+        let (mut input, mut pattern) = (utf8(input)?, utf8(&pattern)?);
+        let unicode = collation == Some(Oid::UNICODE_FAST_COLLATION);
+        if insensitive && unicode {
+            input = Cow::Owned(input.to_lowercase());
+            pattern = Cow::Owned(pattern.to_lowercase());
+        }
+        if literals {
+            if insensitive && !unicode {
+                input.to_mut().make_ascii_lowercase();
+                pattern.to_mut().make_ascii_lowercase();
+            }
+            literal_runs(input.as_bytes(), pattern.as_bytes())
+        } else {
+            let fold = |c: char| u32::from(if insensitive && !unicode { c.to_ascii_lowercase() } else { c });
             matches(input.chars().map(fold), pattern.chars().map(fold))?
         }
     };

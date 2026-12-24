@@ -1096,12 +1096,19 @@ pub(crate) fn resolve_column_type(
         } else if def.data_type == ColumnKind::Composite {
             let (kind, width) = ColumnKind::catalog_scalar(ty).ok_or_else(sql_error::unsupported)?;
             def.change_type(kind, width);
-            if matches!(ty, sql_types::Oid::VARCHAR_ARRAY | sql_types::Oid::BPCHAR_ARRAY | sql_types::Oid::NUMERIC_ARRAY) {
+            if ty.accepts_time_precision() || matches!(ty, sql_types::Oid::VARCHAR_ARRAY | sql_types::Oid::BPCHAR_ARRAY | sql_types::Oid::NUMERIC_ARRAY) {
                 let mut element = target;
                 while let Some(parser::CollectionChildren::Array(child)) = element.collection_children() {
                     element = child;
                 }
                 let syntax = parser::expression::type_syntax(element);
+                if ty.accepts_time_precision() {
+                    if syntax.has_scale {
+                        let precision = u32::try_from(syntax.scale).map_err(|_| sql_error::unsupported())?;
+                        def.sql_type = Some(ty.declared(precision).ok_or_else(sql_error::unsupported)?);
+                    }
+                    return Ok(());
+                }
                 if ty == sql_types::Oid::NUMERIC_ARRAY {
                     if syntax.has_precision {
                         let precision = u16::try_from(syntax.precision).map_err(|_| sql_error::unsupported())?;

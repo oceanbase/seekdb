@@ -11,6 +11,7 @@ sql-error = { workspace = true }
 base64 = "0.22.1"
 encoding_rs = "0.8.34"
 math = { path = "../math" }
+memchr = "=2.8.3"
 md5 = "0.8.1"
 sha2 = "0.11.3"
 jiff = { workspace = true }
@@ -18,7 +19,8 @@ uuid-generator = { path = "../uuid-generator" }
 pg_interval = { version = "0.6", default-features = false }
 fastrand = "2.5"
 regex = "1"
-fancy-regex = "0.20"
+regex-automata = { version = "0.4", default-features = false, features = ["syntax", "nfa-thompson"] }
+fancy-regex = { version = "0.20", features = ["leftmost_longest"] }
 rust-stemmers = "1.2.0"
 serde_json = { workspace = true }
 # Match PostgreSQL 19 Unicode 17.0 data for both normalization and assignment.

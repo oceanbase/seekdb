@@ -833,7 +833,7 @@ pub(crate) fn builtin_declaration(builtin: Oid, name: &str, sizes: &[i32]) -> er
     let invalid = || Diagnostic::error(SqlState::INVALID_PARAMETER_VALUE, "invalid type modifier");
     match (builtin, sizes) {
         (Oid::INTERVAL, [n]) => builtin.declared(*n as u32),
-        (Oid::TIME | Oid::TIME_WITH_TIME_ZONE | Oid::TIMESTAMP | Oid::TIMESTAMPTZ, [n]) if (0..=6).contains(n) => SqlType::from_catalog(builtin, *n, builtin.default_collation()),
+        (ty, [n]) if ty.accepts_time_precision() => SqlType::from_catalog(ty, *n, Oid::INVALID),
         (Oid::BIT | Oid::VARBIT, [n]) => {
             if !(1..=SqlType::MAX_BITS).contains(n) {
                 let limit = if *n < 1 { "must be at least 1".into() }
@@ -1566,14 +1566,13 @@ impl resolve::Signature for Signature {
     }
 }
 
-/// Keep the predicate node for index planning, but resolve its SQL operands
-/// with the same catalog, privileges and type inference as the operator form.
-pub(super) fn like_operands(
+/// PostgreSQL rewrites LIKE ... ESCAPE to an operator with a normalized RHS.
+pub(super) fn like_operator(
     catalog: &dyn Builtins,
     symbol: &str,
     [subject, mut pattern]: [Expr; 2],
     escape: Option<Expr>,
-) -> error::Result<[Expr; 2]> {
+) -> error::Result<Expr> {
     if let Some(escape) = escape {
         let mut call = crate::function::CallInput::keyword("like_escape");
         call.schema = Some("pg_catalog");
@@ -1583,11 +1582,7 @@ pub(super) fn like_operands(
         pattern = normalized;
     }
     crate::type_rules::explicit_collation([&subject, &pattern])?;
-    let selected = resolve_operator(catalog, symbol, &[input(&subject), input(&pattern)])?;
-    Ok([
-        apply_conversion(catalog, selected.conversions[0], subject)?,
-        apply_conversion(catalog, selected.conversions[1], pattern)?,
-    ])
+    operator(catalog, symbol, subject, pattern)
 }
 
 fn bind_operator(catalog: &dyn Builtins, symbol: &str, values: Vec<Expr>, positions: &[usize]) -> error::Result<Expr> {

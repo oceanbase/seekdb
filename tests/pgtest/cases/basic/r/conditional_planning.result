@@ -2,6 +2,8 @@ known	per_row	first_value
 1	1	1
 2	2	1
 i
+unreachable
+folded_false
 chosen	erased	member
 2	NULL	t
 array

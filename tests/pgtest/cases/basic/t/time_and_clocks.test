@@ -63,8 +63,22 @@ INSERT INTO milestones VALUES (10, TIMESTAMP '2024-05-06 00:00:00'), (20, TIMEST
 SELECT s.id, m.m_id FROM schedule_events s JOIN milestones m ON s.event_date = m.m_ts WHERE s.id <= 3 ORDER BY s.id, m.m_id;
 ALTER TABLE schedule_events ALTER COLUMN slot_time TYPE time(2);
 CREATE VIEW v_clocks AS SELECT CURRENT_DATE AS cd, LOCALTIME AS lt, LOCALTIME(2) AS lt2, LOCALTIMESTAMP(2) AS lts2;
+CREATE TABLE time_slots (slots time(1)[] UNIQUE);
+INSERT INTO time_slots VALUES ('{12:00:00.101}');
+--error 23505
+INSERT INTO time_slots VALUES ('{12:00:00.102}');
 --kill
 --start
+SELECT atttypmod, format_type(atttypid, atttypmod) AS decl
+FROM pg_attribute WHERE attrelid='time_slots'::regclass AND attname='slots';
+SELECT slots, '{12:34:56.789}'::time(1)[] AS rounded FROM time_slots
+WHERE slots = '{12:00:00.1}'::time[];
+--error 23505
+INSERT INTO time_slots VALUES (ARRAY[TIME '12:00:00.12']);
+DROP TABLE time_slots;
+SET DateStyle TO 'SQL, DMY';
+SELECT ARRAY[DATE '2023-02-07', NULL]::text AS dates;
+RESET DateStyle;
 SELECT id, event_date, slot_time FROM schedule_events WHERE id <= 3 ORDER BY id;
 SELECT id FROM schedule_events WHERE slot_time = TIME '24:00:00' AND id <= 3;
 INSERT INTO schedule_events (id) VALUES (5);

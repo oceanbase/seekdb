@@ -123,7 +123,7 @@ pub fn assignment_expression(
     crate::overload::coerce(
         catalog,
         value,
-        if matches!(target.builtin(), Some(Oid::TIME | Oid::TIME_WITH_TIME_ZONE | Oid::TIMESTAMP | Oid::TIMESTAMPTZ | Oid::INTERVAL)) {
+        if target.oid().accepts_time_precision() || target.oid() == Oid::INTERVAL {
             target
         } else {
             // Storage checks text length. A varchar(n) cast would silently truncate it.
