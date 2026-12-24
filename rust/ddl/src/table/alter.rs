@@ -123,6 +123,15 @@ impl<'a> AlterTable<'a> {
         }
     }
 
+    pub(crate) fn tag(&self) -> &'static str {
+        match self.commands.first() {
+            Some(AlterTableCmd::Attribute(catalog::AttributeChange { index: true, .. })
+                | AlterTableCmd::Rename { index: true, .. }) => "ALTER INDEX",
+            _ if self.origin == AlterOrigin::View => "ALTER VIEW",
+            _ => "ALTER TABLE",
+        }
+    }
+
     pub(crate) fn mode(&self) -> crate::AlterMode {
         use crate::AlterMode;
         self.commands

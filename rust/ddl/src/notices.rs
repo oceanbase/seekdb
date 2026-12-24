@@ -138,7 +138,7 @@ pub(crate) fn missing_relation(notices: &mut Notices, name: &[u8]) {
 
 /// Report a namespace collision consistently for relation-creating commands.
 /// The catalog still owns arbitration between concurrent creators.
-pub fn relation_exists(
+pub(crate) fn relation_exists(
     name: &str,
     if_not_exists: bool,
     notices: &mut Notices,

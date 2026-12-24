@@ -12,9 +12,8 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use storage_row::RowRead;
 use crate::Ddl;
-use catalog::{TableChange, TableName};
+use catalog::TableName;
 
 /// Resolve an existing relation and report its SQL name if it is absent.
 pub(crate) fn require<'s, 'n>(
@@ -49,67 +48,6 @@ impl<S: catalog_storage::SchemaChange> Ddl<'_, S> {
             definition: definition.into(),
             partition: None,
             expressions: Default::default(),
-        })
-    }
-
-    /// Publish cardinality from the same snapshot for ANALYZE and VACUUM.
-    /// Storage maintenance owns flushing and reclaiming tablet generations.
-    pub(crate) fn maintain_table(
-        &self,
-        name: TableName<'_>,
-        columns: &[&str],
-        analyze_target: Option<i64>,
-    ) -> error::Result<bool> {
-        use std::ops::Bound::Unbounded;
-        self.execute(|catalog| {
-            let mut targets = catalog.lock_maintenance(name, columns, analyze_target)?;
-            if targets.is_empty() { return Ok(false); }
-            for i in 0..targets.len() {
-                let (ancestors, rest) = targets.split_at_mut(i);
-                let target = &mut rest[0];
-                let Some(heap) = target.heap() else { continue };
-                let read = self.storage.read(heap.tablet)?;
-                if let Some(sample) = &mut target.sample {
-                    let relation = sample.relation().clone();
-                    let mut mappings = Vec::new();
-                    let mut next = target.parent;
-                    while let Some(index) = next {
-                        let parent = &ancestors[index];
-                        if let Some(sample) = &parent.sample {
-                            mappings.push((index, sample.leaf_mapping(&relation)?));
-                        }
-                        next = parent.parent;
-                    }
-                    let mut rows = row_store::scan(relation.codec(), &read, None, None)?;
-                    while let Some(row) = rows.advance()? {
-                        sample.observe(row.values());
-                        for (index, mapping) in &mappings {
-                            if let Some(parent) = &mut ancestors[*index].sample {
-                                parent.observe(&mapping.parent_values(row.values())?);
-                            }
-                        }
-                        target.count += 1;
-                    }
-                } else {
-                    let rows = read.scan(storage_row::ScanRange {
-                        lower: Unbounded, upper: Unbounded, reverse: false, limit: usize::MAX,
-                    })?;
-                    for row in rows {
-                        row?;
-                        target.count += 1;
-                    }
-                }
-            }
-            while let Some(mut target) = targets.pop() {
-                if let Some(index) = target.parent {
-                    targets[index].count += target.count;
-                }
-                if let Some(sample) = target.sample.take() {
-                    catalog.publish_statistics(&mut target, sample, self.notice)?;
-                }
-                catalog.publish_cardinality(target)?;
-            }
-            Ok(true)
         })
     }
 
@@ -271,52 +209,5 @@ impl<S: catalog_storage::SchemaChange> Ddl<'_, S> {
                 .stage_revision(tablet, revision)?;
         }
         Ok(())
-    }
-
-    pub(crate) fn truncate_table<'n>(&self, name: impl Into<TableName<'n>>) -> error::Result<()> {
-        self.truncate_tables(&[(name.into(), false)], false, false, |_, _| Ok(())).map(drop)
-    }
-
-    pub(crate) fn truncate_tables(
-        &self,
-        names: &[(TableName<'_>, bool)],
-        restart: bool,
-        cascade: bool,
-        mut fire: impl FnMut(catalog::Oid, bool) -> error::Result<()>,
-    ) -> error::Result<Vec<String>> {
-        self.execute(|catalog| {
-            let mut targets = catalog.truncate_targets(names, restart, cascade)?;
-            for edit in &targets.tables {
-                self.check_relation_use(edit.columns().oid(), edit.columns().name(), "TRUNCATE")?;
-            }
-            for &oid in &targets.triggers {
-                fire(oid, true)?;
-            }
-            catalog.restart_truncated_sequences(&mut targets)?;
-            for mut edit in targets.tables {
-                let table = edit.table();
-                let old = table.tablets().collect::<Vec<_>>();
-                self.retire(&old)?;
-                let new = self.stage_table_roots(&catalog, table.schema(), table.indexes.len())?;
-                edit.replace_tablets(&new)?;
-                catalog.stage_table(edit, TableChange::Storage)?;
-            }
-            for oid in targets.triggers {
-                fire(oid, false)?;
-            }
-            Ok(targets.cascaded)
-        })
-    }
-}
-
-impl<S: catalog_storage::SchemaChange> Ddl<'_, S> {
-    /// Startup owns the recovery transaction. Reset each relation without firing user triggers.
-    pub fn reset_unlogged(&self, schema: &str, relation: catalog::UnloggedRelation) -> error::Result<()> {
-        match relation {
-            catalog::UnloggedRelation::Table(table) => self.truncate_table(TableName { schema, table: &table }),
-            catalog::UnloggedRelation::Sequence(table) => self.execute(|catalog| {
-                Ok(catalog.reset_unlogged_sequence(TableName { schema, table: &table })?)
-            }),
-        }
     }
 }

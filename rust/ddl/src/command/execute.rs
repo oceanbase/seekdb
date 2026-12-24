@@ -103,83 +103,38 @@ impl<'sql> Command<'sql> {
                 "CREATE RULE"
             }
             Rule(rule) => rule::row(runtime, ddl, rule, notices)?,
-            Maintenance { table, vacuum, analyze, full, columns } => {
-                let Some(target) = env.statistics_target else {
-                    return Err(catalog::Error::InvalidCatalog.into());
-                };
-                let mut maintain = |name: catalog::TableName<'_>| -> error::Result<()> {
-                    if full {
-                        ddl.vacuum_full(name, &columns)?;
-                    }
-                    if !ddl.maintain_table(name, &columns, analyze.then_some(target))? {
-                        let operation = if vacuum { "vacuum" } else { "analyze" };
-                        notices.warning(
-                            sql_error::SqlState::WARNING,
-                            format!(r#"permission denied to {operation} "{}", skipping it"#, name.table),
-                        );
-                    }
-                    Ok(())
-                };
-                if let Some(table) = table {
-                    maintain(ddl.lookup_name(table)?)?;
-                } else {
-                    let snapshot = ddl.storage.view()?;
-                    let resolver = ddl.catalog.resolver(snapshot.as_ref()).with_search_path(ddl.path);
-                    for (schema, table) in resolver.maintenance_tables(ddl.actor)? {
-                        maintain(catalog::TableName { schema: &schema, table: &table })?;
-                    }
-                }
-                if vacuum {
-                    "VACUUM"
-                } else {
-                    "ANALYZE"
-                }
-            }
-            Comment(target, object, text) => {
-                let snapshot = ddl.storage.view()?;
-                let resolver = ddl.catalog.resolver(snapshot.as_ref()).with_search_path(ddl.path);
+            Maintenance(command) => command.execute(ddl, env.statistics_target, notices)?,
+            Comment(target, object, text) => ddl.resolve(|resolver| {
                 let relation = table::relation::require(resolver, target)?;
                 ddl.comment(relation.name(), object, text)?;
-                "COMMENT"
-            }
-            CommentFunction(reference, text) => {
-                let snapshot = ddl.storage.view()?;
-                let resolver = ddl.catalog.resolver(snapshot.as_ref()).with_search_path(ddl.path);
+                Ok("COMMENT")
+            })?,
+            CommentFunction(reference, text) => ddl.resolve(|resolver| {
                 let oid = crate::routine::function_reference(resolver, reference, notices)?;
                 ddl.alter_function(oid, catalog::FunctionChange::CommentFunction(text))?;
-                "COMMENT"
-            }
-            CommentDomain(target, constraint, text) => {
-                let snapshot = ddl.storage.view()?;
-                let resolver = ddl.catalog.resolver(snapshot.as_ref()).with_search_path(ddl.path);
+                Ok("COMMENT")
+            })?,
+            CommentDomain(target, constraint, text) => ddl.resolve(|resolver| {
                 let (_, ty) = resolver.resolve_domain(table_name(target)?)?;
                 ddl.comment_domain(ty.oid(), constraint, text)?;
-                "COMMENT"
-            }
-            Cast(syntax, behavior) => {
-                let snapshot = ddl.storage.view()?;
-                let resolver = ddl.catalog.resolver(snapshot.as_ref()).with_search_path(ddl.path);
-                cast::execute(ddl, resolver, syntax, behavior, notices)?
-            }
-            BinaryOperator(syntax, behavior) => {
-                let snapshot = ddl.storage.view()?;
-                let resolver = ddl.catalog.resolver(snapshot.as_ref()).with_search_path(ddl.path);
-                opclass::binary_operator(ddl, resolver, syntax, behavior, notices)?
-            }
-            OperatorClass(syntax, behavior) => {
-                let snapshot = ddl.storage.view()?;
-                let resolver = ddl.catalog.resolver(snapshot.as_ref()).with_search_path(ddl.path);
-                opclass::execute(ddl, resolver, syntax, behavior, notices)?
-            }
+                Ok("COMMENT")
+            })?,
+            Cast(syntax, behavior) => ddl.resolve(|resolver| {
+                cast::execute(ddl, resolver, syntax, behavior, notices)
+            })?,
+            BinaryOperator(syntax, behavior) => ddl.resolve(|resolver| {
+                opclass::binary_operator(ddl, resolver, syntax, behavior, notices)
+            })?,
+            OperatorClass(syntax, behavior) => ddl.resolve(|resolver| {
+                opclass::execute(ddl, resolver, syntax, behavior, notices)
+            })?,
             Block(language, source, span) => {
                 runtime.run_inline(language, source, span, notices)?;
                 "DO"
             }
-            Trigger(syntax) => {
-                let snapshot = ddl.storage.view()?;
-                let resolver = ddl.catalog.resolver(snapshot.as_ref()).with_search_path(ddl.path);
-                trigger::execute(runtime, env.superuser, ddl, resolver, syntax, notices)?
-            }
+            Trigger(syntax) => ddl.resolve(|resolver| {
+                trigger::execute(runtime, env.superuser, ddl, resolver, syntax, notices)
+            })?,
             Call(name, args) => {
                 runtime.call_procedure(name, args, notices)?;
                 "CALL"
@@ -220,39 +175,14 @@ impl<'sql> Command<'sql> {
                 index::reindex(ddl, name, table, concurrently)?;
                 "REINDEX"
             }
-            TruncateTable { tables, restart, cascade } => {
-                let names = tables
-                    .into_iter()
-                    .map(|(table, only)| ddl.lookup_name(table).map(|name| (name, only)))
-                    .collect::<error::Result<Vec<_>>>()?;
-                for name in ddl
-                    .truncate_tables(&names, restart, cascade, |oid, before| runtime.fire_truncate(oid, before))?
-                {
-                    notices.push((
-                        sql_error::SqlState::SUCCESSFUL_COMPLETION,
-                        format!(r#"truncate cascades to table "{name}""#),
-                    ));
-                }
+            TruncateTable(command) => {
+                command.execute(ddl, runtime, notices)?;
                 "TRUNCATE TABLE"
             }
             AlterTable { table, actions } => {
-                use crate::table::alter::AlterTableCmd;
-                let index = matches!(
-                    actions.commands.first(),
-                    Some(
-                        AlterTableCmd::Attribute(catalog::AttributeChange { index: true, .. })
-                            | AlterTableCmd::Rename { index: true, .. }
-                    )
-                );
-                let view = actions.origin == crate::table::alter::AlterOrigin::View;
+                let tag = actions.tag();
                 alter_table::execute(ddl, runtime, table, actions, notices)?;
-                if index {
-                    "ALTER INDEX"
-                } else if view {
-                    "ALTER VIEW"
-                } else {
-                    "ALTER TABLE"
-                }
+                tag
             }
             CreateExtension { name, schema, if_absent } => {
                 extension::create(ddl, runtime, notices, name, schema, if_absent, env.superuser)?;

@@ -22,13 +22,13 @@ use crate::privileges::role::Role;
 use crate::DropBehavior;
 pub use crate::view::as_query::CreateAs;
 use crate::view::rule::RowRule;
-use crate::table::{alter, create, options};
+use crate::table::{alter, create, maintenance::TableMaintenance, options, truncate::Truncate};
 use crate::index::CreateIndex;
 pub(crate) use crate::table::create::CreateTable;
 use crate::table::alter::AlterTable;
 use crate::types::command::TypeCommand;
 use crate::sequence::Sequence;
-use parser::{Node, NodeKind, TableMutationSyntax, TableNameSyntax, TableReference};
+use parser::{Node, NodeKind, TableNameSyntax, TableReference};
 
 pub(crate) fn drop_behavior(node: &Node) -> DropBehavior {
     if node.drop_cascade() {
@@ -57,23 +57,13 @@ pub(crate) enum Operation<'sql> {
     StatementRule(parser::StatementRuleSyntax<'sql>),
     ViewRule(parser::ViewRuleSyntax<'sql>),
     Rule(RowRule<'sql>),
-    Maintenance {
-        table: Option<TableReference<'sql>>,
-        vacuum: bool,
-        full: bool,
-        analyze: bool,
-        columns: Vec<&'sql str>,
-    },
+    Maintenance(TableMaintenance<'sql>),
     Sequence(Sequence<'sql>),
     ClusterTable(TableReference<'sql>, Option<&'sql str>),
     ReindexRelation { name: TableReference<'sql>, table: bool, concurrently: bool },
     ReindexSchema(&'sql str),
     AttachIndex { parent: TableReference<'sql>, child: TableReference<'sql>, if_exists: bool },
-    TruncateTable {
-        tables: Vec<(TableReference<'sql>, bool)>,
-        restart: bool,
-        cascade: bool,
-    },
+    TruncateTable(Truncate<'sql>),
     CreatePartition(crate::partition::CreatePartition<'sql>),
     Comment(TableReference<'sql>, catalog::CommentTarget<'sql>, Option<&'sql str>),
     CommentFunction(parser::FunctionReference<'sql>, Option<&'sql str>),
@@ -274,12 +264,7 @@ pub(crate) fn lower<'a>(node: &'a Node, source: &'a [u8]) -> error::Result<Optio
                 update, if_exists, view: view.into(), name: std::str::from_utf8(node.as_text())?, target: target.map(Into::into),
             })
         }
-        NodeKind::PgMaintenance => {
-            let (name, vacuum, analyze, full, fields) = node.pg_maintenance().ok_or_else(sql_error::syntax)?;
-            let table = name.map(TableReference::from);
-            let columns = fields.iter().map(|c| std::str::from_utf8(c.as_text())).collect::<Result<_, _>>()?;
-            Operation::Maintenance { table, vacuum, analyze, full, columns }
-        }
+        NodeKind::PgMaintenance => Operation::Maintenance(TableMaintenance::parse(node)?),
         NodeKind::PgCall => {
             let (name, args) = node.pg_call().ok_or_else(sql_error::syntax)?;
             Operation::Call(name, args)
@@ -385,16 +370,7 @@ pub(crate) fn lower<'a>(node: &'a Node, source: &'a [u8]) -> error::Result<Optio
                 concurrently,
             }
         }
-        NodeKind::TruncateTable => {
-            let Some(TableMutationSyntax::Truncate { tables, restart, cascade }) = node.table_mutation() else {
-                return Err(sql_error::unsupported());
-            };
-            Operation::TruncateTable {
-                tables: tables.into_iter().map(|(name, only)| (TableReference::from(name), only)).collect(),
-                restart,
-                cascade,
-            }
-        }
+        NodeKind::TruncateTable => Operation::TruncateTable(Truncate::parse(node)?),
         NodeKind::CreateSequence | NodeKind::AlterSequence | NodeKind::AlterPersistence => {
             Operation::Sequence(Sequence::prepare(node)?)
         }

@@ -78,7 +78,7 @@ impl<'sql> Command<'sql> {
             Operation::CreateIndex(index) if index.concurrently => {
                 "CREATE INDEX CONCURRENTLY cannot run inside a transaction block"
             }
-            Operation::Maintenance { vacuum: true, .. } => "VACUUM cannot run inside a transaction block",
+            Operation::Maintenance(command) if command.vacuum => "VACUUM cannot run inside a transaction block",
             Operation::ReindexRelation { concurrently: true, .. } => {
                 "REINDEX CONCURRENTLY cannot run inside a transaction block"
             }
@@ -99,7 +99,7 @@ impl<'sql> Command<'sql> {
                 )
                 .into());
             }
-            Maintenance { vacuum: true, .. } => {
+            Maintenance(command) if command.vacuum => {
                 return Err(sql_error::Diagnostic::error(
                     sql_error::SqlState::ACTIVE_SQL_TRANSACTION,
                     "VACUUM cannot be executed from a function or procedure",
@@ -107,14 +107,14 @@ impl<'sql> Command<'sql> {
                 .into());
             }
             Sequence(sequence) if sequence.allowed_in_function() => {}
-            Maintenance { vacuum: false, .. }
+            Maintenance(_)
             | CreateTable(_)
             | CreatePartition(_)
             | CreateIndex(_)
             | CreateAs(_)
             | CreateView { .. }
             | AlterTable { .. }
-            | TruncateTable { .. }
+            | TruncateTable(_)
             | DropRelations(_)
             | Trigger(_)
             | Function(..)

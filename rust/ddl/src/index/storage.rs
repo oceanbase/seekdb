@@ -20,20 +20,6 @@ use catalog_storage::IndexSource;
 use std::collections::BTreeSet;
 
 impl<S: catalog_storage::SchemaChange> Ddl<'_, S> {
-    pub(crate) fn cluster_table(&self, name: TableName<'_>, index: Option<&str>) -> error::Result<()> {
-        self.execute(|catalog| {
-            let (edit, sort) = catalog.lock_cluster_table(name, index)?;
-            self.rewrite_table(&catalog, edit, sort)
-        })
-    }
-
-    pub(crate) fn vacuum_full(&self, name: TableName<'_>, columns: &[&str]) -> error::Result<()> {
-        self.execute(|catalog| {
-            let edit = catalog.lock_for_maintenance(name, columns, catalog_storage::ObjectLockMode::AccessExclusive)?;
-            self.rewrite_table(&catalog, edit, None)
-        })
-    }
-
     fn rebuild_table_indexes(&self, catalog: &CatalogEdit<'_>, edit: TableEdit) -> error::Result<()> {
         if edit.table().has_clustered_primary() {
             // The primary index is the row store. Rebuild all roots in one pass.
@@ -59,52 +45,6 @@ impl<S: catalog_storage::SchemaChange> Ddl<'_, S> {
         self.execute(|catalog| {
             for edit in catalog.lock_reindex_schema(schema)? {
                 self.rebuild_table_indexes(&catalog, edit)?;
-            }
-            Ok(())
-        })
-    }
-
-    fn rewrite_table(
-        &self, catalog: &CatalogEdit<'_>, mut edit: TableEdit, sort: Option<catalog::Oid>,
-    ) -> error::Result<()> {
-        let source = edit.table().clone().into_descriptor()?;
-        let schema = edit.table().schema().clone();
-        let action = crate::table::layout::StorageAction::Rewrite;
-        let retired = self.stage_altered_layout(catalog, &mut edit, &schema, action)?;
-        let target = edit.table().clone().into_descriptor()?;
-        catalog.stage_table(edit, TableChange::Storage)?;
-        if let Some(id) = sort {
-            self.cluster_heap(&source, &target, id)?;
-            self.retire(&retired)
-        } else {
-            self.apply_rows(crate::rewrite::RowWork {
-                source, target, schema, action, retired,
-                checks: Vec::new(), transforms: Default::default(),
-                generated: Vec::new(), identities: Vec::new(),
-            })
-        }
-    }
-
-    fn cluster_heap(
-        &self, source: &catalog::Relation, target: &catalog::Relation, id: catalog::Oid,
-    ) -> error::Result<()> {
-        let index = source.index_target(id)?;
-        let read = self.storage.read(source.leaf()?.base.tablet)?;
-        let mut rows = row_store::scan(source.codec(), &read, None, None)?;
-        let mut sorted = Vec::new();
-        while let Some(row) = rows.advance()? {
-            let primary = row_store::row_key(source.codec(), row.values())?;
-            let mut entries = index.entries_with_notice(source.codec(), &primary, row.values(), self.notice)?;
-            let key = entries.pop().ok_or(catalog::Error::InvalidCatalog)?.key;
-            sorted.push((key, row));
-        }
-        sorted.sort_unstable_by(|a, b| a.0.cmp(&b.0));
-        let leaf = target.leaf()?;
-        self.storage.with_statement(|statement| {
-            let writer = row_store::RowWriter::new(statement);
-            for (_, row) in sorted {
-                writer.insert_rewritten_with_notice(leaf, row.values(), self.notice)
-                    .map_err(|error| crate::index::backfill::index_build_error(target, error, row.values()))?;
             }
             Ok(())
         })
