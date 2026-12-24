@@ -207,9 +207,8 @@ pub(crate) fn create_table<'sql>(
         for node in columns.exclusions {
             let mut index = crate::table::definition::exclusion(table.target.name, node)?
                 .ok_or_else(sql_error::unsupported)?;
-            index.schema = Some(name.schema.as_bytes());
-            let timing = crate::table::foreign_key::timing(index.timing);
-            crate::index::create(ddl, runtime, index, crate::IndexKind::Exclusion(timing), notices)?;
+            index.target.schema = Some(name.schema.as_bytes());
+            crate::index::create(ddl, runtime, index, notices)?;
         }
         if let Some(references) = references {
             references.extend(columns.foreign_keys);

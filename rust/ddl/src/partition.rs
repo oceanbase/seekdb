@@ -179,18 +179,16 @@ pub fn begin_detach(
     parent: TableReference<'_>,
     child: TableReference<'_>,
 ) -> error::Result<(catalog::Oid, catalog::Oid)> {
-    let name = binding::declaration::table_name(parent)?;
-    let parent = resolver.relation(name)?.ok_or_else(|| sql_error::missing_relation(name.table))?;
+    let parent = crate::table::relation::require(resolver, parent)?;
     if !parent.is_partitioned_table() {
         return Err(catalog::Error::UnsupportedAlter {
             action: "DETACH PARTITION",
-            relation: name.table.into(),
+            relation: parent.name().table.into(),
             kind: "tables",
         }
         .into());
     }
-    let name = binding::declaration::table_name(child)?;
-    let child = resolver.relation(name)?.ok_or_else(|| sql_error::missing_relation(name.table))?;
+    let child = crate::table::relation::require(resolver, child)?;
     ddl.begin_detach(parent.name(), child.name())
 }
 
@@ -285,8 +283,7 @@ pub(crate) fn alter(
         .into());
     }
     let resolver = access.resolver()?;
-    let name = binding::declaration::table_name(child)?;
-    let child = resolver.relation(name)?.ok_or_else(|| sql_error::missing_relation(name.table))?;
+    let child = crate::table::relation::require(resolver, child)?;
     match action {
         PartitionAction::Attach(node) => {
             let target = child.name();

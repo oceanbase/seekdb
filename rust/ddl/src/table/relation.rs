@@ -16,6 +16,15 @@ use storage_row::RowRead;
 use crate::Ddl;
 use catalog::{TableChange, TableName};
 
+/// Resolve an existing relation and report its SQL name if it is absent.
+pub(crate) fn require<'s, 'n>(
+    resolver: catalog::Resolver<'s, 'n>,
+    target: parser::TableReference<'n>,
+) -> error::Result<catalog::ResolvedRelation<'s, 'n>> {
+    let name = binding::declaration::table_name(target)?;
+    resolver.relation(name)?.ok_or_else(|| sql_error::missing_relation(name.table))
+}
+
 /// The relation's own definition. Partition membership is supplied only
 /// after its owner has been locked and the bound has been validated.
 pub(crate) struct CreateTable<'a> {

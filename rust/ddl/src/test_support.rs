@@ -19,7 +19,7 @@ use catalog_storage::SchemaChange;
 use catalog_types::native_table::VersionedColumns;
 
 pub use crate::drop_relation::DropRelations;
-pub use crate::index::storage::IndexKind;
+pub use crate::index::IndexKind;
 
 pub fn create_table(
     ddl: &Ddl<'_, impl SchemaChange>,

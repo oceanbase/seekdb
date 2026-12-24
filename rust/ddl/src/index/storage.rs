@@ -13,18 +13,11 @@
 // limitations under the License.
 
 use crate::{Ddl, DropBehavior};
+use super::IndexKind;
 use catalog::{CatalogEdit, Index, RelationVersion, TableChange, TableName};
 use catalog::{ObjectAddress, TableEdit};
 use catalog_storage::IndexSource;
 use std::collections::BTreeSet;
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub enum IndexKind {
-    Ordinary,
-    Unique,
-    UniqueNullsNotDistinct,
-    Exclusion(catalog::ConstraintTiming),
-}
 
 impl<S: catalog_storage::SchemaChange> Ddl<'_, S> {
     pub(crate) fn cluster_table(&self, name: TableName<'_>, index: Option<&str>) -> error::Result<()> {
@@ -267,11 +260,10 @@ impl<S: catalog_storage::SchemaChange> Ddl<'_, S> {
         expected: RelationVersion,
         codec: &row_store::RowCodec,
         index_name: &[u8],
-        column_name: &[u8],
+        column: u64,
         kind: IndexKind,
         concurrently: bool,
-    ) -> error::Result<()> {
-        let column = codec.index_column(column_name)?;
+    ) -> error::Result<Option<catalog::Oid>> {
         let unique = kind != IndexKind::Ordinary;
         let (encoding, parts) = codec.column_key(column)?;
         let target = row_store::IndexTarget {
@@ -282,7 +274,7 @@ impl<S: catalog_storage::SchemaChange> Ddl<'_, S> {
         self.create_projected_index(
             name, expected, index_name, kind, concurrently, catalog::IndexAccess::Btree,
             Vec::new(), None, &target, codec,
-        ).map(drop)
+        )
     }
 
     pub(crate) fn create_projected_index(

@@ -231,9 +231,8 @@ pub(crate) fn execute(
     }
     // Index expressions must bind against the final ALTER TYPE layout.
     for mut index in exclusions {
-        index.schema = Some(owner.schema.as_bytes());
-        let timing = crate::table::foreign_key::timing(index.timing);
-        crate::index::create(ddl, binding, index, crate::IndexKind::Exclusion(timing), notices)?;
+        index.target.schema = Some(owner.schema.as_bytes());
+        crate::index::create(ddl, binding, index, notices)?;
     }
     if !attributes.is_empty() {
         ddl.alter_attribute_settings(owner, expected.oid, &attributes)?;

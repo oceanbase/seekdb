@@ -68,12 +68,13 @@ pub(crate) fn exclusion<'a>(table: &'a [u8], action: &'a Node) -> error::Result<
     }
     check_properties(action.key_property_error())?;
     Ok(Some(crate::index::CreateIndex {
-        timing: action.key_timing(),
+        kind: crate::index::IndexKind::Exclusion(key_timing(action.key_timing())),
         only: false,
         concurrently: false,
         method,
-        include, keys, name, predicate, schema: None, table, column: Vec::new(),
-        unique: true, nulls_not_distinct: false, if_not_exists: false,
+        include, keys, name, predicate,
+        target: parser::TableReference { schema: None, name: table },
+        if_not_exists: false,
     }))
 }
 

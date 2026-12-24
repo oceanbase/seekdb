@@ -18,50 +18,89 @@ pub(crate) mod backfill;
 
 use crate::host::{Execution, StatementAccess};
 use crate::notices::relation_exists;
-use parser::{IndexKind, IndexMethod, Node};
+use parser::{IndexMethod, Node, TableReference};
 use crate::Ddl;
 use crate::notices::Notices;
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum IndexKind {
+    Ordinary,
+    Unique,
+    UniqueNullsNotDistinct,
+    Exclusion(catalog::ConstraintTiming),
+}
+
 pub(crate) struct CreateIndex<'a> {
-    pub(crate) timing: parser::ConstraintTiming,
+    pub(crate) kind: IndexKind,
     pub(crate) only: bool,
     pub(crate) concurrently: bool,
     pub(crate) method: IndexMethod,
     pub(crate) include: &'a [Node],
     pub(crate) predicate: Option<&'a Node>,
     pub(crate) keys: Vec<parser::IndexColumnSyntax<'a>>,
-    pub(crate) schema: Option<&'a [u8]>,
-    pub(crate) table: &'a [u8],
+    pub(crate) target: TableReference<'a>,
     pub(crate) name: Option<&'a [u8]>,
-    pub(crate) column: Vec<u8>,
-    pub(crate) unique: bool,
-    pub(crate) nulls_not_distinct: bool,
     pub(crate) if_not_exists: bool,
+}
+
+pub(crate) fn attach(
+    ddl: &Ddl<'_, impl catalog_storage::SchemaChange>,
+    parent: TableReference<'_>,
+    child: TableReference<'_>,
+    if_exists: bool,
+    notices: &mut Notices,
+) -> error::Result<()> {
+    ddl.resolve(|resolver| {
+        let name = binding::declaration::table_name(parent)?;
+        let Some(parent) = resolver.relation(name)? else {
+            if if_exists {
+                crate::notices::missing_relation(notices, parent.name);
+                return Ok(());
+            }
+            return Err(sql_error::missing_relation(name.table));
+        };
+        let child = crate::table::relation::require(resolver, child)?;
+        ddl.attach_index(parent.name(), child.name())
+    })
+}
+
+pub(crate) fn reindex(
+    ddl: &Ddl<'_, impl catalog_storage::SchemaChange>,
+    target: TableReference<'_>,
+    table: bool,
+    concurrently: bool,
+) -> error::Result<()> {
+    let name = ddl.resolve(|resolver| Ok(crate::table::relation::require(resolver, target)?.name()))?;
+    if table {
+        ddl.reindex_table(name, concurrently)
+    } else {
+        ddl.reindex(name, concurrently)
+    }
 }
 
 pub(crate) fn prepare(node: &Node) -> Option<CreateIndex<'_>> {
     let index = node.create_index()?;
     let keys: Vec<_> = index.columns().collect();
-    let key_name = keys.first()?.plain_name.unwrap_or_default();
-    if index.name.as_ref().is_some_and(|name| name.schema.is_some())
+    if keys.is_empty()
+        || index.name.as_ref().is_some_and(|name| name.schema.is_some())
         || keys.iter().any(|k| k.explicit_direction && index.method != parser::IndexMethod::Default)
     {
         return None;
     }
     Some(CreateIndex {
-        timing: Default::default(),
+        kind: match (index.kind, index.nulls_not_distinct) {
+            (parser::IndexKind::Unique, true) => IndexKind::UniqueNullsNotDistinct,
+            (parser::IndexKind::Unique, false) => IndexKind::Unique,
+            _ => IndexKind::Ordinary,
+        },
         only: index.only,
         concurrently: index.concurrently,
         method: index.method,
         include: index.include,
         predicate: index.predicate,
-        schema: index.table.schema.map(Node::as_text),
-        table: index.table.table.as_text(),
+        target: index.table.into(),
         name: index.name.map(|n| n.table.as_text()),
-        column: key_name.to_vec(),
         keys,
-        nulls_not_distinct: index.nulls_not_distinct,
-        unique: index.kind == IndexKind::Unique,
         if_not_exists: index.if_not_exists,
     })
 }
@@ -86,13 +125,15 @@ pub(crate) fn create(
     ddl: &Ddl<'_, impl catalog_storage::SchemaChange>,
     binding: &impl Execution,
     index: CreateIndex<'_>,
-    kind: crate::IndexKind,
     notices: &mut Notices,
 ) -> error::Result<Option<catalog::Oid>> {
     let access = binding.access()?;
-    let table = &access.table(parser::TableReference { schema: index.schema, name: index.table })?;
+    let table = &access.table(index.target)?;
+    let kind = index.kind;
+    let unique = kind != IndexKind::Ordinary;
+    let nulls_not_distinct = kind == IndexKind::UniqueNullsNotDistinct;
     let resolver = access.resolver()?;
-    if matches!(kind, crate::IndexKind::Exclusion(timing) if timing != catalog::ConstraintTiming::Immediate)
+    if matches!(kind, IndexKind::Exclusion(timing) if timing != catalog::ConstraintTiming::Immediate)
         && (table.is_partitioned() || index.method == IndexMethod::Gist)
     {
         return Err(sql_error::unsupported());
@@ -187,12 +228,10 @@ pub(crate) fn create(
     }
     let simple_type = match index.keys.as_slice() {
         [key]
-            if !index.unique
-                && !index.nulls_not_distinct
-                && index.include.is_empty()
+            if index.include.is_empty()
                 && key.class.is_none()
                 && !key.explicit_direction
-                && kind == crate::IndexKind::Ordinary =>
+                && kind == IndexKind::Ordinary =>
         {
             key.plain_name
                 .map(|name| column(name, key.expression))
@@ -224,10 +263,8 @@ pub(crate) fn create(
             };
             if key.descending
                 || key.nulls_first
-                || index.unique
+                || unique
                 || table.is_partitioned()
-                || matches!(kind, crate::IndexKind::Exclusion(_))
-                || index.nulls_not_distinct
             {
                 return Err(sql_error::unsupported());
             }
@@ -247,7 +284,7 @@ pub(crate) fn create(
             }
             return Err(sql_error::unsupported());
         }
-        IndexMethod::Gist if matches!(kind, crate::IndexKind::Exclusion(_)) && index.include.is_empty() => {
+        IndexMethod::Gist if matches!(kind, IndexKind::Exclusion(_)) && index.include.is_empty() => {
             use sql_types::postgres::{ExclusionOperator, ExclusionOps};
             let mut operators = Vec::new();
             for key in &index.keys {
@@ -273,7 +310,7 @@ pub(crate) fn create(
             return Err(sql_error::unsupported());
         }
     };
-    let exclusion = matches!(kind, crate::IndexKind::Exclusion(_));
+    let exclusion = matches!(kind, IndexKind::Exclusion(_));
     if exclusion && table.is_partitioned() && !matches!(method, catalog::IndexAccess::GistExclusion(_)) {
         return Err(sql_error::unsupported());
     }
@@ -303,20 +340,21 @@ pub(crate) fn create(
         generated = ddl.choose_index_name(name, &fields, exclusion)?;
         generated.as_bytes()
     };
-    let result = if method == catalog::IndexAccess::Btree
-        && index.include.is_empty()
-        && !index.nulls_not_distinct
-        && !exclusion
-        && !table.is_partitioned()
-        && (index.keys.is_empty()
-            || (index.predicate.is_none()
-                && index.keys.len() == 1
-                && options[0] == catalog::ColumnKey::default()
-                && index.keys[0].plain_name.is_some()
-                && table.codec().index_column(&index.column).is_ok()))
-    {
-        ddl.create_index(name, table.version(), table.codec(), index_name, &index.column, kind, index.concurrently)
-            .map(|_| None)
+    let simple_column = match index.keys.as_slice() {
+        [key] if method == catalog::IndexAccess::Btree
+            && index.include.is_empty()
+            && !nulls_not_distinct
+            && !exclusion
+            && !table.is_partitioned()
+            && index.predicate.is_none()
+            && options[0] == catalog::ColumnKey::default() =>
+        {
+            key.plain_name.and_then(|name| table.codec().index_column(name).ok())
+        }
+        _ => None,
+    };
+    let result = if let Some(column) = simple_column {
+        ddl.create_index(name, table.version(), table.codec(), index_name, column, kind, index.concurrently)
     } else {
         let mut parts = Vec::new();
 
@@ -370,8 +408,8 @@ pub(crate) fn create(
                 index_name,
                 method,
                 index.only,
-                index.unique,
-                index.nulls_not_distinct,
+                unique,
+                nulls_not_distinct,
                 parts,
                 predicate,
             )
@@ -389,8 +427,8 @@ pub(crate) fn create(
                 predicate: compiler.predicate(physical_predicate.as_deref())?,
                 tablet: table.leaf()?.base.tablet,
                 column,
-                unique: index.unique,
-                nulls_not_distinct: index.nulls_not_distinct,
+                unique,
+                nulls_not_distinct,
                 encoding: method.projected_encoding().unwrap_or(row_store::IndexEncoding::Tuple),
                 parts: compiler.parts(&parts)?,
             };
@@ -412,7 +450,7 @@ pub(crate) fn create(
     let conflict = |name, key| catalog::Error::IndexBuildConflict {
         name, key, schema: table.schema_name.to_string(), table: table.name.to_string(),
     };
-    if index.unique && ddl.storage.is_duplicate_key(&error) {
+    if unique && ddl.storage.is_duplicate_key(&error) {
         let constraint = String::from_utf8_lossy(index_name);
         if exclusion {
             return Err(sql_error::Diagnostic::error(

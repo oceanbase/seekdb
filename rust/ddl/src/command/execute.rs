@@ -138,8 +138,7 @@ impl<'sql> Command<'sql> {
             Comment(target, object, text) => {
                 let snapshot = ddl.storage.view()?;
                 let resolver = ddl.catalog.resolver(snapshot.as_ref()).with_search_path(ddl.path);
-                let name = table_name(target)?;
-                let relation = resolver.relation(name)?.ok_or_else(|| sql_error::missing_relation(name.table))?;
+                let relation = table::relation::require(resolver, target)?;
                 ddl.comment(relation.name(), object, text)?;
                 "COMMENT"
             }
@@ -210,46 +209,15 @@ impl<'sql> Command<'sql> {
                 "CLUSTER"
             }
             AttachIndex { parent, child, if_exists } => {
-                match ddl.lookup_name(parent) {
-                    Err(error)
-                        if if_exists && matches!(error.downcast_ref(), Some(catalog::Error::TableNotFound)) =>
-                    {
-                        missing_relation(notices, parent.name);
-                    }
-                    Err(error) if matches!(error.downcast_ref(), Some(catalog::Error::TableNotFound)) => {
-                        return Err(sql_error::missing_relation(&String::from_utf8_lossy(parent.name)));
-                    }
-                    result => {
-                        let parent = result?;
-                        let child = ddl.lookup_name(child).map_err(|error| {
-                            if matches!(error.downcast_ref(), Some(catalog::Error::TableNotFound)) {
-                                sql_error::missing_relation(&String::from_utf8_lossy(child.name))
-                            } else {
-                                error
-                            }
-                        })?;
-                        ddl.attach_index(parent, child)?;
-                    }
-                }
+                index::attach(ddl, parent, child, if_exists, notices)?;
                 "ALTER INDEX"
             }
             ReindexSchema(schema) => {
                 ddl.reindex_schema(schema)?;
                 "REINDEX"
             }
-            ReindexRelation { name: relation, table, concurrently } => {
-                let name = ddl.lookup_name(relation).map_err(|error| {
-                    if matches!(error.downcast_ref(), Some(catalog::Error::TableNotFound)) {
-                        sql_error::missing_relation(&String::from_utf8_lossy(relation.name))
-                    } else {
-                        error
-                    }
-                })?;
-                if table {
-                    ddl.reindex_table(name, concurrently)?;
-                } else {
-                    ddl.reindex(name, concurrently)?;
-                }
+            ReindexRelation { name, table, concurrently } => {
+                index::reindex(ddl, name, table, concurrently)?;
                 "REINDEX"
             }
             TruncateTable { tables, restart, cascade } => {
@@ -295,14 +263,7 @@ impl<'sql> Command<'sql> {
                 "DROP EXTENSION"
             }
             CreateIndex(index) => {
-                let kind = if index.nulls_not_distinct {
-                    crate::IndexKind::UniqueNullsNotDistinct
-                } else if index.unique {
-                    crate::IndexKind::Unique
-                } else {
-                    crate::IndexKind::Ordinary
-                };
-                let build = index::create(ddl, runtime, index, kind, notices)?;
+                let build = index::create(ddl, runtime, index, notices)?;
                 return Ok(Outcome::Index(build));
             }
             DropRelations(drop) => {

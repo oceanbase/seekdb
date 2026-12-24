@@ -48,7 +48,6 @@ mod view;
 pub use command::Command;
 use catalog::DropBehavior;
 use drop_relation::DropRelations;
-use index::storage::IndexKind;
 use partition::storage::{PartitionKey, PartitionOptions};
 use table::constraint::{CheckChange, GeneratedColumn, TableExpressions};
 use table::layout::{append_column, retype_column, AttributeChange, ColumnAddition, ExpressionUse, Alteration, AlterMode, LockedTable};
