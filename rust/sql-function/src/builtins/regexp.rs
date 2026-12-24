@@ -15,7 +15,7 @@
 //! PostgreSQL regular expression flags, constraints and capture iteration.
 use fancy_regex::{Expr, Regex, RegexBuilder};
 use regex_automata::nfa::thompson::{NFA, State};
-use std::ops::Range;
+use std::{ops::Range, rc::Rc};
 use sql_error::{Diagnostic, SqlState};
 
 fn invalid(reason: &str) -> Box<Diagnostic> {
@@ -336,7 +336,7 @@ fn translate(pattern: &str, options: Options, unicode: bool) -> Result<String, B
 
 pub(crate) enum Captures<'a> {
     Direct(fancy_regex::Captures<'a, str>),
-    Tagged(Vec<Option<usize>>),
+    Tagged(Rc<[Option<usize>]>),
 }
 
 impl Captures<'_> {
@@ -452,9 +452,9 @@ fn compare_iterations(nodes: &[Boundary], mut a: usize, mut b: usize) -> std::cm
     order
 }
 
-fn longest_match(plan: &Dissection, input: &str, start: usize) -> Result<Option<Captures<'static>>, Diagnostic> {
-    use std::{cmp::Ordering, rc::Rc};
-    type Tags = Rc<Vec<Option<usize>>>;
+fn longest_match(plan: &Dissection, input: &str, start: usize) -> Result<Option<Captures<'static>>, Box<Diagnostic>> {
+    use std::cmp::Ordering;
+    type Tags = Rc<[Option<usize>]>;
     let nfa = &plan.nfa;
     let better = |a: &Tags, b: &Tags, nodes: &[Boundary]| {
         for (i, (x, y)) in a.iter().zip(b.iter()).enumerate() {
@@ -474,14 +474,15 @@ fn longest_match(plan: &Dissection, input: &str, start: usize) -> Result<Option<
     };
 
     let slots = nfa.group_info().slot_len();
-    let mut active = vec![(nfa.start_anchored(), Rc::new(vec![None::<usize>; slots]))];
+    let initial: Tags = std::iter::repeat_n(None, slots).collect();
+    let mut active = vec![(nfa.start_anchored(), initial)];
     let mut next = Vec::new();
     // State IDs are dense. Use the input offset as a generation number
     // instead of rebuilding a hash table for each input byte.
     let states = nfa.states().len();
     let per_state = size_of::<Option<(usize, Tags)>>() + slots * size_of::<Option<usize>>();
     if states.saturating_mul(per_state) > crate::DEFAULT_MEMORY_BUDGET_BYTES {
-        return Err(*complexity());
+        return Err(complexity());
     }
     let mut nodes: Vec<Boundary> = Vec::new();
     let max_nodes = (crate::DEFAULT_MEMORY_BUDGET_BYTES - states * per_state) / size_of::<Boundary>();
@@ -498,7 +499,7 @@ fn longest_match(plan: &Dissection, input: &str, start: usize) -> Result<Option<
                 let tag = &mut Rc::make_mut(&mut tags)[i];
                 if i % 2 == 0 && plan.starts[i / 2] == Start::Iterated {
                     if nodes.len() >= max_nodes {
-                        return Err(*complexity());
+                        return Err(complexity());
                     }
                     let depth = tag.map_or(1, |id| nodes[id].depth + 1);
                     nodes.push(Boundary { at, parent: *tag, depth });
@@ -507,6 +508,14 @@ fn longest_match(plan: &Dissection, input: &str, start: usize) -> Result<Option<
                     *tag = Some(at);
                 }
                 active.push((*next, tags));
+                continue;
+            }
+            // A terminal state has no outgoing edges. Compare it once with
+            // the winning match without retaining a second set of tags.
+            if matches!(state, State::Match { .. }) {
+                if input.is_char_boundary(at) && best.as_ref().is_none_or(|old| better(&tags, old, &nodes)) {
+                    best = Some(tags);
+                }
                 continue;
             }
             let visit = &mut seen[id.as_usize()];
@@ -531,12 +540,6 @@ fn longest_match(plan: &Dissection, input: &str, start: usize) -> Result<Option<
                     active.push((*alt1, tags));
                     continue;
                 }
-                State::Match { .. } => {
-                    if input.is_char_boundary(at) && best.as_ref().is_none_or(|old| better(&tags, old, &nodes)) {
-                        best = Some(tags);
-                    }
-                    continue;
-                }
                 _ => continue,
             };
             if let Some(dest) = dest {
@@ -547,9 +550,9 @@ fn longest_match(plan: &Dissection, input: &str, start: usize) -> Result<Option<
         std::mem::swap(&mut active, &mut next);
     }
     Ok(best.map(|tags| {
-        let mut slots = Rc::unwrap_or_clone(tags);
+        let mut slots = tags;
         if !nodes.is_empty() {
-            for (slot, start) in slots.iter_mut().step_by(2).zip(&plan.starts) {
+            for (slot, start) in Rc::make_mut(&mut slots).iter_mut().step_by(2).zip(&plan.starts) {
                 if *start == Start::Iterated {
                     *slot = slot.map(|id| nodes[id].at);
                 }
@@ -659,20 +662,20 @@ impl Pattern {
         })
     }
 
-    pub(crate) fn is_match(&self, input: &str) -> Result<bool, Diagnostic> {
+    pub(crate) fn is_match(&self, input: &str) -> Result<bool, Box<Diagnostic>> {
         if self.candidate.is_some() {
             return Ok(self.captures(input, 0)?.is_some());
         }
-        self.expression.is_match(input).map_err(|_| *complexity())
+        self.expression.is_match(input).map_err(|_| complexity())
     }
 
     pub(crate) fn captures<'a>(
         &self,
         input: &'a str,
         start: usize,
-    ) -> Result<Option<Captures<'a>>, Diagnostic> {
+    ) -> Result<Option<Captures<'a>>, Box<Diagnostic>> {
         if let Some(plan) = &self.longest {
-            let Some(hit) = self.expression.find_from_pos(input, start).map_err(|_| *complexity())? else {
+            let Some(hit) = self.expression.find_from_pos(input, start).map_err(|_| complexity())? else {
                 return Ok(None);
             };
             return longest_match(plan, input, hit.start());
@@ -680,7 +683,7 @@ impl Pattern {
         let result = self
             .expression
             .captures_from_pos(input, start)
-            .map_err(|_| *complexity())?;
+            .map_err(|_| complexity())?;
         let Some(best) = result.as_ref().and_then(|c| c.get(0)) else {
             return Ok(None);
         };
@@ -707,7 +710,7 @@ impl Pattern {
         first: usize,
         occurrence: usize,
         mut consume: impl FnMut(Captures<'_>),
-    ) -> Result<(), Diagnostic> {
+    ) -> Result<(), Box<Diagnostic>> {
         // SQL positions count characters. Keep the complete string for
         // left anchors and lookbehind even with a non-default start.
         let Some(mut start) = input
@@ -765,7 +768,7 @@ pub fn regexp_matches(
                 .map(|i| group.get(i).map(|v| input[v].to_owned()))
                 .collect(),
         );
-    })?;
+    }).map_err(|e| *e)?;
     Ok(results)
 }
 
@@ -867,7 +870,7 @@ fn compile(source: &str, flags: &str, name: &str, collation: Option<sql_types::O
 pub(crate) fn regexp_like(call: &FunctionCall<'_>) -> Result<ScalarValue, FunctionError> {
     let pattern = compile(&call.text(1)?, &flags(call, 2)?, "regexp_like", call.input_collation()).map_err(FunctionError::Function)?;
     Ok(ScalarValue::boolean(
-        pattern.is_match(&call.text(0)?).map_err(report)?,
+        pattern.is_match(&call.text(0)?).map_err(FunctionError::Function)?,
     ))
 }
 
@@ -877,7 +880,7 @@ pub(crate) fn regexp_count(call: &FunctionCall<'_>) -> Result<ScalarValue, Funct
     let mut count = 0;
     pattern
         .visit(&call.text(0)?, start, 0, |_| count += 1)
-        .map_err(report)?;
+        .map_err(FunctionError::Function)?;
     Ok(ScalarValue::bigint(count))
 }
 
@@ -900,7 +903,7 @@ pub(crate) fn regexp_search(call: &FunctionCall<'_>) -> Result<ScalarValue, Func
         .visit(&input, start, occurrence, |c| {
             matched = c.get(group)
         })
-        .map_err(report)?;
+        .map_err(FunctionError::Function)?;
     match matched {
         Some(range) if position => {
             let byte = if end { range.end } else { range.start };
@@ -933,9 +936,9 @@ pub(crate) fn regexp_replace(call: &FunctionCall<'_>) -> Result<ScalarValue, Fun
     let input = call.value(0)?;
     if input.is_native_text() {
         let raw = input.as_bytes()?.ok_or(FunctionError::InvalidProgram)?;
-        return super::extended::replace_native_text(raw, &re, &call.text(2)?).map_err(report);
+        return super::extended::replace_native_text(raw, &re, &call.text(2)?).map_err(FunctionError::Function);
     }
-    let result = super::extended::replace_matches(&call.text(0)?, &re, &call.text(2)?, 1, usize::from(!re.global)).map_err(report)?;
+    let result = super::extended::replace_matches(&call.text(0)?, &re, &call.text(2)?, 1, usize::from(!re.global)).map_err(FunctionError::Function)?;
     call.text_result(&result)
 }
 
@@ -945,7 +948,7 @@ pub(crate) fn replace_at(call: &FunctionCall<'_>) -> Result<ScalarValue, Functio
     let re = Pattern::compile(&call.text(1)?, &flags(call, 5)?, call.input_collation()).map_err(FunctionError::Function)?;
     let result =
         super::extended::replace_matches(&call.text(0)?, &re, &call.text(2)?, start, occurrence)
-            .map_err(report)?;
+            .map_err(FunctionError::Function)?;
     call.text_result(&result)
 }
 
@@ -975,7 +978,7 @@ pub fn regexp_split(
         }
         parts.push(input[end..delimiter.start].to_owned());
         end = delimiter.end;
-    })?;
+    }).map_err(|e| *e)?;
     parts.push(input[end..].to_owned());
     Ok(parts)
 }
@@ -1082,7 +1085,7 @@ fn similar_extract(call: &FunctionCall<'_>) -> Result<ScalarValue, FunctionError
     let input = call.text(0)?;
     let found = re
         .captures(&input, 0)
-        .map_err(report)?
+        .map_err(FunctionError::Function)?
         .and_then(|c| c.get(usize::from(c.len() > 1)));
     found.map_or(Ok(ScalarValue::NULL), |m| call.text_result(&input[m]))
 }

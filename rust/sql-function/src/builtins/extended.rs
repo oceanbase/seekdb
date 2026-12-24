@@ -243,7 +243,7 @@ fn json_field(
 /// Literal dollar signs have no special meaning here.
 pub(super) fn replace_matches(
     input: &str, re: &super::regexp::Pattern, replacement: &str, start: usize, occurrence: usize,
-) -> Result<String, sql_error::Diagnostic> {
+) -> Result<String, Box<sql_error::Diagnostic>> {
     let mut result = String::new();
     let end = replace_into(input, re, replacement, start, occurrence, |part| match part {
         Piece::Source(begin, end) => result.push_str(&input[begin..end]),
@@ -258,7 +258,7 @@ pub(super) fn replace_matches(
 /// which does not round-trip through Unicode.
 pub(super) fn replace_native_text(
     raw: &[u8], re: &super::regexp::Pattern, replacement: &str,
-) -> Result<ScalarValue, sql_error::Diagnostic> {
+) -> Result<ScalarValue, Box<sql_error::Diagnostic>> {
     let mut source = raw;
     let mut text = String::new();
     let mut offsets = vec![0];
@@ -294,7 +294,7 @@ enum Piece {
 fn replace_into(
     input: &str, re: &super::regexp::Pattern, replacement: &str,
     start: usize, occurrence: usize, mut emit: impl FnMut(Piece),
-) -> Result<Option<usize>, sql_error::Diagnostic> {
+) -> Result<Option<usize>, Box<sql_error::Diagnostic>> {
     let mut last = None;
     re.visit(input, start, occurrence, |group| {
         let matched = group.get(0).unwrap();

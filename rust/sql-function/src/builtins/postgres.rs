@@ -197,7 +197,6 @@ pub(crate) fn regex(call: &FunctionCall<'_>) -> Result<ScalarValue, Error> {
     let pattern = call.text(1)?;
     let cache = &call.info.pattern;
     let compiled;
-    let error = |e| Error::Function(Box::new(e));
     let regex = if let Some(re) = cache.get().filter(|re| re.source == pattern) {
         re
     } else {
@@ -205,7 +204,7 @@ pub(crate) fn regex(call: &FunctionCall<'_>) -> Result<ScalarValue, Error> {
         cache.get_or_init(|| compiled.clone());
         &compiled
     };
-    Ok(ScalarValue::boolean(regex.is_match(&input).map_err(error)? != negate))
+    Ok(ScalarValue::boolean(regex.is_match(&input).map_err(Error::Function)? != negate))
 }
 
 pub(crate) fn array(call: &FunctionCall<'_>) -> Result<ScalarValue, Error> {
