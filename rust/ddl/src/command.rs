@@ -32,6 +32,8 @@ mod trigger;
 mod statistics;
 pub mod alter;
 pub mod alter_table;
+pub mod batch;
+pub mod rule;
 pub mod index;
 mod create;
 mod options;

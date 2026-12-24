@@ -14,7 +14,7 @@
 
 //! ALTER TYPE uses the same ordered column passes as ALTER TABLE. All edits
 //! in one statement yield a single replacement descriptor for dependent rows.
-use super::column_changes::bind_type;
+use ::ddl::command::batch::bind_type;
 use super::{Ddl, Notices, Session};
 use ::ddl::command::alter::AttributeAction;
 use crate::{ColumnChange, TableReference};

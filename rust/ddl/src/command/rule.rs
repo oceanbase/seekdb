@@ -16,7 +16,7 @@
 
 /// A VALUES action may produce several target rows for each NEW image.
 /// Resolve each target once and bind every row to the same leaf types.
-pub(super) fn insert_action(
+pub fn insert_action(
     resolver: catalog::Resolver<'_, '_>,
     dest: &catalog_types::Table,
     rule: &parser::ViewRuleSyntax<'_>,
@@ -85,9 +85,9 @@ fn assignment_target(
 
 /// An independent UPDATE has its own target namespace. OLD and NEW
 /// references instead need the row-correlated rule machinery.
-pub(super) fn update_action(
+pub fn update_action(
     resolver: catalog::Resolver<'_, '_>, dest: &catalog_types::Table, action: &parser::Node,
-    mut bind: impl FnMut(&parser::Node, ddl::ExpressionUse) -> error::Result<query::Expr>,
+    mut bind: impl FnMut(&parser::Node, crate::ExpressionUse) -> error::Result<query::Expr>,
 ) -> error::Result<catalog::RuleUpdate> {
     let update = action.as_update().ok_or_else(sql_error::unsupported)?;
     let mut seen = std::collections::HashMap::new();
@@ -99,10 +99,10 @@ pub(super) fn update_action(
             return Err(sql_error::syntax());
         }
         columns.push((id, path));
-        expressions.push(bind(value, ddl::ExpressionUse::Assignment(ty))?);
+        expressions.push(bind(value, crate::ExpressionUse::Assignment(ty))?);
     }
     if let Some(filter) = update.filter() {
-        expressions.push(bind(filter.as_node(), ddl::ExpressionUse::Filter)?);
+        expressions.push(bind(filter.as_node(), crate::ExpressionUse::Filter)?);
     }
     Ok(resolver.rule_update(dest.id, columns, expressions)?)
 }
