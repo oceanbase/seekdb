@@ -189,7 +189,7 @@ pub(in super::super) fn build<C: PlanCatalog>(
             .map(|p| bindings.predicate(p))
             .collect::<Result<_, _>>()?;
         let input = std::mem::replace(outer, Box::new(Node::OneRow));
-        **outer = Node::Filter { input, predicates: scalar::ExpressionGroup::predicates(predicates)};
+        **outer = Node::Filter { input, predicates: physical_plan::ExpressionGroup::predicates(predicates)};
     }
     if buffer_prefix {
         prefix = reverse(prefix, &columns, slots.last().ok_or(Unsupported)?.len());

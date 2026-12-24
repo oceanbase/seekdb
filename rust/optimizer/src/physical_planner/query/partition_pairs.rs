@@ -15,10 +15,10 @@
 //! Use a separate join for each aligned pair of range partitions.
 use super::{access, outer_node, product, LogicalPlan, PhysicalExprBuilder, PlanCatalog, ProjectionSpec};
 use physical_plan::{
-    Inner, InnerReuse, JoinCondition, JoinMethod, JoinOutput, PhysicalNode as Node, PhysicalPlan,
+    Inner, InnerReuse, JoinCondition, JoinMethod, JoinOutput, Operator as Node, PhysicalPlan,
 };
 use query::{ColumnRef, Expr, JoinKind, Predicate, RelationIndex};
-use scalar::InputSlot;
+use physical_plan::InputSlot;
 use sql_types::{ColumnDesc, RowLayout};
 
 pub(super) mod projected;
@@ -357,7 +357,7 @@ impl Path {
             } else {
                 Node::Filter {
                     input: Box::new(node),
-                    predicates: scalar::ExpressionGroup::predicates(predicates[i].clone()),
+                    predicates: physical_plan::ExpressionGroup::predicates(predicates[i].clone()),
                 }
             }
         };

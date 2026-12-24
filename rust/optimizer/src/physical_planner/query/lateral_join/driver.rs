@@ -266,7 +266,7 @@ impl Request {
         let child = std::mem::replace(input, Box::new(Node::OneRow));
         **input = Node::Filter {
             input: child,
-            predicates: scalar::ExpressionGroup::predicates(checks),
+            predicates: physical_plan::ExpressionGroup::predicates(checks),
         };
         local.parent_width = 0;
         let bound = project(

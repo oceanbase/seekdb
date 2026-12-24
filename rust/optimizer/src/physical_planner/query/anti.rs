@@ -127,7 +127,7 @@ pub(super) fn restrict_right<C: super::PlanCatalog>(
     parameters: &mut std::collections::BTreeMap<usize, sql_types::SqlType>,
 ) -> Result<(Input<C::Table, C::Index>, bool), C::Error> {
     use physical_plan::{
-        InnerReuse, JoinCondition, JoinOutput, PhysicalNode as Node, PhysicalPlan,
+        InnerReuse, JoinCondition, JoinOutput, Operator as Node, PhysicalPlan,
     };
     use crate::{LogicalPlan, ScalarProbe, Unsupported};
     let [Predicate::Not(Expr::Call {
@@ -203,7 +203,7 @@ pub(super) fn restrict_right<C: super::PlanCatalog>(
                 on_probes: Vec::new(),
                 lateral: false,
                 parent_width: 0,
-                predicates: scalar::ExpressionGroup::predicates(vec![comparison]),
+                predicates: physical_plan::ExpressionGroup::predicates(vec![comparison]),
                 output: JoinOutput::Anti,
                 left_nulls: None,
             },
@@ -224,8 +224,8 @@ pub(super) fn restrict_right<C: super::PlanCatalog>(
     Ok((input, true))
 }
 
-fn coalesced(expr: &scalar::PhysicalExpr) -> bool {
-    use scalar::PhysicalExprKind as Kind;
+fn coalesced(expr: &physical_plan::PhysicalExpr) -> bool {
+    use physical_plan::PhysicalExprKind as Kind;
     let Kind::FirstNonNull { inputs, .. } = expr.kind() else {
         return false;
     };
@@ -243,9 +243,9 @@ fn coalesced(expr: &scalar::PhysicalExpr) -> bool {
 /// use for the ordering of a single grouping column.
 fn grouped_key<C: super::PlanCatalog>(
     catalog: &C,
-    root: &mut physical_plan::PhysicalNode<C::Table, C::Index>,
+    root: &mut physical_plan::Operator<C::Table, C::Index>,
 ) -> Result<bool, C::Error> {
-    use physical_plan::{AggregateExpr, PhysicalNode as Node, Projection, ProjectionItem};
+    use physical_plan::{AggregateExpr, Operator as Node, Projection, ProjectionItem};
     let Node::Aggregate {
         hashed,
         input,
@@ -302,14 +302,14 @@ pub(super) fn projected<C: super::PlanCatalog>(
     catalog: &C,
     columns: &[Column],
     slots: &[Vec<u64>],
-    outer: &mut physical_plan::PhysicalNode<C::Table, C::Index>,
+    outer: &mut physical_plan::Operator<C::Table, C::Index>,
     inner: &mut Input<C::Table, C::Index>,
     test: &SubqueryTest,
     bindings: &mut super::PhysicalExprBuilder<'_>,
     merge: bool,
-) -> Result<Option<(JoinMethod, std::sync::Arc<scalar::PhysicalExpr>)>, C::Error> {
-    use physical_plan::{PhysicalNode as Node, Projection, ProjectionItem};
-    use scalar::{PhysicalExpr, PhysicalExprKind as Kind};
+) -> Result<Option<(JoinMethod, std::sync::Arc<physical_plan::PhysicalExpr>)>, C::Error> {
+    use physical_plan::{Operator as Node, Projection, ProjectionItem};
+    use physical_plan::{PhysicalExpr, PhysicalExprKind as Kind};
     let SubqueryTest::Quantified {
         left,
         operator,

@@ -16,7 +16,7 @@
 //! filters run at their own scans and the smaller product can be reused.
 use super::{input, LogicalPlan, PhysicalExprBuilder, PlanCatalog, ProjectionSpec, Unsupported};
 use physical_plan::{
-    Inner, InnerReuse, JoinCondition, JoinMethod, JoinOutput, PhysicalNode, PhysicalPlan,
+    Inner, InnerReuse, JoinCondition, JoinMethod, JoinOutput, Operator, PhysicalPlan,
     Projection, ProjectionItem,
 };
 use query::{ColumnRef, Expr, Function, JoinKind, Predicate};
@@ -145,7 +145,7 @@ pub(super) fn build<C: PlanCatalog>(
     spec: &mut ProjectionSpec<'_>,
     catalog: &mut C,
     parameters: &mut BTreeMap<usize, SqlType>,
-) -> Result<(PhysicalNode<C::Table, C::Index>, usize), C::Error> {
+) -> Result<(Operator<C::Table, C::Index>, usize), C::Error> {
     let mut scans = Vec::new();
     while let LogicalPlan::Join { left, right, .. } = node {
         scans.push(*right);
@@ -168,13 +168,13 @@ pub(super) fn build<C: PlanCatalog>(
             return Err(Unsupported.into());
         };
         let PhysicalPlan { mut root, output } = *plan;
-        let PhysicalNode::FunctionScan { .. } = &root else {
+        let Operator::FunctionScan { .. } = &root else {
             return Err(Unsupported.into());
         };
         if !predicates.is_empty() {
-            root = PhysicalNode::Filter {
+            root = Operator::Filter {
                 input: Box::new(root),
-                predicates: scalar::ExpressionGroup::predicates(predicates),
+                predicates: physical_plan::ExpressionGroup::predicates(predicates),
             };
         }
         inputs.push((rows, pos, PhysicalPlan { root, output }));
@@ -213,7 +213,7 @@ pub(super) fn build<C: PlanCatalog>(
                 .cloned()
                 .collect(),
         );
-        let root = PhysicalNode::Join {
+        let root = Operator::Join {
             outer: Box::new(outer.root),
             inner: Inner::Query(Box::new(inner)),
             method: JoinMethod::NestedLoop { probe: None },
@@ -234,13 +234,13 @@ pub(super) fn build<C: PlanCatalog>(
         plan = PhysicalPlan { root, output };
     }
     // Restore the original range slots for expressions above the join.
-    let mut items = vec![scalar::InputSlot(0); width];
+    let mut items = vec![physical_plan::InputSlot(0); width];
     for (slot, pos) in order.into_iter().enumerate() {
-        items[pos] = scalar::InputSlot(slot);
+        items[pos] = physical_plan::InputSlot(slot);
     }
     let expressions = Projection::from_items(items.into_iter().map(ProjectionItem::Forward).collect(), 0);
     Ok((
-        PhysicalNode::Projection {
+        Operator::Projection {
             input: Box::new(plan.root),
             expressions,
         },
@@ -266,8 +266,8 @@ pub(super) fn smaller_left<C: PlanCatalog>(
 
 /// Buffer the smaller scan for an unparameterized product, including
 /// the first pair of a longer join. Restore SQL slots before testing ON.
-pub(super) fn buffer_left<T,I>(root:PhysicalNode<T,I>, lhs:usize, rhs:usize) -> PhysicalNode<T,I> {
-    use physical_plan::{PhysicalNode as Node, ScanAccess, PrimaryScan, PrimaryKeySelection};
+pub(super) fn buffer_left<T,I>(root:Operator<T,I>, lhs:usize, rhs:usize) -> Operator<T,I> {
+    use physical_plan::{Operator as Node, ScanAccess, PrimaryScan, PrimaryKeySelection};
     let Node::Join {outer, inner:Inner::Table(right), method:JoinMethod::NestedLoop{probe:None}, mut condition} = root
         else {return root};
     let Node::Scan{table:left,access:ScanAccess::Table(PrimaryScan::Serial(PrimaryKeySelection::Full))} = *outer else {
@@ -280,7 +280,7 @@ pub(super) fn buffer_left<T,I>(root:PhysicalNode<T,I>, lhs:usize, rhs:usize) -> 
         method:JoinMethod::NestedLoop{probe:None},condition,
     };
     let items = (rhs..rhs+lhs).chain(0..rhs)
-        .map(|slot| ProjectionItem::Forward(scalar::InputSlot(slot))).collect();
+        .map(|slot| ProjectionItem::Forward(physical_plan::InputSlot(slot))).collect();
     let projection=Node::Projection{input:Box::new(join),expressions:Projection::from_items(items, 0)};
     if predicates.is_empty() {projection} else {Node::Filter{input:Box::new(projection), predicates}}
 }
@@ -361,7 +361,7 @@ pub(super) fn build_reversed<C: PlanCatalog>(
     quals: Option<&super::LoopQuals>,
 ) -> Result<
     (
-        PhysicalNode<C::Table, C::Index>,
+        Operator<C::Table, C::Index>,
         Vec<Vec<u64>>,
         Vec<super::ColumnOrigin>,
     ),
@@ -386,7 +386,7 @@ pub(super) fn build_reversed<C: PlanCatalog>(
         let mut bindings = PhysicalExprBuilder::join(vec![&[], &right.slots]);
         let predicates = spec.filter.drain(..).map(|p| bindings.predicate(&p)).collect::<Result<_, _>>()?;
         parameters.extend(bindings.parameter_types());
-        outer = PhysicalNode::Filter { input: Box::new(outer), predicates: scalar::ExpressionGroup::predicates(predicates)};
+        outer = Operator::Filter { input: Box::new(outer), predicates: physical_plan::ExpressionGroup::predicates(predicates)};
     }
     let outer_width = right.slots.len();
     let width = outer_width + left.slots.len();
@@ -409,7 +409,7 @@ pub(super) fn build_reversed<C: PlanCatalog>(
         });
     }
     parameters.extend(bindings.parameter_types());
-    let join = PhysicalNode::Join {
+    let join = Operator::Join {
         outer: Box::new(outer),
         inner: left.source,
         method: JoinMethod::NestedLoop { probe: None },
@@ -422,7 +422,7 @@ pub(super) fn build_reversed<C: PlanCatalog>(
                 InnerReuse::Filtered { outer_width }
             },
             on_probes: Vec::new(),
-            predicates: scalar::ExpressionGroup::predicates(predicates),
+            predicates: physical_plan::ExpressionGroup::predicates(predicates),
             output: JoinOutput::Matches,
             left_nulls: None,
             lateral: false,
@@ -431,9 +431,9 @@ pub(super) fn build_reversed<C: PlanCatalog>(
     };
     let items = (outer_width..width)
         .chain(0..outer_width)
-        .map(|slot| ProjectionItem::Forward(scalar::InputSlot(slot)))
+        .map(|slot| ProjectionItem::Forward(physical_plan::InputSlot(slot)))
         .collect();
-    let root = PhysicalNode::Projection {
+    let root = Operator::Projection {
         input: Box::new(join),
         expressions: Projection::from_items(items, 0),
     };
@@ -461,11 +461,11 @@ pub(super) fn single_pass<C: PlanCatalog>(
 
 /// Buffer a repeatedly scanned, independent side of a Cartesian product.
 /// The executor can fall back to rescanning if the buffer would exceed its budget.
-pub(super) fn reuse_cross_input<T,I>(mut node: &mut PhysicalNode<T,I>) {
-    while let PhysicalNode::Projection {input,..} = node {
+pub(super) fn reuse_cross_input<T,I>(mut node: &mut Operator<T,I>) {
+    while let Operator::Projection {input,..} = node {
         node = input;
     }
-    if let PhysicalNode::Join {
+    if let Operator::Join {
         inner: Inner::Table(_), method: JoinMethod::NestedLoop { probe: None }, condition, ..
     } = node {
         if !condition.lateral && condition.predicates.is_empty() && condition.on_probes.is_empty()
@@ -476,25 +476,25 @@ pub(super) fn reuse_cross_input<T,I>(mut node: &mut PhysicalNode<T,I>) {
     }
 }
 
-pub(super) fn startup(filters: &[Predicate]) -> Option<std::sync::Arc<scalar::PhysicalExpr>> {
+pub(super) fn startup(filters: &[Predicate]) -> Option<std::sync::Arc<physical_plan::PhysicalExpr>> {
     let [p] = filters else { return None };
     if p.any_child(|e| e.depends_on_row() || e.references_outer() || e.uses_parameter()) {
         return None;
     }
     let expr = PhysicalExprBuilder::join(vec![]).predicate(p).ok()?;
-    scalar::startup_test(&expr).then_some(expr)
+    physical_plan::expression::startup_test(&expr).then_some(expr)
 }
 
 // Evaluate the gate before opening either input. Drive the product from
 // the preserved table, replay the optional side and restore SQL order.
 pub(super) fn gate_right<T, I>(
-    root: PhysicalNode<T, I>,
+    root: Operator<T, I>,
     columns: &mut Vec<sql_types::ColumnDesc>,
     right_width: usize,
-    test: std::sync::Arc<scalar::PhysicalExpr>,
+    test: std::sync::Arc<physical_plan::PhysicalExpr>,
     filters: &mut Vec<Predicate>,
-) -> PhysicalNode<T, I> {
-    use physical_plan::PhysicalNode as Node;
+) -> Operator<T, I> {
+    use physical_plan::Operator as Node;
     let Node::Join {
         outer,
         inner: Inner::Table(table),
@@ -521,11 +521,11 @@ pub(super) fn gate_right<T, I>(
     filters.clear();
     let input = Node::Filter {
         input: Box::new(join),
-        predicates: scalar::ExpressionGroup::predicates(vec![test]),
+        predicates: physical_plan::ExpressionGroup::predicates(vec![test]),
     };
     let items = (right_width..right_width + width)
         .chain(0..right_width)
-        .map(|i| ProjectionItem::Forward(scalar::InputSlot(i)))
+        .map(|i| ProjectionItem::Forward(physical_plan::InputSlot(i)))
         .collect();
     Node::Projection {
         input: Box::new(input),
@@ -537,9 +537,9 @@ pub(super) fn gate_right<T, I>(
 /// constants is fixed for one invocation of the correlated subplan.
 /// The join condition sees a prefixed row, the startup filter sees only
 /// EvalContext::outer, so convert those offsets explicitly.
-pub(super) fn gate_parameter<T, I>(mut node: PhysicalNode<T, I>) -> PhysicalNode<T, I> {
-    use scalar::{PhysicalExpr, PhysicalExprKind as Kind};
-    let PhysicalNode::Join {
+pub(super) fn gate_parameter<T, I>(mut node: Operator<T, I>) -> Operator<T, I> {
+    use physical_plan::{PhysicalExpr, PhysicalExprKind as Kind};
+    let Operator::Join {
         outer,
         inner,
         condition,
@@ -559,7 +559,7 @@ pub(super) fn gate_parameter<T, I>(mut node: PhysicalNode<T, I>) -> PhysicalNode
     if matches!(condition.output, JoinOutput::PreserveLeft { .. }) {
         if gated(inner)
             || matches!((&**outer, &*inner),
-            (PhysicalNode::Join{inner:first,..},Inner::Table(_)) if gated(first))
+            (Operator::Join{inner:first,..},Inner::Table(_)) if gated(first))
         {
             condition.reuse = InnerReuse::Materialize;
         }
@@ -586,28 +586,28 @@ pub(super) fn gate_parameter<T, I>(mut node: PhysicalNode<T, I>) -> PhysicalNode
     let Ok(test) = PhysicalExpr::try_new(kind, test.result_type().clone()) else {
         return node;
     };
-    if !parent || !scalar::startup_test(&test) {
+    if !parent || !physical_plan::expression::startup_test(&test) {
         return node;
     }
     condition.predicates = Default::default();
     condition.reuse = InnerReuse::Materialize;
-    PhysicalNode::Filter {
+    Operator::Filter {
         input: Box::new(node),
-        predicates: scalar::ExpressionGroup::predicates(vec![test]),
+        predicates: physical_plan::ExpressionGroup::predicates(vec![test]),
     }
 }
 
 fn gated<T, I>(source: &Inner<T, I>) -> bool {
     matches!(source,Inner::Query(q)
-        if matches!(&q.root,PhysicalNode::Filter{input,predicates}
-            if matches!(**input,PhysicalNode::Join{..}) && predicates.len()==1
-                && scalar::startup_test(&predicates[0])))
+        if matches!(&q.root,Operator::Filter{input,predicates}
+            if matches!(**input,Operator::Join{..}) && predicates.len()==1
+                && physical_plan::expression::startup_test(&predicates[0])))
 }
 
 // EXISTS can stop on the first preserved tuple. Avoid building the
 // entire last hash table before seeing whether the parent gate opens.
-pub(super) fn first_match<T, I>(root: &mut PhysicalNode<T, I>) {
-    let PhysicalNode::Join {
+pub(super) fn first_match<T, I>(root: &mut Operator<T, I>) {
+    let Operator::Join {
         outer,
         inner: Inner::Table(_),
         condition,
@@ -622,7 +622,7 @@ pub(super) fn first_match<T, I>(root: &mut PhysicalNode<T, I>) {
         && condition.left_nulls.is_none()
         && !condition.lateral
         && matches!(condition.output, JoinOutput::PreserveLeft { .. })
-        && matches!(&**outer,PhysicalNode::Join{inner,..} if gated(inner))
+        && matches!(&**outer,Operator::Join{inner,..} if gated(inner))
     {
         *method = JoinMethod::NestedLoop { probe: None };
         condition.reuse = InnerReuse::Materialize;
@@ -634,8 +634,8 @@ pub(super) fn first_match<T, I>(root: &mut PhysicalNode<T, I>) {
 pub(super) fn filter_buffer<T, I>(
     inner: &mut Inner<T, I>,
     prefix: usize,
-    predicates: Vec<std::sync::Arc<scalar::PhysicalExpr>>,
-) -> Vec<std::sync::Arc<scalar::PhysicalExpr>> {
+    predicates: Vec<std::sync::Arc<physical_plan::PhysicalExpr>>,
+) -> Vec<std::sync::Arc<physical_plan::PhysicalExpr>> {
     let Inner::Query(plan) = inner else {
         return predicates;
     };
@@ -646,10 +646,10 @@ pub(super) fn filter_buffer<T, I>(
     else {
         return predicates;
     };
-    let input = std::mem::replace(&mut plan.root, PhysicalNode::OneRow);
-    plan.root = PhysicalNode::Filter {
+    let input = std::mem::replace(&mut plan.root, Operator::OneRow);
+    plan.root = Operator::Filter {
         input: Box::new(input),
-        predicates: scalar::ExpressionGroup::predicates(local),
+        predicates: physical_plan::ExpressionGroup::predicates(local),
     };
     vec![]
 }
@@ -670,9 +670,9 @@ pub(super) fn filtered_scan<C: PlanCatalog>(
         .map(|p| bindings.predicate(p))
         .collect::<Result<_, _>>()?;
     params.extend(bindings.parameter_types());
-    let root = PhysicalNode::Filter {
+    let root = Operator::Filter {
         input: Box::new(super::outer_node(input.source)),
-        predicates: scalar::ExpressionGroup::predicates(predicates),
+        predicates: physical_plan::ExpressionGroup::predicates(predicates),
     };
     let source = Inner::Query(Box::new(PhysicalPlan {
         root,
@@ -687,19 +687,19 @@ pub(super) fn lateral_row<T, I>(inner: &Inner<T, I>, width: usize) -> Option<Pro
     let Inner::Query(plan) = inner else {
         return None;
     };
-    let PhysicalNode::Projection {
+    let Operator::Projection {
         input,
         expressions: Projection::Expressions { items, memo_slots, .. },
     } = &plan.root
     else {
         return None;
     };
-    if !matches!(input.as_ref(),PhysicalNode::BindOuter{input} if matches!(input.as_ref(),PhysicalNode::OneRow))
+    if !matches!(input.as_ref(),Operator::BindOuter{input} if matches!(input.as_ref(),Operator::OneRow))
     {
         return None;
     }
     let fields = (0..width)
-        .map(|i| ProjectionItem::Forward(scalar::InputSlot(i)))
+        .map(|i| ProjectionItem::Forward(physical_plan::InputSlot(i)))
         .chain(items.iter().cloned())
         .collect();
     Some(Projection::from_items(fields, *memo_slots))

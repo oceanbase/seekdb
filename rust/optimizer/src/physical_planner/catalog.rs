@@ -18,9 +18,9 @@
 use super::builder::PlanBuildError;
 use crate::Unsupported;
 use catalog_types::FulltextIndex;
-use physical_plan::{Inner, PhysicalNode};
+use physical_plan::{Inner, Operator};
 use query::{RelationIndex, RelationRef};
-use scalar::InputSlot;
+use physical_plan::InputSlot;
 
 #[derive(Clone, Default)]
 pub struct ColumnOrigin {
@@ -154,7 +154,7 @@ pub trait PlanCatalog {
         key: super::CatalogKey,
         slots: &[usize],
     ) -> Result<Option<Self::Index>, Self::Error>;
-    fn debug_worker(&self, root: &PhysicalNode<Self::Table, Self::Index>) -> bool;
+    fn debug_worker(&self, root: &Operator<Self::Table, Self::Index>) -> bool;
 
     fn retain_probe_layouts(&self) -> bool {
         false
@@ -165,7 +165,7 @@ pub trait PlanCatalog {
 
     fn observe_work_table(
         &mut self,
-        _key: &std::sync::Arc<scalar::PhysicalExpr>,
+        _key: &std::sync::Arc<physical_plan::PhysicalExpr>,
         _work: &crate::WorkTable<'_>,
         _columns: &[query::TargetEntry<'_>],
     ) {
@@ -173,7 +173,7 @@ pub trait PlanCatalog {
 
     fn observe_function(
         &mut self,
-        _function: &std::sync::Arc<scalar::PhysicalExpr>,
+        _function: &std::sync::Arc<physical_plan::PhysicalExpr>,
         _argument: &query::Expr,
         _alias: &[u8],
         _columns: &[Vec<u8>],
@@ -182,8 +182,8 @@ pub trait PlanCatalog {
 
     fn rebind_function(
         &mut self,
-        _old: &std::sync::Arc<scalar::PhysicalExpr>,
-        _new: &std::sync::Arc<scalar::PhysicalExpr>,
+        _old: &std::sync::Arc<physical_plan::PhysicalExpr>,
+        _new: &std::sync::Arc<physical_plan::PhysicalExpr>,
     ) {
     }
 
@@ -193,8 +193,8 @@ pub trait PlanCatalog {
     /// A false gate can replace an entire physical join, leaving only its layout.
     fn observe_empty_join(
         &mut self,
-        _gate: &std::sync::Arc<scalar::PhysicalExpr>,
-        _input: &PhysicalNode<Self::Table, Self::Index>,
+        _gate: &std::sync::Arc<physical_plan::PhysicalExpr>,
+        _input: &Operator<Self::Table, Self::Index>,
         _lateral: Option<&physical_plan::Projection>,
     ) {
     }

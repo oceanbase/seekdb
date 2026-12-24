@@ -685,7 +685,7 @@ impl<T> CompiledWrite<T> {
     pub(crate) fn statement_rows<'w, 'a>(
         &'w self,
         writer: &'w mut crate::rows::Writer<'a>,
-        eval: scalar::EvalContext<'w>,
+        eval: executor::expression::EvalContext<'w>,
         control: executor::ExecContext<'w>,
     ) -> crate::rows::write::StatementRows<'w, 'a> {
         let mut rows = writer.statement(&self.checks, eval);
@@ -712,7 +712,7 @@ impl<T> CompiledWrite<T> {
     pub(crate) fn execute_joined(
         &self, writer: &mut crate::rows::Writer<'_>, storage: &catalog::Relation,
         parameters: &[values::ScalarValue], source_width: usize,
-        eval: scalar::EvalContext<'_>, control: executor::ExecContext<'_>,
+        eval: executor::expression::EvalContext<'_>, control: executor::ExecContext<'_>,
     ) -> error::Result<(u64, u64)> {
         let (leaf, parameters) = if storage.is_partitioned() && !matches!(self.kind, WriteKind::Insert) {
             let (oid, fields) = split_routed_input(parameters)?;
@@ -742,14 +742,14 @@ impl<T> CompiledWrite<T> {
 
     pub fn execute(
         &self, writer: &mut crate::rows::Writer<'_>, storage: &catalog::Relation, parameters: &[values::ScalarValue],
-        eval: scalar::EvalContext<'_>, control: executor::ExecContext<'_>,
+        eval: executor::expression::EvalContext<'_>, control: executor::ExecContext<'_>,
     ) -> error::Result<(u64, u64)> {
         self.execute_batch(writer, storage, parameters, eval, control, executor::WriteBatch::All)
     }
 
     pub(crate) fn execute_batch(
         &self, writer: &mut crate::rows::Writer<'_>, storage: &catalog::Relation, parameters: &[values::ScalarValue],
-        eval: scalar::EvalContext<'_>, control: executor::ExecContext<'_>, batch: executor::WriteBatch<'_>,
+        eval: executor::expression::EvalContext<'_>, control: executor::ExecContext<'_>, batch: executor::WriteBatch<'_>,
     ) -> error::Result<(u64, u64)> {
         let mut rows = self.statement_rows(writer, eval, control);
         executor::WriteState {
@@ -762,7 +762,7 @@ impl<T> CompiledWrite<T> {
 /// family or partition tree carry the source OID after all user inputs.
 pub(crate) fn split_routed_input(row: &[values::ScalarValue]) -> error::Result<(catalog::Oid, &[values::ScalarValue])> {
     let (oid, fields) = row.split_last().ok_or_else(sql_error::invalid_row)?;
-    let id = oid.as_i64().map_err(scalar::Error::from)?.ok_or_else(sql_error::invalid_row)?;
+    let id = oid.as_i64().map_err(executor::expression::Error::from)?.ok_or_else(sql_error::invalid_row)?;
     Ok((catalog::Oid(id.try_into().map_err(|_| sql_error::invalid_row())?), fields))
 }
 

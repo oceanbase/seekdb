@@ -41,7 +41,7 @@ macro_rules! implement_types {
     ($provider:ty) => {
         impl Types for $provider {
             fn input(&self, text: String, ty: Oid, typmod: i32) -> error::Result<ScalarValue> {
-                Ok(scalar::postgres_input(text, ty, typmod)?)
+                Ok(executor::expression::postgres_input(text, ty, typmod)?)
             }
             fn output(&self, value: &ScalarValue, ty: Oid) -> error::Result<String> {
                 if matches!(
@@ -49,22 +49,22 @@ macro_rules! implement_types {
                     Oid::REGCLASS | Oid::REGTYPE | Oid::REGROLE | Oid::REGNAMESPACE
                         | Oid::REGPROC | Oid::REGPROCEDURE | Oid::REGOPERATOR
                 ) {
-                    if let Some(id) = value.as_i64().map_err(scalar::Error::from)? {
+                    if let Some(id) = value.as_i64().map_err(executor::expression::Error::from)? {
                         let oid = Oid(id.try_into().map_err(|_| sql_error::invalid_row())?);
                         return self.lookup(|r| Ok(r.object_name(ty, oid)?));
                     }
                 }
-                Ok(scalar::postgres_text(value, ty)?)
+                Ok(executor::expression::postgres_text(value, ty)?)
             }
             fn diagnostic_value(&self, value: &ScalarValue, ty: Oid) -> error::Result<String> {
-                Ok(scalar::diagnostic_value(value, ty)?)
+                Ok(executor::expression::diagnostic_value(value, ty)?)
             }
             fn record(
                 &self,
                 values: Vec<ScalarValue>,
                 types: &[SqlType],
             ) -> error::Result<ScalarValue> {
-                Ok(scalar::record::construct(values, types)?)
+                Ok(executor::expression::record::construct(values, types)?)
             }
         }
         impl sql_spi::TypeCatalog for $provider {

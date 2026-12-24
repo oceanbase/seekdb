@@ -173,7 +173,7 @@ impl Session {
             if ty.oid() == Oid::OID && !arg.is_null() {
                 let value = arg
                     .as_i64()
-                    .map_err(scalar::Error::from)?
+                    .map_err(executor::expression::Error::from)?
                     .ok_or_else(sql_error::invalid_row)?;
                 ids.push(Oid(value as u32));
             }

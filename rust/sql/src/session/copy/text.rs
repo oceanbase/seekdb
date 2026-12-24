@@ -25,7 +25,7 @@ pub(super) fn read_rows(
     source: &mut impl BufRead,
     session: &Session,
     progress: &super::CopyActivity,
-    eval: scalar::EvalContext<'_>,
+    eval: executor::expression::EvalContext<'_>,
     mut insert: impl FnMut(&[ScalarValue], &[usize]) -> error::Result<()>,
 ) -> error::Result<u64> {
     let resolver = access.resolver()?;
@@ -78,7 +78,7 @@ pub(super) fn read_rows(
                         report.context = Some(format!("COPY {}, line {number}", copy.table.target().name()));
                         error::Error::from(*report)
                     }
-                    other => error::Error::from(scalar::Error::from(other)),
+                    other => error::Error::from(executor::expression::Error::from(other)),
                 }
             })?;
             line = decoded.into_bytes();
@@ -199,9 +199,9 @@ fn input_description(raw: Option<&[u8]>) -> String {
     raw.map_or_else(|| "null input".into(), |v| format!(r#""{}""#, String::from_utf8_lossy(v)))
 }
 
-pub(super) fn check_input(field: &super::Field, value: &ScalarValue, eval: scalar::EvalContext<'_>) -> error::Result<()> {
+pub(super) fn check_input(field: &super::Field, value: &ScalarValue, eval: executor::expression::EvalContext<'_>) -> error::Result<()> {
     let calls = |function, args: &[ScalarValue]| {
-        Ok(eval.functions.services.call(function, args).map_err(scalar::Error::from)?)
+        Ok(eval.functions.services.call(function, args).map_err(executor::expression::Error::from)?)
     };
     for check in &field.checks {
         if let Err(err) = check.verify_with_calls("", std::slice::from_ref(value), None, &calls) {
@@ -224,11 +224,11 @@ pub(super) fn input_value(
     let base = field.logical.base_type();
     if base.is_named_enum() {
         let member = binding::catalog::enum_input(resolver, base, &text)?;
-        return Ok(ScalarValue::named_enum(base, member).map_err(scalar::Error::from)?);
+        return Ok(ScalarValue::named_enum(base, member).map_err(executor::expression::Error::from)?);
     }
     let ty = field.ty.display_name();
-    scalar::postgres_input(text.clone(), field.ty, base.typmod()).map_err(|error| match error {
-        scalar::Error::Function(report) => error::Error::from(*report),
+    executor::expression::postgres_input(text.clone(), field.ty, base.typmod()).map_err(|error| match error {
+        executor::expression::Error::Function(report) => error::Error::from(*report),
         _ => Diagnostic::error(SqlState::INVALID_TEXT_REPRESENTATION,
             format!(r#"invalid input syntax for type {ty}: "{text}""#)).into(),
     })
@@ -238,7 +238,7 @@ fn parse(
     copy: &TableCopy,
     resolver: catalog::Resolver<'_, '_>,
     io: &impl Fn(&catalog::TypeIo, &[u8]) -> error::Result<Vec<u8>>,
-    eval: scalar::EvalContext<'_>,
+    eval: executor::expression::EvalContext<'_>,
     line: &[u8],
     values: &mut Vec<ScalarValue>,
     markers: &mut Vec<usize>,
@@ -415,18 +415,18 @@ pub(super) fn write_row(
             continue;
         }
         let text = if let Some(routine) = &field.io {
-            let bytes = value.as_bytes().map_err(scalar::Error::from)?.ok_or_else(sql_error::invalid_row)?;
+            let bytes = value.as_bytes().map_err(executor::expression::Error::from)?.ok_or_else(sql_error::invalid_row)?;
             String::from_utf8(io(routine, bytes)?).map_err(|_| sql_error::invalid_row())?
         } else if field.ty == Oid::BYTEA {
-            let bytes = value.as_bytes().map_err(scalar::Error::from)?.ok_or_else(sql_error::invalid_row)?;
+            let bytes = value.as_bytes().map_err(executor::expression::Error::from)?.ok_or_else(sql_error::invalid_row)?;
             sql_function::bytea_output(bytes, options.bytea_escape)
         } else if field.ty == Oid::BOOL {
-            if value.as_i64().map_err(scalar::Error::from)? == Some(0) { "f".into() } else { "t".into() }
+            if value.as_i64().map_err(executor::expression::Error::from)? == Some(0) { "f".into() } else { "t".into() }
         } else if field.logical.base_type().is_named_enum() {
             value.view(field.logical.base_type()).and_then(|v| v.named_enum_label())
-                .map_err(scalar::Error::from)?.to_owned()
+                .map_err(executor::expression::Error::from)?.to_owned()
         } else {
-            scalar::postgres_text(value, field.ty)?
+            executor::expression::postgres_text(value, field.ty)?
         };
         let force = field.force_quote || (fields.len() == 1 && text == r"\.");
         write_value(options, text.as_bytes(), force, output)?;

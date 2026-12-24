@@ -26,7 +26,7 @@ pub(super) fn cover_key<C: PlanCatalog>(
     source: &mut physical_plan::Inner<C::Table, C::Index>,
     slots: &[u64],
     columns: &[catalog_types::Column],
-    slot: scalar::InputSlot,
+    slot: physical_plan::InputSlot,
 ) -> Result<bool, C::Error> {
     use physical_plan::Inner;
     let Inner::Table(table) = &*source else { return Ok(false) };
@@ -53,15 +53,15 @@ pub(super) fn install_scan<C: PlanCatalog>(
     columns: &[catalog_types::Column],
     access: physical_plan::ScanAccess<C::Index>,
 ) -> Result<bool, C::Error> {
-    use physical_plan::{Inner, PhysicalNode, PhysicalPlan};
+    use physical_plan::{Inner, Operator, PhysicalPlan};
     let columns = slots.iter().map(|id| {
         columns.iter().find(|c| c.id == *id).map(|c| c.column_type.clone()).ok_or(super::Unsupported)
     }).collect::<Result<_, _>>()?;
-    let plan = PhysicalPlan { root: PhysicalNode::OneRow, output: sql_types::RowLayout::new(columns) };
+    let plan = PhysicalPlan { root: Operator::OneRow, output: sql_types::RowLayout::new(columns) };
     let Inner::Table(table) = std::mem::replace(source, Inner::Query(Box::new(plan)))
         else { unreachable!() };
     let Inner::Query(plan) = source else { unreachable!() };
-    plan.root = PhysicalNode::Scan { table, access };
+    plan.root = Operator::Scan { table, access };
     Ok(true)
 }
 
@@ -106,7 +106,7 @@ pub(super) fn unmatched_key<C: PlanCatalog>(
     source: &physical_plan::Inner<C::Table,C::Index>,
     slots: &[u64],
 ) -> Result<Option<u64>, C::Error> {
-    use physical_plan::{Inner, PhysicalNode as Node};
+    use physical_plan::{Inner, Operator as Node};
     let [Predicate::NullTest { row_width: None, operand: Expr::Column(query::ColumnRef::Column(v)), negated: false }] = filters
         else { return Ok(None) };
     let [equality] = on else { return Ok(None) };
@@ -161,7 +161,7 @@ pub(super) fn build_preserved<C: PlanCatalog>(
 
 pub(super) fn null_extend(left: usize, right: usize) -> physical_plan::Projection {
     use physical_plan::{Projection, ProjectionItem};
-    let items = (0..left).map(|i| ProjectionItem::Forward(scalar::InputSlot(i)))
+    let items = (0..left).map(|i| ProjectionItem::Forward(physical_plan::InputSlot(i)))
         .chain((0..right).map(|_| ProjectionItem::Constant(values::ScalarValue::NULL)))
         .collect();
     Projection::from_items(items, 0)
@@ -264,7 +264,7 @@ pub(super) fn preserving_merge(
     bindings: &mut super::PhysicalExprBuilder<'_>,
 ) -> Option<physical_plan::JoinMethod> {
     use physical_plan::JoinMethod;
-    use scalar::InputSlot;
+    use physical_plan::InputSlot;
     fn slots(expr: &Expr, bindings: &mut super::PhysicalExprBuilder<'_>, out: &mut Vec<InputSlot>) -> Option<()> {
         match expr {
             Expr::Coalesce { operands, .. } => {
@@ -330,18 +330,18 @@ pub(super) fn append_constants<T, I>(
     source: &physical_plan::Inner<T, I>,
     width: usize,
 ) -> Option<physical_plan::Projection> {
-    use physical_plan::{Inner, PhysicalNode, Projection, ProjectionItem};
+    use physical_plan::{Inner, Operator, Projection, ProjectionItem};
     let Inner::Query(plan) = source else {
         return None;
     };
-    let PhysicalNode::Projection {
+    let Operator::Projection {
         input,
         expressions: Projection::Expressions { items, .. },
     } = &plan.root
     else {
         return None;
     };
-    if !matches!(input.as_ref(), PhysicalNode::OneRow)
+    if !matches!(input.as_ref(), Operator::OneRow)
         || !items
             .iter()
             .all(|i| matches!(i, ProjectionItem::Constant(_)))
@@ -349,7 +349,7 @@ pub(super) fn append_constants<T, I>(
         return None;
     }
     let items = (0..width)
-        .map(|i| ProjectionItem::Forward(scalar::InputSlot(i)))
+        .map(|i| ProjectionItem::Forward(physical_plan::InputSlot(i)))
         .chain(items.iter().cloned())
         .collect();
     Some(Projection::from_items(items, 0))
@@ -361,7 +361,7 @@ pub(super) fn subtree_key(
     conditions: &[Predicate],
     width: usize,
     bindings: &mut super::PhysicalExprBuilder<'_>,
-) -> Option<(scalar::InputSlot, scalar::InputSlot)> {
+) -> Option<(physical_plan::InputSlot, physical_plan::InputSlot)> {
     conditions.iter().find_map(|p| {
         let Predicate::Compare {
             left,
@@ -720,8 +720,8 @@ pub(super) fn prefer_left_build<C: PlanCatalog>(
 
 /// A forwarded key remains hashable when the projection also supplies
 /// constants. Build from projected rows so null extension covers them too.
-pub(super) fn literal_projection<T, I>(node: &physical_plan::PhysicalNode<T, I>) -> bool {
-    use physical_plan::{PhysicalNode as Node, Projection, ProjectionItem};
+pub(super) fn literal_projection<T, I>(node: &physical_plan::Operator<T, I>) -> bool {
+    use physical_plan::{Operator as Node, Projection, ProjectionItem};
     let Node::Projection {
         input,
         expressions: Projection::Expressions { items, .. },
@@ -733,9 +733,9 @@ pub(super) fn literal_projection<T, I>(node: &physical_plan::PhysicalNode<T, I>)
 
 /// Projection preserves zero rows, even across a second SELECT with a
 /// different target list. Stop at every operator that can add rows.
-pub(super) fn empty_result<T, I>(mut node: &physical_plan::PhysicalNode<T, I>) -> bool {
-    use physical_plan::PhysicalNode as Node;
-    use scalar::PhysicalExprKind as Kind;
+pub(super) fn empty_result<T, I>(mut node: &physical_plan::Operator<T, I>) -> bool {
+    use physical_plan::Operator as Node;
+    use physical_plan::PhysicalExprKind as Kind;
     while let Node::Projection { input, .. } = node {
         node = input;
     }
@@ -759,10 +759,10 @@ pub(super) fn empty_result<T, I>(mut node: &physical_plan::PhysicalNode<T, I>) -
 /// as a real row source for subsequent LATERAL references. Output the
 /// left constants and forward the right columns in their original slots.
 pub(super) fn singleton_prefix<T, I>(
-    outer: &physical_plan::PhysicalNode<T, I>,
+    outer: &physical_plan::Operator<T, I>,
     inner: &physical_plan::Inner<T, I>,
 ) -> Option<physical_plan::Projection> {
-    use physical_plan::{Inner, PhysicalNode as Node, Projection, ProjectionItem as Item};
+    use physical_plan::{Inner, Operator as Node, Projection, ProjectionItem as Item};
     let Inner::Query(plan) = inner else {
         return None;
     };
@@ -782,9 +782,9 @@ pub(super) fn singleton_prefix<T, I>(
 /// An inner join with a leading singleton can project that row onto
 /// each tuple of its other input, including an empty scan.
 pub(super) fn prepend_constants<T,I>(
-    outer:&physical_plan::PhysicalNode<T,I>,width:usize,
+    outer:&physical_plan::Operator<T,I>,width:usize,
 )->Option<physical_plan::Projection>{
-    use physical_plan::{PhysicalNode as Node, Projection, ProjectionItem as Item};
+    use physical_plan::{Operator as Node, Projection, ProjectionItem as Item};
     let Node::Projection {
         input,
         expressions: Projection::Expressions { items, .. },
@@ -795,7 +795,7 @@ pub(super) fn prepend_constants<T,I>(
     let items = items
         .iter()
         .cloned()
-        .chain((0..width).map(|i| Item::Forward(scalar::InputSlot(i))))
+        .chain((0..width).map(|i| Item::Forward(physical_plan::InputSlot(i))))
         .collect();
     Some(Projection::from_items(items, 0))
 }
@@ -887,11 +887,11 @@ pub(super) fn is_append(mut input: &LogicalPlan<'_>) -> bool {
 /// whole input. A filter or projection above it cannot introduce a row.
 /// Stop at null extension, anti joins, aggregation and set operations.
 pub(super) fn discard_empty_join<T, I>(
-    root: &mut physical_plan::PhysicalNode<T, I>,
-    observe: impl FnOnce(&std::sync::Arc<scalar::PhysicalExpr>, &physical_plan::PhysicalNode<T, I>),
+    root: &mut physical_plan::Operator<T, I>,
+    observe: impl FnOnce(&std::sync::Arc<physical_plan::PhysicalExpr>, &physical_plan::Operator<T, I>),
 ) {
-    use physical_plan::{Inner, JoinOutput, PhysicalNode as Node};
-    use scalar::{PhysicalExpr, PhysicalExprKind as Kind};
+    use physical_plan::{Inner, JoinOutput, Operator as Node};
+    use physical_plan::{PhysicalExpr, PhysicalExprKind as Kind};
     use std::sync::Arc;
 
     fn rejects(test: &PhysicalExpr) -> bool {
@@ -922,7 +922,7 @@ pub(super) fn discard_empty_join<T, I>(
 
     if matches!(root, Node::Join { .. }) {
         if let Some(test) = proof(root) {
-            let predicates = scalar::ExpressionGroup::predicates(vec![test.clone()]);
+            let predicates = physical_plan::ExpressionGroup::predicates(vec![test.clone()]);
             observe(&predicates[0], root);
             *root = Node::Filter {
                 input: Box::new(Node::OneRow),

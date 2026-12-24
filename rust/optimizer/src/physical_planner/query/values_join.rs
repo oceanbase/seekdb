@@ -17,11 +17,11 @@
 use super::{Input, PlanCatalog, Unsupported};
 use physical_plan::{
     AggregateExpr, IndexNestedLoopJoin, IndexProbe, Inner, InnerReuse, JoinCondition, JoinOutput,
-    PhysicalNode as Node, PrimaryKeySelection, PrimaryScan, Projection, ProjectionItem, ScanAccess,
+    Operator as Node, PrimaryKeySelection, PrimaryScan, Projection, ProjectionItem, ScanAccess,
     SortKey, SubqueryTest,
 };
 use query::{ColumnRef, Expr};
-use scalar::{InputSlot, PhysicalExpr, PhysicalExprKind as Kind};
+use physical_plan::{InputSlot, PhysicalExpr, PhysicalExprKind as Kind};
 use std::sync::Arc;
 
 pub(super) struct Estimate {
@@ -307,7 +307,7 @@ impl<I> Path<I> {
                 on_probes: Vec::new(),
                 lateral: false,
                 parent_width: 0,
-                predicates: scalar::ExpressionGroup::predicates(self.checks),
+                predicates: physical_plan::ExpressionGroup::predicates(self.checks),
                 output: JoinOutput::Matches,
                 left_nulls: None,
             },
@@ -556,7 +556,7 @@ pub(super) fn filter_probe<T, I>(
         let scan = std::mem::replace(outer.as_mut(), Node::OneRow);
         **outer = Node::Filter {
             input: Box::new(scan),
-            predicates: scalar::ExpressionGroup::predicates(vec![predicate]),
+            predicates: physical_plan::ExpressionGroup::predicates(vec![predicate]),
         };
         filters.clear();
         return Ok(());
@@ -576,10 +576,10 @@ pub(super) fn filter_probe<T, I>(
     let Node::Scan { table: build, .. } = *outer else {
         unreachable!()
     };
-    condition.predicates = scalar::ExpressionGroup::predicates(vec![equality]);
+    condition.predicates = physical_plan::ExpressionGroup::predicates(vec![equality]);
     let probe = Node::Filter {
         input: Box::new(super::outer_node(Inner::Table(table))),
-        predicates: scalar::ExpressionGroup::predicates(vec![predicate]),
+        predicates: physical_plan::ExpressionGroup::predicates(vec![predicate]),
     };
     let join = Node::Join {
         outer: Box::new(probe),
@@ -785,7 +785,7 @@ pub(super) fn preserve_constant<T, I>(
     let join = Node::Join {
         outer: Box::new(rhs.root),
         inner: Inner::Query(Box::new(PhysicalPlan {
-            root: Node::Filter { input: outer, predicates: scalar::ExpressionGroup::predicates(vec![test])},
+            root: Node::Filter { input: outer, predicates: physical_plan::ExpressionGroup::predicates(vec![test])},
             output: sql_types::RowLayout::new(columns),
         })),
         method: JoinMethod::NestedLoop { probe: None },

@@ -17,7 +17,7 @@
 use crate::PlanBuildError;
 use optimizer::physical_planner::PhysicalExprBuilder;
 use query::Expr;
-use scalar::PhysicalExpr;
+use executor::plan::PhysicalExpr;
 use sql_types::SqlType;
 use std::sync::Arc;
 

@@ -109,7 +109,7 @@ impl RuleChecks {
             return Ok(None);
         }
         let table = access.resolve(plan.target.table.stored()?)?;
-        let test = |prior, expr: &scalar::PhysicalExpr| {
+        let test = |prior, expr: &executor::plan::PhysicalExpr| {
             super::super::Plan::rule_test(access, &table, prior, expr)
                 .ok_or_else(sql_error::unsupported)
         };

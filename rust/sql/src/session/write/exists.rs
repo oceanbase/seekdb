@@ -107,7 +107,7 @@ impl Exists {
         &self,
         access: &Access<'_>,
         values: &[ScalarValue],
-        eval: scalar::EvalContext<'_>,
+        eval: executor::expression::EvalContext<'_>,
         control: ExecContext<'_>,
     ) -> Result<bool> {
         match &self.path {

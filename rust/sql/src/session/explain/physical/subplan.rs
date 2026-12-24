@@ -93,7 +93,7 @@ impl Name {
     fn comparison(
         self,
         access: &Access<'_>,
-        comparison: &scalar::PhysicalExpr,
+        comparison: &executor::plan::PhysicalExpr,
         any: bool,
         slots: &mut Slots,
         fields: usize,
@@ -295,7 +295,7 @@ impl<'a> Application<'a> {
         for ((name, probe), child) in self.attachments.into_iter().zip(attached) {
             use executor::plan::ExistsStrategy;
             let mut id = child.id;
-            let label = |slot: scalar::InputSlot| child.slots.get(slot.0)?.as_ref()?.text();
+            let label = |slot: executor::plan::InputSlot| child.slots.get(slot.0)?.as_ref()?.text();
             match &probe.kind {
                 ProbeKind::StartupFilter => startup.push(name.slot().text()?.to_owned()),
                 ProbeKind::IntegerLookup {

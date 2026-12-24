@@ -16,7 +16,7 @@
 //! that needs a session, including anonymous row construction, on the leader.
 use super::{AggregateExpr as Agg, Node, PlanCatalog, PrimaryKeySelection};
 use physical_plan::{PrimaryScan, Projection, ProjectionItem, ScanAccess};
-use scalar::{InputSlot, PhysicalExpr, PhysicalExprKind as Kind};
+use physical_plan::{InputSlot, PhysicalExpr, PhysicalExprKind as Kind};
 use sql_types::{ColumnDesc, Oid, RowLayout};
 
 fn safe(expr: &PhysicalExpr) -> bool {

@@ -18,7 +18,7 @@ use std::sync::Arc;
 
 use physical_plan::Projection;
 use charset::TextCollation;
-use scalar::{Error, InputSlot, PhysicalExpr, PhysicalExprKind};
+use physical_plan::expression::{Error, InputSlot, PhysicalExpr, PhysicalExprKind};
 use sql_types::{ColumnDesc, SqlType};
 use values::ScalarValueView;
 
@@ -26,11 +26,11 @@ use values::ScalarValueView;
 /// into a lower ProjectSet until only top-level set calls remain. Raw
 /// input references must survive each expansion for the outer expressions.
 pub(super) fn expand_sets<T, I>(
-    mut root: physical_plan::PhysicalNode<T, I>,
+    mut root: physical_plan::Operator<T, I>,
     mut targets: Vec<Arc<PhysicalExpr>>,
     output: &[ColumnDesc],
-) -> Result<physical_plan::PhysicalNode<T, I>, Error> {
-    use physical_plan::PhysicalNode;
+) -> Result<physical_plan::Operator<T, I>, Error> {
+    use physical_plan::Operator;
     fn extract(
         expr: Arc<PhysicalExpr>,
         lower: &mut Vec<Arc<PhysicalExpr>>,
@@ -73,12 +73,12 @@ pub(super) fn expand_sets<T, I>(
             query::permutation::apply(order, |a, b| lower.swap(a, b));
             targets = targets.into_iter().map(|e| rebind(e, &positions)).collect::<Result<_, _>>()?;
         }
-        root = PhysicalNode::ProjectSet { input: Box::new(root), targets: lower };
+        root = Operator::ProjectSet { input: Box::new(root), targets: lower };
     }
     Ok(if targets.iter().any(|e| e.returns_set()) {
-        PhysicalNode::ProjectSet { input: Box::new(root), targets }
+        Operator::ProjectSet { input: Box::new(root), targets }
     } else {
-        PhysicalNode::Projection { input: Box::new(root), expressions: share_projection(targets, output)? }
+        Operator::Projection { input: Box::new(root), expressions: share_projection(targets, output)? }
     })
 }
 
@@ -247,7 +247,7 @@ pub(crate) fn share_projection(expressions: Vec<Arc<PhysicalExpr>>, columns: &[C
 
 #[test]
 fn sharing_literals_preserves_fixed_and_varying_character_comparisons() {
-    scalar::with_test_context(|context| {
+    physical_plan::expression::with_test_context(|context| {
         use physical_plan::ProjectionItem;
         use sql_types::{Oid, ColumnDesc};
         use values::{ScalarValue, Truth};

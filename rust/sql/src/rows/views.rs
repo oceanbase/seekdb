@@ -322,15 +322,15 @@ impl UpdateAction {
                 None => new[self.source[index].0].clone(),
                 Some(ImageExpression::Row { old }) => {
                     let fields = self.source.iter().map(|(i, _)| image(*old)[*i].clone()).collect();
-                    scalar::record::construct(fields, &types)?
+                    executor::expression::record::construct(fields, &types)?
                 }
                 Some(ImageExpression::Compare { op, pairs }) => {
                     let mut order = std::cmp::Ordering::Equal;
                     'pairs: for &(a,b) in pairs {
                         for (i, ty) in &self.source {
-                            let left = image(a)[*i].view(ty).map_err(scalar::Error::from)?;
-                            let right = image(b)[*i].view(ty).map_err(scalar::Error::from)?;
-                            order = scalar::compare_for_ordering(left, right, values::NullOrder::Last)?;
+                            let left = image(a)[*i].view(ty).map_err(executor::expression::Error::from)?;
+                            let right = image(b)[*i].view(ty).map_err(executor::expression::Error::from)?;
+                            order = executor::expression::compare_for_ordering(left, right, values::NullOrder::Last)?;
                             if !order.is_eq() { break 'pairs; }
                         }
                     }

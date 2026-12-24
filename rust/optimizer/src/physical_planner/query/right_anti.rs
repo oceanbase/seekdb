@@ -17,10 +17,10 @@
 use super::{access, Input, PhysicalExprBuilder, PlanCatalog};
 use physical_plan::{
     HeapFetch, IndexSearch, Inner, InnerReuse, JoinCondition, JoinMethod, JoinOutput,
-    PhysicalNode as Node, PhysicalPlan, ScanAccess, SortKey, TupleSearch,
+    Operator as Node, PhysicalPlan, ScanAccess, SortKey, TupleSearch,
 };
 use query::{ColumnRef, Comparison, Expr, Predicate};
-use scalar::{InputSlot, ScalarValue};
+use physical_plan::expression::{InputSlot, ScalarValue};
 use sql_types::RowLayout;
 
 pub(super) struct Path<I> {
@@ -180,7 +180,7 @@ impl<I> Path<I> {
         };
         let input = Node::Filter {
             input: Box::new(candidates),
-            predicates: scalar::ExpressionGroup::predicates(filters
+            predicates: physical_plan::ExpressionGroup::predicates(filters
                 .drain(..)
                 .map(|p| bindings.predicate(&p))
                 .collect::<Result<_, _>>()?),

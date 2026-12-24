@@ -32,7 +32,7 @@ fn output(value: &ScalarValue, ty: &SqlType) -> error::Result<Option<String>> {
         return Ok(None);
     }
     let oid = ty.base_type().builtin().unwrap_or(Oid::TEXT);
-    Ok(Some(scalar::type_output(value, oid)?))
+    Ok(Some(executor::expression::type_output(value, oid)?))
 }
 
 fn record(row: &[ScalarValue], fields: &Fields) -> error::Result<ScalarValue> {
@@ -173,7 +173,7 @@ impl Calls<'_> {
         if let Some(layout) = layout {
             return Ok(value
                 .with_record_type(layout)
-                .map_err(scalar::Error::from)?);
+                .map_err(executor::expression::Error::from)?);
         }
         Ok(value)
     }
@@ -226,7 +226,7 @@ impl Calls<'_> {
             return Err(invalid(format!("cannot call {name} on {what}")));
         }
         array_elements(input)
-            .map_err(|_| scalar::Error::InvalidText)?
+            .map_err(|_| executor::expression::Error::InvalidText)?
             .into_iter()
             .map(|item| {
                 if !item.starts_with('{') {
@@ -240,7 +240,7 @@ impl Calls<'_> {
                 if let Some(layout) = layout {
                     let value = record(&row, &fields)?
                         .with_record_type(layout)
-                        .map_err(scalar::Error::from)?;
+                        .map_err(executor::expression::Error::from)?;
                     Ok(vec![value])
                 } else {
                     Ok(row)
@@ -264,12 +264,12 @@ impl Calls<'_> {
             }));
         }
         let members = object_entries(raw, ObjectOutput::Jsonb)
-            .map_err(|_| scalar::Error::InvalidText)?
+            .map_err(|_| executor::expression::Error::InvalidText)?
             .into_iter()
             .collect::<HashMap<_, _>>();
         let mut row = Vec::with_capacity(fields.len());
         for (slot, (key, target)) in fields.iter().enumerate() {
-            let old = scalar::record::field(base.clone(), slot, target.clone())?;
+            let old = executor::expression::record::field(base.clone(), slot, target.clone())?;
             let value = match members.get(key) {
                 None if !base.is_null() => old,
                 raw => self.populate_field(
@@ -341,7 +341,7 @@ impl Calls<'_> {
             let decoded;
             let input = if raw.starts_with('"') && !matches!(base.oid(), Oid::JSON | Oid::JSONB) {
                 decoded =
-                    serde_json::from_str::<String>(raw).map_err(|_| scalar::Error::InvalidText)?;
+                    serde_json::from_str::<String>(raw).map_err(|_| executor::expression::Error::InvalidText)?;
                 &decoded
             } else {
                 raw
@@ -390,7 +390,7 @@ impl Calls<'_> {
         if depth >= Array::MAX_DIMENSIONS {
             return Err(malformed());
         }
-        let values = array_elements(raw).map_err(|_| scalar::Error::InvalidText)?;
+        let values = array_elements(raw).map_err(|_| executor::expression::Error::InvalidText)?;
         let len = i32::try_from(values.len()).map_err(|_| malformed())?;
         // The first branch fixes the SQL array rank. At the leaf level a
         // later JSON array is a single value (valid for e.g. jsonb[]), never

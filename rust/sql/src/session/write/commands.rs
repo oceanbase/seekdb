@@ -23,7 +23,7 @@ use crate::rows::{Binding, CommonRows, DeferredChecks};
 use crate::session::{QueryRows, ReadPlan};
 use crate::{QuerySource, WriteSource};
 use binding::state::Parameters;
-use executor::plan::{write::WriteOperation, PhysicalNode};
+use executor::plan::{write::WriteOperation, Operator};
 use executor::WriteBatch;
 use std::mem;
 
@@ -201,10 +201,10 @@ impl Command {
         let mut node = source.root();
         loop {
             match node {
-                PhysicalNode::Projection { input, .. } | PhysicalNode::Filter { input, .. } => {
+                Operator::Projection { input, .. } | Operator::Filter { input, .. } => {
                     node = input
                 }
-                PhysicalNode::Scan { table, .. } => return table.common_slot() == Some(producer),
+                Operator::Scan { table, .. } => return table.common_slot() == Some(producer),
                 _ => return false,
             }
         }

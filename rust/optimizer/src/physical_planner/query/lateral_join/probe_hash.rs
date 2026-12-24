@@ -213,7 +213,7 @@ pub(in super::super) fn apply<C: PlanCatalog>(
     };
     let build = Node::Filter {
         input: Box::new(scan),
-        predicates: scalar::ExpressionGroup::predicates(vec![local]),
+        predicates: physical_plan::ExpressionGroup::predicates(vec![local]),
     };
     let applied = Node::ScalarApply {
         outer: Box::new(build),

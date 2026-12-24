@@ -17,11 +17,11 @@
 //! Otherwise the constant key supplies an exact index bound.
 use super::{access, LogicalPlan, PlanCatalog, ProjectionSpec};
 use physical_plan::{
-    HeapFetch, IndexSearch, Inner, InnerReuse, JoinMethod, JoinOutput, PhysicalNode as Node,
+    HeapFetch, IndexSearch, Inner, InnerReuse, JoinMethod, JoinOutput, Operator as Node,
     PhysicalPlan, Projection, ProjectionItem as Item, ScanAccess, TupleSearch,
 };
 use query::{ColumnIdentity, ColumnRef, Comparison, Expr, JoinKind, Predicate};
-use scalar::{InputSlot, ScalarValue};
+use physical_plan::expression::{InputSlot, ScalarValue};
 
 #[derive(Clone, Copy)]
 pub(super) struct Request {
@@ -275,7 +275,7 @@ pub(super) fn discard_unit<T, I>(root: &mut Node<T, I>, filters: &[Predicate]) {
     else {
         return;
     };
-    use scalar::PhysicalExprKind as Kind;
+    use physical_plan::PhysicalExprKind as Kind;
     if condition.lateral
         || condition.parent_width != 0
         || condition.left_nulls.is_some()

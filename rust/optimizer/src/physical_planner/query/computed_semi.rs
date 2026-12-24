@@ -17,7 +17,7 @@
 //! the inner table never repeats its evaluation.
 use super::*;
 use physical_plan::{Projection, ProjectionItem, ScalarProbe, SubqueryTest};
-use scalar::{PhysicalExpr, PhysicalExprKind as Kind};
+use physical_plan::{PhysicalExpr, PhysicalExprKind as Kind};
 use sql_types::Oid;
 use std::sync::Arc;
 
@@ -59,7 +59,7 @@ pub(super) fn estimate<C: PlanCatalog>(
     Ok(Some(Estimate { hash }))
 }
 
-type Node<T, I> = PhysicalNode<T, I>;
+type Node<T, I> = Operator<T, I>;
 pub(super) struct Join<T> {
     table: T,
     projection: Projection,
@@ -202,7 +202,7 @@ pub(super) fn prepare<C: PlanCatalog>(
                 index,
                 key: physical_plan::IndexSearch::Tuple(physical_plan::TupleSearch {
                     heap: None,
-                    comparison: scalar::Comparison::Eq,
+                    comparison: physical_plan::expression::Comparison::Eq,
                     bound: Vec::new(),
                     bitmap: false,
                 }),
@@ -218,7 +218,7 @@ pub(super) fn prepare<C: PlanCatalog>(
     });
     let comparison = PhysicalExpr::try_new(
         Kind::NativeCompare(
-            scalar::Comparison::Eq,
+            physical_plan::expression::Comparison::Eq,
             None,
             PhysicalExpr::input(InputSlot(width), key.result_type().clone()),
             PhysicalExpr::input(InputSlot(width + 1 + inner), ty.sql_type()),

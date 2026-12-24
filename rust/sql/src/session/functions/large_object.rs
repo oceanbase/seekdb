@@ -30,13 +30,13 @@ pub(in crate::session) struct Descriptors {
 
 fn number(arg: &ScalarValue) -> error::Result<i64> {
     arg.as_i64()
-        .map_err(scalar::Error::from)?
+        .map_err(executor::expression::Error::from)?
         .ok_or_else(sql_error::invalid_row)
 }
 
 fn bytes(arg: &ScalarValue) -> error::Result<&[u8]> {
     arg.as_bytes()
-        .map_err(scalar::Error::from)?
+        .map_err(executor::expression::Error::from)?
         .ok_or_else(sql_error::invalid_row)
 }
 
@@ -89,7 +89,7 @@ impl Calls<'_> {
         args: &[ScalarValue],
     ) -> error::Result<ScalarValue> {
         use SessionFunction::*;
-        let tx = self.access.owner.ok_or(scalar::Error::MissingInput)?;
+        let tx = self.access.owner.ok_or(executor::expression::Error::MissingInput)?;
         let engine = self.access.instance.engine();
         let storage = engine.catalog_transaction(tx);
         let database = self.access.instance.catalog()?;

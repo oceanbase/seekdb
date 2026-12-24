@@ -16,7 +16,7 @@
 //! operator types as the root, including recursive and partitioned inputs.
 
 use crate::physical_planner::ColumnOrigins;
-pub use physical_plan::PhysicalNode as PlanNode;
+pub use physical_plan::Operator as PlanNode;
 use std::collections::BTreeMap;
 
 pub struct OptimizedPlan<'sql, T, I> {

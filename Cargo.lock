@@ -453,7 +453,6 @@ dependencies = [
  "error",
  "fulltext",
  "physical-plan",
- "scalar",
  "sql-error",
  "sql-function",
  "sql-types",
@@ -968,7 +967,6 @@ dependencies = [
  "error",
  "physical-plan",
  "query",
- "scalar",
  "sql-error",
  "sql-function",
  "sql-types",
@@ -1078,9 +1076,13 @@ version = "0.1.0"
 dependencies = [
  "catalog-types",
  "charset",
- "scalar",
+ "error",
+ "json",
+ "pg_interval",
+ "sql-error",
  "sql-function",
  "sql-types",
+ "thiserror",
  "values",
 ]
 
@@ -1103,7 +1105,6 @@ dependencies = [
  "executor",
  "optimizer",
  "query",
- "scalar",
  "sql-types",
 ]
 
@@ -1425,21 +1426,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "scalar"
-version = "0.1.0"
-dependencies = [
- "charset",
- "error",
- "json",
- "pg_interval",
- "sql-error",
- "sql-function",
- "sql-types",
- "thiserror",
- "values",
-]
-
-[[package]]
 name = "serde"
 version = "1.0.229"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1639,7 +1625,6 @@ dependencies = [
  "rewrite",
  "row-store",
  "rustix",
- "scalar",
  "serde_json",
  "sql-error",
  "sql-function",

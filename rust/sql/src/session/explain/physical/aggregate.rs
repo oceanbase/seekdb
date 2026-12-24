@@ -16,7 +16,7 @@
 //! The same inputs describe calls in a group and in a window frame.
 use super::{expressions, sort_key, Access, AggregateExpr, Label, Slots};
 use optimizer::physical_planner::TargetOrigin;
-use scalar::{InputSlot, RowLayout};
+use executor::expression::{InputSlot, RowLayout};
 use std::{
     cell::RefCell,
     rc::Rc,

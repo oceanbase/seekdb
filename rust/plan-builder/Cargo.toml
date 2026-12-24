@@ -8,5 +8,4 @@ publish = false
 query = { workspace = true }
 executor = { workspace = true }
 optimizer = { workspace = true }
-scalar = { workspace = true }
 sql-types = { workspace = true }

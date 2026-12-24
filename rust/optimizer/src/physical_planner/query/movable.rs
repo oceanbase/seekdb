@@ -17,10 +17,10 @@
 //! an empty branch still gives the outer tuple its null extension.
 use super::{access, LogicalPlan, PhysicalExprBuilder, PlanCatalog};
 use physical_plan::{
-    IndexSearch, Inner, InnerReuse, JoinMethod, JoinOutput, PhysicalNode as Node, ScanAccess,
+    IndexSearch, Inner, InnerReuse, JoinMethod, JoinOutput, Operator as Node, ScanAccess,
 };
 use query::{ColumnRef, Comparison, Expr, JoinKind, Predicate, RelationIndex};
-use scalar::InputSlot;
+use physical_plan::InputSlot;
 
 pub(super) struct Request {
     parent: u64,
@@ -151,7 +151,7 @@ impl Request {
         // old inner equality in that larger layout before moving the ON
         // predicates, which already refer to all three ranges.
         join.condition.parent_width = slots[0].len();
-        join.condition.predicates = scalar::ExpressionGroup::predicates(vec![key]);
+        join.condition.predicates = physical_plan::ExpressionGroup::predicates(vec![key]);
         join.condition.predicates.append_predicates(&mut condition.predicates);
         *method = JoinMethod::NestedLoop { probe: None };
         condition.reuse = InnerReuse::Scan;

@@ -44,11 +44,11 @@ pub(super) fn choose(
 }
 
 fn join<T, I>(
-    outer: PhysicalNode<T, I>,
+    outer: Operator<T, I>,
     inner: PhysicalPlan<T, I>,
     output: JoinOutput,
-) -> PhysicalNode<T, I> {
-    PhysicalNode::Join {
+) -> Operator<T, I> {
+    Operator::Join {
         outer: Box::new(outer),
         inner: Inner::Query(Box::new(inner)),
         method: JoinMethod::NestedLoop { probe: None },
@@ -83,9 +83,9 @@ pub(super) fn build<'s, C: PlanCatalog>(
             .map(|p| bindings.predicate(p))
             .collect::<Result<_, _>>()?;
         let plan = PhysicalPlan {
-            root: PhysicalNode::Filter {
+            root: Operator::Filter {
                 input: Box::new(outer_node(table.source)),
-                predicates: scalar::ExpressionGroup::predicates(predicates),
+                predicates: physical_plan::ExpressionGroup::predicates(predicates),
             },
             output: sql_types::RowLayout::new(columns),
         };

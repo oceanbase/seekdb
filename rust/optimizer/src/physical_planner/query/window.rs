@@ -15,9 +15,9 @@
 //! Convert a monotone output bound to an execution condition. A bound
 //! reached within a partition says nothing about the next partition.
 use super::{Input, LogicalPlan, ProjectionSpec};
-use physical_plan::{Inner, PhysicalNode as Node, Projection, WindowCondition};
+use physical_plan::{Inner, Operator as Node, Projection, WindowCondition};
 use query::{ColumnIdentity, ColumnRef, Comparison, Expr, Predicate};
-use scalar::InputSlot;
+use physical_plan::InputSlot;
 use sql_types::postgres::builtins::procedure as proc;
 use sql_types::query::{FrameBound, FrameExclusion, FrameUnit};
 

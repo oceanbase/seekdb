@@ -279,7 +279,7 @@ pub(in super::super) fn buffer_key<T, I>(
         output: plan.output.clone(),
     }));
     **outer = super::super::outer_node(std::mem::replace(inner, build));
-    c.predicates = scalar::ExpressionGroup::predicates(vec![test]);
+    c.predicates = physical_plan::ExpressionGroup::predicates(vec![test]);
     *key = InputSlot(right.len());
     Some(())
 }

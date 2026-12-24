@@ -19,7 +19,7 @@ use super::*;
 use physical_plan::{
     IndexNestedLoopJoin, IndexProbe, IndexSearch, Projection, ProjectionItem as Item, ScanAccess,
 };
-use scalar::{PhysicalExpr, PhysicalExprKind as Kind};
+use physical_plan::{PhysicalExpr, PhysicalExprKind as Kind};
 use std::sync::Arc;
 type Test = Arc<PhysicalExpr>;
 mod associate;
@@ -30,7 +30,7 @@ fn matches_only<T, I>(predicates: Vec<Test>, lateral: bool) -> JoinCondition<T, 
         on_probes: vec![],
         lateral,
         parent_width: 0,
-        predicates: scalar::ExpressionGroup::predicates(predicates),
+        predicates: physical_plan::ExpressionGroup::predicates(predicates),
         output: JoinOutput::Matches,
         left_nulls: None,
     }
@@ -324,7 +324,7 @@ pub(in super::super) fn apply<C: PlanCatalog>(
         let nested = rows / distinct <= 2.;
         let mut source = Some(Node::Filter {
             input: Box::new(outer_node(Inner::Table(driver))),
-            predicates: scalar::ExpressionGroup::predicates(vec![filter.clone()]),
+            predicates: physical_plan::ExpressionGroup::predicates(vec![filter.clone()]),
         });
         let joined = if nested {
             Node::BindOuter {

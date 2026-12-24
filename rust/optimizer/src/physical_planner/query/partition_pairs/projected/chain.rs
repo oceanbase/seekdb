@@ -17,7 +17,7 @@
 //! projected rows so missing inputs also null their constant fields.
 use super::*;
 use query::{CatalogColumnId, ColumnIdentity};
-use scalar::PhysicalExprKind as Kind;
+use physical_plan::PhysicalExprKind as Kind;
 
 pub(super) struct Continuation {
     keys: [Expr; 2],
@@ -207,7 +207,7 @@ impl Continuation {
                 } else {
                     Node::Filter {
                         input: Box::new(result),
-                        predicates: scalar::ExpressionGroup::predicates(post.to_vec()),
+                        predicates: physical_plan::ExpressionGroup::predicates(post.to_vec()),
                     }
                 }
             })

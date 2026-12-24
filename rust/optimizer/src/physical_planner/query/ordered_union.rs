@@ -16,11 +16,11 @@
 //! projections run against the parent layout, including for reordered leaves.
 use super::{Input, LogicalPlan, PlanCatalog, ProjectionSpec};
 use physical_plan::{
-    HeapFetch, IndexSearch, Inner, PhysicalNode as Node, PrimaryKeySelection, PrimaryScan,
+    HeapFetch, IndexSearch, Inner, Operator as Node, PrimaryKeySelection, PrimaryScan,
     ScanAccess, SortKey, TupleSearch,
 };
 use query::{ColumnIdentity, ColumnRef, Expr, SetBranchExecution};
-use scalar::InputSlot;
+use physical_plan::InputSlot;
 use sql_types::query::SetOperator;
 use std::sync::Arc;
 

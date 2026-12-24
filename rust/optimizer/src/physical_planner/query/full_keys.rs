@@ -15,9 +15,9 @@
 //! Evaluate an immutable expression key once per outer join input row.
 //! Keep the WHERE filter above null extension, even when it repeats a key.
 use physical_plan::{
-    Inner, JoinMethod, JoinOutput, PhysicalNode as Node, Projection, ProjectionItem as Item,
+    Inner, JoinMethod, JoinOutput, Operator as Node, Projection, ProjectionItem as Item,
 };
-use scalar::{InputSlot, PhysicalExpr, PhysicalExprKind as Kind};
+use physical_plan::{InputSlot, PhysicalExpr, PhysicalExprKind as Kind};
 use sql_types::{ColumnDesc, RowLayout};
 use std::sync::Arc;
 
@@ -220,7 +220,7 @@ pub(super) fn singleton<T, I>(mut node: &Node<T, I>) -> bool {
     matches!(node, Node::OneRow)
 }
 
-pub(super) fn literal<T, I>(node: &Node<T, I>) -> Option<&scalar::ScalarValue> {
+pub(super) fn literal<T, I>(node: &Node<T, I>) -> Option<&physical_plan::expression::ScalarValue> {
     let Node::Projection {
         input,
         expressions: Projection::Expressions { items, .. },

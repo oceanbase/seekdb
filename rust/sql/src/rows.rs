@@ -141,7 +141,7 @@ impl Binding {
         let relation = &self.table;
         Ok(if relation.is_partitioned() || relation.has_descendants() {
             let locks = self.partition_locks.as_ref().ok_or_else(sql_error::invalid_row)?;
-            let oid = keys.first().ok_or_else(sql_error::invalid_row)?.as_i64().map_err(scalar::Error::from)?
+            let oid = keys.first().ok_or_else(sql_error::invalid_row)?.as_i64().map_err(executor::expression::Error::from)?
                 .and_then(|id| u32::try_from(id).ok()).ok_or_else(sql_error::invalid_row)?;
             let (index, positions) = locks.targets.get(&Oid(oid)).ok_or_else(sql_error::invalid_row)?;
             let leaf = &relation.leaves()[*index];
@@ -1539,7 +1539,7 @@ impl ReadCatalog for &Access<'_> {
         self.settings.is_none_or(|(_, settings)| settings.boolean(variables::Key::EnableSort))
     }
 
-    fn debug_worker(&self, root: &executor::plan::PhysicalNode<BindingId, Oid>) -> bool {
+    fn debug_worker(&self, root: &executor::plan::Operator<BindingId, Oid>) -> bool {
         single_copy::enabled(self, root)
     }
 

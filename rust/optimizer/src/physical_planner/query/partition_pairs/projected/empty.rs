@@ -184,8 +184,8 @@ impl Request {
         }
         let empty = Node::Filter {
             input: Box::new(Node::OneRow),
-            predicates: scalar::ExpressionGroup::predicates(vec![PhysicalExpr::constant(
-                scalar::ScalarValue::boolean(false),
+            predicates: physical_plan::ExpressionGroup::predicates(vec![PhysicalExpr::constant(
+                physical_plan::expression::ScalarValue::boolean(false),
                 sql_types::Oid::BOOL.sql_type(),
             )]),
         };

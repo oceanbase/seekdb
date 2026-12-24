@@ -20,7 +20,7 @@ use crate::physical_planner::PartitionParallelism;
 use physical_plan::{GatherMode, ProjectionItem};
 
 fn standalone(expr: &PhysicalExpr) -> bool {
-    use scalar::PhysicalExprKind as K;
+    use physical_plan::PhysicalExprKind as K;
     match expr.kind() {
         K::Input(_) | K::Constant(_) | K::Parameter { .. } => true,
         K::Convert { input } => {

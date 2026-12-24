@@ -263,7 +263,7 @@ pub(in super::super) fn apply<C: PlanCatalog>(
     let Node::Join { condition, .. } = &mut lookup else {
         unreachable!()
     };
-    condition.predicates = scalar::ExpressionGroup::predicates(path.checks);
+    condition.predicates = physical_plan::ExpressionGroup::predicates(path.checks);
     let result = seek::dependent(first.root, lookup, driver);
     // Drop the duplicate parent prefix and the temporary key expressions.
     let items = (start..start + n)

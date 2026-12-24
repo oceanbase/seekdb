@@ -88,7 +88,7 @@ fn target_key(spec: &ProjectionSpec<'_>, expr: &Expr) -> Option<(u64, bool)> {
 pub(super) fn inherited<'sql, C: PlanCatalog>(
     spec: &mut ProjectionSpec<'sql>, input: &ScanTable<C::Table>, catalog: &C,
 ) -> Result<Option<super::PlannedBlock<'sql, C::Table, C::Index>>, C::Error> {
-    use physical_plan::{PhysicalNode as Node, ScalarProbe, ProbeKind, SortKey};
+    use physical_plan::{Operator as Node, ScalarProbe, ProbeKind, SortKey};
     use sql_types::{ColumnDesc, RowLayout};
     if !input.ordinary || !catalog.index_scans_enabled() || !spec.filter.is_empty()
         || !spec.group_keys.is_empty() || !spec.group_sets.is_empty() || !spec.having.is_empty()
@@ -114,7 +114,7 @@ pub(super) fn inherited<'sql, C: PlanCatalog>(
             }
         }).collect();
         let key = SortKey {
-            comparison: sql_types::query::SortComparison::Default, slot: scalar::InputSlot(0),
+            comparison: sql_types::query::SortComparison::Default, slot: physical_plan::InputSlot(0),
             descending: reverse, nulls_first: false,
         };
         let layout = std::sync::Arc::new(RowLayout::new(vec![ColumnDesc::new(ty.clone(), true)]));
@@ -184,10 +184,10 @@ fn bounds(spec: &ProjectionSpec<'_>) -> Option<(Vec<u64>, IndexEndpoint)> {
 /// An outer equality also proves that every matching row has the same
 /// non-null key, so a filtered heap scan can stop at its first match.
 pub(super) fn correlated<'sql, C: PlanCatalog>(
-    spec: &mut ProjectionSpec<'sql>, root: &mut super::PhysicalNode<C::Table, C::Index>,
+    spec: &mut ProjectionSpec<'sql>, root: &mut super::Operator<C::Table, C::Index>,
     bindings: &mut super::PhysicalExprBuilder<'_>, width: usize, catalog: &C,
 ) -> Result<Option<super::PlannedBlock<'sql, C::Table, C::Index>>, C::Error> {
-    use physical_plan::{PhysicalNode as Node, Projection, ProjectionItem};
+    use physical_plan::{Operator as Node, Projection, ProjectionItem};
     let Some((id, reverse)) = extremum(spec) else { return Ok(None) };
     let Node::BindOuter { input } = root else { return Ok(None) };
     let Node::Scan { table, access: ScanAccess::Table(super::PrimaryScan::Serial(super::PrimaryKeySelection::Full)) }
@@ -225,7 +225,7 @@ pub(super) fn correlated<'sql, C: PlanCatalog>(
         let predicates = vec![bindings.predicate(&nonnull)?, bindings.predicate(predicate)?];
         let input = Box::new(std::mem::replace(root, Node::OneRow));
         Node::Projection {
-            input: Box::new(Node::Filter { input, predicates: scalar::ExpressionGroup::predicates(predicates)}),
+            input: Box::new(Node::Filter { input, predicates: physical_plan::ExpressionGroup::predicates(predicates)}),
             expressions: Projection::from_items(vec![ProjectionItem::Forward(output)], 0),
         }
     } else {
@@ -261,11 +261,11 @@ pub(super) fn choose<C: PlanCatalog>(
 /// Keep sorting, DISTINCT and set expansion outside the one-row subquery.
 pub(super) fn project<'a, T, I>(
     mut spec: ProjectionSpec<'a>,
-    scan: super::PhysicalNode<T, I>,
+    scan: super::Operator<T, I>,
     hash: bool,
 ) -> Result<super::PlannedBlock<'a, T, I>, super::PlanBuildError> {
     use super::{builder, PhysicalExprBuilder, PlanBuildError};
-    use physical_plan::PhysicalNode as Node;
+    use physical_plan::Operator as Node;
     fn replace(e: &mut Expr, agg: &Expr, var: &Expr) {
         if e == agg {
             *e = var.clone();
@@ -320,7 +320,7 @@ pub(super) fn project<'a, T, I>(
 
 /// For a constant argument, a single qualifying row establishes the result.
 /// A known NULL fails the IS NOT NULL test before the scan is opened.
-pub(super) fn constant(spec: &ProjectionSpec<'_>) -> Option<scalar::ScalarValue> {
+pub(super) fn constant(spec: &ProjectionSpec<'_>) -> Option<physical_plan::expression::ScalarValue> {
     let [item] = spec.projection.as_slice() else {
         return None;
     };
@@ -367,10 +367,10 @@ pub(super) fn constant(spec: &ProjectionSpec<'_>) -> Option<scalar::ScalarValue>
 pub(super) fn first_row<'a, T, I>(
     spec: ProjectionSpec<'a>,
     table: T,
-    value: scalar::ScalarValue,
+    value: physical_plan::expression::ScalarValue,
 ) -> Result<super::PlannedBlock<'a, T, I>, super::PlanBuildError> {
     use physical_plan::{
-        PhysicalNode as Node, PhysicalPlan, PrimaryKeySelection, PrimaryScan, Projection,
+        Operator as Node, PhysicalPlan, PrimaryKeySelection, PrimaryScan, Projection,
         ProjectionItem,
     };
     let column = super::builder::output_column(&spec.projection[0].expression)?;
@@ -379,13 +379,13 @@ pub(super) fn first_row<'a, T, I>(
         access: ScanAccess::Table(PrimaryScan::Serial(PrimaryKeySelection::Full)),
     };
     if value.is_null() {
-        let guard = scalar::PhysicalExpr::constant(
-            scalar::ScalarValue::boolean(false),
+        let guard = physical_plan::PhysicalExpr::constant(
+            physical_plan::expression::ScalarValue::boolean(false),
             sql_types::Oid::BOOL.sql_type(),
         );
         input = Node::Filter {
             input: Box::new(input),
-            predicates: scalar::ExpressionGroup::predicates(vec![guard]),
+            predicates: physical_plan::ExpressionGroup::predicates(vec![guard]),
         };
     }
     let project = Node::Projection {

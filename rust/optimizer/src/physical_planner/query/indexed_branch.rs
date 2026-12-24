@@ -16,7 +16,7 @@
 //! non-key attributes of the driver. Only the probe can be index-only.
 use super::{access, LogicalPlan, PlanCatalog, ProjectionSpec};
 use physical_plan::{
-    HeapFetch, IndexSearch, Inner, InnerReuse, JoinMethod, PhysicalNode as Node, PhysicalPlan,
+    HeapFetch, IndexSearch, Inner, InnerReuse, JoinMethod, Operator as Node, PhysicalPlan,
     PrimaryKeySelection, PrimaryScan, ScanAccess, TupleSearch,
 };
 use query::{ColumnRef, Expr, JoinKind, Predicate, RelationIndex};
@@ -175,7 +175,7 @@ impl Path {
             index: driver,
             key: IndexSearch::Tuple(TupleSearch {
                 heap: Some(HeapFetch::Ordered),
-                comparison: scalar::Comparison::Eq,
+                comparison: physical_plan::expression::Comparison::Eq,
                 bound: vec![],
                 bitmap: false,
             }),

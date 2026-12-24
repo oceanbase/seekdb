@@ -14,11 +14,11 @@
 
 use super::*;
 use executor::plan::{
-    Inner, InnerReuse, JoinCondition, JoinMethod, JoinOutput, PhysicalNode, PhysicalPlan,
+    Inner, InnerReuse, JoinCondition, JoinMethod, JoinOutput, Operator, PhysicalPlan,
     Projection,
 };
 use executor::{MemoryBudget, PlanMetrics, QueryExecution, RowBatch};
-use scalar::{ExpressionGroup, InputSlot, PhysicalExpr, PhysicalExprKind};
+use executor::plan::{ExpressionGroup, InputSlot, PhysicalExpr, PhysicalExprKind};
 use std::sync::Arc;
 
 #[test]
@@ -151,14 +151,14 @@ fn join_condition(lateral: bool, predicates: Vec<Arc<PhysicalExpr>>) -> JoinCond
 #[test]
 fn right_probe_statistics_count_only_executed_non_null_keys() {
     let null = PhysicalExpr::constant(ScalarValue::NULL, Oid::INT4.sql_type());
-    let outer = PhysicalNode::Values {
+    let outer = Operator::Values {
         rows: [int4(1), null, int4(3), int4(7)]
             .into_iter()
             .map(|key| ExpressionGroup::values(vec![key]))
             .collect(),
     };
     let plan = PhysicalPlan {
-        root: PhysicalNode::Join {
+        root: Operator::Join {
             outer: Box::new(outer),
             inner: Inner::Table(()),
             method: JoinMethod::NestedLoop {
@@ -173,7 +173,7 @@ fn right_probe_statistics_count_only_executed_non_null_keys() {
         let reader = PointReader::default();
         let control = ExecContext::default().with_metrics(&metrics);
         let mut rows = Vec::new();
-        scalar::with_test_context(|eval| {
+        executor::expression::with_test_context(|eval| {
             executor::execute(&plan, &[], &reader, control, eval, |mut batches| {
                 let mut batch = RowBatch::new(NonZeroUsize::MIN);
                 loop {
@@ -201,7 +201,7 @@ fn right_probe_statistics_count_only_executed_non_null_keys() {
 
 #[test]
 fn cursor_rescans_lateral_input_and_checks_all_predicates_before_prefix_projection() {
-    let outer = PhysicalNode::Values {
+    let outer = Operator::Values {
         rows: [1, 2, 3]
             .map(|key| ExpressionGroup::values(vec![int4(key)]))
             .into(),
@@ -214,7 +214,7 @@ fn cursor_rescans_lateral_input_and_checks_all_predicates_before_prefix_projecti
     )
     .unwrap();
     let inner = PhysicalPlan {
-        root: PhysicalNode::Values {
+        root: Operator::Values {
             rows: [1, 2, 3, 4]
                 .map(|value| ExpressionGroup::values(vec![int4(value), binding.clone()]))
                 .into(),
@@ -224,12 +224,12 @@ fn cursor_rescans_lateral_input_and_checks_all_predicates_before_prefix_projecti
     let input = |slot| PhysicalExpr::input(InputSlot(slot), Oid::INT4.sql_type());
     let greater = |left, right| {
         PhysicalExpr::try_new(
-            scalar::test_call(procedure::INT4GT, [left, right]),
+            executor::expression::test_call(procedure::INT4GT, [left, right]),
             Oid::BOOL.sql_type(),
         )
         .unwrap()
     };
-    let join = PhysicalNode::Join {
+    let join = Operator::Join {
         outer: Box::new(outer),
         inner: Inner::Query(Box::new(inner)),
         method: JoinMethod::NestedLoop { probe: None },
@@ -239,7 +239,7 @@ fn cursor_rescans_lateral_input_and_checks_all_predicates_before_prefix_projecti
         ),
     };
     let plan = PhysicalPlan {
-        root: PhysicalNode::Projection {
+        root: Operator::Projection {
             input: Box::new(join),
             expressions: Projection::Prefix(2),
         },
@@ -247,7 +247,7 @@ fn cursor_rescans_lateral_input_and_checks_all_predicates_before_prefix_projecti
     };
     let reader = PointReader::default();
     let mut cursor = QueryExecution::start(plan, vec![], &MemoryBudget::default());
-    scalar::with_test_context(|eval| {
+    executor::expression::with_test_context(|eval| {
         let mut next = || cursor.next(&reader, ExecContext::default(), eval).unwrap();
         for (left, right) in [(1, 2), (1, 3), (2, 3)] {
             assert_eq!(

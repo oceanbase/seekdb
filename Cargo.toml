@@ -29,12 +29,11 @@ members = [
     "rust/row-store",
     "rust/number-parser",
     "rust/optimizer",
-    "rust/optimizer/plan",
+    "rust/executor/plan",
     "rust/parser",
     "rust/path-utils",
     "rust/query",
     "rust/rewrite",
-    "rust/scalar",
     "rust/server",
     "rust/spatial-covering",
     "rust/sql",
@@ -83,7 +82,7 @@ kv = { path = "rust/kv" }
 kv-api = { path = "rust/kv-api" }
 logger = { path = "rust/logger" }
 optimizer = { path = "rust/optimizer" }
-physical-plan = { path = "rust/optimizer/plan" }
+physical-plan = { path = "rust/executor/plan" }
 catalog = { path = "rust/catalog" }
 ddl = { path = "rust/ddl" }
 row-format = { path = "rust/row-format" }
@@ -91,7 +90,6 @@ row-store = { path = "rust/row-store" }
 parser = { path = "rust/parser" }
 query = { path = "rust/query" }
 rewrite = { path = "rust/rewrite" }
-scalar = { path = "rust/scalar" }
 sql = { path = "rust/sql" }
 sql-error = { path = "rust/sql-error" }
 sql-spi = { path = "rust/sql-spi" }

@@ -17,7 +17,7 @@
 //! parameter images and independent runtime counters.
 use super::*;
 use executor::plan::write::WriteOperation;
-use scalar::{PhysicalExpr, PhysicalExprKind};
+use executor::plan::{PhysicalExpr, PhysicalExprKind};
 use sql_types::postgres::routines::SessionFunction;
 use std::cell::Cell;
 use std::rc::Rc;

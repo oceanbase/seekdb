@@ -16,7 +16,7 @@
 //! build keys need a count rather than a copy of each matching heap row.
 use super::{access, PhysicalExprBuilder, PlanCatalog, ProjectionSpec, Unsupported};
 use physical_plan::{
-    Inner, JoinMethod, JoinOutput, PhysicalNode as Node, PhysicalPlan, Projection, ProjectionItem,
+    Inner, JoinMethod, JoinOutput, Operator as Node, PhysicalPlan, Projection, ProjectionItem,
 };
 use query::{ColumnRef, Expr, RelationIndex};
 use sql_types::RowLayout;
@@ -165,7 +165,7 @@ pub(super) fn compact<C: PlanCatalog>(
     if !predicates.is_empty() {
         child = Node::Filter {
             input: Box::new(child),
-            predicates: scalar::ExpressionGroup::predicates(predicates),
+            predicates: physical_plan::ExpressionGroup::predicates(predicates),
         };
     }
     let Inner::Query(plan) = inner else {

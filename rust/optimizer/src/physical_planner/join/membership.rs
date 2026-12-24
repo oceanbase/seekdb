@@ -16,13 +16,13 @@
 //! before opening either scan. Only a declared order survives the CTE fence.
 use physical_plan::{
     AggregateExpr, IndexSearch, Inner, InnerReuse, JoinCondition, JoinMethod, JoinOutput,
-    PhysicalNode, PhysicalPlan, PrimaryKeySelection, PrimaryScan, Projection, ProjectionItem,
+    Operator, PhysicalPlan, PrimaryKeySelection, PrimaryScan, Projection, ProjectionItem,
     ScanAccess, SortKey, SubqueryTest, TupleSearch,
 };
-use scalar::InputSlot;
+use physical_plan::InputSlot;
 use sql_types::{ColumnDesc, Oid, RowLayout};
 use std::mem;
-type Node<T> = PhysicalNode<T, Oid>;
+type Node<T> = Operator<T, Oid>;
 
 pub struct Path {
     pub index: Oid,
@@ -63,7 +63,7 @@ impl Path {
             index: self.index,
             key: IndexSearch::Tuple(TupleSearch {
                 heap: None,
-                comparison: scalar::Comparison::Eq,
+                comparison: physical_plan::expression::Comparison::Eq,
                 bound: Vec::new(),
                 bitmap: false,
             }),
@@ -186,7 +186,7 @@ pub fn plan<T: Copy>(
         on_probes: Vec::new(),
         lateral: false,
         parent_width: 0,
-        predicates: scalar::ExpressionGroup::predicates(vec![comparison.clone()]),
+        predicates: physical_plan::ExpressionGroup::predicates(vec![comparison.clone()]),
         output: JoinOutput::Semi,
         left_nulls: None,
     };

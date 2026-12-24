@@ -16,11 +16,11 @@
 //! prefix to parameterize the last scan or an entire inner join group.
 use super::{access, lateral_join, LogicalPlan, PlanCatalog};
 use physical_plan::{
-    IndexSearch, Inner, InnerReuse, JoinCondition, JoinMethod, JoinOutput, PhysicalNode as Node,
+    IndexSearch, Inner, InnerReuse, JoinCondition, JoinMethod, JoinOutput, Operator as Node,
     PhysicalPlan, Projection, ProjectionItem, ScanAccess,
 };
 use query::{ColumnRef, Expr, JoinKind, Predicate, RelationIndex};
-use scalar::InputSlot;
+use physical_plan::InputSlot;
 use sql_types::RowLayout;
 
 pub(super) fn candidate(
@@ -180,10 +180,10 @@ fn single<T, I>(
         input: Box::new(Node::BindOuter {
             input: Box::new(input),
         }),
-        predicates: scalar::ExpressionGroup::predicates(local),
+        predicates: physical_plan::ExpressionGroup::predicates(local),
     };
     let mut condition = j.condition;
-    condition.predicates = scalar::ExpressionGroup::predicates(other);
+    condition.predicates = physical_plan::ExpressionGroup::predicates(other);
     condition.lateral = true;
     *node = Node::Join {
         outer: j.outer,
@@ -313,7 +313,7 @@ pub(super) fn bind<C: PlanCatalog>(
     };
     let n = slots[prefix].len();
     let layout = RowLayout::new(pair.output.columns()[n..].to_vec());
-    local.predicates = scalar::ExpressionGroup::predicates(tests);
+    local.predicates = physical_plan::ExpressionGroup::predicates(tests);
     local.reuse = InnerReuse::Scan;
     let branch = Node::Join {
         outer: Box::new(Node::BindOuter {

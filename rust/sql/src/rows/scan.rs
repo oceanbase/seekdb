@@ -345,7 +345,7 @@ fn clustered_tuple<T>(
     codec: &row_store::RowCodec, key: &executor::plan::TupleSearch,
     open: impl FnOnce(engine::ScanRange<'_>) -> error::Result<T>,
 ) -> error::Result<Option<T>> {
-    use scalar::Comparison;
+    use executor::expression::Comparison;
     let prefix = (!key.bound.is_empty()).then(|| codec.encode_primary(&key.bound)).transpose()?;
     let after = prefix.as_ref().and_then(|bytes| row_store::prefix_end(bytes.to_vec()));
     let (lower, upper) = match key.comparison {
@@ -417,7 +417,7 @@ fn resume_leaf(
             let row = ScanRow {
                 data, origin: extended.as_ref().map(|l| (l, leaf.oid(), writer, None)),
             };
-            Ok(Some(row.into_row_values(extended.as_ref().unwrap_or(parent)).map_err(scalar::Error::from)?))
+            Ok(Some(row.into_row_values(extended.as_ref().unwrap_or(parent)).map_err(executor::expression::Error::from)?))
         };
         next().transpose()
     })))
@@ -458,7 +458,7 @@ impl executor::ResumableReader for Access<'_> {
         if let Some(mut cursor) = self.clustered_scan(base, probe, key)? {
             return memory.retain_scan(std::iter::from_fn(move || {
                 check().and_then(|()| cursor.advance()?.map(|row|
-                    row.into_row_values(layout).map_err(|e| scalar::Error::from(e).into())
+                    row.into_row_values(layout).map_err(|e| executor::expression::Error::from(e).into())
                 ).transpose()).transpose()
             }));
         }
@@ -467,7 +467,7 @@ impl executor::ResumableReader for Access<'_> {
             let next = || -> error::Result<Option<Vec<ScalarValue>>> {
                 check()?;
                 let mut cursor = self.scan(base, ScanBounds::Encoded(key?.as_ref()))?;
-                let row = cursor.advance()?.map(|row| row.into_row_values(layout).map_err(scalar::Error::from)).transpose()?;
+                let row = cursor.advance()?.map(|row| row.into_row_values(layout).map_err(executor::expression::Error::from)).transpose()?;
                 Ok(row)
             };
             next().transpose()
@@ -484,7 +484,7 @@ impl executor::ResumableReader for Access<'_> {
             let mut cursor = self.scan(&base, bounds)?;
             return memory.retain_scan(std::iter::from_fn(|| {
                 cursor.advance().and_then(|row| row.map(|r|
-                    r.into_row_values(layout).map_err(|e| scalar::Error::from(e).into())
+                    r.into_row_values(layout).map_err(|e| executor::expression::Error::from(e).into())
                 ).transpose()).transpose()
             }));
         }
@@ -631,7 +631,7 @@ pub(crate) fn command_word(
     commands: Option<&std::cell::RefCell<super::commands::HeapCommands>>,
     table: &Relation, row: &[ScalarValue],
 ) -> error::Result<u32> {
-    let key = row[table.codec().primary_slot()].as_i64().map_err(scalar::Error::from)?
+    let key = row[table.codec().primary_slot()].as_i64().map_err(executor::expression::Error::from)?
         .ok_or_else(sql_error::invalid_row)?;
     Ok(commands.ok_or_else(sql_error::unsupported)?.borrow().raw(table.leaf()?.base.tablet, key))
 }
@@ -857,7 +857,7 @@ impl<'tx> IndexReader for Access<'tx> {
                 reverse: bounds.reverse, limit: 1,
             })?;
             let Some(row) = rows.advance()? else { return Ok(None) };
-            return Ok(row.values()[slot].as_i64().map_err(scalar::Error::from)?);
+            return Ok(row.values()[slot].as_i64().map_err(executor::expression::Error::from)?);
         }
         let Probe::Secondary(index, encoding, ..) = probe else { return Err(sql_error::invalid_row()) };
         Ok(row_store::signed_endpoint(index, *encoding, &bounds.prefix,
@@ -872,7 +872,7 @@ impl<'tx> IndexReader for Access<'tx> {
         mut inputs: Option<&mut [executor::ProbeStats]>,
         check: &'a mut dyn FnMut() -> error::Result<()>,
     ) -> error::Result<Box<dyn Iterator<Item = error::Result<Vec<ScalarValue>>> + 'a>> {
-        use scalar::Comparison;
+        use executor::expression::Comparison;
         let BaseRead::Stored { table, reads, extended } = base else { return Err(sql_error::invalid_row()) };
         let leaf = index_leaf(table, reads)?;
         let &(probe, key) = searches.first().ok_or_else(sql_error::invalid_row)?;
@@ -1200,7 +1200,7 @@ impl<'tx> IndexReader for Access<'tx> {
         let cursor = match key {
             IndexSearch::Point(value) => row_store::lookup(read, encoding, format, value)?,
             IndexSearch::Tuple(search) if encoding == IndexEncoding::PackedColumn
-                && search.comparison == scalar::Comparison::Eq => row_store::packed_column(read, &search.bound)?,
+                && search.comparison == executor::expression::Comparison::Eq => row_store::packed_column(read, &search.bound)?,
             IndexSearch::SignedRange { lower, upper } if encoding == IndexEncoding::Signed =>
                 row_store::signed_range(read, *lower, *upper)?,
             _ => return Err(sql_error::invalid_row()),

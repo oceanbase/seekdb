@@ -65,7 +65,7 @@ impl Session {
     pub(crate) fn evaluate_rule(
         &self,
         tx: &engine::Transaction,
-        expression: &scalar::PhysicalExpr,
+        expression: &executor::plan::PhysicalExpr,
         row: &[values::ScalarValue],
     ) -> error::Result<values::ScalarValue> {
         let mut access = self.read_access()?;
@@ -98,7 +98,7 @@ impl Session {
 pub(crate) struct BoundRules {
     pub(in crate::session) key_update: Option<crate::rows::KeyUpdate>,
     pub(in crate::session) actions: Vec<RowAction>,
-    pub(in crate::session) suppress: Vec<(bool,std::sync::Arc<scalar::PhysicalExpr>)>,
+    pub(in crate::session) suppress: Vec<(bool,std::sync::Arc<executor::plan::PhysicalExpr>)>,
 }
 
 impl BoundRules {

@@ -309,7 +309,7 @@ impl Plan {
         base: &super::super::Access<'_>,
         table: &catalog::Relation,
         prior: bool,
-        expr: &scalar::PhysicalExpr,
+        expr: &executor::plan::PhysicalExpr,
     ) -> Option<String> {
         let access = Access {
             base,
@@ -324,7 +324,7 @@ impl Plan {
         base: &super::super::Access<'_>,
         table: &catalog::Relation,
         operation: &executor::plan::write::WriteOperation,
-        fields: &[(usize, bool, std::sync::Arc<scalar::PhysicalExpr>)],
+        fields: &[(usize, bool, std::sync::Arc<executor::plan::PhysicalExpr>)],
     ) -> error::Result<()> {
         use executor::plan::write::{WriteOperation, WriteValue};
         let WriteOperation::Insert { rows, .. } = operation else {
@@ -354,7 +354,7 @@ impl Plan {
     pub(in crate::session::explain) fn row_fields(
         base: &super::super::Access<'_>,
         table: &catalog::Relation,
-        fields: &[(usize, bool, std::sync::Arc<scalar::PhysicalExpr>)],
+        fields: &[(usize, bool, std::sync::Arc<executor::plan::PhysicalExpr>)],
         assignments: &[String],
     ) -> Option<Vec<String>> {
         let mut new = write::slots(table, Some("new"));
@@ -367,7 +367,7 @@ impl Plan {
     fn rule_fields(
         base: &super::super::Access<'_>,
         table: &catalog::Relation,
-        fields: &[(usize, bool, std::sync::Arc<scalar::PhysicalExpr>)],
+        fields: &[(usize, bool, std::sync::Arc<executor::plan::PhysicalExpr>)],
         new: Slots,
     ) -> Option<Vec<String>> {
         let old = write::slots(table, Some("old"));
@@ -520,7 +520,7 @@ impl Plan {
         source: &catalog::Relation,
         target: &catalog::Relation,
         slot: usize,
-        key: &scalar::PhysicalExpr,
+        key: &executor::plan::PhysicalExpr,
         bound: Option<crate::write::PrimaryKeyLookup>,
         verbose: bool,
     ) -> Option<Self> {

@@ -106,7 +106,7 @@ fn decode(
                 data
             } else {
                 sql_function::conversion::decode_bytes(encoding, &data)
-                    .map_err(scalar::Error::from)?
+                    .map_err(executor::expression::Error::from)?
                     .into_bytes()
             };
             text::input_value(field, resolver, Some(data))?
@@ -121,7 +121,7 @@ pub(super) fn read_rows(
     resolver: catalog::Resolver<'_, '_>,
     source: &mut impl BufRead,
     progress: &CopyActivity,
-    eval: scalar::EvalContext<'_>,
+    eval: executor::expression::EvalContext<'_>,
     mut insert: impl FnMut(&[ScalarValue], &[usize]) -> error::Result<()>,
 ) -> error::Result<()> {
     if read::<11>(source)? != HEADER[..11] {
@@ -195,13 +195,13 @@ pub(super) fn write_row(
         let integer = || {
             value
                 .as_i64()
-                .map_err(scalar::Error::from)?
+                .map_err(executor::expression::Error::from)?
                 .ok_or_else(sql_error::invalid_row)
         };
         let float = || {
             value
                 .as_float()
-                .map_err(scalar::Error::from)?
+                .map_err(executor::expression::Error::from)?
                 .ok_or_else(sql_error::invalid_row)
         };
         match field.ty {
@@ -214,7 +214,7 @@ pub(super) fn write_row(
             Oid::BYTEA | Oid::NAME | Oid::TEXT | Oid::VARCHAR | Oid::BPCHAR => {
                 let bytes = value
                     .as_bytes()
-                    .map_err(scalar::Error::from)?
+                    .map_err(executor::expression::Error::from)?
                     .ok_or_else(sql_error::invalid_row)?;
                 if field.ty == Oid::BYTEA || matches!(encoding, Encoding::Utf8 | Encoding::SqlAscii)
                 {
@@ -223,7 +223,7 @@ pub(super) fn write_row(
                     let text = std::str::from_utf8(bytes)?;
                     out.extend(
                         sql_function::conversion::encode_text(encoding, text)
-                            .map_err(scalar::Error::from)?,
+                            .map_err(executor::expression::Error::from)?,
                     );
                 }
             }

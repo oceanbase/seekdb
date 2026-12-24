@@ -108,11 +108,11 @@ impl Session {
             if !integer(source.oid()) || !integer(*oid) {
                 return Err(mismatch().into());
             }
-            let input = scalar::PhysicalExpr::input(scalar::InputSlot(index), source.clone());
+            let input = executor::plan::PhysicalExpr::input(executor::plan::InputSlot(index), source.clone());
             let target = oid.sql_type();
-            let kind = scalar::PhysicalExprKind::assignment(input, &target, scalar::OverflowPolicy::Error)
+            let kind = executor::plan::PhysicalExprKind::assignment(input, &target, executor::expression::OverflowPolicy::Error)
                 .ok_or_else(mismatch)?;
-            assignments.push((index, scalar::PhysicalExpr::try_new(kind, target)?));
+            assignments.push((index, executor::plan::PhysicalExpr::try_new(kind, target)?));
         }
         if !assignments.is_empty() && !rows.is_empty() {
             crate::session::functions::Calls::new(self, access).evaluate(|eval| {

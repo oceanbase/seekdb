@@ -17,11 +17,11 @@
 use super::PlanCatalog;
 use physical_plan::{
     HeapFetch, IndexNestedLoopJoin, IndexProbe, IndexSearch, Inner, JoinMethod, JoinOutput,
-    PhysicalNode as Node, PrimaryKeySelection, PrimaryScan, Projection, ProjectionItem, ScanAccess,
+    Operator as Node, PrimaryKeySelection, PrimaryScan, Projection, ProjectionItem, ScanAccess,
     TupleSearch,
 };
 
-use scalar::{PhysicalExpr, PhysicalExprKind as Kind, ScalarValue};
+use physical_plan::expression::{PhysicalExpr, PhysicalExprKind as Kind, ScalarValue};
 use sql_types::postgres::{builtins::procedure, routines::SessionFunction, Oid};
 
 pub enum CatalogKey {
@@ -196,7 +196,7 @@ pub(super) fn restrict<C: PlanCatalog>(
         index,
         key: IndexSearch::Tuple(TupleSearch {
             bound: vec![value.clone()],
-            comparison: scalar::Comparison::Eq,
+            comparison: physical_plan::expression::Comparison::Eq,
             heap: Some(HeapFetch::NamePrefix(position)),
             bitmap: false,
         }),

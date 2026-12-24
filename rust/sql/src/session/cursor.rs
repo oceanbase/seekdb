@@ -95,19 +95,19 @@ struct LockScan {
 
 impl LockScan {
     fn retain(plan: &mut super::ReadPlan, access: &super::Access<'_>) -> error::Result<Option<Self>> {
-        use executor::plan::{PhysicalNode, Projection};
+        use executor::plan::{Operator, Projection};
         // Only the top-level row marks belong to this cursor. OFFSET and LIMIT
         // preserve the key slots. Never infer identity from a subquery's locks.
         let mut node = plan.root_mut();
         let mut prefix = None;
         loop {
             match node {
-                PhysicalNode::Limit { input, .. } | PhysicalNode::Page { input, .. } => node = input,
-                PhysicalNode::Projection { input, expressions: Projection::Prefix(width) } if prefix.is_none() => {
+                Operator::Limit { input, .. } | Operator::Page { input, .. } => node = input,
+                Operator::Projection { input, expressions: Projection::Prefix(width) } if prefix.is_none() => {
                     prefix = Some(width);
                     node = input;
                 }
-                PhysicalNode::LockRows { input, marks, .. } => {
+                Operator::LockRows { input, marks, .. } => {
                     let mut targets = Vec::with_capacity(marks.len());
                     for mark in marks.iter() {
                         let id = input.locking_table(mark.source).ok_or_else(sql_error::invalid_row)?;
@@ -785,7 +785,7 @@ impl Session {
             }
             let (source, keys) = if table.has_descendants() || table.is_partitioned() {
                 let (oid, rest) = keys.split_first().ok_or_else(unsupported)?;
-                let id = oid.as_i64().map_err(scalar::Error::from)?.ok_or_else(unsupported)?;
+                let id = oid.as_i64().map_err(executor::expression::Error::from)?.ok_or_else(unsupported)?;
                 (Some(u32::try_from(id)?), rest)
             } else { (None, keys) };
             let [value] = keys else { return Err(unsupported().into()) };
@@ -806,7 +806,7 @@ impl Session {
             };
             (catalog::ROWID_NAME, row.last().ok_or_else(sql_error::invalid_row)?, source)
         };
-        let id = value.as_i64().map_err(scalar::Error::from)?.ok_or_else(sql_error::invalid_row)?;
+        let id = value.as_i64().map_err(executor::expression::Error::from)?.ok_or_else(sql_error::invalid_row)?;
         node.positioned_write_on(column, id, source).map(Some).ok_or_else(sql_error::unsupported)
     }
 }

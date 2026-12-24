@@ -17,7 +17,7 @@
 //! Each input keeps the columns read by its join keys or the final filter.
 use super::*;
 use physical_plan::{
-    Inner, InnerReuse, JoinCondition, JoinMethod, JoinOutput, PhysicalNode as Node, PhysicalPlan,
+    Inner, InnerReuse, JoinCondition, JoinMethod, JoinOutput, Operator as Node, PhysicalPlan,
     Projection, ProjectionItem,
 };
 use query::{ColumnRef, Expr, JoinKind, Predicate};
@@ -342,7 +342,7 @@ pub(super) fn build<C: PlanCatalog>(
     let root = Node::Projection {
         input: Box::new(Node::Filter {
             input: Box::new(branch.root),
-            predicates: scalar::ExpressionGroup::predicates(predicates),
+            predicates: physical_plan::ExpressionGroup::predicates(predicates),
         }),
         expressions: Projection::from_items(vec![ProjectionItem::Forward(InputSlot(slot))], 0),
     };

@@ -17,7 +17,7 @@
 use super::{
     expressions, Access, Description, Input, Label, Node, Operator, Origins, Slots, Source,
 };
-use scalar::{PhysicalExpr, PhysicalExprKind};
+use executor::plan::{PhysicalExpr, PhysicalExprKind};
 use sql_types::postgres::identifier::quote;
 use std::sync::{Arc, Weak};
 

@@ -139,13 +139,13 @@ impl Required {
         let mut bindings = PhysicalExprBuilder::join(vec![&[], &b.slots]);
         let (predicates, test) = bindings.subquery(&sub.slots, predicates, test)?;
         params.extend(bindings.parameter_types());
-        let filtered = PhysicalNode::SubqueryFilter {
+        let filtered = Operator::SubqueryFilter {
             outer: Box::new(outer_node(b.source)),
             inner: sub.source,
-            predicates: scalar::ExpressionGroup::predicates(predicates),
+            predicates: physical_plan::ExpressionGroup::predicates(predicates),
             test,
         };
-        let root = PhysicalNode::Join {
+        let root = Operator::Join {
             outer: Box::new(outer_node(a.source)),
             inner: Inner::Query(Box::new(PhysicalPlan {
                 root: filtered,

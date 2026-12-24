@@ -73,7 +73,7 @@ impl ConflictProjection {
     /// the locked conflict image, and a false or null guard skips SET.
     fn project(
         &self, before: &values::Row, values: &[ScalarValue], access: &Access<'_>,
-        eval: scalar::EvalContext<'_>, control: ExecContext<'_>,
+        eval: executor::expression::EvalContext<'_>, control: ExecContext<'_>,
         common: Option<Vec<crate::rows::CommonRows>>,
     ) -> error::Result<Option<Vec<ScalarValue>>> {
         let scoped = common.as_deref().map(|rows| access.with_common(rows));
@@ -106,9 +106,9 @@ pub(super) struct Conflict {
     pub(super) guard_image: Option<parser::ConflictImage>,
     pub(super) expressions: Vec<row_store::RowExpression>,
     excluded: Vec<(usize, row_store::RowExpression)>,
-    projected: Vec<Option<std::sync::Arc<scalar::PhysicalExpr>>>,
+    projected: Vec<Option<std::sync::Arc<executor::plan::PhysicalExpr>>>,
     pub(super) select_lock: Option<ConflictSelect>,
-    pub(super) guard: Vec<std::sync::Arc<scalar::PhysicalExpr>>,
+    pub(super) guard: Vec<std::sync::Arc<executor::plan::PhysicalExpr>>,
     pub(super) update: Option<crate::CompiledWrite<BindingId>>,
     pub(super) parameters: Vec<Option<sql_types::SqlType>>,
 }
@@ -546,7 +546,7 @@ impl Conflict {
         table: &Relation,
         row: &[ScalarValue],
         external: &[ScalarValue],
-        eval: scalar::EvalContext<'_>,
+        eval: executor::expression::EvalContext<'_>,
         control: ExecContext<'_>,
         mut demand: impl FnMut(super::commands::Demand) -> error::Result<Option<Vec<crate::rows::CommonRows>>>,
     ) -> error::Result<bool> {
@@ -635,7 +635,7 @@ impl Conflict {
                 } else if let Some(query) = &self.guard_query {
                     query.project(before, values, access, eval, control, demand(super::commands::Demand::Guard)?)?.is_some()
                 } else {
-                    scalar::matches_filter(&self.guard, before, values, eval)?
+                    executor::expression::matches_filter(&self.guard, before, values, eval)?
                 };
                 if !accepted {
                     if let Some(stats) = writer.terms.map(|terms| &terms.insert) {

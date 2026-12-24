@@ -316,7 +316,7 @@ pub(super) fn indexed_path<C: PlanCatalog>(
         if path.positions.len() < 2 || expressions[path.positions[0]] != *expr {
             return Ok(None);
         }
-        key.bound.push(scalar::ScalarValue::bigint(value));
+        key.bound.push(physical_plan::expression::ScalarValue::bigint(value));
         key.comparison = Comparison::Lt;
         spec.filter.clear();
     }
@@ -390,15 +390,15 @@ pub(super) fn scan_width<C: PlanCatalog>(node: &LogicalPlan<'_>, catalog: &C) ->
 /// Lifting a derived key across null extension is valid only if it yields
 /// NULL on an all-null input. COALESCE of bare columns has this property.
 pub(super) fn lift_optional<T, I>(
-    root: &mut physical_plan::PhysicalNode<T, I>,
+    root: &mut physical_plan::Operator<T, I>,
     width: usize,
     right: usize,
 ) -> Option<()> {
     use physical_plan::{
-        Inner, InnerReuse, JoinMethod, JoinOutput, PhysicalNode as Node, Projection,
+        Inner, InnerReuse, JoinMethod, JoinOutput, Operator as Node, Projection,
         ProjectionItem as Item,
     };
-    use scalar::{InputSlot, PhysicalExprKind as Kind};
+    use physical_plan::{InputSlot, PhysicalExprKind as Kind};
     let Node::Join {
         inner,
         condition: c,

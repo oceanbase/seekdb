@@ -16,11 +16,11 @@
 //! Keep the original column order at the output of the reversed loop.
 use super::{Input, LogicalPlan, PlanCatalog};
 use physical_plan::{
-    IndexSearch, Inner, InnerReuse, JoinCondition, JoinMethod, JoinOutput, PhysicalNode as Node,
+    IndexSearch, Inner, InnerReuse, JoinCondition, JoinMethod, JoinOutput, Operator as Node,
     PhysicalPlan, PrimaryKeySelection, PrimaryScan, Projection, ProjectionItem, ScanAccess,
 };
 use query::{ColumnIdentity, ColumnRef, Expr, JoinKind, Predicate, SetBranchExecution};
-use scalar::InputSlot;
+use physical_plan::InputSlot;
 use sql_types::{query::SetOperator, ColumnDesc, RowLayout};
 
 pub(super) struct Request {
@@ -232,14 +232,14 @@ pub(super) fn reverse<T, I>(
     source: Inner<T, I>,
     output: Vec<ColumnDesc>,
     outer_width: usize,
-    predicates: Vec<std::sync::Arc<scalar::PhysicalExpr>>,
+    predicates: Vec<std::sync::Arc<physical_plan::PhysicalExpr>>,
 ) -> Node<T, I> {
     let width = outer_width + output.len();
     let mut outer = super::outer_node(source);
     if !predicates.is_empty() {
         outer = Node::Filter {
             input: Box::new(outer),
-            predicates: scalar::ExpressionGroup::predicates(predicates),
+            predicates: physical_plan::ExpressionGroup::predicates(predicates),
         };
     }
     let join = Node::Join {

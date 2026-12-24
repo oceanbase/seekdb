@@ -207,7 +207,7 @@ impl Probe {
         access: &Access<'_>,
         target: &[ScalarValue],
         params: &[ScalarValue],
-        eval: scalar::EvalContext<'_>,
+        eval: executor::expression::EvalContext<'_>,
         control: ExecContext<'_>,
         cache: &mut Option<ScalarValue>,
         stats: Option<&mut ProbeStats>,
@@ -226,9 +226,9 @@ impl Probe {
             let Some(row) = cursor.next() else { break };
             control.check()?;
             let input = values::Row::from_values([row.as_slice(), target].concat());
-            if scalar::matches_filter(&self.predicates, &input, params, eval)? {
+            if executor::expression::matches_filter(&self.predicates, &input, params, eval)? {
                 if result.is_some() {
-                    return Err(scalar::Error::SubqueryCardinality.into());
+                    return Err(executor::expression::Error::SubqueryCardinality.into());
                 }
                 result = Some(
                     self.value

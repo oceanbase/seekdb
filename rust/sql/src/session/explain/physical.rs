@@ -55,17 +55,17 @@ impl<'a> std::ops::Deref for Access<'a> {
 }
 use crate::{rows::BindingId, session::ReadPlan};
 use executor::plan::{
-    AggregateExpr, GatherMode, Inner, InnerReuse, JoinMethod, JoinOutput, PhysicalNode,
+    AggregateExpr, GatherMode, Inner, InnerReuse, JoinMethod, JoinOutput, Operator as PhysicalOperator,
     PrimaryKeySelection, PrimaryScan, ScanAccess,
 };
 use expressions::{Label, Relation, Slots};
 use index::Index;
 
-type Node = PhysicalNode<BindingId, catalog::Oid>;
+type Node = PhysicalOperator<BindingId, catalog::Oid>;
 
 pub(super) fn assignment(
     base: &super::Access<'_>,
-    expr: &scalar::PhysicalExpr,
+    expr: &executor::plan::PhysicalExpr,
     values: &[values::ScalarValue],
 ) -> Option<String> {
     let access = Access {
@@ -77,10 +77,10 @@ pub(super) fn assignment(
 
 fn assignment_term(
     access: &Access<'_>,
-    expr: &scalar::PhysicalExpr,
+    expr: &executor::plan::PhysicalExpr,
     slots: &Slots,
 ) -> Option<String> {
-    use scalar::PhysicalExprKind::*;
+    use executor::plan::PhysicalExprKind::*;
     // Storage assignment enforces the destination type. Display the
     // physical value expression including its own SQL conversions.
     let value = match expr.kind() {
@@ -149,13 +149,13 @@ impl Operator {
 // Whole-query pruning removes even the projection. Bind its output to
 // the exact gate so nested empty inputs cannot inherit the root's targets.
 struct Rejected {
-    gate: std::sync::Weak<scalar::PhysicalExpr>,
+    gate: std::sync::Weak<executor::plan::PhysicalExpr>,
     ranges: Vec<String>,
     slots: Slots,
 }
 
 struct Eliminated {
-    gate: std::sync::Weak<scalar::PhysicalExpr>,
+    gate: std::sync::Weak<executor::plan::PhysicalExpr>,
     names: Vec<String>,
     slots: Slots,
     lateral: Option<executor::plan::Projection>,
@@ -197,8 +197,8 @@ struct Derived {
     alias: String,
     columns: Vec<Option<String>>,
     merged: bool,
-    retained_output: Option<scalar::RowLayout>,
-    marker: Option<std::sync::Weak<scalar::PhysicalExpr>>,
+    retained_output: Option<executor::expression::RowLayout>,
+    marker: Option<std::sync::Weak<executor::plan::PhysicalExpr>>,
     input: Option<(Anchor, Vec<std::mem::Discriminant<Node>>)>,
 }
 
@@ -206,7 +206,7 @@ struct Derived {
 // the move into the enclosing plan even when the inputs are constants.
 enum Anchor {
     Scan(BindingId),
-    Set(std::sync::Weak<scalar::RowLayout>),
+    Set(std::sync::Weak<executor::expression::RowLayout>),
 }
 
 impl Anchor {
@@ -271,7 +271,7 @@ impl Derived {
         })
     }
 
-    fn marker(node: &Node) -> Option<&std::sync::Arc<scalar::PhysicalExpr>> {
+    fn marker(node: &Node) -> Option<&std::sync::Arc<executor::plan::PhysicalExpr>> {
         use executor::plan::{Projection, ProjectionItem};
         // A projection that only forwards lazy slots owns no expression.
         // Use the probe's computed target to identify its inline boundary.
@@ -341,16 +341,16 @@ impl Derived {
         for _ in child.len()..path.len() {
             referenced |= matches!(
                 root,
-                PhysicalNode::Sort { .. }
-                    | PhysicalNode::Distinct { .. }
-                    | PhysicalNode::Filter { .. }
+                PhysicalOperator::Sort { .. }
+                    | PhysicalOperator::Distinct { .. }
+                    | PhysicalOperator::Filter { .. }
             );
             root = root.unary_input()?;
         }
         // A forwarding subquery with no scoped keys needs no display node.
-        let hidden = matches!(root, PhysicalNode::Projection {
+        let hidden = matches!(root, PhysicalOperator::Projection {
             expressions: executor::plan::Projection::Prefix(width), input
-        } if matches!(input.as_ref(), PhysicalNode::Sort { input_layout, .. } if input_layout.len() > *width));
+        } if matches!(input.as_ref(), PhysicalOperator::Sort { input_layout, .. } if input_layout.len() > *width));
         (referenced || hidden || self.retained_output.is_some()).then_some(root)
     }
 }
@@ -444,7 +444,7 @@ impl crate::select::PlanOrigins<BindingId, catalog::Oid> for Origins {
 
     fn work_table(
         &mut self,
-        key: &std::sync::Arc<scalar::PhysicalExpr>,
+        key: &std::sync::Arc<executor::plan::PhysicalExpr>,
         work: &optimizer::WorkTable<'_>,
         columns: &[query::TargetEntry<'_>],
     ) {
@@ -455,7 +455,7 @@ impl crate::select::PlanOrigins<BindingId, catalog::Oid> for Origins {
 
     fn function(
         &mut self,
-        function: &std::sync::Arc<scalar::PhysicalExpr>,
+        function: &std::sync::Arc<executor::plan::PhysicalExpr>,
         argument: &query::Expr,
         alias: &[u8],
         columns: &[Vec<u8>],
@@ -467,8 +467,8 @@ impl crate::select::PlanOrigins<BindingId, catalog::Oid> for Origins {
 
     fn rebind_function(
         &mut self,
-        old: &std::sync::Arc<scalar::PhysicalExpr>,
-        new: &std::sync::Arc<scalar::PhysicalExpr>,
+        old: &std::sync::Arc<executor::plan::PhysicalExpr>,
+        new: &std::sync::Arc<executor::plan::PhysicalExpr>,
     ) {
         if let Some(origin) = self
             .functions
@@ -481,7 +481,7 @@ impl crate::select::PlanOrigins<BindingId, catalog::Oid> for Origins {
 
     fn rejected(
         &mut self,
-        gate: &std::sync::Arc<scalar::PhysicalExpr>,
+        gate: &std::sync::Arc<executor::plan::PhysicalExpr>,
         query: &query::Query<'_>,
         resolver: catalog::Resolver<'_, '_>,
     ) {
@@ -529,7 +529,7 @@ impl crate::select::PlanOrigins<BindingId, catalog::Oid> for Origins {
 
     fn empty_join(
         &mut self,
-        gate: &std::sync::Arc<scalar::PhysicalExpr>,
+        gate: &std::sync::Arc<executor::plan::PhysicalExpr>,
         input: &Node,
         lateral: Option<&executor::plan::Projection>,
     ) {
@@ -731,7 +731,7 @@ impl crate::select::PlanOrigins<BindingId, catalog::Oid> for Origins {
             if self.retained.is_some() {
                 scope.retained_output = Some(plan.output.clone());
             }
-            scope.merged = matches!(plan.root, PhysicalNode::MergeAppend { .. });
+            scope.merged = matches!(plan.root, PhysicalOperator::MergeAppend { .. });
             // The plan may move. Record the bound projection or VALUES output
             // so EXPLAIN can identify it without retaining a discarded branch.
             scope.marker = Derived::marker(&plan.root).map(std::sync::Arc::downgrade);
@@ -1352,7 +1352,7 @@ impl<'a> Task<'a> {
     // Stop at the first real consumer, before projections remap them.
     fn consumer(todo: &[Self], columns: &'a [crate::SelectColumn]) -> Option<OutputTypes<'a>> {
         use executor::plan::Projection as Project;
-        use PhysicalNode::*;
+        use PhysicalOperator::*;
         let mut prefix = 0;
         for (i, task) in todo.iter().enumerate().rev() {
             if let Self::BindOuter(width) = task {
@@ -1391,8 +1391,8 @@ impl<'a> Task<'a> {
         (prefix == 0).then_some(OutputTypes::Columns(columns))
     }
 
-    fn input_layout(&self) -> Option<&'a std::sync::Arc<scalar::RowLayout>> {
-        use PhysicalNode::*;
+    fn input_layout(&self) -> Option<&'a std::sync::Arc<executor::expression::RowLayout>> {
+        use PhysicalOperator::*;
         match self {
             Self::Finish(
                 WindowAggregates { input_layout, .. }
@@ -1455,16 +1455,16 @@ fn untag(member: &Node) -> Option<(&Node, bool)> {
     Some((
         input,
         match flag.truth().ok()? {
-            scalar::Truth::True => true,
-            scalar::Truth::False => false,
-            scalar::Truth::Unknown => return None,
+            executor::expression::Truth::True => true,
+            executor::expression::Truth::False => false,
+            executor::expression::Truth::Unknown => return None,
         },
     ))
 }
 
 fn sort_keys(
     keys: &[executor::plan::SortKey],
-    input_layout: &scalar::RowLayout,
+    input_layout: &executor::expression::RowLayout,
     slots: &Slots,
 ) -> Option<Vec<String>> {
     if input_layout.len() != slots.len() {
@@ -1841,7 +1841,7 @@ impl<'a> Description<'a> {
         // Range workers share the plan but open a separate scan cursor.
         // The parallel executor accepts a unary pipeline over this scan.
         let mut range_worker = false;
-        use PhysicalNode::*;
+        use PhysicalOperator::*;
         while let Some(task) = todo.pop() {
             if let Task::Visit(node) = task {
                 if !range_worker {
@@ -2368,7 +2368,7 @@ impl<'a> Description<'a> {
         source: Source<'a>,
         mut parallel: bool,
         outer: Option<&Slots>,
-        tests: &[std::sync::Arc<scalar::PhysicalExpr>],
+        tests: &[std::sync::Arc<executor::plan::PhysicalExpr>],
     ) -> Option<Input> {
         let relation = origins.relation(id)?;
         if let Some(slot) = id.common_slot() {
@@ -2445,7 +2445,7 @@ impl<'a> Description<'a> {
         let leaf_index = !multiple
             && matches!(
                 source,
-                Source::Node(PhysicalNode::Scan {
+                Source::Node(PhysicalOperator::Scan {
                     access: ScanAccess::Secondary { .. },
                     ..
                 })
@@ -2456,10 +2456,10 @@ impl<'a> Description<'a> {
             && (parallel
                 || !matches!(
                     source,
-                    Source::Node(PhysicalNode::Scan {
+                    Source::Node(PhysicalOperator::Scan {
                         access: ScanAccess::Table(PrimaryScan::Serial(PrimaryKeySelection::Full)),
                         ..
-                    }) | Source::Probes(PhysicalNode::Join { .. })
+                    }) | Source::Probes(PhysicalOperator::Join { .. })
                         | Source::InnerBuild(_)
                         | Source::FilteredBuild(_)
                         | Source::MembershipRead(_)
@@ -2470,7 +2470,7 @@ impl<'a> Description<'a> {
         let mut children = Vec::new();
         let mut table_path = TablePath::Sequential;
         let index = match source {
-            Source::Node(PhysicalNode::Scan { access: path, .. }) => match path {
+            Source::Node(PhysicalOperator::Scan { access: path, .. }) => match path {
                 ScanAccess::Table(PrimaryScan::Serial(selection)) => {
                     table_path = TablePath::serial(selection);
                     None
@@ -2556,7 +2556,7 @@ impl<'a> Description<'a> {
                 }
             }
         } else if self.verbose && index.as_ref().is_some_and(|i| i.covering) {
-            let Source::Node(PhysicalNode::Scan {
+            let Source::Node(PhysicalOperator::Scan {
                 access: ScanAccess::Secondary { index, .. },
                 ..
             }) = source
@@ -2732,7 +2732,7 @@ impl<'a> Description<'a> {
         output_flag: Option<bool>,
         types: Option<OutputTypes<'_>>,
     ) -> Option<Input> {
-        use PhysicalNode::*;
+        use PhysicalOperator::*;
         let nodes = append_members(node)?;
         let types = if matches!(node, ValueRows { .. }) {
             origins
@@ -2878,9 +2878,9 @@ impl<'a> Description<'a> {
         origins: &'a Origins,
         outer: Option<&Slots>,
         columns: Option<&[crate::SelectColumn]>,
-        consumer_layout: Option<&std::sync::Arc<scalar::RowLayout>>,
+        consumer_layout: Option<&std::sync::Arc<executor::expression::RowLayout>>,
     ) -> Option<Input> {
-        use PhysicalNode::*;
+        use PhysicalOperator::*;
         let verbose = self.verbose;
         Some(match node {
             WindowAggregates { .. } | WindowRows { .. } => {
@@ -2923,7 +2923,7 @@ impl<'a> Description<'a> {
                 // Sampling is a separate cursor. At zero percent it never
                 // opens the underlying scan, even for a nonempty table.
                 let empty = Slots::new();
-                let parameter = |expr: &scalar::PhysicalExpr| {
+                let parameter = |expr: &executor::plan::PhysicalExpr| {
                     expressions::term(access, expr, outer.unwrap_or(&empty), outer, 0)
                 };
                 let op = Operator::Sample {
@@ -3067,8 +3067,8 @@ impl<'a> Description<'a> {
                             }
                             return Some(input);
                         }
-                        if let scalar::PhysicalExprKind::Constant(v) = test.kind() {
-                            if v.truth().ok()? != scalar::Truth::True {
+                        if let executor::plan::PhysicalExprKind::Constant(v) = test.kind() {
+                            if v.truth().ok()? != executor::expression::Truth::True {
                                 step.op = Operator::Gate("false".into());
                                 return Some(input);
                             }
@@ -3078,7 +3078,7 @@ impl<'a> Description<'a> {
                     return Some(input);
                 }
                 if let (Join { .. }, [test]) = (child.as_ref(), predicates.as_slice()) {
-                    if scalar::startup_test(test) {
+                    if executor::expression::startup_test(test) {
                         let condition =
                             expressions::predicates(access, predicates, &input.slots, outer)?
                                 .pop()?;
@@ -3101,8 +3101,8 @@ impl<'a> Description<'a> {
                     [test],
                 ) = (&step.op, predicates.as_slice())
                 {
-                    if let scalar::PhysicalExprKind::Constant(value) = test.kind() {
-                        if value.truth().ok()? != scalar::Truth::True {
+                    if let executor::plan::PhysicalExprKind::Constant(value) = test.kind() {
+                        if value.truth().ok()? != executor::expression::Truth::True {
                             step.op = Operator::EmptyScan(alias.clone());
                         }
                     }
@@ -3342,7 +3342,7 @@ impl<'a> Description<'a> {
                 input_layout,
                 ..
             } => {
-                let slot = |i: scalar::InputSlot| input.slots.get(i.0)?.as_ref();
+                let slot = |i: executor::plan::InputSlot| input.slots.get(i.0)?.as_ref();
                 let labels = |keys: &[executor::plan::SortKey]| {
                     keys.iter()
                         .map(|key| slot(key.slot)?.key(&input_layout.column(key.slot.0)?.sql_type))

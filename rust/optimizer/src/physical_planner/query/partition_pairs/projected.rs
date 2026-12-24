@@ -16,7 +16,7 @@
 //! projection below null extension, and the WHERE tests above it.
 use super::*;
 use physical_plan::{PrimaryKeySelection, PrimaryScan, Projection, ProjectionItem, ScanAccess};
-use scalar::PhysicalExpr;
+use physical_plan::PhysicalExpr;
 use std::sync::Arc;
 
 mod chain;
@@ -164,7 +164,7 @@ impl<'a, T> Scan<'a, T> {
         if !self.filters.is_empty() {
             node = Node::Filter {
                 input: Box::new(node),
-                predicates: scalar::ExpressionGroup::predicates(self.filters.to_vec()),
+                predicates: physical_plan::ExpressionGroup::predicates(self.filters.to_vec()),
             };
         }
         node = Node::Projection {
@@ -176,7 +176,7 @@ impl<'a, T> Scan<'a, T> {
         } else {
             Node::Filter {
                 input: Box::new(node),
-                predicates: scalar::ExpressionGroup::predicates(self.above.to_vec()),
+                predicates: physical_plan::ExpressionGroup::predicates(self.above.to_vec()),
             }
         }
     }
@@ -410,7 +410,7 @@ impl Request {
             } else {
                 Node::Filter {
                     input: Box::new(join),
-                    predicates: scalar::ExpressionGroup::predicates(post.to_vec()),
+                    predicates: physical_plan::ExpressionGroup::predicates(post.to_vec()),
                 }
             }
         };

@@ -75,7 +75,7 @@ struct QueryCopy {
 }
 
 struct CopyInsert {
-    layout: scalar::WorkspaceLayout,
+    layout: executor::plan::WorkspaceLayout,
     row: Vec<WriteAssignment>,
     // Indexed by input position, independent of the target column order.
     defaults: Vec<Option<WriteValue>>,
@@ -85,7 +85,7 @@ struct TableCopy {
     table: ModifyTarget<Relation>,
     fields: Vec<Field>,
     options: Options,
-    predicate: Option<std::sync::Arc<scalar::PhysicalExpr>>,
+    predicate: Option<std::sync::Arc<executor::plan::PhysicalExpr>>,
     details: crate::diagnostic::RowDetails,
     insert: Option<CopyInsert>,
     path: Option<String>,
@@ -116,7 +116,7 @@ impl CopyRequest {
 impl TableCopy {
     fn consume<W: executor::StatementWriter<Error = error::Error>>(
         &self, access: &crate::rows::Access<'_>, source: &mut impl BufRead, writer: &mut W, target: &W::Storage,
-        eval: scalar::EvalContext<'_>, control: executor::ExecContext<'_>,
+        eval: executor::expression::EvalContext<'_>, control: executor::ExecContext<'_>,
         session: &Session, progress: &CopyActivity,
     ) -> error::Result<u64> {
         let Some(plan) = &self.insert else {
@@ -133,7 +133,7 @@ impl TableCopy {
                 |writer, row| {
                     if let Some(predicate) = &self.predicate {
                         let test = predicate.evaluate_with_values(row, &[], eval)?;
-                        if test.as_i64().map_err(scalar::Error::from)? != Some(1) {
+                        if test.as_i64().map_err(executor::expression::Error::from)? != Some(1) {
                             progress.advance(0, 0, 1, 0);
                             return Ok(false);
                         }
@@ -262,7 +262,7 @@ impl<'a> CopyWriter<'a> {
             bytes
         } else {
             encoded = sql_function::conversion::encode_text(self.options.encoding, std::str::from_utf8(bytes)?)
-                .map_err(scalar::Error::from)?;
+                .map_err(executor::expression::Error::from)?;
             &encoded[..]
         };
         self.sink.record(bytes)?;
@@ -517,9 +517,9 @@ impl Session {
                     if (col.sql_type.is_varchar() || col.sql_type.is_char())
                     && !value.exceeds_volatility(sql_types::postgres::routines::Volatility::Immutable)
                 {
-                    let site = scalar::AssignmentSite { column: col.id, row: 1 };
-                    scalar::with_standalone_context(|eval| program.evaluate_without_row(&[],
-                        scalar::EvalContext { assignment_site: Some(site), ..eval }))
+                    let site = executor::expression::AssignmentSite { column: col.id, row: 1 };
+                    executor::expression::with_standalone_context(|eval| program.evaluate_without_row(&[],
+                        executor::expression::EvalContext { assignment_site: Some(site), ..eval }))
                         .map_err(|err| crate::diagnostic::with_assignment_columns(
                             err.into(), target.name(), target.columns()))?;
                 }

@@ -163,7 +163,7 @@ pub(super) fn reduce<T, I>(
     top.predicates = Default::default();
     let branch = Node::Filter {
         input: Box::new(hash),
-        predicates: scalar::ExpressionGroup::predicates(vec![path.filter]),
+        predicates: physical_plan::ExpressionGroup::predicates(vec![path.filter]),
     };
     *root = Node::Join {
         outer,

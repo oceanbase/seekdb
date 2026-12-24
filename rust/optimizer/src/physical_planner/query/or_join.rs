@@ -18,14 +18,14 @@ use super::{
     access, input, ColumnOrigin, LogicalPlan, PhysicalExprBuilder, PlanCatalog, ProjectionSpec, Unsupported,
 };
 use physical_plan::{
-    HeapFetch, Inner, InnerReuse, JoinCondition, JoinMethod, JoinOutput, PhysicalNode as Node,
+    HeapFetch, Inner, InnerReuse, JoinCondition, JoinMethod, JoinOutput, Operator as Node,
     PhysicalPlan, PrimaryKeySelection, PrimaryScan, Projection, ProjectionItem, ScanAccess,
     TupleSearch,
 };
 use query::{
     ColumnRef, Comparison, Expr, JoinKind, LogicalOperator as Op, Predicate, RelationIndex,
 };
-use scalar::{InputSlot, ScalarValue};
+use physical_plan::expression::{InputSlot, ScalarValue};
 use sql_types::{RowLayout, SqlType};
 use std::collections::BTreeMap;
 
@@ -202,7 +202,7 @@ impl Path {
                 let pred = PhysicalExprBuilder::new(&scan.slots).predicate(&local)?;
                 root = Node::Filter {
                     input: Box::new(root),
-                    predicates: scalar::ExpressionGroup::predicates(vec![pred]),
+                    predicates: physical_plan::ExpressionGroup::predicates(vec![pred]),
                 };
             }
             inputs.push(PhysicalPlan {
@@ -231,7 +231,7 @@ impl Path {
             condition: JoinCondition {
                 reuse: InnerReuse::Materialize,
                 on_probes: vec![],
-                predicates: scalar::ExpressionGroup::predicates(vec![test]),
+                predicates: physical_plan::ExpressionGroup::predicates(vec![test]),
                 output: JoinOutput::Matches,
                 left_nulls: None,
                 lateral: false,

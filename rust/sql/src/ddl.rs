@@ -862,7 +862,7 @@ pub(crate) fn compile_assignment(
     expression: &query::Expr,
     input: &[u64],
     column: &catalog_types::column_history::ColumnDefinition,
-) -> error::Result<std::sync::Arc<scalar::PhysicalExpr>> {
+) -> error::Result<std::sync::Arc<executor::plan::PhysicalExpr>> {
     let target = row_store::RowCodec::column_type(column)?.sql_type;
     plan_builder::build_row_assignment(expression, input, target).map_err(|_| sql_error::unsupported())
 }
@@ -1211,17 +1211,17 @@ pub(crate) fn column_error(error: binding::ddl::ColumnError) -> error::Error {
             sql_error::Diagnostic::error(sql_error::SqlState::SYNTAX_ERROR,
                 format!(r#"conflicting NO INHERIT {what} on column "{}""#, String::from_utf8_lossy(&column))).into()
         }
-        ColumnError::InvalidBoolean => scalar::Error::InvalidText.into(),
+        ColumnError::InvalidBoolean => executor::expression::Error::InvalidText.into(),
         ColumnError::TypeMismatch => sql_error::Diagnostic::error(
             sql_error::SqlState::DATATYPE_MISMATCH,
             "default expression has incompatible type",
         )
         .into(),
         ColumnError::IntegerDefault(DecodeError::Invalid) => {
-            scalar::Error::InvalidIntegerText.into()
+            executor::expression::Error::InvalidIntegerText.into()
         }
         ColumnError::IntegerDefault(DecodeError::OutOfRange) => {
-            scalar::Error::IntegerDomainOutOfRange.into()
+            executor::expression::Error::IntegerDomainOutOfRange.into()
         }
     }
 }

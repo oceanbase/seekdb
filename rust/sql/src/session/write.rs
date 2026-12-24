@@ -54,7 +54,7 @@ pub(super) struct ConflictTerms<'a> {
     pub assignment_query: Option<&'a ConflictProjection>,
     pub indexes: &'a [engine::TabletId],
     pub action: &'static str,
-    pub guard: &'a [std::sync::Arc<scalar::PhysicalExpr>],
+    pub guard: &'a [std::sync::Arc<executor::plan::PhysicalExpr>],
     pub expression_keys: usize,
     pub image: Option<parser::ConflictImage>,
 }
@@ -64,7 +64,7 @@ pub(super) struct WritePlan {
     default_input: bool,
     replaces_delete: bool,
     pub(super) merging: bool,
-    startup: Vec<std::sync::Arc<scalar::PhysicalExpr>>,
+    startup: Vec<std::sync::Arc<executor::plan::PhysicalExpr>>,
     pub(super) target: crate::CompiledWrite<crate::rows::BindingId>,
     pub(super) source: Option<super::ReadPlan>,
     actions: Vec<WritePlan>,
@@ -128,7 +128,7 @@ enum RowVersion { Old, New }
 
 enum ReturningProjection {
     Row {
-        expressions: Vec<std::sync::Arc<scalar::PhysicalExpr>>,
+        expressions: Vec<std::sync::Arc<executor::plan::PhysicalExpr>>,
         parameters: std::collections::BTreeMap<usize, sql_types::SqlType>,
     },
     Query(Box<super::ReadPlan>),
@@ -167,14 +167,14 @@ pub(super) fn returning_labels(
             Oid::REGCLASS | Oid::REGTYPE | Oid::REGROLE | Oid::REGNAMESPACE | Oid::REGPROC
             | Oid::REGPROCEDURE | Oid::REGOPERATOR => {
                 for row in rows {
-                    if let Some(id) = row[slot].as_i64().map_err(scalar::Error::from)? {
+                    if let Some(id) = row[slot].as_i64().map_err(executor::expression::Error::from)? {
                         save(kind, id.try_into().map_err(|_| sql_error::invalid_row())?)?;
                     }
                 }
             }
             Oid::REGCLASS_ARRAY | Oid::REGTYPE_ARRAY => {
                 for row in rows {
-                    if let Some(bytes) = row[slot].as_bytes().map_err(scalar::Error::from)? {
+                    if let Some(bytes) = row[slot].as_bytes().map_err(executor::expression::Error::from)? {
                         let array = sql_types::postgres::Array::parse(std::str::from_utf8(bytes)?, kind)
                             .ok_or_else(sql_error::invalid_row)?;
                         for id in array.elements.iter().flatten() {
@@ -1206,7 +1206,7 @@ impl WritePlan {
     }
 
     fn route_inherited_rows(
-        &self, access: &Access<'_>, parameters: &[ScalarValue], eval: scalar::EvalContext<'_>,
+        &self, access: &Access<'_>, parameters: &[ScalarValue], eval: executor::expression::EvalContext<'_>,
         control: ExecContext<'_>, merging: bool,
     ) -> error::Result<std::collections::BTreeMap<catalog::Oid, Vec<Vec<ScalarValue>>>> {
         let source = self.source.as_ref().ok_or_else(sql_error::invalid_row)?;
@@ -1248,7 +1248,7 @@ impl WritePlan {
         writer: &mut Writer<'_>,
         target: Target<'_>,
         input: MutationInput<'_>,
-        eval: scalar::EvalContext<'_>,
+        eval: executor::expression::EvalContext<'_>,
         control: ExecContext<'_>,
         merge: Option<&mut MergeRows>,
         pending: &mut crate::rows::DeferredChecks,
@@ -1279,8 +1279,8 @@ impl WritePlan {
         })
     }
 
-    fn opens_source(&self, params: &[ScalarValue], eval: scalar::EvalContext<'_>) -> error::Result<bool> {
-        Ok(self.startup.is_empty() || scalar::matches_filter(
+    fn opens_source(&self, params: &[ScalarValue], eval: executor::expression::EvalContext<'_>) -> error::Result<bool> {
+        Ok(self.startup.is_empty() || executor::expression::matches_filter(
             &self.startup, &values::Row::from_values(Vec::new()), params, eval,
         )?)
     }
@@ -1292,7 +1292,7 @@ impl WritePlan {
         access: &Access<'_>,
         target: Target<'_>,
         input: MutationInput<'_>,
-        eval: scalar::EvalContext<'_>,
+        eval: executor::expression::EvalContext<'_>,
         control: ExecContext<'_>,
         mut merge: Option<&mut MergeRows>,
         terms: Option<&crate::write::WriteTerms>,

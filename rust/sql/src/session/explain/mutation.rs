@@ -111,7 +111,7 @@ fn assigned_value(
             let number = if let Ok(Some(n)) = value.as_i64() {
                 Some(n.to_string())
             } else {
-                scalar::type_output(&value, oid).ok()
+                executor::expression::type_output(&value, oid).ok()
             };
             if let Some(number) = number {
                 return Ok(format!("'{number}'::{}", oid.display_name()));

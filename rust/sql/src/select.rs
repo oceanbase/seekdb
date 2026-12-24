@@ -22,7 +22,7 @@ pub use executor::QueryBatches;
 use query::{Expr, RelationRef, CatalogColumnId};
 use catalog_types::FulltextIndex;
 use optimizer::physical_planner::{ColumnOrigin, PlanCatalog, ScanTable};
-use executor::plan::{PrimaryKeySelection, PhysicalNode, PhysicalPlan, PrimaryScan, Projection, ScanAccess};
+use executor::plan::{PrimaryKeySelection, Operator, PhysicalPlan, PrimaryScan, Projection, ScanAccess};
 use sql_types::{ColumnDesc, SqlType};
 use values::ScalarValue;
 use std::collections::BTreeMap;
@@ -195,7 +195,7 @@ pub(crate) trait ReadCatalog {
     fn seqscan_enabled(&self) -> bool { true }
     fn memoize_enabled(&self) -> bool { true }
     fn work_mem_bytes(&self) -> Option<usize> { None }
-    fn debug_worker(&self, _root: &PhysicalNode<Self::Table, Self::Index>) -> bool { false }
+    fn debug_worker(&self, _root: &Operator<Self::Table, Self::Index>) -> bool { false }
     fn presorted_aggregate_enabled(&self) -> bool { true }
     fn incremental_sort_enabled(&self) -> bool { true }
     fn eager_aggregate_enabled(&self) -> bool { true }
@@ -266,14 +266,14 @@ impl<T, I> CompiledQuery<T, I> {
 
     pub(crate) fn supports_backward_scan(&self) -> bool {
         let mut node = &self.plan.root;
-        while let PhysicalNode::Projection { input, .. }
-            | PhysicalNode::Filter { input, .. }
-            | PhysicalNode::Limit { input, .. } = node
+        while let Operator::Projection { input, .. }
+            | Operator::Filter { input, .. }
+            | Operator::Limit { input, .. } = node
         {
             node = input;
         }
-        matches!(node, PhysicalNode::Scan { .. } | PhysicalNode::FunctionScan { .. }
-            | PhysicalNode::Values { .. } | PhysicalNode::Sort { .. })
+        matches!(node, Operator::Scan { .. } | Operator::FunctionScan { .. }
+            | Operator::Values { .. } | Operator::Sort { .. })
     }
 
     pub(crate) fn materialized(columns: Vec<SelectColumn>, values: Vec<Vec<ScalarValue>>) -> error::Result<Self> {
@@ -282,13 +282,13 @@ impl<T, I> CompiledQuery<T, I> {
             if row.len() != columns.len() {
                 return Err(sql_error::invalid_row());
             }
-            rows.push(scalar::ExpressionGroup::values(row.into_iter().zip(&columns).map(|(value, column)| {
-                scalar::PhysicalExpr::constant(value, column.descriptor.sql_type.clone())
+            rows.push(executor::plan::ExpressionGroup::values(row.into_iter().zip(&columns).map(|(value, column)| {
+                executor::plan::PhysicalExpr::constant(value, column.descriptor.sql_type.clone())
             }).collect()));
         }
         let output = sql_types::RowLayout::new(columns.iter().map(|c| c.descriptor.clone()).collect());
         Ok(Self {
-            plan: PhysicalPlan { root: PhysicalNode::Values { rows }, output },
+            plan: PhysicalPlan { root: Operator::Values { rows }, output },
             columns, scalar_safety: None, requires_transaction: false, expanded: false, locks_rows: false, retained_ctes: None,
             parameter_types: BTreeMap::new(), timeout_hint_us: None,
         })
@@ -296,11 +296,11 @@ impl<T, I> CompiledQuery<T, I> {
 
 }
 impl<T, I> CompiledQuery<T, I> {
-    pub(crate) fn root_mut(&mut self) -> &mut PhysicalNode<T, I> {
+    pub(crate) fn root_mut(&mut self) -> &mut Operator<T, I> {
         &mut self.plan.root
     }
 
-    pub(crate) fn root(&self) -> &PhysicalNode<T, I> {
+    pub(crate) fn root(&self) -> &Operator<T, I> {
         &self.plan.root
     }
 
@@ -341,10 +341,10 @@ impl<T, I> CompiledQuery<T, I> {
     pub(crate) fn specialize_primary_key(&mut self, values: &[ScalarValue]) {
         use executor::plan::PrimaryKeyOperand;
         let mut node = &mut self.plan.root;
-        while let PhysicalNode::Projection { input, .. } | PhysicalNode::Filter { input, .. } = node {
+        while let Operator::Projection { input, .. } | Operator::Filter { input, .. } = node {
             node = input;
         }
-        let PhysicalNode::Scan { access: ScanAccess::Table(PrimaryScan::Serial(selection)), .. } = node else { return };
+        let Operator::Scan { access: ScanAccess::Table(PrimaryScan::Serial(selection)), .. } = node else { return };
         let specialize = |operand: &mut PrimaryKeyOperand| {
             if let PrimaryKeyOperand::Parameter(index) = *operand {
                 if let Some(value) = values.get(index).and_then(|v| v.as_i64().ok().flatten()) {
@@ -377,12 +377,12 @@ impl<T, I> CompiledQuery<T, I> {
         Self::plain_scan(&self.plan.root)
     }
 
-    fn plain_scan(mut node: &PhysicalNode<T, I>) -> Option<&T> {
-        while matches!(node, PhysicalNode::Projection { .. } | PhysicalNode::Filter { .. }) {
+    fn plain_scan(mut node: &Operator<T, I>) -> Option<&T> {
+        while matches!(node, Operator::Projection { .. } | Operator::Filter { .. }) {
             node = node.unary_input()?;
         }
         match node {
-            PhysicalNode::Scan { table, access: ScanAccess::Table(
+            Operator::Scan { table, access: ScanAccess::Table(
                 PrimaryScan::Serial(PrimaryKeySelection::Full)) } => Some(table),
             _ => None,
         }
@@ -393,7 +393,7 @@ impl<T, I> CompiledQuery<T, I> {
         while let Some(input) = node.unary_input() {
             node = input;
         }
-        let PhysicalNode::Scan { table, access } = node else { return None };
+        let Operator::Scan { table, access } = node else { return None };
         Some((table, access))
     }
 
@@ -408,26 +408,26 @@ impl<T, I> CompiledQuery<T, I> {
     /// Only the main scan is supplied by the writer. Nested reads, including
     /// reads of the same relation, retain the original statement snapshot.
     pub(crate) fn returning_input(&mut self, joined_ranges: usize) -> error::Result<&mut Vec<Vec<ScalarValue>>> {
-        let PhysicalNode::Projection { input, .. } = &mut self.plan.root else {
+        let Operator::Projection { input, .. } = &mut self.plan.root else {
             return Err(sql_error::unsupported());
         };
-        let PhysicalNode::ScalarApply { outer, .. } = input.as_mut() else {
+        let Operator::ScalarApply { outer, .. } = input.as_mut() else {
             return Err(sql_error::unsupported());
         };
-        if !matches!(outer.as_ref(), PhysicalNode::Images { .. }) {
+        if !matches!(outer.as_ref(), Operator::Images { .. }) {
             // The writer supplies the target, captured source fields, then
             // OLD/NEW aliases. Only replace this exact input shape.
             let mut input = outer.as_ref();
             for _ in 0..joined_ranges {
-                let PhysicalNode::Join { outer, inner: executor::plan::Inner::Table(_), .. } = input else {
+                let Operator::Join { outer, inner: executor::plan::Inner::Table(_), .. } = input else {
                     return Err(sql_error::unsupported());
                 };
                 input = outer;
             }
-            if !matches!(input, PhysicalNode::Scan { .. }) { return Err(sql_error::unsupported()); }
-            **outer = PhysicalNode::Images { rows: Vec::new() };
+            if !matches!(input, Operator::Scan { .. }) { return Err(sql_error::unsupported()); }
+            **outer = Operator::Images { rows: Vec::new() };
         }
-        let PhysicalNode::Images { rows } = outer.as_mut() else {
+        let Operator::Images { rows } = outer.as_mut() else {
             return Err(sql_error::unsupported());
         };
         Ok(rows)
@@ -435,7 +435,7 @@ impl<T, I> CompiledQuery<T, I> {
 
     pub fn execute<R>(
         &self, parameters: &[ScalarValue], reader: &R, control: ExecContext<'_>,
-        eval: scalar::EvalContext<'_>,
+        eval: executor::expression::EvalContext<'_>,
         consume: impl FnMut(QueryBatches<'_, R::Error>) -> Result<(), R::Error>,
     ) -> Result<(), R::Error>
     where
@@ -480,7 +480,7 @@ pub(crate) fn hash_pair_type(output: executor::plan::JoinOutput, right_preserved
 
 // The physical fallback also reaches clients via EXPLAIN. Debug-printing a
 // compiled expression exposes addresses and can expand cached execution state.
-fn describe_routines(description: &mut String, expr: &scalar::PhysicalExpr) {
+fn describe_routines(description: &mut String, expr: &executor::plan::PhysicalExpr) {
     expr.visit_functions(&mut |oid| {
         write!(description, " function_oid: {oid:?}").expect("writing to a String cannot fail");
     });
@@ -518,7 +518,7 @@ fn describe_window(
 }
 
 fn describe_node<'a, T, I>(
-    description: &mut String, node: &'a PhysicalNode<T, I>, indent: usize,
+    description: &mut String, node: &'a Operator<T, I>, indent: usize,
     table_name: &impl Fn(&'a T) -> &'a [u8], index_name: &impl Fn(&'a I) -> &'a [u8],
 ) -> std::fmt::Result {
     let inner_plan = |description: &mut String, inner: &'a executor::plan::Inner<T, I>, probe: bool| {
@@ -534,17 +534,17 @@ fn describe_node<'a, T, I>(
     let name = |bytes| String::from_utf8_lossy(bytes);
     write!(description, "{:indent$}", "")?;
     match node {
-        PhysicalNode::Gather { keys, .. } =>
+        Operator::Gather { keys, .. } =>
             write!(description, "{}", if keys.is_empty() { "Gather" } else { "Gather Merge" }),
-        PhysicalNode::Recursive { .. } => write!(description, "Recursive Union"),
-        PhysicalNode::Sample { block, .. } => write!(description, "Sample Scan ({})", if *block { "system" } else { "bernoulli" }),
-        PhysicalNode::OneRow => write!(description, "One row"),
-        PhysicalNode::Images { .. } => write!(description, "Returning rows"),
-        PhysicalNode::Values { rows } => write!(description, "Values ({} rows)", rows.len()),
-        PhysicalNode::BindOuter { .. } => write!(description, "Correlated input"),
-        PhysicalNode::FunctionScan { .. } => write!(description, "Function scan"),
-        PhysicalNode::ProjectSet { .. } => write!(description, "ProjectSet"),
-        PhysicalNode::MergeAppend { children, .. } => {
+        Operator::Recursive { .. } => write!(description, "Recursive Union"),
+        Operator::Sample { block, .. } => write!(description, "Sample Scan ({})", if *block { "system" } else { "bernoulli" }),
+        Operator::OneRow => write!(description, "One row"),
+        Operator::Images { .. } => write!(description, "Returning rows"),
+        Operator::Values { rows } => write!(description, "Values ({} rows)", rows.len()),
+        Operator::BindOuter { .. } => write!(description, "Correlated input"),
+        Operator::FunctionScan { .. } => write!(description, "Function scan"),
+        Operator::ProjectSet { .. } => write!(description, "ProjectSet"),
+        Operator::MergeAppend { children, .. } => {
             description.push_str("Merge Append");
             for child in children.iter() {
                 description.push('\n');
@@ -552,8 +552,8 @@ fn describe_node<'a, T, I>(
             }
             Ok(())
         }
-        PhysicalNode::Append { children } | PhysicalNode::ValueRows { children } => {
-            let label = if matches!(node, PhysicalNode::ValueRows { .. }) { "Values Scan" } else { "Append" };
+        Operator::Append { children } | Operator::ValueRows { children } => {
+            let label = if matches!(node, Operator::ValueRows { .. }) { "Values Scan" } else { "Append" };
             description.push_str(label);
             for child in children {
                 description.push('\n');
@@ -561,7 +561,7 @@ fn describe_node<'a, T, I>(
             }
             Ok(())
         }
-        PhysicalNode::ScalarApply { outer, probes } => {
+        Operator::ScalarApply { outer, probes } => {
             writeln!(description, "Scalar subqueries")?;
             describe_node(description, outer, indent + 2, table_name, index_name)?;
             for probe in probes {
@@ -570,8 +570,8 @@ fn describe_node<'a, T, I>(
             }
             Ok(())
         }
-        PhysicalNode::ScalarSubquery { .. } => write!(description, "Scalar subquery"),
-        PhysicalNode::Scan { table, access } => {
+        Operator::ScalarSubquery { .. } => write!(description, "Scalar subquery"),
+        Operator::Scan { table, access } => {
             let (access, key) = scan_explanation(access, index_name);
             write!(description, "{} on {}", name(access), name(table_name(table)))?;
             if let Some(key) = key {
@@ -579,14 +579,14 @@ fn describe_node<'a, T, I>(
             }
             Ok(())
         }
-        PhysicalNode::Filter { predicates, .. } => {
+        Operator::Filter { predicates, .. } => {
             write!(description, "Filter ({} predicates)", predicates.len())?;
             for predicate in predicates {
                 describe_routines(description, predicate);
             }
             Ok(())
         }
-        PhysicalNode::Projection { expressions: Projection::Expressions { items, .. }, .. } => {
+        Operator::Projection { expressions: Projection::Expressions { items, .. }, .. } => {
             write!(description, "Projection ({} columns)", items.len())?;
             for item in items {
                 if let executor::plan::ProjectionItem::Compute { expr, .. } = item {
@@ -595,18 +595,18 @@ fn describe_node<'a, T, I>(
             }
             Ok(())
         }
-        PhysicalNode::Projection { expressions: Projection::Prefix(width), .. } =>
+        Operator::Projection { expressions: Projection::Prefix(width), .. } =>
             write!(description, "Projection (first {width} columns)"),
-        PhysicalNode::Sort { keys, .. } => {
+        Operator::Sort { keys, .. } => {
             description.push_str("Sort");
             describe_keys(description, keys)
         }
-        PhysicalNode::SetOp { operator, hashed, .. } => write!(description, "{}SetOp {}", if *hashed { "Hash" } else { "" }, operator.command()),
-        PhysicalNode::Distinct { keys, .. } => {
+        Operator::SetOp { operator, hashed, .. } => write!(description, "{}SetOp {}", if *hashed { "Hash" } else { "" }, operator.command()),
+        Operator::Distinct { keys, .. } => {
             description.push_str("Distinct");
             describe_keys(description, keys)
         }
-        PhysicalNode::Aggregate { keys, expressions, hashed, sets, .. } => {
+        Operator::Aggregate { keys, expressions, hashed, sets, .. } => {
             let strategy = if *hashed { "HashAggregate" } else { "Aggregate" };
             write!(description, "{strategy} ({} expressions)", expressions.len())?;
             if !sets.is_empty() {
@@ -614,33 +614,33 @@ fn describe_node<'a, T, I>(
             }
             describe_keys(description, keys)
         }
-        PhysicalNode::WindowAggregates { partition, peers, outputs, .. } => {
+        Operator::WindowAggregates { partition, peers, outputs, .. } => {
             write!(description, "Window aggregates ({} outputs)", outputs.len())?;
             describe_window(description, partition, peers)
         }
-        PhysicalNode::WindowRows { partition, peers, outputs, .. } => {
+        Operator::WindowRows { partition, peers, outputs, .. } => {
             match outputs.as_slice() {
                 [(slot, executor::plan::WindowValue::RowNumber)] => write!(description, "Row number into slot {}", slot.0)?,
                 _ => write!(description, "Window rows ({} outputs)", outputs.len())?,
             }
             describe_window(description, partition, peers)
         }
-        PhysicalNode::LockRows { .. } => write!(description, "LockRows"),
-        PhysicalNode::Page { count, offset, .. } => match offset {
+        Operator::LockRows { .. } => write!(description, "LockRows"),
+        Operator::Page { count, offset, .. } => match offset {
             Some(offset) => write!(description, "Limit {count} Offset {offset}"),
             None => write!(description, "Limit {count}"),
         },
-        PhysicalNode::Limit { count, offset, .. } => match (*count, *offset) {
+        Operator::Limit { count, offset, .. } => match (*count, *offset) {
             (_, 0) => write!(description, "Limit {count}"),
             (u64::MAX, _) => write!(description, "Offset {offset}"),
             _ => write!(description, "Limit {count} Offset {offset}"),
         },
-        PhysicalNode::SubqueryFilter { outer, inner, .. } => {
+        Operator::SubqueryFilter { outer, inner, .. } => {
             writeln!(description, "Subquery filter")?;
             describe_node(description, outer, indent + 2, table_name, index_name)?;
             inner_plan(description, inner, false)
         }
-        PhysicalNode::Join { outer, inner, method, condition } => {
+        Operator::Join { outer, inner, method, condition } => {
             use executor::plan::JoinMethod;
             let hash_label;
             let (label, probe) = match method {
@@ -672,7 +672,7 @@ fn describe_node<'a, T, I>(
                 inner_plan(description, inner, probe)
             }
         }
-        PhysicalNode::IndexNestedLoopJoin(join) => {
+        Operator::IndexNestedLoopJoin(join) => {
             writeln!(description, "Index nested loop join (outer slot {})", join.outer_slot.0)?;
             describe_node(description, &join.outer, indent + 2, table_name, index_name)?;
             write!(description, "\n{:width$}INDEX PROBE on {} using {}", "", name(table_name(&join.inner.table)),
@@ -1032,16 +1032,16 @@ pub(crate) trait PlanOrigins<T, I> {
             }
         }
     }
-    fn work_table(&mut self, key: &std::sync::Arc<scalar::PhysicalExpr>,
+    fn work_table(&mut self, key: &std::sync::Arc<executor::plan::PhysicalExpr>,
         work: &optimizer::WorkTable<'_>, columns: &[query::TargetEntry<'_>]);
-    fn function(&mut self, function: &std::sync::Arc<scalar::PhysicalExpr>, argument: &query::Expr,
+    fn function(&mut self, function: &std::sync::Arc<executor::plan::PhysicalExpr>, argument: &query::Expr,
         alias: &[u8], columns: &[Vec<u8>]);
-    fn rebind_function(&mut self, old: &std::sync::Arc<scalar::PhysicalExpr>,
-        new: &std::sync::Arc<scalar::PhysicalExpr>);
+    fn rebind_function(&mut self, old: &std::sync::Arc<executor::plan::PhysicalExpr>,
+        new: &std::sync::Arc<executor::plan::PhysicalExpr>);
     fn root(&mut self, replaced_aggregate: bool);
-    fn rejected(&mut self, gate: &std::sync::Arc<scalar::PhysicalExpr>, query: &query::Query<'_>,
+    fn rejected(&mut self, gate: &std::sync::Arc<executor::plan::PhysicalExpr>, query: &query::Query<'_>,
         resolver: catalog::Resolver<'_, '_>);
-    fn empty_join(&mut self, gate: &std::sync::Arc<scalar::PhysicalExpr>, input: &executor::plan::PhysicalNode<T, I>,
+    fn empty_join(&mut self, gate: &std::sync::Arc<executor::plan::PhysicalExpr>, input: &executor::plan::Operator<T, I>,
         lateral: Option<&executor::plan::Projection>);
     fn expanded(&mut self, query: &query::Query<'_>, resolver: catalog::Resolver<'_, '_>) -> error::Result<()>;
     fn scan(&mut self, scan: &ScanTable<T>, labels: Option<&query::ColumnLabels<'_>>);
@@ -1261,23 +1261,23 @@ impl<C: ReadCatalog> PlanCatalog for StorageCatalog<'_, '_, C> {
         constant_integer(expression)
     }
 
-    fn observe_work_table(&mut self, key: &std::sync::Arc<scalar::PhysicalExpr>,
+    fn observe_work_table(&mut self, key: &std::sync::Arc<executor::plan::PhysicalExpr>,
         work: &optimizer::WorkTable<'_>, columns: &[query::TargetEntry<'_>]) {
         if let Some(observer) = &mut self.origins_observer { observer.work_table(key, work, columns); }
     }
 
-    fn observe_function(&mut self, function: &std::sync::Arc<scalar::PhysicalExpr>,
+    fn observe_function(&mut self, function: &std::sync::Arc<executor::plan::PhysicalExpr>,
         argument: &query::Expr, alias: &[u8], columns: &[Vec<u8>]) {
         if let Some(observer) = &mut self.origins_observer { observer.function(function, argument, alias, columns); }
     }
 
-    fn rebind_function(&mut self, old: &std::sync::Arc<scalar::PhysicalExpr>,
-        new: &std::sync::Arc<scalar::PhysicalExpr>) {
+    fn rebind_function(&mut self, old: &std::sync::Arc<executor::plan::PhysicalExpr>,
+        new: &std::sync::Arc<executor::plan::PhysicalExpr>) {
         if let Some(observer) = &mut self.origins_observer { observer.rebind_function(old, new); }
     }
 
-    fn observe_empty_join(&mut self, gate: &std::sync::Arc<scalar::PhysicalExpr>,
-        input: &executor::plan::PhysicalNode<Self::Table, Self::Index>,
+    fn observe_empty_join(&mut self, gate: &std::sync::Arc<executor::plan::PhysicalExpr>,
+        input: &executor::plan::Operator<Self::Table, Self::Index>,
         lateral: Option<&executor::plan::Projection>) {
         if let Some(observer) = &mut self.origins_observer { observer.empty_join(gate, input, lateral); }
     }
@@ -1332,7 +1332,7 @@ impl<C: ReadCatalog> PlanCatalog for StorageCatalog<'_, '_, C> {
                 }
                 // Strict transition processing already excluded NULLs. PostgreSQL
                 // chooses the second argument on ties, MinMax retains its first.
-                use scalar::{InputSlot, PhysicalExpr, PhysicalExprKind};
+                use executor::plan::{InputSlot, PhysicalExpr, PhysicalExprKind};
                 let inputs = vec![
                     PhysicalExpr::input(InputSlot(1), input.clone()),
                     PhysicalExpr::input(InputSlot(0), state.clone()),
@@ -1359,7 +1359,7 @@ impl<C: ReadCatalog> PlanCatalog for StorageCatalog<'_, '_, C> {
             inverse: (def.inverse != Oid::INVALID).then(|| program(def.inverse, &args)).transpose()?,
             finish: (def.finish != Oid::INVALID).then(|| program(def.finish, &args[..1])).transpose()?,
             initial: match def.initial {
-                Some(s) if state.oid() == Oid::RECORD_ARRAY => scalar::record::anonymous_array_input(&s)?,
+                Some(s) if state.oid() == Oid::RECORD_ARRAY => executor::expression::record::anonymous_array_input(&s)?,
                 Some(s) if state.record_element().is_some() || state.is_composite() => {
                     let expr = binding::aggregate_seed(&binder, s, state)?;
                     plan_builder::build_row_expression(&expr, &[])?.evaluate(&[])?
@@ -1711,7 +1711,7 @@ impl<C: ReadCatalog> PlanCatalog for StorageCatalog<'_, '_, C> {
         self.catalog.catalog_index(table, encoding, slots)
     }
 
-    fn debug_worker(&self, root: &PhysicalNode<Self::Table, Self::Index>) -> bool {
+    fn debug_worker(&self, root: &Operator<Self::Table, Self::Index>) -> bool {
         self.catalog.debug_worker(root)
     }
 

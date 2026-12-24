@@ -14,9 +14,9 @@
 
 use std::sync::Arc;
 
-use physical_plan::{PhysicalNode, PhysicalPlan, Projection, SortKey};
+use physical_plan::{Operator, PhysicalPlan, Projection, SortKey};
 use query::Expr;
-use scalar::{InputSlot, PhysicalExpr, ScalarValue};
+use physical_plan::expression::{InputSlot, PhysicalExpr, ScalarValue};
 use sql_types::{ColumnDesc, Oid, RowLayout, SqlType};
 
 use super::{PlannedBlock, PhysicalExprBuilder, PlanBuildError, ProjectionSpec, target_column};
@@ -51,19 +51,19 @@ pub(crate) fn build_set_values<T, I>(
             } else {
                 bindings.assignment(cell, target.sql_type.clone())
             }
-        }).collect::<Result<_, _>>().map(scalar::ExpressionGroup::values)
+        }).collect::<Result<_, _>>().map(physical_plan::ExpressionGroup::values)
     }).collect::<Result<_, _>>()?;
-    finish_set(query, PhysicalNode::Values { rows }, output, limit, bindings.parameter_types())
+    finish_set(query, Operator::Values { rows }, output, limit, bindings.parameter_types())
 }
 
 // Place all right rows before left rows within each key. The grouping
 // operator consumes their count and removes the private source flag.
 pub(crate) fn set_groups<T, I>(
-    branches: Vec<PhysicalNode<T, I>>,
+    branches: Vec<Operator<T, I>>,
     output: &[ColumnDesc],
     operator: sql_types::query::SetOperator,
     hashed: bool,
-) -> Result<PhysicalNode<T, I>, PlanBuildError> {
+) -> Result<Operator<T, I>, PlanBuildError> {
     if branches.len() != 2 {
         return Err(PlanBuildError::Unsupported);
     }
@@ -81,7 +81,7 @@ pub(crate) fn set_groups<T, I>(
             .map(|(i, column)| PhysicalExpr::input(InputSlot(i), column.sql_type.clone()))
             .collect::<Vec<_>>();
         fields.push(PhysicalExpr::constant(ScalarValue::boolean((index == 0) != build_first), flag.clone()));
-        children.push(PhysicalNode::Projection {
+        children.push(Operator::Projection {
             input: Box::new(branch),
             expressions: Projection::bind(fields, &layout, 0)?,
         });
@@ -96,31 +96,31 @@ pub(crate) fn set_groups<T, I>(
         if !build_first {
             children.reverse();
         }
-        PhysicalNode::Append { children }
+        Operator::Append { children }
     } else {
-        PhysicalNode::MergeAppend {
+        Operator::MergeAppend {
             children: Box::new(children.try_into().map_err(|_| PlanBuildError::Unsupported)?),
             input_layout: input_layout.clone(), keys,
         }
     };
-    Ok(PhysicalNode::SetOp {
+    Ok(Operator::SetOp {
         input: Box::new(input), input_layout, keys: distinct, operator, hashed,
     })
 }
 
 pub(crate) fn project_set_output<T, I>(
-    spec: &ProjectionSpec<'_>, input: PhysicalNode<T, I>, output: &[ColumnDesc],
-) -> Result<PhysicalNode<T, I>, PlanBuildError> {
+    spec: &ProjectionSpec<'_>, input: Operator<T, I>, output: &[ColumnDesc],
+) -> Result<Operator<T, I>, PlanBuildError> {
     let mut bindings = PhysicalExprBuilder::set_output(output.len());
     let expressions = spec.projection.iter().map(|item| bindings.expression(&item.expression))
         .collect::<Result<_, _>>()?;
     let expressions = super::share_projection(expressions, output)?;
-    Ok(PhysicalNode::Projection { input: Box::new(input), expressions })
+    Ok(Operator::Projection { input: Box::new(input), expressions })
 }
 
 pub(crate) fn finish_set<T, I>(
     query: ProjectionSpec<'_>,
-    mut root: PhysicalNode<T, I>,
+    mut root: Operator<T, I>,
     output: Vec<ColumnDesc>,
     limit: crate::RowLimit,
     parameter_types: std::collections::BTreeMap<usize, sql_types::SqlType>,
@@ -148,25 +148,25 @@ pub(crate) fn finish_set<T, I>(
         let sets = if query.hash_record { Vec::new() } else {
             vec![physical_plan::GroupingSet { key_count: keys.len(), order: keys.clone() }]
         };
-        root = PhysicalNode::Aggregate { hashed: query.hash_record,
+        root = Operator::Aggregate { hashed: query.hash_record,
             input: Box::new(root), input_layout: Arc::new(output.clone()), keys, sets, expressions,
         };
         if !order.is_empty() {
-            root = PhysicalNode::Sort {
+            root = Operator::Sort {
                 input: Box::new(root), input_layout: Arc::new(output.clone()), keys: order, presorted: 0, window_order: false,
             };
         }
     } else if distinct && keys.is_empty() {
         // All zero-column tuples are peers, even without an input sort.
-        root = PhysicalNode::Distinct { input: Box::new(root), input_layout: Arc::new(output.clone()), keys };
+        root = Operator::Distinct { input: Box::new(root), input_layout: Arc::new(output.clone()), keys };
     } else if !keys.is_empty() {
         let distinct_keys = distinct.then(|| keys.clone());
         let input_layout = Arc::new(output.clone());
-        if !matches!(root, PhysicalNode::MergeAppend { .. }) {
-            root = PhysicalNode::Sort { presorted: 0, window_order: false, input: Box::new(root), input_layout: input_layout.clone(), keys };
+        if !matches!(root, Operator::MergeAppend { .. }) {
+            root = Operator::Sort { presorted: 0, window_order: false, input: Box::new(root), input_layout: input_layout.clone(), keys };
         }
         if let Some(keys) = distinct_keys {
-            root = PhysicalNode::Distinct { input: Box::new(root), input_layout, keys };
+            root = Operator::Distinct { input: Box::new(root), input_layout, keys };
         }
     }
     root = super::apply_limit(root, limit);

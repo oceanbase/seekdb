@@ -116,7 +116,7 @@ fn shorten<T, I>(root: &mut Node<T, I>, start: usize, end: usize) -> Option<()> 
     // constant. Neither consumes ancestor slots after the move.
     c.parent_width = 0;
     *items = forwarded;
-    *predicates = scalar::ExpressionGroup::predicates(mapped);
+    *predicates = physical_plan::ExpressionGroup::predicates(mapped);
     Some(())
 }
 

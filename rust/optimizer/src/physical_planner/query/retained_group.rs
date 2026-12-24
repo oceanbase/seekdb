@@ -16,11 +16,11 @@
 //! derived GROUP BY or DISTINCT key. Each distinct tuple must survive.
 use super::{merge_group, LogicalPlan, PlanCatalog};
 use physical_plan::{
-    AggregateExpr, Inner, JoinMethod, PhysicalNode as Node, PhysicalPlan, PrimaryKeySelection,
+    AggregateExpr, Inner, JoinMethod, Operator as Node, PhysicalPlan, PrimaryKeySelection,
     PrimaryScan, Projection, ProjectionItem, ScanAccess,
 };
 use query::{ColumnRef, Expr};
-use scalar::InputSlot;
+use physical_plan::InputSlot;
 
 pub(super) fn direct_columns(right: &LogicalPlan<'_>) -> Option<Vec<u64>> {
     let LogicalPlan::Inline {

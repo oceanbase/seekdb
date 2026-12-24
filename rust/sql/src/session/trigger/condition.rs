@@ -32,7 +32,7 @@ struct Input {
 
 struct Condition {
     inputs: Vec<Input>,
-    predicate: Arc<scalar::PhysicalExpr>,
+    predicate: Arc<executor::plan::PhysicalExpr>,
 }
 
 impl Conditions {
@@ -113,7 +113,7 @@ impl Session {
         let access = self.access_for(Some(tx), None)?;
         functions::Calls::new(self, &access).evaluate(|eval| {
             let value = condition.predicate.evaluate_with_context(&values, eval)?;
-            Ok(value.as_i64().map_err(scalar::Error::from)? == Some(1))
+            Ok(value.as_i64().map_err(executor::expression::Error::from)? == Some(1))
         })
     }
 }

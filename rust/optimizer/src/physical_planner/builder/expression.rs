@@ -21,13 +21,13 @@ use query::{
     BoundParameter, ColumnRef, ComparisonType, Expr, LiteralForm, LogicalOperator, Predicate,
 };
 use sql_function::{CallDescription, FunctionInfo, FunctionManager};
-use scalar::{PreparedComparison, Decimal, OverflowPolicy, PhysicalExpr, PhysicalExprKind, ScalarValue};
+use physical_plan::expression::{PreparedComparison, Decimal, OverflowPolicy, PhysicalExpr, PhysicalExprKind, ScalarValue};
 use sql_types::{postgres::routines::routine, Oid, SqlType};
 
 #[derive(Debug)]
 pub enum PlanBuildError {
     Unsupported,
-    Evaluation(scalar::Error),
+    Evaluation(physical_plan::expression::Error),
 }
 
 impl From<PlanBuildError> for error::Error {
@@ -39,8 +39,8 @@ impl From<PlanBuildError> for error::Error {
     }
 }
 
-impl From<scalar::Error> for PlanBuildError {
-    fn from(value: scalar::Error) -> Self {
+impl From<physical_plan::expression::Error> for PlanBuildError {
+    fn from(value: physical_plan::expression::Error) -> Self {
         Self::Evaluation(value)
     }
 }
@@ -50,7 +50,7 @@ impl From<scalar::Error> for PlanBuildError {
 struct GroupProjection {
     keys: Vec<Expr>,
     inputs: Vec<Expr>,
-    probes: BTreeMap<usize, scalar::InputSlot>,
+    probes: BTreeMap<usize, physical_plan::InputSlot>,
 }
 
 pub struct PhysicalExprBuilder<'a> {
@@ -143,7 +143,7 @@ impl<'a> PhysicalExprBuilder<'a> {
                             if hashable && lhs.result_type().is_signed_integer() && rhs.result_type().is_signed_integer() {
                                 if let Some((l,r)) = lhs.input_slot().zip(rhs.input_slot()) {
                                     if l.0 < outer_width && r.0 >= outer_width {
-                                        slots.push((l, scalar::InputSlot(r.0 - outer_width)));
+                                        slots.push((l, physical_plan::InputSlot(r.0 - outer_width)));
                                     }
                                 }
                             }
@@ -194,12 +194,12 @@ impl<'a> PhysicalExprBuilder<'a> {
                 };
                 let independent = predicates.is_empty()
                     && crate::access::key_comparison(*operator)
-                        == Some(if *any { scalar::Comparison::Eq } else { scalar::Comparison::Ne })
+                        == Some(if *any { physical_plan::expression::Comparison::Eq } else { physical_plan::expression::Comparison::Ne })
                     && integer(lhs)
                     && integer(right);
                 let right = match right {
                     Expr::OutputRef { index, .. } if index.0 < columns.len() => Self::build(
-                        PhysicalExprKind::Input(scalar::InputSlot(outer_width + index.0)),
+                        PhysicalExprKind::Input(physical_plan::InputSlot(outer_width + index.0)),
                         resolved_type(right)?,
                     )?,
                     _ => self.expression(right)?,
@@ -208,7 +208,7 @@ impl<'a> PhysicalExprBuilder<'a> {
                 let membership = if independent {
                     let width = outer_width;
                     left.input_slot().zip(right.input_slot()).and_then(|(l, r)| {
-                        (l.0 < width && r.0 >= width).then(|| (l, scalar::InputSlot(r.0 - width)))
+                        (l.0 < width && r.0 >= width).then(|| (l, physical_plan::InputSlot(r.0 - width)))
                     })
                 } else {
                     None
@@ -288,7 +288,7 @@ impl<'a> PhysicalExprBuilder<'a> {
                 let guard = Self::build(PhysicalExprKind::IsNotNull(self.expression(presence)?), Oid::BOOL.sql_type())?;
                 return Ok(PhysicalExprKind::Case {
                     selector: None, arms: vec![(guard, self.expression(value)?)],
-                    otherwise: Some(scalar::PhysicalExpr::constant(ScalarValue::NULL, result.clone())),
+                    otherwise: Some(physical_plan::PhysicalExpr::constant(ScalarValue::NULL, result.clone())),
                     text_type: None,
                 });
             }
@@ -366,7 +366,7 @@ impl<'a> PhysicalExprBuilder<'a> {
                 }
             });
             for (i, &id) in probe_ids.iter().enumerate() {
-                probes.insert(id, scalar::InputSlot(width + i));
+                probes.insert(id, physical_plan::InputSlot(width + i));
             }
         }
         self.grouped = Some(GroupProjection { keys, inputs: Vec::new(), probes });
@@ -432,7 +432,7 @@ impl<'a> PhysicalExprBuilder<'a> {
         };
         if let Some(group) = &mut self.grouped {
             if matches!(expression, Expr::Aggregate(_)) || group.keys.contains(expression) {
-                let slot = scalar::InputSlot(group.inputs.len());
+                let slot = physical_plan::InputSlot(group.inputs.len());
                 group.inputs.push(expression.clone());
                 return Self::build(PhysicalExprKind::Input(slot), result_type);
             }
@@ -457,7 +457,7 @@ impl<'a> PhysicalExprBuilder<'a> {
         }
         let node = match expression {
             Expr::OutputRef { index, .. } if index.0 < self.set_width =>
-                PhysicalExprKind::Input(scalar::InputSlot(index.0)),
+                PhysicalExprKind::Input(physical_plan::InputSlot(index.0)),
             Expr::StatementTimestamp { utc, with_zone, precision, .. } => {
                 // A timestamptz holds an instant. Only a local timestamp includes the session offset.
                 PhysicalExprKind::StatementTimestamp { utc: *utc || *with_zone, precision: *precision }
@@ -477,26 +477,26 @@ impl<'a> PhysicalExprBuilder<'a> {
                     .integer_width()
                     .ok_or(PlanBuildError::Unsupported)?;
                 PhysicalExprKind::Constant(
-                    ScalarValue::signed_integer(width, *value).map_err(scalar::Error::from)?,
+                    ScalarValue::signed_integer(width, *value).map_err(physical_plan::expression::Error::from)?,
                 )
             }
             // The parser retains these digits as a u64. PostgreSQL assigns
             // numeric to literals outside bigint range, even within arithmetic.
             Expr::UnsignedInteger { value, .. } => PhysicalExprKind::Constant(
                 ScalarValue::decimal(Decimal::from_integer(i128::from(*value)))
-                    .map_err(scalar::Error::from)?,
+                    .map_err(physical_plan::expression::Error::from)?,
             ),
             Expr::Literal(literal)
                 if matches!(literal.form, LiteralForm::Text | LiteralForm::Hex | LiteralForm::Bit | LiteralForm::EnumArray) =>
             {
                 let value = ScalarValue::from_bytes(&literal.return_type, literal.bytes.as_ref())
-                    .map_err(scalar::Error::from)?;
+                    .map_err(physical_plan::expression::Error::from)?;
                 PhysicalExprKind::Constant(value)
             }
             Expr::Literal(literal) if matches!(literal.form, LiteralForm::EnumMember(_)) => {
                 let LiteralForm::EnumMember(member) = literal.form else { unreachable!() };
                 PhysicalExprKind::Constant(ScalarValue::named_enum(&literal.return_type, member)
-                    .map_err(scalar::Error::from)?)
+                    .map_err(physical_plan::expression::Error::from)?)
             }
             Expr::Literal(literal) if literal.form == LiteralForm::Temporal => {
                 PhysicalExprKind::Constant(ScalarValue::bigint(i64::from_le_bytes(
@@ -505,14 +505,14 @@ impl<'a> PhysicalExprBuilder<'a> {
             }
             Expr::Literal(literal) if literal.form == LiteralForm::Decimal => {
                 let ty = &literal.return_type;
-                let value = Decimal::parse_literal(&literal.bytes, ty).map_err(scalar::Error::Decimal)?;
+                let value = Decimal::parse_literal(&literal.bytes, ty).map_err(physical_plan::expression::Error::Decimal)?;
                 PhysicalExprKind::Constant(
-                    ScalarValue::decimal_with_type(ty, value).map_err(scalar::Error::from)?,
+                    ScalarValue::decimal_with_type(ty, value).map_err(physical_plan::expression::Error::from)?,
                 )
             }
             Expr::Subquery { index, width: 1, .. } => {
                 let slot = self.scalar_ids.binary_search(index).map_err(|_| PlanBuildError::Unsupported)?;
-                PhysicalExprKind::Input(scalar::InputSlot(self.inputs.iter().map(|v| v.len()).sum::<usize>() + slot))
+                PhysicalExprKind::Input(physical_plan::InputSlot(self.inputs.iter().map(|v| v.len()).sum::<usize>() + slot))
             }
             Expr::Call { function: query::Function::Sql { .. }, sql: Some(def), operands, .. } => {
                 if let Some(inlined) = def.inline(operands) {
@@ -593,7 +593,7 @@ impl<'a> PhysicalExprBuilder<'a> {
                     body: PhysicalExprBuilder::new(&ids).expression(&body)?,
                     assertions: def.assertions.iter().map(|check| {
                         let mut bindings = PhysicalExprBuilder::new(&ids);
-                        Ok(scalar::FunctionAssertion {
+                        Ok(physical_plan::FunctionAssertion {
                             condition: bindings.expression(&check.condition)?,
                             message: check.message.as_ref().map(|msg| bindings.expression(msg)).transpose()?,
                         })
@@ -604,7 +604,7 @@ impl<'a> PhysicalExprBuilder<'a> {
                         .notices
                         .iter()
                         .map(|n| {
-                            Ok(scalar::FunctionNotice {
+                            Ok(physical_plan::FunctionNotice {
                                 parts: n.parts.clone(),
                                 arguments: n
                                     .arguments
@@ -655,7 +655,7 @@ impl<'a> PhysicalExprBuilder<'a> {
                     _ => None,
                 }
                 .ok_or(PlanBuildError::Unsupported)?;
-                let slot = scalar::InputSlot(offset + index);
+                let slot = physical_plan::InputSlot(offset + index);
                 if levels > 0 && self.grouped.is_some() {
                     PhysicalExprKind::OuterInput(slot)
                 } else {
@@ -836,7 +836,7 @@ impl<'a> PhysicalExprBuilder<'a> {
                         .map(|((condition, _), &operator)| prepare_subject_comparison(
                             operator, ComparisonType::Value, &input, condition,
                         )).collect::<Result<_, _>>()?;
-                    Some(scalar::CaseSelector { input, comparisons })
+                    Some(physical_plan::CaseSelector { input, comparisons })
                 } else {
                     None
                 };
@@ -864,7 +864,7 @@ impl<'a> PhysicalExprBuilder<'a> {
         let [Predicate::Compare { operator, left, right, .. }] = predicates else {
             return None;
         };
-        if crate::access::key_comparison(*operator) != Some(scalar::Comparison::Eq) { return None; }
+        if crate::access::key_comparison(*operator) != Some(physical_plan::expression::Comparison::Eq) { return None; }
         if ![left, right, target].iter().all(|expr| {
             matches!(expr.sql_type().and_then(|t| t.builtin()), Some(Oid::INT2 | Oid::INT4 | Oid::INT8))
         }) {
@@ -874,7 +874,7 @@ impl<'a> PhysicalExprBuilder<'a> {
         if !key.references_outer() || key.exceeds_volatility(Volatility::Immutable) {
             return None;
         }
-        let local = |slot: scalar::InputSlot| slot.0.checked_sub(width).map(scalar::InputSlot);
+        let local = |slot: physical_plan::InputSlot| slot.0.checked_sub(width).map(physical_plan::InputSlot);
         let inner = local(self.expression(column).ok()?.input_slot()?)?;
         let output = local(self.expression(target).ok()?.input_slot()?)?;
         let key = self.expression(key).ok()?;
@@ -887,11 +887,11 @@ impl<'a> PhysicalExprBuilder<'a> {
         &self,
         predicates: &[Predicate],
         width: usize,
-    ) -> Option<(scalar::InputSlot, scalar::InputSlot)> {
+    ) -> Option<(physical_plan::InputSlot, physical_plan::InputSlot)> {
         let [Predicate::Compare { operator, left, right, .. }] = predicates else {
             return None;
         };
-        if crate::access::key_comparison(*operator) != Some(scalar::Comparison::Eq) { return None; }
+        if crate::access::key_comparison(*operator) != Some(physical_plan::expression::Comparison::Eq) { return None; }
         if ![left, right].iter().all(|expr| {
             matches!(expr.sql_type().and_then(|t| t.builtin()), Some(Oid::INT2 | Oid::INT4 | Oid::INT8))
         }) {
@@ -902,7 +902,7 @@ impl<'a> PhysicalExprBuilder<'a> {
         let l = check.expression(left).ok()?.input_slot()?;
         let r = check.expression(right).ok()?.input_slot()?;
         let (outer, inner) = if l.0 < width { (l, r) } else { (r, l) };
-        (outer.0 < width && inner.0 >= width).then(|| (outer, scalar::InputSlot(inner.0 - width)))
+        (outer.0 < width && inner.0 >= width).then(|| (outer, physical_plan::InputSlot(inner.0 - width)))
     }
 
     pub fn predicate(&mut self, predicate: &Predicate) -> Result<Arc<PhysicalExpr>, PlanBuildError> {
@@ -936,7 +936,7 @@ impl<'a> PhysicalExprBuilder<'a> {
                     .or_else(|| members.first()).ok_or(PlanBuildError::Unsupported)?;
                 let index = match operator {
                     query::ComparisonOperator::HashedMembership { equality, .. } =>
-                        scalar::IntegerMembership::prepare(*equality, &members),
+                        physical_plan::IntegerMembership::prepare(*equality, &members),
                     _ => None,
                 };
                 PhysicalExprKind::In {
@@ -1061,7 +1061,7 @@ fn prepare_subject_comparison(
     comparison: ComparisonType,
     left: &PhysicalExpr,
     right: &PhysicalExpr,
-) -> Result<scalar::PreparedSubjectComparison, PlanBuildError> {
+) -> Result<physical_plan::PreparedSubjectComparison, PlanBuildError> {
     let Some(cast) = bound.cast else {
         return prepare_comparison(bound.operator, comparison, left, right).map(Into::into);
     };
@@ -1081,9 +1081,9 @@ fn prepare_subject_comparison(
         )?)
     };
     let comparison = prepare_comparison_types(bound.operator, comparison, &target, right.result_type())?;
-    Ok(scalar::PreparedSubjectComparison {
+    Ok(physical_plan::PreparedSubjectComparison {
         comparison,
-        cast: Some(Arc::new(scalar::SubjectCast { target, function })),
+        cast: Some(Arc::new(physical_plan::SubjectCast { target, function })),
     })
 }
 
@@ -1128,7 +1128,7 @@ fn resolved_type(expression: &Expr) -> Result<SqlType, PlanBuildError> {
 
 #[test]
 fn postgres_concat_uses_type_output_and_stays_distinct_from_textcat() {
-    scalar::with_test_context(|context| {
+    physical_plan::expression::with_test_context(|context| {
         use charset::TextCollation;
         use sql_types::postgres::{builtins::procedure, routines::routine};
         use physical_plan::{Projection, ProjectionItem};
@@ -1175,7 +1175,7 @@ fn postgres_concat_uses_type_output_and_stays_distinct_from_textcat() {
         };
         // A join rewrite prepends a forwarded key. Computed outputs must move
         // one slot while the shared calls retain their per-row memo slots.
-        items.insert(0, ProjectionItem::Forward(scalar::InputSlot(0)));
+        items.insert(0, ProjectionItem::Forward(physical_plan::InputSlot(0)));
         let Projection::Expressions { items, memo_slots, layout } = Projection::from_items(items, memo_slots) else {
             panic!("expected expression projection")
         };
@@ -1220,7 +1220,7 @@ fn array_comparisons_use_the_selected_operator_and_sql_null_rules() {
     let any = comparison(procedure::TEXTICREGEXEQ, false);
     let all = comparison(procedure::TEXTREGEXNE, true);
     let text = |value: &str| ScalarValue::from_bytes(&Oid::TEXT.sql_type(), value.as_bytes()).unwrap();
-    scalar::with_test_context(|context| {
+    physical_plan::expression::with_test_context(|context| {
         let evaluate = |expr: &PhysicalExpr, array: &str| {
             expr.evaluate_without_row(&[text("Blue"), text(array)], context)
         };
@@ -1236,7 +1236,7 @@ fn array_comparisons_use_the_selected_operator_and_sql_null_rules() {
 fn character_typmod_distinguishes_assignment_from_explicit_cast() {
     use sql_types::postgres::builtins::CASTS;
 
-    scalar::with_test_context(|context| {
+    physical_plan::expression::with_test_context(|context| {
         for oid in [Oid::VARCHAR, Oid::BPCHAR] {
             let cast = *CASTS.iter().find(|cast| cast.source == oid && cast.target == oid).unwrap();
             use sql_types::postgres::routines::Coercion::*;
@@ -1254,9 +1254,9 @@ fn character_typmod_distinguishes_assignment_from_explicit_cast() {
                 PhysicalExprBuilder::new(&[]).expression(&expr).unwrap().evaluate_without_row(&[value], context)
             };
             let expected = ScalarValue::from_bytes(&oid.sql_type(), "海".as_bytes()).unwrap();
-            assert_eq!(coerce("海星", Assignment), Err(scalar::Error::StringTooLong));
+            assert_eq!(coerce("海星", Assignment), Err(physical_plan::expression::Error::StringTooLong));
             assert_eq!(coerce("海 ", Assignment), Ok(expected.clone()));
-            assert_eq!(coerce("海星", Implicit), Err(scalar::Error::StringTooLong));
+            assert_eq!(coerce("海星", Implicit), Err(physical_plan::expression::Error::StringTooLong));
             assert_eq!(coerce("海星", Explicit), Ok(expected));
         }
     });

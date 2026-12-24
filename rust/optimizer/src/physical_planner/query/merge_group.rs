@@ -16,11 +16,11 @@
 //! to a streaming aggregate. Keep both original table slot layouts.
 use super::{access, Input, PlanCatalog};
 use physical_plan::{
-    HeapFetch, IndexSearch, Inner, JoinMethod, PhysicalNode as Node, PhysicalPlan, ScanAccess,
+    HeapFetch, IndexSearch, Inner, JoinMethod, Operator as Node, PhysicalPlan, ScanAccess,
     SortKey, TupleSearch,
 };
 use query::{ColumnRef, Comparison, Expr, Predicate, RelationIndex};
-use scalar::InputSlot;
+use physical_plan::InputSlot;
 use sql_types::{ColumnDesc, Oid, RowLayout};
 
 pub(super) fn sort<T, I>(
@@ -512,7 +512,7 @@ pub(super) fn count_runs<C: PlanCatalog>(
     *method = JoinMethod::MergeDescending {
         keys: vec![(InputSlot(0), a)],
     };
-    condition.predicates = scalar::ExpressionGroup::predicates(predicates);
+    condition.predicates = physical_plan::ExpressionGroup::predicates(predicates);
     for item in items.iter_mut() {
         if let ProjectionItem::Forward(s) = item {
             s.0 += 2;

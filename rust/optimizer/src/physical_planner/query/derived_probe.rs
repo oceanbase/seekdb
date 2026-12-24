@@ -17,10 +17,10 @@
 //! NULL extension before any filter on the derived result.
 use super::{access, LogicalPlan, PlanCatalog, ProjectionSpec};
 use physical_plan::{
-    IndexSearch, Inner, InnerReuse, JoinMethod, PhysicalNode as Node, ScanAccess,
+    IndexSearch, Inner, InnerReuse, JoinMethod, Operator as Node, ScanAccess,
 };
 use query::{ColumnIdentity, ColumnRef, Comparison, Expr, JoinKind, Predicate};
-use scalar::InputSlot;
+use physical_plan::InputSlot;
 
 #[derive(Clone, Copy)]
 pub(super) struct Request {
@@ -362,7 +362,7 @@ impl Reverse {
         }));
         let outer = Box::new(Node::Filter {
             input: Box::new(right),
-            predicates: scalar::ExpressionGroup::predicates(vec![test]),
+            predicates: physical_plan::ExpressionGroup::predicates(vec![test]),
         });
         let join = Node::Join {
             outer,

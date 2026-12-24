@@ -18,11 +18,11 @@
 //! while retaining its own unmatched rows outside the reordered subtree.
 use super::{access, LogicalPlan, PhysicalExprBuilder, PlanCatalog, ProjectionSpec, Unsupported};
 use physical_plan::{
-    IndexSearch, Inner, InnerReuse, JoinCondition, JoinMethod, JoinOutput, PhysicalNode as Node,
+    IndexSearch, Inner, InnerReuse, JoinCondition, JoinMethod, JoinOutput, Operator as Node,
     PhysicalPlan, Projection, ProjectionItem, ScanAccess,
 };
 use query::{ColumnRef, Expr, JoinKind, Predicate, RelationIndex};
-use scalar::InputSlot;
+use physical_plan::InputSlot;
 use sql_types::{ColumnDesc, RowLayout};
 
 pub(super) struct Request {

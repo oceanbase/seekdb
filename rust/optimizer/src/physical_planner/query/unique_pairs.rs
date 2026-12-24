@@ -17,11 +17,11 @@
 use super::{access, Input, LogicalPlan, ParallelScan, PlanCatalog, ProjectionSpec, Unsupported};
 use physical_plan::{
     AggregateExpr, IndexSearch, Inner, InnerReuse, JoinCondition, JoinMethod, JoinOutput,
-    PhysicalNode as Node, PhysicalPlan, Projection, ProjectionItem, ScanAccess, SortKey,
+    Operator as Node, PhysicalPlan, Projection, ProjectionItem, ScanAccess, SortKey,
     SubqueryTest, TupleSearch,
 };
 use query::{ColumnRef, Expr};
-use scalar::InputSlot;
+use physical_plan::InputSlot;
 use sql_types::{ColumnDesc, RowLayout};
 use std::sync::Arc;
 
@@ -285,7 +285,7 @@ pub(super) fn choose<C: PlanCatalog>(
                 let ProjectionItem::Compute { expr, .. } = items.get(slot.0)? else {
                     return None;
                 };
-                let scalar::PhysicalExprKind::Call { arguments, .. } = expr.kind() else {
+                let physical_plan::PhysicalExprKind::Call { arguments, .. } = expr.kind() else {
                     return None;
                 };
                 let mut fields = arguments.iter().filter(|expr| expr.input_slot().is_some());
@@ -364,7 +364,7 @@ fn index<T, I>(table: T, index: I) -> Node<T, I> {
             key: IndexSearch::Tuple(TupleSearch {
                 heap: None,
                 bound: vec![],
-                comparison: scalar::Comparison::Eq,
+                comparison: physical_plan::expression::Comparison::Eq,
                 bitmap: false,
             }),
         },
@@ -645,7 +645,7 @@ fn partitioned<T, I>(
                             covered: true,
                         }),
                         bitmap: false,
-                        comparison: scalar::Comparison::Eq,
+                        comparison: physical_plan::expression::Comparison::Eq,
                     }),
                 },
             };
@@ -680,7 +680,7 @@ fn partitioned<T, I>(
                     bound: vec![],
                     heap: Some(HeapFetch::Ordered),
                     bitmap: false,
-                    comparison: scalar::Comparison::Eq,
+                    comparison: physical_plan::expression::Comparison::Eq,
                 }),
             },
         });

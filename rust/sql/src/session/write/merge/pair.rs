@@ -23,7 +23,7 @@ use query::{ColumnRef, Expr, Predicate};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-type Program = Arc<scalar::PhysicalExpr>;
+type Program = Arc<executor::plan::PhysicalExpr>;
 
 #[derive(Clone, Copy, PartialEq)]
 enum Category {
@@ -691,7 +691,7 @@ impl PairJoin {
         access: &Access<'_>,
         control: ExecContext<'_>,
         params: &[ScalarValue],
-        eval: scalar::EvalContext<'_>,
+        eval: executor::expression::EvalContext<'_>,
     ) -> Result<Vec<Candidate>> {
         let mut retained = 0;
         let mut times = self.stats.as_mut().and_then(|s| s.times.take());
@@ -738,7 +738,7 @@ impl PairJoin {
                         } else {
                             row
                         };
-                        if !scalar::matches_filter(&side.filters, &row, params, eval)? {
+                        if !executor::expression::matches_filter(&side.filters, &row, params, eval)? {
                             if let Some(n) = &mut removed {
                                 *n += 1;
                             }
@@ -754,7 +754,7 @@ impl PairJoin {
                         .get(side.key)
                         .ok_or_else(sql_error::invalid_row)?
                         .as_i64()
-                        .map_err(scalar::Error::from)?
+                        .map_err(executor::expression::Error::from)?
                         .map(|n| n as i32);
                     let row = if side.projection.is_empty() {
                         row
@@ -858,7 +858,7 @@ impl PairJoin {
             let row = values::Row::from_values([t.as_slice(), s.as_slice()].concat());
             for (action, branch) in self.branches.iter().enumerate() {
                 if branch.category != category
-                    || !scalar::matches_filter(&branch.guards, &row, params, eval)?
+                    || !executor::expression::matches_filter(&branch.guards, &row, params, eval)?
                 {
                     continue;
                 }

@@ -52,9 +52,9 @@ pub(super) fn construct(
         .ok_or_else(sql_error::unsupported)?
         .sql_type();
     if !lower.is_null() && !upper.is_null() {
-        let a = lower.view(&ty).map_err(scalar::Error::from)?;
-        let b = upper.view(&ty).map_err(scalar::Error::from)?;
-        let order = a.compare(b).map_err(scalar::Error::from)?;
+        let a = lower.view(&ty).map_err(executor::expression::Error::from)?;
+        let b = upper.view(&ty).map_err(executor::expression::Error::from)?;
+        let order = a.compare(b).map_err(executor::expression::Error::from)?;
         if order.is_gt() {
             return Err(Diagnostic::error(
                 SqlState::DATA_EXCEPTION,
@@ -73,7 +73,7 @@ pub(super) fn construct(
         if oid == Oid::INT4_RANGE && advance {
             let n = value
                 .as_i64()
-                .map_err(scalar::Error::from)?
+                .map_err(executor::expression::Error::from)?
                 .ok_or_else(sql_error::invalid_row)?;
             let n = i32::try_from(n)
                 .ok()
@@ -83,7 +83,7 @@ pub(super) fn construct(
                 })?;
             return Ok(n.to_string());
         }
-        let input = scalar::postgres_text(value, subtype)?;
+        let input = executor::expression::postgres_text(value, subtype)?;
         Ok(escape(input))
     };
     let lo = format_bound(lower, !include_lower)?;
@@ -132,7 +132,7 @@ pub(super) fn bound(input: &str, upper: bool, subtype: Oid) -> error::Result<Sca
     let Some(bytes) = (if upper { higher } else { lower }) else {
         return Ok(ScalarValue::NULL);
     };
-    Ok(scalar::postgres_input(
+    Ok(executor::expression::postgres_input(
         std::str::from_utf8(&bytes)?.into(),
         subtype,
         -1,

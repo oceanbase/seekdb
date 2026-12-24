@@ -17,9 +17,9 @@
 use super::PlanCatalog;
 pub(super) mod grouping;
 use physical_plan::{
-    AggregateExpr as Agg, PhysicalNode as Node, PrimaryKeySelection, PrimaryScan, ScanAccess,
+    AggregateExpr as Agg, Operator as Node, PrimaryKeySelection, PrimaryScan, ScanAccess,
 };
-use scalar::InputSlot;
+use physical_plan::InputSlot;
 use sql_types::{ColumnDesc, Oid, RowLayout};
 
 fn split(calls: &[Agg]) -> Option<(Vec<Agg>, Vec<Agg>)> {

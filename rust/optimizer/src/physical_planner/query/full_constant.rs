@@ -19,7 +19,7 @@
 //! it represents an already merged column.
 use super::{access, Input, LogicalPlan, PhysicalExprBuilder, PlanCatalog};
 use physical_plan::{
-    Inner, InnerReuse, JoinCondition, JoinMethod, JoinOutput, PhysicalNode as Node, PhysicalPlan,
+    Inner, InnerReuse, JoinCondition, JoinMethod, JoinOutput, Operator as Node, PhysicalPlan,
 };
 use query::{ColumnRef, Comparison, Expr, Function, JoinKind, Predicate};
 use sql_types::RowLayout;
@@ -276,7 +276,7 @@ impl Step {
             let mut bindings = PhysicalExprBuilder::join(slots.iter().map(Vec::as_slice).collect());
             outer = Node::Filter {
                 input: Box::new(outer),
-                predicates: scalar::ExpressionGroup::predicates(vec![bindings.predicate(&p)?]),
+                predicates: physical_plan::ExpressionGroup::predicates(vec![bindings.predicate(&p)?]),
             };
         }
         let mut layout = vec![&[][..]; slots.len()];
@@ -288,7 +288,7 @@ impl Step {
         }
         let right = Node::Filter {
             input: Box::new(scan),
-            predicates: scalar::ExpressionGroup::predicates(vec![bindings.predicate(&self.right)?]),
+            predicates: physical_plan::ExpressionGroup::predicates(vec![bindings.predicate(&self.right)?]),
         };
         if gate.is_some() {
             prefix.extend_from_slice(&columns);
@@ -337,7 +337,7 @@ impl Step {
 
 pub(super) struct Gate<T, I> {
     pub(super) probes: Vec<physical_plan::ScalarProbe<T, I>>,
-    pub(super) predicate: std::sync::Arc<scalar::PhysicalExpr>,
+    pub(super) predicate: std::sync::Arc<physical_plan::PhysicalExpr>,
 }
 
 impl<T, I> Gate<T, I> {
@@ -350,7 +350,7 @@ impl<T, I> Gate<T, I> {
         };
         let test = Node::Filter {
             input: Box::new(values),
-            predicates: scalar::ExpressionGroup::predicates(vec![self.predicate]),
+            predicates: physical_plan::ExpressionGroup::predicates(vec![self.predicate]),
         };
         let driver = Node::Projection {
             input: Box::new(test),

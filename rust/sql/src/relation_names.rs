@@ -32,7 +32,7 @@ pub(super) fn bind<'a>(
                 continue;
             };
             let Ok(Some(bytes)) = value.as_bytes() else { continue };
-            let text = std::str::from_utf8(bytes).map_err(|_| scalar::Error::InvalidText)?;
+            let text = std::str::from_utf8(bytes).map_err(|_| executor::expression::Error::InvalidText)?;
             let resolver = access.resolver()?;
             bound.to_mut()[slot] = if kind == Oid::REGCLASS {
                 ScalarValue::bigint(input(resolver, text)?.into())
@@ -83,7 +83,7 @@ impl<'a> RelationNames<'a> {
     }
 
     pub(crate) fn convert(&self, value: &ScalarValue) -> error::Result<ScalarValue> {
-        use scalar::Error;
+        use executor::expression::Error;
         match (value.as_i64(),value.as_bytes()) {
             (Ok(Some(n)),_) => {
                 let label = self

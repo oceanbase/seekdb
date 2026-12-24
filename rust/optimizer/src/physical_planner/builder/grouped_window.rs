@@ -73,7 +73,7 @@ fn bind_input(expr: &mut Expr, inputs: &mut Vec<TargetEntry<'_>>) -> Result<(), 
 pub(super) fn project<'sql, T, I>(
     mut spec: ProjectionSpec<'sql>,
     bindings: PhysicalExprBuilder<'_>,
-    input: PhysicalNode<T, I>,
+    input: Operator<T, I>,
     limit: crate::RowLimit,
     probes: Vec<(usize, physical_plan::ScalarProbe<T, I>)>,
 ) -> Result<PlannedBlock<'sql, T, I>, PlanBuildError> {

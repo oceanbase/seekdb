@@ -22,7 +22,7 @@ mod set;
 pub(super) use set::{set_groups, project_set_output, finish_set, build_set_values};
 
 use physical_plan::{
-    AggregateExpr, FulltextSearch, PhysicalNode, PhysicalPlan, Projection, SortKey as PhysicalSortKey, PrimaryScan,
+    AggregateExpr, FulltextSearch, Operator, PhysicalPlan, Projection, SortKey as PhysicalSortKey, PrimaryScan,
     ScanAccess,
 };
 use sql_types::{ColumnDesc, Oid, RowLayout};
@@ -201,11 +201,11 @@ pub(super) fn scan_access<I>(access: AccessStrategy<I>) -> ScanAccess<I> {
     }
 }
 
-fn apply_limit<T, I>(node: PhysicalNode<T, I>, limit: crate::RowLimit) -> PhysicalNode<T, I> {
+fn apply_limit<T, I>(node: Operator<T, I>, limit: crate::RowLimit) -> Operator<T, I> {
     if limit.count.is_none() && limit.offset == 0 {
         return node;
     }
-    PhysicalNode::Limit {
+    Operator::Limit {
         input: Box::new(node),
         count: limit.count.unwrap_or(u64::MAX),
         offset: limit.offset,
@@ -271,18 +271,18 @@ pub(super) fn build_scalar_subquery<'sql, T, I>(
         return Err(PlanBuildError::Unsupported);
     };
     if !matches!(spec.projection.as_slice(), [TargetEntry { expression: Expr::Subquery { .. }, .. }]) {
-        let input = PhysicalNode::ScalarSubquery { replaces_minmax: false, input: Box::new(child.plan.root),result_type:value.sql_type.clone() };
+        let input = Operator::ScalarSubquery { replaces_minmax: false, input: Box::new(child.plan.root),result_type:value.sql_type.clone() };
         let mut plan = project_query(spec, PhysicalExprBuilder::new(&[]).with_scalars(1), input, limit)?;
         plan.parameter_types.extend(child.parameter_types);
         return Ok(plan);
     }
     let projection = spec.projection;
     let mut source = &child.plan.root;
-    while let PhysicalNode::Projection { input, .. } = source {
+    while let Operator::Projection { input, .. } = source {
         source = input;
     }
-    let nullable = value.nullable || !matches!(source, PhysicalNode::OneRow);
-    let mut plan = PhysicalNode::ScalarSubquery { replaces_minmax: false, input: Box::new(child.plan.root), result_type:value.sql_type.clone() };
+    let nullable = value.nullable || !matches!(source, Operator::OneRow);
+    let mut plan = Operator::ScalarSubquery { replaces_minmax: false, input: Box::new(child.plan.root), result_type:value.sql_type.clone() };
     if limit.count == Some(0) || limit.offset != 0 {
         plan = apply_limit(plan, limit);
     }
@@ -297,12 +297,12 @@ fn distinct_keys(aggregate: &query::Aggregate, start: usize) -> Result<Vec<Physi
         let i = aggregate.arguments.iter().position(|arg| arg == &order.expression)
             .ok_or(PlanBuildError::Unsupported)?;
         keys.push(PhysicalSortKey {
-            comparison: order.comparison, slot: scalar::InputSlot(start + i),
+            comparison: order.comparison, slot: physical_plan::InputSlot(start + i),
             descending: order.descending, nulls_first: order.nulls_first,
         });
     }
     for i in 0..aggregate.arguments.len() {
-        let slot = scalar::InputSlot(start + i);
+        let slot = physical_plan::InputSlot(start + i);
         if !keys.iter().any(|key| key.slot == slot) {
             keys.push(PhysicalSortKey { comparison: Default::default(), slot, descending: false, nulls_first: false });
         }
@@ -313,17 +313,17 @@ fn distinct_keys(aggregate: &query::Aggregate, start: usize) -> Result<Vec<Physi
 // Share the filter result with the aggregate step and skip evaluation of
 // both arguments and ordering expressions for rejected input rows.
 fn filtered_value(
-    condition: &Arc<scalar::PhysicalExpr>,
-    value: Arc<scalar::PhysicalExpr>,
-) -> Result<Arc<scalar::PhysicalExpr>, scalar::Error> {
+    condition: &Arc<physical_plan::PhysicalExpr>,
+    value: Arc<physical_plan::PhysicalExpr>,
+) -> Result<Arc<physical_plan::PhysicalExpr>, physical_plan::expression::Error> {
     let ty = value.result_type().clone();
-    scalar::PhysicalExpr::try_new(scalar::PhysicalExprKind::Case {
+    physical_plan::PhysicalExpr::try_new(physical_plan::PhysicalExprKind::Case {
         selector: None, arms: vec![(condition.clone(), value)], otherwise: None, text_type: None,
     }, ty)
 }
 
 fn sum_expression(
-    slot: scalar::InputSlot, input: &sql_types::SqlType, result: sql_types::SqlType,
+    slot: physical_plan::InputSlot, input: &sql_types::SqlType, result: sql_types::SqlType,
 ) -> Result<AggregateExpr, PlanBuildError> {
     if result.is_dynamic_numeric() && input.is_decimal() {
         Ok(AggregateExpr::NumericSum(slot))
@@ -339,8 +339,8 @@ struct WindowGroup<'a> {
     frame: Option<&'a query::Window>,
     partition: &'a [Expr],
     order: &'a [SortKey],
-    rows: Vec<(scalar::InputSlot, &'a query::Window)>,
-    aggregates: Vec<(scalar::InputSlot, &'a query::Window)>,
+    rows: Vec<(physical_plan::InputSlot, &'a query::Window)>,
+    aggregates: Vec<(physical_plan::InputSlot, &'a query::Window)>,
 }
 
 // Equality with a partition key makes this ordering term constant for
@@ -440,7 +440,7 @@ fn order_windows<'a>(windows: &mut [WindowGroup<'a>], spec: &'a ProjectionSpec<'
 pub(super) fn project_query<'sql, T, I>(
     query: ProjectionSpec<'sql>,
     bindings: PhysicalExprBuilder<'_>,
-    input: PhysicalNode<T, I>,
+    input: Operator<T, I>,
     limit: crate::RowLimit,
 ) -> Result<PlannedBlock<'sql, T, I>, PlanBuildError> {
     project_with_probes(query, bindings, input, limit, Vec::new())
@@ -449,7 +449,7 @@ pub(super) fn project_query<'sql, T, I>(
 pub(super) fn project_with_probes<'sql, T, I>(
     query: ProjectionSpec<'sql>,
     mut bindings: PhysicalExprBuilder<'_>,
-    input: PhysicalNode<T, I>,
+    input: Operator<T, I>,
     limit: crate::RowLimit,
     group_probes: Vec<(usize, physical_plan::ScalarProbe<T, I>)>,
 ) -> Result<PlannedBlock<'sql, T, I>, PlanBuildError> {
@@ -476,7 +476,7 @@ pub(super) fn project_with_probes<'sql, T, I>(
             Some(entry) => (&entry.expression, target_column(entry)?),
             None => (&key.expression, output_column(&key.expression)?),
         };
-        let slot = scalar::InputSlot(slots.len());
+        let slot = physical_plan::InputSlot(slots.len());
         group_keys.push(PhysicalSortKey { comparison: key.comparison, slot, descending: key.descending, nulls_first: key.nulls_first });
         slots.push(bindings.expression(expression)?);
         slot_expressions.push(expression);
@@ -575,7 +575,7 @@ pub(super) fn project_with_probes<'sql, T, I>(
                     proc::LEAD | proc::LEAD_OFFSET | proc::LEAD_DEFAULT);
                 let frame = (expression.frame_written && !positional).then_some(expression.as_ref());
                 let spec = &expression.specification;
-                let slot = scalar::InputSlot(slots.len());
+                let slot = physical_plan::InputSlot(slots.len());
                 let index = windows.iter().position(|group|
                     group.partition == spec.partition && group.order == spec.order
                     && group.frame.map(|w| (w.frame, &w.frame_offsets)) == frame.map(|w| (w.frame, &w.frame_offsets)))
@@ -593,7 +593,7 @@ pub(super) fn project_with_probes<'sql, T, I>(
                     group.aggregates.push((slot, expression));
                 }
                 // The window operator fills this output slot after sorting.
-                slots.push(scalar::PhysicalExpr::constant(
+                slots.push(physical_plan::PhysicalExpr::constant(
                     values::ScalarValue::NULL,
                     descriptor.sql_type.clone(),
                 ));
@@ -616,7 +616,7 @@ pub(super) fn project_with_probes<'sql, T, I>(
                             .ok_or(PlanBuildError::Unsupported)
                     }).collect::<Result<_, _>>()?;
                     let filter = if let Some(test) = &aggregate.filter {
-                        let slot = scalar::InputSlot(slots.len());
+                        let slot = physical_plan::InputSlot(slots.len());
                         let predicate = bindings.expression(test)?.with_memo_slot(filter_count);
                         filter_count += 1;
                         condition = Some(predicate.clone());
@@ -625,7 +625,7 @@ pub(super) fn project_with_probes<'sql, T, I>(
                         slot_expressions.push(test);
                         Some(slot)
                     } else { None };
-                    let start = scalar::InputSlot(slots.len());
+                    let start = physical_plan::InputSlot(slots.len());
                     let mut order = Vec::new();
                     for key in &aggregate.order {
                         let mut col = output_column(&key.expression)?;
@@ -634,7 +634,7 @@ pub(super) fn project_with_probes<'sql, T, I>(
                             value = filtered_value(test, value)?;
                             col.nullable = true;
                         }
-                        order.push(PhysicalSortKey { comparison: key.comparison, slot: scalar::InputSlot(slots.len()),
+                        order.push(PhysicalSortKey { comparison: key.comparison, slot: physical_plan::InputSlot(slots.len()),
                             descending: key.descending, nulls_first: key.nulls_first });
                         slots.push(value);
                         columns.push(col);
@@ -671,7 +671,7 @@ pub(super) fn project_with_probes<'sql, T, I>(
                         transitions.push((aggregate, aggregates.len()));
                     }
                     let filter = if let Some(test) = &aggregate.filter {
-                        let slot = scalar::InputSlot(slots.len());
+                        let slot = physical_plan::InputSlot(slots.len());
                         let predicate = bindings.expression(test)?.with_memo_slot(filter_count);
                         filter_count += 1;
                         condition = Some(predicate.clone());
@@ -680,7 +680,7 @@ pub(super) fn project_with_probes<'sql, T, I>(
                         slot_expressions.push(test);
                         Some(slot)
                     } else { None };
-                    let slot = scalar::InputSlot(slots.len());
+                    let slot = physical_plan::InputSlot(slots.len());
                     for arg in &aggregate.arguments {
                         let mut column = output_column(arg)?;
                         let mut value = bindings.expression(arg)?;
@@ -711,12 +711,12 @@ pub(super) fn project_with_probes<'sql, T, I>(
                         };
                         order.push(PhysicalSortKey {
                             comparison: key.comparison,
-                            slot: scalar::InputSlot(index), descending: key.descending, nulls_first: key.nulls_first,
+                            slot: physical_plan::InputSlot(index), descending: key.descending, nulls_first: key.nulls_first,
                         });
                     }
                     if aggregate.distinct {
                         for i in 0..program.arity {
-                            let arg = scalar::InputSlot(slot.0 + i);
+                            let arg = physical_plan::InputSlot(slot.0 + i);
                             if !order.iter().any(|key| key.slot == arg) {
                                 order.push(PhysicalSortKey { comparison: sql_types::query::SortComparison::Default,slot: arg, descending: false, nulls_first: false});
                             }
@@ -748,7 +748,7 @@ pub(super) fn project_with_probes<'sql, T, I>(
                     }
                 };
                 let filter_slot = if let Some(test) = &aggregate.filter {
-                    let slot = scalar::InputSlot(slots.len());
+                    let slot = physical_plan::InputSlot(slots.len());
                     let predicate = bindings.expression(test)?.with_memo_slot(filter_count);
                     filter_count += 1;
                     condition = Some(predicate.clone());
@@ -769,12 +769,12 @@ pub(super) fn project_with_probes<'sql, T, I>(
                     && !presorted_count && !matches!(kind,
                     AggregateFunction::ArrayAgg | AggregateFunction::JsonAgg | AggregateFunction::JsonObjectAgg)
                 {
-                    let start = scalar::InputSlot(slots.len());
-                    let first = scalar::InputSlot(0);
+                    let start = physical_plan::InputSlot(slots.len());
+                    let first = physical_plan::InputSlot(0);
                     let call = match (kind, aggregate.arguments.len()) {
                         (AggregateFunction::Count, 1) => AggregateExpr::Count(first),
                         (AggregateFunction::StringAgg, 2) => AggregateExpr::StringAgg {
-                            slot: first, delimiter: scalar::InputSlot(1),
+                            slot: first, delimiter: physical_plan::InputSlot(1),
                         },
                         (AggregateFunction::Min | AggregateFunction::Max | AggregateFunction::BoolAnd
                             | AggregateFunction::BoolOr | AggregateFunction::Every, 1) =>
@@ -819,7 +819,7 @@ pub(super) fn project_with_probes<'sql, T, I>(
                                 slot_expressions.push(&key.expression);
                                 index
                             };
-                            keys.push(PhysicalSortKey { comparison: key.comparison, slot: scalar::InputSlot(index),
+                            keys.push(PhysicalSortKey { comparison: key.comparison, slot: physical_plan::InputSlot(index),
                                 descending: key.descending, nulls_first: key.nulls_first });
                         }
                     }
@@ -854,7 +854,7 @@ pub(super) fn project_with_probes<'sql, T, I>(
                         _ => {}
                     }
                 }
-                let slot = scalar::InputSlot(slots.len());
+                let slot = physical_plan::InputSlot(slots.len());
                 if matches!(kind, AggregateFunction::Count | AggregateFunction::Sum | AggregateFunction::Average | AggregateFunction::Statistic | AggregateFunction::ScalarTransition)
                     && !aggregate.distinct && !(condition.is_some() && aggregate.arguments.is_empty()) {
                     let proc = aggregate.function.ok_or(PlanBuildError::Unsupported)?;
@@ -881,14 +881,14 @@ pub(super) fn project_with_probes<'sql, T, I>(
                     (AggregateFunction::Grouping, arguments) => {
                         let members = arguments.iter().map(|argument| {
                             slot_expressions[..group_keys.len()].iter().position(|key| *key == argument)
-                                .map(scalar::InputSlot).ok_or(PlanBuildError::Unsupported)
+                                .map(physical_plan::InputSlot).ok_or(PlanBuildError::Unsupported)
                         }).collect::<Result<Vec<_>, _>>()?;
                         aggregates.push(AggregateExpr::Grouping(members));
                         continue;
                     }
                     (AggregateFunction::Count, []) => {
                         if let Some(test) = condition {
-                            let value = scalar::PhysicalExpr::constant(values::ScalarValue::boolean(true), Oid::BOOL.sql_type());
+                            let value = physical_plan::PhysicalExpr::constant(values::ScalarValue::boolean(true), Oid::BOOL.sql_type());
                             slots.push(filtered_value(&test, value)?);
                             columns.push(ColumnDesc::new(Oid::BOOL.sql_type(), true));
                             slot_expressions.push(target);
@@ -930,7 +930,7 @@ pub(super) fn project_with_probes<'sql, T, I>(
                             .ok_or(PlanBuildError::Unsupported)?;
                         let mut order = Vec::new();
                         if local_distinct {
-                            let slot = scalar::InputSlot(slots.len());
+                            let slot = physical_plan::InputSlot(slots.len());
                             for key in &aggregate.order {
                                 order.push(PhysicalSortKey { comparison: key.comparison, slot,
                                     descending: key.descending, nulls_first: key.nulls_first });
@@ -941,7 +941,7 @@ pub(super) fn project_with_probes<'sql, T, I>(
                             }
                         } else if !aggregate.distinct && !presorted {
                             for key in &aggregate.order {
-                                let slot = scalar::InputSlot(slots.len());
+                                let slot = physical_plan::InputSlot(slots.len());
                                 let expr = bindings.expression(&key.expression)?;
                                 let mut column = output_column(&key.expression)?;
                                 if let Some(test) = &condition {
@@ -956,12 +956,12 @@ pub(super) fn project_with_probes<'sql, T, I>(
                             }
                         }
                         aggregates.push(AggregateExpr::ArrayAgg {
-                            slot: scalar::InputSlot(slots.len()), element, order, filter: filter_slot, distinct: aggregate.distinct,
+                            slot: physical_plan::InputSlot(slots.len()), element, order, filter: filter_slot, distinct: aggregate.distinct,
                         });
                         argument
                     }
                     (AggregateFunction::StringAgg | AggregateFunction::JsonObjectAgg, [first, second]) => {
-                        let next = scalar::InputSlot(slot.0 + 1);
+                        let next = physical_plan::InputSlot(slot.0 + 1);
                         aggregates.push(if kind == AggregateFunction::StringAgg {
                             AggregateExpr::StringAgg { slot, delimiter: next }
                         } else {
@@ -994,7 +994,7 @@ pub(super) fn project_with_probes<'sql, T, I>(
                 let slot = slot_expressions[..group_keys.len()].iter().zip(&columns)
                     .position(|(key, column)| *key == expression && column.sql_type == descriptor.sql_type)
                     .ok_or(PlanBuildError::Unsupported)?;
-                aggregates.push(AggregateExpr::GroupKey(scalar::InputSlot(slot)));
+                aggregates.push(AggregateExpr::GroupKey(physical_plan::InputSlot(slot)));
                 continue;
             }
             expression => (expression, descriptor),
@@ -1045,12 +1045,12 @@ pub(super) fn project_with_probes<'sql, T, I>(
                 has_hidden_columns = true;
                 slot
             };
-            keys.push(PhysicalSortKey { comparison: order.comparison, slot: scalar::InputSlot(slot), descending: order.descending, nulls_first: order.nulls_first });
+            keys.push(PhysicalSortKey { comparison: order.comparison, slot: physical_plan::InputSlot(slot), descending: order.descending, nulls_first: order.nulls_first });
         }
         if query.distinct && query.distinct_on == 0 {
             for slot in 0..output.len() {
                 if !keys.iter().any(|key| key.slot.0 == slot) {
-                    keys.push(PhysicalSortKey { comparison: sql_types::query::SortComparison::Default, slot: scalar::InputSlot(slot), descending: false, nulls_first: false });
+                    keys.push(PhysicalSortKey { comparison: sql_types::query::SortComparison::Default, slot: physical_plan::InputSlot(slot), descending: false, nulls_first: false });
                 }
             }
         }
@@ -1099,7 +1099,7 @@ pub(super) fn project_with_probes<'sql, T, I>(
                 }
                 slot
             };
-            Ok::<_, PlanBuildError>(PhysicalSortKey { comparison: sql_types::query::SortComparison::Default, slot: scalar::InputSlot(slot), descending, nulls_first })
+            Ok::<_, PlanBuildError>(PhysicalSortKey { comparison: sql_types::query::SortComparison::Default, slot: physical_plan::InputSlot(slot), descending, nulls_first })
         };
         let partition = group.partition.iter().map(|expression| compile_key(expression, false, false))
             .collect::<Result<Vec<_>, _>>()?;
@@ -1175,7 +1175,7 @@ pub(super) fn project_with_probes<'sql, T, I>(
                 let program = query.user_aggregates.get(&key).ok_or(PlanBuildError::Unsupported)?.clone();
                 let mut condition = None;
                 let filter = if let Some(test) = &window.filter {
-                    let slot = scalar::InputSlot(slots.len());
+                    let slot = physical_plan::InputSlot(slots.len());
                     let predicate = bindings.expression(test)?.with_memo_slot(filter_count);
                     filter_count += 1;
                     condition = Some(predicate.clone());
@@ -1183,7 +1183,7 @@ pub(super) fn project_with_probes<'sql, T, I>(
                     columns.push(output_column(test)?);
                     Some(slot)
                 } else {None};
-                let slot = scalar::InputSlot(slots.len());
+                let slot = physical_plan::InputSlot(slots.len());
                 for arg in &window.arguments {
                     let mut column = output_column(arg)?;
                     let mut value = bindings.expression(arg)?;
@@ -1208,14 +1208,14 @@ pub(super) fn project_with_probes<'sql, T, I>(
                 let (key, argument) = match window.arguments.as_slice() {
                     [value] if !kind.object => (None, value),
                     [name, value] if kind.object => {
-                        let key = scalar::InputSlot(slots.len());
+                        let key = physical_plan::InputSlot(slots.len());
                         slots.push(bindings.expression(name)?);
                         columns.push(output_column(name)?);
                         (Some(key), value)
                     }
                     _ => return Err(PlanBuildError::Unsupported),
                 };
-                let slot = scalar::InputSlot(slots.len());
+                let slot = physical_plan::InputSlot(slots.len());
                 slots.push(bindings.expression(argument)?);
                 columns.push(output_column(argument)?);
                 AggregateExpr::JsonAgg {
@@ -1223,14 +1223,14 @@ pub(super) fn project_with_probes<'sql, T, I>(
                 }
             } else if function == AggregateFunction::StringAgg {
                 let [value, delimiter] = window.arguments.as_slice() else { return Err(PlanBuildError::Unsupported); };
-                let slot = scalar::InputSlot(slots.len());
+                let slot = physical_plan::InputSlot(slots.len());
                 for argument in [value, delimiter] {
                     slots.push(bindings.expression(argument)?);
                     columns.push(output_column(argument)?);
                 }
-                AggregateExpr::StringAgg { slot, delimiter: scalar::InputSlot(slot.0 + 1) }
+                AggregateExpr::StringAgg { slot, delimiter: physical_plan::InputSlot(slot.0 + 1) }
             } else if let [value] = window.arguments.as_slice() {
-                let slot = scalar::InputSlot(slots.len());
+                let slot = physical_plan::InputSlot(slots.len());
                 let column = output_column(value)?;
                 let expr = match function {
                     AggregateFunction::Count => AggregateExpr::Count(slot),
@@ -1309,8 +1309,8 @@ pub(super) fn project_with_probes<'sql, T, I>(
     }
     let order_condition = match order_filters {
         Some(mut filters) if filters.len() == 1 => filters.pop(),
-        Some(filters) if !filters.is_empty() => Some(scalar::PhysicalExpr::try_new(
-            scalar::PhysicalExprKind::Or(filters), Oid::BOOL.sql_type(),
+        Some(filters) if !filters.is_empty() => Some(physical_plan::PhysicalExpr::try_new(
+            physical_plan::PhysicalExprKind::Or(filters), Oid::BOOL.sql_type(),
         )?),
         _ => None,
     };
@@ -1318,14 +1318,14 @@ pub(super) fn project_with_probes<'sql, T, I>(
         // A filtered argument may have been replaced with NULL in its slot.
         let reusable = (filter_count == 0).then(|| slot_expressions.iter().position(|e| **e == key.expression)).flatten();
         let slot = if let Some(test) = &order_condition {
-            let slot = scalar::InputSlot(slots.len());
+            let slot = physical_plan::InputSlot(slots.len());
             slots.push(filtered_value(test, bindings.expression(&key.expression)?)?);
             columns.push(ColumnDesc { nullable: true, ..output_column(&key.expression)? });
             slot
         } else if let Some(i) = reusable {
-            scalar::InputSlot(i)
+            physical_plan::InputSlot(i)
         } else {
-            let slot = scalar::InputSlot(slots.len());
+            let slot = physical_plan::InputSlot(slots.len());
             slots.push(bindings.expression(&key.expression)?);
             columns.push(output_column(&key.expression)?);
             slot
@@ -1336,8 +1336,8 @@ pub(super) fn project_with_probes<'sql, T, I>(
         sources.into_iter().map(|(index, oid, agg, start)| {
             let order = aggregate_order::input_order(agg, &aggregates[index], aggregate_order,
                 &group_order, &slot_expressions);
-            (scalar::InputSlot(index), oid, super::TargetOrigin::Aggregate {
-                filter: agg.filter.as_ref().map(|_| scalar::InputSlot(start)),
+            (physical_plan::InputSlot(index), oid, super::TargetOrigin::Aggregate {
+                filter: agg.filter.as_ref().map(|_| physical_plan::InputSlot(start)),
                 star: agg.arguments.is_empty(),
                 order,
             })
@@ -1349,14 +1349,14 @@ pub(super) fn project_with_probes<'sql, T, I>(
     }).count();
     let mut root = input;
     if !filter.is_empty() {
-        root = PhysicalNode::Filter { input: Box::new(root), predicates: scalar::ExpressionGroup::predicates(filter)};
+        root = Operator::Filter { input: Box::new(root), predicates: physical_plan::ExpressionGroup::predicates(filter)};
     }
     // Preserve physical identity through ORDER BY, even for a hidden row key.
     let lock = query.lock.map(|(inputs, policy)| {
         let marks = inputs.into_iter().map(|key| {
             let start = slots.len();
             for (slot, ty) in key.components {
-                slots.push(scalar::PhysicalExpr::input(scalar::InputSlot(slot), ty.clone()));
+                slots.push(physical_plan::PhysicalExpr::input(physical_plan::InputSlot(slot), ty.clone()));
                 columns.push(ColumnDesc::new(ty, false));
             }
             physical_plan::RowMark { source: key.source, slots: start..slots.len() }
@@ -1386,7 +1386,7 @@ pub(super) fn project_with_probes<'sql, T, I>(
         });
         if (!aggregates.is_empty() && grouped_set) || !window_plans.is_empty() || lock.is_some()
             || slots.iter().any(|expr| matches!(expr.kind(),
-                scalar::PhysicalExprKind::SessionCall { function, .. }
+                physical_plan::PhysicalExprKind::SessionCall { function, .. }
                     if function.returns_set() && !function.output_fields().is_empty()
                         && expr.result_type().record_fields().is_none()))
         {
@@ -1399,7 +1399,7 @@ pub(super) fn project_with_probes<'sql, T, I>(
         } else {
             Projection::bind(slots, &columns, filter_count)?
         };
-        PhysicalNode::Projection { input: Box::new(root), expressions }
+        Operator::Projection { input: Box::new(root), expressions }
     };
     let mut output = RowLayout::new(output);
     let post_group=grouped;let grouped = !aggregates.is_empty();
@@ -1458,14 +1458,14 @@ pub(super) fn project_with_probes<'sql, T, I>(
                 }
             }
             if !hashed && sets.is_empty() && !group_order.is_empty() && !ordered_groups {
-                root = PhysicalNode::Sort {
+                root = Operator::Sort {
                     presorted, window_order: false,
                     input: Box::new(root),
                     input_layout: input_layout.clone(),
                     keys: group_order,
                 };
             }
-            root = PhysicalNode::Aggregate {
+            root = Operator::Aggregate {
                 hashed,
                 input: Box::new(root),
                 input_layout: input_layout.clone(),
@@ -1474,7 +1474,7 @@ pub(super) fn project_with_probes<'sql, T, I>(
                 expressions: aggregates,
             };
             if !group_probes.is_empty() {
-                root = PhysicalNode::ScalarApply {
+                root = Operator::ScalarApply {
                     outer: Box::new(root),
                     probes: group_probes.into_iter().map(|(_, probe)| probe).collect(),
                 };
@@ -1501,10 +1501,10 @@ pub(super) fn project_with_probes<'sql, T, I>(
             let presorted = matching_order(&sorted_by, &keys);
             if presorted < keys.len() {
                 sorted_by.clone_from(&keys);
-                root = PhysicalNode::Sort { presorted, window_order: true, input: Box::new(root), input_layout: input_layout.clone(), keys };
+                root = Operator::Sort { presorted, window_order: true, input: Box::new(root), input_layout: input_layout.clone(), keys };
             }
             if !expressions.is_empty() {
-                root = PhysicalNode::WindowAggregates {
+                root = Operator::WindowAggregates {
                     conditions: Default::default(),
                     input: Box::new(root),
                     input_layout: input_layout.clone(),
@@ -1513,7 +1513,7 @@ pub(super) fn project_with_probes<'sql, T, I>(
                 };
             }
             if !rows.is_empty() || frame.is_some() {
-                root = PhysicalNode::WindowRows {
+                root = Operator::WindowRows {
                     conditions: Default::default(),
                     frame,
                     input: Box::new(root),
@@ -1527,7 +1527,7 @@ pub(super) fn project_with_probes<'sql, T, I>(
             // This projection may renumber or replace the ordering slots.
             sorted_by.clear();
             if !predicates.is_empty() {
-                root = PhysicalNode::Filter { input: Box::new(root), predicates: scalar::ExpressionGroup::predicates(predicates)};
+                root = Operator::Filter { input: Box::new(root), predicates: physical_plan::ExpressionGroup::predicates(predicates)};
             }
             // HAVING consumes one row per group. Expand any SRFs in the
             // final expressions only after it has accepted the group.
@@ -1558,7 +1558,7 @@ pub(super) fn project_with_probes<'sql, T, I>(
                     if !groups.iter().any(|k: &PhysicalSortKey| k.slot == key.slot) { groups.push(key); }
                     AggregateExpr::GroupKey(key.slot)
                 }).collect();
-                root = PhysicalNode::Aggregate {
+                root = Operator::Aggregate {
                     hashed: query.hash_record || query.fixed_distinct.is_some(),
                     input: Box::new(root), input_layout: input_layout.clone(), keys: groups.clone(),
                     sets: if query.hash_record || query.fixed_distinct.is_some() { Vec::new() } else {
@@ -1583,25 +1583,25 @@ pub(super) fn project_with_probes<'sql, T, I>(
             } else { Vec::new() };
             if presorted < keys.len() && (!hash || !query.order.is_empty()) {
                 let keys = order.into_iter().map(|i| keys[i]).collect();
-                root = PhysicalNode::Sort { presorted, window_order, input: Box::new(root), input_layout: input_layout.clone(), keys };
+                root = Operator::Sort { presorted, window_order, input: Box::new(root), input_layout: input_layout.clone(), keys };
             }
             if let Some(keys) = distinct_keys.filter(|_| !hash) {
-                root = PhysicalNode::Distinct { input: Box::new(root), input_layout: input_layout.clone(), keys };
+                root = Operator::Distinct { input: Box::new(root), input_layout: input_layout.clone(), keys };
             }
             if restore {
-                root = PhysicalNode::Sort { presorted: 0, window_order, input: Box::new(root), input_layout, keys: requested };
+                root = Operator::Sort { presorted: 0, window_order, input: Box::new(root), input_layout, keys: requested };
             }
         }
     }
     if let Some((marks, policy)) = lock {
-        root = PhysicalNode::LockRows { input: Box::new(root), marks, policy };
+        root = Operator::LockRows { input: Box::new(root), marks, policy };
     }
     if let Some((targets, layout)) = deferred {
         root = if late_set {
             projection::expand_sets(root, targets, &layout)?
         } else {
             let expressions = share_projection(targets, &layout)?;
-            PhysicalNode::Projection { input: Box::new(root), expressions }
+            Operator::Projection { input: Box::new(root), expressions }
         };
     }
     root = apply_limit(root, limit);
@@ -1609,7 +1609,7 @@ pub(super) fn project_with_probes<'sql, T, I>(
         if output.columns().len() > visible_width {
             output = RowLayout::new(output.columns()[..visible_width].to_vec());
         }
-        root = PhysicalNode::Projection {
+        root = Operator::Projection {
             input: Box::new(root),
             expressions: Projection::Prefix(visible_width),
         };
@@ -1688,7 +1688,7 @@ mod tests {
 
     #[test]
     fn postgres_substring_uses_character_positions_and_strict_arguments() {
-        scalar::with_test_context(|context| {
+        physical_plan::expression::with_test_context(|context| {
             use query::BoundParameter;
             use sql_types::postgres::{builtins::procedure, routines::routine};
 
@@ -1742,7 +1742,7 @@ mod tests {
 
     #[test]
     fn numeric_casts_apply_each_use_site_without_constraining_the_parameter() {
-        scalar::with_test_context(|context| {
+        physical_plan::expression::with_test_context(|context| {
             use query::{BoundParameter, Function};
             use sql_types::SqlType;
             use values::decimal::Decimal;
@@ -1773,7 +1773,7 @@ mod tests {
                 assert_eq!(eval(ScalarValue::NULL), Ok(ScalarValue::NULL));
                 let overflow = Decimal::from_sql_text(b"9999999.995").unwrap();
                 let error = eval(ScalarValue::decimal(overflow).unwrap()).unwrap_err();
-                let scalar::Error::Function(report) = error else {
+                let physical_plan::expression::Error::Function(report) = error else {
                     panic!("expected numeric overflow diagnostic, got {error:?}");
                 };
                 assert_eq!(report.state, sql_error::SqlState::NUMERIC_VALUE_OUT_OF_RANGE);
@@ -1803,7 +1803,7 @@ mod tests {
     #[test]
     fn output_keeps_bound_declarations_when_rewritten_to_null_or_empty() {
         use super::{project_query, ProjectionSpec};
-        use physical_plan::PhysicalNode;
+        use physical_plan::Operator;
         use sql_types::{Oid, SqlType};
 
         let targets = [
@@ -1822,7 +1822,7 @@ mod tests {
             ..Default::default()
         };
         let built =
-            project_query::<(), ()>(spec, PhysicalExprBuilder::new(&[]), PhysicalNode::OneRow, crate::RowLimit { count: Some(0), offset: 0 }).unwrap();
+            project_query::<(), ()>(spec, PhysicalExprBuilder::new(&[]), Operator::OneRow, crate::RowLimit { count: Some(0), offset: 0 }).unwrap();
         for (index, expected) in targets.iter().enumerate() {
             let column = built.plan.output.column(index).unwrap();
             assert_eq!(&column.sql_type, expected);
@@ -1832,7 +1832,7 @@ mod tests {
 
     #[test]
     fn integer_token_boundaries_select_registered_types_before_projection() {
-        scalar::with_test_context(|context| {
+        physical_plan::expression::with_test_context(|context| {
             let eval = |expr| {
                 let compiled = PhysicalExprBuilder::new(&[]).expression(&expr).unwrap();
                 assert_eq!(compiled.result_type(), expr.return_type());
@@ -1879,7 +1879,7 @@ mod tests {
 
     #[test]
     fn narrow_arithmetic_overflow_is_checked_before_the_outer_call() {
-        scalar::with_test_context(|context| {
+        physical_plan::expression::with_test_context(|context| {
             use query::BoundParameter;
             use sql_types::postgres::{builtins::procedure, routines::routine};
 
@@ -1902,7 +1902,7 @@ mod tests {
                 expression.evaluate_without_row(&values, context)
             };
             assert_eq!(evaluate(42), Ok(ScalarValue::integer(42)));
-            assert_eq!(evaluate(i32::MAX), Err(scalar::Error::SignedOutOfRange {
+            assert_eq!(evaluate(i32::MAX), Err(physical_plan::expression::Error::SignedOutOfRange {
                 width: sql_types::IntegerWidth::I32,
                 value: i128::from(i32::MAX) + 1,
             }));
@@ -1911,7 +1911,7 @@ mod tests {
 
     #[test]
     fn convert_using_preserves_target_type_and_input_bytes() {
-        scalar::with_test_context(|context| {
+        physical_plan::expression::with_test_context(|context| {
             use query::BoundParameter;
             use sql_types::SqlType;
 
@@ -1936,7 +1936,7 @@ mod tests {
     #[test]
     fn grouped_literals_use_the_bound_result_type() {
         use super::{project_query, ProjectionSpec};
-        use physical_plan::{PhysicalNode, Projection, ProjectionItem};
+        use physical_plan::{Operator, Projection, ProjectionItem};
 
         let number = Expr::UnsignedInteger {
             value: u64::MAX,
@@ -1954,16 +1954,16 @@ mod tests {
             ..Default::default()
         };
         let plan =
-            project_query::<(), ()>(spec, PhysicalExprBuilder::new(&[]), PhysicalNode::OneRow, crate::RowLimit::default())
+            project_query::<(), ()>(spec, PhysicalExprBuilder::new(&[]), Operator::OneRow, crate::RowLimit::default())
                 .unwrap()
                 .plan;
-        let PhysicalNode::Aggregate { input, input_layout, .. } = plan.root else {
+        let Operator::Aggregate { input, input_layout, .. } = plan.root else {
             panic!()
         };
-        let PhysicalNode::Sort { input, .. } = *input else {
+        let Operator::Sort { input, .. } = *input else {
             panic!()
         };
-        let PhysicalNode::Projection {
+        let Operator::Projection {
             expressions: Projection::Expressions { items, .. },
             ..
         } = *input
@@ -2010,7 +2010,7 @@ mod tests {
 
     #[test]
     fn shared_scalar_program_filters_text_and_projects_by_physical_id() {
-        scalar::with_test_context(|context| {
+        physical_plan::expression::with_test_context(|context| {
             let rule = TextCollation::C;
             let text = |id| {
                 Expr::Column(ColumnRef::Column(Var {

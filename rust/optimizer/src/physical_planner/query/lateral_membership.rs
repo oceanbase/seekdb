@@ -15,11 +15,11 @@
 //! Reuse an integer membership input for one LATERAL invocation when
 //! it reads only the enclosing row or literals.
 use physical_plan::{
-    Inner, InnerReuse, JoinCondition, JoinMethod, JoinOutput, PhysicalNode as Node, PhysicalPlan,
+    Inner, InnerReuse, JoinCondition, JoinMethod, JoinOutput, Operator as Node, PhysicalPlan,
     ProbeKind, Projection, ProjectionItem, ScalarProbe, SubqueryTest,
 };
 use query::{Expr, Predicate};
-use scalar::{InputSlot, PhysicalExprKind};
+use physical_plan::{InputSlot, PhysicalExprKind};
 use sql_types::{postgres::builtins::procedure, ColumnDesc, RowLayout};
 
 fn fixed<T, I>(node: &Node<T, I>, prefix: usize) -> bool {
@@ -115,7 +115,7 @@ pub(super) fn take<T, I>(
             lateral: false,
             parent_width: 0,
             on_probes: Vec::new(),
-            predicates: scalar::ExpressionGroup::predicates(vec![comparison.clone()]),
+            predicates: physical_plan::ExpressionGroup::predicates(vec![comparison.clone()]),
             output: JoinOutput::Semi,
             left_nulls: None,
         };
@@ -336,7 +336,7 @@ pub(super) fn build_right<C: super::PlanCatalog>(
     parameters.extend(bindings.parameter_types());
     let root = Node::Filter {
         input: Box::new(outer_node(candidates.source)),
-        predicates: scalar::ExpressionGroup::predicates(predicates),
+        predicates: physical_plan::ExpressionGroup::predicates(predicates),
     };
     let probe_slots = [probe.slots];
     let mut bindings = PhysicalExprBuilder::correlated(parents, &probe_slots);
@@ -450,7 +450,7 @@ fn indexed<T, I>(input: &mut Node<T, I>, prefix: usize, width: usize) -> Option<
             None
         }
     })?;
-    *predicates = scalar::ExpressionGroup::predicates(vec![rebound]);
+    *predicates = physical_plan::ExpressionGroup::predicates(vec![rebound]);
     result.0 -= width;
     Some(())
 }

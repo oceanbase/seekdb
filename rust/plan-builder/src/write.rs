@@ -17,7 +17,7 @@ use executor::plan::{
     PrimaryKeySelection,
 };
 use query::{AssignmentValue, BoundWrite};
-use scalar::{ExpressionGroup, PhysicalExpr, ScalarValue, WorkspaceLayout};
+use executor::expression::{ExpressionGroup, PhysicalExpr, ScalarValue, WorkspaceLayout};
 use sql_types::SqlType;
 use std::sync::Arc;
 
@@ -74,7 +74,7 @@ pub fn build_write(
                         && !row.iter().any(|assignment| assignment.slot.0 == slot)
                     {
                         row.push(Assignment {
-                            slot: scalar::InputSlot(slot),
+                            slot: executor::plan::InputSlot(slot),
                             value: build_default(&mut builder, column)?,
                         });
                     }
@@ -148,7 +148,7 @@ impl WriteColumn {
         builder: &mut PhysicalExprBuilder<'_>,
         value: &query::Expr,
         target: SqlType,
-    ) -> Result<std::sync::Arc<scalar::PhysicalExpr>, PlanBuildError> {
+    ) -> Result<std::sync::Arc<executor::plan::PhysicalExpr>, PlanBuildError> {
         // The binder already coerced the value to numeric. An unconstrained
         // numeric has no fixed scale, even though its physical slot has limits.
         if Some(&self.sql_type).is_some_and(|ty| {
@@ -232,7 +232,7 @@ fn build_assignment(
         }
     };
     Ok(Assignment {
-        slot: scalar::InputSlot(slot),
+        slot: executor::plan::InputSlot(slot),
         value,
     })
 }

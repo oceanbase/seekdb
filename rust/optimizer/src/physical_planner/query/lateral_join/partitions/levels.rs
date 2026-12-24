@@ -191,7 +191,7 @@ pub(super) fn probes<C: PlanCatalog>(
                 input: Box::new(Node::BindOuter {
                     input: Box::new(scan),
                 }),
-                predicates: scalar::ExpressionGroup::predicates(tests.clone()),
+                predicates: physical_plan::ExpressionGroup::predicates(tests.clone()),
             }),
             expressions: expressions.clone(),
         };
@@ -431,7 +431,7 @@ impl Groups {
                         } else {
                             Node::Filter {
                                 input: Box::new(scan),
-                                predicates: scalar::ExpressionGroup::predicates(filters.to_vec()),
+                                predicates: physical_plan::ExpressionGroup::predicates(filters.to_vec()),
                             }
                         }
                     })
@@ -447,7 +447,7 @@ impl Groups {
                             input: Box::new(Node::BindOuter {
                                 input: Box::new(outer_node(Inner::Table(t))),
                             }),
-                            predicates: scalar::ExpressionGroup::predicates(tests.clone()),
+                            predicates: physical_plan::ExpressionGroup::predicates(tests.clone()),
                         }),
                         expressions: Projection::from_items(
                             (w..w + self.left_width)

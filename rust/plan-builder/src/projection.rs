@@ -17,7 +17,7 @@
 use crate::{PlanBuildError, WriteColumn};
 use optimizer::physical_planner::{target_column, PhysicalExprBuilder};
 use query::TargetEntry;
-use scalar::PhysicalExpr;
+use executor::plan::PhysicalExpr;
 use sql_types::{ColumnDesc, SqlType};
 use std::collections::BTreeMap;
 use std::sync::Arc;

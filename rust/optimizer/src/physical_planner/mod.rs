@@ -57,18 +57,18 @@ pub fn plan<'sql, C: PlanCatalog>(
 pub fn build_row_expression(
     expr: &::query::Expr,
     columns: &[u64],
-) -> Result<std::sync::Arc<scalar::PhysicalExpr>, PlanBuildError> {
+) -> Result<std::sync::Arc<physical_plan::PhysicalExpr>, PlanBuildError> {
     builder::PhysicalExprBuilder::standalone(columns).expression(expr)
 }
 
 /// EXPLAIN identifies an eliminated input by the gate's Arc. Bind the
 /// expression before publishing it to any observer.
-pub(crate) fn false_gate() -> scalar::ExpressionGroup {
-    let gate = scalar::PhysicalExpr::constant(
-        scalar::ScalarValue::boolean(false),
+pub(crate) fn false_gate() -> physical_plan::ExpressionGroup {
+    let gate = physical_plan::PhysicalExpr::constant(
+        physical_plan::expression::ScalarValue::boolean(false),
         sql_types::Oid::BOOL.sql_type(),
     );
-    scalar::ExpressionGroup::predicates(vec![gate])
+    physical_plan::ExpressionGroup::predicates(vec![gate])
 }
 
 /// Apply statement-only decisions after planning the root. Initialization
@@ -76,15 +76,15 @@ pub(crate) fn false_gate() -> scalar::ExpressionGroup {
 pub fn finish_statement<C: PlanCatalog>(
     plan: &mut crate::OptimizedPlan<'_, C::Table, C::Index>,
     catalog: &mut C,
-    reject: Option<scalar::ExpressionGroup>,
+    reject: Option<physical_plan::ExpressionGroup>,
     worker_allowed: bool,
 ) -> Result<(), C::Error> {
-    use physical_plan::{GatherMode, PhysicalNode};
+    use physical_plan::{GatherMode, Operator};
     if let Some(predicates) = reject {
         let [gate] = predicates.as_slice() else { return Err(crate::Unsupported.into()) };
         catalog.observe_empty_join(gate, &plan.root, None);
-        plan.root = PhysicalNode::Filter {
-            input: Box::new(PhysicalNode::OneRow),
+        plan.root = Operator::Filter {
+            input: Box::new(Operator::OneRow),
             predicates,
         };
     }
@@ -92,8 +92,8 @@ pub fn finish_statement<C: PlanCatalog>(
         catalog_paths::restrict(catalog, &mut plan.root)?;
     }
     if worker_allowed && catalog.debug_worker(&plan.root) {
-        let child = std::mem::replace(&mut plan.root, PhysicalNode::OneRow);
-        plan.root = PhysicalNode::Gather {
+        let child = std::mem::replace(&mut plan.root, Operator::OneRow);
+        plan.root = Operator::Gather {
             input: Box::new(child),
             mode: GatherMode::SingleCopy,
             splits: vec![],

@@ -16,10 +16,10 @@
 //! Extra equalities remain join filters, including repeated keys.
 use super::{reduce, LogicalPlan, PlanCatalog};
 use physical_plan::{
-    Inner, JoinMethod, PhysicalNode as Node, PrimaryKeySelection, PrimaryScan, ScanAccess, SortKey,
+    Inner, JoinMethod, Operator as Node, PrimaryKeySelection, PrimaryScan, ScanAccess, SortKey,
 };
 use query::{Expr, Predicate};
-use scalar::InputSlot;
+use physical_plan::InputSlot;
 
 /// Projecting either side of a strict inner merge key preserves its
 /// order. Verify the logical column identity before it becomes a slot.

@@ -232,7 +232,7 @@ impl Request {
                                 index,
                                 key: IndexSearch::Tuple(TupleSearch {
                                     bound: vec![],
-                                    comparison: scalar::Comparison::Eq,
+                                    comparison: physical_plan::expression::Comparison::Eq,
                                     bitmap: false,
                                     heap: Some(if backward {
                                         HeapFetch::CoveredBackward
@@ -277,7 +277,7 @@ impl Request {
                     output,
                     left_nulls: None,
                     reuse,
-                    predicates: scalar::ExpressionGroup::predicates(predicates),
+                    predicates: physical_plan::ExpressionGroup::predicates(predicates),
                     lateral: choice == Choice::Lookup,
                     parent_width: 0,
                     on_probes: vec![],

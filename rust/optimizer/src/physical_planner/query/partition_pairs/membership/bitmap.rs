@@ -15,7 +15,7 @@
 //! Parameterized bitmap probes for a correlated anti join. The partition
 //! equality limits the search to one leaf, but still needs a row-level check.
 use super::*;
-use scalar::PhysicalExprKind as Kind;
+use physical_plan::PhysicalExprKind as Kind;
 
 fn outer_key(expr: &PhysicalExpr, width: usize) -> bool {
     match expr.kind() {
@@ -145,7 +145,7 @@ pub(super) fn build<C: PlanCatalog>(
             condition: JoinCondition {
                 output: JoinOutput::Anti,
                 left_nulls: None,
-                predicates: scalar::ExpressionGroup::predicates(quals.clone()),
+                predicates: physical_plan::ExpressionGroup::predicates(quals.clone()),
                 lateral: true,
                 parent_width: 0,
                 on_probes: vec![],

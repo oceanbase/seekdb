@@ -53,7 +53,7 @@ fn fixed_char_bound(column: &Expr, value: &Expr) -> Option<(u64, ScalarValue)> {
     }
     let bytes = crate::select::constant_value(value)?.into_bytes().ok()?;
     let raw = std::str::from_utf8(&bytes).ok()?.trim_end_matches(' ');
-    let bound = scalar::postgres_input(raw.to_owned(), Oid::BPCHAR, ty.typmod()).ok()?;
+    let bound = executor::expression::postgres_input(raw.to_owned(), Oid::BPCHAR, ty.typmod()).ok()?;
     Some((var.catalog_id()?.0, bound))
 }
 

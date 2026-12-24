@@ -230,7 +230,7 @@ pub(in super::super) fn apply<C: PlanCatalog>(
                 on_probes: vec![],
                 lateral: false,
                 parent_width: 0,
-                predicates: scalar::ExpressionGroup::predicates(vec![local_test.clone()]),
+                predicates: physical_plan::ExpressionGroup::predicates(vec![local_test.clone()]),
                 output: JoinOutput::Matches,
                 left_nulls: None,
             },

@@ -18,7 +18,7 @@ use super::{
     expressions, sort_keys, Access, Description, Input, Label, Node, Operator, Slots, Source,
 };
 use executor::plan::{WindowCondition, WindowFrame, WindowInput, WindowValue};
-use scalar::{InputSlot, RowLayout};
+use executor::expression::{InputSlot, RowLayout};
 
 fn value(slots: &Slots, slot: InputSlot) -> Option<&str> {
     slots.get(slot.0)?.as_ref()?.text()

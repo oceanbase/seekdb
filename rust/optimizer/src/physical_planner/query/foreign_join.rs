@@ -17,11 +17,11 @@
 //! estimate, never which predicates must be enforced.
 use super::{access, lateral_join, LogicalPlan, PlanCatalog, ProjectionSpec};
 use physical_plan::{
-    Inner, InnerReuse, JoinCondition, JoinMethod, JoinOutput, PhysicalNode as Node, PhysicalPlan,
+    Inner, InnerReuse, JoinCondition, JoinMethod, JoinOutput, Operator as Node, PhysicalPlan,
     PrimaryKeySelection, PrimaryScan, ScanAccess,
 };
 use query::{ColumnRef, Comparison, Expr, JoinKind, Predicate, RelationRef};
-use scalar::InputSlot;
+use physical_plan::InputSlot;
 use sql_types::{ColumnDesc, Oid, RowLayout};
 
 struct Join<'a, 's> {
@@ -278,7 +278,7 @@ impl Path {
         };
         let child = Node::Filter {
             input: Box::new(scan(first.inner.table)),
-            predicates: scalar::ExpressionGroup::predicates(vec![bound]),
+            predicates: physical_plan::ExpressionGroup::predicates(vec![bound]),
         };
         let parent = *first.outer;
         let mut columns = self.columns.split_off(a.len());

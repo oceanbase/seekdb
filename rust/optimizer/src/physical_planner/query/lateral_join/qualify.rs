@@ -108,7 +108,7 @@ pub(in super::super) fn pull_key<T, I>(root: &mut Node<T, I>, width: usize) -> O
     })?;
     *input = std::mem::replace(scan, Box::new(Node::OneRow));
     *items = local;
-    c.predicates = scalar::ExpressionGroup::predicates(vec![check]);
+    c.predicates = physical_plan::ExpressionGroup::predicates(vec![check]);
     c.lateral = false;
     *method = JoinMethod::HashPairs {
         keys: vec![(outer, InputSlot(index))],
@@ -223,7 +223,7 @@ pub(in super::super) fn driver_filter<T, I>(
     let scan = std::mem::replace(outer, Box::new(Node::OneRow));
     **outer = Node::Filter {
         input: Box::new(Node::BindOuter { input: scan }),
-        predicates: scalar::ExpressionGroup::predicates(vec![test]),
+        predicates: physical_plan::ExpressionGroup::predicates(vec![test]),
     };
     condition.parent_width = 0;
     *input = std::mem::replace(joined, Box::new(Node::OneRow));
@@ -293,7 +293,7 @@ pub(in super::super) fn build_filter<T, I>(
             input: Box::new(Node::BindOuter {
                 input: Box::new(scan),
             }),
-            predicates: scalar::ExpressionGroup::predicates(vec![test]),
+            predicates: physical_plan::ExpressionGroup::predicates(vec![test]),
         }),
         expressions: Projection::from_items(
             (parent..parent + plan.output.len())
@@ -304,14 +304,14 @@ pub(in super::super) fn build_filter<T, I>(
     };
     let mut remaining = std::mem::take(&mut c.predicates).into_expressions();
     remaining.remove(at);
-    c.predicates = scalar::ExpressionGroup::predicates(remaining);
+    c.predicates = physical_plan::ExpressionGroup::predicates(remaining);
     Some(())
 }
 
 /// Replace a rejected lateral input with a zero-row result before the
 /// nested loop starts. Its declared output still determines null padding.
 pub(in super::super) fn empty<T, I>(root: &mut Node<T, I>,
-    observe: impl FnOnce(&std::sync::Arc<scalar::PhysicalExpr>, &Node<T, I>, &physical_plan::Projection),
+    observe: impl FnOnce(&std::sync::Arc<physical_plan::PhysicalExpr>, &Node<T, I>, &physical_plan::Projection),
 ) -> Option<()> {
     let Node::Join {
         inner: Inner::Query(plan),
@@ -521,7 +521,7 @@ pub(in super::super) fn partition_filter<C: super::super::PlanCatalog>(
             };
             let filtered = Node::Filter {
                 input: Box::new(bound),
-                predicates: scalar::ExpressionGroup::predicates(vec![test.clone()]),
+                predicates: physical_plan::ExpressionGroup::predicates(vec![test.clone()]),
             };
             let items = (width..width + widths.0)
                 .map(|i| Item::Forward(InputSlot(i)))

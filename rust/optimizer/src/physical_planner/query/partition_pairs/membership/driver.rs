@@ -377,7 +377,7 @@ pub(in super::super::super) fn build<C: PlanCatalog>(
                 reuse: InnerReuse::Scan,
                 lateral: false,
                 left_nulls: None,
-                predicates: scalar::ExpressionGroup::predicates(predicates.clone()),
+                predicates: physical_plan::ExpressionGroup::predicates(predicates.clone()),
                 on_probes: vec![],
                 parent_width: 0,
                 output: JoinOutput::Matches,

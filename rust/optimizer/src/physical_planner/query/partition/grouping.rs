@@ -19,7 +19,7 @@ use super::*;
 use physical_plan::{Projection, SortKey};
 use crate::LogicalPlan;
 use query::{Expr, Predicate};
-use scalar::PhysicalExpr;
+use physical_plan::PhysicalExpr;
 use std::sync::Arc;
 
 pub(in super::super) struct Request {
@@ -419,7 +419,7 @@ fn scan_leaf<T, I>(table: T, tests: &[Arc<PhysicalExpr>]) -> Node<T, I> {
     } else {
         Node::Filter {
             input: Box::new(scan),
-            predicates: scalar::ExpressionGroup::predicates(tests.to_vec()),
+            predicates: physical_plan::ExpressionGroup::predicates(tests.to_vec()),
         }
     }
 }
@@ -469,7 +469,7 @@ impl Local<'_> {
         } else {
             Node::Filter {
                 input: Box::new(input),
-                predicates: scalar::ExpressionGroup::predicates(self.having.to_vec()),
+                predicates: physical_plan::ExpressionGroup::predicates(self.having.to_vec()),
             }
         }
     }
