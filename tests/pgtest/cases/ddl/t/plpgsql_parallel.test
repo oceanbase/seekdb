@@ -56,13 +56,22 @@ SELECT n FROM gather_values ORDER BY n;
 SELECT nextval('gather_sequence') AS first_value;
 BEGIN;
 INSERT INTO gather_values VALUES (40);
-SET LOCAL debug_parallel_query = regress;
+SET LOCAL debug_parallel_query = on;
 EXPLAIN (VERBOSE, COSTS OFF) SELECT gather_read();
 EXPLAIN (ANALYZE, FORMAT JSON) SELECT gather_read();
 SELECT gather_read() AS inside_transaction;
 ROLLBACK;
 SHOW debug_parallel_query;
+--error 22023
 SET debug_parallel_query = regress;
+--error 22023
+SET compute_query_id = regress;
+--error 22023
+SET synchronous_commit = remote_apply;
+--error 22023
+SET synchronous_commit = remote_write;
+--error 0A000
+EXPLAIN (FORMAT JSON, COSTS ON) SELECT 1;
 --error 25000
 SELECT gather_insert();
 SELECT gather_read() AS after_rollback;

@@ -27,20 +27,13 @@ struct HeapScan {
 // A local heap key is unique only within its source tablet. Family scans
 // project the source OID immediately before that key.
 enum HeapOrigin {
-    Single(engine::TabletId),
-    Family(std::collections::BTreeMap<u32, engine::TabletId>),
+    Single,
+    Family(std::collections::BTreeSet<u32>),
 }
 
 impl HeapOrigin {
     fn source(row: &[ScalarValue]) -> Option<u32> {
         u32::try_from(row.get(row.len().checked_sub(2)?)?.as_i64().ok()??).ok()
-    }
-
-    fn tablet(&self, row: &[ScalarValue]) -> Option<engine::TabletId> {
-        match self {
-            Self::Single(tablet) => Some(*tablet),
-            Self::Family(leaves) => leaves.get(&Self::source(row)?).copied(),
-        }
     }
 }
 
@@ -71,7 +64,7 @@ pub(super) struct Cursor {
     scroll: bool,
     binary: bool,
     lock_scan: Option<LockScan>,
-    command_source: Option<(catalog::Oid, HeapOrigin, Vec<usize>)>,
+    position_source: Option<(catalog::Oid, HeapOrigin)>,
 }
 
 // Row marks are the executor's lock keys, including leaf identity when required.
@@ -134,20 +127,6 @@ impl LockScan {
 }
 
 impl Cursor {
-    fn resolve_commands(
-        rows: &mut [Vec<ScalarValue>], origin: &HeapOrigin, slots: &[usize],
-        commands: &crate::rows::commands::HeapCommands,
-    ) -> error::Result<()> {
-        for row in rows {
-            let tablet = origin.tablet(row).ok_or_else(sql_error::invalid_row)?;
-            let id = row.pop().and_then(|v| v.as_i64().ok().flatten()).ok_or_else(sql_error::invalid_row)?;
-            if matches!(origin, HeapOrigin::Family(_)) { row.pop(); }
-            let word = commands.raw(tablet, id);
-            for &slot in slots { row[slot] = ScalarValue::bigint(word.into()); }
-        }
-        Ok(())
-    }
-
     // A forward locking cursor must ignore versions this transaction has
     // since replaced or deleted. Only visit rows demanded by this motion:
     // an unread row may become visible again after ROLLBACK TO.
@@ -515,11 +494,8 @@ impl Session {
                 cursor.rows[span].to_vec()
             };
             if command.fetch_backward() { rows.reverse(); }
-            // The cursor keeps its visible row versions. The physical command
-            // word of each version can still change after DECLARE.
-            if let Some((_, tablet, slots)) = &cursor.command_source {
-                let commands = self.commands.borrow();
-                Cursor::resolve_commands(&mut rows, tablet, slots, &commands)?;
+            if cursor.position_source.is_some() {
+                for row in &mut rows { row.truncate(cursor.columns.len()); }
             }
             let count = rows.len() as u64;
             emit(&cursor.columns, rows, ObjectNames { labels: None, binary_cursor: cursor.binary })?;
@@ -553,9 +529,8 @@ impl Session {
             let cursor = self.activity.cursors.get_mut().entries.get_mut(&name)
                 .and_then(Portal::cursor_mut).ok_or_else(|| missing(&name))?;
             cursor.relations.clear();
-            if let Some((_, tablet, slots)) = cursor.command_source.take() {
-                let commands = self.commands.borrow();
-                Cursor::resolve_commands(&mut cursor.rows, &tablet, &slots, &commands)?;
+            if cursor.position_source.take().is_some() {
+                for row in &mut cursor.rows { row.truncate(cursor.columns.len()); }
             }
         }
         Ok(())
@@ -619,14 +594,11 @@ impl Session {
         }).ok()?;
         if !table.has_rowid() || table.is_partitioned() { return None; }
         let (origin, query) = if table.has_descendants() {
-            let mut leaves = std::collections::BTreeMap::new();
-            for leaf in table.leaves() {
-                leaves.insert(leaf.oid().0, leaf.leaf().ok()?.base.tablet);
-            }
+            let leaves = table.leaves().iter().map(|leaf| leaf.oid().0).collect();
             let query = node.with_cursor_column(catalog::TABLE_OID_NAME)?;
             (HeapOrigin::Family(leaves), query.with_cursor_column(catalog::ROWID_NAME)?)
         } else {
-            (HeapOrigin::Single(table.leaf().ok()?.base.tablet), node.with_cursor_column(catalog::ROWID_NAME)?)
+            (HeapOrigin::Single, node.with_cursor_column(catalog::ROWID_NAME)?)
         };
         Some(HeapScan { relation: table.oid(), origin, query })
     }
@@ -638,19 +610,14 @@ impl Session {
         let relations = pending.iter().flat_map(|r| r.bindings.iter().map(|b| b.table.oid())).collect();
         // The last slot stays in the snapshot for MOVE and repeated writes.
         // FETCH and hold promotion remove it from client-visible rows.
-        let command_source = tracked.map(|scan| {
+        let position_source = tracked.map(|scan| {
             columns.pop();
             if matches!(scan.origin, HeapOrigin::Family(_)) { columns.pop(); }
-            let slots = columns.iter().enumerate().filter_map(|(slot, column)| {
-                let name = if column.original_name.is_empty() { &column.name } else { &column.original_name };
-                (!column.computed && column.descriptor.sql_type.oid() == sql_types::Oid::CID
-                    && matches!(name.as_slice(), b"cmin" | b"cmax")).then_some(slot)
-            }).collect();
-            (scan.relation, scan.origin, slots)
+            (scan.relation, scan.origin)
         });
         let scroll = scroll.unwrap_or_else(|| !node.contains_query_lock() && node.as_query().is_some_and(|q|
             q.order().len() != 0 || matches!(q.sources(), [source] if source.as_named_query_table().is_some())));
-        Cursor { retention: Retention::Transaction, relations, pending, columns, rows, at: 0, scroll, binary: false, lock_scan: None, command_source }
+        Cursor { retention: Retention::Transaction, relations, pending, columns, rows, at: 0, scroll, binary: false, lock_scan: None, position_source }
     }
 
     // SQL routine arguments belong to the invocation. Keep owned values
@@ -796,13 +763,13 @@ impl Session {
             } else { return Err(unsupported().into()) };
             (column, value, source)
         } else {
-            let (_, origin, _) = cursor.command_source.as_ref().filter(|(oid, _, _)| *oid == table.oid())
+            let (_, origin) = cursor.position_source.as_ref().filter(|(oid, _)| *oid == table.oid())
                 .ok_or_else(unsupported)?;
             let row = row()?;
             let source = match origin {
-                HeapOrigin::Single(_) => None,
+                HeapOrigin::Single => None,
                 HeapOrigin::Family(leaves) => Some(HeapOrigin::source(row)
-                    .filter(|oid| leaves.contains_key(oid)).ok_or_else(sql_error::invalid_row)?),
+                    .filter(|oid| leaves.contains(oid)).ok_or_else(sql_error::invalid_row)?),
             };
             (catalog::ROWID_NAME, row.last().ok_or_else(sql_error::invalid_row)?, source)
         };

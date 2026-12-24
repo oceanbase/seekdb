@@ -114,7 +114,7 @@ impl Resolver<'_, '_> {
 
     pub(super) fn validate_procedure(self, row: Proc) -> Result<Routine> {
         if row.prokind == ProcedureKind::Aggregate && row.user_defined() {
-            use ::sql_types::postgres::routines::{Implementation, ResultCollation, ResultNullability};
+            use ::sql_types::postgres::routines::{Implementation, ResultNullability};
             let agg = self.reader.require::<Aggregate>(row.oid)?;
             let support = self.aggregate_support_signature(agg.aggtransfn)?;
             let input = Oid(row.proargtypes.parse().map_err(|_| Error::InvalidCatalog)?);
@@ -132,7 +132,7 @@ impl Resolver<'_, '_> {
                 kind: row.prokind, variadic: Oid::INVALID, operator: None, args: &support.args()[1..],
                 result: row.prorettype, executable: true, null_behavior: NullBehavior::CalledOnNullInput,
                 volatility: row.provolatile, nullability: ResultNullability::Always,
-                collation: ResultCollation::FromArguments, comparison: None,
+                comparison: None,
             });
         }
         let function = routine(row.oid).ok_or(Error::InvalidCatalog)?;

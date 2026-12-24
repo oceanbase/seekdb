@@ -318,8 +318,6 @@ impl Table {
                     exclusion_fields.push(label.ok_or(Error::UnsupportedConstraint)?);
                 }
             }
-            let brin = index.access == crate::IndexAccess::Brin;
-            let encoding = if brin { IndexEncoding::Brin } else { encoding };
             indexes.push(IndexDescriptor {
                 primary: index.primary,
                 exclusion_fields,
@@ -328,7 +326,7 @@ impl Table {
                 partial: index.predicate.is_some(),
                 oid: index.oid,
                 name: index.name,
-                column: if brin { 0 } else { index.column },
+                column: index.column,
             });
             let predicate = match crate::compile_index_predicate(
                 index.predicate.as_deref(), self.compiler, &codec, self.index_owner.as_deref(), &virtuals,

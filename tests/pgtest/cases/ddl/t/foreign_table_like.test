@@ -1,35 +1,23 @@
 --disable_query_log
-CREATE FOREIGN DATA WRAPPER wrapper1;
-CREATE SERVER fs1 FOREIGN DATA WRAPPER wrapper1;
 CREATE TABLE source1(a int PRIMARY KEY, b varchar COMPRESSION pglz, c int GENERATED ALWAYS AS (a * 2) STORED, d bigint GENERATED ALWAYS AS IDENTITY, e int DEFAULT 1, CONSTRAINT foo CHECK (b = 'text'));
 COMMENT ON COLUMN source1.b IS 'Column b';
 CREATE STATISTICS source_stat ON a,b FROM source1;
 ALTER TABLE source1 ALTER COLUMN b SET STORAGE MAIN;
+--error 0A000
 CREATE FOREIGN TABLE ft1(LIKE source1 EXCLUDING ALL) SERVER fs1;
+--error 0A000
 CREATE FOREIGN TABLE ft2(LIKE source1 INCLUDING ALL) SERVER fs1;
-SELECT relname,relkind,relfilenode,relhasindex,srvname FROM pg_class JOIN pg_foreign_table ON pg_class.oid=ftrelid JOIN pg_foreign_server ON ftserver=pg_foreign_server.oid ORDER BY relname;
-SELECT attname,attnotnull,attidentity,attgenerated,atthasdef,attcompression,attstorage FROM pg_attribute WHERE attrelid='ft2'::regclass AND attnum>0 ORDER BY attnum;
---error 55000
-SELECT * FROM ft2;
---error 55000
-INSERT INTO ft1 VALUES (1);
---error 2BP01
-DROP SERVER fs1;
+--error 0A000
+DROP FOREIGN TABLE ft1;
+CREATE TABLE local_copy(LIKE source1 INCLUDING ALL EXCLUDING IDENTITY);
 DROP TABLE source1;
 --kill
 --start
-CREATE TABLE local_copy(LIKE ft2 INCLUDING ALL);
 INSERT INTO local_copy(a,d) VALUES (3,5);
 SELECT a,c,e FROM local_copy;
 --error 23514
 INSERT INTO local_copy(a,b,d) VALUES (4,'invalid',6);
 --error 23502
 INSERT INTO local_copy(a) VALUES (5);
-BEGIN;
-DROP FOREIGN TABLE ft2;
-ROLLBACK;
-SELECT relkind FROM pg_class WHERE relname='ft2';
-DROP FOREIGN TABLE ft1;
-DROP FOREIGN DATA WRAPPER wrapper1 CASCADE;
 SELECT count(*) FROM pg_foreign_table;
 DROP TABLE local_copy;

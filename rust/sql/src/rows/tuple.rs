@@ -746,7 +746,7 @@ pub(super) fn choose(
                 let encoding = leaf.index_target(index.oid)?.encoding;
                 if matches!((encoding, probe.array),
                     (row_store::IndexEncoding::IntArray, true)
-                    | (row_store::IndexEncoding::TextPrefix | row_store::IndexEncoding::TextRange, false))
+                    | (row_store::IndexEncoding::TextPrefix, false))
                 {
                     return Ok(Some((index.oid, TupleSearch {
                         heap: Some(physical_plan::HeapFetch::BitmapRecheck { predicate: 0, points: false }),

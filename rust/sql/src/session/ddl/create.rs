@@ -102,13 +102,6 @@ impl Session {
                 table.target.name, vec![key.name.clone()], Vec::new(), columns.primary_name.take().as_deref().map(str::as_bytes),
             ));
         }
-        if table.foreign_server.is_some() && (!columns.serials.is_empty() || !columns.foreign_keys.is_empty()
-            || !columns.exclusions.is_empty() || !columns.indexes.is_empty()
-            || columns.columns.iter().any(|c| c.key_position != 0 || c.identity.is_some()))
-        {
-            return Err(sql_error::Diagnostic::error(sql_error::SqlState::FEATURE_NOT_SUPPORTED,
-                "foreign tables do not support indexes, identity or referential constraints").into());
-        }
         if columns.columns.iter().all(|c| c.key_position == 0) {
             columns
                 .columns
@@ -155,7 +148,6 @@ impl Session {
                 ddl.copy_expressions(copy,&mut expressions);
             }
             ddl.define_table(::ddl::CreateTable {
-                foreign_server: table.foreign_server,
                 name,
                 definition,
                 partition,
@@ -348,27 +340,20 @@ impl Session {
         let method = match index.method {
             IndexMethod::Gin if simple_type == Some(sql_types::Oid::JSONB) => catalog::IndexAccess::GinJsonb,
             IndexMethod::Gin if simple_type == Some(sql_types::Oid::INT4_ARRAY) => catalog::IndexAccess::GinIntArray,
-            IndexMethod::Brin if simple_type == Some(sql_types::Oid::TEXT) => catalog::IndexAccess::BrinText,
             IndexMethod::Spgist if simple_type == Some(sql_types::Oid::TEXT) => catalog::IndexAccess::SpgistText,
             IndexMethod::Default => catalog::IndexAccess::Btree,
-            IndexMethod::Brin if index.include.is_empty() && !index.unique && !table.is_partitioned()
-                && index.keys.len() == 1 && index.predicate.is_none()
-                && table.codec().columns()[table.codec().primary_slot()].visibility == catalog_types::ColumnVisibility::Hidden
-                => catalog::IndexAccess::Brin,
             IndexMethod::Hash | IndexMethod::Gin if index.include.is_empty() => {
                 let [key] = index.keys.as_slice() else {
                     return Err(sql_error::unsupported());
                 };
                 let access = match (index.method, gin) {
                     (IndexMethod::Gin, Some(access)) => access,
-                    (IndexMethod::Gin, None) if key.class.is_none() => catalog::IndexAccess::GinRecordArray,
                     (IndexMethod::Hash, None) => match key.plain_name {
                         Some(name) => {
                             let ty = &column(name, key.expression)?.column_type.sql_type;
                             let input = if ty.is_named_enum() { catalog::Oid::ANYENUM } else { ty.oid() };
                             catalog::IndexAccess::scalar_hash(input).ok_or_else(sql_error::unsupported)?
                         }
-                        None if key.class.is_none() => catalog::IndexAccess::HashRecord,
                         _ => return Err(sql_error::unsupported()),
                     },
                     _ => return Err(sql_error::unsupported()),
@@ -380,11 +365,10 @@ impl Session {
                 }
                 access
             }
-            IndexMethod::Hash | IndexMethod::Gin | IndexMethod::Brin => {
+            IndexMethod::Hash | IndexMethod::Gin => {
                 let method = match index.method {
                     IndexMethod::Hash => "hash",
-                    IndexMethod::Gin => "gin",
-                    _ => "brin",
+                    _ => "gin",
                 };
                 if !index.include.is_empty() {
                     return Err(sql_error::Diagnostic::error(sql_error::SqlState::FEATURE_NOT_SUPPORTED,
@@ -414,20 +398,8 @@ impl Session {
                 }
                 catalog::IndexAccess::GistExclusion(ExclusionOps::new(&operators).ok_or_else(sql_error::unsupported)?)
             }
-            IndexMethod::Gist | IndexMethod::Spgist | IndexMethod::Rtree => {
-                if index.method == IndexMethod::Rtree {
-                    notices.push((sql_error::SqlState::SUCCESSFUL_COMPLETION,
-                        r#"substituting access method "gist" for obsolete method "rtree""#.into()));
-                }
-                if index.unique || table.is_partitioned() || index.keys.len() != 1 {
-                    return Err(sql_error::unsupported());
-                }
-                let key = &index.keys[0];
-                let def = column(key.plain_name.ok_or_else(sql_error::unsupported)?, key.expression)?;
-                if def.column_type.sql_type.builtin() != Some(sql_types::Oid::BOX) {
-                    return Err(sql_error::unsupported());
-                }
-                if index.method == IndexMethod::Spgist { catalog::IndexAccess::Spgist } else { catalog::IndexAccess::Gist }
+            IndexMethod::Gist | IndexMethod::Spgist | IndexMethod::Rtree | IndexMethod::Brin => {
+                return Err(sql_error::unsupported());
             }
         };
         let exclusion = matches!(kind, ::ddl::IndexKind::Exclusion(_));
@@ -469,27 +441,13 @@ impl Session {
             for (key, option) in index.keys.iter().zip(options) {
                 if let Some(name) = key.plain_name {
                     let def = column(name, key.expression)?;
-                    if method == catalog::IndexAccess::Brin && !matches!(def.column_type.sql_type.builtin(),
-                        Some(sql_types::Oid::INT2 | sql_types::Oid::INT4 | sql_types::Oid::INT8)) {
-                        return Err(sql_error::unsupported());
-                    }
                     parts.push(catalog::IndexPart::Column(def.id, option));
                 } else {
                     let expr = self.bind_row_expression(
                         name, resolver, table.metadata(), key.expression, ddl::ExpressionUse::Index,
                     )?;
-                    if method == catalog::IndexAccess::Brin && !matches!(expr.sql_type().and_then(|ty| ty.builtin()),
-                        Some(sql_types::Oid::INT2 | sql_types::Oid::INT4 | sql_types::Oid::INT8)) {
-                        return Err(sql_error::unsupported());
-                    }
                     parts.push(resolver.index_expression(table.oid(), expr, option)?);
                 }
-            }
-            if matches!(method, catalog::IndexAccess::HashRecord | catalog::IndexAccess::GinRecordArray)
-                && !matches!(parts.as_slice(), [catalog::IndexPart::Expression(expr, _)]
-                    if expr.supports_access(method))
-            {
-                return Err(sql_error::unsupported());
             }
             for node in index.include {
                 let def = column(node.as_text(), node)?;

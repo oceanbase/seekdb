@@ -884,7 +884,7 @@ select max(v) from bytea_test_table;
 drop table bytea_test_table;
 
 -- Test parallel string_agg and array_agg
-create table pagg_test (x int, y int) with (autovacuum_enabled = off);
+create table pagg_test (x int, y int);
 insert into pagg_test
 select (case x % 4 when 1 then null else x end), x % 10
 from generate_series(1,5000) x;

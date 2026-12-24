@@ -31,6 +31,7 @@ import (
 
 // The worker owns the data directory. A script may only restart that worker.
 type Instance interface {
+	Port() uint16
 	Running() bool
 	Start(context.Context) error
 	Stop(context.Context, bool) error
@@ -220,6 +221,9 @@ func (s *session) readValue(ctx context.Context, query, column string, row int) 
 }
 
 func (r *interpreter) openDefault(ctx context.Context) error {
+	r.config.Port = r.instance.Port()
+	port := strconv.Itoa(int(r.config.Port))
+	r.vars["port"], r.vars["obmysql_port"] = port, port
 	s, err := openSession(ctx, r.config)
 	if err != nil {
 		return err

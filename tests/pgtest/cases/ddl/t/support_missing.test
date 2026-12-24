@@ -4,11 +4,10 @@ drop text search configuration if exists missing_schema.c;
 drop language if exists missing_language;
 drop access method if exists missing_method;
 drop collation if exists missing_collation;
+--error 0A000
 create text search configuration copied (copy=english);
+--error 0A000
 create text search dictionary words(template=ispell, dictfile=ispell_sample, afffile=ispell_sample);
 --kill
 --start
-select cfgname,prsname from pg_ts_config join pg_ts_parser on cfgparser=pg_ts_parser.oid where cfgname='copied';
-select dictname,tmplname,dictinitoption from pg_ts_dict join pg_ts_template on dicttemplate=pg_ts_template.oid where dictname='words';
-drop text search configuration if exists copied;
-drop text search dictionary if exists words;
+select to_tsvector('english','running') <> to_tsvector('simple','running') as stemming;

@@ -28,23 +28,16 @@ pub(crate) const JSONB_PATH_OPS: Oid = Oid(10093);
 pub(crate) const TRIGRAM_NAME: &str = "gin_trgm_ops";
 pub(crate) const GIST: Oid = Oid(783);
 pub(crate) const SPGIST: Oid = Oid(4000);
-const BRIN: Oid = Oid(3580);
 
 /// Access methods that can own a stored index. All use native tablet
 /// storage. The catalog method determines legal keys and operator classes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum IndexAccess {
     Btree,
-    Gist,
     GistExclusion(sql_types::postgres::ExclusionOps),
-    Spgist,
-    Brin,
     HashScalar(Oid),
-    HashRecord,
-    GinRecordArray,
     GinIntArray,
     SpgistText,
-    BrinText,
     GinPath,
     GinJsonb,
     GinTrigram(Oid),
@@ -60,10 +53,7 @@ impl IndexAccess {
             Self::GistExclusion(ops) => Some(row_store::IndexEncoding::ExclusionOps(ops)),
             Self::GinIntArray => Some(row_store::IndexEncoding::IntArray),
             Self::SpgistText => Some(row_store::IndexEncoding::TextPrefix),
-            Self::BrinText => Some(row_store::IndexEncoding::TextRange),
             Self::HashScalar(_) => Some(row_store::IndexEncoding::ScalarHash),
-            Self::HashRecord => Some(row_store::IndexEncoding::RecordHash),
-            Self::GinRecordArray => Some(row_store::IndexEncoding::RecordArray),
             Self::GinJsonb => Some(row_store::IndexEncoding::JsonbOps),
             Self::GinPath => Some(row_store::IndexEncoding::JsonbPath),
             Self::GinTrigram(_) => Some(row_store::IndexEncoding::Trigram),
@@ -74,25 +64,13 @@ impl IndexAccess {
     pub(crate) fn oid(self) -> Oid {
         match self {
             Self::Btree => BTREE,
-            Self::Gist | Self::GistExclusion(_) => GIST,
-            Self::Spgist | Self::SpgistText => SPGIST,
-            Self::Brin | Self::BrinText => BRIN,
-            Self::HashRecord | Self::HashScalar(_) => HASH,
-            Self::GinIntArray | Self::GinRecordArray | Self::GinPath | Self::GinJsonb | Self::GinTrigram(_) => GIN,
+            Self::GistExclusion(_) => GIST,
+            Self::SpgistText => SPGIST,
+            Self::HashScalar(_) => HASH,
+            Self::GinIntArray | Self::GinPath | Self::GinJsonb | Self::GinTrigram(_) => GIN,
         }
     }
 
-    pub(crate) fn from_oid(oid: Oid) -> Result<Self> {
-        match oid {
-            BTREE => Ok(Self::Btree),
-            GIST => Ok(Self::Gist),
-            SPGIST => Ok(Self::Spgist),
-            BRIN => Ok(Self::BrinText),
-            HASH => Ok(Self::HashRecord),
-            GIN => Ok(Self::GinPath),
-            _ => Err(Error::InvalidCatalog),
-        }
-    }
 }
 
 const FAMILIES: &[(u32, Oid, &str)] = &[
@@ -100,11 +78,8 @@ const FAMILIES: &[(u32, Oid, &str)] = &[
     (4036, GIN, "jsonb_ops"),
     (4037, GIN, "jsonb_path_ops"),
     (2593, GIST, "box_ops"),
-    (4054, BRIN, "integer_minmax_ops"),
     (2595, GIST, "circle_ops"),
-    (5000, SPGIST, "box_ops"),
     (4017, SPGIST, "text_ops"),
-    (4056, BRIN, "text_minmax_ops"),
     (397, BTREE, "array_ops"),
     (423, BTREE, "bit_ops"),
     (1982, BTREE, "interval_ops"),
@@ -154,7 +129,6 @@ const FAMILIES: &[(u32, Oid, &str)] = &[
     (2231, HASH, "bpchar_pattern_ops"),
     (2994, BTREE, "record_ops"),
     (3194, BTREE, "record_image_ops"),
-    (6194, HASH, "record_ops"),
 ];
 
 const CLASSES: &[(u32, Oid, &str, u32, Oid, bool)] = &[
@@ -163,12 +137,7 @@ const CLASSES: &[(u32, Oid, &str, u32, Oid, bool)] = &[
     (JSONB_PATH_OPS.0, GIN, "jsonb_path_ops", 4037, Oid::JSONB, false),
     (10065, GIST, "circle_ops", 2595, Oid::CIRCLE, true),
     (10062, GIST, "box_ops", 2593, Oid::BOX, true),
-    (10100, BRIN, "int8_minmax_ops", 4054, Oid::INT8, true),
-    (10103, BRIN, "int2_minmax_ops", 4054, Oid::INT2, true),
-    (10106, BRIN, "int4_minmax_ops", 4054, Oid::INT4, true),
-    (10085, SPGIST, "box_ops", 5000, Oid::BOX, true),
     (SPGIST_TEXT_OPS.0, SPGIST, "text_ops", 4017, Oid::TEXT, true),
-    (10109, BRIN, "text_minmax_ops", 4056, Oid::TEXT, true),
     (10047, BTREE, "money_ops", 2099, Oid::MONEY, true),
     (1978, BTREE, "int4_ops", 1976, Oid::INT4, true),
     (1979, BTREE, "int2_ops", 1976, Oid::INT2, true),
@@ -237,7 +206,6 @@ const CLASSES: &[(u32, Oid, &str, u32, Oid, bool)] = &[
     (10029, HASH, "name_ops", 1995, Oid::NAME, true),
     (10031, HASH, "oid_ops", 1990, Oid::OID, true),
     (10034, BTREE, "record_ops", 2994, Oid::RECORD, true),
-    (10035, HASH, "record_ops", 6194, Oid::RECORD, true),
     (
         10036,
         BTREE,
@@ -283,7 +251,6 @@ pub(crate) fn families() -> impl Iterator<Item = OperatorFamily> {
 pub(crate) fn index_key_type(method: Oid, input: Oid) -> Option<Oid> {
     match (method, input) {
         (GIN, Oid::ANYARRAY) => Some(Oid::ANYELEMENT),
-        (BRIN, Oid::TEXT) => Some(Oid::TEXT),
         (GIN, Oid::INT4_ARRAY | Oid::JSONB | Oid::TEXT | Oid::VARCHAR) => Some(Oid::INT4),
         (BTREE, Oid::NAME) => Some(Oid::CSTRING),
         _ => None,

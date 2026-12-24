@@ -45,12 +45,11 @@ impl Session {
                 let mut local_notices = super::Notices::default();
                 for command in &actions.commands {
                     match *command {
-                        Cmd::TriggerMode(_) | Cmd::SetSchema(_) | Cmd::OfType(_) | Cmd::Attribute(_) | Cmd::Rename { .. } | Cmd::RenameConstraint { .. } | Cmd::Exclude(_) | Cmd::ReplicaIdentity(_) | Cmd::Cluster(_) | Cmd::Owner(_) | Cmd::Partition { .. } | Cmd::Inheritance { .. } => {
+                        Cmd::TriggerMode(_) | Cmd::SetSchema(_) | Cmd::OfType(_) | Cmd::Attribute(_) | Cmd::Rename { .. } | Cmd::RenameConstraint { .. } | Cmd::Exclude(_) | Cmd::Cluster(_) | Cmd::Owner(_) | Cmd::Partition { .. } | Cmd::Inheritance { .. } => {
                             return Err(sql_error::unsupported());
                         }
                         // Rows never have implicit OIDs. This command still requires
                         // a real relation with the definition lock held.
-                        Cmd::WithoutOids => {}
                         Cmd::SetPersistence(unlogged) => {
                             if root { plan.set_persistence(locked, unlogged)?; }
                         }

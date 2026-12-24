@@ -52,16 +52,6 @@ pub struct IndexExpression {
     pub(crate) name: std::borrow::Cow<'static, str>,
 }
 
-impl IndexExpression {
-    pub fn supports_access(&self, method: crate::IndexAccess) -> bool {
-        self.value.try_return_type().is_some_and(|ty| match method {
-            crate::IndexAccess::HashRecord => ty.is_composite(),
-            crate::IndexAccess::GinRecordArray => ty.record_element().is_some(),
-            _ => false,
-        })
-    }
-}
-
 impl IndexPart {
     pub(crate) fn expression(reader: Reader<'_>, relation: Oid, value: Expr, options: ColumnKey) -> Result<Self> {
         let ty = value.try_return_type().ok_or(Error::UnsupportedConstraint)?;
@@ -137,15 +127,7 @@ impl crate::IndexAccess {
         let class = match self {
             Self::HashScalar(input) => OperatorClass::default_oid(self.oid(), input)
                 .ok_or(Error::InvalidCatalog)?,
-            Self::HashRecord => OperatorClass::default_oid(self.oid(), Oid::RECORD)
-                .ok_or(Error::InvalidCatalog)?,
-            Self::GinRecordArray => {
-                if keys.len() != 1 || !keys[0].type_ref(reader)?.is_composite() {
-                    return Err(Error::InvalidCatalog);
-                }
-                return Ok(crate::records::argument_vector(&[crate::opclass::ARRAY_OPS]));
-            }
-            Self::SpgistText | Self::BrinText if keys.len() != 1 || keys[0].atttypid != Oid::TEXT => {
+            Self::SpgistText if keys.len() != 1 || keys[0].atttypid != Oid::TEXT => {
                 return Err(Error::UnsupportedConstraint);
             }
             Self::GinIntArray => crate::opclass::ARRAY_OPS,
@@ -349,38 +331,23 @@ impl Reader<'_> {
                 .collect::<Option<Vec<_>>>().ok_or(Error::InvalidCatalog)?;
             return Ok(crate::IndexAccess::GistExclusion(ExclusionOps::new(&operators).ok_or(Error::InvalidCatalog)?));
         }
-        if method == crate::IndexAccess::Brin.oid() {
-            let class = self.require::<OperatorClass>(entry.single_class()?)?;
-            return match class.opcintype {
-                Oid::TEXT => Ok(crate::IndexAccess::BrinText),
-                Oid::INT2 | Oid::INT4 | Oid::INT8 => Ok(crate::IndexAccess::Brin),
-                _ => Err(Error::InvalidCatalog),
-            };
-        }
         if method == crate::opclass::HASH {
             let class = self.require::<OperatorClass>(entry.single_class()?)?;
-            return match class.opcintype {
-                Oid::RECORD => Ok(crate::IndexAccess::HashRecord),
-                ty => crate::IndexAccess::scalar_hash(ty).ok_or(Error::InvalidCatalog),
-            };
+            return crate::IndexAccess::scalar_hash(class.opcintype).ok_or(Error::InvalidCatalog);
         }
         if method == crate::opclass::SPGIST && entry.single_class()? == crate::opclass::SPGIST_TEXT_OPS {
             return Ok(crate::IndexAccess::SpgistText);
         }
         if method != crate::opclass::GIN {
-            return crate::IndexAccess::from_oid(method);
+            return (method == crate::opclass::BTREE).then_some(crate::IndexAccess::Btree).ok_or(Error::InvalidCatalog);
         }
         let class = self.require::<OperatorClass>(entry.single_class()?)?;
         if class.oid == crate::opclass::JSONB_PATH_OPS {
             Ok(crate::IndexAccess::GinPath)
         } else if class.oid == crate::opclass::JSONB_OPS {
             Ok(crate::IndexAccess::GinJsonb)
-        } else if class.oid == crate::opclass::ARRAY_OPS {
-            Ok(if entry.indexprs.is_some() {
-                crate::IndexAccess::GinRecordArray
-            } else {
-                crate::IndexAccess::GinIntArray
-            })
+        } else if class.oid == crate::opclass::ARRAY_OPS && entry.indexprs.is_none() {
+            Ok(crate::IndexAccess::GinIntArray)
         } else if class.is_trigram() {
             Ok(crate::IndexAccess::GinTrigram(class.oid))
         } else {

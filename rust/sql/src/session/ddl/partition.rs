@@ -245,7 +245,6 @@ impl Session {
             path: self.search_path(),
             prepared: Some(&self.statements),
             cursors: Some(crate::session::cursor::View { sql: &self.activity.cursors, procedural: &self.portals }),
-            commands: Some(&self.commands),
             settings: Some((self.config.as_ref(), self.execution_settings())),
             statement_settings: None,
             bindings: Default::default(),

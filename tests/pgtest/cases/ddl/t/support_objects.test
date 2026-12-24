@@ -1,32 +1,20 @@
 --disable_query_log
 create schema src;
-create schema dst;
+--error 0A000
 create conversion src.latin_to_utf for 'latin1' to 'utf8' from iso8859_1_to_utf8;
+--error 0A000
 create text search parser src.p(start=prsd_start, gettoken=prsd_nexttoken, end=prsd_end, lextypes=prsd_lextype);
+--error 0A000
 create text search configuration src.cfg(parser=src.p);
+--error 0A000
 create text search template src.t(init=dsimple_init, lexize=dsimple_lexize);
+--error 0A000
 create text search dictionary src.d(template=src.t);
---error 2BP01
-drop text search parser src.p;
---error 2BP01
-drop text search template src.t;
-alter conversion src.latin_to_utf set schema dst;
-alter text search parser src.p set schema dst;
-alter text search configuration src.cfg set schema dst;
-alter text search template src.t set schema dst;
-begin;
-alter text search dictionary src.d set schema dst;
-rollback;
-alter text search dictionary src.d set schema dst;
-drop schema src;
 --kill
 --start
-select conname,conforencoding,contoencoding,conproc from pg_conversion where conname='latin_to_utf';
-select cfgname,prsname,prsstart,nspname from pg_ts_config join pg_ts_parser on cfgparser=pg_ts_parser.oid join pg_namespace on prsnamespace=pg_namespace.oid where cfgname='cfg';
-select dictname,tmplname,tmpllexize,nspname from pg_ts_dict join pg_ts_template on dicttemplate=pg_ts_template.oid join pg_namespace on dictnamespace=pg_namespace.oid where dictname='d';
-drop text search dictionary dst.d;
-drop text search template dst.t;
-drop text search configuration dst.cfg;
-drop text search parser dst.p;
-drop conversion dst.latin_to_utf;
-drop schema dst;
+SELECT count(*) AS conversions FROM pg_conversion WHERE conname='latin_to_utf';
+SELECT count(*) AS parsers FROM pg_ts_parser WHERE prsname='p';
+SELECT count(*) AS templates FROM pg_ts_template WHERE tmplname='t';
+SELECT count(*) AS dictionaries FROM pg_ts_dict WHERE dictname='d';
+SELECT count(*) AS configs FROM pg_ts_config WHERE cfgname='cfg';
+DROP SCHEMA src;
