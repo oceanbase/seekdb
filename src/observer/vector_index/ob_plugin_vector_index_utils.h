@@ -90,6 +90,7 @@ public:
   static int add_key_ranges(uint64_t table_id, ObRowkey& rowkey, storage::ObTableScanParam &scan_param);
   static int add_key_ranges(uint64_t table_id, ObRowkey& start_key, ObRowkey& end_key, storage::ObTableScanParam &scan_param);
   static int iter_table_rescan(storage::ObTableScanParam &scan_param, common::ObNewRowIterator *iter);
+  static int next_base_row(storage::ObTableScanIterator &iter, blocksstable::ObDatumRow *&row);
 
   static int read_object_from_vid_rowkey_table_iter(ObObj *input_obj, 
                                                     uint64_t table_id, 
@@ -109,7 +110,7 @@ public:
                                               ObObj &output_obj,
                                               int64_t extra_info_count,
                                               ObVecExtraInfoObj *output_extra_objs,
-                                              bool &get_data);
+                                              int64_t *null_vector_count);
   static int read_object_from_embedded_table_iter(ObObj *&input_obj, 
                                                   int32_t data_table_rowkey_count,
                                                   uint64_t table_id, 
@@ -135,7 +136,8 @@ public:
   static int read_vector_info(ObPluginVectorIndexAdaptor *adapter,
                               ObIAllocator &allocator,
                               SCN target_scn,
-                              ObVectorQueryAdaptorResultContext &ada_ctx);
+                              ObVectorQueryAdaptorResultContext &ada_ctx,
+                              int64_t *null_vector_count = nullptr);
   static int read_local_tablet(ObPluginVectorIndexAdaptor* adapter,
                                SCN target_scn,
                                schema::ObIndexType type,

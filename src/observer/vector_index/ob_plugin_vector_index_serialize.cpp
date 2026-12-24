@@ -18,6 +18,7 @@
 #include "query/vector/ob_vector_index_serialize.h"
 #include "share/ob_lob_access_utils.h"
 #include "share/rc/ob_server_runtime.h"
+#include "observer/vector_index/ob_plugin_vector_index_utils.h"
 #include "observer/vector_index/ob_vector_index_util.h"
 #include "storage/access/ob_table_scan_iterator.h"
 #include "query/vector/ob_vector_index_adaptor.h"
@@ -281,9 +282,7 @@ int ObHNSWDeserializeCallback::operator()(char*& data, const int64_t data_size, 
       }
       if (OB_SUCC(ret) && OB_ISNULL(str_iter)) {
         // we should get next str_iter
-        if (OB_FAIL(row_iter->get_next_row(row))) {
-        } else if (OB_ISNULL(row) || row->get_column_count() < 2) {
-          ret = OB_ERR_UNEXPECTED;
+        if (OB_FAIL(ObPluginVectorIndexUtils::next_base_row(*row_iter, row))) {
         } else {
           key_datum = row->storage_datums_[0];
           data_datum = row->storage_datums_[1];

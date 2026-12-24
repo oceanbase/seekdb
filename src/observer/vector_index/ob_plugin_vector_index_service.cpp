@@ -15,6 +15,7 @@
  */
 #define USING_LOG_PREFIX SERVER
 #include "observer/vector_index/ob_plugin_vector_index_service.h"
+#include "observer/vector_index/delta_checkpoint.h"
 #include "share/rc/ob_server_runtime.h"
 #include "observer/vector_index/ob_plugin_vector_index_utils.h"
 #include "sql/engine/expr/ob_expr_lob_utils.h"
@@ -429,7 +430,7 @@ int ObPluginVectorIndexMgr::get_adapter_inst_by_ctx(ObVectorIndexAcquireCtx &ctx
     } else if (FALSE_IT(adapter = candidate.inc_adatper_guard_.get_adatper())) {
     } else if (adapter->get_create_type() == CreateTypeFullPartial
                || adapter->get_create_type() == CreateTypeComplete) {
-      if (OB_FAIL(adapter_guard.set_adapter(adapter))) {
+      if (OB_FAIL(DeltaCheckpoint::acquire_for_read(*this, *adapter, adapter_guard))) {
       } else {
         need_merge = false;
       }
@@ -1082,10 +1083,24 @@ int ObPluginVectorIndexMgr::replace_with_complete_adapter(ObVectorIndexAdapterCa
     }
     if (OB_FAIL(ret)) {
     } else {
+      // Serialize cold merges through publication, without holding the map lock during I/O.
+      auto *partial = inc_adapter_guard.get_adatper();
+      lib::ObMutexGuard restore_guard(partial->get_incr_data()->checkpoint_restore_lock_);
+      DeltaCheckpoint::restore_on_merge(*this, *new_adapter, *partial);
       WLockGuard lock_guard(adapter_map_rwlock_);
       int overwrite = 0;
-      // should not fail in followring process
-      if (OB_FAIL(set_complete_adapter_(new_adapter->get_inc_tablet_id(), new_adapter, overwrite))) {
+      const auto matches = [&](ObTabletID tablet, ObPluginVectorIndexAdapterGuard &expected) {
+        ObPluginVectorIndexAdaptor *current = nullptr;
+        return OB_SUCCESS == partial_index_adpt_map_.get_refactored(tablet, current)
+            && current == expected.get_adatper();
+      };
+      if (!matches(new_adapter->get_inc_tablet_id(), inc_adapter_guard)
+          || !matches(new_adapter->get_vbitmap_tablet_id(), bitmap_adapter_guard)
+          || !matches(new_adapter->get_snap_tablet_id(), sn_adapter_guard)
+          || (is_hybrid && !matches(new_adapter->get_embedded_tablet_id(), embedded_adapter_guard))) {
+        // A first query published its own merge while we loaded the graph.
+        // Discard this candidate and continue merging the other partitions.
+      } else if (OB_FAIL(set_complete_adapter_(new_adapter->get_inc_tablet_id(), new_adapter, overwrite))) {
       } else if (OB_FAIL(set_complete_adapter_(new_adapter->get_vbitmap_tablet_id(), new_adapter, overwrite))) {
         if (OB_FAIL(erase_complete_adapter(new_adapter->get_inc_tablet_id()))) {
         } else {
@@ -1114,7 +1129,7 @@ int ObPluginVectorIndexMgr::replace_with_complete_adapter(ObVectorIndexAdapterCa
       }
     }
   }
-  if (OB_FAIL(ret) && OB_NOT_NULL(new_adapter) && set_success == false) {
+  if (!set_success && OB_NOT_NULL(new_adapter)) {
     new_adapter->~ObPluginVectorIndexAdaptor();
     allocator.free(adpt_buff);
     new_adapter = nullptr;
@@ -1195,6 +1210,9 @@ int ObPluginVectorIndexMgr::replace_with_full_partial_adapter(ObVectorIndexAcqui
     } else if ((OB_NOT_NULL(vec_index_param) && !vec_index_param->empty())
                 && OB_FAIL(new_adapter->init(*vec_index_param, dim, memory_context_, all_vsag_use_mem_))) {
     } else {
+      auto *partial = inc_adapter_guard.get_adatper();
+      lib::ObMutexGuard restore_guard(partial->get_incr_data()->checkpoint_restore_lock_);
+      DeltaCheckpoint::restore_on_merge(*this, *new_adapter, *partial);
       ObPluginVectorIndexAdapterGuard old_inc_adapter_guard;
       ObPluginVectorIndexAdapterGuard old_bitmap_adapter_guard;
       ObPluginVectorIndexAdapterGuard old_sn_adapter_guard;
@@ -1203,15 +1221,24 @@ int ObPluginVectorIndexMgr::replace_with_full_partial_adapter(ObVectorIndexAcqui
       int overwrite = 1;
       // should not fail in followring process
       if (OB_FAIL(get_adapter_inst_guard_in_lock(ctx.inc_tablet_id_, old_inc_adapter_guard))) {
+      } else if (old_inc_adapter_guard.get_adatper() != inc_adapter_guard.get_adatper()) {
+        // Reuse a concurrent merge. The private candidate never owned map references.
+        auto *current = old_inc_adapter_guard.get_adatper();
+        ret = current->validate_tablet_ids(ctx) ? adapter_guard.set_adapter(current) : OB_SCHEMA_EAGAIN;
       } else if (OB_FAIL(get_adapter_inst_guard_in_lock(ctx.vbitmap_tablet_id_, old_bitmap_adapter_guard))) {
       } else if (OB_FAIL(get_adapter_inst_guard_in_lock(ctx.snapshot_tablet_id_, old_sn_adapter_guard))) {
       } else if (ctx.embedded_tablet_id_.is_valid() && OB_FAIL(get_adapter_inst_guard_in_lock(ctx.embedded_tablet_id_, old_emdedded_adapter_guard))) {
+      } else if (old_bitmap_adapter_guard.get_adatper() != bitmap_adapter_guard.get_adatper()
+                 || old_sn_adapter_guard.get_adatper() != sn_adapter_guard.get_adatper()
+                 || old_emdedded_adapter_guard.get_adatper() != emdedded_adapter_guard.get_adatper()) {
+        ret = OB_SCHEMA_EAGAIN;
       } else if (OB_FAIL(set_partial_adapter_(ctx.inc_tablet_id_, new_adapter, overwrite))) {
       } else if (OB_FAIL(set_partial_adapter_(ctx.vbitmap_tablet_id_, new_adapter, overwrite))) {
       } else if (OB_FAIL(set_partial_adapter_(ctx.snapshot_tablet_id_, new_adapter, overwrite))) {
       } else if (OB_FAIL(ctx.embedded_tablet_id_.is_valid() && set_partial_adapter_(ctx.embedded_tablet_id_, new_adapter, overwrite))) {
       } else if (OB_FAIL(adapter_guard.set_adapter(new_adapter))) {
       } else {
+        set_success = true;
         // release because they are removed from hashmap
         ObPluginVectorIndexAdaptor *inc_adapter = old_inc_adapter_guard.get_adatper();
         ObPluginVectorIndexAdaptor *bitmap_adapter = old_bitmap_adapter_guard.get_adatper();
@@ -1228,7 +1255,7 @@ int ObPluginVectorIndexMgr::replace_with_full_partial_adapter(ObVectorIndexAcqui
       }
     }
   }
-  if (OB_FAIL(ret) && set_success == false && OB_NOT_NULL(new_adapter)) {
+  if (!set_success && OB_NOT_NULL(new_adapter)) {
     new_adapter->~ObPluginVectorIndexAdaptor();
     allocator.free(adpt_buff);
     adpt_buff = nullptr;

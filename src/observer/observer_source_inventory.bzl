@@ -144,6 +144,9 @@ OBSERVER_UNITY_GROUPS = [
         name = "ob_server_vector_index_0",
         language = "c++",
         srcs = [
+            "src/observer/vector_index/delta_checkpoint.cpp",
+            "src/observer/vector_index/delta_checkpoint_identity.cpp",
+            "src/observer/vector_index/delta_checkpoint_store.cpp",
             "src/observer/vector_index/ob_hybrid_vector_refresh_task.cpp",
             "src/observer/vector_index/ob_ivf_async_task.cpp",
             "src/observer/vector_index/ob_ivf_async_task_executor.cpp",

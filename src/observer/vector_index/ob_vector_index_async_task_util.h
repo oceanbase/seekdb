@@ -330,6 +330,45 @@ private:
   bool is_iter_end_;
 };
 
+struct DeltaSnapshotRow
+{
+  common::ObString key_{};
+  common::ObString payload_{};
+  common::ObString keep_key_{};
+};
+
+// Base replacement and Delta rotation share the snapshot tablet's row and LOB layout.
+class VectorSnapshotWriter
+{
+public:
+  explicit VectorSnapshotWriter(common::ObArenaAllocator &allocator, ObVecIndexAsyncTaskCtx *ctx = nullptr,
+                                ObPluginVectorIndexMgr *manager = nullptr)
+      : allocator_(allocator), ctx_(ctx), vec_idx_mgr_(manager) {}
+
+  int write(ObPluginVectorIndexAdaptor &adaptor, transaction::ObTxDesc *tx_desc,
+            transaction::ObTxReadSnapshot &snapshot, storage::ObDMLBaseParam &dml_param,
+            const DeltaSnapshotRow *delta = nullptr);
+
+private:
+  int get_old_snapshot_data(
+      ObPluginVectorIndexAdaptor &adaptor,
+      transaction::ObTxDesc *tx_desc,
+      const int64_t snapshot_column_count,
+      common::ObCollationType cs_type,
+      int64_t vector_key_col_idx,
+      int64_t vector_data_col_idx,
+      int64_t vector_vid_col_idx,
+      int64_t vector_col_idx,
+      ObSEArray<int64_t, 4> &extra_column_idxs,
+      storage::ObTableScanIterator *table_scan_iter,
+      storage::ObValueRowIterator &delete_row_iter,
+      const DeltaSnapshotRow *delta);
+
+  common::ObArenaAllocator &allocator_;
+  ObVecIndexAsyncTaskCtx *ctx_;
+  ObPluginVectorIndexMgr *vec_idx_mgr_;
+};
+
 class ObVecIndexAsyncTask : public ObVecIndexIAsyncTask
 {
 public:
@@ -345,18 +384,6 @@ private:
   int process_data_for_index(ObPluginVectorIndexAdaptor &adaptor);
   int optimize_vector_index(ObPluginVectorIndexAdaptor &adaptor);
   int refresh_snapshot_index_data(ObPluginVectorIndexAdaptor &adaptor, transaction::ObTxDesc *tx_desc, transaction::ObTxReadSnapshot &snapshot);
-  int get_old_snapshot_data(
-      ObPluginVectorIndexAdaptor &adaptor, 
-      transaction::ObTxDesc *tx_desc, 
-      const int64_t snapshot_column_count, 
-      common::ObCollationType cs_type,
-      int64_t vector_key_col_idx, 
-      int64_t vector_data_col_idx, 
-      int64_t vector_vid_col_idx, 
-      int64_t vector_col_idx, 
-      ObSEArray<int64_t, 4> &extra_column_idxs,
-      storage::ObTableScanIterator *table_scan_iter, 
-      storage::ObValueRowIterator &delete_row_iter);
   int delete_tablet_data(
       ObPluginVectorIndexAdaptor &adaptor, 
       ObTabletID& tablet_id,

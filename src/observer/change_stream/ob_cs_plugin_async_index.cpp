@@ -31,7 +31,6 @@
 #include "observer/vector_index/ob_vector_index_util.h"
 #include "observer/vector_index/ob_plugin_vector_index_service.h"
 #include "observer/vector_index/ob_plugin_vector_index_utils.h"
-#include "lib/vector/ob_vector_util.h"
 #include "share/rc/ob_server_runtime.h"
 #include "storage/memtable/ob_memtable_mutator.h"
 #include "storage/blocksstable/ob_row_reader.h"
@@ -1069,29 +1068,9 @@ int ObCSAsyncIndexProcessor::write_to_vsag_(
     }
 
     if (OB_SUCC(ret)) {
-      ObVectorIndexMemData *incr_data = adaptor->get_incr_data();
-      obvsag::VectorIndexPtr index_handler = nullptr;
-      if (OB_ISNULL(incr_data) || !incr_data->is_inited()) {
-        if (OB_FAIL(adaptor->try_init_mem_data(VIRT_INC))) {
-        } else {
-          incr_data = adaptor->get_incr_data();
-        }
-      }
-      if (OB_FAIL(ret)) {
-      } else if (OB_ISNULL(incr_data)) {
-        ret = common::OB_ERR_UNEXPECTED;
+      SCN dml_scn;
+      if (OB_FAIL(dml_scn.convert_for_tx(events.at(events.count() - 1).commit_version_))) {
       } else {
-        index_handler = static_cast<obvsag::VectorIndexPtr>(incr_data->index_);
-        SCN dml_scn;
-        if (OB_ISNULL(index_handler)) {
-          ret = common::OB_ERR_UNEXPECTED;
-        } else if (OB_FAIL(dml_scn.convert_for_tx(events.at(events.count()-1).commit_version_))) {
-        } else {
-          incr_data->last_dml_scn_.inc_update(dml_scn);
-        }
-      }
-
-      if (OB_SUCC(ret)) {
         int64_t insert_count = 0;
         for (int64_t i = 0; i < events.count(); ++i) {
           if (events.at(i).type_ == ObCSAsyncIndexEventType::INSERT &&
@@ -1101,7 +1080,7 @@ int ObCSAsyncIndexProcessor::write_to_vsag_(
           }
         }
         if (insert_count == 0) {
-          // No INSERT events to add, success
+          ret = adaptor->apply_async_delta(dml_scn, events.count(), nullptr, nullptr, 0, vec_info.dim_);
         } else {
           common::ObArenaAllocator tmp_allocator(common::ObMemAttr("CSVsagWrite"));
           int64_t *vids = nullptr;
@@ -1134,19 +1113,8 @@ int ObCSAsyncIndexProcessor::write_to_vsag_(
               }
             }
 
-            if (OB_SUCC(ret) && insert_count > 0) {
-              lib::ObMallocHookAttrGuard malloc_guard(lib::ObMemAttr("CSVsagAdd"));
-              if (OB_FAIL(obvectorutil::add_index(index_handler,
-                                                  vectors,
-                                                  vids,
-                                                  dim,
-                                                  nullptr,
-                                                  insert_count))) {
-              } else {
-                int tmp_ret = adaptor->update_incr_bitmap(vids, insert_count);
-                if (OB_SUCCESS != tmp_ret) {
-                }
-              }
+            if (OB_SUCC(ret)) {
+              ret = adaptor->apply_async_delta(dml_scn, events.count(), vectors, vids, insert_count, dim);
             }
           }
         }

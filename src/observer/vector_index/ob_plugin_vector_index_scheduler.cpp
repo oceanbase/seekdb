@@ -17,6 +17,7 @@
 #include "share/ob_server_struct.h"
 #include <inttypes.h>
 #include "ob_plugin_vector_index_scheduler.h"
+#include "observer/vector_index/delta_checkpoint.h"
 #include "share/rc/ob_server_runtime.h"
 #include "observer/vector_index/ob_plugin_vector_index_service.h"
 #include "observer/vector_index/ob_plugin_vector_index_utils.h"
@@ -969,6 +970,9 @@ int ObPluginVectorIndexLoadScheduler::check_and_execute_tasks(ObIArray<uint64_t>
     if (is_stopped() || !is_leader_) { // skip
     } else if (OB_TMP_FAIL(start_task_executors())) {
     }
+    if (!is_stopped() && is_leader_ && can_schedule(ObVectorTaskScheduleType::ADAPTER_MAINTENANCE)) {
+      DeltaCheckpoint::run(*index_mgr);
+    }
     // write tablets need memdata sync to clog
     if (OB_FAIL(ret)) {
     } else if ((current_memory_config_ != 0)
@@ -1369,10 +1373,28 @@ int ObVectorIndexTask::process_one()
   } else if (OB_FAIL(vec_idx_mgr_->get_adapter_inst_guard(task_ctx_->index_tablet_id_, adpt_guard))) {
   } else {
     const common::ObLobReadOptions lob_read_options(*::oceanbase::share::server_service<::oceanbase::common::ObILobReadService>());
-    if (OB_FAIL(ObPluginVectorIndexUtils::refresh_memdata(
-            adpt_guard.get_adatper(), read_snapshot_, allocator_, lob_read_options))) {
-    } else if (OB_FAIL(vec_idx_mgr_->get_adapter_inst_guard(
-                   task_ctx_->index_tablet_id_, new_adpt_guard))) {
+    auto *adapter = adpt_guard.get_adatper();
+    const auto refresh = [&]() {
+      if (OB_FAIL(ObPluginVectorIndexUtils::refresh_memdata(
+              adapter, read_snapshot_, allocator_, lob_read_options))) {
+      } else if (OB_FAIL(vec_idx_mgr_->get_adapter_inst_guard(
+                     task_ctx_->index_tablet_id_, new_adpt_guard))) {
+      }
+    };
+    if (DeltaCheckpoint::needs_replay(*adapter)) {
+      // Serialize cold background refresh with query_need_refresh_memdata.
+      // The first loader may already have replaced this adapter.
+      common::ObSpinLockGuard guard(adapter->get_reload_lock());
+      if (adapter->get_reload_finish()) {
+        ret = vec_idx_mgr_->get_adapter_inst_guard(task_ctx_->index_tablet_id_, new_adpt_guard);
+      } else {
+        refresh();
+        if (OB_SUCC(ret) && new_adpt_guard.get_adatper() != adapter) {
+          adapter->set_reload_finish(true);
+        }
+      }
+    } else {
+      refresh();
     }
   }
   

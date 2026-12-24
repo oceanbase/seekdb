@@ -148,6 +148,10 @@ int knn_search(obvsag::VectorIndexPtr &index_handler, uint32_t len, uint32_t *di
     bool need_extra_info = false);
 int serialize(VectorIndexPtr& index_handler, const std::string dir);
 int deserialize_bin(VectorIndexPtr& index_handler, const std::string dir);
+int get_serialize_size(VectorIndexPtr index_handler, int64_t &size);
+int check_id_exists(VectorIndexPtr index_handler, int64_t vid, bool &exists);
+int serialize_to_buffer(VectorIndexPtr index_handler, char *buffer, int64_t capacity, int64_t &written);
+int deserialize_from_buffer(VectorIndexPtr index_handler, const char *buffer, int64_t length);
 int fserialize(VectorIndexPtr& index_handler, std::ostream& out_stream);
 int fdeserialize(VectorIndexPtr& index_handler, std::istream& in_stream);
 int delete_index(VectorIndexPtr& index_handler);
