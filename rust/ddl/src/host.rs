@@ -65,7 +65,6 @@ pub trait Expressions {
     ) -> error::Result<T> {
         bind(self.access()?.resolver()?)
     }
-    fn rule_key(&self, relation: &catalog::Relation, id: u64, insert: bool) -> bool;
     fn validate_default(
         &self,
         value: &query::Expr,

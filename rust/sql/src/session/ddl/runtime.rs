@@ -52,15 +52,6 @@ impl Expressions for Runtime<'_, '_> {
             access: self.env.access()?,
         })
     }
-    fn rule_key(&self, relation: &catalog::Relation, id: u64, insert: bool) -> bool {
-        if insert {
-            (crate::write::PrimaryKeyLookup { column: id, value: 0 })
-                .index(relation)
-                .is_some()
-        } else {
-            crate::write::unique_rule_key(relation, id)
-        }
-    }
     fn validate_default(
         &self,
         value: &query::Expr,

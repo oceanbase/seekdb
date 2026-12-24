@@ -258,29 +258,6 @@ pub(crate) struct PrimaryKeyLookup {
     pub value: i64,
 }
 
-/// In a self-rewriting DELETE, equality on an immediate unique key
-/// matches exactly the scanned row when the key is non-NULL.
-pub(crate) fn unique_rule_key(table: &catalog::Relation, id: u64) -> bool {
-    rule_index(table, id).is_some()
-}
-
-fn rule_index(table: &catalog::Relation, id: u64) -> Option<(&[u8], row_store::UniqueProbe)> {
-    let leaf = table.leaf().ok()?;
-    if let Some(name) = &table.primary_name {
-        if let Ok(probe) = leaf.unique_probe(None, &[id]) {
-            return Some((name.as_bytes(), probe));
-        }
-    }
-    table.indexes().iter().find_map(|index| {
-        if index.exclusion || index.partial || index.timing != catalog::ConstraintTiming::Immediate {
-            return None;
-        }
-        let target = table.index_target(index.oid).ok().filter(|target| target.unique)?;
-        let probe = leaf.unique_probe(Some(target), &[id]).ok()?;
-        Some((index.name.as_slice(), probe))
-    })
-}
-
 #[derive(Clone, Copy, Default)]
 pub(crate) struct InsertRuleStats {
     pub probes: u64,
@@ -319,7 +296,7 @@ impl DeleteRuleJoin {
         let rule = resolver.table_update_rule(table.oid(), catalog::TriggerEvent::Delete)?;
         let Some((column, _)) = rule.and_then(|r| r.key) else { return Ok(None) };
         if key.is_some_and(|key| key.column != column) { return Ok(None); }
-        let (name, probe) = rule_index(table, column).ok_or_else(sql_error::unsupported)?;
+        let (name, probe) = table.immediate_unique_probe(column).ok_or_else(sql_error::unsupported)?;
         let slot = table.codec().columns().iter().position(|c| c.id == column).ok_or_else(sql_error::invalid_row)?;
         let relation = catalog::TableName { schema: &table.schema_name, table: &table.name };
         let inherited = !only && resolver.relation(relation)?.is_some_and(|r| r.inheritance_target());
@@ -355,23 +332,6 @@ impl PrimaryKeyLookup {
                 || !var.column_type.sql_type.is_signed_integer() { return None; }
             Some(Self { column: var.catalog_id()?.0, value: *value })
         })
-    }
-
-    pub fn index(self, table: &catalog::Relation) -> Option<(&[u8], row_store::UniqueProbe)> {
-        Self::index_for(table, self.column)
-    }
-
-    pub fn index_for(table: &catalog::Relation, column: u64) -> Option<(&[u8], row_store::UniqueProbe)> {
-        if table.has_descendants() || table.is_partitioned() { return None; }
-        if let Some(name) = &table.primary_name {
-            if !table.codec().compact_primary() { return None; }
-            return Some((name.as_bytes(), table.leaf().ok()?.unique_probe(None, &[column]).ok()?));
-        }
-        let index = table.indexes().iter().find(|i| i.primary)?;
-        let target = table.index_target(index.oid).ok()?;
-        if !target.unique { return None; }
-        let probe = table.leaf().ok()?.unique_probe(Some(target), &[column]).ok()?;
-        Some((&index.name, probe))
     }
 }
 

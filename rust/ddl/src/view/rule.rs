@@ -480,12 +480,13 @@ pub(crate) fn create_view_rule(
         // row. Otherwise a single primary-key lookup is not equivalent.
         let (id, source) = key.ok_or_else(sql_error::unsupported)?;
         let field = columns.columns.iter().find(|c| c.id == id).ok_or_else(sql_error::unsupported)?;
+        let probe = if insert { relation.primary_probe(id) } else { relation.immediate_unique_probe(id) };
         if id != source || owner.oid() != table.oid()
             // DELETE matches the original row image. INSERT's EXISTS
             // rewrite still relies on an unchanged lookup key.
             || insert && assignments.iter().any(|(dest, _)| *dest == id)
             || !field.column_type.sql_type.is_signed_integer() || relation.has_descendants()
-            || !runtime.rule_key(&relation, id, insert)
+            || probe.is_none()
         {
             return Err(sql_error::unsupported());
         }

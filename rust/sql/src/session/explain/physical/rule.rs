@@ -224,7 +224,7 @@ impl Plan {
         verbose: bool,
     ) -> Option<Self> {
         let key = table.codec().columns().get(action.key)?.id;
-        let (index, _) = crate::write::PrimaryKeyLookup::index_for(table, key)?;
+        let (index, _) = table.primary_probe(key)?;
         let input = write::slots(table, Some("new"));
         let names = write::slots(table, verbose.then_some(table.name.as_str()));
         let field = names.get(action.key)?.as_ref()?.text()?;

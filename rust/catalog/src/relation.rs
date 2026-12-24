@@ -797,6 +797,39 @@ impl Relation {
         Some((String::from_utf8_lossy(&index.name).into_owned(), slots))
     }
 
+    /// A single-column primary key lookup on a relation with one physical target.
+    pub fn primary_probe(&self, column: u64) -> Option<(&[u8], row_store::UniqueProbe)> {
+        if self.has_descendants() || self.is_partitioned() { return None; }
+        if let Some(name) = &self.primary_name {
+            if !self.codec().compact_primary() { return None; }
+            return Some((name.as_bytes(), self.leaf().ok()?.unique_probe(None, &[column]).ok()?));
+        }
+        let index = self.indexes().iter().find(|i| i.primary)?;
+        let target = self.index_target(index.oid).ok()?;
+        if !target.unique { return None; }
+        let probe = self.leaf().ok()?.unique_probe(Some(target), &[column]).ok()?;
+        Some((&index.name, probe))
+    }
+
+    /// A non-null equality on this column identifies at most one row immediately.
+    /// A partial or deferred index cannot provide this guarantee.
+    pub fn immediate_unique_probe(&self, id: u64) -> Option<(&[u8], row_store::UniqueProbe)> {
+        let leaf = self.leaf().ok()?;
+        if let Some(name) = &self.primary_name {
+            if let Ok(probe) = leaf.unique_probe(None, &[id]) {
+                return Some((name.as_bytes(), probe));
+            }
+        }
+        self.indexes().iter().find_map(|index| {
+            if index.exclusion || index.partial || index.timing != crate::ConstraintTiming::Immediate {
+                return None;
+            }
+            let target = self.index_target(index.oid).ok().filter(|target| target.unique)?;
+            let probe = leaf.unique_probe(Some(target), &[id]).ok()?;
+            Some((index.name.as_slice(), probe))
+        })
+    }
+
     pub fn deferred_index(&self, tablet: TabletId) -> bool {
         self.index_for_tablet(tablet).is_some_and(|index| index.timing != crate::ConstraintTiming::Immediate)
     }
