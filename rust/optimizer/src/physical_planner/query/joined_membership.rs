@@ -154,7 +154,7 @@ pub(super) fn required<C: PlanCatalog>(
             let [predicate] = predicates.as_slice() else {
                 return Ok(Proof::default());
             };
-            let physical_plan::PhysicalExprKind::IsNotNull(value) = predicate.kind() else {
+            let physical_expr::PhysicalExprKind::IsNotNull(value) = predicate.kind() else {
                 return Ok(Proof::default());
             };
             if value.input_slot() != Some(selected) {
@@ -183,7 +183,7 @@ pub(super) fn required<C: PlanCatalog>(
     let (scan, filtered) = match &**outer {
         Node::Filter { input, predicates } => {
             let filtered = predicates.iter().any(|test| matches!(test.kind(),
-                physical_plan::PhysicalExprKind::IsNotNull(value) if value.input_slot() == Some(lhs)));
+                physical_expr::PhysicalExprKind::IsNotNull(value) if value.input_slot() == Some(lhs)));
             (&**input, filtered)
         }
         other => (other, false),
@@ -235,7 +235,7 @@ pub(super) fn restrict_preserved<C: PlanCatalog>(
     logical: &crate::SubqueryTest,
 ) -> Result<Node<C::Table, C::Index>, C::Error> {
     use physical_plan::{JoinCondition, SubqueryTest};
-    use physical_plan::{PhysicalExpr, PhysicalExprKind as Kind};
+    use physical_expr::{PhysicalExpr, PhysicalExprKind as Kind};
     let [first, _] = slots else { return Ok(root) };
     let Node::SubqueryFilter {
         outer,
@@ -282,7 +282,7 @@ pub(super) fn restrict_preserved<C: PlanCatalog>(
     };
     let equality = PhysicalExpr::try_new(
         Kind::NativeCompare(
-            physical_plan::expression::Comparison::Eq,
+            sql_types::postgres::Comparison::Eq,
             None,
             PhysicalExpr::input(*left, lhs),
             PhysicalExpr::input(InputSlot(first.len() + right.0), rhs),
@@ -313,7 +313,7 @@ pub(super) fn restrict_preserved<C: PlanCatalog>(
             on_probes: vec![],
             lateral: false,
             parent_width: 0,
-            predicates: physical_plan::ExpressionGroup::predicates(vec![equality]),
+            predicates: physical_expr::ExpressionGroup::predicates(vec![equality]),
             output: JoinOutput::Anti,
             left_nulls: None,
         },
@@ -392,7 +392,7 @@ pub(super) fn repeated_key<T, I>(
     hash: bool,
 ) -> Result<Option<physical_plan::JoinCondition<T, I>>, Unsupported> {
     use physical_plan::SubqueryTest;
-    use physical_plan::{PhysicalExpr, PhysicalExprKind as Kind};
+    use physical_expr::{PhysicalExpr, PhysicalExprKind as Kind};
     let SubqueryTest::Quantified {
         comparison,
         any: true,
@@ -414,7 +414,7 @@ pub(super) fn repeated_key<T, I>(
     let [join, _] = terms.as_slice() else {
         return Ok(None);
     };
-    let key = |slot: physical_plan::InputSlot| {
+    let key = |slot: physical_expr::InputSlot| {
         let ty = plan
             .output
             .column(slot.0)
@@ -431,7 +431,7 @@ pub(super) fn repeated_key<T, I>(
     let input = Box::new(std::mem::replace(&mut plan.root, Node::OneRow));
     plan.root = Node::Filter {
         input,
-        predicates: physical_plan::ExpressionGroup::predicates(vec![equality]),
+        predicates: physical_expr::ExpressionGroup::predicates(vec![equality]),
     };
     if hash {
         *test = SubqueryTest::Quantified {
@@ -449,7 +449,7 @@ pub(super) fn repeated_key<T, I>(
         on_probes: Vec::new(),
         lateral: false,
         parent_width: 0,
-        predicates: physical_plan::ExpressionGroup::predicates(vec![join.clone()]),
+        predicates: physical_expr::ExpressionGroup::predicates(vec![join.clone()]),
         output: JoinOutput::Semi,
         left_nulls: None,
     }))

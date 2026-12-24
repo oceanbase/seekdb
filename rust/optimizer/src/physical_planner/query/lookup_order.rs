@@ -22,7 +22,7 @@ use physical_plan::{
     PhysicalPlan, Projection, ProjectionItem, ScanAccess,
 };
 use query::{ColumnRef, Expr, JoinKind, Predicate, RelationIndex};
-use physical_plan::InputSlot;
+use physical_expr::InputSlot;
 use sql_types::{ColumnDesc, RowLayout};
 
 pub(super) struct Request {

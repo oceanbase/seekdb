@@ -14,7 +14,7 @@
 
 //! Generated columns of a recursive UNION. Keys refer to the user columns
 //! of the new row. Parent state is carried separately through the step.
-use crate::expression::{record, Error};
+use crate::{record, Error};
 use sql_types::{postgres::{decode_text_array, encode_text_array}, Oid, SqlType};
 use values::ScalarValue;
 
@@ -48,10 +48,10 @@ impl TraversalKey {
     fn append(&self, row: &[ScalarValue], prior: Option<&ScalarValue>) -> Result<(ScalarValue, bool), Error> {
         let mut path = match prior {
             None => Vec::new(),
-            Some(value) => decode_text_array(&crate::expression::type_output(value, Oid::RECORD_ARRAY)?)
+            Some(value) => decode_text_array(&crate::type_output(value, Oid::RECORD_ARRAY)?)
                 .ok_or(Error::InvalidText)?,
         };
-        let entry = crate::expression::type_output(&self.entry(row, None)?, Oid::RECORD)?;
+        let entry = crate::type_output(&self.entry(row, None)?, Oid::RECORD)?;
         let mut repeated = false;
         for item in &path {
             if record::field_order(item.as_bytes(), entry.as_bytes(), self.fields.iter())?.is_eq() {

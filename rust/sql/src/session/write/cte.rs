@@ -327,7 +327,7 @@ pub(in crate::session) trait Visitor {
         -> error::Result<()> { Ok(()) }
 
     fn complete(&mut self, _owner: Definition<'_>, _distinct: bool,
-        _traversal: &executor::expression::traversal::Traversal, _result: &CommonRows)
+        _traversal: &physical_expr::traversal::Traversal, _result: &CommonRows)
         -> error::Result<()> { Ok(()) }
 }
 

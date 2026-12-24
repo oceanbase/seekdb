@@ -54,7 +54,7 @@ impl<'a> std::ops::Deref for Access<'a> {
     }
 }
 use crate::{rows::BindingId, session::ReadPlan};
-use executor::plan::{
+use physical_plan::{
     AggregateExpr, GatherMode, Inner, InnerReuse, JoinMethod, JoinOutput, Operator as PhysicalOperator,
     PrimaryKeySelection, PrimaryScan, ScanAccess,
 };
@@ -65,7 +65,7 @@ type Node = PhysicalOperator<BindingId, catalog::Oid>;
 
 pub(super) fn assignment(
     base: &super::Access<'_>,
-    expr: &executor::plan::PhysicalExpr,
+    expr: &physical_expr::PhysicalExpr,
     values: &[values::ScalarValue],
 ) -> Option<String> {
     let access = Access {
@@ -77,10 +77,10 @@ pub(super) fn assignment(
 
 fn assignment_term(
     access: &Access<'_>,
-    expr: &executor::plan::PhysicalExpr,
+    expr: &physical_expr::PhysicalExpr,
     slots: &Slots,
 ) -> Option<String> {
-    use executor::plan::PhysicalExprKind::*;
+    use physical_expr::PhysicalExprKind::*;
     // Storage assignment enforces the destination type. Display the
     // physical value expression including its own SQL conversions.
     let value = match expr.kind() {
@@ -149,16 +149,16 @@ impl Operator {
 // Whole-query pruning removes even the projection. Bind its output to
 // the exact gate so nested empty inputs cannot inherit the root's targets.
 struct Rejected {
-    gate: std::sync::Weak<executor::plan::PhysicalExpr>,
+    gate: std::sync::Weak<physical_expr::PhysicalExpr>,
     ranges: Vec<String>,
     slots: Slots,
 }
 
 struct Eliminated {
-    gate: std::sync::Weak<executor::plan::PhysicalExpr>,
+    gate: std::sync::Weak<physical_expr::PhysicalExpr>,
     names: Vec<String>,
     slots: Slots,
-    lateral: Option<executor::plan::Projection>,
+    lateral: Option<physical_plan::Projection>,
 }
 
 pub(in crate::session) struct Origins {
@@ -197,8 +197,8 @@ struct Derived {
     alias: String,
     columns: Vec<Option<String>>,
     merged: bool,
-    retained_output: Option<executor::expression::RowLayout>,
-    marker: Option<std::sync::Weak<executor::plan::PhysicalExpr>>,
+    retained_output: Option<sql_types::RowLayout>,
+    marker: Option<std::sync::Weak<physical_expr::PhysicalExpr>>,
     input: Option<(Anchor, Vec<std::mem::Discriminant<Node>>)>,
 }
 
@@ -206,7 +206,7 @@ struct Derived {
 // the move into the enclosing plan even when the inputs are constants.
 enum Anchor {
     Scan(BindingId),
-    Set(std::sync::Weak<executor::expression::RowLayout>),
+    Set(std::sync::Weak<sql_types::RowLayout>),
 }
 
 impl Anchor {
@@ -271,8 +271,8 @@ impl Derived {
         })
     }
 
-    fn marker(node: &Node) -> Option<&std::sync::Arc<executor::plan::PhysicalExpr>> {
-        use executor::plan::{Projection, ProjectionItem};
+    fn marker(node: &Node) -> Option<&std::sync::Arc<physical_expr::PhysicalExpr>> {
+        use physical_plan::{Projection, ProjectionItem};
         // A projection that only forwards lazy slots owns no expression.
         // Use the probe's computed target to identify its inline boundary.
         let node = if let Some(plan) = node.scalar_application() {
@@ -349,7 +349,7 @@ impl Derived {
         }
         // A forwarding subquery with no scoped keys needs no display node.
         let hidden = matches!(root, PhysicalOperator::Projection {
-            expressions: executor::plan::Projection::Prefix(width), input
+            expressions: physical_plan::Projection::Prefix(width), input
         } if matches!(input.as_ref(), PhysicalOperator::Sort { input_layout, .. } if input_layout.len() > *width));
         (referenced || hidden || self.retained_output.is_some()).then_some(root)
     }
@@ -444,7 +444,7 @@ impl crate::select::PlanOrigins<BindingId, catalog::Oid> for Origins {
 
     fn work_table(
         &mut self,
-        key: &std::sync::Arc<executor::plan::PhysicalExpr>,
+        key: &std::sync::Arc<physical_expr::PhysicalExpr>,
         work: &optimizer::WorkTable<'_>,
         columns: &[query::TargetEntry<'_>],
     ) {
@@ -455,7 +455,7 @@ impl crate::select::PlanOrigins<BindingId, catalog::Oid> for Origins {
 
     fn function(
         &mut self,
-        function: &std::sync::Arc<executor::plan::PhysicalExpr>,
+        function: &std::sync::Arc<physical_expr::PhysicalExpr>,
         argument: &query::Expr,
         alias: &[u8],
         columns: &[Vec<u8>],
@@ -467,8 +467,8 @@ impl crate::select::PlanOrigins<BindingId, catalog::Oid> for Origins {
 
     fn rebind_function(
         &mut self,
-        old: &std::sync::Arc<executor::plan::PhysicalExpr>,
-        new: &std::sync::Arc<executor::plan::PhysicalExpr>,
+        old: &std::sync::Arc<physical_expr::PhysicalExpr>,
+        new: &std::sync::Arc<physical_expr::PhysicalExpr>,
     ) {
         if let Some(origin) = self
             .functions
@@ -481,7 +481,7 @@ impl crate::select::PlanOrigins<BindingId, catalog::Oid> for Origins {
 
     fn rejected(
         &mut self,
-        gate: &std::sync::Arc<executor::plan::PhysicalExpr>,
+        gate: &std::sync::Arc<physical_expr::PhysicalExpr>,
         query: &query::Query<'_>,
         resolver: catalog::Resolver<'_, '_>,
     ) {
@@ -529,9 +529,9 @@ impl crate::select::PlanOrigins<BindingId, catalog::Oid> for Origins {
 
     fn empty_join(
         &mut self,
-        gate: &std::sync::Arc<executor::plan::PhysicalExpr>,
+        gate: &std::sync::Arc<physical_expr::PhysicalExpr>,
         input: &Node,
-        lateral: Option<&executor::plan::Projection>,
+        lateral: Option<&physical_plan::Projection>,
     ) {
         if let Some((names, slots)) = self.join_inputs(input) {
             if names.len() < 2 && lateral.is_none() {
@@ -1250,11 +1250,11 @@ enum OutputTypes<'a> {
     Row(&'a [sql_types::SqlType]),
     Columns(&'a [crate::SelectColumn]),
     Projection {
-        items: &'a [executor::plan::ProjectionItem],
+        items: &'a [physical_plan::ProjectionItem],
         prefix: usize,
         output: Option<&'a sql_types::RowLayout>,
     },
-    JoinOuter(&'a executor::plan::JoinCondition<BindingId, catalog::Oid>),
+    JoinOuter(&'a physical_plan::JoinCondition<BindingId, catalog::Oid>),
 }
 
 impl OutputTypes<'_> {
@@ -1276,7 +1276,7 @@ impl OutputTypes<'_> {
                 prefix,
                 output,
             } => {
-                use executor::plan::ProjectionItem;
+                use physical_plan::ProjectionItem;
                 for (i, item) in items.iter().enumerate() {
                     match item {
                         ProjectionItem::Compute { expr, .. } => {
@@ -1351,7 +1351,7 @@ impl<'a> Task<'a> {
     // Forwarding cursors leave the surviving slot ordinals unchanged.
     // Stop at the first real consumer, before projections remap them.
     fn consumer(todo: &[Self], columns: &'a [crate::SelectColumn]) -> Option<OutputTypes<'a>> {
-        use executor::plan::Projection as Project;
+        use physical_plan::Projection as Project;
         use PhysicalOperator::*;
         let mut prefix = 0;
         for (i, task) in todo.iter().enumerate().rev() {
@@ -1391,7 +1391,7 @@ impl<'a> Task<'a> {
         (prefix == 0).then_some(OutputTypes::Columns(columns))
     }
 
-    fn input_layout(&self) -> Option<&'a std::sync::Arc<executor::expression::RowLayout>> {
+    fn input_layout(&self) -> Option<&'a std::sync::Arc<sql_types::RowLayout>> {
         use PhysicalOperator::*;
         match self {
             Self::Finish(
@@ -1434,7 +1434,7 @@ fn append_members(node: &Node) -> Option<&[Node]> {
 }
 
 fn untag(member: &Node) -> Option<(&Node, bool)> {
-    use executor::plan::{Projection, ProjectionItem};
+    use physical_plan::{Projection, ProjectionItem};
     let Node::Projection {
         input,
         expressions: Projection::Expressions { items, .. },
@@ -1455,16 +1455,16 @@ fn untag(member: &Node) -> Option<(&Node, bool)> {
     Some((
         input,
         match flag.truth().ok()? {
-            executor::expression::Truth::True => true,
-            executor::expression::Truth::False => false,
-            executor::expression::Truth::Unknown => return None,
+            values::Truth::True => true,
+            values::Truth::False => false,
+            values::Truth::Unknown => return None,
         },
     ))
 }
 
 fn sort_keys(
-    keys: &[executor::plan::SortKey],
-    input_layout: &executor::expression::RowLayout,
+    keys: &[physical_plan::SortKey],
+    input_layout: &sql_types::RowLayout,
     slots: &Slots,
 ) -> Option<Vec<String>> {
     if input_layout.len() != slots.len() {
@@ -1481,7 +1481,7 @@ fn sort_keys(
         .collect()
 }
 
-fn sort_key(k: &executor::plan::SortKey, mut label: String) -> Option<String> {
+fn sort_key(k: &physical_plan::SortKey, mut label: String) -> Option<String> {
     if k.comparison != sql_types::query::SortComparison::Default {
         return None;
     }
@@ -2368,7 +2368,7 @@ impl<'a> Description<'a> {
         source: Source<'a>,
         mut parallel: bool,
         outer: Option<&Slots>,
-        tests: &[std::sync::Arc<executor::plan::PhysicalExpr>],
+        tests: &[std::sync::Arc<physical_expr::PhysicalExpr>],
     ) -> Option<Input> {
         let relation = origins.relation(id)?;
         if let Some(slot) = id.common_slot() {
@@ -2777,7 +2777,7 @@ impl<'a> Description<'a> {
                 MergeAppend { .. },
                 Some(scope),
                 Projection {
-                    expressions: executor::plan::Projection::Prefix(n),
+                    expressions: physical_plan::Projection::Prefix(n),
                     ..
                 },
             ) = (node, origins.single().filter(|d| d.merged), child)
@@ -2878,7 +2878,7 @@ impl<'a> Description<'a> {
         origins: &'a Origins,
         outer: Option<&Slots>,
         columns: Option<&[crate::SelectColumn]>,
-        consumer_layout: Option<&std::sync::Arc<executor::expression::RowLayout>>,
+        consumer_layout: Option<&std::sync::Arc<sql_types::RowLayout>>,
     ) -> Option<Input> {
         use PhysicalOperator::*;
         let verbose = self.verbose;
@@ -2923,7 +2923,7 @@ impl<'a> Description<'a> {
                 // Sampling is a separate cursor. At zero percent it never
                 // opens the underlying scan, even for a nonempty table.
                 let empty = Slots::new();
-                let parameter = |expr: &executor::plan::PhysicalExpr| {
+                let parameter = |expr: &physical_expr::PhysicalExpr| {
                     expressions::term(access, expr, outer.unwrap_or(&empty), outer, 0)
                 };
                 let op = Operator::Sample {
@@ -3067,8 +3067,8 @@ impl<'a> Description<'a> {
                             }
                             return Some(input);
                         }
-                        if let executor::plan::PhysicalExprKind::Constant(v) = test.kind() {
-                            if v.truth().ok()? != executor::expression::Truth::True {
+                        if let physical_expr::PhysicalExprKind::Constant(v) = test.kind() {
+                            if v.truth().ok()? != values::Truth::True {
                                 step.op = Operator::Gate("false".into());
                                 return Some(input);
                             }
@@ -3078,7 +3078,7 @@ impl<'a> Description<'a> {
                     return Some(input);
                 }
                 if let (Join { .. }, [test]) = (child.as_ref(), predicates.as_slice()) {
-                    if executor::expression::startup_test(test) {
+                    if physical_expr::startup_test(test) {
                         let condition =
                             expressions::predicates(access, predicates, &input.slots, outer)?
                                 .pop()?;
@@ -3101,8 +3101,8 @@ impl<'a> Description<'a> {
                     [test],
                 ) = (&step.op, predicates.as_slice())
                 {
-                    if let executor::plan::PhysicalExprKind::Constant(value) = test.kind() {
-                        if value.truth().ok()? != executor::expression::Truth::True {
+                    if let physical_expr::PhysicalExprKind::Constant(value) = test.kind() {
+                        if value.truth().ok()? != values::Truth::True {
                             step.op = Operator::EmptyScan(alias.clone());
                         }
                     }
@@ -3276,7 +3276,7 @@ impl<'a> Description<'a> {
                 marks,
                 policy,
             } => {
-                use executor::plan::LockPolicy::*;
+                use physical_plan::LockPolicy::*;
                 let mode = match policy {
                     KeyShare | KeyShareNoWait | KeyShareSkipLocked => "Key Share",
                     Share | ShareNoWait | ShareSkipLocked => "Share",
@@ -3342,8 +3342,8 @@ impl<'a> Description<'a> {
                 input_layout,
                 ..
             } => {
-                let slot = |i: executor::plan::InputSlot| input.slots.get(i.0)?.as_ref();
-                let labels = |keys: &[executor::plan::SortKey]| {
+                let slot = |i: physical_expr::InputSlot| input.slots.get(i.0)?.as_ref();
+                let labels = |keys: &[physical_plan::SortKey]| {
                     keys.iter()
                         .map(|key| slot(key.slot)?.key(&input_layout.column(key.slot.0)?.sql_type))
                         .collect::<Option<Vec<_>>>()
@@ -3353,7 +3353,7 @@ impl<'a> Description<'a> {
                 } else {
                     labels(keys)?
                 };
-                let hash_sets = executor::plan::hash_group_keys(sets, input_layout, expressions);
+                let hash_sets = physical_plan::hash_group_keys(sets, input_layout, expressions);
                 let mut grouping = Vec::new();
                 if sets.len() > 1 || (!sets.is_empty() && !hash_sets) {
                     for set in sets {

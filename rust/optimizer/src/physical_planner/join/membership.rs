@@ -19,7 +19,7 @@ use physical_plan::{
     Operator, PhysicalPlan, PrimaryKeySelection, PrimaryScan, Projection, ProjectionItem,
     ScanAccess, SortKey, SubqueryTest, TupleSearch,
 };
-use physical_plan::InputSlot;
+use physical_expr::InputSlot;
 use sql_types::{ColumnDesc, Oid, RowLayout};
 use std::mem;
 type Node<T> = Operator<T, Oid>;
@@ -63,7 +63,7 @@ impl Path {
             index: self.index,
             key: IndexSearch::Tuple(TupleSearch {
                 heap: None,
-                comparison: physical_plan::expression::Comparison::Eq,
+                comparison: sql_types::postgres::Comparison::Eq,
                 bound: Vec::new(),
                 bitmap: false,
             }),
@@ -186,7 +186,7 @@ pub fn plan<T: Copy>(
         on_probes: Vec::new(),
         lateral: false,
         parent_width: 0,
-        predicates: physical_plan::ExpressionGroup::predicates(vec![comparison.clone()]),
+        predicates: physical_expr::ExpressionGroup::predicates(vec![comparison.clone()]),
         output: JoinOutput::Semi,
         left_nulls: None,
     };

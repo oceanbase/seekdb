@@ -16,8 +16,8 @@
 //! output normalizes only at finalization, after any uniqueness checks.
 use super::GroupError;
 use crate::operator::memory::Reservation;
-use crate::plan::AggregateExpr;
-use crate::expression::{Error, EvalContext};
+use physical_plan::AggregateExpr;
+use physical_expr::{Error, EvalContext};
 use sql_error::{Diagnostic, SqlState};
 use sql_types::{postgres::routines::SessionFunction, Oid, RowLayout};
 use std::collections::HashSet;
@@ -101,6 +101,6 @@ impl Accumulator {
     pub(super) fn finish(&self, expr: &AggregateExpr) -> Result<ScalarValue, Error> {
         let AggregateExpr::JsonAgg { kind, .. } = expr else { return Err(Error::InvalidProgram) };
         let out = if kind.object { format!("{{ {} }}", self.body) } else { format!("[{}]", self.body) };
-        crate::expression::postgres_input(out, if kind.binary { Oid::JSONB } else { Oid::JSON }, -1)
+        physical_expr::postgres_input(out, if kind.binary { Oid::JSONB } else { Oid::JSON }, -1)
     }
 }

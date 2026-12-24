@@ -18,7 +18,7 @@ use std::sync::Arc;
 
 use physical_plan::Projection;
 use charset::TextCollation;
-use physical_plan::expression::{Error, InputSlot, PhysicalExpr, PhysicalExprKind};
+use physical_expr::{Error, InputSlot, PhysicalExpr, PhysicalExprKind};
 use sql_types::{ColumnDesc, SqlType};
 use values::ScalarValueView;
 
@@ -247,7 +247,7 @@ pub(crate) fn share_projection(expressions: Vec<Arc<PhysicalExpr>>, columns: &[C
 
 #[test]
 fn sharing_literals_preserves_fixed_and_varying_character_comparisons() {
-    physical_plan::expression::with_test_context(|context| {
+    physical_expr::with_test_context(|context| {
         use physical_plan::ProjectionItem;
         use sql_types::{Oid, ColumnDesc};
         use values::{ScalarValue, Truth};

@@ -20,7 +20,7 @@ use physical_plan::{
     PhysicalPlan, PrimaryKeySelection, PrimaryScan, Projection, ProjectionItem, ScanAccess,
 };
 use query::{ColumnIdentity, ColumnRef, Expr, JoinKind, Predicate, SetBranchExecution};
-use physical_plan::InputSlot;
+use physical_expr::InputSlot;
 use sql_types::{query::SetOperator, ColumnDesc, RowLayout};
 
 pub(super) struct Request {
@@ -232,14 +232,14 @@ pub(super) fn reverse<T, I>(
     source: Inner<T, I>,
     output: Vec<ColumnDesc>,
     outer_width: usize,
-    predicates: Vec<std::sync::Arc<physical_plan::PhysicalExpr>>,
+    predicates: Vec<std::sync::Arc<physical_expr::PhysicalExpr>>,
 ) -> Node<T, I> {
     let width = outer_width + output.len();
     let mut outer = super::outer_node(source);
     if !predicates.is_empty() {
         outer = Node::Filter {
             input: Box::new(outer),
-            predicates: physical_plan::ExpressionGroup::predicates(predicates),
+            predicates: physical_expr::ExpressionGroup::predicates(predicates),
         };
     }
     let join = Node::Join {

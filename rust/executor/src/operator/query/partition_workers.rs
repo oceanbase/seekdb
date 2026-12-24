@@ -15,7 +15,7 @@
 //! Run partition branches on worker-local readers of the statement snapshot.
 //! Bounded channels let the leader stop before draining all worker results.
 use super::*;
-use crate::plan::{BoundSortKey, SortKey};
+use physical_plan::{BoundSortKey, SortKey};
 use std::sync::mpsc::{sync_channel, Receiver};
 type Batch = Vec<Vec<ScalarValue>>;
 type Stream<E> = Receiver<Result<Option<Batch>, E>>;
@@ -55,7 +55,7 @@ pub(super) fn gather<R: StatementReader>(
                     let mut memory =
                         MemoryBudget::new(control.memory_budget_bytes(), control.spill_limit());
                     memory.sort_target = control.sort_target;
-                    let result = crate::expression::with_standalone_context(|eval| {
+                    let result = physical_expr::with_standalone_context(|eval| {
                         let execution = control.execution();
                         let eval = eval.with_control(&execution);
                         let slots = crate::operator::projection::scan_slots(input);

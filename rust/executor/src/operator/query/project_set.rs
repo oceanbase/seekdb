@@ -12,11 +12,11 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use crate::expression::{Error, EvalContext, PhysicalExpr};
+use physical_expr::{Error, EvalContext, PhysicalExpr};
 use std::sync::Arc;
 use values::ScalarValue;
 
-use crate::expression::SetRows;
+use physical_expr::SetRows;
 
 /// Each input row owns one cursor per set-valued target. A short set supplies
 /// NULL until the longest one ends. An empty group produces no output rows.
@@ -47,7 +47,7 @@ impl Expansion {
                 let ty = expr.result_type().base_type();
                 // Stored routines without a scan descriptor already return
                 // one record value per row, including a typed NULL record.
-                let packed = matches!(expr.kind(), crate::plan::PhysicalExprKind::SessionCall {
+                let packed = matches!(expr.kind(), physical_expr::PhysicalExprKind::SessionCall {
                     function: sql_types::postgres::routines::SessionFunction::Stored(_), fields, ..
                 } if fields.is_empty());
                 let fields = if packed {
@@ -75,7 +75,7 @@ impl Expansion {
             if let Some(mut item) = rows.next().transpose()? {
                 row[*slot] = if let Some(fields) = fields {
                     if fields.len() != item.len() { return Err(Error::InvalidRow); }
-                    crate::expression::record::construct(item, fields)?
+                    physical_expr::record::construct(item, fields)?
                 } else {
                     if item.len() != 1 { return Err(Error::InvalidRow); }
                     item.pop().unwrap()

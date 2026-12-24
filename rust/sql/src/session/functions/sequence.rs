@@ -24,7 +24,7 @@ impl Calls<'_> {
         if function == SessionFunction::SequenceParameters {
             return Ok(self.access.resolver()?.sequence_parameters(oid, role)?);
         }
-        let tx = self.access.owner.ok_or(executor::expression::Error::MissingInput)?;
+        let tx = self.access.owner.ok_or(physical_expr::Error::MissingInput)?;
         let edit = self.access.instance.engine().catalog_transaction(tx);
         Ok(self.access.instance.catalog()?.sequence_data(&edit, oid, role, self.access.path)?)
     }
@@ -37,7 +37,7 @@ impl Calls<'_> {
         use SessionFunction::*;
         match (function, arguments) {
             (SequenceLastValue, [id]) => {
-                let tx = self.access.owner.ok_or(executor::expression::Error::MissingInput)?;
+                let tx = self.access.owner.ok_or(physical_expr::Error::MissingInput)?;
                 let edit = self.access.instance.engine().catalog_transaction(tx);
                 let role = Oid(self.session.execution_settings().current_role());
                 let value =
@@ -48,7 +48,7 @@ impl Calls<'_> {
             }
             (SetValue, [id, value, flags @ ..]) => {
                 let oid = oid_arg(id)?;
-                let tx = self.access.owner.ok_or(executor::expression::Error::MissingInput)?;
+                let tx = self.access.owner.ok_or(physical_expr::Error::MissingInput)?;
                 let edit = self.access.instance.engine().catalog_transaction(tx);
                 let sequence = self.access.instance.catalog()?.sequence(
                     &edit,
@@ -68,11 +68,11 @@ impl Calls<'_> {
                 }
                 let value = value
                     .as_i64()
-                    .map_err(executor::expression::Error::from)?
+                    .map_err(physical_expr::Error::from)?
                     .ok_or_else(sql_error::invalid_row)?;
                 let called = match flags {
                     [] => true,
-                    [flag] => flag.as_i64().map_err(executor::expression::Error::from)? == Some(1),
+                    [flag] => flag.as_i64().map_err(physical_expr::Error::from)? == Some(1),
                     _ => return Err(sql_error::invalid_row()),
                 };
                 self.session
@@ -83,7 +83,7 @@ impl Calls<'_> {
             }
             (CurrentValue, [id]) => {
                 let oid = oid_arg(id)?;
-                let tx = self.access.owner.ok_or(executor::expression::Error::MissingInput)?;
+                let tx = self.access.owner.ok_or(physical_expr::Error::MissingInput)?;
                 let sequence = self.access.instance.catalog()?.sequence(
                     &self.access.instance.engine().catalog_transaction(tx),
                     oid,
@@ -110,7 +110,7 @@ impl Calls<'_> {
                 let cache = self.session.sequences.borrow();
                 if let Some(oid) = cache.last() {
                     if self.access.resolver()?.relation_label(oid)?.is_some() {
-                        let tx = self.access.owner.ok_or(executor::expression::Error::MissingInput)?;
+                        let tx = self.access.owner.ok_or(physical_expr::Error::MissingInput)?;
                         self.access.instance.catalog()?.sequence(
                             &self.access.instance.engine().catalog_transaction(tx),
                             oid,

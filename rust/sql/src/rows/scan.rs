@@ -15,7 +15,7 @@
 use super::{Access, BindingId, ScanSource, VirtualSource};
 use catalog::{Oid, Relation};
 use engine::TabletRead;
-use executor::plan::{AnnSearch, FulltextSearch};
+use physical_plan::{AnnSearch, FulltextSearch};
 use executor::{
     AnnReader, CandidateLookup, Cursor, FulltextReader, FulltextSource, IndexReader,
     PartitionReader, PartitionedReader, ReadTypes, ScanBounds, ScanReader,
@@ -342,10 +342,10 @@ impl storage_row::RowRead for Resumable {
     }
 }
 fn clustered_tuple<T>(
-    codec: &row_store::RowCodec, key: &executor::plan::TupleSearch,
+    codec: &row_store::RowCodec, key: &physical_plan::TupleSearch,
     open: impl FnOnce(engine::ScanRange<'_>) -> error::Result<T>,
 ) -> error::Result<Option<T>> {
-    use executor::expression::Comparison;
+    use sql_types::postgres::Comparison;
     let prefix = (!key.bound.is_empty()).then(|| codec.encode_primary(&key.bound)).transpose()?;
     let after = prefix.as_ref().and_then(|bytes| row_store::prefix_end(bytes.to_vec()));
     let (lower, upper) = match key.comparison {
@@ -359,15 +359,15 @@ fn clustered_tuple<T>(
         }
         _ => return Err(sql_error::invalid_row()),
     };
-    let reverse = matches!(key.heap, Some(executor::plan::HeapFetch::CoveredBackward));
+    let reverse = matches!(key.heap, Some(physical_plan::HeapFetch::CoveredBackward));
     open(engine::ScanRange { lower, upper, reverse, limit: usize::MAX }).map(Some)
 }
 
 fn clustered_range<T>(
-    codec: &row_store::RowCodec, key: &executor::plan::IndexSearch,
+    codec: &row_store::RowCodec, key: &physical_plan::IndexSearch,
     open: impl FnOnce(engine::ScanRange<'_>) -> error::Result<T>,
 ) -> error::Result<T> {
-    use executor::plan::IndexSearch;
+    use physical_plan::IndexSearch;
     let (lower, upper) = match key {
         IndexSearch::Point(value) => {
             let values = std::slice::from_ref(value);
@@ -417,7 +417,7 @@ fn resume_leaf(
             let row = ScanRow {
                 data, origin: extended.as_ref().map(|l| (l, leaf.oid(), writer, None)),
             };
-            Ok(Some(row.into_row_values(extended.as_ref().unwrap_or(parent)).map_err(executor::expression::Error::from)?))
+            Ok(Some(row.into_row_values(extended.as_ref().unwrap_or(parent)).map_err(physical_expr::Error::from)?))
         };
         next().transpose()
     })))
@@ -426,11 +426,11 @@ fn resume_leaf(
 impl executor::ResumableReader for Access<'_> {
     fn resume_index(
         &self, memory: &executor::MemoryBudget, base: &BaseRead, probe: &Probe,
-        key: &executor::plan::IndexSearch, check: &mut dyn FnMut() -> error::Result<()>,
+        key: &physical_plan::IndexSearch, check: &mut dyn FnMut() -> error::Result<()>,
     ) -> error::Result<executor::OwnedScan<error::Error>> {
-        use executor::plan::IndexSearch;
+        use physical_plan::IndexSearch;
         if let (Probe::Clustered, BaseRead::Stored { table, reads, extended }) = (probe, base) {
-            use executor::plan::HeapFetch;
+            use physical_plan::HeapFetch;
             let leaf = index_leaf(table, reads)?;
             let (index, read) = &reads[0];
             let open = |range: engine::ScanRange<'_>| {
@@ -458,7 +458,7 @@ impl executor::ResumableReader for Access<'_> {
         if let Some(mut cursor) = self.clustered_scan(base, probe, key)? {
             return memory.retain_scan(std::iter::from_fn(move || {
                 check().and_then(|()| cursor.advance()?.map(|row|
-                    row.into_row_values(layout).map_err(|e| executor::expression::Error::from(e).into())
+                    row.into_row_values(layout).map_err(|e| physical_expr::Error::from(e).into())
                 ).transpose()).transpose()
             }));
         }
@@ -467,7 +467,7 @@ impl executor::ResumableReader for Access<'_> {
             let next = || -> error::Result<Option<Vec<ScalarValue>>> {
                 check()?;
                 let mut cursor = self.scan(base, ScanBounds::Encoded(key?.as_ref()))?;
-                let row = cursor.advance()?.map(|row| row.into_row_values(layout).map_err(executor::expression::Error::from)).transpose()?;
+                let row = cursor.advance()?.map(|row| row.into_row_values(layout).map_err(physical_expr::Error::from)).transpose()?;
                 Ok(row)
             };
             next().transpose()
@@ -484,7 +484,7 @@ impl executor::ResumableReader for Access<'_> {
             let mut cursor = self.scan(&base, bounds)?;
             return memory.retain_scan(std::iter::from_fn(|| {
                 cursor.advance().and_then(|row| row.map(|r|
-                    r.into_row_values(layout).map_err(|e| executor::expression::Error::from(e).into())
+                    r.into_row_values(layout).map_err(|e| physical_expr::Error::from(e).into())
                 ).transpose()).transpose()
             }));
         }
@@ -631,7 +631,7 @@ pub(crate) fn command_word(
     commands: Option<&std::cell::RefCell<super::commands::HeapCommands>>,
     table: &Relation, row: &[ScalarValue],
 ) -> error::Result<u32> {
-    let key = row[table.codec().primary_slot()].as_i64().map_err(executor::expression::Error::from)?
+    let key = row[table.codec().primary_slot()].as_i64().map_err(physical_expr::Error::from)?
         .ok_or_else(sql_error::invalid_row)?;
     Ok(commands.ok_or_else(sql_error::unsupported)?.borrow().raw(table.leaf()?.base.tablet, key))
 }
@@ -723,8 +723,8 @@ impl ScanReader for Access<'_> {
         Ok(())
     }
 
-    fn lock_row(&self, table: &BindingId, keys: &[ScalarValue], policy: executor::plan::LockPolicy) -> error::Result<bool> {
-        use executor::plan::LockPolicy;
+    fn lock_row(&self, table: &BindingId, keys: &[ScalarValue], policy: physical_plan::LockPolicy) -> error::Result<bool> {
+        use physical_plan::LockPolicy;
         let tx = self.owner.ok_or_else(sql_error::unsupported)?;
         let statement = self.statement.ok_or_else(sql_error::unsupported)?;
         let binding = self.binding(table)?;
@@ -837,7 +837,7 @@ impl<'tx> IndexReader for Access<'tx> {
         Ok(Probe::Secondary(read, target.encoding, *id, target.key_format(0)))
     }
 
-    fn index_endpoint(&self, base: &BaseRead, probe: &Probe, bounds: &executor::plan::IndexEndpoint)
+    fn index_endpoint(&self, base: &BaseRead, probe: &Probe, bounds: &physical_plan::IndexEndpoint)
         -> error::Result<Option<i64>> {
         if matches!(probe, Probe::Clustered) {
             if bounds.lower > bounds.upper { return Ok(None); }
@@ -857,7 +857,7 @@ impl<'tx> IndexReader for Access<'tx> {
                 reverse: bounds.reverse, limit: 1,
             })?;
             let Some(row) = rows.advance()? else { return Ok(None) };
-            return Ok(row.values()[slot].as_i64().map_err(executor::expression::Error::from)?);
+            return Ok(row.values()[slot].as_i64().map_err(physical_expr::Error::from)?);
         }
         let Probe::Secondary(index, encoding, ..) = probe else { return Err(sql_error::invalid_row()) };
         Ok(row_store::signed_endpoint(index, *encoding, &bounds.prefix,
@@ -867,12 +867,12 @@ impl<'tx> IndexReader for Access<'tx> {
     }
 
     fn tuple_rows<'a>(
-        &'a self, base: &'a BaseRead, searches: &[(&'a Probe, &executor::plan::TupleSearch)],
+        &'a self, base: &'a BaseRead, searches: &[(&'a Probe, &physical_plan::TupleSearch)],
         bitmap_rows: Option<&mut Option<u64>>,
         mut inputs: Option<&mut [executor::ProbeStats]>,
         check: &'a mut dyn FnMut() -> error::Result<()>,
     ) -> error::Result<Box<dyn Iterator<Item = error::Result<Vec<ScalarValue>>> + 'a>> {
-        use executor::expression::Comparison;
+        use sql_types::postgres::Comparison;
         let BaseRead::Stored { table, reads, extended } = base else { return Err(sql_error::invalid_row()) };
         let leaf = index_leaf(table, reads)?;
         let &(probe, key) = searches.first().ok_or_else(sql_error::invalid_row)?;
@@ -883,8 +883,8 @@ impl<'tx> IndexReader for Access<'tx> {
         let need_xid = need_cid || extended.as_ref().is_some_and(|layout| {
             layout.column(layout.len() - 1).is_some_and(|c| c.sql_type.oid() == sql_types::Oid::XID)
         });
-        let key_only = matches!(key.heap, Some(executor::plan::HeapFetch::Member { covered: true, .. }
-            | executor::plan::HeapFetch::CoveredPrefix | executor::plan::HeapFetch::CoveredBackward));
+        let key_only = matches!(key.heap, Some(physical_plan::HeapFetch::Member { covered: true, .. }
+            | physical_plan::HeapFetch::CoveredPrefix | physical_plan::HeapFetch::CoveredBackward));
         let finish = move |mut values: Vec<ScalarValue>, writer: Option<u32>| -> error::Result<_> {
             // A covering probe requests no system columns. Keep BindOuter's
             // slot offsets without looking up a heap writer for unused slots.
@@ -904,7 +904,7 @@ impl<'tx> IndexReader for Access<'tx> {
             }
             Ok(values)
         };
-        use executor::plan::HeapFetch;
+        use physical_plan::HeapFetch;
         let points = matches!(key.heap, Some(HeapFetch::BitmapPoints | HeapFetch::BitmapRecheck { points: true, .. }));
         if matches!(probe, Probe::Clustered) {
             let [(_, read)] = reads.as_slice() else { return Err(sql_error::invalid_row()) };
@@ -1014,7 +1014,7 @@ impl<'tx> IndexReader for Access<'tx> {
             let [value] = key.bound.as_slice() else { return Err(sql_error::invalid_row()) };
             let codec = leaf.codec();
             let target = leaf.index_target(*id)?;
-            if matches!(key.heap, Some(executor::plan::HeapFetch::Member {position:0,covered:true})) {
+            if matches!(key.heap, Some(physical_plan::HeapFetch::Member {position:0,covered:true})) {
                 let slot = codec.columns().iter().position(|c| c.id == target.column)
                     .ok_or_else(sql_error::invalid_row)?;
                 let rows = row_store::lookup(index, *encoding, format.clone(), value)?.signed();
@@ -1044,7 +1044,7 @@ impl<'tx> IndexReader for Access<'tx> {
                 finish(values, None)
             })));
         }
-        if let Some(executor::plan::HeapFetch::Member { position, covered }) =
+        if let Some(physical_plan::HeapFetch::Member { position, covered }) =
             key.heap.filter(|_| !key.bound.is_empty() && !before && !signed_range)
         {
             let [bound] = key.bound.as_slice() else { return Err(sql_error::invalid_row()) };
@@ -1077,9 +1077,9 @@ impl<'tx> IndexReader for Access<'tx> {
         }
         let rows = match encoding {
             IndexEncoding::Tuple | IndexEncoding::Signed if key.bound.is_empty() && !key.bitmap
-                && matches!(key.heap, Some(executor::plan::HeapFetch::CoveredBackward)) =>
+                && matches!(key.heap, Some(physical_plan::HeapFetch::CoveredBackward)) =>
                 row_store::index_backward(index)?,
-            IndexEncoding::NamePrefix if matches!(key.heap, Some(executor::plan::HeapFetch::NamePrefix(_))) =>
+            IndexEncoding::NamePrefix if matches!(key.heap, Some(physical_plan::HeapFetch::NamePrefix(_))) =>
                 row_store::name_range(index, &key.bound)?,
             IndexEncoding::Signed if signed_range => {
                 let [value] = key.bound.as_slice() else { return Err(sql_error::invalid_row()) };
@@ -1162,7 +1162,7 @@ impl<'tx> IndexReader for Access<'tx> {
     }
 
     fn clustered_scan<'a>(
-        &'a self, base: &'a BaseRead, probe: &Probe, key: &executor::plan::IndexSearch,
+        &'a self, base: &'a BaseRead, probe: &Probe, key: &physical_plan::IndexSearch,
     ) -> error::Result<Option<QueryCursor<'a>>> {
         if !matches!(probe, Probe::Clustered) { return Ok(None); }
         let BaseRead::Stored { table, reads, extended } = base else { return Err(sql_error::invalid_row()) };
@@ -1182,7 +1182,7 @@ impl<'tx> IndexReader for Access<'tx> {
         &self,
         base: &'a BaseRead,
         probe: &Probe,
-        key: &executor::plan::IndexSearch,
+        key: &physical_plan::IndexSearch,
     ) -> error::Result<impl Iterator<Item = error::Result<Self::Locator>> + use<'a,'tx>> {
         let BaseRead::Stored { table, reads, .. } = base else {
             return Err(sql_error::invalid_row());
@@ -1196,11 +1196,11 @@ impl<'tx> IndexReader for Access<'tx> {
             ),
             Probe::Secondary(read, encoding, _, format) => (read, *encoding, format.clone()),
         };
-        use executor::plan::IndexSearch;
+        use physical_plan::IndexSearch;
         let cursor = match key {
             IndexSearch::Point(value) => row_store::lookup(read, encoding, format, value)?,
             IndexSearch::Tuple(search) if encoding == IndexEncoding::PackedColumn
-                && search.comparison == executor::expression::Comparison::Eq => row_store::packed_column(read, &search.bound)?,
+                && search.comparison == sql_types::postgres::Comparison::Eq => row_store::packed_column(read, &search.bound)?,
             IndexSearch::SignedRange { lower, upper } if encoding == IndexEncoding::Signed =>
                 row_store::signed_range(read, *lower, *upper)?,
             _ => return Err(sql_error::invalid_row()),
@@ -1263,7 +1263,7 @@ impl PartitionedReader for Access<'_> {
     fn snapshot<'a>(
         &'a self,
         base: &'a BaseRead,
-        index: Option<(&'a Probe, &'a executor::plan::TupleSearch)>,
+        index: Option<(&'a Probe, &'a physical_plan::TupleSearch)>,
     ) -> error::Result<impl PartitionReader<Error = error::Error> + 'a> {
         let BaseRead::Stored { table, reads, extended } = base else { return Err(sql_error::unsupported()) };
         let open = |read: &TabletRead| Box::new(read.worker_factory()) as OpenRead;

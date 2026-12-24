@@ -24,7 +24,7 @@ use physical_plan::{
     Projection, ProjectionItem,
 };
 use query::{ColumnRef, Comparison, Expr, JoinKind, Predicate, RelationIndex};
-use physical_plan::{InputSlot, PhysicalExpr};
+use physical_expr::{InputSlot, PhysicalExpr};
 use sql_types::{RowLayout, SqlType};
 use std::{collections::BTreeMap, sync::Arc};
 
@@ -234,7 +234,7 @@ impl Path {
             let scan = outer_node(sources[i].take().ok_or(Unsupported)?);
             let filtered = Node::Filter {
                 input: Box::new(scan),
-                predicates: physical_plan::ExpressionGroup::predicates(vec![bind_predicate(p, &[i])?]),
+                predicates: physical_expr::ExpressionGroup::predicates(vec![bind_predicate(p, &[i])?]),
             };
             sources[i] = Some(plan(filtered, layouts[i].clone()));
         }
@@ -339,7 +339,7 @@ fn condition<T, I>(predicates: Vec<Arc<PhysicalExpr>>) -> JoinCondition<T, I> {
     JoinCondition {
         reuse: InnerReuse::Scan,
         on_probes: vec![],
-        predicates: physical_plan::ExpressionGroup::predicates(predicates),
+        predicates: physical_expr::ExpressionGroup::predicates(predicates),
         output: JoinOutput::Matches,
         left_nulls: None,
         lateral: false,
@@ -476,7 +476,7 @@ pub(super) fn build_fixed<C: PlanCatalog>(
             source = plan(
                 Node::Filter {
                     input: Box::new(path),
-                    predicates: physical_plan::ExpressionGroup::predicates(predicates),
+                    predicates: physical_expr::ExpressionGroup::predicates(predicates),
                 },
                 columns.clone(),
             );

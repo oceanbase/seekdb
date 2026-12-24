@@ -22,7 +22,7 @@ use physical_plan::{
 };
 use crate::{LogicalPlan, ScalarProbe, SubqueryTest};
 use query::{ColumnRef, Comparison, Expr, Predicate, RelationIndex, Var};
-use physical_plan::{PhysicalExpr, PhysicalExprKind};
+use physical_expr::{PhysicalExpr, PhysicalExprKind};
 use sql_types::{Oid, RowLayout};
 use std::collections::BTreeMap;
 
@@ -247,7 +247,7 @@ fn hash<T, I>(
             on_probes: Vec::new(),
             lateral: false,
             parent_width: 0,
-            predicates: physical_plan::ExpressionGroup::predicates(predicates),
+            predicates: physical_expr::ExpressionGroup::predicates(predicates),
             output: JoinOutput::Matches,
             left_nulls: None,
         },
@@ -417,7 +417,7 @@ pub(super) fn restrict_right<C: PlanCatalog>(
                 .collect::<Result<Vec<_>, _>>()?;
             outer = Node::Filter {
                 input: Box::new(outer),
-                predicates: physical_plan::ExpressionGroup::predicates(gates),
+                predicates: physical_expr::ExpressionGroup::predicates(gates),
             };
         }
         let (predicates, test) = bindings.subquery(
@@ -430,7 +430,7 @@ pub(super) fn restrict_right<C: PlanCatalog>(
             root: Node::SubqueryFilter {
                 outer: Box::new(outer),
                 inner: inner.source,
-                predicates: physical_plan::ExpressionGroup::predicates(predicates),
+                predicates: physical_expr::ExpressionGroup::predicates(predicates),
                 test,
             },
             output: RowLayout::new(columns),
@@ -615,7 +615,7 @@ fn minimum_join<C: PlanCatalog>(
         };
         let matched = Node::Filter {
             input: Box::new(scan),
-            predicates: physical_plan::ExpressionGroup::predicates(vec![eq(foreign, group)?]),
+            predicates: physical_expr::ExpressionGroup::predicates(vec![eq(foreign, group)?]),
         };
         let project = Node::Projection {
             input: Box::new(matched),
@@ -649,7 +649,7 @@ fn minimum_join<C: PlanCatalog>(
     };
     let root = Node::Filter {
         input: Box::new(result),
-        predicates: physical_plan::ExpressionGroup::predicates(vec![eq(InputSlot(0), subject)?]),
+        predicates: physical_expr::ExpressionGroup::predicates(vec![eq(InputSlot(0), subject)?]),
     };
     let output = RowLayout::new(vec![sql_types::ColumnDesc::new(ty, true)]);
     let reuse = if catalog.memoize_enabled() {
@@ -793,7 +793,7 @@ impl FilteredKey {
         let output = RowLayout::new(vec![layout.get(self.column.0).ok_or(Unsupported)?.clone()]);
         let filtered = Node::Filter {
             input: Box::new(outer_node(source)),
-            predicates: physical_plan::ExpressionGroup::predicates(self.tests),
+            predicates: physical_expr::ExpressionGroup::predicates(self.tests),
         };
         let root = if group {
             Node::Aggregate {
@@ -826,7 +826,7 @@ impl FilteredKey {
                     JoinOutput::Semi
                 },
                 reuse: InnerReuse::Materialize,
-                predicates: physical_plan::ExpressionGroup::predicates(vec![self.equality]),
+                predicates: physical_expr::ExpressionGroup::predicates(vec![self.equality]),
                 on_probes: vec![],
                 left_nulls: None,
                 lateral: false,

@@ -25,7 +25,7 @@ pub(crate) fn declaration<'a>(
     context: BindingContext<'_>,
     column: &mut ColumnDefinition,
     attributes: &[Node],
-    addition: Option<executor::expression::EvalContext<'a>>,
+    addition: Option<physical_expr::EvalContext<'a>>,
 ) -> error::Result<Option<row_store::RowTransform<'a>>> {
     if let Some(node) = attributes
         .iter()
@@ -103,7 +103,7 @@ pub(crate) fn serial<'a>(
     resolver: Resolver<'_, '_>,
     column: &mut ColumnDefinition,
     sequence: catalog::Oid,
-    addition: Option<executor::expression::EvalContext<'a>>,
+    addition: Option<physical_expr::EvalContext<'a>>,
 ) -> error::Result<Option<row_store::RowTransform<'a>>> {
     let lookup = Binder::simple(resolver);
     let ty = column.sql_type.clone().ok_or_else(sql_error::unsupported)?;
@@ -115,7 +115,7 @@ fn install<'a>(
     resolver: Resolver<'_, '_>,
     column: &mut ColumnDefinition,
     assigned: query::Expr,
-    addition: Option<executor::expression::EvalContext<'a>>,
+    addition: Option<physical_expr::EvalContext<'a>>,
 ) -> error::Result<Option<row_store::RowTransform<'a>>> {
     let program = super::compile_assignment(&assigned, &[], column)?;
     let transform = match addition {
@@ -128,9 +128,9 @@ fn install<'a>(
 
 fn backfill<'a>(
     column: &mut ColumnDefinition,
-    program: std::sync::Arc<executor::plan::PhysicalExpr>,
+    program: std::sync::Arc<physical_expr::PhysicalExpr>,
     assigned: &query::Expr,
-    context: executor::expression::EvalContext<'a>,
+    context: physical_expr::EvalContext<'a>,
 ) -> error::Result<Option<row_store::RowTransform<'a>>> {
     if assigned.exceeds_volatility(sql_types::postgres::routines::Volatility::Stable) {
         return Ok(Some(crate::row_transform(program, context)));

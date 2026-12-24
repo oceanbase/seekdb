@@ -516,7 +516,7 @@ fn validate_keys(
             for &(slot, function) in &operators {
                 let v = compared[slot].clone();
                 let equal = writer.session.reference_function(writer.tx, function, &[v.clone(), v], pending)?;
-                if equal.as_i64().map_err(executor::expression::Error::from)? != Some(1) { continue 'candidate; }
+                if equal.as_i64().map_err(physical_expr::Error::from)? != Some(1) { continue 'candidate; }
             }
             if !operators.is_empty() {
                 // A volatile equality function may update the row.
@@ -637,12 +637,12 @@ impl Action {
                             match (value.as_decimal(), ty) {
                                 (_, Some(ty @ (sql_types::Oid::INT2 | sql_types::Oid::INT4 | sql_types::Oid::INT8)))
                                     if matches!(value.as_float(), Ok(Some(_))) => {
-                                        let n = value.as_float().map_err(executor::expression::Error::from)?.ok_or(catalog::Error::InvalidCatalog)?;
-                                        executor::expression::postgres_input(n.round_ties_even().to_string(), ty, -1)?
+                                        let n = value.as_float().map_err(physical_expr::Error::from)?.ok_or(catalog::Error::InvalidCatalog)?;
+                                        physical_expr::postgres_input(n.round_ties_even().to_string(), ty, -1)?
                                     }
                                 (Ok(Some(n)), Some(ty @ (sql_types::postgres::Oid::INT2 |
                                     sql_types::postgres::Oid::INT4 | sql_types::postgres::Oid::INT8))) =>
-                                    executor::expression::postgres_input(n.round_to_i128_saturating().to_string(), ty, -1)?,
+                                    physical_expr::postgres_input(n.round_to_i128_saturating().to_string(), ty, -1)?,
                                 _ => value.clone(),
                             }
                         }

@@ -15,13 +15,13 @@
 //! A site's arguments live only during one invocation. Take the empty buffer
 //! out before descending so a nested call can borrow its own slots freely.
 
-use crate::expression::{Error, EvalContext, PhysicalExpr, ScalarValue};
+use crate::{Error, EvalContext, PhysicalExpr, ScalarValue};
 use sql_function::FunctionInfo;
 use std::{cell::RefCell, sync::Arc};
 
 #[derive(Default)]
 pub struct ExpressionState {
-    pub(super) array_membership: crate::expression::postgres::ArrayMembership,
+    pub(super) array_membership: crate::postgres::ArrayMembership,
     arguments: RefCell<Vec<Vec<ScalarValue>>>,
 }
 
@@ -59,7 +59,7 @@ impl ExpressionState {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::expression::{test_call, with_test_context, InputSlot, PhysicalExprKind};
+    use crate::{test_call, with_test_context, InputSlot, PhysicalExprKind};
     use sql_function::test_support::{counts, reset_counts, Counts};
     use sql_types::{postgres::builtins::procedure, Oid};
 

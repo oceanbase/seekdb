@@ -73,7 +73,7 @@ pub(in super::super) fn build<C: PlanCatalog>(
     columns.push(ColumnDesc::new(expr.result_type().clone(), true));
     let ty = expr.result_type().clone();
     let qual = PhysicalExpr::try_new(
-        physical_plan::PhysicalExprKind::NativeCompare(
+        physical_expr::PhysicalExprKind::NativeCompare(
             query::Comparison::Eq,
             None,
             PhysicalExpr::input(key, ty.clone()),
@@ -89,7 +89,7 @@ pub(in super::super) fn build<C: PlanCatalog>(
             if !tests.is_empty() {
                 outer = Node::Filter {
                     input: Box::new(outer),
-                    predicates: physical_plan::ExpressionGroup::predicates(tests.clone()),
+                    predicates: physical_expr::ExpressionGroup::predicates(tests.clone()),
                 }
             }
             let inner = keyed(b, n, &expr, &rhs_tests);
@@ -117,7 +117,7 @@ pub(in super::super) fn build<C: PlanCatalog>(
                     lateral: false,
                     left_nulls: None,
                     parent_width: 0,
-                    predicates: physical_plan::ExpressionGroup::predicates(vec![qual.clone()]),
+                    predicates: physical_expr::ExpressionGroup::predicates(vec![qual.clone()]),
                     on_probes: vec![],
                     output: JoinOutput::Semi,
                 },

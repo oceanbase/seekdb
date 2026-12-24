@@ -16,7 +16,8 @@
 //! The same inputs describe calls in a group and in a window frame.
 use super::{expressions, sort_key, Access, AggregateExpr, Label, Slots};
 use optimizer::physical_planner::TargetOrigin;
-use executor::expression::{InputSlot, RowLayout};
+use physical_expr::InputSlot;
+use sql_types::RowLayout;
 use std::{
     cell::RefCell,
     rc::Rc,
@@ -32,7 +33,7 @@ pub(super) enum Phase {
 
 impl Phase {
     fn transition(expr: &AggregateExpr) -> Option<Self> {
-        use executor::plan::TransitionPhase;
+        use physical_plan::TransitionPhase;
         use AggregateExpr::*;
         Some(match expr {
             GroupKey(_) | Dependent(_) | Grouping(_) => return None,

@@ -42,7 +42,7 @@ pub(crate) struct Writer<'a> {
     pub(crate) after_rows: Vec<RowEvent>,
     pub(crate) update_rule: Option<KeyUpdate>,
     pub(crate) statement_filter: Option<StatementFilter>,
-    pub(crate) suppress: Vec<(bool, std::sync::Arc<executor::plan::PhysicalExpr>)>,
+    pub(crate) suppress: Vec<(bool, std::sync::Arc<physical_expr::PhysicalExpr>)>,
     pub(crate) transitions: crate::session::trigger::TransitionTables,
     pub(crate) merge: bool,
     pub(crate) return_images: bool,
@@ -64,12 +64,12 @@ pub(crate) struct ReturnedRow {
 pub(crate) struct KeyUpdate {
     pub returns_row: bool,
     pub key: usize,
-    pub fields: Vec<(usize, std::sync::Arc<executor::plan::PhysicalExpr>)>,
+    pub fields: Vec<(usize, std::sync::Arc<physical_expr::PhysicalExpr>)>,
 }
 
 pub(crate) struct StatementFilter {
     pub old: bool,
-    pub expr: Option<std::sync::Arc<executor::plan::PhysicalExpr>>,
+    pub expr: Option<std::sync::Arc<physical_expr::PhysicalExpr>>,
     pub instead: bool,
     pub matched: usize,
 }
@@ -281,7 +281,7 @@ impl Writer<'_> {
             if assigned.is_some_and(|ids| !ids.contains(&storage.codec().columns()[*slot].id)) {
                 continue;
             }
-            let value = executor::expression::record::normalize(&row[*slot], types, |oid, field| -> error::Result<()> {
+            let value = physical_expr::record::normalize(&row[*slot], types, |oid, field| -> error::Result<()> {
                 for check in self.resolver.domain_input_checks(oid)? {
                     check.verify("", std::slice::from_ref(field), Some(self.notice))?;
                 }
@@ -312,14 +312,14 @@ pub(crate) struct StatementRows<'w, 'a> {
     pub(crate) delete_key: Option<crate::write::PrimaryKeyLookup>,
     pub(crate) delete_join: Option<(&'w crate::write::DeleteRuleJoin, executor::ExecContext<'w>)>,
     pub(crate) writer: &'w mut Writer<'a>,
-    statement_checks: Option<(&'w [crate::write::ViewCheck], executor::expression::EvalContext<'w>)>,
+    statement_checks: Option<(&'w [crate::write::ViewCheck], physical_expr::EvalContext<'w>)>,
 }
 
 impl<'a> Writer<'a> {
     pub(crate) fn statement<'w>(
         &'w mut self,
         checks: &'w [crate::write::ViewCheck],
-        eval: executor::expression::EvalContext<'w>,
+        eval: physical_expr::EvalContext<'w>,
     ) -> StatementRows<'w, 'a> {
         StatementRows { writer: self, terms: None, probing_conflict: false, source_leaf: None, delete_key: None, delete_join: None, statement_checks: Some((checks, eval)) }
     }
@@ -369,7 +369,7 @@ impl StatementRows<'_, '_> {
         if let Some(rule) = &self.writer.update_rule {
             if arbiters.is_some() { return Err(sql_error::unsupported()); }
             let slot = rule.key;
-            if let Some(value) = row[slot].as_i64().map_err(executor::expression::Error::from)? {
+            if let Some(value) = row[slot].as_i64().map_err(physical_expr::Error::from)? {
                 let key = crate::write::PrimaryKeyLookup { column: storage.codec().columns()[slot].id, value };
                 if key.index(storage).is_none() { return Err(sql_error::unsupported()); }
                 let mut scan = self.writer.direct();
@@ -476,7 +476,7 @@ impl StatementRows<'_, '_> {
             return leaf.check_row(row, self.writer.notice, None);
         };
         leaf.check_row(row, self.writer.notice, Some(&|function, args| {
-            Ok(context.functions.services.call(function, args).map_err(executor::expression::Error::from)?)
+            Ok(context.functions.services.call(function, args).map_err(physical_expr::Error::from)?)
         }))
     }
 
@@ -571,7 +571,7 @@ impl crate::write::DeleteRuleJoin {
     ) -> error::Result<()> {
         let key = |row: &Row| -> error::Result<Option<i64>> {
             let value = row.values().get(self.slot).ok_or_else(sql_error::invalid_row)?;
-            Ok(value.as_i64().map_err(executor::expression::Error::from)?)
+            Ok(value.as_i64().map_err(physical_expr::Error::from)?)
         };
         if TRACK { counts.target.loops += 1; }
         control.check()?;
@@ -824,7 +824,7 @@ impl StatementWriter for StatementRows<'_, '_> {
         self.writer.references.record(self.writer.resolver, self.writer.snapshot, target, storage, false, Some(row), None)?;
         if storage.is_system() {
             if storage.oid() != catalog::Oid(2608) { return Err(sql_error::unsupported()); }
-            let key = values[storage.codec().primary_slot()].as_i64().map_err(executor::expression::Error::from)?
+            let key = values[storage.codec().primary_slot()].as_i64().map_err(physical_expr::Error::from)?
                 .ok_or_else(sql_error::invalid_row)?;
             let tx = self.writer.engine.catalog_transaction(self.writer.tx);
             let snapshot = self.writer.engine.catalog_snapshot(self.writer.tx)?;
@@ -958,10 +958,10 @@ impl StatementWriter for StatementRows<'_, '_> {
             {
                 return Err(sql_error::unsupported());
             }
-            let id = before[codec.primary_slot()].as_i64().map_err(executor::expression::Error::from)?
+            let id = before[codec.primary_slot()].as_i64().map_err(physical_expr::Error::from)?
                 .ok_or_else(sql_error::invalid_row)?;
             let estimate = |row: &[ScalarValue]| -> error::Result<f32> {
-                Ok(row[slot].as_float().map_err(executor::expression::Error::from)?.ok_or_else(sql_error::invalid_row)? as f32)
+                Ok(row[slot].as_float().map_err(physical_expr::Error::from)?.ok_or_else(sql_error::invalid_row)? as f32)
             };
             let tx = self.writer.engine.catalog_transaction(self.writer.tx);
             let snapshot = self.writer.engine.catalog_snapshot(self.writer.tx)?;

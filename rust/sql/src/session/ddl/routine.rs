@@ -271,7 +271,7 @@ impl Session {
                 inputs.push(match field {
                     Some(slot) if !value.is_null() => {
                         let fields = layouts[i].iter().map(|(_, ty)| ty.clone()).collect();
-                        executor::expression::record::expand(value, fields)?.get(slot).cloned().ok_or_else(sql_error::invalid_row)?
+                        physical_expr::record::expand(value, fields)?.get(slot).cloned().ok_or_else(sql_error::invalid_row)?
                     }
                     _ => value.clone(),
                 });
@@ -326,10 +326,10 @@ impl Session {
         // Apply the declared scale after any set operation has finished.
         let mut assignments = Vec::new();
         for (slot, ty) in modifiers {
-            let input = executor::plan::PhysicalExpr::input(executor::plan::InputSlot(slot), plan.columns()[slot].descriptor.sql_type.clone());
-            let kind = executor::plan::PhysicalExprKind::assignment(input, &ty, executor::expression::OverflowPolicy::Error)
+            let input = physical_expr::PhysicalExpr::input(physical_expr::InputSlot(slot), plan.columns()[slot].descriptor.sql_type.clone());
+            let kind = physical_expr::PhysicalExprKind::assignment(input, &ty, values::OverflowPolicy::Error)
                 .ok_or_else(sql_error::unsupported)?;
-            assignments.push((slot, executor::plan::PhysicalExpr::try_new(kind, ty)?));
+            assignments.push((slot, physical_expr::PhysicalExpr::try_new(kind, ty)?));
         }
         let mut functions = crate::session::functions::Calls::new(self, access);
         if let Some(checks) = checks { functions = functions.with_checks(checks); }

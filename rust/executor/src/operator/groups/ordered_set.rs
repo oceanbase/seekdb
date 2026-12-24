@@ -18,7 +18,7 @@ use super::{
     transition::Ordered, BoundSortKey, Error, MemoryLimit, RowLayout, ScalarValue, SortKey,
 };
 use crate::operator::{memory::Reservation, sort, spill::SortRow};
-use crate::plan::OrderedSetCall;
+use physical_plan::OrderedSetCall;
 use sql_types::postgres::{builtins::procedure::OrderedSet, Array, Oid};
 
 pub(super) fn finish<E: From<Error> + From<MemoryLimit>>(
@@ -27,7 +27,7 @@ pub(super) fn finish<E: From<Error> + From<MemoryLimit>>(
     direct_inputs: &[ScalarValue],
     layout: &RowLayout,
     params: &[ScalarValue],
-    eval: crate::expression::EvalContext<'_>,
+    eval: physical_expr::EvalContext<'_>,
     memory: &mut Reservation,
     check: &dyn Fn() -> Result<(), E>,
 ) -> Result<ScalarValue, E> {
@@ -38,7 +38,7 @@ pub(super) fn finish<E: From<Error> + From<MemoryLimit>>(
         .collect::<Result<Vec<_>, _>>()?;
     let mut order = SortKey::bind_all(&call.order, layout)?;
     for (i, key) in order.iter_mut().enumerate() {
-        key.key.slot = crate::plan::InputSlot(i);
+        key.key.slot = physical_expr::InputSlot(i);
     }
     sort::sort(&mut data.rows, &order, check)?;
     let rows = &data.rows;
@@ -64,7 +64,7 @@ pub(super) fn finish<E: From<Error> + From<MemoryLimit>>(
                 let p = fraction.parse::<f64>().map_err(|_| Error::InvalidText)?;
                 let datum = percentile(call, rows, p)?;
                 *value = (!datum.is_null())
-                    .then(|| crate::expression::postgres_text(&datum, call.element))
+                    .then(|| physical_expr::postgres_text(&datum, call.element))
                     .transpose()?;
             }
             ScalarValue::binary(array.to_string().into_bytes().into())

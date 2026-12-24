@@ -26,7 +26,7 @@ pub(super) fn cover_key<C: PlanCatalog>(
     source: &mut physical_plan::Inner<C::Table, C::Index>,
     slots: &[u64],
     columns: &[catalog_types::Column],
-    slot: physical_plan::InputSlot,
+    slot: physical_expr::InputSlot,
 ) -> Result<bool, C::Error> {
     use physical_plan::Inner;
     let Inner::Table(table) = &*source else { return Ok(false) };
@@ -161,7 +161,7 @@ pub(super) fn build_preserved<C: PlanCatalog>(
 
 pub(super) fn null_extend(left: usize, right: usize) -> physical_plan::Projection {
     use physical_plan::{Projection, ProjectionItem};
-    let items = (0..left).map(|i| ProjectionItem::Forward(physical_plan::InputSlot(i)))
+    let items = (0..left).map(|i| ProjectionItem::Forward(physical_expr::InputSlot(i)))
         .chain((0..right).map(|_| ProjectionItem::Constant(values::ScalarValue::NULL)))
         .collect();
     Projection::from_items(items, 0)
@@ -264,7 +264,7 @@ pub(super) fn preserving_merge(
     bindings: &mut super::PhysicalExprBuilder<'_>,
 ) -> Option<physical_plan::JoinMethod> {
     use physical_plan::JoinMethod;
-    use physical_plan::InputSlot;
+    use physical_expr::InputSlot;
     fn slots(expr: &Expr, bindings: &mut super::PhysicalExprBuilder<'_>, out: &mut Vec<InputSlot>) -> Option<()> {
         match expr {
             Expr::Coalesce { operands, .. } => {
@@ -349,7 +349,7 @@ pub(super) fn append_constants<T, I>(
         return None;
     }
     let items = (0..width)
-        .map(|i| ProjectionItem::Forward(physical_plan::InputSlot(i)))
+        .map(|i| ProjectionItem::Forward(physical_expr::InputSlot(i)))
         .chain(items.iter().cloned())
         .collect();
     Some(Projection::from_items(items, 0))
@@ -361,7 +361,7 @@ pub(super) fn subtree_key(
     conditions: &[Predicate],
     width: usize,
     bindings: &mut super::PhysicalExprBuilder<'_>,
-) -> Option<(physical_plan::InputSlot, physical_plan::InputSlot)> {
+) -> Option<(physical_expr::InputSlot, physical_expr::InputSlot)> {
     conditions.iter().find_map(|p| {
         let Predicate::Compare {
             left,
@@ -735,7 +735,7 @@ pub(super) fn literal_projection<T, I>(node: &physical_plan::Operator<T, I>) -> 
 /// different target list. Stop at every operator that can add rows.
 pub(super) fn empty_result<T, I>(mut node: &physical_plan::Operator<T, I>) -> bool {
     use physical_plan::Operator as Node;
-    use physical_plan::PhysicalExprKind as Kind;
+    use physical_expr::PhysicalExprKind as Kind;
     while let Node::Projection { input, .. } = node {
         node = input;
     }
@@ -795,7 +795,7 @@ pub(super) fn prepend_constants<T,I>(
     let items = items
         .iter()
         .cloned()
-        .chain((0..width).map(|i| Item::Forward(physical_plan::InputSlot(i))))
+        .chain((0..width).map(|i| Item::Forward(physical_expr::InputSlot(i))))
         .collect();
     Some(Projection::from_items(items, 0))
 }
@@ -888,10 +888,10 @@ pub(super) fn is_append(mut input: &LogicalPlan<'_>) -> bool {
 /// Stop at null extension, anti joins, aggregation and set operations.
 pub(super) fn discard_empty_join<T, I>(
     root: &mut physical_plan::Operator<T, I>,
-    observe: impl FnOnce(&std::sync::Arc<physical_plan::PhysicalExpr>, &physical_plan::Operator<T, I>),
+    observe: impl FnOnce(&std::sync::Arc<physical_expr::PhysicalExpr>, &physical_plan::Operator<T, I>),
 ) {
     use physical_plan::{Inner, JoinOutput, Operator as Node};
-    use physical_plan::{PhysicalExpr, PhysicalExprKind as Kind};
+    use physical_expr::{PhysicalExpr, PhysicalExprKind as Kind};
     use std::sync::Arc;
 
     fn rejects(test: &PhysicalExpr) -> bool {
@@ -922,7 +922,7 @@ pub(super) fn discard_empty_join<T, I>(
 
     if matches!(root, Node::Join { .. }) {
         if let Some(test) = proof(root) {
-            let predicates = physical_plan::ExpressionGroup::predicates(vec![test.clone()]);
+            let predicates = physical_expr::ExpressionGroup::predicates(vec![test.clone()]);
             observe(&predicates[0], root);
             *root = Node::Filter {
                 input: Box::new(Node::OneRow),

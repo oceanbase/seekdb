@@ -21,7 +21,8 @@ use physical_plan::{
     PhysicalPlan, Projection, ProjectionItem as Item, ScanAccess, TupleSearch,
 };
 use query::{ColumnIdentity, ColumnRef, Comparison, Expr, JoinKind, Predicate};
-use physical_plan::expression::{InputSlot, ScalarValue};
+use physical_expr::InputSlot;
+use values::ScalarValue;
 
 #[derive(Clone, Copy)]
 pub(super) struct Request {
@@ -275,7 +276,7 @@ pub(super) fn discard_unit<T, I>(root: &mut Node<T, I>, filters: &[Predicate]) {
     else {
         return;
     };
-    use physical_plan::PhysicalExprKind as Kind;
+    use physical_expr::PhysicalExprKind as Kind;
     if condition.lateral
         || condition.parent_width != 0
         || condition.left_nulls.is_some()

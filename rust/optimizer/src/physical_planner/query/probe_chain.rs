@@ -20,7 +20,7 @@ use physical_plan::{
     PhysicalPlan, Projection, ProjectionItem, ScanAccess,
 };
 use query::{ColumnRef, Expr, JoinKind, Predicate, RelationIndex};
-use physical_plan::InputSlot;
+use physical_expr::InputSlot;
 use sql_types::RowLayout;
 
 pub(super) fn candidate(
@@ -180,10 +180,10 @@ fn single<T, I>(
         input: Box::new(Node::BindOuter {
             input: Box::new(input),
         }),
-        predicates: physical_plan::ExpressionGroup::predicates(local),
+        predicates: physical_expr::ExpressionGroup::predicates(local),
     };
     let mut condition = j.condition;
-    condition.predicates = physical_plan::ExpressionGroup::predicates(other);
+    condition.predicates = physical_expr::ExpressionGroup::predicates(other);
     condition.lateral = true;
     *node = Node::Join {
         outer: j.outer,
@@ -313,7 +313,7 @@ pub(super) fn bind<C: PlanCatalog>(
     };
     let n = slots[prefix].len();
     let layout = RowLayout::new(pair.output.columns()[n..].to_vec());
-    local.predicates = physical_plan::ExpressionGroup::predicates(tests);
+    local.predicates = physical_expr::ExpressionGroup::predicates(tests);
     local.reuse = InnerReuse::Scan;
     let branch = Node::Join {
         outer: Box::new(Node::BindOuter {

@@ -20,7 +20,8 @@ use physical_plan::{
     Operator as Node, PhysicalPlan, ScanAccess, SortKey, TupleSearch,
 };
 use query::{ColumnRef, Comparison, Expr, Predicate};
-use physical_plan::expression::{InputSlot, ScalarValue};
+use physical_expr::InputSlot;
+use values::ScalarValue;
 use sql_types::RowLayout;
 
 pub(super) struct Path<I> {
@@ -180,7 +181,7 @@ impl<I> Path<I> {
         };
         let input = Node::Filter {
             input: Box::new(candidates),
-            predicates: physical_plan::ExpressionGroup::predicates(filters
+            predicates: physical_expr::ExpressionGroup::predicates(filters
                 .drain(..)
                 .map(|p| bindings.predicate(&p))
                 .collect::<Result<_, _>>()?),

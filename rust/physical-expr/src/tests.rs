@@ -12,8 +12,13 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use sql_types::{postgres::builtins::procedure, Oid};
 use super::*;
+use crate::{evaluate::cast_integer, expression::MAX_DEPTH};
+use charset::{CharacterSet, TextCollation};
+use sql_function::ExecutionInterruption;
+use sql_types::{postgres::{builtins::procedure, routines::Arithmetic, Comparison}, IntegerWidth, Oid, SqlType};
+use std::sync::Arc;
+use values::{Decimal, DecimalError, OverflowPolicy};
 
 type Node = PhysicalExprKind<usize>;
 
@@ -229,7 +234,7 @@ fn c_comparison_strips_only_spaces_and_only_between_fixed_char_values() {
     ] {
         let right = ScalarValueView::try_bytes(declaration, other.as_bytes()).unwrap();
         assert_eq!(value.compare(right).unwrap(), expected);
-        assert_eq!(crate::expression::compare_with_collation(value, right, Some(rule)).unwrap(), expected);
+        assert_eq!(crate::evaluate::compare_with_collation(value, right, Some(rule)).unwrap(), expected);
     }
 }
 
@@ -307,7 +312,7 @@ fn text_nodes_keep_bytes_and_apply_their_null_evaluation_rules() {
 #[test]
 fn signed_arithmetic_reports_overflow_and_division_by_zero() {
     let program = prepare_expressions([
-        Node::Input(crate::expression::InputSlot(0)),
+        Node::Input(crate::InputSlot(0)),
         signed(i64::MIN),
         signed(-1),
         signed(0),
@@ -393,8 +398,8 @@ fn resolved_comparisons_keep_integer_precision_and_binary_bytes() {
         signed(i64::MAX),
         signed(i64::MAX),
         signed(i64::MAX),
-        Node::Input(crate::expression::InputSlot(0)),
-        Node::Input(crate::expression::InputSlot(1)),
+        Node::Input(crate::InputSlot(0)),
+        Node::Input(crate::InputSlot(1)),
         Node::NativeCompare(Comparison::Lt, None, 0, 2),
         Node::NativeCompare(Comparison::Eq, None, 1, 3),
         Node::NativeCompare(Comparison::Lt, None, 4, 5),
@@ -437,8 +442,8 @@ fn decimal_arithmetic_preserves_the_carry_and_full_width_integer_operand() {
     assert_eq!((left.required_precision(), left.scale()), (4, 4));
     let result_type = SqlType::decimal(25, 4).unwrap();
     let program = prepare_expressions([
-        Node::Input(crate::expression::InputSlot(0)),
-        Node::Input(crate::expression::InputSlot(1)),
+        Node::Input(crate::InputSlot(0)),
+        Node::Input(crate::InputSlot(1)),
         Node::Convert { input: 1 },
         test_call(procedure::NUMERIC_ADD, [0, 2]),
         Node::assignment(3, &result_type, OverflowPolicy::Error).unwrap(),
@@ -461,8 +466,8 @@ fn decimal_arithmetic_preserves_the_carry_and_full_width_integer_operand() {
 fn numeric_division_preserves_calculation_scale_before_assignment() {
     let destination = SqlType::decimal(12, 4).unwrap();
     let program = prepare_expressions([
-        Node::Input(crate::expression::InputSlot(0)),
-        Node::Input(crate::expression::InputSlot(1)),
+        Node::Input(crate::InputSlot(0)),
+        Node::Input(crate::InputSlot(1)),
         test_call(procedure::NUMERIC_DIV, [0, 1]),
         Node::assignment(2, &destination, OverflowPolicy::Error).unwrap(),
     ], [NUMERIC, NUMERIC, NUMERIC, destination])
@@ -493,8 +498,8 @@ fn decimal_arithmetic_keeps_precision_and_uses_the_resolved_scale() {
     let sum = Decimal::parse_literal(b"123456789012345678901234567890123456789", &wide).unwrap();
 
     let program = prepare_expressions([
-        Node::Input(crate::expression::InputSlot(0)),
-        Node::Input(crate::expression::InputSlot(1)),
+        Node::Input(crate::InputSlot(0)),
+        Node::Input(crate::InputSlot(1)),
         Node::Constant(ScalarValue::decimal(sum.clone()).unwrap()),
         test_call(procedure::NUMERIC_ADD, [0, 1]),
         Node::NativeCompare(Comparison::Eq, None, 3, 2),
@@ -551,7 +556,7 @@ fn decimal_cast_checks_rounding_overflow_and_preserves_sign_at_the_boundary() {
 fn signed_casts_use_the_resolved_width_and_overflow_policy() {
     let target = IntegerWidth::I16;
     let program = prepare_expressions([
-        Node::Input(crate::expression::InputSlot(0)),
+        Node::Input(crate::InputSlot(0)),
         Node::CastInteger {
             input: 0,
             target,
@@ -668,7 +673,7 @@ fn decimal_structure_preserves_scale_and_sql_compares_magnitudes() {
 #[test]
 fn real_assignment_uses_the_binary_width_without_decimal_rounding() {
     let program = prepare_expressions([
-        Node::Input(crate::expression::InputSlot(0)),
+        Node::Input(crate::InputSlot(0)),
         Node::assignment(0, &Oid::FLOAT4.sql_type(), OverflowPolicy::Error).unwrap(),
         Node::assignment(0, &Oid::FLOAT4.sql_type(), OverflowPolicy::Clamp).unwrap(),
     ], [DOUBLE, Oid::FLOAT4.sql_type(), Oid::FLOAT4.sql_type()])
@@ -692,7 +697,7 @@ fn real_integer_assignment_rounds_before_checking_the_destination() {
     let signed = Oid::INT8.sql_type();
     let small = Oid::INT2.sql_type();
     let program = prepare_expressions([
-        Node::Input(crate::expression::InputSlot(0)),
+        Node::Input(crate::InputSlot(0)),
         Node::assignment(0, &signed, OverflowPolicy::Error).unwrap(),
         Node::assignment(0, &small, OverflowPolicy::Clamp).unwrap(),
     ], [DOUBLE, signed.clone(), small.clone()])
@@ -731,9 +736,9 @@ fn real_integer_assignment_rounds_before_checking_the_destination() {
 #[test]
 fn membership_and_case_convert_only_the_floating_comparison_pairs() {
     let program = prepare_expressions([
-        Node::Input(crate::expression::InputSlot(0)),
-        Node::Input(crate::expression::InputSlot(1)),
-        Node::Input(crate::expression::InputSlot(2)),
+        Node::Input(crate::InputSlot(0)),
+        Node::Input(crate::InputSlot(1)),
+        Node::Input(crate::InputSlot(2)),
         signed(1),
         signed(2),
         signed(0),
@@ -771,7 +776,7 @@ fn membership_and_case_convert_only_the_floating_comparison_pairs() {
 fn varchar_assignment_measures_characters_and_retains_target_collation() {
     let target = SqlType::varchar(2, TextCollation::C);
     let program = prepare_expressions([
-        Node::Input(crate::expression::InputSlot(0)),
+        Node::Input(crate::InputSlot(0)),
         Node::assignment(0, &target, OverflowPolicy::Error).unwrap(),
         Node::assignment(0, &target, OverflowPolicy::Clamp).unwrap(),
     ], [TEXT, target.clone(), target.clone()])
@@ -800,7 +805,7 @@ fn text_assignment_measures_bytes_and_truncates_at_a_character_boundary() {
     let text = TextCollation::C;
     let target = SqlType::text(::sql_types::LobSize::Tiny, text);
     let program = prepare_expressions([
-        Node::Input(crate::expression::InputSlot(0)),
+        Node::Input(crate::InputSlot(0)),
         Node::assignment(0, &target, OverflowPolicy::Error).unwrap(),
         Node::assignment(0, &target, OverflowPolicy::Clamp).unwrap(),
     ], [TEXT, target.clone(), target.clone()])
@@ -828,7 +833,7 @@ fn text_assignment_measures_bytes_and_truncates_at_a_character_boundary() {
 fn blob_assignment_preserves_raw_bytes_through_the_limit() {
     let target = SqlType::blob(::sql_types::LobSize::Tiny);
     let program = prepare_expressions([
-        Node::Input(crate::expression::InputSlot(0)),
+        Node::Input(crate::InputSlot(0)),
         Node::assignment(0, &target, OverflowPolicy::Error).unwrap(),
         Node::assignment(0, &target, OverflowPolicy::Clamp).unwrap(),
     ], [BYTEA, target.clone(), target.clone()]).unwrap();
@@ -844,7 +849,7 @@ fn blob_assignment_preserves_raw_bytes_through_the_limit() {
 fn varbinary_assignment_counts_raw_bytes_and_keeps_spaces_significant() {
     let target = SqlType::varbinary(2);
     let program = prepare_expressions([
-        Node::Input(crate::expression::InputSlot(0)),
+        Node::Input(crate::InputSlot(0)),
         Node::assignment(0, &target, OverflowPolicy::Error).unwrap(),
         Node::assignment(0, &target, OverflowPolicy::Clamp).unwrap(),
     ], [BYTEA, target.clone(), target.clone()])
@@ -863,7 +868,7 @@ fn varbinary_assignment_counts_raw_bytes_and_keeps_spaces_significant() {
 fn fixed_character_assignment_pads_to_character_width() {
     let target = SqlType::char(2, TextCollation::C);
     let program = prepare_expressions([
-        Node::Input(crate::expression::InputSlot(0)),
+        Node::Input(crate::InputSlot(0)),
         Node::assignment(0, &target, OverflowPolicy::Error).unwrap(),
     ], [TEXT, target.clone()]).unwrap();
     let value =
@@ -880,11 +885,11 @@ mod rows {
     use sql_types::Oid;
     use std::cell::Cell;
 
-    use crate::expression::test_call;
+    use crate::test_call;
     use sql_types::postgres::builtins::procedure;
 
-    use crate::expression::{ColumnDesc, Row, RowAccess, RowLayout, SqlType, ScalarValue, ScalarValueView};
-    use values::Error;
+    use sql_types::{ColumnDesc, RowLayout, SqlType};
+    use values::{Error, Row, RowAccess, ScalarValue, ScalarValueView};
 
     struct BorrowedRow<'row> {
         row: &'row Row,
@@ -923,10 +928,10 @@ mod rows {
         )
         .unwrap();
         let expr = prepare_expressions([
-            Node::Input(crate::expression::InputSlot(0)),
+            Node::Input(crate::InputSlot(0)),
             Node::Constant(ScalarValue::bigint(1)),
             test_call(procedure::INT8PL, [0, 1]),
-            Node::Input(crate::expression::InputSlot(1)),
+            Node::Input(crate::InputSlot(1)),
         ], [Oid::INT2.sql_type(), BIGINT, BIGINT, SqlType::varbinary(32768)])
         .unwrap();
         let reads = Cell::new([0, 0]);

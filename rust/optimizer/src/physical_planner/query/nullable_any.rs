@@ -142,7 +142,7 @@ impl Required {
         let filtered = Operator::SubqueryFilter {
             outer: Box::new(outer_node(b.source)),
             inner: sub.source,
-            predicates: physical_plan::ExpressionGroup::predicates(predicates),
+            predicates: physical_expr::ExpressionGroup::predicates(predicates),
             test,
         };
         let root = Operator::Join {

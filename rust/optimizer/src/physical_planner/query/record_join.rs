@@ -19,7 +19,7 @@ use physical_plan::{
     TupleSearch,
 };
 use query::{ColumnRef, Comparison, Expr, Predicate};
-use physical_plan::InputSlot;
+use physical_expr::InputSlot;
 
 #[derive(Clone, Copy)]
 pub(super) struct Request([u64; 2]);

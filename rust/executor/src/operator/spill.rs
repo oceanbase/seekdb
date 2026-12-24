@@ -21,9 +21,9 @@ use std::mem::size_of_val;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use crate::plan::BoundSortKey;
-use crate::expression::{Error, SqlType};
-use sql_types::RowLayout;
+use physical_plan::BoundSortKey;
+use physical_expr::Error;
+use sql_types::{RowLayout, SqlType};
 use values::{ScalarValue, ScalarValueView};
 
 use crate::operator::memory::retained_bytes;
@@ -319,7 +319,7 @@ impl Drop for Spill {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::expression::TextCollation;
+    use charset::TextCollation;
     use sql_types::ColumnDesc;
 
     #[test]

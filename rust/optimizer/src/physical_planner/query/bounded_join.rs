@@ -273,7 +273,7 @@ pub(super) fn drive_right<T, I>(
         unreachable!()
     };
     condition.reuse = InnerReuse::Scan;
-    condition.predicates = physical_plan::ExpressionGroup::predicates(predicates);
+    condition.predicates = physical_expr::ExpressionGroup::predicates(predicates);
     let input = Node::Join {
         outer: Box::new(outer_node(inner)),
         inner: Inner::Table(table),
@@ -282,7 +282,7 @@ pub(super) fn drive_right<T, I>(
     };
     let items = (right_width..right_width + left_width)
         .chain(0..right_width)
-        .map(|s| ProjectionItem::Forward(physical_plan::InputSlot(s)))
+        .map(|s| ProjectionItem::Forward(physical_expr::InputSlot(s)))
         .collect();
     Node::Projection {
         input: Box::new(input),

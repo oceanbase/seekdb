@@ -413,7 +413,7 @@ impl Request {
                             JoinOutput::PreserveLeft { null_width: y }
                         },
                         left_nulls: None,
-                        predicates: physical_plan::ExpressionGroup::predicates(self
+                        predicates: physical_expr::ExpressionGroup::predicates(self
                             .tests
                             .iter()
                             .map(|p| bindings.predicate(p))
@@ -447,7 +447,7 @@ impl Request {
             } else {
                 Node::Filter {
                     input: Box::new(join),
-                    predicates: physical_plan::ExpressionGroup::predicates(post.clone()),
+                    predicates: physical_expr::ExpressionGroup::predicates(post.clone()),
                 }
             });
         }

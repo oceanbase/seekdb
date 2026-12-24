@@ -15,7 +15,7 @@
 use super::*;
 use crate::SelectColumn;
 use parser::query::CommonTable;
-use executor::expression::traversal::{Cycle, Traversal, TraversalKey};
+use physical_expr::traversal::{Cycle, Traversal, TraversalKey};
 use sql_types::{ColumnDesc, Oid, SqlType};
 
 fn generated(node: &parser::Node, ty: SqlType) -> SelectColumn {

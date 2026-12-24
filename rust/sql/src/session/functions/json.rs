@@ -95,7 +95,7 @@ pub(super) fn build(args: &[ScalarValue], object: bool, binary: bool) -> error::
         }
     }
     out.push(if object { '}' } else { ']' });
-    Ok(executor::expression::postgres_input(out, if binary { Oid::JSONB } else { Oid::JSON }, -1)?)
+    Ok(physical_expr::postgres_input(out, if binary { Oid::JSONB } else { Oid::JSON }, -1)?)
 }
 
 impl Calls<'_> {
@@ -107,7 +107,7 @@ impl Calls<'_> {
         if ty == Oid::BOOL {
             return quote(&self.to_json(value, ty)?);
         }
-        quote(&executor::expression::postgres_text(value, ty).map_err(|_| sql_error::invalid_row())?)
+        quote(&physical_expr::postgres_text(value, ty).map_err(|_| sql_error::invalid_row())?)
     }
 
     pub(in crate::session) fn to_json(&self, value: &ScalarValue, ty: Oid) -> error::Result<String> {
@@ -138,12 +138,12 @@ pub(in crate::session) fn json_value(
     }
     if matches!(ty, Oid::TIMESTAMP | Oid::TIMESTAMPTZ) {
         use values::{Temporal, TimestampTimeZone};
-        let micros = value.as_i64().map_err(executor::expression::Error::from)?.ok_or_else(sql_error::invalid_row)?;
+        let micros = value.as_i64().map_err(physical_expr::Error::from)?.ok_or_else(sql_error::invalid_row)?;
         if let Some(infinity) = Temporal::timestamp_infinity(micros) {
             return quote(infinity);
         }
         let mut text = if ty == Oid::TIMESTAMPTZ {
-            let offset = clock.offset_at_utc(sql_types::postgres::timestamp::unix_seconds(micros)).map_err(executor::expression::Error::from)?;
+            let offset = clock.offset_at_utc(sql_types::postgres::timestamp::unix_seconds(micros)).map_err(physical_expr::Error::from)?;
             let mut text = sql_types::postgres::DateStyle::Iso.timestamp(micros, Some((offset, ""))).ok_or_else(sql_error::invalid_row)?;
             if offset % 3600 == 0 { text.push_str(":00"); }
             text
@@ -153,7 +153,7 @@ pub(in crate::session) fn json_value(
         if let Some(at) = text.find(' ') { text.replace_range(at..at + 1, "T"); }
         return quote(&text);
     }
-    let text = executor::expression::postgres_text(value, ty.as_builtin().unwrap_or(Oid::TEXT))
+    let text = physical_expr::postgres_text(value, ty.as_builtin().unwrap_or(Oid::TEXT))
         .map_err(|_| sql_error::invalid_row())?;
     if let Some(layouts) = value.record_array_types().filter(|_| ty == Oid::RECORD_ARRAY) {
         let array = Array::parse(&text, Oid::TEXT_ARRAY).ok_or_else(sql_error::invalid_row)?;
@@ -272,12 +272,12 @@ pub(super) fn mutation_error(error: ::json::postgres::MutationError, scalar_mess
 pub(super) fn iterate(
     op: sql_types::postgres::routines::SessionFunction,
     input: &str,
-) -> Result<Box<dyn Iterator<Item = Vec<ScalarValue>> + Send>, executor::expression::Error> {
+) -> Result<Box<dyn Iterator<Item = Vec<ScalarValue>> + Send>, physical_expr::Error> {
     use super::system_view::text;
     use ::json::postgres::ObjectOutput;
     use sql_types::postgres::routines::SessionFunction::*;
 
-    let invalid = |message: &str| executor::expression::Error::Function(Box::new(Diagnostic::error(
+    let invalid = |message: &str| physical_expr::Error::Function(Box::new(Diagnostic::error(
         SqlState::INVALID_PARAMETER_VALUE, message,
     )));
     let output = match op {
@@ -297,12 +297,12 @@ pub(super) fn iterate(
                 }));
             }
             let as_text = matches!(op, JsonArrayElementsText | JsonbArrayElementsText);
-            let rows = ::json::postgres::array_entries(input, as_text).map_err(|_| executor::expression::Error::InvalidText)?;
+            let rows = ::json::postgres::array_entries(input, as_text).map_err(|_| physical_expr::Error::InvalidText)?;
             return Ok(Box::new(rows.into_iter().map(|item| {
                 vec![item.as_deref().map_or(ScalarValue::NULL, text)]
             })));
         }
-        _ => return Err(executor::expression::Error::InvalidProgram),
+        _ => return Err(physical_expr::Error::InvalidProgram),
     };
     if !input.starts_with('{') {
         let array = input.starts_with('[');
@@ -318,7 +318,7 @@ pub(super) fn iterate(
         }));
     }
     let keys = matches!(output, ObjectOutput::Keys);
-    let fields = ::json::postgres::object_entries(input, output).map_err(|_| executor::expression::Error::InvalidText)?;
+    let fields = ::json::postgres::object_entries(input, output).map_err(|_| physical_expr::Error::InvalidText)?;
     Ok(Box::new(fields.into_iter().map(move |(key, value)| {
         let mut row = vec![text(&key)];
         if !keys { row.push(value.as_deref().map_or(ScalarValue::NULL, text)); }
@@ -344,7 +344,7 @@ pub(super) fn edit_path(
     if matches!(op, JsonbDeletePath) { return delete(); }
 
     let [value, flag, options @ ..] = rest else { return Err(sql_error::invalid_row()) };
-    let Some(flag) = flag.as_i64().map_err(executor::expression::Error::from)? else { return Ok(ScalarValue::NULL) };
+    let Some(flag) = flag.as_i64().map_err(physical_expr::Error::from)? else { return Ok(ScalarValue::NULL) };
     let invalid = || Diagnostic::error(SqlState::INVALID_PARAMETER_VALUE,
         r#"null_value_treatment must be "delete_key", "return_target", "use_json_null", or "raise_exception""#);
     let value = if matches!(op, JsonbSetLax) {

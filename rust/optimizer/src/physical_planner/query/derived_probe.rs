@@ -20,7 +20,7 @@ use physical_plan::{
     IndexSearch, Inner, InnerReuse, JoinMethod, Operator as Node, ScanAccess,
 };
 use query::{ColumnIdentity, ColumnRef, Comparison, Expr, JoinKind, Predicate};
-use physical_plan::InputSlot;
+use physical_expr::InputSlot;
 
 #[derive(Clone, Copy)]
 pub(super) struct Request {
@@ -362,7 +362,7 @@ impl Reverse {
         }));
         let outer = Box::new(Node::Filter {
             input: Box::new(right),
-            predicates: physical_plan::ExpressionGroup::predicates(vec![test]),
+            predicates: physical_expr::ExpressionGroup::predicates(vec![test]),
         });
         let join = Node::Join {
             outer,

@@ -23,7 +23,8 @@ use physical_plan::{
     Operator as Node, PhysicalPlan, ScanAccess, TupleSearch,
 };
 use query::{ColumnRef, Comparison, Expr, JoinKind, Predicate, RelationRef};
-use physical_plan::expression::{InputSlot, PhysicalExpr, PhysicalExprKind, ScalarValue};
+use physical_expr::{InputSlot, PhysicalExpr, PhysicalExprKind};
+use values::ScalarValue;
 use sql_types::{Oid, RowLayout, SqlType};
 use std::collections::BTreeMap;
 
@@ -375,7 +376,7 @@ impl Chain {
             } else {
                 Node::Filter {
                     input: Box::new(outer_node(Inner::Table(table))),
-                    predicates: physical_plan::ExpressionGroup::predicates(vec![comparison(
+                    predicates: physical_expr::ExpressionGroup::predicates(vec![comparison(
                         key,
                         PhysicalExpr::constant(bound, Oid::INT4.sql_type()),
                     )?]),
@@ -403,7 +404,7 @@ impl Chain {
                     })),
                     method: JoinMethod::NestedLoop { probe: None },
                     condition: JoinCondition {
-                        predicates: physical_plan::ExpressionGroup::predicates(predicates),
+                        predicates: physical_expr::ExpressionGroup::predicates(predicates),
                         output: if self.kind == JoinKind::Inner {
                             JoinOutput::Matches
                         } else {
@@ -439,7 +440,7 @@ impl Chain {
                     inner: first,
                 },
                 condition: JoinCondition {
-                    predicates: physical_plan::ExpressionGroup::predicates(vec![comparison(
+                    predicates: physical_expr::ExpressionGroup::predicates(vec![comparison(
                         key,
                         PhysicalExpr::input(rhs, Oid::INT4.sql_type()),
                     )?]),

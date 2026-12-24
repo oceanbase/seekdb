@@ -5,6 +5,7 @@ edition = "2021"
 publish = false
 
 [dependencies]
+physical-expr = { workspace = true }
 physical-plan = { workspace = true }
 sql-types = { workspace = true }
 charset = { workspace = true }
@@ -16,7 +17,4 @@ values = { workspace = true }
 sql-function = { workspace = true }
 
 [dev-dependencies]
-physical-plan = { workspace = true, features = ["test-support"] }
-
-[features]
-test-support = ["physical-plan/test-support"]
+physical-expr = { workspace = true, features = ["test-support"] }

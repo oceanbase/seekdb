@@ -73,7 +73,7 @@ impl ConflictProjection {
     /// the locked conflict image, and a false or null guard skips SET.
     fn project(
         &self, before: &values::Row, values: &[ScalarValue], access: &Access<'_>,
-        eval: executor::expression::EvalContext<'_>, control: ExecContext<'_>,
+        eval: physical_expr::EvalContext<'_>, control: ExecContext<'_>,
         common: Option<Vec<crate::rows::CommonRows>>,
     ) -> error::Result<Option<Vec<ScalarValue>>> {
         let scoped = common.as_deref().map(|rows| access.with_common(rows));
@@ -106,9 +106,9 @@ pub(super) struct Conflict {
     pub(super) guard_image: Option<parser::ConflictImage>,
     pub(super) expressions: Vec<row_store::RowExpression>,
     excluded: Vec<(usize, row_store::RowExpression)>,
-    projected: Vec<Option<std::sync::Arc<executor::plan::PhysicalExpr>>>,
+    projected: Vec<Option<std::sync::Arc<physical_expr::PhysicalExpr>>>,
     pub(super) select_lock: Option<ConflictSelect>,
-    pub(super) guard: Vec<std::sync::Arc<executor::plan::PhysicalExpr>>,
+    pub(super) guard: Vec<std::sync::Arc<physical_expr::PhysicalExpr>>,
     pub(super) update: Option<crate::CompiledWrite<BindingId>>,
     pub(super) parameters: Vec<Option<sql_types::SqlType>>,
 }
@@ -508,7 +508,7 @@ impl Conflict {
                             if slot.is_none() { *slot = inferred; }
                         }
                     }
-                    use executor::plan::write::WriteOperation;
+                    use physical_plan::write::WriteOperation;
                     if plan.terms.is_some() {
                         let filter = condition.as_update().and_then(|q| q.filter())
                             .or_else(|| condition.as_delete().and_then(|q| q.filter()));
@@ -546,7 +546,7 @@ impl Conflict {
         table: &Relation,
         row: &[ScalarValue],
         external: &[ScalarValue],
-        eval: executor::expression::EvalContext<'_>,
+        eval: physical_expr::EvalContext<'_>,
         control: ExecContext<'_>,
         mut demand: impl FnMut(super::commands::Demand) -> error::Result<Option<Vec<crate::rows::CommonRows>>>,
     ) -> error::Result<bool> {
@@ -635,7 +635,7 @@ impl Conflict {
                 } else if let Some(query) = &self.guard_query {
                     query.project(before, values, access, eval, control, demand(super::commands::Demand::Guard)?)?.is_some()
                 } else {
-                    executor::expression::matches_filter(&self.guard, before, values, eval)?
+                    physical_expr::matches_filter(&self.guard, before, values, eval)?
                 };
                 if !accepted {
                     if let Some(stats) = writer.terms.map(|terms| &terms.insert) {
@@ -647,7 +647,7 @@ impl Conflict {
                 Ok(accepted)
             };
             if self.select_lock.is_some() {
-                let executor::plan::write::WriteOperation::Delete(scan) = &update.operation else {
+                let physical_plan::write::WriteOperation::Delete(scan) = &update.operation else {
                     return Err(sql_error::invalid_row());
                 };
                 let result = executor::read_images(scan, writer, table, values, eval, control);
@@ -673,7 +673,7 @@ impl Conflict {
             let result = if let Some(query) = &self.assignment_query {
                 // Evaluate only for a real conflict after the guard. Keep
                 // this exact row as the write image even for a self join.
-                let executor::plan::write::WriteOperation::Update { rows, .. } = &update.operation else {
+                let physical_plan::write::WriteOperation::Update { rows, .. } = &update.operation else {
                     return Err(sql_error::invalid_row());
                 };
                 let candidates = executor::read_images(rows, writer, table, values, eval, control);

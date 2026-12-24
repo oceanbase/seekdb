@@ -12,7 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use crate::expression::{Error, postgres};
+use crate::{Error, postgres};
 use sql_types::postgres::{Array, ArrayAxis, ArrayDimension, ArraySubscripts, Oid};
 use values::ScalarValue;
 

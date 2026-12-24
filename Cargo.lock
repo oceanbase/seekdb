@@ -452,6 +452,7 @@ dependencies = [
  "charset",
  "error",
  "fulltext",
+ "physical-expr",
  "physical-plan",
  "sql-error",
  "sql-function",
@@ -965,6 +966,7 @@ dependencies = [
  "catalog-types",
  "charset",
  "error",
+ "physical-expr",
  "physical-plan",
  "query",
  "sql-error",
@@ -1071,18 +1073,28 @@ dependencies = [
 ]
 
 [[package]]
+name = "physical-expr"
+version = "0.1.0"
+dependencies = [
+ "charset",
+ "error",
+ "json",
+ "sql-error",
+ "sql-function",
+ "sql-types",
+ "thiserror",
+ "values",
+]
+
+[[package]]
 name = "physical-plan"
 version = "0.1.0"
 dependencies = [
  "catalog-types",
  "charset",
- "error",
- "json",
- "pg_interval",
- "sql-error",
+ "physical-expr",
  "sql-function",
  "sql-types",
- "thiserror",
  "values",
 ]
 
@@ -1102,10 +1114,12 @@ checksum = "f6b464fbc74e149a392436b17d523f769e057cb6877f6a5c4618bc6f11800548"
 name = "plan-builder"
 version = "0.1.0"
 dependencies = [
- "executor",
  "optimizer",
+ "physical-expr",
+ "physical-plan",
  "query",
  "sql-types",
+ "values",
 ]
 
 [[package]]
@@ -1619,6 +1633,8 @@ dependencies = [
  "optimizer",
  "parser",
  "pg_interval",
+ "physical-expr",
+ "physical-plan",
  "plan-builder",
  "plpgsql",
  "query",

@@ -18,13 +18,13 @@ use crate::operator::projection::ProjectionExt;
 use std::num::NonZeroUsize;
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use crate::plan::{IndexNestedLoopJoin, Operator, PhysicalPlan, PrimaryScan, ScanAccess};
-use crate::expression::{Error, EvalContext};
+use physical_plan::{IndexNestedLoopJoin, Operator, PhysicalPlan, PrimaryScan, ScanAccess};
+use physical_expr::{Error, EvalContext};
 use sql_types::RowLayout;
 use values::{RowAccess, ScalarValue};
 
 use crate::operator::memory::{row_bytes, MemoryBudget};
-use crate::plan::IndexSearch;
+use physical_plan::IndexSearch;
 use crate::operator::reader::{Invocation, LoopEnd};
 
 impl<'a> Inputs<'a> {
@@ -63,12 +63,12 @@ impl<'a> Inputs<'a> {
 // rejected pair is distinct from a row discarded by a later Filter.
 struct JoinState {
     rescans: apply::Constants,
-    workspace: crate::expression::ExpressionWorkspace,
+    workspace: physical_expr::ExpressionWorkspace,
     rejected: Option<u64>,
 }
 
 impl JoinState {
-    fn new<T, I>(condition: &crate::plan::JoinCondition<T, I>, control: ExecContext<'_>) -> Self {
+    fn new<T, I>(condition: &physical_plan::JoinCondition<T, I>, control: ExecContext<'_>) -> Self {
         Self {
             rescans: apply::Constants::rescans(),
             workspace: condition.predicates.workspace(),
@@ -85,7 +85,7 @@ impl JoinState {
 
 fn qualify<'a, R: StatementReader>(
     row: &[ScalarValue],
-    condition: &crate::plan::JoinCondition<R::Table, R::Index>,
+    condition: &physical_plan::JoinCondition<R::Table, R::Index>,
     inputs: Inputs<'_>,
     eval: EvalContext<'_>,
     reader: &R,
@@ -521,7 +521,7 @@ fn instantiate_node<R: StatementReader>(
         Operator::Append { .. } | Operator::ValueRows { .. } => unreachable!(),
         Operator::MergeAppend { children, keys, input_layout } => {
             let layout = crate::operator::groups::comparison_layout(input_layout, keys, eval)?;
-            let bound = crate::plan::SortKey::bind_all(keys, &layout)?;
+            let bound = physical_plan::SortKey::bind_all(keys, &layout)?;
             let lhs = crate::operator::projection::scan_slots(&children[0]);
             let rhs = crate::operator::projection::scan_slots(&children[1]);
             let left_inputs = Inputs { scan_slots: lhs.as_deref(), ..inputs.subquery() };
@@ -557,8 +557,8 @@ fn instantiate_node<R: StatementReader>(
                 Ok(rows.next().cloned())
             }), run)
         }
-        Operator::Join { outer, inner:crate::plan::Inner::Query(build),
-            method:crate::plan::JoinMethod::CountedHash{probe}, .. } => {
+        Operator::Join { outer, inner:physical_plan::Inner::Query(build),
+            method:physical_plan::JoinMethod::CountedHash{probe}, .. } => {
             instantiate(&build.root, inputs, reader, control, eval, memory, &mut |keys| {
                 let counts=crate::operator::full_hash::Counts::build(keys,control,memory)?;
                 instantiate(outer,inputs,reader,control,eval,memory,&mut |rows|counts.probe(rows,*probe,control,run))
@@ -567,17 +567,17 @@ fn instantiate_node<R: StatementReader>(
         Operator::Join { outer, inner, method, condition } => {
             let mut state = JoinState::new(condition, control);
             instantiate(outer, inputs, reader, control, eval, memory, &mut |child| {
-                use crate::plan::InnerReuse;
+                use physical_plan::InnerReuse;
                 // Preparing a subquery normally executes it. A proven-empty
                 // inner needs its row layout only, even for volatile projections.
                 let storage = match (inner, condition.reuse) {
-                    (crate::plan::Inner::Query(plan), InnerReuse::Empty) => inner::Prepared::Rows {
+                    (physical_plan::Inner::Query(plan), InnerReuse::Empty) => inner::Prepared::Rows {
                         layout: &plan.output, values: Vec::new(), _memory: memory.reserve(),
                     },
                     _ => inner::prepare(inner, inputs, reader, control, eval, memory, node)?,
                 };
                 let mut rejected = control.metrics.map(|_| 0u64);
-                let reusable = !matches!(inner, crate::plan::Inner::Table(table) if !reader.cacheable(table));
+                let reusable = !matches!(inner, physical_plan::Inner::Table(table) if !reader.cacheable(table));
                 let storage = match condition.reuse {
                     InnerReuse::Materialize | InnerReuse::Filtered { .. } if !reusable => storage,
                     InnerReuse::Filtered { outer_width } => {
@@ -589,7 +589,7 @@ fn instantiate_node<R: StatementReader>(
                                         Ok(row.get(index).ok_or(Error::MissingInput)?.view(ty)?)
                                     }, params, eval,
                                 )?;
-                                if value.truth()? != crate::expression::Truth::True {
+                                if value.truth()? != values::Truth::True {
                                     if let Some(count) = &mut rejected { *count += 1; }
                                     return Ok(false);
                                 }
@@ -601,7 +601,7 @@ fn instantiate_node<R: StatementReader>(
                 };
                 let prefiltered = matches!(condition.reuse, InnerReuse::Filtered { .. })
                     && matches!(storage, inner::Prepared::Buffered { .. });
-                use crate::plan::JoinMethod;
+                use physical_plan::JoinMethod;
                 let (storage, probe) = match method {
                     JoinMethod::NestedLoop { probe } => (storage, *probe),
                     JoinMethod::Hash { .. } if !reusable => (storage, None),
@@ -611,7 +611,7 @@ fn instantiate_node<R: StatementReader>(
                         let build_left = matches!(method,JoinMethod::HashPairs{build_left:true,..});
                         // A semi join emits the hashed candidate row only on its first match.
                         let semi = matches!(method,JoinMethod::HashRightSemi{..})
-                            || build_left && condition.output == crate::plan::JoinOutput::Semi;
+                            || build_left && condition.output == physical_plan::JoinOutput::Semi;
                         let layout = storage.layout::<R>();
                         let mut cursor = storage.scan(reader, ScanBounds::Full, None)?;
                         // A direct table on the probe side has no instantiated
@@ -680,9 +680,9 @@ fn instantiate_node<R: StatementReader>(
                 if let Some(width) = condition.left_nulls {
                     let mut cursor = storage.scan(reader, ScanBounds::Full, None)?;
                     let null_width = match condition.output {
-                        crate::plan::JoinOutput::PreserveLeft { null_width } => Some(null_width),
-                        crate::plan::JoinOutput::Matches => None,
-                        crate::plan::JoinOutput::Anti | crate::plan::JoinOutput::Semi => return Err(R::invalid_row()),
+                        physical_plan::JoinOutput::PreserveLeft { null_width } => Some(null_width),
+                        physical_plan::JoinOutput::Matches => None,
+                        physical_plan::JoinOutput::Anti | physical_plan::JoinOutput::Semi => return Err(R::invalid_row()),
                     };
                     let mut counts = control.metrics.map(|_| Default::default());
                     crate::operator::nested_loop::preserve_right(child, || {
@@ -734,7 +734,7 @@ fn instantiate_node<R: StatementReader>(
                 if let (Some(metrics), Some(probes)) = (measure, probes) {
                     metrics.record_probes(node, probes);
                     if matches!(condition.reuse, InnerReuse::Materialize | InnerReuse::Filtered { .. })
-                        && matches!(inner, crate::plan::Inner::Table(_)) {
+                        && matches!(inner, physical_plan::Inner::Table(_)) {
                         match storage {
                             inner::Prepared::Buffered { ref values, .. } => {
                                 let rows = values.len() as u64 + rejected.unwrap_or_default();
@@ -751,7 +751,7 @@ fn instantiate_node<R: StatementReader>(
             Ok(())
         }
         Operator::SubqueryFilter { outer, inner, predicates, test } => {
-            use crate::plan::SubqueryTest;
+            use physical_plan::SubqueryTest;
             instantiate(outer, inputs, reader, control, eval, memory, &mut |child| {
                 let storage = inner::prepare(inner, inputs, reader, control, eval, memory, node)?;
                 // Building a key set, reading a saved batch, and probing
@@ -784,7 +784,7 @@ fn instantiate_node<R: StatementReader>(
                     _ => None,
                 };
                 let mut text_keys = None;
-                let reusable = !matches!(inner, crate::plan::Inner::Table(table) if !reader.cacheable(table));
+                let reusable = !matches!(inner, physical_plan::Inner::Table(table) if !reader.cacheable(table));
                 if !reusable {
                     membership = None;
                     pair = None;
@@ -795,13 +795,13 @@ fn instantiate_node<R: StatementReader>(
                     && test.materializes(predicates.len());
                 let storage = match test {
                     SubqueryTest::Quantified { .. } if buffer =>
-                        storage.reuse(reader, crate::plan::InnerReuse::Materialize, control, memory, |_| {
+                        storage.reuse(reader, physical_plan::InnerReuse::Materialize, control, memory, |_| {
                             if let Some(read) = &mut build_rows { *read += 1; }
                             Ok(true)
                         })?,
                     SubqueryTest::Exists { membership: None, local, outer_width, .. }
                         if buffer => {
-                            storage.reuse(reader, crate::plan::InnerReuse::Materialize, control, memory, |row| {
+                            storage.reuse(reader, physical_plan::InnerReuse::Materialize, control, memory, |row| {
                                 if let Some(read) = &mut build_rows { *read += 1; }
                                 for &i in local {
                                     let value = predicates[i].evaluate_with_borrowed_input(
@@ -810,7 +810,7 @@ fn instantiate_node<R: StatementReader>(
                                             Ok(row.get(index).ok_or(Error::MissingInput)?.view(declaration)?)
                                         }, params, eval,
                                     )?;
-                                    if value.truth()? != crate::expression::Truth::True { return Ok(false); }
+                                    if value.truth()? != values::Truth::True { return Ok(false); }
                                 }
                                 Ok(true)
                             })?
@@ -933,7 +933,7 @@ fn instantiate_node<R: StatementReader>(
                                     };
                                 };
                                 if let Some(p) = &mut probes { p.rows += 1; }
-                                let matches = |expr: &crate::plan::PhysicalExpr| -> Result<bool, Error> {
+                                let matches = |expr: &physical_expr::PhysicalExpr| -> Result<bool, Error> {
                                     let value = expr.evaluate_with_borrowed_input(
                                         |slot, declaration| {
                                             if let Some(value) = left.get(slot.0) {
@@ -945,7 +945,7 @@ fn instantiate_node<R: StatementReader>(
                                         params,
                                         eval,
                                     )?;
-                                    Ok(value.truth()? == crate::expression::Truth::True)
+                                    Ok(value.truth()? == values::Truth::True)
                                 };
                                 for (index, predicate) in predicates.iter().enumerate() {
                                     if matches!(storage, inner::Prepared::Buffered { .. })
@@ -994,11 +994,11 @@ fn instantiate_node<R: StatementReader>(
                 Ok(())
             })
         }
-        Operator::Gather { input, mode: crate::plan::GatherMode::SingleCopy, .. } =>
+        Operator::Gather { input, mode: physical_plan::GatherMode::SingleCopy, .. } =>
             single_copy::gather(node, input, params, reader, control, run),
-        Operator::Gather { input, keys, mode: crate::plan::GatherMode::Partitions { workers, owners }, .. } =>
+        Operator::Gather { input, keys, mode: physical_plan::GatherMode::Partitions { workers, owners }, .. } =>
             partition_workers::gather(node, input, *workers, owners, keys, params, reader, control, memory, run),
-        Operator::Gather { input, splits, leader_end, keys, mode: crate::plan::GatherMode::Ranges } =>
+        Operator::Gather { input, splits, leader_end, keys, mode: physical_plan::GatherMode::Ranges } =>
             crate::operator::parallel::gather(node, input, splits, *leader_end, keys, params, reader, control, memory, run),
         Operator::Scan { .. } => scan(node, inputs, reader, control, eval.outer, run),
         Operator::IndexNestedLoopJoin(join) => {
@@ -1058,7 +1058,7 @@ fn instantiate_node<R: StatementReader>(
             })
         }
         Operator::Page { input, count, offset, ties } => {
-            use crate::plan::RowBound;
+            use physical_plan::RowBound;
             use sql_error::SqlState;
             // Bounds run once when the page opens, before any row is read or locked.
             let resolve = |bound: &RowBound, default, state, message| -> Result<u64, Error> {
@@ -1090,7 +1090,7 @@ fn instantiate_node<R: StatementReader>(
                 let Some((layout, keys)) = ties else {
                     return run(&mut |max| page(child, &mut skip, &mut remaining, max));
                 };
-                let bound = crate::plan::SortKey::bind_all(keys, layout)?;
+                let bound = physical_plan::SortKey::bind_all(keys, layout)?;
                 let mut boundary = None;
                 let mut reservation = memory.reserve();
                 run(&mut |max| {
@@ -1261,10 +1261,10 @@ fn validate_tables<R: StatementReader>(
         Operator::Join { outer, inner, .. } | Operator::SubqueryFilter { outer, inner, .. } => {
             validate_tables(outer, reader)?;
             match inner {
-                crate::plan::Inner::Table(table) => {
+                physical_plan::Inner::Table(table) => {
                     reader.validate(table)?;
                 }
-                crate::plan::Inner::Query(plan) => validate_tables(&plan.root, reader)?,
+                physical_plan::Inner::Query(plan) => validate_tables(&plan.root, reader)?,
             }
         }
         Operator::IndexNestedLoopJoin(join) => {
@@ -1371,7 +1371,7 @@ fn scan<R: StatementReader>(
             Ok(())
         }
         ScanAccess::BitmapOr(_) | ScanAccess::BitmapProbes { .. } => {
-            use crate::plan::{HeapFetch, TupleSearch};
+            use physical_plan::{HeapFetch, TupleSearch};
             let storage = prepare()?;
             let bound;
             let keys = match access {
@@ -1386,7 +1386,7 @@ fn scan<R: StatementReader>(
                         };
                         Ok::<_, R::Error>((index, TupleSearch {
                             bound: if value.is_null() { vec![] } else { vec![value] },
-                            comparison: crate::expression::Comparison::Eq,
+                            comparison: sql_types::postgres::Comparison::Eq,
                             bitmap: true,
                             heap: Some(heap),
                         }))
@@ -1442,10 +1442,10 @@ fn scan<R: StatementReader>(
                     if value.is_null() { return run(&mut |_| Ok(None)); }
                     values.push(value.clone());
                 }
-                bound = IndexSearch::Tuple(crate::plan::TupleSearch {
-                    bound: values, comparison: crate::expression::Comparison::Eq,
-                    heap: Some(if *covered { crate::plan::HeapFetch::CoveredPrefix }
-                        else { crate::plan::HeapFetch::Ordered }), bitmap: false,
+                bound = IndexSearch::Tuple(physical_plan::TupleSearch {
+                    bound: values, comparison: sql_types::postgres::Comparison::Eq,
+                    heap: Some(if *covered { physical_plan::HeapFetch::CoveredPrefix }
+                        else { physical_plan::HeapFetch::Ordered }), bitmap: false,
                 });
                 &bound
             } else if let IndexSearch::OuterAny(slots) = key {
@@ -1462,10 +1462,10 @@ fn scan<R: StatementReader>(
                 let mut checks = (0..keys.len()).map(|_| || Ok(control.check()?)).collect::<Vec<_>>();
                 let mut ranges = Vec::with_capacity(keys.len());
                 for (value, check) in keys.into_iter().zip(&mut checks) {
-                    let bounds = crate::plan::TupleSearch {
-                        heap: Some(crate::plan::HeapFetch::Member { position: 0, covered: true }),
+                    let bounds = physical_plan::TupleSearch {
+                        heap: Some(physical_plan::HeapFetch::Member { position: 0, covered: true }),
                         bound: vec![ScalarValue::bigint(value)],
-                        comparison: crate::expression::Comparison::Eq,
+                        comparison: sql_types::postgres::Comparison::Eq,
                         bitmap: false,
                     };
                     ranges.push(reader.tuple_rows(&storage, &[(&probe, &bounds)], None, None, check)?);
@@ -1505,9 +1505,9 @@ fn scan<R: StatementReader>(
                     }
                     return run(&mut |_| Ok(None));
                 }
-                bound = IndexSearch::Tuple(crate::plan::TupleSearch {
-                    heap: Some(crate::plan::HeapFetch::BitmapPoints),
-                    bound: values, comparison: crate::expression::Comparison::Eq, bitmap: true,
+                bound = IndexSearch::Tuple(physical_plan::TupleSearch {
+                    heap: Some(physical_plan::HeapFetch::BitmapPoints),
+                    bound: values, comparison: sql_types::postgres::Comparison::Eq, bitmap: true,
                 });
                 &bound
             } else if let IndexSearch::OuterBitmap(slot) = key {
@@ -1518,13 +1518,13 @@ fn scan<R: StatementReader>(
                     }
                     return run(&mut |_| Ok(None));
                 }
-                bound = IndexSearch::Tuple(crate::plan::TupleSearch {
-                    heap: Some(crate::plan::HeapFetch::BitmapPoints),
-                    bound: vec![value.clone()], comparison: crate::expression::Comparison::Eq, bitmap: true,
+                bound = IndexSearch::Tuple(physical_plan::TupleSearch {
+                    heap: Some(physical_plan::HeapFetch::BitmapPoints),
+                    bound: vec![value.clone()], comparison: sql_types::postgres::Comparison::Eq, bitmap: true,
                 });
                 &bound
             } else if let IndexSearch::OuterSigned { slot, comparison } = key {
-                use crate::expression::Comparison::*;
+                use sql_types::postgres::Comparison::*;
                 let value = outer.and_then(|row| row.get(slot.0)).ok_or(Error::MissingInput)?;
                 let Some(n) = value.as_i64().map_err(Error::from)? else {
                     return run(&mut |_| Ok(None));
@@ -1546,16 +1546,16 @@ fn scan<R: StatementReader>(
                 }
                 // Tuple lower bounds are inclusive. Advance a strict
                 // integer bound by one, with an empty range at MAX.
-                let (comparison, value) = if *comparison == crate::expression::Comparison::Gt {
+                let (comparison, value) = if *comparison == sql_types::postgres::Comparison::Gt {
                     let Some(next) = value.as_i64().map_err(Error::from)?.and_then(|n| n.checked_add(1)) else {
                         return run(&mut |_| Ok(None));
                     };
-                    (crate::expression::Comparison::Ge, ScalarValue::bigint(next))
+                    (sql_types::postgres::Comparison::Ge, ScalarValue::bigint(next))
                 } else {
                     (*comparison, value.clone())
                 };
-                bound = IndexSearch::Tuple(crate::plan::TupleSearch {
-                    heap: Some(crate::plan::HeapFetch::CoveredPrefix),
+                bound = IndexSearch::Tuple(physical_plan::TupleSearch {
+                    heap: Some(physical_plan::HeapFetch::CoveredPrefix),
                     bound: vec![value], comparison, bitmap: false,
                 });
                 &bound
@@ -1567,9 +1567,9 @@ fn scan<R: StatementReader>(
                 bound = if *position == 0 && !covered {
                     IndexSearch::Point(value.clone())
                 } else {
-                    IndexSearch::Tuple(crate::plan::TupleSearch {
-                        heap: Some(crate::plan::HeapFetch::Member { position: *position, covered: *covered }),
-                        bound: vec![value.clone()], comparison: crate::expression::Comparison::Eq, bitmap: false,
+                    IndexSearch::Tuple(physical_plan::TupleSearch {
+                        heap: Some(physical_plan::HeapFetch::Member { position: *position, covered: *covered }),
+                        bound: vec![value.clone()], comparison: sql_types::postgres::Comparison::Eq, bitmap: false,
                     })
                 };
                 &bound
@@ -1649,9 +1649,9 @@ fn join_rows<'a, R: StatementReader>(
             |_, key| {
                 let value = key.ok_or_else(R::invalid_row)?.clone();
                 let search = match join.suffix {
-                    Some(n) if !value.is_null() => IndexSearch::Tuple(crate::plan::TupleSearch {
+                    Some(n) if !value.is_null() => IndexSearch::Tuple(physical_plan::TupleSearch {
                         bound: vec![value, ScalarValue::bigint(i64::from(n))],
-                        heap: None, comparison: crate::expression::Comparison::Eq, bitmap: false,
+                        heap: None, comparison: sql_types::postgres::Comparison::Eq, bitmap: false,
                     }),
                     _ => IndexSearch::Point(value),
                 };
@@ -1686,7 +1686,7 @@ mod memoize;
 mod project_set;
 
 fn compare_probe_row(
-    comparison: &crate::plan::PhysicalExpr,
+    comparison: &physical_expr::PhysicalExpr,
     right: &[ScalarValue],
     parameters: &[ScalarValue],
     context: EvalContext<'_>,
@@ -1703,7 +1703,7 @@ fn compare_probe_row(
 }
 
 fn evaluate_probe<R: StatementReader>(
-    probe: &crate::plan::ScalarProbe<R::Table, R::Index>,
+    probe: &physical_plan::ScalarProbe<R::Table, R::Index>,
     inputs: Inputs<'_>,
     local: Option<&apply::Slot>,
     reader: &R,
@@ -1715,7 +1715,7 @@ fn evaluate_probe<R: StatementReader>(
         // A cached result's own input is opened just once, even when
         // the enclosing correlated subtree is entered repeatedly.
         let single = apply::Constants::default();
-        let inputs = if probe.scope == crate::plan::ProbeScope::Statement {
+        let inputs = if probe.scope == physical_plan::ProbeScope::Statement {
             Inputs { constants: &single, ..inputs }
         } else {
             inputs
@@ -1725,14 +1725,14 @@ fn evaluate_probe<R: StatementReader>(
 }
 
 fn execute_probe<R: StatementReader>(
-    probe: &crate::plan::ScalarProbe<R::Table, R::Index>,
+    probe: &physical_plan::ScalarProbe<R::Table, R::Index>,
     inputs: Inputs<'_>,
     reader: &R,
     control: ExecContext<'_>,
     context: EvalContext<'_>,
     memory: &MemoryBudget,
 ) -> Result<ScalarValue, R::Error> {
-    use crate::plan::ProbeKind;
+    use physical_plan::ProbeKind;
     let parameters = inputs.parameters;
     let mut result = None;
     let mut elements = Vec::new();
@@ -1749,8 +1749,8 @@ fn execute_probe<R: StatementReader>(
                     let truth = compare_probe_row(comparison, &right, parameters, context)?
                         .truth().map_err(Error::from)?;
                     match truth {
-                        crate::expression::Truth::Unknown => result=Some(ScalarValue::NULL),
-                        t if (t==crate::expression::Truth::True)==*any => {
+                        values::Truth::Unknown => result=Some(ScalarValue::NULL),
+                        t if (t==values::Truth::True)==*any => {
                             result=Some(ScalarValue::bigint(i64::from(*any)));
                             return Ok(());
                         }
@@ -1760,18 +1760,18 @@ fn execute_probe<R: StatementReader>(
                 }
                 let value = if let ProbeKind::Row(types) = &probe.kind {
                     if types.len() != right.len() {
-                        return Err(crate::expression::Error::InvalidRow.into());
+                        return Err(physical_expr::Error::InvalidRow.into());
                     }
-                    crate::expression::record::construct(right, types)?
+                    physical_expr::record::construct(right, types)?
                 } else {
-                    right.pop().ok_or(crate::expression::Error::InvalidRow)?
+                    right.pop().ok_or(physical_expr::Error::InvalidRow)?
                 };
                 if let ProbeKind::Array(ty) = probe.kind {
-                    let element = (!value.is_null()).then(|| crate::expression::postgres_text(&value, ty)).transpose()?;
+                    let element = (!value.is_null()).then(|| physical_expr::postgres_text(&value, ty)).transpose()?;
                     reservation.grow(std::mem::size_of::<Option<String>>() + element.as_ref().map_or(0, String::capacity))?;
                     elements.push(element);
                 } else if result.replace(value).is_some() {
-                    return Err(crate::expression::Error::SubqueryCardinality.into());
+                    return Err(physical_expr::Error::SubqueryCardinality.into());
                 }
             }
         }
@@ -1780,19 +1780,19 @@ fn execute_probe<R: StatementReader>(
     Ok(if let ProbeKind::RowTest{any,..}=probe.kind {
         result.unwrap_or_else(||ScalarValue::bigint(i64::from(!any)))
     } else if let ProbeKind::Array(ty) = probe.kind {
-        crate::expression::collect_array(elements, ty)?
+        physical_expr::collect_array(elements, ty)?
     } else {
         result.unwrap_or(ScalarValue::NULL)
     })
 }
 
 fn function_rows(
-    function: &crate::plan::PhysicalExpr,
+    function: &physical_expr::PhysicalExpr,
     ordinality: bool,
     parameters: &[ScalarValue],
     eval: EvalContext<'_>,
     reserved: &mut crate::operator::Reservation,
-) -> Result<crate::expression::SetRows, crate::expression::Error> {
+) -> Result<physical_expr::SetRows, physical_expr::Error> {
     let rows = function.evaluate_set_reserved(parameters, eval, &mut |bytes| reserved.grow(bytes).is_ok())?;
     if !ordinality {
         return Ok(rows);

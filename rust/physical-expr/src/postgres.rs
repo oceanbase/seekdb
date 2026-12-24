@@ -115,7 +115,7 @@ pub fn assign_array(
                 )))
             })?;
         }
-        result = crate::expression::subscript::assign(&result, ty, &spec, &keys[..indices.len()], value, max_bytes)?;
+        result = crate::subscript::assign(&result, ty, &spec, &keys[..indices.len()], value, max_bytes)?;
     }
     Ok(result)
 }

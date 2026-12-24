@@ -250,7 +250,7 @@ impl Path {
             let key = keys[i];
             let ty = layouts[i][key.0].sql_type.clone();
             let predicate = PhysicalExpr::try_new(
-                physical_plan::PhysicalExprKind::NativeCompare(
+                physical_expr::PhysicalExprKind::NativeCompare(
                     Comparison::Eq,
                     None,
                     PhysicalExpr::input(key, ty),
@@ -265,7 +265,7 @@ impl Path {
             Ok(plan(
                 Node::Filter {
                     input: Box::new(outer_node(source)),
-                    predicates: physical_plan::ExpressionGroup::predicates(vec![predicate]),
+                    predicates: physical_expr::ExpressionGroup::predicates(vec![predicate]),
                 },
                 layouts[i].clone(),
             ))

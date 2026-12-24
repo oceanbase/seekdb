@@ -168,7 +168,7 @@ impl<T, I> Path<'_, T, I> {
             }
             let filtered = Node::Filter {
                 input: Box::new(outer_node(Inner::Table(driver))),
-                predicates: physical_plan::ExpressionGroup::predicates(branch.filters.to_vec()),
+                predicates: physical_expr::ExpressionGroup::predicates(branch.filters.to_vec()),
             };
             let hash = Node::Join {
                 outer: Box::new(outer_node(Inner::Table(target))),
@@ -199,7 +199,7 @@ impl<T, I> Path<'_, T, I> {
             };
             parts.push(Node::Filter {
                 input: Box::new(projected),
-                predicates: physical_plan::ExpressionGroup::predicates(vec![self.condition.predicates[0].clone(), self.eq.clone()]),
+                predicates: physical_expr::ExpressionGroup::predicates(vec![self.condition.predicates[0].clone(), self.eq.clone()]),
             });
         }
         Ok(Some(Node::Append { children: parts }))

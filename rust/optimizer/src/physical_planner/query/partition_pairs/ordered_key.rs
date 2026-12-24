@@ -21,7 +21,8 @@ use physical_plan::{
     HeapFetch, IndexNestedLoopJoin, IndexProbe, IndexSearch, Projection, ProjectionItem as Item,
     ScanAccess, TupleSearch,
 };
-use physical_plan::expression::{PhysicalExpr, PhysicalExprKind as Kind, ScalarValue};
+use physical_expr::{PhysicalExpr, PhysicalExprKind as Kind};
+use values::ScalarValue;
 
 pub(in super::super) fn candidate(node: &LogicalPlan<'_>) -> bool {
     let LogicalPlan::Join {
@@ -395,7 +396,7 @@ pub(in super::super) fn apply<C: PlanCatalog>(
         };
         let filtered = Node::Filter {
             input: Box::new(local),
-            predicates: physical_plan::ExpressionGroup::predicates(vec![test.clone()]),
+            predicates: physical_expr::ExpressionGroup::predicates(vec![test.clone()]),
         };
         streams.push(Node::Projection {
             input: Box::new(filtered),

@@ -50,7 +50,7 @@ impl<'a> Spi<'a> {
 
     pub fn evaluate<T>(
         &self,
-        consume: impl FnOnce(executor::expression::EvalContext<'_>) -> error::Result<T>,
+        consume: impl FnOnce(physical_expr::EvalContext<'_>) -> error::Result<T>,
     ) -> error::Result<T> {
         let mut calls = Calls::new(self.session, self.access).with_settings(self.run.settings);
         if let Some(checks) = &self.checks {

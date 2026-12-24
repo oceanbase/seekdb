@@ -16,8 +16,8 @@
 //! OLD visibility and NEW checks can use the same plan with different
 //! parameter images and independent runtime counters.
 use super::*;
-use executor::plan::write::WriteOperation;
-use executor::plan::{PhysicalExpr, PhysicalExprKind};
+use physical_expr::{PhysicalExpr, PhysicalExprKind};
+use physical_plan::write::WriteOperation;
 use sql_types::postgres::routines::SessionFunction;
 use std::cell::Cell;
 use std::rc::Rc;

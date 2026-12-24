@@ -177,7 +177,7 @@ pub(in super::super) fn flatten<T, I>(root: &mut Node<T, I>, slots: &[Vec<u64>])
     collect(*input, condition, &mut steps);
     let mut source = Node::Filter {
         input: outer,
-        predicates: physical_plan::ExpressionGroup::predicates(predicates),
+        predicates: physical_expr::ExpressionGroup::predicates(predicates),
     };
     for (i, (table, mut condition)) in steps.into_iter().enumerate() {
         condition.lateral = false;

@@ -12,7 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use crate::{ExpressionGroup, InputSlot, PhysicalExpr, WorkspaceLayout};
+use physical_expr::{ExpressionGroup, InputSlot, PhysicalExpr, WorkspaceLayout};
 use std::sync::Arc;
 
 use super::PrimaryKeySelection;
@@ -84,7 +84,7 @@ pub enum WriteOperation {
 
 #[test]
 fn partial_assignment_binds_the_index_and_value_to_the_destination_column() {
-    use crate::expression::ScalarValue;
+    use values::ScalarValue;
     use sql_types::postgres::{AssignmentStep, Oid, PartialAssignment};
 
     let integer = |value| PhysicalExpr::constant(ScalarValue::bigint(value), Oid::INT8.sql_type());
@@ -108,7 +108,7 @@ fn partial_assignment_binds_the_index_and_value_to_the_destination_column() {
         unreachable!()
     };
     let workspace = layout.workspace(0);
-    crate::expression::with_standalone_context(|context| {
+    physical_expr::with_standalone_context(|context| {
         let row = workspace.row();
         for (expr, expected) in [(index, 2), (&changes[0].value, 42)] {
             assert_eq!(

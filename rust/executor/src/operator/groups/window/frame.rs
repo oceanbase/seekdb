@@ -15,8 +15,8 @@
 //! Represent an inclusive SQL frame after exclusion as at most three disjoint
 //! half-open ranges. Both positional and aggregate windows consume these.
 use super::{Position, Row};
-use crate::plan::{SortKey, WindowFrame};
-use crate::expression::Error;
+use physical_plan::{SortKey, WindowFrame};
+use physical_expr::Error;
 use sql_error::{Diagnostic, SqlState};
 use sql_types::query::{FrameBound, FrameExclusion, FrameUnit};
 use std::ops::Range;
@@ -56,7 +56,7 @@ impl Position {
         peers: &[SortKey],
         starts: &[usize],
         layout: &sql_types::RowLayout,
-        eval: crate::expression::EvalContext<'_>,
+        eval: physical_expr::EvalContext<'_>,
     ) -> Result<Selection, Error> {
         let bound = |kind: FrameBound, end: bool| -> Result<usize, Error> {
             let len = rows.len();
@@ -135,7 +135,7 @@ impl Position {
         rows: &[Row],
         peers: &[SortKey],
         layout: &sql_types::RowLayout,
-        eval: crate::expression::EvalContext<'_>,
+        eval: physical_expr::EvalContext<'_>,
         offset: &values::ScalarValue,
         kind: FrameBound,
         end: bool,

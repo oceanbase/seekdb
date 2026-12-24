@@ -66,7 +66,7 @@ fn push<T, I>(children: &mut [Node<T, I>], test: &Arc<PhysicalExpr>, width: usiz
         let source = std::mem::replace(input.as_mut(), Node::OneRow);
         **input = Node::Filter {
             input: Box::new(source),
-            predicates: physical_plan::ExpressionGroup::predicates(vec![check]),
+            predicates: physical_expr::ExpressionGroup::predicates(vec![check]),
         };
     }
     Some(())
@@ -202,7 +202,7 @@ fn shift<T, I>(
     }
     for (expressions, shifted, predicates, tests) in pending {
         *expressions = Projection::from_items(vec![shifted], 0);
-        *predicates = physical_plan::ExpressionGroup::predicates(tests);
+        *predicates = physical_expr::ExpressionGroup::predicates(tests);
     }
     Some(())
 }
@@ -284,7 +284,7 @@ pub(in super::super) fn buffer<T, I>(
     }
     shift(children, 0..skip, true)?;
     c.parent_width -= skip;
-    condition.predicates = physical_plan::ExpressionGroup::predicates(vec![check]);
+    condition.predicates = physical_expr::ExpressionGroup::predicates(vec![check]);
     columns.extend(plan.output.columns().iter().cloned().map(|mut col| {
         col.nullable = true;
         col

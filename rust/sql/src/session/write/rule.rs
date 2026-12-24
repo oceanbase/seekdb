@@ -65,7 +65,7 @@ impl Session {
     pub(crate) fn evaluate_rule(
         &self,
         tx: &engine::Transaction,
-        expression: &executor::plan::PhysicalExpr,
+        expression: &physical_expr::PhysicalExpr,
         row: &[values::ScalarValue],
     ) -> error::Result<values::ScalarValue> {
         let mut access = self.read_access()?;
@@ -98,7 +98,7 @@ impl Session {
 pub(crate) struct BoundRules {
     pub(in crate::session) key_update: Option<crate::rows::KeyUpdate>,
     pub(in crate::session) actions: Vec<RowAction>,
-    pub(in crate::session) suppress: Vec<(bool,std::sync::Arc<executor::plan::PhysicalExpr>)>,
+    pub(in crate::session) suppress: Vec<(bool,std::sync::Arc<physical_expr::PhysicalExpr>)>,
 }
 
 impl BoundRules {
@@ -263,7 +263,7 @@ impl super::WritePlan {
         scope: RuleScope,
     ) -> error::Result<()> {
         use catalog::TriggerEvent::{Delete, Insert, Update};
-        use executor::plan::write::WriteOperation;
+        use physical_plan::write::WriteOperation;
         use sql_error::{Diagnostic, SqlState};
         let conflict = self.conflict.is_some()
             || matches!(

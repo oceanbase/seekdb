@@ -14,7 +14,7 @@
 
 //! Breadth-first recursive UNION for a filtered projection of the work table.
 use super::*;
-use crate::plan::PhysicalExpr;
+use physical_expr::PhysicalExpr;
 use std::collections::{HashSet, VecDeque};
 use std::sync::Arc;
 
@@ -58,7 +58,7 @@ pub(super) fn iterate<R: StatementReader>(
     anchor: &mut Pull<'_, R::Error>,
     reader: &R,
     lookup: Option<(usize, usize)>,
-    traversal: Option<&crate::expression::traversal::Traversal>,
+    traversal: Option<&physical_expr::traversal::Traversal>,
     joined: Option<&(usize, R::Table)>,
     distinct: bool,
     predicates: &[Arc<PhysicalExpr>],
@@ -165,7 +165,7 @@ pub(super) fn iterate<R: StatementReader>(
             let mut keep = true;
             for test in predicates {
                 let value = test.evaluate_with_values(&inputs, params, eval)?;
-                if value.truth().map_err(Error::from)? != crate::expression::Truth::True {
+                if value.truth().map_err(Error::from)? != values::Truth::True {
                     keep = false;
                     break;
                 }

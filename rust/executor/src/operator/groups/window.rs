@@ -19,11 +19,11 @@ use super::{
     RowLayout, Run, ScalarValue, SortKey,
 };
 use crate::operator::memory::Reservation;
-use crate::plan::{BoundSortKey, WindowInput, WindowValue};
+use physical_plan::{BoundSortKey, WindowInput, WindowValue};
 use sql_error::{Diagnostic, SqlState};
 
 mod frame;
-use crate::plan::WindowFrame;
+use physical_plan::WindowFrame;
 use frame::Selection;
 type Row = Vec<ScalarValue>;
 
@@ -68,7 +68,7 @@ impl NonNulls {
     }
 
     fn rebuild(
-        &mut self, rows: &[Row], eval: crate::expression::EvalContext<'_>, memory: &mut Reservation,
+        &mut self, rows: &[Row], eval: physical_expr::EvalContext<'_>, memory: &mut Reservation,
     ) -> Result<(), GroupError> {
         memory.resize(0)?;
         for (slot, positions) in &mut self.0 {
@@ -101,19 +101,19 @@ impl NonNulls {
 }
 
 trait WindowInputExt {
-    fn read(&self, row: &Row, eval: crate::expression::EvalContext<'_>) -> Result<ScalarValue, Error>;
+    fn read(&self, row: &Row, eval: physical_expr::EvalContext<'_>) -> Result<ScalarValue, Error>;
     fn scan(
         &self,
         rows: &[Row],
         indices: impl Iterator<Item = usize>,
         n: usize,
-        eval: crate::expression::EvalContext<'_>,
+        eval: physical_expr::EvalContext<'_>,
     ) -> Result<Option<ScalarValue>, Error>;
     fn scans_nulls(&self) -> bool;
 }
 
 impl WindowInputExt for WindowInput {
-    fn read(&self, row: &Row, eval: crate::expression::EvalContext<'_>) -> Result<ScalarValue, Error> {
+    fn read(&self, row: &Row, eval: physical_expr::EvalContext<'_>) -> Result<ScalarValue, Error> {
         match self {
             Self::Column { slot, .. } => row.get(slot.0).cloned().ok_or(Error::MissingInput),
             Self::Deferred { expression, .. } => expression.evaluate_with_values(row, &[], eval),
@@ -125,7 +125,7 @@ impl WindowInputExt for WindowInput {
         rows: &[Row],
         indices: impl Iterator<Item = usize>,
         mut n: usize,
-        eval: crate::expression::EvalContext<'_>,
+        eval: physical_expr::EvalContext<'_>,
     ) -> Result<Option<ScalarValue>, Error> {
         for (step, index) in indices.enumerate() {
             eval.check_iteration(step)?;
@@ -172,7 +172,7 @@ impl Position {
         rows: &[Row],
         selected: &Selection,
         operation: &WindowValue,
-        eval: crate::expression::EvalContext<'_>,
+        eval: physical_expr::EvalContext<'_>,
         non_nulls: &NonNulls,
     ) -> Result<ScalarValue, Error> {
         let i = self.row;
@@ -328,8 +328,8 @@ pub(crate) fn window_rows<E: From<Error> + From<MemoryLimit>>(
     layout: &RowLayout,
     outputs: &[(InputSlot, WindowValue)],
     frame: Option<&WindowFrame>,
-    conditions: &crate::plan::WindowConditions,
-    eval: crate::expression::EvalContext<'_>,
+    conditions: &physical_plan::WindowConditions,
+    eval: physical_expr::EvalContext<'_>,
     check: &dyn Fn() -> Result<(), E>,
     budget: &MemoryBudget,
     run: &mut Run<'_, E>,
@@ -474,7 +474,7 @@ pub(crate) fn window_rows<E: From<Error> + From<MemoryLimit>>(
                         && selected.0[0].start < previous.0[0].end
                         && previous.0[0].end <= selected.0[0].end
                         && previous.0[1..].iter().chain(&selected.0[1..]).all(|r|r.is_empty())
-                        && frame.expressions.iter().any(|e|matches!(e,crate::plan::AggregateExpr::User{program,..} if program.inverse.is_some())) =>
+                        && frame.expressions.iter().any(|e|matches!(e,physical_plan::AggregateExpr::User{program,..} if program.inverse.is_some())) =>
                     {
                         // The surviving prefix has already been accumulated by
                         // each successful inverse. Other states replay it.
@@ -483,7 +483,7 @@ pub(crate) fn window_rows<E: From<Error> + From<MemoryLimit>>(
                         overlap_end = previous.0[0].end;
                         let mut bytes = group.bytes();
                         for (i,(expr,state)) in frame.expressions.iter().zip(old.states).enumerate() {
-                            let crate::plan::AggregateExpr::User{program,slot,filter,..}=expr else {continue};
+                            let physical_plan::AggregateExpr::User{program,slot,filter,..}=expr else {continue};
                             let super::State::User(mut acc) = state else {continue};
                             if program.inverse.is_none() {continue;}
                             let mut reuse=true;

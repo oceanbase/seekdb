@@ -203,7 +203,7 @@ pub(super) fn restrict_right<C: super::PlanCatalog>(
                 on_probes: Vec::new(),
                 lateral: false,
                 parent_width: 0,
-                predicates: physical_plan::ExpressionGroup::predicates(vec![comparison]),
+                predicates: physical_expr::ExpressionGroup::predicates(vec![comparison]),
                 output: JoinOutput::Anti,
                 left_nulls: None,
             },
@@ -224,8 +224,8 @@ pub(super) fn restrict_right<C: super::PlanCatalog>(
     Ok((input, true))
 }
 
-fn coalesced(expr: &physical_plan::PhysicalExpr) -> bool {
-    use physical_plan::PhysicalExprKind as Kind;
+fn coalesced(expr: &physical_expr::PhysicalExpr) -> bool {
+    use physical_expr::PhysicalExprKind as Kind;
     let Kind::FirstNonNull { inputs, .. } = expr.kind() else {
         return false;
     };
@@ -307,9 +307,9 @@ pub(super) fn projected<C: super::PlanCatalog>(
     test: &SubqueryTest,
     bindings: &mut super::PhysicalExprBuilder<'_>,
     merge: bool,
-) -> Result<Option<(JoinMethod, std::sync::Arc<physical_plan::PhysicalExpr>)>, C::Error> {
+) -> Result<Option<(JoinMethod, std::sync::Arc<physical_expr::PhysicalExpr>)>, C::Error> {
     use physical_plan::{Operator as Node, Projection, ProjectionItem};
-    use physical_plan::{PhysicalExpr, PhysicalExprKind as Kind};
+    use physical_expr::{PhysicalExpr, PhysicalExprKind as Kind};
     let SubqueryTest::Quantified {
         left,
         operator,

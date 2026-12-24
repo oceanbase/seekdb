@@ -9,6 +9,7 @@ sql-error = { workspace = true }
 error = { workspace = true }
 query = { workspace = true }
 sql-types = { workspace = true }
+physical-expr = { workspace = true }
 physical-plan = { workspace = true }
 charset = { workspace = true }
 catalog-types = { workspace = true }
@@ -16,4 +17,4 @@ values = { workspace = true }
 sql-function = { workspace = true }
 
 [dev-dependencies]
-physical-plan = { workspace = true, features = ["test-support"] }
+physical-expr = { workspace = true, features = ["test-support"] }

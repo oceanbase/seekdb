@@ -14,7 +14,7 @@
 
 //! Each active operator owns its argument buffers and its current row's projection memo.
 
-use crate::physical_expr::ResultTarget;
+use crate::expression::ResultTarget;
 use super::{
     evaluate::{EvalValue, ProjectionMemo},
     Error, EvalContext, ExpressionGroup, InputSlot, PhysicalExpr, WorkspaceLayout,

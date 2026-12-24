@@ -20,7 +20,7 @@ use physical_plan::{
     PrimaryScan, Projection, ProjectionItem, ScanAccess,
 };
 use query::{ColumnRef, Expr};
-use physical_plan::InputSlot;
+use physical_expr::InputSlot;
 
 pub(super) fn direct_columns(right: &LogicalPlan<'_>) -> Option<Vec<u64>> {
     let LogicalPlan::Inline {

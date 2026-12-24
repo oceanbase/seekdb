@@ -262,7 +262,7 @@ pub(in super::super) fn apply<T, I>(
     let dead = Node::Limit {
         input: Box::new(project(
             Node::OneRow,
-            vec![Item::Constant(physical_plan::expression::ScalarValue::NULL)],
+            vec![Item::Constant(values::ScalarValue::NULL)],
         )),
         count: 1,
         offset: 0,
@@ -314,7 +314,7 @@ pub(in super::super) fn apply<T, I>(
     else {
         unreachable!()
     };
-    *gate = physical_plan::ExpressionGroup::predicates(vec![path.gate]);
+    *gate = physical_expr::ExpressionGroup::predicates(vec![path.gate]);
     items[0] = Item::Forward(path.forwarded);
     let scan = Node::Filter {
         input: Box::new(scan),

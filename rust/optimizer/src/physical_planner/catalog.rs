@@ -20,7 +20,7 @@ use crate::Unsupported;
 use catalog_types::FulltextIndex;
 use physical_plan::{Inner, Operator};
 use query::{RelationIndex, RelationRef};
-use physical_plan::InputSlot;
+use physical_expr::InputSlot;
 
 #[derive(Clone, Default)]
 pub struct ColumnOrigin {
@@ -165,7 +165,7 @@ pub trait PlanCatalog {
 
     fn observe_work_table(
         &mut self,
-        _key: &std::sync::Arc<physical_plan::PhysicalExpr>,
+        _key: &std::sync::Arc<physical_expr::PhysicalExpr>,
         _work: &crate::WorkTable<'_>,
         _columns: &[query::TargetEntry<'_>],
     ) {
@@ -173,7 +173,7 @@ pub trait PlanCatalog {
 
     fn observe_function(
         &mut self,
-        _function: &std::sync::Arc<physical_plan::PhysicalExpr>,
+        _function: &std::sync::Arc<physical_expr::PhysicalExpr>,
         _argument: &query::Expr,
         _alias: &[u8],
         _columns: &[Vec<u8>],
@@ -182,8 +182,8 @@ pub trait PlanCatalog {
 
     fn rebind_function(
         &mut self,
-        _old: &std::sync::Arc<physical_plan::PhysicalExpr>,
-        _new: &std::sync::Arc<physical_plan::PhysicalExpr>,
+        _old: &std::sync::Arc<physical_expr::PhysicalExpr>,
+        _new: &std::sync::Arc<physical_expr::PhysicalExpr>,
     ) {
     }
 
@@ -193,7 +193,7 @@ pub trait PlanCatalog {
     /// A false gate can replace an entire physical join, leaving only its layout.
     fn observe_empty_join(
         &mut self,
-        _gate: &std::sync::Arc<physical_plan::PhysicalExpr>,
+        _gate: &std::sync::Arc<physical_expr::PhysicalExpr>,
         _input: &Operator<Self::Table, Self::Index>,
         _lateral: Option<&physical_plan::Projection>,
     ) {

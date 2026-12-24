@@ -99,7 +99,7 @@ mod tests {
                     reads += 1;
                     if reads % 3 == 0 { rows.push(vec![ScalarValue::bigint(reads)]); }
                 }
-                Ok::<_, crate::expression::Error>(Some(rows))
+                Ok::<_, physical_expr::Error>(Some(rows))
             });
             let mut remaining = 2;
             for expected in [3, 6] {

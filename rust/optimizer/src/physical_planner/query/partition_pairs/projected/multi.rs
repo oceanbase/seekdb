@@ -17,7 +17,7 @@
 //! projected slots for the actual equality comparison.
 use super::super::super::lateral_join::remap;
 use super::*;
-use physical_plan::PhysicalExprKind as Kind;
+use physical_expr::PhysicalExprKind as Kind;
 
 pub(in super::super::super) struct Request {
     inputs: [Input; 2],

@@ -12,8 +12,8 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use crate::expression::{
-    assign_character, cast_integer, Error, EvalContext, ScalarValue,
+use crate::{
+    evaluate::{assign_character, cast_integer}, Error, EvalContext, ScalarValue,
     ScalarValueView, Warning,
 };
 use sql_types::{Oid, SqlType};
@@ -67,8 +67,8 @@ pub(super) fn apply(
         _ if matches!(target_type.oid(), Oid::BPCHAR_ARRAY | Oid::VARCHAR_ARRAY | Oid::NUMERIC_ARRAY)
             && target_type.typmod() > 4 =>
         {
-            let text = crate::expression::postgres::render(&value, source_type.base_type().oid())?;
-            crate::expression::postgres::input(text, target_type.oid(), target_type.typmod())
+            let text = crate::postgres::render(&value, source_type.base_type().oid())?;
+            crate::postgres::input(text, target_type.oid(), target_type.typmod())
         }
         _ if let Some(target) = target_type.integer_width() => apply_policy(
             context,
@@ -94,7 +94,7 @@ pub(super) fn apply(
             context,
             AssignmentIssue::TooLong,
             |error| *error == Error::ValueTooLong,
-            |overflow| crate::expression::assign_text(source, target_type, overflow),
+            |overflow| crate::evaluate::assign_text(source, target_type, overflow),
         ),
         ScalarValueView::Text { .. } if target_type.max_chars().is_some() => {
             let bytes = value.into_bytes()?;

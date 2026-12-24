@@ -14,7 +14,8 @@
 
 //! Specialize immutable input conversions once for a scan, including empty scans.
 
-use super::{Error, EvalContext, ExpressionGroup, PhysicalExpr, PhysicalExprKind as Kind, ScalarValue, Truth};
+use super::{Error, EvalContext, ExpressionGroup, PhysicalExpr, PhysicalExprKind as Kind, ScalarValue};
+use values::Truth;
 use sql_types::postgres::{
     Oid,
     routines::Volatility,

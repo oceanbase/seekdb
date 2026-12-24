@@ -111,7 +111,7 @@ fn assigned_value(
             let number = if let Ok(Some(n)) = value.as_i64() {
                 Some(n.to_string())
             } else {
-                executor::expression::type_output(&value, oid).ok()
+                physical_expr::type_output(&value, oid).ok()
             };
             if let Some(number) = number {
                 return Ok(format!("'{number}'::{}", oid.display_name()));
@@ -170,7 +170,7 @@ fn conflict(
 ) -> Result<Option<ConflictInfo>> {
     let Some(terms) = plan.conflict_terms() else {
         // Unqualified DO NOTHING is part of the insert operation itself.
-        return Ok(matches!(plan.target.operation, executor::plan::write::WriteOperation::Insert { on_conflict_do_nothing: true, .. }).then(|| ConflictInfo {
+        return Ok(matches!(plan.target.operation, physical_plan::write::WriteOperation::Insert { on_conflict_do_nothing: true, .. }).then(|| ConflictInfo {
             action: "NOTHING", arbiters: Vec::new(), filter: None,
         }));
     };

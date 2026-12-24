@@ -198,7 +198,7 @@ pub(super) fn input_order(
                         inputs
                             .iter()
                             .position(|e| **e == key.expression)
-                            .map(physical_plan::InputSlot)
+                            .map(physical_expr::InputSlot)
                     })?;
                 Some(PhysicalSortKey {
                     slot,

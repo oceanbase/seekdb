@@ -16,7 +16,8 @@ use std::sync::Arc;
 
 use physical_plan::{Operator, PhysicalPlan, Projection, SortKey};
 use query::Expr;
-use physical_plan::expression::{InputSlot, PhysicalExpr, ScalarValue};
+use physical_expr::{InputSlot, PhysicalExpr};
+use values::ScalarValue;
 use sql_types::{ColumnDesc, Oid, RowLayout, SqlType};
 
 use super::{PlannedBlock, PhysicalExprBuilder, PlanBuildError, ProjectionSpec, target_column};
@@ -51,7 +52,7 @@ pub(crate) fn build_set_values<T, I>(
             } else {
                 bindings.assignment(cell, target.sql_type.clone())
             }
-        }).collect::<Result<_, _>>().map(physical_plan::ExpressionGroup::values)
+        }).collect::<Result<_, _>>().map(physical_expr::ExpressionGroup::values)
     }).collect::<Result<_, _>>()?;
     finish_set(query, Operator::Values { rows }, output, limit, bindings.parameter_types())
 }

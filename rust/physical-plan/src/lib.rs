@@ -12,19 +12,12 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! The optimizer selects physical operators. The executor owns their activations.
-//! Expression evaluators are shared with planning for constant folding.
+//! Physical operator trees shared by the optimizer, plan builder and executor.
+//! Operators reference physical expressions but own no execution state.
 
 mod aggregate;
-pub mod expression;
 mod operator;
-mod physical_expr;
 pub mod write;
 
 pub use aggregate::AggregateCall;
 pub use operator::*;
-pub use physical_expr::{
-    CaseSelector, ExpressionGroup, FunctionAssertion, FunctionNotice, InputSlot, IntegerMembership,
-    PhysicalExpr, PhysicalExprKind, PreparedComparison, PreparedSubjectComparison, SubjectCast,
-    WorkspaceLayout,
-};

@@ -163,7 +163,7 @@ impl Calls<'_> {
                 raw.to_owned(),
                 base,
             )
-            .map_err(executor::expression::Error::from)?,
+            .map_err(physical_expr::Error::from)?,
         };
         Ok(parsed)
     }

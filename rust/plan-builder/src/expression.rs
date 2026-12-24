@@ -15,8 +15,8 @@
 //! Bind standalone expressions for SQL and table rewrites.
 
 use crate::PlanBuildError;
-use executor::plan::PhysicalExpr;
 use optimizer::physical_planner::PhysicalExprBuilder;
+use physical_expr::PhysicalExpr;
 use query::Expr;
 use sql_types::SqlType;
 use std::sync::Arc;

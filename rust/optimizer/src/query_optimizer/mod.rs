@@ -102,7 +102,7 @@ pub fn prepare<'sql, C: Catalog>(
 
 /// Stable predicates independent of the joined write row guard the whole
 /// source. Leave unsupported expressions in the normal filter.
-pub fn write_startup(query: &mut Query<'_>) -> Vec<std::sync::Arc<physical_plan::PhysicalExpr>> {
+pub fn write_startup(query: &mut Query<'_>) -> Vec<std::sync::Arc<physical_expr::PhysicalExpr>> {
     let mut startup = Vec::new();
     query.filter.retain(|predicate| {
         let expr = Expr::Predicate(Box::new(predicate.clone()));
@@ -125,7 +125,7 @@ pub fn write_startup(query: &mut Query<'_>) -> Vec<std::sync::Arc<physical_plan:
 pub fn constant_gate(
     query: &Query<'_>,
     execute: bool,
-) -> Result<Option<physical_plan::ExpressionGroup>, physical_plan::expression::Error> {
+) -> Result<Option<physical_expr::ExpressionGroup>, physical_expr::Error> {
     if execute {
         for item in &query.projection {
             constant::plan_case_constants(&item.expression)?;

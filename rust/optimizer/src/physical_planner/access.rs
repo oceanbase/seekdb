@@ -142,7 +142,7 @@ pub(super) fn record_keys(
         let (_, ty) = var.column_type.sql_type.record_fields()?.get(*index)?;
         if ty != return_type || !ty.is_signed_integer() { return None; }
         Some((var.relation, physical_plan::RecordKey {
-            input: physical_plan::InputSlot(column.0), field: *index, ty: ty.oid(),
+            input: physical_expr::InputSlot(column.0), field: *index, ty: ty.oid(),
         }))
     };
     let (a,b) = (field(left)?, field(right)?);

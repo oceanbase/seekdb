@@ -15,7 +15,7 @@
 //! PostgreSQL record text I/O. An empty field is NULL. A quoted empty
 //! string is a non-NULL field. Types come from the snapshot's descriptor.
 use super::{postgres, Error, ScalarValue};
-use sql_types::{Oid, SqlType};
+use sql_types::{postgres::Comparison, Oid, SqlType};
 
 fn parse(bytes: &[u8]) -> Result<Vec<Option<Vec<u8>>>, Error> {
     values::record::parse(bytes).map_err(|_| Error::InvalidText)
@@ -187,7 +187,7 @@ pub fn assign<E>(
                     let child = if level + 1 == change.path.len() {
                         ScalarValue::NULL
                     } else {
-                        crate::expression::subscript::read(&current,*array,spec,&keys)?
+                        crate::subscript::read(&current,*array,spec,&keys)?
                     };
                     parents.push(Parent::Subscripts(current,*array,*spec,keys));
                     current=child;
@@ -212,9 +212,9 @@ pub fn assign<E>(
                     construct(values, fields)?
                 }
                 Parent::Jsonb(base, keys) =>
-                    crate::expression::json_subscript::assign(&base, &keys, &current, max_bytes)?,
+                    crate::json_subscript::assign(&base, &keys, &current, max_bytes)?,
                 Parent::Subscripts(base, array, spec, keys) =>
-                    crate::expression::subscript::assign(&base, array, &spec, &keys, current, max_bytes)?,
+                    crate::subscript::assign(&base, array, &spec, &keys, current, max_bytes)?,
                 Parent::Array(value, array, key) => postgres::assign_array_1d(
                     &value, array, max_bytes, std::iter::once(Ok((key, current))),
                 )?,
@@ -273,12 +273,12 @@ pub fn construct(values: Vec<ScalarValue>, types: &[SqlType]) -> Result<ScalarVa
 /// Row ordering stops at the first unequal pair, including an indeterminate
 /// pair. Equality can still be disproved by a later pair after a NULL.
 pub(super) fn compare<'a, T>(
-    operator: super::Comparison,
+    operator: Comparison,
     left: &'a [T],
     right: &'a [T],
-    evaluate: impl Fn(&'a T) -> Result<super::EvalValue<'a>, Error>,
+    evaluate: impl Fn(&'a T) -> Result<super::evaluate::EvalValue<'a>, Error>,
 ) -> Result<ScalarValue, Error> {
-    use super::{Comparison, Truth};
+    use values::Truth;
     use std::cmp::Ordering;
     if left.len() != right.len() {
         return Err(Error::TypeMismatch);
@@ -298,7 +298,7 @@ pub(super) fn compare<'a, T>(
             }
             continue;
         }
-        let order = super::compare_choice(a, b, None)?;
+        let order = super::evaluate::compare_choice(a, b, None)?;
         if order != Ordering::Equal {
             return Ok(Truth::from(operator.test(order)).into());
         }

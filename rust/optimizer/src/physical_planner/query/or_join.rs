@@ -25,7 +25,8 @@ use physical_plan::{
 use query::{
     ColumnRef, Comparison, Expr, JoinKind, LogicalOperator as Op, Predicate, RelationIndex,
 };
-use physical_plan::expression::{InputSlot, ScalarValue};
+use physical_expr::InputSlot;
+use values::ScalarValue;
 use sql_types::{RowLayout, SqlType};
 use std::collections::BTreeMap;
 
@@ -202,7 +203,7 @@ impl Path {
                 let pred = PhysicalExprBuilder::new(&scan.slots).predicate(&local)?;
                 root = Node::Filter {
                     input: Box::new(root),
-                    predicates: physical_plan::ExpressionGroup::predicates(vec![pred]),
+                    predicates: physical_expr::ExpressionGroup::predicates(vec![pred]),
                 };
             }
             inputs.push(PhysicalPlan {
@@ -231,7 +232,7 @@ impl Path {
             condition: JoinCondition {
                 reuse: InnerReuse::Materialize,
                 on_probes: vec![],
-                predicates: physical_plan::ExpressionGroup::predicates(vec![test]),
+                predicates: physical_expr::ExpressionGroup::predicates(vec![test]),
                 output: JoinOutput::Matches,
                 left_nulls: None,
                 lateral: false,

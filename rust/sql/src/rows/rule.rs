@@ -30,12 +30,12 @@ pub(crate) struct RowAction {
 pub(crate) enum RowInput {
     Delete {
         slot: usize,
-        key: Arc<executor::plan::PhysicalExpr>,
+        key: Arc<physical_expr::PhysicalExpr>,
         seen: std::collections::HashSet<i64>,
     },
     Projection(UpdateAction),
     Rule {
-        fields: Vec<(usize, bool, Arc<executor::plan::PhysicalExpr>)>,
+        fields: Vec<(usize, bool, Arc<physical_expr::PhysicalExpr>)>,
         width: usize,
         paths: Vec<sql_types::postgres::PartialAssignment<ScalarValue>>,
     },
@@ -78,7 +78,7 @@ impl RuleRows<'_, '_> {
                         )?;
                         row[*dest] = if let Some(edit) = paths.get_mut(i).filter(|p| !p.path.is_empty()) {
                             edit.value = value;
-                            executor::expression::record::assign(&row[*dest], std::slice::from_ref(edit),
+                            physical_expr::record::assign(&row[*dest], std::slice::from_ref(edit),
                                 engine::MAX_ROW_BYTES, |v| Ok(v.clone()))?
                         } else {
                             value
@@ -156,7 +156,7 @@ impl StatementWriter for RuleRows<'_, '_> {
             .session
             .evaluate_rule(self.writer.tx, key, old)?
             .as_i64()
-            .map_err(executor::expression::Error::from)?
+            .map_err(physical_expr::Error::from)?
         else {
             return Ok(false);
         };
@@ -168,7 +168,7 @@ impl StatementWriter for RuleRows<'_, '_> {
         let mut rejected = 0;
         let mut nested = self.writer.direct();
         nested.visit(self.target, ScanBounds::Full, |row| {
-            if row.values()[*slot].as_i64().map_err(executor::expression::Error::from)? == Some(value) {
+            if row.values()[*slot].as_i64().map_err(physical_expr::Error::from)? == Some(value) {
                 rows.push(row);
             } else if self.metrics.is_some() {
                 rejected += 1;

@@ -17,10 +17,10 @@
 
 use super::*;
 use crate::operator::memory::Reservation;
-use crate::plan::{Inner, RecordKey};
+use physical_plan::{Inner, RecordKey};
 
-fn record_key(value: &ScalarValue, key: RecordKey) -> Result<Option<i64>, crate::expression::Error> {
-    crate::expression::record::field(value.clone(), key.field, key.ty.sql_type())?.as_i64().map_err(Into::into)
+fn record_key(value: &ScalarValue, key: RecordKey) -> Result<Option<i64>, physical_expr::Error> {
+    physical_expr::record::field(value.clone(), key.field, key.ty.sql_type())?.as_i64().map_err(Into::into)
 }
 
 type Entry = (i64, usize, Vec<ScalarValue>);
@@ -40,7 +40,7 @@ pub(super) enum Suspended {
 impl Suspended {
     pub(super) fn probe<R: ResumableReader>(
         &self, reader: &R, table: &R::Table, bounds: ScanBounds<'_>,
-        memory: &MemoryBudget, left: &[ScalarValue], slots: &[crate::plan::InputSlot],
+        memory: &MemoryBudget, left: &[ScalarValue], slots: &[physical_expr::InputSlot],
     ) -> Result<OwnedScan<R::Error>, R::Error> {
         match self {
             Self::Rescan => reader.resume_scan(memory, table, None, bounds),
@@ -51,7 +51,7 @@ impl Suspended {
             Self::Lookup { entries, buckets, .. } => {
                 let mut matches = Vec::new();
                 for slot in slots {
-                    let key = left.get(slot.0).ok_or_else(R::invalid_row)?.as_i64().map_err(crate::expression::Error::from)?;
+                    let key = left.get(slot.0).ok_or_else(R::invalid_row)?.as_i64().map_err(physical_expr::Error::from)?;
                     if let Some(range) = key.and_then(|key| buckets.get(&key)) {
                         if !matches.contains(range) { matches.push(range.clone()); }
                     }
@@ -71,14 +71,14 @@ impl Suspended {
 pub(super) enum Prepared<'a, S> {
     Table(S, Option<crate::operator::ScanOwner<'a>>),
     Lookup {
-        outer: &'a [crate::plan::InputSlot],
+        outer: &'a [physical_expr::InputSlot],
         field: Option<RecordKey>,
         layout: RowLayout,
         entries: Vec<Entry>,
         buckets: std::collections::HashMap<i64, std::ops::Range<usize>>,
         _memory: Reservation,
     },
-    Function(&'a RowLayout, &'a crate::plan::PhysicalExpr, bool, &'a MemoryBudget),
+    Function(&'a RowLayout, &'a physical_expr::PhysicalExpr, bool, &'a MemoryBudget),
     Buffered {
         layout: RowLayout,
         values: Vec<Vec<ScalarValue>>,
@@ -98,7 +98,7 @@ pub(super) fn prepare<'a, R: StatementReader>(
     control: ExecContext<'a>,
     eval: EvalContext<'_>,
     memory: &'a MemoryBudget,
-    owner: &crate::plan::Operator<R::Table, R::Index>,
+    owner: &physical_plan::Operator<R::Table, R::Index>,
 ) -> Result<Prepared<'a, R::Storage>, R::Error> {
     match inner {
         Inner::Table(table) => Ok(Prepared::Table(reader.prepare(table)?, control.metrics.map(|metrics| metrics.scan_owner(owner)))),
@@ -167,7 +167,7 @@ fn open_probe<'a, 'm: 'a, R: StatementReader>(
 /// replay the buffered prefix through the regular membership probe.
 pub(super) fn right_semi_join<R: StatementReader>(
     child: &mut Pull<'_, R::Error>, reader: &R, node: &Operator<R::Table, R::Index>,
-    owner: &Operator<R::Table, R::Index>, outer: crate::plan::InputSlot, inner: crate::plan::InputSlot, control: ExecContext<'_>,
+    owner: &Operator<R::Table, R::Index>, outer: physical_expr::InputSlot, inner: physical_expr::InputSlot, control: ExecContext<'_>,
     reservation: &mut Reservation,
 ) -> Result<(std::collections::VecDeque<Vec<ScalarValue>>, bool), R::Error> {
     let Operator::Scan { table, .. } = node else { return Err(R::invalid_row()) };
@@ -190,7 +190,7 @@ pub(super) fn right_semi_join<R: StatementReader>(
     let total = rows.len();
     let mut buckets = std::collections::HashMap::<i64, Vec<_>>::new();
     while let Some(row) = rows.pop_front() {
-        let value = row.get(outer.0).ok_or_else(R::invalid_row)?.as_i64().map_err(crate::expression::Error::from)?;
+        let value = row.get(outer.0).ok_or_else(R::invalid_row)?.as_i64().map_err(physical_expr::Error::from)?;
         if let Some(key) = value { buckets.entry(key).or_default().push(row); }
     }
     if let Some(metrics) = control.metrics {
@@ -203,7 +203,7 @@ pub(super) fn right_semi_join<R: StatementReader>(
         while let Some(row) = Invocation::row(&mut read, || scan.advance())? {
             control.check()?;
             let key = row.value(inner.0, &sql_types::Oid::INT8.sql_type())
-                .and_then(|v| v.as_i64()).map_err(crate::expression::Error::from)?;
+                .and_then(|v| v.as_i64()).map_err(physical_expr::Error::from)?;
             if let Some(matches) = key.and_then(|k| buckets.remove(&k)) {
                 rows.extend(matches.into_iter().rev());
                 if buckets.is_empty() { break; }
@@ -222,12 +222,12 @@ pub(super) fn exists<'a, R: StatementReader>(
     node: &Operator<R::Table, R::Index>,
     inputs: Inputs<'_>,
     key: Option<&ScalarValue>,
-    slot: crate::plan::InputSlot,
+    slot: physical_expr::InputSlot,
     control: ExecContext<'_>,
     memory: &'a MemoryBudget,
 ) -> Result<ScalarValue, R::Error> {
     let Operator::Scan { table, access } = node else { return Err(R::invalid_row()) };
-    let key = match key.map(ScalarValue::as_i64).transpose().map_err(crate::expression::Error::from)? {
+    let key = match key.map(ScalarValue::as_i64).transpose().map_err(physical_expr::Error::from)? {
         Some(Some(n)) => n,
         Some(None) => return Ok(ScalarValue::bigint(0)),
         _ => return Err(R::invalid_row()),
@@ -245,7 +245,7 @@ pub(super) fn exists<'a, R: StatementReader>(
                     for row in batch {
                         control.check()?;
                         let Some(value) = row.get(slot.0).ok_or_else(R::invalid_row)?
-                            .as_i64().map_err(crate::expression::Error::from)? else { continue };
+                            .as_i64().map_err(physical_expr::Error::from)? else { continue };
                         if !insert_key(&mut keys, &mut reservation, value) { return Ok(()); }
                     }
                 }
@@ -271,7 +271,7 @@ pub(super) fn exists<'a, R: StatementReader>(
     let (mut rows, mut read) = open_probe(reader, &table, node, control)?;
     while let Some(row) = Invocation::row(&mut read, || rows.advance())? {
         control.check()?;
-        match row.value(slot.0,&sql_types::Oid::INT8.sql_type()).and_then(|v|v.as_i64()).map_err(crate::expression::Error::from)? {
+        match row.value(slot.0,&sql_types::Oid::INT8.sql_type()).and_then(|v|v.as_i64()).map_err(physical_expr::Error::from)? {
             Some(n) if n == key => return Ok(ScalarValue::bigint(1)),
             Some(_) | None => {}
         }
@@ -289,14 +289,14 @@ pub(super) fn integer_lookup<'a, R: StatementReader>(
     cache: &std::cell::OnceCell<Option<FirstRows>>,
     reader: &R,
     node: &Operator<R::Table, R::Index>,
-    evaluate_key: impl FnOnce() -> Result<ScalarValue, crate::expression::Error>,
-    inner: crate::plan::InputSlot,
-    output: crate::plan::InputSlot,
+    evaluate_key: impl FnOnce() -> Result<ScalarValue, physical_expr::Error>,
+    inner: physical_expr::InputSlot,
+    output: physical_expr::InputSlot,
     first_only: bool,
     control: ExecContext<'_>,
     memory: &'a MemoryBudget,
 ) -> Result<Option<ScalarValue>, R::Error> {
-    let evaluate = || -> Result<_, R::Error> { Ok(evaluate_key()?.as_i64().map_err(crate::expression::Error::from)?) };
+    let evaluate = || -> Result<_, R::Error> { Ok(evaluate_key()?.as_i64().map_err(physical_expr::Error::from)?) };
     if let Some(Some(rows)) = cache.get() {
         if rows.entries.is_empty() { return Ok(None); }
         return Ok(evaluate()?.map_or(Ok(None), |key| rows.get(key, first_only))?);
@@ -321,16 +321,16 @@ pub(super) fn integer_lookup<'a, R: StatementReader>(
             needle = once()?;
         }
         let Some(key) = needle else { return Ok(None) };
-        let id = match row.value(inner.0,&sql_types::Oid::INT8.sql_type()).and_then(|v|v.as_i64()).map_err(crate::expression::Error::from)? {
+        let id = match row.value(inner.0,&sql_types::Oid::INT8.sql_type()).and_then(|v|v.as_i64()).map_err(physical_expr::Error::from)? {
             Some(n) => n,
             None => continue,
         };
-        let value = match row.value(output.0,&sql_types::Oid::INT8.sql_type()).and_then(|v|v.as_i64()).map_err(crate::expression::Error::from)? {
+        let value = match row.value(output.0,&sql_types::Oid::INT8.sql_type()).and_then(|v|v.as_i64()).map_err(physical_expr::Error::from)? {
             Some(n) => Some(n),
             None => None,
         };
         if id == key {
-            if found.is_some() && !first_only { return Err(crate::expression::Error::SubqueryCardinality.into()); }
+            if found.is_some() && !first_only { return Err(physical_expr::Error::SubqueryCardinality.into()); }
             found.get_or_insert(value);
         }
         if cache.get().is_none() && entries.len() == entries.capacity() {
@@ -358,10 +358,10 @@ pub(super) fn integer_lookup<'a, R: StatementReader>(
 }
 
 impl FirstRows {
-    fn get(&self, key: i64, first_only: bool) -> Result<Option<ScalarValue>, crate::expression::Error> {
+    fn get(&self, key: i64, first_only: bool) -> Result<Option<ScalarValue>, physical_expr::Error> {
         let at = self.entries.partition_point(|(k, _, _)| *k < key);
         if !first_only && self.entries.get(at + 1).is_some_and(|(k, _, _)| *k == key) {
-            return Err(crate::expression::Error::SubqueryCardinality);
+            return Err(physical_expr::Error::SubqueryCardinality);
         }
         Ok(self.entries.get(at).filter(|(k, _, _)| *k == key)
             .map(|(_, _, value)| value.map_or(ScalarValue::NULL, ScalarValue::bigint)))
@@ -411,10 +411,10 @@ impl NumericKeys {
 
 impl<'m, S> Prepared<'m, S> {
     pub(super) fn reuse<R: StatementReader<Storage = S>>(
-        self, reader: &R, strategy: crate::plan::InnerReuse, control: ExecContext<'_>, memory: &'m MemoryBudget,
-        mut keep: impl FnMut(&[ScalarValue]) -> Result<bool, crate::expression::Error>,
+        self, reader: &R, strategy: physical_plan::InnerReuse, control: ExecContext<'_>, memory: &'m MemoryBudget,
+        mut keep: impl FnMut(&[ScalarValue]) -> Result<bool, physical_expr::Error>,
     ) -> Result<Self, R::Error> {
-        use crate::plan::InnerReuse;
+        use physical_plan::InnerReuse;
         if strategy == InnerReuse::Scan { return Ok(self); }
         let Self::Table(storage, owner) = &self else { return Ok(self) };
         let layout = R::layout(storage).clone();
@@ -429,7 +429,7 @@ impl<'m, S> Prepared<'m, S> {
             };
             while let Some(row) = rows.advance()? {
                 control.check()?;
-                let row = row.into_row_values(&layout).map_err(crate::expression::Error::from)?;
+                let row = row.into_row_values(&layout).map_err(physical_expr::Error::from)?;
                 if !keep(&row)? { continue; }
                 retained = retained.saturating_add(row_bytes(&row));
                 // Each row owns a scalar allocation, and the outer Vec
@@ -486,8 +486,8 @@ impl<'m, S> Prepared<'m, S> {
     pub(super) fn with_lookup<R: StatementReader<Storage = S>>(
         self,
         reader: &R,
-        outer: &'m [crate::plan::InputSlot],
-        inner: crate::plan::InputSlot,
+        outer: &'m [physical_expr::InputSlot],
+        inner: physical_expr::InputSlot,
         control: ExecContext<'_>,
         memory: &'m MemoryBudget,
         owner: &Operator<R::Table, R::Index>,
@@ -511,12 +511,12 @@ impl<'m, S> Prepared<'m, S> {
         while let Some(row) = rows.advance()? {
             control.check()?;
             if control.metrics.is_some() { scanned += 1; }
-            let key = match row.value(inner.0,&sql_types::Oid::INT8.sql_type()).and_then(|v|v.as_i64()).map_err(crate::expression::Error::from)? {
+            let key = match row.value(inner.0,&sql_types::Oid::INT8.sql_type()).and_then(|v|v.as_i64()).map_err(physical_expr::Error::from)? {
                 Some(n) => n,
                 None => continue,
             };
             let columns = layout.get_or_insert_with(|| self.layout::<R>().clone());
-            let values=row.into_row_values(columns).map_err(crate::expression::Error::from)?;
+            let values=row.into_row_values(columns).map_err(physical_expr::Error::from)?;
             retained = retained.saturating_add(row_bytes(&values));
             if entries.len() == entries.capacity() && entries.try_reserve(1).is_err() {
                 complete = false;
@@ -559,7 +559,7 @@ impl<'m, S> Prepared<'m, S> {
     /// value cannot make the predicate true. Discard an incomplete
     /// hash table when the statement budget runs out.
     pub(super) fn text_keys<'a, R: StatementReader<Storage = S>>(
-        &self, reader: &R, slot: crate::plan::InputSlot, control: ExecContext<'_>, memory: &'a MemoryBudget, mut read: Option<&mut u64>,
+        &self, reader: &R, slot: physical_expr::InputSlot, control: ExecContext<'_>, memory: &'a MemoryBudget, mut read: Option<&mut u64>,
     ) -> Result<Option<TextKeys>, R::Error> {
         let mut rows = self.scan(reader, ScanBounds::Full, None)?;
         let mut keys = std::collections::HashSet::new();
@@ -569,7 +569,7 @@ impl<'m, S> Prepared<'m, S> {
         while let Some(row) = rows.advance()? {
             control.check()?;
             if let Some(count) = read.as_deref_mut() { *count += 1; }
-            let Some(value) = row.value(slot.0, &ty).and_then(|v| v.as_bytes()).map_err(crate::expression::Error::from)?
+            let Some(value) = row.value(slot.0, &ty).and_then(|v| v.as_bytes()).map_err(physical_expr::Error::from)?
                 else { continue };
             if keys.contains(value) { continue; }
             retained = retained.saturating_add(value.len()).saturating_add(64);
@@ -586,7 +586,7 @@ impl<'m, S> Prepared<'m, S> {
     pub(super) fn integer_keys<'a, R: StatementReader<Storage = S>>(
         &self,
         reader: &R,
-        slot: crate::plan::InputSlot,
+        slot: physical_expr::InputSlot,
         control: ExecContext<'_>,
         memory: &'a MemoryBudget, read: Option<&mut u64>,
     ) -> Result<Option<NumericKeys>, R::Error> {
@@ -594,7 +594,7 @@ impl<'m, S> Prepared<'m, S> {
     }
 
     pub(super) fn numeric_keys<'a, R: StatementReader<Storage = S>>(
-        &self, reader: &R, slot: crate::plan::InputSlot, ty: &sql_types::SqlType,
+        &self, reader: &R, slot: physical_expr::InputSlot, ty: &sql_types::SqlType,
         control: ExecContext<'_>, memory: &'a MemoryBudget, mut read: Option<&mut u64>,
     ) -> Result<Option<NumericKeys>, R::Error> {
         let mut rows = self.scan(reader, ScanBounds::Full, None)?;
@@ -605,11 +605,11 @@ impl<'m, S> Prepared<'m, S> {
             control.check()?;
             if let Some(count) = read.as_deref_mut() { *count += 1; }
             use values::ScalarValueView;
-            let value = match row.value(slot.0, ty).map_err(crate::expression::Error::from)? {
+            let value = match row.value(slot.0, ty).map_err(physical_expr::Error::from)? {
                 ScalarValueView::Null(_) => { has_null = true; continue; }
                 ScalarValueView::Float32 { value, .. } => float_key(f64::from(value)),
                 ScalarValueView::Float64 { value, .. } => float_key(value),
-                v => v.as_i64().map_err(crate::expression::Error::from)?.ok_or_else(R::invalid_row)?,
+                v => v.as_i64().map_err(physical_expr::Error::from)?.ok_or_else(R::invalid_row)?,
             };
             if !insert_key(&mut keys, &mut reservation, value) { return Ok(None); }
         }
@@ -646,11 +646,11 @@ impl<'m, S> Prepared<'m, S> {
                 ..
             } => {
                 let (left, _, _) = outer.ok_or_else(R::invalid_row)?;
-                let matches = |slot: crate::plan::InputSlot| -> Result<&[Entry], R::Error> {
+                let matches = |slot: physical_expr::InputSlot| -> Result<&[Entry], R::Error> {
                     let value = left.get(slot.0).ok_or_else(R::invalid_row)?;
                     let key = match field {
                         Some(field) => record_key(value, *field)?,
-                        None => value.as_i64().map_err(crate::expression::Error::from)?,
+                        None => value.as_i64().map_err(physical_expr::Error::from)?,
                     };
                     Ok(key.and_then(|k| buckets.get(&k)).map_or(&entries[..0], |range| &entries[range.clone()]))
                 };
@@ -708,11 +708,11 @@ enum Rows<'a, C> {
     Scan(C),
     Matches(&'a RowLayout, std::slice::Iter<'a, Entry>),
     Union(&'a RowLayout, Vec<&'a [Entry]>),
-    Generated(&'a RowLayout, crate::expression::SetRows, Option<Vec<ScalarValue>>, Reservation),
+    Generated(&'a RowLayout, physical_expr::SetRows, Option<Vec<ScalarValue>>, Reservation),
     Saved(&'a RowLayout, std::slice::Iter<'a, Vec<ScalarValue>>),
 }
 
-impl<C: Cursor> Cursor for Rows<'_, C> where C::Error: From<crate::expression::Error> {
+impl<C: Cursor> Cursor for Rows<'_, C> where C::Error: From<physical_expr::Error> {
     type Error = C::Error;
 
     fn advance(&mut self) -> Result<Option<impl RowAccess + '_>, C::Error> {

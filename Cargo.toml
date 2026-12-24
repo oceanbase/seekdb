@@ -29,7 +29,8 @@ members = [
     "rust/row-store",
     "rust/number-parser",
     "rust/optimizer",
-    "rust/executor/plan",
+    "rust/physical-expr",
+    "rust/physical-plan",
     "rust/parser",
     "rust/path-utils",
     "rust/query",
@@ -82,7 +83,8 @@ kv = { path = "rust/kv" }
 kv-api = { path = "rust/kv-api" }
 logger = { path = "rust/logger" }
 optimizer = { path = "rust/optimizer" }
-physical-plan = { path = "rust/executor/plan" }
+physical-expr = { path = "rust/physical-expr" }
+physical-plan = { path = "rust/physical-plan" }
 catalog = { path = "rust/catalog" }
 ddl = { path = "rust/ddl" }
 row-format = { path = "rust/row-format" }

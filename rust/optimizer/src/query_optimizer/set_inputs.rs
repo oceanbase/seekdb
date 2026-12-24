@@ -186,8 +186,8 @@ fn push_filters(q: &mut Query<'_>) {
 fn simplify(expr: Expr) -> Expr {
     if let Some(value) = constant_value(&expr).and_then(|v| v.truth().ok()) {
         return match value {
-            physical_plan::expression::Truth::True => Expr::Boolean(true),
-            physical_plan::expression::Truth::False => Expr::Boolean(false),
+            values::Truth::True => Expr::Boolean(true),
+            values::Truth::False => Expr::Boolean(false),
             _ => expr,
         };
     }
@@ -338,7 +338,7 @@ fn empty_set_input(q: &query::Query<'_>) -> bool {
         let expr = Expr::Predicate(Box::new(p.clone()));
         constant_value(&expr)
             .and_then(|v| v.truth().ok())
-            .is_some_and(|v| v != physical_plan::expression::Truth::True)
+            .is_some_and(|v| v != values::Truth::True)
     })
 }
 

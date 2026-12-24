@@ -16,7 +16,7 @@
 //! decision across a block, BERNOULLI samples individual rows. Enumerate
 //! visible keys in storage order so allocation gaps do not affect sampling.
 use super::*;
-use crate::plan::PhysicalExpr;
+use physical_expr::PhysicalExpr;
 use sql_error::{Diagnostic, SqlState};
 use sql_types::postgres::hash_bytes_extended;
 use std::hash::{BuildHasher, RandomState};

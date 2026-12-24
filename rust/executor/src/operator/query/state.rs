@@ -90,8 +90,8 @@ pub(super) enum FilterState {
     Pass,
     Reject,
     Check {
-        specialized: Option<crate::plan::ExpressionGroup>,
-        workspace: crate::expression::ExpressionWorkspace,
+        specialized: Option<physical_expr::ExpressionGroup>,
+        workspace: physical_expr::ExpressionWorkspace,
         recheck: Option<usize>,
     },
 }
@@ -113,7 +113,7 @@ impl FilterState {
                 check()?;
                 let value = predicates[0].evaluate_with_values(row, params, eval)?;
                 return Ok(gate(
-                    value.truth().map_err(Error::from)? == crate::expression::Truth::True,
+                    value.truth().map_err(Error::from)? == values::Truth::True,
                 ));
             }
         }
@@ -125,16 +125,16 @@ impl FilterState {
         }
         if let [predicate] = predicates.as_slice() {
             if matches!(**input, Operator::Join { .. })
-                && crate::expression::startup_test(predicate)
+                && physical_expr::startup_test(predicate)
             {
                 check()?;
                 let value = predicate.evaluate_without_row(params, eval)?;
                 return Ok(gate(
-                    value.truth().map_err(Error::from)? == crate::expression::Truth::True,
+                    value.truth().map_err(Error::from)? == values::Truth::True,
                 ));
             }
-            if let crate::plan::PhysicalExprKind::Constant(value) = predicate.kind() {
-                if value.truth().map_err(Error::from)? != crate::expression::Truth::True {
+            if let physical_expr::PhysicalExprKind::Constant(value) = predicate.kind() {
+                if value.truth().map_err(Error::from)? != values::Truth::True {
                     return Ok(Self::Reject);
                 }
             }
@@ -145,7 +145,7 @@ impl FilterState {
             if last.0 < row.len() {
                 check()?;
                 let value = predicates[0].evaluate_with_values(row, params, eval)?;
-                if value.truth().map_err(Error::from)? != crate::expression::Truth::True {
+                if value.truth().map_err(Error::from)? != values::Truth::True {
                     return Ok(Self::Reject);
                 }
                 skip = 1;
@@ -168,7 +168,7 @@ impl FilterState {
     pub(super) fn pull<T, I, E: From<Error>>(
         &self,
         node: &Operator<T, I>,
-        predicates: &crate::plan::ExpressionGroup,
+        predicates: &physical_expr::ExpressionGroup,
         params: &[ScalarValue],
         eval: EvalContext<'_>,
         control: ExecContext<'_>,
@@ -222,8 +222,8 @@ pub(super) enum OperatorState<E> {
     Exists(Box<Self>, Option<Box<inner::Suspended>>, Option<bool>),
     Join(Box<Self>, Box<Join<E>>),
     One(bool),
-    Values(usize, crate::expression::ExpressionWorkspace),
-    Function(Option<(crate::expression::SetRows, Reservation)>),
+    Values(usize, physical_expr::ExpressionWorkspace),
+    Function(Option<(physical_expr::SetRows, Reservation)>),
     Scan(source::Source<E>),
     Append {
         branches: Vec<Box<Self>>,
@@ -231,7 +231,7 @@ pub(super) enum OperatorState<E> {
     },
     Bind(Box<Self>),
     Apply(Box<Self>, Option<Box<apply::Cache>>),
-    Project(Box<Self>, crate::expression::ExpressionWorkspace),
+    Project(Box<Self>, physical_expr::ExpressionWorkspace),
     Filter(Box<Self>, Option<Box<FilterState>>),
     Input,
     Scalar(Box<Self>, bool),
@@ -383,7 +383,7 @@ impl<
             N::Join {
                 outer, condition, ..
             } if condition.lateral => Self::Lateral(child(outer), None),
-            N::IndexNestedLoopJoin(crate::plan::IndexNestedLoopJoin {
+            N::IndexNestedLoopJoin(physical_plan::IndexNestedLoopJoin {
                 outer,
                 suffix: None,
                 ..
@@ -391,13 +391,13 @@ impl<
             | N::Join {
                 outer,
                 method:
-                    crate::plan::JoinMethod::NestedLoop { .. } | crate::plan::JoinMethod::Hash { .. },
-                inner: crate::plan::Inner::Table(_),
+                    physical_plan::JoinMethod::NestedLoop { .. } | physical_plan::JoinMethod::Hash { .. },
+                inner: physical_plan::Inner::Table(_),
                 condition:
-                    crate::plan::JoinCondition {
+                    physical_plan::JoinCondition {
                         lateral: false,
                         left_nulls: None,
-                        reuse: crate::plan::InnerReuse::Scan | crate::plan::InnerReuse::Materialize,
+                        reuse: physical_plan::InnerReuse::Scan | physical_plan::InnerReuse::Materialize,
                         ..
                     },
             } => Self::Join(
@@ -410,12 +410,12 @@ impl<
             ),
             N::Join {
                 outer,
-                method: crate::plan::JoinMethod::HashPairs { .. },
-                inner: crate::plan::Inner::Table(_),
+                method: physical_plan::JoinMethod::HashPairs { .. },
+                inner: physical_plan::Inner::Table(_),
                 condition:
-                    crate::plan::JoinCondition {
+                    physical_plan::JoinCondition {
                         lateral: false,
-                        reuse: crate::plan::InnerReuse::Scan,
+                        reuse: physical_plan::InnerReuse::Scan,
                         ..
                     },
             } => Self::Hash(
@@ -428,9 +428,9 @@ impl<
             ),
             N::SubqueryFilter {
                 outer,
-                inner: crate::plan::Inner::Table(_),
+                inner: physical_plan::Inner::Table(_),
                 test:
-                    crate::plan::SubqueryTest::Exists {
+                    physical_plan::SubqueryTest::Exists {
                         membership: None,
                         local,
                         ..
@@ -440,7 +440,7 @@ impl<
             N::OneRow => Self::One(true),
             N::Values { rows } => Self::Values(
                 0,
-                crate::expression::ExpressionWorkspace::for_groups(rows.iter()),
+                physical_expr::ExpressionWorkspace::for_groups(rows.iter()),
             ),
             N::FunctionScan { input: None, .. } => Self::Function(None),
             N::Scan {
@@ -495,7 +495,7 @@ impl<
                 && outputs.iter().all(|(_, f)| {
                     matches!(
                         f,
-                        crate::plan::WindowValue::RowNumber | crate::plan::WindowValue::Lag(_)
+                        physical_plan::WindowValue::RowNumber | physical_plan::WindowValue::Lag(_)
                     )
                 }) =>
             {
@@ -610,9 +610,9 @@ impl<
                 Self::Hash(child, hash),
                 N::Join {
                     outer,
-                    inner: crate::plan::Inner::Table(table),
+                    inner: physical_plan::Inner::Table(table),
                     method:
-                        crate::plan::JoinMethod::HashPairs {
+                        physical_plan::JoinMethod::HashPairs {
                             keys,
                             widths,
                             build_left,
@@ -675,7 +675,7 @@ impl<
                     *build_left,
                     condition.output,
                     condition.left_nulls.is_some(),
-                    *build_left && condition.output == crate::plan::JoinOutput::Semi,
+                    *build_left && condition.output == physical_plan::JoinOutput::Semi,
                     control,
                     max,
                     |row| {
@@ -728,11 +728,11 @@ impl<
                 N::Join {
                     outer,
                     condition,
-                    inner: crate::plan::Inner::Table(table),
+                    inner: physical_plan::Inner::Table(table),
                     method,
                 },
             ) => {
-                use crate::plan::JoinMethod;
+                use physical_plan::JoinMethod;
                 let (probe, slots) = match method {
                     JoinMethod::NestedLoop { probe } => (*probe, &[][..]),
                     JoinMethod::Hash { outer, .. } => (None, outer.as_slice()),
@@ -743,7 +743,7 @@ impl<
                     state.inner = Some(
                         if !reader.cacheable(table)
                             || (matches!(method, JoinMethod::NestedLoop { .. })
-                                && condition.reuse == crate::plan::InnerReuse::Scan)
+                                && condition.reuse == physical_plan::InnerReuse::Scan)
                         {
                             Suspended::Rescan
                         } else {
@@ -776,7 +776,7 @@ impl<
                     );
                     if let Some(metrics) = control.metrics.filter(|_| {
                         matches!(method, JoinMethod::NestedLoop { .. })
-                            && condition.reuse == crate::plan::InnerReuse::Materialize
+                            && condition.reuse == physical_plan::InnerReuse::Materialize
                     }) {
                         let stored = match state.inner.as_ref() {
                             Some(Suspended::Buffer(values, _)) => Some(values.len()),
@@ -822,9 +822,9 @@ impl<
                 Self::Exists(child, storage, decision),
                 N::SubqueryFilter {
                     outer,
-                    inner: crate::plan::Inner::Table(table),
+                    inner: physical_plan::Inner::Table(table),
                     predicates,
-                    test: test @ crate::plan::SubqueryTest::Exists { negated, .. },
+                    test: test @ physical_plan::SubqueryTest::Exists { negated, .. },
                 },
             ) => {
                 use inner::{Prepared, Suspended};
@@ -834,7 +834,7 @@ impl<
                         let mut read = 0;
                         base = base.reuse(
                             reader,
-                            crate::plan::InnerReuse::Materialize,
+                            physical_plan::InnerReuse::Materialize,
                             control,
                             memory,
                             |_| {
@@ -901,7 +901,7 @@ impl<
                                         eval,
                                     )?;
                                     if value.truth().map_err(Error::from)?
-                                        != crate::expression::Truth::True
+                                        != values::Truth::True
                                     {
                                         continue 'probe;
                                     }

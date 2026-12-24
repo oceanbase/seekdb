@@ -14,9 +14,9 @@
 
 use crate::operator::query::{Pull, Run};
 use crate::operator::memory::{row_bytes, MemoryBudget, Reservation};
-use crate::plan::{JoinMethod, JoinOutput};
+use physical_plan::{JoinMethod, JoinOutput};
 use crate::operator::{ExecContext, MemoryLimit, ReadInterruption, Scan};
-use crate::expression::{Error, InputSlot};
+use physical_expr::{Error, InputSlot};
 use std::num::NonZeroUsize;
 use values::ScalarValue;
 
@@ -71,7 +71,7 @@ fn extract(row: &[ScalarValue], keys: &JoinMethod, left: bool) -> Result<Option<
         // A null record cannot match. Null fields in two present records
         // compare equal, and sort after non-null fields of the same type.
         if value.is_null() { return Ok(None); }
-        let mut parts = crate::expression::record::expand(value, fields.clone())?.into_iter().map(|v| {
+        let mut parts = physical_expr::record::expand(value, fields.clone())?.into_iter().map(|v| {
             Ok(v.as_i64()?.map_or(Component::NullField, Component::Integer))
         });
         let first = parts.next().ok_or(Error::MissingInput)??;

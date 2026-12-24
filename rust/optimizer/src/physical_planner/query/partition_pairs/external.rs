@@ -221,7 +221,7 @@ pub(in super::super) fn apply<C: PlanCatalog>(
         }
         let filtered = Node::Filter {
             input: Box::new(outer_node(Inner::Table(right))),
-            predicates: physical_plan::ExpressionGroup::predicates(local.clone()),
+            predicates: physical_expr::ExpressionGroup::predicates(local.clone()),
         };
         prefix.push(Node::Join {
             outer: Box::new(outer_node(Inner::Table(left))),
@@ -262,7 +262,7 @@ pub(in super::super) fn apply<C: PlanCatalog>(
         unreachable!()
     };
     **outer = Node::Append { children: prefix };
-    cross.predicates = physical_plan::ExpressionGroup::predicates(external);
+    cross.predicates = physical_expr::ExpressionGroup::predicates(external);
     cross.reuse = InnerReuse::Materialize;
     let joined = std::mem::replace(join, Box::new(Node::OneRow));
     **input = Node::Join {

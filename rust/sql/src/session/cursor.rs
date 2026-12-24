@@ -95,7 +95,7 @@ struct LockScan {
 
 impl LockScan {
     fn retain(plan: &mut super::ReadPlan, access: &super::Access<'_>) -> error::Result<Option<Self>> {
-        use executor::plan::{Operator, Projection};
+        use physical_plan::{Operator, Projection};
         // Only the top-level row marks belong to this cursor. OFFSET and LIMIT
         // preserve the key slots. Never infer identity from a subquery's locks.
         let mut node = plan.root_mut();
@@ -785,7 +785,7 @@ impl Session {
             }
             let (source, keys) = if table.has_descendants() || table.is_partitioned() {
                 let (oid, rest) = keys.split_first().ok_or_else(unsupported)?;
-                let id = oid.as_i64().map_err(executor::expression::Error::from)?.ok_or_else(unsupported)?;
+                let id = oid.as_i64().map_err(physical_expr::Error::from)?.ok_or_else(unsupported)?;
                 (Some(u32::try_from(id)?), rest)
             } else { (None, keys) };
             let [value] = keys else { return Err(unsupported().into()) };
@@ -806,7 +806,7 @@ impl Session {
             };
             (catalog::ROWID_NAME, row.last().ok_or_else(sql_error::invalid_row)?, source)
         };
-        let id = value.as_i64().map_err(executor::expression::Error::from)?.ok_or_else(sql_error::invalid_row)?;
+        let id = value.as_i64().map_err(physical_expr::Error::from)?.ok_or_else(sql_error::invalid_row)?;
         node.positioned_write_on(column, id, source).map(Some).ok_or_else(sql_error::unsupported)
     }
 }

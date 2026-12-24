@@ -25,7 +25,7 @@ use executor::{
     PartitionReader, PartitionedReader, ExecContext, ReadInterruption, ReadTypes, ScanBounds, ScanReader,
 };
 use fulltext::{bm25::{CorpusStats, DocumentCount}, ranker::{DocId, Error as RankError, Posting, Source, Start}};
-use executor::plan::{AnnSearch, FulltextSearch};
+use physical_plan::{AnnSearch, FulltextSearch};
 use sql_types::{Oid, ColumnDesc, RowLayout};
 use values::{Row, RowAccess, ScalarValue, ScalarValueView};
 use sql_types::{SqlType, postgres::builtins::procedure};
@@ -42,11 +42,11 @@ impl crate::CompiledQuery<(), ()> {
         parameters: &[ScalarValue],
         reader: &PointReader,
         control: ExecContext<'_>,
-        warning: Option<&dyn Fn(executor::expression::Warning<'_>)>,
+        warning: Option<&dyn Fn(physical_expr::Warning<'_>)>,
         consume: impl FnMut(executor::QueryBatches<'_, StorageError>) -> Result<(), StorageError>,
     ) -> Result<(), StorageError> {
-        executor::expression::with_test_context(|evaluation| {
-            self.execute(parameters, reader, control, executor::expression::EvalContext { warning, ..evaluation }, consume)
+        physical_expr::with_test_context(|evaluation| {
+            self.execute(parameters, reader, control, physical_expr::EvalContext { warning, ..evaluation }, consume)
         })
     }
 }
@@ -103,8 +103,8 @@ enum StorageError {
     MemoryLimit,
 }
 
-impl From<executor::expression::Error> for StorageError {
-    fn from(_: executor::expression::Error) -> Self { Self::Storage }
+impl From<physical_expr::Error> for StorageError {
+    fn from(_: physical_expr::Error) -> Self { Self::Storage }
 }
 
 impl From<ReadInterruption> for StorageError {
@@ -241,7 +241,7 @@ impl executor::ResumableReader for PointReader {
     }
 
     fn resume_index(
-        &self, _: &executor::MemoryBudget, _: &Self::Storage, _: &Self::Probe, _: &executor::plan::IndexSearch,
+        &self, _: &executor::MemoryBudget, _: &Self::Storage, _: &Self::Probe, _: &physical_plan::IndexSearch,
         _: &mut dyn FnMut() -> Result<(), Self::Error>,
     ) -> Result<executor::OwnedScan<Self::Error>, Self::Error> {
         Err(Self::invalid_row())
@@ -258,7 +258,7 @@ impl IndexReader for PointReader {
         panic!("unexpected index lookup")
     }
 
-    fn lookup<'a>(&self, _: &'a RowLayout, _: &Self::Probe, _: &executor::plan::IndexSearch)
+    fn lookup<'a>(&self, _: &'a RowLayout, _: &Self::Probe, _: &physical_plan::IndexSearch)
         -> Result<impl Iterator<Item = Result<Self::Locator, StorageError>> + use<'a>, StorageError> {
         Err::<std::iter::Empty<_>, _>(StorageError::Storage)
     }
@@ -279,7 +279,7 @@ impl FulltextReader for PointReader {
 impl PartitionedReader for PointReader {
     fn worker_unavailable() -> StorageError { StorageError::Storage }
 
-    fn snapshot<'a>(&'a self, _: &'a RowLayout, _: Option<(&'a Self::Probe, &'a executor::plan::TupleSearch)>) -> Result<impl PartitionReader<Error = StorageError> + 'a, StorageError> {
+    fn snapshot<'a>(&'a self, _: &'a RowLayout, _: Option<(&'a Self::Probe, &'a physical_plan::TupleSearch)>) -> Result<impl PartitionReader<Error = StorageError> + 'a, StorageError> {
         Err::<Self, _>(StorageError::Storage)
     }
 }
@@ -862,8 +862,8 @@ fn hidden_sort_projection_keeps_the_earlier_batch_owned() {
 
 #[test]
 fn composed_projections_evaluate_the_child_output() {
-    use executor::plan::{Operator, Projection};
-    use executor::plan::{InputSlot, PhysicalExpr};
+    use physical_expr::{InputSlot, PhysicalExpr};
+    use physical_plan::{Operator, Projection};
 
     let layout = RowLayout::new(vec![ColumnDesc {
         sql_type: Oid::INT8.sql_type(),
@@ -875,13 +875,13 @@ fn composed_projections_evaluate_the_child_output() {
     };
     let int8 = Oid::INT8.sql_type();
     let first = project(Operator::OneRow, PhysicalExpr::constant(ScalarValue::bigint(19), int8.clone()));
-    let second = project(first, PhysicalExpr::try_new(executor::expression::test_call(procedure::INT8PL, [
+    let second = project(first, PhysicalExpr::try_new(physical_expr::test_call(procedure::INT8PL, [
         PhysicalExpr::input(InputSlot(0), int8.clone()),
         PhysicalExpr::constant(ScalarValue::bigint(23), int8.clone()),
     ]), int8).unwrap());
 
-    let plan = executor::plan::PhysicalPlan { root: second, output: layout.clone() };
-    executor::expression::with_test_context(|evaluation| executor::execute(&plan, &[], &PointReader::default(), ExecContext::default(), evaluation, |mut batches| {
+    let plan = physical_plan::PhysicalPlan { root: second, output: layout.clone() };
+    physical_expr::with_test_context(|evaluation| executor::execute(&plan, &[], &PointReader::default(), ExecContext::default(), evaluation, |mut batches| {
         assert_eq!(batches.layout(), &layout);
         assert_eq!(batches.next_batch(NonZeroUsize::MIN)?, Some(vec![vec![ScalarValue::bigint(42)]]));
         assert_eq!(batches.next_batch(NonZeroUsize::MIN)?, None);
@@ -912,8 +912,9 @@ fn select_preserves_forwarded_and_computed_values_at_both_pull_sizes() {
 
 #[test]
 fn a_failed_projection_emits_only_warnings_from_reached_input_rows() {
-    use executor::plan::{Operator, PhysicalPlan, Projection};
-    use executor::expression::{InputSlot, PhysicalExpr, PhysicalExprKind as Kind, TextCollation};
+    use charset::TextCollation;
+    use physical_expr::{InputSlot, PhysicalExpr, PhysicalExprKind as Kind};
+    use physical_plan::{Operator, PhysicalPlan, Projection};
     let text = TextCollation::C;
     let int = ColumnDesc {
         sql_type: Oid::INT8.sql_type(),
@@ -926,7 +927,7 @@ fn a_failed_projection_emits_only_warnings_from_reached_input_rows() {
     let binary = Oid::BYTEA.sql_type();
     let rows = [0xff, 0xfe]
         .map(|b| vec![PhysicalExpr::constant(ScalarValue::binary(vec![b].into()), binary.clone())])
-        .map(executor::plan::ExpressionGroup::values)
+        .map(physical_expr::ExpressionGroup::values)
         .into();
     let convert = PhysicalExpr::try_new(Kind::ConvertCharset {
         input: PhysicalExpr::input(InputSlot(0), binary),
@@ -937,7 +938,7 @@ fn a_failed_projection_emits_only_warnings_from_reached_input_rows() {
         input: Box::new(Operator::Values { rows }),
         expressions: Projection::bind(vec![convert], &[string], 0).unwrap(),
     };
-    let overflow = PhysicalExpr::try_new(executor::expression::test_call(procedure::INT8MUL, [
+    let overflow = PhysicalExpr::try_new(physical_expr::test_call(procedure::INT8MUL, [
         PhysicalExpr::constant(ScalarValue::bigint(i64::MAX), int.sql_type.clone()),
         PhysicalExpr::constant(ScalarValue::bigint(2), int.sql_type.clone()),
     ]), int.sql_type.clone()).unwrap();
@@ -949,10 +950,10 @@ fn a_failed_projection_emits_only_warnings_from_reached_input_rows() {
         output: RowLayout::new(vec![int]),
     };
     let seen = std::cell::RefCell::new(Vec::new());
-    let warning = |w: executor::expression::Warning<'_>| if let executor::expression::Warning::InvalidEncoding { suffix: b, .. } = w { seen.borrow_mut().push(b.to_vec()); };
-    let result = executor::expression::with_test_context(|evaluation| executor::execute(
+    let warning = |w: physical_expr::Warning<'_>| if let physical_expr::Warning::InvalidEncoding { suffix: b, .. } = w { seen.borrow_mut().push(b.to_vec()); };
+    let result = physical_expr::with_test_context(|evaluation| executor::execute(
         &plan, &[], &PointReader::default(), ExecContext::default(),
-        executor::expression::EvalContext { warning: Some(&warning), ..evaluation }, |mut batches| {
+        physical_expr::EvalContext { warning: Some(&warning), ..evaluation }, |mut batches| {
         let error = batches.next_batch(NonZeroUsize::new(8).unwrap()).unwrap_err();
         assert!(batches.next_batch(NonZeroUsize::MIN)?.is_none());
         Err(error)

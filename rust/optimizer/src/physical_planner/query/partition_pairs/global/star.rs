@@ -261,7 +261,7 @@ impl Path {
                             }
                         },
                         left_nulls: (self.full && side == 1).then_some(width),
-                        predicates: physical_plan::ExpressionGroup::predicates(predicates),
+                        predicates: physical_expr::ExpressionGroup::predicates(predicates),
                         lateral,
                         parent_width: 0,
                         on_probes: vec![],
@@ -284,7 +284,7 @@ impl Path {
             if !post.is_empty() {
                 plan = Node::Filter {
                     input: Box::new(plan),
-                    predicates: physical_plan::ExpressionGroup::predicates(post.clone()),
+                    predicates: physical_expr::ExpressionGroup::predicates(post.clone()),
                 };
             }
             children.push(plan);

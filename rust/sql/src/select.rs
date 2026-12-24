@@ -22,7 +22,7 @@ pub use executor::QueryBatches;
 use query::{Expr, RelationRef, CatalogColumnId};
 use catalog_types::FulltextIndex;
 use optimizer::physical_planner::{ColumnOrigin, PlanCatalog, ScanTable};
-use executor::plan::{PrimaryKeySelection, Operator, PhysicalPlan, PrimaryScan, Projection, ScanAccess};
+use physical_plan::{PrimaryKeySelection, Operator, PhysicalPlan, PrimaryScan, Projection, ScanAccess};
 use sql_types::{ColumnDesc, SqlType};
 use values::ScalarValue;
 use std::collections::BTreeMap;
@@ -145,7 +145,7 @@ pub(crate) trait ReadCatalog {
     fn record_equality_index(&self, _table: &Self::Table, _slot: usize)
         -> error::Result<Option<(Self::Index, Vec<sql_types::SqlType>)>> { Ok(None) }
     fn partial_join_index(&self, _table: &Self::Table, _key: u64, _filters: &[query::Predicate])
-        -> error::Result<Option<(Self::Index, executor::plan::IndexSearch)>> { Ok(None) }
+        -> error::Result<Option<(Self::Index, physical_plan::IndexSearch)>> { Ok(None) }
     fn positive_key_index(&self, _table: &Self::Table, _slot: usize)
         -> error::Result<Option<Self::Index>> { Ok(None) }
     fn probe_partitions(&self, _: &Self::Table, _: &Self::Table)
@@ -202,7 +202,7 @@ pub(crate) trait ReadCatalog {
     fn hash_aggregation_enabled(&self) -> bool { true }
     fn tuple_index(
         &mut self, _table: &Self::Table, _filter: &[query::Predicate], _order: &[u64], _bounded: bool,
-    ) -> error::Result<Option<(Self::Index, executor::plan::TupleSearch)>> { Ok(None) }
+    ) -> error::Result<Option<(Self::Index, physical_plan::TupleSearch)>> { Ok(None) }
     fn find_index<V>(
         &mut self, table: &Self::Table,
         allowed: impl Fn(&[u8]) -> bool,
@@ -282,8 +282,8 @@ impl<T, I> CompiledQuery<T, I> {
             if row.len() != columns.len() {
                 return Err(sql_error::invalid_row());
             }
-            rows.push(executor::plan::ExpressionGroup::values(row.into_iter().zip(&columns).map(|(value, column)| {
-                executor::plan::PhysicalExpr::constant(value, column.descriptor.sql_type.clone())
+            rows.push(physical_expr::ExpressionGroup::values(row.into_iter().zip(&columns).map(|(value, column)| {
+                physical_expr::PhysicalExpr::constant(value, column.descriptor.sql_type.clone())
             }).collect()));
         }
         let output = sql_types::RowLayout::new(columns.iter().map(|c| c.descriptor.clone()).collect());
@@ -339,7 +339,7 @@ impl<T, I> CompiledQuery<T, I> {
     /// Specialize a fresh plan only. A NULL key must retain the executor's
     /// empty-scan semantics, and the residual filter still sees the parameter.
     pub(crate) fn specialize_primary_key(&mut self, values: &[ScalarValue]) {
-        use executor::plan::PrimaryKeyOperand;
+        use physical_plan::PrimaryKeyOperand;
         let mut node = &mut self.plan.root;
         while let Operator::Projection { input, .. } | Operator::Filter { input, .. } = node {
             node = input;
@@ -419,7 +419,7 @@ impl<T, I> CompiledQuery<T, I> {
             // OLD/NEW aliases. Only replace this exact input shape.
             let mut input = outer.as_ref();
             for _ in 0..joined_ranges {
-                let Operator::Join { outer, inner: executor::plan::Inner::Table(_), .. } = input else {
+                let Operator::Join { outer, inner: physical_plan::Inner::Table(_), .. } = input else {
                     return Err(sql_error::unsupported());
                 };
                 input = outer;
@@ -435,7 +435,7 @@ impl<T, I> CompiledQuery<T, I> {
 
     pub fn execute<R>(
         &self, parameters: &[ScalarValue], reader: &R, control: ExecContext<'_>,
-        eval: executor::expression::EvalContext<'_>,
+        eval: physical_expr::EvalContext<'_>,
         consume: impl FnMut(QueryBatches<'_, R::Error>) -> Result<(), R::Error>,
     ) -> Result<(), R::Error>
     where
@@ -456,7 +456,7 @@ fn scan_explanation<'a, I>(
         ScanAccess::Table(PrimaryScan::Point(_) | PrimaryScan::Serial(PrimaryKeySelection::Point(_))) => (b"PRIMARY KEY LOOKUP", Some(b"PRIMARY")),
         ScanAccess::Table(PrimaryScan::Serial(PrimaryKeySelection::Range { .. })) => (b"PRIMARY KEY RANGE SCAN", Some(b"PRIMARY")),
         ScanAccess::Table(PrimaryScan::Serial(PrimaryKeySelection::Full)) => (b"TABLE SCAN", None),
-        ScanAccess::Secondary { index, key: executor::plan::IndexSearch::SignedRange { .. } } =>
+        ScanAccess::Secondary { index, key: physical_plan::IndexSearch::SignedRange { .. } } =>
             (b"SECONDARY INDEX RANGE SCAN", Some(index_name(index))),
         ScanAccess::Secondary { index, .. } => (b"SECONDARY INDEX LOOKUP", Some(index_name(index))),
     }
@@ -464,8 +464,8 @@ fn scan_explanation<'a, I>(
 
 // HashPairs describes logical left/right rows. EXPLAIN presents the
 // probe input first, so building the left input reverses the labels.
-pub(crate) fn hash_pair_type(output: executor::plan::JoinOutput, right_preserved: bool, build_left: bool) -> &'static str {
-    use executor::plan::JoinOutput::*;
+pub(crate) fn hash_pair_type(output: physical_plan::JoinOutput, right_preserved: bool, build_left: bool) -> &'static str {
+    use physical_plan::JoinOutput::*;
     match (output, right_preserved, build_left) {
         (Matches, false, _) => "Inner",
         (PreserveLeft { .. }, true, _) => "Full",
@@ -480,13 +480,13 @@ pub(crate) fn hash_pair_type(output: executor::plan::JoinOutput, right_preserved
 
 // The physical fallback also reaches clients via EXPLAIN. Debug-printing a
 // compiled expression exposes addresses and can expand cached execution state.
-fn describe_routines(description: &mut String, expr: &executor::plan::PhysicalExpr) {
+fn describe_routines(description: &mut String, expr: &physical_expr::PhysicalExpr) {
     expr.visit_functions(&mut |oid| {
         write!(description, " function_oid: {oid:?}").expect("writing to a String cannot fail");
     });
 }
 
-fn describe_keys(description: &mut String, keys: &[executor::plan::SortKey]) -> std::fmt::Result {
+fn describe_keys(description: &mut String, keys: &[physical_plan::SortKey]) -> std::fmt::Result {
     use sql_types::query::SortComparison;
     for key in keys {
         let comparison = match key.comparison {
@@ -503,8 +503,8 @@ fn describe_keys(description: &mut String, keys: &[executor::plan::SortKey]) -> 
 
 fn describe_window(
     description: &mut String,
-    partition: &[executor::plan::SortKey],
-    peers: &[executor::plan::SortKey],
+    partition: &[physical_plan::SortKey],
+    peers: &[physical_plan::SortKey],
 ) -> std::fmt::Result {
     if !partition.is_empty() {
         description.push_str(" PARTITION BY");
@@ -521,13 +521,13 @@ fn describe_node<'a, T, I>(
     description: &mut String, node: &'a Operator<T, I>, indent: usize,
     table_name: &impl Fn(&'a T) -> &'a [u8], index_name: &impl Fn(&'a I) -> &'a [u8],
 ) -> std::fmt::Result {
-    let inner_plan = |description: &mut String, inner: &'a executor::plan::Inner<T, I>, probe: bool| {
+    let inner_plan = |description: &mut String, inner: &'a physical_plan::Inner<T, I>, probe: bool| {
         writeln!(description)?;
         match inner {
-            executor::plan::Inner::Table(table) => write!(description, "{:width$}{} on {}", "",
+            physical_plan::Inner::Table(table) => write!(description, "{:width$}{} on {}", "",
                 if probe { "PRIMARY KEY PROBE" } else { "TABLE SCAN" },
                 String::from_utf8_lossy(table_name(table)), width = indent + 2),
-            executor::plan::Inner::Query(plan) =>
+            physical_plan::Inner::Query(plan) =>
                 describe_node(description, &plan.root, indent + 2, table_name, index_name),
         }
     };
@@ -589,7 +589,7 @@ fn describe_node<'a, T, I>(
         Operator::Projection { expressions: Projection::Expressions { items, .. }, .. } => {
             write!(description, "Projection ({} columns)", items.len())?;
             for item in items {
-                if let executor::plan::ProjectionItem::Compute { expr, .. } = item {
+                if let physical_plan::ProjectionItem::Compute { expr, .. } = item {
                     describe_routines(description, expr);
                 }
             }
@@ -620,7 +620,7 @@ fn describe_node<'a, T, I>(
         }
         Operator::WindowRows { partition, peers, outputs, .. } => {
             match outputs.as_slice() {
-                [(slot, executor::plan::WindowValue::RowNumber)] => write!(description, "Row number into slot {}", slot.0)?,
+                [(slot, physical_plan::WindowValue::RowNumber)] => write!(description, "Row number into slot {}", slot.0)?,
                 _ => write!(description, "Window rows ({} outputs)", outputs.len())?,
             }
             describe_window(description, partition, peers)
@@ -641,7 +641,7 @@ fn describe_node<'a, T, I>(
             inner_plan(description, inner, false)
         }
         Operator::Join { outer, inner, method, condition } => {
-            use executor::plan::JoinMethod;
+            use physical_plan::JoinMethod;
             let hash_label;
             let (label, probe) = match method {
                 JoinMethod::NestedLoop { probe } => ("Nested loop join", probe.is_some()),
@@ -1032,20 +1032,20 @@ pub(crate) trait PlanOrigins<T, I> {
             }
         }
     }
-    fn work_table(&mut self, key: &std::sync::Arc<executor::plan::PhysicalExpr>,
+    fn work_table(&mut self, key: &std::sync::Arc<physical_expr::PhysicalExpr>,
         work: &optimizer::WorkTable<'_>, columns: &[query::TargetEntry<'_>]);
-    fn function(&mut self, function: &std::sync::Arc<executor::plan::PhysicalExpr>, argument: &query::Expr,
+    fn function(&mut self, function: &std::sync::Arc<physical_expr::PhysicalExpr>, argument: &query::Expr,
         alias: &[u8], columns: &[Vec<u8>]);
-    fn rebind_function(&mut self, old: &std::sync::Arc<executor::plan::PhysicalExpr>,
-        new: &std::sync::Arc<executor::plan::PhysicalExpr>);
+    fn rebind_function(&mut self, old: &std::sync::Arc<physical_expr::PhysicalExpr>,
+        new: &std::sync::Arc<physical_expr::PhysicalExpr>);
     fn root(&mut self, replaced_aggregate: bool);
-    fn rejected(&mut self, gate: &std::sync::Arc<executor::plan::PhysicalExpr>, query: &query::Query<'_>,
+    fn rejected(&mut self, gate: &std::sync::Arc<physical_expr::PhysicalExpr>, query: &query::Query<'_>,
         resolver: catalog::Resolver<'_, '_>);
-    fn empty_join(&mut self, gate: &std::sync::Arc<executor::plan::PhysicalExpr>, input: &executor::plan::Operator<T, I>,
-        lateral: Option<&executor::plan::Projection>);
+    fn empty_join(&mut self, gate: &std::sync::Arc<physical_expr::PhysicalExpr>, input: &physical_plan::Operator<T, I>,
+        lateral: Option<&physical_plan::Projection>);
     fn expanded(&mut self, query: &query::Query<'_>, resolver: catalog::Resolver<'_, '_>) -> error::Result<()>;
     fn scan(&mut self, scan: &ScanTable<T>, labels: Option<&query::ColumnLabels<'_>>);
-    fn inline(&mut self, origin: &ColumnOrigin, input: &executor::plan::Inner<T, I>,
+    fn inline(&mut self, origin: &ColumnOrigin, input: &physical_plan::Inner<T, I>,
         columns: &[query::TargetEntry<'_>], aliases: &[std::borrow::Cow<'_, [u8]>]);
 }
 
@@ -1261,24 +1261,24 @@ impl<C: ReadCatalog> PlanCatalog for StorageCatalog<'_, '_, C> {
         constant_integer(expression)
     }
 
-    fn observe_work_table(&mut self, key: &std::sync::Arc<executor::plan::PhysicalExpr>,
+    fn observe_work_table(&mut self, key: &std::sync::Arc<physical_expr::PhysicalExpr>,
         work: &optimizer::WorkTable<'_>, columns: &[query::TargetEntry<'_>]) {
         if let Some(observer) = &mut self.origins_observer { observer.work_table(key, work, columns); }
     }
 
-    fn observe_function(&mut self, function: &std::sync::Arc<executor::plan::PhysicalExpr>,
+    fn observe_function(&mut self, function: &std::sync::Arc<physical_expr::PhysicalExpr>,
         argument: &query::Expr, alias: &[u8], columns: &[Vec<u8>]) {
         if let Some(observer) = &mut self.origins_observer { observer.function(function, argument, alias, columns); }
     }
 
-    fn rebind_function(&mut self, old: &std::sync::Arc<executor::plan::PhysicalExpr>,
-        new: &std::sync::Arc<executor::plan::PhysicalExpr>) {
+    fn rebind_function(&mut self, old: &std::sync::Arc<physical_expr::PhysicalExpr>,
+        new: &std::sync::Arc<physical_expr::PhysicalExpr>) {
         if let Some(observer) = &mut self.origins_observer { observer.rebind_function(old, new); }
     }
 
-    fn observe_empty_join(&mut self, gate: &std::sync::Arc<executor::plan::PhysicalExpr>,
-        input: &executor::plan::Operator<Self::Table, Self::Index>,
-        lateral: Option<&executor::plan::Projection>) {
+    fn observe_empty_join(&mut self, gate: &std::sync::Arc<physical_expr::PhysicalExpr>,
+        input: &physical_plan::Operator<Self::Table, Self::Index>,
+        lateral: Option<&physical_plan::Projection>) {
         if let Some(observer) = &mut self.origins_observer { observer.empty_join(gate, input, lateral); }
     }
 
@@ -1294,7 +1294,7 @@ impl<C: ReadCatalog> PlanCatalog for StorageCatalog<'_, '_, C> {
         if let Some(observer) = &mut self.origins_observer { observer.root(replaced_aggregate); }
     }
 
-    fn observe_inline(&mut self, origin: &ColumnOrigin, input: &executor::plan::Inner<Self::Table, Self::Index>,
+    fn observe_inline(&mut self, origin: &ColumnOrigin, input: &physical_plan::Inner<Self::Table, Self::Index>,
         columns: &[query::TargetEntry<'_>], aliases: &[std::borrow::Cow<'_, [u8]>]) {
         if let Some(observer) = &mut self.origins_observer { observer.inline(origin, input, columns, aliases); }
     }
@@ -1305,7 +1305,7 @@ impl<C: ReadCatalog> PlanCatalog for StorageCatalog<'_, '_, C> {
 
     fn user_aggregate(
         &self, oid: sql_types::Oid, inputs: &[sql_types::SqlType], moving: bool,
-    ) -> error::Result<std::sync::Arc<executor::plan::Transition>> {
+    ) -> error::Result<std::sync::Arc<physical_plan::Transition>> {
         use binding::state::{Binder, Parameters};
         use sql_types::Oid;
         let def = self.resolver.user_aggregate(oid, moving, inputs)?;
@@ -1332,7 +1332,7 @@ impl<C: ReadCatalog> PlanCatalog for StorageCatalog<'_, '_, C> {
                 }
                 // Strict transition processing already excluded NULLs. PostgreSQL
                 // chooses the second argument on ties, MinMax retains its first.
-                use executor::plan::{InputSlot, PhysicalExpr, PhysicalExprKind};
+                use physical_expr::{InputSlot, PhysicalExpr, PhysicalExprKind};
                 let inputs = vec![
                     PhysicalExpr::input(InputSlot(1), input.clone()),
                     PhysicalExpr::input(InputSlot(0), state.clone()),
@@ -1348,7 +1348,7 @@ impl<C: ReadCatalog> PlanCatalog for StorageCatalog<'_, '_, C> {
         };
         let mut args = vec![state.clone()];
         args.extend_from_slice(inputs);
-        use executor::plan::{Transition, TransitionPhase};
+        use physical_plan::{Transition, TransitionPhase};
         let mut transition = Transition {
             phase: TransitionPhase::Serial,
             step_oid: def.step,
@@ -1359,7 +1359,7 @@ impl<C: ReadCatalog> PlanCatalog for StorageCatalog<'_, '_, C> {
             inverse: (def.inverse != Oid::INVALID).then(|| program(def.inverse, &args)).transpose()?,
             finish: (def.finish != Oid::INVALID).then(|| program(def.finish, &args[..1])).transpose()?,
             initial: match def.initial {
-                Some(s) if state.oid() == Oid::RECORD_ARRAY => executor::expression::record::anonymous_array_input(&s)?,
+                Some(s) if state.oid() == Oid::RECORD_ARRAY => physical_expr::record::anonymous_array_input(&s)?,
                 Some(s) if state.record_element().is_some() || state.is_composite() => {
                     let expr = binding::aggregate_seed(&binder, s, state)?;
                     plan_builder::build_row_expression(&expr, &[])?.evaluate(&[])?
@@ -1402,7 +1402,7 @@ impl<C: ReadCatalog> PlanCatalog for StorageCatalog<'_, '_, C> {
 
     fn hashable_record(&self, oid: sql_types::Oid) -> error::Result<bool> {
         Ok(self.resolver.composite_fields(oid)?.iter().all(|(_, ty)|
-            executor::plan::hashable_group_column(ty) && ty.oid().array_element().is_none()))
+            physical_plan::hashable_group_column(ty) && ty.oid().array_element().is_none()))
     }
 
     fn foreign_join(&self, child: &RelationRef<'_>, parent: &RelationRef<'_>, pairs: &[(u64,u64)])
@@ -1508,7 +1508,7 @@ impl<C: ReadCatalog> PlanCatalog for StorageCatalog<'_, '_, C> {
         self.catalog.record_equality_index(table, slot)
     }
     fn partial_join_index(&self, table: &Self::Table, key: u64, filters: &[query::Predicate])
-        -> error::Result<Option<(Self::Index, executor::plan::IndexSearch)>> {
+        -> error::Result<Option<(Self::Index, physical_plan::IndexSearch)>> {
         self.catalog.partial_join_index(table, key, filters)
     }
 
@@ -1760,7 +1760,7 @@ impl<C: ReadCatalog> PlanCatalog for StorageCatalog<'_, '_, C> {
 
     fn tuple_index(
         &mut self, table: &C::Table, filter: &[query::Predicate], order: &[u64], bounded: bool,
-    ) -> error::Result<Option<(C::Index, executor::plan::TupleSearch)>> {
+    ) -> error::Result<Option<(C::Index, physical_plan::TupleSearch)>> {
         self.catalog.tuple_index(table, filter, order, bounded)
     }
 

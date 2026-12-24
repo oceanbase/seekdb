@@ -26,7 +26,7 @@ fn evaluate(expr: &Expr, params: &[ScalarValue]) -> Option<ScalarValue> {
         return None;
     }
     let program = crate::physical_planner::build_row_expression(expr, &[]).ok()?;
-    physical_plan::expression::with_standalone_context(|eval| program.evaluate_with_values(&[], params, eval)).ok()
+    physical_expr::with_standalone_context(|eval| program.evaluate_with_values(&[], params, eval)).ok()
 }
 
 // A strict function with a constant NULL argument returns NULL even

@@ -17,7 +17,7 @@
 use super::super::Input;
 use super::*;
 use physical_plan::{PrimaryKeySelection, PrimaryScan, ScanAccess, SubqueryTest};
-use physical_plan::PhysicalExpr;
+use physical_expr::PhysicalExpr;
 use std::sync::Arc;
 
 pub(in super::super) mod driver;
@@ -31,7 +31,7 @@ fn filtered<T, I>(table: T, predicates: &[Arc<PhysicalExpr>]) -> Node<T, I> {
     } else {
         Node::Filter {
             input: Box::new(scan),
-            predicates: physical_plan::ExpressionGroup::predicates(predicates.to_vec()),
+            predicates: physical_expr::ExpressionGroup::predicates(predicates.to_vec()),
         }
     }
 }
@@ -168,7 +168,7 @@ pub(in super::super) fn build<C: PlanCatalog>(
             condition: JoinCondition {
                 output,
                 left_nulls: None,
-                predicates: physical_plan::ExpressionGroup::predicates(vec![qual.clone()]),
+                predicates: physical_expr::ExpressionGroup::predicates(vec![qual.clone()]),
                 lateral: false,
                 parent_width: 0,
                 on_probes: vec![],
@@ -288,7 +288,7 @@ pub(in super::super) fn extend<C: PlanCatalog>(
             condition: JoinCondition {
                 output: JoinOutput::Semi,
                 left_nulls: None,
-                predicates: physical_plan::ExpressionGroup::predicates(vec![comparison.clone()]),
+                predicates: physical_expr::ExpressionGroup::predicates(vec![comparison.clone()]),
                 lateral: false,
                 parent_width: 0,
                 on_probes: vec![],

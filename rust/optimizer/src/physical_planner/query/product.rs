@@ -174,7 +174,7 @@ pub(super) fn build<C: PlanCatalog>(
         if !predicates.is_empty() {
             root = Operator::Filter {
                 input: Box::new(root),
-                predicates: physical_plan::ExpressionGroup::predicates(predicates),
+                predicates: physical_expr::ExpressionGroup::predicates(predicates),
             };
         }
         inputs.push((rows, pos, PhysicalPlan { root, output }));
@@ -234,9 +234,9 @@ pub(super) fn build<C: PlanCatalog>(
         plan = PhysicalPlan { root, output };
     }
     // Restore the original range slots for expressions above the join.
-    let mut items = vec![physical_plan::InputSlot(0); width];
+    let mut items = vec![physical_expr::InputSlot(0); width];
     for (slot, pos) in order.into_iter().enumerate() {
-        items[pos] = physical_plan::InputSlot(slot);
+        items[pos] = physical_expr::InputSlot(slot);
     }
     let expressions = Projection::from_items(items.into_iter().map(ProjectionItem::Forward).collect(), 0);
     Ok((
@@ -280,7 +280,7 @@ pub(super) fn buffer_left<T,I>(root:Operator<T,I>, lhs:usize, rhs:usize) -> Oper
         method:JoinMethod::NestedLoop{probe:None},condition,
     };
     let items = (rhs..rhs+lhs).chain(0..rhs)
-        .map(|slot| ProjectionItem::Forward(physical_plan::InputSlot(slot))).collect();
+        .map(|slot| ProjectionItem::Forward(physical_expr::InputSlot(slot))).collect();
     let projection=Node::Projection{input:Box::new(join),expressions:Projection::from_items(items, 0)};
     if predicates.is_empty() {projection} else {Node::Filter{input:Box::new(projection), predicates}}
 }
@@ -386,7 +386,7 @@ pub(super) fn build_reversed<C: PlanCatalog>(
         let mut bindings = PhysicalExprBuilder::join(vec![&[], &right.slots]);
         let predicates = spec.filter.drain(..).map(|p| bindings.predicate(&p)).collect::<Result<_, _>>()?;
         parameters.extend(bindings.parameter_types());
-        outer = Operator::Filter { input: Box::new(outer), predicates: physical_plan::ExpressionGroup::predicates(predicates)};
+        outer = Operator::Filter { input: Box::new(outer), predicates: physical_expr::ExpressionGroup::predicates(predicates)};
     }
     let outer_width = right.slots.len();
     let width = outer_width + left.slots.len();
@@ -422,7 +422,7 @@ pub(super) fn build_reversed<C: PlanCatalog>(
                 InnerReuse::Filtered { outer_width }
             },
             on_probes: Vec::new(),
-            predicates: physical_plan::ExpressionGroup::predicates(predicates),
+            predicates: physical_expr::ExpressionGroup::predicates(predicates),
             output: JoinOutput::Matches,
             left_nulls: None,
             lateral: false,
@@ -431,7 +431,7 @@ pub(super) fn build_reversed<C: PlanCatalog>(
     };
     let items = (outer_width..width)
         .chain(0..outer_width)
-        .map(|slot| ProjectionItem::Forward(physical_plan::InputSlot(slot)))
+        .map(|slot| ProjectionItem::Forward(physical_expr::InputSlot(slot)))
         .collect();
     let root = Operator::Projection {
         input: Box::new(join),
@@ -476,13 +476,13 @@ pub(super) fn reuse_cross_input<T,I>(mut node: &mut Operator<T,I>) {
     }
 }
 
-pub(super) fn startup(filters: &[Predicate]) -> Option<std::sync::Arc<physical_plan::PhysicalExpr>> {
+pub(super) fn startup(filters: &[Predicate]) -> Option<std::sync::Arc<physical_expr::PhysicalExpr>> {
     let [p] = filters else { return None };
     if p.any_child(|e| e.depends_on_row() || e.references_outer() || e.uses_parameter()) {
         return None;
     }
     let expr = PhysicalExprBuilder::join(vec![]).predicate(p).ok()?;
-    physical_plan::expression::startup_test(&expr).then_some(expr)
+    physical_expr::startup_test(&expr).then_some(expr)
 }
 
 // Evaluate the gate before opening either input. Drive the product from
@@ -491,7 +491,7 @@ pub(super) fn gate_right<T, I>(
     root: Operator<T, I>,
     columns: &mut Vec<sql_types::ColumnDesc>,
     right_width: usize,
-    test: std::sync::Arc<physical_plan::PhysicalExpr>,
+    test: std::sync::Arc<physical_expr::PhysicalExpr>,
     filters: &mut Vec<Predicate>,
 ) -> Operator<T, I> {
     use physical_plan::Operator as Node;
@@ -521,11 +521,11 @@ pub(super) fn gate_right<T, I>(
     filters.clear();
     let input = Node::Filter {
         input: Box::new(join),
-        predicates: physical_plan::ExpressionGroup::predicates(vec![test]),
+        predicates: physical_expr::ExpressionGroup::predicates(vec![test]),
     };
     let items = (right_width..right_width + width)
         .chain(0..right_width)
-        .map(|i| ProjectionItem::Forward(physical_plan::InputSlot(i)))
+        .map(|i| ProjectionItem::Forward(physical_expr::InputSlot(i)))
         .collect();
     Node::Projection {
         input: Box::new(input),
@@ -538,7 +538,7 @@ pub(super) fn gate_right<T, I>(
 /// The join condition sees a prefixed row, the startup filter sees only
 /// EvalContext::outer, so convert those offsets explicitly.
 pub(super) fn gate_parameter<T, I>(mut node: Operator<T, I>) -> Operator<T, I> {
-    use physical_plan::{PhysicalExpr, PhysicalExprKind as Kind};
+    use physical_expr::{PhysicalExpr, PhysicalExprKind as Kind};
     let Operator::Join {
         outer,
         inner,
@@ -586,14 +586,14 @@ pub(super) fn gate_parameter<T, I>(mut node: Operator<T, I>) -> Operator<T, I> {
     let Ok(test) = PhysicalExpr::try_new(kind, test.result_type().clone()) else {
         return node;
     };
-    if !parent || !physical_plan::expression::startup_test(&test) {
+    if !parent || !physical_expr::startup_test(&test) {
         return node;
     }
     condition.predicates = Default::default();
     condition.reuse = InnerReuse::Materialize;
     Operator::Filter {
         input: Box::new(node),
-        predicates: physical_plan::ExpressionGroup::predicates(vec![test]),
+        predicates: physical_expr::ExpressionGroup::predicates(vec![test]),
     }
 }
 
@@ -601,7 +601,7 @@ fn gated<T, I>(source: &Inner<T, I>) -> bool {
     matches!(source,Inner::Query(q)
         if matches!(&q.root,Operator::Filter{input,predicates}
             if matches!(**input,Operator::Join{..}) && predicates.len()==1
-                && physical_plan::expression::startup_test(&predicates[0])))
+                && physical_expr::startup_test(&predicates[0])))
 }
 
 // EXISTS can stop on the first preserved tuple. Avoid building the
@@ -634,8 +634,8 @@ pub(super) fn first_match<T, I>(root: &mut Operator<T, I>) {
 pub(super) fn filter_buffer<T, I>(
     inner: &mut Inner<T, I>,
     prefix: usize,
-    predicates: Vec<std::sync::Arc<physical_plan::PhysicalExpr>>,
-) -> Vec<std::sync::Arc<physical_plan::PhysicalExpr>> {
+    predicates: Vec<std::sync::Arc<physical_expr::PhysicalExpr>>,
+) -> Vec<std::sync::Arc<physical_expr::PhysicalExpr>> {
     let Inner::Query(plan) = inner else {
         return predicates;
     };
@@ -649,7 +649,7 @@ pub(super) fn filter_buffer<T, I>(
     let input = std::mem::replace(&mut plan.root, Operator::OneRow);
     plan.root = Operator::Filter {
         input: Box::new(input),
-        predicates: physical_plan::ExpressionGroup::predicates(local),
+        predicates: physical_expr::ExpressionGroup::predicates(local),
     };
     vec![]
 }
@@ -672,7 +672,7 @@ pub(super) fn filtered_scan<C: PlanCatalog>(
     params.extend(bindings.parameter_types());
     let root = Operator::Filter {
         input: Box::new(super::outer_node(input.source)),
-        predicates: physical_plan::ExpressionGroup::predicates(predicates),
+        predicates: physical_expr::ExpressionGroup::predicates(predicates),
     };
     let source = Inner::Query(Box::new(PhysicalPlan {
         root,
@@ -699,7 +699,7 @@ pub(super) fn lateral_row<T, I>(inner: &Inner<T, I>, width: usize) -> Option<Pro
         return None;
     }
     let fields = (0..width)
-        .map(|i| ProjectionItem::Forward(physical_plan::InputSlot(i)))
+        .map(|i| ProjectionItem::Forward(physical_expr::InputSlot(i)))
         .chain(items.iter().cloned())
         .collect();
     Some(Projection::from_items(fields, *memo_slots))

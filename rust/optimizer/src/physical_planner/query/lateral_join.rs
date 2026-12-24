@@ -20,7 +20,7 @@ use physical_plan::{
     Inner, InnerReuse, JoinCondition, JoinMethod, JoinOutput, Operator as Node, PhysicalPlan,
     Projection, ProjectionItem as Item,
 };
-use physical_plan::{InputSlot, PhysicalExpr, PhysicalExprKind as Kind};
+use physical_expr::{InputSlot, PhysicalExpr, PhysicalExprKind as Kind};
 use sql_types::{postgres::routines::Volatility, RowLayout};
 use std::sync::Arc;
 
@@ -373,7 +373,7 @@ pub(super) fn reduce<T, I>(
     let drop = |i: usize, offset: usize| Some(if i > offset { i - 1 } else { i });
     let shift = s.first + s.prefix;
     let parent_test = remap(&top.predicates[0], &|i| drop(i, shift)).ok_or(Unsupported)?;
-    top.predicates = physical_plan::ExpressionGroup::predicates(vec![parent_test]);
+    top.predicates = physical_expr::ExpressionGroup::predicates(vec![parent_test]);
     let parent = (
         s.parent.0,
         InputSlot(drop(s.parent.1 .0, s.prefix).ok_or(Unsupported)?),
@@ -385,7 +385,7 @@ pub(super) fn reduce<T, I>(
         Some(offset + drop(i, s.prefix)?)
     })
     .ok_or(Unsupported)?;
-    condition.predicates = physical_plan::ExpressionGroup::predicates(vec![child_test]);
+    condition.predicates = physical_expr::ExpressionGroup::predicates(vec![child_test]);
     if s.nullable {
         condition.output = JoinOutput::PreserveLeft { null_width: width };
     }
@@ -613,7 +613,7 @@ pub(super) fn sample<T, I>(root: &mut Node<T, I>, slots: &[Vec<u64>], memoize: b
     let child = std::mem::replace(&mut **input, Node::OneRow);
     **input = Node::Filter {
         input: Box::new(child),
-        predicates: physical_plan::ExpressionGroup::predicates(vec![test]),
+        predicates: physical_expr::ExpressionGroup::predicates(vec![test]),
     };
     condition.predicates = Default::default();
     if memoize {
@@ -703,7 +703,7 @@ pub(super) fn group_forward<T, I>(
         return None;
     }
     let check = remap(test, &|i| (i == width).then_some(slot.0))?;
-    *predicates = physical_plan::ExpressionGroup::predicates(vec![check]);
+    *predicates = physical_expr::ExpressionGroup::predicates(vec![check]);
     *group = *slot;
     if use_hash {
         if let Node::Join {

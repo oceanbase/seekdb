@@ -1,15 +1,13 @@
 [package]
-name = "physical-plan"
+name = "physical-expr"
 version = "0.1.0"
 edition = "2021"
 publish = false
 
 [dependencies]
-catalog-types = { workspace = true }
-pg_interval = { version = "0.6", default-features = false }
 json = { workspace = true }
-charset = { workspace = true }
 thiserror = { workspace = true }
+charset = { workspace = true }
 sql-error = { workspace = true }
 error = { workspace = true }
 values = { workspace = true }

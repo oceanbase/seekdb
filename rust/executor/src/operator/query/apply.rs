@@ -16,7 +16,7 @@
 use super::*;
 use crate::operator::projection::ProjectionExt;
 use crate::operator::Reservation;
-use crate::plan::{ProbeScope, ScalarApplication, ScalarProbe};
+use physical_plan::{ProbeScope, ScalarApplication, ScalarProbe};
 use std::cell::{OnceCell, RefCell};
 
 type Retained = (ScalarValue, Reservation);
@@ -58,7 +58,7 @@ impl Constants {
         memory: &MemoryBudget,
         evaluate: impl FnOnce() -> Result<ScalarValue, E>,
     ) -> Result<ScalarValue, E> {
-        if !probe.fixed_for_scan() || matches!(probe.kind, crate::plan::ProbeKind::StartupFilter) {
+        if !probe.fixed_for_scan() || matches!(probe.kind, physical_plan::ProbeKind::StartupFilter) {
             return evaluate();
         }
         let shared = match (self, probe.scope) {
@@ -91,9 +91,9 @@ impl Constants {
 }
 
 pub(super) struct Cache {
-    filters: crate::plan::ExpressionGroup,
-    filter_workspace: crate::expression::ExpressionWorkspace,
-    projection_workspace: crate::expression::ExpressionWorkspace,
+    filters: physical_expr::ExpressionGroup,
+    filter_workspace: physical_expr::ExpressionWorkspace,
+    projection_workspace: physical_expr::ExpressionWorkspace,
     live_scan: bool,
     shared: Option<Vec<usize>>,
     memberships: Vec<OnceCell<Option<inner::NumericKeys>>>,
@@ -104,7 +104,7 @@ pub(super) struct Cache {
     buffered: std::collections::VecDeque<Row>,
     joined: Option<usize>,
     reservation: Reservation,
-    build: Option<(usize, crate::plan::InputSlot, crate::plan::InputSlot)>,
+    build: Option<(usize, physical_expr::InputSlot, physical_expr::InputSlot)>,
 }
 
 impl Cache {
@@ -114,8 +114,8 @@ impl Cache {
     ) -> Result<Option<Box<Self>>, R::Error> {
         let probes = application.probes;
         let memory = ctx.memory;
-        let filters = crate::plan::ExpressionGroup::predicates(
-            crate::expression::bind_filter_constants(
+        let filters = physical_expr::ExpressionGroup::predicates(
+            physical_expr::bind_filter_constants(
                 application.filters,
                 ctx.inputs.parameters,
                 ctx.eval,
@@ -128,10 +128,10 @@ impl Cache {
         });
 
         let build = probes.iter().enumerate().find_map(|(i, probe)| {
-            let crate::plan::ProbeKind::IntegerExists {
+            let physical_plan::ProbeKind::IntegerExists {
                 outer,
                 inner,
-                strategy: crate::plan::ExistsStrategy::HashOuter,
+                strategy: physical_plan::ExistsStrategy::HashOuter,
             } = probe.kind
             else {
                 return None;
@@ -171,13 +171,13 @@ impl Cache {
         // This test reads only ancestor slots. Run it before opening the
         // local scan, with a new value for each enclosing invocation.
         for (probe, cell) in probes.iter().zip(&state.constants) {
-            if !matches!(probe.kind, crate::plan::ProbeKind::StartupFilter) {
+            if !matches!(probe.kind, physical_plan::ProbeKind::StartupFilter) {
                 continue;
             }
             control.check()?;
             let value = execute_probe(probe, ctx.inputs, reader, control, eval, memory)?;
-            if value.truth().map_err(crate::expression::Error::from)?
-                != crate::expression::Truth::True
+            if value.truth().map_err(physical_expr::Error::from)?
+                != values::Truth::True
             {
                 return Ok(None);
             }
@@ -273,13 +273,13 @@ impl Cache {
                         .unwrap_or(index);
                     let cell = slots
                         .get(index)
-                        .ok_or(crate::expression::Error::MissingInput)?;
+                        .ok_or(physical_expr::Error::MissingInput)?;
                     if let Some((value, _)) = constants[index].get() {
                         return Ok(value);
                     }
                     let value = cell.get_or_init(|| {
                         let parent = left.as_slice();
-                        if let crate::plan::ProbeKind::IntegerLookup {
+                        if let physical_plan::ProbeKind::IntegerLookup {
                             key,
                             inner,
                             output,
@@ -326,14 +326,14 @@ impl Cache {
                         if *joined == Some(index) {
                             return Ok(ScalarValue::bigint(1));
                         }
-                        if let crate::plan::ProbeKind::IntegerExists {
+                        if let physical_plan::ProbeKind::IntegerExists {
                             outer,
                             inner,
                             strategy,
                         } = probes[index].kind
                         {
                             let value = inner::exists(
-                                (strategy != crate::plan::ExistsStrategy::Rescan)
+                                (strategy != physical_plan::ExistsStrategy::Rescan)
                                     .then_some(&memberships[index]),
                                 reader,
                                 &probes[index].input,
@@ -345,8 +345,8 @@ impl Cache {
                             )?;
                             if let Some(metrics) = control.metrics {
                                 let matched =
-                                    value.truth().map_err(crate::expression::Error::from)?
-                                        == crate::expression::Truth::True;
+                                    value.truth().map_err(physical_expr::Error::from)?
+                                        == values::Truth::True;
                                 metrics.record_probes(
                                     &probes[index].input,
                                     crate::operator::ProbeStats {
@@ -361,7 +361,7 @@ impl Cache {
                             outer: Some(parent),
                             ..eval
                         };
-                        if let crate::plan::ProbeKind::RowTest {
+                        if let physical_plan::ProbeKind::RowTest {
                             comparison,
                             any,
                             materialize: true,
@@ -420,10 +420,10 @@ impl Cache {
                                             .truth()
                                             .map_err(Error::from)?;
                                     match truth {
-                                        crate::expression::Truth::Unknown => {
+                                        values::Truth::Unknown => {
                                             answer = ScalarValue::NULL
                                         }
-                                        t if (t == crate::expression::Truth::True) == *any => {
+                                        t if (t == values::Truth::True) == *any => {
                                             answer = ScalarValue::bigint(i64::from(*any));
                                             break;
                                         }
@@ -509,7 +509,7 @@ impl Cache {
 mod tests {
     use super::*;
     use crate::operator::MemoryLimit;
-    use crate::plan::{ProbeKind, ScalarOutput};
+    use physical_plan::{ProbeKind, ScalarOutput};
 
     fn scalar(scope: ProbeScope) -> ScalarProbe<(), ()> {
         ScalarProbe {

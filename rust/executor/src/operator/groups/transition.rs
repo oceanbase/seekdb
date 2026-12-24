@@ -15,8 +15,8 @@
 //! Per-group state for a catalog transition program. An empty state and a
 //! NULL returned by a strict function have different first-input behavior.
 use super::{Error, InputSlot, ScalarValue};
-use crate::plan::Transition;
-use crate::expression::EvalContext;
+use physical_plan::Transition;
+use physical_expr::EvalContext;
 
 pub(super) struct Accumulator {
     value: ScalarValue,
@@ -74,7 +74,7 @@ impl Accumulator {
         filter: Option<InputSlot>,
     ) -> Result<Option<&'a [ScalarValue]>, Error> {
         if let Some(filter) = filter {
-            if row.get(filter.0).ok_or(Error::InvalidRow)?.truth()? != crate::expression::Truth::True {
+            if row.get(filter.0).ok_or(Error::InvalidRow)?.truth()? != values::Truth::True {
                 return Ok(None);
             }
         }

@@ -57,18 +57,18 @@ pub fn plan<'sql, C: PlanCatalog>(
 pub fn build_row_expression(
     expr: &::query::Expr,
     columns: &[u64],
-) -> Result<std::sync::Arc<physical_plan::PhysicalExpr>, PlanBuildError> {
+) -> Result<std::sync::Arc<physical_expr::PhysicalExpr>, PlanBuildError> {
     builder::PhysicalExprBuilder::standalone(columns).expression(expr)
 }
 
 /// EXPLAIN identifies an eliminated input by the gate's Arc. Bind the
 /// expression before publishing it to any observer.
-pub(crate) fn false_gate() -> physical_plan::ExpressionGroup {
-    let gate = physical_plan::PhysicalExpr::constant(
-        physical_plan::expression::ScalarValue::boolean(false),
+pub(crate) fn false_gate() -> physical_expr::ExpressionGroup {
+    let gate = physical_expr::PhysicalExpr::constant(
+        values::ScalarValue::boolean(false),
         sql_types::Oid::BOOL.sql_type(),
     );
-    physical_plan::ExpressionGroup::predicates(vec![gate])
+    physical_expr::ExpressionGroup::predicates(vec![gate])
 }
 
 /// Apply statement-only decisions after planning the root. Initialization
@@ -76,7 +76,7 @@ pub(crate) fn false_gate() -> physical_plan::ExpressionGroup {
 pub fn finish_statement<C: PlanCatalog>(
     plan: &mut crate::OptimizedPlan<'_, C::Table, C::Index>,
     catalog: &mut C,
-    reject: Option<physical_plan::ExpressionGroup>,
+    reject: Option<physical_expr::ExpressionGroup>,
     worker_allowed: bool,
 ) -> Result<(), C::Error> {
     use physical_plan::{GatherMode, Operator};

@@ -17,7 +17,7 @@
 //! right rows as well as keys from the first table.
 use super::*;
 use physical_plan::{Projection, ProjectionItem as Item};
-use physical_plan::{PhysicalExpr, PhysicalExprKind as Kind};
+use physical_expr::{PhysicalExpr, PhysicalExprKind as Kind};
 use std::sync::Arc;
 
 pub(in super::super) fn candidate(mut node: &LogicalPlan<'_>) -> bool {
@@ -265,7 +265,7 @@ pub(in super::super) fn apply<C: PlanCatalog>(
             .into_iter()
             .map(|n| Node::Filter {
                 input: Box::new(n),
-                predicates: physical_plan::ExpressionGroup::predicates(tests.to_vec()),
+                predicates: physical_expr::ExpressionGroup::predicates(tests.to_vec()),
             })
             .collect();
     }

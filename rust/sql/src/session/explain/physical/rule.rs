@@ -28,7 +28,7 @@ impl Plan {
         verbose: bool,
         values: &[values::ScalarValue],
     ) -> Option<Self> {
-        let executor::plan::write::WriteOperation::Delete(input) = &plan.target.operation else {
+        let physical_plan::write::WriteOperation::Delete(input) = &plan.target.operation else {
             return None;
         };
         if action.key != join.slot {
@@ -309,7 +309,7 @@ impl Plan {
         base: &super::super::Access<'_>,
         table: &catalog::Relation,
         prior: bool,
-        expr: &executor::plan::PhysicalExpr,
+        expr: &physical_expr::PhysicalExpr,
     ) -> Option<String> {
         let access = Access {
             base,
@@ -323,10 +323,10 @@ impl Plan {
         &mut self,
         base: &super::super::Access<'_>,
         table: &catalog::Relation,
-        operation: &executor::plan::write::WriteOperation,
-        fields: &[(usize, bool, std::sync::Arc<executor::plan::PhysicalExpr>)],
+        operation: &physical_plan::write::WriteOperation,
+        fields: &[(usize, bool, std::sync::Arc<physical_expr::PhysicalExpr>)],
     ) -> error::Result<()> {
-        use executor::plan::write::{WriteOperation, WriteValue};
+        use physical_plan::write::{WriteOperation, WriteValue};
         let WriteOperation::Insert { rows, .. } = operation else {
             return Ok(());
         };
@@ -354,7 +354,7 @@ impl Plan {
     pub(in crate::session::explain) fn row_fields(
         base: &super::super::Access<'_>,
         table: &catalog::Relation,
-        fields: &[(usize, bool, std::sync::Arc<executor::plan::PhysicalExpr>)],
+        fields: &[(usize, bool, std::sync::Arc<physical_expr::PhysicalExpr>)],
         assignments: &[String],
     ) -> Option<Vec<String>> {
         let mut new = write::slots(table, Some("new"));
@@ -367,7 +367,7 @@ impl Plan {
     fn rule_fields(
         base: &super::super::Access<'_>,
         table: &catalog::Relation,
-        fields: &[(usize, bool, std::sync::Arc<executor::plan::PhysicalExpr>)],
+        fields: &[(usize, bool, std::sync::Arc<physical_expr::PhysicalExpr>)],
         new: Slots,
     ) -> Option<Vec<String>> {
         let old = write::slots(table, Some("old"));
@@ -391,7 +391,7 @@ impl Plan {
     ) -> error::Result<Vec<String>> {
         use crate::write::ModifyTarget;
         use catalog::ImageExpression;
-        use executor::plan::write::{WriteOperation, WriteValue};
+        use physical_plan::write::{WriteOperation, WriteValue};
         let WriteOperation::Update { assignments, .. } = &plan.target.operation else {
             return Err(sql_error::invalid_row());
         };
@@ -474,9 +474,9 @@ impl Plan {
     pub(in crate::session::explain) fn insert_projection(
         &mut self,
         base: &super::super::Access<'_>,
-        operation: &executor::plan::write::WriteOperation,
+        operation: &physical_plan::write::WriteOperation,
     ) -> error::Result<()> {
-        use executor::plan::write::{WriteOperation, WriteValue};
+        use physical_plan::write::{WriteOperation, WriteValue};
         let WriteOperation::Insert { rows, .. } = operation else {
             return Err(sql_error::invalid_row());
         };
@@ -520,7 +520,7 @@ impl Plan {
         source: &catalog::Relation,
         target: &catalog::Relation,
         slot: usize,
-        key: &executor::plan::PhysicalExpr,
+        key: &physical_expr::PhysicalExpr,
         bound: Option<crate::write::PrimaryKeyLookup>,
         verbose: bool,
     ) -> Option<Self> {

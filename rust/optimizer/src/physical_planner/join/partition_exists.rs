@@ -20,7 +20,7 @@ use physical_plan::{
     PrimaryKeySelection, PrimaryScan, ProbeKind, Projection, ProjectionItem, ScanAccess,
 };
 use query::{ColumnRef, Expr, Predicate, Query, RangeTableEntry};
-use physical_plan::PhysicalExprKind as Kind;
+use physical_expr::PhysicalExprKind as Kind;
 use sql_types::RowLayout;
 
 type Node<T> = Operator<T, sql_types::Oid>;
@@ -198,7 +198,7 @@ impl Request {
         &self,
         node: &Node<T>,
         stored: fn(&T) -> bool,
-    ) -> Option<(T, Node<T>, std::sync::Arc<physical_plan::PhysicalExpr>)> {
+    ) -> Option<(T, Node<T>, std::sync::Arc<physical_expr::PhysicalExpr>)> {
         let Node::Filter { input, predicates } = node else {
             return None;
         };
@@ -285,7 +285,7 @@ impl Request {
             .into_iter()
             .map(|t| Node::Filter {
                 input: Box::new(read(t)),
-                predicates: physical_plan::ExpressionGroup::predicates(vec![test.clone()]),
+                predicates: physical_expr::ExpressionGroup::predicates(vec![test.clone()]),
             })
             .collect();
         **input = nested(Node::Append { children }, zero_columns(probe), false);

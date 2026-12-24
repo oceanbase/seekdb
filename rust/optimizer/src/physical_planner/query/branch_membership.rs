@@ -342,7 +342,7 @@ pub(super) fn build<C: PlanCatalog>(
     let root = Node::Projection {
         input: Box::new(Node::Filter {
             input: Box::new(branch.root),
-            predicates: physical_plan::ExpressionGroup::predicates(predicates),
+            predicates: physical_expr::ExpressionGroup::predicates(predicates),
         }),
         expressions: Projection::from_items(vec![ProjectionItem::Forward(InputSlot(slot))], 0),
     };

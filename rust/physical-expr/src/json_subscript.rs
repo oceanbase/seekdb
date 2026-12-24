@@ -14,7 +14,7 @@
 
 //! Translate typed SQL subscripts into path steps. Only the first step
 //! chooses the root container when the original SQL value is NULL.
-use crate::expression::{postgres, Error, ScalarValue};
+use crate::{postgres, Error, ScalarValue};
 use sql_error::{Diagnostic, SqlState};
 
 fn text(value: &ScalarValue) -> Result<Option<&str>, Error> {

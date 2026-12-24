@@ -25,7 +25,7 @@ enum Product<'a> {
     Row(&'a crate::rows::RowInput),
     Projection(&'a crate::rows::UpdateAction),
     Insert(
-        &'a executor::plan::write::WriteOperation,
+        &'a physical_plan::write::WriteOperation,
         Option<&'a crate::write::RuleValues>,
     ),
 }
@@ -33,7 +33,7 @@ enum Product<'a> {
 fn also_output(
     access: &Access<'_>,
     table: &Relation,
-    row: &[executor::plan::write::Assignment],
+    row: &[physical_plan::write::Assignment],
     origin: Option<&crate::write::RuleValues>,
     values: &[values::ScalarValue],
 ) -> Result<Vec<String>> {
@@ -58,7 +58,7 @@ fn also_output(
         {
             assigned_value(resolver, "", &fields, oid, expr)?
         } else if let Some(assignment) = row.iter().find(|a| a.slot.0 == slot) {
-            let executor::plan::write::WriteValue::Expression(expr) = &assignment.value else {
+            let physical_plan::write::WriteValue::Expression(expr) = &assignment.value else {
                 return Err(sql_error::unsupported());
             };
             super::super::physical::assignment(access, expr, values)
@@ -109,7 +109,7 @@ impl RuleChecks {
             return Ok(None);
         }
         let table = access.resolve(plan.target.table.stored()?)?;
-        let test = |prior, expr: &executor::plan::PhysicalExpr| {
+        let test = |prior, expr: &physical_expr::PhysicalExpr| {
             super::super::Plan::rule_test(access, &table, prior, expr)
                 .ok_or_else(sql_error::unsupported)
         };
@@ -600,7 +600,7 @@ impl Modification {
                 }
             }
             Product::Insert(operation, origin) => {
-                let executor::plan::write::WriteOperation::Insert { rows, .. } = operation else {
+                let physical_plan::write::WriteOperation::Insert { rows, .. } = operation else {
                     return Err(sql_error::invalid_row());
                 };
                 if let Some(input) = sources.first_mut().filter(|_| verbose) {
@@ -749,7 +749,7 @@ impl Modification {
                 });
             }
         }
-        use executor::plan::write::WriteOperation;
+        use physical_plan::write::WriteOperation;
         let operation = match plan.target.operation {
             WriteOperation::Insert { .. } => "Insert",
             WriteOperation::Update { .. } => "Update",
@@ -833,7 +833,7 @@ impl Modification {
                                     }
                                     (
                                         _,
-                                        Some(executor::plan::write::WriteValue::Expression(expr)),
+                                        Some(physical_plan::write::WriteValue::Expression(expr)),
                                     ) => super::super::physical::assignment(access, expr, values)
                                         .ok_or_else(sql_error::unsupported)?,
                                     _ => assigned_value(
@@ -1048,7 +1048,7 @@ impl Modification {
                 }
                 if !multiple {
                     if let Some(assignment) = rows[0].iter().find(|a| a.slot.0 == slot) {
-                        if let executor::plan::write::WriteValue::Expression(expr) =
+                        if let physical_plan::write::WriteValue::Expression(expr) =
                             &assignment.value
                         {
                             if let Some(term) =

@@ -62,7 +62,7 @@ pub(in super::super) fn filtered<T, I>(table: T, tests: &[Arc<PhysicalExpr>]) ->
     } else {
         Node::Filter {
             input: Box::new(n),
-            predicates: physical_plan::ExpressionGroup::predicates(tests.to_vec()),
+            predicates: physical_expr::ExpressionGroup::predicates(tests.to_vec()),
         }
     }
 }

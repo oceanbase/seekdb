@@ -20,7 +20,7 @@ use physical_plan::{
     SortKey, TupleSearch,
 };
 use query::{ColumnRef, Comparison, Expr, Predicate, RelationIndex};
-use physical_plan::InputSlot;
+use physical_expr::InputSlot;
 use sql_types::{ColumnDesc, Oid, RowLayout};
 
 pub(super) fn sort<T, I>(
@@ -512,7 +512,7 @@ pub(super) fn count_runs<C: PlanCatalog>(
     *method = JoinMethod::MergeDescending {
         keys: vec![(InputSlot(0), a)],
     };
-    condition.predicates = physical_plan::ExpressionGroup::predicates(predicates);
+    condition.predicates = physical_expr::ExpressionGroup::predicates(predicates);
     for item in items.iter_mut() {
         if let ProjectionItem::Forward(s) = item {
             s.0 += 2;

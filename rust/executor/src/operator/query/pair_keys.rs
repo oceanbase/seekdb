@@ -17,7 +17,7 @@
 //! equality. Only IN and NOT IN used as filters may discard UNKNOWN.
 use super::*;
 use crate::operator::memory::Reservation;
-use crate::plan::InputSlot;
+use physical_expr::InputSlot;
 use std::collections::HashSet;
 
 type Key = Option<i64>;
@@ -97,7 +97,7 @@ pub(super) fn build<'a, R: StatementReader>(
         let get = |slot: InputSlot| {
             row.value(slot.0, &sql_types::Oid::INT8.sql_type())
                 .and_then(|value| value.as_i64())
-                .map_err(crate::expression::Error::from)
+                .map_err(physical_expr::Error::from)
         };
         if !index.insert(get(slots[0])?, get(slots[1])?) {
             return Ok(None);

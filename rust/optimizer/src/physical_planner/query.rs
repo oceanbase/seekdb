@@ -72,7 +72,7 @@ use crate::{LogicalPlan, Unsupported};
 use physical_plan::{
     LockPolicy, LockSource, Inner, IndexNestedLoopJoin, IndexProbe, Operator, PrimaryKeySelection, PrimaryScan, ScanAccess,
 };
-use physical_plan::InputSlot;
+use physical_expr::InputSlot;
 
 use super::access::{self, AccessStrategy, IndexPolicy};
 use super::builder::{self, LockInput, PlannedBlock, PhysicalExprBuilder, PlanBuildError, ProjectionSpec};
@@ -86,10 +86,10 @@ use super::catalog::{
 // predicates need to be cloned when a rewrite inserts a new parent.
 fn wrap_filter<T, I>(
     node: &mut Operator<T, I>,
-    predicates: Vec<std::sync::Arc<physical_plan::PhysicalExpr>>,
+    predicates: Vec<std::sync::Arc<physical_expr::PhysicalExpr>>,
 ) {
     let input = Box::new(std::mem::replace(node, Operator::OneRow));
-    *node = Operator::Filter { input, predicates: physical_plan::ExpressionGroup::predicates(predicates)};
+    *node = Operator::Filter { input, predicates: physical_expr::ExpressionGroup::predicates(predicates)};
 }
 
 type PlannedQuery<'sql, T, I> = (PlannedBlock<'sql, T, I>, ColumnOrigins);
@@ -127,11 +127,11 @@ fn outer_node<T, I>(source: Inner<T, I>) -> Operator<T, I> {
 // Keep each argument intact in the projection. ScalarApply supplies lazy
 // slots so CASE and COALESCE still choose which subqueries to evaluate.
 fn project_arguments<T, I>(
-    function: &mut std::sync::Arc<physical_plan::PhysicalExpr>,
+    function: &mut std::sync::Arc<physical_expr::PhysicalExpr>,
     outer: Operator<T, I>,
     probes: Vec<physical_plan::ScalarProbe<T, I>>,
 ) -> Result<Operator<T, I>, PlanBuildError> {
-    use physical_plan::{PhysicalExpr, PhysicalExprKind};
+    use physical_expr::{PhysicalExpr, PhysicalExprKind};
     let (arguments, call) = match function.kind() {
         PhysicalExprKind::Call { function, arguments, .. }
             if function.row_function().is_some_and(|f| f.returns_set() || !f.output_fields().is_empty()) =>
@@ -277,7 +277,7 @@ fn input<C: PlanCatalog>(
                 use physical_plan::{Projection, ProjectionItem};
                 let mut columns = child.plan.output.columns().to_vec();
                 let mut items: Vec<_> = (0..columns.len())
-                    .map(|i| ProjectionItem::Forward(physical_plan::InputSlot(i))).collect();
+                    .map(|i| ProjectionItem::Forward(physical_expr::InputSlot(i))).collect();
                 items.push(ProjectionItem::Constant(values::ScalarValue::boolean(true)));
                 columns.push(sql_types::ColumnDesc::new(sql_types::Oid::BOOL.sql_type(), false));
                 child.plan.root = Operator::Projection {
@@ -366,7 +366,7 @@ fn join_tree<C: PlanCatalog>(
             outer: Box::new(outer_node(left.source)), inner: build.source,
             method: physical_plan::JoinMethod::Hash { outer: vec![probe], inner: key },
             condition: physical_plan::JoinCondition {
-                predicates: physical_plan::ExpressionGroup::predicates(vec![bindings.predicate(&conditions[0])?]), output: physical_plan::JoinOutput::Anti,
+                predicates: physical_expr::ExpressionGroup::predicates(vec![bindings.predicate(&conditions[0])?]), output: physical_plan::JoinOutput::Anti,
                 on_probes: Vec::new(), lateral: false, left_nulls: None, parent_width: 0,
                 reuse: physical_plan::InnerReuse::Scan,
             },
@@ -774,7 +774,7 @@ fn join_tree<C: PlanCatalog>(
             let mut bindings = PhysicalExprBuilder::join(slots.iter().map(Vec::as_slice).collect());
             let predicates = early.iter().map(|p| bindings.predicate(p)).collect::<Result<_, _>>()?;
             parameters.extend(bindings.parameter_types());
-            root = Operator::Filter { input: Box::new(root), predicates: physical_plan::ExpressionGroup::predicates(predicates)};
+            root = Operator::Filter { input: Box::new(root), predicates: physical_expr::ExpressionGroup::predicates(predicates)};
             // A prefix filter on a projected marker can reject its
             // null extension before a later join hides that boundary.
             if base == 0 && parents.is_empty() {
@@ -961,7 +961,7 @@ fn join_tree<C: PlanCatalog>(
                     let predicates = local.iter().map(|p| bindings.predicate(p)).collect::<Result<_, _>>()?;
                     parameters.extend(bindings.parameter_types());
                     let child = std::mem::replace(&mut plan.root, Operator::OneRow);
-                    plan.root = Operator::Filter { input: Box::new(child), predicates: physical_plan::ExpressionGroup::predicates(predicates)};
+                    plan.root = Operator::Filter { input: Box::new(child), predicates: physical_expr::ExpressionGroup::predicates(predicates)};
                 }
             }
         }
@@ -1507,7 +1507,7 @@ fn join_tree<C: PlanCatalog>(
                 if matches!(inner.source, Inner::Table(_)) { root=outer_node(inner.source); }
                 root = Operator::Projection { input: Box::new(root), expressions };
                 if !predicates.is_empty() {
-                    root = Operator::Filter { input: Box::new(root), predicates: physical_plan::ExpressionGroup::predicates(predicates)};
+                    root = Operator::Filter { input: Box::new(root), predicates: physical_expr::ExpressionGroup::predicates(predicates)};
                 }
                 continue;
             }
@@ -1627,7 +1627,7 @@ fn join_tree<C: PlanCatalog>(
         }
         let condition = physical_plan::JoinCondition {
             reuse,
-            on_probes, predicates: physical_plan::ExpressionGroup::predicates(predicates), output, left_nulls, lateral,
+            on_probes, predicates: physical_expr::ExpressionGroup::predicates(predicates), output, left_nulls, lateral,
             parent_width: parents.iter().flat_map(|scope| scope.iter()).map(Vec::len).sum::<usize>()
                 + if external { preceding.iter().map(Vec::len).sum() } else {0},
         };
@@ -2113,7 +2113,7 @@ impl<'a, C: PlanCatalog> PhysicalPlanBuilder<'a, C> {
                 .collect::<Result<_, _>>()?;
             seed.parameter_types.extend(bindings.parameter_types());
             let traversal = if let Some((spec, targets)) = traversal {
-                use physical_plan::expression::traversal::{Traversal, TraversalKey, Cycle};
+                use physical_expr::traversal::{Traversal, TraversalKey, Cycle};
                 let mut state = Traversal::default();
                 let width = projection.len();
                 let key = |slots: Vec<usize>, breadth| -> Result<_, Unsupported> {
@@ -2129,7 +2129,7 @@ impl<'a, C: PlanCatalog> PhysicalPlanBuilder<'a, C> {
                 if let Some((slots, [on, off])) = spec.cycle {
                     let flag = |e: &query::Expr| -> Result<_, Unsupported> {
                         let expr = PhysicalExprBuilder::new(&[]).expression(e).map_err(|_| Unsupported)?;
-                        physical_plan::expression::with_standalone_context(|ctx| expr.evaluate_with_values(&[], &[], ctx))
+                        physical_expr::with_standalone_context(|ctx| expr.evaluate_with_values(&[], &[], ctx))
                             .map_err(|_| Unsupported)
                     };
                     state.cycle = Some(Cycle { key: key(slots, false)?, marked: flag(&on)?, unmarked: flag(&off)? });
@@ -2509,7 +2509,7 @@ fn build_source<'sql, C: PlanCatalog>(
                     {
                         let local = filters.extract_if(.., |p| matches!(p, query::Predicate::Compare { .. }));
                         let predicates = local.map(|p| bindings.predicate(&p)).collect::<Result<_, _>>()?;
-                        root = Operator::Filter { input: Box::new(root), predicates: physical_plan::ExpressionGroup::predicates(predicates)};
+                        root = Operator::Filter { input: Box::new(root), predicates: physical_expr::ExpressionGroup::predicates(predicates)};
                         *strategy = physical_plan::ExistsStrategy::HashOuter;
                     }
                 }
@@ -2522,7 +2522,7 @@ fn build_source<'sql, C: PlanCatalog>(
                     } if v.relation.0 == 0))
                 {
                     let predicates = filters.drain(..).map(|p| bindings.predicate(&p)).collect::<Result<_, _>>()?;
-                    root = Operator::Filter { input: Box::new(root), predicates: physical_plan::ExpressionGroup::predicates(predicates)};
+                    root = Operator::Filter { input: Box::new(root), predicates: physical_expr::ExpressionGroup::predicates(predicates)};
                 }
                 let apply = |input, probes| Operator::ScalarApply { outer: Box::new(input), probes };
                 let nested = if parents.is_empty() && semi == Some(0) && filters.len() == 1 && unlocked
@@ -2552,7 +2552,7 @@ fn build_source<'sql, C: PlanCatalog>(
                     match computed_semi::prepare(catalog, cost, columns.len(), &mut plans, &predicate)? {
                         Some(join) => join.apply(root, plans),
                         None => Operator::Filter {
-                            input: Box::new(apply(root, plans)), predicates: physical_plan::ExpressionGroup::predicates(vec![predicate]),
+                            input: Box::new(apply(root, plans)), predicates: physical_expr::ExpressionGroup::predicates(vec![predicate]),
                         },
                     }
                 } else {
@@ -2566,7 +2566,7 @@ fn build_source<'sql, C: PlanCatalog>(
                     lateral_join::gates::startup(&mut root, prefix, &slots, &mut predicates);
                 }
                 if !predicates.is_empty() {
-                    root = Operator::Filter { input: Box::new(root), predicates: physical_plan::ExpressionGroup::predicates(predicates)};
+                    root = Operator::Filter { input: Box::new(root), predicates: physical_expr::ExpressionGroup::predicates(predicates)};
                 }
             }
             if existence.is_some() {
@@ -2716,7 +2716,7 @@ fn build_source<'sql, C: PlanCatalog>(
                 if let Some((scan,probe,key))=exists::parallel_semi(catalog,&outer,&slots[0],&inner,&spec.filter,&predicates,rows)? {
                     use physical_plan::{Projection,JoinMethod,JoinOutput,InnerReuse,JoinCondition};
                     let predicates=spec.filter.drain(..).map(|p|bindings.predicate(&p)).collect::<Result<_,_>>()?;
-                    let filtered=Operator::Filter{input:Box::new(outer),predicates: physical_plan::ExpressionGroup::predicates(predicates)};
+                    let filtered=Operator::Filter{input:Box::new(outer),predicates: physical_expr::ExpressionGroup::predicates(predicates)};
                     let probe_input=Operator::Projection{input:Box::new(filtered),expressions:Projection::Prefix(slots[0].len())};
                     let join=Operator::Join{
                         outer:Box::new(probe_input),inner:inner.source,
@@ -2733,7 +2733,7 @@ fn build_source<'sql, C: PlanCatalog>(
             if allow_semi && matches!(inner.source, Inner::Table(_)) && matches!(outer, Operator::Scan { .. }) {
                 if predicates.is_empty() && catalog.hash_aggregation_enabled() && !first_row {
                     if let Some((keys, predicate)) = correlated_semi::Keys::repeated(&test, &slots[0]) {
-                        let filtered = Operator::Filter { input: Box::new(outer), predicates: physical_plan::ExpressionGroup::predicates(vec![predicate])};
+                        let filtered = Operator::Filter { input: Box::new(outer), predicates: physical_expr::ExpressionGroup::predicates(vec![predicate])};
                         let root = keys.join(filtered, &slots[0], inner)?;
                         let mut plan = builder::project_query(spec, bindings, root, limit)?;
                         plan.parameter_types.extend(parameters);
@@ -2775,7 +2775,7 @@ fn build_source<'sql, C: PlanCatalog>(
                         outer_slot, suffix: None,
                         condition: JoinCondition {
                             reuse: InnerReuse::Scan, on_probes: Vec::new(), lateral: false,
-                            parent_width: 0, predicates: physical_plan::ExpressionGroup::predicates(predicates), output: JoinOutput::Matches, left_nulls: None,
+                            parent_width: 0, predicates: physical_expr::ExpressionGroup::predicates(predicates), output: JoinOutput::Matches, left_nulls: None,
                         },
                     });
                     let root = Operator::Projection {
@@ -2794,7 +2794,7 @@ fn build_source<'sql, C: PlanCatalog>(
                     method: JoinMethod::NestedLoop { probe: None },
                     condition: JoinCondition {
                         reuse: InnerReuse::Scan, on_probes: Vec::new(), lateral: true,
-                        parent_width: 0, predicates: physical_plan::ExpressionGroup::predicates(predicates), output: JoinOutput::Anti, left_nulls: None,
+                        parent_width: 0, predicates: physical_expr::ExpressionGroup::predicates(predicates), output: JoinOutput::Anti, left_nulls: None,
                     },
                 };
                 let mut plan = builder::project_query(spec, bindings, root, limit)?;
@@ -2808,7 +2808,7 @@ fn build_source<'sql, C: PlanCatalog>(
                         outer:Box::new(outer),inner:inner.source,
                         method:physical_plan::JoinMethod::Merge{keys:vec![*keys]},
                         condition:physical_plan::JoinCondition{
-                            predicates: physical_plan::ExpressionGroup::predicates(predicates), output:physical_plan::JoinOutput::Anti, left_nulls:None,
+                            predicates: physical_expr::ExpressionGroup::predicates(predicates), output:physical_plan::JoinOutput::Anti, left_nulls:None,
                             on_probes:Vec::new(),lateral:false,parent_width:0,reuse:physical_plan::InnerReuse::Scan,
                         },
                     };
@@ -2852,7 +2852,7 @@ fn build_source<'sql, C: PlanCatalog>(
                             if v.identity == query::ColumnIdentity::Output(query::OutputOrdinal(0)))
                         && plan.output.len() == 1
                     {
-                        *floating = Some((bindings.expression(left)?, physical_plan::InputSlot(0)));
+                        *floating = Some((bindings.expression(left)?, physical_expr::InputSlot(0)));
                     }
                 }
             }
@@ -2872,7 +2872,7 @@ fn build_source<'sql, C: PlanCatalog>(
                             if let Some(slot) = inner.slots.iter().position(|&id| Some(query::CatalogColumnId(id)) == var.catalog_id()) {
                                 let keys = keys.iter().map(|(e, reversed)| Ok((bindings.expression(e)?, *reversed)))
                                     .collect::<Result<Vec<_>, PlanBuildError>>()?;
-                                *text = Some(physical_plan::TextProbe { inner: physical_plan::InputSlot(slot), keys });
+                                *text = Some(physical_plan::TextProbe { inner: physical_expr::InputSlot(slot), keys });
                             }
                         }
                     }
@@ -2883,8 +2883,8 @@ fn build_source<'sql, C: PlanCatalog>(
                 // each comparison, preserving UNKNOWN for nullable keys.
                 let physical_plan::SubqueryTest::Quantified { comparison, any, .. } = &mut physical
                     else { return Err(Unsupported.into()) };
-                *comparison = physical_plan::PhysicalExpr::try_new(
-                    physical_plan::PhysicalExprKind::Not(comparison.clone()), sql_types::Oid::BOOL.sql_type(),
+                *comparison = physical_expr::PhysicalExpr::try_new(
+                    physical_expr::PhysicalExprKind::Not(comparison.clone()), sql_types::Oid::BOOL.sql_type(),
                 ).map_err(|_| Unsupported)?;
                 *any = !*any;
             }
@@ -2948,7 +2948,7 @@ fn build_source<'sql, C: PlanCatalog>(
                                 method: JoinMethod::Hash { outer: vec![*probe], inner: *key },
                                 condition: JoinCondition {
                                     reuse: InnerReuse::Scan, on_probes: Vec::new(), lateral: false,
-                                    parent_width: 0, predicates: physical_plan::ExpressionGroup::predicates(vec![comparison.clone()]),
+                                    parent_width: 0, predicates: physical_expr::ExpressionGroup::predicates(vec![comparison.clone()]),
                                     output: if unique_member {JoinOutput::Matches} else {JoinOutput::Semi}, left_nulls: None,
                                 },
                             };
@@ -2983,17 +2983,17 @@ fn build_source<'sql, C: PlanCatalog>(
                     outer: Box::new(outer), inner:inner.source, method,
                     condition: physical_plan::JoinCondition {
                         reuse,on_probes:Vec::new(),lateral:false,parent_width:0,
-                        predicates: physical_plan::ExpressionGroup::predicates(predicates),output:physical_plan::JoinOutput::Anti,left_nulls:None,
+                        predicates: physical_expr::ExpressionGroup::predicates(predicates),output:physical_plan::JoinOutput::Anti,left_nulls:None,
                     },
                 }
             } else {
                 if restrict_driver {
                     let local = spec.filter.drain(..)
                         .map(|p| bindings.predicate(&p)).collect::<Result<_, _>>()?;
-                    outer = Operator::Filter { input: Box::new(outer), predicates: physical_plan::ExpressionGroup::predicates(local)};
+                    outer = Operator::Filter { input: Box::new(outer), predicates: physical_expr::ExpressionGroup::predicates(local)};
                 }
                 let filter = Operator::SubqueryFilter {
-                    outer: Box::new(outer), inner: inner.source, predicates: physical_plan::ExpressionGroup::predicates(predicates), test,
+                    outer: Box::new(outer), inner: inner.source, predicates: physical_expr::ExpressionGroup::predicates(predicates), test,
                 };
                 if merge_outer {
                     joined_membership::restrict_preserved(catalog, filter, &slots, &logical)?

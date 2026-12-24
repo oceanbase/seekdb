@@ -18,7 +18,7 @@
 use super::super::lateral_join;
 use super::*;
 use query::{ColumnIdentity, Comparison, JoinKind, Predicate, RelationIndex};
-use physical_plan::expression::ScalarValue;
+use values::ScalarValue;
 
 struct Arm {
     candidate: u64,

@@ -15,10 +15,9 @@
 //! Physical operators shared by the optimizer, plan builder and executor.
 //! They describe a selected path without owning storage or execution state.
 
-use crate::expression::{
-    ColumnDesc, ExpressionGroup, InputSlot, PhysicalExpr, PhysicalExprKind, RowLayout, ScalarValue,
-    SqlType, WorkspaceLayout,
-};
+use physical_expr::{ExpressionGroup, InputSlot, PhysicalExpr, PhysicalExprKind, WorkspaceLayout};
+use sql_types::{ColumnDesc, RowLayout, SqlType};
+use values::ScalarValue;
 use std::ops::{Bound, RangeInclusive};
 use std::sync::Arc;
 
@@ -79,16 +78,16 @@ pub enum HeapFetch {
 pub struct TupleSearch {
     /// Fetch the heap row for each locator, in index order unless using a bitmap.
     pub heap: Option<HeapFetch>,
-    pub comparison: crate::expression::Comparison,
+    pub comparison: sql_types::postgres::Comparison,
     /// An empty prefix scans the complete index in key order.
-    pub bound: Vec<crate::expression::ScalarValue>,
+    pub bound: Vec<values::ScalarValue>,
     pub bitmap: bool,
 }
 
 /// A covering scan projecting one signed key after an equality prefix.
 #[derive(Clone)]
 pub struct IndexEndpoint {
-    pub parameter: Option<(crate::InputSlot, crate::expression::Comparison)>,
+    pub parameter: Option<(InputSlot, sql_types::postgres::Comparison)>,
     pub descending: bool,
     pub nulls_first: bool,
     pub prefix: Vec<i64>,
@@ -100,8 +99,8 @@ pub struct IndexEndpoint {
 impl IndexEndpoint {
     /// Intersect the physical bounds with a new outer-row comparison.
     /// An open boundary at a type extreme represents an empty scan.
-    pub fn restrict(&mut self, op: crate::expression::Comparison, value: i64) -> bool {
-        use crate::expression::Comparison::*;
+    pub fn restrict(&mut self, op: sql_types::postgres::Comparison, value: i64) -> bool {
+        use sql_types::postgres::Comparison::*;
         match op {
             Lt => {
                 let Some(n) = value.checked_sub(1) else { return false };
@@ -126,9 +125,9 @@ impl IndexEndpoint {
 pub enum IndexSearch {
     Endpoint(IndexEndpoint),
     /// A strict signed range bound from the current outer row.
-    OuterRange { slot: InputSlot, comparison: crate::expression::Comparison },
+    OuterRange { slot: InputSlot, comparison: sql_types::postgres::Comparison },
     /// Fetch the matching heap rows from a signed parameterized scan.
-    OuterSigned { slot: InputSlot, comparison: crate::expression::Comparison },
+    OuterSigned { slot: InputSlot, comparison: sql_types::postgres::Comparison },
     /// Equality parameter supplied by the current outer join row.
     Outer { slot: InputSlot, position: usize, covered: bool },
     /// A FULL USING output probes with the first present input key.
@@ -142,7 +141,7 @@ pub enum IndexSearch {
     /// Equalities on consecutive keys, possibly from different enclosing rows.
     OuterTuple { slots: Vec<InputSlot>, covered: bool },
     Tuple(TupleSearch),
-    Point(crate::expression::ScalarValue),
+    Point(values::ScalarValue),
     SignedRange { lower: i64, upper: i64 },
 }
 
@@ -159,7 +158,7 @@ pub enum ScanAccess<I> {
 
 /// A component of a typed equality probe, in declared key order.
 pub enum KeyArgument {
-    Value(crate::expression::ScalarValue),
+    Value(values::ScalarValue),
     Parameter(usize),
 }
 
@@ -187,10 +186,10 @@ impl SortKey {
     pub fn bind_all<'a>(
         keys: &[Self],
         layout: &'a RowLayout,
-    ) -> Result<Vec<BoundSortKey<'a>>, crate::expression::Error> {
+    ) -> Result<Vec<BoundSortKey<'a>>, physical_expr::Error> {
         keys.iter()
             .map(|&key| {
-                let column = layout.column(key.slot.0).ok_or(crate::expression::Error::MissingInput)?;
+                let column = layout.column(key.slot.0).ok_or(physical_expr::Error::MissingInput)?;
                 Ok(BoundSortKey { key, declaration: &column.sql_type })
             })
             .collect()
@@ -468,9 +467,9 @@ impl Projection {
         expressions: Vec<Arc<PhysicalExpr>>,
         columns: &[ColumnDesc],
         memo_slots: usize,
-    ) -> Result<Self, crate::expression::Error> {
+    ) -> Result<Self, physical_expr::Error> {
         if expressions.len() != columns.len() {
-            return Err(crate::expression::Error::InvalidRow);
+            return Err(physical_expr::Error::InvalidRow);
         }
         let items = expressions
             .into_iter()
@@ -478,17 +477,17 @@ impl Projection {
             .map(|(expr, column)| {
                 let result_type = &column.sql_type;
                 if !result_type.supports_projection() {
-                    return Err(crate::expression::Error::TypeMismatch);
+                    return Err(physical_expr::Error::TypeMismatch);
                 }
                 Ok(match expr.kind() {
-                    crate::PhysicalExprKind::Input(slot) => {
+                    physical_expr::PhysicalExprKind::Input(slot) => {
                         let source = expr.result_type();
                         if !source.is_null() && source != result_type {
-                            return Err(crate::expression::Error::TypeMismatch);
+                            return Err(physical_expr::Error::TypeMismatch);
                         }
                         ProjectionItem::Forward(*slot)
                     }
-                    crate::PhysicalExprKind::Collate { input, target } if target == result_type => {
+                    physical_expr::PhysicalExprKind::Collate { input, target } if target == result_type => {
                         let Some(slot) = input.input_slot() else {
                             return Ok(ProjectionItem::Compute { expr, result_type: result_type.clone() });
                         };
@@ -501,18 +500,18 @@ impl Projection {
                                         .as_ref()
                                         != Some(result_type)))
                         {
-                            return Err(crate::expression::Error::TypeMismatch);
+                            return Err(physical_expr::Error::TypeMismatch);
                         }
                         ProjectionItem::Forward(slot)
                     }
-                    crate::PhysicalExprKind::Constant(value) => {
+                    physical_expr::PhysicalExprKind::Constant(value) => {
                         validate_projection_result(value, expr.result_type(), result_type)?;
                         ProjectionItem::Constant(value.clone())
                     }
                     _ => ProjectionItem::Compute { expr, result_type: result_type.clone() },
                 })
             })
-            .collect::<Result<_, crate::expression::Error>>()?;
+            .collect::<Result<_, physical_expr::Error>>()?;
         Ok(Self::from_items(items, memo_slots))
     }
 }
@@ -521,7 +520,7 @@ pub fn validate_projection_result(
     value: &ScalarValue,
     source: &SqlType,
     target: &SqlType,
-) -> Result<(), crate::expression::Error> {
+) -> Result<(), physical_expr::Error> {
     // Aliases and size modifiers can share a payload within a SQL family.
     // A different family or comparison rule needs an explicit expression.
     if !value.is_null() && source != target {
@@ -530,7 +529,7 @@ pub fn validate_projection_result(
             || (source.is_binary_string() && target.is_binary_string())
             || source.text_collation().is_some_and(|c| target.text_collation() == Some(c));
         if !same_family {
-            return Err(crate::expression::Error::TypeMismatch);
+            return Err(physical_expr::Error::TypeMismatch);
         }
     }
     value.validate_type(target)?;
@@ -854,7 +853,7 @@ pub enum Operator<T, I> {
     Gather { input: Box<Self>, mode: GatherMode, leader_end: Option<i64>, splits: Vec<i64>, keys: Vec<SortKey> },
     Recursive {
         lookup: Option<(usize, usize)>,
-        traversal: Option<Box<crate::expression::traversal::Traversal>>,
+        traversal: Option<Box<physical_expr::traversal::Traversal>>,
         input: Box<Self>,
         joined: Option<(usize, T)>,
         parent_width: usize,
@@ -1008,7 +1007,7 @@ impl<T, I> Operator<T, I> {
     }
 
     fn scan_comparison(&self) -> Option<(&PhysicalExpr, &PhysicalExpr, usize)> {
-        use crate::PhysicalExprKind as Kind;
+        use physical_expr::PhysicalExprKind as Kind;
         use sql_types::postgres::routines::Volatility;
         let Self::Filter { input, predicates } = self else { return None };
         let Self::BindOuter { input } = input.as_ref() else { return None };
@@ -1026,7 +1025,7 @@ impl<T, I> Operator<T, I> {
     /// A comparison with a literal can be tested before opening a
     /// correlated scan if its input slot belongs to the outer row.
     pub fn comparison_slot(&self) -> Option<InputSlot> {
-        use crate::PhysicalExprKind as Kind;
+        use physical_expr::PhysicalExprKind as Kind;
         let (a, b, 1) = self.scan_comparison()? else { return None };
         match (a.kind(), b.kind()) {
             (Kind::Constant(_), _) => b.input_slot(),
@@ -1048,7 +1047,7 @@ impl<T, I> Operator<T, I> {
     /// An outer tuple is fixed for the lifetime of the inner scan. Test
     /// its nullable slots once, including values from null-extended rows.
     pub fn outer_null_test(&self) -> Option<(InputSlot, bool)> {
-        use crate::PhysicalExprKind::{IsNull, IsNotNull};
+        use physical_expr::PhysicalExprKind::{IsNull, IsNotNull};
         let Self::Filter { input, predicates } = self else { return None };
         let Self::BindOuter { input } = input.as_ref() else { return None };
         if !matches!(input.as_ref(), Self::Scan { .. }) { return None; }

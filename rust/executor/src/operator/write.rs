@@ -12,13 +12,11 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use crate::plan::{
-    write::{Assignment, WriteOperation, WriteRows, WriteValue},
-};
+use physical_plan::write::{Assignment, WriteOperation, WriteRows, WriteValue};
 use crate::operator::{ExecContext, ReadInterruption, ScanBounds};
 use values::{Row, RowAccess, ScalarValue};
 use sql_types::RowLayout;
-use crate::expression::{AssignmentSite, Error, EvalContext};
+use physical_expr::{AssignmentSite, Error, EvalContext};
 
 /// Writes through a statement-owned snapshot and savepoint.
 pub trait StatementWriter {
@@ -83,9 +81,9 @@ fn evaluate_assignment<W: StatementWriter>(
     before: Option<&Row>,
     parameters: &[ScalarValue],
     context: EvalContext<'_>,
-    expressions: &crate::expression::ExpressionRow<'_>,
+    expressions: &physical_expr::ExpressionRow<'_>,
 ) -> Result<ScalarValue, W::Error> {
-    let evaluate = |expr: &crate::plan::PhysicalExpr| {
+    let evaluate = |expr: &physical_expr::PhysicalExpr| {
         let (slot, value) = expressions.evaluate_output_with_values(
             expr,
             |input| before.and_then(|row| row.values().get(input.0)).ok_or(Error::MissingInput),
@@ -105,7 +103,7 @@ fn evaluate_assignment<W: StatementWriter>(
                 Some(row) => row.values().get(assignment.slot.0).ok_or(Error::InvalidProgram)?,
                 None => &ScalarValue::NULL,
             };
-            Ok(crate::expression::record::assign(base, changes, W::MAX_ROW_BYTES, |expr| evaluate(expr))?)
+            Ok(physical_expr::record::assign(base, changes, W::MAX_ROW_BYTES, |expr| evaluate(expr))?)
         }
     }
 }
@@ -216,7 +214,7 @@ impl<W: StatementWriter> WriteState<'_, W> {
 /// Evaluate VALUES and defaults exactly once before choosing a conflict action.
 pub fn execute_insert<W: StatementWriter>(
     rows: &[Vec<Assignment>],
-    workspace: &crate::expression::ExpressionWorkspace,
+    workspace: &physical_expr::ExpressionWorkspace,
     parameters: &[ScalarValue],
     writer: &mut W,
     storage: &W::Storage,
@@ -228,7 +226,7 @@ pub fn execute_insert<W: StatementWriter>(
 }
 
 fn insert_rows<W: StatementWriter>(
-    rows: &[Vec<Assignment>], workspace: &crate::expression::ExpressionWorkspace, offset: usize, parameters: &[ScalarValue],
+    rows: &[Vec<Assignment>], workspace: &physical_expr::ExpressionWorkspace, offset: usize, parameters: &[ScalarValue],
     writer: &mut W, storage: &W::Storage, eval: EvalContext<'_>, control: ExecContext<'_>,
     mut consume: impl FnMut(&mut W, &[ScalarValue]) -> Result<bool, W::Error>,
 ) -> Result<(u64, u64), W::Error> {

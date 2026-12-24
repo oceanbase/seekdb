@@ -376,7 +376,7 @@ pub(in super::super) fn apply<C: PlanCatalog>(
         *branch = project(
             Node::Filter {
                 input: Box::new(Node::BindOuter { input: row }),
-                predicates: physical_plan::ExpressionGroup::predicates(vec![guard.clone()]),
+                predicates: physical_expr::ExpressionGroup::predicates(vec![guard.clone()]),
             },
             vec![Item::Forward(InputSlot(1))],
         );

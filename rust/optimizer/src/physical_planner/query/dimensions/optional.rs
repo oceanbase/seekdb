@@ -117,7 +117,7 @@ pub(in super::super) fn build<C: PlanCatalog>(
             source = plan(
                 Node::Filter {
                     input: Box::new(outer_node(source)),
-                    predicates: physical_plan::ExpressionGroup::predicates(vec![test]),
+                    predicates: physical_expr::ExpressionGroup::predicates(vec![test]),
                 },
                 output.clone(),
             );

@@ -111,7 +111,7 @@ impl Gather {
                 };
                 if self.hash {
                     let Node::Sort { input: source, .. } = &mut **input else { return };
-                    let expressions = (0..keys.len()).map(|i| AggregateExpr::GroupKey(physical_plan::InputSlot(i))).collect();
+                    let expressions = (0..keys.len()).map(|i| AggregateExpr::GroupKey(physical_expr::InputSlot(i))).collect();
                     let group = Node::Aggregate {
                         hashed: false,
                         input: std::mem::replace(source, Box::new(Node::OneRow)),

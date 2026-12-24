@@ -21,7 +21,7 @@ use physical_plan::{
     SubqueryTest, TupleSearch,
 };
 use query::{ColumnRef, Expr};
-use physical_plan::InputSlot;
+use physical_expr::InputSlot;
 use sql_types::{ColumnDesc, RowLayout};
 use std::sync::Arc;
 
@@ -285,7 +285,7 @@ pub(super) fn choose<C: PlanCatalog>(
                 let ProjectionItem::Compute { expr, .. } = items.get(slot.0)? else {
                     return None;
                 };
-                let physical_plan::PhysicalExprKind::Call { arguments, .. } = expr.kind() else {
+                let physical_expr::PhysicalExprKind::Call { arguments, .. } = expr.kind() else {
                     return None;
                 };
                 let mut fields = arguments.iter().filter(|expr| expr.input_slot().is_some());
@@ -364,7 +364,7 @@ fn index<T, I>(table: T, index: I) -> Node<T, I> {
             key: IndexSearch::Tuple(TupleSearch {
                 heap: None,
                 bound: vec![],
-                comparison: physical_plan::expression::Comparison::Eq,
+                comparison: sql_types::postgres::Comparison::Eq,
                 bitmap: false,
             }),
         },
@@ -645,7 +645,7 @@ fn partitioned<T, I>(
                             covered: true,
                         }),
                         bitmap: false,
-                        comparison: physical_plan::expression::Comparison::Eq,
+                        comparison: sql_types::postgres::Comparison::Eq,
                     }),
                 },
             };
@@ -680,7 +680,7 @@ fn partitioned<T, I>(
                     bound: vec![],
                     heap: Some(HeapFetch::Ordered),
                     bitmap: false,
-                    comparison: physical_plan::expression::Comparison::Eq,
+                    comparison: sql_types::postgres::Comparison::Eq,
                 }),
             },
         });

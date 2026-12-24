@@ -19,7 +19,7 @@ use physical_plan::{
     AggregateExpr, PrimaryKeySelection, PrimaryScan, Projection, ProjectionItem, ScanAccess,
     SortKey,
 };
-use physical_plan::PhysicalExprKind;
+use physical_expr::PhysicalExprKind;
 use std::sync::Arc;
 
 pub(in super::super) mod reduced;
@@ -200,7 +200,7 @@ pub(in super::super) fn apply<C: PlanCatalog>(
         if !filters.is_empty() {
             node = Node::Filter {
                 input: Box::new(node),
-                predicates: physical_plan::ExpressionGroup::predicates(filters.to_vec()),
+                predicates: physical_expr::ExpressionGroup::predicates(filters.to_vec()),
             }
         }
         let projection = Node::Projection {

@@ -18,7 +18,7 @@ use super::{
     group_keys, row_bytes, same_group, Error, MemoryBudget, MemoryLimit, Pull, RowLayout, Run,
     SortKey,
 };
-use crate::plan::{WindowCondition, WindowConditions};
+use physical_plan::{WindowCondition, WindowConditions};
 
 pub(super) fn accepts(
     row: &[values::ScalarValue],

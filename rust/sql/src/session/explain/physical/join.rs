@@ -33,8 +33,8 @@ impl Proof {
         }
     }
 
-    pub(super) fn project(mut self, projection: &executor::plan::Projection) -> Option<Self> {
-        use executor::plan::{Projection, ProjectionItem};
+    pub(super) fn project(mut self, projection: &physical_plan::Projection) -> Option<Self> {
+        use physical_plan::{Projection, ProjectionItem};
         match (&mut self, projection) {
             (Self::Base(_, cols), Projection::Prefix(n)) => cols.truncate(*n),
             (Self::Base(_, cols), Projection::Expressions { items, .. }) => {
@@ -105,7 +105,7 @@ pub(super) fn is_merge(method: &JoinMethod) -> bool {
     }
 }
 
-fn coalesced(slots: &Slots, keys: &[executor::plan::InputSlot]) -> Option<String> {
+fn coalesced(slots: &Slots, keys: &[physical_expr::InputSlot]) -> Option<String> {
     let terms = keys
         .iter()
         .map(|key| slots.get(key.0)?.as_ref()?.text())
@@ -124,7 +124,7 @@ impl<'a> Description<'a> {
         method: &JoinMethod,
         left: &mut Input,
         right: &mut Input,
-        pairs: &[(executor::plan::InputSlot, executor::plan::InputSlot)],
+        pairs: &[(physical_expr::InputSlot, physical_expr::InputSlot)],
         keys: &mut Vec<String>,
     ) -> Option<()> {
         use JoinMethod::*;
@@ -475,7 +475,7 @@ impl<'a> Description<'a> {
                 *disabled = index::disabled(access, index.as_ref());
                 (
                     &join.condition,
-                    slot.map(|s| (join.outer_slot, executor::plan::InputSlot(s)))
+                    slot.map(|s| (join.outer_slot, physical_expr::InputSlot(s)))
                         .into_iter()
                         .collect(),
                     false,
@@ -537,7 +537,7 @@ impl<'a> Description<'a> {
             _ => return None,
         };
         let cached = if condition.lateral {
-            let key = |slot: executor::plan::InputSlot| {
+            let key = |slot: physical_expr::InputSlot| {
                 Some(left.slots.get(slot.0)?.as_ref()?.text()?.to_owned())
             };
             let (keys, mode) = match condition.reuse {
@@ -592,7 +592,7 @@ impl<'a> Description<'a> {
         let residual = match node {
             PhysicalOperator::Join {
                 condition:
-                    executor::plan::JoinCondition {
+                    physical_plan::JoinCondition {
                         reuse: InnerReuse::Filtered { outer_width },
                         ..
                     },
@@ -720,7 +720,7 @@ impl Origins {
     // The bindings disappear during lowering. Keep only the names from
     // the replaced physical inputs, in outer/inner order.
     pub(super) fn join_inputs(&self, root: &Node) -> Option<(Vec<String>, Slots)> {
-        use executor::plan::{Projection, ProjectionItem};
+        use physical_plan::{Projection, ProjectionItem};
         enum Branch<'a> {
             Plan(&'a Node),
             Table(&'a BindingId),

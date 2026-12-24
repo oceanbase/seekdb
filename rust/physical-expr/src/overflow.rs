@@ -12,7 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use crate::expression::Error;
+use crate::Error;
 use sql_types::postgres::routines::Arithmetic;
 
 fn scientific_operand(value: f64) -> String {

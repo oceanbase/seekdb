@@ -17,7 +17,7 @@
 use super::{Input, LogicalPlan, ProjectionSpec};
 use physical_plan::{Inner, Operator as Node, Projection, WindowCondition};
 use query::{ColumnIdentity, ColumnRef, Comparison, Expr, Predicate};
-use physical_plan::InputSlot;
+use physical_expr::InputSlot;
 use sql_types::postgres::builtins::procedure as proc;
 use sql_types::query::{FrameBound, FrameExclusion, FrameUnit};
 

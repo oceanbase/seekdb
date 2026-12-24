@@ -17,7 +17,7 @@
 use physical_plan::{
     Inner, JoinMethod, JoinOutput, Operator as Node, Projection, ProjectionItem as Item,
 };
-use physical_plan::{InputSlot, PhysicalExpr, PhysicalExprKind as Kind};
+use physical_expr::{InputSlot, PhysicalExpr, PhysicalExprKind as Kind};
 use sql_types::{ColumnDesc, RowLayout};
 use std::sync::Arc;
 
@@ -220,7 +220,7 @@ pub(super) fn singleton<T, I>(mut node: &Node<T, I>) -> bool {
     matches!(node, Node::OneRow)
 }
 
-pub(super) fn literal<T, I>(node: &Node<T, I>) -> Option<&physical_plan::expression::ScalarValue> {
+pub(super) fn literal<T, I>(node: &Node<T, I>) -> Option<&values::ScalarValue> {
     let Node::Projection {
         input,
         expressions: Projection::Expressions { items, .. },

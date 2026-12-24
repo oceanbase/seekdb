@@ -23,7 +23,7 @@ use crate::rows::{Binding, CommonRows, DeferredChecks};
 use crate::session::{QueryRows, ReadPlan};
 use crate::{QuerySource, WriteSource};
 use binding::state::Parameters;
-use executor::plan::{write::WriteOperation, Operator};
+use physical_plan::{write::WriteOperation, Operator};
 use executor::WriteBatch;
 use std::mem;
 

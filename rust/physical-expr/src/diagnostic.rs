@@ -12,12 +12,14 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use crate::expression::{
-    AssignmentDiagnostic, AssignmentIssue, DecimalError, Error as Eval, ExecutionInterruption,
+use crate::{
+    AssignmentDiagnostic, AssignmentIssue, Error as Eval,
 };
 use sql_error::{Diagnostic, SqlState};
+use sql_function::ExecutionInterruption;
+use values::DecimalError;
 
-impl From<Eval> for error::Error {
+impl From<Eval> for ::error::Error {
     fn from(error: Eval) -> Self {
         match error {
             Eval::Interrupted(reason) => reason.into(),

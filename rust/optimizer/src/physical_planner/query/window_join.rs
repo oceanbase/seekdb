@@ -19,7 +19,7 @@ use physical_plan::{
     IndexSearch, Inner, JoinMethod, Operator as Node, PhysicalPlan, ScanAccess, TupleSearch,
 };
 use query::{ColumnRef, Expr, JoinKind, Predicate, RelationIndex};
-use physical_plan::InputSlot;
+use physical_expr::InputSlot;
 use sql_types::query::FrameBound;
 
 enum Strategy {
@@ -324,7 +324,7 @@ impl Request {
         if !predicates.is_empty() {
             input = Node::Filter {
                 input: Box::new(input),
-                predicates: physical_plan::ExpressionGroup::predicates(predicates),
+                predicates: physical_expr::ExpressionGroup::predicates(predicates),
             };
         }
         let Inner::Query(plan) = &mut inner.source else {

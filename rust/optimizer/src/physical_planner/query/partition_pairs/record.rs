@@ -16,7 +16,7 @@
 //! Compute the record above the append, retaining the parent row type.
 use super::*;
 use physical_plan::{Projection, ProjectionItem as Item, SortKey};
-use physical_plan::{PhysicalExpr, PhysicalExprKind as Kind};
+use physical_expr::{PhysicalExpr, PhysicalExprKind as Kind};
 use std::sync::Arc;
 
 pub(in super::super) fn candidate(node: &LogicalPlan<'_>, spec: &ProjectionSpec<'_>) -> bool {

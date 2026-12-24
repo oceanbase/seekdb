@@ -21,7 +21,8 @@ use physical_plan::{
     TupleSearch,
 };
 
-use physical_plan::expression::{PhysicalExpr, PhysicalExprKind as Kind, ScalarValue};
+use physical_expr::{PhysicalExpr, PhysicalExprKind as Kind};
+use values::ScalarValue;
 use sql_types::postgres::{builtins::procedure, routines::SessionFunction, Oid};
 
 pub enum CatalogKey {
@@ -196,7 +197,7 @@ pub(super) fn restrict<C: PlanCatalog>(
         index,
         key: IndexSearch::Tuple(TupleSearch {
             bound: vec![value.clone()],
-            comparison: physical_plan::expression::Comparison::Eq,
+            comparison: sql_types::postgres::Comparison::Eq,
             heap: Some(HeapFetch::NamePrefix(position)),
             bitmap: false,
         }),

@@ -15,9 +15,9 @@
 //! Stream unary plans from pinned worker cursors into Gather or Gather Merge.
 use crate::operator::query::{measure, send_rows, unary, Run};
 use crate::operator::memory::MemoryBudget;
-use crate::plan::{IndexSearch, Operator as Node, PrimaryKeySelection, PrimaryScan, ScanAccess, SortKey};
+use physical_plan::{IndexSearch, Operator as Node, PrimaryKeySelection, PrimaryScan, ScanAccess, SortKey};
 use crate::operator::{Cursor, ExecContext, MemoryLimit, PartitionReader, ReadInterruption, Scan, StatementReader};
-use crate::expression::{Error, EvalContext};
+use physical_expr::{Error, EvalContext};
 use std::num::NonZeroUsize;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{sync_channel, Receiver};
@@ -132,14 +132,14 @@ pub(super) fn gather<R: StatementReader>(
     let (input, semi) = match input {
         Node::Join {
             outer,
-            inner: crate::plan::Inner::Table(table),
+            inner: physical_plan::Inner::Table(table),
             method:
-                crate::plan::JoinMethod::Hash {
+                physical_plan::JoinMethod::Hash {
                     outer: probe,
                     inner: key,
                 },
             condition,
-        } if condition.output == crate::plan::JoinOutput::Semi
+        } if condition.output == physical_plan::JoinOutput::Semi
             && condition.predicates.is_empty()
             && !condition.lateral
             && condition.on_probes.is_empty()
@@ -257,7 +257,7 @@ pub(super) fn gather<R: StatementReader>(
             let open = &open;
             std::thread::Builder::new().name("sql-gather".into()).stack_size(4 << 20)
                 .spawn_scoped(scope, move || {
-                    let result: Result<(), R::Error> = crate::expression::with_standalone_context(|eval| {
+                    let result: Result<(), R::Error> = physical_expr::with_standalone_context(|eval| {
                         let control = participant;
                         let execution = control.execution();
                         let eval = eval.with_control(&execution);
@@ -297,7 +297,7 @@ pub(super) fn gather<R: StatementReader>(
         };
         if let Some(end) = leader_end {
             let mut source = open(i64::MIN..=end)?;
-            crate::expression::with_standalone_context(|eval| {
+            physical_expr::with_standalone_context(|eval| {
                 let control = participant;
                 let execution = control.execution();
                 let eval = eval.with_control(&execution);

@@ -15,7 +15,8 @@
 //! A lateral scan may replay only a complete, successfully read result.
 //! The cache and its memory charges are local to a nested-loop invocation.
 use super::*;
-use crate::{operator::memory::Reservation, plan::InnerReuse};
+use crate::operator::memory::Reservation;
+use physical_plan::InnerReuse;
 use std::{
     cell::{Cell, RefCell},
     collections::HashMap,
@@ -89,7 +90,7 @@ impl Cache {
 
     fn rows(&self, outer: &[ScalarValue], memory: &MemoryBudget) -> Result<Rows, Error> {
         let read =
-            |slot: crate::plan::InputSlot| Key::read(outer.get(slot.0).ok_or(Error::MissingInput)?);
+            |slot: physical_expr::InputSlot| Key::read(outer.get(slot.0).ok_or(Error::MissingInput)?);
         let key = match self.strategy {
             InnerReuse::Memoize { slot, .. } => {
                 // Lookup results depend on equality of the search values.
@@ -211,7 +212,7 @@ impl<
     > Lateral<E>
 {
     pub(super) fn new<T, I>(
-        condition: &crate::plan::JoinCondition<T, I>,
+        condition: &physical_plan::JoinCondition<T, I>,
         control: ExecContext<'_>,
         memory: &MemoryBudget,
     ) -> Self {
@@ -231,7 +232,7 @@ impl<
         measurements: &mut Option<state::Measurements<'a, R::Table, R::Index>>,
     ) -> super::Batch<E> {
         let Operator::Join {
-            inner: crate::plan::Inner::Query(plan),
+            inner: physical_plan::Inner::Query(plan),
             condition,
             ..
         } = node
@@ -341,7 +342,7 @@ mod tests {
     fn memoize(memory: &MemoryBudget) -> Cache {
         Cache::new(
             InnerReuse::Memoize {
-                slot: crate::plan::InputSlot(0),
+                slot: physical_expr::InputSlot(0),
                 column: 1,
             },
             memory,

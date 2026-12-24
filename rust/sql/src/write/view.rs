@@ -541,19 +541,19 @@ pub(super) struct ViewChecks {
 
 pub(crate) struct ViewCheck {
     pub name: String,
-    pub(crate) conditions: Vec<std::sync::Arc<executor::plan::PhysicalExpr>>,
+    pub(crate) conditions: Vec<std::sync::Arc<physical_expr::PhysicalExpr>>,
 }
 
 impl ViewCheck {
     pub fn accepts(
         &self,
         row: &[values::ScalarValue],
-        eval: executor::expression::EvalContext<'_>,
+        eval: physical_expr::EvalContext<'_>,
     ) -> error::Result<bool> {
         for condition in &self.conditions {
             // Unlike a table CHECK, membership in a view requires TRUE.
             let result = condition.evaluate_with_context(row, eval)?;
-            if result.truth().map_err(executor::expression::Error::from)? != values::Truth::True {
+            if result.truth().map_err(physical_expr::Error::from)? != values::Truth::True {
                 return Ok(false);
             }
         }

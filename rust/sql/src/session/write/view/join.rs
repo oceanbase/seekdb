@@ -46,7 +46,7 @@ fn hash_left<const OBSERVE: bool>(
     join: &JoinedView,
     control: ExecContext<'_>,
     used: &mut usize,
-    filter: Option<(&executor::plan::PhysicalExpr, executor::expression::EvalContext<'_>)>,
+    filter: Option<(&physical_expr::PhysicalExpr, physical_expr::EvalContext<'_>)>,
 ) -> Result<Matches> {
     if OBSERVE {
         stats.loops += 1;
@@ -94,7 +94,7 @@ pub(super) fn visit<const OBSERVE: bool>(
     writer: &mut Writer<'_>,
     join: &JoinedView,
     control: ExecContext<'_>,
-    eval: executor::expression::EvalContext<'_>,
+    eval: physical_expr::EvalContext<'_>,
     mut consume: impl FnMut(Row) -> Result<()>,
 ) -> Result<()> {
     let rows = hash_left::<OBSERVE>(

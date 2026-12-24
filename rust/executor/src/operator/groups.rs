@@ -21,10 +21,10 @@ pub(super) mod run_condition;
 use sql_types::{Oid, RowLayout};
 use crate::operator::query::{Pull, Run};
 use crate::operator::memory::{row_bytes, MemoryBudget};
-use crate::plan::{AggregateExpr, BoundSortKey, SortKey};
+use physical_plan::{AggregateExpr, BoundSortKey, SortKey};
 use crate::operator::MemoryLimit;
-use values::{NullOrder, ScalarValue};
-use crate::expression::{Decimal, Error, InputSlot};
+use values::{Decimal, NullOrder, ScalarValue};
+use physical_expr::{Error, InputSlot};
 use std::cmp::Ordering;
 
 /// Attach the live descriptor to named record keys once per execution.
@@ -33,7 +33,7 @@ use std::cmp::Ordering;
 pub(super) fn comparison_layout<'a, 'k>(
     layout: &'a RowLayout,
     keys: impl IntoIterator<Item = &'k SortKey>,
-    eval: crate::expression::EvalContext<'_>,
+    eval: physical_expr::EvalContext<'_>,
 ) -> Result<std::borrow::Cow<'a, RowLayout>, Error> {
     let mut columns = None;
     for key in keys {
@@ -60,7 +60,7 @@ pub(super) fn same_group(
     for (value, &BoundSortKey { key, declaration }) in previous.iter().zip(keys) {
         let slot = key.slot.0;
         let next = row.get(slot).ok_or(Error::MissingInput)?.view(declaration)?;
-        if crate::expression::compare_for_ordering(value.view(declaration)?, next, NullOrder::First)? != Ordering::Equal {
+        if physical_expr::compare_for_ordering(value.view(declaration)?, next, NullOrder::First)? != Ordering::Equal {
             return Ok(false);
         }
     }
@@ -96,7 +96,7 @@ pub(super) fn set_op<E: From<Error> + From<MemoryLimit>>(
         let Some(rows) = child(max)? else { return Ok(None) };
         let mut output = Vec::new();
         for mut row in rows {
-            let left = row.pop().ok_or(Error::MissingInput)?.truth().map_err(Error::from)? == crate::expression::Truth::True;
+            let left = row.pop().ok_or(Error::MissingInput)?.truth().map_err(Error::from)? == values::Truth::True;
             if !match &previous {
                 Some(key) => same_group(key, &row, &bound)?,
                 None => false,
@@ -171,7 +171,7 @@ pub(super) fn window_aggregates<E: From<Error> + From<MemoryLimit>>(
     layout: &RowLayout,
     expressions: &[AggregateExpr],
     outputs: &[InputSlot],
-    eval: crate::expression::EvalContext<'_>,
+    eval: physical_expr::EvalContext<'_>,
     check: &dyn Fn() -> Result<(), E>,
     budget: &MemoryBudget,
     run: &mut Run<'_, E>,
@@ -266,8 +266,8 @@ fn streaming_rows<E: From<Error> + From<MemoryLimit>>(
     child: &mut Pull<'_, E>,
     keys: &[SortKey],
     layout: &RowLayout,
-    outputs: &[(InputSlot, crate::plan::WindowValue)],
-    pass: &[crate::plan::WindowCondition],
+    outputs: &[(InputSlot, physical_plan::WindowValue)],
+    pass: &[physical_plan::WindowCondition],
     budget: &MemoryBudget,
     run: &mut Run<'_, E>,
 ) -> Result<(), E> {
@@ -298,11 +298,11 @@ impl StreamingRows {
         child: &mut Pull<'_, E>,
         keys: &[SortKey],
         layout: &RowLayout,
-        outputs: &[(InputSlot, crate::plan::WindowValue)],
-        pass: &[crate::plan::WindowCondition],
+        outputs: &[(InputSlot, physical_plan::WindowValue)],
+        pass: &[physical_plan::WindowCondition],
         max: std::num::NonZeroUsize,
     ) -> crate::operator::query::Batch<E> {
-        use crate::plan::WindowValue;
+        use physical_plan::WindowValue;
         let bound_keys = SortKey::bind_all(keys, layout)?;
         let Self { number, stopped, prior, retained, previous, memory } = self;
         let Some(mut rows) = child(max)? else {
@@ -421,7 +421,7 @@ impl Group {
         row: &[ScalarValue],
         expressions: &[AggregateExpr],
         layout: &RowLayout,
-        eval: crate::expression::EvalContext<'_>,
+        eval: physical_expr::EvalContext<'_>,
         memory: &mut crate::operator::memory::Reservation,
     ) -> Result<(), E> {
         self.advance_except(row, expressions, layout, eval, memory, &[])
@@ -433,7 +433,7 @@ impl Group {
         row: &[ScalarValue],
         expressions: &[AggregateExpr],
         layout: &RowLayout,
-        eval: crate::expression::EvalContext<'_>,
+        eval: physical_expr::EvalContext<'_>,
         memory: &mut crate::operator::memory::Reservation,
         retained: &[bool],
     ) -> Result<(), GroupError> {
@@ -443,7 +443,7 @@ impl Group {
                 AggregateExpr::SharedFinal { .. } => continue,
                 AggregateExpr::OrderedSet(call) => {
                     if let Some(test) = call.filter {
-                        if row.get(test.0).ok_or(Error::InvalidRow)?.truth().map_err(Error::from)? != crate::expression::Truth::True {
+                        if row.get(test.0).ok_or(Error::InvalidRow)?.truth().map_err(Error::from)? != values::Truth::True {
                             continue;
                         }
                     }
@@ -456,7 +456,7 @@ impl Group {
                 }
                 AggregateExpr::Ordered {start, filter, layout, ..} => {
                     if let Some(test) = filter {
-                        if row.get(test.0).ok_or(Error::InvalidRow)?.truth().map_err(Error::from)? != crate::expression::Truth::True {
+                        if row.get(test.0).ok_or(Error::InvalidRow)?.truth().map_err(Error::from)? != values::Truth::True {
                             continue;
                         }
                     }
@@ -504,8 +504,8 @@ impl Group {
                     if value.is_null(){continue;}
                     if let State::Value(prev)=state {
                         let ty=&layout.column(slot.0).ok_or(Error::InvalidRow)?.sql_type;
-                        let order = crate::expression::compare_for_ordering(value.view(ty).map_err(Error::from)?,
-                            prev.view(ty).map_err(Error::from)?, crate::expression::NullOrder::Last)?;
+                        let order = physical_expr::compare_for_ordering(value.view(ty).map_err(Error::from)?,
+                            prev.view(ty).map_err(Error::from)?, values::NullOrder::Last)?;
                         if !(if *maximum {order.is_gt()}else{order.is_lt()}) {continue;}
                         memory.release(prev.retained_payload_bytes());
                     }
@@ -516,7 +516,7 @@ impl Group {
                 | AggregateExpr::ArrayAgg { slot, filter, distinct, .. } => {
                     if let Some(test) = filter {
                         let accepted = row.get(test.0).ok_or(Error::InvalidRow)?.truth().map_err(Error::from)?;
-                        if accepted != crate::expression::Truth::True { continue; }
+                        if accepted != values::Truth::True { continue; }
                     }
                     let value = row.get(slot.0).ok_or(Error::InvalidRow)?;
                     let ty = &layout.column(slot.0).ok_or(Error::InvalidRow)?.sql_type;
@@ -531,7 +531,7 @@ impl Group {
                             let current = row.get(key.0).ok_or(Error::InvalidRow)?;
                             let ty = &layout.column(key.0).ok_or(Error::InvalidRow)?.sql_type;
                             if let Some(previous) = data.last_key.as_ref() {
-                                if crate::expression::compare_for_ordering(current.view(ty).map_err(Error::from)?,
+                                if physical_expr::compare_for_ordering(current.view(ty).map_err(Error::from)?,
                                     previous.view(ty).map_err(Error::from)?, NullOrder::Last)? != Ordering::Equal {
                                     if let Some(v) = last.take() { memory.release(v.retained_payload_bytes()); }
                                 }
@@ -547,7 +547,7 @@ impl Group {
                             _ => return Err(Error::InvalidProgram.into()),
                         };
                         if let Some(previous) = last {
-                            let order = crate::expression::compare_for_ordering(
+                            let order = physical_expr::compare_for_ordering(
                                 value.view(ty).map_err(Error::from)?,
                                 previous.view(ty).map_err(Error::from)?,
                                 NullOrder::Last,
@@ -564,7 +564,7 @@ impl Group {
                     }
                     let State::Array { array, .. } = state else { return Err(Error::InvalidProgram.into()) };
                     let AggregateExpr::ArrayAgg { element, order, .. } = expr else { return Err(Error::InvalidProgram.into()) };
-                    let item = (!value.is_null()).then(|| crate::expression::postgres_text(value,*element)).transpose()?;
+                    let item = (!value.is_null()).then(|| physical_expr::postgres_text(value,*element)).transpose()?;
                     array.push(item, row, order, memory)?;
                     continue;
                 }
@@ -593,7 +593,7 @@ impl Group {
                         State::Empty => 0,
                         State::DistinctCount { last, count } => {
                             let ty = &layout.column(slot.0).ok_or(Error::InvalidRow)?.sql_type;
-                            let order = crate::expression::compare_for_ordering(
+                            let order = physical_expr::compare_for_ordering(
                                 value.view(ty).map_err(Error::from)?,
                                 last.view(ty).map_err(Error::from)?,
                                 NullOrder::Last,
@@ -666,7 +666,7 @@ impl Group {
         mut self,
         memory: &mut crate::operator::memory::Reservation,
         params: &[ScalarValue],
-        eval: crate::expression::EvalContext<'_>,
+        eval: physical_expr::EvalContext<'_>,
         keys: &[SortKey],
         expressions: &[AggregateExpr],
         layout: &RowLayout,
@@ -709,7 +709,7 @@ impl Group {
     }
 
     /// Read the cumulative frame without consuming its transition values.
-    fn window_result(&self, expressions: &[AggregateExpr], eval: crate::expression::EvalContext<'_>) -> Result<Vec<ScalarValue>, Error> {
+    fn window_result(&self, expressions: &[AggregateExpr], eval: physical_expr::EvalContext<'_>) -> Result<Vec<ScalarValue>, Error> {
         expressions.iter().zip(&self.states).map(|(expr, state)| match state {
             State::User(state) => {
                 let AggregateExpr::User {program,..} = expr else {return Err(Error::InvalidProgram)};
@@ -726,7 +726,7 @@ impl Group {
             State::Json { data, .. } => data.finish(expr),
             State::Array { array, .. } => {
                 let AggregateExpr::ArrayAgg { element, .. } = expr else { return Err(Error::InvalidProgram) };
-                crate::expression::collect_array(array.items.clone(), *element)
+                physical_expr::collect_array(array.items.clone(), *element)
             }
             State::Text(bytes) => Ok(ScalarValue::binary(bytes.clone().into())),
             State::NumericSum(value) | State::Value(value) => Ok(value.clone()),
@@ -742,7 +742,7 @@ impl Group {
         self.emit_with_context(keys,expressions,None)
     }
 
-    fn emit_with_context(mut self, keys: &[SortKey], expressions:&[AggregateExpr], eval:Option<crate::expression::EvalContext<'_>>)->Result<Vec<ScalarValue>,Error> {
+    fn emit_with_context(mut self, keys: &[SortKey], expressions:&[AggregateExpr], eval:Option<physical_expr::EvalContext<'_>>)->Result<Vec<ScalarValue>,Error> {
         let mut row = Vec::with_capacity(expressions.len());
         for (index, expr) in expressions.iter().enumerate() {
             let expr = match expr {
@@ -786,7 +786,7 @@ impl Group {
                 State::Array { array, .. } => {
                     let (AggregateExpr::ArrayAgg { element, .. } | AggregateExpr::CombineArray { element, .. }) = expr
                         else { return Err(Error::InvalidProgram) };
-                    row.push(crate::expression::collect_array(array.items, *element)?);
+                    row.push(physical_expr::collect_array(array.items, *element)?);
                     continue;
                 }
                 State::Text(bytes)=>{row.push(ScalarValue::binary(bytes.into()));continue;},
@@ -815,7 +815,7 @@ impl Group {
 
 // A grouping set stores only its active keys, in comparison order. Both
 // output expressions and ordered-set direct arguments see NULL for omitted keys.
-fn group_value(keys: &[SortKey], values: &[ScalarValue], input: crate::plan::InputSlot) -> Result<ScalarValue, Error> {
+fn group_value(keys: &[SortKey], values: &[ScalarValue], input: physical_expr::InputSlot) -> Result<ScalarValue, Error> {
     match keys.iter().position(|key| key.slot == input) {
         Some(index) => values.get(index).cloned().ok_or(Error::InvalidRow),
         None => Ok(ScalarValue::NULL),
@@ -926,7 +926,7 @@ pub(super) fn hash_set_op<E: From<Error> + From<MemoryLimit>>(
             let Some(rows) = child(max)? else { return Ok(None) };
             let mut output = Vec::new();
             for mut row in rows {
-                let probe = row.pop().ok_or(Error::MissingInput)?.truth().map_err(Error::from)? == crate::expression::Truth::True;
+                let probe = row.pop().ok_or(Error::MissingInput)?.truth().map_err(Error::from)? == values::Truth::True;
                 let (count, representative) = groups.get_or_insert::<E>(&row, layout, keys, || Ok(((0usize, None), 0)))?;
                 if probe != intersect && representative.is_none() {
                     retained.grow(row_bytes(&row))?;
@@ -950,7 +950,7 @@ pub(super) fn hash_set_op<E: From<Error> + From<MemoryLimit>>(
         let Some(rows) = child(max)? else { return Ok(None) };
         let mut output = Vec::new();
         for mut row in rows {
-            let left = row.pop().ok_or(Error::MissingInput)?.truth().map_err(Error::from)? == crate::expression::Truth::True;
+            let left = row.pop().ok_or(Error::MissingInput)?.truth().map_err(Error::from)? == values::Truth::True;
             tuple_key(&mut key, keys, &row)?;
             let keep = if let Some(count) = counts.get_mut(&key) {
                 if !left {
@@ -1005,7 +1005,7 @@ fn distinct_tuples<E: From<Error> + From<MemoryLimit>>(
 
 fn distinct_sets<E: From<Error> + From<MemoryLimit>>(
     child: &mut Pull<'_, E>,
-    sets: &[crate::plan::GroupingSet],
+    sets: &[physical_plan::GroupingSet],
     exprs: &[AggregateExpr],
     check: &dyn Fn() -> Result<(), E>,
     budget: &MemoryBudget,
@@ -1078,16 +1078,16 @@ fn distinct_sets<E: From<Error> + From<MemoryLimit>>(
 /// The current set and cursor survive pulls so LIMIT can stop between groups.
 pub(super) fn grouping_sets<E: From<Error> + From<MemoryLimit>>(
     child: &mut Pull<'_, E>,
-    sets: &[crate::plan::GroupingSet],
+    sets: &[physical_plan::GroupingSet],
     layout: &RowLayout,
     exprs: &[AggregateExpr],
     params: &[ScalarValue],
-    eval: crate::expression::EvalContext<'_>,
+    eval: physical_expr::EvalContext<'_>,
     check: &dyn Fn() -> Result<(), E>,
     budget: &MemoryBudget,
     run: &mut Run<'_, E>,
 ) -> Result<(), E> {
-    if crate::plan::hash_group_keys(sets, layout, exprs) {
+    if physical_plan::hash_group_keys(sets, layout, exprs) {
         if let [set] = sets {
             return distinct_tuples(child, layout, &set.order, exprs, check, budget, run);
         }
@@ -1157,7 +1157,7 @@ pub(super) fn hash_aggregate<E: From<Error> + From<MemoryLimit>>(
     layout: &RowLayout,
     exprs: &[AggregateExpr],
     params: &[ScalarValue],
-    eval: crate::expression::EvalContext<'_>,
+    eval: physical_expr::EvalContext<'_>,
     check: &dyn Fn() -> Result<(), E>,
     budget: &MemoryBudget,
     run: &mut Run<'_, E>,
@@ -1211,7 +1211,7 @@ pub(super) fn aggregate<E: From<Error> + From<MemoryLimit>>(
     layout: &RowLayout,
     exprs: &[AggregateExpr],
     params: &[ScalarValue],
-    eval: crate::expression::EvalContext<'_>,
+    eval: physical_expr::EvalContext<'_>,
     check: &dyn Fn() -> Result<(), E>,
     budget: &MemoryBudget,
     run: &mut Run<'_, E>,
@@ -1290,7 +1290,7 @@ fn integer_sum_uses_the_bound_integer_or_numeric_result() {
     let budget = MemoryBudget::new(usize::MAX, None);
     let mut memory = budget.reserve();
     for row in &input {
-        crate::expression::with_test_context(|context| group.accumulate::<error::Error>(row, &expressions, &layout, context, &mut memory)).unwrap();
+        physical_expr::with_test_context(|context| group.accumulate::<error::Error>(row, &expressions, &layout, context, &mut memory)).unwrap();
     }
     let result = group.emit(&[], &expressions).unwrap();
     assert_eq!(result[0], ScalarValue::bigint(5));

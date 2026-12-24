@@ -39,7 +39,7 @@ pub(super) fn advance(
     row: &[ScalarValue],
     memory: &mut Reservation,
 ) -> Result<(), GroupError> {
-    let get = |slot: crate::plan::InputSlot| row.get(slot.0).ok_or(Error::InvalidRow);
+    let get = |slot: physical_expr::InputSlot| row.get(slot.0).ok_or(Error::InvalidRow);
     let bytes = |slot| get(slot)?.as_bytes().map_err(Error::from);
     match *expr {
         AggregateExpr::PartialString { slot, delimiter } => {
@@ -74,7 +74,7 @@ pub(super) fn advance(
             // dimensions and lower bounds across worker boundaries as well.
             let value = get(slot)?;
             let item = (!value.is_null())
-                .then(|| crate::expression::postgres_text(value, element))
+                .then(|| physical_expr::postgres_text(value, element))
                 .transpose()?;
             let out = buffer(state)?;
             memory.grow(8)?;

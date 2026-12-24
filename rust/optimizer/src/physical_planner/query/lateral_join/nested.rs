@@ -341,7 +341,7 @@ fn lift_scan<T, I>(
     })?;
     *items = local.into_iter().map(Item::Forward).collect();
     **input = std::mem::replace(scan.as_mut(), Node::OneRow);
-    last.predicates = physical_plan::ExpressionGroup::predicates(vec![test]);
+    last.predicates = physical_expr::ExpressionGroup::predicates(vec![test]);
     last.lateral = false;
     last.reuse = InnerReuse::Materialize;
     Some(())

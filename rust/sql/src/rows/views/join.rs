@@ -26,13 +26,13 @@ pub(crate) struct JoinedView {
     pub keys: [usize; 2],
     pub columns: Vec<(usize, usize)>,
     pub action: Option<JoinedUpdate>,
-    pub filter: Option<std::sync::Arc<executor::plan::PhysicalExpr>>,
+    pub filter: Option<std::sync::Arc<physical_expr::PhysicalExpr>>,
 }
 
 pub(crate) struct JoinedUpdate {
     pub old_key: usize,
     pub expressions: Vec<(u64, Expr)>,
-    pub assignments: Vec<(usize, std::sync::Arc<executor::plan::PhysicalExpr>)>,
+    pub assignments: Vec<(usize, std::sync::Arc<physical_expr::PhysicalExpr>)>,
     pub output: Vec<(usize, usize)>,
     pub early_source: Option<Vec<(usize, usize)>>,
 }

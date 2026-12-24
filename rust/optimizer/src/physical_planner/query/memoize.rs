@@ -210,7 +210,7 @@ pub(super) fn forwarded<T, I>(
         [ProjectionItem::Compute { expr, .. }] => {
             // A local fallback can vary per inner row without adding an
             // outer dependency. Check both physical slots before caching.
-            let physical_plan::PhysicalExprKind::FirstNonNull { inputs, .. } = expr.kind() else {
+            let physical_expr::PhysicalExprKind::FirstNonNull { inputs, .. } = expr.kind() else {
                 return None;
             };
             let [key, fallback] = inputs.as_slice() else {
@@ -241,7 +241,7 @@ pub(super) fn forwarded<T, I>(
 
 pub(super) fn constant_append<T, I>(input: &physical_plan::Inner<T, I>) -> bool {
     use physical_plan::{Inner, Operator as Node, Projection, ProjectionItem};
-    use physical_plan::PhysicalExprKind as Kind;
+    use physical_expr::PhysicalExprKind as Kind;
     let Inner::Query(plan) = input else {
         return false;
     };
@@ -339,7 +339,7 @@ pub(super) fn reject_missing<T, I>(
     use physical_plan::{
         Inner, InnerReuse, JoinMethod, JoinOutput, Operator as Node, Projection, ProjectionItem,
     };
-    use physical_plan::{PhysicalExpr, PhysicalExprKind as Kind};
+    use physical_expr::{PhysicalExpr, PhysicalExprKind as Kind};
     while let Node::Projection { input, .. } = root {
         root = input
     }
@@ -669,7 +669,7 @@ pub(super) fn forwarded_group<T, I>(
         if super::retained_group::full_scan(outer) && !c.lateral && c.on_probes.is_empty()
         && c.output == JoinOutput::Matches && c.left_nulls.is_none()
         && c.predicates.iter().all(|p| {
-            use physical_plan::PhysicalExprKind as Kind;
+            use physical_expr::PhysicalExprKind as Kind;
             let inner = match p.kind() { Kind::Truth(inner) => inner, _ => p };
             matches!(inner.kind(), Kind::Constant(v) if v.as_i64().ok() == Some(Some(1)))
         }))

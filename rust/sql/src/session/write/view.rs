@@ -33,7 +33,7 @@ pub(in crate::session) struct ViewRows<'a, 'tx, 'read> {
     pub old: Option<&'a [ScalarValue]>,
     pub captured: &'a [ScalarValue],
     pub checks: &'a [ViewCheck],
-    pub eval: executor::expression::EvalContext<'a>,
+    pub eval: physical_expr::EvalContext<'a>,
     pub control: ExecContext<'a>,
 }
 
@@ -213,7 +213,7 @@ impl super::WritePlan {
         writer: &mut Writer<'_>,
         view: &TriggerView,
         parameters: &[ScalarValue],
-        eval: executor::expression::EvalContext<'_>,
+        eval: physical_expr::EvalContext<'_>,
         control: ExecContext<'_>,
         input_batch: executor::WriteBatch<'_>,
         terms: Option<&crate::write::WriteTerms>,

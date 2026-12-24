@@ -116,7 +116,7 @@ impl HeapCommands {
 
     pub(crate) fn retire(&mut self, table: &Relation, row: &[values::ScalarValue]) -> error::Result<()> {
         if table.is_temporary() && super::has_heap_locator(table) {
-            let id = row[table.codec().primary_slot()].as_i64().map_err(executor::expression::Error::from)?
+            let id = row[table.codec().primary_slot()].as_i64().map_err(physical_expr::Error::from)?
                 .ok_or_else(sql_error::invalid_row)?;
             let commands = self.tables.entry(table.leaf()?.base.tablet).or_default();
             let mut word = commands.at(id);

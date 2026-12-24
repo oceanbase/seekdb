@@ -17,7 +17,7 @@
 //! independently of X. Strict equality rejects a null-extended C.
 use super::super::lateral_join::remap;
 use super::*;
-use physical_plan::PhysicalExprKind as Kind;
+use physical_expr::PhysicalExprKind as Kind;
 use sql_types::{postgres::routines::Volatility, ColumnDesc};
 
 type Test = Arc<PhysicalExpr>;
@@ -92,7 +92,7 @@ fn test<T, I>(c: &JoinCondition<T, I>) -> Option<&Test> {
 fn filter<T, I>(input: Node<T, I>, predicate: Test) -> Node<T, I> {
     Node::Filter {
         input: Box::new(input),
-        predicates: physical_plan::ExpressionGroup::predicates(vec![predicate]),
+        predicates: physical_expr::ExpressionGroup::predicates(vec![predicate]),
     }
 }
 

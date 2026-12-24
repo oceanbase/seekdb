@@ -175,7 +175,7 @@ impl Path {
             index: driver,
             key: IndexSearch::Tuple(TupleSearch {
                 heap: Some(HeapFetch::Ordered),
-                comparison: physical_plan::expression::Comparison::Eq,
+                comparison: sql_types::postgres::Comparison::Eq,
                 bound: vec![],
                 bitmap: false,
             }),

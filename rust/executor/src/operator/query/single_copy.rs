@@ -42,7 +42,7 @@ pub(super) fn gather<R: StatementReader>(
                 let mut memory =
                     MemoryBudget::new(control.memory_budget_bytes(), control.spill_limit());
                 memory.sort_target = control.sort_target;
-                let result = crate::expression::with_standalone_context(|eval| {
+                let result = physical_expr::with_standalone_context(|eval| {
                     let execution = control.execution();
                     let eval = eval.with_control(&execution);
                     let slots = crate::operator::projection::scan_slots(input);

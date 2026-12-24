@@ -14,7 +14,7 @@
 
 //! Read capabilities of one SQL statement snapshot.
 
-use crate::plan::{AnnSearch, FulltextSearch};
+use physical_plan::{AnnSearch, FulltextSearch};
 use sql_types::RowLayout;
 use std::ops::RangeInclusive;
 use std::sync::atomic::AtomicBool;
@@ -24,13 +24,13 @@ use values::{RowAccess, ScalarValue};
 use crate::operator::{CandidateLookup, FulltextSource, MemoryLimit, ScanBounds};
 use sql_function::ExecutionControl;
 
-pub use crate::expression::ExecutionInterruption as ReadInterruption;
+pub use sql_function::ExecutionInterruption as ReadInterruption;
 
 /// Interruption signals and resource budgets for one statement execution.
 /// Storage also retains the statement deadline in its snapshot handle.
 #[derive(Clone, Copy, Default)]
 pub struct ExecContext<'a> {
-    execution: crate::expression::ExecControl<'a>,
+    execution: physical_expr::ExecControl<'a>,
     pub(crate) sort_target: Option<usize>,
     pub(crate) sort_bound: Option<usize>,
     spill_limit: Option<u64>,
@@ -156,7 +156,7 @@ pub(crate) enum LoopEnd {
 // Count only delivered rows and commit once, including on error unwinding.
 pub(crate) struct Invocation<'a, T, I> {
     metrics: &'a PlanMetrics,
-    node: &'a crate::plan::Operator<T, I>,
+    node: &'a physical_plan::Operator<T, I>,
     rows: u64,
     end: Option<LoopEnd>,
     startup: Option<Duration>,
@@ -164,7 +164,7 @@ pub(crate) struct Invocation<'a, T, I> {
 }
 
 impl<'a, T, I> Invocation<'a, T, I> {
-    pub fn new(metrics: &'a PlanMetrics, node: &'a crate::plan::Operator<T, I>) -> Self {
+    pub fn new(metrics: &'a PlanMetrics, node: &'a physical_plan::Operator<T, I>) -> Self {
         Self { metrics, node, rows: 0, end: None, startup: None, total: Duration::ZERO }
     }
 
@@ -220,12 +220,12 @@ impl PlanMetrics {
         Self { timing, ..Self::default() }
     }
 
-    fn update<T, I>(&self, node: &crate::plan::Operator<T, I>, f: impl FnOnce(&mut NodeStats)) {
+    fn update<T, I>(&self, node: &physical_plan::Operator<T, I>, f: impl FnOnce(&mut NodeStats)) {
         let mut nodes = self.nodes.lock().unwrap();
         f(nodes.entry(std::ptr::from_ref(node).addr()).or_default());
     }
 
-    pub(crate) fn record_build<T, I>(&self, node: &crate::plan::Operator<T, I>, rows: u64, stored: Option<usize>) {
+    pub(crate) fn record_build<T, I>(&self, node: &physical_plan::Operator<T, I>, rows: u64, stored: Option<usize>) {
         self.update(node, |stats| {
             let build = stats.build.get_or_insert_default();
             build.attempts += 1;
@@ -238,11 +238,11 @@ impl PlanMetrics {
         });
     }
 
-    pub(crate) fn record_workers<T, I>(&self, node: &crate::plan::Operator<T, I>, launched: usize) {
+    pub(crate) fn record_workers<T, I>(&self, node: &physical_plan::Operator<T, I>, launched: usize) {
         self.update(node, |stats| stats.workers_launched = Some(launched));
     }
 
-    pub(crate) fn record_cache<T, I>(&self, node: &crate::plan::Operator<T, I>, cache: CacheStats) {
+    pub(crate) fn record_cache<T, I>(&self, node: &physical_plan::Operator<T, I>, cache: CacheStats) {
         self.update(node, |stats| {
             let total = stats.cache.get_or_insert_default();
             total.hits += cache.hits;
@@ -251,7 +251,7 @@ impl PlanMetrics {
         });
     }
 
-    pub(crate) fn record_probes<T, I>(&self, node: &crate::plan::Operator<T, I>, probes: ProbeStats) {
+    pub(crate) fn record_probes<T, I>(&self, node: &physical_plan::Operator<T, I>, probes: ProbeStats) {
         self.update(node, |stats| {
             let total = stats.probes.get_or_insert_default();
             total.loops += probes.loops;
@@ -259,15 +259,15 @@ impl PlanMetrics {
         });
     }
 
-    pub(crate) fn record_filter<T, I>(&self, node: &crate::plan::Operator<T, I>, removed: u64) {
+    pub(crate) fn record_filter<T, I>(&self, node: &physical_plan::Operator<T, I>, removed: u64) {
         self.update(node, |stats| *stats.rows_removed.get_or_insert(0) += removed);
     }
 
-    pub(crate) fn record_recheck<T, I>(&self, node: &crate::plan::Operator<T, I>, removed: u64) {
+    pub(crate) fn record_recheck<T, I>(&self, node: &physical_plan::Operator<T, I>, removed: u64) {
         self.update(node, |stats| *stats.recheck_removed.get_or_insert(0) += removed);
     }
 
-    pub(crate) fn record_sort<T, I>(&self, node: &crate::plan::Operator<T, I>, sort: SortStats) {
+    pub(crate) fn record_sort<T, I>(&self, node: &physical_plan::Operator<T, I>, sort: SortStats) {
         self.update(node, |stats| {
             if stats.sort.is_none_or(|previous| previous.bytes <= sort.bytes) {
                 stats.sort = Some(sort);
@@ -275,13 +275,13 @@ impl PlanMetrics {
         });
     }
 
-    pub(crate) fn record<T, I>(&self, node: &crate::plan::Operator<T, I>, rows: u64, end: LoopEnd) {
+    pub(crate) fn record<T, I>(&self, node: &physical_plan::Operator<T, I>, rows: u64, end: LoopEnd) {
         self.record_loop(node, rows, end, None);
     }
 
     fn record_loop<T, I>(
         &self,
-        node: &crate::plan::Operator<T, I>,
+        node: &physical_plan::Operator<T, I>,
         rows: u64,
         end: LoopEnd,
         timing: Option<(Duration, Duration)>,
@@ -302,10 +302,10 @@ impl PlanMetrics {
         });
     }
 
-    pub fn get<T, I>(&self, node: &crate::plan::Operator<T, I>) -> Option<NodeStats> {
+    pub fn get<T, I>(&self, node: &physical_plan::Operator<T, I>) -> Option<NodeStats> {
         self.nodes.lock().unwrap().get(&std::ptr::from_ref(node).addr()).copied()
     }
-    pub(crate) fn scan_owner<T, I>(&self, node: &crate::plan::Operator<T, I>) -> ScanOwner<'_> {
+    pub(crate) fn scan_owner<T, I>(&self, node: &physical_plan::Operator<T, I>) -> ScanOwner<'_> {
         ScanOwner { metrics: self, key: std::ptr::from_ref(node).addr() }
     }
 
@@ -323,11 +323,11 @@ impl PlanMetrics {
         }
     }
 
-    pub fn scan_input<T, I>(&self, node: &crate::plan::Operator<T, I>, index: usize) -> Option<ProbeStats> {
+    pub fn scan_input<T, I>(&self, node: &physical_plan::Operator<T, I>, index: usize) -> Option<ProbeStats> {
         self.scan_inputs.lock().unwrap().get(&std::ptr::from_ref(node).addr())?.get(index).copied()
     }
 
-    pub(crate) fn record_recursive<T, I>(&self, node: &crate::plan::Operator<T, I>, sample: RecursiveStats) {
+    pub(crate) fn record_recursive<T, I>(&self, node: &physical_plan::Operator<T, I>, sample: RecursiveStats) {
         let mut map = self.recursive.lock().unwrap();
         let total = map.entry(std::ptr::from_ref(node).addr()).or_default();
         total.work.loops += sample.work.loops;
@@ -338,11 +338,11 @@ impl PlanMetrics {
         total.rejected += sample.rejected;
     }
 
-    pub fn recursive<T, I>(&self, node: &crate::plan::Operator<T, I>) -> Option<RecursiveStats> {
+    pub fn recursive<T, I>(&self, node: &physical_plan::Operator<T, I>) -> Option<RecursiveStats> {
         self.recursive.lock().unwrap().get(&std::ptr::from_ref(node).addr()).copied()
     }
 
-    pub(crate) fn record_merge<T, I>(&self, node: &crate::plan::Operator<T, I>, inputs: [MergeInputStats; 2]) {
+    pub(crate) fn record_merge<T, I>(&self, node: &physical_plan::Operator<T, I>, inputs: [MergeInputStats; 2]) {
         let mut map = self.merge.lock().unwrap();
         let totals = map.entry(std::ptr::from_ref(node).addr()).or_default();
         for (sum, sample) in totals.iter_mut().zip(inputs) {
@@ -352,7 +352,7 @@ impl PlanMetrics {
         }
     }
 
-    pub fn merge_inputs<T, I>(&self, node: &crate::plan::Operator<T, I>) -> Option<[MergeInputStats; 2]> {
+    pub fn merge_inputs<T, I>(&self, node: &physical_plan::Operator<T, I>) -> Option<[MergeInputStats; 2]> {
         self.merge.lock().unwrap().get(&std::ptr::from_ref(node).addr()).copied()
     }
 
@@ -368,11 +368,11 @@ impl<'a> ExecContext<'a> {
     }
 
     pub fn new(deadline: Instant, cancelled: Option<&'a AtomicBool>) -> Self {
-        Self { execution: crate::expression::ExecControl::new(deadline, false, cancelled), ..Self::default() }
+        Self { execution: physical_expr::ExecControl::new(deadline, false, cancelled), ..Self::default() }
     }
 
     pub fn transaction_deadline(deadline: Instant, cancelled: Option<&'a AtomicBool>) -> Self {
-        Self { execution: crate::expression::ExecControl::new(deadline, true, cancelled), ..Self::default() }
+        Self { execution: physical_expr::ExecControl::new(deadline, true, cancelled), ..Self::default() }
     }
 
     pub fn with_disconnect(self, disconnected: Option<&'a AtomicBool>) -> Self {
@@ -383,7 +383,7 @@ impl<'a> ExecContext<'a> {
         Self { execution: self.execution.with_cancellation_probe(probe), ..self }
     }
 
-    pub(crate) fn execution(self) -> crate::expression::ExecControl<'a> {
+    pub(crate) fn execution(self) -> physical_expr::ExecControl<'a> {
         self.execution
     }
 
@@ -452,7 +452,7 @@ pub trait ReadTypes {
     fn memory_budget(&self) -> Option<&crate::operator::MemoryBudget> { None }
 
     type Table;
-    type Error: From<crate::expression::Error> + From<ReadInterruption> + From<MemoryLimit>;
+    type Error: From<physical_expr::Error> + From<ReadInterruption> + From<MemoryLimit>;
 }
 
 /// Bounds restrict candidate keys. SQL rechecks the predicates used to
@@ -465,11 +465,11 @@ pub trait ScanReader: ReadTypes {
 
     fn layout(storage: &Self::Storage) -> &RowLayout;
     fn prepare_row_lock(&self, _table: &Self::Table) -> Result<(), Self::Error> {
-        Err(crate::expression::Error::MissingInput.into())
+        Err(physical_expr::Error::MissingInput.into())
     }
     /// False means a conflicting row was skipped and must not count toward LIMIT.
-    fn lock_row(&self, _table: &Self::Table, _key: &[ScalarValue], _policy: crate::plan::LockPolicy) -> Result<bool, Self::Error> {
-        Err(crate::expression::Error::MissingInput.into())
+    fn lock_row(&self, _table: &Self::Table, _key: &[ScalarValue], _policy: physical_plan::LockPolicy) -> Result<bool, Self::Error> {
+        Err(physical_expr::Error::MissingInput.into())
     }
     fn prepare(&self, table: &Self::Table) -> Result<Self::Storage, Self::Error>;
     /// Check access even when a zero demand prevents opening a cursor.
@@ -507,18 +507,18 @@ pub trait IndexReader: ScanReader {
     /// Clustered indexes already yield base rows. Open that cursor once
     /// instead of scanning locators and fetching each row again.
     fn clustered_scan<'a>(
-        &'a self, _base: &'a Self::Storage, _probe: &Self::Probe, _key: &crate::plan::IndexSearch,
+        &'a self, _base: &'a Self::Storage, _probe: &Self::Probe, _key: &physical_plan::IndexSearch,
     ) -> Result<Option<Self::Cursor<'a>>, Self::Error> {
         Ok(None)
     }
 
-    fn index_endpoint(&self, _base: &Self::Storage, _probe: &Self::Probe, _bounds: &crate::plan::IndexEndpoint)
+    fn index_endpoint(&self, _base: &Self::Storage, _probe: &Self::Probe, _bounds: &physical_plan::IndexEndpoint)
         -> Result<Option<i64>, Self::Error> {
         Err(Self::invalid_row())
     }
 
     fn tuple_rows<'a>(
-        &'a self, _base: &'a Self::Storage, _searches: &[(&'a Self::Probe, &crate::plan::TupleSearch)],
+        &'a self, _base: &'a Self::Storage, _searches: &[(&'a Self::Probe, &physical_plan::TupleSearch)],
         _bitmap_rows: Option<&mut Option<u64>>,
         _inputs: Option<&mut [ProbeStats]>,
         _check: &'a mut dyn FnMut() -> Result<(), Self::Error>,
@@ -527,7 +527,7 @@ pub trait IndexReader: ScanReader {
     }
 
     fn lookup<'a>(
-        &self, base: &'a Self::Storage, probe: &Self::Probe, key: &crate::plan::IndexSearch,
+        &self, base: &'a Self::Storage, probe: &Self::Probe, key: &physical_plan::IndexSearch,
     ) -> Result<impl Iterator<Item = Result<Self::Locator, Self::Error>> + use<'a, Self>, Self::Error>;
 }
 
@@ -563,7 +563,7 @@ pub trait PartitionedReader: IndexReader {
     }
     fn snapshot<'a>(
         &'a self, table: &'a Self::Storage,
-        index: Option<(&'a Self::Probe, &'a crate::plan::TupleSearch)>,
+        index: Option<(&'a Self::Probe, &'a physical_plan::TupleSearch)>,
     ) -> Result<impl PartitionReader<Error = Self::Error> + 'a, Self::Error>;
 }
 

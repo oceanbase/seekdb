@@ -241,7 +241,7 @@ impl WriteSourcePlan {
         origins: Box<Origins>,
         options: parser::query::PgExplainOptions,
         access: &Access<'_>,
-        startup: &[std::sync::Arc<executor::plan::PhysicalExpr>],
+        startup: &[std::sync::Arc<physical_expr::PhysicalExpr>],
         action_filter: bool,
     ) -> error::Result<Self> {
         let predicates = startup
@@ -307,7 +307,7 @@ impl WriteSourcePlan {
         &self,
         access: &Access<'_>,
         table: &catalog::Relation,
-        operation: &executor::plan::write::WriteOperation,
+        operation: &physical_plan::write::WriteOperation,
         input: &crate::rows::RowInput,
     ) -> error::Result<()> {
         if self.options.verbose {
@@ -375,7 +375,7 @@ impl WriteSourcePlan {
             // The inlined anti join tests the missing key above the left
             // join. Only that selector rejects MERGE candidates. Filters
             // inside the scans have independent counters.
-            use executor::plan::Operator;
+            use physical_plan::Operator;
             let mut root = source.root();
             while let Operator::Projection { input, .. } = root {
                 root = input;
@@ -624,7 +624,7 @@ impl cte::Visitor for Reader<'_, '_, '_, '_> {
         &mut self,
         owner: Definition<'_>,
         distinct: bool,
-        traversal: &executor::expression::traversal::Traversal,
+        traversal: &physical_expr::traversal::Traversal,
         result: &crate::rows::CommonRows,
     ) -> error::Result<()> {
         let scope = self

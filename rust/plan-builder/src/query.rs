@@ -15,8 +15,8 @@
 //! Bind the output of the selected tree. No catalog access or path search.
 
 use crate::PlanBuildError;
-use executor::plan::PhysicalPlan;
 use optimizer::{physical_planner::ColumnOrigins, OptimizedPlan};
+use physical_plan::PhysicalPlan;
 use query::{CatalogColumnId, ColumnRef, Expr, RelationIndex};
 use sql_types::{ColumnDesc, SqlType};
 use std::collections::BTreeMap;

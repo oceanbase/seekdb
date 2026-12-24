@@ -85,7 +85,7 @@ pub(super) fn build<'s, C: PlanCatalog>(
         let plan = PhysicalPlan {
             root: Operator::Filter {
                 input: Box::new(outer_node(table.source)),
-                predicates: physical_plan::ExpressionGroup::predicates(predicates),
+                predicates: physical_expr::ExpressionGroup::predicates(predicates),
             },
             output: sql_types::RowLayout::new(columns),
         };

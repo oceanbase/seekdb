@@ -21,7 +21,7 @@ use physical_plan::{
     PrimaryKeySelection, PrimaryScan, ScanAccess,
 };
 use query::{ColumnRef, Comparison, Expr, JoinKind, Predicate, RelationRef};
-use physical_plan::InputSlot;
+use physical_expr::InputSlot;
 use sql_types::{ColumnDesc, Oid, RowLayout};
 
 struct Join<'a, 's> {
@@ -278,7 +278,7 @@ impl Path {
         };
         let child = Node::Filter {
             input: Box::new(scan(first.inner.table)),
-            predicates: physical_plan::ExpressionGroup::predicates(vec![bound]),
+            predicates: physical_expr::ExpressionGroup::predicates(vec![bound]),
         };
         let parent = *first.outer;
         let mut columns = self.columns.split_off(a.len());

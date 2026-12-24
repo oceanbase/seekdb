@@ -114,7 +114,7 @@ pub(super) fn inherited<'sql, C: PlanCatalog>(
             }
         }).collect();
         let key = SortKey {
-            comparison: sql_types::query::SortComparison::Default, slot: physical_plan::InputSlot(0),
+            comparison: sql_types::query::SortComparison::Default, slot: physical_expr::InputSlot(0),
             descending: reverse, nulls_first: false,
         };
         let layout = std::sync::Arc::new(RowLayout::new(vec![ColumnDesc::new(ty.clone(), true)]));
@@ -225,7 +225,7 @@ pub(super) fn correlated<'sql, C: PlanCatalog>(
         let predicates = vec![bindings.predicate(&nonnull)?, bindings.predicate(predicate)?];
         let input = Box::new(std::mem::replace(root, Node::OneRow));
         Node::Projection {
-            input: Box::new(Node::Filter { input, predicates: physical_plan::ExpressionGroup::predicates(predicates)}),
+            input: Box::new(Node::Filter { input, predicates: physical_expr::ExpressionGroup::predicates(predicates)}),
             expressions: Projection::from_items(vec![ProjectionItem::Forward(output)], 0),
         }
     } else {
@@ -320,7 +320,7 @@ pub(super) fn project<'a, T, I>(
 
 /// For a constant argument, a single qualifying row establishes the result.
 /// A known NULL fails the IS NOT NULL test before the scan is opened.
-pub(super) fn constant(spec: &ProjectionSpec<'_>) -> Option<physical_plan::expression::ScalarValue> {
+pub(super) fn constant(spec: &ProjectionSpec<'_>) -> Option<values::ScalarValue> {
     let [item] = spec.projection.as_slice() else {
         return None;
     };
@@ -367,7 +367,7 @@ pub(super) fn constant(spec: &ProjectionSpec<'_>) -> Option<physical_plan::expre
 pub(super) fn first_row<'a, T, I>(
     spec: ProjectionSpec<'a>,
     table: T,
-    value: physical_plan::expression::ScalarValue,
+    value: values::ScalarValue,
 ) -> Result<super::PlannedBlock<'a, T, I>, super::PlanBuildError> {
     use physical_plan::{
         Operator as Node, PhysicalPlan, PrimaryKeySelection, PrimaryScan, Projection,
@@ -379,13 +379,13 @@ pub(super) fn first_row<'a, T, I>(
         access: ScanAccess::Table(PrimaryScan::Serial(PrimaryKeySelection::Full)),
     };
     if value.is_null() {
-        let guard = physical_plan::PhysicalExpr::constant(
-            physical_plan::expression::ScalarValue::boolean(false),
+        let guard = physical_expr::PhysicalExpr::constant(
+            values::ScalarValue::boolean(false),
             sql_types::Oid::BOOL.sql_type(),
         );
         input = Node::Filter {
             input: Box::new(input),
-            predicates: physical_plan::ExpressionGroup::predicates(vec![guard]),
+            predicates: physical_expr::ExpressionGroup::predicates(vec![guard]),
         };
     }
     let project = Node::Projection {

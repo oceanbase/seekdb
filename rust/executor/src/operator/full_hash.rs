@@ -17,7 +17,7 @@
 use crate::operator::query::{Pull, Run};
 use crate::operator::memory::{row_bytes, MemoryBudget};
 use crate::operator::{ExecContext, MemoryLimit, ReadInterruption};
-use crate::expression::{Error, InputSlot};
+use physical_expr::{Error, InputSlot};
 use std::num::NonZeroUsize;
 use values::ScalarValue;
 
@@ -144,7 +144,7 @@ pub(super) fn execute<E>(
     slots: &[(InputSlot, InputSlot)],
     widths: (usize, usize),
     build_left: bool,
-    output: crate::plan::JoinOutput,
+    output: physical_plan::JoinOutput,
     preserve_right: bool,
     emit_build_once: bool,
     built: impl FnOnce(usize),
@@ -213,13 +213,13 @@ impl ProbeState {
     pub(super) fn pull<E>(
         &mut self, mut probe_next: impl FnMut() -> Result<Option<Row>, E>,
         slots: &[(InputSlot, InputSlot)], widths: (usize, usize), build_left: bool,
-        output: crate::plan::JoinOutput, preserve_right: bool, emit_build_once: bool,
+        output: physical_plan::JoinOutput, preserve_right: bool, emit_build_once: bool,
         control: ExecContext<'_>, limit: NonZeroUsize,
         mut accept: impl FnMut(&[ScalarValue]) -> Result<bool, E>,
     ) -> Result<Option<Vec<Row>>, E>
     where E: From<Error> + From<MemoryLimit> + From<ReadInterruption> {
         let Self { rows, chains, held, current, link, matched, draining, bucket, .. } = self;
-        use crate::plan::JoinOutput;
+        use physical_plan::JoinOutput;
         let exclude = output == JoinOutput::Anti;
         if exclude && (!build_left || preserve_right || emit_build_once) {
             return Err(Error::InvalidProgram.into());

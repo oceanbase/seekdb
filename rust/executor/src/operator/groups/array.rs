@@ -70,7 +70,7 @@ impl ArrayState {
         // Declarations come from the input layout, but the retained rows
         // hold only the ORDER BY values in key order.
         for (i, key) in keys.iter_mut().enumerate() {
-            key.key.slot = crate::plan::InputSlot(i);
+            key.key.slot = physical_expr::InputSlot(i);
         }
         crate::operator::sort::sort(&mut self.keys, &keys, check)?;
         // Each sorted position names its old position. Consume each cycle

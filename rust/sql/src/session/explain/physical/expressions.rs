@@ -16,8 +16,8 @@
 //! catalog OID alone to look up a self-join column.
 use super::Access;
 use crate::rows::BindingId;
-use executor::plan::{Projection, ProjectionItem};
-use executor::plan::{PhysicalExpr, PhysicalExprKind as Expr};
+use physical_expr::{PhysicalExpr, PhysicalExprKind as Expr};
+use physical_plan::{Projection, ProjectionItem};
 use sql_types::postgres::{
     builtins::{procedure, OPERATORS},
     identifier::quote,
@@ -451,7 +451,7 @@ pub(super) fn equality(
     test: &PhysicalExpr,
     prefix: usize,
     width: usize,
-) -> Option<(executor::plan::InputSlot, executor::plan::InputSlot)> {
+) -> Option<(physical_expr::InputSlot, physical_expr::InputSlot)> {
     let (sql_types::postgres::Comparison::Eq, l, r) = comparison(test)? else {
         return None;
     };
@@ -459,13 +459,13 @@ pub(super) fn equality(
         return None;
     };
     let (l, r) = if l.0 < r.0 { (l, r) } else { (r, l) };
-    let local = executor::plan::InputSlot(l.0.checked_sub(prefix)?);
-    (local.0 < width).then_some((local, executor::plan::InputSlot(r.0.checked_sub(prefix + width)?)))
+    let local = physical_expr::InputSlot(l.0.checked_sub(prefix)?);
+    (local.0 < width).then_some((local, physical_expr::InputSlot(r.0.checked_sub(prefix + width)?)))
 }
 
 // MergeUsing extracts the first non-null member on each side.
 // Compare the complete operand trees before attributing an equality to it.
-fn using_key(expr: &PhysicalExpr, keys: &[executor::plan::InputSlot], offset: usize) -> bool {
+fn using_key(expr: &PhysicalExpr, keys: &[physical_expr::InputSlot], offset: usize) -> bool {
     let mut stack = vec![expr];
     let mut keys = keys.iter();
     while let Some(part) = stack.pop() {
@@ -484,8 +484,8 @@ pub(super) struct JoinKeys<'a> {
     pub alternatives: bool,
     pub prefix: usize,
     pub width: usize,
-    pub pairs: &'a [(executor::plan::InputSlot, executor::plan::InputSlot)],
-    pub using: Option<(&'a [executor::plan::InputSlot], &'a [executor::plan::InputSlot])>,
+    pub pairs: &'a [(physical_expr::InputSlot, physical_expr::InputSlot)],
+    pub using: Option<(&'a [physical_expr::InputSlot], &'a [physical_expr::InputSlot])>,
 }
 
 impl JoinKeys<'_> {
@@ -526,7 +526,7 @@ pub(super) fn residual(
         match expr.kind() {
             Expr::Truth(inner) => stack.push(inner),
             Expr::And(inputs) => stack.extend(inputs.iter().rev().map(AsRef::as_ref)),
-            Expr::Constant(v) if v.truth().ok() == Some(executor::expression::Truth::True) => {}
+            Expr::Constant(v) if v.truth().ok() == Some(values::Truth::True) => {}
             _ if keys.contains(expr) => {}
             _ => terms.push(term(access, expr, slots, outer, 0)?),
         }
@@ -566,12 +566,12 @@ pub(super) fn constant(
     } else if matches!(oid, Oid::INT2 | Oid::INT4 | Oid::INT8) {
         Label::Integer(value.as_i64().ok()??.to_string())
     } else if oid == Oid::BOOL {
-        Label::Literal((value.truth().ok()? == executor::expression::Truth::True).to_string())
+        Label::Literal((value.truth().ok()? == values::Truth::True).to_string())
     } else {
         let text = if ty.is_composite() || oid.is_true_array() {
             quoted(value)?
         } else {
-            let text = executor::expression::postgres_text(value, oid).ok()?;
+            let text = physical_expr::postgres_text(value, oid).ok()?;
             let text = if oid == Oid::DATE {
                 date_label(access, text)
             } else {
@@ -923,7 +923,7 @@ pub(super) fn term(
                     _ => None,
                 })
                 .collect::<Option<Vec<_>>>()?;
-            let value = executor::expression::record::construct(fields, types).ok()?;
+            let value = physical_expr::record::construct(fields, types).ok()?;
             let ty = access
                 .resolver()
                 .ok()?
@@ -946,7 +946,7 @@ pub(super) fn term(
                 // type than the expression storage (e.g. oideq over int4).
                 let comparison = selector.as_ref().and_then(|s| s.comparisons.get(i));
                 let term = match (comparison.map(|c| &c.comparison), when.kind()) {
-                    (Some(executor::plan::PreparedComparison::Catalog(f)), Expr::Constant(v))
+                    (Some(physical_expr::PreparedComparison::Catalog(f)), Expr::Constant(v))
                         if when.result_type().is_signed_integer()
                             && procedure::signature(f.oid()).is_some_and(|sig| {
                                 sig.args().get(1) == Some(&sql_types::Oid::OID)
@@ -974,7 +974,7 @@ pub(super) fn term(
             upper,
             negated,
         } => {
-            use executor::plan::PreparedComparison;
+            use physical_expr::PreparedComparison;
             let subject = child(input)?;
             let compare = |i: usize, bound: &PhysicalExpr| {
                 let test = &operators[i];

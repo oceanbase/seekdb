@@ -16,8 +16,8 @@ use std::cmp::Ordering;
 use std::num::NonZeroUsize;
 use std::vec::IntoIter;
 
-use crate::plan::{BoundSortKey, SortKey};
-use crate::expression::Error;
+use physical_plan::{BoundSortKey, SortKey};
+use physical_expr::Error;
 use sql_types::RowLayout;
 use values::{NullOrder, ScalarValue};
 
@@ -70,7 +70,7 @@ pub(super) fn merge<E: From<Error> + From<MemoryLimit>>(
                         let a = a.get(key.slot.0).ok_or(Error::InvalidRow)?.view(declaration).map_err(Error::from)?;
                         let b = b.get(key.slot.0).ok_or(Error::InvalidRow)?.view(declaration).map_err(Error::from)?;
                         let nulls = if key.nulls_first { NullOrder::First } else { NullOrder::Last };
-                        let mut order = crate::expression::compare_for_ordering(a, b, nulls)?;
+                        let mut order = physical_expr::compare_for_ordering(a, b, nulls)?;
                         if key.descending && !a.is_null() && !b.is_null() { order = order.reverse(); }
                         if !order.is_eq() {
                             side = usize::from(order.is_gt());
@@ -103,7 +103,7 @@ pub(super) fn compare(left: &SortRow, right: &SortRow, keys: &[BoundSortKey<'_>]
         }
         if declaration.oid() == sql_types::Oid::RECORD_ARRAY {
             if let (Some(a), Some(b)) = (left.record_array_key(slot), right.record_array_key(slot)) {
-                let order = crate::expression::record::array_order(a, b)?;
+                let order = physical_expr::record::array_order(a, b)?;
                 if order.is_eq() { continue; }
                 return Ok(if key.descending { order.reverse() } else { order });
             }
@@ -120,8 +120,8 @@ pub(super) fn compare(left: &SortRow, right: &SortRow, keys: &[BoundSortKey<'_>]
         let order = match (key.comparison, left, right) {
             (SortComparison::TextPattern, Text {bytes:a,..}, Text {bytes:b,..}) => a.cmp(b),
             (SortComparison::RecordImage, Text {bytes:a,..}, Text {bytes:b,..}) =>
-                crate::expression::record::image_order(a, b, declaration.record_fields().ok_or(Error::InvalidProgram)?)?,
-            _ => crate::expression::compare_for_ordering(left, right, nulls)?,
+                physical_expr::record::image_order(a, b, declaration.record_fields().ok_or(Error::InvalidProgram)?)?,
+            _ => physical_expr::compare_for_ordering(left, right, nulls)?,
         };
         if order != Ordering::Equal {
             return Ok(
@@ -402,7 +402,9 @@ impl<'a, E: From<Error> + From<MemoryLimit>> Sort<'a, E> {
 
 #[test]
 fn text_sort_keeps_stable_char_keys_while_spilling_other_columns() {
-    use crate::expression::{InputSlot, SqlType, TextCollation};
+    use charset::TextCollation;
+    use physical_expr::InputSlot;
+    use sql_types::SqlType;
     use sql_types::ColumnDesc;
     use values::ScalarValue;
     let key = SqlType::char(4, TextCollation::C);
@@ -453,7 +455,9 @@ fn text_sort_keeps_stable_char_keys_while_spilling_other_columns() {
 mod budget_tests {
     use sql_types::{ColumnDesc, Oid};
     use super::*;
-    use crate::expression::{InputSlot, SqlType, TextCollation};
+    use charset::TextCollation;
+    use physical_expr::InputSlot;
+    use sql_types::SqlType;
     use values::ScalarValue;
 
     #[derive(Debug)]
@@ -608,7 +612,7 @@ mod budget_tests {
 
 #[test]
 fn signed_sort_keeps_null_order_and_stable_ties_across_batches() {
-    use crate::plan::InputSlot;
+    use physical_expr::InputSlot;
     use sql_types::{ColumnDesc, Oid};
     use values::ScalarValue;
 

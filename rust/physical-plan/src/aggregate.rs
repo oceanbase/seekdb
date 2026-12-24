@@ -15,7 +15,7 @@
 //! Install aggregate support functions once when building the execution plan.
 //! Each group owns an independent copy of the initial transition state.
 
-use crate::expression::{Error, InputSlot};
+use physical_expr::{Error, InputSlot};
 use sql_function::{AggregateInfo, AggregateState, FunctionManager};
 use sql_types::postgres::routines::AggregateDefinition;
 use values::ScalarValue;

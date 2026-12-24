@@ -34,7 +34,7 @@ pub(super) fn append<C: PlanCatalog>(
 }
 
 use physical_plan::{IndexSearch, Projection, ProjectionItem, ScanAccess};
-use physical_plan::expression::Comparison;
+use sql_types::postgres::Comparison;
 
 mod star;
 

@@ -41,15 +41,15 @@ fn compile_row_expression(
                 services: if owner.is_some() { &stored } else { functions.services },
                 ..functions
             };
-            let state = executor::expression::ExpressionState::default();
-            let context = executor::expression::EvalContext::new(functions, &state, Default::default());
-            Ok(program.evaluate_with_context(row, executor::expression::EvalContext { notice, ..context })?)
+            let state = physical_expr::ExpressionState::default();
+            let context = physical_expr::EvalContext::new(functions, &state, Default::default());
+            Ok(program.evaluate_with_context(row, physical_expr::EvalContext { notice, ..context })?)
         });
         failure.into_inner().map_or(result, Err)
     }))
 }
 
-fn row_transform<'a>(program: std::sync::Arc<executor::plan::PhysicalExpr>, context: executor::expression::EvalContext<'a>) -> row_store::RowTransform<'a> {
+fn row_transform<'a>(program: std::sync::Arc<physical_expr::PhysicalExpr>, context: physical_expr::EvalContext<'a>) -> row_store::RowTransform<'a> {
     Box::new(move |row| Ok(program.evaluate_with_context(row, context)?))
 }
 
@@ -109,26 +109,26 @@ pub fn bytea_output(bytes: &[u8], escape: bool) -> String {
 
 /// Parse a PostgreSQL protocol value using the same input conversion as SQL literals.
 pub fn postgres_input(raw: String, ty: sql_types::Oid, modifier: i32) -> error::Result<values::ScalarValue> {
-    Ok(executor::expression::postgres_input(raw, ty, modifier)?)
+    Ok(physical_expr::postgres_input(raw, ty, modifier)?)
 }
 
 pub mod interval {
     use pg_interval::Interval;
 
     pub fn parse(text: &str) -> error::Result<Interval> {
-        Ok(executor::expression::interval::parse(text)?)
+        Ok(sql_function::interval::parse(text)?)
     }
 
     pub fn render(span: Interval) -> String {
-        executor::expression::interval::render(span)
+        sql_function::interval::render(span)
     }
 
     pub fn format(span: Interval, style: &str) -> String {
-        executor::expression::interval::format(span, style)
+        sql_function::interval::format(span, style)
     }
 
     pub fn infinity(span: &Interval) -> Option<&'static str> {
-        executor::expression::interval::infinity(span)
+        sql_function::interval::infinity(span)
     }
 }
 

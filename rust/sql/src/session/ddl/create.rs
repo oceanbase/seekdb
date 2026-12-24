@@ -208,7 +208,7 @@ impl Session {
         name: catalog::TableName<'_>,
         unlogged: bool,
         column: &mut catalog_types::column_history::ColumnDefinition,
-        addition: Option<executor::expression::EvalContext<'a>>,
+        addition: Option<physical_expr::EvalContext<'a>>,
     ) -> error::Result<(catalog::Oid, Option<row_store::RowTransform<'a>>)> {
         let options = binding::ddl::bind_sequence(std::iter::empty(), column.data_type)
             .map_err(crate::ddl::column_error)?;
@@ -237,7 +237,7 @@ impl Session {
         let calls = super::super::functions::Calls::new(self, access);
         calls.restrict_search_path();
         let value = calls.evaluate(|eval| Ok(program.evaluate_with_context(&[], eval)?))?;
-        *predicate = (value.as_i64().map_err(executor::expression::Error::from)? != Some(1))
+        *predicate = (value.as_i64().map_err(physical_expr::Error::from)? != Some(1))
             .then(|| Box::new(query::Expr::Boolean(false)));
         Ok(())
     }

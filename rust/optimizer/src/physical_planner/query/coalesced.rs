@@ -19,7 +19,7 @@ use physical_plan::{
     IndexSearch, Inner, Operator as Node, PhysicalPlan, Projection, ProjectionItem, ScanAccess,
 };
 use query::{ColumnRef, Comparison, Expr, Predicate};
-use physical_plan::InputSlot;
+use physical_expr::InputSlot;
 
 pub(super) fn computed<T, I>(n: &Node<T, I>) -> bool {
     matches!(n,Node::Projection{input,expressions:Projection::Expressions{items,..}} if matches!(**input,Node::Scan{..}) && items.iter().any(|i|matches!(i,ProjectionItem::Compute{..})))
@@ -133,7 +133,7 @@ pub(super) struct Inherited {
     outer: u64,
     member: u64,
     target: u64,
-    value: physical_plan::expression::ScalarValue,
+    value: values::ScalarValue,
 }
 
 pub(super) fn inherited(

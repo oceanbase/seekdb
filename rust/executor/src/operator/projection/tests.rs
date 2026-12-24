@@ -13,10 +13,9 @@
 // limitations under the License.
 
 use crate::operator::projection::ProjectionExt;
-use sql_types::{postgres::{builtins::procedure, routines::Arithmetic}, Oid};
-use crate::expression::{test_call, PhysicalExpr};
 use super::*;
-use crate::expression::{ColumnDesc, InputSlot, SqlType};
+use physical_expr::{test_call, InputSlot, PhysicalExpr};
+use sql_types::{postgres::{builtins::procedure, routines::Arithmetic}, ColumnDesc, Oid, SqlType};
 
 fn double(reversed: bool) -> Projection {
     let bigint = Oid::INT8.sql_type();
@@ -45,8 +44,8 @@ fn double(reversed: bool) -> Projection {
 
 #[test]
 fn numeric_batches_preserve_value_scales_until_the_explicit_cast() {
-    crate::expression::with_test_context(|context| {
-        use crate::expression::Decimal;
+    physical_expr::with_test_context(|context| {
+        use values::Decimal;
         let numeric = Oid::NUMERIC.sql_type();
         let total = SqlType::numeric(10, 2).unwrap();
         let number = |text: &str| {
@@ -114,7 +113,7 @@ fn numeric_batches_preserve_value_scales_until_the_explicit_cast() {
 
 #[test]
 fn collate_preserves_source_identity_and_selected_rows() {
-    crate::expression::with_test_context(|context| {
+    physical_expr::with_test_context(|context| {
         use sql_types::Oid;
         let source = Oid::VARCHAR.declared(20).unwrap();
         let target = source.with_collation_oid(Oid::C_COLLATION).unwrap();
@@ -154,7 +153,7 @@ fn collate_preserves_source_identity_and_selected_rows() {
 
 #[test]
 fn multiply_reports_first_overflow_and_keeps_nulls() {
-    crate::expression::with_test_context(|context| {
+    physical_expr::with_test_context(|context| {
         let mut rows = vec![vec![ScalarValue::bigint(3)]; 1026];
         rows[1024][0] = ScalarValue::bigint(i64::MIN);
         rows[1025][0] = ScalarValue::bigint(i64::MAX);
@@ -201,7 +200,7 @@ fn multiply_reports_first_overflow_and_keeps_nulls() {
 
 #[test]
 fn row_projection_preserves_order_for_forwarded_computed_and_constant_values() {
-    crate::expression::with_test_context(|context| {
+    physical_expr::with_test_context(|context| {
         let bigint = Oid::INT8.sql_type();
         let input = [
             vec![ScalarValue::bigint(1), ScalarValue::bigint(10)],
@@ -256,7 +255,7 @@ fn row_projection_preserves_order_for_forwarded_computed_and_constant_values() {
 
 #[test]
 fn forwarding_checks_slot_types_when_binding() {
-    crate::expression::with_test_context(|context| {
+    physical_expr::with_test_context(|context| {
         let output = [ColumnDesc::new(Oid::INT8.sql_type(), true)];
         let integer = PhysicalExpr::input(InputSlot(0), Oid::INT4.sql_type());
         assert!(matches!(

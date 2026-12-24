@@ -14,7 +14,5 @@
 
 //! Execution of optimized SQL statements.
 
-pub mod plan;
-pub use physical_plan::expression;
 pub mod operator;
 pub use operator::*;

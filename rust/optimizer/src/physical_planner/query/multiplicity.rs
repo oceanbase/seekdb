@@ -165,7 +165,7 @@ pub(super) fn compact<C: PlanCatalog>(
     if !predicates.is_empty() {
         child = Node::Filter {
             input: Box::new(child),
-            predicates: physical_plan::ExpressionGroup::predicates(predicates),
+            predicates: physical_expr::ExpressionGroup::predicates(predicates),
         };
     }
     let Inner::Query(plan) = inner else {

@@ -316,7 +316,7 @@ pub(super) fn indexed_path<C: PlanCatalog>(
         if path.positions.len() < 2 || expressions[path.positions[0]] != *expr {
             return Ok(None);
         }
-        key.bound.push(physical_plan::expression::ScalarValue::bigint(value));
+        key.bound.push(values::ScalarValue::bigint(value));
         key.comparison = Comparison::Lt;
         spec.filter.clear();
     }
@@ -398,7 +398,7 @@ pub(super) fn lift_optional<T, I>(
         Inner, InnerReuse, JoinMethod, JoinOutput, Operator as Node, Projection,
         ProjectionItem as Item,
     };
-    use physical_plan::{InputSlot, PhysicalExprKind as Kind};
+    use physical_expr::{InputSlot, PhysicalExprKind as Kind};
     let Node::Join {
         inner,
         condition: c,

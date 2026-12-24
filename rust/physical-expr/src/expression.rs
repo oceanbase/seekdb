@@ -14,7 +14,7 @@
 
 //! Immutable physical expressions, tree rewrites, and result destinations.
 
-use crate::expression::Error;
+use crate::Error;
 use charset::TextCollation;
 use sql_function::FunctionInfo;
 use sql_types::{postgres::{routines::SessionFunction, Comparison, NoticeArgument}, IntegerWidth, Oid, SqlType};

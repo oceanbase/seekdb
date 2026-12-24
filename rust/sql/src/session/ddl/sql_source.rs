@@ -232,7 +232,7 @@ impl Session {
                 let ty = def.result.base_type();
                 rows.push(if ty.is_composite() {
                     let fields = resolver.composite_fields(ty.oid())?;
-                    executor::expression::record::expand(&value, fields.into_iter().map(|(_, t)| t).collect())?
+                    physical_expr::record::expand(&value, fields.into_iter().map(|(_, t)| t).collect())?
                 } else {
                     vec![value]
                 });
@@ -255,7 +255,7 @@ impl Session {
                         .collect()
                 };
                 for row in rows.iter_mut() {
-                    *row = vec![executor::expression::record::construct(std::mem::take(row), &fields)?];
+                    *row = vec![physical_expr::record::construct(std::mem::take(row), &fields)?];
                 }
             }
             let bytes = rows.iter().fold(

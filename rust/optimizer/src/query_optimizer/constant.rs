@@ -19,7 +19,7 @@ pub fn constant_integer(expr: &Expr) -> Option<i64> {
     constant_value(expr)?.as_i64().ok()?
 }
 
-fn evaluate_constant(expr: &query::Expr) -> Option<Result<ScalarValue, physical_plan::expression::Error>> {
+fn evaluate_constant(expr: &query::Expr) -> Option<Result<ScalarValue, physical_expr::Error>> {
     if expr.depends_on_row()
         || expr.uses_parameter()
         || expr.exceeds_volatility(sql_types::postgres::routines::Volatility::Immutable)
@@ -39,16 +39,16 @@ pub fn constant_value(expr: &query::Expr) -> Option<ScalarValue> {
 
 // A nonconstant test cannot prove a result arm dead. Plan its immutable
 // result even if no input row will select it. Stop at a known true test.
-pub(super) fn plan_case_constants(expr: &query::Expr) -> Result<(), physical_plan::expression::Error> {
+pub(super) fn plan_case_constants(expr: &query::Expr) -> Result<(), physical_expr::Error> {
     let query::Expr::Case(case) = expr else {
         return Ok(());
     };
     if case.operand.is_some() {
         return Ok(());
     }
-    let check = |value: &query::Expr| -> Result<(), physical_plan::expression::Error> {
+    let check = |value: &query::Expr| -> Result<(), physical_expr::Error> {
         match evaluate_constant(value) {
-            Some(Err(physical_plan::expression::Error::MissingInput)) | Some(Ok(_)) => Ok(()),
+            Some(Err(physical_expr::Error::MissingInput)) | Some(Ok(_)) => Ok(()),
             Some(Err(error)) => Err(error),
             None => plan_case_constants(value),
         }

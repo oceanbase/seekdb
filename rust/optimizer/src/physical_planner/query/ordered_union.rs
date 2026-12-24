@@ -20,7 +20,7 @@ use physical_plan::{
     ScanAccess, SortKey, TupleSearch,
 };
 use query::{ColumnIdentity, ColumnRef, Expr, SetBranchExecution};
-use physical_plan::InputSlot;
+use physical_expr::InputSlot;
 use sql_types::query::SetOperator;
 use std::sync::Arc;
 

@@ -12,14 +12,15 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use executor::expression::{ExpressionGroup, PhysicalExpr, ScalarValue, WorkspaceLayout};
-use executor::plan::{
+use physical_expr::{ExpressionGroup, InputSlot, PhysicalExpr, WorkspaceLayout};
+use physical_plan::{
     write::{Assignment, WriteOperation, WriteRows, WriteValue},
-    PrimaryKeySelection,
+    KeyArgument, PrimaryKeySelection,
 };
 use query::{AssignmentValue, BoundWrite};
 use sql_types::SqlType;
 use std::sync::Arc;
+use values::ScalarValue;
 
 use super::PlanBuildError;
 use optimizer::physical_planner::PhysicalExprBuilder;
@@ -74,7 +75,7 @@ pub fn build_write(
                         && !row.iter().any(|assignment| assignment.slot.0 == slot)
                     {
                         row.push(Assignment {
-                            slot: executor::plan::InputSlot(slot),
+                            slot: InputSlot(slot),
                             value: build_default(&mut builder, column)?,
                         });
                     }
@@ -129,7 +130,7 @@ fn select_rows(
     builder: &mut PhysicalExprBuilder<'_>,
     filter: &[query::Predicate],
     selection: PrimaryKeySelection,
-    point: Option<Vec<executor::plan::KeyArgument>>,
+    point: Option<Vec<KeyArgument>>,
 ) -> Result<WriteRows, PlanBuildError> {
     let condition = filter
         .iter()
@@ -148,7 +149,7 @@ impl WriteColumn {
         builder: &mut PhysicalExprBuilder<'_>,
         value: &query::Expr,
         target: SqlType,
-    ) -> Result<std::sync::Arc<executor::plan::PhysicalExpr>, PlanBuildError> {
+    ) -> Result<Arc<PhysicalExpr>, PlanBuildError> {
         // The binder already coerced the value to numeric. An unconstrained
         // numeric has no fixed scale, even though its physical slot has limits.
         if Some(&self.sql_type).is_some_and(|ty| {
@@ -232,7 +233,7 @@ fn build_assignment(
         }
     };
     Ok(Assignment {
-        slot: executor::plan::InputSlot(slot),
+        slot: InputSlot(slot),
         value,
     })
 }

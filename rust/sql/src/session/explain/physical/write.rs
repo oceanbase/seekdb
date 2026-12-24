@@ -16,7 +16,7 @@
 //! key is chosen by StatementRows::visit, independently of SELECT paths.
 use super::*;
 use crate::session::write::WritePlan;
-use executor::plan::write::{WriteOperation, WriteValue};
+use physical_plan::write::{WriteOperation, WriteValue};
 use sql_types::postgres::identifier::quote;
 
 pub(super) fn slots(table: &catalog::Relation, qualifier: Option<&str>) -> Slots {
@@ -76,7 +76,7 @@ pub(in crate::session::explain) fn conflict_filter(
     excluded: &[String],
     values: &[values::ScalarValue],
 ) -> Option<Vec<String>> {
-    use executor::plan::PhysicalExprKind::{And, IsNotNull, IsNull};
+    use physical_expr::PhysicalExprKind::{And, IsNotNull, IsNull};
     let access = Access {
         base,
         parameters: Parameters::Conflict(ConflictParameters {
@@ -87,7 +87,7 @@ pub(in crate::session::explain) fn conflict_filter(
         }),
     };
     let fields = slots(table, Some(alias));
-    let term = |expr: &executor::plan::PhysicalExpr| expressions::term(&access, expr, &fields, None, 0);
+    let term = |expr: &physical_expr::PhysicalExpr| expressions::term(&access, expr, &fields, None, 0);
     // Whole rows and explicit ROW constructors both lower to a conjunction
     // of field tests. Only an expanded image has a whole-row name.
     if let (Some(image), [guard]) = (terms.image, terms.guard) {
@@ -780,11 +780,11 @@ fn partial_value(
     fields: &Slots,
     name: &str,
     ty: &sql_types::SqlType,
-    edits: &[sql_types::postgres::PartialAssignment<std::sync::Arc<executor::plan::PhysicalExpr>>],
+    edits: &[sql_types::postgres::PartialAssignment<std::sync::Arc<physical_expr::PhysicalExpr>>],
 ) -> error::Result<String> {
     use sql_types::postgres::{ArrayAxis, AssignmentStep};
     let resolver = access.resolver()?;
-    let term = |expr: &executor::plan::PhysicalExpr| {
+    let term = |expr: &physical_expr::PhysicalExpr| {
         assignment_term(access, expr, fields).ok_or_else(sql_error::unsupported)
     };
     // A FieldStore exposes its replacement values, while a subscript

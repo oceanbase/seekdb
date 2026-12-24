@@ -247,7 +247,7 @@ impl Path {
             let predicate = PhysicalExprBuilder::join(vec![slots]).predicate(test)?;
             Ok(Node::Filter {
                 input: Box::new(outer_node(source)),
-                predicates: physical_plan::ExpressionGroup::predicates(vec![predicate]),
+                predicates: physical_expr::ExpressionGroup::predicates(vec![predicate]),
             })
         };
         let left = restricted(b.source, &b.slots, &self.propagated)?;

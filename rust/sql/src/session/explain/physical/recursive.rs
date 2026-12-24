@@ -18,7 +18,7 @@ use super::{
     expressions, Access, Algorithm, Description, Edge, Input, Label, Node, Operator, Origins, Plan,
     Role, Runtime, Slots, Source, Step,
 };
-use executor::plan::PhysicalExpr;
+use physical_expr::PhysicalExpr;
 use sql_types::postgres::identifier::quote;
 use std::sync::{Arc, Weak};
 
@@ -65,7 +65,7 @@ pub(super) struct Union {
 impl Union {
     fn new(
         distinct: bool,
-        traversal: Option<&executor::expression::traversal::Traversal>,
+        traversal: Option<&physical_expr::traversal::Traversal>,
         columns: &[String],
     ) -> Option<Self> {
         let mut union = Union {
@@ -73,7 +73,7 @@ impl Union {
             traversal: Vec::new(),
         };
         if let Some(state) = traversal {
-            let keys = |key: &executor::expression::traversal::TraversalKey| {
+            let keys = |key: &physical_expr::traversal::TraversalKey| {
                 Some(
                     key.slots()
                         .iter()
@@ -402,7 +402,7 @@ impl Iterations {
     pub(in crate::session::explain) fn finish(
         self,
         distinct: bool,
-        traversal: &executor::expression::traversal::Traversal,
+        traversal: &physical_expr::traversal::Traversal,
         result: &crate::rows::CommonRows,
         analyze: bool,
         verbose: bool,

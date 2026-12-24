@@ -14,7 +14,7 @@
 
 //! Safety gate for shipping a complete read plan to one debug worker.
 use super::{Access, BindingId, Oid};
-use executor::plan::{
+use physical_plan::{
     IndexSearch, Inner, JoinMethod, Operator as Node, PrimaryKeySelection, PrimaryScan,
     Projection, ProjectionItem, ScanAccess,
 };

@@ -18,6 +18,8 @@ thiserror = { workspace = true }
 error = { workspace = true }
 binding = { workspace = true }
 catalog-types = { workspace = true }
+physical-expr = { workspace = true }
+physical-plan = { workspace = true }
 plan-builder = { workspace = true }
 engine = { workspace = true }
 executor = { workspace = true }
@@ -44,8 +46,8 @@ rustix = { version = "1", features = ["fs"] }
 windows-sys = { version = "0.61", features = ["Win32_Storage_FileSystem"] }
 
 [dev-dependencies]
+physical-expr = { workspace = true, features = ["test-support"] }
 plpgsql = { workspace = true }
-executor = { workspace = true, features = ["test-support"] }
 engine = { workspace = true, features = ["test-support"] }
 catalog = { workspace = true, features = ["catalog-test"] }
 tempfile = "3"

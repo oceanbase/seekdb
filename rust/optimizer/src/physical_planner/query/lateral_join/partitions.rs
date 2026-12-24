@@ -126,7 +126,7 @@ pub(in super::super) fn apply<C: PlanCatalog>(
                 input: Box::new(Node::BindOuter {
                     input: Box::new(sample),
                 }),
-                predicates: physical_plan::ExpressionGroup::predicates(vec![test.clone()]),
+                predicates: physical_expr::ExpressionGroup::predicates(vec![test.clone()]),
             };
             let root = Node::Projection {
                 input: Box::new(filtered),
@@ -302,7 +302,7 @@ pub(in super::super) fn count<C: PlanCatalog>(
             input: Box::new(Node::BindOuter {
                 input: Box::new(lookup),
             }),
-            predicates: physical_plan::ExpressionGroup::predicates(vec![filter.clone()]),
+            predicates: physical_expr::ExpressionGroup::predicates(vec![filter.clone()]),
         };
         let root = Node::Projection {
             input: Box::new(filtered),
@@ -445,7 +445,7 @@ pub(in super::super) fn chain<C: PlanCatalog>(
         if !filters.is_empty() {
             outer = Node::Filter {
                 input: Box::new(outer),
-                predicates: physical_plan::ExpressionGroup::predicates(filters.to_vec()),
+                predicates: physical_expr::ExpressionGroup::predicates(filters.to_vec()),
             }
         }
         let seek = Node::Scan {

@@ -16,7 +16,7 @@
 //! key columns are internal to the hash join, including for SELECT *.
 use super::*;
 use physical_plan::{Projection, ProjectionItem as Item};
-use physical_plan::PhysicalExpr;
+use physical_expr::PhysicalExpr;
 use std::sync::Arc;
 
 pub(in super::super) mod chain;
@@ -55,7 +55,7 @@ fn keyed<T, I>(
     if !filters.is_empty() {
         node = Node::Filter {
             input: Box::new(node),
-            predicates: physical_plan::ExpressionGroup::predicates(filters.to_vec()),
+            predicates: physical_expr::ExpressionGroup::predicates(filters.to_vec()),
         };
     }
     with_key(node, width, expr)

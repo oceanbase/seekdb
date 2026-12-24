@@ -70,7 +70,7 @@ fn tuple_hash(
             // the typed fields, so both the hash and collision key must be too.
             equality.push(4);
             let types = fields.iter().map(|(_, ty)| ty.clone()).collect();
-            let values = crate::expression::record::expand(value, types)?;
+            let values = physical_expr::record::expand(value, types)?;
             let mut record = 0u32;
             for (v, (_, field)) in values.iter().zip(fields) {
                 super::append_field_key(equality, v)?;

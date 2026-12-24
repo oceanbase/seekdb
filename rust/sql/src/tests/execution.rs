@@ -13,11 +13,11 @@
 // limitations under the License.
 
 use super::*;
-use executor::plan::{ExpressionGroup, InputSlot, PhysicalExpr, PhysicalExprKind};
-use executor::plan::{
+use executor::{MemoryBudget, PlanMetrics, QueryExecution, RowBatch};
+use physical_expr::{ExpressionGroup, InputSlot, PhysicalExpr, PhysicalExprKind};
+use physical_plan::{
     Inner, InnerReuse, JoinCondition, JoinMethod, JoinOutput, Operator, PhysicalPlan, Projection,
 };
-use executor::{MemoryBudget, PlanMetrics, QueryExecution, RowBatch};
 use std::sync::Arc;
 
 #[test]
@@ -229,7 +229,7 @@ fn right_probe_statistics_count_only_executed_non_null_keys() {
         let reader = PointReader::default();
         let control = ExecContext::default().with_metrics(&metrics);
         let mut rows = Vec::new();
-        executor::expression::with_test_context(|eval| {
+        physical_expr::with_test_context(|eval| {
             executor::execute(&plan, &[], &reader, control, eval, |mut batches| {
                 let mut batch = RowBatch::new(NonZeroUsize::MIN);
                 loop {
@@ -280,7 +280,7 @@ fn cursor_rescans_lateral_input_and_checks_all_predicates_before_prefix_projecti
     let input = |slot| PhysicalExpr::input(InputSlot(slot), Oid::INT4.sql_type());
     let greater = |left, right| {
         PhysicalExpr::try_new(
-            executor::expression::test_call(procedure::INT4GT, [left, right]),
+            physical_expr::test_call(procedure::INT4GT, [left, right]),
             Oid::BOOL.sql_type(),
         )
         .unwrap()
@@ -303,7 +303,7 @@ fn cursor_rescans_lateral_input_and_checks_all_predicates_before_prefix_projecti
     };
     let reader = PointReader::default();
     let mut cursor = QueryExecution::start(plan, vec![], &MemoryBudget::default());
-    executor::expression::with_test_context(|eval| {
+    physical_expr::with_test_context(|eval| {
         let mut next = || cursor.next(&reader, ExecContext::default(), eval).unwrap();
         for (left, right) in [(1, 2), (1, 3), (2, 3)] {
             assert_eq!(

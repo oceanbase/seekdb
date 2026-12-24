@@ -14,9 +14,9 @@
 
 use crate::operator::query::{Pull, Run};
 use crate::operator::memory::{row_bytes, MemoryBudget};
-use crate::plan::JoinOutput;
+use physical_plan::JoinOutput;
 use crate::operator::{BatchSource, MemoryLimit};
-use crate::expression::{Error, InputSlot};
+use physical_expr::{Error, InputSlot};
 use std::num::NonZeroUsize;
 use values::ScalarValue;
 

@@ -19,7 +19,7 @@ pub(super) mod grouping;
 use physical_plan::{
     AggregateExpr as Agg, Operator as Node, PrimaryKeySelection, PrimaryScan, ScanAccess,
 };
-use physical_plan::InputSlot;
+use physical_expr::InputSlot;
 use sql_types::{ColumnDesc, Oid, RowLayout};
 
 fn split(calls: &[Agg]) -> Option<(Vec<Agg>, Vec<Agg>)> {
