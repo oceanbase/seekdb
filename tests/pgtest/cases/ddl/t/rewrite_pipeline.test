@@ -30,3 +30,5 @@ CREATE RULE skip_order AS ON INSERT TO orders DO INSTEAD NOTHING;
 --error 0A000
 INSERT INTO orders VALUES (5, 60) RETURNING id;
 SELECT id FROM audit ORDER BY id;
+DROP TABLE orders, audit, seen, rollup;
+DROP FUNCTION record_action();

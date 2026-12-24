@@ -8,3 +8,5 @@ SELECT id, doubled FROM visible WHERE id IN (1, 2)
 UNION ALL SELECT id, doubled FROM visible WHERE doubled BETWEEN 12 AND 22
 ORDER BY id;
 SELECT id FROM metrics WHERE id IN (SELECT id FROM visible WHERE doubled > 6) ORDER BY id;
+DROP VIEW visible;
+DROP TABLE metrics;

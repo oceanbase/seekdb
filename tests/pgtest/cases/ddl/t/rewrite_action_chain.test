@@ -18,3 +18,6 @@ INSERT INTO items VALUES (5, 15), (6, 30);
 SELECT id FROM orders ORDER BY id;
 SELECT id FROM history ORDER BY id;
 SELECT id FROM alerts ORDER BY id;
+DROP VIEW items;
+DROP VIEW details;
+DROP TABLE orders, history, alerts;
