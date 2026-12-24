@@ -18,6 +18,22 @@ SELECT id FROM jobs WHERE v BETWEEN 'low' AND 'medium' ORDER BY id;
 SELECT id FROM jobs WHERE v IN ('high','low') ORDER BY id;
 SELECT id FROM jobs WHERE v NOT IN ('low',NULL) ORDER BY id;
 SELECT id FROM jobs WHERE v IS DISTINCT FROM 'low' ORDER BY id;
+SELECT id FROM jobs WHERE v IS NOT DISTINCT FROM 'low' ORDER BY id;
+--error 22P02
+SELECT v IS DISTINCT FROM 'bad' FROM jobs;
+--error 42883
+SELECT v IS NOT DISTINCT FROM 'low'::other_severity FROM jobs;
+
+-- An untyped parameter on either side inherits the concrete enum.
+PREPARE below AS SELECT id FROM jobs WHERE v < $1 ORDER BY id;
+EXECUTE below('medium');
+--error 22P02
+EXECUTE below('bad');
+DEALLOCATE below;
+PREPARE equal_label AS SELECT id FROM jobs WHERE $1 = v ORDER BY id;
+EXECUTE equal_label('high');
+EXECUTE equal_label(NULL);
+DEALLOCATE equal_label;
 SELECT id FROM jobs WHERE v = NULL;
 SELECT id FROM jobs WHERE v < NULL::severity;
 SELECT a.id,b.id FROM jobs a JOIN jobs b ON a.v < b.v ORDER BY 1,2;
