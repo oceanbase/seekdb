@@ -17,16 +17,12 @@ import (
 )
 
 func runQuery(ctx context.Context, binary, dir, statement string, parameters []string) (err error) {
-	ports, err := workerPorts(1)
-	if err != nil {
-		return err
-	}
-	db, err := openInstance(ctx, binary, dir, ports[0], parameters, "")
+	db, err := openInstance(ctx, binary, dir, parameters, "")
 	if err != nil {
 		return err
 	}
 	defer func() { err = errors.Join(err, db.Close()) }()
-	fmt.Fprintf(os.Stderr, "sqltest: endpoint=127.0.0.1:%d directory=%s\n", db.port, dir)
+	fmt.Fprintf(os.Stderr, "sqltest: endpoint=127.0.0.1:%d directory=%s\n", db.Port(), dir)
 	return pgtest.Query(ctx, db.config(), statement, os.Stdout)
 }
 

@@ -103,21 +103,20 @@ func Run(ctx context.Context, db Instance, cfg Config, testRoot, test, expected,
 		out: bufio.NewWriter(actual), queryLog: true, resultLog: true, warnings: true, delimiter: ";",
 	}
 	defer r.closeSessions()
-	if err := r.openDefault(ctx); err != nil {
-		return err
-	}
 	if options.ScoreDecimals > 0 {
 		r.scores = &scoreOutput{dest: actual, rows: make(map[int64]scoreColumns)}
 		r.out = bufio.NewWriter(r.scores)
 		r.scores.out = r.out
 	}
-	port := strconv.Itoa(int(cfg.Port))
 	// Keep the script variable names used by existing includes.
 	r.vars = map[string]string{
-		"sqlstate": "00000", "port": port,
+		"sqlstate":    "00000",
 		"mysql_errno": "-1", "mysql_errname": "<No error>", "mysql_sqlstate": "00000",
 		"obmysql_ms0": "127.0.0.1", "obmysql_ms0_dev": "127.0.0.1",
-		"obmysql_port": port, "obmysql_usr": cfg.User, "obmysql_pwd": cfg.Password,
+		"obmysql_usr": cfg.User, "obmysql_pwd": cfg.Password,
+	}
+	if err := r.openDefault(ctx); err != nil {
+		return err
 	}
 	r.files.root = testRoot
 	r.vars["pwd"] = filepath.ToSlash(testRoot)

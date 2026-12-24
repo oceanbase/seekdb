@@ -5,7 +5,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"net"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -23,31 +22,16 @@ type instance struct {
 	binary   string
 	password string
 	dir      string
-	port     int
 	starts   int
 	process  *process
 }
 
 type process struct {
+	port    uint16
 	cmd     *exec.Cmd
 	done    chan struct{}
 	exitErr error
 	logPath string
-}
-
-// A worker keeps its port across restarts, even while its server is stopped.
-// Keep all probes open until the OS has assigned a distinct port to each worker.
-func workerPorts(count int) ([]int, error) {
-	ports := make([]int, count)
-	for i := range ports {
-		listener, err := net.Listen("tcp4", "0.0.0.0:0")
-		if err != nil {
-			return nil, err
-		}
-		defer listener.Close()
-		ports[i] = listener.Addr().(*net.TCPAddr).Port
-	}
-	return ports, nil
 }
 
 var parameterPattern = regexp.MustCompile("^[A-Za-z_][a-zA-Z0-9_.-]*=[a-zA-Z0-9_./:+-]+$")
@@ -64,7 +48,7 @@ func writeSettings(dir string, settings []string) error {
 	return os.WriteFile(filepath.Join(etc, "seekdb.conf"), []byte(strings.Join(settings, "\n")+"\n"), 0600)
 }
 
-func openInstance(ctx context.Context, binary, dir string, port int, parameters []string, password string) (*instance, error) {
+func openInstance(ctx context.Context, binary, dir string, parameters []string, password string) (*instance, error) {
 	ctx, cancel := context.WithTimeout(ctx, time.Minute)
 	defer cancel()
 	data := filepath.Join(dir, "instance")
@@ -90,7 +74,7 @@ func openInstance(ctx context.Context, binary, dir string, port int, parameters 
 	if err := writeSettings(data, settings); err != nil {
 		return nil, err
 	}
-	db := &instance{binary: binary, dir: data, port: port, password: password}
+	db := &instance{binary: binary, dir: data, password: password}
 	if err := db.Start(ctx); err != nil {
 		return nil, errors.Join(err, db.CloseAfterFailure())
 	}
@@ -98,8 +82,9 @@ func openInstance(ctx context.Context, binary, dir string, port int, parameters 
 }
 
 func (s *instance) config() pgtest.Config {
-	return pgtest.Config{Port: uint16(s.port), User: "root", Password: s.password, Database: "test"}
+	return pgtest.Config{Port: s.Port(), User: "root", Password: s.password, Database: "test"}
 }
+func (s *instance) Port() uint16  { return s.process.port }
 func (s *instance) Running() bool { return s.process != nil }
 func (s *instance) Close() error {
 	if !s.Running() {
@@ -158,14 +143,13 @@ func (s *instance) Start(ctx context.Context) error {
 		return errors.New("instance is already running")
 	}
 	s.starts++
-	// Never match a listener message from a previous start.
 	path := filepath.Join(filepath.Dir(s.dir), fmt.Sprintf("console-%d.log", s.starts))
 	log, err := os.OpenFile(path, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
 	if err != nil {
 		return err
 	}
 	defer log.Close()
-	cmd := exec.Command(s.binary, "--port="+strconv.Itoa(s.port))
+	cmd := exec.Command(s.binary, "--port=0")
 	cmd.Dir = s.dir
 	isolateProcess(cmd)
 	cmd.Env = append(os.Environ(), "SEEKDB_ROOT_PASSWORD="+s.password)
@@ -180,7 +164,8 @@ func (s *instance) Start(ctx context.Context) error {
 		close(p.done)
 	}()
 
-	ready := []byte(fmt.Sprintf("listening on 0.0.0.0:%d\n", s.port))
+	lock := filepath.Join(s.dir, "run", "instance.lock")
+	prefix := strconv.Itoa(cmd.Process.Pid) + "\n"
 	ticker := time.NewTicker(25 * time.Millisecond)
 	defer ticker.Stop()
 	for {
@@ -191,13 +176,25 @@ func (s *instance) Start(ctx context.Context) error {
 			s.process = nil
 			return fmt.Errorf("SeekDB exited before listening (%v), see %s", p.exitErr, path)
 		case <-ticker.C:
-			output, err := os.ReadFile(path)
+			record, err := os.ReadFile(lock)
+			if errors.Is(err, os.ErrNotExist) {
+				continue
+			}
 			if err != nil {
 				return err
 			}
-			if bytes.Contains(output, ready) {
-				return pgtest.Ping(ctx, s.config())
+			// A crash can leave the previous PID and port until the child takes the lock.
+			value, current := strings.CutPrefix(string(record), prefix)
+			value, complete := strings.CutSuffix(value, "\n")
+			if !current || !complete {
+				continue
 			}
+			port, err := strconv.ParseUint(value, 10, 16)
+			if err != nil || port == 0 {
+				return fmt.Errorf("invalid port %q in %s", value, lock)
+			}
+			p.port = uint16(port)
+			return pgtest.Ping(ctx, s.config())
 		}
 	}
 }

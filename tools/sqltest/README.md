@@ -21,7 +21,10 @@ with one selector per line. Relative list paths start at `--test-root`
 runner discovers every case.
 
 Cases run one at a time by default. Use `-j N` to run up to N cases in parallel.
-Each worker has a distinct port and reuses its instance across successful cases.
+Each worker reuses its instance across successful cases. On every start the
+server binds port 0 and publishes its PID and assigned port on separate lines
+in `run/instance.lock`. The runner checks the PID and connects to that port.
+Use `$port` after `--start` because the port can change on restart.
 Close transactions and drop objects created by your case. Use `--init-files`
 for SQL files to run on every new instance. Use `--query 'SELECT 1'` for a
 single query outside the case runner.
