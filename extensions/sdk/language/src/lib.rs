@@ -104,12 +104,14 @@ fn invoke<L: Language + Default>(input: &[u8]) -> SqlResult<Returned> {
             arguments,
             fields,
         } => {
-            let mut emit = |row| rpc(Request::Emit(row));
+            let mut output = Batch::default();
+            let send = |batch| rpc::<()>(Request::Emit(batch)).map(|_| true);
+            let mut emit = |row| output.push(&row, send).map(|_| ());
             let set = fields.as_deref().map(|fields| Set {
                 fields,
                 emit: &mut emit,
             });
-            L::default().call(
+            let result = L::default().call(
                 &Session,
                 Invocation::Function(
                     Call {
@@ -121,7 +123,9 @@ fn invoke<L: Language + Default>(input: &[u8]) -> SqlResult<Returned> {
                     },
                     set,
                 ),
-            )?
+            )?;
+            output.flush(send)?;
+            result
         }
         Invoke::Trigger {
             oid,

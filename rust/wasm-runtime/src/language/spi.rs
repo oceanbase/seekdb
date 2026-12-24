@@ -96,11 +96,13 @@ impl<'a> Driver<'a, '_> {
             } else {
                 host()?.setting(&n)
             }),
-            Emit(row) => {
-                self.access
+            Emit(rows) => {
+                let emit = self
+                    .access
                     .emit
                     .as_mut()
-                    .ok_or_else(sql_error::unsupported)?(row)?;
+                    .ok_or_else(sql_error::unsupported)?;
+                rows.receive(|row| emit(row).map(|_| true))?;
                 done(())
             }
             AssignElement(a, o, i, v) => done(host()?.assign_element(&a, o, i, v)?),
@@ -126,7 +128,21 @@ impl<'a> Driver<'a, '_> {
             ),
             Stream(id, m) => {
                 let plan = self.take(id)?;
-                let result = plan.stream(m, &mut |row| self.callback(Callback::Row(row)));
+                let mut batch = Batch::default();
+                let mut send = |rows| self.callback::<bool>(Callback::Rows(rows));
+                let result = plan
+                    .stream(m, &mut |row| {
+                        if !batch.push(&row, &mut send)? {
+                            return Ok(false);
+                        }
+                        // A loop body can issue SQL before fetching the next row.
+                        if matches!(m, StreamMode::Reentrant) {
+                            batch.flush(&mut send)
+                        } else {
+                            Ok(true)
+                        }
+                    })
+                    .and_then(|_| batch.flush(send).map(|_| ()));
                 self.plans.insert(id, plan);
                 done(result?)
             }

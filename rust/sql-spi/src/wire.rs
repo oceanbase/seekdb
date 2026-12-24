@@ -164,7 +164,7 @@ pub enum Callback {
     Value(usize),
     Name(usize),
     CurrentOf(String),
-    Row(Row),
+    Rows(Batch),
     Fetch(Vec<Column>, Option<Row>, u64),
 }
 #[derive(Serialize, Deserialize)]
@@ -184,7 +184,7 @@ pub enum Request {
     Location(usize, String),
     Context,
     Setting(String),
-    Emit(Row),
+    Emit(Batch),
     AssignElement(ScalarValue, Oid, Row, ScalarValue),
     Assign(Oid, Oid, ScalarValue),
     CheckDomain(Oid, ScalarValue),
@@ -218,4 +218,106 @@ pub enum Request {
     ArrayTypeOid(Oid),
     DomainType(Oid),
     AssignmentCast(Oid, Oid),
+}
+
+/// A sequence of complete MessagePack rows. A single oversized row travels
+/// alone and remains subject to the Store and SQL memory limits.
+#[derive(Default, Serialize, Deserialize)]
+pub struct Batch {
+    count: u32,
+    #[serde(with = "serde_bytes")]
+    bytes: Vec<u8>,
+}
+impl Batch {
+    const ROWS: u32 = 256;
+    const BYTES: usize = 256 * 1024;
+
+    pub fn push(&mut self, row: &Row, mut send: impl FnMut(Self) -> Result<bool>) -> Result<bool> {
+        let before = self.bytes.len();
+        write(&mut self.bytes, row)?;
+        if self.count != 0 && self.bytes.len() > Self::BYTES {
+            let last = self.bytes.split_off(before);
+            if !self.flush(&mut send)? {
+                return Ok(false);
+            }
+            self.bytes = last;
+        }
+        self.count += 1;
+        if self.count == Self::ROWS || self.bytes.len() >= Self::BYTES {
+            self.flush(send)
+        } else {
+            Ok(true)
+        }
+    }
+    pub fn flush(&mut self, mut send: impl FnMut(Self) -> Result<bool>) -> Result<bool> {
+        if self.count == 0 {
+            return Ok(true);
+        }
+        send(std::mem::take(self))
+    }
+    pub fn receive(self, mut consume: impl FnMut(Row) -> Result<bool>) -> Result<bool> {
+        if !(1..=Self::ROWS).contains(&self.count)
+            || self.count > 1 && self.bytes.len() > Self::BYTES
+        {
+            return Err(sql_error::invalid_row());
+        }
+        let mut input = std::io::Cursor::new(self.bytes.as_slice());
+        for _ in 0..self.count {
+            let row = rmp_serde::from_read(&mut input).map_err(|_| sql_error::invalid_row())?;
+            if !consume(row)? {
+                return Ok(false);
+            }
+        }
+        if input.position() != self.bytes.len() as u64 {
+            return Err(sql_error::invalid_row());
+        }
+        Ok(true)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn batches_preserve_rows_and_stop_at_receiver_boundaries() -> Result<()> {
+        let mut batch = Batch::default();
+        let mut packets = Vec::new();
+        let mut send = |rows: Batch| {
+            packets.push(encode(&rows)?);
+            Ok(true)
+        };
+        for _ in 0..513 {
+            batch.push(&vec![ScalarValue::NULL], &mut send)?;
+        }
+        batch.flush(send)?;
+        assert_eq!(packets.len(), 3);
+        let mut seen = 0;
+        for packet in packets {
+            decode::<Batch>(&packet)?.receive(|row| {
+                assert!(row.len() == 1 && row[0].is_null());
+                seen += 1;
+                Ok(true)
+            })?;
+        }
+        assert_eq!(seen, 513);
+        let mut sent = 0;
+        let mut send = |rows: Batch| {
+            sent += 1;
+            assert!(rows.count == 1 || rows.bytes.len() <= Batch::BYTES);
+            Ok(true)
+        };
+        batch.push(&vec![], &mut send)?;
+        batch.push(&vec![ScalarValue::NULL; Batch::BYTES], &mut send)?;
+        assert_eq!(sent, 2);
+        assert!(
+            Batch {
+                count: 1,
+                bytes: vec![]
+            }
+            .receive(|_| Ok(true))
+            .is_err()
+        );
+        Ok(())
+    }
 }

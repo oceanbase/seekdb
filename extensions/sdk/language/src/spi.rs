@@ -85,10 +85,10 @@ impl Plan for Prepared {
     }
     fn stream(&self, mode: StreamMode, receive: &mut dyn FnMut(Row) -> Result<bool>) -> Result<()> {
         exchange(Request::Stream(self.id, mode), |call| {
-            let Callback::Row(row) = call else {
+            let Callback::Rows(rows) = call else {
                 return Err(sql_error::invalid_row());
             };
-            Ok(reply(receive(row)))
+            Ok(reply(rows.receive(&mut *receive)))
         })
     }
     fn open(
