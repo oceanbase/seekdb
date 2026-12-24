@@ -59,7 +59,7 @@ fn support(
         let mut match_types = None;
         for id in resolver.procedure_oids(schema, name.table)? {
             let signature = if let Some(signature) = sql_types::postgres::builtins::procedure::signature(id) {
-                signature.args.to_vec()
+                signature.args().to_vec()
             } else if id >= Oid::FIRST_USER && resolver.routine_kind(id)? == ProcedureKind::Function {
                 let query::Candidate::Sql(function) = resolver.aggregate_callback(id)? else { continue };
                 function.args.iter().map(|ty| ty.oid()).collect()
@@ -253,7 +253,7 @@ pub(super) fn bind(
             procedure::ORDERED_SET_TRANSITION
         };
         if step.oid != expected
-            || definition.args != inputs
+            || definition.args() != inputs
             || definition.result != f.result
             || kind.hypothetical() != hypothetical
             || (definition.variadic != Oid::INVALID) != variadic

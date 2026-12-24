@@ -15,7 +15,7 @@
 //! Associate a physical transition with its bound routine and output slot.
 //! The same inputs describe calls in a group and in a window frame.
 use super::{expressions, sort_key, Access, AggregateExpr, Label, Slots};
-use codegen::TargetOrigin;
+use optimizer::physical_planner::TargetOrigin;
 use scalar::{InputSlot, RowLayout};
 use std::{
     cell::RefCell,
@@ -79,7 +79,7 @@ struct Target {
 pub(super) struct Origins(Rc<RefCell<Vec<Target>>>);
 
 impl Origins {
-    pub fn observer(&self) -> codegen::TargetObserver {
+    pub fn observer(&self) -> optimizer::physical_planner::TargetObserver {
         let targets = self.0.clone();
         Rc::new(move |layout, slot, procedure, origin| {
             targets.borrow_mut().push(Target {
@@ -221,7 +221,7 @@ impl Origins {
         let builtin = || {
             Some(
                 sql_types::postgres::builtins::procedure::signature(target?.procedure)?
-                    .name
+                    .name()
                     .to_owned(),
             )
         };

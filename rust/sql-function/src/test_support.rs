@@ -20,10 +20,7 @@ use crate::{
 };
 use sql_session::SessionState;
 use sql_types::{
-    postgres::{
-        builtins::ProcedureSignature,
-        routines::{NullBehavior, ProcedureKind, ResultCollation, ResultNullability, Volatility},
-    },
+    postgres::routines::{Implementation, NullBehavior, ProcedureKind, ResultCollation, ResultNullability, Routine, Volatility},
     Oid,
 };
 use std::borrow::Cow;
@@ -102,14 +99,13 @@ macro_rules! fixtures {
         pub(crate) fn fixture(oid: Oid) -> Option<ScalarEntry> {
             match oid {
                 $($id => Some(ScalarEntry {
-                    signature: &ProcedureSignature {
+                    signature: Routine {
                         oid: $id, name: stringify!($name), args: &[$(Oid::$argument),*],
                         result: Oid::$result, kind: ProcedureKind::Function, variadic: Oid::INVALID,
                         null_behavior: NullBehavior::Strict, volatility: Volatility::$volatility,
                         nullability: ResultNullability::Propagate, collation: ResultCollation::FromArguments,
-                        comparison: None, executable: true, support_only: false,
+                        comparison: None, executable: true, operator: None, implementation: Implementation::Builtin,
                     },
-                    implementation: sql_types::postgres::routines::Implementation::Builtin,
                     function: $name,
                 }),)+
                 _ => None,

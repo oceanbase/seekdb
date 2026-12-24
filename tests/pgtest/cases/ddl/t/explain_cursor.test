@@ -1,0 +1,8 @@
+--disable_query_log
+begin;
+explain (costs off) declare planned cursor for select generate_series(1,3) as n;
+select count(*) from pg_cursors where name='planned';
+declare planned cursor for select 42 as n;
+explain (costs off) declare planned cursor for select 1 as n;
+fetch next from planned;
+rollback;

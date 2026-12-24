@@ -422,6 +422,7 @@ impl Resolver<'_, '_> {
 
     pub fn function_result(self, oid: Oid) -> Result<Option<String>> {
         let Some(p) = self.reader.get::<Proc>(oid)? else { return Ok(None) };
+        if p.prokind == ProcedureKind::Procedure { return Ok(None); }
         let ty = self.format_type(p.prorettype, None)?;
         Ok(Some(if p.proretset != 0 { format!("SETOF {ty}") } else { ty }))
     }
@@ -1067,6 +1068,7 @@ impl Resolver<'_, '_> {
         index.indpred.as_deref().map(|data| self.generation_expression(index.indrelid, data.as_bytes())).transpose()
     }
 
+
     pub fn index_definition(self, oid: Oid, column: i64, pretty: bool) -> Result<Option<String>> {
         let Some(index) = self.reader.get::<IndexEntry>(oid)? else {
             return Ok(None);
@@ -1353,11 +1355,11 @@ impl Resolver<'_, '_> {
     /// Report an internally owned column as its table. A leaf column is
     /// separately reportable unless an ancestor will be removed as a whole.
     pub(crate) fn type_dependents(self, oid: Oid) -> Result<Vec<String>> {
-        Ok(self.type_dependents_except(oid, |_| false)?.into_iter().map(|d| d.object).collect())
+        Ok(self.type_dependents_except(oid, &|_| false)?.into_iter().map(|d| d.object).collect())
     }
 
     pub(crate) fn type_dependents_except(
-        self, oid: Oid, explicit: impl Fn(ObjectAddress) -> bool,
+        self, oid: Oid, explicit: &dyn Fn(ObjectAddress) -> bool,
     ) -> Result<Vec<crate::Dependent>> {
         use std::collections::BTreeSet;
         let r = self.reader;

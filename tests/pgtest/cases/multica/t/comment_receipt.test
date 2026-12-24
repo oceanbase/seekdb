@@ -13,7 +13,7 @@ CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_comment_idempotency_receipt_created
     ON comment_idempotency_receipt (created_at);
 --source include/ddl_sessions.inc
 --switch waiter
-SET SESSION TRANSACTION ISOLATION LEVEL READ COMMITTED;
+SET SESSION CHARACTERISTICS AS TRANSACTION ISOLATION LEVEL READ COMMITTED;
 --switch default
 BEGIN;
 INSERT INTO comment_idempotency_receipt VALUES (

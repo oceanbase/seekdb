@@ -1,0 +1,12 @@
+--disable_query_log
+begin;
+create role actor_acl;
+set local role actor_acl;
+create table acl_check(k int);
+revoke all on acl_check from current_user, public;
+select has_table_privilege(current_user,'acl_check','select') as granted;
+grant select on acl_check to current_role;
+select has_table_privilege(current_user,'acl_check','select') as granted;
+revoke all on acl_check from session_user;
+select has_table_privilege(current_user,'acl_check','select') as granted;
+rollback;

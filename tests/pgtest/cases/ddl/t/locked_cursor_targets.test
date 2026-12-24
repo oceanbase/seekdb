@@ -1,0 +1,26 @@
+--disable_query_log
+create temp table item(n int, value text);
+insert into item values (1,'same'),(2,'same');
+create temp table other(n int);
+create temp view item_view as select * from item;
+begin;
+declare c cursor for select a.value as first,b.value as second from item a,item b where a.n=b.n+1 for update;
+fetch c;
+--error 24000
+delete from item where current of c;
+rollback;
+begin;
+declare c cursor for select a.value as first,b.value as second from item a,item b where a.n=b.n+1 for share of b;
+fetch c;
+savepoint s;
+--error 24000
+delete from other where current of c;
+rollback to s;
+--error 0A000
+delete from item_view where current of c;
+rollback to s;
+delete from item where current of c returning n;
+select n from item;
+rollback;
+drop view item_view;
+drop table item,other;

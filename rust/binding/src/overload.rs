@@ -98,6 +98,9 @@ fn apply_conversion(
         ArgumentConversion::Unknown(target) if !target.is_builtin() && catalog.is_enum(target)? => {
             coerce(catalog, value, catalog.enum_type(target)?, Coercion::Implicit)
         }
+        ArgumentConversion::Derived(target) if !target.is_builtin() => {
+            coerce(catalog, value, catalog.declaration(target)?, Coercion::Implicit)
+        }
         ArgumentConversion::Derived(target) | ArgumentConversion::Unknown(target) => {
             let ty = result_collation(target.sql_type(), std::iter::once(&value))?;
             coerce(catalog, value, ty, Coercion::Implicit)
@@ -1777,7 +1780,22 @@ pub(super) fn bind_function(
     }
     let allow_type_name = array_arg.is_none() && syntax.scalar_arguments().is_some() && catalog.builtin_namespace(syntax.schema)?;
     let has_candidates = !candidates.is_empty();
-    let resolved = match resolve::function_candidates(catalog, name, &inputs, allow_type_name, candidates) {
+    let resolution = resolve::function_candidates(catalog, name, &inputs, allow_type_name, candidates);
+    // An unqualified field(row) may select a composite attribute when
+    // routine lookup fails. Record-to-string I/O must not hide that field.
+    if syntax.schema.is_none() && syntax.scalar_arguments().is_some()
+        && matches!(&resolution, Err(ResolutionError::Undefined) | Ok(FunctionMatch::TypeCast(_)))
+    {
+        if let [value] = values.as_slice() {
+            if let Some(ty) = value.try_return_type().filter(|ty| ty.base_type().is_composite()) {
+                let fields = catalog.composite_fields(ty.base_type().oid())?;
+                if let Some((slot, (_, result))) = fields.into_iter().enumerate().find(|(_, (field, _))| field == name) {
+                    return call(Function::Field(slot), values, result).map(BoundCall::Scalar);
+                }
+            }
+        }
+    }
+    let resolved = match resolution {
         Ok(resolved) => resolved,
         Err(error) => {
             // The overload search is arity-filtered. Check all arities for the diagnostic.
@@ -1982,7 +2000,12 @@ fn apply_signature(
             .filter(|ty| ty.record_fields().is_some()).ok_or_else(sql_error::unsupported)?
     } else if result == Oid::RECORD {
         let Implementation::Session(function) = proc.implementation else { return Err(sql_error::unsupported()) };
-        let fields = function.output_fields().iter().map(|(n, t)| (n.to_string(), t.sql_type())).collect();
+        let fields = function.output_fields().iter().map(|(n, t)| {
+            let oid = if *t == Oid::ANYELEMENT {
+                inputs.first().copied().flatten().and_then(Oid::array_element).ok_or_else(sql_error::unsupported)?
+            } else { *t };
+            Ok((n.to_string(), oid.sql_type()))
+        }).collect::<error::Result<Vec<_>>>()?;
         SqlType::anonymous_record(fields).ok_or_else(sql_error::unsupported)?
     } else if result == Oid::ANYENUM {
         values.first().and_then(Expr::sql_type).filter(SqlType::is_named_enum)

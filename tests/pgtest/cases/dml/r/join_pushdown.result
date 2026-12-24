@@ -1,0 +1,28 @@
+QUERY PLAN
+Hash Join (actual rows=32.00 loops=1)
+  Hash Cond: (b.k = a.k)
+  ->  Hash Join (actual rows=1.00 loops=1)
+        Hash Cond: (b.id = c.id)
+        ->  Seq Scan on jb b (actual rows=32.00 loops=1)
+        ->  Hash (actual rows=1.00 loops=1)
+              ->  Seq Scan on jc c (actual rows=1.00 loops=1)
+                    Filter: (id = 7)
+                    Rows Removed by Filter: 31
+  ->  Hash (actual rows=32.00 loops=1)
+        ->  Seq Scan on ja a (actual rows=32.00 loops=1)
+count	sum	min	max
+5	35	7	7
+v	id	id
+3	7	7
+v	id	id
+5	11	11
+QUERY PLAN
+Nested Loop
+  Join Filter: (d.v = 7)
+  ->  Seq Scan on jb b
+  ->  Index Scan using jd_pkey on jd d
+        Index Cond: (id = b.id)
+id	v
+6	7
+id	v
+6	7

@@ -1,0 +1,9 @@
+dims	len	last_index	dimensionless
+[1:0]	0	0	t
+granted	no_option	wrong_grantee
+t	f	f
+grantor	grantee	privilege_type	is_grantable
+10	0	SELECT	f
+10	10	UPDATE	t
+exact
+t

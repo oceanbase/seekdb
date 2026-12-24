@@ -20,7 +20,7 @@ def main(binary):
         package.mkdir(parents=True)
         (package / "arithmetic.control").write_text("default_version = '1.0'\n")
         (package / "arithmetic--1.0.sql").write_text("""
-            CREATE FUNCTION twice(x int) RETURNS int LANGUAGE plpgsql AS $$
+            CREATE FUNCTION twice(x int) RETURNS int NOT LEAKPROOF LANGUAGE plpgsql AS $$
             BEGIN
                 RETURN x * 2;
             END;

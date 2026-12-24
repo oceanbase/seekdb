@@ -14,6 +14,7 @@
 
 //! One execution state per plan node. Only a rescan with a new correlated
 //! input reinitializes a subtree. Returning a batch leaves every node live.
+use crate::projection::ProjectionExt;
 use super::*;
 use crate::groups::StreamingRows;
 use crate::memory::Reservation;

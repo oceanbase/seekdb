@@ -9,4 +9,5 @@ description = "Instance and session variables for the Rust server"
 name = "variables"
 
 [dependencies]
+file-io = { workspace = true }
 variable-types = { workspace = true }

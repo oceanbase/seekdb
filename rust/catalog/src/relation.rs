@@ -251,6 +251,9 @@ impl Table {
         };
         let mut codec = RowCodec::new(self.schema)
             .map_err(|_| Error::InvalidCatalog)?;
+        if self.oid < Oid(crate::FIRST) {
+            codec.bind_catalog_acls();
+        }
         let mut materialized_scan = false;
         if let Some(reader) = reader.filter(|_| self.oid >= Oid(crate::FIRST)) {
             let class = reader.require::<Class>(self.oid)?;

@@ -9,6 +9,7 @@ name = "seekdb"
 path = "src/main.rs"
 
 [dependencies]
+file-io = { workspace = true }
 plpgsql = { workspace = true }
 charset = { workspace = true }
 kv-api = { workspace = true }
@@ -18,7 +19,6 @@ tracing = { workspace = true }
 error = { workspace = true }
 kv = { workspace = true }
 variables = { workspace = true }
-libc = "0.2"
 async-trait = "0.1"
 bytes = "1"
 chrono = { version = "0.4", default-features = false, features = ["std"] }
@@ -31,14 +31,30 @@ fallible-iterator = "0.2"
 rand = "0.10"
 socket2 = "0.6"
 tokio = { version = "1", features = ["net", "rt", "time"] }
-tikv-jemallocator = { version = "0.7", optional = true }
 sql = { workspace = true }
 values = { workspace = true }
 sql-error = { workspace = true }
 sql-types = { workspace = true }
 
 tempfile = "3"
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+# Windows uses the system allocator. The bundled jemalloc build requires Unix.
+tikv-jemallocator = { version = "0.7", optional = true }
 rustix = { version = "1", features = ["fs"] }
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = [
+    "Wdk_Foundation",
+    "Wdk_Storage_FileSystem",
+    "Win32_Foundation",
+    "Win32_Networking_WinSock",
+    "Win32_Security",
+    "Win32_Storage_FileSystem",
+    "Win32_System_Console",
+    "Win32_System_IO",
+] }
 
 # jemalloc cannot start purge threads on Apple, Windows or musl targets.
 [target.'cfg(all(unix, not(target_vendor = "apple"), not(target_env = "musl")))'.dependencies]

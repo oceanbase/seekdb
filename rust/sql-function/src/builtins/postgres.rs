@@ -195,17 +195,21 @@ pub(crate) fn regex(call: &FunctionCall<'_>) -> Result<ScalarValue, Error> {
     };
     let input = call.text(0)?;
     let pattern = call.text(1)?;
+    use crate::info::CachedPattern;
     let cache = &call.info.pattern;
-    let compiled;
     let error = |e| Error::Function(Box::new(e));
-    let regex = if let Some(re) = cache.get().filter(|re| re.source == pattern) {
-        re
-    } else {
-        compiled = super::regexp::Pattern::compile(&pattern, if insensitive { "i" } else { "" }).map_err(error)?;
-        cache.get_or_init(|| compiled.clone());
-        &compiled
+    let matched = match cache.get() {
+        Some(CachedPattern::Regex(re)) if re.source == pattern => re.is_match(&input),
+        cached => {
+            let re = super::regexp::Pattern::compile(&pattern, if insensitive { "i" } else { "" }).map_err(error)?;
+            let matched = re.is_match(&input);
+            if cached.is_none() {
+                let _ = cache.set(CachedPattern::Regex(re.into()));
+            }
+            matched
+        }
     };
-    Ok(ScalarValue::boolean(regex.is_match(&input).map_err(error)? != negate))
+    Ok(ScalarValue::boolean(matched.map_err(error)? != negate))
 }
 
 pub(crate) fn array(call: &FunctionCall<'_>) -> Result<ScalarValue, Error> {
@@ -219,8 +223,7 @@ pub(crate) fn array(call: &FunctionCall<'_>) -> Result<ScalarValue, Error> {
         _ => {}
     }
     let ty = call.argument_type(0)?.base_type().oid();
-    let literal = call.text(0)?;
-    let array = Array::parse(&literal, ty).ok_or(Error::InvalidText)?;
+    let array = super::arrays::read(call, 0)?;
     if matches!(op, ArrayLength | ArrayUpper) {
         let dim = right.as_i64()?.and_then(|n| n.checked_sub(1))
             .and_then(|n| array.dimensions.get(n as usize));

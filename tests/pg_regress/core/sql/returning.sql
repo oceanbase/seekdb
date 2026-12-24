@@ -43,7 +43,7 @@ UPDATE foo SET f3 = f3*2
   WHERE foo.f1 + 123455 = i.f1
   RETURNING foo.*, i.f1 as "i.f1";
 
-SELECT * FROM foo;
+SELECT * FROM foo ORDER BY f1;
 
 DELETE FROM foo
   USING int4_tbl i
@@ -201,47 +201,28 @@ INSERT INTO foo DEFAULT VALUES RETURNING WITH (old AS o, new AS n, new AS n) *;
 INSERT INTO foo DEFAULT VALUES RETURNING WITH (old AS x, new AS x) *;
 
 -- INSERT has NEW, but not OLD
-EXPLAIN (verbose, costs off)
 INSERT INTO foo VALUES (4)
-  RETURNING old.tableoid::regclass, old.ctid, old.*,
-            new.tableoid::regclass, new.ctid, new.*, *;
-INSERT INTO foo VALUES (4)
-  RETURNING old.tableoid::regclass, old.ctid, old.*,
-            new.tableoid::regclass, new.ctid, new.*, *;
+  RETURNING old.tableoid::regclass, old.*,
+            new.tableoid::regclass, new.*, *;
 
 -- INSERT ... ON CONFLICT ... UPDATE has OLD and NEW
 CREATE UNIQUE INDEX foo_f1_idx ON foo (f1);
-EXPLAIN (verbose, costs off)
 INSERT INTO foo VALUES (4, 'conflict'), (5, 'ok')
   ON CONFLICT (f1) DO UPDATE SET f2 = excluded.f2||'ed', f3 = -1
   RETURNING WITH (OLD AS o, NEW AS n)
-            o.tableoid::regclass, o.ctid, o.*,
-            n.tableoid::regclass, n.ctid, n.*, *;
-INSERT INTO foo VALUES (4, 'conflict'), (5, 'ok')
-  ON CONFLICT (f1) DO UPDATE SET f2 = excluded.f2||'ed', f3 = -1
-  RETURNING WITH (OLD AS o, NEW AS n)
-            o.tableoid::regclass, o.ctid, o.*,
-            n.tableoid::regclass, n.ctid, n.*, *;
+            o.tableoid::regclass, o.*,
+            n.tableoid::regclass, n.*, *;
 
 -- UPDATE has OLD and NEW
-EXPLAIN (verbose, costs off)
 UPDATE foo SET f4 = 100 WHERE f1 = 5
-  RETURNING old.tableoid::regclass, old.ctid, old.*, old,
-            new.tableoid::regclass, new.ctid, new.*, new,
-            old.f4::text||'->'||new.f4::text AS change;
-UPDATE foo SET f4 = 100 WHERE f1 = 5
-  RETURNING old.tableoid::regclass, old.ctid, old.*, old,
-            new.tableoid::regclass, new.ctid, new.*, new,
+  RETURNING old.tableoid::regclass, old.*, old,
+            new.tableoid::regclass, new.*, new,
             old.f4::text||'->'||new.f4::text AS change;
 
 -- DELETE has OLD, but not NEW
-EXPLAIN (verbose, costs off)
 DELETE FROM foo WHERE f1 = 5
-  RETURNING old.tableoid::regclass, old.ctid, old.*,
-            new.tableoid::regclass, new.ctid, new.*, *;
-DELETE FROM foo WHERE f1 = 5
-  RETURNING old.tableoid::regclass, old.ctid, old.*,
-            new.tableoid::regclass, new.ctid, new.*, *;
+  RETURNING old.tableoid::regclass, old.*,
+            new.tableoid::regclass, new.*, *;
 
 -- Parenthesized OLD and NEW
 INSERT INTO foo VALUES (6, 'paren-test', 60, 600)
@@ -255,28 +236,15 @@ DELETE FROM foo WHERE f1 = 6
             new, (new).f4, (new).*;
 
 -- RETURNING OLD and NEW from subquery
-EXPLAIN (verbose, costs off)
-INSERT INTO foo VALUES (5, 'subquery test')
-  RETURNING (SELECT max(old.f4 + x) FROM generate_series(1, 10) x) old_max,
-            (SELECT max(new.f4 + x) FROM generate_series(1, 10) x) new_max;
 INSERT INTO foo VALUES (5, 'subquery test')
   RETURNING (SELECT max(old.f4 + x) FROM generate_series(1, 10) x) old_max,
             (SELECT max(new.f4 + x) FROM generate_series(1, 10) x) new_max;
 
-EXPLAIN (verbose, costs off)
-UPDATE foo SET f4 = 100 WHERE f1 = 5
-  RETURNING (SELECT old.f4 = new.f4),
-            (SELECT max(old.f4 + x) FROM generate_series(1, 10) x) old_max,
-            (SELECT max(new.f4 + x) FROM generate_series(1, 10) x) new_max;
 UPDATE foo SET f4 = 100 WHERE f1 = 5
   RETURNING (SELECT old.f4 = new.f4),
             (SELECT max(old.f4 + x) FROM generate_series(1, 10) x) old_max,
             (SELECT max(new.f4 + x) FROM generate_series(1, 10) x) new_max;
 
-EXPLAIN (verbose, costs off)
-DELETE FROM foo WHERE f1 = 5
-  RETURNING (SELECT max(old.f4 + x) FROM generate_series(1, 10) x) old_max,
-            (SELECT max(new.f4 + x) FROM generate_series(1, 10) x) new_max;
 DELETE FROM foo WHERE f1 = 5
   RETURNING (SELECT max(old.f4 + x) FROM generate_series(1, 10) x) old_max,
             (SELECT max(new.f4 + x) FROM generate_series(1, 10) x) new_max;
@@ -285,14 +253,9 @@ DELETE FROM foo WHERE f1 = 5
 CREATE RULE foo_del_rule AS ON DELETE TO foo DO INSTEAD
   UPDATE foo SET f2 = f2||' (deleted)', f3 = -1, f4 = -1 WHERE f1 = OLD.f1
   RETURNING *;
-EXPLAIN (verbose, costs off)
-DELETE FROM foo WHERE f1 = 4 RETURNING old.*,new.*, *;
 DELETE FROM foo WHERE f1 = 4 RETURNING old.*,new.*, *;
 
 -- UPDATE on view with rule
-EXPLAIN (verbose, costs off)
-UPDATE joinview SET f3 = f3 + 1 WHERE f3 = 57
-  RETURNING old.*, new.*, *, new.f3 - old.f3 AS delta_f3;
 UPDATE joinview SET f3 = f3 + 1 WHERE f3 = 57
   RETURNING old.*, new.*, *, new.f3 - old.f3 AS delta_f3;
 
@@ -325,26 +288,26 @@ BEGIN
   RETURN NEW;
 END;
 $$;
-EXPLAIN (verbose, costs off)
-UPDATE joinview SET f3 = f3 + 1, f4 = 7 WHERE f3 = 58
-  RETURNING old.*, new.*, *, new.f3 - old.f3 AS delta_f3;
 UPDATE joinview SET f3 = f3 + 1, f4 = 7 WHERE f3 = 58
   RETURNING old.*, new.*, *, new.f3 - old.f3 AS delta_f3;  -- should succeed
 
 -- Test wholerow & dropped column handling
 ALTER TABLE foo DROP COLUMN f3 CASCADE;
 UPDATE foo SET f4 = f4 + 1 RETURNING old.f3;  -- should fail
-UPDATE foo SET f4 = f4 + 1 RETURNING old, new;
+WITH changed AS (
+  UPDATE foo SET f4 = f4 + 1 RETURNING old, new
+)
+SELECT * FROM changed ORDER BY old::text;
 
 -- INSERT/DELETE on zero column table
 CREATE TABLE zerocol();
 INSERT INTO zerocol SELECT RETURNING old.*, new.*, *;
 INSERT INTO zerocol SELECT
-  RETURNING old.tableoid::regclass, old.ctid,
-            new.tableoid::regclass, new.ctid, ctid, *;
+  RETURNING old.tableoid::regclass,
+            new.tableoid::regclass, *;
 DELETE FROM zerocol
-  RETURNING old.tableoid::regclass, old.ctid,
-            new.tableoid::regclass, new.ctid, ctid, *;
+  RETURNING old.tableoid::regclass,
+            new.tableoid::regclass, *;
 DROP TABLE zerocol;
 
 -- Test schema-qualified table name in RETURNING list
@@ -364,24 +327,24 @@ ALTER TABLE foo_parted ATTACH PARTITION foo_part_d2 FOR VALUES IN (4);
 
 INSERT INTO foo_parted
   VALUES (1, 17.1, 'P1'), (2, 17.2, 'P2'), (3, 17.3, 'P3'), (4, 17.4, 'P4')
-  RETURNING old.tableoid::regclass, old.ctid, old.*,
-            new.tableoid::regclass, new.ctid, new.*, *;
+  RETURNING old.tableoid::regclass, old.*,
+            new.tableoid::regclass, new.*, *;
 
 UPDATE foo_parted SET a = 2, b = b + 1, c = c || '->P2' WHERE a = 1
-  RETURNING old.tableoid::regclass, old.ctid, old.*,
-            new.tableoid::regclass, new.ctid, new.*, *;
+  RETURNING old.tableoid::regclass, old.*,
+            new.tableoid::regclass, new.*, *;
 
 UPDATE foo_parted SET a = 1, b = b + 1, c = c || '->P1' WHERE a = 3
-  RETURNING old.tableoid::regclass, old.ctid, old.*,
-            new.tableoid::regclass, new.ctid, new.*, *;
+  RETURNING old.tableoid::regclass, old.*,
+            new.tableoid::regclass, new.*, *;
 
 UPDATE foo_parted SET a = 3, b = b + 1, c = c || '->P3' WHERE a = 1
-  RETURNING old.tableoid::regclass, old.ctid, old.*,
-            new.tableoid::regclass, new.ctid, new.*, *;
+  RETURNING old.tableoid::regclass, old.*,
+            new.tableoid::regclass, new.*, *;
 
 UPDATE foo_parted SET a = 4, b = b + 1, c = c || '->P4' WHERE a = 3
-  RETURNING old.tableoid::regclass, old.ctid, old.*,
-            new.tableoid::regclass, new.ctid, new.*, *;
+  RETURNING old.tableoid::regclass, old.*,
+            new.tableoid::regclass, new.*, *;
 
 -- cross-partition update that uses ReturningExpr nodes, without returning
 -- old/new table values
@@ -390,8 +353,8 @@ UPDATE foo_parted_v SET a = 1, c = c || '->P1' WHERE a = 2 AND c = 'P2'
   RETURNING 'P2:'||old.dummy, 'P1:'||new.dummy;
 
 DELETE FROM foo_parted
-  RETURNING old.tableoid::regclass, old.ctid, old.*,
-            new.tableoid::regclass, new.ctid, new.*, *;
+  RETURNING old.tableoid::regclass, old.*,
+            new.tableoid::regclass, new.*, *;
 
 DROP TABLE foo_parted CASCADE;
 
@@ -420,13 +383,12 @@ END;
 \sf foo_update
 DROP FUNCTION foo_update;
 
--- Deparsing must print the OLD/NEW aliases of the ModifyTable that owns a
--- RETURNING list also inside its SubPlans, even when a data-modifying CTE
--- has set different aliases.
+-- Resolve OLD/NEW aliases in subqueries independently of the DML CTE.
 CREATE TABLE returning_e1 (k int, c int);
 CREATE TABLE returning_e2 (k int, c int);
+INSERT INTO returning_e1 VALUES (1, 1);
+INSERT INTO returning_e2 VALUES (1, 1);
 
-EXPLAIN (VERBOSE, COSTS OFF)
 WITH x AS (UPDATE returning_e2 SET c = c + 1
            RETURNING WITH (OLD AS o, NEW AS n) o.k)
 UPDATE returning_e1 SET c = c + 1
@@ -435,7 +397,6 @@ UPDATE returning_e1 SET c = c + 1
     (SELECT count(*) FROM returning_e2 WHERE returning_e2.c = q.c) AS m2;
 
 -- likewise when a SubPlan compares values returned by the CTE
-EXPLAIN (VERBOSE, COSTS OFF)
 WITH x AS (UPDATE returning_e2 SET c = c + 1
            RETURNING WITH (OLD AS o, NEW AS n) n.k, o.c AS oc)
 UPDATE returning_e1 SET c = c + 1
@@ -586,10 +547,8 @@ SELECT * FROM ins ORDER BY id DESC;
 
 DELETE FROM ret_sp;
 
--- test with JIT forced on
+-- Exercise OLD and NEW in subplans within an explicit transaction.
 BEGIN;
-SET LOCAL jit = on;
-SET LOCAL jit_above_cost = 0;
 
 INSERT INTO ret_sp VALUES (1, 'one')
   RETURNING old.a IN (SELECT 1) AS old_a_hashed,

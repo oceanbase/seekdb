@@ -17,7 +17,7 @@ use parser::{query::NamedTable, Node, NodeKind};
 use query::{Assignment, AssignmentValue, BoundWrite};
 use crate::type_rules::bind_assignment;
 use crate::{
-    BoundInsertSource, Predicate, BoundStatement, CatalogSnapshot, InsertRow, ParameterFacts,
+    Predicate, BoundStatement, CatalogSnapshot, InsertRow, ParameterFacts,
     StatementContext,
 };
 
@@ -115,7 +115,7 @@ impl WriteTarget<'_> {
     fn finish(
         &self,
         bound: Option<BoundStatement<'_>>,
-        catalog: &impl CatalogSnapshot,
+        catalog: &dyn CatalogSnapshot,
     ) -> error::Result<Option<BoundWrite>> {
         let Some(bound) = bound else { return Ok(None) };
         let filter = |filter: Option<Vec<Predicate>>| match filter {
@@ -124,8 +124,8 @@ impl WriteTarget<'_> {
             None => Some(Vec::new()),
         };
         Ok(Some(match bound {
-            BoundStatement::Insert(insert) if insert.duplicate_update.is_none() => {
-                let Some(BoundInsertSource::Rows(input)) = insert.source else {
+            BoundStatement::Insert(insert) => {
+                let Some(input) = insert.source else {
                     return Ok(None);
                 };
                 let mut rows = Vec::with_capacity(input.rows.len());

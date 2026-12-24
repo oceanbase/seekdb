@@ -257,6 +257,12 @@ impl Snapshot {
         self.view.changed_since(tablet, key, position.0).map_err(TransactionError::classify)
     }
 
+    pub fn deleted_since(
+        &self, tablet: TabletId, key: &[u8], position: WritePosition,
+    ) -> Result<bool, TransactionError> {
+        self.view.deleted_since(tablet, key, position.0).map_err(TransactionError::classify)
+    }
+
     pub fn has_transaction_writes(&self) -> bool {
         self.view.has_transaction_writes()
     }
@@ -430,18 +436,13 @@ impl StorageEngine {
         client_id: u32,
         explicit: bool,
     ) -> Result<Transaction, TransactionError> {
-        match deadline {
-            Some(deadline) => self.engine.begin_for_client_until(
-                isolation.policy(),
-                read_only,
-                deadline,
-                client_id,
-                explicit,
-            ),
-            None => self.engine.begin(isolation.policy(), read_only),
-        }
-        .map(|tx| Transaction(tx, Default::default()))
-        .map_err(TransactionError::classify)
+        self.engine.begin_for_client(isolation.policy(), read_only, deadline, client_id, explicit)
+            .map(|tx| Transaction(tx, Default::default()))
+            .map_err(TransactionError::classify)
+    }
+
+    pub fn set_deadline(&self, tx: &mut Transaction, deadline: Option<Instant>) -> Result<(), TransactionError> {
+        self.engine.set_deadline(&mut tx.0, deadline).map_err(TransactionError::classify)
     }
 
     pub fn try_set_mode(
@@ -464,19 +465,28 @@ impl StorageEngine {
             .savepoint(&tx.0)
             .map_err(TransactionError::classify)?;
         let result = operation();
-        if result.is_err() {
-            match self.engine.rollback_to(&tx.0, &point) {
-                // A chosen deadlock victim has already lost the whole transaction.
-                Err(
-                    transaction::Error::Finished | transaction::Error::Outcome(TxFailure::Deadlock),
-                ) => return result,
+        self.finish_savepoint(tx, &point, result.is_err())?;
+        result
+    }
+
+    fn finish_savepoint(
+        &self,
+        tx: &Transaction,
+        point: &transaction::Savepoint,
+        failed: bool,
+    ) -> Result<(), TransactionError> {
+        if failed {
+            match self.engine.rollback_to(&tx.0, point) {
+                // Preserve the operation error when the whole transaction is already gone.
+                Err(transaction::Error::Finished | transaction::Error::Outcome(TxFailure::Deadlock)) => {
+                    return Ok(());
+                }
                 rollback => rollback.map_err(TransactionError::classify)?,
             }
         }
         self.engine
-            .release_savepoint(&tx.0, &point)
-            .map_err(TransactionError::classify)?;
-        result
+            .release_savepoint(&tx.0, point)
+            .map_err(TransactionError::classify)
     }
 
     pub fn savepoint_named(&self, tx: &Transaction, name: &[u8]) -> Result<(), TransactionError> {

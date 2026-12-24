@@ -178,7 +178,7 @@ pub(super) struct Relation {
 
 impl Relation {
     pub fn capture(
-        scan: &codegen::ScanTable<BindingId>,
+        scan: &optimizer::physical_planner::ScanTable<BindingId>,
         labels: Option<&query::ColumnLabels<'_>>,
     ) -> Option<Self> {
         if scan.handle.is_virtual() && scan.handle.common_slot().is_none() {
@@ -949,7 +949,7 @@ pub(super) fn term(
                     (Some(scalar::PreparedComparison::Catalog(f)), Expr::Constant(v))
                         if when.result_type().is_signed_integer()
                             && procedure::signature(f.oid()).is_some_and(|sig| {
-                                sig.args.get(1) == Some(&sql_types::Oid::OID)
+                                sig.args().get(1) == Some(&sql_types::Oid::OID)
                             }) =>
                     {
                         format!("'{}'::oid", v.as_i64().ok()??)
@@ -1133,6 +1133,7 @@ pub(super) fn term(
             use SessionFunction::*;
             let name = match function {
                 GenerateSeries | NumericSeries | TimestampSeries { .. } => "generate_series",
+                ExpandArray(_) => "information_schema._pg_expandarray",
                 Unnest(_) => "unnest",
                 GenerateSubscripts(_) => "generate_subscripts",
                 JsonEach => "json_each",
@@ -1148,6 +1149,9 @@ pub(super) fn term(
                 RegexpMatches => "regexp_matches",
                 RegexpSplitTable => "regexp_split_to_table",
                 StringToTable => "string_to_table",
+                AclExplode => "aclexplode",
+                AclContains => "aclcontains",
+                ShowAllSettings => "pg_show_all_settings",
                 OptionsToTable => "pg_options_to_table",
                 PartitionTree => "pg_partition_tree",
                 PartitionAncestors => "pg_partition_ancestors",
@@ -1284,14 +1288,14 @@ pub(super) fn term(
                 function.oid(),
                 procedure::CURRENT_USER | procedure::SESSION_USER | procedure::CURRENT_SCHEMA
             ) {
-                return Some(signature.name.to_ascii_uppercase());
+                return Some(signature.name().to_ascii_uppercase());
             }
             let args = arguments
                 .iter()
                 .map(|v| child(v))
                 .collect::<Option<Vec<_>>>()?;
             (args.iter().map(String::len).sum::<usize>() <= 8192)
-                .then(|| format!("{}({})", signature.name, args.join(", ")))
+                .then(|| format!("{}({})", signature.name(), args.join(", ")))
         }
         _ => None,
     }

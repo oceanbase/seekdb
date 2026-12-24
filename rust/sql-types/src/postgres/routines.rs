@@ -243,6 +243,7 @@ pub enum SessionFunction {
     Keywords,
     AvailableExtensions,
     Unnest(Oid),
+    ExpandArray(Oid),
     CurrentSchemas,
     Stored(RoutineCall),
     RangeConstructor(Oid),
@@ -301,6 +302,8 @@ pub enum SessionFunction {
     ObjectAcl,
     SequencePrivilege,
     MakeAclItem,
+    AclContains,
+    AclExplode,
     InputIsValid,
     InputErrorInfo,
     LanguagePrivilege,
@@ -330,6 +333,7 @@ pub enum SessionFunction {
     QuoteLiteralAny,
     QuoteNullable,
     QuoteNullableAny,
+    ShowAllSettings,
     OptionsToTable,
     FormatType,
     BaseType,
@@ -384,6 +388,17 @@ impl SessionFunction {
             Self::JsonbArrayElements => &[("value", Oid::JSONB)],
             Self::JsonbEach => &[("key", Oid::TEXT), ("value", Oid::JSONB)],
             Self::JsonEachText | Self::JsonbEachText => &[("key", Oid::TEXT), ("value", Oid::TEXT)],
+            Self::ExpandArray(_) => &[("x", Oid::ANYELEMENT), ("n", Oid::INT4)],
+            Self::AclExplode => &[("grantor", Oid::OID), ("grantee", Oid::OID),
+                ("privilege_type", Oid::TEXT), ("is_grantable", Oid::BOOL)],
+            Self::ShowAllSettings => &[
+                ("name", Oid::TEXT), ("setting", Oid::TEXT), ("unit", Oid::TEXT),
+                ("category", Oid::TEXT), ("short_desc", Oid::TEXT), ("extra_desc", Oid::TEXT),
+                ("context", Oid::TEXT), ("vartype", Oid::TEXT), ("source", Oid::TEXT),
+                ("min_val", Oid::TEXT), ("max_val", Oid::TEXT), ("enumvals", Oid::TEXT_ARRAY),
+                ("boot_val", Oid::TEXT), ("reset_val", Oid::TEXT), ("sourcefile", Oid::TEXT),
+                ("sourceline", Oid::INT4), ("pending_restart", Oid::BOOL),
+            ],
             Self::OptionsToTable => &[("option_name", Oid::TEXT), ("option_value", Oid::TEXT)],
             Self::SequenceData => &[
                 ("last_value", Oid::INT8), ("is_called", Oid::BOOL), ("page_lsn", Oid::PG_LSN),
@@ -411,7 +426,7 @@ impl SessionFunction {
     }
 
     pub fn returns_set(self) -> bool {
-        matches!(self, Self::Stored(RoutineCall { returns_set: true, .. }) | Self::OptionsToTable | Self::PartitionTree | Self::PartitionAncestors | Self::SnapshotXip(_) | Self::GenerateSeries | Self::NumericSeries | Self::TimestampSeries { .. } | Self::GenerateSubscripts(_) | Self::Unnest(_) | Self::JsonPopulate { mode: PopulateMode::Set | PopulateMode::ToSet, .. } | Self::JsonArrayElements | Self::JsonArrayElementsText | Self::JsonEach | Self::JsonEachText | Self::JsonObjectKeys
+        matches!(self, Self::Stored(RoutineCall { returns_set: true, .. }) | Self::AclExplode | Self::ShowAllSettings | Self::OptionsToTable | Self::PartitionTree | Self::PartitionAncestors | Self::SnapshotXip(_) | Self::GenerateSeries | Self::NumericSeries | Self::TimestampSeries { .. } | Self::GenerateSubscripts(_) | Self::Unnest(_) | Self::ExpandArray(_) | Self::JsonPopulate { mode: PopulateMode::Set | PopulateMode::ToSet, .. } | Self::JsonArrayElements | Self::JsonArrayElementsText | Self::JsonEach | Self::JsonEachText | Self::JsonObjectKeys
             | Self::JsonbArrayElementsText | Self::JsonbArrayElements | Self::JsonbEach | Self::JsonbEachText | Self::JsonbObjectKeys | Self::RegexpMatches | Self::StringToTable | Self::RegexpSplitTable | Self::Keywords | Self::AvailableExtensions)
     }
 
@@ -613,26 +628,32 @@ impl Routine {
 /// SQL-callable declarations, including unimplemented overloads. Internal
 /// support signatures are reached through pg_aggregate instead.
 pub fn routine(oid: Oid) -> Option<Routine> {
-    let signature = procedure::signature(oid)?;
-    if signature.support_only {
-        return None;
+    procedure::signature(oid)?.routine()
+}
+
+impl super::builtins::ProcedureSignature {
+    /// Resolve a declaration already selected by its position or OID.
+    pub fn routine(&self) -> Option<Routine> {
+        if self.support_only {
+            return None;
+        }
+        Some(Routine {
+            oid: self.oid,
+            name: self.name(),
+            implementation: procedure::implementation(self.oid),
+            kind: self.kind,
+            variadic: self.variadic,
+            operator: None,
+            args: self.args(),
+            result: self.result,
+            executable: self.executable,
+            null_behavior: self.null_behavior,
+            volatility: self.volatility,
+            nullability: self.nullability,
+            collation: self.collation,
+            comparison: self.comparison,
+        })
     }
-    Some(Routine {
-        oid,
-        name: signature.name,
-        implementation: procedure::implementation(oid),
-        kind: signature.kind,
-        variadic: signature.variadic,
-        operator: None,
-        args: signature.args,
-        result: signature.result,
-        executable: signature.executable,
-        null_behavior: signature.null_behavior,
-        volatility: signature.volatility,
-        nullability: signature.nullability,
-        collation: signature.collation,
-        comparison: signature.comparison,
-    })
 }
 
 /// regproc output is qualified for overloaded PostgreSQL names. A numeric
@@ -642,7 +663,7 @@ pub fn procedure_label(oid: Oid) -> std::borrow::Cow<'static, str> {
     if oid == Oid::INVALID {
         return Borrowed("-");
     }
-    let Some(name) = procedure::signature(oid).map(|p| p.name) else {
+    let Some(name) = procedure::signature(oid).map(|p| p.name()) else {
         return Owned(oid.to_string());
     };
     let label = if super::identifier::unquoted(name) {
@@ -653,7 +674,7 @@ pub fn procedure_label(oid: Oid) -> std::borrow::Cow<'static, str> {
     // Some names have additional PostgreSQL overloads outside the local seed.
     if matches!(name, "char" | "varchar" | "numeric" | "unnest" | "pg_size_pretty"
         | "pow" | "power" | "generate_series" | "rank" | "array_agg" | "string_agg" | "array_to_string" | "bool" | "lower" | "upper")
-        || procedure::PROCEDURES.iter().filter(|p| p.name == name).nth(1).is_some()
+        || procedure::PROCEDURES.iter().filter(|p| p.name() == name).nth(1).is_some()
     {
         Owned(format!("pg_catalog.{label}"))
     } else {

@@ -29,14 +29,11 @@ const RAISE_OPTION: &str = "unrecognized RAISE statement option";
 const CURSOR_FROM: &str = "expected FROM or IN";
 const RAISE_ASSIGNMENT: &str = r#"syntax error, expected "=""#;
 
-fn context(bounds: StackBounds, pipes_as_concat: bool) -> Context {
+fn context(bounds: StackBounds) -> Context {
     Context::new(
         SqlMode {
-            postgres: true,
             plpgsql: true,
-            ansi_quotes: true,
             no_backslash_escapes: true,
-            pipes_as_concat,
             ..SqlMode::default()
         },
         bounds,
@@ -72,7 +69,7 @@ pub(super) fn parse(source: &[u8]) -> Result<Block, sql_error::LocatedDiagnostic
 }
 
 fn anonymous_block(source: &[u8], bounds: StackBounds) -> Result<Block, parser::ParseFailure> {
-    let ctx = context(bounds, true);
+    let ctx = context(bounds);
     body::anonymous_block(source, &ctx).map_err(|error| {
         let detail = error
             .expected
@@ -91,11 +88,11 @@ pub(super) enum NoticeValue {
 }
 
 pub(super) fn notice_value(source: &[u8]) -> Option<NoticeValue> {
-    body::notice_value(source, &context(stack_bounds(), false)).ok()
+    body::notice_value(source, &context(stack_bounds())).ok()
 }
 
 pub(super) fn record_body(source: &[u8]) -> Option<RecordBody> {
-    body::record_body(source, &context(stack_bounds(), false)).ok()
+    body::record_body(source, &context(stack_bounds())).ok()
 }
 
 peg::parser! {

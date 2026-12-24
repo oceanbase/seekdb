@@ -72,7 +72,7 @@ fn bind_table_expression_at(
     table: catalog_types::Table,
     name: &[u8],
     mut context: BindingContext<'_>,
-    catalog: &(impl CatalogSnapshot + ParameterFacts),
+    catalog: &dyn crate::BindingCatalog,
     preserve_position: bool,
 ) -> error::Result<Expr> {
     context.set_catalog_mode(true);

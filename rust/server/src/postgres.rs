@@ -16,6 +16,7 @@ mod catalog_value;
 mod copy;
 mod errors;
 mod numeric;
+#[cfg(unix)]
 mod native_trigger;
 mod output;
 mod parameters;
@@ -26,7 +27,6 @@ use pgwire::api::cancel::{CancelHandler, DefaultCancelHandler};
 use pgwire::api::{ConnectionGuard, ConnectionHandle, ConnectionManager};
 use std::io;
 use std::net::{IpAddr, TcpStream};
-use std::os::fd::AsRawFd;
 use std::sync::{Arc, LazyLock, Mutex, OnceLock};
 
 static CANCELLATIONS: LazyLock<Arc<ConnectionManager>> = LazyLock::new(Arc::default);
@@ -147,6 +147,11 @@ pub(crate) fn serve(
     stream.set_nodelay(true)?;
     let peer = stream.try_clone()?;
     let signal: CancelSignal = Arc::default();
+    // The optional native C host uses a Unix socket pair for cancellable IPC.
+    #[cfg(unix)]
+    let trigger_host = native_trigger::configured();
+    #[cfg(windows)]
+    let trigger_host = None;
     let query = Arc::new(QueryHandler {
         input: Arc::default(),
         signal: signal.clone(),
@@ -164,7 +169,7 @@ pub(crate) fn serve(
                         .is_some_and(|rx| !matches!(rx.try_recv(), Ok(None)))
             },
             id,
-        ).with_trigger_host(native_trigger::configured()))),
+        ).with_trigger_host(trigger_host))),
         output: Arc::new(stream.try_clone()?),
 
     });
@@ -259,14 +264,41 @@ impl Connection {
                 State::AwaitingStartup | State::AuthenticationInProgress => {
                     timeout_at(deadline, socket.next()).await.unwrap_or(None)
                 }
-                _ => socket.next().await,
+                _ => {
+                    let end = self.query.session.lock().unwrap().transaction_deadline();
+                    if let Some(end) = end {
+                        let next = timeout_at(Instant::from_std(end), socket.next()).await;
+                        // A buffered command can win the poll even after expiry.
+                        match next {
+                            Ok(message) if std::time::Instant::now() < end => message,
+                            _ => {
+                                let mut error = errors::diagnostic(sql_error::Diagnostic::transaction_timeout());
+                                errors::ProtocolErrors.on_error(&socket, &mut error);
+                                process_error(&mut socket, error, true).await?;
+                                break;
+                            }
+                        }
+                    } else {
+                        socket.next().await
+                    }
+                }
             };
             let Some(Ok(message)) = next else { break };
             if matches!(message, PgWireFrontendMessage::Terminate(_)) { break; }
             let cancelling = matches!(message, PgWireFrontendMessage::CancelRequest(_));
+            let start = if socket.transaction_status() == TransactionStatus::Idle
+                && matches!(socket.state(), State::ReadyForQuery)
+                && matches!(message, PgWireFrontendMessage::Parse(_) | PgWireFrontendMessage::Bind(_)
+                    | PgWireFrontendMessage::Describe(_) | PgWireFrontendMessage::Execute(_))
+            {
+                let database = socket.metadata().get("database").map(String::as_str);
+                self.query.session.lock().unwrap().start_extended_command(database).map_err(errors::query_error)
+            } else {
+                Ok(())
+            };
             let extended = match socket.state() {
                 State::CopyInProgress(extended) => extended,
-                _ => message.is_extended_query(),
+                _ => message.is_extended_query() && !matches!(message, PgWireFrontendMessage::Sync(_)),
             };
             let resume = if matches!(socket.state(), State::CopyInProgress(false))
                 && matches!(message, PgWireFrontendMessage::CopyDone(_))
@@ -275,7 +307,9 @@ impl Connection {
             } else {
                 None
             };
-            let result = if let Some(rest) = resume {
+            let result = if let Err(error) = start {
+                Err(error)
+            } else if let Some(rest) = resume {
                 socket.set_state(State::QueryInProgress);
                 let pending = self.query.complete_input().map(Some);
                 let statements: Vec<_> = rest.iter().map(String::as_str).collect();
@@ -287,7 +321,8 @@ impl Connection {
             if let Err(mut error) = result {
                 self.query.on_error(&socket, &mut error);
                 let fatal = error.is_fatal();
-                process_error(&mut socket, error, extended).await?;
+                // A fatal error closes the socket without ReadyForQuery.
+                process_error(&mut socket, error, extended || fatal).await?;
                 if fatal { break; }
             }
             if cancelling { break; }
@@ -342,7 +377,11 @@ fn portal_name(name: &str) -> &str {
 
 impl ErrorHandler for QueryHandler {
     fn on_error<C: ClientInfo>(&self, client: &C, error: &mut PgWireError) {
-        if client.transaction_status() == TransactionStatus::Transaction {
+        if client.transaction_status() == TransactionStatus::Idle {
+            if let Err(failure) = self.session.lock().unwrap().finish_extended_block(false) {
+                *error = errors::query_error(failure);
+            }
+        } else if client.transaction_status() == TransactionStatus::Transaction {
             let mut session = self.session.lock().unwrap();
             if let Err(failure) = session.abort_failed_scope() {
                 *error = errors::query_error(failure);
@@ -533,6 +572,14 @@ impl QueryHandler {
                 store.rm_statement(&name);
                 Ok(Response::Execution(Tag::new("DEALLOCATE")))
             }
+            Ok(Reply::DiscardAll(names)) => {
+                store.clear_portals();
+                store.rm_statement(DEFAULT_NAME);
+                for name in names {
+                    store.rm_statement(&name);
+                }
+                Ok(Response::Execution(Tag::new("DISCARD ALL")))
+            }
             Ok(Reply::DeallocateAll(names)) => {
                 for name in names {
                     store.rm_statement(&name);
@@ -656,6 +703,12 @@ impl QueryParser for QueryHandler {
         let database = client.metadata().get("database").map(String::as_str);
         let mut session = self.session.lock().unwrap();
         session.start(database).map_err(errors::query_error)?;
+        if sql.contains(';') && session.simple_batch(sql).map_err(errors::query_error)?
+            .is_some_and(|batch| batch.len() > 1)
+        {
+            return Err(errors::error(SqlState::SYNTAX_ERROR,
+                "cannot insert multiple commands into a prepared statement"));
+        }
         let hints = supplied
             .iter()
             .map(|ty| {
@@ -726,7 +779,7 @@ input: self.input.clone(),
         self.start_query(client).await;
         let supplied = types::check_parameter_oids(&message.type_oids)?;
         if client.transaction_status() == TransactionStatus::Error {
-            self.session.lock().unwrap().check_transaction_exit(message.query.as_bytes())
+            self.session.lock().unwrap().check_transaction_exit(message.query.as_bytes(), true)
                 .map_err(errors::query_error)?;
         }
         let parsed = self.parse_sql(client, &message.query, &supplied).await?
@@ -775,13 +828,30 @@ input: self.input.clone(),
         self.publish_named(store, message.statement_name.as_deref());
         let name = message.statement_name.as_deref().unwrap_or(DEFAULT_NAME);
         let statement = store.get_statement(name)
-            .ok_or_else(|| PgWireError::StatementNotFound(name.to_owned()))?;
+            .ok_or_else(|| errors::error(SqlState::INVALID_SQL_STATEMENT_NAME,
+                format!(r#"prepared statement "{}" does not exist"#, portal_name(name))))?;
+        // Bind errors must be sent before BindComplete, even without an Execute.
+        let expected = match &statement {
+            Entry::Value(stmt) => stmt.statement.metadata.parameters.len(),
+            Entry::Empty => 0,
+        };
+        let supplied = message.parameters.len();
+        let formats = message.parameter_format_codes.len();
+        if formats > 1 && formats != supplied {
+            return Err(errors::error(SqlState::PROTOCOL_VIOLATION,
+                format!("bind message has {formats} parameter formats but {supplied} parameters")));
+        }
+        if supplied != expected {
+            return Err(errors::error(SqlState::PROTOCOL_VIOLATION, format!(
+                r#"bind message supplies {supplied} parameters, but prepared statement "{}" requires {expected}"#,
+                portal_name(name))));
+        }
         if client.transaction_status() == TransactionStatus::Error {
             let sql = match &statement {
                 Entry::Value(stmt) => stmt.statement.sql.as_bytes(),
                 Entry::Empty => &[],
             };
-            self.session.lock().unwrap().check_transaction_exit(sql).map_err(errors::query_error)?;
+            self.session.lock().unwrap().check_transaction_exit(sql, false).map_err(errors::query_error)?;
         }
         if let Some(portal) = &message.portal_name {
             if store.get_portal(portal).is_some() {
@@ -796,13 +866,11 @@ input: self.input.clone(),
                 ).map_err(errors::query_error)?;
                 store.put_portal(Arc::new(portal));
             }
-            Entry::Empty if message.parameters.is_empty() => {
+            Entry::Empty => {
                 self.session.lock().unwrap().bind_portal(message.portal_name.as_deref().unwrap_or(""), &[])
                     .map_err(errors::query_error)?;
                 store.put_empty_portal(message.portal_name.as_deref().unwrap_or(DEFAULT_NAME));
             }
-            Entry::Empty => return Err(errors::error(SqlState::PROTOCOL_VIOLATION,
-                "empty statement requires zero parameters")),
         }
         client.send(PgWireBackendMessage::BindComplete(BindComplete::new())).await?;
         Ok(())
@@ -819,8 +887,10 @@ input: self.input.clone(),
         // portal may be bound before Sync and executed afterwards.
         let status = client.transaction_status();
         if status == TransactionStatus::Idle {
-            self.session.lock().unwrap().clear_bound_portals();
+            let mut session = self.session.lock().unwrap();
+            session.clear_bound_portals();
             client.portal_store().clear_portals();
+            session.finish_extended_block(true).map_err(errors::query_error)?;
         }
         pgwire::api::query::send_ready_for_query(client, status).await
     }
@@ -920,38 +990,14 @@ input: self.input.clone(),
 
 /// Peek without consuming the next command or changing socket configuration.
 fn closed(stream: &TcpStream) -> bool {
-    // Observe a FIN even if the receive queue still holds another command.
+    // On Linux observe a FIN even with another command in the receive queue.
     #[cfg(target_os = "linux")]
-    let event = libc::POLLRDHUP;
-    #[cfg(not(target_os = "linux"))]
-    let event = 0;
-    let mut fd = libc::pollfd {
-        fd: stream.as_raw_fd(),
-        events: event,
-        revents: 0,
-    };
-    // SAFETY: the socket and fd live through the nonblocking poll.
-    if unsafe { libc::poll(&mut fd, 1, 0) } > 0
-        && fd.revents & (event | libc::POLLHUP | libc::POLLERR) != 0
-    {
+    if crate::socket_wait::peer_hung_up(stream) {
         return true;
     }
-    let mut byte = 0u8;
-    // SAFETY: the socket and the one-byte destination live through the call.
-    let read = unsafe {
-        libc::recv(
-            stream.as_raw_fd(),
-            (&mut byte as *mut u8).cast(),
-            1,
-            libc::MSG_PEEK | libc::MSG_DONTWAIT,
-        )
-    };
-    if read >= 0 {
-        read == 0
-    } else {
-        !matches!(
-            io::Error::last_os_error().kind(),
-            io::ErrorKind::WouldBlock | io::ErrorKind::Interrupted
-        )
+    // serve() sets nonblocking mode before cloning the socket.
+    match stream.peek(&mut [0; 1]) {
+        Ok(n) => n == 0,
+        Err(error) => !matches!(error.kind(), io::ErrorKind::WouldBlock | io::ErrorKind::Interrupted),
     }
 }

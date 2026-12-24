@@ -136,6 +136,25 @@ impl PartitionLocks {
 }
 
 impl Binding {
+    /// Resolve the exact physical key used by both LockRows and cursor rechecks.
+    pub(crate) fn lock_key(&self, keys: &[values::ScalarValue]) -> error::Result<(engine::WriteTarget, row_store::RowKey)> {
+        let relation = &self.table;
+        Ok(if relation.is_partitioned() || relation.has_descendants() {
+            let locks = self.partition_locks.as_ref().ok_or_else(sql_error::invalid_row)?;
+            let oid = keys.first().ok_or_else(sql_error::invalid_row)?.as_i64().map_err(scalar::Error::from)?
+                .and_then(|id| u32::try_from(id).ok()).ok_or_else(sql_error::invalid_row)?;
+            let (index, positions) = locks.targets.get(&Oid(oid)).ok_or_else(sql_error::invalid_row)?;
+            let leaf = &relation.leaves()[*index];
+            let values = positions.iter().map(|&i| keys.get(i).cloned().ok_or_else(sql_error::invalid_row))
+                .collect::<error::Result<Vec<_>>>()?;
+            (leaf.leaf()?.base, leaf.codec().encode_primary(&values)?)
+        } else {
+            let codec = relation.codec();
+            if keys.len() != codec.primary_slots().len() { return Err(sql_error::invalid_row()); }
+            (relation.leaf()?.base, codec.encode_primary(keys)?)
+        })
+    }
+
     pub(crate) fn leaves(&self) -> impl Iterator<Item = (usize, &Relation)> {
         self.table.leaves().iter().enumerate().filter(|(i, _)| {
             self.selected.as_ref().is_none_or(|slots| slots.binary_search(i).is_ok())
@@ -513,10 +532,22 @@ impl Access<'_> {
     }
 
     pub(crate) fn table(&self, source: TableReference<'_>) -> error::Result<Relation> {
+        self.open_table(source, false)
+    }
+
+    pub(crate) fn positioned_table(&self, source: TableReference<'_>) -> error::Result<Relation> {
+        self.open_table(source, true)
+    }
+
+    fn open_table(&self, source: TableReference<'_>, positioned: bool) -> error::Result<Relation> {
         self.read_relation(table_name(source)?, |r| {
             r.authorize(self.actor()?, None, Privileges::SELECT)?;
+            if positioned && r.is_view() {
+                return Err(sql_error::Diagnostic::error(sql_error::SqlState::FEATURE_NOT_SUPPORTED,
+                    "WHERE CURRENT OF on a view is not implemented").into());
+            }
             require_populated(&r)?;
-            Ok(r.open()?)
+            if positioned { Ok(r.open_for_scan()?) } else { Ok(r.open()?) }
         })
     }
 
@@ -951,7 +982,11 @@ impl ReadCatalog for &Access<'_> {
         let ScanSource::Stored(slot) = id.source else { return Ok(None) };
         let mut bindings = self.bindings.borrow_mut();
         let binding = bindings.get_mut(slot).ok_or_else(sql_error::invalid_row)?;
-        if !binding.table.is_partitioned() { return Ok(None); }
+        if !binding.table.is_partitioned()
+            && !(binding.table.has_descendants() && binding.table.has_rowid())
+        {
+            return Ok(None);
+        }
         let (columns, locks) = PartitionLocks::build(&binding.table)?;
         binding.partition_locks = Some(std::sync::Arc::new(locks));
         Ok(Some(columns))
@@ -1011,11 +1046,11 @@ impl ReadCatalog for &Access<'_> {
     }
 
     fn covering_index(&self, table: &BindingId, keys: &[u64], required: &[u64])
-        -> error::Result<Option<codegen::OrderedIndex<Oid>>> {
+        -> error::Result<Option<optimizer::physical_planner::OrderedIndex<Oid>>> {
         tuple::ordered_index(self, table, keys, required, tuple::IndexUse::Ordered)
     }
     fn strict_point_index(&self, table: &BindingId, key: u64)
-        -> error::Result<Option<codegen::OrderedIndex<Oid>>> {
+        -> error::Result<Option<optimizer::physical_planner::OrderedIndex<Oid>>> {
         tuple::ordered_index(self, table, &[key], &[key], tuple::IndexUse::StrictPoint)
     }
     fn required_input(&self, table: &BindingId, slot: usize) -> error::Result<bool> {
@@ -1113,7 +1148,7 @@ impl ReadCatalog for &Access<'_> {
     }
 
     fn leaf_covering_index(&self, table: &BindingId, keys: &[u64])
-        -> error::Result<Option<codegen::OrderedIndex<Oid>>> {
+        -> error::Result<Option<optimizer::physical_planner::OrderedIndex<Oid>>> {
         tuple::ordered_index(self, table, keys, keys, tuple::IndexUse::Leaf)
     }
 
@@ -1218,7 +1253,7 @@ impl ReadCatalog for &Access<'_> {
     }
 
     fn join_partitions(&self, tables: [&BindingId; 3], columns: [u64; 3], separate: bool)
-        -> error::Result<Vec<codegen::JoinPartition<BindingId, Oid>>> {
+        -> error::Result<Vec<optimizer::physical_planner::JoinPartition<BindingId, Oid>>> {
         use variables::Key;
         let table = tables[0];
         if !self.settings.is_some_and(|(_, s)| s.boolean(Key::EnablePartitionwiseJoin)
@@ -1267,7 +1302,7 @@ impl ReadCatalog for &Access<'_> {
             Ok(BindingId { source, ..leaf })
         };
         self.leaf_scans(table)?.into_iter().zip(indexes).map(|((leaf, rows), index)| {
-            Ok(codegen::JoinPartition { keys: leaf, left: instance(leaf)?, right: instance(leaf)?,
+            Ok(optimizer::physical_planner::JoinPartition { keys: leaf, left: instance(leaf)?, right: instance(leaf)?,
                 key_index: index, left_index: index, right_index: index, rows })
         }).collect()
     }
@@ -1277,7 +1312,7 @@ impl ReadCatalog for &Access<'_> {
     }
 
     fn partition_parallelism(&self, table: &BindingId, groups: &[Vec<(BindingId,f32)>])
-        -> error::Result<Option<codegen::PartitionParallelism>> {
+        -> error::Result<Option<optimizer::physical_planner::PartitionParallelism>> {
         use variables::{Key,Value};
         let Some((_, settings)) = self.settings else { return Ok(None) };
         let integer = |key| match settings.get(key) {
@@ -1305,7 +1340,7 @@ impl ReadCatalog for &Access<'_> {
             let requested = self.resolver()?.parallel_workers(leaf.oid())?.unwrap_or(count);
             scan_workers.push(if has_heap_locator(leaf) { requested.min(workers) } else { 0 });
         }
-        Ok(Some(codegen::PartitionParallelism {
+        Ok(Some(optimizer::physical_planner::PartitionParallelism {
             workers, setup: cost(Key::ParallelSetupCost), transfer: cost(Key::ParallelTupleCost), scan_workers,
         }))
     }
@@ -1341,7 +1376,7 @@ impl ReadCatalog for &Access<'_> {
     }
 
     fn extremum_leaves(&self, table: &BindingId, column: u64)
-        -> error::Result<Vec<codegen::ExtremumPath<BindingId, Oid>>> {
+        -> error::Result<Vec<optimizer::physical_planner::ExtremumPath<BindingId, Oid>>> {
         tuple::extremum_leaves(self, table, column)
     }
 
@@ -1403,11 +1438,11 @@ impl ReadCatalog for &Access<'_> {
     }
 
     fn distinct_index(&self, table: &BindingId, keys: &[u64], required: &[u64])
-        -> error::Result<Option<codegen::OrderedIndex<Oid>>> {
+        -> error::Result<Option<optimizer::physical_planner::OrderedIndex<Oid>>> {
         tuple::ordered_index(self, table, keys, required, tuple::IndexUse::Tuple)
     }
 
-    fn parallel_aggregate_index(&self, table: &BindingId, slot: usize, scan: &mut codegen::ParallelScan)
+    fn parallel_aggregate_index(&self, table: &BindingId, slot: usize, scan: &mut optimizer::physical_planner::ParallelScan)
         -> error::Result<Option<Oid>> {
         let Some((_, settings)) = self.settings else { return Ok(None) };
         if !settings.boolean(variables::Key::EnableIndexscan)
@@ -1440,7 +1475,7 @@ impl ReadCatalog for &Access<'_> {
     }
 
     fn parallel_scan(&self, table: &BindingId, index: bool, bounded_output: bool, branches: usize)
-        -> error::Result<Option<codegen::ParallelScan>> {
+        -> error::Result<Option<optimizer::physical_planner::ParallelScan>> {
         use variables::{Key, Value};
         let Some((_, settings)) = self.settings else { return Ok(None) };
         let integer = |key| match settings.get(key) {
@@ -1493,7 +1528,7 @@ impl ReadCatalog for &Access<'_> {
             // An explicit signed primary key has no known density.
             splits.push(-1);
         }
-        Ok(Some(codegen::ParallelScan { splits, leader_end }))
+        Ok(Some(optimizer::physical_planner::ParallelScan { splits, leader_end }))
     }
 
     fn seqscan_enabled(&self) -> bool {
@@ -1607,7 +1642,7 @@ fn partition_choices(filters: &[query::Predicate]) -> Vec<catalog::partition::Jo
     filters.iter().filter_map(|test| match test {
         query::Predicate::NullTest { operand, negated: false, row_width: None } => Some(JoinRestriction::Values(operand, vec![Datum::Null])),
         query::Predicate::Membership { subject, values, operator, negated: false, .. }
-            if codegen::key_comparison(*operator) == Some(sql_types::postgres::Comparison::Eq)
+            if optimizer::access::key_comparison(*operator) == Some(sql_types::postgres::Comparison::Eq)
                 && test.is_immutable() => {
             let ty = subject.sql_type()?;
             let subject = match subject {
@@ -1625,7 +1660,7 @@ fn partition_choices(filters: &[query::Predicate]) -> Vec<catalog::partition::Jo
             }).collect::<Option<Vec<_>>>()?;
             Some(JoinRestriction::Values(subject, values))
         }
-        _ => codegen::integer_intervals(test).map(|(col,ranges)| JoinRestriction::Intervals(col, ranges)),
+        _ => optimizer::physical_planner::integer_intervals(test).map(|(col,ranges)| JoinRestriction::Intervals(col, ranges)),
     }).collect()
 }
 
@@ -1637,7 +1672,7 @@ fn partition_equalities<'a>(
         let query::Predicate::Compare {
             operator, left, right, ..
         } = predicate else { continue; };
-        if codegen::key_comparison(*operator) != Some(sql_types::postgres::Comparison::Eq) { continue; }
+        if optimizer::access::key_comparison(*operator) != Some(sql_types::postgres::Comparison::Eq) { continue; }
         let (key, constant) = if left.depends_on_row() { (left, right) } else { (right, left) };
         let text = key.sql_type().is_some_and(|t| t.oid() == Oid::TEXT)
             && constant.sql_type().is_some_and(|t| matches!(t.oid(), Oid::TEXT | Oid::VARCHAR));

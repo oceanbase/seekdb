@@ -56,6 +56,13 @@ impl<'a> Reader<'a> {
         self.lookup(Class::NAME_INDEX, &qualified(name, namespace))
     }
 
+    /// LOCK and ALTER must visit siblings in the same order.
+    pub(crate) fn children_in_lock_order(self, parent: Oid) -> Result<Vec<Inheritance>> {
+        let mut links = self.children::<Inheritance>(Oid(2187), parent)?;
+        links.sort_unstable_by_key(|link| link.inhrelid);
+        Ok(links)
+    }
+
     /// A tuple descriptor uses positive attnums only, including dropped
     /// slots. The high bit of the packed int2 distinguishes system columns.
     pub(crate) fn attributes(self, rel: Oid) -> Result<Vec<Attribute>> {
@@ -68,11 +75,7 @@ impl<'a> Reader<'a> {
 
     fn attribute_range(self, rel: Oid, end: i64) -> Result<Vec<Attribute>> {
         let base = i64::from(rel) << 16;
-        self.records(Attribute::DEF.tablet(self.db)).range(
-            &key(base),
-            Some(&key(base + end)),
-            |k, v| Attribute::decode(primary(k)?, v),
-        )
+        self.primary_range(&key(base), Some(&key(base + end)))
     }
 
     pub(crate) fn attribute_default(self, relation: Oid, number: i64) -> Result<DefaultExpr> {

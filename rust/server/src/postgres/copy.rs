@@ -23,6 +23,9 @@ use std::fs::File;
 use std::io::{BufReader, BufWriter, Read, Seek, Write};
 use std::path::{Component, Path, PathBuf};
 
+#[cfg(windows)]
+mod windows;
+
 pub(super) struct Input {
     request: CopyRequest,
     spool: BufWriter<File>,
@@ -33,7 +36,6 @@ pub(super) struct Input {
 // Walk the opt-in import directory by descriptor. A concurrent rename or
 // symlink replacement must never redirect an open outside that directory.
 fn import_file(path: &str) -> PgWireResult<File> {
-    use rustix::fs::{openat, Mode, OFlags};
     let denied = || {
         errors::error(
             SqlState::INSUFFICIENT_PRIVILEGE,
@@ -45,16 +47,26 @@ fn import_file(path: &str) -> PgWireResult<File> {
         .filter(|root| root.is_absolute())
         .ok_or_else(denied)?;
     let relative = Path::new(path).strip_prefix(&root).map_err(|_| denied())?;
-    let mut file = File::open(root).map_err(|_| denied())?;
-    let flags = OFlags::RDONLY | OFlags::CLOEXEC | OFlags::NOFOLLOW | OFlags::NONBLOCK;
-    for component in relative.components() {
-        let Component::Normal(name) = component else {
-            return Err(denied());
-        };
-        file = File::from(openat(&file, name, flags, Mode::empty()).map_err(|_| denied())?);
+    if !relative.components().all(|c| matches!(c, Component::Normal(_))) {
+        return Err(denied());
     }
+    let file = open_import(&root, relative).map_err(|_| denied())?;
     if !file.metadata()?.is_file() {
         return Err(denied());
+    }
+    Ok(file)
+}
+
+#[cfg(windows)]
+use windows::open_import;
+
+#[cfg(unix)]
+fn open_import(root: &Path, relative: &Path) -> io::Result<File> {
+    use rustix::fs::{openat, Mode, OFlags};
+    let mut file = File::open(root)?;
+    let flags = OFlags::RDONLY | OFlags::CLOEXEC | OFlags::NOFOLLOW | OFlags::NONBLOCK;
+    for name in relative {
+        file = File::from(openat(&file, name, flags, Mode::empty())?);
     }
     Ok(file)
 }
@@ -136,6 +148,7 @@ impl QueryHandler {
                 return Err(error);
             }
         };
+        let format = i8::from(request.binary());
         let Some(columns) = request.input_columns() else {
             let mut spool = Export(BufWriter::new(file));
             let export = session.copy_to(request, &mut spool).map_err(errors::query_error)?;
@@ -146,7 +159,7 @@ impl QueryHandler {
                 output.notice(notice).map_err(errors::query_error)?;
             }
             let columns = i16::try_from(export.columns).map_err(|_| unexpected())?;
-            output.send(&CopyOutResponse::new(0, columns, vec![0; export.columns]))
+            output.send(&CopyOutResponse::new(format, columns, vec![i16::from(format); export.columns]))
                 .map_err(errors::query_error)?;
             let mut buffer = vec![0; 64 * 1024];
             loop {
@@ -172,7 +185,7 @@ impl QueryHandler {
             remainder: None,
         });
         Ok(Response::CopyIn(CopyResponse::new(
-            0,
+            format,
             columns,
             stream::empty(),
         )))

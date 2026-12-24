@@ -37,7 +37,6 @@ pub(crate) const MAX_EXPRESSION_DEPTH: usize = 64;
 pub(crate) enum OperandInput<'sql> {
     Column(&'sql [Node]),
     WholeRow(&'sql [Node]),
-    InsertedColumn(&'sql [Node]),
     Constant(Expr),
     NumericOverflow(usize),
     BitString(&'sql [u8], bool, usize),
@@ -189,13 +188,6 @@ impl<'sql> OperandInput<'sql> {
                 with_zone,
                 precision: sql_types::FractionalSecondsPrecision::new(precision)?,
             });
-        }
-        if context.allow_inserted_values {
-            if let Some(column) = node.inserted_value_column() {
-                return ordinary_column_path(column, false)
-                    .or_else(|| context.unicode_column_names.then(|| crate::unicode_column_path(column, false)).flatten())
-                    .map(Self::InsertedColumn);
-            }
         }
         // The character set after USING is an identifier.
         if let Some((value, charset)) = node.convert_charset() {
@@ -433,7 +425,7 @@ impl<'sql> OperandInput<'sql> {
 
     pub(crate) fn references_column(&self) -> bool {
         match self {
-            Self::ParameterCandidate { .. } | Self::WholeRow(_) | Self::Column(_) | Self::InsertedColumn(_) | Self::MatchAgainst(..)
+            Self::ParameterCandidate { .. } | Self::WholeRow(_) | Self::Column(_) | Self::MatchAgainst(..)
             | Self::ElasticMatch { .. } | Self::MatchScore => true,
             Self::BinaryOperator { operands, .. } => operands.iter().any(Self::references_column),
             Self::ArrayComparison(_, _, _, operands) | Self::Array(_, _, operands) | Self::Subscript(_, _, operands) | Self::MinMax(_, operands)
@@ -462,7 +454,7 @@ impl<'sql> OperandInput<'sql> {
         scope: &Namespace<'_, 'sql>,
         context: BindingContext<'_>,
         location: ColumnScope,
-        parameters: &impl crate::BindingCatalog,
+        parameters: &dyn crate::BindingCatalog,
         target: &sql_types::SqlType,
     ) -> error::Result<Option<Expr>> {
         let Self::Array(query::Function::ArrayConstructor, _, items) = self else {
@@ -503,15 +495,9 @@ impl<'sql> OperandInput<'sql> {
         scope: &Namespace<'_, 'sql>,
         context: BindingContext<'_>,
         location: ColumnScope,
-        parameters: &impl crate::BindingCatalog,
+        parameters: &dyn crate::BindingCatalog,
     ) -> error::Result<Option<Expr>> {
         let value = match self {
-            Self::InsertedColumn(path) => {
-                let Some(duplicate) = scope.duplicate_key else {
-                    return Ok(None);
-                };
-                return duplicate.bind_column(path, scope, context, true, parameters);
-            }
             Self::WholeRow(path) => {
                 let Some(catalog) = parameters.builtins() else {return Ok(None)};
                 let mut current = scope;
@@ -539,9 +525,6 @@ impl<'sql> OperandInput<'sql> {
                 };
             }
             Self::Column(path) => {
-                if let Some(duplicate) = scope.duplicate_key {
-                    return duplicate.bind_column(path, scope, context, false, parameters);
-                }
                 let column = if context.unicode_column_names || location == ColumnScope::Order {
                     bind_catalog_column(path, scope, context, location, parameters)
                 } else {
@@ -549,6 +532,19 @@ impl<'sql> OperandInput<'sql> {
                 };
                 match column {
                     Ok(column) => Expr::Column(column),
+                    Err(error @ LookupError::MissingField(..)) => {
+                        if let (true, [range, field], Some(catalog)) = (context.catalog_types, *path, parameters.builtins()) {
+                            let name = std::str::from_utf8(field.as_text())?;
+                            if catalog.procedure_name_exists(name)? {
+                                if let Some(row) = crate::namespace::whole_row_at(scope, range, catalog, 0)? {
+                                    if let Some(call) = field_routine(catalog, name, row, field.span().start)? {
+                                        return Ok(Some(call));
+                                    }
+                                }
+                            }
+                        }
+                        return Err(error.into());
+                    }
                     Err(error @ LookupError::UnknownColumn(..)) => {
                         if let (true, [name], Some(catalog)) = (context.catalog_types, *path, parameters.builtins()) {
                             if let Some(row) = crate::namespace::using_row(scope, name, 0, context)? {
@@ -726,13 +722,8 @@ impl<'sql> OperandInput<'sql> {
                     let catalog = parameters.builtins().ok_or_else(sql_error::unsupported)?;
                     // SQL field notation also admits unary routines and type
                     // conversions. Preserve the field diagnostic on a miss.
-                    match crate::overload::function(catalog, name, vec![value]) {
-                        Ok(call) => return Ok(Some(call)),
-                        Err(error) => match error.downcast::<sql_error::Diagnostic>() {
-                            Ok(report) if report.state == sql_error::SqlState::UNDEFINED_FUNCTION => {}
-                            Ok(report) => return Err(report.at_offset(*offset).into()),
-                            Err(error) => return Err(error),
-                        },
+                    if let Some(call) = field_routine(catalog, name, value, *offset)? {
+                        return Ok(Some(call));
                     }
                     let label = catalog.type_label(ty.oid())?;
                     return Err(sql_error::Diagnostic::error(sql_error::SqlState::WRONG_OBJECT_TYPE,
@@ -758,11 +749,13 @@ impl<'sql> OperandInput<'sql> {
                 } else {
                     parameters.builtins().ok_or_else(sql_error::unsupported)?.composite_fields(ty.base_type().oid())?
                 };
-                let (slot, (_, result)) = fields
-                    .into_iter()
-                    .enumerate()
-                    .find(|(_, (n, _))| n == name)
-                    .ok_or_else(missing)?;
+                let Some((slot, (_, result))) = fields.into_iter().enumerate().find(|(_, (n, _))| n == name) else {
+                    let catalog = parameters.builtins().ok_or_else(sql_error::unsupported)?;
+                    if let Some(call) = field_routine(catalog, name, value, *offset)? {
+                        return Ok(Some(call));
+                    }
+                    return Err(missing().into());
+                };
                 return crate::overload::call(query::Function::Field(slot), vec![value], result)
                     .map(Some);
             }
@@ -1007,7 +1000,7 @@ impl<'sql> OperandInput<'sql> {
         scope: &Namespace<'_, 'sql>,
         context: BindingContext<'_>,
         location: ColumnScope,
-        parameters: &impl crate::BindingCatalog,
+        parameters: &dyn crate::BindingCatalog,
     ) -> error::Result<Option<Expr>> {
         if let Self::Subquery(query) = self {
             bind_subquery(query, scope, context, location, parameters, crate::QueryUse::Scalar, None)
@@ -1053,7 +1046,7 @@ fn bind_match_column<'sql>(
     scope: &Namespace<'_, 'sql>,
     context: BindingContext<'_>,
     location: ColumnScope,
-    parameters: &impl crate::BindingCatalog,
+    parameters: &dyn crate::BindingCatalog,
 ) -> error::Result<Option<crate::ColumnRef>> {
     let Some(path) = ordinary_column_path(node, false) else { return Ok(None) };
     match OperandInput::Column(path).bind(scope, context, location, parameters)? {
@@ -1218,5 +1211,20 @@ fn numeric_literal(kind: LiteralKind, integer: u64, text: &[u8]) -> Option<Expr>
             precision: length,
         }),
         _ => None,
+    }
+}
+
+// A field lookup takes precedence over a unary routine. Preserve the
+// original column diagnostic when neither interpretation binds.
+fn field_routine(
+    catalog: &dyn crate::catalog::Builtins, name: &str, row: Expr, offset: usize,
+) -> error::Result<Option<Expr>> {
+    match crate::overload::function(catalog, name, vec![row]) {
+        Ok(call) => Ok(Some(call)),
+        Err(error) => match error.downcast::<sql_error::Diagnostic>() {
+            Ok(report) if report.state == sql_error::SqlState::UNDEFINED_FUNCTION => Ok(None),
+            Ok(report) => Err(report.at_offset(offset).into()),
+            Err(error) => Err(error),
+        },
     }
 }

@@ -25,7 +25,7 @@ impl<'sql> CallInput<'sql> {
         scope: &Namespace<'_, 'sql>,
         context: BindingContext<'_>,
         location: ColumnScope,
-        catalog: &impl BindingCatalog,
+        catalog: &dyn BindingCatalog,
         mut direct: Vec<Expr>,
         pos: usize,
         duplicate: bool,

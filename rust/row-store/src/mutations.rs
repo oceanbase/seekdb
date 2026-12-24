@@ -246,16 +246,16 @@ impl<W: storage_row::StatementWrite> RowWriter<'_, W> {
     }
 
     pub fn insert_returning_key(
-        &self, table: &LeafStorage, row: &[ScalarValue], place: Option<&dyn Fn(u64, usize) -> error::Result<u64>>,
+        &self, table: &LeafStorage, row: &[ScalarValue], temporary_id: Option<&dyn Fn(u64) -> error::Result<u64>>,
     ) -> Result<storage_row::RowKey, Error> {
-        self.insert_row(table, row, false, None, place, &[])
+        self.insert_row(table, row, false, None, temporary_id, &[])
     }
 
     pub fn insert_with_arbiters(
-        &self, table: &LeafStorage, row: &[ScalarValue], place: Option<&dyn Fn(u64, usize) -> error::Result<u64>>,
+        &self, table: &LeafStorage, row: &[ScalarValue], temporary_id: Option<&dyn Fn(u64) -> error::Result<u64>>,
         arbiters: &[TabletId],
     ) -> Result<storage_row::RowKey, Error> {
-        self.insert_row(table, row, false, None, place, arbiters)
+        self.insert_row(table, row, false, None, temporary_id, arbiters)
     }
 
     pub fn insert_rewritten(&self, table: &LeafStorage, row: &[ScalarValue]) -> Result<(), Error> {
@@ -270,40 +270,32 @@ impl<W: storage_row::StatementWrite> RowWriter<'_, W> {
 
     fn insert_row(
         &self, table: &LeafStorage, row: &[ScalarValue], rewrite: bool, notice: Option<&dyn Fn(String)>,
-        place: Option<&dyn Fn(u64, usize) -> error::Result<u64>>,
+        temporary_id: Option<&dyn Fn(u64) -> error::Result<u64>>,
         arbiters: &[TabletId],
     ) -> Result<storage_row::RowKey, Error> {
-        let input = row;
-        let mut physical =
+        let physical =
             if table.codec.columns().first().is_some_and(|c| {
                 c.id == 1 && c.visibility == catalog_types::ColumnVisibility::Hidden
             }) {
-                let id = if place.is_some() {
-                    self.writes.reserve_temporary_row_id(table.base.tablet)
+                let id = if let Some(allocate) = temporary_id {
+                    self.writes.reserve_temporary_row_id(table.base.tablet).and_then(allocate)
                 } else {
                     self.next_hidden_id(table.base.tablet)
                 }.map_err(Error::Engine)?;
                 let mut values = row.to_vec();
                 *values.first_mut().ok_or(Error::InvalidRow)? =
                     ScalarValue::bigint(id.try_into().map_err(|_| Error::InvalidRow)?);
-                Some((id, values))
+                Some(values)
             } else {
                 None
             };
-        let row = physical.as_ref().map_or(row, |(_, values)| values.as_slice());
+        let row = physical.as_deref().unwrap_or(row);
         let writer = self.writes.writer_xid();
         let value = if rewrite {
             table.codec.encode_rewrite(row, writer)?
         } else {
             table.codec.encode(row, None, writer)?
         };
-        // The primary key is separate from the encoded image. A page-aware
-        // allocator can therefore use the final tuple size before indexing it.
-        if let (Some((id, values)), Some(place)) = (&mut physical, place) {
-            let id = place(*id, table.codec.heap_tuple_bytes(&crate::key(*id as i64), &value)?).map_err(Error::Engine)?;
-            values[0] = ScalarValue::bigint(id.try_into().map_err(|_| Error::InvalidRow)?);
-        }
-        let row = physical.as_ref().map_or(input, |(_, values)| values.as_slice());
         let key = row_key(&table.codec, row)?;
         self.write_row(
             table.base,

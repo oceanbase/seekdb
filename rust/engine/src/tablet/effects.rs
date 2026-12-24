@@ -63,10 +63,7 @@ impl TabletStore {
         effect: StorageEffect<&[u8]>,
         install: impl FnOnce(&transaction::EffectCommit) -> Result<(), Error>,
     ) -> Result<(), Error> {
-        let tx = match deadline {
-            Some(deadline) => engine.begin_for_client_until(Isolation::ReadCommitted, false, deadline, 0, false),
-            None => engine.begin(Isolation::ReadCommitted, false),
-        }
+        let tx = engine.begin_for_client(Isolation::ReadCommitted, false, deadline, 0, false)
             .map_err(Error::transaction)?;
         if let Err(error) = engine.stage_storage_effect(&tx, effect) {
             let _ = engine.abort(&tx);

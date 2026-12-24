@@ -36,7 +36,7 @@ ALTER TABLE public.events ADD COLUMN indexed BIGINT DEFAULT 12;
 CREATE INDEX by_indexed ON public.events(indexed);
 ALTER TABLE public.events DROP COLUMN indexed;
 --error 42704
-DROP INDEX by_indexed ON public.events;
+DROP INDEX public.by_indexed;
 ALTER TABLE public.events DROP COLUMN payload;
 SELECT * FROM public.events ORDER BY id;
 --error 42703

@@ -14,247 +14,19 @@
 
 use crate::namespace::LookupError;
 use crate::subscript::Subscript;
-use std::cell::RefCell;
 
-use parser::{InsertSource, Node, NodeKind};
+use parser::{Node, NodeKind};
 
-use crate::{namespace::QueryScope, update::AssignmentInput};
 use crate::{
-    AssignmentValue, BindingCatalog, BoundAssignment, RangeTableEntry, Column, Var,
-    ColumnScope, ColumnVisibility, Expr, Namespace, OperandInput, BindingContext, RelationIndex,
-    RelationLookup, ScopedTable, ColumnRef, bind_catalog_write_target, bind_write_target,
-    ordinary_identifier, qualified_name, source_names, table_name_matches, unicode_identifier,
+    AssignmentValue, BindingCatalog, BindingContext, Column, ColumnScope, ColumnVisibility, Namespace,
+    OperandInput, RangeTableEntry, ScopedTable, bind_write_target, ordinary_identifier, unicode_identifier,
 };
 
 pub struct BoundInsert<'sql> {
     pub relation: RangeTableEntry<'sql>,
     pub explicit_columns: bool,
     pub columns: Vec<WriteColumn>,
-    pub source: Option<BoundInsertSource>,
-    pub duplicate_update: Option<InsertAssignments>,
-}
-
-pub enum BoundInsertSource {
-    Rows(InsertRows),
-    Assignments(InsertAssignments),
-}
-
-pub struct InsertAssignments {
-    pub assignments: Vec<BoundAssignment>,
-    pub error: Option<error::Error>,
-}
-
-pub(crate) struct DuplicateKeyScope<'a, 'sql> {
-    alias: Option<ValuesAlias<'a>>,
-    select: Option<&'a SelectScope<'a, 'sql>>,
-}
-
-struct SelectScope<'a, 'sql> {
-    namespace: &'a Namespace<'a, 'sql>,
-    columns: RefCell<Vec<Var>>,
-}
-
-pub(crate) struct InsertSelect<'sql> {
-    pub syntax: &'sql Node,
-    pub target: Option<RelationLookup>,
-    pub update: Option<InsertSelectUpdate>,
-}
-
-pub(crate) struct InsertSelectUpdate {
-    pub assignments: InsertAssignments,
-    pub columns: Vec<Var>,
-}
-
-struct ValuesAlias<'a> {
-    name: &'a [u8],
-    aliases: &'a [Node],
-    target_columns: &'a [&'a Column],
-}
-
-const VALUES_ALIAS_RELATION: RelationIndex = RelationIndex(1);
-
-impl DuplicateKeyScope<'_, '_> {
-    pub(crate) fn bind_column(
-        &self,
-        path: &[Node],
-        scope: &Namespace<'_, '_>,
-        context: BindingContext<'_>,
-        inserted_value: bool,
-        catalog: &impl BindingCatalog,
-    ) -> error::Result<Option<Expr>> {
-        let value = match self.bind_target_column(path, scope, context, inserted_value, catalog) {
-            Ok(value) => value,
-            Err(LookupError::UnknownColumn(..)) if self.select.is_some() =>
-                return self.bind_select_column(path, context, inserted_value, catalog, |_| true),
-            Err(error) => return Err(error.into()),
-        };
-        Ok(if inserted_value {
-            match value {
-                ColumnRef::Column(column) => Some(Expr::InsertedValue(column)),
-                ColumnRef::Coalesced { .. } => None,
-            }
-        } else {
-            Some(Expr::Column(value))
-        })
-    }
-
-    pub(crate) fn bind_select_column(
-        &self,
-        path: &[Node],
-        context: BindingContext<'_>,
-        inserted_value: bool,
-        catalog: &impl BindingCatalog,
-        accepts: impl FnOnce(&Var) -> bool,
-    ) -> error::Result<Option<Expr>> {
-        let Some(select) = self.select else { return Ok(None) };
-        let ColumnRef::Column(column) = crate::namespace::bind_catalog_column(
-            path, select.namespace, context, ColumnScope::FieldList, catalog,
-        )? else {
-            return Ok(None);
-        };
-        if !accepts(&column) {
-            return Ok(None);
-        }
-        let mut columns = select.columns.borrow_mut();
-        let index = columns
-            .iter()
-            .position(|prior| *prior == column)
-            .unwrap_or_else(|| {
-                let index = columns.len();
-                columns.push(column);
-                index
-            });
-        let source = &columns[index];
-        Ok(Some(Expr::InsertSelectColumn {
-            index,
-            nullable: inserted_value || source.column_type.nullable,
-            display_width: catalog_types::ColumnWidth::Default,
-            return_type: (!inserted_value).then(|| source.column_type.sql_type.clone()),
-            inserted_value,
-        }))
-    }
-
-    pub(crate) fn bind_target_column(
-        &self,
-        path: &[Node],
-        scope: &Namespace<'_, '_>,
-        context: BindingContext<'_>,
-        inserted_value: bool,
-        catalog: &impl BindingCatalog,
-    ) -> Result<ColumnRef, LookupError> {
-        let target_scope =
-            || crate::namespace::bind_catalog_column(path, scope, context, ColumnScope::FieldList, catalog);
-        let Some(alias) = &self.alias else {
-            return target_scope();
-        };
-        let [qualifier @ .., name] = path else {
-            unreachable!("nonempty column path")
-        };
-        let name = name.as_text();
-        let missing = || {
-            LookupError::UnknownColumn(
-                qualified_name(
-                    path,
-                    if context.lowercase_table_names {
-                        qualifier.len()
-                    } else {
-                        0
-                    },
-                    context,
-                ),
-                ColumnScope::FieldList,
-                Some(path[0].span().start),
-            )
-        };
-        let alias_column = || {
-            alias
-                .target_columns
-                .iter()
-                .enumerate()
-                .find_map(|(index, column)| {
-                    let output_name = alias
-                        .aliases
-                        .get(index)
-                        .map_or(column.name.as_slice(), Node::as_text);
-                    catalog.identifier_names_equal(output_name, name)
-                        .then_some(ColumnRef::Column(Var {
-                            relation: VALUES_ALIAS_RELATION,
-                            identity: crate::ColumnIdentity::Output(crate::OutputOrdinal(index)),
-                            column_type: column.column_type.clone(),
-                            width: catalog_types::ColumnWidth::Default,
-                            generated: false,
-                        }))
-                })
-        };
-        if matches!(qualifier, [table] if table_name_matches(table.as_text(), alias.name, context)) {
-            return if inserted_value {
-                Err(missing())
-            } else {
-                alias_column().ok_or_else(missing)
-            };
-        }
-        if !qualifier.is_empty() {
-            return target_scope();
-        }
-
-        let written = alias
-            .target_columns
-            .iter()
-            .any(|column| catalog.identifier_names_equal(&column.name, name));
-        if inserted_value {
-            return if written {
-                target_scope()
-            } else {
-                Err(missing())
-            };
-        }
-        let source_column = alias_column();
-        if written && source_column.is_some() {
-            return Err(LookupError::AmbiguousColumn(
-                name.to_vec(),
-                ColumnScope::FieldList,
-                Some(path[0].span().start),
-            ));
-        }
-        match target_scope() {
-            Err(error @ LookupError::UnknownColumn(..)) => source_column.ok_or(error),
-            result => result,
-        }
-    }
-}
-
-impl<'sql> InsertSelect<'sql> {
-    pub fn bind(
-        &mut self,
-        namespace: &Namespace<'_, 'sql>,
-        frame: QueryScope<'_, 'sql>,
-        context: BindingContext<'_>,
-        catalog: &impl BindingCatalog,
-    ) -> Option<()> {
-        let input = self.syntax.insert_duplicate_assignments()?;
-        let context = BindingContext { unicode_column_names: true, ..context };
-        let (target, _) = self.syntax.simple_insert_target()?;
-        let target = bind_catalog_write_target(
-            source_names(target, context)?, Ok(self.target.take()?),
-            frame.original_sql, frame.view, context, crate::view::WriteTargetMode::AssignColumns, catalog,
-        ).ok()??;
-        let select = SelectScope { namespace, columns: RefCell::new(Vec::new()) };
-        let duplicate = DuplicateKeyScope { alias: None, select: Some(&select) };
-        let mut scope = Namespace::from_tables(std::slice::from_ref(&target));
-        scope.duplicate_key = Some(&duplicate);
-        let assignments = bind_assignments(
-            input,
-            &scope,
-            BindingContext { allow_inserted_values: true, ..context },
-            catalog,
-            true,
-        )?;
-        self.update = Some(InsertSelectUpdate {
-            assignments,
-            columns: select.columns.into_inner(),
-        });
-        Some(())
-    }
+    pub source: Option<InsertRows>,
 }
 
 pub struct WriteColumn {
@@ -278,12 +50,12 @@ pub enum InsertRow {
     },
 }
 
-pub(crate) fn bind_insert<'sql, C: BindingCatalog>(
+pub(crate) fn bind_insert<'sql>(
     syntax: &'sql Node,
     original_sql: &'sql [u8],
     context: BindingContext<'sql>,
     resolved: Option<&catalog_types::Table>,
-    catalog: &C,
+    catalog: &dyn BindingCatalog,
 ) -> error::Result<Option<BoundInsert<'sql>>> {
     let Some((target, columns)) = syntax.simple_insert_target() else {
         return Ok(None);
@@ -308,20 +80,6 @@ pub(crate) fn bind_insert<'sql, C: BindingCatalog>(
     )? else {
         return Ok(None);
     };
-
-    if let Some(input) = syntax.insert_set_assignments() {
-        let scope = Namespace::from_tables(std::slice::from_ref(&table));
-        let source = bind_assignments(input, &scope, context, catalog, false)
-            .map(BoundInsertSource::Assignments);
-        let duplicate_update = bind_duplicate_update(syntax, &table, &[], context, catalog);
-        return Ok(Some(BoundInsert {
-            relation: table.relation,
-            explicit_columns: false,
-            columns: Vec::new(),
-            source,
-            duplicate_update,
-        }));
-    }
 
     let explicit = !explicit_columns.is_empty();
     let mut columns = if explicit {
@@ -371,9 +129,7 @@ pub(crate) fn bind_insert<'sql, C: BindingCatalog>(
     }
     let source = syntax
         .insert_value_rows()
-        .and_then(|rows| bind_rows(rows, &table, &columns, &explicit_columns, context, catalog))
-        .map(BoundInsertSource::Rows);
-    let duplicate_update = bind_duplicate_update(syntax, &table, &columns, context, catalog);
+        .and_then(|rows| bind_rows(rows, &table, &columns, &explicit_columns, context, catalog));
     let columns = columns
         .into_iter()
         .map(|column| WriteColumn {
@@ -386,87 +142,7 @@ pub(crate) fn bind_insert<'sql, C: BindingCatalog>(
         explicit_columns: explicit,
         columns,
         source,
-        duplicate_update,
     }))
-}
-
-fn bind_duplicate_update<'sql, C: BindingCatalog>(
-    syntax: &'sql Node,
-    table: &ScopedTable<'sql>,
-    columns: &[&Column],
-    context: BindingContext<'_>,
-    catalog: &C,
-) -> Option<InsertAssignments> {
-    let input = syntax.insert_duplicate_assignments()?;
-    let source = syntax.insert_source_kind();
-    let alias = if source == InsertSource::AliasedRows {
-        let derived = syntax.insert_values_alias()?;
-        let name = derived.alias?.as_text();
-        if !ordinary_identifier(name)
-            || (!derived.columns.is_empty() && derived.columns.len() != columns.len())
-            || !derived
-                .columns
-                .iter()
-                .all(|column| ordinary_identifier(column.as_text()) || unicode_identifier(column.as_text()))
-        {
-            return None;
-        }
-        Some(ValuesAlias {
-            name,
-            aliases: derived.columns,
-            target_columns: columns,
-        })
-    } else {
-        None
-    };
-    let duplicate = DuplicateKeyScope { alias, select: None };
-    let mut scope = Namespace::from_tables(std::slice::from_ref(table));
-    scope.duplicate_key = Some(&duplicate);
-    bind_assignments(
-        input,
-        &scope,
-        BindingContext {
-            allow_inserted_values: true,
-            ..context
-        },
-        catalog,
-        source == InsertSource::Query,
-    )
-}
-
-fn bind_assignments<'sql, C: BindingCatalog>(
-    input: impl ExactSizeIterator<Item = (&'sql Node, &'sql Node)>,
-    scope: &Namespace<'_, 'sql>,
-    context: BindingContext<'_>,
-    catalog: &C,
-    unresolved_source_columns: bool,
-) -> Option<InsertAssignments> {
-    let mut assignments = Vec::with_capacity(input.len());
-    for (target, value) in input {
-        let input = AssignmentInput::read(target, value, context)?;
-        if input
-            .value
-            .as_ref()
-            .is_some_and(|value| !is_insert_scalar(value, false))
-        {
-            return None;
-        }
-        match input.bind(scope, context, catalog) {
-            Ok(Some(assignment)) => assignments.push(assignment),
-            Ok(None) => return None,
-            Err(error) if unresolved_source_columns && LookupError::missing(&error).is_some() => return None,
-            Err(error) => {
-                return Some(InsertAssignments {
-                    assignments,
-                    error: Some(error),
-                });
-            }
-        }
-    }
-    Some(InsertAssignments {
-        assignments,
-        error: None,
-    })
 }
 
 // A domain over an array is a scalar at the next array level.
@@ -494,13 +170,13 @@ fn validate_nested_array(
     Ok(())
 }
 
-fn bind_rows<'sql, C: BindingCatalog>(
+fn bind_rows<'sql>(
     input: impl ExactSizeIterator<Item = &'sql [Node]>,
     table: &ScopedTable<'sql>,
     columns: &[&Column],
     targets: &[(&Node, Option<Subscript<'sql>>)],
     context: BindingContext<'_>,
-    catalog: &C,
+    catalog: &dyn BindingCatalog,
 ) -> Option<InsertRows> {
     let target = match &table.relation {
         RangeTableEntry::Table(table) | RangeTableEntry::View { table, .. } => table,
@@ -654,7 +330,7 @@ fn bind_rows<'sql, C: BindingCatalog>(
     Some(InsertRows { column_order, rows })
 }
 
-fn inaccessible_column(error: error::Error, table: &ScopedTable<'_>, catalog: &impl BindingCatalog) -> error::Error {
+fn inaccessible_column(error: error::Error, table: &ScopedTable<'_>, catalog: &dyn BindingCatalog) -> error::Error {
     let Some(LookupError::UnknownColumn(name, _, position)) = error.downcast_ref::<LookupError>() else {
         return error;
     };
@@ -679,8 +355,7 @@ fn is_insert_scalar(operand: &OperandInput<'_>, allow_predicate: bool) -> bool {
         | OperandInput::Temporal(..) | OperandInput::StatementTimestamp { .. }
         | OperandInput::Parameter(_)
         | OperandInput::ParameterCandidate { .. }
-        | OperandInput::Column(_)
-        | OperandInput::InsertedColumn(_) => true,
+        | OperandInput::Column(_) => true,
         OperandInput::BinaryOperator { operands, .. } => operands
             .iter()
             .all(|operand| is_insert_scalar(operand, allow_predicate)),

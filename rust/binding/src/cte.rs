@@ -22,9 +22,8 @@ use parser::{
 
 use crate::{
     BindingCatalog, Query, SetOperation, Column, Expr, TargetEntry,
-    OutputTarget, BindingContext, QueryUse, SetInput, bind_query_block, bind_query_with_output,
+    BindingContext, QueryUse, SetInput, bind_query_block,
     namespace::{QueryScope, defer_host_group_checks},
-    output::bind_target,
     set::finish_set,
     sources::query_output_column,
     table_name_matches,
@@ -106,11 +105,11 @@ impl CteScope<'_, '_> {
     }
 }
 
-pub(crate) fn bind_common_tables<'sql, C: BindingCatalog>(
+pub(crate) fn bind_common_tables<'sql>(
     clause: WithClause<'sql>,
     frame: QueryScope<'_, 'sql>,
     context: BindingContext<'_>,
-    catalog: &C,
+    catalog: &dyn BindingCatalog,
 ) -> error::Result<Option<Vec<CommonTableExpr<'sql>>>> {
     let tables = ordered_ctes(clause)?;
     let mut definitions: Vec<CommonTableExpr<'sql>> = Vec::with_capacity(tables.len());
@@ -136,14 +135,6 @@ pub(crate) fn bind_common_tables<'sql, C: BindingCatalog>(
         let Some(syntax) = table.query.as_query() else {
             return Ok(None);
         };
-        let output = if context.allow_into && syntax.has_into() {
-            let Some(output) = bind_target(table.query, context) else {
-                return Ok(None);
-            };
-            output
-        } else {
-            None
-        };
         let query = if clause.is_recursive() && self_references(syntax, name, context) > 0 {
             let state = crate::ParseState::default();
             let frame = QueryScope {
@@ -152,9 +143,9 @@ pub(crate) fn bind_common_tables<'sql, C: BindingCatalog>(
                 state: &state,
                 ..frame
             };
-            bind_recursive_table(&table, &column_aliases, frame, context, catalog, output)?
+            bind_recursive_table(&table, &column_aliases, frame, context, catalog)?
         } else {
-            bind_query_with_output(
+            bind_query_block(
                 table.query,
                 frame.original_sql,
                 context,
@@ -165,8 +156,6 @@ pub(crate) fn bind_common_tables<'sql, C: BindingCatalog>(
                 ctes,
                 frame.view,
                 QueryUse::Select,
-                None,
-                output,
             ).map_err(|err| {
                 if !context.catalog_types || clause.is_recursive() { return err; }
                 // The inner scope still reports a provisional lookup error.
@@ -197,18 +186,6 @@ pub(crate) fn bind_common_tables<'sql, C: BindingCatalog>(
             return Ok(None);
         };
         defer_host_group_checks(&query, frame.deferred_child_checks);
-        if matches!(query.output_target, Some(OutputTarget::File(_))) {
-            // File destination validation can precede diagnostics in the outer query.
-            frame.deferred_child_checks.set(true);
-        }
-        if projects_into_variables(&query)
-            && query
-                .projection
-                .iter()
-                .any(|column| column.expression.operand_type().is_none())
-        {
-            return Ok(None);
-        }
         if context.catalog_types {
             check_alias_count(&table, query.projection.len())?;
         }
@@ -224,11 +201,6 @@ pub(crate) fn bind_common_tables<'sql, C: BindingCatalog>(
         });
     }
     Ok(Some(definitions))
-}
-
-fn projects_into_variables(query: &Query<'_>) -> bool {
-    matches!(query.output_target, Some(OutputTarget::Variables(_)))
-        && query.set.as_ref().is_none_or(|set| matches!(set.input, SetInput::Recursive(..)))
 }
 
 fn table_columns(
@@ -317,16 +289,15 @@ fn working_table_sources(
 mod recursion;
 pub use recursion::{recursive_terms, ordered_ctes, check_alias_count};
 
-fn bind_recursive_table<'sql, C: BindingCatalog>(
+fn bind_recursive_table<'sql>(
     table: &CommonTable<'sql>,
     aliases: &[&[u8]],
     frame: QueryScope<'_, 'sql>,
     context: BindingContext<'_>,
-    catalog: &C,
-    output: Option<OutputTarget<'sql>>,
+    catalog: &dyn BindingCatalog,
 ) -> error::Result<Option<Query<'sql>>> {
     let syntax = table.query.as_query().expect("CTE query");
-    if !syntax.has_only_binding_clauses(output.is_some()) || syntax.contains_with_clause() {
+    if !syntax.has_only_binding_clauses() || syntax.contains_with_clause() {
         return Ok(None);
     }
     let name = table.name.as_text();
@@ -440,9 +411,6 @@ fn bind_recursive_table<'sql, C: BindingCatalog>(
     if working_columns.len() != step.projection.len() {
         return Err(crate::diagnostic::query_width());
     }
-    if matches!(output, Some(OutputTarget::File(_))) {
-        frame.deferred_child_checks.set(true);
-    }
     let Some(tail) = TailInput::read(syntax.order(), syntax.limit(), context, TailScope::Select)
     else {
         return Ok(None);
@@ -534,10 +502,7 @@ fn bind_recursive_table<'sql, C: BindingCatalog>(
         frame,
         context,
         catalog,
-    ).map(|bound| bound.map(|mut bound| {
-        bound.output_target = output;
-        bound
-    }))
+    )
 }
 
 /// Resolve traversal keys against the user columns only, before appending

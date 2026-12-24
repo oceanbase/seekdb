@@ -98,7 +98,7 @@ impl<'sql> WindowSpecInput<'sql> {
         scope: &Namespace<'_, 'sql>,
         context: BindingContext<'_>,
         location: ColumnScope,
-        catalog: &impl BindingCatalog,
+        catalog: &dyn BindingCatalog,
     ) -> error::Result<Option<Expr>> {
         if !scope.query_windows || scope.set_output
             || !matches!(location, ColumnScope::FieldList | ColumnScope::Order)
@@ -179,7 +179,7 @@ impl<'sql> WindowSpecInput<'sql> {
         scope: &Namespace<'_, 'sql>,
         context: BindingContext<'_>,
         location: ColumnScope,
-        catalog: &impl BindingCatalog,
+        catalog: &dyn BindingCatalog,
     ) -> error::Result<Option<ResolvedWindowSpec>> {
         let mut result = WindowSpec::default();
         let mut inherited_frame = None;
@@ -316,7 +316,7 @@ impl<'sql> WindowSpecInput<'sql> {
                         use sql_types::postgres::routines::Coercion;
                         use sql_types::Oid;
                         let location = source.locations[index];
-                        if input.references_column() {
+                        if value.references_local_input() {
                             let label = match frame.unit {
                                 parser::FrameUnit::Rows => "ROWS",
                                 parser::FrameUnit::Groups => "GROUPS",
@@ -406,7 +406,7 @@ pub(crate) fn bind_named_windows<'sql>(
     definitions: &'sql [Node],
     scope: &Namespace<'_, 'sql>,
     context: BindingContext<'_>,
-    catalog: &impl BindingCatalog,
+    catalog: &dyn BindingCatalog,
 ) -> error::Result<Option<Vec<NamedWindow<'sql>>>> {
     let (order, error) = named_window_order(definitions, |left, right| {
         catalog.identifier_names_equal(left, right)

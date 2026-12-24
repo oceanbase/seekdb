@@ -18,7 +18,7 @@ use values::ScalarValue;
 use std::time::{Duration, Instant};
 
 use executor::{ExecContext, WriteBatch};
-use variables::{Key, Value as Setting};
+use variables::Key;
 
 use super::{compile_write, explain::Summary, Reply, Session};
 use crate::rows::{Access, Writer};
@@ -36,7 +36,7 @@ mod view;
 pub(super) use view::ViewRows;
 pub(crate) use view::JoinMetrics as ViewJoinMetrics;
 mod conflict;
-pub(super) mod partition_exists;
+use optimizer::physical_planner::join::partition_exists;
 pub(super) mod exists;
 pub(super) mod cte;
 pub(super) mod commands;
@@ -1111,7 +1111,8 @@ impl WritePlan {
                 projection.sql_type = Some(column.column_type.sql_type.clone());
             }
         }
-        analyzed.write_input = locator.map(|(columns, inherited)| WriteInput::Key { columns, inherited });
+        analyzed.write_input = locator.map(|(columns, inherited)| WriteInput::Key { columns, inherited })
+            .or_else(|| (key_width > 0).then_some(WriteInput::Projected));
         let output = &mut analyzed.query.projection;
         let projected = output.iter().map(|column| match &column.expression {
             query::Expr::Null => None,
@@ -1150,30 +1151,27 @@ impl WritePlan {
         }
         let action_filter = matches!(target.kind, crate::WriteKind::Insert)
             && target.views.is_empty() && merge::inline_values(&mut analyzed.query).is_some();
-        // Stable conjuncts independent of the joined row guard the whole
-        // source. A false or unknown result must not open its subplans.
-        let mut startup = Vec::new();
-        if key_width > 0 {
-            analyzed.query.filter.retain(|predicate| {
-                let expr = query::Expr::Predicate(Box::new(predicate.clone()));
-                if expr.depends_on_row() || expr.references_outer() || expr.uses_parameter()
-                    || expr.exceeds_volatility(sql_types::postgres::routines::Volatility::Stable) {
-                    return true;
-                }
-                let Ok(test) = codegen::row_expression(&expr, &[]) else { return true };
-                startup.push(test);
-                false
-            });
-        }
+        let startup = if key_width > 0 {
+            optimizer::query_optimizer::write_startup(&mut analyzed.query)
+        } else { Vec::new() };
         let partition_probe = if key_width > 0 && matches!(target.kind, crate::WriteKind::Delete)
             && target.views.is_empty() && input.settings.joins.nested_loop {
             partition_exists::Request::choose(&analyzed.query, analyzed.range_slots(0))
         } else { None };
         let describe = input.settings.explain_write;
-        let (mut source, mut origins) = super::explain::Origins::nested(resolver, analyzed, describe.is_some())?;
+        let (mut planned, mut origins) = super::explain::Origins::optimize_nested(resolver, analyzed, describe.is_some())?;
         if let Some(probe) = partition_probe {
-            probe.apply(access, source.root_mut(), origins.as_deref_mut())?;
+            probe.apply(&mut planned.optimized, |table| !table.is_virtual(), |target, column| -> error::Result<_> {
+                let scans = access.null_scans(&target, column)?;
+                if !scans.is_empty() {
+                    if let Some(observer) = origins.as_deref_mut() {
+                        observer.write_partitions(target, &scans)?;
+                    }
+                }
+                Ok(scans)
+            })?;
         }
+        let source = planned.generate()?;
         if let (Some(options), Some(origins)) = (describe, origins) {
             let terms = target.terms.as_mut().ok_or_else(sql_error::invalid_row)?;
             terms.source = Some(Box::new(super::WriteSourcePlan::new(origins, options, access, &startup, action_filter)?));
@@ -1473,7 +1471,7 @@ impl Session {
         prepared: Option<(&super::PreparedMetadata, &[ScalarValue])>,
         emit: &mut impl FnMut(&[crate::SelectColumn], Vec<Vec<ScalarValue>>, super::ObjectNames<'_>) -> error::Result<()>,
     ) -> error::Result<(Reply, usize)> {
-        let implicit = self.autocommit() && self.active.is_none();
+        let implicit = self.active.is_none();
         let (result, labels, notices) = self.with_statement(implicit, |session, access, writer, control, pending| {
             let (result, notices) = session.execute_write(access, writer, control, pending, write, super::execution_parameters(prepared))?;
             if let Some((metadata, _)) = prepared {
@@ -1482,9 +1480,9 @@ impl Session {
             let labels = returning_labels(access, result.returned.as_ref())?;
             Ok((result, labels, notices))
         })?;
-        self.publish_settings(result.settings);
+        self.publish_settings(result.settings)?;
         if let Some((columns, rows)) = result.returned {
-            emit(&columns, rows, super::ObjectNames(Some(super::Labels::Saved(&labels))))?;
+            emit(&columns, rows, super::ObjectNames::new(Some(super::Labels::Saved(&labels))))?;
         }
         Ok((result.reply, notices))
     }
@@ -1770,12 +1768,12 @@ impl Session {
             );
         }
         self.mode_fixed = true;
-        let implicit = self.autocommit() && self.active.is_none();
+        let implicit = self.active.is_none();
         let result = self.with_statement(implicit, |session, access, writer, control, pending| {
             let (result, _) = session.analyze_write(access, writer, control, pending, write, (types, values), Some(&named))?;
             Ok(result)
         })?;
-        self.publish_settings(result.settings);
+        self.publish_settings(result.settings)?;
         result.returned.ok_or_else(sql_error::invalid_row)
     }
 
@@ -2249,7 +2247,7 @@ impl Session {
         let can_rebind = super::can_rebind_statement(txn.isolation(), implicit);
         let mut deadlines = Self::write_deadlines(&txn);
         let probe = self.cancellation_probe();
-        let lock_timeout = self.timeout(Key::TransactionLockTimeout);
+        let lock_timeout = self.timeout(Key::LockTimeout);
         let mut finish_failed = false;
         let mut successful_settings = None;
         let result = (|| loop {
@@ -2350,7 +2348,12 @@ impl Session {
             }
         })();
 
-        if implicit && result.is_ok() {
+        if implicit && result.is_ok() && self.extended {
+            // CommandComplete can precede Sync. Keep these writes rollbackable
+            // if the client times out or a later command in the batch fails.
+            self.active = Some(txn);
+            self.implicit_block = true;
+        } else if implicit && result.is_ok() {
             let ready = self.deferred.validate(self, &instance, &txn, self.search_path());
             self.deferred = Default::default();
             self.activity.constraints = Default::default();
@@ -2398,29 +2401,8 @@ impl Session {
         } else {
             self.active = Some(txn);
         }
-        self.publish_settings(successful_settings);
+        self.publish_settings(successful_settings)?;
         result
-    }
-
-    pub(super) fn timeout(&self, key: Key) -> Option<Duration> {
-        let pg_key = match key {
-            Key::QueryTimeout => Some(Key::StatementTimeout),
-            Key::TransactionLockTimeout => Some(Key::LockTimeout),
-            _ => None,
-        };
-        // Preserve explicitly selected legacy limits. A fresh PG session has
-        // no implicit statement or lock deadline when its settings show zero.
-        if let Some(pg_key) = pg_key.filter(|pg| self.settings.configured(*pg) || !self.settings.configured(key)) {
-            let Some(Setting::Integer(ms)) = self.settings.get(pg_key) else { unreachable!() };
-            return (*ms != 0).then(|| Duration::from_millis(*ms));
-        }
-        let setting = self.settings.get(key)?;
-        let micros = match setting {
-            Setting::Integer(value) => *value,
-            Setting::Signed(value) => u64::try_from(*value).ok()?,
-            _ => return None,
-        };
-        Some(Duration::from_micros(micros))
     }
 
     fn check_write(

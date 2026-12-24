@@ -3,8 +3,9 @@ CREATE DATABASE app;
 CREATE DATABASE app_next;
 --error 42P04
 CREATE DATABASE app;
+--error 42601
 CREATE DATABASE IF NOT EXISTS app;
---error 0A000
+--error 42601
 USE app;
 --error 3F000
 CREATE TABLE app.events(id BIGINT PRIMARY KEY, value BIGINT);
@@ -37,7 +38,7 @@ SELECT value FROM events WHERE id=1;
 BEGIN;
 SELECT value FROM events WHERE id=1;
 --switch neighbor
-SET ob_trx_lock_timeout=1000000;
+SET lock_timeout='1000ms';
 TRUNCATE TABLE events;
 INSERT INTO events VALUES(1,20);
 --switch reader

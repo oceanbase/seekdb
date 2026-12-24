@@ -1,0 +1,91 @@
+// Copyright (c) 2026 OceanBase.
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+//! Bind the output of the selected tree. No catalog access or path search.
+
+use crate::LoweringError;
+use executor::plan::PhysicalPlan;
+use optimizer::{physical_planner::ColumnOrigins, OptimizedPlan};
+use query::{CatalogColumnId, ColumnRef, Expr, RelationIndex};
+use sql_types::{ColumnDesc, SqlType};
+use std::collections::BTreeMap;
+
+pub struct OutputColumn {
+    pub descriptor: ColumnDesc,
+    pub source: Option<RelationIndex>,
+    pub id: Option<CatalogColumnId>,
+    pub display_length: Option<u32>,
+    pub computed: bool,
+    pub name: Vec<u8>,
+    pub original_name: Vec<u8>,
+}
+
+pub struct LoweredQuery<T, I> {
+    pub plan: PhysicalPlan<T, I>,
+    pub parameter_types: BTreeMap<usize, SqlType>,
+    pub columns: Vec<OutputColumn>,
+    pub origins: ColumnOrigins,
+}
+
+pub fn generate_init<T, I>(plan: OptimizedPlan<'_, T, I>) -> PhysicalPlan<T, I> {
+    PhysicalPlan {
+        root: plan.root,
+        output: plan.output,
+    }
+}
+
+pub fn generate<T, I>(plan: OptimizedPlan<'_, T, I>) -> Result<LoweredQuery<T, I>, LoweringError> {
+    let OptimizedPlan {
+        root,
+        output,
+        parameters,
+        targets,
+        origins,
+    } = plan;
+    let columns = targets
+        .into_iter()
+        .enumerate()
+        .map(|(slot, item)| {
+            let descriptor = output
+                .column(slot)
+                .ok_or(LoweringError::Unsupported)?
+                .clone();
+            let id = match &item.expression {
+                Expr::Column(ColumnRef::Column(column)) => column.catalog_id(),
+                _ => None,
+            };
+            let display_length = match &item.expression {
+                Expr::Predicate(_) => u32::try_from(item.expression.precision()).ok(),
+                _ => None,
+            };
+            Ok(OutputColumn {
+                descriptor,
+                source: item.source_relation(),
+                id,
+                display_length,
+                computed: !matches!(item.expression, Expr::Column(_) | Expr::OutputRef { .. }),
+                name: item.display_name.into_owned(),
+                original_name: item
+                    .original_name
+                    .map_or_else(Vec::new, |name| name.into_owned()),
+            })
+        })
+        .collect::<Result<_, LoweringError>>()?;
+    Ok(LoweredQuery {
+        plan: PhysicalPlan { root, output },
+        parameter_types: parameters,
+        columns,
+        origins,
+    })
+}

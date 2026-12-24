@@ -30,12 +30,12 @@ use catalog_types::ColumnWidth;
 
 pub use query::{SetBranch, SetInput, SetOperation};
 
-pub(crate) fn bind_set<'sql, C: BindingCatalog>(
+pub(crate) fn bind_set<'sql>(
     query: ParsedQuery<'sql>,
     set: SetQuery<'sql>,
     frame: QueryScope<'_, 'sql>,
     context: BindingContext<'_>,
-    catalog: &C,
+    catalog: &dyn BindingCatalog,
 ) -> error::Result<Option<Query<'sql>>> {
     let union = matches!(set.operator, SetOperator::Union | SetOperator::UnionAll);
     // VALUES resolves whole columns at once. A SELECT set must retain
@@ -43,7 +43,6 @@ pub(crate) fn bind_set<'sql, C: BindingCatalog>(
     let values = union
         && (!context.catalog_types || query.values_list())
         && context.allow_union_values
-        && !query.has_into()
         && set.operands.len() >= 2
         && set.operands.iter().all(|operand| {
             operand
@@ -260,7 +259,7 @@ pub(crate) fn bind_set<'sql, C: BindingCatalog>(
 
 // ORDER BY resolves against the leftmost output. Other branch labels
 // remain available for diagnostics, never for binding an expression.
-fn hidden_columns(input: &SetInput<'_>, name: &[u8], catalog: &impl BindingCatalog) -> usize {
+fn hidden_columns(input: &SetInput<'_>, name: &[u8], catalog: &dyn BindingCatalog) -> usize {
     let SetInput::Compound(branches) = input else { return 0 };
     branches.iter().map(|branch| {
         if let Some(set) = &branch.query.set {
@@ -307,14 +306,14 @@ pub(super) fn check_group_keys<'a>(operation: &str, keys: impl Iterator<Item = &
     Ok(())
 }
 
-pub(crate) fn finish_set<'sql, C: BindingCatalog>(
+pub(crate) fn finish_set<'sql>(
     set: SetOperation<'sql>,
     projection: Vec<TargetEntry<'sql>>,
     common_tables: Vec<crate::CommonTableExpr<'sql>>,
     tail: TailInput<'sql>,
     frame: QueryScope<'_, 'sql>,
     context: BindingContext<'_>,
-    catalog: &C,
+    catalog: &dyn BindingCatalog,
 ) -> error::Result<Option<Query<'sql>>> {
     let local_ctes = CteScope::definitions(&common_tables, frame.ctes);
     let ctes = if common_tables.is_empty() {
@@ -393,7 +392,6 @@ fn set_query<'sql>(set: SetOperation<'sql>, projection: Vec<TargetEntry<'sql>>) 
         hints: crate::options::QueryHints::default(),
         lock: None,
         lock_targets: Vec::new(),
-        output_target: None,
         named_window_columns: Vec::new(),
         projection,
         relations: Vec::new(),

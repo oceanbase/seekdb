@@ -1,0 +1,15 @@
+--disable_query_log
+BEGIN;
+CREATE TEMP TABLE group_input(k text);
+INSERT INTO group_input VALUES ('a'), ('b'), ('cc');
+CREATE TABLE group_output AS SELECT length(k) AS n FROM group_input GROUP BY length(k);
+SELECT n FROM group_output ORDER BY n;
+DROP TABLE group_output;
+SELECT length(k) AS n INTO group_output FROM group_input GROUP BY length(k);
+SELECT n FROM group_output ORDER BY n;
+DROP TABLE group_output;
+PREPARE group_query AS SELECT length(k) AS n FROM group_input GROUP BY length(k);
+CREATE TABLE group_output AS EXECUTE group_query;
+SELECT n FROM group_output ORDER BY n;
+DEALLOCATE group_query;
+ROLLBACK;

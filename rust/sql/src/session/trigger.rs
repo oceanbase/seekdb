@@ -498,7 +498,7 @@ impl Writer<'_> {
         let has_actions = self.after_rows.len() != start;
         if !leaf.has_triggers() {
             if has_actions {
-                self.after_rows[start..].sort_by(|a, b| a.name().cmp(b.name()));
+                RowEvent::sort_by_name(&mut self.after_rows[start..]);
             }
             return Ok(());
         }
@@ -556,7 +556,7 @@ impl Writer<'_> {
             self.after_rows.push(RowEvent::Trigger(leaf.clone(), row));
         }
         if has_actions {
-            self.after_rows[start..].sort_by(|a, b| a.name().cmp(b.name()));
+            RowEvent::sort_by_name(&mut self.after_rows[start..]);
         }
         Ok(())
     }

@@ -33,6 +33,7 @@ struct TableLayout {
 pub struct RowCodec {
     primary_slots: Box<[usize]>,
     record_types: Box<[(usize, std::sync::Arc<[sql_types::Oid]>)]>,
+    catalog_acls: bool,
     compact_primary: bool,
     virtual_slots: Vec<usize>,
     layout: RowLayout,
@@ -74,6 +75,7 @@ impl RowCodec {
                 && columns[primary_slots[0]].column_type.sql_type.base_type().is_signed_integer(),
             primary_slots,
             record_types: Box::default(),
+            catalog_acls: false,
             virtual_slots,
             layout,
             columns,
@@ -81,6 +83,10 @@ impl RowCodec {
             physical,
             toast,
         })
+    }
+
+    pub fn bind_catalog_acls(&mut self) {
+        self.catalog_acls = self.layout.columns().iter().any(|c| c.sql_type.oid() == sql_types::Oid::ACLITEM_ARRAY);
     }
 
     /// Named records carry an OID in the scalar SQL type. Resolve member
@@ -603,6 +609,9 @@ impl RowCodec {
             }
             values[slot] = match bytes.filter(|_| self.toast.applies(slot)) {
                 Some(raw) => crate::toast::decode(column.sql_type.base_type(), raw)?,
+                // GRANT/REVOKE construct a one-dimensional ACL, even with no entries.
+                None if self.catalog_acls && column.sql_type.oid() == sql_types::Oid::ACLITEM_ARRAY
+                    && bytes == Some(b"{}") => ScalarValue::empty_vector(),
                 None => decode_value(bytes, column)?,
             };
             Some(())

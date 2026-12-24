@@ -94,7 +94,7 @@ impl CatalogEdit<'_> {
             use sql_types::postgres::builtins::procedure;
             let kind = procedure::ordered_set(oid).ok_or(Error::InvalidCatalog)?;
             let signature = procedure::signature(oid).ok_or(Error::InvalidCatalog)?;
-            if signature.args != spec.inputs || signature.result != spec.result
+            if signature.args() != spec.inputs || signature.result != spec.result
                 || Some(spec.normal.finish) != procedure::ordered_final(oid)
                 || spec.normal.state != Oid::INTERNAL || spec.normal.initial.is_some() || spec.moving.is_some()
                 || spec.normal.step != if kind.hypothetical() { procedure::ORDERED_SET_TRANSITION_MULTI }

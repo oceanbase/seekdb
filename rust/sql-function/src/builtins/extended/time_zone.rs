@@ -88,14 +88,12 @@ pub(crate) fn constructor_offset(name: &str, seconds: i64) -> Result<i32, Error>
 }
 
 pub(super) fn convert(
-    zone: &ScalarValue,
+    name: &str,
     time: &ScalarValue,
     to_local: bool,
 ) -> Result<ScalarValue, Error> {
     use values::TimestampTimeZone;
 
-    let name = std::str::from_utf8(zone.as_bytes()?.ok_or(Error::TypeMismatch)?)
-        .map_err(|_| Error::InvalidText)?;
     let zone = named_zone(name)?;
     let micros = time.as_i64()?.ok_or(Error::TypeMismatch)?;
     if values::Temporal::timestamp_infinity(micros).is_some() {
@@ -121,14 +119,12 @@ pub(super) fn convert(
 }
 
 pub(crate) fn truncate(
-    unit: &ScalarValue,
+    unit: &str,
     time: &ScalarValue,
     zone: Option<&dyn TimestampTimeZone>,
 ) -> Result<ScalarValue, Error> {
     const SECOND: i64 = 1_000_000;
     const DAY: i64 = 86_400 * SECOND;
-    let unit = std::str::from_utf8(unit.as_bytes()?.ok_or(Error::TypeMismatch)?)
-        .map_err(|_| Error::InvalidText)?;
     // Validate the unit before infinity propagation, as with finite inputs.
     let ty = if zone.is_some() {
         sql_types::Oid::TIMESTAMPTZ

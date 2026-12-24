@@ -12,28 +12,56 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! Transaction-local cursors with materialized row positions. The locking read retains the
-//! original projection while positioned writes use the locked row's key.
+//! Transaction-local cursors retain row identity separately from the FETCH projection.
 use super::{ObjectNames, Reply, Session};
 use parser::Node;
 use sql_error::{Diagnostic, SqlState};
 use values::ScalarValue;
 
-struct Position {
+struct HeapScan {
     relation: catalog::Oid,
-    column: String,
-    slot: usize,
+    origin: HeapOrigin,
+    query: Node,
+}
+
+// A local heap key is unique only within its source tablet. Family scans
+// project the source OID immediately before that key.
+enum HeapOrigin {
+    Single(engine::TabletId),
+    Family(std::collections::BTreeMap<u32, engine::TabletId>),
+}
+
+impl HeapOrigin {
+    fn source(row: &[ScalarValue]) -> Option<u32> {
+        u32::try_from(row.get(row.len().checked_sub(2)?)?.as_i64().ok()??).ok()
+    }
+
+    fn tablet(&self, row: &[ScalarValue]) -> Option<engine::TabletId> {
+        match self {
+            Self::Single(tablet) => Some(*tablet),
+            Self::Family(leaves) => leaves.get(&Self::source(row)?).copied(),
+        }
+    }
 }
 
 // Keep the plan, its binding slots and its MVCC view together. DECLARE
 // resolves names and takes relation locks without evaluating projections.
 struct PendingRead {
     plan: super::ReadPlan,
+    arguments: Vec<ScalarValue>,
     bindings: Vec<crate::rows::Binding>,
     snapshot: engine::Snapshot,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Retention {
+    Transaction,
+    OnCommit,
+    Held,
+}
+
 pub(super) struct Cursor {
+    retention: Retention,
     relations: Vec<catalog::Oid>,
     pending: Option<Box<PendingRead>>,
     columns: Vec<crate::SelectColumn>,
@@ -41,39 +69,147 @@ pub(super) struct Cursor {
     // Zero is before the first row, len + 1 is after the last row.
     at: usize,
     scroll: bool,
-    position: Option<Position>,
-    command_source: Option<(engine::TabletId, Vec<usize>)>,
-    current: Option<i64>,
+    binary: bool,
+    lock_scan: Option<LockScan>,
+    command_source: Option<(catalog::Oid, HeapOrigin, Vec<usize>)>,
+}
+
+// Row marks are the executor's lock keys, including leaf identity when required.
+// Only the portal sees the slots after the user projection.
+struct LockedTarget {
+    binding: crate::rows::Binding,
+    slots: std::ops::Range<usize>,
+}
+
+impl LockedTarget {
+    fn keys<'a>(&self, row: &'a [ScalarValue]) -> error::Result<&'a [ScalarValue]> {
+        row.get(self.slots.clone()).ok_or_else(sql_error::invalid_row)
+    }
+}
+
+struct LockScan {
+    targets: Vec<LockedTarget>,
+    start: engine::WritePosition,
+    skipped: usize,
+}
+
+impl LockScan {
+    fn retain(plan: &mut super::ReadPlan, access: &super::Access<'_>) -> error::Result<Option<Self>> {
+        use executor::plan::{PhysicalNode, Projection};
+        // Only the top-level row marks belong to this cursor. OFFSET and LIMIT
+        // preserve the key slots. Never infer identity from a subquery's locks.
+        let mut node = plan.root_mut();
+        let mut prefix = None;
+        loop {
+            match node {
+                PhysicalNode::Limit { input, .. } | PhysicalNode::Page { input, .. } => node = input,
+                PhysicalNode::Projection { input, expressions: Projection::Prefix(width) } if prefix.is_none() => {
+                    prefix = Some(width);
+                    node = input;
+                }
+                PhysicalNode::LockRows { input, marks, .. } => {
+                    let mut targets = Vec::with_capacity(marks.len());
+                    for mark in marks.iter() {
+                        let id = input.locking_table(mark.source).ok_or_else(sql_error::invalid_row)?;
+                        let binding = access.binding(id)?.clone();
+                        targets.push(LockedTarget { binding, slots: mark.slots.clone() });
+                    }
+                    if let Some(width) = prefix {
+                        *width = marks.last().ok_or_else(sql_error::invalid_row)?.slots.end;
+                    }
+                    return Ok(Some(Self { targets, start: access.snapshot.current_write_position()?, skipped: 0 }));
+                }
+                _ => return Ok(None),
+            }
+        }
+    }
+
+    fn changed(&self, row: &[ScalarValue], snapshot: &engine::Snapshot) -> error::Result<bool> {
+        for target in &self.targets {
+            let (base, key) = target.binding.lock_key(target.keys(row)?)?;
+            if snapshot.changed_since(base.tablet, &key, self.start)? { return Ok(true); }
+        }
+        Ok(false)
+    }
 }
 
 impl Cursor {
-    fn pinned_page(&self, commands: &crate::rows::commands::HeapCommands) -> Option<(engine::TabletId, u64)> {
-        let (tablet, _) = self.command_source.as_ref()?;
-        let row = self.rows.get(self.at.checked_sub(1)?)?;
-        let id = u64::try_from(row.last()?.as_i64().ok()??).ok()?;
-        Some((*tablet, commands.page(*tablet, id)?))
+    fn resolve_commands(
+        rows: &mut [Vec<ScalarValue>], origin: &HeapOrigin, slots: &[usize],
+        commands: &crate::rows::commands::HeapCommands,
+    ) -> error::Result<()> {
+        for row in rows {
+            let tablet = origin.tablet(row).ok_or_else(sql_error::invalid_row)?;
+            let id = row.pop().and_then(|v| v.as_i64().ok().flatten()).ok_or_else(sql_error::invalid_row)?;
+            if matches!(origin, HeapOrigin::Family(_)) { row.pop(); }
+            let word = commands.raw(tablet, id);
+            for &slot in slots { row[slot] = ScalarValue::bigint(word.into()); }
+        }
+        Ok(())
     }
 
-    fn move_to(&mut self, motion: parser::CursorMotion) -> error::Result<std::ops::Range<usize>> {
+    // A forward locking cursor must ignore versions this transaction has
+    // since replaced or deleted. Only visit rows demanded by this motion:
+    // an unread row may become visible again after ROLLBACK TO.
+    fn recheck_locked(&mut self, motion: parser::CursorMotion, snapshot: &engine::Snapshot) -> error::Result<()> {
+        use parser::CursorMotion::*;
+        let Some(scan) = &mut self.lock_scan else { return Ok(()) };
+        let end = match motion {
+            Traverse(n) | Relative(n) if n > 0 => self.at.saturating_add(n as usize),
+            Absolute(n) if n > 0 => n as usize,
+            _ => return Ok(()),
+        };
+        let mut next = self.at;
+        while next < end {
+            let index = next + scan.skipped;
+            let Some(row) = self.rows.get(index) else {
+                self.rows.truncate(next);
+                scan.skipped = 0;
+                break;
+            };
+            if scan.changed(row, snapshot)? {
+                scan.skipped += 1;
+            } else {
+                if index != next { self.rows.swap(index, next); }
+                next += 1;
+            }
+        }
+        Ok(())
+    }
+
+    fn move_to(&mut self, motion: parser::CursorMotion, move_only: bool) -> error::Result<std::ops::Range<usize>> {
         use parser::CursorMotion::*;
         let target = match motion {
+            // MOVE 0 only tests the position. FETCH 0 must revisit the
+            // current tuple, which a forward-only scan cannot do.
+            Traverse(0) | Relative(0) if !move_only && !self.scroll
+                && (1..=self.rows.len()).contains(&self.at) => return Err(Self::forward_only()),
             Traverse(n) => return self.move_by(n.unsigned_abs() as usize, n < 0),
             Relative(n) => self.at.saturating_add_signed(n as isize),
             Absolute(n) if n < 0 => (self.rows.len() + 1).saturating_add_signed(n as isize),
+            // ABSOLUTE re-fetches the target from its preceding position.
+            // Even a repeated positive position requires a rewind.
+            Absolute(n) if !self.scroll && n > 0 && n as usize == self.at && self.at <= self.rows.len() => {
+                return Err(Self::forward_only());
+            }
             Absolute(n) => n as usize,
         };
         self.move_by(self.at.abs_diff(target), target < self.at)?;
         self.move_by(0, false)
     }
 
+    fn forward_only() -> error::Error {
+        let mut report = Diagnostic::error(SqlState::OBJECT_NOT_IN_PREREQUISITE_STATE,
+            "cursor can only scan forward");
+        report.hint = Some("Declare it with SCROLL option to enable backward scan.".into());
+        report.into()
+    }
+
     // Compute the physical span once for both FETCH and MOVE. A MOVE
     // updates the portal and command count without copying row payloads.
     fn move_by(&mut self, count: usize, backward: bool) -> error::Result<std::ops::Range<usize>> {
         if backward && !self.scroll && count != 0 {
-            let mut report = Diagnostic::error(SqlState::OBJECT_NOT_IN_PREREQUISITE_STATE,
-                "cursor can only scan forward");
-            report.hint = Some("Declare it with SCROLL option to enable backward scan.".into());
-            return Err(report.into());
+            return Err(Self::forward_only());
         }
         if count == 0 {
             return Ok(if self.at == 0 || self.at > self.rows.len() { 0..0 } else { self.at - 1..self.at });
@@ -88,9 +224,6 @@ impl Cursor {
             self.at = self.at.saturating_add(count).min(end + 1);
             low..self.at.min(end)
         };
-        self.current = self.position.as_ref().and_then(|p| {
-            self.rows.get(self.at.checked_sub(1)?)?.get(p.slot)?.as_i64().ok().flatten()
-        });
         Ok(rows)
     }
 }
@@ -108,10 +241,10 @@ impl Info {
         Ok(Self { statement: std::str::from_utf8(source)?.to_owned(), created })
     }
 
-    pub(super) fn row(&self, name: &str, scroll: bool) -> Vec<ScalarValue> {
+    pub(super) fn row(&self, name: &str, scroll: bool, hold: bool, binary: bool) -> Vec<ScalarValue> {
         use crate::system_view::text;
         vec![
-            text(name), text(&self.statement), ScalarValue::boolean(false), ScalarValue::boolean(false),
+            text(name), text(&self.statement), ScalarValue::boolean(hold), ScalarValue::boolean(binary),
             ScalarValue::boolean(scroll), ScalarValue::bigint(self.created),
         ]
     }
@@ -162,25 +295,36 @@ impl Portals {
         self.entries.values().filter_map(Portal::cursor).any(|c| c.relations.contains(&oid))
     }
 
-    fn advance(&mut self, name: &str, motion: parser::CursorMotion, limit: usize, commands: &crate::rows::commands::HeapCommands) -> error::Result<std::ops::Range<usize>> {
+    fn advance(
+        &mut self, name: &str, motion: parser::CursorMotion, move_only: bool,
+        snapshot: impl FnOnce() -> error::Result<engine::Snapshot>,
+    ) -> error::Result<std::ops::Range<usize>> {
         let cursor = self.entries.get_mut(name).and_then(Portal::cursor_mut).ok_or_else(|| missing(name))?;
-        let rows = cursor.move_to(motion)?;
-        // Positions belong to portals. CLOSE, rollback and end-of-scan release
-        // their page automatically. Readers on the same block share a buffer.
-        if cursor.pinned_page(commands).is_some() {
-            let pages = self.entries.values().filter_map(Portal::cursor).filter_map(|c| c.pinned_page(commands))
-                .collect::<std::collections::BTreeSet<_>>();
-            if pages.len() > limit {
-                self.entries.get_mut(name).unwrap().state = State::Failed;
-                return Err(Diagnostic::error(SqlState::INSUFFICIENT_RESOURCES, "no empty local buffer available").into());
-            }
-        }
-        Ok(rows)
+        if cursor.lock_scan.is_some() { cursor.recheck_locked(motion, &snapshot()?)?; }
+        cursor.move_to(motion, move_only)
     }
 
-    pub(super) fn is_empty(&self) -> bool { self.entries.is_empty() }
+    pub(super) fn has_active_portals(&self) -> bool {
+        self.entries.values().any(|portal| portal.cursor().is_none_or(|c| c.retention != Retention::Held))
+    }
 
-    pub(super) fn clear(&mut self) { *self = Self::default(); }
+    pub(super) fn end_transaction(&mut self, committed: bool) {
+        self.entries.retain(|_, portal| {
+            let Some(cursor) = portal.cursor_mut() else { return false };
+            match cursor.retention {
+                Retention::Held => true,
+                Retention::OnCommit if committed => {
+                    cursor.retention = Retention::Held;
+                    true
+                }
+                _ => false,
+            }
+        });
+        self.savepoints.clear();
+        self.closed_wire.clear();
+        self.serial = 0;
+        for portal in self.entries.values_mut() { portal.serial = 0; }
+    }
 
     pub(super) fn savepoint(&mut self, name: &[u8]) {
         self.savepoints.push((name.to_vec(), self.serial));
@@ -260,7 +404,9 @@ pub(crate) struct View<'a> {
 impl View<'_> {
     pub(crate) fn rows(&self) -> Vec<Vec<ScalarValue>> {
         let mut rows = self.sql.borrow().entries.iter().map(|(name, portal)| {
-            portal.info.row(name, portal.cursor().is_some_and(|cursor| cursor.scroll))
+            portal.info.row(name, portal.cursor().is_some_and(|cursor| cursor.scroll),
+                portal.cursor().is_some_and(|cursor| cursor.retention != Retention::Transaction),
+                portal.cursor().is_some_and(|cursor| cursor.binary))
         }).collect();
         self.procedural.append_rows(&mut rows);
         rows
@@ -307,12 +453,13 @@ impl Session {
     }
 
 
-    fn cursor_table(&self, sources: &[Node]) -> error::Result<catalog::Relation> {
-        let [source] = sources else { return Err(sql_error::unsupported()) };
-        let table = source.as_named_query_table().ok_or_else(sql_error::unsupported)?;
-        self.read_access()?.table(crate::TableReference {
-            name: table.name.as_text(), schema: table.schema.map(Node::as_text),
-        })
+    pub(in crate::session) fn close_cursor(&self, name: &str) -> error::Result<()> {
+        if !name.is_empty() && self.portals.contains(name) {
+            return self.portals.close(name, false);
+        }
+        self.activity.cursors.borrow_mut().close(name)?;
+        if name.is_empty() { self.portals.close_all(); }
+        Ok(())
     }
 
     pub(super) fn cursor(
@@ -321,7 +468,15 @@ impl Session {
     ) -> error::Result<Reply> {
         let name = std::str::from_utf8(command.as_text())?;
         if let Some(node) = command.cursor_query() {
-            if self.active.is_none() {
+            if command.cursor_hold() {
+                self.check_restricted("create a cursor WITH HOLD")?;
+                if node.contains_query_lock() {
+                    let mut report = Diagnostic::error(SqlState::FEATURE_NOT_SUPPORTED,
+                        "DECLARE CURSOR WITH HOLD ... FOR UPDATE is not supported");
+                    report.detail = Some("Holdable cursors must be READ ONLY.".into());
+                    return Err(report.into());
+                }
+            } else if self.active.is_none() {
                 return Err(Diagnostic::error(SqlState::NO_ACTIVE_SQL_TRANSACTION,
                     "DECLARE CURSOR can only be used in transaction blocks").into());
             }
@@ -331,144 +486,198 @@ impl Session {
                 report.detail = Some("Scrollable cursors must be READ ONLY.".into());
                 return Err(report.into());
             }
-            self.activity.cursors.get_mut().begin(name, source)?;
-            let result = self.declare_cursor(node, source, command.cursor_scroll());
-            self.activity.cursors.get_mut().finish(name, result)?;
+            let implicit = self.active.is_none();
+            if implicit { self.begin()?; }
+            let result = self.activity.cursors.get_mut().begin(name, source).and_then(|()| {
+                let cursor = self.declare_cursor(node, source, command.cursor_scroll()).map(|mut cursor| {
+                    cursor.binary = command.cursor_binary();
+                    if command.cursor_hold() { cursor.retention = Retention::OnCommit; }
+                    cursor
+                });
+                self.activity.cursors.get_mut().finish(name, cursor)
+            });
+            if implicit { self.finish_simple_block(result.is_ok())?; }
+            result?;
             Ok(Reply::Command("DECLARE CURSOR", None))
         } else if let Some(parser::CursorCommand::Fetch { motion, .. }) = command.cursor_command() {
             if !matches!(motion, parser::CursorMotion::Traverse(0)) {
-                let probe = self.cancellation_probe();
-                let control = self.read_control(&probe).with_sort_target(self.sort_target());
-                let checks = std::cell::RefCell::default();
-                let changes = self.start_cursor(name, &self.read_access()?, control, Some(&checks))?;
-                self.deferred.finish_command(checks.into_inner(), &self.activity.constraints);
-                self.publish_read(changes, control)?;
+                self.materialize_cursor(name)?;
             }
-            let limit = self.buffer_limit()?;
-            let span = self.activity.cursors.get_mut().advance(name, motion, limit, &self.commands.borrow())?;
+            let span = self.activity.cursors.borrow_mut().advance(name, motion, command.move_only(),
+                || Ok(self.read_access()?.snapshot))?;
             if command.move_only() {
                 return Ok(Reply::Command("MOVE", Some(span.len() as u64)));
             }
             let cursor = self.activity.cursors.get_mut().entries.get(name).and_then(Portal::cursor).ok_or_else(|| missing(name))?;
-            let mut rows = cursor.rows[span].to_vec();
+            let mut rows = if cursor.lock_scan.is_some() {
+                cursor.rows[span].iter().map(|row| row[..cursor.columns.len()].to_vec()).collect()
+            } else {
+                cursor.rows[span].to_vec()
+            };
             if command.fetch_backward() { rows.reverse(); }
             // The cursor keeps its visible row versions. The physical command
             // word of each version can still change after DECLARE.
-            if let Some((tablet, slots)) = &cursor.command_source {
+            if let Some((_, tablet, slots)) = &cursor.command_source {
                 let commands = self.commands.borrow();
-                for row in &mut rows {
-                    let id = row.pop().and_then(|v| v.as_i64().ok().flatten())
-                        .ok_or_else(sql_error::invalid_row)?;
-                    let word = commands.raw(*tablet, id);
-                    for &slot in slots { row[slot] = ScalarValue::bigint(word.into()); }
-                }
+                Cursor::resolve_commands(&mut rows, tablet, slots, &commands)?;
             }
-            emit(&cursor.columns, rows, ObjectNames(None))?;
-            Ok(Reply::Rows)
+            let count = rows.len() as u64;
+            emit(&cursor.columns, rows, ObjectNames { labels: None, binary_cursor: cursor.binary })?;
+            Ok(Reply::Command("FETCH", Some(count)))
         } else {
-            self.activity.cursors.get_mut().close(name)?;
-            if name.is_empty() { self.portals.rollback(0); }
+            self.close_cursor(name)?;
             Ok(Reply::Command(if name.is_empty() { "CLOSE CURSOR ALL" } else { "CLOSE CURSOR" }, None))
         }
     }
 
+    fn materialize_cursor(&mut self, name: &str) -> error::Result<()> {
+        let probe = self.cancellation_probe();
+        let control = self.read_control(&probe).with_sort_target(self.sort_target());
+        let checks = std::cell::RefCell::default();
+        let changes = self.start_cursor(name, &self.read_access()?, control, Some(&checks))?;
+        self.deferred.finish_command(checks.into_inner(), &self.activity.constraints);
+        self.publish_read(changes, control)
+    }
+
+    // Execute against the DECLARE snapshot while its transaction still owns
+    // the bindings. Only a successful commit promotes the buffered rows.
+    pub(super) fn prepare_held_cursors(&mut self) -> error::Result<()> {
+        let mut names: Vec<_> = self.activity.cursors.get_mut().entries.iter()
+            .filter(|(_, p)| p.cursor().is_some_and(|c| c.retention == Retention::OnCommit))
+            .map(|(name, p)| (p.serial, name.clone())).collect();
+        names.sort_unstable();
+        for (_, name) in names {
+            // An earlier cursor may have closed another one through user SQL.
+            if !self.activity.cursors.get_mut().entries.contains_key(&name) { continue; }
+            self.materialize_cursor(&name)?;
+            let cursor = self.activity.cursors.get_mut().entries.get_mut(&name)
+                .and_then(Portal::cursor_mut).ok_or_else(|| missing(&name))?;
+            cursor.relations.clear();
+            if let Some((_, tablet, slots)) = cursor.command_source.take() {
+                let commands = self.commands.borrow();
+                Cursor::resolve_commands(&mut cursor.rows, &tablet, &slots, &commands)?;
+            }
+        }
+        Ok(())
+    }
+
     fn declare_cursor(&mut self, node: &Node, source: &[u8], scroll: Option<bool>) -> error::Result<Cursor> {
-        let tracked = Self::track_heap(&self.read_access()?, node);
+        let locking = node.contains_query_lock();
+        let tracked = if locking { None } else { Self::track_heap(&self.read_access()?, node) };
+        let mut lock_scan = None;
         let query = crate::QuerySource {
-            node: tracked.as_ref().map_or(node, |(_, read)| read), source, settings: self.compile_settings(),
+            node: tracked.as_ref().map_or(node, |scan| &scan.query), source, settings: self.compile_settings(),
         };
         self.mode_fixed = true;
         let mut columns = Vec::new();
         let mut rows = Vec::new();
-        let pending = if node.contains_query_lock() {
-            // Positioned updates still require a locking statement and key.
-            self.read(query, None, None, &mut |fields, batch, _| {
+        let mut locked_relations = Vec::new();
+        let pending = if locking {
+            self.locking_read(&mut |fields, batch, _| {
                 if columns.is_empty() { columns.extend_from_slice(fields); }
                 rows.extend(batch);
                 Ok(())
+            }, |access, _| {
+                let mut plan = super::compile_read(access, query, super::Parameters::Simple)?;
+                lock_scan = LockScan::retain(&mut plan, access)?;
+                // An eager locking read has no PendingRead to retain its
+                // bindings. Replace them on every statement retry.
+                locked_relations = access.bindings.borrow().iter().map(|b| b.table.oid()).collect();
+                Ok(super::ReadExecution::Ordinary(plan, Vec::new()))
             })?;
             None
         } else {
             let read = self.with_read_access(
                 |access, _| super::compile_read(access, query, super::Parameters::Simple),
                 |_, access, plan| Ok(Box::new(PendingRead {
-                    plan, bindings: access.bindings.take(), snapshot: access.snapshot.clone(),
+                    plan, arguments: Vec::new(), bindings: access.bindings.take(), snapshot: access.snapshot.clone(),
                 })),
             )?;
             columns.extend_from_slice(read.plan.columns());
             Some(read)
         };
-        let mut cursor = Self::ready_cursor(node, scroll, tracked.map(|(tablet, _)| tablet), pending, columns, rows);
-        let columns = &cursor.columns;
-        let mut position = None;
-        if node.contains_query_lock() {
-            let select = node.as_query().ok_or_else(sql_error::unsupported)?;
-            let table = self.cursor_table(select.sources())?;
-            let codec = table.codec();
-            let key = if table.primary_name.is_some() {
-                match codec.primary_slots() { [slot] => Some(*slot), _ => None }
-            } else {
-                table.indexes().iter().find(|index| index.primary)
-                    .and_then(|index| table.index_target(index.oid).ok())
-                    .and_then(|target| table.unique_key(target.tablet)?.1)
-                    .and_then(|slots| match slots.as_slice() { [slot] => Some(*slot), _ => None })
-            };
-            if let Some(slot) = key.filter(|_| !table.has_descendants()) {
-                let key = &codec.columns()[slot];
-                if let Some(slot) = columns.iter().position(|c|
-                    !c.computed && (c.original_name == key.name || (c.original_name.is_empty() && c.name == key.name))) {
-                    position = Some(Position {
-                        relation: table.oid(), column: String::from_utf8(key.name.clone())?, slot,
-                    });
-                }
-            }
-        }
-        cursor.position = position;
+        let mut cursor = Self::ready_cursor(node, scroll, tracked, pending, columns, rows);
+        cursor.relations.extend(locked_relations);
+        cursor.lock_scan = lock_scan;
         Ok(cursor)
     }
 
-    fn track_heap(access: &super::Access<'_>, node: &Node) -> Option<(engine::TabletId, Node)> {
+    fn track_heap(access: &super::Access<'_>, node: &Node) -> Option<HeapScan> {
         let q = node.as_query()?;
-        if !q.projections().all(|p| p.expression().as_node().column_path().is_some()) { return None; }
+        // A CTE can shadow a catalog table. Never derive a write target
+        // from a name unless the projection is over the base scan itself.
+        if q.with_clause().definitions().len() != 0 || q.order().len() != 0 { return None; }
+        if !q.projections().all(|p| {
+            let expr = p.expression().as_node();
+            expr.column_path().is_some() || expr.wildcard_path().is_some()
+        }) { return None; }
         let [source] = q.sources() else { return None };
         let name = source.as_named_query_table()?;
-        let table = access.table(crate::TableReference {
+        if !name.columns.is_empty() || name.snapshot.is_some() || name.sampling.is_some() { return None; }
+        let table = access.positioned_table(crate::TableReference {
             name: name.name.as_text(), schema: name.schema.map(Node::as_text),
         }).ok()?;
-        if !table.is_temporary() || table.has_descendants() || !crate::rows::has_heap_locator(&table) {
-            return None;
-        }
-        Some((table.leaf().ok()?.base.tablet, node.with_cursor_column(catalog::ROWID_NAME)?))
+        if !table.has_rowid() || table.is_partitioned() { return None; }
+        let (origin, query) = if table.has_descendants() {
+            let mut leaves = std::collections::BTreeMap::new();
+            for leaf in table.leaves() {
+                leaves.insert(leaf.oid().0, leaf.leaf().ok()?.base.tablet);
+            }
+            let query = node.with_cursor_column(catalog::TABLE_OID_NAME)?;
+            (HeapOrigin::Family(leaves), query.with_cursor_column(catalog::ROWID_NAME)?)
+        } else {
+            (HeapOrigin::Single(table.leaf().ok()?.base.tablet), node.with_cursor_column(catalog::ROWID_NAME)?)
+        };
+        Some(HeapScan { relation: table.oid(), origin, query })
     }
 
     fn ready_cursor(
-        node: &Node, scroll: Option<bool>, tracked: Option<engine::TabletId>, pending: Option<Box<PendingRead>>,
+        node: &Node, scroll: Option<bool>, tracked: Option<HeapScan>, pending: Option<Box<PendingRead>>,
         mut columns: Vec<crate::SelectColumn>, rows: Vec<Vec<ScalarValue>>,
     ) -> Cursor {
         let relations = pending.iter().flat_map(|r| r.bindings.iter().map(|b| b.table.oid())).collect();
-        let command_source = tracked.map(|tablet| {
+        // The last slot stays in the snapshot for MOVE and repeated writes.
+        // FETCH and hold promotion remove it from client-visible rows.
+        let command_source = tracked.map(|scan| {
             columns.pop();
+            if matches!(scan.origin, HeapOrigin::Family(_)) { columns.pop(); }
             let slots = columns.iter().enumerate().filter_map(|(slot, column)| {
                 let name = if column.original_name.is_empty() { &column.name } else { &column.original_name };
                 (!column.computed && column.descriptor.sql_type.oid() == sql_types::Oid::CID
                     && matches!(name.as_slice(), b"cmin" | b"cmax")).then_some(slot)
             }).collect();
-            (tablet, slots)
+            (scan.relation, scan.origin, slots)
         });
         let scroll = scroll.unwrap_or_else(|| !node.contains_query_lock() && node.as_query().is_some_and(|q|
             q.order().len() != 0 || matches!(q.sources(), [source] if source.as_named_query_table().is_some())));
-        Cursor { relations, pending, columns, rows, at: 0, scroll, position: None, command_source, current: None }
+        Cursor { retention: Retention::Transaction, relations, pending, columns, rows, at: 0, scroll, binary: false, lock_scan: None, command_source }
     }
 
-    fn buffer_limit(&self) -> error::Result<usize> {
-        // An ordinary cursor must not initialize the temporary buffer pool.
-        if let Some(limit) = self.local_buffers.get() {
-            return Ok(*limit as usize);
-        }
-        match self.execution_settings().get(variables::Key::TempBuffers) {
-            Some(variables::Value::Integer(n)) => Ok(*n as usize),
-            _ => Err(sql_error::invalid_row()),
-        }
+    // SQL routine arguments belong to the invocation. Keep owned values
+    // beside the plan until a later FETCH starts the cursor.
+    pub(in crate::session) fn declare_nested_cursor(
+        &self, command: &Node, source: &[u8], access: &super::Access<'_>,
+        parameters: super::Parameters<'_>, arguments: &[ScalarValue],
+    ) -> error::Result<()> {
+        let name = std::str::from_utf8(command.as_text())?;
+        let node = command.cursor_query().ok_or_else(sql_error::unsupported)?;
+        if command.cursor_hold() || node.contains_query_lock() { return Err(sql_error::unsupported()); }
+        self.activity.cursors.borrow_mut().begin(name, source)?;
+        let result = (|| {
+            let tracked = Self::track_heap(access, node);
+            let query = crate::QuerySource {
+                node: tracked.as_ref().map_or(node, |scan| &scan.query), source, settings: self.compile_settings(),
+            };
+            let view = access.with_common(&[]);
+            let plan = super::compile_read(&view, query, parameters)?;
+            let columns = plan.columns().to_vec();
+            let read = PendingRead { plan, arguments: arguments.to_vec(), bindings: view.bindings.take(), snapshot: view.snapshot.clone() };
+            let mut cursor = Self::ready_cursor(node, command.cursor_scroll(), tracked,
+                Some(Box::new(read)), columns, Vec::new());
+            cursor.binary = command.cursor_binary();
+            Ok(cursor)
+        })();
+        self.activity.cursors.borrow_mut().finish(name, result)
     }
 
     pub(super) fn nested_cursor(
@@ -477,33 +686,18 @@ impl Session {
         settings: &mut Option<Box<variables::SessionSettings>>,
     ) -> error::Result<u64> {
         let name = std::str::from_utf8(command.as_text())?;
-        if let Some(node) = command.cursor_query() {
-            if node.contains_query_lock() { return Err(sql_error::unsupported()); }
-            self.activity.cursors.borrow_mut().begin(name, source)?;
-            let result = (|| {
-                let tracked = Self::track_heap(access, node);
-                let query = crate::QuerySource {
-                    node: tracked.as_ref().map_or(node, |(_, read)| read), source, settings: self.compile_settings(),
-                };
-                let view = access.with_common(&[]);
-                let plan = super::compile_read(&view, query, super::Parameters::Simple)?;
-                let columns = plan.columns().to_vec();
-                let read = PendingRead { plan, bindings: view.bindings.take(), snapshot: view.snapshot.clone() };
-                Ok(Self::ready_cursor(node, command.cursor_scroll(), tracked.map(|(tablet, _)| tablet),
-                    Some(Box::new(read)), columns, Vec::new()))
-            })();
-            self.activity.cursors.borrow_mut().finish(name, result)?;
+        if command.cursor_query().is_some() {
+            self.declare_nested_cursor(command, source, access, super::Parameters::Simple, &[])?;
         } else if let Some(parser::CursorCommand::Fetch { motion, .. }) = command.cursor_command() {
             if !matches!(motion, parser::CursorMotion::Traverse(0)) {
                 if let Some(changed) = self.start_cursor(name, access, control, checks)? {
                     *settings = Some(changed);
                 }
             }
-            let rows = self.activity.cursors.borrow_mut().advance(name, motion, self.buffer_limit()?, &self.commands.borrow())?;
+            let rows = self.activity.cursors.borrow_mut().advance(name, motion, command.move_only(), || Ok(access.snapshot.clone()))?;
             return Ok(rows.len() as u64);
         } else {
-            self.activity.cursors.borrow_mut().close(name)?;
-            if name.is_empty() { self.portals.rollback(0); }
+            self.close_cursor(name)?;
         }
         Ok(0)
     }
@@ -537,7 +731,7 @@ impl Session {
             if let Some(checks) = checks { functions = functions.with_checks(checks); }
             let limit = super::output_batch_size(&read.plan, &view)?;
             functions.evaluate(|eval| {
-                read.plan.execute(&[], &view, control, eval, |mut batches| {
+                read.plan.execute(&read.arguments, &view, control, eval, |mut batches| {
                     while let Some(batch) = batches.next_batch(limit)? {
                         cursor.rows.extend(batch);
                     }
@@ -557,15 +751,62 @@ impl Session {
         let name = std::str::from_utf8(name)?;
         let portals = self.activity.cursors.borrow();
         let cursor = portals.entries.get(name).and_then(Portal::cursor).ok_or_else(|| missing(name))?;
-        let sources = node.as_update().map(|u| u.sources())
-            .or_else(|| node.as_delete().map(|d| d.sources())).ok_or_else(sql_error::unsupported)?;
-        let table = self.cursor_table(sources)?;
-        let Some(key) = cursor.position.as_ref().filter(|p| p.relation == table.oid()) else {
+        if cursor.retention == Retention::Held {
             return Err(Diagnostic::error(SqlState::INVALID_CURSOR_STATE,
-                format!(r#"cursor "{name}" is not a simply updatable scan of table "{}""#, table.name)).into());
+                format!(r#"cursor "{name}" is held from a previous transaction"#)).into());
+        }
+        let returning = node.returning_projection();
+        let mutation = returning.as_ref().map_or(node, |(write, _)| write);
+        let sources = mutation.as_update().map(|u| u.sources())
+            .or_else(|| mutation.as_delete().map(|d| d.sources())).ok_or_else(sql_error::unsupported)?;
+        let [source] = sources else { return Err(sql_error::unsupported()) };
+        let target = source.as_named_query_table().ok_or_else(sql_error::unsupported)?;
+        let table = self.read_access()?.positioned_table(crate::TableReference {
+            name: target.name.as_text(), schema: target.schema.map(Node::as_text),
+        })?;
+        let row = || cursor.at.checked_sub(1).and_then(|i| cursor.rows.get(i)).ok_or_else(|| Diagnostic::error(
+            SqlState::INVALID_CURSOR_STATE, format!(r#"cursor "{name}" is not positioned on a row"#)));
+        let unsupported = || Diagnostic::error(SqlState::INVALID_CURSOR_STATE,
+            format!(r#"cursor "{name}" is not a simply updatable scan of table "{}""#, table.name));
+        let (column, value, source) = if let Some(scan) = &cursor.lock_scan {
+            let mut targets = scan.targets.iter().filter(|t| t.binding.table.oid() == table.oid());
+            let target = targets.next();
+            if target.is_none() || targets.next().is_some() {
+                let reason = if target.is_none() { "does not have a FOR UPDATE/SHARE reference" }
+                    else { "has multiple FOR UPDATE/SHARE references" };
+                return Err(Diagnostic::error(SqlState::INVALID_CURSOR_STATE,
+                    format!(r#"cursor "{name}" {reason} to table "{}""#, table.name)).into());
+            }
+            let target = target.ok_or_else(unsupported)?;
+            let keys = target.keys(row()?)?;
+            let (base, key) = target.binding.lock_key(keys)?;
+            if self.read_access()?.snapshot.deleted_since(base.tablet, &key, scan.start)? {
+                return node.missing_current_row().map(Some).ok_or_else(sql_error::unsupported);
+            }
+            let (source, keys) = if table.has_descendants() || table.is_partitioned() {
+                let (oid, rest) = keys.split_first().ok_or_else(unsupported)?;
+                let id = oid.as_i64().map_err(scalar::Error::from)?.ok_or_else(unsupported)?;
+                (Some(u32::try_from(id)?), rest)
+            } else { (None, keys) };
+            let [value] = keys else { return Err(unsupported().into()) };
+            let column = if table.has_rowid() {
+                catalog::ROWID_NAME
+            } else if source.is_none() && table.codec().compact_primary() {
+                std::str::from_utf8(&table.codec().columns()[table.codec().primary_slot()].name)?
+            } else { return Err(unsupported().into()) };
+            (column, value, source)
+        } else {
+            let (_, origin, _) = cursor.command_source.as_ref().filter(|(oid, _, _)| *oid == table.oid())
+                .ok_or_else(unsupported)?;
+            let row = row()?;
+            let source = match origin {
+                HeapOrigin::Single(_) => None,
+                HeapOrigin::Family(leaves) => Some(HeapOrigin::source(row)
+                    .filter(|oid| leaves.contains_key(oid)).ok_or_else(sql_error::invalid_row)?),
+            };
+            (catalog::ROWID_NAME, row.last().ok_or_else(sql_error::invalid_row)?, source)
         };
-        let value = cursor.current.ok_or_else(|| Diagnostic::error(SqlState::INVALID_CURSOR_STATE,
-            format!(r#"cursor "{name}" is not positioned on a row"#)))?;
-        node.positioned_write(&key.column, value).map(Some).ok_or_else(sql_error::unsupported)
+        let id = value.as_i64().map_err(scalar::Error::from)?.ok_or_else(sql_error::invalid_row)?;
+        node.positioned_write_on(column, id, source).map(Some).ok_or_else(sql_error::unsupported)
     }
 }

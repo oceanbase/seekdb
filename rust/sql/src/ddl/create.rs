@@ -54,11 +54,7 @@ pub(super) fn table_target(
 }
 
 pub(super) fn prepare(node: &Node) -> error::Result<CreateTable<'_>> {
-    let ddl = binding::ddl::create_table(node).map_err(|error| match error {
-        binding::ddl::CreateTableError::Unsupported => sql_error::unsupported(),
-        binding::ddl::CreateTableError::InvalidEngine => sql_error::syntax(),
-    })?;
-    let syntax = ddl.syntax;
+    let syntax = binding::ddl::create_table(node).ok_or_else(sql_error::unsupported)?;
     Ok(CreateTable {
         foreign_server: node.foreign_server().map(std::str::from_utf8).transpose()?,
         on_commit: syntax.on_commit,

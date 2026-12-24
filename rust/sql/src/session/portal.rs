@@ -73,7 +73,7 @@ fn busy(name: &str) -> error::Error {
 impl Portals {
     pub(super) fn append_rows(&self, rows: &mut Vec<Row>) {
         rows.extend(self.entries.borrow().iter().map(|(name, entry)| {
-            entry.info.row(name, entry.data.as_ref().is_some_and(|data| data.scroll))
+            entry.info.row(name, entry.data.as_ref().is_some_and(|data| data.scroll), false, false)
         }));
     }
 
@@ -223,10 +223,23 @@ impl Portals {
             )
             .into());
         }
-        let rows = entry.data.as_ref().ok_or_else(|| busy(name))?;
+        let rows = entry.data.as_ref().ok_or_else(|| Diagnostic::error(
+            SqlState::INVALID_CURSOR_STATE, format!(r#"cannot drop active portal "{name}""#),
+        ))?;
         self.used.set(self.used.get() - rows.bytes);
         entries.remove(name);
         Ok(())
+    }
+
+    pub(super) fn close_all(&self) {
+        // with_rows takes the payload while a portal is executing. Its
+        // caller owns that payload and must be able to return it afterwards.
+        self.entries.borrow_mut().retain(|_, entry| {
+            let Some(rows) = &entry.data else { return true };
+            if entry.pinned { return true; }
+            self.used.set(self.used.get() - rows.bytes);
+            false
+        });
     }
 
     pub(super) fn mark(&self) -> u64 {

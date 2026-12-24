@@ -24,7 +24,6 @@ const COPYRIGHT: &str = "Copyright (c) 2011-present OceanBase Inc.";
 
 // Register startup options explicitly so adding a SQL variable does not expose a flag.
 const STARTUP_SETTINGS: &[(Key, &str)] = &[
-    (Key::Autocommit, "commit each statement automatically"),
     (Key::DataDirectory, "data directory for the instance"),
     (Key::Ipv6, "listen on IPv6 only (default IPv4)"),
     (
@@ -43,15 +42,9 @@ const STARTUP_SETTINGS: &[(Key, &str)] = &[
         Key::MaxSyslogFileSize,
         "maximum server log file size in bytes",
     ),
-    (Key::QueryTimeout, "query timeout in microseconds"),
-    (
-        Key::TransactionLockTimeout,
-        "transaction lock timeout in microseconds",
-    ),
-    (
-        Key::TransactionTimeout,
-        "transaction timeout in microseconds",
-    ),
+    (Key::StatementTimeout, "statement timeout in milliseconds"),
+    (Key::LockTimeout, "lock timeout in milliseconds"),
+    (Key::TransactionTimeout, "transaction timeout in milliseconds"),
     (Key::Port, "PostgreSQL port"),
     (Key::SyslogLevel, "server log level"),
     (Key::TransactionIsolation, "transaction isolation level"),

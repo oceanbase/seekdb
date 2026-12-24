@@ -177,7 +177,7 @@ pub fn recursive_terms<'sql>(
         return Err(clause_error("LIMIT", limit.count));
     }
     if syntax.lock().is_some() { return Err(clause_error("FOR UPDATE/SHARE", None)); }
-    if !syntax.has_only_binding_clauses(false) {
+    if !syntax.has_only_binding_clauses() {
         return Err(sql_error::unsupported());
     }
     let seed = anchor.as_query().ok_or_else(sql_error::unsupported)?;

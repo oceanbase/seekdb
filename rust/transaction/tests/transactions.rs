@@ -320,7 +320,7 @@ fn expired_transaction_cannot_publish_rows_or_keep_row_locks() {
     let deadline = Instant::now() + Duration::from_secs(1);
     let engine = Arc::new(engine);
     let expired = engine
-        .begin_for_client_until(Isolation::RepeatableRead, false, deadline, 0, true)
+        .begin_for_client(Isolation::RepeatableRead, false, Some(deadline), 0, true)
         .unwrap();
     insert(
         &engine,
@@ -331,7 +331,7 @@ fn expired_transaction_cannot_publish_rows_or_keep_row_locks() {
     .unwrap();
 
     let committed = engine
-        .begin_for_client_until(Isolation::ReadCommitted, false, deadline, 0, true)
+        .begin_for_client(Isolation::ReadCommitted, false, Some(deadline), 0, true)
         .unwrap();
     insert(
         &engine,
@@ -343,7 +343,7 @@ fn expired_transaction_cannot_publish_rows_or_keep_row_locks() {
     let version = engine.commit(&committed).unwrap();
 
     let with_effect = engine
-        .begin_for_client_until(Isolation::ReadCommitted, false, deadline, 0, true)
+        .begin_for_client(Isolation::ReadCommitted, false, Some(deadline), 0, true)
         .unwrap();
     let held = SnapshotId(NonZeroU64::new(41).unwrap());
     engine
@@ -387,7 +387,7 @@ fn expired_transaction_cannot_publish_rows_or_keep_row_locks() {
     assert!(engine.open_held_snapshot(held).unwrap().is_none());
 
     let reader = engine
-        .begin_for_client_until(Isolation::ReadCommitted, true, deadline, 0, true)
+        .begin_for_client(Isolation::ReadCommitted, true, Some(deadline), 0, true)
         .unwrap();
     assert!(matches!(
         engine.snapshot(Some(&reader)),

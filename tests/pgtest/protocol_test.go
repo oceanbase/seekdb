@@ -169,6 +169,16 @@ func TestPortalLifetime(t *testing.T) {
 	exchange("ROLLBACK I", rollback)
 	exchange("34000 I", runNamed, sync)
 
+	exchange("42P02 I", &pgproto3.Query{String: "SELECT $1, $2"})
+
+	// Invalid Bind must fail without Execute and must not install the portal.
+	exchange("08P01 I", &pgproto3.Bind{PreparedStatement: "s", DestinationPortal: "bad", Parameters: [][]byte{[]byte("1")}}, sync)
+	exchange("34000 I", &pgproto3.Execute{Portal: "bad"}, sync)
+	exchange("08P01 I", &pgproto3.Bind{PreparedStatement: "s", ParameterFormatCodes: []int16{0, 1}}, sync)
+	exchange("26000 I", &pgproto3.Bind{PreparedStatement: "missing"}, sync)
+	exchange("42601 I", &pgproto3.Parse{Query: "select 1; select 2"}, sync)
+	exchange("bind row=7 SELECT 1 I", bind, run, sync)
+
 	// Use a row-dependent divisor so the error occurs during execution.
 	fail := &pgproto3.Parse{Query: "SELECT 1/(i-1) FROM generate_series(1,2) AS g(i)"}
 	exchange("parse bind 22012 I", fail, &pgproto3.Bind{}, run, bind, run, sync)
@@ -1913,6 +1923,334 @@ func TestByteaArrayBinary(t *testing.T) {
 		if got.Err != nil || len(got.Rows) != 1 || len(got.FieldDescriptions) != 1 ||
 			got.FieldDescriptions[0].DataTypeOID != 1001 || !bytes.Equal(got.Rows[0][0], want.Bytes()) {
 			t.Fatalf("%s returned %x, want %x, error %v", q, got.Rows, want.Bytes(), got.Err)
+		}
+	}
+}
+
+func TestBinaryCopy(t *testing.T) {
+	ctx, c := connect(t)
+	if _, err := c.Exec(ctx, "create temp table binary_rows (k int, v text, b bytea)").ReadAll(); err != nil {
+		t.Fatal(err)
+	}
+	// One tuple with an integer, a NULL and two arbitrary octets.
+	payload := []byte("PGCOPY\n\xff\r\n\x00\x00\x00\x00\x00\x00\x00\x00\x00" +
+		"\x00\x03\x00\x00\x00\x04\x00\x00\x00\x2a\xff\xff\xff\xff\x00\x00\x00\x02\x00\xff\xff\xff")
+	const load = "copy binary binary_rows from stdin"
+	tag, err := c.CopyFrom(ctx, bytes.NewReader(payload), load)
+	if err != nil || tag.String() != "COPY 1" {
+		t.Fatalf("load %v %v", tag, err)
+	}
+	// Fail after the first tuple and prove the statement rolled it back.
+	for _, bad := range [][]byte{append(bytes.Clone(payload[:len(payload)-2]), 0, 2), append(bytes.Clone(payload), 0)} {
+		_, err = c.CopyFrom(ctx, bytes.NewReader(bad), load)
+		var pg *pgconn.PgError
+		if !errors.As(err, &pg) || pg.Code != "22P04" {
+			t.Fatalf("invalid trailer %v", err)
+		}
+	}
+	for _, sql := range []string{"copy binary binary_rows to stdout", "copy (select k,v,b from binary_rows) to stdout (format binary)"} {
+		var data bytes.Buffer
+		tag, err = c.CopyTo(ctx, &data, sql)
+		if err != nil || tag.String() != "COPY 1" || !bytes.Equal(data.Bytes(), payload) {
+			t.Fatalf("round trip %s: %x %v %v", sql, data.Bytes(), tag, err)
+		}
+	}
+}
+
+func TestBinaryCopyClientEncoding(t *testing.T) {
+	ctx, c := connect(t)
+	if _, err := c.Exec(ctx, "create temp table encoded_rows(v text, b bytea, n text); set client_encoding='LATIN1'").ReadAll(); err != nil {
+		t.Fatal(err)
+	}
+	// PostgreSQL 19 binary frame for é, two raw octets and a null.
+	frame := []byte("PGCOPY\n\xff\r\n\x00\x00\x00\x00\x00\x00\x00\x00\x00" +
+		"\x00\x03\x00\x00\x00\x01\xe9\x00\x00\x00\x02\x00\xff\xff\xff\xff\xff\xff\xff")
+	tag, err := c.CopyFrom(ctx, bytes.NewReader(frame), "copy encoded_rows from stdin (format binary)")
+	if err != nil || tag.String() != "COPY 1" {
+		t.Fatalf("load %v %v", tag, err)
+	}
+	for _, sql := range []string{"copy encoded_rows to stdout (format binary)", "copy (select * from encoded_rows) to stdout (format binary, encoding 'UTF8')"} {
+		var data bytes.Buffer
+		tag, err = c.CopyTo(ctx, &data, sql)
+		if err != nil || tag.String() != "COPY 1" || !bytes.Equal(data.Bytes(), frame) {
+			t.Fatalf("export %s: %x %v %v", sql, data.Bytes(), tag, err)
+		}
+	}
+	if _, err := c.Exec(ctx, "set client_encoding='UTF8'").ReadAll(); err != nil {
+		t.Fatal(err)
+	}
+	rows, err := c.Exec(ctx, "select v from encoded_rows").ReadAll()
+	if err != nil || len(rows) != 1 || len(rows[0].Rows) != 1 || string(rows[0].Rows[0][0]) != "é" {
+		t.Fatalf("decoded row %v %v", rows, err)
+	}
+	if _, err := c.Exec(ctx, "insert into encoded_rows(v) values ('€'); set client_encoding='LATIN1'").ReadAll(); err != nil {
+		t.Fatal(err)
+	}
+	var out bytes.Buffer
+	_, err = c.CopyTo(ctx, &out, "copy encoded_rows to stdout (format binary)")
+	var pg *pgconn.PgError
+	if !errors.As(err, &pg) || pg.Code != "22P05" {
+		t.Fatalf("unrepresentable character: %v", err)
+	}
+	if _, err := c.Exec(ctx, "select 1").ReadAll(); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestDescribeExecute(t *testing.T) {
+	ctx, c := connect(t)
+	if _, err := c.Exec(ctx, "create temp table events(k integer); prepare add_event(int) as insert into events values ($1) returning k as event_id").ReadAll(); err != nil {
+		t.Fatal(err)
+	}
+	for _, check := range []struct {
+		query string
+		name  string
+		oid   uint32
+	}{
+		{"execute add_event(42)", "event_id", pgtype.Int4OID},
+		{"explain execute add_event(42)", "QUERY PLAN", pgtype.TextOID},
+		{"explain (format json) execute add_event(42)", "QUERY PLAN", pgtype.JSONOID},
+	} {
+		stmt, err := c.Prepare(ctx, "", check.query, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(stmt.Fields) != 1 || stmt.Fields[0].Name != check.name || stmt.Fields[0].DataTypeOID != check.oid {
+			t.Fatalf("%s: unexpected fields %v", check.query, stmt.Fields)
+		}
+	}
+	result, err := c.Exec(ctx, "select count(*) from events").ReadAll()
+	if err != nil || string(result[0].Rows[0][0]) != "0" {
+		t.Fatalf("Describe modified events: %v %v", result, err)
+	}
+}
+
+func TestDiscardAll(t *testing.T) {
+	ctx, c := connect(t)
+	if _, err := c.Prepare(ctx, "before_reset", "select 1", nil); err != nil {
+		t.Fatal(err)
+	}
+	for _, command := range []string{"DISCARD TEMP", "DISCARD ALL"} {
+		result, err := c.Exec(ctx, command).ReadAll()
+		if err != nil || len(result) != 1 || result[0].CommandTag.String() != command {
+			t.Fatalf("%s: %v %v", command, result, err)
+		}
+		_, err = c.ExecPrepared(ctx, "before_reset", nil, nil, nil).Close()
+		if command == "DISCARD TEMP" {
+			if err != nil {
+				t.Fatal(err)
+			}
+		} else {
+			var pg *pgconn.PgError
+			if !errors.As(err, &pg) || pg.Code != "26000" {
+				t.Fatalf("expected missing prepared statement after DISCARD ALL, got %v", err)
+			}
+		}
+	}
+	if _, err := c.Prepare(ctx, "before_reset", "select 2", nil); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestBinaryCursor(t *testing.T) {
+	ctx, c := connect(t)
+	for _, sql := range []string{"begin", "declare bc binary scroll cursor with hold for select 42::int4 as n", "commit"} {
+		if _, err := c.Exec(ctx, sql).ReadAll(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	rows, err := c.Exec(ctx, "select is_binary, is_holdable, is_scrollable from pg_cursors where name='bc'").ReadAll()
+	if err != nil || len(rows) != 1 || len(rows[0].Rows) != 1 || string(bytes.Join(rows[0].Rows[0], nil)) != "ttt" {
+		t.Fatalf("cursor metadata: %v %v", rows, err)
+	}
+	rows, err = c.Exec(ctx, "fetch next from bc").ReadAll()
+	if err != nil || len(rows) != 1 || rows[0].CommandTag.String() != "FETCH 1" ||
+		len(rows[0].FieldDescriptions) != 1 || rows[0].FieldDescriptions[0].Format != 1 ||
+		len(rows[0].Rows) != 1 || !bytes.Equal(rows[0].Rows[0][0], []byte{0, 0, 0, 42}) {
+		t.Fatalf("binary FETCH: %v %v", rows, err)
+	}
+	rows, err = c.Exec(ctx, "fetch next from bc").ReadAll()
+	if err != nil || len(rows) != 1 || rows[0].CommandTag.String() != "FETCH 0" || len(rows[0].Rows) != 0 {
+		t.Fatalf("empty FETCH: %v %v", rows, err)
+	}
+	// Bind result formats take precedence over DECLARE BINARY.
+	text := c.ExecParams(ctx, "fetch first from bc", nil, nil, nil, []int16{0}).Read()
+	if text.Err != nil || len(text.Rows) != 1 || string(text.Rows[0][0]) != "42" || text.FieldDescriptions[0].Format != 0 {
+		t.Fatalf("text Bind on binary cursor: %v", text)
+	}
+}
+
+func TestEmptyFailedTransaction(t *testing.T) {
+	ctx, c := connect(t)
+	if _, err := c.Exec(ctx, "begin").ReadAll(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := c.Exec(ctx, "select 1/0").ReadAll(); err == nil || c.TxStatus() != 'E' {
+		t.Fatalf("expected failed transaction, got %v %c", err, c.TxStatus())
+	}
+	desc, err := c.Prepare(ctx, "blank", "/* empty */ ;", nil)
+	if err != nil || len(desc.Fields) != 0 || c.TxStatus() != 'E' {
+		t.Fatalf("describe empty statement: %v %v %c", desc, err, c.TxStatus())
+	}
+	_, err = c.ExecPrepared(ctx, "blank", nil, nil, nil).Close()
+	var pg *pgconn.PgError
+	if !errors.As(err, &pg) || pg.Code != "25P02" || c.TxStatus() != 'E' {
+		t.Fatalf("empty Bind: %v %c", err, c.TxStatus())
+	}
+	if _, err := c.Exec(ctx, "rollback").ReadAll(); err != nil || c.TxStatus() != 'I' {
+		t.Fatalf("rollback: %v %c", err, c.TxStatus())
+	}
+}
+
+func TestBatchSyntaxPosition(t *testing.T) {
+	ctx, c := connect(t)
+	for _, sql := range []string{"SELECT 5 ; SELECT 6 + ; SELECT 7", "select '树;叶'; /* 注释 */ select 1; select 2 + ;"} {
+		results, err := c.Exec(ctx, sql).ReadAll()
+		want := int32(len([]rune(sql[:strings.LastIndex(sql, "+ ;")+2])) + 1)
+		var pg *pgconn.PgError
+		if !errors.As(err, &pg) || pg.Code != "42601" || pg.Position != want || len(results) != 0 {
+			t.Fatalf("%q expected parse failure at %d before execution, got %#v %v", sql, want, pg, results)
+		}
+	}
+}
+
+func TestUnknownParameterNames(t *testing.T) {
+	ctx, c := connect(t)
+	for query, name := range map[string]string{
+		"show Missing_Option":                           "missing_option",
+		"reset Missing_Option":                          "missing_option",
+		"set Missing_Option=1":                          "missing_option",
+		"set Missing.Example from current":              "missing.example",
+		"select current_setting('Missing_Option')":      "Missing_Option",
+		"select set_config('Missing_Option','1',false)": "Missing_Option",
+	} {
+		_, err := c.Exec(ctx, query).ReadAll()
+		var pg *pgconn.PgError
+		if !errors.As(err, &pg) || pg.Code != "42704" || pg.Message != "unrecognized configuration parameter \""+name+"\"" {
+			t.Fatalf("%s: %v", query, err)
+		}
+	}
+}
+
+func TestLockingDiagnostics(t *testing.T) {
+	ctx, c := connect(t)
+	if _, err := c.Exec(ctx, "create temp table items(i int); insert into items values (1)").ReadAll(); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct{ query, strength, reason string }{
+		{"select min(i) from items", "UPDATE", "aggregate functions"},
+		{"select 1 from items order by max(i)", "KEY SHARE", "aggregate functions"},
+		{"select min(i) from items having min(i)>1", "NO KEY UPDATE", "HAVING clause"},
+		{"select distinct i from items", "SHARE", "DISTINCT clause"},
+		{"select row_number() over () from items", "SHARE", "window functions"},
+		{"select generate_series(1,i) from items", "UPDATE", "set-returning functions in the target list"},
+	} {
+		query := tc.query + " FOR " + tc.strength
+		_, err := c.Exec(ctx, query).ReadAll()
+		var pg *pgconn.PgError
+		if !errors.As(err, &pg) || pg.Code != "0A000" || pg.Message != "FOR "+tc.strength+" is not allowed with "+tc.reason {
+			t.Errorf("%s got %v", query, err)
+		}
+	}
+	r, err := c.Exec(ctx, "select (select min(i) from items) from items for share").ReadAll()
+	if err != nil || len(r) != 1 || len(r[0].Rows) != 1 || string(r[0].Rows[0][0]) != "1" {
+		t.Fatalf("nested aggregate got %v, %v", r, err)
+	}
+}
+
+func TestTemporaryCursorAndCopySnapshot(t *testing.T) {
+	ctx, c := connect(t)
+	exec := func(sql string) []*pgconn.Result {
+		t.Helper()
+		results, err := c.Exec(ctx, sql).ReadAll()
+		if err != nil {
+			t.Fatal(err)
+		}
+		return results
+	}
+	exec("create temp table h(i int); insert into h values (1),(2),(3),(4); update h set i=9 where i=1; insert into h values(5); update h set i=8 where i=3")
+	exec("begin; declare cur cursor for select i from h order by i; savepoint s; update h set i=7 where i=2")
+	const original = "2\n4\n5\n8\n9\n"
+	check := func(sql string) {
+		t.Helper()
+		var data bytes.Buffer
+		for _, row := range exec(sql)[0].Rows {
+			data.Write(row[0])
+			data.WriteByte('\n')
+		}
+		if data.String() != original {
+			t.Fatalf("%s returned %q", sql, data.String())
+		}
+	}
+	check("fetch all from cur")
+	copyRows := func(want string) {
+		t.Helper()
+		var out bytes.Buffer
+		tag, err := c.CopyTo(ctx, &out, "copy (select i from h order by i) to stdout")
+		if err != nil || tag.RowsAffected() != 5 || out.String() != want {
+			t.Fatalf("copy returned %q, %v, %v", out.String(), tag, err)
+		}
+	}
+	copyRows("4\n5\n7\n8\n9\n")
+	exec("rollback to s")
+	copyRows(original)
+	exec("commit")
+	check("select i from h order by i")
+}
+
+func TestActivityQueryID(t *testing.T) {
+	ctx, c := connect(t)
+	exec := func(sql string) []*pgconn.Result {
+		t.Helper()
+		results, err := c.Exec(ctx, sql).ReadAll()
+		if err != nil {
+			t.Fatal(err)
+		}
+		return results
+	}
+	exec("set compute_query_id=on")
+	id := func(predicate string) string {
+		t.Helper()
+		rows := exec("select query_id from pg_stat_activity where pid=pg_backend_pid() and " + predicate)[0].Rows
+		if len(rows) != 1 || rows[0][0] == nil {
+			t.Fatalf("missing query ID for %s", predicate)
+		}
+		return string(rows[0][0])
+	}
+	base := id("1 > 0")
+	if base != id("12345 > 1") || base == id("1 >= 0") {
+		t.Fatal("query ID should ignore constant values and distinguish comparison operators")
+	}
+	exec("begin; set local track_activities=off")
+	row := exec("select state, query, query_id from pg_stat_activity where pid=pg_backend_pid()")[0].Rows[0]
+	if string(row[0]) != "disabled" || row[1] == nil || len(row[1]) != 0 || row[2] != nil {
+		t.Fatalf("activity while disabled: %q", row)
+	}
+	exec("rollback")
+	if base != id("1 > 0") {
+		t.Fatal("rollback did not restore activity tracking")
+	}
+	exec("set compute_query_id=off")
+	row = exec("select state, query_id from pg_stat_activity where pid=pg_backend_pid()")[0].Rows[0]
+	if string(row[0]) != "active" || row[1] != nil {
+		t.Fatalf("activity with query IDs off: %q", row)
+	}
+}
+
+func TestParameterDiagnostics(t *testing.T) {
+	ctx, c := connect(t)
+	for _, query := range []string{"set search_path = null, null", "set local search_path to null, foo", "set work_mem to default, '4MB'"} {
+		_, err := c.Exec(ctx, query).ReadAll()
+		var pg *pgconn.PgError
+		if !errors.As(err, &pg) || pg.Code != "42601" || int(pg.Position) != strings.Index(query, ",")+1 {
+			t.Errorf("%s got %v, expected syntax error at comma", query, err)
+		}
+	}
+	for _, query := range []string{`set custom."not-valid" to 3`, "select set_config('multi.1', 'x', false)"} {
+		_, err := c.Exec(ctx, query).ReadAll()
+		var pg *pgconn.PgError
+		if !errors.As(err, &pg) || pg.Code != "42602" || pg.Detail != "Custom parameter names must be two or more simple identifiers separated by dots." {
+			t.Errorf("%s got %v, expected invalid name with detail", query, err)
 		}
 	}
 }

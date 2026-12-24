@@ -78,8 +78,8 @@ impl Resolver<'_, '_> {
     }
 
     fn check_signature(self, row: &Proc, signature: &ProcedureSignature) -> Result<()> {
+        let args = signature.args();
         let ProcedureSignature {
-            args,
             result,
             kind,
             variadic,
@@ -98,7 +98,7 @@ impl Resolver<'_, '_> {
             || row.prosqlbody.is_some()
             || row.prolang != Oid(12)
             || row.proretset != i64::from(routine(row.oid).is_some_and(Routine::returns_set))
-            || row.pronamespace != PG_CATALOG
+            || row.pronamespace != crate::bootstrap::builtin_namespace(row.oid)
         {
             return Err(Error::InvalidCatalog);
         }
@@ -121,7 +121,7 @@ impl Resolver<'_, '_> {
             let base = self.domain_type(input)?.map_or(input, |ty| ty.base_type().oid());
             if !matches!(agg.aggtransfn, procedure::INT4PL | procedure::INT4_SUM)
                 || row.pronargs != 1 || row.prosrc != "aggregate_dummy" || row.proretset != 0
-                || row.prorettype != support.result || support.args != [row.prorettype, base]
+                || row.prorettype != support.result || support.args() != [row.prorettype, base]
             {
                 return Err(Error::InvalidCatalog);
             }
@@ -129,7 +129,7 @@ impl Resolver<'_, '_> {
             // signature is needed for the kernel's input and state types.
             return Ok(Routine {
                 oid: row.oid, name: "aggregate_dummy", implementation: Implementation::Builtin,
-                kind: row.prokind, variadic: Oid::INVALID, operator: None, args: &support.args[1..],
+                kind: row.prokind, variadic: Oid::INVALID, operator: None, args: &support.args()[1..],
                 result: row.prorettype, executable: true, null_behavior: NullBehavior::CalledOnNullInput,
                 volatility: row.provolatile, nullability: ResultNullability::Always,
                 collation: ResultCollation::FromArguments, comparison: None,

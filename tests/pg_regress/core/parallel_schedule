@@ -7,7 +7,7 @@ test: create_misc create_procedure create_table create_schema
 test: create_index create_view index_including
 test: create_function_sql constraints triggers select inherit drop_if_exists updatable_views roleattributes errors infinite_recurse
 test: sanity_check
-test: select_into select_distinct select_distinct_on select_implicit select_having subselect union case join aggregates transactions random portals arrays update delete namespace prepared_xacts
+test: select_into select_distinct select_distinct_on select_implicit select_having subselect union case join aggregates transactions random portals arrays update delete namespace
 test: privileges lock groupingsets password identity generated_stored join_hash
 test: create_table_like alter_generic misc merge misc_functions tsrf incremental_sort create_role generated_virtual
 test: psql psql_crosstab

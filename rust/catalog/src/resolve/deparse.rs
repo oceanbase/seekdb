@@ -1451,7 +1451,7 @@ impl<'a, 's, 'p> Definition<'a, 's, 'p> {
                 let mut text = self.expr(arg)?;
                 if let Expr::Literal(literal) = arg {
                     if literal.form == LiteralForm::Text {
-                        let target = signature.and_then(|s| s.args.get(index)).copied()
+                        let target = signature.and_then(|s| s.args().get(index)).copied()
                             .filter(|oid| oid.category() != "P").unwrap_or_else(|| arg.sql_type().map_or(literal.return_type.oid(), |t| t.oid()));
                         let ty = self.resolver.format_type(target, None)?;
                         text.push_str("::");
@@ -1891,7 +1891,7 @@ impl<'a, 's, 'p> Definition<'a, 's, 'p> {
                     let oid_argument = self.plan_aliases.is_some()
                         && c.comparisons.get(index).is_some_and(|cmp| matches!(cmp.operator,
                             query::ComparisonOperator::Catalog(p) if procedure::signature(p.oid)
-                                .is_some_and(|s| s.args.get(1) == Some(&Oid::OID))));
+                                .is_some_and(|s| s.args().get(1) == Some(&Oid::OID))));
                     let label = match test {
                         Expr::SignedInteger { value, .. } if oid_argument => format!("'{}'::oid", *value as u32),
                         _ => self.expr(test)?,
@@ -2215,7 +2215,7 @@ impl<'a, 's, 'p> Definition<'a, 's, 'p> {
                 let n = match a.function { Some(f) => self.resolver.function_label(a.ordered_alias.unwrap_or(f.oid))?, None => "GROUPING".into() };
                 let ordered = a.function.is_some_and(|f| procedure::ordered_set(f.oid).is_some());
                 let mut args = if self.plan_aliases.is_some() && matches!(a.arguments.as_slice(), [Expr::Null])
-                    && a.function.and_then(|p| procedure::signature(p.oid)).is_some_and(|s| s.args == [Oid::ANY]) {
+                    && a.function.and_then(|p| procedure::signature(p.oid)).is_some_and(|s| s.args() == [Oid::ANY]) {
                     "NULL::unknown".into()
                 } else if !ordered && a.arguments.is_empty() { "*".into() } else if let Some(f) = a.function {
                     self.procedure_args(f.oid, &a.arguments)?

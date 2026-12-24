@@ -1,0 +1,21 @@
+--disable_query_log
+--connect tracked
+SET compute_query_id=on;
+--let $tracked_pid = `SELECT pg_backend_pid()`
+--switch default
+--eval SELECT state, query_id IS NOT NULL AS retained FROM pg_stat_activity WHERE pid=$tracked_pid
+CREATE ROLE hidden_activity;
+SET ROLE hidden_activity;
+--error 42501
+SET track_activities=off;
+--error 42501
+SET compute_query_id=on;
+--eval SELECT query_id IS NULL AS hidden, query FROM pg_stat_activity WHERE pid=$tracked_pid
+RESET ROLE;
+DROP ROLE hidden_activity;
+--switch tracked
+SET track_activities=off;
+SELECT 42 AS private_value;
+--switch default
+--eval SELECT state, query_id IS NULL AS hidden, length(query) AS bytes FROM pg_stat_activity WHERE pid=$tracked_pid
+--disconnect tracked

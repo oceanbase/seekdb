@@ -50,7 +50,7 @@ fn store(instance: &Instance, sql: &[u8]) -> Result<Vec<u8>, codec::Error<catalo
     let lookup = Sources(Binder::simple(resolver), resolver);
     let parsed = parse(
         sql,
-        SqlMode { postgres: true, ansi_quotes: true, ..SqlMode::default() },
+        SqlMode::default(),
         ParseMode::Sql,
         StackBounds {
             low: 0,
@@ -126,8 +126,8 @@ fn stored_columns_follow_identity_across_renames_but_never_rebind_by_name() {
         bytes
     );
     drop(snap);
-    rewrite::query(&mut restored);
-    assert!(optimizer::optimize(restored).is_ok());
+    optimizer::query_optimizer::normalize(&mut restored);
+    assert!(optimizer::logical_plan(restored).is_ok());
     run("ALTER TABLE changed DROP COLUMN cost");
     run("ALTER TABLE changed ADD COLUMN cost INT");
     assert!(matches!(
@@ -147,7 +147,7 @@ fn stored_comparisons_keep_both_identities_and_revalidate_the_snapshot() {
     query(&mut session, "CREATE TABLE t(id bigint PRIMARY KEY)").unwrap();
     let bytes = store(&instance, b"SELECT id FROM t WHERE id=2").unwrap();
     let mut query_tree = load(&instance, &bytes).unwrap();
-    rewrite::query(&mut query_tree);
+    optimizer::query_optimizer::normalize(&mut query_tree);
     let [Predicate::Compare { operator: ComparisonOperator::Catalog(procedure), .. }] =
         query_tree.filter.as_slice() else { panic!("missing comparison") };
     assert_eq!((procedure.oid, procedure.operator), (procedure::INT84EQ, Some(Oid(416))));
@@ -900,7 +900,7 @@ fn stored_calls_are_checked_and_rewritten_inside_conditional_branches() {
         predicate
     }
     assert!(matches!(condition(&restored), Predicate::Membership { .. }));
-    rewrite::query(&mut restored);
+    optimizer::query_optimizer::normalize(&mut restored);
     assert!(matches!(condition(&restored), Predicate::Compare { .. }));
 
     let encoded = String::from_utf8(bytes).unwrap();

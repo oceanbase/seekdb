@@ -151,9 +151,9 @@ use settings::CompileSettings;
 #[cfg(test)]
 use statement::parse_statement;
 use statement::{
-    ParsedStatement, PrepareError, QuerySource, SavepointCommand, SessionCommand,
-    SessionValue, StackBounds, Statement, TableReference, TransactionCommand,
-    VariableAssignment, VariableProjection, VariableValue, WriteSource,
+    ParsedStatement, QuerySource, SavepointCommand, SessionCommand,
+    StackBounds, Statement, TableReference, TransactionCommand,
+    VariableAssignment, VariableValue, WriteSource,
 };
 use write::{prepare_write, ColumnDefault, CompiledWrite, WriteColumn, WriteKind, WriteTable};
 

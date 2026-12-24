@@ -1,35 +1,29 @@
 --disable_query_log
-show transaction_deferrable;
-set default_transaction_deferrable = on;
-start transaction not deferrable, isolation level repeatable read, read write;
-show transaction_deferrable;
+--error 0A000
+start transaction not deferrable, isolation level repeatable read, read only;
+--error 0A000
+set session characteristics as transaction read only, deferrable;
+show default_transaction_read_only;
+start transaction isolation level repeatable read, read write;
 show transaction_isolation;
 rollback and chain;
-show transaction_deferrable;
 show transaction_isolation;
 commit;
-show transaction_deferrable;
-reset default_transaction_deferrable;
 begin;
-set transaction isolation level serializable, read only, deferrable;
+set transaction isolation level serializable, read only;
 show transaction_isolation;
 show transaction_read_only;
-show transaction_deferrable;
 commit and chain;
-show transaction_deferrable;
+show transaction_read_only;
 --error 22012
 select 1/0;
 commit and chain;
-show transaction_deferrable;
+show transaction_read_only;
 rollback;
-show transaction_deferrable;
+show transaction_read_only;
 begin read only;
 --error 0A000
 reset transaction_read_only;
-rollback;
-begin;
---error 0A000
-reset transaction_deferrable;
 rollback;
 begin;
 --error 0A000
@@ -37,11 +31,15 @@ reset transaction_isolation;
 rollback;
 begin;
 select 1 as fixed;
---error 25001
+--error 0A000
 set transaction deferrable;
+--error 25P02
+select 1;
 rollback;
 begin;
 savepoint child;
---error 25001
-set transaction deferrable;
+--error 0A000
+begin deferrable;
+rollback to child;
+show transaction_read_only;
 rollback;

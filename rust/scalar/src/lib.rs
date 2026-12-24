@@ -641,7 +641,7 @@ pub enum PhysicalExprKind<T = Arc<PhysicalExpr>> {
         pattern: T,
         escape: T,
         insensitive: bool,
-        cache: std::sync::OnceLock<regex::Regex>,
+        cache: sql_function::LikeMatcher,
     },
     ArrayComparison {
         input: T,
@@ -776,6 +776,13 @@ impl<T> PhysicalExprKind<T> {
     pub fn try_map_children<U, E>(
         self,
         mut map: impl FnMut(T) -> Result<U, E>,
+    ) -> Result<PhysicalExprKind<U>, E> {
+        self.map_children(&mut map)
+    }
+
+    fn map_children<U, E>(
+        self,
+        mut map: &mut dyn FnMut(T) -> Result<U, E>,
     ) -> Result<PhysicalExprKind<U>, E> {
         Ok(match self {
             Self::Input(value) => PhysicalExprKind::Input(value),
@@ -1056,7 +1063,7 @@ const MAX_DEPTH: usize = 64;
 const MAX_EVALUATION_NODES: usize = 65_536;
 
 /// An immutable executable expression. Each child is independently owned.
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub struct PhysicalExpr {
     kind: PhysicalExprKind,
     result_type: SqlType,
@@ -1106,6 +1113,26 @@ impl EvalValue<'_> {
 }
 
 impl PhysicalExpr {
+    /// Consume a node for rewriting. Rebuild derived depth and size after
+    /// mapping its children, and leave shared plans unchanged.
+    pub fn into_parts(self: Arc<Self>) -> (PhysicalExprKind, SqlType) {
+        let node = Arc::unwrap_or_clone(self);
+        (node.kind, node.result_type)
+    }
+
+    /// The memo slot does not affect the validated tree shape.
+    pub fn with_memo_slot(mut self: Arc<Self>, slot: usize) -> Arc<Self> {
+        Arc::make_mut(&mut self).projection_slot = Some(slot);
+        self
+    }
+
+    pub fn try_map_children<E>(
+        &self,
+        mut map: impl FnMut(Arc<Self>) -> Result<Arc<Self>, E>,
+    ) -> Result<PhysicalExprKind, E> {
+        self.kind.clone().map_children(&mut map)
+    }
+
     pub fn try_new(kind: PhysicalExprKind, result_type: SqlType) -> Result<Arc<Self>, Error> {
         Self::with_projection_slot(kind, result_type, None)
     }
@@ -1417,7 +1444,7 @@ impl PhysicalExpr {
 
     fn operand<'a>(
         &'a self,
-        input: &impl Fn(InputSlot, &'a SqlType) -> Result<EvalValue<'a>, Error>,
+        input: &dyn Fn(InputSlot, &'a SqlType) -> Result<EvalValue<'a>, Error>,
         parameters: &'a [ScalarValue],
         context: EvalContext<'_>,
         memo: Option<&ProjectionMemo>,
@@ -1435,7 +1462,7 @@ impl PhysicalExpr {
 
     fn eval<'a>(
         &'a self,
-        input: &impl Fn(InputSlot, &'a SqlType) -> Result<EvalValue<'a>, Error>,
+        input: &dyn Fn(InputSlot, &'a SqlType) -> Result<EvalValue<'a>, Error>,
         parameters: &'a [ScalarValue],
         context: EvalContext<'_>,
         memo: Option<&ProjectionMemo>,
@@ -1453,7 +1480,7 @@ impl PhysicalExpr {
 
     fn eval_kind<'a>(
         &'a self,
-        input: &impl Fn(InputSlot, &'a SqlType) -> Result<EvalValue<'a>, Error>,
+        input: &dyn Fn(InputSlot, &'a SqlType) -> Result<EvalValue<'a>, Error>,
         parameters: &'a [ScalarValue],
         context: EvalContext<'_>,
         memo: Option<&ProjectionMemo>,
@@ -1482,20 +1509,7 @@ impl PhysicalExpr {
             }
             PhysicalExprKind::Like { input, pattern, escape, cache, insensitive } => {
                 let (input, pattern, escape) = (child(input)?, child(pattern)?, child(escape)?);
-                if pattern.is_null() || escape.is_null() { return Ok(ScalarValue::NULL); }
-                let pattern = sql_function::like_pattern(&pattern, &escape)?;
-                let Some(input) = input.as_bytes()? else { return Ok(ScalarValue::NULL) };
-                let input = std::str::from_utf8(input).map_err(|_| Error::InvalidText)?;
-                let compiled;
-                let regex = if let Some(re) = cache.get().filter(|re| re.as_str() == pattern) {
-                    re
-                } else {
-                    compiled = regex::RegexBuilder::new(&pattern).case_insensitive(*insensitive).dot_matches_new_line(true)
-                        .build().map_err(|_| FunctionError::InvalidRegularExpression)?;
-                    cache.get_or_init(|| compiled.clone());
-                    &compiled
-                };
-                Ok(ScalarValue::boolean(regex.is_match(input)))
+                cache.evaluate(&input, &pattern, &escape, *insensitive).map_err(Error::from)
             }
             PhysicalExprKind::ArrayComparison { input, array, function, all } => {
                 let mut arguments = [child(input)?, ScalarValue::NULL];

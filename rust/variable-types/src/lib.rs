@@ -48,9 +48,6 @@ impl Input {
     pub fn parse(&self, key: Key) -> io::Result<Value> {
         match self {
             Self::Text(text) => key.parse(text),
-            Self::Null if matches!(key, Key::CharacterSetResults | Key::NcharacterSetConnection) => {
-                Ok(Value::Charset(None))
-            }
             Self::Null => Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
                 format!("{} does not accept NULL", key.name()),
@@ -114,7 +111,7 @@ pub trait Configuration: Send + Sync {
 
 impl Snapshot {
     pub fn initial(file: FileValues, overrides: FileValues) -> Self {
-        let mut effective = Settings::from_values(file.clone());
+        let mut effective = Settings::from_values(&file);
         for (&key, value) in &overrides {
             effective.set(key, value.clone());
         }
@@ -136,7 +133,7 @@ impl Snapshot {
     }
 
     pub fn updated(&self, file: FileValues) -> Self {
-        let mut effective = Settings::from_values(file.clone());
+        let mut effective = Settings::from_values(&file);
         // Restart-only values and command-line overrides stay fixed until restart.
         for key in Key::all().filter(|key| key.restart() || self.overrides.contains_key(key)) {
             effective.set(key, self.effective.get(key).clone());

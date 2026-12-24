@@ -3,7 +3,7 @@ CREATE TABLE locked_rows(id BIGINT PRIMARY KEY, value BIGINT);
 INSERT INTO locked_rows VALUES (1,10),(2,20);
 --source include/ddl_sessions.inc
 --switch waiter
-SET SESSION TRANSACTION ISOLATION LEVEL READ COMMITTED;
+SET SESSION CHARACTERISTICS AS TRANSACTION ISOLATION LEVEL READ COMMITTED;
 --switch default
 BEGIN;
 UPDATE locked_rows SET value=15 WHERE id=1;
@@ -76,7 +76,7 @@ UPDATE locked_rows SET value=19 WHERE id=1;
 --source include/wait_for_ddl_lock.inc
 --dirty_close waiter
 --switch observer
-SET ob_trx_lock_timeout=2000000;
+SET lock_timeout='2000ms';
 UPDATE locked_rows SET value=value+1 WHERE id=2;
 SELECT value FROM locked_rows WHERE id=2;
 --switch default

@@ -23,6 +23,11 @@ use crate::postgres::routines::{
     ResultNullability, SessionFunction, TransactionIdFormat, Volatility,
 };
 
+const fn signature_length(len: usize) -> u8 {
+    assert!(len <= u8::MAX as usize, "built-in signature field too long");
+    len as u8
+}
+
 macro_rules! procedures {
     (@comparison) => { None };
     (@comparison $operation:ident) => { Some(Comparison::$operation) };
@@ -36,8 +41,16 @@ macro_rules! procedures {
     (@support $entry:ident) => { false };
     (@collation) => { ResultCollation::FromArguments };
     (@collation $strategy:ident) => { ResultCollation::$strategy };
-    (@operator $operation:ident) => { OperatorName::Comparison(Comparison::$operation) };
-    (@operator $symbol:literal) => { OperatorName::Symbol($symbol) };
+    (@text $operation:ident) => { "" };
+    (@text $symbol:literal) => { $symbol };
+    (@operator $offset:ident $operation:ident) => { OperatorName::Comparison(Comparison::$operation) };
+    (@operator $offset:ident $symbol:literal) => {{
+        let start = $offset;
+        let len = $symbol.len();
+        $offset += len;
+        assert!(len <= u8::MAX as usize);
+        OperatorName::Symbol { start: start as u16, len: len as u8 }
+    }};
     (@kind) => { ProcedureKind::Function };
     (@kind $kind:ident) => { ProcedureKind::$kind };
     (@variadic) => { Oid::INVALID };
@@ -48,13 +61,21 @@ macro_rules! procedures {
         $(, implementation $implementation:expr)? $(, collation $collation:ident)? $(, operator $op:literal $symbol:tt)*;)+) => {
         $(pub const $id: Oid = Oid($oid);)+
 
-        #[deny(unreachable_patterns)]
-        pub const fn signature(oid: Oid) -> Option<&'static ProcedureSignature> {
-            match oid {
-                $($id => Some(&ProcedureSignature {
+        const PROCEDURE_IDS: &[Oid] = &[$($id),+];
+        const OPERATOR_IDS: &[Oid] = &[$($(Oid($op),)*)+];
+
+        // Names and argument lists follow declaration order. Store offsets
+        // in the rows instead of two wide pointers per built-in.
+        pub(super) const NAMES: &str = concat!($(stringify!($name),)+);
+        pub(super) static ARGUMENTS: &[Oid] = &[$($(Oid::$arg,)*)+];
+        static SIGNATURES: [ProcedureSignature; PROCEDURE_IDS.len()] = {
+            let mut rows = [
+                $(ProcedureSignature {
                     oid: $id,
-                    name: stringify!($name),
-                    args: &[$(Oid::$arg),*],
+                    name_start: 0,
+                    args_start: 0,
+                    name_len: signature_length(stringify!($name).len()),
+                    arg_count: signature_length(<[Oid]>::len(&[$(Oid::$arg),*])),
                     result: Oid::$result,
                     kind: procedures!(@kind $($kind)?),
                     variadic: procedures!(@variadic $($variadic)?),
@@ -65,10 +86,22 @@ macro_rules! procedures {
                     comparison: procedures!(@comparison $($symbol)*),
                     executable: procedures!(@executable $entry),
                     support_only: procedures!(@support $entry),
-                }),)+
-                _ => None,
+                },)+
+            ];
+            let (mut names, mut args) = (0usize, 0usize);
+            let mut i = 0;
+            while i < rows.len() {
+                rows[i].name_start = names as u16;
+                rows[i].args_start = args as u16;
+                names += rows[i].name_len as usize;
+                args += rows[i].arg_count as usize;
+                i += 1;
             }
-        }
+            assert!(names == NAMES.len() && names <= u16::MAX as usize);
+            assert!(args == ARGUMENTS.len() && args <= u16::MAX as usize);
+            rows
+        };
+        pub const PROCEDURES: &[ProcedureSignature] = &SIGNATURES;
 
         /// Semantics needed by binding or by kernels shared between procedures.
         pub const fn implementation(oid: Oid) -> Implementation {
@@ -78,26 +111,117 @@ macro_rules! procedures {
             }
         }
 
-        pub const PROCEDURES: &[&ProcedureSignature] = &[$(signature($id).unwrap(),)+];
-
-        #[deny(unreachable_patterns)]
-        pub const fn operator(oid: Oid) -> Option<OperatorSignature> {
-            match oid {
-                $($(Oid($op) => Some(OperatorSignature {
+        // Store the short spellings consecutively, without a string pointer
+        // per overload. Both expansions follow the same declaration order.
+        pub(super) const SYMBOLS: &str = concat!($($(procedures!(@text $symbol),)*)+);
+        static OPERATOR_ROWS: [OperatorSignature; OPERATOR_IDS.len()] = {
+            let mut offset = 0usize;
+            let rows = [
+                $($(OperatorSignature {
                     oid: Oid($op),
-                    name: procedures!(@operator $symbol),
+                    name: procedures!(@operator offset $symbol),
                     procedure: signature($id).unwrap(),
-                }),)*)+
-                _ => None,
-            }
-        }
-
-        pub const OPERATORS: &[OperatorSignature] = &[$($(operator(Oid($op)).unwrap(),)*)+];
+                },)*)+
+            ];
+            assert!(offset == SYMBOLS.len() && offset <= u16::MAX as usize);
+            rows
+        };
+        pub static OPERATORS: &[OperatorSignature] = &OPERATOR_ROWS;
     };
 }
 
-/// The callback receives the complete list, so each consumer can generate a
-/// single exhaustive OID match. Handler names resolve only in sql-function.
+// The built-in OID space has large gaps. Keep only occupied pages, with
+// one byte per directory entry and one u16 per slot in an occupied page.
+const PAGE_SIZE: usize = 32;
+const DIRECTORY_SIZE: usize = (Oid::FIRST_USER.0 as usize).div_ceil(PAGE_SIZE);
+
+struct OidIndex<const PAGES: usize> {
+    directory: [u8; DIRECTORY_SIZE],
+    slots: [[u16; PAGE_SIZE]; PAGES],
+}
+
+const fn page_count(ids: &[Oid]) -> usize {
+    let mut occupied = [false; DIRECTORY_SIZE];
+    let mut count = 0;
+    let mut i = 0;
+    while i < ids.len() {
+        let oid = ids[i].0;
+        assert!(oid != 0 && oid < Oid::FIRST_USER.0, "invalid built-in OID");
+        let page = oid as usize / PAGE_SIZE;
+        if !occupied[page] {
+            occupied[page] = true;
+            count += 1;
+        }
+        i += 1;
+    }
+    count
+}
+
+impl<const PAGES: usize> OidIndex<PAGES> {
+    const fn new(ids: &[Oid]) -> Self {
+        assert!(PAGES <= u8::MAX as usize && ids.len() <= u16::MAX as usize);
+        let mut index = Self {
+            directory: [u8::MAX; DIRECTORY_SIZE],
+            slots: [[u16::MAX; PAGE_SIZE]; PAGES],
+        };
+        let mut next = 0;
+        let mut i = 0;
+        while i < ids.len() {
+            let oid = ids[i].0 as usize;
+            let page = oid / PAGE_SIZE;
+            if index.directory[page] == u8::MAX {
+                index.directory[page] = next;
+                next += 1;
+            }
+            let block = index.directory[page] as usize;
+            let slot = oid % PAGE_SIZE;
+            assert!(index.slots[block][slot] == u16::MAX, "duplicate built-in OID");
+            index.slots[block][slot] = i as u16;
+            i += 1;
+        }
+        index
+    }
+
+    const fn get(&self, oid: Oid) -> Option<usize> {
+        if oid.0 >= Oid::FIRST_USER.0 {
+            return None;
+        }
+        let oid = oid.0 as usize;
+        let block = self.directory[oid / PAGE_SIZE];
+        if block == u8::MAX {
+            return None;
+        }
+        match self.slots[block as usize][oid % PAGE_SIZE] {
+            u16::MAX => None,
+            i => Some(i as usize),
+        }
+    }
+}
+
+static PROCEDURE_INDEX: OidIndex<{ page_count(PROCEDURE_IDS) }> = OidIndex::new(PROCEDURE_IDS);
+static OPERATOR_INDEX: OidIndex<{ page_count(OPERATOR_IDS) }> = OidIndex::new(OPERATOR_IDS);
+
+/// Position in the generated tables. Only the OID is stable across builds.
+pub const fn index(oid: Oid) -> Option<usize> {
+    PROCEDURE_INDEX.get(oid)
+}
+
+pub const fn operator(oid: Oid) -> Option<OperatorSignature> {
+    match OPERATOR_INDEX.get(oid) {
+        Some(i) => Some(OPERATORS[i]),
+        None => None,
+    }
+}
+
+pub const fn signature(oid: Oid) -> Option<&'static ProcedureSignature> {
+    match index(oid) {
+        Some(i) => Some(&SIGNATURES[i]),
+        None => None,
+    }
+}
+
+/// Both consumers receive the same declarations in the same order.
+/// Handler names resolve only in sql-function.
 #[macro_export]
 macro_rules! builtin_procedures {
     ($callback:ident) => {
@@ -630,6 +754,7 @@ macro_rules! builtin_procedures {
             PG_AVAILABLE_EXTENSIONS = 3082: pg_available_extensions() -> RECORD, null Strict, Stable, Always, scalar(session), implementation Implementation::Session(SessionFunction::AvailableExtensions);
             GENERATE_SUBSCRIPTS = 1192: generate_subscripts(ANYARRAY, INT4) -> INT4, null Strict, Immutable, Always, scalar(session), implementation Implementation::Session(SessionFunction::GenerateSubscripts(Oid::ANYARRAY));
             GENERATE_SUBSCRIPTS_REVERSE = 1191: generate_subscripts(ANYARRAY, INT4, BOOL) -> INT4, null Strict, Immutable, Always, scalar(session), implementation Implementation::Session(SessionFunction::GenerateSubscripts(Oid::ANYARRAY));
+            INFORMATION_EXPAND_ARRAY = 13458: _pg_expandarray(ANYARRAY) -> RECORD, null Strict, Immutable, Always, scalar(session), implementation Implementation::Session(SessionFunction::ExpandArray(Oid::ANYARRAY));
             UNNEST = 2331: unnest(ANYARRAY) -> ANYELEMENT, null Strict, Immutable, Always, scalar(session), implementation Implementation::Session(SessionFunction::Unnest(Oid::ANYARRAY));
             CURRENT_SCHEMAS = 1403: current_schemas(BOOL) -> NAME_ARRAY, null Strict, Stable, Always, scalar(session), implementation Implementation::Session(SessionFunction::CurrentSchemas);
             RECORD_IMAGE_EQ = 3181: record_image_eq(RECORD, RECORD) -> BOOL, null Strict, Immutable, Propagate, scalar(record_image), operator 3188 "*=";
@@ -776,6 +901,7 @@ macro_rules! builtin_procedures {
             QUOTE_NULLABLE_ANYELEMENT = 1290: quote_nullable(ANYELEMENT) -> TEXT, null CalledOnNullInput, Stable, Never, scalar(session), implementation Implementation::Session(SessionFunction::QuoteNullableAny);
             QUOTE_LITERAL_ANYELEMENT = 1285: quote_literal(ANYELEMENT) -> TEXT, null Strict, Stable, Always, scalar(session), implementation Implementation::Session(SessionFunction::QuoteLiteralAny);
             QUOTE_LITERAL_TEXT = 1283: quote_literal(TEXT) -> TEXT, null Strict, Immutable, Always, scalar(session), implementation Implementation::Session(SessionFunction::QuoteLiteral);
+            PG_SHOW_ALL_SETTINGS = 2084: pg_show_all_settings() -> RECORD, null Strict, Stable, Always, scalar(session), implementation Implementation::Session(SessionFunction::ShowAllSettings);
             PG_OPTIONS_TO_TABLE = 2289: pg_options_to_table(TEXT_ARRAY) -> RECORD, null Strict, Stable, Always, scalar(session), implementation Implementation::Session(SessionFunction::OptionsToTable);
             PG_GET_FUNCTIONDEF = 2098: pg_get_functiondef(OID) -> TEXT, null Strict, Stable, Always, scalar(session), implementation Implementation::Session(SessionFunction::FunctionDefinition);
             PG_PARTITION_ANCESTORS = 3425: pg_partition_ancestors(REGCLASS) -> REGCLASS, null Strict, Volatile, Always, scalar(session), implementation Implementation::Session(SessionFunction::PartitionAncestors);
@@ -1276,6 +1402,7 @@ macro_rules! builtin_procedures {
             CEIL_NUMERIC = 1711: ceil(NUMERIC) -> NUMERIC, null Strict, Immutable, Propagate, scalar(ceil);
             FLOOR_NUMERIC = 1712: floor(NUMERIC) -> NUMERIC, null Strict, Immutable, Propagate, scalar(floor);
             SQRT_NUMERIC = 1730: sqrt(NUMERIC) -> NUMERIC, null Strict, Immutable, Propagate, scalar(square_root);
+            NUMERIC_SQRT = 1731: numeric_sqrt(NUMERIC) -> NUMERIC, null Strict, Immutable, Propagate, scalar(square_root);
             CEILING_NUMERIC = 2167: ceiling(NUMERIC) -> NUMERIC, null Strict, Immutable, Propagate, scalar(ceil);
             CEIL_FLOAT8 = 2308: ceil(FLOAT8) -> FLOAT8, null Strict, Immutable, Propagate, scalar(ceil);
             FLOOR_FLOAT8 = 2309: floor(FLOAT8) -> FLOAT8, null Strict, Immutable, Propagate, scalar(floor);
@@ -1776,6 +1903,8 @@ macro_rules! builtin_procedures {
             INT4_MUL_CASH = 862: int4_mul_cash(INT4, MONEY) -> MONEY, null Strict, Immutable, Always, scalar(cash), operator 917 "*";
             INT2_MUL_CASH = 863: int2_mul_cash(INT2, MONEY) -> MONEY, null Strict, Immutable, Always, scalar(cash), operator 918 "*";
             ACLINSERT = 1035: aclinsert(ACLITEM_ARRAY, ACLITEM) -> ACLITEM_ARRAY, null Strict, Immutable, Always, declaration_only, operator 966 "+";
+            ACLCONTAINS = 1037: aclcontains(ACLITEM_ARRAY, ACLITEM) -> BOOL, null Strict, Immutable, Propagate, scalar(session), implementation Implementation::Session(SessionFunction::AclContains), operator 968 "@>";
+            ACLEXPLODE = 1689: aclexplode(ACLITEM_ARRAY) -> RECORD, null Strict, Stable, Always, scalar(session), implementation Implementation::Session(SessionFunction::AclExplode);
             ACLREMOVE = 1036: aclremove(ACLITEM_ARRAY, ACLITEM) -> ACLITEM_ARRAY, null Strict, Immutable, Always, declaration_only, operator 967 "-";
             DATE_PL_INTERVAL = 2071: date_pl_interval(DATE, INTERVAL) -> TIMESTAMP, null Strict, Immutable, Always, scalar(date_pl_interval), operator 1076 "+";
             DATE_MI_INTERVAL = 2072: date_mi_interval(DATE, INTERVAL) -> TIMESTAMP, null Strict, Immutable, Always, scalar(date_mi_interval), operator 1077 "-";

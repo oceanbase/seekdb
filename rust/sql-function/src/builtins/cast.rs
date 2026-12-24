@@ -309,7 +309,7 @@ pub fn input_value(
     convert_representation(context, input.clone(), &Oid::TEXT.sql_type(), Oid::UNKNOWN, result)
         .map_err(|error| {
             let Ok(Some(bytes)) = input.as_bytes() else { return error };
-            let Ok(value) = std::str::from_utf8(bytes) else { return error };
+            let Ok(value) = charset::decode_utf8(bytes) else { return error };
             match error {
                 FunctionError::InvalidTemporal | FunctionError::TemporalFieldOverflow =>
                     super::clock::datetime_error(ty, value, error),
@@ -438,7 +438,7 @@ fn render(
             result
         }
         ScalarValueView::Binary { bytes, .. } if matches!(source, Oid::BIT | Oid::VARBIT) => {
-            std::str::from_utf8(bytes).map_err(|_| FunctionError::InvalidText)?.to_owned()
+            charset::decode_utf8(bytes).map_err(|_| FunctionError::InvalidText)?.to_owned()
         }
         ScalarValueView::Binary { bytes, .. } if matches!(source, Oid::MACADDR | Oid::MACADDR8) => {
             sql_types::postgres::mac::MacAddress(bytes).to_string()
@@ -576,12 +576,12 @@ pub fn convert_value(
             .call(SessionFunction::ObjectId(target), &[value]);
     }
     if target == Oid::TEXT_ARRAY && source_type.enum_element().is_some() {
-        let raw = std::str::from_utf8(value.as_bytes()?.ok_or(FunctionError::InvalidText)?)
+        let raw = charset::decode_utf8(value.as_bytes()?.ok_or(FunctionError::InvalidText)?)
             .map_err(|_| FunctionError::InvalidText)?;
         return Ok(text(source_type.enum_array_text(raw).ok_or(FunctionError::InvalidText)?));
     }
     if target == Oid::REGTYPE_ARRAY && source == Oid::TEXT_ARRAY {
-        let raw = std::str::from_utf8(value.as_bytes()?.ok_or(FunctionError::InvalidText)?)
+        let raw = charset::decode_utf8(value.as_bytes()?.ok_or(FunctionError::InvalidText)?)
             .map_err(|_| FunctionError::InvalidText)?;
         let mut array = Array::parse(raw, source).ok_or(FunctionError::InvalidText)?;
         for item in array.elements.iter_mut().flatten() {
@@ -650,7 +650,7 @@ fn convert_representation(
             _ => {
                 // JSONB numbers are decimal, including when converted to
                 // integers. Going through float8 would change tie rounding.
-                let raw = std::str::from_utf8(json).map_err(|_| FunctionError::InvalidText)?;
+                let raw = charset::decode_utf8(json).map_err(|_| FunctionError::InvalidText)?;
                 let number = ScalarValue::decimal_with_type(&Oid::NUMERIC.sql_type(), Decimal::postgres_input(raw).map_err(FunctionError::Decimal)?)?;
                 return convert_representation(context, number, &Oid::NUMERIC.sql_type(), Oid::NUMERIC, result);
             }
@@ -680,7 +680,7 @@ fn convert_representation(
             Ok(text(time.to_string()))
         }
         Oid::TIME if source == Oid::INTERVAL => {
-            let raw = std::str::from_utf8(view.as_bytes()?.ok_or(FunctionError::TypeMismatch)?)
+            let raw = charset::decode_utf8(view.as_bytes()?.ok_or(FunctionError::TypeMismatch)?)
                 .map_err(|_| FunctionError::InvalidText)?;
             let mut clock = super::clock::from_interval(raw)?;
             clock.round_to(result.typmod());
@@ -790,7 +790,7 @@ fn convert_representation(
             Ok(text(geometry.to_string()))
         }
         Oid::INTERVAL if source == Oid::INTERVAL => {
-            let input = std::str::from_utf8(view.as_bytes()?.ok_or(FunctionError::TypeMismatch)?)
+            let input = charset::decode_utf8(view.as_bytes()?.ok_or(FunctionError::TypeMismatch)?)
                 .map_err(|_| FunctionError::InvalidText)?;
             let span = super::extended::interval::parse(input)?;
             let span = super::interval_input::adjust(span, result.typmod())?;
@@ -878,7 +878,7 @@ fn convert_representation(
                 .array_element()
                 .and_then(|ty| ty.sql_type().integer_width())
                 .ok_or(FunctionError::TypeMismatch)?;
-            let input = std::str::from_utf8(view.as_bytes()?.ok_or(FunctionError::TypeMismatch)?)
+            let input = charset::decode_utf8(view.as_bytes()?.ok_or(FunctionError::TypeMismatch)?)
                 .map_err(|_| FunctionError::InvalidText)?;
             let mut array = Array::parse(input, source).ok_or(FunctionError::InvalidText)?;
             let ty = Oid::TEXT.sql_type();
@@ -921,6 +921,7 @@ fn convert_representation(
         | Oid::POINT_ARRAY
         | Oid::NUMERIC_ARRAY
         | Oid::BOOL_ARRAY
+        | Oid::ACLITEM_ARRAY
         | Oid::NAME_ARRAY
         | Oid::VARCHAR_ARRAY
         | Oid::BPCHAR_ARRAY
@@ -970,6 +971,12 @@ fn convert_representation(
                             item.extend(std::iter::repeat_n(' ', width - item.chars().count()));
                         }
                     }
+                }
+            }
+            if target == Oid::ACLITEM_ARRAY {
+                for item in array.elements.iter_mut().flatten() {
+                    *item = item.parse::<sql_types::postgres::acl::AclItem>()
+                        .map_err(FunctionError::InvalidAclItem)?.to_string();
                 }
             }
             if target == Oid::NUMERIC_ARRAY {

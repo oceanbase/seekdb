@@ -31,9 +31,6 @@ impl<'a> UnaryPath<'a> {
         Self { operand: node }
     }
 
-    pub fn operand(&self) -> &'a Node {
-        self.operand
-    }
 }
 
 impl<'a> Iterator for UnaryPath<'a> {
