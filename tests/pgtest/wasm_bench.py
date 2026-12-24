@@ -1,14 +1,14 @@
 """Linux smoke benchmark for a release binary and its adjacent plugins (psql required)."""
+import argparse
 import os
 from pathlib import Path
 import shutil
 import socket
 import statistics
 import subprocess
-import sys
 import tempfile
 import time
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager
 
 
 @contextmanager
@@ -83,6 +83,57 @@ EXCEPTION WHEN raise_exception THEN RETURN 7; END $$;
     print("cache files", len(files), "cache bytes", sum(p.stat().st_size for p in files))
 
 
+def set_samples(run):
+    # Alternate SQL and function order, excluding three warm-up cycles.
+    queries = (
+        "SELECT sum(i) FROM generate_series(1,4096) t(i);",
+        "SELECT sum(v) FROM seq1() t(v);",
+    )
+    order = (0, 1, 1, 0) * 8
+    output = run("\\timing on\n" + "\n".join(queries[i] for i in order))
+    times = [float(line.split()[1]) for line in output if line.startswith("Time:")]
+    rows = [line for line in output if not line.startswith("Time:")]
+    if len(times) != len(order) or rows != ["8390656"] * len(order):
+        raise AssertionError(output[:12])
+    return [[t for i, t in zip(order, times) if i == index][6:] for index in (0, 1)]
+
+
+def compare_set(native, wasm):
+    """Time the same function and its SQL control on two isolated servers."""
+    with ExitStack() as stack:
+        servers = {}
+        for label, binary in (("native", native), ("wasm", wasm)):
+            data = Path(stack.enter_context(tempfile.TemporaryDirectory()))
+            run = stack.enter_context(server(binary, data))
+            if label == "wasm":
+                shutil.copytree(binary.parent / "plugins/plpgsql", data / "plugins/plpgsql")
+                run("CREATE EXTENSION plpgsql;")
+            run("""
+CREATE FUNCTION seq1() RETURNS SETOF int LANGUAGE plpgsql AS $$
+BEGIN RETURN QUERY SELECT i FROM generate_series(1,4096) t(i); END $$;
+""")
+            servers[label] = run
+
+        # Balance time drift across binaries. Only one session runs queries at a time.
+        samples = {(label, name): [] for label in servers for name in ("direct", "seq1")}
+        for label in ("native", "wasm", "wasm", "native") * 2:
+            direct, function = set_samples(servers[label])
+            samples[label, "direct"].extend(direct)
+            samples[label, "seq1"].extend(function)
+        medians = {key: statistics.median(times) for key, times in samples.items()}
+        for key, times in samples.items():
+            print(*key, "median ms", medians[key], "samples", times, flush=True)
+        print("Wasm / native", medians["wasm", "seq1"] / medians["native", "seq1"])
+        print("Wasm / direct", medians["wasm", "seq1"] / medians["wasm", "direct"])
+
+
 if __name__ == "__main__":
-    with tempfile.TemporaryDirectory() as directory:
-        bench(Path(sys.argv[1]).resolve(), Path(directory))
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("binary", type=Path)
+    parser.add_argument("--native", type=Path, help="compare seq1 with a pre-migration release server")
+    args = parser.parse_args()
+    if args.native:
+        compare_set(args.native.resolve(), args.binary.resolve())
+    else:
+        with tempfile.TemporaryDirectory() as directory:
+            bench(args.binary.resolve(), Path(directory))

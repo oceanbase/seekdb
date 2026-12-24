@@ -105,6 +105,32 @@ target/wasm-instance target/release/plugins/plpgsql/plpgsql.wasm
 
 同机还有其他作业，短查询受调度影响。另一次与架构检查重叠的复测中，100 次逐行调用为 66.525 ms、递归为 6.987 ms、4096 行为 16.870 ms、重启首次调用为 114.997 ms。不能据此承诺单行调用、循环或递归的稳定提速。缓存目录观测到约 4.8 MB 的文件。
 
+## 4096 行与原生解释器对照
+
+此前的 14.587 ms 来自 Wasm 优化前后对照。这里单独用迁移前的 SeekDB 原生 Rust PL/pgSQL 作为基准，重新测量两版，并在每个版本内执行纯 SQL。两版均为 Release，使用独立的新数据目录。原生版来自 `04a96956f6`，当前版使用上表的 Wasm 二进制。计时不含启动、插件安装和创建函数。
+
+```sql
+CREATE FUNCTION seq1() RETURNS SETOF int LANGUAGE plpgsql AS $$
+BEGIN RETURN QUERY SELECT i FROM generate_series(1,4096) t(i); END $$;
+SELECT sum(i) FROM generate_series(1,4096) t(i);
+SELECT sum(v) FROM seq1() t(v);
+```
+
+用 psql 从同一台机器串行发起查询。两个 Server 采用 ABBA 顺序轮换两轮，每个连接内也按 ABBA 交替执行纯 SQL 和函数。每种查询每连接预热 6 次、计时 10 次。下表每格取 40 次中位数，每次都验证只返回一个值 8390656。
+
+| SeekDB 版本 | 纯 SQL | 通过 seq1() | 两个中位数之差 |
+|---|---:|---:|---:|
+| 原生 PL/pgSQL | 2.1630 ms | 4.1175 ms | 1.9545 ms |
+| Wasm PL/pgSQL | 2.3785 ms | 11.8115 ms | 9.4330 ms |
+
+同一函数在 Wasm 版耗时为原生版的 **2.87 倍**，多 7.694 ms，按 4096 行均摊约 1.88 µs/行。相对当前版直接执行 SQL，函数耗时为 4.97 倍。这个差值包含解释执行、结果处理和两个版本的其他变化，无法单独归因于 Wasm 跨界。
+
+复现时先从对应的历史源码构建原生 Server，再运行以下命令。原生二进制只用于离线测试。
+
+```bash
+python3 tests/pgtest/wasm_bench.py target/release/seekdb --native "$NATIVE_SERVER"
+```
+
 ## 验证与操作记录
 
 | 操作 | 原因与验证结果 |
