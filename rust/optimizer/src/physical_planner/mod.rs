@@ -14,6 +14,9 @@
 
 //! Orchestrate each block. Keep eligibility and cost decisions in the owning modules.
 
+mod block;
+pub use block::Block;
+
 pub mod cost;
 pub mod join;
 pub mod scan;

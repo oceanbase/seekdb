@@ -2438,49 +2438,16 @@ fn generate_input<'sql, C: PlanCatalog>(
         *target = PhysicalNode::Page { input, count, offset, ties };
         return Ok((plan, origins));
     }
-    let mut spec = ProjectionSpec { set_member, ..Default::default() };
-    let mut limit = optimizer::RowLimit::default();
-    // Fuse the block's projection with hidden ordering, grouping and window inputs.
-    if let LogicalPlan::Limit { input, limit: bounds } = node {
-        limit = bounds;
-        node = *input;
-    }
-    if let LogicalPlan::Order {
-        input,
-        keys,
-    } = node
-    {
-        spec.order = keys;
-        node = *input;
-    }
-    if let LogicalPlan::Distinct { input, prefix, requested_order, unordered_consumer } = node {
-        spec.distinct = true;
-        spec.hash_distinct = unordered_consumer && catalog.hash_aggregation_enabled();
-        spec.requested_order = requested_order;
-        spec.distinct_on = prefix;
-        node = *input;
-    }
-    match node {
-        LogicalPlan::Aggregate {
-            input,
-            having,
-            keys,
-            sets,
-            columns,
-        } => {
-            spec.group_sets = sets;
-            spec.group_keys = keys;
-            spec.having = having;
-            spec.projection = columns;
-            node = *input;
-        }
-        LogicalPlan::Project { input, columns, final_outputs } | LogicalPlan::Window { input, columns, final_outputs } => {
-            spec.final_outputs = final_outputs;
-            spec.projection = columns;
-            node = *input;
-        }
-        _ => return Err(Unsupported.into()),
-    }
+    let block = optimizer::physical_planner::Block::split(node, catalog.hash_aggregation_enabled())?;
+    let limit = block.limit;
+    node = block.input;
+    let mut spec = ProjectionSpec {
+        set_member, order: block.order, distinct: block.distinct, hash_distinct: block.hash_distinct,
+        requested_order: block.requested_order, distinct_on: block.distinct_on,
+        projection: block.projection, final_outputs: block.final_outputs,
+        group_sets: block.group_sets, group_keys: block.group_keys, having: block.having,
+        ..Default::default()
+    };
     let mut group_width = None;
     if let LogicalPlan::ScalarApply { probes, .. } = &mut node {
         group_width = spec.bind_group_parameters(probes)?;
@@ -2517,25 +2484,6 @@ fn generate_input<'sql, C: PlanCatalog>(
             spec.hash_record = hashable_records(catalog, spec.projection.iter()
                 .filter_map(|t| t.expression.sql_type()).filter(|ty| ty.is_composite()).map(|ty| ty.oid()))?;
         }
-    }
-    if spec.distinct && spec.distinct_on == 0 && !catalog.hash_aggregation_enabled()
-        && matches!(node, LogicalPlan::Scan { .. } | LogicalPlan::Inline { .. })
-        && spec.projection.iter().all(|t| matches!(t.expression, query::Expr::Column(_)))
-    {
-        // For sorted plain DISTINCT, every projected column is a group
-        // key. Complete any explicit order before matching the input path.
-        spec.requested_order = spec.order.len();
-        for (i, item) in spec.projection.iter().enumerate() {
-            if !spec.order.iter().any(|key| optimizer::key_output(&spec.projection, &key.expression)
-                .is_some_and(|slot| slot == i || spec.projection[slot].expression == item.expression))
-            {
-                spec.order.push(query::SortKey {
-                    comparison: sql_types::query::SortComparison::Default,
-                    expression: item.expression.clone(), descending: false, nulls_first: false,
-                });
-            }
-        }
-        spec.distinct_on = spec.order.len();
     }
     if let LogicalPlan::Filter { input, predicates } = node {
         spec.filter = predicates;
