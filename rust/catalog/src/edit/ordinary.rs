@@ -25,7 +25,7 @@ pub struct Parents {
     required: Vec<NotNullName>,
     local_required: BTreeSet<Vec<u8>>,
     pub local: BTreeSet<Vec<u8>>,
-    pub conflicting_defaults: BTreeSet<Vec<u8>>,
+    conflicting_defaults: BTreeSet<Vec<u8>>,
     direct: BTreeSet<Oid>,
     counts: BTreeMap<Vec<u8>, i64>,
     checks: BTreeMap<String, i64>,
@@ -35,6 +35,16 @@ pub struct Parents {
 }
 
 impl Parents {
+    pub fn override_default(&mut self, column: &[u8]) {
+        self.conflicting_defaults.remove(column);
+    }
+
+    /// Report conflicts in inherited column order, independent of the set's ordering.
+    pub fn conflicting_default(&self) -> Option<&[u8]> {
+        self.columns.iter().find(|c| self.conflicting_defaults.contains(&c.name))
+            .map(|column| column.name.as_slice())
+    }
+
     /// Keep the local definition and verify the parent's expression after
     /// it has been projected onto the child's final attribute numbers.
     pub fn merge_local_check(&mut self, name: &str) -> bool {

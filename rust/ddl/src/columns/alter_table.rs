@@ -228,11 +228,8 @@ impl<'bind> PreparedAlter<'bind> {
         mode: AlterMode,
         mut prepare: impl FnMut(&LockedTable<'_>, &mut Alteration<'bind>) -> error::Result<()>,
     ) -> error::Result<Option<Self>> {
-        let catalog::LockedTree {
-            parents,
-            tables,
-            owners,
-        } = &tree;
+        let parents = tree.parents();
+        let tables = tree.tables();
         let affected = tables.iter().map(|t| t.table().oid).collect();
         let descendants = if mode == AlterMode::Definition && parents.is_empty() {
             tables
@@ -263,10 +260,7 @@ impl<'bind> PreparedAlter<'bind> {
         let mut only_primary = false;
         // Parents precede their children. Finish all plans before writing
         // any catalog records, including when a deep key blocks the edit.
-        let targets = parents
-            .iter()
-            .map(|p| p.columns())
-            .chain(tables.iter().map(|t| t.columns()));
+        let targets = tree.targets();
         let root = targets.clone().next().ok_or(catalog::Error::InvalidCatalog)?;
         for (index, target) in targets.enumerate() {
             let locked = LockedTable {
@@ -276,9 +270,8 @@ impl<'bind> PreparedAlter<'bind> {
                 root,
                 target,
             };
-            let owner = owners
-                .get(&target.oid())
-                .and_then(|&i| plans[i].as_ref())
+            let owner = tree.parent_slot(target.oid())
+                .and_then(|i| plans[i].as_ref())
                 .map(|p| &p.schema);
             catalog.check_primary_requirements(target, &required_by_primary)?;
             if only_primary {
@@ -493,11 +486,8 @@ impl<S: catalog_storage::SchemaChange> Ddl<'_, S> {
             partition_keys,
             rebuilds,
         } = prepared;
-        let catalog::LockedTree {
-            parents,
-            mut tables,
-            owners,
-        } = tree;
+        let mut tree = tree;
+        let parent_count = tree.parents().len();
         let mut notices = AlterNotices::default();
         // Stage every target's catalog changes before reading any of
         // their rows. A conflict on a later partition must win over an
@@ -506,14 +496,14 @@ impl<S: catalog_storage::SchemaChange> Ddl<'_, S> {
         let recheck: BTreeSet<_> = plans.iter().flatten()
             .flat_map(|plan| plan.dependencies.foreign_keys.iter().copied()).collect();
         catalog.lock_foreign_relations(&recheck)?;
-        let refresh = !deletions.is_empty() || !parents.is_empty();
+        let refresh = !deletions.is_empty() || parent_count != 0;
         if !deletions.is_empty() {
             let closure = catalog.plan_deletions(deletions.iter().copied())?;
             if deletions.iter().any(|(_, mode)| *mode == DropBehavior::Cascade) {
                 let roots: Vec<_> = deletions.iter().map(|(root, _)| *root).collect();
                 notices.cascaded = closure.cascade_notices(&roots, self.path)?;
             }
-            for (edit, plan) in tables.iter().zip(&mut plans[parents.len()..]) {
+            for (edit, plan) in tree.tables().iter().zip(&mut plans[parent_count..]) {
                 // A parent constraint drop or DROP COLUMN of an INCLUDE
                 // attribute can remove the primary index through dependencies.
                 if closure.drops_clustered_primary(edit) {
@@ -537,14 +527,13 @@ impl<S: catalog_storage::SchemaChange> Ddl<'_, S> {
                     closure.apply_column_drops(edit.table().oid, &mut plan.schema)?;
                 }
             }
-            self.apply_deletions(catalog, closure, &mut tables)?;
+            self.apply_deletions(catalog, closure, tree.tables_mut())?;
         }
         let mut record_indexes = catalog::RecordIndexes::default();
-        let mut requirements: Vec<Option<Vec<NotNullName>>> = Vec::with_capacity(parents.len());
-        for (i, parent) in parents.iter().enumerate() {
-            let inherited = owners
-                .get(&parent.columns().oid())
-                .and_then(|&id| requirements[id].as_deref());
+        let mut requirements: Vec<Option<Vec<NotNullName>>> = Vec::with_capacity(parent_count);
+        for (i, parent) in tree.parents().iter().enumerate() {
+            let inherited = tree.parent_slot(parent.columns().oid())
+                .and_then(|id| requirements[id].as_deref());
             let required = if let Some(plan) = plans[i].take() {
                 self.apply_parent(
                     parent,
@@ -563,13 +552,8 @@ impl<S: catalog_storage::SchemaChange> Ddl<'_, S> {
         }
         let mut check_names = Vec::new();
         let mut ordinary_names = Vec::<NotNullName>::new();
-        for (edit, plan) in tables
-            .into_iter()
-            .zip(plans.into_iter().skip(parents.len()))
-        {
-            let inherited = owners
-                .get(&edit.table().oid)
-                .and_then(|&id| requirements[id].as_deref());
+        for ((edit, owner), plan) in tree.drain_tables().zip(plans.into_iter().skip(parent_count)) {
+            let inherited = owner.and_then(|id| requirements[id].as_deref());
             let Some(mut plan) = plan else { continue };
             // Ordinary parents and leaves share the same staging loop.
             // Use the actual root name, including any collision suffix.
@@ -603,7 +587,7 @@ impl<S: catalog_storage::SchemaChange> Ddl<'_, S> {
             for (id, existing) in descendants {
                 self.with_catalog(|edit| Ok(edit.reconcile_ordinary(id, &existing, retained_columns, &mut notices.merged)?))?;
             }
-            for parent in &parents {
+            for parent in tree.parents() {
                 catalog.project_partition_records(parent)?;
             }
         }

@@ -157,7 +157,7 @@ impl<S: catalog_storage::SchemaChange> Ddl<'_, S> {
 
     pub fn finish_detach(&self, parent: catalog::Oid, child: catalog::Oid) -> error::Result<()> {
         self.execute(|catalog| {
-            for leaf in catalog.finish_detach(parent, child)?.tables {
+            for leaf in catalog.finish_detach(parent, child)?.into_tables() {
                 let table = leaf.table();
                 self.storage.stage_revision(table.tablet, table.revision)?;
             }
@@ -178,8 +178,7 @@ impl<S: catalog_storage::SchemaChange> Ddl<'_, S> {
             let keys = catalog.membership_foreign_keys(edit.columns().oid(), bound.is_some())?;
             let mut tree = catalog.lock_membership_target(child)?;
             if bound.is_none() && !keys.is_empty() {
-                let id = tree.parents.first().map(|p| p.columns().oid())
-                    .or_else(|| tree.tables.first().map(|t| t.columns().oid()))
+                let id = tree.targets().next().map(|target| target.oid())
                     .ok_or(catalog::Error::InvalidCatalog)?;
                 for key in &keys {
                     self.check_detach(key, id)?;
@@ -189,7 +188,7 @@ impl<S: catalog_storage::SchemaChange> Ddl<'_, S> {
             if let Some(bound) = &bound {
                 self.validate_default(&catalog, &edit, bound)?;
             }
-            for leaf in tree.tables {
+            for leaf in tree.into_tables() {
                 let table = leaf.table();
                 if let Some(bound) = &bound {
                     self.validate_rows(&catalog, &edit, bound, table, true)?;
@@ -204,8 +203,7 @@ impl<S: catalog_storage::SchemaChange> Ddl<'_, S> {
                 if let Some(mut key) = catalog.leaf_primary(&edit)? {
                     let version = self.with_catalog(|catalog| {
                         let tree = catalog.lock_membership_target(child)?;
-                        let target = tree.parents.first().map(|p| p.columns())
-                            .or_else(|| tree.tables.first().map(|t| t.columns()))
+                        let target = tree.targets().next()
                             .ok_or(catalog::Error::InvalidCatalog)?;
                         if target.schema().primary_key().is_some() || catalog.primary_columns(target)?.is_some() {
                             return Ok(None);
