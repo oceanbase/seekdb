@@ -15,6 +15,7 @@
 //! Contracts between a procedural language and the SQL session.
 //! A plan belongs to one call. Opening a cursor transfers its execution
 //! to the session. Neither the plan nor a cursor retains the caller's frame.
+pub mod wire;
 mod language;
 mod statement;
 mod types;
@@ -31,11 +32,12 @@ pub trait Diagnostics {
     fn notice(&self, report: Diagnostic);
     /// Leave transaction failures and transport errors uncatchable.
     fn diagnostic(&self, error: Error) -> Result<Diagnostic>;
-    fn location(&self, line: usize, statement: &'static str);
+    fn location(&self, line: usize, statement: &str);
     fn context(&self) -> String;
 }
 
 /// Read one setting against the caller's current transaction snapshot.
+#[derive(serde::Serialize, serde::Deserialize)]
 pub enum Setting {
     Bool(bool),
     Text(std::borrow::Cow<'static, str>),

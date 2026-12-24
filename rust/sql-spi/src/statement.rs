@@ -36,6 +36,7 @@ pub enum Bind<'a> {
 }
 
 #[derive(Default)]
+#[derive(serde::Serialize, serde::Deserialize)]
 pub struct Arguments {
     pub names: Vec<(usize, String)>,
     pub types: Vec<Option<SqlType>>,
@@ -43,6 +44,7 @@ pub struct Arguments {
 }
 
 #[derive(Clone, Copy)]
+#[derive(serde::Serialize, serde::Deserialize)]
 pub enum Demand {
     First,
     CheckMany,
@@ -51,6 +53,7 @@ pub enum Demand {
 }
 
 #[derive(Clone, Copy)]
+#[derive(serde::Serialize, serde::Deserialize)]
 pub enum Purpose {
     Query,
     Expression,
@@ -60,6 +63,7 @@ pub enum Purpose {
     ReturnQuery,
 }
 
+#[derive(serde::Serialize, serde::Deserialize)]
 pub struct Output {
     pub processed: u64,
     pub first: Option<Row>,
@@ -68,6 +72,7 @@ pub struct Output {
 /// A reentrant consumer may execute SQL for each row. Publish pending
 /// checks before yielding to it and bound how far execution runs ahead.
 #[derive(Clone, Copy)]
+#[derive(serde::Serialize, serde::Deserialize)]
 pub enum StreamMode {
     Reentrant,
     Collect,
@@ -84,12 +89,14 @@ pub trait Plan {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(serde::Serialize, serde::Deserialize)]
 pub enum CommandKind {
     Query,
     Write,
     Utility,
 }
 
+#[derive(serde::Serialize, serde::Deserialize)]
 pub struct Executed {
     pub kind: CommandKind,
     pub columns: Vec<Column>,

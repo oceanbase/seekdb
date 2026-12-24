@@ -32,6 +32,7 @@ pub struct Definition<'a> {
     pub bindings: &'a [OutputBinding],
 }
 
+#[derive(serde::Serialize, serde::Deserialize)]
 pub struct Assertion {
     pub condition: Vec<u8>,
     pub message: Option<Vec<u8>>,
@@ -39,6 +40,7 @@ pub struct Assertion {
 
 /// A language may offer SQL projections for use without a live session
 /// (for example, in index expressions). Fields are in result-column order.
+#[derive(serde::Serialize, serde::Deserialize)]
 pub enum Projection {
     Scalar {
         sql: Vec<u8>,
@@ -74,6 +76,7 @@ pub struct Call<'a> {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(serde::Serialize, serde::Deserialize)]
 pub enum TriggerTiming {
     Before,
     After,
@@ -104,6 +107,7 @@ pub enum Invocation<'a, 'set> {
     Trigger(Trigger<'a>),
 }
 
+#[derive(serde::Serialize, serde::Deserialize)]
 pub enum Returned {
     Value(ScalarValue),
     Trigger(Option<Row>),

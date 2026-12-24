@@ -132,12 +132,14 @@ impl SetOperator {
 }
 
 #[derive(Clone, Copy, Debug, Default)]
+#[derive(serde::Serialize, serde::Deserialize)]
 pub struct Span {
     pub start: usize,
     pub end: usize,
 }
 
 #[derive(Clone, Copy)]
+#[derive(serde::Serialize, serde::Deserialize)]
 pub enum CursorMotion {
     Traverse(i64),
     Relative(i64),

@@ -38,10 +38,10 @@ impl Diagnostics for Invocation<'_, '_> {
         Ok(crate::into_diagnostic(error).map_err(crate::OutputError)?)
     }
 
-    fn location(&self, line: usize, statement: &'static str) {
+    fn location(&self, line: usize, statement: &str) {
         if let Some(current) = self.session.routine_stack.borrow_mut().last_mut() {
             current.line = line;
-            current.label = statement;
+            statement.clone_into(&mut current.label);
         }
     }
 
@@ -51,7 +51,7 @@ impl Diagnostics for Invocation<'_, '_> {
             .borrow()
             .iter()
             .rev()
-            .map(|p| p.language.context(&p.signature, p.line, p.label))
+            .map(|p| p.language.context(&p.signature, p.line, &p.label))
             .collect::<Vec<_>>()
             .join("\n")
     }

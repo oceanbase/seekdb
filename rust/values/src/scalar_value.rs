@@ -21,6 +21,8 @@ use charset::TextCollation;
 use sql_types::{IntegerWidth, Oid, SqlType};
 use std::sync::Arc;
 
+mod wire;
+
 const INLINE_BYTE_CAPACITY: usize = 14;
 
 #[derive(Clone, Debug)]
@@ -56,6 +58,7 @@ enum Repr {
 /// Runtime type information for polymorphic values whose static column
 /// declaration cannot identify the individual fields or array elements.
 #[derive(Clone, Debug, PartialEq)]
+#[derive(serde::Serialize, serde::Deserialize)]
 enum ValueLayout {
     Record(SqlType),
     Array(Oid),

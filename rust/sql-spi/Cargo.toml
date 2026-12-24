@@ -5,6 +5,8 @@ edition = "2021"
 publish = false
 
 [dependencies]
+serde_json = { workspace = true }
+serde = { workspace = true }
 error = { workspace = true }
 sql-error = { workspace = true }
 sql-types = { workspace = true }

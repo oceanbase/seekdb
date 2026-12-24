@@ -17,6 +17,7 @@ use sql_types::{Oid, SqlType};
 
 pub type Slot = Option<(String, SqlType)>;
 
+#[derive(serde::Serialize, serde::Deserialize)]
 pub enum ColumnType {
     MissingTable,
     MissingColumn,

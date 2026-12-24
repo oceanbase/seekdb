@@ -2049,6 +2049,7 @@ name = "sql-error"
 version = "0.1.0"
 dependencies = [
  "error",
+ "serde",
  "thiserror",
 ]
 
@@ -2091,6 +2092,8 @@ name = "sql-spi"
 version = "0.1.0"
 dependencies = [
  "error",
+ "serde",
+ "serde_json",
  "sql-error",
  "sql-types",
  "values",
@@ -2484,6 +2487,7 @@ dependencies = [
  "jiff",
  "json",
  "num-bigint",
+ "serde",
  "sql-types",
 ]
 

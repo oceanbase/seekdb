@@ -62,7 +62,7 @@ impl Session {
                 language,
                 signature: signature.to_owned(),
                 line: 0,
-                label: "statement block",
+                label: "statement block".into(),
             });
         StackEntry(self)
     }

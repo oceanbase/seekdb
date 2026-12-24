@@ -278,7 +278,7 @@ struct RoutineLocation {
     language: &'static dyn sql_spi::Language,
     signature: String,
     line: usize,
-    label: &'static str,
+    label: String,
 }
 
 impl From<sql_error::Diagnostic> for Notice {

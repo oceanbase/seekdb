@@ -15,6 +15,7 @@
 //! SQL diagnostics. Only public fields are eligible for the client response.
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(serde::Serialize, serde::Deserialize)]
 pub struct SqlState([u8; 5]);
 
 impl SqlState {
@@ -206,6 +207,7 @@ INVALID_FUNCTION_DEFINITION => "42P13";
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(serde::Serialize, serde::Deserialize)]
 pub enum Severity {
     Debug,
     Log,
@@ -233,6 +235,7 @@ impl Severity {
 /// One-based character location inside a command submitted by a routine.
 /// This is independent of the client statement's error position.
 #[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(serde::Serialize, serde::Deserialize)]
 pub struct InternalQuery {
     pub sql: String,
     pub position: usize,
@@ -240,6 +243,7 @@ pub struct InternalQuery {
 
 #[derive(Clone, Debug, Eq, PartialEq, thiserror::Error)]
 #[error("{message}")]
+#[derive(serde::Serialize, serde::Deserialize)]
 pub struct Diagnostic {
     pub state: SqlState,
     pub severity: Severity,
@@ -256,6 +260,7 @@ pub struct Diagnostic {
     pub datatype: Option<String>,
     pub constraint: Option<String>,
     // Never include internal causes in Display, DETAIL, or any protocol field.
+    #[serde(skip)]
     log_detail: Option<Box<str>>,
 }
 
