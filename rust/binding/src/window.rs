@@ -316,7 +316,7 @@ impl<'sql> WindowSpecInput<'sql> {
                         use sql_types::postgres::routines::Coercion;
                         use sql_types::Oid;
                         let location = source.locations[index];
-                        if input.references_column() {
+                        if value.references_local_input() {
                             let label = match frame.unit {
                                 parser::FrameUnit::Rows => "ROWS",
                                 parser::FrameUnit::Groups => "GROUPS",

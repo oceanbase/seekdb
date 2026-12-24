@@ -621,7 +621,7 @@ fn prepare_tokens(
         if node.kind == Kind::Parameter {
             count = count.max(node.value as usize + 1);
         } else {
-            pending.extend(node.children.iter_mut());
+            pending.extend(node.children.iter_mut().rev());
         }
     }
     Ok(count)
