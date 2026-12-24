@@ -159,7 +159,8 @@ pub(crate) fn create_statement_rule(
         let image = catalog::TableName { schema: owner.schema, table: if old { "old" } else { "new" } };
         Some((
             old,
-            runtime.bind_row_expression(
+            crate::expressions::bind_row(
+                runtime,
                 image,
                 resolver,
                 source.metadata(),
@@ -236,7 +237,7 @@ pub(crate) fn create_view_rule(
             };
             let dest = ddl.lookup_name((&target).into())?;
             let table = resolver.relation(dest)?.ok_or(catalog::Error::TableNotFound)?;
-            let columns = if table.is_view() { runtime.view_metadata(&table)? } else { table.open()?.metadata() };
+            let columns = if table.is_view() { binding::catalog::view_metadata(&table)? } else { table.open()?.metadata() };
             let output = resolver.rule_column_number(dest, name.as_text())?;
             let source = owner.open()?.metadata();
             let [only] = source.columns.as_slice() else { return Err(sql_error::unsupported()) };
@@ -276,13 +277,18 @@ pub(crate) fn create_view_rule(
     if !action.write_sources().is_empty() {
         return join::create_join_rule(runtime, ddl, resolver, rule, view);
     }
-    let (target, event) = runtime.write_target(action)?;
-    let dest = ddl.lookup_name(target)?;
+    let target = binding::write_target(action).ok_or_else(sql_error::unsupported)?;
+    let event = match target.kind {
+        binding::WriteKind::Insert => Event::Insert,
+        binding::WriteKind::Update => Event::Update,
+        binding::WriteKind::Delete => Event::Delete,
+    };
+    let dest = ddl.lookup_name((&target.source).into())?;
     let table = resolver.relation(dest)?.ok_or(catalog::Error::TableNotFound)?;
     let relation = (!table.is_view()).then(|| table.open()).transpose()?;
     let columns = match &relation {
         Some(table) => table.metadata(),
-        None => runtime.view_metadata(&table)?,
+        None => binding::catalog::view_metadata(&table)?,
     };
     if rule.table_update && matches!(event, Event::Insert) {
         if owner.is_view()
@@ -295,7 +301,8 @@ pub(crate) fn create_view_rule(
             if node.find_column_reference(|_| true).is_some() {
                 return Err(sql_error::unsupported());
             }
-            runtime.bind_row_expression(
+            crate::expressions::bind_row(
+                runtime,
                 dest,
                 resolver,
                 columns.clone(),
@@ -329,7 +336,8 @@ pub(crate) fn create_view_rule(
         let source = owner.open()?.metadata();
         let image = catalog::TableName { schema: view.schema, table: "new" };
         let (insert, fields) = insert_action(resolver, &columns, &rule, |node, ty| {
-            runtime.bind_row_expression(
+            crate::expressions::bind_row(
+                runtime,
                 image,
                 resolver,
                 source.clone(),
@@ -350,7 +358,7 @@ pub(crate) fn create_view_rule(
     if owner.is_view() == rule.table_update {
         return Err(sql_error::unsupported());
     }
-    let schema = if rule.table_update { columns.clone() } else { runtime.view_metadata(&owner)? };
+    let schema = if rule.table_update { columns.clone() } else { binding::catalog::view_metadata(&owner)? };
     let image = match rule.output {
         [node] => node.wildcard_path(),
         _ => None,
@@ -419,7 +427,8 @@ pub(crate) fn create_view_rule(
         }
     };
     let bind = |old: bool, expr: &parser::Node, usage| {
-        runtime.bind_row_expression(
+        crate::expressions::bind_row(
+            runtime,
             catalog::TableName { schema: view.schema, table: if old { "old" } else { "new" } },
             resolver,
             schema.clone(),
@@ -437,7 +446,7 @@ pub(crate) fn create_view_rule(
         && action.find_row_reference(b"new", |_| true).is_none()
     {
         let update = update_action(resolver, &columns, action, |expr, usage| {
-            runtime.bind_row_expression(dest, resolver, columns.clone(), expr, usage)
+            crate::expressions::bind_row(runtime, dest, resolver, columns.clone(), expr, usage)
         })?;
         return ddl.create_statement_rule(
             view,
@@ -715,7 +724,7 @@ use crate::command::table_name;
         } else if row_rule {
             let relation = resolver.relation(owner)?.ok_or(catalog::Error::TableNotFound)?;
             let source = if relation.is_view() {
-                runtime.view_metadata(&relation)?
+                binding::catalog::view_metadata(&relation)?
             } else {
                 runtime.table(view)?.metadata()
             };
@@ -743,7 +752,7 @@ use crate::command::table_name;
                 } else {
                     crate::ExpressionUse::Filter
                 };
-                let value = runtime.bind_row_expression(image, resolver, source.clone(), expr, usage)?;
+                let value = crate::expressions::bind_row(runtime, image, resolver, source.clone(), expr, usage)?;
                 fields.push((old, value));
             }
             let dest = dest.as_ref().map(|t| catalog::TableName { schema: &t.schema_name, table: &t.name });
@@ -781,7 +790,8 @@ use crate::command::table_name;
                 let new = catalog::TableName { schema: owner.schema, table: "new" };
                 for (idx, expr) in values.iter().enumerate() {
                     let column = metadata.columns.get(idx).ok_or_else(sql_error::unsupported)?;
-                    expressions.push(runtime.bind_row_expression(
+                    expressions.push(crate::expressions::bind_row(
+                        runtime,
                         new,
                         resolver,
                         metadata.clone(),

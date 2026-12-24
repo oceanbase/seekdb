@@ -45,7 +45,7 @@ pub(crate) fn prepare_key<'a>(
             let access = runtime.access()?;
             let resolver = access.resolver()?;
             keys(resolver, name, table, strategy, items, |node| {
-                runtime.bind_row_expression(name, resolver, table.clone(), node, query::RowExpressionKind::PartitionKey)
+                crate::expressions::bind_row(runtime, name, resolver, table.clone(), node, query::RowExpressionKind::PartitionKey)
             })
         }),
     }))

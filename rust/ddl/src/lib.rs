@@ -33,6 +33,7 @@ pub mod view;
 
 mod deletion;
 mod drop_relation;
+mod expressions;
 mod extension;
 mod namespace;
 mod privileges;

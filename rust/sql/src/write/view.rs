@@ -145,7 +145,7 @@ impl WriteView {
         access: Option<catalog::ColumnAccess>,
         rule: Option<catalog::ViewRule>,
     ) -> error::Result<Self> {
-        let metadata = crate::rows::view_metadata(view)?;
+        let metadata = binding::catalog::view_metadata(view)?;
         if metadata.columns.len() != mapping.columns.len() {
             return Err(catalog::Error::InvalidCatalog.into());
         }

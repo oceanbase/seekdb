@@ -231,3 +231,26 @@ pub fn enum_input(
     }
     Ok(member)
 }
+
+/// Bind the same exposed view columns in queries, writes and rule definitions.
+pub fn view_metadata(r: &::catalog::ResolvedRelation<'_, '_>) -> error::Result<catalog_types::Table> {
+    let mut columns = Vec::new();
+    for (slot, (name, logical)) in r.view_columns()?.into_iter().enumerate() {
+        columns.push(catalog_types::Column {
+            width: catalog_types::ColumnWidth::Default,
+            id: slot as u64 + 1,
+            name: name.into_bytes(),
+            visibility: catalog_types::ColumnVisibility::Visible,
+            not_null_for_read: false,
+            auto_increment: false,
+            generated: false,
+            column_type: crate::column_type(logical, true)?,
+        });
+    }
+    Ok(catalog_types::Table {
+        id: r.oid(),
+        schema: r.name().schema.as_bytes().to_vec(),
+        version: r.revision()?,
+        columns,
+    })
+}

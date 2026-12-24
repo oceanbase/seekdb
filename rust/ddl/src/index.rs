@@ -123,7 +123,7 @@ pub(crate) fn create(
         let expression_type = if key.plain_name.is_none()
             && (key.class.is_some() || key.collation.is_some() || index.method == IndexMethod::Gin)
         {
-            binding.bind_row_expression(name, resolver, table.metadata(), key.expression, crate::ExpressionUse::Index)?.sql_type()
+            crate::expressions::bind_row(binding, name, resolver, table.metadata(), key.expression, crate::ExpressionUse::Index)?.sql_type()
         } else {
             None
         };
@@ -246,8 +246,7 @@ pub(crate) fn create(
                 let ty = if let Some(field) = key.plain_name {
                     column(field, key.expression)?.column_type.sql_type.builtin()
                 } else {
-                    binding
-                        .bind_row_expression(name, resolver, table.metadata(), key.expression, crate::ExpressionUse::Index)?
+                    crate::expressions::bind_row(binding, name, resolver, table.metadata(), key.expression, crate::ExpressionUse::Index)?
                         .sql_type()
                         .and_then(|t| t.builtin())
                 };
@@ -319,7 +318,7 @@ pub(crate) fn create(
                 parts.push(catalog::IndexPart::Column(def.id, option));
             } else {
                 let expr =
-                    binding.bind_row_expression(name, resolver, table.metadata(), key.expression, crate::ExpressionUse::Index)?;
+                    crate::expressions::bind_row(binding, name, resolver, table.metadata(), key.expression, crate::ExpressionUse::Index)?;
                 if expr
                     .sql_type()
                     .is_some_and(|ty| ty.record_fields().is_some() || ty.builtin() == Some(sql_types::Oid::RECORD))
@@ -346,7 +345,7 @@ pub(crate) fn create(
             .predicate
             .map(|node| {
                 let expression =
-                    binding.bind_row_expression(name, resolver, table.metadata(), node, crate::ExpressionUse::IndexPredicate)?;
+                    crate::expressions::bind_row(binding, name, resolver, table.metadata(), node, crate::ExpressionUse::IndexPredicate)?;
                 if expression.sql_type() != Some(sql_types::postgres::Oid::BOOL.sql_type()) {
                     return Err(error::Error::from(sql_error::Diagnostic::error(
                         sql_error::SqlState::DATATYPE_MISMATCH,

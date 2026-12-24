@@ -49,9 +49,11 @@ const CRATES: &[Crate] = &[
             member("scalar").used_and_exposed_by(&["physical_plan", "optimizer", "codegen", "executor"]),
             member("optimizer").used_and_exposed_by(&["codegen"]),
             member("rewrite"),
-            member("binding"),
+            // DDL is a SQL implementation detail. Its host supplies BindingContext,
+            // but the binder never exposes the function or session runtime.
+            member("binding").used_and_exposed_by(&["ddl"]),
+            member("ddl"),
         ]),
-    member("ddl").used_by(&["sql"]),
     member("catalog").used_by(&["sql"]).used_and_exposed_by(&["binding", "ddl"]),
     member("row_store").used_by(&["sql", "ddl", "catalog"]),
 

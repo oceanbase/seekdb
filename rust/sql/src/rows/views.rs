@@ -100,7 +100,7 @@ impl Access<'_> {
         let mut partial_trigger_set = false;
         let joined = rule.as_ref().is_some_and(|r| matches!(r.output, catalog::RuleOutput::Joined { .. }));
         if rule.is_none() || joined {
-            let metadata = super::view_metadata(&view)?;
+            let metadata = binding::catalog::view_metadata(&view)?;
             let triggers = if joined { Vec::new() } else { view.trigger_descriptors(self.path, &metadata.columns)? };
             let instead = |t: &catalog::TriggerDescriptor| t.timing() == catalog::TriggerTiming::InsteadOf;
             if joined || triggers.iter().any(|t| instead(t) && t.fires_on(event)) {

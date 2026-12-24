@@ -69,7 +69,7 @@ pub(crate) fn policy<'sql, Q>(
                 ids.push(catalog::Oid::INVALID);
             }
             let bind = |node| {
-                runtime.bind_row_expression(name, resolver, table.metadata(), node, crate::ExpressionUse::Policy)
+                crate::expressions::bind_row(runtime, name, resolver, table.metadata(), node, crate::ExpressionUse::Policy)
             };
             let query;
             let check = if let Some(node) = check.filter(|n| n.contains_subquery()) {

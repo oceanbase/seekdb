@@ -110,7 +110,8 @@ pub(crate) fn alter_composite(
         |ty, sql| {
             let snapshot = ddl.storage.view()?;
             let resolver = ddl.catalog.resolver(snapshot.as_ref()).with_search_path(ddl.path);
-            runtime.stored_domain_predicate(name, resolver, ty, sql).map_err(|error| {
+            let syntax = crate::expressions::parse_stored(runtime, sql)?;
+            super::domain::bind_predicate(runtime, name, resolver, ty, syntax.root()).map_err(|error| {
                 match error.downcast::<sql_error::LocatedDiagnostic>() {
                     Ok(located) => located.diagnostic.into(),
                     Err(error) => error,

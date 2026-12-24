@@ -110,7 +110,7 @@ fn validate_target<'a>(
 }
 
 pub(crate) fn execute(
-    runtime: &impl Routines,
+    runtime: &(impl Routines + crate::host::Expressions),
     superuser: bool,
     ddl: &Ddl<'_, impl catalog_storage::SchemaChange>,
     resolver: Resolver<'_, '_>,
@@ -248,7 +248,8 @@ pub(crate) fn execute(
                 }
             }
             let condition = condition.map(|(_, expr)| {
-                runtime.bind_trigger_condition(resolver, target.name().schema, expr, input)
+                let context = runtime.binding(target.name().schema);
+                binding::bind_trigger_condition(expr, input, context, &binding::state::Binder::simple(resolver))
             }).transpose()?;
             ddl.create_trigger(target.name(), text(name)?, &catalog::TriggerDefinition {
                 function: oid, linked, event, arguments: &arguments, old_table, new_table, columns: &columns,

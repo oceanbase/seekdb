@@ -85,7 +85,7 @@ pub(super) fn create_join_rule(
     if !owner.is_view() || !rule.instead || rule.table_update || rule.condition.is_some() {
         return Err(sql_error::unsupported());
     }
-    let schema = runtime.view_metadata(&owner)?;
+    let schema = binding::catalog::view_metadata(&owner)?;
     let update = rule.action.joined_update().ok_or_else(sql_error::unsupported)?;
     let target = rule.action.joined_write_target().ok_or_else(sql_error::unsupported)?;
     let [from] = rule.action.write_sources() else { return Err(sql_error::unsupported()) };
@@ -156,7 +156,8 @@ pub(super) fn create_join_rule(
         if field.generated || assignments.iter().any(|(id, _)| *id == field.id) {
             return Err(sql_error::unsupported());
         }
-        let value = runtime.bind_row_expression(
+        let value = crate::expressions::bind_row(
+            runtime,
             TableName { schema: view.schema, table: "new" },
             resolver,
             schema.clone(),

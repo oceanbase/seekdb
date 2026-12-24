@@ -66,7 +66,6 @@ mod extension;
 mod language;
 mod sql_source;
 use ::ddl::opclass;
-mod domain;
 #[cfg(test)]
 mod tests;
 

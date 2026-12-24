@@ -56,6 +56,7 @@ pub trait Effects {
 
 /// Bind against the live statement snapshot, including literal and date settings.
 pub trait Expressions {
+    fn binding<'a>(&self, schema: &'a str) -> binding::BindingContext<'a>;
     fn access(&self) -> error::Result<impl StatementAccess + '_>;
 
     fn with_resolver<T>(
@@ -64,47 +65,17 @@ pub trait Expressions {
     ) -> error::Result<T> {
         bind(self.access()?.resolver()?)
     }
-    fn write_target<'a>(
-        &self,
-        action: &'a Node,
-    ) -> error::Result<(TableReference<'a>, catalog::TriggerEvent)>;
     fn rule_key(&self, relation: &catalog::Relation, id: u64, insert: bool) -> bool;
-    fn stored_domain_predicate(
-        &self,
-        name: catalog::TableName<'_>,
-        resolver: catalog::Resolver<'_, '_>,
-        ty: &sql_types::SqlType,
-        sql: &str,
-    ) -> error::Result<query::Expr>;
     fn validate_default(
         &self,
         value: &query::Expr,
         ty: &sql_types::SqlType,
         literal: bool,
     ) -> error::Result<()>;
-    fn bind_domain_predicate(
-        &self,
-        name: catalog::TableName<'_>,
-        resolver: catalog::Resolver<'_, '_>,
-        ty: &sql_types::SqlType,
-        expression: &Node,
-    ) -> error::Result<query::Expr>;
     fn validate_input(&self, value: String, ty: sql_types::Oid) -> error::Result<()>;
     fn table(&self, target: TableReference<'_>) -> error::Result<catalog::Relation> {
         self.access()?.table(target)
     }
-    fn view_metadata(
-        &self,
-        relation: &catalog::ResolvedRelation<'_, '_>,
-    ) -> error::Result<catalog_types::Table>;
-    fn bind_row_expression(
-        &self,
-        name: catalog::TableName<'_>,
-        resolver: catalog::Resolver<'_, '_>,
-        table: catalog_types::Table,
-        node: &Node,
-        usage: crate::ExpressionUse,
-    ) -> error::Result<query::Expr>;
     fn serial_default(
         &self,
         column: &mut catalog_types::column_history::ColumnDefinition,
@@ -160,13 +131,6 @@ pub trait Queries<'sql, Q> {
 pub trait Routines {
     fn install_package(&self, name: &str, schema: &str, notices: &mut Notices) -> error::Result<bool>;
     fn validate_io(&self, io: &catalog::TypeIo) -> error::Result<()>;
-    fn bind_trigger_condition(
-        &self,
-        resolver: catalog::Resolver<'_, '_>,
-        schema: &str,
-        expr: &Node,
-        input: Option<(catalog_types::Table, &[u8])>,
-    ) -> error::Result<query::Expr>;
     fn validate_native_trigger(&self, library: &str, symbol: &str) -> error::Result<()>;
     fn validate_trigger(
         &self,

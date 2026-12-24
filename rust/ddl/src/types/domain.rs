@@ -163,7 +163,8 @@ fn bind_domain_default(
                 version: std::num::NonZeroU64::MIN,
                 columns: Vec::new(),
             };
-            let value = runtime.bind_row_expression(
+            let value = crate::expressions::bind_row(
+                runtime,
                 name,
                 resolver,
                 scope,
@@ -252,10 +253,37 @@ fn bind_domain_check(
     if !check.enforced || check.no_inherit || check.duplicate_enforcement.is_some() {
         return Err(sql_error::unsupported());
     }
-    let expression = runtime.bind_domain_predicate(name, resolver, ty, check.expression)?;
+    let expression = bind_predicate(runtime, name, resolver, ty, check.expression)?;
     Ok(catalog::DomainCheck {
         name: check.name.map(std::str::from_utf8).transpose()?.map(str::to_owned),
         expression: Some(expression),
         validated: !check.not_valid,
     })
+}
+
+/// The implicit VALUE column has the domain's base type.
+pub(super) fn bind_predicate(
+    runtime: &impl Expressions,
+    name: TableName<'_>,
+    resolver: Resolver<'_, '_>,
+    ty: &sql_types::SqlType,
+    expression: &parser::Node,
+) -> error::Result<query::Expr> {
+    let scope = catalog_types::Table {
+        id: catalog::Oid::INVALID,
+        schema: name.schema.as_bytes().to_vec(),
+        version: std::num::NonZeroU64::MIN,
+        columns: vec![catalog_types::Column {
+            id: 1,
+            name: b"value".to_vec(),
+            width: catalog_types::ColumnWidth::Default,
+            visibility: catalog_types::ColumnVisibility::Visible,
+            not_null_for_read: false,
+            generated: false,
+            auto_increment: false,
+            column_type: binding::column_type(ty.base_type().clone(), true)?,
+        }],
+    };
+
+    crate::expressions::bind_row(runtime, name, resolver, scope, expression, crate::ExpressionUse::Check)
 }

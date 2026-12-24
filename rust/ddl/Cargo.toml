@@ -5,6 +5,7 @@ edition = "2021"
 publish = false
 
 [dependencies]
+binding = { workspace = true }
 charset = { workspace = true }
 parser = { workspace = true }
 sql-error = { workspace = true }

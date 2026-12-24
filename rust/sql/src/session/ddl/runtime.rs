@@ -42,23 +42,15 @@ impl Effects for Runtime<'_, '_> {
 }
 
 impl Expressions for Runtime<'_, '_> {
+    fn binding<'a>(&self, schema: &'a str) -> binding::BindingContext<'a> {
+        Session::compile_settings_for(self.env.settings()).binding(schema.as_bytes(), false)
+    }
+
     fn access(&self) -> error::Result<impl StatementAccess + '_> {
         Ok(super::access::Binding {
             env: self.env,
             access: self.env.access()?,
         })
-    }
-    fn write_target<'a>(
-        &self,
-        action: &'a Node,
-    ) -> error::Result<(TableReference<'a>, catalog::TriggerEvent)> {
-        let target = binding::write_target(action).ok_or_else(sql_error::unsupported)?;
-        let event = match target.kind {
-            crate::WriteKind::Insert => catalog::TriggerEvent::Insert,
-            crate::WriteKind::Update => catalog::TriggerEvent::Update,
-            crate::WriteKind::Delete => catalog::TriggerEvent::Delete,
-        };
-        Ok(((&target.source).into(), event))
     }
     fn rule_key(&self, relation: &catalog::Relation, id: u64, insert: bool) -> bool {
         if insert {
@@ -68,19 +60,6 @@ impl Expressions for Runtime<'_, '_> {
         } else {
             crate::write::unique_rule_key(relation, id)
         }
-    }
-    fn stored_domain_predicate(
-        &self,
-        name: catalog::TableName<'_>,
-        resolver: catalog::Resolver<'_, '_>,
-        ty: &sql_types::SqlType,
-        sql: &str,
-    ) -> error::Result<query::Expr> {
-        let syntax = crate::statement::parse_stored_expression(
-            sql,
-            Session::compile_settings_for(self.env.settings()),
-        )?;
-        self.env.bind_domain_predicate(name, resolver, ty, syntax.root())
     }
     fn validate_default(
         &self,
@@ -94,33 +73,8 @@ impl Expressions for Runtime<'_, '_> {
         }
         Ok(())
     }
-    fn bind_domain_predicate(
-        &self,
-        name: catalog::TableName<'_>,
-        resolver: catalog::Resolver<'_, '_>,
-        ty: &sql_types::SqlType,
-        expression: &Node,
-    ) -> error::Result<query::Expr> {
-        self.env.bind_domain_predicate(name, resolver, ty, expression)
-    }
     fn validate_input(&self, value: String, ty: sql_types::Oid) -> error::Result<()> {
         crate::postgres_input(value, ty, -1).map(drop)
-    }
-    fn view_metadata(
-        &self,
-        relation: &catalog::ResolvedRelation<'_, '_>,
-    ) -> error::Result<catalog_types::Table> {
-        crate::rows::view_metadata(relation)
-    }
-    fn bind_row_expression(
-        &self,
-        name: catalog::TableName<'_>,
-        resolver: catalog::Resolver<'_, '_>,
-        table: catalog_types::Table,
-        node: &Node,
-        usage: ::ddl::ExpressionUse,
-    ) -> error::Result<query::Expr> {
-        self.env.bind_row_expression(name, resolver, table, node, usage)
     }
     fn serial_default(
         &self,
@@ -136,7 +90,7 @@ impl Expressions for Runtime<'_, '_> {
         column: &catalog_types::column_history::ColumnDefinition,
         value: Option<&Node>,
     ) -> error::Result<Option<Vec<u8>>> {
-        let context = Session::compile_settings_for(self.env.settings()).binding(schema.as_bytes(), false);
+        let context = self.binding(schema);
         crate::column_defaults::current(resolver, context, column, value)
     }
 }
@@ -240,17 +194,6 @@ impl<'sql> Queries<'sql, crate::QuerySource<'sql>> for Runtime<'_, '_> {
 impl Routines for Runtime<'_, '_> {
     fn validate_io(&self, io: &catalog::TypeIo) -> error::Result<()> {
         self.env.session.type_io(Some(self.env.tx), io, None).map(drop)
-    }
-    fn bind_trigger_condition(
-        &self,
-        resolver: catalog::Resolver<'_, '_>,
-        schema: &str,
-        expr: &Node,
-        input: Option<(catalog_types::Table, &[u8])>,
-    ) -> error::Result<query::Expr> {
-        let lookup = binding::state::Binder::simple(resolver);
-        let context = Session::compile_settings_for(self.env.settings()).binding(schema.as_bytes(), false);
-        binding::bind_trigger_condition(expr, input, context, &lookup)
     }
     fn validate_native_trigger(&self, library: &str, symbol: &str) -> error::Result<()> {
         self.env

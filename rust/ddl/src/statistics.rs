@@ -54,7 +54,8 @@ pub(crate) fn execute(
             let items = items
                 .iter()
                 .map(|item| {
-                    runtime.bind_row_expression(
+                    crate::expressions::bind_row(
+                        runtime,
                         target,
                         resolver,
                         table.metadata(),

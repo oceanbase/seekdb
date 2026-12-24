@@ -57,7 +57,8 @@ pub(crate) fn prepare_generation<'a>(
                     for column in &mut metadata.columns {
                         column.generated |= generated.contains(column.name.as_slice());
                     }
-                    runtime.bind_row_expression(
+                    crate::expressions::bind_row(
+                        runtime,
                         owner,
                         resolver,
                         metadata,
@@ -103,7 +104,8 @@ pub(crate) fn prepare_check<'a>(
         },
         no_inherit: check.no_inherit,
         bind: Box::new(move |table| {
-            runtime.bind_row_expression(
+            crate::expressions::bind_row(
+                runtime,
                 name,
                 resolver,
                 table.metadata(),
