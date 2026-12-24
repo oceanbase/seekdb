@@ -466,7 +466,9 @@ fn event_images_are_qualified_read_only_and_local_to_each_rule() {
         "UPDATE dst SET n = OLD.n",
         "INSERT INTO dst VALUES (NEW.*), (OLD.*)",
         "INSERT INTO dst VALUES (NEW.*), (5)",
-        "INSERT INTO dst SELECT NEW.* WHERE false",
+        "INSERT INTO dst SELECT NEW.* WHERE OLD.id > 0",
+        "INSERT INTO dst SELECT NEW.* WHERE 1",
+        "INSERT INTO dst SELECT NEW.* WHERE NEW.n = 1 LIMIT 1",
         "INSERT INTO dst SELECT NEW.* FROM src",
     ] {
         let sql = format!("CREATE RULE r AS ON INSERT TO src DO ALSO {action}");
@@ -704,4 +706,68 @@ fn nested_view_and_base_rules_see_their_own_columns_once() {
     run(&mut s, "CREATE RULE detail_log AS ON INSERT TO details DO ALSO INSERT INTO history SELECT NEW.total");
     run(&mut s, "INSERT INTO items VALUES (3, 40)");
     ids(&mut s, "history", &[3, 40]);
+}
+
+#[test]
+fn projected_insert_filters_survive_restart_and_do_not_qualify_the_event() {
+    let dir = tempfile::tempdir().unwrap();
+    {
+        let mut s = session(dir.path(), false);
+        run(&mut s, "CREATE TABLE src(id INT PRIMARY KEY, n INT)");
+        run(&mut s, "CREATE TABLE dst(id INT PRIMARY KEY)");
+        run(&mut s, "CREATE RULE route AS ON INSERT TO src WHERE NEW.id > 0 DO INSTEAD (
+            INSERT INTO dst SELECT NEW.id WHERE NEW.n > 10;
+            INSERT INTO dst SELECT NEW.id + 100 WHERE NEW.n IS NULL)");
+        run(&mut s, "ALTER TABLE src RENAME COLUMN n TO total");
+    }
+    let mut s = session(dir.path(), true);
+    let rows = query(&mut s, "SELECT pg_get_ruledef(oid, true) FROM pg_rewrite WHERE rulename = 'route'").unwrap();
+    let sql = std::str::from_utf8(rows[0][0].as_bytes().unwrap().unwrap()).unwrap();
+    assert!(sql.contains("new.total") && sql.matches("WHERE").count() == 3, "{sql}");
+    run(&mut s, "DROP RULE route ON src");
+    run(&mut s, sql);
+    affected(&mut s, "INSERT INTO src VALUES (-1, 40), (1, 1), (2, 20), (3, NULL)", "INSERT", 1);
+    ids(&mut s, "src", &[-1]);
+    ids(&mut s, "dst", &[2, 103]);
+    assert!(query(&mut s, "ALTER TABLE src DROP COLUMN total").is_err());
+}
+
+#[test]
+fn projected_insert_uses_only_the_images_it_references() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut s = session(dir.path(), false);
+    run(&mut s, "CREATE TABLE src(id INT PRIMARY KEY)");
+    run(&mut s, "CREATE TABLE dst(id INT)");
+    run(&mut s, "CREATE RULE log AS ON UPDATE TO src DO ALSO (
+        INSERT INTO dst SELECT 7 WHERE true;
+        INSERT INTO dst SELECT 8 WHERE false;
+        INSERT INTO dst SELECT 9 WHERE OLD.id > 1;
+        INSERT INTO dst SELECT NEW.* WHERE NEW.id > OLD.id)");
+    affected(&mut s, "UPDATE src SET id = id + 10", "UPDATE", 0);
+    ids(&mut s, "dst", &[7]);
+    run(&mut s, "INSERT INTO src VALUES (1), (2), (3)");
+    affected(&mut s, "UPDATE src SET id = id + 10", "UPDATE", 3);
+    ids(&mut s, "dst", &[7, 7, 9, 9, 11, 12, 13]);
+}
+
+#[test]
+fn only_in_a_rule_keeps_inherited_rows_unchanged() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut s = session(dir.path(), false);
+    run(&mut s, "CREATE TABLE src(id INT PRIMARY KEY)");
+    run(&mut s, "CREATE TABLE dst(id INT)");
+    run(&mut s, "CREATE TABLE child() INHERITS (dst)");
+    run(&mut s, "INSERT INTO dst VALUES (1), (2)");
+    run(&mut s, "INSERT INTO child VALUES (1), (2)");
+    run(&mut s, "CREATE RULE edit AS ON INSERT TO src DO ALSO (
+        UPDATE ONLY dst SET id = id + 10 WHERE id = NEW.id;
+        DELETE FROM ONLY dst WHERE id = NEW.id + 1)");
+    let rows = query(&mut s, "SELECT pg_get_ruledef(oid, true) FROM pg_rewrite WHERE rulename = 'edit'").unwrap();
+    let sql = std::str::from_utf8(rows[0][0].as_bytes().unwrap().unwrap()).unwrap();
+    assert!(sql.contains("UPDATE ONLY") && sql.contains("DELETE FROM ONLY"), "{sql}");
+    run(&mut s, "DROP RULE edit ON src");
+    run(&mut s, sql);
+    run(&mut s, "INSERT INTO src VALUES (1)");
+    ids(&mut s, "ONLY dst", &[11]);
+    ids(&mut s, "child", &[1, 2]);
 }

@@ -25,6 +25,9 @@ pub const NEW: RelationIndex = RelationIndex(2);
 #[derive(serde::Serialize, serde::Deserialize)]
 pub struct Action {
     pub target: Oid,
+    pub only: bool,
+    /// WHERE on a source-free INSERT SELECT. It never suppresses the event.
+    pub filter: Option<Expr>,
     pub statement: BoundWrite,
 }
 

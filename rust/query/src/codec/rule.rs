@@ -81,12 +81,26 @@ impl DmlRule<Action> {
         for action in &mut self.actions {
             let target = action.target;
             cx.register(target)?;
+            if action.filter.is_some() && !matches!(action.statement, BoundWrite::Insert(_)) {
+                return Err(Error::InvalidDefinition);
+            }
             cx.levels[0].slots[TARGET.0] = match action.statement {
                 BoundWrite::Insert(_) => Slot::Output(0),
                 _ => Slot::Base(target),
             };
             let rows = match &mut action.statement {
                 BoundWrite::Insert(crate::InsertValues { rows, .. }) => {
+                    if action.only {
+                        return Err(Error::InvalidDefinition);
+                    }
+                    if let Some(expr) = &mut action.filter {
+                        if rows.len() != 1 || rows[0].is_empty()
+                            || rows[0].iter().any(|a| matches!(a.value, AssignmentValue::Default))
+                        {
+                            return Err(Error::InvalidDefinition);
+                        }
+                        cx.expr(expr)?;
+                    }
                     let Some(first) = rows.first() else {
                         return Err(Error::InvalidDefinition);
                     };

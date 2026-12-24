@@ -525,7 +525,11 @@ impl Access<'_> {
             let access = relation.column_access(actor, action.view, rights, true)?;
             let policy = relation.policy_actor(actor, action.view)?;
             let table = self.resolver()?.secure_write(relation.open_for_write(self.path)?, policy, rights)?;
-            if table.is_system() || (kind != crate::WriteKind::Insert && table.has_descendants()) {
+            // A single physical action can target an inheritance parent
+            // explicitly, but cannot silently omit its children.
+            if table.is_system() || action.only && table.is_partitioned()
+                || kind != crate::WriteKind::Insert && !action.only && relation.has_ordinary_children()?
+            {
                 return Err(sql_error::unsupported());
             }
             Ok(WriteTable {

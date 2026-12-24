@@ -42,10 +42,23 @@ Only the first update satisfies the rule condition.
 | `DO [ALSO \| INSTEAD] (action; action; ...)` | Run multiple actions. The final semicolon inside the parentheses is optional. |
 | `DROP RULE [IF EXISTS] name ON relation` | A missing rule, relation or schema raises an error unless `IF EXISTS` requests a notice. Permission and dependency errors still propagate. |
 
-Actions support single-table `UPDATE` and `DELETE`, single-row and multi-row
-`INSERT ... VALUES`, `INSERT ... DEFAULT VALUES`, and a bare projection such
-as `INSERT INTO history SELECT NEW.*`. An insert row can mix expressions with
-`OLD.*` or `NEW.*`. The images are read-only and require qualification.
+Actions support single-table `UPDATE` and `DELETE`, including `UPDATE ONLY`
+and `DELETE FROM ONLY` on ordinary inheritance parents. An insert can use
+`VALUES` with one or more rows, `DEFAULT VALUES` or a source-free `SELECT`
+with an optional `WHERE`. An insert row can mix expressions with `OLD.*` or
+`NEW.*`. The images are read-only and require qualification.
+
+For example, this rule replaces the insert for every input row. Only rows
+with a positive amount are copied to the history table.
+
+```sql
+CREATE RULE archive AS ON INSERT TO orders DO INSTEAD
+    INSERT INTO history SELECT NEW.* WHERE NEW.amount > 0;
+```
+
+Each action's filter applies only to that action. A false or null filter
+does not restore the original write or suppress sibling actions.
+
 An unconditional action that references neither image runs once per statement.
 A rule can redirect writes from a view to a table. Its actions cannot write
 to another view.
@@ -137,11 +150,12 @@ view redirects and specific `RETURNING` actions. Support for these forms
 does not extend to arbitrary combinations in a multi-action rule.
 
 - User-defined `ON SELECT` rules are unsupported.
-- Rule actions cannot use a query plan as an insert source, including
-  `INSERT ... SELECT ... FROM` or a filtered `SELECT`. An ordinary
+- Rule actions cannot use an insert source requiring a query plan, such
+  as `INSERT ... SELECT ... FROM`, grouping or a set operation. An ordinary
   `INSERT ... SELECT ... FROM` can still fire a rule.
 - General DML actions do not support `UPDATE ... FROM`, `DELETE ... USING`, `WITH`,
-  `RETURNING`, `ONLY` or identity overrides.
+  `RETURNING` or identity overrides. Writes across an inheritance tree and
+  `ONLY` on a partitioned target are unsupported.
 - An original write retained by `DO ALSO` can return rows. In this path, an unconditional
   replacement with `RETURNING` and positioned writes with rules are rejected.
 - A rule cannot read the resulting `NEW` array for a source assignment
@@ -154,7 +168,9 @@ does not extend to arbitrary combinations in a multi-action rule.
 
 Run `cargo test --locked --offline -p rewrite -p sql --lib` from the
 repository root. The [pipeline regression](../../../tests/pgtest/cases/ddl/t/rewrite_pipeline.test)
-checks trigger side effects, result ownership and statement rollback. The [session tests](../../../rust/sql/src/session/tests/rewrite.rs)
+checks trigger side effects, result ownership and statement rollback.
+The [action regression](../../../tests/pgtest/cases/ddl/t/rewrite_actions.test)
+covers filtered projections and inheritance after restart. The [session tests](../../../rust/sql/src/session/tests/rewrite.rs)
 cover execution, dependency changes, rollback, restart and diagnostics.
 The upstream [rules.sql](../../../tests/pg_regress/upstream/regress/sql/rules.sql)
 and [drop_if_exists.sql](../../../tests/pg_regress/upstream/regress/sql/drop_if_exists.sql)

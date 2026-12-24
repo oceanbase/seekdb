@@ -2890,7 +2890,7 @@ peg::parser! {
                 }
             }
         rule statement_rule_action() -> Node
-            = kw("delete") kw("from") name:relation_name() {?
+            = kw("delete") kw("from") !kw("only") name:relation_name() {?
                 Ok(Node::new(Kind::Delete, vec![Node::relation(name)?]))
             }
             / kw("insert") kw("into") name:relation_name() kw("default") kw("values") {?

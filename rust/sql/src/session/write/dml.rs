@@ -81,7 +81,7 @@ impl ImageTest {
 }
 
 pub(crate) struct Projection {
-    condition: Option<ImageTest>,
+    tests: Vec<ImageTest>,
     fields: Vec<Field>,
 }
 
@@ -92,7 +92,7 @@ impl Projection {
         old: &[ScalarValue],
         new: &[ScalarValue],
     ) -> error::Result<Option<Vec<ScalarValue>>> {
-        if let Some(test) = &self.condition {
+        for test in &self.tests {
             if !test.matches(writer, old, new)? {
                 return Ok(None);
             }
@@ -101,9 +101,14 @@ impl Projection {
     }
 }
 
+enum ActionInput {
+    Once(Option<ImageTest>),
+    Rows { parent: usize, projection: Arc<Projection> },
+}
+
 struct Action {
     plan: WritePlan,
-    input: Option<(usize, Arc<Projection>)>,
+    input: ActionInput,
 }
 
 struct Command {
@@ -146,13 +151,20 @@ impl Batch {
             replaces_original: expansion.replaces_original,
         });
         for action in expansion.actions {
-            let input = if action.fields.is_empty() && action.condition.is_none() {
-                None
+            let parent = batch.plan(root, action.parent);
+            let filter = action.filter.map(|expr| ImageTest::bind(access, parent, expr)).transpose()?;
+            // An independent SELECT runs once, even if the event matched no
+            // rows. Only a rule qualification or image reference needs rows.
+            let input = if action.fields.is_empty()
+                && action.condition.is_none()
+                && filter.as_ref().is_none_or(|test| test.fields.is_empty())
+            {
+                ActionInput::Once(filter)
             } else {
-                let parent = batch.plan(root, action.parent);
                 let condition = action.condition.map(|c| ImageTest::bind(access, parent, c)).transpose()?;
+                let tests = condition.into_iter().chain(filter).collect();
                 let fields = Field::bind(access, parent, action.fields)?;
-                Some((action.parent, Arc::new(Projection { condition, fields })))
+                ActionInput::Rows { parent: action.parent, projection: Arc::new(Projection { tests, fields }) }
             };
             let operation = crate::write::lower_bound(
                 access.resolver()?,
@@ -188,7 +200,17 @@ impl Batch {
         input: MutationInput<'_>,
         control: ExecContext<'_>,
     ) -> error::Result<Option<Vec<Vec<ScalarValue>>>> {
-        let Some((parent, projection)) = &self.actions[index - 1].input else { return Ok(None) };
+        let (parent, projection) = match &self.actions[index - 1].input {
+            ActionInput::Once(filter) => {
+                if let Some(test) = filter {
+                    if !test.matches(writer, &[], &[])? {
+                        return Ok(Some(Vec::new()));
+                    }
+                }
+                return Ok(None);
+            }
+            ActionInput::Rows { parent, projection } => (parent, projection),
+        };
         let plan = self.plan(root, *parent);
         let images;
         let input = if *parent == 0 {

@@ -76,13 +76,13 @@ impl DmlRuleScope {
 
     /// Keep ordinary actions borrowed. Only a single projected row or an
     /// event-image wildcard needs lowering before the regular write binder.
-    pub fn expand_insert(&self, node: &Node) -> error::Result<Option<Node>> {
-        let insert = if node.insert_select().is_some() {
-            node.insert_projection_row().ok_or_else(sql_error::unsupported)?
+    pub fn expand_insert<'a>(&self, node: &'a Node) -> error::Result<(Option<Node>, Option<&'a Node>)> {
+        let (insert, filter) = if node.insert_select().is_some() {
+            node.insert_rule_projection().ok_or_else(sql_error::unsupported)?
         } else if node.insert_value_rows().is_some_and(|rows| rows.flatten().any(|n| n.wildcard_path().is_some())) {
-            node.copy_subtree()
+            (node.copy_subtree(), None)
         } else {
-            return Ok(None);
+            return Ok((None, None));
         };
         let expanded = insert
             .expand_insert_wildcards(|name| {
@@ -97,6 +97,6 @@ impl DmlRuleScope {
                 )
             })
             .ok_or_else(sql_error::unsupported)?;
-        Ok(Some(expanded))
+        Ok((Some(expanded), filter))
     }
 }

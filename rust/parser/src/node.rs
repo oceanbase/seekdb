@@ -1330,17 +1330,22 @@ impl Node {
         Some(Self::new(self.kind, children).value(self.value).at(self.start, self.end))
     }
 
-    /// A bare SELECT projects one row. Never discard clauses that can change
-    /// its cardinality or require a read plan.
+    /// Whole-row view redirects must always emit one row.
     pub fn insert_projection_row(&self) -> Option<Self> {
+        let (row, filter) = self.insert_rule_projection()?;
+        filter.is_none().then_some(row)
+    }
+
+    /// A source-free SELECT projects at most one row. Keep its WHERE
+    /// separate from the rule qualification and reject all other clauses.
+    pub fn insert_rule_projection(&self) -> Option<(Self, Option<&Self>)> {
         let select = self.insert_select()?;
-        let [projection] = select.children.as_slice() else { return None };
-        if projection.kind != Kind::ProjectList {
+        let query = select.as_query()?;
+        if !query.has_only_projection_source_filter() || !query.sources().is_empty() {
             return None;
         }
-        let values = select.as_query()?.projections()
-            .map(|item| item.expression().as_node().copy_subtree()).collect();
-        self.with_insert_row(values)
+        let values = query.projections().map(|item| item.expression().as_node().copy_subtree()).collect();
+        Some((self.with_insert_row(values)?, query.filter().map(|expr| expr.as_node())))
     }
 
     /// Expand qualified row wildcards before computing the INSERT width.

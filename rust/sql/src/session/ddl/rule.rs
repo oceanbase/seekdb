@@ -171,21 +171,26 @@ impl super::Session {
         let condition = syntax.condition.map(|node| scope.condition(node, context, &snapshot)).transpose()?;
         let mut actions = Vec::new();
         let expanded = syntax.actions.iter().map(|node| scope.expand_insert(node)).collect::<error::Result<Vec<_>>>()?;
-        for (input, expanded) in syntax.actions.iter().zip(&expanded) {
+        for (input, (expanded, filter)) in syntax.actions.iter().zip(&expanded) {
+            let filter = filter.map(|node| scope.condition(node, context, &snapshot)).transpose()?;
             let node = expanded.as_ref().unwrap_or(input);
             let target = binding::write_target(node).ok_or_else(sql_error::unsupported)?;
-            if target.source.only || node.identity_override().is_some() || node.on_conflict_do_nothing() {
+            if node.identity_override().is_some() || node.on_conflict_do_nothing() {
                 return Err(sql_error::unsupported());
             }
             let name = self.lookup_name(tx, (&target.source).into())?;
             let dest = resolver.relation(name)?.ok_or(catalog::Error::TableNotFound)?;
+            let only = target.source.only;
+            if only && dest.is_partitioned_table() {
+                return Err(sql_error::unsupported());
+            }
             let table = dest.open()?.metadata();
             let context = StatementContext {
                 target: Some(&table), query: scope.context(settings.binding(&table.schema, false)), safe_updates: false,
             };
             let statement = target.bind(node, sql, context, &snapshot)?.ok_or_else(sql_error::unsupported)?;
             crate::write::validate_assignments(&table, &statement)?;
-            actions.push((dest.name(), Action { target: table.id, statement }));
+            actions.push((dest.name(), Action { target: table.id, only, filter, statement }));
         }
         ddl.create_dml_rule(owner, std::str::from_utf8(syntax.name)?, syntax.replace, catalog::RuleDefinition {
             owner: source.id, event, body: DmlRule { instead: syntax.instead, condition, actions },

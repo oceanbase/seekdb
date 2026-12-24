@@ -33,6 +33,8 @@ pub struct RuleAction {
     pub target: Oid,
     pub schema: String,
     pub name: String,
+    pub only: bool,
+    pub filter: Option<query::Expr>,
     pub statement: query::BoundWrite,
 }
 
@@ -77,6 +79,8 @@ impl Reader<'_> {
                 target: target.oid,
                 schema: self.require::<Namespace>(target.relnamespace)?.nspname,
                 name: target.relname,
+                only: action.only,
+                filter: action.filter,
                 statement: action.statement,
             })
         })
@@ -130,6 +134,8 @@ impl RowRule {
                 target: dest.oid,
                 schema: dest.schema,
                 name: dest.table,
+                only: false,
+                filter: None,
                 statement: query::BoundWrite::Insert(query::InsertValues { rows, on_conflict_do_nothing: false }),
             }],
         })

@@ -1,0 +1,30 @@
+--disable_query_log
+CREATE TABLE src(id int PRIMARY KEY, n int);
+CREATE TABLE audit(id int);
+CREATE TABLE dst(id int);
+CREATE TABLE child() INHERITS (dst);
+INSERT INTO dst VALUES (1), (2);
+INSERT INTO child VALUES (1), (2);
+--delimiter //
+CREATE RULE route AS ON INSERT TO src WHERE NEW.id > 0 DO INSTEAD (
+  INSERT INTO audit SELECT NEW.id WHERE NEW.n > 0;
+  INSERT INTO audit SELECT NEW.id + 10 WHERE NEW.n IS NULL;
+  UPDATE ONLY dst SET id = id + 100 WHERE id = NEW.id AND NEW.n > 0;
+  DELETE FROM ONLY dst WHERE id = NEW.id AND NEW.n IS NULL
+)//
+--delimiter ;
+--kill
+--start
+INSERT INTO src VALUES (-1, 7), (1, 4), (2, NULL), (3, 0);
+SELECT id FROM src ORDER BY id;
+SELECT id FROM audit ORDER BY id;
+SELECT id FROM ONLY dst ORDER BY id;
+SELECT id FROM child ORDER BY id;
+CREATE OR REPLACE RULE route AS ON INSERT TO src DO ALSO INSERT INTO audit SELECT NEW.id WHERE false;
+INSERT INTO src VALUES (5, 8);
+SELECT id FROM src ORDER BY id;
+SELECT id FROM audit ORDER BY id;
+CREATE OR REPLACE RULE route AS ON INSERT TO src DO ALSO DELETE FROM ONLY dst;
+INSERT INTO src VALUES (6, 8);
+SELECT id FROM ONLY dst;
+SELECT id FROM child ORDER BY id;

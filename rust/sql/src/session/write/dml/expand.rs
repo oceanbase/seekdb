@@ -26,6 +26,7 @@ type Event = write::Event<usize, catalog::RuleAction>;
 pub(super) struct Action {
     pub parent: usize,
     pub condition: Option<Expr>,
+    pub filter: Option<Expr>,
     pub fields: Vec<Var>,
     pub table: WriteTable<BindingId>,
     pub statement: BoundWrite,
@@ -62,6 +63,9 @@ fn map_view_rule(rule: &mut catalog::WriteRule, views: &[WriteView]) -> error::R
         project(expr);
     }
     for action in &mut rule.actions {
+        if let Some(filter) = &mut action.filter {
+            project(filter);
+        }
         action.statement.for_each_expr_mut(&mut project);
     }
     if invalid {
@@ -153,6 +157,6 @@ impl Action {
         if let Some(grants) = &table.access {
             crate::write::check_write_columns(grants, &rule.statement, &table.catalog)?;
         }
-        Ok(Self { parent, condition, fields, table, statement: rule.statement })
+        Ok(Self { parent, condition, filter: rule.filter, fields, table, statement: rule.statement })
     }
 }
