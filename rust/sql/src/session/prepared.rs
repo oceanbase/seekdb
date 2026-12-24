@@ -118,10 +118,10 @@ impl Session {
             types
                 .iter()
                 .map(|ty| {
-                    if crate::ddl::declared_type_oid(resolver, ty)? == Some(catalog::Oid::UNKNOWN) {
+                    if ::ddl::command::declared_type_oid(resolver, ty)? == Some(catalog::Oid::UNKNOWN) {
                         Ok(None)
                     } else {
-                        crate::ddl::signature_type(resolver, ty).map(Some)
+                        ::ddl::command::signature_type(resolver, ty).map(Some)
                     }
                 })
                 .collect::<error::Result<Vec<_>>>()?

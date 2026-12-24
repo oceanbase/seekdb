@@ -25,7 +25,7 @@ mod boolean;
 mod comparison;
 mod constraint;
 mod cte;
-pub mod ddl;
+pub use expressions::serial_default;
 mod defaults;
 mod expressions;
 pub use expressions::{bind_trigger_condition, bind_row_expression, bind_scalar_expression, bind_table_expression, ScalarUse};

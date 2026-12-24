@@ -13,7 +13,7 @@
 // limitations under the License.
 
 use super::{Ddl, Session};
-use crate::ddl::definition::ForeignKey;
+use ::ddl::command::definition::ForeignKey;
 use catalog::{ForeignKeySpec, ReferenceAction, TableName};
 
 fn text(bytes: &[u8]) -> error::Result<&str> {
@@ -43,7 +43,7 @@ impl Session {
     }
 }
 
-pub(super) use crate::ddl::definition::key_timing as timing;
+pub(super) use ::ddl::command::definition::key_timing as timing;
 
 pub(super) fn bind<'a>(
     resolver: catalog::Resolver<'_, 'a>,

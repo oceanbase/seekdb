@@ -100,7 +100,7 @@ impl Session {
         let notice = |message| self.function_notice(message);
         let mut references = Vec::new();
         for (_, node) in ordered {
-            let command = crate::ddl::prepare_ddl(node, source, self.compile_settings())?
+            let command = ddl::command::prepare(node, source, |node| crate::QuerySource { node, source, settings: self.compile_settings() })?
                 .ok_or_else(sql_error::unsupported)?;
             if matches!(&command, DdlStatement::CreateIndex(index) if index.concurrently) {
                 return Err(Diagnostic::error(SqlState::ACTIVE_SQL_TRANSACTION,

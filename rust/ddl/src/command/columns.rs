@@ -57,7 +57,7 @@ pub struct CreateIndex<'a> {
     pub if_not_exists: bool,
 }
 
-pub fn create_index(node: &Node) -> Option<CreateIndex<'_>> {
+pub(super) fn create_index(node: &Node) -> Option<CreateIndex<'_>> {
     let index = node.create_index()?;
     let keys: Vec<_> = index.columns().collect();
     let key_name = keys.first()?.plain_name.unwrap_or_default();
@@ -84,7 +84,7 @@ pub fn create_index(node: &Node) -> Option<CreateIndex<'_>> {
     })
 }
 
-pub fn create_table(node: &Node) -> Option<parser::CreateTableSyntax<'_>> {
+pub(super) fn create_table(node: &Node) -> Option<parser::CreateTableSyntax<'_>> {
     let syntax = node.create_table()?;
     if syntax.partition.is_some_and(|p| p.pg_partition_key().is_none())
         || syntax.query.is_some()
@@ -98,17 +98,17 @@ pub fn bind_columns(elements: &[Node]) -> Result<Vec<ColumnDefinition>, ColumnEr
     bind_column_elements(elements)
 }
 
-pub fn bind_column_elements<'a>(elements: impl IntoIterator<Item = &'a Node>) -> Result<Vec<ColumnDefinition>, ColumnError> {
+pub(super) fn bind_column_elements<'a>(elements: impl IntoIterator<Item = &'a Node>) -> Result<Vec<ColumnDefinition>, ColumnError> {
     bind_columns_with_lobs(elements, false)
 }
 
-pub fn bind_columns_with_lobs<'a>(
+pub(super) fn bind_columns_with_lobs<'a>(
     elements: impl IntoIterator<Item = &'a Node>, allow_lobs: bool,
 ) -> Result<Vec<ColumnDefinition>, ColumnError> {
     bind_columns_with_default(elements, allow_lobs, TextCollation::DEFAULT)
 }
 
-pub fn bind_columns_with_default<'a>(
+pub(super) fn bind_columns_with_default<'a>(
     elements: impl IntoIterator<Item = &'a Node>,
     allow_lobs: bool,
     inherited: TextCollation,
@@ -131,7 +131,7 @@ pub struct InlineConstraints<'a> {
     pub unique: Vec<(usize, Option<&'a [u8]>, bool, parser::ConstraintTiming)>,
 }
 
-pub fn bind_create_columns<'a>(
+pub(super) fn bind_create_columns<'a>(
     elements: impl IntoIterator<Item = &'a Node>,
     allow_lobs: bool,
     constraints: &mut InlineConstraints<'a>,
@@ -148,7 +148,7 @@ pub fn bind_create_columns<'a>(
     )
 }
 
-pub fn bind_expanded_columns<'a>(
+pub(super) fn bind_expanded_columns<'a>(
     elements: impl IntoIterator<Item = &'a Node>,
     constraints: &mut InlineConstraints<'a>,
     inherited: Vec<ColumnDefinition>,
@@ -669,18 +669,6 @@ fn lob_kind(syntax: &parser::TypeSyntax<'_>, text: TextCollation, raw_bytes: boo
     }
 }
 
-/// SERIAL expands to a regular nextval(regclass) expression. Use the same
-/// pg_proc overload selection and assignment conversion as a written DEFAULT.
-pub fn serial_default(
-    catalog: &dyn crate::catalog::Builtins,
-    sequence: catalog_types::Oid,
-    target: sql_types::SqlType,
-) -> error::Result<query::Expr> {
-    let reference = crate::overload::object_literal(sequence, sql_types::postgres::Oid::REGCLASS.sql_type())?;
-    let value = crate::overload::function(catalog, "nextval", vec![reference])?;
-    crate::assignment_expression(catalog, value, target)
-}
-
 pub fn bind_identity(node: &Node, kind: ColumnKind) -> Result<catalog_types::column_history::Identity, ColumnError> {
     use catalog_types::column_history::Identity;
     if catalog_types::column_history::SequenceOptions::bounds(kind).is_none() {
@@ -723,7 +711,7 @@ pub fn sequence_changes(
     Ok(changes)
 }
 
-pub fn column_default(kind: ColumnKind, size: u32, attribute: &Node) -> Result<Option<Vec<u8>>, ColumnError> {
+pub(super) fn column_default(kind: ColumnKind, size: u32, attribute: &Node) -> Result<Option<Vec<u8>>, ColumnError> {
     use parser::DefaultForm;
 
     let syntax = parser::default_expression(attribute);

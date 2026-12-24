@@ -1252,7 +1252,7 @@ impl Session {
                         self.emit_rows(rows, &mut emit)
                     }
                     _ if explain.is_some() => Err(sql_error::unsupported()),
-                    Statement::Ddl(command @ crate::ddl::DdlStatement::CreateAs { .. }) if values.is_empty() => {
+                    Statement::Ddl(command @ crate::DdlStatement::CreateAs { .. }) if values.is_empty() => {
                         self.ddl(command, &parsed)
                     }
                     Statement::Write(write) => {

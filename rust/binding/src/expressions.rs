@@ -398,3 +398,15 @@ pub fn bind_scalar_expression(
     }
     Ok(value)
 }
+
+/// SERIAL expands to a regular nextval(regclass) expression. Use the same
+/// pg_proc overload selection and assignment conversion as a written DEFAULT.
+pub fn serial_default(
+    catalog: &dyn crate::catalog::Builtins,
+    sequence: catalog_types::Oid,
+    target: sql_types::SqlType,
+) -> error::Result<query::Expr> {
+    let reference = crate::overload::object_literal(sequence, sql_types::postgres::Oid::REGCLASS.sql_type())?;
+    let value = crate::overload::function(catalog, "nextval", vec![reference])?;
+    crate::assignment_expression(catalog, value, target)
+}

@@ -73,21 +73,11 @@ impl From<crate::statement::SyntaxError> for error::Error {
     }
 }
 
-pub(crate) fn unknown_column() -> error::Error {
-    Diagnostic::error(SqlState::UNDEFINED_COLUMN, "column does not exist").into()
-}
 
 pub(crate) fn duplicate_column() -> error::Error {
     Diagnostic::error(SqlState::DUPLICATE_COLUMN, "column already exists").into()
 }
 
-pub(crate) fn invalid_definition() -> error::Error {
-    Diagnostic::error(
-        SqlState::INVALID_TABLE_DEFINITION,
-        "invalid table definition",
-    )
-    .into()
-}
 
 pub(crate) fn read_only(command: &str) -> error::Error {
     sql_error::Diagnostic::error(sql_error::SqlState::READ_ONLY_SQL_TRANSACTION,

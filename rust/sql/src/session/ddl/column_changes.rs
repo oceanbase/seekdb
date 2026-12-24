@@ -24,11 +24,11 @@ impl Session {
         access: &crate::rows::Access<'_>,
         relation: &catalog::ResolvedRelation<'_, '_>,
         expected: catalog::RelationVersion,
-        actions: crate::ddl::alter::AlterTable<'_>,
+        actions: ::ddl::command::alter::AlterTable<'_>,
         notices: &mut super::Notices,
         settings: &mut Option<Box<variables::SessionSettings>>,
     ) -> error::Result<()> {
-        use crate::ddl::alter::AlterTableCmd as Cmd;
+        use ::ddl::command::alter::AlterTableCmd as Cmd;
         let owner = relation.name();
         let resolver = access.resolver()?;
         let attempt = super::super::AttemptSettings::from(settings.take());
@@ -55,7 +55,7 @@ impl Session {
                         }
                         Cmd::Options(reset, nodes) => {
                             if root {
-                                plan.alter_options(&crate::ddl::bind_alter_options(nodes, reset, false)?);
+                                plan.alter_options(&::ddl::command::bind_alter_options(nodes, reset, false)?);
                             }
                         }
                         Cmd::UsingIndex { index, name, primary, offset } => {
@@ -108,7 +108,7 @@ impl Session {
                         }
                         Cmd::AddNotNull(column, node) => {
                             if root || !node.not_null_no_inherit() {
-                                let spec = crate::ddl::definition::not_null(column, node)?;
+                                let spec = ::ddl::command::definition::not_null(column, node)?;
                                 plan.add_not_null(locked, spec)?;
                             }
                         }
@@ -151,7 +151,7 @@ impl Session {
                         Cmd::Column(ColumnChange::Primary { column, name })
                             if relation.is_partitioned_table() || locked.target.is_partition() => {
                             if root {
-                                let index = crate::ddl::definition::primary(
+                                let index = ::ddl::command::definition::primary(
                                     owner.table.as_bytes(), vec![column.to_vec()], Vec::new(), name.map(str::as_bytes),
                                 );
                                 plan.add_index(index, actions.only);
@@ -416,7 +416,7 @@ impl Session {
                 |old, ty| convert_default(resolver, old, ty),
                 |mut expr, target| {
                     virtuals.expand_row(&mut expr);
-                    let program = crate::ddl::compile_assignment(&expr, &ids, target)?;
+                    let program = crate::column_defaults::compile_assignment(&expr, &ids, target)?;
                     Ok(crate::row_transform(program, eval))
                 },
             )?;
@@ -427,7 +427,7 @@ impl Session {
 
 #[derive(Default)]
 struct ColumnEdits<'a> {
-    foreign_keys: Vec<crate::ddl::definition::ForeignKey<'a>>,
+    foreign_keys: Vec<::ddl::command::definition::ForeignKey<'a>>,
     conversions: Vec<(u64, &'a parser::Node, bool)>,
     checks: Vec<parser::CheckConstraintSyntax<'a>>,
     generated: Vec<(&'a [u8], &'a parser::Node)>,
@@ -450,7 +450,7 @@ fn apply_column<'a, 'eval>(
     // Honor IF NOT EXISTS and name lookup before checking a proposed type.
     // Containment cycles must be diagnosed before storage or cast selection.
     let check_type = |node: &parser::Node| -> error::Result<()> {
-        if let Some(oid) = crate::ddl::declared_type_oid(resolver, node)? {
+        if let Some(oid) = ::ddl::command::declared_type_oid(resolver, node)? {
             if sql_types::postgres::Oid::as_builtin(oid).is_none() {
                 locked.check_attribute_type(oid)?;
             }
@@ -510,7 +510,7 @@ fn apply_column<'a, 'eval>(
         | ColumnChange::Default(name, _) => *name,
     };
     if let ColumnChange::Add { name, .. } = &change {
-        crate::ddl::check_column_name(name)?;
+        ::ddl::command::check_column_name(name)?;
     }
     let found = plan.column(column_name);
     if let ColumnChange::Add {
@@ -539,11 +539,11 @@ fn apply_column<'a, 'eval>(
             .as_column_definition()
             .ok_or_else(sql_error::unsupported)?;
         check_type(target.data_type)?;
-        let mut fields = crate::ddl::definition::TableElements::bind(
+        let mut fields = ::ddl::command::definition::TableElements::bind(
             relname.as_bytes(), std::slice::from_ref(definition),
         )?;
         let column = fields.columns.last_mut().ok_or_else(sql_error::unsupported)?;
-        let mut per_row = crate::ddl::definition::resolve_column(
+        let mut per_row = crate::column_defaults::resolve_column(
             resolver, context, target, column, Some(eval),
         )?;
         fields.validate_index_types()?;
@@ -614,9 +614,9 @@ fn apply_column<'a, 'eval>(
         }
         ColumnChange::Rename(..) => return Err(sql_error::syntax()),
         ColumnChange::Compression { method, .. } =>
-            AttributeChange::Compression(crate::ddl::column_compression(column, method)?),
+            AttributeChange::Compression(::ddl::command::column_compression(column, method)?),
         ColumnChange::Storage { strategy, .. } =>
-            AttributeChange::Storage(crate::ddl::column_storage(column, strategy)?),
+            AttributeChange::Storage(::ddl::command::column_storage(column, strategy)?),
         ColumnChange::NotNull(_, enabled) => {
             if !enabled && column.identity.is_some() {
                 return Err(identity_error(relname, column_name, false));
@@ -726,7 +726,7 @@ pub(super) fn bind_default(
         }
         return Err(report.into());
     }
-    crate::ddl::defaults::current(resolver, context, column, value)
+    crate::column_defaults::current(resolver, context, column, value)
 }
 
 fn bind_identity(
@@ -756,8 +756,8 @@ fn bind_identity(
             if definition.is_some() {
                 return Err(invalid("is already an identity column").into());
             }
-            let identity = binding::ddl::bind_identity(node, column.data_type)
-                .map_err(crate::ddl::column_error)?;
+            let identity = ::ddl::command::columns::bind_identity(node, column.data_type)
+                .map_err(::ddl::command::column_error)?;
             if column.nullable {
                 return Err(
                     invalid("must be declared NOT NULL before identity can be added").into(),
@@ -778,24 +778,24 @@ fn bind_identity(
         _ if definition.is_none() => return Err(invalid("is not an identity column").into()),
         IdentityChange::Drop { .. } => definition = None,
         IdentityChange::Set(node) => {
-            use binding::ddl::ColumnError;
+            use ::ddl::command::columns::ColumnError;
             let identity = definition.as_mut().ok_or(catalog::Error::InvalidCatalog)?;
             let mut mode = node.identity_settings().filter(|(kind, _)| *kind == parser::NodeKind::IdentityMode);
             if let Some((_, always)) = mode.next() {
                 if mode.next().is_some() {
-                    return Err(crate::ddl::column_error(ColumnError::ConflictingAttributes));
+                    return Err(::ddl::command::column_error(ColumnError::ConflictingAttributes));
                 }
                 identity.always = always != 0;
             }
             let mut settings = node.identity_settings()
                 .filter(|(kind, _)| *kind != parser::NodeKind::IdentityMode).peekable();
             if settings.peek().is_some() {
-                let delta = binding::ddl::sequence_changes(settings).map_err(crate::ddl::column_error)?;
+                let delta = ::ddl::command::columns::sequence_changes(settings).map_err(::ddl::command::column_error)?;
                 if identity.sequence == catalog::Oid::INVALID {
                     // A sequence created by an earlier subcommand has no counter yet.
                     let kind = column.data_type;
                     identity.options = delta.apply(kind, Some((kind, identity.options)))
-                        .map_err(|e| crate::ddl::column_error(ColumnError::IdentityOptions(e)))?;
+                        .map_err(|e| ::ddl::command::column_error(ColumnError::IdentityOptions(e)))?;
                 } else {
                     sequence = Some(delta);
                 }
@@ -876,9 +876,9 @@ pub(super) fn check_merge(
     data_type: &parser::Node,
     attributes: &[parser::Node],
 ) -> error::Result<()> {
-    let mut local = binding::ddl::bind_column_type(existing.id, &existing.name, data_type, true, true)
-        .map_err(crate::ddl::column_error)?;
-    crate::ddl::resolve_column_declaration(resolver, data_type, attributes, &mut local)?;
+    let mut local = ::ddl::command::columns::bind_column_type(existing.id, &existing.name, data_type, true, true)
+        .map_err(::ddl::command::column_error)?;
+    ::ddl::command::resolve_column_declaration(resolver, data_type, attributes, &mut local)?;
     check_bound_merge(resolver, existing, &local, false)
 }
 
@@ -930,10 +930,10 @@ pub(super) fn bind_type(
     data_type: &parser::Node,
     collation: Option<&parser::Node>,
 ) -> error::Result<catalog_types::column_history::ColumnDefinition> {
-    let mut next = binding::ddl::bind_column_type(old.id, &old.name, data_type, true, true)
-        .map_err(crate::ddl::column_error)?;
+    let mut next = ::ddl::command::columns::bind_column_type(old.id, &old.name, data_type, true, true)
+        .map_err(::ddl::command::column_error)?;
     next.storage.virtual_only = old.storage.virtual_only;
-    crate::ddl::resolve_column_declaration(
+    ::ddl::command::resolve_column_declaration(
         resolver, data_type, collation.map_or(&[], std::slice::from_ref), &mut next,
     )?;
     next.identity = old.identity.clone();
@@ -941,13 +941,13 @@ pub(super) fn bind_type(
         return Ok(next);
     }
     if let Some(identity) = next.identity.as_mut() {
-        use binding::ddl::ColumnError;
+        use ::ddl::command::columns::ColumnError;
         if catalog_types::column_history::SequenceOptions::bounds(next.data_type).is_none() {
-            return Err(crate::ddl::column_error(ColumnError::IdentityType));
+            return Err(::ddl::command::column_error(ColumnError::IdentityType));
         }
         identity.options = catalog_types::column_history::SequenceChanges::default()
             .apply(next.data_type, Some((old.data_type, identity.options)))
-            .map_err(|e| crate::ddl::column_error(ColumnError::IdentityOptions(e)))?;
+            .map_err(|e| ::ddl::command::column_error(ColumnError::IdentityOptions(e)))?;
     }
     Ok(next)
 }

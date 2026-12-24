@@ -72,7 +72,7 @@ impl Session {
             let mut required = None;
             // PARTITION OF inherits the parent's type and collation. Only
             // check the syntax of a local COLLATE option, as PostgreSQL does.
-            crate::ddl::column_collation(attrs)?;
+            ::ddl::command::column_collation(attrs)?;
             for attr in attrs {
                 if let Some(check) = attr.check_constraint() {
                     result
@@ -95,13 +95,13 @@ impl Session {
                         }
                         column.nullable = false;
                         let explicit = (!attr.as_text().is_empty()).then(|| attr.as_text());
-                        result.indexes.push(crate::ddl::definition::primary(
+                        result.indexes.push(::ddl::command::definition::primary(
                             target.table.as_bytes(), vec![name.to_vec()], Vec::new(), explicit,
                         ));
                     }
                     NodeKind::UniqueKey => {
                         let explicit = (!attr.as_text().is_empty()).then(|| attr.as_text());
-                        result.indexes.push(crate::ddl::definition::unique(
+                        result.indexes.push(::ddl::command::definition::unique(
                             target.table.as_bytes(), vec![name.to_vec()], Vec::new(), explicit,
                             attr.unique_nulls_not_distinct(),
                         )?);
@@ -128,7 +128,7 @@ impl Session {
                 super::super::column_changes::check_generation(
                     label, inherited, column.storage.virtual_only, parser::ColumnGeneration::None, Some("default"),
                 )?;
-                let expression = crate::ddl::defaults::current(resolver, context, column, Some(value))?;
+                let expression = crate::column_defaults::current(resolver, context, column, Some(value))?;
                 column.storage.replace_default_expression(expression);
             }
         }

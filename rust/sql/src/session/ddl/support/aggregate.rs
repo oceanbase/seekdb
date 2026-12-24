@@ -167,10 +167,10 @@ pub(super) fn signature(
         if star {
             continue;
         }
-        let ty = if crate::ddl::declared_type_oid(resolver, node)? == Some(Oid::ANY) {
+        let ty = if ::ddl::command::declared_type_oid(resolver, node)? == Some(Oid::ANY) {
             Oid::ANY
         } else {
-            crate::ddl::signature_type(resolver, node)?.oid()
+            ::ddl::command::signature_type(resolver, node)?.oid()
         };
         if ordered {
             direct.get_or_insert(inputs.len());
@@ -228,7 +228,7 @@ pub(super) fn bind(
     let ordered = if let Some(count) = direct {
         use catalog::AggregateFinalModify;
         use sql_types::postgres::builtins::procedure;
-        if crate::ddl::declared_type_oid(resolver, required(b"stype", "stype")?)?
+        if ::ddl::command::declared_type_oid(resolver, required(b"stype", "stype")?)?
             != Some(Oid::INTERNAL)
             || option(b"initcond").is_some()
             || option(b"msfunc").is_some()
@@ -283,7 +283,7 @@ pub(super) fn bind(
         };
         let func = required(step_key.as_bytes(), step_key)?;
         let state =
-            crate::ddl::signature_type(resolver, required(state_key.as_bytes(), state_key)?)?.oid();
+            ::ddl::command::signature_type(resolver, required(state_key.as_bytes(), state_key)?)?.oid();
         let mut args = vec![state];
         args.extend_from_slice(&inputs);
         let check = |node: &parser::Node| -> error::Result<Support> {

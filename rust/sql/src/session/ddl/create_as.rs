@@ -123,13 +123,13 @@ impl Session {
             let name = aliases
                 .get(slot)
                 .map_or(output.name.as_slice(), parser::Node::as_text);
-            crate::ddl::check_column_name(name)?;
+            ::ddl::command::check_column_name(name)?;
             if !seen.insert(name) {
                 return Err(crate::diagnostic::duplicate_column());
             }
             let ty = output.descriptor.sql_type.clone();
             let (kind, size) = if ty.builtin().is_some() || ty.is_named_enum() || ty.is_domain() {
-                crate::ddl::storage_type(ty.clone())?
+                ::ddl::command::storage_type(ty.clone())?
             } else {
                 resolver.composite_fields(ty.oid())?;
                 (ColumnKind::Composite, u16::MAX.into())

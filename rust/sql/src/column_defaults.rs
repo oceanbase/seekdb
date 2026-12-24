@@ -125,7 +125,7 @@ pub(crate) fn serial<'a>(
 ) -> error::Result<Option<row_store::RowTransform<'a>>> {
     let lookup = Binder::simple(resolver);
     let ty = column.sql_type.clone().ok_or_else(sql_error::unsupported)?;
-    let assigned = binding::ddl::serial_default(&lookup, sequence, ty)?;
+    let assigned = binding::serial_default(&lookup, sequence, ty)?;
     install(resolver, column, assigned, addition)
 }
 
@@ -164,4 +164,38 @@ fn backfill<'a>(
     let value = program.evaluate_with_context(&[], context)?;
     row_store::set_missing_value(column, value)?;
     Ok(None)
+}
+
+pub(crate) fn compile_assignment(
+    expression: &query::Expr,
+    input: &[u64],
+    column: &catalog_types::column_history::ColumnDefinition,
+) -> error::Result<std::sync::Arc<scalar::PhysicalExpr>> {
+    let target = row_store::RowCodec::column_type(column)?.sql_type;
+    codegen::row_assignment(expression, input, target).map_err(|_| sql_error::unsupported())
+}
+
+pub(crate) fn resolve_column<'a>(
+    resolver: catalog::Resolver<'_, '_>,
+    context: binding::BindingContext<'_>,
+    syntax: parser::ColumnDefinition<'_>,
+    column: &mut ColumnDefinition,
+    addition: Option<scalar::EvalContext<'a>>,
+) -> error::Result<Option<row_store::RowTransform<'a>>> {
+    ddl::command::resolve_column_declaration(resolver, syntax.data_type, syntax.attributes, column)?;
+    declaration(resolver, context, column, syntax.attributes, addition)
+}
+
+pub(crate) fn resolve_types(
+    table: &ddl::command::CreateTable<'_>,
+    resolver: catalog::Resolver<'_, '_>,
+    bound: &mut ddl::command::definition::TableElements<'_>,
+    context: binding::BindingContext<'_>,
+) -> error::Result<()> {
+    for column in table.elements.iter().filter_map(Node::as_column_definition) {
+        let [name] = parser::name_parts(column.name) else { return Err(sql_error::syntax()) };
+        let def = bound.columns.iter_mut().find(|c| c.name == name.as_text()).ok_or(catalog::Error::MissingColumn)?;
+        resolve_column(resolver, context, column, def, None)?;
+    }
+    bound.validate_index_types()
 }

@@ -376,3 +376,15 @@ pub fn invalid_parameters() -> error::Error {
     )
     .into()
 }
+
+pub fn unknown_column() -> error::Error {
+    Diagnostic::error(SqlState::UNDEFINED_COLUMN, "column does not exist").into()
+}
+
+pub fn invalid_definition() -> error::Error {
+    Diagnostic::error(
+        SqlState::INVALID_TABLE_DEFINITION,
+        "invalid table definition",
+    )
+    .into()
+}

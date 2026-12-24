@@ -19,7 +19,7 @@ use catalog::InlineIndex;
 use catalog_types::{change::NotNullName, column_history::ColumnDefinition};
 use parser::{IndexKind, IndexMethod, Node, TableIndexSource, TableIndexSyntax};
 
-pub(crate) fn not_null(column: &[u8], node: &Node) -> error::Result<NotNullName> {
+pub fn not_null(column: &[u8], node: &Node) -> error::Result<NotNullName> {
     Ok(NotNullName {
         validated: !node.not_null_not_valid(),
         column: column.to_vec(),
@@ -28,12 +28,12 @@ pub(crate) fn not_null(column: &[u8], node: &Node) -> error::Result<NotNullName>
     })
 }
 
-pub(crate) struct ForeignKey<'a> {
+pub struct ForeignKey<'a> {
     pub inline: Option<Vec<u8>>,
     pub key: parser::ForeignKeySyntax<'a>,
 }
 
-pub(crate) struct TableElements<'a> {
+pub struct TableElements<'a> {
     pub exclusions: Vec<&'a Node>,
     pub foreign_keys: Vec<ForeignKey<'a>>,
     pub serials: Vec<usize>,
@@ -45,18 +45,7 @@ pub(crate) struct TableElements<'a> {
     pub not_null: Vec<NotNullName>,
 }
 
-pub(crate) fn resolve_column<'a>(
-    resolver: catalog::Resolver<'_, '_>,
-    context: binding::BindingContext<'_>,
-    syntax: parser::ColumnDefinition<'_>,
-    column: &mut ColumnDefinition,
-    addition: Option<scalar::EvalContext<'a>>,
-) -> error::Result<Option<row_store::RowTransform<'a>>> {
-    super::resolve_column_declaration(resolver, syntax.data_type, syntax.attributes, column)?;
-    super::defaults::declaration(resolver, context, column, syntax.attributes, addition)
-}
-
-pub(crate) fn key_timing(value: parser::ConstraintTiming) -> catalog::ConstraintTiming {
+pub fn key_timing(value: parser::ConstraintTiming) -> catalog::ConstraintTiming {
     match value {
         parser::ConstraintTiming::Immediate => catalog::ConstraintTiming::Immediate,
         parser::ConstraintTiming::Deferrable => catalog::ConstraintTiming::Deferrable,
@@ -71,7 +60,7 @@ fn check_properties(issue: Option<(usize, &'static str)>) -> error::Result<()> {
     Ok(())
 }
 
-pub(crate) fn exclusion<'a>(table: &'a [u8], action: &'a Node) -> error::Result<Option<super::CreateIndex<'a>>> {
+pub fn exclusion<'a>(table: &'a [u8], action: &'a Node) -> error::Result<Option<super::CreateIndex<'a>>> {
     let Some((method, name, keys, include, predicate)) = action.exclusion() else { return Ok(None) };
     if keys.iter().any(|k| k.explicit_direction
         || (method == IndexMethod::Default && k.exclusion_operator != b"=")) {
@@ -91,10 +80,10 @@ pub(crate) fn exclusion<'a>(table: &'a [u8], action: &'a Node) -> error::Result<
 impl<'a> TableElements<'a> {
     /// Named types initially share a placeholder with composite columns.
     /// Check the effective storage type only after catalog lookup.
-    pub(crate) fn validate_index_types(&self) -> error::Result<()> {
+    pub fn validate_index_types(&self) -> error::Result<()> {
         for name in self.indexes.iter().flat_map(|index| &index.columns) {
             let column = self.columns.iter().find(|column| column.name == *name)
-                .ok_or_else(crate::diagnostic::unknown_column)?;
+                .ok_or_else(sql_error::unknown_column)?;
             if !column.data_type.supports_index_key() {
                 return Err(sql_error::unsupported());
             }
@@ -102,11 +91,11 @@ impl<'a> TableElements<'a> {
         Ok(())
     }
 
-    pub(crate) fn bind(table: &[u8], elements: &'a [Node]) -> error::Result<Self> {
+    pub fn bind(table: &[u8], elements: &'a [Node]) -> error::Result<Self> {
         Self::bind_expanded(table, elements, Vec::new(), std::iter::empty())
     }
 
-    pub(crate) fn bind_expanded(
+    pub fn bind_expanded(
         table: &[u8],
         elements: &'a [Node],
         inherited: Vec<ColumnDefinition>,
@@ -134,8 +123,8 @@ impl<'a> TableElements<'a> {
                 declarations.push(node);
             }
         }
-        let mut constraints = binding::ddl::InlineConstraints::default();
-        let mut columns = binding::ddl::bind_expanded_columns(declarations, &mut constraints, inherited, sources)
+        let mut constraints = super::columns::InlineConstraints::default();
+        let mut columns = super::columns::bind_expanded_columns(declarations, &mut constraints, inherited, sources)
             .map_err(super::column_error)?;
         for (name, declaration) in required {
             let column = columns.iter_mut().find(|c| c.name == name && c.visible)
@@ -143,7 +132,7 @@ impl<'a> TableElements<'a> {
             let spec = not_null(name, declaration)?;
             let previous = constraints.not_null.iter_mut().find(|n| n.column == name);
             if !column.nullable && previous.as_ref().is_some_and(|n| n.no_inherit) != spec.no_inherit {
-                return Err(super::column_error(binding::ddl::ColumnError::NotNullInheritance {
+                return Err(super::column_error(super::columns::ColumnError::NotNullInheritance {
                     column: name.to_vec(), inline: false,
                 }));
             }
@@ -188,7 +177,7 @@ impl<'a> TableElements<'a> {
                 let column = columns
                     .iter()
                     .find(|column| column.name == *key)
-                    .ok_or_else(crate::diagnostic::unknown_column)?;
+                    .ok_or_else(sql_error::unknown_column)?;
                 clustered |= column.key_position != 0;
             }
             // Identical UNIQUE declarations collapse into one index. Prefer
@@ -228,11 +217,11 @@ impl<'a> TableElements<'a> {
     }
 }
 
-pub(crate) fn merge_not_null_name(old: &mut NotNullName, name: String) -> error::Result<()> {
+pub fn merge_not_null_name(old: &mut NotNullName, name: String) -> error::Result<()> {
     if old.constraint.is_empty() {
         old.constraint = name;
     } else if !name.is_empty() && old.constraint != name {
-        return Err(super::column_error(binding::ddl::ColumnError::NotNullNames(old.constraint.clone(), name)));
+        return Err(super::column_error(super::columns::ColumnError::NotNullNames(old.constraint.clone(), name)));
     }
     Ok(())
 }
@@ -292,7 +281,7 @@ fn check_column_clauses(table: &[u8], node: &Node) -> error::Result<()> {
     Ok(())
 }
 
-pub(crate) fn primary(table: &[u8], columns: Vec<Vec<u8>>, include: Vec<Vec<u8>>, explicit: Option<&[u8]>) -> InlineIndex {
+pub fn primary(table: &[u8], columns: Vec<Vec<u8>>, include: Vec<Vec<u8>>, explicit: Option<&[u8]>) -> InlineIndex {
     InlineIndex {
         timing: Default::default(),
         only: false,
@@ -306,7 +295,7 @@ pub(crate) fn primary(table: &[u8], columns: Vec<Vec<u8>>, include: Vec<Vec<u8>>
     }
 }
 
-pub(crate) fn unique(table: &[u8], columns: Vec<Vec<u8>>, include: Vec<Vec<u8>>, explicit: Option<&[u8]>, nulls_not_distinct: bool) -> error::Result<InlineIndex> {
+pub fn unique(table: &[u8], columns: Vec<Vec<u8>>, include: Vec<Vec<u8>>, explicit: Option<&[u8]>, nulls_not_distinct: bool) -> error::Result<InlineIndex> {
     let name = match explicit {
         Some(name) => name.to_vec(),
         None => {

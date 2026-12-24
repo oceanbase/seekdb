@@ -189,7 +189,7 @@ impl<'a> NestedSql<'a> {
         settings: &mut Option<Box<variables::SessionSettings>>,
         pending: &mut DeferredChecks,
     ) -> error::Result<()> {
-        use crate::DdlStatement::*;
+        use ::ddl::Command::*;
         self.control.check()?;
         match &command {
             CreateIndex(index) if index.concurrently => {

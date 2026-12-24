@@ -15,7 +15,7 @@
 //! Resolve the target once and dispatch standalone operations. The batch
 //! path binds against locked descriptors and publishes a single layout.
 use super::{column_changes::bind_default, Ddl, Session};
-use crate::ddl::alter::{AlterTable, AlterTableCmd as Cmd};
+use ::ddl::command::alter::{AlterTable, AlterTableCmd as Cmd};
 use crate::{ColumnChange, TableReference};
 
 impl Session {
@@ -58,7 +58,7 @@ impl Session {
             return Err(crate::diagnostic::missing_relation(std::str::from_utf8(table.name)?));
         };
 
-        if actions.origin == crate::ddl::alter::AlterOrigin::View && !relation.is_view() {
+        if actions.origin == ::ddl::command::alter::AlterOrigin::View && !relation.is_view() {
             return Err(catalog::Error::WrongObjectType.into());
         }
         if relation.is_system() {
@@ -121,7 +121,7 @@ impl Session {
             }
             return Ok(());
         }
-        if actions.origin != crate::ddl::alter::AlterOrigin::Composite && relation.of_type().is_some() {
+        if actions.origin != ::ddl::command::alter::AlterOrigin::Composite && relation.of_type().is_some() {
             for cmd in &actions.commands {
                 let message = match cmd {
                     Cmd::Column(ColumnChange::Add { .. }) => "cannot add column to typed table",
@@ -175,10 +175,10 @@ impl Session {
             [Cmd::Cluster(index)] => return ddl.set_cluster_index(owner, expected, *index),
             [Cmd::SetPersistence(unlogged)] => return ddl.set_persistence(owner, *unlogged),
             [Cmd::Options(..)] if relation.is_partitioned_table() => {
-                return Err(crate::ddl::partition_options_error());
+                return Err(::ddl::command::partition_options_error());
             }
             [Cmd::Options(reset, nodes)] => {
-                let changes = crate::ddl::bind_alter_options(nodes, *reset, relation.is_view())?;
+                let changes = ::ddl::command::bind_alter_options(nodes, *reset, relation.is_view())?;
                 return if relation.is_view() {
                     ddl.alter_view_options(owner, &changes)
                 } else {
@@ -226,7 +226,7 @@ impl Session {
                 );
             }
             [Cmd::Column(ColumnChange::Rename(from, to))] => {
-                crate::ddl::check_column_name(to)?;
+                ::ddl::command::check_column_name(to)?;
                 return ddl.rename_column(owner, expected, text(from)?, text(to)?, actions.only);
             }
             [Cmd::Column(ColumnChange::Default(column, value))] => {

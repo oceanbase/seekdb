@@ -14,7 +14,8 @@
 
 use parser::{LiteralKind, Node, NodeKind, ParseMode, Parsed, UnaryOperand};
 
-use crate::{ddl, CompileSettings, DdlStatement};
+use crate::{CompileSettings, DdlStatement};
+pub(crate) use parser::TableReference;
 
 pub(crate) struct StackBounds {
     pub low: usize,
@@ -363,7 +364,7 @@ impl ParsedStatement<'_> {
         if let Some(copy) = node.pg_copy() {
             return Ok(Statement::Copy(copy));
         }
-        if let Some(command) = ddl::prepare_ddl(node, self.source, self.settings)? {
+        if let Some(command) = ddl::command::prepare(node, self.source, |node| QuerySource { node, source: self.source, settings: self.settings })? {
             return Ok(Statement::Ddl(command));
         }
         if node.conflict_select() && node.returning_projection().is_none() {
@@ -372,18 +373,6 @@ impl ParsedStatement<'_> {
                 .at_offset(node.conflict_clause().ok_or_else(sql_error::syntax)?.span().start).into());
         }
         Ok(Statement::Write(WriteSource { node, source: self.source, settings: self.settings }))
-    }
-}
-
-#[derive(Clone, Copy)]
-pub(crate) struct TableReference<'sql> {
-    pub schema: Option<&'sql [u8]>,
-    pub name: &'sql [u8],
-}
-
-impl<'sql> From<&parser::query::NamedTable<'sql>> for TableReference<'sql> {
-    fn from(table: &parser::query::NamedTable<'sql>) -> Self {
-        Self { schema: table.schema.map(Node::as_text), name: table.name.as_text() }
     }
 }
 
@@ -473,7 +462,7 @@ fn session_command<'sql>(root: &'sql Node, sql: &'sql [u8]) -> Option<SessionCom
         });
     }
     if let Some((targets, deferred)) = root.constraint_settings() {
-        return Some(SessionCommand::SetConstraints { names: ddl::target_names(targets), deferred });
+        return Some(SessionCommand::SetConstraints { names: ddl::command::target_names(targets), deferred });
     }
     if root.kind() == NodeKind::SetTransactionSnapshot {
         return Some(SessionCommand::SetTransactionSnapshot(root.as_text()));

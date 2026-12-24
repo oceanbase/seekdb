@@ -12,8 +12,8 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use super::{ColumnChange, DdlStatement};
-use crate::TableReference;
+use super::{ColumnChange, Command};
+use parser::TableReference;
 use parser::{
     AlterColumnDeclarationSyntax, AlterColumnMutationSyntax, AlterTableOptionSyntax, IndexKind,
     Node,
@@ -26,7 +26,7 @@ fn column_name(node: &Node) -> error::Result<&[u8]> {
     }
 }
 #[derive(Clone, Copy, PartialEq, Eq)]
-pub(crate) enum AlterOrigin {
+pub enum AlterOrigin {
     Table,
     View,
     Composite,
@@ -34,14 +34,14 @@ pub(crate) enum AlterOrigin {
 
 /// Each SQL subcommand has one owner. Stable sorting keeps source order
 /// within a pass, including repeated options and constraint names.
-pub(crate) struct AlterTable<'a> {
+pub struct AlterTable<'a> {
     pub origin: AlterOrigin,
     pub only: bool,
     pub if_exists: bool,
     pub commands: Vec<AlterTableCmd<'a>>,
 }
 
-pub(crate) enum AlterTableCmd<'a> {
+pub enum AlterTableCmd<'a> {
     Rename { to: &'a [u8], index: bool },
     RenameConstraint { from: &'a [u8], to: &'a [u8], only: bool },
     Attribute(catalog::AttributeChange<'a>),
@@ -107,11 +107,11 @@ impl AlterTableCmd<'_> {
 }
 
 impl<'a> AlterTable<'a> {
-    pub(super) fn single(
+    pub(super) fn single<Q>(
         table: TableReference<'a>,
         command: AlterTableCmd<'a>,
-    ) -> DdlStatement<'a> {
-        DdlStatement::AlterTable {
+    ) -> Command<'a, Q> {
+        Command::AlterTable {
             table,
             actions: Self {
                 origin: AlterOrigin::Table,
@@ -122,8 +122,8 @@ impl<'a> AlterTable<'a> {
         }
     }
 
-    pub(crate) fn mode(&self) -> ::ddl::AlterMode {
-        use ::ddl::AlterMode;
+    pub fn mode(&self) -> crate::AlterMode {
+        use crate::AlterMode;
         self.commands
             .iter()
             .map(|command| match command {
@@ -145,7 +145,7 @@ impl<'a> AlterTable<'a> {
     }
 }
 
-pub(super) fn prepare(node: &Node) -> error::Result<DdlStatement<'_>> {
+pub(super) fn prepare<Q>(node: &Node) -> error::Result<Command<'_, Q>> {
     let alter = node.alter_table().ok_or_else(sql_error::unsupported)?;
     if !alter.hints.is_empty() || alter.actions.is_empty() {
         return Err(sql_error::unsupported());
@@ -178,7 +178,7 @@ pub(super) fn prepare(node: &Node) -> error::Result<DdlStatement<'_>> {
         commands.push(command);
     }
     commands.sort_by_key(AlterTableCmd::pass);
-    Ok(DdlStatement::AlterTable {
+    Ok(Command::AlterTable {
         table,
         actions: AlterTable {
             origin: AlterOrigin::Table,
@@ -348,7 +348,7 @@ impl ColumnChange<'_> {
     }
 }
 
-pub(crate) struct AttributeAction<'a> {
+pub struct AttributeAction<'a> {
     pub change: ColumnChange<'a>,
     pub behavior: super::DropBehavior,
 }

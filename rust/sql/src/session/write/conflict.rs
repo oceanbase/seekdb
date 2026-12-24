@@ -244,7 +244,7 @@ impl Conflict {
                         use crate::session::ddl::opclass;
                         let mut options = catalog::ColumnKey::default();
                         if let Some(collation) = element.collation {
-                            crate::ddl::resolve_collation(resolver, collation, &mut ty)?;
+                            ::ddl::command::resolve_collation(resolver, collation, &mut ty)?;
                             options.collation = Some(ty.collation_oid());
                         }
                         if let Some(class) = &element.class {

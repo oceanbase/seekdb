@@ -28,7 +28,7 @@ impl Session {
         let name = resolver.creation_target(table_name(target)?)?;
         // The domain depends on its declared base type. Creating it
         // does not materialize a column or require a table codec.
-        let declared = if let Some(oid) = crate::ddl::declared_type_oid(resolver, base)? {
+        let declared = if let Some(oid) = ::ddl::command::declared_type_oid(resolver, base)? {
             let row = resolver
                 .type_definition(oid)?
                 .ok_or(catalog::Error::InvalidCatalog)?;
@@ -49,9 +49,9 @@ impl Session {
         let ty = if let Some(ty) = declared {
             ty
         } else {
-            let mut column = binding::ddl::bind_column_type(1, target.name, base, true, true)
-                .map_err(crate::ddl::column_error)?;
-            crate::ddl::resolve_column_type(resolver, base, &mut column)?;
+            let mut column = ::ddl::command::columns::bind_column_type(1, target.name, base, true, true)
+                .map_err(::ddl::command::column_error)?;
+            ::ddl::command::resolve_column_type(resolver, base, &mut column)?;
             let declared = column.sql_type.ok_or_else(sql_error::unsupported)?;
             // PostgreSQL stores the base OID, typmod and collation. The LOB
             // storage tier of a table column is not part of a domain type.

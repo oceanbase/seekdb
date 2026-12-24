@@ -12,10 +12,10 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use crate::TableReference;
+use parser::TableReference;
 use parser::Node;
 
-pub(crate) struct CreateTable<'sql> {
+pub struct CreateTable<'sql> {
     pub on_commit: parser::OnCommit,
     pub storage: Vec<catalog::RelationOption<'sql>>,
     pub inherits: Vec<TableReference<'sql>>,
@@ -23,7 +23,7 @@ pub(crate) struct CreateTable<'sql> {
     pub if_not_exists: bool,
     pub unlogged: bool,
     pub partition: Option<(&'sql Node, &'sql [Node])>,
-    pub(crate) elements: &'sql [Node],
+    pub elements: &'sql [Node],
 }
 
 pub(super) fn table_target(
@@ -56,7 +56,7 @@ pub(super) fn prepare(node: &Node) -> error::Result<CreateTable<'_>> {
     if node.foreign_server().is_some() {
         return Err(sql_error::unsupported());
     }
-    let syntax = binding::ddl::create_table(node).ok_or_else(sql_error::unsupported)?;
+    let syntax = super::columns::create_table(node).ok_or_else(sql_error::unsupported)?;
     Ok(CreateTable {
         on_commit: syntax.on_commit,
         storage: super::options::bind(syntax.storage, false, syntax.partition.is_some())?,
@@ -74,19 +74,5 @@ pub(super) fn prepare(node: &Node) -> error::Result<CreateTable<'_>> {
 impl CreateTable<'_> {
     pub fn bind_elements(&self) -> error::Result<super::definition::TableElements<'_>> {
         super::definition::TableElements::bind(self.target.name, self.elements)
-    }
-
-    pub(crate) fn resolve_types(
-        &self,
-        resolver: catalog::Resolver<'_, '_>,
-        bound: &mut super::definition::TableElements<'_>,
-        context: binding::BindingContext<'_>,
-    ) -> error::Result<()> {
-        for column in self.elements.iter().filter_map(Node::as_column_definition) {
-            let [name] = parser::name_parts(column.name) else { return Err(sql_error::syntax()) };
-            let def = bound.columns.iter_mut().find(|c| c.name == name.as_text()).ok_or(catalog::Error::MissingColumn)?;
-            super::definition::resolve_column(resolver, context, column, def, None)?;
-        }
-        bound.validate_index_types()
     }
 }

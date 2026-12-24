@@ -163,7 +163,7 @@ impl Session {
                 continue;
             };
             let parsed = parse(sql, self.compile_settings())?;
-            use crate::DdlStatement::*;
+            use ::ddl::Command::*;
             match parsed.classify()? {
                 crate::Statement::Select { explain: None, .. } if last && result != Oid::VOID => {}
                 crate::Statement::Ddl(

@@ -20,6 +20,8 @@ use catalog_storage::SchemaChange;
 use catalog_types::native_table::VersionedColumns;
 use storage_row::TabletId;
 
+pub mod command;
+pub use command::Command;
 mod columns;
 mod composite;
 pub use composite::CompositeChanges;

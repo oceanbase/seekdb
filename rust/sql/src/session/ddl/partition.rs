@@ -174,7 +174,7 @@ impl Session {
                 }
                 let mut logical = expr.sql_type().ok_or_else(sql_error::unsupported)?;
                 if let Some(collate) = collate {
-                    crate::ddl::resolve_collation(resolver, collate, &mut logical)?;
+                    ::ddl::command::resolve_collation(resolver, collate, &mut logical)?;
                 }
                 let ty = match logical.base_type().builtin() {
                     Some(ty) => ty,
@@ -302,7 +302,7 @@ impl Session {
                 .and_then(|merged| {
                     super::merged_constraints(notices, merged);
                     let keys = options.iter().filter_map(Node::foreign_key)
-                        .map(|key| crate::ddl::definition::ForeignKey { inline: None, key }).collect();
+                        .map(|key| ::ddl::command::definition::ForeignKey { inline: None, key }).collect();
                     self.add_foreign_keys(ddl, target, keys)
                 })
             } else {

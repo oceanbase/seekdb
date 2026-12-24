@@ -187,8 +187,8 @@ fn merge_locals(
     }
     for (position, (column, local)) in columns.into_iter().enumerate() {
         if !parents.local.insert(column.to_vec()) {
-            return Err(crate::ddl::column_error(
-                binding::ddl::ColumnError::DuplicateColumn(column.to_vec()),
+            return Err(::ddl::command::column_error(
+                ::ddl::command::columns::ColumnError::DuplicateColumn(column.to_vec()),
             ));
         }
         let Some((index, parent)) = parents

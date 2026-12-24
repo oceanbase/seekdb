@@ -125,7 +125,7 @@ pub(super) fn binary_operator(
         }
     }
     let resolve = if matches!(syntax.action, OperatorAction::Drop { .. }) {
-        crate::ddl::identity_type
+        ::ddl::command::identity_type
     } else { signature_type };
     let left = syntax.left.map(|node| resolve(resolver, node)).transpose()?;
     let lhs = left.as_ref().map_or(Oid::INVALID, |ty| ty.oid());

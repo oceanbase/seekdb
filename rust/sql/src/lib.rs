@@ -15,7 +15,7 @@
 //! SQL sessions, planning and execution over the storage engine.
 
 pub mod copy_files;
-mod ddl;
+mod column_defaults;
 mod diagnostic;
 mod point_read;
 
@@ -141,7 +141,8 @@ pub use session::{CopyOutput, CopySummary, CopyRequest, Notice, ObjectNames, Pre
 pub use session::trigger::native::INativeTriggerHost;
 
 
-use ddl::{ColumnChange, DdlStatement};
+use ddl::command::ColumnChange;
+type DdlStatement<'sql> = ddl::Command<'sql, QuerySource<'sql>>;
 use parser::{TransactionAccess, TransactionIsolation, TransactionSetting, VariableScope};
 use point_read::PointRead;
 use row_store::Error as RowStoreError;

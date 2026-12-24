@@ -21,7 +21,7 @@ use sql_error::{Diagnostic, SqlState};
 use sql_types::{postgres::routines::{ProcedureKind, Volatility}, SqlType};
 use parser::RoutineTarget;
 
-pub(super) use crate::ddl::signature_type;
+pub(super) use ::ddl::command::signature_type;
 
 fn argument_type(
     resolver: Resolver<'_, '_>,
@@ -29,7 +29,7 @@ fn argument_type(
     allow_polymorphic: bool,
 ) -> error::Result<SqlType> {
     if allow_polymorphic {
-        if let Some(oid) = crate::ddl::declared_type_oid(resolver, node)?.filter(|oid| oid.family().is_some()) {
+        if let Some(oid) = ::ddl::command::declared_type_oid(resolver, node)?.filter(|oid| oid.family().is_some()) {
             return Ok(oid.sql_type());
         }
     }
@@ -457,8 +457,8 @@ impl Session {
             && !body.replace && matches!(body.volatility, parser::FunctionVolatility::Immutable)
             && matches!(body.source,b"textin" | b"textout" | b"int4in" | b"int4out" | b"int8in" | b"int8out")) {
             let [(_,arg)] = syntax.args.as_slice() else { return Err(sql_error::unsupported()) };
-            let input = crate::ddl::declared_type_oid(resolver,arg)?.ok_or_else(sql_error::unsupported)?;
-            let result = crate::ddl::declared_type_oid(resolver,body.result)?.ok_or_else(sql_error::unsupported)?;
+            let input = ::ddl::command::declared_type_oid(resolver,arg)?.ok_or_else(sql_error::unsupported)?;
+            let result = ::ddl::command::declared_type_oid(resolver,body.result)?.ok_or_else(sql_error::unsupported)?;
             ddl.create_io_function(resolver.creation_target(name)?,input,result,std::str::from_utf8(body.source)?,None)?;
             for (id, kind, position) in [(input, "argument", Some(arg.span().start + 1)), (result,"return", None)] {
                 if let Some(row) = resolver.type_definition(id)?.filter(|row| row.typisdefined == 0) {
@@ -480,7 +480,7 @@ impl Session {
             if syntax.args.len() == 1 && syntax.body.as_ref().is_some_and(|body|
                 body.internal && body.source == b"hashint4" && !body.returns_set)
             {
-                if let Some(id) = crate::ddl::declared_type_oid(resolver, node)? {
+                if let Some(id) = ::ddl::command::declared_type_oid(resolver, node)? {
                     if let Some(row) = resolver.type_definition(id)?.filter(|r| r.is_base_definition() && r.typisdefined == 0) {
                         let mut notice = super::super::Notice::new("NOTICE", SqlState::SUCCESSFUL_COMPLETION,
                             format!("argument type {} is only a shell", row.typname));
@@ -495,7 +495,7 @@ impl Session {
                 return Ok(drop_tag);
             }
             let ty = if syntax.target == RoutineTarget::Aggregate && syntax.body.is_none() {
-                crate::ddl::identity_type(resolver, node)?
+                ::ddl::command::identity_type(resolver, node)?
             } else if let Some(ty) = referenced_column_type(resolver, node, true, notices)? {
                 ty
             } else {
@@ -564,7 +564,7 @@ impl Session {
             None => 100.0,
         };
         let procedure = syntax.target == RoutineTarget::Procedure;
-        let declared = if procedure { Some(Oid::VOID) } else { crate::ddl::declared_type_oid(resolver, body.result)? };
+        let declared = if procedure { Some(Oid::VOID) } else { ::ddl::command::declared_type_oid(resolver, body.result)? };
         let handler = body.language.filter(|_| body.plpgsql)
             .map(|language| self.instance.languages.resolve(resolver, language)).transpose()?;
         let mut outputs = Vec::new();
@@ -645,9 +645,9 @@ impl Session {
             Some(Oid::RECORD) if !body.language_c && !body.internal && outputs.len() >= 2 => Oid::RECORD.sql_type(),
             _ if !outputs.is_empty() => return Err(sql_error::unsupported()),
             _ => {
-                let mut output = binding::ddl::bind_column_type(1, b"result", body.result, true, true)
-                    .map_err(crate::ddl::column_error)?;
-                crate::ddl::resolve_column_type(resolver, body.result, &mut output)?;
+                let mut output = ::ddl::command::columns::bind_column_type(1, b"result", body.result, true, true)
+                    .map_err(::ddl::command::column_error)?;
+                ::ddl::command::resolve_column_type(resolver, body.result, &mut output)?;
                 let result = output.sql_type.ok_or_else(sql_error::unsupported)?;
                 if result.builtin().is_some_and(|t| t.pseudo())
                     || (result.is_domain() && (body.returns_set || body.language_c || body.internal || body.standard

@@ -224,7 +224,7 @@ impl Session {
         parsed: &'s crate::ParsedStatement<'_>,
     ) -> error::Result<super::Reply> {
         if let DdlStatement::AlterTable { table, actions } = &command {
-            if let [crate::ddl::alter::AlterTableCmd::Partition {
+            if let [::ddl::command::alter::AlterTableCmd::Partition {
                 child, action: parser::PartitionAction::Concurrent,
             }] = actions.commands.as_slice() {
                 return self.concurrent_detach(*table, *child).map_err(|error| parsed.locate(error));
@@ -460,7 +460,7 @@ impl Session {
         relations: &[crate::rows::CommonRows],
     ) -> error::Result<(super::Reply, Option<catalog::Oid>)> {
         let tx = ddl.storage().transaction();
-        use DdlStatement::*;
+        use ::ddl::Command::*;
         self.check_type_namespace(&command)?;
         // DO, like a function call, can contain only reads. Its nested
         // commands pass through the regular DDL and DML write checks.
@@ -771,14 +771,14 @@ impl Session {
                 let access = self.access_for(Some(tx), None)?;
                 let resolver = access.resolver()?;
                 let name = resolver.creation_target(table_name(target)?)?;
-                let width = ty.map(|node| crate::ddl::sequence_width(resolver, node))
+                let width = ty.map(|node| ::ddl::command::sequence_width(resolver, node))
                     .transpose()?.unwrap_or(sql_types::IntegerWidth::I64);
                 let ty = sql_types::SqlType::integer(width).ok_or_else(sql_error::syntax)?.oid();
                 if resolver.builtin_type(ty.name())? != Some(ty) {
                     return Err(catalog::Error::InvalidCatalog.into());
                 }
                 let options = changes.apply(catalog_types::column_history::ColumnKind::Signed(width), None)
-                    .map_err(|e| crate::ddl::column_error(binding::ddl::ColumnError::IdentityOptions(e)))?;
+                    .map_err(|e| ::ddl::command::column_error(::ddl::command::columns::ColumnError::IdentityOptions(e)))?;
                 match ddl.create_sequence(name, ty, options, unlogged) {
                     Err(e) if matches!(e.downcast_ref(), Some(catalog::Error::TableExists)) => {
                         relation_exists(name.table, if_not_exists, notices)?;
@@ -842,7 +842,7 @@ impl Session {
                 let result = self.lookup_name(tx, target).and_then(|name| {
                     if let Some(mut changes) = changes {
                         if let Some(ty) = ty {
-                            changes.width = Some(crate::ddl::sequence_width(self.access_for(Some(tx), None)?.resolver()?, ty)?);
+                            changes.width = Some(::ddl::command::sequence_width(self.access_for(Some(tx), None)?.resolver()?, ty)?);
                         }
                         ddl.alter_sequence(name, &changes)?;
                     }
@@ -1191,7 +1191,7 @@ impl Session {
                     .with_search_path(self.search_path());
                 let name = resolver.creation_target(table_name(table.target)?)?;
                 let mut bound = table.bind_elements()?;
-                table.resolve_types(resolver, &mut bound, self.compile_settings().binding(name.schema.as_bytes(), false))?;
+                crate::column_defaults::resolve_types(&table, resolver, &mut bound, self.compile_settings().binding(name.schema.as_bytes(), false))?;
                 if !bound.indexes.is_empty()
                     || !bound.checks.is_empty()
                     || bound.columns.iter().any(|c| {
@@ -1207,7 +1207,7 @@ impl Session {
                 "CREATE TYPE"
             }
             AlterTypeName { target, change, domain } => {
-                use crate::ddl::TypeNameChange;
+                use ::ddl::command::TypeNameChange;
                 let snapshot = self.instance.engine().catalog_snapshot(tx)?;
                 let resolver = self.instance.catalog()?.resolver(&snapshot).with_search_path(self.search_path());
                 let name = table_name(target)?;
@@ -1322,11 +1322,11 @@ impl Session {
                 "TRUNCATE TABLE"
             }
             AlterTable { table, actions } => {
-                use crate::ddl::alter::AlterTableCmd;
+                use ::ddl::command::alter::AlterTableCmd;
                 let index = matches!(actions.commands.first(),
                     Some(AlterTableCmd::Attribute(catalog::AttributeChange { index: true, .. })
                         | AlterTableCmd::Rename { index: true, .. }));
-                let view = actions.origin == crate::ddl::alter::AlterOrigin::View;
+                let view = actions.origin == ::ddl::command::alter::AlterOrigin::View;
                 self.alter_table(ddl, table, actions, notices, settings)?;
                 if index { "ALTER INDEX" } else if view { "ALTER VIEW" } else { "ALTER TABLE" }
             }

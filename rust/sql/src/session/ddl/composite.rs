@@ -16,7 +16,7 @@
 //! in one statement yield a single replacement descriptor for dependent rows.
 use super::column_changes::bind_type;
 use super::{Ddl, Notices, Session};
-use crate::ddl::alter::AttributeAction;
+use ::ddl::command::alter::AttributeAction;
 use crate::{ColumnChange, TableReference};
 use sql_error::{Diagnostic, SqlState};
 
@@ -160,7 +160,7 @@ impl Session {
                 })
             },
             |table| {
-                use crate::ddl::alter::{AlterTable, AlterTableCmd};
+                use ::ddl::command::alter::{AlterTable, AlterTableCmd};
                 let target = TableReference {
                     schema: Some(table.schema.as_bytes()),
                     name: table.table.as_bytes(),
@@ -170,7 +170,7 @@ impl Session {
                     .map(|a| AlterTableCmd::Column(a.change))
                     .collect();
                 let changes = AlterTable {
-                    origin: crate::ddl::alter::AlterOrigin::Composite,
+                    origin: ::ddl::command::alter::AlterOrigin::Composite,
                     only: false,
                     if_exists: false,
                     commands,
@@ -192,8 +192,8 @@ fn new_attribute(
         .as_column_definition()
         .ok_or_else(sql_error::unsupported)?;
     let (mut column, constraints) =
-        binding::ddl::bind_added_column(definition).map_err(crate::ddl::column_error)?;
-    crate::ddl::resolve_column_declaration(
+        ::ddl::command::columns::bind_added_column(definition).map_err(::ddl::command::column_error)?;
+    ::ddl::command::resolve_column_declaration(
         resolver,
         field.data_type,
         field.attributes,

@@ -74,7 +74,7 @@ fn validate(name: &str, value: &str, kind: Parameter) -> error::Result<()> {
     Ok(())
 }
 
-pub(crate) fn partition_options_error() -> error::Error {
+pub fn partition_options_error() -> error::Error {
     let mut report = Diagnostic::error(
         SqlState::WRONG_OBJECT_TYPE,
         "cannot specify storage parameters for a partitioned table",
@@ -111,7 +111,7 @@ pub(super) fn view_options<'a>(
     Ok(options)
 }
 
-pub(crate) fn bind_alter_options(
+pub fn bind_alter_options(
     nodes: &[Node],
     reset: bool,
     view: bool,

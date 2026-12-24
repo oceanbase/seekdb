@@ -253,7 +253,7 @@ pub(super) fn execute(
             ddl.create_trigger(target.name(), text(name)?, &catalog::TriggerDefinition {
                 function: oid, linked, event, arguments: &arguments, old_table, new_table, columns: &columns,
                 condition: condition.as_ref(),
-                replace, timing: timing.map(crate::ddl::definition::key_timing),
+                replace, timing: timing.map(::ddl::command::definition::key_timing),
             })?;
             Ok("CREATE TRIGGER")
         }

@@ -13,7 +13,7 @@
 // limitations under the License.
 
 use super::{relation_exists, Ddl, Notices, Session, TxFailure};
-use crate::ddl::{CreateIndex, CreateTable};
+use ::ddl::command::{CreateIndex, CreateTable};
 use catalog_types::native_table::VersionedColumns;
 use row_store::RowCodec;
 
@@ -26,7 +26,7 @@ impl Session {
         tx: &engine::Transaction,
         table: CreateTable<'sql>,
         notices: &mut Notices,
-        references: Option<&mut Vec<crate::ddl::definition::ForeignKey<'sql>>>,
+        references: Option<&mut Vec<::ddl::command::definition::ForeignKey<'sql>>>,
     ) -> error::Result<()> {
         let snapshot = self.instance.engine().catalog_snapshot(tx)?;
         let resolver = self.instance.catalog()?.resolver(&snapshot)
@@ -38,7 +38,7 @@ impl Session {
             return relation_exists(name.table, true, notices);
         }
         let (mut parents, mut copies) = sources::expand(ddl, resolver, &table, notices)?;
-        let mut columns = crate::ddl::definition::TableElements::bind_expanded(
+        let mut columns = ::ddl::command::definition::TableElements::bind_expanded(
             table.target.name, table.elements, std::mem::take(&mut parents.columns), copies.iter_mut().map(|c| std::mem::take(&mut c.columns)),
         )?;
         let mut merged = Vec::new();
@@ -80,7 +80,7 @@ impl Session {
             }
             for mut copied in copy.not_null.drain(..) {
                 if let Some(local) = columns.not_null.iter_mut().find(|n| n.column == copied.column) {
-                    crate::ddl::definition::merge_not_null_name(&mut copied, std::mem::take(&mut local.constraint))?;
+                    ::ddl::command::definition::merge_not_null_name(&mut copied, std::mem::take(&mut local.constraint))?;
                     *local = copied;
                 } else {
                     columns.not_null.push(copied);
@@ -100,17 +100,17 @@ impl Session {
         }
         parents.merge_requirements(&mut columns.not_null);
         for col in &columns.columns {
-            crate::ddl::check_column_name(&col.name)?;
+            ::ddl::command::check_column_name(&col.name)?;
             if col.key_position != 0 && col.storage.virtual_only {
                 return Err(catalog::Error::VirtualPrimary.into());
             }
         }
-        table.resolve_types(resolver, &mut columns, self.compile_settings().binding(name.schema.as_bytes(), false))?;
+        crate::column_defaults::resolve_types(&table, resolver, &mut columns, self.compile_settings().binding(name.schema.as_bytes(), false))?;
         // A partitioned parent owns a logical index tree. Each child resolves
         // its physical key when the leaf schema is created.
         if let Some(key) = columns.columns.iter_mut().find(|c| table.partition.is_some() && c.key_position != 0) {
             key.key_position = 0;
-            columns.indexes.push(crate::ddl::definition::primary(
+            columns.indexes.push(::ddl::command::definition::primary(
                 table.target.name, vec![key.name.clone()], Vec::new(), columns.primary_name.take().as_deref().map(str::as_bytes),
             ));
         }
@@ -181,7 +181,7 @@ impl Session {
             }
             ddl.own_sequences(name, &owners)?;
             for node in columns.exclusions {
-                let mut index = crate::ddl::definition::exclusion(table.target.name, node)?
+                let mut index = ::ddl::command::definition::exclusion(table.target.name, node)?
                     .ok_or_else(sql_error::unsupported)?;
                 index.schema = Some(name.schema.as_bytes());
                 let timing = super::foreign_key::timing(index.timing);
@@ -214,8 +214,8 @@ impl Session {
         column: &mut catalog_types::column_history::ColumnDefinition,
         addition: Option<scalar::EvalContext<'a>>,
     ) -> error::Result<(catalog::Oid, Option<row_store::RowTransform<'a>>)> {
-        let options = binding::ddl::bind_sequence(std::iter::empty(), column.data_type)
-            .map_err(crate::ddl::column_error)?;
+        let options = ::ddl::command::columns::bind_sequence(std::iter::empty(), column.data_type)
+            .map_err(::ddl::command::column_error)?;
         let ty = column.sql_type.clone().ok_or_else(sql_error::unsupported)?;
         let column_name = std::str::from_utf8(&column.name).map_err(|_| sql_error::syntax())?;
         let sequence = ddl.create_serial_sequence(name, column_name, ty.oid(), options, unlogged)?;
@@ -223,7 +223,7 @@ impl Session {
         let tx = ddl.storage().transaction();
         let snapshot = self.instance.engine().catalog_snapshot(tx)?;
         let resolver = self.instance.catalog()?.resolver(&snapshot);
-        let transform = crate::ddl::defaults::serial(resolver, column, sequence, addition)?;
+        let transform = crate::column_defaults::serial(resolver, column, sequence, addition)?;
         Ok((sequence, transform))
     }
 
@@ -311,7 +311,7 @@ impl Session {
                     expression_type.clone().ok_or_else(sql_error::unsupported)?
                 };
                 let original = ty.collation_oid();
-                crate::ddl::resolve_collation(access.resolver()?, clause, &mut ty)?;
+                ::ddl::command::resolve_collation(access.resolver()?, clause, &mut ty)?;
                 if ty.collation_oid() != original {
                     option.collation = Some(ty.collation_oid());
                 }
