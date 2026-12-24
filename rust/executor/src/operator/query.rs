@@ -62,6 +62,7 @@ impl<'a> Inputs<'a> {
 // One state per join invocation, shared by its candidate checks. A
 // rejected pair is distinct from a row discarded by a later Filter.
 struct JoinState {
+    rescans: apply::Constants,
     workspace: crate::expression::ExpressionWorkspace,
     rejected: Option<u64>,
 }
@@ -69,6 +70,7 @@ struct JoinState {
 impl JoinState {
     fn new<T, I>(condition: &crate::plan::JoinCondition<T, I>, control: ExecContext<'_>) -> Self {
         Self {
+            rescans: apply::Constants::rescans(),
             workspace: condition.predicates.workspace(),
             rejected: control.metrics.filter(|_| !condition.predicates.is_empty()).map(|_| 0),
         }
@@ -117,7 +119,7 @@ fn qualify<'a, R: StatementReader>(
                     &prefixed
                 };
                 let context = EvalContext { outer: Some(pair), ..eval };
-                evaluate_probe(probe, inputs, reader, control, context, memory)
+                evaluate_probe(probe, inputs.rescanned(&state.rescans), None, reader, control, context, memory)
             });
             Ok(value.as_ref().map_err(|_| Error::InvalidRow)?.view(declaration)?)
         },
@@ -1703,12 +1705,21 @@ fn compare_probe_row(
 fn evaluate_probe<R: StatementReader>(
     probe: &crate::plan::ScalarProbe<R::Table, R::Index>,
     inputs: Inputs<'_>,
+    local: Option<&apply::Slot>,
     reader: &R,
     control: ExecContext<'_>,
     context: EvalContext<'_>,
     memory: &MemoryBudget,
 ) -> Result<ScalarValue, R::Error> {
-    inputs.constants.get_or_evaluate(probe, memory, || {
+    inputs.constants.get_or_evaluate(probe, local, memory, || {
+        // A cached result's own input is opened just once, even when
+        // the enclosing correlated subtree is entered repeatedly.
+        let single = apply::Constants::default();
+        let inputs = if probe.scope == crate::plan::ProbeScope::Statement {
+            Inputs { constants: &single, ..inputs }
+        } else {
+            inputs
+        };
         execute_probe(probe, inputs, reader, control, context, memory)
     })
 }

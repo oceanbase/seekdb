@@ -12,12 +12,12 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+use executor::expression::{ExpressionGroup, PhysicalExpr, ScalarValue, WorkspaceLayout};
 use executor::plan::{
     write::{Assignment, WriteOperation, WriteRows, WriteValue},
     PrimaryKeySelection,
 };
 use query::{AssignmentValue, BoundWrite};
-use executor::expression::{ExpressionGroup, PhysicalExpr, ScalarValue, WorkspaceLayout};
 use sql_types::SqlType;
 use std::sync::Arc;
 

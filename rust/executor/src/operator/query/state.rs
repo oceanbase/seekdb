@@ -537,17 +537,29 @@ impl<
         if matches!(self, Self::Input) {
             return stream.as_mut().ok_or_else(R::invalid_row)?(max);
         }
-        if measurements.is_none() || matches!(self, Self::Scoped(_)) {
-            return self.pull(node, ctx, measurements, stream, max);
+        let result = if measurements.is_none() || matches!(self, Self::Scoped(_)) {
+            self.pull(node, ctx, measurements, stream, max)
+        } else {
+            let key = std::ptr::from_ref(node).addr();
+            let samples = measurements.as_mut().unwrap();
+            let mut sample = samples
+                .active
+                .remove(&key)
+                .unwrap_or_else(|| Invocation::new(samples.metrics, node));
+            let result = sample.pull(|| self.pull(node, ctx, measurements, stream, max), Vec::len);
+            measurements.as_mut().unwrap().active.insert(key, sample);
+            result
+        };
+        // A parent may continue consuming another input after this one ends.
+        // Release local slots and any completed rescan owner at that boundary.
+        if !matches!(result, Ok(Some(_)))
+            && matches!(
+                self,
+                Self::Apply(..) | Self::Join(..) | Self::Hash(..) | Self::Lateral(..)
+            )
+        {
+            *self = Self::Empty;
         }
-        let key = std::ptr::from_ref(node).addr();
-        let samples = measurements.as_mut().unwrap();
-        let mut sample = samples
-            .active
-            .remove(&key)
-            .unwrap_or_else(|| Invocation::new(samples.metrics, node));
-        let result = sample.pull(|| self.pull(node, ctx, measurements, stream, max), Vec::len);
-        measurements.as_mut().unwrap().active.insert(key, sample);
         result
     }
 
@@ -1084,7 +1096,14 @@ impl<
                     remaining,
                 },
                 N::Limit { input, .. },
-            ) => page(pull!(child, input), skip, remaining, max),
+            ) => {
+                let batch = page(pull!(child, input), skip, remaining, max)?;
+                // A LIMIT can stop a live probe without asking it for EOF.
+                if *remaining == 0 {
+                    **child = Self::Empty;
+                }
+                Ok(batch)
+            }
             (
                 Self::Window(child, state),
                 N::WindowRows {

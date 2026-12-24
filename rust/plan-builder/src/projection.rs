@@ -15,9 +15,9 @@
 //! Bind a target list to a single physical row.
 
 use crate::{PlanBuildError, WriteColumn};
+use executor::plan::PhysicalExpr;
 use optimizer::physical_planner::{target_column, PhysicalExprBuilder};
 use query::TargetEntry;
-use executor::plan::PhysicalExpr;
 use sql_types::{ColumnDesc, SqlType};
 use std::collections::BTreeMap;
 use std::sync::Arc;

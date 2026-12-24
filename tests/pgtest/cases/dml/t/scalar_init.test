@@ -19,5 +19,10 @@ FROM sample a ORDER BY a.n;
 SELECT a.n, CASE WHEN a.n<0 THEN (SELECT nextval('tick')) ELSE 0 END AS skipped
 FROM sample a ORDER BY a.n;
 SELECT currval('tick') AS calls;
+SELECT a.n, q.v
+FROM sample a CROSS JOIN LATERAL (
+  SELECT (SELECT nextval('tick')) AS v FROM sample b WHERE b.n >= a.n
+) q ORDER BY a.n;
+SELECT currval('tick') AS calls;
 DROP SEQUENCE tick;
 DROP TABLE sample;

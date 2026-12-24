@@ -19,35 +19,73 @@ use crate::operator::Reservation;
 use crate::plan::{ProbeScope, ScalarApplication, ScalarProbe};
 use std::cell::{OnceCell, RefCell};
 
-// An independent probe can be nested inside a correlated subtree. Reopening
-// that subtree must not repeat a volatile expression in its initplan. Probes
-// live in the plan's vectors and their addresses stay stable for this run.
+type Retained = (ScalarValue, Reservation);
+pub(super) type Slot = OnceCell<Retained>;
+
+// A single-pass operator owns its initplans in its ordinary scan slots.
+// Only an enclosing rescan needs a map that outlives those slots. The plan
+// owns the probes, so their addresses are stable across every reopening.
 #[derive(Default)]
-pub(super) struct Constants(RefCell<std::collections::HashMap<usize, (ScalarValue, Reservation)>>);
+pub(super) enum Constants {
+    #[default]
+    SinglePass,
+    Rescan(RefCell<std::collections::HashMap<usize, Retained>>),
+}
+
+impl<'a> Inputs<'a> {
+    // Nested rescans share the outermost owner. Closing it frees every
+    // initplan, including those reached only in a short-circuited subquery.
+    pub(super) fn rescanned(self, owner: &'a Constants) -> Self {
+        match self.constants {
+            Constants::SinglePass => Self {
+                constants: owner,
+                ..self
+            },
+            Constants::Rescan(_) => self,
+        }
+    }
+}
 
 impl Constants {
+    pub(super) fn rescans() -> Self {
+        Self::Rescan(RefCell::default())
+    }
+
     pub(super) fn get_or_evaluate<T, I, E: From<crate::operator::MemoryLimit>>(
         &self,
         probe: &ScalarProbe<T, I>,
+        local: Option<&Slot>,
         memory: &MemoryBudget,
         evaluate: impl FnOnce() -> Result<ScalarValue, E>,
     ) -> Result<ScalarValue, E> {
-        if probe.scope != ProbeScope::Statement
-            || matches!(probe.kind, crate::plan::ProbeKind::StartupFilter)
-        {
+        if !probe.fixed_for_scan() || matches!(probe.kind, crate::plan::ProbeKind::StartupFilter) {
             return evaluate();
         }
+        let shared = match (self, probe.scope) {
+            (Self::Rescan(cache), ProbeScope::Statement) => Some(cache),
+            _ => None,
+        };
         let key = std::ptr::from_ref(probe).addr();
-        if let Some((value, _)) = self.0.borrow().get(&key) {
-            return Ok(value.clone());
+        if let Some(cache) = shared {
+            if let Some((value, _)) = cache.borrow().get(&key) {
+                return Ok(value.clone());
+            }
+        } else if let Some(slot) = local {
+            if let Some((value, _)) = slot.get() {
+                return Ok(value.clone());
+            }
+        } else {
+            return evaluate();
         }
-        // Nested probes may consult this cache while evaluating the value.
+        // Never hold a map borrow while evaluating another subquery.
         let value = evaluate()?;
-        let mut reservation = memory.reserve();
-        reservation.grow(size_of::<ScalarValue>() + value.retained_payload_bytes())?;
-        self.0
-            .borrow_mut()
-            .insert(key, (value.clone(), reservation));
+        let mut held = memory.reserve();
+        held.grow(size_of::<ScalarValue>() + value.retained_payload_bytes())?;
+        if let Some(cache) = shared {
+            cache.borrow_mut().insert(key, (value.clone(), held));
+        } else if let Some(slot) = local {
+            slot.get_or_init(|| (value.clone(), held));
+        }
         Ok(value)
     }
 }
@@ -61,7 +99,8 @@ pub(super) struct Cache {
     memberships: Vec<OnceCell<Option<inner::NumericKeys>>>,
     lookups: Vec<OnceCell<Option<inner::FirstRows>>>,
     buffered_tests: Vec<OnceCell<Option<(Vec<Row>, Reservation)>>>,
-    constants: Vec<OnceCell<(ScalarValue, Reservation)>>,
+    constants: Vec<Slot>,
+    rescans: Constants,
     buffered: std::collections::VecDeque<Row>,
     joined: Option<usize>,
     reservation: Reservation,
@@ -116,6 +155,7 @@ impl Cache {
             lookups: probes.iter().map(|_| OnceCell::new()).collect(),
             buffered_tests: probes.iter().map(|_| OnceCell::new()).collect(),
             constants: probes.iter().map(|_| OnceCell::new()).collect(),
+            rescans: Constants::rescans(),
             buffered: Default::default(),
             joined: None,
             reservation: memory.reserve(),
@@ -135,7 +175,7 @@ impl Cache {
                 continue;
             }
             control.check()?;
-            let value = evaluate_probe(probe, ctx.inputs, reader, control, eval, memory)?;
+            let value = execute_probe(probe, ctx.inputs, reader, control, eval, memory)?;
             if value.truth().map_err(crate::expression::Error::from)?
                 != crate::expression::Truth::True
             {
@@ -168,6 +208,7 @@ impl Cache {
             lookups,
             buffered_tests,
             constants,
+            rescans,
             buffered,
             joined,
             reservation,
@@ -334,7 +375,7 @@ impl Cache {
                                 let mut complete = true;
                                 instantiate(
                                     &probes[index].input,
-                                    inputs.subquery(),
+                                    inputs.rescanned(rescans).subquery(),
                                     reader,
                                     control,
                                     eval,
@@ -402,15 +443,20 @@ impl Cache {
                             }
                         }
                         let probe = &probes[index];
-                        let value =
-                            evaluate_probe(probe, inputs, reader, control, context, memory)?;
-                        if probe.scope == ProbeScope::Scan {
-                            // Reopening the enclosing subtree discards this value.
-                            let mut held = memory.reserve();
-                            held.grow(size_of::<ScalarValue>() + value.retained_payload_bytes())?;
-                            constants[index].get_or_init(|| (value.clone(), held));
-                        }
-                        Ok(value)
+                        let inputs = if probe.scope == ProbeScope::Row {
+                            inputs.rescanned(rescans)
+                        } else {
+                            inputs
+                        };
+                        evaluate_probe(
+                            probe,
+                            inputs,
+                            Some(&constants[index]),
+                            reader,
+                            control,
+                            context,
+                            memory,
+                        )
                     });
                     value.as_ref().map_err(|_| Error::InvalidRow)
                 };
@@ -456,5 +502,74 @@ impl Cache {
             }
             Ok(Some(output))
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::operator::MemoryLimit;
+    use crate::plan::{ProbeKind, ScalarOutput};
+
+    fn scalar(scope: ProbeScope) -> ScalarProbe<(), ()> {
+        ScalarProbe {
+            input: Operator::OneRow,
+            kind: ProbeKind::Scalar(ScalarOutput::Unspecified),
+            scope,
+        }
+    }
+
+    #[test]
+    fn consecutive_append_arms_can_reuse_the_same_scalar_budget() {
+        let bytes = size_of::<ScalarValue>();
+        let memory = MemoryBudget::new(bytes, None);
+        let constants = Constants::default();
+        let arms = [scalar(ProbeScope::Statement), scalar(ProbeScope::Statement)];
+        for probe in &arms {
+            let slot = Slot::new();
+            for n in 1..=2 {
+                let value = constants
+                    .get_or_evaluate(probe, Some(&slot), &memory, || {
+                        Ok::<_, MemoryLimit>(ScalarValue::bigint(n))
+                    })
+                    .unwrap();
+                assert_eq!(value.as_i64().unwrap(), Some(1));
+            }
+            assert_eq!(memory.reserve().grow(1), Err(MemoryLimit));
+        }
+        assert!(memory.reserve().grow(bytes).is_ok());
+    }
+
+    #[test]
+    fn nested_rescans_share_only_statement_constants() {
+        let bytes = 2 * size_of::<ScalarValue>();
+        let memory = MemoryBudget::new(bytes, None);
+        let statement = scalar(ProbeScope::Statement);
+        let scan = scalar(ProbeScope::Scan);
+        let outer = Constants::rescans();
+        for n in 1..=2 {
+            let inner = Constants::rescans();
+            let inputs = Inputs {
+                worker: None,
+                parameters: &[],
+                scan_slots: None,
+                constants: &outer,
+            }
+            .rescanned(&inner);
+            let local = Slot::new();
+            let fixed = Slot::new();
+            for (probe, slot, expected) in [(&statement, &fixed, 1), (&scan, &local, n)] {
+                let value = inputs
+                    .constants
+                    .get_or_evaluate(probe, Some(slot), &memory, || {
+                        Ok::<_, MemoryLimit>(ScalarValue::bigint(n))
+                    })
+                    .unwrap();
+                assert_eq!(value.as_i64().unwrap(), Some(expected));
+            }
+            assert_eq!(memory.reserve().grow(1), Err(MemoryLimit));
+        }
+        drop(outer);
+        assert!(memory.reserve().grow(bytes).is_ok());
     }
 }

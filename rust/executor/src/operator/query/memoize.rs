@@ -202,6 +202,7 @@ struct Probe<E> {
 pub(super) struct Lateral<E> {
     active: crate::operator::nested_loop::JoinState<Probe<E>>,
     cache: Cache,
+    rescans: apply::Constants,
     tests: JoinState,
 }
 
@@ -217,6 +218,7 @@ impl<
         Self {
             active: crate::operator::nested_loop::JoinState::new(memory),
             cache: Cache::new(condition.reuse, memory),
+            rescans: apply::Constants::rescans(),
             tests: JoinState::new(condition, control),
         }
     }
@@ -246,6 +248,7 @@ impl<
         let Self {
             active,
             cache,
+            rescans,
             tests,
         } = self;
         let mut samples = control
@@ -289,7 +292,7 @@ impl<
                         .as_ref()
                         .map_or(left, |(row, _)| row.as_slice());
                     let context = Context {
-                        inputs: inputs.subquery(),
+                        inputs: inputs.rescanned(rescans).subquery(),
                         eval: EvalContext {
                             outer: Some(outer),
                             ..eval
