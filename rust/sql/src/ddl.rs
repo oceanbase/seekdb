@@ -232,8 +232,6 @@ pub(crate) enum DdlStatement<'sql> {
         if_exists: bool,
     },
     DatabaseOwner(&'sql str, parser::RoleSpec<'sql>),
-    CreateTablespace { name: &'sql str, location: &'sql str },
-    DropTablespace { name: &'sql str, if_exists: bool },
     CreateDatabase { name: &'sql str },
     DropDatabase {
         force: bool,
@@ -834,14 +832,7 @@ pub(crate) fn prepare_ddl<'a>(
             let (name, owner) = node.database_owner().ok_or_else(sql_error::syntax)?;
             DdlStatement::DatabaseOwner(name, owner)
         }
-        NodeKind::CreateTablespace => DdlStatement::CreateTablespace {
-            name: std::str::from_utf8(node.as_text())?,
-            location: std::str::from_utf8(node.tablespace_location().ok_or_else(sql_error::syntax)?)?,
-        },
-        NodeKind::DropTablespace => DdlStatement::DropTablespace {
-            name: std::str::from_utf8(node.as_text())?,
-            if_exists: node.drop_tablespace_if_exists(),
-        },
+        NodeKind::CreateTablespace | NodeKind::DropTablespace => return Err(sql_error::unsupported()),
         NodeKind::CreateDatabase => DdlStatement::CreateDatabase {
             name: std::str::from_utf8(node.as_text()).map_err(|_| sql_error::syntax())?,
         },

@@ -90,7 +90,6 @@ const fn validate(entries: &[Definition]) {
 }
 
 settings! {
-    AllowInPlaceTablespaces => allow_in_place_tablespaces: SessionDefault, Bool(false), "allow tablespaces inside the data directory";
     ApplicationName => application_name: SessionDefault, Text(Cow::Borrowed("")), "application name", report = true;
     ByteaOutput => bytea_output: SessionDefault, Text(Cow::Borrowed("hex")), "format for bytea output";
     ClientEncoding => client_encoding: SessionDefault, Text(Cow::Borrowed("UTF8")), "client character encoding", report = true;
@@ -201,7 +200,7 @@ impl Key {
     pub fn category(self) -> &'static str {
         use Key::*;
         match self {
-            AllowInPlaceTablespaces | DebugParallelQuery => "Developer Options",
+            DebugParallelQuery => "Developer Options",
             ApplicationName => "Reporting and Logging / What to Log",
             IntegerDatetimes | ServerEncoding | ServerVersion | ServerVersionNum => "Preset Options",
             ByteaOutput | ClientMinMessages |
@@ -257,7 +256,7 @@ impl Key {
     }
 
     pub fn superuser_only(self) -> bool {
-        matches!(self, Self::LoCompatPrivileges | Self::SessionReplicationRole | Self::AllowInPlaceTablespaces
+        matches!(self, Self::LoCompatPrivileges | Self::SessionReplicationRole
             | Self::ComputeQueryId | Self::TrackActivities)
     }
 

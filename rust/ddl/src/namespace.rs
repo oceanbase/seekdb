@@ -35,10 +35,6 @@ impl<S: catalog_storage::SchemaChange> Ddl<'_, S> {
         })
     }
 
-    pub fn create_support(&self, name: catalog::TableName<'_>, definition: catalog::SupportDefinition) -> error::Result<()> {
-        self.execute(|catalog| Ok(catalog.stage_support(name, definition)?))
-    }
-
     pub fn drop_support(&self, kind: catalog::SupportKind, oid: catalog::Oid,
         behavior: catalog::DropBehavior, path: catalog::SearchPath<'_>,
     ) -> error::Result<Vec<String>> {
@@ -305,16 +301,6 @@ impl<S: catalog_storage::SchemaChange> Ddl<'_, S> {
 
     pub fn change_database_owner(&self, name: &str, owner: &str) -> error::Result<()> {
         self.execute_with_role_dependencies(|edit| Ok(edit.change_database_owner(name, owner)?))
-    }
-
-    pub fn create_tablespace(&self, name: &str) -> error::Result<()> {
-        self.catalog.lock_settings(&self.storage)?;
-        self.execute_cluster(|catalog| Ok(catalog.create_tablespace(self.actor, name)?))
-    }
-
-    pub fn drop_tablespace(&self, name: &str) -> error::Result<bool> {
-        self.catalog.lock_settings(&self.storage)?;
-        self.execute_cluster(|catalog| Ok(catalog.drop_tablespace(self.actor, name)?))
     }
 
     pub fn create_database(&self, name: &str) -> error::Result<()> {

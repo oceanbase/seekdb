@@ -1333,14 +1333,6 @@ impl Node {
         self.value & 2 != 0
     }
 
-    pub fn tablespace_location(&self) -> Option<&[u8]> {
-        (self.kind == Kind::CreateTablespace).then(|| self.children[0].as_text())
-    }
-
-    pub fn drop_tablespace_if_exists(&self) -> bool {
-        self.kind == Kind::DropTablespace && self.value != 0
-    }
-
     pub fn drop_database(&self) -> Option<DropDatabaseSyntax<'_>> {
         (self.kind == Kind::DropDatabase).then(|| DropDatabaseSyntax {
             force: self.value != 0,
@@ -1879,13 +1871,7 @@ impl Node {
                     b"argument" | b"variadic" | b"ordered" | b"ordered_variadic"))
                     .map(|arg| arg.children.get(1).map(Node::as_text).unwrap_or_default()).collect(),
             ),
-            Kind::PgSupportCreate if self.as_text() == b"conversion" => SupportCommand::Conversion {
-                from: self.children[1].as_text(), to: self.children[2].as_text(),
-                proc: TableNameSyntax::from_relation(&self.children[3]),
-            },
-            Kind::PgSupportCreate => SupportCommand::TextSearch(self.children[1..].iter().map(|n| {
-                (n.as_text(), TableNameSyntax::from_relation(&n.children[0]))
-            }).collect()),
+            Kind::PgSupportCreate => SupportCommand::UnsupportedCreate,
             Kind::PgAggregateComment => SupportCommand::CommentAggregate(
                 self.children[2..].iter().map(|arg| (arg.as_text(), &arg.children[0])).collect(),
                 (self.children[1].kind != Kind::Missing).then(|| self.children[1].as_text()),
@@ -2821,8 +2807,7 @@ pub enum SupportCommand<'a> {
     CommentAggregate(Vec<(&'a [u8], &'a Node)>, Option<&'a [u8]>),
     RenameAggregate(Vec<(&'a [u8], &'a Node)>, &'a [u8]),
     Aggregate(Vec<(&'a [u8], &'a Node)>, Vec<&'a [u8]>),
-    Conversion { from: &'a [u8], to: &'a [u8], proc: TableNameSyntax<'a> },
-    TextSearch(Vec<(&'a [u8], TableNameSyntax<'a>)>),
+    UnsupportedCreate,
     Move(&'a [u8]),
     Drop { cascade: bool, if_exists: bool },
 }

@@ -111,7 +111,7 @@ pub use view::ViewChange;
 
 mod transfer;
 mod support;
-pub use support::{SupportKind, SupportDefinition};
+pub use support::SupportKind;
 mod publication_members;
 pub use publication_members::{PublicationOptions, PublicationTable};
 mod adopt_index;

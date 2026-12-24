@@ -13,74 +13,14 @@
 // limitations under the License.
 
 use super::{Ddl, Notices};
-use catalog::{Oid, Resolver, SupportDefinition, SupportKind, TableName};
+use catalog::{Oid, Resolver, SupportKind, TableName};
 use parser::{SupportCommand, SupportSyntax, TableNameSyntax};
-use std::collections::BTreeMap;
 
 fn object(name: TableNameSyntax<'_>) -> error::Result<TableName<'_>> {
     crate::rows::table_name(crate::TableReference {
         schema: name.schema.map(parser::Node::as_text),
         name: name.table.as_text(),
     })
-}
-
-fn text_search(
-    resolver: Resolver<'_, '_>,
-    kind: SupportKind,
-    options: Vec<(&[u8], TableNameSyntax<'_>)>,
-) -> error::Result<SupportDefinition> {
-    let mut fields = BTreeMap::new();
-    for (name, target) in options {
-        if fields
-            .insert(std::str::from_utf8(name)?, object(target)?)
-            .is_some()
-        {
-            return Err(sql_error::syntax());
-        }
-    }
-    let copying = fields.contains_key("copy");
-    let mut required = |key: &str| fields.remove(key).ok_or_else(sql_error::syntax);
-    let internal = Oid(2281);
-    let definition = match kind {
-        SupportKind::Parser => SupportDefinition::Parser {
-            start: resolver.callback_oid(required("start")?, "2281 23", internal)?,
-            token: resolver.callback_oid(required("gettoken")?, "2281 2281 2281", internal)?,
-            end: resolver.callback_oid(required("end")?, "2281", Oid(2278))?,
-            types: resolver.callback_oid(required("lextypes")?, "2281", internal)?,
-        },
-        SupportKind::Configuration => SupportDefinition::Configuration {
-            parser: if copying {
-                resolver.text_config_parser(required("copy")?)?
-            } else {
-                resolver.support_oid(SupportKind::Parser, required("parser")?)?
-            },
-        },
-        SupportKind::Template => SupportDefinition::Template {
-            lexize: resolver.callback_oid(required("lexize")?, "2281 2281 2281 2281", internal)?,
-            init: fields
-                .remove("init")
-                .map(|name| resolver.callback_oid(name, "2281", internal))
-                .transpose()?
-                .unwrap_or(Oid::INVALID),
-        },
-        SupportKind::Dictionary => {
-            let template = resolver.support_oid(SupportKind::Template, required("template")?)?;
-            let mut options = Vec::new();
-            for (key, value) in std::mem::take(&mut fields) {
-                if !value.schema.is_empty() { return Err(sql_error::syntax()); }
-                options.push(format!("{key} = '{}'", value.table.replace('\'', "''")));
-            }
-            SupportDefinition::Dictionary {
-                template,
-                options: (!options.is_empty()).then(|| options.join(", ")),
-            }
-        }
-        SupportKind::Conversion => return Err(sql_error::syntax()),
-    };
-    if !fields.is_empty() {
-        return Err(sql_error::unsupported());
-    }
-    Ok(definition)
 }
 
 mod aggregate;
@@ -138,40 +78,35 @@ pub(super) fn execute(
             return Ok(tag);
         }
     }
-    let (kind, create, alter, drop) = match syntax.kind {
+    let (kind, alter, drop) = match syntax.kind {
         b"conversion" => (
             SupportKind::Conversion,
-            "CREATE CONVERSION",
             "ALTER CONVERSION",
             "DROP CONVERSION",
         ),
         b"parser" => (
             SupportKind::Parser,
-            "CREATE TEXT SEARCH PARSER",
             "ALTER TEXT SEARCH PARSER",
             "DROP TEXT SEARCH PARSER",
         ),
         b"configuration" => (
             SupportKind::Configuration,
-            "CREATE TEXT SEARCH CONFIGURATION",
             "ALTER TEXT SEARCH CONFIGURATION",
             "DROP TEXT SEARCH CONFIGURATION",
         ),
         b"template" => (
             SupportKind::Template,
-            "CREATE TEXT SEARCH TEMPLATE",
             "ALTER TEXT SEARCH TEMPLATE",
             "DROP TEXT SEARCH TEMPLATE",
         ),
         b"dictionary" => (
             SupportKind::Dictionary,
-            "CREATE TEXT SEARCH DICTIONARY",
             "ALTER TEXT SEARCH DICTIONARY",
             "DROP TEXT SEARCH DICTIONARY",
         ),
         _ => return Err(sql_error::syntax()),
     };
-    let definition = match syntax.command {
+    match syntax.command {
         SupportCommand::Aggregate(..) | SupportCommand::RenameAggregate(..) | SupportCommand::CommentAggregate(..) => unreachable!("aggregate options handled before support objects"),
         SupportCommand::Move(schema) => {
             let oid = resolver.support_oid(kind, name)?;
@@ -179,7 +114,7 @@ pub(super) fn execute(
                 catalog::SchemaObject::Support(kind, oid),
                 std::str::from_utf8(schema)?,
             )?;
-            return Ok(alter);
+            Ok(alter)
         }
         SupportCommand::Drop { cascade, if_exists } => {
             let oid = match resolver.support_oid(kind, name) {
@@ -196,24 +131,8 @@ pub(super) fn execute(
                 ddl::DropBehavior::Restrict
             };
             super::report_dropped(ddl.drop_support(kind, oid, behavior, path)?, notices);
-            return Ok(drop);
+            Ok(drop)
         }
-        SupportCommand::Conversion { from, to, proc } => {
-            if !from.eq_ignore_ascii_case(b"latin1") || !to.eq_ignore_ascii_case(b"utf8") {
-                return Err(sql_error::unsupported());
-            }
-            SupportDefinition::Conversion {
-                from: 8,
-                to: 6,
-                procedure: resolver.callback_oid(
-                    object(proc)?,
-                    "23 23 2275 2281 23 16",
-                    Oid(23),
-                )?,
-            }
-        }
-        SupportCommand::TextSearch(options) => text_search(resolver, kind, options)?,
-    };
-    ddl.create_support(resolver.creation_target(name)?, definition)?;
-    Ok(create)
+        SupportCommand::UnsupportedCreate => Err(sql_error::unsupported()),
+    }
 }
