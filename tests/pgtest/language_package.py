@@ -53,6 +53,16 @@ def check(binary, package, directory, standard=False):
             print("standard bootstrap and database isolation passed")
             return
         assert sql(count) == "0"
+        assert sql("SELECT 6*7") == "42"
+        if (package.parent / "math").is_dir():
+            shutil.copytree(package.parent / "math", root / "math")
+            for _ in range(2):
+                sql("CREATE EXTENSION math")
+                assert sql("SELECT wasm_add(2::float8,3::float8), wasm_sub(4::float8,1::float8), "
+                           "wasm_in_range(2::float8,1::float8,3::float8), "
+                           "wasm_add(NULL::float8,2::float8) IS NULL") == "5|3|t|t"
+                sql("DROP EXTENSION math CASCADE")
+            print("scalar installation, calls and reinstall passed")
         sql("CREATE EXTENSION plpgsql", "0A000")
         shutil.copytree(package, root / "plpgsql")
         script = root / "plpgsql/plpgsql--1.0.sql"
@@ -63,6 +73,10 @@ def check(binary, package, directory, standard=False):
         script.write_text("-- language package\n" + body)
         wasm = root / "plpgsql/plpgsql.wasm"
         original = wasm.read_bytes()
+        if (root / "math/math.wasm").exists():
+            shutil.copyfile(root / "math/math.wasm", wasm)
+            sql("CREATE EXTENSION plpgsql", "38000")
+            assert sql(count) == "0"
         wasm.write_bytes(b"bad")
         sql("CREATE EXTENSION plpgsql", "38000")
         assert sql(count) == "0"
@@ -85,6 +99,9 @@ def check(binary, package, directory, standard=False):
         print(f"20 warm rows with psql startup, median of 5 {statistics.median(samples):.3f}s", flush=True)
         sql("DROP EXTENSION plpgsql CASCADE")
         assert sql(count) == "0"
+        sql("CREATE EXTENSION plpgsql")
+        assert sql(count) == "1"
+        sql("DROP EXTENSION plpgsql CASCADE")
         # A second installation with a different name and OID exercises
         # catalog dispatch even after the default language has disappeared.
         other = root / "testpl"

@@ -79,8 +79,8 @@ EXCEPTION WHEN raise_exception THEN RETURN 7; END $$;
     with server(binary, data) as run:
         measure(run, "restart", "SELECT plus1(41)", "42", 1)
         measure(run, "warm", "SELECT plus1(41)", "42")
-    print("cache files", len(list(data.rglob("*.mod"))),
-          "cache dirs", [str(p.relative_to(data)) for p in data.rglob("wasmtime*")][:4])
+    files = [p for cache in data.rglob("wasmtime") for p in cache.rglob("*") if p.is_file()]
+    print("cache files", len(files), "cache bytes", sum(p.stat().st_size for p in files))
 
 
 if __name__ == "__main__":
