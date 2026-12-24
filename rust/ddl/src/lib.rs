@@ -35,7 +35,7 @@ mod deletion;
 mod drop_relation;
 mod expressions;
 mod extension;
-mod namespace;
+mod database;
 mod privileges;
 mod rewrite;
 mod schema;
@@ -130,6 +130,17 @@ impl<'a, S: SchemaChange> Ddl<'a, S> {
         self.storage.with_savepoint(|| {
             let snapshot = self.storage.view()?;
             stage(ClusterCatalog.edit(&self.storage, snapshot.as_ref()))
+        })
+    }
+
+    // Ownership and ACL edits lock the objects they change and pin
+    // new role dependencies by OID. Never wait for them under the role barrier.
+    fn execute_with_role_dependencies<T>(
+        &self, stage: impl FnOnce(catalog::CatalogEdit<'_>) -> error::Result<T>,
+    ) -> error::Result<T> {
+        self.storage.with_savepoint(|| {
+            let snapshot = self.storage.view()?;
+            stage(self.catalog_edit(snapshot.as_ref())?)
         })
     }
 

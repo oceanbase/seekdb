@@ -31,7 +31,6 @@ pub fn execute(
     resolver: Resolver<'_, '_>,
     validate_input: impl Fn(String, sql_types::Oid) -> error::Result<()>,
     syntax: SupportSyntax<'_>,
-    path: catalog::SearchPath<'_>,
     notices: &mut Notices,
 ) -> error::Result<&'static str> {
     let name = object(syntax.name)?;
@@ -132,7 +131,11 @@ pub fn execute(
             } else {
                 crate::DropBehavior::Restrict
             };
-            crate::notices::report_dropped(ddl.drop_support(kind, oid, behavior, path)?, notices);
+            let dropped = ddl.execute(|catalog| {
+                let root = catalog.support_for_drop(kind, oid)?;
+                ddl.delete_with_notices(&catalog, &[root], behavior, &mut [], ddl.path)
+            })?;
+            crate::notices::report_dropped(dropped, notices);
             Ok(drop)
         }
         SupportCommand::UnsupportedCreate => Err(sql_error::unsupported()),

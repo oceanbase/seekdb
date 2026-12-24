@@ -15,7 +15,9 @@
 //! Lower the parsed statement once per attempt. Execution lives with each object.
 mod execute;
 mod requirements;
-pub use requirements::DatabaseAccess;
+pub use crate::database::DatabaseAccess;
+use crate::database::Database;
+use crate::privileges::role::Role;
 
 use crate::DropBehavior;
 pub use crate::view::as_query::CreateAs;
@@ -130,7 +132,6 @@ pub(crate) enum Operation<'sql> {
         source: &'sql [u8],
     },
     SchemaOwner { name: &'sql str, owner: &'sql str },
-    RenameRole { name: &'sql str, dest: &'sql str },
     RenameSchema {
         name: &'sql str,
         dest: &'sql str,
@@ -141,24 +142,9 @@ pub(crate) enum Operation<'sql> {
         if_exists: bool,
     },
     Statistics(parser::StatisticsCommand<'sql>),
-    DropOwned(Vec<parser::RoleSpec<'sql>>, DropBehavior),
-    ReassignOwned(Vec<parser::RoleSpec<'sql>>, parser::RoleSpec<'sql>),
     RoleMembership(parser::RoleMembership<'sql>),
-    CommentRole(&'sql str, Option<&'sql str>),
-    CreateRole { definition: catalog::RoleDefinition<'sql>, sysid: bool, password: Option<Option<&'sql str>> },
-    AlterRole { name: &'sql str, options: catalog::RoleOptions, password: Option<Option<&'sql str>> },
-    DropRole {
-        names: Vec<&'sql str>,
-        if_exists: bool,
-    },
-    RenameDatabase(&'sql str, &'sql str),
-    DatabaseOwner(&'sql str, parser::RoleSpec<'sql>),
-    CreateDatabase { name: &'sql str },
-    DropDatabase {
-        force: bool,
-        name: &'sql str,
-        if_exists: bool,
-    },
+    Role(Role<'sql>),
+    Database(Database<'sql>),
 }
 
 #[derive(Clone, Copy)]
@@ -219,43 +205,19 @@ pub(crate) fn lower<'a>(node: &'a Node, source: &'a [u8]) -> error::Result<Optio
         NodeKind::PgGrantMembers | NodeKind::PgRevokeMembers =>
             Operation::RoleMembership(node.pg_role_membership().ok_or_else(sql_error::syntax)?),
         NodeKind::PgCreateRole | NodeKind::PgCreateUser | NodeKind::PgAlterRole => {
-            let name = std::str::from_utf8(node.as_text())?;
-            let syntax = node.role_definition().ok_or_else(sql_error::syntax)?;
-            if syntax.replication.is_some() {
-                return Err(sql_error::unsupported());
-            }
-            if syntax.connection_limit.is_some() { return Err(sql_error::unsupported()); }
-            let options = catalog::RoleOptions {
-                login: syntax.login,
-                inherit: syntax.inherit,
-                superuser: syntax.superuser,
-                createrole: syntax.createrole,
-                createdb: syntax.createdb,
-                bypassrls: syntax.bypassrls,
-                password: None,
-            };
-            if node.kind() == NodeKind::PgAlterRole {
-                Operation::AlterRole { name, options, password: syntax.password }
-            } else {
-                Operation::CreateRole {
-                    sysid: syntax.sysid, password: syntax.password,
-                    definition: catalog::RoleDefinition {
-                        name, options, self_grant: Default::default(), admins: syntax.admins, members: syntax.members, parents: syntax.parents,
-                    },
-                }
-            }
+            Operation::Role(Role::definition(node)?)
         }
         NodeKind::PgDropOwned | NodeKind::PgReassignOwned => {
             let (roles, target) = node.owned_roles().ok_or_else(sql_error::syntax)?;
-            match target {
-                Some(to) => Operation::ReassignOwned(roles, to),
-                None => Operation::DropOwned(roles, drop_behavior(node)),
-            }
+            Operation::Role(match target {
+                Some(to) => Role::ReassignOwned(roles, to),
+                None => Role::DropOwned(roles, drop_behavior(node)),
+            })
         }
-        NodeKind::PgDropRole | NodeKind::PgDropRoleIfExists => Operation::DropRole {
+        NodeKind::PgDropRole | NodeKind::PgDropRoleIfExists => Operation::Role(Role::Drop {
             names: node.role_names(),
             if_exists: node.kind() == NodeKind::PgDropRoleIfExists,
-        },
+        }),
         NodeKind::AlterPartitionMembership => {
             let (parent, child, action) = node.alter_membership().ok_or_else(sql_error::syntax)?;
             let table = TableReference::from(parent);
@@ -299,7 +261,7 @@ pub(crate) fn lower<'a>(node: &'a Node, source: &'a [u8]) -> error::Result<Optio
                 }
                 parser::CommentTarget::Role => {
                     if owner.schema.is_some() { return Err(sql_error::syntax()); }
-                    return Ok(Some(Operation::CommentRole(std::str::from_utf8(owner.name)?, text)));
+                    return Ok(Some(Operation::Role(Role::Comment(std::str::from_utf8(owner.name)?, text))));
                 }
                 parser::CommentTarget::Table => catalog::CommentTarget::Table,
                 parser::CommentTarget::View => catalog::CommentTarget::View,
@@ -513,9 +475,9 @@ pub(crate) fn lower<'a>(node: &'a Node, source: &'a [u8]) -> error::Result<Optio
                 NodeKind::PgSchemaOwner => Operation::SchemaOwner {
                     name, owner: std::str::from_utf8(dest.ok_or_else(sql_error::syntax)?)?,
                 },
-                NodeKind::PgRenameRole => Operation::RenameRole {
+                NodeKind::PgRenameRole => Operation::Role(Role::Rename {
                     name, dest: std::str::from_utf8(dest.ok_or_else(sql_error::syntax)?)?,
-                },
+                }),
                 _ => Operation::RenameSchema {
                     name,
                     dest: std::str::from_utf8(dest.ok_or_else(sql_error::syntax)?)
@@ -535,37 +497,9 @@ pub(crate) fn lower<'a>(node: &'a Node, source: &'a [u8]) -> error::Result<Optio
                 behavior: drop_behavior(node),
             }
         }
-        NodeKind::PgDatabaseRename => {
-            let (name, dest) = node.database_rename().ok_or_else(sql_error::syntax)?;
-            Operation::RenameDatabase(name, dest)
-        }
-        NodeKind::PgDatabaseLimit => return Err(sql_error::unsupported()),
-        NodeKind::PgDatabaseOwner => {
-            let (name, owner) = node.database_owner().ok_or_else(sql_error::syntax)?;
-            Operation::DatabaseOwner(name, owner)
-        }
+        NodeKind::CreateDatabase | NodeKind::DropDatabase | NodeKind::PgDatabaseRename
+        | NodeKind::PgDatabaseOwner | NodeKind::PgDatabaseLimit => Operation::Database(Database::prepare(node)?),
         NodeKind::CreateTablespace | NodeKind::DropTablespace => return Err(sql_error::unsupported()),
-        NodeKind::CreateDatabase => {
-            // The catalog bootstraps a fresh UTF-8 database with C locale.
-            for (kind, value) in node.database_options() {
-                let value = std::str::from_utf8(value).map_err(|_| sql_error::syntax())?;
-                match kind {
-                    NodeKind::PgEncoding if value.eq_ignore_ascii_case("utf8") || value.eq_ignore_ascii_case("utf-8") => {}
-                    NodeKind::PgLcCollate | NodeKind::PgLcCtype if matches!(value, "C" | "POSIX") => {}
-                    NodeKind::PgTemplate if value == "template0" => {}
-                    _ => return Err(sql_error::unsupported()),
-                }
-            }
-            Operation::CreateDatabase { name: std::str::from_utf8(node.as_text())? }
-        }
-        NodeKind::DropDatabase => {
-            let syntax = node.drop_database().ok_or_else(sql_error::unsupported)?;
-            Operation::DropDatabase {
-                force: syntax.force,
-                name: std::str::from_utf8(syntax.name).map_err(|_| sql_error::syntax())?,
-                if_exists: syntax.if_exists,
-            }
-        }
         _ => return Ok(None),
     };
     Ok(Some(ddl))

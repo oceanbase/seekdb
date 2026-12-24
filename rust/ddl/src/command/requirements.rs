@@ -18,25 +18,7 @@ use crate::table::alter::AlterTableCmd;
 use parser::TableReference;
 use sql_error::{Diagnostic, SqlState};
 
-/// SQL holds a rename reservation until the enclosing transaction ends.
-/// A drop reservation lasts only for the execution of the statement.
-pub enum DatabaseAccess<'sql> {
-    Rename(&'sql str),
-    Drop { name: &'sql str, force: bool },
-}
-
-impl DatabaseAccess<'_> {
-    pub fn busy(&self) -> error::Error {
-        if matches!(self, Self::Drop { force: true, .. }) {
-            return Diagnostic::error(
-                SqlState::FEATURE_NOT_SUPPORTED,
-                "terminating active database connections is not supported",
-            )
-            .into();
-        }
-        Diagnostic::error(SqlState::OBJECT_IN_USE, "database is being accessed by other users").into()
-    }
-}
+use crate::database::{Database as DatabaseCommand, DatabaseAccess};
 
 impl<'sql> Command<'sql> {
     /// Describing or validating a query-backed creation does not execute it.
@@ -65,9 +47,7 @@ impl<'sql> Command<'sql> {
 
     pub fn database_access(&self) -> error::Result<Option<DatabaseAccess<'sql>>> {
         match &self.0 {
-            Operation::RenameDatabase(name, _) if *name == catalog::DEFAULT_DATABASE => Err(sql_error::unsupported()),
-            Operation::RenameDatabase(name, _) => Ok(Some(DatabaseAccess::Rename(name))),
-            Operation::DropDatabase { name, force, .. } => Ok(Some(DatabaseAccess::Drop { name, force: *force })),
+            Operation::Database(command) => command.access(),
             _ => Ok(None),
         }
     }
@@ -103,7 +83,7 @@ impl<'sql> Command<'sql> {
                 "REINDEX CONCURRENTLY cannot run inside a transaction block"
             }
             Operation::ReindexSchema(_) => "REINDEX SCHEMA cannot run inside a transaction block",
-            Operation::CreateDatabase { .. } | Operation::DropDatabase { .. } => "transaction is in progress",
+            Operation::Database(DatabaseCommand::Create { .. } | DatabaseCommand::Drop { .. }) => "transaction is in progress",
             _ => return Ok(()),
         };
         Err(Diagnostic::error(SqlState::ACTIVE_SQL_TRANSACTION, message).into())
@@ -139,7 +119,7 @@ impl<'sql> Command<'sql> {
             | Trigger(_)
             | Function(..)
             | Privileges(_)
-            | DatabaseOwner(..)
+            | Database(DatabaseCommand::Owner(..))
             | CreateExtension { .. }
             | DropExtension { .. }
             | Comment(..)

@@ -100,3 +100,74 @@ pub(crate) fn create<'sql>(
     }
     Ok(())
 }
+
+pub(crate) fn drop(
+    ddl: &Ddl<'_, impl catalog_storage::SchemaChange>,
+    names: Vec<&str>,
+    behavior: catalog::DropBehavior,
+    if_exists: bool,
+    notices: &mut Notices,
+) -> error::Result<()> {
+    let (missing, dropped) = ddl.drop_schemas(names, behavior, if_exists)?;
+    for name in missing {
+        crate::notices::missing_object("schema", name, SqlState::INVALID_SCHEMA_NAME, if_exists, notices)?;
+    }
+    crate::notices::report_dropped(dropped, notices);
+    Ok(())
+}
+
+impl<S: catalog_storage::SchemaChange> Ddl<'_, S> {
+    pub(crate) fn transfer(&self, object: catalog::SchemaObject<'_>, schema: &str) -> error::Result<()> {
+        self.execute(|catalog| Ok(catalog.transfer(object, schema)?))
+    }
+
+    fn create_schema(&self, name: &str, if_absent: bool) -> error::Result<()> {
+        self.execute(|catalog| {
+            catalog
+                .create_schema(name, if_absent)
+                .map_err(error::Error::from)
+        })
+    }
+
+    pub(crate) fn change_schema_owner(&self, name: &str, owner: &str) -> error::Result<()> {
+        self.execute(|catalog| Ok(catalog.change_schema_owner(name, owner)?))
+    }
+
+    pub(crate) fn rename_schema(&self, name: &str, dest: &str) -> error::Result<()> {
+        self.execute(|catalog| {
+            catalog
+                .rename_schema(name, dest)
+                .map_err(error::Error::from)
+        })
+    }
+
+    fn drop_schemas<'a>(
+        &self,
+        mut names: Vec<&'a str>,
+        behavior: catalog::DropBehavior,
+        if_exists: bool,
+    ) -> error::Result<(Vec<&'a str>, Vec<String>)> {
+        let mut ordered = names.clone();
+        ordered.sort_unstable();
+        ordered.dedup();
+        self.execute(|catalog| {
+            let mut locked = std::collections::BTreeMap::new();
+            let mut missing = std::collections::BTreeSet::new();
+            for name in ordered {
+                match catalog.lock_schema_for_drop(name) {
+                    Err(catalog::Error::SchemaNotFound) => { missing.insert(name); }
+                    value => { locked.insert(name, value?); }
+                }
+            }
+            // Locks are acquired by name. Dependency traversal follows
+            // the original target list, including for unsorted names.
+            let roots = names.iter().filter_map(|name| locked.remove(name)).collect::<Vec<_>>();
+            names.retain(|name| missing.contains(name));
+            if let Some(name) = names.first().filter(|_| !if_exists) {
+                return Err(catalog::Error::MissingSchema((*name).into()).into());
+            }
+            let dropped = self.delete_with_notices(&catalog, &roots, behavior, &mut [], self.path)?;
+            Ok((names, dropped))
+        })
+    }
+}

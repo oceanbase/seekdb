@@ -64,85 +64,8 @@ impl<'sql> Command<'sql> {
             Policy(target, action, source) => privileges::policy(ddl, runtime, target, action, source)?,
             Privileges(syntax) => privileges::privileges(ddl, &env, syntax, notices)?,
             RoleMembership(syntax) => privileges::membership(ddl, &env, syntax, notices)?,
-            CommentRole(name, text) => {
-                ddl.comment_role(name, text)?;
-                "COMMENT"
-            }
-            CreateRole { mut definition, sysid, password } => {
-                definition.options.password = runtime.role_password(password, notices)?;
-                if sysid {
-                    notices.push((
-                        sql_error::SqlState::SUCCESSFUL_COMPLETION,
-                        "SYSID can no longer be specified".into(),
-                    ));
-                }
-                if let Some(options) = env.self_grant {
-                    for option in options.split(',').map(str::trim) {
-                        match option {
-                            "set" => definition.self_grant.set = Some(true),
-                            "inherit" => definition.self_grant.inherit = Some(true),
-                            _ => {}
-                        }
-                    }
-                }
-                ddl.create_role(definition)?;
-                "CREATE ROLE"
-            }
-            AlterRole { name, mut options, password } => {
-                options.password = runtime.role_password(password, notices)?;
-                ddl.alter_role(name, options)?;
-                "ALTER ROLE"
-            }
-            DropOwned(roles, behavior) => {
-                let roles = roles.into_iter().map(|r| env.role_name(r)).collect::<Vec<_>>();
-                report_dropped(ddl.drop_owned(&roles, behavior, ddl.path)?, notices);
-                "DROP OWNED"
-            }
-            ReassignOwned(roles, target) => {
-                let roles = roles.into_iter().map(|r| env.role_name(r)).collect::<Vec<_>>();
-                ddl.reassign_owned(&roles, env.role_name(target))?;
-                "REASSIGN OWNED"
-            }
-            DropRole { names, if_exists } => {
-                let session = env.session_role;
-                for name in ddl.drop_roles(session, &names, if_exists, ddl.path)? {
-                    notices.push((
-                        sql_error::SqlState::SUCCESSFUL_COMPLETION,
-                        format!(r#"role "{name}" does not exist, skipping"#),
-                    ));
-                }
-                "DROP ROLE"
-            }
-            RenameDatabase(name, dest) => {
-                ddl.rename_database(name, dest)?;
-                "ALTER DATABASE"
-            }
-            DatabaseOwner(name, owner) => {
-                ddl.change_database_owner(name, env.role_name(owner))?;
-                "ALTER DATABASE"
-            }
-            CreateDatabase { name } => {
-                ddl.create_database(name)?;
-                "CREATE DATABASE"
-            }
-            DropDatabase { name, if_exists, .. } => {
-                if name == catalog::DEFAULT_DATABASE {
-                    return Err(sql_error::unsupported());
-                }
-                if let Err(error) = ddl.drop_database(name) {
-                    if !matches!(error.downcast_ref(), Some(catalog::Error::DatabaseNotFound)) {
-                        return Err(error);
-                    }
-                    missing_object(
-                        "database",
-                        name,
-                        sql_error::SqlState::INVALID_CATALOG_NAME,
-                        if_exists,
-                        notices,
-                    )?;
-                }
-                "DROP DATABASE"
-            }
+            Role(command) => command.execute(ddl, runtime, &env, notices)?,
+            Database(command) => command.execute(ddl, &env, notices)?,
             Sequence(sequence) => sequence.execute(ddl, notices)?,
             CreateSchema { name, if_absent, elements, source, .. } => {
                 let name = if name.is_empty() { env.current_user } else { name };
@@ -153,20 +76,12 @@ impl<'sql> Command<'sql> {
                 ddl.change_schema_owner(name, owner)?;
                 "ALTER SCHEMA"
             }
-            RenameRole { name, dest } => {
-                ddl.rename_role(env.session_role, name, dest)?;
-                "ALTER ROLE"
-            }
             RenameSchema { name, dest } => {
                 ddl.rename_schema(name, dest)?;
                 "ALTER SCHEMA"
             }
             DropSchema { names, behavior, if_exists } => {
-                let (missing, dropped) = ddl.drop_schemas(names, behavior, if_exists, ddl.path)?;
-                for name in missing {
-                    missing_object("schema", name, sql_error::SqlState::INVALID_SCHEMA_NAME, if_exists, notices)?;
-                }
-                report_dropped(dropped, notices);
+                schema::drop(ddl, names, behavior, if_exists, notices)?;
                 "DROP SCHEMA"
             }
             AlterViewOptions(target, changes) => {
@@ -201,18 +116,9 @@ impl<'sql> Command<'sql> {
                 register_action(runtime)?;
                 "CREATE TABLE"
             }
-            Support(syntax) => {
-                let snapshot = ddl.storage.view()?;
-                let resolver = ddl.catalog.resolver(snapshot.as_ref()).with_search_path(ddl.path);
-                support::execute(
-                    ddl,
-                    resolver,
-                    |value, ty| runtime.validate_input(value, ty),
-                    syntax,
-                    ddl.path,
-                    notices,
-                )?
-            }
+            Support(syntax) => ddl.resolve(|resolver| {
+                support::execute(ddl, resolver, |value, ty| runtime.validate_input(value, ty), syntax, notices)
+            })?,
             StatementRule(rule) => {
                 runtime.with_resolver(|resolver| rule::create_statement_rule(runtime, ddl, resolver, rule))?;
                 "CREATE RULE"

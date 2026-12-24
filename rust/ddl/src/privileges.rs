@@ -13,6 +13,9 @@
 // limitations under the License.
 
 //! Resolve grantees, privileges and row policies before invoking catalog operations.
+pub(crate) mod role;
+mod storage;
+
 use crate::host::{StatementOptions, Execution, StatementAccess};
 use crate::notices::*;
 use crate::opclass;
