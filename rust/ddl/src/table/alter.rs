@@ -108,10 +108,10 @@ impl AlterTableCmd<'_> {
 }
 
 impl<'a> AlterTable<'a> {
-    pub(crate) fn single<Q>(
+    pub(crate) fn single(
         table: TableReference<'a>,
         command: AlterTableCmd<'a>,
-    ) -> Command<'a, Q> {
+    ) -> Command<'a> {
         Command::AlterTable {
             table,
             actions: Self {
@@ -146,7 +146,7 @@ impl<'a> AlterTable<'a> {
     }
 }
 
-pub(crate) fn prepare<Q>(node: &Node) -> error::Result<Command<'_, Q>> {
+pub(crate) fn prepare(node: &Node) -> error::Result<Command<'_>> {
     let alter = node.alter_table().ok_or_else(sql_error::unsupported)?;
     if !alter.hints.is_empty() || alter.actions.is_empty() {
         return Err(sql_error::unsupported());

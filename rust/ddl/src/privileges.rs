@@ -20,9 +20,9 @@ use crate::Ddl;
 use crate::notices::Notices;
 use catalog_storage::SchemaChange;
 
-pub(crate) fn policy<'sql, Q>(
+pub(crate) fn policy(
     ddl: &Ddl<'_, impl SchemaChange>,
-    runtime: &(impl Expressions + Queries<'sql, Q>),
+    runtime: &(impl Expressions + Queries),
     target: parser::TableNameSyntax<'_>,
     action: parser::PolicyAction<'_>,
     source: &[u8],
@@ -74,7 +74,7 @@ pub(crate) fn policy<'sql, Q>(
             let query;
             let check = if let Some(node) = check.filter(|n| n.contains_subquery()) {
                 query = node.policy_query(target).ok_or_else(sql_error::unsupported)?;
-                let tree = runtime.policy_query(resolver, &query, source)?;
+                let tree = runtime.analyze_view(resolver, crate::command::QuerySource { node: &query, source })?;
                 Some(catalog::PolicyCheck::Query(Box::new(tree)))
             } else {
                 check.map(bind).transpose()?.map(catalog::PolicyCheck::Expression)

@@ -140,7 +140,7 @@ pub use session::{CopyOutput, CopySummary, CopyRequest, Notice, ObjectNames, Pre
 pub use session::trigger::native::INativeTriggerHost;
 
 
-type DdlStatement<'sql> = ddl::Command<'sql, QuerySource<'sql>>;
+use ddl::Command as DdlStatement;
 use parser::{TransactionAccess, TransactionIsolation, TransactionSetting, VariableScope};
 use point_read::PointRead;
 use row_store::Error as RowStoreError;

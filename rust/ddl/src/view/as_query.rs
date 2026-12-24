@@ -24,13 +24,13 @@ use catalog_types::{
 };
 use std::collections::BTreeSet;
 
-pub(crate) fn view<'sql, Q>(
-    runtime: &impl crate::host::Queries<'sql, Q>,
+pub(crate) fn view(
+    runtime: &impl crate::host::Queries,
     ddl: &Ddl<'_, impl catalog_storage::SchemaChange>,
     resolver: catalog::Resolver<'_, '_>,
     target: TableReference<'_>,
     columns: &[parser::Node],
-    query: Q,
+    query: crate::command::QuerySource<'_>,
     replace: bool,
     options: &[catalog::RelationOption<'_>],
     notices: &mut Notices,

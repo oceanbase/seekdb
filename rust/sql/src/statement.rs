@@ -355,7 +355,7 @@ impl ParsedStatement<'_> {
         if let Some(copy) = node.pg_copy() {
             return Ok(Statement::Copy(copy));
         }
-        if let Some(command) = ddl::command::prepare(node, self.source, |node| QuerySource { node, source: self.source, settings: self.settings })? {
+        if let Some(command) = ddl::command::prepare(node, self.source)? {
             return Ok(Statement::Ddl(command));
         }
         if node.conflict_select() && node.returning_projection().is_none() {

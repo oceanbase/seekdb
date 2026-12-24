@@ -23,7 +23,7 @@ use crate::view::{as_query, rule};
 use crate::{extension, index, opclass, partition, privileges, routine, schema, statistics, table, Ddl};
 use catalog_storage::SchemaChange;
 
-impl<'sql, Q> Command<'sql, Q> {
+impl<'sql> Command<'sql> {
     pub fn execute<S, R>(
         self,
         ddl: &Ddl<'_, S>,
@@ -33,7 +33,7 @@ impl<'sql, Q> Command<'sql, Q> {
     ) -> error::Result<Outcome<R::Output>>
     where
         S: SchemaChange,
-        R: Effects + Queries<'sql, Q> + Routines + index::Binding,
+        R: Effects + Queries + Routines + index::Binding,
     {
         use Command::*;
         let plan_only = self.plan_only();

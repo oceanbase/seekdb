@@ -20,8 +20,8 @@ use crate::index::Binding;
 use parser::{Node, NodeKind};
 use sql_error::{Diagnostic, SqlState};
 
-pub(crate) fn create<'sql, Q>(
-    runtime: &mut (impl Binding + Queries<'sql, Q>),
+pub(crate) fn create<'sql>(
+    runtime: &mut (impl Binding + Queries),
     ddl: &Ddl<'_, impl catalog_storage::SchemaChange>,
     name: &str,
     optional: bool,
@@ -72,7 +72,7 @@ pub(crate) fn create<'sql, Q>(
     ordered.sort_by_key(|(order, _)| *order);
     let mut references = Vec::new();
     for (_, node) in ordered {
-        let command = crate::command::prepare(node, source, |node| runtime.query_source(node, source))?
+        let command = crate::command::prepare(node, source)?
             .ok_or_else(sql_error::unsupported)?;
         if matches!(&command, Command::CreateIndex(index) if index.concurrently) {
             return Err(Diagnostic::error(SqlState::ACTIVE_SQL_TRANSACTION,

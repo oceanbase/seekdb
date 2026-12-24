@@ -69,29 +69,32 @@ impl Expressions for Runtime<'_, '_> {
     }
 }
 
-impl<'sql> Queries<'sql, crate::QuerySource<'sql>> for Runtime<'_, '_> {
+impl crate::session::environment::Environment<'_> {
+    pub(super) fn ddl_query<'sql>(&self, query: ::ddl::command::QuerySource<'sql>) -> crate::QuerySource<'sql> {
+        crate::QuerySource {
+            node: query.node,
+            source: query.source,
+            settings: Session::compile_settings_for(self.settings()),
+        }
+    }
+}
+
+impl Queries for Runtime<'_, '_> {
     type Output = super::super::Reply;
-    fn analyze_view(
+    fn analyze_view<'sql>(
         &self,
         resolver: catalog::Resolver<'_, '_>,
-        query: crate::QuerySource<'sql>,
+        query: ::ddl::command::QuerySource<'sql>,
     ) -> error::Result<query::Query<'sql>> {
         let access = self.env.access()?;
         Ok(
-            crate::select::analyze_select(resolver, b"", query, crate::select::SelectPurpose::View, || {
+            crate::select::analyze_select(resolver, b"", self.env.ddl_query(query), crate::select::SelectPurpose::View, || {
                 Ok(&access)
             })?
             .query,
         )
     }
-    fn query_source(&self, node: &'sql Node, source: &'sql [u8]) -> crate::QuerySource<'sql> {
-        crate::QuerySource {
-            node,
-            source,
-            settings: Session::compile_settings_for(self.env.settings()),
-        }
-    }
-    fn nested(&mut self, command: crate::DdlStatement<'sql>, notices: &mut Notices) -> error::Result<()> {
+    fn nested(&mut self, command: crate::DdlStatement<'_>, notices: &mut Notices) -> error::Result<()> {
         self.env.session.stage_utility(
             self.env.tx,
             command,
@@ -101,25 +104,6 @@ impl<'sql> Queries<'sql, crate::QuerySource<'sql>> for Runtime<'_, '_> {
             self.env.transitions,
         )?;
         Ok(())
-    }
-    fn policy_query<'a>(
-        &self,
-        resolver: catalog::Resolver<'_, '_>,
-        node: &'a Node,
-        source: &'a [u8],
-    ) -> error::Result<query::Query<'a>> {
-        let input = crate::QuerySource {
-            node,
-            source,
-            settings: Session::compile_settings_for(self.env.settings()),
-        };
-        let access = self.env.access()?;
-        Ok(
-            crate::select::analyze_select(resolver, b"", input, crate::select::SelectPurpose::View, || {
-                Ok(&access)
-            })?
-            .query,
-        )
     }
     fn refresh_materialized_view(
         &self,
@@ -134,7 +118,7 @@ impl<'sql> Queries<'sql, crate::QuerySource<'sql>> for Runtime<'_, '_> {
     fn create_as(
         &mut self,
         target: TableReference<'_>,
-        query: crate::QuerySource<'sql>,
+        query: ::ddl::command::QuerySource<'_>,
         aliases: &[Node],
         data: bool,
         materialized: bool,
@@ -148,7 +132,7 @@ impl<'sql> Queries<'sql, crate::QuerySource<'sql>> for Runtime<'_, '_> {
         let rows = self.env.session.create_as(
             self.ddl,
             target,
-            query,
+            self.env.ddl_query(query),
             aliases,
             data,
             materialized,

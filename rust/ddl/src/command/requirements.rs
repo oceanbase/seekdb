@@ -37,7 +37,7 @@ impl DatabaseAccess<'_> {
     }
 }
 
-impl<'sql, Q> Command<'sql, Q> {
+impl<'sql> Command<'sql> {
     pub fn database_access(&self) -> error::Result<Option<DatabaseAccess<'sql>>> {
         match self {
             Self::RenameDatabase(name, _) if *name == catalog::DEFAULT_DATABASE => Err(sql_error::unsupported()),

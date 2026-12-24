@@ -43,7 +43,15 @@ pub enum TypeNameChange<'a> {
     SetSchema(&'a str),
 }
 
-pub enum Command<'sql, Q> {
+/// Query syntax is borrowed from the parsed statement. The active SQL
+/// environment supplies the settings for binding and planning it.
+#[derive(Clone, Copy)]
+pub struct QuerySource<'sql> {
+    pub node: &'sql Node,
+    pub source: &'sql [u8],
+}
+
+pub enum Command<'sql> {
     Policy(parser::TableNameSyntax<'sql>, parser::PolicyAction<'sql>, &'sql [u8]),
     Privileges(parser::RelationPrivileges<'sql>),
     Support(parser::SupportSyntax<'sql>),
@@ -117,7 +125,7 @@ pub enum Command<'sql, Q> {
         storage: Vec<catalog::RelationOption<'sql>>,
         unlogged: bool,
         target: TableReference<'sql>,
-        query: Q,
+        query: QuerySource<'sql>,
         aliases: &'sql [Node],
         data: bool,
         if_not_exists: bool,
@@ -132,7 +140,7 @@ pub enum Command<'sql, Q> {
         replace: bool,
         target: TableReference<'sql>,
         columns: &'sql [Node],
-        query: Q,
+        query: QuerySource<'sql>,
     },
     AlterTable {
         table: TableReference<'sql>,
@@ -206,13 +214,9 @@ pub(crate) enum ColumnChange<'sql> {
 }
 
 /// Resolve the native DDL shape before invoking the catalog publisher.
-pub fn prepare<'a, Q>(
-    node: &'a Node,
-    source: &'a [u8],
-    make_query: impl Fn(&'a Node) -> Q,
-) -> error::Result<Option<Command<'a, Q>>> {
+pub fn prepare<'a>(node: &'a Node, source: &'a [u8]) -> error::Result<Option<Command<'a>>> {
     if let Some((creation, options)) = node.explained_creation() {
-        let mut command = prepare(creation, source, make_query)?;
+        let mut command = prepare(creation, source)?;
         let Some(Command::CreateAs { explain, .. }) = &mut command else {
             return Err(sql_error::unsupported());
         };
@@ -492,7 +496,7 @@ pub fn prepare<'a, Q>(
                 replace: view.replace,
                 target: create::table_target(name, view.temporary, false)?,
                 columns: view.columns,
-                query: make_query(view.query),
+                query: QuerySource { node: view.query, source },
             }
         }
         NodeKind::CreateTable => {
@@ -516,7 +520,7 @@ pub fn prepare<'a, Q>(
                     storage: options::bind(syntax.storage, false, false)?,
                     unlogged: syntax.unlogged,
                     target: create::table_target(syntax.name, syntax.temporary, syntax.unlogged)?,
-                    query: make_query(as_query.statement),
+                    query: QuerySource { node: as_query.statement, source },
                     aliases: as_query.aliases,
                     data: as_query.data,
                     if_not_exists: syntax.if_not_exists,
@@ -540,7 +544,7 @@ pub fn prepare<'a, Q>(
             Command::CreateAs {
                 explain: None, materialized: true, on_commit: parser::OnCommit::Default, storage: Vec::new(), unlogged: false,
                 target: TableReference::from(name),
-                query: make_query(query),
+                query: QuerySource { node: query, source },
                 aliases, data, if_not_exists,
             }
         }

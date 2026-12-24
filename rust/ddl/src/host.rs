@@ -13,7 +13,7 @@
 // limitations under the License.
 
 //! SQL services borrowed during a command. No host method owns a transaction.
-use crate::{notices::Notices, routine, Command};
+use crate::{command::QuerySource, notices::Notices, routine, Command};
 use parser::{Node, TableReference};
 
 pub enum Outcome<T> {
@@ -73,17 +73,14 @@ pub trait Expressions {
 }
 
 /// SQL owns query sources, executable plans and result streams.
-pub trait Queries<'sql, Q> {
+pub trait Queries {
     type Output;
-    fn analyze_view(&self, resolver: catalog::Resolver<'_, '_>, query: Q) -> error::Result<query::Query<'sql>>;
-    fn query_source(&self, node: &'sql Node, source: &'sql [u8]) -> Q;
-    fn nested(&mut self, command: Command<'sql, Q>, notices: &mut Notices) -> error::Result<()>;
-    fn policy_query<'a>(
+    fn analyze_view<'sql>(
         &self,
         resolver: catalog::Resolver<'_, '_>,
-        node: &'a Node,
-        source: &'a [u8],
-    ) -> error::Result<query::Query<'a>>;
+        query: QuerySource<'sql>,
+    ) -> error::Result<query::Query<'sql>>;
+    fn nested(&mut self, command: Command<'_>, notices: &mut Notices) -> error::Result<()>;
     fn refresh_materialized_view(
         &self,
         name: catalog::TableName<'_>,
@@ -93,7 +90,7 @@ pub trait Queries<'sql, Q> {
     fn create_as(
         &mut self,
         target: TableReference<'_>,
-        query: Q,
+        query: QuerySource<'_>,
         aliases: &[Node],
         data: bool,
         materialized: bool,

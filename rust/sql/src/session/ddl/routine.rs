@@ -659,7 +659,7 @@ impl Session {
                     }
                     crate::Statement::Ddl(crate::DdlStatement::CreateAs { query, .. }) => {
                         // Validate without creating the target or running the source.
-                        crate::session::plan_read(&access, query, binding::state::Parameters::Simple,
+                        crate::session::plan_read(&access, env.ddl_query(query), binding::state::Parameters::Simple,
                             crate::select::ScanParameters::Describe)?;
                     }
                     crate::Statement::Select { .. } => {
