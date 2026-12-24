@@ -119,6 +119,9 @@ def glibc_requirement(binaries):
     return max(versions, key=version_tuple) if versions else "0.0"
 
 
+LANGUAGE_FILES = ("plpgsql.control", "plpgsql--1.0.sql", "plpgsql.wasm")
+
+
 def native_server_platform(prefix, layout):
     executable = prefix / "bin/seekdb"
     arch = architecture(executable, layout)
@@ -644,10 +647,12 @@ def load(source, destination, version=None):
         if manifest["engine"] != "rust":
             raise ValueError("unknown binary package engine")
         required_files = {"bin/seekdb", "LICENSE", "NOTICE", "Cargo.lock", "THIRD_PARTY_COMPONENTS.md"}
+        required_files.add("extensions.Cargo.lock")
+        required_files.update("bin/plugins/plpgsql/" + name for name in LANGUAGE_FILES)
         if not required_files <= set(files):
             raise ValueError("missing native binary package files: " + ", ".join(sorted(required_files - set(files))))
         if any(not name.startswith("licenses/") for name in set(files) - required_files):
-            raise ValueError("native server archives may only include the Rust executable and notices")
+            raise ValueError("native server archives may only include the Rust executable, PL/pgSQL package and notices")
         if not os.access(root / "bin/seekdb", os.X_OK):
             raise ValueError("native server is not executable")
         if metadata != native_server_platform(root, metadata["os"]):

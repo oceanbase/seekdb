@@ -69,6 +69,15 @@ def stage_notices(destination, packages):
             parent = packages.get(("lazy-regex", version))
             if parent and (parent / "LICENSE").is_file():
                 notices = [parent / "LICENSE"]
+        # Some Bytecode Alliance workspace crates omit the repository-level
+        # license. Use the matching text from the locked Wasmtime distribution
+        # only when the published manifest explicitly offers that license.
+        if not notices and name.startswith(("cranelift-", "pulley-", "wasm", "wit-")):
+            parent = packages.get(("wasmtime", "38.0.4"))
+            manifest = (source / "Cargo.toml").read_text(encoding="utf-8")
+            if parent and re.search(r'^license = "Apache-2.0 WITH LLVM-exception(?: OR Apache-2.0 OR MIT)?"$',
+                                    manifest, re.MULTILINE):
+                notices = [parent / "LICENSE"]
         if not notices:
             raise ValueError("no license or notice file found for " + name + " " + version)
         target.mkdir(parents=True)
@@ -108,7 +117,22 @@ def export(messages, output, version, release, source_commit):
         shutil.copyfile(original, executable)
         executable.chmod(0o755)
         metadata = binary_distribution.native_server_platform(prefix, layout)
+        # The standard build placed an independently built language package
+        # beside the server. Reuse those exact bytes in the archive.
+        guest = original.parent / "plugins/plpgsql"
+        for filename in binary_distribution.LANGUAGE_FILES:
+            source = guest / filename
+            destination = prefix / "bin/plugins/plpgsql" / filename
+            destination.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(source, destination)
+        for line in (original.parent / "plpgsql.cargo.jsonl").read_bytes().splitlines():
+            record = json.loads(line)
+            if record["reason"] == "compiler-artifact":
+                package = REGISTRY_PACKAGE.fullmatch(record["package_id"])
+                if package:
+                    packages[package.groups()] = Path(record["manifest_path"]).parent
         stage_notices(prefix, packages)
+        shutil.copyfile(ROOT / "extensions/Cargo.lock", prefix / "extensions.Cargo.lock")
         debug = work / "debug"
         records = debug_symbols.separate(prefix, debug, layout, original, primary)
         built_at = datetime.now(timezone.utc).replace(microsecond=0)

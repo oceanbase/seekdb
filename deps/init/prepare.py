@@ -407,7 +407,7 @@ def main(arguments):
         rust_target = "aarch64-linux-android"
     elif options.ios:
         rust_target = "aarch64-apple-ios-sim" if options.simulator else "aarch64-apple-ios"
-    prepare_rust(rust_target)
+    prepare_rust(rust_target or "wasm32-wasip2")
     cache = os.environ.get("DEP_CACHE_DIR")
     cache_directory = Path(cache).expanduser().resolve() if cache else None
     if profile is not None:

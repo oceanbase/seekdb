@@ -44,12 +44,17 @@ def build_target(target):
     return subprocess.check_output([rustc, "--print", "host-tuple"], cwd=ROOT, text=True).strip()
 
 
-def build_metadata(arguments):
+def build_options(arguments):
     parser = argparse.ArgumentParser(add_help=False, allow_abbrev=False)
     parser.add_argument("-r", "--release", dest="profile", action="store_const", const="release")
     parser.add_argument("--profile")
-    parser.add_argument("--target")
-    options, _ = parser.parse_known_args(arguments)
+    parser.add_argument("--target", default=os.environ.get("CARGO_BUILD_TARGET"))
+    parser.add_argument("--target-dir", default=os.environ.get("CARGO_TARGET_DIR", "target"))
+    return parser.parse_known_args(arguments)[0]
+
+
+def build_metadata(arguments):
+    options = build_options(arguments)
 
     version = os.environ.get("PACKAGE_VERSION")
     if version and not re.fullmatch(r"[0-9a-zA-Z.+~_]+", version):
@@ -166,7 +171,7 @@ def main(arguments):
     parser = argparse.ArgumentParser(
         description=__doc__,
         usage="%(prog)s {init,check-arch,build} [options]",
-        epilog="Use build --release for daily builds or build --profile dist for packaging.",
+        epilog="Use build --minimal for the server alone, build --release for daily builds or build --profile dist for packaging.",
     )
     parser.add_argument("command", choices=["init", "check-arch", "build"],
                         help="initialize the toolchain, verify crate boundaries, or build seekdb")
@@ -195,7 +200,24 @@ def main(arguments):
         return run_arch_check(offline=parser.parse_args(arguments[1:]).offline).returncode
 
     options = arguments[2:] if arguments[1:2] == ["seekdb"] else arguments[1:]
-    return build_server(options)
+    minimal = "--minimal" in options
+    if minimal:
+        options.remove("--minimal")
+        # A previous standard build may already have staged a plugin here.
+        if not any(arg == "--target-dir" or arg.startswith("--target-dir=") for arg in options):
+            options.extend(["--target-dir", str(Path(build_options(options).target_dir) / "minimal")])
+    status = build_server(options)
+    if not status and not minimal:
+        from extensions.build_plpgsql import install
+        args = build_options(options)
+        directory = ROOT / args.target_dir
+        if args.target:
+            directory /= args.target
+        output = directory / ("debug" if args.profile in (None, "dev") else args.profile)
+        records = install(output / "plugins", offline="--offline" in options or "--frozen" in options)
+        if args.profile == "dist":
+            (output / "plpgsql.cargo.jsonl").write_bytes(records)
+    return status
 
 
 if __name__ == "__main__":
