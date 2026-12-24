@@ -435,7 +435,7 @@ fn domain_bytes(value: &Expr) -> serde_json::Result<Vec<u8>> {
 /// the stored expression against the installed catalog like any other CHECK.
 pub fn builtin_int4_check(comparison: Comparison, bound: i32) -> Option<Vec<u8>> {
     let op = ::sql_types::postgres::builtins::OPERATORS.iter().find(|op| {
-        op.procedure.comparison == Some(comparison) && op.procedure.args == [Oid::INT4, Oid::INT4]
+        op.procedure.comparison == Some(comparison) && op.procedure.args() == [Oid::INT4, Oid::INT4]
     })?;
     let function = ProcedureRef::try_from((op.procedure.oid, Some(op.oid), false, false)).ok()?;
     let value = Var {

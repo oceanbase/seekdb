@@ -90,7 +90,7 @@ impl<'sql> GroupingInput<'sql> {
         &self,
         scope: &Namespace<'_, 'sql>,
         context: BindingContext<'_>,
-        parameters: &impl crate::BindingCatalog,
+        parameters: &dyn crate::BindingCatalog,
         query: parser::query::Query<'sql>,
     ) -> error::Result<Option<Grouping>> {
         let mut keys = Vec::with_capacity(self.keys.len());
@@ -336,7 +336,7 @@ pub(crate) fn bind_column_reference(
     scope: &Namespace<'_, '_>,
     context: BindingContext<'_>,
     location: ColumnScope,
-    catalog: &impl crate::BindingCatalog,
+    catalog: &dyn crate::BindingCatalog,
 ) -> error::Result<Option<Expr>> {
     let [qualifier @ .., name] = path else {
         unreachable!("nonempty column path")
@@ -426,7 +426,7 @@ fn matched_column(
     path: &[Node],
     scope: &Namespace<'_, '_>,
     context: BindingContext<'_>,
-    catalog: &impl crate::BindingCatalog,
+    catalog: &dyn crate::BindingCatalog,
 ) -> Option<ColumnRef> {
     let Expr::Column(value) = scope.target(expression) else {
         return None;

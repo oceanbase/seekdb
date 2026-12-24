@@ -370,6 +370,30 @@ enum State {
     Text(Vec<u8>),
 }
 
+// Group and window state only depend on scalar evaluation and memory.
+// The calling operator handles the reader and its cancellation callback.
+enum GroupError {
+    Scalar(Error),
+    Memory(MemoryLimit),
+}
+
+impl From<Error> for GroupError {
+    fn from(error: Error) -> Self { Self::Scalar(error) }
+}
+
+impl From<MemoryLimit> for GroupError {
+    fn from(limit: MemoryLimit) -> Self { Self::Memory(limit) }
+}
+
+impl GroupError {
+    fn into_operator<E: From<Error> + From<MemoryLimit>>(self) -> E {
+        match self {
+            Self::Scalar(error) => error.into(),
+            Self::Memory(limit) => limit.into(),
+        }
+    }
+}
+
 struct Group {
     key: Vec<ScalarValue>,
     states: Vec<State>,
@@ -400,10 +424,11 @@ impl Group {
         eval: scalar::EvalContext<'_>,
         memory: &mut crate::memory::Reservation,
     ) -> Result<(), E> {
-        self.advance_except(row,expressions,layout,eval,memory,&[])
+        self.advance_except(row, expressions, layout, eval, memory, &[])
+            .map_err(GroupError::into_operator)
     }
 
-    fn advance_except<E: From<Error> + From<MemoryLimit>>(
+    fn advance_except(
         &mut self,
         row: &[ScalarValue],
         expressions: &[AggregateExpr],
@@ -411,7 +436,7 @@ impl Group {
         eval: scalar::EvalContext<'_>,
         memory: &mut crate::memory::Reservation,
         retained: &[bool],
-    ) -> Result<(), E> {
+    ) -> Result<(), GroupError> {
         for (index,(expr, state)) in expressions.iter().zip(&mut self.states).enumerate() {
             if retained.get(index) == Some(&true) {continue;}
             let value = match expr {
@@ -426,7 +451,7 @@ impl Group {
                     if !call.kind.hypothetical() && tuple[0].is_null() { continue; }
                     if matches!(state, State::Empty) { *state = State::Ordered(transition::Ordered::default()); }
                     let State::Ordered(buffer) = state else { return Err(Error::InvalidProgram.into()) };
-                    buffer.store::<E>(tuple, memory)?;
+                    buffer.store(tuple, memory)?;
                     continue;
                 }
                 AggregateExpr::Ordered {start, filter, layout, ..} => {
@@ -440,7 +465,7 @@ impl Group {
                     }
                     let State::Ordered(buffer) = state else {return Err(Error::InvalidProgram.into())};
                     let tuple = row.get(start.0..start.0 + layout.len()).ok_or(Error::InvalidRow)?;
-                    buffer.store::<E>(tuple, memory)?;
+                    buffer.store(tuple, memory)?;
                     continue;
                 }
                 AggregateExpr::User { program, slot, filter, order, presorted, distinct } => {
@@ -449,7 +474,7 @@ impl Group {
                             *state = State::Ordered(transition::Ordered::default());
                         }
                         let State::Ordered(buffer) = state else {return Err(Error::InvalidProgram.into())};
-                        buffer.push::<E>(program, row, *slot, *filter, order, memory)?;
+                        buffer.push(program, row, *slot, *filter, order, memory)?;
                         continue;
                     }
                     let mut acc = match std::mem::take(state) {
@@ -534,18 +559,18 @@ impl Group {
                         *last = Some(value.clone());
                     }
                     if let State::Json { data, .. } = state {
-                        data.push::<E>(expr, row, layout, eval, memory)?;
+                        data.push(expr, row, layout, eval, memory)?;
                         continue;
                     }
                     let State::Array { array, .. } = state else { return Err(Error::InvalidProgram.into()) };
                     let AggregateExpr::ArrayAgg { element, order, .. } = expr else { return Err(Error::InvalidProgram.into()) };
                     let item = (!value.is_null()).then(|| scalar::postgres_text(value,*element)).transpose()?;
-                    array.push::<E>(item, row, order, memory)?;
+                    array.push(item, row, order, memory)?;
                     continue;
                 }
                 AggregateExpr::PartialString { .. } | AggregateExpr::PartialArray { .. }
                 | AggregateExpr::CombineString(_) | AggregateExpr::CombineArray { .. } => {
-                    partial::advance::<E>(expr, state, row, memory)?;
+                    partial::advance(expr, state, row, memory)?;
                     continue;
                 }
                 AggregateExpr::StringAgg{slot,delimiter}=>{

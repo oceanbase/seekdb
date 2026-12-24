@@ -770,7 +770,7 @@ pub(super) fn preserve_constant<T, I>(
             _ => return None,
         }
         let mut seen = [false; 2];
-        let kind = test.kind().clone().try_map_children(|child| {
+        let kind = test.try_map_children(|child| {
             let i = child.input_slot().ok_or(())?.0;
             if i > width || !child.result_type().is_signed_integer() { return Err(()); }
             seen[usize::from(i == width)] = true;

@@ -35,40 +35,42 @@ pub(super) fn expand_sets<T, I>(
         expr: Arc<PhysicalExpr>,
         lower: &mut Vec<Arc<PhysicalExpr>>,
     ) -> Result<Arc<PhysicalExpr>, Error> {
-        let ty = expr.result_type().clone();
         if let Some(input) = expr.input_slot() {
             if let Some(slot) = lower.iter().position(|v| v.input_slot() == Some(input)) {
-                return Ok(PhysicalExpr::input(InputSlot(slot), ty));
+                return Ok(PhysicalExpr::input(InputSlot(slot), expr.result_type().clone()));
             }
         } else if !expr.returns_set() || expr.has_set_argument() {
-            let kind = expr.kind().clone().try_map_children(|child| extract(child, lower))?;
+            let (kind, ty) = expr.into_parts();
+            let kind = kind.try_map_children(|child| extract(child, lower))?;
             return PhysicalExpr::try_new(kind, ty);
         }
         let slot = lower.len();
+        let ty = expr.result_type().clone();
         lower.push(expr);
         Ok(PhysicalExpr::input(InputSlot(slot), ty))
     }
     // The expansion level emits set calls in evaluation order followed
     // by carried inputs. The upper scalar projection retains SQL order.
     fn rebind(expr: Arc<PhysicalExpr>, positions: &[usize]) -> Result<Arc<PhysicalExpr>, Error> {
-        let ty = expr.result_type().clone();
         if let Some(slot) = expr.input_slot() {
-            return Ok(PhysicalExpr::input(InputSlot(positions[slot.0]), ty));
+            return Ok(PhysicalExpr::input(InputSlot(positions[slot.0]), expr.result_type().clone()));
         }
-        let kind = expr.kind().clone().try_map_children(|child| rebind(child, positions))?;
+        let (kind, ty) = expr.into_parts();
+        let kind = kind.try_map_children(|child| rebind(child, positions))?;
         PhysicalExpr::try_new(kind, ty)
     }
     while targets.iter().any(|e| e.has_set_argument()) {
         let mut lower = Vec::new();
         targets = targets.into_iter().map(|e| extract(e, &mut lower)).collect::<Result<_, _>>()?;
-        if !lower.is_sorted_by_key(|e| !e.returns_set()) {
+        if let Some(order) = query::permutation::grouped_order::<2>(lower.len(), |i| {
+            usize::from(!lower[i].returns_set())
+        }) {
+            // Rebinding uses the inverse mapping, from original slot to output.
             let mut positions = vec![0; lower.len()];
-            let mut items = lower.into_iter().enumerate().collect::<Vec<_>>();
-            items.sort_by_key(|(_, e)| !e.returns_set());
-            lower = items.into_iter().enumerate().map(|(new, (old, expr))| {
+            for (new, &old) in order.iter().enumerate() {
                 positions[old] = new;
-                expr
-            }).collect();
+            }
+            query::permutation::apply(order, |a, b| lower.swap(a, b));
             targets = targets.into_iter().map(|e| rebind(e, &positions)).collect::<Result<_, _>>()?;
         }
         root = PhysicalNode::ProjectSet { input: Box::new(root), targets: lower };
@@ -87,8 +89,8 @@ pub(super) fn rebase(
     slots: &mut Vec<Arc<PhysicalExpr>>,
     columns: &mut Vec<ColumnDesc>,
 ) -> Result<Arc<PhysicalExpr>, Error> {
-    let result = expression.result_type().clone();
     if let Some(input) = expression.input_slot() {
+        let result = expression.result_type().clone();
         let slot = slots.iter().position(|slot| slot.input_slot() == Some(input)).unwrap_or_else(|| {
             slots.push(expression);
             columns.push(ColumnDesc::new(result.clone(), true));
@@ -96,7 +98,8 @@ pub(super) fn rebase(
         });
         return Ok(PhysicalExpr::input(InputSlot(slot), result));
     }
-    let kind = expression.kind().clone().try_map_children(|child| rebase(child, slots, columns))?;
+    let (kind, result) = expression.into_parts();
+    let kind = kind.try_map_children(|child| rebase(child, slots, columns))?;
     PhysicalExpr::try_new(kind, result)
 }
 
@@ -178,12 +181,12 @@ struct Sharing {
 impl Sharing {
     fn intern(&mut self, expression: Arc<PhysicalExpr>) -> Result<(Arc<PhysicalExpr>, bool), Error> {
         let mut eligible = true;
-        let kind = expression.kind().clone().try_map_children(|child| {
+        let (kind, result_type) = expression.into_parts();
+        let kind = kind.try_map_children(|child| {
             let (child, shared) = self.intern(child)?;
             eligible &= shared;
             Ok::<_, Error>(child)
         })?;
-        let result_type = expression.result_type().clone();
         let Some(key) = eligible.then(|| Key::for_node(&kind, &result_type)).flatten() else {
             return Ok((PhysicalExpr::try_new(kind, result_type)?, false));
         };
@@ -209,7 +212,7 @@ impl Sharing {
         if let Some(existing) = emitted.get(&key) {
             return Ok(existing.clone());
         }
-        let kind = expression.kind().clone().try_map_children(|child| self.materialize(&child, emitted))?;
+        let kind = expression.try_map_children(|child| self.materialize(&child, emitted))?;
         let expression = PhysicalExpr::with_projection_slot(
             kind,
             expression.result_type().clone(),

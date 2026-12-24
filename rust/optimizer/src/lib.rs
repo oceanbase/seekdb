@@ -88,7 +88,7 @@ fn optimize_block(mut query: Query<'_>, lateral: bool) -> Result<LogicalPlan<'_>
             projected_membership(&mut item.expression);
         }
     }
-    let mut row_tests = std::collections::BTreeMap::new();
+    let mut row_tests = RowTests::new(query.subqueries.len());
     if !query.subqueries.is_empty() {
         for item in &mut query.projection {
             projected_row_test(&mut item.expression, &mut row_tests);
@@ -117,12 +117,10 @@ fn optimize_block(mut query: Query<'_>, lateral: bool) -> Result<LogicalPlan<'_>
                     if (parameterized || child.options.values_list || grouped && matches!(left, Expr::Row(_)))
                         && !independent_probe(child, 0)
                     {
-                        let mut expr = Expr::Predicate(Box::new(predicate.clone()));
                         // Keep the complete child plan under the parent bindings.
                         // A parameterized row comparison runs for each candidate,
                         // so volatile fields must stay in the row test.
-                        row_test(&mut expr, &mut row_tests, parameterized);
-                        if matches!(expr, Expr::Subquery { .. }) {
+                        if let Some(expr) = take_row_test(predicate, &mut row_tests, parameterized) {
                             *predicate = Predicate::Truth(expr);
                             continue;
                         }
@@ -778,69 +776,98 @@ fn independent_probe(query: &Query<'_>, depth: usize) -> bool {
         && query.subqueries.iter().all(|child| independent_probe(child, depth + 1))
 }
 
-// Keep a three-valued probe for quantified projections that cannot
-// use the array path, including composite and cross-type comparisons.
-fn projected_row_test(
-    expr: &mut Expr,
-    tests: &mut std::collections::BTreeMap<usize, (Expr, query::ComparisonOperator, bool)>,
-) {
-    row_test(expr, tests, false);
+// Use the same dense numbering as probe_kinds. Allocate the slots only
+// when a quantified comparison needs its own row test.
+struct RowTests {
+    count: usize,
+    slots: Vec<Option<Box<RowTest>>>,
 }
 
-fn row_test(
-    expr: &mut Expr,
-    tests: &mut std::collections::BTreeMap<usize, (Expr, query::ComparisonOperator, bool)>,
-    parameterized: bool,
-) {
-    fn has_probe(e: &Expr) -> bool {
-        matches!(e, Expr::Subquery { .. }) || e.any_child(has_probe)
+impl RowTests {
+    fn new(count: usize) -> Self {
+        Self { count, slots: Vec::new() }
     }
-    if let Expr::Predicate(p) = expr {
-        if let Predicate::Compare {
-            left,
+
+    fn is_empty(&self) -> bool {
+        self.slots.is_empty()
+    }
+
+    fn record(
+        &mut self, index: usize, left: &mut Expr, operator: query::ComparisonOperator, any: bool,
+    ) -> Option<()> {
+        if index >= self.count {
+            return None;
+        }
+        if self.slots.is_empty() {
+            self.slots.resize_with(self.count, || None);
+        }
+        self.slots[index] = Some(Box::new(RowTest {
+            left: std::mem::replace(left, Expr::Null),
             operator,
-            right: Expr::Quantified { query, any },
-            ..
-        } = p.as_ref()
-        {
-            if let Expr::Subquery { index, width, .. } = query.as_ref() {
-                if *width == left.value_width()
-                    && (matches!(
-                        operator.operation(),
-                        Some(query::Comparison::Eq | query::Comparison::Ne)
-                    ) || matches!(operator, query::ComparisonOperator::NamedComparison { .. }))
-                    && (left.is_immutable()
-                        || parameterized
-                            && !left.contains_window()
-                            && !left.contains_set_returning_call()
-                            && !has_probe(left))
-                    && !left.contains_aggregate()
-                {
-                    tests.insert(*index, (left.clone(), *operator, *any));
-                    *expr = Expr::Subquery {
-                        index: *index,
-                        width: 1,
-                        kind: SubqueryKind::Scalar,
-                        return_type: Some(sql_types::Oid::BOOL.sql_type()),
-                        nullable: true,
-                        display_width: expr.width(),
-                    };
-                    return;
-                }
-            }
+            any,
+        }));
+        Some(())
+    }
+}
+
+struct RowTest {
+    left: Expr,
+    operator: query::ComparisonOperator,
+    any: bool,
+}
+
+fn projected_row_test(expr: &mut Expr, tests: &mut RowTests) {
+    if let Expr::Predicate(predicate) = expr {
+        if let Some(probe) = take_row_test(predicate, tests, false) {
+            *expr = probe;
+            return;
         }
     }
     expr.for_each_child_mut(|child| projected_row_test(child, tests));
 }
 
+// Keep a three-valued probe for quantified comparisons that cannot use the
+// array path. Move the operand only once the whole predicate can be replaced.
+fn take_row_test(
+    predicate: &mut Predicate, tests: &mut RowTests, parameterized: bool,
+) -> Option<Expr> {
+    fn has_probe(e: &Expr) -> bool {
+        matches!(e, Expr::Subquery { .. }) || e.any_child(has_probe)
+    }
+    let Predicate::Compare { left, operator, right: Expr::Quantified { query, any }, .. } = predicate else {
+        return None;
+    };
+    let Expr::Subquery { index, width, .. } = query.as_ref() else { return None };
+    if *width != left.value_width()
+        || !(matches!(operator.operation(), Some(query::Comparison::Eq | query::Comparison::Ne))
+            || matches!(operator, query::ComparisonOperator::NamedComparison { .. }))
+        || !(left.is_immutable()
+            || parameterized && !left.contains_window() && !left.contains_set_returning_call() && !has_probe(left))
+        || left.contains_aggregate()
+    {
+        return None;
+    }
+    tests.record(*index, left, *operator, *any)?;
+    Some(Expr::Subquery {
+        index: *index,
+        width: 1,
+        kind: SubqueryKind::Scalar,
+        return_type: Some(sql_types::Oid::BOOL.sql_type()),
+        nullable: true,
+        display_width: Expr::BOOLEAN_WIDTH,
+    })
+}
+
 fn plan_probes<'sql>(
     query: &mut Query<'sql>,
     kinds: Vec<Option<SubqueryKind>>,
-    mut row_tests:std::collections::BTreeMap<usize,(Expr,query::ComparisonOperator,bool)>,
+    row_tests: RowTests,
 ) -> Result<Vec<ScalarProbe<'sql>>, Unsupported> {
-    std::mem::take(&mut query.subqueries).into_iter().zip(kinds).enumerate().map(|(index,(mut child, kind))| {
+    let mut tests = row_tests.slots.into_iter();
+    std::mem::take(&mut query.subqueries).into_iter().zip(kinds).map(|(mut child, kind)| {
         let kind = kind.ok_or(Unsupported)?;
-        if let Some((left,operator,any))=row_tests.remove(&index) {
+        if let Some(test) = tests.next().flatten() {
+            let RowTest { left, operator, any } = *test;
             let fields=child.projection.iter().enumerate().map(|(i,c)| {
                 let ty=c.sql_type.clone().or_else(||c.expression.sql_type()).ok_or(Unsupported)?;
                 Ok(Expr::Column(query::ColumnRef::Column(query::Var {
@@ -902,7 +929,8 @@ fn plan_probes<'sql>(
         // The source expands merged USING keys in all consumers. Keep
         // targets, sort keys and nested subqueries attached until then.
         let mut input = source(&mut child)?;
-        let children = plan_probes(&mut child, nested, Default::default())?;
+        let tests = RowTests::new(nested.len());
+        let children = plan_probes(&mut child, nested, tests)?;
         let order = std::mem::take(&mut child.order);
         child.limit = None;
         let limit = limit?.unwrap_or_default();

@@ -223,6 +223,7 @@ impl<'a> Application<'a> {
         let shared = ScalarProbe::shared_slots(plan.probes);
         let mut names = Vec::with_capacity(plan.probes.len());
         let mut attachments = Vec::new();
+        let mut startup = Vec::new();
         for (i, probe) in plan.probes.iter().enumerate() {
             if let Some(index) = shared
                 .as_ref()
@@ -234,12 +235,16 @@ impl<'a> Application<'a> {
             }
             let name = Name::allocate(probe, number);
             names.push(name);
-            attachments.push((name, probe));
+            if name.startup() {
+                startup.push((name, probe));
+            } else {
+                attachments.push((name, probe));
+            }
         }
         // BindOuter uses the driver row in lazy probes and the ancestor
         // row in startup probes. Keep each group in physical slot order.
-        attachments.sort_by_key(|(name, _)| name.startup());
-        let local = attachments.partition_point(|(name, _)| !name.startup());
+        let local = attachments.len();
+        attachments.extend(startup);
         let outer = plan.outer;
         todo.push(Task::Apply(Self {
             owner,
@@ -616,9 +621,19 @@ pub(super) fn attach(step: &mut Step, children: Vec<Edge>) {
         return;
     }
     step.children.extend(children);
-    step.children.sort_by_key(|edge| match edge.role {
+    // InitPlans precede ordinary inputs, and SubPlans follow them. Preserve
+    // the order within each group, including edges attached by earlier calls.
+    let rank = |edge: &Edge| match edge.role {
         Role::Attached(name) if name.init => 0,
         Role::Attached(_) => 2,
         _ => 1,
-    });
+    };
+    if step.children.is_sorted_by_key(rank) {
+        return;
+    }
+    let mut ordered = Vec::with_capacity(step.children.len());
+    ordered.extend(step.children.extract_if(.., |edge| rank(edge) == 0));
+    ordered.extend(step.children.extract_if(.., |edge| rank(edge) == 1));
+    ordered.append(&mut step.children);
+    step.children = ordered;
 }

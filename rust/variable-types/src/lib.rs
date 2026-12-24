@@ -111,7 +111,7 @@ pub trait Configuration: Send + Sync {
 
 impl Snapshot {
     pub fn initial(file: FileValues, overrides: FileValues) -> Self {
-        let mut effective = Settings::from_values(file.clone());
+        let mut effective = Settings::from_values(&file);
         for (&key, value) in &overrides {
             effective.set(key, value.clone());
         }
@@ -133,7 +133,7 @@ impl Snapshot {
     }
 
     pub fn updated(&self, file: FileValues) -> Self {
-        let mut effective = Settings::from_values(file.clone());
+        let mut effective = Settings::from_values(&file);
         // Restart-only values and command-line overrides stay fixed until restart.
         for key in Key::all().filter(|key| key.restart() || self.overrides.contains_key(key)) {
             effective.set(key, self.effective.get(key).clone());

@@ -38,7 +38,7 @@ impl Proc {
         // information only to a builtin still bearing its original name.
         if self.pronamespace == PG_CATALOG
             && sql_types::postgres::builtins::procedure::signature(self.oid)
-                .is_some_and(|entry| entry.name == self.proname)
+                .is_some_and(|entry| entry.name() == self.proname)
         {
             return sql_types::postgres::routines::procedure_label(self.oid).into_owned();
         }
@@ -483,11 +483,7 @@ impl Resolver<'_, '_> {
         name: &str,
         args: &[Option<Oid>],
     ) -> Result<Vec<Candidate>> {
-        let known = args
-            .iter()
-            .copied()
-            .collect::<Option<Vec<_>>>()
-            .map(|v| argument_vector(&v));
+        let known = known_argument_vector(args);
         self.matching_procedures(schema, name, Some(args.len()), known.as_deref())?
             .into_iter()
             .filter(|p| p.prokind != ProcedureKind::Procedure)
@@ -619,14 +615,38 @@ impl Resolver<'_, '_> {
             })
                 && path.contains(&p.pronamespace)
         });
-        rows.sort_by_key(|p| path.iter().position(|ns| *ns == p.pronamespace));
+        if rows.first().is_none_or(|first| rows.iter().all(|p| p.pronamespace == first.pronamespace)) {
+            return Ok(rows);
+        }
+
+        // Extract in search order. A repeated namespace cannot contribute
+        // its rows twice. Overloads in the same namespace remain ambiguous.
+        let mut visible = Vec::with_capacity(rows.len());
         let mut seen = std::collections::BTreeMap::new();
-        rows.retain(|p| {
-            let signature = p.proargtypes.split_ascii_whitespace()
-                .take(arity.unwrap_or(usize::MAX)).collect::<Vec<_>>().join(" ");
-            *seen.entry(signature).or_insert(p.pronamespace) == p.pronamespace
-        });
-        Ok(rows)
+        let mut signature = String::new();
+        for ns in path {
+            for row in rows.extract_if(.., |row| row.pronamespace == ns) {
+                signature.clear();
+                for arg in row.proargtypes.split_ascii_whitespace().take(arity.unwrap_or(usize::MAX)) {
+                    if !signature.is_empty() {
+                        signature.push(' ');
+                    }
+                    signature.push_str(arg);
+                }
+                if let Some(&owner) = seen.get(&signature) {
+                    if owner != ns {
+                        continue;
+                    }
+                } else {
+                    seen.insert(std::mem::take(&mut signature), ns);
+                }
+                visible.push(row);
+            }
+            if rows.is_empty() {
+                break;
+            }
+        }
+        Ok(visible)
     }
 
     pub fn class_dependents(self, oid: Oid) -> Result<Vec<String>> {

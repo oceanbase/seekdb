@@ -54,8 +54,6 @@ pub(in super::super) fn replace(
         };
     }
     let kind = e
-        .kind()
-        .clone()
         .try_map_children(|c| replace(&c, col, value, probe, physical).ok_or(()))
         .ok()?;
     PhysicalExpr::try_new(kind, ty).ok()

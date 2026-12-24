@@ -340,10 +340,7 @@ pub(in super::super) fn apply<T, I>(root: &mut Node<T, I>, path: Path) -> Option
         unreachable!()
     };
     slot.0 -= d.len();
-    **input = Node::Filter {
-        input: Box::new(std::mem::replace(input.as_mut(), Node::OneRow)),
-        predicates: vec![test],
-    };
+    crate::query::wrap_filter(input.as_mut(), vec![test]);
     condition.output = JoinOutput::Matches;
     condition.reuse = InnerReuse::Scan;
     product.output = RowLayout::new([product.output.columns(), lateral.output.columns()].concat());

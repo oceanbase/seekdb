@@ -1355,11 +1355,11 @@ impl Resolver<'_, '_> {
     /// Report an internally owned column as its table. A leaf column is
     /// separately reportable unless an ancestor will be removed as a whole.
     pub(crate) fn type_dependents(self, oid: Oid) -> Result<Vec<String>> {
-        Ok(self.type_dependents_except(oid, |_| false)?.into_iter().map(|d| d.object).collect())
+        Ok(self.type_dependents_except(oid, &|_| false)?.into_iter().map(|d| d.object).collect())
     }
 
     pub(crate) fn type_dependents_except(
-        self, oid: Oid, explicit: impl Fn(ObjectAddress) -> bool,
+        self, oid: Oid, explicit: &dyn Fn(ObjectAddress) -> bool,
     ) -> Result<Vec<crate::Dependent>> {
         use std::collections::BTreeSet;
         let r = self.reader;

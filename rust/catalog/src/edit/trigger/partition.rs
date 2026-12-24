@@ -141,7 +141,7 @@ impl CatalogEdit<'_> {
         class: &Class,
         root: &Trigger,
         mode: ObjectLockMode,
-        mut visit: impl FnMut(&Class, &Trigger) -> Result<(), Error>,
+        visit: &dyn Fn(&Class, &Trigger) -> Result<(), Error>,
     ) -> Result<(), Error> {
         visit(class, root)?;
         if class.relkind != "p" || root.tgfoid == Trigger::UNIQUE_RECHECK {
@@ -194,7 +194,7 @@ impl CatalogEdit<'_> {
                     child,
                     &trigger,
                     ObjectLockMode::AccessExclusive,
-                    |_, inherited| self.remove_clone(inherited),
+                    &|_, inherited| self.remove_clone(inherited),
                 )?;
             }
         }

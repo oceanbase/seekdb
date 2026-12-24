@@ -54,8 +54,6 @@ fn push<T, I>(children: &mut [Node<T, I>], test: &Arc<PhysicalExpr>, width: usiz
             _ => return None,
         };
         let kind = test
-            .kind()
-            .clone()
             .try_map_children(|arg| {
                 Ok::<_, ()>(if arg.input_slot() == Some(InputSlot(width)) {
                     expr.clone()

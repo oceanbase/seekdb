@@ -129,12 +129,12 @@ pub fn key_comparison(operator: ComparisonOperator) -> Option<Comparison> {
             use sql_types::postgres::builtins::{operator, OperatorName};
             let original = operator(procedure.operator?)?;
             let OperatorName::Comparison(operation) = original.name else { return None };
-            if matches!(original.procedure.args, [a, b] if needs_calendar_conversion(*a, *b)) {
+            if matches!(original.procedure.args(), [a, b] if needs_calendar_conversion(*a, *b)) {
                 return None;
             }
             // Enum equality keys use stable member identities, which need
             // not follow the declared order after ALTER TYPE ADD VALUE.
-            if original.procedure.args.contains(&sql_types::Oid::ANYENUM) && operation != Comparison::Eq {
+            if original.procedure.args().contains(&sql_types::Oid::ANYENUM) && operation != Comparison::Eq {
                 return None;
             }
             (original.procedure.oid == procedure.oid).then_some(operation)

@@ -201,7 +201,7 @@ impl Request {
         keys.first()?;
         for tests in &mut local {
             // Evaluate simple restrictions before searching a list.
-            tests.sort_by_key(|p| match p {
+            query::permutation::group_by::<3, _>(tests, |p| match p {
                 Predicate::Logical { .. } => 2,
                 Predicate::Membership { .. } => 1,
                 _ => 0,

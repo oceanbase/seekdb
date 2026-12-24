@@ -21,6 +21,24 @@ fn ensure(valid: bool) -> Result<()> {
     valid.then_some(()).ok_or(Error::InvalidCatalog)
 }
 
+// Consume each expected edge once. A missing edge fails here and unexpected
+// edges remain for the final completeness check.
+fn consume_edges(edges: &mut BTreeSet<DependencyEdge>, expected: Vec<DependencyEdge>) -> Result<()> {
+    for edge in expected {
+        ensure(edges.remove(&edge))?;
+    }
+    Ok(())
+}
+
+fn consume_references(
+    edges: &mut BTreeSet<DependencyEdge>,
+    dependent: ObjectAddress,
+    references: &query::codec::References,
+    auto_owner: Option<Oid>,
+) -> Result<()> {
+    consume_edges(edges, DependencyEdge::references(dependent, references, auto_owner)?)
+}
+
 impl Reader<'_> {
     pub(super) fn verify_ownership(self) -> Result<()> {
         let mut owners = self.all::<SharedDependency>()?;
@@ -556,9 +574,7 @@ impl Reader<'_> {
                 if let Some(data) = partition.partexprs {
                     let (_, mut refs) = crate::expression::load_expressions(&self.resolver(), c.oid, &data)?;
                     refs.relations.remove(&c.oid);
-                    for dependency in DependencyEdge::references(relation, &refs, None)? {
-                        ensure(edges.remove(&dependency))?;
-                    }
+                    consume_references(&mut edges, relation, &refs, None)?;
                 }
                 // Routing uses compact live slots. Dependencies use stable
                 // attnums, including gaps left by dropped attributes.
@@ -663,19 +679,19 @@ impl Reader<'_> {
             if rule.ev_action.starts_with("STMT ") {
                 ensure(owner.relkind == "r" && owner.relhasrules != 0)?;
                 let (_, deps) = crate::rule::StoredStatementRule::load(self, rule)?;
-                for dep in deps { ensure(edges.remove(&dep))?; }
+                consume_edges(&mut edges, deps)?;
                 continue;
             }
             if rule.ev_action.starts_with("VIEW ") {
                 let (action, deps) = crate::rule::StoredViewRule::load(self, rule)?;
                 ensure(owner.relkind == (if action.target == owner.oid { "r" } else { "v" }) && owner.relhasrules != 0)?;
-                for dep in deps { ensure(edges.remove(&dep))?; }
+                consume_edges(&mut edges, deps)?;
                 continue;
             }
             if rule.ev_action.starts_with("ROW ") {
                 ensure(owner.relkind == "r" && owner.relhasrules != 0)?;
                 let (_, deps) = crate::rule::StoredRowRule::load(self, rule)?;
-                for dep in deps { ensure(edges.remove(&dep))?; }
+                consume_edges(&mut edges, deps)?;
                 continue;
             }
             let action = crate::rule::InsertAction::decode(rule)?;
@@ -692,9 +708,7 @@ impl Reader<'_> {
                     refs = dependencies;
                 }
             }
-            for dep in action.dependencies(rule, &refs)? {
-                ensure(edges.remove(&dep))?;
-            }
+            consume_edges(&mut edges, action.dependencies(rule, &refs)?)?;
         }
         ensure(views + inserts.len() == rules.len())?;
         for entry in self.all::<PublicationRelation>()? {
@@ -836,9 +850,7 @@ impl Reader<'_> {
                 } else {
                     self.resolver().function_definition(p)?.1
                 };
-                for dependency in DependencyEdge::references(address, &refs, None)? {
-                    ensure(edges.remove(&dependency))?;
-                }
+                consume_references(&mut edges, address, &refs, None)?;
             }
         }
         let mut creation = BTreeMap::<Oid, BTreeSet<i64>>::new();
@@ -978,9 +990,7 @@ impl Reader<'_> {
                 if base.oid >= first {
                     refs.row_types.insert(base.oid);
                 }
-                for dep in DependencyEdge::references(Address::row_type(ty.oid), &refs, None)? {
-                    ensure(edges.remove(&dep))?;
-                }
+                consume_references(&mut edges, Address::row_type(ty.oid), &refs, None)?;
                 ensure(edges.remove(&edge(
                     Address::row_type(ty.oid),
                     Address::namespace(ty.typnamespace),
@@ -1005,18 +1015,14 @@ impl Reader<'_> {
                 }
                 let mut refs = refs;
                 let local = refs.relations.remove(&d.adrelid).ok_or(Error::InvalidCatalog)?;
-                for dependency in DependencyEdge::references(Address::default_expr(d.oid), &refs, None)? {
-                    ensure(edges.remove(&dependency))?;
-                }
+                consume_references(&mut edges, Address::default_expr(d.oid), &refs, None)?;
                 for num in local {
                     ensure(edges.remove(&edge(Address::default_expr(d.oid), Address::column(d.adrelid, num.into())?, Normal)))?;
                 }
                 Internal
             } else {
                 let refs = d.dependencies(self.resolver())?;
-                for dependency in DependencyEdge::references(Address::default_expr(d.oid), &refs, None)? {
-                    ensure(edges.remove(&dependency))?;
-                }
+                consume_references(&mut edges, Address::default_expr(d.oid), &refs, None)?;
                 Auto
             };
             ensure(
@@ -1043,9 +1049,7 @@ impl Reader<'_> {
                     continue;
                 }
                 let (_, refs) = self.domain_check_definition(&c)?;
-                for dep in DependencyEdge::references(address, &refs, None)? {
-                    ensure(edges.remove(&dep))?;
-                }
+                consume_references(&mut edges, address, &refs, None)?;
                 continue;
             }
             if c.contype == "c" {
@@ -1095,9 +1099,7 @@ impl Reader<'_> {
                             .is_some_and(|t| matches!(t.relkind.as_str(), "r" | "p" | "f") && t.relnamespace == c.connamespace),
                 )?;
                 let (_, refs) = self.check_expression(&c)?;
-                for dependency in DependencyEdge::references(address, &refs, Some(c.conrelid))? {
-                    ensure(edges.remove(&dependency))?;
-                }
+                consume_references(&mut edges, address, &refs, Some(c.conrelid))?;
                 constraint_columns.remove(&address);
                 continue;
             }
@@ -1286,17 +1288,13 @@ impl Reader<'_> {
                 if let Some((c, _)) = owned.remove(&id) {
                     ensure((entry.indisexclusion != 0) == (c.contype == "x"))?;
                     if c.contype == "x" {
-                        for dep in DependencyEdge::references(Address::constraint(c.oid), &refs, Some(rel))? {
-                            ensure(edges.remove(&dep))?;
-                        }
+                        consume_references(&mut edges, Address::constraint(c.oid), &refs, Some(rel))?;
                     }
                     ensure(c.conname == idx.relname
                         && edges.remove(&edge(Address::relation(id), Address::constraint(c.oid), Internal)))?;
                 } else {
                     ensure(entry.indisprimary == 0 && entry.indisexclusion == 0)?;
-                    for dependency in DependencyEdge::references(Address::relation(id), &refs, Some(rel))? {
-                        ensure(edges.remove(&dependency))?;
-                    }
+                    consume_references(&mut edges, Address::relation(id), &refs, Some(rel))?;
                 }
                 continue;
             }
@@ -1367,7 +1365,7 @@ impl Reader<'_> {
             let mut keys = BTreeMap::new();
             let mut ranges = row_store::brin::Summaries::default();
             let brin = index.access == crate::IndexAccess::Brin;
-            records(table.tablet).range(&[], None, |key, row| -> Result<()> {
+            records(table.tablet).scan(&[], None, &mut |key, row| {
                 for encoded in descriptor
                     .index_target(index.oid)?
                     .backfill(descriptor.codec(), key, row)
@@ -1384,7 +1382,7 @@ impl Reader<'_> {
             if brin {
                 keys.extend(ranges.entries().map(|(key, value)| (key.to_vec(), value.to_vec())));
             }
-            records(index.tablet).range(&[], None, |key, locator| {
+            records(index.tablet).scan(&[], None, &mut |key, locator| {
                 ensure(keys.remove(key).as_deref() == Some(locator))
             })?;
             // Missing ranges are legal after invalidation or desummarization.

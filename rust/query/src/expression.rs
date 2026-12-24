@@ -27,10 +27,58 @@ pub enum SubqueryKind {
     Array,
 }
 
-#[derive(Clone, PartialEq, serde::Serialize, serde::Deserialize)]
-pub enum Expr {
+// Generate the enum and its recursive operations from the same fields. Name
+// the payload of a tuple variant here so both matches can bind it. Keep the
+// implementations out of line across callers, including Box and slice clones.
+macro_rules! expression_enum {
+    ($name:ident {
+        $(
+            $(#[$variant_attr:meta])*
+            $variant:ident $(($value:ident: $payload:ty))? $({
+                $($(#[$field_attr:meta])* $field:ident: $ty:ty),+ $(,)?
+            })?
+        ),+ $(,)?
+    }) => {
+        #[derive(serde::Serialize, serde::Deserialize)]
+        pub enum $name {
+            $(
+                $(#[$variant_attr])*
+                $variant $(($payload))? $({
+                    $($(#[$field_attr])* $field: $ty),+
+                })?,
+            )+
+        }
+
+        impl Clone for $name {
+            #[inline(never)]
+            fn clone(&self) -> Self {
+                match self {
+                    $(Self::$variant $(($value))? $({ $($field),+ })? =>
+                        Self::$variant $((Clone::clone($value)))? $({ $($field: Clone::clone($field)),+ })?,)+
+                }
+            }
+        }
+
+        impl PartialEq for $name {
+            #[inline(never)]
+            fn eq(&self, other: &Self) -> bool {
+                match self {
+                    $(Self::$variant $(($value))? $({ $($field),+ })? => {
+                        let fields = &($($value,)? $($($field,)+)?);
+                        let Self::$variant $(($value))? $({ $($field),+ })? = other else {
+                            return false;
+                        };
+                        fields == &($($value,)? $($($field,)+)?)
+                    },)+
+                }
+            }
+        }
+    };
+}
+
+expression_enum!(Expr {
     Null,
-    Literal(Box<Literal>),
+    Literal(value: Box<Literal>),
     StatementTimestamp {
         keyword: bool,
         explicit_precision: bool,
@@ -39,14 +87,14 @@ pub enum Expr {
         precision: sql_types::FractionalSecondsPrecision,
     },
     #[serde(skip)]
-    UserVariable(Vec<u8>),
-    Boolean(bool),
-    Parameter(BoundParameter),
-    Column(ColumnRef),
+    UserVariable(value: Vec<u8>),
+    Boolean(value: bool),
+    Parameter(value: BoundParameter),
+    Column(value: ColumnRef),
     #[serde(skip)]
-    InsertedValue(Var),
+    InsertedValue(value: Var),
     #[serde(skip)]
-    DefaultColumn(Box<Expr>),
+    DefaultColumn(value: Box<Expr>),
     #[serde(skip)]
     InsertSelectColumn {
         index: usize,
@@ -123,18 +171,18 @@ pub enum Expr {
         value: Box<Expr>,
         target: SqlType,
     },
-    Case(Box<CaseExpr>),
-    Aggregate(Box<Aggregate>),
-    Window(Box<Window>),
-    Predicate(Box<Predicate>),
-    Row(Vec<Expr>),
+    Case(value: Box<CaseExpr>),
+    Aggregate(value: Box<Aggregate>),
+    Window(value: Box<Window>),
+    Predicate(value: Box<Predicate>),
+    Row(value: Vec<Expr>),
     OutputRef {
         index: super::OutputOrdinal,
         return_type: Option<SqlType>,
         nullable: bool,
         display_width: catalog_types::ColumnWidth,
     },
-}
+});
 
 #[derive(Clone, serde::Serialize, serde::Deserialize)]
 pub struct TargetEntry<'sql> {
@@ -246,8 +294,7 @@ pub enum LogicalOperator {
     Xor,
 }
 
-#[derive(Clone, PartialEq, serde::Serialize, serde::Deserialize)]
-pub enum Predicate {
+expression_enum!(Predicate {
     NullTest {
         operand: Expr,
         negated: bool,
@@ -270,7 +317,7 @@ pub enum Predicate {
         operator: LogicalOperator,
         operands: Vec<Expr>,
     },
-    Not(Expr),
+    Not(value: Expr),
     Between {
         subject: Expr,
         lower: Expr,
@@ -292,8 +339,8 @@ pub enum Predicate {
         query: Expr,
         negated: bool,
     },
-    Truth(Expr),
-}
+    Truth(value: Expr),
+});
 
 #[derive(Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct SortKey {
@@ -571,6 +618,9 @@ impl Expr {
         }
     }
 
+    pub const BOOLEAN_WIDTH: catalog_types::ColumnWidth =
+        catalog_types::ColumnWidth::Numeric { precision: 1, length: 1 };
+
     pub fn width(&self) -> catalog_types::ColumnWidth {
         use catalog_types::ColumnWidth;
         match self {
@@ -587,7 +637,7 @@ impl Expr {
                 precision: *precision,
                 length: i32::from(*length),
             },
-            Self::Predicate(_) | Self::Boolean(_) => ColumnWidth::declared(1, 1),
+            Self::Predicate(_) | Self::Boolean(_) => Self::BOOLEAN_WIDTH,
             Self::Case(case) => case.display_width,
             Self::Window(window) => window.display_width,
             Self::Aggregate(aggregate) => aggregate.display_width,
@@ -660,7 +710,7 @@ impl Expr {
 
     /// Visit the values consumed by an expression above aggregation. Stop
     /// at an aggregate or grouping key: its operands use the pre-group row.
-    pub fn visit_group_inputs(&self, keys: &[Expr], visit: &mut impl FnMut(&Expr)) {
+    pub fn visit_group_inputs(&self, keys: &[Expr], visit: &mut dyn FnMut(&Expr)) {
         if matches!(self, Self::Aggregate(_) | Self::Subquery { .. }) || keys.contains(self) {
             visit(self);
         } else {
@@ -677,7 +727,7 @@ impl Expr {
 
     /// A window reads ordinary row values. Scalar expressions around the
     /// window run after the partition results have been filled in.
-    pub fn visit_window_inputs(&self, visit: &mut impl FnMut(&Expr)) {
+    pub fn visit_window_inputs(&self, visit: &mut dyn FnMut(&Expr)) {
         if matches!(self, Self::Window(_)) || !self.contains_window() {
             visit(self);
         } else {
@@ -734,7 +784,7 @@ impl Expr {
     }
 
     /// Visit the original variables once. Do not recurse into replacements.
-    pub fn substitute_columns(&mut self, f: &mut impl FnMut(super::Var, usize) -> Option<Expr>) {
+    pub fn substitute_columns(&mut self, f: &mut dyn FnMut(super::Var, usize) -> Option<Expr>) {
         let replacement = match self {
             Self::Column(ColumnRef::Column(var)) => f(var.clone(), 0),
             Self::OuterColumn { value: ColumnRef::Column(var), levels } => f(var.clone(), *levels),
@@ -750,7 +800,7 @@ impl Expr {
 }
 
 impl Predicate {
-    pub fn substitute_columns(&mut self, f: &mut impl FnMut(super::Var, usize) -> Option<Expr>) {
+    pub fn substitute_columns(&mut self, f: &mut dyn FnMut(super::Var, usize) -> Option<Expr>) {
         self.for_each_child_mut(|operand| operand.substitute_columns(f));
     }
 }

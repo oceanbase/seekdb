@@ -949,7 +949,7 @@ pub(super) fn term(
                     (Some(scalar::PreparedComparison::Catalog(f)), Expr::Constant(v))
                         if when.result_type().is_signed_integer()
                             && procedure::signature(f.oid()).is_some_and(|sig| {
-                                sig.args.get(1) == Some(&sql_types::Oid::OID)
+                                sig.args().get(1) == Some(&sql_types::Oid::OID)
                             }) =>
                     {
                         format!("'{}'::oid", v.as_i64().ok()??)
@@ -1287,14 +1287,14 @@ pub(super) fn term(
                 function.oid(),
                 procedure::CURRENT_USER | procedure::SESSION_USER | procedure::CURRENT_SCHEMA
             ) {
-                return Some(signature.name.to_ascii_uppercase());
+                return Some(signature.name().to_ascii_uppercase());
             }
             let args = arguments
                 .iter()
                 .map(|v| child(v))
                 .collect::<Option<Vec<_>>>()?;
             (args.iter().map(String::len).sum::<usize>() <= 8192)
-                .then(|| format!("{}({})", signature.name, args.join(", ")))
+                .then(|| format!("{}({})", signature.name(), args.join(", ")))
         }
         _ => None,
     }

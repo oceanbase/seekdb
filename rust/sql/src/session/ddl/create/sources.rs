@@ -138,7 +138,12 @@ pub(super) fn expand(
                 compression: clause.compression && table.foreign_server.is_none(),
             },
         )?;
-        copy.checks.sort_by(|a, b| a.name.cmp(&b.name));
+        if !copy.checks.is_sorted_by(|a, b| a.name <= b.name) {
+            let order = query::permutation::stable_order(copy.checks.len(), &mut |i, j| {
+                copy.checks[i].name.cmp(&copy.checks[j].name)
+            });
+            query::permutation::apply(order, |i, j| copy.checks.swap(i, j));
+        }
         copies.push(copy);
     }
     if !parents.copies.is_empty() {

@@ -21,8 +21,6 @@ fn parameter(test: &Arc<PhysicalExpr>, width: usize) -> Option<Arc<PhysicalExpr>
     product::operands(test)?;
     let mut bound = false;
     let kind = test
-        .kind()
-        .clone()
         .try_map_children(|child| match child.kind() {
             Kind::OuterInput(i) if i.0 < width => {
                 bound = true;

@@ -105,11 +105,11 @@ impl CteScope<'_, '_> {
     }
 }
 
-pub(crate) fn bind_common_tables<'sql, C: BindingCatalog>(
+pub(crate) fn bind_common_tables<'sql>(
     clause: WithClause<'sql>,
     frame: QueryScope<'_, 'sql>,
     context: BindingContext<'_>,
-    catalog: &C,
+    catalog: &dyn BindingCatalog,
 ) -> error::Result<Option<Vec<CommonTableExpr<'sql>>>> {
     let tables = ordered_ctes(clause)?;
     let mut definitions: Vec<CommonTableExpr<'sql>> = Vec::with_capacity(tables.len());
@@ -289,12 +289,12 @@ fn working_table_sources(
 mod recursion;
 pub use recursion::{recursive_terms, ordered_ctes, check_alias_count};
 
-fn bind_recursive_table<'sql, C: BindingCatalog>(
+fn bind_recursive_table<'sql>(
     table: &CommonTable<'sql>,
     aliases: &[&[u8]],
     frame: QueryScope<'_, 'sql>,
     context: BindingContext<'_>,
-    catalog: &C,
+    catalog: &dyn BindingCatalog,
 ) -> error::Result<Option<Query<'sql>>> {
     let syntax = table.query.as_query().expect("CTE query");
     if !syntax.has_only_binding_clauses() || syntax.contains_with_clause() {

@@ -77,6 +77,16 @@ use scalar::InputSlot;
 use super::access::{self, AccessStrategy, IndexPolicy};
 use super::lower::{self, LockInput, LoweredQuery, Lowering, LoweringError, ProjectionSpec};
 
+// Move the existing subtree under the filter. Neither the input nor its
+// predicates need to be cloned when a rewrite inserts a new parent.
+fn wrap_filter<T, I>(
+    node: &mut PhysicalNode<T, I>,
+    predicates: Vec<std::sync::Arc<scalar::PhysicalExpr>>,
+) {
+    let input = Box::new(std::mem::replace(node, PhysicalNode::OneRow));
+    *node = PhysicalNode::Filter { input, predicates };
+}
+
 #[derive(Clone, Default)]
 pub struct ColumnOrigin {
     pub schema: Vec<u8>,

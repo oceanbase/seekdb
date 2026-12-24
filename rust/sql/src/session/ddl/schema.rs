@@ -95,7 +95,7 @@ impl Session {
             }
             other => other?,
         }
-        ordered.sort_by_key(|(order, _)| *order);
+        query::permutation::group_by::<5, _>(&mut ordered, |(order, _)| *order);
         let tx = ddl.storage().transaction();
         let notice = |message| self.function_notice(message);
         let mut references = Vec::new();

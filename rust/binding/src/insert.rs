@@ -50,12 +50,12 @@ pub enum InsertRow {
     },
 }
 
-pub(crate) fn bind_insert<'sql, C: BindingCatalog>(
+pub(crate) fn bind_insert<'sql>(
     syntax: &'sql Node,
     original_sql: &'sql [u8],
     context: BindingContext<'sql>,
     resolved: Option<&catalog_types::Table>,
-    catalog: &C,
+    catalog: &dyn BindingCatalog,
 ) -> error::Result<Option<BoundInsert<'sql>>> {
     let Some((target, columns)) = syntax.simple_insert_target() else {
         return Ok(None);
@@ -170,13 +170,13 @@ fn validate_nested_array(
     Ok(())
 }
 
-fn bind_rows<'sql, C: BindingCatalog>(
+fn bind_rows<'sql>(
     input: impl ExactSizeIterator<Item = &'sql [Node]>,
     table: &ScopedTable<'sql>,
     columns: &[&Column],
     targets: &[(&Node, Option<Subscript<'sql>>)],
     context: BindingContext<'_>,
-    catalog: &C,
+    catalog: &dyn BindingCatalog,
 ) -> Option<InsertRows> {
     let target = match &table.relation {
         RangeTableEntry::Table(table) | RangeTableEntry::View { table, .. } => table,
@@ -330,7 +330,7 @@ fn bind_rows<'sql, C: BindingCatalog>(
     Some(InsertRows { column_order, rows })
 }
 
-fn inaccessible_column(error: error::Error, table: &ScopedTable<'_>, catalog: &impl BindingCatalog) -> error::Error {
+fn inaccessible_column(error: error::Error, table: &ScopedTable<'_>, catalog: &dyn BindingCatalog) -> error::Error {
     let Some(LookupError::UnknownColumn(name, _, position)) = error.downcast_ref::<LookupError>() else {
         return error;
     };

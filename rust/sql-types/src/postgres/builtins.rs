@@ -26,8 +26,10 @@ pub use procedure::{operator, OPERATORS, PROCEDURES};
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ProcedureSignature {
     pub oid: Oid,
-    pub name: &'static str,
-    pub args: &'static [Oid],
+    name_start: u16,
+    args_start: u16,
+    name_len: u8,
+    arg_count: u8,
     pub result: Oid,
     pub kind: ProcedureKind,
     pub variadic: Oid,
@@ -40,6 +42,19 @@ pub struct ProcedureSignature {
     pub support_only: bool,
 }
 
+impl ProcedureSignature {
+    pub const fn name(&self) -> &'static str {
+        let (_, tail) = procedure::NAMES.split_at(self.name_start as usize);
+        tail.split_at(self.name_len as usize).0
+    }
+
+    pub const fn args(&self) -> &'static [Oid] {
+        let (_, tail) = procedure::ARGUMENTS.split_at(self.args_start as usize);
+        tail.split_at(self.arg_count as usize).0
+    }
+}
+
+#[derive(Clone, Copy)]
 pub struct OperatorSignature {
     pub oid: Oid,
     pub name: OperatorName,
@@ -50,14 +65,18 @@ pub struct OperatorSignature {
 #[derive(Clone, Copy)]
 pub enum OperatorName {
     Comparison(Comparison),
-    Symbol(&'static str),
+    #[non_exhaustive]
+    Symbol { start: u16, len: u8 },
 }
 
 impl OperatorName {
     pub const fn symbol(self) -> &'static str {
         match self {
             Self::Comparison(operation) => operation.symbol(),
-            Self::Symbol(symbol) => symbol,
+            Self::Symbol { start, len } => {
+                let (_, suffix) = procedure::SYMBOLS.split_at(start as usize);
+                suffix.split_at(len as usize).0
+            }
         }
     }
 }

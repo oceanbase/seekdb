@@ -390,7 +390,7 @@ pub(crate) fn statistics(call: &FunctionCall<'_>) -> Result<ScalarValue, Error> 
                     "{}: expected {}-element float8 array",
                     sql_types::postgres::builtins::procedure::signature(oid)
                         .unwrap()
-                        .name,
+                        .name(),
                     if paired { 8 } else { 3 }
                 ),
             )))

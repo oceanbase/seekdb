@@ -204,10 +204,24 @@ pub fn recursive_terms<'sql>(
     }
     let mut direct = Vec::new();
     reference.step(term, &mut direct)?;
-    direct.sort_by_key(|n| n.span().start);
-    if let Some(extra) = direct.get(1) {
-        return Err(reference.invalid(extra, "appear more than once"));
-    }
     if direct.is_empty() { return Err(bad_form("requires a recursive reference")); }
+    // Only the second reference in source order is reported. Keep the
+    // first occurrence of a tied position ahead of subsequent occurrences.
+    if direct.len() > 1 {
+        let mut first = direct[0];
+        let mut second = direct[1];
+        if second.span().start < first.span().start {
+            std::mem::swap(&mut first, &mut second);
+        }
+        for &node in &direct[2..] {
+            if node.span().start < first.span().start {
+                second = first;
+                first = node;
+            } else if node.span().start < second.span().start {
+                second = node;
+            }
+        }
+        return Err(reference.invalid(second, "appear more than once"));
+    }
     Ok(Some((anchor, step)))
 }

@@ -465,19 +465,28 @@ impl StorageEngine {
             .savepoint(&tx.0)
             .map_err(TransactionError::classify)?;
         let result = operation();
-        if result.is_err() {
-            match self.engine.rollback_to(&tx.0, &point) {
-                // A chosen deadlock victim has already lost the whole transaction.
-                Err(
-                    transaction::Error::Finished | transaction::Error::Outcome(TxFailure::Deadlock),
-                ) => return result,
+        self.finish_savepoint(tx, &point, result.is_err())?;
+        result
+    }
+
+    fn finish_savepoint(
+        &self,
+        tx: &Transaction,
+        point: &transaction::Savepoint,
+        failed: bool,
+    ) -> Result<(), TransactionError> {
+        if failed {
+            match self.engine.rollback_to(&tx.0, point) {
+                // Preserve the operation error when the whole transaction is already gone.
+                Err(transaction::Error::Finished | transaction::Error::Outcome(TxFailure::Deadlock)) => {
+                    return Ok(());
+                }
                 rollback => rollback.map_err(TransactionError::classify)?,
             }
         }
         self.engine
-            .release_savepoint(&tx.0, &point)
-            .map_err(TransactionError::classify)?;
-        result
+            .release_savepoint(&tx.0, point)
+            .map_err(TransactionError::classify)
     }
 
     pub fn savepoint_named(&self, tx: &Transaction, name: &[u8]) -> Result<(), TransactionError> {

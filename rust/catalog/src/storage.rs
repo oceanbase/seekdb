@@ -140,12 +140,18 @@ impl<'a> Reader<'a> {
         self.get(id)?.ok_or(Error::InvalidCatalog)
     }
 
+    // A secondary index stores an encoded primary key, never a copy of the row.
+    fn indexed_row<T: Record>(self, locator: &[u8]) -> Result<T> {
+        let id = primary(locator)?.try_into().map_err(|_| Error::InvalidCatalog)?;
+        self.require(id)
+    }
+
     pub fn lookup<T: Record>(self, index: Oid, search: &[u8]) -> Result<Option<T>> {
         let tablet = T::DEF.secondary(self.db, index)?;
         let read = || {
             self.records(tablet)
                 .get(search)?
-                .map(|k| self.require(primary(&k)?.try_into().map_err(|_| Error::InvalidCatalog)?))
+                .map(|k| self.indexed_row::<T>(&k))
                 .transpose()
         };
         match self.cache {
@@ -154,26 +160,36 @@ impl<'a> Reader<'a> {
         }
     }
 
+    fn primary_range<T: Record>(self, lower: &[u8], upper: Option<&[u8]>) -> Result<Vec<T>> {
+        let mut rows = Vec::new();
+        self.records(T::DEF.tablet(self.db)).scan(lower, upper, &mut |key, value| {
+            rows.push(T::decode(primary(key)?, value)?);
+            Ok(())
+        })?;
+        Ok(rows)
+    }
+
+    fn index_range<T: Record>(self, index: Oid, lower: &[u8], upper: &[u8]) -> Result<Vec<T>> {
+        let mut rows = Vec::new();
+        self.records(T::DEF.secondary(self.db, index)?).scan(lower, Some(upper), &mut |_, locator| {
+            rows.push(self.indexed_row::<T>(locator)?);
+            Ok(())
+        })?;
+        Ok(rows)
+    }
+
     pub fn all<T: Record>(self) -> Result<Vec<T>> {
-        self.records(T::DEF.tablet(self.db))
-            .range(&[], None, |k, v| T::decode(primary(k)?, v))
+        self.primary_range(&[], None)
     }
 
     pub(crate) fn large_object_pages(self, oid: Oid) -> Result<Vec<LargeObject>> {
         let base = i64::from(oid) << 32;
-        self.records(LargeObject::DEF.tablet(self.db)).range(
-            &key(base), Some(&key(base + (1_i64 << 31))),
-            |k, v| LargeObject::decode(primary(k)?, v),
-        )
+        self.primary_range(&key(base), Some(&key(base + (1_i64 << 31))))
     }
 
     pub(crate) fn inheritance_links(self, rel: Oid) -> Result<Vec<Inheritance>> {
         let base = Inheritance::key(rel, 0);
-        self.records(Inheritance::DEF.tablet(self.db)).range(
-            &key(base),
-            Some(&key(base + (1 << 16))),
-            |k,v| Inheritance::decode(primary(k)?,v),
-        )
+        self.primary_range(&key(base), Some(&key(base + (1 << 16))))
     }
 
     pub(crate) fn partition_link(self, rel: Oid) -> Result<Inheritance> {
@@ -186,10 +202,7 @@ impl<'a> Reader<'a> {
         lower.push(0);
         let mut upper = lower.clone();
         upper[name.len()] = 1;
-        self.records(T::DEF.secondary(self.db, index)?)
-            .range(&lower, Some(&upper), |_, v| {
-                self.require(primary(v)?.try_into().map_err(|_| Error::InvalidCatalog)?)
-            })
+        self.index_range(index, &lower, &upper)
     }
 
     /// Fixed-width numeric prefixes use an exclusive successor boundary.
@@ -207,17 +220,12 @@ impl<'a> Reader<'a> {
             lower.extend_from_slice(&i64::from(address.sub_id).to_be_bytes());
             row_store::prefix_end(lower.clone()).ok_or(Error::InvalidCatalog)?
         };
-        self.records(Dependency::DEF.secondary(self.db, index)?)
-            .range(&lower, Some(&upper), |_, v| self.require(primary(v)?))
+        self.index_range(index, &lower, &upper)
     }
 
     pub fn children<T: Record>(self, index: Oid, rel: Oid) -> Result<Vec<T>> {
         let rel = i64::from(rel);
-        self.records(T::DEF.secondary(self.db, index)?).range(
-            &rel.to_be_bytes(),
-            Some(&(rel + 1).to_be_bytes()),
-            |_, v| self.require(primary(v)?.try_into().map_err(|_| Error::InvalidCatalog)?),
-        )
+        self.index_range(index, &rel.to_be_bytes(), &(rel + 1).to_be_bytes())
     }
 
     pub(crate) fn filenode_relation(self, space: Oid, node: Oid) -> Result<Option<Oid>> {
@@ -228,8 +236,7 @@ impl<'a> Reader<'a> {
         let lower = pair(space, i64::from(node));
         let upper = pair(space, i64::from(node) + 1);
         let mut found = None;
-        for class in self.records(Class::DEF.secondary(self.db, Oid(3455))?)
-            .range(&lower, Some(&upper), |_, v| self.require::<Class>(primary(v)?.try_into().map_err(|_| Error::InvalidCatalog)?))? {
+        for class in self.index_range::<Class>(Oid(3455), &lower, &upper)? {
             if class.relpersistence != "t" && found.replace(class.oid).is_some() {
                 return Err(Error::InvalidCatalog);
             }
@@ -286,15 +293,53 @@ impl Writer<'_> {
             return Err(Error::InvalidCatalog);
         }
         let id = before.or(after).ok_or(Error::InvalidCatalog)?.key().into();
+        self.change_row(
+            &T::DEF,
+            id,
+            before.map(|row| row as &dyn RowImage),
+            after.map(|row| row as &dyn RowImage),
+            before == after,
+        )
+    }
+
+    fn change_row(
+        self,
+        definition: &Definition,
+        id: i64,
+        before: Option<&dyn RowImage>,
+        after: Option<&dyn RowImage>,
+        unchanged: bool,
+    ) -> Result<()> {
         let pk = key(id);
-        let old = before.map(T::indexes).unwrap_or_default();
-        let new = after.map(T::indexes).unwrap_or_default();
+        let old = before.map(RowImage::indexes).unwrap_or_default();
+        let new = after.map(RowImage::indexes).unwrap_or_default();
+        let tablet = self.update_indexes(definition, &pk, &old, &new)?;
+        // Even an unchanged row invalidates catalog cache slots, but writer
+        // metadata alone must never install a new row version.
+        if unchanged {
+            return Ok(());
+        }
+        let old = before.map(|row| row.encode(None)).transpose()?;
+        let new = after.map(|row| row.encode(Some(self.tx.writer_xid()))).transpose()?;
+        self.read
+            .records(tablet)
+            .change(self.tx, &pk, old.as_deref(), new.as_deref())?;
+        Ok(())
+    }
+
+    fn update_indexes(
+        self,
+        definition: &Definition,
+        pk: &[u8],
+        old: &[(Oid, Vec<u8>)],
+        new: &[(Oid, Vec<u8>)],
+    ) -> Result<TabletId> {
         // Derive invalidations from the same keys as the index edits. Every
         // layout or index change also revises its owning pg_class record.
-        let tablet = T::DEF.tablet(self.read.db);
-        let mut slots = vec![crate::cache::slot(tablet, &pk)];
-        for (index, k) in old.iter().chain(&new) {
-            let secondary = T::DEF.secondary(self.read.db, *index)?;
+        let tablet = definition.tablet(self.read.db);
+        let mut slots = vec![crate::cache::slot(tablet, pk)];
+        for (index, k) in old.iter().chain(new) {
+            let secondary = definition.secondary(self.read.db, *index)?;
             slots.push(crate::cache::slot(secondary, k));
             if *index == EnumMember::ORDER_INDEX {
                 // The complete member table is cached by the enumtypid
@@ -306,24 +351,14 @@ impl Writer<'_> {
         self.tx.invalidate(&slots)?;
         for (index, k) in old.iter().filter(|x| !new.contains(x)) {
             self.read
-                .records(T::DEF.secondary(self.read.db, *index)?)
-                .change(self.tx, k, Some(&pk), None)?;
+                .records(definition.secondary(self.read.db, *index)?)
+                .change(self.tx, k, Some(pk), None)?;
         }
         for (index, k) in new.iter().filter(|x| !old.contains(x)) {
             self.read
-                .records(T::DEF.secondary(self.read.db, *index)?)
-                .change(self.tx, k, None, Some(&pk))?;
+                .records(definition.secondary(self.read.db, *index)?)
+                .change(self.tx, k, None, Some(pk))?;
         }
-        // A metadata-only no-op must not install a new version just because
-        // the writer metadata differs from the reconstructed before image.
-        if before == after {
-            return Ok(());
-        }
-        let old = before.map(|row| row.encode(None)).transpose()?;
-        let new = after.map(|row| row.encode(Some(self.tx.writer_xid()))).transpose()?;
-        self.read
-            .records(tablet)
-            .change(self.tx, &pk, old.as_deref(), new.as_deref())?;
-        Ok(())
+        Ok(tablet)
     }
 }

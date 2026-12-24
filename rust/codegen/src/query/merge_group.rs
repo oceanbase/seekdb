@@ -115,16 +115,15 @@ pub(super) fn bind<C: PlanCatalog>(
     if catalog.index_scans_enabled() {
         if let Some(path) = catalog.distinct_index(left, &left_ids, slots)? {
             prefix = path.positions.len();
-            let mut permutation = (0..keys.len()).collect::<Vec<_>>();
-            permutation.sort_by_key(|i| {
-                path.positions
-                    .iter()
-                    .position(|p| p == i)
-                    .unwrap_or(usize::MAX)
+            let permutation = crate::lower::group_sequence(
+                keys.len(),
+                path.positions.iter().copied().filter(|&i| i < keys.len()),
+            );
+            query::permutation::apply(permutation, |a, b| {
+                keys.swap(a, b);
+                terms.swap(a, b);
+                right_ids.swap(a, b);
             });
-            keys = permutation.iter().map(|&i| keys[i]).collect();
-            terms = permutation.iter().map(|&i| terms[i].clone()).collect();
-            right_ids = permutation.iter().map(|&i| right_ids[i]).collect();
             *lhs = scan(path);
         }
     }

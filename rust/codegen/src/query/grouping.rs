@@ -353,8 +353,7 @@ pub(super) fn indexed_path<C: PlanCatalog>(
             })
             .collect::<Option<Vec<_>>>();
         if let Some(requested) = requested {
-            let mut groups = (0..count).collect::<Vec<_>>();
-            groups.sort_by_key(|i| requested.iter().position(|p| p == i).unwrap_or(usize::MAX));
+            let groups = crate::lower::group_sequence(count, requested.into_iter());
             let common = groups
                 .iter()
                 .zip(&path.positions)

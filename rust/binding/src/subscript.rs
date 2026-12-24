@@ -45,7 +45,7 @@ impl<'sql> Subscript<'sql> {
         self,
         scope: &Namespace<'_, 'sql>,
         context: BindingContext<'_>,
-        catalog: &impl BindingCatalog,
+        catalog: &dyn BindingCatalog,
         declaration: &sql_types::SqlType,
         value: AssignmentValue,
         value_offset: usize,

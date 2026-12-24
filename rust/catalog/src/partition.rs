@@ -338,6 +338,22 @@ pub struct PartitionMap {
     pub(crate) default: Option<Oid>,
 }
 
+// Sort indices so a comparison failure leaves the catalog rows and routing
+// entries untouched. Equal bounds retain their catalog scan order.
+fn partition_order(
+    count: usize,
+    compare: impl Fn(usize, usize) -> Result<Ordering>,
+) -> Result<Vec<usize>> {
+    let mut error = None;
+    let order = query::permutation::stable_order(count, &mut |a, b| {
+        compare(a, b).unwrap_or_else(|err| {
+            error = Some(err);
+            Ordering::Equal
+        })
+    });
+    error.map_or(Ok(order), Err)
+}
+
 impl PartitionMap {
     /// Ordered scans may concatenate children only for a plain range
     /// column with native ordering and no catch-all partition.
@@ -402,18 +418,14 @@ impl PartitionMap {
 
     /// Default partition constraints use the same B-tree ordering as routing.
     pub(crate) fn ordered_list_values(&self) -> Result<Vec<Datum>> {
-        let mut values = Vec::new();
+        let mut values: Vec<&Datum> = Vec::new();
         for (_, bound) in &self.items {
             if let Bound::List(items) = bound {
-                values.extend_from_slice(items);
+                values.extend(items.iter());
             }
         }
-        let mut error = None;
-        values.sort_by(|a, b| self.orders[0].compare(a, b).unwrap_or_else(|err| {
-            error = Some(err);
-            Ordering::Equal
-        }));
-        error.map_or(Ok(values), Err)
+        let order = partition_order(values.len(), |a, b| self.orders[0].compare(values[a], values[b]))?;
+        Ok(order.into_iter().map(|i| values[i].clone()).collect())
     }
 
     pub fn list_contains(&self, items: &[Datum], key: &Datum) -> Result<bool> {
@@ -486,6 +498,7 @@ impl Reader<'_> {
         include_pending: bool,
     ) -> Result<(PartitionMap, Vec<Class>)> {
         let mut children = Vec::new();
+        let mut first_values = Vec::new();
         let p = self.require::<Partitioned>(class.oid)?;
         let mut map = PartitionMap::load(self, class, &p, schema)?;
         for link in self.children::<Inheritance>(Oid(2187), class.oid)? {
@@ -507,26 +520,24 @@ impl Reader<'_> {
             let first = map.first_list_value(&bound)?;
             // Validation of later siblings must still see every prior bound.
             map.items.push((c.oid, bound));
-            children.push((c, first));
+            children.push(c);
+            first_values.push(first);
         }
         if p.partdefid != map.default.unwrap_or(Oid::INVALID) {
             return Err(Error::InvalidCatalog);
         }
-        // Routing indexes address the child array directly. Build both
-        // arrays from the same ordered sequence.
-        let mut children: Vec<_> = children.into_iter().zip(std::mem::take(&mut map.items)).collect();
-        let mut error = None;
-        children.sort_by(|((_, i), (_, a)), ((_, j), (_, b))| {
-            map.compare_children((a, *i), (b, *j)).unwrap_or_else(|err| {
-                error = Some(err);
-                Ordering::Equal
-            })
+        // Routing indexes address the child array directly. Apply each
+        // cycle to both arrays only after all comparisons succeeded.
+        let order = partition_order(children.len(), |i, j| {
+            map.compare_children(
+                (&map.items[i].1, first_values[i]),
+                (&map.items[j].1, first_values[j]),
+            )
+        })?;
+        query::permutation::apply(order, |i, j| {
+            children.swap(i, j);
+            map.items.swap(i, j);
         });
-        if let Some(err) = error { return Err(err); }
-        let children = children.into_iter().map(|((child, _), entry)| {
-            map.items.push(entry);
-            child
-        }).collect();
         Ok((map, children))
     }
 }
