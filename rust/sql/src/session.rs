@@ -319,7 +319,7 @@ pub struct Session {
     implicit_block: bool,
     temporary: std::sync::OnceLock<catalog::TemporaryNamespace>,
     // A transactional rename must keep new connections out of the old name until commit.
-    database_renames: Vec<catalog::AdmissionGuard>,
+    database_renames: ddl::DatabaseRenames,
     delete_rows: Vec<catalog::Oid>,
     point_reads: PointReads,
     statements: prepared::Statements,
@@ -426,7 +426,7 @@ impl Session {
             failed_mode: None,
             implicit_block: false,
             temporary: Default::default(),
-            database_renames: Vec::new(),
+            database_renames: Default::default(),
             delete_rows: Vec::new(),
             point_reads: PointReads::default(),
             statements: Default::default(),
@@ -586,6 +586,7 @@ impl Session {
                 if self.instance.engine().rollback_to_named(tx, name).is_ok() {
                     self.activity.cursors.get_mut().rollback_to(name);
                     self.commands.get_mut().rollback_to(name);
+                    self.database_renames.rollback_to(name);
                     self.portals.restore(name, true);
                     self.deferred.rollback_to(name, &self.activity.constraints);
                     self.settings.restore_savepoint();
@@ -1916,11 +1917,13 @@ impl Session {
                 self.deferred.savepoint(name, &self.activity.constraints);
                     self.activity.cursors.get_mut().savepoint(name);
                     self.commands.get_mut().savepoint(name);
+                    self.database_renames.savepoint(name);
                     self.settings.savepoint(name);
                 }
                 SavepointCommand::Rollback(name) => {
                     self.activity.cursors.get_mut().rollback_to(name);
                     self.commands.get_mut().rollback_to(name);
+                    self.database_renames.rollback_to(name);
                     self.portals.restore(name, true);
                     self.deferred.rollback_to(name, &self.activity.constraints);
                     self.settings.rollback_to(name);
@@ -1934,6 +1937,7 @@ impl Session {
                 self.deferred.release(name, &self.activity.constraints);
                     self.activity.cursors.get_mut().release(name);
                     self.commands.get_mut().release(name);
+                    self.database_renames.release(name);
                     self.settings.release(name);
                 }
             }

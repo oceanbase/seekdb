@@ -7,6 +7,19 @@ BEGIN;
 ALTER DATABASE regression_utf8 RENAME TO regression_rename_rolled_back;
 ROLLBACK;
 
+-- Rollback frees reservations made after the savepoint, including released children.
+BEGIN;
+SAVEPOINT outer_rename;
+SAVEPOINT inner_rename;
+ALTER DATABASE regression_utf8 RENAME TO regression_temp;
+RELEASE SAVEPOINT inner_rename;
+ROLLBACK TO outer_rename;
+ALTER DATABASE regression_utf8 RENAME TO regression_temp;
+ALTER DATABASE regression_temp RENAME TO regression_utf8;
+ALTER DATABASE regression_utf8 RENAME TO regression_final;
+SELECT datname FROM pg_database WHERE datname = 'regression_final';
+ROLLBACK;
+
 CREATE ROLE regress_datdba_before;
 CREATE ROLE regress_datdba_after;
 ALTER DATABASE regression_utf8 OWNER TO regress_datdba_before;

@@ -22,6 +22,33 @@ use error::transaction::Failure as TxFailure;
 #[cfg(test)]
 use catalog_types::native_table::VersionedColumns;
 
+/// Reserve each old database name once until commit or rollback of the
+/// scope that first acquired it. RELEASE keeps its reservations in the parent.
+#[derive(Default)]
+pub(super) struct DatabaseRenames {
+    guards: Vec<catalog::AdmissionGuard>,
+    savepoints: Vec<(Vec<u8>, usize)>,
+}
+
+impl DatabaseRenames {
+    pub(super) fn savepoint(&mut self, name: &[u8]) {
+        self.savepoints.push((name.to_vec(), self.guards.len()));
+    }
+
+    pub(super) fn rollback_to(&mut self, name: &[u8]) {
+        if let Some(i) = self.savepoints.iter().rposition(|(key, _)| key == name) {
+            self.guards.truncate(self.savepoints[i].1);
+            self.savepoints.truncate(i + 1);
+        }
+    }
+
+    pub(super) fn release(&mut self, name: &[u8]) {
+        if let Some(i) = self.savepoints.iter().rposition(|(key, _)| key == name) {
+            self.savepoints.truncate(i);
+        }
+    }
+}
+
 #[derive(Default)]
 pub(super) struct Notices(Vec<super::Notice>);
 
@@ -254,9 +281,13 @@ impl Session {
             if *name == catalog::DEFAULT_DATABASE {
                 return Err(sql_error::unsupported());
             }
-            Some(directory.start_drop(name).ok_or_else(|| sql_error::Diagnostic::error(
-                sql_error::SqlState::OBJECT_IN_USE, "database is being accessed by other users",
-            ))?)
+            if self.database_renames.guards.iter().any(|guard| guard.name() == *name) {
+                None
+            } else {
+                Some(directory.start_drop(name).ok_or_else(|| sql_error::Diagnostic::error(
+                    sql_error::SqlState::OBJECT_IN_USE, "database is being accessed by other users",
+                ))?)
+            }
         } else {
             None
         };
@@ -310,7 +341,7 @@ impl Session {
         }
         if result.is_ok() {
             if !implicit {
-                self.database_renames.extend(rename);
+                self.database_renames.guards.extend(rename);
             }
             self.publish_settings(settings)?;
         }
