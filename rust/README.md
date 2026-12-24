@@ -1,5 +1,7 @@
 # Rust workspace boundaries
 
+See [DDL command ownership](../docs/developer-guide/en/ddl-commands.md) for the migration plan.
+
 ## Verify the boundary
 
 Run `./build.py init` once to install the build and analysis tools.
