@@ -71,6 +71,9 @@ impl Drop for Prepared {
     }
 }
 impl Plan for Prepared {
+    fn remote_handle(&self) -> Option<u32> {
+        Some(self.id)
+    }
     fn columns(&self) -> &[Column] {
         &self.columns
     }

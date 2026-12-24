@@ -60,9 +60,9 @@ impl LanguageComponent {
         anyhow::ensure!(
             component
                 .component_type()
-                .get_import(engine, "spi-v2")
+                .get_import(engine, "spi-v3")
                 .is_some(),
-            "expected language SPI v2"
+            "expected language SPI v3"
         );
         let mut linker = Linker::new(engine);
         abi::Language::add_to_linker::<_, HasSelf<_>>(&mut linker, |state| state)?;
@@ -94,7 +94,7 @@ impl LanguageComponent {
         crate::budget::Limits::meter(
             &mut store,
             |s| &s.limits,
-            if access.emit.is_some() {
+            if access.receiver.is_some() {
                 20_000_000_000
             } else {
                 500_000_000
@@ -189,7 +189,7 @@ impl LanguageComponent {
             Invocation::Function(call, set) => {
                 let mut access = Access::session(budget, host, call.types);
                 let fields = set.map(|set| {
-                    access.emit = Some(set.emit);
+                    access.receiver = Some(set.receiver);
                     set.fields.into()
                 });
                 (

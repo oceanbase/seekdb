@@ -122,7 +122,7 @@ pub(super) fn prepare_select(
 
 pub(super) enum Purpose<'a> {
     Query,
-    ReturnQuery,
+    ResultSet,
     Cursor(Option<&'a mut Option<catalog::RelationVersion>>),
     Expression(&'a mut bool),
 }
@@ -140,13 +140,13 @@ pub(super) fn prepare(
         crate::Statement::Select {
             query,
             explain: None,
-        } if matches!(purpose, Purpose::ReturnQuery) => {
+        } if matches!(purpose, Purpose::ResultSet) => {
             return prepare_select(access, query, mode)
                 .map(Some)
                 .map_err(|err| parsed.locate(err));
         }
         crate::Statement::Ddl(crate::DdlStatement::CreateAs { .. })
-            if matches!(purpose, Purpose::ReturnQuery) =>
+            if matches!(purpose, Purpose::ResultSet) =>
         {
             return Err(Diagnostic::error(
                 SqlState::SYNTAX_ERROR,
@@ -154,7 +154,7 @@ pub(super) fn prepare(
             )
             .into());
         }
-        _ if matches!(purpose, Purpose::ReturnQuery) => return Err(sql_error::unsupported()),
+        _ if matches!(purpose, Purpose::ResultSet) => return Err(sql_error::unsupported()),
         crate::Statement::Select {
             query,
             explain: None,

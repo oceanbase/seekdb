@@ -95,12 +95,12 @@ impl<'a> Driver<'a, '_> {
                 host()?.setting(&n)
             }),
             Emit(rows) => {
-                let emit = self
+                let sink = self
                     .access
-                    .emit
+                    .receiver
                     .as_mut()
                     .ok_or_else(sql_error::unsupported)?;
-                rows.receive(|row| emit(row).map(|_| true))?;
+                rows.receive(|row| sink.emit(row).map(|_| true))?;
                 done(())
             }
             AssignElement(a, o, i, v) => done(host()?.assign_element(&a, o, i, v)?),
@@ -124,6 +124,15 @@ impl<'a> Driver<'a, '_> {
                     .ok_or_else(sql_error::invalid_row)?
                     .read(d)?,
             ),
+            Forward(id) => {
+                let sink = self
+                    .access
+                    .receiver
+                    .as_mut()
+                    .ok_or_else(sql_error::unsupported)?;
+                let plan = self.plans.get(&id).ok_or_else(sql_error::invalid_row)?;
+                done(sink.append_plan(plan.as_ref())?)
+            }
             Stream(id, m) => {
                 let plan = self.take(id)?;
                 let mut batch = Batch::default();

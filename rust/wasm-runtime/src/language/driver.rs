@@ -46,7 +46,7 @@ impl State {
     }
 }
 impl abi::LanguageImports for State {
-    async fn spi_v2(&mut self, request: Vec<u8>) -> wasmtime::Result<Vec<u8>> {
+    async fn spi_v3(&mut self, request: Vec<u8>) -> wasmtime::Result<Vec<u8>> {
         *self.slot.lock().unwrap() = Slot::Waiting(request);
         poll_fn(|_| {
             let mut guard = self.slot.lock().unwrap();
@@ -70,7 +70,7 @@ pub(super) struct Access<'a> {
     pub types: Option<&'a dyn Types>,
     pub notice: Option<&'a mut dyn FnMut(Diagnostic)>,
     pub setting: Option<&'a dyn Fn(&str) -> Option<Setting>>,
-    pub emit: Option<&'a mut dyn FnMut(Row) -> Result<()>>,
+    pub receiver: Option<&'a mut dyn RowReceiver>,
 }
 impl<'a> Access<'a> {
     pub fn session(budget: crate::CallBudget, host: &'a dyn Host, types: &'a dyn Types) -> Self {
@@ -222,7 +222,10 @@ impl<'a, 't> Driver<'a, 't> {
             }
             let statement = matches!(
                 request,
-                Request::Execute(..) | Request::Read(..) | Request::Stream(..)
+                Request::Execute(..)
+                    | Request::Read(..)
+                    | Request::Stream(..)
+                    | Request::Forward(..)
             );
             let result = match request {
                 Request::Answer(bytes) => return Ok(Stop::Answer(bytes)),

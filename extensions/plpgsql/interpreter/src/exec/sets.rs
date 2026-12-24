@@ -24,7 +24,7 @@ pub(crate) struct SetResult<'a> {
     fields: Vec<(String, Oid)>,
     record_projection: Option<Vec<sql_types::SqlType>>,
     emitted: usize,
-    emit: &'a mut dyn FnMut(Vec<ScalarValue>) -> error::Result<()>,
+    receiver: &'a mut dyn sql_spi::RowReceiver,
 }
 
 impl<'a> SetResult<'a> {
@@ -70,7 +70,7 @@ impl<'a> SetResult<'a> {
             resolver,
             record_projection,
             emitted: 0,
-            emit: &mut *context.emit,
+            receiver: &mut *context.receiver,
         })
     }
 
@@ -83,7 +83,7 @@ impl<'a> SetResult<'a> {
         } else {
             row
         };
-        (self.emit)(row)?;
+        self.receiver.emit(row)?;
         self.emitted += 1;
         Ok(())
     }
@@ -216,7 +216,7 @@ impl Execution<'_> {
 
         let plan = bindings
             .bind(self.host, |bind| {
-                self.host.prepare(source, bind, Purpose::ReturnQuery)
+                self.host.prepare(source, bind, Purpose::ResultSet)
             })
             .map_err(|e| sql_context(self.host, e, source))?;
         let set = self.frame.set.as_mut().ok_or_else(sql_error::invalid_row)?;
@@ -227,11 +227,16 @@ impl Execution<'_> {
         )
         .map_err(|error| sql_context(self.host, error, source))?;
         let start = set.emitted;
-        plan.stream(sql_spi::StreamMode::Collect, &mut |row| {
-            set.append(row)?;
-            Ok(true)
-        })
-        .map_err(|e| sql_context(self.host, e, source))?;
+        if set.record_projection.is_none() {
+            set.emitted += set.receiver.append_plan(plan.as_ref())
+                .map_err(|e| sql_context(self.host, e, source))?;
+        } else {
+            plan.stream(sql_spi::StreamMode::Collect, &mut |row| {
+                set.append(row)?;
+                Ok(true)
+            })
+            .map_err(|e| sql_context(self.host, e, source))?;
+        }
         let count = set.emitted - start;
         self.frame.processed(count as u64);
         Ok(())

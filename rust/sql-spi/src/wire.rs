@@ -192,6 +192,7 @@ pub enum Request {
     Execute(Vec<u8>, Binding, Demand, bool),
     Read(u32, Demand),
     Stream(u32, StreamMode),
+    Forward(u32),
     Open(u32, String, Vec<u8>, Option<bool>, bool),
     Release(u32),
     Available(String),

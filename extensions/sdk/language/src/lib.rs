@@ -26,7 +26,7 @@ mod types;
 pub mod abi {
     wit_bindgen::generate!({world:"language",path:"../../../rust/sql-spi/wit",pub_export_macro:true});
 }
-use abi::{Guest, spi_v2};
+use abi::{Guest, spi_v3};
 
 pub struct Component<L>(std::marker::PhantomData<L>);
 struct Session;
@@ -41,7 +41,7 @@ fn exchange<T: DeserializeOwned>(
 ) -> SqlResult<T> {
     let mut request = request;
     loop {
-        match decode::<Packet<T>>(&spi_v2(&encode(&request)?))? {
+        match decode::<Packet<T>>(&spi_v3(&encode(&request)?))? {
             Packet::Done(result) => return result.map_err(|e| e.error()),
             Packet::Ask(call) => request = Request::Answer(callback(call)?),
         }
@@ -95,6 +95,30 @@ impl<L: Language + Default> Guest for Component<L> {
     }
 }
 
+#[derive(Default)]
+struct OutputRows(Batch);
+
+impl OutputRows {
+    fn send(rows: Batch) -> SqlResult<bool> {
+        rpc::<()>(Request::Emit(rows)).map(|_| true)
+    }
+    fn flush(&mut self) -> SqlResult<()> {
+        self.0.flush(Self::send).map(|_| ())
+    }
+}
+
+impl RowReceiver for OutputRows {
+    fn emit(&mut self, row: Row) -> SqlResult<()> {
+        self.0.push(&row, Self::send).map(|_| ())
+    }
+    fn append_plan(&mut self, plan: &dyn Plan) -> SqlResult<usize> {
+        let id = plan.remote_handle().ok_or_else(sql_error::invalid_row)?;
+        // Previously emitted rows must arrive before the forwarded stream.
+        self.flush()?;
+        rpc(Request::Forward(id))
+    }
+}
+
 fn invoke<L: Language + Default>(input: &[u8]) -> SqlResult<Returned> {
     let returned = match decode(input)? {
         Invoke::Function {
@@ -104,12 +128,10 @@ fn invoke<L: Language + Default>(input: &[u8]) -> SqlResult<Returned> {
             arguments,
             fields,
         } => {
-            let mut output = Batch::default();
-            let send = |batch| rpc::<()>(Request::Emit(batch)).map(|_| true);
-            let mut emit = |row| output.push(&row, send).map(|_| ());
+            let mut output = OutputRows::default();
             let set = fields.as_deref().map(|fields| Set {
                 fields,
-                emit: &mut emit,
+                receiver: &mut output,
             });
             let result = L::default().call(
                 &Session,
@@ -124,7 +146,7 @@ fn invoke<L: Language + Default>(input: &[u8]) -> SqlResult<Returned> {
                     set,
                 ),
             )?;
-            output.flush(send)?;
+            output.flush()?;
             result
         }
         Invoke::Trigger {

@@ -460,7 +460,7 @@ impl Statements for Invocation<'_, '_> {
                 spi::Purpose::Cursor(positioned.then_some(&mut locator))
             }
             Purpose::Expression => spi::Purpose::Expression(&mut constant),
-            Purpose::ReturnQuery => spi::Purpose::ReturnQuery,
+            Purpose::ResultSet => spi::Purpose::ResultSet,
         };
         let command_kind = parsed.classify().map_err(context)?;
         let plan = match command_kind {

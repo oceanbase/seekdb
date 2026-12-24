@@ -75,7 +75,7 @@ impl Calls<'_> {
             args,
             Some(sql_spi::Set {
                 fields: set.fields,
-                emit: &mut |row| {
+                receiver: &mut |row: sql_spi::Row| {
                     let limit = || sql_error::Diagnostic::error(sql_error::SqlState::OUT_OF_MEMORY, "query memory limit exceeded");
                     let bytes = row.iter().fold(
                         row.capacity().saturating_mul(std::mem::size_of::<ScalarValue>()),

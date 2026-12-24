@@ -62,9 +62,28 @@ pub enum Validation<'a> {
     Trigger(&'a [u8]),
 }
 
+/// Output of this invocation. Forwarding preserves row order and reports
+/// the number of rows actually accepted by the caller.
+pub trait RowReceiver {
+    fn emit(&mut self, row: Row) -> Result<()>;
+    fn append_plan(&mut self, plan: &dyn crate::Plan) -> Result<usize> {
+        let mut count = 0;
+        plan.stream(crate::StreamMode::Collect, &mut |row| {
+            self.emit(row)?;
+            count += 1;
+            Ok(true)
+        })?;
+        Ok(count)
+    }
+}
+
+impl<F: FnMut(Row) -> Result<()>> RowReceiver for F {
+    fn emit(&mut self, row: Row) -> Result<()> { self(row) }
+}
+
 pub struct Set<'a> {
     pub fields: &'a [(String, Oid)],
-    pub emit: &'a mut dyn FnMut(Row) -> Result<()>,
+    pub receiver: &'a mut dyn RowReceiver,
 }
 
 pub struct Call<'a> {

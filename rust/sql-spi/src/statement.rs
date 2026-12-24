@@ -60,7 +60,8 @@ pub enum Purpose {
     /// Explicit OPEN needs a positioned portal. A FOR query streams rows
     /// directly and can consume a dynamic command with RETURNING.
     Cursor { positioned: bool },
-    ReturnQuery,
+    /// A query whose output must be a row stream.
+    ResultSet,
 }
 
 #[derive(serde::Serialize, serde::Deserialize)]
@@ -79,6 +80,8 @@ pub enum StreamMode {
 }
 
 pub trait Plan {
+    /// Only a proxy can identify a remote plan. The token belongs to this call.
+    fn remote_handle(&self) -> Option<u32> { None }
     fn columns(&self) -> &[Column];
     fn parameterized(&self) -> bool;
     fn constant(&self) -> bool;

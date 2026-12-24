@@ -87,7 +87,11 @@ fn nested_calls_share_the_transaction_and_rollback_before_when() {
     for _ in 0..10 {
         let timeout = query(&mut session, "SELECT exhaust(10)").unwrap_err();
         let report = crate::into_diagnostic(timeout).unwrap();
-        assert_eq!(report.state, sql_error::SqlState::QUERY_CANCELED, "{report:?}");
+        assert_eq!(
+            report.state,
+            sql_error::SqlState::QUERY_CANCELED,
+            "{report:?}"
+        );
     }
     query(&mut session, "RESET statement_timeout").unwrap();
     assert_eq!(scalar(&mut session, "SELECT count(*) FROM audit_wasm"), 0);
@@ -116,4 +120,46 @@ fn batches_keep_order_across_sql_and_procedural_rows() {
         assert_eq!(row[0].as_i64().unwrap(), Some(i as i64));
     }
     assert!(rows[514][0].is_null());
+}
+
+#[test]
+fn forwarded_results_preserve_diagnostics_and_reject_mismatched_rows() {
+    let dir = tempfile::tempdir().unwrap();
+    let instance = Instance::open(dir.path()).unwrap();
+    let config = Config::open(&dir.path().join("etc/test.conf"), Default::default()).unwrap();
+    let mut session = Session::new(instance.main, Arc::new(config), || false, 1);
+    query(
+        &mut session,
+        "CREATE FUNCTION forwarded() RETURNS SETOF int LANGUAGE plpgsql AS $$
+        DECLARE n int;
+        BEGIN
+          RETURN QUERY SELECT i FROM generate_series(1,3) t(i);
+          GET DIAGNOSTICS n = ROW_COUNT;
+          RETURN NEXT n;
+          RETURN QUERY SELECT 42 WHERE false;
+          GET DIAGNOSTICS n = ROW_COUNT;
+          RETURN NEXT n;
+          RETURN QUERY EXECUTE 'SELECT 7';
+        END $$",
+    )
+    .unwrap();
+    let rows = query(&mut session, "SELECT * FROM forwarded()").unwrap();
+    let values: Vec<_> = rows
+        .iter()
+        .map(|row| row[0].as_i64().unwrap().unwrap())
+        .collect();
+    assert_eq!(values, [1, 2, 3, 3, 0, 7]);
+
+    query(
+        &mut session,
+        "CREATE FUNCTION wrong_result() RETURNS SETOF int LANGUAGE plpgsql AS $$
+        BEGIN RETURN QUERY SELECT 'x'::text; END $$",
+    )
+    .unwrap();
+    let error = query(&mut session, "SELECT * FROM wrong_result()").unwrap_err();
+    assert_eq!(
+        crate::into_diagnostic(error).unwrap().state,
+        sql_error::SqlState::DATATYPE_MISMATCH
+    );
+    assert_eq!(scalar(&mut session, "SELECT count(*) FROM forwarded()"), 6);
 }
