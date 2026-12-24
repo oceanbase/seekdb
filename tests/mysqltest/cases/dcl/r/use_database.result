@@ -1,0 +1,17 @@
+drop user use_u1;
+create user use_u1 identified by 'ObQa984!Fixture';
+grant select on test.* to use_u1;
+use Oceanbase;
+ERROR 42000: Access denied for user 'use_u1'@'%' to database 'oceanbase'
+grant select on oceanbaSE.* to use_u1;
+select count(*) from oceanbase.__all_database_privilege where user_id=
+(select user_id from oceanbase.__all_user where user_name='use_u1');
+count(*)
+2
+use OCEANBASE;
+use oceanBasE;
+select * from __all_virtual_server_stat where 1=0;
+svr_ip	svr_port	sql_port	rpc_port	cpu_capacity	cpu_capacity_max	cpu_assigned	cpu_assigned_max	mem_capacity	mem_assigned	data_disk_capacity	data_disk_in_use	log_disk_capacity	log_disk_assigned	log_disk_in_use	rpc_cert_expire_time	rpc_tls_enabled	memory_limit	data_disk_allocated	start_service_time	create_time	role	switchover_status	log_restore_source	sync_scn	readable_scn	pending_role
+select * from oceanBASE.__all_virtual_server_stat where 1=0;
+svr_ip	svr_port	sql_port	rpc_port	cpu_capacity	cpu_capacity_max	cpu_assigned	cpu_assigned_max	mem_capacity	mem_assigned	data_disk_capacity	data_disk_in_use	log_disk_capacity	log_disk_assigned	log_disk_in_use	rpc_cert_expire_time	rpc_tls_enabled	memory_limit	data_disk_allocated	start_service_time	create_time	role	switchover_status	log_restore_source	sync_scn	readable_scn	pending_role
+drop user use_u1;

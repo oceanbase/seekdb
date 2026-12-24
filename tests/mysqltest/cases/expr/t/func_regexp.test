@@ -577,3 +577,14 @@ SELECT TRIM( SUBSTRING( SUBSTRING( '∷ ∶ ∫ ∮ ∝ ∞ ∧ ∨ ∑ ∏ ∪ 
 select cast('NAMEXX' as BINARY) regexp BINARY '^[A-Z]+$', cast('NAME66' as BINARY) regexp BINARY '^[A-Z]+$';
 
 drop database ly;
+
+# Additional assertions merged from the pipeline collection.
+--disable_query_log
+connect (ci_merged,$OBMYSQL_MS0,admin,$OBMYSQL_PWD,test,$OBMYSQL_PORT);
+connection ci_merged;
+--enable_query_log
+--source cases/expr/include/regular_expressions_func.inc
+--disable_query_log
+connection default;
+disconnect ci_merged;
+--enable_query_log

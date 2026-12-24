@@ -1,0 +1,482 @@
+--disable_query_log
+let $ci_saved__enable_index_merge = query_get_value(select value from oceanbase.__all_virtual_sys_parameter_stat where name='_enable_index_merge', value, 1);
+--enable_query_log
+# owner: zyx439997
+# owner group: storage
+# description: text retrieval query with es match mode
+
+--disable_warnings
+drop database if exists fts;
+create database fts;
+use fts;
+--enable_warnings
+
+create table t_ir_single_column(
+  digest varchar(512),
+  detail varchar(4096),
+  seq int,
+  fulltext index i1(detail),
+  fulltext index i2(digest),
+  index i3(seq));
+
+create table t_helper (
+  content varchar(512),
+  id int,
+  fulltext index i1(content));
+
+--result_format 4
+
+--replace_regex /(?m)[ \t]+$//
+explain select score() from t_ir_single_column where match (detail^1.2, "computer^2 system^1","operator=or;boost=1.5;minimum_should_match=2;score_norm=min-max;type=best_fields");
+select score() from t_ir_single_column where match (detail^1.2, "computer^2 system^1","operator=or;boost=1.5;minimum_should_match=2;score_norm=min-max;type=best_fields");
+--replace_regex /(?m)[ \t]+$//
+explain select score() from t_ir_single_column where match (detail^1.2, "computer^2 system^1","");
+select score() from t_ir_single_column where match (detail^1.2, "computer^2 system^1","");
+--replace_regex /(?m)[ \t]+$//
+explain select score() from t_ir_single_column where match (detail^1.2, detail^1, "computer^2 system^1","");
+select score() from t_ir_single_column where match (detail^1.2, detail^1, "computer^2 system^1","");
+
+--error 1064
+explain select score() from t_ir_single_column where match (detail^1.2, detail, "computer^2 system^1","");
+--error 1235
+explain select * from t_ir_single_column where match (detail^1.2, detail^1, "computer^2 system^1","");
+--error 1235
+explain select *, score() from t_ir_single_column where match (detail^1.2, detail^1, "computer^2 system^1","") order by match (detail^1.2, detail^1, "computer^2 system^1","");
+
+--replace_regex /(?m)[ \t]+$//
+explain select *, score() from t_ir_single_column where match (detail^1.2, detail^1, "computer^2 system^1","");
+select *, score() from t_ir_single_column where match (detail^1.2, detail^1, "computer^2 system^1","");
+--replace_regex /(?m)[ \t]+$//
+explain select *, score() from t_ir_single_column where match (detail^1.2, digest^1, "computer^2 system^1","") and seq > 1 order by seq;
+select *, score() from t_ir_single_column where match (detail^1.2, detail^1, "computer^2 system^1","") and seq > 1 order by seq;
+--replace_regex /(?m)[ \t]+$//
+explain select *, score() from t_ir_single_column where match (detail^1.2, digest^1, "computer^2 system^1","") order by score();
+select *, score() from t_ir_single_column where match (detail^1.2, detail^1, "computer^2 system^1","") order by score();
+
+
+insert into t_ir_single_column (digest, detail, seq) values
+    ("Gerard Salton", "Gerard A. Gerry Salton (8 March 1927 – 28 August 1995) was a professor of Computer Science at Cornell University. Salton was perhaps the leading computer scientist working in the field of information retrieval during his time, and the father of Information Retrieval", 0),
+    ("Edgar F. Codd", "Edgar Frank Ted Codd (19 August 1923 – 18 April 2003) was an English computer scientist who, while working for IBM, invented the relational model for database management, the theoretical basis for relational databases and relational database management systems. ", 1),
+    ("Michael Stonebraker", "Michael Ralph Stonebraker (born October 11, 1943[6]) is a computer scientist specializing in database systems. Through a series of academic prototypes and commercial startups, Stonebraker's research and products are central to many relational databases. ", 2),
+    ("Geoffrey Hinton", "Geoffrey Everest Hinton CC FRS FRSC (born 6 December 1947) is a British-Canadian computer scientist and cognitive psychologist, most noted for his work on artificial neural networks.", 3),
+    ("Yann LeCun", "Yann André LeCun[1] (born 8 July 1960) is a Turing Award winning French computer scientist working primarily in the fields of machine learning, computer vision, mobile robotics and computational neuroscience.", 4),
+    ("Ken Thompson", "Kenneth Lane Thompson (born February 4, 1943) is an American pioneer of computer science. Thompson worked at Bell Labs for most of his career where he designed and implemented the original Unix operating system. ", 5),
+    ("Gordon Plotkin", "Gordon David Plotkin, FRS FRSE MAE (born 9 September 1946) is a theoretical computer scientist in the School of Informatics at the University of Edinburgh. Plotkin is probably best known for his introduction of structural operational semantics (SOS) and his work on denotational semantics.", 6),
+    ("Leslie Lamport", "Leslie B. Lamport (born February 7, 1941) is an American computer scientist and mathematician. Lamport is best known for his seminal work in distributed systems, and as the initial developer of the document preparation system LaTeX", 7);
+
+alter system flush plan cache;
+alter system set _enable_index_merge=false;
+
+--sleep 2
+
+--replace_regex /(?m)[ \t]+$//
+explain select score() from t_ir_single_column where match (detail^1.2, "computer^2 system^1","");
+--result_format 2
+--replace_numeric_round 15
+select score() from t_ir_single_column where match (detail^1.2, "computer^2 system^1","");
+--result_format 4
+
+
+--replace_regex /(?m)[ \t]+$//
+explain select *, score() from t_ir_single_column where match (detail^1.2, "computer^2 system^1","");
+--result_format 2
+--replace_numeric_round 15
+select *, score() from t_ir_single_column where match (detail^1.2, "computer^2 system^1","");
+--result_format 4
+
+--error 1235
+select *, score() from t_ir_single_column where match (detail^1, digest^2,"computer^2 system^1","") or seq > 1;
+--result_format 2
+--replace_numeric_round 15
+select *, score() from t_ir_single_column where match (detail^1, digest^2,"computer^2 system^1","") and seq > 1;
+--result_format 4
+
+
+--error 1235
+select *, score() from t_ir_single_column where match (detail^1, digest^2,"computer^2 system^1","") or match(detail^1,"computer^2 system^1","");
+
+--error 1235
+select *, score() from t_ir_single_column where match (detail^1, digest^2,"computer^2 system^1","") and match(detail^1,"computer^2 system^1","");
+--error 1235
+select *, score() from t_ir_single_column where match (detail^1, digest^2,"computer^2 system^1","") and match (detail) against ("test");
+--error 1235
+select *, score() from t_ir_single_column where match (detail^1, digest^2,"computer^2 system^1","") or match (detail) against ("test");
+--error 1235
+select *, score() from t_ir_single_column where match (detail^1, digest^2,"computer^2 system^1","") > 1;
+--error 1235
+select *, score() from t_ir_single_column where match (detail^1, digest^2,"computer^2 system^1","") > 1 or match(detail^1,"computer^2 system^1","") < 1;
+--error 1235
+select *, score() from t_ir_single_column where match (detail^1, digest^2,"computer^2 system^1","") > 1 and match(detail^1,"computer^2 system^1","") < 1;
+--error 1235
+select *, score() from t_ir_single_column where match (detail^1, digest^2,"computer^2 system^1","") or match(digest^1,"computer^2 system^1","") or match(detail^1,"computer^2 system^1","");
+--error 1235
+select *, score() from t_ir_single_column where match (detail^1, digest^2,"computer^2 system^1","") or match(digest^1,"computer^2 system^1","") and match(detail^1,"computer^2 system^1","");
+--error 1235
+select *, score() from t_ir_single_column where match (detail^1, digest^2,"computer^2 system^1","") and match(digest^1,"computer^2 system^1","");
+--error 1235
+select *, score() from t_ir_single_column where match (detail^1, digest^2,"computer^2 system^1","") and match(digest^1,"computer^2 system^1","") or match(digest^1,"computer^2","");
+--error 1235
+select *, score() from t_ir_single_column where match (detail^1, "computer^2 system^1","") or seq > 1;
+--error 1235
+select *, score() from t_ir_single_column where match (detail^1, "computer^2 system^1","") or match (digest^1, "computer^2 system^1","") or seq > 1;
+--error 1235
+select *, score() from t_ir_single_column where match (detail^1, digest^2,"computer^2 system^1","") or match (digest^1,"computer^2 system^1","") and seq < 1;
+--error 1235
+select *, score() from t_ir_single_column where (match (detail^1, digest^2,"computer^2 system^1","") or match (digest^1,"computer^2 system^1","")) and seq < 1;
+--error 1235
+select *, score() from t_ir_single_column where match (detail^1, digest^2,"computer^2 system^1","") or (match (digest^1,"computer^2 system^1","") and seq < 1);
+--error 1235
+select score() from t_ir_single_column where match(detail) against('document');
+--error 1235
+select *, score() from t_ir_single_column where (match (detail^1, digest^2,"computer^2 system^1","") + match(digest^1,"computer^2 system^1","")) > 1;
+
+# single table
+
+--error 1235
+select score() from t_ir_single_column where match(detail^1, "test", "") and match(detail^1, "test2", "");
+--error 1235
+select score() from t_ir_single_column where match(detail^1, "test", "") and match(digest^1, "test2", "");
+--error 1235
+select score() from t_ir_single_column where match(detail^1, "test", "") and match(detail) against("test2");
+--error 1235
+select score() from t_ir_single_column where match(detail) against("test2") and match(detail^1, "test", "");
+--error 1235
+select score() from t_ir_single_column where match(detail^1, "test", "") or match(detail^1, "test2", "");
+--error 1235
+select score() from t_ir_single_column where match(detail^1, "test", "") or match(digest^1, "test2", "");
+--error 1235
+select score() from t_ir_single_column where match(detail^1, "test", "") or match(detail) against("test2");
+--error 1235
+select score() from t_ir_single_column where match(detail) against("test2") or match(detail^1, "test", "");
+--error 1235
+select score() from t_ir_single_column order by match(detail^1, "test", "");
+--error 1235
+select * from t_ir_single_column where match(detail^1, "test", "") and match(detail^1, "test2", "");
+--error 1235
+select * from t_ir_single_column where match(detail^1, "test", "") and match(digest^1, "test2", "");
+--error 1235
+select * from t_ir_single_column where match(detail^1, "test", "") and match(detail) against("test2");
+--error 1235
+select * from t_ir_single_column where match(detail) against("test2") and match(detail^1, "test", "");
+--error 1235
+select * from t_ir_single_column where match(detail^1, "test", "") or match(detail^1, "test2", "");
+--error 1235
+select * from t_ir_single_column where match(detail^1, "test", "") or match(digest^1, "test2", "");
+--error 1235
+select * from t_ir_single_column where match(detail^1, "test", "") or match(detail) against("test2");
+--error 1235
+select * from t_ir_single_column where match(detail) against("test2") or match(detail^1, "test", "");
+--error 1235
+select * from t_ir_single_column order by match(detail^1, "test", "");
+
+# multiple tables
+
+--error 1210
+select score() from t_ir_single_column join t_helper on seq = id where match(detail^1, content^1, "test", "");
+--error 1235
+select score() from t_ir_single_column join t_helper on seq = id where match(detail^1, "test", "") and match(content^1, "test", "");
+--error 1235
+select score() from t_ir_single_column join t_helper on seq = id where match (detail) against ("test") and match(content^1, "test", "");
+--error 1235
+select score() from t_ir_single_column join t_helper on seq = id where match(content^1, "test", "") and match (detail) against ("test");
+--error 1235
+select score() from t_ir_single_column join t_helper on seq = id where match(detail^1, "test", "") or match(content^1, "test", "");
+--error 1235
+select score() from t_ir_single_column join t_helper on seq = id where match (detail) against ("test") or match(content^1, "test", "");
+--error 1235
+select score() from t_ir_single_column join t_helper on seq = id where match(content^1, "test", "") or match (detail) against ("test");
+--error 1210
+select * from t_ir_single_column join t_helper on seq = id where match(detail^1, content^1, "test", "");
+--error 1235
+select * from t_ir_single_column join t_helper on seq = id where match(detail^1, "test", "") and match(content^1, "test", "");
+--error 1235
+select * from t_ir_single_column join t_helper on seq = id where match (detail) against ("test") and match(content^1, "test", "");
+--error 1235
+select * from t_ir_single_column join t_helper on seq = id where match(content^1, "test", "") and match (detail) against ("test");
+--error 1235
+select * from t_ir_single_column join t_helper on seq = id where match(detail^1, "test", "") or match(content^1, "test", "");
+--error 1235
+select * from t_ir_single_column join t_helper on seq = id where match (detail) against ("test") or match(content^1, "test", "");
+--error 1235
+select * from t_ir_single_column join t_helper on seq = id where match(content^1, "test", "") or match (detail) against ("test");
+
+--replace_regex /(?m)[ \t]+$//
+explain select *, score() from t_ir_single_column where match (detail^1,"computer^2 system^1","operator=or;boost=1.5;minimum_should_match=2;score_norm=min-max;type=best_fields");
+select *, score() from t_ir_single_column where match (detail^1,"computer^2 system^1","operator=or;boost=1.5;minimum_should_match=2;score_norm=min-max;type=best_fields");
+
+--replace_regex /(?m)[ \t]+$//
+explain select *, score() from t_ir_single_column where match (detail^1, digest^2,"computer^2 system^1","operator=or;boost=1.5;minimum_should_match=2;score_norm=min-max;type=best_fields");
+select *, score() from t_ir_single_column where match (detail^1, digest^2,"computer^2 system^1","operator=or;boost=1.5;minimum_should_match=2;score_norm=min-max;type=best_fields");
+
+--error 1235
+select *, score() from t_ir_single_column where match (detail^1,"computer^2 system^1","operator=or;boost=-1;minimum_should_match=3;score_norm=min-max;type=best_fields");
+--error 1235
+select *, score() from t_ir_single_column where match (detail^1,"computer^2 system^1","operator=and;boost=1;minimum_should_match=3;score_norm=min-max;type=best_fields");
+--error 1235
+select *, score() from t_ir_single_column where match (detail^1,"computer^2 system^1","operator=1;boost=1;minimum_should_match=3;score_norm=min-max;type=best_fields");
+select *, score() from t_ir_single_column where match (detail^1,"computer^2 system^1","operator=or;boost=1;minimum_should_match=3;score_norm=min-max;type=best_fields");
+--error 1235
+select *, score() from t_ir_single_column where match (detail^1,"computer^1 system^0.1","operat;minimum_should_match=2;score_norm=min-max;type=best_fields");
+--error 1235
+select *, score() from t_ir_single_column where match (detail^NULL,"computer^2 system","operator=or;boost=1;minimum_should_match=2;score_norm=min-max;type=best_fields");
+--error 1235
+select *, score() from t_ir_single_column where match (detail^1,"computer^2system","operator=or;boost=1;minimum_should_match=2;score_norm=min-max;type=best_fields");
+--error 1235
+select *, score() from t_ir_single_column where match (detail^1,"computer^0 system","operator=or;boost=1;minimum_should_match=2;score_norm=min-max;type=best_fields");
+--error 1235
+select *, score() from t_ir_single_column where match (detail^1,"computer^-1 system","operator=or;boost=1;minimum_should_match=2;score_norm=min-max;type=best_fields");
+--error 1235
+select * from t_ir_single_column where match (detail^1,"computer system","operator=or;boost=1;minimum_should_match=2;score_norm=min-max;type=best_fields");
+--error 1235
+select * from t_ir_single_column where match (detail^1,"computer system","operator=or;boost=1;minimum_should_match=2;score_norm=min-max;type=best_fields") or match (detail^1,"computer system",'');
+
+select *, score() from t_ir_single_column where match (detail^1,"computer^2 system^0.1","operator=or;boost=1;minimum_should_match=2;score_norm=min-max;type=best_fields");
+select *, score() from t_ir_single_column where match (detail^1,"computer^2 system","operator=or;boost=1;minimum_should_match=2;score_norm=min-max;type=best_fields");
+
+# for bug
+ CREATE TABLE `document_table` (
+  `id` bigint(20) NOT NULL AUTO_INCREMENT,
+  `title` varchar(255) NOT NULL,
+  `content` text DEFAULT NULL,
+  `author` varchar(100) DEFAULT NULL,
+  `tags` varchar(255) DEFAULT NULL,
+  `status` int(11) DEFAULT '1',
+  `create_time` datetime DEFAULT CURRENT_TIMESTAMP,
+  `user_id` bigint(20) DEFAULT NULL,
+  `post_type` varchar(50) DEFAULT NULL,
+  PRIMARY KEY (`id`),
+  FULLTEXT KEY `idx_title` (`title`) WITH PARSER space PARSER_PROPERTIES=(min_token_size=3,max_token_size=84) BLOCK_SIZE 16384,
+  FULLTEXT KEY `idx_content` (`content`) WITH PARSER space PARSER_PROPERTIES=(min_token_size=3,max_token_size=84) BLOCK_SIZE 16384,
+  FULLTEXT KEY `idx_author` (`author`) WITH PARSER space PARSER_PROPERTIES=(min_token_size=3,max_token_size=84) BLOCK_SIZE 16384,
+  FULLTEXT KEY `idx_tags` (`tags`) WITH PARSER space PARSER_PROPERTIES=(min_token_size=3,max_token_size=84) BLOCK_SIZE 16384
+) ORGANIZATION INDEX AUTO_INCREMENT = 1 DEFAULT CHARSET = utf8mb4 ROW_FORMAT = DYNAMIC COMPRESSION = 'none' BLOCK_SIZE = 16384 TABLET_SIZE = 134217728 PCTFREE = 0;
+SELECT SCORE(), id, author, create_time
+    FROM document_table
+    WHERE MATCH(title^2.0, content^1.0, 'machine learning model', 'operator=or;minimum_should_match=1;type=most_fields');
+drop table document_table;
+
+CREATE TABLE `test` (
+  `id` bigint(20) NOT NULL AUTO_INCREMENT,
+  `title` varchar(255) NOT NULL,
+  `content` text DEFAULT NULL,
+  `author` varchar(100) DEFAULT NULL,
+  `tags` varchar(255) DEFAULT NULL,
+  `status` int(11) DEFAULT '1',
+  `create_time` datetime DEFAULT CURRENT_TIMESTAMP,
+  `user_id` bigint(20) DEFAULT NULL,
+  `post_type` varchar(50) DEFAULT NULL,
+  `score` varchar(20) DEFAULT NULL,
+  FULLTEXT KEY `idx_title` (`title`) WITH PARSER space PARSER_PROPERTIES=(min_token_size=3,max_token_size=84) BLOCK_SIZE 16384,
+  FULLTEXT KEY `content` (`content`) WITH PARSER space PARSER_PROPERTIES=(min_token_size=3,max_token_size=84) BLOCK_SIZE 16384,
+  FULLTEXT KEY `content_2` (`content`, `title`, `score`) WITH PARSER space PARSER_PROPERTIES=(min_token_size=3,max_token_size=84) BLOCK_SIZE 16384
+) ORGANIZATION INDEX AUTO_INCREMENT = 11 DEFAULT CHARSET = utf8mb4 ROW_FORMAT = DYNAMIC COMPRESSION = 'none' BLOCK_SIZE = 16384 TABLET_SIZE = 134217728 PCTFREE = 0 LOB_INROW_THRESHOLD=32;
+INSERT INTO `test` (`title`, `content`, `author`, `tags`, `status`, `create_time`, `user_id`, `post_type`, `score`) VALUES
+('The Joy of SQL', 'Exploring SQL queries and databases.', 'Alice', 'SQL,Database', 1, CURRENT_TIMESTAMP, 101, 'article', 'A'),
+('Advanced Python', 'An in-depth look at Python programming.', 'Bob', 'Python,Coding', 2, CURRENT_TIMESTAMP, 102, 'tutorial', 'B'),
+('Web Development Basics', 'Understanding HTML, CSS, and JS.', 'Charlie', 'HTML,CSS,JavaScript', 1, CURRENT_TIMESTAMP, 103, 'guide', 'C'),
+('Machine Learning 101', 'Introduction to machine learning concepts.', 'Dave', 'AI,ML', 1, CURRENT_TIMESTAMP, 104, 'course', 'A'),
+('Cooking for Beginners', 'Simple recipes for novice cooks.', 'Eva', 'Cooking,Food', 1, CURRENT_TIMESTAMP, 105, 'recipe', 'B'),
+('Travel Tips', 'How to travel smart and safe.', 'Frank', 'Travel,Adventure', 1, CURRENT_TIMESTAMP, 106, 'blog', 'C'),
+('Financial Planning', 'Strategies for saving and investing money.', 'Grace', 'Finance,Money', 2, CURRENT_TIMESTAMP, 107, 'article', 'D'),
+('Photography Basics', 'Tips for improving your photography skills.', 'Henry', 'Photography,Art', 1, CURRENT_TIMESTAMP, 108, 'guide', 'E'),
+('Fitness Routines', 'Effective exercises for all levels.', 'Ivy', 'Fitness,Health', 1, CURRENT_TIMESTAMP, 109, 'tutorial', 'F'),
+('Gardening Secrets', 'How to grow your own vegetables.', 'Jack', 'Gardening,DIY', 2, CURRENT_TIMESTAMP, 110, 'blog', 'G');
+
+SELECT title,content,SCORE()          FROM test         WHERE MATCH(content^2,'Development Exploring', 'operator=or;minimum_should_match=1;type=most_fields;') ;
+--result_format 2
+--replace_numeric_round 14
+ SELECT title,content,SCORE()          FROM test         WHERE MATCH(title^1.0,'Development Exploring', 'operator=or;minimum_should_match=1;type=most_fields;') ;
+--result_format 4
+
+--result_format 2
+--replace_numeric_round 14
+SELECT title,content,SCORE()          FROM test         WHERE MATCH(title^1.0,content^2,'Development Exploring', 'operator=or;minimum_should_match=1;type=most_fields;') ;
+--result_format 4
+
+
+CREATE TABLE `document_table` (
+  `id` bigint(20) NOT NULL AUTO_INCREMENT,
+  `title_tks` varchar(255) DEFAULT NULL,
+  `title_sm_tks` varchar(255) DEFAULT NULL,
+  `important_kwd` varchar(255) DEFAULT NULL,
+  `important_tks` text DEFAULT NULL,
+  `question_tks` text DEFAULT NULL,
+  `content_ltks` text DEFAULT NULL,
+  `content_sm_ltks` text DEFAULT NULL,
+  `status` int(11) DEFAULT '1',
+  `create_time` datetime DEFAULT CURRENT_TIMESTAMP,
+  `user_id` bigint(20) DEFAULT NULL,
+  `post_type` varchar(50) DEFAULT NULL,
+  PRIMARY KEY (`id`),
+  FULLTEXT KEY `ft_idx_title_tks` (`title_tks`) WITH PARSER ik PARSER_PROPERTIES=(ik_mode="smart") BLOCK_SIZE 16384,
+  FULLTEXT KEY `ft_idx_title_sm_tks` (`title_sm_tks`) WITH PARSER ik PARSER_PROPERTIES=(ik_mode="smart") BLOCK_SIZE 16384,
+  FULLTEXT KEY `ft_idx_important_kwd` (`important_kwd`) WITH PARSER ik PARSER_PROPERTIES=(ik_mode="smart") BLOCK_SIZE 16384,
+  FULLTEXT KEY `ft_idx_important_tks` (`important_tks`) WITH PARSER ik PARSER_PROPERTIES=(ik_mode="smart") BLOCK_SIZE 16384,
+  FULLTEXT KEY `ft_idx_question_tks` (`question_tks`) WITH PARSER ik PARSER_PROPERTIES=(ik_mode="smart") BLOCK_SIZE 16384,
+  FULLTEXT KEY `ft_idx_content_ltks` (`content_ltks`) WITH PARSER ik PARSER_PROPERTIES=(ik_mode="smart") BLOCK_SIZE 16384,
+  FULLTEXT KEY `ft_idx_content_sm_ltks` (`content_sm_ltks`) WITH PARSER ik PARSER_PROPERTIES=(ik_mode="smart") BLOCK_SIZE 16384
+) ORGANIZATION INDEX AUTO_INCREMENT = 4 DEFAULT CHARSET = utf8mb4 ROW_FORMAT = DYNAMIC COMPRESSION = 'none' BLOCK_SIZE = 16384 TABLET_SIZE = 134217728 PCTFREE = 0;
+INSERT INTO `document_table`
+    (`title_tks`, `title_sm_tks`, `important_kwd`, `important_tks`, `question_tks`, `content_ltks`, `content_sm_ltks`, `status`, `create_time`, `user_id`, `post_type`)
+VALUES
+    ('关于华为的事件', '华为事件', '关键字华为', '事情已经发生，关于华为', '问题是华为如何应对', '内容涉及华为发生的事情', '小标题：华为事件', 1, '2025-08-21 20:07:27', 101, 'news'),
+    ('事件报告', '重要事件', '华为科技', '华为在科技领域的重要事件', '华为的挑战', '这篇文章讨论了华为的多项发展', '总结：华为与事件', 1, '2025-08-21 20:07:27', 102, 'report'),
+    ('技术新闻', '科技发展', '华为技术', '详细分析了华为的技术突破', '科技领域中的华为', '华为技术在行业中的作用', '华为技术新闻', 1, '2025-08-21 20:07:27', 103, 'article');
+SELECT SCORE()  FROM document_table  WHERE MATCH(  important_tks^20,    '事^0.4858337040450644332 华为^2147483647 发生^0.24744341320755958',     'operator=or;minimum_should_match=1;boost=1;type=most_fields;score_norm=min-max;' ) order by id;
+drop table document_table;
+
+CREATE TABLE `test1` (
+  `id` bigint(20) NOT NULL AUTO_INCREMENT,
+  `title` varchar(255) NOT NULL,
+  `content` text DEFAULT NULL,
+  `author` varchar(100) DEFAULT NULL,
+  `tags` varchar(255) DEFAULT NULL,
+  `status` int(11) DEFAULT '1',
+  `create_time` datetime DEFAULT CURRENT_TIMESTAMP,
+  `user_id` bigint(20) DEFAULT NULL,
+  `post_type` varchar(50) DEFAULT NULL,
+  `score` varchar(20) DEFAULT NULL,
+  FULLTEXT KEY `content` (`content`) WITH PARSER space PARSER_PROPERTIES=(min_token_size=3,max_token_size=84) BLOCK_SIZE 16384,
+  FULLTEXT KEY `content_2` (`content`, `title`, `score`) WITH PARSER space PARSER_PROPERTIES=(min_token_size=3,max_token_size=84) BLOCK_SIZE 16384,
+  FULLTEXT KEY `title` (`title`, `content`) WITH PARSER space PARSER_PROPERTIES=(min_token_size=3,max_token_size=84) BLOCK_SIZE 16384,
+  FULLTEXT KEY `title_2` (`title`) WITH PARSER ik PARSER_PROPERTIES=(ik_mode="smart") BLOCK_SIZE 16384,
+  FULLTEXT KEY `tags` (`tags`) WITH PARSER space PARSER_PROPERTIES=(min_token_size=3,max_token_size=84) BLOCK_SIZE 16384
+) ORGANIZATION INDEX AUTO_INCREMENT = 21 DEFAULT CHARSET = utf8mb4 ROW_FORMAT = DYNAMIC COMPRESSION = 'none' BLOCK_SIZE = 16384 TABLET_SIZE = 134217728 PCTFREE = 0 LOB_INROW_THRESHOLD=32 ;
+INSERT INTO test1 (id, title, content, author, tags, status, create_time, user_id, post_type, score) VALUES
+(11, 'The Joy of SQL', 'Exploring SQL queries and databases.', 'Alice', 'SQL,Database', 1, '2025-08-25 19:53:17', 101, 'article', 'A'),
+(12, 'Advanced Python', 'An in-depth look at Python programming.', 'Bob', 'Python,Coding', 2, '2025-08-25 19:53:17', 102, 'tutorial', 'B'),
+(13, 'Web Development Basics', 'Understanding HTML, CSS, and JS.', 'Charlie', 'HTML,CSS,JavaScript', 1, '2025-08-25 19:53:17', 103, 'guide', 'C'),
+(14, 'Machine Learning 101', 'Introduction to machine learning concepts.', 'Dave', 'AI,ML', 2, '2025-08-25 19:53:17', 104, 'course', 'A'),
+(15, 'Cooking for Beginners', 'Simple recipes for novice cooks.', 'Eva', 'Cooking,Food', 2, '2025-08-25 19:53:17', 105, 'recipe', 'B'),
+(16, 'Travel Tips', 'How to travel smart and safe.', 'Frank', 'Travel,Adventure', 1, '2025-08-25 19:53:17', 106, 'blog', 'C'),
+(17, 'Financial Planning', 'Strategies for saving and investing money.', 'Grace', 'Finance,Money', 2, '2025-08-25 19:53:17', 107, 'article', 'D'),
+(18, 'Photography Basics', 'Tips for improving your photography skills.', 'Henry', 'Photography,Art', 1, '2025-08-25 19:53:17', 108, 'guide', 'E'),
+(19, 'Fitness Routines', 'Effective exercises for all levels.', 'Ivy', 'Fitness,Health', 2, '2025-08-25 19:53:17', 109, 'tutorial', 'F'),
+(20, 'Gardening Secrets', 'How to grow your own vegetables.', 'Jack', 'Gardening,DIY', 2, '2025-08-25 19:53:17', 110, 'blog', 'G');
+
+--result_format 2
+--replace_numeric_round 14
+SELECT title, content, SCORE()
+FROM test1
+WHERE MATCH(title^1.0, content^2.34, tags^0.53, 'Gardening Development Exploring vegetables^1', 'operator=or;minimum_should_match=1;type=best_fields;boost=1');
+--result_format 4
+
+
+--result_format 2
+--replace_numeric_round 16
+SELECT title, content, SCORE()
+FROM test1
+WHERE MATCH(title^1.0, content^2.34, tags^0.53, 'Gardening Development Exploring vegetables^1', 'operator=or;minimum_should_match=1;type=best_fields;boost=1;score_norm=min-max');
+--result_format 4
+
+drop table test1;
+
+drop table test;
+
+# table name and column name
+
+CREATE TABLE tab1 (
+  content VARCHAR(255),
+  seq int,
+  FULLTEXT INDEX i(content));
+
+CREATE TABLE tab2 (
+  content VARCHAR(255),
+  seq int,
+  FULLTEXT INDEX i(content));
+
+INSERT INTO tab1 VALUES ('Computer Science and Engineering', 2);
+
+INSERT INTO tab2 VALUES ('CSE 224', 2), ('CSE 232', 2), ('LIFR 1A', 5);
+
+--result_format 2
+--replace_numeric_round 15
+SELECT tab1.content as department, tab2.content as course, tab1.seq, SCORE()
+FROM tab1 JOIN tab2 ON tab1.seq = tab2.seq
+WHERE MATCH(tab1.content^1, 'computer science', 'operator=or');
+--result_format 4
+
+
+# character set
+
+CREATE TABLE multilang (
+  en VARCHAR(255),
+  fr VARCHAR(255) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin,
+  seq int NOT NULL AUTO_INCREMENT,
+  FULLTEXT INDEX i_en(en),
+  FULLTEXT INDEX i_fr(fr));
+
+INSERT INTO multilang (en, fr) VALUES
+  ('Her sister went to the same high school in Canada as her.', 'Sa soœur est allée au même lycée qu\'elle au Canada.'),
+  ('They will take a vacation abroad this summer in the same region.', 'Ils prendront des vacances à l\'étranger cet été dans la même région.'),
+  ('He would have gained a lot if he had invested in the bonds market last summer.', 'Il aurait beaucoup gagné s\'il avait investi sur le marché obligataire l\'été dernier.');
+
+--error 1210
+SELECT fr, SCORE() FROM multilang WHERE MATCH(en^1, fr^1, 'summer Canada', '');
+
+SELECT fr, SCORE() FROM multilang WHERE MATCH(fr^1, 'même^1.5 région lycée', 'minimum_should_match=2;');
+
+# index merge
+
+alter system set _enable_index_merge = true;
+drop table if exists t1, t2;
+
+create table t1(
+  id int primary key,
+  name varchar(128),
+  detail text,
+  year int,
+  fulltext index i1(name),
+  fulltext index i2(detail),
+  index i3(year));
+
+create table t2(
+  id int primary key,
+  category int,
+  index i(category));
+
+insert into t1 values
+(0, "IBM Db2", "Db2 operating system OS/2.)", 1983),
+(16, "Apache Storm", "Apache Storm learning applications.", 2012);
+
+insert into t2 values
+(0, 3),
+(16, 2);
+
+--replace_regex /(?m)[ \t]+$//
+explain select *, score() from t1 join t2 on t1.id = t2.id
+where match (detail^1.2, "system^2 Storm^1", "") and category = 3 and year = 1983;
+
+--replace_regex /(?m)[ \t]+$//
+explain select *,score() from t1 where match (detail^1.2, "system^2 Storm^1",
+"") and year > 1990;
+
+--result_format 2
+--replace_numeric_round 15
+select *,score() from t1 where match (detail^1.2, "system^2 Storm^1",
+"") and year > 1990;
+--result_format 4
+
+
+--error 1235
+explain select *,score() from t1 where match (detail^1.2, "system^2 Storm^1",
+"") or year > 1990;
+
+--error 1235
+select *,score() from t1 where match (detail^1.2, "system^2 Storm^1",
+"") or year > 1990;
+
+drop table t1;
+
+alter system set _enable_index_merge = false;
+
+drop table multilang;
+
+drop database fts;
+
+# Restore case-owned state and connections.
+--delimiter ;
+--disable_query_log
+connection default;
+eval alter system set _enable_index_merge='$ci_saved__enable_index_merge';
+--enable_query_log

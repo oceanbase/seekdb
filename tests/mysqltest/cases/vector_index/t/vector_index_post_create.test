@@ -408,3 +408,28 @@ connect(sys_conn, $OBMYSQL_MS0, root@sys,,oceanbase, $OBMYSQL_PORT);
 connection sys_conn;
 alter system set _enable_add_fulltext_index_to_existing_table = false;
 disconnect sys_conn;
+
+# Additional assertions merged from the pipeline collection.
+--disable_query_log
+connect (ci_merged,$OBMYSQL_MS0,admin,$OBMYSQL_PWD,test,$OBMYSQL_PORT);
+connection ci_merged;
+let $ci_merged_vector_budget = query_get_value(select value from oceanbase.__all_virtual_sys_parameter_stat where name='vector_memory_limit', value, 1);
+--enable_query_log
+--source cases/vector_index/include/hnsw_post_create_without_pk.inc
+--disable_query_log
+connection ci_merged;
+eval alter system set vector_memory_limit='$ci_merged_vector_budget';
+connection default;
+disconnect ci_merged;
+--enable_query_log
+
+# Auxiliary-column nullability must survive online DDL.
+--disable_query_log
+connect (ci_extra_columns,$OBMYSQL_MS0,admin,$OBMYSQL_PWD,test,$OBMYSQL_PORT);
+connection ci_extra_columns;
+--enable_query_log
+--source cases/vector_index/include/vector_index_extra_columns.inc
+--disable_query_log
+connection default;
+disconnect ci_extra_columns;
+--enable_query_log

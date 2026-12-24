@@ -1,0 +1,865 @@
+#Environmental cleaning
+drop user wmj456@'%';
+drop database obwmjtest;
+create database obwmjtest;
+create user wmj456 identified by 'wmj456';
+grant all on *.* to wmj456 WITH GRANT OPTION;
+mysql_regular_replace-4
+REGEXP_replace
+
+# 数字，字符串，符号，特殊符号，号码，日期，中文，邮箱
+drop table t1;
+create table t1(a int, b varchar(50));
+insert into t1 values(1,'qqqqqqqdqqqqq');
+insert into t1 values(2,'(020)12345678');
+insert into t1 values(3,'192.168.0.1');
+insert into t1 values(4,'123a34cc');
+insert into t1 values(5,'DNF*cf（QQ华夏');
+insert into t1 values(6,'\n换行符');
+insert into t1 values(7,'  (⊙o⊙)？');
+insert into t1 values(8,'http');
+insert into t1 values(9,'ftp');
+insert into t1 values(10,'https');
+insert into t1 values(11,'ftps');
+#
+# 数字
+select a,REGEXP_REPLACE(b,'[1-9]','[1-9]',1,1,'m') "REGEXP_REPLACE"  from t1 where a=1;
+a	REGEXP_REPLACE
+1	qqqqqqqdqqqqq
+select a,REGEXP_REPLACE(b, '[1-9]{1,5}','[1-9]',1,2) "REGEXP_REPLACE"  from t1 where a=4;
+a	REGEXP_REPLACE
+4	123a[1-9]cc
+select REGEXP_REPLACE('1,2,3','[^,]','?',2,2) "REGEXP_REPLACE" from dual;
+REGEXP_REPLACE
+1,2,?
+select REGEXP_REPLACE('1,2,3','[^,]','NULL',1,1) "REGEXP_REPLACE" from dual;
+REGEXP_REPLACE
+NULL,2,3
+# bug:33269398
+select REGEXP_REPLACE(b||CHAR(10),'a.','我',1,1) "REGEXP_REPLACE" from t1;
+REGEXP_REPLACE
+0
+0
+1
+1
+0
+0
+0
+0
+0
+0
+0
+Warnings:
+Warning	1292	Truncated incorrect DOUBLE value: 'qqqqqqqdqqqqq'
+Warning	1292	Truncated incorrect DOUBLE value: '(020)12345678'
+Warning	1292	Truncated incorrect DOUBLE value: '192.168.0.1'
+Warning	1292	Truncated incorrect DOUBLE value: '123a34cc'
+Warning	1292	Truncated incorrect DOUBLE value: 'DNF*cf（QQ华夏'
+Warning	1292	Truncated incorrect DOUBLE value: '
+换行符'
+Warning	1292	Truncated incorrect DOUBLE value: '  (⊙o⊙)？'
+Warning	1292	Truncated incorrect DOUBLE value: 'http'
+Warning	1292	Truncated incorrect DOUBLE value: 'ftp'
+Warning	1292	Truncated incorrect DOUBLE value: 'https'
+Warning	1292	Truncated incorrect DOUBLE value: 'ftps'
+select b,REGEXP_REPLACE(b,'a.',CHAR(13),1,1) "REGEXP_REPLACE" from t1;
+ERROR HY000: Character set 'binary' cannot be used in conjunction with 'utf8mb4_general_ci' in regexp function call.
+select REGEXP_REPLACE('1,2,3','[^,]',sign(15),2,2) "REGEXP_REPLACE" from dual;
+REGEXP_REPLACE
+1,2,1
+#
+# 匹配非数字和空白字符
+select regexp_replace('我爱你中国232、。，我爱你895', '[^\\d\s]+','m') "REGEXPR_REPLACE" from dual;
+REGEXPR_REPLACE
+m232m895
+select regexp_replace('我爱你中国232、。，我爱你895', '[^\\d\s]+','m',3,2) "REGEXPR_REPLACE" from dual;
+REGEXPR_REPLACE
+我爱你中国232m895
+select regexp_replace('我爱你中国232、。，我爱你895', '[^\\d\s]+','mm',3,1) "REGEXPR_REPLACE" from dual;
+REGEXPR_REPLACE
+我爱mm232、。，我爱你895
+select regexp_replace('我爱你中国232、。，我爱你895', '\d','mm豆',1,1) "REGEXPR_REPLACE" from dual;
+REGEXPR_REPLACE
+我爱你中国232、。，我爱你895
+select regexp_replace('我爱你中国232、。，我爱你895', '\d','mm豆',1,1) "REGEXPR_REPLACE" from dual;
+REGEXPR_REPLACE
+我爱你中国232、。，我爱你895
+# 匹配空格
+select regexp_replace('Hello, 大家好！greeting','[[:space:]]+','m') from dual;
+regexp_replace('Hello, 大家好！greeting','[[:space:]]+','m')
+Hello,m大家好！greeting
+select regexp_replace('Hello, 大家好！ greeting','( ){1,}','m') from dual;
+regexp_replace('Hello, 大家好！ greeting','( ){1,}','m')
+Hello,m大家好！mgreeting
+select regexp_replace('Hello, 大家好！ greeting',' {1,}','m') from dual;
+regexp_replace('Hello, 大家好！ greeting',' {1,}','m')
+Hello,m大家好！mgreeting
+#
+# replace_string 字符，数字，中文，空，空格，null，函数，正则表达式，子表达分组
+select a,b,REGEXP_REPLACE(b,'[1-9]','[1-9]',1,1,'m') "REGEXP_REPLACE"  from t1 where a=1;
+a	b	REGEXP_REPLACE
+1	qqqqqqqdqqqqq	qqqqqqqdqqqqq
+select a,b,REGEXP_REPLACE(b, '[1-9]{1,5}','[1-9]',1,2) "REGEXP_REPLACE"  from t1 where a=4;
+a	b	REGEXP_REPLACE
+4	123a34cc	123a[1-9]cc
+select a,b,REGEXP_REPLACE(b, '[1-9]{1,2}',' ',1,2) "REGEXP_REPLACE"  from t1 where a=4;
+a	b	REGEXP_REPLACE
+4	123a34cc	12 a34cc
+select a,b,REGEXP_REPLACE(b, '[1-9]{1,2}','',1,1) "REGEXP_REPLACE"  from t1 where a=4;
+a	b	REGEXP_REPLACE
+4	123a34cc	3a34cc
+select a,b,REGEXP_REPLACE(b, '[1-9]{1,2}', ,1,2) "REGEXP_REPLACE"  from t1 where a=4;
+select a,b,REGEXP_REPLACE(b, '[1-9]{1,2}',999,1,2) "REGEXP_REPLACE"  from t1 where a=4;
+a	b	REGEXP_REPLACE
+4	123a34cc	12999a34cc
+select a,b,REGEXP_REPLACE(b, '[1-9]{1,2}',999,1,4) "REGEXP_REPLACE"  from t1 where a=4;
+a	b	REGEXP_REPLACE
+4	123a34cc	123a34cc
+select REGEXP_REPLACE('1,2,3','[^,]','?',2,2) "REGEXP_REPLACE" from dual;
+REGEXP_REPLACE
+1,2,?
+select REGEXP_REPLACE('1,2,3','[^,]','NULL',1,1) "REGEXP_REPLACE" from dual;
+REGEXP_REPLACE
+NULL,2,3
+select REGEXP_REPLACE('1,2,3','[^,]',NULL,1,1) "REGEXP_REPLACE" from dual;
+REGEXP_REPLACE
+NULL
+select REGEXP_REPLACE('1,2,3','[^,]',NULL,1,2) "REGEXP_REPLACE" from dual;
+REGEXP_REPLACE
+NULL
+select REGEXP_REPLACE(b||CHAR(10),'a.','我',1,1) "REGEXP_REPLACE" from t1;
+REGEXP_REPLACE
+0
+0
+1
+1
+0
+0
+0
+0
+0
+0
+0
+Warnings:
+Warning	1292	Truncated incorrect DOUBLE value: 'qqqqqqqdqqqqq'
+Warning	1292	Truncated incorrect DOUBLE value: '(020)12345678'
+Warning	1292	Truncated incorrect DOUBLE value: '192.168.0.1'
+Warning	1292	Truncated incorrect DOUBLE value: '123a34cc'
+Warning	1292	Truncated incorrect DOUBLE value: 'DNF*cf（QQ华夏'
+Warning	1292	Truncated incorrect DOUBLE value: '
+换行符'
+Warning	1292	Truncated incorrect DOUBLE value: '  (⊙o⊙)？'
+Warning	1292	Truncated incorrect DOUBLE value: 'http'
+Warning	1292	Truncated incorrect DOUBLE value: 'ftp'
+Warning	1292	Truncated incorrect DOUBLE value: 'https'
+Warning	1292	Truncated incorrect DOUBLE value: 'ftps'
+select REGEXP_REPLACE(b,'[1-9]{1,2}',[1-9],1,1) "REGEXP_REPLACE" from t1 where a=4;
+select REGEXP_REPLACE(b,'[1-9]{1,2}',' {1}',1,1) "REGEXP_REPLACE" from t1 where a=4;
+REGEXP_REPLACE
+ {1}3a34cc
+select REGEXP_REPLACE(b,'[1-9]{1,2}','\d',1,1) "REGEXP_REPLACE" from t1 where a=4;
+REGEXP_REPLACE
+d3a34cc
+select REGEXP_REPLACE('09/29/2008', '^([0-9]{2})/([0-9]{2})/([0-9]{4})$', '\3-\1-\2') "REGEXP_REPLACE" from dual;
+REGEXP_REPLACE
+3-1-2
+select REGEXP_REPLACE('09/29/2008', '^([0-9]{2})/([0-9]{2})/([0-9]{4})$', '\3-999') "REGEXP_REPLACE" from dual;
+REGEXP_REPLACE
+3-999
+select REGEXP_REPLACE('🍣🍣111', '🍣', '蛋糕',1,1) "REGEXP_REPLACE" from dual;
+REGEXP_REPLACE
+蛋糕🍣111
+#
+# position / occurrence / match_param
+select b,REGEXP_REPLACE(b,'[1-9]+',1,1) "REGEXP_REPLACE" from t1 where a=4;
+b	REGEXP_REPLACE
+123a34cc	1a1cc
+select b,REGEXP_REPLACE(b,'[1-9]+',-3,1) "REGEXP_REPLACE" from t1 where a=4;
+b	REGEXP_REPLACE
+123a34cc	-3a-3cc
+select b,REGEXP_REPLACE(b,'[1-9]+',10,1) "REGEXP_REPLACE" from t1 where a=4;
+b	REGEXP_REPLACE
+123a34cc	10a10cc
+select b,REGEXP_REPLACE(b,'[1-9]+','m',1) "REGEXP_REPLACE" from t1 where a=4;
+b	REGEXP_REPLACE
+123a34cc	mamcc
+select b,REGEXP_REPLACE(b,'[1-9]+',NULL,1) "REGEXP_REPLACE" from t1 where a=4;
+b	REGEXP_REPLACE
+123a34cc	NULL
+select b,REGEXP_REPLACE(b,'[1-9]+', ,1) "REGEXP_REPLACE" from t1 where a=4;
+select b,REGEXP_REPLACE(b,'[1-9]+',[,1) "REGEXP_REPLACE" from t1 where a=4;
+select b,REGEXP_REPLACE(b,'[1-9]',1,2) "REGEXP_REPLACE" from t1 where a=4;
+b	REGEXP_REPLACE
+123a34cc	111a11cc
+# 开发特意设计如此
+select b,REGEXP_REPLACE(b,'[1-9]',1,0) "REGEXP_REPLACE" from t1 where a=4;
+ERROR HY000: Incorrect arguments to use position or occurrence in regexp_replace
+select b,REGEXP_REPLACE(b,'[hh]','T',1,0) "REGEXP_REPLACE" from t1 where a=4;
+b	REGEXP_REPLACE
+123a34cc	123a34cc
+select b,REGEXP_REPLACE(b,'[1-9]',1,0,-1) "REGEXP_REPLACE" from t1 where a=4;
+ERROR HY000: Incorrect arguments to use position or occurrence in regexp_replace
+select b,REGEXP_REPLACE(b,'[1-9]',1,1,'v') "REGEXP_REPLACE" from t1 where a=4;
+b	REGEXP_REPLACE
+123a34cc	111a11cc
+Warnings:
+Warning	1292	Truncated incorrect INTEGER value: 'v'
+select b,REGEXP_REPLACE(b,'[1-9]',1,0,NULL) "REGEXP_REPLACE" from t1 where a=4;
+b	REGEXP_REPLACE
+123a34cc	NULL
+select b,REGEXP_REPLACE(b,'[1-9]',1,0, ) "REGEXP_REPLACE" from t1 where a=4;
+select REGEXP_REPLACE(b,'[1-9]',1,0,' ') "REGEXP_REPLACE" from t1 where a=4;
+ERROR HY000: Incorrect arguments to use position or occurrence in regexp_replace
+select b,REGEXP_REPLACE(b,'d',5,1,0,'i') "REGEXP_REPLACE" from t1 where a=5;
+b	REGEXP_REPLACE
+DNF*cf（QQ华夏	5NF*cf（QQ华夏
+select b,REGEXP_REPLACE(b,'d',5,0,0,'i') "REGEXP_REPLACE" from t1 where a=5;
+ERROR HY000: Incorrect arguments to use position or occurrence in regexp_replace
+select a, REGEXP_REPLACE(b,'[d-n]',1,1,0,'im') "REGEXP_REPLACE" from t1 where a=4;
+a	REGEXP_REPLACE
+4	123a34cc
+select REGEXP_REPLACE('qqÀqq','À',2,1,0,'c') "REGEXP_REPLACE" from dual;
+REGEXP_REPLACE
+qq2qq
+select REGEXP_REPLACE('qqÀqq','À',2,0,0,'C') "REGEXP_REPLACE" from dual;
+ERROR HY000: Incorrect arguments to use position or occurrence in regexp_replace
+select REGEXP_REPLACE(b,'ht tp',1,1,0,'x') "REGEXP_REPLACE" from t1;
+ERROR HY000: Incorrect arguments to use match param in regexp expression
+# 字符串 / 标点符号/ 不匹配大小写
+select a,b,REGEXP_REPLACE(b, '[d-f]*$','痘痘',1,0) "REGEXP_REPLACE" from t1 where a=5;
+a	b	REGEXP_REPLACE
+5	DNF*cf（QQ华夏	DNF*cf（QQ华夏痘痘
+select a,b,REGEXP_REPLACE(b, '[D-F]','痘痘',1,0,'i') "REGEXP_REPLACE" from t1 where a=5;
+a	b	REGEXP_REPLACE
+5	DNF*cf（QQ华夏	痘痘N痘痘*c痘痘（QQ华夏
+select a,b,REGEXP_REPLACE(b, '[d-n]','痘痘',1,0,'im') "REGEXP_REPLACE" from t1 where a=5;
+a	b	REGEXP_REPLACE
+5	DNF*cf（QQ华夏	痘痘痘痘痘痘*c痘痘（QQ华夏
+select a,b,REGEXP_REPLACE(b, '[d-n]','痘痘',1,0,'i') "REGEXP_REPLACE" from t1 where a=5;
+a	b	REGEXP_REPLACE
+5	DNF*cf（QQ华夏	痘痘痘痘痘痘*c痘痘（QQ华夏
+select a,b,REGEXP_REPLACE(b, '[d-n.]','痘痘',1,0,'mn') "REGEXP_REPLACE" from t1 where a=5;
+a	b	REGEXP_REPLACE
+5	DNF*cf（QQ华夏	痘痘痘痘痘痘*c痘痘（QQ华夏
+# 以下不兼容5.7mysql
+#
+# 错误的表达式
+SELECT REGEXP_REPLACE('500She, CA','[S]+',1) "REGEXP_REPLACE" FROM DUAL;
+REGEXP_REPLACE
+5001he, CA
+SELECT REGEXP_REPLACE('500She, CA','[S]+') "REGEXP_REPLACE" FROM DUAL;
+REGEXP_REPLACE
+500he, CA
+select REGEXP_REPLACE(b,'[]',1) "REGEXP_REPLACE" from t1 where a=4;
+select REGEXP_REPLACE(b,'(1{1,[]})',1) "REGEXP_REPLACE" from t1 where a=4;
+ERROR HY000: unmatched bracket in regular expression
+drop table t1;
+create table t1(a int, b varchar(6));
+insert into t1 values(1,'aaa');
+insert into t1 values(1,'bbb');
+# 替换int类型数据
+select regexp_replace(b, '[^\\d\s]+',12345) "REGEXPR_REPLACE" from t1;
+REGEXPR_REPLACE
+12345
+12345
+# 数据31位数据
+select regexp_replace(b, '[^\\d\s]+',1234567891011121314151617181920) "REGEXPR_REPLACE" from t1;
+REGEXPR_REPLACE
+1234567891011121314151617181920
+1234567891011121314151617181920
+drop table t1;
+create table t1(a int, b varchar(50));
+insert into t1 values(1,'ab cd ef');
+insert into t1 values(2,'ghijkl');
+insert into t1 values(3,'fo\r\nfo');
+insert into t1 values(4,'opq \r');
+insert into t1 values(5,'abc'||char(13)||'def');
+insert into t1 values(6,'ghi'||char(10)||'jkl');
+insert into t1 values(7,'12/31/2020');
+insert into t1 values(8,'cfddns');
+insert into t1 values(9,'MM');
+#
+# aisii码
+select a, b, REGEXP_REPLACE(ascii(b),'99','豆豆') "REGEXP_REPLACE"  from t1;
+a	b	REGEXP_REPLACE
+1	ab cd ef	97
+2	ghijkl	103
+3	fo
+fo	102
+4	opq 	111
+7	12/31/2020	49
+8	cfddns	豆豆
+9	MM	77
+select a, b, REGEXP_REPLACE(ascii(b),'\d','豆豆') "REGEXP_REPLACE"  from t1;
+a	b	REGEXP_REPLACE
+1	ab cd ef	97
+2	ghijkl	103
+3	fo
+fo	102
+4	opq 	111
+7	12/31/2020	49
+8	cfddns	99
+9	MM	77
+#
+# lower / sign 函数
+select a, REGEXP_REPLACE(LOWER(b),'mm','中国') "REGEXP_REPLACE"  from t1;
+a	REGEXP_REPLACE
+1	ab cd ef
+2	ghijkl
+3	fo
+fo
+4	opq 
+7	12/31/2020
+8	cfddns
+9	中国
+select a, sign(REGEXP_REPLACE(LOWER(b),'ghijkl','123')) "SIGN_FUNC"  from t1 where a=2;
+a	SIGN_FUNC
+2	1
+#
+# 匹配'fo\r\nfo'
+select a, REGEXP_REPLACE(b,'^f.*$','清虚道人') "REGEXP_REPLACE" from t1;
+a	REGEXP_REPLACE
+1	ab cd ef
+2	ghijkl
+3	fo
+fo
+4	opq 
+7	12/31/2020
+8	cfddns
+9	MM
+#
+# 匹配日期
+select a, REGEXP_REPLACE(b,'^([0-9]{2})/([0-9]{2})/([0-9]{4})$','\1') "REGEXP_REPLACE"  from t1;
+a	REGEXP_REPLACE
+1	ab cd ef
+2	ghijkl
+3	fo
+fo
+4	opq 
+7	1
+8	cfddns
+9	MM
+#
+# 忽略换行符
+select a, REGEXP_REPLACE(b,'[.cd.]','道衍') "REGEXP_REPLACE" from t1;
+a	REGEXP_REPLACE
+1	ab 道衍道衍 ef
+2	ghijkl
+3	fo
+fo
+4	opq 
+7	12/31/2020
+8	道衍f道衍道衍ns
+9	MM
+drop table t2;
+CREATE TABLE t2(
+a tinyint,a1 smallint,a2 mediumint,a3 int,a4 bigint,a5 float,a6 double,
+b char(20),b1 varchar(20),b2 tinytext,b3 text, b4 mediumtext, b5 mediumtext,
+c date,c1 time,c2 datetime,c3 timestamp
+);
+insert into t2 values(56,-451,547,262,498,121.6598,13.596,'尔晴看','快递','秦岭路','反馈卡','#$%咖啡','01223555','2020-01-12','23:59:59','2020-01-23 21:29:31','2020-01-13 21:29:31'),
+(0,-959,1245,-1233,899,236.785,237.966,'##@$`12`','fsf231','疯狂起来','#付款卡#','过滤器','18u8328','2019-01-12','21:00:00','2018-11-13 17:16:25','2015-07-05 20:18:18'),
+(95,599,-432,5955,4452,0.123,15.293,'蔻千人','3可可粉','呸呸呸','￥@#','料工费','59595分','2019-05-23','11:29:29','2012-12-19 01:59:03','2008-05-13 10:25:19'),
+(null,653,-6567,5687,-23654,11.265445,45.123456,'哈哈哈','酷酷的','Adkg','#@#@','咳咳咳','噢噢噢','2020-01-07','13:59:12','2020-01-07 13:59:59','2020-09-23 11:22:33'),
+(-126,3256,8388605,-21474836,45787845,12.25656,15.46556,'ADK','欧派','反馈卡','','覆盖掉开发',null,'1995-01-07','23:59:59','1995-12-07 18:59:59','1998-09-23 11:22:33'),
+(-0,565,123412,4123,345,123412.5664,null,'防范','咖啡','dml','ipad','华为','ssoq','2010-05-09','07:59:19','2011-11-01 23:59:59','2015-07-21 10:11:23');
+#
+# 匹配日期类型的数据
+select c, REGEXP_REPLACE(c,'([0-9]{4})-([0-9]{2})-([0-9]{2})','曼玉') "REGEXP_REPLACE" from t2;
+c	REGEXP_REPLACE
+2020-01-12	曼玉
+2019-01-12	曼玉
+2019-05-23	曼玉
+2020-01-07	曼玉
+1995-01-07	曼玉
+2010-05-09	曼玉
+select c1, REGEXP_REPLACE(c1,'^([0-9]{2}):([0-9]{2}):([0-9]{2}).*$','曼玉') "REGEXP_REPLACE" from t2;
+c1	REGEXP_REPLACE
+23:59:59	曼玉
+21:00:00	曼玉
+11:29:29	曼玉
+13:59:12	曼玉
+23:59:59	曼玉
+07:59:19	曼玉
+select a,b,REGEXP_REPLACE(a,'\\d','曼玉',1) "REGEXP_REPLACE" from t2;
+a	b	REGEXP_REPLACE
+56	尔晴看	曼玉曼玉
+0	##@$`12`	曼玉
+95	蔻千人	曼玉曼玉
+NULL	哈哈哈	NULL
+-126	ADK	-曼玉曼玉曼玉
+0	防范	曼玉
+select a,b,REGEXP_REPLACE(b,'\\d','曼玉',1) "REGEXP_REPLACE" from t2;
+a	b	REGEXP_REPLACE
+56	尔晴看	尔晴看
+0	##@$`12`	##@$`曼玉曼玉`
+95	蔻千人	蔻千人
+NULL	哈哈哈	哈哈哈
+-126	ADK	ADK
+0	防范	防范
+select a1, REGEXP_REPLACE(a1,'\\d','曼玉',1) "REGEXP_REPLACE" from t2;
+a1	REGEXP_REPLACE
+-451	-曼玉曼玉曼玉
+-959	-曼玉曼玉曼玉
+599	曼玉曼玉曼玉
+653	曼玉曼玉曼玉
+3256	曼玉曼玉曼玉曼玉
+565	曼玉曼玉曼玉
+select a2, REGEXP_REPLACE(a2,'\\d','曼玉',1) "REGEXP_REPLACE" from t2;
+a2	REGEXP_REPLACE
+547	曼玉曼玉曼玉
+1245	曼玉曼玉曼玉曼玉
+-432	-曼玉曼玉曼玉
+-6567	-曼玉曼玉曼玉曼玉
+8388605	曼玉曼玉曼玉曼玉曼玉曼玉曼玉
+123412	曼玉曼玉曼玉曼玉曼玉曼玉
+select a3, REGEXP_REPLACE(a3,'\\d','曼玉',1) "REGEXP_REPLACE" from t2;
+a3	REGEXP_REPLACE
+262	曼玉曼玉曼玉
+-1233	-曼玉曼玉曼玉曼玉
+5955	曼玉曼玉曼玉曼玉
+5687	曼玉曼玉曼玉曼玉
+-21474836	-曼玉曼玉曼玉曼玉曼玉曼玉曼玉曼玉
+4123	曼玉曼玉曼玉曼玉
+select a4, REGEXP_REPLACE(a4,'\\d','曼玉',1) "REGEXP_REPLACE" from t2;
+a4	REGEXP_REPLACE
+498	曼玉曼玉曼玉
+899	曼玉曼玉曼玉
+4452	曼玉曼玉曼玉曼玉
+-23654	-曼玉曼玉曼玉曼玉曼玉
+45787845	曼玉曼玉曼玉曼玉曼玉曼玉曼玉曼玉
+345	曼玉曼玉曼玉
+select a5, REGEXP_REPLACE(a5,'\\d','曼玉',1) "REGEXP_REPLACE" from t2;
+a5	REGEXP_REPLACE
+121.66	曼玉曼玉曼玉.曼玉曼玉
+236.785	曼玉曼玉曼玉.曼玉曼玉曼玉
+0.123	曼玉.曼玉曼玉曼玉
+11.2654	曼玉曼玉.曼玉曼玉曼玉曼玉
+12.2566	曼玉曼玉.曼玉曼玉曼玉曼玉
+123413	曼玉曼玉曼玉曼玉曼玉曼玉
+select a6, REGEXP_REPLACE(a6,'\\d','曼玉',1) "REGEXP_REPLACE" from t2;
+a6	REGEXP_REPLACE
+13.596	曼玉曼玉.曼玉曼玉曼玉
+237.966	曼玉曼玉曼玉.曼玉曼玉曼玉
+15.293	曼玉曼玉.曼玉曼玉曼玉
+45.123456	曼玉曼玉.曼玉曼玉曼玉曼玉曼玉曼玉
+15.46556	曼玉曼玉.曼玉曼玉曼玉曼玉曼玉
+NULL	NULL
+select b, REGEXP_REPLACE(b,'\\S','曼玉',1) "REGEXP_REPLACE" from t2;
+b	REGEXP_REPLACE
+尔晴看	曼玉曼玉曼玉
+##@$`12`	曼玉曼玉曼玉曼玉曼玉曼玉曼玉曼玉
+蔻千人	曼玉曼玉曼玉
+哈哈哈	曼玉曼玉曼玉
+ADK	曼玉曼玉曼玉
+防范	曼玉曼玉
+select b1, REGEXP_REPLACE(b1,'\\S','曼玉',1) "REGEXP_REPLACE" from t2;
+b1	REGEXP_REPLACE
+快递	曼玉曼玉
+fsf231	曼玉曼玉曼玉曼玉曼玉曼玉
+3可可粉	曼玉曼玉曼玉曼玉
+酷酷的	曼玉曼玉曼玉
+欧派	曼玉曼玉
+咖啡	曼玉曼玉
+select b2, REGEXP_REPLACE(b2,'\\S','曼玉',1) "REGEXP_REPLACE" from t2;
+b2	REGEXP_REPLACE
+秦岭路	曼玉曼玉曼玉
+疯狂起来	曼玉曼玉曼玉曼玉
+呸呸呸	曼玉曼玉曼玉
+Adkg	曼玉曼玉曼玉曼玉
+反馈卡	曼玉曼玉曼玉
+dml	曼玉曼玉曼玉
+select b3, REGEXP_REPLACE(b3,'\\S','曼玉',1) "REGEXP_REPLACE" from t2;
+b3	REGEXP_REPLACE
+反馈卡	曼玉曼玉曼玉
+#付款卡#	曼玉曼玉曼玉曼玉曼玉
+￥@#	曼玉曼玉曼玉
+#@#@	曼玉曼玉曼玉曼玉
+
+ipad	曼玉曼玉曼玉曼玉
+select b4, REGEXP_REPLACE(b4,'\\S','曼玉',1) "REGEXP_REPLACE" from t2;
+b4	REGEXP_REPLACE
+#$%咖啡	曼玉曼玉曼玉曼玉曼玉
+过滤器	曼玉曼玉曼玉
+料工费	曼玉曼玉曼玉
+咳咳咳	曼玉曼玉曼玉
+覆盖掉开发	曼玉曼玉曼玉曼玉曼玉
+华为	曼玉曼玉
+select b5, REGEXP_REPLACE(b5,'\\S','曼玉',1) "REGEXP_REPLACE" from t2;
+b5	REGEXP_REPLACE
+01223555	曼玉曼玉曼玉曼玉曼玉曼玉曼玉曼玉
+18u8328	曼玉曼玉曼玉曼玉曼玉曼玉曼玉
+59595分	曼玉曼玉曼玉曼玉曼玉曼玉
+噢噢噢	曼玉曼玉曼玉
+NULL	NULL
+ssoq	曼玉曼玉曼玉曼玉
+select c2, REGEXP_REPLACE(c2,'\\S','曼玉',1) "REGEXP_REPLACE" from t2;
+c2	REGEXP_REPLACE
+2020-01-23 21:29:31	曼玉曼玉曼玉曼玉曼玉曼玉曼玉曼玉曼玉曼玉 曼玉曼玉曼玉曼玉曼玉曼玉曼玉曼玉
+2018-11-13 17:16:25	曼玉曼玉曼玉曼玉曼玉曼玉曼玉曼玉曼玉曼玉 曼玉曼玉曼玉曼玉曼玉曼玉曼玉曼玉
+2012-12-19 01:59:03	曼玉曼玉曼玉曼玉曼玉曼玉曼玉曼玉曼玉曼玉 曼玉曼玉曼玉曼玉曼玉曼玉曼玉曼玉
+2020-01-07 13:59:59	曼玉曼玉曼玉曼玉曼玉曼玉曼玉曼玉曼玉曼玉 曼玉曼玉曼玉曼玉曼玉曼玉曼玉曼玉
+1995-12-07 18:59:59	曼玉曼玉曼玉曼玉曼玉曼玉曼玉曼玉曼玉曼玉 曼玉曼玉曼玉曼玉曼玉曼玉曼玉曼玉
+2011-11-01 23:59:59	曼玉曼玉曼玉曼玉曼玉曼玉曼玉曼玉曼玉曼玉 曼玉曼玉曼玉曼玉曼玉曼玉曼玉曼玉
+select c3, REGEXP_REPLACE(c3,'\\S','曼玉',1) "REGEXP_REPLACE" from t2;
+c3	REGEXP_REPLACE
+2020-01-13 21:29:31	曼玉曼玉曼玉曼玉曼玉曼玉曼玉曼玉曼玉曼玉 曼玉曼玉曼玉曼玉曼玉曼玉曼玉曼玉
+2015-07-05 20:18:18	曼玉曼玉曼玉曼玉曼玉曼玉曼玉曼玉曼玉曼玉 曼玉曼玉曼玉曼玉曼玉曼玉曼玉曼玉
+2008-05-13 10:25:19	曼玉曼玉曼玉曼玉曼玉曼玉曼玉曼玉曼玉曼玉 曼玉曼玉曼玉曼玉曼玉曼玉曼玉曼玉
+2020-09-23 11:22:33	曼玉曼玉曼玉曼玉曼玉曼玉曼玉曼玉曼玉曼玉 曼玉曼玉曼玉曼玉曼玉曼玉曼玉曼玉
+1998-09-23 11:22:33	曼玉曼玉曼玉曼玉曼玉曼玉曼玉曼玉曼玉曼玉 曼玉曼玉曼玉曼玉曼玉曼玉曼玉曼玉
+2015-07-21 10:11:23	曼玉曼玉曼玉曼玉曼玉曼玉曼玉曼玉曼玉曼玉 曼玉曼玉曼玉曼玉曼玉曼玉曼玉曼玉
+#
+# 视图数据
+drop view t1_view;
+create view t1_view as select * from t1;
+# 忽略空格字符
+select a, REGEXP_REPLACE(b,'gh ij kl',1) "REGEXP_REPLACE" from t1_view;
+a	REGEXP_REPLACE
+1	ab cd ef
+2	ghijkl
+3	fo
+fo
+4	opq 
+7	12/31/2020
+8	cfddns
+9	MM
+# 匹配'fo\r\nfo'
+select a, REGEXP_REPLACE(b,'^f.*$','道长请留步') "REGEXP_REPLACE" from t1_view;
+a	REGEXP_REPLACE
+1	ab cd ef
+2	ghijkl
+3	fo
+fo
+4	opq 
+7	12/31/2020
+8	cfddns
+9	MM
+#
+# 匹配 'abcdef'
+select a, REGEXP_REPLACE(b,'^a.*$','道长请留步') "REGEXP_REPLACE" from t1_view;
+a	REGEXP_REPLACE
+1	道长请留步
+2	ghijkl
+3	fo
+fo
+4	opq 
+7	12/31/2020
+8	cfddns
+9	MM
+# 匹配ghi开头
+select a, REGEXP_REPLACE(b,'[ghi]+','道长请留步') "REGEXP_REPLACE" from t1_view;
+a	REGEXP_REPLACE
+1	ab cd ef
+2	道长请留步jkl
+3	fo
+fo
+4	opq 
+7	12/31/2020
+8	cfddns
+9	MM
+#
+# 值类型匹配
+drop table t4;
+CREATE TABLE t4(a bigint,b float, c double);
+INSERT INTO t4 VALUES(0,10.12,-11.21);
+INSERT INTO t4 VALUES(NULL,0,43.565656);
+INSERT INTO t4 VALUES(100,12.12654,0);
+INSERT INTO t4 VALUES(120,120.1111111,121.000000001);
+匹配数值类型，函数，空，NULL
+select a,REGEXP_REPLACE(a,'\\d','阿波罗') "REGEXP_REPLACE" from t4;
+a	REGEXP_REPLACE
+0	阿波罗
+NULL	NULL
+100	阿波罗阿波罗阿波罗
+120	阿波罗阿波罗阿波罗
+select a,b,REGEXP_REPLACE(b,'^[+]{0,1}(\\d+)$','阿波罗') "REGEXP_REPLACE" from t4;
+a	b	REGEXP_REPLACE
+0	10.12	10.12
+NULL	0	阿波罗
+100	12.1265	12.1265
+120	120.111	120.111
+select a, REGEXP_REPLACE(c,'^[^\-].*$','阿波罗') "REGEXP_REPLACE" from t4;
+a	REGEXP_REPLACE
+0	-11.21
+NULL	阿波罗
+100	阿波罗
+120	阿波罗
+select a, REGEXP_REPLACE(a,'\\d','阿波罗') "REGEXP_REPLACE" from t4;
+a	REGEXP_REPLACE
+0	阿波罗
+NULL	NULL
+100	阿波罗阿波罗阿波罗
+120	阿波罗阿波罗阿波罗
+select a, REGEXP_REPLACE(a,'\\d\d\d','阿波罗') "REGEXP_REPLACE" from t4;
+a	REGEXP_REPLACE
+0	0
+NULL	NULL
+100	100
+120	120
+select a, REGEXP_REPLACE(sign(a),'0','阿波罗') "REGEXP_REPLACE" from t4;
+a	REGEXP_REPLACE
+0	阿波罗
+NULL	NULL
+100	1
+120	1
+select a, REGEXP_REPLACE(sign(b),'0','阿波罗') "REGEXP_REPLACE" from t4;
+a	REGEXP_REPLACE
+0	1
+NULL	阿波罗
+100	1
+120	1
+select a, REGEXP_REPLACE(abs(c),'\d','阿波罗') "REGEXP_REPLACE" from t4;
+a	REGEXP_REPLACE
+0	11.21
+NULL	43.565656
+100	0
+120	121.000000001
+select a, REGEXP_REPLACE(round(c,2),'11.21','阿波罗') "REGEXP_REPLACE" from t4;
+a	REGEXP_REPLACE
+0	-阿波罗
+NULL	43.57
+100	0.00
+120	121.00
+select a, REGEXP_REPLACE(a,' ','阿波罗') "REGEXP_REPLACE" from t4;
+a	REGEXP_REPLACE
+0	0
+NULL	NULL
+100	100
+120	120
+select a, REGEXP_REPLACE(a,'','阿波罗') "REGEXP_REPLACE" from t4;
+select a, REGEXP_REPLACE(a,'[=NULL=]','阿波罗') "REGEXP_REPLACE" from t4;
+a	REGEXP_REPLACE
+0	0
+NULL	NULL
+100	100
+120	120
+select a, REGEXP_REPLACE(a,'[= =]','阿波罗') "REGEXP_REPLACE" from t4;
+a	REGEXP_REPLACE
+0	0
+NULL	NULL
+100	100
+120	120
+select a, REGEXP_REPLACE(a,'[.NULL.]','阿波罗') "REGEXP_REPLACE" from t4;
+a	REGEXP_REPLACE
+0	0
+NULL	NULL
+100	100
+120	120
+select a, REGEXP_REPLACE(a,'NULL','阿波罗') "REGEXP_REPLACE" from t4;
+a	REGEXP_REPLACE
+0	0
+NULL	NULL
+100	100
+120	120
+
+# unicode 转换
+drop table t6;
+CREATE TABLE t6(a int,b varchar(300));
+insert into t6 values(1,'\u82f1\u56fd\u738b\u5ba4\u9996\u6b21\u56de\u5e94');
+insert into t6 values(2,'\u65cf\u95ee\u9898\u5c06\u5f97\u5230\u89e3\u51b3');
+insert into t6 values(3,'\u54c8\u91cc\u6885\u6839\u7206\u6599\uff1a\u79cd');
+
+# 错误的表达式：ob不支持
+select a, REGEXP_REPLACE(b,'\\u5{1,3}+','爱丽丝')  "REGEXP_REPLACE" from t6;
+#
+# 左右组合连接查询
+drop table t1_duplicate;
+create table t1_duplicate(a int ,b varchar(50));
+insert into t1_duplicate values(1,'ffxfoxing');
+insert into t1_duplicate values(2,'luozhixiang');
+insert into t1_duplicate values(3,'ghijkl');
+insert into t1_duplicate values(4,'(0991)8477 7755');
+insert into t1_duplicate values(5,'abc');
+insert into t1_duplicate values(6,'2020');
+select a, REGEXP_REPLACE(b,'^gh.*l$','爱丽丝') from t1_duplicate;
+a	REGEXP_REPLACE(b,'^gh.*l$','爱丽丝')
+1	ffxfoxing
+2	luozhixiang
+3	爱丽丝
+4	(0991)8477 7755
+5	abc
+6	2020
+select t1.a, REGEXP_REPLACE(t1.b,'gh.','爱丽丝') from t1 left join t1_duplicate on t1.b='ghijkl' order by t1.a;
+a	REGEXP_REPLACE(t1.b,'gh.','爱丽丝')
+1	ab cd ef
+2	爱丽丝jkl
+2	爱丽丝jkl
+2	爱丽丝jkl
+2	爱丽丝jkl
+2	爱丽丝jkl
+2	爱丽丝jkl
+3	fo
+fo
+4	opq 
+7	12/31/2020
+8	cfddns
+9	MM
+select t1.a, REGEXP_REPLACE(t1.b,'^gh.*$','爱丽丝') from t1 right join t1_duplicate on t1_duplicate.b='ghijkl' order by t1.a;
+a	REGEXP_REPLACE(t1.b,'^gh.*$','爱丽丝')
+NULL	NULL
+NULL	NULL
+NULL	NULL
+NULL	NULL
+NULL	NULL
+1	ab cd ef
+2	爱丽丝
+3	fo
+fo
+4	opq 
+7	12/31/2020
+8	cfddns
+9	MM
+select * from t1,t1_duplicate where t1.b in (REGEXP_REPLACE(t1.b,'ab','爱丽丝')) order by t1.a;
+a	b	a	b
+2	ghijkl	1	ffxfoxing
+2	ghijkl	2	luozhixiang
+2	ghijkl	3	ghijkl
+2	ghijkl	4	(0991)8477 7755
+2	ghijkl	5	abc
+2	ghijkl	6	2020
+3	fo
+fo	1	ffxfoxing
+3	fo
+fo	2	luozhixiang
+3	fo
+fo	3	ghijkl
+3	fo
+fo	4	(0991)8477 7755
+3	fo
+fo	5	abc
+3	fo
+fo	6	2020
+4	opq 	1	ffxfoxing
+4	opq 	2	luozhixiang
+4	opq 	3	ghijkl
+4	opq 	4	(0991)8477 7755
+4	opq 	5	abc
+4	opq 	6	2020
+7	12/31/2020	1	ffxfoxing
+7	12/31/2020	2	luozhixiang
+7	12/31/2020	3	ghijkl
+7	12/31/2020	4	(0991)8477 7755
+7	12/31/2020	5	abc
+7	12/31/2020	6	2020
+8	cfddns	2	luozhixiang
+8	cfddns	3	ghijkl
+8	cfddns	4	(0991)8477 7755
+8	cfddns	5	abc
+8	cfddns	6	2020
+8	cfddns	1	ffxfoxing
+9	MM	2	luozhixiang
+9	MM	3	ghijkl
+9	MM	4	(0991)8477 7755
+9	MM	5	abc
+9	MM	6	2020
+9	MM	1	ffxfoxing
+#
+# replace_string 函数
+select REGEXP_REPLACE('1,2,3','[^,]',sign(15),2,2) "REGEXP_REPLACE" from dual;
+REGEXP_REPLACE
+1,2,1
+select a, REGEXP_REPLACE(sign(a),'0','谢耳朵') "REGEXPR_SUBSTR" from t4;
+a	REGEXPR_SUBSTR
+0	谢耳朵
+NULL	NULL
+100	1
+120	1
+select a, b, REGEXP_REPLACE(sign(b),'0','谢耳朵') "REGEXPR_SUBSTR" from t4;
+a	b	REGEXPR_SUBSTR
+0	10.12	1
+NULL	0	谢耳朵
+100	12.1265	1
+120	120.111	1
+select a,c, REGEXP_REPLACE(abs(c),'\\d','谢耳朵') "REGEXPR_SUBSTR" from t4;
+a	c	REGEXPR_SUBSTR
+0	-11.21	谢耳朵谢耳朵.谢耳朵谢耳朵
+NULL	43.565656	谢耳朵谢耳朵.谢耳朵谢耳朵谢耳朵谢耳朵谢耳朵谢耳朵
+100	0	谢耳朵
+120	121.000000001	谢耳朵谢耳朵谢耳朵.谢耳朵谢耳朵谢耳朵谢耳朵谢耳朵谢耳朵谢耳朵谢耳朵谢耳朵
+select a,c, REGEXP_REPLACE(round(c,2),'11.21','谢耳朵') "REGEXPR_SUBSTR" from t4;
+a	c	REGEXPR_SUBSTR
+0	-11.21	-谢耳朵
+NULL	43.565656	43.57
+100	0	0.00
+120	121.000000001	121.00
+# 查找替换NULL数据
+select regexp_replace(a, '[.NULL.]+',666) "REGEXPR_REPLACE" from t4;
+REGEXPR_REPLACE
+0
+NULL
+100
+120
+select regexp_replace(a, '[. .]+',666) "REGEXPR_REPLACE" from t4;
+REGEXPR_REPLACE
+0
+NULL
+100
+120
+select regexp_replace(a, 'NULL',666) "REGEXPR_REPLACE" from t4;
+REGEXPR_REPLACE
+0
+NULL
+100
+120
+#
+# 嵌套子查询
+select * from t1 where t1.b in (select b from t1_duplicate where t1_duplicate.b in (REGEXP_REPLACE(t1_duplicate.b,'ffxfoxing','刘备')));
+a	b
+2	ghijkl
+#
+# pl/sql
+# 无参函数
+DROP FUNCTION f_test ;//
+CREATE FUNCTION f_test()
+RETURNS varchar(200)
+BEGIN
+DECLARE RESULT varchar(200);
+SELECT b INTO RESULT FROM t1_duplicate WHERE a=3 and t1_duplicate.b in (REGEXP_REPLACE(t1_duplicate.b,'^gh.*l$','ghijkl'));
+RETURN(RESULT);
+END;
+//
+SELECT f_test() FROM dual;
+f_test()
+ghijkl
+#
+# 有一个 in 参数的函数
+DROP FUNCTION f_test ;//
+CREATE FUNCTION f_test(samplename VARCHAR(200))
+RETURNS varchar(200)
+BEGIN
+DECLARE RESULT VARCHAR(200);
+SELECT b INTO RESULT FROM t1_duplicate WHERE a=3 and t1_duplicate.b in (REGEXP_REPLACE(b, samplename,'ghijkl'));
+RETURN(RESULT);
+END;
+//
+SELECT f_test('^gh.*l$') FROM dual;
+f_test('^gh.*l$')
+ghijkl
+SELECT f_test('ffxfoxing') FROM dual;
+f_test('ffxfoxing')
+ghijkl
+#
+# 无参数存储过程
+drop procedure p_test;//
+CREATE PROCEDURE p_test()
+BEGIN
+declare a varchar(200);
+declare b varchar(200);
+SELECT b into a FROM t1_duplicate WHERE a=3 and t1_duplicate.b in (REGEXP_REPLACE(b,'^gh.*l$','ghijkl'));
+SELECT b into b FROM t1_duplicate WHERE a=3 and t1_duplicate.b in (REGEXP_REPLACE(b, 'ffxfoxing','ghijkl'));
+END;
+//
+CALL p_test();
+#
+# out参数存储过程
+drop procedure p_test;//
+CREATE PROCEDURE p_test(OUT wb varchar(100),OUT  wb1 varchar(200))
+BEGIN
+SELECT b into wb FROM t1_duplicate e WHERE e.a=3 and e.b in (REGEXP_REPLACE(b, 'ffxfoxing','ghijkl'));
+SELECT b into wb1 FROM t1_duplicate e WHERE e.a=3 and e.b in (REGEXP_REPLACE(b,'ffxfoxing','ghijkl'));
+END;
+//
+call p_test(@wb,@wb1);
+# Clean up users
+drop user wmj456@'%';

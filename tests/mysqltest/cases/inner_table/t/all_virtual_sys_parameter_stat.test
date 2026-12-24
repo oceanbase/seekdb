@@ -1,0 +1,82 @@
+--disable_query_log
+let $ci_restore_explicit_defaults_for_timestamp = query_get_value(select @@session.explicit_defaults_for_timestamp as value, value, 1);
+--enable_query_log
+# owner: link.zt
+# owner group: SQL1
+# description: 测试虚拟表__all_virtual_sys_parameter_stat
+#tags        : parameter
+
+connect (my_obsys,$OBMYSQL_MS0,admin,$OBMYSQL_PWD,test,$OBMYSQL_PORT);
+connection my_obsys;
+--disable_query_log
+set @@session.explicit_defaults_for_timestamp=off;
+--enable_query_log
+
+
+select table_name from oceanbase.__all_table where table_name = '__all_virtual_sys_parameter_stat';
+use oceanbase;
+desc __all_virtual_sys_parameter_stat;
+select name from __all_virtual_sys_parameter_stat where name not like "module_test_%" group by name order by name;
+--sorted_result
+select section,info from oceanbase.__all_virtual_sys_parameter_stat where name like '%major%' group by name;
+
+--disable_result_log
+show parameters;
+show parameters like '%log%';
+--enable_result_log
+connection default;
+disconnect my_obsys;
+
+# Restore case-owned state and connections.
+--delimiter ;
+--disable_query_log
+connection default;
+--enable_query_log
+
+# Additional assertions merged from the pipeline collection.
+select name, data_type from oceanbase.__all_virtual_sys_parameter_stat where data_type='UNKNOWN' order by name;
+select name, data_type from oceanbase.__all_virtual_sys_parameter_stat where name in ('enable_perf_event','max_string_print_length','default_row_format','log_disk_size','rpc_timeout','open_cursors','cpu_quota_concurrency','range_optimizer_max_mem_size','merger_check_interval','major_freeze_duty_time') order by name;
+select name, data_type from oceanbase.V$OB_PARAMETERS where name in ('enable_perf_event','max_string_print_length','default_row_format','log_disk_size','rpc_timeout','open_cursors','cpu_quota_concurrency','range_optimizer_max_mem_size','merger_check_interval','major_freeze_duty_time') order by name;
+# Current SHOW columns: svr_type,name,data_type,value,info,section,scope,source,edit_level,default_value,isdefault.
+--replace_column 4 value 8 source 11 isdefault
+show parameters where name='enable_perf_event';
+# Current SHOW columns: svr_type,name,data_type,value,info,section,scope,source,edit_level,default_value,isdefault.
+--replace_column 4 value 8 source 11 isdefault
+show parameters where name='max_string_print_length';
+# Current SHOW columns: svr_type,name,data_type,value,info,section,scope,source,edit_level,default_value,isdefault.
+--replace_column 4 value 8 source 11 isdefault
+show parameters where name='default_row_format';
+# Current SHOW columns: svr_type,name,data_type,value,info,section,scope,source,edit_level,default_value,isdefault.
+--replace_column 4 value 8 source 11 isdefault
+show parameters where name='log_disk_size';
+# Current SHOW columns: svr_type,name,data_type,value,info,section,scope,source,edit_level,default_value,isdefault.
+--replace_column 4 value 8 source 11 isdefault
+show parameters where name='rpc_timeout';
+# Current SHOW columns: svr_type,name,data_type,value,info,section,scope,source,edit_level,default_value,isdefault.
+--replace_column 4 value 8 source 11 isdefault
+show parameters where name='open_cursors';
+# Current SHOW columns: svr_type,name,data_type,value,info,section,scope,source,edit_level,default_value,isdefault.
+--replace_column 4 value 8 source 11 isdefault
+show parameters where name='cpu_quota_concurrency';
+# Current SHOW columns: svr_type,name,data_type,value,info,section,scope,source,edit_level,default_value,isdefault.
+--replace_column 4 value 8 source 11 isdefault
+show parameters where name='range_optimizer_max_mem_size';
+# Current SHOW columns: svr_type,name,data_type,value,info,section,scope,source,edit_level,default_value,isdefault.
+--replace_column 4 value 8 source 11 isdefault
+show parameters where name='merger_check_interval';
+# Current SHOW columns: svr_type,name,data_type,value,info,section,scope,source,edit_level,default_value,isdefault.
+--replace_column 4 value 8 source 11 isdefault
+show parameters where name='major_freeze_duty_time';
+
+--delimiter ;
+--disable_query_log
+connection default;
+if ($ci_restore_explicit_defaults_for_timestamp)
+{
+  set session explicit_defaults_for_timestamp=ON;
+}
+if (!$ci_restore_explicit_defaults_for_timestamp)
+{
+  set session explicit_defaults_for_timestamp=OFF;
+}
+--enable_query_log

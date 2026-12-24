@@ -1,0 +1,6 @@
+#
+# Bug #33290090 regression:
+#               bool regexp::check_icu_status: Assertion `false' failed.
+#
+SELECT "hello hello" regexp '\\X' as yesno;
+ERROR HY000: invalid escape \ sequence in regular expression

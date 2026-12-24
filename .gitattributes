@@ -18,3 +18,6 @@ licenses/** -whitespace
 *.i filter=codeformat
 *.ic filter=codeformat
 *.js filter=codeformat
+
+# The regexp fixture asserts literal CR bytes returned by SQL.
+/tests/mysqltest/cases/expr/r/func_regexp_substr.result -text
