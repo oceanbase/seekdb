@@ -145,10 +145,12 @@ impl Session {
     }
 
     fn ddl_for<'a>(&'a self, tx: &'a engine::Transaction, settings: &'a variables::SessionSettings) -> error::Result<Ddl<'a>> {
-        Ok(Ddl::in_transaction(self.instance.catalog()?, self.instance.engine().catalog_transaction(tx))
-            .with_relation_use(&self.activity)
-            .with_search_path(self.path_for(settings))
-            .as_role(catalog::Oid(settings.current_role())))
+        Ok(Ddl::in_transaction(
+            self.instance.catalog()?,
+            self.instance.engine().catalog_transaction(tx),
+            catalog::Oid(settings.current_role()),
+            self.path_for(settings),
+        ).with_relation_use(&self.activity))
     }
 
     /// Keep the next registration set private until commit succeeds. A

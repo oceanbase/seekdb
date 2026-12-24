@@ -351,12 +351,7 @@ impl Session {
             if tx.is_read_only() {
                 return Err(error::transaction::Failure::ReadOnly.into());
             }
-            ::ddl::Ddl::in_transaction(session.instance.catalog()?, session.instance.engine().catalog_transaction(tx)).alter_defaults(
-                database,
-                role,
-                key,
-                value.as_deref(),
-            )
+            session.ddl_context(tx)?.alter_defaults(database, role, key, value.as_deref())
         })
     }
 

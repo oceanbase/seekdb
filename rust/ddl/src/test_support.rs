@@ -21,6 +21,10 @@ use catalog_types::native_table::VersionedColumns;
 pub use crate::drop_relation::DropRelations;
 pub use crate::index::IndexKind;
 
+pub fn in_transaction<'a, S: SchemaChange>(catalog: catalog::DatabaseCatalog<'a>, storage: S) -> Ddl<'a, S> {
+    Ddl::maintenance(catalog, storage)
+}
+
 pub fn create_table(
     ddl: &Ddl<'_, impl SchemaChange>,
     name: &str,

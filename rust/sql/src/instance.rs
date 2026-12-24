@@ -110,8 +110,7 @@ impl RowStore {
         namespace: &catalog::TemporaryNamespace,
     ) -> error::Result<()> {
         self.maintenance_transaction(|tx| {
-            ddl::Ddl::in_transaction(database, self.engine().catalog_transaction(tx))
-                .discard_temporary(namespace)
+            ddl::discard_temporary(database, self.engine().catalog_transaction(tx), namespace)
         })
     }
 
@@ -137,8 +136,7 @@ impl RowStore {
                 let snapshot = engine.catalog_snapshot(tx)?;
                 let db = ClusterCatalog.database(&snapshot, &database)?
                     .with_expression_compiler(super::compile_row_expression);
-                ddl::Ddl::in_transaction(db, engine.catalog_transaction(tx))
-                    .reset_unlogged(&schema, relation)?;
+                ddl::reset_unlogged(db, engine.catalog_transaction(tx), &schema, relation)?;
             }
             Ok(())
         })

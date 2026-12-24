@@ -1867,9 +1867,12 @@ impl Session {
             namespace.record_access();
             // The temporary namespace belongs to this session even after SET
             // ROLE. As at disconnect, the namespace token comes only from it.
-            ddl::Ddl::in_transaction(self.instance.catalog()?, self.instance.engine().catalog_transaction(tx))
-                .with_relation_use(&self.activity)
-                .discard_temporary_contents(namespace)
+            ::ddl::discard_temporary_contents(
+                self.instance.catalog()?,
+                self.instance.engine().catalog_transaction(tx),
+                &self.activity,
+                namespace,
+            )
         })();
         if implicit { self.finish_simple_block(result.is_ok())?; }
         result

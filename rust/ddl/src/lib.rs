@@ -46,6 +46,8 @@ mod temporary;
 mod view;
 
 pub use command::Command;
+pub use table::truncate::reset_unlogged;
+pub use temporary::{discard_temporary, discard_temporary_contents};
 use catalog::DropBehavior;
 use drop_relation::DropRelations;
 use partition::storage::{PartitionKey, PartitionOptions};
@@ -69,15 +71,19 @@ pub struct Ddl<'a, S> {
 }
 
 impl<'a, S: SchemaChange> Ddl<'a, S> {
-    pub fn in_transaction(catalog: DatabaseCatalog<'a>, storage: S) -> Self {
-        Self {
-            storage,
-            catalog,
-            usage: None,
-            notice: None,
-            actor: catalog::Oid(10),
-            path: catalog::SearchPath::new(&[], ""),
-        }
+    /// User commands must supply the effective role and path of this statement.
+    pub fn in_transaction(
+        catalog: DatabaseCatalog<'a>,
+        storage: S,
+        actor: catalog::Oid,
+        path: catalog::SearchPath<'a>,
+    ) -> Self {
+        Self { storage, catalog, usage: None, notice: None, actor, path }
+    }
+
+    // Only namespace cleanup and unlogged recovery run without a user statement.
+    fn maintenance(catalog: DatabaseCatalog<'a>, storage: S) -> Self {
+        Self::in_transaction(catalog, storage, catalog::Oid(10), catalog::SearchPath::new(&[], ""))
     }
 
     pub fn with_relation_use(mut self, usage: &'a dyn RelationUse) -> Self {
@@ -100,16 +106,6 @@ impl<'a, S: SchemaChange> Ddl<'a, S> {
 
     pub fn with_notice(mut self, notice: &'a dyn Fn(String)) -> Self {
         self.notice = Some(notice);
-        self
-    }
-
-    pub fn with_search_path(mut self, path: catalog::SearchPath<'a>) -> Self {
-        self.path = path;
-        self
-    }
-
-    pub fn as_role(mut self, actor: catalog::Oid) -> Self {
-        self.actor = actor;
         self
     }
 

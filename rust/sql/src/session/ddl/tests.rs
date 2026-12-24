@@ -14,7 +14,7 @@
 
 mod column_changes;
 
-use super::{Ddl, TxFailure};
+use super::TxFailure;
 use ::ddl::test_support as fixture;
 use crate::session::tests::{database, run_in, run_ddl, Instance};
 use catalog::ClusterCatalog;
@@ -751,7 +751,7 @@ fn index_projection_blocks_writers_but_allows_readers_until_commit() {
         "DELETE FROM events WHERE id=1",
     ];
     let mut projected = 0;
-    Ddl::in_transaction(database(engine), engine.catalog_transaction(&tx))
+    fixture::in_transaction(database(engine), engine.catalog_transaction(&tx))
         .create_index_with(
             "events",
             table.version(),
@@ -827,7 +827,7 @@ fn backfill_sees_private_inserts_updates_and_deletes_and_recovers_them() {
         )
         .unwrap();
     instance.end_statement(&writer, &statement, false).unwrap();
-    Ddl::in_transaction(database(&instance), instance.catalog_transaction(&writer))
+    fixture::in_transaction(database(&instance), instance.catalog_transaction(&writer))
         .create_index_with(
             "events",
             old.version(),
@@ -1020,7 +1020,7 @@ fn unique_backfill_observes_key_transfers_before_build() {
                 .unwrap();
             engine.end_statement(&tx, &statement, false).unwrap();
         }
-        Ddl::in_transaction(database(&instance), instance.catalog_transaction(&tx))
+        fixture::in_transaction(database(&instance), instance.catalog_transaction(&tx))
             .create_index_with(
                 "events",
                 table.version(),
@@ -1230,7 +1230,7 @@ fn independent_index_builds_reach_backfill_before_either_commits() {
             scope.spawn(move || {
                 let tx = engine.begin(Isolation::ReadCommitted, false).unwrap();
                 let column = table.codec().index_column(b"v").unwrap();
-                Ddl::in_transaction(database(engine), engine.catalog_transaction(&tx)).create_index_with(
+                fixture::in_transaction(database(engine), engine.catalog_transaction(&tx)).create_index_with(
                     name, table.version(), format!("{name}_v").as_bytes(), column,
                     fixture::IndexKind::Ordinary, false,
                     |key, row| {

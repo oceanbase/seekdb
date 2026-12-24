@@ -86,30 +86,43 @@ impl<S: catalog_storage::SchemaChange> Ddl<'_, S> {
     pub fn ensure_temporary_namespace(&self, namespace: &TemporaryNamespace) -> error::Result<()> {
         self.execute(|edit| Ok(edit.ensure_temporary_namespace(namespace)?))
     }
+}
 
-    pub fn discard_temporary_contents(&self, namespace: &TemporaryNamespace) -> error::Result<()> {
-        self.execute(|edit| {
-            if let Some(plan) = edit.temporary_contents(namespace)? {
-                for (oid, name) in plan.dropped_tables()? {
-                    self.check_relation_use(oid, &name, "DROP TABLE")?;
-                }
-                self.apply_deletions(&edit, plan, &mut [])?;
+/// DISCARD TEMP acts on this session's namespace even after SET ROLE.
+pub fn discard_temporary_contents(
+    catalog: catalog::DatabaseCatalog<'_>,
+    storage: impl catalog_storage::SchemaChange,
+    usage: &dyn crate::RelationUse,
+    namespace: &TemporaryNamespace,
+) -> error::Result<()> {
+    let ddl = Ddl::maintenance(catalog, storage).with_relation_use(usage);
+    ddl.execute(|edit| {
+        if let Some(plan) = edit.temporary_contents(namespace)? {
+            for (oid, name) in plan.dropped_tables()? {
+                ddl.check_relation_use(oid, &name, "DROP TABLE")?;
             }
-            Ok(())
-        })
-    }
+            ddl.apply_deletions(&edit, plan, &mut [])?;
+        }
+        Ok(())
+    })
+}
 
-    pub fn discard_temporary(&self, namespace: &TemporaryNamespace) -> error::Result<()> {
-        self.execute(|edit| {
-            let root = match edit.lock_temporary_root(namespace) {
-                Ok(root) => root,
-                // Namespace creation can itself have been rolled back.
-                Err(catalog::Error::SchemaNotFound) => return Ok(()),
-                Err(e) => return Err(e.into()),
-            };
-            self.delete_objects(&edit, &[root], DropBehavior::Cascade, &mut [])
-        })
-    }
+/// Drop the namespace itself at disconnect or during orphan cleanup.
+pub fn discard_temporary(
+    catalog: catalog::DatabaseCatalog<'_>,
+    storage: impl catalog_storage::SchemaChange,
+    namespace: &TemporaryNamespace,
+) -> error::Result<()> {
+    let ddl = Ddl::maintenance(catalog, storage);
+    ddl.execute(|edit| {
+        let root = match edit.lock_temporary_root(namespace) {
+            Ok(root) => root,
+            // Namespace creation can itself have been rolled back.
+            Err(catalog::Error::SchemaNotFound) => return Ok(()),
+            Err(e) => return Err(e.into()),
+        };
+        ddl.delete_objects(&edit, &[root], DropBehavior::Cascade, &mut [])
+    })
 }
 
 fn commit_error(error: error::Error) -> error::Error {

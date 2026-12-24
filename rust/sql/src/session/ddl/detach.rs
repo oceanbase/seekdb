@@ -13,7 +13,7 @@
 // limitations under the License.
 
 //! Concurrent detach spans two session transactions.
-use super::{Ddl, Session};
+use super::Session;
 use ::ddl::partition;
 use sql_error::{Diagnostic, SqlState};
 
@@ -34,20 +34,11 @@ impl Session {
         // link. FINALIZE re-enters exactly the same second transaction.
         let (parent_id, child_id) = self.with_statement(true, |session, access, writer, _, _| {
             let resolver = access.resolver()?;
-            let ddl = Ddl::in_transaction(
-                session.instance.catalog()?,
-                writer.engine.catalog_transaction(writer.tx),
-            )
-            .as_role(catalog::Oid(session.execution_settings().current_role()));
+            let ddl = session.ddl_context(writer.tx)?;
             partition::begin_detach(&ddl, resolver, parent, child)
         })?;
         self.with_statement(true, |session, _, writer, _, _| {
-            Ddl::in_transaction(
-                session.instance.catalog()?,
-                writer.engine.catalog_transaction(writer.tx),
-            )
-            .as_role(catalog::Oid(session.execution_settings().current_role()))
-            .finish_detach(parent_id, child_id)
+            session.ddl_context(writer.tx)?.finish_detach(parent_id, child_id)
         })?;
         Ok(crate::session::Reply::Command("ALTER TABLE", None))
     }

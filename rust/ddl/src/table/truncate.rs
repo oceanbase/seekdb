@@ -88,14 +88,20 @@ impl<S: catalog_storage::SchemaChange> Ddl<'_, S> {
             Ok(targets.cascaded)
         })
     }
+}
 
-    /// Startup owns the recovery transaction. Reset each relation without firing user triggers.
-    pub fn reset_unlogged(&self, schema: &str, relation: catalog::UnloggedRelation) -> error::Result<()> {
-        match relation {
-            catalog::UnloggedRelation::Table(table) => self.truncate_table(TableName { schema, table: &table }),
-            catalog::UnloggedRelation::Sequence(table) => self.execute(|catalog| {
-                Ok(catalog.reset_unlogged_sequence(TableName { schema, table: &table })?)
-            }),
-        }
+/// Startup owns the recovery transaction. Reset each relation without firing user triggers.
+pub fn reset_unlogged(
+    catalog: catalog::DatabaseCatalog<'_>,
+    storage: impl catalog_storage::SchemaChange,
+    schema: &str,
+    relation: catalog::UnloggedRelation,
+) -> error::Result<()> {
+    let ddl = Ddl::maintenance(catalog, storage);
+    match relation {
+        catalog::UnloggedRelation::Table(table) => ddl.truncate_table(TableName { schema, table: &table }),
+        catalog::UnloggedRelation::Sequence(table) => ddl.execute(|catalog| {
+            Ok(catalog.reset_unlogged_sequence(TableName { schema, table: &table })?)
+        }),
     }
 }
