@@ -26,7 +26,7 @@ impl Notices {
         self.0.push(notice);
     }
 
-    pub fn privilege_warnings(&mut self, grant: bool, objects: Vec<String>) {
+    pub(super) fn privilege_warnings(&mut self, grant: bool, objects: Vec<String>) {
         use sql_error::SqlState;
         let (state, message) = if grant {
             (SqlState::PRIVILEGE_NOT_GRANTED, "no privileges were granted")
@@ -43,7 +43,7 @@ impl Notices {
     }
 }
 
-pub fn report_drop(
+pub(super) fn report_drop(
     result: error::Result<()>,
     behavior: crate::DropBehavior,
     label: String,
@@ -63,7 +63,7 @@ pub fn report_drop(
     Ok(())
 }
 
-pub fn acl_kind(name: &str) -> error::Result<catalog::AclKind> {
+pub(super) fn acl_kind(name: &str) -> error::Result<catalog::AclKind> {
     use catalog::AclKind;
     Ok(match name {
         "schema" => AclKind::Schema,
@@ -78,12 +78,12 @@ pub fn acl_kind(name: &str) -> error::Result<catalog::AclKind> {
     })
 }
 
-pub fn report_dropped(objects: Vec<String>, notices: &mut Notices) {
+pub(super) fn report_dropped(objects: Vec<String>, notices: &mut Notices) {
     let dependents: Vec<_> = objects.into_iter().map(catalog::Dependent::from).collect();
     report_cascade(&dependents, notices);
 }
 
-pub fn report_cascade(dependents: &[catalog::Dependent], notices: &mut Notices) {
+pub(super) fn report_cascade(dependents: &[catalog::Dependent], notices: &mut Notices) {
     let message = match dependents {
         [] => return,
         [object] => format!("drop cascades to {}", object.object),
@@ -97,7 +97,7 @@ pub fn report_cascade(dependents: &[catalog::Dependent], notices: &mut Notices) 
     }
 }
 
-pub fn merged_constraints(notices: &mut Notices, merged: Vec<String>) {
+pub(super) fn merged_constraints(notices: &mut Notices, merged: Vec<String>) {
     for name in merged {
         notices.push((
             sql_error::SqlState::SUCCESSFUL_COMPLETION,
@@ -106,7 +106,7 @@ pub fn merged_constraints(notices: &mut Notices, merged: Vec<String>) {
     }
 }
 
-pub fn missing_object(
+pub(super) fn missing_object(
     kind: &str, label: &str, state: sql_error::SqlState, if_exists: bool, notices: &mut Notices,
 ) -> error::Result<()> {
     let message = format!(r#"{kind} "{label}" does not exist"#);
@@ -117,7 +117,7 @@ pub fn missing_object(
     Ok(())
 }
 
-pub fn member_owner<'a>(
+pub(super) fn member_owner<'a>(
     resolver: catalog::Resolver<'_, 'a>, name: catalog::TableName<'a>, if_exists: bool, notices: &mut Notices,
 ) -> error::Result<Option<catalog::TableName<'a>>> {
     if !name.schema.is_empty() && resolver.namespace_oid(name.schema)?.is_none() {
@@ -131,7 +131,7 @@ pub fn member_owner<'a>(
     Ok(Some(owner.name()))
 }
 
-pub fn missing_relation(notices: &mut Notices, name: &[u8]) {
+pub(super) fn missing_relation(notices: &mut Notices, name: &[u8]) {
     notices.push((sql_error::SqlState::SUCCESSFUL_COMPLETION,
         format!("relation \"{}\" does not exist, skipping", String::from_utf8_lossy(name))));
 }

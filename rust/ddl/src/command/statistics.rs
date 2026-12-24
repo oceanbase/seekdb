@@ -12,15 +12,12 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use super::{Ddl, Notices, table_name, execute::Expressions};
+use super::{execute::Expressions, table_name, Ddl, Notices};
 use parser::{StatisticsCommand, TableNameSyntax};
 use sql_error::SqlState;
 
 fn reference(name: TableNameSyntax<'_>) -> parser::TableReference<'_> {
-    parser::TableReference {
-        schema: name.schema.map(parser::Node::as_text),
-        name: name.table.as_text(),
-    }
+    parser::TableReference { schema: name.schema.map(parser::Node::as_text), name: name.table.as_text() }
 }
 
 fn string(bytes: &[u8]) -> error::Result<&str> {
@@ -30,38 +27,25 @@ fn string(bytes: &[u8]) -> error::Result<&str> {
 pub(super) fn execute(
     runtime: &impl Expressions,
     ddl: &Ddl<'_, impl catalog_storage::SchemaChange>,
+    resolver: catalog::Resolver<'_, '_>,
     cmd: StatisticsCommand<'_>,
     notices: &mut Notices,
 ) -> error::Result<&'static str> {
-    let snapshot = ddl.storage.view()?;
-    let resolver = ddl.catalog.resolver(snapshot.as_ref()).with_search_path(ddl.path);
     let resolve = |syntax: TableNameSyntax<'_>| -> error::Result<catalog::Oid> {
         let name = table_name(reference(syntax))?;
-        Ok(resolver.statistics_oid(name)?.ok_or_else(|| {
-            catalog::Error::MissingMember("statistics object", name.table.into())
-        })?)
+        Ok(resolver
+            .statistics_oid(name)?
+            .ok_or_else(|| catalog::Error::MissingMember("statistics object", name.table.into()))?)
     };
     match cmd {
-        StatisticsCommand::Create {
-            table,
-            name,
-            kinds,
-            items,
-            if_absent,
-        } => {
+        StatisticsCommand::Create { table, name, kinds, items, if_absent } => {
             let table = runtime.table(reference(table))?;
-            let target = catalog::TableName {
-                schema: &table.schema_name,
-                table: &table.name,
-            };
+            let target = catalog::TableName { schema: &table.schema_name, table: &table.name };
             let name = match name {
                 Some(n) => Some(resolver.creation_target(table_name(reference(n))?)?),
                 None => None,
             };
-            let kinds = kinds
-                .iter()
-                .map(|k| string(k.as_text()))
-                .collect::<error::Result<Vec<_>>>()?;
+            let kinds = kinds.iter().map(|k| string(k.as_text())).collect::<error::Result<Vec<_>>>()?;
             let items = items
                 .iter()
                 .map(|item| {
@@ -74,12 +58,7 @@ pub(super) fn execute(
                     )
                 })
                 .collect::<error::Result<Vec<_>>>()?;
-            let definition = catalog::StatisticsDefinition {
-                name,
-                if_absent,
-                items,
-                kinds: &kinds,
-            };
+            let definition = catalog::StatisticsDefinition { name, if_absent, items, kinds: &kinds };
             if !ddl.create_statistics(target, table.version(), definition)? {
                 let label = name.ok_or(catalog::Error::InvalidCatalog)?.table;
                 notices.push((
@@ -89,11 +68,7 @@ pub(super) fn execute(
             }
             Ok("CREATE STATISTICS")
         }
-        StatisticsCommand::Drop {
-            names,
-            if_exists,
-            cascade,
-        } => {
+        StatisticsCommand::Drop { names, if_exists, cascade } => {
             let mut ids = Vec::new();
             for node in names {
                 let name = table_name(reference(TableNameSyntax::from_relation(node)))?;
@@ -101,25 +76,14 @@ pub(super) fn execute(
                     Some(id) => ids.push(id),
                     None if if_exists => notices.push((
                         SqlState::SUCCESSFUL_COMPLETION,
-                        format!(
-                            r#"statistics object "{}" does not exist, skipping"#,
-                            name.table
-                        ),
+                        format!(r#"statistics object "{}" does not exist, skipping"#, name.table),
                     )),
                     None => {
-                        return Err(catalog::Error::MissingMember(
-                            "statistics object",
-                            name.table.into(),
-                        )
-                        .into());
+                        return Err(catalog::Error::MissingMember("statistics object", name.table.into()).into());
                     }
                 }
             }
-            let behavior = if cascade {
-                catalog::DropBehavior::Cascade
-            } else {
-                catalog::DropBehavior::Restrict
-            };
+            let behavior = if cascade { catalog::DropBehavior::Cascade } else { catalog::DropBehavior::Restrict };
             ddl.drop_statistics(&ids, behavior)?;
             Ok("DROP STATISTICS")
         }
@@ -137,10 +101,7 @@ pub(super) fn execute(
             }
             ddl.statistics_target(resolve(name)?, target)?;
             if target > 10000 {
-                notices.warning(
-                    SqlState::INVALID_PARAMETER_VALUE,
-                    "lowering statistics target to 10000".into(),
-                );
+                notices.warning(SqlState::INVALID_PARAMETER_VALUE, "lowering statistics target to 10000".into());
             }
             Ok("ALTER STATISTICS")
         }

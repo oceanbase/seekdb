@@ -49,7 +49,7 @@ impl DatabaseRenames {
 }
 
 pub(super) use ::ddl::command::notices::Notices;
-use ::ddl::command::notices::*;
+use ::ddl::command::notices::relation_exists;
 
 mod alter_table;
 mod column_changes;
@@ -81,36 +81,20 @@ impl Session {
         }
         command.check_transaction_block(self.active.is_some())?;
         let directory = self.instance.directory.clone();
-        let rename = if let DdlStatement::RenameDatabase(name, _) = &command {
-            if *name == catalog::DEFAULT_DATABASE {
-                return Err(sql_error::unsupported());
-            }
-            if self.database_renames.guards.iter().any(|guard| guard.name() == *name) {
-                None
-            } else {
-                Some(directory.start_drop(name).ok_or_else(|| sql_error::Diagnostic::error(
-                    sql_error::SqlState::OBJECT_IN_USE, "database is being accessed by other users",
-                ))?)
-            }
-        } else {
-            None
-        };
-        let _dropping = if let DdlStatement::DropDatabase { name, force, .. } = &command {
-            Some(directory.start_drop(name).ok_or_else(|| {
-                if *force {
-                    return error::Error::from(sql_error::Diagnostic::error(
-                        sql_error::SqlState::FEATURE_NOT_SUPPORTED,
-                        "terminating active database connections is not supported",
-                    ));
+        use ::ddl::command::DatabaseAccess;
+        let mut rename = None;
+        let mut _dropping = None;
+        if let Some(access) = command.database_access()? {
+            let reserve = |name: &str| directory.start_drop(name).ok_or_else(|| access.busy());
+            match access {
+                DatabaseAccess::Rename(name) => {
+                    if !self.database_renames.guards.iter().any(|guard| guard.name() == name) {
+                        rename = Some(reserve(name)?);
+                    }
                 }
-                error::Error::from(sql_error::Diagnostic::error(
-                    sql_error::SqlState::OBJECT_IN_USE,
-                    "database is being accessed by other users",
-                ))
-            })?)
-        } else {
-            None
-        };
+                DatabaseAccess::Drop { name, .. } => _dropping = Some(reserve(name)?),
+            }
+        }
         let implicit = self.active.is_none();
         if self.active.is_none() {
             self.active = Some(self.begin_transaction(false)?);
@@ -223,11 +207,7 @@ impl Session {
         notices: &mut Notices,
         settings: &mut Option<Box<variables::SessionSettings>>,
     ) -> error::Result<(super::Reply, Option<catalog::Oid>)> {
-        let saved = if let DdlStatement::CreateSchema { name, owner, .. } = &command {
-            Some(self.enter_schema(name, *owner)?)
-        } else {
-            None
-        };
+        let saved = command.schema_scope().map(|(name, owner)| self.enter_schema(name, owner)).transpose()?;
         let result = self.stage_command(command, notices, settings);
         if let Some(saved) = saved {
             self.settings = saved;

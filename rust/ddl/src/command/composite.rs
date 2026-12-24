@@ -14,10 +14,13 @@
 
 //! ALTER TYPE uses the same ordered column passes as ALTER TABLE. All edits
 //! in one statement yield a single replacement descriptor for dependent rows.
-use crate::command::batch::bind_type;
-use super::{Ddl, Notices, execute::{Definitions, Expressions}};
-use crate::command::alter::AttributeAction;
+use super::{
+    execute::{Definitions, Expressions},
+    Ddl, Notices,
+};
 use super::{ColumnChange, TableReference};
+use crate::command::alter::AttributeAction;
+use crate::command::batch::bind_type;
 use sql_error::{Diagnostic, SqlState};
 
 pub(super) fn alter_composite(
@@ -31,24 +34,16 @@ pub(super) fn alter_composite(
     let resolver = ddl.catalog.resolver(snapshot.as_ref()).with_search_path(ddl.path);
     let name = super::table_name(target)?;
     let owner = resolver.relation(name)?.ok_or_else(|| {
-        Diagnostic::error(
-            SqlState::UNDEFINED_TABLE,
-            format!(r#"relation "{}" does not exist"#, name.table),
-        )
+        Diagnostic::error(SqlState::UNDEFINED_TABLE, format!(r#"relation "{}" does not exist"#, name.table))
     })?;
     let duplicate = |field: &str| {
         Diagnostic::error(
             SqlState::DUPLICATE_COLUMN,
-            format!(
-                r#"column "{field}" of relation "{}" already exists"#,
-                name.table
-            ),
+            format!(r#"column "{field}" of relation "{}" already exists"#, name.table),
         )
     };
     let mut table_notices = Notices::default();
-    let cascade = actions
-        .iter()
-        .all(|a| a.behavior == crate::DropBehavior::Cascade);
+    let cascade = actions.iter().all(|a| a.behavior == crate::DropBehavior::Cascade);
     let dropped = ddl.alter_composite(
         owner.name(),
         cascade,
@@ -57,14 +52,13 @@ pub(super) fn alter_composite(
             let mut changes = crate::CompositeChanges::default();
             for action in &actions {
                 let live = |field: &[u8]| {
-                    schema.columns.iter().position(|c| {
-                        c.lifetime.contains(schema.generation) && c.definition.name == field
-                    })
+                    schema
+                        .columns
+                        .iter()
+                        .position(|c| c.lifetime.contains(schema.generation) && c.definition.name == field)
                 };
                 let field = match action.change {
-                    ColumnChange::Add {
-                        definition, name, ..
-                    } => {
+                    ColumnChange::Add { definition, name, .. } => {
                         if live(name).is_some() {
                             return Err(duplicate(std::str::from_utf8(name)?).into());
                         }
@@ -82,18 +76,9 @@ pub(super) fn alter_composite(
                     let msg = if matches!(action.change, ColumnChange::Rename(..)) {
                         format!(r#"column "{text}" does not exist"#)
                     } else {
-                        format!(
-                            r#"column "{text}" of relation "{}" does not exist"#,
-                            name.table
-                        )
+                        format!(r#"column "{text}" of relation "{}" does not exist"#, name.table)
                     };
-                    if matches!(
-                        action.change,
-                        ColumnChange::Drop {
-                            if_exists: true,
-                            ..
-                        }
-                    ) {
+                    if matches!(action.change, ColumnChange::Drop { if_exists: true, .. }) {
                         notices.push((SqlState::UNDEFINED_COLUMN, format!("{msg}, skipping")));
                         continue;
                     }
@@ -132,14 +117,8 @@ pub(super) fn alter_composite(
         },
         |table| {
             use crate::command::alter::{AlterTable, AlterTableCmd};
-            let target = TableReference {
-                schema: Some(table.schema.as_bytes()),
-                name: table.table.as_bytes(),
-            };
-            let commands = actions
-                .iter()
-                .map(|a| AlterTableCmd::Column(a.change))
-                .collect();
+            let target = TableReference { schema: Some(table.schema.as_bytes()), name: table.table.as_bytes() };
+            let commands = actions.iter().map(|a| AlterTableCmd::Column(a.change)).collect();
             let changes = AlterTable {
                 origin: crate::command::alter::AlterOrigin::Composite,
                 only: false,
@@ -158,27 +137,17 @@ fn new_attribute(
     resolver: catalog::Resolver<'_, '_>,
     definition: &parser::Node,
 ) -> error::Result<catalog_types::column_history::ColumnDefinition> {
-    let field = definition
-        .as_column_definition()
-        .ok_or_else(sql_error::unsupported)?;
+    let field = definition.as_column_definition().ok_or_else(sql_error::unsupported)?;
     let (mut column, constraints) =
         crate::command::columns::bind_added_column(definition).map_err(crate::command::column_error)?;
-    crate::command::resolve_column_declaration(
-        resolver,
-        field.data_type,
-        field.attributes,
-        &mut column,
-    )?;
+    crate::command::resolve_column_declaration(resolver, field.data_type, field.attributes, &mut column)?;
     if !column.nullable
         || column.key_position != 0
         || !constraints.generated.is_empty()
         || !constraints.foreign_keys.is_empty()
         || !constraints.unique.is_empty()
         || !constraints.checks.is_empty()
-        || field
-            .attributes
-            .iter()
-            .any(|n| n.kind() == parser::NodeKind::ColumnDefault)
+        || field.attributes.iter().any(|n| n.kind() == parser::NodeKind::ColumnDefault)
         || column.sql_type.as_ref().is_some_and(|t| t.base_type().builtin().is_none())
     {
         return Err(sql_error::unsupported());

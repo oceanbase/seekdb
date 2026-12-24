@@ -28,9 +28,7 @@ pub(super) fn create(
     let native = catalog::NATIVE_EXTENSIONS.iter().find(|e| e.name == name);
     let schema = match schema {
         Some(schema) => schema,
-        None => resolver
-            .current_schema()?
-            .ok_or(catalog::Error::SchemaNotFound)?,
+        None => resolver.current_schema()?.ok_or(catalog::Error::SchemaNotFound)?,
     };
     let installed = if resolver.extension_exists(name)? {
         false
@@ -47,10 +45,7 @@ pub(super) fn create(
             )
             .into());
         }
-        notices.push((
-            SqlState::DUPLICATE_OBJECT,
-            format!(r#"extension "{name}" already exists, skipping"#),
-        ));
+        notices.push((SqlState::DUPLICATE_OBJECT, format!(r#"extension "{name}" already exists, skipping"#)));
     }
     Ok(())
 }

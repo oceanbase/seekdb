@@ -12,8 +12,8 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use super::{Ddl, Notices, CreateTable, inheritance, relation_exists};
 use super::execute::{Definitions, Expressions};
+use super::{inheritance, relation_exists, CreateTable, Ddl, Notices};
 use catalog_types::native_table::VersionedColumns;
 use row_store::RowCodec;
 
@@ -34,7 +34,10 @@ pub(super) fn create_table<'sql>(
     }
     let (mut parents, mut copies) = inheritance::expand(ddl, resolver, &table, notices)?;
     let mut columns = crate::command::definition::TableElements::bind_expanded(
-        table.target.name, table.elements, std::mem::take(&mut parents.columns), copies.iter_mut().map(|c| std::mem::take(&mut c.columns)),
+        table.target.name,
+        table.elements,
+        std::mem::take(&mut parents.columns),
+        copies.iter_mut().map(|c| std::mem::take(&mut c.columns)),
     )?;
     let mut merged = Vec::new();
     for check in &columns.checks {
@@ -46,7 +49,8 @@ pub(super) fn create_table<'sql>(
                         name: key.to_owned(),
                         kind: if check.no_inherit { "inherited" } else { "NOT ENFORCED" },
                         table: name.table.into(),
-                    }.into());
+                    }
+                    .into());
                 }
             }
             if parents.merge_local_check(key) {
@@ -57,13 +61,13 @@ pub(super) fn create_table<'sql>(
     for copy in &mut copies {
         if table.partition.is_none() {
             if let Some(key) = copy.primary.take() {
-                if columns.indexes.iter().any(|i| i.primary)
-                    || columns.columns.iter().any(|c| c.key_position != 0)
+                if columns.indexes.iter().any(|i| i.primary) || columns.columns.iter().any(|c| c.key_position != 0)
                 {
                     return Err(sql_error::Diagnostic::error(
                         sql_error::SqlState::INVALID_TABLE_DEFINITION,
                         format!(r#"multiple primary keys for table "{}" are not allowed"#, name.table),
-                    ).into());
+                    )
+                    .into());
                 }
                 columns.indexes.push(key);
             }
@@ -75,7 +79,10 @@ pub(super) fn create_table<'sql>(
         }
         for mut copied in copy.not_null.drain(..) {
             if let Some(local) = columns.not_null.iter_mut().find(|n| n.column == copied.column) {
-                crate::command::definition::merge_not_null_name(&mut copied, std::mem::take(&mut local.constraint))?;
+                crate::command::definition::merge_not_null_name(
+                    &mut copied,
+                    std::mem::take(&mut local.constraint),
+                )?;
                 *local = copied;
             } else {
                 columns.not_null.push(copied);
@@ -84,12 +91,19 @@ pub(super) fn create_table<'sql>(
     }
     // A local primary key also owns its NOT NULL requirements, even
     // when those columns are already required by an inherited key.
-    for column in columns.columns.iter().filter(|c| c.key_position != 0).map(|c| &c.name)
+    for column in columns
+        .columns
+        .iter()
+        .filter(|c| c.key_position != 0)
+        .map(|c| &c.name)
         .chain(columns.indexes.iter().filter(|i| i.primary).flat_map(|i| &i.columns))
     {
         if !columns.not_null.iter().any(|n| &n.column == column) {
             columns.not_null.push(catalog_types::change::NotNullName {
-                column: column.clone(), constraint: String::new(), no_inherit: false, validated: true,
+                column: column.clone(),
+                constraint: String::new(),
+                no_inherit: false,
+                validated: true,
             });
         }
     }
@@ -106,13 +120,14 @@ pub(super) fn create_table<'sql>(
     if let Some(key) = columns.columns.iter_mut().find(|c| table.partition.is_some() && c.key_position != 0) {
         key.key_position = 0;
         columns.indexes.push(crate::command::definition::primary(
-            table.target.name, vec![key.name.clone()], Vec::new(), columns.primary_name.take().as_deref().map(str::as_bytes),
+            table.target.name,
+            vec![key.name.clone()],
+            Vec::new(),
+            columns.primary_name.take().as_deref().map(str::as_bytes),
         ));
     }
     if columns.columns.iter().all(|c| c.key_position == 0) {
-        columns
-            .columns
-            .insert(0, catalog_types::native_table::row_id());
+        columns.columns.insert(0, catalog_types::native_table::row_id());
     }
     let mut schema = VersionedColumns::initial(columns.columns);
     let mut primary_include = Vec::new();
@@ -132,9 +147,7 @@ pub(super) fn create_table<'sql>(
             let attributes = schema.columns.iter_mut().filter(|c| c.definition.visible);
             for (slot, attribute) in attributes.enumerate() {
                 if columns.serials.binary_search(&slot).is_ok() {
-                    let sequence = runtime.serial_column(
-                        name, table.unlogged, &mut attribute.definition,
-                    )?;
+                    let sequence = runtime.serial_column(name, table.unlogged, &mut attribute.definition)?;
                     owners.push((sequence, (slot + 1) as i64));
                 }
             }
@@ -148,31 +161,25 @@ pub(super) fn create_table<'sql>(
             indexes: &columns.indexes,
             not_null: &columns.not_null,
         };
-        let mut expressions = runtime.table_expressions(
-            name, resolver, columns.generated, columns.checks,
-        )?;
+        let mut expressions = runtime.table_expressions(name, resolver, columns.generated, columns.checks)?;
         for copy in parents.copies.iter().chain(&copies) {
-            ddl.copy_expressions(copy,&mut expressions);
+            ddl.copy_expressions(copy, &mut expressions);
         }
-        ddl.define_table(crate::CreateTable {
-            name,
-            definition,
-            partition,
-            expressions,
-        })?;
+        ddl.define_table(crate::CreateTable { name, definition, partition, expressions })?;
         for copy in &copies {
             ddl.finish_copy(name, copy).map_err(|err| {
                 if matches!(err.downcast_ref(), Some(catalog::Error::MultiplePrimaryKeys)) {
                     return sql_error::Diagnostic::error(
                         sql_error::SqlState::INVALID_TABLE_DEFINITION,
                         format!(r#"multiple primary keys for table "{}" are not allowed"#, name.table),
-                    ).into();
+                    )
+                    .into();
                 }
                 err
             })?;
         }
         if !parents.copies.is_empty() {
-            ddl.link_parents(name,&parents)?;
+            ddl.link_parents(name, &parents)?;
         }
         ddl.own_sequences(name, &owners)?;
         for node in columns.exclusions {

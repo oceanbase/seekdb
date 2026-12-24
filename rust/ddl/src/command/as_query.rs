@@ -13,7 +13,7 @@
 // limitations under the License.
 
 //! Query-backed relations. SQL provides the query tree, output types and row execution.
-use super::{Ddl, Notices, TableReference, table_name};
+use super::{table_name, Ddl, Notices, TableReference};
 use catalog_types::{
     change::FIRST_USER_COLUMN_ID,
     column_history::{ColumnDefinition, ColumnKind},
@@ -24,6 +24,7 @@ use std::collections::BTreeSet;
 pub(super) fn view<'sql, Q>(
     runtime: &impl super::execute::Queries<'sql, Q>,
     ddl: &Ddl<'_, impl catalog_storage::SchemaChange>,
+    resolver: catalog::Resolver<'_, '_>,
     target: TableReference<'_>,
     columns: &[parser::Node],
     query: Q,
@@ -31,8 +32,6 @@ pub(super) fn view<'sql, Q>(
     options: &[catalog::RelationOption<'_>],
     notices: &mut Notices,
 ) -> error::Result<()> {
-    let snapshot = ddl.storage.view()?;
-    let resolver = ddl.catalog.resolver(snapshot.as_ref()).with_search_path(ddl.path);
     let mut name = resolver.creation_target(table_name(target)?)?;
     let mut tree = runtime.analyze_view(resolver, query)?;
     if let Some((schema, kind, relation)) = resolver.temporary_view_dependency(name.schema, &tree)? {
@@ -41,8 +40,11 @@ pub(super) fn view<'sql, Q>(
             format!("It depends on temporary {kind} {relation}."),
         );
         if target.schema.is_some() {
-            return Err(sql_error::Diagnostic::error(sql_error::SqlState::INVALID_TABLE_DEFINITION,
-                "cannot create temporary relation in non-temporary schema").into());
+            return Err(sql_error::Diagnostic::error(
+                sql_error::SqlState::INVALID_TABLE_DEFINITION,
+                "cannot create temporary relation in non-temporary schema",
+            )
+            .into());
         }
         name.schema = schema;
     }
@@ -63,10 +65,7 @@ pub(super) fn view<'sql, Q>(
         if !names.insert(target.display_name.as_ref()) {
             return Err(sql_error::Diagnostic::error(
                 sql_error::SqlState::DUPLICATE_COLUMN,
-                format!(
-                    "column \"{}\" specified more than once",
-                    String::from_utf8_lossy(&target.display_name)
-                ),
+                format!("column \"{}\" specified more than once", String::from_utf8_lossy(&target.display_name)),
             )
             .into());
         }
@@ -80,18 +79,23 @@ pub fn layout<'a>(
     outputs: impl ExactSizeIterator<Item = (&'a [u8], &'a sql_types::SqlType)>,
 ) -> error::Result<VersionedColumns> {
     if aliases.len() > outputs.len() {
-        return Err(sql_error::Diagnostic::error(sql_error::SqlState::SYNTAX_ERROR,
-            "too many column names were specified").into());
+        return Err(sql_error::Diagnostic::error(
+            sql_error::SqlState::SYNTAX_ERROR,
+            "too many column names were specified",
+        )
+        .into());
     }
     let mut columns = vec![row_id()];
     let mut seen = BTreeSet::new();
     for (slot, (name, ty)) in outputs.enumerate() {
-        let name = aliases
-            .get(slot)
-            .map_or(name, parser::Node::as_text);
+        let name = aliases.get(slot).map_or(name, parser::Node::as_text);
         crate::command::check_column_name(name)?;
         if !seen.insert(name) {
-            return Err(sql_error::Diagnostic::error(sql_error::SqlState::DUPLICATE_COLUMN, "column already exists").into());
+            return Err(sql_error::Diagnostic::error(
+                sql_error::SqlState::DUPLICATE_COLUMN,
+                "column already exists",
+            )
+            .into());
         }
         let ty = ty.clone();
         let (kind, size) = if ty.builtin().is_some() || ty.is_named_enum() || ty.is_domain() {
@@ -100,14 +104,8 @@ pub fn layout<'a>(
             resolver.composite_fields(ty.oid())?;
             (ColumnKind::Composite, u16::MAX.into())
         };
-        let mut definition = ColumnDefinition::for_create(
-            FIRST_USER_COLUMN_ID + slot as i64,
-            name.to_vec(),
-            kind,
-            size,
-            0,
-            true,
-        );
+        let mut definition =
+            ColumnDefinition::for_create(FIRST_USER_COLUMN_ID + slot as i64, name.to_vec(), kind, size, 0, true);
         if kind == ColumnKind::Composite || ty.is_named_enum() || ty.is_domain() {
             definition.sql_type = Some(ty);
         }

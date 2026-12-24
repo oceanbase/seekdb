@@ -17,21 +17,66 @@ use super::{alter::AlterTableCmd, Command};
 use parser::TableReference;
 use sql_error::{Diagnostic, SqlState};
 
+/// SQL holds a rename reservation until the enclosing transaction ends.
+/// A drop reservation lasts only for the execution of the statement.
+pub enum DatabaseAccess<'sql> {
+    Rename(&'sql str),
+    Drop { name: &'sql str, force: bool },
+}
+
+impl DatabaseAccess<'_> {
+    pub fn busy(&self) -> error::Error {
+        if matches!(self, Self::Drop { force: true, .. }) {
+            return Diagnostic::error(
+                SqlState::FEATURE_NOT_SUPPORTED,
+                "terminating active database connections is not supported",
+            )
+            .into();
+        }
+        Diagnostic::error(SqlState::OBJECT_IN_USE, "database is being accessed by other users").into()
+    }
+}
+
 impl<'sql, Q> Command<'sql, Q> {
+    pub fn database_access(&self) -> error::Result<Option<DatabaseAccess<'sql>>> {
+        match self {
+            Self::RenameDatabase(name, _) if *name == catalog::DEFAULT_DATABASE => Err(sql_error::unsupported()),
+            Self::RenameDatabase(name, _) => Ok(Some(DatabaseAccess::Rename(name))),
+            Self::DropDatabase { name, force, .. } => Ok(Some(DatabaseAccess::Drop { name, force: *force })),
+            _ => Ok(None),
+        }
+    }
+
+    pub fn schema_scope(&self) -> Option<(&'sql str, Option<&'sql str>)> {
+        match self {
+            Self::CreateSchema { name, owner, .. } => Some((name, *owner)),
+            _ => None,
+        }
+    }
+
     pub fn concurrent_detach(&self) -> Option<(TableReference<'sql>, TableReference<'sql>)> {
         let Self::AlterTable { table, actions } = self else { return None };
         let [AlterTableCmd::Partition { child, action: parser::PartitionAction::Concurrent }] =
-            actions.commands.as_slice() else { return None };
+            actions.commands.as_slice()
+        else {
+            return None;
+        };
         Some((*table, *child))
     }
 
     pub fn check_transaction_block(&self, active: bool) -> error::Result<()> {
-        if !active { return Ok(()); }
+        if !active {
+            return Ok(());
+        }
         let message = match self {
             Self::DropRelations(drop) => return drop.check_transaction_block(active),
-            Self::CreateIndex(index) if index.concurrently => "CREATE INDEX CONCURRENTLY cannot run inside a transaction block",
+            Self::CreateIndex(index) if index.concurrently => {
+                "CREATE INDEX CONCURRENTLY cannot run inside a transaction block"
+            }
             Self::Maintenance { vacuum: true, .. } => "VACUUM cannot run inside a transaction block",
-            Self::ReindexRelation { concurrently: true, .. } => "REINDEX CONCURRENTLY cannot run inside a transaction block",
+            Self::ReindexRelation { concurrently: true, .. } => {
+                "REINDEX CONCURRENTLY cannot run inside a transaction block"
+            }
             Self::ReindexSchema(_) => "REINDEX SCHEMA cannot run inside a transaction block",
             Self::CreateDatabase { .. } | Self::DropDatabase { .. } => "transaction is in progress",
             _ => return Ok(()),
@@ -105,9 +150,7 @@ impl<'sql, Q> Command<'sql, Q> {
     pub fn creates_temporary_type(&self) -> bool {
         let in_temp = |schema: Option<&[u8]>| schema == Some(b"pg_temp");
         match self {
-            Self::CreateDomain(name, ..) | Self::CreateEnum(name, ..) => {
-                in_temp(name.schema)
-            }
+            Self::CreateDomain(name, ..) | Self::CreateEnum(name, ..) => in_temp(name.schema),
             Self::CreateRange(name, options) => {
                 in_temp(name.schema)
                     || options.iter().any(|option| {
@@ -123,14 +166,24 @@ impl<'sql, Q> Command<'sql, Q> {
         use Command::*;
         let target = match self {
             CreateTable(table) | CreateComposite(table) => Some(table.target),
-            CreateRange(target, _) | CreateBaseType(target, _) | CreateEnum(target, _)
-            | CreateDomain(target, ..) | CreateTyped(target, _) => Some(*target),
+            CreateRange(target, _)
+            | CreateBaseType(target, _)
+            | CreateEnum(target, _)
+            | CreateDomain(target, ..)
+            | CreateTyped(target, _) => Some(*target),
             Function(functions, _) => functions.first().filter(|f| f.body.is_some()).map(|f| TableReference {
-                schema: f.name.schema.map(parser::Node::as_text), name: f.name.table.as_text(),
+                schema: f.name.schema.map(parser::Node::as_text),
+                name: f.name.table.as_text(),
             }),
-            BinaryOperator(op, _) if matches!(op.action, parser::OperatorAction::Create { .. }) =>
-                Some(TableReference { schema: op.name.schema.map(parser::Node::as_text), name: op.name.table.as_text() }),
-            CreatePartition { target, .. } | CreateAs { target, .. } | CreateView { target, .. }
+            BinaryOperator(op, _) if matches!(op.action, parser::OperatorAction::Create { .. }) => {
+                Some(TableReference {
+                    schema: op.name.schema.map(parser::Node::as_text),
+                    name: op.name.table.as_text(),
+                })
+            }
+            CreatePartition { target, .. }
+            | CreateAs { target, .. }
+            | CreateView { target, .. }
             | CreateSequence { target, .. } => Some(*target),
             _ => None,
         };

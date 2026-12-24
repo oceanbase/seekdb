@@ -12,12 +12,12 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+pub(super) use super::signature_type;
 use super::Notices;
 use catalog::Resolver;
 use parser::RoutineTarget;
 use sql_error::{Diagnostic, SqlState};
 use sql_types::SqlType;
-pub(super) use super::signature_type;
 
 pub fn resolve_function(
     resolver: Resolver<'_, '_>,
@@ -32,33 +32,47 @@ pub fn resolve_function(
 }
 
 pub fn resolve_routine(
-    resolver: Resolver<'_, '_>, name: catalog::TableName<'_>, args: &[SqlType],
-    omitted_signature: bool, if_exists: bool, notices: &mut Notices,
-    target: RoutineTarget, nodes: &[(Option<&[u8]>, &parser::Node)],
+    resolver: Resolver<'_, '_>,
+    name: catalog::TableName<'_>,
+    args: &[SqlType],
+    omitted_signature: bool,
+    if_exists: bool,
+    notices: &mut Notices,
+    target: RoutineTarget,
+    nodes: &[(Option<&[u8]>, &parser::Node)],
 ) -> error::Result<Option<catalog::Oid>> {
     let Some(oid) = lookup_routine(resolver, name, args, omitted_signature, if_exists, notices, target, nodes)?
-        else { return Ok(None) };
+    else {
+        return Ok(None);
+    };
     if !target.accepts(resolver.routine_kind(oid)?) {
-        let qualified = if name.schema.is_empty() { name.table.to_owned() } else { format!("{}.{}", name.schema, name.table) };
-        let types = args.iter().map(|t| resolver.format_type(t.oid(), None)).collect::<Result<Vec<_>, _>>()?.join(", ");
-        return Err(Diagnostic::error(SqlState::WRONG_OBJECT_TYPE,
-            format!("{qualified}({types}) is not a {}", target.label())).into());
+        let qualified =
+            if name.schema.is_empty() { name.table.to_owned() } else { format!("{}.{}", name.schema, name.table) };
+        let types =
+            args.iter().map(|t| resolver.format_type(t.oid(), None)).collect::<Result<Vec<_>, _>>()?.join(", ");
+        return Err(Diagnostic::error(
+            SqlState::WRONG_OBJECT_TYPE,
+            format!("{qualified}({types}) is not a {}", target.label()),
+        )
+        .into());
     }
     Ok(Some(oid))
 }
 
 fn lookup_routine(
-    resolver: Resolver<'_, '_>, name: catalog::TableName<'_>, args: &[SqlType],
-    omitted_signature: bool, if_exists: bool, notices: &mut Notices,
-    target: RoutineTarget, nodes: &[(Option<&[u8]>, &parser::Node)],
+    resolver: Resolver<'_, '_>,
+    name: catalog::TableName<'_>,
+    args: &[SqlType],
+    omitted_signature: bool,
+    if_exists: bool,
+    notices: &mut Notices,
+    target: RoutineTarget,
+    nodes: &[(Option<&[u8]>, &parser::Node)],
 ) -> error::Result<Option<catalog::Oid>> {
     let kind = target.label();
     let schema = (!name.schema.is_empty()).then_some(name.schema);
-    let types = args
-        .iter()
-        .map(|t| resolver.format_type(t.oid(), None))
-        .collect::<Result<Vec<_>, _>>()?
-        .join(", ");
+    let types =
+        args.iter().map(|t| resolver.format_type(t.oid(), None)).collect::<Result<Vec<_>, _>>()?.join(", ");
     let qualified = schema.map_or_else(|| name.table.to_owned(), |ns| format!("{ns}.{}", name.table));
     let signature = if target == RoutineTarget::Aggregate && args.is_empty() { "*" } else { &types };
     let label = format!("{kind} {qualified}({signature})");
@@ -67,8 +81,10 @@ fn lookup_routine(
             [] => None,
             [oid] => Some(*oid),
             _ => {
-                let mut report = Diagnostic::error(SqlState::AMBIGUOUS_FUNCTION,
-                    format!(r#"{kind} name "{qualified}" is not unique"#));
+                let mut report = Diagnostic::error(
+                    SqlState::AMBIGUOUS_FUNCTION,
+                    format!(r#"{kind} name "{qualified}" is not unique"#),
+                );
                 report.hint = Some(format!("Specify the argument list to select the {kind} unambiguously."));
                 return Err(report.into());
             }
@@ -78,14 +94,14 @@ fn lookup_routine(
     };
     let Some(oid) = oid else {
         if if_exists {
-            let types = nodes.iter().zip(args).map(|((_, node), ty)| {
-                super::type_drop::signature_label(resolver, node, ty.oid())
-            }).collect::<Result<Vec<_>, _>>()?.join(",");
+            let types = nodes
+                .iter()
+                .zip(args)
+                .map(|((_, node), ty)| super::type_drop::signature_label(resolver, node, ty.oid()))
+                .collect::<Result<Vec<_>, _>>()?
+                .join(",");
             let label = format!("{kind} {qualified}({types})");
-            notices.push((
-                SqlState::SUCCESSFUL_COMPLETION,
-                format!("{label} does not exist, skipping"),
-            ));
+            notices.push((SqlState::SUCCESSFUL_COMPLETION, format!("{label} does not exist, skipping")));
             return Ok(None);
         }
         return Err(Diagnostic::error(
@@ -102,7 +118,10 @@ fn lookup_routine(
 }
 
 pub fn check_routine_kind(
-    resolver: Resolver<'_, '_>, oid: catalog::Oid, kind: RoutineTarget, grant: bool,
+    resolver: Resolver<'_, '_>,
+    oid: catalog::Oid,
+    kind: RoutineTarget,
+    grant: bool,
 ) -> error::Result<()> {
     let actual = resolver.routine_kind(oid)?;
     let matches = if grant { kind.grants(actual) } else { kind.accepts(actual) };
@@ -110,7 +129,9 @@ pub fn check_routine_kind(
         let kind = kind.label();
         let name = resolver.object_name(catalog::Oid::REGPROCEDURE, oid)?;
         let article = if kind == "aggregate" { "an" } else { "a" };
-        return Err(Diagnostic::error(SqlState::WRONG_OBJECT_TYPE, format!("{name} is not {article} {kind}")).into());
+        return Err(
+            Diagnostic::error(SqlState::WRONG_OBJECT_TYPE, format!("{name} is not {article} {kind}")).into()
+        );
     }
     Ok(())
 }
@@ -131,7 +152,10 @@ pub fn grant_function(
 ) -> error::Result<catalog::Oid> {
     let name = super::opclass::object_name(&reference.name)?;
     let omitted = reference.args.is_none();
-    let args = reference.args.unwrap_or_default().into_iter()
+    let args = reference
+        .args
+        .unwrap_or_default()
+        .into_iter()
         .map(|node| signature_type(resolver, node))
         .collect::<error::Result<Vec<_>>>()?;
     let oid = lookup_routine(resolver, name, &args, omitted, false, notices, kind, &[])?
@@ -140,7 +164,7 @@ pub fn grant_function(
     Ok(oid)
 }
 
-use super::{Ddl, table_name};
+use super::{table_name, Ddl};
 use catalog::Oid;
 use sql_types::postgres::routines::Volatility;
 
@@ -150,7 +174,8 @@ pub fn argument_type(
     allow_polymorphic: bool,
 ) -> error::Result<SqlType> {
     if allow_polymorphic {
-        if let Some(oid) = crate::command::declared_type_oid(resolver, node)?.filter(|oid| oid.family().is_some()) {
+        if let Some(oid) = crate::command::declared_type_oid(resolver, node)?.filter(|oid| oid.family().is_some())
+        {
             return Ok(oid.sql_type());
         }
     }
@@ -171,23 +196,30 @@ pub fn referenced_column_type(
     let Some(relation) = resolver.relation(name)? else {
         if let Some(schema) = schema {
             if resolver.namespace_oid(schema)?.is_none() {
-                return Err(Diagnostic::error(SqlState::INVALID_SCHEMA_NAME,
-                    format!(r#"schema "{schema}" does not exist"#)).into());
+                return Err(Diagnostic::error(
+                    SqlState::INVALID_SCHEMA_NAME,
+                    format!(r#"schema "{schema}" does not exist"#),
+                )
+                .into());
             }
         }
-        return Err(Diagnostic::error(SqlState::UNDEFINED_TABLE,
-            format!(r#"relation "{label}" does not exist"#)).into());
+        return Err(
+            Diagnostic::error(SqlState::UNDEFINED_TABLE, format!(r#"relation "{label}" does not exist"#)).into()
+        );
     };
-    let row_type = resolver.type_oid(Some(relation.name().schema), table)?
-        .ok_or_else(sql_error::unsupported)?;
+    let row_type = resolver.type_oid(Some(relation.name().schema), table)?.ok_or_else(sql_error::unsupported)?;
     let Some((_, ty)) = resolver.composite_fields(row_type)?.into_iter().find(|(name, _)| name == field) else {
-        let error = Diagnostic::error(SqlState::UNDEFINED_COLUMN,
-            format!(r#"column "{field}" of relation "{table}" does not exist"#));
+        let error = Diagnostic::error(
+            SqlState::UNDEFINED_COLUMN,
+            format!(r#"column "{field}" of relation "{table}" does not exist"#),
+        );
         return Err(if parameter { error.at_offset(node.span().start).into() } else { error.into() });
     };
     let oid = ty.oid();
-    notices.push((SqlState::SUCCESSFUL_COMPLETION,
-        format!("type reference {label}.{field}%TYPE converted to {}", resolver.format_type(oid, None)?)));
+    notices.push((
+        SqlState::SUCCESSFUL_COMPLETION,
+        format!("type reference {label}.{field}%TYPE converted to {}", resolver.format_type(oid, None)?),
+    ));
     match oid.as_builtin() {
         Some(builtin) if !builtin.pseudo() => Ok(Some(builtin.sql_type())),
         None if ty.is_composite() => Ok(Some(ty)),
@@ -204,7 +236,11 @@ fn function_volatility(value: &parser::FunctionVolatility) -> Volatility {
 }
 
 pub(super) fn complete_fixed_type(
-    runtime: &impl super::execute::Routines, ddl: &Ddl<'_, impl catalog_storage::SchemaChange>, resolver: Resolver<'_, '_>, name: catalog::TableName<'_>, options: &[parser::Node],
+    runtime: &impl super::execute::Routines,
+    ddl: &Ddl<'_, impl catalog_storage::SchemaChange>,
+    resolver: Resolver<'_, '_>,
+    name: catalog::TableName<'_>,
+    options: &[parser::Node],
 ) -> error::Result<()> {
     let mut args = std::collections::BTreeMap::new();
     for option in options {
@@ -214,13 +250,18 @@ pub(super) fn complete_fixed_type(
             return Err(sql_error::unsupported());
         }
         let value = std::str::from_utf8(value.ok_or_else(sql_error::syntax)?)?;
-        if args.insert(key, value).is_some() { return Err(sql_error::syntax()); }
+        if args.insert(key, value).is_some() {
+            return Err(sql_error::syntax());
+        }
     }
     let required = |key: &str| args.get(key).copied().ok_or_else(sql_error::unsupported);
-    let size = required("internallength")?.parse::<i16>().ok().filter(|n| *n > 0)
-        .ok_or_else(sql_error::unsupported)?;
+    let size =
+        required("internallength")?.parse::<i16>().ok().filter(|n| *n > 0).ok_or_else(sql_error::unsupported)?;
     let alignment = match args.get("alignment").copied().unwrap_or("int4") {
-        "char" => 'c', "int2" => 's', "int4" => 'i', "double" => 'd',
+        "char" => 'c',
+        "int2" => 's',
+        "int4" => 'i',
+        "double" => 'd',
         _ => return Err(sql_error::unsupported()),
     };
     let modifiers = match (args.get("typmod_in"), args.get("typmod_out")) {
@@ -232,7 +273,9 @@ pub(super) fn complete_fixed_type(
     let function = |key, arg| -> error::Result<Oid> {
         let proc = resolver.function_oid(None, required(key)?, &[arg])?.ok_or_else(sql_error::unsupported)?;
         let io = resolver.fixed_io(proc, size)?;
-        if io.input != (key == "input") { return Err(sql_error::unsupported()); }
+        if io.input != (key == "input") {
+            return Err(sql_error::unsupported());
+        }
         runtime.validate_io(&io)?;
         Ok(proc)
     };
@@ -253,8 +296,13 @@ pub struct Definition<'a> {
 pub trait Compiler {
     fn settings(&self, nodes: &[parser::Node]) -> error::Result<Vec<String>>;
     fn setting(&self, node: &parser::Node) -> error::Result<(&'static str, Option<String>)>;
-    fn compile(&self, resolver: Resolver<'_, '_>, name: catalog::TableName<'_>, definition: Definition<'_>,
-        notices: &mut Notices) -> error::Result<catalog::FunctionDefinition>;
+    fn compile(
+        &self,
+        resolver: Resolver<'_, '_>,
+        name: catalog::TableName<'_>,
+        definition: Definition<'_>,
+        notices: &mut Notices,
+    ) -> error::Result<catalog::FunctionDefinition>;
 }
 
 pub fn execute(
@@ -284,8 +332,8 @@ pub fn execute(
     let config = match &syntax.body {
         Some(body) => {
             let config = compiler.settings(body.settings)?;
-            if !config.is_empty() && (body.standard || body.internal || body.language_c
-                || syntax.target != RoutineTarget::Function)
+            if !config.is_empty()
+                && (body.standard || body.internal || body.language_c || syntax.target != RoutineTarget::Function)
             {
                 return Err(sql_error::unsupported());
             }
@@ -297,40 +345,51 @@ pub fn execute(
     // Its byte layout and permitted host signature are checked together
     // when CREATE TYPE completes the shell.
     if let (Some(body), [(_, arg)]) = (syntax.body.as_ref(), syntax.args.as_slice()) {
-        if body.language_c && body.strict && !body.returns_set && !body.replace
+        if body.language_c
+            && body.strict
+            && !body.returns_set
+            && !body.replace
             && matches!(body.volatility, parser::FunctionVolatility::Immutable)
         {
             let input = parser::expression::declared_type_name(arg);
             let output = parser::expression::declared_type_name(body.result);
-            let is_cstring = |name: Option<(Option<&str>, &str)>|
-                matches!(name, Some((None | Some("pg_catalog"), "cstring")));
+            let is_cstring =
+                |name: Option<(Option<&str>, &str)>| matches!(name, Some((None | Some("pg_catalog"), "cstring")));
             if is_cstring(input) || is_cstring(output) {
                 let incoming = is_cstring(input);
                 let target = if incoming { body.result } else { *arg };
-                let (schema, label) = parser::expression::declared_type_name(target)
-                    .ok_or_else(sql_error::unsupported)?;
+                let (schema, label) =
+                    parser::expression::declared_type_name(target).ok_or_else(sql_error::unsupported)?;
                 if target.collection_children().is_some()
-                    || parser::expression::type_syntax(target).argument_count != 0 {
+                    || parser::expression::type_syntax(target).argument_count != 0
+                {
                     return Err(sql_error::unsupported());
                 }
                 let custom = match resolver.type_oid(schema, label)? {
                     Some(id) => {
                         if resolver.type_definition(id)?.is_some_and(|row| row.typisdefined == 0) {
                             let kind = if incoming { "return" } else { "argument" };
-                            let mut notice = sql_error::Notice::new("NOTICE", SqlState::SUCCESSFUL_COMPLETION,
-                                format!("{kind} type {label} is only a shell"));
-                            if !incoming { notice.position = Some(arg.span().start + 1); }
+                            let mut notice = sql_error::Notice::new(
+                                "NOTICE",
+                                SqlState::SUCCESSFUL_COMPLETION,
+                                format!("{kind} type {label} is only a shell"),
+                            );
+                            if !incoming {
+                                notice.position = Some(arg.span().start + 1);
+                            }
                             notices.0.push(notice);
                         }
                         id
                     }
                     None if incoming => {
-                        let dest = resolver.creation_target(catalog::TableName {
-                            schema: schema.unwrap_or(""), table: label,
-                        })?;
+                        let dest = resolver
+                            .creation_target(catalog::TableName { schema: schema.unwrap_or(""), table: label })?;
                         let id = ddl.create_shell(dest)?;
-                        let mut notice = sql_error::Notice::new("NOTICE", SqlState::SUCCESSFUL_COMPLETION,
-                            format!(r#"type "{label}" is not yet defined"#));
+                        let mut notice = sql_error::Notice::new(
+                            "NOTICE",
+                            SqlState::SUCCESSFUL_COMPLETION,
+                            format!(r#"type "{label}" is not yet defined"#),
+                        );
                         notice.detail = Some("Creating a shell type definition.".into());
                         notices.0.push(notice);
                         id
@@ -339,23 +398,43 @@ pub fn execute(
                 };
                 let (arg, result) = if incoming { (Oid::CSTRING, custom) } else { (custom, Oid::CSTRING) };
                 let symbol = std::str::from_utf8(body.symbol.unwrap_or(syntax.name.table.as_text()))?;
-                ddl.create_io_function(resolver.creation_target(name)?, arg, result, symbol,
-                    Some(std::str::from_utf8(body.source)?))?;
+                ddl.create_io_function(
+                    resolver.creation_target(name)?,
+                    arg,
+                    result,
+                    symbol,
+                    Some(std::str::from_utf8(body.source)?),
+                )?;
                 return Ok("CREATE FUNCTION");
             }
         }
     }
-    if let Some(body) = syntax.body.as_ref().filter(|body| body.internal && body.strict && !body.returns_set
-        && !body.replace && matches!(body.volatility, parser::FunctionVolatility::Immutable)
-        && matches!(body.source,b"textin" | b"textout" | b"int4in" | b"int4out" | b"int8in" | b"int8out")) {
-        let [(_,arg)] = syntax.args.as_slice() else { return Err(sql_error::unsupported()) };
-        let input = crate::command::declared_type_oid(resolver,arg)?.ok_or_else(sql_error::unsupported)?;
-        let result = crate::command::declared_type_oid(resolver,body.result)?.ok_or_else(sql_error::unsupported)?;
-        ddl.create_io_function(resolver.creation_target(name)?,input,result,std::str::from_utf8(body.source)?,None)?;
-        for (id, kind, position) in [(input, "argument", Some(arg.span().start + 1)), (result,"return", None)] {
+    if let Some(body) = syntax.body.as_ref().filter(|body| {
+        body.internal
+            && body.strict
+            && !body.returns_set
+            && !body.replace
+            && matches!(body.volatility, parser::FunctionVolatility::Immutable)
+            && matches!(body.source, b"textin" | b"textout" | b"int4in" | b"int4out" | b"int8in" | b"int8out")
+    }) {
+        let [(_, arg)] = syntax.args.as_slice() else { return Err(sql_error::unsupported()) };
+        let input = crate::command::declared_type_oid(resolver, arg)?.ok_or_else(sql_error::unsupported)?;
+        let result =
+            crate::command::declared_type_oid(resolver, body.result)?.ok_or_else(sql_error::unsupported)?;
+        ddl.create_io_function(
+            resolver.creation_target(name)?,
+            input,
+            result,
+            std::str::from_utf8(body.source)?,
+            None,
+        )?;
+        for (id, kind, position) in [(input, "argument", Some(arg.span().start + 1)), (result, "return", None)] {
             if let Some(row) = resolver.type_definition(id)?.filter(|row| row.typisdefined == 0) {
-                let mut notice = sql_error::Notice::new("NOTICE",SqlState::SUCCESSFUL_COMPLETION,
-                    format!("{kind} type {} is only a shell",row.typname));
+                let mut notice = sql_error::Notice::new(
+                    "NOTICE",
+                    SqlState::SUCCESSFUL_COMPLETION,
+                    format!("{kind} type {} is only a shell", row.typname),
+                );
                 notice.position = position;
                 notices.0.push(notice);
             }
@@ -369,16 +448,26 @@ pub fn execute(
         // An internal function can name a shell before CREATE TYPE
         // supplies its storage. Only a known implementation can supply
         // the missing physical representation during body analysis.
-        if syntax.args.len() == 1 && syntax.body.as_ref().is_some_and(|body|
-            body.internal && body.source == b"hashint4" && !body.returns_set)
+        if syntax.args.len() == 1
+            && syntax
+                .body
+                .as_ref()
+                .is_some_and(|body| body.internal && body.source == b"hashint4" && !body.returns_set)
         {
             if let Some(id) = crate::command::declared_type_oid(resolver, node)? {
-                if let Some(row) = resolver.type_definition(id)?.filter(|r| r.is_base_definition() && r.typisdefined == 0) {
-                    let mut notice = sql_error::Notice::new("NOTICE", SqlState::SUCCESSFUL_COMPLETION,
-                        format!("argument type {} is only a shell", row.typname));
+                if let Some(row) =
+                    resolver.type_definition(id)?.filter(|r| r.is_base_definition() && r.typisdefined == 0)
+                {
+                    let mut notice = sql_error::Notice::new(
+                        "NOTICE",
+                        SqlState::SUCCESSFUL_COMPLETION,
+                        format!("argument type {} is only a shell", row.typname),
+                    );
                     notice.position = Some(node.span().start + 1);
                     notices.0.push(notice);
-                    args.push(sql_types::SqlType::domain(id, Oid::INT4.sql_type()).ok_or_else(sql_error::unsupported)?);
+                    args.push(
+                        sql_types::SqlType::domain(id, Oid::INT4.sql_type()).ok_or_else(sql_error::unsupported)?,
+                    );
                     continue;
                 }
             }
@@ -402,8 +491,18 @@ pub fn execute(
     }
     let Some(body) = syntax.body.take() else {
         let Some(oid) = resolve_routine(
-            resolver, name, &args, syntax.omitted_signature, syntax.if_exists, notices, syntax.target, &syntax.args,
-        )? else { return Ok(drop_tag) };
+            resolver,
+            name,
+            &args,
+            syntax.omitted_signature,
+            syntax.if_exists,
+            notices,
+            syntax.target,
+            &syntax.args,
+        )?
+        else {
+            return Ok(drop_tag);
+        };
         if let Some(alter) = syntax.alter {
             use catalog::FunctionChange;
             use parser::FunctionAlter;
@@ -420,43 +519,49 @@ pub fn execute(
                     };
                     ddl.alter_function(oid, change)?;
                 }
-                FunctionAlter::SetSchema(schema) =>
-                    ddl.transfer(catalog::SchemaObject::Procedure(oid), std::str::from_utf8(schema)?)?,
-                FunctionAlter::Volatility(value) =>
-                    ddl.alter_function(oid, FunctionChange::Volatility(function_volatility(&value)))?,
+                FunctionAlter::SetSchema(schema) => {
+                    ddl.transfer(catalog::SchemaObject::Procedure(oid), std::str::from_utf8(schema)?)?
+                }
+                FunctionAlter::Volatility(value) => {
+                    ddl.alter_function(oid, FunctionChange::Volatility(function_volatility(&value)))?
+                }
                 FunctionAlter::Strict(strict) => ddl.alter_function(oid, FunctionChange::Strict(strict))?,
-                FunctionAlter::Owner(name) => ddl.alter_function(oid, FunctionChange::Owner(std::str::from_utf8(name)?))?,
+                FunctionAlter::Owner(name) => {
+                    ddl.alter_function(oid, FunctionChange::Owner(std::str::from_utf8(name)?))?
+                }
                 FunctionAlter::Security(definer) => ddl.alter_function(oid, FunctionChange::Security(definer))?,
             }
             return Ok("ALTER FUNCTION");
         }
         let label = format!("function {}", resolver.object_name(catalog::Oid::REGPROCEDURE, oid)?);
         let objects = resolver.function_dependents(oid)?;
-        super::report_drop(
-            ddl.drop_function(oid, behavior),
-            behavior,
-            label,
-            objects,
-            notices,
-        )?;
+        super::report_drop(ddl.drop_function(oid, behavior), behavior, label, objects, notices)?;
         return Ok(drop_tag);
     };
     let name = resolver.creation_target(name)?;
     if body.leakproof && !superuser {
-        return Err(Diagnostic::error(SqlState::INSUFFICIENT_PRIVILEGE,
-            "only superuser can define a leakproof function").into());
+        return Err(Diagnostic::error(
+            SqlState::INSUFFICIENT_PRIVILEGE,
+            "only superuser can define a leakproof function",
+        )
+        .into());
     }
     let cost = match body.cost {
-        Some(text) => std::str::from_utf8(text)?.parse::<f32>().ok()
+        Some(text) => std::str::from_utf8(text)?
+            .parse::<f32>()
+            .ok()
             .filter(|cost| cost.is_finite() && *cost > 0.0)
             .ok_or_else(|| Diagnostic::error(SqlState::INVALID_PARAMETER_VALUE, "COST must be positive"))?,
         None if body.internal || body.language_c => 1.0,
         None => 100.0,
     };
     let procedure = syntax.target == RoutineTarget::Procedure;
-    let definition = compiler.compile(resolver, name, Definition {
-        syntax, body, args, output_types, config, cost,
-    }, notices)?;
+    let definition = compiler.compile(
+        resolver,
+        name,
+        Definition { syntax, body, args, output_types, config, cost },
+        notices,
+    )?;
     ddl.create_function(name, definition, installation.map(|(_, oid)| oid))?;
     Ok(if procedure { "CREATE PROCEDURE" } else { "CREATE FUNCTION" })
 }

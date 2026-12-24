@@ -12,7 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use super::{Ddl, Notices, table_name, execute::Expressions};
+use super::{execute::Expressions, table_name, Ddl, Notices};
 use catalog::{Resolver, TableName};
 
 pub(super) fn create_domain(
@@ -27,20 +27,25 @@ pub(super) fn create_domain(
     // The domain depends on its declared base type. Creating it
     // does not materialize a column or require a table codec.
     let declared = if let Some(oid) = crate::command::declared_type_oid(resolver, base)? {
-        let row = resolver
-            .type_definition(oid)?
-            .ok_or(catalog::Error::InvalidCatalog)?;
+        let row = resolver.type_definition(oid)?.ok_or(catalog::Error::InvalidCatalog)?;
         if row.typtype == "p" {
-            return Err(sql_error::Diagnostic::error(sql_error::SqlState::DATATYPE_MISMATCH,
-                format!(r#""{}" is not a valid base type for a domain"#, row.typname))
-                .at_offset(base.span().start).into());
+            return Err(sql_error::Diagnostic::error(
+                sql_error::SqlState::DATATYPE_MISMATCH,
+                format!(r#""{}" is not a valid base type for a domain"#, row.typname),
+            )
+            .at_offset(base.span().start)
+            .into());
         }
         // Built-in character and numeric arrays need the element typmod
         // from the declaration. Do not replace it with an unbounded OID.
-        (row.typtype == "d" || (row.typelem != catalog::Oid::INVALID
-            && !matches!(oid, catalog::Oid::BPCHAR_ARRAY | catalog::Oid::VARCHAR_ARRAY | catalog::Oid::NUMERIC_ARRAY)))
-            .then(|| resolver.resolve_type(oid, -1, row.typcollation))
-            .transpose()?
+        (row.typtype == "d"
+            || (row.typelem != catalog::Oid::INVALID
+                && !matches!(
+                    oid,
+                    catalog::Oid::BPCHAR_ARRAY | catalog::Oid::VARCHAR_ARRAY | catalog::Oid::NUMERIC_ARRAY
+                )))
+        .then(|| resolver.resolve_type(oid, -1, row.typcollation))
+        .transpose()?
     } else {
         None
     };
@@ -77,9 +82,13 @@ pub(super) fn create_domain(
                 match nullability.replace(not_null) {
                     Some(previous) if previous != not_null => (syntax, "conflicting NULL/NOT NULL constraints"),
                     Some(true) => (invalid, "redundant NOT NULL constraint definition"),
-                    _ if attr.not_null_no_inherit() => (invalid, "not-null constraints for domains cannot be marked NO INHERIT"),
+                    _ if attr.not_null_no_inherit() => {
+                        (invalid, "not-null constraints for domains cannot be marked NO INHERIT")
+                    }
                     _ => {
-                        if not_null { checks.push(attr); }
+                        if not_null {
+                            checks.push(attr);
+                        }
                         continue;
                     }
                 }
@@ -95,14 +104,19 @@ pub(super) fn create_domain(
             K::ColumnPrimaryKey => (syntax, "primary key constraints not possible for domains"),
             K::ForeignKey => (syntax, "foreign key constraints not possible for domains"),
             K::IdentityColumn => (unsupported, "specifying GENERATED not supported for domains"),
-            K::ConstraintTiming | K::ConstraintInitially =>
-                (unsupported, "specifying constraint deferrability not supported for domains"),
-            K::Enforced | K::NotEnforced =>
-                (invalid, "specifying constraint enforceability not supported for domains"),
+            K::ConstraintTiming | K::ConstraintInitially => {
+                (unsupported, "specifying constraint deferrability not supported for domains")
+            }
+            K::Enforced | K::NotEnforced => {
+                (invalid, "specifying constraint enforceability not supported for domains")
+            }
             K::Collation if ty.collation_oid() == catalog::Oid::INVALID => {
-                return Err(Diagnostic::error(SqlState::DATATYPE_MISMATCH,
-                    format!("collations are not supported by type {}", resolver.format_type(ty.oid(), None)?))
-                    .at_offset(base.span().start).into());
+                return Err(Diagnostic::error(
+                    SqlState::DATATYPE_MISMATCH,
+                    format!("collations are not supported by type {}", resolver.format_type(ty.oid(), None)?),
+                )
+                .at_offset(base.span().start)
+                .into());
             }
             _ => return Err(sql_error::unsupported()),
         };
@@ -130,8 +144,11 @@ pub(super) fn create_domain(
 }
 
 fn bind_domain_default(
-    runtime: &impl Expressions, name: TableName<'_>, resolver: Resolver<'_, '_>,
-    ty: &sql_types::SqlType, default: Option<&parser::Node>,
+    runtime: &impl Expressions,
+    name: TableName<'_>,
+    resolver: Resolver<'_, '_>,
+    ty: &sql_types::SqlType,
+    default: Option<&parser::Node>,
 ) -> error::Result<Option<query::Expr>> {
     default
         .map(|expr| {
@@ -176,40 +193,42 @@ pub(super) fn alter_domain(
     }
     if action.kind() == parser::NodeKind::NotNull {
         let name = std::str::from_utf8(action.as_text())?;
-        return ddl.add_domain_check(oid, catalog::DomainCheck {
-            name: (!name.is_empty()).then(|| name.to_owned()),
-            expression: None, validated: true,
-        });
+        return ddl.add_domain_check(
+            oid,
+            catalog::DomainCheck {
+                name: (!name.is_empty()).then(|| name.to_owned()),
+                expression: None,
+                validated: true,
+            },
+        );
     }
     if action.kind() == parser::NodeKind::Nullable {
         return ddl.drop_domain_not_null(oid);
     }
     if matches!(action.kind(), parser::NodeKind::Enforced | parser::NodeKind::NotEnforced) {
         let property = if action.kind() == parser::NodeKind::Enforced { "ENFORCED" } else { "NOT ENFORCED" };
-        return Err(sql_error::Diagnostic::error(sql_error::SqlState::FEATURE_NOT_SUPPORTED,
-            format!("CHECK constraints cannot be marked {property}")).at_offset(action.span().start).into());
+        return Err(sql_error::Diagnostic::error(
+            sql_error::SqlState::FEATURE_NOT_SUPPORTED,
+            format!("CHECK constraints cannot be marked {property}"),
+        )
+        .at_offset(action.span().start)
+        .into());
     }
     match action.alter_constraint() {
         Some(AddCheck(check)) => {
             let check = bind_domain_check(runtime, name, resolver, &ty, check)?;
             ddl.add_domain_check(oid, check)
         }
-        Some(Rename(from, to)) => ddl.rename_domain_constraint(
-            oid, std::str::from_utf8(from)?, std::str::from_utf8(to)?,
-        ),
+        Some(Rename(from, to)) => {
+            ddl.rename_domain_constraint(oid, std::str::from_utf8(from)?, std::str::from_utf8(to)?)
+        }
         Some(Validate(raw)) => ddl.validate_domain_check(oid, std::str::from_utf8(raw)?),
-        Some(DropNamed {
-            name: raw,
-            if_exists,
-        }) => {
+        Some(DropNamed { name: raw, if_exists }) => {
             let constraint = std::str::from_utf8(raw)?;
             if !ddl.drop_domain_check(oid, constraint, behavior, if_exists)? {
                 notices.push((
                     sql_error::SqlState::SUCCESSFUL_COMPLETION,
-                    format!(
-                        r#"constraint "{constraint}" of domain "{}" does not exist, skipping"#,
-                        name.table
-                    ),
+                    format!(r#"constraint "{constraint}" of domain "{}" does not exist, skipping"#, name.table),
                 ));
             }
             Ok(())
@@ -230,11 +249,7 @@ fn bind_domain_check(
     }
     let expression = runtime.bind_domain_predicate(name, resolver, ty, check.expression)?;
     Ok(catalog::DomainCheck {
-        name: check
-            .name
-            .map(std::str::from_utf8)
-            .transpose()?
-            .map(str::to_owned),
+        name: check.name.map(std::str::from_utf8).transpose()?.map(str::to_owned),
         expression: Some(expression),
         validated: !check.not_valid,
     })

@@ -17,31 +17,33 @@ pub mod notices;
 use notices::*;
 use crate::Ddl;
 pub mod opclass;
-pub mod range;
-pub mod cast;
-pub mod type_drop;
+mod range;
+mod cast;
+mod type_drop;
 pub mod routine;
-pub mod support;
-pub mod inheritance;
+mod support;
+mod inheritance;
 mod requirements;
+pub use requirements::DatabaseAccess;
+mod privileges;
 mod schema;
 mod table;
 pub mod partition;
 pub mod as_query;
 mod extension;
 mod composite;
-pub mod foreign_key;
+mod foreign_key;
 mod domain;
 mod trigger;
 mod statistics;
 pub mod alter;
 pub mod alter_table;
 pub mod batch;
-pub mod rule;
+mod rule;
 pub mod index;
 mod create;
 mod options;
-pub use options::{bind_alter_options, partition_options_error};
+use options::{bind_alter_options, partition_options_error};
 pub mod columns;
 pub mod definition;
 pub use create::CreateTable;
@@ -75,23 +77,25 @@ pub enum TypeNameChange<'a> {
     SetSchema(&'a str),
 }
 
+pub struct RowRule<'sql> {
+    cascade: bool,
+    row_rule: bool,
+    delete_column: Option<&'sql str>,
+    values: &'sql [Node],
+    if_exists: bool,
+    update: bool,
+    view: TableReference<'sql>,
+    name: &'sql str,
+    target: Option<TableReference<'sql>>,
+}
+
 pub enum Command<'sql, Q> {
     Policy(parser::TableNameSyntax<'sql>, parser::PolicyAction<'sql>, &'sql [u8]),
     Privileges(parser::RelationPrivileges<'sql>),
     Support(parser::SupportSyntax<'sql>),
     StatementRule(parser::StatementRuleSyntax<'sql>),
     ViewRule(parser::ViewRuleSyntax<'sql>),
-    Rule {
-        cascade: bool,
-        row_rule: bool,
-        delete_column: Option<&'sql str>,
-        values: &'sql [Node],
-        if_exists: bool,
-        update: bool,
-        view: TableReference<'sql>,
-        name: &'sql str,
-        target: Option<TableReference<'sql>>,
-    },
+    Rule(RowRule<'sql>),
     Maintenance {
         table: Option<TableReference<'sql>>,
         vacuum: bool,
@@ -434,13 +438,13 @@ pub fn prepare<'a, Q>(
                 TableReference { schema: t.schema.map(Node::as_text), name: t.table.as_text() }
             }
             let (view, target, update, if_exists) = node.pg_rule().ok_or_else(sql_error::syntax)?;
-            Command::Rule {
+            Command::Rule(RowRule {
                 cascade: node.rule_cascade(),
                 row_rule: node.row_rule(),
                 delete_column: node.delete_rule_column().map(std::str::from_utf8).transpose()?,
                 values: node.rule_values(),
                 update, if_exists, view: table(view), name: std::str::from_utf8(node.as_text())?, target: target.map(table),
-            }
+            })
         }
         NodeKind::PgMaintenance => {
             let (name, vacuum, analyze, full, fields) = node.pg_maintenance().ok_or_else(sql_error::syntax)?;

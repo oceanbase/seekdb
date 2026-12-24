@@ -56,12 +56,16 @@ impl Session {
         let snapshot = self.instance.engine().catalog_snapshot(tx)?;
         let resolver = self.instance.catalog()?.resolver(&snapshot).with_search_path(self.search_path());
         let lookup = Binder::simple(resolver);
-        let context = self
-            .compile_settings()
-            .binding(name.schema.as_bytes(), false);
+        let context = self.compile_settings().binding(name.schema.as_bytes(), false);
         partition::keys(resolver, name, table, strategy, keys, |node| {
-            binding::bind_row_expression(node, table.clone(), name.table.as_bytes(), context, &lookup,
-                query::RowExpressionKind::PartitionKey)
+            binding::bind_row_expression(
+                node,
+                table.clone(),
+                name.table.as_bytes(),
+                context,
+                &lookup,
+                query::RowExpressionKind::PartitionKey,
+            )
         })
     }
 
@@ -71,15 +75,19 @@ impl Session {
         child: crate::TableReference<'_>,
     ) -> error::Result<crate::session::Reply> {
         if self.active.is_some() {
-            return Err(Diagnostic::error(SqlState::ACTIVE_SQL_TRANSACTION,
-                "ALTER TABLE ... DETACH CONCURRENTLY cannot run inside a transaction block").into());
+            return Err(Diagnostic::error(
+                SqlState::ACTIVE_SQL_TRANSACTION,
+                "ALTER TABLE ... DETACH CONCURRENTLY cannot run inside a transaction block",
+            )
+            .into());
         }
         // An interruption after this commit leaves a durable pending
         // link. FINALIZE re-enters exactly the same second transaction.
         let (parent_id, child_id) = self.with_statement(true, |session, access, writer, _, _| {
             let resolver = access.resolver()?;
-            let ddl = Ddl::in_transaction(session.instance.catalog()?, writer.engine.catalog_transaction(writer.tx))
-                .as_role(catalog::Oid(session.execution_settings().current_role()));
+            let ddl =
+                Ddl::in_transaction(session.instance.catalog()?, writer.engine.catalog_transaction(writer.tx))
+                    .as_role(catalog::Oid(session.execution_settings().current_role()));
             partition::begin_detach(&ddl, resolver, parent, child)
         })?;
         self.with_statement(true, |session, _, writer, _, _| {
@@ -109,7 +117,8 @@ impl Session {
             settings: Some((self.config.as_ref(), self.execution_settings())),
             statement_settings: None,
             bindings: Default::default(),
-            common: &[], transition_tables: &[],
+            common: &[],
+            transition_tables: &[],
             owner: Some(tx),
             reads: None,
             instance: &self.instance,
@@ -119,31 +128,47 @@ impl Session {
         let attempt = super::super::AttemptSettings::from(settings.take());
         let functions = super::super::functions::Calls::new(self, &access).with_settings(&attempt);
         functions.evaluate(|eval| {
-            partition::execute(ddl, resolver, parent, target, action, notices,
+            partition::execute(
+                ddl,
+                resolver,
+                parent,
+                target,
+                action,
+                notices,
                 |map, item, i| {
                     let lookup = Binder::simple(resolver);
                     let context = self.compile_settings().binding(parent.schema.as_bytes(), false);
                     let ty = map.key_type(i);
-                    let value = binding::bind_scalar_expression(item, context, &lookup, binding::ScalarUse::PartitionBound)?;
+                    let value = binding::bind_scalar_expression(
+                        item,
+                        context,
+                        &lookup,
+                        binding::ScalarUse::PartitionBound,
+                    )?;
                     if matches!(value, query::Expr::Null) {
                         return Ok(Datum::Null);
                     }
                     let assigned = binding::assignment_expression(&lookup, value, ty)
                         .map_err(|error| partition::cast(error, map, i, item))?;
-                    let program = codegen::row_expression(&assigned, &[])
-                        .map_err(|_| sql_error::unsupported())?;
+                    let program = codegen::row_expression(&assigned, &[]).map_err(|_| sql_error::unsupported())?;
                     let result = program.evaluate_with_context(&[], eval)?;
                     Ok(Datum::from_value(&result)?)
                 },
                 |target, schema, parent, options, unlogged, keys| {
                     let context = self.compile_settings().binding(target.schema.as_bytes(), false);
-                    let mut options = partition::options(target, schema, parent, options,
+                    let mut options = partition::options(
+                        target,
+                        schema,
+                        parent,
+                        options,
                         |check| self.prepare_check(target, resolver, check),
                         |column, value| crate::column_defaults::current(resolver, context, column, Some(value)),
-                        |generated| self.prepare_generation(target, resolver, generated))?;
+                        |generated| self.prepare_generation(target, resolver, generated),
+                    )?;
                     options.partition = self.prepare_partition_key(tx, target, unlogged, keys)?;
                     Ok(options)
-                })
+                },
+            )
         })?;
         *settings = attempt.take();
         Ok(())

@@ -15,7 +15,6 @@
 use super::{Ddl, Notices, Session, TxFailure};
 use ::ddl::command::CreateIndex;
 
-
 impl Session {
     pub(super) fn serial_column<'a>(
         &self,
@@ -39,11 +38,15 @@ impl Session {
     }
 
     pub(super) fn simplify_predicate(
-        &self, access: &crate::rows::Access<'_>, predicate: &mut Option<Box<query::Expr>>,
+        &self,
+        access: &crate::rows::Access<'_>,
+        predicate: &mut Option<Box<query::Expr>>,
     ) -> error::Result<()> {
         let Some(expr) = predicate.as_deref() else { return Ok(()) };
-        if expr.depends_on_row() || expr.uses_parameter()
-            || expr.exceeds_volatility(sql_types::postgres::routines::Volatility::Immutable) {
+        if expr.depends_on_row()
+            || expr.uses_parameter()
+            || expr.exceeds_volatility(sql_types::postgres::routines::Volatility::Immutable)
+        {
             return Ok(());
         }
         // A constant predicate may invoke a procedural routine. Evaluate it in
@@ -65,10 +68,7 @@ impl Session {
         notices: &mut Notices,
     ) -> error::Result<Option<catalog::Oid>> {
         let access = self.access_for(Some(ddl.storage().transaction()), None)?;
-        let reference = crate::TableReference {
-            schema: index.schema,
-            name: index.table,
-        };
+        let reference = crate::TableReference { schema: index.schema, name: index.table };
         let table = access.table(reference)?;
         let binding = IndexBinding { session: self, tx: ddl.storage().transaction() };
         ::ddl::command::index::create(ddl, &binding, access.resolver()?, &table, index, kind, notices)
@@ -85,16 +85,24 @@ impl ::ddl::command::index::Binding for IndexBinding<'_> {
         crate::compile_row_expression
     }
 
-    fn bind(&self, name: catalog::TableName<'_>, resolver: catalog::Resolver<'_, '_>, table: catalog_types::Table,
-        node: &parser::Node, usage: ::ddl::ExpressionUse) -> error::Result<query::Expr> {
+    fn bind(
+        &self,
+        name: catalog::TableName<'_>,
+        resolver: catalog::Resolver<'_, '_>,
+        table: catalog_types::Table,
+        node: &parser::Node,
+        usage: ::ddl::ExpressionUse,
+    ) -> error::Result<query::Expr> {
         self.session.bind_row_expression(name, resolver, table, node, usage)
     }
 
     fn simplify(&self, actor: catalog::Oid, predicate: &mut Option<Box<query::Expr>>) -> error::Result<()> {
-        self.session.with_execution_role(self.tx, actor, || self.session.restricted_operation(|| {
-            let restricted = self.session.access_for(Some(self.tx), None)?;
-            self.session.simplify_predicate(&restricted, predicate)
-        }))
+        self.session.with_execution_role(self.tx, actor, || {
+            self.session.restricted_operation(|| {
+                let restricted = self.session.access_for(Some(self.tx), None)?;
+                self.session.simplify_predicate(&restricted, predicate)
+            })
+        })
     }
 
     fn duplicate_key(&self, error: &error::Error) -> bool {

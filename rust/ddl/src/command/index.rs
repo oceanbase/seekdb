@@ -13,12 +13,18 @@
 // limitations under the License.
 
 //! Build a physical or partitioned index from its SQL definition.
-use super::{CreateIndex, Ddl, Notices, relation_exists};
+use super::{relation_exists, CreateIndex, Ddl, Notices};
 
 pub trait Binding {
     fn compile(&self) -> catalog::RowExpressionCompiler;
-    fn bind(&self, name: catalog::TableName<'_>, resolver: catalog::Resolver<'_, '_>, table: catalog_types::Table,
-        node: &parser::Node, usage: crate::ExpressionUse) -> error::Result<query::Expr>;
+    fn bind(
+        &self,
+        name: catalog::TableName<'_>,
+        resolver: catalog::Resolver<'_, '_>,
+        table: catalog_types::Table,
+        node: &parser::Node,
+        usage: crate::ExpressionUse,
+    ) -> error::Result<query::Expr>;
     fn simplify(&self, actor: catalog::Oid, predicate: &mut Option<Box<query::Expr>>) -> error::Result<()>;
     fn duplicate_key(&self, error: &error::Error) -> bool;
     fn duplicate_index(&self, table: &catalog::Relation, name: &[u8]) -> error::Error;
@@ -39,23 +45,27 @@ pub fn create(
     {
         return Err(sql_error::unsupported());
     }
-    let name = catalog::TableName {
-        schema: &table.schema_name,
-        table: &table.name,
-    };
+    let name = catalog::TableName { schema: &table.schema_name, table: &table.name };
     let column = |name: &[u8], expression: &parser::Node| {
-        table.codec().columns().iter().find(|c| {
-            c.name == name && c.visibility == catalog_types::ColumnVisibility::Visible
-        }).ok_or_else(|| sql_error::Diagnostic::error(
-            sql_error::SqlState::UNDEFINED_COLUMN,
-            format!(r#"column "{}" does not exist"#, String::from_utf8_lossy(name)),
-        ).at_offset(expression.span().start))
+        table
+            .codec()
+            .columns()
+            .iter()
+            .find(|c| c.name == name && c.visibility == catalog_types::ColumnVisibility::Visible)
+            .ok_or_else(|| {
+                sql_error::Diagnostic::error(
+                    sql_error::SqlState::UNDEFINED_COLUMN,
+                    format!(r#"column "{}" does not exist"#, String::from_utf8_lossy(name)),
+                )
+                .at_offset(expression.span().start)
+            })
     };
     if index.concurrently && table.is_partitioned() {
         return Err(sql_error::Diagnostic::error(
             sql_error::SqlState::FEATURE_NOT_SUPPORTED,
             format!(r#"cannot create index on partitioned table "{}" concurrently"#, name.table),
-        ).into());
+        )
+        .into());
     }
     let mut gin = None;
     let mut options = Vec::with_capacity(index.keys.len());
@@ -66,12 +76,15 @@ pub fn create(
         };
         // Class and collation belong to the index key, not the
         // expression tree used for predicate and arbiter matching.
-        let expression_type = if key.plain_name.is_none() && (key.class.is_some() || key.collation.is_some() || index.method == IndexMethod::Gin) {
-            binding.bind(
-                name, resolver, table.metadata(), key.expression, crate::ExpressionUse::Index,
-            )?.sql_type()
-        } else { None };
-        if index.method == IndexMethod::Gin && key.class.is_none()
+        let expression_type = if key.plain_name.is_none()
+            && (key.class.is_some() || key.collation.is_some() || index.method == IndexMethod::Gin)
+        {
+            binding.bind(name, resolver, table.metadata(), key.expression, crate::ExpressionUse::Index)?.sql_type()
+        } else {
+            None
+        };
+        if index.method == IndexMethod::Gin
+            && key.class.is_none()
             && expression_type.as_ref().and_then(|ty| ty.builtin()) == Some(sql_types::Oid::JSONB)
         {
             gin = Some(catalog::IndexAccess::GinJsonb);
@@ -94,10 +107,15 @@ pub fn create(
         if let Some(class) = &key.class {
             let ty = if let Some(column_name) = key.plain_name {
                 let ty = &column(column_name, key.expression)?.column_type.sql_type;
-                if ty.is_composite() { Some(sql_types::Oid::RECORD) } else { ty.builtin() }
+                if ty.is_composite() {
+                    Some(sql_types::Oid::RECORD)
+                } else {
+                    ty.builtin()
+                }
             } else {
                 expression_type.and_then(|ty| ty.builtin())
-            }.ok_or_else(sql_error::unsupported)?;
+            }
+            .ok_or_else(sql_error::unsupported)?;
             if index.method == IndexMethod::Gin {
                 gin = Some(super::opclass::gin_class(resolver, class, ty)?);
             } else if index.method == IndexMethod::Hash {
@@ -117,9 +135,17 @@ pub fn create(
     }
     use parser::IndexMethod;
     let simple_type = match index.keys.as_slice() {
-        [key] if !index.unique && !index.nulls_not_distinct && index.include.is_empty()
-            && key.class.is_none() && !key.explicit_direction && kind == crate::IndexKind::Ordinary => {
-            key.plain_name.map(|name| column(name, key.expression)).transpose()?
+        [key]
+            if !index.unique
+                && !index.nulls_not_distinct
+                && index.include.is_empty()
+                && key.class.is_none()
+                && !key.explicit_direction
+                && kind == crate::IndexKind::Ordinary =>
+        {
+            key.plain_name
+                .map(|name| column(name, key.expression))
+                .transpose()?
                 .and_then(|def| def.column_type.sql_type.builtin())
         }
         _ => None,
@@ -145,8 +171,12 @@ pub fn create(
                 },
                 _ => return Err(sql_error::unsupported()),
             };
-            if key.descending || key.nulls_first || index.unique
-                || table.is_partitioned() || matches!(kind, crate::IndexKind::Exclusion(_)) || index.nulls_not_distinct
+            if key.descending
+                || key.nulls_first
+                || index.unique
+                || table.is_partitioned()
+                || matches!(kind, crate::IndexKind::Exclusion(_))
+                || index.nulls_not_distinct
             {
                 return Err(sql_error::unsupported());
             }
@@ -158,21 +188,25 @@ pub fn create(
                 _ => "gin",
             };
             if !index.include.is_empty() {
-                return Err(sql_error::Diagnostic::error(sql_error::SqlState::FEATURE_NOT_SUPPORTED,
-                    format!(r#"access method "{method}" does not support included columns"#)).into());
+                return Err(sql_error::Diagnostic::error(
+                    sql_error::SqlState::FEATURE_NOT_SUPPORTED,
+                    format!(r#"access method "{method}" does not support included columns"#),
+                )
+                .into());
             }
             return Err(sql_error::unsupported());
         }
         IndexMethod::Gist if matches!(kind, crate::IndexKind::Exclusion(_)) && index.include.is_empty() => {
-            use sql_types::postgres::{ExclusionOps, ExclusionOperator};
+            use sql_types::postgres::{ExclusionOperator, ExclusionOps};
             let mut operators = Vec::new();
             for key in &index.keys {
                 let ty = if let Some(field) = key.plain_name {
                     column(field, key.expression)?.column_type.sql_type.builtin()
                 } else {
-                    binding.bind(
-                        name, resolver, table.metadata(), key.expression, crate::ExpressionUse::Index,
-                    )?.sql_type().and_then(|t| t.builtin())
+                    binding
+                        .bind(name, resolver, table.metadata(), key.expression, crate::ExpressionUse::Index)?
+                        .sql_type()
+                        .and_then(|t| t.builtin())
                 };
                 operators.push(match (ty, key.exclusion_operator) {
                     (Some(sql_types::Oid::INT4_RANGE), b"=") => ExclusionOperator::Equal,
@@ -197,31 +231,42 @@ pub fn create(
     let index_name = if let Some(explicit) = index.name {
         explicit
     } else {
-        let fields = index.keys.iter().map(|key| {
-            match key.plain_name {
+        let fields = index
+            .keys
+            .iter()
+            .map(|key| match key.plain_name {
                 Some(name) => std::str::from_utf8(name),
                 None => {
                     let mut expr = key.expression;
-                    while let Some((arg, _)) = expr.cast_parts() { expr = arg; }
+                    while let Some((arg, _)) = expr.cast_parts() {
+                        expr = arg;
+                    }
                     if let Some(last) = expr.column_path().and_then(|parts| parts.last()) {
                         std::str::from_utf8(last.as_text())
                     } else {
                         Ok(expr.function_call().map_or("expr", |(_, name, _)| name))
                     }
                 }
-            }
-        }).chain(index.include.iter().map(|node| std::str::from_utf8(node.as_text())))
+            })
+            .chain(index.include.iter().map(|node| std::str::from_utf8(node.as_text())))
             .collect::<Result<Vec<_>, _>>()?;
         generated = ddl.choose_index_name(name, &fields, exclusion)?;
         generated.as_bytes()
     };
-    let result = if method == catalog::IndexAccess::Btree && index.include.is_empty() && !index.nulls_not_distinct && !exclusion && !table.is_partitioned() && (index.keys.is_empty()
-        || (index.predicate.is_none() && index.keys.len() == 1
-            && options[0] == catalog::ColumnKey::default()
-            && index.keys[0].plain_name.is_some()
-            && table.codec().index_column(&index.column).is_ok()))
+    let result = if method == catalog::IndexAccess::Btree
+        && index.include.is_empty()
+        && !index.nulls_not_distinct
+        && !exclusion
+        && !table.is_partitioned()
+        && (index.keys.is_empty()
+            || (index.predicate.is_none()
+                && index.keys.len() == 1
+                && options[0] == catalog::ColumnKey::default()
+                && index.keys[0].plain_name.is_some()
+                && table.codec().index_column(&index.column).is_ok()))
     {
-        ddl.create_index(name, table.version(), table.codec(), index_name, &index.column, kind, index.concurrently).map(|_| None)
+        ddl.create_index(name, table.version(), table.codec(), index_name, &index.column, kind, index.concurrently)
+            .map(|_| None)
     } else {
         let mut parts = Vec::new();
 
@@ -230,15 +275,18 @@ pub fn create(
                 let def = column(name, key.expression)?;
                 parts.push(catalog::IndexPart::Column(def.id, option));
             } else {
-                let expr = binding.bind(
-                    name, resolver, table.metadata(), key.expression, crate::ExpressionUse::Index,
-                )?;
-                if expr.sql_type().is_some_and(|ty| ty.record_fields().is_some() || ty.builtin() == Some(sql_types::Oid::RECORD)) {
+                let expr =
+                    binding.bind(name, resolver, table.metadata(), key.expression, crate::ExpressionUse::Index)?;
+                if expr
+                    .sql_type()
+                    .is_some_and(|ty| ty.record_fields().is_some() || ty.builtin() == Some(sql_types::Oid::RECORD))
+                {
                     let field = key.expression.function_call().map_or("row", |(_, name, _)| name);
                     return Err(sql_error::Diagnostic::error(
                         sql_error::SqlState::INVALID_TABLE_DEFINITION,
                         format!(r#"column "{field}" has pseudo-type record"#),
-                    ).into());
+                    )
+                    .into());
                 }
                 parts.push(resolver.index_expression(table.oid(), expr, option)?);
             }
@@ -251,20 +299,33 @@ pub fn create(
             Some(catalog::IndexPart::Column(id, _)) => *id,
             _ => 0,
         };
-        let predicate = index.predicate.map(|node| {
-            let expression = binding.bind(
-                name, resolver, table.metadata(), node, crate::ExpressionUse::IndexPredicate,
-            )?;
-            if expression.sql_type() != Some(sql_types::postgres::Oid::BOOL.sql_type()) {
-                return Err(error::Error::from(sql_error::Diagnostic::error(
-                    sql_error::SqlState::DATATYPE_MISMATCH,
-                    "argument of WHERE must be type boolean",
-                )));
-            }
-            Ok(Box::new(expression))
-        }).transpose()?;
+        let predicate = index
+            .predicate
+            .map(|node| {
+                let expression =
+                    binding.bind(name, resolver, table.metadata(), node, crate::ExpressionUse::IndexPredicate)?;
+                if expression.sql_type() != Some(sql_types::postgres::Oid::BOOL.sql_type()) {
+                    return Err(error::Error::from(sql_error::Diagnostic::error(
+                        sql_error::SqlState::DATATYPE_MISMATCH,
+                        "argument of WHERE must be type boolean",
+                    )));
+                }
+                Ok(Box::new(expression))
+            })
+            .transpose()?;
         if table.is_partitioned() {
-            ddl.create_index_tree(name, table.version(), index_name, method, index.only, index.unique, index.nulls_not_distinct, parts, predicate).map(|_| None)
+            ddl.create_index_tree(
+                name,
+                table.version(),
+                index_name,
+                method,
+                index.only,
+                index.unique,
+                index.nulls_not_distinct,
+                parts,
+                predicate,
+            )
+            .map(|_| None)
         } else {
             let owner = resolver.index_owner(table.oid())?;
             let mut physical_predicate = predicate.clone();
@@ -273,7 +334,11 @@ pub fn create(
             }
             let target = row_store::IndexTarget {
                 predicate: catalog::compile_index_predicate(
-                    physical_predicate.as_deref(), Some(binding.compile()), table.codec(), Some(&owner), table.virtual_columns(),
+                    physical_predicate.as_deref(),
+                    Some(binding.compile()),
+                    table.codec(),
+                    Some(&owner),
+                    table.virtual_columns(),
                 )?,
                 tablet: table.leaf()?.base.tablet,
                 column,
@@ -283,7 +348,8 @@ pub fn create(
                 parts: catalog::compile_parts(
                     &parts,
                     Some(binding.compile()),
-                    table.codec(), Some(&owner),
+                    table.codec(),
+                    Some(&owner),
                     table.virtual_columns(),
                 )?,
             };
@@ -304,8 +370,11 @@ pub fn create(
     if index.unique && result.as_ref().is_err_and(|error| binding.duplicate_key(error)) {
         if exclusion {
             let constraint = String::from_utf8_lossy(index_name);
-            return Err(sql_error::Diagnostic::error(sql_error::SqlState::EXCLUSION_VIOLATION,
-                format!(r#"could not create exclusion constraint "{constraint}""#)).into());
+            return Err(sql_error::Diagnostic::error(
+                sql_error::SqlState::EXCLUSION_VIOLATION,
+                format!(r#"could not create exclusion constraint "{constraint}""#),
+            )
+            .into());
         }
         return Err(binding.duplicate_index(table, index_name));
     }

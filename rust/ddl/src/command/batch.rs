@@ -14,17 +14,47 @@
 
 //! Plan one ALTER batch against the locked hierarchy. Every command sees prior
 //! changes in the same plan. Only the root contributes client notices.
-use super::{ColumnChange, Notices, alter::{AlterTable, AlterTableCmd as Cmd}};
+use super::{
+    alter::{AlterTable, AlterTableCmd as Cmd},
+    ColumnChange, Notices,
+};
 use crate::{Alteration, Ddl};
 use catalog_types::column_history::ColumnDefinition;
 
 pub trait Binding {
-    fn resolve_column(&self, target: parser::ColumnDefinition<'_>, column: &mut ColumnDefinition) -> error::Result<Option<row_store::RowTransform<'_>>>;
-    fn serial(&self, column: &mut ColumnDefinition, unlogged: bool) -> error::Result<(catalog::Oid, Option<row_store::RowTransform<'_>>)>;
-    fn current_default(&self, column: &ColumnDefinition, value: Option<&parser::Node>) -> error::Result<Option<Vec<u8>>>;
-    fn conversions<'a>(&'a self, source: catalog::ColumnTarget<'_>, plan: &mut Alteration<'a>, conversions: Vec<(u64, &parser::Node, bool)>) -> error::Result<()>;
-    fn expressions<'a>(&'a self, generated: Vec<(&'a [u8], &'a parser::Node)>, checks: Vec<parser::CheckConstraintSyntax<'a>>) -> error::Result<crate::TableExpressions<'a>>;
-    fn rebind(&self, name: catalog::TableName<'_>, metadata: catalog_types::Table, sql: &str, usage: crate::ExpressionUse) -> error::Result<query::Expr>;
+    fn resolve_column(
+        &self,
+        target: parser::ColumnDefinition<'_>,
+        column: &mut ColumnDefinition,
+    ) -> error::Result<Option<row_store::RowTransform<'_>>>;
+    fn serial(
+        &self,
+        column: &mut ColumnDefinition,
+        unlogged: bool,
+    ) -> error::Result<(catalog::Oid, Option<row_store::RowTransform<'_>>)>;
+    fn current_default(
+        &self,
+        column: &ColumnDefinition,
+        value: Option<&parser::Node>,
+    ) -> error::Result<Option<Vec<u8>>>;
+    fn conversions<'a>(
+        &'a self,
+        source: catalog::ColumnTarget<'_>,
+        plan: &mut Alteration<'a>,
+        conversions: Vec<(u64, &parser::Node, bool)>,
+    ) -> error::Result<()>;
+    fn expressions<'a>(
+        &'a self,
+        generated: Vec<(&'a [u8], &'a parser::Node)>,
+        checks: Vec<parser::CheckConstraintSyntax<'a>>,
+    ) -> error::Result<crate::TableExpressions<'a>>;
+    fn rebind(
+        &self,
+        name: catalog::TableName<'_>,
+        metadata: catalog_types::Table,
+        sql: &str,
+        usage: crate::ExpressionUse,
+    ) -> error::Result<query::Expr>;
 }
 
 pub fn plan(
@@ -39,7 +69,7 @@ pub fn plan(
     let owner = relation.name();
     let mut dropped_checks = std::collections::BTreeMap::new();
     let mut added = std::collections::BTreeMap::<&[u8], std::collections::BTreeSet<catalog::Oid>>::new();
-    let mut drops = std::collections::BTreeMap::<&[u8],std::collections::BTreeSet<catalog::Oid>>::new();
+    let mut drops = std::collections::BTreeMap::<&[u8], std::collections::BTreeSet<catalog::Oid>>::new();
     let outcome = ddl.alter_table(owner, expected, actions.mode(), |locked, plan| {
         let root = locked.target.oid() == expected.oid;
         let relname = owner.table;
@@ -416,18 +446,16 @@ fn apply_column<'a, 'eval>(
         _ => {}
     }
     if let ColumnChange::Type { name: column_name, column, data_type, collation, using } = change {
-        let old = plan.column(column_name).ok_or_else(|| catalog::Error::UnknownAttribute(
-            String::from_utf8_lossy(column_name).into_owned(), relname.into(),
-        ))?;
+        let old = plan.column(column_name).ok_or_else(|| {
+            catalog::Error::UnknownAttribute(String::from_utf8_lossy(column_name).into_owned(), relname.into())
+        })?;
         if using.is_some() && old.generated {
             let mut report = sql_error::Diagnostic::error(
                 sql_error::SqlState::INVALID_COLUMN_DEFINITION,
                 "cannot specify USING when altering type of generated column",
             );
-            report.detail = Some(format!(
-                r#"Column "{}" is a generated column."#,
-                String::from_utf8_lossy(column_name)
-            ));
+            report.detail =
+                Some(format!(r#"Column "{}" is a generated column."#, String::from_utf8_lossy(column_name)));
             return Err(report.at_offset(column.span().start).into());
         }
         if plan.changes_type(old.storage.id) {
@@ -460,12 +488,7 @@ fn apply_column<'a, 'eval>(
         crate::command::check_column_name(name)?;
     }
     let found = plan.column(column_name);
-    if let ColumnChange::Add {
-        definition,
-        if_not_exists,
-        ..
-    } = change
-    {
+    if let ColumnChange::Add { definition, if_not_exists, .. } = change {
         if found.is_some() {
             if if_not_exists {
                 notices.push((
@@ -479,16 +502,17 @@ fn apply_column<'a, 'eval>(
             }
             return Err(sql_error::Diagnostic::error(
                 sql_error::SqlState::DUPLICATE_COLUMN,
-                format!(r#"column "{}" of relation "{relname}" already exists"#, String::from_utf8_lossy(column_name)),
-            ).into());
+                format!(
+                    r#"column "{}" of relation "{relname}" already exists"#,
+                    String::from_utf8_lossy(column_name)
+                ),
+            )
+            .into());
         }
-        let target = definition
-            .as_column_definition()
-            .ok_or_else(sql_error::unsupported)?;
+        let target = definition.as_column_definition().ok_or_else(sql_error::unsupported)?;
         check_type(target.data_type)?;
-        let mut fields = crate::command::definition::TableElements::bind(
-            relname.as_bytes(), std::slice::from_ref(definition),
-        )?;
+        let mut fields =
+            crate::command::definition::TableElements::bind(relname.as_bytes(), std::slice::from_ref(definition))?;
         let column = fields.columns.last_mut().ok_or_else(sql_error::unsupported)?;
         let mut per_row = binding.resolve_column(target, column)?;
         fields.validate_index_types()?;
@@ -503,14 +527,21 @@ fn apply_column<'a, 'eval>(
         edits.foreign_keys.extend(fields.foreign_keys);
         edits.generated.extend(fields.generated);
         edits.checks.extend(fields.checks);
-        if column.identity.is_some() && locked.target.ordinary() && locked.has_descendants && !locked.target.inherited() {
+        if column.identity.is_some()
+            && locked.target.ordinary()
+            && locked.has_descendants
+            && !locked.target.inherited()
+        {
             return Err(sql_error::Diagnostic::error(
                 sql_error::SqlState::INVALID_TABLE_DEFINITION,
                 "cannot recursively add identity column to table that has child tables",
-            ).into());
+            )
+            .into());
         }
         plan.add_column(crate::ColumnAddition {
-            column, sequence, per_row,
+            column,
+            sequence,
+            per_row,
             not_null: fields.not_null,
             indexes: fields.indexes,
             primary_name: fields.primary_name,
@@ -521,17 +552,10 @@ fn apply_column<'a, 'eval>(
         return Err(sql_error::Diagnostic::error(
             sql_error::SqlState::FEATURE_NOT_SUPPORTED,
             format!(r#"cannot drop system column "{}""#, String::from_utf8_lossy(column_name)),
-        ).into());
-    }
-    if found.is_none()
-        && matches!(
-            change,
-            ColumnChange::Drop {
-                if_exists: true,
-                ..
-            }
         )
-    {
+        .into());
+    }
+    if found.is_none() && matches!(change, ColumnChange::Drop { if_exists: true, .. }) {
         notices.push((
             sql_error::SqlState::SUCCESSFUL_COMPLETION,
             format!(
@@ -541,9 +565,9 @@ fn apply_column<'a, 'eval>(
         ));
         return Ok(());
     }
-    let column = found.ok_or_else(|| catalog::Error::UnknownAttribute(
-        String::from_utf8_lossy(column_name).into_owned(), relname.into(),
-    ))?;
+    let column = found.ok_or_else(|| {
+        catalog::Error::UnknownAttribute(String::from_utf8_lossy(column_name).into_owned(), relname.into())
+    })?;
     let id = column.storage.id;
     if let ColumnChange::Drop { behavior, .. } = change {
         plan.drop_column(id, behavior)?;
@@ -558,10 +582,12 @@ fn apply_column<'a, 'eval>(
             change
         }
         ColumnChange::Rename(..) => return Err(sql_error::syntax()),
-        ColumnChange::Compression { method, .. } =>
-            AttributeChange::Compression(crate::command::column_compression(column, method)?),
-        ColumnChange::Storage { strategy, .. } =>
-            AttributeChange::Storage(crate::command::column_storage(column, strategy)?),
+        ColumnChange::Compression { method, .. } => {
+            AttributeChange::Compression(crate::command::column_compression(column, method)?)
+        }
+        ColumnChange::Storage { strategy, .. } => {
+            AttributeChange::Storage(crate::command::column_storage(column, strategy)?)
+        }
         ColumnChange::NotNull(_, enabled) => {
             if !enabled && column.identity.is_some() {
                 return Err(identity_error(relname, column_name, false));
@@ -570,15 +596,12 @@ fn apply_column<'a, 'eval>(
                 return Err(sql_error::Diagnostic::error(
                     sql_error::SqlState::INVALID_TABLE_DEFINITION,
                     format!(r#"column "{}" is in a primary key"#, String::from_utf8_lossy(column_name)),
-                ).into());
+                )
+                .into());
             }
             AttributeChange::NotNull(enabled)
         }
-        ColumnChange::Generation {
-            name,
-            expression,
-            if_exists,
-        } => {
+        ColumnChange::Generation { name, expression, if_exists } => {
             if let Some(slot) = edits.generated.iter().position(|(key, _)| *key == name) {
                 if let Some(value) = expression {
                     edits.generated[slot].1 = value;
@@ -593,10 +616,7 @@ fn apply_column<'a, 'eval>(
                     String::from_utf8_lossy(name)
                 );
                 if if_exists {
-                    notices.push((
-                        sql_error::SqlState::SUCCESSFUL_COMPLETION,
-                        format!("{message}, skipping"),
-                    ));
+                    notices.push((sql_error::SqlState::SUCCESSFUL_COMPLETION, format!("{message}, skipping")));
                     return Ok(());
                 }
                 return Err(sql_error::Diagnostic::error(
@@ -621,11 +641,13 @@ fn apply_column<'a, 'eval>(
             }
             AttributeChange::Generation { replace: expression.is_some() }
         }
-        ColumnChange::Default(_, value) => {
-            AttributeChange::Default(bind_default(column, relname, value, || binding.current_default(column, value))?)
-        }
-        ColumnChange::Drop { .. } | ColumnChange::Primary { .. }
-        | ColumnChange::Type { .. } | ColumnChange::Add { .. } => unreachable!(),
+        ColumnChange::Default(_, value) => AttributeChange::Default(bind_default(column, relname, value, || {
+            binding.current_default(column, value)
+        })?),
+        ColumnChange::Drop { .. }
+        | ColumnChange::Primary { .. }
+        | ColumnChange::Type { .. }
+        | ColumnChange::Add { .. } => unreachable!(),
     };
     plan.alter_attribute(id, attribute)
 }
@@ -664,9 +686,7 @@ pub fn bind_default(
         );
         let action = if value.is_some() { "SET" } else { "DROP" };
         if !column.storage.virtual_only || value.is_some() {
-            report.hint = Some(format!(
-                "Use ALTER TABLE ... ALTER COLUMN ... {action} EXPRESSION instead."
-            ));
+            report.hint = Some(format!("Use ALTER TABLE ... ALTER COLUMN ... {action} EXPRESSION instead."));
         }
         return Err(report.into());
     }
@@ -681,17 +701,10 @@ fn bind_identity(
     notices: &mut Notices,
 ) -> error::Result<Option<crate::AttributeChange>> {
     use parser::IdentityChange;
-    let describe = |reason: &str| {
-        format!(
-            r#"column "{}" of relation "{table}" {reason}"#,
-            String::from_utf8_lossy(name)
-        )
-    };
+    let describe =
+        |reason: &str| format!(r#"column "{}" of relation "{table}" {reason}"#, String::from_utf8_lossy(name));
     let invalid = |reason: &str| {
-        sql_error::Diagnostic::error(
-            sql_error::SqlState::OBJECT_NOT_IN_PREREQUISITE_STATE,
-            describe(reason),
-        )
+        sql_error::Diagnostic::error(sql_error::SqlState::OBJECT_NOT_IN_PREREQUISITE_STATE, describe(reason))
     };
     let mut definition = column.identity.as_deref().copied();
     let mut sequence = None;
@@ -703,9 +716,7 @@ fn bind_identity(
             let identity = crate::command::columns::bind_identity(node, column.data_type)
                 .map_err(crate::command::column_error)?;
             if column.nullable {
-                return Err(
-                    invalid("must be declared NOT NULL before identity can be added").into(),
-                );
+                return Err(invalid("must be declared NOT NULL before identity can be added").into());
             }
             if column.storage.has_current_default || column.generated {
                 return Err(invalid("already has a default value").into());
@@ -731,14 +742,16 @@ fn bind_identity(
                 }
                 identity.always = always != 0;
             }
-            let mut settings = node.identity_settings()
-                .filter(|(kind, _)| *kind != parser::NodeKind::IdentityMode).peekable();
+            let mut settings =
+                node.identity_settings().filter(|(kind, _)| *kind != parser::NodeKind::IdentityMode).peekable();
             if settings.peek().is_some() {
-                let delta = crate::command::columns::sequence_changes(settings).map_err(crate::command::column_error)?;
+                let delta =
+                    crate::command::columns::sequence_changes(settings).map_err(crate::command::column_error)?;
                 if identity.sequence == catalog::Oid::INVALID {
                     // A sequence created by an earlier subcommand has no counter yet.
                     let kind = column.data_type;
-                    identity.options = delta.apply(kind, Some((kind, identity.options)))
+                    identity.options = delta
+                        .apply(kind, Some((kind, identity.options)))
                         .map_err(|e| crate::command::column_error(ColumnError::IdentityOptions(e)))?;
                 } else {
                     sequence = Some(delta);
@@ -761,7 +774,10 @@ pub fn bind_type(
         .map_err(crate::command::column_error)?;
     next.storage.virtual_only = old.storage.virtual_only;
     crate::command::resolve_column_declaration(
-        resolver, data_type, collation.map_or(&[], std::slice::from_ref), &mut next,
+        resolver,
+        data_type,
+        collation.map_or(&[], std::slice::from_ref),
+        &mut next,
     )?;
     next.identity = old.identity.clone();
     if old.data_type == next.data_type && old.sql_type == next.sql_type && old.size == next.size {

@@ -32,16 +32,14 @@ pub fn options<'a>(
     let mut seen = std::collections::BTreeSet::new();
     for element in options {
         // Bind the foreign key after the new partition and its indexes exist.
-        if element.foreign_key().is_some() { continue; }
-        if let Some(check) = element.check_constraint() {
-            result
-                .checks
-                .push(bind_check(check)?);
+        if element.foreign_key().is_some() {
             continue;
         }
-        let attrs = element
-            .partition_column_options()
-            .ok_or_else(sql_error::syntax)?;
+        if let Some(check) = element.check_constraint() {
+            result.checks.push(bind_check(check)?);
+            continue;
+        }
+        let attrs = element.partition_column_options().ok_or_else(sql_error::syntax)?;
         let name = element.as_text();
         let label = std::str::from_utf8(name).map_err(|_| sql_error::syntax())?;
         if !seen.insert(name) {
@@ -57,14 +55,15 @@ pub fn options<'a>(
             .map(|c| &mut c.definition)
             .find(|c| c.visible && c.name == name)
             .ok_or_else(|| {
-                Diagnostic::error(
-                    SqlState::UNDEFINED_COLUMN,
-                    format!(r#"column "{label}" does not exist"#),
-                )
+                Diagnostic::error(SqlState::UNDEFINED_COLUMN, format!(r#"column "{label}" does not exist"#))
             })?;
-        let inherited = parent.columns.iter().find(|c|
-            c.lifetime.contains(parent.generation) && c.definition.name == name)
-            .ok_or(catalog::Error::InvalidCatalog)?.definition.generated;
+        let inherited = parent
+            .columns
+            .iter()
+            .find(|c| c.lifetime.contains(parent.generation) && c.definition.name == name)
+            .ok_or(catalog::Error::InvalidCatalog)?
+            .definition
+            .generated;
         let mut default = None;
         let mut required = None;
         // PARTITION OF inherits the parent's type and collation. Only
@@ -72,9 +71,7 @@ pub fn options<'a>(
         crate::command::column_collation(attrs)?;
         for attr in attrs {
             if let Some(check) = attr.check_constraint() {
-                result
-                    .checks
-                    .push(bind_check(check)?);
+                result.checks.push(bind_check(check)?);
                 continue;
             }
             match attr.kind() {
@@ -82,7 +79,11 @@ pub fn options<'a>(
                 NodeKind::GeneratedColumn => {
                     let (kind, value) = attr.partition_generation().ok_or_else(sql_error::syntax)?;
                     crate::command::inheritance::check_generation(
-                        label, inherited, column.storage.virtual_only, kind, None,
+                        label,
+                        inherited,
+                        column.storage.virtual_only,
+                        kind,
+                        None,
                     )?;
                     generated.push((name, value));
                 }
@@ -93,19 +94,33 @@ pub fn options<'a>(
                     column.nullable = false;
                     let explicit = (!attr.as_text().is_empty()).then(|| attr.as_text());
                     result.indexes.push(crate::command::definition::primary(
-                        target.table.as_bytes(), vec![name.to_vec()], Vec::new(), explicit,
+                        target.table.as_bytes(),
+                        vec![name.to_vec()],
+                        Vec::new(),
+                        explicit,
                     ));
                 }
                 NodeKind::UniqueKey => {
                     let explicit = (!attr.as_text().is_empty()).then(|| attr.as_text());
                     result.indexes.push(crate::command::definition::unique(
-                        target.table.as_bytes(), vec![name.to_vec()], Vec::new(), explicit,
+                        target.table.as_bytes(),
+                        vec![name.to_vec()],
+                        Vec::new(),
+                        explicit,
                         attr.unique_nulls_not_distinct(),
                     )?);
                 }
                 NodeKind::ColumnDefault if default.is_none() => default = Some(attr),
-                NodeKind::ColumnDefault => return Err(Diagnostic::error(SqlState::SYNTAX_ERROR,
-                    format!(r#"multiple default values specified for column "{label}" of table "{}""#, target.table)).into()),
+                NodeKind::ColumnDefault => {
+                    return Err(Diagnostic::error(
+                        SqlState::SYNTAX_ERROR,
+                        format!(
+                            r#"multiple default values specified for column "{label}" of table "{}""#,
+                            target.table
+                        ),
+                    )
+                    .into())
+                }
                 NodeKind::NotNull if required.is_none() => {
                     required = Some(true);
                     column.nullable = false;
@@ -123,7 +138,11 @@ pub fn options<'a>(
         }
         if let Some(value) = default {
             crate::command::inheritance::check_generation(
-                label, inherited, column.storage.virtual_only, parser::ColumnGeneration::None, Some("default"),
+                label,
+                inherited,
+                column.storage.virtual_only,
+                parser::ColumnGeneration::None,
+                Some("default"),
             )?;
             let expression = bind_default(column, value)?;
             column.storage.replace_default_expression(expression);
