@@ -28,6 +28,7 @@ pub(super) fn create(
     if_absent: bool,
 ) -> error::Result<()> {
     let native = catalog::NATIVE_EXTENSIONS.iter().find(|e| e.name == name);
+    let explicit_schema = schema;
     let schema = match schema {
         Some(schema) => schema,
         None => resolver
@@ -56,7 +57,12 @@ pub(super) fn create(
             );
             report.into()
         })?;
-        if let Some(oid) =
+        if control.language {
+            if explicit_schema.is_some_and(|s| s != "pg_catalog") {
+                return Err(sql_error::unsupported());
+            }
+            ddl.install_language(&session.instance.languages.package(name, &control)?)?
+        } else if let Some(oid) =
             ddl.register_extension(name, schema, &control.version, control.relocatable)?
         {
             let install = Installation {

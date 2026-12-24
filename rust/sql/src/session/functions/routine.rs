@@ -73,13 +73,23 @@ impl Calls<'_> {
             call.oid,
             call.types,
             args,
-            Some((
-                sql_spi::Set {
-                    fields: set.fields,
-                    reserve: set.reserve,
+            Some(sql_spi::Set {
+                fields: set.fields,
+                emit: &mut |row| {
+                    let limit = || sql_error::Diagnostic::error(sql_error::SqlState::OUT_OF_MEMORY, "query memory limit exceeded");
+                    let bytes = row.iter().fold(
+                        row.capacity().saturating_mul(std::mem::size_of::<ScalarValue>()),
+                        |n, value| n.saturating_add(value.retained_payload_bytes()),
+                    );
+                    let extra = if rows.len() == rows.capacity() { rows.capacity().max(4) } else { 0 };
+                    if !(set.reserve)(bytes.saturating_add(extra.saturating_mul(std::mem::size_of_val(&row)))) {
+                        return Err(limit().into());
+                    }
+                    rows.try_reserve_exact(extra).map_err(|_| limit())?;
+                    rows.push(row);
+                    Ok(())
                 },
-                &mut rows,
-            )),
+            }),
             pending.as_deref_mut(),
             self.attempt(),
         )?;

@@ -275,7 +275,7 @@ impl Notice {
 }
 
 struct RoutineLocation {
-    language: &'static dyn sql_spi::Language,
+    language: std::sync::Arc<dyn sql_spi::Language + Send>,
     signature: String,
     line: usize,
     label: String,

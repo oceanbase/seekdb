@@ -12,62 +12,9 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! Exercise the experimental call ABI against a real Session, including the
-//! interpreter on both sides of a nested SQL call. DDL validation stays native.
+//! Nested SPI calls through the same packaged component used by Server.
 use super::{query, Config, Instance, Session};
-use sql_spi::{Host, Invocation, Language, Returned, Validation};
-use sql_types::postgres::routines::RoutineLanguage;
-use std::sync::{
-    atomic::{AtomicUsize, Ordering},
-    Arc, OnceLock,
-};
-use wasm_language::LanguageComponent;
-
-struct Handler;
-static COMPONENT: OnceLock<LanguageComponent> = OnceLock::new();
-static CALLS: AtomicUsize = AtomicUsize::new(0);
-
-impl Language for Handler {
-    fn language(&self) -> RoutineLanguage {
-        plpgsql::Handler.language()
-    }
-    fn validate(&self, input: Validation<'_>) -> error::Result<()> {
-        let Validation::Function {
-            types,
-            definition,
-            span,
-            setting,
-            notice,
-            ..
-        } = input
-        else {
-            return Err(sql_error::unsupported());
-        };
-        // Discard projections so a successful SELECT always tests the component.
-        plpgsql::Handler.validate(Validation::Function {
-            types,
-            definition,
-            span,
-            setting,
-            notice,
-            projection: &mut None,
-        })
-    }
-    fn inline(&self, _: &dyn Host, _: &[u8]) -> error::Result<()> {
-        Err(sql_error::unsupported())
-    }
-    fn call(&self, host: &dyn Host, input: Invocation<'_, '_>) -> error::Result<Returned> {
-        let Invocation::Function(call, None) = input else {
-            return Err(sql_error::unsupported());
-        };
-        CALLS.fetch_add(1, Ordering::Relaxed);
-        COMPONENT
-            .get()
-            .unwrap()
-            .call(host, call)
-            .map(Returned::Value)
-    }
-}
+use std::sync::Arc;
 
 fn scalar(session: &mut Session, sql: &str) -> i64 {
     let result = query(session, sql).unwrap_or_else(|e| panic!("{sql}: {e:?}"));
@@ -75,13 +22,9 @@ fn scalar(session: &mut Session, sql: &str) -> i64 {
 }
 
 #[test]
-#[ignore = "requires PLPGSQL_WASM pointing to the wasm32-wasip2 release component"]
 fn nested_calls_share_the_transaction_and_rollback_before_when() {
-    let bytes = std::fs::read(std::env::var_os("PLPGSQL_WASM").unwrap()).unwrap();
-    COMPONENT.get_or_init(|| LanguageComponent::compile(&bytes).unwrap());
     let dir = tempfile::tempdir().unwrap();
-    let languages = crate::LanguageRegistry::new(Some(&Handler), &[]).unwrap();
-    let instance = Instance::with_languages(dir.path(), true, languages).unwrap();
+    let instance = Instance::open(dir.path()).unwrap();
     let config = Config::open(&dir.path().join("etc/test.conf"), Default::default()).unwrap();
     let config = Arc::new(config);
     let mut observer = Session::new(instance.main.clone(), config.clone(), || false, 2);
@@ -121,19 +64,16 @@ fn nested_calls_share_the_transaction_and_rollback_before_when() {
         query(&mut session, sql).unwrap_or_else(|e| panic!("{sql}: {e:?}"));
     }
     assert_eq!(scalar(&mut session, "SELECT guarded(7)"), 0);
-    assert_eq!(CALLS.load(Ordering::Relaxed), 2);
     assert_eq!(scalar(&mut session, "SELECT count(*) FROM audit_wasm"), 0);
     assert_eq!(scalar(&mut session, "SELECT keep_write(8)"), 1);
     assert_eq!(scalar(&mut session, "SELECT k FROM audit_wasm"), 8);
     assert_eq!(scalar(&mut session, "SELECT keep_write(8)"), -1);
-    assert_eq!(CALLS.load(Ordering::Relaxed), 6);
     assert_eq!(scalar(&mut session, "SELECT count(*) FROM audit_wasm"), 1);
     assert_eq!(scalar(&mut observer, "SELECT count(*) FROM audit_wasm"), 0);
     query(&mut session, "ROLLBACK").unwrap();
     assert_eq!(scalar(&mut session, "SELECT count(*) FROM audit_wasm"), 0);
 
     assert_eq!(scalar(&mut session, "SELECT recursive_sum(4)"), 10);
-    assert_eq!(CALLS.load(Ordering::Relaxed), 11);
     let trap = query(&mut session, "SELECT trap_parent(9)").unwrap_err();
     let report = crate::into_diagnostic(trap).unwrap();
     assert_eq!(
@@ -142,7 +82,6 @@ fn nested_calls_share_the_transaction_and_rollback_before_when() {
         "{report:?}"
     );
     assert!(report.message.contains("fuel"), "{report:?}");
-    assert_eq!(CALLS.load(Ordering::Relaxed), 14);
     assert_eq!(scalar(&mut session, "SELECT count(*) FROM audit_wasm"), 0);
     query(&mut session, "SET statement_timeout='2ms'").unwrap();
     let timeout = query(&mut session, "SELECT exhaust(10)").unwrap_err();

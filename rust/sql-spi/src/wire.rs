@@ -15,11 +15,11 @@
 //! Versioned, owned messages. No reference to a Session, Plan or interpreter
 //! frame is ever placed into component memory.
 use super::*;
-use serde::{de::DeserializeOwned, Deserialize, Serialize};
+use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use sql_types::{
+    SqlType,
     postgres::routines::OutputBinding,
     query::{CursorMotion, Span},
-    SqlType,
 };
 
 pub fn encode(value: &impl Serialize) -> Result<Vec<u8>> {
@@ -162,7 +162,7 @@ pub enum Request {
     Location(usize, String),
     Context,
     Setting(String),
-    Reserve(usize),
+    Emit(Row),
     AssignElement(ScalarValue, Oid, Row, ScalarValue),
     Assign(Oid, Oid, ScalarValue),
     CheckDomain(Oid, ScalarValue),

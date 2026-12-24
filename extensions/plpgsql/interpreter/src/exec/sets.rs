@@ -19,22 +19,17 @@ use sql_error::{Diagnostic, SqlState};
 use sql_spi::{Host, Purpose, Set as SetContext};
 use values::ScalarValue;
 
-fn memory_limit() -> Diagnostic {
-    Diagnostic::error(SqlState::OUT_OF_MEMORY, "query memory limit exceeded")
-}
-
 pub(crate) struct SetResult<'a> {
     resolver: Resolver<'a>,
     fields: Vec<(String, Oid)>,
     record_projection: Option<Vec<sql_types::SqlType>>,
-    rows: &'a mut Vec<Vec<ScalarValue>>,
-    reserve: &'a mut dyn FnMut(usize) -> bool,
+    emitted: usize,
+    emit: &'a mut dyn FnMut(Vec<ScalarValue>) -> error::Result<()>,
 }
 
 impl<'a> SetResult<'a> {
     pub(crate) fn new(
         context: &'a mut SetContext<'_>,
-        rows: &'a mut Vec<Vec<ScalarValue>>,
         resolver: Resolver<'a>,
         result: &sql_types::SqlType,
         outputs: &[(String, Oid)],
@@ -74,8 +69,8 @@ impl<'a> SetResult<'a> {
             fields,
             resolver,
             record_projection,
-            rows,
-            reserve: &mut *context.reserve,
+            emitted: 0,
+            emit: &mut *context.emit,
         })
     }
 
@@ -88,26 +83,8 @@ impl<'a> SetResult<'a> {
         } else {
             row
         };
-        let bytes = row.iter().fold(
-            row.capacity()
-                .saturating_mul(std::mem::size_of::<ScalarValue>()),
-            |n, value| n.saturating_add(value.retained_payload_bytes()),
-        );
-        let extra = if self.rows.len() == self.rows.capacity() {
-            self.rows.capacity().max(4)
-        } else {
-            0
-        };
-        if !(self.reserve)(bytes.saturating_add(extra.saturating_mul(std::mem::size_of_val(&row))))
-        {
-            return Err(memory_limit().into());
-        }
-        if extra > 0 {
-            self.rows
-                .try_reserve_exact(extra)
-                .map_err(|_| memory_limit())?;
-        }
-        self.rows.push(row);
+        (self.emit)(row)?;
+        self.emitted += 1;
         Ok(())
     }
 
@@ -249,13 +226,13 @@ impl Execution<'_> {
             "structure of query does not match function result type",
         )
         .map_err(|error| sql_context(self.host, error, source))?;
-        let start = set.rows.len();
+        let start = set.emitted;
         plan.stream(sql_spi::StreamMode::Collect, &mut |row| {
             set.append(row)?;
             Ok(true)
         })
         .map_err(|e| sql_context(self.host, e, source))?;
-        let count = set.rows.len() - start;
+        let count = set.emitted - start;
         self.frame.processed(count as u64);
         Ok(())
     }

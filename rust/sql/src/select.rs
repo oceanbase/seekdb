@@ -857,10 +857,11 @@ pub(crate) fn analyze_select<'sql, C: ReadCatalog>(
         }
     };
     let catalog = catalog()?;
+    use sql_spi::Language;
     let languages = catalog.languages();
     let statement = SelectCatalog {
         binder: Binder::new(resolver, parameters).with_language_errors(move |call, name, ty| {
-            match languages.handler(call.language) {
+            match languages.handler(resolver, call.language) {
                 Ok(handler) => handler.unresolved_argument(name, ty),
                 Err(error) => error,
             }

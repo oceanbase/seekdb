@@ -12,82 +12,90 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use super::{query, Config, Instance, Session};
-use sql_spi::{Bind, Demand, Host, Invocation, Language, Returned, Validation};
-use sql_types::postgres::routines::{RoutineLanguage, PLPGSQL_LANGUAGE};
+use super::{Config, Instance, Session, query};
+
+use sql_error::SqlState;
 use std::sync::Arc;
 
-// Replace the handler at an existing catalog OID. Its source language has
-// no blocks or declarations, and its only execution dependency is SPI.
-struct Statements;
-
-impl Language for Statements {
-    fn language(&self) -> RoutineLanguage {
-        RoutineLanguage::Procedural(PLPGSQL_LANGUAGE)
-    }
-
-    fn validate(&self, input: Validation<'_>) -> error::Result<()> {
-        match input {
-            Validation::Function { definition, .. } if definition.source.starts_with(b"value ") => {
-                Ok(())
-            }
-            Validation::Trigger(b"skip") => Ok(()),
-            _ => Err(sql_error::syntax()),
-        }
-    }
-
-    fn inline(&self, host: &dyn Host, source: &[u8]) -> error::Result<()> {
-        host.execute(source, Bind::Positional(&[]), Demand::Discard, false)?;
-        Ok(())
-    }
-
-    fn call(&self, host: &dyn Host, input: Invocation<'_, '_>) -> error::Result<Returned> {
-        match input {
-            Invocation::Function(call, _) => {
-                let sql = call
-                    .definition
-                    .source
-                    .strip_prefix(b"value ")
-                    .ok_or_else(sql_error::syntax)?;
-                let result = host.execute(sql, Bind::Positional(&[]), Demand::First, false)?;
-                Ok(Returned::Value(
-                    result
-                        .row
-                        .and_then(|mut row| row.pop())
-                        .ok_or_else(sql_error::invalid_row)?,
-                ))
-            }
-            Invocation::Trigger(trigger) if trigger.source == b"skip" => {
-                Ok(Returned::Trigger(None))
-            }
-            _ => Err(sql_error::unsupported()),
-        }
-    }
-}
-
 #[test]
-fn registered_handler_owns_body_syntax_and_can_execute_sql() {
+fn language_members_follow_installation_and_ddl_rollback() {
     let dir = tempfile::tempdir().unwrap();
-    let languages = crate::LanguageRegistry::new(Some(&Statements), &[]).unwrap();
-    let instance = Instance::with_languages(dir.path(), true, languages).unwrap();
-    let config = Config::open(&dir.path().join("etc/test.conf"), Default::default()).unwrap();
-    let mut session = Session::new(instance.main, Arc::new(config), || false, 1);
-    let mut run = |sql| query(&mut session, sql).unwrap();
-    run("CREATE TABLE data(n int)");
-    run("DO $$INSERT INTO data VALUES (41)$$");
-    run(
-        "CREATE FUNCTION answer() RETURNS int LANGUAGE plpgsql AS $$value SELECT n + 1 FROM data$$",
-    );
-    run("CREATE FUNCTION veto() RETURNS trigger LANGUAGE plpgsql AS $$skip$$");
-    run("CREATE TRIGGER reject_row BEFORE INSERT ON data FOR EACH ROW EXECUTE FUNCTION veto()");
-    run("INSERT INTO data VALUES (99)");
-    let rows = run("SELECT answer(), n FROM data");
+    let instance = Instance::open(dir.path()).unwrap();
+    let config =
+        Arc::new(Config::open(&dir.path().join("etc/test.conf"), Default::default()).unwrap());
+    let mut session = Session::new(instance.main, config.clone(), || false, 1);
+    let oid = "SELECT oid::int FROM pg_language WHERE lanname='plpgsql'";
+    let initial = query(&mut session, oid).unwrap();
+    assert_eq!(initial.len(), 1);
+    query(&mut session, "CREATE TABLE data(n int)").unwrap();
+    query(
+        &mut session,
+        "DO $$ BEGIN INSERT INTO data VALUES (41); END $$",
+    )
+    .unwrap();
+    query(
+        &mut session,
+        "CREATE FUNCTION answer() RETURNS int LANGUAGE plpgsql AS $$ BEGIN RETURN 42; END $$",
+    )
+    .unwrap();
+    query(
+        &mut session,
+        "CREATE FUNCTION veto() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RETURN NULL; END $$",
+    )
+    .unwrap();
+    query(
+        &mut session,
+        "CREATE TRIGGER reject_row BEFORE INSERT ON data FOR EACH ROW EXECUTE FUNCTION veto()",
+    )
+    .unwrap();
+    query(&mut session, "INSERT INTO data VALUES (99)").unwrap();
+    let rows = query(&mut session, "SELECT answer(), n FROM data").unwrap();
     assert_eq!(rows.len(), 1);
     assert_eq!(rows[0][0].as_i64().unwrap(), Some(42));
     assert_eq!(rows[0][1].as_i64().unwrap(), Some(41));
-    assert!(query(
+    query(
         &mut session,
-        "CREATE FUNCTION invalid() RETURNS int LANGUAGE plpgsql AS $$BEGIN RETURN 1; END$$"
+        "CREATE PROCEDURE set_data(value int) LANGUAGE plpgsql AS $$ BEGIN UPDATE data SET n=value; END $$",
     )
-    .is_err());
+    .unwrap();
+    query(&mut session, "CALL set_data(42)").unwrap();
+    assert_eq!(
+        query(&mut session, "SELECT n FROM data").unwrap()[0][0]
+            .as_i64()
+            .unwrap(),
+        Some(42)
+    );
+    assert!(
+        query(
+            &mut session,
+            "CREATE FUNCTION invalid() RETURNS int LANGUAGE plpgsql AS $$bad$$"
+        )
+        .is_err()
+    );
+    assert!(query(&mut session, "SELECT plpgsql_validator(1::oid)").is_err());
+    let denied = query(&mut session, "DROP EXTENSION plpgsql").unwrap_err();
+    assert_eq!(
+        crate::into_diagnostic(denied).unwrap().state,
+        SqlState::DEPENDENT_OBJECTS_STILL_EXIST
+    );
+    query(&mut session, "BEGIN").unwrap();
+    query(&mut session, "DROP EXTENSION plpgsql CASCADE").unwrap();
+    assert!(query(&mut session, oid).unwrap().is_empty());
+    query(&mut session, "ROLLBACK").unwrap();
+    assert_eq!(query(&mut session, oid).unwrap(), initial);
+    assert_eq!(
+        query(&mut session, "SELECT answer()").unwrap()[0][0]
+            .as_i64()
+            .unwrap(),
+        Some(42)
+    );
+    query(&mut session, "DROP EXTENSION plpgsql CASCADE").unwrap();
+    drop(session);
+    drop(instance.kv);
+    let reopened = Instance::open_existing(dir.path()).unwrap();
+    let mut session = Session::new(reopened.main, config, || false, 1);
+    assert!(query(&mut session, oid).unwrap().is_empty());
+    query(&mut session, "CREATE EXTENSION plpgsql").unwrap();
+    assert_ne!(query(&mut session, oid).unwrap(), initial);
+    query(&mut session, "DO $$ BEGIN NULL; END $$").unwrap();
 }

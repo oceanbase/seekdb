@@ -56,7 +56,7 @@ pub struct FunctionDefinition {
 }
 
 impl CatalogEdit<'_> {
-    pub(super) fn require_language(&self, oid: Oid) -> Result<(), Error> {
+    pub fn require_language(&self, oid: Oid) -> Result<(), Error> {
         use sql_types::postgres::acl::Privileges;
         let read = self.writer().read;
         let row = read.require::<Language>(oid)?;

@@ -130,8 +130,7 @@ impl Instance {
             KVStore::open_existing(kv_path)
         }
         .map_err(kv_api::Error::from)?;
-        let languages = sql::LanguageRegistry::new(Some(&plpgsql::Handler), &[])?;
-        let main = row.start(Store::new(kv.clone()), languages)?;
+        let main = row.start(Store::new(kv.clone()))?;
         Ok(Self { main, kv, _data_directory: owner })
     }
 }

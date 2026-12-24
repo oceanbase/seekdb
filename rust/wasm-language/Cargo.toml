@@ -5,6 +5,7 @@ edition = "2024"
 publish = false
 
 [dependencies]
+serde = { workspace = true }
 wasmtime = { version = "=38.0.4", default-features = false, features = ["std", "runtime", "cranelift", "component-model", "async"] }
 error = { workspace = true }
 sql-spi = { workspace = true }

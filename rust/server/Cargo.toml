@@ -10,7 +10,6 @@ path = "src/main.rs"
 
 [dependencies]
 file-io = { workspace = true }
-plpgsql = { workspace = true }
 charset = { workspace = true }
 kv-api = { workspace = true }
 pg_interval = "0.6"

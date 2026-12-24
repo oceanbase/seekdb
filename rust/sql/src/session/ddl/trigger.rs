@@ -15,6 +15,7 @@
 //! CREATE, ALTER and DROP TRIGGER.
 use super::{Ddl, Notices, Session};
 use crate::rows::table_name;
+use sql_spi::Language;
 use catalog::{Resolver, TableName};
 use parser::{StatementTrigger, TableNameSyntax};
 use sql_error::{Diagnostic, SqlState};
@@ -124,9 +125,10 @@ pub(super) fn execute(
             let target = resolver.creation_target(object(name)?)?;
             let program = match body {
                 parser::TriggerBody::Block { language, source } => {
-                    session.instance.languages.resolve(resolver, language)?
-                        .validate(sql_spi::Validation::Trigger(source))?;
-                    catalog::TriggerProgram::Block(text(source)?.into())
+                    let handler = session.instance.languages.resolve(resolver, language)?;
+                    ddl.require_language(handler.oid)?;
+                    handler.validate(sql_spi::Validation::Trigger(source))?;
+                    catalog::TriggerProgram::Block(handler.oid, text(source)?.into())
                 }
                 parser::TriggerBody::Native { library, symbol } => {
                     if !session.execution_settings().superuser() {

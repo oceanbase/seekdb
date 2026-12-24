@@ -28,11 +28,14 @@ use values::ScalarValue;
 impl Session {
     pub(super) fn call_procedure(
         &self,
+        tx: &engine::Transaction,
         target: parser::TableNameSyntax<'_>,
         arguments: &[parser::Node],
         notices: &mut Notices,
+        pending: &mut DeferredChecks,
+        settings: &functions::AttemptSettings,
     ) -> error::Result<()> {
-        let access = self.read_access()?;
+        let access = self.access_for(Some(tx), None)?;
         let resolver = access.resolver()?;
         let name = super::opclass::object_name(&target)?;
         let context = self.compile_settings().binding(b"", false);
@@ -59,18 +62,25 @@ impl Session {
         .ok_or_else(sql_error::unsupported)?;
         check_routine_kind(resolver, oid, RoutineTarget::Procedure, false)?;
         let procedure = resolver.sql_procedure(oid)?;
-        let query::FunctionBody::Expression(expr) = &procedure.body else {
-            return Err(sql_error::unsupported());
-        };
-        let columns = (1..=types.len() as u64).collect::<Vec<_>>();
-        let statement =
-            codegen::row_expression(expr, &columns).map_err(|_| sql_error::unsupported())?;
-        crate::session::functions::Calls::new(self, &access).evaluate(|eval| {
-            let inputs = parameters
-                .iter()
+        functions::Calls::new(self, &access).evaluate(|eval| {
+            let inputs = parameters.iter()
                 .map(|p| p.evaluate_with_context(&[], eval))
                 .collect::<Result<Vec<_>, _>>()?;
-            statement.evaluate_with_context(&inputs, eval)?;
+            match procedure.language {
+                sql_types::postgres::routines::RoutineLanguage::Sql => {
+                    let query::FunctionBody::Expression(expr) = &procedure.body else {
+                        return Err(sql_error::unsupported());
+                    };
+                    let columns = (1..=types.len() as u64).collect::<Vec<_>>();
+                    let statement = codegen::row_expression(expr, &columns)
+                        .map_err(|_| sql_error::unsupported())?;
+                    statement.evaluate_with_context(&inputs, eval)?;
+                }
+                language => {
+                    self.invoke_language(language, &access, oid, Default::default(),
+                        &inputs, None, Some(pending), settings)?;
+                }
+            }
             Ok(())
         })
     }

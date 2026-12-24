@@ -46,7 +46,7 @@ fn counting_query(source: &[u8]) -> crate::CompiledQuery<(), ()> {
     let directory = tempfile::tempdir().unwrap();
     let rows = crate::RowDirectory::open(directory.path(), true).unwrap();
     let metadata = kv::KVStore::open(directory.path().join("kv")).unwrap();
-    let store = rows.start(kv_api::Store::new(metadata), Default::default()).unwrap();
+    let store = rows.start(kv_api::Store::new(metadata)).unwrap();
     store.initialize().unwrap();
     let snapshot = store.engine().snapshot(None).unwrap();
     let resolver = store.catalog().unwrap().resolver(&snapshot);

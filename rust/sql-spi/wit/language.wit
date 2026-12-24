@@ -12,13 +12,13 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-package database:procedural@0.1.0;
+package database:procedural@1.0.0;
 
-/// Experimental single int4 parameter and int4 result.
+/// Payloads use the shared sql_spi::wire schema. An SPI reply may request
+/// a parameter or row callback before the current operation is complete.
 world language {
-    import execute: func(sql: list<u8>, value: option<s32>) -> result<tuple<u64, bool>, tuple<string, string>>;
-    import read: func(sql: list<u8>, value: option<s32>, check-many: bool) -> result<tuple<u64, option<s32>>, tuple<string, string>>;
-    import enter: func() -> u32;
-    import leave: func(token: u32, success: bool);
-    export call-handler: func(oid: u32, name: string, source: list<u8>, parameter: string, value: option<s32>) -> result<option<s32>, tuple<string, string>>;
+    import spi-v1: func(request: list<u8>) -> list<u8>;
+    export validator: func(input: list<u8>) -> list<u8>;
+    export inline-handler: func(source: list<u8>) -> list<u8>;
+    export call-handler: func(input: list<u8>) -> list<u8>;
 }

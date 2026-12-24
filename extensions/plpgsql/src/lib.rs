@@ -15,216 +15,194 @@
 #![cfg(target_arch = "wasm32")]
 
 use error::Result as SqlResult;
-use sql_error::{Diagnostic, SqlState};
-use sql_spi::*;
+use serde::{Serialize, de::DeserializeOwned};
+use sql_error::Diagnostic;
+use sql_spi::{wire::*, *};
 use sql_types::{Oid, SqlType};
 use values::ScalarValue;
 
-mod limited;
-wit_bindgen::generate!({world: "language"});
+mod spi;
+mod types;
+wit_bindgen::generate!({world:"language",path:"../../rust/sql-spi/wit"});
 
 struct Component;
-struct Session {
-    parameter: String,
-}
+struct Session;
 
-fn report((code, message): (String, String)) -> error::Error {
-    Diagnostic::error(
-        SqlState::from_code(&code).unwrap_or(SqlState::INTERNAL_ERROR),
-        message,
-    )
-    .into()
+fn reply<T: Serialize>(result: SqlResult<T>) -> Vec<u8> {
+    let outcome: Outcome<T> = result.map_err(|e| Box::new(Failure::from_error(e)));
+    encode(&outcome).expect("language response")
 }
-
-fn encode(error: error::Error) -> (String, String) {
-    match Diagnostic::from_error(&error) {
-        Some(d) => (d.state.code().into(), d.message.clone()),
-        None => ("XX000".into(), error.to_string()),
+fn exchange<T: DeserializeOwned>(
+    request: Request,
+    mut callback: impl FnMut(Callback) -> SqlResult<Vec<u8>>,
+) -> SqlResult<T> {
+    let mut request = request;
+    loop {
+        match decode::<Packet<T>>(&spi_v1(&encode(&request)?))? {
+            Packet::Done(result) => return result.map_err(|e| e.error()),
+            Packet::Ask(call) => request = Request::Answer(callback(call)?),
+        }
     }
 }
-
-fn integer(value: &ScalarValue) -> SqlResult<Option<i32>> {
-    value
-        .as_i64()
-        .map_err(|_| sql_error::invalid_row())?
-        .map(|v| i32::try_from(v).map_err(|_| sql_error::invalid_row()))
-        .transpose()
+fn rpc<T: DeserializeOwned>(request: Request) -> SqlResult<T> {
+    exchange(request, |_| Err(sql_error::invalid_row()))
+}
+// The host terminates the invocation on protocol errors in infallible SPI methods.
+fn required<T: DeserializeOwned>(request: Request) -> T {
+    rpc(request).expect("invalid SPI response")
 }
 
 impl Guest for Component {
-    fn call_handler(
-        oid: u32,
-        name: String,
-        source: Vec<u8>,
-        parameter: String,
-        value: Option<i32>,
-    ) -> std::result::Result<Option<i32>, (String, String)> {
-        let host = Session { parameter };
-        let call = Call {
-            oid: Oid(oid),
-            signature: &format!("{name}(integer)"),
-            definition: Definition {
-                name: &name,
-                source: &source,
-                names: std::slice::from_ref(&host.parameter),
-                args: &[Oid::INT4.sql_type()],
-                result: &Oid::INT4.sql_type(),
-                returns_set: false,
-                outputs: &[],
-                bindings: &[],
-            },
-            arguments: &[value.map_or(ScalarValue::NULL, ScalarValue::integer)],
-            types: &host,
-        };
-        interpreter::Handler
-            .call(&host, Invocation::Function(call, None))
-            .and_then(|result| match result {
-                Returned::Value(value) => integer(&value),
-                _ => Err(sql_error::invalid_row()),
-            })
-            .map_err(encode)
+    fn validator(input: Vec<u8>) -> Vec<u8> {
+        reply(validate(&input))
+    }
+    fn inline_handler(source: Vec<u8>) -> Vec<u8> {
+        reply(interpreter::Handler.inline(&Session, &source))
+    }
+    fn call_handler(input: Vec<u8>) -> Vec<u8> {
+        reply(invoke(&input))
     }
 }
 export!(Component);
 
-impl Session {
-    fn argument(&self, bind: Bind<'_>) -> SqlResult<Option<i32>> {
-        let Bind::Named(params) = bind else {
-            return Err(sql_error::unsupported());
-        };
-        let slot = params
-            .resolve(&[&self.parameter])
-            .ok_or_else(sql_error::unsupported)?;
-        let (ty, val) = params.value(slot)?;
-        if ty.oid() != Oid::INT4 {
-            return Err(sql_error::unsupported());
+fn validate(input: &[u8]) -> SqlResult<Option<Projection>> {
+    let mut projection = None;
+    match decode(input)? {
+        Validate::Argument(name, ty) => {
+            return Err(interpreter::Handler.unresolved_argument(&name, ty));
         }
-        integer(&val)
-    }
-}
-
-struct Expression {
-    source: Vec<u8>,
-    argument: Option<i32>,
-    columns: [Column; 1],
-}
-
-impl Statements for Session {
-    fn prepare(
-        &self,
-        source: &[u8],
-        bind: Bind<'_>,
-        purpose: Purpose,
-    ) -> SqlResult<Box<dyn Plan + '_>> {
-        if !matches!(purpose, Purpose::Expression) {
-            return Err(sql_error::unsupported());
+        Validate::Trigger(source) => interpreter::Handler.validate(Validation::Trigger(&source))?,
+        Validate::Function(routine, span) => {
+            interpreter::Handler.validate(Validation::Function {
+                definition: routine.definition(),
+                types: &Session,
+                span,
+                setting: &|name| Session.setting(name),
+                notice: &mut |d| Session.notice(d),
+                projection: &mut projection,
+            })?
         }
-        Ok(Box::new(Expression {
-            source: source.into(),
-            argument: self.argument(bind)?,
-            columns: [(String::new(), Oid::INT4.sql_type())],
-        }))
     }
+    Ok(projection)
+}
 
-    fn execute(
-        &self,
-        source: &[u8],
-        bind: Bind<'_>,
-        demand: Demand,
-        names: bool,
-    ) -> SqlResult<Executed> {
-        if names || !matches!(demand, Demand::Discard) {
-            return Err(sql_error::unsupported());
+fn invoke(input: &[u8]) -> SqlResult<Returned> {
+    let returned = match decode(input)? {
+        Invoke::Function {
+            oid,
+            signature,
+            routine,
+            arguments,
+            fields,
+        } => {
+            let mut emit = |row| rpc(Request::Emit(row));
+            let set = fields.as_deref().map(|fields| Set {
+                fields,
+                emit: &mut emit,
+            });
+            interpreter::Handler.call(
+                &Session,
+                Invocation::Function(
+                    Call {
+                        oid,
+                        signature: &signature,
+                        definition: routine.definition(),
+                        arguments: &arguments,
+                        types: &Session,
+                    },
+                    set,
+                ),
+            )?
         }
-        let (processed, write) = execute(source, self.argument(bind)?).map_err(report)?;
-        Ok(Executed {
-            kind: if write {
-                CommandKind::Write
-            } else {
-                CommandKind::Query
-            },
-            columns: vec![],
-            row: None,
-            arguments: Arguments::default(),
-            processed,
-        })
-    }
+        Invoke::Trigger {
+            oid,
+            function,
+            source,
+            name,
+            schema,
+            table,
+            table_oid,
+            row_type,
+            columns,
+            operation,
+            timing,
+            arguments,
+            old,
+            new,
+        } => interpreter::Handler.call(
+            &Session,
+            Invocation::Trigger(Trigger {
+                oid,
+                function: &function,
+                source: &source,
+                name: &name,
+                schema: &schema,
+                table: &table,
+                table_oid,
+                row_type,
+                columns: &columns,
+                operation: &operation,
+                timing,
+                arguments: &arguments,
+                old,
+                new,
+                types: &Session,
+            }),
+        )?,
+    };
+    Ok(returned)
 }
 
-impl Plan for Expression {
-    fn columns(&self) -> &[Column] {
-        &self.columns
+impl Diagnostics for Session {
+    fn notice(&self, report: Diagnostic) {
+        required::<()>(Request::Notice(Box::new(report)))
     }
-    fn parameterized(&self) -> bool {
-        true
+    fn diagnostic(&self, e: error::Error) -> SqlResult<Diagnostic> {
+        e.downcast()
     }
-    fn constant(&self) -> bool {
-        false
+    fn location(&self, line: usize, statement: &str) {
+        required::<()>(Request::Location(line, statement.into()))
     }
-    fn read(&self, demand: Demand) -> SqlResult<Output> {
-        let check_many = match demand {
-            Demand::CheckMany => true,
-            Demand::First => false,
-            _ => return Err(sql_error::unsupported()),
-        };
-        let (processed, value) = read(&self.source, self.argument, check_many).map_err(report)?;
-        Ok(Output {
-            processed,
-            first: (processed != 0)
-                .then(|| vec![value.map_or(ScalarValue::NULL, ScalarValue::integer)]),
-        })
-    }
-    fn stream(&self, _: StreamMode, _: &mut dyn FnMut(Row) -> SqlResult<bool>) -> SqlResult<()> {
-        Err(sql_error::unsupported())
-    }
-    fn open(self: Box<Self>, _: &str, _: &[u8], _: Option<bool>, _: bool) -> SqlResult<u64> {
-        Err(sql_error::unsupported())
+    fn context(&self) -> String {
+        required(Request::Context)
     }
 }
-
 impl Host for Session {
     fn types(&self) -> &dyn Types {
         self
     }
+    // The engine yields on a bounded fuel interval even in loops without SPI.
     fn check(&self) -> SqlResult<()> {
         Ok(())
     }
-    fn setting(&self, _: &str) -> Option<Setting> {
-        None
+    fn setting(&self, name: &str) -> Option<Setting> {
+        required(Request::Setting(name.into()))
     }
     fn nested(&self, body: &mut dyn FnMut() -> SqlResult<()>) -> SqlResult<()> {
-        body()
+        rpc::<()>(Request::Nested)?;
+        let result = body();
+        rpc::<()>(Request::FinishNested)?;
+        result
+    }
+    fn subtransaction(&self, body: &mut dyn FnMut() -> SqlResult<()>) -> SqlResult<()> {
+        let token = rpc(Request::Enter)?;
+        let result = body();
+        rpc::<()>(Request::Leave(token, result.is_ok()))?;
+        result
     }
     fn assign_element(
         &self,
-        _: &ScalarValue,
-        _: Oid,
-        _: Row,
-        _: ScalarValue,
+        array: &ScalarValue,
+        ty: Oid,
+        indices: Row,
+        value: ScalarValue,
     ) -> SqlResult<ScalarValue> {
-        Err(sql_error::unsupported())
+        rpc(Request::AssignElement(array.clone(), ty, indices, value))
     }
-    fn check_domain(&self, _: Oid, _: &ScalarValue) -> SqlResult<()> {
-        Err(sql_error::unsupported())
+    fn assign(&self, a: Oid, b: Oid, v: &ScalarValue) -> SqlResult<Option<ScalarValue>> {
+        rpc(Request::Assign(a, b, v.clone()))
     }
-    fn assign(&self, _: Oid, _: Oid, _: &ScalarValue) -> SqlResult<Option<ScalarValue>> {
-        Err(sql_error::unsupported())
-    }
-    fn subtransaction(&self, body: &mut dyn FnMut() -> SqlResult<()>) -> SqlResult<()> {
-        let token = enter();
-        let result = body();
-        leave(token, result.is_ok());
-        result
-    }
-}
-
-impl Diagnostics for Session {
-    fn diagnostic(&self, error: error::Error) -> SqlResult<Diagnostic> {
-        error.downcast::<Diagnostic>()
-    }
-    fn notice(&self, _: Diagnostic) {}
-    fn location(&self, _: usize, _: &'static str) {}
-    fn context(&self) -> String {
-        String::new()
+    fn check_domain(&self, oid: Oid, v: &ScalarValue) -> SqlResult<()> {
+        rpc(Request::CheckDomain(oid, v.clone()))
     }
 }

@@ -1,0 +1,15 @@
+[package]
+name = "plpgsql"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[dependencies]
+peg = "=0.8.6"
+error = { path = "../../../rust/error" }
+parser = { path = "../../../rust/parser" }
+sql-error = { path = "../../../rust/sql-error" }
+sql-spi = { path = "../../../rust/sql-spi" }
+sql-types = { path = "../../../rust/sql-types" }
+values = { path = "../../../rust/values" }
+stacker = "=0.1.25"

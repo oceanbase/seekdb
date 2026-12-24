@@ -26,7 +26,7 @@ impl Session {
     ) -> error::Result<Returned> {
         self.with_block_depth(|| {
             let action = call.trigger;
-            let catalog::TriggerProgram::Block(source) = &action.program else { return Err(sql_error::invalid_row()) };
+            let catalog::TriggerProgram::Block(language, source) = &action.program else { return Err(sql_error::invalid_row()) };
             let settings = &functions::AttemptSettings::default();
             let table = call.table;
             let snapshot = self.instance.engine().catalog_snapshot(tx)?;
@@ -62,7 +62,7 @@ impl Session {
             let handler = self
                 .instance
                 .languages
-                .resolve(resolver, b"plpgsql")?;
+                .handler(resolver, sql_types::postgres::routines::RoutineLanguage::Procedural(*language))?;
             let ddl = self.ddl_context(tx)?;
             let mut notices = Notices::default();
             let probe = self.cancellation_probe();
@@ -80,7 +80,7 @@ impl Session {
                 caller_snapshot: None,
             };
             let name = resolver.function_scan_name(action.function, false)?;
-            let _entry = self.enter_language(handler, &format!("{name}()"));
+            let _entry = self.enter_language(&handler, &format!("{name}()"));
             let result = handler.call(
                 &host,
                 sql_spi::Invocation::Trigger(sql_spi::Trigger {

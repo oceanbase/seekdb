@@ -32,10 +32,10 @@ use params::Bindings;
 use read::Destination;
 use sql_error::{Diagnostic, SqlState};
 use sql_spi::{
-    locate_body, Call, Definition, Host, Invocation, Language, Projection, Returned, Row, Set,
+    locate_body, Call, Definition, Host, Invocation, Language, Projection, Returned, Set,
     Trigger, Types, Validation,
 };
-use sql_types::{postgres::routines::RoutineLanguage, Oid, SqlType};
+use sql_types::{Oid, SqlType};
 use values::{record, ScalarValue};
 type Resolver<'a> = &'a dyn Types;
 
@@ -66,9 +66,6 @@ impl Language for Handler {
         format!("PL/pgSQL function {signature} line {line} at {label}")
     }
 
-    fn language(&self) -> RoutineLanguage {
-        RoutineLanguage::Procedural(sql_types::postgres::routines::PLPGSQL_LANGUAGE)
-    }
     fn validate(&self, input: Validation<'_>) -> error::Result<()> {
         let (types, def, span, setting, notice, projection) = match input {
             Validation::Trigger(source) => {
@@ -156,7 +153,7 @@ impl Handler {
     fn function(
         host: &dyn Host,
         call: Call<'_>,
-        mut set: Option<(Set<'_>, &mut Vec<Row>)>,
+        mut set: Option<Set<'_>>,
     ) -> error::Result<ScalarValue> {
         let def = call.definition;
         let resolver = call.types;
@@ -166,9 +163,9 @@ impl Handler {
         let mut frame = Frame::new(&program, resolver, def.args, call.arguments)?;
         frame.routine_oid = call.oid;
         if def.returns_set {
-            let (context, rows) = set.as_mut().ok_or_else(sql_error::unsupported)?;
+            let context = set.as_mut().ok_or_else(sql_error::unsupported)?;
             frame.set = Some(exec::SetResult::new(
-                context, rows, resolver, def.result, outputs,
+                context, resolver, def.result, outputs,
             )?);
         }
         let result = Execution {
@@ -185,8 +182,8 @@ impl Handler {
                         report.context = Some(format!("PL/pgSQL function {signature} while casting return value to function's return type"));
                     })),
                 (Some(value), ty) if set.is_some() && (ty == Oid::RECORD || def.result.is_composite()) => {
-                    let (mut context, rows) = set.ok_or_else(sql_error::invalid_row)?;
-                    exec::SetResult::new(&mut context, rows, resolver, &def.result, outputs)?
+                    let mut context = set.ok_or_else(sql_error::invalid_row)?;
+                    exec::SetResult::new(&mut context, resolver, &def.result, outputs)?
                         .append_record(resolver, value, "returned record type does not match expected record type")
                         .map_err(|error| exec::annotate(host,error, |report| {
                             report.context = Some(format!("PL/pgSQL function {signature} while casting return value to function's return type"));
@@ -194,9 +191,9 @@ impl Handler {
                     Ok(ScalarValue::NULL)
                 }
                 (Some(value), ty) if set.is_some() => {
-                    let (mut context, rows) = set.ok_or_else(sql_error::invalid_row)?;
+                    let mut context = set.ok_or_else(sql_error::invalid_row)?;
                     let scalar = value.assignment(host, ty)?.scalar()?;
-                    exec::SetResult::new(&mut context, rows, resolver, &def.result, outputs)?.append(vec![scalar])?;
+                    exec::SetResult::new(&mut context, resolver, &def.result, outputs)?.append(vec![scalar])?;
                     Ok(ScalarValue::NULL)
                 }
                 (Some(value), ty) => match value {

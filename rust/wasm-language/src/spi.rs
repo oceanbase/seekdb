@@ -12,110 +12,168 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! Bind the single named int4 argument through the ordinary SQL binder.
-use super::{Failure, Request, Response};
-use sql_spi::{Bind, CommandKind, Demand, Host, Parameters, Purpose};
-use sql_types::{Oid, SqlType, query::NameConflict};
+//! Each callback temporarily returns control to the suspended guest. A plan
+//! being consumed is removed from the table until the receiver returns.
+use super::*;
+use driver::done;
+use sql_types::{SqlType, query::NameConflict};
+use std::cell::RefCell;
 use values::ScalarValue;
 
-struct Argument<'a> {
-    name: &'a str,
-    value: Option<i32>,
+struct ParametersProxy<'b, 'a, 't> {
+    driver: RefCell<&'b mut Driver<'a, 't>>,
+    mode: Conflict,
 }
-
-impl Parameters for Argument<'_> {
+impl ParametersProxy<'_, '_, '_> {
+    fn lookup<T: serde::de::DeserializeOwned>(&self, request: Callback) -> Option<T> {
+        let mut driver = self.driver.borrow_mut();
+        driver.callback(request).unwrap_or_else(|_| {
+            driver.poison();
+            None
+        })
+    }
+}
+impl Parameters for ParametersProxy<'_, '_, '_> {
     fn conflict(&self) -> NameConflict<'static> {
-        NameConflict::Error("It could refer to either a PL/pgSQL variable or a table column.")
-    }
-    fn record_fields(&self, _: &str) -> Option<Vec<String>> {
-        None
-    }
-    fn resolve(&mut self, path: &[&str]) -> Option<usize> {
-        (path == [self.name] || path == ["$1"]).then_some(0)
-    }
-    fn value(&self, id: usize) -> error::Result<(SqlType, ScalarValue)> {
-        if id != 0 {
-            return Err(sql_error::invalid_row());
+        match self.mode {
+            Conflict::Column => NameConflict::PreferColumn,
+            Conflict::Parameter => NameConflict::PreferParameter,
+            Conflict::Error => NameConflict::Error(
+                "It could refer to either a PL/pgSQL variable or a table column.",
+            ),
         }
-        Ok((
-            Oid::INT4.sql_type(),
-            self.value.map_or(ScalarValue::NULL, ScalarValue::integer),
-        ))
     }
-    fn name(&self, id: usize) -> error::Result<(usize, String)> {
-        Ok((id, self.name.into()))
+    fn record_fields(&self, n: &str) -> Option<Vec<String>> {
+        self.lookup(Callback::Fields(n.into()))
     }
-    fn current_of(&self, _: &str) -> error::Result<Option<String>> {
-        Ok(None)
+    fn resolve(&mut self, p: &[&str]) -> Option<usize> {
+        self.lookup(Callback::Resolve(p.iter().map(|s| s.to_string()).collect()))
+    }
+    fn value(&self, id: usize) -> Result<(SqlType, ScalarValue)> {
+        self.driver.borrow_mut().callback(Callback::Value(id))
+    }
+    fn name(&self, id: usize) -> Result<(usize, String)> {
+        self.driver.borrow_mut().callback(Callback::Name(id))
+    }
+    fn current_of(&self, n: &str) -> Result<Option<String>> {
+        self.driver
+            .borrow_mut()
+            .callback(Callback::CurrentOf(n.into()))
     }
 }
 
-pub(super) fn integer(value: &ScalarValue) -> error::Result<Option<i32>> {
-    value
-        .as_i64()
-        .map_err(|_| sql_error::invalid_row())?
-        .map(|v| i32::try_from(v).map_err(|_| sql_error::invalid_row()))
-        .transpose()
-}
-
-fn read(
-    host: &dyn Host,
-    sql: &[u8],
-    arg: &mut Argument<'_>,
-    many: bool,
-) -> error::Result<(u64, Option<i32>)> {
-    let plan = host.prepare(sql, Bind::Named(arg), Purpose::Expression)?;
-    if !matches!(plan.columns(), [(_, ty)] if ty.oid() == Oid::INT4) {
-        return Err(sql_error::unsupported());
+impl<'a> Driver<'a, '_> {
+    fn bound<T>(&mut self, b: Binding, run: impl FnOnce(Bind<'_>) -> Result<T>) -> Result<T> {
+        match b {
+            Binding::Positional(values) => run(Bind::Positional(&values)),
+            Binding::Named(mode) => run(Bind::Named(&mut ParametersProxy {
+                driver: RefCell::new(self),
+                mode,
+            })),
+        }
     }
-    let out = plan.read(if many {
-        Demand::CheckMany
-    } else {
-        Demand::First
-    })?;
-    let value = match out.first.as_deref() {
-        Some([v]) => integer(v)?,
-        None if out.processed == 0 => None,
-        _ => return Err(sql_error::invalid_row()),
-    };
-    Ok((out.processed, value))
-}
-
-fn deliver<T>(host: &dyn Host, result: error::Result<T>) -> error::Result<Result<T, Failure>> {
-    match result {
-        Ok(value) => Ok(Ok(value)),
-        Err(error) => {
-            let d = host.diagnostic(error)?;
-            use sql_error::SqlState;
-            if matches!(
-                d.state,
-                SqlState::QUERY_CANCELED
-                    | SqlState::EXTERNAL_ROUTINE_EXCEPTION
-                    | SqlState::INTERNAL_ERROR
-                    | SqlState::OUT_OF_MEMORY
-                    | SqlState::PROGRAM_LIMIT_EXCEEDED
-                    | SqlState::STATEMENT_TOO_COMPLEX
-            ) {
-                return Err(d.into());
+    fn take(&mut self, id: u32) -> Result<Box<dyn Plan + 'a>> {
+        self.plans.remove(&id).ok_or_else(sql_error::invalid_row)
+    }
+    pub fn dispatch(&mut self, r: Request) -> Result<Vec<u8>> {
+        use Request::*;
+        let host = || self.access.host();
+        let catalog = || self.access.catalog.ok_or_else(sql_error::unsupported);
+        let types = || self.access.types.ok_or_else(sql_error::unsupported);
+        match r {
+            Notice(d) => {
+                if let Some(notice) = self.access.notice.as_mut() {
+                    notice(*d)
+                } else {
+                    self.access.host()?.notice(*d)
+                }
+                done(())
             }
-            Ok(Err((d.state.code().into(), d.message)))
+            Location(line, label) => done(host()?.location(line, &label)),
+            Context => done(host()?.context()),
+            Setting(n) => done(if let Some(setting) = self.access.setting {
+                setting(&n)
+            } else {
+                host()?.setting(&n)
+            }),
+            Emit(row) => {
+                self.access
+                    .emit
+                    .as_mut()
+                    .ok_or_else(sql_error::unsupported)?(row)?;
+                done(())
+            }
+            AssignElement(a, o, i, v) => done(host()?.assign_element(&a, o, i, v)?),
+            Assign(a, b, v) => done(host()?.assign(a, b, &v)?),
+            CheckDomain(o, v) => done(host()?.check_domain(o, &v)?),
+            Prepare(sql, b, p) => {
+                let host = host()?;
+                let plan = self.bound(b, |bind| host.prepare(&sql, bind, p))?;
+                let id = self.token()?;
+                let bytes = done((id, plan.columns(), plan.parameterized(), plan.constant()))?;
+                self.plans.insert(id, plan);
+                Ok(bytes)
+            }
+            Execute(sql, b, d, n) => {
+                let host = host()?;
+                done(self.bound(b, |bind| host.execute(&sql, bind, d, n))?)
+            }
+            Read(id, d) => done(
+                self.plans
+                    .get(&id)
+                    .ok_or_else(sql_error::invalid_row)?
+                    .read(d)?,
+            ),
+            Stream(id, m) => {
+                let plan = self.take(id)?;
+                let result = plan.stream(m, &mut |row| self.callback(Callback::Row(row)));
+                self.plans.insert(id, plan);
+                done(result?)
+            }
+            Open(id, n, s, scroll, pinned) => done(self.take(id)?.open(&n, &s, scroll, pinned)?),
+            Release(id) => {
+                self.take(id)?;
+                done(())
+            }
+            Available(n) => done(host()?.available(&n)?),
+            Generate => done(host()?.generate()),
+            Id(n) => done(host()?.id(&n)?),
+            Close(n, a) => done(host()?.close(&n, a)?),
+            Fetch(n, id, m, receive) => {
+                let host = host()?;
+                if receive {
+                    done(host.fetch(
+                        &n,
+                        id,
+                        m,
+                        Some(&mut |cols, row, count| {
+                            self.callback(Callback::Fetch(cols.into(), row, count))
+                        }),
+                    )?)
+                } else {
+                    done(host.fetch(&n, id, m, None)?)
+                }
+            }
+            Input(s, o, m) => done(types()?.input(s, o, m)?),
+            Output(v, o) => done(types()?.output(&v, o)?),
+            DiagnosticValue(v, o) => done(types()?.diagnostic_value(&v, o)?),
+            Record(row, ts) => done(types()?.record(row, &ts)?),
+            DeclaredType(n) => done(catalog()?.declared_type(&n)?),
+            TypeOid(s, n) => done(catalog()?.type_oid(s.as_deref(), &n)?),
+            NamespaceOid(n) => done(catalog()?.namespace_oid(&n)?),
+            IsComposite(o) => done(catalog()?.is_composite(o)?),
+            ColumnType(s, t, c) => done(catalog()?.column_type(&s, &t, &c)?),
+            CompositeFields(o) => done(catalog()?.composite_fields(o)?),
+            CompositeSlots(o) => done(catalog()?.composite_slots(o)?),
+            FunctionType(o) => done(catalog()?.function_type(o)?),
+            ResolveType(o, m, c) => done(catalog()?.resolve_type(o, m, c)?),
+            FormatType(o, m) => done(catalog()?.format_type(o, m)?),
+            RangeSubtype(o) => done(catalog()?.range_subtype(o)?),
+            ArrayType(o) => done(catalog()?.array_type(o)?),
+            ArrayTypeOid(o) => done(catalog()?.array_type_oid(o)?),
+            DomainType(o) => done(catalog()?.domain_type(o)?),
+            AssignmentCast(a, b) => done(catalog()?.assignment_cast(a, b)?),
+            _ => Err(failure("unexpected control request")),
         }
-    }
-}
-
-pub(super) fn execute(host: &dyn Host, name: &str, request: Request) -> error::Result<Response> {
-    match request {
-        Request::Execute(sql, value) => {
-            let mut arg = Argument { name, value };
-            let result = host
-                .execute(&sql, Bind::Named(&mut arg), Demand::Discard, false)
-                .map(|out| (out.processed, out.kind == CommandKind::Write));
-            Ok(Response::Executed(deliver(host, result)?))
-        }
-        Request::Read(sql, value, many) => {
-            let result = read(host, &sql, &mut Argument { name, value }, many);
-            Ok(Response::Read(deliver(host, result)?))
-        }
-        _ => Err(sql_error::invalid_row()),
     }
 }

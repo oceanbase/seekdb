@@ -12,67 +12,147 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! Immutable handlers supplied by the embedding application. A registry
-//! belongs to the SQL instance and never retains invocation state.
-use sql_spi::Language;
-use sql_types::postgres::routines::RoutineLanguage;
-use std::io;
+//! Catalog snapshots decide which component may run. Cached code never owns a
+//! Session or its transaction, and never supplies a language absent from it.
+use crate::extensions::{Control, FileIdentity, identity, read_package_file};
+use catalog::{LanguagePackage, Resolver};
+use sql_error::{Diagnostic, SqlState};
+use sql_types::{Oid, postgres::routines::RoutineLanguage};
+use std::sync::{Arc, Mutex};
+use wasm_language::LanguageComponent;
 
-#[derive(Clone, Copy, Default)]
-pub struct LanguageRegistry {
-    default: Option<&'static dyn Language>,
-    others: &'static [&'static dyn Language],
+struct Cached {
+    digest: [u8; 32],
+    file: Option<FileIdentity>,
+    module: Arc<LanguageComponent>,
+}
+
+#[derive(Clone)]
+#[cfg_attr(not(test), derive(Default))]
+pub(crate) struct LanguageRegistry {
+    cache: Arc<Mutex<Vec<Cached>>>,
+}
+
+#[cfg(test)]
+impl Default for LanguageRegistry {
+    fn default() -> Self {
+        static CACHE: std::sync::OnceLock<LanguageRegistry> = std::sync::OnceLock::new();
+        CACHE
+            .get_or_init(|| Self {
+                cache: Default::default(),
+            })
+            .clone()
+    }
+}
+
+pub(crate) struct Handler {
+    pub oid: Oid,
+    pub component: Arc<LanguageComponent>,
+}
+impl std::ops::Deref for Handler {
+    type Target = LanguageComponent;
+    fn deref(&self) -> &Self::Target {
+        &self.component
+    }
 }
 
 impl LanguageRegistry {
-    /// A missing default disables unqualified DO without affecting named calls.
-    pub fn new(
-        default: Option<&'static dyn Language>,
-        others: &'static [&'static dyn Language],
-    ) -> io::Result<Self> {
-        let registry = Self { default, others };
-        for (index, handler) in registry.handlers().enumerate() {
-            let id = handler.language();
-            if !id.is_procedural()
-                || registry
-                    .handlers()
-                    .take(index)
-                    .any(|other| other.language() == id)
+    fn compile(
+        &self,
+        file: Option<FileIdentity>,
+        digest: [u8; 32],
+        bytes: &[u8],
+    ) -> error::Result<Arc<LanguageComponent>> {
+        let mut cache = self.cache.lock().map_err(|_| sql_error::invalid_row())?;
+        if let Some(hit) = cache.iter_mut().find(|entry| entry.digest == digest) {
+            hit.file = file;
+            return Ok(hit.module.clone());
+        }
+        let module = Arc::new(LanguageComponent::compile(bytes).map_err(|e| {
+            Diagnostic::error(
+                SqlState::EXTERNAL_ROUTINE_EXCEPTION,
+                format!("invalid language component: {e:#}"),
+            )
+        })?);
+        if cache.len() >= 8 {
+            cache.remove(0);
+        }
+        cache.push(Cached {
+            digest,
+            file,
+            module: module.clone(),
+        });
+        Ok(module)
+    }
+
+    pub fn package(&self, name: &str, control: &Control) -> error::Result<LanguagePackage> {
+        control.check_language(name)?;
+        let path = format!("{name}.wasm");
+        let file = identity(name, &path)?;
+        let bytes = read_package_file(name, &path, 8 << 20)?;
+        let digest = wasm_runtime::Runtime::digest(&bytes);
+        self.compile(file, digest, &bytes)?;
+        Ok(LanguagePackage {
+            name: name.into(),
+            version: control.version.clone(),
+            digest,
+        })
+    }
+    pub fn preload(&self) -> error::Result<Option<LanguagePackage>> {
+        if !crate::extensions::has_package("plpgsql") {
+            return Ok(None);
+        }
+        self.package("plpgsql", &Control::load("plpgsql")?)
+            .map(Some)
+    }
+    pub fn handler(
+        &self,
+        resolver: Resolver<'_, '_>,
+        language: RoutineLanguage,
+    ) -> error::Result<Handler> {
+        let RoutineLanguage::Procedural(oid) = language else {
+            return Err(sql_error::unsupported());
+        };
+        let package = resolver.language_package(oid)?;
+        let name = &package.name;
+        let path = format!("{name}.wasm");
+        let file = identity(name, &path)?;
+        if file.is_some() {
+            let cache = self.cache.lock().map_err(|_| sql_error::invalid_row())?;
+            if let Some(hit) = cache
+                .iter()
+                .find(|e| e.digest == package.digest && e.file == file)
             {
-                return Err(io::Error::other(format!(
-                    "invalid or duplicate procedural language {id:?}"
-                )));
+                return Ok(Handler {
+                    oid,
+                    component: hit.module.clone(),
+                });
             }
         }
-        Ok(registry)
+        let bytes = read_package_file(name, &path, 8 << 20)?;
+        if wasm_runtime::Runtime::digest(&bytes) != package.digest {
+            return Err(Diagnostic::error(
+                SqlState::EXTERNAL_ROUTINE_EXCEPTION,
+                format!(
+                    "component for {name} {} changed since installation",
+                    package.version
+                ),
+            )
+            .into());
+        }
+        Ok(Handler {
+            oid,
+            component: self.compile(file, package.digest, &bytes)?,
+        })
     }
-
-    fn handlers(self) -> impl Iterator<Item = &'static dyn Language> {
-        self.default.into_iter().chain(self.others.iter().copied())
-    }
-
-    pub(super) fn default_handler(self) -> error::Result<&'static dyn Language> {
-        self.default.ok_or_else(sql_error::unsupported)
-    }
-
-    pub(super) fn handler(self, language: RoutineLanguage) -> error::Result<&'static dyn Language> {
-        self.handlers()
-            .find(|h| h.language() == language)
-            .ok_or_else(sql_error::unsupported)
-    }
-
-    pub(super) fn resolve(
-        self,
-        resolver: catalog::Resolver<'_, '_>,
-        name: &[u8],
-    ) -> error::Result<&'static dyn Language> {
+    pub fn resolve(&self, resolver: Resolver<'_, '_>, name: &[u8]) -> error::Result<Handler> {
         let name = std::str::from_utf8(name)?;
         let oid = resolver.language_oid(name)?.ok_or_else(|| {
-            sql_error::Diagnostic::error(
-                sql_error::SqlState::UNDEFINED_OBJECT,
+            Diagnostic::error(
+                SqlState::UNDEFINED_OBJECT,
                 format!(r#"language "{name}" does not exist"#),
             )
         })?;
-        self.handler(RoutineLanguage::Procedural(oid))
+        self.handler(resolver, RoutineLanguage::Procedural(oid))
     }
 }

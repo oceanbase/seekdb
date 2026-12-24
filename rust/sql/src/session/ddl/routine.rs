@@ -471,7 +471,7 @@ impl Session {
         }
         let mut args = Vec::with_capacity(syntax.args.len());
         let mut output_types = Vec::new();
-        let allow_polymorphic = syntax.body.as_ref().is_none_or(|body| body.plpgsql);
+        let allow_polymorphic = syntax.body.as_ref().is_none_or(|body| body.procedural);
         for (node, input, output) in syntax.parameter_types() {
             // An internal function can name a shell before CREATE TYPE
             // supplies its storage. Only a known implementation can supply
@@ -563,7 +563,7 @@ impl Session {
         };
         let procedure = syntax.target == RoutineTarget::Procedure;
         let declared = if procedure { Some(Oid::VOID) } else { crate::ddl::declared_type_oid(resolver, body.result)? };
-        let handler = body.language.filter(|_| body.plpgsql)
+        let handler = body.language.filter(|_| body.procedural)
             .map(|language| self.instance.languages.resolve(resolver, language)).transpose()?;
         let mut outputs = Vec::new();
         let mut bindings = Vec::new();
@@ -591,7 +591,7 @@ impl Session {
         } else { Oid::INVALID };
         let array_signature = args.iter().any(|ty| matches!(ty.oid(), Oid::ANYARRAY | Oid::ANYCOMPATIBLEARRAY));
         let polymorphic_sql = (array_signature || args.iter().any(|ty| matches!(ty.oid(), Oid::ANYELEMENT | Oid::ANYCOMPATIBLE)))
-            && !body.language_c && !body.internal && !body.plpgsql && !body.standard;
+            && !body.language_c && !body.internal && !body.procedural && !body.standard;
         let polymorphic_block = handler.is_some() && args.iter().any(|ty| ty.oid().pseudo());
         if array_signature && !polymorphic_sql && !polymorphic_block {
             return Err(sql_error::unsupported());
@@ -649,7 +649,7 @@ impl Session {
                 let result = output.sql_type.ok_or_else(sql_error::unsupported)?;
                 if result.builtin().is_some_and(|t| t.pseudo())
                     || (result.is_domain() && (body.returns_set || body.language_c || body.internal || body.standard
-                        || (result.base_type().builtin().is_none() && (body.plpgsql || !result.base_type().is_composite()))))
+                        || (result.base_type().builtin().is_none() && (body.procedural || !result.base_type().is_composite()))))
                 {
                     return Err(sql_error::unsupported());
                 }
@@ -736,7 +736,9 @@ impl Session {
             parser::FunctionVolatility::Volatile => Volatility::Volatile,
         };
         let mut offered = None;
-        if let Some(handler) = handler {
+        if let Some(handler) = &handler {
+            use sql_spi::Language;
+            ddl.require_language(handler.oid)?;
             handler.validate(sql_spi::Validation::Function {
                 types: &super::language::Schema(resolver),
                 definition: sql_spi::Definition {
@@ -781,7 +783,7 @@ impl Session {
         let mut assertions = Vec::new();
         let mut native = None;
         let mut source = body.source;
-        let wasm = !body.plpgsql && body.language == Some(b"wasm");
+        let wasm = !body.procedural && body.language == Some(b"wasm");
         let scalar = if wasm {
             self.require_extension_admin()?;
             if body.window || body.security_definer || !config.is_empty() || !body.strict
@@ -872,9 +874,9 @@ impl Session {
         } else {
             None
         };
-        let row_query = !body.language_c && !body.plpgsql && !body.internal && !body.standard
+        let row_query = !body.language_c && !body.procedural && !body.internal && !body.standard
             && body.returns_set && (result.is_composite() || result.builtin().is_some());
-        let query_body = !wasm && !procedure && !body.language_c && !body.plpgsql && !body.returns_set
+        let query_body = !wasm && !procedure && !body.language_c && !body.procedural && !body.returns_set
             && (result.builtin().is_some() || result.is_domain())
             && parser::parse(body.source, crate::statement::postgres_mode(self.compile_settings()),
                 parser::ParseMode::Sql, parser::StackBounds { low: 0, high: usize::MAX }).ok().is_some_and(|p| {
@@ -883,7 +885,7 @@ impl Session {
                         || p.root().as_query().is_some_and(|query| result.oid() == Oid::VOID || result.is_domain() || !query.sources().is_empty() || query.limit().is_some()
                         || query.projections().any(|item| item.node().contains_subquery()))
                 });
-        let script = (!wasm && !body.language_c && !body.plpgsql && !body.internal && !body.standard && !procedure)
+        let script = (!wasm && !body.language_c && !body.procedural && !body.internal && !body.standard && !procedure)
             .then(|| parser::routine_commands(body.source, stack())).flatten()
             .filter(|commands| body.security_definer || !config.is_empty() || commands.len() > 1
                 || (result.oid() == Oid::VOID && !query_body));
@@ -970,7 +972,7 @@ impl Session {
                 return Err(sql_error::unsupported());
             }
             query::FunctionBody::SqlQuery { result: result.oid(), outputs: Vec::new(), updates: Vec::new(), select: None }
-        } else if query_body || row_query || (!body.plpgsql && !outputs.is_empty()) {
+        } else if query_body || row_query || (!body.procedural && !outputs.is_empty()) {
             let tx = ddl.storage().transaction();
             let access = crate::session::Access {
                 memory: &self.memory,
@@ -1045,7 +1047,7 @@ impl Session {
                     query::Expr::Null
                 } else {
                     let mut fields = parsed.sql_function_projection(&aliases).ok_or_else(sql_error::unsupported)?;
-                    if fields.len() > 1 && result.is_composite() && !body.returns_set && !body.plpgsql {
+                    if fields.len() > 1 && result.is_composite() && !body.returns_set && !body.procedural {
                         let attributes = resolver.composite_fields(result.oid())?;
                         if attributes.len() != fields.len() {
                             return Err(Diagnostic::error(SqlState::INVALID_FUNCTION_DEFINITION,
@@ -1087,7 +1089,7 @@ impl Session {
             fn invokes_routine(expr: &query::Expr) -> bool {
                 matches!(expr, query::Expr::Call { sql: Some(_), .. }) || expr.any_child(invokes_routine)
             }
-            if !body.plpgsql && !body.standard && !body.returns_set && result.builtin().is_some()
+            if !body.procedural && !body.standard && !body.returns_set && result.builtin().is_some()
                 && invokes_routine(&expr)
             {
                 query::FunctionBody::SqlQuery { result: result.oid(), outputs: Vec::new(), updates: Vec::new(), select: None }
@@ -1111,7 +1113,7 @@ impl Session {
                 defaults,
                 standard: body.standard,
                 atomic: body.atomic,
-                language: handler.map_or(sql_types::postgres::routines::RoutineLanguage::Sql, |h| h.language()),
+                language: handler.map_or(sql_types::postgres::routines::RoutineLanguage::Sql, |h| sql_types::postgres::routines::RoutineLanguage::Procedural(h.oid)),
                 internal: body.internal,
                 security_definer: body.security_definer,
                 config: config.into_iter().map(|(key, value)| format!("{}={value}", key.name())).collect(),

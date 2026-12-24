@@ -32,8 +32,8 @@ impl RowDirectory {
         self.0.can_create_metadata()
     }
 
-    pub fn start(self, metadata: kv_api::Store, languages: crate::LanguageRegistry) -> error::Result<RowStore> {
-        Ok(RowStore::from_directory(self.0, metadata, languages)?)
+    pub fn start(self, metadata: kv_api::Store) -> error::Result<RowStore> {
+        Ok(RowStore::from_directory(self.0, metadata, Default::default())?)
     }
 }
 
@@ -56,7 +56,10 @@ impl RowStore {
 
     pub fn initialize(&self) -> error::Result<()> {
         let catalog = ClusterCatalog;
-        catalog.initialize(self.engine().as_ref())?;
+        if !catalog.initialized(self.engine().as_ref())? {
+            let package = self.languages.preload()?;
+            catalog.initialize_with_language(self.engine().as_ref(), package.as_ref())?;
+        }
         catalog.validate_storage(self.engine().as_ref(), Some(super::compile_row_expression))?;
         Ok(())
     }

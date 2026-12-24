@@ -1718,7 +1718,7 @@ impl ExecutionServices for Calls<'_> {
         // their RETURN location only on an error, using the active catalog.
         let resolver = self.access.resolver().ok()?;
         let name = resolver.object_name(Oid::REGPROCEDURE, oid).ok()?;
-        let source = resolver.plpgsql_source(oid).ok()?;
+        let source = resolver.procedural_source(oid).ok()?;
         let program = parser::anonymous_block(source.as_bytes(), parser::StackBounds { low: 0, high: usize::MAX })?;
         let parser::BlockStatement::Return { offset, .. } = program.last()? else { return None };
         let line = 1 + source.as_bytes().get(..*offset)?.iter().filter(|&&b| b == b'\n').count();

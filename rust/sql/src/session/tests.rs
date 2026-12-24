@@ -47,15 +47,6 @@ impl Instance {
     }
 
     fn open_directory(path: &Path, create: bool) -> Result<Self, Error> {
-        let languages = crate::LanguageRegistry::new(Some(&::plpgsql::Handler), &[]).unwrap();
-        Self::with_languages(path, create, languages)
-    }
-
-    fn with_languages(
-        path: &Path,
-        create: bool,
-        languages: crate::LanguageRegistry,
-    ) -> Result<Self, Error> {
         let directory = StorageDirectory::open(path, create)?;
         let kv = if directory.can_create_metadata() {
             KVStore::open(path.join("kv"))
@@ -63,8 +54,8 @@ impl Instance {
             KVStore::open_existing(path.join("kv"))
         }
         .map_err(kv_api::Error::from)?;
-        let main = RowStore::from_directory(directory, Store::new(kv.clone()), languages)?;
-        catalog::ClusterCatalog.initialize(main.engine().as_ref()).map_err(|e| Error::Io(std::io::Error::other(format!("{e:?}"))))?;
+        let main = RowStore::from_directory(directory, Store::new(kv.clone()), Default::default())?;
+        main.initialize().map_err(|e| Error::Io(std::io::Error::other(format!("{e:?}"))))?;
         Ok(Self { main, kv })
     }
 }

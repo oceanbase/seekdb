@@ -160,7 +160,6 @@ pub(super) struct Call<'a> {
 pub(super) enum Returned {
     Null,
     Old,
-    New,
     Tuple(Vec<ScalarValue>),
 }
 
@@ -270,8 +269,6 @@ impl Session {
             };
             match self.invoke_trigger(tx, call, pending)? {
                 Returned::Null => return Ok(None),
-                Returned::New if new.is_none() => return Ok(None),
-                Returned::New => {}
                 Returned::Old => {
                     let Some(original) = old else { return Ok(None) };
                     candidate = Cow::Borrowed(original);

@@ -10,7 +10,8 @@ crate-type = ["cdylib"]
 
 [target.'cfg(target_arch = "wasm32")'.dependencies]
 wit-bindgen = "=0.46.0"
-interpreter = { package = "plpgsql", path = "../../rust/plpgsql" }
+serde = "=1.0.229"
+interpreter = { package = "plpgsql", path = "interpreter" }
 sql-spi = { path = "../../rust/sql-spi" }
 sql-types = { path = "../../rust/sql-types" }
 sql-error = { path = "../../rust/sql-error" }

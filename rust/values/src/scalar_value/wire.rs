@@ -25,6 +25,7 @@ enum Payload {
     Double(u64),
     Member(Oid),
     Numeric(String),
+    Text(String),
     Bytes(Arc<[u8]>),
     Typed(Arc<(ValueLayout, Arc<[u8]>)>),
     Stored(i32, Arc<[u8]>),
@@ -40,7 +41,10 @@ impl Serialize for ScalarValue {
             Repr::NamedEnum(oid) => Payload::Member(*oid),
             Repr::Decimal(n) => Payload::Numeric(n.to_sql_text()),
             Repr::InlineBytes { bytes, len } => Payload::Bytes(bytes[..*len as usize].into()),
-            Repr::SharedBytes(bytes) => Payload::Bytes(bytes.clone()),
+            Repr::SharedBytes(bytes) => match std::str::from_utf8(bytes) {
+                Ok(text) => Payload::Text(text.into()),
+                Err(_) => Payload::Bytes(bytes.clone()),
+            },
             Repr::TypedBytes(data) => Payload::Typed(data.clone()),
             Repr::StoredBytes(storage, bytes) => Payload::Stored(storage.0, bytes.clone()),
         }
@@ -60,6 +64,7 @@ impl<'de> Deserialize<'de> for ScalarValue {
                 Decimal::postgres_input(&n)
                     .map_err(|_| serde::de::Error::custom("invalid numeric"))?,
             )),
+            Payload::Text(text) => return Ok(Self::binary(text.into_bytes().into())),
             Payload::Bytes(bytes) => return Ok(Self::binary(bytes)),
             Payload::Typed(data) => Repr::TypedBytes(data),
             Payload::Stored(size, bytes) => Repr::StoredBytes(ByteStorage(size), bytes),

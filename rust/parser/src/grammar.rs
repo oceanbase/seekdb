@@ -19,6 +19,13 @@ use sql_types::postgres::interval::Range as IntervalRange;
 use crate::diagnostic::Diagnostics;
 use crate::query::explain::Setting as ExplainSetting;
 
+/// Language packages declare three fixed Wasm signatures and a trusted
+/// language bound to exactly those handlers. Reject extra statements.
+pub fn language_installation(source: &[u8]) -> Option<String> {
+    let mode = SqlMode { no_backslash_escapes: true, ..SqlMode::default() };
+    sql::language_installation(source, mode, true, &Budget::lexical_scan(), &Diagnostics::default()).ok()
+}
+
 pub enum RoutineCommand {
     Sql(Vec<u8>),
     HoldCursor,
@@ -2580,8 +2587,32 @@ peg::parser! {
                 kw("drop") { 1 } / kw("delete") kw("rows") { 2 } / kw("preserve") kw("rows") { 3 }
             ) { action }
 
-        rule procedure_language() -> bool
-            = kw("language") plpgsql:(language_name("plpgsql") { true } / language_name("sql") { false }) { plpgsql }
+        rule language_export(arg: &'static str, result: &'static str, symbol: &'static str) -> String
+            = kw("create") kw("function") name:qualified_ident() "(" _ argument:qualified_ident()? ")" _
+              kw("returns") kw(result) kw("language") kw("wasm")
+              kw("as") module:string() "," _ export:string() ";" _ {?
+                if argument.as_ref().map_or("", |a| a.text.as_str()) == arg
+                    && module.as_text() == b"MODULE_PATHNAME" && export.as_text() == symbol.as_bytes()
+                { Ok(name.text) } else { Err("language handler signature") }
+            }
+        pub rule language_installation() -> String
+            = _ call:language_export("", "language_handler", "call-handler")
+              inline:language_export("internal", "void", "inline-handler")
+              validator:language_export("oid", "void", "validator")
+              kw("create") kw("trusted") kw("language") lang:qualified_ident()
+              kw("handler") h:qualified_ident() kw("inline") i:qualified_ident()
+              kw("validator") v:qualified_ident() ";" _ {?
+                let name = lang.text;
+                if h.text == call && i.text == inline && v.text == validator
+                    && call == format!("{name}_call_handler") && inline == format!("{name}_inline_handler")
+                    && validator == format!("{name}_validator")
+                { Ok(name) } else { Err("language handler references") }
+            }
+
+        rule procedure_language() -> Option<Node>
+            = kw("language") language_name("sql") { None }
+            / name:language_clause() { Some(name) }
+            / kw("language") name:string() { Some(name) }
         rule sql_function_option() -> (u8, Option<Node>)
             = kw("window") { (16,None) }
             / kw("language") language_name("sql") { (0,None) }
@@ -3181,10 +3212,12 @@ peg::parser! {
             }
             / replace:(kw("or") kw("replace"))? kw("procedure") name:relation_name()
               "(" _ args:(input_parameter() ** ("," _)) ")" _
-              definition:(kw("as") body:sql_body() plpgsql:procedure_language() { (body, plpgsql) }
-                  / plpgsql:procedure_language() kw("as") body:sql_body() { (body, plpgsql) }) {?
-                let (body, plpgsql) = definition;
-                let flags = (u64::from(plpgsql) << 4) | (u64::from(replace.is_some()) << 6);
+              definition:(kw("as") body:sql_body() procedural:procedure_language() { (body, procedural) }
+                  / procedural:procedure_language() kw("as") body:sql_body() { (body, procedural) }) {?
+                let (mut body, language) = definition;
+                let procedural = language.is_some();
+                body.children.extend(language);
+                let flags = (u64::from(procedural) << 4) | (u64::from(replace.is_some()) << 6);
                 Ok(Node::new(Kind::CreateSqlFunction, vec![Node::relation(name)?, Node::new(Kind::ExprList,args),
                     Node::missing(), body]).value(flags).text("procedure".into()))
             }
@@ -3244,7 +3277,7 @@ peg::parser! {
                         _ => return Err("conflicting or redundant options"),
                     }
                 }
-                let plpgsql = language == Some(5);
+                let procedural = language == Some(5);
                 let parallel = match parallel { Some(13) => 1u64, Some(14) => 2, _ => 0 };
                 let body = match (body, standard) {
                     (Some(source), None) if language == Some(20) && source.children.len() == 1 => source.value(0),
@@ -3254,7 +3287,7 @@ peg::parser! {
                 };
                 let mut body = body;
                 body.children.extend(handler);
-                let mode = u64::from(language == Some(10)) * 256 + u64::from(language == Some(9)) * 128 + u64::from(replace.is_some()) * 64 + u64::from(strict.unwrap_or(false)) * 32 + u64::from(plpgsql) * 16 + u64::from(volatility.unwrap_or(4)) * 2 + u64::from(set);
+                let mode = u64::from(language == Some(10)) * 256 + u64::from(language == Some(9)) * 128 + u64::from(replace.is_some()) * 64 + u64::from(strict.unwrap_or(false)) * 32 + u64::from(procedural) * 16 + u64::from(volatility.unwrap_or(4)) * 2 + u64::from(set);
                 let mut children = vec![Node::relation(name)?, Node::new(Kind::ExprList,args),result,body];
                 children.extend(cost);
                 children.extend(settings);

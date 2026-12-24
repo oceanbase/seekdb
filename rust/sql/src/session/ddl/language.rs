@@ -12,7 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! Session-side adapter for statically linked procedural languages.
+//! Session-side adapter for Wasm procedural languages.
 mod cursor;
 mod host;
 mod statement;
@@ -55,11 +55,11 @@ impl Drop for StackEntry<'_> {
 }
 
 impl Session {
-    fn enter_language(&self, language: &'static dyn Language, signature: &str) -> StackEntry<'_> {
+    fn enter_language(&self, language: &crate::languages::Handler, signature: &str) -> StackEntry<'_> {
         self.routine_stack
             .borrow_mut()
             .push(crate::session::RoutineLocation {
-                language,
+                language: language.component.clone(),
                 signature: signature.to_owned(),
                 line: 0,
                 label: "statement block".into(),
@@ -78,7 +78,7 @@ impl Session {
         oid: Oid,
         polymorphic: sql_types::postgres::polymorphic::PolymorphicTypes,
         args: &[ScalarValue],
-        set: Option<(Set<'_>, &mut Vec<Row>)>,
+        set: Option<Set<'_>>,
         pending: Option<&mut crate::rows::DeferredChecks>,
         settings: &functions::AttemptSettings,
     ) -> error::Result<ScalarValue> {
@@ -116,7 +116,7 @@ impl Session {
                 _ => (&[][..], &[][..]),
             };
 
-            let handler = self.instance.languages.handler(language)?;
+            let handler = self.instance.languages.handler(resolver, language)?;
             let notice = |message| self.function_notice(message);
             let ddl = self.ddl_context(owner)?.as_role(role).with_notice(&notice);
             let mut notices = Notices::default();
@@ -133,7 +133,7 @@ impl Session {
                 transitions: Vec::new(),
                 caller_snapshot: (def.volatility != Volatility::Volatile).then_some(&access.snapshot),
             };
-            let _entry = self.enter_language(handler, &signature);
+            let _entry = self.enter_language(&handler, &signature);
             let result = self.with_execution_role(owner, role, || handler.call(
                 &host,
                 sql_spi::Invocation::Function(
@@ -179,15 +179,9 @@ impl Session {
         settings: &functions::AttemptSettings,
         pending: &mut DeferredChecks,
     ) -> error::Result<()> {
-        let handler = match language {
-            Some(name) => {
-                let env = self.environment(ddl.storage().transaction(), settings);
-                self.instance
-                    .languages
-                    .resolve(env.access()?.resolver()?, name)?
-            }
-            None => self.instance.languages.default_handler()?,
-        };
+        let env = self.environment(ddl.storage().transaction(), settings);
+        let handler = self.instance.languages.resolve(env.access()?.resolver()?, language.unwrap_or(b"plpgsql"))?;
+        ddl.require_language(handler.oid)?;
         let probe = self.cancellation_probe();
         let host = Invocation {
             session: self,
@@ -201,7 +195,7 @@ impl Session {
             transitions: Vec::new(),
             caller_snapshot: None,
         };
-        let _entry = self.enter_language(handler, "inline_code_block");
+        let _entry = self.enter_language(&handler, "inline_code_block");
         handler.inline(&host, source)
     }
 }

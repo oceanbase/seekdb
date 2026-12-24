@@ -6,6 +6,7 @@ publish = false
 
 [dependencies]
 wasm-runtime = { path = "../wasm-runtime" }
+wasm-language = { path = "../wasm-language" }
 pg_interval = { version = "0.6", default-features = false }
 json = { workspace = true }
 sql-spi = { workspace = true }
@@ -46,8 +47,6 @@ rustix = { version = "1", features = ["fs"] }
 windows-sys = { version = "0.61", features = ["Win32_Storage_FileSystem"] }
 
 [dev-dependencies]
-wasm-language = { path = "../wasm-language" }
-plpgsql = { workspace = true }
 scalar = { workspace = true, features = ["test-support"] }
 engine = { workspace = true, features = ["test-support"] }
 catalog = { workspace = true, features = ["catalog-test"] }

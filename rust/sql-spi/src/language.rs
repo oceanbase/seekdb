@@ -16,7 +16,7 @@ use crate::{Host, Row, Types};
 use error::Result;
 use sql_error::Diagnostic;
 use sql_types::{
-    postgres::routines::{FunctionNotice, OutputBinding, RoutineLanguage},
+    postgres::routines::{FunctionNotice, OutputBinding},
     Oid, SqlType,
 };
 use values::ScalarValue;
@@ -64,7 +64,7 @@ pub enum Validation<'a> {
 
 pub struct Set<'a> {
     pub fields: &'a [(String, Oid)],
-    pub reserve: &'a mut dyn FnMut(usize) -> bool,
+    pub emit: &'a mut dyn FnMut(Row) -> Result<()>,
 }
 
 pub struct Call<'a> {
@@ -94,7 +94,7 @@ pub struct Trigger<'a> {
     pub table_oid: Oid,
     pub row_type: SqlType,
     pub columns: &'a [SqlType],
-    pub operation: &'static str,
+    pub operation: &'a str,
     pub timing: TriggerTiming,
     pub arguments: &'a [String],
     pub old: Option<Row>,
@@ -103,7 +103,7 @@ pub struct Trigger<'a> {
 }
 
 pub enum Invocation<'a, 'set> {
-    Function(Call<'a>, Option<(Set<'set>, &'a mut Vec<Row>)>),
+    Function(Call<'a>, Option<Set<'set>>),
     Trigger(Trigger<'a>),
 }
 
@@ -115,7 +115,6 @@ pub enum Returned {
 
 /// Stateless entry points. The caller owns the invocation and all its resources.
 pub trait Language: Sync {
-    fn language(&self) -> RoutineLanguage;
     fn validate(&self, input: Validation<'_>) -> Result<()>;
     fn inline(&self, host: &dyn Host, source: &[u8]) -> Result<()>;
     fn call(&self, host: &dyn Host, input: Invocation<'_, '_>) -> Result<Returned>;

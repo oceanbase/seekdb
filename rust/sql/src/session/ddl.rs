@@ -687,7 +687,7 @@ impl Session {
                 "ALTER DATABASE"
             }
             CreateDatabase { name } => {
-                ddl.create_database(name)?;
+                ddl.create_database_with_language(name, self.instance.languages.preload()?.as_ref())?;
                 "CREATE DATABASE"
             }
             DropDatabase { name, if_exists, .. } => {
@@ -1021,7 +1021,10 @@ impl Session {
                 trigger::execute(self, ddl, resolver, syntax, notices)?
             }
             Call(name, args) => {
-                self.call_procedure(name, args, notices)?;
+                let attempt = super::AttemptSettings::from(settings.take());
+                let result = self.call_procedure(tx, name, args, notices, pending, &attempt);
+                *settings = attempt.into_inner();
+                result?;
                 "CALL"
             }
             Function(functions, behavior) => {

@@ -78,7 +78,7 @@ pub struct RowStore {
 }
 mod instance;
 mod languages;
-pub use languages::LanguageRegistry;
+use languages::LanguageRegistry;
 pub use instance::RowDirectory;
 pub const DEFAULT_DATABASE: &str = ::catalog::DEFAULT_DATABASE;
 
