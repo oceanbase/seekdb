@@ -114,6 +114,39 @@ mod tests {
     }
 
     #[test]
+    fn prepared_calls_rebind_values_and_recover_after_errors() {
+        use crate::{ExecControl, PreparedExpression};
+        use sql_function::ExecutionInterruption;
+        let ty = Oid::INT4.sql_type();
+        let param = |slot| PhysicalExpr::try_new(
+            PhysicalExprKind::Parameter { slot }, ty.clone(),
+        ).unwrap();
+        let sum = call(0, procedure::INT4PL, [param(1), param(1)]);
+        let nested = call(1, procedure::INT4DIV, [sum, param(0)]);
+        let direct = call(0, procedure::INT4DIV, [param(0), param(1)]);
+        let types = [Some(ty.clone()), Some(ty.clone())];
+        assert!(PreparedExpression::prepare(&nested, &types[..1]).is_none());
+        assert!(PreparedExpression::prepare(&PhysicalExpr::input(InputSlot(0), ty), &types).is_none());
+        let int = ScalarValue::integer;
+        with_test_context(|context| {
+            for (expr, inputs, expected, zero) in [
+                (direct, [int(12), int(3)], int(4), [int(9), int(0)]),
+                (nested, [int(2), int(7)], int(7), [int(0), int(9)]),
+            ] {
+                let plan = PreparedExpression::prepare(&expr, &types).unwrap();
+                assert_eq!(plan.evaluate(&zero, context), Err(Error::DivisionByZero));
+                assert_eq!(plan.evaluate(&inputs[..1], context), Err(Error::MissingInput));
+                assert!(plan.evaluate(&[ScalarValue::binary(vec![1].into()), int(2)], context).is_err());
+                assert_eq!(plan.evaluate(&[int(1), ScalarValue::NULL], context), Ok(ScalarValue::NULL));
+                let control = ExecControl::default().with_cancellation_probe(&|_| true);
+                assert_eq!(plan.evaluate(&inputs, context.with_control(&control)),
+                    Err(Error::Interrupted(ExecutionInterruption::Cancelled)));
+                assert_eq!(plan.evaluate(&inputs, context), Ok(expected));
+            }
+        });
+    }
+
+    #[test]
     fn parameter_calls_check_for_cancellation_before_invoking_the_function() {
         use crate::ExecControl;
         use sql_function::ExecutionInterruption;

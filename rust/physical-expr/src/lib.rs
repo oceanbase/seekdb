@@ -27,6 +27,8 @@ mod filter_constants;
 mod json_subscript;
 mod overflow;
 mod postgres;
+mod prepared;
+pub use prepared::PreparedExpression;
 pub mod record;
 mod state;
 mod subscript;
