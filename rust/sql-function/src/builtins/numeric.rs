@@ -49,7 +49,7 @@ pub(crate) fn lcm(call: &FunctionCall<'_>) -> Result<ScalarValue, FunctionError>
     integer_result(call.return_type(), value)
 }
 
-#[inline]
+#[inline(always)]
 fn checked_signed(operation: Arithmetic, left: i64, right: i64) -> Option<i64> {
     match operation {
         Arithmetic::Add => left.checked_add(right),
@@ -129,12 +129,13 @@ macro_rules! arithmetic_functions {
 
 arithmetic_functions!(add => Add, subtract => Subtract, multiply => Multiply, divide => Divide, modulo => Modulo);
 
+// Inline into each registered handler so the operation is constant when
+// checking division by zero and selecting the checked arithmetic intrinsic.
+#[inline(always)]
 fn arithmetic(
     call: &FunctionCall<'_>,
     operation: Arithmetic,
 ) -> Result<ScalarValue, FunctionError> {
-    use ScalarValueView::{Float32, Float64};
-
     // The registered integer overloads have two signed inputs, including
     // mixed widths. Their result declaration determines the overflow check.
     if let Some(width) = call.return_type().integer_width() {
@@ -157,6 +158,14 @@ fn arithmetic(
         });
     }
 
+    non_integer_arithmetic(call, operation)
+}
+
+fn non_integer_arithmetic(
+    call: &FunctionCall<'_>,
+    operation: Arithmetic,
+) -> Result<ScalarValue, FunctionError> {
+    use ScalarValueView::{Float32, Float64};
     let left = call.view(0)?;
     let right = call.view(1)?;
     match (left, right) {

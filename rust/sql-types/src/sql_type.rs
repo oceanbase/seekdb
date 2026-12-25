@@ -64,6 +64,7 @@ impl SqlType {
 
     /// Width and sign of the integer carrier used by scalar and column
     /// conversions. BOOL and OID aliases retain their own SQL domains.
+    #[inline]
     pub const fn integer_width(&self) -> Option<IntegerWidth> {
         match self.builtin() {
             Some(Oid::BOOL) => Some(IntegerWidth::I8),
