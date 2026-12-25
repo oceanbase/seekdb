@@ -27,4 +27,13 @@ SELECT 'public.coffee'::regclass = 'public.coffee'::text::regclass AS same_relat
 SELECT object_label('public.coffee');
 ROLLBACK;
 DROP FUNCTION step_down(int), countdown(int), object_label(text), first_num(int);
+--delimiter //
+CREATE FUNCTION atomic_steps() RETURNS int LANGUAGE sql BEGIN ATOMIC
+  SELECT 1;
+  RETURN 2;
+END//
+--delimiter ;
+SELECT pg_get_functiondef('atomic_steps()'::regprocedure);
+SELECT atomic_steps();
+DROP FUNCTION atomic_steps();
 --enable_query_log
