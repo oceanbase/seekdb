@@ -24,6 +24,9 @@ use std::{ops::Range, sync::Arc};
 
 mod steps;
 
+#[cfg(test)]
+mod tests;
+
 pub struct PreparedExpression {
     root: Arc<PhysicalExpr>,
     // Eager callers must validate all supplied slots, including unused ones.

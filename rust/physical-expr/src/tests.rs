@@ -20,6 +20,25 @@ use sql_types::{postgres::{builtins::procedure, routines::Arithmetic, Comparison
 use std::sync::Arc;
 use values::{Decimal, DecimalError, OverflowPolicy};
 
+pub(super) fn bound_call<const N: usize>(
+    site: usize,
+    oid: Oid,
+    arguments: [Arc<PhysicalExpr>; N],
+) -> Arc<PhysicalExpr> {
+    let mut node = test_call(oid, arguments);
+    let PhysicalExprKind::Call {
+        site: index,
+        function,
+        ..
+    } = &mut node
+    else {
+        unreachable!()
+    };
+    *index = site;
+    let result = function.description().return_type.clone();
+    PhysicalExpr::try_new(node, result).unwrap()
+}
+
 type Node = PhysicalExprKind<usize>;
 
 const INTEGER: SqlType = Oid::INT4.sql_type();
