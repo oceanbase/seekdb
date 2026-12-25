@@ -1,0 +1,23 @@
+id
+101
+103
+n	tbl	op	lvl	row_id
+1	origin	BEFORE	STATEMENT	NULL
+2	origin	BEFORE	ROW	1
+3	origin	BEFORE	ROW	2
+4	origin	BEFORE	ROW	3
+5	origin	AFTER	ROW	101
+6	origin	AFTER	ROW	103
+7	origin	AFTER	STATEMENT	NULL
+8	origin	BEFORE	STATEMENT	NULL
+9	origin	AFTER	STATEMENT	NULL
+id
+101
+103
+n	tbl	op	lvl	row_id
+10	origin	BEFORE	STATEMENT	NULL
+11	origin	BEFORE	ROW	101
+12	origin	BEFORE	ROW	103
+13	origin	AFTER	ROW	101
+14	origin	AFTER	ROW	103
+15	origin	AFTER	STATEMENT	NULL

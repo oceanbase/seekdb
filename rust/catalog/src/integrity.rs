@@ -403,8 +403,7 @@ impl Reader<'_> {
                     self.verify_column_grants(c, &stored)?;
                 }
             }
-            let has_rules = matches!(c.relkind.as_str(), "v" | "m")
-                || !self.children::<Rewrite>(Oid(2693), c.oid)?.is_empty();
+            let has_rules = matches!(c.relkind.as_str(), "v" | "m");
             ensure(c.relhasrules == i64::from(has_rules))?;
             ensure(c.relispopulated == 1 || (c.relkind == "m" && c.relispopulated == 0))?;
             if c.oid < first {
@@ -672,46 +671,7 @@ impl Reader<'_> {
                 ensure((0..=10000).contains(&target) && attr.attnum > 0 && attr.attisdropped == 0)?;
             }
         }
-        let mut inserts = BTreeSet::new();
-        let rules = self.all::<Rewrite>()?;
-        for rule in rules.iter().filter(|r| r.ev_type != "1") {
-            ensure(rule.oid >= first && inserts.insert((rule.ev_class, &rule.rulename)))?;
-            let owner = self.require::<Class>(rule.ev_class)?;
-            if rule.ev_action.starts_with("STMT ") {
-                ensure(owner.relkind == "r" && owner.relhasrules != 0)?;
-                let (_, deps) = crate::rule::StoredStatementRule::load(self, rule)?;
-                consume_edges(&mut edges, deps)?;
-                continue;
-            }
-            if rule.ev_action.starts_with("VIEW ") {
-                let (action, deps) = crate::rule::StoredViewRule::load(self, rule)?;
-                ensure(owner.relkind == (if action.target == owner.oid { "r" } else { "v" }) && owner.relhasrules != 0)?;
-                consume_edges(&mut edges, deps)?;
-                continue;
-            }
-            if rule.ev_action.starts_with("ROW ") {
-                ensure(owner.relkind == "r" && owner.relhasrules != 0)?;
-                let (_, deps) = crate::rule::StoredRowRule::load(self, rule)?;
-                consume_edges(&mut edges, deps)?;
-                continue;
-            }
-            let action = crate::rule::InsertAction::decode(rule)?;
-            let mut refs = query::codec::References::default();
-            if owner.relkind == "v" {
-                ensure(action.values.is_none() || rule.ev_type == "2")?;
-                action.project(self, rule.ev_class)?;
-            } else {
-                ensure(matches!(owner.relkind.as_str(), "r" | "p")
-                    && rule.ev_type == "3" && action.target == owner.oid)?;
-                if let Some(data) = &action.values {
-                    let (values, dependencies) = crate::expression::load_expressions(&self.resolver(), owner.oid, data)?;
-                    ensure(values.len() == action.attributes.len())?;
-                    refs = dependencies;
-                }
-            }
-            consume_edges(&mut edges, action.dependencies(rule, &refs)?)?;
-        }
-        ensure(views + inserts.len() == rules.len())?;
+        ensure(views == self.all::<Rewrite>()?.len())?;
         for entry in self.all::<PublicationRelation>()? {
             let address = Address::whole(PublicationRelation::DEF.oid, entry.oid);
             self.require::<Publication>(entry.prpubid)?;

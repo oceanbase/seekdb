@@ -43,19 +43,6 @@ fn document(plan: Value, summary: Option<(f64, Option<f64>)>) -> Value {
     result
 }
 
-pub(super) fn documents(plans: &[super::StatementPlan]) -> error::Result<QueryRows> {
-    let documents = plans.iter().map(|statement| {
-        document(
-            statement.plan.json(),
-            statement.summary.as_ref().map(super::Summary::times),
-        )
-    });
-    render(
-        Value::Array(documents.collect()),
-        plans.iter().any(|p| p.plan.has_table_function()),
-    )
-}
-
 // PG displays object groups over multiple lines, but scalar lists such
 // as Output on a single line. Keep the existing compact format for
 // operators that have not yet switched to PostgreSQL's grouped output.

@@ -219,32 +219,10 @@ jobs:
           name: pgtest-vendor
           path: tools/sqltest/vendor
 
-      - name: Run pgtest
+      - name: Run pgtest and pg_regress in parallel
         if: github.base_ref == 'seekrust' || github.ref == 'refs/heads/seekrust'
         shell: bash
         env:
           GOPROXY: "off"
-        run: |
-          set -euo pipefail
-          RUN_DIR=$(mktemp -d "${RUNNER_TEMP:?}/sqltest.XXXXXX")
-          TEST_ROOT="$GITHUB_WORKSPACE/tests/pgtest"
-          RESULT=0
-          go -C tools/sqltest run -mod=vendor . --seekdb "$GITHUB_WORKSPACE/$SEEKDB_BINARY_PATH" \
-            --test-root "$TEST_ROOT" --run-dir "$RUN_DIR" -j 24 --case-timeout 1h \
-            2>&1 | awk -v summary_file="$GITHUB_STEP_SUMMARY" '
-              { print; fflush() }
-              /^\[SUMMARY\] / { summary = $0 }
-              /^FAILS: / { fails = $0 }
-              END {
-                if (summary != "") {
-                  print "### pgtest\n\n" summary >> summary_file
-                  if (fails != "") {
-                    print "\n" fails >> summary_file
-                  }
-                }
-              }
-            ' || RESULT=$?
-          if ! grep -q '^### pgtest$' "$GITHUB_STEP_SUMMARY" 2>/dev/null; then
-            printf '### pgtest\n\nNo pgtest summary was produced (exit code %s).\n' "$RESULT" >> "$GITHUB_STEP_SUMMARY"
-          fi
-          exit "$RESULT"
+          GIT_TERMINAL_PROMPT: '0'
+        run: bash .github/script/seekdb/postgres_tests.sh

@@ -1,0 +1,12 @@
+--disable_query_log
+BEGIN;
+CREATE TEMP TABLE stock (region char(2), item int, price float8, name text);
+CREATE TEMP TABLE feed (i int);
+INSERT INTO stock VALUES ('us', 1, 1,'x'),('us',2,2,'y'),('cn',2,7,'z'),('us',NULL,0,'n'),('us',3,5,'m');
+INSERT INTO feed VALUES (1),(2);
+CREATE TEMP VIEW sale AS SELECT * FROM stock WHERE region = 'us';
+UPDATE sale SET price = 4 FROM feed a JOIN feed b ON a.i = (SELECT c.i FROM feed c WHERE c.i=b.i) WHERE item = a.i;
+SELECT * FROM stock ORDER BY region,item;
+UPDATE stock SET price = 5 FROM feed a JOIN feed b ON a.i = (SELECT c.i FROM feed c WHERE c.i=b.i) WHERE item = a.i;
+SELECT * FROM stock ORDER BY region,item;
+ROLLBACK;

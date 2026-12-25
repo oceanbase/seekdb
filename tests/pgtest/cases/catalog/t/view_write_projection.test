@@ -1,0 +1,21 @@
+--disable_query_log
+CREATE TABLE levels(k int PRIMARY KEY, n int DEFAULT 1);
+CREATE VIEW positive_levels AS SELECT n AS x, k AS id FROM levels WHERE n > 0;
+CREATE VIEW grades AS SELECT id AS code, x AS score FROM positive_levels
+    WHERE x < 10 WITH CASCADED CHECK OPTION;
+ALTER VIEW positive_levels ALTER x SET DEFAULT 2;
+ALTER VIEW grades ALTER score SET DEFAULT 3;
+INSERT INTO grades(code) VALUES (1), (2);
+INSERT INTO levels VALUES (3, -1), (4, 11);
+UPDATE grades SET score = score + 1 WHERE code = 1 RETURNING *;
+--error 44000
+UPDATE grades SET score = 0 WHERE code = 2;
+--error 55000
+INSERT INTO grades VALUES (3, 5) ON CONFLICT(code) DO UPDATE SET score = excluded.score;
+--error 55000
+INSERT INTO grades VALUES (4, 6) ON CONFLICT(code) DO UPDATE SET score = excluded.score;
+INSERT INTO grades VALUES (2, 7) ON CONFLICT(code) DO UPDATE SET score = excluded.score RETURNING *;
+DELETE FROM grades WHERE score > 5 RETURNING *;
+SELECT * FROM levels ORDER BY k;
+DROP VIEW grades, positive_levels;
+DROP TABLE levels;

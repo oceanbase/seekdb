@@ -1,6 +1,7 @@
 --disable_query_log
 CREATE TABLE dest(n integer default 7, s text default 'base');
 CREATE VIEW redirect AS SELECT n AS x,s AS y FROM dest;
+--error 0A000
 CREATE RULE send_rows AS ON INSERT TO redirect DO INSTEAD INSERT INTO dest SELECT NEW.*;
 ALTER TABLE redirect ALTER x SET DEFAULT 13;
 ALTER TABLE redirect ALTER y SET DEFAULT 'view';
@@ -22,41 +23,5 @@ ROLLBACK;
 ALTER TABLE redirect ALTER x DROP DEFAULT;
 INSERT INTO redirect DEFAULT VALUES;
 SELECT * FROM redirect ORDER BY x,y;
-DROP RULE send_rows ON redirect;
 DROP VIEW redirect;
 DROP TABLE dest;
-CREATE TABLE origin(a int);
-CREATE TABLE sink(a int);
-CREATE VIEW relay AS SELECT a FROM origin;
-CREATE RULE send_rows AS ON INSERT TO relay DO INSTEAD INSERT INTO sink SELECT NEW.*;
---error 2BP01
-DROP TABLE sink;
-BEGIN;
-DROP TABLE sink CASCADE;
-SELECT count(*) AS active_rules FROM pg_rewrite WHERE ev_class='relay'::regclass AND ev_type='3';
-ROLLBACK;
-INSERT INTO relay VALUES(47);
-SELECT * FROM sink;
-DROP TABLE sink CASCADE;
---kill
---start
-SELECT count(*) AS active_rules FROM pg_rewrite WHERE ev_class='relay'::regclass AND ev_type='3';
-DROP VIEW relay;
-DROP TABLE origin;
-create table event_rows(a int, b text);
-create table event_log(a int, b text);
-create view event_alias as select a as i,b as message from event_rows;
-create rule send_row as on insert to event_alias do instead insert into event_rows values (new.*);
-create rule audit_row as on update to event_alias do also insert into event_log select new.*;
-insert into event_alias values (1,'first'),(2,'second');
-select * from event_rows order by 1;
-begin;
-update event_alias set message='undone' where i=1;
-select * from event_log order by 1;
-rollback;
-select count(*) from event_log;
-update event_alias set message='after' where i=2;
-select * from event_log order by 1;
-select * from event_rows order by 1;
-drop view event_alias;
-drop table event_log,event_rows;

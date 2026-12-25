@@ -24,7 +24,6 @@ mod index;
 mod join;
 mod merge;
 pub(super) mod recursive;
-mod rule;
 mod subplan;
 pub(super) use subplan::Name as SubplanName;
 mod view_filter;
@@ -3536,5 +3535,25 @@ impl<'a> Description<'a> {
             }
             _ => return None,
         })
+    }
+}
+
+impl Plan {
+    pub(in crate::session::explain) fn write_values(
+        multiple: bool,
+        output: Vec<String>,
+        stats: Option<crate::write::InsertStats>,
+    ) -> Self {
+        let mut plan = Self { steps: vec![] };
+        let op = if multiple {
+            Operator::Values("*VALUES*".into())
+        } else {
+            Operator::Result
+        };
+        let runtime = stats.map_or(Runtime::NotRequested, |s| {
+            Runtime::observed(s.batches, s.inputs, None)
+        });
+        plan.step(op, vec![], output, runtime);
+        plan
     }
 }

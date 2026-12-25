@@ -1860,63 +1860,6 @@ impl Node {
         Some(SupportSyntax { kind: self.as_text(), name: TableNameSyntax::from_relation(&self.children[0]), command })
     }
 
-    pub fn view_rule(&self) -> Option<ViewRuleSyntax<'_>> {
-        let [view, action, condition, output] = self.children.as_slice() else { return None };
-        (self.kind == Kind::PgViewRule).then(|| ViewRuleSyntax {
-            name: self.as_text(), view: TableNameSyntax::from_relation(view),
-            replace: self.value & 8 != 0, select: self.value & 4 != 0, instead: self.value & 1 != 0, table_update: self.value & 2 != 0, action,
-            condition: (condition.kind != Kind::Missing).then_some(condition),
-            output: &output.children,
-        })
-    }
-
-    pub fn statement_rule(&self) -> Option<StatementRuleSyntax<'_>> {
-        if self.kind != Kind::PgRule || self.value & 32 == 0 { return None; }
-        let [target, filter, actions @ ..] = self.children.as_slice() else { return None };
-        Some(StatementRuleSyntax {
-            replace: self.value & 2 != 0,
-            name: self.as_text(),
-            relation: TableNameSyntax::from_relation(&target.children[0]),
-            event: target.kind,
-            instead: self.value & 1 != 0,
-            condition: (filter.kind != Kind::Missing).then_some(filter),
-            actions,
-        })
-    }
-
-    pub fn rule_action_target(&self) -> Option<TableNameSyntax<'_>> {
-        self.children.first().map(TableNameSyntax::from_relation)
-    }
-
-    pub fn delete_rule_column(&self) -> Option<&[u8]> {
-        (self.kind == Kind::PgRule && self.value & 16 != 0).then(|| self.children[2].as_text())
-    }
-
-    pub fn rule_values(&self) -> &[Node] {
-        if self.delete_rule_column().is_some() { return &self.children[3..]; }
-        if self.value & 8 != 0 {
-            &self.children[1..]
-        } else {
-            self.children.get(2..).unwrap_or_default()
-        }
-    }
-
-    pub fn row_rule(&self) -> bool {
-        self.kind == Kind::PgRule && self.value & 4 != 0
-    }
-
-    pub fn rule_cascade(&self) -> bool {
-        self.kind == Kind::PgRule && self.children.len() == 1 && self.value & 64 != 0
-    }
-
-    pub fn pg_rule(&self) -> Option<(TableNameSyntax<'_>, Option<TableNameSyntax<'_>>, bool, bool)> {
-        (self.kind == Kind::PgRule).then(|| (
-            TableNameSyntax::from_relation(&self.children[0]),
-            self.children.get(1).filter(|_| self.value & 8 == 0).map(TableNameSyntax::from_relation),
-            self.value & 1 != 0, self.value & 2 != 0,
-        ))
-    }
-
     pub fn pg_maintenance(&self) -> Option<(Option<TableNameSyntax<'_>>, bool, bool, bool, &[Node])> {
         (self.kind == Kind::PgMaintenance).then(|| (
             self.children.first().filter(|n| n.kind != Kind::Missing).map(TableNameSyntax::from_relation),
@@ -2849,26 +2792,4 @@ pub enum RangeOption<'a> {
     OperatorClass(TableNameSyntax<'a>),
     Collation(TableNameSyntax<'a>),
     Multirange(TableNameSyntax<'a>),
-}
-
-pub struct StatementRuleSyntax<'a> {
-    pub replace: bool,
-    pub name: &'a [u8],
-    pub relation: TableNameSyntax<'a>,
-    pub event: Kind,
-    pub instead: bool,
-    pub condition: Option<&'a Node>,
-    pub actions: &'a [Node],
-}
-
-pub struct ViewRuleSyntax<'a> {
-    pub replace: bool,
-    pub select: bool,
-    pub table_update: bool,
-    pub name: &'a [u8],
-    pub view: TableNameSyntax<'a>,
-    pub instead: bool,
-    pub action: &'a Node,
-    pub condition: Option<&'a Node>,
-    pub output: &'a [Node],
 }

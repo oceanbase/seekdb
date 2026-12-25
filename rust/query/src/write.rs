@@ -15,6 +15,32 @@
 use super::{Expr, Predicate};
 use ::sql_types::SqlType;
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum ViewCheckOption {
+    Local,
+    Cascaded,
+}
+
+impl ViewCheckOption {
+    pub fn parse(value: &str) -> Option<Self> {
+        if value.eq_ignore_ascii_case("local") {
+            Some(Self::Local)
+        } else if value.eq_ignore_ascii_case("cascaded") {
+            Some(Self::Cascaded)
+        } else {
+            None
+        }
+    }
+}
+
+#[derive(Clone)]
+pub struct ViewColumn {
+    pub expression: Expr,
+    /// Catalog ID in the immediate source, or the reason this slot is read-only.
+    pub target: std::result::Result<u64, &'static str>,
+}
+
+#[derive(Clone)]
 pub enum AssignmentValue {
     Default,
     Scalar(Expr),
@@ -53,22 +79,71 @@ impl AssignmentValue {
     }
 }
 
+#[derive(Clone)]
 pub struct Assignment {
     pub column: super::CatalogColumnId,
     pub target_type: SqlType,
     pub value: AssignmentValue,
 }
 
-pub enum BoundWrite {
-    Insert {
-        rows: Vec<Vec<Assignment>>,
-        on_conflict_do_nothing: bool,
-    },
-    Update {
-        filter: Vec<Predicate>,
-        assignments: Vec<Assignment>,
-    },
-    Delete {
-        filter: Vec<Predicate>,
-    },
+/// The binder keeps full statements for diagnostics. The default payloads
+/// contain the validated operands passed to planning.
+pub enum BoundWrite<Insert = InsertValues, Update = UpdateRows, Delete = DeleteRows> {
+    Insert(Insert),
+    Update(Update),
+    Delete(Delete),
+}
+
+pub struct InsertValues {
+    pub rows: Vec<Vec<Assignment>>,
+    pub on_conflict_do_nothing: bool,
+}
+
+pub struct UpdateRows {
+    pub filter: Vec<Predicate>,
+    pub assignments: Vec<Assignment>,
+}
+
+pub struct DeleteRows {
+    pub filter: Vec<Predicate>,
+}
+
+impl BoundWrite {
+    /// Columns reported to EXPLAIN and to row diagnostics. INSERT uses
+    /// the first tuple, including the empty tuple for DEFAULT VALUES.
+    pub fn target_list(&self) -> &[Assignment] {
+        match self {
+            Self::Insert(insert) => insert.rows.first().map_or(&[], Vec::as_slice),
+            Self::Update(update) => &update.assignments,
+            Self::Delete(_) => &[],
+        }
+    }
+
+    pub fn filter(&self) -> Option<&[Predicate]> {
+        match self {
+            Self::Insert(_) => None,
+            Self::Update(update) => Some(&update.filter),
+            Self::Delete(delete) => Some(&delete.filter),
+        }
+    }
+
+    /// Visit every scalar input once, in assignment then predicate order.
+    /// This includes subscript expressions and every VALUES row.
+    pub fn for_each_expr_mut(&mut self, mut visit: impl FnMut(&mut Expr)) {
+        let assignment = |a: &mut Assignment| a.value.expressions_mut().into_iter().for_each(&mut visit);
+        let filter = match self {
+            Self::Insert(InsertValues { rows, .. }) => {
+                rows.iter_mut().flatten().for_each(assignment);
+                return;
+            }
+            Self::Update(UpdateRows { assignments, filter }) => {
+                assignments.iter_mut().for_each(assignment);
+                filter
+            }
+            Self::Delete(DeleteRows { filter }) => filter,
+        };
+        for predicate in filter {
+            predicate.for_each_child_mut(&mut visit);
+        }
+    }
 }

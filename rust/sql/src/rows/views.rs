@@ -12,8 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! A stored view still exposes the columns it was defined with. Resolve each
-//! view's output independently so a rule can consume columns hidden by callers.
+//! Resolve each view layer to its trigger or automatically writable base relation.
 mod join;
 pub(crate) use join::JoinedView;
 use super::{Access, Privileges, Relation};
@@ -26,15 +25,6 @@ pub(super) struct ViewWrite {
     pub children: Vec<Relation>,
     pub base_reads: Option<catalog::ColumnAccess>,
     pub views: Vec<WriteView>,
-    pub actions: Vec<UpdateAction>,
-}
-
-#[derive(Clone)]
-pub(crate) struct UpdateAction {
-    pub target: Relation,
-    pub slots: Vec<(usize, usize)>,
-    pub images: Vec<catalog::ImageExpression>,
-    pub source: Vec<(usize, sql_types::SqlType)>,
 }
 
 pub(super) fn privilege(kind: &WriteKind) -> Privileges {
@@ -42,23 +32,6 @@ pub(super) fn privilege(kind: &WriteKind) -> Privileges {
         WriteKind::Insert => Privileges::INSERT,
         WriteKind::Update => Privileges::UPDATE,
         WriteKind::Delete => Privileges::DELETE,
-    }
-}
-
-pub(super) fn merge_rules(name: &str) -> error::Error {
-    let mut report = sql_error::Diagnostic::error(sql_error::SqlState::FEATURE_NOT_SUPPORTED,
-        format!(r#"cannot execute MERGE on relation "{name}""#));
-    report.detail = Some("MERGE is not supported for relations with rules.".into());
-    report.into()
-}
-
-fn remove_empty_offset(query: &mut query::Query<'_>) {
-    if let Some(limit) = &query.limit {
-        if limit.count.is_none() && limit.offset.as_ref().is_some_and(|offset|
-            crate::select::constant_value(&offset.expression).and_then(|v| v.as_i64().ok().flatten()) == Some(0))
-        {
-            query.limit = None;
-        }
     }
 }
 
@@ -70,61 +43,34 @@ impl Access<'_> {
         rights: Privileges,
         command: ViewCommand,
         depth: usize,
-        mut planning: Option<&mut Vec<std::time::Duration>>,
     ) -> error::Result<ViewWrite> {
         if depth >= 64 {
             return Err(sql_error::unsupported());
         }
         let denied = |why| WriteView::denied(view.name().table, kind, why, command);
-        if depth != 0 && command == ViewCommand::Merge && view.has_write_rules()? {
-            return Err(merge_rules(view.name().table));
-        }
         let event = match kind {
             WriteKind::Insert => catalog::TriggerEvent::Insert,
             WriteKind::Update => catalog::TriggerEvent::Update,
             WriteKind::Delete => catalog::TriggerEvent::Delete,
         };
-        // COPY bypasses the rewrite system. Only an INSTEAD OF
-        // trigger on the named view can consume an input tuple.
-        let rule = if command == ViewCommand::Copy { None } else { view.view_rule(event)? };
-        let (rule, also) = match rule {
-            Some(action) if !action.instead => {
-                if action.condition.is_some() || action.output != catalog::RuleOutput::None {
-                    return Err(sql_error::unsupported());
-                }
-                let target = self.rule_target(&view.view_rule_target(&action)?, false)?;
-                (None, Some(Box::new(crate::write::AlsoRule { target, action })))
-            }
-            other => (other, None),
-        };
-        let mut partial_trigger_set = false;
-        let joined = rule.as_ref().is_some_and(|r| matches!(r.output, catalog::RuleOutput::Joined { .. }));
-        if rule.is_none() || joined {
-            let metadata = binding::catalog::view_metadata(&view)?;
-            let triggers = if joined { Vec::new() } else { view.trigger_descriptors(self.path, &metadata.columns)? };
-            let instead = |t: &catalog::TriggerDescriptor| t.timing() == catalog::TriggerTiming::InsteadOf;
-            if joined || triggers.iter().any(|t| instead(t) && t.fires_on(event)) {
-                let join = if matches!(kind, WriteKind::Update) { self.joined_view(&view, rule.as_ref())? } else { None };
-                if joined && join.is_none() { return Err(sql_error::unsupported()); }
-                let layout = sql_types::RowLayout::new(metadata.columns.iter().map(|c| c.column_type.clone()).collect());
-                let target = TriggerView {
-                    metadata, layout, triggers, join, also, name: view.name().table.into(),
-                    defaults: view.view_defaults()?.into_iter().map(|expr| expr.map(Into::into)).collect(),
-                };
-                let mut route = ViewWrite {
-                    base: ModifyTarget::View(std::sync::Arc::new(target)),
-                    children: Vec::new(),
-                    base_reads: view.column_access(self.actor()?, None, Privileges::default(), true)?,
-                    views: Vec::new(),
-                    actions: Vec::new(),
-                };
-                if !joined && matches!(kind, WriteKind::Update) {
-                    self.bind_update_rule(&view, &mut route, planning)?;
-                }
-                return Ok(route);
-            }
-            partial_trigger_set = command == ViewCommand::Merge && triggers.iter().any(instead);
+        let metadata = binding::catalog::view_metadata(&view)?;
+        let triggers = view.trigger_descriptors(self.path, &metadata.columns)?;
+        let instead = |t: &catalog::TriggerDescriptor| t.timing() == catalog::TriggerTiming::InsteadOf;
+        if triggers.iter().any(|t| instead(t) && t.fires_on(event)) {
+            let join = if matches!(kind, WriteKind::Update) { self.joined_view(&view)? } else { None };
+            let layout = sql_types::RowLayout::new(metadata.columns.iter().map(|c| c.column_type.clone()).collect());
+            let target = TriggerView {
+                metadata, layout, triggers, join, name: view.name().table.into(),
+                defaults: view.view_defaults()?.into_iter().map(|expr| expr.map(Into::into)).collect(),
+            };
+            return Ok(ViewWrite {
+                base: ModifyTarget::View(std::sync::Arc::new(target)),
+                children: Vec::new(),
+                base_reads: view.column_access(self.actor()?, None, Privileges::default(), true)?,
+                views: Vec::new(),
+            });
         }
+        let partial_trigger_set = command == ViewCommand::Merge && triggers.iter().any(instead);
         if command == ViewCommand::Copy {
             let mut report = sql_error::Diagnostic::error(
                 sql_error::SqlState::WRONG_OBJECT_TYPE,
@@ -134,27 +80,11 @@ impl Access<'_> {
             return Err(report.into());
         }
         let mut query = view.view_query()?;
-        if let Some(action) = rule.as_ref().filter(|a| a.instead) {
-            if action.condition.is_some() {
-                return Err(denied("Views with conditional DO INSTEAD rules are not automatically updatable."));
-            }
-            // An explicit rule may target an otherwise read-only projection.
-            // OFFSET 0 does not change which OLD rows can match its key.
-            remove_empty_offset(&mut query);
-        }
         if !query.subqueries.is_empty() && query.limit.is_none() {
             catalog::ViewMapping::bind_filter(view.oid(), &mut query);
         }
         let rowid = view.view_source_has_rowid(&query)?;
         let mapping = catalog::ViewMapping::analyze(query, rowid).map_err(denied)?;
-        if let Some(action) = rule.as_ref().filter(|a| a.instead) {
-            if action.target != mapping.source.id { return Err(sql_error::unsupported()); }
-            for (target, source) in action.key.into_iter().chain(action.new_keys.iter().copied()) {
-                if mapping.columns.get(source as usize - 1).and_then(|c| c.target.ok()) != Some(target) {
-                    return Err(sql_error::unsupported());
-                }
-            }
-        }
         if !matches!(kind, WriteKind::Delete) && mapping.columns.iter().all(|c| c.target.is_err()) {
             return Err(denied(catalog::ViewMapping::NO_COLUMNS));
         }
@@ -200,11 +130,7 @@ impl Access<'_> {
                     }
                 }
                 let route = if relation.is_view() {
-                    if matches!(kind, WriteKind::Insert) && relation.insert_projection()?.is_some()
-                    {
-                        return Err(sql_error::unsupported());
-                    }
-                    self.writable_view(relation, kind, rights, command, depth + 1, planning.as_deref_mut())?
+                    self.writable_view(relation, kind, rights, command, depth + 1)?
                 } else {
                     // ONLY on the named view does not alter its stored FROM.
                     // INSERT and conflict checks always target the parent.
@@ -220,7 +146,6 @@ impl Access<'_> {
                         // even when the view owner authorizes the write.
                         base_reads: relation.column_access(self.actor()?, None, Privileges::default(), true)?,
                         base: ModifyTarget::Table(self.resolver()?.secure_write(relation.open_for_write(self.path)?, relation.policy_actor(self.actor()?, Some(view.oid()))?, privilege(kind))?),
-                        actions: Vec::new(),
                         views: Vec::new(),
                     }
                 };
@@ -228,116 +153,7 @@ impl Access<'_> {
             })?
             .ok_or(catalog::Error::TableNotFound)?;
 
-        let mut layer = WriteView::new(&view, kind, command, mapping, access, rule)?;
-        layer.also = also;
-        route.views.push(layer);
-        if matches!(kind, WriteKind::Update) {
-            self.bind_update_rule(&view, &mut route, planning)?;
-        }
+        route.views.push(WriteView::new(&view, kind, command, mapping, access)?);
         Ok(route)
-    }
-
-    fn bind_update_rule(
-        &self, view: &ResolvedRelation<'_, '_>, route: &mut ViewWrite,
-        planning: Option<&mut Vec<std::time::Duration>>,
-    ) -> error::Result<()> {
-        if let Some(rule) = view.update_projection()? {
-            let start = planning.as_ref().map(|_| std::time::Instant::now());
-            let name = catalog::TableName {
-                schema: &rule.schema,
-                table: &rule.name,
-            };
-            let target = self
-                .locked_relation(name, RowExclusive, false, |r| {
-                    r.authorize(self.actor()?, Some(view.oid()), Privileges::INSERT)?;
-                    Ok(r.open_for_write(self.path)?)
-                })?
-                .filter(|r| r.oid() == rule.target)
-                .ok_or(engine::TransactionError::Outcome(
-                    error::transaction::Failure::StaleSchema,
-                ))?;
-            let visible = target
-                .codec()
-                .columns()
-                .iter()
-                .filter(|c| c.visibility == catalog_types::ColumnVisibility::Visible);
-            if target.has_rules
-                || target.is_system()
-                || matches!(&route.base, ModifyTarget::Table(table) if target.oid() == table.oid())
-                || rule.columns.len() != visible.count()
-                || (rule.images.is_empty() && rule.columns.len() > view.view_columns()?.len())
-            {
-                return Err(sql_error::unsupported());
-            }
-            let mut slots = Vec::new();
-            let mut source = Vec::new();
-            for (index, (_, ty)) in view.view_columns()?.into_iter().enumerate() {
-                if rule.images.is_empty() && index >= rule.columns.len() { break; }
-                let mut id = index as u64 + 1;
-                for layer in route.views.iter().rev() {
-                    id = layer.target(id, false)?;
-                }
-                let columns = match &route.base {
-                    ModifyTarget::Table(table) => table.codec().columns(),
-                    ModifyTarget::View(view) => &view.metadata.columns,
-                };
-                let slot = columns.iter().position(|c| c.id == id).ok_or(catalog::Error::InvalidCatalog)?;
-                source.push((slot, ty));
-            }
-            for (index, dest) in rule.columns.into_iter().enumerate() {
-                let slot = |r: &Relation, id| {
-                    r.codec()
-                        .columns()
-                        .iter()
-                        .position(|c| c.id == id)
-                        .ok_or(catalog::Error::InvalidCatalog)
-                };
-                slots.push((index, slot(&target, dest.target_id)?));
-            }
-            route.actions.push(UpdateAction { target, slots, source, images: rule.images });
-            if let (Some(start), Some(times)) = (start, planning) {
-                times.push(start.elapsed());
-            }
-        }
-        Ok(())
-    }
-}
-
-impl UpdateAction {
-    pub(crate) fn write(&self, writer: &mut super::Writer<'_>, old: &[values::ScalarValue], new: &[values::ScalarValue]) -> error::Result<bool> {
-        use executor::StatementWriter;
-        let mut row = vec![values::ScalarValue::NULL; self.target.codec().columns().len()];
-        self.apply(old, new, &mut row)?;
-        writer.direct().insert(&self.target, &row, false)
-    }
-
-    fn apply(&self, old: &[values::ScalarValue], new: &[values::ScalarValue],
-        output: &mut [values::ScalarValue]) -> error::Result<()> {
-        use catalog::ImageExpression;
-        use values::ScalarValue;
-        let image = |prior| if prior { old } else { new };
-        let types = self.source.iter().map(|(_, ty)| ty.clone()).collect::<Vec<_>>();
-        for &(index, dest) in &self.slots {
-            output[dest] = match self.images.get(index) {
-                None => new[self.source[index].0].clone(),
-                Some(ImageExpression::Row { old }) => {
-                    let fields = self.source.iter().map(|(i, _)| image(*old)[*i].clone()).collect();
-                    physical_expr::record::construct(fields, &types)?
-                }
-                Some(ImageExpression::Compare { op, pairs }) => {
-                    let mut order = std::cmp::Ordering::Equal;
-                    'pairs: for &(a,b) in pairs {
-                        for (i, ty) in &self.source {
-                            let left = image(a)[*i].view(ty).map_err(physical_expr::Error::from)?;
-                            let right = image(b)[*i].view(ty).map_err(physical_expr::Error::from)?;
-                            order = physical_expr::compare_for_ordering(left, right, values::NullOrder::Last)?;
-                            if !order.is_eq() { break 'pairs; }
-                        }
-                    }
-                    ScalarValue::boolean(op.test(order))
-                }
-            };
-        }
-        Ok(())
     }
 }

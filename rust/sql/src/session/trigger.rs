@@ -101,17 +101,6 @@ impl StatementEvents {
         }
     }
 
-    pub(super) fn update_columns(updated: Vec<u64>) -> Self {
-        Self { mask: TriggerEvent::Update as i64, updated }
-    }
-
-    pub(super) fn rule_update(target: Target<'_>, rule: &crate::rows::KeyUpdate) -> Self {
-        Self {
-            mask: TriggerEvent::Update as i64,
-            updated: rule.fields.iter().map(|(slot, _)| target.columns()[*slot].id).collect(),
-        }
-    }
-
     pub fn include(
         &mut self,
         target: Target<'_>,

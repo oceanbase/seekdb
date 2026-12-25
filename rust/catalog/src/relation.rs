@@ -48,7 +48,6 @@ pub struct Index {
 pub struct Relation {
     descriptor: Arc<RelationDescriptor>,
     virtuals: query::VirtualColumns,
-    pub has_rules: bool,
     // None bypasses RLS. An empty policy list is default-deny.
     pub(crate) policies: Option<Arc<[RowPolicy]>>,
     pub(crate) triggers: Option<Arc<[TriggerDescriptor]>>,
@@ -360,7 +359,6 @@ impl Table {
             virtuals,
             schema_name: "".into(),
             ancestors: Default::default(),
-            has_rules: false,
             triggers: None,
             policies: None,
             mapping: None,
@@ -690,7 +688,6 @@ impl Relation {
             virtuals,
             schema_name: "".into(),
             ancestors: Default::default(),
-            has_rules: false,
             triggers: None,
             policies: None,
             mapping: None,

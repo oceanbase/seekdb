@@ -358,7 +358,7 @@ pub fn into_diagnostic(error: error::Error) -> Result<Diagnostic, io::Error> {
                 }.into());
                 return Ok(report);
             }
-            Catalog::MissingTrigger(..) | Catalog::MissingRule(..) => Some(SqlState::UNDEFINED_OBJECT),
+            Catalog::MissingTrigger(..) => Some(SqlState::UNDEFINED_OBJECT),
             Catalog::DropChildTrigger(name, _, parent) => {
                 let mut report = catalog_report(catalog, SqlState::DEPENDENT_OBJECTS_STILL_EXIST);
                 report.hint = Some(format!("You can drop trigger {name} on table {parent} instead."));
@@ -379,8 +379,7 @@ pub fn into_diagnostic(error: error::Error) -> Result<Diagnostic, io::Error> {
                 return Ok(report);
             }
             Catalog::TriggerExists(..) | Catalog::InheritedTrigger(..) | Catalog::ReplaceConstraintTrigger(..)
-            | Catalog::RuleExists(..) => Some(SqlState::DUPLICATE_OBJECT),
-            Catalog::CastExists(..) => Some(SqlState::DUPLICATE_OBJECT),
+            | Catalog::CastExists(..) => Some(SqlState::DUPLICATE_OBJECT),
             Catalog::SystemTrigger(_) | Catalog::CastOwnership(..) => Some(SqlState::INSUFFICIENT_PRIVILEGE),
             Catalog::SystemCast(_) => Some(SqlState::DEPENDENT_OBJECTS_STILL_EXIST),
             Catalog::InvalidCast(_) | Catalog::InvalidTriggerFunction(_) => Some(SqlState::INVALID_OBJECT_DEFINITION),

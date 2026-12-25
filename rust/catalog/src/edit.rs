@@ -106,7 +106,6 @@ mod settings;
 pub use settings::SettingChange;
 mod table;
 mod types;
-mod rule;
 mod view;
 pub use view::ViewChange;
 

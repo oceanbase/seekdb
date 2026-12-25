@@ -14,26 +14,8 @@
 
 //! Structural updatability of a stored SELECT, independent of the caller's ACL.
 use super::*;
-use query::{ColumnRef, Expr, Function, RangeTableEntry, RelationRef};
+use query::{ColumnRef, Expr, Function, RangeTableEntry, RelationRef, ViewColumn};
 use std::collections::BTreeMap;
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub enum ViewCheckOption {
-    Local,
-    Cascaded,
-}
-
-impl ViewCheckOption {
-    pub fn parse(value: &str) -> Option<Self> {
-        if value.eq_ignore_ascii_case("local") {
-            Some(Self::Local)
-        } else if value.eq_ignore_ascii_case("cascaded") {
-            Some(Self::Cascaded)
-        } else {
-            None
-        }
-    }
-}
 
 impl Class {
     pub(crate) fn view_check_value(&self) -> Option<&str> {
@@ -49,13 +31,6 @@ pub struct ViewMapping {
     pub source: RelationRef<'static>,
     pub columns: Vec<ViewColumn>,
     pub filter: Vec<query::Predicate>,
-}
-
-#[derive(Clone)]
-pub struct ViewColumn {
-    pub expression: Expr,
-    /// Catalog ID in the immediate source, or the reason this slot is read-only.
-    pub target: std::result::Result<u64, &'static str>,
 }
 
 fn has_filter_subquery(query: &Query<'_>) -> bool {
@@ -360,16 +335,6 @@ impl WriteCapabilities {
             writes.triggers = instead_triggers(reader, class)?;
             if self.include_triggers {
                 writes.events = writes.triggers;
-            }
-            for rule in reader.children::<Rewrite>(Oid(2693), class.oid)? {
-                if rule.is_instead != 0 && rule.ev_qual == "<>" {
-                    writes.events.0 |= match rule.ev_type.as_str() {
-                        "2" => Events::UPDATE,
-                        "3" => Events::INSERT,
-                        "4" => Events::DELETE,
-                        _ => continue,
-                    };
-                }
             }
             let (query, _) = reader.view_definition(class)?;
             let mut columns = vec![writes.events; query.projection.len()];

@@ -1,0 +1,21 @@
+--disable_query_log
+begin;
+create table trigger_source (a int, b int generated always as (a * 2) stored, c int generated always as (a + 10) virtual);
+create table called (a int);
+--delimiter //
+create function modify() returns trigger as $$
+begin
+ insert into called values(new.a);
+ if new.a=2 then return null; end if;
+ new.a:=new.a+1;
+ return new;
+end; $$ language plpgsql//
+--delimiter ;
+create trigger before_write before insert or update on trigger_source for each row execute function modify();
+insert into trigger_source(a) values(1),(2);
+update trigger_source set a=10;
+update trigger_source set a=50;
+update trigger_source set a=51;
+select * from trigger_source;
+select * from called order by a;
+rollback;
