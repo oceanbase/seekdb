@@ -79,7 +79,19 @@ pub enum StreamMode {
     Collect,
 }
 
+/// An evaluation borrows only the SQL slots it actually reads. Missing slots
+/// are distinct from SQL NULL. The callback cannot outlive this evaluation.
+pub trait LazyEvaluator {
+    fn try_evaluate_with<'a>(
+        &self,
+        fetch: &'a dyn Fn(usize) -> Option<&'a ScalarValue>,
+    ) -> Result<Option<ScalarValue>>;
+}
+
 pub trait Plan {
+    /// Available for local plans that can skip operands. A remote plan
+    /// transports one complete argument list without per-slot round trips.
+    fn lazy_evaluator(&self) -> Option<&dyn LazyEvaluator> { None }
     /// Only a proxy can identify a remote plan. The token belongs to this call.
     fn remote_handle(&self) -> Option<u32> { None }
     fn columns(&self) -> &[Column];

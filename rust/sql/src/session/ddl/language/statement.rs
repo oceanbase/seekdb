@@ -249,7 +249,24 @@ impl<'a, 'call> ScalarExecution<'a, 'call> {
     }
 }
 
+impl sql_spi::LazyEvaluator for ScalarExecution<'_, '_> {
+    fn try_evaluate_with<'a>(
+        &self,
+        fetch: &'a dyn Fn(usize) -> Option<&'a ScalarValue>,
+    ) -> error::Result<Option<ScalarValue>> {
+        if self.epoch != self.generation.get() {
+            return Ok(None);
+        }
+        self.plan.expression.evaluate_lazy(fetch, self.context)
+            .map(Some).map_err(|error| self.calls.execution_error(error.into()))
+    }
+}
+
 impl Plan for ScalarExecution<'_, '_> {
+    fn lazy_evaluator(&self) -> Option<&dyn sql_spi::LazyEvaluator> {
+        self.plan.expression.can_skip_parameters().then_some(self)
+    }
+
     fn columns(&self) -> &[Column] {
         &self.plan.columns
     }
