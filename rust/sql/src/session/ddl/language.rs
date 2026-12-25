@@ -42,6 +42,7 @@ struct Invocation<'a, 'tx> {
     // Only immutable scalar expressions may use the calling statement's
     // services. Regular SPI reads still acquire their own query snapshot.
     expression_access: &'a Access<'a>,
+    expression_epoch: std::cell::Cell<u64>,
     expression_calls: std::cell::OnceCell<Box<functions::Calls<'a>>>,
     ddl: &'a Ddl<'tx>,
     run: spi::Run<'a>,
@@ -52,6 +53,12 @@ struct Invocation<'a, 'tx> {
 }
 
 impl Invocation<'_, '_> {
+    // Reads of local slots need no catalog lock. Operations that can run
+    // arbitrary SQL or change visibility invalidate bindings at their boundary.
+    fn invalidate_expressions(&self) {
+        self.expression_epoch.set(self.expression_epoch.get().wrapping_add(1));
+    }
+
     fn budget(&self) -> wasm_runtime::CallBudget {
         let mut memory = self.session.memory.for_execution(self.run.control).reserve();
         self.session.wasm_budget.call(move |bytes| memory.grow(bytes).is_ok())
@@ -136,6 +143,7 @@ impl Session {
                 session: self,
                 expression_access: access,
                 expression_calls: Default::default(),
+                expression_epoch: Default::default(),
                 ddl: &ddl,
                 run: spi::Run {
                     control: self.read_control(&probe),
@@ -211,6 +219,7 @@ impl Session {
             session: self,
             expression_access: &access,
             expression_calls: Default::default(),
+            expression_epoch: Default::default(),
             ddl,
             run: spi::Run {
                 control: self.read_control(&probe),

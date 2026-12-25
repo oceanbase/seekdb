@@ -533,3 +533,32 @@ fn describe_fetch_reports_columns_without_advancing_sql_or_pl_cursors() {
         query(session, "ROLLBACK").unwrap();
     });
 }
+
+#[test]
+fn repeated_expressions_follow_their_scope_across_nested_loops_and_rollback() {
+    with_session(|session| {
+        query(session, "CREATE FUNCTION scoped_sum() RETURNS int LANGUAGE plpgsql AS $$
+          DECLARE s int := 0; x int := 1;
+          BEGIN
+            FOR i IN 1..4 LOOP
+              s := s + x;
+              DECLARE x int := 10;
+              BEGIN s := s + x; END;
+              s := s + x;
+              FOR j IN 1..3 LOOP s := s + i*j; END LOOP;
+            END LOOP;
+            RETURN s;
+          END $$").unwrap();
+        assert_eq!(query(session, "SELECT scoped_sum()").unwrap()[0][0].as_i64().unwrap(), Some(108));
+        query(session, "CREATE FUNCTION caught_sum() RETURNS int LANGUAGE plpgsql AS $$
+          DECLARE s int := 0;
+          BEGIN
+            FOR i IN 1..4 LOOP
+              BEGIN s := s + 6/(2-i);
+              EXCEPTION WHEN division_by_zero THEN s := s + 100; END;
+            END LOOP;
+            RETURN s;
+          END $$").unwrap();
+        assert_eq!(query(session, "SELECT caught_sum()").unwrap()[0][0].as_i64().unwrap(), Some(97));
+    });
+}

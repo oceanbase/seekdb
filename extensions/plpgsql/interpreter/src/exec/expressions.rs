@@ -12,14 +12,11 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! Bind only executed expression sites, within a single loop and call.
+//! Each invocation binds executed expression sites independently.
 //! SQL decides which plans can be evaluated again with new inputs.
 
 use super::{Datum, Destination, Evaluated, Execution, Expression, Oid, ScalarValue, Scope};
 use sql_spi::Plan;
-use std::collections::BTreeMap;
-
-pub(super) type Bindings<'a> = BTreeMap<(Scope, usize), Bound<'a>>;
 
 pub(super) struct Bound<'a> {
     plan: Box<dyn Plan + 'a>,
@@ -32,7 +29,7 @@ impl Bound<'_> {
         &mut self,
         frame: &[Datum],
         resolver: super::Resolver<'_>,
-    ) -> error::Result<Evaluated> {
+    ) -> error::Result<Option<Evaluated>> {
         let [(_, ty)] = self.plan.columns() else {
             return Err(sql_error::invalid_row());
         };
@@ -40,14 +37,15 @@ impl Bound<'_> {
             for &slot in &self.slots {
                 self.arguments.push(frame[slot].scalar()?);
             }
-            self.plan.evaluate(&self.arguments)
+            self.plan.try_evaluate(&self.arguments)
         })();
         self.arguments.clear();
-        Ok(Evaluated {
+        let Some(value) = result? else { return Ok(None) };
+        Ok(Some(Evaluated {
             ty: ty.oid(),
-            value: Datum::read(resolver, ty.clone(), result?)?,
+            value: Datum::read(resolver, ty.clone(), value)?,
             parameterized: self.plan.parameterized(),
-        })
+        }))
     }
 }
 
@@ -61,34 +59,30 @@ impl Execution<'_> {
             Some(flags) => Destination::Row(flags),
             None => Destination::Expression(expr.assignment.as_deref()),
         };
-        let result = if expr.row.is_none() && self.frame.expressions.is_some() {
-            let key = (scope, expr.offset);
-            if let Some(bound) = self
-                .frame
-                .expressions
-                .as_mut()
-                .and_then(|map| map.get_mut(&key))
-            {
-                return bound.evaluate(&self.frame.slots, self.frame.resolver);
+        let result = if expr.row.is_none() {
+            if let Some(Some(bound)) = self.frame.expressions.get_mut(expr.site) {
+                if let Some(result) = bound.evaluate(&self.frame.slots, self.frame.resolver)? {
+                    return Ok(result);
+                }
+                // Invalidation is reported before SQL executes. An execution
+                // error above is propagated, never retried.
+                self.frame.expressions[expr.site] = None;
             }
             let (plan, slots) =
                 crate::params::prepare_expression(self.host, &self.frame, scope, &expr.sql)?;
             let result = self.read_plan(&expr.sql, destination, &*plan)?;
-            if let Some(map) = &mut self.frame.expressions {
-                if let Some(slots) = slots {
-                    let bound = Bound {
-                        plan,
-                        slots,
-                        arguments: Vec::new(),
-                    };
-                    map.insert(key, bound);
-                } else {
-                    map.clear();
+            if let Some(slots) = slots {
+                if self.frame.expressions.is_empty() {
+                    self.frame.expressions.resize_with(self.frame.program.expression_count, || None);
                 }
+                self.frame.expressions[expr.site] = Some(Box::new(Bound {
+                    plan,
+                    arguments: Vec::with_capacity(slots.len()),
+                    slots,
+                }));
             }
             result
         } else {
-            self.frame.expressions = None;
             self.block_query(
                 &expr.sql,
                 destination,

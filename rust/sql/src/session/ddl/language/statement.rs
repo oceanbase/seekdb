@@ -81,6 +81,19 @@ struct ScalarExecution<'a, 'call, 'tx> {
     host: &'a Invocation<'call, 'tx>,
     plan: Arc<ScalarPlan>,
     initial: Row,
+    epoch: u64,
+}
+
+impl ScalarExecution<'_, '_, '_> {
+    fn evaluate(&self, values: &[ScalarValue]) -> error::Result<ScalarValue> {
+        let host = self.host;
+        let control = host.run.control.execution();
+        let calls = host.expression_calls.get_or_init(|| {
+            Box::new(functions::Calls::new(host.session, host.expression_access)
+                .with_settings(host.run.settings))
+        });
+        calls.evaluate(|context| Ok(self.plan.expression.evaluate(values, context.with_control(&control))?))
+    }
 }
 
 impl Plan for ScalarExecution<'_, '_, '_> {
@@ -100,14 +113,11 @@ impl Plan for ScalarExecution<'_, '_, '_> {
         Some(&self.plan.ids)
     }
 
-    fn evaluate(&self, values: &[ScalarValue]) -> error::Result<ScalarValue> {
-        let host = self.host;
-        let control = host.run.control.execution();
-        let calls = host.expression_calls.get_or_init(|| {
-            Box::new(functions::Calls::new(host.session, host.expression_access)
-                .with_settings(host.run.settings))
-        });
-        calls.evaluate(|context| Ok(self.plan.expression.evaluate(values, context.with_control(&control))?))
+    fn try_evaluate(&self, values: &[ScalarValue]) -> error::Result<Option<ScalarValue>> {
+        if self.epoch != self.host.expression_epoch.get() {
+            return Ok(None);
+        }
+        self.evaluate(values).map(Some)
     }
 
     fn read(&self, demand: Demand) -> error::Result<Output> {
@@ -149,6 +159,9 @@ impl Prepared<'_, '_, '_> {
         &self,
         execute: impl FnOnce(&Access<'_>) -> error::Result<T>,
     ) -> error::Result<T> {
+        if !self.constant {
+            self.host.invalidate_expressions();
+        }
         let mut bindings = self
             .bindings
             .try_borrow_mut()
@@ -176,7 +189,7 @@ impl Plan for Prepared<'_, '_, '_> {
         None
     }
 
-    fn evaluate(&self, _: &[ScalarValue]) -> error::Result<ScalarValue> {
+    fn try_evaluate(&self, _: &[ScalarValue]) -> error::Result<Option<ScalarValue>> {
         Err(sql_error::invalid_row())
     }
 
@@ -248,6 +261,7 @@ impl Plan for Prepared<'_, '_, '_> {
             locator,
             ..
         } = *self;
+        host.invalidate_expressions();
         let mut access = env.access_at(snapshot);
         access.bindings = bindings;
         host.session.portals.open_query(
@@ -329,6 +343,7 @@ impl Invocation<'_, '_> {
         if let crate::Statement::Select { query, explain: None } = command {
             self.check_locking_read(query.node)?;
             if query.node.requires_cte_materialization() {
+                self.invalidate_expressions();
                 if query.node.materialized_with_clause().definitions().any(|d| d.query.as_query().is_none()) {
                     self.writable(&command)?;
                 }
@@ -538,6 +553,7 @@ impl Statements for Invocation<'_, '_> {
             // A FOR loop can consume RETURNING rows, but OPEN still needs
             // a read plan. Finish the write before the first pull.
             crate::Statement::Write(write) if dynamic_for && write.node.has_returning() => {
+                self.invalidate_expressions();
                 self.writable(&command_kind)?;
                 let mut checks = self.pending.borrow_mut();
                 let pending = checks.as_deref_mut().ok_or_else(sql_error::unsupported)?;
@@ -569,7 +585,9 @@ impl Statements for Invocation<'_, '_> {
                     ids.extend(0..args.types.len());
                 }
                 let plan = Arc::new(ScalarPlan { expression, ids, columns });
-                return Ok(Box::new(ScalarExecution { host: self, plan, initial: args.values }));
+                return Ok(Box::new(ScalarExecution {
+                    host: self, plan, initial: args.values, epoch: self.expression_epoch.get(),
+                }));
             }
         }
         Ok(Box::new(Prepared {
@@ -593,6 +611,7 @@ impl Statements for Invocation<'_, '_> {
         demand: Demand,
         names: bool,
     ) -> error::Result<Executed> {
+        self.invalidate_expressions();
         let env = self.environment();
         let access = self.query_access(&env)?;
         let dynamic = matches!(bind, Bind::Positional(_));

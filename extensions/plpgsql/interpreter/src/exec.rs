@@ -29,7 +29,7 @@ use values::ScalarValue;
 
 pub(super) struct Frame<'p> {
     pub program: &'p Program,
-    expressions: Option<expressions::Bindings<'p>>,
+    expressions: Vec<Option<Box<expressions::Bound<'p>>>>,
     resolver: Resolver<'p>,
     pub slots: Vec<Datum>,
     pub(super) set: Option<SetResult<'p>>,
@@ -57,7 +57,7 @@ impl<'p> Frame<'p> {
         Ok(Self {
             program,
             resolver,
-            expressions: None,
+            expressions: Vec::new(),
             slots,
             set: None,
             processed: 0,
@@ -367,12 +367,6 @@ impl Execution<'_> {
         for stmt in body {
             control.check()?;
             self.host.location(stmt.line, stmt.action.label());
-            // Other statements can run SQL, change settings, or roll back a
-            // subtransaction. Never carry a binding across those boundaries.
-            if !matches!(stmt.action, Action::Assign { path: None, .. } | Action::If { .. }
-                | Action::Jump { .. } | Action::Null) {
-                self.frame.expressions = None;
-            }
             let result = match &stmt.action {
                 Action::Block(block) => self.block(block)?,
                 Action::Cursor(cursor) => match cursor.as_ref() {
@@ -393,12 +387,7 @@ impl Execution<'_> {
                     }
                     self.statements(selected)?
                 }
-                Action::Loop(spec) => {
-                    self.frame.expressions = Some(Default::default());
-                    let result = self.run_loop(spec, stmt);
-                    self.frame.expressions = None;
-                    result?
-                }
+                Action::Loop(spec) => self.run_loop(spec, stmt)?,
                 Action::Jump { jump, condition } => {
                     if let Some(condition) = condition {
                         if !self.condition(condition, stmt)? {

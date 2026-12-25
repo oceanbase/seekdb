@@ -35,6 +35,7 @@ impl Cursors for Invocation<'_, '_> {
         motion: parser::CursorMotion,
         receive: Option<&mut dyn FnMut(&[Column], Option<Row>, u64) -> error::Result<()>>,
     ) -> error::Result<u64> {
+        self.invalidate_expressions();
         self.session.portals.with_rows(name, id, |rows| {
             let n = rows.resume(
                 self.session,

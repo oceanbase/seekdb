@@ -94,7 +94,7 @@ impl Plan for Prepared {
     fn expression_parameters(&self) -> Option<&[usize]> {
         self.parameters.as_deref()
     }
-    fn evaluate(&self, values: &[ScalarValue]) -> Result<ScalarValue> {
+    fn try_evaluate(&self, values: &[ScalarValue]) -> Result<Option<ScalarValue>> {
         rpc(Request::Evaluate(self.id, values.into()))
     }
     fn read(&self, demand: Demand) -> Result<Output> {

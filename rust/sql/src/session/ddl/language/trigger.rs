@@ -72,6 +72,7 @@ impl Session {
                 session: self,
                 expression_access: &access,
                 expression_calls: Default::default(),
+                expression_epoch: Default::default(),
                 ddl: &ddl,
                 run: spi::Run {
                     // Every row trigger shares the outer command's deadline.

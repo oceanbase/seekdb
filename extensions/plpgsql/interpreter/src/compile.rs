@@ -116,6 +116,7 @@ pub(crate) struct ReturnSpec<'a> {
 }
 
 pub(crate) struct Program {
+    pub(super) expression_count: usize,
     pub(super) namespace: Namespace,
     pub(super) found: usize,
     pub(super) inputs: usize,
@@ -148,7 +149,7 @@ pub(super) struct Local {
 }
 
 pub(super) struct Expression {
-    pub offset: usize,
+    pub site: usize,
     pub assignment: Option<Box<str>>,
     pub row: Option<Vec<bool>>,
     pub sql: Vec<u8>,
@@ -240,6 +241,7 @@ pub(super) enum Action {
 }
 
 struct Compiler<'a, 'b> {
+    expression_count: std::cell::Cell<usize>,
     resolver: &'b dyn sql_spi::TypeCatalog,
     source: &'a [u8],
     name: &'a str,
@@ -337,6 +339,7 @@ impl Program {
         namespace.types.push(Oid::BOOL);
         namespace.bind(&mut scope, &label, "found".into(), found);
         let mut compiler = Compiler {
+            expression_count: Default::default(),
             resolver,
             source,
             name,
@@ -370,6 +373,7 @@ impl Program {
             }
         }
         Ok(Self {
+            expression_count: compiler.expression_count.get(),
             namespace: compiler.namespace,
             print_strict_params,
             variable_conflict,
@@ -505,8 +509,10 @@ impl Compiler<'_, '_> {
             sql.extend_from_slice(self.source[expr.span.start..expr.span.end].trim_ascii_end());
             None
         };
+        let site = self.expression_count.get();
+        self.expression_count.set(site + 1);
         Expression {
-            offset: expr.span.start,
+            site,
             assignment: None,
             sql,
             row,

@@ -89,8 +89,9 @@ pub trait Plan {
     /// Positional IDs start at zero. A plan never retains the caller's frame.
     fn expression_parameters(&self) -> Option<&[usize]>;
     /// Evaluate this scalar with fresh values matching the original slot types.
-    /// Only valid when expression_parameters returned Some.
-    fn evaluate(&self, values: &[ScalarValue]) -> Result<ScalarValue>;
+    /// Only valid when expression_parameters returned Some. None means
+    /// binding expired before execution. A SQL NULL is Some(ScalarValue::NULL).
+    fn try_evaluate(&self, values: &[ScalarValue]) -> Result<Option<ScalarValue>>;
     fn read(&self, demand: Demand) -> Result<Output>;
     /// Return false to stop pulling. A loop can execute nested SQL per row.
     fn stream(&self, mode: StreamMode, receive: &mut dyn FnMut(Row) -> Result<bool>) -> Result<()>;

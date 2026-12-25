@@ -124,7 +124,7 @@ impl<'a> Driver<'a, '_> {
             }
             Evaluate(id, values) => {
                 let plan = self.plans.get(&id).ok_or_else(sql_error::invalid_row)?;
-                done(plan.evaluate(&values)?)
+                done(plan.try_evaluate(&values)?)
             }
             Execute(sql, b, d, n) => {
                 let host = host()?;

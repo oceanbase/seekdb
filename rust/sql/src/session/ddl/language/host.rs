@@ -100,6 +100,7 @@ impl Host for Invocation<'_, '_> {
         let env = self.environment();
         let access = env.access()?;
         for check in access.resolver()?.domain_input_checks(domain)? {
+            self.invalidate_expressions();
             check.verify("", std::slice::from_ref(value), None)?;
         }
         Ok(())
@@ -118,6 +119,7 @@ impl Host for Invocation<'_, '_> {
         if !binding::can_assign(&catalog, source, target)? {
             return Ok(None);
         }
+        self.invalidate_expressions();
         let result =
             spi::assignment(self.session, &access, source, target, value).map_err(|error| {
                 let function = resolver
@@ -144,7 +146,9 @@ impl Host for Invocation<'_, '_> {
             checks.savepoint(b"", &self.session.activity.constraints);
         }
         // Never hold a checks borrow across re-entry into the language.
+        self.invalidate_expressions();
         let result = engine.with_savepoint(tx, body);
+        self.invalidate_expressions();
         if let Some(checks) = self.pending.borrow_mut().as_deref_mut() {
             if result.is_err() {
                 checks.rollback_to(b"", &self.session.activity.constraints);
