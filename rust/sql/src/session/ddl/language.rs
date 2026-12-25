@@ -44,7 +44,7 @@ pub(super) fn stack_bounds() -> parser::StackBounds {
 struct Routine {
     types: types::TypeNames,
     name: String,
-    signature: String,
+    signature: Arc<str>,
     block: catalog::BlockFunction,
     handler: crate::languages::Handler,
 }
@@ -132,12 +132,12 @@ impl Drop for StackEntry<'_> {
 }
 
 impl Session {
-    fn enter_language(&self, language: &crate::languages::Handler, signature: &str) -> StackEntry<'_> {
+    fn enter_language(&self, language: &crate::languages::Handler, signature: Arc<str>) -> StackEntry<'_> {
         self.routine_stack
             .borrow_mut()
             .push(crate::session::RoutineLocation {
                 language: language.component.clone(),
-                signature: signature.to_owned(),
+                signature,
                 line: 0,
                 label: "statement block".into(),
             });
@@ -171,7 +171,7 @@ impl Session {
                 if block.definition.language != language {
                     return Err(catalog::Error::InvalidCatalog.into());
                 }
-                let signature = resolver.object_name(Oid::REGPROCEDURE, oid)?;
+                let signature = resolver.object_name(Oid::REGPROCEDURE, oid)?.into();
                 if polymorphic != Default::default() {
                     Arc::make_mut(&mut block.definition)
                         .specialize(polymorphic, |oid| resolver.function_type(oid))?;
@@ -249,7 +249,7 @@ impl Session {
                 transitions: Vec::new(),
                 caller_snapshot: (def.volatility != Volatility::Volatile).then_some(&access.snapshot),
             };
-            let _entry = self.enter_language(handler, signature);
+            let _entry = self.enter_language(handler, signature.clone());
             let reuse = self.wasm_instance.as_ref().and_then(|slot| {
                 if scoped || set.is_some() || def.returns_set || self.routine_stack.borrow().len() != 1 {
                     slot.clear();
@@ -330,7 +330,7 @@ impl Session {
             transitions: Vec::new(),
             caller_snapshot: None,
         };
-        let _entry = self.enter_language(&handler, "inline_code_block");
+        let _entry = self.enter_language(&handler, "inline_code_block".into());
         if let Some(slot) = &self.wasm_instance { slot.clear(); }
         handler.inline(host.budget(), &host, source)
     }

@@ -279,7 +279,7 @@ impl Notice {
 
 struct RoutineLocation {
     language: std::sync::Arc<wasm_runtime::language::LanguageComponent>,
-    signature: String,
+    signature: std::sync::Arc<str>,
     line: usize,
     label: String,
 }
