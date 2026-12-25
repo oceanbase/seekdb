@@ -116,10 +116,34 @@ lto = "off"
 # Abort instead of unwinding: a Rust panic must never unwind into C++.
 panic = "abort"
 
+# These crates generate large amounts of specialized code for SQL syntax,
+# catalog records and plan shapes. Keep the execution and storage paths at O3.
+[profile.release.package.catalog]
+opt-level = "z"
+
+[profile.release.package.ddl]
+opt-level = "z"
+
+[profile.release.package.plpgsql]
+opt-level = "s"
+
+[profile.release.package.sql]
+opt-level = "s"
+
+[profile.release.package.parser]
+opt-level = "s"
+
+[profile.release.package.binding]
+opt-level = "s"
+
+[profile.release.package.optimizer]
+opt-level = "s"
+
+[profile.release.package.query]
+opt-level = "s"
+
 # Official packages ship a stripped binary and separate debug symbols.
 [profile.dist]
 inherits = "release"
 incremental = false
-codegen-units = 1
-lto = "fat"
 debug = true
