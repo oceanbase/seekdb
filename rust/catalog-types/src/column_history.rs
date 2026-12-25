@@ -41,7 +41,7 @@ impl ColumnKind {
     pub fn from_type(ty: &sql_types::SqlType) -> Option<(Self, u32)> {
         use sql_types::{postgres::Oid, IntegerWidth, LobSize};
         let ty = ty.base_type();
-        if ty.range_subtype().is_some() {
+        if ty.range_subtype().is_some() && (ty.builtin().is_none() || ty.oid() == Oid::INT4_RANGE) {
             return Some((Self::Range, 64));
         }
         if ty.is_composite() || ty.record_element().is_some() {
@@ -77,6 +77,7 @@ impl ColumnKind {
             Oid::CHAR => 1,
             Oid::NAME => 63,
             Oid::INT4_RANGE | Oid::POINT | Oid::INET | Oid::CIDR => 64,
+            oid if oid.range_family().is_some() || oid.array_element().is_some_and(|t|t.range_family().is_some()) => u16::MAX.into(),
             Oid::NUMERIC => 68,
             Oid::LINE | Oid::LSEG | Oid::BOX | Oid::CIRCLE | Oid::INTERVAL => 160,
             Oid::REFCURSOR | Oid::POINT_ARRAY | Oid::BIT | Oid::VARBIT | Oid::INET_ARRAY | Oid::CIDR_ARRAY | Oid::PG_SNAPSHOT | Oid::TXID_SNAPSHOT | Oid::TIME | Oid::TIME_WITH_TIME_ZONE | Oid::XML | Oid::PATH | Oid::POLYGON | Oid::FLOAT4_ARRAY | Oid::FLOAT8_ARRAY => u16::MAX.into(),

@@ -23,9 +23,15 @@ use std::sync::{Arc, Weak};
 
 pub(super) struct Origin {
     pub(super) function: Weak<PhysicalExpr>,
-    oid: Option<sql_types::Oid>,
+    kind: Kind,
     alias: String,
     pub columns: Slots,
+}
+
+enum Kind {
+    Other,
+    Routine(sql_types::Oid),
+    Table(Box<query::Expr>),
 }
 
 impl Origin {
@@ -35,19 +41,16 @@ impl Origin {
         alias: &[u8],
         columns: &[Vec<u8>],
     ) -> Option<Self> {
-        let oid = match argument {
-            query::Expr::Call {
-                function: query::Function::Procedure(p),
-                ..
-            } => Some(p.oid),
-            query::Expr::Call {
-                function: query::Function::Sql { oid, .. },
-                ..
-            } => Some(*oid),
-            _ => None,
+        let kind = match argument {
+            query::Expr::Call { function: query::Function::Procedure(p), .. } => Kind::Routine(p.oid),
+            query::Expr::Call { function: query::Function::Sql { oid, .. }, .. } => Kind::Routine(*oid),
+            query::Expr::Call { function: query::Function::SqlJson(sql_types::postgres::sql_json::SqlJson::Table(_)), .. } => {
+                Kind::Table(Box::new(argument.clone()))
+            }
+            _ => Kind::Other,
         };
         Some(Self {
-            oid,
+            kind,
             function: Arc::downgrade(function),
             alias: std::str::from_utf8(alias).ok()?.to_owned(),
             columns: columns
@@ -94,13 +97,15 @@ impl<'a> Description<'a> {
         };
         let function = &member.expression;
         let origin = origins.function_origin(function)?;
-        let (schema, name) = match origin.oid {
-            Some(oid) => access
+        let table = matches!(origin.kind, Kind::Table(_));
+        let (schema, name) = match &origin.kind {
+            Kind::Routine(oid) => access
                 .resolver()
                 .ok()?
-                .function_name(oid, self.verbose)
+                .function_name(*oid, self.verbose)
                 .ok()?,
-            None => (None, origin.alias.clone()),
+            Kind::Other => (None, origin.alias.clone()),
+            Kind::Table(_) => (None, "json_table".to_owned()),
         };
         let mut alias = origin.alias.clone();
         let mut i = 0;
@@ -112,7 +117,7 @@ impl<'a> Description<'a> {
             i += 1;
             alias = format!("{}_{i}", origin.alias);
         }
-        let columns = if self.verbose
+        let columns = if (self.verbose && (!table || alias == name))
             || origins.ranges > 1
             || origins.functions.len() + origins.relations.len() > 1
         {
@@ -143,6 +148,49 @@ impl<'a> Description<'a> {
                 Some(format!("{}({})", quote(name.clone()), args.join(", ")))
             };
             Some(match function.kind() {
+                PhysicalExprKind::SessionCall {
+                    function:
+                        sql_types::postgres::routines::SessionFunction::SqlJson(
+                            sql_types::postgres::sql_json::SqlJson::Table(op),
+                            _,
+                        ),
+                    arguments,
+                    ..
+                } => {
+                    let Kind::Table(expr) = &origin.kind else {
+                        return None;
+                    };
+                    let passing = arguments
+                        .get(3..op.inputs())?
+                        .chunks_exact(2)
+                        .map(|pair| {
+                            let mut value = &pair[1];
+                            if let PhysicalExprKind::SessionCall {
+                                function: sql_types::postgres::routines::SessionFunction::ToJson(_),
+                                arguments,
+                                ..
+                            } = value.kind()
+                            {
+                                value = arguments.first()?;
+                            }
+                            // Plan display folds immutable constant operators. Do not
+                            // evaluate session-dependent or volatile PASSING values.
+                            if matches!(value.kind(), PhysicalExprKind::Call {volatility:sql_types::postgres::routines::Volatility::Immutable,arguments,..}
+                                if arguments.iter().all(|a|matches!(a.kind(),PhysicalExprKind::Constant(_)))) {
+                                if let Ok(v)=value.evaluate(&[]) {
+                                    let label=expressions::constant(access,&v,value.result_type())?;
+                                    return Some(label.text()?.to_owned());
+                                }
+                            }
+                            let text = expressions::term(access, value, slots, outer, 0)?;
+                            Some(match text.strip_suffix("::json") {
+                                Some(raw) => format!("{raw}::jsonb"),
+                                None => text,
+                            })
+                        })
+                        .collect::<Option<Vec<_>>>()?;
+                    access.resolver().ok()?.json_table_plan(expr, &passing).ok()
+                }
                 PhysicalExprKind::Call { arguments, .. } => call(arguments),
                 PhysicalExprKind::SessionCall { arguments, .. }
                 | PhysicalExprKind::SqlCall { arguments, .. } => call(arguments),
@@ -155,6 +203,7 @@ impl<'a> Description<'a> {
         };
         let input = self.push(
             Operator::Function {
+                table,
                 name,
                 schema,
                 alias,

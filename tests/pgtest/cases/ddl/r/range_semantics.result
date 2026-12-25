@@ -1,0 +1,33 @@
+span
+[3,7)
+[10,)
+id	span
+1	[3,7)
+2	[7,9)
+4	empty
+contained
+3
+combined	shared
+{[3,9),[10,)}	empty
+no_input
+t
+null_input
+t
+empty_input
+{}
+none
+{}
+merged
+{[1.1,3.1)}
+wide
+[2147483648,2147483650)
+leap_day
+2024-03-01
+at_end
+f
+has_eight
+t
+combined	shared
+{["(1,2)","(3,4)")}	["(1,10)","(2,1)")
+combined	shared
+{["(1,2)","(3,4)"),["(5,6)","(7,8)")}	empty

@@ -1,0 +1,28 @@
+skip_test
+f
+getdatabaseencoding
+UTF8
+jsonpath
+"ꯍ"
+correct_in_utf8
+"😄🐶"
+correct_in_utf8
+"the Copyright © sign"
+correct_everywhere
+"dollar $ character"
+not_an_escape
+"dollar \\u0024 character"
+not_an_escape
+"null \\u0000 escape"
+jsonpath
+$."ꯍ"
+correct_in_utf8
+$."😄🐶"
+correct_in_utf8
+$."the Copyright © sign"
+correct_everywhere
+$."dollar $ character"
+not_an_escape
+$."dollar \\u0024 character"
+not_an_escape
+$."null \\u0000 escape"

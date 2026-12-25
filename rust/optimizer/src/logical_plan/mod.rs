@@ -84,6 +84,12 @@ fn optimize_block(mut query: Query<'_>, lateral: bool) -> Result<LogicalPlan<'_>
         for item in &mut query.projection {
             projected_membership(&mut item.expression);
         }
+        // Generator arguments consume the value of IN/ANY, including false and NULL.
+        for relation in &mut query.relations {
+            if let RangeTableEntry::Generator { argument, .. } = relation {
+                projected_membership(argument);
+            }
+        }
     }
     let mut row_tests = RowTests::new(query.subqueries.len());
     if !query.subqueries.is_empty() {

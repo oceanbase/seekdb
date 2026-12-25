@@ -296,6 +296,31 @@ fn record_text<'a>(
     Ok(format_record(text, types, style, zone)?.into())
 }
 
+fn format_range(raw:&str,oid:Oid,style:sql_types::postgres::DateStyle,zone:&dyn values::TimestampTimeZone)->error::Result<String>{
+    use sql_types::postgres::{range::{parse_range,parse_multirange,Range},DateValue,DateOrder};
+    use std::ops::Bound;
+    let family=oid.range_family().ok_or_else(sql_error::invalid_row)?;
+    let format=|mut span:Range<String>| -> error::Result<String>{
+        if let Range::Span{lower,upper}=&mut span{
+            for bound in [lower,upper]{
+                let (Bound::Included(v)|Bound::Excluded(v))=bound else{continue};
+                *v=match family.subtype {
+                    Oid::DATE=>DateValue::parse(v,DateOrder::Ymd).map_err(|_|sql_error::invalid_row())?.text(style),
+                    Oid::TIMESTAMP|Oid::TIMESTAMPTZ=>timestamp_text(std::mem::take(v),family.subtype==Oid::TIMESTAMPTZ,style,zone)?,
+                    _=>return Err(sql_error::invalid_row())
+                };
+            }
+        }
+        Ok(span.to_string())
+    };
+    if oid.is_multirange(){
+        let spans=parse_multirange(raw).map_err(|_|sql_error::invalid_row())?.into_iter().map(format).collect::<error::Result<Vec<_>>>()?;
+        Ok(format!("{{{}}}",spans.join(",")))
+    }else{
+        format(parse_range(raw).map_err(|_|sql_error::invalid_row())?)
+    }
+}
+
 fn format_record(
     text: &str, types: &[Oid], style: sql_types::postgres::DateStyle,
     zone: &dyn values::TimestampTimeZone,
@@ -470,6 +495,11 @@ fn encode_value(
                         text
                     };
                     encoder.encode_field(&ArrayField { ty: oid, text, enum_element: ty.enum_element().map(SqlType::oid) })
+                }
+                TextOutput::Plain if oid.range_family().is_some_and(|f|matches!(f.subtype,Oid::DATE|Oid::TIMESTAMP|Oid::TIMESTAMPTZ))=>{
+                    let style = sql_types::postgres::DateStyle::parse(&encoding.options.date_style);
+                    let formatted=format_range(text,oid,style,zone)?;
+                    encoder.encode_field(&formatted.as_str())
                 }
                 TextOutput::Plain => encoder.encode_field(&text),
             }

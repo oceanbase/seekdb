@@ -1,0 +1,63 @@
+--disable_query_log
+SELECT '{"k":{"a":4},"v":{"a":2}}'::jsonb @? '$.* ? (@.a > 3)' AS member_hit,
+       '{"k":{"a":4},"v":{"a":2}}'::jsonb @? '$.**{1 to 2}.a ? (@ > 5)' AS deep_miss,
+       '{"k":[{"a":4}]}'::jsonb @? '$.**.a ? (@ == 4)' AS nested_hit;
+SELECT jsonb_path_query_array('[{"v":1},7,{"v":3}]', '$[*].v') AS mixed,
+       jsonb_path_query_array('[{"v":1},7,{"v":3}]', 'strict $[*].v', '{}', true) AS prefix,
+       '["x",2]'::jsonb @? '-$[*]' AS lax_exists,
+       '[2,"x"]'::jsonb @? 'strict -$[*]' AS strict_exists;
+SELECT jsonb_path_query_array('[1,2,3]', '$[*] ? (@ >= 2)') AS selected,
+       jsonb_path_query_array('[1,2,3]', '$[0 to 1]') AS slice,
+       jsonb_path_query_array('[1,2,3]', '$[1.9]') AS subscript;
+SELECT jsonb_path_query_array('["0x10","1_000"]', '$[*].integer()') AS parsed_int,
+       jsonb_path_query_array('"10-03-2017"', '$.datetime("dd-mm-yyyy")') AS parsed_date,
+       jsonb_path_query_array('" a,b, c "', '$.btrim().split_part(",",-1)') AS split;
+SELECT jsonb_path_query_array('"abc"', '$.replace("","x")') AS unchanged,
+       jsonb_path_query_array('"abc"', '$.split_part("",-1)') AS whole,
+       jsonb_path_query_array('1.00', '$.boolean()', '{}', true) AS silent_cast;
+SELECT jsonb_path_query_array('[9007199254740992,9007199254740993]', '$[*] ? (@ > 9007199254740992)') AS adjacent,
+       jsonb_path_query_array('[0.1,0.2,0.3]', '$[*] ? (@ == 0.1 + 0.2)') AS decimal_sum;
+SELECT jsonb_path_query_array('[1,2]', '$[*] ? (@ == $target)', '{"target":2}') AS binding,
+       jsonb_path_query_array('[true,null,false]', '$[*] ? ((@ == "a") is unknown)') AS unknown_values;
+SELECT jsonb_path_query_array('[" a "," bb "," cc "]', '$[*].btrim().replace("b","B")') AS mapped,
+       jsonb_path_query_array('[1.20,true,"abc"]', '$[*].string()') AS rendered,
+       jsonb_path_query_array('["2",3,"bad",4]', '$[*].double()', '{}', true) AS prefix;
+SELECT jsonb_path_query_array('"a\u0001b"', '$.replace("\u0001","X")') AS escaped,
+       jsonb_path_query_array('"\u001fa\u001f"', '$.btrim("\u001f")') AS trimmed,
+       jsonb_path_query_array('"a\u001fb"', '$.split_part("\u001f",-1)') AS last_field;
+SELECT jsonb_path_query_array('["a","b"]', '$[*].replace("a","\u001f")', '{}', true) AS control_char,
+       jsonb_path_query_array('"abc"', '$.replace("b","\\u001f")') AS literal_text,
+       jsonb_path_query_array('"abc"', '$.split_part(",",9223372036854775808)', '{}', true) AS suppressed;
+SELECT jsonb_path_query_array('[9007199254740992,9007199254740993]', '$[*] ? (@.double() == 9007199254740992)') AS exact_id,
+       jsonb_path_query_array('[1.00,1.00000000000000001,"1.2345678901234567"]', '$[*].double()') AS converted,
+       jsonb_path_query_array('[2,"1e-401",3]', '$[*].double()', '{}', true) AS before_underflow;
+SELECT jsonb_path_query_array('["12:13:14Z","12:13:14+08:02","12:13:14+08:02:03"]', '$[*].time_tz()', '{}', true) AS time_prefix,
+       jsonb_path_query_array('"2017-10-08 12:13:14+08:02:03"', '$.datetime()', '{}', true) AS invalid_offset;
+SELECT jsonb_path_query_array('[" a,b "," c,d "]', '$[*].btrim().split_part(",",2)') AS second_field,
+       jsonb_path_query_array('["a","b","ab"]', '$[*].replace("a","b").replace("b","c")') AS repeated_method;
+--error 2203A
+SELECT jsonb_path_query_array('1', 'strict $.a');
+--error 2203C
+SELECT jsonb_path_query_array('1', 'strict $.*');
+--error 22039
+SELECT jsonb_path_query_array('1', 'strict $.size()');
+--error 2203B
+SELECT jsonb_path_query_array('"x"', '-$');
+--error 22036
+SELECT jsonb_path_query_array('"bad"', '$.double()');
+--error 22031
+SELECT jsonb_path_query_array('"bad"', '$.datetime()');
+--error 22023
+SELECT jsonb_path_query_array('"abc"', '$.split_part(",",0)');
+--error 22034
+SELECT JSON_VALUE('[1,2]', '$[*]' ERROR ON ERROR);
+--error 2203F
+SELECT JSON_VALUE('[1,2]', '$' ERROR ON ERROR);
+--error 22023
+SELECT jsonb_path_query_array('"abc"', '$.split_part(",",9223372036854775808)');
+--error 22036
+SELECT jsonb_path_query_array('"1e-401"', '$.double()');
+--error 22031
+SELECT jsonb_path_query_array('"12:13:14+08:02:03"', '$.time_tz()');
+--error 22031
+SELECT jsonb_path_query_array('"24:00:00"', '$.time()');

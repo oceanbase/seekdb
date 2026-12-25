@@ -24,6 +24,52 @@ use std::{
     sync::{Arc, Weak},
 };
 
+// The executor materializes aggregate arguments and FILTER guards in private
+// slots. PostgreSQL shows grouping expressions and referenced Vars in the
+// scan target, while the consuming Aggref displays the actual arguments.
+type ScanTargets = (Vec<String>, Vec<(usize, Label)>);
+
+pub(super) fn scan_targets(
+    access: &Access<'_>,
+    projection: &physical_plan::Projection,
+    qualified: &Slots,
+    columns: &Slots,
+    groups: &[physical_plan::SortKey],
+    outer: Option<&Slots>,
+) -> Option<ScanTargets> {
+    use physical_plan::{Projection, ProjectionItem};
+    let Projection::Expressions { items, .. } = projection else { return None };
+    let mut output = Vec::new();
+    let mut labels = Vec::new();
+    let mut vars = Vec::new();
+    let mut add = |slot| if !vars.contains(&slot) { vars.push(slot); };
+    for (i, item) in items.iter().enumerate() {
+        let grouped = groups.iter().any(|k| k.slot.0 == i);
+        match item {
+            ProjectionItem::Compute { expr, .. } if grouped => {
+                let value = expressions::term(access, expr, columns, outer, 0)?;
+                let key = expressions::term(access, expr, qualified, outer, 0)?;
+                output.push(value.clone());
+                labels.push((i, Label::Target { output: format!("({value})"), key, expression: Some(value) }));
+            }
+            ProjectionItem::Compute { expr, .. } => expr.visit_inputs(&mut add),
+            ProjectionItem::Forward(slot) => {
+                add(*slot);
+                labels.push((i, Label::Target {
+                    output: columns.get(slot.0)?.as_ref()?.text()?.to_owned(),
+                    key: qualified.get(slot.0)?.as_ref()?.text()?.to_owned(),
+                    expression: None,
+                }));
+            }
+            ProjectionItem::Constant(_) => (),
+        }
+    }
+    for slot in vars {
+        output.push(columns.get(slot.0)?.as_ref()?.text()?.to_owned());
+    }
+    Some((output, labels))
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Phase {
     Simple,
@@ -105,6 +151,13 @@ impl Origins {
         ))
     }
 
+    pub fn json_transition(&self, layout: &Arc<RowLayout>) -> bool {
+        self.0.borrow().iter().any(|t| {
+            t.layout.as_ptr() == Arc::as_ptr(layout)
+                && sql_types::postgres::builtins::procedure::json_aggregate(t.procedure).is_some()
+        })
+    }
+
     pub fn prepare(
         &self,
         access: &Access<'_>,
@@ -168,12 +221,13 @@ impl Origins {
                 }
                 let call = self.call(access, layout, slots, expr, InputSlot(i), outer)?;
                 Some(Some(if phase == Some(Phase::Partial) {
+                    let call = call.text()?.to_owned();
                     Label::Partial {
                         output: format!("PARTIAL {call}"),
                         call,
                     }
                 } else {
-                    Label::Plain(call)
+                    call
                 }))
             })
             .collect()
@@ -187,7 +241,7 @@ impl Origins {
         expression: &AggregateExpr,
         output: InputSlot,
         outer: Option<&Slots>,
-    ) -> Option<String> {
+    ) -> Option<Label> {
         use AggregateExpr::*;
         let targets = self.0.borrow();
         let target = targets
@@ -320,6 +374,16 @@ impl Origins {
             }
             label.text()
         };
+        let json_fields = if let JsonAgg { key, slot, .. } = expr {
+            let mut fields = Vec::with_capacity(2);
+            if let Some(key) = key {
+                let key = argument(*key)?;
+                fields.push(key.strip_suffix("::text").or_else(|| key.strip_suffix("::character varying"))
+                    .filter(|s| s.starts_with(char::from(39))).unwrap_or(key).to_owned());
+            }
+            fields.push(argument(*slot)?.to_owned());
+            Some(fields)
+        } else { None };
         let mut arguments = if let OrderedSet(call) = expr {
             let direct = call
                 .group_slots
@@ -342,6 +406,7 @@ impl Origins {
         if distinct {
             arguments.insert_str(0, "DISTINCT ");
         }
+        let order_start = arguments.len();
         if !order.is_empty() {
             if matches!(expr, OrderedSet(_)) {
                 arguments.push_str(") WITHIN GROUP (");
@@ -355,6 +420,7 @@ impl Origins {
                     let slot = slots.get(key.slot.0)?.as_ref()?;
                     let term = match slot {
                         Label::Guarded { argument, .. } if filter.is_some() => argument.clone(),
+                        Label::Target { output, .. } => output.clone(),
                         _ => slot.key(&layout.column(key.slot.0)?.sql_type)?,
                     };
                     sort_key(key, term)
@@ -362,10 +428,13 @@ impl Origins {
                 .collect::<Option<Vec<_>>>()?;
             arguments.push_str(&keys.join(", "));
         }
-        let mut result = format!("{name}({arguments})");
-        if let Some(s) = filter {
-            result.push_str(&format!(" FILTER (WHERE {})", value(s)?));
-        }
-        Some(result)
+        let suffix = if let Some(s) = filter { format!(" FILTER (WHERE {})", value(s)?) } else { String::new() };
+        let call = format!("{name}({arguments}){suffix}");
+        Some(match json_fields {
+            Some(fields) => Label::JsonAggregate(Box::new(expressions::JsonAggregate {
+                call, fields, order: arguments[order_start..].to_owned(), suffix,
+            })),
+            None => Label::Plain(call),
+        })
     }
 }

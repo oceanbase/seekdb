@@ -71,6 +71,7 @@ pub enum Function {
     /// The row is followed by its optional formatting flag and field names.
     JsonRecord { pretty: bool },
     JsonArray { absent: bool, returning: Oid },
+    SqlJson(sql_types::postgres::sql_json::SqlJson),
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -427,6 +428,7 @@ impl crate::Expr {
                 if matches!(
                     f,
                     sql_types::postgres::routines::SessionFunction::JsonPopulate { .. }
+                        | sql_types::postgres::routines::SessionFunction::SqlJson(..)
                         | sql_types::postgres::routines::SessionFunction::Unnest(_)
                         | sql_types::postgres::routines::SessionFunction::ExpandArray(_)
                 ) {
@@ -473,6 +475,8 @@ impl Function {
         use sql_types::postgres::routines::SessionFunction;
         Some(match self {
             Self::Procedure(p) => routine(p.oid)?.implementation,
+            Self::SqlJson(op @ sql_types::postgres::sql_json::SqlJson::Table(sql_types::postgres::sql_json::TableOp::Root { .. })) =>
+                Implementation::Session(SessionFunction::SqlJson(op,Oid::RECORD)),
             Self::RangeConstructor(oid) => Implementation::Session(SessionFunction::RangeConstructor(oid)),
             Self::RecordInput(oid) => Implementation::Session(SessionFunction::RecordInput(oid)),
             Self::DomainCast(oid, position) => Implementation::Session(SessionFunction::DomainInput(oid, position)),
@@ -491,7 +495,8 @@ impl Function {
                 procedure::signature(cast.function)
                     .map_or(Volatility::Volatile, |signature| signature.volatility)
             }
-            Self::JsonRecord { .. } | Self::JsonArray { .. } | Self::RecordInput(_) | Self::DomainCast(..) | Self::EnumCast(_) => Volatility::Stable,
+            Self::SqlJson(sql_types::postgres::sql_json::SqlJson::Path(spec)) if !spec.mutable => Volatility::Immutable,
+            Self::JsonRecord { .. } | Self::SqlJson(_) | Self::JsonArray { .. } | Self::RecordInput(_) | Self::DomainCast(..) | Self::EnumCast(_) => Volatility::Stable,
             Self::Sql { .. } | Self::ViewPredicate(_) | Self::NullIf(ComparisonOperator::UserComparison(_)) => Volatility::Volatile,
             _ => Volatility::Immutable,
         }

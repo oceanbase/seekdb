@@ -108,6 +108,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "bigdecimal"
+version = "0.4.11"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "8fa3f3d8cbf4dffcfe4991de61d012bef509a409ecbe9dd41049bfe32b4d4653"
+dependencies = [
+ "autocfg",
+ "libm",
+ "num-bigint",
+ "num-integer",
+ "num-traits",
+]
+
+[[package]]
 name = "binding"
 version = "0.1.0"
 dependencies = [
@@ -1287,6 +1300,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "nom"
+version = "8.0.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "df9761775871bdef83bee530e60050f7e54b1105350d6884eb0fb4f46c2f9405"
+dependencies = [
+ "memchr",
+]
+
+[[package]]
 name = "num-bigint"
 version = "0.4.8"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2161,6 +2183,7 @@ dependencies = [
  "serde_json",
  "sha2 0.11.3",
  "sql-error",
+ "sql-json-path",
  "sql-session",
  "sql-types",
  "unicode-normalization",
@@ -2168,6 +2191,20 @@ dependencies = [
  "uuid-generator",
  "values",
  "xml-parser",
+]
+
+[[package]]
+name = "sql-json-path"
+version = "0.2.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "548cc341e51807f4cdb475e2c63048a96d9dfd60cd68549f77c56f9a269500a0"
+dependencies = [
+ "bigdecimal",
+ "chrono",
+ "nom",
+ "regex",
+ "serde_json",
+ "thiserror",
 ]
 
 [[package]]

@@ -27,36 +27,12 @@ fn options(policy: DuplicatePolicy) -> ParseOptions {
 }
 
 #[test]
-fn jsonpath_array_preserves_order_duplicates_scale_and_variable_filters() {
-    use crate::postgres::jsonpath::{query_array, EvaluationError};
-    let run = |doc: &str, path: &str| {
-        query_array(
-            doc,
-            path,
-            r#"{"min":2}"#,
-            false,
-            1 << 20,
-            || Ok::<_, ()>(()),
-        )
-    };
-    assert_eq!(run("[3,2,1]", "$[0,0,2]").unwrap(), "[3, 3, 1]");
-    assert_eq!(
-        run("[1,2.00,3]", "$[*] ? (@ >= $min)").unwrap(),
-        "[2.00, 3]"
-    );
-    assert_eq!(
-        run(r#"[{"abc": 2, "x": null}]"#, "$[*]").unwrap(),
-        r#"[{"x": null, "abc": 2}]"#
-    );
-    assert_eq!(run("[]", "$[*]").unwrap(), "[]");
-    assert!(matches!(
-        query_array("[1]", "$[*]", "{}", false, 1, || Ok::<_, ()>(())),
-        Err(EvaluationError::MemoryLimit)
-    ));
-    assert!(matches!(
-        query_array("[1]", "$[*]", "{}", true, 1024, || Err(())),
-        Err(EvaluationError::Interrupted(()))
-    ));
+fn sql_json_unique_keys_use_decoded_names_and_object_scope() {
+    use crate::postgres::unique_keys;
+    assert!(unique_keys(r#"[{"a":0},{"a":{"a":1}}]"#).unwrap());
+    assert!(!unique_keys(r#"{"x":[{"a":0,"\u0061":null}]}"#).unwrap());
+    assert!(!unique_keys(r#"{"a":1,"a":2}"#).unwrap());
+    assert!(unique_keys("[1,]").is_err());
 }
 
 #[test]
@@ -2970,4 +2946,22 @@ fn owned_document_decode_keeps_nested_values_and_duplicate_order() {
     let expected = binary::serialize(document.clone());
     let output = OwnedEditor::from_document(document).unwrap().finish().unwrap();
     assert_eq!(output, expected);
+}
+
+#[test]
+fn decimal_tokens_do_not_consume_object_depth_or_shadow_user_keys() {
+    let options = ParseOptions { max_depth: 1, ..ParseOptions::default() };
+    let text = br#"{"$serde_json::private::Number":"1.5","n":1.25}"#;
+    validate(text, options).unwrap();
+    assert_eq!(
+        parse(text, options).unwrap(),
+        Document::Object(vec![
+            ("$serde_json::private::Number".into(), Document::String("1.5".into())),
+            ("n".into(), Document::Number(Number::F64(1.25))),
+        ])
+    );
+    for invalid in [b"1e999".as_slice(), br#"{"a":{}}"#] {
+        assert!(parse(invalid, options).is_err());
+        assert!(validate(invalid, options).is_err());
+    }
 }

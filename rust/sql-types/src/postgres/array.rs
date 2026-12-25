@@ -44,7 +44,7 @@ impl Oid {
         }
     }
 
-    pub fn array_element(self) -> Option<Self> {
+    pub const fn array_element(self) -> Option<Self> {
         Some(match self {
             Self::BIT_ARRAY => Self::BIT,
             Self::VARBIT_ARRAY => Self::VARBIT,
@@ -63,10 +63,18 @@ impl Oid {
             Self::TIMESTAMP_ARRAY => Self::TIMESTAMP,
             Self::INT2_ARRAY | Self::INT2_VECTOR => Self::INT2,
             Self::INT4_ARRAY => Self::INT4,
-            Self::NUM_RANGE_ARRAY => Self::NUM_RANGE,
-            Self::NUM_MULTIRANGE_ARRAY => Self::NUM_MULTIRANGE,
             Self::INT4_RANGE_ARRAY => Self::INT4_RANGE,
             Self::INT4_MULTIRANGE_ARRAY => Self::INT4_MULTIRANGE,
+            Self::NUM_RANGE_ARRAY => Self::NUM_RANGE,
+            Self::NUM_MULTIRANGE_ARRAY => Self::NUM_MULTIRANGE,
+            Self::TS_RANGE_ARRAY => Self::TS_RANGE,
+            Self::TS_MULTIRANGE_ARRAY => Self::TS_MULTIRANGE,
+            Self::TSTZ_RANGE_ARRAY => Self::TSTZ_RANGE,
+            Self::TSTZ_MULTIRANGE_ARRAY => Self::TSTZ_MULTIRANGE,
+            Self::DATE_RANGE_ARRAY => Self::DATE_RANGE,
+            Self::DATE_MULTIRANGE_ARRAY => Self::DATE_MULTIRANGE,
+            Self::INT8_RANGE_ARRAY => Self::INT8_RANGE,
+            Self::INT8_MULTIRANGE_ARRAY => Self::INT8_MULTIRANGE,
             Self::INT8_ARRAY => Self::INT8,
             Self::TID_ARRAY => Self::TID,
             Self::UUID_ARRAY => Self::UUID,

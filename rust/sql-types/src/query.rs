@@ -85,14 +85,6 @@ pub enum FulltextMode {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub enum JsonColumnKind {
-    Ordinality,
-    Exists,
-    Value,
-    Nested,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum SampleMethod {
     Row,
     Block,

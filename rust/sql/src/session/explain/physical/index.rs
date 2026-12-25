@@ -225,6 +225,12 @@ impl Index {
                 None | Some(HeapFetch::CoveredPrefix) => (!key.bitmap, false),
                 Some(HeapFetch::CoveredBackward) => (true, true),
                 Some(HeapFetch::Member { covered, .. }) => (covered, false),
+                Some(HeapFetch::Range { predicate, covered_slot, .. }) => {
+                    index.covering = covered_slot.is_some();
+                    index.condition_slot = Some(predicate);
+                    index.bind_recheck(access, tests.get(predicate)?, labels, outer)?;
+                    return Some(index);
+                }
                 Some(HeapFetch::BitmapRecheck { predicate, .. }) => {
                     index.bitmap = true;
                     index.condition_slot = Some(predicate);

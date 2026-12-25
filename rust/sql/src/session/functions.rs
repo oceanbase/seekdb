@@ -31,6 +31,7 @@ mod hash_partition;
 mod input;
 mod wasm;
 mod json;
+mod json_path;
 mod populate;
 pub(super) use json::json_value;
 mod privilege;
@@ -653,6 +654,7 @@ Ok(text(self.access.resolver()?.user_name(Oid(oid as u32))?))
                 Ok(text(if pretty.as_i64() == Ok(Some(1)) { json::line_feeds(raw) } else { raw }))
             }
             (ToJson(Some(ty)), [value]) => self.to_json(value, ty).map(text),
+            (SqlJson(op, returning), args) => json::constructor(op, returning, -1, args),
             (JsonArray { absent, binary }, args) => {
                 if absent && args.iter().any(ScalarValue::is_null) {
                     let kept = args.iter().filter(|v| !v.is_null()).cloned().collect::<Vec<_>>();
@@ -1050,9 +1052,20 @@ Ok(self.access.resolver()?.constraint_definition(
                 Ok(physical_expr::postgres_input(std::str::from_utf8(bytes)?.into(), oid, modifier)?)
             }
             (RangeConstructor(oid), args) => {
-                let subtype =
-                    self.access.resolver()?.range_subtype(oid)?.ok_or_else(sql_error::invalid_row)?;
-                range::construct(oid, subtype, args)
+                let resolver = self.access.resolver()?;
+                let range = resolver.multirange_owner(oid)?.unwrap_or(oid);
+                let subtype = resolver.range_subtype(range)?.ok_or_else(sql_error::invalid_row)?;
+                let subtype = resolver.function_type(subtype)?.base_type().oid();
+                if range == oid && args.len() != 1 {
+                    return Ok(sql_function::construct_range(Some(&self.context().functions), oid, subtype, args).map_err(physical_expr::Error::from)?);
+                }
+                if args.iter().any(ScalarValue::is_null) {return Ok(ScalarValue::NULL)}
+                let items=args.iter().map(text_arg).collect::<error::Result<Vec<_>>>()?;
+                let raw = if range==oid || matches!(&items[..],[s] if s.trim_start().starts_with('{')){
+                    items[0].to_owned()
+                } else {format!("{{{}}}",items.join(","))};
+                Ok(system_view::text(sql_function::range_input(Some(&self.context().functions),range,subtype,range!=oid,&raw)
+                    .map_err(physical_expr::Error::from)?))
             }
             (RangeBound { upper, subtype }, [value]) => range::bound(text_arg(value)?, upper, subtype),
             (DomainInput(oid, position), [value]) => {
@@ -1500,6 +1513,13 @@ impl Calls<'_> {
                     ScalarValue::bigint(leaf.into()), ScalarValue::bigint(level),
                 ])))
             }
+            (SessionFunction::JsonbPathQuery | SessionFunction::JsonbPathQueryTz, args) => {
+                let tz = function == SessionFunction::JsonbPathQueryTz;
+                let warn=|message| self.session.notices.borrow_mut().push(super::Notice::new(
+                    "WARNING", SqlState::INVALID_PARAMETER_VALUE, message));
+                let rows = sql_function::jsonb_path_rows(args, tz, &self.control, self, &warn)?;
+                Ok(Box::new(rows.into_iter().map(|item| vec![item])))
+            }
             (op @ (SessionFunction::JsonEach | SessionFunction::JsonEachText | SessionFunction::JsonObjectKeys
                 | SessionFunction::JsonbEach | SessionFunction::JsonbEachText | SessionFunction::JsonbObjectKeys
                 | SessionFunction::JsonArrayElements | SessionFunction::JsonArrayElementsText
@@ -1602,6 +1622,27 @@ impl Calls<'_> {
 }
 
 impl ExecutionServices for Calls<'_> {
+    fn json_path(&self, spec:sql_types::postgres::sql_json::PathSpec, args:&[(ScalarValue,Oid)],
+        result:&sql_types::SqlType, context:sql_function::FunctionContext<'_>, column:Option<&str>)
+        -> Result<sql_function::JsonPathOutput, FunctionError> {
+        self.query_json_path(spec,args,result,context).map_err(|e| {
+            let err = match column {
+                Some(name) => json_path::column_error(e,name),
+                None => e,
+            };
+            self.service_failure(err)
+        })
+    }
+
+    fn json_default(&self, spec:sql_types::postgres::sql_json::PathSpec, index:usize,
+        value:Result<ScalarValue,Diagnostic>, source:&sql_types::SqlType, result:&sql_types::SqlType)
+        -> Result<ScalarValue, FunctionError> {
+        let converted = value.map_err(|d| self.execution_error(d.into()))
+            .and_then(|value| self.convert_json_default(spec,&value,source,result));
+        let empty = spec.empty==sql_types::postgres::sql_json::Behavior::Default && index==spec.inputs();
+        converted.map_err(|e|self.service_failure(json_path::behavior_error(e,empty,"DEFAULT",spec)))
+    }
+
     fn mark_sleeping(&self, sleeping: bool) {
         if let Some(activity) = self.session.backend_activity.as_ref() {
             activity.sleeping.store(sleeping, std::sync::atomic::Ordering::Relaxed);
@@ -1618,6 +1659,9 @@ impl ExecutionServices for Calls<'_> {
 
     fn call_typed(&self, function: SessionFunction, args: &[ScalarValue], result: &sql_types::SqlType)
         -> Result<ScalarValue, FunctionError> {
+        if let SessionFunction::SqlJson(op, returning) = function {
+            return json::constructor(op, returning, result.typmod(), args).map_err(|e| self.service_failure(e));
+        }
         if let SessionFunction::JsonPopulate { mode, target, .. } = function {
             return self.populate_scalar(target, mode, args, Some(result)).map_err(|e| self.service_failure(e));
         }
@@ -1651,25 +1695,13 @@ impl ExecutionServices for Calls<'_> {
 
     fn call_set_typed(&self, function: SessionFunction, args: &[ScalarValue], result: &sql_types::SqlType)
         -> Result<sql_function::SetRows, FunctionError> {
+        if let SessionFunction::RangeRows = function {
+            return sql_function::range_rows(result,args);
+        }
         if let (SessionFunction::Unnest(oid), [raw]) = (function, args) {
             if !oid.is_builtin() || oid == Oid::RECORD_ARRAY {
-                let input = text_arg(raw).map_err(|e| self.service_failure(e))?;
-                let array = sql_types::postgres::Array::parse(input, Oid::TEXT_ARRAY)
-                    .ok_or_else(|| self.service_failure(physical_expr::Error::InvalidText.into()))?;
-                let fields = result
-                    .record_fields()
-                    .map(|fields| fields.iter().map(|(_, ty)| ty.clone()).collect::<Vec<_>>());
-                let mut rows = Vec::with_capacity(array.elements.len());
-                for item in array.elements {
-                    let value = item.map_or(ScalarValue::NULL, system_view::text);
-                    let row = match &fields {
-                        Some(types) => physical_expr::record::expand(&value, types.clone())
-                            .map_err(|e| self.service_failure(e.into()))?,
-                        None => vec![value],
-                    };
-                    rows.push(Ok(row));
-                }
-                return Ok(Box::new(rows.into_iter()));
+                let rows = self.unnest_named(raw, result).map_err(|e| self.service_failure(e))?;
+                return Ok(Box::new(rows.into_iter().map(Ok)));
             }
         }
         if let SessionFunction::JsonPopulate { mode, target, .. } = function {
@@ -1677,6 +1709,11 @@ impl ExecutionServices for Calls<'_> {
             return Ok(Box::new(rows.into_iter().map(Ok)));
         }
         self.call_set(function, args)
+    }
+
+    fn range_base_type(&self, oid: Oid) -> Result<Oid, FunctionError> {
+        self.access.resolver().and_then(|r| Ok(r.function_type(oid)?.base_type().oid()))
+            .map_err(|e| self.service_failure(e))
     }
 
     fn composite_types(&self, oid: Oid) -> Result<Vec<sql_types::SqlType>, FunctionError> {

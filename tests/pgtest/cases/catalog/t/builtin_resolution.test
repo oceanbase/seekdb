@@ -25,7 +25,12 @@ SELECT p.proname FROM pg_operator o JOIN pg_proc p ON o.oprcode=p.oid WHERE o.op
 SELECT pg_catalog.charset(v) FROM typed;
 --error 42883
 SELECT pg_catalog.point_sub(point(1,1), point(0,0));
-SELECT count(*) AS missing FROM pg_proc WHERE proname IN ('path_add','inetmi','aclinsert','aclremove','range_union','multirange_union');
+SELECT count(*) AS missing FROM pg_proc WHERE proname IN ('path_add','inetmi','aclinsert','aclremove');
+SELECT proname FROM pg_proc WHERE proname IN ('range_union','multirange_union') ORDER BY proname;
+SELECT range_union('[1,3)'::int4range, '[3,5)'::int4range) AS joined,
+       multirange_union('{[1,3)}'::int4multirange, '{[4,5)}'::int4multirange) AS disjoint;
+--error 22000
+SELECT range_union('[1,3)'::int4range, '[4,5)'::int4range);
 --error 42883
 SELECT "collation"(v) FROM typed;
 SELECT pg_typeof(v) AS typ, pg_collation_for(v) AS sort_order FROM typed WHERE k=1;

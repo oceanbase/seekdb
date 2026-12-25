@@ -833,6 +833,8 @@ impl Reader<'_> {
             ensure(main.typtype == "r" && multi.typtype == "m" && multi.typacl.is_none() && main.typowner == multi.typowner)?;
             let input = if base.typtype == "d" {
                 self.resolver().domain_type(base.oid)?.ok_or(Error::InvalidCatalog)?.base_type().oid()
+            } else if base.typtype == "c" {
+                Oid::RECORD
             } else {
                 base.oid
             };
@@ -862,11 +864,8 @@ impl Reader<'_> {
             if main.oid >= first {
                 ensure(edges.remove(&edge(Address::row_type(multi.oid), Address::row_type(main.oid), Internal)))?;
             } else {
-                ensure(matches!(
-                    (main.oid, multi.oid, base.oid),
-                    (Oid::INT4_RANGE, Oid::INT4_MULTIRANGE, Oid::INT4)
-                        | (Oid::NUM_RANGE, Oid::NUM_MULTIRANGE, Oid::NUMERIC)
-                ))?;
+                ensure(main.oid.range_family().is_some_and(|f| f.range == main.oid &&
+                    f.multi == multi.oid && f.subtype == base.oid && f.opclass == class.oid))?;
             }
         }
         for ty in self.all::<TypeDefinition>()?.into_iter().filter(|t| t.oid >= first) {

@@ -241,6 +241,7 @@ fn aggregate_kind(oid: Oid) -> Result<AggregateFunction, PlanBuildError> {
         | STDDEV_FLOAT4 | STDDEV_FLOAT8 | REGR_COUNT | REGR_SXX | REGR_SYY
         | REGR_SXY | REGR_AVGX | REGR_AVGY | REGR_R2 | REGR_SLOPE
         | REGR_INTERCEPT | COVAR_POP | COVAR_SAMP | CORR => Statistic,
+        RANGE_AGG | MULTIRANGE_AGG | RANGE_INTERSECT_AGG | MULTIRANGE_INTERSECT_AGG |
         ANY_VALUE | BIT_AND_INT2 | BIT_OR_INT2 | BIT_XOR_INT2
         | BIT_AND_INT4 | BIT_OR_INT4 | BIT_XOR_INT4
         | BIT_AND_INT8 | BIT_OR_INT8 | BIT_XOR_INT8
@@ -526,6 +527,13 @@ pub(super) fn project_with_probes<'sql, T, I>(
             }
         }
     }
+    // A volatile result that is not a sort key must run in output order.
+    // Let grouping produce the non-volatile keys first, followed by inputs
+    // needed only to evaluate the delayed expressions.
+    let delay_group = !query.order.is_empty() && !query.distinct && !project_windows
+        && query.input_order.is_empty() && query.group_parameters.is_empty()
+        && group_probes.is_empty() && query.having.is_empty()
+        && query.projection.iter().any(|t| t.expression.is_volatile());
     let grouped = if project_windows {
         let targets = query.projection.iter().map(|t| &t.expression).chain(hidden_keys.iter().copied());
         let mut keys = Vec::new();
@@ -538,7 +546,19 @@ pub(super) fn project_with_probes<'sql, T, I>(
         let targets = query.projection.iter().map(|t| &t.expression).chain(hidden_keys.iter().copied());
         let ids = group_probes.iter().map(|(id, _)| *id).collect::<Vec<_>>();
         let targets = query.group_parameters.iter().chain(targets);
-        let (inputs, mut projected, tests) = bindings.group_projection(keys, targets, &query.having, &ids)?;
+        let mut targets = targets.enumerate().collect::<Vec<_>>();
+        if delay_group {
+            targets.sort_by_key(|(_, expr)| expr.is_volatile());
+        }
+        let (inputs, mut projected, tests) = bindings.group_projection(
+            keys, targets.iter().map(|(_, expr)| *expr), &query.having, &ids)?;
+        if delay_group {
+            let mut restored = projected.clone();
+            for ((position, _), expr) in targets.into_iter().zip(projected) {
+                restored[position] = expr;
+            }
+            projected = restored;
+        }
         projected.drain(..query.group_parameters.len());
         Some((inputs, projected, tests))
     } else {
@@ -771,13 +791,23 @@ pub(super) fn project_with_probes<'sql, T, I>(
                     && aggregate_order::request(aggregate, &retained)
                         .is_some_and(|order| chosen.starts_with(&order));
                 if (aggregate.distinct || (!aggregate.order.is_empty() && !presorted))
-                    && !presorted_count && !matches!(kind,
-                    AggregateFunction::ArrayAgg | AggregateFunction::JsonAgg | AggregateFunction::JsonObjectAgg)
+                    && !presorted_count && kind != AggregateFunction::ArrayAgg
                 {
                     let start = physical_expr::InputSlot(slots.len());
                     let first = physical_expr::InputSlot(0);
                     let call = match (kind, aggregate.arguments.len()) {
                         (AggregateFunction::Count, 1) => AggregateExpr::Count(first),
+                        (AggregateFunction::JsonAgg, 1) | (AggregateFunction::JsonObjectAgg, 2) => {
+                            // Sort this call's tuples only. A shared sort would reorder
+                            // siblings without ORDER BY and expose filtered-out rows.
+                            let kind = aggregate.function.and_then(|f| sql_types::postgres::builtins::procedure::json_aggregate(f.oid))
+                                .ok_or(PlanBuildError::Unsupported)?;
+                            AggregateExpr::JsonAgg {
+                                kind, key: kind.object.then_some(first), slot: physical_expr::InputSlot(usize::from(kind.object)),
+                                filter: None, distinct: false,
+                                structured: !kind.object && json_structured(&aggregate.arguments[0]),
+                            }
+                        }
                         (AggregateFunction::StringAgg, 2) => AggregateExpr::StringAgg {
                             slot: first, delimiter: physical_expr::InputSlot(1),
                         },
@@ -840,8 +870,7 @@ pub(super) fn project_with_probes<'sql, T, I>(
                 let local_distinct = aggregate.distinct && kind == AggregateFunction::ArrayAgg
                     && (!query.presort_aggregates || !chosen.is_empty() || distinct_order.is_some() ||
                         aggregate.order.iter().any(|key| key.comparison != sql_types::query::SortComparison::Default));
-                if aggregate.distinct && !local_distinct && matches!(kind, AggregateFunction::ArrayAgg | AggregateFunction::JsonAgg
-                    | AggregateFunction::JsonObjectAgg | AggregateFunction::Count) {
+                if aggregate.distinct && !local_distinct && matches!(kind, AggregateFunction::ArrayAgg | AggregateFunction::Count) {
                     let keys = distinct_keys(aggregate, slots.len())?;
                     if distinct_order.replace(keys).is_some() {
                         return Err(PlanBuildError::Unsupported);
@@ -864,8 +893,14 @@ pub(super) fn project_with_probes<'sql, T, I>(
                     && !aggregate.distinct && !(condition.is_some() && aggregate.arguments.is_empty()) {
                     let proc = aggregate.function.ok_or(PlanBuildError::Unsupported)?;
                     let def = query.definitions.get(&proc.oid).ok_or(PlanBuildError::Unsupported)?;
-                    if let Some(call) = physical_plan::AggregateCall::with_arguments(def.clone(), slot, aggregate.arguments.len())
-                        .filter(|_| def.result_type == descriptor.sql_type.oid() || def.result_type == Oid::ANYELEMENT) {
+                    let call = if matches!(def.result_type, Oid::ANY_RANGE | Oid::ANY_MULTIRANGE) {
+                        let [input] = aggregate.arguments.as_slice() else { return Err(PlanBuildError::Unsupported) };
+                        physical_plan::AggregateCall::range(def, slot, &output_column(input)?.sql_type)
+                    } else {
+                        physical_plan::AggregateCall::with_arguments(def.clone(), slot, aggregate.arguments.len())
+                            .filter(|_| def.result_type == descriptor.sql_type.oid() || def.result_type == Oid::ANYELEMENT)
+                    };
+                    if let Some(call) = call {
                         aggregates.push(AggregateExpr::Call(call));
                         for input in &aggregate.arguments {
                             let value = bindings.expression(input)?;
@@ -1173,11 +1208,8 @@ pub(super) fn project_with_probes<'sql, T, I>(
         let mut expressions = Vec::with_capacity(group.aggregates.len());
         let mut outputs = Vec::with_capacity(group.aggregates.len());
         for (output, window) in group.aggregates {
-            if !query.definitions.contains_key(&window.function.oid) {
-                let types = window.arguments.iter().map(|arg| Ok(output_column(arg)?.sql_type.oid()))
-                    .collect::<Result<Vec<_>,PlanBuildError>>()?;
-                let key = (window.function.oid,types,moving_window(window));
-                let program = query.user_aggregates.get(&key).ok_or(PlanBuildError::Unsupported)?.clone();
+            let json = sql_types::postgres::builtins::procedure::json_aggregate(window.function.oid);
+            if json.is_some() || !query.definitions.contains_key(&window.function.oid) {
                 let mut condition = None;
                 let filter = if let Some(test) = &window.filter {
                     let slot = physical_expr::InputSlot(slots.len());
@@ -1199,7 +1231,20 @@ pub(super) fn project_with_probes<'sql, T, I>(
                     slots.push(value);
                     columns.push(column);
                 }
-                expressions.push(AggregateExpr::User {program,slot,filter,order: Vec::new(),distinct:false,presorted:false});
+                if let Some(kind) = json {
+                    if window.arguments.len() != 1 + usize::from(kind.object) { return Err(PlanBuildError::Unsupported); }
+                    expressions.push(AggregateExpr::JsonAgg {
+                        kind, key: kind.object.then_some(slot), slot: physical_expr::InputSlot(slot.0 + usize::from(kind.object)),
+                        filter, distinct: false,
+                        structured: !kind.object && json_structured(&window.arguments[0]),
+                    });
+                } else {
+                    let types = window.arguments.iter().map(|arg| Ok(output_column(arg)?.sql_type.oid()))
+                        .collect::<Result<Vec<_>,PlanBuildError>>()?;
+                    let key = (window.function.oid,types,moving_window(window));
+                    let program = query.user_aggregates.get(&key).ok_or(PlanBuildError::Unsupported)?.clone();
+                    expressions.push(AggregateExpr::User {program,slot,filter,order: Vec::new(),distinct:false,presorted:false});
+                }
                 outputs.push(output);
                 continue;
             }
@@ -1209,24 +1254,7 @@ pub(super) fn project_with_probes<'sql, T, I>(
                 Some(false) => AggregateFunction::Min,
                 None => aggregate_kind(window.function.oid)?,
             };
-            let expr = if let Some(kind) = sql_types::postgres::builtins::procedure::json_aggregate(window.function.oid) {
-                let (key, argument) = match window.arguments.as_slice() {
-                    [value] if !kind.object => (None, value),
-                    [name, value] if kind.object => {
-                        let key = physical_expr::InputSlot(slots.len());
-                        slots.push(bindings.expression(name)?);
-                        columns.push(output_column(name)?);
-                        (Some(key), value)
-                    }
-                    _ => return Err(PlanBuildError::Unsupported),
-                };
-                let slot = physical_expr::InputSlot(slots.len());
-                slots.push(bindings.expression(argument)?);
-                columns.push(output_column(argument)?);
-                AggregateExpr::JsonAgg {
-                    kind, key, slot, filter: None, distinct: false, structured: json_structured(argument),
-                }
-            } else if function == AggregateFunction::StringAgg {
+            let expr = if function == AggregateFunction::StringAgg {
                 let [value, delimiter] = window.arguments.as_slice() else { return Err(PlanBuildError::Unsupported); };
                 let slot = physical_expr::InputSlot(slots.len());
                 for argument in [value, delimiter] {
@@ -1249,6 +1277,8 @@ pub(super) fn project_with_probes<'sql, T, I>(
                             sum_expression(slot, &column.sql_type, columns[output.0].sql_type.clone())?
                         }
                     }
+                    AggregateFunction::ScalarTransition if matches!(def.result_type,Oid::ANY_RANGE|Oid::ANY_MULTIRANGE) =>
+                        AggregateExpr::Call(physical_plan::AggregateCall::range(&def,slot,&column.sql_type).ok_or(PlanBuildError::Unsupported)?),
                     AggregateFunction::Average | AggregateFunction::Statistic | AggregateFunction::ScalarTransition => AggregateExpr::Call(
                         physical_plan::AggregateCall::new(def.clone(), Some(slot)).ok_or(PlanBuildError::Unsupported)?
                     ),
@@ -1489,11 +1519,14 @@ pub(super) fn project_with_probes<'sql, T, I>(
         // The index may deliver more keys than the first window needs.
         // Keep all of them until an actual sort replaces the ordering.
         let mut sorted_by = Vec::<PhysicalSortKey>::new();
-        if query.window_presorted {
-            if let Some((_, _, _, _, _, keys, _)) = window_plans.first() {
+        if let Some((_, _, _, partition, _, keys, _)) = window_plans.first() {
+            // Only infer a global order here. Keep the explicit partition sort
+            // unless the planner has verified its partition keys as well.
+            if query.window_presorted || partition.is_empty() && grouped_window::ordered_input(&root, keys) {
                 sorted_by.clone_from(keys);
             }
-        } else if window_order && !project_windows {
+        }
+        if sorted_by.is_empty() && window_order && !project_windows && !query.window_presorted {
             if let Some(keys) = &ordering {
                 for &position in &query.input_order {
                     sorted_by.push(*keys.get(position).ok_or(PlanBuildError::Unsupported)?);
@@ -1528,7 +1561,22 @@ pub(super) fn project_with_probes<'sql, T, I>(
                 };
             }
         }
-        if let Some((_, expressions, predicates)) = post_group {
+        if let Some((inputs, expressions, predicates)) = post_group {
+            if delay_group && !expressions.iter().any(|e| e.contains_set()) {
+                // Only commute the projection with Sort if every key is an
+                // unmodified aggregate output. A key that needs computation
+                // (including a volatile one) must still be evaluated first.
+                let keys = ordering.as_ref().and_then(|keys| keys.iter().map(|key| {
+                    let slot = expressions.get(key.slot.0)?.input_slot()?;
+                    Some(PhysicalSortKey { slot, ..*key })
+                }).collect::<Option<Vec<_>>>());
+                if let Some(keys) = keys.filter(|keys| !keys.is_empty()) {
+                    let cols = inputs.iter().map(output_column).collect::<Result<Vec<_>,_>>()?;
+                    root = Operator::Sort { presorted: 0, window_order: false, input: Box::new(root),
+                        input_layout: Arc::new(RowLayout::new(cols)), keys };
+                    ordering = None;
+                }
+            }
             // This projection may renumber or replace the ordering slots.
             sorted_by.clear();
             if !predicates.is_empty() {

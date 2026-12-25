@@ -299,12 +299,28 @@ pub(crate) fn create(
                     (Some(sql_types::Oid::INT4_RANGE), b"=") => ExclusionOperator::Equal,
                     (Some(sql_types::Oid::INT4_RANGE), b"&&") => ExclusionOperator::Overlaps,
                     (Some(sql_types::Oid::INT4_RANGE), b"-|-") => ExclusionOperator::Adjacent,
+                    (Some(sql_types::Oid::TS_RANGE), b"&&") => ExclusionOperator::TimestampOverlap,
                     (Some(sql_types::Oid::BOX), b"&&") => ExclusionOperator::BoxOverlap,
                     (Some(sql_types::Oid::CIRCLE), b"&&") => ExclusionOperator::CircleOverlap,
                     _ => return Err(sql_error::unsupported()),
                 });
             }
             catalog::IndexAccess::GistExclusion(ExclusionOps::new(&operators).ok_or_else(sql_error::unsupported)?)
+        }
+        IndexMethod::Gist | IndexMethod::Spgist if kind == IndexKind::Ordinary => {
+            let [key] = index.keys.as_slice() else { return Err(sql_error::unsupported()) };
+            if !index.include.is_empty()
+                || table.is_partitioned() || index.predicate.is_some() || key.class.is_some()
+                || key.explicit_direction || key.descending || key.nulls_first
+            {
+                return Err(sql_error::unsupported());
+            }
+            // class_vector validates both column and expression result types.
+            if index.method == IndexMethod::Spgist {
+                catalog::IndexAccess::SpgistRange
+            } else {
+                catalog::IndexAccess::GistRange
+            }
         }
         IndexMethod::Gist | IndexMethod::Spgist | IndexMethod::Rtree | IndexMethod::Brin => {
             return Err(sql_error::unsupported());

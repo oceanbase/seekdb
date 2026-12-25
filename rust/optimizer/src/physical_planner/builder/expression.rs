@@ -344,7 +344,20 @@ impl<'a> PhysicalExprBuilder<'a> {
         if matches!(operands, [Expr::Column(_) | Expr::OuterColumn { .. }]) {
             Arc::make_mut(&mut function).set_stored_input();
         }
-        Ok(self.call(function, procedure.volatility, arguments))
+        // SIMILAR TO lowers to a regex comparison. Translate a literal
+        // pattern once, preserving the original call for run-time errors.
+        use sql_types::postgres::builtins::procedure::{SIMILAR_TO_ESCAPE_TEXT, SIMILAR_TO_ESCAPE_TEXT_TEXT};
+        let literal_pattern = matches!(procedure.oid, SIMILAR_TO_ESCAPE_TEXT | SIMILAR_TO_ESCAPE_TEXT_TEXT)
+            && arguments.iter().all(|arg| matches!(arg.kind(), PhysicalExprKind::Constant(_)));
+        let call = self.call(function, procedure.volatility, arguments);
+        if literal_pattern {
+            let expr = Self::build(call, result.clone())?;
+            return Ok(match expr.evaluate(&[]) {
+                Ok(value) => PhysicalExprKind::Constant(value),
+                Err(_) => expr.kind().clone(),
+            });
+        }
+        Ok(call)
     }
 
     /// Build scalar operations above the aggregate, replacing each group
@@ -459,9 +472,9 @@ impl<'a> PhysicalExprBuilder<'a> {
         let node = match expression {
             Expr::OutputRef { index, .. } if index.0 < self.set_width =>
                 PhysicalExprKind::Input(physical_expr::InputSlot(index.0)),
-            Expr::StatementTimestamp { utc, with_zone, precision, .. } => {
+            Expr::StatementTimestamp { utc, with_zone, precision, keyword, .. } => {
                 // A timestamptz holds an instant. Only a local timestamp includes the session offset.
-                PhysicalExprKind::StatementTimestamp { utc: *utc || *with_zone, precision: *precision }
+                PhysicalExprKind::StatementTimestamp { utc: *utc || *with_zone, now_call: !keyword, precision: *precision }
             }
             Expr::Null => PhysicalExprKind::Constant(ScalarValue::NULL),
             Expr::Parameter(BoundParameter::Prepare { index, sql_type }) => {
@@ -664,6 +677,35 @@ impl<'a> PhysicalExprBuilder<'a> {
                     inputs: operands.iter().map(|v| self.expression(v)).collect::<Result<_, _>>()?,
                     collation: return_type.base_type().text_collation(),
                 },
+            Expr::Call { function: query::Function::SqlJson(sql_types::postgres::sql_json::SqlJson::ArrayQuery { .. }), operands, .. } =>
+                PhysicalExprKind::FirstNonNull {
+                    inputs: operands.iter().map(|v| self.expression(v)).collect::<Result<_,_>>()?,
+                    text_type: None,
+                },
+            Expr::Call { function: query::Function::SqlJson(op), operands, return_type, .. } => {
+                use sql_types::postgres::{routines::SessionFunction, sql_json::SqlJson};
+                let mut arguments = Vec::with_capacity(operands.len());
+                for (i,field) in operands.iter().enumerate() {
+                    let ty = field.sql_type().map_or(Oid::TEXT, |t| t.base_type().oid());
+                    let raw = self.expression(field)?;
+                    let function = match op {
+                        SqlJson::Table(op @ sql_types::postgres::sql_json::TableOp::Root { .. })
+                            if (3..op.inputs()).contains(&i) && i % 2 == 0 && ty != Oid::TIMESTAMPTZ =>
+                            SessionFunction::ToJson(Some(ty)),
+                        SqlJson::Path(spec) if (2..spec.inputs()).contains(&i) && i % 2 == 1 && ty != Oid::TIMESTAMPTZ =>
+                            SessionFunction::ToJson(Some(ty)),
+                        SqlJson::Object { .. } if i % 2 == 0 => SessionFunction::JsonKey(ty),
+                        SqlJson::Object { .. } | SqlJson::Array { .. } | SqlJson::Scalar => SessionFunction::ToJson(Some(ty)),
+                        _ => { arguments.push(raw); continue; }
+                    };
+                    arguments.push(Self::build(PhysicalExprKind::SessionCall {
+                        fields: Box::default(), function, arguments: vec![raw],
+                    }, Oid::JSON.sql_type())?);
+                }
+                PhysicalExprKind::SessionCall { fields: Box::default(),
+                    function: SessionFunction::SqlJson(*op, return_type.oid()), arguments,
+                }
+            }
             Expr::Call { function: query::Function::JsonArray { absent, returning }, operands, .. } => {
                 use sql_types::postgres::routines::SessionFunction;
                 let mut arguments = Vec::with_capacity(operands.len());

@@ -321,7 +321,9 @@ impl<'sql> CallInput<'sql> {
                             return Err(crate::diagnostic::grouping());
                         }
                         let condition = crate::boolean::coerce(builtins, test, "FILTER", self.filter_offset)?;
-                        if sql_types::postgres::builtins::procedure::signature(function.oid).is_none() {
+                        if sql_types::postgres::builtins::procedure::signature(function.oid).is_none()
+                            || sql_types::postgres::builtins::procedure::json_aggregate(function.oid).is_some()
+                        {
                             // A non-strict transition must distinguish an excluded row from NULL.
                             return window.bind_call(function, true, None, arguments, result_type, nullable, Some(Box::new(condition)), false,
                                 self.offset, scope, context, location, catalog);

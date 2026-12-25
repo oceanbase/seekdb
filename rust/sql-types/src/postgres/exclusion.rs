@@ -13,6 +13,7 @@
 // limitations under the License.
 
 //! Fixed-size fields precede the row locator in exclusion index entries.
+use super::range::timestamp;
 use super::{Circle, Geometry, Int4Range, Oid, Point};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -20,6 +21,7 @@ pub enum ExclusionOperator {
     Equal,
     Overlaps,
     Adjacent,
+    TimestampOverlap,
     CircleOverlap,
     BoxOverlap,
 }
@@ -41,7 +43,7 @@ impl ExclusionOperator {
             Self::BoxOverlap => 500,
             Self::CircleOverlap => 1513,
             Self::Equal => 3882,
-            Self::Overlaps => 3888,
+            Self::Overlaps | Self::TimestampOverlap => 3888,
             Self::Adjacent => 3897,
         })
     }
@@ -49,7 +51,7 @@ impl ExclusionOperator {
     pub fn symbol(self) -> &'static str {
         match self {
             Self::Equal => "=",
-            Self::Overlaps | Self::BoxOverlap | Self::CircleOverlap => "&&",
+            Self::Overlaps | Self::TimestampOverlap | Self::BoxOverlap | Self::CircleOverlap => "&&",
             Self::Adjacent => "-|-",
         }
     }
@@ -93,6 +95,7 @@ impl ExclusionOps {
             Some(match op {
                 ExclusionOperator::BoxOverlap => Geometry::Rect(rectangle(field)?).to_string(),
                 ExclusionOperator::CircleOverlap => circle(field)?.to_string(),
+                ExclusionOperator::TimestampOverlap => timestamp::display(timestamp::read(field)?,super::DateStyle::Iso)?,
                 _ => Int4Range::read_key(field)?.to_string(),
             })
         }).collect()
@@ -108,6 +111,7 @@ impl ExclusionOps {
                 ExclusionOperator::BoxOverlap => super::point::boxes_overlap(rectangle(a)?, rectangle(b)?),
                 ExclusionOperator::CircleOverlap => circle(a)?.overlaps(circle(b)?),
                 ExclusionOperator::Equal => Int4Range::read_key(a)? == Int4Range::read_key(b)?,
+                ExclusionOperator::TimestampOverlap => timestamp::read(a)?.overlaps(&timestamp::read(b)?),
                 ExclusionOperator::Overlaps => Int4Range::read_key(a)?.overlaps(Int4Range::read_key(b)?),
                 ExclusionOperator::Adjacent => Int4Range::read_key(a)?.adjacent(Int4Range::read_key(b)?),
             };
@@ -122,6 +126,7 @@ impl ExclusionOperator {
         match self {
             Self::BoxOverlap => Oid::BOX,
             Self::CircleOverlap => Oid::CIRCLE,
+            Self::TimestampOverlap => Oid::TS_RANGE,
             _ => Oid::INT4_RANGE,
         }
     }
@@ -146,6 +151,7 @@ impl ExclusionOperator {
                     key.extend_from_slice(&v.to_be_bytes());
                 }
             }
+            Self::TimestampOverlap => timestamp::append(key,value)?,
             _ => Int4Range::from_bytes(value)?.append_key(key),
         }
         Some(())

@@ -3,10 +3,10 @@ Result
   Output: (InitPlan expr_1).col1, (InitPlan expr_2).col1
   InitPlan expr_1
     ->  Result
-          Output: CURRENT_TIMESTAMP(6)
+          Output: now()
   InitPlan expr_2
     ->  Result
-          Output: CURRENT_TIMESTAMP(6)
+          Output: now()
   ->  Values Scan on "*VALUES*"
         Output: "*VALUES*".column1
 QUERY PLAN
@@ -26,12 +26,12 @@ Result
         Output: "*VALUES*".column1
   SubPlan expr_1
     ->  Result
-          Output: CURRENT_TIMESTAMP(6)
+          Output: now()
           ->  Result
                 Filter: ("*VALUES*".column1 = "*VALUES*".column1)
   SubPlan expr_2
     ->  Result
-          Output: CURRENT_TIMESTAMP(6)
+          Output: now()
           ->  Result
                 Filter: ("*VALUES*".column1 = "*VALUES*".column1)
 QUERY PLAN

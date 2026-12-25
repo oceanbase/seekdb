@@ -32,7 +32,28 @@ pub struct SetContext<'a> {
     pub reserve: &'a mut dyn FnMut(usize) -> bool,
 }
 
+/// DEFAULT is an expression, not a precomputed argument. The evaluator
+/// executes only the selected arm after path and target coercion.
+pub enum JsonPathOutput {
+    Value(ScalarValue),
+    Default(usize),
+}
+
 pub trait ExecutionServices {
+    fn json_path(&self, spec: sql_types::postgres::sql_json::PathSpec, inputs:&[(ScalarValue,Oid)],
+        result:&sql_types::SqlType, context:FunctionContext<'_>, _column:Option<&str>) -> Result<JsonPathOutput, FunctionError> {
+        crate::builtins::jsonpath::stored_path(spec, inputs, result, context)
+    }
+
+    fn json_default(&self, _spec:sql_types::postgres::sql_json::PathSpec, _index:usize,
+        value:Result<ScalarValue,sql_error::Diagnostic>, source:&sql_types::SqlType, result:&sql_types::SqlType)
+        -> Result<ScalarValue, FunctionError> {
+        let value = value.map_err(|d| FunctionError::Function(Box::new(d)))?;
+        if value.is_null() || source == result {return Ok(value);}
+        let text = crate::conversion::postgres_text(&value, source.base_type().oid())?;
+        crate::conversion::input_value(None, text, result)
+    }
+
     fn mark_sleeping(&self, _sleeping: bool) {}
     /// A SQL session may own settings in the server variable store.
     fn session_value(
@@ -74,6 +95,10 @@ pub trait ExecutionServices {
         _set: SetContext<'_>,
     ) -> Result<crate::SetRows, FunctionError> {
         self.call_set_typed(function, arguments, result)
+    }
+    /// Resolve domain storage without losing the declared pg_range subtype.
+    fn range_base_type(&self, oid: Oid) -> Result<Oid, FunctionError> {
+        Ok(oid)
     }
     /// Live, non-dropped fields of a named row type in the execution snapshot.
     fn composite_types(&self, _oid: Oid) -> Result<Vec<sql_types::SqlType>, FunctionError> {

@@ -108,6 +108,8 @@ impl ScalarEntry {
                 if argument.oid() != expected { return Err(PrepareError::ArgumentType(index)); }
             }
             return Ok(());
+        } else if signature.result == Oid::ANY_RANGE && description.return_type.range_subtype().is_some() {
+            // Polymorphic range results retain the concrete catalog declaration.
         } else if !shared_cast && !matches_type(result, signature.result) {
             return Err(PrepareError::ReturnType);
         }
@@ -120,7 +122,15 @@ impl ScalarEntry {
             } else {
                 signature.args[index]
             };
-            if expected == Oid::ANY_RANGE && argument.range_subtype() == Some(result) {
+            if signature.oid == sql_types::postgres::builtins::procedure::UNNEST {
+                if let Some(ty) = argument.base_type().record_element() {
+                    if result == ty || (result == Oid::RECORD && description.return_type.record_fields().is_some()) {
+                        continue;
+                    }
+                    return Err(PrepareError::ReturnType);
+                }
+            }
+            if matches!(expected,Oid::ANY_RANGE | Oid::ANY_MULTIRANGE) && argument.base_type().range_subtype().is_some() {
                 continue;
             }
             if expected == Oid::RECORD && argument.base_type().is_composite() {
@@ -149,6 +159,8 @@ fn matches_type(actual: Oid, expected: Oid) -> bool {
     actual == expected
         || match expected {
             Oid::ANY | Oid::ANYELEMENT | Oid::ANYCOMPATIBLE => true,
+            Oid::ANY_RANGE => actual.is_range(),
+            Oid::ANY_MULTIRANGE => actual.is_multirange(),
             Oid::ANYARRAY | Oid::ANYCOMPATIBLEARRAY => actual.array_element().is_some(),
             Oid::ANYNONARRAY => actual.array_element().is_none(),
             _ => false,

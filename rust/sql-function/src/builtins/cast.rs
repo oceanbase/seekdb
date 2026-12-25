@@ -221,6 +221,44 @@ fn check_json_stack(context: Option<&FunctionContext<'_>>, input: &str) -> Resul
     Ok(())
 }
 
+fn jsonpath_input(input: &str) -> Result<ScalarValue, FunctionError> {
+    use json::postgres::jsonpath::{normalize_checked, InputError};
+    use sql_error::{Diagnostic, SqlState};
+    let mut invalid_pattern = None;
+    let result = normalize_checked(input, |source, flags| {
+        if invalid_pattern.is_none() && !flags.contains('q') {
+            invalid_pattern = super::regexp::Pattern::compile(source, flags).err();
+        }
+    });
+    if let Some(error) = invalid_pattern {
+        return Err(FunctionError::Function(Box::new(error)));
+    }
+    let err = match result {
+        Ok(normalized) => return Ok(text(normalized)),
+        Err(err) => err,
+    };
+    let mut report = match err {
+        InputError::Invalid => return Err(FunctionError::InvalidText),
+        InputError::Syntax(ref message) => Diagnostic::error(SqlState::SYNTAX_ERROR, message.clone()),
+        InputError::Null => Diagnostic::error(SqlState::UNTRANSLATABLE_CHARACTER, "unsupported Unicode escape sequence"),
+        InputError::LowSurrogate | InputError::HighSurrogate => Diagnostic::error(
+            SqlState::INVALID_TEXT_REPRESENTATION, "invalid input syntax for type jsonpath"),
+        InputError::RegexFlag(_) => Diagnostic::error(SqlState::SYNTAX_ERROR, "invalid input syntax for type jsonpath"),
+        InputError::ExpandedRegex => Diagnostic::error(SqlState::FEATURE_NOT_SUPPORTED,
+            r#"XQuery "x" flag (expanded regular expressions) is not implemented"#),
+        InputError::Range => Diagnostic::error(SqlState::NUMERIC_VALUE_OUT_OF_RANGE, "value overflows numeric format"),
+        InputError::Depth => Diagnostic::error(SqlState::PROGRAM_LIMIT_EXCEEDED, "jsonpath nesting limit exceeded"),
+    };
+    report.detail = match err {
+        InputError::Null => Some(r"\u0000 cannot be converted to text.".into()),
+        InputError::HighSurrogate => Some("Unicode high surrogate must not follow a high surrogate.".into()),
+        InputError::LowSurrogate => Some("Unicode low surrogate must follow a high surrogate.".into()),
+        InputError::RegexFlag(c) => Some(format!(r#"Unrecognized flag character "{c}" in LIKE_REGEX predicate."#)),
+        _ => None,
+    };
+    Err(FunctionError::Function(Box::new(report)))
+}
+
 pub(super) fn json_error(input: &str, error: json::postgres::Error) -> FunctionError {
     use json::postgres::{Error, EscapeError};
     use sql_error::{Diagnostic, SqlState};
@@ -322,7 +360,7 @@ pub fn postgres_text(value: &ScalarValue, source: Oid) -> Result<String, Functio
     render(None, value.view(&source.sql_type())?, source)
 }
 
-fn render(
+pub(super) fn render(
     context: Option<&FunctionContext<'_>>,
     value: ScalarValueView<'_>,
     source: Oid,
@@ -677,10 +715,10 @@ fn convert_representation(
             .ok_or(FunctionError::InvalidText)?;
             Ok(ScalarValue::from_bytes(result, id.as_bytes())?)
         }
-        Oid::INT4_RANGE => {
-            let range = sql_types::postgres::Int4Range::parse(&render(context, view, source)?)
-                .ok_or(FunctionError::InvalidText)?;
-            Ok(text(range.to_string()))
+        oid if oid.range_family().is_some() => {
+            let family=oid.range_family().ok_or(FunctionError::TypeMismatch)?;
+            let raw=render(context,view,source)?;
+            Ok(text(super::ranges::range_input(context, family.range,family.subtype,oid==family.multi,&raw)?))
         }
         Oid::INET | Oid::CIDR => {
             let network = sql_types::postgres::Network::parse(
@@ -810,35 +848,7 @@ fn convert_representation(
             integer::vector(&input, element).map(text)
                 .map_err(|(why, suffix)| input_failure(element, suffix, why))
         }
-        Oid::BIT_ARRAY
-        | Oid::VARBIT_ARRAY
-        | Oid::INET_ARRAY
-        | Oid::CIDR_ARRAY
-        | Oid::FLOAT4_ARRAY
-        | Oid::FLOAT8_ARRAY
-        | Oid::INT4_ARRAY
-        | Oid::INT8_ARRAY
-        | Oid::UUID_ARRAY
-        | Oid::BYTEA_ARRAY
-        | Oid::TID_ARRAY
-        | Oid::CHAR_ARRAY
-        | Oid::INT2_VECTOR_ARRAY
-        | Oid::XID_ARRAY
-        | Oid::OID_VECTOR_ARRAY
-        | Oid::TIMESTAMPTZ_ARRAY | Oid::INTERVAL_ARRAY | Oid::TIMESTAMP_ARRAY
-        | Oid::INT2_ARRAY
-        | Oid::OID_ARRAY
-        | Oid::REGCLASS_ARRAY
-        | Oid::REGTYPE_ARRAY
-        | Oid::POINT_ARRAY
-        | Oid::NUMERIC_ARRAY
-        | Oid::BOOL_ARRAY
-        | Oid::ACLITEM_ARRAY
-        | Oid::NAME_ARRAY
-        | Oid::VARCHAR_ARRAY
-        | Oid::BPCHAR_ARRAY
-        | Oid::JSON_ARRAY | Oid::JSONB_ARRAY | Oid::JSONPATH_ARRAY
-        | Oid::TEXT_ARRAY => {
+        array if array.is_true_array() => {
             let input = render(context, view, source)?;
             let ty = if matches!((source, target), (Oid::INT2_VECTOR, Oid::INT2_ARRAY)
                 | (Oid::OID_VECTOR, Oid::REGTYPE_ARRAY)) {
@@ -846,7 +856,8 @@ fn convert_representation(
             } else {
                 target
             };
-            let mut array = if matches!(ty, Oid::BYTEA_ARRAY | Oid::JSON_ARRAY | Oid::JSONPATH_ARRAY | Oid::JSONB_ARRAY | Oid::INTERVAL_ARRAY | Oid::TIMESTAMPTZ_ARRAY | Oid::TIMESTAMP_ARRAY | Oid::XID_ARRAY | Oid::INT2_ARRAY | Oid::INT4_ARRAY | Oid::INT8_ARRAY) {
+            let mut array = if ty.array_element().is_some_and(|e| e.range_family().is_some())
+                || matches!(ty, Oid::BYTEA_ARRAY | Oid::JSON_ARRAY | Oid::JSONPATH_ARRAY | Oid::JSONB_ARRAY | Oid::INTERVAL_ARRAY | Oid::TIMESTAMPTZ_ARRAY | Oid::TIMESTAMP_ARRAY | Oid::XID_ARRAY | Oid::INT2_ARRAY | Oid::INT4_ARRAY | Oid::INT8_ARRAY) {
                 let element = ty.array_element().ok_or(FunctionError::InvalidProgram)?;
                 let mut items = Vec::new();
                 let mut failure = None;
@@ -914,9 +925,7 @@ fn convert_representation(
             Ok(ScalarValue::bigint(oid.into()))
         }
         Oid::JSONPATH if source == Oid::JSONPATH => Ok(value),
-        Oid::JSONPATH => json::postgres::jsonpath::normalize(&render(context, view, source)?)
-            .map(text)
-            .map_err(|_| FunctionError::InvalidText),
+        Oid::JSONPATH => jsonpath_input(&render(context, view, source)?),
         Oid::TSQUERY if source == Oid::TSQUERY => Ok(value),
         Oid::TSQUERY => super::search::query_input(&render(context, view, source)?).map(text),
         Oid::TSVECTOR if source == Oid::TSVECTOR => Ok(value),

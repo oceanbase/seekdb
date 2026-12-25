@@ -869,6 +869,7 @@ enum Operator {
         launched: Option<usize>,
     },
     Function {
+        table: bool,
         name: String,
         schema: Option<String>,
         alias: String,
@@ -1228,6 +1229,7 @@ pub(in crate::session) struct Description<'a> {
     pending: std::collections::HashMap<usize, Vec<Label>>,
     aliases: Aliases,
     subplans: usize,
+    values_count: usize,
     windows: usize,
     verbose: bool,
 }
@@ -1471,10 +1473,13 @@ fn sort_keys(
     }
     keys.iter()
         .map(|k| {
-            let label = slots
-                .get(k.slot.0)?
-                .as_ref()?
-                .key(&input_layout.column(k.slot.0)?.sql_type)?;
+            let slot = slots.get(k.slot.0)?.as_ref()?;
+            // A cast is a non-variable ORDER BY expression. The group
+            // target below the sort still prints the cast itself.
+            let label = match slot {
+                Label::Coercion(s) => format!("({s})"),
+                _ => slot.key(&input_layout.column(k.slot.0)?.sql_type)?,
+            };
             sort_key(k, label)
         })
         .collect()
@@ -1813,6 +1818,7 @@ impl<'a> Description<'a> {
             pending: Default::default(),
             aliases: Default::default(),
             subplans: 0,
+            values_count: 0,
             windows: 0,
             verbose,
         };
@@ -1855,7 +1861,7 @@ impl<'a> Description<'a> {
                             plan,
                             images,
                             &mut todo,
-                            &mut result.subplans,
+                            &mut result,
                         )?;
                         continue;
                     }
@@ -2244,6 +2250,12 @@ impl<'a> Description<'a> {
                             scopes.last(),
                             columns,
                             consumer,
+                            todo.iter().rev().take(2).find_map(|task| match task {
+                                Task::Finish(Aggregate { keys, .. }) => Some(keys.as_slice()),
+                                Task::Finish(WindowAggregates { partition, .. }
+                                    | WindowRows { partition, .. }) => Some(partition.as_slice()),
+                                _ => None,
+                            }),
                         )?,
                     };
                     if let Some((_, scope)) = boundaries
@@ -2684,11 +2696,17 @@ impl<'a> Description<'a> {
         children: Vec<Id>,
         scope: Option<&Derived>,
     ) -> Input {
-        let n = self
-            .steps
-            .iter()
-            .filter(|step| matches!(step.op, Operator::Values(_)))
-            .count();
+        let (alias, slots) = self.value_columns(node, width, scope);
+        let input = self.push(Operator::Values(alias), Source::Node(node), children, slots);
+        if self.verbose {
+            self.describe_output(input.id, &input.slots);
+        }
+        input
+    }
+
+    fn value_columns(&mut self, node: &'a Node, width: usize, scope: Option<&Derived>) -> (String, Slots) {
+        let n = self.values_count;
+        self.values_count += 1;
         let alias = if let Some(scope) = scope {
             scope.alias.clone()
         } else if n == 0 {
@@ -2712,14 +2730,7 @@ impl<'a> Description<'a> {
                 })
             })
             .collect();
-        let input = self.push(Operator::Values(alias), Source::Node(node), children, slots);
-        if self.verbose {
-            self.steps[input.id.0].output = expressions::visible(&input.slots)
-                .filter_map(Label::text)
-                .map(str::to_owned)
-                .collect();
-        }
-        input
+        (alias, slots)
     }
 
     fn append(
@@ -2878,6 +2889,7 @@ impl<'a> Description<'a> {
         outer: Option<&Slots>,
         columns: Option<&[crate::SelectColumn]>,
         consumer_layout: Option<&std::sync::Arc<sql_types::RowLayout>>,
+        group_inputs: Option<&[physical_plan::SortKey]>,
     ) -> Option<Input> {
         use PhysicalOperator::*;
         let verbose = self.verbose;
@@ -2950,6 +2962,40 @@ impl<'a> Description<'a> {
                 } else {
                     None
                 };
+                // PostgreSQL evaluates scalar constructors in a projection-capable
+                // target list. An InitPlan also shares its owning Result target.
+                let json_projection = expressions::json_projection(expressions);
+                let window_keys = match child.as_ref() {
+                    WindowAggregates { partition, peers, .. } | WindowRows { partition, peers, .. }
+                        if json_projection && verbose => partition.iter().chain(peers)
+                        .filter_map(|k| input.slots.get(k.slot.0)?.as_ref()?.text().map(str::to_owned))
+                        .collect::<Vec<_>>(),
+                    _ => Vec::new(),
+                };
+                let owner = &self.steps[input.id.0];
+                let transition = consumer_layout.is_some_and(|l| origins.targets.json_transition(l));
+                let delayed = matches!(expressions, physical_plan::Projection::Prefix(_))
+                    && matches!(child.as_ref(), Projection { input, .. } if matches!(input.as_ref(),
+                        Sort { input, .. } if matches!(input.as_ref(), Aggregate { .. })));
+                let keep_targets = delayed || (matches!(expressions, physical_plan::Projection::Prefix(_))
+                    && matches!(child.as_ref(), Projection { expressions: p, .. } if expressions::json_projection(p))
+                    && matches!(owner.op, Operator::Window { .. }))
+                    || (json_projection && matches!(owner.op, Operator::Aggregate { .. })
+                        && consumer_layout.is_some());
+                let function = matches!(owner.op, Operator::Function { .. })
+                    && origins.functions.len() == 1 && origins.relations.is_empty();
+                let targets = if transition && function {
+                    group_inputs.and_then(|keys| aggregate::scan_targets(
+                        access, expressions, &input.slots, &origins.functions[0].columns, keys, outer))
+                } else { None };
+                let same_target = targets.is_some() || (json_projection && matches!(owner.op,
+                    Operator::Aggregate { .. } | Operator::Function { .. } | Operator::Window { .. }))
+                    || (matches!(owner.op, Operator::Result) && !owner.children.is_empty()
+                        && owner.children.iter().all(|e| matches!(e.role, Role::Attached(_)))
+                        && owner.filter.is_empty());
+                if targets.is_some() || (json_projection && function) {
+                    input.slots.clone_from(&origins.functions[0].columns);
+                }
                 let (slots, computed) =
                     if !verbose && columns.is_some() && consumer_layout.is_none() {
                         // A terminal projection has no parent consuming its labels.
@@ -2992,10 +3038,28 @@ impl<'a> Description<'a> {
                         vec![out.id],
                     );
                 } else if computed {
-                    out.id = self.step(Operator::Result, Source::Node(node), vec![out.id]);
+                    // A join can project coerced keys in its own target list.
+                    // A separate Result remains necessary for other expressions.
+                    let join_casts = matches!(self.steps[out.id.0].op, Operator::Join { .. })
+                        && !out.slots.is_empty()
+                        && out.slots.iter().all(|s| matches!(s, Some(Label::Coercion(_))));
+                    if !join_casts && !same_target {
+                        out.id = self.step(Operator::Result, Source::Node(node), vec![out.id]);
+                    }
                 }
-                if verbose && !out.slots.is_empty() {
+                if let Some((output, labels)) = targets {
+                    for (slot, label) in labels {
+                        if out.slots.get(slot)?.is_some() {
+                            out.slots[slot] = Some(label);
+                        }
+                    }
+                    if verbose { self.steps[out.id.0].output = output; }
+                } else if verbose && !keep_targets && !out.slots.is_empty() && !(transition && matches!(child.as_ref(), OneRow)) {
                     self.describe_output(out.id, &out.slots);
+                    let output = &mut self.steps[out.id.0].output;
+                    for key in window_keys {
+                        if !output.contains(&key) { output.push(key); }
+                    }
                 }
                 out
             }
@@ -3259,6 +3323,30 @@ impl<'a> Description<'a> {
                 if *presorted > keys.len() {
                     return None;
                 }
+                let transition = origins.targets.json_transition(input_layout);
+                // A delayed target reads the aggregate result from the sort
+                // tuple. Preserve its argument metadata for SQL/JSON RETURNING.
+                let sorted_group = input.slots.iter().any(|s| matches!(s, Some(Label::JsonAggregate(_))))
+                    && matches!(node, Sort { input, .. } if matches!(input.as_ref(), Aggregate { .. }));
+                if let Sort { input: source, .. } = node {
+                    if let Aggregate { expressions, .. } = source.as_ref() {
+                        for (slot, expr) in input.slots.iter_mut().zip(expressions).filter(|_| sorted_group) {
+                            match slot {
+                                Some(Label::JsonAggregate(agg)) => agg.call = format!("({})", agg.call),
+                                Some(Label::Plain(call)) if !matches!(expr, AggregateExpr::GroupKey(_) |
+                                    AggregateExpr::Dependent(_)) => *call = format!("({call})"),
+                                _ => (),
+                            }
+                        }
+                    }
+                }
+                if transition {
+                    for key in keys {
+                        if let Some(Label::Target { expression: Some(_), key, .. }) = input.slots.get_mut(key.slot.0)? {
+                            *key = format!("({key})");
+                        }
+                    }
+                }
                 let keys = sort_keys(keys, input_layout, &input.slots)?;
                 let mut out = input;
                 out.id = self.step(
@@ -3270,6 +3358,26 @@ impl<'a> Description<'a> {
                     Source::Node(node),
                     vec![out.id],
                 );
+                if sorted_group && verbose {
+                    self.describe_output(out.id, &out.slots);
+                } else if transition && verbose {
+                    let display = &mut self.steps[out.id.0].output;
+                    for label in out.slots.iter().flatten() {
+                        match label {
+                            Label::Target { output, expression: Some(expr), .. } => {
+                                if let Some(value) = display.iter_mut().find(|s| *s == expr) {
+                                    value.clone_from(output);
+                                }
+                            }
+                            Label::JsonAggregate(call) => {
+                                if let Some(value) = display.iter_mut().find(|s| **s == call.call) {
+                                    *value = format!("({value})");
+                                }
+                            }
+                            _ => {}
+                        }
+                    }
+                }
                 out
             }
             LockRows {

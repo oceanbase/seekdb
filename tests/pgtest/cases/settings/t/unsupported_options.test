@@ -8,8 +8,13 @@ SHOW default_text_search_config;
 SET jit = on;
 --error 42704
 SET jit_above_cost = 0;
---error 42704
-SET default_toast_compression = 'pglz';
+SET default_toast_compression = 'PGLZ';
+SELECT setting, vartype, context, enumvals, boot_val, reset_val
+FROM pg_settings WHERE name='default_toast_compression';
+--error 22023
+SET default_toast_compression = 'missing_method';
+RESET default_toast_compression;
+SHOW default_toast_compression;
 --error 42704
 SET lc_numeric = 'C';
 --error 42704
@@ -17,7 +22,7 @@ RESET transaction_deferrable;
 --error 42704
 SET default_transaction_deferrable = on;
 SELECT count(*) AS unsupported FROM pg_settings
-WHERE name IN ('jit', 'jit_above_cost', 'default_toast_compression', 'lc_numeric',
+WHERE name IN ('jit', 'jit_above_cost', 'lc_numeric',
                'temp_buffers', 'block_size', 'transaction_deferrable', 'default_transaction_deferrable');
 --error 42704
 SET ob_query_timeout = 100000;

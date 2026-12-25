@@ -249,9 +249,11 @@ pub(super) fn returns(
         .zip(output_types)
     {
         bindings.push(query::PlOutput { position, inout });
+        // SQL has separate input and output namespaces. PL/pgSQL also
+        // declares both sets of names as variables in the same block.
         if !name.is_empty()
             && (!used.insert(name)
-                || (!inout && syntax.args.iter().any(|(arg, _)| *arg == Some(name))))
+                || (procedural && !inout && syntax.args.iter().any(|(arg, _)| *arg == Some(name))))
         {
             return Err(Diagnostic::error(
                 SqlState::INVALID_FUNCTION_DEFINITION,
@@ -328,6 +330,9 @@ pub(super) fn returns(
         )
         .into());
     }
+    // A polymorphic result needs signature validation even when every input
+    // is concrete. Resolving it as a column would report the wrong error.
+    let validate_polymorphic = procedural || (!body.language_c && !body.internal);
     let result = match declared {
         Some(oid)
             if body.returns_set && outputs.len() == 1 && outputs[0].1 == oid && !body.plpgsql =>
@@ -367,10 +372,9 @@ pub(super) fn returns(
             }
             ty
         }
-        Some(oid) if procedural && outputs.is_empty() && oid.family().is_some() => oid.sql_type(),
-        Some(
-            oid @ (Oid::ANYELEMENT | Oid::ANYARRAY | Oid::ANYCOMPATIBLE | Oid::ANYCOMPATIBLEARRAY),
-        ) if (polymorphic_sql || polymorphic_block) && outputs.is_empty() => oid.sql_type(),
+        Some(oid) if validate_polymorphic && outputs.is_empty() && oid.family().is_some() => {
+            oid.sql_type()
+        }
         Some(Oid::ANYELEMENT) if (body.language_c || body.window) && outputs.is_empty() => {
             if !args.iter().any(|ty| ty.oid() == Oid::ANYELEMENT) {
                 return Err(Diagnostic::error(
@@ -409,7 +413,7 @@ pub(super) fn returns(
             resolver.require_type_usage(ty.oid())?;
         }
     }
-    if procedural || (!body.language_c && !body.internal) {
+    if validate_polymorphic {
         for oid in std::iter::once(result.oid()).chain(outputs.iter().map(|(_, ty)| *ty)) {
             if let Some(required) = oid.missing_polymorphic_input(args) {
                 let mut error = Diagnostic::error(

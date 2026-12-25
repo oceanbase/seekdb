@@ -14,6 +14,7 @@
 
 //! Render stored definitions with names from the very snapshot that restored
 //! their OIDs and column identities. Never rebind an original SQL spelling.
+mod json_table;
 use super::{Class, Error, Oid, Operator, Proc, Resolver, Result};
 use query::{
     ColumnIdentity, ColumnRef, Expr, Function, JoinKind, LiteralForm, LogicalOperator, Predicate, Query,
@@ -574,7 +575,7 @@ impl<'a, 's, 'p> Definition<'a, 's, 'p> {
                         suffix.push_str(&format!(" USING {}", column(offset + 1)?));
                     }
                 }
-                if self.pretty {
+                if self.pretty && (recursive(cte) || (cte.query.options.values_list && !cte.materialized)) {
                     let mut label = display_name(&cte.name, true)?;
                     if !cte.column_aliases.is_empty() {
                         let names = cte.column_aliases.iter().map(|c| display_name(c, true)).collect::<Result<Vec<_>>>()?;
@@ -598,7 +599,7 @@ impl<'a, 's, 'p> Definition<'a, 's, 'p> {
                     self.select(&cte.query, None)?
                 ));
             }
-            let sep = if self.pretty { "\n " } else { " " };
+            let sep = if self.pretty && q.common_tables.iter().any(|c| c.materialized || recursive(c) || c.query.options.values_list) { "\n " } else { " " };
             sql.push_str(&format!("{keyword} {}{sep}", definitions.join(", ")));
         }
         if let Some(set) = &q.set {
@@ -974,6 +975,14 @@ impl<'a, 's, 'p> Definition<'a, 's, 'p> {
                     RangeTableEntry::Derived { query, .. } => format!("({})", self.select(query, None)?),
                     RangeTableEntry::Generator { argument, cast, ordinality, columns, .. } => {
                         let mut text = self.range_source(argument)?;
+                        if matches!(argument, Expr::Call{ function:Function::SqlJson(sql_types::postgres::sql_json::SqlJson::Table(_)),..}){
+                            if self.pretty && argument.any_child(json_table::references_column) {text.insert_str(0,"LATERAL ");}
+                            if entry.visible_name()!=b"json_table" {
+                                text.push(' ');
+                                text.push_str(&self.visible_alias(0,index.0)?);
+                            }
+                            return Ok(text);
+                        }
                         if *cast {
                             let ty = argument.sql_type().ok_or(Error::InvalidCatalog)?;
                             let target = self.resolver.format_type(ty.oid(), Some(ty.typmod()))?;
@@ -1250,8 +1259,6 @@ impl<'a, 's, 'p> Definition<'a, 's, 'p> {
             }
             (RangeTableEntry::Generator { columns, .. }, ColumnIdentity::Output(i)) =>
                 display_name(columns.get(i.0).ok_or(Error::InvalidCatalog)?, quote_minimally)?,
-            (RangeTableEntry::JsonTable(_), _) =>
-                return Err(Error::UnsupportedView),
             _ => return Err(Error::InvalidCatalog),
         };
         Ok(match self.alias(levels, index)? {
@@ -1571,6 +1578,9 @@ impl<'a, 's, 'p> Definition<'a, 's, 'p> {
                 }
             }
         }
+        if parent == "||" && matches!(arg, Expr::Literal(l) if l.form == LiteralForm::Text) {
+            return Ok(format!("{text}::text"));
+        }
         if parent == "#" {
             if let Expr::Call { function: Function::CatalogCast { .. }, operands, return_type, .. } = arg {
                 if let [input] = operands.as_ref() {
@@ -1764,6 +1774,58 @@ impl<'a, 's, 'p> Definition<'a, 's, 'p> {
                 }
                 Function::Sql { oid, supplied, .. } => format!("{}({})", self.resolver.function_label(*oid)?,
                     self.args(operands.get(..*supplied).ok_or(Error::InvalidCatalog)?)?),
+                Function::SqlJson(sql_types::postgres::sql_json::SqlJson::ArrayQuery { formatted }) => {
+                    let Some(Expr::Subquery { index, .. }) = operands.first() else { return Err(Error::InvalidCatalog) };
+                    let wrapper = self.scope(0)?.subqueries.get(*index).ok_or(Error::InvalidCatalog)?;
+                    let [query::RangeTableEntry::Derived { query, .. }] = wrapper.relations.as_slice() else { return Err(Error::InvalidCatalog) };
+                    let body = self.select(query, None)?.replace('\n', "\n        ");
+                    let fmt = if *formatted { " FORMAT JSON" } else { "" };
+                    format!("JSON_ARRAY( {body}{fmt} RETURNING {})", result.oid().display_name())
+                }
+                Function::SqlJson(op @ sql_types::postgres::sql_json::SqlJson::Aggregate { .. })
+                    if matches!(operands.first(), Some(Expr::Aggregate(_))) => {
+                    let Expr::Aggregate(a) = &operands[0] else { return Err(Error::InvalidCatalog) };
+                    let fields = a.arguments.iter().map(|arg| self.expr(arg)).collect::<Result<Vec<_>>>()?;
+                    let order = if a.order.is_empty() { String::new() }
+                        else { format!(" ORDER BY {}", self.sort_keys(&a.order, KeyContext::LocalOrder)?) };
+                    let mut call = op.render_aggregate(&fields,&order,result.oid()).ok_or(Error::InvalidCatalog)?;
+                    if let Some(test) = &a.filter {
+                        let condition = match test {
+                            Expr::Predicate(p) => self.conditions(std::slice::from_ref(p))?,
+                            _ => self.expr(test)?,
+                        };
+                        call.push_str(&format!(" FILTER (WHERE {condition})"));
+                    }
+                    call
+                }
+                Function::SqlJson(sql_types::postgres::sql_json::SqlJson::Table(_)) =>
+                    self.json_table(e, 12, &mut 0)?,
+                Function::SqlJson(op) => {
+                    use sql_types::postgres::sql_json::SqlJson;
+                    let mut fields = operands.iter().map(|field| self.expr(field)).collect::<Result<Vec<_>>>()?;
+                    if let SqlJson::Path(spec) = op {
+                        for (i, (value, text)) in operands.iter().zip(&mut fields).enumerate() {
+                            if let Expr::Call { function: Function::Cast | Function::CatalogCast { .. }, operands, .. } = value {
+                                if let [v @ Expr::Literal(l)] = operands.as_ref() {
+                                    if i == 1 || (i >= 2 && i < spec.inputs() && i % 2 == 0) {
+                                        *text = self.expr(v)?;
+                                    } else if i >= spec.inputs() && result.oid() == Oid::INT4 {
+                                        if let Ok(n) = utf8(&l.bytes)?.parse::<i32>() { *text = n.to_string(); }
+                                    }
+                                }
+                            }
+                            if self.pretty && i >= 2 && i < spec.inputs() && i % 2 == 1
+                                && matches!(value, Expr::Call { function: Function::Procedure(p), .. } if p.operator.is_some()) {
+                                if let Some(s) = text.strip_prefix('(').and_then(|s|s.strip_suffix(')')) { *text = s.to_owned(); }
+                            }
+                        }
+                        let ty = self.resolver.format_type(result.oid(), Some(result.typmod()))?;
+                        op.render_typed(&fields, &ty, self.plan_aliases.is_some()).ok_or(Error::InvalidCatalog)?
+                    } else {
+                        let parens = matches!(op,SqlJson::Is { .. }) && !self.pretty;
+                        op.render(&fields, result.oid(), parens || self.plan_aliases.is_some()).ok_or(Error::InvalidCatalog)?
+                    }
+                }
                 Function::JsonArray { absent, returning } => {
                     let ty = match *returning {
                         Oid::JSON => "json", Oid::JSONB => "jsonb", Oid::TEXT => "text", Oid::BYTEA => "bytea",
@@ -1947,6 +2009,22 @@ impl<'a, 's, 'p> Definition<'a, 's, 'p> {
                     }
                     let ty = self.resolver.format_type(result.oid(), Some(result.typmod()))?;
                     let input = operands.first().ok_or(Error::InvalidCatalog)?;
+                    if result.oid() == Oid::BPCHAR {
+                        if let Expr::Collate { value, target } = input {
+                            if matches!(value.as_ref(), Expr::Literal(l) if l.form == LiteralForm::Text) {
+                                let collation = self.resolver.collation_name(target.collation_oid())?;
+                                return Ok(format!("({}::{ty} COLLATE {})", self.expr(value)?, super::identifier::quote(collation)));
+                            }
+                        }
+                    }
+                    if self.pretty && matches!(function,Function::DomainCast(..)) {
+                        if let Expr::Call { function: Function::Cast | Function::CatalogCast { .. },
+                            operands: args, return_type, .. } = input {
+                            if let [column @ Expr::Column(_)] = args.as_ref() {
+                                if return_type == result.base_type() { return Ok(format!("{}::{ty}", self.expr(column)?)); }
+                            }
+                        }
+                    }
                     if self.pretty && result.typmod() >= 0 {
                         if let Expr::Call { function: Function::Cast | Function::CatalogCast { .. },
                             operands, return_type, .. } = input {
@@ -1984,7 +2062,7 @@ impl<'a, 's, 'p> Definition<'a, 's, 'p> {
                             if self.write_range.is_some() && matches!(result.builtin(), Some(sql_types::Oid::FLOAT8 | sql_types::Oid::NUMERIC)) =>
                             format!("'{text}'::{ty}"),
                         Expr::Null => format!("NULL::{ty}"),
-                        Expr::Literal(l) if self.plan_aliases.is_some() && l.form == LiteralForm::Text =>
+                        Expr::Literal(l) if (self.plan_aliases.is_some() || result.oid() == Oid::JSONB) && l.form == LiteralForm::Text =>
                             format!("{text}::{ty}"),
                         Expr::Column(ColumnRef::Coalesced { .. }) if self.keep_predicate_parens => format!("({text})::{ty}"),
                         Expr::Column(_) | Expr::SignedInteger { .. } | Expr::UnsignedInteger { .. }

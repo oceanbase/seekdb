@@ -1,9 +1,9 @@
 QUERY PLAN
 Result
-  Output: inventory.sku, CURRENT_TIMESTAMP(6)
+  Output: inventory.sku, now()
   Filter: (inventory.sku = 2)
   ->  Result
-        Output: inventory.sku, CURRENT_TIMESTAMP(6)
+        Output: inventory.sku, now()
         ->  Seq Scan on pg_temp.inventory
               Output: sku, quantity
 QUERY PLAN

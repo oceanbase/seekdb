@@ -749,6 +749,7 @@ pub(crate) enum Source {
 
 impl ReadCatalog for &Access<'_> {
     fn languages(&self) -> crate::LanguageRegistry { self.instance.languages }
+    fn session_settings(&self) -> Option<&variables::SessionSettings> { self.settings.map(|(_, s)| s) }
 
     type Metadata = Source;
     type Table = BindingId;

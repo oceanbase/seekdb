@@ -1385,8 +1385,13 @@ fn nested_old_records_obey_the_new_field_domain() {
 fn unsupported_ddl_identifies_the_object_and_feature() {
     with_session(|s| {
         query(s, "CREATE TABLE row_data (i int)").unwrap();
-        let error = failure(s, "CREATE TYPE row_range AS RANGE (SUBTYPE = row_data)");
-        assert!(error.message.contains("row_data"), "{error:?}");
+        let error = failure(
+            s,
+            "CREATE TYPE row_range AS RANGE (SUBTYPE = row_data, SUBTYPE_OPCLASS = missing_row_ops)",
+        );
+        assert_eq!(error.state, SqlState::UNDEFINED_OBJECT, "{error:?}");
+        assert!(error.message.contains("missing_row_ops"), "{error:?}");
+        query(s, "CREATE TYPE row_range AS RANGE (SUBTYPE = row_data)").unwrap();
         query(
             s,
             "CREATE FUNCTION atomic_example() RETURNS int BEGIN ATOMIC SELECT 1; END",

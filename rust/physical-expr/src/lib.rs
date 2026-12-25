@@ -25,6 +25,7 @@ mod evaluate;
 mod expression;
 mod filter_constants;
 mod json_subscript;
+mod json_table;
 mod overflow;
 mod postgres;
 pub mod record;
@@ -65,12 +66,8 @@ pub fn compare_for_ordering(
     right: ScalarValueView<'_>,
     nulls: NullOrder,
 ) -> Result<Ordering, Error> {
-    if let (Some(a), Some(b)) = (postgres::jsonb_bytes(left), postgres::jsonb_bytes(right)) {
-        return json::postgres::compare(
-            std::str::from_utf8(a).map_err(|_| Error::InvalidText)?,
-            std::str::from_utf8(b).map_err(|_| Error::InvalidText)?,
-        )
-        .map_err(|_| Error::InvalidText);
+    if let Some(order) = sql_function::compare_postgres(left, right)? {
+        return Ok(order);
     }
     if let (
         ScalarValueView::Text {

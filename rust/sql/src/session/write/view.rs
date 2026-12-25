@@ -187,6 +187,7 @@ impl StatementWriter for ViewRows<'_, '_, '_> {
         old: &[ScalarValue],
         new: &[ScalarValue],
         columns: &[u64],
+        _partial: bool,
     ) -> error::Result<bool> {
         self.apply(view, TriggerEvent::Update, Some(old), Some(new), columns)
     }

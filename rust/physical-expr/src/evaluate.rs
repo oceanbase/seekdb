@@ -31,11 +31,8 @@ pub(super) fn compare_with_collation(
     right: ScalarValueView<'_>,
     collation: Option<TextCollation>,
 ) -> Result<Ordering, Error> {
-    if let (Some(a), Some(b)) = (postgres::jsonb_bytes(left), postgres::jsonb_bytes(right)) {
-        return json::postgres::compare(
-            std::str::from_utf8(a).map_err(|_| Error::InvalidText)?,
-            std::str::from_utf8(b).map_err(|_| Error::InvalidText)?,
-        ).map_err(|_| Error::InvalidText);
+    if let Some(order) = sql_function::compare_postgres(left, right)? {
+        return Ok(order);
     }
     Ok(match collation {
         Some(rule) => left.compare_text(right, rule)?,
@@ -525,6 +522,9 @@ impl PhysicalExpr {
         context: EvalContext<'_>,
         reserve: &mut dyn FnMut(usize) -> bool,
     ) -> Result<SetRows, Error> {
+        if let Some((op, arguments)) = super::json_table::plan(self) {
+            return super::json_table::evaluate(op, arguments, self.result_type(), inputs, parameters, context, reserve);
+        }
         let fields: &[(String, sql_types::Oid)] = match self.kind() {
             PhysicalExprKind::SessionCall { fields, .. } => fields,
             _ => &[],
@@ -720,6 +720,24 @@ impl PhysicalExpr {
                         Error::Function(Box::new(report))
                     })
                 }),
+            PhysicalExprKind::SessionCall {
+                function: SessionFunction::SqlJson(sql_types::postgres::sql_json::SqlJson::Path(spec), _),
+                arguments, ..
+            } => {
+                use sql_function::JsonPathOutput;
+                let services = context.functions.services;
+                let inputs = arguments.get(..spec.inputs()).ok_or(Error::InvalidProgram)?;
+                let values = inputs.iter().map(|arg| child(arg).map(|v| (v,arg.result_type().base_type().oid())))
+                    .collect::<Result<Vec<_>,_>>()?;
+                match services.json_path(*spec, &values, self.result_type(), context.functions, None)? {
+                    JsonPathOutput::Value(value) => Ok(value),
+                    JsonPathOutput::Default(index) => {
+                        let arg = arguments.get(index).ok_or(Error::InvalidProgram)?;
+                        let value = child(arg).map_err(diagnostic::diagnostic);
+                        Ok(services.json_default(*spec,index,value,arg.result_type(),self.result_type())?)
+                    }
+                }
+            }
             PhysicalExprKind::SessionCall { function, arguments, .. } =>
                 evaluation.invoke(arguments, child, context, |values| {
                     if function.strict() && values.iter().any(ScalarValue::is_null) {
@@ -773,7 +791,7 @@ impl PhysicalExpr {
                     _ => postgres::array_access(*ty, &value, &item, *membership),
                 }
             }
-            PhysicalExprKind::StatementTimestamp { utc, precision } => {
+            PhysicalExprKind::StatementTimestamp { utc, precision, .. } => {
                 let timestamp = context.statement_timestamp.ok_or(Error::MissingInput)?;
                 let offset=if *utc {0} else {context.functions.services.time_zone().map(|zone|zone.offset_at_utc(timestamp.div_euclid(1_000_000))).transpose()?.unwrap_or(0)};
                 let micros=timestamp.checked_add(i64::from(offset)*1_000_000).ok_or(Error::TemporalFieldOverflow)?;

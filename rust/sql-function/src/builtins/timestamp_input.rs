@@ -374,6 +374,13 @@ pub(super) fn read(
     super::clock::convert_calendar(value, result.oid(), result, None)
 }
 
+/// Parse a timestamp constant using the plan's session zone, before rendering it.
+pub fn timestamp_constant(
+    raw: &str, target: Oid, order: DateOrder, zone: &dyn TimestampTimeZone,
+) -> Option<i64> {
+    parse(super::cast::temporal_fields(raw), target, order, Some(zone), None).ok()
+}
+
 pub fn timestamp_literal(
     raw: &str,
     target: Oid,
@@ -382,7 +389,7 @@ pub fn timestamp_literal(
     style: sql_types::postgres::DateStyle,
     zone: &dyn TimestampTimeZone,
 ) -> Option<String> {
-    let value = parse(super::cast::temporal_fields(raw), target, order, Some(zone), None).ok()?;
+    let value = timestamp_constant(raw, target, order, zone)?;
     if let Some(label) = Temporal::timestamp_infinity(value) {
         return Some(label.into());
     }

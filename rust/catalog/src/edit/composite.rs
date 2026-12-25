@@ -72,10 +72,19 @@ impl CatalogEdit<'_> {
             &element
         };
         let reader = self.writer().read;
+        let range;
+        let label_oid = acl.oid;
+        let acl = if acl.typtype == "m" {
+            let owner = reader.resolver().multirange_owner(acl.oid)?.ok_or(Error::InvalidCatalog)?;
+            range = self.bound_type(owner)?;
+            &range
+        } else {
+            acl
+        };
         if acl.typacl.is_some()
             && !reader.has_acl(acl, self.actor, sql_types::postgres::acl::Privileges::USAGE, Default::default())?
         {
-            let label = reader.resolver().with_search_path(self.path).format_type(acl.oid, None)?;
+            let label = reader.resolver().with_search_path(self.path).format_type(label_oid, None)?;
             return Err(Error::RelationPermission("type", label));
         }
         Ok(())
@@ -106,6 +115,12 @@ impl CatalogEdit<'_> {
                 self.lock_scalar_type(&ty, catalog_storage::ObjectLockMode::AccessShare)?;
                 if ty.typbasetype != Oid::INVALID {
                     pending.insert(ty.typbasetype);
+                }
+                // A composite must not contain itself through a range or its companion.
+                if ty.typtype == "m" {
+                    pending.insert(reader.resolver().multirange_owner(oid)?.ok_or(Error::InvalidCatalog)?);
+                } else if ty.typtype == "r" && target.is_some() {
+                    pending.insert(reader.require::<RangeDefinition>(oid)?.rngsubtype);
                 }
                 continue;
             }

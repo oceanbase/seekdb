@@ -1,0 +1,119 @@
+-- Adapted from PostgreSQL 19 src/test/regress/sql/oid8.sql (154617c64f).
+-- PostgreSQL License and copyright notices in tests/pg_regress/upstream/COPYRIGHT.
+--disable_query_log
+CREATE DATABASE pg19_oid8;
+--connect (regress,,,,pg19_oid8)
+
+-- Error responses may include partial rows. Check SQLSTATE instead of those rows.
+
+-- OID8
+CREATE TABLE OID8_TBL(f1 oid8);
+INSERT INTO OID8_TBL(f1) VALUES ('1234');
+INSERT INTO OID8_TBL(f1) VALUES ('1235');
+INSERT INTO OID8_TBL(f1) VALUES ('987');
+INSERT INTO OID8_TBL(f1) VALUES ('-1040');
+INSERT INTO OID8_TBL(f1) VALUES ('99999999');
+INSERT INTO OID8_TBL(f1) VALUES ('5     ');
+INSERT INTO OID8_TBL(f1) VALUES ('   10  ');
+INSERT INTO OID8_TBL(f1) VALUES ('123456789012345678');
+
+-- UINT64_MAX
+INSERT INTO OID8_TBL(f1) VALUES ('18446744073709551615');
+
+-- leading/trailing hard tab is also allowed
+INSERT INTO OID8_TBL(f1) VALUES ('	  15 	  ');
+
+-- bad inputs
+--disable_result_log ONCE
+--error 22P02
+INSERT INTO OID8_TBL(f1) VALUES ('');
+--disable_result_log ONCE
+--error 22P02
+INSERT INTO OID8_TBL(f1) VALUES ('    ');
+--disable_result_log ONCE
+--error 22P02
+INSERT INTO OID8_TBL(f1) VALUES ('asdfasd');
+--disable_result_log ONCE
+--error 22P02
+INSERT INTO OID8_TBL(f1) VALUES ('99asdfasd');
+--disable_result_log ONCE
+--error 22P02
+INSERT INTO OID8_TBL(f1) VALUES ('5    d');
+--disable_result_log ONCE
+--error 22P02
+INSERT INTO OID8_TBL(f1) VALUES ('    5d');
+--disable_result_log ONCE
+--error 22P02
+INSERT INTO OID8_TBL(f1) VALUES ('5    5');
+--disable_result_log ONCE
+--error 22P02
+INSERT INTO OID8_TBL(f1) VALUES (' - 500');
+--disable_result_log ONCE
+--error 22003
+INSERT INTO OID8_TBL(f1) VALUES ('3908203590239580293850293850329485');
+--disable_result_log ONCE
+--error 22003
+INSERT INTO OID8_TBL(f1) VALUES ('-1204982019841029840928340329840934');
+
+-- UINT64_MAX + 1
+--disable_result_log ONCE
+--error 22003
+INSERT INTO OID8_TBL(f1) VALUES ('18446744073709551616');
+SELECT * FROM OID8_TBL;
+
+-- Also try it with non-error-throwing API
+SELECT pg_input_is_valid('1234', 'oid8');
+SELECT pg_input_is_valid('01XYZ', 'oid8');
+SELECT * FROM pg_input_error_info('01XYZ', 'oid8');
+SELECT pg_input_is_valid('3908203590239580293850293850329485', 'oid8');
+SELECT * FROM pg_input_error_info('-1204982019841029840928340329840934', 'oid8');
+
+-- Operators
+SELECT o.* FROM OID8_TBL o WHERE o.f1 = 1234;
+SELECT o.* FROM OID8_TBL o WHERE o.f1 <> '1234';
+SELECT o.* FROM OID8_TBL o WHERE o.f1 <= '1234';
+SELECT o.* FROM OID8_TBL o WHERE o.f1 < '1234';
+SELECT o.* FROM OID8_TBL o WHERE o.f1 >= '1234';
+SELECT o.* FROM OID8_TBL o WHERE o.f1 > '1234';
+
+-- Casts
+SELECT 1::int2::oid8;
+SELECT 1::int4::oid8;
+SELECT 1::int8::oid8;
+SELECT 1::oid8::int8;
+SELECT 1::oid::oid8;
+--disable_result_log ONCE
+--error 42846
+SELECT 1::oid8::oid;
+
+-- Aggregates
+SELECT min(f1), max(f1) FROM OID8_TBL;
+
+-- Check btree and hash opclasses
+EXPLAIN (COSTS OFF)
+SELECT DISTINCT (i || '000000000000' || j)::oid8 f
+  FROM generate_series(1, 10) i,
+       generate_series(1, 10) j,
+       generate_series(1, 5) k
+  WHERE i <= 10 AND j > 0 AND j <= 10
+  ORDER BY f;
+SELECT DISTINCT (i || '000000000000' || j)::oid8 f
+  FROM generate_series(1, 10) i,
+       generate_series(1, 10) j,
+       generate_series(1, 5) k
+  WHERE i <= 10 AND j > 0 AND j <= 10
+  ORDER BY f;
+
+-- 3-way compare for btrees
+SELECT btoid8cmp(1::oid8, 2::oid8) < 0 AS val_lower;
+SELECT btoid8cmp(2::oid8, 2::oid8) = 0 AS val_equal;
+SELECT btoid8cmp(2::oid8, 1::oid8) > 0 AS val_higher;
+
+-- oid8 has btree and hash opclasses
+CREATE INDEX on OID8_TBL USING btree(f1);
+CREATE INDEX ON OID8_TBL USING hash(f1);
+DROP TABLE OID8_TBL;
+
+--switch default
+--disconnect regress
+DROP DATABASE pg19_oid8;

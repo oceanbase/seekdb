@@ -27,13 +27,17 @@ use call::FunctionCall;
 use info::ScalarFunction;
 use registry::FunctionRegistry;
 
+pub use builtins::ranges::{
+    Accumulator as RangeAccumulator, RangeProbe, construct_range, range_input, range_rows,
+};
+pub use builtins::comparison::compare_postgres;
 pub use builtins::aggregate::{AggregateInfo, AggregateState, WindowInfo};
 pub use builtins::cast::literal_output;
 pub use builtins::Moments;
 pub use builtins::{record_image_order, record_mismatch};
 pub use context::{
     with_relation_context, with_standalone_context, ExecutionControl, ExecutionServices,
-    FunctionContext, SetContext, DEFAULT_MEMORY_BUDGET_BYTES,
+    FunctionContext, JsonPathOutput, SetContext, DEFAULT_MEMORY_BUDGET_BYTES,
 };
 pub use error::{ExecutionInterruption, FunctionError};
 pub use info::{CallDescription, FunctionInfo};
@@ -41,7 +45,7 @@ pub use manager::{FunctionManager, PrepareError};
 
 /// Value conversions shared with the scalar evaluator.
 pub mod conversion {
-    pub use crate::builtins::timestamp_input::{timestamp_literal, validate_timestamp};
+    pub use crate::builtins::timestamp_input::{timestamp_constant, timestamp_literal, validate_timestamp};
     pub use crate::builtins::encoding::{decode_bytes, encode_text};
     pub use crate::builtins::bits::check_bit_length;
     pub use crate::builtins::cast::{cast_integer, convert_value, input_value, postgres_input, postgres_text, validate_array_syntax, validate_date};
@@ -54,6 +58,7 @@ pub mod test_support;
 mod tests;
 
 pub type SetRows = Box<dyn Iterator<Item = Result<Vec<values::ScalarValue>, FunctionError>> + Send>;
+pub use builtins::jsonpath::{jsonb_path_rows, json_table_items, path_is_mutable, sql_path_item};
 pub use builtins::extended::time_zone::time_zone_names;
 pub use builtins::extended::{interval, make_interval, regexp_replace, replace_native_text};
 pub use builtins::numeric::numeric_series;

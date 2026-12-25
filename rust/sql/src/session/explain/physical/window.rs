@@ -216,11 +216,17 @@ impl<'a> Description<'a> {
                 sort_keys(partition, layout, slots)?.join(", ")
             ));
         }
+        let transition = origins.json_transition(layout);
         if !peers.is_empty() {
-            parts.push(format!(
-                "ORDER BY {}",
-                sort_keys(peers, layout, slots)?.join(", ")
-            ));
+            // A WindowAgg compares peers for equality. Its child sort
+            // describes the direction and NULL positioning.
+            let order = if transition {
+                peers.iter().map(|k| slots.get(k.slot.0)?.as_ref()?.key(
+                    &layout.column(k.slot.0)?.sql_type)).collect::<Option<Vec<_>>>()?
+            } else {
+                sort_keys(peers, layout, slots)?
+            };
+            parts.push(format!("ORDER BY {}", order.join(", ")));
         }
         if let Some(frame) = frame {
             parts.push(frame_text(frame, slots, layout)?);
@@ -244,7 +250,7 @@ impl<'a> Description<'a> {
         // the first result slot, including offsets and deferred defaults.
         let mut values = Vec::with_capacity(rows.len() + outputs.len());
         for (slot, op) in rows {
-            values.push((*slot, function(access, op, slots, outer)?));
+            values.push((*slot, Label::Plain(function(access, op, slots, outer)?)));
         }
         for (slot, expr) in outputs.iter().zip(aggregates) {
             values.push((
@@ -253,7 +259,14 @@ impl<'a> Description<'a> {
             ));
         }
         for (slot, call) in values {
-            *input.slots.get_mut(slot.0)? = Some(Label::Plain(format!("{call} OVER {name}")));
+            *input.slots.get_mut(slot.0)? = Some(match call {
+                Label::JsonAggregate(mut label) => {
+                    label.suffix.push_str(&format!(" OVER {name}"));
+                    label.call.push_str(&format!(" OVER {name}"));
+                    Label::JsonAggregate(label)
+                }
+                other => Label::Plain(format!("{} OVER {name}",other.text()?)),
+            });
         }
         let run = tests(&conditions.stop, &input.slots)?;
         let filter = if conditions.pass_through {
@@ -266,10 +279,16 @@ impl<'a> Description<'a> {
             run,
             pass: conditions.pass_through,
         };
-        input.id = self.step(op, Source::Node(node), vec![input.id]);
+        let child = input.id;
+        input.id = self.step(op, Source::Node(node), vec![child]);
         let step = &mut self.steps[input.id.0];
         step.filter = filter;
-        if self.verbose {
+        if self.verbose && transition {
+            self.forward_output(input.id, child);
+            for slot in outputs.iter().chain(rows.iter().map(|(s, _)| s)) {
+                self.steps[input.id.0].output.push(input.slots.get(slot.0)?.as_ref()?.text()?.to_owned());
+            }
+        } else if self.verbose {
             step.output = input
                 .slots
                 .iter()

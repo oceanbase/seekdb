@@ -147,6 +147,13 @@ impl crate::IndexAccess {
             Self::SpgistText if keys.len() != 1 || keys[0].atttypid != Oid::TEXT => {
                 return Err(Error::UnsupportedConstraint);
             }
+            Self::GistRange | Self::SpgistRange => {
+                let [key] = keys else { return Err(Error::UnsupportedConstraint) };
+                if !key.atttypid.is_range() && !(self == Self::GistRange && key.atttypid.is_multirange()) {
+                    return Err(Error::UnsupportedConstraint);
+                }
+                return reader.index_classes(self.oid(), keys);
+            }
             Self::GinIntArray => crate::opclass::ARRAY_OPS,
             Self::GinJsonb => crate::opclass::JSONB_OPS,
             Self::GinPath => crate::opclass::JSONB_PATH_OPS,
@@ -357,7 +364,16 @@ impl Reader<'_> {
                 .find(|c| c.contype == "x" && c.conindid == entry.indexrelid).ok_or(Error::InvalidCatalog)?;
             let codes = constraint.conexclop.as_deref().and_then(|s| s.strip_prefix('{')?.strip_suffix('}'))
                 .ok_or(Error::InvalidCatalog)?;
-            let operators = codes.split(',').map(|s| ExclusionOperator::from_oid(Oid(s.parse().ok()?)))
+            // The range overlap operator has one polymorphic OID. Restore
+            // its physical bound representation from the index attribute.
+            let attrs=self.attributes(entry.indexrelid)?;
+            let operators = codes.split(',').enumerate().map(|(i,s)| {
+                let op=ExclusionOperator::from_oid(Oid(s.parse().ok()?))?;
+                Some(match (op,attrs.get(i)?.atttypid) {
+                    (ExclusionOperator::Overlaps,Oid::TS_RANGE)=>ExclusionOperator::TimestampOverlap,
+                    _=>op
+                })
+            })
                 .collect::<Option<Vec<_>>>().ok_or(Error::InvalidCatalog)?;
             return Ok(crate::IndexAccess::GistExclusion(ExclusionOps::new(&operators).ok_or(Error::InvalidCatalog)?));
         }
@@ -365,8 +381,18 @@ impl Reader<'_> {
             let class = self.require::<OperatorClass>(entry.single_class()?)?;
             return crate::IndexAccess::scalar_hash(class.opcintype).ok_or(Error::InvalidCatalog);
         }
-        if method == crate::opclass::SPGIST && entry.single_class()? == crate::opclass::SPGIST_TEXT_OPS {
-            return Ok(crate::IndexAccess::SpgistText);
+        if matches!(method, crate::opclass::SPGIST | crate::opclass::GIST) {
+            let class = self.require::<OperatorClass>(entry.single_class()?)?;
+            if class.opcmethod != method {
+                return Err(Error::InvalidCatalog);
+            }
+            return match (method, class.opcintype) {
+                (crate::opclass::SPGIST, Oid::TEXT) if class.oid == crate::opclass::SPGIST_TEXT_OPS =>
+                    Ok(crate::IndexAccess::SpgistText),
+                (crate::opclass::SPGIST, Oid::ANY_RANGE) => Ok(crate::IndexAccess::SpgistRange),
+                (crate::opclass::GIST, Oid::ANY_RANGE | Oid::ANY_MULTIRANGE) => Ok(crate::IndexAccess::GistRange),
+                _ => Err(Error::InvalidCatalog),
+            };
         }
         if method != crate::opclass::GIN {
             return (method == crate::opclass::BTREE).then_some(crate::IndexAccess::Btree).ok_or(Error::InvalidCatalog);

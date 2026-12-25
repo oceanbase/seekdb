@@ -508,23 +508,16 @@ trait Seed: Copy {
                 collprovider: provider.into(), collencoding: -1, collisdeterministic: 1,
             })?;
         }
-        for (rngtypid, rngsubtype, rngmultitypid, rngsubopc) in [
-            (Oid::INT4_RANGE, Oid::INT4, Oid::INT4_MULTIRANGE, Oid(1978)),
-            (Oid::NUM_RANGE, Oid::NUMERIC, Oid::NUM_MULTIRANGE, Oid(3125)),
-        ] {
+        for family in sql_types::postgres::range::BUILTINS {
             self.accept(&RangeDefinition {
-                rngtypid,
-                rngsubtype,
-                rngmultitypid,
+                rngtypid: family.range,
+                rngsubtype: family.subtype,
+                rngmultitypid: family.multi,
                 rngcollation: Oid::INVALID,
-                rngsubopc,
-                rngconstruct2: Oid::INVALID,
-                rngconstruct3: Oid::INVALID,
-                rngmltconstruct0: Oid::INVALID,
-                rngmltconstruct1: Oid::INVALID,
-                rngmltconstruct2: Oid::INVALID,
-                rngcanonical: Oid::INVALID,
-                rngsubdiff: Oid::INVALID,
+                rngsubopc: family.opclass,
+                rngconstruct2: Oid::INVALID, rngconstruct3: Oid::INVALID,
+                rngmltconstruct0: Oid::INVALID, rngmltconstruct1: Oid::INVALID, rngmltconstruct2: Oid::INVALID,
+                rngcanonical: Oid::INVALID, rngsubdiff: Oid::INVALID,
             })?;
         }
         for ty in builtin_types() {

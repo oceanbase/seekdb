@@ -405,7 +405,6 @@ impl<'sql> Query<'sql> {
                     t.snapshot.as_deref().is_some_and(&mut *test),
                 RangeTableEntry::Derived { snapshot, .. } => snapshot.as_deref().is_some_and(&mut *test),
                 RangeTableEntry::Values { cells, .. } => cells.iter().any(&mut *test),
-                RangeTableEntry::JsonTable(table) => test(&table.document),
                 RangeTableEntry::Generator { argument, .. } => test(argument),
                 _ => false,
             })

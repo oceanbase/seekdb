@@ -213,6 +213,27 @@ pub fn validate(input: &str) -> Result<(), Error> {
     Ok(())
 }
 
+/// Check each object independently while duplicate fields are still visible.
+/// JSONB normalization would discard all but the last occurrence of a key.
+pub fn unique_keys(input: &str) -> Result<bool, Error> {
+    let mut pending = vec![serde_json::from_str::<&RawValue>(input)?];
+    while let Some(item) = pending.pop() {
+        let raw = item.get();
+        match raw.as_bytes()[0] {
+            b'{' => {
+                let mut keys = std::collections::HashSet::new();
+                for (key, child) in serde_json::Deserializer::from_str(raw).deserialize_map(ObjectFields)? {
+                    if !keys.insert(key) { return Ok(false); }
+                    pending.push(child);
+                }
+            }
+            b'[' => pending.extend(serde_json::from_str::<Vec<&RawValue>>(raw)?),
+            _ => {}
+        }
+    }
+    Ok(true)
+}
+
 pub fn normalize(input: &str) -> Result<String, Error> {
     render(input, StripNulls::None, true).or_else(|error| {
         escape::check(input, true)?;
@@ -409,6 +430,26 @@ pub fn binary_size(input: &str) -> Result<usize, Error> {
     let raw: &RawValue = serde_json::from_str(input)?;
     let start = if matches!(raw.get().as_bytes()[0], b'{' | b'[') { 4 } else { 12 };
     end_offset(raw, start, 0)
+}
+
+/// The keyvalue() method exposes container identities relative to the
+/// start of the root JsonbContainer, excluding the varlena header.
+pub fn binary_children(input: &str, base: u64) -> Result<Vec<(Option<String>, &str, u64)>, Error> {
+    let (mut offset,fields) = if input.starts_with('{') {
+        let members = serde_json::Deserializer::from_str(input).deserialize_map(ObjectFields)?;
+        let header = 4 + 8 * members.len() + members.iter().map(|(k,_)| k.len()).sum::<usize>();
+        (header, members.into_iter().map(|(k,v)| (Some(k),v)).collect::<Vec<_>>())
+    } else {
+        let array: Vec<&RawValue> = serde_json::from_str(input)?;
+        (4 + 4 * array.len(), array.into_iter().map(|v| (None,v)).collect())
+    };
+    let mut elements = Vec::with_capacity(fields.len());
+    for (key,child) in fields {
+        let id = base + offset.next_multiple_of(4) as u64;
+        elements.push((key,child.get(),id));
+        offset = end_offset(child,offset,1)?;
+    }
+    Ok(elements)
 }
 
 fn end_offset(value: &RawValue, offset: usize, depth: u32) -> Result<usize, Error> {

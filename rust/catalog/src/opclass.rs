@@ -38,6 +38,8 @@ pub enum IndexAccess {
     HashScalar(Oid),
     GinIntArray,
     SpgistText,
+    SpgistRange,
+    GistRange,
     GinPath,
     GinJsonb,
     GinTrigram(Oid),
@@ -45,7 +47,9 @@ pub enum IndexAccess {
 
 impl IndexAccess {
     pub fn scalar_hash(ty: Oid) -> Option<Self> {
-        matches!(ty, Oid::INT4 | Oid::OID8 | Oid::XID8 | Oid::MACADDR | Oid::MACADDR8 | Oid::UUID | Oid::ANYENUM).then_some(Self::HashScalar(ty))
+        if ty.is_range() {return Some(Self::HashScalar(Oid::ANY_RANGE))}
+        if ty.is_multirange() {return Some(Self::HashScalar(Oid::ANY_MULTIRANGE))}
+        matches!(ty, Oid::ANY_RANGE | Oid::ANY_MULTIRANGE | Oid::INT4 | Oid::OID8 | Oid::XID8 | Oid::MACADDR | Oid::MACADDR8 | Oid::UUID | Oid::ANYENUM).then_some(Self::HashScalar(ty))
     }
 
     pub fn projected_encoding(self) -> Option<row_store::IndexEncoding> {
@@ -64,8 +68,8 @@ impl IndexAccess {
     pub(crate) fn oid(self) -> Oid {
         match self {
             Self::Btree => BTREE,
-            Self::GistExclusion(_) => GIST,
-            Self::SpgistText => SPGIST,
+            Self::GistExclusion(_) | Self::GistRange => GIST,
+            Self::SpgistText | Self::SpgistRange => SPGIST,
             Self::HashScalar(_) => HASH,
             Self::GinIntArray | Self::GinPath | Self::GinJsonb | Self::GinTrigram(_) => GIN,
         }
@@ -92,7 +96,12 @@ const FAMILIES: &[(u32, Oid, &str)] = &[
     (3523, HASH, "enum_ops"),
     (4033, BTREE, "jsonb_ops"),
     (3901, BTREE, "range_ops"),
+    (3903, HASH, "range_ops"),
     (3919, GIST, "range_ops"),
+    (3474, SPGIST, "range_ops"),
+    (4199, BTREE, "multirange_ops"),
+    (4225, HASH, "multirange_ops"),
+    (6158, GIST, "multirange_ops"),
     (2099, BTREE, "money_ops"),
     (424, BTREE, "bool_ops"),
     (426, BTREE, "bpchar_ops"),
@@ -189,7 +198,12 @@ const CLASSES: &[(u32, Oid, &str, u32, Oid, bool)] = &[
     (10071, BTREE, "enum_ops", 3522, Oid::ANYENUM, true),
     (10072, HASH, "enum_ops", 3523, Oid::ANYENUM, true),
     (10078, BTREE, "range_ops", 3901, Oid::ANY_RANGE, true),
+    (10079, HASH, "range_ops", 3903, Oid::ANY_RANGE, true),
     (10080, GIST, "range_ops", 3919, Oid::ANY_RANGE, true),
+    (10081, SPGIST, "range_ops", 3474, Oid::ANY_RANGE, true),
+    (10082, BTREE, "multirange_ops", 4199, Oid::ANY_MULTIRANGE, true),
+    (10083, HASH, "multirange_ops", 4225, Oid::ANY_MULTIRANGE, true),
+    (10084, GIST, "multirange_ops", 6158, Oid::ANY_MULTIRANGE, true),
     (10001, HASH, "array_ops", 627, Oid::ANYARRAY, true),
     (10003, BTREE, "bool_ops", 424, Oid::BOOL, true),
     (10004, BTREE, "bpchar_ops", 426, Oid::BPCHAR, true),
@@ -250,6 +264,7 @@ pub(crate) fn families() -> impl Iterator<Item = OperatorFamily> {
 
 pub(crate) fn index_key_type(method: Oid, input: Oid) -> Option<Oid> {
     match (method, input) {
+        (GIST, Oid::ANY_MULTIRANGE) => Some(Oid::ANY_RANGE),
         (GIN, Oid::ANYARRAY) => Some(Oid::ANYELEMENT),
         (GIN, Oid::INT4_ARRAY | Oid::JSONB | Oid::TEXT | Oid::VARCHAR) => Some(Oid::INT4),
         (BTREE, Oid::NAME) => Some(Oid::CSTRING),
@@ -394,7 +409,8 @@ impl OperatorClass {
         let input = match ty {
             Oid::VARCHAR => Oid::TEXT,
             Oid::CIDR => Oid::INET,
-            Oid::INT4_RANGE => Oid::ANY_RANGE,
+            ty if ty.is_range() => Oid::ANY_RANGE,
+            ty if ty.is_multirange() => Oid::ANY_MULTIRANGE,
             ty if ty.category() == "A" => Oid::ANYARRAY,
             ty => ty,
         };
@@ -409,7 +425,8 @@ impl OperatorClass {
             Some(Oid::INET) => matches!(ty, Oid::INET | Oid::CIDR),
             Some(Oid::OID) => matches!(ty, Oid::INT4 | Oid::OID),
             Some(Oid::TEXT) => matches!(ty, Oid::TEXT | Oid::VARCHAR),
-            Some(Oid::ANY_RANGE) => ty == Oid::INT4_RANGE,
+            Some(Oid::ANY_RANGE) => ty.is_range(),
+            Some(Oid::ANY_MULTIRANGE) => ty.is_multirange(),
             Some(Oid::ANYARRAY) => ty.category() == "A",
             input => input == Some(ty),
         }

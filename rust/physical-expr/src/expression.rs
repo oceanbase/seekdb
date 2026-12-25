@@ -130,7 +130,7 @@ pub enum PhysicalExprKind<T = Arc<PhysicalExpr>> {
         strict: bool, assertions: Vec<FunctionAssertion>, notices: Vec<FunctionNotice>,
     },
     SessionCall { function: SessionFunction, arguments: Vec<T>, fields: Box<[(String, sql_types::Oid)]> },
-    StatementTimestamp { utc: bool, precision: sql_types::FractionalSecondsPrecision },
+    StatementTimestamp { utc: bool, now_call: bool, precision: sql_types::FractionalSecondsPrecision },
     MinMax {
         inputs: Vec<T>,
         greatest: bool,
@@ -277,7 +277,7 @@ impl<T> PhysicalExprKind<T> {
                 fields,
                 function, arguments: arguments.into_iter().map(&mut map).collect::<Result<_, _>>()?,
             },
-            Self::StatementTimestamp { utc, precision } => PhysicalExprKind::StatementTimestamp { utc, precision },
+            Self::StatementTimestamp { utc, now_call, precision } => PhysicalExprKind::StatementTimestamp { utc, now_call, precision },
             Self::MinMax { inputs, greatest, collation } => PhysicalExprKind::MinMax {
                 inputs: inputs.into_iter().map(&mut map).collect::<Result<_, _>>()?,
                 greatest,

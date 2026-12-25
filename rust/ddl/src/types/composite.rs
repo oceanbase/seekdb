@@ -169,7 +169,9 @@ fn new_attribute(
         || !constraints.unique.is_empty()
         || !constraints.checks.is_empty()
         || field.attributes.iter().any(|n| n.kind() == parser::NodeKind::ColumnDefault)
-        || column.sql_type.as_ref().is_some_and(|t| t.base_type().builtin().is_none())
+        || column.sql_type.as_ref().is_some_and(|t| {
+            t.base_type().builtin().is_none() && t.base_type().range_subtype().is_none()
+        })
     {
         return Err(sql_error::unsupported());
     }

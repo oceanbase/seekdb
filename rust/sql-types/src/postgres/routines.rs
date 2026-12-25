@@ -193,6 +193,7 @@ pub enum SessionFunction {
     JsonRecord,
     JsonPopulate { mode: PopulateMode, target: Oid, scan: bool },
     JsonArray { absent: bool, binary: bool },
+    SqlJson(super::sql_json::SqlJson, Oid),
     Strpos,
     SplitPart,
     Ascii,
@@ -248,6 +249,7 @@ pub enum SessionFunction {
     Keywords,
     AvailableExtensions,
     Unnest(Oid),
+    RangeRows,
     ExpandArray(Oid),
     CurrentSchemas,
     Stored(RoutineCall),
@@ -371,6 +373,8 @@ pub enum SessionFunction {
     RegexpMatch,
     RegexpMatches,
     RegexpSplitTable,
+    JsonbPathQuery,
+    JsonbPathQueryTz,
 }
 
 impl SessionFunction {
@@ -442,6 +446,8 @@ impl SessionFunction {
                 returns_set: true,
                 ..
             }) | Self::AclExplode
+                | Self::SqlJson(super::sql_json::SqlJson::Table(super::sql_json::TableOp::Root { .. }), _)
+                | Self::RangeRows | Self::JsonbPathQuery | Self::JsonbPathQueryTz
                 | Self::TimeZoneNames
                 | Self::ShowAllSettings
                 | Self::OptionsToTable
@@ -477,7 +483,7 @@ impl SessionFunction {
     }
 
     pub fn strict(self) -> bool {
-        !matches!(self, Self::RangeConstructor(_) | Self::Stored(RoutineCall { strict: false, .. }) | Self::JsonbSetLax | Self::ViewPredicate(_) | Self::UserComparison { .. } | Self::EnumEndpoint { .. } | Self::EnumRange(_) | Self::ArrayPosition(_) | Self::ArrayPositions(_) | Self::StringToArray | Self::StringToTable | Self::JsonBuild { .. } | Self::JsonRecord | Self::JsonPopulate { .. } | Self::JsonArray { .. } | Self::DomainInput(..) | Self::ConcatWs | Self::Format | Self::SetConfig | Self::FormatType | Self::Native { strict: false, .. })
+        !matches!(self, Self::RangeConstructor(_) | Self::Stored(RoutineCall { strict: false, .. }) | Self::JsonbSetLax | Self::ViewPredicate(_) | Self::UserComparison { .. } | Self::EnumEndpoint { .. } | Self::EnumRange(_) | Self::ArrayPosition(_) | Self::ArrayPositions(_) | Self::StringToArray | Self::StringToTable | Self::JsonBuild { .. } | Self::JsonRecord | Self::JsonPopulate { .. } | Self::JsonArray { .. } | Self::SqlJson(super::sql_json::SqlJson::Object { .. } | super::sql_json::SqlJson::Array { .. } | super::sql_json::SqlJson::Path(_) | super::sql_json::SqlJson::Table(_), _) | Self::DomainInput(..) | Self::ConcatWs | Self::Format | Self::SetConfig | Self::FormatType | Self::Native { strict: false, .. })
     }
 }
 
@@ -609,11 +615,19 @@ pub enum ArgumentDefault {
     Text(&'static str),
 }
 
+fn is_jsonb_path_function(oid: Oid) -> bool {
+    use procedure::*;
+    matches!(oid,
+        JSONB_PATH_EXISTS | JSONB_PATH_MATCH | JSONB_PATH_QUERY | JSONB_PATH_QUERY_ARRAY
+        | JSONB_PATH_QUERY_FIRST | JSONB_PATH_EXISTS_TZ | JSONB_PATH_MATCH_TZ
+        | JSONB_PATH_QUERY_TZ | JSONB_PATH_QUERY_ARRAY_TZ | JSONB_PATH_QUERY_FIRST_TZ)
+}
+
 pub fn trailing_defaults(oid: Oid) -> &'static [ArgumentDefault] {
     use ArgumentDefault::{Boolean, Text};
     match oid {
         procedure::RANDOM_NORMAL => &[ArgumentDefault::Double("0"), ArgumentDefault::Double("1")],
-        procedure::JSONB_PATH_QUERY_ARRAY => &[ArgumentDefault::Jsonb("{}"), Boolean(false)],
+        id if is_jsonb_path_function(id) => &[ArgumentDefault::Jsonb("{}"), Boolean(false)],
         procedure::PARSE_IDENT | procedure::JSONB_SET => &[Boolean(true)],
         procedure::JSONB_SET_LAX => &[Boolean(true), Text("use_json_null")],
         procedure::JSONB_INSERT | procedure::JSON_STRIP_NULLS | procedure::JSONB_STRIP_NULLS
@@ -631,7 +645,7 @@ pub fn argument_names(oid: Oid) -> Option<&'static [&'static str]> {
         | procedure::RANDOM_DATE_DATE
         | procedure::RANDOM_TIMESTAMP_TIMESTAMP
         | procedure::RANDOM_TIMESTAMPTZ_TIMESTAMPTZ => Some(&["min", "max"]),
-        procedure::JSONB_PATH_QUERY_ARRAY => Some(&["target", "path", "vars", "silent"]),
+        id if is_jsonb_path_function(id) => Some(&["target", "path", "vars", "silent"]),
         procedure::JSONB_SET => Some(&["jsonb_in", "path", "replacement", "create_if_missing"]),
         procedure::JSONB_SET_LAX => Some(&["jsonb_in", "path", "replacement", "create_if_missing", "null_value_treatment"]),
         procedure::JSONB_INSERT => Some(&["jsonb_in", "path", "replacement", "insert_after"]),
