@@ -1,0 +1,12 @@
+--disable_query_log
+CREATE TABLE metrics(id int PRIMARY KEY, n int, doubled int GENERATED ALWAYS AS (n * 2));
+INSERT INTO metrics VALUES (1, 3), (2, 5), (3, 7), (4, 11);
+CREATE VIEW visible AS SELECT id, doubled FROM metrics WHERE id BETWEEN 1 AND 3;
+WITH selected AS (SELECT id, doubled FROM visible WHERE doubled IN (6, 10, 22))
+SELECT id, doubled FROM selected ORDER BY id;
+SELECT id, doubled FROM visible WHERE id IN (1, 2)
+UNION ALL SELECT id, doubled FROM visible WHERE doubled BETWEEN 12 AND 22
+ORDER BY id;
+SELECT id FROM metrics WHERE id IN (SELECT id FROM visible WHERE doubled > 6) ORDER BY id;
+DROP VIEW visible;
+DROP TABLE metrics;

@@ -48,7 +48,7 @@ impl WritePlan {
         let mut aliases = std::collections::BTreeMap::new();
         let mut arms = Vec::new();
         let mut inputs = Vec::new();
-        let mut compile = |node: &parser::Node| {
+        let compile = |node: &parser::Node| {
             let matched = matches!(
                 node.kind(),
                 parser::NodeKind::Update | parser::NodeKind::Delete
@@ -72,8 +72,9 @@ impl WritePlan {
             Ok::<_, error::Error>(action)
         };
         // Bind and authorize every action before choosing any candidates.
-        let mut plan = compile(first)?;
-        plan.actions = rest.iter().map(compile).collect::<error::Result<_>>()?;
+        let query::BoundMerge { first: mut plan, remaining } =
+            query::BoundMerge::try_bind(first, rest, compile)?;
+        plan.actions = remaining;
         if let Some(arms) = arms.into_iter().collect::<Option<Vec<_>>>() {
             plan.pair = super::PairJoin::plan(access, arms)?.map(Box::new);
             if plan.pair.is_some() { return Ok(plan); }

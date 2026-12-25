@@ -320,7 +320,7 @@ impl DeleteRuleJoin {
 
 impl PrimaryKeyLookup {
     fn bind(write: &query::BoundWrite) -> Option<Self> {
-        let query::BoundWrite::Delete { filter } = write else { return None };
+        let query::BoundWrite::Delete(query::DeleteRows { filter }) = write else { return None };
         // The executor rechecks all qualifications, including view
         // security conditions. Only propagate an equality to the probe.
         filter.iter().find_map(|predicate| {
@@ -409,8 +409,8 @@ pub(crate) fn lower_action<T>(
         if matches!(kind,WriteKind::Insert) {
             terms.alias = node.insert_target_alias().map(std::str::from_utf8).transpose()?.map(str::to_owned);
         }
-        if let query::BoundWrite::Update { filter, .. } | query::BoundWrite::Delete { filter } = &bound {
-            terms.filter = filter.clone();
+        if let Some(filter) = bound.filter() {
+            terms.filter = filter.to_vec();
             if !table.views.is_empty() {
                 for pred in &mut terms.filter {
                     pred.substitute_columns(&mut |var, level| {
@@ -449,9 +449,9 @@ pub(crate) fn lower_action<T>(
     {
         let writes_key = |a: &query::Assignment| a.column.0 == catalog_types::ROWID_COLUMN;
         let assigned = match &bound {
-            query::BoundWrite::Insert { rows, .. } => rows.iter().flatten().any(writes_key),
-            query::BoundWrite::Update { assignments, .. } => assignments.iter().any(writes_key),
-            query::BoundWrite::Delete { .. } => false,
+            query::BoundWrite::Insert(query::InsertValues { rows, .. }) => rows.iter().flatten().any(writes_key),
+            query::BoundWrite::Update(query::UpdateRows { assignments, .. }) => assignments.iter().any(writes_key),
+            query::BoundWrite::Delete(_) => false,
         };
         if assigned {
             return Err(read_only_rowid());
@@ -460,7 +460,7 @@ pub(crate) fn lower_action<T>(
     // Validate the base attributes after view projection. Reject even a
     // zero-row update of catalog fields not exposed by the typed editor.
     if table.catalog.id == catalog::RELATION_CATALOG {
-        let query::BoundWrite::Update { assignments, .. } = &bound else {
+        let query::BoundWrite::Update(query::UpdateRows { assignments, .. }) = &bound else {
             return Err(sql_error::unsupported());
         };
         if assignments.iter().any(|a| !table.catalog.columns.iter().any(|c|
@@ -469,21 +469,14 @@ pub(crate) fn lower_action<T>(
         }
     }
     let checks = checks.compile(&table.columns, &table.virtuals, resolver)?;
-    let details = table.row_details(|| {
-        let assignments = match &bound {
-            query::BoundWrite::Insert { rows, .. } => rows.first().map(Vec::as_slice).unwrap_or_default(),
-            query::BoundWrite::Update { assignments, .. } => assignments.as_slice(),
-            query::BoundWrite::Delete { .. } => &[],
-        };
-        assignments.iter().map(|a| a.column.0)
-    });
+    let details = table.row_details(|| bound.target_list().iter().map(|a| a.column.0));
     if table.columns.iter().any(|column| matches!(column.default, ColumnDefault::Identity { .. })) {
         apply_identity_override(&table, &mut bound, node.identity_override())?;
     }
     rewrite::expand_write(&mut bound, &table.virtuals);
     // Binding preserves assignment order. PostgreSQL rejects a second
     // assignment to the same column once the full statement is resolved.
-    if let query::BoundWrite::Update { assignments, .. } = &bound {
+    if let query::BoundWrite::Update(query::UpdateRows { assignments, .. }) = &bound {
         let mut seen = std::collections::HashSet::new();
         for assignment in assignments {
             let id = assignment.column.0;
@@ -493,20 +486,13 @@ pub(crate) fn lower_action<T>(
         }
     }
     if let Some(terms) = &mut terms {
-        let fields = match &bound {
-            query::BoundWrite::Insert { rows, .. } => {
-                rows.first().map(Vec::as_slice).unwrap_or_default()
-            }
-            query::BoundWrite::Update { assignments, .. } => assignments.as_slice(),
-            query::BoundWrite::Delete { .. } => &[],
-        };
-        for a in fields {
+        for a in bound.target_list() {
             if let query::AssignmentValue::Scalar(e) = &a.value {
                 terms.values.push((a.column.0, e.clone()));
             }
         }
     }
-    if let (ModifyTarget::View(view), query::BoundWrite::Update { filter, assignments, .. }) = (&mut table.handle, &bound) {
+    if let (ModifyTarget::View(view), query::BoundWrite::Update(query::UpdateRows { filter, assignments, .. })) = (&mut table.handle, &bound) {
         if let Some(join) = std::sync::Arc::get_mut(view).and_then(|v| v.join.as_deref_mut()) {
             join.plan_update(filter, assignments)?;
         }
@@ -565,13 +551,13 @@ fn check_write_columns(access: &catalog::ColumnAccess, write: &query::BoundWrite
     use sql_types::postgres::acl::Privileges;
     let mut reads = std::collections::BTreeSet::new();
     let filter = match write {
-        query::BoundWrite::Insert { rows, .. } => {
+        query::BoundWrite::Insert(query::InsertValues { rows, .. }) => {
             for assignment in rows.iter().flatten() {
                 access.require(assignment.column.0, Privileges::INSERT)?;
             }
             return Ok(());
         }
-        query::BoundWrite::Update { filter, assignments } => {
+        query::BoundWrite::Update(query::UpdateRows { filter, assignments }) => {
             for assignment in assignments {
                 access.require(assignment.column.0, Privileges::UPDATE)?;
                 for expr in assignment.value.expressions() {
@@ -580,7 +566,7 @@ fn check_write_columns(access: &catalog::ColumnAccess, write: &query::BoundWrite
             }
             filter
         }
-        query::BoundWrite::Delete { filter } => filter,
+        query::BoundWrite::Delete(query::DeleteRows { filter }) => filter,
     };
     for predicate in filter {
         predicate.for_each_child(|expr| {
@@ -600,7 +586,7 @@ fn check_write_columns(access: &catalog::ColumnAccess, write: &query::BoundWrite
 fn apply_identity_override<T>(
     table: &WriteTable<T>, write: &mut query::BoundWrite, overriding: Option<parser::IdentityOverride>,
 ) -> error::Result<()> {
-    let insert = matches!(write, query::BoundWrite::Insert { .. });
+    let insert = matches!(write, query::BoundWrite::Insert(_));
     let check = |assignment: &mut query::Assignment| -> error::Result<()> {
         if !matches!(assignment.value, query::AssignmentValue::Default) {
             let slot = table.columns.iter().position(|c| c.id == assignment.column.0)
@@ -634,9 +620,9 @@ fn apply_identity_override<T>(
         Ok(())
     };
     match write {
-        query::BoundWrite::Insert { rows, .. } => rows.iter_mut().flatten().try_for_each(check),
-        query::BoundWrite::Update { assignments, .. } => assignments.iter_mut().try_for_each(check),
-        query::BoundWrite::Delete { .. } => Ok(()),
+        query::BoundWrite::Insert(query::InsertValues { rows, .. }) => rows.iter_mut().flatten().try_for_each(check),
+        query::BoundWrite::Update(query::UpdateRows { assignments, .. }) => assignments.iter_mut().try_for_each(check),
+        query::BoundWrite::Delete(_) => Ok(()),
     }
 }
 
