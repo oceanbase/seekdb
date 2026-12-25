@@ -642,7 +642,7 @@ impl Statements for Invocation<'_, '_> {
                         std::str::from_utf8(&key.name)?,
                         value
                             .as_i64()
-                            .map_err(scalar::Error::from)?
+                            .map_err(physical_expr::Error::from)?
                             .ok_or_else(sql_error::invalid_row)?,
                     )
                     .ok_or_else(sql_error::unsupported)?;

@@ -16,7 +16,7 @@
 mod collections;
 pub(super) use collections::rewrite as collections;
 use super::{AccessStrategy, ParallelScan, PlanCatalog, ProjectionSpec};
-use physical_plan::{AggregateExpr, GroupingSet, IndexSearch, PhysicalNode as Node, PrimaryKeySelection};
+use physical_plan::{AggregateExpr, GroupingSet, IndexSearch, Operator as Node, PrimaryKeySelection};
 use query::{Expr, Predicate};
 
 pub(super) struct Gather {
@@ -111,7 +111,7 @@ impl Gather {
                 };
                 if self.hash {
                     let Node::Sort { input: source, .. } = &mut **input else { return };
-                    let expressions = (0..keys.len()).map(|i| AggregateExpr::GroupKey(scalar::InputSlot(i))).collect();
+                    let expressions = (0..keys.len()).map(|i| AggregateExpr::GroupKey(physical_expr::InputSlot(i))).collect();
                     let group = Node::Aggregate {
                         hashed: false,
                         input: std::mem::replace(source, Box::new(Node::OneRow)),

@@ -77,6 +77,7 @@ impl Rewrite {
                 Projection::Expressions {
                     items,
                     memo_slots: 0,
+                    ..
                 },
         } = &q.root
         else {
@@ -112,6 +113,7 @@ impl Rewrite {
                 Projection::Expressions {
                     items: fields,
                     memo_slots: 0,
+                    ..
                 },
         } = &**outer
         else {
@@ -220,14 +222,14 @@ pub(super) fn reduce<T, I>(root: &mut Node<T, I>, slots: &[Vec<u64>]) -> Result<
         return Err(Unsupported);
     };
     c.parent_width = rewrite.prefix;
-    c.predicates = vec![rewrite.equality];
+    c.predicates = physical_expr::ExpressionGroup::predicates(vec![rewrite.equality]);
     c.reuse = InnerReuse::Materialize;
     *input = product;
     let width = rewrite.prefix + q.output.len();
     condition.reuse = InnerReuse::Filtered { outer_width: width };
     condition.left_nulls = None;
     condition.parent_width = 0;
-    condition.predicates = vec![rewrite.local];
+    condition.predicates = physical_expr::ExpressionGroup::predicates(vec![rewrite.local]);
     let outer = Box::new(std::mem::replace(root, Node::OneRow));
     *root = Node::Projection {
         input: Box::new(Node::Join {

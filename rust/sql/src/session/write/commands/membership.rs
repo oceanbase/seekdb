@@ -18,7 +18,7 @@ use super::*;
 use crate::rows::BindingId;
 use crate::select::ReadCatalog;
 use optimizer::physical_planner::join::membership::{self, Methods, Path, Producer};
-use scalar::InputSlot;
+use physical_expr::InputSlot;
 use sql_types::{Oid, RowLayout};
 
 pub(in crate::session::write) fn candidate(query: QuerySource<'_>) -> bool {

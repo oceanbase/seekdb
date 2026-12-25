@@ -277,8 +277,8 @@ impl Choice {
                 covered: true,
             }),
             bitmap: false,
-            comparison: scalar::Comparison::Lt,
-            bound: vec![scalar::ScalarValue::bigint(self.upper)],
+            comparison: sql_types::postgres::Comparison::Lt,
+            bound: vec![values::ScalarValue::bigint(self.upper)],
         });
         let driver = project(covered(l, left.storage, range), [a]);
         let [lcol, rcol] = self.layout.clone();

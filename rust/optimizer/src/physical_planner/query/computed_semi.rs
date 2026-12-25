@@ -17,7 +17,7 @@
 //! the inner table never repeats its evaluation.
 use super::*;
 use physical_plan::{Projection, ProjectionItem, ScalarProbe, SubqueryTest};
-use scalar::{PhysicalExpr, PhysicalExprKind as Kind};
+use physical_expr::{PhysicalExpr, PhysicalExprKind as Kind};
 use sql_types::Oid;
 use std::sync::Arc;
 
@@ -59,7 +59,7 @@ pub(super) fn estimate<C: PlanCatalog>(
     Ok(Some(Estimate { hash }))
 }
 
-type Node<T, I> = PhysicalNode<T, I>;
+type Node<T, I> = Operator<T, I>;
 pub(super) struct Join<T> {
     table: T,
     projection: Projection,
@@ -78,7 +78,7 @@ impl<T> Join<T> {
         Node::SubqueryFilter {
             outer: Box::new(outer),
             inner: Inner::Table(self.table),
-            predicates: Vec::new(),
+            predicates: Default::default(),
             test: self.test,
         }
     }
@@ -139,7 +139,7 @@ pub(super) fn prepare<C: PlanCatalog>(
     };
     if !integer(ty)
         || !integer(key.result_type().oid())
-        || !last.independent
+        || !last.fixed_for_scan()
         || array.input_slot() != Some(InputSlot(width + plans.len() - 1))
     {
         return Ok(None);
@@ -178,7 +178,7 @@ pub(super) fn prepare<C: PlanCatalog>(
             };
             let mut uses = 0;
             key.visit_inputs(&mut |s| uses += usize::from(s == slot));
-            if uses != 1 || !probe.independent {
+            if uses != 1 || !probe.fixed_for_scan() {
                 continue;
             }
             let Some((table, column)) = direct_column(&probe.input, width) else {
@@ -202,7 +202,7 @@ pub(super) fn prepare<C: PlanCatalog>(
                 index,
                 key: physical_plan::IndexSearch::Tuple(physical_plan::TupleSearch {
                     heap: None,
-                    comparison: scalar::Comparison::Eq,
+                    comparison: sql_types::postgres::Comparison::Eq,
                     bound: Vec::new(),
                     bitmap: false,
                 }),
@@ -218,7 +218,7 @@ pub(super) fn prepare<C: PlanCatalog>(
     });
     let comparison = PhysicalExpr::try_new(
         Kind::NativeCompare(
-            scalar::Comparison::Eq,
+            sql_types::postgres::Comparison::Eq,
             None,
             PhysicalExpr::input(InputSlot(width), key.result_type().clone()),
             PhysicalExpr::input(InputSlot(width + 1 + inner), ty.sql_type()),
@@ -246,10 +246,7 @@ pub(super) fn prepare<C: PlanCatalog>(
     };
     Ok(Some(Join {
         table,
-        projection: Projection::Expressions {
-            items,
-            memo_slots: 0,
-        },
+        projection: Projection::from_items(items, 0),
         test,
     }))
 }
@@ -261,7 +258,7 @@ pub(super) fn nested<T, I>(
     plans: &mut Vec<ScalarProbe<T, I>>,
 ) -> Option<(T, physical_plan::JoinCondition<T, I>)> {
     use physical_plan::{InnerReuse, JoinCondition, JoinOutput, ProbeKind};
-    let [ScalarProbe { input, kind: ProbeKind::Exists(_), independent: false }] = &mut plans[..]
+    let [ScalarProbe { input, kind: ProbeKind::Exists(_), scope: physical_plan::ProbeScope::Row }] = &mut plans[..]
         else { return None };
     let Node::Projection { input, expressions: Projection::Expressions { items, .. } } = input
         else { return None };

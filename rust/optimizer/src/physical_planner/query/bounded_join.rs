@@ -16,7 +16,7 @@
 //! build for pairs of small analyzed inputs.
 use super::{access, lateral_join, outer_node, LogicalPlan, PlanCatalog};
 use physical_plan::{
-    Inner, InnerReuse, JoinMethod, PhysicalNode as Node, PrimaryKeySelection, PrimaryScan,
+    Inner, InnerReuse, JoinMethod, Operator as Node, PrimaryKeySelection, PrimaryScan,
     Projection, ProjectionItem, ScanAccess,
 };
 use query::{ColumnRef, Expr, JoinKind, Predicate, RelationIndex};
@@ -273,7 +273,7 @@ pub(super) fn drive_right<T, I>(
         unreachable!()
     };
     condition.reuse = InnerReuse::Scan;
-    condition.predicates = predicates;
+    condition.predicates = physical_expr::ExpressionGroup::predicates(predicates);
     let input = Node::Join {
         outer: Box::new(outer_node(inner)),
         inner: Inner::Table(table),
@@ -282,13 +282,10 @@ pub(super) fn drive_right<T, I>(
     };
     let items = (right_width..right_width + left_width)
         .chain(0..right_width)
-        .map(|s| ProjectionItem::Forward(scalar::InputSlot(s)))
+        .map(|s| ProjectionItem::Forward(physical_expr::InputSlot(s)))
         .collect();
     Node::Projection {
         input: Box::new(input),
-        expressions: Projection::Expressions {
-            items,
-            memo_slots: 0,
-        },
+        expressions: Projection::from_items(items, 0),
     }
 }

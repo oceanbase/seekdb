@@ -274,32 +274,32 @@ pub(crate) fn definition(
     access: &crate::rows::Access<'_>,
     key: &ScalarValue,
     pretty: bool,
-) -> Result<ScalarValue, scalar::Error> {
-    let resolver = access.resolver().map_err(|_| scalar::Error::InvalidRow)?;
+) -> Result<ScalarValue, physical_expr::Error> {
+    let resolver = access.resolver().map_err(|_| physical_expr::Error::InvalidRow)?;
     let oid=match (key.as_i64(),key.as_bytes()){
-        (Ok(Some(id)),_)=>Oid::try_from(id).map_err(|_|scalar::Error::InvalidRow)?,
+        (Ok(Some(id)),_)=>Oid::try_from(id).map_err(|_|physical_expr::Error::InvalidRow)?,
         (_,Ok(Some(bytes)))=>{
             let (schema, table) = parser::postgres_object_name(
-                std::str::from_utf8(bytes).map_err(|_| scalar::Error::InvalidText)?,
+                std::str::from_utf8(bytes).map_err(|_| physical_expr::Error::InvalidText)?,
             )
-            .ok_or(scalar::Error::InvalidText)?;
+            .ok_or(physical_expr::Error::InvalidText)?;
             let name = catalog::TableName {
                 schema: schema.as_deref().unwrap_or(""),
                 table: &table,
             };
             let Some(relation) = resolver
                 .relation(name)
-                .map_err(|_| scalar::Error::InvalidRow)?
+                .map_err(|_| physical_expr::Error::InvalidRow)?
             else {
                 return Ok(ScalarValue::NULL);
             };
             relation.oid()
         }
-        _ => return Err(scalar::Error::TypeMismatch),
+        _ => return Err(physical_expr::Error::TypeMismatch),
     };
     Ok(resolver
         .view_sql(oid, pretty)
-        .map_err(|_| scalar::Error::InvalidRow)?
+        .map_err(|_| physical_expr::Error::InvalidRow)?
         .map_or(ScalarValue::NULL, text))
 }
 

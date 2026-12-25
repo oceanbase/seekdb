@@ -32,7 +32,7 @@ struct Input {
 
 struct Condition {
     inputs: Vec<Input>,
-    predicate: Arc<scalar::PhysicalExpr>,
+    predicate: Arc<physical_expr::PhysicalExpr>,
 }
 
 impl Conditions {
@@ -79,7 +79,7 @@ impl Conditions {
         if invalid {
             return Err(catalog::Error::InvalidCatalog.into());
         }
-        let predicate = codegen::row_expression(&bound, &vec![0; inputs.len()])?;
+        let predicate = plan_builder::build_row_expression(&bound, &vec![0; inputs.len()])?;
         let plan = Arc::new(Condition { inputs, predicate });
         plans.push((expr.clone(), plan.clone()));
         Ok(plan)
@@ -113,7 +113,7 @@ impl Session {
         let access = self.access_for(Some(tx), None)?;
         functions::Calls::new(self, &access).evaluate(|eval| {
             let value = condition.predicate.evaluate_with_context(&values, eval)?;
-            Ok(value.as_i64().map_err(scalar::Error::from)? == Some(1))
+            Ok(value.as_i64().map_err(physical_expr::Error::from)? == Some(1))
         })
     }
 }

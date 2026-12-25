@@ -13,12 +13,12 @@
 // limitations under the License.
 
 //! Use a separate join for each aligned pair of range partitions.
-use super::{access, outer_node, product, LogicalPlan, Lowering, PlanCatalog, ProjectionSpec};
+use super::{access, outer_node, product, LogicalPlan, PhysicalExprBuilder, PlanCatalog, ProjectionSpec};
 use physical_plan::{
-    Inner, InnerReuse, JoinCondition, JoinMethod, JoinOutput, PhysicalNode as Node, PhysicalPlan,
+    Inner, InnerReuse, JoinCondition, JoinMethod, JoinOutput, Operator as Node, PhysicalPlan,
 };
 use query::{ColumnRef, Expr, JoinKind, Predicate, RelationIndex};
-use scalar::InputSlot;
+use physical_expr::InputSlot;
 use sql_types::{ColumnDesc, RowLayout};
 
 pub(super) mod projected;
@@ -345,9 +345,9 @@ impl Path {
         for (i, tests) in self.local.iter().enumerate() {
             let mut spaces = vec![&[][..]; 2];
             spaces[i] = &slots[i];
-            let mut lower = Lowering::join(spaces);
+            let mut bindings = PhysicalExprBuilder::join(spaces);
             for p in tests {
-                predicates[i].push(lower.predicate(p)?)
+                predicates[i].push(bindings.predicate(p)?)
             }
         }
         let scan = |i: usize, table| {
@@ -357,7 +357,7 @@ impl Path {
             } else {
                 Node::Filter {
                     input: Box::new(node),
-                    predicates: predicates[i].clone(),
+                    predicates: physical_expr::ExpressionGroup::predicates(predicates[i].clone()),
                 }
             }
         };
@@ -377,7 +377,7 @@ impl Path {
                 on_probes: vec![],
                 lateral: false,
                 parent_width: 0,
-                predicates: vec![],
+                predicates: Default::default(),
                 output: condition.output,
                 left_nulls: condition.left_nulls,
             },
@@ -501,7 +501,7 @@ impl Path {
                         on_probes: vec![],
                         lateral: false,
                         parent_width: 0,
-                        predicates: vec![],
+                        predicates: Default::default(),
                         output: JoinOutput::PreserveLeft { null_width: n },
                         left_nulls: None,
                     },
@@ -571,7 +571,7 @@ fn probe<T, I>(
             on_probes: vec![],
             lateral: false,
             parent_width: 0,
-            predicates: vec![],
+            predicates: Default::default(),
             output: JoinOutput::PreserveLeft { null_width: width },
             left_nulls: None,
         },
@@ -583,10 +583,7 @@ fn probe<T, I>(
         .collect();
     Node::Projection {
         input: Box::new(join),
-        expressions: Projection::Expressions {
-            items,
-            memo_slots: 0,
-        },
+        expressions: Projection::from_items(items, 0),
     }
 }
 

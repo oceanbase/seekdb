@@ -10,5 +10,11 @@ CREATE INDEX rhs_k ON rhs(k);
 SELECT l.id,r.id FROM lhs l LEFT JOIN rhs r ON l.k=r.k ORDER BY l.id,r.id;
 SELECT l.id,r.id,t.id FROM lhs l LEFT JOIN rhs r ON l.k=r.k LEFT JOIN lhs t ON r.id=t.id ORDER BY l.id,r.id;
 SELECT l.id,r.id FROM lhs l LEFT JOIN (SELECT id,k FROM rhs WHERE id>1) r ON l.k=r.k ORDER BY l.id,r.id;
+INSERT INTO lhs VALUES (5,1),(6,1);
+SELECT l.id,r.id FROM lhs l LEFT JOIN rhs r ON l.k=r.k AND r.id<3 ORDER BY l.id,r.id;
+INSERT INTO rhs VALUES (5,1);
+SELECT l.id,d.adjusted FROM lhs l LEFT JOIN LATERAL (
+    SELECT r.id+l.id AS adjusted FROM rhs r WHERE r.k=l.k ORDER BY r.id DESC LIMIT 2
+) d ON true ORDER BY l.id,d.adjusted;
 DROP TABLE lhs;
 DROP TABLE rhs;

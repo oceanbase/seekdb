@@ -16,10 +16,10 @@
 //! Extra equalities remain join filters, including repeated keys.
 use super::{reduce, LogicalPlan, PlanCatalog};
 use physical_plan::{
-    Inner, JoinMethod, PhysicalNode as Node, PrimaryKeySelection, PrimaryScan, ScanAccess, SortKey,
+    Inner, JoinMethod, Operator as Node, PrimaryKeySelection, PrimaryScan, ScanAccess, SortKey,
 };
 use query::{Expr, Predicate};
-use scalar::InputSlot;
+use physical_expr::InputSlot;
 
 /// Projecting either side of a strict inner merge key preserves its
 /// order. Verify the logical column identity before it becomes a slot.
@@ -71,7 +71,7 @@ pub(super) fn merge_extension<T, I>(
     right: &Inner<T, I>,
     conditions: &[Predicate],
     width: usize,
-    lower: &mut super::Lowering<'_>,
+    bindings: &mut super::PhysicalExprBuilder<'_>,
 ) -> Option<JoinMethod> {
     let Inner::Query(plan) = right else {
         return None;
@@ -89,7 +89,7 @@ pub(super) fn merge_extension<T, I>(
     {
         return None;
     }
-    let (l, r) = reduce::subtree_key(conditions, width, lower)?;
+    let (l, r) = reduce::subtree_key(conditions, width, bindings)?;
     (r.0 == 0).then_some(JoinMethod::MergeFromRight { keys: vec![(l, r)] })
 }
 
@@ -128,7 +128,7 @@ pub(super) fn common<T, I>(
     right: &Inner<T, I>,
     conditions: &[Predicate],
     width: usize,
-    lower: &mut super::Lowering<'_>,
+    bindings: &mut super::PhysicalExprBuilder<'_>,
 ) -> Option<JoinMethod> {
     let Node::Sort { keys: lhs, .. } = left else {
         return None;
@@ -142,7 +142,7 @@ pub(super) fn common<T, I>(
     let mut keys = Vec::new();
     for ((p, l), r) in conditions.iter().zip(lhs).zip(rhs) {
         let Some(JoinMethod::Merge { keys: pair }) =
-            reduce::preserving_merge(std::slice::from_ref(p), width, lower)
+            reduce::preserving_merge(std::slice::from_ref(p), width, bindings)
         else {
             break;
         };

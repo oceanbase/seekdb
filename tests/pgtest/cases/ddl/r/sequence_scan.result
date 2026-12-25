@@ -24,3 +24,28 @@ last_value	is_called
 100	f
 last_value	is_called
 100	f
+nextval
+1
+id	delta
+1	1
+2	1
+id	delta
+1	1
+2	1
+currval
+5
+setval
+1
+i	last_value
+1	1
+2	2
+setval
+1
+id	seen
+1	1
+2	2
+setval
+1
+id	seen
+1	t
+2	t

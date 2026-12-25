@@ -88,7 +88,7 @@ impl Host for Invocation<'_, '_> {
         indices: Row,
         value: ScalarValue,
     ) -> error::Result<ScalarValue> {
-        Ok(scalar::assign_array(
+        Ok(physical_expr::assign_array(
             array,
             ty,
             engine::MAX_ROW_BYTES,

@@ -25,8 +25,8 @@ fn evaluate(expr: &Expr, params: &[ScalarValue]) -> Option<ScalarValue> {
     if params.is_empty() || expr.depends_on_row() || !expr.is_immutable() {
         return None;
     }
-    let program = crate::physical_planner::row_expression(expr, &[]).ok()?;
-    scalar::with_standalone_context(|eval| program.evaluate_with_values(&[], params, eval)).ok()
+    let program = crate::physical_planner::build_row_expression(expr, &[]).ok()?;
+    physical_expr::with_standalone_context(|eval| program.evaluate_with_values(&[], params, eval)).ok()
 }
 
 // A strict function with a constant NULL argument returns NULL even

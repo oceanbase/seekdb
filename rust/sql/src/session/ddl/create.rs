@@ -212,7 +212,7 @@ impl Session {
         name: catalog::TableName<'_>,
         unlogged: bool,
         column: &mut catalog_types::column_history::ColumnDefinition,
-        addition: Option<scalar::EvalContext<'a>>,
+        addition: Option<physical_expr::EvalContext<'a>>,
     ) -> error::Result<(catalog::Oid, Option<row_store::RowTransform<'a>>)> {
         let options = binding::ddl::bind_sequence(std::iter::empty(), column.data_type)
             .map_err(crate::ddl::column_error)?;
@@ -237,11 +237,11 @@ impl Session {
         }
         // A constant predicate may invoke a procedural routine. Evaluate it in
         // the maintenance session before compiling the per-row index program.
-        let program = codegen::session_expression(expr, &[]).map_err(|_| sql_error::unsupported())?;
+        let program = plan_builder::build_session_expression(expr, &[]).map_err(|_| sql_error::unsupported())?;
         let calls = super::super::functions::Calls::new(self, access);
         calls.restrict_search_path();
         let value = calls.evaluate(|eval| Ok(program.evaluate_with_context(&[], eval)?))?;
-        *predicate = (value.as_i64().map_err(scalar::Error::from)? != Some(1))
+        *predicate = (value.as_i64().map_err(physical_expr::Error::from)? != Some(1))
             .then(|| Box::new(query::Expr::Boolean(false)));
         Ok(())
     }

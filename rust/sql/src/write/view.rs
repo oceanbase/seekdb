@@ -541,19 +541,19 @@ pub(super) struct ViewChecks {
 
 pub(crate) struct ViewCheck {
     pub name: String,
-    pub(crate) conditions: Vec<std::sync::Arc<scalar::PhysicalExpr>>,
+    pub(crate) conditions: Vec<std::sync::Arc<physical_expr::PhysicalExpr>>,
 }
 
 impl ViewCheck {
     pub fn accepts(
         &self,
         row: &[values::ScalarValue],
-        eval: scalar::EvalContext<'_>,
+        eval: physical_expr::EvalContext<'_>,
     ) -> error::Result<bool> {
         for condition in &self.conditions {
             // Unlike a table CHECK, membership in a view requires TRUE.
             let result = condition.evaluate_with_context(row, eval)?;
-            if result.truth().map_err(scalar::Error::from)? != values::Truth::True {
+            if result.truth().map_err(physical_expr::Error::from)? != values::Truth::True {
                 return Ok(false);
             }
         }
@@ -584,7 +584,7 @@ impl ViewChecks {
                         for oid in expr.called_functions() {
                             resolver.require_execute(oid)?;
                         }
-                        Ok(codegen::session_expression(&expr, &slots)?)
+                        Ok(plan_builder::build_session_expression(&expr, &slots)?)
                     })
                     .collect::<error::Result<_>>()?;
                 Ok(ViewCheck { name, conditions })

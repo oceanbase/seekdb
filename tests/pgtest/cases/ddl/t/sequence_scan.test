@@ -43,3 +43,22 @@ DROP SEQUENCE renamed;
 DROP VIEW snapshot_values;
 DROP SEQUENCE renamed;
 DROP ROLE seq_reader;
+
+CREATE SEQUENCE live;
+CREATE TABLE driver (id bigint PRIMARY KEY);
+INSERT INTO driver VALUES (1),(2);
+CREATE TABLE sink (id bigint PRIMARY KEY, delta bigint);
+SELECT nextval('live');
+SELECT id, (SELECT nextval('live') - last_value FROM live WHERE driver.id > 0) AS delta FROM driver ORDER BY id;
+INSERT INTO sink SELECT id, (SELECT nextval('live') - last_value FROM live WHERE driver.id > 0) FROM driver;
+SELECT * FROM sink ORDER BY id;
+SELECT currval('live');
+
+SELECT setval('live',1,false);
+SELECT x.i, last_value FROM (SELECT nextval('live') AS i FROM driver) x JOIN live ON x.i=last_value;
+SELECT setval('live',1,false);
+SELECT id, (SELECT last_value FROM live WHERE driver.id=last_value LIMIT 1) AS seen FROM driver WHERE nextval('live')=id;
+SELECT setval('live',1,false);
+SELECT id, EXISTS(SELECT 1 FROM live WHERE driver.id=last_value) AS seen FROM driver WHERE nextval('live')=id;
+DROP TABLE sink,driver;
+DROP SEQUENCE live;

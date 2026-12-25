@@ -1458,9 +1458,12 @@ impl Session {
             let mut retained = 0;
             functions.evaluate(|eval| {
                 plan.execute(parameters, access, control, eval, |mut batches| {
-                    while let Some(batch) = batches.next_batch(limit)? {
-                        control.account_rows(&mut retained, &batch)?;
-                        rows.extend(batch);
+                    let mut batch = executor::RowBatch::new(limit);
+                    loop {
+                        batches.read_into(&mut batch)?;
+                        if batch.is_empty() { break; }
+                        control.account_rows(&mut retained, batch.rows())?;
+                        rows.extend(batch.drain());
                     }
                     Ok(())
                 })

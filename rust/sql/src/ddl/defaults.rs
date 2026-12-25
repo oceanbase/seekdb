@@ -25,7 +25,7 @@ pub(crate) fn declaration<'a>(
     context: BindingContext<'_>,
     column: &mut ColumnDefinition,
     attributes: &[Node],
-    addition: Option<scalar::EvalContext<'a>>,
+    addition: Option<physical_expr::EvalContext<'a>>,
 ) -> error::Result<Option<row_store::RowTransform<'a>>> {
     if let Some(node) = attributes
         .iter()
@@ -121,7 +121,7 @@ pub(crate) fn serial<'a>(
     resolver: Resolver<'_, '_>,
     column: &mut ColumnDefinition,
     sequence: catalog::Oid,
-    addition: Option<scalar::EvalContext<'a>>,
+    addition: Option<physical_expr::EvalContext<'a>>,
 ) -> error::Result<Option<row_store::RowTransform<'a>>> {
     let lookup = Binder::simple(resolver);
     let ty = column.sql_type.clone().ok_or_else(sql_error::unsupported)?;
@@ -132,16 +132,16 @@ pub(crate) fn serial<'a>(
 fn compile(
     expression: &query::Expr,
     column: &ColumnDefinition,
-) -> error::Result<std::sync::Arc<scalar::PhysicalExpr>> {
+) -> error::Result<std::sync::Arc<physical_expr::PhysicalExpr>> {
     let target = row_store::RowCodec::column_type(column)?.sql_type;
-    codegen::default_assignment(expression, target).map_err(|_| sql_error::unsupported())
+    plan_builder::build_default_assignment(expression, target).map_err(|_| sql_error::unsupported())
 }
 
 fn install<'a>(
     resolver: Resolver<'_, '_>,
     column: &mut ColumnDefinition,
     assigned: query::Expr,
-    addition: Option<scalar::EvalContext<'a>>,
+    addition: Option<physical_expr::EvalContext<'a>>,
 ) -> error::Result<Option<row_store::RowTransform<'a>>> {
     let program = compile(&assigned, column)?;
     let transform = match addition {
@@ -154,9 +154,9 @@ fn install<'a>(
 
 fn backfill<'a>(
     column: &mut ColumnDefinition,
-    program: std::sync::Arc<scalar::PhysicalExpr>,
+    program: std::sync::Arc<physical_expr::PhysicalExpr>,
     assigned: &query::Expr,
-    context: scalar::EvalContext<'a>,
+    context: physical_expr::EvalContext<'a>,
 ) -> error::Result<Option<row_store::RowTransform<'a>>> {
     if assigned.exceeds_volatility(sql_types::postgres::routines::Volatility::Stable) {
         return Ok(Some(crate::row_transform(program, context)));

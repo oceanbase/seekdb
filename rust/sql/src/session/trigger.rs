@@ -115,9 +115,9 @@ impl StatementEvents {
     pub fn include(
         &mut self,
         target: Target<'_>,
-        operation: &executor::plan::write::WriteOperation,
+        operation: &physical_plan::write::WriteOperation,
     ) {
-        use executor::plan::write::WriteOperation;
+        use physical_plan::write::WriteOperation;
         let event = match operation {
             WriteOperation::Insert { .. } => TriggerEvent::Insert,
             WriteOperation::Delete(_) => TriggerEvent::Delete,

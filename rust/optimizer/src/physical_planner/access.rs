@@ -85,7 +85,7 @@ pub(super) fn point_arguments<'a>(
                     Some(KeyArgument::Parameter(*index)),
                 _ if !value.depends_on_row() && !value.uses_parameter()
                     && !value.exceeds_volatility(sql_types::postgres::routines::Volatility::Immutable) =>
-                    crate::physical_planner::row_expression(value, &[]).ok()?.evaluate(&[]).ok().map(KeyArgument::Value),
+                    crate::physical_planner::build_row_expression(value, &[]).ok()?.evaluate(&[]).ok().map(KeyArgument::Value),
                 _ => None,
             }
         })
@@ -142,7 +142,7 @@ pub(super) fn record_keys(
         let (_, ty) = var.column_type.sql_type.record_fields()?.get(*index)?;
         if ty != return_type || !ty.is_signed_integer() { return None; }
         Some((var.relation, physical_plan::RecordKey {
-            input: scalar::InputSlot(column.0), field: *index, ty: ty.oid(),
+            input: physical_expr::InputSlot(column.0), field: *index, ty: ty.oid(),
         }))
     };
     let (a,b) = (field(left)?, field(right)?);

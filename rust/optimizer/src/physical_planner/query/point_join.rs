@@ -20,10 +20,11 @@ use super::{
 };
 use physical_plan::{
     HeapFetch, IndexSearch, Inner, InnerReuse, JoinCondition, JoinMethod, JoinOutput,
-    PhysicalNode as Node, PhysicalPlan, ScanAccess, TupleSearch,
+    Operator as Node, PhysicalPlan, ScanAccess, TupleSearch,
 };
 use query::{ColumnRef, Comparison, Expr, JoinKind, Predicate, RelationRef};
-use scalar::{InputSlot, PhysicalExpr, PhysicalExprKind, ScalarValue};
+use physical_expr::{InputSlot, PhysicalExpr, PhysicalExprKind};
+use values::ScalarValue;
 use sql_types::{Oid, RowLayout, SqlType};
 use std::collections::BTreeMap;
 
@@ -375,10 +376,10 @@ impl Chain {
             } else {
                 Node::Filter {
                     input: Box::new(outer_node(Inner::Table(table))),
-                    predicates: vec![comparison(
+                    predicates: physical_expr::ExpressionGroup::predicates(vec![comparison(
                         key,
                         PhysicalExpr::constant(bound, Oid::INT4.sql_type()),
-                    )?],
+                    )?]),
                 }
             };
             let current = InputSlot(width + key.0);
@@ -403,7 +404,7 @@ impl Chain {
                     })),
                     method: JoinMethod::NestedLoop { probe: None },
                     condition: JoinCondition {
-                        predicates,
+                        predicates: physical_expr::ExpressionGroup::predicates(predicates),
                         output: if self.kind == JoinKind::Inner {
                             JoinOutput::Matches
                         } else {
@@ -439,10 +440,10 @@ impl Chain {
                     inner: first,
                 },
                 condition: JoinCondition {
-                    predicates: vec![comparison(
+                    predicates: physical_expr::ExpressionGroup::predicates(vec![comparison(
                         key,
                         PhysicalExpr::input(rhs, Oid::INT4.sql_type()),
-                    )?],
+                    )?]),
                     output: JoinOutput::PreserveLeft { null_width: width },
                     reuse: InnerReuse::Scan,
                     on_probes: vec![],
@@ -461,10 +462,7 @@ impl Chain {
                 .collect();
             root = Node::Projection {
                 input: Box::new(root),
-                expressions: Projection::Expressions {
-                    items,
-                    memo_slots: 0,
-                },
+                expressions: Projection::from_items(items, 0),
             };
             slots.reverse();
             origins.reverse();
@@ -990,7 +988,7 @@ pub(super) fn restrict_nested<C: PlanCatalog>(
             bitmap: false,
         }),
     };
-    condition.predicates.clear();
+    condition.predicates = Default::default();
     Ok(())
 }
 

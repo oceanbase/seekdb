@@ -16,7 +16,7 @@ use std::io;
 
 use ::catalog::Error as Catalog;
 use error::transaction::Failure;
-use scalar::AssignmentIssue;
+use physical_expr::AssignmentIssue;
 use sql_error::{Diagnostic, SqlState};
 
 /// The client may already have received part of a frame.
@@ -178,10 +178,10 @@ pub fn into_diagnostic(error: error::Error) -> Result<Diagnostic, io::Error> {
         Ok(OutputError(output)) => return Err(output),
         Err(error) => error,
     };
-    if let Some(reason) = error.downcast_ref::<scalar::ExecutionInterruption>() {
-        return Ok(scalar::interruption_diagnostic(*reason));
+    if let Some(reason) = error.downcast_ref::<sql_function::ExecutionInterruption>() {
+        return Ok(physical_expr::interruption_diagnostic(*reason));
     }
-    if let Some(assignment) = error.downcast_ref::<scalar::AssignmentDiagnostic>() {
+    if let Some(assignment) = error.downcast_ref::<physical_expr::AssignmentDiagnostic>() {
         return Ok(assignment.diagnostic());
     }
     if let Some(failure) = engine::transaction_failure(&error) {
@@ -780,7 +780,7 @@ pub(crate) fn failing_fields(
             "virtual".to_owned()
         } else {
             let ty = diagnostic_type(&column.column_type.sql_type)?;
-            let text = scalar::diagnostic_value(value, ty).ok()?;
+            let text = physical_expr::diagnostic_value(value, ty).ok()?;
             if ty == sql_types::Oid::DATE { style.format(text) } else { text }
         };
         values.push(text);
@@ -816,7 +816,7 @@ pub(crate) fn check_failure(
 
 fn stored_key(columns: &[(String, Option<sql_types::postgres::Oid>, values::ScalarValue)]) -> Option<String> {
     let names = columns.iter().map(|(name, _, _)| name.as_str()).collect::<Vec<_>>().join(", ");
-    let values = columns.iter().map(|(_, ty, v)| scalar::diagnostic_value(v, (*ty)?).ok()).collect::<Option<Vec<_>>>()?;
+    let values = columns.iter().map(|(_, ty, v)| physical_expr::diagnostic_value(v, (*ty)?).ok()).collect::<Option<Vec<_>>>()?;
     Some(format!("Key ({names})=({})", values.join(", ")))
 }
 
@@ -847,7 +847,7 @@ pub(crate) fn key_description<'a>(
         values.push(if ty.is_named_enum() && !value.is_null() {
             value.view(ty).ok()?.named_enum_label().ok()?.to_owned()
         } else {
-            scalar::diagnostic_value(value, diagnostic_type(ty)?).ok()?
+            physical_expr::diagnostic_value(value, diagnostic_type(ty)?).ok()?
         });
     }
     Some(format!("Key ({})=({})", names.join(", "), values.join(", ")))
@@ -910,7 +910,7 @@ pub(crate) fn write_failure(
                     let target = table.index_target(index.oid).ok()?;
                     let [row_store::KeyPart::Expression(expr, _)] = target.parts.as_slice() else { return None };
                     let value = expr.evaluate(row).ok()?;
-                    let text = scalar::diagnostic_value(&value, *ty).ok()?;
+                    let text = physical_expr::diagnostic_value(&value, *ty).ok()?;
                     Some(format!("Key ({label})=({text}) already exists."))
                 });
             }
@@ -952,7 +952,7 @@ pub(crate) fn with_assignment_target(error: error::Error, table: &catalog::Relat
 pub(crate) fn with_assignment_columns(
     error: error::Error, name: &str, columns: &[catalog_types::Column],
 ) -> error::Error {
-    let Some(assignment) = error.downcast_ref::<scalar::AssignmentDiagnostic>() else {
+    let Some(assignment) = error.downcast_ref::<physical_expr::AssignmentDiagnostic>() else {
         return error;
     };
     let Some(column) = columns

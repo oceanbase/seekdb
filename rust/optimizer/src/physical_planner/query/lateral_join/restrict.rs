@@ -155,6 +155,7 @@ pub(super) fn projection<T, I>(n: &Node<T, I>) -> Option<(&Node<T, I>, &[Item])>
             Projection::Expressions {
                 items,
                 memo_slots: 0,
+                ..
             },
     } = n
     else {

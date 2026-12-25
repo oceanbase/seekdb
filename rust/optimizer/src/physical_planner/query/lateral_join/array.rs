@@ -144,7 +144,7 @@ pub(super) fn reduce<T, I>(
     condition.lateral = false;
     condition.reuse = InnerReuse::Scan;
     // The hash join uses the same strict integer equality as the ON test.
-    condition.predicates.clear();
+    condition.predicates = Default::default();
     let hash = Node::Join {
         outer: Box::new(rows.root),
         inner: Inner::Query(function),
@@ -160,10 +160,10 @@ pub(super) fn reduce<T, I>(
         null_width: columns.len(),
     };
     top.reuse = InnerReuse::Scan;
-    top.predicates.clear();
+    top.predicates = Default::default();
     let branch = Node::Filter {
         input: Box::new(hash),
-        predicates: vec![path.filter],
+        predicates: physical_expr::ExpressionGroup::predicates(vec![path.filter]),
     };
     *root = Node::Join {
         outer,

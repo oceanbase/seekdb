@@ -16,7 +16,7 @@
 //! each candidate. EXISTS beneath OR must retain its boolean result.
 use super::{LogicalPlan, PlanCatalog};
 use physical_plan::{
-    HeapFetch, IndexSearch, PhysicalNode as Node, ProbeKind, ScalarProbe, ScanAccess, TupleSearch,
+    HeapFetch, IndexSearch, Operator as Node, ProbeKind, ScalarProbe, ScanAccess, TupleSearch,
 };
 use query::{ColumnRef, Comparison, Expr, Predicate};
 
@@ -207,7 +207,7 @@ impl Choice {
                 *path = ScanAccess::Secondary {
                     index: index.storage,
                     key: IndexSearch::Tuple(TupleSearch {
-                        bound: vec![scalar::ScalarValue::bigint(value)],
+                        bound: vec![values::ScalarValue::bigint(value)],
                         comparison: Comparison::Eq,
                         bitmap: false,
                         heap: Some(HeapFetch::Member {
@@ -220,7 +220,7 @@ impl Choice {
                 *path = ScanAccess::Secondary {
                     index,
                     key: IndexSearch::Tuple(TupleSearch {
-                        bound: vec![scalar::ScalarValue::bigint(value)],
+                        bound: vec![values::ScalarValue::bigint(value)],
                         comparison: Comparison::Eq,
                         bitmap: true,
                         heap: Some(HeapFetch::BitmapPoints),
@@ -292,7 +292,7 @@ pub(super) fn partition<C: PlanCatalog>(
                 inner: right,
                 strategy: ExistsStrategy::HashInner,
             },
-        independent: false,
+        scope: physical_plan::ProbeScope::Row,
     }] = probes.as_slice()
     else {
         return Ok(());
@@ -321,7 +321,7 @@ pub(super) fn partition<C: PlanCatalog>(
             };
             let local = ScalarProbe {
                 input: scan(inner),
-                independent: false,
+                scope: physical_plan::ProbeScope::Row,
                 kind: ProbeKind::IntegerExists {
                     outer: *left,
                     inner: *right,
@@ -352,7 +352,7 @@ pub(super) fn parallel_semi<C: PlanCatalog>(
     filters: &[Predicate],
     conditions: &[Predicate],
     rows: f32,
-) -> Result<Option<(super::ParallelScan, scalar::InputSlot, scalar::InputSlot)>, C::Error> {
+) -> Result<Option<(super::ParallelScan, physical_expr::InputSlot, physical_expr::InputSlot)>, C::Error> {
     let (Node::Scan { table, .. }, physical_plan::Inner::Table(build)) = (outer, &inner.source)
     else {
         return Ok(None);
@@ -415,8 +415,8 @@ pub(super) fn parallel_semi<C: PlanCatalog>(
     }
     Ok(Some((
         scan,
-        scalar::InputSlot(probe),
-        scalar::InputSlot(key),
+        physical_expr::InputSlot(probe),
+        physical_expr::InputSlot(key),
     )))
 }
 
@@ -428,7 +428,7 @@ pub(super) fn unique_probe<C: PlanCatalog>(
     inner: &LogicalPlan<'_>,
     slots: &[u64],
     predicates: &[Predicate],
-) -> Result<Option<(scalar::InputSlot, u64)>, C::Error> {
+) -> Result<Option<(physical_expr::InputSlot, u64)>, C::Error> {
     let methods = catalog.join_methods();
     let LogicalPlan::Scan {
         table, lock: None, ..
@@ -497,7 +497,7 @@ pub(super) fn unique_probe<C: PlanCatalog>(
         if !catalog.strict_join_key(table, y.0)? {
             return Ok(None);
         }
-        probe = Some((scalar::InputSlot(slot), y.0));
+        probe = Some((physical_expr::InputSlot(slot), y.0));
     }
     Ok(probe)
 }

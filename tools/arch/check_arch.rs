@@ -40,14 +40,14 @@ const CRATES: &[Crate] = &[
     member("parser").used_by(&["plpgsql", "sql"]).used_and_exposed_by(&["binding"]),
     member("sql").used_by(&["server"])
         .private(&[
-            member("sql_session").used_by(&["binding", "scalar", "executor", "codegen", "optimizer", "physical_plan"]).used_and_exposed_by(&["sql_function"]),
+            member("sql_session").used_by(&["binding", "executor", "plan_builder", "optimizer", "physical_expr", "physical_plan"]).used_and_exposed_by(&["sql_function"]),
             // Executor re-exports the same interruption reason as ReadInterruption.
-            member("sql_function").used_by(&["codegen", "optimizer"]).used_and_exposed_by(&["physical_plan", "binding", "scalar", "executor"]),
-            member("codegen"),
-            member("physical_plan").used_and_exposed_by(&["codegen", "executor", "optimizer"]),
-            member("executor").used_and_exposed_by(&["codegen"]),
-            member("scalar").used_and_exposed_by(&["physical_plan", "optimizer", "codegen", "executor"]),
-            member("optimizer").used_and_exposed_by(&["codegen"]),
+            member("sql_function").used_by(&["plan_builder", "optimizer"]).used_and_exposed_by(&["physical_expr", "physical_plan", "binding", "executor"]),
+            member("plan_builder"),
+            member("physical_expr").used_and_exposed_by(&["physical_plan", "plan_builder", "executor", "optimizer"]),
+            member("physical_plan").used_and_exposed_by(&["plan_builder", "executor", "optimizer"]),
+            member("executor"),
+            member("optimizer").used_and_exposed_by(&["plan_builder"]),
             member("rewrite"),
             member("binding"),
         ]),
@@ -74,36 +74,36 @@ const CRATES: &[Crate] = &[
         .used_by(&["server"])
         .used_and_exposed_by(&["sql", "kv", "local", "engine"]),
     member("sql_error")
-        .used_by(&["plpgsql", "binding", "codegen", "executor", "optimizer", "physical_plan", "server"])
-        .used_and_exposed_by(&["sql_spi", "scalar", "sql", "sql_function"]),
+        .used_by(&["plpgsql", "binding", "plan_builder", "executor", "optimizer", "physical_plan", "server"])
+        .used_and_exposed_by(&["sql_spi", "physical_expr", "sql", "sql_function"]),
     member("catalog_storage")
         .used_by(&["binding", "kv", "sql"])
         .used_and_exposed_by(&["catalog", "ddl", "engine"]),
     member("catalog_types")
         .used_by(&["executor", "rewrite", "sql"])
-        .used_and_exposed_by(&["physical_plan", "optimizer", "binding", "catalog", "codegen", "ddl", "query", "row_format", "row_store"]),
+        .used_and_exposed_by(&["physical_plan", "optimizer", "binding", "catalog", "plan_builder", "ddl", "query", "row_format", "row_store"]),
     member("row_format")
         .used_by(&["binding", "sql"])
         .used_and_exposed_by(&["catalog", "ddl", "row_store"]),
     member("values")
         .used_by(&["plpgsql", "binding", "ddl", "server"])
-        .used_and_exposed_by(&["physical_plan", "optimizer", "sql_spi", "catalog", "codegen", "executor", "row_format", "row_store", "scalar", "sql", "sql_function"]),
+        .used_and_exposed_by(&["physical_expr", "physical_plan", "optimizer", "sql_spi", "catalog", "plan_builder", "executor", "row_format", "row_store", "sql", "sql_function"]),
     member("query")
         .used_by(&["sql"])
-        .used_and_exposed_by(&["binding", "catalog", "codegen", "ddl", "optimizer", "rewrite"]),
+        .used_and_exposed_by(&["binding", "catalog", "plan_builder", "ddl", "optimizer", "rewrite"]),
     member("sql_types")
         .used_by(&["plpgsql", "row_store", "server"])
-        .used_and_exposed_by(&["physical_plan", "sql_spi",
-            "binding", "catalog", "catalog_types", "codegen", "ddl", "executor", "optimizer",
-            "parser", "query", "rewrite", "row_format", "scalar", "sql", "sql_function", "values",
+        .used_and_exposed_by(&["physical_expr", "physical_plan", "sql_spi",
+            "binding", "catalog", "catalog_types", "plan_builder", "ddl", "executor", "optimizer",
+            "parser", "query", "rewrite", "row_format", "sql", "sql_function", "values",
         ]),
     member("charset")
         .used_by(&[
-            "catalog", "codegen", "ddl", "executor", "optimizer", "parser", "plpgsql", "sql_spi", "rewrite",
+            "catalog", "plan_builder", "ddl", "executor", "optimizer", "parser", "physical_plan", "plpgsql", "sql_spi", "rewrite",
             "row_format", "row_store", "server", "sql", "sql_function",
         ])
-        .used_and_exposed_by(&["physical_plan",
-            "binding", "catalog_types", "query", "scalar", "sql_types", "values",
+        .used_and_exposed_by(&["physical_expr",
+            "binding", "catalog_types", "query", "sql_types", "values",
         ]),
     member("variable_types")
         .used_by(&["server"])
@@ -111,13 +111,13 @@ const CRATES: &[Crate] = &[
 
     member("variables").used_by(&["server", "sql"]),
     member("fulltext")
-        .used_by(&["codegen", "sql"])
+        .used_by(&["sql"])
         .used_and_exposed_by(&["executor"]),
     member("fulltext_analysis"),
     member("spatial_covering"),
 
     member("error")
-        .used_by(&["plpgsql", "codegen", "executor", "kv", "optimizer", "physical_plan", "scalar", "server", "sql_function", "storage"])
+        .used_by(&["plpgsql", "plan_builder", "executor", "kv", "optimizer", "physical_expr", "physical_plan", "server", "sql_function", "storage"])
         .used_and_exposed_by(&["sql_spi",
             "binding", "catalog", "catalog_storage", "ddl", "engine", "row_format",
             "row_store", "sql", "sql_error", "storage_row", "transaction", "wal",
@@ -130,7 +130,7 @@ const CRATES: &[Crate] = &[
     member("file_io")
         .used_by(&["catalog", "engine", "kv", "logger", "server", "variables", "wal"])
         .used_and_exposed_by(&["storage"]),
-    member("json").used_by(&["row_format", "scalar", "sql", "sql_function", "values"]),
+    member("json").used_by(&["row_format", "physical_expr", "sql", "sql_function", "values"]),
     member("logger").used_by(&["engine", "server", "variable_types"]),
     member("math").used_by(&["sql_function"]),
     member("number_parser"),

@@ -54,7 +54,7 @@ pub(super) struct ConflictTerms<'a> {
     pub assignment_query: Option<&'a ConflictProjection>,
     pub indexes: &'a [engine::TabletId],
     pub action: &'static str,
-    pub guard: &'a [std::sync::Arc<scalar::PhysicalExpr>],
+    pub guard: &'a [std::sync::Arc<physical_expr::PhysicalExpr>],
     pub expression_keys: usize,
     pub image: Option<parser::ConflictImage>,
 }
@@ -64,7 +64,7 @@ pub(super) struct WritePlan {
     default_input: bool,
     replaces_delete: bool,
     pub(super) merging: bool,
-    startup: Vec<std::sync::Arc<scalar::PhysicalExpr>>,
+    startup: Vec<std::sync::Arc<physical_expr::PhysicalExpr>>,
     pub(super) target: crate::CompiledWrite<crate::rows::BindingId>,
     pub(super) source: Option<super::ReadPlan>,
     actions: Vec<WritePlan>,
@@ -128,7 +128,7 @@ enum RowVersion { Old, New }
 
 enum ReturningProjection {
     Row {
-        expressions: Vec<std::sync::Arc<scalar::PhysicalExpr>>,
+        expressions: Vec<std::sync::Arc<physical_expr::PhysicalExpr>>,
         parameters: std::collections::BTreeMap<usize, sql_types::SqlType>,
     },
     Query(Box<super::ReadPlan>),
@@ -167,14 +167,14 @@ pub(super) fn returning_labels(
             Oid::REGCLASS | Oid::REGTYPE | Oid::REGROLE | Oid::REGNAMESPACE | Oid::REGPROC
             | Oid::REGPROCEDURE | Oid::REGOPERATOR => {
                 for row in rows {
-                    if let Some(id) = row[slot].as_i64().map_err(scalar::Error::from)? {
+                    if let Some(id) = row[slot].as_i64().map_err(physical_expr::Error::from)? {
                         save(kind, id.try_into().map_err(|_| sql_error::invalid_row())?)?;
                     }
                 }
             }
             Oid::REGCLASS_ARRAY | Oid::REGTYPE_ARRAY => {
                 for row in rows {
-                    if let Some(bytes) = row[slot].as_bytes().map_err(scalar::Error::from)? {
+                    if let Some(bytes) = row[slot].as_bytes().map_err(physical_expr::Error::from)? {
                         let array = sql_types::postgres::Array::parse(std::str::from_utf8(bytes)?, kind)
                             .ok_or_else(sql_error::invalid_row)?;
                         for id in array.elements.iter().flatten() {
@@ -565,7 +565,7 @@ impl Returning {
                 if !images.is_empty() {
                     guard_records(&mut expression, 0, &|relation| Some(image_flag(presence(relation)?)));
                 }
-                expressions.push(codegen::session_expression(&expression, &slots)?);
+                expressions.push(plan_builder::build_session_expression(&expression, &slots)?);
             }
             Ok(())
         })?;
@@ -860,8 +860,8 @@ impl WritePlan {
             // WriteTerms are only captured by EXPLAIN. Choose the same rule
             // path for execution from the lowered, unrestricted DELETE scan.
             let loop_only = root.views.is_empty()
-                && matches!(&root.operation, executor::plan::write::WriteOperation::Delete(input)
-                    if matches!(input.selection, executor::plan::PrimaryKeySelection::Full)
+                && matches!(&root.operation, physical_plan::write::WriteOperation::Delete(input)
+                    if matches!(input.selection, physical_plan::PrimaryKeySelection::Full)
                         && input.condition.is_empty())
                 && access.settings.is_some_and(|(_, settings)| {
                     !settings.boolean(variables::Key::EnableHashjoin) && !settings.boolean(variables::Key::EnableMergejoin)
@@ -1212,7 +1212,7 @@ impl WritePlan {
     }
 
     fn route_inherited_rows(
-        &self, access: &Access<'_>, parameters: &[ScalarValue], eval: scalar::EvalContext<'_>,
+        &self, access: &Access<'_>, parameters: &[ScalarValue], eval: physical_expr::EvalContext<'_>,
         control: ExecContext<'_>, merging: bool,
     ) -> error::Result<std::collections::BTreeMap<catalog::Oid, Vec<Vec<ScalarValue>>>> {
         let source = self.source.as_ref().ok_or_else(sql_error::invalid_row)?;
@@ -1226,9 +1226,12 @@ impl WritePlan {
         // Drain the join against its statement snapshot before
         // modifying any family member, including self joins.
         let mut execute = |context: ExecContext<'_>| source.execute(parameters, access, context, eval, |mut batches| {
-            while let Some(batch) = batches.next_batch(std::num::NonZeroUsize::new(64).unwrap())? {
+            let mut batch = executor::RowBatch::new(std::num::NonZeroUsize::new(64).unwrap());
+            loop {
+                batches.read_into(&mut batch)?;
+                if batch.is_empty() { break; }
                 if let Some(input) = observation { input.admit(batch.len()); }
-                for row in batch {
+                for row in batch.drain() {
                     let (oid, fields) = crate::write::split_routed_input(&row)?;
                     if merging || seen.insert((oid, row_store::not_distinct_key(&fields[..self.key_width])?)) {
                         routed.entry(oid).or_default().push(fields.to_vec());
@@ -1251,7 +1254,7 @@ impl WritePlan {
         writer: &mut Writer<'_>,
         target: Target<'_>,
         input: MutationInput<'_>,
-        eval: scalar::EvalContext<'_>,
+        eval: physical_expr::EvalContext<'_>,
         control: ExecContext<'_>,
         merge: Option<&mut MergeRows>,
         pending: &mut crate::rows::DeferredChecks,
@@ -1267,10 +1270,10 @@ impl WritePlan {
                 Target::Table(table) => table,
             };
             if let Some(conflict) = &self.conflict {
-                let executor::plan::write::WriteOperation::Insert { rows, .. } = &self.target.operation else {
+                let physical_plan::write::WriteOperation::Insert { rows, layout, .. } = &self.target.operation else {
                     return Err(sql_error::unsupported());
                 };
-                return executor::execute_insert(rows, parameters, &mut self.target.statement_rows(writer, eval, control), table, eval, control,
+                return executor::execute_insert(rows, &layout.workspace(0), parameters, &mut self.target.statement_rows(writer, eval, control), table, eval, control,
                     |writer, row| conflict.apply(access, writer, table, row, external, eval, control,
                         |phase| input.demand.map(|f| f(phase, pending, after)).transpose()));
             }
@@ -1282,8 +1285,8 @@ impl WritePlan {
         })
     }
 
-    fn opens_source(&self, params: &[ScalarValue], eval: scalar::EvalContext<'_>) -> error::Result<bool> {
-        Ok(self.startup.is_empty() || scalar::matches_filter(
+    fn opens_source(&self, params: &[ScalarValue], eval: physical_expr::EvalContext<'_>) -> error::Result<bool> {
+        Ok(self.startup.is_empty() || physical_expr::matches_filter(
             &self.startup, &values::Row::from_values(Vec::new()), params, eval,
         )?)
     }
@@ -1295,7 +1298,7 @@ impl WritePlan {
         access: &Access<'_>,
         target: Target<'_>,
         input: MutationInput<'_>,
-        eval: scalar::EvalContext<'_>,
+        eval: physical_expr::EvalContext<'_>,
         control: ExecContext<'_>,
         mut merge: Option<&mut MergeRows>,
         terms: Option<&crate::write::WriteTerms>,
@@ -1329,9 +1332,12 @@ impl WritePlan {
             }
         };
         let mut read = |control: ExecContext<'_>| source.execute(parameters, access, control, eval, |mut batches| {
-            while let Some(batch) = batches.next_batch(std::num::NonZeroUsize::new(64).unwrap())? {
+            let mut batch = executor::RowBatch::new(std::num::NonZeroUsize::new(64).unwrap());
+            loop {
+                batches.read_into(&mut batch)?;
+                if batch.is_empty() { break; }
                 if let Some(input) = observation { input.admit(batch.len()); }
-                for row in batch {
+                for row in batch.drain() {
                     if self.key_width > 0 {
                         if merge.is_some() || seen.insert((source_oid(&row)?, row_store::not_distinct_key(&row[..self.key_width])?)) {
                             pending.push(row);

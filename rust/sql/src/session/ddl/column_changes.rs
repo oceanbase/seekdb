@@ -386,7 +386,7 @@ impl Session {
         source_layout: catalog::ColumnTarget<'_>,
         plan: &mut Alteration<'eval>,
         conversions: Vec<(u64, &parser::Node, bool)>,
-        eval: scalar::EvalContext<'eval>,
+        eval: physical_expr::EvalContext<'eval>,
     ) -> error::Result<()> {
         let source = source_layout.binding_metadata(name.schema)?;
         let virtuals = source_layout.virtual_columns(resolver)?;
@@ -438,7 +438,7 @@ fn apply_column<'a, 'eval>(
     plan: &mut Alteration<'eval>,
     resolver: catalog::Resolver<'_, '_>,
     context: binding::BindingContext<'_>,
-    eval: scalar::EvalContext<'eval>,
+    eval: physical_expr::EvalContext<'eval>,
     change: ColumnChange<'a>,
     edits: &mut ColumnEdits<'a>,
     relname: &str,

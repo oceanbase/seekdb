@@ -141,6 +141,7 @@ fn distribute<T, I>(node: &mut Node<T, I>, hash: bool) -> Option<SortKey> {
     let Projection::Expressions {
         items,
         memo_slots: 0,
+        ..
     } = projection
     else {
         return None;

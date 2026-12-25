@@ -324,17 +324,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "codegen"
-version = "0.1.0"
-dependencies = [
- "executor",
- "optimizer",
- "query",
- "scalar",
- "sql-types",
-]
-
-[[package]]
 name = "compression"
 version = "0.1.0"
 dependencies = [
@@ -728,8 +717,8 @@ dependencies = [
  "charset",
  "error",
  "fulltext",
+ "physical-expr",
  "physical-plan",
- "scalar",
  "sql-error",
  "sql-function",
  "sql-types",
@@ -1359,9 +1348,9 @@ dependencies = [
  "catalog-types",
  "charset",
  "error",
+ "physical-expr",
  "physical-plan",
  "query",
- "scalar",
  "sql-error",
  "sql-function",
  "sql-types",
@@ -1466,12 +1455,26 @@ dependencies = [
 ]
 
 [[package]]
+name = "physical-expr"
+version = "0.1.0"
+dependencies = [
+ "charset",
+ "error",
+ "json",
+ "sql-error",
+ "sql-function",
+ "sql-types",
+ "thiserror",
+ "values",
+]
+
+[[package]]
 name = "physical-plan"
 version = "0.1.0"
 dependencies = [
  "catalog-types",
  "charset",
- "scalar",
+ "physical-expr",
  "sql-function",
  "sql-types",
  "values",
@@ -1488,6 +1491,18 @@ name = "pkg-config"
 version = "0.3.34"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "f6b464fbc74e149a392436b17d523f769e057cb6877f6a5c4618bc6f11800548"
+
+[[package]]
+name = "plan-builder"
+version = "0.1.0"
+dependencies = [
+ "optimizer",
+ "physical-expr",
+ "physical-plan",
+ "query",
+ "sql-types",
+ "values",
+]
 
 [[package]]
 name = "plpgsql"
@@ -1869,21 +1884,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "scalar"
-version = "0.1.0"
-dependencies = [
- "charset",
- "error",
- "json",
- "pg_interval",
- "sql-error",
- "sql-function",
- "sql-types",
- "thiserror",
- "values",
-]
-
-[[package]]
 name = "semver"
 version = "1.0.28"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2090,7 +2090,6 @@ dependencies = [
  "catalog-types",
  "charset",
  "chrono",
- "codegen",
  "ddl",
  "engine",
  "error",
@@ -2102,13 +2101,15 @@ dependencies = [
  "optimizer",
  "parser",
  "pg_interval",
+ "physical-expr",
+ "physical-plan",
+ "plan-builder",
  "plpgsql",
  "query",
  "rewrite",
  "ring",
  "row-store",
  "rustix",
- "scalar",
  "serde_json",
  "sql-error",
  "sql-function",

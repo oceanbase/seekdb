@@ -64,6 +64,7 @@ pub(in super::super) fn apply<C: PlanCatalog>(
     let Projection::Expressions {
         items,
         memo_slots: 0,
+        ..
     } = expressions
     else {
         return Ok(());
@@ -125,7 +126,7 @@ pub(in super::super) fn apply<C: PlanCatalog>(
                 input: Box::new(Node::BindOuter {
                     input: Box::new(sample),
                 }),
-                predicates: vec![test.clone()],
+                predicates: physical_expr::ExpressionGroup::predicates(vec![test.clone()]),
             };
             let root = Node::Projection {
                 input: Box::new(filtered),
@@ -143,7 +144,7 @@ pub(in super::super) fn apply<C: PlanCatalog>(
                     on_probes: vec![],
                     lateral: true,
                     parent_width: 0,
-                    predicates: vec![],
+                    predicates: Default::default(),
                     output: JoinOutput::Matches,
                     left_nulls: None,
                 },
@@ -229,6 +230,7 @@ pub(in super::super) fn count<C: PlanCatalog>(
     let Projection::Expressions {
         items,
         memo_slots: 0,
+        ..
     } = expressions
     else {
         return Ok(());
@@ -300,7 +302,7 @@ pub(in super::super) fn count<C: PlanCatalog>(
             input: Box::new(Node::BindOuter {
                 input: Box::new(lookup),
             }),
-            predicates: vec![filter.clone()],
+            predicates: physical_expr::ExpressionGroup::predicates(vec![filter.clone()]),
         };
         let root = Node::Projection {
             input: Box::new(filtered),
@@ -318,7 +320,7 @@ pub(in super::super) fn count<C: PlanCatalog>(
                 on_probes: vec![],
                 lateral: true,
                 parent_width: 0,
-                predicates: vec![],
+                predicates: Default::default(),
                 output: JoinOutput::Matches,
                 left_nulls: None,
             },
@@ -370,6 +372,7 @@ pub(in super::super) fn chain<C: PlanCatalog>(
     let Projection::Expressions {
         items,
         memo_slots: 0,
+        ..
     } = expressions
     else {
         return Ok(());
@@ -442,7 +445,7 @@ pub(in super::super) fn chain<C: PlanCatalog>(
         if !filters.is_empty() {
             outer = Node::Filter {
                 input: Box::new(outer),
-                predicates: filters.to_vec(),
+                predicates: physical_expr::ExpressionGroup::predicates(filters.to_vec()),
             }
         }
         let seek = Node::Scan {

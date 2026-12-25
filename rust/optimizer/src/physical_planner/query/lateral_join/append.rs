@@ -30,15 +30,10 @@ fn push<T, I>(children: &mut [Node<T, I>], test: &Arc<PhysicalExpr>, width: usiz
     // single bound row can be tested without reading another input.
     let mut pending = Vec::new();
     for child in children {
-        let Node::Projection {
-            input,
-            expressions:
-                Projection::Expressions {
-                    items,
-                    memo_slots: 0,
-                },
-        } = child
-        else {
+        let Node::Projection { input, expressions } = child else {
+            return None;
+        };
+        let Projection::Expressions { items, memo_slots: 0, .. } = expressions else {
             return None;
         };
         if !matches!(&**input,Node::BindOuter{input} if matches!(**input,Node::OneRow)) {
@@ -71,7 +66,7 @@ fn push<T, I>(children: &mut [Node<T, I>], test: &Arc<PhysicalExpr>, width: usiz
         let source = std::mem::replace(input.as_mut(), Node::OneRow);
         **input = Node::Filter {
             input: Box::new(source),
-            predicates: vec![check],
+            predicates: physical_expr::ExpressionGroup::predicates(vec![check]),
         };
     }
     Some(())
@@ -169,15 +164,10 @@ fn shift<T, I>(
     };
     let mut pending = Vec::new();
     for child in children {
-        let Node::Projection {
-            input,
-            expressions:
-                Projection::Expressions {
-                    items,
-                    memo_slots: 0,
-                },
-        } = child
-        else {
+        let Node::Projection { input, expressions } = child else {
+            return None;
+        };
+        let Projection::Expressions { items, memo_slots: 0, .. } = expressions else {
             return None;
         };
         let Node::Filter { input, predicates } = input.as_mut() else {
@@ -208,11 +198,11 @@ fn shift<T, I>(
             .iter()
             .map(|p| simple(p).then(|| remap(p, &map))?)
             .collect::<Option<Vec<_>>>()?;
-        pending.push((item, shifted, predicates, tests));
+        pending.push((expressions, shifted, predicates, tests));
     }
-    for (item, shifted, predicates, tests) in pending {
-        *item = shifted;
-        *predicates = tests;
+    for (expressions, shifted, predicates, tests) in pending {
+        *expressions = Projection::from_items(vec![shifted], 0);
+        *predicates = physical_expr::ExpressionGroup::predicates(tests);
     }
     Some(())
 }
@@ -227,7 +217,7 @@ pub(in super::super) fn nested<T, I>(root: &mut Node<T, I>, slots: &[Vec<u64>]) 
     match c.predicates.as_slice() {
         [test] => {
             push(children, test, parent + local.len())?;
-            c.predicates.clear();
+            c.predicates = Default::default();
         }
         [] => {
             // The enclosing join supplies the remaining parameters. Its
@@ -277,7 +267,7 @@ pub(in super::super) fn buffer<T, I>(
     {
         return None;
     }
-    let [test] = condition.predicates.as_mut_slice() else {
+    let [test] = condition.predicates.as_slice() else {
         return None;
     };
     let skip = a.len();
@@ -294,7 +284,7 @@ pub(in super::super) fn buffer<T, I>(
     }
     shift(children, 0..skip, true)?;
     c.parent_width -= skip;
-    *test = check;
+    condition.predicates = physical_expr::ExpressionGroup::predicates(vec![check]);
     columns.extend(plan.output.columns().iter().cloned().map(|mut col| {
         col.nullable = true;
         col
