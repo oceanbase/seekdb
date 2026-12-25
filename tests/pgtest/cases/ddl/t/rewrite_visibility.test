@@ -1,0 +1,25 @@
+--disable_query_log
+CREATE TABLE r2_src(id int PRIMARY KEY);
+CREATE TABLE r2_dst(id int PRIMARY KEY, n int);
+--delimiter //
+CREATE RULE fan AS ON INSERT TO r2_src DO ALSO (
+ INSERT INTO r2_dst VALUES (NEW.id, 0);
+ UPDATE r2_dst SET n = n + 1 WHERE id = NEW.id
+)//
+--delimiter ;
+INSERT INTO r2_src VALUES (1);
+SELECT n AS r2_n FROM r2_dst;
+DROP TABLE r2_src, r2_dst;
+CREATE TABLE r2e_src(id int PRIMARY KEY);
+CREATE TABLE r2e_dst(id int PRIMARY KEY, n int);
+--delimiter //
+CREATE RULE fan AS ON INSERT TO r2e_src DO ALSO (
+ INSERT INTO r2e_dst VALUES (NEW.id, 0);
+ UPDATE r2e_dst SET n = 10 / n WHERE id = NEW.id
+)//
+--delimiter ;
+--error 22012
+INSERT INTO r2e_src VALUES (1);
+SELECT count(*) AS r2e_src_rows FROM r2e_src;
+SELECT count(*) AS r2e_dst_rows FROM r2e_dst;
+DROP TABLE r2e_src, r2e_dst;

@@ -258,7 +258,11 @@ impl Batch {
                 }
                 RuleTarget::Action(index) => {
                     std::mem::take(after).finish(access, writer, pending)?;
+                    // Advance only our own write horizon. The committed
+                    // snapshot and rollback boundary belong to the statement.
+                    let snapshot = writer.engine.statement_current_snapshot(writer.tx, writer.statement)?;
                     let mut nested = writer.nested();
+                    nested.snapshot = &snapshot;
                     let images = self.inputs(root, index, access, &mut nested, input, control)?;
                     nested.exclusions = command.exclusions;
                     let plan = &mut self.actions[index].plan;
