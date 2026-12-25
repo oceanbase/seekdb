@@ -1,12 +1,31 @@
-# Favor a smaller compiler while keeping Wasmtime and the server at opt-level 3.
+# Limit the size of the embedded Wasm compiler and component loader.
+# These options do not change the optimization of generated guest code.
+[profile.release.package.wasmtime]
+opt-level = "s"
+
+[profile.release.package.wasmtime-environ]
+opt-level = "z"
+
+[profile.release.package.wasmparser]
+opt-level = "z"
+
+[profile.release.package.wasmprinter]
+opt-level = "z"
+
+[profile.release.package.cranelift-assembler-x64]
+opt-level = "z"
+
 [profile.release.package.cranelift-codegen]
+opt-level = "z"
+
+[profile.release.package.wasmtime-internal-cranelift]
+opt-level = "z"
+
+[profile.release.package.regalloc2]
 opt-level = "s"
 
 [profile.release.package.cranelift-frontend]
 opt-level = "s"
 
 [profile.release.package.cranelift-native]
-opt-level = "s"
-
-[profile.release.package.wasmtime-internal-cranelift]
 opt-level = "s"
