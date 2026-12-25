@@ -137,6 +137,7 @@ impl<'p> Frame<'p> {
     }
 
     /// Publish the converted value only after checking the target constraint.
+    #[inline]
     fn store(&mut self, slot: usize, value: Datum) -> error::Result<()> {
         if matches!(value, Datum::Null) {
             if let Some(name) = self.program.namespace.not_null.get(&slot) {
@@ -377,6 +378,11 @@ impl Execution<'_> {
             control.check()?;
             self.host.location(stmt.line, stmt.action.label());
             let result = match &stmt.action {
+                Action::Assign { slot, path, value } => {
+                    self.assign_expression(*slot, path.as_deref(), value, stmt.scope)
+                        .map_err(|error| self.context(error, stmt, stmt.action.label()))?;
+                    continue;
+                }
                 Action::Block(block) => self.block(block)?,
                 Action::Cursor(cursor) => match cursor.as_ref() {
                     Cursor::Open(open) => self.with_cursor(open, stmt, None)?,
@@ -733,51 +739,55 @@ impl Execution<'_> {
         self.assign_row(into, row, count != 0)
     }
 
+    fn assign_expression(
+        &mut self,
+        slot: usize,
+        path: Option<&super::compile::AssignmentPath>,
+        expr: &Expression,
+        scope: Scope,
+    ) -> error::Result<()> {
+        let (value, prefix) = match path {
+            Some(key) => (self.assign_part(slot, key, expr, scope)?, None),
+            None => {
+                let result = self.evaluate_typed(expr, scope)?;
+                let prefix = expr.assignment.as_deref().filter(|_| !result.parameterized);
+                (result.value, prefix)
+            }
+        };
+        if matches!(value, Datum::Row(..))
+            && self.frame.program.namespace.types[slot]
+                .as_builtin()
+                .is_none()
+        {
+            self.assign_row(
+                &IntoTarget {
+                    slots: vec![super::compile::Destination::variable(slot)],
+                    strict: false,
+                },
+                value,
+                true,
+            )?;
+        } else {
+            self.assign(slot, value).map_err(|error| {
+                let Some(lhs) = prefix else { return error };
+                annotate(self.host, error, |report| {
+                    if report.state == SqlState::STRING_DATA_RIGHT_TRUNCATION {
+                        let body = String::from_utf8_lossy(&expr.sql[b"SELECT ".len()..]);
+                        add_context(
+                            report,
+                            format!(r#"PL/pgSQL assignment "{lhs}{body}""#),
+                        );
+                    }
+                })
+            })?;
+        }
+        Ok(())
+    }
+
     fn statement(&mut self, stmt: &Statement) -> error::Result<Flow> {
         let scope = stmt.scope;
         match &stmt.action {
             Action::Null => (),
-            Action::Assign {
-                slot,
-                path,
-                value: expr,
-            } => {
-                let (value, prefix) = match path {
-                    Some(key) => (self.assign_part(*slot, key, expr, scope)?, None),
-                    None => {
-                        let result = self.evaluate_typed(expr, scope)?;
-                        let prefix = expr.assignment.as_deref().filter(|_| !result.parameterized);
-                        (result.value, prefix)
-                    }
-                };
-                if matches!(value, Datum::Row(..))
-                    && self.frame.program.namespace.types[*slot]
-                        .as_builtin()
-                        .is_none()
-                {
-                    self.assign_row(
-                        &IntoTarget {
-                            slots: vec![super::compile::Destination::variable(*slot)],
-                            strict: false,
-                        },
-                        value,
-                        true,
-                    )?;
-                } else {
-                    self.assign(*slot, value).map_err(|error| {
-                        let Some(lhs) = prefix else { return error };
-                        annotate(self.host, error, |report| {
-                            if report.state == SqlState::STRING_DATA_RIGHT_TRUNCATION {
-                                let body = String::from_utf8_lossy(&expr.sql[b"SELECT ".len()..]);
-                                add_context(
-                                    report,
-                                    format!(r#"PL/pgSQL assignment "{lhs}{body}""#),
-                                );
-                            }
-                        })
-                    })?;
-                }
-            }
             Action::Perform(source) => self.execute_sql(source, None, scope, None)?,
             Action::Sql { source, into } => self.execute_sql(source, None, scope, into.as_ref())?,
             Action::Diagnostics { stacked, items } => {
@@ -838,6 +848,7 @@ impl Execution<'_> {
             Action::ReturnNext(value) => self.return_next(value.as_ref(), scope)?,
             Action::ReturnQuery(query) => self.return_query(query, scope)?,
             Action::Cursor(_)
+            | Action::Assign { .. }
             | Action::Block(_)
             | Action::If { .. }
             | Action::Loop(_)

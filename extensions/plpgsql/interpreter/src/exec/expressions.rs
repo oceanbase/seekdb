@@ -63,19 +63,27 @@ impl Execution<'_> {
         expr: &Expression,
         scope: Scope,
     ) -> error::Result<Evaluated> {
+        if let Some(Some(bound)) = self.frame.expressions.get_mut(expr.site) {
+            if let Some(result) = bound.evaluate(&self.frame.slots)? {
+                return Ok(result);
+            }
+            // Invalidation is reported before SQL executes. An execution
+            // error above is propagated, never retried.
+            self.frame.expressions[expr.site] = None;
+        }
+        self.prepare_expression(expr, scope)
+    }
+
+    fn prepare_expression(
+        &mut self,
+        expr: &Expression,
+        scope: Scope,
+    ) -> error::Result<Evaluated> {
         let destination = match &expr.row {
             Some(flags) => Destination::Row(flags),
             None => Destination::Expression(expr.assignment.as_deref()),
         };
         let result = if expr.row.is_none() {
-            if let Some(Some(bound)) = self.frame.expressions.get_mut(expr.site) {
-                if let Some(result) = bound.evaluate(&self.frame.slots)? {
-                    return Ok(result);
-                }
-                // Invalidation is reported before SQL executes. An execution
-                // error above is propagated, never retried.
-                self.frame.expressions[expr.site] = None;
-            }
             let (plan, slots) =
                 crate::params::prepare_expression(self.host, &self.frame, scope, &expr.sql)?;
             let result = self.read_plan(&expr.sql, destination, &*plan)?;
