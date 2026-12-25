@@ -22,7 +22,6 @@ use crate::privileges::role::Role;
 
 use crate::DropBehavior;
 pub use crate::view::as_query::CreateAs;
-use crate::view::rule::RowRule;
 use crate::table::{alter, create, maintenance::TableMaintenance, options, truncate::Truncate};
 use crate::index::CreateIndex;
 pub(crate) use crate::table::create::CreateTable;
@@ -55,9 +54,7 @@ pub(crate) enum Operation<'sql> {
     Policy(parser::TableNameSyntax<'sql>, parser::PolicyAction<'sql>, &'sql [u8]),
     Privileges(parser::RelationPrivileges<'sql>),
     Support(parser::SupportSyntax<'sql>),
-    StatementRule(parser::StatementRuleSyntax<'sql>),
-    ViewRule(parser::ViewRuleSyntax<'sql>),
-    Rule(RowRule<'sql>),
+    DropRule { view: TableReference<'sql>, name: &'sql str, if_exists: bool, behavior: DropBehavior },
     Maintenance(TableMaintenance<'sql>),
     Sequence(Sequence<'sql>),
     ClusterTable(TableReference<'sql>, Option<&'sql str>),
@@ -251,19 +248,17 @@ pub(crate) fn lower<'a>(node: &'a Node, source: &'a [u8]) -> error::Result<Optio
         NodeKind::PgSupportCreate | NodeKind::PgSupportMove | NodeKind::PgSupportDrop | NodeKind::PgAggregateComment => {
             Operation::Support(node.support_object().ok_or_else(sql_error::syntax)?)
         }
-        NodeKind::PgViewRule => Operation::ViewRule(node.view_rule().ok_or_else(sql_error::syntax)?),
-        NodeKind::PgRule if node.statement_rule().is_some() => {
-            Operation::StatementRule(node.statement_rule().ok_or_else(sql_error::syntax)?)
-        }
-        NodeKind::PgRule => {
-            let (view, target, update, if_exists) = node.pg_rule().ok_or_else(sql_error::syntax)?;
-            Operation::Rule(RowRule {
-                cascade: node.rule_cascade(),
-                row_rule: node.row_rule(),
-                delete_column: node.delete_rule_column().map(std::str::from_utf8).transpose()?,
-                values: node.rule_values(),
-                update, if_exists, view: view.into(), name: std::str::from_utf8(node.as_text())?, target: target.map(Into::into),
-            })
+        NodeKind::PgCreateRule => return Err(sql_error::Diagnostic::error(
+            sql_error::SqlState::FEATURE_NOT_SUPPORTED, "CREATE RULE is not supported",
+        ).into()),
+        NodeKind::PgDropRule => {
+            let (view, if_exists, cascade) = node.drop_rule().ok_or_else(sql_error::syntax)?;
+            Operation::DropRule {
+                view: view.into(),
+                name: std::str::from_utf8(node.as_text())?,
+                if_exists,
+                behavior: if cascade { DropBehavior::Cascade } else { DropBehavior::Restrict },
+            }
         }
         NodeKind::PgMaintenance => Operation::Maintenance(TableMaintenance::parse(node)?),
         NodeKind::PgCall => {

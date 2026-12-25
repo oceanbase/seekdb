@@ -344,21 +344,6 @@ impl Node {
         None
     }
 
-    /// OLD and NEW are rule pseudo-relations. Local FROM names in a
-    /// query block shadow them, including in correlated child queries.
-    pub fn references_rule_image(&self, image: &[u8]) -> bool {
-        if self.kind == Kind::Select && crate::query::query_sources(self).iter().any(|table| {
-            table.as_named_table().is_some_and(|source| source.alias.unwrap_or(source.name).as_text() == image)
-                || table.as_derived_table().and_then(|source| source.alias).is_some_and(|a| a.as_text() == image)
-        }) {
-            return false;
-        }
-        if let Some(path) = self.column_path().or_else(|| self.wildcard_path()) {
-            return path.first().is_some_and(|name| name.as_text() == image);
-        }
-        self.children.iter().any(|n| n.references_rule_image(image))
-    }
-
     pub fn references_unqualified_column(&self, matches: &impl Fn(&[u8]) -> bool) -> bool {
         self.find_column_reference(|path| matches!(path, [name] if matches(name.as_text()))).is_some()
     }

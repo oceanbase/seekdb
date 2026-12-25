@@ -52,7 +52,7 @@ pub use ast::{
     ViewCheck, ViewDefinition,
 };
 pub use command::{TableReference, ConfigurationAction, ConfigurationSyntax, RelationLock, RelationLockMode, setting_assignments};
-pub use ddl::{AlterTableOptionSyntax, RangeOption, StatementRuleSyntax, ViewRuleSyntax};
+pub use ddl::{AlterTableOptionSyntax, RangeOption};
 pub use ddl::{
     AlterColumnDeclarationSyntax, AlterColumnMutationSyntax, AlterConstraintSyntax, AlterIndexSyntax,
     AlterPartitionSyntax, AlterTableSyntax, CheckConstraintSyntax, ConstraintTiming, CreateTableQuery,

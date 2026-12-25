@@ -20,7 +20,7 @@ use crate::notices::*;
 use crate::routine::{support, trigger};
 use crate::table::alter_table;
 use crate::types::{cast, type_drop};
-use crate::view::{as_query, rule};
+use crate::view::as_query;
 use crate::{extension, index, opclass, privileges, routine, schema, statistics, table, Ddl};
 use catalog_storage::SchemaChange;
 
@@ -94,15 +94,18 @@ impl<'sql> Command<'sql> {
             Support(syntax) => ddl.resolve(|resolver| {
                 support::execute(ddl, resolver, |value, ty| runtime.validate_input(value, ty), syntax, notices)
             })?,
-            StatementRule(rule) => {
-                runtime.with_resolver(|resolver| rule::create_statement_rule(runtime, ddl, resolver, rule))?;
-                "CREATE RULE"
-            }
-            ViewRule(rule) => {
-                runtime.with_resolver(|resolver| rule::create_view_rule(runtime, ddl, resolver, rule))?;
-                "CREATE RULE"
-            }
-            Rule(rule) => rule::row(runtime, ddl, rule, notices)?,
+            DropRule { view, name, if_exists, behavior } => ddl.resolve(|resolver| {
+                if let Some(owner) = member_owner(resolver, table_name(view)?, if_exists, notices)? {
+                    if let Err(error) = ddl.drop_rule(owner, name, behavior) {
+                        if let (Some(e @ catalog::Error::MissingRule(..)), true) = (error.downcast_ref(), if_exists) {
+                            notices.push((sql_error::SqlState::SUCCESSFUL_COMPLETION, format!("{e}, skipping")));
+                        } else {
+                            return Err(error);
+                        }
+                    }
+                }
+                Ok("DROP RULE")
+            })?,
             Maintenance(command) => command.execute(ddl, env.statistics_target, notices)?,
             Comment(target, object, text) => ddl.resolve(|resolver| {
                 let relation = table::relation::require(resolver, target)?;
