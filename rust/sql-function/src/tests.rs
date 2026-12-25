@@ -278,13 +278,17 @@ fn jsonpath_generated_ids_follow_argument_base_objects() {
 fn jsonpath_array_preserves_order_duplicates_scale_and_variable_filters() {
     let array = prepare(procedure::JSONB_PATH_QUERY_ARRAY);
     with_context(|ctx| {
+        // The function receives jsonb values after SQL input normalization.
+        let jsonb = |raw| {
+            convert_value(&ctx, text(raw), &Oid::TEXT.sql_type(), &Oid::JSONB.sql_type()).unwrap()
+        };
         for (doc, path, expected) in [
             ("[3,2,1]", "$[0,0,2]", "[3, 3, 1]"),
             ("[1,2.00,3]", "$[*] ? (@ >= $min)", "[2.00, 3]"),
             (r#"[{"abc": 2, "x": null}]"#, "$[*]", r#"[{"x": null, "abc": 2}]"#),
             ("[]", "$[*]", "[]"),
         ] {
-            let args = [text(doc), text(path), text(r#"{"min":2}"#), ScalarValue::boolean(false)];
+            let args = [jsonb(doc), text(path), jsonb(r#"{"min":2}"#), ScalarValue::boolean(false)];
             assert_eq!(array.invoke(&args, &ctx), Ok(text(expected)), "{path}");
         }
     });
