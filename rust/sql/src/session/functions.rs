@@ -252,6 +252,19 @@ impl<'a> Calls<'a> {
         }
     }
 
+    // Scalar expressions share the invocation's settings and deadline.
+    pub(super) fn for_expression(
+        session: &'a Session,
+        access: &'a Access<'a>,
+        settings: &'a AttemptSettings,
+        control: ExecControl<'a>,
+    ) -> Box<Self> {
+        let mut calls = Box::new(Self::new(session, access));
+        calls.shared = Some(settings);
+        calls.control = control;
+        calls
+    }
+
     fn attempt(&self) -> &AttemptSettings { self.pending() }
 
     pub(super) fn with_settings(mut self, settings: &'a AttemptSettings) -> Self {
@@ -318,11 +331,6 @@ impl<'a> Calls<'a> {
         let notice = |message| self.session.function_notice(message);
         run(EvalContext { notice: Some(&notice), ..self.context() })
             .map_err(|error| self.execution_error(error))
-    }
-
-    pub(super) fn with_control(mut self, control: ExecControl<'a>) -> Self {
-        self.control = control;
-        self
     }
 
     pub(super) fn context(&self) -> EvalContext<'_> {

@@ -356,9 +356,9 @@ impl Plan for Prepared<'_, '_, '_> {
 impl<'call> Invocation<'call, '_> {
     fn scalar_calls(&self) -> &'call functions::Calls<'call> {
         self.expression_calls.get_or_init(|| {
-            Box::new(functions::Calls::new(self.session, self.expression_access)
-                .with_settings(self.run.settings)
-                .with_control(self.run.control.execution()))
+            functions::Calls::for_expression(
+                self.session, self.expression_access, self.run.settings, self.run.control.execution(),
+            )
         })
     }
 
