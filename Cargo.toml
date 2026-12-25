@@ -112,35 +112,31 @@ wal = { path = "rust/wal" }
 opt-level = 3
 debug = "line-tables-only"
 incremental = true
+# Limit duplicate generic code and drop glue across codegen units while
+# keeping parallel code generation within each crate.
+codegen-units = 4
 lto = "off"
 # Abort instead of unwinding: a Rust panic must never unwind into C++.
 panic = "abort"
 
-# These crates generate large amounts of specialized code for SQL syntax,
-# catalog records and plan shapes. Keep the execution and storage paths at O3.
-[profile.release.package.catalog]
-opt-level = "z"
+[profile.release.package]
+# Favor size for dependencies while keeping vectorization available.
+# The allocator and compression library also use OPT_LEVEL in native builds.
+"*" = { opt-level = "s" }
+tikv-jemalloc-sys = { opt-level = 3 }
+zstd-sys = { opt-level = 3 }
 
-[profile.release.package.ddl]
-opt-level = "z"
-
-[profile.release.package.plpgsql]
-opt-level = "s"
-
-[profile.release.package.sql]
-opt-level = "s"
-
-[profile.release.package.parser]
-opt-level = "s"
-
-[profile.release.package.binding]
-opt-level = "s"
-
-[profile.release.package.optimizer]
-opt-level = "s"
-
-[profile.release.package.query]
-opt-level = "s"
+# SQL and catalog code specializes many functions for different syntax
+# nodes and record types. Keep execution and storage at level 3.
+binding = { opt-level = "z" }
+catalog = { opt-level = "z" }
+ddl = { opt-level = "z" }
+optimizer = { opt-level = "z" }
+parser = { opt-level = "z" }
+plpgsql = { opt-level = "z" }
+query = { opt-level = "z" }
+server = { opt-level = "z" }
+sql = { opt-level = "z" }
 
 # Official packages ship a stripped binary and separate debug symbols.
 [profile.dist]
