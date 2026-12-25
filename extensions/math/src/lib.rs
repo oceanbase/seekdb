@@ -20,6 +20,9 @@ wit_bindgen::generate!({
         world math {
             export add: func(a: f64, b: f64) -> f64;
             export sub: func(a: f64, b: f64) -> f64;
+            export min-int: func(a: s32, b: s32) -> s32;
+            export select-bigint: func(first: bool, a: s64, b: s64) -> s64;
+            export abs-real: func(x: f32) -> f32;
             export in-range: func(x: f64, min: f64, max: f64) -> bool;
         }
     "#,
@@ -34,6 +37,18 @@ impl Guest for Math {
 
     fn sub(a: f64, b: f64) -> f64 {
         a - b
+    }
+
+    fn min_int(a: i32, b: i32) -> i32 {
+        a.min(b)
+    }
+
+    fn select_bigint(first: bool, a: i64, b: i64) -> i64 {
+        if first { a } else { b }
+    }
+
+    fn abs_real(x: f32) -> f32 {
+        x.abs()
     }
 
     fn in_range(x: f64, min: f64, max: f64) -> bool {

@@ -1,0 +1,31 @@
+-- Run with --test-root tests/pgtest/wasm and SEEKDB_PLUGIN_DIR pointing to
+-- a package directory containing math/{math.control,math--1.0.sql,math.wasm}.
+--disable_query_log
+CREATE EXTENSION math;
+SELECT wasm_min_int('-2147483648'::int4, 2147483647) AS minimum,
+       wasm_abs_real('-1.25'::real) AS magnitude,
+       wasm_add(1.25, 2.5) AS total, wasm_in_range(2, 1, 3) AS inside;
+CREATE TABLE choices (id int, flag boolean, a bigint, b bigint);
+INSERT INTO choices VALUES
+    (1, true, 9007199254740993, 0),
+    (2, false, 1, '-9223372036854775808'::bigint),
+    (3, true, 9223372036854775807, 2),
+    (4, NULL, 4, 5),
+    (5, true, 6, NULL);
+SELECT id, wasm_select_bigint(flag, a, b) AS selected FROM choices ORDER BY id;
+--error 38000
+CREATE FUNCTION wrong_order(bigint, boolean, bigint) RETURNS bigint
+AS '$libdir/math', 'select-bigint' LANGUAGE WASM STRICT;
+--error 38000
+CREATE FUNCTION wrong_result(real) RETURNS float8
+AS '$libdir/math', 'abs-real' LANGUAGE WASM STRICT;
+--error 38000
+CREATE FUNCTION wrong_width(bigint, bigint) RETURNS int4
+AS '$libdir/math', 'min-int' LANGUAGE WASM STRICT;
+--shutdown
+--start
+SELECT wasm_select_bigint(false, 0, 9007199254740993) AS restored;
+DROP TABLE choices;
+DROP EXTENSION math;
+--error 42883
+SELECT wasm_abs_real(1::real);
