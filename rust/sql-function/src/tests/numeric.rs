@@ -68,6 +68,54 @@ fn direct_calls_and_operators_use_the_same_implementation_and_check_result_width
 }
 
 #[test]
+fn integer_operators_enforce_the_catalog_result_width() {
+    let mut checked = 0;
+    for operator in sql_types::postgres::builtins::OPERATORS {
+        let signature = operator.procedure;
+        let integer = |oid: &Oid| matches!(*oid, Oid::INT2 | Oid::INT4 | Oid::INT8);
+        if signature.args().len() != 2 || !signature.args().iter().all(integer) {
+            continue;
+        }
+        let expected = match operator.name.symbol() {
+            "+" => 23,
+            "-" => 11,
+            "*" => 102,
+            "/" => 2,
+            "%" => 5,
+            _ => continue,
+        };
+        let f = prepare(signature.oid);
+        let int = ScalarValue::bigint;
+        with_context(|context| {
+            assert_eq!(f.invoke(&[int(17), int(6)], &context), Ok(int(expected)));
+            assert_eq!(f.invoke(&[ScalarValue::NULL, int(0)], &context), Ok(ScalarValue::NULL));
+            if matches!(operator.name.symbol(), "/" | "%") {
+                assert_eq!(f.invoke(&[int(17), int(0)], &context), Err(FunctionError::DivisionByZero));
+            }
+            if !matches!(operator.name.symbol(), "+" | "-" | "*") {
+                return;
+            }
+            let width = signature.result.sql_type().integer_width().unwrap();
+            let a = signature.args()[0].sql_type().integer_bounds().unwrap().1;
+            let b = signature.args()[1].sql_type().integer_bounds().unwrap().1;
+            let (b, value) = match operator.name.symbol() {
+                "+" => (b, a + b),
+                "-" => (-b, a + b),
+                _ => (b, a * b),
+            };
+            let result = f.invoke(&[int(a as i64), int(b as i64)], &context);
+            if width == IntegerWidth::I64 {
+                assert!(matches!(result, Err(FunctionError::Overflow { .. })));
+            } else {
+                assert_eq!(result, Err(FunctionError::SignedOutOfRange { width, value }));
+            }
+        });
+        checked += 1;
+    }
+    assert_eq!(checked, 3 * 3 * 4 + 3);
+}
+
+#[test]
 fn signed_arithmetic_reports_overflow_and_division_by_zero() {
     let minimum = ScalarValue::bigint(i64::MIN);
     for (function, operation) in [

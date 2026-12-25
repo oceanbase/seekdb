@@ -13,7 +13,7 @@
 // limitations under the License.
 
 use crate::{FunctionCall, FunctionError};
-use sql_types::{postgres::routines::Arithmetic, Oid, SqlType};
+use sql_types::{postgres::routines::Arithmetic, IntegerWidth, Oid, SqlType};
 use values::{Decimal, DecimalError, ScalarValue, ScalarValueView};
 
 fn magnitudes(call: &FunctionCall<'_>) -> Result<(i128, i128), FunctionError> {
@@ -118,47 +118,57 @@ fn floating(
 }
 
 macro_rules! arithmetic_functions {
-    ($($name:ident => $operation:ident),+ $(,)?) => {
+    ($($name:ident => $operation:ident($small:ident, $int:ident, $big:ident)),+ $(,)?) => {
         $(
             pub(crate) fn $name(call: &FunctionCall<'_>) -> Result<ScalarValue, FunctionError> {
-                arithmetic(call, Arithmetic::$operation)
+                non_integer_arithmetic(call, Arithmetic::$operation)
+            }
+            pub(crate) fn $small(call: &FunctionCall<'_>) -> Result<ScalarValue, FunctionError> {
+                integer_arithmetic(call, Arithmetic::$operation, IntegerWidth::I16)
+            }
+            pub(crate) fn $int(call: &FunctionCall<'_>) -> Result<ScalarValue, FunctionError> {
+                integer_arithmetic(call, Arithmetic::$operation, IntegerWidth::I32)
+            }
+            pub(crate) fn $big(call: &FunctionCall<'_>) -> Result<ScalarValue, FunctionError> {
+                integer_arithmetic(call, Arithmetic::$operation, IntegerWidth::I64)
             }
         )+
     };
 }
 
-arithmetic_functions!(add => Add, subtract => Subtract, multiply => Multiply, divide => Divide, modulo => Modulo);
+arithmetic_functions!(
+    add => Add(int2_add, int4_add, int8_add),
+    subtract => Subtract(int2_subtract, int4_subtract, int8_subtract),
+    multiply => Multiply(int2_multiply, int4_multiply, int8_multiply),
+    divide => Divide(int2_divide, int4_divide, int8_divide),
+    modulo => Modulo(int2_modulo, int4_modulo, int8_modulo),
+);
 
-// Inline into each registered handler so the operation is constant when
-// checking division by zero and selecting the checked arithmetic intrinsic.
+// The catalog fixes both the operator and result width for each overload.
+// Mixed-width inputs use the same signed carrier without prior narrowing.
 #[inline(always)]
-fn arithmetic(
+fn integer_arithmetic(
     call: &FunctionCall<'_>,
     operation: Arithmetic,
+    width: IntegerWidth,
 ) -> Result<ScalarValue, FunctionError> {
-    // The registered integer overloads have two signed inputs, including
-    // mixed widths. Their result declaration determines the overflow check.
-    if let Some(width) = call.return_type().integer_width() {
-        let [left, right] = call.arguments() else {
-            return Err(FunctionError::InvalidProgram);
-        };
-        let left = left.as_i64()?.ok_or(FunctionError::TypeMismatch)?;
-        let right = right.as_i64()?.ok_or(FunctionError::TypeMismatch)?;
-        if right == 0 && matches!(operation, Arithmetic::Divide | Arithmetic::Modulo) {
-            return Err(FunctionError::DivisionByZero);
-        }
-        let value = checked_signed(operation, left, right).ok_or(FunctionError::Overflow {
-            operation,
-            left,
-            right,
-        })?;
-        return ScalarValue::signed_integer(width, value).map_err(|_| FunctionError::SignedOutOfRange {
-            width,
-            value: value.into(),
-        });
+    let [left, right] = call.arguments() else {
+        return Err(FunctionError::InvalidProgram);
+    };
+    let left = left.as_i64()?.ok_or(FunctionError::TypeMismatch)?;
+    let right = right.as_i64()?.ok_or(FunctionError::TypeMismatch)?;
+    if right == 0 && matches!(operation, Arithmetic::Divide | Arithmetic::Modulo) {
+        return Err(FunctionError::DivisionByZero);
     }
-
-    non_integer_arithmetic(call, operation)
+    let value = checked_signed(operation, left, right).ok_or(FunctionError::Overflow {
+        operation,
+        left,
+        right,
+    })?;
+    ScalarValue::signed_integer(width, value).map_err(|_| FunctionError::SignedOutOfRange {
+        width,
+        value: value.into(),
+    })
 }
 
 fn non_integer_arithmetic(
