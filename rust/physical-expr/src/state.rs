@@ -382,6 +382,37 @@ mod tests {
     }
 
     #[test]
+    fn prepared_case_preserves_numeric_truth_and_unknown() {
+        use crate::{PhysicalExprKind as Kind, PreparedExpression};
+        let int = ScalarValue::integer;
+        let literal = |v| PhysicalExpr::constant(int(v), Oid::INT4.sql_type());
+        with_test_context(|context| {
+            for (ty, truthy, zero) in [
+                (Oid::INT4.sql_type(), int(-3), int(0)),
+                (Oid::FLOAT8.sql_type(), ScalarValue::double(0.25), ScalarValue::double(-0.0)),
+            ] {
+                let guard = PhysicalExpr::try_new(Kind::Parameter { slot: 0 }, ty.clone()).unwrap();
+                let expr = PhysicalExpr::try_new(
+                    Kind::Case {
+                        selector: None,
+                        arms: vec![(guard, literal(7))],
+                        otherwise: Some(literal(9)),
+                        text_type: None,
+                    },
+                    Oid::INT4.sql_type(),
+                ).unwrap();
+                let plan = PreparedExpression::prepare(&expr, &[Some(ty)]).unwrap();
+                for (value, result) in [(truthy, 7), (zero, 9), (ScalarValue::NULL, 9)] {
+                    let row = [value];
+                    assert_eq!(expr.evaluate_without_row(&row, context), Ok(int(result)));
+                    assert_eq!(plan.evaluate(&row, &context), Ok(int(result)));
+                    assert_eq!(plan.evaluate_lazy(&|i| row.get(i), &context), Ok(int(result)));
+                }
+            }
+        });
+    }
+
+    #[test]
     fn prepared_case_rebinds_the_guard_before_evaluating_the_selected_arm() {
         use crate::{PhysicalExprKind as Kind, PreparedExpression};
         let ty = Oid::INT4.sql_type();

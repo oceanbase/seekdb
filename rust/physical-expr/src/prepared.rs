@@ -21,7 +21,6 @@ use crate::{Error, EvalContext, PhysicalExpr, PhysicalExprKind as Kind, ScalarVa
 use sql_types::postgres::routines::Volatility;
 use sql_types::SqlType;
 use std::{ops::Range, sync::Arc};
-use values::Truth;
 
 pub struct PreparedExpression {
     root: Arc<PhysicalExpr>,
@@ -120,7 +119,7 @@ enum Step {
     Direct(usize, Call),
     Apply(usize, Arc<sql_function::FunctionInfo>, Operand),
     Invoke(usize, Arc<sql_function::FunctionInfo>, usize),
-    JumpUnlessTrue { slot: usize, ty: SqlType, target: usize },
+    JumpUnlessTrue { slot: usize, target: usize },
     Jump(usize),
 }
 
@@ -190,6 +189,9 @@ impl EvaluationPlan {
                         if index.is_multiple_of(EvalContext::CHECK_INTERVAL) {
                             check(steps, index);
                         }
+                        // Boolean and signed guards use the same three-way
+                        // test. Other truth conversions stay in the tree.
+                        condition.result_type().signed_bounds()?;
                         lower(condition, steps, base, width)?;
                         let guard = steps.len();
                         steps.push(Step::Jump(0));
@@ -198,7 +200,6 @@ impl EvaluationPlan {
                         steps.push(Step::Jump(0));
                         steps[guard] = Step::JumpUnlessTrue {
                             slot: base,
-                            ty: condition.result_type().clone(),
                             target: steps.len(),
                         };
                     }
@@ -393,8 +394,8 @@ impl PreparedExpression {
                 pc += 1;
                 match step {
                     Step::Jump(target) => pc = *target,
-                    Step::JumpUnlessTrue { slot, ty, target } => {
-                        if slots[*slot].view(ty)?.truth()? != Truth::True {
+                    Step::JumpUnlessTrue { slot, target } => {
+                        if slots[*slot].as_i64()?.unwrap_or(0) == 0 {
                             pc = *target;
                         }
                     }
