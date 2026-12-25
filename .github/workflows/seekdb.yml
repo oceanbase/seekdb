@@ -249,21 +249,11 @@ jobs:
           fi
           exit "$RESULT"
 
-      - name: Restore PostgreSQL 19 client tools
-        id: pg-client-cache
-        if: github.base_ref == 'seekrust' || github.ref == 'refs/heads/seekrust'
-        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
-        with:
-          path: build/pg19-client
-          # Include the workflow so a change to the build container invalidates the binaries.
-          key: pg19-client-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('tests/pg_regress/UPSTREAM_VERSION', 'tests/pg_regress/build_pg19_client.sh', '.github/workflows/seekdb.yml') }}
-
       - name: Set up PostgreSQL 19 client tools
         if: github.base_ref == 'seekrust' || github.ref == 'refs/heads/seekrust'
         shell: bash
         timeout-minutes: 15
         env:
-          CACHE_HIT: ${{ steps.pg-client-cache.outputs.cache-hit }}
           GIT_TERMINAL_PROMPT: '0'
         run: |
           set -euo pipefail
@@ -271,27 +261,52 @@ jobs:
           commit=$(sed -n 's/^upstream_commit=//p' "$manifest")
           version=$(sed -n 's/^pg_version=//p' "$manifest")
           [[ "$commit" =~ ^[0-9a-f]{40}$ && "$version" == 19.* ]]
-          client=build/pg19-client
-          if [[ "$CACHE_HIT" != true ]]; then
-            source_dir=$(mktemp -d "${RUNNER_TEMP:?}/postgres.XXXXXX")
+          builder=tests/pg_regress/build_pg19_client.sh
+          build_id=$({ sha256sum "$builder"; getconf GNU_LIBC_VERSION; } | sha256sum | cut -d ' ' -f 1)
+          archive="pg19-client-$(uname -m)-$commit-$build_id.tar.gz"
+          cache="$DEP_CACHE_DIR/$archive"
+          dir=$(mktemp -d "${RUNNER_TEMP:?}/pg19-client.XXXXXX")
+          client="$dir/client"
+          mkdir -p "$client"
+          valid() {
+            test -f "$1/lib/libpq.so.5" &&
+              grep -Fxq "upstream_commit=$commit" "$1/UPSTREAM_VERSION" &&
+              grep -Fxq "pg_version=$version" "$1/UPSTREAM_VERSION" &&
+              "$1/bin/pg_regress" --version | grep -Fx "pg_regress (PostgreSQL) $version" &&
+              "$1/bin/psql" --version | grep -Fx "psql (PostgreSQL) $version"
+          }
+          # Share only the archive, like the Go toolchain. Run from the job's local copy.
+          (
+            flock 9
+            if [[ -f "$cache" && -f "$cache.sha256" ]] &&
+                cp "$cache" "$dir/$archive" &&
+                sha256sum < "$dir/$archive" | cmp -s - "$cache.sha256" &&
+                tar -xzf "$dir/$archive" -C "$client" --strip-components=1 --no-same-owner &&
+                valid "$client"; then
+              echo "Using cached $archive"
+              exit 0
+            fi
+            echo "Building $archive"
+            # The runner image lacks Bison. These tools are only needed on a cache miss.
+            if ! command -v bison || ! command -v flex || ! command -v perl; then
+              if command -v apt-get; then
+                apt-get update -qq
+                DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends bison flex perl
+              else
+                yum install -y bison flex perl
+              fi
+            fi
+            source_dir="$dir/postgres"
             git init -q "$source_dir"
             timeout 180 git -C "$source_dir" fetch --no-tags --depth=1 https://github.com/postgres/postgres.git "$commit" ||
               timeout 180 git -C "$source_dir" fetch --no-tags --depth=1 https://git.postgresql.org/git/postgresql.git "$commit"
-            tests/pg_regress/build_pg19_client.sh --pg-repo "$source_dir" --ref "$commit" \
-              --output-dir "$client" -j "${BUILD_JOBS:-24}"
-          fi
-          grep -Fx "upstream_commit=$commit" "$client/UPSTREAM_VERSION"
-          grep -Fx "pg_version=$version" "$client/UPSTREAM_VERSION"
-          for tool in pg_regress psql; do
-            "$client/bin/$tool" --version | grep -Fx "$tool (PostgreSQL) $version"
-          done
-
-      - name: Cache PostgreSQL 19 client tools
-        if: steps.pg-client-cache.outputs.cache-primary-key != '' && steps.pg-client-cache.outputs.cache-hit != 'true'
-        uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
-        with:
-          path: build/pg19-client
-          key: ${{ steps.pg-client-cache.outputs.cache-primary-key }}
+            "$builder" --pg-repo "$source_dir" --ref "$commit" --output-dir "$client" \
+              --archive "$dir/$archive" -j "${BUILD_JOBS:-24}"
+            valid "$client"
+            cp "$dir/$archive" "$cache"
+            sha256sum < "$dir/$archive" > "$cache.sha256"
+          ) 9>"$cache.lock"
+          echo "PG_BIN_DIR=$client/bin" >> "$GITHUB_ENV"
 
       - name: Run pg_regress
         id: pg-regress
@@ -307,7 +322,7 @@ jobs:
           echo "run_dir=$run_dir" >> "$GITHUB_OUTPUT"
           result=0
           tests/pg_regress/run.sh --schedule ci --user root --run-dir "$run_dir" \
-            --seekdb "$GITHUB_WORKSPACE/$SEEKDB_BINARY_PATH" --pg-bin-dir build/pg19-client/bin \
+            --seekdb "$GITHUB_WORKSPACE/$SEEKDB_BINARY_PATH" --pg-bin-dir "$PG_BIN_DIR" \
             2>&1 | tee "$run_dir/runner.log" || result=$?
           {
             printf '### pg_regress (exit %s)\n\n' "$result"

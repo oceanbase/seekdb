@@ -93,12 +93,11 @@ To add a passing case, keep the original files and schedule in `core/` intact.
    `core/parallel_schedule` when adding groups.
 4. Run the full CI suite above. Fix any differences before adding the case.
 
-GitHub Actions builds the client at the commit in `UPSTREAM_VERSION` on a
-cache miss. The build container needs a C compiler, GNU Make, Bison, Flex
-and Perl. To warm the cache for incoming PRs, run **SeekDB CI** on the
-`seekrust` branch after the first merge or a change to the client build,
-version manifest or workflow. [GitHub scopes caches created by PRs to the
-individual PR](https://docs.github.com/en/actions/reference/workflows-and-actions/dependency-caching#restrictions-for-accessing-a-cache).
+CI shares the PostgreSQL client archive through `DEP_CACHE_DIR` alongside
+the Go toolchain. The runner uses shared NFS when available and falls back
+to a job-local cache. On a cache miss or a failed integrity check, CI builds
+the commit pinned in `UPSTREAM_VERSION` with a C compiler, GNU Make, Bison,
+Flex and Perl. Each job runs its own local copy.
 
 ### Standalone psql commands
 
