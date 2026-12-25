@@ -747,7 +747,7 @@ pub(super) fn parameters(portal: &Portal<Prepared>, zone: Option<&dyn values::Ti
                                 "invalid text parameter",
                             ));
                         }
-                        values::parse_postgres_char(bytes)
+                        sql_types::postgres::parse_char(bytes)
                     };
                     Some(ScalarValue::binary([byte].into()))
                 }

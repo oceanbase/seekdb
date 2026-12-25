@@ -25,7 +25,6 @@ use sql_types::{
 use values::ScalarValue;
 
 mod numeric;
-mod resolve;
 mod system;
 
 fn description(oid: Oid) -> CallDescription {

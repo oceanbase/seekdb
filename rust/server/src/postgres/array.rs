@@ -70,8 +70,9 @@ fn decode_element<'a>(element: Oid, raw: &'a [u8], scratch: &'a mut String) -> O
     scratch.clear();
     match element {
         Oid::TEXT | Oid::NAME if !raw.contains(&0) => return std::str::from_utf8(raw).ok(),
-        Oid::BOOL if raw == [0] => return Some("f"),
-        Oid::BOOL if raw == [1] => return Some("t"),
+        Oid::BOOL if matches!(raw, [0] | [1]) => {
+            return Some(sql_types::postgres::boolean_output(raw[0] != 0));
+        }
         Oid::NUMERIC => {
             *scratch = super::numeric::Numeric::decode(raw)?;
             return Some(scratch);
@@ -79,7 +80,7 @@ fn decode_element<'a>(element: Oid, raw: &'a [u8], scratch: &'a mut String) -> O
         Oid::CHAR if raw == [0] => return Some(""),
         Oid::CHAR if raw.len() == 1 => return std::str::from_utf8(raw).ok(),
         Oid::BYTEA => {
-            *scratch = sql::bytea_output(raw, false);
+            *scratch = sql_types::postgres::bytea_output(raw, false);
             return Some(scratch);
         }
         Oid::UUID => write!(scratch, "{}", Uuid::from_slice(raw).ok()?),
@@ -246,7 +247,7 @@ impl ToSqlText for ArrayField<'_> {
                 let datum = sql::postgres_input(std::mem::take(item), Oid::BYTEA, -1)
                     .map_err(|_| "invalid bytea element")?;
                 let bytes = datum.as_bytes().map_err(|_| "invalid bytea value")?.ok_or("null bytea element")?;
-                *item = sql::bytea_output(bytes, true);
+                *item = sql_types::postgres::bytea_output(bytes, true);
             }
             out.put_slice(array.to_string().as_bytes());
             return Ok(IsNull::No);

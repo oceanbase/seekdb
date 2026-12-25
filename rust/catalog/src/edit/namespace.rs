@@ -165,35 +165,6 @@ impl CatalogEdit<'_> {
         })
     }
 
-    pub fn concurrent_index_drop(&self, index: ObjectAddress) -> Result<bool, Error> {
-        let target = self.writer().read.require::<Class>(index.object_id)?;
-        // Temporary indexes have no other users to wait for.
-        if target.relpersistence == "t" {
-            return Ok(false);
-        }
-        if target.relkind == "I" {
-            return Err(Error::ConcurrentPartitionIndexDrop(target.relname));
-        }
-        Ok(true)
-    }
-
-    pub fn lock_concurrent_index_drop(&self, owner: TableName<'_>, index: ObjectAddress) -> Result<TableEdit, Error> {
-        use catalog_storage::ObjectLockMode;
-        let edit = self.lock_table(owner, ObjectLockMode::ShareUpdateExclusive)?;
-        let table = edit.table().oid;
-        let target = self.writer().read.require::<IndexEntry>(index.object_id)?;
-        if target.indrelid != table {
-            return Err(Error::IndexNotFound);
-        }
-        self.tx.wait_for_relation_holders(
-            self.catalog.db.relation_lock(table)?, ObjectLockMode::AccessExclusive,
-        )?;
-        // Storage revises the base tablet and retires its index atomically.
-        // Serialize that final publication against new writers, not readers.
-        self.catalog.lock_relation(self.tx, table, ObjectLockMode::Exclusive, false)?;
-        Ok(edit)
-    }
-
     pub(super) fn lock_maintained_table(&self, name: TableName<'_>) -> Result<Class, Error> {
         self.lock_with_privilege(
             name, &["r"], ObjectLockMode::AccessExclusive, sql_types::postgres::acl::Privileges::MAINTAIN,
@@ -244,11 +215,11 @@ impl CatalogEdit<'_> {
     pub fn lock_reindex(
         &self, name: TableName<'_>, concurrently: bool,
     ) -> Result<Vec<(TableEdit, Option<Oid>)>, Error> {
-        let (owner, address) = self.index_owner(name)?;
+        let (index, owner) = self.index_target(name)?;
         let read = self.writer().read;
         let mode = if !concurrently {
             ObjectLockMode::AccessExclusive
-        } else if read.require::<IndexEntry>(address.object_id)?.indisprimary != 0 {
+        } else if read.require::<IndexEntry>(index.oid)?.indisprimary != 0 {
             // Heap rewrites need a stable source.
             ObjectLockMode::ShareRowExclusive
         } else {
@@ -256,15 +227,15 @@ impl CatalogEdit<'_> {
             // writers before publishing the rebuilt secondary index.
             ObjectLockMode::ShareUpdateExclusive
         };
-        let edits = self.lock_reindex_targets(TableName { schema: name.schema, table: &owner }, mode)
+        let edits = self.lock_reindex_targets(TableName { schema: name.schema, table: &owner.relname }, mode)
             .map_err(|err| match err {
                 Error::RelationPermission("table", _) => Error::RelationPermission("index", name.table.into()),
                 other => other,
             })?;
-        let tree = read.resolver().partition_tree(address.object_id)?;
+        let tree = read.resolver().partition_tree(index.oid)?;
         let mut leaves = std::collections::BTreeMap::new();
         if tree.is_empty() {
-            let index = read.require::<IndexEntry>(address.object_id)?;
+            let index = read.require::<IndexEntry>(index.oid)?;
             leaves.insert(index.indrelid, index.indexrelid);
         } else {
             for (id, _, leaf, _) in tree {
@@ -308,22 +279,13 @@ impl CatalogEdit<'_> {
         Ok(())
     }
 
-    pub fn index_for_drop(&self, name: TableName<'_>) -> Result<(String, ObjectAddress), Error> {
-        let (owner, address) = self.index_owner(name)?;
-        self.require_owner(&self.writer().read.require::<Class>(address.object_id)?)?;
-        Ok((owner, address))
-    }
-
-    pub fn index_owner(&self, name: TableName<'_>) -> Result<(String, ObjectAddress), Error> {
+    pub(super) fn index_target(&self, name: TableName<'_>) -> Result<(Class, Class), Error> {
         let r = self.writer().read;
         let class = self.relation_target(r, name)?.ok_or(Error::IndexNotFound)?;
         if !matches!(class.relkind.as_str(), "i" | "I") {
             return Err(Error::WrongObjectType);
         }
         let index = r.require::<IndexEntry>(class.oid)?;
-        Ok((
-            r.require::<Class>(index.indrelid)?.relname,
-            ObjectAddress::relation(class.oid),
-        ))
+        Ok((class, r.require::<Class>(index.indrelid)?))
     }
 }

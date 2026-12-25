@@ -592,12 +592,16 @@ dependencies = [
 name = "ddl"
 version = "0.1.0"
 dependencies = [
+ "binding",
  "catalog",
  "catalog-storage",
  "catalog-types",
+ "charset",
  "error",
+ "parser",
  "query",
  "row-store",
+ "sql-error",
  "sql-types",
  "storage-row",
  "values",

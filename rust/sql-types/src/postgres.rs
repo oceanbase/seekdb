@@ -15,6 +15,8 @@
 //! Stable identities for the built-in scalar subset shared with the catalog.
 
 pub mod sql_json;
+mod bytea;
+pub use bytea::bytea_output;
 mod assignment;
 pub use assignment::{ArrayAxis, ArraySubscripts, AssignmentStep, PartialAssignment};
 pub mod time;
@@ -484,6 +486,31 @@ pub const COLLATIONS: &[(Oid, &str, &str)] = &[
     (Oid(950), "C", "c"),
     (Oid::POSIX_COLLATION, "POSIX", "c"),
 ];
+
+/// PostgreSQL's internal "char" accepts a three-digit octal escape or
+/// the first byte of the input, even when that splits a UTF-8 character.
+pub fn parse_char(input: &[u8]) -> u8 {
+    match input {
+        [b'\\', high, middle, low] if input[1..].iter().all(|digit| matches!(digit, b'0'..=b'7')) => {
+            ((high - b'0') << 6) | ((middle - b'0') << 3) | (low - b'0')
+        }
+        [first, ..] => *first,
+        [] => 0,
+    }
+}
+
+pub fn write_char(out: &mut impl std::fmt::Write, byte: u8) -> std::fmt::Result {
+    match byte {
+        0 => Ok(()),
+        1..=127 => out.write_char(char::from(byte)),
+        _ => write!(out, "\\{byte:03o}"),
+    }
+}
+
+/// Standard boolean type output used by COPY, arrays and concatenation.
+pub const fn boolean_output(value: bool) -> &'static str {
+    if value { "t" } else { "f" }
+}
 
 /// Accept unambiguous PostgreSQL boolean input prefixes.
 pub fn parse_boolean(input: &str) -> Option<bool> {

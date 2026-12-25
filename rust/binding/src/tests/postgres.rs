@@ -13,8 +13,7 @@
 // limitations under the License.
 
 use super::*;
-use crate::catalog::Builtins;
-use sql_function::resolve::FunctionCatalog;
+use crate::catalog::{Builtins, FunctionCatalog};
 use ::sql_types::postgres::{
     builtins::{procedure, CASTS, OPERATORS, PROCEDURES},
     routines::{routine, CallName, Cast, ProcedureKind, Routine},

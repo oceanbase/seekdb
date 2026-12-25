@@ -15,6 +15,7 @@
 use super::{DependencyKind, ObjectAddress, TemporaryNamespace, temporary_schema};
 mod dependencies;
 mod namespace;
+mod index_drop;
 use super::records::*;
 use super::storage::*;
 use super::RelationVersion;
@@ -102,6 +103,7 @@ mod detach;
 mod partition_record;
 pub use partition::PartitionEdit;
 mod settings;
+pub use settings::SettingChange;
 mod table;
 mod types;
 mod rule;
@@ -196,6 +198,10 @@ pub struct NewRelation {
 }
 
 impl NewRelation {
+    pub fn oid(&self) -> Oid {
+        self.oid
+    }
+
     pub fn tablet(&self) -> TabletId {
         self.tablet
     }

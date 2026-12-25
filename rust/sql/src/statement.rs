@@ -14,7 +14,8 @@
 
 use parser::{LiteralKind, Node, NodeKind, ParseMode, Parsed, UnaryOperand};
 
-use crate::{ddl, CompileSettings, DdlStatement};
+use crate::{CompileSettings, DdlStatement};
+pub(crate) use parser::TableReference;
 
 pub(crate) struct StackBounds {
     pub low: usize,
@@ -92,15 +93,6 @@ pub(crate) fn parse_postgres(sql: &[u8], bounds: StackBounds, settings: CompileS
 
 pub(crate) fn postgres_mode(settings: CompileSettings) -> parser::SqlMode {
     parser::SqlMode { plpgsql: false, no_backslash_escapes: settings.standard_conforming_strings }
-}
-
-pub(crate) fn parse_stored_expression(sql: &str, settings: CompileSettings) -> error::Result<Parsed> {
-    parser::parse(
-        sql.as_bytes(),
-        postgres_mode(settings),
-        ParseMode::Expression,
-        parser::StackBounds { low: 0, high: usize::MAX },
-    ).map_err(|_| sql_error::unsupported())
 }
 
 // Parser and binder spans are byte offsets in the trimmed statement.
@@ -396,7 +388,7 @@ impl ParsedStatement<'_> {
         if let Some(copy) = node.pg_copy() {
             return Ok(Statement::Copy(copy));
         }
-        if let Some(command) = ddl::prepare_ddl(node, self.source, self.settings)? {
+        if let Some(command) = ddl::command::prepare(node, self.source)? {
             return Ok(Statement::Ddl(command));
         }
         if node.conflict_select() && node.returning_projection().is_none() {
@@ -405,18 +397,6 @@ impl ParsedStatement<'_> {
                 .at_offset(node.conflict_clause().ok_or_else(sql_error::syntax)?.span().start).into());
         }
         Ok(Statement::Write(WriteSource { node, source: self.source, settings: self.settings }))
-    }
-}
-
-#[derive(Clone, Copy)]
-pub(crate) struct TableReference<'sql> {
-    pub schema: Option<&'sql [u8]>,
-    pub name: &'sql [u8],
-}
-
-impl<'sql> From<&parser::query::NamedTable<'sql>> for TableReference<'sql> {
-    fn from(table: &parser::query::NamedTable<'sql>) -> Self {
-        Self { schema: table.schema.map(Node::as_text), name: table.name.as_text() }
     }
 }
 
@@ -437,7 +417,7 @@ pub(crate) enum SessionCommand<'sql> {
     DiscardAll,
     ResetParameter(&'sql [u8]),
     SetParameter(&'sql Node),
-    AlterDefaults { database: Option<&'sql [u8]>, role: Option<&'sql [u8]>, action: &'sql Node },
+    AlterDefaults(&'sql Node),
     Prepare { name: &'sql [u8], query: &'sql [u8], offset: usize, types: &'sql [Node] },
     Execute { name: &'sql [u8], args: &'sql [Node], explain: Option<parser::query::PgExplainOptions> },
     Deallocate(&'sql [u8]),
@@ -482,14 +462,7 @@ fn session_command<'sql>(root: &'sql Node, sql: &'sql [u8]) -> Option<SessionCom
         NodeKind::DiscardSequences => return Some(SessionCommand::DiscardSequences),
         NodeKind::ResetParameter => return Some(SessionCommand::ResetParameter(root.as_text())),
         NodeKind::ShowParameter => return Some(SessionCommand::ShowParameter(root.as_text())),
-        NodeKind::AlterDefaults => {
-            let [db, role, action] = parser::setting_assignments(root) else { return None };
-            return Some(SessionCommand::AlterDefaults {
-                database: (db.kind() != NodeKind::Missing).then(|| db.as_text()),
-                role: (role.kind() != NodeKind::Missing).then(|| role.as_text()),
-                action,
-            });
-        }
+        NodeKind::AlterDefaults => return Some(SessionCommand::AlterDefaults(root)),
         _ => {}
     }
     if let Some(types) = root.prepared_types() {
@@ -508,7 +481,7 @@ fn session_command<'sql>(root: &'sql Node, sql: &'sql [u8]) -> Option<SessionCom
         });
     }
     if let Some((targets, deferred)) = root.constraint_settings() {
-        return Some(SessionCommand::SetConstraints { names: ddl::target_names(targets), deferred });
+        return Some(SessionCommand::SetConstraints { names: parser::TableReference::from_relations(targets), deferred });
     }
     if root.kind() == NodeKind::SetTransactionSnapshot {
         return Some(SessionCommand::SetTransactionSnapshot(root.as_text()));

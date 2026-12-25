@@ -227,6 +227,9 @@ pub trait NewIndex {
 }
 
 pub trait SchemaChange: Edit {
+    /// Use the storage engine's transaction outcome. A duplicate from an
+    /// internal transaction must not mask the caller's actual failure.
+    fn is_duplicate_key(&self, error: &error::Error) -> bool;
     fn with_savepoint<T>(&self, stage: impl FnOnce() -> error::Result<T>) -> error::Result<T>;
     fn with_statement<T>(
         &self,

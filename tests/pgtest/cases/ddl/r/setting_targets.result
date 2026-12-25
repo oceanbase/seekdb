@@ -1,0 +1,14 @@
+statement_timeout
+0
+db	every_role	setconfig
+t	t	{statement_timeout=2345}
+statement_timeout
+2345ms
+count
+0
+count
+1
+count
+0
+statement_timeout
+0

@@ -1,0 +1,158 @@
+// Copyright (c) 2026 OceanBase.
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+//! Dispatch non-null scalar values to their standard type output routines.
+//! Session-dependent name resolution and interval formatting stay with the caller.
+
+use crate::{Error, ScalarValue, ScalarValueView, Temporal, TimestampTimeZone};
+use charset::TextCollation;
+use sql_types::{
+    postgres::{integer, DateStyle, DateValue},
+    Oid,
+};
+
+#[derive(Debug)]
+pub enum OutputError {
+    Value(Error),
+    InvalidText,
+    StringTooLong,
+}
+
+impl From<Error> for OutputError {
+    fn from(error: Error) -> Self {
+        Self::Value(error)
+    }
+}
+
+pub fn append_text(
+    result: &mut String,
+    bytes: &[u8],
+    collation: TextCollation,
+    source: Oid,
+) -> Result<(), OutputError> {
+    if source == Oid::CHAR {
+        let [byte] = bytes else {
+            return Err(Error::TypeMismatch.into());
+        };
+        sql_types::postgres::write_char(result, *byte).expect("writing to a String cannot fail");
+    } else {
+        let text = collation.charset().decode(bytes).map_err(|err| match err {
+            charset::EncodingError::Capacity => OutputError::StringTooLong,
+            _ => OutputError::InvalidText,
+        })?;
+        result.push_str(&text);
+    }
+    Ok(())
+}
+
+/// Type output without session overrides, including for stored catalog values.
+pub fn type_output(value: &ScalarValue, source: Oid) -> Result<String, OutputError> {
+    format(
+        value.view(&source.sql_type())?,
+        source,
+        DateStyle::Iso,
+        None,
+        false,
+    )
+}
+
+pub fn format(
+    value: ScalarValueView<'_>,
+    source: Oid,
+    style: DateStyle,
+    zone: Option<&dyn TimestampTimeZone>,
+    bytea_escape: bool,
+) -> Result<String, OutputError> {
+    Ok(match value {
+        ScalarValueView::Signed { value: n, .. } if source == Oid::MONEY => {
+            sql_types::postgres::Money(n).to_string()
+        }
+        ScalarValueView::Signed { value: n, .. } if source == Oid::PG_LSN => {
+            sql_types::postgres::Lsn::unpack(n).to_string()
+        }
+        ScalarValueView::Signed { value: n, .. } if matches!(source, Oid::XID8 | Oid::OID8) => {
+            integer::unpack_unsigned(n).to_string()
+        }
+        ScalarValueView::Signed { value: n, .. } if source == Oid::TID => {
+            sql_types::postgres::TupleId::unpack(n)
+                .ok_or(OutputError::InvalidText)?
+                .to_string()
+        }
+        ScalarValueView::Signed { value: n, .. } if source == Oid::DATE => {
+            let date = i32::try_from(n)
+                .ok()
+                .and_then(DateValue::from_days)
+                .ok_or(Error::InvalidTemporal)?;
+            date.text(style)
+        }
+        ScalarValueView::Signed { value: n, .. }
+            if matches!(source, Oid::TIMESTAMP | Oid::TIMESTAMPTZ) =>
+        {
+            if let Some(text) = Temporal::timestamp_infinity(n) {
+                return Ok(text.into());
+            }
+            let zone = zone.filter(|_| source == Oid::TIMESTAMPTZ);
+            let seconds = sql_types::postgres::timestamp::unix_seconds(n);
+            let name = zone
+                .and_then(|tz| tz.abbreviation_at_utc(seconds))
+                .unwrap_or_default();
+            let offset = zone.map(|tz| tz.offset_at_utc(seconds)).transpose()?;
+            style
+                .timestamp(n, offset.map(|east| (east, name.as_str())))
+                .ok_or(Error::InvalidTemporal)?
+        }
+        ScalarValueView::Signed { value: n, .. } if source == Oid::REGPROC => {
+            sql_types::postgres::routines::procedure_label(Oid(n as u32)).into_owned()
+        }
+        ScalarValueView::NamedEnum { .. } => value.named_enum_label()?.to_owned(),
+        ScalarValueView::Signed { value, .. } if source == Oid::REGCONFIG => {
+            sql_types::postgres::SearchConfig::label(value as u32)
+        }
+        ScalarValueView::Signed { value: 0, .. } if source == Oid::REGTYPE => "-".into(),
+        ScalarValueView::Signed { value: n, .. } if source == Oid::REGTYPE => Oid(n as u32)
+            .as_builtin()
+            .map_or_else(|| n.to_string(), |ty| ty.display_name().into()),
+        ScalarValueView::Signed { value: n, .. } if source == Oid::BOOL => {
+            sql_types::postgres::boolean_output(n != 0).to_owned()
+        }
+        ScalarValueView::Signed { value: n, .. } => n.to_string(),
+        ScalarValueView::Float32 { value: n, .. } => sql_types::postgres::FloatText(n).to_string(),
+        ScalarValueView::Float64 { value: n, .. } => sql_types::postgres::FloatText(n).to_string(),
+        ScalarValueView::Decimal { value: n, .. } => n.to_sql_text(),
+        ScalarValueView::Text {
+            bytes, collation, ..
+        } => {
+            let mut result = String::new();
+            append_text(&mut result, bytes, collation, source)?;
+            result
+        }
+        ScalarValueView::Binary { bytes, .. } if matches!(source, Oid::BIT | Oid::VARBIT) => {
+            charset::decode_utf8(bytes)
+                .map_err(|_| OutputError::InvalidText)?
+                .to_owned()
+        }
+        ScalarValueView::Binary { bytes, .. } if matches!(source, Oid::MACADDR | Oid::MACADDR8) => {
+            sql_types::postgres::mac::MacAddress(bytes).to_string()
+        }
+        ScalarValueView::Binary { bytes, .. } if source == Oid::UUID => {
+            sql_types::postgres::Uuid::from_slice(bytes)
+                .map_err(|_| Error::TypeMismatch)?
+                .to_string()
+        }
+        ScalarValueView::Binary { bytes, .. } => {
+            sql_types::postgres::bytea_output(bytes, source == Oid::BYTEA && bytea_escape)
+        }
+        _ => return Err(Error::TypeMismatch.into()),
+    })
+}

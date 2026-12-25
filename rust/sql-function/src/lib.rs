@@ -22,7 +22,6 @@ mod error;
 mod info;
 mod manager;
 mod registry;
-pub mod resolve;
 
 use call::FunctionCall;
 use info::ScalarFunction;
@@ -33,7 +32,7 @@ pub use builtins::ranges::{
 };
 pub use builtins::comparison::compare_postgres;
 pub use builtins::aggregate::{AggregateInfo, AggregateState, WindowInfo};
-pub use builtins::cast::{bytea_output, literal_output};
+pub use builtins::cast::literal_output;
 pub use builtins::Moments;
 pub use builtins::{record_image_order, record_mismatch};
 pub use context::{

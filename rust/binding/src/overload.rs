@@ -19,6 +19,7 @@ pub use procedure::bind_procedure;
 
 mod identity;
 mod polymorphic;
+mod resolve;
 pub use identity::{registered_object, procedure_input, procedure_name_input, regtype_input, type_input};
 
 mod record;
@@ -27,7 +28,7 @@ pub(crate) use record::{anonymous as anonymous_record, bind_json_rows, whole_row
 
 use query::{Candidate, Function, Expr, BoundParameter, LiteralForm};
 use crate::catalog::Builtins;
-use sql_function::resolve::{self, ArgumentConversion, FunctionMatch, ResolutionError, ResolvedFunction};
+use resolve::{ArgumentConversion, FunctionMatch, ResolutionError, ResolvedFunction};
 use sql_error::{Diagnostic, SqlState};
 use ::sql_types::{ColumnDesc, SqlType};
 use ::sql_types::postgres::routines::{

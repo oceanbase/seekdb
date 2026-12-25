@@ -20,7 +20,7 @@ impl Invocation<'_, '_> {
     pub(super) fn environment(&self) -> Environment<'_> {
         let mut env = self
             .session
-            .environment(self.ddl.storage().transaction(), self.run.settings);
+            .environment(self.tx, self.run.settings);
         env.restarted = self
             .transactions
             .and_then(|state| state.current.borrow().clone());

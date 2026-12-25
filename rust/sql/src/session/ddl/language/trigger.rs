@@ -63,12 +63,11 @@ impl Session {
                 .instance
                 .languages
                 .resolve(resolver, b"plpgsql")?;
-            let ddl = self.ddl_context(tx)?;
             let mut notices = Notices::default();
             let probe = self.cancellation_probe();
             let host = Invocation {
                 session: self,
-                ddl: &ddl,
+                tx,
                 transactions: None,
                 routine: action.function,
                 records: &self.routine_records,

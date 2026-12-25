@@ -1,0 +1,20 @@
+--disable_query_log
+CREATE SCHEMA utility_settings_a;
+CREATE SCHEMA utility_settings_b;
+CREATE TABLE utility_settings_b.probe_mixed(v int);
+SET search_path = utility_settings_a,public;
+--delimiter //
+DO $$BEGIN
+ PERFORM set_config('search_path','utility_settings_b,public',false);
+ EXECUTE 'CREATE TABLE IF NOT EXISTS probe_mixed(v int)';
+ EXECUTE 'ALTER TABLE probe_mixed ADD COLUMN v2 int';
+END$$//
+--delimiter ;
+SELECT n.nspname AS ns, a.attname AS col
+FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace
+JOIN pg_attribute a ON a.attrelid=c.oid
+WHERE c.relname='probe_mixed' AND a.attnum>0 ORDER BY ns,col;
+--disable_result_log
+RESET search_path;
+DROP SCHEMA utility_settings_b CASCADE;
+DROP SCHEMA utility_settings_a CASCADE;

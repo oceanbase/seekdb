@@ -241,15 +241,15 @@ impl Conflict {
                         Diagnostic::error(SqlState::SYNTAX_ERROR, message).at_offset(node.span().start))?;
                     let name = element.expression;
                     let mut require = |key, mut ty: sql_types::SqlType| -> error::Result<()> {
-                        use crate::session::ddl::opclass;
+                        use binding::declaration::{object_name, resolve_collation, resolve_operator_class};
                         let mut options = catalog::ColumnKey::default();
                         if let Some(collation) = element.collation {
-                            crate::ddl::resolve_collation(resolver, collation, &mut ty)?;
+                            resolve_collation(resolver, collation, &mut ty)?;
                             options.collation = Some(ty.collation_oid());
                         }
                         if let Some(class) = &element.class {
-                            let name = opclass::object_name(class)?;
-                            options.opclass = Some(opclass::resolve_class(resolver, catalog::IndexMethod::Btree, ty.oid(), Some(name))?);
+                            let name = object_name(class)?;
+                            options.opclass = Some(resolve_operator_class(resolver, catalog::IndexMethod::Btree, ty.oid(), Some(name))?);
                         }
                         if options != catalog::ColumnKey::default() { required.push((key, options)); }
                         Ok(())

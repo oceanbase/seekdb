@@ -38,7 +38,7 @@ impl crate::rows::KeyUpdate {
             let column = rule.key.ok_or(catalog::Error::InvalidCatalog)?.0;
             // An index can be dropped after the rule was created.
             if event == catalog::TriggerEvent::Delete
-                && !crate::write::unique_rule_key(source, column)
+                && source.immediate_unique_probe(column).is_none()
             {
                 return Err(sql_error::unsupported());
             }

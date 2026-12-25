@@ -1,0 +1,8 @@
+Warnings:
+NOTICE	00000	merging multiple inherited definitions of column "v"
+NOTICE	00000	merging column "v" with inherited definition
+v
+5
+v
+3
+4

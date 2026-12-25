@@ -1206,3 +1206,20 @@ fn bound_projection_preserves_record_array_layouts() {
         assert_eq!(written, 1);
     });
 }
+
+#[test]
+fn boolean_type_output_and_explicit_text_cast_use_distinct_spellings() {
+    let cast = PhysicalExpr::try_new(
+        PhysicalExprKind::Convert {
+            input: PhysicalExpr::input(InputSlot(0), BOOLEAN),
+        },
+        TEXT,
+    ).unwrap();
+    for (flag, output, explicit) in [(true, "t", "true"), (false, "f", "false")] {
+        let value = ScalarValue::boolean(flag);
+        assert_eq!(type_output(&value, Oid::BOOL).unwrap(), output);
+        assert_eq!(diagnostic_value(&value, Oid::BOOL).unwrap(), output);
+        let converted = cast.evaluate(&[value]).unwrap();
+        assert_eq!(converted.as_bytes().unwrap(), Some(explicit.as_bytes()));
+    }
+}

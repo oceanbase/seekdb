@@ -461,7 +461,7 @@ impl StatementRows<'_, '_> {
             let slot = rule.key;
             if let Some(value) = row[slot].as_i64().map_err(physical_expr::Error::from)? {
                 let key = crate::write::PrimaryKeyLookup { column: storage.codec().columns()[slot].id, value };
-                if key.index(storage).is_none() { return Err(sql_error::unsupported()); }
+                if storage.primary_probe(key.column).is_none() { return Err(sql_error::unsupported()); }
                 let mut scan = self.writer.direct();
                 scan.delete_key = Some(key);
                 let mut found = None;
@@ -794,7 +794,7 @@ impl StatementWriter for StatementRows<'_, '_> {
         let probed;
         let mut selection = selection;
         if let Some(key) = self.delete_key {
-            if let Some((_, probe)) = key.index(storage) {
+            if let Some((_, probe)) = storage.primary_probe(key.column) {
                 probe_start = clocks.map(|_| Interval::start());
                 let Some(bounds) = probe_bound(&probe, key.value)? else {
                     if let (Some((_, times)), Some(start)) = (clocks, probe_start) {

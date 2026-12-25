@@ -17,7 +17,7 @@ QUERY PLAN
 Primary Key Range Scan on explain_source
   Filter: (7 > _rowid)
 QUERY PLAN
-[{"Plan":{"Actual Loops":1,"Actual Rows":1.0,"Alias":"explain_source","Filter":"(explain_source._rowid = 1)","Node Type":"Primary Key Lookup","Output":["explain_source._rowid","explain_source.xmin"],"Relation Name":"explain_source","Rows Removed by Filter":0.0,"Schema":"public"}}]
+[{"Plan":{"Actual Loops":1,"Actual Rows":1.0,"Alias":"explain_source","Filter":"(explain_source._rowid = ROWID)","Node Type":"Primary Key Lookup","Output":["explain_source._rowid","explain_source.xmin"],"Relation Name":"explain_source","Rows Removed by Filter":0.0,"Schema":"public"}}]
 QUERY PLAN
 Sort
   Output: explain_source.k

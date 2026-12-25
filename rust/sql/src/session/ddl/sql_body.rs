@@ -26,12 +26,12 @@ impl Session {
     pub(super) fn call_procedure(
         &self,
         access: &Access<'_>,
-        target: parser::TableNameSyntax<'_>,
+        target: &parser::TableNameSyntax<'_>,
         arguments: &[parser::Node],
         parameters: (binding::state::Parameters<'_>, &[ScalarValue]),
         checks: &RefCell<DeferredChecks>,
     ) -> error::Result<Option<crate::session::QueryRows>> {
-        let name = super::opclass::object_name(&target)?;
+        let name = binding::declaration::object_name(target)?;
         let expression = binding::bind_procedure(
             access.resolver()?,
             name,
@@ -160,19 +160,10 @@ impl Session {
                 continue;
             };
             let parsed = parse(sql, self.compile_settings())?;
-            use crate::DdlStatement::*;
             match parsed.classify()? {
                 crate::Statement::Select { explain: None, .. } => {}
-                crate::Statement::Ddl(
-                    RoleMembership(_)
-                    | CreateDomain(..)
-                    | CreateRange(..)
-                    | CreateEnum(..)
-                    | Call(..)
-                    | CreateTable(_)
-                    | AlterComposite(..)
-                    | AlterTable { .. },
-                ) if !last || result == Oid::VOID => {}
+                crate::Statement::Ddl(command)
+                    if command.allowed_in_sql_body() && (!last || result == Oid::VOID) => {}
                 crate::Statement::Write(_) if !last || result == Oid::VOID => {}
                 crate::Statement::Session(crate::SessionCommand::Cursor(node))
                     if (!last || result == Oid::VOID) && node.cursor_query().is_some()
@@ -339,22 +330,6 @@ impl Session {
                 self.declare_nested_cursor(node, source, access, Parameters::Prepared(&types), args)?;
                 Ok(ScalarValue::binary(Default::default()))
             }
-            crate::Statement::Ddl(crate::DdlStatement::Call(target, arguments)) => {
-                let result = self.call_procedure(
-                    access,
-                    target,
-                    arguments,
-                    (binding::state::Parameters::Prepared(&types), args),
-                    checks,
-                )?;
-                if result.is_some() {
-                    return Err(sql_error::Diagnostic::error(
-                        sql_error::SqlState::FEATURE_NOT_SUPPORTED,
-                        "calling procedures with output arguments is not supported in SQL functions",
-                    ).into());
-                }
-                Ok(ScalarValue::binary(Default::default()))
-            }
             crate::Statement::Write(write) => {
                 let tx = access.owner.ok_or_else(sql_error::unsupported)?;
                 let probe = self.cancellation_probe();
@@ -366,30 +341,30 @@ impl Session {
                 )?;
                 Ok(ScalarValue::binary(Default::default()))
             }
-            crate::Statement::Ddl(
-                command @ (crate::DdlStatement::RoleMembership(_)
-                | crate::DdlStatement::CreateDomain(..)
-                | crate::DdlStatement::CreateRange(..)
-                | crate::DdlStatement::CreateEnum(..)
-                | crate::DdlStatement::CreateTable(_)
-                | crate::DdlStatement::AlterComposite(..)
-                | crate::DdlStatement::AlterTable { .. }),
-            ) => {
+            crate::Statement::Ddl(command) if command.allowed_in_sql_body() => {
+                if let Some((target, arguments)) = command.procedure_call() {
+                    let result = self.call_procedure(
+                        access,
+                        target,
+                        arguments,
+                        (binding::state::Parameters::Prepared(&types), args),
+                        checks,
+                    )?;
+                    if result.is_some() {
+                        return Err(sql_error::Diagnostic::error(
+                            sql_error::SqlState::FEATURE_NOT_SUPPORTED,
+                            "calling procedures with output arguments is not supported in SQL functions",
+                        ).into());
+                    }
+                    return Ok(ScalarValue::binary(Default::default()));
+                }
                 let mut notices = Notices::default();
                 let tx = access.owner.ok_or_else(sql_error::unsupported)?;
-                let ddl = self
-                    .ddl_context(tx)?
-                    .with_search_path(access.path)
-                    .as_role(block.role);
                 let probe = self.cancellation_probe();
                 let control = self.nested_control(tx, &probe)?;
-                NestedSql::new(self, tx, control).utility(
-                    &ddl,
-                    command,
-                    &mut notices,
-                    &mut None,
-                    &mut checks.borrow_mut(),
-                )?;
+                NestedSql::new(self, tx, control)
+                    .with_settings(access.statement_settings.ok_or_else(sql_error::invalid_row)?)
+                    .utility(command, &mut notices, &mut checks.borrow_mut())?;
                 self.notices.borrow_mut().extend(notices.0);
                 Ok(ScalarValue::binary(Default::default()))
             }

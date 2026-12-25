@@ -1,0 +1,30 @@
+--disable_query_log
+CREATE ROLE utility_definer_owner;
+CREATE SCHEMA utility_definer_owner AUTHORIZATION utility_definer_owner;
+CREATE SCHEMA utility_definer_a;
+GRANT USAGE, CREATE ON SCHEMA utility_definer_a TO utility_definer_owner;
+CREATE TABLE utility_definer_owner.probe_owner (v int);
+ALTER TABLE utility_definer_owner.probe_owner OWNER TO utility_definer_owner;
+SET search_path TO "$user",utility_definer_a,public;
+--delimiter //
+CREATE FUNCTION public.utility_path() RETURNS int LANGUAGE plpgsql SECURITY DEFINER AS $$
+BEGIN
+ EXECUTE 'CREATE TABLE IF NOT EXISTS probe_owner(v int)';
+ EXECUTE 'ALTER TABLE probe_owner ADD COLUMN v2 int';
+ RETURN 1;
+END$$//
+--delimiter ;
+ALTER FUNCTION public.utility_path() OWNER TO utility_definer_owner;
+--disable_result_log
+SELECT public.utility_path() AS result;
+--enable_result_log
+SELECT n.nspname AS ns, a.attname AS col
+FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace
+JOIN pg_attribute a ON a.attrelid=c.oid
+WHERE c.relname='probe_owner' AND a.attnum>0 ORDER BY ns,col;
+--disable_result_log
+RESET search_path;
+DROP FUNCTION public.utility_path();
+DROP SCHEMA utility_definer_owner CASCADE;
+DROP SCHEMA utility_definer_a CASCADE;
+DROP ROLE utility_definer_owner;

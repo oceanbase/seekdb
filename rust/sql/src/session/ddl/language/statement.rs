@@ -371,8 +371,7 @@ impl Invocation<'_, '_> {
                     parser::NodeKind::Merge => "MERGE",
                     _ => "a write",
                 },
-                crate::Statement::Ddl(crate::DdlStatement::AlterTable { .. }) => "ALTER TABLE",
-                crate::Statement::Ddl(crate::DdlStatement::CommentFunction(..) | crate::DdlStatement::CommentDomain(..)) => "COMMENT",
+                crate::Statement::Ddl(command) => command.restricted_write_label(),
                 _ => "a utility command",
             };
             if self.caller_snapshot.is_some() {
@@ -729,11 +728,11 @@ impl Statements for Invocation<'_, '_> {
                 .set_constraints(pending, &names, deferred)?;
                 Ok(0)
             }
-            crate::Statement::Ddl(crate::DdlStatement::Block(language, body, span)) => {
+            crate::Statement::Ddl(command) if let Some((language, body, span)) = command.inline_block() => {
                 self.session
                     .with_block_depth(|| {
                         self.session.run_inline(
-                            &self.session.ddl_context(env.transaction())?,
+                            env.transaction(),
                             language,
                             body,
                             notices,
@@ -746,19 +745,10 @@ impl Statements for Invocation<'_, '_> {
             }
             crate::Statement::Ddl(command) => {
                 let nested = self.nested(env.transaction());
-                let mut settings = self.run.settings.take();
-                let refreshed;
-                let ddl = if env.restarted.is_some() {
-                    refreshed = self.session.ddl_context(env.transaction())?;
-                    &refreshed
-                } else {
-                    self.ddl
-                };
                 // Publish utility notices before the next PL statement can emit its own.
                 let mut emitted = Notices::default();
-                let result = nested.utility(ddl, command, &mut emitted, &mut settings, pending);
+                let result = nested.utility(command, &mut emitted, pending);
                 self.session.notices.borrow_mut().append(&mut emitted.0);
-                self.run.settings.replace(settings);
                 result.map_err(|error| parsed.locate(error))?;
                 Ok(0)
             }

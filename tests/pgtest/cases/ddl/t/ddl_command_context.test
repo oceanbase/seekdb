@@ -1,0 +1,23 @@
+--disable_query_log
+CREATE TABLE cmd_left (v int DEFAULT 1);
+CREATE TABLE cmd_right (v int DEFAULT 2);
+--error 42611
+CREATE TABLE cmd_conflict () INHERITS (cmd_left, cmd_right);
+CREATE TABLE cmd_child (v int DEFAULT 3) INHERITS (cmd_right, cmd_left);
+INSERT INTO cmd_child DEFAULT VALUES;
+BEGIN;
+--delimiter //
+DO $$BEGIN
+  EXECUTE 'ALTER TABLE cmd_child ALTER COLUMN v SET DEFAULT 4';
+  EXECUTE 'CREATE TEMP TABLE cmd_temp (v int DEFAULT 5) ON COMMIT DROP';
+END$$//
+--delimiter ;
+INSERT INTO cmd_child DEFAULT VALUES;
+INSERT INTO cmd_temp DEFAULT VALUES;
+SELECT v FROM cmd_temp;
+COMMIT;
+--error 42P01
+SELECT v FROM cmd_temp;
+SELECT v FROM cmd_child ORDER BY v;
+DROP TABLE cmd_child;
+DROP TABLE cmd_left, cmd_right;
