@@ -298,10 +298,10 @@ pub(crate) fn common<'a>(
 // IN can fall back to individual operators. Finish type selection and
 // verification before changing operands, so each pair keeps its input types.
 fn common_target<'a>(
-    catalog: &dyn Builtins, inputs: impl Iterator<Item = &'a Expr> + Clone,
+    catalog: &dyn Builtins, inputs: impl Iterator<Item = &'a Expr>,
 ) -> error::Result<Result<Oid, (Oid, Oid, usize)>> {
     let mut candidate = None;
-    for (index, expr) in inputs.clone().enumerate() {
+    for (index, expr) in inputs.enumerate() {
         let Some(next) = input(expr) else { continue };
         let Some(current) = candidate else {
             candidate = Some(next);
@@ -310,15 +310,7 @@ fn common_target<'a>(
         candidate = resolve::common_candidate(catalog, current, next)?;
         if candidate.is_none() { return Ok(Err((current, next, index))); }
     }
-    let target = candidate.unwrap_or(Oid::TEXT);
-    for (index, expr) in inputs.enumerate() {
-        if let Some(from) = input(expr) {
-            if !allowed(catalog, from, target, Coercion::Implicit)? {
-                return Ok(Err((from, target, index)));
-            }
-        }
-    }
-    Ok(Ok(target))
+    Ok(Ok(candidate.unwrap_or(Oid::TEXT)))
 }
 
 pub(super) fn common_at(
@@ -336,11 +328,11 @@ pub(super) fn common_at(
             return Err(crate::diagnostic::locate(diagnostic.into(), position(index)));
         }
     };
-    apply_common(catalog, values, target, position)
+    apply_common(catalog, values, target, construct, position)
 }
 
 fn apply_common(
-    catalog: &dyn Builtins, values: &mut [&mut Expr], target: Oid,
+    catalog: &dyn Builtins, values: &mut [&mut Expr], target: Oid, construct: &str,
     position: impl Fn(usize) -> Option<usize>,
 ) -> error::Result<ColumnDesc> {
     let nullable = values.iter().any(|expr| expr.nullable());
@@ -367,6 +359,16 @@ fn apply_common(
     }).unwrap_or_else(|| target.sql_type());
     let result = result_collation(result, values.iter().map(|v| &**v))?;
     for (index, expr) in values.iter_mut().enumerate() {
+        // Like coerce_to_common_type, distinguish failure to convert an
+        // individual input from a category mismatch during type selection.
+        if let Some(from) = input(expr) {
+            if from != target && !allowed(catalog, from, target, Coercion::Implicit)? {
+                let message = format!("{construct} could not convert type {} to {}",
+                    catalog.type_label(from)?, catalog.type_label(target)?);
+                let report = Diagnostic::error(SqlState::CANNOT_COERCE, message);
+                return Err(crate::diagnostic::locate(report.into(), position(index)));
+            }
+        }
         validate_literal(expr, target, -1, position(index), None)?;
         coerce_common(catalog, expr, &result)?;
     }
@@ -527,6 +529,11 @@ fn conversion_path(
         if let Some(rule) = catalog.cast(ty.oid(), to)?.filter(|c| c.context <= context) {
             return Ok(Some(ConversionPath::Catalog(rule)));
         }
+        // A user base type has a physical representation, but does not
+        // inherit the implicit cast graph of that representation.
+        if catalog.is_base_definition(ty.oid())? {
+            return resolve::conversion_path(catalog, ty.oid(), to, context);
+        }
     }
     resolve::conversion_path(catalog, ty.base_type().oid(), to, context)
 }
@@ -577,6 +584,16 @@ pub(crate) fn coerce(
     {
         while let Expr::Collate { value: inner, .. } = value {
             value = *inner;
+        }
+    }
+    // PostgreSQL resolves unknown strings with the target input routine
+    // during analysis. Explicit text casts and parameters remain executable.
+    if let (Some(converter), InputType::String(bytes)) = (catalog.temporal_input(), InputType::of(&value)) {
+        let text = std::str::from_utf8(bytes).map_err(|_| sql_error::invalid_row())?;
+        if let Some(bytes) = converter.input(text, &target)? {
+            return Ok(Expr::Literal(Box::new(query::Literal {
+                bytes, return_type: target, form: LiteralForm::Temporal,
+            })));
         }
     }
     // Anonymous rows share RECORDOID but carry their own field layout.
@@ -699,6 +716,10 @@ pub(crate) fn coerce(
         sql_type.get_or_insert(to.sql_type());
     }
     if let Some(from) = input(&value) {
+        let from = match value.try_return_type() {
+            Some(ty) if ty.is_domain() && catalog.is_base_definition(ty.oid())? => ty.oid(),
+            _ => from,
+        };
         // Anonymous rows use TEXT as their carrier. Keep an explicit cast so
         // predicates on the resulting string do not inspect the row fields.
         if context == Coercion::Explicit && from == Oid::TEXT && to == Oid::TEXT
@@ -720,7 +741,7 @@ pub(crate) fn coerce(
             };
             return Err(Diagnostic::error(
                 state,
-                format!("cannot cast type {} to {}", from.display_name(), to.display_name()),
+                format!("cannot cast type {} to {}", catalog.type_label(from)?, to.display_name()),
             )
             .into());
         }
@@ -807,6 +828,8 @@ pub(crate) fn validate_literal(
     let text = std::str::from_utf8(bytes).map_err(|_| sql_error::invalid_row())?;
     let result = if target.is_true_array() {
         sql_function::conversion::validate_array_syntax(text, target)
+    } else if matches!(target, Oid::TIME | Oid::TIME_WITH_TIME_ZONE) {
+        sql_function::conversion::validate_time(text, target)
     } else if matches!(target, Oid::DATE | Oid::TIMESTAMP | Oid::TIMESTAMPTZ) {
         let Some(converter) = temporal else { return Ok(()) };
         if target == Oid::DATE {
@@ -832,8 +855,7 @@ pub(crate) fn builtin_declaration(builtin: Oid, name: &str, sizes: &[i32]) -> er
     let invalid = || Diagnostic::error(SqlState::INVALID_PARAMETER_VALUE, "invalid type modifier");
     match (builtin, sizes) {
         (Oid::INTERVAL, [n]) => builtin.declared(*n as u32),
-        (Oid::TIME | Oid::TIME_WITH_TIME_ZONE | Oid::TIMESTAMP | Oid::TIMESTAMPTZ, [n]) if (0..=6).contains(n) => SqlType::from_catalog(builtin, *n, builtin.default_collation()),
-        (Oid::BIT, []) if name == "bit" => builtin.declared(1),
+        (ty, [n]) if ty.accepts_time_precision() => SqlType::from_catalog(ty, *n, Oid::INVALID),
         (Oid::BIT | Oid::VARBIT, [n]) => {
             if !(1..=SqlType::MAX_BITS).contains(n) {
                 let limit = if *n < 1 { "must be at least 1".into() }
@@ -892,13 +914,7 @@ pub fn input_type(catalog: &dyn Builtins, raw: &str) -> error::Result<(Oid, i32)
     })?;
     let schema = spec.schema.as_deref();
     let oid = cast_type_oid(catalog, schema, &spec.name)?;
-    // Only the SQL keyword BIT implies length one. A quoted or qualified
-    // catalog name denotes the underlying type without a length modifier.
-    let modifier = if oid == Oid::BIT && spec.modifiers.is_empty()
-        && (schema.is_some() || raw.trim_start().starts_with('"'))
-    {
-        -1
-    } else if let Some(builtin) = Oid::as_builtin(oid) {
+    let modifier = if let Some(builtin) = Oid::as_builtin(oid) {
         builtin_declaration(builtin, &spec.name, &spec.modifiers)?.typmod()
     } else if spec.modifiers.is_empty() {
         -1
@@ -1037,7 +1053,16 @@ pub(crate) fn explicit(
         }
     }
     let target = result_collation(target, std::iter::once(&value))?;
-    validate_literal(&value, builtin, target.typmod(), Some(offset), temporal)?;
+    // Let the session-aware input routine resolve dated zone abbreviations
+    // once and attach input errors to the literal, not the type name.
+    if matches!(builtin, Oid::TIME | Oid::TIME_WITH_TIME_ZONE)
+        && matches!(InputType::of(&value), InputType::String(_))
+        && catalog.temporal_input().is_some()
+    {
+        return coerce(catalog, value, target, Coercion::Explicit)
+            .map_err(|err| crate::diagnostic::locate(err, Some(offset)));
+    }
+    validate_literal(&value, builtin, target.typmod(), Some(offset), catalog.temporal_input().or(temporal))?;
     coerce(catalog, value, target, Coercion::Explicit)
 }
 
@@ -1080,7 +1105,16 @@ pub(crate) fn membership(
     // The common list type can differ from the winning operator's inputs
     // (e.g. regtype compared by oideq). Keep its conversions on every operand.
     let mut operands: Vec<_> = std::iter::once(&mut *subject).chain(&mut *values).collect();
-    let column = apply_common(catalog, &mut operands, target, |_| None)?;
+    // An IN list can still use individual comparisons. Check every
+    // conversion before changing any operand (verify_common_type in PG).
+    for value in &operands {
+        if let Some(from) = input(value) {
+            if from != target && !allowed(catalog, from, target, Coercion::Implicit)? {
+                return Ok(None);
+            }
+        }
+    }
+    let column = apply_common(catalog, &mut operands, target, "IN", |_| None)?;
     if let Some(def) = exact_comparison(catalog, operator, subject, &values[0])? {
         // PG19 hashes constant scalar-array comparisons from nine items on.
         if values.len() >= 9 && def.volatility == sql_types::postgres::routines::Volatility::Immutable
@@ -1154,6 +1188,8 @@ fn comparison_operands(
         let target = selected.routine.argument_type(index);
         if predicate && value.comparison_relabel(signature[index], target) {
             selected.conversions[index] = ArgumentConversion::Exact;
+        } else if let ArgumentConversion::Unknown(oid) = selected.conversions[index] {
+            validate_literal(value, oid, -1, None, None)?;
         }
     }
     Ok(selected)
@@ -1611,6 +1647,25 @@ impl resolve::Signature for Signature {
     }
 }
 
+/// PostgreSQL rewrites LIKE ... ESCAPE to an operator with a normalized RHS.
+pub(super) fn like_operator(
+    catalog: &dyn Builtins,
+    symbol: &str,
+    [subject, mut pattern]: [Expr; 2],
+    escape: Option<Expr>,
+) -> error::Result<Expr> {
+    if let Some(escape) = escape {
+        let mut call = crate::function::CallInput::keyword("like_escape");
+        call.schema = Some("pg_catalog");
+        let BoundCall::Scalar(normalized) = bind_function(catalog, &call, vec![pattern, escape])? else {
+            return Err(sql_error::unsupported());
+        };
+        pattern = normalized;
+    }
+    crate::type_rules::explicit_collation([&subject, &pattern])?;
+    operator(catalog, symbol, subject, pattern)
+}
+
 fn bind_operator(catalog: &dyn Builtins, symbol: &str, values: Vec<Expr>, positions: &[usize]) -> error::Result<Expr> {
     let inputs = values.iter().map(input).collect::<Vec<_>>();
     let selected = resolve_operator(catalog, symbol, &inputs)?;
@@ -1909,7 +1964,9 @@ pub(super) fn bind_function(
             } else {
                 NoMatch::Types
             };
-            return Err(resolution_error(catalog, error, CallName::Function(name), &inputs, miss));
+            let qualified = syntax.schema.map(|schema| format!("{schema}.{name}"));
+            let display = qualified.as_deref().unwrap_or(name);
+            return Err(resolution_error(catalog, error, CallName::Function(display), &inputs, miss));
         }
     };
     let selected = match resolved {
@@ -2131,6 +2188,15 @@ fn apply_signature(
             .first()
             .and_then(Expr::sql_type)
             .ok_or_else(sql_error::unsupported)?
+    } else if matches!(proc.implementation,
+        Implementation::Session(sql_types::postgres::routines::SessionFunction::CurrentTime(_))) {
+        // The grammar has already validated and capped the precision.
+        match values.as_slice() {
+            [Expr::SignedInteger { value, .. }] => SqlType::from_catalog(
+                result, i32::try_from(*value).map_err(|_| sql_error::unsupported())?, Oid::INVALID,
+            ).ok_or_else(sql_error::unsupported)?,
+            _ => result.sql_type(),
+        }
     } else if let Some(array) = enum_array {
         array
     } else if result == Oid::RECORD && proc.kind == ProcedureKind::Aggregate

@@ -1,0 +1,21 @@
+--disable_query_log
+CREATE TABLE modifications(k integer PRIMARY KEY, n integer DEFAULT 7, label text);
+CREATE TABLE factors(k integer, m integer, label text);
+INSERT INTO modifications VALUES (1,10,'orig'), (2,20,'other'), (3,NULL,NULL);
+INSERT INTO factors VALUES (1,2,'x'), (2,4,'y'), (2,4,'y'), (NULL,1,'z');
+--error 42702
+UPDATE modifications t SET n=s.m FROM factors s WHERE t.k=s.k RETURNING k;
+SELECT * FROM modifications ORDER BY k;
+UPDATE modifications t SET n=CASE WHEN s.m>=2 THEN t.n*s.m ELSE 0 END, label=s.label FROM factors s WHERE s.k=t.k;
+SELECT * FROM modifications ORDER BY k;
+UPDATE modifications t SET n=DEFAULT FROM factors s WHERE t.k=s.k AND t.k=1 RETURNING *;
+UPDATE modifications t SET n=s.m+t.n FROM factors s WHERE t.k=s.k AND t.k=2 RETURNING t.k, s.m, t.n, t.n-s.m AS old_value;
+UPDATE modifications t SET n=s.n+1 FROM modifications s WHERE t.k=s.k+1;
+SELECT * FROM modifications ORDER BY k;
+--error 22012
+UPDATE modifications t SET n=100/(s.k-2) FROM factors s WHERE t.k=s.k;
+UPDATE modifications t SET k=t.k+10 FROM factors s WHERE t.k=s.k;
+SELECT * FROM modifications ORDER BY k;
+DROP TABLE modifications;
+DROP TABLE factors;
+--enable_query_log

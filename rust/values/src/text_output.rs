@@ -67,6 +67,20 @@ pub fn type_output(value: &ScalarValue, source: Oid) -> Result<String, OutputErr
     )
 }
 
+pub fn zone_at(zone: &dyn TimestampTimeZone, seconds: i64) -> Option<(i32, String)> {
+    Some((zone.offset_at_utc(seconds).ok()?, zone.abbreviation_at_utc(seconds).unwrap_or_default()))
+}
+
+pub fn timestamp_output(
+    micros: i64, zoned: bool, style: DateStyle, zone_at: impl FnOnce(i64) -> Option<(i32, String)>,
+) -> Option<String> {
+    if let Some(text) = Temporal::timestamp_infinity(micros) {
+        return Some(text.into());
+    }
+    let zone = if zoned { Some(zone_at(sql_types::postgres::timestamp::unix_seconds(micros))?) } else { None };
+    style.timestamp(micros, zone.as_ref().map(|(east, name)| (*east, name.as_str())))
+}
+
 pub fn format(
     value: ScalarValueView<'_>,
     source: Oid,
@@ -99,18 +113,8 @@ pub fn format(
         ScalarValueView::Signed { value: n, .. }
             if matches!(source, Oid::TIMESTAMP | Oid::TIMESTAMPTZ) =>
         {
-            if let Some(text) = Temporal::timestamp_infinity(n) {
-                return Ok(text.into());
-            }
-            let zone = zone.filter(|_| source == Oid::TIMESTAMPTZ);
-            let seconds = sql_types::postgres::timestamp::unix_seconds(n);
-            let name = zone
-                .and_then(|tz| tz.abbreviation_at_utc(seconds))
-                .unwrap_or_default();
-            let offset = zone.map(|tz| tz.offset_at_utc(seconds)).transpose()?;
-            style
-                .timestamp(n, offset.map(|east| (east, name.as_str())))
-                .ok_or(Error::InvalidTemporal)?
+            timestamp_output(n, source == Oid::TIMESTAMPTZ && zone.is_some(), style,
+                |seconds| zone_at(zone?, seconds)).ok_or(Error::InvalidTemporal)?
         }
         ScalarValueView::Signed { value: n, .. } if source == Oid::REGPROC => {
             sql_types::postgres::routines::procedure_label(Oid(n as u32)).into_owned()

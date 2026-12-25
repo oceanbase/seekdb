@@ -37,6 +37,7 @@ impl DateOrder {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum DateError {
     Syntax,
+    Displacement,
     Field,
     Order,
     Range,
@@ -122,6 +123,7 @@ impl DateValue {
             let i = date[..colon].rfind([' ', 't']).ok_or(DateError::Syntax)?;
             Time::parse(&date[i + 1..], None).map_err(|e| match e {
                 TimeError::Range => DateError::Field,
+                TimeError::Displacement => DateError::Displacement,
                 _ => DateError::Syntax,
             })?;
             date = date[..i].trim_end();
@@ -130,30 +132,30 @@ impl DateValue {
             let (year, rest) = date.split_at(date.len() - 4);
             return calendar(year, number(&rest[..2])?, number(&rest[2..])?, bc);
         }
-        if let Some((y, day)) = date
-            .split_once('.')
-            .filter(|(_, d)| d.len() == 3 && !d.contains('.'))
-        {
-            let day = number(day)?;
+        let mut parts = date
+            .split(|c: char| c.is_ascii_whitespace() || matches!(c, '-' | '/' | '.' | ','))
+            .filter(|s| !s.is_empty());
+        if date.starts_with(['-', '+', '.']) {
+            return Err(DateError::Syntax);
+        }
+        let a = parts.next().ok_or(DateError::Syntax)?;
+        let b = parts.next().ok_or(DateError::Syntax)?;
+        let c = parts.next();
+        if c.is_none() && (a.len() >= 3 || order == DateOrder::Ymd) && b.len() == 3 {
+            let y = year(a, bc)?;
+            let day = number(b)?;
             if !(1..=366).contains(&day) {
                 return Err(DateError::Syntax);
             }
-            let jan = Date::from_calendar(year(y, bc)?, 1, 1).ok_or(DateError::Range)?;
+            if day == 366 && !Date::leap(y) {
+                return Err(DateError::Field);
+            }
+            let jan = Date::from_calendar(y, 1, 1).ok_or(DateError::Range)?;
             return Date::from_days(jan.days() + day - 1)
                 .map(Self::Finite)
                 .ok_or(DateError::Range);
         }
-        let mut parts = date
-            .split(|c: char| c.is_ascii_whitespace() || matches!(c, '-' | '/' | '.' | ','))
-            .filter(|s| !s.is_empty());
-        let (Some(a), Some(b), Some(c), None) =
-            (parts.next(), parts.next(), parts.next(), parts.next())
-        else {
-            return Err(DateError::Syntax);
-        };
-        if date.starts_with(['-', '+', '.']) {
-            return Err(DateError::Syntax);
-        }
+        let (Some(c), None) = (c, parts.next()) else { return Err(DateError::Syntax) };
         // A three-digit number following a year denotes the day of year.
         // It completes the date, so a third numeric date field is invalid.
         if (a.len() >= 3 || order == DateOrder::Ymd)

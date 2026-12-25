@@ -27,6 +27,16 @@ pub fn input(value: String, target: Oid, modifier: i32) -> Result<ScalarValue, E
     )?)
 }
 
+/// Array elements are already in storage format. A stored timestamptz is
+/// UTC and must never be interpreted as a local timestamp a second time.
+pub fn array_element(value: &str, element: Oid) -> Result<ScalarValue, Error> {
+    if matches!(element, Oid::DATE | Oid::TIMESTAMP | Oid::TIMESTAMPTZ) {
+        return values::array::calendar_value(value, element)
+            .map(ScalarValue::bigint).ok_or(Error::InvalidText);
+    }
+    input(value.to_owned(), element, -1)
+}
+
 pub(super) fn text(value: String) -> ScalarValue {
     ScalarValue::text(value.into_bytes().into(), TextCollation::C).expect("Rust strings are UTF-8")
 }
@@ -338,7 +348,8 @@ pub(super) fn array_access(
             Some(Oid::FLOAT8) => Ok(ScalarValue::double(
                 value.parse().map_err(|_| Error::InvalidText)?,
             )),
-            Some(Oid::BOOL | Oid::NUMERIC | Oid::UUID | Oid::BYTEA | Oid::TID) => input(value.clone(), ty.array_element().unwrap(), -1),
+            Some(oid @ (Oid::BOOL | Oid::NUMERIC | Oid::UUID | Oid::BYTEA | Oid::TID | Oid::DATE
+                | Oid::TIME | Oid::TIMESTAMP | Oid::TIMESTAMPTZ)) => array_element(value, oid),
             Some(Oid::INT2 | Oid::INT4 | Oid::INT8 | Oid::OID | Oid::REGCLASS | Oid::REGTYPE) => Ok(
                 ScalarValue::bigint(value.parse().map_err(|_| Error::InvalidText)?),
             ),

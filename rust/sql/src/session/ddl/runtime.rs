@@ -19,6 +19,7 @@ use parser::Node;
 
 pub(super) struct Runtime<'a, 'db> {
     pub env: &'a crate::session::environment::Environment<'db>,
+    pub input: crate::temporal::Input,
     pub pending: &'a mut crate::rows::DeferredChecks,
 }
 
@@ -91,8 +92,8 @@ impl Execution for Runtime<'_, '_> {
         })
     }
 
-    fn binding<'a>(&self, schema: &'a str) -> binding::BindingContext<'a> {
-        Session::compile_settings_for(self.env.settings()).binding(schema.as_bytes(), false)
+    fn binding<'a>(&'a self, schema: &'a str) -> binding::BindingContext<'a> {
+        self.input.binding(Session::compile_settings_for(self.env.settings()), schema.as_bytes())
     }
 
     fn access(&self) -> error::Result<impl StatementAccess<Output = Self::Output> + '_> {

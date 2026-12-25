@@ -95,7 +95,7 @@ impl PointReads {
         metadata: &super::PreparedMetadata, value: &values::ScalarValue,
     ) -> error::Result<ReadExecution> {
         let [Some(ty)] = metadata.parameters.as_slice() else { return Err(sql_error::invalid_parameters()) };
-        let compile = || super::plan_read(access, query, binding::state::Parameters::Prepared(&metadata.parameters),
+        let compile = || super::plan_read(access, query, metadata.binding_parameters(),
             super::ScanParameters::Execute(std::slice::from_ref(value)));
         if !self.current(access) {
             let plan = compile()?;
@@ -350,6 +350,7 @@ mod tests {
             prepared: None, cursors: None,
             settings: None,
             path: catalog::SearchPath::new(&names, "root"),
+            transaction_micros: None,
             statement_settings: None,
             bindings: Default::default(),
             common: &[], transition_tables: &[],

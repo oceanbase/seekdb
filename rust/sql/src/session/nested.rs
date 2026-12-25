@@ -280,6 +280,7 @@ impl<'a> NestedSql<'a> {
                     query,
                     params,
                     options,
+                    &[],
                 )
             } else {
                 let write = query.analyzed_write(options);
@@ -336,6 +337,7 @@ impl<'a> NestedSql<'a> {
                     checks,
                     query,
                     params,
+                    &[],
                 )?;
                 if let Some(limit) = row_limit {
                     rows.truncate(limit);

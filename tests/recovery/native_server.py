@@ -668,8 +668,8 @@ def run_catalog_format(binary, work):
             client.execute("CREATE TABLE preserved(id BIGINT PRIMARY KEY)")
     marker = directory / "store" / "2" / "catalog.format"
     version = marker.read_bytes()
-    assert version == b"pg-catalog-v32", version
-    for old_version in (b"pg-catalog-v31", b"pg-catalog-v30", b"pg-catalog-v29", b"pg-catalog-v28"):
+    assert version == b"pg-catalog-v34", version
+    for old_version in (b"pg-catalog-v33", b"pg-catalog-v32", b"pg-catalog-v31", b"pg-catalog-v30", b"pg-catalog-v29", b"pg-catalog-v28"):
         marker.write_bytes(old_version)
         result = subprocess.run([binary], cwd=directory, capture_output=True, text=True, timeout=10)
         assert result.returncode != 0 and "incompatible catalog format" in result.stderr, result
@@ -1024,10 +1024,55 @@ def check_array_parameters(client):
         assert result.ftype(0) == 2211 and result.get_value(0, 0) == data
 
 
+def check_temporal_arrays(client):
+    client.execute("SET TIME ZONE 'Asia/Shanghai'")
+    for oid, element, local_time, offset in (
+        (1115, 1114, b"00:00:00", b""),
+        (1185, 1184, b"08:00:00", b"+08"),
+    ):
+        # PostgreSQL epoch followed by NULL, with the array starting at zero.
+        binary = struct.pack("!6iqi", 1, 1, element, 2, 0, 8, 0, -1)
+        prefix = b'[0:1]={"2000-01-01 ' + local_time
+        for fmt, value in enumerate((prefix + b'",NULL}', binary)):
+            for output, expected in enumerate((prefix + offset + b'",NULL}', binary)):
+                result = client.pgconn.exec_params(b"SELECT $1", [value], param_types=[oid],
+                                                   param_formats=[fmt], result_format=output)
+                assert result.status == ExecStatus.TUPLES_OK, result.error_message
+                assert result.ftype(0) == oid and result.get_value(0, 0) == expected
+        # Valid wire length and array header, but outside the finite timestamp range.
+        for micros in (-(2**63) + 1, 2**63 - 2):
+            scalar = struct.pack("!q", micros)
+            array = struct.pack("!6i", 1, 0, element, 1, -3, 8) + scalar
+            for type_id, data in ((element, scalar), (oid, array)):
+                result = client.pgconn.exec_params(b"SELECT $1", [data], param_types=[type_id],
+                                                   param_formats=[1], result_format=1)
+                assert result.status == ExecStatus.FATAL_ERROR, result.error_message
+                assert result.error_field(DiagnosticField.SQLSTATE) == b"22008", result.error_message
+    client.execute("SET TIME ZONE 'UTC'")
+
+
+def check_temporal_portal(sock, reader):
+    # Typed input is decoded at Bind. The cast from text runs at Execute.
+    sync = frame(b"S")
+    exchange(sock, reader, frame(b"Q", b"BEGIN\0"))
+    exchange(sock, reader, frame(b"Q", b"SET TIME ZONE 'Asia/Shanghai'\0"))
+    sql = b"SELECT $1::timestamptz[], $2::text::timestamptz[]"
+    args = [b"{2024-02-01}", b"{2024-02-01}"]
+    bound = exchange(sock, reader, parse_frame(b"dates", sql),
+                     bind_frame(b"dates", b"held", args), sync)
+    assert bound == [(b"1", b""), (b"2", b""), (b"Z", b"T")], bound
+    exchange(sock, reader, frame(b"Q", b"SET TIME ZONE 'UTC'\0"))
+    got = exchange(sock, reader, execute_frame(b"held"), sync)
+    row = wire_values([b'{"2024-01-31 16:00:00+00"}', b'{"2024-02-01 00:00:00+00"}'])
+    assert got == [(b"D", row), (b"C", b"SELECT 1\0"), (b"Z", b"T")], got
+    exchange(sock, reader, frame(b"Q", b"ROLLBACK\0"))
+
+
 def check_extended_protocol(client):
     check_named_time_zones(client)
     check_clock_parameters(client.pgconn)
     check_array_parameters(client)
+    check_temporal_arrays(client)
     check_predicate_analysis(client.pgconn)
     check_issue_metadata(client.pgconn)
     with socket.socket(fileno=os.dup(client.pgconn.socket)) as sock:
@@ -1035,6 +1080,7 @@ def check_extended_protocol(client):
         with sock.makefile("rb") as reader:
             check_portal_lifetime(sock, reader)
             check_mixed_formats(sock, reader)
+            check_temporal_portal(sock, reader)
 
 
 def run_extended_protocol(binary, work):

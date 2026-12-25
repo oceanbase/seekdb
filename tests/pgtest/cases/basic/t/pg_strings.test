@@ -1,0 +1,24 @@
+--disable_query_log
+SET bytea_output = 'hex';
+SELECT upper('straße' COLLATE pg_unicode_fast) AS unicode_upper, lower('ÄBC' COLLATE pg_unicode_fast) AS unicode_lower, upper('ß' COLLATE "C") AS ascii_upper;
+SELECT 'a' COLLATE pg_unicode_fast < 'b' AS compared, 'X' COLLATE pg_unicode_fast = 'x' AS same;
+SELECT ascii('你') AS codepoint, chr(20320) AS decoded, unistr('\D83D\DE00') AS pair, initcap('hI WoRLD') AS title;
+--error 42601
+SELECT unistr('\D800x');
+SELECT lpad('中',4,'xy') AS l, rpad('你好',1,'') AS r, split_part('aaa','aa',-1) AS f, translate('aba中','ba中','中b') AS t;
+SELECT to_bin(-1) AS bits, to_oct(-1::bigint) AS octal, to_hex(-1) AS hex;
+SELECT encode(decode('24h36h2l','base32hex'),'hex') AS decoded, encode(decode('YQ','base64url'),'base64') AS b64;
+--error 22023
+SELECT decode('YQ=A','base64url');
+SELECT crc32('123456789') AS crc, crc32c('123456789') AS castagnoli, octet_length(sha224('abc')) AS sha224, octet_length(sha384('abc')) AS sha384, octet_length(sha512('abc')) AS sha512;
+SELECT get_byte('\x01ff'::bytea,1) AS byte, get_bit('\x01ff'::bytea,0) AS bit, set_byte('\x00'::bytea,0,-1) AS changed, set_bit('\x00'::bytea,7,1) AS high;
+SELECT bit_count('\xff0a'::bytea) AS count, btrim('\x00010200'::bytea,'\x00'::bytea) AS trimmed, '\x61ff'::bytea LIKE 'a_'::bytea AS matches;
+SET bytea_output = 'escape';
+SELECT '\x00010a5cff'::bytea AS escaped, '\x00010a5cff'::bytea::text AS converted;
+SET bytea_output = 'hex';
+CREATE TABLE wide_text (id integer PRIMARY KEY, label char(4096), txt text, raw bytea);
+INSERT INTO wide_text VALUES (1,'PG',repeat('ab',50000),decode(repeat('ff',100000),'hex'));
+--kill
+--start
+SELECT length(label) AS len, octet_length(label) AS padded, length(txt) AS text_size, octet_length(raw) AS bytes, substr(txt,99997,4) AS tail, encode(substr(raw,99999),'hex') AS hex FROM wide_text;
+DROP TABLE wide_text;

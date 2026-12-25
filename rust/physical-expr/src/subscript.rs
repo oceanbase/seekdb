@@ -172,11 +172,7 @@ pub(super) fn read(
         let index = cells.next().ok_or(Error::InvalidProgram)?;
         return match array.elements.get(index).ok_or(Error::InvalidText)? {
             None => Ok(ScalarValue::NULL),
-            Some(item) => postgres::input(
-                item.clone(),
-                ty.array_element().ok_or(Error::InvalidProgram)?,
-                -1,
-            ),
+            Some(item) => postgres::array_element(item, ty.array_element().ok_or(Error::InvalidProgram)?),
         };
     }
     let elements = cells.map(|offset| array.elements[offset].clone()).collect();

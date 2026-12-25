@@ -658,19 +658,19 @@ fn searched_case_converts_only_the_selected_result() {
         },
     )
     .unwrap();
-    let constant = plan_postgres_select(b"SELECT CASE WHEN 1 = 0 THEN 7 ELSE 9223372036854775807 + 1 END", 0);
-    assert!(constant.is_err_and(|error| has_state(&error, sql_error::SqlState::NUMERIC_VALUE_OUT_OF_RANGE)));
-
-    let overflow = postgres_select(b"SELECT CASE WHEN 1 = 0 THEN 7 ELSE $1::bigint + 1 END", 1);
-    assert!(overflow
-        .execute_test(
-            &[ScalarValue::bigint(i64::MAX)],
+    for (sql, params) in [
+        ("SELECT CASE WHEN 1 = 0 THEN 7 ELSE 9223372036854775807 + 1 END", vec![]),
+        ("SELECT CASE WHEN 1 = 0 THEN 7 ELSE $1::bigint + 1 END", vec![ScalarValue::bigint(i64::MAX)]),
+    ] {
+        let overflow = postgres_select(sql.as_bytes(), params.len() as u16);
+        assert_eq!(overflow.execute_test(
+            &params,
             &PointReader::default(),
             ExecContext::default(),
             None,
-            |mut batches| { batches.next_batch(NonZeroUsize::MIN).map(|_| ()) }
-        )
-        .is_err());
+            |mut batches| batches.next_batch(NonZeroUsize::MIN).map(|_| ()),
+        ), Err(StorageError::Storage));
+    }
 }
 
 #[test]

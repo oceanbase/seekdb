@@ -12,11 +12,19 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+use sql_types::postgres::time::Abbreviation;
 use binding::{TemporalConversionError, TemporalConverter, TemporalKind, TemporalValue};
 
 pub(crate) use sql_types::postgres::DateOrder;
 
 struct LiteralConverter(DateOrder, bool);
+
+#[derive(Clone)]
+pub(crate) struct Input {
+    order: DateOrder,
+    clock: StatementClock,
+    transaction: i64,
+}
 
 pub(super) fn converter(order: DateOrder, history: bool) -> &'static dyn TemporalConverter {
     let variants = match order {
@@ -106,6 +114,14 @@ impl values::TimestampTimeZone for StatementClock {
         }
     }
 
+    fn abbreviation_offset_at_utc(&self, name: &str, at: i64) -> Option<Abbreviation> {
+        match &self.0 {
+            variables::TimeZone::Named { zone, .. } => zone.abbreviation_offset_at_utc(name, at),
+            _ if self.abbreviation_at_utc(at)?.eq_ignore_ascii_case(name) => self.offset_at_utc(at).ok().map(Abbreviation::Standard),
+            _ => None,
+        }
+    }
+
     fn offset_at_utc(&self, seconds: i64) -> Result<i32, values::Error> {
         match &self.0 {
             variables::TimeZone::Named { zone, .. } => zone.offset_at_utc(seconds),
@@ -119,5 +135,53 @@ impl values::TimestampTimeZone for StatementClock {
             variables::TimeZone::Named { zone, .. } => zone.offset_at_local(seconds),
             _ => self.offset_at_utc(seconds),
         }
+    }
+}
+
+impl Input {
+    pub(crate) fn new(settings: &variables::SessionSettings, transaction: i64) -> Self {
+        use variables::{Key, Value};
+        let Some(Value::TimeZone(zone)) = settings.get(Key::TimeZone) else { unreachable!() };
+        let Some(Value::Text(style)) = settings.get(Key::DateStyle) else { unreachable!() };
+        Self { order: DateOrder::from_style(style), clock: StatementClock(zone.clone()), transaction }
+    }
+
+    pub(crate) fn parse(&self, text: &str, target: &sql_types::SqlType)
+        -> Result<values::ScalarValue, sql_function::FunctionError>
+    {
+        sql_function::with_input_context(self.order, &self.clock, Some(self.transaction), |ctx|
+            sql_function::conversion::input_value(Some(&ctx), text.to_owned(), target))
+    }
+
+    pub(crate) fn binding<'a>(&'a self, settings: crate::CompileSettings, schema: &'a [u8]) -> binding::BindingContext<'a> {
+        let mut context = settings.binding(schema, false);
+        context.temporal_converter = Some(self);
+        context
+    }
+}
+
+impl TemporalConverter for Input {
+    fn has_zone_history(&self) -> bool { matches!(self.clock.0, variables::TimeZone::Named { .. }) }
+    fn date_order(&self) -> DateOrder { self.order }
+    fn convert(&self, kind: TemporalKind, text: &[u8]) -> Result<TemporalValue, TemporalConversionError> {
+        converter(self.order, self.has_zone_history()).convert(kind, text)
+    }
+
+    fn input(&self, text: &str, target: &sql_types::SqlType)
+        -> error::Result<Option<Box<[u8]>>>
+    {
+        use sql_types::Oid;
+        let oid = target.oid();
+        let element = oid.array_element().unwrap_or(oid);
+        if !matches!(element, Oid::DATE | Oid::TIMESTAMP | Oid::TIMESTAMPTZ | Oid::TIME | Oid::TIME_WITH_TIME_ZONE) {
+            return Ok(None);
+        }
+        let value = self.parse(text, target).map_err(physical_expr::Error::from)?;
+        let bytes = if oid.is_true_array() || matches!(oid, Oid::TIME | Oid::TIME_WITH_TIME_ZONE) {
+            value.as_bytes().map_err(physical_expr::Error::from)?.ok_or_else(sql_error::invalid_row)?.into()
+        } else {
+            value.as_i64().map_err(physical_expr::Error::from)?.ok_or_else(sql_error::invalid_row)?.to_le_bytes().into()
+        };
+        Ok(Some(bytes))
     }
 }

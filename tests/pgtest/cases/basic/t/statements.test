@@ -12,4 +12,5 @@ INSERT INTO sentences VALUES (2, 'it''s; ok'); -- ;
 SELECT id, "my_text" AS sentence
 FROM sentences ORDER BY id; SELECT 3 AS "n;x";
 
+SELECT "my_text" AS "pg;name" FROM sentences WHERE id=1;
 DROP TABLE sentences;

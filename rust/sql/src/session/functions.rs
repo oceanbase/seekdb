@@ -1544,8 +1544,9 @@ impl Calls<'_> {
                 for item in array.elements {
                     let value = match (element, item) {
                         (_, None) => ScalarValue::NULL,
-                        (Oid::BYTEA | Oid::UUID | Oid::FLOAT4 | Oid::FLOAT8 | Oid::BOOL | Oid::NUMERIC, Some(v)) =>
-                            physical_expr::postgres_input(v, element, -1)?,
+                        (Oid::BYTEA | Oid::UUID | Oid::FLOAT4 | Oid::FLOAT8 | Oid::BOOL | Oid::NUMERIC
+                            | Oid::DATE | Oid::TIME | Oid::TIMESTAMP | Oid::TIMESTAMPTZ, Some(v)) =>
+                            physical_expr::array_element(&v, element)?,
                         (Oid::INT2 | Oid::INT4 | Oid::INT8 | Oid::OID | Oid::REGTYPE | Oid::REGCLASS, Some(v)) =>
                             ScalarValue::bigint(v.parse().map_err(|_| physical_expr::Error::InvalidText)?),
                         (_, Some(v)) => system_view::text(v),
@@ -1700,14 +1701,6 @@ impl ExecutionServices for Calls<'_> {
 
     fn transaction_micros(&self) -> Option<i64> {
         Some(self.session.transaction_timestamp)
-    }
-
-    fn current_time_offset(&self) -> Result<i32, FunctionError> {
-        self.transaction_zone_offset(&self.clock)
-    }
-
-    fn transaction_zone_offset(&self, zone: &dyn values::TimestampTimeZone) -> Result<i32, FunctionError> {
-        Ok(zone.offset_at_utc(self.session.transaction_timestamp.div_euclid(1_000_000))?)
     }
 
     fn date_order(&self) -> sql_types::postgres::DateOrder {

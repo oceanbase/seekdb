@@ -30,7 +30,7 @@ impl Reader<'_> {
             self.verify_owner(&op)?;
             self.require::<Namespace>(op.oprnamespace)?;
             if op.oprcode == Oid::INVALID {
-                ensure(op.oprresult == Oid::INVALID && op.oprcom == Oid::INVALID && op.oprcanmerge == 0)?;
+                ensure(op.oprresult == Oid::INVALID && op.oprcom == Oid::INVALID && op.oprcanmerge == 0 && op.oprcanhash == 0)?;
             } else {
                 ensure(op.accepts(&self.require::<Proc>(op.oprcode)?))?;
             }

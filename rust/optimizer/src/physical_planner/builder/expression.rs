@@ -237,6 +237,16 @@ impl<'a> PhysicalExprBuilder<'a> {
     fn call(&mut self, function: Arc<FunctionInfo>, volatility: sql_types::postgres::routines::Volatility, arguments: Box<[Arc<PhysicalExpr>]>) -> PhysicalExprKind {
         let site = self.next_site;
         self.next_site += 1;
+        // Reduce immutable operands before constructing the enclosing operator.
+        // This also makes the same literal available to EXPLAIN and execution.
+        let mut arguments = arguments;
+        for arg in &mut arguments {
+            if matches!(arg.kind(), PhysicalExprKind::Call { .. }) {
+                if let Some(value) = arg.plan_literal() {
+                    *arg = PhysicalExpr::constant(value, arg.result_type().clone());
+                }
+            }
+        }
         PhysicalExprKind::Call { function, arguments, site, volatility }
     }
 
@@ -497,6 +507,12 @@ impl<'a> PhysicalExprBuilder<'a> {
             Expr::Literal(literal) if matches!(literal.form, LiteralForm::EnumMember(_)) => {
                 let LiteralForm::EnumMember(member) = literal.form else { unreachable!() };
                 PhysicalExprKind::Constant(ScalarValue::named_enum(&literal.return_type, member)
+                    .map_err(physical_expr::Error::from)?)
+            }
+            Expr::Literal(literal) if literal.form == LiteralForm::Temporal
+                && (literal.return_type.oid().is_true_array()
+                    || matches!(literal.return_type.oid(), Oid::TIME | Oid::TIME_WITH_TIME_ZONE)) => {
+                PhysicalExprKind::Constant(ScalarValue::from_bytes(&literal.return_type, &literal.bytes)
                     .map_err(physical_expr::Error::from)?)
             }
             Expr::Literal(literal) if literal.form == LiteralForm::Temporal => {
@@ -830,7 +846,7 @@ impl<'a> PhysicalExprBuilder<'a> {
                     let input = self.expression(subject)?;
                     let comparisons = arms.iter().zip(&case.comparisons)
                         .map(|((condition, _), &operator)| prepare_subject_comparison(
-                            operator, ComparisonType::Value, &input, condition,
+                            operator, ComparisonType::Value, input.result_type(), condition.result_type(),
                         )).collect::<Result<_, _>>()?;
                     Some(physical_expr::CaseSelector { input, comparisons })
                 } else {
@@ -919,8 +935,8 @@ impl<'a> PhysicalExprBuilder<'a> {
                 let upper = self.expression(upper)?;
                 PhysicalExprKind::Between {
                     operators: [
-                        prepare_subject_comparison(operators[0], comparison_types[0], &input, &lower)?,
-                        prepare_subject_comparison(operators[1], comparison_types[1], &input, &upper)?,
+                        prepare_subject_comparison(operators[0], comparison_types[0], input.result_type(), lower.result_type())?,
+                        prepare_subject_comparison(operators[1], comparison_types[1], input.result_type(), upper.result_type())?,
                     ],
                     input, lower, upper, negated: *negated,
                 }
@@ -984,12 +1000,13 @@ impl<'a> PhysicalExprBuilder<'a> {
                     return Ok(result);
                 }
             }
-            Predicate::Like { operands: [value, pattern, escape], insensitive } => PhysicalExprKind::Like {
+            Predicate::Like { operands: operands @ [value, pattern, escape], insensitive } => PhysicalExprKind::Like {
                 insensitive: *insensitive,
                 input: self.expression(value)?,
                 pattern: self.expression(pattern)?,
                 escape: self.expression(escape)?,
-                cache: Default::default(),
+                binary: value.try_return_type().is_some_and(|t| t.oid() == Oid::BYTEA),
+                collation: query::input_collation(&operands[..2]),
             },
             Predicate::Not(expression) => PhysicalExprKind::Not(self.expression(expression)?),
             Predicate::Truth(expression) => PhysicalExprKind::Truth(self.expression(expression)?),
@@ -1055,13 +1072,13 @@ fn prepare(
 fn prepare_subject_comparison(
     bound: query::SubjectComparison,
     comparison: ComparisonType,
-    left: &PhysicalExpr,
-    right: &PhysicalExpr,
+    left: &SqlType,
+    right: &SqlType,
 ) -> Result<physical_expr::PreparedSubjectComparison, PlanBuildError> {
     let Some(cast) = bound.cast else {
-        return prepare_comparison(bound.operator, comparison, left, right).map(Into::into);
+        return prepare_comparison_types(bound.operator, comparison, left, right).map(Into::into);
     };
-    let source = left.result_type();
+    let source = left;
     let mut target = cast.target.sql_type();
     let collation = source.collation_oid();
     if collation != Oid::INVALID && target.collation_oid() != Oid::INVALID {
@@ -1076,7 +1093,7 @@ fn prepare_subject_comparison(
             (collation != Oid::INVALID).then_some(collation),
         )?)
     };
-    let comparison = prepare_comparison_types(bound.operator, comparison, &target, right.result_type())?;
+    let comparison = prepare_comparison_types(bound.operator, comparison, &target, right)?;
     Ok(physical_expr::PreparedSubjectComparison {
         comparison,
         cast: Some(Arc::new(physical_expr::SubjectCast { target, function })),
@@ -1111,6 +1128,7 @@ fn prepare_comparison_types(
             };
             Ok(PreparedComparison::Catalog(prepare(procedure, Box::new(types), Oid::BOOL.sql_type(), collation)?))
         }
+        query::ComparisonOperator::BooleanTest => Ok(PreparedComparison::Native(query::Comparison::NullSafeEq, None)),
         query::ComparisonOperator::Native(operation) => Ok(PreparedComparison::Native(operation, comparison.collation())),
     }
 }

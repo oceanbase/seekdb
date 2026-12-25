@@ -192,7 +192,7 @@ fn compare(call: &FunctionCall<'_>, operation: Comparison) -> Result<ScalarValue
     }
     let order = match call.input_collation() {
         None => left.compare(right)?,
-        Some(Oid::C_COLLATION | Oid::POSIX_COLLATION | Oid::DEFAULT_COLLATION) => {
+        Some(Oid::C_COLLATION | Oid::POSIX_COLLATION | Oid::DEFAULT_COLLATION | Oid::UNICODE_FAST_COLLATION) => {
             left.compare_text(right, TextCollation::C)?
         }
         Some(_) => return Err(FunctionError::TypeMismatch),

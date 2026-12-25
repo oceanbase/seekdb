@@ -432,7 +432,7 @@ pub fn resolve_named_type(
         }
         let (kind, width) = ColumnKind::catalog_scalar(ty).ok_or_else(sql_error::unsupported)?;
         let mut resolved = DeclaredType::new(kind, width);
-        if matches!(
+        if ty.accepts_time_precision() || matches!(
             ty,
             Oid::VARCHAR_ARRAY | Oid::BPCHAR_ARRAY | Oid::NUMERIC_ARRAY
         ) {
@@ -467,6 +467,12 @@ fn array_modifier(ty: Oid, target: &Node) -> error::Result<Option<SqlType>> {
         element = child;
     }
     let syntax = parser::expression::type_syntax(element);
+    if ty.accepts_time_precision() {
+        return syntax.has_scale.then(|| {
+            let precision = u32::try_from(syntax.scale).map_err(|_| sql_error::unsupported())?;
+            ty.declared(precision).ok_or_else(sql_error::unsupported)
+        }).transpose();
+    }
     if ty == Oid::NUMERIC_ARRAY {
         if syntax.has_precision {
             let precision =

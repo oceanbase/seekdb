@@ -51,6 +51,7 @@ impl Session {
             prepared: Some(&self.statements),
             cursors: Some(crate::session::cursor::View { sql: &self.activity.cursors, procedural: &self.portals }),
             settings: Some((self.config.as_ref(), self.execution_settings())),
+            transaction_micros: Some(self.transaction_timestamp),
             statement_settings: None,
             bindings: Default::default(),
             common: &[],

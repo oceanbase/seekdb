@@ -172,6 +172,7 @@ pub(crate) struct Access<'a> {
     /// One pending settings image for the whole write attempt, including
     /// the statements executed to materialize WITH definitions.
     pub statement_settings: Option<&'a RefCell<Option<Box<variables::SessionSettings>>>>,
+    pub transaction_micros: Option<i64>,
     pub prepared: Option<&'a crate::session::prepared::Statements>,
     pub cursors: Option<crate::session::cursor::View<'a>>,
     pub common: &'a [CommonRows],
@@ -192,6 +193,11 @@ pub(crate) struct Access<'a> {
 pub(crate) use binding::declaration::table_name;
 
 impl catalog::ILiteralOutput for Access<'_> {
+    fn zone_at(&self, unix_seconds: i64) -> Option<(i32, String)> {
+        let variables::Value::TimeZone(zone) = self.settings?.1.get(variables::Key::TimeZone)? else { return None };
+        zone.wall_clock_zone(unix_seconds)
+    }
+
     fn interval_style(&self) -> &str {
         match self.settings.and_then(|(_, s)| s.get(variables::Key::IntervalStyle)) {
             Some(variables::Value::Text(style)) => style,
@@ -329,6 +335,7 @@ impl Access<'_> {
         Access {
             memory: self.memory,
             prepared: self.prepared, cursors: self.cursors,
+            transaction_micros: self.transaction_micros,
             statement_settings: self.statement_settings,
             statement: self.statement,
             common, transition_tables: self.transition_tables, bindings: Default::default(), settings: self.settings,
@@ -748,6 +755,12 @@ pub(crate) enum Source {
 }
 
 impl ReadCatalog for &Access<'_> {
+    fn transaction_micros(&self) -> Option<i64> { self.transaction_micros }
+
+    fn input_settings(&self) -> Option<&variables::SessionSettings> {
+        self.settings.map(|(_, settings)| settings)
+    }
+
     fn languages(&self) -> crate::LanguageRegistry { self.instance.languages }
 
     type Metadata = Source;

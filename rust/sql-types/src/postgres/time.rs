@@ -25,6 +25,8 @@ pub struct Time {
 pub enum TimeError {
     Syntax,
     Range,
+    Displacement,
+    UnknownZone(String),
 }
 
 fn number(field: &str) -> Result<i64, TimeError> {
@@ -38,18 +40,50 @@ pub fn fixed_offset(zone: &str) -> Result<i32, TimeError> {
     offset(zone, false)
 }
 
+/// PostgreSQL distinguishes fixed standard time, fixed daylight time,
+/// and abbreviations whose meaning must be resolved at a date.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Abbreviation {
+    Standard(i32),
+    Daylight(i32),
+    Dynamic(i32),
+}
+
+impl Abbreviation {
+    pub fn seconds(self) -> i32 {
+        match self {
+            Self::Standard(east) | Self::Daylight(east) | Self::Dynamic(east) => east,
+        }
+    }
+
+    pub fn fixed(name: &str) -> Option<Self> {
+        use Abbreviation::{Daylight, Standard};
+        const HOUR: i32 = 3600;
+        Some(match name.to_ascii_uppercase().as_str() {
+            "UTC" | "GMT" | "Z" | "WET" => Standard(0),
+            "MET" | "CET" | "WAT" => Standard(HOUR),
+            "BST" => Daylight(HOUR),
+            "IST" | "EET" => Standard(2 * HOUR),
+            "CEST" => Daylight(2 * HOUR),
+            "EEST" => Daylight(3 * HOUR),
+            "MSD" => Daylight(4 * HOUR),
+            "MMT" => Standard(6 * HOUR + 30 * 60),
+            "AMT" => Standard(-4 * HOUR),
+            "EDT" => Daylight(-4 * HOUR),
+            "EST" => Standard(-5 * HOUR),
+            "CDT" => Daylight(-5 * HOUR),
+            "CST" => Standard(-6 * HOUR),
+            "MDT" => Daylight(-6 * HOUR),
+            "MST" => Standard(-7 * HOUR),
+            "PDT" => Daylight(-7 * HOUR),
+            "PST" => Standard(-8 * HOUR),
+            _ => return None,
+        })
+    }
+}
+
 fn offset(zone: &str, stored: bool) -> Result<i32, TimeError> {
-    let hours = match zone.to_ascii_uppercase().as_str() {
-        "UTC" | "GMT" | "Z" | "WET" => 0,
-        "MET" | "CET" | "BST" | "WAT" => 1,
-        "IST" | "CEST" | "EET" => 2,
-        "EEST" => 3,
-        "MSD" => 4,
-        "EDT" => -4,
-        "EST" | "CDT" => -5,
-        "CST" | "MDT" => -6,
-        "MST" | "PDT" => -7,
-        "PST" => -8,
+    match zone {
         _ if zone.starts_with(['+', '-']) => {
             let sign = if zone.starts_with('-') { -1 } else { 1 };
             let parts = &zone[1..];
@@ -63,19 +97,15 @@ fn offset(zone: &str, stored: bool) -> Result<i32, TimeError> {
                 }
                 None => (number(parts)?, 0, 0),
             };
-            if seconds > 59 {
-                return Err(TimeError::Range);
-            }
-            if (!stored && hours > 15) || hours > i64::from(i32::MAX) / 3600 || minutes > 59 {
-                return Err(TimeError::Range);
+            if (!stored && hours > 15) || hours > i64::from(i32::MAX) / 3600 || minutes > 59 || seconds > 59 {
+                return Err(TimeError::Displacement);
             }
             let magnitude = i32::try_from(hours * 3600 + minutes * 60 + seconds)
-                .map_err(|_| TimeError::Range)?;
-            return Ok(sign * magnitude);
+                .map_err(|_| TimeError::Displacement)?;
+            Ok(sign * magnitude)
         }
-        _ => return Err(TimeError::Syntax),
-    };
-    Ok(hours * 3600)
+        _ => Abbreviation::fixed(zone).map(Abbreviation::seconds).ok_or(TimeError::Syntax),
+    }
 }
 
 impl Time {
@@ -96,23 +126,37 @@ impl Time {
     }
 
     pub fn parse(input: &str, default_east: Option<i32>) -> Result<Self, TimeError> {
+        let mut time = Self::parse_fields(input)?;
+        time.east = default_east.map(|offset| time.east.unwrap_or(offset));
+        Ok(time)
+    }
+
+    pub fn parse_wall(input: &str) -> Result<Self, TimeError> {
+        let time = Self::parse_fields(input)?;
+        if time.east.is_some() { return Err(TimeError::Syntax); }
+        Ok(time)
+    }
+
+    fn parse_fields(input: &str) -> Result<Self, TimeError> {
         let input = input.trim();
         let input = input.strip_prefix(['T', 't']).unwrap_or(input);
         let digits = input.bytes().take_while(u8::is_ascii_digit).count();
         if matches!(digits, 4 | 6) && !input[digits..].starts_with(':') {
             let seconds = if digits == 4 { "00" } else { &input[4..6] };
             let expanded = format!("{}:{}:{seconds}{}", &input[..2], &input[2..4], &input[digits..]);
-            return Self::decode(&expanded, default_east, false);
+            return Self::decode(&expanded, false);
         }
-        Self::decode(input, default_east, false)
+        Self::decode(input, false)
     }
 
     // AT TIME ZONE accepts interval offsets outside the text input range.
     pub fn from_storage(input: &str, with_zone: bool) -> Result<Self, TimeError> {
-        Self::decode(input, with_zone.then_some(0), true)
+        let mut time = Self::decode(input, true)?;
+        time.east = with_zone.then(|| time.east.unwrap_or(0));
+        Ok(time)
     }
 
-    fn decode(input: &str, default_east: Option<i32>, stored: bool) -> Result<Self, TimeError> {
+    fn decode(input: &str, stored: bool) -> Result<Self, TimeError> {
         let input = input.trim();
         let end = input
             .find(|c: char| !c.is_ascii_digit() && c != ':' && c != '.')
@@ -152,7 +196,7 @@ impl Time {
                 };
             zone = zone[2..].trim();
         }
-        if hour > 24 || minute > 59 || second > 60 || (second == 60 && micros > 0) {
+        if hour > 24 || minute > 59 || second > 60 {
             return Err(TimeError::Range);
         }
         let micros = ((hour * 60 + minute) * 60 + second) * 1_000_000 + micros;
@@ -162,10 +206,7 @@ impl Time {
         let explicit = (!zone.is_empty())
             .then(|| offset(zone, stored))
             .transpose()?;
-        Ok(Self {
-            micros,
-            east: default_east.map(|east| explicit.unwrap_or(east)),
-        })
+        Ok(Self { micros, east: explicit })
     }
 }
 

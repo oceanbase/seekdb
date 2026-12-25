@@ -99,7 +99,7 @@ pub(crate) fn binary_operator(
             .ok_or_else(|| catalog::Error::MissingMember("operator", name.table.into()).into())
     };
     match syntax.action {
-        OperatorAction::Create { function, commutes, merges, negator, restrict } => {
+        OperatorAction::Create { function, commutes, merges, hashes, negator, restrict } => {
             let f = object_name(&function)?;
             let args = left.into_iter().chain([right.clone()]).collect::<Vec<_>>();
             for ty in &args {
@@ -152,7 +152,7 @@ pub(crate) fn binary_operator(
                 }
                 Some((peer.table, existing))
             } else { None };
-            let options = catalog::OperatorOptions { commutes, merges, negator, restrict };
+            let options = catalog::OperatorOptions { commutes, merges, hashes, negator, restrict };
             ddl.create_operator(target, lhs, right.oid(), proc, options)?;
             Ok("CREATE OPERATOR")
         }

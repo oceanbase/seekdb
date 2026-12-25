@@ -104,6 +104,8 @@ pub(crate) enum ScanParameters<'a> {
 
 /// Schema lookup and explicit authorization against one statement catalog.
 pub(crate) trait ReadCatalog {
+    fn transaction_micros(&self) -> Option<i64> { None }
+    fn input_settings(&self) -> Option<&variables::SessionSettings> { None }
     fn languages(&self) -> crate::LanguageRegistry { Default::default() }
     type Metadata;
     type Table;
@@ -858,14 +860,21 @@ pub(crate) fn analyze_select<'sql, C: ReadCatalog>(
         }
     };
     let catalog = catalog()?;
+    let input = match parameters {
+        binding::state::Parameters::Bound(_, _) => None,
+        _ => catalog.input_settings().zip(catalog.transaction_micros())
+            .map(|(settings, transaction)| crate::temporal::Input::new(settings, transaction)),
+    };
     let languages = catalog.languages();
     let statement = SelectCatalog {
-        binder: Binder::new(resolver, parameters).with_language_errors(move |call, name, ty| {
-            match languages.handler(call.language) {
-                Ok(handler) => handler.unresolved_argument(name, ty),
-                Err(error) => error,
-            }
-        }),
+        binder: Binder::new(resolver, parameters)
+            .with_temporal_input(input.as_ref().map(|i| i as &dyn binding::TemporalConverter))
+            .with_language_errors(move |call, name, ty| {
+                match languages.handler(call.language) {
+                    Ok(handler) => handler.unresolved_argument(name, ty),
+                    Err(error) => error,
+                }
+            }),
         returning: matches!(purpose, SelectPurpose::Returning { .. }),
         sources: RefCell::new(ReadSources {
             catalog,
@@ -1178,7 +1187,7 @@ pub(crate) fn optimize_with_origins<'sql, C: ReadCatalog>(
     )?;
     observe(&bound)?;
     presence::guard(&mut bound, &tables);
-    let reject = query_optimizer::constant_gate(&bound, matches!(scans, ScanParameters::Execute(_)))?;
+    let reject = query_optimizer::constant_gate(&bound);
     if let Some(gate) = reject.as_ref().and_then(|predicates| predicates.first()) {
         if let Some(observer) = &mut origins_observer {
             observer.rejected(gate, &bound, resolver);

@@ -1,0 +1,161 @@
+case
+0
+0
+case
+0
+0
+coalesce
+1
+2
+conjunction
+f
+f
+membership
+t
+t
+known	per_row	first_value
+1	1	1
+2	2	1
+i
+unreachable
+folded_false
+abs
+1
+2
+i
+1
+2
+count
+1
+1
+count
+2
+ordered
+1
+2
+chosen	erased	member
+2	NULL	t
+array
+{green,red}
+reversed
+{}
+searched	simple
+1	1
+skipped
+2
+first_nonnull
+1
+excluded
+known_input
+1
+i
+first_text	first_date
+ok	2020-01-01
+case
+empty_time
+grouped
+t
+exists
+f
+exists
+t
+forwarded
+1
+coalesce
+1
+aggregated	absent
+t	f
+typed	unbounded
+f	f
+grouped
+t
+calculated	nested
+2	1
+2	3
+bool_test	simplified	null_rhs
+t	1	1
+f	2	2
+coalesce
+f
+t
+left_value
+2
+3
+right_value
+2
+3
+known_bool	known_int
+f	2
+t	3
+impossible
+0
+has_row
+t
+found
+f
+found
+f
+found
+f
+ok
+1
+ok
+3
+distinct_row	null_fields
+t	t
+v
+1
+v
+2
+3
+v
+1
+v
+v
+7
+coalesce
+k
+1
+2
+k
+f
+f
+v
+f
+v
+f
+v
+t
+v
+f
+e
+t
+e
+f
+e
+t
+e
+t
+e
+t
+e
+t
+skipped
+f
+v
+1
+v
+1
+v
+1
+v
+1
+v
+1
+v
+1
+v
+2
+v
+v
+1

@@ -12,6 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+use sql_types::postgres::time::Abbreviation;
 use super::Error;
 use sql_types::postgres::timestamp;
 use values::{ScalarValue, TimestampTimeZone};
@@ -47,12 +48,48 @@ pub(crate) fn abbreviation_region(name: &str) -> Option<&'static str> {
     }
 }
 
-// Resolve a dynamic abbreviation at the instant implied by local time.
-// During a spring gap the region first selects the pre-transition offset,
-// but the abbreviation can already refer to the post-transition offset.
-pub(crate) fn abbreviation_offset(zone: &jiff::tz::TimeZone, seconds: i64) -> Result<i32, Error> {
-    let local = zone.offset_at_local(seconds)?;
-    Ok(zone.offset_at_utc(seconds - i64::from(local))?)
+/// A local clock reading needs the zone's gap/fold policy. A timestamp
+/// already in UTC must be looked up directly, without a second conversion.
+#[derive(Clone, Copy)]
+pub(crate) enum ZoneTime {
+    Local(i64),
+    Instant(i64),
+}
+
+impl ZoneTime {
+    pub(crate) fn abbreviation(self, name: &str, session: &dyn TimestampTimeZone) -> Option<Abbreviation> {
+        if !name.bytes().all(|c| c.is_ascii_alphabetic()) { return None; }
+        let lookup = |zone: &dyn TimestampTimeZone| match self {
+            Self::Local(wall) => zone.abbreviation_offset(name, wall),
+            Self::Instant(at) => zone.abbreviation_offset_at_utc(name, at),
+        };
+        // DecodeTimezoneAbbrev checks the session before the default table.
+        if let Some(east) = lookup(session) { return Some(east); }
+        if let Some(region) = abbreviation_region(name) {
+            let zone = jiff::tz::TimeZone::get(region).ok()?;
+            // A dynamic abbreviation selects its own historical offset even
+            // when the region observes a different designation at this time.
+            let east = lookup(&zone).map(|abbr| abbr.seconds()).or_else(|| self.offset(&zone).ok())?;
+            return Some(Abbreviation::Dynamic(east));
+        }
+        Abbreviation::fixed(name)
+    }
+
+    fn offset(self, zone: &dyn TimestampTimeZone) -> Result<i32, Error> {
+        Ok(match self {
+            Self::Local(wall) => zone.offset_at_local(wall)?,
+            Self::Instant(at) => zone.offset_at_utc(at)?,
+        })
+    }
+
+    fn resolve(self, name: &str, session: Option<&dyn TimestampTimeZone>) -> Result<i32, Error> {
+        if name.bytes().all(|c| c.is_ascii_alphabetic()) {
+            if let Some(east) = self.abbreviation(name, session.ok_or(Error::MissingInput)?) {
+                return Ok(east.seconds());
+            }
+        }
+        self.offset(&named_zone(name)?)
+    }
 }
 
 pub fn named_zone(name: &str) -> Result<jiff::tz::TimeZone, Error> {
@@ -83,7 +120,7 @@ pub fn named_zone(name: &str) -> Result<jiff::tz::TimeZone, Error> {
     Err(invalid())
 }
 
-pub(crate) fn constructor_offset(name: &str, seconds: i64) -> Result<i32, Error> {
+pub(crate) fn constructor_offset(name: &str, seconds: i64, session: Option<&dyn TimestampTimeZone>) -> Result<i32, Error> {
     if name.starts_with(['+', '-']) {
         let mut input = name.strip_suffix(':').unwrap_or(name).to_owned();
         if input.len() == 4 && input[1..].bytes().all(|b| b.is_ascii_digit()) {
@@ -100,29 +137,22 @@ pub(crate) fn constructor_offset(name: &str, seconds: i64) -> Result<i32, Error>
         d.hint = Some(r#"Numeric time zones must have "-" or "+" as first character."#.into());
         return Err(Error::Function(Box::new(d)));
     }
-    Ok(named_zone(name)?.offset_at_local(seconds)?)
+    ZoneTime::Local(seconds).resolve(name, session)
 }
 
 pub(super) fn convert(
     name: &str,
     time: &ScalarValue,
     to_local: bool,
+    session: Option<&dyn TimestampTimeZone>,
 ) -> Result<ScalarValue, Error> {
-    use values::TimestampTimeZone;
-
-    let zone = named_zone(name)?;
     let micros = time.as_i64()?.ok_or(Error::TypeMismatch)?;
     if values::Temporal::timestamp_infinity(micros).is_some() {
         return Ok(ScalarValue::bigint(micros));
     }
     let seconds = timestamp::unix_seconds(micros);
-    let offset = if to_local {
-        zone.offset_at_utc(seconds)?
-    } else if abbreviation_region(name).is_some() {
-        abbreviation_offset(&zone, seconds)?
-    } else {
-        zone.offset_at_local(seconds)?
-    };
+    let point = if to_local { ZoneTime::Instant(seconds) } else { ZoneTime::Local(seconds) };
+    let offset = point.resolve(name, session)?;
     let delta = i64::from(offset) * 1_000_000;
     let shifted = if to_local {
         micros.checked_add(delta)

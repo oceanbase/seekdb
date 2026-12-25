@@ -1,0 +1,52 @@
+folded	ascii	expanded
+t	f	f
+title	greek
+Élève	Ος
+QUERY PLAN
+Result
+  Output: (random() IN ('1'::double precision, '4'::double precision, float8('8.0'::numeric)))
+QUERY PLAN
+Result
+  Output: ((int4(random()))::numeric IN ('1'::numeric, '4'::numeric, '8.0'::numeric))
+suffix	contains
+f	f
+op	keyword
+f	f
+v
+title	contextual
+ǲabc ǅabc Ssa	Aσ̈Ο
+matched	short	mixed
+t	f	f
+op	keyword
+42	42
+id
+1
+2
+id
+1
+2
+anchored	overlap	escaped	absent
+t	t	t	f
+QUERY PLAN
+Bitmap Heap Scan on unicode_names
+  Recheck Cond: (v ~~* '%rare%'::text)
+  ->  Bitmap Index Scan on unicode_idx
+        Index Cond: (v ~~* '%rare%'::text)
+id
+1
+2
+id
+2
+4
+after_run	escaped_run	overlap	end_match	too_short
+f	f	t	t	f
+wider_retry	narrower_retry	binary_width
+t	t	t
+late_literal	ascii_text	absent_literal	wide_match	two_chars
+f	f	f	t	t
+four	combining	expanded
+t	t	f
+escaped	exact_width
+t	t
+late_miss	late_hit
+f	t

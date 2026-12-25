@@ -397,6 +397,13 @@ impl Sampling {
 }
 
 impl Query<'_> {
+    /// ORDER BY expressions can be the only aggregate targets of a query.
+    /// They still produce a group on empty input without GROUP BY.
+    pub fn has_aggregates(&self) -> bool {
+        self.projection.iter().any(|item| item.expression.contains_aggregate())
+            || self.order.iter().any(|key| key.expression.contains_aggregate())
+    }
+
     fn singleton_source(&self) -> bool {
         match self.relations.as_slice() {
             [] => true,

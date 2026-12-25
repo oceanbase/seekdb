@@ -660,9 +660,9 @@ impl PhysicalExpr {
                 };
                 Err(Error::Function(Box::new(diagnostic)))
             }
-            PhysicalExprKind::Like { input, pattern, escape, cache, insensitive } => {
+            PhysicalExprKind::Like { input, pattern, escape, binary, collation, insensitive } => {
                 let (input, pattern, escape) = (child(input)?, child(pattern)?, child(escape)?);
-                cache.evaluate(&input, &pattern, &escape, *insensitive).map_err(Error::from)
+                Ok(sql_function::match_like(&input, &pattern, &escape, *binary, *insensitive, *collation)?)
             }
             PhysicalExprKind::ArrayComparison { input, array, function, all } => {
                 let mut arguments = [child(input)?, ScalarValue::NULL];

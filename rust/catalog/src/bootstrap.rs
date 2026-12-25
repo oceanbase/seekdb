@@ -32,7 +32,7 @@ pub(crate) mod aggregate;
 mod cardinal;
 mod index;
 
-const FORMAT: &[u8] = b"pg-catalog-v32";
+const FORMAT: &[u8] = b"pg-catalog-v34";
 const MARKER: &[u8] = &[0];
 const TEST_DB: DatabaseId = DatabaseId(5);
 const MAINTENANCE_DB: DatabaseId = DatabaseId(6);
@@ -504,8 +504,8 @@ trait Seed: Copy {
                 oid, collname: name.into(), collnamespace: PG_CATALOG, collowner: Oid(10),
                 collcollate: (provider == "c").then(|| name.into()),
                 collctype: (provider == "c").then(|| name.into()),
-                colllocale: None, collicurules: None,
-                collprovider: provider.into(), collencoding: -1, collisdeterministic: 1,
+                colllocale: (provider == "b").then(|| "PG_UNICODE_FAST".into()), collicurules: None,
+                collprovider: provider.into(), collencoding: if provider == "b" { 6 } else { -1 }, collisdeterministic: 1,
             })?;
         }
         for (rngtypid, rngsubtype, rngmultitypid, rngsubopc) in [
@@ -582,6 +582,7 @@ trait Seed: Copy {
                     _ => Oid::INVALID,
                 },
                 oprcom, oprnegate, oprcanmerge,
+                oprcanhash: i64::from(index::hash_joinable(operator.oid)),
             })?;
         }
         for aggregate in aggregate::entries() {

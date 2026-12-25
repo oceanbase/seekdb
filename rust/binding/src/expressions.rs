@@ -342,7 +342,7 @@ pub fn bind_column_default(
     // A typed NULL suppresses an inherited default. DROP DEFAULT has no node.
     if let Some(node) = node.filter(|n| n.kind() != parser::NodeKind::Null
         || target.is_some_and(|ty| ty.is_domain())) {
-        let lookup = crate::state::Binder::simple(resolver);
+        let lookup = crate::state::Binder::simple(resolver).with_temporal_input(context.temporal_converter);
         let ty = target.cloned().ok_or_else(sql_error::unsupported)?;
         let input = bind_scalar_expression(node, context, &lookup, ScalarUse::Default)?;
         reject_shared_constants(&input)?;

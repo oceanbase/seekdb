@@ -1,0 +1,18 @@
+nibble	literal	padded	widened	ordered
+0001	01	0001	4095	t
+Warnings:
+NOTICE	42809	return type rawword is only a shell
+Warnings:
+NOTICE	42809	argument type rawword is only a shell
+value	ieee_one
+42	1065353216
+value	original
+-0	-2147483648
+1e-45	1
+NaN	2143289361
+Warnings:
+NOTICE	00000	drop cascades to 6 other objects
+after_rollback
+1065353216
+Warnings:
+NOTICE	00000	drop cascades to 6 other objects

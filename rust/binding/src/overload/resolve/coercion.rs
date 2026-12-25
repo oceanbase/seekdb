@@ -52,11 +52,12 @@ pub(in crate::overload) fn conversion_path<C: FunctionCatalog + ?Sized>(
     }
     // The array kernel accepts canonical element text for these destinations.
     // Vector types have a distinct external representation.
-    let array = (to == Oid::REGTYPE_ARRAY && matches!(from, Oid::OID_VECTOR | Oid::OID_ARRAY | Oid::INT4_ARRAY | Oid::TEXT_ARRAY))
+    let array = (from.is_calendar_array() && (to.is_calendar_array() || to == Oid::TIME_ARRAY))
+        || (to == Oid::REGTYPE_ARRAY && matches!(from, Oid::OID_VECTOR | Oid::OID_ARRAY | Oid::INT4_ARRAY | Oid::TEXT_ARRAY))
         || (from == Oid::REGTYPE_ARRAY && to == Oid::OID_ARRAY)
         || (matches!(to, Oid::FLOAT4_ARRAY | Oid::FLOAT8_ARRAY | Oid::NUMERIC_ARRAY)
             && matches!(from, Oid::INT2_ARRAY | Oid::INT4_ARRAY | Oid::INT8_ARRAY | Oid::NUMERIC_ARRAY | Oid::FLOAT4_ARRAY | Oid::FLOAT8_ARRAY))
-        || (from == Oid::TEXT_ARRAY && matches!(to, Oid::INTERVAL_ARRAY | Oid::TIMESTAMPTZ_ARRAY | Oid::TIMESTAMP_ARRAY | Oid::XID_ARRAY | Oid::INT2_VECTOR_ARRAY | Oid::OID_VECTOR_ARRAY))
+        || (from == Oid::TEXT_ARRAY && matches!(to, Oid::INTERVAL_ARRAY | Oid::TIMESTAMPTZ_ARRAY | Oid::TIMESTAMP_ARRAY | Oid::DATE_ARRAY | Oid::TIME_ARRAY | Oid::XID_ARRAY | Oid::INT2_VECTOR_ARRAY | Oid::OID_VECTOR_ARRAY))
         || (matches!(to, Oid::TEXT_ARRAY | Oid::NAME_ARRAY | Oid::BPCHAR_ARRAY | Oid::VARCHAR_ARRAY) && !matches!(from, Oid::INT2_VECTOR | Oid::OID_VECTOR))
         || (matches!(to, Oid::INT2_ARRAY | Oid::INT4_ARRAY | Oid::INT8_ARRAY)
             && matches!(

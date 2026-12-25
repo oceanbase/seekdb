@@ -2024,7 +2024,7 @@ pub struct OperatorSyntax<'a> {
 }
 
 pub enum OperatorAction<'a> {
-    Create { function: TableNameSyntax<'a>, commutes: bool, merges: bool, restrict: Option<TableNameSyntax<'a>>, negator: Option<TableNameSyntax<'a>> },
+    Create { function: TableNameSyntax<'a>, commutes: bool, merges: bool, hashes: bool, restrict: Option<TableNameSyntax<'a>>, negator: Option<TableNameSyntax<'a>> },
     Transfer(&'a [u8]),
     Drop { if_exists: bool },
 }
@@ -2371,6 +2371,7 @@ impl Node {
                 function: TableNameSyntax::from_relation(&self.children[3]),
                 commutes: self.value & 1 != 0,
                 merges: self.value & 2 != 0,
+                hashes: self.value & 4 != 0,
                 restrict: self.children.get(5).filter(|n| n.kind != Kind::Missing).map(TableNameSyntax::from_relation),
                 negator: self.children.get(4).filter(|n| n.kind != Kind::Missing).map(TableNameSyntax::from_relation),
             },

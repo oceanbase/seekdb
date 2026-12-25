@@ -621,6 +621,16 @@ impl Node {
         Some(Update { syntax: self })
     }
 
+    /// The direct DML target, independent of source, conflict and RETURNING clauses.
+    pub fn modification_target(&self) -> Option<NamedTable<'_>> {
+        let source = match self.kind {
+            Kind::Insert => child(self, Kind::InsertTarget)?.children.first()?,
+            Kind::Update | Kind::Delete => query_sources(self).first()?,
+            _ => return None,
+        };
+        source.as_named_query_table()
+    }
+
     pub fn simple_insert_target(&self) -> Option<(NamedTable<'_>, &[Node])> {
         if self.kind != Kind::Insert
             || !self.children.iter().all(|child| {
@@ -636,7 +646,7 @@ impl Node {
         {
             return None;
         }
-        let table = insert_target(self).as_named_query_table()?;
+        let table = self.modification_target()?;
         if !table.index_hints.is_empty() || table.sampling.is_some() || table.snapshot.is_some() {
             return None;
         }
@@ -651,7 +661,7 @@ impl Node {
         }
         let mut rows = self.insert_value_rows()?;
         if rows.len() != 1 || !rows.next()?.is_empty() { return None; }
-        let table = insert_target(self).as_named_query_table()?;
+        let table = self.modification_target()?;
         let output = match child(self, Kind::Returning) {
             None => None,
             Some(items) => {
@@ -1318,9 +1328,6 @@ pub fn assignment_value(assignment: &Node) -> &Node {
 
 fn assignment_pair(assignment: &Node) -> (&Node, &Node) {
     (assignment_target(assignment), assignment_value(assignment))
-}
-pub(crate) fn insert_target(insert: &Node) -> &Node {
-    &required(insert, Kind::InsertTarget).children[0]
 }
 pub(crate) fn insert_columns(insert: &Node) -> &[Node] {
     list(insert, Kind::InsertColumns)

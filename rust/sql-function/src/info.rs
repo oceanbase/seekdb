@@ -34,14 +34,6 @@ pub struct CallDescription {
 pub(crate) type ScalarFunction =
     for<'call> fn(&FunctionCall<'call>) -> Result<ScalarValue, FunctionError>;
 
-// A call site has one fixed implementation, so LIKE and regular expressions
-// can use the same single-entry cache without embedding either engine in every call.
-#[derive(Clone)]
-pub(crate) enum CachedPattern {
-    Regex(Arc<crate::builtins::regexp::Pattern>),
-    Like(Arc<crate::builtins::like::LikePattern>),
-}
-
 /// The implementation address is process-local and has no SQL identity.
 /// Only the catalog-derived description participates in equality and hashing.
 #[derive(Clone)]
@@ -50,7 +42,7 @@ pub struct FunctionInfo {
     pub(crate) entry: ScalarFunction,
     pub(crate) implementation: sql_types::postgres::routines::Implementation,
     pub(crate) stored_input: bool,
-    pub(crate) pattern: OnceLock<CachedPattern>,
+    pub(crate) pattern: OnceLock<Arc<crate::builtins::regexp::Pattern>>,
 }
 
 #[cfg(any(test, feature = "test-support"))]

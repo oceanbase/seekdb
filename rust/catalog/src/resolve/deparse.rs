@@ -1413,6 +1413,7 @@ impl<'a, 's, 'p> Definition<'a, 's, 'p> {
             query::ComparisonOperator::UserComparison(_) | query::ComparisonOperator::HashedMembership { .. } => Ok("=".into()),
             query::ComparisonOperator::NamedComparison { operator, .. } => self.resolver.operator_symbol(operator),
             query::ComparisonOperator::Native(operation) => Ok(operation.symbol().into()),
+            query::ComparisonOperator::BooleanTest => Ok("IS".into()),
             query::ComparisonOperator::Catalog(procedure) => {
                 let oid = procedure.operator.ok_or(Error::InvalidCatalog)?;
                 Ok(self.resolver.reader.require::<Operator>(oid)?.oprname)
@@ -1429,12 +1430,12 @@ impl<'a, 's, 'p> Definition<'a, 's, 'p> {
             Not(Expr::Predicate(inner)) => (&**inner, true),
             _ => (p, false),
         };
+        if let Compare { left, right: Expr::Boolean(expected), operator: query::ComparisonOperator::BooleanTest, .. } = comparison {
+            let value = if *expected { "TRUE" } else { "FALSE" };
+            return Ok(format!("({} IS {}{value})", self.expr(left)?, not(distinct)));
+        }
         if let Compare { left, right, operator: query::ComparisonOperator::Native(
             sql_types::postgres::Comparison::NullSafeEq), .. } = comparison {
-            if let Expr::Boolean(expected) = right {
-                let value = if *expected { "TRUE" } else { "FALSE" };
-                return Ok(format!("({} IS {}{value})", self.expr(left)?, not(distinct)));
-            }
             let lhs = self.comparison_arg(left, right)?;
             let rhs = self.comparison_arg(right, left)?;
             let test = format!("{lhs} IS DISTINCT FROM {rhs}");
@@ -1656,7 +1657,12 @@ impl<'a, 's, 'p> Definition<'a, 's, 'p> {
             }
             Expr::SignedInteger { value, .. } => value.to_string(),
             Expr::UnsignedInteger { value, .. } => value.to_string(),
-            Expr::Literal(literal) if literal.form == LiteralForm::Temporal => temporal(literal)?,
+            Expr::Literal(literal) if literal.form == LiteralForm::Temporal => {
+                let oid = literal.return_type.oid();
+                let ty = self.resolver.format_type(oid, Some(literal.return_type.typmod()))?;
+                let text = temporal(literal, self.resolver)?;
+                format!("'{text}'::{ty}")
+            },
             Expr::Literal(literal) if literal.form == LiteralForm::EnumArray => {
                 let ty = &literal.return_type;
                 let text = ty.enum_array_text(utf8(&literal.bytes)?).ok_or(Error::InvalidCatalog)?;
@@ -2204,24 +2210,23 @@ fn date_literal(style: super::DateStyle, bytes: &[u8]) -> Option<String> {
     Some(style.format(day))
 }
 
-fn temporal(literal: &query::Literal) -> Result<String> {
+fn temporal(literal: &query::Literal, resolver: Resolver<'_, '_>) -> Result<String> {
+    use sql_types::postgres::DateValue;
+    let oid = literal.return_type.oid();
+    let zone_at = |seconds| resolver.literal_output.and_then(|output| output.zone_at(seconds))
+        .or_else(|| Some((0, "UTC".into())));
+    if oid.is_calendar_array() {
+        return values::array::calendar_text(utf8(&literal.bytes)?, oid, resolver.date_style, zone_at)
+            .ok_or(Error::InvalidCatalog);
+    }
+    if matches!(oid, Oid::TIME | Oid::TIME_WITH_TIME_ZONE | Oid::TIME_ARRAY) {
+        return Ok(utf8(&literal.bytes)?.to_owned());
+    }
     let value = i64::from_le_bytes(literal.bytes.as_ref().try_into().map_err(|_| Error::InvalidCatalog)?);
-    let scale = literal.return_type.typmod().max(0) as usize;
-    let micros = match literal.return_type.oid() {
-        Oid::DATE => value.checked_mul(86_400_000_000).ok_or(Error::InvalidCatalog)?,
-        Oid::TIMESTAMP => value.checked_add(sql_types::postgres::timestamp::UNIX_OFFSET).ok_or(Error::InvalidCatalog)?,
-        _ => return Err(Error::UnsupportedView),
-    };
-    let t = values::CalendarDateTime::from_epoch(Some(micros)).ok_or(Error::InvalidCatalog)?;
-    let day = format!("{:04}-{:02}-{:02}", t.date.year, t.date.month, t.date.day);
-    if literal.return_type.oid() == Oid::DATE {
-        return Ok(format!("DATE '{day}'"));
+    if oid == Oid::DATE {
+        let day = i32::try_from(value).ok().and_then(DateValue::from_days).ok_or(Error::InvalidCatalog)?;
+        return Ok(day.text(resolver.date_style));
     }
-    let mut time = format!("{:02}:{:02}:{:02}", t.hour, t.minute, t.second);
-    if scale > 0 {
-        let fraction = format!("{:06}", t.microsecond);
-        time.push('.');
-        time.push_str(fraction.get(..scale as usize).ok_or(Error::InvalidCatalog)?);
-    }
-    Ok(format!("TIMESTAMP '{day} {time}'"))
+    values::text_output::timestamp_output(value, oid == Oid::TIMESTAMPTZ, resolver.date_style, zone_at)
+        .ok_or(Error::InvalidCatalog)
 }

@@ -522,26 +522,26 @@ impl QueryHandler {
     fn execute(
         &self,
         sql: &str,
-        prepared: Option<(&Portal<Prepared>, &[ScalarValue])>,
+        prepared: Option<&Portal<Prepared>>,
         database: Option<&str>,
         format: &Format,
         failed: bool,
         store: &impl PortalStore,
     ) -> PgWireResult<Response> {
-        let expected = prepared.map(|(portal, _)| portal.statement.statement.metadata.columns.as_slice());
+        let expected = prepared.map(|portal| portal.statement.statement.metadata.columns.as_slice());
         let mut output = output::Rows::new(&self.output, format, expected);
         let mut session = self.session.lock().unwrap();
         session.start(database).map_err(errors::query_error)?;
         output.set_format(&session);
-        let parameters = prepared.map(|(portal, values)| (&portal.statement.statement.metadata, values));
-        let mut execute = |session: &mut Session| {
+        let mut execute = |session: &mut Session, values: &[ScalarValue]| {
+            let parameters = prepared.map(|portal| (&portal.statement.statement.metadata, values));
             session.query(sql.as_bytes(), parameters, failed, |columns, batch, names| {
                 output.write(columns, batch, names)
             })
         };
         let reply = match prepared {
-            Some((portal, _)) => session.with_portal(portal_name(&portal.name), execute),
-            None => execute(&mut session),
+            Some(portal) => session.with_portal(portal_name(&portal.name), execute),
+            None => execute(&mut session, &[]),
         };
         for name in session.take_closed_portals() {
             store.rm_portal(if name.is_empty() { DEFAULT_NAME } else { &name });
@@ -849,14 +849,17 @@ input: self.input.clone(),
         }
         match statement {
             Entry::Value(statement) => {
-                let portal = Portal::try_new(&message, statement)?;
-                self.session.lock().unwrap().bind_portal(
-                    portal_name(&portal.name), portal.statement.statement.sql.as_bytes(),
-                ).map_err(errors::query_error)?;
+                let mut portal = Portal::try_new(&message, statement)?;
+                let mut session = self.session.lock().unwrap();
+                let values = types::parameters(&portal, |text, ty|
+                    session.parse_temporal_parameter(text, ty).map_err(errors::diagnostic))?;
+                session.bind_portal(portal_name(&portal.name), portal.statement.statement.sql.as_bytes(), values)
+                    .map_err(errors::query_error)?;
+                portal.parameters = Vec::new();
                 store.put_portal(Arc::new(portal));
             }
             Entry::Empty => {
-                self.session.lock().unwrap().bind_portal(message.portal_name.as_deref().unwrap_or(""), &[])
+                self.session.lock().unwrap().bind_portal(message.portal_name.as_deref().unwrap_or(""), &[], Vec::new())
                     .map_err(errors::query_error)?;
                 store.put_empty_portal(message.portal_name.as_deref().unwrap_or(DEFAULT_NAME));
             }
@@ -960,12 +963,10 @@ input: self.input.clone(),
             ));
         }
         let statement = &portal.statement.statement;
-        let clock = self.session.lock().unwrap().statement_clock();
-        let parameters = types::parameters(portal, Some(&clock))?;
         client.flush().await?;
         let response = self.execute(
             &statement.sql,
-            Some((portal, &parameters)),
+            Some(portal),
             client.metadata().get("database").map(String::as_str),
             &portal.result_column_format,
             client.transaction_status() == TransactionStatus::Error,

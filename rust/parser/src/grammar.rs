@@ -491,7 +491,12 @@ peg::parser! {
         rule ident() -> Name
             = quiet!{ unicode_value(<"\"">)
             / start:position!() text:syntax_text(<$("\"" ("\"\"" / !"\"" [_])* "\"")>) end:position!() _
-                { Name { text: text[1..text.len()-1].replace("\"\"", "\""), quoted: true, start, end } }
+                {?
+                    if text.len() == 2 {
+                        return Err(diagnostics.record("zero-length delimited identifier at or near \"\"\"\"", crate::Span { start, end }, end));
+                    }
+                    Ok(Name { text: text[1..text.len()-1].replace("\"\"", "\""), quoted: true, start, end })
+                }
             / !(unicode_prefix() ("'" / "\"")) !(([b'e'|b'E'] "'" / "$" [b'0'..=b'9'])) !reserved_word() start:position!() text:word_text() end:position!() _
                 { Name { text: text.to_ascii_lowercase(), quoted: false, start, end } }
             } / expected!("identifier")
@@ -623,9 +628,15 @@ peg::parser! {
                 cast_expression(value, target, start..start, start..end)
             }
             / start:position!() &(kw("time") / kw("timetz") / kw("timestamp") / kw("timestamptz")
-                / kw("char") / kw("character") / kw("varchar") / kw("numeric") / kw("decimal")
-                / kw("bit") / kw("varbit") / ident() [b'\'']) target:pg_cast_type() value:string() {?
+                / kw("char") / kw("character") / kw("nchar") / kw("national") / kw("varchar") / kw("numeric") / kw("decimal")
+                / kw("double") kw("precision") / kw("float") / kw("bit") / kw("varbit")
+                / ident() ("." _ qualified_ident())? [b'\'']) target:pg_const_type() value:string() {?
                 let end=value.end;
+                // PG ConstCharacter does not supply CHAR's default cast width.
+                let mut target = target;
+                if target.text.as_str() == "char" && target.children.is_empty() {
+                    target.text = "bpchar".into();
+                }
                 cast_expression(value, target, start..start, start..end)
             }
             / depth(level) start:position!() kw("collation") kw("for")
@@ -747,17 +758,6 @@ peg::parser! {
             keyword("nfc") / keyword("nfkc") / keyword("nfd") / keyword("nfkd"))>) end:position!() _ {
             Node::new(Kind::String,vec![]).text(form.to_ascii_uppercase()).at(start,end)
         }
-        rule trim_arguments(level: usize) -> Vec<Node>
-            = direction:(kw("both") { 0 } / kw("leading") { 1 } / kw("trailing") { 2 })
-                remove:expr(level)? kw("from") value:expr(level) {
-                    let mut args=vec![Node::new(Kind::DefaultInt,vec![]).value(direction)];
-                    args.extend(remove);args.push(value);args
-                }
-            / direction:(kw("both") { 0 } / kw("leading") { 1 } / kw("trailing") { 2 })
-                value:expr(level) { vec![Node::new(Kind::DefaultInt,vec![]).value(direction),value] }
-            / first:expr(level) rest:(kw("from") value:expr(level) { value })? {
-                match rest { Some(value) => vec![Node::new(Kind::DefaultInt,vec![]),first,value],None => vec![first] }
-            }
         rule json_query_response() -> Node
             = kw("error") { Node::new(Kind::HiddenInt,vec![]) }
             / start:position!() kw("null") { Node::new(Kind::NullClause,vec![]).value(1).at(start,start+4) }
@@ -820,7 +820,29 @@ peg::parser! {
                 let length = cast_expression(length, int4, start..start, start..end)?;
                 Ok((Node::number("1", start, start)?, Some(length)))
             }
-        rule string_function(level: usize) -> Node = postgres_substring(level) / start:position!() function:(
+        rule pg_trim_list(level: usize) -> Vec<Node>
+            = kw("from") values:expr_list(level) { values }
+            / first:expr(level) tail:(
+                kw("from") values:expr_list(level) { (true, values) }
+                / "," _ rest:expr_list(level) { (false, rest) }
+            )? {
+                match tail {
+                    Some((true, mut values)) => { values.push(first); values }
+                    Some((false, rest)) => { let mut v = vec![first]; v.extend(rest); v }
+                    None => vec![first],
+                }
+            }
+        rule postgres_trim(level: usize) -> Node
+            = start:position!() keyword("trim") name_end:position!() _ "(" _
+                direction:(kw("both") { "btrim" } / kw("leading") { "ltrim" } / kw("trailing") { "rtrim" })?
+                arguments:pg_trim_list(level) ")" end:position!() _ {?
+                let name = vec![
+                    Name { text: "pg_catalog".into(), quoted: false, start, end: start },
+                    Name { text: direction.unwrap_or("btrim").into(), quoted: false, start, end: name_end },
+                ];
+                Node::named_function(name, None, arguments, None, start, end)
+            }
+        rule string_function(level: usize) -> Node = postgres_substring(level) / postgres_trim(level) / start:position!() function:(
                 kw("position") "(" _ needle:bit_or(level) kw("in") haystack:expr(level) {
                     ("position",vec![haystack,needle])
                 }
@@ -831,16 +853,17 @@ peg::parser! {
                     kw("from") at:expr(level) len:(kw("for") n:expr(level) { n })? {
                     let mut args = vec![value,sub,at]; args.extend(len); ("overlay",args)
                 }
-                / kw("trim") "(" _ args:trim_arguments(level) {
-                    if args.len() == 1 {
-                        ("btrim", args)
-                    } else {
-                        let name = match args[0].value { 1 => "ltrim", 2 => "rtrim", _ => "btrim" };
-                        (name, args.into_iter().skip(1).rev().collect())
-                    }
-                }
             ) ")" end:position!() _ {?
-                Node::named_call(Kind::Function,Node::new(Kind::Ident,vec![]).text(function.0.into()),function.1).expression(start,end)
+                if matches!(function.0, "position" | "normalize" | "overlay") {
+                    // SQL grammar rewrites these constructs to system functions.
+                    let name = vec![
+                        Name { text: "pg_catalog".into(), quoted: false, start, end: start },
+                        Name { text: function.0.into(), quoted: false, start, end: start },
+                    ];
+                    Node::named_function(name, None, function.1, None, start, end)
+                } else {
+                    Node::named_call(Kind::Function,Node::new(Kind::Ident,vec![]).text(function.0.into()),function.1).expression(start,end)
+                }
             }
         rule date_unit() -> Node = start:position!() name:syntax_text(<$(
             keyword("microsecond") / keyword("second") / keyword("minute") / keyword("hour") / keyword("day")
@@ -915,15 +938,17 @@ peg::parser! {
         rule unary(level: usize) -> Node = parts:unary_parts(level) {?
             parts.0.into_iter().rev().try_fold(parts.1, |value, (start, op)| Node::unary(op,value,start))
         }
-        rule record_operator() = "*<>" / "*<=" / "*>=" / "*=" / "*<" / "*>"
-        rule pattern_operator() = "~<=~" / "~>=~" / "~<~" / "~>~" / "~~"
-        rule angle_operator() = [b'<'|b'>'] [b'<'|b'>'] [b'<'|b'>']+
-        rule infix_operator()
-            = angle_operator() / "#-" / [b'@'|b'#'] [b'@'|b'#'|b'>'|b'<'|b'='|b'!'|b'~'|b'?'|b'^'|b'&'|b'|']*
-            / "<<" / ">>" / "|" !"|" / "->>" / "->" / "<->" / record_operator() / pattern_operator()
-            / question_operator() / "&&" / "&" / "@>" / "<@" / "!~*" / "!~" / "~*" / "~"
+        rule pg_operator(generic: bool) -> &'input str
+            = #{|input: &[u8], pos| {
+                match crate::lex::postgres::operator(&input[pos..]) {
+                    Some(op) if generic && matches!(op, "+" | "-" | "*" | "/" | "%" | "^" | "||" |
+                        "<" | ">" | "=" | "<=" | ">=" | "<>" | "!=" | "=>") => peg::RuleResult::Failed,
+                    Some(op) => peg::RuleResult::Matched(pos + op.len(), op),
+                    None => peg::RuleResult::Failed,
+                }
+            }}
         rule bit_or(level: usize) -> Node = value:precedence!{
-            left:(@) pos:position!() symbol:syntax_text(<$(infix_operator())>) _ !(kw("any") / kw("some") / kw("all")) right:@ {
+            left:(@) pos:position!() symbol:pg_operator(true) _ !(kw("any") / kw("some") / kw("all")) right:@ {
                 let (left, right): (Node, Node) = (left?, right?);
                 let (start, end) = (left.start, right.end);
                 Node::new(Kind::QualifiedOperator, vec![Node::missing(),left,right])
@@ -933,7 +958,7 @@ peg::parser! {
                 Node::binary("concat".into(),left?,right?).map(|node| node.value(pos as u64))
             }
             left:(@) kw("operator") "(" _ schema:qualified_ident() "." _
-                symbol:syntax_text(<$(infix_operator() / "<=" / ">=" / "<>" / "!=" / "||" / "=" / "<" / ">" / "+" / "-" / "*" / "/" / "%")>) _
+                symbol:pg_operator(false) _
                 ")" _ right:@ {
                 let (left, right): (Node, Node) = (left?, right?);
                 let (start, end) = (left.start, right.end);
@@ -946,14 +971,14 @@ peg::parser! {
                 Node::unary(op, value?, start)
             }
             --
-            left:(@) pos:position!() op:syntax_text(<$("+" / "-")>) _ !((kw("any") / kw("some") / kw("all"))) right:@ {
+            left:(@) pos:position!() !pg_operator(true) op:syntax_text(<$("+" / "-")>) _ !((kw("any") / kw("some") / kw("all"))) right:@ {
                 Node::binary(op.into(),left?,right?).map(|node| node.value(pos as u64))
             }
             --
-            left:(@) at:position!() op:(s:syntax_text(<$("*" / "/" / "%")>) _ { s }
+            left:(@) at:position!() !pg_operator(true) op:(s:syntax_text(<$("*" / "/" / "%")>) _ { s }
                 ) !((kw("any") / kw("some") / kw("all"))) right:@ { Node::binary(op.into(),left?,right?) }
             --
-            left:(@) "^" _ right:@ { Node::caret(left?, right?) }
+            left:(@) !pg_operator(true) "^" _ right:@ { Node::caret(left?, right?) }
             --
             left:(@) kw("at") keyword("local") end:position!() _ {
                 let value = left?;
@@ -997,7 +1022,7 @@ peg::parser! {
                     Node::new(kind,vec![query]).value(pos as u64).expression(start,end)
                         .map(|right| Tail::OperatorQuery(op.into(), right))
                 }
-            / pos:position!() op:syntax_text(<$("!~*" / "!~" / "~*" / "~" / "*<>" / "*=" / "*" / "/" / "%" / "+" / "-")>) _
+            / pos:position!() op:syntax_text(<$("!~~*" / "!~~" / "~~*" / "~~" / "!~*" / "!~" / "~*" / "~" / "*<>" / "*=" / "*" / "/" / "%" / "+" / "-")>) _
                 all:(kw("all") { true } / (kw("some") / kw("any")) { false })
                 "(" _ value:expr(level+1) ")" end:position!() _ { Tail::ArrayComparison(op.into(), all, value, end, pos) }
             / kw("is") negated:kw("not")? kw("distinct") kw("from") right:predicate(level) {
@@ -1066,11 +1091,7 @@ peg::parser! {
                 {? Node::callable(Kind::ArrayConstructor, args.unwrap_or_default()).expression(start, end) }
 
         rule expr_list(level: usize) -> Vec<Node> = values:(expr(level) ++ ("," _)) { values }
-        rule projection_label() -> Node
-             = start:position!() text:$("\"" ("\"\"" / !"\"" [_])* "\"") end:position!() _ {
-                Node::new(Kind::Ident,vec![]).bytes(decode(text,true)).value(1).at(start,end)
-            }
-            / name:ident() { Node::name(name) }
+        rule projection_label() -> Node = name:ident() { Node::name(name) }
         rule item(level: usize) -> Node = expression:(star() / expr(level)) alias:(enabled(!expression.is_wildcard()) value:(
                 kw("as") name:qualified_ident() { Node::name(name) }
                 / (kw("as") / !implicit_alias_keyword()) label:projection_label() { label }
@@ -1793,9 +1814,12 @@ peg::parser! {
         rule pg_time_zone() -> bool
             = zone:(kw("with") { true } / kw("without") { false })
               kw("time") kw("zone") { zone }
-        rule pg_type_target() -> (Option<Name>, String)
-            = schema:qualified_ident() "." _ name:qualified_ident() { (Some(schema), name.text) }
-            / name:pg_type_alias() { (None, name) }
+        // Only the unqualified SQL keyword has a default length. Catalog
+        // names (including quoted names) and typed literals have no default.
+        rule pg_type_target() -> (Option<Name>, String, Option<i32>)
+            = schema:qualified_ident() "." _ name:qualified_ident() { (Some(schema), name.text, None) }
+            / kw("bit") !kw("varying") { (None, "bit".into(), Some(1)) }
+            / name:pg_type_alias() { (None, name, None) }
         rule numeric_modifier() -> Node
             = start:position!() n:type_modifier() end:position!() {
                 Node::new(Kind::Int, vec![]).value(n as u64).text(n.to_string()).at(start,end)
@@ -1811,10 +1835,10 @@ peg::parser! {
               zone:(enabled(target.0.is_none() && matches!(target.1.as_str(), "time" | "timestamp"))
                     z:pg_time_zone() { z })?
               array:(kw("array") ("[" _ type_size() "]" _)? { true } / dims:("[" _ type_size()? "]" _)* { !dims.is_empty() }) {
-                let (schema, mut name) = target;
+                let (schema, mut name, default) = target;
                 if zone == Some(true) { name.push_str("tz"); }
                 PostgresTypeName { schema: schema.map(|s| s.text), name,
-                    modifiers: parameters.unwrap_or_default(), array }
+                    modifiers: parameters.unwrap_or_else(|| default.into_iter().collect()), array }
             }
         rule interval_range() -> Node
             = start:position!() range:(
@@ -1836,7 +1860,13 @@ peg::parser! {
                 let m = range.typmod(n).ok_or("interval precision")?;
                 Node::number(&m.to_string(),start,end)
             }
-        rule pg_cast_type() -> Node
+        rule pg_const_type() -> Node
+            = start:position!() [b'n'|b'N'] &"'" end:position!() {
+                Node::new(Kind::CastType, vec![]).text("bpchar".into()).at(start, end)
+            }
+            / pg_base_type(false)
+        rule pg_cast_type() -> Node = pg_base_type(true)
+        rule pg_base_type(declaration: bool) -> Node
             = start:position!() target:pg_type_target()
               parameters:("(" _ values:(enabled(target.1=="numeric")
                 v:(numeric_modifier() ++ ("," _)) { v } / v:(type_size() ++ ("," _)) { v }) ")" _ { values })?
@@ -1844,7 +1874,7 @@ peg::parser! {
               zone:(enabled(target.0.is_none() && matches!(target.1.as_str(),"time"|"timestamp")) z:pg_time_zone() { z })?
               rank:(kw("array") ("[" _ type_size() "]" _)? { 1 }
                    / dims:("[" _ type_size()? "]" _)* { dims.len() }) end:position!() {
-                let (schema, name) = target;
+                let (schema, name, default) = target;
                 let name = if zone==Some(true) { format!("{name}tz") } else { name };
                 let name = if rank == 0 { name } else {
                     match name.as_str() {
@@ -1854,20 +1884,33 @@ peg::parser! {
                     }
                 };
                 let mut children = parameters.unwrap_or_default();
+                // The default belongs to a scalar declaration. An array cast
+                // resolves the array type here, not its element declaration.
+                if declaration && rank == 0 && children.is_empty() {
+                    children.extend(default.map(|n| Node::new(Kind::Int, vec![]).value(n as u64).text(n.to_string())));
+                }
                 children.extend(interval);
                 if let Some(schema) = schema { children.insert(0, Node::name(schema)); }
                 Node::new(Kind::CastType,children).text(name).value(rank as u64).at(start,end)
+            }
+        rule pg_float_type() -> &'static str
+            = kw("float") precision:("(" _ n:type_size() ")" _ { n })? {?
+                match precision.as_ref().map(|n| n.text.as_str().parse::<u32>()) {
+                    Some(Ok(1..=24)) => Ok("float4"),
+                    None | Some(Ok(25..=53)) => Ok("float8"),
+                    _ => Err("FLOAT precision between 1 and 53"),
+                }
             }
         rule pg_type_alias() -> String
             = (kw("smallint") { "int2".into() } / (kw("int") / kw("integer")) { "int4".into() }
                 / kw("bigint") { "int8".into() } / kw("boolean") { "bool".into() }
                 / kw("real") { "float4".into() } / kw("double") kw("precision") { "float8".into() }
-                / kw("float") !"(" { "float8".into() }
+                / name:pg_float_type() { name.into() }
                 / kw("decimal") { "numeric".into() }
                 / kw("bit") kw("varying") { "varbit".into() }
-                / (kw("character") / kw("char")) kw("varying") { "varchar".into() }
+                / (kw("character") / kw("char") / kw("nchar") / kw("national") (kw("char") / kw("character"))) kw("varying") { "varchar".into() }
                 / "\"char\"" _ { "\"char\"".into() }
-                / (kw("char") / kw("character")) { "char".into() }
+                / (kw("char") / kw("character") / kw("nchar") / kw("national") (kw("char") / kw("character"))) { "char".into() }
                 / value:word_text() _ { value.to_ascii_lowercase() }
                 / value:ident() { value.text })
         rule serial_type() -> Node
@@ -1903,7 +1946,12 @@ peg::parser! {
             }
             / name:type_name() { (name, None) }
         rule scalar_type() -> Node
-            = start:position!() declaration:declared_type() name:({ declaration.0 })
+            = start:position!() target:pg_float_type() end:position!() {
+                let physical = if target == "float4" { "float" } else { "double" };
+                let reference = Node::new(Kind::TypeReference, vec![]).text(target.into());
+                Node::new(Kind::DataType, vec![reference]).text(physical.into()).at(start, end)
+            }
+            / start:position!() declaration:declared_type() name:({ declaration.0 })
             parameters:("(" _ values:(enabled(name=="decimal") v:(numeric_modifier() ++ ("," _)) { v }
                 / enabled(matches!(name,"char"|"varchar"))
                 value:string_length() { vec![value] } / enabled(name=="float") value:fractional_type_size() { vec![value] }
@@ -2449,7 +2497,7 @@ peg::parser! {
             }
         rule operator_name() -> Node
             = schema:(s:qualified_ident() "." _ {s})? start:position!()
-                symbol:syntax_text(<$([b'?'|b'<'|b'>'|b'='|b'!'|b'~'|b'@'|b'#'|b'%'|b'^'|b'&'|b'|'|b'+'|b'-'|b'*'|b'/']+)>) end:position!() _ {?
+                symbol:pg_operator(false) end:position!() _ {?
                 let text = if symbol == "!=" { "<>".into() } else { symbol.into() };
                 Node::relation(schema.into_iter().chain([Name {text, quoted: true, start, end}]).collect())
             }
@@ -2463,6 +2511,7 @@ peg::parser! {
             / kw("join") "=" _ kw("eqjoinsel") { (5,Node::missing()) }
             / kw("negator") "=" _ name:operator_name() { (6,name) }
             / kw("merges") { (7,Node::missing()) }
+            / kw("hashes") { (8,Node::missing()) }
 
         rule operator_member() -> Node
             = kw("operator") number:sequence_number() name:operator_name()
@@ -3166,15 +3215,16 @@ peg::parser! {
             }
             / kw("operator") name:operator_name()
                 "(" _ properties:(operator_property() ++ ("," _)) ")" _ {?
-                let mut args = [None, None, None, None, None, None, None, None];
+                let mut args = [None, None, None, None, None, None, None, None, None];
                 for (index, node) in properties {
                     if args[index].replace(node).is_some() { return Err("duplicate operator property"); }
                 }
-                let [Some(proc), left, Some(right), commutator, restrict, _, negator, merges] = args else {return Err("binary operator properties")};
+                let [Some(proc), left, Some(right), commutator, restrict, _, negator, merges, hashes] = args else {return Err("binary operator properties")};
                 if commutator.as_ref().is_some_and(|op| op.as_text() != name.as_text()) {
                     return Err("self-commutating operator");
                 }
-                let flags = u64::from(commutator.is_some()) | (u64::from(merges.is_some()) << 1);
+                let flags = u64::from(commutator.is_some()) | (u64::from(merges.is_some()) << 1)
+                    | (u64::from(hashes.is_some()) << 2);
                 Ok(Node::new(Kind::CreateOperator, vec![name, Node::optional(left), right, proc, Node::optional(negator), Node::optional(restrict)]).value(flags))
             }
             / replace:(kw("or") kw("replace"))? kw("procedure") name:relation_name()

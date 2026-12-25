@@ -79,40 +79,42 @@ impl<'sql> CaseInput<'sql> {
             }
             Ok::<_, error::Error>(value.filter(|expr| expr.value_width() == 1))
         };
-        let operand = match &self.operand {
+        let builtins = catalog.builtins();
+        let mut operand = match &self.operand {
             Some(input) => {
-                let Some(expr) = bind(input)? else { return Ok(None) };
+                let Some(mut expr) = bind(input)? else { return Ok(None) };
+                if let Some(catalog) = builtins {
+                    bind_selector(catalog, &mut expr)?;
+                }
                 Some(expr)
             }
             None => None,
         };
+        let mut comparisons = Vec::new();
         let mut arms = Vec::with_capacity(self.arms.len());
         for (condition, pos, result) in &self.arms {
             let Some(mut test) = bind(condition)? else { return Ok(None) };
-            // Simple CASE compares the selector against each WHEN value.
-            if let (None, Some(builtins)) = (&operand, catalog.builtins()) {
-                test = crate::boolean::coerce(builtins, test, "CASE/WHEN", *pos)?;
+            // Resolve each equality before THEN can constrain the same parameter.
+            if let Some(selector) = &mut operand {
+                comparisons.push(if let Some(catalog) = builtins {
+                    crate::overload::subject_comparison(catalog, Comparison::Eq, selector, &mut test)?
+                } else {
+                    if crate::type_rules::bind_comparison(selector, &mut test).is_none() {
+                        return Ok(None);
+                    }
+                    ComparisonOperator::Native(Comparison::Eq).into()
+                });
+            } else if let Some(catalog) = builtins {
+                test = crate::boolean::coerce(catalog, test, "CASE/WHEN", *pos)?;
             }
             let Some(value) = bind(result)? else { return Ok(None) };
             arms.push([test, value]);
         }
         let Some(otherwise) = bind(&self.otherwise)? else { return Ok(None) };
         let mut bound = CaseExpr {
-            operand, comparisons: Vec::new(), arms, otherwise, return_type: None,
+            operand, comparisons, arms, otherwise, return_type: None,
             nullable: true, display_width: ColumnWidth::Default,
         };
-        if let Some(operand) = &mut bound.operand {
-            if let Some(builtins) = catalog.builtins() {
-                bound.comparisons = bind_selector(builtins, operand, &mut bound.arms)?;
-            } else {
-                for [condition, _] in &mut bound.arms {
-                    if crate::type_rules::bind_comparison(operand, condition).is_none() {
-                        return Ok(None);
-                    }
-                    bound.comparisons.push(ComparisonOperator::Native(Comparison::Eq).into());
-                }
-            }
-        }
         if let Some(builtins) = catalog.builtins() {
             let values = std::iter::once(&mut bound.otherwise)
                 .chain(bound.arms.iter_mut().map(|arm| &mut arm[1]));
@@ -151,8 +153,7 @@ impl<'sql> CaseInput<'sql> {
 fn bind_selector(
     catalog: &dyn crate::catalog::Builtins,
     operand: &mut Expr,
-    arms: &mut [[Expr; 2]],
-) -> error::Result<Vec<query::SubjectComparison>> {
+) -> error::Result<()> {
     // PostgreSQL fixes an unknown selector to text before resolving any
     // WHEN, including an unsupplied prepared parameter.
     if matches!(operand, Expr::Literal(literal) if literal.form == crate::LiteralForm::Text)
@@ -165,9 +166,7 @@ fn bind_selector(
             ::sql_types::postgres::routines::Coercion::Explicit,
         )?;
     }
-    arms.iter_mut().map(|[condition, _]| {
-        crate::overload::subject_comparison(catalog, Comparison::Eq, operand, condition)
-    }).collect()
+    Ok(())
 }
 
 pub(crate) fn result_type<'a>(

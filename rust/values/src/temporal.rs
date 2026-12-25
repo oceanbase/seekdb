@@ -12,6 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+use sql_types::postgres::time::Abbreviation;
 use sql_types::{FractionalSecondsPrecision, TemporalType};
 use std::cmp::Ordering;
 
@@ -62,6 +63,20 @@ pub enum DateRepresentation {
 /// Resolve seconds east of UTC at an instant or at a local wall time.
 pub trait TimestampTimeZone: Send {
     fn abbreviation_at_utc(&self, seconds: i64) -> Option<String>;
+
+    /// Interpret an explicit abbreviation at a dated local wall time.
+    fn abbreviation_offset(&self, name: &str, wall: i64) -> Option<Abbreviation> {
+        let offset = self.offset_at_local(wall).ok()?;
+        let at = wall.checked_sub(i64::from(offset))?;
+        self.abbreviation_offset_at_utc(name, at)
+    }
+
+    /// For an existing instant, never reinterpret it as a local clock reading.
+    fn abbreviation_offset_at_utc(&self, name: &str, at: i64) -> Option<Abbreviation> {
+        if !self.abbreviation_at_utc(at)?.eq_ignore_ascii_case(name) { return None; }
+        Some(Abbreviation::Standard(self.offset_at_utc(at).ok()?))
+    }
+
     fn offset_at_utc(&self, seconds: i64) -> Result<i32, Error>;
     fn offset_at_local(&self, seconds: i64) -> Result<i32, Error>;
 }
@@ -83,6 +98,25 @@ impl TimestampTimeZone for jiff::tz::TimeZone {
     fn abbreviation_at_utc(&self, seconds: i64) -> Option<String> {
         let instant = jiff::Timestamp::from_second(zone_lookup_second(seconds)).ok()?;
         Some(self.to_offset_info(instant).abbreviation().into())
+    }
+
+    fn abbreviation_offset_at_utc(&self, name: &str, at: i64) -> Option<Abbreviation> {
+        let instant = jiff::Timestamp::from_second(zone_lookup_second(at)).ok()?;
+        // The other side of a clock change can use a different abbreviation.
+        // Only consult the current interval and its immediate neighbours.
+        let lookup = |at| {
+            let info = self.to_offset_info(at);
+            if !info.abbreviation().eq_ignore_ascii_case(name) { return None; }
+            let east = info.offset().seconds();
+            Some(if info.dst().is_dst() { Abbreviation::Daylight(east) }
+                else { Abbreviation::Standard(east) })
+        };
+        lookup(instant).or_else(|| {
+            // preceding() is exclusive. Include an exact transition second.
+            let second = jiff::SignedDuration::from_secs(1);
+            let start = self.preceding(instant.checked_add(second).ok()?).next()?.timestamp();
+            lookup(start.checked_sub(second).ok()?)
+        }).or_else(|| lookup(self.following(instant).next()?.timestamp()))
     }
 
     fn offset_at_utc(&self, seconds: i64) -> Result<i32, Error> {
@@ -700,6 +734,18 @@ impl CalendarDate {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn zone_abbreviations_distinguish_the_two_sides_of_a_fold() {
+        let zone = jiff::tz::TimeZone::get("America/New_York").unwrap();
+        let fold = "2024-11-03T06:00:00Z".parse::<jiff::Timestamp>().unwrap().as_second();
+        for at in [fold - 1, fold] {
+            assert_eq!(zone.abbreviation_offset_at_utc("EDT", at), Some(Abbreviation::Daylight(-14400)));
+            assert_eq!(zone.abbreviation_offset_at_utc("est", at), Some(Abbreviation::Standard(-18000)));
+        }
+        let shanghai = jiff::tz::TimeZone::get("Asia/Shanghai").unwrap();
+        assert_eq!(shanghai.abbreviation_offset_at_utc("CST", fold), Some(Abbreviation::Standard(28800)));
+    }
 
     #[test]
     fn epoch_and_calendar_preserve_boundary_days_and_leap_days() {

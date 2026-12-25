@@ -49,7 +49,7 @@ pub use expression::{
 pub use filter_constants::{bind_filter_constants, startup_test};
 pub use overflow::overflow_details;
 pub use postgres::{
-    assign_array, collect_array, diagnostic_value, input as postgres_input,
+    array_element, assign_array, collect_array, diagnostic_value, input as postgres_input,
     render as postgres_text, text_array, type_output,
 };
 pub use state::ExpressionState;

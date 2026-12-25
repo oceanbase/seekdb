@@ -59,13 +59,19 @@ impl NumericSpec {
 }
 
 impl Oid {
+    /// Arrays carry the element's type modifier, just as pg_attribute does.
+    pub fn accepts_time_precision(self) -> bool {
+        matches!(self.array_element().unwrap_or(self),
+            Self::TIME | Self::TIME_WITH_TIME_ZONE | Self::TIMESTAMP | Self::TIMESTAMPTZ)
+    }
+
     pub fn declared(self, size: u32) -> Option<SqlType> {
         if self == Self::INTERVAL {
             let n = i32::try_from(size).ok()?;
             let modifier = if n <= 6 { crate::postgres::interval::Range::Full.typmod(Some(n))? } else { n };
             return SqlType::from_catalog(self, modifier, self.default_collation());
         }
-        if matches!(self, Self::TIME | Self::TIME_WITH_TIME_ZONE | Self::TIMESTAMP | Self::TIMESTAMPTZ) && size <= 6 {
+        if self.accepts_time_precision() && size <= 6 {
             SqlType::from_catalog(self, size as i32, Oid::INVALID)
         } else if matches!(self, Self::BIT | Self::VARBIT) {
             SqlType::from_catalog(self, size.try_into().ok()?, Oid::INVALID)
@@ -91,7 +97,7 @@ impl SqlType {
     pub fn from_catalog(oid: Oid, typmod: i32, collation: Oid) -> Option<Self> {
         let valid = match oid {
             Oid::INTERVAL => crate::postgres::interval::Range::decode(typmod).is_some(),
-            Oid::TIME | Oid::TIME_WITH_TIME_ZONE | Oid::TIMESTAMP | Oid::TIMESTAMPTZ => (-1..=6).contains(&typmod),
+            _ if oid.accepts_time_precision() => (-1..=6).contains(&typmod),
             Oid::BIT | Oid::VARBIT => typmod == -1 || (1..=Self::MAX_BITS).contains(&typmod),
             Oid::NUMERIC | Oid::NUMERIC_ARRAY => typmod == -1 || NumericSpec::from_typmod(typmod).is_some(),
             Oid::VARCHAR | Oid::BPCHAR | Oid::VARCHAR_ARRAY | Oid::BPCHAR_ARRAY => {
@@ -102,7 +108,7 @@ impl SqlType {
         if !valid
             || collation != Oid::INVALID
                 && (oid.default_collation() == Oid::INVALID
-                    || !matches!(collation, Oid::DEFAULT_COLLATION | Oid::C_COLLATION | Oid(951)))
+                    || !matches!(collation, Oid::DEFAULT_COLLATION | Oid::C_COLLATION | Oid::POSIX_COLLATION | Oid::UNICODE_FAST_COLLATION))
         {
             return None;
         }

@@ -30,10 +30,9 @@ use values::{Temporal, TimestampTimeZone};
 use super::extended::time_zone;
 
 pub(super) enum Zone {
-    Dynamic(jiff::tz::TimeZone),
+    Abbreviation(String),
     Fixed(i32),
     Region(jiff::tz::TimeZone),
-    Historic(String),
 }
 
 fn failure(state: SqlState, message: String) -> Error {
@@ -50,8 +49,10 @@ pub(super) fn zone(token: &str, raw: &str) -> Result<Option<Zone>, Error> {
     if token.eq_ignore_ascii_case("zulu") {
         return Ok(Some(Zone::Fixed(0)));
     }
-    if time_zone::abbreviation_region(token).is_some() {
-        return Ok(Some(Zone::Dynamic(time_zone::named_zone(token)?)));
+    if token.bytes().all(|c| c.is_ascii_alphabetic())
+        && (fixed_offset(token).is_ok() || time_zone::abbreviation_region(token).is_some())
+    {
+        return Ok(Some(Zone::Abbreviation(token.into())));
     }
     if token.contains('/')
         && token
@@ -82,10 +83,7 @@ pub(super) fn zone(token: &str, raw: &str) -> Result<Option<Zone>, Error> {
     }
     match fixed_offset(token) {
         Ok(east) => Ok(Some(Zone::Fixed(east))),
-        Err(TimeError::Range) => Err(displacement()),
-        Err(_) if token.eq_ignore_ascii_case("LMT") || token.eq_ignore_ascii_case("MMT") => {
-            Ok(Some(Zone::Historic(token.to_owned())))
-        }
+        Err(TimeError::Range | TimeError::Displacement) => Err(displacement()),
         Err(_) => Ok(None),
     }
 }
@@ -152,10 +150,6 @@ fn parse(
             fields.pop();
         }
     }
-    if daylight {
-        let Some(Zone::Fixed(offset)) = explicit else { return Err(invalid()) };
-        explicit = Some(Zone::Fixed(offset + 3600));
-    }
     let wall = if fields.len() == 1
         && ["today", "tomorrow", "yesterday", "now"]
             .iter()
@@ -199,7 +193,11 @@ fn parse(
                 continue;
             }
             if time.is_some() {
-                if let Some(tz) = zone(field, raw)? {
+                // Zone files may define names absent from the global abbreviation table.
+                if let Some(tz) = zone(field, raw)?.or_else(|| {
+                    (!date.is_empty() && field.bytes().all(|c| c.is_ascii_alphabetic()))
+                        .then(|| Zone::Abbreviation(field.into()))
+                }) {
                     if explicit.replace(tz).is_some() {
                         return Err(invalid());
                     }
@@ -294,6 +292,8 @@ fn parse(
             DateError::Syntax => invalid(),
             DateError::Range => range(),
             DateError::Field => overflow(),
+            DateError::Displacement => failure(SqlState::INVALID_TIME_ZONE_DISPLACEMENT_VALUE,
+                format!(r#"time zone displacement out of range: "{raw}""#)),
             DateError::Order => {
                 let mut diagnostic = Diagnostic::error(
                     SqlState::DATETIME_FIELD_OVERFLOW,
@@ -312,6 +312,18 @@ fn parse(
             .and_then(|d| d.checked_add(time.map_or(0, |t| t.micros)))
             .ok_or_else(range)?
     };
+    if daylight {
+        let offset = match explicit {
+            Some(Zone::Fixed(offset)) => offset,
+            Some(Zone::Abbreviation(name)) => time_zone::ZoneTime::Local(timestamp::unix_seconds(wall))
+                .abbreviation(&name, default.ok_or(Error::MissingInput)?).and_then(|abbr| match abbr {
+                    sql_types::postgres::time::Abbreviation::Standard(east) => Some(east),
+                    _ => None,
+                }).ok_or_else(invalid)?,
+            _ => return Err(invalid()),
+        };
+        explicit = Some(Zone::Fixed(offset + 3600));
+    }
     resolve_zone(raw, wall, target, explicit, default)
 }
 
@@ -326,29 +338,13 @@ pub(super) fn resolve_zone(
     let range = || failure(SqlState::DATETIME_FIELD_OVERFLOW, format!(r#"timestamp out of range: "{raw}""#));
     let seconds = timestamp::unix_seconds(wall);
     let east = match explicit {
-        Some(Zone::Historic(name)) => {
-            let Some(tz) = default else {
-                return timestamp::finite(wall).ok_or_else(range);
-            };
-            // A local historical abbreviation takes precedence over the
-            // default abbreviation table (e.g. Montevideo vs Myanmar).
-            let matched = [seconds, timestamp::unix_seconds(timestamp::MIN)]
-                .into_iter()
-                .find(|&at| {
-                    tz.abbreviation_at_utc(at)
-                        .is_some_and(|abbr| abbr.eq_ignore_ascii_case(&name))
-                });
-            if let Some(at) = matched {
-                tz.offset_at_utc(at)?
-            } else if name.eq_ignore_ascii_case("MMT") {
-                6 * 3600 + 30 * 60
-            } else {
-                return Err(invalid());
-            }
+        Some(Zone::Abbreviation(name)) => {
+            // Validation without a session zone cannot reject a local abbreviation.
+            let Some(tz) = default else { return Err(Error::MissingInput) };
+            time_zone::ZoneTime::Local(seconds).abbreviation(&name, tz).ok_or_else(invalid)?.seconds()
         }
         _ if target == Oid::TIMESTAMP => 0,
         Some(Zone::Fixed(east)) => east,
-        Some(Zone::Dynamic(region)) => time_zone::abbreviation_offset(&region, seconds)?,
         Some(Zone::Region(region)) => region.offset_at_local(seconds)?,
         None => default
             .map(|tz| tz.offset_at_local(seconds))

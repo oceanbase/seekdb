@@ -1,0 +1,35 @@
+--disable_query_log
+CREATE TABLE heap_wait(k integer, n integer);
+INSERT INTO heap_wait VALUES (1,10),(2,20);
+--source include/ddl_sessions.inc
+--switch waiter
+SET SESSION CHARACTERISTICS AS TRANSACTION ISOLATION LEVEL READ COMMITTED;
+--switch default
+BEGIN;
+UPDATE heap_wait SET n=n+1 WHERE k=1;
+--switch waiter
+--send
+UPDATE heap_wait SET n=n+10 WHERE k=1;
+--source include/wait_for_ddl_lock.inc
+COMMIT;
+--switch waiter
+--enable_command_tag ONCE
+--reap
+--switch default
+SELECT * FROM heap_wait ORDER BY k;
+BEGIN;
+UPDATE heap_wait SET k=3 WHERE k=1;
+--switch waiter
+--send
+UPDATE heap_wait SET n=0 WHERE k=1;
+--source include/wait_for_ddl_lock.inc
+COMMIT;
+--switch waiter
+--enable_command_tag ONCE
+--reap
+--switch default
+SELECT * FROM heap_wait ORDER BY k;
+DROP TABLE heap_wait;
+--disconnect observer
+--disconnect waiter
+--enable_query_log

@@ -1,0 +1,24 @@
+h2	h4	h8	seeded
+-82204417	-82204417	-82204417	1505930170527472848
+Warnings:
+NOTICE	42809	return type reading is only a shell
+Warnings:
+NOTICE	42809	argument type reading is only a shell
+Warnings:
+NOTICE	42809	argument type reading is only a shell
+id	n	h	hit	miss
+1	NULL	NULL	t	f
+2	-7	-82204417	NULL	NULL
+3	4	-1011077333	t	f
+id
+1
+3
+oprname	symmetric	inverse	oprcanhash
+<>	t	=	f
+=	t	<>	t
+amprocnum	proname
+1	reading_hash
+cleared
+t
+Warnings:
+NOTICE	00000	drop cascades to 8 other objects

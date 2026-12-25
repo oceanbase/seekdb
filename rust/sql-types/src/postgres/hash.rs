@@ -19,6 +19,14 @@ pub fn hash_int4(value: i32) -> i32 {
     hash_bytes_extended(&value.to_le_bytes(), 0) as i32
 }
 
+/// Fold the high bits with sign extension removed, so equal integers of
+/// different widths produce the same hash (PostgreSQL hashint8extended).
+pub fn hash_integer_extended(value: i64, seed: u64) -> u64 {
+    let high = (value >> 32) as i32;
+    let word = value as i32 ^ if value < 0 { !high } else { high };
+    hash_bytes_extended(&word.to_le_bytes(), seed)
+}
+
 fn mix(state: &mut [u32; 3]) {
     for rot in [4, 6, 8, 16, 19, 4] {
         state[0] = state[0].wrapping_sub(state[2]) ^ state[2].rotate_left(rot);

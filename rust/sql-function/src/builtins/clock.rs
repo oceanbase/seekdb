@@ -13,6 +13,7 @@
 // limitations under the License.
 
 use crate::{FunctionCall, FunctionError};
+use super::extended::time_zone::ZoneTime;
 use sql_types::postgres::timestamp;
 use sql_types::{
     postgres::time::{Time, TimeError},
@@ -24,31 +25,58 @@ const SECOND: i64 = 1_000_000;
 
 /// A date can disambiguate an offset in a geographic zone, but does not
 /// survive the conversion to a clock value.
-pub(super) fn parse(input: &str, default_east: Option<i32>) -> Result<Time, TimeError> {
+pub(super) fn parse(input: &str, default_east: Option<i32>, services: Option<&dyn crate::ExecutionServices>) -> Result<Time, TimeError> {
     let input = input.trim();
-    let Some((date, tail)) = input
-        .split_once(char::is_whitespace)
-        .filter(|(s, _)| s.matches('-').count() == 2 || s.starts_with(['J', 'j']))
-    else {
-        return Time::parse(input, default_east);
+    let (date, tail) = match input.split_once(char::is_whitespace) {
+        Some((day, tail)) if day.as_bytes().first().is_some_and(u8::is_ascii_digit)
+            && day.matches('-').count() == 2 || day.starts_with(['J', 'j']) => {
+            let date = sql_types::postgres::DateValue::parse_wall(day, sql_types::postgres::DateOrder::Ymd)
+                .map_err(|_| TimeError::Syntax)?;
+            let sql_types::postgres::DateValue::Finite(date) = date else { return Err(TimeError::Range) };
+            (Some(date), tail.trim())
+        }
+        _ => (None, input),
     };
-    let date = sql_types::postgres::DateValue::parse_wall(date, sql_types::postgres::DateOrder::Ymd)
-        .map_err(|_| TimeError::Syntax)?;
-    let sql_types::postgres::DateValue::Finite(date) = date else { return Err(TimeError::Range) };
-    let tail = tail.trim();
+    // Abbreviations may touch the time (12:00CST). As for AT TIME ZONE,
+    // resolve an undated abbreviation at transaction start in the session zone.
+    let wall = tail.trim_end_matches(|c: char| c.is_ascii_alphabetic());
+    let name = &tail[wall.len()..];
+    if !name.is_empty() && wall.ends_with(|c: char| c.is_ascii_digit() || c.is_ascii_whitespace())
+        && !name.eq_ignore_ascii_case("am") && !name.eq_ignore_ascii_case("pm")
+    {
+        let mut clock = Time::parse_wall(wall.trim())?;
+        let at = match date {
+            Some(day) => Some(ZoneTime::Local(i64::from(day.days()) * 86_400 + clock.micros / SECOND)),
+            None => services.and_then(|s| s.transaction_micros()).map(|t| ZoneTime::Instant(t.div_euclid(SECOND))),
+        };
+        if let (Some(at), Some(zone)) = (at, services.and_then(|s| s.time_zone())) {
+            if let Some(offset) = at.abbreviation(name, zone) {
+                clock.east = default_east.map(|_| offset.seconds());
+                return Ok(clock);
+            }
+        }
+    }
     match Time::parse(tail, default_east) {
         Err(TimeError::Syntax) => {}
         result => return result,
     }
-    let (wall, name) = tail
-        .rsplit_once(char::is_whitespace)
-        .ok_or(TimeError::Syntax)?;
-    let zone = jiff::tz::TimeZone::get(name).map_err(|_| TimeError::Syntax)?;
-    let mut clock = Time::parse(wall, default_east)?;
-    let midnight = i64::from(date.days()) * 86_400;
-    let east = zone
-        .offset_at_local(midnight + clock.micros / SECOND)
-        .map_err(|_| TimeError::Range)?;
+    let (wall, name) = tail.rsplit_once(char::is_whitespace).unwrap_or(("", tail));
+    if !name.as_bytes().first().is_some_and(u8::is_ascii_alphabetic) {
+        return Err(TimeError::Syntax);
+    }
+    let zone = jiff::tz::TimeZone::get(name).map_err(|_| {
+        if name.contains(['/', '-']) {
+            TimeError::UnknownZone(name.to_ascii_lowercase())
+        } else {
+            TimeError::Syntax
+        }
+    })?;
+    // The trailing zone already supplied this field. Do not silently
+    // overwrite a displacement or abbreviation parsed in the clock.
+    let mut clock = Time::parse_wall(wall.trim())?;
+    // A regional offset is a property of a local date and time.
+    let midnight = i64::from(date.ok_or(TimeError::Syntax)?.days()) * 86_400;
+    let east = zone.offset_at_local(midnight + clock.micros / SECOND).map_err(|_| TimeError::Range)?;
     clock.east = default_east.map(|_| east);
     Ok(clock)
 }
@@ -161,6 +189,12 @@ fn zone_offset(call: &FunctionCall<'_>) -> Result<i32, FunctionError> {
         return Ok(east);
     }
     let name = raw.trim();
+    let services = call.context().services;
+    if let (Some(zone), Some(now)) = (services.time_zone(), services.transaction_micros()) {
+        if let Some(east) = ZoneTime::Instant(now.div_euclid(SECOND)).abbreviation(name, zone) {
+            return Ok(east.seconds());
+        }
+    }
     if let Ok(east) = fixed_offset(name) {
         // POSIX zone specifications count hours west of UTC.
         return Ok(if name.starts_with(['+', '-']) {
@@ -186,17 +220,24 @@ pub(crate) fn clock_zone(call: &FunctionCall<'_>) -> Result<ScalarValue, Functio
     call.text_result(&shifted.to_string())
 }
 
+pub(super) fn is_now(raw: &str) -> bool {
+    raw.eq_ignore_ascii_case("now")
+}
+
 pub(super) fn relative_time(
     raw: &str, target: Oid, services: &dyn crate::ExecutionServices,
 ) -> Result<Option<i64>, FunctionError> {
     const DAY: i64 = 86_400 * SECOND;
-    let offset = if raw.eq_ignore_ascii_case("now") { None }
+    let offset = if is_now(raw) { None }
         else if raw.eq_ignore_ascii_case("today") { Some(0) }
         else if raw.eq_ignore_ascii_case("tomorrow") { Some(1) }
         else if raw.eq_ignore_ascii_case("yesterday") { Some(-1) }
         else { return Ok(None) };
-    let Some(now) = services.transaction_micros() else { return Ok(None) };
+    let clock_only = matches!(target, Oid::TIME | Oid::TIME_WITH_TIME_ZONE);
+    if clock_only && offset.is_some() { return Ok(None); }
+    let now = services.transaction_micros().ok_or(FunctionError::MissingInput)?;
     let local = now + i64::from(services.current_time_offset()?) * SECOND;
+    if clock_only { return Ok(Some(local.rem_euclid(DAY))); }
     let day = local.div_euclid(DAY) + offset.unwrap_or(0);
     if target == Oid::DATE { return Ok(Some(day)); }
     let wall = if offset.is_some() { day * DAY } else { local };
@@ -233,6 +274,8 @@ pub(super) fn date_input(raw: &str, order: sql_types::postgres::DateOrder) -> Re
         let mut diagnostic = match e {
             DateError::Syntax => Diagnostic::error(SqlState::INVALID_DATETIME_FORMAT,
                 format!(r#"invalid input syntax for type date: "{raw}""#)),
+            DateError::Displacement => Diagnostic::error(SqlState::INVALID_TIME_ZONE_DISPLACEMENT_VALUE,
+                format!(r#"time zone displacement out of range: "{raw}""#)),
             DateError::Range => Diagnostic::error(SqlState::DATETIME_FIELD_OVERFLOW,
                 format!(r#"date out of range: "{raw}""#)),
             DateError::Order | DateError::Field => Diagnostic::error(SqlState::DATETIME_FIELD_OVERFLOW,

@@ -1,7 +1,7 @@
 Warnings:
-NOTICE	00000	return type intbits is only a shell
+NOTICE	42809	return type intbits is only a shell
 Warnings:
-NOTICE	00000	argument type intbits is only a shell
+NOTICE	42809	argument type intbits is only a shell
 negative	one
 -1077936128	1
 negative_zero

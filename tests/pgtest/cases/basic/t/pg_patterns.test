@@ -1,0 +1,72 @@
+--disable_query_log
+SELECT 'É' COLLATE pg_unicode_fast ILIKE 'é' AS folded, 'É' COLLATE "C" ILIKE 'é' AS ascii, 'İ' COLLATE pg_unicode_fast ILIKE '_' AS expanded;
+SELECT initcap('élÈVE' COLLATE pg_unicode_fast) AS title, initcap('ΟΣ' COLLATE pg_unicode_fast) AS greek;
+EXPLAIN (VERBOSE, COSTS OFF) SELECT random() IN (1, 4, 8.0);
+EXPLAIN (VERBOSE, COSTS OFF) SELECT random()::int IN (1, 4, 8.0);
+SELECT repeat('a',4096) LIKE ('%' || repeat('a',256) || 'b') AS suffix,
+       repeat('a',4096) LIKE ('%' || repeat('a',256) || 'b%') AS contains;
+BEGIN;
+CREATE DOMAIN item AS text;
+CREATE FUNCTION no_match(item,item) RETURNS boolean AS 'SELECT false' LANGUAGE sql IMMUTABLE;
+CREATE OPERATOR ~~ (FUNCTION=no_match, LEFTARG=item, RIGHTARG=item);
+CREATE TABLE items (v item);
+INSERT INTO items VALUES ('a');
+SELECT v ~~ 'a'::item AS op, v LIKE 'a'::item AS keyword FROM items;
+SELECT v FROM items WHERE v LIKE 'a'::item;
+ROLLBACK;
+SELECT initcap('ǳabc ǆabc ßa' COLLATE pg_unicode_fast) AS title,
+       initcap('aΣ̈ο' COLLATE pg_unicode_fast) AS contextual;
+--error 42P21
+SELECT ('É' COLLATE "C") ILIKE ('é' COLLATE pg_unicode_fast) ESCAPE '!';
+--error 42P21
+SELECT ('a' COLLATE "C") LIKE 'a' ESCAPE ('!' COLLATE pg_unicode_fast);
+SELECT '星abc' LIKE '%_abc' AS matched, 'abc' LIKE '%_abc' AS short,
+       repeat('a',4096) LIKE ('%_' || repeat('a',256) || 'b') AS mixed;
+BEGIN;
+CREATE DOMAIN label AS text;
+CREATE FUNCTION label_score(label,label) RETURNS int AS 'SELECT 42' LANGUAGE sql IMMUTABLE;
+CREATE OPERATOR ~~ (FUNCTION=label_score, LEFTARG=label, RIGHTARG=label);
+SELECT 'a'::label ~~ 'b'::label AS op, 'a'::label LIKE 'b'::label AS keyword;
+--error 42804
+SELECT 1 WHERE 'a'::label LIKE 'b'::label;
+ROLLBACK;
+BEGIN;
+CREATE EXTENSION pg_trgm;
+CREATE TABLE folded_names (id int, v text);
+INSERT INTO folded_names VALUES (1,'İbc'), (2,'i̇bc'), (3,'other');
+CREATE INDEX folded_idx ON folded_names USING gin(v gin_trgm_ops);
+SET LOCAL enable_seqscan=off;
+SELECT id FROM folded_names WHERE v ILIKE '%İbc%' COLLATE pg_unicode_fast ORDER BY id;
+SET LOCAL enable_bitmapscan=off;
+SELECT id FROM folded_names WHERE v ILIKE '%İbc%' COLLATE pg_unicode_fast ORDER BY id;
+ROLLBACK;
+SELECT 'éaaaaab中' LIKE '%_aaab_' AS anchored, 'aaaab' LIKE '%aa_b%' AS overlap,
+       'a_bcd' LIKE '%\_b_d%' AS escaped, 'aaaabc' LIKE '%_aaad%' AS absent;
+BEGIN;
+CREATE EXTENSION pg_trgm;
+CREATE TABLE unicode_names (id int, v text COLLATE pg_unicode_fast);
+INSERT INTO unicode_names VALUES (1,'İbc'), (2,'i̇bc'), (3,'RareTarget');
+CREATE INDEX unicode_idx ON unicode_names USING gin(v gin_trgm_ops);
+SET LOCAL enable_seqscan=off;
+EXPLAIN (COSTS OFF) SELECT id FROM unicode_names WHERE v ILIKE '%rare%';
+SELECT id FROM unicode_names WHERE v ILIKE '%İbc%' ORDER BY id;
+DELETE FROM unicode_names WHERE id=1;
+INSERT INTO unicode_names VALUES (4,'İbc');
+SELECT id FROM unicode_names WHERE v ILIKE '%i̇bc%' ORDER BY id;
+ROLLBACK;
+SELECT repeat('a',4096) LIKE ('%' || repeat('a',512) || '_b%') AS after_run,
+       repeat('a',4096) LIKE ('%a_' || repeat('\a',128) || 'b%') AS escaped_run,
+       'aaaab' LIKE '%aa_b%' AS overlap,
+       '雪中山é' LIKE '%中_é' AS end_match,
+       '雪中山é' LIKE '%中__é' AS too_short;
+SELECT 'a☃☃ba☃c' LIKE '%a_c%' AS wider_retry,
+       'a☃baéc' LIKE '%a_c%' AS narrower_retry,
+       'a☃b'::bytea LIKE '%a___b'::bytea AS binary_width;
+SELECT (repeat('a',16384)||'ccbé') LIKE '%a_b%' AS late_literal,
+       (repeat('a',16384)||'ccbee') LIKE '%a_b%' AS ascii_text,
+       (repeat('a',16384)||'cczé') LIKE '%a_b%' AS absent_literal,
+       'aaa雪b' LIKE '%a_b%' AS wide_match,
+       'a😄🎉b' LIKE '%a__b%' AS two_chars;
+select ('é😀Z' like '%é_Z%') as four, ('éZ' like 'e_Z') as combining, ('İbc' collate pg_unicode_fast ilike '_bc') as expanded;
+select '😀!b' like '%😀!!b' escape '!' as escaped, 'aé😃z' like '%a__z%' as exact_width;
+select (repeat('a',131072)||'ccbé') like '%a_b%' as late_miss, (repeat('a',131072)||'aéb') like '%a_b%' as late_hit;

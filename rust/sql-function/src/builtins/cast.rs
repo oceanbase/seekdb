@@ -129,6 +129,12 @@ pub(super) fn text(value: String) -> ScalarValue {
     ScalarValue::text(value.into_bytes().into(), TextCollation::C).expect("Rust strings are UTF-8")
 }
 
+pub fn validate_time(value: &str, target: Oid) -> Result<(), FunctionError> {
+    // As with relative dates, validation must not read the transaction clock.
+    if super::clock::is_now(value.trim()) { return Ok(()); }
+    postgres_input(value.to_owned(), target, -1).map(|_| ())
+}
+
 pub fn validate_date(value: &str, order: sql_types::postgres::DateOrder) -> Result<(), FunctionError> {
     let literal = temporal_fields(value);
     // Relative keywords require a transaction clock. Resolve them on execution.
@@ -352,6 +358,20 @@ fn render(
     if let (Some(ctx), Oid::REGPROC, ScalarValueView::Signed { value: n, .. }) = (context, source, value) {
         return Ok(ctx.services.procedure_label(Oid(n as u32))?.into_owned());
     }
+    if let (Some(ctx), ScalarValueView::Text { bytes, declaration, .. }) = (context, value) {
+        let ty = declaration.base_type();
+        if ty.record_fields().is_some() || ty.is_composite() || ty.record_element().is_some() {
+            let fields = if let Some(fields) = ty.record_fields() {
+                fields.iter().map(|(_, ty)| ty.base_type().oid()).collect::<Vec<_>>()
+            } else {
+                ctx.services.composite_types(ty.record_element().unwrap_or(ty.oid()))?
+                    .iter().map(|ty| ty.base_type().oid()).collect()
+            };
+            let text = charset::decode_utf8(bytes).map_err(|_| FunctionError::InvalidText)?;
+            return Ok(values::record::output(text, &fields, ty.record_element().is_some(),
+                ctx.services.date_style(), ctx.services.time_zone())?.into_owned());
+        }
+    }
     let style = match (context, source) {
         (Some(ctx), Oid::DATE | Oid::TIMESTAMP | Oid::TIMESTAMPTZ) => ctx.services.date_style(),
         _ => sql_types::postgres::DateStyle::Iso,
@@ -359,6 +379,10 @@ fn render(
     let zone = context.filter(|_| source == Oid::TIMESTAMPTZ).and_then(|ctx| ctx.services.time_zone());
     let escape = source == Oid::BYTEA && context.is_some_and(|ctx| ctx.services.bytea_escape());
     let result = values::text_output::format(value, source, style, zone, escape)?;
+    if let Some(ctx) = context.filter(|_| source.is_calendar_array()) {
+        return values::array::calendar_text(&result, source, ctx.services.date_style(),
+            |s| values::text_output::zone_at(ctx.services.time_zone()?, s)).ok_or(FunctionError::InvalidTemporal);
+    }
     if let (Some(ctx), Oid::INTERVAL, ScalarValueView::Text { .. }) = (context, source, value) {
         let span = super::extended::interval::parse(&result)?;
         return Ok(super::extended::interval::format(span, ctx.services.interval_style()));
@@ -378,6 +402,11 @@ pub(super) fn append_output(
         ScalarValueView::Null(_) => {}
         ScalarValueView::Signed { value, .. } if source == Oid::BOOL => {
             result.push_str(sql_types::postgres::boolean_output(value != 0));
+        }
+        ScalarValueView::Text { declaration, .. } if source.is_calendar_array()
+            || declaration.record_fields().is_some() || declaration.is_composite()
+            || declaration.record_element().is_some() => {
+            result.push_str(&render(Some(context), value, source)?);
         }
         ScalarValueView::Text {
             bytes, collation, ..
@@ -546,6 +575,26 @@ fn convert_representation(
     let target = result.builtin().ok_or(FunctionError::InvalidProgram)?;
     let view = value.view(source_type)?;
     let zone = context.and_then(|ctx| ctx.services.time_zone());
+    // Preserve dimensions and NULLs. Convert the stored values directly, so a
+    // time zone or a non-ISO DateStyle never gets applied in an intermediate cast.
+    if source.is_calendar_array() && (target.is_calendar_array() || target == Oid::TIME_ARRAY) {
+        let from = source.array_element().ok_or(FunctionError::InvalidProgram)?;
+        let to = target.array_element().ok_or(FunctionError::InvalidProgram)?;
+        let element = SqlType::from_catalog(to, result.typmod(), to.default_collation())
+            .ok_or(FunctionError::InvalidProgram)?;
+        let raw = charset::decode_utf8(value.as_bytes()?.ok_or(FunctionError::TypeMismatch)?)
+            .map_err(|_| FunctionError::InvalidText)?;
+        let mut array = Array::parse(raw, source).ok_or(FunctionError::InvalidText)?;
+        let input = from.sql_type();
+        for slot in &mut array.elements {
+            let Some(item) = slot else { continue };
+            let datum = values::array::calendar_value(item, from).ok_or(FunctionError::InvalidTemporal)?;
+            let converted = convert_representation(context, ScalarValue::bigint(datum), &input, from, &element)?;
+            // A non-null input can yield SQL NULL (e.g. infinite timestamp to time).
+            *slot = if converted.is_null() { None } else { Some(postgres_text(&converted, to)?) };
+        }
+        return Ok(text(array.to_string()));
+    }
     if source == Oid::JSONB && matches!(target,
         Oid::BOOL | Oid::INT2 | Oid::INT4 | Oid::INT8 | Oid::NUMERIC | Oid::FLOAT4 | Oid::FLOAT8)
     {
@@ -604,17 +653,27 @@ fn convert_representation(
             let east = if target == Oid::TIME_WITH_TIME_ZONE {
                 Some(context.map(|ctx| ctx.services.current_time_offset()).transpose()?.unwrap_or(0))
             } else { None };
-            let mut clock = super::clock::parse(&input, east).map_err(|why| {
-                use sql_error::SqlState;
-                let (state, message) = match why {
-                    TimeError::Syntax => (SqlState::INVALID_DATETIME_FORMAT,
-                        format!(r#"invalid input syntax for type {}: "{input}""#,
-                            if target == Oid::TIME { "time" } else { target.display_name() })),
-                    TimeError::Range => (SqlState::DATETIME_FIELD_OVERFLOW,
-                        format!(r#"date/time field value out of range: "{input}""#)),
-                };
-                FunctionError::Function(Box::new(sql_error::Diagnostic::error(state, message)))
-            })?;
+            let relative = context.map(|ctx| super::clock::relative_time(input.trim(), target, ctx.services))
+                .transpose()?.flatten();
+            let mut clock = if let Some(micros) = relative {
+                sql_types::postgres::time::Time { micros, east }
+            } else {
+                super::clock::parse(&input, east, context.map(|ctx| ctx.services)).map_err(|why| {
+                    use sql_error::SqlState;
+                    let (state, message) = match why {
+                        TimeError::Displacement => (SqlState::INVALID_TIME_ZONE_DISPLACEMENT_VALUE,
+                            format!(r#"time zone displacement out of range: "{input}""#)),
+                        TimeError::UnknownZone(name) => (SqlState::INVALID_PARAMETER_VALUE,
+                            format!(r#"time zone "{name}" not recognized"#)),
+                        TimeError::Syntax => (SqlState::INVALID_DATETIME_FORMAT,
+                            format!(r#"invalid input syntax for type {}: "{input}""#,
+                                if target == Oid::TIME { "time" } else { target.display_name() })),
+                        TimeError::Range => (SqlState::DATETIME_FIELD_OVERFLOW,
+                            format!(r#"date/time field value out of range: "{input}""#)),
+                    };
+                    FunctionError::Function(Box::new(sql_error::Diagnostic::error(state, message)))
+                })?
+            };
             clock.round_to(result.typmod());
             Ok(text(clock.to_string()))
         }
@@ -825,7 +884,7 @@ fn convert_representation(
         | Oid::INT2_VECTOR_ARRAY
         | Oid::XID_ARRAY
         | Oid::OID_VECTOR_ARRAY
-        | Oid::TIMESTAMPTZ_ARRAY | Oid::INTERVAL_ARRAY | Oid::TIMESTAMP_ARRAY
+        | Oid::TIMESTAMPTZ_ARRAY | Oid::INTERVAL_ARRAY | Oid::TIMESTAMP_ARRAY | Oid::DATE_ARRAY | Oid::TIME_ARRAY
         | Oid::INT2_ARRAY
         | Oid::OID_ARRAY
         | Oid::REGCLASS_ARRAY
@@ -846,12 +905,14 @@ fn convert_representation(
             } else {
                 target
             };
-            let mut array = if matches!(ty, Oid::BYTEA_ARRAY | Oid::JSON_ARRAY | Oid::JSONPATH_ARRAY | Oid::JSONB_ARRAY | Oid::INTERVAL_ARRAY | Oid::TIMESTAMPTZ_ARRAY | Oid::TIMESTAMP_ARRAY | Oid::XID_ARRAY | Oid::INT2_ARRAY | Oid::INT4_ARRAY | Oid::INT8_ARRAY) {
+            let mut array = if matches!(ty, Oid::BYTEA_ARRAY | Oid::JSON_ARRAY | Oid::JSONPATH_ARRAY | Oid::JSONB_ARRAY | Oid::INTERVAL_ARRAY | Oid::TIMESTAMPTZ_ARRAY | Oid::TIMESTAMP_ARRAY | Oid::DATE_ARRAY | Oid::TIME_ARRAY | Oid::XID_ARRAY | Oid::INT2_ARRAY | Oid::INT4_ARRAY | Oid::INT8_ARRAY) {
                 let element = ty.array_element().ok_or(FunctionError::InvalidProgram)?;
+                let element_type = SqlType::from_catalog(element, result.typmod(), element.default_collation())
+                    .ok_or(FunctionError::InvalidProgram)?;
                 let mut items = Vec::new();
                 let mut failure = None;
                 let dimensions = Array::try_visit(&input, ty, |item| {
-                    match item.map(|raw| input_value(context, raw.to_owned(), &element.sql_type())
+                    match item.map(|raw| input_value(context, raw.to_owned(), &element_type)
                         .and_then(|number| postgres_text(&number, element))).transpose()
                     {
                         Ok(value) => { items.push(value); Some(()) }
@@ -864,6 +925,12 @@ fn convert_representation(
             };
             if matches!(target, Oid::BPCHAR_ARRAY | Oid::VARCHAR_ARRAY | Oid::TEXT_ARRAY) {
                 for item in array.elements.iter_mut().flatten() {
+                    // The boolean-to-text cast spells out true/false. Array
+                    // serialization instead uses boolout's one-letter form.
+                    if source == Oid::BOOL_ARRAY {
+                        let element = input_value(context, std::mem::take(item), &Oid::BOOL.sql_type())?;
+                        *item = postgres_text(&element, Oid::BOOL)?;
+                    }
                     if source == Oid::BPCHAR_ARRAY && target != Oid::BPCHAR_ARRAY {
                         item.truncate(item.trim_end_matches(' ').len());
                     }

@@ -251,7 +251,7 @@ enum State {
     Running,
     Failed,
     Ready(Box<Cursor>),
-    Bound,
+    Bound(Vec<ScalarValue>),
     Executing,
 }
 
@@ -264,7 +264,7 @@ impl Portal {
         if let State::Ready(cursor) = &mut self.state { Some(cursor) } else { None }
     }
 
-    fn wire(&self) -> bool { matches!(self.state, State::Bound | State::Executing) }
+    fn wire(&self) -> bool { matches!(self.state, State::Bound(_) | State::Executing) }
 }
 
 #[derive(Default)]
@@ -398,7 +398,7 @@ impl Portals {
 
     pub(super) fn close(&mut self, name: &str) -> error::Result<()> {
         if name.is_empty() {
-            self.remove_where(|portal| matches!(portal.state, State::Ready(_) | State::Failed | State::Bound));
+            self.remove_where(|portal| matches!(portal.state, State::Ready(_) | State::Failed | State::Bound(_)));
         } else {
             let portal = self.entries.get(name).ok_or_else(|| missing(name))?;
             if matches!(portal.state, State::Opening | State::Running | State::Executing) {
@@ -437,13 +437,12 @@ fn missing(name: &str) -> error::Error {
 }
 
 impl Session {
-    /// The wire store owns parameters and result formats. The session owns
-    /// cursor names, query visibility, and cleanup on SQL CLOSE and rollback.
-    pub fn bind_portal(&mut self, name: &str, sql: &[u8]) -> error::Result<()> {
+    /// A bound portal owns typed parameters until CLOSE or transaction end.
+    pub fn bind_portal(&mut self, name: &str, sql: &[u8], parameters: Vec<ScalarValue>) -> error::Result<()> {
         if name.is_empty() { self.forget_portal(name); }
         let portals = self.activity.cursors.get_mut();
         portals.begin(name, sql)?;
-        portals.entries.get_mut(name).ok_or_else(|| missing(name))?.state = State::Bound;
+        portals.entries.get_mut(name).ok_or_else(|| missing(name))?.state = State::Bound(parameters);
         Ok(())
     }
 
@@ -460,13 +459,14 @@ impl Session {
         std::mem::take(&mut self.activity.cursors.get_mut().closed_wire)
     }
 
-    pub fn with_portal<T>(&mut self, name: &str, run: impl FnOnce(&mut Self) -> error::Result<T>) -> error::Result<T> {
-        let portal = self.activity.cursors.get_mut().entries.get_mut(name)
-            .filter(|p| matches!(p.state, State::Bound)).ok_or_else(|| missing(name))?;
+    pub fn with_portal<T>(&mut self, name: &str, run: impl FnOnce(&mut Self, &[ScalarValue]) -> error::Result<T>) -> error::Result<T> {
+        let portal = self.activity.cursors.get_mut().entries.get_mut(name).ok_or_else(|| missing(name))?;
+        let State::Bound(values) = &mut portal.state else { return Err(missing(name)) };
+        let values = std::mem::take(values);
         portal.state = State::Executing;
-        let result = run(self);
+        let result = run(self, &values);
         if let Some(portal) = self.activity.cursors.get_mut().entries.get_mut(name) {
-            if matches!(portal.state, State::Executing) { portal.state = State::Bound; }
+            if matches!(portal.state, State::Executing) { portal.state = State::Bound(values); }
         }
         result
     }
@@ -604,7 +604,7 @@ impl Session {
         let mut eager_casts = None;
         let pending = if !locking && node.requires_cte_materialization() {
             let mut casts = super::record::RecordCasts::default();
-            self.describe_writable_query(query, super::Parameters::Simple, 0, &mut casts)?;
+            self.describe_writable_query(query, super::Parameters::Simple, 0, &mut Vec::new(), &mut casts)?;
             eager_casts = Some(casts);
             let probe = self.cancellation_probe();
             let control = self

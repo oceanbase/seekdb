@@ -415,7 +415,7 @@ impl Conflict {
                 }
                 let internal = params.len();
                 if count > 0 {
-                    let binding::state::Parameters::Prepared(hints) = types else {
+                    let Some(hints) = types.types() else {
                         return Err(sql_error::unsupported());
                     };
                     let mut external = insert.parameter_types(count);

@@ -1,11 +1,11 @@
 Warnings:
-NOTICE	00000	return type ri_ctext is only a shell
+NOTICE	42809	return type ri_ctext is only a shell
 Warnings:
-NOTICE	00000	argument type ri_ctext is only a shell
+NOTICE	42809	argument type ri_ctext is only a shell
 Warnings:
-NOTICE	00000	return type ri_ioint is only a shell
+NOTICE	42809	return type ri_ioint is only a shell
 Warnings:
-NOTICE	00000	argument type ri_ioint is only a shell
+NOTICE	42809	argument type ri_ioint is only a shell
 a	folded	coerced
 ABC	abc	abc
 a	coerced

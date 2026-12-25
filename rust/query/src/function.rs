@@ -636,6 +636,9 @@ pub enum ComparisonOperator {
     /// Row programs can contain null-safe tests and composite equality
     /// without a pg_operator entry. The codec restricts this representation.
     Native(Comparison),
+    /// IS [NOT] TRUE/FALSE is a BooleanTest in PG. Execution uses the
+    /// same null-safe equality as DISTINCT, but simplification differs.
+    BooleanTest,
 }
 
 /// A range or simple CASE evaluates its subject once. Each comparison can
@@ -668,6 +671,7 @@ impl ComparisonOperator {
             }
             Self::UserComparison(_) | Self::NamedComparison { .. } | Self::HashedMembership { .. } => None,
             Self::Native(operation) => Some(operation),
+            Self::BooleanTest => Some(Comparison::NullSafeEq),
         }
     }
 
@@ -675,7 +679,7 @@ impl ComparisonOperator {
         match self {
             Self::Catalog(function) => function.volatility == Volatility::Immutable,
             Self::UserComparison(_) | Self::NamedComparison { .. } | Self::HashedMembership { .. } => false,
-            Self::Native(_) => true,
+            Self::Native(_) | Self::BooleanTest => true,
         }
     }
 }

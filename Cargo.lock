@@ -2155,6 +2155,7 @@ dependencies = [
  "json",
  "math",
  "md5",
+ "memchr",
  "pg_interval",
  "regex",
  "rust-stemmers",
@@ -2165,6 +2166,7 @@ dependencies = [
  "sql-types",
  "unicode-normalization",
  "unicode-properties",
+ "unicode_titlecase",
  "uuid-generator",
  "values",
  "xml-parser",
@@ -2532,6 +2534,12 @@ name = "unicode-properties"
 version = "0.1.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "7df058c713841ad818f1dc5d3fd88063241cc61f49f5fbea4b951e8cf5a8d71d"
+
+[[package]]
+name = "unicode_titlecase"
+version = "2.5.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "de023a2c2eb3e07fdf1be663df7010e23968a3b9a5e94d1a860f620bdfd233e2"
 
 [[package]]
 name = "untrusted"

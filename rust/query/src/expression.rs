@@ -487,6 +487,11 @@ impl Expr {
         match self {
             Self::Collate { .. } => Explicit,
             Self::Literal(_) => Coercible,
+            // A collatable call inherits the strength of an explicit COLLATE
+            // from its arguments, including calls introduced by the grammar.
+            Self::Call { return_type, operands, .. }
+                if return_type.collation_oid() != Oid::INVALID
+                && operands.iter().any(|arg| arg.collation_coercibility() == Explicit) => Explicit,
             Self::Case(case) => result_text_coercibility(
                 case.arms
                     .iter()
@@ -564,7 +569,20 @@ impl Expr {
         static F64: SqlType = Oid::FLOAT8.sql_type();
         Some(match self {
             Self::Null => &NULL,
-            Self::StatementTimestamp { with_zone, .. } => if *with_zone { &TSTZ } else { &TS },
+            Self::StatementTimestamp { with_zone, explicit_precision, precision, .. } => {
+                // Derive the declaration from the stored SQL syntax without
+                // changing the serialized representation of views.
+                if *explicit_precision {
+                    type Types = [SqlType; sql_types::FractionalSecondsPrecision::MAX as usize + 1];
+                    static TS_TYPES: std::sync::OnceLock<Types> = std::sync::OnceLock::new();
+                    static TSTZ_TYPES: std::sync::OnceLock<Types> = std::sync::OnceLock::new();
+                    let (types, oid) = if *with_zone { (&TSTZ_TYPES, Oid::TIMESTAMPTZ) }
+                        else { (&TS_TYPES, Oid::TIMESTAMP) };
+                    let types = types.get_or_init(|| std::array::from_fn(|p|
+                        SqlType::from_catalog(oid, p as i32, Oid::INVALID).expect("valid timestamp precision")));
+                    &types[usize::from(precision.digits())]
+                } else if *with_zone { &TSTZ } else { &TS }
+            },
             Self::Parameter(BoundParameter::Value { parameter_type, .. }) => parameter_type,
             Self::Parameter(BoundParameter::Prepare { sql_type, .. }) => sql_type.as_ref()?,
             Self::UserVariable(_) | Self::Quantified { .. } | Self::Row(_) => return None,
@@ -696,7 +714,7 @@ impl Predicate {
                 }
                 | Self::Exists { .. }
                 | Self::Compare {
-                    operator: ComparisonOperator::Native(Comparison::NullSafeEq),
+                    operator: ComparisonOperator::Native(Comparison::NullSafeEq) | ComparisonOperator::BooleanTest,
                     ..
                 }
         ) && self.any_child(Expr::nullable)

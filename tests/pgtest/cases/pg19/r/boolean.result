@@ -1,0 +1,188 @@
+one
+1
+true
+t
+false
+f
+true
+t
+false
+f
+true
+t
+false
+f
+true
+t
+true
+t
+false
+f
+false
+f
+true
+t
+false
+f
+false
+f
+true
+t
+false
+f
+pg_input_is_valid
+t
+pg_input_is_valid
+f
+message	detail	hint	sql_error_code
+invalid input syntax for type boolean: "junk"	NULL	NULL	22P02
+true
+t
+false
+f
+true
+t
+false
+f
+true
+t
+true
+t
+true
+t
+true
+t
+true
+t
+true	false
+t	f
+true	false
+t	f
+true	false
+true	false
+f1
+t
+t
+t
+f1
+t
+t
+t
+f1
+t
+t
+t
+f1
+f1
+f
+f1
+f
+f
+f
+f
+f1	f1
+t	f
+t	f
+t	f
+t	f
+t	f
+t	f
+t	f
+t	f
+t	f
+t	f
+t	f
+t	f
+f1	f1
+t	f
+t	f
+t	f
+t	f
+t	f
+t	f
+t	f
+t	f
+t	f
+t	f
+t	f
+t	f
+f1	f1
+f	f
+f	f
+f	f
+f	f
+f1	f1
+f	f
+f	f
+f	f
+f	f
+t	f
+t	f
+t	f
+t	f
+t	f
+t	f
+t	f
+t	f
+t	f
+t	f
+t	f
+t	f
+f1
+t
+t
+t
+f1
+t
+t
+t
+f1
+f
+f1
+f
+f1
+f1
+f1
+f
+f
+f
+f
+f1
+f
+f
+f
+f
+d	istrue	isnottrue	isfalse	isnotfalse	isunknown	isnotunknown
+true	t	f	f	t	f	t
+false	f	t	t	f	f	t
+null	f	t	f	t	t	f
+?column?
+NULL
+?column?
+NULL
+?column?
+NULL
+?column?
+f
+?column?
+f
+?column?
+f
+?column?
+NULL
+?column?
+NULL
+?column?
+NULL
+?column?
+t
+?column?
+t
+?column?
+t
+bool
+f
+bool
+t
+bool
+t

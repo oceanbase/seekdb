@@ -46,7 +46,7 @@ pub fn key_comparison(operator: ComparisonOperator) -> Option<Comparison> {
         ComparisonOperator::UserComparison(_)
         | ComparisonOperator::NamedComparison { .. }
         | ComparisonOperator::HashedMembership { .. } => None,
-        ComparisonOperator::Native(comparison) => Some(comparison),
+        ComparisonOperator::Native(_) | ComparisonOperator::BooleanTest => operator.operation(),
         ComparisonOperator::Catalog(procedure) => {
             use sql_types::postgres::builtins::{operator, OperatorName};
             let original = operator(procedure.operator?)?;

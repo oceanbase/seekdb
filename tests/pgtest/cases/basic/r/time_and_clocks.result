@@ -1,0 +1,217 @@
+oid	typname	typlen	typcategory
+1083	time	8	D
+oid	proname	proisstrict	provolatile	prorettype	proargtypes
+1102	time_lt	t	i	16	1083 1083
+1103	time_le	t	i	16	1083 1083
+1104	time_gt	t	i	16	1083 1083
+1105	time_ge	t	i	16	1083 1083
+1106	time_ne	t	i	16	1083 1083
+1145	time_eq	t	i	16	1083 1083
+1316	time	t	i	1083	1114
+1370	interval	t	i	1186	1083
+1419	time	t	i	1083	1186
+1968	time	t	i	1083	1083 23
+2024	timestamp	t	i	1114	1082
+2029	date	t	i	1082	1114
+2338	date_lt_timestamp	t	i	16	1082 1114
+2340	date_eq_timestamp	t	i	16	1082 1114
+2366	timestamp_eq_date	t	i	16	1114 1082
+2367	timestamp_gt_date	t	i	16	1114 1082
+castsource	casttarget	castfunc	castcontext
+1082	1114	2024	i
+1083	1083	1968	i
+1083	1186	1370	i
+1114	1082	2029	a
+1114	1083	1316	a
+1114	1114	1961	i
+t_zero	t_hm	t_compact	t_ms_frac	t_12am	t_12pm	t_pm	t_round
+00:00:00	04:05:00	04:05:06	00:04:05.5	00:00:00	12:00:00	16:05:00	04:05:06.79
+t_max_sub	t_7nines	t_leap	t_24	t_roll0	t_off	t_abbr	t_iana
+23:59:59.999999	24:00:00	24:00:00	24:00:00	24:00:00	04:05:06.789	04:05:06	15:36:39
+end_gt	end_eq_zero	t_max	t_min
+t	f	24:00:00	00:00:00
+ts_year_rollover	ts_7nines	cast_7nines	ts_date_only	ts_iso_t	ts_24_rollover	cast_ts_24	tm_clamp9	ts_clamp9	ts_time_rollover	ts_to_date	date_to_ts	time_to_iv	iv_gt24	iv_neg
+2025-01-01 00:00:00	2025-01-01 00:00:00	2025-01-01 00:00:00	2024-05-06 00:00:00	2024-05-06 01:02:03	2024-05-07 00:00:00	2024-05-07 00:00:00	04:05:06.123457	2024-05-06 04:05:06.123457	24:00:00	2024-05-06	2024-05-06 00:00:00	04:05:06	01:30:00	23:00:00
+Warnings:
+WARNING	22023	TIME(9) precision reduced to maximum allowed, 6
+WARNING	22023	TIMESTAMP(9) precision reduced to maximum allowed, 6
+dt_eq_midnight	dt_lt_eps	ts_lt_dt	dt_between_ts	dt_ts_coal
+t	t	t	t	2024-05-07 01:02:03
+dmy_d1	dmy_d2	dmy_dyn	dmy_ts	dmy_tsp
+2024-05-06	2024-05-06	2024-05-06	2024-05-06 01:02:03	2024-05-06 01:02:03.79
+mdy_d1	mdy_d2	mdy_tsp
+2024-06-05	2024-06-05	2024-06-05 01:02:03.79
+ymd_d1	single_digit_iso
+2024-05-06	1999-01-08
+tz_shanghai_day_eq	tz_shanghai_lt_ok
+t	t
+tz_utc_day_eq	cd_ty	lt_ty	lts_ty
+t	date	time without time zone	timestamp without time zone
+attname	atttypid	atttypmod	decl
+id	23	-1	integer
+event_date	1082	-1	date
+slot_time	1083	4	time(4) without time zone
+created_at	1114	2	timestamp(2) without time zone
+id	slot_time
+3	24:00:00
+id	slot_time
+2	09:30:15.6789
+3	24:00:00
+slot_time
+00:00:00
+09:30:15.6789
+24:00:00
+slot_time	slot_cnt
+24:00:00	1
+09:30:15.6789	1
+00:00:00	1
+id	m_id
+1	10
+2	10
+atttypmod	decl
+1	time(1) without time zone[]
+slots	rounded
+{12:00:00.1}	{12:34:56.8}
+dates
+{07/02/2023,NULL}
+date_parts
+07/02/2023,-
+id	event_date	slot_time
+1	2024-05-06	00:00:00
+2	2024-05-06	09:30:15.68
+3	2024-05-07	24:00:00
+id
+3
+total_after_restart
+5
+v_cd_ok	v_lt_ok	lt2_ty	lts2_ty
+t	t	time without time zone	timestamp without time zone
+view_sql
+ SELECT CURRENT_DATE AS cd,
+    LOCALTIME AS lt,
+    LOCALTIME(2) AS lt2,
+    LOCALTIMESTAMP(2) AS lts2;
+rounded	is_afternoon
+04:05:06.79	f
+rounded	is_afternoon
+24:00:00	t
+rounded	is_afternoon
+NULL	NULL
+before_epoch	after_epoch	leap_day
+1999-12-31 23:59:59	2000-01-01 00:00:01	2024-02-29
+lo	hi	same_inf	no_time
+-infinity	infinity	t	NULL
+ms	sec	midnight	part
+3120.000	3.120000	86400.000000	3.12
+leap_day	midnight	earlier
+2024-02-29	24:00:00	t
+leap_second
+00:01:00.5
+local_zone	relative_date	same_start
+1	2	t
+local_now	zoned_now
+t	t
+d	z	instant	same_local
+2024-02-01	10:00:00+08	2024-01-01 04:00:00+00	f
+id	d	z
+1	2024-02-01	10:00:00+08
+2	2024-02-01	10:00:00+08
+clocks	offsets
+1	1
+fold	gap
+01:30:00-05	02:30:00-05
+rounded	midnight
+24:00:00	24:00:00
+same
+f
+d	spring
+2024-11-03 06:30:00+00	2024-03-10 07:30:00+00
+k	x
+1	2024-01-01 00:00:00+00
+2	2023-12-31 16:00:00+00
+d
+2024-02-01 08:00:00+08
+literal	supplied	casted	promoted
+2024-01-01 08:00:00+08	2024-01-01 00:00:00+08	2024-01-01 00:00:00+08	2024-01-01 00:00:00+08
+literal	supplied	casted	promoted
+2024-01-01 00:00:00+00	2024-01-01 00:00:00+00	2024-01-01 00:00:00+00	2024-01-01 00:00:00+00
+v
+2024-02-01 08:00:00+08
+v
+2024-02-01 08:00:00+08
+instant
+2024-01-01 08:00:00+08
+instant
+2024-01-01 08:00:00+08
+instant
+2024-01-01 00:00:00+00
+id	bound_at	supplied
+1	2024-02-01 00:00:00+00	2024-01-31 16:00:00+00
+after_retries
+0
+id	bound_at	supplied
+2	2024-01-31 16:00:00+00	2024-01-31 16:00:00+00
+d	ts	supplied	supplied_ts
+2024-02-01	2024-02-01 00:00:00+00	2024-01-02	2024-01-31 16:00:00+00
+ts	tz	absent
+2024-02-01 01:02:03.456	2024-02-01 02:00:00+00	t
+first_call
+1
+first_rows
+0
+last_rows
+0
+v
+2024-01-31 16:00:00+00
+rendered	same_instant	lower_bound
+[0:2]={"2024-02-01 08:00:00+08",NULL,infinity}	t	0
+labels	joined
+[0:2]={"2024-02-01 08:00:00+08",NULL,infinity}	2024-02-01 08:00:00+08,missing,infinity
+local_times	local_dates	instants
+[0:2]={"2024-02-01 08:00:00",NULL,infinity}	[0:2]={2024-02-01,NULL,infinity}	{"2024-02-01 00:00:00+08",NULL}
+instant
+2024-02-01 08:00:00+08
+NULL
+infinity
+day
+2024-02-01
+NULL
+local_time
+2024-02-01 08:00:00
+NULL
+infinity
+instant	same_instant	midnight
+2024-01-31 19:00:00-05	t	2024-02-01 00:00:00-05
+repeated_hour
+{"2024-11-03 01:30:00-04","2024-11-03 01:30:00-05"}
+concat_ok	format_ok	json_output
+t	t	["2024-02-01T00:00:00+08:00",null]
+record_output
+("[0:1]={""2024-02-01 00:00:00+08"",NULL}")
+stored_instant
+[0:1]={"2024-01-31 16:00:00+00",NULL}
+[0:1]={"2024-01-31 16:00:00+00",NULL}
+chicago
+2024-02-01 00:00:00-06
+shanghai
+2024-02-01 00:00:00+08
+repeated_hour
+t
+clocks
+[0:3]={NULL,NULL,NULL,12:34:56}
+clocks
+{NULL,NULL,NULL,04:34:56}
+local_midnight	clock	daylight
+2024-01-01 00:00:00	00:00:00+08	2023-12-31 23:00:00+08
+same_instant
+t
+scalar_field	array_field	concat_ok	format_ok
+("2024-01-01 00:00:00+08")	("[0:1]={""2024-01-01 00:00:00+08"",NULL}")	t	t
+local_record
+("[0:1]={""01/01/2024 00:00:00 CST"",NULL}")
+first_hour	second_hour
+2024-11-03 05:30:00	2024-11-03 06:30:00
+undated	dated	compact
+00:00:00+08	00:00:00+08	12:00:00+08
+standard_time	daylight_time
+12:00:00-06	12:00:00-05

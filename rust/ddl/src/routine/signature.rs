@@ -126,7 +126,7 @@ pub(super) fn parameters(
                 {
                     let mut notice = sql_error::Notice::new(
                         "NOTICE",
-                        SqlState::SUCCESSFUL_COMPLETION,
+                        SqlState::WRONG_OBJECT_TYPE,
                         format!("argument type {} is only a shell", row.typname),
                     );
                     notice.position = Some(node.span().start + 1);

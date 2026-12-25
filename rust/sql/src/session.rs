@@ -194,21 +194,34 @@ fn output_batch_size(plan: &ReadPlan, access: &Access<'_>) -> error::Result<NonZ
 pub(crate) type QueryRows = (Vec<crate::SelectColumn>, Vec<Vec<ScalarValue>>);
 
 /// Ordinary prepared statements rebind under current relation locks on
-/// every execution. Only parameter and result types survive across DDL.
+/// every execution. Keep types and the input context used to bind literals.
 /// Literal and generic point plans rebind by OID and catalog revision.
 #[derive(Clone)]
 pub struct PreparedMetadata {
     pub parameters: Vec<Option<SqlType>>,
     pub columns: Vec<crate::SelectColumn>,
+    // Rebinding under fresh relation locks must not reinterpret constants.
+    input: Option<Arc<crate::temporal::Input>>,
+    // Direct write targets in binding order, including data-modifying WITH items.
+    write_targets: Vec<catalog::RelationVersion>,
     usage: Arc<prepared::PlanUsage>,
     records: record::RecordCasts,
 }
 
 impl PreparedMetadata {
+    fn binding_parameters(&self) -> Parameters<'_> {
+        match &self.input {
+            Some(input) => Parameters::Bound(&self.parameters, input.as_ref()),
+            None => Parameters::Prepared(&self.parameters),
+        }
+    }
+
     pub fn new(parameters: Vec<Option<SqlType>>, columns: Vec<crate::SelectColumn>) -> Self {
         Self {
             parameters,
             columns,
+            input: None,
+            write_targets: Vec::new(),
             usage: Arc::default(),
             records: Default::default(),
         }
@@ -240,11 +253,15 @@ impl ReadExecution {
     }
 }
 
+fn write_targets<'a>(prepared: Option<(&'a PreparedMetadata, &[ScalarValue])>) -> &'a [catalog::RelationVersion] {
+    prepared.map_or(&[], |(metadata, _)| &metadata.write_targets)
+}
+
 fn execution_parameters<'a>(
     prepared: Option<(&'a PreparedMetadata, &'a [ScalarValue])>,
 ) -> (Parameters<'a>, &'a [ScalarValue]) {
     match prepared {
-        Some((metadata, values)) => (Parameters::Prepared(&metadata.parameters), values),
+        Some((metadata, values)) => (metadata.binding_parameters(), values),
         None => (Parameters::Simple, &[]),
     }
 }
@@ -566,6 +583,21 @@ impl Session {
         style
     }
 
+    /// Wire text parameters use the binding session, independently of the
+    /// frozen literal context in the prepared statement.
+    pub fn parse_temporal_parameter(&self, text: &str, ty: &SqlType) -> Result<ScalarValue, sql_error::Diagnostic> {
+        self.literal_input().parse(text, ty).map_err(|err| match err {
+            sql_function::FunctionError::Function(report) => *report,
+            other => crate::into_diagnostic(physical_expr::Error::from(other).into()).unwrap_or_else(|_| {
+                sql_error::Diagnostic::error(sql_error::SqlState::INTERNAL_ERROR, "could not decode temporal parameter")
+            }),
+        })
+    }
+
+    fn literal_input(&self) -> crate::temporal::Input {
+        crate::temporal::Input::new(&self.settings, self.transaction_timestamp)
+    }
+
     fn compile_settings(&self) -> crate::CompileSettings {
         Self::compile_settings_for(&self.settings)
     }
@@ -817,6 +849,7 @@ impl Session {
                 query.node = node;
             }
         }
+        let mut write_targets = Vec::new();
         let mut records = record::RecordCasts::default();
         let (mut parameters, columns) = match statement {
             Statement::Session(SessionCommand::Cursor(node)) if count == 0 => {
@@ -850,13 +883,15 @@ impl Session {
             }
             Statement::Select { query, explain: Some(parser::query::ExplainFormat::Postgres(options)) } => {
                 let inputs = if query.node.requires_cte_materialization() {
-                    self.describe_writable_query(query, hints, count, &mut records)?.0
+                    self.describe_writable_query(query, hints, count, &mut write_targets, &mut records)?.0
                 } else if let Some(node) = query.node.merge_read() {
                     plan_read(&self.read_access()?, crate::QuerySource { node, ..query }, hints, ScanParameters::Describe)?.parameter_types(count)
                 } else if query.node.as_query().is_none() {
-                    write::WritePlan::compile(&self.read_access()?, crate::WriteSource {
+                    let plan = write::WritePlan::compile(&self.read_access()?, crate::WriteSource {
                         node: query.node, source: query.source, settings: query.settings,
-                    }, hints)?.parameter_types(count)
+                    }, hints)?;
+                    write_targets.push(plan.target_version());
+                    plan.parameter_types(count)
                 } else {
                     plan_read(&self.read_access()?, query, hints, ScanParameters::Describe)
                         .map_err(|err| parsed.locate(err))?.parameter_types(count)
@@ -864,7 +899,7 @@ impl Session {
                 (inputs, explain::plan_columns(options))
             }
             Statement::Select { query, explain: None } if query.node.requires_cte_materialization() => {
-                self.describe_writable_query(query, hints, count, &mut records).map_err(|err| parsed.locate(err))?
+                self.describe_writable_query(query, hints, count, &mut write_targets, &mut records).map_err(|err| parsed.locate(err))?
             }
             Statement::Select { query, explain: None } => {
                 let plan = plan_read(&self.read_access()?, query, hints, ScanParameters::Describe)
@@ -878,12 +913,13 @@ impl Session {
                 (plan.parameter_types(count), Vec::new())
             }
             Statement::Write(write) if write.node.requires_cte_materialization() => {
-                self.describe_writable_query(write.into(), hints, count, &mut records).map_err(|err| parsed.locate(err))?
+                self.describe_writable_query(write.into(), hints, count, &mut write_targets, &mut records).map_err(|err| parsed.locate(err))?
             }
             Statement::Write(write) => {
                 let access = self.read_access()?;
                 let plan = write::WritePlan::compile(&access, write, hints)
                     .map_err(|err| parsed.locate(err))?;
+                write_targets.push(plan.target_version());
                 (plan.parameter_types(count), plan.columns().to_vec())
             }
             _ => return Err(sql_error::unsupported()),
@@ -894,6 +930,8 @@ impl Session {
             }
         }
         let mut metadata = PreparedMetadata::new(parameters, columns);
+        metadata.input = Some(Arc::new(self.literal_input()));
+        metadata.write_targets = write_targets;
         metadata.records = records;
         Ok(Some(metadata))
     }
@@ -927,6 +965,7 @@ impl Session {
             cursors: Some(crate::session::cursor::View { sql: &self.activity.cursors, procedural: &self.portals }),
             settings: Some((self.config.as_ref(), self.execution_settings())),
             path: self.search_path(),
+            transaction_micros: Some(self.transaction_timestamp),
             statement_settings: None,
             bindings: Default::default(),
             common: &[], transition_tables: &[],
@@ -1200,7 +1239,15 @@ impl Session {
                 let parsed = statement.parse(settings)?;
                 match parsed.classify()? {
                     Statement::Select { query, explain: None } => {
-                        let types = Parameters::Prepared(&statement.metadata.parameters);
+                        if !statement.metadata.write_targets.is_empty() {
+                            let prepared = Some((&statement.metadata, values.as_slice()));
+                            if let Some(options) = explain {
+                                let rows = self.explain_query(query, prepared, options)?;
+                                return self.emit_rows(rows, &mut emit);
+                            }
+                            return self.materialized_query(query, prepared, &mut emit);
+                        }
+                        let types = statement.metadata.binding_parameters();
                         if let Some(options) = explain {
                             let compile = |access: &Access<'_>| {
                                 let (plan, origins, choice) = prepared::plan(access, query, &statement.metadata, &values, true)?;
@@ -1338,42 +1385,18 @@ impl Session {
                 Reply::Plan(rows) => self.emit_rows(rows, &mut emit),
                 reply => Ok(reply),
             },
-            Statement::Select { query, explain: Some(parser::query::ExplainFormat::Postgres(options)) } if options.analyze => {
-                self.mode_fixed = true;
-                if query.node.as_query().is_none() {
+            Statement::Select { query, explain: Some(parser::query::ExplainFormat::Postgres(options)) } => {
+                if options.analyze && query.node.as_query().is_none() {
+                    self.mode_fixed = true;
                     self.write(query.analyzed_write(options), prepared, &mut emit)
                         .map(|_| Reply::Rows).map_err(|err| parsed.locate(err))
                 } else {
-                    let implicit = self.active.is_none();
-                    let params = execution_parameters(prepared);
-                    let rows = self.with_statement(implicit, |session, access, writer, control, pending| {
-                        session.analyze_query(access, writer, control, pending, query, params, options)
-                    }).map_err(|err| parsed.locate(err))?;
+                    let rows = self.explain_query(query, prepared, options).map_err(|err| parsed.locate(err))?;
                     self.emit_rows(rows, &mut emit)
                 }
             }
-            Statement::Select { query, explain: Some(parser::query::ExplainFormat::Postgres(options)) } => {
-                let (types, _) = execution_parameters(prepared);
-                let rows = self.with_read_access(
-                    |access, _| explain::describe(access, query, types, options),
-                    |_, _, rows| Ok(rows),
-                ).map_err(|err| parsed.locate(err))?;
-                self.emit_rows(rows, &mut emit)
-            }
             Statement::Select { query, explain: None } if query.node.requires_cte_materialization() => {
-                self.mode_fixed = true;
-                let implicit = self.active.is_none();
-                let ((columns, rows), labels) = self.with_statement(implicit, |session, access, writer, control, pending| {
-                    let rows = session.execute_writable_query(access, writer, control, pending, query,
-                        execution_parameters(prepared))?;
-                    if let Some((metadata, _)) = prepared {
-                        metadata.validate_result(&rows.0)?;
-                    }
-                    let labels = write::returning_labels(access, Some(&rows))?;
-                    Ok((rows, labels))
-                }).map_err(|err| parsed.locate(err))?;
-                emit(&columns, rows, ObjectNames::new(Some(Labels::Saved(&labels))))?;
-                Ok(Reply::Rows)
+                self.materialized_query(query, prepared, &mut emit).map_err(|err| parsed.locate(err))
             }
             Statement::Select {
                 query,
@@ -1390,6 +1413,47 @@ impl Session {
             }
             _ => Err(sql_error::unsupported()),
         }
+    }
+
+    fn explain_query(
+        &mut self,
+        query: crate::QuerySource<'_>,
+        prepared: Option<(&PreparedMetadata, &[ScalarValue])>,
+        options: parser::query::PgExplainOptions,
+    ) -> error::Result<QueryRows> {
+        let params = execution_parameters(prepared);
+        if options.analyze {
+            self.mode_fixed = true;
+            self.with_statement(self.active.is_none(), |session, access, writer, control, pending| {
+                session.analyze_query(access, writer, control, pending, query, params, options, write_targets(prepared))
+            })
+        } else {
+            self.with_read_access(
+                |access, _| explain::describe(access, query, params.0, options),
+                |_, _, rows| Ok(rows),
+            )
+        }
+    }
+
+    fn materialized_query(
+        &mut self,
+        query: crate::QuerySource<'_>,
+        prepared: Option<(&PreparedMetadata, &[ScalarValue])>,
+        emit: &mut impl FnMut(&[crate::SelectColumn], Vec<Vec<ScalarValue>>, ObjectNames<'_>) -> error::Result<()>,
+    ) -> error::Result<Reply> {
+        self.mode_fixed = true;
+        let implicit = self.active.is_none();
+        let ((columns, rows), labels) = self.with_statement(implicit, |session, access, writer, control, pending| {
+            let rows = session.execute_writable_query(access, writer, control, pending, query,
+                execution_parameters(prepared), write_targets(prepared))?;
+            if let Some((metadata, _)) = prepared {
+                metadata.validate_result(&rows.0)?;
+            }
+            let labels = write::returning_labels(access, Some(&rows))?;
+            Ok((rows, labels))
+        })?;
+        emit(&columns, rows, ObjectNames::new(Some(Labels::Saved(&labels))))?;
+        Ok(Reply::Rows)
     }
 
     fn read(
@@ -1530,6 +1594,7 @@ impl Session {
                 settings: Some((self.config.as_ref(), &self.settings)),
                 path: catalog::SearchPath::new(self.settings.search_path(), self.settings.current_user())
                     .with_temporary(self.temporary.get()),
+                transaction_micros: Some(self.transaction_timestamp),
                 statement_settings: None,
                 bindings: Default::default(),
                 common: &[], transition_tables: &[],
@@ -1598,6 +1663,7 @@ impl Session {
                 settings: Some((self.config.as_ref(), &self.settings)),
                 path: catalog::SearchPath::new(self.settings.search_path(), self.settings.current_user())
                     .with_temporary(self.temporary.get()),
+                transaction_micros: Some(self.transaction_timestamp),
                 statement_settings: None,
                 bindings: Default::default(),
                 common: &[], transition_tables: &[],

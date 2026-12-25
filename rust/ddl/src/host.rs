@@ -72,7 +72,7 @@ pub trait Execution {
         run: impl FnOnce(&dyn Maintenance) -> error::Result<()>,
     ) -> error::Result<()>;
 
-    fn binding<'a>(&self, schema: &'a str) -> binding::BindingContext<'a>;
+    fn binding<'a>(&'a self, schema: &'a str) -> binding::BindingContext<'a>;
     fn access(&self) -> error::Result<impl StatementAccess<Output = Self::Output> + '_>;
 
     fn with_resolver<T>(

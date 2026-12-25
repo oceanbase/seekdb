@@ -452,7 +452,7 @@ mod tests {
             "CREATE TABLE t(id INT ZEROFILL)", "CREATE TABLE t(id INT) ENGINE=InnoDB",
             "CREATE TABLE t(s TEXT CHARACTER SET utf8)", "ALTER TABLE t MODIFY x int",
             "ALTER TABLE t CHANGE x y int", "OPTIMIZE TABLE t", "RENAME TABLE t TO u",
-            "SELECT CONVERT('abc' USING utf8)", "SELECT 1 <=> 2", "VALUES ROW(1)", "SELECT 1 MINUS SELECT 2", "EXPLAIN EXTENDED SELECT 1",
+            "SELECT CONVERT('abc' USING utf8)", "VALUES ROW(1)", "SELECT 1 MINUS SELECT 2", "EXPLAIN EXTENDED SELECT 1",
             "PREPARE p FROM 'select 1'", "EXECUTE p USING @v", "KILL QUERY 42",
         ] {
             let error = parse(sql.as_bytes(), SqlMode::default(), ParseMode::Sql, bounds())
@@ -471,6 +471,10 @@ mod tests {
         assert_eq!(add, crate::BinaryOperator::Add);
         assert_eq!(left.span().end, 1);
         assert_eq!(right.binary_expression().unwrap().0, crate::BinaryOperator::Multiply);
+        // PostgreSQL looks up this operator by name during binding.
+        let parsed = parse_expression(b"1 <=> 2").unwrap();
+        let (schema, name, operands) = parsed.root().qualified_operator().unwrap();
+        assert_eq!((schema, name, operands.len()), ("", "<=>", 2));
         let failure = parse_expression(b"1 +").err().expect("missing right operand");
         assert_eq!(failure.kind, ParseErrorKind::Syntax);
         assert_eq!(failure.diagnostic.span.start, 3);
@@ -640,20 +644,41 @@ pub fn parse(sql: &[u8], mode: SqlMode, parse_mode: ParseMode, bounds: StackBoun
     Ok(Parsed { root, parameters, truncated, precision_warnings })
 }
 
-// Normalize SQL clock keywords once, before binding. Even an empty scan
-// reports an excessive precision, and a scan of many rows reports it once.
+// Normalize clock keywords, casts and type declarations once before
+// binding. A precision warning belongs to the type, not each input row.
 fn clock_precision(node: &mut Node, warnings: &mut Vec<String>) {
-    let [name, args] = node.children.as_mut_slice() else { return };
-    if name.kind != Kind::CallName || args.kind != Kind::CallArguments { return; }
-    let ([name], [p]) = (name.children.as_slice(), args.children.as_mut_slice()) else { return };
-    if name.value != 0 || p.kind != Kind::Int || p.value <= 6 { return; }
-    let (ty, zone) = match (node.kind, name.text.as_str()) {
-        (Kind::CurrentTimestamp, "localtimestamp") => ("TIMESTAMP", ""),
-        (Kind::CurrentTimestamp, "current_timestamp") => ("TIMESTAMP", " WITH TIME ZONE"),
-        (Kind::Function, "localtime") => ("TIME", ""),
-        (Kind::Function, "current_time") => ("TIME", " WITH TIME ZONE"),
+    let (ty, zone, p) = match node.kind {
+        Kind::DataType | Kind::CastType => {
+            let [p, other @ ..] = node.children.as_mut_slice() else { return };
+            let name = match other {
+                [] => node.text.as_str(),
+                [reference] if reference.kind == Kind::TypeReference && reference.children.is_empty() => reference.text.as_str(),
+                _ => return,
+            };
+            match name {
+                "time" => ("TIME", "", p),
+                "timetz" => ("TIME", " WITH TIME ZONE", p),
+                "timestamp" => ("TIMESTAMP", "", p),
+                "timestamptz" => ("TIMESTAMP", " WITH TIME ZONE", p),
+                _ => return,
+            }
+        }
+        Kind::CurrentTimestamp | Kind::Function => {
+            let [name, args] = node.children.as_mut_slice() else { return };
+            if name.kind != Kind::CallName || args.kind != Kind::CallArguments { return; }
+            let ([name], [p]) = (name.children.as_slice(), args.children.as_mut_slice()) else { return };
+            if name.value != 0 { return; }
+            match (node.kind, name.text.as_str()) {
+                (Kind::CurrentTimestamp, "localtimestamp") => ("TIMESTAMP", "", p),
+                (Kind::CurrentTimestamp, "current_timestamp") => ("TIMESTAMP", " WITH TIME ZONE", p),
+                (Kind::Function, "localtime") => ("TIME", "", p),
+                (Kind::Function, "current_time") => ("TIME", " WITH TIME ZONE", p),
+                _ => return,
+            }
+        }
         _ => return,
     };
+    if p.kind != Kind::Int || !(7..=i32::MAX as u64).contains(&p.value) { return; }
     warnings.push(format!("{ty}({}){zone} precision reduced to maximum allowed, 6", p.value));
     p.value = 6;
     p.text = "6".into();
@@ -671,7 +696,7 @@ fn prepare_tokens(
             let reason = if view { "views must not contain SELECT INTO" } else { "SELECT ... INTO is not allowed here" };
             return Err(ParseFailure::at(ParseErrorKind::Syntax, reason, node.span()));
         }
-        if matches!(node.kind, Kind::CurrentTimestamp | Kind::Function) {
+        if matches!(node.kind, Kind::CurrentTimestamp | Kind::Function | Kind::DataType | Kind::CastType) {
             clock_precision(node, precision_warnings);
         }
         if node.kind == Kind::Ident && node.as_text().len() > 63 {

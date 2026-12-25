@@ -28,6 +28,7 @@ pub fn supports_builtin(oid: Oid) -> bool {
                 | Oid::JSONB_ARRAY
                 | Oid::XID_ARRAY
                 | Oid::TIMESTAMP_ARRAY
+                | Oid::DATE_ARRAY | Oid::TIME_ARRAY
                 | Oid::TIMESTAMPTZ_ARRAY
                 | Oid::INT2_VECTOR_ARRAY
                 | Oid::OID_VECTOR_ARRAY
@@ -73,11 +74,57 @@ pub(crate) fn compare(ty: &SqlType, left: &[u8], right: &[u8]) -> Option<Orderin
             let parse = |s: &str| Network::parse(s, oid == Oid::CIDR_ARRAY).map(network_key);
             a.compare_by(&b, |x, y| Some(parse(x)?.cmp(&parse(y)?)))
         }
+        Oid::DATE_ARRAY => a.compare_by(&b, |x, y| Some(date_value(x)?.cmp(&date_value(y)?))),
+        Oid::TIME_ARRAY => a.compare_by(&b, |x, y| Some(time_micros(x)?.cmp(&time_micros(y)?))),
         Oid::TIMESTAMP_ARRAY | Oid::TIMESTAMPTZ_ARRAY => a.compare_by(&b, |x, y| {
             Some(timestamp_micros(x)?.cmp(&timestamp_micros(y)?))
         }),
         _ => a.compare(&b, oid),
     }
+}
+
+/// Array storage is ISO, with timestamp instants normalized to UTC.
+/// Apply session formatting only when producing external text.
+pub fn calendar_text(
+    text: &str, oid: Oid, style: DateStyle, zone_at: impl Fn(i64) -> Option<(i32, String)>,
+) -> Option<String> {
+    if oid != Oid::TIMESTAMPTZ_ARRAY && matches!(style, DateStyle::Iso) {
+        return Some(text.to_owned());
+    }
+    let mut array = Array::parse(text, oid)?;
+    format_calendar_elements(&mut array, oid, style, zone_at)?;
+    Some(array.to_string())
+}
+
+pub fn format_calendar_elements(
+    array: &mut Array, oid: Oid, style: DateStyle, zone_at: impl Fn(i64) -> Option<(i32, String)>,
+) -> Option<()> {
+    for item in array.elements.iter_mut().flatten() {
+        *item = match oid {
+            Oid::DATE_ARRAY => date_value(item)?.text(style),
+            Oid::TIMESTAMP_ARRAY | Oid::TIMESTAMPTZ_ARRAY => crate::text_output::timestamp_output(
+                timestamp_micros(item)?, oid == Oid::TIMESTAMPTZ_ARRAY, style, &zone_at,
+            )?,
+            _ => return None,
+        };
+    }
+    Some(())
+}
+
+pub fn calendar_value(text: &str, element: Oid) -> Option<i64> {
+    match element {
+        Oid::DATE => Some(date_value(text)?.days().into()),
+        Oid::TIMESTAMP | Oid::TIMESTAMPTZ => timestamp_micros(text),
+        _ => None,
+    }
+}
+
+pub fn date_value(s: &str) -> Option<sql_types::postgres::DateValue> {
+    sql_types::postgres::DateValue::parse(s, sql_types::postgres::DateOrder::Ymd).ok()
+}
+
+pub fn time_micros(s: &str) -> Option<i64> {
+    Some(Time::from_storage(s, false).ok()?.micros)
 }
 
 // Both timestamp array types store ISO text with no session formatting.

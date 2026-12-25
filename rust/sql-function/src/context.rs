@@ -123,10 +123,12 @@ pub trait ExecutionServices {
     }
     /// A time without a date takes its default offset at transaction start.
     fn current_time_offset(&self) -> Result<i32, FunctionError> {
-        Ok(0)
+        let zone = self.time_zone().ok_or(FunctionError::MissingInput)?;
+        self.transaction_zone_offset(zone)
     }
-    fn transaction_zone_offset(&self, _zone: &dyn values::TimestampTimeZone) -> Result<i32, FunctionError> {
-        Err(FunctionError::MissingInput)
+    fn transaction_zone_offset(&self, zone: &dyn values::TimestampTimeZone) -> Result<i32, FunctionError> {
+        let micros = self.transaction_micros().ok_or(FunctionError::MissingInput)?;
+        Ok(zone.offset_at_utc(micros.div_euclid(1_000_000))?)
     }
     fn creation_namespace(&self) -> Result<Option<&str>, FunctionError>;
     fn client_is_blocked_by(&self, client_id: u32, owners: &[u32]) -> Result<bool, FunctionError>;
@@ -157,11 +159,18 @@ pub trait ExecutionControl {
 type SessionCall<'a> = dyn Fn(SessionFunction, &[ScalarValue]) -> Result<ScalarValue, FunctionError> + 'a;
 
 struct Standalone<'a> {
+    transaction_micros: Option<i64>,
+    date_order: sql_types::postgres::DateOrder,
+    zone: Option<&'a dyn values::TimestampTimeZone>,
     calls: Option<&'a SessionCall<'a>>,
     relation: Option<(Oid, &'a str)>,
 }
 
 impl ExecutionServices for Standalone<'_> {
+    fn date_order(&self) -> sql_types::postgres::DateOrder { self.date_order }
+    fn time_zone(&self) -> Option<&dyn values::TimestampTimeZone> { self.zone }
+    fn transaction_micros(&self) -> Option<i64> { self.transaction_micros }
+
     fn call(&self, function: SessionFunction, arguments: &[ScalarValue]) -> Result<ScalarValue, FunctionError> {
         if let (SessionFunction::CurrentSetting, [name]) = (function, arguments) {
             if name.as_bytes()?.is_some_and(|n| n.eq_ignore_ascii_case(b"search_path")) {
@@ -206,12 +215,22 @@ pub fn with_standalone_context<T>(run: impl FnOnce(FunctionContext<'_>) -> T) ->
 pub fn with_relation_context<T>(
     relation: Option<(Oid, &str)>, calls: Option<&SessionCall<'_>>, run: impl FnOnce(FunctionContext<'_>) -> T,
 ) -> T {
-    let services = Standalone { relation, calls };
-    let state = sql_session::SessionState::new(0);
-    let session = state.begin_statement();
-    run(FunctionContext {
-        session: &session,
-        services: &services,
-        control: &services,
-    })
+    Standalone { relation, calls, transaction_micros: None, date_order: sql_types::postgres::DateOrder::Mdy, zone: None }.run(run)
+}
+
+/// Evaluate immutable expressions against the statement's input conventions.
+/// Use the same transaction instant as execution, including for relative dates.
+pub fn with_input_context<T>(
+    date_order: sql_types::postgres::DateOrder, zone: &dyn values::TimestampTimeZone,
+    transaction_micros: Option<i64>, run: impl FnOnce(FunctionContext<'_>) -> T,
+) -> T {
+    Standalone { relation: None, calls: None, transaction_micros, date_order, zone: Some(zone) }.run(run)
+}
+
+impl Standalone<'_> {
+    fn run<T>(&self, run: impl FnOnce(FunctionContext<'_>) -> T) -> T {
+        let state = sql_session::SessionState::new(0);
+        let session = state.begin_statement();
+        run(FunctionContext { session: &session, services: self, control: self })
+    }
 }
