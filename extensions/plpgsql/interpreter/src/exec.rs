@@ -34,6 +34,7 @@ pub(super) struct Frame<'p> {
     pub slots: Vec<Datum>,
     pub(super) set: Option<SetResult<'p>>,
     processed: u64,
+    location: Option<(usize, &'static str)>,
     pub(super) current_error: Option<Diagnostic>,
     pub(super) routine_oid: Oid,
     pub(super) images: Option<[super::trigger::Image; 2]>,
@@ -61,6 +62,7 @@ impl<'p> Frame<'p> {
             slots,
             set: None,
             processed: 0,
+            location: None,
             current_error: None,
             routine_oid: Oid::INVALID,
             images: None,
@@ -376,7 +378,12 @@ impl Execution<'_> {
         }
         for stmt in body {
             control.check()?;
-            self.host.location(stmt.line, stmt.action.label());
+            // The host tracks one diagnostic location per active invocation.
+            let location = (stmt.line, stmt.action.label());
+            if self.frame.location != Some(location) {
+                self.host.location(location.0, location.1);
+                self.frame.location = Some(location);
+            }
             let result = match &stmt.action {
                 Action::Assign { slot, path, value } => {
                     self.assign_expression(*slot, path.as_deref(), value, stmt.scope)
