@@ -1956,6 +1956,7 @@ dependencies = [
  "kv",
  "kv-api",
  "libc",
+ "log",
  "logger",
  "pg_interval",
  "pgwire",

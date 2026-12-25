@@ -16,6 +16,9 @@ kv-api = { workspace = true }
 pg_interval = "0.6"
 logger = { workspace = true }
 tracing = { workspace = true }
+# The server installs a tracing subscriber without a log bridge. Exclude
+# unused log formatting (including Wasmtime's WAT printer) in release builds.
+log = { version = "0.4", features = ["release_max_level_off"] }
 error = { workspace = true }
 kv = { workspace = true }
 variables = { workspace = true }
