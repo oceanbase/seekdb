@@ -46,6 +46,15 @@ macro_rules! settings {
         #[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
         pub enum Key { $($key,)+ }
 
+        impl Key {
+            fn canonical(name: &str) -> Option<Self> {
+                match name {
+                    $(concat!(stringify!($name) $(, ".", stringify!($suffix))?) => Some(Self::$key),)+
+                    _ => None,
+                }
+            }
+        }
+
         static CATALOG: &[Definition] = &[$(Definition {
             key: Key::$key,
             description: $description,
@@ -175,6 +184,10 @@ impl Key {
     }
 
     pub fn named(name: &[u8]) -> Option<Self> {
+        // Most internal callers already supply the catalog spelling.
+        if let Some(key) = Self::canonical(std::str::from_utf8(name).ok()?) {
+            return Some(key);
+        }
         CATALOG
             .binary_search_by(|entry| {
                 entry
@@ -762,6 +775,19 @@ impl Settings {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn setting_names_accept_canonical_and_mixed_ascii_case() {
+        for key in Key::all() {
+            let name = key.name().as_bytes();
+            assert_eq!(Key::named(name), Some(key));
+            assert_eq!(Key::named(&name.to_ascii_lowercase()), Some(key));
+            assert_eq!(Key::named(&name.to_ascii_uppercase()), Some(key));
+        }
+        for name in [b"work_me".as_slice(), b"Work_Mem ", b"\xff", b""] {
+            assert_eq!(Key::named(name), None);
+        }
+    }
 
     #[test]
     fn parallel_debug_settings_have_canonical_enum_values_and_worker_limits() {
