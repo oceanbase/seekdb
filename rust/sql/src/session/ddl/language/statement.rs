@@ -38,6 +38,23 @@ pub(super) fn columns(columns: &[crate::SelectColumn]) -> error::Result<Vec<Colu
         .collect()
 }
 
+fn arguments(
+    locals: &dyn sql_spi::Parameters,
+    ids: &[usize],
+    names: bool,
+) -> error::Result<Arguments> {
+    let mut args = Arguments::default();
+    for &id in ids {
+        let (ty, value) = locals.value(id)?;
+        if names {
+            args.names.push(locals.name(id)?);
+        }
+        args.types.push(Some(ty));
+        args.values.push(value);
+    }
+    Ok(args)
+}
+
 fn mode(args: &Arguments) -> Parameters<'_> {
     if args.types.is_empty() {
         Parameters::Simple
@@ -92,6 +109,14 @@ struct Resolution {
 }
 
 impl Resolution {
+    // Replay negative lookups too. A previously unbound name can now
+    // refer to a local variable instead of a column.
+    fn matches(&self, locals: &mut dyn sql_spi::Parameters) -> bool {
+        let Some(names) = &self.names else { return false };
+        self.preference == Some(Self::policy(locals.conflict()))
+            && names.iter().zip(&self.lookups).all(|(name, id)| locals.resolve(&[name]) == *id)
+    }
+
     fn policy(mode: sql_types::query::NameConflict<'_>) -> sql_types::query::NameConflict<'static> {
         use sql_types::query::NameConflict::*;
         match mode {
@@ -552,14 +577,7 @@ impl<'call> Invocation<'call, '_> {
                     }
                     id
                 })?;
-                for &id in &parameter_ids {
-                    let (ty, value) = locals.value(id)?;
-                    if names {
-                        args.names.push(locals.name(id)?);
-                    }
-                    args.types.push(Some(ty));
-                    args.values.push(value);
-                }
+                args = arguments(locals, &parameter_ids, names)?;
                 if positioned {
                     if let Some(name) = parsed.take_current_of() {
                         cursor = Some(locals.current_of(&name)?.unwrap_or(name));

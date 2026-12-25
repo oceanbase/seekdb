@@ -251,15 +251,8 @@ impl SavedScalar {
     // Replay every simple-name lookup, including negative results. IDs are
     // local to this binding and cannot be treated as language variable slots.
     fn rebind(&self, locals: &mut dyn sql_spi::Parameters) -> error::Result<Option<Row>> {
-        let shape = &self.resolution;
-        let Some(names) = &shape.names else { return Ok(None) };
-        if shape.preference != Some(Resolution::policy(locals.conflict())) {
+        if !self.resolution.matches(locals) {
             return Ok(None);
-        }
-        for (name, id) in names.iter().zip(&shape.lookups) {
-            if locals.resolve(&[name]) != *id {
-                return Ok(None);
-            }
         }
         let mut values = Row::with_capacity(self.parameters.len());
         for (id, expected) in self.plan.ids.iter().zip(&self.parameters) {
