@@ -16,9 +16,10 @@
 //! share the same catalog and settings checks, retention limit and budget.
 
 use super::{Access, Invocation, Oid, RefCell, Resolution, Row, ScalarPlan, SqlType};
-use std::{cell::RefMut, sync::Arc};
+use std::{cell::RefMut, collections::VecDeque, sync::Arc};
 
 const MAX_PLANS: usize = 32;
+const MAX_BYTES: usize = 256 * 1024;
 
 /// One session owns these immutable plans. Retention is optional and
 /// independently capped so it cannot consume a later query's working memory.
@@ -28,9 +29,13 @@ pub(in crate::session) struct ScalarPlans(RefCell<Option<PlanSet>>);
 struct PlanSet {
     settings: variables::PlanSettings,
     generation: u64,
-    entries: Vec<Arc<SavedScalar>>,
-    casts: Vec<(Oid, Arc<SavedCast>)>,
+    entries: VecDeque<Entry>,
     memory: executor::MemoryBudget,
+}
+
+enum Entry {
+    Scalar(Arc<SavedScalar>),
+    Cast(Oid, Arc<SavedCast>),
 }
 
 pub(super) struct SavedCast {
@@ -108,7 +113,7 @@ impl Invocation<'_, '_> {
         };
         let cast = Arc::new(SavedCast { source, target, plan, _charge: charge });
         if let Some((role, mut set)) = shared {
-            set.casts.push((role, cast.clone()));
+            set.entries.push_back(Entry::Cast(role, cast.clone()));
         }
         self.casts.bind(cast);
     }
@@ -154,9 +159,8 @@ impl Scope<'_> {
             slot.get_or_insert_with(|| PlanSet {
                 settings: self.settings.plan_settings(),
                 generation: self.generation,
-                entries: Vec::new(),
-                casts: Vec::new(),
-                memory: executor::MemoryBudget::new(256 * 1024, None),
+                entries: VecDeque::new(),
+                memory: executor::MemoryBudget::new(MAX_BYTES, None),
             })
         });
         // Preparation can reenter SQL. Never publish into another environment.
@@ -171,9 +175,12 @@ impl Scope<'_> {
     ) -> error::Result<Option<(Arc<ScalarPlan>, Row)>> {
         // Release the cache borrow before callbacks into the language.
         let saved = self.lookup(|set| {
-            set.entries.iter()
-                .find(|p| p.routine == (self.routine, self.role) && &*p.source == sql)
-                .cloned()
+            set.entries.iter().rev().find_map(|entry| match entry {
+                Entry::Scalar(p) if p.routine == (self.routine, self.role) && &*p.source == sql => {
+                    Some(p.clone())
+                }
+                _ => None,
+            })
         });
         let Some(saved) = saved else { return Ok(None) };
         Ok(saved.rebind(locals)?.map(|row| (saved.plan.clone(), row)))
@@ -190,20 +197,31 @@ impl Scope<'_> {
 
     pub(super) fn cast(&self, source: Oid, target: Oid) -> Option<Arc<SavedCast>> {
         self.lookup(|set| {
-            set.casts.iter()
-                .find(|(role, p)| *role == self.role && p.accepts(source, target))
-                .map(|(_, cast)| cast.clone())
+            set.entries.iter().rev().find_map(|entry| match entry {
+                Entry::Cast(role, p) if *role == self.role && p.accepts(source, target) => {
+                    Some(p.clone())
+                }
+                _ => None,
+            })
         })
     }
 }
 
 impl PlanSet {
-    fn reserve(&self, bytes: usize) -> Option<executor::Reservation> {
-        if self.entries.len() + self.casts.len() >= MAX_PLANS {
+    fn reserve(&mut self, bytes: usize) -> Option<executor::Reservation> {
+        if bytes > MAX_BYTES {
             return None;
         }
+        // A full session must still be able to reuse the next expression.
+        // Retire the oldest plans first. Live casts keep their reservations
+        // until the invocation releases them, so the byte limit still applies.
         let mut charge = self.memory.reserve();
-        charge.grow(bytes).ok()?;
+        if self.entries.len() >= MAX_PLANS {
+            self.entries.pop_front()?;
+        }
+        while charge.grow(bytes).is_err() {
+            self.entries.pop_front()?;
+        }
         Some(charge)
     }
 
@@ -211,7 +229,9 @@ impl PlanSet {
         &mut self, routine: (Oid, Oid), sql: &[u8], parameters: Vec<Option<SqlType>>,
         resolution: Resolution, plan: &Arc<ScalarPlan>,
     ) {
-        self.entries.retain(|p| p.routine != routine || &*p.source != sql);
+        self.entries.retain(|entry| {
+            !matches!(entry, Entry::Scalar(p) if p.routine == routine && &*p.source == sql)
+        });
         let names = resolution.names.iter().flatten()
             .map(|s| size_of::<String>() + s.capacity()).sum::<usize>();
         let bytes = size_of::<SavedScalar>() + size_of::<ScalarPlan>() + sql.len() + names
@@ -220,9 +240,9 @@ impl PlanSet {
             + plan.columns.iter().map(|(name, _)| size_of::<sql_spi::Column>() + name.capacity()).sum::<usize>()
             + parameters.capacity() * size_of::<Option<SqlType>>();
         if let Some(charge) = self.reserve(bytes) {
-            self.entries.push(Arc::new(SavedScalar {
+            self.entries.push_back(Entry::Scalar(Arc::new(SavedScalar {
                 routine, _charge: charge, source: sql.into(), parameters, resolution, plan: plan.clone(),
-            }));
+            })));
         }
     }
 }
