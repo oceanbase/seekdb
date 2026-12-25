@@ -35,6 +35,12 @@ enum Step {
     TestTruth { slot: usize, expected: values::Truth, negated: bool },
     JumpNull { slot: usize, negated: bool, target: usize },
     TakeNext(usize),
+    MinMax {
+        slot: usize,
+        ty: SqlType,
+        collation: Option<charset::TextCollation>,
+        prefer: std::cmp::Ordering,
+    },
     Bool { slot: usize, input: usize, decisive: bool, target: usize },
     Check(usize),
     Direct(usize, Call),
@@ -169,6 +175,27 @@ impl Builder {
             Kind::IsTruth { input, expected, negated } if input.result_type().oid() == sql_types::Oid::BOOL => {
                 self.lower(input, base)?;
                 self.code.push(Step::TestTruth { slot: base, expected: *expected, negated: *negated });
+            }
+            Kind::MinMax { inputs, greatest, collation }
+                if !inputs.is_empty() && expr.result_type().oid() != sql_types::Oid::RECORD_ARRAY =>
+            {
+                use std::cmp::Ordering;
+                let ty = expr.result_type();
+                let prefer = if *greatest { Ordering::Greater } else { Ordering::Less };
+                for (index, input) in inputs.iter().enumerate() {
+                    if input.result_type() != ty {
+                        return None;
+                    }
+                    if index.is_multiple_of(EvalContext::CHECK_INTERVAL) {
+                        self.check(index);
+                    }
+                    self.lower(input, base + usize::from(index != 0))?;
+                    if index != 0 {
+                        self.code.push(Step::MinMax {
+                            slot: base, ty: ty.clone(), collation: *collation, prefer,
+                        });
+                    }
+                }
             }
             Kind::FirstNonNull { inputs, text_type: None } if !inputs.is_empty() => {
                 let mut exits = Vec::new();
@@ -362,6 +389,15 @@ impl Program {
                     }
                     Step::NullTest { slot, ty, negated } => {
                         slots[*slot] = ScalarValue::boolean(slots[*slot].view(ty)?.is_null() ^ negated);
+                    }
+                    Step::MinMax { slot, ty, collation, prefer } => {
+                        let best = &slots[*slot];
+                        let next = &slots[*slot + 1];
+                        if !next.is_null() && (best.is_null()
+                            || crate::evaluate::compare_choice(next.view(ty)?, best.view(ty)?, *collation)? == *prefer)
+                        {
+                            slots[*slot] = std::mem::replace(&mut slots[*slot + 1], ScalarValue::NULL);
+                        }
                     }
                     Step::TakeNext(slot) => {
                         slots[*slot] = std::mem::replace(&mut slots[*slot + 1], ScalarValue::NULL);

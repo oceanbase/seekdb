@@ -421,6 +421,31 @@ mod tests {
     }
 
     #[test]
+    fn least_and_greatest_ignore_nulls_but_evaluate_all_operands() {
+        use crate::{PhysicalExprKind as Kind, PreparedExpression};
+        let ty = Oid::INT4.sql_type();
+        let param = |slot| PhysicalExpr::try_new(Kind::Parameter { slot }, ty.clone()).unwrap();
+        let int = ScalarValue::integer;
+        let missing = ScalarValue::NULL;
+        let args = [Some(ty.clone()), Some(ty.clone()), Some(ty.clone())];
+        with_test_context(|context| {
+            for greatest in [false, true] {
+                let quotient = call(0, procedure::INT4DIV, [param(1), param(2)]);
+                let expr = PhysicalExpr::try_new(Kind::MinMax {
+                    inputs: vec![param(0), param(1), quotient], greatest, collation: None,
+                }, ty.clone()).unwrap();
+                let plan = PreparedExpression::prepare(&expr, &args).unwrap();
+                let run = |row: &[ScalarValue]| plan.evaluate_lazy(&|i| row.get(i), &context);
+                assert_eq!(run(&[int(3), int(8), int(0)]), Err(Error::DivisionByZero));
+                assert_eq!(run(&[int(3), int(8), int(4)]), Ok(int(if greatest { 8 } else { 2 })));
+                assert_eq!(run(&[missing.clone(), int(6), int(2)]), Ok(int(if greatest { 6 } else { 3 })));
+                assert_eq!(run(&[int(1), missing.clone(), int(0)]), Ok(int(1)));
+                assert_eq!(run(&[missing.clone(), missing.clone(), int(0)]), Ok(ScalarValue::NULL));
+            }
+        });
+    }
+
+    #[test]
     fn a_nested_case_consumes_only_the_selected_branch() {
         use crate::{PhysicalExprKind as Kind, PreparedExpression};
         let ty = Oid::INT4.sql_type();
