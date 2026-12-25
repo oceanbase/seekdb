@@ -70,6 +70,14 @@ enum Operand {
 }
 
 impl Operand {
+    fn bind(expr: &PhysicalExpr) -> Option<Self> {
+        match expr.kind() {
+            Kind::Parameter { slot } => Some(Self::Parameter(*slot)),
+            Kind::Constant(value) => Some(Self::Literal(value.clone())),
+            _ => None,
+        }
+    }
+
     #[inline]
     fn get<'a>(
         &'a self,
@@ -93,6 +101,7 @@ enum Step {
     IsNull(SqlType),
     Check(usize),
     Direct(Call),
+    Apply(Arc<sql_function::FunctionInfo>, Operand),
     Invoke(Arc<sql_function::FunctionInfo>, usize),
     JumpUnlessTrue { ty: SqlType, target: usize },
     Jump(usize),
@@ -128,6 +137,15 @@ impl EvaluationPlan {
                     if arguments.len() <= 2 {
                         if let Some(call) = Call::bind(function, arguments) {
                             steps.push(Step::Direct(call));
+                            return Some(());
+                        }
+                    }
+                    // Finish the left expression before fetching a simple
+                    // right operand. No copy or extra stack slot is needed.
+                    if let [left, right] = arguments.as_ref() {
+                        if let Some(operand) = Operand::bind(right) {
+                            lower(left, steps, base)?;
+                            steps.push(Step::Apply(function.clone(), operand));
                             return Some(());
                         }
                     }
@@ -355,6 +373,10 @@ impl PreparedExpression {
                     Step::Check(index) => context.check_iteration(*index)?,
                     Step::Load(operand) => stack.push(operand.get(&input)?.clone()),
                     Step::Direct(call) => stack.push(call.invoke(&input, context)?),
+                    Step::Apply(function, right) => {
+                        let left = stack.last_mut().ok_or(Error::InvalidProgram)?;
+                        *left = function.invoke_binary(left, right.get(&input)?, &context.functions)?;
+                    }
                     Step::Invoke(function, arity) => {
                         let start = stack.len() - arity;
                         let value = function.invoke(&stack[start..], &context.functions)?;
@@ -376,11 +398,7 @@ impl Call {
         function: &Arc<sql_function::FunctionInfo>,
         arguments: &[Arc<PhysicalExpr>],
     ) -> Option<Self> {
-        let arguments = arguments.iter().map(|arg| match arg.kind() {
-            Kind::Parameter { slot } => Some(Operand::Parameter(*slot)),
-            Kind::Constant(value) => Some(Operand::Literal(value.clone())),
-            _ => None,
-        }).collect::<Option<Box<[_]>>>()?;
+        let arguments = arguments.iter().map(|arg| Operand::bind(arg)).collect::<Option<Box<[_]>>>()?;
         Some(Self { function: function.clone(), arguments })
     }
 

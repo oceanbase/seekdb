@@ -508,6 +508,26 @@ mod tests {
     }
 
     #[test]
+    fn nested_calls_read_the_right_operand_after_the_left_result() {
+        use crate::{PhysicalExprKind as Kind, PreparedExpression};
+        let ty = Oid::INT4.sql_type();
+        let param = |slot| PhysicalExpr::try_new(Kind::Parameter { slot }, ty.clone()).unwrap();
+        let left = call(0, procedure::INT4DIV, [param(0), param(1)]);
+        let expr = call(1, procedure::INT4DIV, [left, param(2)]);
+        let types = [Some(ty.clone()), Some(ty.clone()), Some(ty)];
+        let plan = PreparedExpression::prepare(&expr, &types).unwrap();
+        let int = ScalarValue::integer;
+        with_test_context(|context| {
+            let run = |values: &[ScalarValue]| plan.evaluate_lazy(&|i| values.get(i), &context);
+            assert_eq!(run(&[int(24), int(0)]), Err(Error::DivisionByZero));
+            assert_eq!(run(&[ScalarValue::NULL, int(2)]), Err(Error::MissingInput));
+            assert_eq!(run(&[int(24), int(2), int(3)]), Ok(int(4)));
+            assert_eq!(run(&[int(24), int(3), int(0)]), Err(Error::DivisionByZero));
+            assert_eq!(run(&[int(12), int(3), int(2)]), Ok(int(2)));
+        });
+    }
+
+    #[test]
     fn borrowed_text_arguments_use_current_values_after_an_error() {
         use crate::{PhysicalExprKind as Kind, PreparedExpression};
         let text = Oid::TEXT.sql_type();
