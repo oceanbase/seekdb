@@ -56,12 +56,12 @@ impl ParameterCheck {
     }
 }
 
-// A bounded operand stack can evaluate calls and searched CASE.
+// Bind each intermediate result to a reusable slot for the duration of a scalar.
 // Leave all other operations and their short-circuit rules to the tree.
 enum EvaluationPlan {
     Call(Call, Option<Range<usize>>),
     AssignCall(Call, SqlType),
-    Steps(Box<[Step]>),
+    Steps { code: Box<[Step]>, slots: usize },
     Tree,
 }
 
@@ -97,14 +97,14 @@ struct Call {
 }
 
 enum Step {
-    Load(Operand),
-    Assign(SqlType),
-    IsNull(SqlType),
+    Load(usize, Operand),
+    Assign(usize, SqlType),
+    IsNull(usize, SqlType),
     Check(usize),
-    Direct(Call),
-    Apply(Arc<sql_function::FunctionInfo>, Operand),
-    Invoke(Arc<sql_function::FunctionInfo>, usize),
-    JumpUnlessTrue { ty: SqlType, target: usize },
+    Direct(usize, Call),
+    Apply(usize, Arc<sql_function::FunctionInfo>, Operand),
+    Invoke(usize, Arc<sql_function::FunctionInfo>, usize),
+    JumpUnlessTrue { slot: usize, ty: SqlType, target: usize },
     Jump(usize),
 }
 
@@ -122,13 +122,19 @@ impl EvaluationPlan {
 
         // Each subtree leaves one value above its live siblings. Alternative
         // branches reuse that slot, regardless of the number of CASE arms.
-        fn lower(expr: &PhysicalExpr, steps: &mut Vec<Step>, base: usize) -> Option<()> {
+        fn lower(
+            expr: &PhysicalExpr,
+            steps: &mut Vec<Step>,
+            base: usize,
+            width: &mut usize,
+        ) -> Option<()> {
             if base >= EvalContext::CHECK_INTERVAL {
                 return None;
             }
+            *width = (*width).max(base + 1);
             match expr.kind() {
-                Kind::Constant(value) => steps.push(Step::Load(Operand::Literal(value.clone()))),
-                Kind::Parameter { slot } => steps.push(Step::Load(Operand::Parameter(*slot))),
+                Kind::Constant(value) => steps.push(Step::Load(base, Operand::Literal(value.clone()))),
+                Kind::Parameter { slot } => steps.push(Step::Load(base, Operand::Parameter(*slot))),
                 Kind::Call { arguments, function, .. } => {
                     if !arguments.is_empty() {
                         check(steps, 0);
@@ -137,7 +143,7 @@ impl EvaluationPlan {
                     // the result needs a slot in the enclosing expression.
                     if arguments.len() <= 2 {
                         if let Some(call) = Call::bind(function, arguments) {
-                            steps.push(Step::Direct(call));
+                            steps.push(Step::Direct(base, call));
                             return Some(());
                         }
                     }
@@ -145,23 +151,23 @@ impl EvaluationPlan {
                     // right operand. No copy or extra stack slot is needed.
                     if let [left, right] = arguments.as_ref() {
                         if let Some(operand) = Operand::bind(right) {
-                            lower(left, steps, base)?;
-                            steps.push(Step::Apply(function.clone(), operand));
+                            lower(left, steps, base, width)?;
+                            steps.push(Step::Apply(base, function.clone(), operand));
                             return Some(());
                         }
                     }
                     for (index, child) in arguments.iter().enumerate() {
-                        lower(child, steps, base + index)?;
+                        lower(child, steps, base + index, width)?;
                     }
-                    steps.push(Step::Invoke(function.clone(), arguments.len()));
+                    steps.push(Step::Invoke(base, function.clone(), arguments.len()));
                 }
                 Kind::IsNull(input) => {
-                    lower(input, steps, base)?;
-                    steps.push(Step::IsNull(input.result_type().clone()));
+                    lower(input, steps, base, width)?;
+                    steps.push(Step::IsNull(base, input.result_type().clone()));
                 }
                 Kind::AssignSqlValue { input, target } if input.result_type() == target => {
-                    lower(input, steps, base)?;
-                    steps.push(Step::Assign(target.clone()));
+                    lower(input, steps, base, width)?;
+                    steps.push(Step::Assign(base, target.clone()));
                 }
                 Kind::Case { selector: None, arms, otherwise, text_type: None } => {
                     let mut exits = Vec::with_capacity(arms.len());
@@ -169,21 +175,22 @@ impl EvaluationPlan {
                         if index.is_multiple_of(EvalContext::CHECK_INTERVAL) {
                             check(steps, index);
                         }
-                        lower(condition, steps, base)?;
+                        lower(condition, steps, base, width)?;
                         let guard = steps.len();
                         steps.push(Step::Jump(0));
-                        lower(result, steps, base)?;
+                        lower(result, steps, base, width)?;
                         exits.push(steps.len());
                         steps.push(Step::Jump(0));
                         steps[guard] = Step::JumpUnlessTrue {
+                            slot: base,
                             ty: condition.result_type().clone(),
                             target: steps.len(),
                         };
                     }
                     if let Some(otherwise) = otherwise {
-                        lower(otherwise, steps, base)?;
+                        lower(otherwise, steps, base, width)?;
                     } else {
-                        steps.push(Step::Load(Operand::Literal(ScalarValue::NULL)));
+                        steps.push(Step::Load(base, Operand::Literal(ScalarValue::NULL)));
                     }
                     for exit in exits {
                         steps[exit] = Step::Jump(steps.len());
@@ -212,8 +219,9 @@ impl EvaluationPlan {
             return Self::Tree;
         }
         let mut steps = Vec::new();
-        if lower(root, &mut steps, 0).is_some() {
-            Self::Steps(steps.into_boxed_slice())
+        let mut width = 0;
+        if lower(root, &mut steps, 0, &mut width).is_some() {
+            Self::Steps { code: steps.into_boxed_slice(), slots: width }
         } else {
             Self::Tree
         }
@@ -281,9 +289,9 @@ impl PreparedExpression {
     pub fn retained_bytes(&self) -> usize {
         let steps = match &self.evaluation {
             EvaluationPlan::Call(call, _) | EvaluationPlan::AssignCall(call, _) => call.retained_bytes(),
-            EvaluationPlan::Steps(steps) => std::mem::size_of_val(steps.as_ref())
-                + steps.iter().map(|step| match step {
-                    Step::Direct(call) => call.retained_bytes(),
+            EvaluationPlan::Steps { code, .. } => std::mem::size_of_val(code.as_ref())
+                + code.iter().map(|step| match step {
+                    Step::Direct(_, call) => call.retained_bytes(),
                     _ => 0,
                 }).sum::<usize>(),
             EvaluationPlan::Tree => 0,
@@ -308,7 +316,7 @@ impl PreparedExpression {
             EvaluationPlan::AssignCall(call, ty) => {
                 return crate::assignment::apply(call.invoke(input, context)?, ty, ty, context);
             }
-            EvaluationPlan::Steps(steps) => return Self::run_steps(steps, input, context),
+            EvaluationPlan::Steps { code, slots } => return Self::run_steps(code, *slots, input, context),
             EvaluationPlan::Tree => {}
         }
         if let Kind::Constant(value) = self.root.kind() {
@@ -345,7 +353,7 @@ impl PreparedExpression {
             EvaluationPlan::AssignCall(call, ty) => {
                 crate::assignment::apply(call.invoke(|i| Ok(&values[i]), context)?, ty, ty, context)
             }
-            EvaluationPlan::Steps(steps) => Self::run_steps(steps, |i| Ok(&values[i]), context),
+            EvaluationPlan::Steps { code, slots } => Self::run_steps(code, *slots, |i| Ok(&values[i]), context),
             EvaluationPlan::Tree => match self.root.kind() {
                 Kind::Constant(value) => Ok(value.clone()),
                 _ => self.root.eval(
@@ -360,46 +368,50 @@ impl PreparedExpression {
 
     fn run_steps<'a>(
         steps: &'a [Step],
+        width: usize,
         input: impl Fn(usize) -> Result<&'a ScalarValue, Error>,
         context: &EvalContext<'_>,
     ) -> Result<ScalarValue, Error> {
-        context.state.with_arguments(0, |stack| {
+        let run = |slots: &mut [ScalarValue]| {
             let mut pc = 0;
             while let Some(step) = steps.get(pc) {
                 pc += 1;
                 match step {
                     Step::Jump(target) => pc = *target,
-                    Step::JumpUnlessTrue { ty, target } => {
-                        let condition = stack.pop().ok_or(Error::InvalidProgram)?;
-                        if condition.view(ty)?.truth()? != Truth::True {
+                    Step::JumpUnlessTrue { slot, ty, target } => {
+                        if slots[*slot].view(ty)?.truth()? != Truth::True {
                             pc = *target;
                         }
                     }
-                    Step::IsNull(ty) => {
-                        let value = stack.pop().ok_or(Error::InvalidProgram)?;
-                        stack.push(ScalarValue::boolean(value.view(ty)?.is_null()));
+                    Step::IsNull(slot, ty) => {
+                        slots[*slot] = ScalarValue::boolean(slots[*slot].view(ty)?.is_null());
                     }
-                    Step::Assign(ty) => {
-                        let value = stack.pop().ok_or(Error::InvalidProgram)?;
-                        stack.push(crate::assignment::apply(value, ty, ty, context)?);
+                    Step::Assign(slot, ty) => {
+                        let value = std::mem::replace(&mut slots[*slot], ScalarValue::NULL);
+                        slots[*slot] = crate::assignment::apply(value, ty, ty, context)?;
                     }
                     Step::Check(index) => context.check_iteration(*index)?,
-                    Step::Load(operand) => stack.push(operand.get(&input)?.clone()),
-                    Step::Direct(call) => stack.push(call.invoke(&input, context)?),
-                    Step::Apply(function, right) => {
-                        let left = stack.last_mut().ok_or(Error::InvalidProgram)?;
+                    Step::Load(slot, operand) => slots[*slot] = operand.get(&input)?.clone(),
+                    Step::Direct(slot, call) => slots[*slot] = call.invoke(&input, context)?,
+                    Step::Apply(slot, function, right) => {
+                        let left = &mut slots[*slot];
                         *left = function.invoke_binary(left, right.get(&input)?, &context.functions)?;
                     }
-                    Step::Invoke(function, arity) => {
-                        let start = stack.len() - arity;
-                        let value = function.invoke(&stack[start..], &context.functions)?;
-                        stack.truncate(start);
-                        stack.push(value);
+                    Step::Invoke(slot, function, arity) => {
+                        slots[*slot] = function.invoke(&slots[*slot..slot + arity], &context.functions)?;
                     }
                 }
             }
-            debug_assert_eq!(stack.len(), 1);
-            stack.pop().ok_or(Error::MissingInput)
+            Ok(std::mem::replace(&mut slots[0], ScalarValue::NULL))
+        };
+        // One binary call's worth of scratch fits on the stack. Wider
+        // plans borrow execution-local storage, including on error paths.
+        if width <= 2 {
+            return run(&mut [const { ScalarValue::NULL }; 2]);
+        }
+        context.state.with_arguments(0, |slots| {
+            slots.resize_with(width, || ScalarValue::NULL);
+            run(slots)
         })
     }
 }

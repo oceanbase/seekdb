@@ -293,6 +293,37 @@ mod tests {
     }
 
     #[test]
+    fn direct_calls_apply_the_target_length_to_each_result() {
+        use crate::{PhysicalExprKind as Kind, PreparedExpression};
+        use charset::TextCollation;
+        let target = sql_types::SqlType::varchar(2, TextCollation::C);
+        let ty = Oid::TEXT.sql_type();
+        let argument = |slot| PhysicalExpr::try_new(Kind::Parameter { slot }, ty.clone()).unwrap();
+        let input = PhysicalExpr::try_new(
+            test_call(procedure::TEXTCAT, [argument(0), argument(1)]),
+            target.clone(),
+        ).unwrap();
+        let expr = PhysicalExpr::try_new(
+            Kind::AssignSqlValue { input, target: target.clone() },
+            target,
+        ).unwrap();
+        let plan = PreparedExpression::prepare(&expr, &[Some(ty.clone()), Some(ty)]).unwrap();
+        let text = |s: &str| ScalarValue::text(Arc::from(s.as_bytes()), TextCollation::C).unwrap();
+        with_test_context(|context| {
+            for (suffix, expected) in [
+                (text("字 "), Ok(text("两字"))),
+                (text("个字"), Err(Error::ValueTooLong)),
+                (ScalarValue::NULL, Ok(ScalarValue::NULL)),
+                (text("个"), Ok(text("两个"))),
+            ] {
+                let row = [text("两"), suffix];
+                assert_eq!(plan.evaluate(&row, &context), expected);
+                assert_eq!(plan.evaluate_lazy(&|i| row.get(i), &context), expected);
+            }
+        });
+    }
+
+    #[test]
     fn prepared_case_checks_the_selected_character_assignment() {
         use crate::{PhysicalExprKind as Kind, PreparedExpression};
         use charset::TextCollation;
@@ -504,6 +535,48 @@ mod tests {
                     assert_eq!(plan.evaluate(values, &context), Ok(int(result)));
                 }
             }
+        });
+    }
+
+    #[test]
+    fn nested_right_operands_keep_live_inputs_across_branches_and_errors() {
+        use crate::{PhysicalExprKind as Kind, PreparedExpression};
+        let ty = Oid::INT4.sql_type();
+        let types = [ty.clone(), ty.clone(), Oid::BOOL.sql_type(), ty.clone(), ty.clone(), ty.clone()];
+        let param = |slot: usize| {
+            PhysicalExpr::try_new(Kind::Parameter { slot }, types[slot].clone()).unwrap()
+        };
+        // A / (B / (CASE WHEN flag THEN C / D ELSE E END))
+        let inner = call(0, procedure::INT4DIV, [param(3), param(4)]);
+        let choice = PhysicalExpr::try_new(
+            Kind::Case {
+                selector: None,
+                arms: vec![(param(2), inner)],
+                otherwise: Some(param(5)),
+                text_type: None,
+            },
+            ty,
+        ).unwrap();
+        let right = call(1, procedure::INT4DIV, [param(1), choice]);
+        let expr = call(2, procedure::INT4DIV, [param(0), right]);
+        let plan = PreparedExpression::prepare(&expr, &types.map(Some)).unwrap();
+        with_test_context(|context| {
+            let int = ScalarValue::integer;
+            let yes = ScalarValue::boolean(true);
+            let no = ScalarValue::boolean(false);
+            let null = ScalarValue::NULL;
+            let check = |values: &[ScalarValue], expected| {
+                assert_eq!(plan.evaluate(values, &context), expected);
+                assert_eq!(plan.evaluate_lazy(&|i| values.get(i), &context), expected);
+            };
+            check(&[int(120), int(30), yes.clone(), int(20), int(4), int(9)], Ok(int(20)));
+            check(&[int(120), int(30), yes.clone(), int(20), int(0), int(9)], Err(Error::DivisionByZero));
+            check(&[int(120), int(30), no, int(20), int(0), int(10)], Ok(int(40)));
+            check(&[int(1), int(2), null.clone(), int(4), int(0), null.clone()], Ok(null));
+            let partial = [int(48), int(12), yes, int(9), int(3)];
+            let run = |row: &[ScalarValue]| plan.evaluate_lazy(&|i| row.get(i), &context);
+            assert_eq!(run(&partial[..4]), Err(Error::MissingInput));
+            assert_eq!(run(&partial), Ok(int(12)));
         });
     }
 
