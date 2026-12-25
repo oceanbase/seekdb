@@ -62,6 +62,4 @@ tikv-jemallocator = { version = "0.7", optional = true, features = ["background_
 [features]
 default = ["jemalloc"]
 jemalloc = ["dep:tikv-jemallocator"]
-# Retain native stack unwinding for diagnostics on aborting release builds.
-native-backtrace = []
 catalog-test = ["sql/catalog-test"]

@@ -12,9 +12,6 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-#[cfg(all(omit_unwind_tables, panic = "unwind", not(test)))]
-compile_error!("Enable the native-backtrace feature when overriding release panic to unwind");
-
 mod command_line;
 mod instance;
 mod postgres;

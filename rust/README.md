@@ -1,22 +1,5 @@
 # Rust workspace boundaries
 
-## Release server size and diagnostics
-
-Build the release server with the pinned toolchain on x86_64 GNU/Linux.
-Measure a copy so the original keeps its debug symbols.
-
-```sh
-./build.py build --release
-strip --strip-all -o target/release/seekdb.stripped target/release/seekdb
-stat -c %s target/release/seekdb.stripped
-```
-
-With the default linker, the aborting release server omits native unwind
-tables at link time. This limits native stack traces even before stripping.
-Use `./build.py build --release --features native-backtrace` for profiling,
-crash analysis or a release build that overrides the panic strategy to unwind.
-The debug profile retains these tables.
-
 ## Verify the boundary
 
 Run `./build.py init` once to install the build and analysis tools.
