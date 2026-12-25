@@ -46,6 +46,11 @@ enum Step {
 impl EvaluationPlan {
     fn prepare(root: &PhysicalExpr) -> Self {
         fn lower(expr: &PhysicalExpr, steps: &mut Vec<Step>) -> Option<()> {
+            // Keep the linear operand stack bounded. Larger calls retain
+            // ordinary tree evaluation and its periodic interrupt checks.
+            if steps.len() >= EvalContext::CHECK_INTERVAL {
+                return None;
+            }
             match expr.kind() {
                 Kind::Constant(value) => steps.push(Step::Literal(value.clone())),
                 Kind::Parameter { slot } => steps.push(Step::Parameter(*slot)),
@@ -82,15 +87,12 @@ impl PreparedExpression {
         fn supported(
             node: &PhysicalExpr,
             types: &[Option<SqlType>],
-            remaining: &mut usize,
         ) -> bool {
-            if *remaining == 0
-                || node.projection_slot().is_some()
+            if node.projection_slot().is_some()
                 || node.result_type().builtin().is_none()
             {
                 return false;
             }
-            *remaining -= 1;
             match node.kind() {
                 Kind::Parameter { slot } => {
                     return types.get(*slot).and_then(Option::as_ref) == Some(node.result_type());
@@ -119,13 +121,14 @@ impl PreparedExpression {
             }
             let mut valid = true;
             node.kind().visit_children(|child| {
-                valid = valid && supported(child, types, remaining);
+                valid = valid && supported(child, types);
             });
             valid
         }
 
-        let mut remaining = EvalContext::CHECK_INTERVAL;
-        if types.len() > remaining || !supported(root, types, &mut remaining) {
+        // PhysicalExpr already bounds depth and total nodes. A polling
+        // interval is not a limit on the number of branches in a scalar.
+        if !supported(root, types) {
             return None;
         }
         Some(Self {
@@ -143,6 +146,25 @@ impl PreparedExpression {
         self.root.retained_bytes() + std::mem::size_of_val(self.parameters.as_ref()) + steps
     }
 
+    pub fn can_skip_parameters(&self) -> bool {
+        matches!(self.evaluation, EvaluationPlan::Tree) && !self.parameters.is_empty()
+    }
+
+    /// Fetch and validate parameters as the ordinary executor reaches them.
+    pub fn evaluate_lazy<'a>(
+        &self,
+        fetch: &'a dyn Fn(usize) -> Option<&'a ScalarValue>,
+        context: EvalContext<'_>,
+    ) -> Result<ScalarValue, Error> {
+        context.check_iteration(0)?;
+        self.root.eval(
+            &|_, _| Err(Error::MissingInput),
+            &[],
+            context,
+            Evaluation::Parameters(fetch),
+        )
+    }
+
     pub fn evaluate(
         &self,
         values: &[ScalarValue],
@@ -152,7 +174,10 @@ impl PreparedExpression {
         if values.len() != self.parameters.len() {
             return Err(Error::MissingInput);
         }
-        for (value, ty) in values.iter().zip(&self.parameters) {
+        for (index, (value, ty)) in values.iter().zip(&self.parameters).enumerate() {
+            if index >= EvalContext::CHECK_INTERVAL {
+                context.check_iteration(index)?;
+            }
             value.validate_type(ty)?;
         }
         match &self.evaluation {

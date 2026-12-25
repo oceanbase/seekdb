@@ -592,6 +592,11 @@ impl PhysicalExpr {
         match self.kind() {
             PhysicalExprKind::Input(slot) => input(*slot, self.result_type()),
             PhysicalExprKind::Parameter { slot } => {
+                if let Evaluation::Parameters(fetch) = evaluation {
+                    let value = fetch(*slot).ok_or(Error::MissingInput)?;
+                    value.validate_type(self.result_type())?;
+                    return Ok(EvalValue::Owned(value.clone(), self.result_type()));
+                }
                 let value = parameters.get(*slot).ok_or(Error::MissingInput)?;
                 Ok(EvalValue::Shared(value, self.result_type()))
             }

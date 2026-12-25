@@ -28,6 +28,7 @@ use values::{ScalarValue, ScalarValueView, Truth};
 #[derive(Clone, Copy)]
 pub(super) enum Evaluation<'a> {
     Standalone,
+    Parameters(&'a dyn Fn(usize) -> Option<&'a ScalarValue>),
     Projection(&'a ProjectionMemo),
     Bound(&'a ExpressionWorkspace),
 }
@@ -35,7 +36,7 @@ pub(super) enum Evaluation<'a> {
 impl<'a> Evaluation<'a> {
     pub(super) fn memo(self) -> Option<&'a ProjectionMemo> {
         match self {
-            Self::Standalone => None,
+            Self::Standalone | Self::Parameters(_) => None,
             Self::Projection(memo) => Some(memo),
             Self::Bound(workspace) => workspace.memo.as_ref(),
         }

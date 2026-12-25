@@ -149,6 +149,58 @@ mod tests {
     }
 
     #[test]
+    fn wide_case_fetches_only_reached_slots_and_observes_each_new_binding() {
+        use crate::{ExecControl, PhysicalExprKind as Kind, PreparedExpression};
+        use sql_function::ExecutionInterruption;
+        let ty = Oid::INT4.sql_type();
+        let param = |slot| PhysicalExpr::try_new(Kind::Parameter { slot }, ty.clone()).unwrap();
+        let arms = (0..80)
+            .map(|slot| {
+                let guard = PhysicalExpr::try_new(Kind::IsNull(param(slot)), Oid::BOOL.sql_type())
+                    .unwrap();
+                (guard, param(80 + slot))
+            })
+            .collect();
+        let expr = PhysicalExpr::try_new(
+            Kind::Case {
+                selector: None,
+                arms,
+                otherwise: Some(param(160)),
+                text_type: None,
+            },
+            ty.clone(),
+        ).unwrap();
+        let plan = PreparedExpression::prepare(&expr, &vec![Some(ty); 161]).unwrap();
+        let int = ScalarValue::integer;
+        with_test_context(|context| {
+            let mut values = vec![int(1); 161];
+            values[0] = ScalarValue::NULL;
+            values[80] = int(56);
+            let first = |slot| match slot {
+                0 | 80 => values.get(slot),
+                _ => panic!("unselected CASE parameter {slot}"),
+            };
+            assert_eq!(plan.evaluate_lazy(&first, context), Ok(int(56)));
+            values[0] = int(1);
+            values[79] = ScalarValue::NULL;
+            values[159] = int(99);
+            assert_eq!(plan.evaluate_lazy(&|i| values.get(i), context), Ok(int(99)));
+            values[79] = int(1);
+            assert_eq!(plan.evaluate_lazy(&|i| values[..160].get(i), context), Err(Error::MissingInput));
+            values[160] = ScalarValue::binary(vec![1].into());
+            assert!(plan.evaluate_lazy(&|i| values.get(i), context).is_err());
+            values[160] = int(7);
+            let control = ExecControl::default().with_cancellation_probe(&|_| true);
+            assert_eq!(
+                plan.evaluate_lazy(&|i| values.get(i), context.with_control(&control)),
+                Err(Error::Interrupted(ExecutionInterruption::Cancelled))
+            );
+            assert_eq!(plan.evaluate_lazy(&|i| values.get(i), context), Ok(int(7)));
+            assert_eq!(plan.evaluate(&values, context), Ok(int(7)));
+        });
+    }
+
+    #[test]
     fn prepared_calls_rebind_values_and_recover_after_errors() {
         use crate::{ExecControl, PreparedExpression};
         use sql_function::ExecutionInterruption;
