@@ -31,7 +31,7 @@ pub struct PreparedExpression {
 // The tree remains authoritative for control flow, casts and comparisons.
 // A straight-line call tree has a fixed evaluation order and operand count.
 enum EvaluationPlan {
-    Direct(Range<usize>),
+    Call(Option<Range<usize>>),
     Steps(Box<[Step]>),
     Tree,
 }
@@ -68,8 +68,10 @@ impl EvaluationPlan {
             Some(())
         }
         let Kind::Call { arguments, .. } = root.kind() else { return Self::Tree };
-        if let Some(range) = PhysicalExpr::parameter_range(arguments) {
-            return Self::Direct(range);
+        if arguments.len() <= EvalContext::CHECK_INTERVAL
+            && arguments.iter().all(|arg| matches!(arg.kind(), Kind::Parameter { .. } | Kind::Constant(_)))
+        {
+            return Self::Call(PhysicalExpr::parameter_range(arguments));
         }
         let mut steps = Vec::new();
         if lower(root, &mut steps).is_some() {
@@ -158,21 +160,8 @@ impl PreparedExpression {
             value.validate_type(&self.parameters[slot])?;
             Ok(value)
         };
-        if let EvaluationPlan::Direct(slots) = &self.evaluation {
-            let Kind::Call { function, .. } = self.root.kind() else { unreachable!() };
-            match slots.len() {
-                1 => return Ok(function.invoke(std::slice::from_ref(input(slots.start)?), &context.functions)?),
-                2 => {
-                    let args = [input(slots.start)?.clone(), input(slots.start + 1)?.clone()];
-                    return Ok(function.invoke(&args, &context.functions)?);
-                }
-                _ => return context.state.with_arguments(0, |args| {
-                    for slot in slots.clone() {
-                        args.push(input(slot)?.clone());
-                    }
-                    Ok(function.invoke(args, &context.functions)?)
-                }),
-            }
+        if let EvaluationPlan::Call(_) = &self.evaluation {
+            return self.invoke_call(input, context);
         }
         if let EvaluationPlan::Steps(steps) = &self.evaluation {
             return Self::run_steps(steps, input, context);
@@ -204,10 +193,11 @@ impl PreparedExpression {
             value.validate_type(ty)?;
         }
         match &self.evaluation {
-            EvaluationPlan::Direct(range) => {
+            EvaluationPlan::Call(Some(range)) => {
                 let Kind::Call { function, .. } = self.root.kind() else { unreachable!() };
                 Ok(function.invoke(&values[range.clone()], &context.functions)?)
             }
+            EvaluationPlan::Call(None) => self.invoke_call(|i| Ok(&values[i]), context),
             EvaluationPlan::Steps(steps) => Self::run_steps(steps, |i| Ok(&values[i]), context),
             EvaluationPlan::Tree => match self.root.kind() {
                 Kind::Constant(value) => Ok(value.clone()),
@@ -218,6 +208,34 @@ impl PreparedExpression {
                     Evaluation::Standalone,
                 ),
             },
+        }
+    }
+
+    // A prepared call only needs current parameter values and bound literals.
+    // Use the regular function entry even when the arguments are not adjacent.
+    #[inline]
+    fn invoke_call<'a>(
+        &'a self,
+        input: impl Fn(usize) -> Result<&'a ScalarValue, Error>,
+        context: &EvalContext<'_>,
+    ) -> Result<ScalarValue, Error> {
+        let Kind::Call { arguments, function, .. } = self.root.kind() else { unreachable!() };
+        let operand = |argument: &'a Arc<PhysicalExpr>| match argument.kind() {
+            Kind::Parameter { slot } => input(*slot),
+            Kind::Constant(value) => Ok(value),
+            _ => unreachable!(),
+        };
+        let functions = &context.functions;
+        match arguments.as_ref() {
+            [] => Ok(function.invoke(&[], functions)?),
+            [one] => Ok(function.invoke(std::slice::from_ref(operand(one)?), functions)?),
+            [a, b] => Ok(function.invoke(&[operand(a)?.clone(), operand(b)?.clone()], functions)?),
+            _ => context.state.with_arguments(0, |args| {
+                for argument in arguments.iter() {
+                    args.push(operand(argument)?.clone());
+                }
+                Ok(function.invoke(args, functions)?)
+            }),
         }
     }
 

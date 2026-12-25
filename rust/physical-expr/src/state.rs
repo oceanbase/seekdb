@@ -263,6 +263,30 @@ mod tests {
     }
 
     #[test]
+    fn prepared_arguments_keep_sql_order_and_literals_between_calls() {
+        use crate::{PhysicalExprKind as Kind, PreparedExpression};
+        let ty = Oid::INT4.sql_type();
+        let param = |slot| PhysicalExpr::try_new(Kind::Parameter { slot }, ty.clone()).unwrap();
+        let int = ScalarValue::integer;
+        let value = PhysicalExpr::constant(int(30), ty.clone());
+        let types = [Some(ty.clone()), Some(ty.clone())];
+        with_test_context(|context| {
+            for (args, expected) in [
+                ([param(1), param(0)], [2, 3]),
+                ([param(1), param(1)], [1, 1]),
+                ([value, param(0)], [5, 10]),
+            ] {
+                let expr = call(0, procedure::INT4DIV, args);
+                let plan = PreparedExpression::prepare(&expr, &types).unwrap();
+                for (values, result) in [[int(6), int(12)], [int(3), int(9)]].iter().zip(expected) {
+                    assert_eq!(plan.evaluate_lazy(&|i| values.get(i), &context), Ok(int(result)));
+                    assert_eq!(plan.evaluate(values, &context), Ok(int(result)));
+                }
+            }
+        });
+    }
+
+    #[test]
     fn borrowed_text_arguments_use_current_values_after_an_error() {
         use crate::{PhysicalExprKind as Kind, PreparedExpression};
         let text = Oid::TEXT.sql_type();
