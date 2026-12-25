@@ -16,7 +16,7 @@
 mod cursor;
 mod host;
 mod statement;
-pub(in crate::session) use statement::StatementExpressions;
+use std::sync::Arc;
 mod trigger;
 mod types;
 
@@ -36,6 +36,56 @@ use values::ScalarValue;
 
 pub(super) fn stack_bounds() -> parser::StackBounds {
     parser::StackBounds::with_remaining(stacker::remaining_stack().unwrap_or(1024 * 1024))
+}
+
+/// Statement-local function entry, like the resolved call information at
+/// a SQL call site. No frame, arguments, access, or transaction are retained.
+struct Routine {
+    name: String,
+    signature: String,
+    block: catalog::BlockFunction,
+    handler: crate::languages::Handler,
+}
+
+#[derive(Default)]
+pub(in crate::session) struct StatementRoutines {
+    definitions: RefCell<Vec<(Oid, u64, Arc<Routine>)>>,
+    plans: statement::StatementExpressions,
+}
+
+impl Routine {
+    fn scoped(&self) -> bool {
+        self.block.definer || !self.block.config.is_empty()
+    }
+}
+
+impl StatementRoutines {
+    fn resolve(
+        &self,
+        oid: Oid,
+        role: Oid,
+        generation: u64,
+        language: RoutineLanguage,
+        load: impl FnOnce() -> error::Result<Routine>,
+    ) -> error::Result<Arc<Routine>> {
+        for (id, version, routine) in self.definitions.borrow().iter() {
+            if *id == oid && *version == generation && routine.block.role == role
+                && routine.block.definition.language == language
+            {
+                return Ok(routine.clone());
+            }
+        }
+        let routine = Arc::new(load()?);
+        if !routine.scoped() && !routine.block.definition.returns_set
+            && routine.block.source.len() <= 4096 && routine.block.role == role
+        {
+            let mut definitions = self.definitions.borrow_mut();
+            if definitions.len() < 16 {
+                definitions.push((oid, generation, routine.clone()));
+            }
+        }
+        Ok(routine)
+    }
 }
 
 struct Invocation<'a, 'tx> {
@@ -109,26 +159,46 @@ impl Session {
             let caller = access.settings.map_or(self.execution_settings(), |(_, settings)| settings);
             let path = self.path_for(current.as_deref().unwrap_or(caller));
             let resolver = access.resolver()?.with_search_path(path);
-            let name = resolver.function_scan_name(oid, false)?;
-            let block = resolver.block_function(oid)?;
+            let load = || -> error::Result<Routine> {
+                let name = resolver.function_scan_name(oid, false)?;
+                let mut block = resolver.block_function(oid)?;
+                if block.definition.language != language {
+                    return Err(catalog::Error::InvalidCatalog.into());
+                }
+                let signature = resolver.object_name(Oid::REGPROCEDURE, oid)?;
+                if polymorphic != Default::default() {
+                    Arc::make_mut(&mut block.definition)
+                        .specialize(polymorphic, |oid| resolver.function_type(oid))?;
+                }
+                let handler = self.instance.languages.handler(resolver, language)?;
+                Ok(Routine { name, block, signature, handler })
+            };
+            // Only an unmodified top-level caller can reuse authorization
+            // and search-path decisions from this statement's snapshot.
+            let cache = self.routines.as_ref().filter(|_| {
+                set.is_none() && current.is_none() && polymorphic == Default::default()
+                    && self.routine_stack.borrow().is_empty() && self.worker.is_none()
+                    && self.temporary.get().is_none()
+            });
+            let routine = match cache.and_then(|c| Some((c, access.snapshot.catalog_generation()?))) {
+                Some((entries, generation)) => {
+                    resolver.require_execute(oid)?;
+                    entries.resolve(oid, Oid(caller.current_role()), generation, language, load)?
+                }
+                None => Arc::new(load()?),
+            };
+            let Routine { name, signature, block, handler } = routine.as_ref();
             let local;
             let parent = settings;
-            let scoped = block.definer || !block.config.is_empty();
+            let scoped = routine.scoped();
             let settings = if scoped {
-                local = RefCell::new(Some(Box::new(self.invocation_settings(access, &block, current.as_deref().unwrap_or(caller))?)));
+                local = RefCell::new(Some(Box::new(self.invocation_settings(access, block, current.as_deref().unwrap_or(caller))?)));
                 &local
             } else {
                 settings
             };
-            let catalog::BlockFunction { source, names, definition: mut def, role, .. } = block;
-            if def.language != language {
-                return Err(catalog::Error::InvalidCatalog.into());
-            }
-            let signature = resolver.object_name(Oid::REGPROCEDURE, oid)?;
-            if polymorphic != Default::default() {
-                std::sync::Arc::make_mut(&mut def)
-                    .specialize(polymorphic, |oid| resolver.function_type(oid))?;
-            }
+            let role = block.role;
+            let def = &block.definition;
             let types = &def.args;
             let (outputs, bindings) = match &def.body {
                 query::FunctionBody::Block {
@@ -137,7 +207,6 @@ impl Session {
                 _ => (&[][..], &[][..]),
             };
 
-            let handler = self.instance.languages.handler(resolver, language)?;
             let notice = |message| self.function_notice(message);
             let ddl = self.ddl_context(owner)?.as_role(role).with_notice(&notice);
             let mut notices = Notices::default();
@@ -160,7 +229,7 @@ impl Session {
                 transitions: Vec::new(),
                 caller_snapshot: (def.volatility != Volatility::Volatile).then_some(&access.snapshot),
             };
-            let _entry = self.enter_language(&handler, &signature);
+            let _entry = self.enter_language(handler, signature);
             let reuse = self.wasm_instance.as_ref().and_then(|slot| {
                 if scoped || set.is_some() || def.returns_set || self.routine_stack.borrow().len() != 1 {
                     slot.clear();
@@ -175,13 +244,13 @@ impl Session {
                 sql_spi::Invocation::Function(
                     Call {
                         oid,
-                        signature: &signature,
+                        signature,
                         types: &Schema(resolver),
                         arguments: args,
                         definition: Definition {
-                            name: &name,
-                            source: source.as_bytes(),
-                            names: &names,
+                            name,
+                            source: block.source.as_bytes(),
+                            names: &block.names,
                             args: types,
                             result: &def.result,
                             returns_set: def.returns_set,

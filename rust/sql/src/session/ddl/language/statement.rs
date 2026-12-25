@@ -673,7 +673,7 @@ impl Statements for Invocation<'_, '_> {
             {
                 return None;
             }
-            Some((self.session.expressions.as_ref()?, routine, access.snapshot.catalog_generation()?))
+            Some((&self.session.routines.as_ref()?.plans, routine, access.snapshot.catalog_generation()?))
         });
         if let (Some((slot, routine, generation)), Bind::Named(locals)) = (cache, &mut bind) {
             // Release the cache borrow before callbacks into the language.

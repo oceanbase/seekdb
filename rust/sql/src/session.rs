@@ -293,7 +293,7 @@ impl From<sql_error::Diagnostic> for Notice {
 
 pub struct Session {
     wasm_budget: wasm_runtime::StatementBudget,
-    expressions: Option<ddl::StatementExpressions>,
+    routines: Option<ddl::StatementRoutines>,
     wasm_instance: Option<wasm_runtime::language::InstanceSlot>,
     pub(crate) memory: executor::MemoryBudget,
     worker: Option<parallel::Worker>,
@@ -427,7 +427,7 @@ impl Session {
         let snapshot = config.snapshot();
         Self {
             wasm_budget: Default::default(),
-            expressions: None,
+            routines: None,
             wasm_instance: None,
             memory: executor::MemoryBudget::default(),
             instance,
@@ -982,10 +982,10 @@ impl Session {
         mut emit: impl FnMut(&[crate::SelectColumn], Vec<Vec<ScalarValue>>, ObjectNames<'_>) -> error::Result<()>,
     ) -> error::Result<Reply> {
         self.wasm_budget = Default::default();
-        self.expressions = Some(Default::default());
+        self.routines = Some(Default::default());
         self.wasm_instance = Some(Default::default());
         let result = self.query_inner(query, prepared, failed_transaction, &mut emit);
-        self.expressions = None;
+        self.routines = None;
         self.wasm_instance = None;
         result
     }
