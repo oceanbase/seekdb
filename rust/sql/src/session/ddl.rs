@@ -950,7 +950,10 @@ impl Session {
                                 let column = if let Some(field) = delete_column {
                                     let col = columns.columns.iter().find(|c| c.name == field.as_bytes())
                                         .ok_or_else(|| sql_error::undefined_column(field.as_bytes()))?;
-                                    if !col.column_type.sql_type.is_signed_integer() { return Err(sql_error::unsupported()); }
+                                    if !col.column_type.sql_type.is_signed_integer()
+                                        && col.column_type.sql_type.oid() != catalog::Oid::TEXT {
+                                        return Err(sql_error::unsupported());
+                                    }
                                     col
                                 } else {
                                     columns.columns.get(idx).ok_or_else(sql_error::unsupported)?

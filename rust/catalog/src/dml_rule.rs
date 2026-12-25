@@ -68,6 +68,10 @@ impl Reader<'_> {
 
     pub(crate) fn write_rule(self, rule: &Rewrite, owner: &Class) -> Result<WriteRule> {
         let (def, _) = self.rule_definition(rule)?;
+        self.resolve_actions(owner, def)
+    }
+
+    fn resolve_actions(self, owner: &Class, def: DmlRule<Action>) -> Result<WriteRule> {
         def.try_map_actions(|action| {
             let target = self.require::<Class>(action.target)?;
             if !matches!(target.relkind.as_str(), "r" | "p") {
@@ -100,39 +104,80 @@ pub(crate) fn image_expression(old: bool, mut expr: query::Expr) -> query::Expr 
     expr
 }
 
+impl StatementRule<Oid> {
+    // The same decision must route each rule to exactly one executor, even
+    // if an unconditional INSTEAD rule removes the original command.
+    pub(crate) fn expands(&self) -> bool {
+        self.actions.iter().all(|a| matches!(a, StatementAction::InsertDefault(_) | StatementAction::DeleteAll(_)))
+    }
+
+    pub(crate) fn into_dml(self, reader: Reader<'_>, owner: &Class) -> Result<WriteRule> {
+        let condition = self.condition.map(|(old, expr)| image_expression(old, expr));
+        let mut actions = Vec::new();
+        for action in self.actions {
+            let (target, statement) = match action {
+                StatementAction::InsertDefault(oid) => (
+                    oid,
+                    query::BoundWrite::Insert(query::InsertValues {
+                        rows: vec![Vec::new()],
+                        on_conflict_do_nothing: false,
+                    }),
+                ),
+                StatementAction::DeleteAll(oid) => {
+                    (oid, query::BoundWrite::Delete(query::DeleteRows { filter: Vec::new() }))
+                }
+                _ => return Err(Error::InvalidCatalog),
+            };
+            actions.push(Action { target, only: false, filter: None, statement });
+        }
+        reader.resolve_actions(owner, DmlRule { instead: self.instead, condition, actions })
+    }
+}
+
 impl RowRule {
     pub(crate) fn expands(&self, reader: Reader<'_>, event: &str, shared: bool) -> Result<bool> {
         let Some(dest) = &self.target else { return Ok(false) };
-        if event == "4" || self.paths.iter().any(|p| !p.assignment.path.is_empty()) {
+        if self.paths.iter().any(|p| !p.assignment.path.is_empty()) {
             return Ok(false);
+        }
+        // The dedicated delete join stores i64 keys. Use the ordinary
+        // comparison path for other supported equality operands.
+        if event == "4" {
+            return Ok(shared || self.fields.first().is_some_and(|(_, key)| !key.return_type().is_signed_integer()));
         }
         Ok(shared || reader.require::<Class>(dest.oid)?.relhasrules != 0)
     }
 
     // Fast projection rules use separate OLD / NEW flags on their scalar
     // expressions. Restore the event slots when a target has rules of its own.
-    pub(crate) fn into_dml(self, reader: Reader<'_>) -> Result<WriteRule> {
+    pub(crate) fn into_dml(self, reader: Reader<'_>, event: WriteKind) -> Result<WriteRule> {
         let dest = self.target.ok_or(Error::InvalidCatalog)?;
         let attrs = reader.attributes(dest.oid)?;
-        let mut rows = Vec::new();
-        let mut fields = self.fields.into_iter();
-        if dest.columns.is_empty() {
-            return Err(Error::InvalidCatalog);
-        }
-        while fields.len() != 0 {
-            let mut row = Vec::new();
-            for &id in &dest.columns {
-                let (old, expr) = fields.next().ok_or(Error::InvalidCatalog)?;
-                let expr = image_expression(old, expr);
-                let attr = attrs.iter().find(|a| a._id as u64 == id).ok_or(Error::InvalidCatalog)?;
-                row.push(query::Assignment {
-                    column: query::CatalogColumnId(id),
-                    target_type: attr.type_ref(reader)?,
-                    value: query::AssignmentValue::Scalar(expr),
-                });
-            }
-            rows.push(row);
-        }
+        let statement = if event == WriteKind::Delete {
+            // Stored DELETE projections encode a single equality
+            // between the destination column and the OLD key expression.
+            let [id] = dest.columns.as_slice() else { return Err(Error::InvalidCatalog) };
+            let [(true, key)]: [_; 1] = self.fields.try_into().map_err(|_| Error::InvalidCatalog)? else {
+                return Err(Error::InvalidCatalog);
+            };
+            let attr = attrs.iter().find(|a| a._id as u64 == *id).ok_or(Error::InvalidCatalog)?;
+            let left = query::Expr::Column(query::ColumnRef::Column(query::Var {
+                relation: query::dml_rule::TARGET,
+                identity: query::ColumnIdentity::Catalog(query::CatalogColumnId(*id)),
+                column_type: sql_types::ColumnDesc::new(attr.type_ref(reader)?, attr.attnotnull == 0),
+                width: Default::default(),
+                generated: false,
+            }));
+            let predicate = query::Predicate::Compare {
+                operator: query::ComparisonOperator::Native(query::Comparison::Eq),
+                comparison_type: query::ComparisonType::Value,
+                left,
+                right: image_expression(true, key),
+            };
+            query::BoundWrite::Delete(query::DeleteRows { filter: vec![predicate] })
+        } else {
+            Self::insert(reader, &attrs, &dest.columns, self.fields)?
+        };
         Ok(DmlRule {
             instead: self.instead,
             condition: None,
@@ -146,8 +191,36 @@ impl RowRule {
                 },
                 only: false,
                 filter: None,
-                statement: query::BoundWrite::Insert(query::InsertValues { rows, on_conflict_do_nothing: false }),
+                statement,
             }],
         })
+    }
+
+    fn insert(
+        reader: Reader<'_>,
+        attrs: &[Attribute],
+        columns: &[u64],
+        fields: Vec<(bool, query::Expr)>,
+    ) -> Result<query::BoundWrite> {
+        let mut rows = Vec::new();
+        let mut fields = fields.into_iter();
+        if columns.is_empty() {
+            return Err(Error::InvalidCatalog);
+        }
+        while fields.len() != 0 {
+            let mut row = Vec::new();
+            for &id in columns {
+                let (old, expr) = fields.next().ok_or(Error::InvalidCatalog)?;
+                let expr = image_expression(old, expr);
+                let attr = attrs.iter().find(|a| a._id as u64 == id).ok_or(Error::InvalidCatalog)?;
+                row.push(query::Assignment {
+                    column: query::CatalogColumnId(id),
+                    target_type: attr.type_ref(reader)?,
+                    value: query::AssignmentValue::Scalar(expr),
+                });
+            }
+            rows.push(row);
+        }
+        Ok(query::BoundWrite::Insert(query::InsertValues { rows, on_conflict_do_nothing: false }))
     }
 }

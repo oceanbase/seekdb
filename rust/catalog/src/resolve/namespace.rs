@@ -1272,7 +1272,7 @@ impl Resolver<'_, '_> {
         for rule in rules {
             if rule.ev_action.starts_with("STMT ") {
                 let statement = crate::rule::StoredStatementRule::load(self.reader, &rule)?.0;
-                if !shared || !statement.actions.is_empty() {
+                if !shared || !statement.expands() {
                     return Ok(Some(statement));
                 }
             }
@@ -1363,14 +1363,13 @@ impl Resolver<'_, '_> {
                 actions.push(self.reader.write_rule(&rule, &owner)?);
             } else if shared && rule.ev_action.starts_with("STMT ") {
                 let statement = crate::rule::StoredStatementRule::load(self.reader, &rule)?.0;
-                if statement.actions.is_empty() {
-                    let condition = statement.condition.map(|(old, expr)| crate::dml_rule::image_expression(old, expr));
-                    actions.push(query::DmlRule { instead: statement.instead, condition, actions: Vec::new() });
+                if statement.expands() {
+                    actions.push(statement.into_dml(self.reader, &owner)?);
                 }
             } else if rule.ev_action.starts_with("ROW ") {
                 let row = crate::rule::StoredRowRule::load(self.reader, &rule)?.0;
                 if row.expands(self.reader, &rule.ev_type, shared)? {
-                    actions.push(row.into_dml(self.reader)?);
+                    actions.push(row.into_dml(self.reader, event)?);
                 }
             }
         }
