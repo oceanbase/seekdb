@@ -433,23 +433,34 @@ pub fn literal_output(ty: Oid, input: &str, interval_style: &str, bytea_escape: 
     }
 }
 
+// A pg_cast procedure may also implement OID and reg* conversions.
+// Select the handler from both types at the bound call site.
+pub(crate) fn conversion(description: &crate::CallDescription) -> crate::info::ScalarHandler {
+    let [source] = description.argument_types.as_ref() else { return convert };
+    if !matches!(source.oid(), Oid::INT2 | Oid::INT4 | Oid::INT8) {
+        return convert;
+    }
+    match description.return_type.oid() {
+        Oid::INT2 => |call| convert_integer(call, IntegerWidth::I16),
+        Oid::INT4 => |call| convert_integer(call, IntegerWidth::I32),
+        Oid::INT8 => |call| convert_integer(call, IntegerWidth::I64),
+        _ => convert,
+    }
+}
+
+#[inline]
+fn convert_integer(call: &FunctionCall<'_>, width: IntegerWidth) -> Result<ScalarValue, FunctionError> {
+    match call.value(0)?.as_i64()? {
+        Some(value) => checked_integer(width, value),
+        None => Ok(ScalarValue::NULL),
+    }
+}
+
 /// Function-backed pg_cast edges use the prepared argument slots. Typmod
 /// procedures may also be invoked directly, with a runtime typmod.
-pub(crate) fn convert(call: &FunctionCall<'_>) -> Result<ScalarValue, FunctionError> {
+fn convert(call: &FunctionCall<'_>) -> Result<ScalarValue, FunctionError> {
     let target = call.return_type();
-    // A pg_cast procedure can also implement OID and reg* conversions.
-    // Both bound types must denote signed integers. See INT4_FROM_INT2.
     let source = call.argument_type(0)?;
-    if matches!(source.oid(), Oid::INT2 | Oid::INT4 | Oid::INT8)
-        && matches!(target.oid(), Oid::INT2 | Oid::INT4 | Oid::INT8)
-        && call.arguments().len() == 1
-    {
-        let width = target.integer_width().ok_or(FunctionError::InvalidProgram)?;
-        return match call.value(0)?.as_i64()? {
-            Some(value) => checked_integer(width, value),
-            None => Ok(ScalarValue::NULL),
-        };
-    }
     let declaration;
     let result = if call.arguments().len() > 1 {
         declaration = SqlType::from_catalog(target.oid(), call.int4(1)?, target.collation_oid())

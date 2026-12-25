@@ -66,7 +66,7 @@ mod string;
 mod system;
 pub(crate) use postgres::*;
 
-pub(crate) use cast::convert;
+pub(crate) use cast::conversion;
 pub(crate) use comparison::*;
 pub(crate) use float_math::float_math;
 pub(crate) use numeric::*;

@@ -35,6 +35,7 @@ pub(crate) struct ScalarEntry {
 #[derive(Clone, Copy)]
 enum Entry {
     Scalar(ScalarFunction),
+    Conversion,
     Transition(Transition),
     IntegerTransition(Transition),
     Finalize(Finalize),
@@ -42,6 +43,9 @@ enum Entry {
 }
 
 macro_rules! emit_registry {
+    (@entry scalar(convert)) => {
+        Some(Entry::Conversion)
+    };
     (@entry scalar($handler:ident)) => {
         Some(Entry::Scalar(ScalarFunction::General(builtins::$handler)))
     };
@@ -86,7 +90,8 @@ fn lookup(oid: Oid) -> Option<usize> {
 pub(crate) struct FunctionRegistry;
 
 impl FunctionRegistry {
-    pub(crate) fn scalar(oid: Oid) -> Result<ScalarEntry, PrepareError> {
+    pub(crate) fn scalar(description: &crate::CallDescription) -> Result<ScalarEntry, PrepareError> {
+        let oid = description.function_oid;
         let Some(i) = lookup(oid) else {
             #[cfg(any(test, feature = "test-support"))]
             if let Some(entry) = crate::test_support::fixture(oid) {
@@ -98,6 +103,7 @@ impl FunctionRegistry {
         // once per call site, keeping only the typed handler in the table.
         let function: ScalarFunction = match ENTRIES[i] {
             Some(Entry::Scalar(function)) => function,
+            Some(Entry::Conversion) => ScalarFunction::General(builtins::conversion(description)),
             Some(Entry::IntegerTransition(_)) => ScalarFunction::General(builtins::integer_step),
             _ => return Err(PrepareError::NoScalarEntry(oid)),
         };

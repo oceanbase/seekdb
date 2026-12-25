@@ -37,7 +37,7 @@ impl FunctionManager {
     pub fn prepare(description: CallDescription) -> Result<FunctionInfo, PrepareError> {
         #[cfg(any(test, feature = "test-support"))]
         crate::test_support::record(|counts| counts.prepare += 1);
-        let entry = FunctionRegistry::scalar(description.function_oid)?;
+        let entry = FunctionRegistry::scalar(&description)?;
         entry.validate_layout(&description)?;
         Ok(FunctionInfo {
             entry: entry.function,
