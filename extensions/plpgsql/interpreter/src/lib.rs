@@ -64,8 +64,8 @@ struct Compiled {
 impl Handler {
     fn program(&self, call: &Call<'_>) -> error::Result<Arc<Program>> {
         let def = &call.definition;
-        // Bounded entries with neither polymorphic records nor catalog
-        // lookups. The full definition is checked even on an OID hit.
+        // Check the full definition even on an OID hit. Resolve local type
+        // names against this caller's catalog after releasing the lock.
         let scalar = |ty: &SqlType| {
             ty.builtin().and_then(Oid::as_builtin).is_some_and(|oid| !oid.pseudo())
         };
@@ -77,20 +77,22 @@ impl Handler {
             && scalar(def.result)
             && def.args.iter().all(scalar);
         if eligible {
-            for entry in self.programs.lock().unwrap().iter() {
-                if entry.oid == call.oid
+            let cached = self.programs.lock().unwrap().iter()
+                .find(|entry| entry.oid == call.oid
                     && entry.source.as_ref() == def.source
                     && entry.name.as_ref() == def.name
                     && entry.names.as_ref() == def.names
                     && entry.args.as_ref() == def.args
-                    && &entry.result == def.result
-                {
-                    return Ok(entry.program.clone());
+                    && &entry.result == def.result)
+                .map(|entry| entry.program.clone());
+            if let Some(program) = cached {
+                if program.types_match(call.types)? {
+                    return Ok(program);
                 }
             }
         }
         let program = Arc::new(compile(call.types, def)?);
-        if eligible && program.catalog_independent {
+        if eligible && program.type_names.is_some() {
             let mut programs = self.programs.lock().unwrap();
             programs.retain(|p| p.oid != call.oid || p.args.as_ref() != def.args);
             if programs.len() >= 16 {

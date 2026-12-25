@@ -577,6 +577,23 @@ fn row_calls_rebind_parameters_and_see_replaced_definitions() {
 }
 
 #[test]
+fn local_type_names_follow_the_current_search_path() {
+    with_session(|session| {
+        query(session, "CREATE SCHEMA shadow").unwrap();
+        query(session, "CREATE DOMAIN shadow.int4 AS pg_catalog.int4 CHECK (VALUE < 5)").unwrap();
+        query(session, "CREATE FUNCTION local_value(v int) RETURNS int LANGUAGE plpgsql AS $$
+            DECLARE x int4;
+            BEGIN x := v; RETURN x; END $$").unwrap();
+        let sql = "SELECT sum(public.local_value(i)) FROM generate_series(1,8) t(i)";
+        assert_eq!(query(session, sql).unwrap()[0][0].as_i64().unwrap(), Some(36));
+        query(session, "SET search_path = shadow, pg_catalog, public").unwrap();
+        assert_eq!(failure(session, sql).state, SqlState::CHECK_VIOLATION);
+        query(session, "RESET search_path").unwrap();
+        assert_eq!(query(session, sql).unwrap()[0][0].as_i64().unwrap(), Some(36));
+    });
+}
+
+#[test]
 fn repeated_case_and_boolean_conditions_skip_unselected_divisions() {
     with_session(|session| {
         query(session, "CREATE FUNCTION guarded_sum() RETURNS int LANGUAGE plpgsql AS $$

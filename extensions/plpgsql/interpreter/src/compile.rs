@@ -116,7 +116,8 @@ pub(crate) struct ReturnSpec<'a> {
 }
 
 pub(crate) struct Program {
-    pub(super) catalog_independent: bool,
+    // None means the program depends on more than built-in type names.
+    pub(super) type_names: Option<Vec<(String, Oid)>>,
     pub(super) expression_count: usize,
     pub(super) namespace: Namespace,
     pub(super) found: usize,
@@ -242,7 +243,7 @@ pub(super) enum Action {
 }
 
 struct Compiler<'a, 'b> {
-    has_declarations: bool,
+    type_names: Option<Vec<(String, Oid)>>,
     expression_count: std::cell::Cell<usize>,
     resolver: &'b dyn sql_spi::TypeCatalog,
     source: &'a [u8],
@@ -256,6 +257,16 @@ struct Compiler<'a, 'b> {
 }
 
 impl Program {
+    pub(super) fn types_match(&self, resolver: &dyn sql_spi::TypeCatalog) -> error::Result<bool> {
+        let Some(names) = &self.type_names else { return Ok(false) };
+        for (name, oid) in names {
+            if resolver.type_oid(None, name)? != Some(*oid) {
+                return Ok(false);
+            }
+        }
+        Ok(true)
+    }
+
     pub(crate) fn compile(
         resolver: &dyn sql_spi::TypeCatalog,
         source: &[u8],
@@ -341,7 +352,7 @@ impl Program {
         namespace.types.push(Oid::BOOL);
         namespace.bind(&mut scope, &label, "found".into(), found);
         let mut compiler = Compiler {
-            has_declarations: false,
+            type_names: Some(Vec::new()),
             expression_count: Default::default(),
             resolver,
             source,
@@ -376,10 +387,9 @@ impl Program {
             }
         }
         Ok(Self {
-            // A declaration can resolve a type through search_path even
-            // when the resulting OID happens to be a built-in.
-            catalog_independent: !compiler.has_declarations
-                && compiler.namespace.types.iter().all(|ty| ty.as_builtin().is_some()),
+            type_names: compiler.type_names.filter(|_| {
+                compiler.namespace.types.iter().all(|ty| ty.as_builtin().is_some())
+            }),
             expression_count: compiler.expression_count.get(),
             namespace: compiler.namespace,
             print_strict_params,
@@ -445,7 +455,6 @@ impl Compiler<'_, '_> {
     }
 
     fn block(&mut self, block: crate::syntax::Block, mut scope: Scope) -> error::Result<Block> {
-        self.has_declarations |= !block.declarations.is_empty();
         let label = block.label.map(Arc::from);
         self.enter_label(block.offset, &label, false);
         let locals = self.declarations(block.declarations, &mut scope, &label)?;
