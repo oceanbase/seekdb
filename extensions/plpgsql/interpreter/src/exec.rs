@@ -34,6 +34,7 @@ pub(super) struct Frame<'p> {
     pub slots: Vec<Datum>,
     pub(super) set: Option<SetResult<'p>>,
     processed: u64,
+    return_value: Datum,
     location: Option<(usize, &'static str)>,
     pub(super) current_error: Option<Diagnostic>,
     pub(super) routine_oid: Oid,
@@ -62,6 +63,7 @@ impl<'p> Frame<'p> {
             slots,
             set: None,
             processed: 0,
+            return_value: Datum::Null,
             location: None,
             current_error: None,
             routine_oid: Oid::INVALID,
@@ -233,9 +235,10 @@ pub(super) fn sql_context(host: &dyn Host, error: error::Error, source: &[u8]) -
 
 pub(super) use sql_spi::add_context;
 
+// The result belongs to the invocation. Nested statements only forward control.
 enum Flow {
     Next,
-    Return(Datum),
+    Return,
     Jump(Jump),
 }
 
@@ -284,7 +287,7 @@ fn unassigned_record(name: &str) -> error::Error {
 impl Execution<'_> {
     pub(super) fn run(mut self) -> error::Result<Option<Datum>> {
         match self.block(&self.frame.program.root)? {
-            Flow::Next | Flow::Return(_)
+            Flow::Next | Flow::Return
                 if self.frame.set.is_none() && !self.frame.program.outputs.is_empty() =>
             {
                 let program = self.frame.program;
@@ -312,7 +315,7 @@ impl Execution<'_> {
                 Ok(Some(Datum::Row(Oid::RECORD, fields)))
             }
             Flow::Next => Ok(None),
-            Flow::Return(value) => Ok(Some(value)),
+            Flow::Return => Ok(Some(self.frame.return_value)),
             Flow::Jump(_) => Err(sql_error::invalid_row()),
         }
     }
@@ -859,7 +862,8 @@ impl Execution<'_> {
                     )
                     .into());
                 }
-                return Ok(Flow::Return(result));
+                self.frame.return_value = result;
+                return Ok(Flow::Return);
             }
             Action::ReturnNext(value) => self.return_next(value.as_ref(), scope)?,
             Action::ReturnQuery(query) => self.return_query(query, scope)?,
