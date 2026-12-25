@@ -42,9 +42,8 @@ impl<'s> Resolver<'s, '_> {
         self.literal_output.map_or("postgres", |output| output.interval_style())
     }
 
-    pub fn with_date_style(mut self, style: &str) -> Self {
-        self.date_style = super::DateStyle::parse(style);
-        self
+    pub(super) fn date_style(&self) -> super::DateStyle {
+        self.literal_output.map_or(super::DateStyle::Iso, |output| output.date_style())
     }
 
     pub fn rule_update_sql(self, oid: Oid, update: &crate::RuleUpdate, pretty: bool) -> Result<String> {
@@ -2069,7 +2068,7 @@ impl<'a, 's, 'p> Definition<'a, 's, 'p> {
                     }
                     if result.builtin() == Some(sql_types::postgres::Oid::DATE) {
                         if let [Expr::Literal(literal)] = operands.as_ref() {
-                            if let Some(text) = date_literal(self.resolver.date_style, &literal.bytes) {
+                            if let Some(text) = date_literal(self.resolver.date_style(), &literal.bytes) {
                                 return Ok(format!("'{text}'::date"));
                             }
                         }

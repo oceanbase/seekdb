@@ -99,7 +99,6 @@ impl<'s, 'p> Resolver<'s, 'p> {
     pub fn with_search_path<'a>(self, path: SearchPath<'a>) -> Resolver<'s, 'a> {
         Resolver {
             reader: self.reader,
-            date_style: self.date_style,
             literal_output: self.literal_output,
             projected: self.projected,
             path,

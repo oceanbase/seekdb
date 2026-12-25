@@ -201,6 +201,14 @@ pub(crate) fn table_name<'a>(source: TableReference<'a>) -> error::Result<catalo
 }
 
 impl catalog::ILiteralOutput for Access<'_> {
+    fn date_style(&self) -> sql_types::postgres::DateStyle {
+        use sql_types::postgres::DateStyle;
+        match self.settings.and_then(|(_, s)| s.get(variables::Key::DateStyle)) {
+            Some(variables::Value::Text(style)) => DateStyle::parse(style),
+            _ => DateStyle::Iso,
+        }
+    }
+
     fn interval_style(&self) -> &str {
         match self.settings.and_then(|(_, s)| s.get(variables::Key::IntervalStyle)) {
             Some(variables::Value::Text(style)) => style,
@@ -348,9 +356,6 @@ impl Access<'_> {
 
     pub fn resolver(&self) -> error::Result<catalog::Resolver<'_, '_>> {
         let mut resolver = self.instance.catalog()?.resolver(&self.snapshot).with_search_path(self.path);
-        if let Some(variables::Value::Text(style)) = self.settings.and_then(|(_, s)| s.get(variables::Key::DateStyle)) {
-            resolver = resolver.with_date_style(style);
-        }
         if self.settings.is_some() {
             resolver = resolver.with_literal_output(self);
         }
