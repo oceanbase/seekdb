@@ -460,8 +460,8 @@ impl Reader<'_> {
 }
 
 impl Attribute {
-    /// Index attributes carry the key type and column identity. Defaults
-    /// and generation expressions belong exclusively to the base column.
+    /// Index attributes carry the key type and column identity. Grants,
+    /// defaults and generation expressions belong to the base column.
     pub(crate) fn into_index(mut self, index: Oid, number: usize) -> Result<Self> {
         self.set_inherited(false);
         self.attrelid = index;
@@ -470,6 +470,7 @@ impl Attribute {
         self.atthasdef = 0;
         self.attnotnull = 0;
         self.attstattarget = None;
+        self.attacl = None;
         self.attoptions = None;
         self.attfdwoptions = None;
         if let Some(key) = sql_types::postgres::Oid::as_builtin(self.atttypid)
