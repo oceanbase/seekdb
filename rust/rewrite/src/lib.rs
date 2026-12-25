@@ -12,13 +12,16 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! Expand stored definitions and virtual columns in the caller's scope.
+//! Expand stored definitions, automatic view writes and virtual columns in the caller's scope.
 
 use query::{codec::Oid, Query, QueryBlock, RelationRef};
 use std::collections::BTreeSet;
 
 mod generated;
+mod write;
+
 pub use generated::{expand_virtuals, expand_write, nullable_inputs};
+pub use write::{ViewChecks, ViewFilter, ViewProjection, WriteViewError};
 
 pub enum ViewError {
     Recursion,

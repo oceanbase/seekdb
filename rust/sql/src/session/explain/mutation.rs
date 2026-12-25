@@ -20,7 +20,7 @@ mod view;
 
 use super::{Access, Parameters, QueryRows};
 
-use crate::{WriteKind, session::write::{PairJoin, WritePlan}, write::WriteView};
+use crate::{WriteKind, session::write::{PairJoin, WritePlan}};
 use catalog::{Relation, Resolver};
 use crate::write::{ModifyTarget, TriggerView};
 use error::Result;
@@ -140,7 +140,7 @@ fn conflict_params(resolver: Resolver<'_, '_>, plan: &WritePlan, table: &Relatio
             .columns
             .iter()
             .map(|c| {
-                let expr = WriteView::base_field(views, c.id).ok_or_else(sql_error::unsupported)?;
+                let expr = rewrite::ViewProjection::base_field(views, c.id).ok_or_else(sql_error::unsupported)?;
                 Ok(resolver.write_term("excluded", &names, &[], &expr)?)
             })
             .collect::<Result<Vec<_>>>()?

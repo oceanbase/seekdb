@@ -310,18 +310,17 @@ pub(crate) fn lower_action<T>(
                 for pred in &mut terms.filter {
                     pred.substitute_columns(&mut |var, level| {
                         if level != 0 { return None; }
-                        WriteView::base_field(&table.views, var.catalog_id()?.0)
+                        rewrite::ViewProjection::base_field(&table.views, var.catalog_id()?.0)
                     });
                 }
             }
         }
     }
-    let mut checks = view::ViewChecks::default();
-    let mut visibility = conflict.then(view::ViewChecks::default);
+    let mut checks = rewrite::ViewChecks::default();
     let mut layers = table.views.iter().rev().peekable();
     while let Some(view) = layers.next() {
         let destination = layers.peek().map_or(&table.catalog, |v| &v.metadata);
-        view.project(resolver, destination, &mut bound, &mut checks, visibility.as_mut())?;
+        view.project_and_authorize(resolver, destination, &mut bound, &mut checks, conflict)?;
     }
     // Check the destination after applying view mappings. A view may
     // rename the storage key, and its first ordinary attribute also has ID 1.
@@ -349,7 +348,8 @@ pub(crate) fn lower_action<T>(
             return Err(sql_error::unsupported());
         }
     }
-    let checks = checks.compile(&table.columns, &table.virtuals, resolver)?;
+    let visibility = checks.visibility;
+    let checks = ViewCheck::compile(checks.options, &table.columns, &table.virtuals, resolver)?;
     let details = table.row_details(|| bound.target_list().iter().map(|a| a.column.0));
     if table.columns.iter().any(|column| matches!(column.default, ColumnDefault::Identity { .. })) {
         apply_identity_override(&table, &mut bound, node.identity_override())?;
@@ -384,7 +384,7 @@ pub(crate) fn lower_action<T>(
     Ok(CompiledWrite {
         terms,
         delete_key,
-        visibility: visibility.unwrap_or_default().compile(&table.columns, &table.virtuals, resolver)?,
+        visibility: ViewCheck::compile(visibility, &table.columns, &table.virtuals, resolver)?,
         checks,
         details,
         views: table.views,
