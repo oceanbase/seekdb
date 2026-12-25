@@ -52,6 +52,7 @@ struct Routine {
 #[derive(Default)]
 pub(in crate::session) struct StatementRoutines {
     definitions: RefCell<Vec<(Oid, u64, Arc<Routine>)>>,
+    interrupt_poll: physical_expr::InterruptPoll,
     frontend_probe: std::cell::OnceCell<Box<dyn Fn(std::time::Instant) -> bool + Send + Sync>>,
 }
 
@@ -225,9 +226,7 @@ impl Session {
             let notice = |message| self.function_notice(message);
             let ddl = self.ddl_context(owner)?.as_role(role).with_notice(&notice);
             let mut notices = Notices::default();
-            // The frontend poll interval belongs to the statement. Starting
-            // it at zero on every call probes the socket on every input row.
-            // Keep deadlines and the invocation's own control state local.
+            // Use the statement's single rate-limited frontend probe on every row.
             let local_probe;
             let probe: &(dyn Fn(std::time::Instant) -> bool + Sync) = match routines {
                 Some(routines) => routines.frontend_probe
@@ -236,6 +235,13 @@ impl Session {
                     local_probe = self.cancellation_probe();
                     &local_probe
                 }
+            };
+            // Restarting the poll counter would read the clock at every
+            // function entry. Keep the worker's stop interval local.
+            let local_poll = physical_expr::InterruptPoll::default();
+            let interrupt_poll = match routines {
+                Some(routines) if self.worker.is_none() => &routines.interrupt_poll,
+                _ => &local_poll,
             };
             let host = Invocation {
                 session: self,
@@ -247,7 +253,7 @@ impl Session {
                 saved_read: Default::default(),
                 expression_epoch: Default::default(),
                 casts: Default::default(),
-                interrupt_poll: &Default::default(),
+                interrupt_poll,
                 ddl: &ddl,
                 run: spi::Run {
                     control: self.read_control(probe),
