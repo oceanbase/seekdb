@@ -51,6 +51,7 @@ struct Routine {
 #[derive(Default)]
 pub(in crate::session) struct StatementRoutines {
     definitions: RefCell<Vec<(Oid, u64, Arc<Routine>)>>,
+    frontend_probe: std::cell::OnceCell<Box<dyn Fn(std::time::Instant) -> bool + Send + Sync>>,
 }
 
 impl Routine {
@@ -211,7 +212,18 @@ impl Session {
             let notice = |message| self.function_notice(message);
             let ddl = self.ddl_context(owner)?.as_role(role).with_notice(&notice);
             let mut notices = Notices::default();
-            let probe = self.cancellation_probe();
+            // The frontend poll interval belongs to the statement. Starting
+            // it at zero on every call probes the socket on every input row.
+            // Keep deadlines and the invocation's own control state local.
+            let local_probe;
+            let probe: &(dyn Fn(std::time::Instant) -> bool + Sync) = match &self.routines {
+                Some(routines) => routines.frontend_probe
+                    .get_or_init(|| Box::new(self.cancellation_probe())).as_ref(),
+                None => {
+                    local_probe = self.cancellation_probe();
+                    &local_probe
+                }
+            };
             let host = Invocation {
                 session: self,
                 expression_access: access,
@@ -223,7 +235,7 @@ impl Session {
                 interrupt_poll: Default::default(),
                 ddl: &ddl,
                 run: spi::Run {
-                    control: self.read_control(&probe),
+                    control: self.read_control(probe),
                     settings,
                 },
                 pending: RefCell::new(pending),
