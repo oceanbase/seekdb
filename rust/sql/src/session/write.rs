@@ -126,6 +126,14 @@ enum ReturningProjection {
     Query(Box<super::ReadPlan>),
 }
 
+type StatementOperation<'a> = dyn FnMut(
+    &Session,
+    &Access<'_>,
+    &mut Writer<'_>,
+    ExecContext<'_>,
+    &mut crate::rows::DeferredChecks,
+) -> error::Result<()> + 'a;
+
 struct WriteResult {
     reply: Reply,
     settings: Option<Box<variables::SessionSettings>>,
@@ -1979,6 +1987,25 @@ impl Session {
         implicit: bool,
         mut operation: impl FnMut(&Session, &Access<'_>, &mut Writer<'_>, ExecContext<'_>, &mut crate::rows::DeferredChecks) -> error::Result<T>,
     ) -> error::Result<T> {
+        // Only the operation and its output vary. Share the retry and
+        // transaction boundary code across all statement result types.
+        let mut output = None;
+        self.run_statement(implicit, &mut |session, access, writer, control, pending| {
+            let result = operation(session, access, writer, control, pending)?;
+            // Check cancellation before end_statement, while the final row
+            // or trigger can still be rolled back.
+            control.check()?;
+            output = Some(result);
+            Ok(())
+        })?;
+        output.ok_or_else(sql_error::invalid_row)
+    }
+
+    fn run_statement(
+        &mut self,
+        implicit: bool,
+        operation: &mut StatementOperation<'_>,
+    ) -> error::Result<()> {
         use engine::{transaction_failure, RowConflict};
         use error::transaction::Failure::{Deadlock, StaleSchema, StaleWrite, TimedOut};
         let txn = match self.active.take() {
@@ -2005,11 +2032,7 @@ impl Session {
                 access.statement_settings = Some(&changes);
                 let notice = |message| self.function_notice(message);
                 let mut writer = self.statement_writer(&access, &notice, can_rebind)?;
-                let result = operation(self, &access, &mut writer, control, &mut pending)?;
-                // Cancellation during the last row or trigger must precede
-                // end_statement, while all of its writes can still roll back.
-                control.check()?;
-                Ok::<_, error::Error>(result)
+                operation(self, &access, &mut writer, control, &mut pending)
             });
             if let Err(error) = engine.end_statement(&txn, &statement, attempt.is_err()) {
                 finish_failed = true;
