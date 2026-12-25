@@ -134,7 +134,7 @@ impl Conflict {
         let columns = table.codec().columns();
         let layers = &insert.target.views;
         let input = layers.last().map_or(columns, |v| v.metadata.columns.as_slice());
-        let source_id = |id| crate::write::WriteView::base_id(layers, id);
+        let source_id = |id| rewrite::ViewProjection::base_id(layers, id);
         let alias = write.node.insert_target_alias().unwrap_or(table.name.as_bytes());
         let visible = || input.iter().filter(|c| c.visibility == catalog_types::ColumnVisibility::Visible);
         let clause = write.node.conflict_clause().ok_or_else(sql_error::syntax)?;
@@ -241,15 +241,15 @@ impl Conflict {
                         Diagnostic::error(SqlState::SYNTAX_ERROR, message).at_offset(node.span().start))?;
                     let name = element.expression;
                     let mut require = |key, mut ty: sql_types::SqlType| -> error::Result<()> {
-                        use crate::session::ddl::opclass;
+                        use binding::declaration::{object_name, resolve_collation, resolve_operator_class};
                         let mut options = catalog::ColumnKey::default();
                         if let Some(collation) = element.collation {
-                            crate::ddl::resolve_collation(resolver, collation, &mut ty)?;
+                            resolve_collation(resolver, collation, &mut ty)?;
                             options.collation = Some(ty.collation_oid());
                         }
                         if let Some(class) = &element.class {
-                            let name = opclass::object_name(class)?;
-                            options.opclass = Some(opclass::resolve_class(resolver, catalog::IndexMethod::Btree, ty.oid(), Some(name))?);
+                            let name = object_name(class)?;
+                            options.opclass = Some(resolve_operator_class(resolver, catalog::IndexMethod::Btree, ty.oid(), Some(name))?);
                         }
                         if options != catalog::ColumnKey::default() { required.push((key, options)); }
                         Ok(())
@@ -393,7 +393,7 @@ impl Conflict {
                     }
                     if !layers.is_empty() {
                         let field = if reads || input_keys.contains(&i) {
-                            let mut expr = crate::write::WriteView::base_field(layers, column.id)
+                            let mut expr = rewrite::ViewProjection::base_field(layers, column.id)
                                 .ok_or_else(sql_error::unsupported)?;
                             table.virtual_columns().expand_row(&mut expr);
                             for oid in expr.called_functions() { access.resolver()?.require_execute(oid)?; }

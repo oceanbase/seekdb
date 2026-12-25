@@ -18,9 +18,10 @@ use crate::{
 };
 use charset::TextCollation;
 use sql_types::{
-    postgres::{integer::{self, IntegerError}, routines::SessionFunction, Array},
+    postgres::{bytea_output, integer::{self, IntegerError}, routines::SessionFunction, Array, FloatText},
     IntegerWidth, Oid, SqlType,
 };
+use std::fmt::Write;
 use values::Temporal;
 use values::{Decimal, DecimalError, OverflowPolicy, ScalarValue, ScalarValueView};
 
@@ -311,8 +312,7 @@ pub fn input_value(
         })
 }
 
-pub use values::postgres_text::bytea_output;
-use values::postgres_text::{append_text, OutputError};
+use values::text_output::{append_text, OutputError};
 
 impl From<OutputError> for FunctionError {
     fn from(error: OutputError) -> Self {
@@ -333,6 +333,10 @@ fn render(
     value: ScalarValueView<'_>,
     source: Oid,
 ) -> Result<String, FunctionError> {
+    // An explicit boolean-to-text cast spells out the value, unlike boolout.
+    if let (Oid::BOOL, ScalarValueView::Signed { value, .. }) = (source, value) {
+        return Ok((value != 0).to_string());
+    }
     if let Some(context) = context {
         if matches!(
             source,
@@ -374,10 +378,10 @@ fn render(
     };
     let zone = context.filter(|_| source == Oid::TIMESTAMPTZ).and_then(|ctx| ctx.services.time_zone());
     let escape = source == Oid::BYTEA && context.is_some_and(|ctx| ctx.services.bytea_escape());
-    let result = values::postgres_text::format(value, source, style, zone, escape)?;
+    let result = values::text_output::format(value, source, style, zone, escape)?;
     if let Some(ctx) = context.filter(|_| source.is_calendar_array()) {
         return values::array::calendar_text(&result, source, ctx.services.date_style(),
-            |s| values::postgres_text::zone_at(ctx.services.time_zone()?, s)).ok_or(FunctionError::InvalidTemporal);
+            |s| values::text_output::zone_at(ctx.services.time_zone()?, s)).ok_or(FunctionError::InvalidTemporal);
     }
     if let (Some(ctx), Oid::INTERVAL, ScalarValueView::Text { .. }) = (context, source, value) {
         let span = super::extended::interval::parse(&result)?;
@@ -397,7 +401,7 @@ pub(super) fn append_output(
     match value {
         ScalarValueView::Null(_) => {}
         ScalarValueView::Signed { value, .. } if source == Oid::BOOL => {
-            result.push(if value == 0 { 'f' } else { 't' });
+            result.push_str(sql_types::postgres::boolean_output(value != 0));
         }
         ScalarValueView::Text { declaration, .. } if source.is_calendar_array()
             || declaration.record_fields().is_some() || declaration.is_composite()
@@ -409,11 +413,11 @@ pub(super) fn append_output(
         } => append_text(result, bytes, collation, source)?,
         ScalarValueView::NamedEnum { .. } => result.push_str(value.named_enum_label()?),
         ScalarValueView::Float32 { value, .. } => {
-            values::write_postgres_float(result, value)
+            write!(result, "{}", FloatText(value))
                 .map_err(|_| FunctionError::InvalidProgram)?;
         }
         ScalarValueView::Float64 { value, .. } => {
-            values::write_postgres_float(result, value)
+            write!(result, "{}", FloatText(value))
                 .map_err(|_| FunctionError::InvalidProgram)?;
         }
         _ => result.push_str(&render(Some(context), value, source)?),
@@ -654,7 +658,7 @@ fn convert_representation(
             let mut clock = if let Some(micros) = relative {
                 sql_types::postgres::time::Time { micros, east }
             } else {
-                super::clock::parse(&input, east, zone).map_err(|why| {
+                super::clock::parse(&input, east, context.map(|ctx| ctx.services)).map_err(|why| {
                     use sql_error::SqlState;
                     let (state, message) = match why {
                         TimeError::Displacement => (SqlState::INVALID_TIME_ZONE_DISPLACEMENT_VALUE,
@@ -1170,7 +1174,7 @@ fn convert_representation(
                 ScalarValueView::Signed { value, .. } => {
                     i8::try_from(value).map_err(|_| FunctionError::IntegerDomainOutOfRange)? as u8
                 }
-                ScalarValueView::Text { bytes, .. } => values::parse_postgres_char(bytes),
+                ScalarValueView::Text { bytes, .. } => sql_types::postgres::parse_char(bytes),
                 _ => return Err(FunctionError::TypeMismatch),
             };
             Ok(ScalarValue::from_bytes(result, &[byte])?)

@@ -50,7 +50,7 @@ fn format_record(
         let formatted = match oid {
             oid if oid.is_calendar_array() => {
                 crate::array::calendar_text(std::str::from_utf8(&field).map_err(|_| Error::InvalidRow)?, oid, style,
-                    |s| crate::postgres_text::zone_at(zone?, s)).ok_or(Error::InvalidRow)?
+                    |s| crate::text_output::zone_at(zone?, s)).ok_or(Error::InvalidRow)?
             }
             Oid::DATE => {
                 crate::array::date_value(std::str::from_utf8(&field).map_err(|_| Error::InvalidRow)?)
@@ -58,8 +58,8 @@ fn format_record(
             }
             Oid::TIMESTAMP | Oid::TIMESTAMPTZ => {
                 let micros = crate::array::timestamp_micros(std::str::from_utf8(&field).map_err(|_| Error::InvalidRow)?).ok_or(Error::InvalidRow)?;
-                crate::postgres_text::timestamp_output(micros, oid == Oid::TIMESTAMPTZ, style,
-                    |s| crate::postgres_text::zone_at(zone?, s)).ok_or(Error::InvalidRow)?
+                crate::text_output::timestamp_output(micros, oid == Oid::TIMESTAMPTZ, style,
+                    |s| crate::text_output::zone_at(zone?, s)).ok_or(Error::InvalidRow)?
             }
             _ => {
                 append(&mut out, &field);

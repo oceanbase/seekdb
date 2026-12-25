@@ -1,0 +1,10 @@
+Warnings:
+NOTICE	42P07	relation "skip_ctas" already exists, skipping
+Warnings:
+NOTICE	42P07	relation "skip_ctas" already exists, skipping
+QUERY PLAN
+["CREATE TABLE AS"]
+Warnings:
+NOTICE	42P07	relation "skip_ctas" already exists, skipping
+nextval	count
+1	0

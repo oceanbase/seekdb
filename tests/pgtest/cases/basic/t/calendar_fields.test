@@ -50,3 +50,14 @@ INSERT INTO series_events VALUES (1,1.0,'2020-01-31'), (1,1.00,'2020-01-31'), (1
 SELECT g, count(*), count(n), count(DISTINCT n), count(DISTINCT d), sum(DISTINCT n) FROM series_events GROUP BY g ORDER BY g;
 SELECT count(DISTINCT n), count(DISTINCT d), sum(DISTINCT n) FROM series_events WHERE g=9;
 DROP TABLE series_events;
+-- Ordinal dates must stay within the given year, including century years.
+CREATE TABLE ordinal_dates (d date);
+INSERT INTO ordinal_dates VALUES ('2023-365'), ('2000-366'), ('2024-366');
+--error 22008
+INSERT INTO ordinal_dates VALUES ('2023-366');
+--error 22008
+INSERT INTO ordinal_dates VALUES ('2023/366');
+--error 22008
+SELECT TIMESTAMP '1900.366 12:00';
+SELECT d FROM ordinal_dates ORDER BY d;
+DROP TABLE ordinal_dates;

@@ -203,6 +203,8 @@ pub mod permutation;
 mod access;
 mod select;
 pub use select::*;
+mod statement;
+pub use statement::{BoundMerge, BoundStatement, QueryBlock};
 
 mod sql_type;
 pub use sql_type::common as common_result_type;
@@ -234,7 +236,7 @@ mod predicate_rules;
 pub use predicate_rules::same_comparison_type;
 
 mod write;
-pub use write::{Assignment, AssignmentValue, BoundWrite};
+pub use write::{Assignment, AssignmentValue, BoundWrite, DeleteRows, InsertValues, UpdateRows, ViewCheckOption, ViewColumn};
 
 /// Context shared by initial binding and ALTER revalidation.
 #[derive(Clone)]

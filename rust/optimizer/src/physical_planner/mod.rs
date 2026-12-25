@@ -28,7 +28,6 @@ pub use catalog_paths::CatalogKey;
 mod builder;
 mod query;
 pub use access::{full_hash_clause, integer_intervals};
-pub(crate) use builder::prepare_subject_comparison;
 pub use builder::{target_column, PhysicalExprBuilder, PlanBuildError};
 pub use query::{contradiction, order_scan_filters};
 pub use catalog::{

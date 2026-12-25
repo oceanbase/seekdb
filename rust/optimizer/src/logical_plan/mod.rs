@@ -207,7 +207,7 @@ fn optimize_block(mut query: Query<'_>, lateral: bool) -> Result<LogicalPlan<'_>
         if let ([Predicate::Exists { .. }], [child]) =
             (query.filter.as_slice(), query.subqueries.as_mut_slice())
         {
-            if child.can_simplify_exists() && simple_exists_projection(child) {
+            if simple_exists_projection(child) && plain_exists(child) && redundant_exists_limit(child) {
                 child.grouping = None;
                 child.limit = None;
             }
@@ -880,10 +880,18 @@ fn plan_probes<'sql>(
             return Ok(ScalarProbe::RowTest{input,test,correlated});
         }
         if kind == SubqueryKind::Set {
-            if child.can_simplify_exists() {
-                child.grouping = None;
-                child.limit = None;
-                child.order.clear();
+            if plain_exists(&child) {
+                if redundant_exists_limit(&child) {
+                    child.grouping = None;
+                    child.limit = None;
+                    child.order.clear();
+                } else if child.grouping.is_none() && child.order.is_empty() && !child.options.distinct
+                    && child.subqueries.is_empty() && child.limit.as_ref().is_some_and(|l| row_limit(l).is_err())
+                {
+                    // Runtime paging must still read the bound, but EXISTS
+                    // consumes only the presence of a row, never its values.
+                    child.projection.clear();
+                }
             } else if child.order.iter().any(|key| key.expression.contains_aggregate() || key.expression.contains_window())
             {
                 // Ties can add rows only after a first qualifying row. Keep
@@ -975,6 +983,25 @@ fn plan_probes<'sql>(
             kind, distinct, children, order, limit, independent, input, predicates: child.filter, target,
         })))
     }).collect()
+}
+
+// Grouping sets, aggregates, windows and set-returning targets can affect
+// which rows reach the probe. Keep their input intact.
+fn plain_exists(q: &Query<'_>) -> bool {
+    q.set.is_none() && q.having.is_empty() && q.lock.is_none() && !q.has_aggregates()
+        && q.grouping.as_ref().is_none_or(|g| !g.rollup && g.sets.is_empty() && !g.keys.is_empty())
+        && q.projection.iter().map(|p| &p.expression).chain(q.order.iter().map(|k| &k.expression))
+            .all(|e| !e.contains_window() && !e.contains_set_returning_call())
+}
+
+// Positive and NULL limits preserve emptiness. Leave parameters and errors
+// for execution, including when the same plan is reused with another bound.
+fn redundant_exists_limit(q: &Query<'_>) -> bool {
+    let Some(limit) = &q.limit else { return true };
+    if limit.offset.is_some() { return false; }
+    let Some(count) = &limit.count else { return true };
+    count.expression.is_immutable() && crate::query_optimizer::constant_value(&count.expression)
+        .is_some_and(|v| v.is_null() || matches!(v.as_i64(), Ok(Some(1..))))
 }
 
 fn simple_exists_projection(child: &Query<'_>) -> bool {

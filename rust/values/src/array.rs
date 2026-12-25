@@ -102,7 +102,7 @@ pub fn format_calendar_elements(
     for item in array.elements.iter_mut().flatten() {
         *item = match oid {
             Oid::DATE_ARRAY => date_value(item)?.text(style),
-            Oid::TIMESTAMP_ARRAY | Oid::TIMESTAMPTZ_ARRAY => crate::postgres_text::timestamp_output(
+            Oid::TIMESTAMP_ARRAY | Oid::TIMESTAMPTZ_ARRAY => crate::text_output::timestamp_output(
                 timestamp_micros(item)?, oid == Oid::TIMESTAMPTZ_ARRAY, style, &zone_at,
             )?,
             _ => return None,

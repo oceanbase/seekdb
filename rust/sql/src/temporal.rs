@@ -168,20 +168,19 @@ impl TemporalConverter for Input {
     }
 
     fn input(&self, text: &str, target: &sql_types::SqlType)
-        -> Result<Option<Box<[u8]>>, sql_function::FunctionError>
+        -> error::Result<Option<Box<[u8]>>>
     {
-        use sql_function::FunctionError;
         use sql_types::Oid;
         let oid = target.oid();
         let element = oid.array_element().unwrap_or(oid);
         if !matches!(element, Oid::DATE | Oid::TIMESTAMP | Oid::TIMESTAMPTZ | Oid::TIME | Oid::TIME_WITH_TIME_ZONE) {
             return Ok(None);
         }
-        let value = self.parse(text, target)?;
+        let value = self.parse(text, target).map_err(physical_expr::Error::from)?;
         let bytes = if oid.is_true_array() || matches!(oid, Oid::TIME | Oid::TIME_WITH_TIME_ZONE) {
-            value.as_bytes()?.ok_or(FunctionError::InvalidTemporal)?.into()
+            value.as_bytes().map_err(physical_expr::Error::from)?.ok_or_else(sql_error::invalid_row)?.into()
         } else {
-            value.as_i64()?.ok_or(FunctionError::InvalidTemporal)?.to_le_bytes().into()
+            value.as_i64().map_err(physical_expr::Error::from)?.ok_or_else(sql_error::invalid_row)?.to_le_bytes().into()
         };
         Ok(Some(bytes))
     }

@@ -339,3 +339,10 @@ SET TIME ZONE 'America/New_York';
 SELECT TIMESTAMPTZ '2024-11-03 01:30 EDT' AT TIME ZONE 'UTC' AS first_hour, TIMESTAMPTZ '2024-11-03 01:30 EST' AT TIME ZONE 'UTC' AS second_hour;
 RESET timezone;
 RESET datestyle;
+SET TIME ZONE 'Asia/Shanghai';
+SELECT TIMETZ '00:00 CST' AS undated, TIMETZ '2024-01-01 00:00 CST' AS dated, TIMETZ '1200cst' AS compact;
+SET TIME ZONE 'America/Chicago';
+SELECT TIMETZ '12:00 PM CST' AS standard_time, TIMETZ '12:00 CDT' AS daylight_time;
+--error 22007
+SELECT TIMETZ '00:00+03 CST';
+RESET TIME ZONE;

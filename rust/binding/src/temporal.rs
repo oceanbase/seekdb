@@ -29,7 +29,7 @@ pub enum TemporalValue {
 pub trait TemporalConverter {
     /// Convert an untyped literal once, with the statement's input settings.
     fn input(&self, _text: &str, _target: &sql_types::SqlType)
-        -> Result<Option<Box<[u8]>>, sql_function::FunctionError> { Ok(None) }
+        -> error::Result<Option<Box<[u8]>>> { Ok(None) }
 
     fn has_zone_history(&self) -> bool;
     fn date_order(&self) -> sql_types::postgres::DateOrder;

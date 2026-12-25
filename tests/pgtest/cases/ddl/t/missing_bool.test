@@ -1,0 +1,8 @@
+--disable_query_log
+CREATE TABLE missing_bool(id int);
+INSERT INTO missing_bool VALUES (1);
+ALTER TABLE missing_bool ADD COLUMN b boolean DEFAULT true, ADD COLUMN c boolean DEFAULT false;
+SELECT attname, attmissingval FROM pg_attribute
+WHERE attrelid='missing_bool'::regclass AND attnum>1 ORDER BY attnum;
+SELECT b::text AS yes_text, c::text AS no_text, concat(b,c) AS combined FROM missing_bool;
+DROP TABLE missing_bool;

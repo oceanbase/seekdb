@@ -21,8 +21,11 @@ use catalog_types::ColumnWidth;
 
 use super::{Limit, SortKey, Expr, TargetEntry, Predicate, Sources, ColumnRef};
 
+/// Short name used for a bound query in the read pipeline.
+pub use BoundQuery as Query;
+
 #[derive(serde::Serialize, serde::Deserialize)]
-pub struct Query<'sql> {
+pub struct BoundQuery<'sql> {
     pub options: SelectOptions,
     #[serde(skip)]
     pub hints: QueryHints<'sql>,
@@ -401,22 +404,7 @@ impl Query<'_> {
             || self.order.iter().any(|key| key.expression.contains_aggregate())
     }
 
-    /// PostgreSQL simplify_EXISTS_query: an ordinary GROUP BY preserves
-    /// emptiness. An OFFSET (including zero) fences simplification.
-    pub fn can_simplify_exists(&self) -> bool {
-        self.set.is_none() && self.having.is_empty() && self.lock.is_none() && !self.has_aggregates()
-            && self.grouping.as_ref().is_none_or(|g| !g.rollup && g.sets.is_empty() && !g.keys.is_empty())
-            && self.limit.as_ref().is_none_or(|limit| {
-                limit.offset.is_none() && limit.count.as_ref().is_none_or(|bound|
-                    matches!(bound.expression, Expr::Null | Expr::SignedInteger { value: 1.., .. }
-                        | Expr::UnsignedInteger { value: 1.., .. }))
-            })
-            && self.projection.iter().map(|item| &item.expression)
-                .chain(self.order.iter().map(|key| &key.expression))
-                .all(|e| !e.contains_window() && !e.contains_set_returning_call())
-    }
-
-    pub fn singleton_source(&self) -> bool {
+    fn singleton_source(&self) -> bool {
         match self.relations.as_slice() {
             [] => true,
             [RangeTableEntry::Derived { query, .. }] => {

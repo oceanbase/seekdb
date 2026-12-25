@@ -25,7 +25,7 @@ const SECOND: i64 = 1_000_000;
 
 /// A date can disambiguate an offset in a geographic zone, but does not
 /// survive the conversion to a clock value.
-pub(super) fn parse(input: &str, default_east: Option<i32>, session: Option<&dyn TimestampTimeZone>) -> Result<Time, TimeError> {
+pub(super) fn parse(input: &str, default_east: Option<i32>, services: Option<&dyn crate::ExecutionServices>) -> Result<Time, TimeError> {
     let input = input.trim();
     let (date, tail) = match input.split_once(char::is_whitespace) {
         Some((day, tail)) if day.as_bytes().first().is_some_and(u8::is_ascii_digit)
@@ -37,11 +37,20 @@ pub(super) fn parse(input: &str, default_east: Option<i32>, session: Option<&dyn
         }
         _ => (None, input),
     };
-    if let (Some(date), Some(zone), Some((wall, name))) = (date, session, tail.rsplit_once(char::is_whitespace)) {
-        if name.bytes().all(|c| c.is_ascii_alphabetic()) && !name.eq_ignore_ascii_case("am") && !name.eq_ignore_ascii_case("pm") {
-            let mut clock = Time::parse_wall(wall.trim())?;
-            let at = i64::from(date.days()) * 86_400 + clock.micros / SECOND;
-            if let Some(offset) = ZoneTime::Local(at).abbreviation(name, zone) {
+    // Abbreviations may touch the time (12:00CST). As for AT TIME ZONE,
+    // resolve an undated abbreviation at transaction start in the session zone.
+    let wall = tail.trim_end_matches(|c: char| c.is_ascii_alphabetic());
+    let name = &tail[wall.len()..];
+    if !name.is_empty() && wall.ends_with(|c: char| c.is_ascii_digit() || c.is_ascii_whitespace())
+        && !name.eq_ignore_ascii_case("am") && !name.eq_ignore_ascii_case("pm")
+    {
+        let mut clock = Time::parse_wall(wall.trim())?;
+        let at = match date {
+            Some(day) => Some(ZoneTime::Local(i64::from(day.days()) * 86_400 + clock.micros / SECOND)),
+            None => services.and_then(|s| s.transaction_micros()).map(|t| ZoneTime::Instant(t.div_euclid(SECOND))),
+        };
+        if let (Some(at), Some(zone)) = (at, services.and_then(|s| s.time_zone())) {
+            if let Some(offset) = at.abbreviation(name, zone) {
                 clock.east = default_east.map(|_| offset.seconds());
                 return Ok(clock);
             }

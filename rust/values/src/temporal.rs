@@ -94,54 +94,6 @@ fn zone_lookup_second(seconds: i64) -> i64 {
     }
 }
 
-// Jiff's public transition iterator also generates future POSIX recurrences.
-// Use the finite TZif table from the same bundled database instead. A miss
-// must not enumerate thousands of future summers and winters.
-fn historical_offset(zone: &jiff::tz::TimeZone, name: &str, at: i64) -> Option<Abbreviation> {
-    use jiff_core::tz::tzif::TimeZone;
-    let Some(id) = zone.iana_name() else {
-        // A POSIX rule has at most two designations, in adjacent seasons.
-        let instant = jiff::Timestamp::from_second(at).ok()?;
-        let current = zone.to_offset_info(instant);
-        let (east, dst) = if current.abbreviation().eq_ignore_ascii_case(name) {
-            (current.offset(), current.dst())
-        } else {
-            let next = zone.following(instant).next()?;
-            if !next.abbreviation().eq_ignore_ascii_case(name) { return None; }
-            (next.offset(), next.dst())
-        };
-        return Some(if dst == jiff::tz::Dst::Yes { Abbreviation::Daylight(east.seconds()) }
-            else { Abbreviation::Standard(east.seconds()) });
-    };
-    thread_local! {
-        static LAST: std::cell::RefCell<Option<(&'static str, TimeZone)>> =
-            const { std::cell::RefCell::new(None) };
-    }
-    LAST.with_borrow_mut(|entry| {
-        if entry.as_ref().is_none_or(|(key, _)| *key != id) {
-            let (key, data) = jiff_tzdb::get(id)?;
-            *entry = Some((key, TimeZone::parse(data).ok()?));
-        }
-        let table = &entry.as_ref()?.1;
-        let label = table.designations.iter().position(|s| s.eq_ignore_ascii_case(name))?;
-        let mut types = table.types.iter().filter(|ty| usize::from(ty.designation) == label);
-        let first = types.next()?;
-        if types.all(|ty| ty.offset == first.offset && ty.dst == first.dst) {
-            return Some(if first.dst.is_dst() { Abbreviation::Daylight(first.offset.seconds()) }
-                else { Abbreviation::Standard(first.offset.seconds()) });
-        }
-        let transitions = &table.transitions;
-        let split = transitions.timestamps.partition_point(|t| t.as_second() <= at);
-        let (past, future) = transitions.infos.split_at(split);
-        // As in pg_interpret_timezone_abbrev, prefer the latest past use,
-        // then the first future use, even for a retired abbreviation.
-        past.iter().rev().chain(future).find_map(|info| {
-            let ty = &table.types[usize::from(info.type_index)];
-            (usize::from(ty.designation) == label).then(|| Abbreviation::Dynamic(ty.offset.seconds()))
-        })
-    })
-}
-
 impl TimestampTimeZone for jiff::tz::TimeZone {
     fn abbreviation_at_utc(&self, seconds: i64) -> Option<String> {
         let instant = jiff::Timestamp::from_second(zone_lookup_second(seconds)).ok()?;
@@ -150,7 +102,21 @@ impl TimestampTimeZone for jiff::tz::TimeZone {
 
     fn abbreviation_offset_at_utc(&self, name: &str, at: i64) -> Option<Abbreviation> {
         let instant = jiff::Timestamp::from_second(zone_lookup_second(at)).ok()?;
-        historical_offset(self, name, instant.as_second())
+        // The other side of a clock change can use a different abbreviation.
+        // Only consult the current interval and its immediate neighbours.
+        let lookup = |at| {
+            let info = self.to_offset_info(at);
+            if !info.abbreviation().eq_ignore_ascii_case(name) { return None; }
+            let east = info.offset().seconds();
+            Some(if info.dst().is_dst() { Abbreviation::Daylight(east) }
+                else { Abbreviation::Standard(east) })
+        };
+        lookup(instant).or_else(|| {
+            // preceding() is exclusive. Include an exact transition second.
+            let second = jiff::SignedDuration::from_secs(1);
+            let start = self.preceding(instant.checked_add(second).ok()?).next()?.timestamp();
+            lookup(start.checked_sub(second).ok()?)
+        }).or_else(|| lookup(self.following(instant).next()?.timestamp()))
     }
 
     fn offset_at_utc(&self, seconds: i64) -> Result<i32, Error> {
@@ -768,6 +734,18 @@ impl CalendarDate {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn zone_abbreviations_distinguish_the_two_sides_of_a_fold() {
+        let zone = jiff::tz::TimeZone::get("America/New_York").unwrap();
+        let fold = "2024-11-03T06:00:00Z".parse::<jiff::Timestamp>().unwrap().as_second();
+        for at in [fold - 1, fold] {
+            assert_eq!(zone.abbreviation_offset_at_utc("EDT", at), Some(Abbreviation::Daylight(-14400)));
+            assert_eq!(zone.abbreviation_offset_at_utc("est", at), Some(Abbreviation::Standard(-18000)));
+        }
+        let shanghai = jiff::tz::TimeZone::get("Asia/Shanghai").unwrap();
+        assert_eq!(shanghai.abbreviation_offset_at_utc("CST", fold), Some(Abbreviation::Standard(28800)));
+    }
 
     #[test]
     fn epoch_and_calendar_preserve_boundary_days_and_leap_days() {

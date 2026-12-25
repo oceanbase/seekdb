@@ -55,15 +55,18 @@ fn simple_case_reuses_the_selector_and_stops_at_the_first_match() {
         run("SELECT current_setting('application_name')"),
         [vec![text("x")]]
     );
-    // A nonconstant selector cannot discard the other arms at plan
-    // time. An immutable error there precedes the selector's side effect.
-    let error = query(
-        &mut session,
-        "SELECT CASE set_config('application_name', 'y', false)
-                    WHEN 'y' THEN 1 ELSE 1/0 END",
-    ).unwrap_err();
+    // Evaluate the selector once. The unused ELSE arm has no side effects.
+    assert_eq!(
+        run("SELECT CASE set_config('application_name', 'y', false)
+                    WHEN 'y' THEN 1 ELSE 1/0 END"),
+        [vec![ScalarValue::integer(1)]]
+    );
+    assert_eq!(run("SELECT current_setting('application_name')"), [vec![text("y")]]);
+    // A failure in the selected arm must roll back the selector's change.
+    let error = query(&mut session, "SELECT CASE set_config('application_name', 'z', false)
+                    WHEN 'never' THEN 1 ELSE 1/0 END").unwrap_err();
     assert_eq!(crate::into_diagnostic(error).unwrap().state, sql_error::SqlState::DIVISION_BY_ZERO);
-    assert_eq!(query(&mut session, "SELECT current_setting('application_name')").unwrap(), [vec![text("x")]]);
+    assert_eq!(query(&mut session, "SELECT current_setting('application_name')").unwrap(), [vec![text("y")]]);
     let error = query(
         &mut session,
         "SELECT CASE NULL::int4 WHEN 1/0 THEN 1 ELSE 2 END",
@@ -195,12 +198,18 @@ fn simple_case_resolves_cross_type_equality_per_when_arm() {
 }
 
 #[test]
-fn conditional_planning_checks_reachable_constants_only() {
+fn conditionals_evaluate_only_selected_arms() {
     let directory = tempfile::tempdir().unwrap();
     let instance = Instance::open(directory.path()).unwrap();
     let config = Config::open(&directory.path().join("etc/test.conf"), Default::default()).unwrap();
     let mut session = Session::new(instance.main, Arc::new(config), || false, 1);
     query(&mut session, "CREATE TABLE inputs(k int PRIMARY KEY, i int)").unwrap();
+    assert!(query(&mut session, "SELECT CASE WHEN i+1=2 THEN 1 ELSE 1/0 END
+        FROM (SELECT 1 AS i FROM inputs) d").unwrap().is_empty());
+    assert_eq!(
+        query(&mut session, "SELECT CASE WHEN i IN (1,2) THEN i ELSE 1/0 END FROM (VALUES(1)) v(i)").unwrap(),
+        [vec![ScalarValue::integer(1)]]
+    );
     assert_eq!(
         query(&mut session, "SELECT CASE WHEN EXISTS(SELECT 1 FROM inputs ORDER BY count(*))
             AND NOT EXISTS(SELECT 1/0 FROM inputs LIMIT NULL::bigint) THEN 1 ELSE 0 END").unwrap(),
@@ -237,18 +246,35 @@ fn conditional_planning_checks_reachable_constants_only() {
     );
     for sql in [
         "SELECT i FROM inputs WHERE i<0 AND 1/0=1",
-        "SELECT a.i FROM inputs a JOIN inputs b ON COALESCE(a.i,1/0)=b.i",
         "SELECT 1/0 FROM inputs WHERE false",
+        "SELECT COALESCE(i, (SELECT 1/0)) FROM inputs WHERE false",
+    ] {
+        assert!(query(&mut session, sql).unwrap().is_empty(), "{sql}");
+    }
+    for sql in [
+        "SELECT a.i FROM inputs a JOIN inputs b ON COALESCE(a.i,1/0)=b.i",
         "SELECT COALESCE(i, 1/0) FROM inputs",
-        "SELECT i > 100 AND 1/0 = 1 FROM inputs",
-        "SELECT i IN (i, 1/0) FROM inputs",
+    ] {
+        assert_eq!(query(&mut session, sql).unwrap(), [vec![ScalarValue::integer(1)]], "{sql}");
+    }
+    assert_eq!(
+        query(&mut session, "SELECT i > 100 AND 1/0 = 1, i IN (i, 1/0),
+            COALESCE((i=1) IS DISTINCT FROM true,1/0=0) FROM inputs").unwrap(),
+        [vec![ScalarValue::boolean(false), ScalarValue::boolean(true), ScalarValue::boolean(false)]]
+    );
+    for sql in [
+        "SELECT CASE WHEN i = 1 THEN 1/0 ELSE 0 END FROM inputs",
+        "SELECT COALESCE(NULLIF(i,1), 1/0) FROM inputs",
+        "SELECT i IN (0, 1/0) FROM inputs",
         "SELECT COALESCE(d.x, 1/0) FROM inputs LEFT JOIN (SELECT k AS x FROM inputs) d ON false",
-        "SELECT COALESCE((i=1) IS DISTINCT FROM true,1/0=0) FROM inputs",
     ] {
         let error = query(&mut session, sql).unwrap_err();
         assert_eq!(crate::into_diagnostic(error).unwrap().state,
             sql_error::SqlState::DIVISION_BY_ZERO, "{sql}");
     }
+    let error = query(&mut session,
+        "SELECT CASE WHEN 1 = 0 THEN 7 ELSE 9223372036854775807 + 1 END").unwrap_err();
+    assert_eq!(crate::into_diagnostic(error).unwrap().state, sql_error::SqlState::NUMERIC_VALUE_OUT_OF_RANGE);
     let sql = b"SELECT COALESCE($1::int, 1/0) FROM inputs";
     let prepared = session.describe_prepared(sql, &[]).unwrap().unwrap();
     for value in [ScalarValue::integer(4), ScalarValue::NULL, ScalarValue::integer(7)] {

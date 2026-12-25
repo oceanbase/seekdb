@@ -51,8 +51,11 @@ SELECT '7' AS "None",
    END AS "NULL on no matches";
 SELECT CASE WHEN 1=0 THEN 1/0 WHEN 1=1 THEN 1 ELSE 2/0 END;
 SELECT CASE 1 WHEN 0 THEN 1/0 WHEN 1 THEN 1 ELSE 2/0 END;
---error 22012
+# PG19 folds the division during planning. Seekrust evaluates only the
+# selected arm. The four input values are 1 through 4.
 SELECT CASE WHEN i > 100 THEN 1/0 ELSE 0 END FROM case_tbl;
+--error 22012
+SELECT CASE WHEN i = 1 THEN 1/0 ELSE 0 END FROM case_tbl WHERE i = 1;
 SELECT CASE 'a' WHEN 'a' THEN 1 ELSE 2 END;
 SELECT
   CASE

@@ -334,30 +334,14 @@ mod tests {
 
     #[test]
     fn point_plan_reuses_parameters_and_follows_table_replacement() {
-        use super::super::tests::run_ddl;
-
-        fn columns(sql: &[u8]) -> catalog_types::native_table::VersionedColumns {
-            let parsed = super::super::parse(sql, Default::default()).unwrap();
-            let Ok(crate::Statement::Ddl(crate::DdlStatement::CreateTable(table))) =
-                parsed.classify()
-            else {
-                panic!("expected CREATE TABLE");
-            };
-            let Ok(elements) = table.bind_elements() else {
-                panic!("invalid table definition");
-            };
-            catalog_types::native_table::VersionedColumns::initial(elements.columns)
-        }
+        use super::super::tests::{query, Instance};
+        use variables::instance::Config;
 
         let directory = tempfile::tempdir().unwrap();
-        let instance = crate::session::tests::Instance::open(directory.path())
-            .unwrap()
-            .main;
-        run_ddl(instance.engine(), |ddl| ddl.create_table(
-                "items",
-                &columns(b"CREATE TABLE items(id INT PRIMARY KEY, c CHAR(60))"),
-            ))
-            .unwrap();
+        let instance = Instance::open(directory.path()).unwrap().main;
+        let config = Config::open(&directory.path().join("etc/test.conf"), Default::default()).unwrap();
+        let mut session = crate::Session::new(instance.clone(), Arc::new(config), || false, 1);
+        query(&mut session, "CREATE TABLE items(id INT PRIMARY KEY, c CHAR(60))").unwrap();
         let names = vec!["public".to_string()];
         let memory = executor::MemoryBudget::default();
         let access = || Access {
@@ -412,12 +396,8 @@ mod tests {
         let oversized = compile(b"SELECT c FROM items WHERE id=2147483648");
         assert!(matches!(oversized, ReadExecution::Ordinary(_, _)));
 
-        run_ddl(instance.engine(), |ddl| ddl.drop_table("items")).unwrap();
-        run_ddl(instance.engine(), |ddl| ddl.create_table(
-                "items",
-                &columns(b"CREATE TABLE items(id BIGINT PRIMARY KEY, c INT)"),
-            ))
-            .unwrap();
+        query(&mut session, "DROP TABLE items").unwrap();
+        query(&mut session, "CREATE TABLE items(id BIGINT PRIMARY KEY, c INT)").unwrap();
         let ReadExecution::Point(third, parameter) =
             compile(b"SELECT c FROM items WHERE id=2")
         else {

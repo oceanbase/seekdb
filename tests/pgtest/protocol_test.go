@@ -1860,7 +1860,7 @@ func TestPartitionErrorDetails(t *testing.T) {
 	check("INSERT INTO event_log VALUES(1)", "Failing row contains (2).")
 }
 
-func TestDeleteRuleReturning(t *testing.T) {
+func TestRejectedRulePreservesDeleteReturning(t *testing.T) {
 	var notices []string
 	ctx, c := connectNotices(t, func(_ *pgconn.PgConn, n *pgconn.Notice) {
 		notices = append(notices, n.Message)
@@ -1868,14 +1868,24 @@ func TestDeleteRuleReturning(t *testing.T) {
 	if _, err := c.Exec(ctx, `BEGIN;
 CREATE TEMP TABLE retained(key_id int primary key, v int);
 INSERT INTO retained VALUES(1,3);
-CREATE RULE update_it AS ON DELETE TO retained DO INSTEAD
-  UPDATE retained SET v=old.v+5 WHERE key_id=old.key_id RETURNING *;
 CREATE FUNCTION on_rewrite() RETURNS trigger LANGUAGE plpgsql AS $$
 BEGIN RAISE NOTICE 'action %',TG_OP; RETURN NULL; END;
 $$;
 CREATE TRIGGER on_del AFTER DELETE ON retained FOR EACH STATEMENT EXECUTE FUNCTION on_rewrite();
 CREATE TRIGGER on_update AFTER UPDATE OF v ON retained FOR EACH STATEMENT EXECUTE FUNCTION on_rewrite();
 CREATE TRIGGER on_key AFTER UPDATE OF key_id ON retained FOR EACH STATEMENT EXECUTE FUNCTION on_rewrite();`).ReadAll(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := c.Exec(ctx, "SAVEPOINT before_rule").ReadAll(); err != nil {
+		t.Fatal(err)
+	}
+	_, err := c.Exec(ctx, `CREATE RULE update_it AS ON DELETE TO retained DO INSTEAD
+  UPDATE retained SET v=old.v+5 WHERE key_id=old.key_id RETURNING *;`).ReadAll()
+	var pgErr *pgconn.PgError
+	if !errors.As(err, &pgErr) || pgErr.Code != "0A000" {
+		t.Fatalf("expected unsupported CREATE RULE, got %v", err)
+	}
+	if _, err := c.Exec(ctx, "ROLLBACK TO before_rule").ReadAll(); err != nil {
 		t.Fatal(err)
 	}
 	for _, key := range []string{"1", "5"} {
@@ -1885,12 +1895,16 @@ CREATE TRIGGER on_key AFTER UPDATE OF key_id ON retained FOR EACH STATEMENT EXEC
 			t.Fatalf("key %s got %d results, error %v", key, len(results), err)
 		}
 		r := results[0]
-		if r.CommandTag.String() != "DELETE 0" || !slices.Equal(notices, []string{"action UPDATE"}) {
+		want := "DELETE 0"
+		if key == "1" {
+			want = "DELETE 1"
+		}
+		if r.CommandTag.String() != want || !slices.Equal(notices, []string{"action DELETE"}) {
 			t.Fatalf("key %s got %s, notices %q", key, r.CommandTag, notices)
 		}
 		if key == "1" {
-			if len(r.Rows) != 1 || len(r.Rows[0]) != 2 || string(r.Rows[0][0]) != "3" || string(r.Rows[0][1]) != "8" {
-				t.Fatalf("unexpected update images %q", r.Rows)
+			if len(r.Rows) != 1 || len(r.Rows[0]) != 2 || string(r.Rows[0][0]) != "3" || r.Rows[0][1] != nil {
+				t.Fatalf("unexpected delete images %q", r.Rows)
 			}
 		} else if len(r.Rows) != 0 {
 			t.Fatalf("unexpected rows for missing key %q", r.Rows)

@@ -123,11 +123,7 @@ fn build(
         Operation::Write { plan } if !plan.merging => {
             let expr = def.query.default_insert()?.1?;
             expr.column_path()?;
-            let ModifyTarget::Table(id) = &plan.target.table else {
-                return None;
-            };
-            let rel = source.resolve(id).ok()?;
-            if rel.has_rules || !plan.target.views.is_empty() {
+            if !matches!(plan.target.table, ModifyTarget::Table(_)) || !plan.target.views.is_empty() {
                 return None;
             }
             Producer::Insert

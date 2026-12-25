@@ -303,7 +303,7 @@ fn insert_reports_width_errors_after_the_valid_prefix() {
         ("INSERT INTO db.tab VALUES(1),()", 1),
     ] {
         let parsed = parse_query(sql.as_bytes());
-        let Some(BoundStatement::Insert(insert)) =
+        let Some(BoundStatement::Write(Write::Insert(insert))) =
             bind_statement(parsed.root(), sql.as_bytes(), context(), &TestCatalog).unwrap()
         else {
             panic!("expected insert for {sql}");
@@ -317,7 +317,7 @@ fn insert_reports_width_errors_after_the_valid_prefix() {
     let sql = b"INSERT INTO db.tab VALUES(),()";
     let parsed = parse_query(sql);
     let target = write_target(parsed.root()).unwrap();
-    let Some(query::BoundWrite::Insert { rows, .. }) =
+    let Some(query::BoundWrite::Insert(query::InsertValues { rows, .. })) =
         target.bind(parsed.root(), sql, context(), &TestCatalog).unwrap()
     else {
         panic!("default rows should bind");
@@ -927,11 +927,11 @@ fn unfiltered_delete_honors_safe_updates() {
     ));
     assert!(matches!(
         bind(false),
-        Ok(Some(BoundStatement::Delete(BoundDelete {
+        Ok(Some(BoundStatement::Write(Write::Delete(BoundDelete {
             from,
             filter: Ok(Some(filter)),
             ..
-        }))) if filter.is_empty()
+        })))) if filter.is_empty()
             && matches!(&from.relations[..], [RangeTableEntry::Table(RelationRef { id: Oid(910), version: TEST_VERSION, .. })])
     ));
 }
@@ -1032,7 +1032,7 @@ fn insert_target_keeps_explicit_order_and_skips_invisible_columns_by_default() {
         ),
     ] {
         let parsed = parse_query(sql);
-        let Ok(Some(BoundStatement::Insert(bound))) = bind_statement(
+        let Ok(Some(BoundStatement::Write(Write::Insert(bound)))) = bind_statement(
             parsed.root(),
             sql,
             StatementContext { target: None,
@@ -1059,7 +1059,7 @@ fn insert_target_keeps_explicit_order_and_skips_invisible_columns_by_default() {
 fn insert_rows_bind_basic_columns_before_generated_columns() {
     let sql = b"INSERT INTO db.tab(secret,id) VALUES(DEFAULT,7),(19,8),(DEFAULT,9)";
     let parsed = parse_query(sql);
-    let Ok(Some(BoundStatement::Insert(insert))) = bind_statement(
+    let Ok(Some(BoundStatement::Write(Write::Insert(insert)))) = bind_statement(
         parsed.root(),
         sql,
         StatementContext { target: None, query: BindingContext::default(), safe_updates: false },
@@ -1266,7 +1266,7 @@ fn update_binds_ordered_assignments_before_filter_diagnostics() {
     )
     .unwrap()
     .unwrap();
-    let BoundStatement::Update(update) = statement else {
+    let BoundStatement::Write(Write::Update(mut update)) = statement else {
         panic!("expected update binding");
     };
     assert!(matches!(&update.from.relations[..], [RangeTableEntry::Table(table)] if table.alias.as_deref() == Some(&b"t"[..])));
@@ -1295,8 +1295,8 @@ fn update_binds_ordered_assignments_before_filter_diagnostics() {
         ]
     ));
     assert!(matches!(
-        update.filter,
-        Err(e) if missing_column(&e, b"missing", ColumnScope::Where)
+        update.block_mut(),
+        Err(e) if missing_column(e, b"missing", ColumnScope::Where)
     ));
 }
 
@@ -1580,23 +1580,36 @@ fn write_sources_and_filter_subqueries_respect_common_table_shadowing() {
     };
     let sql = b"WITH tab(k) AS (SELECT Id FROM db.tab) UPDATE db.tab d SET Id=1 WHERE d.Id IN (SELECT k FROM tab)";
     let syntax = parse_query(sql);
-    let Some(BoundStatement::Update(update)) =
+    let Some(BoundStatement::Write(Write::Update(mut update))) =
         bind_statement(syntax.root(), sql, context(), &TestCatalog).unwrap() else {
             panic!("expected a bound update");
         };
     assert!(matches!(&update.from.relations[..], [RangeTableEntry::Table(target)] if target.id == Oid(910)));
-    assert!(matches!(update.from.subqueries[0].relations[0],
-        RangeTableEntry::CommonTable { reference: CommonTableRef { levels: 0, index: 0 }, .. }));
+    let check_block = |block: query::QueryBlock<'_, '_>| {
+        assert_eq!(block.common_tables.len(), 1);
+        assert!(!block.filter.is_empty());
+        assert!(matches!(block.subqueries[0].relations[0],
+            RangeTableEntry::CommonTable { reference: CommonTableRef { levels: 0, index: 0 }, .. }));
+        assert_eq!(block.nested_queries().count(), 2);
+    };
+    check_block(update.block_mut().unwrap().unwrap());
     assert_eq!(update.assignments[0].target.catalog_id(), Some(CatalogColumnId(19)));
 
     let sql = b"WITH tab(k) AS (SELECT Id FROM db.tab) DELETE FROM db.tab WHERE Id IN (SELECT k FROM tab)";
     let syntax = parse_query(sql);
-    let Some(BoundStatement::Delete(delete)) =
+    let Some(BoundStatement::Write(Write::Delete(mut delete))) =
         bind_statement(syntax.root(), sql, context(), &TestCatalog).unwrap() else {
             panic!("expected a bound delete");
         };
-    assert!(matches!(delete.from.subqueries[0].relations[0],
-        RangeTableEntry::CommonTable { reference: CommonTableRef { levels: 0, index: 0 }, .. }));
+    check_block(delete.block_mut().unwrap().unwrap());
+
+    let sql = b"WITH tab(k) AS (SELECT Id FROM db.tab) SELECT Id FROM db.tab d WHERE d.Id IN (SELECT k FROM tab)";
+    let syntax = parse_query(sql);
+    let Some(BoundStatement::Select(mut select)) =
+        bind_statement(syntax.root(), sql, context(), &TestCatalog).unwrap() else {
+            panic!("expected a bound select");
+        };
+    check_block(select.block_mut());
     let sql = b"WITH tab AS (SELECT Id FROM db.tab) UPDATE tab t SET missing=unknown_col";
     let syntax = parse_query(sql);
     assert!(matches!(bind_statement(syntax.root(), sql, context(), &TestCatalog),

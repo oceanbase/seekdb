@@ -85,7 +85,7 @@ pub(super) fn run_in<T>(
     statement: impl FnOnce(::ddl::Ddl<engine::CatalogTransaction<'_>>) -> Result<T, error::Error>,
 ) -> Result<T, error::Error> {
     let tx = engine.begin(engine::Isolation::ReadCommitted, false)?;
-    match statement(::ddl::Ddl::in_transaction(catalog, engine.catalog_transaction(&tx))) {
+    match statement(::ddl::test_support::in_transaction(catalog, engine.catalog_transaction(&tx))) {
         Ok(value) => {
             engine.commit(&tx)?;
             Ok(value)
@@ -358,8 +358,10 @@ fn createdb_pins_the_owner_until_the_dependency_commits() {
     let tx = engine.begin_client_transaction(
         engine::Isolation::ReadCommitted, false, Some(Instant::now() + Duration::from_secs(10)), CREATOR, false,
     ).unwrap();
-    let ddl = ::ddl::Ddl::in_transaction(database(&engine), engine.catalog_transaction(&tx));
-    ddl.as_role(owner).create_database("building").unwrap();
+    let ddl = ::ddl::Ddl::in_transaction(
+        database(&engine), engine.catalog_transaction(&tx), owner, catalog::SearchPath::new(&[], ""),
+    );
+    ::ddl::test_support::create_database(&ddl, "building").unwrap();
     query(&mut admin, "DROP ROLE unrelated").unwrap();
     let err = query(&mut admin, "DROP ROLE builder").unwrap_err();
     assert_eq!(crate::into_diagnostic(err).unwrap().state, sql_error::SqlState::LOCK_NOT_AVAILABLE);
@@ -2561,4 +2563,20 @@ fn sql_body_returning_completes_writes_before_limit() {
         query(&mut s, "SELECT i FROM written ORDER BY i").unwrap(),
         [vec![ScalarValue::integer(5)], vec![ScalarValue::integer(6)]]
     );
+}
+
+#[test]
+fn view_depth_limit_does_not_affect_the_next_statement() {
+    let dir = tempfile::tempdir().unwrap();
+    let instance = Instance::open(dir.path()).unwrap();
+    let config = Arc::new(Config::open(&dir.path().join("etc/test.conf"), Default::default()).unwrap());
+    let mut session = Session::new(instance.main, config, || false, 1);
+    query(&mut session, "CREATE TABLE v0(id INT PRIMARY KEY)").unwrap();
+    query(&mut session, "INSERT INTO v0 VALUES (7)").unwrap();
+    for i in 1..=32 {
+        query(&mut session, &format!("CREATE VIEW v{i} AS SELECT id FROM v{}", i - 1)).unwrap();
+    }
+    let err = query(&mut session, "SELECT id FROM v32").unwrap_err();
+    assert_eq!(crate::into_diagnostic(err).unwrap().state, sql_error::SqlState::PROGRAM_LIMIT_EXCEEDED);
+    assert_eq!(query(&mut session, "SELECT id FROM v1").unwrap(), vec![vec![ScalarValue::integer(7)]]);
 }

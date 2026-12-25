@@ -383,7 +383,7 @@ fn encode_value(
                         &resolved
                     } else if oid.is_calendar_array() && format == FieldFormat::Text {
                         let style = sql_types::postgres::DateStyle::parse(&encoding.options.date_style);
-                        resolved = values::array::calendar_text(text, oid, style, |s| values::postgres_text::zone_at(zone, s))
+                        resolved = values::array::calendar_text(text, oid, style, |s| values::text_output::zone_at(zone, s))
                             .ok_or_else(sql_error::invalid_row)?;
                         &resolved
                     } else if oid == Oid::INTERVAL_ARRAY && format == FieldFormat::Text {
@@ -664,7 +664,7 @@ pub(super) fn parameters(
                                 "invalid text parameter",
                             ));
                         }
-                        values::parse_postgres_char(bytes)
+                        sql_types::postgres::parse_char(bytes)
                     };
                     Some(ScalarValue::binary([byte].into()))
                 }

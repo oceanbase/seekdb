@@ -17,6 +17,9 @@ difference appears. Do not regenerate expected rows from seekdb.
   up its objects. Client formatting commands are omitted. Catalog queries
   cover psql descriptions, and INSERT supplies inline COPY data. For a
   statement that fails mid-stream, check the error rather than partial rows.
+* In `case`, seekrust evaluates the selected arm at execution. The original
+  `i > 100` query returns four zeros here. PostgreSQL 19 reports 22012
+  while planning. A separate `i = 1` query checks 22012 on an evaluated arm.
 * Unordered comparisons marked `--sorted_result` compare the whole multiset.
   In particular, CASE does not depend on heap order after UPDATE.
 * `numeric` runs the to_number checks using the default decimal and grouping

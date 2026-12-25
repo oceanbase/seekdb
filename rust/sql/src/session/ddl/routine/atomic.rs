@@ -100,10 +100,10 @@ pub(super) fn bind_insert(
     if table.via_view || write.node.returning_projection().is_some() {
         return Err(sql_error::unsupported());
     }
-    let query::BoundWrite::Insert {
+    let query::BoundWrite::Insert(query::InsertValues {
         rows,
         on_conflict_do_nothing: false,
-    } = crate::write::bind_action(
+    }) = crate::write::bind_action(
         resolver,
         write,
         Parameters::Prepared(&types),
@@ -281,9 +281,9 @@ fn statement(
         &target,
         &table,
     )?;
-    let query::BoundWrite::Update {
+    let query::BoundWrite::Update(query::UpdateRows {
         assignments, filter, ..
-    } = bound
+    }) = bound
     else {
         return Err(sql_error::unsupported());
     };

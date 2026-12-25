@@ -344,21 +344,6 @@ impl Node {
         None
     }
 
-    /// OLD and NEW are rule pseudo-relations. Local FROM names in a
-    /// query block shadow them, including in correlated child queries.
-    pub fn references_rule_image(&self, image: &[u8]) -> bool {
-        if self.kind == Kind::Select && crate::query::query_sources(self).iter().any(|table| {
-            table.as_named_table().is_some_and(|source| source.alias.unwrap_or(source.name).as_text() == image)
-                || table.as_derived_table().and_then(|source| source.alias).is_some_and(|a| a.as_text() == image)
-        }) {
-            return false;
-        }
-        if let Some(path) = self.column_path().or_else(|| self.wildcard_path()) {
-            return path.first().is_some_and(|name| name.as_text() == image);
-        }
-        self.children.iter().any(|n| n.references_rule_image(image))
-    }
-
     pub fn references_unqualified_column(&self, matches: &impl Fn(&[u8]) -> bool) -> bool {
         self.find_column_reference(|path| matches!(path, [name] if matches(name.as_text()))).is_some()
     }
@@ -682,102 +667,6 @@ impl Node {
             select.children.iter_mut().find(|n| n.kind == Kind::FromList)?.value = 1;
         }
         Some((select, Self::new(self.kind, write)))
-    }
-
-    /// Read the submitted NEW image from the original view and FROM
-    /// sources. The first key_width fields identify the destination rows,
-    /// which can be different from the rows that supplied the image.
-    pub fn new_image_plans(&self, fields: &[&[u8]], key_width: usize) -> Option<(Self, Self)> {
-        if self.kind != Kind::Update
-            || key_width == 0
-            || key_width > fields.len()
-            || self.children.iter().any(|n| {
-                !matches!(
-                    n.kind,
-                    Kind::FromList
-                        | Kind::AssignList
-                        | Kind::WriteSources
-                        | Kind::Where
-                        | Kind::WithClause
-                )
-            })
-        {
-            return None;
-        }
-        let target = self.children.iter().find(|n| n.kind == Kind::FromList)?;
-        let table = target.children.first()?.as_named_table()?;
-        let alias = table.alias.unwrap_or(table.name);
-        let mut read = Box::<Select>::default();
-        read.with = self
-            .children
-            .iter()
-            .find(|n| n.kind == Kind::WithClause)
-            .map(Self::copy_subtree);
-        read.from.extend(
-            target
-                .children
-                .iter()
-                .chain(self.write_sources())
-                .map(Self::copy_subtree),
-        );
-        if crate::query::query_has_filter(self) {
-            read.filter = Some(crate::query::query_filter(self).copy_subtree());
-        }
-        let mut names = fields.to_vec();
-        let mut values = Vec::new();
-        for (column, value) in self.update_assignments() {
-            let [name] = column.column_path()? else {
-                return None;
-            };
-            if value.kind == Kind::Default || values.iter().any(|&(k, _)| k == name.as_text()) {
-                return None;
-            }
-            if !names.contains(&name.as_text()) {
-                names.push(name.as_text())
-            }
-            values.push((name.as_text(), value));
-        }
-        let mut assignments = Vec::new();
-        let mut condition = None;
-        for (slot, name) in names.into_iter().enumerate() {
-            let ident = Self::new(Kind::Ident, vec![])
-                .text(std::str::from_utf8(name).ok()?.to_owned())
-                .value(1);
-            let source = || {
-                Self::new(
-                    Kind::Column,
-                    vec![alias.copy_subtree(), ident.copy_subtree()],
-                )
-            };
-            let value = values
-                .iter()
-                .find(|(k, _)| *k == name)
-                .map_or_else(source, |(_, v)| v.copy_subtree());
-            read.projection.push(Self::projection(value, None));
-            let parameter = || {
-                Self::new(Kind::Parameter, vec![])
-                    .text(format!("${}", slot + 1))
-                    .value(slot as u64)
-            };
-            if slot < key_width {
-                let test = Self::binary("=".into(), source(), parameter()).ok()?;
-                condition = Some(match condition {
-                    Some(prev) => Self::binary("and".into(), prev, test).ok()?,
-                    None => test,
-                });
-            }
-            let column = Self::new(Kind::Column, vec![ident]);
-            assignments.push(Self::new(Kind::Assignment, vec![column, parameter()]));
-        }
-        let write = Self::new(
-            Kind::Update,
-            vec![
-                target.copy_subtree(),
-                Self::new(Kind::AssignList, assignments),
-                Self::new(Kind::Where, vec![condition?]),
-            ],
-        );
-        Some((Self::select(read).ok()?, write))
     }
 
     fn project_assignments(&self, read: &mut Select, mut slot: usize) -> Option<Vec<Self>> {

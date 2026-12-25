@@ -1518,9 +1518,7 @@ impl Resolver<'_, '_> {
             }
             if column.class_id == Rewrite::DEF.oid {
                 let rule = r.require::<Rewrite>(column.object_id)?;
-                if rule.ev_type == "1" {
-                    views.insert(rule.ev_class);
-                }
+                views.insert(rule.ev_class);
                 continue;
             }
             if column.class_id != Class::DEF.oid {

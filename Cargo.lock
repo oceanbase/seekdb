@@ -579,12 +579,16 @@ dependencies = [
 name = "ddl"
 version = "0.1.0"
 dependencies = [
+ "binding",
  "catalog",
  "catalog-storage",
  "catalog-types",
+ "charset",
  "error",
+ "parser",
  "query",
  "row-store",
+ "sql-error",
  "sql-types",
  "storage-row",
  "values",
@@ -2162,6 +2166,7 @@ dependencies = [
  "sql-types",
  "unicode-normalization",
  "unicode-properties",
+ "unicode_titlecase",
  "uuid-generator",
  "values",
  "xml-parser",
@@ -2531,6 +2536,12 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "7df058c713841ad818f1dc5d3fd88063241cc61f49f5fbea4b951e8cf5a8d71d"
 
 [[package]]
+name = "unicode_titlecase"
+version = "2.5.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "de023a2c2eb3e07fdf1be663df7010e23968a3b9a5e94d1a860f620bdfd233e2"
+
+[[package]]
 name = "untrusted"
 version = "0.9.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2561,8 +2572,6 @@ version = "0.1.0"
 dependencies = [
  "charset",
  "jiff",
- "jiff-core",
- "jiff-tzdb",
  "json",
  "num-bigint",
  "sql-types",

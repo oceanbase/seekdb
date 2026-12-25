@@ -16,7 +16,6 @@
 //! are available. Logical rules operate on the resulting relational tree.
 
 mod associate;
-mod conditional;
 mod constant;
 mod full;
 mod inline;
@@ -31,7 +30,6 @@ mod view;
 use query::{ColumnRef, Expr, Query, RelationRef};
 use sql_types::Oid;
 
-pub use conditional::plan_conditionals;
 pub use constant::{constant_integer, constant_value};
 pub use full::UnsupportedFullJoin;
 pub use inline::Inline;

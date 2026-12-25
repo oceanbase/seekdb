@@ -56,7 +56,7 @@ use storage::*;
 pub use edit::{
     DomainCheck, DomainValidation, SchemaObject, SupportKind,
     AffectedExpressions, RevisionDependencies, AttributeEdit, AttributeOperation, FamilyChange, OperatorClassDefinition, OperatorOptions, CatalogEdit, CheckInheritance, CommentTarget, NewRelation,
-    take_clustered_primary, ClusterEdit, ColumnTarget, ConstraintTarget, ValidationTarget, DatabaseDrop, DependencyClosure, DropBehavior,
+    take_clustered_primary, ClusterEdit, SettingChange, ColumnTarget, ConstraintTarget, ValidationTarget, DatabaseDrop, DependencyClosure, DropBehavior,
     FunctionChange, FunctionDefinition, AggregateSpec, TransitionSpec, IndexBuild, PartitionKeyRebuild, InheritedCheck, InlineIndex, CopiedCheck, LikeOptions, Parents, TableCopy, LockedTree, PartitionEdit,
     PersistenceChange, RecordChange, RecordIndexes, TruncateTargets, MaintenanceTarget, StatisticsSample, StatisticsDefinition, StoredCheck, StoredIndex, StoredStatistics, TableChange,
     RelationOption, AttributeSetting, AttributeChange, AttributeColumn, TableDefinition, TableEdit, ViewChange,
@@ -67,9 +67,7 @@ pub use sequence::{SequenceCounter, SequenceSession, SEQUENCE_FIELDS};
 mod index_keys;
 mod foreign_key;
 pub use foreign_key::{ConstraintTiming, ForeignKey, ForeignKeySpec, ReferenceAction, ReferenceEvents, ReferenceFailure};
-pub use index_keys::{ColumnKey, InferenceKey, IndexExpression, IndexPart, compile_index_predicate, compile_parts};
-mod rule;
-pub use rule::{StatementAction, StatementRule, ViewRule, RuleOutput, ImageExpression, InsertField, InsertProjection, RowRule, RuleTarget, RuleStep, RuleInsert, RuleUpdate, RulePath};
+pub use index_keys::{ColumnKey, InferenceKey, IndexCompiler, IndexExpression, IndexPart};
 mod view;
 pub use view::{SystemView, ViewCheckOption, ViewColumn, ViewMapping};
 pub use catalog_types::Oid;
@@ -281,10 +279,6 @@ pub enum Error {
     UnsupportedView,
     #[error("WITH CHECK OPTION is supported only on automatically updatable views")]
     InvalidViewCheck(&'static str),
-    #[error(r#"rule "{0}" for relation "{1}" already exists"#)]
-    RuleExists(String, String),
-    #[error(r#"rule "{0}" for relation "{1}" does not exist"#)]
-    MissingRule(String, String),
     #[error("cannot drop columns from view")]
     DropViewColumns,
     #[error(r#"cannot change name of view column "{0}" to "{1}""#)]

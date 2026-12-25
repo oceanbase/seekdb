@@ -145,8 +145,8 @@ pub(super) fn prepare(
                 .map(Some)
                 .map_err(|err| parsed.locate(err));
         }
-        crate::Statement::Ddl(crate::DdlStatement::CreateAs { .. })
-            if matches!(purpose, Purpose::ReturnQuery) =>
+        crate::Statement::Ddl(command)
+            if matches!(purpose, Purpose::ReturnQuery) && command.creation().is_some() =>
         {
             return Err(Diagnostic::error(
                 SqlState::SYNTAX_ERROR,

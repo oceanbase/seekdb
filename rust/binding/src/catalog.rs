@@ -15,7 +15,7 @@
 pub use catalog_types::{Column, ColumnVisibility, RelationLookup, Table, TableName, View};
 
 use ::sql_types::postgres::Oid;
-use sql_function::resolve::FunctionCatalog;
+use sql_types::postgres::routines::{CallName, Cast, Routine};
 use sql_error::{Diagnostic, SqlState};
 
 /// An error at the reference to a FROM item, whose position the binder owns.
@@ -45,6 +45,30 @@ pub fn object_array_input(
         *name = resolve(name)?.0.to_string();
     }
     Ok(array.to_string())
+}
+
+/// The caller supplies the same snapshot used to bind the arguments.
+pub trait FunctionCatalog {
+    type Error;
+
+    fn candidates(
+        &self,
+        name: CallName<'_>,
+        inputs: &[Option<Oid>],
+    ) -> Result<Vec<Routine>, Self::Error>;
+    fn cast(&self, from: Oid, to: Oid) -> Result<Option<Cast>, Self::Error>;
+    /// pg_type.typcategory and pg_type.typispreferred.
+    fn preference(&self, oid: Oid) -> Result<(u8, bool), Self::Error>;
+    fn lookup_type(&self, name: &str) -> Result<Option<Oid>, Self::Error>;
+    fn inherits_row_type(&self, _from: Oid, _to: Oid) -> Result<bool, Self::Error> {
+        Ok(false)
+    }
+    fn range_subtype(&self, oid: Oid) -> Result<Option<Oid>, Self::Error> {
+        Ok(oid.as_builtin().and_then(|ty| ty.sql_type().range_subtype()))
+    }
+    fn named_array_element(&self, _array: Oid) -> Result<Option<Oid>, Self::Error> {
+        Ok(None)
+    }
 }
 
 /// Snapshot-scoped metadata. The binding layer owns candidate selection.
@@ -228,4 +252,27 @@ pub fn enum_input(
         return Err(report.into());
     }
     Ok(member)
+}
+
+/// Bind the same exposed view columns in queries, writes and rule definitions.
+pub fn view_metadata(r: &::catalog::ResolvedRelation<'_, '_>) -> error::Result<catalog_types::Table> {
+    let mut columns = Vec::new();
+    for (slot, (name, logical)) in r.view_columns()?.into_iter().enumerate() {
+        columns.push(catalog_types::Column {
+            width: catalog_types::ColumnWidth::Default,
+            id: slot as u64 + 1,
+            name: name.into_bytes(),
+            visibility: catalog_types::ColumnVisibility::Visible,
+            not_null_for_read: false,
+            auto_increment: false,
+            generated: false,
+            column_type: crate::column_type(logical, true)?,
+        });
+    }
+    Ok(catalog_types::Table {
+        id: r.oid(),
+        schema: r.name().schema.as_bytes().to_vec(),
+        version: r.revision()?,
+        columns,
+    })
 }

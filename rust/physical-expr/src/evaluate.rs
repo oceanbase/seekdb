@@ -125,7 +125,7 @@ impl PreparedComparison {
 }
 
 impl PreparedSubjectComparison {
-    pub fn test(
+    fn test(
         &self,
         left: &ScalarValue,
         right: impl FnOnce() -> Result<ScalarValue, Error>,

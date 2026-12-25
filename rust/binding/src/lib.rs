@@ -25,10 +25,11 @@ mod boolean;
 mod comparison;
 mod constraint;
 mod cte;
-pub mod ddl;
+pub use expressions::serial_default;
 mod defaults;
+pub mod declaration;
 mod expressions;
-pub use expressions::{bind_trigger_condition, bind_row_expression, bind_scalar_expression, bind_table_expression, ScalarUse};
+pub use expressions::{bind_column_default, bind_trigger_condition, bind_row_expression, bind_scalar_expression, bind_table_expression, ScalarUse};
 mod delete;
 mod grouping;
 mod outer_aggregate;
@@ -91,7 +92,7 @@ pub use predicate::{Comparison, LogicalOperator, Predicate};
 use scalar::OperandInput;
 pub use set::{SetOperation, SetInput};
 use sources::{BoundFrom, SourceInput};
-pub use statement::{BoundStatement, BoundWriteFrom};
+pub use statement::{BoundStatement, BoundWriteFrom, Write};
 pub(crate) use statement::{
     Query, RangeTableEntry, RelationRef,
     TargetEntry, Source, Sources,
@@ -244,18 +245,18 @@ fn bind_statement<'sql>(
 ) -> error::Result<Option<BoundStatement<'sql>>> {
     let mut context = context;
     context.query.set_catalog_mode(catalog.builtins().is_some());
-    match syntax.kind() {
-        NodeKind::Select => bind_query(syntax, original_sql, context.query, catalog)
-            .map(|query| query.map(BoundStatement::Query)),
-        NodeKind::Delete => {
-            delete::bind_delete(syntax, original_sql, context, catalog).map(|delete| delete.map(BoundStatement::Delete))
+    let write = match syntax.kind() {
+        NodeKind::Select => {
+            return Ok(bind_query(syntax, original_sql, context.query, catalog)?.map(BoundStatement::Select));
         }
-        NodeKind::Insert => insert::bind_insert(syntax, original_sql, context.query, context.target, catalog)
-            .map(|insert| insert.map(BoundStatement::Insert)),
-        NodeKind::Update => update::bind_update(syntax, original_sql, context.query, context.target, catalog)
-            .map(|update| update.map(BoundStatement::Update)),
-        _ => Ok(None),
-    }
+        NodeKind::Delete => delete::bind_delete(syntax, original_sql, context, catalog)?.map(Write::Delete),
+        NodeKind::Insert => insert::bind_insert(syntax, original_sql, context.query, context.target, catalog)?
+            .map(Write::Insert),
+        NodeKind::Update => update::bind_update(syntax, original_sql, context.query, context.target, catalog)?
+            .map(Write::Update),
+        _ => None,
+    };
+    Ok(write.map(BoundStatement::Write))
 }
 
 pub fn native_read_options(query: parser::query::Query<'_>) -> Option<(bool, Option<u64>)> {
@@ -295,7 +296,7 @@ pub fn bind_write_source<'sql, C: CatalogSnapshot + ParameterFacts>(
     Ok(Some(bound))
 }
 
-/// Bind a read for native planning and defer predicate normalization to rewrite.
+/// Bind a read for native planning and defer predicate normalization to the optimizer.
 pub fn bind_native_read<'sql, C: CatalogSnapshot + ParameterFacts>(
     node: &'sql parser::Node,
     source: &'sql [u8],

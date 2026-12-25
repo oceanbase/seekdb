@@ -100,8 +100,6 @@ impl ColumnChecks {
 pub(crate) enum ScanParameters<'a> {
     Describe,
     Execute(&'a [ScalarValue]),
-    // Runtime partition pruning still needs values hidden from constant folding.
-    Generic(&'a [ScalarValue]),
 }
 
 /// Schema lookup and explicit authorization against one statement catalog.
@@ -1135,36 +1133,31 @@ pub(crate) fn optimize_with_origins<'sql, C: ReadCatalog>(
     let stored_owner = match stored_access { Some(StoredAccess::Owner(oid)) => Some(oid), _ => None };
     let expanded = stored_access.is_some() || !views.is_empty();
     if expanded {
-        let mut references = 0usize;
         let mut checks = ColumnChecks::default();
-        rewrite::expand::<error::Error>(&mut bound, &mut |reference, stack| {
-            if stored_access.is_none() && stack.is_empty() && !views.contains(&reference.id) {
-                return Ok(None);
-            }
-            if stack.contains(&reference.id) {
-                return Err(sql_error::Diagnostic::error(
-                    sql_error::SqlState::INVALID_RECURSION,
-                    "infinite recursion detected in rules for relation",
-                )
-                .into());
-            }
-            references += 1;
-            if stack.len() >= 32 || references > 4096 {
-                return Err(sql_error::Diagnostic::error(
-                    sql_error::SqlState::PROGRAM_LIMIT_EXCEEDED,
-                    "view nesting limit exceeded",
-                )
-                .into());
-            }
-            match catalog.stored_source(reference, stack.last().copied().or(stored_owner), &mut checks)? {
+        rewrite::expand_views::<error::Error>(
+            &mut bound,
+            stored_access.is_none().then_some(&views),
+            |reference, owner| match catalog.stored_source(reference, owner.or(stored_owner), &mut checks)? {
                 ReadSource::Base(table) => {
                     catalog.authorize_select(&table.handle)?;
                     tables.push(table);
                     Ok(None)
                 }
                 ReadSource::View(query) => Ok(Some(query)),
-            }
-        })?;
+            },
+            |failure| {
+                use sql_error::{Diagnostic, SqlState};
+                match failure {
+                    rewrite::ViewError::Recursion => Diagnostic::error(
+                        SqlState::INVALID_RECURSION,
+                        "infinite recursion detected in rules for relation",
+                    ),
+                    rewrite::ViewError::Limit => {
+                        Diagnostic::error(SqlState::PROGRAM_LIMIT_EXCEEDED, "view nesting limit exceeded")
+                    }
+                }.into()
+            },
+        )?;
         checks.enforce(&bound)?;
         query_optimizer::order_view_filters(QueryCatalog(resolver), &mut bound)?;
         if let Some(observer) = &mut origins_observer { observer.expanded(&bound, resolver)?; }
@@ -1194,26 +1187,6 @@ pub(crate) fn optimize_with_origins<'sql, C: ReadCatalog>(
     )?;
     observe(&bound)?;
     presence::guard(&mut bound, &tables);
-    if let ScanParameters::Execute(params) | ScanParameters::Generic(params) = scans {
-        use variables::{Key, Value};
-        let settings = catalog.input_settings();
-        let order = match settings.and_then(|s| s.get(Key::DateStyle)) {
-            Some(Value::Text(style)) => sql_types::postgres::DateOrder::from_style(style),
-            _ => sql_types::postgres::DateOrder::Mdy,
-        };
-        let clock = match settings.and_then(|s| s.get(Key::TimeZone)) {
-            Some(Value::TimeZone(zone)) => crate::StatementClock(zone.clone()),
-            _ => crate::StatementClock::UTC,
-        };
-        sql_function::with_input_context(order, &clock, catalog.transaction_micros(), |functions| {
-            let state = physical_expr::ExpressionState::default();
-            let eval = physical_expr::EvalContext::new(functions, &state, physical_expr::ExecControl::default());
-            // A generic plan must not depend on this execution's values.
-            let params = if matches!(scans, ScanParameters::Generic(_)) || matches!(settings.and_then(|s| s.get(Key::PlanCacheMode)),
-                Some(Value::Text(mode)) if mode == "force_generic_plan") { &[][..] } else { params };
-            query_optimizer::plan_conditionals(&mut bound, eval, params)
-        })?;
-    }
     let reject = query_optimizer::constant_gate(&bound);
     if let Some(gate) = reject.as_ref().and_then(|predicates| predicates.first()) {
         if let Some(observer) = &mut origins_observer {

@@ -73,26 +73,7 @@ impl From<crate::statement::SyntaxError> for error::Error {
     }
 }
 
-pub(crate) fn unknown_column() -> error::Error {
-    Diagnostic::error(SqlState::UNDEFINED_COLUMN, "column does not exist").into()
-}
-
-pub(crate) fn duplicate_column() -> error::Error {
-    Diagnostic::error(SqlState::DUPLICATE_COLUMN, "column already exists").into()
-}
-
-pub(crate) fn invalid_definition() -> error::Error {
-    Diagnostic::error(
-        SqlState::INVALID_TABLE_DEFINITION,
-        "invalid table definition",
-    )
-    .into()
-}
-
-pub(crate) fn read_only(command: &str) -> error::Error {
-    sql_error::Diagnostic::error(sql_error::SqlState::READ_ONLY_SQL_TRANSACTION,
-        format!("cannot execute {command} in a read-only transaction")).into()
-}
+pub(crate) use sql_error::read_only;
 
 pub(crate) fn no_transaction() -> error::Error {
     Diagnostic::error(
@@ -102,13 +83,7 @@ pub(crate) fn no_transaction() -> error::Error {
     .into()
 }
 
-pub(crate) fn missing_relation(name: &str) -> error::Error {
-    Diagnostic::error(
-        SqlState::UNDEFINED_TABLE,
-        format!("relation \"{name}\" does not exist"),
-    )
-    .into()
-}
+pub(crate) use sql_error::missing_relation;
 
 pub(crate) fn unknown_variable(name: &[u8]) -> error::Error {
     Diagnostic::error(
@@ -377,7 +352,7 @@ pub fn into_diagnostic(error: error::Error) -> Result<Diagnostic, io::Error> {
                 }.into());
                 return Ok(report);
             }
-            Catalog::MissingTrigger(..) | Catalog::MissingRule(..) => Some(SqlState::UNDEFINED_OBJECT),
+            Catalog::MissingTrigger(..) => Some(SqlState::UNDEFINED_OBJECT),
             Catalog::DropChildTrigger(name, _, parent) => {
                 let mut report = catalog_report(catalog, SqlState::DEPENDENT_OBJECTS_STILL_EXIST);
                 report.hint = Some(format!("You can drop trigger {name} on table {parent} instead."));
@@ -398,8 +373,7 @@ pub fn into_diagnostic(error: error::Error) -> Result<Diagnostic, io::Error> {
                 return Ok(report);
             }
             Catalog::TriggerExists(..) | Catalog::InheritedTrigger(..) | Catalog::ReplaceConstraintTrigger(..)
-            | Catalog::RuleExists(..) => Some(SqlState::DUPLICATE_OBJECT),
-            Catalog::CastExists(..) => Some(SqlState::DUPLICATE_OBJECT),
+            | Catalog::CastExists(..) => Some(SqlState::DUPLICATE_OBJECT),
             Catalog::SystemTrigger(_) | Catalog::CastOwnership(..) => Some(SqlState::INSUFFICIENT_PRIVILEGE),
             Catalog::SystemCast(_) => Some(SqlState::DEPENDENT_OBJECTS_STILL_EXIST),
             Catalog::InvalidCast(_) | Catalog::InvalidTriggerFunction(_) => Some(SqlState::INVALID_OBJECT_DEFINITION),
@@ -939,18 +913,6 @@ pub(crate) fn deferred_arbiter(table: &catalog::Relation, index: &catalog::Index
     report.table = Some(table.name.to_string());
     report.constraint = Some(String::from_utf8_lossy(&index.name).into_owned());
     report.into()
-}
-
-pub(crate) fn duplicate_index(table: &catalog::Relation, name: &[u8]) -> error::Error {
-    let constraint = String::from_utf8_lossy(name);
-    let mut diagnostic = Diagnostic::error(
-        SqlState::UNIQUE_VIOLATION,
-        format!("could not create unique index \"{constraint}\""),
-    );
-    diagnostic.schema = Some(table.schema_name.to_string());
-    diagnostic.table = Some(table.name.to_string());
-    diagnostic.constraint = Some(constraint.into_owned());
-    diagnostic.into()
 }
 
 pub(crate) fn with_assignment_target(error: error::Error, table: &catalog::Relation) -> error::Error {

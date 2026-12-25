@@ -17,7 +17,7 @@
 mod expression;
 mod grouped_window;
 pub use expression::PhysicalExprBuilder;
-pub use expression::{prepare_subject_comparison, PlanBuildError};
+pub use expression::PlanBuildError;
 mod set;
 pub(super) use set::{set_groups, project_set_output, finish_set, build_set_values};
 

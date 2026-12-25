@@ -110,12 +110,6 @@ pub(in crate::session::explain) fn conflict_filter(
 }
 
 impl Plan {
-    pub(in crate::session::explain) fn never_executed(&mut self) {
-        for step in &mut self.steps {
-            step.runtime = Runtime::NeverExecuted;
-        }
-    }
-
     pub(in crate::session) fn with_gate(mut self, test: Option<&str>, rows: Option<u64>) -> Self {
         if let Some(test) = test {
             let child = Id(self.steps.len() - 1);
@@ -531,7 +525,7 @@ impl Plan {
         let names = slots(table, verbose.then_some(alias));
         let index = match target
             .delete_key
-            .and_then(|key| Some((key, key.index(table)?.0)))
+            .and_then(|key| Some((key, table.primary_probe(key.column)?.0)))
         {
             Some((key, name)) => {
                 let slot = table

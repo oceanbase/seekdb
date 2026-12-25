@@ -60,8 +60,6 @@ default-members = ["rust/server"]
 exclude = ["rust/legacy"]
 
 [workspace.dependencies]
-jiff-core = { version = "0.1.8", default-features = false, features = ["alloc"] }
-jiff-tzdb = "0.1"
 jiff = { version = "0.2", default-features = false, features = ["std", "tzdb-bundle-always"] }
 serde = { version = "=1.0.229", features = ["derive"] }
 serde_json = "=1.0.157"

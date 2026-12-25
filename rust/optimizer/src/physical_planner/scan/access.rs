@@ -193,7 +193,7 @@ pub fn optimize_write<'a>(
 ) -> OptimizedWrite {
     let mut selection = PrimaryKeySelection::Full;
     let mut point = None;
-    if let BoundWrite::Update { filter, .. } | BoundWrite::Delete { filter } = &statement {
+    if let Some(filter) = statement.filter() {
         if !filter.is_empty() {
             let mut parts: Vec<_> = keys.collect();
             let primary = match parts.as_slice() {

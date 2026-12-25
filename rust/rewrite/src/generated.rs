@@ -15,7 +15,7 @@
 //! Substitute virtual columns only after view definitions have been expanded.
 //! The stored query retains its dependency on the generated column itself.
 use query::{
-    codec::Oid, BoundWrite, Query, RangeTableEntry, SetInput, Source,
+    codec::Oid, BoundWrite, Query, RangeTableEntry, Source,
     VirtualColumns,
 };
 
@@ -149,50 +149,15 @@ fn expand<'a>(
             _ => {}
         }
     }
-    for sub in &mut q.subqueries {
-        expand(sub, definitions, scopes);
-    }
-    for cte in &mut q.common_tables {
-        expand(&mut cte.query, definitions, scopes);
-    }
-    if let Some(set) = &mut q.set {
-        match &mut set.input {
-            SetInput::Compound(branches) => {
-                for branch in branches {
-                    expand(&mut branch.query, definitions, scopes);
-                }
-            }
-            SetInput::Recursive(branches, _) => {
-                for branch in branches.iter_mut() {
-                    expand(branch, definitions, scopes);
-                }
-            }
-            SetInput::Values { .. } => {}
-        }
+    for child in q.block_mut().nested_queries() {
+        expand(child, definitions, scopes);
     }
     scopes.pop();
 }
 
 pub fn expand_write(write: &mut BoundWrite, columns: &VirtualColumns) {
-    if columns.is_empty() {
+    if columns.is_empty() || matches!(write, BoundWrite::Insert(_)) {
         return;
     }
-    let filter = match write {
-        BoundWrite::Update {
-            assignments,
-            filter,
-        } => {
-            for assignment in assignments {
-                for expr in assignment.value.expressions_mut() {
-                    columns.expand_row(expr);
-                }
-            }
-            filter
-        }
-        BoundWrite::Delete { filter } => filter,
-        BoundWrite::Insert { .. } => return,
-    };
-    for predicate in filter {
-        predicate.substitute_columns(&mut |v, levels| columns.expand(v, levels));
-    }
+    write.for_each_expr_mut(|expr| columns.expand_row(expr));
 }

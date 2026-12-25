@@ -123,7 +123,6 @@ impl Command {
         writer: Option<&Writer<'_>>,
         part: QuerySource<'_>,
         types: Parameters<'_>,
-        rule_scope: super::RuleScope,
         observation: Option<&mut Observation>,
         membership: Option<(QuerySource<'_>, &mut [Command])>,
     ) -> error::Result<Self> {
@@ -158,9 +157,9 @@ impl Command {
             };
             let ranges = observation.as_ref().map_or(&[][..], |o| o.ranges.as_slice());
             let mut plan = if let Some(writer) = writer {
-                writer.session.bind_mutation(scope, writer, write, types, rule_scope, ranges)?
+                writer.session.bind_mutation(scope, writer, write, types, ranges)?
             } else {
-                WritePlan::compile_scoped(scope, write, types, ranges)?.resolve_rules(scope, write, types, rule_scope)?
+                WritePlan::compile_scoped(scope, write, types, ranges)?
             };
             if let Some(observer) = observation {
                 observer.write(scope, &mut plan)?;
@@ -187,9 +186,7 @@ impl Command {
             Operation::Read(plan) => plan.as_ref(),
             Operation::Write { plan }
                 if !plan.merging && matches!(plan.target.operation, WriteOperation::Insert { .. })
-                    && !plan.redirect_insert
-                    && plan.conflict.is_none()
-                    && plan.target.also.is_empty() =>
+                        && plan.conflict.is_none() =>
             {
                 let Some(source) = &plan.source else {
                     return false;
@@ -228,7 +225,6 @@ impl Command {
         let Operation::Write { plan, .. } = &self.operation else {
             return Ok(());
         };
-        if plan.redirect_insert { return Ok(()); }
         access.bindings.replace(mem::take(&mut self.bindings));
         let relation = match &plan.target.table {
             ModifyTarget::Table(id) => Some(access.resolve(id)?),
@@ -252,7 +248,7 @@ impl Command {
         let Operation::Write { plan } = &self.operation else {
             return Ok(Producer::Whole);
         };
-        if plan.merging || plan.redirect_insert || plan.conflict.is_some() || !plan.target.also.is_empty() || !plan.children.is_empty() {
+        if plan.merging || plan.conflict.is_some() || !plan.children.is_empty() {
             return Ok(Producer::Whole);
         }
         access.bindings.replace(mem::take(&mut self.bindings));
@@ -282,7 +278,7 @@ impl Command {
                     let images = calls.evaluate(|eval| match &plan.target.table {
                         ModifyTarget::Table(id) => {
                             let table = access.resolve(id)?;
-                            let mut rows = plan.target.statement_rows(&mut nested, eval, control);
+                            let mut rows = plan.target.statement_rows(&mut nested, eval);
                             executor::read_images(
                                 input,
                                 &mut rows,
@@ -294,7 +290,7 @@ impl Command {
                         }
                         ModifyTarget::View(view) => {
                             let mut rows = super::ViewRows {
-                                terms: plan.target.terms.as_deref(), joined: None, action: None,
+                                terms: plan.target.terms.as_deref(),
                                 writer: &mut nested,
                                 access,
                                 checks: &plan.target.checks,
@@ -534,8 +530,6 @@ impl Results {
 }
 
 impl Session {
-    // A rule needs both its RETURNING rows and its physical description.
-    // Only the outermost caller replaces those rows with formatted output.
     pub(super) fn command_group(
         &self,
         access: &Access<'_>,
@@ -693,7 +687,7 @@ fn bind_group(
     let common =
         super::cte::walk_definitions(access, query, types, control, &[], |scope, part| {
             let command =
-                Command::bind(scope, writer, part, types, super::RuleScope::Definition, observation.as_deref_mut(), None)?;
+                Command::bind(scope, writer, part, types, observation.as_deref_mut(), None)?;
             let columns = command.columns().to_vec();
             commands.push(command);
             Ok((columns, Vec::new()))
@@ -707,7 +701,6 @@ fn bind_group(
             ..query
         },
         types,
-        super::RuleScope::ModifyingWith,
         observation,
         membership::candidate(query).then_some((query, &mut commands)),
     )?;

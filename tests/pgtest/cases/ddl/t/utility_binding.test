@@ -1,0 +1,27 @@
+--disable_query_log
+CREATE SCHEMA utility_src;
+CREATE SCHEMA utility_dst;
+CREATE TABLE utility_src.base(v int);
+CREATE TABLE utility_dst.base(v int);
+INSERT INTO utility_src.base VALUES (1);
+INSERT INTO utility_dst.base VALUES (2);
+SET search_path = utility_src,public;
+--delimiter //
+DO $$
+BEGIN
+  PERFORM set_config('search_path','utility_dst,public',true);
+  EXECUTE 'CREATE INDEX base_idx ON base(v)';
+  EXECUTE 'CREATE VIEW base_view AS SELECT v FROM base';
+  EXECUTE 'CREATE TABLE base_copy AS SELECT v FROM base';
+END$$//
+--delimiter ;
+SELECT n.nspname AS ns, c.relname AS object_name
+FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace
+WHERE n.nspname IN ('utility_src','utility_dst')
+  AND c.relname IN ('base_idx','base_view','base_copy') ORDER BY object_name;
+SELECT v FROM utility_dst.base_view;
+SELECT v FROM utility_dst.base_copy;
+--disable_result_log
+RESET search_path;
+DROP SCHEMA utility_dst CASCADE;
+DROP SCHEMA utility_src CASCADE;

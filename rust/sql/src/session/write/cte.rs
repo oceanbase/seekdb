@@ -46,7 +46,7 @@ pub(in crate::session) fn observed_write(
         let writes = writes.ok_or_else(sql_error::unsupported)?;
         let writer = &mut writes.writer.nested();
         let planning = explain::Summary::start(&run.summary);
-        let mut plan = run.session.bind_mutation(access, writer, write, types, super::RuleScope::Definition, &[])?;
+        let mut plan = run.session.bind_mutation(access, writer, write, types, &[])?;
         let parameters = crate::relation_names::bind(access, types, run.values)?;
         explain::Summary::planned(&mut run.summary, planning);
         let start = engine::thread_block_reads();
@@ -188,7 +188,7 @@ impl Session {
                 settings: part.settings,
             };
             let result =
-                self.execute_mutation(scope, &mut writer.nested(), control, pending, after, write, params, super::RuleScope::Definition, &[])?;
+                self.execute_mutation(scope, &mut writer.nested(), control, pending, after, write, params, &[])?;
             if result.settings.is_some() {
                 return Err(sql_error::unsupported());
             }

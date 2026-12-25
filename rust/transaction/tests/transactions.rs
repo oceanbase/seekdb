@@ -814,6 +814,40 @@ fn check_lock_cycle(requester_is_older: bool) {
 }
 
 #[test]
+fn row_reclamation_advances_past_live_keys_to_aborted_versions() {
+    let (_dir, engine) = new_engine();
+    engine.set_memory_budget(0);
+    let tablet = TabletId(41);
+    let keys = (0..300_u16).map(u16::to_be_bytes).collect::<Vec<_>>();
+    let live = engine.begin(Isolation::ReadCommitted, false).unwrap();
+    let batch = keys.iter().map(|key| Mutation::put(key, b"live")).collect::<Vec<_>>();
+    write(&engine, &live, tablet, &batch).unwrap();
+    engine.commit(&live).unwrap();
+    let retained = engine.reader().retained_row_bytes();
+
+    let aborted = engine.begin(Isolation::ReadCommitted, false).unwrap();
+    let last = keys.last().unwrap();
+    write(&engine, &aborted, tablet, &[
+        Mutation::put(last, b"discard"),
+        Mutation::put(b"later", b"discard"),
+    ]).unwrap();
+    engine.abort(&aborted).unwrap();
+    let with_aborted = engine.reader().retained_row_bytes();
+    assert!(with_aborted > retained);
+
+    // A sweep with no removals still has to advance its bounded scan.
+    engine.reclaim_outcome_batch().unwrap();
+    assert_eq!(engine.reader().retained_row_bytes(), with_aborted);
+    engine.reclaim_outcome_batch().unwrap();
+    assert_eq!(engine.reader().retained_row_bytes(), retained);
+    let snapshot = engine.snapshot(None).unwrap();
+    assert_eq!(
+        engine.reader().read_batch(&snapshot, tablet, &[&keys[0], last, b"later"]).unwrap(),
+        [Some(b"live".to_vec()), Some(b"live".to_vec()), None],
+    );
+}
+
+#[test]
 fn overlapping_freezes_keep_their_writer_cut_and_one_ordered_key_stream() {
     use std::ops::Bound::Unbounded;
     let (_dir, engine) = new_engine();

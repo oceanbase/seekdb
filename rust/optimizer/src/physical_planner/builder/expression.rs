@@ -1069,7 +1069,7 @@ fn prepare(
     FunctionManager::prepare(description).map(Arc::new).map_err(|_| PlanBuildError::Unsupported)
 }
 
-pub fn prepare_subject_comparison(
+fn prepare_subject_comparison(
     bound: query::SubjectComparison,
     comparison: ComparisonType,
     left: &SqlType,

@@ -1,9 +1,35 @@
+case
+0
+0
+case
+0
+0
+coalesce
+1
+2
+conjunction
+f
+f
+membership
+t
+t
 known	per_row	first_value
 1	1	1
 2	2	1
 i
 unreachable
 folded_false
+abs
+1
+2
+i
+1
+2
+count
+1
+1
+count
+2
 ordered
 1
 2
@@ -22,11 +48,20 @@ first_nonnull
 excluded
 known_input
 1
+i
 first_text	first_date
 ok	2020-01-01
+case
+empty_time
 grouped
 t
+exists
+f
+exists
+t
 forwarded
+1
+coalesce
 1
 aggregated	absent
 t	f
@@ -40,6 +75,9 @@ calculated	nested
 bool_test	simplified	null_rhs
 t	1	1
 f	2	2
+coalesce
+f
+t
 left_value
 2
 3
@@ -53,6 +91,8 @@ impossible
 0
 has_row
 t
+found
+f
 found
 f
 found
@@ -71,7 +111,9 @@ v
 v
 1
 v
+v
 7
+coalesce
 k
 1
 2
@@ -86,6 +128,12 @@ v
 t
 v
 f
+e
+t
+e
+f
+e
+t
 e
 t
 e
@@ -104,5 +152,10 @@ v
 1
 v
 1
+v
+1
+v
+2
+v
 v
 1

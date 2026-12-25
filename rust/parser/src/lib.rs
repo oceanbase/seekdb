@@ -51,8 +51,8 @@ pub use ast::{
     TransactionSetting, TypeName, TypeSyntax, UnaryOperator, VariableScope,
     ViewCheck, ViewDefinition,
 };
-pub use command::{ConfigurationAction, ConfigurationSyntax, RelationLock, RelationLockMode, setting_assignments};
-pub use ddl::{AlterTableOptionSyntax, RangeOption, StatementRuleSyntax, ViewRuleSyntax};
+pub use command::{TableReference, ConfigurationAction, ConfigurationSyntax, RelationLock, RelationLockMode, setting_assignments};
+pub use ddl::{AlterTableOptionSyntax, RangeOption};
 pub use ddl::{
     AlterColumnDeclarationSyntax, AlterColumnMutationSyntax, AlterConstraintSyntax, AlterIndexSyntax,
     AlterPartitionSyntax, AlterTableSyntax, CheckConstraintSyntax, ConstraintTiming, CreateTableQuery,

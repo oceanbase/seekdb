@@ -22,8 +22,9 @@ regex = "1"
 fancy-regex = "0.20"
 rust-stemmers = "1.2.0"
 serde_json = { workspace = true }
-# Match PostgreSQL 19 Unicode 17.0 data for both normalization and assignment.
+# Match PostgreSQL 19 Unicode 17.0 data for normalization, title casing and assignment.
 unicode-normalization = "=0.1.25"
+unicode_titlecase = "=2.5.0"
 unicode-properties = { version = "=0.1.4", default-features = false, features = ["general-category"] }
 xml-parser = { path = "../xml-parser" }
 json = { workspace = true }

@@ -1,0 +1,27 @@
+--disable_query_log
+BEGIN READ ONLY;
+--error 42704
+ALTER ROLE root SET missing_setting = 1;
+ROLLBACK;
+BEGIN READ ONLY;
+--error 25006
+ALTER DATABASE test SET statement_timeout = 3000;
+ROLLBACK;
+SET statement_timeout = 2345;
+ALTER ROLE ALL IN DATABASE test SET statement_timeout FROM CURRENT;
+SET statement_timeout = 0;
+SHOW statement_timeout;
+SELECT setdatabase <> 0 AS db, setrole = 0 AS every_role, setconfig FROM pg_db_role_setting;
+--connect configured
+SHOW statement_timeout;
+BEGIN;
+SAVEPOINT s;
+ALTER ROLE ALL IN DATABASE test RESET ALL;
+SELECT count(*) FROM pg_db_role_setting;
+ROLLBACK TO s;
+SELECT count(*) FROM pg_db_role_setting;
+COMMIT;
+ALTER ROLE ALL IN DATABASE test RESET statement_timeout;
+SELECT count(*) FROM pg_db_role_setting;
+--connect cleared
+SHOW statement_timeout;

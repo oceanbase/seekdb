@@ -328,49 +328,11 @@ pub(crate) fn rtrim_bytes(call: &FunctionCall<'_>) -> Result<ScalarValue, Functi
     trim_bytes(call, false, true)
 }
 
-// Unicode 17.0 UnicodeData.txt and SpecialCasing.txt: full title mappings
-// that differ from uppercase. Generated from the unconditional mappings.
-fn push_title(out: &mut String, c: char) {
-    match c {
-        '\u{00df}' => out.push_str("\u{0053}\u{0073}"),
-        '\u{01c4}'..='\u{01c6}' => out.push('\u{01c5}'),
-        '\u{01c7}'..='\u{01c9}' => out.push('\u{01c8}'),
-        '\u{01ca}'..='\u{01cc}' => out.push('\u{01cb}'),
-        '\u{01f1}'..='\u{01f3}' => out.push('\u{01f2}'),
-        '\u{0587}' => out.push_str("\u{0535}\u{0582}"),
-        '\u{10d0}'..='\u{10fa}' | '\u{10fd}'..='\u{10ff}' | '\u{1f88}'..='\u{1f8f}' | '\u{1f98}'..='\u{1f9f}' | '\u{1fa8}'..='\u{1faf}' => out.push(c),
-        '\u{1f80}'..='\u{1f87}' | '\u{1f90}'..='\u{1f97}' | '\u{1fa0}'..='\u{1fa7}' => out.push(char::from_u32(c as u32 + 8).unwrap()),
-        '\u{1fb2}' => out.push_str("\u{1fba}\u{0345}"),
-        '\u{1fb3}' | '\u{1fbc}' => out.push('\u{1fbc}'),
-        '\u{1fb4}' => out.push_str("\u{0386}\u{0345}"),
-        '\u{1fb7}' => out.push_str("\u{0391}\u{0342}\u{0345}"),
-        '\u{1fc2}' => out.push_str("\u{1fca}\u{0345}"),
-        '\u{1fc3}' | '\u{1fcc}' => out.push('\u{1fcc}'),
-        '\u{1fc4}' => out.push_str("\u{0389}\u{0345}"),
-        '\u{1fc7}' => out.push_str("\u{0397}\u{0342}\u{0345}"),
-        '\u{1ff2}' => out.push_str("\u{1ffa}\u{0345}"),
-        '\u{1ff3}' | '\u{1ffc}' => out.push('\u{1ffc}'),
-        '\u{1ff4}' => out.push_str("\u{038f}\u{0345}"),
-        '\u{1ff7}' => out.push_str("\u{03a9}\u{0342}\u{0345}"),
-        '\u{fb00}' => out.push_str("\u{0046}\u{0066}"),
-        '\u{fb01}' => out.push_str("\u{0046}\u{0069}"),
-        '\u{fb02}' => out.push_str("\u{0046}\u{006c}"),
-        '\u{fb03}' => out.push_str("\u{0046}\u{0066}\u{0069}"),
-        '\u{fb04}' => out.push_str("\u{0046}\u{0066}\u{006c}"),
-        '\u{fb05}'..='\u{fb06}' => out.push_str("\u{0053}\u{0074}"),
-        '\u{fb13}' => out.push_str("\u{0544}\u{0576}"),
-        '\u{fb14}' => out.push_str("\u{0544}\u{0565}"),
-        '\u{fb15}' => out.push_str("\u{0544}\u{056b}"),
-        '\u{fb16}' => out.push_str("\u{054e}\u{0576}"),
-        '\u{fb17}' => out.push_str("\u{0544}\u{056d}"),
-        _ => out.extend(c.to_uppercase()),
-    }
-}
-
 pub(crate) fn initcap(call: &FunctionCall<'_>) -> Result<ScalarValue, FunctionError> {
     let text = call.text(0)?;
     if call.input_collation() == Some(Oid::UNICODE_FAST_COLLATION) && !text.is_ascii() {
         use unicode_properties::{GeneralCategory, UnicodeGeneralCategory};
+        use unicode_titlecase::TitleCase;
         // Lowercase with the full input as context (notably for final sigma).
         // Both edges of an alphanumeric run are word boundaries in PG.
         let lower = text.to_lowercase();
@@ -384,7 +346,7 @@ pub(crate) fn initcap(call: &FunctionCall<'_>) -> Result<ScalarValue, FunctionEr
                 out.extend(part);
             } else {
                 part.for_each(drop);
-                push_title(&mut out, c);
+                out.extend(TitleCase::to_titlecase(c));
             }
             previous = Some(alnum);
         }

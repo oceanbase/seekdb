@@ -187,9 +187,9 @@ impl PartitionEdit {
 /// remembers its immediate parent, for propagating column requirements.
 #[derive(Default)]
 pub struct LockedTree {
-    pub parents: Vec<PartitionEdit>,
-    pub tables: Vec<TableEdit>,
-    pub owners: std::collections::BTreeMap<Oid, usize>,
+    pub(super) parents: Vec<PartitionEdit>,
+    pub(super) tables: Vec<TableEdit>,
+    pub(super) owners: std::collections::BTreeMap<Oid, usize>,
 }
 
 impl CatalogEdit<'_> {
@@ -368,5 +368,42 @@ impl CatalogEdit<'_> {
         }
         self.alter_attributes(&class, schema, names, parent.inherited)?;
         w.change(Some(&before), Some(&class))
+    }
+}
+
+impl LockedTree {
+    pub fn parents(&self) -> &[PartitionEdit] {
+        &self.parents
+    }
+
+    pub fn tables(&self) -> &[TableEdit] {
+        &self.tables
+    }
+
+    pub fn tables_mut(&mut self) -> &mut [TableEdit] {
+        &mut self.tables
+    }
+
+    /// Plans follow this order. A partition's immediate parent has already been visited.
+    pub fn targets(&self) -> impl Iterator<Item = ColumnTarget<'_>> + Clone {
+        self.parents.iter().map(PartitionEdit::columns)
+            .chain(self.tables.iter().map(TableEdit::columns))
+    }
+
+    pub fn parent_slot(&self, oid: Oid) -> Option<usize> {
+        self.owners.get(&oid).copied()
+    }
+
+    /// Keep the parent edits available for final publication after leaf staging.
+    pub fn drain_tables(&mut self) -> impl Iterator<Item = (TableEdit, Option<usize>)> + '_ {
+        let owners = &self.owners;
+        self.tables.drain(..).map(|edit| {
+            let slot = owners.get(&edit.table().oid).copied();
+            (edit, slot)
+        })
+    }
+
+    pub fn into_tables(self) -> Vec<TableEdit> {
+        self.tables
     }
 }

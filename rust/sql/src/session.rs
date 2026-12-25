@@ -53,7 +53,6 @@ mod authorization;
 mod nested;
 pub(crate) mod trigger;
 mod explain;
-pub(crate) use write::{BoundRules, StatementProducts};
 pub(crate) use explain::{ViewFilters, ViewInput, WriteSourcePlan};
 pub(crate) use write::ViewJoinMetrics;
 mod write;
@@ -285,34 +284,13 @@ fn compile_write(access: &Access<'_>, source: crate::WriteSource<'_>, parameters
     crate::prepare_write(access.resolver()?, source, parameters, |table, kind| access.write_target(table, kind, None))
 }
 
-pub struct Notice {
-    pub severity: &'static str,
-    pub state: sql_error::SqlState,
-    pub message: String,
-    pub detail: Option<String>,
-    pub hint: Option<String>,
-    pub context: Option<String>,
-    pub position: Option<usize>,
-}
-
-impl Notice {
-    fn new(severity: &'static str, state: sql_error::SqlState, message: String) -> Self {
-        Self { severity, state, message, detail: None, hint: None, context: None, position: None }
-    }
-}
+pub use sql_error::Notice;
 
 struct RoutineLocation {
     language: &'static dyn sql_spi::Language,
     signature: String,
     line: usize,
     label: &'static str,
-}
-
-impl From<sql_error::Diagnostic> for Notice {
-    fn from(d: sql_error::Diagnostic) -> Self {
-        Self { severity: d.severity.as_str(), state: d.state, message: d.message,
-            detail: d.detail, hint: d.hint, context: d.context, position: d.position }
-    }
 }
 
 pub struct Session {
@@ -346,7 +324,7 @@ pub struct Session {
     temporary: std::sync::OnceLock<catalog::TemporaryNamespace>,
     // A transactional rename must keep new connections out of the old name until commit.
     database_renames: ddl::DatabaseRenames,
-    delete_rows: Vec<catalog::Oid>,
+    on_commit: Vec<::ddl::host::OnCommit>,
     point_reads: PointReads,
     statements: prepared::Statements,
     routine_records: RefCell<record::RoutineRecords>,
@@ -358,7 +336,6 @@ pub struct Session {
     native_host: Option<Arc<dyn trigger::native::INativeTriggerHost>>,
     execution_roles: authorization::ExecutionRoles,
     pub(crate) activity: nested::RelationActivity,
-    rewriting: RefCell<Vec<(Oid, catalog::TriggerEvent)>>,
     nested_command: std::cell::Cell<u64>,
 }
 
@@ -471,7 +448,7 @@ impl Session {
             implicit_block: false,
             temporary: Default::default(),
             database_renames: Default::default(),
-            delete_rows: Vec::new(),
+            on_commit: Vec::new(),
             point_reads: PointReads::default(),
             statements: Default::default(),
             routine_records: Default::default(),
@@ -488,7 +465,6 @@ impl Session {
             native_host: None,
             execution_roles: Default::default(),
             activity: Default::default(),
-            rewriting: Default::default(),
             nested_command: Default::default(),
         }
     }
@@ -892,7 +868,7 @@ impl Session {
             Statement::Session(SessionCommand::ShowParameter(name)) => {
                 (Vec::new(), self.show_parameter(name)?.0)
             }
-            Statement::Ddl(crate::DdlStatement::CreateAs { explain: Some(options), .. }) if count == 0 => {
+            Statement::Ddl(command) if count == 0 && let Some(options) = command.creation().and_then(|c| c.explain()) => {
                 (Vec::new(), explain::plan_columns(options))
             }
             Statement::Session(SessionCommand::Execute { name, args, explain: None }) if count == 0 => {
@@ -1249,9 +1225,8 @@ impl Session {
                 }
                 Ok(Reply::Command("RESET", None))
             }
-            Statement::Session(SessionCommand::AlterDefaults { database, role, action }) => {
-                self.alter_defaults(database, role, action)?;
-                Ok(Reply::Command(if role.is_some() { "ALTER ROLE" } else { "ALTER DATABASE" }, None))
+            Statement::Session(SessionCommand::AlterDefaults(node)) => {
+                Ok(Reply::Command(self.alter_defaults(node)?, None))
             }
             Statement::Session(SessionCommand::Prepare { name, query: body, offset, types }) => {
                 self.prepare_named(name, query, body, types).map_err(|e| parsed.locate_body(offset, e))?;
@@ -1319,7 +1294,7 @@ impl Session {
                         self.emit_rows(rows, &mut emit)
                     }
                     _ if explain.is_some() => Err(sql_error::unsupported()),
-                    Statement::Ddl(command @ crate::ddl::DdlStatement::CreateAs { .. }) if values.is_empty() => {
+                    Statement::Ddl(command) if values.is_empty() && command.creation().is_some() => {
                         self.ddl(command, &parsed)
                     }
                     Statement::Write(write) => {
@@ -1991,18 +1966,25 @@ impl Session {
     fn discard_temp(&mut self) -> error::Result<()> {
         self.check_restricted("DISCARD TEMP")?;
         if self.temporary.get().is_none() { return Ok(()); }
+        self.with_session_transaction(|session, tx| {
+            let namespace = session.temporary.get().ok_or_else(sql_error::invalid_row)?;
+            namespace.record_access();
+            ::ddl::discard_temporary_contents(
+                session.instance.catalog()?,
+                session.instance.engine().catalog_transaction(tx),
+                &session.activity,
+                namespace,
+            )
+        })
+    }
+
+    fn with_session_transaction<T>(
+        &mut self,
+        run: impl FnOnce(&Self, &Transaction) -> error::Result<T>,
+    ) -> error::Result<T> {
         let implicit = self.active.is_none();
         if implicit { self.begin()?; }
-        let result = (|| {
-            let namespace = self.temporary.get().ok_or_else(sql_error::invalid_row)?;
-            let tx = self.active.as_ref().ok_or_else(sql_error::invalid_row)?;
-            namespace.record_access();
-            // The temporary namespace belongs to this session even after SET
-            // ROLE. As at disconnect, the namespace token comes only from it.
-            ddl::Ddl::in_transaction(self.instance.catalog()?, self.instance.engine().catalog_transaction(tx))
-                .with_relation_use(&self.activity)
-                .discard_temporary_contents(namespace)
-        })();
+        let result = self.active.as_ref().ok_or_else(sql_error::invalid_row).and_then(|tx| run(self, tx));
         if implicit { self.finish_simple_block(result.is_ok())?; }
         result
     }
@@ -2138,7 +2120,7 @@ impl Session {
                     .and_then(|actions| self.apply_on_commit(&tx, &actions))
                     .and_then(|keep| {
                         self.commit_transaction(&tx, &self.settings)?;
-                        self.delete_rows = keep;
+                        self.on_commit = keep;
                         Ok(())
                     })
             };

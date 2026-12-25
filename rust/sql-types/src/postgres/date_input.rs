@@ -142,12 +142,15 @@ impl DateValue {
         let b = parts.next().ok_or(DateError::Syntax)?;
         let c = parts.next();
         if c.is_none() && (a.len() >= 3 || order == DateOrder::Ymd) && b.len() == 3 {
-            let (y, day) = (a, b);
-            let day = number(day)?;
+            let y = year(a, bc)?;
+            let day = number(b)?;
             if !(1..=366).contains(&day) {
                 return Err(DateError::Syntax);
             }
-            let jan = Date::from_calendar(year(y, bc)?, 1, 1).ok_or(DateError::Range)?;
+            if day == 366 && !Date::leap(y) {
+                return Err(DateError::Field);
+            }
+            let jan = Date::from_calendar(y, 1, 1).ok_or(DateError::Range)?;
             return Date::from_days(jan.days() + day - 1)
                 .map(Self::Finite)
                 .ok_or(DateError::Range);

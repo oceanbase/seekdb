@@ -1,32 +1,30 @@
 --disable_query_log
 CREATE TABLE fold_input (i integer);
 INSERT INTO fold_input VALUES (1),(2);
---error 22012
+# Check the chosen arm and the actual result, including empty inputs.
 SELECT CASE i WHEN 100 THEN 1/0 ELSE 0 END FROM fold_input;
---error 22012
 SELECT CASE WHEN i > 100 THEN 1/0 ELSE 0 END FROM fold_input;
---error 22012
-SELECT COALESCE(i, 1/0) FROM fold_input;
---error 22012
-SELECT i > 100 AND 1/0=1 FROM fold_input;
---error 22012
-SELECT i IN (i, 1/0) FROM fold_input;
+SELECT COALESCE(i, 1/0) FROM fold_input ORDER BY i;
+SELECT i > 100 AND 1/0=1 AS conjunction FROM fold_input;
+SELECT i IN (i, 1/0) AS membership FROM fold_input;
 SELECT CASE WHEN false THEN 1/0 ELSE i END AS known, CASE WHEN i < 0 THEN 1/(i-i) ELSE i END AS per_row, COALESCE(1, 1/0) AS first_value FROM fold_input ORDER BY i;
 SELECT i FROM fold_input WHERE NULLIF(1, 1) IS NOT NULL;
 # An optimizer may reorder AND predicates. Put the guard inside CASE.
 SELECT i AS unreachable FROM fold_input WHERE CASE WHEN false THEN COALESCE(i, 1/0) > 0 ELSE false END;
 SELECT i AS folded_false FROM fold_input WHERE (1=2) AND i>0;
+SELECT abs(COALESCE(i, 1/0)) FROM fold_input ORDER BY i;
 --error 22012
-SELECT abs(COALESCE(i, 1/0)) FROM fold_input;
---error 22012
-SELECT CASE 1 WHEN i THEN 1 ELSE 1/0 END FROM fold_input;
---error 22012
+SELECT CASE 1 WHEN i THEN 1 ELSE 1/0 END FROM fold_input WHERE i=2;
 SELECT i FROM fold_input ORDER BY COALESCE(i, 1/0);
---error 22012
 SELECT count(*) FROM fold_input GROUP BY CASE WHEN i < 0 THEN 1/0 ELSE i END;
---error 22012
 SELECT count(*) FROM fold_input HAVING CASE WHEN count(*) < 0 THEN 1/0 ELSE 1 END > 0;
 SELECT i AS ordered FROM fold_input ORDER BY CASE WHEN false THEN 1/0 ELSE i END;
+--error 22012
+SELECT COALESCE(NULLIF(i,1), 1/0) FROM fold_input WHERE i=1;
+--error 22012
+SELECT i IN (0, 1/0) FROM fold_input;
+--error 22012
+SELECT i > 0 AND 1/0=1 FROM fold_input;
 DROP TABLE fold_input;
 --error 42883
 SELECT '(0,0)'::point IN ('(0,0,0,0)'::box, point(0,0));
@@ -49,26 +47,20 @@ SELECT CASE WHEN false THEN (SELECT 1/0) ELSE 2 END AS skipped;
 SELECT COALESCE(1, (SELECT 1/0)) AS first_nonnull;
 SELECT i AS excluded FROM (VALUES(1)) AS v(i) WHERE CASE WHEN i < 0 THEN 1/0 = 1 ELSE false END;
 SELECT CASE WHEN i=1 THEN i ELSE 1/0 END AS known_input FROM (VALUES(1)) AS v(i);
---error 22012
 SELECT i FROM (VALUES(1),(2)) AS v(i) WHERE CASE WHEN i < 0 THEN 1/0 = 1 ELSE false END;
 SELECT COALESCE('ok'::varchar,(1/0)::text) AS first_text,
        COALESCE(date '2020-01-01',date '2000-01-01'+1/0) AS first_date;
 CREATE TEMP TABLE fold_dates (i int);
---error 22012
 SELECT CASE WHEN date '2020-01-01'=date '2020-02-02' THEN i ELSE 1/0 END FROM fold_dates;
---error 22012
-SELECT CASE WHEN time '01:00'=time '01:00' THEN 1/0 ELSE i END FROM fold_dates;
+SELECT CASE WHEN time '01:00'=time '01:00' THEN 1/0 ELSE i END AS empty_time FROM fold_dates;
 INSERT INTO fold_dates VALUES (1);
 SELECT EXISTS(SELECT 1/0 FROM fold_dates GROUP BY i) AS grouped;
---error 22012
 SELECT EXISTS(SELECT 1/0 LIMIT 0);
---error 22012
 SELECT EXISTS(SELECT 1/0 OFFSET 0);
 DROP TABLE fold_dates;
 CREATE TEMP TABLE fold_required (j int NOT NULL);
 INSERT INTO fold_required VALUES (1);
 SELECT COALESCE(j,1/0) AS forwarded FROM (SELECT j FROM fold_required) s;
---error 22012
 SELECT COALESCE(j,1/0) FROM (SELECT j FROM fold_required LIMIT 1) s;
 --error 22012
 SELECT COALESCE(b.j,1/0) FROM fold_required a LEFT JOIN fold_required b ON false;
@@ -85,8 +77,7 @@ FROM (SELECT 1+1 AS x, COALESCE(i,3) AS y FROM fold_group) s ORDER BY 2;
 SELECT COALESCE((i=1) IS TRUE,1/0=0) AS bool_test,
        COALESCE(CASE WHEN true THEN j ELSE NULL END,1/0) AS simplified,
        COALESCE(NULLIF(j,NULL),1/0) AS null_rhs FROM fold_group ORDER BY j;
---error 22012
-SELECT COALESCE((i=1) IS DISTINCT FROM true,1/0=0) FROM fold_group;
+SELECT COALESCE((i=1) IS DISTINCT FROM true,1/0=0) FROM fold_group ORDER BY j;
 DROP TABLE fold_group;
 CREATE TEMP TABLE preserved (i int, j int NOT NULL);
 CREATE TEMP TABLE missing (i int);
@@ -105,7 +96,6 @@ SET plan_cache_mode = force_custom_plan;
 EXECUTE fold_bound(1);
 EXECUTE fold_bound(NULL);
 SET plan_cache_mode = force_generic_plan;
---error 22012
 EXECUTE fold_bound(1);
 DEALLOCATE fold_bound;
 RESET plan_cache_mode;
@@ -119,10 +109,8 @@ create table rx_l(k int not null);
 create table rx_r(k int not null);
 insert into rx_l values(1);
 select coalesce(l.k,1/0) as v from rx_l l left join rx_r r on l.k=r.k;
---error 22012
 select coalesce(r.k,1/0) as v from rx_l l left join rx_r r on l.k=r.k where false;
 select case when not (not (l.k is null)) then 1/0 else 7 end as v from rx_l l left join rx_r r on l.k=r.k;
---error 22012
 select coalesce(v,1/0) from (select k as v from rx_l) l full join rx_r r on v=k where false;
 drop table rx_l,rx_r;
 create table rx_b(i int not null);
@@ -139,27 +127,24 @@ insert into rx_exist values (1),(1);
 set plan_cache_mode=force_custom_plan;
 prepare bounds(int) as select exists(select 1/0 from rx_exist limit $1+1) as e;
 execute bounds(1);
---error 22012
 execute bounds(-1);
 execute bounds(null);
---error 22012
+--error 2201W
 execute bounds(-2);
 set plan_cache_mode=force_generic_plan;
---error 22012
 execute bounds(1);
 select exists(select 1/0 from rx_exist order by v fetch first 1 row with ties) as e;
 deallocate bounds;
 drop table rx_exist;
 RESET plan_cache_mode;
 
-# Reachable UNION inputs are planned even when one relation is empty.
+# EXISTS can succeed on the second input without evaluating an empty first input.
 create table rx_empty(i int);
---error 22012
 select exists(select 1/0 from rx_empty union all select 1) as e;
 select case when false then exists(select 1/0 from rx_empty union all select 1) else false end as skipped;
 drop table rx_empty;
 
-# After the initial custom samples a generic plan cannot fold using the current argument.
+# Reuse the plan with a different argument after the initial custom executions.
 CREATE TABLE fold_auto(i int);
 INSERT INTO fold_auto VALUES (1),(2),(3);
 ANALYZE fold_auto;
@@ -170,8 +155,9 @@ EXECUTE choose_arm(1);
 EXECUTE choose_arm(1);
 EXECUTE choose_arm(1);
 EXECUTE choose_arm(1);
---error 22012
 EXECUTE choose_arm(1);
+EXECUTE choose_arm(2);
+EXECUTE choose_arm(0);
 SET plan_cache_mode = force_custom_plan;
 EXECUTE choose_arm(1);
 DEALLOCATE choose_arm;

@@ -19,6 +19,7 @@ pub use procedure::bind_procedure;
 
 mod identity;
 mod polymorphic;
+mod resolve;
 pub use identity::{registered_object, procedure_input, procedure_name_input, regtype_input, type_input};
 
 mod record;
@@ -26,7 +27,7 @@ pub(crate) use record::{anonymous as anonymous_record, bind_json_rows, whole_row
 
 use query::{Candidate, Function, Expr, BoundParameter, LiteralForm};
 use crate::catalog::Builtins;
-use sql_function::resolve::{self, ArgumentConversion, FunctionMatch, ResolutionError, ResolvedFunction};
+use resolve::{ArgumentConversion, FunctionMatch, ResolutionError, ResolvedFunction};
 use sql_error::{Diagnostic, SqlState};
 use ::sql_types::{ColumnDesc, SqlType};
 use ::sql_types::postgres::routines::{
@@ -589,13 +590,10 @@ pub(crate) fn coerce(
     // during analysis. Explicit text casts and parameters remain executable.
     if let (Some(converter), InputType::String(bytes)) = (catalog.temporal_input(), InputType::of(&value)) {
         let text = std::str::from_utf8(bytes).map_err(|_| sql_error::invalid_row())?;
-        match converter.input(text, &target) {
-            Ok(Some(bytes)) => return Ok(Expr::Literal(Box::new(query::Literal {
+        if let Some(bytes) = converter.input(text, &target)? {
+            return Ok(Expr::Literal(Box::new(query::Literal {
                 bytes, return_type: target, form: LiteralForm::Temporal,
-            }))),
-            Ok(None) => (),
-            Err(sql_function::FunctionError::Function(report)) => return Err((*report).into()),
-            Err(_) => return Err(sql_error::invalid_row()),
+            })));
         }
     }
     // Anonymous rows share RECORDOID but carry their own field layout.
@@ -916,13 +914,7 @@ pub fn input_type(catalog: &dyn Builtins, raw: &str) -> error::Result<(Oid, i32)
     })?;
     let schema = spec.schema.as_deref();
     let oid = cast_type_oid(catalog, schema, &spec.name)?;
-    // Only the SQL keyword BIT implies length one. A quoted or qualified
-    // catalog name denotes the underlying type without a length modifier.
-    let modifier = if oid == Oid::BIT && spec.modifiers.is_empty()
-        && (schema.is_some() || raw.trim_start().starts_with('"'))
-    {
-        -1
-    } else if let Some(builtin) = Oid::as_builtin(oid) {
+    let modifier = if let Some(builtin) = Oid::as_builtin(oid) {
         builtin_declaration(builtin, &spec.name, &spec.modifiers)?.typmod()
     } else if spec.modifiers.is_empty() {
         -1
