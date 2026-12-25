@@ -437,8 +437,15 @@ impl<'a> ExecContext<'a> {
         self.execution.deadline()
     }
 
-    pub fn check(self) -> Result<(), ReadInterruption> {
+    pub fn check(&self) -> Result<(), ReadInterruption> {
         self.execution.check()
+    }
+
+    /// Share the frontend probe interval across short local operations.
+    /// Worker stop probes must use the unthrottled check.
+    #[inline]
+    pub fn check_with_poll(&self, poll: &physical_expr::InterruptPoll) -> Result<(), ReadInterruption> {
+        poll.check(&self.execution)
     }
 }
 
