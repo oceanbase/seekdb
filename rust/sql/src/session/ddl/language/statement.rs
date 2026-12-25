@@ -214,26 +214,42 @@ impl SavedPoint {
     }
 }
 
-struct ScalarExecution<'a, 'call, 'tx> {
-    host: &'a Invocation<'call, 'tx>,
+// Execution services and their control flags belong to this invocation.
+// Only the immutable SQL plan can be shared by different invocations.
+struct ScalarExecution<'a, 'call> {
+    calls: &'a functions::Calls<'call>,
+    context: physical_expr::EvalContext<'a>,
     plan: Arc<ScalarPlan>,
     initial: Row,
+    generation: &'a std::cell::Cell<u64>,
     epoch: u64,
 }
 
-impl ScalarExecution<'_, '_, '_> {
-    fn evaluate(&self, values: &[ScalarValue]) -> error::Result<ScalarValue> {
-        let host = self.host;
-        let control = host.run.control.execution();
+impl<'a, 'call> ScalarExecution<'a, 'call> {
+    fn bind(host: &'a Invocation<'call, '_>, plan: Arc<ScalarPlan>, initial: Row) -> Self {
         let calls = host.expression_calls.get_or_init(|| {
             Box::new(functions::Calls::new(host.session, host.expression_access)
-                .with_settings(host.run.settings))
+                .with_settings(host.run.settings)
+                .with_control(host.run.control.execution()))
         });
-        calls.evaluate(|context| Ok(self.plan.expression.evaluate(values, context.with_control(&control))?))
+        // PreparedExpression excludes SQL routine bodies that emit notices.
+        Self {
+            calls,
+            context: calls.context(),
+            plan,
+            initial,
+            generation: &host.expression_epoch,
+            epoch: host.expression_epoch.get(),
+        }
+    }
+
+    fn evaluate(&self, values: &[ScalarValue]) -> error::Result<ScalarValue> {
+        self.plan.expression.evaluate(values, self.context)
+            .map_err(|error| self.calls.execution_error(error.into()))
     }
 }
 
-impl Plan for ScalarExecution<'_, '_, '_> {
+impl Plan for ScalarExecution<'_, '_> {
     fn columns(&self) -> &[Column] {
         &self.plan.columns
     }
@@ -251,7 +267,7 @@ impl Plan for ScalarExecution<'_, '_, '_> {
     }
 
     fn try_evaluate(&self, values: &[ScalarValue]) -> error::Result<Option<ScalarValue>> {
-        if self.epoch != self.host.expression_epoch.get() {
+        if self.epoch != self.generation.get() {
             return Ok(None);
         }
         self.evaluate(values).map(Some)
@@ -715,9 +731,7 @@ impl Statements for Invocation<'_, '_> {
             // Release the cache borrow before callbacks into the language.
             if let Some(saved) = slot.find(env.settings(), generation, routine, input) {
                 if let Some(initial) = saved.rebind(*locals)? {
-                    return Ok(Box::new(ScalarExecution {
-                        host: self, plan: saved.plan.clone(), initial, epoch: self.expression_epoch.get(),
-                    }));
+                    return Ok(Box::new(ScalarExecution::bind(self, saved.plan.clone(), initial)));
                 }
             }
         }
@@ -777,9 +791,7 @@ impl Statements for Invocation<'_, '_> {
                 if let Some((slot, routine, generation)) = cache {
                     slot.save(env.settings(), generation, routine, input, args.types, resolution, &plan);
                 }
-                return Ok(Box::new(ScalarExecution {
-                    host: self, plan, initial: args.values, epoch: self.expression_epoch.get(),
-                }));
+                return Ok(Box::new(ScalarExecution::bind(self, plan, args.values)));
             }
         }
         Ok(Box::new(Prepared {

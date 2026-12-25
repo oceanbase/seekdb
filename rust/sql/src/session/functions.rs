@@ -320,7 +320,12 @@ impl<'a> Calls<'a> {
             .map_err(|error| self.execution_error(error))
     }
 
-    fn context(&self) -> EvalContext<'_> {
+    pub(super) fn with_control(mut self, control: ExecControl<'a>) -> Self {
+        self.control = control;
+        self
+    }
+
+    pub(super) fn context(&self) -> EvalContext<'_> {
         let functions = FunctionContext {
             session: &self.statement,
             services: self,
