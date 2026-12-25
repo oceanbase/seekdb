@@ -34,6 +34,21 @@ impl ExpressionState {
         evaluate: impl Fn(&'a Arc<PhysicalExpr>) -> Result<ScalarValue, Error>,
         context: EvalContext<'_>,
     ) -> Result<ScalarValue, Error> {
+        self.with_arguments(site, |values| {
+            values.reserve(arguments.len());
+            for (index, argument) in arguments.iter().enumerate() {
+                context.check_iteration(index)?;
+                values.push(evaluate(argument)?);
+            }
+            Ok(function.invoke(values, &context.functions)?)
+        })
+    }
+
+    pub(super) fn with_arguments(
+        &self,
+        site: usize,
+        run: impl FnOnce(&mut Vec<ScalarValue>) -> Result<ScalarValue, Error>,
+    ) -> Result<ScalarValue, Error> {
         let mut values = {
             let mut slots = self.arguments.borrow_mut();
             if slots.len() <= site {
@@ -41,14 +56,7 @@ impl ExpressionState {
             }
             std::mem::take(&mut slots[site])
         };
-        let result = (|| {
-            values.reserve(arguments.len());
-            for (index, argument) in arguments.iter().enumerate() {
-                context.check_iteration(index)?;
-                values.push(evaluate(argument)?);
-            }
-            Ok(function.invoke(&values, &context.functions)?)
-        })();
+        let result = run(&mut values);
         // Drop owned strings and decimals on both success and failure.
         values.clear();
         self.arguments.borrow_mut()[site] = values;

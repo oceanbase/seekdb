@@ -25,7 +25,54 @@ use std::{ops::Range, sync::Arc};
 pub struct PreparedExpression {
     root: Arc<PhysicalExpr>,
     parameters: Box<[SqlType]>,
-    direct: Option<Range<usize>>,
+    evaluation: EvaluationPlan,
+}
+
+// The tree remains authoritative for control flow, casts and comparisons.
+// A straight-line call tree has a fixed evaluation order and operand count.
+enum EvaluationPlan {
+    Direct(Range<usize>),
+    Steps(Box<[Step]>),
+    Tree,
+}
+
+enum Step {
+    Parameter(usize),
+    Literal(ScalarValue),
+    Check,
+    Invoke(Arc<sql_function::FunctionInfo>, usize),
+}
+
+impl EvaluationPlan {
+    fn prepare(root: &PhysicalExpr) -> Self {
+        fn lower(expr: &PhysicalExpr, steps: &mut Vec<Step>) -> Option<()> {
+            match expr.kind() {
+                Kind::Constant(value) => steps.push(Step::Literal(value.clone())),
+                Kind::Parameter { slot } => steps.push(Step::Parameter(*slot)),
+                Kind::Call { arguments, function, .. } => {
+                    if !arguments.is_empty() {
+                        steps.push(Step::Check);
+                    }
+                    for child in arguments {
+                        lower(child, steps)?;
+                    }
+                    steps.push(Step::Invoke(function.clone(), arguments.len()));
+                }
+                _ => return None,
+            }
+            Some(())
+        }
+        let Kind::Call { arguments, .. } = root.kind() else { return Self::Tree };
+        if let Some(range) = PhysicalExpr::parameter_range(arguments) {
+            return Self::Direct(range);
+        }
+        let mut steps = Vec::new();
+        if lower(root, &mut steps).is_some() {
+            Self::Steps(steps.into_boxed_slice())
+        } else {
+            Self::Tree
+        }
+    }
 }
 
 impl PreparedExpression {
@@ -81,19 +128,19 @@ impl PreparedExpression {
         if types.len() > remaining || !supported(root, types, &mut remaining) {
             return None;
         }
-        let direct = match root.kind() {
-            Kind::Call { arguments, .. } => PhysicalExpr::parameter_range(arguments),
-            _ => None,
-        };
         Some(Self {
             root: root.clone(),
             parameters: types.iter().cloned().collect::<Option<_>>()?,
-            direct,
+            evaluation: EvaluationPlan::prepare(root),
         })
     }
 
     pub fn retained_bytes(&self) -> usize {
-        self.root.retained_bytes() + std::mem::size_of_val(self.parameters.as_ref())
+        let steps = match &self.evaluation {
+            EvaluationPlan::Steps(steps) => std::mem::size_of_val(steps.as_ref()),
+            _ => 0,
+        };
+        self.root.retained_bytes() + std::mem::size_of_val(self.parameters.as_ref()) + steps
     }
 
     pub fn evaluate(
@@ -108,14 +155,34 @@ impl PreparedExpression {
         for (value, ty) in values.iter().zip(&self.parameters) {
             value.validate_type(ty)?;
         }
-        if let (Some(range), Kind::Call { function, .. }) = (&self.direct, self.root.kind()) {
-            return Ok(function.invoke(&values[range.clone()], &context.functions)?);
+        match &self.evaluation {
+            EvaluationPlan::Direct(range) => {
+                let Kind::Call { function, .. } = self.root.kind() else { unreachable!() };
+                Ok(function.invoke(&values[range.clone()], &context.functions)?)
+            }
+            EvaluationPlan::Steps(steps) => context.state.with_arguments(0, |stack| {
+                for step in steps {
+                    match step {
+                        Step::Check => context.check_iteration(0)?,
+                        Step::Parameter(slot) => stack.push(values[*slot].clone()),
+                        Step::Literal(value) => stack.push(value.clone()),
+                        Step::Invoke(function, arity) => {
+                            let start = stack.len() - arity;
+                            let value = function.invoke(&stack[start..], &context.functions)?;
+                            stack.truncate(start);
+                            stack.push(value);
+                        }
+                    }
+                }
+                debug_assert_eq!(stack.len(), 1);
+                stack.pop().ok_or(Error::MissingInput)
+            }),
+            EvaluationPlan::Tree => self.root.eval(
+                &|_, _| Err(Error::MissingInput),
+                values,
+                context,
+                Evaluation::Standalone,
+            ),
         }
-        self.root.eval(
-            &|_, _| Err(Error::MissingInput),
-            values,
-            context,
-            Evaluation::Standalone,
-        )
     }
 }
