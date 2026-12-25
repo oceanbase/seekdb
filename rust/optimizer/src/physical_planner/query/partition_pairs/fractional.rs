@@ -218,7 +218,7 @@ impl Request {
                     seq(left),
                     seq(right),
                     InnerReuse::Materialize,
-                    vec![Lowering::join(vec![l, r]).predicate(&self.predicate)?],
+                    vec![PhysicalExprBuilder::join(vec![l, r]).predicate(&self.predicate)?],
                 ),
                 Choice::Lookup => {
                     let Some((first, index)) = indexes else {
@@ -232,7 +232,7 @@ impl Request {
                                 index,
                                 key: IndexSearch::Tuple(TupleSearch {
                                     bound: vec![],
-                                    comparison: scalar::Comparison::Eq,
+                                    comparison: sql_types::postgres::Comparison::Eq,
                                     bitmap: false,
                                     heap: Some(if backward {
                                         HeapFetch::CoveredBackward
@@ -277,7 +277,7 @@ impl Request {
                     output,
                     left_nulls: None,
                     reuse,
-                    predicates,
+                    predicates: physical_expr::ExpressionGroup::predicates(predicates),
                     lateral: choice == Choice::Lookup,
                     parent_width: 0,
                     on_probes: vec![],

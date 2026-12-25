@@ -22,7 +22,7 @@ fn utf8(bytes: &[u8]) -> Result<Cow<'_, str>, Error> {
 }
 
 /// As in PG like_escape, convert an explicit ESCAPE to the internal backslash
-/// form before case conversion. An unmatched escape is handled by the matcher.
+/// form before case conversion.
 fn normalize<'a>(pattern: &'a [u8], escape: &[u8], binary: bool) -> Result<Cow<'a, [u8]>, Error> {
     if escape == b"\\" {
         return Ok(Cow::Borrowed(pattern));
@@ -69,7 +69,7 @@ fn dangling_escape() -> Error {
 }
 
 // Read a mandatory literal run, removing escapes only when present.
-// Keep a terminal escape for the matcher: PG reports it only if reached.
+// match_like validates the trailing escape before starting the search.
 fn literal(pattern: &[u8]) -> (Cow<'_, [u8]>, &[u8]) {
     let mut start = 0;
     let mut copied = 0;
@@ -115,12 +115,12 @@ fn skip(mut input: &[u8], count: usize, single_byte: bool) -> Option<&[u8]> {
 // Between two % signs the pattern has fixed character width. Decode its
 // literals once. A later literal missing from the remaining text rules out
 // every retry, even if the first literal has many overlapping occurrences.
-fn mixed_runs(mut input: &[u8], mut pattern: &[u8], binary: bool) -> Result<bool, Error> {
+fn mixed_runs(mut input: &[u8], mut pattern: &[u8], binary: bool) -> bool {
     let mut parts = Vec::new();
     let mut single_byte = binary.then_some(true);
     while !input.is_empty() {
         match pattern.first() {
-            None => return Ok(false),
+            None => return false,
             Some(b'_') => {
                 input = advance(input, binary);
                 pattern = &pattern[1..];
@@ -128,14 +128,13 @@ fn mixed_runs(mut input: &[u8], mut pattern: &[u8], binary: bool) -> Result<bool
             Some(b'%') => {
                 while let Some(&c @ (b'%' | b'_')) = pattern.first() {
                     if c == b'_' {
-                        if input.is_empty() { return Ok(false); }
+                        if input.is_empty() { return false; }
                         input = advance(input, binary);
                     }
                     pattern = &pattern[1..];
                 }
-                if pattern.is_empty() { return Ok(true); }
+                if pattern.is_empty() { return true; }
                 let (first, mut tail) = literal(pattern);
-                if first.is_empty() { return Err(dangling_escape()); }
                 parts.clear();
                 while tail.starts_with(b"_") {
                     let n = tail.iter().take_while(|&&b| b == b'_').count();
@@ -147,30 +146,30 @@ fn mixed_runs(mut input: &[u8], mut pattern: &[u8], binary: bool) -> Result<bool
                 if tail.is_empty() {
                     // The final group is anchored at the end of the input.
                     for (n, text) in parts.iter().rev() {
-                        let Some(left) = input.strip_suffix(text.as_ref()) else { return Ok(false) };
+                        let Some(left) = input.strip_suffix(text.as_ref()) else { return false };
                         let Some(end) = (if bytes {
                             left.len().checked_sub(*n)
                         } else {
                             left.iter().enumerate().rev().filter(|(_, b)| **b & 0xc0 != 0x80)
                                 .nth(n - 1).map(|(i, _)| i)
-                        }) else { return Ok(false) };
+                        }) else { return false };
                         input = &left[..end];
                     }
-                    return Ok(input.ends_with(&first));
+                    return input.ends_with(&first);
                 }
                 let finder = memchr::memmem::Finder::new(&first);
                 'search: loop {
-                    let Some(at) = finder.find(input) else { return Ok(false) };
+                    let Some(at) = finder.find(input) else { return false };
                     let candidate = &input[at..];
                     let mut rest = &candidate[first.len()..];
                     let mut wildcards = 0;
                     for (n, text) in &parts {
                         wildcards += n;
-                        let Some(next) = skip(rest, *n, bytes) else { return Ok(false) };
+                        let Some(next) = skip(rest, *n, bytes) else { return false };
                         if let Some(after) = next.strip_prefix(text.as_ref()) {
                             rest = after;
                         } else {
-                            let Some(shift) = memchr::memmem::find(next, text) else { return Ok(false) };
+                            let Some(shift) = memchr::memmem::find(next, text) else { return false };
                             // Each _ can consume at most three extra bytes in
                             // UTF-8. Skip only starts that cannot reach the next
                             // literal, then round up to a character boundary.
@@ -187,14 +186,13 @@ fn mixed_runs(mut input: &[u8], mut pattern: &[u8], binary: bool) -> Result<bool
             }
             Some(_) => {
                 let (text, tail) = literal(pattern);
-                if text.is_empty() { return Err(dangling_escape()); }
-                let Some(rest) = input.strip_prefix(text.as_ref()) else { return Ok(false) };
+                let Some(rest) = input.strip_prefix(text.as_ref()) else { return false };
                 input = rest;
                 pattern = tail;
             }
         }
     }
-    Ok(pattern.iter().all(|&c| c == b'%'))
+    pattern.iter().all(|&c| c == b'%')
 }
 
 // With only '%' wildcards, each literal must occur after the previous
@@ -228,6 +226,11 @@ pub fn match_like(
     };
     let pattern = normalize(pattern, escape, binary)?;
     let Some(input) = input.as_bytes()? else { return Ok(ScalarValue::NULL) };
+    // Normalization doubles literal backslashes. Only an odd trailing run
+    // leaves an escape without a character, independent of the input text.
+    if pattern.iter().rev().take_while(|&&c| c == b'\\').count() % 2 != 0 {
+        return Err(dangling_escape());
+    }
     let mut input = Cow::Borrowed(input);
     let mut pattern = pattern;
     let unicode = collation == Some(Oid::UNICODE_FAST_COLLATION);
@@ -243,7 +246,7 @@ pub fn match_like(
     let matched = if memchr::memchr2(b'_', b'\\', &pattern).is_none() {
         literal_runs(&input, &pattern)
     } else {
-        mixed_runs(&input, &pattern, binary)?
+        mixed_runs(&input, &pattern, binary)
     };
     Ok(ScalarValue::boolean(matched))
 }

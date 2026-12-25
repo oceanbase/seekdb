@@ -62,6 +62,13 @@ impl Session {
                         Cmd::UsingIndex { index, name, primary, offset } => {
                             if root {
                                 locked.use_index(plan, index, name, primary).map_err(|error| {
+                                    if let Some(problem @ catalog::Error::IndexNonDefaultOrder(..)) = error.downcast_ref() {
+                                        let mut report = sql_error::Diagnostic::error(
+                                            sql_error::SqlState::WRONG_OBJECT_TYPE, problem.to_string(),
+                                        ).at_offset(offset);
+                                        report.diagnostic.detail = Some("Cannot create a primary key or unique constraint using such an index.".into());
+                                        return report.into();
+                                    }
                                     if let Some(problem @ catalog::Error::IndexAlreadyOwned(_)) = error.downcast_ref() {
                                         return sql_error::Diagnostic::error(
                                             sql_error::SqlState::OBJECT_NOT_IN_PREREQUISITE_STATE, problem.to_string(),
@@ -210,6 +217,9 @@ impl Session {
                                         }
                                     }
                                 }
+                                ColumnChange::NotNull(column, false) if root && locked.target.ordinary() => {
+                                    locked.check_drop_requirement(column)?;
+                                }
                                 ColumnChange::NotNull(column, false) if !root && locked.target.ordinary() => {
                                     if !locked.drop_inherited_not_null(column)? { continue; }
                                 }
@@ -235,7 +245,15 @@ impl Session {
                                                 format!(r#"merging definition of column "{}" for child "{}""#,
                                                     std::str::from_utf8(name)?, locked.target.name())));
                                         }
-                                        if prior.is_some() { continue; }
+                                        if prior.is_some() {
+                                            // Merging a column still propagates a new NOT NULL
+                                            // requirement through each branch of a diamond.
+                                            let col = definition.as_column_definition().ok_or_else(sql_error::unsupported)?;
+                                            if col.attributes.iter().any(|a| a.kind() == parser::NodeKind::NotNull && !a.not_null_no_inherit()) {
+                                                plan.set_not_null(locked, name)?;
+                                            }
+                                            continue;
+                                        }
                                     }
                                     if prior.is_none() { parents.insert(locked.target.oid()); }
                                 }
@@ -369,7 +387,7 @@ impl Session {
         source_layout: catalog::ColumnTarget<'_>,
         plan: &mut Alteration<'eval>,
         conversions: Vec<(u64, &parser::Node, bool)>,
-        eval: scalar::EvalContext<'eval>,
+        eval: physical_expr::EvalContext<'eval>,
     ) -> error::Result<()> {
         let source = source_layout.binding_metadata(name.schema)?;
         let virtuals = source_layout.virtual_columns(resolver)?;
@@ -421,7 +439,7 @@ fn apply_column<'a, 'eval>(
     plan: &mut Alteration<'eval>,
     resolver: catalog::Resolver<'_, '_>,
     context: binding::BindingContext<'_>,
-    eval: scalar::EvalContext<'eval>,
+    eval: physical_expr::EvalContext<'eval>,
     change: ColumnChange<'a>,
     edits: &mut ColumnEdits<'a>,
     relname: &str,

@@ -20,7 +20,7 @@ CREATE VIEW ro_view10 AS SELECT 1 AS a; -- No base relations
 CREATE VIEW ro_view11 AS SELECT b1.a, b2.b FROM base_tbl b1, base_tbl b2; -- Multiple base relations
 CREATE VIEW ro_view12 AS SELECT * FROM generate_series(1, 10) AS g(a); -- SRF in rangetable
 CREATE VIEW ro_view13 AS SELECT a, b FROM (SELECT * FROM base_tbl) AS t; -- Subselect in rangetable
-CREATE VIEW rw_view14 AS SELECT ctid, a, b FROM base_tbl; -- System columns may be part of an updatable view
+CREATE VIEW rw_view14 AS SELECT tableoid AS source_oid, a, b FROM base_tbl; -- System columns may be part of an updatable view
 CREATE VIEW rw_view15 AS SELECT a, upper(b) FROM base_tbl; -- Expression/function may be part of an updatable view
 CREATE VIEW rw_view16 AS SELECT a, b, a AS aa FROM base_tbl; -- Repeated column may be part of an updatable view
 CREATE VIEW ro_view17 AS SELECT * FROM ro_view1; -- Base relation not updatable
@@ -121,7 +121,7 @@ SELECT table_name, column_name, is_updatable
  ro_view8   | b           | NO
  ro_view9   | a           | NO
  ro_view9   | b           | NO
- rw_view14  | ctid        | NO
+ rw_view14  | source_oid  | NO
  rw_view14  | a           | YES
  rw_view14  | b           | YES
  rw_view15  | a           | YES
@@ -207,11 +207,11 @@ MERGE INTO ro_view13 AS t USING (VALUES (3, 'Row 3')) AS v(a,b) ON t.a = v.a
   WHEN NOT MATCHED THEN DO NOTHING; -- should be OK to do nothing
 -- Partially updatable view
 INSERT INTO rw_view14 VALUES (null, 3, 'Row 3'); -- should fail
-ERROR:  cannot insert into column "ctid" of view "rw_view14"
+ERROR:  cannot insert into column "source_oid" of view "rw_view14"
 DETAIL:  View columns that refer to system columns are not updatable.
 INSERT INTO rw_view14 (a, b) VALUES (3, 'Row 3'); -- should be OK
-UPDATE rw_view14 SET ctid=null WHERE a=3; -- should fail
-ERROR:  cannot update column "ctid" of view "rw_view14"
+UPDATE rw_view14 SET source_oid=null WHERE a=3; -- should fail
+ERROR:  cannot update column "source_oid" of view "rw_view14"
 DETAIL:  View columns that refer to system columns are not updatable.
 UPDATE rw_view14 SET b='ROW 3' WHERE a=3; -- should be OK
 SELECT * FROM base_tbl;
@@ -230,7 +230,7 @@ MERGE INTO rw_view14  AS t
   USING (VALUES (2, 'Merged row 2'), (3, 'Merged row 3')) AS v(a,b) ON t.a = v.a
   WHEN MATCHED THEN UPDATE SET b = v.b  -- should be OK, except...
   WHEN NOT MATCHED THEN INSERT VALUES (null, v.a, v.b); -- should fail
-ERROR:  cannot merge into column "ctid" of view "rw_view14"
+ERROR:  cannot merge into column "source_oid" of view "rw_view14"
 DETAIL:  View columns that refer to system columns are not updatable.
 MERGE INTO rw_view14  AS t
   USING (VALUES (2, 'Merged row 2'), (3, 'Merged row 3')) AS v(a,b) ON t.a = v.a
@@ -375,12 +375,12 @@ UPDATE rw_view16 SET aa=-3 WHERE a=3; -- should be OK
 SELECT * FROM base_tbl;
  a  |   b    
 ----+--------
+ -3 | Row 3
  -2 | Row -2
  -1 | Row -1
   0 | Row 0
   1 | Row 1
   2 | Row 2
- -3 | Row 3
 (6 rows)
 
 DELETE FROM rw_view16 WHERE a=-3; -- should be OK
@@ -533,8 +533,8 @@ MERGE INTO rw_view1 t
  merge_action | a | b  |                  old                   |                  new                   | a |      b      |   c   |       d        | a |      b      |   c   |       d        | a |      b      |   c   |       d        
 --------------+---+----+----------------------------------------+----------------------------------------+---+-------------+-------+----------------+---+-------------+-------+----------------+---+-------------+-------+----------------
  UPDATE       | 1 | R1 | (1,"ROW 1",Const,"b: ROW 1")           | (1,R1,Const,"b: R1")                   | 1 | ROW 1       | Const | b: ROW 1       | 1 | R1          | Const | b: R1          | 1 | R1          | Const | b: R1
- DELETE       |   |    | (5,Unspecified,Const,"b: Unspecified") |                                        | 5 | Unspecified | Const | b: Unspecified |   |             |       |                | 5 | Unspecified | Const | b: Unspecified
  DELETE       | 2 | R2 | (2,Unspecified,Const,"b: Unspecified") |                                        | 2 | Unspecified | Const | b: Unspecified |   |             |       |                | 2 | Unspecified | Const | b: Unspecified
+ DELETE       |   |    | (5,Unspecified,Const,"b: Unspecified") |                                        | 5 | Unspecified | Const | b: Unspecified |   |             |       |                | 5 | Unspecified | Const | b: Unspecified
  INSERT       | 3 | R3 |                                        | (3,Unspecified,Const,"b: Unspecified") |   |             |       |                | 3 | Unspecified | Const | b: Unspecified | 3 | Unspecified | Const | b: Unspecified
 (4 rows)
 
@@ -549,11 +549,11 @@ SELECT * FROM base_tbl ORDER BY a;
 (5 rows)
 
 EXPLAIN (costs off) UPDATE rw_view1 SET a=6 WHERE a=5;
-                    QUERY PLAN                    
---------------------------------------------------
+              QUERY PLAN               
+---------------------------------------
  Update on base_tbl
-   ->  Index Scan using base_tbl_pkey on base_tbl
-         Index Cond: ((a > 0) AND (a = 5))
+   ->  Primary Key Lookup on base_tbl
+         Filter: ((a = 5) AND (a > 0))
 (3 rows)
 
 EXPLAIN (costs off) DELETE FROM rw_view1 WHERE a=5;
@@ -561,69 +561,78 @@ EXPLAIN (costs off) DELETE FROM rw_view1 WHERE a=5;
 --------------------------------------------------
  Delete on base_tbl
    ->  Index Scan using base_tbl_pkey on base_tbl
-         Index Cond: ((a > 0) AND (a = 5))
-(3 rows)
+         Index Cond: (a = 5)
+         Filter: (a > 0)
+(4 rows)
 
 EXPLAIN (costs off)
 MERGE INTO rw_view1 t USING (VALUES (5, 'X')) AS v(a,b) ON t.a = v.a
   WHEN MATCHED THEN DELETE;
-                    QUERY PLAN                    
---------------------------------------------------
- Merge on base_tbl
-   ->  Index Scan using base_tbl_pkey on base_tbl
-         Index Cond: ((a > 0) AND (a = 5))
-(3 rows)
+               QUERY PLAN               
+----------------------------------------
+ Merge on base_tbl t
+   ->  Result
+         Filter: (base_tbl.a = 5)
+         ->  Result
+               Filter: (base_tbl.a > 0)
+               ->  Seq Scan on base_tbl
+               SubPlan expr_1
+                 ->  Result
+(8 rows)
 
 EXPLAIN (costs off)
 MERGE INTO rw_view1 t
   USING (SELECT * FROM generate_series(1,5)) AS s(a) ON t.a = s.a
   WHEN MATCHED THEN UPDATE SET b = 'Updated';
-                            QUERY PLAN                             
--------------------------------------------------------------------
- Merge on base_tbl
-   ->  Hash Join
-         Hash Cond: (base_tbl.a = generate_series.generate_series)
-         ->  Bitmap Heap Scan on base_tbl
-               Recheck Cond: (a > 0)
-               ->  Bitmap Index Scan on base_tbl_pkey
-                     Index Cond: (a > 0)
-         ->  Hash
+                           QUERY PLAN                           
+----------------------------------------------------------------
+ Merge on base_tbl t
+   ->  Nested Loop
+         Filter: (base_tbl.a = generate_series.generate_series)
+         ->  Result
+               Filter: (base_tbl.a > 0)
+               ->  Seq Scan on base_tbl
+               SubPlan expr_1
+                 ->  Result
+         ->  Materialize
                ->  Function Scan on generate_series
-(9 rows)
+(10 rows)
 
 EXPLAIN (costs off)
 MERGE INTO rw_view1 t
   USING (SELECT * FROM generate_series(1,5)) AS s(a) ON t.a = s.a
   WHEN NOT MATCHED BY SOURCE THEN DELETE;
-                            QUERY PLAN                             
--------------------------------------------------------------------
- Merge on base_tbl
-   ->  Hash Left Join
-         Hash Cond: (base_tbl.a = generate_series.generate_series)
-         ->  Bitmap Heap Scan on base_tbl
-               Recheck Cond: (a > 0)
-               ->  Bitmap Index Scan on base_tbl_pkey
-                     Index Cond: (a > 0)
-         ->  Hash
+                             QUERY PLAN                              
+---------------------------------------------------------------------
+ Merge on base_tbl t
+   ->  Nested Loop Anti Join
+         Join Filter: (base_tbl.a = generate_series.generate_series)
+         ->  Result
+               Filter: (base_tbl.a > 0)
+               ->  Seq Scan on base_tbl
+               SubPlan expr_1
+                 ->  Result
+         ->  Materialize
                ->  Function Scan on generate_series
-(9 rows)
+(10 rows)
 
 EXPLAIN (costs off)
 MERGE INTO rw_view1 t
   USING (SELECT * FROM generate_series(1,5)) AS s(a) ON t.a = s.a
   WHEN NOT MATCHED THEN INSERT (a) VALUES (s.a);
-                            QUERY PLAN                             
--------------------------------------------------------------------
- Merge on base_tbl
-   ->  Hash Right Join
-         Hash Cond: (base_tbl.a = generate_series.generate_series)
-         ->  Bitmap Heap Scan on base_tbl
-               Recheck Cond: (a > 0)
-               ->  Bitmap Index Scan on base_tbl_pkey
-                     Index Cond: (a > 0)
-         ->  Hash
-               ->  Function Scan on generate_series
-(9 rows)
+                             QUERY PLAN                              
+---------------------------------------------------------------------
+ Merge on base_tbl t
+   ->  Nested Loop Anti Join
+         Join Filter: (base_tbl.a = generate_series.generate_series)
+         ->  Function Scan on generate_series
+         ->  Materialize
+               ->  Result
+                     Filter: (base_tbl.a > 0)
+                     ->  Seq Scan on base_tbl
+                     SubPlan expr_1
+                       ->  Result
+(10 rows)
 
 -- it's still updatable if we add a DO ALSO rule
 CREATE TABLE base_tbl_hist(ts timestamptz default now(), a int, b text);
@@ -750,20 +759,21 @@ SELECT * FROM rw_view2 ORDER BY aaa;
 (3 rows)
 
 EXPLAIN (costs off) UPDATE rw_view2 SET aaa=5 WHERE aaa=4;
-                       QUERY PLAN                       
---------------------------------------------------------
+                     QUERY PLAN                     
+----------------------------------------------------
  Update on base_tbl
-   ->  Index Scan using base_tbl_pkey on base_tbl
-         Index Cond: ((a < 10) AND (a > 0) AND (a = 4))
+   ->  Primary Key Lookup on base_tbl
+         Filter: ((a = 4) AND (a < 10) AND (a > 0))
 (3 rows)
 
 EXPLAIN (costs off) DELETE FROM rw_view2 WHERE aaa=4;
-                       QUERY PLAN                       
---------------------------------------------------------
+                    QUERY PLAN                    
+--------------------------------------------------
  Delete on base_tbl
    ->  Index Scan using base_tbl_pkey on base_tbl
-         Index Cond: ((a < 10) AND (a > 0) AND (a = 4))
-(3 rows)
+         Index Cond: (a = 4)
+         Filter: ((a < 10) AND (a > 0))
+(4 rows)
 
 DROP TABLE base_tbl CASCADE;
 NOTICE:  drop cascades to 2 other objects
@@ -955,34 +965,21 @@ MERGE INTO rw_view2 t USING (VALUES (3, 'Row 3')) AS v(a,b) ON t.a = v.a
 ERROR:  cannot execute MERGE on relation "rw_view1"
 DETAIL:  MERGE is not supported for relations with rules.
 EXPLAIN (costs off) UPDATE rw_view2 SET a=3 WHERE a=2;
-                           QUERY PLAN                           
-----------------------------------------------------------------
+                               QUERY PLAN                               
+------------------------------------------------------------------------
  Update on base_tbl
-   ->  Nested Loop
-         ->  Index Scan using base_tbl_pkey on base_tbl
-               Index Cond: (a = 2)
-         ->  Subquery Scan on rw_view1
-               Filter: ((rw_view1.a < 10) AND (rw_view1.a = 2))
-               ->  Bitmap Heap Scan on base_tbl base_tbl_1
-                     Recheck Cond: (a > 0)
-                     ->  Bitmap Index Scan on base_tbl_pkey
-                           Index Cond: (a > 0)
-(10 rows)
+   ->  Primary Key Lookup on base_tbl
+         Filter: ((a = 2) AND (a < 10) AND (a > 0) AND (a IS NOT NULL))
+(3 rows)
 
 EXPLAIN (costs off) DELETE FROM rw_view2 WHERE a=2;
-                           QUERY PLAN                           
-----------------------------------------------------------------
+                         QUERY PLAN                         
+------------------------------------------------------------
  Delete on base_tbl
-   ->  Nested Loop
-         ->  Index Scan using base_tbl_pkey on base_tbl
-               Index Cond: (a = 2)
-         ->  Subquery Scan on rw_view1
-               Filter: ((rw_view1.a < 10) AND (rw_view1.a = 2))
-               ->  Bitmap Heap Scan on base_tbl base_tbl_1
-                     Recheck Cond: (a > 0)
-                     ->  Bitmap Index Scan on base_tbl_pkey
-                           Index Cond: (a > 0)
-(10 rows)
+   ->  Index Scan using base_tbl_pkey on base_tbl
+         Index Cond: (a = 2)
+         Filter: ((a < 10) AND (a > 0) AND (a IS NOT NULL))
+(4 rows)
 
 DROP TABLE base_tbl CASCADE;
 NOTICE:  drop cascades to 2 other objects
@@ -1249,28 +1246,24 @@ SELECT * FROM base_tbl ORDER BY a;
 (6 rows)
 
 EXPLAIN (costs off) UPDATE rw_view2 SET a=3 WHERE a=2;
-                        QUERY PLAN                        
-----------------------------------------------------------
- Update on rw_view1 rw_view1_1
+                   QUERY PLAN                   
+------------------------------------------------
+ Update on rw_view1
    ->  Subquery Scan on rw_view1
-         Filter: ((rw_view1.a < 10) AND (rw_view1.a = 2))
-         ->  Bitmap Heap Scan on base_tbl
-               Recheck Cond: (a > 0)
-               ->  Bitmap Index Scan on base_tbl_pkey
-                     Index Cond: (a > 0)
-(7 rows)
+         Filter: ((a = 2) AND (a < 10))
+         ->  Primary Key Range Scan on base_tbl
+               Filter: (a > 0)
+(5 rows)
 
 EXPLAIN (costs off) DELETE FROM rw_view2 WHERE a=2;
-                        QUERY PLAN                        
-----------------------------------------------------------
- Delete on rw_view1 rw_view1_1
+                   QUERY PLAN                   
+------------------------------------------------
+ Delete on rw_view1
    ->  Subquery Scan on rw_view1
-         Filter: ((rw_view1.a < 10) AND (rw_view1.a = 2))
-         ->  Bitmap Heap Scan on base_tbl
-               Recheck Cond: (a > 0)
-               ->  Bitmap Index Scan on base_tbl_pkey
-                     Index Cond: (a > 0)
-(7 rows)
+         Filter: ((a = 2) AND (a < 10))
+         ->  Primary Key Range Scan on base_tbl
+               Filter: (a > 0)
+(5 rows)
 
 EXPLAIN (costs off)
 MERGE INTO rw_view2 t
@@ -1278,20 +1271,30 @@ MERGE INTO rw_view2 t
   WHEN MATCHED AND t.a <= 1 THEN DELETE
   WHEN MATCHED THEN UPDATE SET b = s.b
   WHEN NOT MATCHED AND s.a > 0 THEN INSERT VALUES (s.a, s.b);
-                         QUERY PLAN                         
-------------------------------------------------------------
- Merge on rw_view1 rw_view1_1
-   ->  Hash Right Join
-         Hash Cond: (rw_view1.a = x.x)
-         ->  Subquery Scan on rw_view1
-               Filter: (rw_view1.a < 10)
-               ->  Bitmap Heap Scan on base_tbl
-                     Recheck Cond: (a > 0)
-                     ->  Bitmap Index Scan on base_tbl_pkey
-                           Index Cond: (a > 0)
-         ->  Hash
+                            QUERY PLAN                            
+------------------------------------------------------------------
+ Merge on rw_view1 t
+   ->  Result
+         ->  Nested Loop
+               Filter: (base_tbl.a = x.x)
+               ->  Result
+                     Filter: (base_tbl.a < 10)
+                     ->  Primary Key Range Scan on base_tbl
+                           Filter: (a > 0)
+               ->  Materialize
+                     ->  Result
+                           ->  Function Scan on generate_series x
+   ->  Nested Loop Anti Join
+         Join Filter: (base_tbl.a = x.x)
+         Filter: (x.x > 0)
+         ->  Result
                ->  Function Scan on generate_series x
-(11 rows)
+         ->  Materialize
+               ->  Result
+                     Filter: (base_tbl.a < 10)
+                     ->  Primary Key Range Scan on base_tbl
+                           Filter: (a > 0)
+(21 rows)
 
 -- MERGE with incomplete set of INSTEAD OF triggers
 DROP TRIGGER rw_view1_del_trig ON rw_view1;
@@ -1373,11 +1376,11 @@ SELECT * FROM base_tbl;
 EXPLAIN (costs off)
 UPDATE rw_view1 v SET bb='Updated row 2' WHERE rw_view1_aa(v)=2
   RETURNING rw_view1_aa(v), v.bb;
-                    QUERY PLAN                    
---------------------------------------------------
- Update on base_tbl
-   ->  Index Scan using base_tbl_pkey on base_tbl
-         Index Cond: (a = 2)
+                   QUERY PLAN                   
+------------------------------------------------
+ Update on base_tbl v
+   ->  Seq Scan on base_tbl v
+         Filter: ((ROW(b, a)::rw_view1).aa = 2)
 (3 rows)
 
 DROP TABLE base_tbl CASCADE;
@@ -2060,9 +2063,9 @@ INSERT INTO rw_view1 VALUES (3, 'Row 3');
 select * from base_tbl;
  a |   b   
 ---+-------
+ 1 | Row 3
  2 | Row 2
  3 | Row 3
- 1 | Row 3
 (3 rows)
 
 DROP VIEW rw_view1;
@@ -2092,12 +2095,12 @@ SELECT * FROM rw_view1;
 (4 rows)
 
 EXPLAIN (verbose, costs off) UPDATE rw_view1 SET b = b + 1 RETURNING *;
-                   QUERY PLAN                    
--------------------------------------------------
+                    QUERY PLAN                     
+---------------------------------------------------
  Update on public.base_tbl
    Output: base_tbl.a, base_tbl.b
    ->  Seq Scan on public.base_tbl
-         Output: (base_tbl.b + 1), base_tbl.ctid
+         Output: (base_tbl.b + 1), base_tbl._rowid
 (4 rows)
 
 UPDATE rw_view1 SET b = b + 1 RETURNING *;
@@ -2138,12 +2141,12 @@ NOTICE:  drop cascades to view rw_view1
 CREATE TABLE base_tbl(a float);
 INSERT INTO base_tbl SELECT i/10.0 FROM generate_series(1,10) g(i);
 CREATE VIEW rw_view1 AS
-  SELECT ctid, sin(a) s, a, cos(a) c
+  SELECT tableoid AS source_oid, sin(a) s, a, cos(a) c
   FROM base_tbl
   WHERE a != 0
   ORDER BY abs(a);
 INSERT INTO rw_view1 VALUES (null, null, 1.1, null); -- should fail
-ERROR:  cannot insert into column "ctid" of view "rw_view1"
+ERROR:  cannot insert into column "source_oid" of view "rw_view1"
 DETAIL:  View columns that refer to system columns are not updatable.
 INSERT INTO rw_view1 (s, c, a) VALUES (null, null, 1.1); -- should fail
 ERROR:  cannot insert into column "s" of view "rw_view1"
@@ -2168,7 +2171,7 @@ UPDATE rw_view1 SET a = 1.05 WHERE a = 1.1 RETURNING s; -- OK
 
 DELETE FROM rw_view1 WHERE a = 1.05; -- OK
 CREATE VIEW rw_view2 AS
-  SELECT s, c, s/c t, a base_a, ctid
+  SELECT s, c, s/c t, a base_a, source_oid
   FROM rw_view1;
 INSERT INTO rw_view2 VALUES (null, null, null, 1.1, null); -- should fail
 ERROR:  cannot insert into column "t" of view "rw_view2"
@@ -2196,7 +2199,7 @@ DELETE FROM rw_view2 WHERE base_a = 1.05 RETURNING base_a, s, c, t; -- OK
 (1 row)
 
 CREATE VIEW rw_view3 AS
-  SELECT s, c, s/c t, ctid
+  SELECT s, c, s/c t, source_oid
   FROM rw_view1;
 INSERT INTO rw_view3 VALUES (null, null, null, null); -- should fail
 ERROR:  cannot insert into column "t" of view "rw_view3"
@@ -2250,7 +2253,7 @@ SELECT table_name, column_name, is_updatable
  ORDER BY table_name, ordinal_position;
  table_name | column_name | is_updatable 
 ------------+-------------+--------------
- rw_view1   | ctid        | NO
+ rw_view1   | source_oid  | NO
  rw_view1   | s           | NO
  rw_view1   | a           | YES
  rw_view1   | c           | NO
@@ -2258,11 +2261,11 @@ SELECT table_name, column_name, is_updatable
  rw_view2   | c           | NO
  rw_view2   | t           | NO
  rw_view2   | base_a      | YES
- rw_view2   | ctid        | NO
+ rw_view2   | source_oid  | NO
  rw_view3   | s           | NO
  rw_view3   | c           | NO
  rw_view3   | t           | NO
- rw_view3   | ctid        | NO
+ rw_view3   | source_oid  | NO
 (13 rows)
 
 SELECT events & 4 != 0 AS upd,
@@ -2307,9 +2310,9 @@ SELECT * FROM base_tbl;
   id  | idplus1 
 ------+---------
     1 |       2
-    4 |       5
  2000 |    2001
  3000 |    3001
+    4 |       5
 (4 rows)
 
 DROP TABLE base_tbl CASCADE;
@@ -2448,24 +2451,23 @@ INSERT INTO other_tbl_parent VALUES (7),(200);
 INSERT INTO other_tbl_child VALUES (8),(100);
 EXPLAIN (costs off)
 UPDATE rw_view1 SET a = a + 1000 FROM other_tbl_parent WHERE a = id;
-                               QUERY PLAN                                
--------------------------------------------------------------------------
+                                  QUERY PLAN                                   
+-------------------------------------------------------------------------------
  Update on base_tbl_parent
    Update on base_tbl_parent base_tbl_parent_1
    Update on base_tbl_child base_tbl_parent_2
-   ->  Merge Join
-         Merge Cond: (base_tbl_parent.a = other_tbl_parent.id)
-         ->  Sort
-               Sort Key: base_tbl_parent.a
+   ->  Result
+         ->  Hash Join
+               Hash Cond: (base_tbl_parent.a = other_tbl_parent.id)
+               Filter: (base_tbl_parent.a = other_tbl_parent.id)
                ->  Append
                      ->  Seq Scan on base_tbl_parent base_tbl_parent_1
                      ->  Seq Scan on base_tbl_child base_tbl_parent_2
-         ->  Sort
-               Sort Key: other_tbl_parent.id
-               ->  Append
-                     ->  Seq Scan on other_tbl_parent other_tbl_parent_1
-                     ->  Seq Scan on other_tbl_child other_tbl_parent_2
-(15 rows)
+               ->  Hash
+                     ->  Append
+                           ->  Seq Scan on other_tbl_parent other_tbl_parent_1
+                           ->  Seq Scan on other_tbl_child other_tbl_parent_2
+(14 rows)
 
 UPDATE rw_view1 SET a = a + 1000 FROM other_tbl_parent WHERE a = id;
 SELECT * FROM ONLY base_tbl_parent ORDER BY a;
@@ -2759,28 +2761,37 @@ UPDATE rw_view1 SET a = a + 5; -- should fail
 ERROR:  new row violates check option for view "rw_view1"
 DETAIL:  Failing row contains (15).
 EXPLAIN (costs off) INSERT INTO rw_view1 VALUES (5);
-                       QUERY PLAN                        
----------------------------------------------------------
- Insert on base_tbl b
+                 QUERY PLAN                  
+---------------------------------------------
+ Insert on base_tbl
    ->  Result
-   SubPlan exists_1
-     ->  Index Only Scan using ref_tbl_pkey on ref_tbl r
-           Index Cond: (a = b.a)
-(5 rows)
+   SubPlan check_1
+     ->  Result
+           Filter: EXISTS(InitPlan exists_1)
+           InitPlan exists_1
+             ->  Seq Scan on ref_tbl r
+                   Filter: (a = new.a)
+(8 rows)
 
 EXPLAIN (costs off) UPDATE rw_view1 SET a = a + 5;
-                        QUERY PLAN                         
------------------------------------------------------------
- Update on base_tbl b
-   ->  Hash Join
-         Hash Cond: (b.a = r.a)
-         ->  Seq Scan on base_tbl b
-         ->  Hash
-               ->  Seq Scan on ref_tbl r
-   SubPlan exists_1
-     ->  Index Only Scan using ref_tbl_pkey on ref_tbl r_1
-           Index Cond: (a = b.a)
-(9 rows)
+                 QUERY PLAN                  
+---------------------------------------------
+ Update on base_tbl
+   ->  Seq Scan on base_tbl
+         Filter: (SubPlan visible_1).col1
+   SubPlan visible_1
+     ->  Result
+           Filter: EXISTS(InitPlan exists_1)
+           InitPlan exists_1
+             ->  Seq Scan on ref_tbl r
+                   Filter: (a = old.a)
+   SubPlan check_1
+     ->  Result
+           Filter: EXISTS(InitPlan exists_1)
+           InitPlan exists_1
+             ->  Seq Scan on ref_tbl r
+                   Filter: (a = new.a)
+(15 rows)
 
 DROP TABLE base_tbl, ref_tbl CASCADE;
 NOTICE:  drop cascades to view rw_view1
@@ -2869,11 +2880,11 @@ UPDATE rw_view2 SET a = 200 WHERE a = 5; -- ok, but not in view (doesn't fail rw
 SELECT * FROM base_tbl;
   a  | b  
 -----+----
+ 200 | 10
    6 | 10
   50 | 10
   60 | 10
  100 | 10
- 200 | 10
 (5 rows)
 
 -- Neither local nor cascaded check options work with INSTEAD rules
@@ -2891,14 +2902,14 @@ UPDATE rw_view2 SET a = -5 WHERE a = 5; -- ok, but not in view (doesn't fail rw_
 SELECT * FROM base_tbl;
   a  | b  
 -----+----
+ 200 | 10
    6 | 10
   50 | 10
   60 | 10
  100 | 10
- 200 | 10
  -10 | 10
-  20 | 10
   30 | 10
+  20 | 10
   -5 | 10
 (9 rows)
 
@@ -2957,8 +2968,8 @@ NOTICE:  snooped value: Tom
 NOTICE:  snooped value: Dick
 NOTICE:  snooped value: Harry
 DELETE FROM rw_view1 WHERE NOT snoop(person);
-NOTICE:  snooped value: Dick
 NOTICE:  snooped value: Tom
+NOTICE:  snooped value: Dick
 NOTICE:  snooped value: Harry
 ALTER VIEW rw_view1 SET (security_barrier = true);
 SELECT table_name, is_insertable_into
@@ -3035,11 +3046,11 @@ EXPLAIN (costs off)
 MERGE INTO rw_view1 t
   USING (VALUES ('Tom'), ('Dick'), ('Harry')) AS v(person) ON t.person = v.person
   WHEN MATCHED AND snoop(t.person) THEN UPDATE SET person = v.person;
-                         QUERY PLAN                          
--------------------------------------------------------------
- Merge on base_tbl
+                                     QUERY PLAN                                      
+-------------------------------------------------------------------------------------
+ Merge on base_tbl t
    ->  Nested Loop
-         Join Filter: (base_tbl.person = "*VALUES*".column1)
+         Filter: ((base_tbl.person = "*VALUES*".column1) AND snoop(base_tbl.person))
          ->  Seq Scan on base_tbl
                Filter: (visibility = 'public'::text)
          ->  Materialize
@@ -3133,15 +3144,18 @@ EXPLAIN (costs off)
 MERGE INTO rw_view2 t
   USING (VALUES ('Tom'), ('Dick'), ('Harry')) AS v(person) ON t.person = v.person
   WHEN MATCHED AND snoop(t.person) THEN UPDATE SET person = v.person;
-                               QUERY PLAN                                
--------------------------------------------------------------------------
- Merge on base_tbl
+                                     QUERY PLAN                                      
+-------------------------------------------------------------------------------------
+ Merge on base_tbl t
    ->  Nested Loop
-         Join Filter: (base_tbl.person = "*VALUES*".column1)
-         ->  Seq Scan on base_tbl
-               Filter: ((visibility = 'public'::text) AND snoop(person))
-         ->  Values Scan on "*VALUES*"
-(6 rows)
+         Filter: ((base_tbl.person = "*VALUES*".column1) AND snoop(base_tbl.person))
+         ->  Result
+               Filter: snoop(base_tbl.person)
+               ->  Seq Scan on base_tbl
+                     Filter: (visibility = 'public'::text)
+         ->  Materialize
+               ->  Values Scan on "*VALUES*"
+(9 rows)
 
 DROP TABLE base_tbl CASCADE;
 NOTICE:  drop cascades to 2 other objects
@@ -3212,24 +3226,15 @@ EXPLAIN (costs off) DELETE FROM rw_view1 WHERE id = 1 AND snoop(data);
 DELETE FROM rw_view1 WHERE id = 1 AND snoop(data);
 NOTICE:  snooped value: Row 1
 EXPLAIN (costs off) INSERT INTO rw_view1 VALUES (2, 'New row 2');
-                           QUERY PLAN                            
------------------------------------------------------------------
+                        QUERY PLAN                        
+----------------------------------------------------------
  Insert on base_tbl
-   InitPlan exists_1
-     ->  Index Only Scan using base_tbl_pkey on base_tbl t
-           Index Cond: (id = 2)
    ->  Result
-         One-Time Filter: ((InitPlan exists_1).col1 IS NOT TRUE)
- 
- Update on base_tbl
-   InitPlan exists_1
-     ->  Index Only Scan using base_tbl_pkey on base_tbl t
-           Index Cond: (id = 2)
-   ->  Result
-         One-Time Filter: (InitPlan exists_1).col1
-         ->  Index Scan using base_tbl_pkey on base_tbl
-               Index Cond: (id = 2)
-(15 rows)
+   SubPlan update_1
+     ->  Update on base_tbl
+           ->  Index Scan using base_tbl_pkey on base_tbl
+                 Index Cond: (id = new.id)
+(6 rows)
 
 INSERT INTO rw_view1 VALUES (2, 'New row 2');
 SELECT * FROM base_tbl;
@@ -3285,39 +3290,41 @@ SELECT * FROM v1 WHERE a=8;
 
 EXPLAIN (VERBOSE, COSTS OFF)
 UPDATE v1 SET a=100 WHERE snoop(a) AND leakproof(a) AND a < 7 AND a != 6;
-                                                    QUERY PLAN                                                    
-------------------------------------------------------------------------------------------------------------------
+                                                         QUERY PLAN                                                          
+-----------------------------------------------------------------------------------------------------------------------------
  Update on public.t1
    Update on public.t1 t1_1
    Update on public.t11 t1_2
    Update on public.t12 t1_3
    Update on public.t111 t1_4
-   ->  Result
-         Output: 100, t1.tableoid, t1.ctid
-         ->  Append
-               ->  Index Scan using t1_a_idx on public.t1 t1_1
-                     Output: t1_1.tableoid, t1_1.ctid
-                     Index Cond: ((t1_1.a > 5) AND (t1_1.a < 7))
-                     Filter: ((t1_1.a <> 6) AND EXISTS(SubPlan exists_1) AND snoop(t1_1.a) AND leakproof(t1_1.a))
-                     SubPlan exists_1
-                       ->  Append
-                             ->  Seq Scan on public.t12 t12_1
-                                   Filter: (t12_1.a = t1_1.a)
-                             ->  Seq Scan on public.t111 t12_2
-                                   Filter: (t12_2.a = t1_1.a)
-               ->  Index Scan using t11_a_idx on public.t11 t1_2
-                     Output: t1_2.tableoid, t1_2.ctid
-                     Index Cond: ((t1_2.a > 5) AND (t1_2.a < 7))
-                     Filter: ((t1_2.a <> 6) AND EXISTS(SubPlan exists_1) AND snoop(t1_2.a) AND leakproof(t1_2.a))
-               ->  Index Scan using t12_a_idx on public.t12 t1_3
-                     Output: t1_3.tableoid, t1_3.ctid
-                     Index Cond: ((t1_3.a > 5) AND (t1_3.a < 7))
-                     Filter: ((t1_3.a <> 6) AND EXISTS(SubPlan exists_1) AND snoop(t1_3.a) AND leakproof(t1_3.a))
-               ->  Index Scan using t111_a_idx on public.t111 t1_4
-                     Output: t1_4.tableoid, t1_4.ctid
-                     Index Cond: ((t1_4.a > 5) AND (t1_4.a < 7))
-                     Filter: ((t1_4.a <> 6) AND EXISTS(SubPlan exists_1) AND snoop(t1_4.a) AND leakproof(t1_4.a))
-(30 rows)
+   ->  Append
+         ->  Seq Scan on public.t1 t1_1
+               Output: 100, t1_1.tableoid, t1_1._rowid
+               Filter: ((t1_1.a < 7) AND (t1_1.a <> 6) AND (SubPlan visible_1).col1 AND snoop(t1_1.a) AND leakproof(t1_1.a))
+         ->  Seq Scan on public.t11 t1_2
+               Output: 100, t1_2.tableoid, t1_2._rowid
+               Filter: ((t1_2.a < 7) AND (t1_2.a <> 6) AND (SubPlan visible_1).col1 AND snoop(t1_2.a) AND leakproof(t1_2.a))
+         ->  Seq Scan on public.t12 t1_3
+               Output: 100, t1_3.tableoid, t1_3._rowid
+               Filter: ((t1_3.a < 7) AND (t1_3.a <> 6) AND (SubPlan visible_1).col1 AND snoop(t1_3.a) AND leakproof(t1_3.a))
+         ->  Seq Scan on public.t111 t1_4
+               Output: 100, t1_4.tableoid, t1_4._rowid
+               Filter: ((t1_4.a < 7) AND (t1_4.a <> 6) AND (SubPlan visible_1).col1 AND snoop(t1_4.a) AND leakproof(t1_4.a))
+   SubPlan visible_1
+     ->  Result
+           Output: true
+           Filter: ((old.a > 5) AND EXISTS(InitPlan exists_1))
+           InitPlan exists_1
+             ->  Result
+                   Output: true
+                   Filter: (t12.a = old.a)
+                   ->  Append
+                         Output: t12.a, t12.b, t12.c, t12.e
+                         ->  Seq Scan on public.t12 t12_1
+                               Output: a, b, c, e
+                         ->  Seq Scan on public.t111 t12_2
+                               Output: a, b, c, e
+(32 rows)
 
 UPDATE v1 SET a=100 WHERE snoop(a) AND leakproof(a) AND a < 7 AND a != 6;
 SELECT * FROM v1 WHERE a=100; -- Nothing should have been changed to 100
@@ -3332,39 +3339,41 @@ SELECT * FROM t1 WHERE a=100; -- Nothing should have been changed to 100
 
 EXPLAIN (VERBOSE, COSTS OFF)
 UPDATE v1 SET a=a+1 WHERE snoop(a) AND leakproof(a) AND a = 8;
-                                           QUERY PLAN                                           
-------------------------------------------------------------------------------------------------
+                                                QUERY PLAN                                                 
+-----------------------------------------------------------------------------------------------------------
  Update on public.t1
    Update on public.t1 t1_1
    Update on public.t11 t1_2
    Update on public.t12 t1_3
    Update on public.t111 t1_4
-   ->  Result
-         Output: (t1.a + 1), t1.tableoid, t1.ctid
-         ->  Append
-               ->  Index Scan using t1_a_idx on public.t1 t1_1
-                     Output: t1_1.a, t1_1.tableoid, t1_1.ctid
-                     Index Cond: ((t1_1.a > 5) AND (t1_1.a = 8))
-                     Filter: (EXISTS(SubPlan exists_1) AND snoop(t1_1.a) AND leakproof(t1_1.a))
-                     SubPlan exists_1
-                       ->  Append
-                             ->  Seq Scan on public.t12 t12_1
-                                   Filter: (t12_1.a = t1_1.a)
-                             ->  Seq Scan on public.t111 t12_2
-                                   Filter: (t12_2.a = t1_1.a)
-               ->  Index Scan using t11_a_idx on public.t11 t1_2
-                     Output: t1_2.a, t1_2.tableoid, t1_2.ctid
-                     Index Cond: ((t1_2.a > 5) AND (t1_2.a = 8))
-                     Filter: (EXISTS(SubPlan exists_1) AND snoop(t1_2.a) AND leakproof(t1_2.a))
-               ->  Index Scan using t12_a_idx on public.t12 t1_3
-                     Output: t1_3.a, t1_3.tableoid, t1_3.ctid
-                     Index Cond: ((t1_3.a > 5) AND (t1_3.a = 8))
-                     Filter: (EXISTS(SubPlan exists_1) AND snoop(t1_3.a) AND leakproof(t1_3.a))
-               ->  Index Scan using t111_a_idx on public.t111 t1_4
-                     Output: t1_4.a, t1_4.tableoid, t1_4.ctid
-                     Index Cond: ((t1_4.a > 5) AND (t1_4.a = 8))
-                     Filter: (EXISTS(SubPlan exists_1) AND snoop(t1_4.a) AND leakproof(t1_4.a))
-(30 rows)
+   ->  Append
+         ->  Seq Scan on public.t1 t1_1
+               Output: (t1_1.a + 1), t1_1.tableoid, t1_1._rowid
+               Filter: ((t1_1.a = 8) AND (SubPlan visible_1).col1 AND snoop(t1_1.a) AND leakproof(t1_1.a))
+         ->  Seq Scan on public.t11 t1_2
+               Output: (t1_2.a + 1), t1_2.tableoid, t1_2._rowid
+               Filter: ((t1_2.a = 8) AND (SubPlan visible_1).col1 AND snoop(t1_2.a) AND leakproof(t1_2.a))
+         ->  Seq Scan on public.t12 t1_3
+               Output: (t1_3.a + 1), t1_3.tableoid, t1_3._rowid
+               Filter: ((t1_3.a = 8) AND (SubPlan visible_1).col1 AND snoop(t1_3.a) AND leakproof(t1_3.a))
+         ->  Seq Scan on public.t111 t1_4
+               Output: (t1_4.a + 1), t1_4.tableoid, t1_4._rowid
+               Filter: ((t1_4.a = 8) AND (SubPlan visible_1).col1 AND snoop(t1_4.a) AND leakproof(t1_4.a))
+   SubPlan visible_1
+     ->  Result
+           Output: true
+           Filter: ((old.a > 5) AND EXISTS(InitPlan exists_1))
+           InitPlan exists_1
+             ->  Result
+                   Output: true
+                   Filter: (t12.a = old.a)
+                   ->  Append
+                         Output: t12.a, t12.b, t12.c, t12.e
+                         ->  Seq Scan on public.t12 t12_1
+                               Output: a, b, c, e
+                         ->  Seq Scan on public.t111 t12_2
+                               Output: a, b, c, e
+(32 rows)
 
 UPDATE v1 SET a=a+1 WHERE snoop(a) AND leakproof(a) AND a = 8;
 NOTICE:  snooped value: 8
@@ -3384,23 +3393,23 @@ DELETE FROM v1 WHERE snoop(a) AND leakproof(a); -- should not delete everything,
 NOTICE:  snooped value: 6
 NOTICE:  snooped value: 7
 NOTICE:  snooped value: 9
-NOTICE:  snooped value: 10
 NOTICE:  snooped value: 9
+NOTICE:  snooped value: 10
 NOTICE:  snooped value: 6
 NOTICE:  snooped value: 7
 NOTICE:  snooped value: 9
-NOTICE:  snooped value: 10
 NOTICE:  snooped value: 9
+NOTICE:  snooped value: 10
 NOTICE:  snooped value: 6
 NOTICE:  snooped value: 7
 NOTICE:  snooped value: 9
-NOTICE:  snooped value: 10
 NOTICE:  snooped value: 9
+NOTICE:  snooped value: 10
 NOTICE:  snooped value: 6
 NOTICE:  snooped value: 7
 NOTICE:  snooped value: 9
-NOTICE:  snooped value: 10
 NOTICE:  snooped value: 9
+NOTICE:  snooped value: 10
 TABLE t1; -- verify all a<=5 are intact
  a | b |  c   
 ---+---+------
@@ -3547,23 +3556,17 @@ CREATE RULE v1_upd_rule AS ON UPDATE TO v1 DO INSTEAD
 CREATE VIEW v2 WITH (security_barrier = true) AS
   SELECT * FROM v1 WHERE EXISTS (SELECT 1);
 EXPLAIN (COSTS OFF) UPDATE v2 SET a = 1;
-                             QUERY PLAN                              
----------------------------------------------------------------------
+                           QUERY PLAN                           
+----------------------------------------------------------------
  Update on t1
-   InitPlan exists_1
+   ->  Seq Scan on t1
+         Filter: ((SubPlan visible_1).col1 AND (a IS NOT NULL))
+   SubPlan visible_1
      ->  Result
-   ->  Merge Join
-         Merge Cond: (t1.a = v1.a)
-         ->  Sort
-               Sort Key: t1.a
-               ->  Seq Scan on t1
-         ->  Sort
-               Sort Key: v1.a
-               ->  Subquery Scan on v1
-                     ->  Result
-                           One-Time Filter: (InitPlan exists_1).col1
-                           ->  Seq Scan on t1 t1_1
-(14 rows)
+           Filter: EXISTS(InitPlan exists_1)
+           InitPlan exists_1
+             ->  Result
+(8 rows)
 
 DROP VIEW v2;
 DROP VIEW v1;
@@ -4017,12 +4020,12 @@ select * from uv_iocu_view;
 explain (costs off)
 insert into uv_iocu_view (aa,bb) values (1,'Rejected: (y,1,"(1,y)")')
    on conflict (aa) do select where uv_iocu_view.* = excluded.* returning *;
-                                                           QUERY PLAN                                                            
----------------------------------------------------------------------------------------------------------------------------------
+                                                                              QUERY PLAN                                                                              
+----------------------------------------------------------------------------------------------------------------------------------------------------------------------
  Insert on uv_iocu_tab
    Conflict Resolution: SELECT
    Conflict Arbiter Indexes: uv_iocu_tab_a_key
-   Conflict Filter: (ROW(uv_iocu_tab.b, uv_iocu_tab.a, (uv_iocu_tab.*)::text) = ROW(excluded.b, excluded.a, (excluded.*)::text))
+   Conflict Filter: ((uv_iocu_tab.b = excluded.b) AND (uv_iocu_tab.a = excluded.a) AND ((ROW(uv_iocu_tab.a, uv_iocu_tab.b)::uv_iocu_tab)::text = (excluded.*)::text))
    ->  Result
 (5 rows)
 

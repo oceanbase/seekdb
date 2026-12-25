@@ -13,16 +13,16 @@
 // limitations under the License.
 
 use super::{full, prune};
-use crate::physical_planner::LoweringError;
+use crate::physical_planner::PlanBuildError;
 use query::{ColumnRef, Expr};
 use values::ScalarValue;
 
 /// Simplify execution-time limits and validate reachable constant expressions.
 pub fn plan_conditionals(
     bound: &mut query::Query<'_>,
-    eval: scalar::EvalContext<'_>,
+    eval: physical_expr::EvalContext<'_>,
     params: &[ScalarValue],
-) -> Result<(), LoweringError> {
+) -> Result<(), PlanBuildError> {
     ConditionalPlanner::fold_limits(bound, eval, params);
     let planner = ConditionalPlanner {
         params,
@@ -91,7 +91,7 @@ impl Folded {
 // Planning may evaluate immutable expressions even for an empty scan. Walk
 // conditional branches in SQL order before applying any filter pruning.
 struct ConditionalPlanner<'a> {
-    eval: scalar::EvalContext<'a>,
+    eval: physical_expr::EvalContext<'a>,
     params: &'a [ScalarValue],
     scope: &'a query::Query<'a>,
 }
@@ -99,10 +99,10 @@ struct ConditionalPlanner<'a> {
 impl ConditionalPlanner<'_> {
     // Fold with one statement context, never with the defaults of a
     // standalone executor. Missing session inputs remain runtime values.
-    fn fold(&self, program: &scalar::PhysicalExpr) -> Result<Option<ScalarValue>, LoweringError> {
+    fn fold(&self, program: &physical_expr::PhysicalExpr) -> Result<Option<ScalarValue>, PlanBuildError> {
         match program.evaluate_without_row(self.params, self.eval) {
             Ok(value) => Ok(Some(value)),
-            Err(scalar::Error::MissingInput) => Ok(None),
+            Err(physical_expr::Error::MissingInput) => Ok(None),
             Err(error) => Err(error.into()),
         }
     }
@@ -112,7 +112,7 @@ impl ConditionalPlanner<'_> {
     // Keep errors in place: the subplan may belong to a discarded CASE arm.
     fn fold_limits(
         query: &mut query::Query<'_>,
-        eval: scalar::EvalContext<'_>,
+        eval: physical_expr::EvalContext<'_>,
         params: &[ScalarValue],
     ) {
         for child in &mut query.subqueries {
@@ -130,7 +130,7 @@ impl ConditionalPlanner<'_> {
             {
                 continue;
             }
-            let Ok(program) = crate::physical_planner::row_expression(expr, &[]) else {
+            let Ok(program) = crate::physical_planner::build_row_expression(expr, &[]) else {
                 continue;
             };
             let Ok(value) = program.evaluate_without_row(params, eval) else {
@@ -162,8 +162,29 @@ impl ConditionalPlanner<'_> {
         }
     }
 
-    fn query(&self) -> Result<(), LoweringError> {
+    fn query(&self) -> Result<(), PlanBuildError> {
         let query = self.scope;
+        // Set operands are separate query blocks, not children of a target
+        // expression. Only visit them once this subplan is reachable.
+        if let Some(set) = &query.set {
+            match &set.input {
+                query::SetInput::Compound(branches) => {
+                    for branch in branches {
+                        Self { scope: &branch.query, ..*self }.query()?;
+                    }
+                }
+                query::SetInput::Recursive(branches, _) => {
+                    for branch in branches.iter() {
+                        Self { scope: branch, ..*self }.query()?;
+                    }
+                }
+                query::SetInput::Values { rows, .. } => {
+                    for row in rows {
+                        self.child(row)?;
+                    }
+                }
+            }
+        }
         let input = Self::singleton(query);
         // Sort and group expressions are hidden targets in PostgreSQL.
         let targets = query.projection.iter().map(|item| &item.expression);
@@ -194,7 +215,7 @@ impl ConditionalPlanner<'_> {
     // A bare projection runs once unconditionally. Leave its ordinary
     // calculations to the executor (including its error context); only
     // conditional expressions and subplans introduce further gates.
-    fn unconditional(&self, expr: &Expr) -> Result<(), LoweringError> {
+    fn unconditional(&self, expr: &Expr) -> Result<(), PlanBuildError> {
         match expr {
             Expr::Case(_) | Expr::Coalesce { .. } | Expr::Predicate(_) | Expr::Subquery { .. } => {
                 self.check(expr).map(|_| ())
@@ -207,7 +228,7 @@ impl ConditionalPlanner<'_> {
         &self,
         query: &query::Query<'_>,
         input: Option<&query::Query<'_>>,
-    ) -> Result<(), LoweringError> {
+    ) -> Result<(), PlanBuildError> {
         self.clauses(&query.filter, input)?;
         self.clauses(&query.having, input)?;
         for (_, source) in &query.sources.nodes {
@@ -223,7 +244,7 @@ impl ConditionalPlanner<'_> {
         &self,
         clauses: &[query::Predicate],
         input: Option<&query::Query<'_>>,
-    ) -> Result<(), LoweringError> {
+    ) -> Result<(), PlanBuildError> {
         for predicate in clauses {
             let expanded = input.and_then(|source| prune::expand_filter(predicate, source, 0));
             if self
@@ -237,7 +258,7 @@ impl ConditionalPlanner<'_> {
         Ok(())
     }
 
-    fn column(&self, var: &query::Var) -> Result<Folded, LoweringError> {
+    fn column(&self, var: &query::Var) -> Result<Folded, PlanBuildError> {
         let query::ColumnIdentity::Output(slot) = var.identity else {
             return Ok(Folded::runtime(
                 var.catalog_id().is_some() && !var.column_type.nullable,
@@ -281,7 +302,7 @@ impl ConditionalPlanner<'_> {
         .check(&item.expression)
     }
 
-    fn check(&self, expr: &Expr) -> Result<Folded, LoweringError> {
+    fn check(&self, expr: &Expr) -> Result<Folded, PlanBuildError> {
         if matches!(
             expr,
             Expr::Case(_) | Expr::Coalesce { .. } | Expr::Predicate(_)
@@ -292,7 +313,7 @@ impl ConditionalPlanner<'_> {
             return self.column(var);
         }
         if !expr.depends_on_row() && expr.is_immutable() {
-            if let Ok(program) = crate::physical_planner::row_expression(expr, &[]) {
+            if let Ok(program) = crate::physical_planner::build_row_expression(expr, &[]) {
                 if let Some(value) = self.fold(&program)? {
                     return Ok(Folded::Constant(value));
                 }
@@ -307,7 +328,7 @@ impl ConditionalPlanner<'_> {
         comparison: query::ComparisonType,
         left: (&Expr, Option<&ScalarValue>),
         right: (&Expr, Option<ScalarValue>),
-    ) -> Result<Option<values::Truth>, LoweringError> {
+    ) -> Result<Option<values::Truth>, PlanBuildError> {
         let (Some(subject), Some(value), Some(lhs), Some(rhs)) = (
             left.1,
             right.1,
@@ -322,12 +343,12 @@ impl ConditionalPlanner<'_> {
         let cmp = crate::physical_planner::prepare_subject_comparison(op, comparison, lhs, rhs)?;
         match cmp.test(subject, || Ok(value), lhs, rhs, self.eval) {
             Ok(truth) => Ok(Some(truth)),
-            Err(scalar::Error::MissingInput) => Ok(None),
+            Err(physical_expr::Error::MissingInput) => Ok(None),
             Err(e) => Err(e.into()),
         }
     }
 
-    fn predicate(&self, p: &query::Predicate) -> Result<Folded, LoweringError> {
+    fn predicate(&self, p: &query::Predicate) -> Result<Folded, PlanBuildError> {
         use query::{LogicalOperator, Predicate};
         use values::Truth;
         match p {
@@ -385,7 +406,7 @@ impl ConditionalPlanner<'_> {
                     .scope
                     .subqueries
                     .get(*index)
-                    .ok_or(LoweringError::Unsupported)?;
+                    .ok_or(PlanBuildError::Unsupported)?;
                 if query.can_simplify_exists() {
                     Self {
                         scope: query,
@@ -430,7 +451,7 @@ impl ConditionalPlanner<'_> {
             _ => (),
         }
         if !p.any_child(Expr::depends_on_row) && p.is_immutable() {
-            if let Ok(program) = crate::physical_planner::Lowering::standalone(&[]).predicate(p) {
+            if let Ok(program) = crate::physical_planner::PhysicalExprBuilder::standalone(&[]).predicate(p) {
                 if let Some(value) = self.fold(&program)? {
                     return Ok(Folded::Constant(value));
                 }
@@ -447,7 +468,7 @@ impl ConditionalPlanner<'_> {
         )))
     }
 
-    fn child(&self, expr: &Expr) -> Result<(), LoweringError> {
+    fn child(&self, expr: &Expr) -> Result<(), PlanBuildError> {
         match expr {
             Expr::Column(_)
             | Expr::Literal(_)
@@ -462,7 +483,7 @@ impl ConditionalPlanner<'_> {
 
     // A selected constant can simplify its parent as well. Once any
     // earlier arm may win, the value is no longer known at plan time.
-    fn simplify(&self, expr: &Expr) -> Result<Folded, LoweringError> {
+    fn simplify(&self, expr: &Expr) -> Result<Folded, PlanBuildError> {
         match expr {
             // Only plan subqueries reached by this expression. A discarded
             // CASE arm or COALESCE tail must not start another planning pass.
@@ -471,7 +492,7 @@ impl ConditionalPlanner<'_> {
                     .scope
                     .subqueries
                     .get(*index)
-                    .ok_or(LoweringError::Unsupported)?;
+                    .ok_or(PlanBuildError::Unsupported)?;
                 Self {
                     scope: query,
                     ..*self
@@ -493,7 +514,7 @@ impl ConditionalPlanner<'_> {
                         let op = *case
                             .comparisons
                             .get(index)
-                            .ok_or(LoweringError::Unsupported)?;
+                            .ok_or(PlanBuildError::Unsupported)?;
                         self.compare(
                             op,
                             query::ComparisonType::Value,
@@ -549,7 +570,7 @@ impl ConditionalPlanner<'_> {
                 ..
             } => {
                 let [lhs, rhs] = operands.as_ref() else {
-                    return Err(LoweringError::Unsupported);
+                    return Err(PlanBuildError::Unsupported);
                 };
                 let left = self.check(lhs)?;
                 let right = self.check(rhs)?;

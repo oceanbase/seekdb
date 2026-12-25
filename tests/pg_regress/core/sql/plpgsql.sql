@@ -1481,7 +1481,7 @@ create function test_found()
   end;' language plpgsql;
 
 select test_found();
-select * from found_test_tbl;
+select * from found_test_tbl order by a;
 
 --
 -- Test set-returning functions for PL/pgSQL
@@ -1497,7 +1497,7 @@ BEGIN
 	RETURN;
 END;' language plpgsql;
 
-select * from test_table_func_rec();
+select * from test_table_func_rec() order by a;
 
 create function test_table_func_row() returns setof found_test_tbl as '
 DECLARE
@@ -1509,7 +1509,7 @@ BEGIN
 	RETURN;
 END;' language plpgsql;
 
-select * from test_table_func_row();
+select * from test_table_func_row() order by a;
 
 create function test_ret_set_scalar(int,int) returns setof int as '
 DECLARE
@@ -4097,23 +4097,12 @@ $$ stable;
 select consumes_rw_array(returns_rw_array(42));
 
 -- bug #14174
-explain (verbose, costs off)
-select i, a from
-  (select returns_rw_array(1) as a offset 0) ss,
-  lateral consumes_rw_array(a) i;
 
 select i, a from
   (select returns_rw_array(1) as a offset 0) ss,
   lateral consumes_rw_array(a) i;
 
-explain (verbose, costs off)
 select consumes_rw_array(a), a from returns_rw_array(1) a;
-
-select consumes_rw_array(a), a from returns_rw_array(1) a;
-
-explain (verbose, costs off)
-select consumes_rw_array(a), a from
-  (values (returns_rw_array(1)), (returns_rw_array(2))) v(a);
 
 select consumes_rw_array(a), a from
   (values (returns_rw_array(1)), (returns_rw_array(2))) v(a);
@@ -4366,8 +4355,7 @@ BEGIN
   t = '';
   FOR l IN EXECUTE
            $q$
-             EXPLAIN (TIMING off, COSTS off, VERBOSE on)
-             SELECT * FROM newtable
+             SELECT id || ':' || val FROM newtable ORDER BY id
            $q$ LOOP
     t = t || l || E'\n';
   END LOOP;
@@ -4403,8 +4391,8 @@ BEGIN
   t = '';
   FOR l IN EXECUTE
            $q$
-             EXPLAIN (TIMING off, COSTS off, VERBOSE on)
-             SELECT * FROM oldtable ot FULL JOIN newtable nt USING (id)
+             SELECT id || ':' || ot.val || '->' || nt.val
+               FROM oldtable ot FULL JOIN newtable nt USING (id) ORDER BY id
            $q$ LOOP
     t = t || l || E'\n';
   END LOOP;

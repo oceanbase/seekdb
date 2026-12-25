@@ -278,6 +278,10 @@ pub(crate) enum BlockForSource {
 }
 
 pub(crate) enum BlockAction {
+    Transaction {
+        commit: bool,
+        chain: bool,
+    },
     Cursor(Box<CursorAction>),
     Block(Block),
     If {

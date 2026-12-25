@@ -16,13 +16,13 @@
 //! nullable lookup can move after that input if the new key depends only on
 //! preserved rows. A RIGHT JOIN can supply an additional leading parameter
 //! while retaining its own unmatched rows outside the reordered subtree.
-use super::{access, LogicalPlan, Lowering, PlanCatalog, ProjectionSpec, Unsupported};
+use super::{access, LogicalPlan, PhysicalExprBuilder, PlanCatalog, ProjectionSpec, Unsupported};
 use physical_plan::{
-    IndexSearch, Inner, InnerReuse, JoinCondition, JoinMethod, JoinOutput, PhysicalNode as Node,
+    IndexSearch, Inner, InnerReuse, JoinCondition, JoinMethod, JoinOutput, Operator as Node,
     PhysicalPlan, Projection, ProjectionItem, ScanAccess,
 };
 use query::{ColumnRef, Expr, JoinKind, Predicate, RelationIndex};
-use scalar::InputSlot;
+use physical_expr::InputSlot;
 use sql_types::{ColumnDesc, RowLayout};
 
 pub(super) struct Request {
@@ -178,7 +178,7 @@ fn condition<T, I>(width: Option<usize>, parent_width: usize) -> JoinCondition<T
         on_probes: vec![],
         lateral: true,
         parent_width,
-        predicates: vec![],
+        predicates: Default::default(),
         output: width.map_or(JoinOutput::Matches, |null_width| JoinOutput::PreserveLeft {
             null_width,
         }),
@@ -287,8 +287,8 @@ impl Request {
             Some(Expr::Column(ColumnRef::Column(v)))
         });
         let mut guard = condition(Some(slots[2].len()), 0);
-        guard.predicates.push(
-            Lowering::join(order.iter().map(|&i| slots[i].as_slice()).collect())
+        guard.predicates.push_predicate(
+            PhysicalExprBuilder::join(order.iter().map(|&i| slots[i].as_slice()).collect())
                 .predicate(&residual)?,
         );
         let mut layouts = Vec::new();
@@ -393,10 +393,7 @@ impl Request {
             .collect();
         *root = Node::Projection {
             input: Box::new(tree),
-            expressions: Projection::Expressions {
-                items,
-                memo_slots: 0,
-            },
+            expressions: Projection::from_items(items, 0),
         };
         Ok(())
     }

@@ -58,6 +58,8 @@ enum Repr {
 #[derive(Clone, Debug, PartialEq)]
 enum ValueLayout {
     Record(SqlType),
+    NamedRecord(crate::record::Descriptor),
+    PriorLayout(crate::record::LayoutChange),
     Array(Oid),
     EmptyVector,
     RecordArray(Vec<SqlType>),
@@ -245,6 +247,39 @@ impl ScalarValue {
             return Ok(self);
         }
         Ok(Self(Repr::TypedBytes(Arc::new((ValueLayout::Record(ty.clone()), self.into_bytes()?)))))
+    }
+
+    pub fn with_prior_layout(self, change: crate::record::LayoutChange) -> Result<Self, Error> {
+        Ok(Self(Repr::TypedBytes(Arc::new((ValueLayout::PriorLayout(change), self.into_bytes()?)))))
+    }
+
+    pub fn prior_layout(&self) -> Option<crate::record::LayoutChange> {
+        let Repr::TypedBytes(data) = &self.0 else { return None };
+        match data.0 {
+            ValueLayout::PriorLayout(change) => Some(change),
+            _ => None,
+        }
+    }
+
+    pub fn with_named_record(self, layout: crate::record::Descriptor) -> Result<Self, Error> {
+        if self.is_null() {
+            return Ok(self);
+        }
+        let bytes = self.into_bytes()?;
+        Ok(Self(Repr::TypedBytes(Arc::new((
+            ValueLayout::NamedRecord(layout),
+            bytes,
+        )))))
+    }
+
+    pub fn named_record(&self) -> Option<&crate::record::Descriptor> {
+        let Repr::TypedBytes(data) = &self.0 else {
+            return None;
+        };
+        match &data.0 {
+            ValueLayout::NamedRecord(descriptor) => Some(descriptor),
+            _ => None,
+        }
     }
 
     pub fn record_type(&self) -> Option<&SqlType> {

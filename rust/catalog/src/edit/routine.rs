@@ -18,7 +18,10 @@ use catalog_storage::ObjectLockMode;
 use sql_types::{postgres::routines::Volatility, SqlType};
 
 pub enum FunctionChange<'a> {
+    RenameFunction(&'a str),
     RenameAggregate(&'a str),
+    Cost(f32),
+    Leakproof(bool),
     CommentFunction(Option<&'a str>),
     CommentAggregate(Option<&'a str>),
     Strict(bool),
@@ -43,6 +46,7 @@ pub struct FunctionDefinition {
     pub atomic: bool,
     pub args: Vec<SqlType>,
     pub names: Vec<String>,
+    pub outputs: Vec<(query::PlOutput, String, Oid)>,
     pub result: sql_types::SqlType,
     pub language: sql_types::postgres::routines::RoutineLanguage,
     pub internal: bool,
@@ -137,12 +141,13 @@ impl CatalogEdit<'_> {
         if (matches!(&def.body, query::FunctionBody::Block { .. } if
                 !def.language.is_procedural() || !def.body.valid_pl_outputs(&def.args, def.returns_set) || !def.notices.is_empty()))
             || matches!(&def.body, query::FunctionBody::SqlQuery { .. } if
-                def.language.is_procedural() || (!def.returns_set && def.result.is_composite()) || !def.notices.is_empty())
+                def.language.is_procedural() || !def.notices.is_empty())
             || def.args.len() != def.names.len()
             || !query::SqlFunction::valid_defaults(&def.args, &def.defaults)
             || (def.standard && def.language.is_procedural()) || (def.atomic && !def.standard)
             || if procedure {
-                def.result.oid() != Oid::VOID || def.returns_set
+                !matches!(def.result.oid(), Oid::VOID | Oid::RECORD)
+                    || def.returns_set
                     || !Proc::valid_procedure_body(language, &def.body)
             } else {
                 def.body.sql_type().is_none_or(|ty| ty.oid() != def.result.oid())
@@ -162,6 +167,28 @@ impl CatalogEdit<'_> {
             }
             _ => None,
         };
+        let mut names = def.names;
+        let mut modes = vec!["i"; def.args.len()];
+        let mut types = def.args.iter().map(SqlType::oid).collect::<Vec<_>>();
+        if def.variadic != Oid::INVALID {
+            *modes.last_mut().ok_or(Error::InvalidCatalog)? = "v";
+        }
+        let has_modes = def.variadic != Oid::INVALID || !def.outputs.is_empty();
+        for (slot, output, ty) in def.outputs {
+            let i = slot.position;
+            if slot.inout {
+                if types.get(i) != Some(&ty) {
+                    return Err(Error::InvalidCatalog);
+                }
+                modes[i] = "b";
+            } else if i <= types.len() {
+                modes.insert(i, "o");
+                names.insert(i, output);
+                types.insert(i, ty);
+            } else {
+                return Err(Error::InvalidCatalog);
+            }
+        }
         let (body, mut refs) = query::codec::encode_body(
             query::codec::RoutineBody { assertions: def.assertions, cost: Some(def.cost), result: def.body, notices: def.notices, atomic: def.atomic },
             &def.args, &w.read.resolver(),
@@ -175,6 +202,9 @@ impl CatalogEdit<'_> {
             let (encoded, dependencies) = query::codec::encode_argument_defaults(
                 def.defaults, &w.read.resolver(),
             ).map_err(|_| Error::UnsupportedConstraint)?;
+            if let Some(old) = &previous {
+                self.check_default_dependencies(old.oid, &dependencies)?;
+            }
             refs.merge(dependencies);
             Some(String::from_utf8(encoded).map_err(|_| Error::InvalidCatalog)?)
         };
@@ -202,15 +232,16 @@ impl CatalogEdit<'_> {
             pronargs: def.args.len().try_into()?,
             provariadic: def.variadic,
             proargtypes: signature,
-            proallargtypes: (def.variadic != Oid::INVALID).then(|| sql_types::postgres::encode_text_array(
-                def.args.iter().map(|t| t.oid().0.to_string()))),
-            proargmodes: (def.variadic != Oid::INVALID).then(|| sql_types::postgres::encode_text_array(
-                (1..=def.args.len()).map(|i| if i == def.args.len() { "v".into() } else { "i".into() }))),
-            proargnames: def
-                .names
+            proallargtypes: has_modes.then(|| {
+                sql_types::postgres::encode_text_array(types.iter().map(|ty| ty.0.to_string()))
+            }),
+            proargmodes: has_modes.then(|| {
+                sql_types::postgres::encode_text_array(modes.into_iter().map(String::from))
+            }),
+            proargnames: names
                 .iter()
                 .any(|s| !s.is_empty())
-                .then(|| sql_types::postgres::encode_text_array(def.names)),
+                .then(|| sql_types::postgres::encode_text_array(names)),
             proisstrict: def.strict.into(),
             proretset: def.returns_set.into(),
             provolatile: def.volatility,
@@ -222,7 +253,13 @@ impl CatalogEdit<'_> {
         let mut indexes = RecordIndexes::default();
         if let Some(old) = previous {
             if old.proargnames.is_some() && old.proargnames != row.proargnames {
-                return Err(Error::InvalidFunctionReplacement("name of input parameter"));
+                let names = row.argument_names()?;
+                for (index, name) in old.argument_names()?.into_iter().enumerate() {
+                    if !name.is_empty() && names.get(index) != Some(&name) {
+                        let signature = self.resolver().object_name(Oid::REGPROCEDURE, old.oid)?;
+                        return Err(Error::ChangedInputName(name, signature));
+                    }
+                }
             }
             // A stored expression must still be evaluable without a session
             // after replacing its function under the same OID.
@@ -279,6 +316,33 @@ impl CatalogEdit<'_> {
         Ok((oid, indexes))
     }
 
+    fn check_default_dependencies(
+        &self,
+        oid: Oid,
+        dependencies: &query::codec::References,
+    ) -> Result<(), Error> {
+        let mut pending = dependencies.procedures.iter().copied().collect::<Vec<_>>();
+        let mut visited = std::collections::BTreeSet::new();
+        let reader = self.writer().read;
+        while let Some(next) = pending.pop() {
+            if next == oid {
+                return Err(Error::InvalidFunctionReplacement(
+                    "recursive parameter default",
+                ));
+            }
+            if visited.insert(next) {
+                pending.extend(
+                    reader
+                        .outgoing(ObjectAddress::procedure(next))?
+                        .into_iter()
+                        .filter(|d| d.refclassid == Proc::DEF.oid)
+                        .map(|d| d.refobjid),
+                );
+            }
+        }
+        Ok(())
+    }
+
     pub(super) fn lock_procedure(&self, oid: Oid, mode: ObjectLockMode) -> Result<(), Error> {
         let row = self.writer().read.get::<Proc>(oid)?.ok_or_else(|| {
             Error::Transaction(error::transaction::Failure::StaleSchema)
@@ -287,6 +351,20 @@ impl CatalogEdit<'_> {
             return Err(Error::WrongObjectType);
         }
         self.lock_record(&row, catalog_storage::ObjectLockKind::Procedure, mode)
+    }
+
+    pub(super) fn check_function_destination(&self, old: &Proc, name: &str, ns: Oid) -> Result<(), Error> {
+        let read = self.writer().read;
+        let key = procedure_key(name, &old.proargtypes, ns);
+        if read.lookup::<Proc>(Oid(2691), &key)?.is_some() {
+            let schema = read.require::<Namespace>(ns)?.nspname;
+            let args = old.proargtypes.split_ascii_whitespace().map(|s| {
+                let oid = Oid(s.parse().map_err(|_| Error::InvalidCatalog)?);
+                read.resolver().format_type(oid, None)
+            }).collect::<Result<Vec<_>, Error>>()?;
+            return Err(Error::FunctionNameConflict(name.into(), args.join(", "), schema));
+        }
+        Ok(())
     }
 
     fn check_session_dependencies(&self, oid: Oid, language: Oid) -> Result<(), Error> {
@@ -326,6 +404,18 @@ impl CatalogEdit<'_> {
                 }
                 return w.set_comment(ObjectAddress::procedure(oid), text);
             }
+            FunctionChange::RenameFunction(name) => {
+                check_name(name)?;
+                if !self.superuser()? && !w.read.schema_access(
+                    self.actor, old.pronamespace, sql_types::postgres::acl::Privileges::CREATE,
+                )? {
+                    let ns = w.read.require::<Namespace>(old.pronamespace)?;
+                    return Err(Error::RelationPermission("schema", ns.nspname));
+                }
+                self.check_function_destination(&old, name, old.pronamespace)?;
+                next.proname = name.into();
+                w.change(Some(&old), Some(&next))?;
+            }
             FunctionChange::RenameAggregate(name) => {
                 if old.prokind != sql_types::postgres::routines::ProcedureKind::Aggregate || !old.user_defined() {
                     return Err(Error::WrongObjectType);
@@ -353,6 +443,35 @@ impl CatalogEdit<'_> {
                 next.proowner = owner;
                 w.transfer_acl(&old, &mut next)?;
                 w.change_owned(Some(&old), Some(&next))?;
+            }
+            FunctionChange::Cost(cost) => {
+                let resolver = self.resolver();
+                let declaration = resolver.load_function(old.clone())?;
+                let bytes = old
+                    .prosqlbody
+                    .as_deref()
+                    .map(str::as_bytes)
+                    .unwrap_or(&old._body);
+                let (mut program, _) =
+                    query::codec::decode_body(bytes, &declaration.args, &resolver)
+                        .map_err(|_| Error::InvalidCatalog)?;
+                program.cost = Some(cost);
+                let (body, _) = query::codec::encode_body(program, &declaration.args, &resolver)
+                    .map_err(|_| Error::InvalidCatalog)?;
+                if old.prosqlbody.is_some() {
+                    next.prosqlbody =
+                        Some(String::from_utf8(body).map_err(|_| Error::InvalidCatalog)?);
+                } else {
+                    next._body = body;
+                }
+                w.change(Some(&old), Some(&next))?;
+            }
+            FunctionChange::Leakproof(leakproof) => {
+                if leakproof && !self.superuser()? {
+                    return Err(Error::LeakproofRequiresSuperuser);
+                }
+                next.proleakproof = leakproof.into();
+                w.change(Some(&old), Some(&next))?;
             }
             FunctionChange::Volatility(volatility) => {
                 if old.provolatile == volatility { return Ok(()); }
@@ -389,7 +508,15 @@ impl CatalogEdit<'_> {
                 w.change(Some(&old), Some(&next))?;
             }
             FunctionChange::Security(definer) => {
-                if old.prorettype != Oid::TRIGGER { return Err(Error::WrongObjectType); }
+                if old.prolang == Proc::SQL && old.prosqlbody.is_some() {
+                    return Err(Error::UnsupportedRoutineSecurity);
+                }
+                if old.prorettype != Oid::TRIGGER
+                    && old.prolang != Proc::SQL
+                    && old.prolang != Proc::PLPGSQL
+                {
+                    return Err(Error::WrongObjectType);
+                }
                 if old.prosecdef == i64::from(definer) { return Ok(()); }
                 next.prosecdef = definer.into();
                 w.change(Some(&old), Some(&next))?;

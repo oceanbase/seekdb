@@ -50,7 +50,7 @@ pub(crate) fn resolve_column<'a>(
     context: binding::BindingContext<'_>,
     syntax: parser::ColumnDefinition<'_>,
     column: &mut ColumnDefinition,
-    addition: Option<scalar::EvalContext<'a>>,
+    addition: Option<physical_expr::EvalContext<'a>>,
 ) -> error::Result<Option<row_store::RowTransform<'a>>> {
     super::resolve_column_declaration(resolver, syntax.data_type, syntax.attributes, column)?;
     super::defaults::declaration(resolver, context, column, syntax.attributes, addition)

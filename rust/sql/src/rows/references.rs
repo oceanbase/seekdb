@@ -220,6 +220,85 @@ impl ActionPlan {
 }
 
 impl References {
+    pub(super) fn order_deletes(
+        &self,
+        table: &Relation,
+        rows: &mut [values::Row],
+    ) -> error::Result<()> {
+        if rows.len() < 2
+            || !table
+                .row_triggers(catalog::TriggerEvent::Delete)
+                .any(|trigger| trigger.timing() == catalog::TriggerTiming::Before)
+        {
+            return Ok(());
+        }
+        let Some(plans) = self.plans.get(&table.oid()) else {
+            return Ok(());
+        };
+        let mut keys = plans
+            .checks
+            .iter()
+            .filter(|check| check.key.child == check.key.parent)
+            .peekable();
+        if keys.peek().is_none() {
+            return Ok(());
+        }
+        let mut edges = vec![Vec::new(); rows.len()];
+        let mut incoming = vec![0usize; rows.len()];
+        for check in keys {
+            let Some(parent) = plans
+                .actions
+                .iter()
+                .find(|action| action.key.oid == check.key.oid)
+            else {
+                continue;
+            };
+            let mut by_key = BTreeMap::new();
+            for (i, row) in rows.iter().enumerate() {
+                let values = project(row.values(), &parent.slots);
+                if let Some(key) = table.codec().reference_key(&parent.slots, &values)? {
+                    by_key.insert(key, i);
+                }
+            }
+            for (i, row) in rows.iter().enumerate() {
+                let mut values = project(row.values(), &check.slots);
+                coerce_parent_key(table, &parent.slots, &mut values);
+                if let Some(key) = table.codec().reference_key(&parent.slots, &values)? {
+                    if let Some(&target) = by_key.get(&key) {
+                        edges[i].push(target);
+                        incoming[target] += 1;
+                    }
+                }
+            }
+        }
+        let mut ready = (0..rows.len())
+            .filter(|&i| incoming[i] == 0)
+            .collect::<std::collections::BTreeSet<_>>();
+        let mut order = Vec::with_capacity(rows.len());
+        while let Some(child) = ready.pop_first() {
+            order.push(child);
+            for &parent in &edges[child] {
+                incoming[parent] -= 1;
+                if incoming[parent] == 0 {
+                    ready.insert(parent);
+                }
+            }
+        }
+        if order.len() == rows.len() {
+            for i in 0..order.len() {
+                let mut next = i;
+                while order[next] != i {
+                    let target = order[next];
+                    rows.swap(next, target);
+                    order[next] = next;
+                    next = target;
+                }
+                order[next] = next;
+            }
+        }
+        Ok(())
+    }
+
     pub(crate) fn take_events(&mut self) -> impl Iterator<Item = RowEvent> + '_ {
         self.queued.drain(..)
     }
@@ -516,7 +595,7 @@ fn validate_keys(
             for &(slot, function) in &operators {
                 let v = compared[slot].clone();
                 let equal = writer.session.reference_function(writer.tx, function, &[v.clone(), v], pending)?;
-                if equal.as_i64().map_err(scalar::Error::from)? != Some(1) { continue 'candidate; }
+                if equal.as_i64().map_err(physical_expr::Error::from)? != Some(1) { continue 'candidate; }
             }
             if !operators.is_empty() {
                 // A volatile equality function may update the row.
@@ -637,12 +716,12 @@ impl Action {
                             match (value.as_decimal(), ty) {
                                 (_, Some(ty @ (sql_types::Oid::INT2 | sql_types::Oid::INT4 | sql_types::Oid::INT8)))
                                     if matches!(value.as_float(), Ok(Some(_))) => {
-                                        let n = value.as_float().map_err(scalar::Error::from)?.ok_or(catalog::Error::InvalidCatalog)?;
-                                        scalar::postgres_input(n.round_ties_even().to_string(), ty, -1)?
+                                        let n = value.as_float().map_err(physical_expr::Error::from)?.ok_or(catalog::Error::InvalidCatalog)?;
+                                        physical_expr::postgres_input(n.round_ties_even().to_string(), ty, -1)?
                                     }
                                 (Ok(Some(n)), Some(ty @ (sql_types::postgres::Oid::INT2 |
                                     sql_types::postgres::Oid::INT4 | sql_types::postgres::Oid::INT8))) =>
-                                    scalar::postgres_input(n.round_to_i128_saturating().to_string(), ty, -1)?,
+                                    physical_expr::postgres_input(n.round_to_i128_saturating().to_string(), ty, -1)?,
                                 _ => value.clone(),
                             }
                         }

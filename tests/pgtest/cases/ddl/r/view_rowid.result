@@ -3,5 +3,5 @@ t	-2	a
 t	1	b
 same_rowid	a	b
 t	1	new
-ctid	payload
+user_ctid	payload
 8	initial

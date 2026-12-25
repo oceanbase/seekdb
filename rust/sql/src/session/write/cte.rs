@@ -70,12 +70,13 @@ impl Session {
         &self, access: &Access<'_>, writer: &mut Writer<'_>, control: ExecContext<'_>,
         pending: &mut DeferredChecks, mut query: QuerySource<'_>,
         params: (Parameters<'_>, &[ScalarValue]), options: PgExplainOptions,
+        expected: &[catalog::RelationVersion],
     ) -> error::Result<QueryRows> {
         if query.node.requires_cte_materialization() && super::commands::has_commands(query) {
             query.settings.explain_write = Some(options);
             let mut after = AfterQueue::default();
             let (super::commands::Output::Read(_), Some(mut group)) = self.command_group(
-                access, writer, control, pending, &mut after, query, params, None,
+                access, writer, control, pending, &mut after, query, params, expected, None,
             )? else {
                 return Err(sql_error::invalid_row());
             };
@@ -83,6 +84,9 @@ impl Session {
             after.finish(access, writer, pending)?;
             explain::Summary::executed(&mut group.summary, execution);
             return group.plan.rows(options.json, group.reads, group.summary.as_ref());
+        }
+        if query.node.requires_cte_materialization() {
+            super::commands::check_streamed(access, writer, query, expected)?;
         }
         let mut run = explain::Analysis::new(self, control, pending, params.1, options);
         let mut after = (query.node.requires_cte_materialization()
@@ -144,14 +148,16 @@ impl Session {
         pending: &mut DeferredChecks,
         query: QuerySource<'_>,
         params: (Parameters<'_>, &[ScalarValue]),
+        expected: &[catalog::RelationVersion],
     ) -> error::Result<QueryRows> {
         let mut after = AfterQueue::default();
         if super::commands::has_commands(query) {
-            let (result, _) = self.command_group(access, writer, control, pending, &mut after, query, params, None)?;
+            let (result, _) = self.command_group(access, writer, control, pending, &mut after, query, params, expected, None)?;
             let super::commands::Output::Read(rows) = result else { return Err(sql_error::invalid_row()) };
             after.finish(access, writer, pending)?;
             return Ok(rows);
         }
+        super::commands::check_streamed(access, writer, query, expected)?;
         let common = self.execute_definitions(access, writer, control, pending, &mut after, query, params)?;
         let body = query.node.without_with_clause();
         let result = self.collect_common_rows(&access.with_common(&common), control, pending,
@@ -182,7 +188,7 @@ impl Session {
                 settings: part.settings,
             };
             let result =
-                self.execute_mutation(scope, &mut writer.nested(), control, pending, after, write, params, super::RuleScope::Definition)?;
+                self.execute_mutation(scope, &mut writer.nested(), control, pending, after, write, params, super::RuleScope::Definition, &[])?;
             if result.settings.is_some() {
                 return Err(sql_error::unsupported());
             }
@@ -195,11 +201,14 @@ impl Session {
         query: QuerySource<'_>,
         hints: Parameters<'_>,
         count: usize,
+        targets: &mut Vec<catalog::RelationVersion>,
+        records: &mut crate::session::record::RecordCasts,
     ) -> error::Result<(Vec<Option<sql_types::SqlType>>, Vec<crate::SelectColumn>)> {
         let mut types = vec![None; count];
         let (columns, _) = walk_query(&self.read_access()?, query, hints, |scope, part| {
             let (inputs, output) = if part.node.as_query().is_some() {
                 let plan = compile_read(scope, part, hints)?;
+                records.include(scope.resolver()?, &plan, true)?;
                 (plan.parameter_types(count), plan.columns().to_vec())
             } else if let Some(node) = part.node.merge_read() {
                 let plan = compile_read(scope, QuerySource { node, ..part }, hints)?;
@@ -211,6 +220,7 @@ impl Session {
                     settings: part.settings,
                 };
                 let plan = super::WritePlan::compile(scope, write, hints)?;
+                targets.push(plan.target_version());
                 (plan.parameter_types(count), plan.columns().to_vec())
             };
             for (i, (slot, input)) in types.iter_mut().zip(inputs).enumerate() {
@@ -327,7 +337,7 @@ pub(in crate::session) trait Visitor {
         -> error::Result<()> { Ok(()) }
 
     fn complete(&mut self, _owner: Definition<'_>, _distinct: bool,
-        _traversal: &scalar::traversal::Traversal, _result: &CommonRows)
+        _traversal: &physical_expr::traversal::Traversal, _result: &CommonRows)
         -> error::Result<()> { Ok(()) }
 }
 
@@ -576,7 +586,7 @@ fn walk_bounded(
                 };
                 let work = common.last_mut().ok_or_else(sql_error::invalid_row)?;
                 if work.columns.len() != columns.len() || work.columns.iter().zip(&columns)
-                    .any(|(a, b)| a.descriptor.sql_type.oid() != b.descriptor.sql_type.oid()) {
+                    .any(|(a, b)| !recursive_type_matches(a.descriptor.sql_type.oid(), b.descriptor.sql_type.oid())) {
                     return Err(Diagnostic::error(SqlState::DATATYPE_MISMATCH,
                         "recursive query column types do not match the non-recursive term").into());
                 }
@@ -673,7 +683,7 @@ fn validate_step(
     for (i, (column, target)) in work.columns.iter().zip(&term.projection).enumerate() {
         let seed = &column.descriptor.sql_type;
         let Some(step) = target.sql_type.as_ref().or_else(|| target.expression.try_return_type()) else { continue };
-        if step.is_null() || (step.oid() == seed.oid()
+        if step.is_null() || (recursive_type_matches(seed.oid(), step.oid())
             && (seed.typmod() < 0 || seed.typmod() == step.typmod())) { continue; }
         let resolver = access.resolver()?;
         let mut error = Diagnostic::error(SqlState::DATATYPE_MISMATCH, format!(
@@ -690,4 +700,11 @@ fn validate_step(
         return Err(error.into());
     }
     Ok(())
+}
+
+// These aliases have mutually implicit binary casts and use the same
+// work-table representation. Preserve the anchor's declared type.
+fn recursive_type_matches(seed: sql_types::Oid, step: sql_types::Oid) -> bool {
+    use sql_types::Oid;
+    seed == step || matches!((seed, step), (Oid::REGCLASS, Oid::OID) | (Oid::OID, Oid::REGCLASS))
 }

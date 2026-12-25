@@ -10,7 +10,14 @@ SELECT POSITION('om' IN 'Thomas') AS pos_a, POSITION('zz' IN 'Thomas') AS pos_mi
 SELECT TRIM('  hi  ') AS t1, TRIM(FROM '  hi  ') AS t2, TRIM(BOTH FROM '  hi  ') AS t3, TRIM(BOTH 'xyz' FROM 'yxTomxx') AS t4, TRIM(LEADING 'x' FROM 'xxTomxx') AS t5, TRIM(TRAILING 'x' FROM 'xxTomxx') AS t6, TRIM(BOTH FROM 'yxTomxx', 'xyz') AS t7, TRIM(BOTH '★☆' FROM '★☆内核☆★') AS t_utf8, TRIM(BOTH NULL FROM 'abc') AS t_null;
 SELECT 'abc' LIKE 'a%' AS lk1, 'abc' NOT LIKE 'b%' AS lk2, 'AbC' ILIKE 'a_c' AS ilk1, 'AbC' NOT ILIKE 'b%' AS ilk2, 'abc' ~~ 'a_c' AS op1, 'abc' !~~ 'b%' AS op2, 'AbC' ~~* 'a_c' AS op3, 'AbC' !~~* 'b%' AS op4, 'abc' OPERATOR(pg_catalog.~~) 'a_c' AS qual_op;
 SELECT 'abcbcd' LIKE '%b_d' AS backtrack_ok, 'abcbcx' LIKE '%b_d' AS backtrack_fail, '' LIKE '%' AS empty_pct, '' LIKE '_' AS empty_under;
-SELECT 'a_c%d' LIKE 'a#_c#%d' ESCAPE '#' AS esc_hash, 'a_b' LIKE 'a🔑_b' ESCAPE '🔑' AS esc_emoji, 'a\b' LIKE 'a\b' ESCAPE '' AS esc_disabled, 'a%b' LIKE 'a%b' ESCAPE '' AS esc_disabled_wild, 'abc' LIKE E'abc\\' AS esc_short_1, 'xyz' LIKE E'a%\\' AS esc_short_2;
+SELECT 'a_c%d' LIKE 'a#_c#%d' ESCAPE '#' AS esc_hash, 'a_b' LIKE 'a🔑_b' ESCAPE '🔑' AS esc_emoji, 'a\b' LIKE 'a\b' ESCAPE '' AS esc_disabled, 'a%b' LIKE 'a%b' ESCAPE '' AS esc_disabled_wild;
+--error 22025
+SELECT 'abc' LIKE E'abc\\';
+--error 22025
+SELECT 'xyz' LIKE E'a%\\';
+--error 22025
+SELECT '' ILIKE 'x!' ESCAPE '!';
+SELECT E'a\\' LIKE E'a\\\\' AS escaped_backslash;
 SELECT ('abc' LIKE NULL) IS NULL AS null_pat, (NULL::text LIKE 'a%') IS NULL AS null_in, ('abc' LIKE 'a%' ESCAPE NULL) IS NULL AS null_esc, ('abc' LIKE NULL ESCAPE 'xy') IS NULL AS strict_null_before_bad_esc, (NULL::text LIKE E'abc\\') IS NULL AS strict_null_before_trail_esc;
 --error 22025
 SELECT 'abcd' LIKE E'abc\\';

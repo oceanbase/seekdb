@@ -105,7 +105,7 @@ def check_parameter_status(port, password):
         assert client.execute("SELECT localtimestamp").fetchone()[0] == now.replace(tzinfo=None)
         client.execute("SET LOCAL TIME ZONE 'UTC'")
         assert client.execute("SELECT now()", binary=True).fetchone()[0] == now
-        client.execute("SET LOCAL TIME ZONE '+05:45'")
+        client.execute("SET LOCAL TIME ZONE '-05:45'")
         # Check the server's raw value even when the driver has no zoneinfo key.
         for fmt in (0, 1):
             row = client.pgconn.exec_params(b"SELECT now()", [], result_format=fmt)
@@ -117,7 +117,7 @@ def check_parameter_status(port, password):
                 assert field.endswith(b"+05:45") and datetime.fromisoformat(field.decode()) == now
         client.execute("ROLLBACK")
     with closing(connect(port, password, application_name="initial",
-                         options="-c TimeZone=-05:00 -c statement_timeout=5s -c intervalstyle=postgres_verbose")) as client:
+                         options="-c TimeZone=+05:00 -c statement_timeout=5s -c intervalstyle=postgres_verbose")) as client:
         status = client.info.parameter_status
         assert status("application_name") == "initial"
         assert status("IntervalStyle") == "postgres_verbose"
@@ -155,8 +155,10 @@ def check_parameter_status(port, password):
         for binary in (True, False):
             now = client.execute("SELECT now()", binary=binary).fetchone()[0]
             assert now.utcoffset() == timedelta(hours=-5)
+    with closing(connect(port, password, options="-c client_encoding=LATIN1")) as latin:
+        assert latin.info.parameter_status("client_encoding") == "LATIN1"
     try:
-        connect(port, password, options="-c client_encoding=LATIN1").close()
+        connect(port, password, options="-c client_encoding=unknown").close()
     except psycopg.OperationalError as error:
         assert "client_encoding" in str(error), error
     else:
@@ -201,6 +203,96 @@ def run_password_login(binary, work):
         with closing(connect(port, password)) as client, client.cursor() as cursor:
             cursor.execute("SELECT 1")
             assert cursor.fetchone() == (1,)
+
+
+def run_role_login(binary, work):
+    directory = work / "role-login"
+    log = work / "role-login.log"
+    bootstrap, root, first, second = (secrets.token_hex(16) for _ in range(4))
+
+    def fresh(port, password, user="app_login"):
+        return psycopg.connect(host="127.0.0.1", port=port, user=user, password=password,
+                               dbname="test", sslmode="disable", autocommit=True, connect_timeout=3)
+
+    def rejected(port, password, user="app_login"):
+        try:
+            fresh(port, password, user).close()
+        except psycopg.OperationalError as error:
+            assert "authentication failed" in str(error), error
+        else:
+            raise AssertionError(f"unexpected login as {user}")
+
+    def check_identity(client):
+        assert client.execute("SELECT current_user, session_user").fetchone() == ("app_login", "app_login")
+        assert client.info.parameter_status("session_authorization") == "app_login"
+
+    with server(binary, directory, bootstrap, log, stop=signal.SIGTERM) as port:
+        with closing(connect(port, bootstrap)) as admin:
+            admin.execute("SET scram_iterations = 8192")
+            admin.execute("BEGIN")
+            admin.execute(f"CREATE ROLE app_login LOGIN PASSWORD '{first}'")
+            rejected(port, first)
+            admin.execute("ROLLBACK")
+            rejected(port, first)
+            admin.execute(f"CREATE ROLE app_login LOGIN PASSWORD '{first}'")
+            with closing(fresh(port, first)) as user:
+                check_identity(user)
+                for query in ("SET ROLE root", "SET SESSION AUTHORIZATION root", "SELECT rolpassword FROM pg_authid"):
+                    try:
+                        user.execute(query)
+                    except psycopg.errors.InsufficientPrivilege:
+                        pass
+                    else:
+                        raise AssertionError(f"unexpected privilege for {query}")
+                user.execute("RESET SESSION AUTHORIZATION")
+                check_identity(user)
+                user.execute("BEGIN")
+                user.execute(f"ALTER USER app_login PASSWORD '{second}'")
+                rejected(port, second)
+                with closing(fresh(port, first)) as previous:
+                    check_identity(previous)
+                user.execute("ROLLBACK")
+                rejected(port, second)
+                with closing(fresh(port, first)) as previous:
+                    check_identity(previous)
+                user.execute(f"ALTER USER app_login PASSWORD '{second}'")
+            rejected(port, first)
+            with closing(fresh(port, second)) as user:
+                check_identity(user)
+            admin.execute("ALTER ROLE app_login NOLOGIN")
+            rejected(port, second)
+            admin.execute("ALTER ROLE app_login LOGIN")
+            admin.execute("REVOKE CONNECT ON DATABASE test FROM PUBLIC")
+            try:
+                fresh(port, second).close()
+            except psycopg.OperationalError as error:
+                assert "permission denied" in str(error), error
+            else:
+                raise AssertionError("login without database CONNECT privilege")
+            admin.execute("GRANT CONNECT ON DATABASE test TO app_login")
+            with closing(fresh(port, second)) as user:
+                check_identity(user)
+            admin.execute("BEGIN")
+            admin.execute(f"ALTER USER root PASSWORD '{root}'")
+            admin.execute("ROLLBACK")
+            rejected(port, root, "root")
+            with closing(connect(port, bootstrap)) as original:
+                original.execute(f"ALTER USER root PASSWORD '{root}'")
+            rejected(port, bootstrap, "root")
+            with closing(connect(port, root)) as current:
+                assert current.execute("SELECT current_user").fetchone() == ("root",)
+
+    # The bootstrap environment is never a password reset mechanism.
+    for environment in (bootstrap, None):
+        with server(binary, directory, environment, log, stop=signal.SIGTERM) as port:
+            rejected(port, bootstrap, "root")
+            rejected(port, first)
+            with closing(connect(port, root)), closing(fresh(port, second)) as user:
+                check_identity(user)
+    with server(binary, directory, None, log, stop=signal.SIGTERM) as port:
+        with closing(connect(port, root)) as admin:
+            admin.execute("ALTER USER app_login PASSWORD NULL")
+            rejected(port, second)
 
 
 def run_streamed_lobs(binary, work):
@@ -932,10 +1024,55 @@ def check_array_parameters(client):
         assert result.ftype(0) == 2211 and result.get_value(0, 0) == data
 
 
+def check_temporal_arrays(client):
+    client.execute("SET TIME ZONE 'Asia/Shanghai'")
+    for oid, element, local_time, offset in (
+        (1115, 1114, b"00:00:00", b""),
+        (1185, 1184, b"08:00:00", b"+08"),
+    ):
+        # PostgreSQL epoch followed by NULL, with the array starting at zero.
+        binary = struct.pack("!6iqi", 1, 1, element, 2, 0, 8, 0, -1)
+        prefix = b'[0:1]={"2000-01-01 ' + local_time
+        for fmt, value in enumerate((prefix + b'",NULL}', binary)):
+            for output, expected in enumerate((prefix + offset + b'",NULL}', binary)):
+                result = client.pgconn.exec_params(b"SELECT $1", [value], param_types=[oid],
+                                                   param_formats=[fmt], result_format=output)
+                assert result.status == ExecStatus.TUPLES_OK, result.error_message
+                assert result.ftype(0) == oid and result.get_value(0, 0) == expected
+        # Valid wire length and array header, but outside the finite timestamp range.
+        for micros in (-(2**63) + 1, 2**63 - 2):
+            scalar = struct.pack("!q", micros)
+            array = struct.pack("!6i", 1, 0, element, 1, -3, 8) + scalar
+            for type_id, data in ((element, scalar), (oid, array)):
+                result = client.pgconn.exec_params(b"SELECT $1", [data], param_types=[type_id],
+                                                   param_formats=[1], result_format=1)
+                assert result.status == ExecStatus.FATAL_ERROR, result.error_message
+                assert result.error_field(DiagnosticField.SQLSTATE) == b"22008", result.error_message
+    client.execute("SET TIME ZONE 'UTC'")
+
+
+def check_temporal_portal(sock, reader):
+    # Typed input is decoded at Bind. The cast from text runs at Execute.
+    sync = frame(b"S")
+    exchange(sock, reader, frame(b"Q", b"BEGIN\0"))
+    exchange(sock, reader, frame(b"Q", b"SET TIME ZONE 'Asia/Shanghai'\0"))
+    sql = b"SELECT $1::timestamptz[], $2::text::timestamptz[]"
+    args = [b"{2024-02-01}", b"{2024-02-01}"]
+    bound = exchange(sock, reader, parse_frame(b"dates", sql),
+                     bind_frame(b"dates", b"held", args), sync)
+    assert bound == [(b"1", b""), (b"2", b""), (b"Z", b"T")], bound
+    exchange(sock, reader, frame(b"Q", b"SET TIME ZONE 'UTC'\0"))
+    got = exchange(sock, reader, execute_frame(b"held"), sync)
+    row = wire_values([b'{"2024-01-31 16:00:00+00"}', b'{"2024-02-01 00:00:00+00"}'])
+    assert got == [(b"D", row), (b"C", b"SELECT 1\0"), (b"Z", b"T")], got
+    exchange(sock, reader, frame(b"Q", b"ROLLBACK\0"))
+
+
 def check_extended_protocol(client):
     check_named_time_zones(client)
     check_clock_parameters(client.pgconn)
     check_array_parameters(client)
+    check_temporal_arrays(client)
     check_predicate_analysis(client.pgconn)
     check_issue_metadata(client.pgconn)
     with socket.socket(fileno=os.dup(client.pgconn.socket)) as sock:
@@ -943,6 +1080,7 @@ def check_extended_protocol(client):
         with sock.makefile("rb") as reader:
             check_portal_lifetime(sock, reader)
             check_mixed_formats(sock, reader)
+            check_temporal_portal(sock, reader)
 
 
 def run_extended_protocol(binary, work):
@@ -1464,6 +1602,7 @@ def main():
         binary = options.binary.resolve(strict=True)
         run_local_login(binary, Path(directory))
         run_password_login(binary, Path(directory))
+        run_role_login(binary, Path(directory))
         run_streamed_lobs(binary, Path(directory))
         run_extended_protocol(binary, Path(directory))
         run_error_fields(binary, Path(directory))

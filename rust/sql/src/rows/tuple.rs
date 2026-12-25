@@ -15,7 +15,7 @@
 //! Bounds on a leading tuple prefix are conservative. The normal executor
 //! filter still checks the complete comparison, including trailing NULLs.
 use super::{Access, BindingId, Oid};
-use executor::plan::TupleSearch;
+use physical_plan::TupleSearch;
 use query::{CatalogColumnId, ColumnRef, Comparison, Expr, Function, Predicate};
 use values::ScalarValue;
 
@@ -53,7 +53,7 @@ fn fixed_char_bound(column: &Expr, value: &Expr) -> Option<(u64, ScalarValue)> {
     }
     let bytes = crate::select::constant_value(value)?.into_bytes().ok()?;
     let raw = std::str::from_utf8(&bytes).ok()?.trim_end_matches(' ');
-    let bound = scalar::postgres_input(raw.to_owned(), Oid::BPCHAR, ty.typmod()).ok()?;
+    let bound = physical_expr::postgres_input(raw.to_owned(), Oid::BPCHAR, ty.typmod()).ok()?;
     Some((var.catalog_id()?.0, bound))
 }
 
@@ -464,7 +464,7 @@ fn array_bitmap(
             }
         }).collect::<Option<Vec<_>>>() else { continue };
         return Ok(Some((index.oid, TupleSearch {
-            heap: Some(executor::plan::HeapFetch::BitmapRecheck { predicate: slot, points: true }),
+            heap: Some(physical_plan::HeapFetch::BitmapRecheck { predicate: slot, points: true }),
             comparison: Comparison::Eq, bitmap: true, bound,
         })));
     }
@@ -524,8 +524,8 @@ fn clustered_search(
         if cmp != Comparison::Eq { break; }
     }
     let heap = match condition {
-        Some(position) => executor::plan::HeapFetch::Condition(position),
-        None if !order.is_empty() => executor::plan::HeapFetch::Ordered,
+        Some(position) => physical_plan::HeapFetch::Condition(position),
+        None if !order.is_empty() => physical_plan::HeapFetch::Ordered,
         None => return None,
     };
     Some((oid, TupleSearch { heap: Some(heap), bound, comparison, bitmap: false }))
@@ -592,7 +592,7 @@ pub(super) fn choose(
                 };
                 if matches {
                     return Ok(Some((index.oid, TupleSearch {
-                        heap: Some(executor::plan::HeapFetch::Ordered),
+                        heap: Some(physical_plan::HeapFetch::Ordered),
                         bound: Vec::new(), comparison: Comparison::Eq, bitmap: false,
                     })));
                 }
@@ -616,7 +616,7 @@ pub(super) fn choose(
                     for index in relation.indexes().iter().filter(|i| !i.partial && i.column == column) {
                         if relation.index_target(index.oid)?.encoding == row_store::IndexEncoding::NamePrefix {
                             return Ok(Some((index.oid, TupleSearch {
-                                heap: Some(executor::plan::HeapFetch::NamePrefix(slot)), bound,
+                                heap: Some(physical_plan::HeapFetch::NamePrefix(slot)), bound,
                                 comparison: Comparison::Eq, bitmap: false,
                             })));
                         }
@@ -630,7 +630,7 @@ pub(super) fn choose(
                     let target = relation.index_target(index.oid)?;
                     if target.unique && default_prefix(target, relation.codec(), column) {
                         return Ok(Some((index.oid, TupleSearch {
-                            heap: Some(executor::plan::HeapFetch::Condition(slot)), bound: vec![value],
+                            heap: Some(physical_plan::HeapFetch::Condition(slot)), bound: vec![value],
                             comparison: Comparison::Eq, bitmap: false,
                         })));
                     }
@@ -668,7 +668,7 @@ pub(super) fn choose(
                     let Some(constant) = crate::select::constant_value(value).filter(|v| !v.is_null())
                         else { continue };
                     return Ok(Some((index.oid, TupleSearch {
-                        heap: Some(executor::plan::HeapFetch::Condition(slot)),
+                        heap: Some(physical_plan::HeapFetch::Condition(slot)),
                         bound: vec![constant], comparison, bitmap: false,
                     })));
                 }
@@ -684,7 +684,7 @@ pub(super) fn choose(
                     let codec = relation.codec();
                     if var.catalog_id() == Some(CatalogColumnId(codec.columns()[codec.primary_slot()].id)) {
                         return Ok(Some((oid, TupleSearch {
-                            heap: (!covering).then_some(executor::plan::HeapFetch::Condition(slot)),
+                            heap: (!covering).then_some(physical_plan::HeapFetch::Condition(slot)),
                             bound: vec![bound], comparison: Comparison::Eq, bitmap: false,
                         })));
                     }
@@ -695,7 +695,7 @@ pub(super) fn choose(
                         || !resolver.single_index_key_matches(index.oid, expr)? { continue; }
                     let covered = covering && target.covering_key(relation.codec()).is_some();
                     return Ok(Some((index.oid, TupleSearch {
-                        heap: (!covered).then_some(executor::plan::HeapFetch::Condition(slot)),
+                        heap: (!covered).then_some(physical_plan::HeapFetch::Condition(slot)),
                         bound: vec![bound], comparison: Comparison::Eq, bitmap: false,
                     })));
                 }
@@ -718,7 +718,7 @@ pub(super) fn choose(
                     let Expr::SignedInteger { value, .. } = right else { continue };
                     if !resolver.single_index_key_matches(index.oid, left)? { continue; }
                     return Ok(Some((index.oid, TupleSearch {
-                        heap: Some(executor::plan::HeapFetch::Condition(slot)), bound: vec![ScalarValue::bigint(*value)],
+                        heap: Some(physical_plan::HeapFetch::Condition(slot)), bound: vec![ScalarValue::bigint(*value)],
                         comparison: Comparison::Eq, bitmap: false,
                     })));
                 }
@@ -749,7 +749,7 @@ pub(super) fn choose(
                     | (row_store::IndexEncoding::TextPrefix, false))
                 {
                     return Ok(Some((index.oid, TupleSearch {
-                        heap: Some(executor::plan::HeapFetch::BitmapRecheck { predicate: 0, points: false }),
+                        heap: Some(physical_plan::HeapFetch::BitmapRecheck { predicate: 0, points: false }),
                         bound: vec![probe.bound], comparison: Comparison::Eq, bitmap: true,
                     })));
                 }
@@ -765,7 +765,7 @@ pub(super) fn choose(
                 let Some(collation) = target.key_collation(0) else { continue };
                 if let Some((slot, hash)) = trigram_probe(access.resolver()?, index, collation, filter)? {
                     return Ok(Some((index.oid, TupleSearch {
-                        heap: Some(executor::plan::HeapFetch::BitmapRecheck { predicate: slot, points: false }),
+                        heap: Some(physical_plan::HeapFetch::BitmapRecheck { predicate: slot, points: false }),
                         bound: vec![ScalarValue::integer(hash)],
                         comparison: Comparison::Eq,
                         bitmap: true,
@@ -781,7 +781,7 @@ pub(super) fn choose(
                 let encoding = relation.index_target(index.oid)?.encoding;
                 if let Some((slot, bound)) = jsonb_probe(access.resolver()?, index, encoding, filter)? {
                     return Ok(Some((index.oid, TupleSearch {
-                        heap: Some(executor::plan::HeapFetch::BitmapRecheck { predicate: slot, points: false }),
+                        heap: Some(physical_plan::HeapFetch::BitmapRecheck { predicate: slot, points: false }),
                         bound: vec![bound],
                         comparison: Comparison::Eq,
                         bitmap: true,
@@ -873,7 +873,7 @@ pub(super) fn choose(
     if let Some(oid) = relation.primary_index_oid().filter(|_| enabled(variables::Key::EnableIndexscan)) {
         if let Some(mut search) = row_bound(codec.primary_slots()) {
             search.bitmap = false;
-            search.heap = Some(executor::plan::HeapFetch::Condition(0));
+            search.heap = Some(physical_plan::HeapFetch::Condition(0));
             return Ok(Some((oid, search)));
         }
     }
@@ -1127,8 +1127,8 @@ pub(super) fn partial_join(
     table: &BindingId,
     key: u64,
     filters: &[Predicate],
-) -> error::Result<Option<(Oid, executor::plan::IndexSearch)>> {
-    use executor::plan::{HeapFetch, IndexSearch};
+) -> error::Result<Option<(Oid, physical_plan::IndexSearch)>> {
+    use physical_plan::{HeapFetch, IndexSearch};
     use row_store::{IndexEncoding, KeyPart};
     if table.is_virtual() || filters.is_empty() || filters.len() > 2 {
         return Ok(None);

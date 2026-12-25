@@ -43,6 +43,10 @@ casts! {
     10228: TIMESTAMPTZ => TIMESTAMPTZ, Implicit, procedure::TIMESTAMPTZ_SCALE;
     10229: INTERVAL => INTERVAL, Implicit, procedure::INTERVAL_SCALE;
     10230: TIME_WITH_TIME_ZONE => TIME_WITH_TIME_ZONE, Implicit, procedure::TIMETZ_SCALE;
+    10125: OID => REGDATABASE, Implicit, Oid::INVALID;
+    10126: REGDATABASE => OID, Implicit, Oid::INVALID;
+    10129: INT4 => REGDATABASE, Implicit, Oid::INVALID;
+    10131: REGDATABASE => INT4, Assignment, Oid::INVALID;
     10132: INT8 => OID8, Implicit, Oid::INVALID;
     10133: INT2 => OID8, Implicit, procedure::INT8_FROM_INT2;
     10134: INT4 => OID8, Implicit, procedure::INT8_FROM_INT4;
@@ -105,6 +109,10 @@ casts! {
     10052: REGPROCEDURE => OID, Implicit, Oid::INVALID;
     10055: INT4 => REGPROCEDURE, Implicit, Oid::INVALID;
     10057: REGPROCEDURE => INT4, Assignment, Oid::INVALID;
+    10058: OID => REGOPER, Implicit, Oid::INVALID;
+    10059: REGOPER => OID, Implicit, Oid::INVALID;
+    10062: INT4 => REGOPER, Implicit, Oid::INVALID;
+    10064: REGOPER => INT4, Assignment, Oid::INVALID;
     10067: OID => REGOPERATOR, Implicit, Oid::INVALID;
     10068: REGOPERATOR => OID, Implicit, Oid::INVALID;
     10071: INT4 => REGOPERATOR, Implicit, Oid::INVALID;
@@ -116,6 +124,10 @@ casts! {
     10078: INT4 => REGCLASS, Implicit, Oid::INVALID;
     10079: REGCLASS => INT8, Assignment, procedure::INT8_FROM_OID;
     10080: REGCLASS => INT4, Assignment, Oid::INVALID;
+    10081: OID => REGCOLLATION, Implicit, Oid::INVALID;
+    10082: REGCOLLATION => OID, Implicit, Oid::INVALID;
+    10085: INT4 => REGCOLLATION, Implicit, Oid::INVALID;
+    10087: REGCOLLATION => INT4, Assignment, Oid::INVALID;
     10088: OID => REGTYPE, Implicit, Oid::INVALID;
     10089: REGTYPE => OID, Implicit, Oid::INVALID;
     10090: INT8 => REGTYPE, Implicit, procedure::OID_FROM_INT8;
@@ -132,6 +144,10 @@ casts! {
     10099: INT4 => REGCONFIG, Implicit, Oid::INVALID;
     10100: REGCONFIG => INT8, Assignment, procedure::INT8_FROM_OID;
     10101: REGCONFIG => INT4, Assignment, Oid::INVALID;
+    10102: OID => REGDICTIONARY, Implicit, Oid::INVALID;
+    10103: REGDICTIONARY => OID, Implicit, Oid::INVALID;
+    10106: INT4 => REGDICTIONARY, Implicit, Oid::INVALID;
+    10108: REGDICTIONARY => INT4, Assignment, Oid::INVALID;
     10111: OID => REGROLE, Implicit, Oid::INVALID;
     10112: REGROLE => OID, Implicit, Oid::INVALID;
     10113: INT8 => REGROLE, Implicit, procedure::OID_FROM_INT8;

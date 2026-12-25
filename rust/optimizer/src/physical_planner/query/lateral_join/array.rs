@@ -69,7 +69,7 @@ impl Path {
             return None;
         };
         let Node::FunctionScan {
-            function,
+            functions,
             ordinality: false,
             input: None,
             ..
@@ -77,6 +77,10 @@ impl Path {
         else {
             return None;
         };
+        let [member] = functions.as_slice() else {
+            return None;
+        };
+        let function = &member.expression;
         if !matches!(**outer, Node::Values { .. })
             || !matches!(rows.root, Node::Values { .. })
             || top.lateral
@@ -131,12 +135,10 @@ pub(super) fn reduce<T, I>(
     };
     // A bare FunctionScan consumes Input from the adjacent left tuple.
     // It now runs inside the parameterized branch, where A is the parent.
-    let Node::FunctionScan {
-        function: argument, ..
-    } = &mut function.root
-    else {
+    let Node::FunctionScan { functions, .. } = &mut function.root else {
         unreachable!()
     };
+    let argument = &mut functions[0].expression;
     rebind(argument, &path.function);
     *argument = path.function;
     let mut columns = rows.output.columns().to_vec();
@@ -144,7 +146,7 @@ pub(super) fn reduce<T, I>(
     condition.lateral = false;
     condition.reuse = InnerReuse::Scan;
     // The hash join uses the same strict integer equality as the ON test.
-    condition.predicates.clear();
+    condition.predicates = Default::default();
     let hash = Node::Join {
         outer: Box::new(rows.root),
         inner: Inner::Query(function),
@@ -160,10 +162,10 @@ pub(super) fn reduce<T, I>(
         null_width: columns.len(),
     };
     top.reuse = InnerReuse::Scan;
-    top.predicates.clear();
+    top.predicates = Default::default();
     let branch = Node::Filter {
         input: Box::new(hash),
-        predicates: vec![path.filter],
+        predicates: physical_expr::ExpressionGroup::predicates(vec![path.filter]),
     };
     *root = Node::Join {
         outer,

@@ -52,6 +52,23 @@ pub struct IndexExpression {
     pub(crate) name: std::borrow::Cow<'static, str>,
 }
 
+impl IndexExpression {
+    // A duplicate-key report may reconstruct immutable built-in expressions,
+    // but must never run user code a second time to generate an error detail.
+    pub(crate) fn diagnostic_key(&self, reader: Reader<'_>, relation: Oid) -> Option<(String, Oid)> {
+        fn user_call(expr: &Expr) -> bool {
+            matches!(expr, Expr::Call { sql: Some(_), .. } | Expr::Call { function: query::Function::Sql { .. }, .. })
+                || expr.any_child(user_call)
+        }
+        if user_call(&self.value) || self.value.exceeds_volatility(sql_types::postgres::routines::Volatility::Immutable) {
+            return None;
+        }
+        let ty = self.value.try_return_type()?.builtin()?;
+        let label = reader.resolver().index_expression_label(relation, &self.value, true).ok()?;
+        Some((label, ty))
+    }
+}
+
 impl IndexPart {
     pub(crate) fn expression(reader: Reader<'_>, relation: Oid, value: Expr, options: ColumnKey) -> Result<Self> {
         let ty = value.try_return_type().ok_or(Error::UnsupportedConstraint)?;
@@ -245,7 +262,7 @@ impl IndexEntry {
         let classes = types.into_iter().map(|ty| {
             let input = match ty {
                 Oid::CSTRING => Oid::NAME,
-                Oid::REGCLASS | Oid::REGPROC | Oid::REGPROCEDURE | Oid::REGOPERATOR => Oid::OID,
+                Oid::REGCLASS | Oid::REGPROC | Oid::REGPROCEDURE | Oid::REGOPERATOR | Oid::REGOPER | Oid::REGCOLLATION | Oid::REGDATABASE | Oid::REGDICTIONARY => Oid::OID,
                 _ => ty,
             };
             OperatorClass::default_oid(method, input).unwrap_or(Oid::INVALID)

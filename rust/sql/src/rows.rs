@@ -139,7 +139,7 @@ impl Binding {
         let relation = &self.table;
         Ok(if relation.is_partitioned() || relation.has_descendants() {
             let locks = self.partition_locks.as_ref().ok_or_else(sql_error::invalid_row)?;
-            let oid = keys.first().ok_or_else(sql_error::invalid_row)?.as_i64().map_err(scalar::Error::from)?
+            let oid = keys.first().ok_or_else(sql_error::invalid_row)?.as_i64().map_err(physical_expr::Error::from)?
                 .and_then(|id| u32::try_from(id).ok()).ok_or_else(sql_error::invalid_row)?;
             let (index, positions) = locks.targets.get(&Oid(oid)).ok_or_else(sql_error::invalid_row)?;
             let leaf = &relation.leaves()[*index];
@@ -945,7 +945,7 @@ impl ReadCatalog for &Access<'_> {
         // Each execution opens its own selection in the current catalog snapshot.
         let only = only || (source.is_partitioned() && matches!(parameters, ScanParameters::Describe));
         let equal = match parameters {
-            ScanParameters::Execute(values) if source.is_partitioned() && !only => partition_equalities(filters, values),
+            ScanParameters::Execute(values) | ScanParameters::Generic(values) if source.is_partitioned() && !only => partition_equalities(filters, values),
             _ => Vec::new(),
         };
         let table = source.open(resolver, only, &equal, virtuals)?;
@@ -1082,7 +1082,8 @@ impl ReadCatalog for &Access<'_> {
         let Some((_, fields)) = relation.record_fields().iter().find(|(i, _)| *i == slot) else {
             return Ok(None);
         };
-        if relation.has_row_security() || relation.has_descendants() || relation.is_partitioned()
+        if !relation.codec().columns()[slot].column_type.sql_type.base_type().is_composite()
+            || relation.has_row_security() || relation.has_descendants() || relation.is_partitioned()
             || fields.is_empty() || !fields.iter().all(|ty|
                 matches!(ty.builtin(), Some(Oid::INT2 | Oid::INT4 | Oid::INT8))) {
             return Ok(None);
@@ -1097,7 +1098,7 @@ impl ReadCatalog for &Access<'_> {
     }
 
     fn partial_join_index(&self, table: &BindingId, key: u64, filters: &[query::Predicate])
-        -> error::Result<Option<(Oid, executor::plan::IndexSearch)>> {
+        -> error::Result<Option<(Oid, physical_plan::IndexSearch)>> {
         tuple::partial_join(self, table, key, filters)
     }
 
@@ -1549,7 +1550,7 @@ impl ReadCatalog for &Access<'_> {
         self.settings.is_none_or(|(_, settings)| settings.boolean(variables::Key::EnableSort))
     }
 
-    fn debug_worker(&self, root: &executor::plan::PhysicalNode<BindingId, Oid>) -> bool {
+    fn debug_worker(&self, root: &physical_plan::Operator<BindingId, Oid>) -> bool {
         single_copy::enabled(self, root)
     }
 
@@ -1577,7 +1578,7 @@ impl ReadCatalog for &Access<'_> {
 
     fn tuple_index(
         &mut self, table: &BindingId, filters: &[query::Predicate], order: &[u64], bounded: bool,
-    ) -> error::Result<Option<(Oid, executor::plan::TupleSearch)>> {
+    ) -> error::Result<Option<(Oid, physical_plan::TupleSearch)>> {
         tuple::choose(self, table, filters, order, bounded)
     }
 

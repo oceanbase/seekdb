@@ -15,7 +15,7 @@
 //! A join to a caller can run after a local parameterized lookup. Keep
 //! its equality outside the lookup, and evaluate the local search key once
 //! per driving tuple instead of repeating the product for each caller.
-use super::super::{access, input, outer_node, ColumnOrigin, LogicalPlan, Lowering, PlanCatalog};
+use super::super::{access, input, outer_node, ColumnOrigin, LogicalPlan, PhysicalExprBuilder, PlanCatalog};
 use super::*;
 use physical_plan::{IndexNestedLoopJoin, IndexProbe};
 use query::{ColumnRef, Expr, JoinKind, Predicate, RelationIndex};
@@ -219,7 +219,7 @@ pub(in super::super) fn request(n: &LogicalPlan<'_>) -> Option<Request> {
 fn condition<T, I>() -> JoinCondition<T, I> {
     JoinCondition {
         reuse: InnerReuse::Scan,
-        predicates: vec![],
+        predicates: Default::default(),
         output: JoinOutput::Matches,
         left_nulls: None,
         on_probes: vec![],
@@ -300,9 +300,9 @@ impl Request {
             .iter()
             .position(|id| *id == self.column)
             .ok_or(Unsupported)?;
-        let mut lower = Lowering::join(vec![&scan.slots]);
-        let forward = lower.expression(&self.value)?;
-        let computed = lower.expression(&self.key)?;
+        let mut bindings = PhysicalExprBuilder::join(vec![&scan.slots]);
+        let forward = bindings.expression(&self.value)?;
+        let computed = bindings.expression(&self.key)?;
         let ty = computed.result_type().clone();
         let mut layout = vec![
             ColumnDesc::new(forward.result_type().clone(), true),
@@ -312,16 +312,16 @@ impl Request {
             input: Box::new(Node::BindOuter {
                 input: Box::new(Node::OneRow),
             }),
-            expressions: Projection::Expressions {
-                items: vec![
+            expressions: Projection::from_items(
+                vec![
                     Item::Forward(forward.input_slot().ok_or(Unsupported)?),
                     Item::Compute {
                         expr: computed,
                         result_type: ty.clone(),
                     },
                 ],
-                memo_slots: 0,
-            },
+                0,
+            ),
         };
         let driver = outer_node(scan.source);
         let mut match_key = condition();
@@ -336,7 +336,7 @@ impl Request {
                 probe_columns[column].sql_type.clone(),
             ),
         );
-        match_key.predicates.push(
+        match_key.predicates.push_predicate(
             PhysicalExpr::try_new(equality, sql_types::Oid::BOOL.sql_type())
                 .map_err(|_| Unsupported)?,
         );
@@ -368,9 +368,9 @@ impl Request {
                 },
             }
         };
-        let mut lower = Lowering::join(vec![&scan.slots, &[1, 2], &target.slots, &caller.slots]);
+        let mut bindings = PhysicalExprBuilder::join(vec![&scan.slots, &[1, 2], &target.slots, &caller.slots]);
         let mut on = condition();
-        on.predicates.push(lower.predicate(&self.check)?);
+        on.predicates.push_predicate(bindings.predicate(&self.check)?);
         on.reuse = InnerReuse::Materialize;
         let root = Node::Join {
             outer: Box::new(branch),
@@ -384,7 +384,7 @@ impl Request {
             .collect::<Vec<_>>();
         for field in &columns {
             items.push(Item::Forward(
-                lower
+                bindings
                     .expression(&field.expression)?
                     .input_slot()
                     .ok_or(Unsupported)?,
@@ -400,10 +400,7 @@ impl Request {
         Ok((
             Node::Projection {
                 input: Box::new(root),
-                expressions: Projection::Expressions {
-                    items,
-                    memo_slots: 0,
-                },
+                expressions: Projection::from_items(items, 0),
             },
             slots,
             vec![caller.origin, origin],

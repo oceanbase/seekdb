@@ -114,6 +114,7 @@ impl<'sql> AssignmentInput<'sql> {
             else {
                 return Ok(None);
             };
+            crate::srf::Placement::Clause("UPDATE").check(&expression, value.call_offset())?;
             AssignmentValue::Scalar(expression)
         } else {
             AssignmentValue::Default

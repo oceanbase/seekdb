@@ -37,6 +37,7 @@ impl DateOrder {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum DateError {
     Syntax,
+    Displacement,
     Field,
     Order,
     Range,
@@ -122,6 +123,7 @@ impl DateValue {
             let i = date[..colon].rfind([' ', 't']).ok_or(DateError::Syntax)?;
             Time::parse(&date[i + 1..], None).map_err(|e| match e {
                 TimeError::Range => DateError::Field,
+                TimeError::Displacement => DateError::Displacement,
                 _ => DateError::Syntax,
             })?;
             date = date[..i].trim_end();

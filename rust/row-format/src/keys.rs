@@ -354,7 +354,7 @@ impl IndexTarget {
                     let field = row.get(*slot).ok_or(Error::InvalidRow)?;
                     if let Some(bytes) = field.as_bytes().map_err(|_| Error::InvalidRow)? {
                         key.push(0);
-                        for component in values::record::parse(bytes).map_err(|_| Error::InvalidRow)? {
+                        for component in values::record::parse(bytes).map_err(Error::from)? {
                             key.push(u8::from(component.is_none()));
                             if let Some(value) = component { append_bytes(&mut key, &value); }
                         }

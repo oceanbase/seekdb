@@ -52,10 +52,12 @@ impl Calls<'_> {
         call: RoutineCall,
         args: &[ScalarValue],
         set: sql_function::SetContext<'_>,
+        result: &sql_types::SqlType,
     ) -> error::Result<Vec<Vec<ScalarValue>>> {
         let mut pending = self.checks.map(|queue| queue.borrow_mut());
         let mut rows = Vec::new();
         if call.language == RoutineLanguage::Sql {
+            let scan = !set.fields.is_empty();
             self.session.call_sql_source(
                 self.access,
                 call.oid,
@@ -65,6 +67,33 @@ impl Calls<'_> {
                 pending.as_deref_mut(),
                 self.attempt(),
             )?;
+            if scan {
+                for (index, (_, ty)) in result
+                    .record_fields()
+                    .unwrap_or_default()
+                    .iter()
+                    .enumerate()
+                {
+                    if ty.numeric_spec().is_none() {
+                        continue;
+                    }
+                    let input =
+                        physical_expr::PhysicalExpr::input(physical_expr::InputSlot(index), ty.oid().sql_type());
+                    let kind = physical_expr::PhysicalExprKind::assignment(
+                        input,
+                        ty,
+                        values::OverflowPolicy::Error,
+                    )
+                    .ok_or_else(sql_error::unsupported)?;
+                    let assign = physical_expr::PhysicalExpr::try_new(kind, ty.clone())?;
+                    self.evaluate(|eval| {
+                        for row in &mut rows {
+                            row[index] = assign.evaluate_with_values(row, &[], eval)?;
+                        }
+                        Ok(())
+                    })?;
+                }
+            }
             return Ok(rows);
         }
         self.session.invoke_language(

@@ -16,7 +16,7 @@ use std::io;
 
 use ::catalog::Error as Catalog;
 use error::transaction::Failure;
-use scalar::AssignmentIssue;
+use physical_expr::AssignmentIssue;
 use sql_error::{Diagnostic, SqlState};
 
 /// The client may already have received part of a frame.
@@ -134,6 +134,7 @@ fn row_failure(error: crate::RowStoreError) -> Result<Diagnostic, error::Error> 
     let state = match error {
         Unsupported => SqlState::FEATURE_NOT_SUPPORTED,
         UnknownColumn => SqlState::UNDEFINED_COLUMN,
+        DatumVersionMismatch => return Ok(sql_error::datum_version_report()),
         InvalidRow => SqlState::DATA_EXCEPTION,
         NumericOverflow => SqlState::NUMERIC_VALUE_OUT_OF_RANGE,
         NotNull { .. } => SqlState::NOT_NULL_VIOLATION,
@@ -178,10 +179,10 @@ pub fn into_diagnostic(error: error::Error) -> Result<Diagnostic, io::Error> {
         Ok(OutputError(output)) => return Err(output),
         Err(error) => error,
     };
-    if let Some(reason) = error.downcast_ref::<scalar::ExecutionInterruption>() {
-        return Ok(scalar::interruption_diagnostic(*reason));
+    if let Some(reason) = error.downcast_ref::<sql_function::ExecutionInterruption>() {
+        return Ok(physical_expr::interruption_diagnostic(*reason));
     }
-    if let Some(assignment) = error.downcast_ref::<scalar::AssignmentDiagnostic>() {
+    if let Some(assignment) = error.downcast_ref::<physical_expr::AssignmentDiagnostic>() {
         return Ok(assignment.diagnostic());
     }
     if let Some(failure) = engine::transaction_failure(&error) {
@@ -194,7 +195,8 @@ pub fn into_diagnostic(error: error::Error) -> Result<Diagnostic, io::Error> {
     }
     if let Some(catalog) = error.downcast_ref::<Catalog>() {
         let state = match catalog {
-            Catalog::ColumnUsedByView(rule, column) => {
+            Catalog::ColumnUsedByView(rule, column)
+            | Catalog::ColumnUsedByRoutine(rule, column) => {
                 let mut report = catalog_report(catalog, SqlState::FEATURE_NOT_SUPPORTED);
                 report.detail = Some(format!(r#"{rule} depends on column "{column}"."#));
                 return Ok(report);
@@ -205,7 +207,7 @@ pub fn into_diagnostic(error: error::Error) -> Result<Diagnostic, io::Error> {
                 return Ok(report);
             }
             Catalog::NotParent(..) => Some(SqlState::UNDEFINED_TABLE),
-            Catalog::InheritanceConflict { .. } => Some(SqlState::INVALID_OBJECT_DEFINITION),
+            Catalog::InheritanceConflict { .. } | Catalog::CheckConflict { .. } => Some(SqlState::INVALID_OBJECT_DEFINITION),
             Catalog::OnlyConstraintValidation => Some(SqlState::INVALID_TABLE_DEFINITION),
             Catalog::InheritanceMismatch(_) => Some(SqlState::DATATYPE_MISMATCH),
             Catalog::RepeatedParent(_) | Catalog::DuplicateRelation(_) | Catalog::IndexExists | Catalog::TableExists => Some(SqlState::DUPLICATE_TABLE),
@@ -248,7 +250,8 @@ pub fn into_diagnostic(error: error::Error) -> Result<Diagnostic, io::Error> {
                 report.detail = Some("GRANT and REVOKE are not allowed on untrusted languages, because only superusers can use untrusted languages.".into());
                 return Ok(report);
             }
-            Catalog::RoleDependencies(_, detail) | Catalog::RolePermission(_, detail) => {
+            Catalog::DropCurrentUser => Some(SqlState::OBJECT_IN_USE),
+            Catalog::RoleCommentDenied(detail) | Catalog::RoleDependencies(_, detail) | Catalog::RolePermission(_, detail) => {
                 let code = if matches!(catalog, Catalog::RoleDependencies(..)) {
                     SqlState::DEPENDENT_OBJECTS_STILL_EXIST
                 } else {
@@ -271,9 +274,11 @@ pub fn into_diagnostic(error: error::Error) -> Result<Diagnostic, io::Error> {
             }
             Catalog::CannotGrantAs(_) | Catalog::CannotSetRole(_) | Catalog::NotOwner(..) | Catalog::SequencePermission(_) | Catalog::RelationPermission(..) | Catalog::PermissionDenied(_) => Some(SqlState::INSUFFICIENT_PRIVILEGE),
             Catalog::DeferredReference(..) | Catalog::MissingForeignHandler(_) | Catalog::IndexAlreadyOwned(_) => Some(SqlState::OBJECT_NOT_IN_PREREQUISITE_STATE),
-            Catalog::IndexNotUnique(_) | Catalog::IndexNonDefaultOrder(_) | Catalog::WrongTableIndex(..) => Some(SqlState::WRONG_OBJECT_TYPE),
+            Catalog::PrimaryNullsNotDistinct => Some(SqlState::INVALID_TABLE_DEFINITION),
+            Catalog::PartitionedIndexAdoption => Some(SqlState::FEATURE_NOT_SUPPORTED),
+            Catalog::IndexNotUnique(_) | Catalog::IndexNonDefaultOrder(..) | Catalog::WrongTableIndex(..) => Some(SqlState::WRONG_OBJECT_TYPE),
             Catalog::NoClusterIndex(_) => Some(SqlState::UNDEFINED_OBJECT),
-            Catalog::RolePasswordUnsupported | Catalog::PartialClusterIndex(_) => Some(SqlState::FEATURE_NOT_SUPPORTED),
+            Catalog::PartialClusterIndex(_) => Some(SqlState::FEATURE_NOT_SUPPORTED),
             Catalog::MissingTableIndex(..) | Catalog::IndexNotFound | Catalog::RoleNotFound
             | Catalog::ConcurrentRoleDrop(_) => Some(SqlState::UNDEFINED_OBJECT),
             Catalog::TableNotFound => Some(SqlState::UNDEFINED_TABLE),
@@ -306,7 +311,7 @@ pub fn into_diagnostic(error: error::Error) -> Result<Diagnostic, io::Error> {
             Catalog::PartitionCollationMismatch { .. } => Some(SqlState::COLLATION_MISMATCH),
             Catalog::PartitionColumnMismatch(_) => Some(SqlState::DATATYPE_MISMATCH),
             Catalog::RenameInheritedColumn(_) | Catalog::RenameColumnOnly(_)
-            | Catalog::RenameInheritedConstraint(_) | Catalog::RenameConstraintOnly(_) | Catalog::NonInheritableCheck(_) | Catalog::InheritedConstraint(..) | Catalog::InheritedColumn(_) | Catalog::InvalidColumnDefinition | Catalog::InvalidPartition | Catalog::PartitionKeyChange { .. } => Some(SqlState::INVALID_TABLE_DEFINITION),
+            | Catalog::RenameInheritedConstraint(_) | Catalog::RenameConstraintOnly(_) | Catalog::NonInheritableCheck(_) | Catalog::InheritedConstraint(..) | Catalog::InheritedColumn(_) | Catalog::AlterInheritedColumn(..) | Catalog::AlterInheritedConstraint(..) | Catalog::TemporaryParent(_) | Catalog::InvalidColumnDefinition | Catalog::InvalidPartition | Catalog::PartitionKeyChange { .. } => Some(SqlState::INVALID_TABLE_DEFINITION),
             Catalog::PartitionOverlap(_) | Catalog::NotPartitioned(_) => Some(SqlState::INVALID_OBJECT_DEFINITION),
             // Only the writer with the active authorization context may
             // attach the partition key and values.
@@ -398,6 +403,12 @@ pub fn into_diagnostic(error: error::Error) -> Result<Diagnostic, io::Error> {
             Catalog::SystemTrigger(_) | Catalog::CastOwnership(..) => Some(SqlState::INSUFFICIENT_PRIVILEGE),
             Catalog::SystemCast(_) => Some(SqlState::DEPENDENT_OBJECTS_STILL_EXIST),
             Catalog::InvalidCast(_) | Catalog::InvalidTriggerFunction(_) => Some(SqlState::INVALID_OBJECT_DEFINITION),
+            Catalog::ChangedInputName(_, signature) => {
+                let mut report =
+                    Diagnostic::error(SqlState::INVALID_FUNCTION_DEFINITION, catalog.to_string());
+                report.hint = Some(format!("Use DROP FUNCTION {signature} first."));
+                return Ok(report);
+            }
             Catalog::ChangedOutputColumns(signature) => {
                 let mut report = catalog_report(catalog, SqlState::INVALID_FUNCTION_DEFINITION);
                 report.detail = Some("Row type defined by OUT parameters is different.".into());
@@ -406,7 +417,7 @@ pub fn into_diagnostic(error: error::Error) -> Result<Diagnostic, io::Error> {
             }
             Catalog::ActiveRelation(..) | Catalog::PendingTriggers(..) => Some(SqlState::OBJECT_IN_USE),
             Catalog::InvalidFunctionReplacement(_) | Catalog::RemoveFunctionDefaults => Some(SqlState::INVALID_FUNCTION_DEFINITION),
-            Catalog::FunctionExists(_) => Some(SqlState::DUPLICATE_FUNCTION),
+            Catalog::FunctionExists(_) | Catalog::FunctionNameConflict(..) => Some(SqlState::DUPLICATE_FUNCTION),
             Catalog::NoOperatorClass(..) => {
                 let mut report = catalog_report(catalog, SqlState::UNDEFINED_OBJECT);
                 report.hint = Some("You must specify an operator class for the index or define a default operator class for the data type.".into());
@@ -648,7 +659,7 @@ pub fn into_diagnostic(error: error::Error) -> Result<Diagnostic, io::Error> {
             Catalog::UnpopulatedView(_) => Some(SqlState::OBJECT_NOT_IN_PREREQUISITE_STATE),
             Catalog::TypedTable(_) | Catalog::PartitionPersistence { .. } | Catalog::NotNullRequired(..) | Catalog::WrongObjectType | Catalog::NotSequence(_) => Some(SqlState::WRONG_OBJECT_TYPE),
             Catalog::UnexpectedColumnDependent(_) => Some(SqlState::INTERNAL_ERROR),
-            Catalog::DatabaseOwnerTarget | Catalog::DatabaseOwnerMember | Catalog::RowTypeInUse(..) | Catalog::CompositeTypeInUse(..) | Catalog::UnsupportedView | Catalog::UnsupportedConstraint => Some(SqlState::FEATURE_NOT_SUPPORTED),
+            Catalog::DatabaseOwnerTarget | Catalog::DatabaseOwnerMember | Catalog::RowTypeInUse(..) | Catalog::CompositeTypeInUse(..) | Catalog::UnsupportedView | Catalog::UnsupportedRoutineSecurity | Catalog::UnsupportedConstraint => Some(SqlState::FEATURE_NOT_SUPPORTED),
             Catalog::InvalidCatalog
             | Catalog::PartitionComparison(_)
             | Catalog::Storage(_)
@@ -777,7 +788,7 @@ pub(crate) fn failing_fields(
             "virtual".to_owned()
         } else {
             let ty = diagnostic_type(&column.column_type.sql_type)?;
-            let text = scalar::diagnostic_value(value, ty).ok()?;
+            let text = physical_expr::diagnostic_value(value, ty).ok()?;
             if ty == sql_types::Oid::DATE { style.format(text) } else { text }
         };
         values.push(text);
@@ -813,7 +824,7 @@ pub(crate) fn check_failure(
 
 fn stored_key(columns: &[(String, Option<sql_types::postgres::Oid>, values::ScalarValue)]) -> Option<String> {
     let names = columns.iter().map(|(name, _, _)| name.as_str()).collect::<Vec<_>>().join(", ");
-    let values = columns.iter().map(|(_, ty, v)| scalar::diagnostic_value(v, (*ty)?).ok()).collect::<Option<Vec<_>>>()?;
+    let values = columns.iter().map(|(_, ty, v)| physical_expr::diagnostic_value(v, (*ty)?).ok()).collect::<Option<Vec<_>>>()?;
     Some(format!("Key ({names})=({})", values.join(", ")))
 }
 
@@ -844,7 +855,7 @@ pub(crate) fn key_description<'a>(
         values.push(if ty.is_named_enum() && !value.is_null() {
             value.view(ty).ok()?.named_enum_label().ok()?.to_owned()
         } else {
-            scalar::diagnostic_value(value, diagnostic_type(ty)?).ok()?
+            physical_expr::diagnostic_value(value, diagnostic_type(ty)?).ok()?
         });
     }
     Some(format!("Key ({})=({})", names.join(", "), values.join(", ")))
@@ -901,6 +912,15 @@ pub(crate) fn write_failure(
                     .map(|key| if exclusion {
                         format!("{key} conflicts with existing key {}.", key.trim_start_matches("Key "))
                     } else { format!("{key} already exists.") });
+            } else if matches!(details, RowDetails::All) {
+                report.detail = table.index_for_tablet(tablet).and_then(|index| {
+                    let (label, ty) = index.expression_key.as_ref()?;
+                    let target = table.index_target(index.oid).ok()?;
+                    let [row_store::KeyPart::Expression(expr, _)] = target.parts.as_slice() else { return None };
+                    let value = expr.evaluate(row).ok()?;
+                    let text = physical_expr::diagnostic_value(&value, *ty).ok()?;
+                    Some(format!("Key ({label})=({text}) already exists."))
+                });
             }
             report
         }
@@ -940,7 +960,7 @@ pub(crate) fn with_assignment_target(error: error::Error, table: &catalog::Relat
 pub(crate) fn with_assignment_columns(
     error: error::Error, name: &str, columns: &[catalog_types::Column],
 ) -> error::Error {
-    let Some(assignment) = error.downcast_ref::<scalar::AssignmentDiagnostic>() else {
+    let Some(assignment) = error.downcast_ref::<physical_expr::AssignmentDiagnostic>() else {
         return error;
     };
     let Some(column) = columns

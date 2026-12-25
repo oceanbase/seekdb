@@ -89,9 +89,16 @@ impl<'a> Grouping<'a> {
     /// Sizes refer to consecutive slices of keys(), before key deduplication.
     pub fn set_factors(&self) -> Option<Vec<(bool, Vec<usize>)>> {
         child(self.0, Kind::GroupingSets)?;
-        Some(self.0.children.iter().map(|sets| (
-            sets.value != 0, sets.children.iter().map(|set| set.children.len()).collect()
-        )).collect())
+        let mut factors = Vec::new();
+        for sets in &self.0.children {
+            let sizes = sets.children.iter().map(|set| set.children.len());
+            if sets.value == 2 {
+                factors.extend(sizes.map(|size| (false, vec![size, 0])));
+            } else {
+                factors.push((sets.value == 1, sizes.collect()));
+            }
+        }
+        Some(factors)
     }
 
     pub fn distinct(&self) -> bool {
@@ -614,6 +621,16 @@ impl Node {
         Some(Update { syntax: self })
     }
 
+    /// The direct DML target, independent of source, conflict and RETURNING clauses.
+    pub fn modification_target(&self) -> Option<NamedTable<'_>> {
+        let source = match self.kind {
+            Kind::Insert => child(self, Kind::InsertTarget)?.children.first()?,
+            Kind::Update | Kind::Delete => query_sources(self).first()?,
+            _ => return None,
+        };
+        source.as_named_query_table()
+    }
+
     pub fn simple_insert_target(&self) -> Option<(NamedTable<'_>, &[Node])> {
         if self.kind != Kind::Insert
             || !self.children.iter().all(|child| {
@@ -629,7 +646,7 @@ impl Node {
         {
             return None;
         }
-        let table = insert_target(self).as_named_query_table()?;
+        let table = self.modification_target()?;
         if !table.index_hints.is_empty() || table.sampling.is_some() || table.snapshot.is_some() {
             return None;
         }
@@ -644,7 +661,7 @@ impl Node {
         }
         let mut rows = self.insert_value_rows()?;
         if rows.len() != 1 || !rows.next()?.is_empty() { return None; }
-        let table = insert_target(self).as_named_query_table()?;
+        let table = self.modification_target()?;
         let output = match child(self, Kind::Returning) {
             None => None,
             Some(items) => {
@@ -720,6 +737,10 @@ impl Node {
         })
     }
 
+    pub fn range_functions(&self) -> Option<&[Node]> {
+        (self.kind == Kind::RowsFrom).then_some(self.children.as_slice())
+    }
+
     pub fn as_generator_table(&self) -> Option<GeneratorTable<'_>> {
         use crate::expression::{call_name, is_call_expression};
 
@@ -727,7 +748,9 @@ impl Node {
             return None;
         }
         let call = collection_table_expression(self).unparenthesized();
-        let name = if is_call_expression(call) {
+        let name = if let Some(items) = call.range_functions() {
+            std::str::from_utf8(items.first()?.as_generator_table()?.name).ok()?
+        } else if is_call_expression(call) {
             call_name(call)
         } else if let Some([name]) = call.column_path() {
             std::str::from_utf8(name.as_text()).ok()?
@@ -1305,9 +1328,6 @@ pub fn assignment_value(assignment: &Node) -> &Node {
 
 fn assignment_pair(assignment: &Node) -> (&Node, &Node) {
     (assignment_target(assignment), assignment_value(assignment))
-}
-pub(crate) fn insert_target(insert: &Node) -> &Node {
-    &required(insert, Kind::InsertTarget).children[0]
 }
 pub(crate) fn insert_columns(insert: &Node) -> &[Node] {
     list(insert, Kind::InsertColumns)

@@ -110,6 +110,7 @@ fn expressions<T, I>(node: &Node<T, I>) -> Option<(&Node<T, I>, &[Item])> {
             Projection::Expressions {
                 items,
                 memo_slots: 0,
+                ..
             },
     } = node
     else {
@@ -283,10 +284,7 @@ fn inspect<'a, T, I>(root: &'a Node<T, I>, slot: usize) -> Option<Lookup<'a, T>>
 fn project<T, I>(input: Node<T, I>, items: Vec<Item>) -> Node<T, I> {
     Node::Projection {
         input: Box::new(input),
-        expressions: Projection::Expressions {
-            items,
-            memo_slots: 0,
-        },
+        expressions: Projection::from_items(items, 0),
     }
 }
 pub(in super::super) fn apply<C: PlanCatalog>(
@@ -378,7 +376,7 @@ pub(in super::super) fn apply<C: PlanCatalog>(
         *branch = project(
             Node::Filter {
                 input: Box::new(Node::BindOuter { input: row }),
-                predicates: vec![guard.clone()],
+                predicates: physical_expr::ExpressionGroup::predicates(vec![guard.clone()]),
             },
             vec![Item::Forward(InputSlot(1))],
         );
@@ -389,10 +387,7 @@ pub(in super::super) fn apply<C: PlanCatalog>(
     let Node::Projection { expressions, .. } = input.as_mut() else {
         unreachable!()
     };
-    *expressions = Projection::Expressions {
-        items: vec![Item::Forward(selected)],
-        memo_slots: 0,
-    };
+    *expressions = Projection::from_items(vec![Item::Forward(selected)], 0);
     let width = projected.len();
     let values = project(Node::BindOuter { input: outer }, projected);
     let right = Node::Join {
@@ -401,7 +396,7 @@ pub(in super::super) fn apply<C: PlanCatalog>(
         condition: top,
         method,
     };
-    condition.predicates.clear();
+    condition.predicates = Default::default();
     condition.reuse = InnerReuse::Scan;
     condition.lateral = true;
     let join = Node::Join {

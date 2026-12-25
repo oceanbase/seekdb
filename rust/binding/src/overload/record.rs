@@ -42,18 +42,12 @@ pub(super) fn check_comparable(catalog: &dyn Builtins, a: &SqlType, b: &SqlType)
     };
     let fields = descriptor(a)?;
     let other = descriptor(b)?;
-    if fields.len() != other.len() {
-        return Err(Diagnostic::error(SqlState::DATATYPE_MISMATCH,
-            "cannot compare record types with different numbers of columns").into());
-    }
-    for (index, ((_, lhs), (_, rhs))) in fields.iter().zip(&other).enumerate() {
-        if lhs.record_fields().is_some() && rhs.record_fields().is_some() {
-            check_comparable(catalog, lhs, rhs)?;
-        } else if lhs.oid() != rhs.oid() {
-            return Err(Diagnostic::error(SqlState::DATATYPE_MISMATCH,
-                format!("cannot compare dissimilar column types {} and {} at record column {}",
-                    catalog.type_label(lhs.oid())?, catalog.type_label(rhs.oid())?, index + 1)).into());
-        }
+    if let Some(error) = sql_function::record_mismatch(
+        fields.iter().map(|(_, ty)| ty),
+        other.iter().map(|(_, ty)| ty),
+        &|oid| catalog.type_label(oid),
+    )? {
+        return Err(error.into());
     }
     Ok(())
 }
@@ -106,7 +100,11 @@ pub(crate) fn whole_row(
                 return Ok(Some(Expr::Column(query::ColumnRef::Column(table.column_ref(&table.columns[0])))));
             }
             // Materialized CTEs have a scan handle but no catalog row type.
-            RangeTableEntry::Derived { .. } => Oid::RECORD,
+            RangeTableEntry::Derived { .. }
+            | RangeTableEntry::Generator {
+                function_source: true,
+                ..
+            } => Oid::RECORD,
             RangeTableEntry::Table(_) | RangeTableEntry::CommonTable { .. } if !table.null_extended => Oid::RECORD,
             _ => continue,
         };
@@ -117,17 +115,16 @@ pub(crate) fn whole_row(
             .map(|column| Expr::Column(query::ColumnRef::Column(table.column_ref(column))))
             .collect();
         let mut row = construct(Function::WholeRow(table.id, 0), fields, oid)?;
-        if let RangeTableEntry::Generator { argument, .. } = &table.relation {
-            if let Expr::Call { return_type, .. } = &mut row {
-                *return_type = argument.sql_type().ok_or_else(sql_error::unsupported)?;
-            }
-        }
         if oid == Oid::RECORD {
             let fields = table.columns.iter().filter(|c| c.visibility == catalog_types::ColumnVisibility::Visible)
                 .map(|c| Ok((String::from_utf8(c.name.clone())?, c.column_type.sql_type.clone())))
                 .collect::<error::Result<_>>()?;
             if let Expr::Call { return_type, .. } = &mut row {
                 *return_type = SqlType::anonymous_record(fields).ok_or_else(sql_error::unsupported)?;
+            }
+        } else if let RangeTableEntry::Generator { argument, .. } = &table.relation {
+            if let Expr::Call { return_type, .. } = &mut row {
+                *return_type = argument.sql_type().ok_or_else(sql_error::unsupported)?;
             }
         }
         return Ok(Some(row));
@@ -283,6 +280,7 @@ fn bind_json_value(tables: &crate::Scope<'_>, value: &mut Expr) -> error::Result
             table.columns.iter().filter(|c| c.visibility == catalog_types::ColumnVisibility::Visible)
                 .map(|c| c.name.clone()).collect::<Vec<_>>()
         }
+        Function::Record | Function::RecordLiteral if return_type.is_composite() => return Ok(()),
         Function::Record | Function::RecordLiteral => return_type.record_fields()
             .map(|fields| fields.iter().map(|(name, _)| name.as_bytes().to_vec()).collect())
             .unwrap_or_else(|| (1..=operands.len()).map(|i| format!("f{i}").into_bytes()).collect()),
@@ -312,7 +310,44 @@ pub(super) fn cast(catalog: &dyn Builtins, value: Expr, oid: Oid, context: Coerc
     if value.sql_type().is_some_and(|ty| ty.base_type() == &target) {
         return Ok(value);
     }
+    let value = if let Expr::Row(fields) = value {
+        anonymous(fields)?
+    } else {
+        value
+    };
     let fields = catalog.composite_fields(oid)?;
+    if let Some(source) = value.sql_type().filter(|ty| ty.is_composite()) {
+        if catalog.inherits_row_type(source.oid(), oid)? {
+            if matches!(&value, Expr::Call { function: Function::Cast, operands, .. }
+                if matches!(operands.as_ref(), [Expr::Null])) {
+                return super::call(Function::Cast, vec![Expr::Null], target);
+            }
+            // Parent fields need not be a prefix in multiple inheritance.
+            // Only project constructors whose fields can safely be reordered.
+            if let Expr::Call { function: Function::Record | Function::RecordLiteral | Function::WholeRow(..),
+                operands, nullable: false, .. } = &value {
+                let source_fields = catalog.composite_fields(source.oid())?;
+                let mut projected = Vec::with_capacity(fields.len());
+                if operands.len() != source_fields.len() || operands.iter().any(Expr::is_volatile) {
+                    return Err(sql_error::unsupported());
+                }
+                for field in &fields {
+                    let i = source_fields.iter().position(|f| f == field).ok_or_else(sql_error::invalid_row)?;
+                    projected.push(operands[i].clone());
+                }
+                return construct(Function::Record, projected, oid);
+            }
+        }
+        return Err(Diagnostic::error(
+            SqlState::CANNOT_COERCE,
+            format!(
+                "cannot cast type {} to {}",
+                catalog.type_label(source.oid())?,
+                catalog.type_label(oid)?
+            ),
+        )
+        .into());
+    }
     let field_value = |value: Expr, ty: SqlType| {
         if ty.is_domain() && value.sql_type().as_ref() != Some(&ty) {
             let base = coerce(catalog, value, ty.base_type().clone(), Coercion::Explicit)?;
@@ -324,7 +359,7 @@ pub(super) fn cast(catalog: &dyn Builtins, value: Expr, oid: Oid, context: Coerc
     match value {
         Expr::Null => super::call(Function::Cast, vec![Expr::Null], target),
         Expr::Call {
-            function: Function::Record | Function::RecordLiteral,
+            function: Function::Record | Function::RecordLiteral | Function::WholeRow(..),
             operands,
             ..
         } => {
@@ -344,20 +379,18 @@ pub(super) fn cast(catalog: &dyn Builtins, value: Expr, oid: Oid, context: Coerc
             construct(Function::Record, values, oid)
         }
         Expr::Literal(ref lit) if lit.form == LiteralForm::Text => {
-            let invalid = || {
-                Diagnostic::error(
-                    SqlState::INVALID_TEXT_REPRESENTATION,
-                    "malformed record literal",
-                )
-            };
-            let values = if fields.is_empty() && lit.bytes.as_ref() == b"()" {
-                Vec::new()
-            } else {
-                sql_types::postgres::record::parse(&lit.bytes).map_err(|_| invalid())?
-            };
-            if values.len() != fields.len() {
-                return Err(invalid().into());
-            }
+            let values = sql_types::postgres::record::parse_typed(&lit.bytes, fields.len())
+                .map_err(|detail| {
+                    let mut error = Diagnostic::error(
+                        SqlState::INVALID_TEXT_REPRESENTATION,
+                        format!(
+                            r#"malformed record literal: "{}""#,
+                            String::from_utf8_lossy(&lit.bytes)
+                        ),
+                    );
+                    error.detail = Some(detail.into());
+                    error
+                })?;
             let operands = values
                 .into_iter()
                 .zip(fields)

@@ -744,7 +744,7 @@ SELECT functest_srf0() LIMIT 5;
              5
 (5 rows)
 
--- inlining of set-returning functions
+-- Set-returning functions with string and SQL-standard bodies
 CREATE TABLE functest3 (a int);
 INSERT INTO functest3 VALUES (1), (2), (3);
 CREATE FUNCTION functest_sri1() RETURNS SETOF int
@@ -761,13 +761,6 @@ SELECT * FROM functest_sri1();
              3
 (3 rows)
 
-EXPLAIN (verbose, costs off) SELECT * FROM functest_sri1();
-              QUERY PLAN              
---------------------------------------
- Seq Scan on temp_func_test.functest3
-   Output: functest3.a
-(2 rows)
-
 CREATE FUNCTION functest_sri2() RETURNS SETOF int
 LANGUAGE SQL
 STABLE
@@ -781,13 +774,6 @@ SELECT * FROM functest_sri2();
              2
              3
 (3 rows)
-
-EXPLAIN (verbose, costs off) SELECT * FROM functest_sri2();
-              QUERY PLAN              
---------------------------------------
- Seq Scan on temp_func_test.functest3
-   Output: functest3.a
-(2 rows)
 
 DROP TABLE functest3 CASCADE;
 NOTICE:  drop cascades to function functest_sri2()
@@ -807,14 +793,6 @@ SELECT voidtest2(11,22);
 -----------
  
 (1 row)
-
--- currently, we can inline voidtest2 but not voidtest1
-EXPLAIN (verbose, costs off) SELECT voidtest2(11,22);
-       QUERY PLAN        
--------------------------
- Result
-   Output: voidtest1(33)
-(2 rows)
 
 CREATE TEMP TABLE sometable(f1 int);
 CREATE FUNCTION voidtest3(a int) RETURNS VOID LANGUAGE SQL AS

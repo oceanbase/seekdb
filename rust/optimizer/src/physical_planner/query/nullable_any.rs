@@ -136,16 +136,16 @@ impl Required {
         b.append_columns(&mut cols)?;
         // Retain the range numbers of the original query without adding
         // any slots for the relation outside the subplan's scope.
-        let mut lower = Lowering::join(vec![&[], &b.slots]);
-        let (predicates, test) = lower.subquery(&sub.slots, predicates, test)?;
-        params.extend(lower.parameter_types());
-        let filtered = PhysicalNode::SubqueryFilter {
+        let mut bindings = PhysicalExprBuilder::join(vec![&[], &b.slots]);
+        let (predicates, test) = bindings.subquery(&sub.slots, predicates, test)?;
+        params.extend(bindings.parameter_types());
+        let filtered = Operator::SubqueryFilter {
             outer: Box::new(outer_node(b.source)),
             inner: sub.source,
-            predicates,
+            predicates: physical_expr::ExpressionGroup::predicates(predicates),
             test,
         };
-        let root = PhysicalNode::Join {
+        let root = Operator::Join {
             outer: Box::new(outer_node(a.source)),
             inner: Inner::Query(Box::new(PhysicalPlan {
                 root: filtered,
@@ -157,7 +157,7 @@ impl Required {
                 widths: (a.slots.len(), b.slots.len()),
             },
             condition: JoinCondition {
-                predicates: vec![],
+                predicates: Default::default(),
                 output: JoinOutput::Matches,
                 reuse: InnerReuse::Scan,
                 lateral: false,
@@ -167,7 +167,7 @@ impl Required {
             },
         };
         let mut plan =
-            lower::project_query(spec, Lowering::join(vec![&a.slots, &b.slots]), root, limit)?;
+            builder::project_query(spec, PhysicalExprBuilder::join(vec![&a.slots, &b.slots]), root, limit)?;
         plan.parameter_types.extend(params);
         Ok((plan, ColumnOrigins::Relations(vec![a.origin, b.origin])))
     }

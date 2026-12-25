@@ -67,7 +67,7 @@ pub(in super::super) fn join<T, I>(
             lateral: false,
             left_nulls: None,
             output,
-            predicates: vec![],
+            predicates: Default::default(),
         },
     }
 }
@@ -115,9 +115,6 @@ pub(super) fn preserved<T, I>(
         .collect();
     Node::Projection {
         input: Box::new(result),
-        expressions: Projection::Expressions {
-            items,
-            memo_slots: 0,
-        },
+        expressions: Projection::from_items(items, 0),
     }
 }

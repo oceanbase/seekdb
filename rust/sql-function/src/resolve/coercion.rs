@@ -21,6 +21,7 @@ pub enum ConversionPath {
     Identity,
     Catalog(Cast),
     Relabel,
+    ParentRow,
     Array,
     InputOutput,
 }
@@ -43,12 +44,16 @@ pub fn conversion_path<C: FunctionCatalog + ?Sized>(
     {
         return Ok(Some(ConversionPath::Catalog(rule)));
     }
+    if !from.is_builtin() && !to.is_builtin() && catalog.inherits_row_type(from, to)? {
+        return Ok(Some(ConversionPath::ParentRow));
+    }
     if from == Oid::INT2_VECTOR && to == Oid::INT2_ARRAY {
         return Ok(Some(ConversionPath::Relabel));
     }
     // The array kernel accepts canonical element text for these destinations.
     // Vector types have a distinct external representation.
-    let array = (to == Oid::REGTYPE_ARRAY && matches!(from, Oid::OID_VECTOR | Oid::OID_ARRAY | Oid::INT4_ARRAY | Oid::TEXT_ARRAY))
+    let array = (from.is_calendar_array() && (to.is_calendar_array() || to == Oid::TIME_ARRAY))
+        || (to == Oid::REGTYPE_ARRAY && matches!(from, Oid::OID_VECTOR | Oid::OID_ARRAY | Oid::INT4_ARRAY | Oid::TEXT_ARRAY))
         || (from == Oid::REGTYPE_ARRAY && to == Oid::OID_ARRAY)
         || (matches!(to, Oid::FLOAT4_ARRAY | Oid::FLOAT8_ARRAY | Oid::NUMERIC_ARRAY)
             && matches!(from, Oid::INT2_ARRAY | Oid::INT4_ARRAY | Oid::INT8_ARRAY | Oid::NUMERIC_ARRAY | Oid::FLOAT4_ARRAY | Oid::FLOAT8_ARRAY))

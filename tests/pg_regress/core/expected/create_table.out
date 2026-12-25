@@ -96,9 +96,9 @@ ERROR:  syntax error at or near "OIDS"
 LINE 1: CREATE TABLE withoid() WITH OIDS;
                                     ^
 CREATE TABLE withoid() WITH (oids);
-ERROR:  tables declared WITH OIDS are not supported
+ERROR:  SQL feature is not supported
 CREATE TABLE withoid() WITH (oids = true);
-ERROR:  tables declared WITH OIDS are not supported
+ERROR:  SQL feature is not supported
 -- temporary tables are ignored by pg_filenode_relation().
 CREATE TEMP TABLE relation_filenode_check(c1 int);
 SELECT relpersistence,
@@ -324,10 +324,10 @@ create table partitioned2
   partition of partitioned for values in ('(2,4)'::partitioned);
 explain (costs off)
 select * from partitioned where row(a,b)::partitioned = '(1,2)'::partitioned;
-                        QUERY PLAN                         
------------------------------------------------------------
+                                    QUERY PLAN                                     
+-----------------------------------------------------------------------------------
  Seq Scan on partitioned1 partitioned
-   Filter: (ROW(a, b)::partitioned = '(1,2)'::partitioned)
+   Filter: (ROW(a, b)::partitioned = ROW('1'::integer, '2'::integer)::partitioned)
 (2 rows)
 
 drop table partitioned;
@@ -340,10 +340,10 @@ create table partitioned2
   partition of partitioned for values in ('(2,4)');
 explain (costs off)
 select * from partitioned where partitioned = '(1,2)'::partitioned;
-                           QUERY PLAN                            
------------------------------------------------------------------
+                                    QUERY PLAN                                     
+-----------------------------------------------------------------------------------
  Seq Scan on partitioned1 partitioned
-   Filter: ((partitioned.*)::partitioned = '(1,2)'::partitioned)
+   Filter: (ROW(a, b)::partitioned = ROW('1'::integer, '2'::integer)::partitioned)
 (2 rows)
 
 \d+ partitioned1

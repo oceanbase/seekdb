@@ -15,17 +15,18 @@
 //! Extract necessary per-input restrictions from a disjunctive join.
 //! The full join condition is still checked on every candidate pair.
 use super::{
-    access, input, ColumnOrigin, LogicalPlan, Lowering, PlanCatalog, ProjectionSpec, Unsupported,
+    access, input, ColumnOrigin, LogicalPlan, PhysicalExprBuilder, PlanCatalog, ProjectionSpec, Unsupported,
 };
 use physical_plan::{
-    HeapFetch, Inner, InnerReuse, JoinCondition, JoinMethod, JoinOutput, PhysicalNode as Node,
+    HeapFetch, Inner, InnerReuse, JoinCondition, JoinMethod, JoinOutput, Operator as Node,
     PhysicalPlan, PrimaryKeySelection, PrimaryScan, Projection, ProjectionItem, ScanAccess,
     TupleSearch,
 };
 use query::{
     ColumnRef, Comparison, Expr, JoinKind, LogicalOperator as Op, Predicate, RelationIndex,
 };
-use scalar::{InputSlot, ScalarValue};
+use physical_expr::InputSlot;
+use values::ScalarValue;
 use sql_types::{RowLayout, SqlType};
 use std::collections::BTreeMap;
 
@@ -199,10 +200,10 @@ impl Path {
                     v.relation = RelationIndex(0);
                     Some(Expr::Column(ColumnRef::Column(v)))
                 });
-                let pred = Lowering::new(&scan.slots).predicate(&local)?;
+                let pred = PhysicalExprBuilder::new(&scan.slots).predicate(&local)?;
                 root = Node::Filter {
                     input: Box::new(root),
-                    predicates: vec![pred],
+                    predicates: physical_expr::ExpressionGroup::predicates(vec![pred]),
                 };
             }
             inputs.push(PhysicalPlan {
@@ -221,7 +222,7 @@ impl Path {
             });
         }
         let i = usize::from(self.reverse);
-        let test = Lowering::join(vec![&slots[i], &slots[1 - i]]).predicate(&p)?;
+        let test = PhysicalExprBuilder::join(vec![&slots[i], &slots[1 - i]]).predicate(&p)?;
         let inner = inputs.pop().ok_or(Unsupported)?;
         let outer = inputs.pop().ok_or(Unsupported)?;
         let mut root = Node::Join {
@@ -231,7 +232,7 @@ impl Path {
             condition: JoinCondition {
                 reuse: InnerReuse::Materialize,
                 on_probes: vec![],
-                predicates: vec![test],
+                predicates: physical_expr::ExpressionGroup::predicates(vec![test]),
                 output: JoinOutput::Matches,
                 left_nulls: None,
                 lateral: false,
@@ -246,10 +247,7 @@ impl Path {
                 .collect();
             root = Node::Projection {
                 input: Box::new(root),
-                expressions: Projection::Expressions {
-                    items,
-                    memo_slots: 0,
-                },
+                expressions: Projection::from_items(items, 0),
             };
         }
         spec.filter.clear();

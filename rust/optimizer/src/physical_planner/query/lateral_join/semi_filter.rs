@@ -81,6 +81,7 @@ pub(in super::super) fn apply<T, I>(
             Projection::Expressions {
                 items,
                 memo_slots: 0,
+                ..
             },
     } = root
     else {
@@ -124,7 +125,7 @@ pub(in super::super) fn apply<T, I>(
     let [probe] = probes.as_mut_slice() else {
         return None;
     };
-    if probe.independent || !matches!(probe.kind, ProbeKind::Exists(_)) {
+    if probe.fixed_for_scan() || !matches!(probe.kind, ProbeKind::Exists(_)) {
         return None;
     }
     let Node::Projection {
@@ -133,6 +134,7 @@ pub(in super::super) fn apply<T, I>(
             Projection::Expressions {
                 items: targets,
                 memo_slots: 0,
+                ..
             },
     } = &mut probe.input
     else {
@@ -171,7 +173,7 @@ pub(in super::super) fn apply<T, I>(
         if condition.parent_width != 0 || !condition.predicates.is_empty() {
             return None;
         }
-        condition.predicates.push(test.clone());
+        condition.predicates.push_predicate(test.clone());
     }
     // With a restriction on the smaller (or equally large) input, build
     // the underlying equijoin on that side before probing the semi join.

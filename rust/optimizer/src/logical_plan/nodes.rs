@@ -53,7 +53,7 @@ pub struct RowProbe<'sql> {
 }
 
 /// Existing bindings moved from the recursive term and its defining CTE.
-/// They expire at lowering, before the physical plan can enter a cache.
+/// Planning consumes these bindings before a physical plan can enter a cache.
 pub struct WorkTable<'sql> {
     pub name: Vec<u8>,
     pub alias: Option<std::borrow::Cow<'sql, [u8]>>,

@@ -41,10 +41,14 @@ pub(super) fn execute(
             resolver, name, &types, false, false, notices, parser::RoutineTarget::Aggregate, &[],
         )?.ok_or_else(sql_error::invalid_row)?;
         let (tag, change) = match syntax.command {
-            SupportCommand::RenameAggregate(_, dest) =>
-                ("ALTER AGGREGATE", FunctionChange::RenameAggregate(std::str::from_utf8(dest)?)),
-            SupportCommand::CommentAggregate(_, text) =>
-                ("COMMENT", FunctionChange::CommentAggregate(text.map(std::str::from_utf8).transpose()?)),
+            SupportCommand::RenameAggregate(_, dest) => (
+                "ALTER AGGREGATE",
+                FunctionChange::RenameAggregate(std::str::from_utf8(dest)?),
+            ),
+            SupportCommand::CommentAggregate(_, text) => (
+                "COMMENT",
+                FunctionChange::CommentAggregate(text.map(std::str::from_utf8).transpose()?),
+            ),
             _ => unreachable!(),
         };
         ddl.alter_function(oid, change)?;

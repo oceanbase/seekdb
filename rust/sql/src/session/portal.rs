@@ -53,6 +53,7 @@ pub(super) struct Rows {
 pub(super) use parser::CursorMotion as Motion;
 mod command;
 mod query;
+pub(super) use query::QueryPlan;
 
 fn missing(name: &str) -> error::Error {
     Diagnostic::error(

@@ -17,11 +17,12 @@
 //! Otherwise the constant key supplies an exact index bound.
 use super::{access, LogicalPlan, PlanCatalog, ProjectionSpec};
 use physical_plan::{
-    HeapFetch, IndexSearch, Inner, InnerReuse, JoinMethod, JoinOutput, PhysicalNode as Node,
+    HeapFetch, IndexSearch, Inner, InnerReuse, JoinMethod, JoinOutput, Operator as Node,
     PhysicalPlan, Projection, ProjectionItem as Item, ScanAccess, TupleSearch,
 };
 use query::{ColumnIdentity, ColumnRef, Comparison, Expr, JoinKind, Predicate};
-use scalar::{InputSlot, ScalarValue};
+use physical_expr::InputSlot;
+use values::ScalarValue;
 
 #[derive(Clone, Copy)]
 pub(super) struct Request {
@@ -220,7 +221,7 @@ impl Request {
         };
         condition.reuse = InnerReuse::Scan;
         // The only ON predicate is enforced by the exact equality bound.
-        condition.predicates.clear();
+        condition.predicates = Default::default();
         // request() only accepts an empty WHERE or this same single
         // equality for an implicit inner join.
         filters.clear();
@@ -239,10 +240,7 @@ impl Request {
             .collect();
         *root = Node::Projection {
             input: Box::new(join),
-            expressions: Projection::Expressions {
-                items,
-                memo_slots: 0,
-            },
+            expressions: Projection::from_items(items, 0),
         };
         Ok(())
     }
@@ -278,7 +276,7 @@ pub(super) fn discard_unit<T, I>(root: &mut Node<T, I>, filters: &[Predicate]) {
     else {
         return;
     };
-    use scalar::PhysicalExprKind as Kind;
+    use physical_expr::PhysicalExprKind as Kind;
     if condition.lateral
         || condition.parent_width != 0
         || condition.left_nulls.is_some()
@@ -303,6 +301,7 @@ pub(super) fn discard_unit<T, I>(root: &mut Node<T, I>, filters: &[Predicate]) {
             Projection::Expressions {
                 items: constants,
                 memo_slots: 0,
+                ..
             },
     } = outer.as_mut()
     else {
@@ -317,6 +316,7 @@ pub(super) fn discard_unit<T, I>(root: &mut Node<T, I>, filters: &[Predicate]) {
             Projection::Expressions {
                 items,
                 memo_slots: 0,
+                ..
             },
         ..
     } = &mut branch.root

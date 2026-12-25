@@ -23,7 +23,7 @@ use crate::rows::{Binding, CommonRows, DeferredChecks};
 use crate::session::{QueryRows, ReadPlan};
 use crate::{QuerySource, WriteSource};
 use binding::state::Parameters;
-use executor::plan::{write::WriteOperation, PhysicalNode};
+use physical_plan::{write::WriteOperation, Operator};
 use executor::WriteBatch;
 use std::mem;
 
@@ -201,10 +201,10 @@ impl Command {
         let mut node = source.root();
         loop {
             match node {
-                PhysicalNode::Projection { input, .. } | PhysicalNode::Filter { input, .. } => {
+                Operator::Projection { input, .. } | Operator::Filter { input, .. } => {
                     node = input
                 }
-                PhysicalNode::Scan { table, .. } => return table.common_slot() == Some(producer),
+                Operator::Scan { table, .. } => return table.common_slot() == Some(producer),
                 _ => return false,
             }
         }
@@ -545,6 +545,7 @@ impl Session {
         after: &mut AfterQueue,
         query: QuerySource<'_>,
         params: (Parameters<'_>, &[ScalarValue]),
+        expected: &[catalog::RelationVersion],
         named: Option<&super::NamedWrite<'_>>,
     ) -> error::Result<(Output,Option<GroupPlan>)> {
         let mut group = writer.nested();
@@ -555,6 +556,10 @@ impl Session {
         let mut summary = options.filter(|o| o.summary).map(|_| Summary::default());
         let planning = Summary::start(&summary);
         let (common, mut commands, body) = bind_group(access, Some(writer), control, query, params.0, observation.as_mut())?;
+        WritePlan::check_targets(expected, commands.iter().filter_map(|command| match &command.operation {
+            Operation::Write { plan } => Some(plan.target_version()),
+            _ => None,
+        }))?;
         if let Some(named) = named {
             let main = commands.last().ok_or_else(sql_error::invalid_row)?;
             named.selected(main.columns())?;
@@ -631,6 +636,53 @@ impl Session {
         }
         Ok((main,None))
     }
+}
+
+// A recursive WITH materializes its reads incrementally. Lock and resolve
+// all write targets in binding order before any definition can have effects.
+// No read plans, working rows or statement-local bindings survive this check.
+pub(super) fn check_streamed<'a>(
+    access: &Access<'_>, writer: &Writer<'_>, query: QuerySource<'_>, expected: &'a [catalog::RelationVersion],
+) -> error::Result<&'a [catalog::RelationVersion]> {
+    if expected.is_empty() { return Ok(expected); }
+    // Even a read-only definition can call nextval(). Resolve the main
+    // target first when it is the only write, without ordering any reads.
+    let scope = access.with_common(&[]);
+    let resolve = |node: &parser::Node| -> error::Result<catalog::RelationVersion> {
+        let action = node.merge_actions().map_or(node, |(first, _)| first);
+        let target = action.modification_target().ok_or_else(sql_error::unsupported)?;
+        let kind = match action.kind() {
+            parser::NodeKind::Insert => crate::WriteKind::Insert,
+            parser::NodeKind::Update => crate::WriteKind::Update,
+            parser::NodeKind::Delete => crate::WriteKind::Delete,
+            _ => return Err(sql_error::unsupported()),
+        };
+        let command = if action.is_merge_action() {
+            crate::write::ViewCommand::Merge
+        } else if action.joined_write_target().is_some() {
+            crate::write::ViewCommand::Joined
+        } else {
+            crate::write::ViewCommand::Ordinary
+        };
+        let table = scope.action_target((&target).into(), &kind, command);
+        if writer.can_rebind && access.needs_rebind(&table)? {
+            return Err(super::TxFailure::StaleWrite.into());
+        }
+        Ok(WritePlan::version(&table?.handle))
+    };
+    let main = query.node.as_query().is_none() && query.node.merge_read().is_none();
+    let (definitions, target) = expected.split_at(expected.len() - usize::from(main));
+    if !definitions.is_empty() {
+        let ordered = binding::ordered_ctes(query.node.materialized_with_clause())?;
+        let versions = ordered.iter().map(|d| d.query)
+            .filter(|node| node.as_query().is_none() && node.merge_read().is_none())
+            .map(resolve).collect::<error::Result<Vec<_>>>()?;
+        WritePlan::check_targets(definitions, versions)?;
+    }
+    if main {
+        WritePlan::check_targets(target, [resolve(query.node)?])?;
+    }
+    Ok(target)
 }
 
 fn bind_group(

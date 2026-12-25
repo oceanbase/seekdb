@@ -26,13 +26,13 @@ pub(crate) struct JoinedView {
     pub keys: [usize; 2],
     pub columns: Vec<(usize, usize)>,
     pub action: Option<JoinedUpdate>,
-    pub filter: Option<std::sync::Arc<scalar::PhysicalExpr>>,
+    pub filter: Option<std::sync::Arc<physical_expr::PhysicalExpr>>,
 }
 
 pub(crate) struct JoinedUpdate {
     pub old_key: usize,
     pub expressions: Vec<(u64, Expr)>,
-    pub assignments: Vec<(usize, std::sync::Arc<scalar::PhysicalExpr>)>,
+    pub assignments: Vec<(usize, std::sync::Arc<physical_expr::PhysicalExpr>)>,
     pub output: Vec<(usize, usize)>,
     pub early_source: Option<Vec<(usize, usize)>>,
 }
@@ -75,7 +75,7 @@ impl JoinedView {
         let mut test = test.clone();
         if let Predicate::Compare { left: Expr::Column(ColumnRef::Column(var)), .. } = &mut test {
             var.identity = query::ColumnIdentity::Catalog(query::CatalogColumnId(ids[slot]));
-            self.filter = Some(codegen::row_expression(&Expr::Predicate(Box::new(test)), &ids)?);
+            self.filter = Some(plan_builder::build_row_expression(&Expr::Predicate(Box::new(test)), &ids)?);
         }
         Ok(())
     }
@@ -154,7 +154,7 @@ impl Access<'_> {
             let mut assignments = Vec::new();
             for (id, expr) in &rule.assignments {
                 for oid in expr.called_functions() { resolver.require_execute(oid)?; }
-                assignments.push((slot(0, *id).ok_or(catalog::Error::InvalidCatalog)?, codegen::row_expression(expr, &ids)?));
+                assignments.push((slot(0, *id).ok_or(catalog::Error::InvalidCatalog)?, plan_builder::build_row_expression(expr, &ids)?));
             }
             Some(JoinedUpdate { expressions: rule.assignments.clone(), old_key: old as usize - 1, assignments, output, early_source: None })
         } else { None };

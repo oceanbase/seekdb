@@ -94,6 +94,10 @@ impl ClusterCatalog {
 
     /// The marker, fixed roots, indexes and seed rows have one WAL decision.
     pub fn initialize(&self, engine: &impl Bootstrap) -> Result<()> {
+        self.initialize_with_password(engine, None)
+    }
+
+    pub fn initialize_with_password(&self, engine: &impl Bootstrap, verifier: Option<String>) -> Result<()> {
         let snapshot = engine.current_view()?;
         let marker = Records {
             snapshot: &snapshot,
@@ -132,6 +136,7 @@ impl ClusterCatalog {
                 })?;
             }
             let root = RoleOptions {
+                password: Some(verifier.clone()),
                 login: Some(true),
                 superuser: Some(true),
                 createrole: Some(true),
@@ -503,16 +508,25 @@ trait Seed: Copy {
                 collprovider: provider.into(), collencoding: if provider == "b" { 6 } else { -1 }, collisdeterministic: 1,
             })?;
         }
-        self.accept(&RangeDefinition {
-            rngtypid: Oid::INT4_RANGE,
-            rngsubtype: Oid::INT4,
-            rngmultitypid: Oid::INT4_MULTIRANGE,
-            rngcollation: Oid::INVALID,
-            rngsubopc: Oid(1978),
-            rngconstruct2: Oid::INVALID, rngconstruct3: Oid::INVALID,
-            rngmltconstruct0: Oid::INVALID, rngmltconstruct1: Oid::INVALID, rngmltconstruct2: Oid::INVALID,
-            rngcanonical: Oid::INVALID, rngsubdiff: Oid::INVALID,
-        })?;
+        for (rngtypid, rngsubtype, rngmultitypid, rngsubopc) in [
+            (Oid::INT4_RANGE, Oid::INT4, Oid::INT4_MULTIRANGE, Oid(1978)),
+            (Oid::NUM_RANGE, Oid::NUMERIC, Oid::NUM_MULTIRANGE, Oid(3125)),
+        ] {
+            self.accept(&RangeDefinition {
+                rngtypid,
+                rngsubtype,
+                rngmultitypid,
+                rngcollation: Oid::INVALID,
+                rngsubopc,
+                rngconstruct2: Oid::INVALID,
+                rngconstruct3: Oid::INVALID,
+                rngmltconstruct0: Oid::INVALID,
+                rngmltconstruct1: Oid::INVALID,
+                rngmltconstruct2: Oid::INVALID,
+                rngcanonical: Oid::INVALID,
+                rngsubdiff: Oid::INVALID,
+            })?;
+        }
         for ty in builtin_types() {
             self.accept(&ty)?;
         }
@@ -530,7 +544,7 @@ trait Seed: Copy {
             if function.oid == procedure::PARSE_IDENT {
                 function.proargnames = Some("{str,strict}".into());
             }
-            if let Some(names) = sql_types::postgres::routines::json_path_arguments(function.oid) {
+            if let Some(names) = sql_types::postgres::routines::argument_names(function.oid) {
                 function.proargnames = Some(sql_types::postgres::encode_text_array(
                     names.iter().map(|name| (*name).to_owned()),
                 ));

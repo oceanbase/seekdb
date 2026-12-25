@@ -33,8 +33,8 @@ impl Proof {
         }
     }
 
-    pub(super) fn project(mut self, projection: &executor::plan::Projection) -> Option<Self> {
-        use executor::plan::{Projection, ProjectionItem};
+    pub(super) fn project(mut self, projection: &physical_plan::Projection) -> Option<Self> {
+        use physical_plan::{Projection, ProjectionItem};
         match (&mut self, projection) {
             (Self::Base(_, cols), Projection::Prefix(n)) => cols.truncate(*n),
             (Self::Base(_, cols), Projection::Expressions { items, .. }) => {
@@ -105,7 +105,7 @@ pub(super) fn is_merge(method: &JoinMethod) -> bool {
     }
 }
 
-fn coalesced(slots: &Slots, keys: &[scalar::InputSlot]) -> Option<String> {
+fn coalesced(slots: &Slots, keys: &[physical_expr::InputSlot]) -> Option<String> {
     let terms = keys
         .iter()
         .map(|key| slots.get(key.0)?.as_ref()?.text())
@@ -124,7 +124,7 @@ impl<'a> Description<'a> {
         method: &JoinMethod,
         left: &mut Input,
         right: &mut Input,
-        pairs: &[(scalar::InputSlot, scalar::InputSlot)],
+        pairs: &[(physical_expr::InputSlot, physical_expr::InputSlot)],
         keys: &mut Vec<String>,
     ) -> Option<()> {
         use JoinMethod::*;
@@ -255,7 +255,7 @@ impl<'a> Description<'a> {
             }
         }
         let (condition, pairs, build_left, materialize) = match node {
-            PhysicalNode::Join {
+            PhysicalOperator::Join {
                 inner,
                 method,
                 condition,
@@ -322,7 +322,7 @@ impl<'a> Description<'a> {
                     }
                 }
                 let (pairs, build_left) = match method {
-                    JoinMethod::NestedLoop { probe: None } => (Vec::new(), false),
+                    JoinMethod::NestedLoop { probe: None } | JoinMethod::RecordHash { .. } => (Vec::new(), false),
                     JoinMethod::Merge { keys } | JoinMethod::MergeDescending { keys } => {
                         (keys.clone(), false)
                     }
@@ -377,7 +377,7 @@ impl<'a> Description<'a> {
                 };
                 (condition, pairs, build_left, materialize)
             }
-            PhysicalNode::IndexNestedLoopJoin(join) => {
+            PhysicalOperator::IndexNestedLoopJoin(join) => {
                 let binding = access.binding(&join.inner.table).ok()?;
                 let mut leaves = binding.leaves();
                 let (_, table) = leaves.next()?;
@@ -475,7 +475,7 @@ impl<'a> Description<'a> {
                 *disabled = index::disabled(access, index.as_ref());
                 (
                     &join.condition,
-                    slot.map(|s| (join.outer_slot, scalar::InputSlot(s)))
+                    slot.map(|s| (join.outer_slot, physical_expr::InputSlot(s)))
                         .into_iter()
                         .collect(),
                     false,
@@ -496,7 +496,7 @@ impl<'a> Description<'a> {
             );
         let returns_right = matches!(
             node,
-            PhysicalNode::Join {
+            PhysicalOperator::Join {
                 method: JoinMethod::HashRightSemi { .. } | JoinMethod::MergeRightAnti { .. },
                 ..
             }
@@ -521,23 +521,24 @@ impl<'a> Description<'a> {
         if alternatives {
             keys = vec![format!("({})", keys.join(" OR "))];
         }
-        let algorithm = match node {
-            PhysicalNode::IndexNestedLoopJoin(_)
-            | PhysicalNode::Join {
+        let mut algorithm = match node {
+            PhysicalOperator::IndexNestedLoopJoin(_)
+            | PhysicalOperator::Join {
                 method: JoinMethod::NestedLoop { .. },
                 ..
             } => Algorithm::NestedLoop {
                 ordered_lookup: None,
             },
-            PhysicalNode::Join { method, .. } if is_merge(method) => {
+            PhysicalOperator::Join { method, .. } if is_merge(method) => {
                 self.merge_inputs(node, method, &mut left, &mut right, &pairs, &mut keys)?;
                 Algorithm::Merge(keys)
             }
+            PhysicalOperator::Join { method: JoinMethod::RecordHash { .. }, .. } => Algorithm::Hash(Vec::new()),
             _ if !keys.is_empty() => Algorithm::Hash(keys),
             _ => return None,
         };
         let cached = if condition.lateral {
-            let key = |slot: scalar::InputSlot| {
+            let key = |slot: physical_expr::InputSlot| {
                 Some(left.slots.get(slot.0)?.as_ref()?.text()?.to_owned())
             };
             let (keys, mode) = match condition.reuse {
@@ -590,9 +591,17 @@ impl<'a> Description<'a> {
         };
         let mut prefilter = None;
         let residual = match node {
-            PhysicalNode::Join {
+            PhysicalOperator::Join { method: JoinMethod::RecordHash { .. }, .. } => {
+                // record_keys selects the first ON expression, including the
+                // field access on each side. Other predicates remain filters.
+                let (key, rest) = condition.predicates.split_first()?;
+                let Algorithm::Hash(keys) = &mut algorithm else { return None };
+                keys.push(expressions::term(access, key, slots, outer, 0)?);
+                expressions::predicates(access, rest, slots, outer)?
+            }
+            PhysicalOperator::Join {
                 condition:
-                    executor::plan::JoinCondition {
+                    physical_plan::JoinCondition {
                         reuse: InnerReuse::Filtered { outer_width },
                         ..
                     },
@@ -607,7 +616,7 @@ impl<'a> Description<'a> {
                 prefilter = Some(right.id);
                 Vec::new()
             }
-            PhysicalNode::Join {
+            PhysicalOperator::Join {
                 method: JoinMethod::ConstantFull { matches },
                 ..
             } => {
@@ -628,7 +637,7 @@ impl<'a> Description<'a> {
                     pairs: &pairs,
                     alternatives,
                     using: match node {
-                        PhysicalNode::Join {
+                        PhysicalOperator::Join {
                             method: JoinMethod::MergeUsing { left, right },
                             ..
                         } => Some((left, right)),
@@ -720,7 +729,7 @@ impl Origins {
     // The bindings disappear during lowering. Keep only the names from
     // the replaced physical inputs, in outer/inner order.
     pub(super) fn join_inputs(&self, root: &Node) -> Option<(Vec<String>, Slots)> {
-        use executor::plan::{Projection, ProjectionItem};
+        use physical_plan::{Projection, ProjectionItem};
         enum Branch<'a> {
             Plan(&'a Node),
             Table(&'a BindingId),

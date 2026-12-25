@@ -268,9 +268,12 @@ impl Session {
         let result = functions.evaluate(|eval| {
             let control = metrics.map(|m| executor::ExecContext::default().with_metrics(m)).unwrap_or_default();
             plan.execute(values, access, control, eval, |mut batches| {
-                while let Some(batch) = batches.next_batch(NonZeroUsize::new(128).unwrap())? {
+                let mut batch = executor::RowBatch::new(NonZeroUsize::new(128).unwrap());
+                loop {
+                    batches.read_into(&mut batch)?;
+                    if batch.is_empty() { break; }
                     if temporary_id.is_none() { writer.reserve_hidden_ids(table.leaf()?.base.tablet, batch.len())?; }
-                    for mut row in batch {
+                    for mut row in batch.drain() {
                         row.insert(0, ScalarValue::NULL);
                         writer.insert_returning_key(table.leaf()?, &row, temporary_id.as_ref().map(|f| f as &_))?;
                         count += 1;

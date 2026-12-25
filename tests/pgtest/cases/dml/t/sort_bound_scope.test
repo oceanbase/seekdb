@@ -1,0 +1,27 @@
+--disable_query_log
+CREATE TABLE drivers(k int);
+CREATE TABLE details(k int, v int);
+CREATE TABLE copied(k int, v int);
+INSERT INTO drivers VALUES (3),(2),(1);
+INSERT INTO details VALUES (1,4),(1,3),(1,2),(1,1),(2,5);
+
+-- The driver's LIMIT must leave all four matching rows available to the inner sort.
+INSERT INTO copied
+SELECT d.k,s.v FROM (SELECT k FROM drivers ORDER BY k LIMIT 1) d
+CROSS JOIN LATERAL (SELECT v FROM details WHERE k=d.k ORDER BY v) s;
+SELECT * FROM copied ORDER BY k,v;
+
+SELECT d.k,ARRAY(SELECT v FROM details WHERE k=d.k ORDER BY v) AS sorted_values
+FROM (SELECT k FROM drivers ORDER BY k LIMIT 1) d;
+
+SELECT d.k,s.v FROM (SELECT k FROM drivers ORDER BY k LIMIT 1) d
+CROSS JOIN LATERAL (SELECT v FROM details WHERE k=d.k ORDER BY v DESC LIMIT 3) s
+ORDER BY s.v DESC;
+
+DELETE FROM copied;
+--error 21000
+INSERT INTO copied
+SELECT d.k,(SELECT v FROM details WHERE k=d.k ORDER BY v)
+FROM (SELECT k FROM drivers ORDER BY k LIMIT 1) d;
+SELECT count(*) AS written FROM copied;
+DROP TABLE copied,details,drivers;

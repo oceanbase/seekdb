@@ -15,12 +15,12 @@
 //! Authorized storage handles, statistics and statement settings available
 //! to the physical planner. No executor or SQL session dependency.
 
-use super::lower::LoweringError;
+use super::builder::PlanBuildError;
 use crate::Unsupported;
 use catalog_types::FulltextIndex;
-use physical_plan::{Inner, PhysicalNode};
+use physical_plan::{Inner, Operator};
 use query::{RelationIndex, RelationRef};
-use scalar::InputSlot;
+use physical_expr::InputSlot;
 
 #[derive(Clone, Default)]
 pub struct ColumnOrigin {
@@ -112,7 +112,7 @@ pub struct ParallelScan {
     pub splits: Vec<i64>,
 }
 
-/// Optional lowering observer. Layout identity and the destination slot
+/// Record the origin of a projected target. Layout identity and the destination slot
 /// identify the output even when several calls share a transition.
 pub enum TargetOrigin {
     Window(Option<Vec<u8>>),
@@ -154,7 +154,7 @@ pub trait PlanCatalog {
         key: super::CatalogKey,
         slots: &[usize],
     ) -> Result<Option<Self::Index>, Self::Error>;
-    fn debug_worker(&self, root: &PhysicalNode<Self::Table, Self::Index>) -> bool;
+    fn debug_worker(&self, root: &Operator<Self::Table, Self::Index>) -> bool;
 
     fn retain_probe_layouts(&self) -> bool {
         false
@@ -165,7 +165,7 @@ pub trait PlanCatalog {
 
     fn observe_work_table(
         &mut self,
-        _key: &std::sync::Arc<scalar::PhysicalExpr>,
+        _key: &std::sync::Arc<physical_expr::PhysicalExpr>,
         _work: &crate::WorkTable<'_>,
         _columns: &[query::TargetEntry<'_>],
     ) {
@@ -173,7 +173,7 @@ pub trait PlanCatalog {
 
     fn observe_function(
         &mut self,
-        _function: &std::sync::Arc<scalar::PhysicalExpr>,
+        _function: &std::sync::Arc<physical_expr::PhysicalExpr>,
         _argument: &query::Expr,
         _alias: &[u8],
         _columns: &[Vec<u8>],
@@ -182,19 +182,19 @@ pub trait PlanCatalog {
 
     fn rebind_function(
         &mut self,
-        _old: &std::sync::Arc<scalar::PhysicalExpr>,
-        _new: &std::sync::Arc<scalar::PhysicalExpr>,
+        _old: &std::sync::Arc<physical_expr::PhysicalExpr>,
+        _new: &std::sync::Arc<physical_expr::PhysicalExpr>,
     ) {
     }
 
-    /// Report the completed block last, after any nested generation.
+    /// Report the completed block after all its subplans.
     fn observe_root(&mut self, _replaced_aggregate: bool) {}
 
     /// A false gate can replace an entire physical join, leaving only its layout.
     fn observe_empty_join(
         &mut self,
-        _gate: &std::sync::Arc<scalar::PhysicalExpr>,
-        _input: &PhysicalNode<Self::Table, Self::Index>,
+        _gate: &std::sync::Arc<physical_expr::PhysicalExpr>,
+        _input: &Operator<Self::Table, Self::Index>,
         _lateral: Option<&physical_plan::Projection>,
     ) {
     }
@@ -522,7 +522,7 @@ pub trait PlanCatalog {
     }
     type Table;
     type Index;
-    type Error: From<Unsupported> + From<LoweringError>;
+    type Error: From<Unsupported> + From<PlanBuildError>;
 
     fn function_type(&self, oid: sql_types::Oid) -> Result<sql_types::SqlType, Self::Error>;
     fn routine_support(&self, _oid: sql_types::Oid) -> Result<sql_types::Oid, Self::Error> {

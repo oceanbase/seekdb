@@ -34,7 +34,7 @@ type CancelSignal = Arc<Mutex<Option<oneshot::Receiver<()>>>>;
 
 use async_trait::async_trait;
 use futures_util::{SinkExt, StreamExt};
-use pgwire::api::auth::sasl::scram::{gen_salted_password, ScramAuth, SCRAM_ITERATIONS};
+use pgwire::api::auth::sasl::scram::{ScramAuth, ScramSecret};
 use pgwire::api::auth::sasl::SASLAuthStartupHandler;
 use pgwire::api::auth::{
     self, AuthSource, LoginInfo, Password, StartupHandler,
@@ -63,77 +63,62 @@ use variables::instance::Config;
 use sql::{PreparedStatement, Reply, Session};
 use ::sql_types::Oid;
 
-pub(crate) enum Authentication {
-    Local(RowStore),
-    Scram(SASLAuthStartupHandler<parameters::Provider>),
+pub(crate) struct Authentication {
+    instance: RowStore,
+    local_only: bool,
 }
 
 impl Authentication {
     pub(crate) fn allows_peer(&self, peer: IpAddr) -> bool {
-        match self {
-            Self::Local(_) => peer.is_loopback(),
-            Self::Scram(_) => true,
-        }
+        !self.local_only || peer.is_loopback()
     }
 }
 
-struct RootPassword {
-    instance: RowStore,
-    salt: [u8; 16],
-    salted_password: Vec<u8>,
+pub(crate) fn authentication(instance: RowStore) -> io::Result<Arc<Authentication>> {
+    let root = instance.login_role("root")
+        .map_err(|_| io::Error::other("cannot read bootstrap role"))?
+        .ok_or_else(|| io::Error::other("missing bootstrap login"))?;
+    Ok(Arc::new(Authentication { instance, local_only: !root.has_password() }))
 }
 
-impl std::fmt::Debug for RootPassword {
+// Each startup handler owns its challenge. Never share a pending login across sockets.
+struct Account {
+    instance: RowStore,
+    role: OnceLock<sql::LoginRole>,
+}
+
+impl std::fmt::Debug for Account {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("RootPassword").finish_non_exhaustive()
+        f.debug_struct("Account").finish_non_exhaustive()
+    }
+}
+
+impl Account {
+    fn lookup(&self, user: &str) -> PgWireResult<sql::LoginRole> {
+        self.instance.login_role(user).map_err(errors::query_error)?
+            .ok_or_else(|| PgWireError::InvalidPassword(user.to_owned()))
     }
 }
 
 #[async_trait]
-impl AuthSource for RootPassword {
+impl AuthSource for Account {
     async fn get_password(&self, login: &LoginInfo) -> PgWireResult<Password> {
-        validate_account(&self.instance, login.user(), login.database())?;
-        Ok(Password::new(
-            Some(self.salt.to_vec()),
-            self.salted_password.clone(),
-        ))
+        Err(PgWireError::InvalidPassword(login.user().unwrap_or_default().to_owned()))
     }
-}
 
-fn validate_account(
-    instance: &RowStore,
-    user: Option<&str>,
-    database: Option<&str>,
-) -> PgWireResult<()> {
-    if user != Some("root") {
-        return Err(PgWireError::InvalidPassword(user.unwrap_or("").to_owned()));
+    async fn get_scram_secret(&self, login: &LoginInfo) -> PgWireResult<(ScramSecret, Option<()>)> {
+        let name = login.user().unwrap_or_default();
+        let invalid = || PgWireError::InvalidPassword(name.to_owned());
+        let role = self.lookup(name)?;
+        let verifier = role.scram().ok_or_else(invalid)?;
+        self.role.set(role).map_err(|_| invalid())?;
+        Ok((ScramSecret::Verifier {
+            salt: verifier.salt,
+            iterations: verifier.iterations.get() as usize,
+            stored_key: verifier.stored.to_vec(),
+            server_key: verifier.server.to_vec(),
+        }, None))
     }
-    let database = database.unwrap_or(sql::DEFAULT_DATABASE);
-    if !instance.database_exists(database).map_err(errors::query_error)? {
-        let mut diagnostic = sql_error::Diagnostic::error(
-            SqlState::INVALID_CATALOG_NAME,
-            format!("database {database:?} does not exist"),
-        );
-        diagnostic.severity = sql_error::Severity::Fatal;
-        return Err(errors::diagnostic(diagnostic));
-    }
-    Ok(())
-}
-
-pub(crate) fn authentication(password: Option<&str>, instance: RowStore) -> Arc<Authentication> {
-    let Some(password) = password else {
-        return Arc::new(Authentication::Local(instance));
-    };
-    let salt = rand::random::<[u8; 16]>();
-    let password = RootPassword {
-        instance,
-        salt,
-        salted_password: gen_salted_password(password, &salt, SCRAM_ITERATIONS),
-    };
-    Arc::new(Authentication::Scram(
-        SASLAuthStartupHandler::new(Arc::new(parameters::Provider))
-            .with_scram(ScramAuth::new(Arc::new(password))),
-    ))
 }
 
 pub(crate) fn serve(
@@ -193,7 +178,9 @@ struct Connection {
 }
 
 struct Login {
-    authentication: Arc<Authentication>,
+    account: Arc<Account>,
+    local_only: bool,
+    handler: SASLAuthStartupHandler<parameters::Provider>,
     session: Arc<Mutex<Session>>,
     scram_challenge: std::sync::atomic::AtomicBool,
 }
@@ -212,35 +199,30 @@ impl StartupHandler for Login {
     {
         // Acquire the database guard before pgwire can send ReadyForQuery.
         // A failed handshake drops the session along with the connection.
-        match self.authentication.as_ref() {
-            Authentication::Local(instance) => {
-                if let PgWireFrontendMessage::Startup(startup) = &message {
-                    let user = startup.parameters.get("user").map(String::as_str);
-                    let database = startup.parameters.get("database").map(String::as_str);
-                    validate_account(instance, user, database)?;
+        if let PgWireFrontendMessage::Startup(startup) = &message {
+            // A new passwordless instance accepts only local bootstrap access.
+            // Once root has a verifier, even loopback clients must prove it.
+            if self.local_only {
+                let user = startup.parameters.get("user").map_or("", String::as_str);
+                let role = self.account.lookup(user)?;
+                if user == "root" && !role.has_password() {
                     auth::protocol_negotiation(client, startup).await?;
                     auth::save_startup_parameters_to_metadata(client, startup);
-                    self.admit(client)?;
+                    self.admit(client, &role)?;
                     static GENERATOR: LazyLock<RandomPidSecretKeyGenerator> = LazyLock::new(Default::default);
                     let (pid, secret) = GENERATOR.generate(client);
                     client.set_pid_and_secret_key(pid, secret);
-                    auth::finish_authentication(client, &parameters::Provider).await?;
+                    return auth::finish_authentication(client, &parameters::Provider).await;
                 }
-                Ok(())
-            }
-            Authentication::Scram(handler) => {
-                // The first SCRAM message requests a challenge and checks the
-                // account. The second supplies the proof and finishes login.
-                if matches!(message, PgWireFrontendMessage::PasswordMessageFamily(_))
-                    && self
-                        .scram_challenge
-                        .swap(true, std::sync::atomic::Ordering::Relaxed)
-                {
-                    self.admit(client)?;
-                }
-                handler.on_startup(client, message).await
             }
         }
+        if matches!(message, PgWireFrontendMessage::PasswordMessageFamily(_))
+            && self.scram_challenge.swap(true, std::sync::atomic::Ordering::Relaxed)
+        {
+            let role = self.account.role.get().ok_or_else(|| PgWireError::InvalidPassword(String::new()))?;
+            self.admit(client, role)?;
+        }
+        self.handler.on_startup(client, message).await
     }
 }
 
@@ -341,8 +323,15 @@ impl PgWireServerHandlers for Connection {
     }
 
     fn startup_handler(&self) -> Arc<impl StartupHandler> {
+        let account = Arc::new(Account {
+            instance: self.authentication.instance.clone(),
+            role: OnceLock::new(),
+        });
         Arc::new(Login {
-            authentication: self.authentication.clone(),
+            local_only: self.authentication.local_only,
+            handler: SASLAuthStartupHandler::new(Arc::new(parameters::Provider))
+                .with_scram(ScramAuth::new(account.clone())),
+            account,
             session: self.query.session.clone(),
             scram_challenge: Default::default(),
         })
@@ -533,26 +522,26 @@ impl QueryHandler {
     fn execute(
         &self,
         sql: &str,
-        prepared: Option<(&Portal<Prepared>, &[ScalarValue])>,
+        prepared: Option<&Portal<Prepared>>,
         database: Option<&str>,
         format: &Format,
         failed: bool,
         store: &impl PortalStore,
     ) -> PgWireResult<Response> {
-        let expected = prepared.map(|(portal, _)| portal.statement.statement.metadata.columns.as_slice());
+        let expected = prepared.map(|portal| portal.statement.statement.metadata.columns.as_slice());
         let mut output = output::Rows::new(&self.output, format, expected);
         let mut session = self.session.lock().unwrap();
         session.start(database).map_err(errors::query_error)?;
         output.set_format(&session);
-        let parameters = prepared.map(|(portal, values)| (&portal.statement.statement.metadata, values));
-        let mut execute = |session: &mut Session| {
+        let mut execute = |session: &mut Session, values: &[ScalarValue]| {
+            let parameters = prepared.map(|portal| (&portal.statement.statement.metadata, values));
             session.query(sql.as_bytes(), parameters, failed, |columns, batch, names| {
                 output.write(columns, batch, names)
             })
         };
         let reply = match prepared {
-            Some((portal, _)) => session.with_portal(portal_name(&portal.name), execute),
-            None => execute(&mut session),
+            Some(portal) => session.with_portal(portal_name(&portal.name), execute),
+            None => execute(&mut session, &[]),
         };
         for name in session.take_closed_portals() {
             store.rm_portal(if name.is_empty() { DEFAULT_NAME } else { &name });
@@ -860,14 +849,17 @@ input: self.input.clone(),
         }
         match statement {
             Entry::Value(statement) => {
-                let portal = Portal::try_new(&message, statement)?;
-                self.session.lock().unwrap().bind_portal(
-                    portal_name(&portal.name), portal.statement.statement.sql.as_bytes(),
-                ).map_err(errors::query_error)?;
+                let mut portal = Portal::try_new(&message, statement)?;
+                let mut session = self.session.lock().unwrap();
+                let values = types::parameters(&portal, |text, ty|
+                    session.parse_temporal_parameter(text, ty).map_err(errors::diagnostic))?;
+                session.bind_portal(portal_name(&portal.name), portal.statement.statement.sql.as_bytes(), values)
+                    .map_err(errors::query_error)?;
+                portal.parameters = Vec::new();
                 store.put_portal(Arc::new(portal));
             }
             Entry::Empty => {
-                self.session.lock().unwrap().bind_portal(message.portal_name.as_deref().unwrap_or(""), &[])
+                self.session.lock().unwrap().bind_portal(message.portal_name.as_deref().unwrap_or(""), &[], Vec::new())
                     .map_err(errors::query_error)?;
                 store.put_empty_portal(message.portal_name.as_deref().unwrap_or(DEFAULT_NAME));
             }
@@ -971,12 +963,10 @@ input: self.input.clone(),
             ));
         }
         let statement = &portal.statement.statement;
-        let clock = self.session.lock().unwrap().statement_clock();
-        let parameters = types::parameters(portal, Some(&clock))?;
         client.flush().await?;
         let response = self.execute(
             &statement.sql,
-            Some((portal, &parameters)),
+            Some(portal),
             client.metadata().get("database").map(String::as_str),
             &portal.result_column_format,
             client.transaction_status() == TransactionStatus::Error,

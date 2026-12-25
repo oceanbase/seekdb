@@ -50,6 +50,8 @@ DELETE FROM heap_rows h USING saved_ids s WHERE h._rowid=s.rid AND s.k=2
   RETURNING old._rowid=s.rid AS matched,new._rowid IS NULL AS gone;
 INSERT INTO heap_rows VALUES (2,'again') RETURNING old._rowid IS NULL AS fresh,new._rowid=_rowid AS current_id;
 SELECT h._rowid<>s.rid AS replaced FROM heap_rows h JOIN saved_ids s ON h.k=s.k WHERE h.k=2;
+--error 42701
 CREATE TABLE user_tid (ctid text PRIMARY KEY);
-INSERT INTO user_tid VALUES ('owned') RETURNING ctid;
+CREATE TABLE user_tid (user_ctid text PRIMARY KEY);
+INSERT INTO user_tid VALUES ('owned') RETURNING user_ctid;
 DROP TABLE user_tid,heap_rows,saved_ids;

@@ -17,13 +17,13 @@
 use super::{
     expressions, Access, Description, Input, Label, Node, Operator, Origins, Slots, Source,
 };
-use scalar::{PhysicalExpr, PhysicalExprKind};
+use physical_expr::{PhysicalExpr, PhysicalExprKind};
 use sql_types::postgres::identifier::quote;
 use std::sync::{Arc, Weak};
 
 pub(super) struct Origin {
     pub(super) function: Weak<PhysicalExpr>,
-    oid: sql_types::Oid,
+    oid: Option<sql_types::Oid>,
     alias: String,
     pub columns: Slots,
 }
@@ -35,13 +35,16 @@ impl Origin {
         alias: &[u8],
         columns: &[Vec<u8>],
     ) -> Option<Self> {
-        let query::Expr::Call { function: op, .. } = argument else {
-            return None;
-        };
-        let oid = match op {
-            query::Function::Procedure(p) => p.oid,
-            query::Function::Sql { oid, .. } => *oid,
-            _ => return None,
+        let oid = match argument {
+            query::Expr::Call {
+                function: query::Function::Procedure(p),
+                ..
+            } => Some(p.oid),
+            query::Expr::Call {
+                function: query::Function::Sql { oid, .. },
+                ..
+            } => Some(*oid),
+            _ => None,
         };
         Some(Self {
             oid,
@@ -83,15 +86,22 @@ impl<'a> Description<'a> {
             Arguments::Direct { adjacent, outer } => (adjacent, outer, vec![]),
             Arguments::Projected(input) => (Some(&input.slots), Some(&input.slots), vec![input.id]),
         };
-        let Node::FunctionScan { function, .. } = node else {
+        let Node::FunctionScan { functions, .. } = node else {
             return None;
         };
+        let [member] = functions.as_slice() else {
+            return None;
+        };
+        let function = &member.expression;
         let origin = origins.function_origin(function)?;
-        let (schema, name) = access
-            .resolver()
-            .ok()?
-            .function_name(origin.oid, self.verbose)
-            .ok()?;
+        let (schema, name) = match origin.oid {
+            Some(oid) => access
+                .resolver()
+                .ok()?
+                .function_name(oid, self.verbose)
+                .ok()?,
+            None => (None, origin.alias.clone()),
+        };
         let mut alias = origin.alias.clone();
         let mut i = 0;
         while self

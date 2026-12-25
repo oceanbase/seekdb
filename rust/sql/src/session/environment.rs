@@ -20,12 +20,17 @@ use super::{Access, AttemptSettings};
 pub(super) struct Environment<'a> {
     session: &'a Session,
     tx: &'a engine::Transaction,
+    pub(super) restarted: Option<std::sync::Arc<engine::Transaction>>,
     pub(super) transitions: &'a [crate::rows::CommonRows],
     current: Option<Box<variables::SessionSettings>>,
     attempt: &'a AttemptSettings,
 }
 
 impl Environment<'_> {
+    pub(super) fn transaction(&self) -> &engine::Transaction {
+        self.restarted.as_deref().unwrap_or(self.tx)
+    }
+
     pub(super) fn settings(&self) -> &variables::SessionSettings {
         self.current.as_deref().unwrap_or_else(|| self.session.execution_settings())
     }
@@ -33,7 +38,11 @@ impl Environment<'_> {
     pub(super) fn access(&self) -> error::Result<Access<'_>> {
         let snapshot = match &self.session.worker {
             Some(worker) => worker.snapshot.clone(),
-            None => self.session.instance.engine().catalog_snapshot(self.tx)?,
+            None => self
+                .session
+                .instance
+                .engine()
+                .catalog_snapshot(self.transaction())?,
         };
         Ok(self.access_at(snapshot))
     }
@@ -49,8 +58,11 @@ impl Environment<'_> {
             statement_settings: Some(self.attempt),
             path: self.session.path_for(settings),
             settings: Some((self.session.config.as_ref(), settings)),
-            bindings: Default::default(), owner: Some(self.tx), reads: None,
-            instance: &self.session.instance, snapshot,
+            bindings: Default::default(),
+            owner: Some(self.transaction()),
+            reads: None,
+            instance: &self.session.instance,
+            snapshot,
         }
     }
 }
@@ -60,8 +72,19 @@ impl Session {
         catalog::SearchPath::new(settings.search_path(), settings.current_user()).with_temporary(self.worker.as_ref().and_then(|w| w.temporary.as_ref()).or(self.temporary.get()))
     }
 
-    pub(super) fn environment<'a>(&'a self, tx: &'a engine::Transaction, attempt: &'a AttemptSettings) -> Environment<'a> {
-        Environment { session: self, tx, transitions: &[], current: attempt.borrow().clone(), attempt }
+    pub(super) fn environment<'a>(
+        &'a self,
+        tx: &'a engine::Transaction,
+        attempt: &'a AttemptSettings,
+    ) -> Environment<'a> {
+        Environment {
+            session: self,
+            tx,
+            restarted: None,
+            transitions: &[],
+            current: attempt.borrow().clone(),
+            attempt,
+        }
     }
 
     pub(super) fn search_path(&self) -> catalog::SearchPath<'_> {

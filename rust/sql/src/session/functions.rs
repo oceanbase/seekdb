@@ -14,7 +14,7 @@
 
 use crate::{relation_names::ProcedureLabels, SelectColumn};
 use executor::ExecContext;
-use scalar::{EvalContext, ExecControl, ExpressionState};
+use physical_expr::{EvalContext, ExecControl, ExpressionState};
 use sql_function::{ExecutionServices, FunctionContext, FunctionError};
 use sql_types::Oid;
 use std::borrow::Cow;
@@ -27,6 +27,7 @@ use std::cell::{OnceCell, RefCell};
 use values::ScalarValue;
 
 mod format;
+mod hash_partition;
 mod input;
 mod wasm;
 mod json;
@@ -54,12 +55,12 @@ fn split_text(input: &ScalarValue, delimiter: &ScalarValue, rest: &[ScalarValue]
 }
 
 fn text_arg(value: &ScalarValue) -> error::Result<&str> {
-    let bytes = value.as_bytes().map_err(scalar::Error::from)?.ok_or_else(sql_error::invalid_row)?;
+    let bytes = value.as_bytes().map_err(physical_expr::Error::from)?.ok_or_else(sql_error::invalid_row)?;
     std::str::from_utf8(bytes).map_err(|_| sql_error::invalid_row())
 }
 
 fn oid_arg(value: &ScalarValue) -> error::Result<catalog::Oid> {
-    let id = value.as_i64().map_err(scalar::Error::from)?.ok_or_else(sql_error::invalid_row)?;
+    let id = value.as_i64().map_err(physical_expr::Error::from)?.ok_or_else(sql_error::invalid_row)?;
     Ok(catalog::Oid(id as u32))
 }
 
@@ -215,7 +216,8 @@ pub(super) struct Calls<'a> {
     // Scoped to this execution attempt and its catalog snapshot.
     domain_checks: RefCell<std::collections::BTreeMap<sql_types::postgres::Oid, std::sync::Arc<[catalog::Check]>>>,
     view_filters: RefCell<std::collections::BTreeMap<Oid, ViewFilter>>,
-    comparisons: RefCell<std::collections::BTreeMap<Oid, Arc<scalar::PhysicalExpr>>>,
+    comparisons: RefCell<std::collections::BTreeMap<Oid, Arc<physical_expr::PhysicalExpr>>>,
+    returned_records: RefCell<super::record::RecordCasts>,
     record_fields: RefCell<std::collections::BTreeMap<sql_types::postgres::Oid, std::sync::Arc<[sql_types::SqlType]>>>,
     config: OnceCell<std::sync::Arc<variables::instance::Snapshot>>,
 }
@@ -246,6 +248,7 @@ impl<'a> Calls<'a> {
             domain_checks: RefCell::default(),
             view_filters: RefCell::default(),
             comparisons: RefCell::default(),
+            returned_records: RefCell::default(),
             record_fields: RefCell::default(),
             config: OnceCell::new(),
         }
@@ -312,7 +315,7 @@ impl<'a> Calls<'a> {
 
     pub(super) fn evaluate<T>(
         &self,
-        run: impl FnOnce(scalar::EvalContext<'_>) -> error::Result<T>,
+        run: impl FnOnce(physical_expr::EvalContext<'_>) -> error::Result<T>,
     ) -> error::Result<T> {
         let notice = |message| self.session.function_notice(message);
         run(EvalContext { notice: Some(&notice), ..self.context() })
@@ -360,8 +363,17 @@ impl<'a> Calls<'a> {
         columns: &'columns [SelectColumn],
         batch: &[Vec<ScalarValue>],
     ) -> error::Result<Cow<'columns, [SelectColumn]>> {
+        self.returned_records.borrow().validate_live(self.access)?;
         let mut output = Cow::Borrowed(columns);
         for (index, column) in columns.iter().enumerate() {
+            let ty = column.descriptor.sql_type.base_type();
+            if ty.is_composite() || ty.record_element().is_some() {
+                for row in batch {
+                    if let Some(bytes) = row[index].as_bytes().map_err(physical_expr::Error::from)? {
+                        physical_expr::record::check_stored(bytes)?;
+                    }
+                }
+            }
             if column.descriptor.sql_type.oid() == Oid::REGPROC
                 && batch
                     .iter()
@@ -398,6 +410,56 @@ impl<'a> Calls<'a> {
             (ObjectName(kind), [id]) =>{let id=id.as_i64().ok().flatten().ok_or_else(||sql_error::invalid_row())?;
 Ok(text(self.access.resolver()?.object_name(kind, Oid(id as u32))?))
             }
+            (TransactionTimestamp, []) => Ok(ScalarValue::bigint(
+                self.session.transaction_timestamp - sql_types::postgres::timestamp::UNIX_OFFSET,
+            )),
+            (ObjectId(ty @ (Oid::REGOPER | Oid::REGOPERATOR | Oid::REGCOLLATION | Oid::REGDATABASE | Oid::REGDICTIONARY)), [name]) => {
+                Ok(ScalarValue::bigint(binding::registered_object(self.access.resolver()?, ty, text_arg(name)?)?.into()))
+            }
+            (ToRegtype | ToRegtypemod | ToRegprocedure | ToRegproc | ToObject(_), [name]) => {
+                let raw = text_arg(name)?.trim();
+                let resolver = self.access.resolver()?;
+                let catalog = binding::state::Binder::simple(resolver);
+                let lookup = || -> error::Result<ScalarValue> {
+                    if let ToObject(ty) = function {
+                        return Ok(ScalarValue::bigint(binding::registered_object(resolver, ty, raw)?.into()));
+                    }
+                    if !matches!(function, ToRegtypemod) {
+                        if raw == "-" { return Ok(ScalarValue::bigint(0)); }
+                        if let Ok(oid) = raw.parse::<u32>() { return Ok(ScalarValue::bigint(oid.into())); }
+                    }
+                    let value = match function {
+                        ToRegproc => {
+                            let Some((schema, name)) = parser::postgres_object_name(raw) else {
+                                return Ok(ScalarValue::NULL);
+                            };
+                            match resolver.procedure_oids(schema.as_deref(), &name)?.as_slice() {
+                                [oid] => i64::from(*oid),
+                                _ => return Ok(ScalarValue::NULL),
+                            }
+                        }
+                        ToRegprocedure => binding::procedure_input(&catalog, raw)?.into(),
+                        _ => {
+                            let (oid, typmod) = binding::input_type(&catalog, raw)?;
+                            if matches!(function, ToRegtypemod) { typmod.into() } else { oid.into() }
+                        }
+                    };
+                    Ok(ScalarValue::bigint(value))
+                };
+                // A bad name or signature is a soft failure. Storage and
+                // permission errors must still abort the statement.
+                lookup().or_else(|error| {
+                    if matches!(error.downcast_ref::<catalog::Error>(), Some(catalog::Error::SchemaNotFound))
+                        || error.downcast_ref::<Diagnostic>().is_some_and(|d| matches!(d.state,
+                            SqlState::UNDEFINED_OBJECT | SqlState::UNDEFINED_FUNCTION | SqlState::INVALID_SCHEMA_NAME
+                            | SqlState::AMBIGUOUS_FUNCTION | SqlState::INVALID_TEXT_REPRESENTATION | SqlState::SYNTAX_ERROR | SqlState::INVALID_PARAMETER_VALUE))
+                    {
+                        Ok(ScalarValue::NULL)
+                    } else {
+                        Err(error)
+                    }
+                })
+            }
             (ObjectId(Oid::REGCLASS), [name]) => {
                 let oid = binding::catalog::regclass_input(self.access.resolver()?, text_arg(name)?)?;
                 Ok(ScalarValue::bigint(oid.into()))
@@ -409,7 +471,7 @@ Ok(text(self.access.resolver()?.object_name(kind, Oid(id as u32))?))
             (ObjectId(_) | ToRegclass | ToRegnamespace | ToRegrole, [raw]) =>{let raw=raw.as_bytes().ok().flatten().ok_or_else(||sql_error::invalid_row())?;
 
                 let raw = std::str::from_utf8(raw).map_err(|_| sql_error::invalid_row())?.trim();
-                if matches!(function, ObjectId(_) | ToRegrole) {
+                if matches!(function, ObjectId(_) | ToRegrole | ToRegnamespace | ToRegclass) {
                     if raw == "-" { return Ok(ScalarValue::bigint(0)); }
                     if let Ok(n) = raw.parse::<u32>() { return Ok(ScalarValue::bigint(n.into())); }
                 }
@@ -427,13 +489,8 @@ Ok(text(self.access.resolver()?.object_name(kind, Oid(id as u32))?))
                 };
                 let resolver = self.access.resolver()?;
                 if matches!(function, ObjectId(sql_types::postgres::Oid::REGPROC)) {
-                    return match resolver.procedure_oids(schema.as_deref(), &name)?.as_slice() {
-                        [id] => Ok(ScalarValue::bigint((*id).into())),
-                        [] => Err(Diagnostic::error(SqlState::UNDEFINED_FUNCTION,
-                            format!("function \"{raw}\" does not exist")).into()),
-                        _ => Err(Diagnostic::error(SqlState::AMBIGUOUS_FUNCTION,
-                            format!("more than one function named \"{raw}\"")).into()),
-                    };
+                    let binder = binding::state::Binder::simple(resolver);
+                    return Ok(ScalarValue::bigint(binding::procedure_name_input(&binder, raw)?.into()));
                 }
                 if matches!(function, ObjectId(Oid::REGROLE) | ToRegrole) {
                     let id = if schema.is_some() { None } else { resolver.role_oid(&name)? };
@@ -452,7 +509,7 @@ Ok(text(self.access.resolver()?.object_name(kind, Oid(id as u32))?))
                 if id.is_none() && matches!(function, ObjectId(_)) {
                     let (code, kind) = if namespace { (SqlState::INVALID_SCHEMA_NAME, "schema") }
                         else { (SqlState::UNDEFINED_TABLE, "relation") };
-                    return Err(Diagnostic::error(code, format!("{kind} \"{raw}\" does not exist")).into());
+                    return Err(Diagnostic::error(code, format!("{kind} \"{name}\" does not exist")).into());
                 }
                 Ok(id.map_or(ScalarValue::NULL, |id| ScalarValue::bigint(id.into())))
 
@@ -476,6 +533,9 @@ Ok(self.access.resolver()?.partition_constraint(Oid(id as u32))?.map_or(ScalarVa
                 )?;
                 Ok(ScalarValue::boolean(granted))
             }
+            (HashPartition { variadic }, [id, modulus, remainder, keys @ ..]) => {
+                self.hash_partition(id, modulus, remainder, keys, variadic)
+            }
             (PartitionRoot, [id]) =>{let id=id.as_i64().ok().flatten().ok_or_else(||sql_error::invalid_row())?;
 Ok(self.access.resolver()?.ancestors(Oid(id as u32))?.last()
                     .map_or(ScalarValue::NULL, |oid| ScalarValue::bigint((*oid).into())))
@@ -483,7 +543,7 @@ Ok(self.access.resolver()?.ancestors(Oid(id as u32))?.last()
             (StatisticsDefinition, [id]) => Ok(self.access.resolver()?.statistics_definition(oid_arg(id)?)?
                 .map_or(ScalarValue::NULL, text)),
             (StatisticsExpressions, [id]) => Ok(self.access.resolver()?.statistics_expressions(oid_arg(id)?)?
-                .map_or(ScalarValue::NULL, |values| scalar::text_array(values.into_iter().map(Some).collect()))),
+                .map_or(ScalarValue::NULL, |values| physical_expr::text_array(values.into_iter().map(Some).collect()))),
             (StatisticsColumns, [id]) => Ok(self.access.resolver()?.statistics_columns(oid_arg(id)?)?
                 .map_or(ScalarValue::NULL, text)),
             (Publishable, [id]) =>{let id=id.as_i64().ok().flatten().ok_or_else(||sql_error::invalid_row())?;
@@ -495,7 +555,7 @@ Ok(self.access.resolver()?.publishable(Oid(id as u32))?
                 .ok_or_else(sql_error::invalid_row)?.name())),
             (SystemUser, []) => Ok(ScalarValue::NULL),
             (CurrentDate, []) | (CurrentTime(_), [] | [_]) => {
-                let offset = self.current_time_offset().map_err(scalar::Error::from)?;
+                let offset = self.current_time_offset().map_err(physical_expr::Error::from)?;
                 let local = self.session.transaction_timestamp + i64::from(offset) * 1_000_000;
                 const DAY: i64 = 86_400_000_000;
                 let CurrentTime(with_zone) = function else {
@@ -522,7 +582,7 @@ Ok(text(self.access.resolver()?.user_name(Oid(oid as u32))?))
                 let settings = pending.as_deref().unwrap_or_else(|| self.session.execution_settings());
                 let names = self.access.resolver()?.with_search_path(self.session.path_for(settings))
                     .current_schemas(implicit != 0)?;
-                Ok(scalar::text_array(names.into_iter().map(Some).collect()))
+                Ok(physical_expr::text_array(names.into_iter().map(Some).collect()))
 
             }
             (ViewPredicate(oid), args) => {
@@ -571,7 +631,7 @@ Ok(text(self.access.resolver()?.user_name(Oid(oid as u32))?))
                         function: query::Function::Sql { oid, supplied: 2, operator: None }, operands,
                         return_type: def.result.clone(), nullable: true, sql: Some(def),
                     };
-                    let program = codegen::session_expression(&call, &[1, 2]).map_err(|_| sql_error::unsupported())?;
+                    let program = plan_builder::build_session_expression(&call, &[1, 2]).map_err(|_| sql_error::unsupported())?;
                     self.comparisons.borrow_mut().insert(oid, program.clone());
                     program
                 };
@@ -586,7 +646,7 @@ Ok(text(self.access.resolver()?.user_name(Oid(oid as u32))?))
             }
             (Stored(call), args) => self.invoke_routine(call, args),
             (ToJsonb(Some(ty)), [value]) => {
-                Ok(scalar::postgres_input(self.to_json(value, ty)?, Oid::JSONB, -1)?)
+                Ok(physical_expr::postgres_input(self.to_json(value, ty)?, Oid::JSONB, -1)?)
             }
             (ToJson(Some(ty)), [value, pretty]) => {
                 let raw = self.to_json(value, ty)?;
@@ -623,24 +683,24 @@ Ok(text(self.access.resolver()?.user_name(Oid(oid as u32))?))
                 let lower = i64::from(array.lower());
                 let start = match rest.first() {
                     None => lower,
-                    Some(arg) => arg.as_i64().map_err(scalar::Error::from)?.ok_or_else(|| {
+                    Some(arg) => arg.as_i64().map_err(physical_expr::Error::from)?.ok_or_else(|| {
                         Diagnostic::error(SqlState::NULL_VALUE_NOT_ALLOWED, "initial position must not be null")
                     })?,
                 };
                 let element = ty.array_element().ok_or_else(sql_error::invalid_row)?;
-                let needle = (!value.is_null()).then(|| scalar::postgres_text(value, element)).transpose()?;
+                let needle = (!value.is_null()).then(|| physical_expr::postgres_text(value, element)).transpose()?;
                 let skip = (start - lower).max(0) as usize;
                 // Canonical array elements preserve NULL separately from the string "NULL".
                 let mut positions = array.elements.iter().enumerate().skip(skip)
                     .filter(|(_, item)| **item == needle).map(|(i, _)| lower + i as i64);
                 if matches!(op, ArrayPositions(_)) {
-                    Ok(scalar::text_array(positions.map(|i| Some(i.to_string())).collect()))
+                    Ok(physical_expr::text_array(positions.map(|i| Some(i.to_string())).collect()))
                 } else {
                     Ok(positions.next().map_or(ScalarValue::NULL, ScalarValue::bigint))
                 }
             }
             (Ascii, [input]) => {
-                let raw = input.as_bytes().map_err(scalar::Error::from)?.ok_or_else(sql_error::invalid_row)?;
+                let raw = input.as_bytes().map_err(physical_expr::Error::from)?.ok_or_else(sql_error::invalid_row)?;
                 let code = match std::str::from_utf8(raw) {
                     Ok(text) => text.chars().next(),
                     Err(error) if error.valid_up_to() > 0 => std::str::from_utf8(&raw[..error.valid_up_to()])?.chars().next(),
@@ -653,23 +713,23 @@ Ok(text(self.access.resolver()?.user_name(Oid(oid as u32))?))
             }
             (ParseIdent, [input, strict]) => {
                 let input = text_arg(input)?;
-                let strict = strict.as_i64().map_err(scalar::Error::from)?.ok_or_else(sql_error::invalid_row)? != 0;
+                let strict = strict.as_i64().map_err(physical_expr::Error::from)?.ok_or_else(sql_error::invalid_row)? != 0;
                 let names = sql_types::postgres::identifier::parse_qualified(input, strict).map_err(|detail| {
                     let mut error = Diagnostic::error(SqlState::INVALID_PARAMETER_VALUE,
                         format!(r#"string is not a valid identifier: "{input}""#));
                     error.detail = detail.map(str::to_owned);
                     error
                 })?;
-                Ok(scalar::text_array(names.into_iter().map(Some).collect()))
+                Ok(physical_expr::text_array(names.into_iter().map(Some).collect()))
             }
             (StringToArray, [input, delimiter, rest @ ..]) => {
                 if input.is_null() { return Ok(ScalarValue::NULL); }
-                Ok(scalar::text_array(split_text(input, delimiter, rest)?))
+                Ok(physical_expr::text_array(split_text(input, delimiter, rest)?))
             }
             (SplitPart, [input, delimiter, field]) => {
                 let input = text_arg(input)?;
                 let delimiter = text_arg(delimiter)?;
-                let field = field.as_i64().map_err(scalar::Error::from)?.ok_or_else(sql_error::invalid_row)?;
+                let field = field.as_i64().map_err(physical_expr::Error::from)?.ok_or_else(sql_error::invalid_row)?;
                 if field == 0 {
                     return Err(Diagnostic::error(SqlState::INVALID_PARAMETER_VALUE,
                         "field position must not be zero").into());
@@ -697,7 +757,7 @@ Ok(ScalarValue::bigint(i64::from(input.starts_with(prefix))))
                 .function_sql(oid_arg(id)?)?.map_or(ScalarValue::NULL, text)),
             (Repeat, [value, count]) => {
                 let input = text_arg(value)?;
-                let count = count.as_i64().map_err(scalar::Error::from)?.ok_or_else(sql_error::invalid_row)?;
+                let count = count.as_i64().map_err(physical_expr::Error::from)?.ok_or_else(sql_error::invalid_row)?;
                 let count = count.max(0) as usize;
                 // A varlena datum includes a four-byte header in its size limit.
                 if input.len().checked_mul(count).is_none_or(|size| size > (1 << 30) - 1 - 4) {
@@ -706,21 +766,13 @@ Ok(ScalarValue::bigint(i64::from(input.starts_with(prefix))))
                 Ok(text(input.repeat(count)))
             }
             (Lpad | Rpad, [value, count, rest @ ..]) => {
-                let width = count.as_i64().map_err(scalar::Error::from)?.ok_or_else(sql_error::invalid_row)?;
+                let width = count.as_i64().map_err(physical_expr::Error::from)?.ok_or_else(sql_error::invalid_row)?;
                 let fill = rest.first().map(text_arg).transpose()?.unwrap_or(" ");
                 pad_text(text_arg(value)?, width.max(0) as usize, fill, function == Lpad)
             }
-            (Left | Right, [value, count]) => {
-                let input = text_arg(value)?;
-                let n = count.as_i64().map_err(scalar::Error::from)?.ok_or_else(sql_error::invalid_row)?;
-                let width = input.chars().count();
-                let take = if n < 0 { width.saturating_sub(n.unsigned_abs() as usize) } else { width.min(n as usize) };
-                let start = if function == Right { width - take } else { 0 };
-                Ok(text(input.chars().skip(start).take(take).collect::<String>()))
-            }
             (op @ (JsonbSet | JsonbInsert | JsonbSetLax | JsonbDeletePath), args) => json::edit_path(op, args),
             (JsonbDeleteIndex, [document, index]) => {
-                let index = index.as_i64().map_err(scalar::Error::from)?.ok_or_else(sql_error::invalid_row)?;
+                let index = index.as_i64().map_err(physical_expr::Error::from)?.ok_or_else(sql_error::invalid_row)?;
                 ::json::postgres::delete_index(text_arg(document)?, index as i32)
                     .map(text).map_err(|e| json::mutation_error(e, "cannot delete from scalar"))
             }
@@ -731,36 +783,36 @@ Ok(ScalarValue::bigint(i64::from(input.starts_with(prefix))))
             (MakeInterval, [parts @ .., seconds]) if parts.len() == 6 => {
                 let mut units = [0; 6];
                 for (unit, value) in units.iter_mut().zip(parts) {
-                    let n = value.as_i64().map_err(scalar::Error::from)?.ok_or_else(sql_error::invalid_row)?;
+                    let n = value.as_i64().map_err(physical_expr::Error::from)?.ok_or_else(sql_error::invalid_row)?;
                     *unit = i32::try_from(n).map_err(|_| sql_error::invalid_row())?;
                 }
-                let seconds = seconds.as_float().map_err(scalar::Error::from)?.ok_or_else(sql_error::invalid_row)?;
+                let seconds = seconds.as_float().map_err(physical_expr::Error::from)?.ok_or_else(sql_error::invalid_row)?;
                 if seconds.is_finite() && (seconds * 1_000_000.0).is_infinite() {
                     return Err(Diagnostic::error(SqlState::NUMERIC_VALUE_OUT_OF_RANGE, "value out of range: overflow").into());
                 }
-                scalar::make_interval(units, seconds).ok_or_else(|| {
+                sql_function::make_interval(units, seconds).ok_or_else(|| {
                     Diagnostic::error(SqlState::DATETIME_FIELD_OVERFLOW, "interval out of range").into()
                 })
             }
             (RegexpMatch, [input, pattern, flags @ ..]) => {
                 let flags = flags.first().map(text_arg).transpose()?.unwrap_or_default();
                 let groups = sql_function::regexp_matches(text_arg(input)?, text_arg(pattern)?, flags, false)?;
-                Ok(groups.into_iter().next().map_or(ScalarValue::NULL, scalar::text_array))
+                Ok(groups.into_iter().next().map_or(ScalarValue::NULL, physical_expr::text_array))
             }
             (RegexpReplace, [input, pattern, replacement, flags @ ..]) => {
                 let flags = flags.first().map(text_arg).transpose()?.unwrap_or_default();
                 if input.is_native_text() {
-                    let raw = input.as_bytes().map_err(scalar::Error::from)?.ok_or_else(sql_error::invalid_row)?;
+                    let raw = input.as_bytes().map_err(physical_expr::Error::from)?.ok_or_else(sql_error::invalid_row)?;
                     return sql_function::replace_native_text(raw, text_arg(pattern)?, text_arg(replacement)?, flags)
                         .map_err(Into::into);
                 }
-                scalar::regexp_replace(text_arg(input)?, text_arg(pattern)?, text_arg(replacement)?, flags)
+                sql_function::regexp_replace(text_arg(input)?, text_arg(pattern)?, text_arg(replacement)?, flags)
                     .map(text).map_err(Into::into)
             }
             (QuoteNullable | QuoteNullableAny, [value]) if value.is_null() => Ok(text("NULL")),
             (QuoteLiteral | QuoteLiteralAny | QuoteNullable | QuoteNullableAny, [value]) =>
                 Ok(text(quote_value(text_arg(value)?))),
-            (TypeOutput(ty), [value]) => scalar::type_output(value, ty).map(text).map_err(Into::into),
+            (TypeOutput(ty), [value]) => physical_expr::type_output(value, ty).map(text).map_err(Into::into),
             (ConcatWs | Format, [first, ..]) if first.is_null() => Ok(ScalarValue::NULL),
             (ConcatWs, [separator, values @ ..]) => {
                 let parts = values.iter().filter(|v| !v.is_null()).map(text_arg)
@@ -814,7 +866,7 @@ Ok(ScalarValue::bigint(i64::from(input.starts_with(prefix))))
                 Encoding::parse(text_arg(name)?).map_or(-1, |encoding| encoding as i64),
             )),
             (EncodingName, [code]) => {
-                let id = code.as_i64().map_err(scalar::Error::from)?.ok_or_else(sql_error::invalid_row)?;
+                let id = code.as_i64().map_err(physical_expr::Error::from)?.ok_or_else(sql_error::invalid_row)?;
                 Ok(text(Encoding::name_of(id)))
             }
             (SizePretty, [bytes]) => {
@@ -931,7 +983,7 @@ Ok(self.access.resolver()?.constraint_definition(
 
             }
             (BaseType, [value]) => {
-                let id = value.as_i64().map_err(scalar::Error::from)?.ok_or_else(sql_error::invalid_row)?;
+                let id = value.as_i64().map_err(physical_expr::Error::from)?.ok_or_else(sql_error::invalid_row)?;
                 let resolver = self.access.resolver()?;
                 let mut oid = Oid(id as u32);
                 let mut seen = std::collections::BTreeSet::new();
@@ -947,7 +999,7 @@ Ok(self.access.resolver()?.constraint_definition(
             (FormatType,[v,_]) if v.is_null()=> Ok(ScalarValue::NULL),
             (FormatType, [oid, m]) =>{let oid=oid.as_i64().ok().flatten().ok_or_else(||sql_error::invalid_row())?;
 
-                let typmod=m.as_i64().map_err(scalar::Error::from)?.map(|m|m as i32);
+                let typmod=m.as_i64().map_err(physical_expr::Error::from)?.map(|m|m as i32);
                 Ok(text(self.access.resolver()?.format_type(Oid(oid as u32), typmod)?))
 
             }
@@ -994,8 +1046,8 @@ Ok(self.access.resolver()?.constraint_definition(
                 Ok(schema)
             }
             (ArrayDomainInput(oid, modifier), [value]) => {
-                let bytes = value.as_bytes().map_err(scalar::Error::from)?.ok_or_else(sql_error::invalid_row)?;
-                Ok(scalar::postgres_input(std::str::from_utf8(bytes)?.into(), oid, modifier)?)
+                let bytes = value.as_bytes().map_err(physical_expr::Error::from)?.ok_or_else(sql_error::invalid_row)?;
+                Ok(physical_expr::postgres_input(std::str::from_utf8(bytes)?.into(), oid, modifier)?)
             }
             (RangeConstructor(oid), args) => {
                 let subtype =
@@ -1042,7 +1094,7 @@ Ok(self.access.resolver()?.constraint_definition(
                 };
                 let fields = std::sync::Arc::clone(fields);
                 drop(cache);
-                scalar::record::normalize(value, &fields, |oid, field| {
+                physical_expr::record::normalize(value, &fields, |oid, field| {
                     self.invoke(DomainInput(oid, None), std::slice::from_ref(field)).map(|_| ())
                 })
             }
@@ -1076,13 +1128,13 @@ Ok(self.access.resolver()?.constraint_definition(
                         format!("enum {name} contains no values")).into());
                 };
                 let member = binding::catalog::enum_input(resolver, &ty, label)?;
-                Ok(ScalarValue::named_enum(&ty, member).map_err(scalar::Error::from)?)
+                Ok(ScalarValue::named_enum(&ty, member).map_err(physical_expr::Error::from)?)
             }
             (EnumInput(oid), [raw]) => {
                 let resolver = self.access.resolver()?;
                 let ty = resolver.resolve_type(oid, -1, Oid::INVALID)?;
                 let member = binding::catalog::enum_input(resolver, &ty, text_arg(raw)?)?;
-                Ok(ScalarValue::named_enum(&ty, member).map_err(scalar::Error::from)?)
+                Ok(ScalarValue::named_enum(&ty, member).map_err(physical_expr::Error::from)?)
             }
             (CurrentWalLsn, []) => {
                 let lsn = self.access.instance.engine().current_wal_lsn()?;
@@ -1109,12 +1161,12 @@ Ok(self.access.resolver()?.constraint_definition(
             (InputIsValid, [value, name]) => Ok(ScalarValue::boolean(self.input_error(value, name)?.is_none())),
             (InputErrorInfo | SequenceData | SequenceParameters, args) => {
                 let types = function.output_fields().iter().map(|(_, ty)| ty.sql_type()).collect::<Vec<_>>();
-                Ok(scalar::record::construct(self.output_row(function, args)?, &types)?)
+                Ok(physical_expr::record::construct(self.output_row(function, args)?, &types)?)
             }
             (SequenceLastValue | SetValue | CurrentValue | LastValue, args) =>
                 self.sequence_function(function, args),
             (ExportSnapshot, []) => {
-                let tx = self.access.owner.ok_or(scalar::Error::MissingInput)?;
+                let tx = self.access.owner.ok_or(physical_expr::Error::MissingInput)?;
                 if self.session.settings.last_savepoint().is_some() {
                     return Err(Diagnostic::error(SqlState::ACTIVE_SQL_TRANSACTION,
                         "cannot export a snapshot from a subtransaction").into());
@@ -1131,13 +1183,13 @@ Ok(self.access.resolver()?.constraint_definition(
                 Ok(system_view::text(snapshot.to_string()))
             }
             (SnapshotXmin(format) | SnapshotXmax(format), [value]) => {
-                let snap = sql_types::postgres::PgSnapshot::parse(text_arg(value)?).ok_or(scalar::Error::InvalidText)?;
+                let snap = sql_types::postgres::PgSnapshot::parse(text_arg(value)?).ok_or(physical_expr::Error::InvalidText)?;
                 let id = if matches!(function, SnapshotXmin(_)) { snap.xmin } else { snap.xmax };
                 Ok(ScalarValue::bigint(format.encode(id)))
             }
             (VisibleInSnapshot(format), [xid, value]) => {
-                let id = xid.as_i64().map_err(scalar::Error::from)?.ok_or_else(sql_error::invalid_row)?;
-                let snap = sql_types::postgres::PgSnapshot::parse(text_arg(value)?).ok_or(scalar::Error::InvalidText)?;
+                let id = xid.as_i64().map_err(physical_expr::Error::from)?.ok_or_else(sql_error::invalid_row)?;
+                let snap = sql_types::postgres::PgSnapshot::parse(text_arg(value)?).ok_or(physical_expr::Error::InvalidText)?;
                 Ok(ScalarValue::boolean(snap.visible(format.decode(id))))
             }
             (AssignedXactId(format), []) => {
@@ -1150,7 +1202,7 @@ Ok(self.access.resolver()?.constraint_definition(
             }
             (XactStatus(format), [value]) => {
                 use engine::TransactionStatus;
-                let raw = value.as_i64().map_err(scalar::Error::from)?.ok_or_else(sql_error::invalid_row)?;
+                let raw = value.as_i64().map_err(physical_expr::Error::from)?.ok_or_else(sql_error::invalid_row)?;
                 let id = format.decode(raw);
                 // InvalidTransactionId, BootstrapTransactionId and FrozenTransactionId
                 // are independent of the epoch.
@@ -1171,7 +1223,7 @@ Ok(self.access.resolver()?.constraint_definition(
                 })
             }
             (CurrentXactId(format), []) => {
-                let tx = self.access.owner.ok_or(scalar::Error::MissingInput)?;
+                let tx = self.access.owner.ok_or(physical_expr::Error::MissingInput)?;
                 Ok(ScalarValue::bigint(format.encode(tx.exposed_id())))
             }
             (AdvisoryUnlockAll, []) => {
@@ -1200,7 +1252,7 @@ Ok(self.access.resolver()?.constraint_definition(
                     }
                     return Ok(ScalarValue::bigint(unlocked.into()));
                 }
-                let tx = self.access.owner.ok_or(scalar::Error::MissingInput)?;
+                let tx = self.access.owner.ok_or(physical_expr::Error::MissingInput)?;
                 let scope = if matches!(function, AdvisoryXactLock(_) | TryAdvisoryXactLock(_)) {
                     AdvisoryScope::Transaction
                 } else {
@@ -1229,14 +1281,14 @@ Ok(self.access.resolver()?.constraint_definition(
             (TriggerDepth, []) => Ok(ScalarValue::integer(self.session.trigger_depth.get())),
             (BackendPid, []) => Ok(ScalarValue::bigint(self.session.client_id as i32 as i64)),
             (BlockingPids, [pid]) => {
-                let pid = pid.as_i64().map_err(scalar::Error::from)?.ok_or_else(sql_error::invalid_row)?;
+                let pid = pid.as_i64().map_err(physical_expr::Error::from)?.ok_or_else(sql_error::invalid_row)?;
                 let clients = self.access.instance.engine().blocking_clients(pid as u32);
                 let array = sql_types::postgres::Array::vector(1,
                     clients.into_iter().map(|id| Some((id as i32).to_string())).collect());
                 Ok(text(array.to_string()))
             }
             (IsBlocked, [pid, ids]) => {
-                let pid = pid.as_i64().map_err(scalar::Error::from)?.ok_or_else(sql_error::invalid_row)?;
+                let pid = pid.as_i64().map_err(physical_expr::Error::from)?.ok_or_else(sql_error::invalid_row)?;
                 let owners = backend_ids(text_arg(ids)?)?;
                 let blocked = self.access.instance.engine().blocking_clients(pid as u32)
                     .iter().any(|id| owners.contains(id));
@@ -1278,7 +1330,7 @@ Ok(self.access.resolver()?.constraint_definition(
                     ).into());
                 }
                 if let Some(name) = Session::custom_name(name)? {
-                    let value = value.as_bytes().map_err(scalar::Error::from)?.unwrap_or_default();
+                    let value = value.as_bytes().map_err(physical_expr::Error::from)?.unwrap_or_default();
                     let value = std::str::from_utf8(value).map_err(|_| sql_error::invalid_row())?;
                     let mut pending = self.pending().borrow_mut();
                     let settings = pending.get_or_insert_with(|| Box::new(self.session.settings.clone()));
@@ -1290,7 +1342,7 @@ Ok(self.access.resolver()?.constraint_definition(
                 let settings =
                     pending.get_or_insert_with(|| Box::new(self.session.settings.clone()));
                 self.session.check_parameter_access(key)?;
-                let change = match value.as_bytes().map_err(scalar::Error::from)? {
+                let change = match value.as_bytes().map_err(physical_expr::Error::from)? {
                     None=>None, Some(bytes)=>{
                         let text =
                             std::str::from_utf8(bytes).map_err(|_| sql_error::invalid_row())?;
@@ -1354,7 +1406,7 @@ impl Calls<'_> {
         &self,
         function: SessionFunction,
         arguments: &[ScalarValue],
-    ) -> Result<Box<dyn Iterator<Item = Vec<ScalarValue>> + Send>, scalar::Error> {
+    ) -> Result<Box<dyn Iterator<Item = Vec<ScalarValue>> + Send>, physical_expr::Error> {
         match (function, arguments) {
             (SessionFunction::JsonPopulate { mode, target, .. }, args) => {
                 let rows = self.populate_rows(target, mode, args, None).map_err(function_error)?;
@@ -1376,7 +1428,7 @@ impl Calls<'_> {
                     let flags = flags.first().map(text_arg).transpose()?.unwrap_or_default();
                     Ok(sql_function::regexp_matches(text_arg(input)?, text_arg(pattern)?, flags, true)?)
                 })().map_err(function_error)?;
-                Ok(Box::new(rows.into_iter().map(|group| vec![scalar::text_array(group)])))
+                Ok(Box::new(rows.into_iter().map(|group| vec![physical_expr::text_array(group)])))
             }
             (SessionFunction::ShowAllSettings, []) => {
                 let pending = self.pending().borrow();
@@ -1422,9 +1474,13 @@ impl Calls<'_> {
                 let rows = self.explode_acl(raw).map_err(function_error)?;
                 Ok(Box::new(rows.into_iter()))
             }
+            (SessionFunction::TimeZoneNames, []) => {
+                let rows = sql_function::time_zone_names(self.session.transaction_timestamp)?;
+                Ok(Box::new(rows))
+            }
             (SessionFunction::OptionsToTable, [raw]) => {
                 let raw = text_arg(raw).map_err(function_error)?;
-                let options = sql_types::postgres::decode_text_array(raw).ok_or(scalar::Error::InvalidText)?;
+                let options = sql_types::postgres::decode_text_array(raw).ok_or(physical_expr::Error::InvalidText)?;
                 let rows = options.into_iter().map(|option| {
                     let (name, value) = option.split_once('=').unwrap_or((&option, ""));
                     vec![system_view::text(name), system_view::text(value)]
@@ -1448,10 +1504,10 @@ impl Calls<'_> {
                 | SessionFunction::JsonbEach | SessionFunction::JsonbEachText | SessionFunction::JsonbObjectKeys
                 | SessionFunction::JsonArrayElements | SessionFunction::JsonArrayElementsText
                 | SessionFunction::JsonbArrayElements | SessionFunction::JsonbArrayElementsText), [raw]) => {
-                let Some(bytes) = raw.as_bytes().map_err(scalar::Error::from)? else {
+                let Some(bytes) = raw.as_bytes().map_err(physical_expr::Error::from)? else {
                     return Ok(Box::new(std::iter::empty()));
                 };
-                let input = std::str::from_utf8(bytes).map_err(|_| scalar::Error::InvalidText)?;
+                let input = std::str::from_utf8(bytes).map_err(|_| physical_expr::Error::InvalidText)?;
                 json::iterate(op, input.trim_start())
             }
             (SessionFunction::GenerateSubscripts(ty), [raw, dim, rest @ ..]) => {
@@ -1459,18 +1515,18 @@ impl Calls<'_> {
                 if arguments.iter().any(ScalarValue::is_null) {
                     return Ok(empty());
                 }
-                let dim = dim.as_i64()?.ok_or(scalar::Error::TypeMismatch)?;
-                let input = std::str::from_utf8(raw.as_bytes()?.ok_or(scalar::Error::TypeMismatch)?)
-                    .map_err(|_| scalar::Error::InvalidText)?;
+                let dim = dim.as_i64()?.ok_or(physical_expr::Error::TypeMismatch)?;
+                let input = std::str::from_utf8(raw.as_bytes()?.ok_or(physical_expr::Error::TypeMismatch)?)
+                    .map_err(|_| physical_expr::Error::InvalidText)?;
                 let dims = sql_types::postgres::Array::visit(input, ty, |_| Some(()))
-                    .ok_or(scalar::Error::InvalidText)?;
+                    .ok_or(physical_expr::Error::InvalidText)?;
                 let Some(d) = dim.checked_sub(1).and_then(|i| dims.get(i as usize)) else {
                     return Ok(empty());
                 };
                 let reverse = match rest {
                     [] => false,
                     [flag] => flag.as_i64()? == Some(1),
-                    _ => return Err(scalar::Error::InvalidProgram),
+                    _ => return Err(physical_expr::Error::InvalidProgram),
                 };
                 let (first, len) = (d.lower, d.len);
                 Ok(Box::new((0..len).map(move |i| {
@@ -1480,23 +1536,24 @@ impl Calls<'_> {
             }
             (SessionFunction::Unnest(ty) | SessionFunction::ExpandArray(ty), [raw]) => {
                 use sql_types::postgres::{Array, Oid};
-                let raw = raw.as_bytes()?.ok_or(scalar::Error::TypeMismatch)?;
-                let raw = std::str::from_utf8(raw).map_err(|_| scalar::Error::InvalidText)?;
-                let array = Array::parse(raw, ty).ok_or(scalar::Error::InvalidText)?;
-                let element = ty.array_element().ok_or(scalar::Error::TypeMismatch)?;
+                let raw = raw.as_bytes()?.ok_or(physical_expr::Error::TypeMismatch)?;
+                let raw = std::str::from_utf8(raw).map_err(|_| physical_expr::Error::InvalidText)?;
+                let array = Array::parse(raw, ty).ok_or(physical_expr::Error::InvalidText)?;
+                let element = ty.array_element().ok_or(physical_expr::Error::TypeMismatch)?;
                 let mut rows = Vec::with_capacity(array.elements.len());
                 for item in array.elements {
                     let value = match (element, item) {
                         (_, None) => ScalarValue::NULL,
-                        (Oid::BYTEA | Oid::UUID | Oid::FLOAT4 | Oid::FLOAT8 | Oid::BOOL | Oid::NUMERIC, Some(v)) =>
-                            scalar::postgres_input(v, element, -1)?,
+                        (Oid::BYTEA | Oid::UUID | Oid::FLOAT4 | Oid::FLOAT8 | Oid::BOOL | Oid::NUMERIC
+                            | Oid::DATE | Oid::TIME | Oid::TIMESTAMP | Oid::TIMESTAMPTZ, Some(v)) =>
+                            physical_expr::array_element(&v, element)?,
                         (Oid::INT2 | Oid::INT4 | Oid::INT8 | Oid::OID | Oid::REGTYPE | Oid::REGCLASS, Some(v)) =>
-                            ScalarValue::bigint(v.parse().map_err(|_| scalar::Error::InvalidText)?),
+                            ScalarValue::bigint(v.parse().map_err(|_| physical_expr::Error::InvalidText)?),
                         (_, Some(v)) => system_view::text(v),
                     };
                     let mut row = vec![value];
                     if matches!(function, SessionFunction::ExpandArray(_)) {
-                        let position = i32::try_from(rows.len() + 1).map_err(|_| scalar::Error::InvalidText)?;
+                        let position = i32::try_from(rows.len() + 1).map_err(|_| physical_expr::Error::InvalidText)?;
                         row.push(ScalarValue::integer(position));
                     }
                     rows.push(row);
@@ -1505,20 +1562,20 @@ impl Calls<'_> {
             }
             (SessionFunction::SnapshotXip(format), [value]) => {
                 let raw = text_arg(value).map_err(function_error)?;
-                let snap = sql_types::postgres::PgSnapshot::parse(raw).ok_or(scalar::Error::InvalidText)?;
+                let snap = sql_types::postgres::PgSnapshot::parse(raw).ok_or(physical_expr::Error::InvalidText)?;
                 Ok(Box::new(snap.xip.into_iter().map(move |id| vec![ScalarValue::bigint(format.encode(id))])))
             }
             (SessionFunction::GenerateSeries, [start, end, rest @ ..]) => {
-                let integer = |value: &ScalarValue| value.as_i64()?.ok_or(scalar::Error::TypeMismatch);
+                let integer = |value: &ScalarValue| value.as_i64()?.ok_or(physical_expr::Error::TypeMismatch);
                 let start = integer(start)?;
                 let end = integer(end)?;
                 let step = match rest {
                     [] => 1,
                     [step] => integer(step)?,
-                    _ => return Err(scalar::Error::TypeMismatch),
+                    _ => return Err(physical_expr::Error::TypeMismatch),
                 };
                 if step == 0 {
-                    return Err(scalar::Error::Function(Box::new(Diagnostic::error(
+                    return Err(physical_expr::Error::Function(Box::new(Diagnostic::error(
                         SqlState::INVALID_PARAMETER_VALUE, "step size cannot equal zero",
                     ))));
                 }
@@ -1529,7 +1586,7 @@ impl Calls<'_> {
                     .map(|v| vec![ScalarValue::bigint(v)]);
                 Ok(Box::new(rows))
             }
-            (SessionFunction::PartitionAncestors, [id]) =>{let id=id.as_i64().ok().flatten().ok_or_else(||scalar::Error::TypeMismatch)?;
+            (SessionFunction::PartitionAncestors, [id]) =>{let id=id.as_i64().ok().flatten().ok_or_else(||physical_expr::Error::TypeMismatch)?;
 
                 let rows = self
                     .access
@@ -1539,7 +1596,7 @@ impl Calls<'_> {
                 Ok(Box::new(rows.into_iter().map(|oid| vec![ScalarValue::bigint(oid.into())])))
 
             }
-            _ => Err(scalar::Error::InvalidProgram),
+            _ => Err(physical_expr::Error::InvalidProgram),
         }
     }
 
@@ -1565,13 +1622,29 @@ impl ExecutionServices for Calls<'_> {
         if let SessionFunction::JsonPopulate { mode, target, .. } = function {
             return self.populate_scalar(target, mode, args, Some(result)).map_err(|e| self.service_failure(e));
         }
-        self.call(function, args)
+        let value = self.call(function, args)?;
+        if !value.is_null()
+            && result.is_composite()
+            && matches!(function, SessionFunction::Stored(_))
+        {
+            let resolver = self
+                .access
+                .resolver()
+                .map_err(|e| self.service_failure(e))?;
+            self.returned_records
+                .borrow_mut()
+                .observe(resolver, result.oid())
+                .map_err(|e| self.service_failure(e))?;
+        }
+        Ok(value)
     }
 
     fn call_set_in(&self, function: SessionFunction, arguments: &[ScalarValue], result: &sql_types::SqlType,
         set: sql_function::SetContext<'_>) -> Result<sql_function::SetRows, FunctionError> {
         if let SessionFunction::Stored(call) = function {
-            let rows = self.invoke_routine_set(call, arguments, set).map_err(|e| self.service_failure(e))?;
+            let rows = self
+                .invoke_routine_set(call, arguments, set, result)
+                .map_err(|e| self.service_failure(e))?;
             return Ok(Box::new(rows.into_iter().map(Ok)));
         }
         self.call_set_typed(function, arguments, result)
@@ -1579,6 +1652,27 @@ impl ExecutionServices for Calls<'_> {
 
     fn call_set_typed(&self, function: SessionFunction, args: &[ScalarValue], result: &sql_types::SqlType)
         -> Result<sql_function::SetRows, FunctionError> {
+        if let (SessionFunction::Unnest(oid), [raw]) = (function, args) {
+            if !oid.is_builtin() || oid == Oid::RECORD_ARRAY {
+                let input = text_arg(raw).map_err(|e| self.service_failure(e))?;
+                let array = sql_types::postgres::Array::parse(input, Oid::TEXT_ARRAY)
+                    .ok_or_else(|| self.service_failure(physical_expr::Error::InvalidText.into()))?;
+                let fields = result
+                    .record_fields()
+                    .map(|fields| fields.iter().map(|(_, ty)| ty.clone()).collect::<Vec<_>>());
+                let mut rows = Vec::with_capacity(array.elements.len());
+                for item in array.elements {
+                    let value = item.map_or(ScalarValue::NULL, system_view::text);
+                    let row = match &fields {
+                        Some(types) => physical_expr::record::expand(&value, types.clone())
+                            .map_err(|e| self.service_failure(e.into()))?,
+                        None => vec![value],
+                    };
+                    rows.push(Ok(row));
+                }
+                return Ok(Box::new(rows.into_iter()));
+            }
+        }
         if let SessionFunction::JsonPopulate { mode, target, .. } = function {
             let rows = self.populate_rows(target, mode, args, Some(result)).map_err(|e| self.service_failure(e))?;
             return Ok(Box::new(rows.into_iter().map(Ok)));
@@ -1724,11 +1818,11 @@ impl ExecutionServices for Calls<'_> {
     }
 }
 
-fn function_error(error: error::Error) -> scalar::Error {
+fn function_error(error: error::Error) -> physical_expr::Error {
     let report = crate::into_diagnostic(error).unwrap_or_else(|cause| {
         Diagnostic::error(SqlState::INTERNAL_ERROR, "session function failed").with_log_detail(cause.to_string())
     });
-    scalar::Error::Function(Box::new(report))
+    physical_expr::Error::Function(Box::new(report))
 }
 
 impl Session {

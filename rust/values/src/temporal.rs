@@ -12,6 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+use sql_types::postgres::time::Abbreviation;
 use sql_types::{FractionalSecondsPrecision, TemporalType};
 use std::cmp::Ordering;
 
@@ -62,6 +63,20 @@ pub enum DateRepresentation {
 /// Resolve seconds east of UTC at an instant or at a local wall time.
 pub trait TimestampTimeZone: Send {
     fn abbreviation_at_utc(&self, seconds: i64) -> Option<String>;
+
+    /// Interpret an explicit abbreviation at a dated local wall time.
+    fn abbreviation_offset(&self, name: &str, wall: i64) -> Option<Abbreviation> {
+        let offset = self.offset_at_local(wall).ok()?;
+        let at = wall.checked_sub(i64::from(offset))?;
+        self.abbreviation_offset_at_utc(name, at)
+    }
+
+    /// For an existing instant, never reinterpret it as a local clock reading.
+    fn abbreviation_offset_at_utc(&self, name: &str, at: i64) -> Option<Abbreviation> {
+        if !self.abbreviation_at_utc(at)?.eq_ignore_ascii_case(name) { return None; }
+        Some(Abbreviation::Standard(self.offset_at_utc(at).ok()?))
+    }
+
     fn offset_at_utc(&self, seconds: i64) -> Result<i32, Error>;
     fn offset_at_local(&self, seconds: i64) -> Result<i32, Error>;
 }
@@ -79,10 +94,63 @@ fn zone_lookup_second(seconds: i64) -> i64 {
     }
 }
 
+// Jiff's public transition iterator also generates future POSIX recurrences.
+// Use the finite TZif table from the same bundled database instead. A miss
+// must not enumerate thousands of future summers and winters.
+fn historical_offset(zone: &jiff::tz::TimeZone, name: &str, at: i64) -> Option<Abbreviation> {
+    use jiff_core::tz::tzif::TimeZone;
+    let Some(id) = zone.iana_name() else {
+        // A POSIX rule has at most two designations, in adjacent seasons.
+        let instant = jiff::Timestamp::from_second(at).ok()?;
+        let current = zone.to_offset_info(instant);
+        let (east, dst) = if current.abbreviation().eq_ignore_ascii_case(name) {
+            (current.offset(), current.dst())
+        } else {
+            let next = zone.following(instant).next()?;
+            if !next.abbreviation().eq_ignore_ascii_case(name) { return None; }
+            (next.offset(), next.dst())
+        };
+        return Some(if dst == jiff::tz::Dst::Yes { Abbreviation::Daylight(east.seconds()) }
+            else { Abbreviation::Standard(east.seconds()) });
+    };
+    thread_local! {
+        static LAST: std::cell::RefCell<Option<(&'static str, TimeZone)>> =
+            const { std::cell::RefCell::new(None) };
+    }
+    LAST.with_borrow_mut(|entry| {
+        if entry.as_ref().is_none_or(|(key, _)| *key != id) {
+            let (key, data) = jiff_tzdb::get(id)?;
+            *entry = Some((key, TimeZone::parse(data).ok()?));
+        }
+        let table = &entry.as_ref()?.1;
+        let label = table.designations.iter().position(|s| s.eq_ignore_ascii_case(name))?;
+        let mut types = table.types.iter().filter(|ty| usize::from(ty.designation) == label);
+        let first = types.next()?;
+        if types.all(|ty| ty.offset == first.offset && ty.dst == first.dst) {
+            return Some(if first.dst.is_dst() { Abbreviation::Daylight(first.offset.seconds()) }
+                else { Abbreviation::Standard(first.offset.seconds()) });
+        }
+        let transitions = &table.transitions;
+        let split = transitions.timestamps.partition_point(|t| t.as_second() <= at);
+        let (past, future) = transitions.infos.split_at(split);
+        // As in pg_interpret_timezone_abbrev, prefer the latest past use,
+        // then the first future use, even for a retired abbreviation.
+        past.iter().rev().chain(future).find_map(|info| {
+            let ty = &table.types[usize::from(info.type_index)];
+            (usize::from(ty.designation) == label).then(|| Abbreviation::Dynamic(ty.offset.seconds()))
+        })
+    })
+}
+
 impl TimestampTimeZone for jiff::tz::TimeZone {
     fn abbreviation_at_utc(&self, seconds: i64) -> Option<String> {
         let instant = jiff::Timestamp::from_second(zone_lookup_second(seconds)).ok()?;
         Some(self.to_offset_info(instant).abbreviation().into())
+    }
+
+    fn abbreviation_offset_at_utc(&self, name: &str, at: i64) -> Option<Abbreviation> {
+        let instant = jiff::Timestamp::from_second(zone_lookup_second(at)).ok()?;
+        historical_offset(self, name, instant.as_second())
     }
 
     fn offset_at_utc(&self, seconds: i64) -> Result<i32, Error> {

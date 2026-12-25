@@ -72,7 +72,7 @@ fn network_parameter(ty: Oid, bytes: &[u8], format: FieldFormat) -> PgWireResult
 }
 
 fn wire_type(ty: Oid) -> error::Result<Type> {
-    if ty == Oid::OID8 {
+    if matches!(ty, Oid::OID8 | Oid::REGDATABASE) {
         return Ok(Type::new(ty.name().into(), ty.0, Kind::Simple, "pg_catalog".into()));
     }
     Type::from_oid(ty.0).ok_or_else(sql_error::unsupported)
@@ -249,22 +249,6 @@ impl RowEncoder {
     }
 }
 
-fn timestamp_text(
-    text: String, zoned: bool, style: sql_types::postgres::DateStyle, zone: &dyn values::TimestampTimeZone,
-) -> error::Result<String> {
-    // Compound values store ISO timestamps normalized to UTC.
-    if values::Temporal::parse_timestamp_infinity(text.as_bytes()).is_some() { return Ok(text); }
-    let instant = sql::postgres_input(text, Oid::TIMESTAMP, -1).map_err(|_| sql_error::invalid_row())?;
-    let micros = instant.as_i64().ok().flatten().ok_or_else(sql_error::invalid_row)?;
-    let seconds = sql_types::postgres::timestamp::unix_seconds(micros);
-    let name;
-    let offset = if zoned {
-        name = zone.abbreviation_at_utc(seconds).unwrap_or_default();
-        Some((zone.offset_at_utc(seconds).map_err(|_| sql_error::invalid_row())?, name.as_str()))
-    } else { None };
-    style.timestamp(micros, offset).ok_or_else(sql_error::invalid_row)
-}
-
 fn record_text<'a>(
     text: &'a str, encoding: &ColumnEncoding, names: Option<sql::ObjectNames<'_>>, zone: &dyn values::TimestampTimeZone,
 ) -> error::Result<std::borrow::Cow<'a, str>> {
@@ -272,6 +256,7 @@ fn record_text<'a>(
     let element = encoding.base.record_element().and_then(sql_types::SqlType::composite);
     let ty = element.as_ref().unwrap_or(&encoding.base);
     if !ty.is_composite() && ty.record_fields().is_none() { return Ok(text.into()); }
+    values::record::LayoutChange::check(text.as_bytes()).map_err(|_| sql_error::datum_version_mismatch())?;
     let Some(names) = names else { return Ok(text.into()) };
     if encoding.record.get().is_none() {
         let types = names.record_types(ty)?;
@@ -279,51 +264,11 @@ fn record_text<'a>(
     }
     let types = encoding.record.get().ok_or_else(sql_error::invalid_row)?;
     let style = DateStyle::parse(&encoding.options.date_style);
-    if !types.iter().any(|t| *t == Oid::TIMESTAMPTZ ||
-        (!matches!(style, DateStyle::Iso) && matches!(*t, Oid::DATE | Oid::TIMESTAMP))) {
-        return Ok(text.into());
-    }
-    if element.is_some() {
-        // Decode array quoting before applying the record's field escaping.
-        let mut array = sql_types::postgres::Array::parse(text, Oid::TEXT_ARRAY)
-            .ok_or_else(sql_error::invalid_row)?;
-        for row in array.elements.iter_mut().flatten() {
-            *row = format_record(row, types, style, zone)?;
-        }
-        return Ok(array.to_string().into());
-    }
-    Ok(format_record(text, types, style, zone)?.into())
-}
-
-fn format_record(
-    text: &str, types: &[Oid], style: sql_types::postgres::DateStyle,
-    zone: &dyn values::TimestampTimeZone,
-) -> error::Result<String> {
-    use sql_types::postgres::DateValue;
-    let fields = values::record::parse(text.as_bytes()).map_err(|_| sql_error::invalid_row())?;
-    if fields.len() != types.len() { return Err(sql_error::invalid_row()); }
-    let mut out = vec![b'('];
-    for (i, (field, &oid)) in fields.into_iter().zip(types).enumerate() {
-        if i > 0 { out.push(b','); }
-        let Some(field) = field else { continue };
-        let formatted = match oid {
-            Oid::DATE => {
-                let day = sql::postgres_input(String::from_utf8(field)?, oid, -1)?;
-                day.as_i64().ok().flatten().and_then(|n| i32::try_from(n).ok()).and_then(DateValue::from_days)
-                    .ok_or_else(sql_error::invalid_row)?.text(style)
-            }
-            Oid::TIMESTAMP | Oid::TIMESTAMPTZ => {
-                timestamp_text(String::from_utf8(field)?, oid == Oid::TIMESTAMPTZ, style, zone)?
-            }
-            _ => {
-                values::record::append(&mut out, &field);
-                continue;
-            }
-        };
-        values::record::append(&mut out, formatted.as_bytes());
-    }
-    out.push(b')');
-    Ok(String::from_utf8(out)?)
+    values::record::output(text, types, element.is_some(), style, Some(zone))
+        .map_err(|error| match error {
+            values::Error::DatumVersionMismatch => sql_error::datum_version_mismatch(),
+            _ => sql_error::invalid_row(),
+        })
 }
 
 fn encode_value(
@@ -340,7 +285,7 @@ fn encode_value(
     let value = value.view(ty).map_err(|_| sql_error::invalid_row())?;
     let result = match value {
         ScalarValueView::Null(_) => encoder.encode_field(&Option::<i64>::None),
-        ScalarValueView::Signed{value,..} if matches!(oid,Oid::REGCLASS|Oid::REGTYPE|Oid::REGROLE | Oid::REGNAMESPACE|Oid::REGPROC|Oid::REGPROCEDURE|Oid::REGOPERATOR)=>{
+        ScalarValueView::Signed{value,..} if matches!(oid,Oid::REGCLASS|Oid::REGTYPE|Oid::REGROLE | Oid::REGNAMESPACE|Oid::REGPROC|Oid::REGPROCEDURE|Oid::REGOPERATOR | Oid::REGOPER | Oid::REGCOLLATION | Oid::REGDATABASE | Oid::REGDICTIONARY)=>{
             let id=u32::try_from(value).map_err(|_|sql_error::invalid_row())?;
             let label=if format==FieldFormat::Text {names.ok_or_else(sql_error::invalid_row)?.label(oid,id)?}else{String::new()};
             encoder.encode_field(&Object(id,label))
@@ -436,23 +381,16 @@ fn encode_value(
                     let text = if ty.enum_element().is_some() {
                         resolved = ty.enum_array_text(text).ok_or_else(sql_error::invalid_row)?;
                         &resolved
-                    } else if oid == Oid::DATE_ARRAY && format == FieldFormat::Text {
+                    } else if oid.is_calendar_array() && format == FieldFormat::Text {
                         let style = sql_types::postgres::DateStyle::parse(&encoding.options.date_style);
-                        resolved = values::array::date_array_text(text, style).ok_or_else(sql_error::invalid_row)?;
-                        &resolved
-                    } else if matches!(oid, Oid::TIMESTAMP_ARRAY | Oid::TIMESTAMPTZ_ARRAY | Oid::INTERVAL_ARRAY)
-                        && format == FieldFormat::Text {
-                        let mut array = sql_types::postgres::Array::parse(text, oid)
+                        resolved = values::array::calendar_text(text, oid, style, |s| values::postgres_text::zone_at(zone, s))
                             .ok_or_else(sql_error::invalid_row)?;
-                        let options = &encoding.options;
-                        let style = sql_types::postgres::DateStyle::parse(&options.date_style);
+                        &resolved
+                    } else if oid == Oid::INTERVAL_ARRAY && format == FieldFormat::Text {
+                        let mut array = sql_types::postgres::Array::parse(text, oid).ok_or_else(sql_error::invalid_row)?;
                         for item in array.elements.iter_mut().flatten() {
-                            if oid == Oid::INTERVAL_ARRAY {
-                                let duration = sql::interval::parse(item).map_err(|_| sql_error::invalid_row())?;
-                                *item = sql::interval::format(duration, &options.interval_style);
-                            } else {
-                                *item = timestamp_text(std::mem::take(item), oid == Oid::TIMESTAMPTZ_ARRAY, style, zone)?;
-                            }
+                            let duration = sql::interval::parse(item).map_err(|_| sql_error::invalid_row())?;
+                            *item = sql::interval::format(duration, &encoding.options.interval_style);
                         }
                         resolved = array.to_string();
                         &resolved
@@ -511,7 +449,9 @@ fn encode_integer(encoder: &mut DataRowEncoder, ty: Oid, value: i64) -> error::R
     })
 }
 
-pub(super) fn parameters(portal: &Portal<Prepared>, zone: Option<&dyn values::TimestampTimeZone>) -> PgWireResult<Vec<ScalarValue>> {
+pub(super) fn parameters(
+    portal: &Portal<Prepared>, temporal_input: impl Fn(&str, &SqlType) -> PgWireResult<ScalarValue>,
+) -> PgWireResult<Vec<ScalarValue>> {
     let statement = &portal.statement.statement;
     let expected = &statement.metadata.parameters;
     if expected.len() != portal.parameter_len()
@@ -539,12 +479,19 @@ pub(super) fn parameters(portal: &Portal<Prepared>, zone: Option<&dyn values::Ti
             let value = match pg_type {
                 // Use the SQL input functions for text so range and syntax errors
                 // have the same SQLSTATE as casts and COPY.
-                Type::TIMESTAMPTZ_ARRAY | Type::INTERVAL_ARRAY | Type::TIMESTAMP_ARRAY | Type::XID_ARRAY | Type::INT2_VECTOR_ARRAY | Type::OID_VECTOR_ARRAY
+                Type::DATE | Type::TIMESTAMP | Type::TIMESTAMPTZ
+                | Type::DATE_ARRAY | Type::TIME_ARRAY | Type::TIMESTAMP_ARRAY | Type::TIMESTAMPTZ_ARRAY if !binary => {
+                    let raw = std::str::from_utf8(bytes)
+                        .map_err(|_| error(SqlState::CHARACTER_NOT_IN_REPERTOIRE, "invalid UTF-8 in parameter"))?;
+                    Some(temporal_input(raw, ty)?)
+                }
+                Type::INTERVAL_ARRAY | Type::XID_ARRAY | Type::INT2_VECTOR_ARRAY | Type::OID_VECTOR_ARRAY
                 | Type::BIT | Type::VARBIT | Type::MACADDR | Type::MACADDR8 | Type::LINE | Type::POINT | Type::MONEY | Type::PG_SNAPSHOT | Type::TXID_SNAPSHOT | Type::INTERVAL if !binary => {
                     Some(text_parameter(ty.oid(), bytes)?)
                 }
                 Type::BOOL_ARRAY | Type::NUMERIC_ARRAY | Type::BYTEA_ARRAY | Type::UUID_ARRAY | Type::TID_ARRAY | Type::INT8_ARRAY | Type::INT4_ARRAY | Type::INT2_ARRAY
                 | Type::INET_ARRAY | Type::CIDR_ARRAY | Type::DATE_ARRAY | Type::TIME_ARRAY
+                | Type::TIMESTAMP_ARRAY | Type::TIMESTAMPTZ_ARRAY
                 | Type::FLOAT4_ARRAY | Type::FLOAT8_ARRAY | Type::OID_ARRAY | Type::TEXT_ARRAY
                 | Type::REGCLASS_ARRAY | Type::REGTYPE_ARRAY | Type::NAME_ARRAY | Type::CHAR_ARRAY => {
                     let kind = ty.oid();
@@ -744,22 +691,8 @@ pub(super) fn parameters(portal: &Portal<Prepared>, zone: Option<&dyn values::Ti
                         })
                         .transpose()?
                 }
-                Type::TIMESTAMPTZ if !binary => {
-                    let precision = sql_types::FractionalSecondsPrecision::new(6).unwrap();
-                    let micros = values::Temporal::parse_timestamp_infinity(bytes).or_else(||
-                        values::Temporal::parse_timestamptz(bytes, precision, zone)
-                            .and_then(sql_types::postgres::timestamp::from_unix))
-                        .ok_or_else(|| error(SqlState::INVALID_DATETIME_FORMAT, "invalid timestamptz parameter"))?;
-                    Some(ScalarValue::bigint(micros))
-                }
-                Type::DATE | Type::TIMESTAMP | Type::TIMESTAMPTZ => {
-                    let value = match temporal_parameter(bytes, &pg_type, binary)? {
-                        values::Temporal::Date(Some(days)) => days.into(),
-                        values::Temporal::DateTime(Some(n)) => n,
-                        _ => return Err(error(SqlState::INVALID_DATETIME_FORMAT, "invalid temporal parameter")),
-                    };
-                    Some(ScalarValue::bigint(value))
-                }
+                Type::DATE => Some(ScalarValue::bigint(binary_date(bytes)?.days().into())),
+                Type::TIMESTAMP | Type::TIMESTAMPTZ => Some(ScalarValue::bigint(binary_timestamp(bytes)?)),
                 Type::NUMERIC => {
                     let text;
                     let bytes = if binary {
@@ -838,7 +771,7 @@ mod tests {
                 vec![Some(bytes.to_vec().into())],
                 vec![],
             );
-            parameters(&Portal::try_new(&bind, statement.clone()).unwrap(), None)
+            parameters(&Portal::try_new(&bind, statement.clone()).unwrap(), |_, _| unreachable!())
         };
         for (byte, text) in [
             (0, b"".as_slice()),
@@ -912,7 +845,7 @@ mod tests {
             vec![1, 0, 1, 0],
         );
         let portal = Portal::try_new(&bind, statement.into()).unwrap();
-        let values = parameters(&portal, None).unwrap();
+        let values = parameters(&portal, |_, _| unreachable!()).unwrap();
         let mut fields = Vec::new();
         let mut codecs = Vec::new();
         for (i, ty) in types.iter().enumerate() {
@@ -951,7 +884,7 @@ mod tests {
         for (input, expected) in [("(1e400,1)", "22003"), ("bad", "22P02")] {
             let bind = Bind::new(None, None, vec![], vec![Some(input.into())], vec![]);
             let portal = Portal::try_new(&bind, statement.clone()).unwrap();
-            let err = parameters(&portal, None).unwrap_err();
+            let err = parameters(&portal, |_, _| unreachable!()).unwrap_err();
             let pgwire::error::PgWireError::ApiError(err) = err else {
                 panic!("unexpected bind failure: {err:?}");
             };
@@ -992,7 +925,7 @@ mod tests {
             vec![],
         );
         let portal = Portal::try_new(&bind, statement.into()).unwrap();
-        let values = parameters(&portal, None).unwrap();
+        let values = parameters(&portal, |_, _| unreachable!()).unwrap();
         assert_eq!(values.len(), types.len());
         assert!(matches!(values[3].view(&types[3]).unwrap(), ScalarValueView::Null(_)));
         assert_eq!(values[0].as_i64().unwrap(), Some(u32::MAX.into()));
@@ -1043,59 +976,19 @@ impl pgwire::types::ToSqlText for Timestamp {
     }
 }
 
-fn temporal_parameter(raw: &[u8], ty: &Type, binary: bool) -> PgWireResult<values::Temporal> {
-    use values::{DateRepresentation, FractionalSecondsMode, Temporal};
-    if binary {
-        let invalid = || {
-            error(
-                SqlState::INVALID_BINARY_REPRESENTATION,
-                "invalid binary date or timestamp",
-            )
-        };
-        return if *ty == Type::DATE {
-            let days = i32::from_be_bytes(raw.try_into().map_err(|_| invalid())?);
-            Ok(Temporal::Date(Some(
-                sql_types::postgres::DateValue::from_wire(days).ok_or_else(invalid)?.days(),
-            )))
-        } else {
-            let micros = i64::from_be_bytes(raw.try_into().map_err(|_| invalid())?);
-            let value = if Temporal::timestamp_infinity(micros).is_some() {
-                micros
-            } else {
-                sql_types::postgres::timestamp::finite(micros).ok_or_else(invalid)?
-            };
-            Ok(Temporal::DateTime(Some(value)))
-        };
+pub(super) fn binary_date(raw: &[u8]) -> PgWireResult<sql_types::postgres::DateValue> {
+    let days = i32::from_be_bytes(raw.try_into().map_err(|_|
+        error(SqlState::INVALID_BINARY_REPRESENTATION, "invalid binary date"))?);
+    sql_types::postgres::DateValue::from_wire(days)
+        .ok_or_else(|| error(SqlState::DATETIME_FIELD_OVERFLOW, "date out of range"))
+}
+
+pub(super) fn binary_timestamp(raw: &[u8]) -> PgWireResult<i64> {
+    let micros = i64::from_be_bytes(raw.try_into().map_err(|_|
+        error(SqlState::INVALID_BINARY_REPRESENTATION, "invalid binary timestamp"))?);
+    if values::Temporal::timestamp_infinity(micros).is_some() {
+        return Ok(micros);
     }
-    if *ty == Type::TIMESTAMP {
-        if let Some(value) = Temporal::parse_timestamp_infinity(raw) {
-            return Ok(Temporal::DateTime(Some(value)));
-        }
-    }
-    let target = if *ty == Type::DATE {
-        sql_types::TemporalType::Date
-    } else {
-        sql_types::TemporalType::DateTime(sql_types::FractionalSecondsPrecision::new(6).unwrap())
-    };
-    Temporal::parse_canonical_literal(
-        raw,
-        target,
-        DateRepresentation::Epoch,
-        FractionalSecondsMode::Round,
-    )
-    .and_then(|value| match value {
-        Temporal::DateTime(Some(n)) => sql_types::postgres::timestamp::from_unix(n)
-            .map(|n| Temporal::DateTime(Some(n))),
-        other => Some(other),
-    })
-    .ok_or_else(|| {
-        error(
-            if Temporal::field_overflow(raw) {
-                SqlState::DATETIME_FIELD_OVERFLOW
-            } else {
-                SqlState::INVALID_DATETIME_FORMAT
-            },
-            "invalid date or timestamp",
-        )
-    })
+    sql_types::postgres::timestamp::finite(micros)
+        .ok_or_else(|| error(SqlState::DATETIME_FIELD_OVERFLOW, "timestamp out of range"))
 }

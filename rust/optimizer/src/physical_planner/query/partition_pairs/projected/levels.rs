@@ -289,9 +289,9 @@ impl Request {
             for i in 0..2 {
                 let mut spaces = vec![&[][..]; 2];
                 spaces[i] = slots[i].as_slice();
-                let mut lower = Lowering::join(spaces);
+                let mut bindings = PhysicalExprBuilder::join(spaces);
                 for test in &self.local[i] {
-                    filters[i].push(lower.predicate(test)?);
+                    filters[i].push(bindings.predicate(test)?);
                 }
             }
             (
@@ -371,11 +371,11 @@ impl Request {
             };
             Ok((node, count))
         };
-        let mut lower = Lowering::join(vec![l, r]);
+        let mut bindings = PhysicalExprBuilder::join(vec![l, r]);
         let post = self
             .post
             .iter()
-            .map(|p| lower.predicate(p))
+            .map(|p| bindings.predicate(p))
             .collect::<Result<Vec<_>, _>>()?;
         let mut children = Vec::new();
         for [a, b] in groups {
@@ -413,11 +413,11 @@ impl Request {
                             JoinOutput::PreserveLeft { null_width: y }
                         },
                         left_nulls: None,
-                        predicates: self
+                        predicates: physical_expr::ExpressionGroup::predicates(self
                             .tests
                             .iter()
-                            .map(|p| lower.predicate(p))
-                            .collect::<Result<Vec<_>, _>>()?,
+                            .map(|p| bindings.predicate(p))
+                            .collect::<Result<Vec<_>, _>>()?),
                         lateral: false,
                         parent_width: 0,
                         on_probes: vec![],
@@ -447,7 +447,7 @@ impl Request {
             } else {
                 Node::Filter {
                     input: Box::new(join),
-                    predicates: post.clone(),
+                    predicates: physical_expr::ExpressionGroup::predicates(post.clone()),
                 }
             });
         }

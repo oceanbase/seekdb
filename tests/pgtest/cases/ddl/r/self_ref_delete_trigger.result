@@ -1,0 +1,14 @@
+id	parent	children
+9	8	0
+id	parent
+4	3
+3	2
+2	1
+1	NULL
+id	children
+1	1
+2	0
+id	children
+1	0
+old_id	old_amount	new_id	new_amount
+1	5	1	8

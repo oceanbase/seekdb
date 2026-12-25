@@ -250,6 +250,8 @@ impl<'sql> WindowSpecInput<'sql> {
                     }
                 })?;
             if let Some(value) = &expression {
+                crate::srf::Placement::Clause("window definitions")
+                    .check(value, input.call_offset())?;
                 if value.has_window(scope) {
                     return Err(match frame {
                         Err(error) => frame_error(error),

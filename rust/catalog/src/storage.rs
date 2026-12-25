@@ -321,7 +321,7 @@ impl Writer<'_> {
         let pk = key(id);
         let old = before.map(RowImage::indexes).unwrap_or_default();
         let new = after.map(RowImage::indexes).unwrap_or_default();
-        let tablet = self.update_indexes(definition, &pk, &old, &new, unchanged)?;
+        let tablet = self.update_indexes(definition, &pk, &old, &new)?;
         // Even an unchanged row invalidates catalog cache slots, but writer
         // metadata alone must never install a new row version.
         if unchanged {
@@ -341,15 +341,11 @@ impl Writer<'_> {
         pk: &[u8],
         old: &[(Oid, Vec<u8>)],
         new: &[(Oid, Vec<u8>)],
-        unchanged: bool,
     ) -> Result<TabletId> {
         // Derive invalidations from the same keys as the index edits. Every
         // layout or index change also revises its owning pg_class record.
         let tablet = definition.tablet(self.read.db);
         let mut slots = vec![crate::cache::slot(tablet, pk)];
-        if definition.oid == Namespace::DEF.oid && !unchanged {
-            slots.push(crate::cache::NAMESPACE_GENERATION);
-        }
         for (index, k) in old.iter().chain(new) {
             let secondary = definition.secondary(self.read.db, *index)?;
             slots.push(crate::cache::slot(secondary, k));

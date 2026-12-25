@@ -14,7 +14,7 @@
 
 //! Lazy probe slots and their attachment to the invocation that owns them.
 use super::*;
-use executor::plan::{ProbeKind, ScalarApplication, ScalarOutput, ScalarProbe};
+use physical_plan::{ProbeKind, ScalarApplication, ScalarOutput, ScalarProbe};
 
 #[derive(Clone, Copy, PartialEq)]
 pub(in crate::session::explain) struct Name {
@@ -84,7 +84,7 @@ impl Name {
         };
         *number += 1;
         Self {
-            init: probe.independent,
+            init: probe.fixed_for_scan(),
             kind,
             number: *number,
         }
@@ -93,7 +93,7 @@ impl Name {
     fn comparison(
         self,
         access: &Access<'_>,
-        comparison: &scalar::PhysicalExpr,
+        comparison: &physical_expr::PhysicalExpr,
         any: bool,
         slots: &mut Slots,
         fields: usize,
@@ -160,7 +160,7 @@ fn visit<'a>(todo: &mut Vec<Task<'a>>, probe: &'a Probe) {
 
 pub(super) fn schedule_on<'a>(
     todo: &mut Vec<Task<'a>>,
-    condition: &'a executor::plan::JoinCondition<BindingId, catalog::Oid>,
+    condition: &'a physical_plan::JoinCondition<BindingId, catalog::Oid>,
 ) {
     if !condition.on_probes.is_empty() {
         todo.push(Task::LeaveOuter);
@@ -293,9 +293,9 @@ impl<'a> Application<'a> {
             (vec![input.id], input.slots)
         };
         for ((name, probe), child) in self.attachments.into_iter().zip(attached) {
-            use executor::plan::ExistsStrategy;
+            use physical_plan::ExistsStrategy;
             let mut id = child.id;
-            let label = |slot: scalar::InputSlot| child.slots.get(slot.0)?.as_ref()?.text();
+            let label = |slot: physical_expr::InputSlot| child.slots.get(slot.0)?.as_ref()?.text();
             match &probe.kind {
                 ProbeKind::StartupFilter => startup.push(name.slot().text()?.to_owned()),
                 ProbeKind::IntegerLookup {
@@ -485,7 +485,7 @@ impl<'a> Description<'a> {
         right: Input,
         outer: Option<&Slots>,
     ) -> Option<Input> {
-        use executor::plan::SubqueryTest;
+        use physical_plan::SubqueryTest;
         let Node::SubqueryFilter {
             inner,
             predicates,

@@ -39,7 +39,7 @@ fn fields<T, I>(mut node: &Node<T, I>) -> Option<&[Item]> {
 pub(in super::super) fn replace(
     e: &Arc<PhysicalExpr>,
     col: InputSlot,
-    value: &scalar::ScalarValue,
+    value: &values::ScalarValue,
     probe: usize,
     physical: InputSlot,
 ) -> Option<Arc<PhysicalExpr>> {
@@ -168,9 +168,9 @@ pub(in super::super) fn reduce<C: PlanCatalog>(
             let source = std::mem::replace(input, Box::new(Node::OneRow));
             **input = Node::Filter {
                 input: source,
-                predicates: vec![test],
+                predicates: physical_expr::ExpressionGroup::predicates(vec![test]),
             };
-            condition.predicates.clear();
+            condition.predicates = Default::default();
             condition.reuse = InnerReuse::Materialize;
             top.reuse = InnerReuse::Scan;
             *strategy = JoinMethod::HashPairs {

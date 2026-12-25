@@ -58,7 +58,7 @@ pub(super) fn bind_filter(
             .map(|col| col.id)
             .collect::<Vec<_>>();
         filter.old = *old;
-        filter.expr = Some(codegen::row_expression(&expr, &ids)?);
+        filter.expr = Some(plan_builder::build_row_expression(&expr, &ids)?);
     }
     Ok(filter)
 }
@@ -301,6 +301,7 @@ impl super::Session {
                 &mut after,
                 write.into(),
                 (binding::state::Parameters::Simple, &[]),
+                &[],
                 None,
             )?;
             let super::commands::Output::Write(result) = output else {

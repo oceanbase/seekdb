@@ -42,8 +42,15 @@ impl<S: catalog_storage::SchemaChange> Ddl<'_, S> {
         let mut old = Vec::new();
         if action == StorageAction::Rewrite {
             old.extend(edit.table().tablets());
-            let new = self.stage_table_roots(catalog, schema, edit.table().indexes.len())?;
-            edit.rewrite(&new, schema)?;
+            // The copy still needs ADD defaults for new columns, but every
+            // tuple in the replacement storage will have its values materialized.
+            let mut materialized = schema.clone();
+            for column in &mut materialized.columns {
+                column.definition.storage.has_original_default = false;
+                column.definition.storage.original_default.clear();
+            }
+            let new = self.stage_table_roots(catalog, &materialized, edit.table().indexes.len())?;
+            edit.rewrite(&new, &materialized)?;
         } else {
             let changed = schema.generation != edit.table().schema().generation;
             if changed {
@@ -62,6 +69,10 @@ impl<S: catalog_storage::SchemaChange> Ddl<'_, S> {
     }
 
     pub(super) fn apply_rows(&self, work: RowWork<'_>) -> error::Result<()> {
+        self.copy_rows(work, false)
+    }
+
+    pub(super) fn copy_rows(&self, work: RowWork<'_>, preserve_locator: bool) -> error::Result<()> {
         let RowWork {
             source, target, schema, checks, transforms, generated, identities, action, retired,
         } = work;
@@ -70,7 +81,14 @@ impl<S: catalog_storage::SchemaChange> Ddl<'_, S> {
             .read(source.leaf()?.base.tablet)?;
         let leaf = target.leaf()?;
         let visit = |statement: Option<&dyn storage_row::StatementWrite>| {
-            let writer = statement.map(|statement| row_store::RowWriter::new(statement));
+            let writer = statement.map(|statement| {
+                let writer = row_store::RowWriter::new(statement);
+                if preserve_locator {
+                    writer.preserving_locator()
+                } else {
+                    writer
+                }
+            });
             let mut deferred = target.indexes().iter()
                 .filter(|i| i.timing != catalog::ConstraintTiming::Immediate)
                 .map(|i| Ok((target.index_target(i.oid)?, std::collections::BTreeSet::new())))

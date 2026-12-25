@@ -333,6 +333,7 @@ fn bind_page_value<'sql>(
     if context.catalog_types {
         use sql_error::{Diagnostic, SqlState};
         use sql_types::{Oid, postgres::routines::Coercion};
+        crate::srf::Placement::Clause(clause).check(&expression, input.call_offset())?;
         if expression.has_window(scope) {
             return Err(Diagnostic::error(SqlState::WINDOWING_ERROR,
                 format!("window functions are not allowed in {clause}")).into());

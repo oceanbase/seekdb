@@ -40,18 +40,50 @@ pub fn fixed_offset(zone: &str) -> Result<i32, TimeError> {
     offset(zone, false)
 }
 
+/// PostgreSQL distinguishes fixed standard time, fixed daylight time,
+/// and abbreviations whose meaning must be resolved at a date.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Abbreviation {
+    Standard(i32),
+    Daylight(i32),
+    Dynamic(i32),
+}
+
+impl Abbreviation {
+    pub fn seconds(self) -> i32 {
+        match self {
+            Self::Standard(east) | Self::Daylight(east) | Self::Dynamic(east) => east,
+        }
+    }
+
+    pub fn fixed(name: &str) -> Option<Self> {
+        use Abbreviation::{Daylight, Standard};
+        const HOUR: i32 = 3600;
+        Some(match name.to_ascii_uppercase().as_str() {
+            "UTC" | "GMT" | "Z" | "WET" => Standard(0),
+            "MET" | "CET" | "WAT" => Standard(HOUR),
+            "BST" => Daylight(HOUR),
+            "IST" | "EET" => Standard(2 * HOUR),
+            "CEST" => Daylight(2 * HOUR),
+            "EEST" => Daylight(3 * HOUR),
+            "MSD" => Daylight(4 * HOUR),
+            "MMT" => Standard(6 * HOUR + 30 * 60),
+            "AMT" => Standard(-4 * HOUR),
+            "EDT" => Daylight(-4 * HOUR),
+            "EST" => Standard(-5 * HOUR),
+            "CDT" => Daylight(-5 * HOUR),
+            "CST" => Standard(-6 * HOUR),
+            "MDT" => Daylight(-6 * HOUR),
+            "MST" => Standard(-7 * HOUR),
+            "PDT" => Daylight(-7 * HOUR),
+            "PST" => Standard(-8 * HOUR),
+            _ => return None,
+        })
+    }
+}
+
 fn offset(zone: &str, stored: bool) -> Result<i32, TimeError> {
-    let hours = match zone.to_ascii_uppercase().as_str() {
-        "UTC" | "GMT" | "Z" | "WET" => 0,
-        "MET" | "CET" | "BST" | "WAT" => 1,
-        "IST" | "CEST" | "EET" => 2,
-        "EEST" => 3,
-        "MSD" => 4,
-        "EDT" => -4,
-        "EST" | "CDT" => -5,
-        "CST" | "MDT" => -6,
-        "MST" | "PDT" => -7,
-        "PST" => -8,
+    match zone {
         _ if zone.starts_with(['+', '-']) => {
             let sign = if zone.starts_with('-') { -1 } else { 1 };
             let parts = &zone[1..];
@@ -70,11 +102,10 @@ fn offset(zone: &str, stored: bool) -> Result<i32, TimeError> {
             }
             let magnitude = i32::try_from(hours * 3600 + minutes * 60 + seconds)
                 .map_err(|_| TimeError::Displacement)?;
-            return Ok(sign * magnitude);
+            Ok(sign * magnitude)
         }
-        _ => return Err(TimeError::Syntax),
-    };
-    Ok(hours * 3600)
+        _ => Abbreviation::fixed(zone).map(Abbreviation::seconds).ok_or(TimeError::Syntax),
+    }
 }
 
 impl Time {
@@ -131,14 +162,9 @@ impl Time {
             .find(|c: char| !c.is_ascii_digit() && c != ':' && c != '.')
             .unwrap_or(input.len());
         let mut fields = input[..end].split(':');
-        let first = number(fields.next().ok_or(TimeError::Syntax)?)?;
-        let second_field = fields.next().ok_or(TimeError::Syntax)?;
-        // DecodeTimeCommon treats two fields with a fractional part as
-        // minutes and seconds. Without the dot they are hours and minutes.
-        let (mut hour, minute, seconds) = match fields.next() {
-            None if second_field.contains('.') => (0, first, second_field),
-            tail => (first, number(second_field)?, tail.unwrap_or("0")),
-        };
+        let mut hour = number(fields.next().ok_or(TimeError::Syntax)?)?;
+        let minute = number(fields.next().ok_or(TimeError::Syntax)?)?;
+        let seconds = fields.next().unwrap_or("0");
         if fields.next().is_some() {
             return Err(TimeError::Syntax);
         }

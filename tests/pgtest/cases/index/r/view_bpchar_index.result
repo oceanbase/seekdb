@@ -1,7 +1,9 @@
 QUERY PLAN
-Index Scan using code_list_code_key on public.code_list
+Result
   Output: code_list.id, code_list.code, (code_list.code)::bpchar
-  Index Cond: ((code_list.code)::bpchar = 'abc'::bpchar)
+  ->  Index Scan using code_list_code_key on public.code_list
+        Output: code, id
+        Index Cond: ((code_list.code)::bpchar = 'abc'::bpchar)
 id
 3
 id

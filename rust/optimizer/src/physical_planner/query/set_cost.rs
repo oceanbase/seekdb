@@ -112,7 +112,7 @@ pub(super) fn merge_ordered_prefix<T, I>(
     spec: &mut super::ProjectionSpec<'_>,
     child: &mut super::Input<T, I>,
 ) {
-    use physical_plan::{Inner, PhysicalNode as Node, Projection};
+    use physical_plan::{Inner, Operator as Node, Projection};
     if !spec.distinct || spec.distinct_on > 0 || !spec.order.is_empty()
         || !spec.input_order.is_empty() || !spec.filter.is_empty()
         || !spec.group_keys.is_empty() || !spec.group_sets.is_empty() || !spec.having.is_empty()

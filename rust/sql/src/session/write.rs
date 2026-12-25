@@ -26,6 +26,7 @@ use crate::rows::{Access, Writer};
 use super::trigger::{AfterQueue, StatementEvents, Target};
 use crate::write::{ModifyTarget, WriteInput};
 
+mod composite;
 mod rule;
 mod products;
 pub(super) use products::{CommandPlan, Replacement};
@@ -54,7 +55,7 @@ pub(super) struct ConflictTerms<'a> {
     pub assignment_query: Option<&'a ConflictProjection>,
     pub indexes: &'a [engine::TabletId],
     pub action: &'static str,
-    pub guard: &'a [std::sync::Arc<scalar::PhysicalExpr>],
+    pub guard: &'a [std::sync::Arc<physical_expr::PhysicalExpr>],
     pub expression_keys: usize,
     pub image: Option<parser::ConflictImage>,
 }
@@ -64,7 +65,7 @@ pub(super) struct WritePlan {
     default_input: bool,
     replaces_delete: bool,
     pub(super) merging: bool,
-    startup: Vec<std::sync::Arc<scalar::PhysicalExpr>>,
+    startup: Vec<std::sync::Arc<physical_expr::PhysicalExpr>>,
     pub(super) target: crate::CompiledWrite<crate::rows::BindingId>,
     pub(super) source: Option<super::ReadPlan>,
     actions: Vec<WritePlan>,
@@ -128,7 +129,7 @@ enum RowVersion { Old, New }
 
 enum ReturningProjection {
     Row {
-        expressions: Vec<std::sync::Arc<scalar::PhysicalExpr>>,
+        expressions: Vec<std::sync::Arc<physical_expr::PhysicalExpr>>,
         parameters: std::collections::BTreeMap<usize, sql_types::SqlType>,
     },
     Query(Box<super::ReadPlan>),
@@ -167,14 +168,14 @@ pub(super) fn returning_labels(
             Oid::REGCLASS | Oid::REGTYPE | Oid::REGROLE | Oid::REGNAMESPACE | Oid::REGPROC
             | Oid::REGPROCEDURE | Oid::REGOPERATOR => {
                 for row in rows {
-                    if let Some(id) = row[slot].as_i64().map_err(scalar::Error::from)? {
+                    if let Some(id) = row[slot].as_i64().map_err(physical_expr::Error::from)? {
                         save(kind, id.try_into().map_err(|_| sql_error::invalid_row())?)?;
                     }
                 }
             }
             Oid::REGCLASS_ARRAY | Oid::REGTYPE_ARRAY => {
                 for row in rows {
-                    if let Some(bytes) = row[slot].as_bytes().map_err(scalar::Error::from)? {
+                    if let Some(bytes) = row[slot].as_bytes().map_err(physical_expr::Error::from)? {
                         let array = sql_types::postgres::Array::parse(std::str::from_utf8(bytes)?, kind)
                             .ok_or_else(sql_error::invalid_row)?;
                         for id in array.elements.iter().flatten() {
@@ -565,7 +566,7 @@ impl Returning {
                 if !images.is_empty() {
                     guard_records(&mut expression, 0, &|relation| Some(image_flag(presence(relation)?)));
                 }
-                expressions.push(codegen::session_expression(&expression, &slots)?);
+                expressions.push(plan_builder::build_session_expression(&expression, &slots)?);
             }
             Ok(())
         })?;
@@ -684,6 +685,35 @@ impl WritePlan {
         })
     }
 
+    pub(super) fn target_version(&self) -> catalog::RelationVersion {
+        Self::version(&self.target.table)
+    }
+
+    fn version(target: &ModifyTarget<crate::rows::BindingId>) -> catalog::RelationVersion {
+        match target {
+            ModifyTarget::Table(id) => id.version,
+            ModifyTarget::View(view) => catalog::RelationVersion {
+                oid: view.metadata.id,
+                revision: view.metadata.version,
+            },
+        }
+    }
+
+    // Check the freshly bound target under its statement locks before
+    // firing triggers, evaluating the input or writing the first row.
+    fn check_targets(
+        expected: &[catalog::RelationVersion],
+        versions: impl IntoIterator<Item = catalog::RelationVersion>,
+    ) -> error::Result<()> {
+        if !expected.is_empty() && !versions.into_iter().eq(expected.iter().copied()) {
+            let mut report = sql_error::Diagnostic::error(sql_error::SqlState::FEATURE_NOT_SUPPORTED,
+                "prepared statement write target has changed");
+            report.hint = Some("Prepare the statement again.".into());
+            return Err(report.into());
+        }
+        Ok(())
+    }
+
     pub(super) fn compile(
         access: &Access<'_>,
         write: crate::WriteSource<'_>,
@@ -719,6 +749,12 @@ impl WritePlan {
             let base = access.resolve(id)?;
             if !plan.target.views.is_empty() && plan.target.terms.as_ref().is_some_and(|t|t.view_filters.is_none()) {
                 let filters = super::ViewFilters::bind(access, &plan.target, &base, options.analyze)?;
+                // All inherited scans reference the same view predicate subplans.
+                for child in &mut plan.children {
+                    if let Some(terms) = &mut child.terms {
+                        terms.view_filters = filters.clone();
+                    }
+                }
                 plan.target.terms.as_mut().ok_or_else(sql_error::invalid_row)?.view_filters = filters;
             }
             let event = plan.event();
@@ -854,8 +890,8 @@ impl WritePlan {
             // WriteTerms are only captured by EXPLAIN. Choose the same rule
             // path for execution from the lowered, unrestricted DELETE scan.
             let loop_only = root.views.is_empty()
-                && matches!(&root.operation, executor::plan::write::WriteOperation::Delete(input)
-                    if matches!(input.selection, executor::plan::PrimaryKeySelection::Full)
+                && matches!(&root.operation, physical_plan::write::WriteOperation::Delete(input)
+                    if matches!(input.selection, physical_plan::PrimaryKeySelection::Full)
                         && input.condition.is_empty())
                 && access.settings.is_some_and(|(_, settings)| {
                     !settings.boolean(variables::Key::EnableHashjoin) && !settings.boolean(variables::Key::EnableMergejoin)
@@ -1206,7 +1242,7 @@ impl WritePlan {
     }
 
     fn route_inherited_rows(
-        &self, access: &Access<'_>, parameters: &[ScalarValue], eval: scalar::EvalContext<'_>,
+        &self, access: &Access<'_>, parameters: &[ScalarValue], eval: physical_expr::EvalContext<'_>,
         control: ExecContext<'_>, merging: bool,
     ) -> error::Result<std::collections::BTreeMap<catalog::Oid, Vec<Vec<ScalarValue>>>> {
         let source = self.source.as_ref().ok_or_else(sql_error::invalid_row)?;
@@ -1220,9 +1256,12 @@ impl WritePlan {
         // Drain the join against its statement snapshot before
         // modifying any family member, including self joins.
         let mut execute = |context: ExecContext<'_>| source.execute(parameters, access, context, eval, |mut batches| {
-            while let Some(batch) = batches.next_batch(std::num::NonZeroUsize::new(64).unwrap())? {
+            let mut batch = executor::RowBatch::new(std::num::NonZeroUsize::new(64).unwrap());
+            loop {
+                batches.read_into(&mut batch)?;
+                if batch.is_empty() { break; }
                 if let Some(input) = observation { input.admit(batch.len()); }
-                for row in batch {
+                for row in batch.drain() {
                     let (oid, fields) = crate::write::split_routed_input(&row)?;
                     if merging || seen.insert((oid, row_store::not_distinct_key(&fields[..self.key_width])?)) {
                         routed.entry(oid).or_default().push(fields.to_vec());
@@ -1245,7 +1284,7 @@ impl WritePlan {
         writer: &mut Writer<'_>,
         target: Target<'_>,
         input: MutationInput<'_>,
-        eval: scalar::EvalContext<'_>,
+        eval: physical_expr::EvalContext<'_>,
         control: ExecContext<'_>,
         merge: Option<&mut MergeRows>,
         pending: &mut crate::rows::DeferredChecks,
@@ -1261,10 +1300,10 @@ impl WritePlan {
                 Target::Table(table) => table,
             };
             if let Some(conflict) = &self.conflict {
-                let executor::plan::write::WriteOperation::Insert { rows, .. } = &self.target.operation else {
+                let physical_plan::write::WriteOperation::Insert { rows, layout, .. } = &self.target.operation else {
                     return Err(sql_error::unsupported());
                 };
-                return executor::execute_insert(rows, parameters, &mut self.target.statement_rows(writer, eval, control), table, eval, control,
+                return executor::execute_insert(rows, &layout.workspace(0), parameters, &mut self.target.statement_rows(writer, eval, control), table, eval, control,
                     |writer, row| conflict.apply(access, writer, table, row, external, eval, control,
                         |phase| input.demand.map(|f| f(phase, pending, after)).transpose()));
             }
@@ -1276,8 +1315,8 @@ impl WritePlan {
         })
     }
 
-    fn opens_source(&self, params: &[ScalarValue], eval: scalar::EvalContext<'_>) -> error::Result<bool> {
-        Ok(self.startup.is_empty() || scalar::matches_filter(
+    fn opens_source(&self, params: &[ScalarValue], eval: physical_expr::EvalContext<'_>) -> error::Result<bool> {
+        Ok(self.startup.is_empty() || physical_expr::matches_filter(
             &self.startup, &values::Row::from_values(Vec::new()), params, eval,
         )?)
     }
@@ -1289,7 +1328,7 @@ impl WritePlan {
         access: &Access<'_>,
         target: Target<'_>,
         input: MutationInput<'_>,
-        eval: scalar::EvalContext<'_>,
+        eval: physical_expr::EvalContext<'_>,
         control: ExecContext<'_>,
         mut merge: Option<&mut MergeRows>,
         terms: Option<&crate::write::WriteTerms>,
@@ -1323,9 +1362,12 @@ impl WritePlan {
             }
         };
         let mut read = |control: ExecContext<'_>| source.execute(parameters, access, control, eval, |mut batches| {
-            while let Some(batch) = batches.next_batch(std::num::NonZeroUsize::new(64).unwrap())? {
+            let mut batch = executor::RowBatch::new(std::num::NonZeroUsize::new(64).unwrap());
+            loop {
+                batches.read_into(&mut batch)?;
+                if batch.is_empty() { break; }
                 if let Some(input) = observation { input.admit(batch.len()); }
-                for row in batch {
+                for row in batch.drain() {
                     if self.key_width > 0 {
                         if merge.is_some() || seen.insert((source_oid(&row)?, row_store::not_distinct_key(&row[..self.key_width])?)) {
                             pending.push(row);
@@ -1473,7 +1515,8 @@ impl Session {
     ) -> error::Result<(Reply, usize)> {
         let implicit = self.active.is_none();
         let (result, labels, notices) = self.with_statement(implicit, |session, access, writer, control, pending| {
-            let (result, notices) = session.execute_write(access, writer, control, pending, write, super::execution_parameters(prepared))?;
+            let (result, notices) = session.execute_write(access, writer, control, pending, write,
+                super::execution_parameters(prepared), super::write_targets(prepared))?;
             if let Some((metadata, _)) = prepared {
                 metadata.validate_result(result.returned.as_ref().map_or(&[], |(columns, _)| columns))?;
             }
@@ -1520,7 +1563,7 @@ impl Session {
         write: crate::WriteSource<'_>,
         params: (binding::state::Parameters<'_>, &[ScalarValue]),
     ) -> error::Result<(u64, Option<super::QueryRows>)> {
-        let (result, _) = self.execute_write(access, writer, control, pending, write, params)?;
+        let (result, _) = self.execute_write(access, writer, control, pending, write, params, &[])?;
         let WriteResult { reply: Reply::Command(_, Some(changed)), settings: None, returned } = result else {
             return Err(sql_error::unsupported());
         };
@@ -1576,12 +1619,13 @@ impl Session {
         pending: &mut crate::rows::DeferredChecks,
         write: crate::WriteSource<'_>,
         params: (binding::state::Parameters<'_>, &[ScalarValue]),
+        expected: &[catalog::RelationVersion],
     ) -> error::Result<(WriteResult, usize)> {
         let mut after = AfterQueue::default();
         if write.settings.explain_write.is_some_and(|o| o.analyze) {
-            return self.analyze_write(access, writer, control, pending, write, params, None);
+            return self.analyze_write(access, writer, control, pending, write, params, expected, None);
         }
-        let result = self.execute_mutation(access, writer, control, pending, &mut after, write, params, RuleScope::Statement)?;
+        let result = self.execute_mutation(access, writer, control, pending, &mut after, write, params, RuleScope::Statement, expected)?;
         // COPY streams RETURNING rows between the two sets of trigger notices.
         let notices = self.notices.borrow().len();
         after.finish(access, writer, pending)?;
@@ -1606,6 +1650,7 @@ impl Session {
         &self, access: &Access<'_>, writer: &mut Writer<'_>, control: ExecContext<'_>,
         pending: &mut crate::rows::DeferredChecks, write: crate::WriteSource<'_>,
         (types, parameters): (binding::state::Parameters<'_>, &[ScalarValue]),
+        expected: &[catalog::RelationVersion],
         named: Option<&NamedWrite<'_>>,
     ) -> error::Result<(WriteResult, usize)> {
         let options = write.settings.explain_write.ok_or_else(sql_error::invalid_row)?;
@@ -1613,7 +1658,7 @@ impl Session {
         let mut after = AfterQueue::default();
         if materialized && commands::has_commands(write.into()) {
             let (commands::Output::Write(mut result), Some(mut group)) = self.command_group(
-                access, writer, control, pending, &mut after, write.into(), (types, parameters), named,
+                access, writer, control, pending, &mut after, write.into(), (types, parameters), expected, named,
             )? else {
                 return Err(sql_error::invalid_row());
             };
@@ -1631,6 +1676,11 @@ impl Session {
                 return Ok((result, self.notices.borrow().len()));
             }
         }
+        let expected = if materialized {
+            commands::check_streamed(access, writer, write.into(), expected)?
+        } else {
+            expected
+        };
         let display = named.map_or(&[][..], |n| n.display);
         let mut run = super::explain::Analysis::new(self, control, pending, parameters, options);
         let body;
@@ -1649,6 +1699,7 @@ impl Session {
         };
         let planning = Summary::start(&run.summary);
         let mut plan = self.bind_mutation(access, writer, write, types, scope, &[])?;
+        WritePlan::check_targets(expected, [plan.target_version()])?;
         if let Some(named) = named {
             named.selected(plan.columns())?;
         }
@@ -1723,6 +1774,7 @@ impl Session {
         write: crate::WriteSource<'_>,
         (types, parameters): (binding::state::Parameters<'_>, &[ScalarValue]),
         scope: RuleScope,
+        expected: &[catalog::RelationVersion],
     ) -> error::Result<WriteResult> {
         if let Some(node) = write.node.merge_read() {
             let query = crate::QuerySource { node, source: write.source, settings: write.settings };
@@ -1731,16 +1783,18 @@ impl Session {
         if write.node.requires_cte_materialization() {
             let params = (types, parameters);
             if commands::has_commands(write.into()) {
-                let (result, _) = self.command_group(access, writer, control, pending, after, write.into(), params, None)?;
+                let (result, _) = self.command_group(access, writer, control, pending, after, write.into(), params, expected, None)?;
                 let commands::Output::Write(result) = result else { return Err(sql_error::invalid_row()) };
                 return Ok(result);
             }
+            let expected = commands::check_streamed(access, writer, write.into(), expected)?;
             let common = self.execute_definitions(access, writer, control, pending, after, write.into(), params)?;
             let body = write.node.without_with_clause();
             return self.execute_mutation(&access.with_common(&common), writer, control, pending, after,
-                crate::WriteSource { node: &body, ..write }, params, scope.with_clause());
+                crate::WriteSource { node: &body, ..write }, params, scope.with_clause(), expected);
         }
         let mut plan = self.bind_mutation(access, writer, write, types, scope, &[])?;
+        WritePlan::check_targets(expected, [plan.target_version()])?;
         let parameters = crate::relation_names::bind(access, types, parameters)?;
         self.run_mutation(access, writer, control, pending, after, &mut plan,
             MutationInput { parameters: &parameters, ..Default::default() })
@@ -1770,7 +1824,7 @@ impl Session {
         self.mode_fixed = true;
         let implicit = self.active.is_none();
         let result = self.with_statement(implicit, |session, access, writer, control, pending| {
-            let (result, _) = session.analyze_write(access, writer, control, pending, write, (types, values), Some(&named))?;
+            let (result, _) = session.analyze_write(access, writer, control, pending, write, (types, values), &metadata.write_targets, Some(&named))?;
             Ok(result)
         })?;
         self.publish_settings(result.settings)?;
@@ -2350,15 +2404,18 @@ impl Session {
             let keep = match ready.and_then(|actions| self.apply_on_commit(&txn, &actions)) {
                 Ok(keep) => keep,
                 Err(error) => {
+                    self.routine_records.get_mut().finish(false);
                     let _ = engine.abort(&txn);
                     return Err(error);
                 }
             };
             let settings = successful_settings.as_deref().unwrap_or(&self.settings);
             if let Err(error) = self.commit_transaction(&txn, settings) {
+                self.routine_records.get_mut().finish(false);
                 let _ = engine.abort(&txn);
                 return Err(error.into());
             }
+            self.routine_records.get_mut().finish(true);
             self.delete_rows = keep;
         } else if implicit
             || finish_failed
@@ -2376,6 +2433,7 @@ impl Session {
                     )
             })
         {
+            self.routine_records.get_mut().finish(false);
             if let Err(error) = engine.abort(&txn) {
                 if !implicit {
                     self.active = Some(txn);

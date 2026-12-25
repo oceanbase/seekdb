@@ -16,7 +16,7 @@
 //! and snapshot access. Only the optimizer selects and installs a path.
 
 use physical_plan::{
-    IndexSearch, PhysicalNode, PrimaryKeySelection, PrimaryScan, ScanAccess, TupleSearch,
+    IndexSearch, Operator, PrimaryKeySelection, PrimaryScan, ScanAccess, TupleSearch,
 };
 use query::{BoundParameter, ColumnRef, Comparison, Expr, Predicate};
 use values::ScalarValue;
@@ -63,17 +63,17 @@ impl Equality {
 }
 
 fn simple_scan<T, I>(
-    node: &mut PhysicalNode<T, I>,
+    node: &mut Operator<T, I>,
     aggregate: bool,
 ) -> Option<(&T, &mut ScanAccess<I>)> {
     match node {
-        PhysicalNode::Aggregate { input, keys, .. } if keys.is_empty() && !aggregate => {
+        Operator::Aggregate { input, keys, .. } if keys.is_empty() && !aggregate => {
             simple_scan(input, true)
         }
-        PhysicalNode::Projection { input, .. } | PhysicalNode::Filter { input, .. } => {
+        Operator::Projection { input, .. } | Operator::Filter { input, .. } => {
             simple_scan(input, aggregate)
         }
-        PhysicalNode::Scan {
+        Operator::Scan {
             table,
             access: path @ ScanAccess::Table(PrimaryScan::Serial(PrimaryKeySelection::Full)),
         } => Some((table, path)),
@@ -141,7 +141,7 @@ mod tests {
             (1000., PROBE_LIMIT, false),
         ] {
             let mut plan = crate::OptimizedPlan {
-                root: PhysicalNode::Scan {
+                root: Operator::Scan {
                     table: 1,
                     access: ScanAccess::Table(PrimaryScan::Serial(PrimaryKeySelection::Full)),
                 },
@@ -167,7 +167,7 @@ mod tests {
             assert_eq!(
                 matches!(
                     plan.root,
-                    PhysicalNode::Scan {
+                    Operator::Scan {
                         access: ScanAccess::Secondary { index: 3, .. },
                         ..
                     }

@@ -163,6 +163,7 @@ impl Handler {
         let signature = call.signature;
         let outputs = def.outputs;
         let program = compile(resolver, &def)?;
+        let resolver = host.types();
         let mut frame = Frame::new(&program, resolver, def.args, call.arguments)?;
         frame.routine_oid = call.oid;
         if def.returns_set {
@@ -198,6 +199,9 @@ impl Handler {
                     let scalar = value.assignment(host, ty)?.scalar()?;
                     exec::SetResult::new(&mut context, rows, resolver, &def.result, outputs)?.append(vec![scalar])?;
                     Ok(ScalarValue::NULL)
+                }
+                (Some(value @ Datum::Named(oid, ..)), ty) if oid == ty => {
+                    value.return_value(resolver, ty)
                 }
                 (Some(value), ty) => match value {
                     Datum::Scalar(..) => value.assignment(host, ty).and_then(|v| v.scalar()),

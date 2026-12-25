@@ -197,10 +197,7 @@ fn inspect<T, I>(node: &Node<T, I>, width: usize, columns: &[ColumnDesc]) -> Opt
 fn project<T, I>(node: Node<T, I>, items: Vec<Item>) -> Node<T, I> {
     Node::Projection {
         input: Box::new(node),
-        expressions: Projection::Expressions {
-            items,
-            memo_slots: 0,
-        },
+        expressions: Projection::from_items(items, 0),
     }
 }
 fn join<T, I>(
@@ -217,7 +214,7 @@ fn join<T, I>(
             output: JoinOutput::Matches,
             left_nulls: None,
             on_probes: vec![],
-            predicates: vec![],
+            predicates: Default::default(),
             reuse: InnerReuse::Scan,
             lateral,
             parent_width,
@@ -265,7 +262,7 @@ pub(in super::super) fn apply<T, I>(
     let dead = Node::Limit {
         input: Box::new(project(
             Node::OneRow,
-            vec![Item::Constant(scalar::ScalarValue::NULL)],
+            vec![Item::Constant(values::ScalarValue::NULL)],
         )),
         count: 1,
         offset: 0,
@@ -283,7 +280,7 @@ pub(in super::super) fn apply<T, I>(
     probes.push(ScalarProbe {
         input: project(Node::OneRow, vec![Item::Constant(value)]),
         kind: ProbeKind::Scalar(layout.clone()),
-        independent: true,
+        scope: physical_plan::ProbeScope::Statement,
     });
     let mut refs = vec![];
     if path.dependent {
@@ -317,7 +314,7 @@ pub(in super::super) fn apply<T, I>(
     else {
         unreachable!()
     };
-    gate[0] = path.gate;
+    *gate = physical_expr::ExpressionGroup::predicates(vec![path.gate]);
     items[0] = Item::Forward(path.forwarded);
     let scan = Node::Filter {
         input: Box::new(scan),

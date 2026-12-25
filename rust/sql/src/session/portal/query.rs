@@ -22,25 +22,82 @@ use executor::{ExecContext, QueryExecution};
 use std::cell::RefCell;
 use values::ScalarValue;
 
+pub(in crate::session) struct QueryPlan<'a> {
+    pub plan: ReadPlan,
+    pub parameters: Vec<ScalarValue>,
+    pub access: Access<'a>,
+    pub casts: crate::session::record::RecordCasts,
+    pub locator: Option<catalog::RelationVersion>,
+}
+
 pub(super) struct Query {
     execution: QueryExecution<BindingId, catalog::Oid, error::Error>,
     bindings: Vec<Binding>,
     snapshot: engine::Snapshot,
+    casts: crate::session::record::RecordCasts,
 }
 
 impl Portals {
+    pub(in crate::session) fn hold_pinned(
+        &self,
+        session: &Session,
+        owner: &engine::Transaction,
+        pending: &mut DeferredChecks,
+        run: Run<'_>,
+    ) -> error::Result<()> {
+        let pinned = self
+            .entries
+            .borrow()
+            .iter()
+            .filter(|(_, entry)| {
+                entry.pinned && entry.data.as_ref().is_some_and(|rows| rows.query.is_some())
+            })
+            .map(|(name, entry)| (name.clone(), entry.id))
+            .collect::<Vec<_>>();
+        for (name, id) in pinned {
+            self.with_rows(&name, id, |rows| {
+                let (scroll, position) = (rows.scroll, rows.position);
+                rows.scroll = true;
+                let result = rows.resume(
+                    session,
+                    Some(owner),
+                    Some(pending),
+                    run,
+                    Motion::Traverse(i64::MAX),
+                    true,
+                );
+                rows.scroll = scroll;
+                rows.position = position;
+                result.map(|_| ())
+            })?;
+        }
+        self.entries.borrow_mut().retain(|_, entry| {
+            if !entry.pinned {
+                if let Some(rows) = &entry.data {
+                    self.used.set(self.used.get() - rows.bytes);
+                }
+            }
+            entry.pinned
+        });
+        Ok(())
+    }
+
     pub(in crate::session) fn open_query(
         &self,
         name: &str,
         source: &[u8],
-        plan: ReadPlan,
-        parameters: Vec<ScalarValue>,
-        access: Access<'_>,
-        locator: Option<catalog::RelationVersion>,
+        query: QueryPlan<'_>,
         scroll: Option<bool>,
         pinned: bool,
         control: ExecContext<'_>,
     ) -> error::Result<u64> {
+        let QueryPlan {
+            plan,
+            parameters,
+            access,
+            casts,
+            locator,
+        } = query;
         let scroll = scroll.unwrap_or_else(|| plan.supports_backward_scan());
         let bindings = access.bindings.into_inner();
         let bytes =
@@ -54,6 +111,7 @@ impl Portals {
                 execution: QueryExecution::start(plan.into_physical(), parameters, &access.memory.for_execution(control)),
                 bindings,
                 snapshot: access.snapshot,
+                casts,
             }));
             Ok(id)
         });
@@ -102,6 +160,7 @@ impl Rows {
             owner,
             snapshot: query.snapshot.clone(),
         };
+        query.casts.validate_live(&access)?;
         let spi = Spi::new(session, &access, run, pending.is_some());
         let n = spi.evaluate(|eval| {
             self.advance(portals, control, motion, is_move, || {

@@ -22,7 +22,7 @@ use crate::{QuerySource, WriteSource};
 use binding::state::Parameters;
 use std::sync::Arc;
 
-type Projection = Vec<Arc<scalar::PhysicalExpr>>;
+type Projection = Vec<Arc<physical_expr::PhysicalExpr>>;
 
 pub(in crate::session::write) struct MatchedJoin {
     pub(super) read: ReadPlan,
@@ -163,7 +163,7 @@ impl MatchedJoin {
                         .then(|| super::super::capture_column(var, &mut captured, output, fixed))
                 });
                 slots.resize(output.len(), 0);
-                projection.push(codegen::row_expression(&expression, &slots)?);
+                projection.push(plan_builder::build_row_expression(&expression, &slots)?);
             }
             arms.push(Some(projection));
         }
@@ -193,13 +193,13 @@ impl MatchedJoin {
         &self,
         row: &[ScalarValue],
         parameters: &[ScalarValue],
-        eval: scalar::EvalContext<'_>,
+        eval: physical_expr::EvalContext<'_>,
     ) -> error::Result<Option<(usize, Vec<ScalarValue>)>> {
         let choice = row
             .get(1)
             .ok_or_else(sql_error::invalid_row)?
             .as_i64()
-            .map_err(scalar::Error::from)?
+            .map_err(physical_expr::Error::from)?
             .ok_or_else(sql_error::invalid_row)?;
         if choice == 0 {
             return Ok(None);

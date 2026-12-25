@@ -92,16 +92,17 @@ const fn validate(entries: &[Definition]) {
 settings! {
     ApplicationName => application_name: SessionDefault, Text(Cow::Borrowed("")), "application name", report = true;
     ByteaOutput => bytea_output: SessionDefault, Text(Cow::Borrowed("hex")), "format for bytea output";
+    CheckFunctionBodies => check_function_bodies: SessionDefault, Bool(true), "validate routine bodies during creation";
     ClientEncoding => client_encoding: SessionDefault, Text(Cow::Borrowed("UTF8")), "client character encoding", report = true;
     ClientMinMessages => client_min_messages: SessionDefault, Text(Cow::Borrowed("notice")), "minimum severity sent to the client";
     ComputeQueryId => compute_query_id: SessionDefault, Text(Cow::Borrowed("auto")), "compute identifiers for statements";
     ConstraintExclusion => constraint_exclusion: SessionDefault, Text(Cow::Borrowed("partition")), "exclude scans contradicted by validated constraints";
+    CreateroleSelfGrant => createrole_self_grant: SessionDefault, Text(Cow::Borrowed("")), "membership options granted to a non-superuser role creator";
     DataDirectory => data_directory: Bootstrap, Text(Cow::Borrowed("store")), "data directory for the instance";
     DateStyle => datestyle: SessionDefault, Text(Cow::Borrowed("ISO, MDY")), "date format and field order", report = true;
     DebugParallelQuery => debug_parallel_query: SessionDefault, Text(Cow::Borrowed("off")), "parallel query testing mode";
     DefaultStatisticsTarget => default_statistics_target: SessionDefault, Integer(100) { min: 1, max: 10000, bytes: false }, "default number of statistics entries per column";
     DefaultTextSearchConfig => default_text_search_config: SessionDefault, Text(Cow::Borrowed("pg_catalog.english")), "default text search configuration";
-    DefaultToastCompression => default_toast_compression: SessionDefault, Text(Cow::Borrowed("pglz")), "Sets the default compression method for compressible values.";
     DefaultIsolation => default_transaction_isolation: SessionDefault, Isolation(Isolation::ReadCommitted), "isolation level for new transactions";
     DefaultReadOnly => default_transaction_read_only: SessionDefault, Bool(false), "read-only default for new transactions", report = true;
     EnableBitmapscan => enable_bitmapscan: SessionDefault, Bool(true), "enable bitmap scan plans";
@@ -128,7 +129,6 @@ settings! {
     Ipv6 => ipv6: Restart, Bool(false), "listen on IPv6 only";
     IsSuperuser => is_superuser: ReadOnly, Bool(true), "session superuser status", report = true;
     JoinCollapseLimit => join_collapse_limit: SessionDefault, Integer(8) { min: 1, max: i32::MAX as u64, bytes: false }, "Sets the FROM-list size beyond which JOIN constructs are not flattened.";
-    LcNumeric => lc_numeric: SessionDefault, Text(Cow::Borrowed("C")), "Sets the locale for formatting numbers.";
     LoCompatPrivileges => lo_compat_privileges: SessionDefault, Bool(false), "legacy large object access checks";
     LockTimeout => lock_timeout: SessionDefault, Integer(0) { min: 0, max: i32::MAX as u64, bytes: false }, "maximum time for an individual lock wait", unit = "ms";
     MaintenanceIntervalMs => maintenance_interval_ms: Dynamic, Integer(10_000) { min: 1, max: 86_400_000, bytes: false }, "storage maintenance interval in milliseconds";
@@ -151,6 +151,7 @@ settings! {
     Port => port: Restart, Integer(5432) { min: 0, max: 65535, bytes: false }, "PostgreSQL port (0 lets the OS choose)";
     RestrictNonsystemRelationKind => restrict_nonsystem_relation_kind: SessionDefault, Text(Cow::Borrowed("")), "restrict access to non-system views and foreign tables";
     Role => role: ReadOnly, Text(Cow::Borrowed("none")), "active role";
+    ScramIterations => scram_iterations: SessionDefault, Integer(4096) { min: 1, max: 1000000, bytes: false }, "SCRAM password iteration count";
     SearchPath => search_path: SessionDefault, Text(Cow::Borrowed(r#""$user", public"#)), "schema search order";
     ServerEncoding => server_encoding: ReadOnly, Text(Cow::Borrowed("UTF8")), "database encoding", report = true;
     ServerVersion => server_version: ReadOnly, Text(Cow::Borrowed("19.0 (seekdb)")), "PostgreSQL compatibility version", report = true;
@@ -205,13 +206,13 @@ impl Key {
             DebugParallelQuery => "Developer Options",
             ApplicationName => "Reporting and Logging / What to Log",
             IntegerDatetimes | ServerEncoding | ServerVersion | ServerVersionNum => "Preset Options",
-            ByteaOutput | ClientMinMessages | DefaultToastCompression |
+            ByteaOutput | ClientMinMessages |
                 DefaultIsolation | DefaultReadOnly | LockTimeout |
                 RestrictNonsystemRelationKind | SearchPath | SessionReplicationRole |
                 StatementTimeout | TransactionIsolation |
                 TransactionReadOnly | TransactionTimeout => "Client Connection Defaults / Statement Behavior",
             ClientEncoding | DateStyle | DefaultTextSearchConfig | ExtraFloatDigits |
-                IntervalStyle | LcNumeric | TimeZone => "Client Connection Defaults / Locale and Formatting",
+                IntervalStyle | TimeZone => "Client Connection Defaults / Locale and Formatting",
             ComputeQueryId => "Statistics / Monitoring",
             ConstraintExclusion | DefaultStatisticsTarget | FromCollapseLimit |
                 JoinCollapseLimit | PlanCacheMode => "Query Tuning / Other Planner Options",
@@ -304,7 +305,6 @@ impl Key {
             Self::SessionReplicationRole => Some(&["origin", "replica", "local"]),
             Self::SynchronousCommit => Some(&["local", "on", "off"]),
             Self::ByteaOutput => Some(&["escape", "hex"]),
-            Self::DefaultToastCompression => Some(&["pglz"]),
             Self::IntervalStyle => Some(&["postgres", "postgres_verbose", "sql_standard", "iso_8601"]),
             _ => None,
         }
@@ -432,10 +432,6 @@ impl Key {
                 .map(|value| Value::Text(Cow::Borrowed(value)))
                 .ok_or_else(invalid);
         }
-        // Numeric formatting currently implements only C decimal and grouping conventions.
-        if self == Self::LcNumeric && !matches!(text, "C" | "POSIX" | "C.UTF-8" | "C.utf8") {
-            return Err(invalid());
-        }
         if self == Self::DefaultTextSearchConfig {
             let lower = text.trim().to_ascii_lowercase();
             let name = lower.strip_prefix("pg_catalog.").unwrap_or(&lower);
@@ -497,6 +493,13 @@ impl Key {
             if !names.iter().all(|name| name.eq_ignore_ascii_case("view") || name.eq_ignore_ascii_case("foreign-table")) {
                 return Err(invalid());
             }
+        }
+        if self == Self::CreateroleSelfGrant && !text.trim().is_empty() {
+            let options = text.split(',').map(str::trim).map(str::to_ascii_lowercase).collect::<Vec<_>>();
+            if options.iter().any(|name| !matches!(name.as_str(), "set" | "inherit")) {
+                return Err(invalid());
+            }
+            return Ok(Value::Text(Cow::Owned(options.join(", "))));
         }
         if self == Self::SearchPath {
             crate::session::parse_path(text).ok_or_else(|| {

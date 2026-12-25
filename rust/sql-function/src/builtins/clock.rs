@@ -13,6 +13,7 @@
 // limitations under the License.
 
 use crate::{FunctionCall, FunctionError};
+use super::extended::time_zone::ZoneTime;
 use sql_types::postgres::timestamp;
 use sql_types::{
     postgres::time::{Time, TimeError},
@@ -24,7 +25,7 @@ const SECOND: i64 = 1_000_000;
 
 /// A date can disambiguate an offset in a geographic zone, but does not
 /// survive the conversion to a clock value.
-pub(super) fn parse(input: &str, default_east: Option<i32>) -> Result<Time, TimeError> {
+pub(super) fn parse(input: &str, default_east: Option<i32>, session: Option<&dyn TimestampTimeZone>) -> Result<Time, TimeError> {
     let input = input.trim();
     let (date, tail) = match input.split_once(char::is_whitespace) {
         Some((day, tail)) if day.as_bytes().first().is_some_and(u8::is_ascii_digit)
@@ -36,6 +37,16 @@ pub(super) fn parse(input: &str, default_east: Option<i32>) -> Result<Time, Time
         }
         _ => (None, input),
     };
+    if let (Some(date), Some(zone), Some((wall, name))) = (date, session, tail.rsplit_once(char::is_whitespace)) {
+        if name.bytes().all(|c| c.is_ascii_alphabetic()) && !name.eq_ignore_ascii_case("am") && !name.eq_ignore_ascii_case("pm") {
+            let mut clock = Time::parse_wall(wall.trim())?;
+            let at = i64::from(date.days()) * 86_400 + clock.micros / SECOND;
+            if let Some(offset) = ZoneTime::Local(at).abbreviation(name, zone) {
+                clock.east = default_east.map(|_| offset.seconds());
+                return Ok(clock);
+            }
+        }
+    }
     match Time::parse(tail, default_east) {
         Err(TimeError::Syntax) => {}
         result => return result,
@@ -54,18 +65,9 @@ pub(super) fn parse(input: &str, default_east: Option<i32>) -> Result<Time, Time
     // The trailing zone already supplied this field. Do not silently
     // overwrite a displacement or abbreviation parsed in the clock.
     let mut clock = Time::parse_wall(wall.trim())?;
-    let east = if let Some(date) = date {
-        let midnight = i64::from(date.days()) * 86_400;
-        zone.offset_at_local(midnight + clock.micros / SECOND).map_err(|_| TimeError::Range)?
-    } else {
-        // A region without a date is unambiguous only if all its UTC
-        // offsets agree, including historical offsets (pg_get_timezone_offset).
-        let first = zone.to_offset(jiff::Timestamp::MIN);
-        if zone.following(jiff::Timestamp::MIN).any(|change| change.offset() != first) {
-            return Err(TimeError::Syntax);
-        }
-        first.seconds()
-    };
+    // A regional offset is a property of a local date and time.
+    let midnight = i64::from(date.ok_or(TimeError::Syntax)?.days()) * 86_400;
+    let east = zone.offset_at_local(midnight + clock.micros / SECOND).map_err(|_| TimeError::Range)?;
     clock.east = default_east.map(|_| east);
     Ok(clock)
 }
@@ -178,6 +180,12 @@ fn zone_offset(call: &FunctionCall<'_>) -> Result<i32, FunctionError> {
         return Ok(east);
     }
     let name = raw.trim();
+    let services = call.context().services;
+    if let (Some(zone), Some(now)) = (services.time_zone(), services.transaction_micros()) {
+        if let Some(east) = ZoneTime::Instant(now.div_euclid(SECOND)).abbreviation(name, zone) {
+            return Ok(east.seconds());
+        }
+    }
     if let Ok(east) = fixed_offset(name) {
         // POSIX zone specifications count hours west of UTC.
         return Ok(if name.starts_with(['+', '-']) {
@@ -257,6 +265,8 @@ pub(super) fn date_input(raw: &str, order: sql_types::postgres::DateOrder) -> Re
         let mut diagnostic = match e {
             DateError::Syntax => Diagnostic::error(SqlState::INVALID_DATETIME_FORMAT,
                 format!(r#"invalid input syntax for type date: "{raw}""#)),
+            DateError::Displacement => Diagnostic::error(SqlState::INVALID_TIME_ZONE_DISPLACEMENT_VALUE,
+                format!(r#"time zone displacement out of range: "{raw}""#)),
             DateError::Range => Diagnostic::error(SqlState::DATETIME_FIELD_OVERFLOW,
                 format!(r#"date out of range: "{raw}""#)),
             DateError::Order | DateError::Field => Diagnostic::error(SqlState::DATETIME_FIELD_OVERFLOW,

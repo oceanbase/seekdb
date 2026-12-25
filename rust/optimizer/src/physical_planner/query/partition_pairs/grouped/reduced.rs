@@ -15,7 +15,7 @@
 //! A strict filter rejecting null-extended rows of a RIGHT join lets us
 //! hash just the surviving input and group by a single equivalent key.
 use super::*;
-use scalar::{PhysicalExpr, PhysicalExprKind as Kind};
+use physical_expr::{PhysicalExpr, PhysicalExprKind as Kind};
 
 pub(in super::super::super) fn candidate(
     node: &LogicalPlan<'_>,

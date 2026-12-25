@@ -95,7 +95,7 @@ fn operand_text(op: &Operand, in_filter: bool) -> Result<String, Error> {
         Operand::Method(value, method) => {
             Ok(format!("{}.{}()", literal(value)?, method_name(*method)?))
         }
-        Operand::Variable(_) => Err(Error::Syntax),
+        Operand::Variable(name) => Ok(format!("${}", serde_json::to_string(name)?)),
     }
 }
 
@@ -147,7 +147,7 @@ pub fn normalize(input: &str) -> Result<String, Error> {
     };
     Ok(if lax { text } else { format!("strict {text}") })
 }
-pub use evaluate::{evaluate, EvaluationError};
+pub use evaluate::{evaluate, query_array, EvaluationError};
 
 /// Extract a necessary scalar equality for a lossy GIN probe. The document
 /// is only used to build index keys. Neither opclass indexes array positions.

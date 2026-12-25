@@ -39,7 +39,7 @@ pub(in crate::session) fn resolve_class(
             format!(
                 r#"operator class "{}" does not accept data type {}"#,
                 class.table,
-                ty.display_name()
+                resolver.format_type(ty, None)?
             ),
         )
         .into()),
@@ -56,7 +56,7 @@ pub(in crate::session) fn resolve_class(
                 SqlState::UNDEFINED_OBJECT,
                 format!(
                     r#"data type {} has no default operator class for access method "{method}""#,
-                    ty.display_name()
+                    resolver.format_type(ty, None)?
                 ),
             );
             diagnostic.hint = Some(format!("You must specify a {method} operator class or define a default {method} operator class for the data type."));
@@ -75,7 +75,7 @@ pub(super) fn gin_class(
         Some((access, true)) => Ok(access),
         Some((_, false)) => Err(Diagnostic::error(
             SqlState::DATATYPE_MISMATCH,
-            format!(r#"operator class "{}" does not accept data type {}"#, name.table, ty.display_name()),
+            format!(r#"operator class "{}" does not accept data type {}"#, name.table, resolver.format_type(ty, None)?),
         ).into()),
         None => Err(Diagnostic::error(
             SqlState::UNDEFINED_OBJECT,

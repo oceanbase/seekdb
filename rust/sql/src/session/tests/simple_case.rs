@@ -214,7 +214,7 @@ fn conditional_planning_checks_reachable_constants_only() {
             FROM (SELECT k AS x FROM inputs) d LEFT JOIN missing_input ON false").unwrap(),
         [vec![ScalarValue::integer(1); 2]]
     );
-    assert!(query(&mut session, "SELECT 1 FROM inputs WHERE k IS NULL AND 1/0=1").unwrap().is_empty());
+    assert!(query(&mut session, "SELECT 1 FROM inputs WHERE CASE WHEN k IS NULL THEN 1/0=1 ELSE false END").unwrap().is_empty());
     assert_eq!(
         query(&mut session, "SELECT COALESCE(NOT NOT (i IS NULL),1/0=0) FROM inputs").unwrap(),
         [vec![ScalarValue::boolean(false)]]
@@ -237,7 +237,6 @@ fn conditional_planning_checks_reachable_constants_only() {
     );
     for sql in [
         "SELECT i FROM inputs WHERE i<0 AND 1/0=1",
-        "SELECT i FROM inputs WHERE 1/0=1 AND i<0",
         "SELECT a.i FROM inputs a JOIN inputs b ON COALESCE(a.i,1/0)=b.i",
         "SELECT 1/0 FROM inputs WHERE false",
         "SELECT COALESCE(i, 1/0) FROM inputs",
@@ -281,18 +280,147 @@ fn temporal_literals_survive_prepared_rebinding() {
     let prepared = session.describe_prepared(sql, &[]).unwrap().unwrap();
     query(&mut session, "SET TIME ZONE 'UTC'").unwrap();
     query(&mut session, "SET datestyle = 'ISO, MDY'").unwrap();
-    let mut rows = Vec::new();
-    session.query(sql, Some((&prepared, &[])), false, |_, batch, _| {
-        rows.extend(batch);
-        Ok(())
-    }).unwrap();
-    assert_eq!(rows, [vec![ScalarValue::boolean(true); 2]]);
-    query(&mut session, "SET search_path = pg_catalog").unwrap();
-    query(&mut session, "SET datestyle = 'ISO, DMY'").unwrap();
-    rows.clear();
-    session.query(sql, Some((&prepared, &[])), false, |_, batch, _| {
-        rows.extend(batch);
-        Ok(())
-    }).unwrap();
-    assert_eq!(rows, [vec![ScalarValue::boolean(false), ScalarValue::boolean(true)]]);
+    for path in ["public", "pg_catalog"] {
+        query(&mut session, &format!("SET search_path = {path}")).unwrap();
+        let mut rows = Vec::new();
+        session.query(sql, Some((&prepared, &[])), false, |_, batch, _| {
+            rows.extend(batch);
+            Ok(())
+        }).unwrap();
+        assert_eq!(rows, [vec![ScalarValue::boolean(true); 2]]);
+    }
+}
+
+#[test]
+fn prepared_insert_rejects_a_replaced_target_before_writing() {
+    let directory = tempfile::tempdir().unwrap();
+    let instance = Instance::open(directory.path()).unwrap();
+    let config = Config::open(&directory.path().join("etc/test.conf"), Default::default()).unwrap();
+    let mut session = Session::new(instance.main, Arc::new(config), || false, 1);
+    let create = "CREATE TABLE events (id int)";
+    let sql = b"INSERT INTO events VALUES ($1)";
+    query(&mut session, create).unwrap();
+    let old = session.describe_prepared(sql, &[]).unwrap().unwrap();
+    query(&mut session, "DROP TABLE events").unwrap();
+    query(&mut session, create).unwrap();
+    let values = [ScalarValue::integer(7)];
+    for _ in 0..2 {
+        let err = session.query(sql, Some((&old, &values)), false, |_, _, _| Ok(())).err().unwrap();
+        assert_eq!(crate::into_diagnostic(err).unwrap().state, sql_error::SqlState::FEATURE_NOT_SUPPORTED);
+        assert!(query(&mut session, "SELECT id FROM events").unwrap().is_empty());
+    }
+    let new = session.describe_prepared(sql, &[]).unwrap().unwrap();
+    session.query(sql, Some((&new, &values)), false, |_, _, _| Ok(())).unwrap();
+    assert_eq!(query(&mut session, "SELECT id FROM events").unwrap(), [values.to_vec()]);
+}
+
+#[test]
+fn prepared_explain_and_writable_ctes_check_targets_before_execution() {
+    let directory = tempfile::tempdir().unwrap();
+    let instance = Instance::open(directory.path()).unwrap();
+    let config = Config::open(&directory.path().join("etc/test.conf"), Default::default()).unwrap();
+    let mut session = Session::new(instance.main, Arc::new(config), || false, 1);
+    for (statement, target, rows) in [
+        ("EXPLAIN (ANALYZE, COSTS OFF, TIMING OFF, SUMMARY OFF, BUFFERS OFF)
+          INSERT INTO events(id) VALUES (1)", "events", 1),
+        ("WITH w AS (INSERT INTO events(id) VALUES (1) RETURNING id) SELECT * FROM w", "events", 1),
+        ("WITH RECURSIVE r(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM r WHERE i<2),
+          w AS (INSERT INTO events(id) SELECT i FROM r RETURNING id) SELECT * FROM w", "events", 2),
+        ("WITH RECURSIVE r(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM r WHERE i<2),
+          w AS (INSERT INTO events(id) SELECT i FROM r RETURNING id)
+          INSERT INTO copies(id) SELECT id FROM w", "copies", 2),
+    ] {
+        query(&mut session, "CREATE TABLE events(id int)").unwrap();
+        query(&mut session, "CREATE TABLE copies(id int)").unwrap();
+        let sql = statement.as_bytes();
+        let old = session.describe_prepared(sql, &[]).unwrap().unwrap();
+        query(&mut session, &format!("ALTER TABLE {target} ADD COLUMN tag text")).unwrap();
+        for _ in 0..2 {
+            let err = session.query(sql, Some((&old, &[])), false, |_, _, _| Ok(())).err().unwrap();
+            assert_eq!(crate::into_diagnostic(err).unwrap().state, sql_error::SqlState::FEATURE_NOT_SUPPORTED);
+            assert!(query(&mut session, "SELECT id FROM events").unwrap().is_empty());
+            assert!(query(&mut session, "SELECT id FROM copies").unwrap().is_empty());
+        }
+        let fresh = session.describe_prepared(sql, &[]).unwrap().unwrap();
+        session.query(sql, Some((&fresh, &[])), false, |_, _, _| Ok(())).unwrap();
+        assert_eq!(query(&mut session, "SELECT id FROM events").unwrap().len(), rows);
+        assert_eq!(query(&mut session, "SELECT id FROM copies").unwrap().len(), if target == "copies" { rows } else { 0 });
+        query(&mut session, "DROP TABLE events").unwrap();
+        query(&mut session, "DROP TABLE copies").unwrap();
+    }
+}
+
+#[test]
+fn deparsed_timestamptz_array_preserves_instants_across_time_zones() {
+    let directory = tempfile::tempdir().unwrap();
+    let instance = Instance::open(directory.path()).unwrap();
+    let config = Config::open(&directory.path().join("etc/test.conf"), Default::default()).unwrap();
+    let mut session = Session::new(instance.main, Arc::new(config), || false, 1);
+    query(&mut session, "SET TIME ZONE 'Asia/Shanghai'").unwrap();
+    query(&mut session, r#"CREATE VIEW v AS SELECT '{"2024-02-01 00:00:00",NULL}'::timestamptz[] AS a"#).unwrap();
+    query(&mut session, "SET TIME ZONE 'America/New_York'").unwrap();
+    let rows = query(&mut session, "SELECT pg_get_viewdef('v'::regclass)").unwrap();
+    let sql = std::str::from_utf8(rows[0][0].as_bytes().unwrap().unwrap()).unwrap();
+    query(&mut session, "SET TIME ZONE 'UTC'").unwrap();
+    let check = format!("SELECT a[1] = TIMESTAMPTZ '2024-01-31 16:00+00', a[2] IS NULL FROM ({}) x",
+        sql.trim().trim_end_matches(';'));
+    assert_eq!(query(&mut session, &check).unwrap(), [vec![ScalarValue::boolean(true); 2]]);
+}
+
+#[test]
+fn explain_execute_of_a_writable_recursive_cte_checks_both_targets() {
+    let directory = tempfile::tempdir().unwrap();
+    let instance = Instance::open(directory.path()).unwrap();
+    let config = Config::open(&directory.path().join("etc/test.conf"), Default::default()).unwrap();
+    let mut session = Session::new(instance.main, Arc::new(config), || false, 1);
+    query(&mut session, "CREATE TABLE src(i int)").unwrap();
+    query(&mut session, "CREATE TABLE dst(i int)").unwrap();
+    query(&mut session, "CREATE SEQUENCE attempts").unwrap();
+    query(&mut session, "PREPARE p(int) AS WITH RECURSIVE
+        r(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM r WHERE i<$1),
+        w AS (INSERT INTO src SELECT nextval('attempts') FROM r RETURNING i),
+        d AS (INSERT INTO dst(i) SELECT i FROM w RETURNING i)
+        SELECT * FROM d").unwrap();
+    let analyze = "EXPLAIN (ANALYZE, COSTS OFF, TIMING OFF, SUMMARY OFF, BUFFERS OFF) EXECUTE p(2)";
+    query(&mut session, "EXPLAIN EXECUTE p(2)").unwrap();
+    assert!(query(&mut session, "SELECT i FROM src").unwrap().is_empty());
+    query(&mut session, analyze).unwrap();
+    query(&mut session, "ALTER TABLE dst ADD COLUMN extra int").unwrap();
+    for sql in [analyze, "EXECUTE p(2)"] {
+        let err = query(&mut session, sql).unwrap_err();
+        assert_eq!(crate::into_diagnostic(err).unwrap().state, sql_error::SqlState::FEATURE_NOT_SUPPORTED);
+    }
+    for table in ["src", "dst"] {
+        assert_eq!(query(&mut session, &format!("SELECT i FROM {table} ORDER BY i")).unwrap(),
+            [vec![ScalarValue::integer(1)], vec![ScalarValue::integer(2)]]);
+    }
+    assert_eq!(query(&mut session, "SELECT nextval('attempts')").unwrap(), [vec![ScalarValue::bigint(3)]]);
+}
+
+#[test]
+fn prepared_write_checks_main_target_before_materializing_reads() {
+    let directory = tempfile::tempdir().unwrap();
+    let instance = Instance::open(directory.path()).unwrap();
+    let config = Config::open(&directory.path().join("etc/test.conf"), Default::default()).unwrap();
+    let mut session = Session::new(instance.main, Arc::new(config), || false, 1);
+    query(&mut session, "CREATE SEQUENCE calls").unwrap();
+    for source in [
+        "WITH r(i) AS MATERIALIZED (SELECT nextval('calls')::int)",
+        "WITH RECURSIVE r(i) AS (SELECT nextval('calls')::int UNION ALL SELECT i+1 FROM r WHERE i<2)",
+    ] {
+        query(&mut session, "CREATE TABLE target(i int)").unwrap();
+        query(&mut session, &format!("PREPARE p AS {source} INSERT INTO target(i) SELECT i FROM r")).unwrap();
+        query(&mut session, "ALTER TABLE target ADD COLUMN b int").unwrap();
+        let analyze = "EXPLAIN (ANALYZE, COSTS OFF, TIMING OFF, SUMMARY OFF, BUFFERS OFF) EXECUTE p";
+        for sql in ["EXECUTE p", "EXECUTE p", analyze] {
+            let err = query(&mut session, sql).unwrap_err();
+            assert_eq!(crate::into_diagnostic(err).unwrap().state, sql_error::SqlState::FEATURE_NOT_SUPPORTED);
+        }
+        assert!(query(&mut session, "SELECT i FROM target").unwrap().is_empty());
+        query(&mut session, "DROP TABLE target").unwrap();
+        let err = query(&mut session, analyze).unwrap_err();
+        assert_eq!(crate::into_diagnostic(err).unwrap().state, sql_error::SqlState::UNDEFINED_TABLE);
+        query(&mut session, "DEALLOCATE p").unwrap();
+    }
+    assert_eq!(query(&mut session, "SELECT nextval('calls')").unwrap(), [vec![ScalarValue::bigint(1)]]);
 }

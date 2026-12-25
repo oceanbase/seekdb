@@ -37,14 +37,14 @@ const SYSTEM_ATTRIBUTES: &[(i16, &str, Oid)] = &[
 ];
 
 pub fn is_system_column(name: &[u8]) -> bool {
-    name == ROWID_NAME.as_bytes() || SYSTEM_ATTRIBUTES.iter().any(|(_, n, _)| n.as_bytes() == name)
+    name == b"ctid" || name == ROWID_NAME.as_bytes() || SYSTEM_ATTRIBUTES.iter().any(|(_, n, _)| n.as_bytes() == name)
 }
 
 impl Database {
     pub(crate) fn new(oid: Oid, name: String, owner: Oid) -> Self {
         Self {
             dattablespace: Oid(1663),
-            oid, datname: name, datdba: owner, datistemplate: 0, datallowconn: 1,
+            oid, datname: name, datdba: owner, datistemplate: 0, datallowconn: 1, datconnlimit: -1,
             encoding: 6, datlocprovider: "b".into(), datcollate: "C".into(), datctype: "C".into(),
             datlocale: Some("C".into()), daticurules: None, datacl: None,
         }
@@ -173,6 +173,8 @@ impl Attribute {
             attacl: None,
             attnotnull: 1,
             atthasdef: 0,
+            atthasmissing: 0,
+            attmissingval: None,
             attidentity: String::new(),
             attgenerated: String::new(),
             attislocal: 1,
@@ -250,7 +252,20 @@ impl Attribute {
                 .and_then(|ty| ty.builtin()).ok_or(Error::InvalidCatalog)?;
             (storage.len_bytes().into(), storage.storage())
         };
+        let attmissingval = if !dropped && c.lifetime.added != 0 && s.has_original_default {
+            let value = row_store::decode_default(ty, &s.original_default).map_err(|_| Error::InvalidCatalog)?;
+            let source = ty.base_type().oid();
+            let declaration = source.sql_type();
+            let view = value.view(&declaration).map_err(|_| Error::InvalidCatalog)?;
+            let text = values::postgres_text::format(view, source, sql_types::postgres::DateStyle::Iso, None, false)
+                .map_err(|_| Error::InvalidCatalog)?;
+            Some(sql_types::postgres::encode_text_array([text]))
+        } else {
+            None
+        };
         Ok(Self {
+            atthasmissing: attmissingval.is_some().into(),
+            attmissingval,
             _key: (i64::from(rel) << 16) | attnum,
             attrelid: rel,
             attname,

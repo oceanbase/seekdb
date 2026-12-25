@@ -4,10 +4,10 @@ title	greek
 Élève	Ος
 QUERY PLAN
 Result
-  Output: (random() = ANY ('{1,4,8}'::double precision[]))
+  Output: (random() IN ('1'::double precision, '4'::double precision, float8('8.0'::numeric)))
 QUERY PLAN
 Result
-  Output: (((random())::integer)::numeric = ANY ('{1,4,8.0}'::numeric[]))
+  Output: ((int4(random()))::numeric IN ('1'::numeric, '4'::numeric, '8.0'::numeric))
 suffix	contains
 f	f
 op	keyword

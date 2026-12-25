@@ -1,0 +1,88 @@
+--disable_query_log
+BEGIN;
+DECLARE kept CURSOR WITH HOLD FOR SELECT generate_series(1, 3) AS n;
+FETCH NEXT FROM kept;
+COMMIT;
+BEGIN;
+DECLARE lost CURSOR WITH HOLD FOR SELECT 42 AS n;
+ROLLBACK;
+--error 34000
+FETCH NEXT FROM lost;
+FETCH NEXT FROM kept;
+CLOSE kept;
+
+CREATE TYPE hc_pair AS (n int, data bytea);
+BEGIN;
+DECLARE hc_cur CURSOR WITH HOLD FOR SELECT ROW(1, 'a'::bytea)::hc_pair AS p;
+COMMIT;
+ALTER TYPE hc_pair ALTER ATTRIBUTE data TYPE text;
+--error 22P07
+FETCH NEXT FROM hc_cur;
+CLOSE hc_cur;
+SELECT ROW(2, 'new')::hc_pair AS current_pair;
+DROP TYPE hc_pair;
+
+CREATE TYPE hc_entry AS (i int);
+DECLARE hc_pl CURSOR WITH HOLD FOR SELECT '(2)'::hc_entry::text AS t;
+ALTER TYPE hc_entry ALTER ATTRIBUTE i TYPE text;
+--delimiter //
+--error 22P07
+DO $$
+DECLARE c refcursor := 'hc_pl'; v text;
+BEGIN
+  FETCH c INTO v;
+END $$//
+--delimiter ;
+CLOSE hc_pl;
+DROP TYPE hc_entry;
+
+CREATE TYPE hc_cte AS (a int, b text);
+BEGIN;
+DECLARE cur_cte CURSOR FOR
+WITH w AS (SELECT '(7,old)'::hc_cte AS r)
+SELECT r::text AS v FROM w UNION ALL SELECT r::text AS v FROM w;
+FETCH NEXT FROM cur_cte;
+ALTER TYPE hc_cte ALTER ATTRIBUTE b TYPE int;
+--error 22P07
+FETCH NEXT FROM cur_cte;
+ROLLBACK;
+DROP TYPE hc_cte;
+
+CREATE TABLE pl_tx_saved(n int);
+--delimiter //
+DO $$
+DECLARE n int := 6;
+BEGIN
+  INSERT INTO pl_tx_saved VALUES (n);
+  COMMIT AND CHAIN;
+  n := n + 1;
+  INSERT INTO pl_tx_saved VALUES (n);
+  ROLLBACK AND CHAIN;
+  n := n + 1;
+  INSERT INTO pl_tx_saved VALUES (n);
+END $$//
+--error P0001
+DO $$
+BEGIN
+  INSERT INTO pl_tx_saved VALUES (11);
+  COMMIT;
+  INSERT INTO pl_tx_saved VALUES (12);
+  RAISE EXCEPTION 'after';
+END $$//
+--delimiter ;
+SELECT n FROM pl_tx_saved ORDER BY n;
+BEGIN;
+--delimiter //
+--error 2D000
+DO $$ BEGIN COMMIT; END $$//
+--delimiter ;
+ROLLBACK;
+--delimiter //
+DO $$
+BEGIN
+  ROLLBACK;
+EXCEPTION WHEN SQLSTATE '2D000' THEN
+  NULL;
+END $$//
+--delimiter ;
+DROP TABLE pl_tx_saved;

@@ -24,7 +24,7 @@ const NULL: u16 = u16::MAX;
 
 fn parts(field: &ScalarValue) -> Result<Vec<Option<Vec<u8>>>, Error> {
     let bytes = field.as_bytes().ok().flatten().ok_or(Error::InvalidRow)?;
-    values::record::parse(bytes).map_err(|_| Error::InvalidRow)
+    values::record::parse(bytes).map_err(Error::from)
 }
 
 // The SQL record constructor already canonicalizes bytea, UUID, boolean
@@ -101,7 +101,7 @@ pub(in crate::keys) fn append_record(
     let fields = if types.is_empty() && bytes == b"()" {
         Vec::new()
     } else {
-        values::record::parse(bytes).map_err(|_| Error::InvalidRow)?
+        values::record::parse(bytes).map_err(Error::from)?
     };
     if fields.len() != types.len() {
         return Err(Error::InvalidRow);

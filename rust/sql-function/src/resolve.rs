@@ -36,6 +36,9 @@ pub trait FunctionCatalog {
     /// pg_type.typcategory and pg_type.typispreferred.
     fn preference(&self, oid: Oid) -> Result<(u8, bool), Self::Error>;
     fn lookup_type(&self, name: &str) -> Result<Option<Oid>, Self::Error>;
+    fn inherits_row_type(&self, _from: Oid, _to: Oid) -> Result<bool, Self::Error> {
+        Ok(false)
+    }
     fn range_subtype(&self, oid: Oid) -> Result<Option<Oid>, Self::Error> {
         Ok(oid.as_builtin().and_then(|ty| ty.sql_type().range_subtype()))
     }
@@ -309,9 +312,14 @@ fn select<C: FunctionCatalog + ?Sized, S: Signature>(
                 }
                 _ if matches!(target, Oid::ANYARRAY | Oid::ANYCOMPATIBLEARRAY) => {
                     if let Some(ty) = source {
+                        let supports_named = target == Oid::ANYCOMPATIBLEARRAY
+                            || routine.builtin().is_some_and(|p| {
+                                p.oid == sql_types::postgres::builtins::procedure::UNNEST
+                            });
                         if (ty.array_element().is_none()
-                                && (target == Oid::ANYARRAY || catalog.named_array_element(ty)?.is_none()))
-                            || (target == Oid::ANYARRAY && array.replace(ty).is_some_and(|previous| previous != ty))
+                            && (!supports_named || catalog.named_array_element(ty)?.is_none()))
+                            || (target == Oid::ANYARRAY
+                                && array.replace(ty).is_some_and(|previous| previous != ty))
                         {
                             continue 'candidate;
                         }

@@ -1,0 +1,12 @@
+check_function_bodies
+on
+deferred_setting
+off
+invalid_modules
+0
+check_function_bodies
+on
+init_body_dep
+
+ok_after_init
+17

@@ -18,6 +18,20 @@ use super::*;
 use ::sql_types::postgres::{builtins::CASTS, routines::Cast as ResolvedCast};
 
 impl Resolver<'_, '_> {
+    /// An implicit binary cast changes the declaration without converting the datum.
+    /// Only the source can shed domain constraints without a runtime check.
+    pub fn binary_coercible(self, from: Oid, to: Oid) -> Result<bool> {
+        use ::sql_types::postgres::routines::{CastMethod, Coercion};
+        if from == to { return Ok(true); }
+        let source = if from.is_builtin() {
+            from
+        } else {
+            self.domain_type(from)?.map_or(from, |ty| ty.base_type().oid())
+        };
+        Ok(source == to || self.cast(source, to)?.is_some_and(|cast|
+            cast.context == Coercion::Implicit && cast.method == CastMethod::Binary))
+    }
+
     pub fn cast_oid(self, from: Oid, to: Oid) -> Result<Option<Oid>> {
         Ok(self.reader.cast_by_types(from, to)?.map(|row| row.oid))
     }

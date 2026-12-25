@@ -2,7 +2,7 @@
 SELECT oid, typname, typlen, typcategory FROM pg_type WHERE oid = 1083;
 SELECT oid, proname, proisstrict, provolatile, prorettype, proargtypes FROM pg_proc WHERE oid IN (1102, 1103, 1104, 1105, 1106, 1145, 1316, 1370, 1419, 1968, 2024, 2029, 2338, 2340, 2366, 2367) ORDER BY oid;
 SELECT castsource, casttarget, castfunc, castcontext FROM pg_cast WHERE (castsource IN (1082, 1083, 1114) AND casttarget IN (1082, 1083, 1114, 1186)) ORDER BY castsource, casttarget;
-SELECT TIME '00:00:00' AS t_zero, TIME '04:05' AS t_hm, TIME '040506' AS t_compact, TIME '04:05.5' AS t_ms_frac, TIME '12:00 AM' AS t_12am, TIME '12:00 PM' AS t_12pm, TIME '04:05 PM' AS t_pm, TIME(2) '04:05:06.789' AS t_round;
+SELECT TIME '00:00:00' AS t_zero, TIME '04:05' AS t_hm, TIME '040506' AS t_compact, TIME '00:04:05.5' AS t_ms_frac, TIME '12:00 AM' AS t_12am, TIME '12:00 PM' AS t_12pm, TIME '04:05 PM' AS t_pm, TIME(2) '04:05:06.789' AS t_round;
 SELECT TIME '23:59:59.999999' AS t_max_sub, '23:59:59.9999999'::time AS t_7nines, TIME '23:59:60' AS t_leap, TIME '24:00:00' AS t_24, TIME(0) '23:59:59.9' AS t_roll0, TIME '04:05:06.789-8' AS t_off, TIME '04:05:06 UTC' AS t_abbr, '2003-03-07 15:36:39 America/New_York'::time AS t_iana;
 SELECT TIME '24:00:00' > TIME '23:59:59.999999' AS end_gt, TIME '24:00:00' = TIME '00:00:00' AS end_eq_zero, GREATEST(TIME '04:05:06', TIME '24:00:00', TIME '12:00:00') AS t_max, LEAST(TIME '04:05:06', TIME '00:00:00', TIME '12:00:00') AS t_min;
 SELECT TIMESTAMP(2) '2024-12-31 23:59:59.999' AS ts_year_rollover, TIMESTAMP '2024-12-31 23:59:59.9999999' AS ts_7nines, '2024-12-31 23:59:59.9999999'::timestamp AS cast_7nines, TIMESTAMP '2024-05-06' AS ts_date_only, TIMESTAMP '2024-05-06T01:02:03' AS ts_iso_t, TIMESTAMP '2024-05-06 24:00:00' AS ts_24_rollover, '2024-05-06 24:00:00'::timestamp AS cast_ts_24, TIME(9) '04:05:06.123456789' AS tm_clamp9, TIMESTAMP(9) '2024-05-06 04:05:06.123456789' AS ts_clamp9, (TIMESTAMP '2024-05-06 23:59:59.9')::time(0) AS ts_time_rollover, (TIMESTAMP '2024-05-06 14:15:16.789')::date AS ts_to_date, (DATE '2024-05-06')::timestamp AS date_to_ts, (TIME '04:05:06')::interval AS time_to_iv, ('25:30:00'::interval)::time AS iv_gt24, ('-01:00:00'::interval)::time AS iv_neg;
@@ -187,6 +187,10 @@ execute u;
 drop table rx_u;
 execute u;
 deallocate u;
+--error 22007
+SELECT TIME '12:34.5';
+--error 22007
+SELECT TIMETZ '12:00 Europe/Paris';
 set time zone 'UTC';
 prepare ph as select timestamptz '2024-01-01' as instant;
 set time zone 'Asia/Shanghai';
@@ -199,3 +203,139 @@ execute ph;
 deallocate ph;
 RESET search_path;
 RESET timezone;
+
+# Bind literals once. Text arguments still use the execution session.
+SET TIME ZONE 'UTC';
+CREATE TABLE prepared_events (id int, bound_at timestamptz, supplied timestamptz);
+PREPARE log_event(int,text) AS INSERT INTO prepared_events(id,bound_at,supplied)
+  VALUES ($1, TIMESTAMPTZ '2024-02-01', $2::timestamptz);
+SET TIME ZONE 'Asia/Shanghai';
+EXECUTE log_event(1,'2024-02-01');
+SET TIME ZONE 'UTC';
+SELECT id,bound_at,supplied FROM prepared_events ORDER BY id;
+DELETE FROM prepared_events;
+SET TIME ZONE 'Asia/Shanghai';
+ALTER TABLE prepared_events ADD COLUMN tag text;
+# A changed write target requires a new PREPARE, even on retry.
+--error 0A000
+EXECUTE log_event(2,'2024-02-01');
+--error 0A000
+EXECUTE log_event(2,'2024-02-01');
+--error 0A000
+EXPLAIN (ANALYZE, COSTS OFF, TIMING OFF, SUMMARY OFF, BUFFERS OFF) EXECUTE log_event(2,'2024-02-01');
+SELECT count(*) AS after_retries FROM prepared_events;
+DEALLOCATE log_event;
+PREPARE log_event(int,text) AS INSERT INTO prepared_events(id,bound_at,supplied)
+  VALUES ($1, TIMESTAMPTZ '2024-02-01', $2::timestamptz);
+EXECUTE log_event(2,'2024-02-01');
+SET TIME ZONE 'UTC';
+SELECT id,bound_at,supplied FROM prepared_events ORDER BY id;
+DEALLOCATE log_event;
+DROP TABLE prepared_events;
+RESET timezone;
+
+# Literal arrays bind at PREPARE. Text parameters use the execution settings.
+SET TIME ZONE 'UTC';
+SET DateStyle TO 'ISO, DMY';
+CREATE TABLE event_arrays (d date[], ts timestamptz[], supplied date[], supplied_ts timestamptz[]);
+PREPARE log_arrays(text,text) AS INSERT INTO event_arrays VALUES
+  ('{01/02/2024}'::date[], '{2024-02-01}'::timestamptz[], $1::date[], $2::timestamptz[]);
+SET DateStyle TO 'ISO, MDY';
+SET TIME ZONE 'Asia/Shanghai';
+EXECUTE log_arrays('{01/02/2024}','{2024-02-01}');
+SET TIME ZONE 'UTC';
+SELECT d[1] AS d, ts[1] AS ts, supplied[1] AS supplied, supplied_ts[1] AS supplied_ts FROM event_arrays;
+SELECT (ARRAY[TIMESTAMP '2024-02-01 01:02:03.456'])[1] AS ts,
+  ('{"2024-02-01 10:00:00+08",NULL}'::timestamptz[])[1] AS tz, ('{NULL}'::timestamp[])[1] IS NULL AS absent;
+DEALLOCATE log_arrays;
+DROP TABLE event_arrays;
+RESET datestyle;
+
+# A nontransactional sequence catches work started before validating the last target.
+CREATE TABLE first_log(v timestamptz);
+CREATE TABLE last_log(v timestamptz);
+CREATE SEQUENCE log_calls;
+PREPARE log_pair AS WITH w AS (
+  INSERT INTO first_log(v) SELECT TIMESTAMPTZ '2024-02-01' WHERE nextval('log_calls') > 0 RETURNING v
+) INSERT INTO last_log(v) SELECT v FROM w;
+SET TIME ZONE 'Asia/Shanghai';
+ALTER TABLE last_log ADD COLUMN tag int;
+--error 0A000
+EXECUTE log_pair;
+--error 0A000
+EXECUTE log_pair;
+SELECT nextval('log_calls') AS first_call;
+SELECT count(*) AS first_rows FROM first_log;
+SELECT count(*) AS last_rows FROM last_log;
+DEALLOCATE log_pair;
+PREPARE log_pair AS WITH w AS (
+  INSERT INTO first_log(v) SELECT TIMESTAMPTZ '2024-02-01' WHERE nextval('log_calls') > 0 RETURNING v
+) INSERT INTO last_log(v) SELECT v FROM w;
+EXECUTE log_pair;
+SET TIME ZONE 'UTC';
+SELECT v FROM last_log;
+DEALLOCATE log_pair;
+DROP TABLE first_log;
+DROP TABLE last_log;
+DROP SEQUENCE log_calls;
+RESET timezone;
+
+# Stored temporal arrays keep their dimensions and instants across output formats.
+SET TIME ZONE 'Asia/Shanghai';
+SET DateStyle TO 'ISO, DMY';
+CREATE TABLE array_events(id int, ts timestamptz[], d date[]);
+INSERT INTO array_events VALUES (1,'[0:2]={"2024-02-01 01:00:00+01",NULL,infinity}','{01/02/2024,NULL}');
+SELECT ts::text AS rendered, ts::text::timestamptz[] = ts AS same_instant, array_lower(ts::timestamp[],1) AS lower_bound FROM array_events;
+SELECT ts::text[] AS labels, array_to_string(ts, ',', 'missing') AS joined FROM array_events;
+SELECT ts::timestamp[] AS local_times, ts::date[] AS local_dates, d::timestamptz[] AS instants FROM array_events;
+SELECT unnest(ts) AS instant FROM array_events;
+SELECT unnest(d) AS day FROM array_events;
+SELECT unnest(ts::timestamp[]) AS local_time FROM array_events;
+SET TIME ZONE 'America/New_York';
+SELECT ts[0] AS instant, ts::text::timestamptz[] = ts AS same_instant, (d::timestamptz[])[1] AS midnight FROM array_events;
+SELECT ('{"2024-11-03 01:30:00-04","2024-11-03 01:30:00-05"}'::timestamptz[]::text)::timestamptz[] AS repeated_hour;
+DROP TABLE array_events;
+RESET timezone;
+RESET datestyle;
+SET TIME ZONE 'Asia/Shanghai';
+SET DateStyle = 'ISO, MDY';
+CREATE TABLE calendar_output (a timestamptz[]);
+INSERT INTO calendar_output VALUES ('[0:1]={2024-02-01,NULL}');
+SELECT a = concat(a)::timestamptz[] AS concat_ok, a = format('%s',a)::timestamptz[] AS format_ok, to_json(a) AS json_output FROM calendar_output;
+SELECT ROW(a) AS record_output FROM calendar_output;
+SET DateStyle = 'SQL, DMY';
+INSERT INTO calendar_output SELECT a::text::timestamptz[] FROM calendar_output;
+SET DateStyle = 'ISO, MDY';
+SET TIME ZONE 'UTC';
+SELECT a AS stored_instant FROM calendar_output ORDER BY a;
+DROP TABLE calendar_output;
+SET TIME ZONE 'America/Chicago';
+SELECT TIMESTAMPTZ '2024-02-01 00:00 CST' AS chicago;
+SET TIME ZONE 'Asia/Shanghai';
+SELECT TIMESTAMPTZ '2024-02-01 00:00 CST' AS shanghai;
+SET TIME ZONE 'America/New_York';
+SET DateStyle = 'SQL, MDY';
+SELECT a = a::text::timestamptz[] AS repeated_hour FROM (SELECT '{"2024-11-03 01:30:00-04","2024-11-03 01:30:00-05"}'::timestamptz[] AS a) s;
+SET TIME ZONE 'UTC';
+SET DateStyle = 'ISO, MDY';
+SELECT '[0:3]={infinity,NULL,-infinity,"2024-02-01 12:34:56"}'::timestamp[]::time[] AS clocks;
+SELECT '{infinity,NULL,-infinity,"2024-02-01 12:34:56+08"}'::timestamptz[]::time[] AS clocks;
+RESET timezone;
+RESET datestyle;
+
+# Use the same session abbreviation and record output in SQL and on the wire.
+SET TIME ZONE 'Asia/Shanghai';
+SET DateStyle = 'ISO, MDY';
+SELECT TIMESTAMPTZ '2024-01-01 00:00 CST' AT TIME ZONE 'CST' AS local_midnight, TIMETZ '2024-01-01 00:00 CST' AS clock, TIMESTAMPTZ '2024-01-01 00:00 CST DST' AS daylight;
+SELECT make_timestamptz(2024,1,1,0,0,0,'CST') = TIMESTAMPTZ '2024-01-01 00:00 CST' AS same_instant;
+CREATE TABLE zone_records (ts timestamptz[]);
+INSERT INTO zone_records VALUES ('[0:1]={2024-01-01,NULL}');
+SELECT ROW(ts[0])::text AS scalar_field, ROW(ts)::text AS array_field, concat(ROW(ts)) = ROW(ts)::text AS concat_ok, format('%s',ROW(ts)) = ROW(ts)::text AS format_ok FROM zone_records;
+SET DateStyle = 'SQL, DMY';
+SELECT ROW(ts)::text AS local_record FROM zone_records;
+DROP TABLE zone_records;
+SET DateStyle = 'ISO, MDY';
+SET TIME ZONE 'America/New_York';
+SELECT TIMESTAMPTZ '2024-11-03 01:30 EDT' AT TIME ZONE 'UTC' AS first_hour, TIMESTAMPTZ '2024-11-03 01:30 EST' AT TIME ZONE 'UTC' AS second_hour;
+RESET timezone;
+RESET datestyle;

@@ -26,7 +26,7 @@ pub(super) fn cover_key<C: PlanCatalog>(
     source: &mut physical_plan::Inner<C::Table, C::Index>,
     slots: &[u64],
     columns: &[catalog_types::Column],
-    slot: scalar::InputSlot,
+    slot: physical_expr::InputSlot,
 ) -> Result<bool, C::Error> {
     use physical_plan::Inner;
     let Inner::Table(table) = &*source else { return Ok(false) };
@@ -53,15 +53,15 @@ pub(super) fn install_scan<C: PlanCatalog>(
     columns: &[catalog_types::Column],
     access: physical_plan::ScanAccess<C::Index>,
 ) -> Result<bool, C::Error> {
-    use physical_plan::{Inner, PhysicalNode, PhysicalPlan};
+    use physical_plan::{Inner, Operator, PhysicalPlan};
     let columns = slots.iter().map(|id| {
         columns.iter().find(|c| c.id == *id).map(|c| c.column_type.clone()).ok_or(super::Unsupported)
     }).collect::<Result<_, _>>()?;
-    let plan = PhysicalPlan { root: PhysicalNode::OneRow, output: sql_types::RowLayout::new(columns) };
+    let plan = PhysicalPlan { root: Operator::OneRow, output: sql_types::RowLayout::new(columns) };
     let Inner::Table(table) = std::mem::replace(source, Inner::Query(Box::new(plan)))
         else { unreachable!() };
     let Inner::Query(plan) = source else { unreachable!() };
-    plan.root = PhysicalNode::Scan { table, access };
+    plan.root = Operator::Scan { table, access };
     Ok(true)
 }
 
@@ -106,7 +106,7 @@ pub(super) fn unmatched_key<C: PlanCatalog>(
     source: &physical_plan::Inner<C::Table,C::Index>,
     slots: &[u64],
 ) -> Result<Option<u64>, C::Error> {
-    use physical_plan::{Inner, PhysicalNode as Node};
+    use physical_plan::{Inner, Operator as Node};
     let [Predicate::NullTest { row_width: None, operand: Expr::Column(query::ColumnRef::Column(v)), negated: false }] = filters
         else { return Ok(None) };
     let [equality] = on else { return Ok(None) };
@@ -161,10 +161,10 @@ pub(super) fn build_preserved<C: PlanCatalog>(
 
 pub(super) fn null_extend(left: usize, right: usize) -> physical_plan::Projection {
     use physical_plan::{Projection, ProjectionItem};
-    let items = (0..left).map(|i| ProjectionItem::Forward(scalar::InputSlot(i)))
+    let items = (0..left).map(|i| ProjectionItem::Forward(physical_expr::InputSlot(i)))
         .chain((0..right).map(|_| ProjectionItem::Constant(values::ScalarValue::NULL)))
         .collect();
-    Projection::Expressions { items, memo_slots: 0 }
+    Projection::from_items(items, 0)
 }
 
 pub(super) fn outer<C: PlanCatalog>(
@@ -261,18 +261,18 @@ pub(super) fn prefer_merge<C: PlanCatalog>(
 pub(super) fn preserving_merge(
     conditions: &[Predicate],
     width: usize,
-    lower: &mut super::Lowering<'_>,
+    bindings: &mut super::PhysicalExprBuilder<'_>,
 ) -> Option<physical_plan::JoinMethod> {
     use physical_plan::JoinMethod;
-    use scalar::InputSlot;
-    fn slots(expr: &Expr, lower: &mut super::Lowering<'_>, out: &mut Vec<InputSlot>) -> Option<()> {
+    use physical_expr::InputSlot;
+    fn slots(expr: &Expr, bindings: &mut super::PhysicalExprBuilder<'_>, out: &mut Vec<InputSlot>) -> Option<()> {
         match expr {
             Expr::Coalesce { operands, .. } => {
                 for operand in operands {
-                    slots(operand, lower, out)?;
+                    slots(operand, bindings, out)?;
                 }
             }
-            Expr::Column(_) => out.push(lower.expression(expr).ok()?.input_slot()?),
+            Expr::Column(_) => out.push(bindings.expression(expr).ok()?.input_slot()?),
             _ => return None,
         }
         Some(())
@@ -300,8 +300,8 @@ pub(super) fn preserving_merge(
         }
         let mut x = Vec::new();
         let mut y = Vec::new();
-        if slots(left, lower, &mut x).is_none()
-            || slots(right, lower, &mut y).is_none()
+        if slots(left, bindings, &mut x).is_none()
+            || slots(right, bindings, &mut y).is_none()
             || x.is_empty()
             || y.is_empty()
         {
@@ -330,18 +330,18 @@ pub(super) fn append_constants<T, I>(
     source: &physical_plan::Inner<T, I>,
     width: usize,
 ) -> Option<physical_plan::Projection> {
-    use physical_plan::{Inner, PhysicalNode, Projection, ProjectionItem};
+    use physical_plan::{Inner, Operator, Projection, ProjectionItem};
     let Inner::Query(plan) = source else {
         return None;
     };
-    let PhysicalNode::Projection {
+    let Operator::Projection {
         input,
         expressions: Projection::Expressions { items, .. },
     } = &plan.root
     else {
         return None;
     };
-    if !matches!(input.as_ref(), PhysicalNode::OneRow)
+    if !matches!(input.as_ref(), Operator::OneRow)
         || !items
             .iter()
             .all(|i| matches!(i, ProjectionItem::Constant(_)))
@@ -349,13 +349,10 @@ pub(super) fn append_constants<T, I>(
         return None;
     }
     let items = (0..width)
-        .map(|i| ProjectionItem::Forward(scalar::InputSlot(i)))
+        .map(|i| ProjectionItem::Forward(physical_expr::InputSlot(i)))
         .chain(items.iter().cloned())
         .collect();
-    Some(Projection::Expressions {
-        items,
-        memo_slots: 0,
-    })
+    Some(Projection::from_items(items, 0))
 }
 
 /// Materialized subtrees expose one row layout for all their relations.
@@ -363,8 +360,8 @@ pub(super) fn append_constants<T, I>(
 pub(super) fn subtree_key(
     conditions: &[Predicate],
     width: usize,
-    lower: &mut super::Lowering<'_>,
-) -> Option<(scalar::InputSlot, scalar::InputSlot)> {
+    bindings: &mut super::PhysicalExprBuilder<'_>,
+) -> Option<(physical_expr::InputSlot, physical_expr::InputSlot)> {
     conditions.iter().find_map(|p| {
         let Predicate::Compare {
             left,
@@ -382,8 +379,8 @@ pub(super) fn subtree_key(
         {
             return None;
         }
-        let mut a = lower.expression(left).ok()?.input_slot()?;
-        let mut b = lower.expression(right).ok()?.input_slot()?;
+        let mut a = bindings.expression(left).ok()?.input_slot()?;
+        let mut b = bindings.expression(right).ok()?.input_slot()?;
         if a.0 >= width {
             std::mem::swap(&mut a, &mut b);
         }
@@ -723,8 +720,8 @@ pub(super) fn prefer_left_build<C: PlanCatalog>(
 
 /// A forwarded key remains hashable when the projection also supplies
 /// constants. Build from projected rows so null extension covers them too.
-pub(super) fn literal_projection<T, I>(node: &physical_plan::PhysicalNode<T, I>) -> bool {
-    use physical_plan::{PhysicalNode as Node, Projection, ProjectionItem};
+pub(super) fn literal_projection<T, I>(node: &physical_plan::Operator<T, I>) -> bool {
+    use physical_plan::{Operator as Node, Projection, ProjectionItem};
     let Node::Projection {
         input,
         expressions: Projection::Expressions { items, .. },
@@ -736,9 +733,9 @@ pub(super) fn literal_projection<T, I>(node: &physical_plan::PhysicalNode<T, I>)
 
 /// Projection preserves zero rows, even across a second SELECT with a
 /// different target list. Stop at every operator that can add rows.
-pub(super) fn empty_result<T, I>(mut node: &physical_plan::PhysicalNode<T, I>) -> bool {
-    use physical_plan::PhysicalNode as Node;
-    use scalar::PhysicalExprKind as Kind;
+pub(super) fn empty_result<T, I>(mut node: &physical_plan::Operator<T, I>) -> bool {
+    use physical_plan::Operator as Node;
+    use physical_expr::PhysicalExprKind as Kind;
     while let Node::Projection { input, .. } = node {
         node = input;
     }
@@ -762,10 +759,10 @@ pub(super) fn empty_result<T, I>(mut node: &physical_plan::PhysicalNode<T, I>) -
 /// as a real row source for subsequent LATERAL references. Output the
 /// left constants and forward the right columns in their original slots.
 pub(super) fn singleton_prefix<T, I>(
-    outer: &physical_plan::PhysicalNode<T, I>,
+    outer: &physical_plan::Operator<T, I>,
     inner: &physical_plan::Inner<T, I>,
 ) -> Option<physical_plan::Projection> {
-    use physical_plan::{Inner, PhysicalNode as Node, Projection, ProjectionItem as Item};
+    use physical_plan::{Inner, Operator as Node, Projection, ProjectionItem as Item};
     let Inner::Query(plan) = inner else {
         return None;
     };
@@ -785,9 +782,9 @@ pub(super) fn singleton_prefix<T, I>(
 /// An inner join with a leading singleton can project that row onto
 /// each tuple of its other input, including an empty scan.
 pub(super) fn prepend_constants<T,I>(
-    outer:&physical_plan::PhysicalNode<T,I>,width:usize,
+    outer:&physical_plan::Operator<T,I>,width:usize,
 )->Option<physical_plan::Projection>{
-    use physical_plan::{PhysicalNode as Node, Projection, ProjectionItem as Item};
+    use physical_plan::{Operator as Node, Projection, ProjectionItem as Item};
     let Node::Projection {
         input,
         expressions: Projection::Expressions { items, .. },
@@ -798,12 +795,9 @@ pub(super) fn prepend_constants<T,I>(
     let items = items
         .iter()
         .cloned()
-        .chain((0..width).map(|i| Item::Forward(scalar::InputSlot(i))))
+        .chain((0..width).map(|i| Item::Forward(physical_expr::InputSlot(i))))
         .collect();
-    Some(Projection::Expressions {
-        items,
-        memo_slots: 0,
-    })
+    Some(Projection::from_items(items, 0))
 }
 
 /// In (A FULL B) RIGHT C on B.k = C.k an unmatched A has no B.k,
@@ -866,14 +860,14 @@ pub(super) fn discard_unmatched_prefix(node: &mut LogicalPlan<'_>) {
 pub(super) fn hash_right_prefix(
     predicates: &[Predicate],
     widths: (usize, usize),
-    lower: &mut super::Lowering<'_>,
+    bindings: &mut super::PhysicalExprBuilder<'_>,
 ) -> Option<physical_plan::JoinMethod> {
     if predicates.is_empty() {
         return None;
     }
     let keys = predicates
         .iter()
-        .map(|p| subtree_key(std::slice::from_ref(p), widths.0, lower))
+        .map(|p| subtree_key(std::slice::from_ref(p), widths.0, bindings))
         .collect::<Option<_>>()?;
     Some(physical_plan::JoinMethod::HashPairs {
         keys,
@@ -893,11 +887,11 @@ pub(super) fn is_append(mut input: &LogicalPlan<'_>) -> bool {
 /// whole input. A filter or projection above it cannot introduce a row.
 /// Stop at null extension, anti joins, aggregation and set operations.
 pub(super) fn discard_empty_join<T, I>(
-    root: &mut physical_plan::PhysicalNode<T, I>,
-    observe: impl FnOnce(&std::sync::Arc<scalar::PhysicalExpr>, &physical_plan::PhysicalNode<T, I>),
+    root: &mut physical_plan::Operator<T, I>,
+    observe: impl FnOnce(&std::sync::Arc<physical_expr::PhysicalExpr>, &physical_plan::Operator<T, I>),
 ) {
-    use physical_plan::{Inner, JoinOutput, PhysicalNode as Node};
-    use scalar::{PhysicalExpr, PhysicalExprKind as Kind};
+    use physical_plan::{Inner, JoinOutput, Operator as Node};
+    use physical_expr::{PhysicalExpr, PhysicalExprKind as Kind};
     use std::sync::Arc;
 
     fn rejects(test: &PhysicalExpr) -> bool {
@@ -928,10 +922,11 @@ pub(super) fn discard_empty_join<T, I>(
 
     if matches!(root, Node::Join { .. }) {
         if let Some(test) = proof(root) {
-            observe(test, root);
+            let predicates = physical_expr::ExpressionGroup::predicates(vec![test.clone()]);
+            observe(&predicates[0], root);
             *root = Node::Filter {
                 input: Box::new(Node::OneRow),
-                predicates: vec![test.clone()],
+                predicates,
             };
         }
     }

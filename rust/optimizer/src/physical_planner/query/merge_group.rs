@@ -16,11 +16,11 @@
 //! to a streaming aggregate. Keep both original table slot layouts.
 use super::{access, Input, PlanCatalog};
 use physical_plan::{
-    HeapFetch, IndexSearch, Inner, JoinMethod, PhysicalNode as Node, PhysicalPlan, ScanAccess,
+    HeapFetch, IndexSearch, Inner, JoinMethod, Operator as Node, PhysicalPlan, ScanAccess,
     SortKey, TupleSearch,
 };
 use query::{ColumnRef, Comparison, Expr, Predicate, RelationIndex};
-use scalar::InputSlot;
+use physical_expr::InputSlot;
 use sql_types::{ColumnDesc, Oid, RowLayout};
 
 pub(super) fn sort<T, I>(
@@ -115,7 +115,7 @@ pub(super) fn bind<C: PlanCatalog>(
     if catalog.index_scans_enabled() {
         if let Some(path) = catalog.distinct_index(left, &left_ids, slots)? {
             prefix = path.positions.len();
-            let permutation = super::lower::group_sequence(
+            let permutation = super::builder::group_sequence(
                 keys.len(),
                 path.positions.iter().copied().filter(|&i| i < keys.len()),
             );
@@ -392,6 +392,7 @@ pub(super) fn count_runs<C: PlanCatalog>(
             Projection::Expressions {
                 items,
                 memo_slots: 0,
+                ..
             },
     } = &mut **input
     else {
@@ -511,7 +512,7 @@ pub(super) fn count_runs<C: PlanCatalog>(
     *method = JoinMethod::MergeDescending {
         keys: vec![(InputSlot(0), a)],
     };
-    condition.predicates = predicates;
+    condition.predicates = physical_expr::ExpressionGroup::predicates(predicates);
     for item in items.iter_mut() {
         if let ProjectionItem::Forward(s) = item {
             s.0 += 2;

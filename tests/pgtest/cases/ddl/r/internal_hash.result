@@ -8,3 +8,5 @@ Warnings:
 NOTICE	42809	argument type ticket is only a shell
 tickethash	hashint4	tickethash
 1509752520	1509752520	NULL
+Warnings:
+NOTICE	00000	drop cascades to 5 other objects

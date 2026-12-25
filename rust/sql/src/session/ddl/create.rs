@@ -45,6 +45,15 @@ impl Session {
         for check in &columns.checks {
             if let Some(raw) = check.name {
                 let key = std::str::from_utf8(raw)?;
+                if let Some(inherited) = parents.copies.iter().flat_map(|c| &c.checks).find(|c| c.name == key) {
+                    if check.no_inherit || (inherited.enforced && !check.enforced) {
+                        return Err(catalog::Error::CheckConflict {
+                            name: key.to_owned(),
+                            kind: if check.no_inherit { "inherited" } else { "NOT ENFORCED" },
+                            table: name.table.into(),
+                        }.into());
+                    }
+                }
                 if parents.merge_local_check(key) {
                     merged.push(key.to_owned());
                 }
@@ -56,7 +65,10 @@ impl Session {
                     if columns.indexes.iter().any(|i| i.primary)
                         || columns.columns.iter().any(|c| c.key_position != 0)
                     {
-                        return Err(catalog::Error::MultiplePrimaryKeys.into());
+                        return Err(sql_error::Diagnostic::error(
+                            sql_error::SqlState::INVALID_TABLE_DEFINITION,
+                            format!(r#"multiple primary keys for table "{}" are not allowed"#, name.table),
+                        ).into());
                     }
                     columns.indexes.push(key);
                 }
@@ -201,7 +213,7 @@ impl Session {
         name: catalog::TableName<'_>,
         unlogged: bool,
         column: &mut catalog_types::column_history::ColumnDefinition,
-        addition: Option<scalar::EvalContext<'a>>,
+        addition: Option<physical_expr::EvalContext<'a>>,
     ) -> error::Result<(catalog::Oid, Option<row_store::RowTransform<'a>>)> {
         let options = binding::ddl::bind_sequence(std::iter::empty(), column.data_type)
             .map_err(crate::ddl::column_error)?;
@@ -226,11 +238,11 @@ impl Session {
         }
         // A constant predicate may invoke a procedural routine. Evaluate it in
         // the maintenance session before compiling the per-row index program.
-        let program = codegen::session_expression(expr, &[]).map_err(|_| sql_error::unsupported())?;
+        let program = plan_builder::build_session_expression(expr, &[]).map_err(|_| sql_error::unsupported())?;
         let calls = super::super::functions::Calls::new(self, access);
         calls.restrict_search_path();
         let value = calls.evaluate(|eval| Ok(program.evaluate_with_context(&[], eval)?))?;
-        *predicate = (value.as_i64().map_err(scalar::Error::from)? != Some(1))
+        *predicate = (value.as_i64().map_err(physical_expr::Error::from)? != Some(1))
             .then(|| Box::new(query::Expr::Boolean(false)));
         Ok(())
     }
@@ -447,6 +459,13 @@ impl Session {
                     let expr = self.bind_row_expression(
                         name, resolver, table.metadata(), key.expression, ddl::ExpressionUse::Index,
                     )?;
+                    if expr.sql_type().is_some_and(|ty| ty.record_fields().is_some() || ty.builtin() == Some(sql_types::Oid::RECORD)) {
+                        let field = key.expression.function_call().map_or("row", |(_, name, _)| name);
+                        return Err(sql_error::Diagnostic::error(
+                            sql_error::SqlState::INVALID_TABLE_DEFINITION,
+                            format!(r#"column "{field}" has pseudo-type record"#),
+                        ).into());
+                    }
                     parts.push(resolver.index_expression(table.oid(), expr, option)?);
                 }
             }

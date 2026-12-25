@@ -75,6 +75,7 @@ struct Prepared<'a, 'call, 'tx> {
     snapshot: engine::Snapshot,
     bindings: RefCell<Vec<crate::rows::Binding>>,
     locator: Option<catalog::RelationVersion>,
+    casts: crate::session::record::RecordCasts,
     plan: ReadPlan,
     columns: Vec<Column>,
     args: Arguments,
@@ -178,6 +179,7 @@ impl Plan for Prepared<'_, '_, '_> {
             plan,
             args,
             locator,
+            casts,
             ..
         } = *self;
         let mut access = env.access_at(snapshot);
@@ -185,10 +187,13 @@ impl Plan for Prepared<'_, '_, '_> {
         host.session.portals.open_query(
             name,
             source,
-            plan,
-            args.values,
-            access,
-            locator,
+            crate::session::portal::QueryPlan {
+                plan,
+                parameters: args.values,
+                access,
+                casts,
+                locator,
+            },
             scroll,
             pinned,
             host.run.control,
@@ -203,20 +208,20 @@ impl Invocation<'_, '_> {
         let snapshot = match (self.caller_snapshot, &self.session.worker) {
             (Some(snapshot), _) => snapshot.clone(),
             (None, Some(worker)) => worker.snapshot.clone(),
-            (None, None) => self.session.instance.engine().snapshot(Some(self.ddl.storage().transaction()))?,
+            (None, None) => self
+                .session
+                .instance
+                .engine()
+                .snapshot(Some(env.transaction()))?,
         };
         Ok(env.access_at(snapshot))
     }
 
-    fn nested(&self) -> crate::session::nested::NestedSql<'_> {
-        crate::session::nested::NestedSql::new(
-            self.session,
-            self.ddl.storage().transaction(),
-            self.run.control,
-        )
-        .with_settings(self.run.settings)
-        .with_relations(&self.transitions)
-        .with_snapshot(self.caller_snapshot)
+    fn nested<'a>(&'a self, tx: &'a engine::Transaction) -> crate::session::nested::NestedSql<'a> {
+        crate::session::nested::NestedSql::new(self.session, tx, self.run.control)
+            .with_settings(self.run.settings)
+            .with_relations(&self.transitions)
+            .with_snapshot(self.caller_snapshot)
     }
 
     fn check_locking_read(&self, node: &parser::Node) -> error::Result<()> {
@@ -248,7 +253,8 @@ impl Invocation<'_, '_> {
             explain: Some(format),
         } = command
         {
-            let (columns, rows) = self.nested()
+            let (columns, rows) = self
+                .nested(access.owner.ok_or_else(sql_error::invalid_row)?)
                 .explain(
                     query,
                     format,
@@ -265,9 +271,10 @@ impl Invocation<'_, '_> {
                     self.writable(&command)?;
                 }
                 let checks = RefCell::default();
-                let (columns, rows) = self.nested().query(
-                    query, (mode(args), &args.values), None, Some(&checks),
-                ).map_err(|err| parsed.locate(err))?;
+                let (columns, rows) = self
+                    .nested(access.owner.ok_or_else(sql_error::invalid_row)?)
+                    .query(query, (mode(args), &args.values), None, Some(&checks))
+                    .map_err(|err| parsed.locate(err))?;
                 if let Some(pending) = self.pending.borrow_mut().as_deref_mut() {
                     pending.append(checks.into_inner());
                 }
@@ -297,8 +304,9 @@ impl Invocation<'_, '_> {
                 let policy = locals.conflict();
                 parsed.expand_record_stars(|name| locals.record_fields(name));
                 let ids = parsed.bind_external_parameters(policy, |path| locals.resolve(path))?;
-                for id in ids {
-                    let (ty, value) = locals.value(id)?;
+                let stores = parsed.insert_parameters();
+                for (index, id) in ids.into_iter().enumerate() {
+                    let (ty, value) = locals.value(id, stores.contains(&index))?;
                     if names {
                         args.names.push(locals.name(id)?);
                     }
@@ -374,7 +382,7 @@ impl Invocation<'_, '_> {
                 )
                 .into());
             }
-            if self.ddl.storage().transaction().is_read_only() {
+            if self.environment().transaction().is_read_only() {
                 return Err(Diagnostic::error(
                     SqlState::READ_ONLY_SQL_TRANSACTION,
                     format!("cannot execute {tag} in a read-only transaction"),
@@ -383,7 +391,7 @@ impl Invocation<'_, '_> {
             }
             return Err(crate::diagnostic::parallel_write(tag));
         }
-        if self.ddl.storage().transaction().is_read_only() {
+        if self.environment().transaction().is_read_only() {
             return Err(error::transaction::Failure::ReadOnly.into());
         }
         Ok(())
@@ -402,6 +410,7 @@ impl Statements for Invocation<'_, '_> {
         let cursor = matches!(purpose, Purpose::Cursor { .. });
         let dynamic_for = matches!(purpose, Purpose::Cursor { positioned: false })
             && matches!(bind, Bind::Positional(_));
+        let static_sql = matches!(bind, Bind::Named(_));
         let command = if cursor && matches!(bind, Bind::Positional(_)) {
             let mode = crate::statement::postgres_mode(self.session.compile_settings());
             match parser::single_command(source, mode, stack_bounds()) {
@@ -442,7 +451,16 @@ impl Statements for Invocation<'_, '_> {
         };
         let (parsed, args, _) = self
             .bind(&access, input, bind, false, false)
-            .map_err(context)?;
+            .map_err(|error| {
+                if error
+                    .downcast_ref::<Diagnostic>()
+                    .is_some_and(|report| report.state == SqlState::DATUM_VERSION_MISMATCH)
+                {
+                    error
+                } else {
+                    context(error)
+                }
+            })?;
         let mut constant = false;
         let mut locator = None;
         let purpose = match purpose {
@@ -461,7 +479,8 @@ impl Statements for Invocation<'_, '_> {
                 self.writable(&command_kind)?;
                 let mut checks = self.pending.borrow_mut();
                 let pending = checks.as_deref_mut().ok_or_else(sql_error::unsupported)?;
-                let (_, output) = self.nested()
+                let (_, output) = self
+                    .nested(env.transaction())
                     .write(pending, write, (mode(&args), &args.values))
                     .map_err(context)?;
                 let (columns, values) = output.ok_or_else(sql_error::invalid_row)?;
@@ -478,6 +497,14 @@ impl Statements for Invocation<'_, '_> {
             )
             .into());
         };
+        let casts = if cursor {
+            crate::session::record::RecordCasts::capture(access.resolver()?, &plan, false)?
+        } else {
+            Default::default()
+        };
+        if static_sql {
+            self.records.borrow_mut().bind(self.routine, input, &plan, access.resolver()?)?;
+        }
         self.check_worker_read(&access, &plan)?;
         let columns = columns(plan.columns()).map_err(context)?;
         let Access {
@@ -490,6 +517,7 @@ impl Statements for Invocation<'_, '_> {
             snapshot,
             bindings,
             locator,
+            casts,
             plan,
             columns,
             args,
@@ -520,7 +548,7 @@ impl Statements for Invocation<'_, '_> {
         let mode = mode(&args);
         let command = parsed.classify()?;
         if let crate::Statement::Select { query, explain } = command {
-            let nested = self.nested();
+            let nested = self.nested(env.transaction());
             let writable = self.pending.borrow().is_some();
             // EXPLAIN and materialized WITH already run as nested statements.
             // A worker executes against its assigned snapshot.
@@ -542,6 +570,9 @@ impl Statements for Invocation<'_, '_> {
                     return Err(error::transaction::Failure::StaleWrite.into());
                 }
                 let plan = plan?;
+                if !dynamic && explain.is_none() {
+                    self.records.borrow_mut().bind(self.routine, source, &plan, access.resolver()?)?;
+                }
                 self.check_worker_read(access, &plan)?;
                 // Publish set_config changes only when this statement attempt succeeds.
                 let run = spi::Run {
@@ -642,7 +673,7 @@ impl Statements for Invocation<'_, '_> {
                         std::str::from_utf8(&key.name)?,
                         value
                             .as_i64()
-                            .map_err(scalar::Error::from)?
+                            .map_err(physical_expr::Error::from)?
                             .ok_or_else(sql_error::invalid_row)?,
                     )
                     .ok_or_else(sql_error::unsupported)?;
@@ -653,16 +684,16 @@ impl Statements for Invocation<'_, '_> {
             } else {
                 write
             };
-            let (count, output) =
-                self.nested()
-                    .write(pending, write, (mode, &args.values))
-                    .map_err(|error| {
-                        if dynamic || capture {
-                            spi::locate_body(error, source, parser::Span::default())
-                        } else {
-                            parsed.locate(error)
-                        }
-                    })?;
+            let (count, output) = self
+                .nested(env.transaction())
+                .write(pending, write, (mode, &args.values))
+                .map_err(|error| {
+                    if dynamic || capture {
+                        spi::locate_body(error, source, parser::Span::default())
+                    } else {
+                        parsed.locate(error)
+                    }
+                })?;
             let output = output.unwrap_or_default();
             return Ok(Executed {
                 kind: CommandKind::Write,
@@ -691,7 +722,7 @@ impl Statements for Invocation<'_, '_> {
             }) => {
                 crate::session::nested::NestedSql::new(
                     self.session,
-                    self.ddl.storage().transaction(),
+                    env.transaction(),
                     self.run.control,
                 )
                 .with_settings(self.run.settings)
@@ -702,7 +733,7 @@ impl Statements for Invocation<'_, '_> {
                 self.session
                     .with_block_depth(|| {
                         self.session.run_inline(
-                            self.ddl,
+                            &self.session.ddl_context(env.transaction())?,
                             language,
                             body,
                             notices,
@@ -714,11 +745,18 @@ impl Statements for Invocation<'_, '_> {
                 Ok(0)
             }
             crate::Statement::Ddl(command) => {
-                let nested = self.nested();
+                let nested = self.nested(env.transaction());
                 let mut settings = self.run.settings.take();
+                let refreshed;
+                let ddl = if env.restarted.is_some() {
+                    refreshed = self.session.ddl_context(env.transaction())?;
+                    &refreshed
+                } else {
+                    self.ddl
+                };
                 // Publish utility notices before the next PL statement can emit its own.
                 let mut emitted = Notices::default();
-                let result = nested.utility(self.ddl, command, &mut emitted, &mut settings, pending);
+                let result = nested.utility(ddl, command, &mut emitted, &mut settings, pending);
                 self.session.notices.borrow_mut().append(&mut emitted.0);
                 self.run.settings.replace(settings);
                 result.map_err(|error| parsed.locate(error))?;

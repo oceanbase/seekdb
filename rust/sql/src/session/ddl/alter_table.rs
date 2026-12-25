@@ -137,6 +137,18 @@ impl Session {
         let text = |s| std::str::from_utf8(s).map_err(|_| sql_error::syntax());
         // Single-command operations have their own lock and publication
         // protocols. Mixed statements always bind against the new layout.
+        if actions.commands.len() > 1 && actions.commands.iter().all(|c|
+            matches!(c, Cmd::Inheritance { .. } | Cmd::NotNullInheritance(..))) {
+            // Refresh the catalog snapshot after each membership change.
+            // The enclosing ALTER statement owns the transaction.
+            for command in std::mem::take(&mut actions.commands) {
+                self.alter_table(ddl, table, AlterTable {
+                    origin: actions.origin, only: actions.only, if_exists: actions.if_exists,
+                    commands: vec![command],
+                }, notices, settings)?;
+            }
+            return Ok(());
+        }
         match actions.commands.as_slice() {
             [Cmd::Rename { to, index }] => {
                 let target = text(to)?;

@@ -711,7 +711,8 @@ impl Node {
     pub fn binary_operator_offset(&self) -> Option<usize> {
         let node = self.unparenthesized();
         // Synthetic expressions have no operator token.
-        (node.kind == Kind::Binary && node.value != 0).then_some(node.value as usize)
+        (matches!(node.kind, Kind::Binary | Kind::QualifiedOperator) && node.value != 0)
+            .then_some(node.value as usize)
     }
 
     pub fn cast_type_offset(&self) -> Option<usize> {
@@ -746,6 +747,15 @@ impl Node {
             rest => (None, rest),
         };
         Some((schema, target.text.as_str(), sizes))
+    }
+
+    pub fn expression_nodes(&self) -> impl Iterator<Item = &Node> {
+        let mut pending = vec![self];
+        std::iter::from_fn(move || {
+            let node = pending.pop()?;
+            pending.extend(node.children.iter().rev());
+            Some(node)
+        })
     }
 
     pub fn named_cast(&self) -> Option<(&Node, Option<&str>, &str, &[Node])> {

@@ -142,6 +142,72 @@ v
 instant
 2024-01-01 08:00:00+08
 instant
-2024-01-01 00:00:00+08
+2024-01-01 08:00:00+08
 instant
-2023-12-31 16:00:00+00
+2024-01-01 00:00:00+00
+id	bound_at	supplied
+1	2024-02-01 00:00:00+00	2024-01-31 16:00:00+00
+after_retries
+0
+id	bound_at	supplied
+2	2024-01-31 16:00:00+00	2024-01-31 16:00:00+00
+d	ts	supplied	supplied_ts
+2024-02-01	2024-02-01 00:00:00+00	2024-01-02	2024-01-31 16:00:00+00
+ts	tz	absent
+2024-02-01 01:02:03.456	2024-02-01 02:00:00+00	t
+first_call
+1
+first_rows
+0
+last_rows
+0
+v
+2024-01-31 16:00:00+00
+rendered	same_instant	lower_bound
+[0:2]={"2024-02-01 08:00:00+08",NULL,infinity}	t	0
+labels	joined
+[0:2]={"2024-02-01 08:00:00+08",NULL,infinity}	2024-02-01 08:00:00+08,missing,infinity
+local_times	local_dates	instants
+[0:2]={"2024-02-01 08:00:00",NULL,infinity}	[0:2]={2024-02-01,NULL,infinity}	{"2024-02-01 00:00:00+08",NULL}
+instant
+2024-02-01 08:00:00+08
+NULL
+infinity
+day
+2024-02-01
+NULL
+local_time
+2024-02-01 08:00:00
+NULL
+infinity
+instant	same_instant	midnight
+2024-01-31 19:00:00-05	t	2024-02-01 00:00:00-05
+repeated_hour
+{"2024-11-03 01:30:00-04","2024-11-03 01:30:00-05"}
+concat_ok	format_ok	json_output
+t	t	["2024-02-01T00:00:00+08:00",null]
+record_output
+("[0:1]={""2024-02-01 00:00:00+08"",NULL}")
+stored_instant
+[0:1]={"2024-01-31 16:00:00+00",NULL}
+[0:1]={"2024-01-31 16:00:00+00",NULL}
+chicago
+2024-02-01 00:00:00-06
+shanghai
+2024-02-01 00:00:00+08
+repeated_hour
+t
+clocks
+[0:3]={NULL,NULL,NULL,12:34:56}
+clocks
+{NULL,NULL,NULL,04:34:56}
+local_midnight	clock	daylight
+2024-01-01 00:00:00	00:00:00+08	2023-12-31 23:00:00+08
+same_instant
+t
+scalar_field	array_field	concat_ok	format_ok
+("2024-01-01 00:00:00+08")	("[0:1]={""2024-01-01 00:00:00+08"",NULL}")	t	t
+local_record
+("[0:1]={""01/01/2024 00:00:00 CST"",NULL}")
+first_hour	second_hour
+2024-11-03 05:30:00	2024-11-03 06:30:00

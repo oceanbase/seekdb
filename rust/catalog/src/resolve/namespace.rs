@@ -263,6 +263,31 @@ impl<'s, 'p> Resolver<'s, 'p> {
         Ok(temporary_schema(&namespace.nspname))
     }
 
+    /// Row types follow ordinary inheritance transitively, including diamonds.
+    pub fn inherits_row_type(self, from: Oid, to: Oid) -> Result<bool> {
+        let Some(source) = self.reader.get::<TypeDefinition>(from)? else { return Ok(false) };
+        let Some(target) = self.reader.get::<TypeDefinition>(to)? else { return Ok(false) };
+        if source.typtype != "c" || target.typtype != "c" { return Ok(false); }
+        let mut pending = vec![source.typrelid];
+        let mut seen = std::collections::BTreeSet::new();
+        while let Some(rel) = pending.pop() {
+            if !seen.insert(rel) { continue; }
+            for edge in self.reader.inheritance_links(rel)? {
+                if edge.inhparent == target.typrelid { return Ok(true); }
+                pending.push(edge.inhparent);
+            }
+        }
+        Ok(false)
+    }
+
+    pub fn composite_generation(self, oid: Oid) -> Result<i64> {
+        let ty = self.reader.require::<TypeDefinition>(oid)?;
+        if ty.typtype != "c" {
+            return Err(Error::WrongObjectType);
+        }
+        Ok(self.reader.require::<Class>(ty.typrelid)?._generation)
+    }
+
     pub fn composite_fields(self, oid: Oid) -> Result<Vec<(String, sql_types::SqlType)>> {
         Ok(self.composite_slots(oid)?.into_iter().flatten().collect())
     }
@@ -654,12 +679,6 @@ impl<'s, 'p> Resolver<'s, 'p> {
         Ok(None)
     }
 
-    /// Like PostgreSQL's NAMESPACEOID callback, a committed namespace
-    /// change invalidates search-path dependent analysis, even for a miss.
-    pub fn namespace_generation(self) -> Option<u64> {
-        self.reader.snapshot.cache_generation(crate::cache::NAMESPACE_GENERATION)
-    }
-
     pub fn current_schemas(self, implicit: bool) -> Result<Vec<String>> {
         let mut names = Vec::new();
         for name in self.path.relations("") {
@@ -701,12 +720,26 @@ impl<'s, 'p> Resolver<'s, 'p> {
     pub fn temporary_view_dependency(
         self, schema: &str, tree: &query::Query<'_>,
     ) -> Result<Option<(&'p str, &'static str, String)>> {
+        let mut sources = Vec::new();
+        tree.relation_sources(&mut sources);
+        self.temporary_relation_dependency(
+            schema,
+            sources
+                .into_iter()
+                .map(|(id, _)| id)
+                .chain(tree.regclass_constants()),
+        )
+    }
+
+    pub fn temporary_relation_dependency(
+        self,
+        schema: &str,
+        relations: impl IntoIterator<Item = Oid>,
+    ) -> Result<Option<(&'p str, &'static str, String)>> {
         let Some(temp) = self.path.temporary_name().filter(|&temp| temp != schema) else {
             return Ok(None);
         };
-        let mut sources = Vec::new();
-        tree.relation_sources(&mut sources);
-        for oid in sources.into_iter().map(|(id, _)| id).chain(tree.regclass_constants()) {
+        for oid in relations {
             if let Some(class) = self.reader.get::<Class>(oid)?.filter(|c| c.relpersistence == "t") {
                 let kind = match class.relkind.as_str() {
                     "v" => "view",

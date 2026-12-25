@@ -127,6 +127,9 @@ impl crate::catalog::Builtins for Binder<'_> {
         Ok(self.resolver
             .composite_fields(oid)?)
     }
+    fn registered_object(&self, ty: Oid, raw: &str) -> error::Result<Oid> {
+        crate::overload::registered_object(self.resolver, ty, raw)
+    }
     fn regclass_input(&self, text: &str) -> error::Result<Oid> {
         crate::catalog::regclass_input(self.resolver, text)
     }
@@ -238,6 +241,15 @@ impl crate::catalog::Builtins for Binder<'_> {
         self.language_errors.as_ref().map_or_else(sql_error::unsupported, |f| f(call, name, ty))
     }
 
+    fn procedure_candidates(
+        &self,
+        schema: Option<&str>,
+        name: &str,
+        arity: usize,
+    ) -> error::Result<Vec<::catalog::ProcedureCandidate>> {
+        Ok(self.resolver.procedure_candidates(schema, name, arity)?)
+    }
+
     fn function_candidates(
         &self,
         schema: Option<&str>,
@@ -261,6 +273,10 @@ impl FunctionCatalog for Binder<'_> {
 
     fn lookup_type(&self, name: &str) -> error::Result<Option<Oid>> {
         Ok(self.resolver.builtin_type(name)?)
+    }
+
+    fn inherits_row_type(&self, from: Oid, to: Oid) -> error::Result<bool> {
+        Ok(self.resolver.inherits_row_type(from, to)?)
     }
 
     fn cast(&self, from: Oid, to: Oid) -> error::Result<Option<Cast>> {

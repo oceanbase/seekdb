@@ -83,26 +83,40 @@ pub(crate) fn compare(ty: &SqlType, left: &[u8], right: &[u8]) -> Option<Orderin
     }
 }
 
-/// The stored array uses ISO dates. SQL casts and text protocol output
-/// must apply the session style without changing stored or indexed values.
-pub fn date_array_text(text: &str, style: DateStyle) -> Option<String> {
-    if matches!(style, DateStyle::Iso) {
+/// Array storage is ISO, with timestamp instants normalized to UTC.
+/// Apply session formatting only when producing external text.
+pub fn calendar_text(
+    text: &str, oid: Oid, style: DateStyle, zone_at: impl Fn(i64) -> Option<(i32, String)>,
+) -> Option<String> {
+    if oid != Oid::TIMESTAMPTZ_ARRAY && matches!(style, DateStyle::Iso) {
         return Some(text.to_owned());
     }
-    let mut array = Array::parse(text, Oid::DATE_ARRAY)?;
-    format_date_elements(&mut array, style)?;
+    let mut array = Array::parse(text, oid)?;
+    format_calendar_elements(&mut array, oid, style, zone_at)?;
     Some(array.to_string())
 }
 
-/// Render a decoded DATE[] for SQL output without re-parsing the array.
-pub fn format_date_elements(array: &mut Array, style: DateStyle) -> Option<()> {
-    if matches!(style, DateStyle::Iso) {
-        return Some(());
-    }
+pub fn format_calendar_elements(
+    array: &mut Array, oid: Oid, style: DateStyle, zone_at: impl Fn(i64) -> Option<(i32, String)>,
+) -> Option<()> {
     for item in array.elements.iter_mut().flatten() {
-        *item = date_value(item)?.text(style);
+        *item = match oid {
+            Oid::DATE_ARRAY => date_value(item)?.text(style),
+            Oid::TIMESTAMP_ARRAY | Oid::TIMESTAMPTZ_ARRAY => crate::postgres_text::timestamp_output(
+                timestamp_micros(item)?, oid == Oid::TIMESTAMPTZ_ARRAY, style, &zone_at,
+            )?,
+            _ => return None,
+        };
     }
     Some(())
+}
+
+pub fn calendar_value(text: &str, element: Oid) -> Option<i64> {
+    match element {
+        Oid::DATE => Some(date_value(text)?.days().into()),
+        Oid::TIMESTAMP | Oid::TIMESTAMPTZ => timestamp_micros(text),
+        _ => None,
+    }
 }
 
 pub fn date_value(s: &str) -> Option<sql_types::postgres::DateValue> {

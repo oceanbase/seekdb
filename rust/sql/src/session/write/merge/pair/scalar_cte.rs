@@ -180,7 +180,7 @@ impl Probe {
             if !valid || expr.references_outer() {
                 return None;
             }
-            codegen::row_expression(&expr, &layout).ok()
+            plan_builder::build_row_expression(&expr, &layout).ok()
         };
         let predicates = sub
             .filter
@@ -207,7 +207,7 @@ impl Probe {
         access: &Access<'_>,
         target: &[ScalarValue],
         params: &[ScalarValue],
-        eval: scalar::EvalContext<'_>,
+        eval: physical_expr::EvalContext<'_>,
         control: ExecContext<'_>,
         cache: &mut Option<ScalarValue>,
         stats: Option<&mut ProbeStats>,
@@ -226,9 +226,9 @@ impl Probe {
             let Some(row) = cursor.next() else { break };
             control.check()?;
             let input = values::Row::from_values([row.as_slice(), target].concat());
-            if scalar::matches_filter(&self.predicates, &input, params, eval)? {
+            if physical_expr::matches_filter(&self.predicates, &input, params, eval)? {
                 if result.is_some() {
-                    return Err(scalar::Error::SubqueryCardinality.into());
+                    return Err(physical_expr::Error::SubqueryCardinality.into());
                 }
                 result = Some(
                     self.value

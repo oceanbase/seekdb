@@ -38,8 +38,10 @@ lk1	lk2	ilk1	ilk2	op1	op2	op3	op4	qual_op
 t	t	t	t	t	t	t	t	t
 backtrack_ok	backtrack_fail	empty_pct	empty_under
 t	f	t	f
-esc_hash	esc_emoji	esc_disabled	esc_disabled_wild	esc_short_1	esc_short_2
-t	t	t	t	f	f
+esc_hash	esc_emoji	esc_disabled	esc_disabled_wild
+t	t	t	t
+escaped_backslash
+t
 null_pat	null_in	null_esc	strict_null_before_bad_esc	strict_null_before_trail_esc
 t	t	t	t	t
 attname	atttypid	atttypmod	decl

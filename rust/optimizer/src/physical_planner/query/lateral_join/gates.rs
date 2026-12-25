@@ -136,6 +136,7 @@ pub(in super::super) fn flatten<T, I>(root: &mut Node<T, I>, slots: &[Vec<u64>])
             Projection::Expressions {
                 items,
                 memo_slots: 0,
+                ..
             },
     } = &plan.root
     else {
@@ -176,12 +177,12 @@ pub(in super::super) fn flatten<T, I>(root: &mut Node<T, I>, slots: &[Vec<u64>])
     collect(*input, condition, &mut steps);
     let mut source = Node::Filter {
         input: outer,
-        predicates,
+        predicates: physical_expr::ExpressionGroup::predicates(predicates),
     };
     for (i, (table, mut condition)) in steps.into_iter().enumerate() {
         condition.lateral = false;
         condition.parent_width = 0;
-        condition.predicates.clear();
+        condition.predicates = Default::default();
         condition.reuse = if i == 0 {
             InnerReuse::Scan
         } else {
@@ -196,13 +197,13 @@ pub(in super::super) fn flatten<T, I>(root: &mut Node<T, I>, slots: &[Vec<u64>])
     }
     *root = Node::Projection {
         input: Box::new(source),
-        expressions: Projection::Expressions {
-            items: (0..width)
+        expressions: Projection::from_items(
+            (0..width)
                 .map(|i| Item::Forward(InputSlot(i)))
                 .chain(items)
                 .collect(),
-            memo_slots: 0,
-        },
+            0,
+        ),
     };
     Some(())
 }
@@ -232,7 +233,7 @@ pub(in super::super) fn startup<T, I>(
         Some((at, e.input_slot()?.0.checked_sub(end)?))
     })?;
     let probe = probes.get_mut(index)?;
-    if !probe.independent || !matches!(probe.kind, ProbeKind::Scalar(_)) {
+    if !probe.fixed_for_scan() || !matches!(probe.kind, ProbeKind::Scalar(_)) {
         return None;
     }
     let Node::Projection {
@@ -241,6 +242,7 @@ pub(in super::super) fn startup<T, I>(
             Projection::Expressions {
                 items,
                 memo_slots: 0,
+                ..
             },
     } = &probe.input
     else {

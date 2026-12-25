@@ -51,6 +51,7 @@ pub(in crate::session) fn plan(
 ) -> error::Result<(ReadPlan, Option<Box<Origins>>, PlanChoice)> {
     let types = metadata.binding_parameters();
     let resolver = access.resolver()?;
+    metadata.records.validate(resolver, true)?;
     let settings = access.settings.ok_or_else(sql_error::invalid_row)?.1;
     let Some(Value::Text(mode)) = settings.get(Key::PlanCacheMode) else {
         return Err(sql_error::invalid_row());
@@ -65,13 +66,17 @@ pub(in crate::session) fn plan(
         || Ok(access),
     )?;
     let mut sample = None;
-    if matches!(analyzed.query.subqueries.as_slice(), [q] if q.options.values_list) && !generic {
-        let q = &mut analyzed.query;
+    // Decide parameter visibility before folding. A generic plan must not
+    // simplify conditional arms using the values of this execution.
+    let q = &mut analyzed.query;
+    let values_list = matches!(q.subqueries.as_slice(), [child] if child.options.values_list);
+    let average = (mode == "auto").then(|| usage.custom_average()).flatten();
+    if !generic && (values_list || average.is_some()) {
         if let [query::RangeTableEntry::Table(t)] = q.relations.as_slice() {
             let rows = resolver.estimated_rows(t.id)?.unwrap_or(1000.);
             let cost = sequential_cost(f64::from(rows));
-            generic = mode == "auto" && usage.prefer_generic(cost);
-            if !generic && optimizer::query_optimizer::fold_values(q, values).is_some() {
+            generic = average.is_some_and(|custom| cost < custom);
+            if values_list && !generic && optimizer::query_optimizer::fold_values(q, values).is_some() {
                 sample = Some(cost);
             }
         }
@@ -81,7 +86,7 @@ pub(in crate::session) fn plan(
     let mut planned = select::optimize_with_origins(
         resolver,
         analyzed,
-        select::ScanParameters::Execute(values),
+        if generic { select::ScanParameters::Generic(values) } else { select::ScanParameters::Execute(values) },
         origins
             .as_deref_mut()
             .map(|o| o as &mut dyn select::PlanOrigins<_, _>),
@@ -90,7 +95,7 @@ pub(in crate::session) fn plan(
             Ok(())
         },
     )?;
-    if let Some(predicate) = equality {
+    if let Some(predicate) = equality.filter(|_| !generic) {
         let estimate = predicate.choose(
             &mut planned.optimized,
             |table, column, parameter, slots| -> error::Result<_> {
@@ -105,14 +110,9 @@ pub(in crate::session) fn plan(
                     return Ok(None);
                 }
                 let value = values.get(parameter).ok_or_else(sql_error::invalid_row)?;
-                let rows = f64::from(resolver.estimated_rows(relation.oid())?.unwrap_or_default());
-                if !rows.is_finite() || rows <= 0.0 {
-                    return Ok(None);
-                }
-                generic |= mode == "auto" && usage.prefer_generic(sequential_cost(rows));
-                if generic {
-                    return Ok(None);
-                }
+                // Use the same default cardinality as generic planning
+                // when the table has not yet been analyzed.
+                let rows = f64::from(resolver.estimated_rows(relation.oid())?.unwrap_or(1000.));
                 let covered = slots
                     .is_some_and(|ids| ids.iter().all(|i| *i < relation.codec().columns().len()));
                 let probe = if covered
@@ -143,10 +143,10 @@ pub(in crate::session) fn plan(
 }
 
 impl super::PlanUsage {
-    fn prefer_generic(&self, cost: f64) -> bool {
+    fn custom_average(&self) -> Option<f64> {
         let samples = self.cost_samples.load(Ordering::Relaxed);
         let total = self.custom_cost.load(Ordering::Relaxed) as f64 / 1000.0;
-        samples >= 5 && cost < total / samples as f64
+        (samples >= 5).then(|| total / samples as f64)
     }
 
     fn record_cost(&self, cost: f64) {

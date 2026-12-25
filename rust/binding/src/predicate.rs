@@ -211,7 +211,7 @@ pub(crate) enum PredicateInput<'sql> {
         position: usize,
     },
     Logical(LogicalOperator, Vec<(OperandInput<'sql>, usize)>),
-    Not(OperandInput<'sql>, usize),
+    Not(OperandInput<'sql>, Option<usize>),
     Between([OperandInput<'sql>; 3], bool, bool),
     Membership(OperandInput<'sql>, Vec<OperandInput<'sql>>, bool, Option<usize>),
     Exists(&'sql Node),
@@ -267,7 +267,15 @@ impl<'sql> PredicateInput<'sql> {
             }
         }
         if let Some(operand) = node.logical_negation() {
-            return Some(Self::Not(read(operand)?, offset(operand)));
+            let distinct = context.catalog_types
+                && matches!(
+                    operand.binary_expression(),
+                    Some((BinaryOperator::NullSafeEqual, ..))
+                );
+            return Some(Self::Not(
+                read(operand)?,
+                (!distinct).then(|| offset(operand)),
+            ));
         }
         if let Some((subject, lower, upper, negated)) = node.between_expression() {
             return Some(Self::Between(
@@ -398,7 +406,11 @@ impl<'sql> PredicateInput<'sql> {
             }
             Self::Truth(value, pos) => Predicate::Truth(boolean(bind!(value), condition_label(location), *pos)?),
             Self::Not(value, pos) => {
-                let value = boolean(bind!(value), "NOT", *pos)?;
+                let value = bind!(value);
+                let value = match pos {
+                    Some(pos) => boolean(value, "NOT", *pos)?,
+                    None => value,
+                };
                 if let Expr::Predicate(test) = &value {
                     if let Predicate::Exists { query, negated } = test.as_ref() {
                         return Ok(Some(Predicate::Exists { query: query.clone(), negated: !negated }));
@@ -511,6 +523,14 @@ impl<'sql> PredicateInput<'sql> {
                     let Some(right) = right.bind_comparison_operand(scope, context, location, parameters)? else {
                         return Ok(None);
                     };
+                    if matches!((&left,&right),(Expr::Row(a),Expr::Row(b)) if a.is_empty() && b.is_empty())
+                    {
+                        let error = sql_error::Diagnostic::error(
+                            sql_error::SqlState::FEATURE_NOT_SUPPORTED,
+                            "cannot compare rows of zero length",
+                        );
+                        return Err(crate::diagnostic::locate(error.into(), *offset));
+                    }
                     if let (Some(catalog), Expr::Row(fields), Expr::Subquery { index, .. }) =
                         (parameters.builtins(), &left, &right)
                     {
@@ -566,7 +586,7 @@ impl<'sql> PredicateInput<'sql> {
                 if let Some(catalog) = parameters.builtins().filter(|_| !row_comparison) {
                     if *operator != Comparison::NullSafeEq {
                         return catalog_comparison(catalog, *operator, left, right)
-                            .map_err(|err| crate::diagnostic::locate(err, *offset)).map(Some);
+                            .map_err(|err| crate::diagnostic::locate_comparison(err, *offset)).map(Some);
                     }
                     // DISTINCT uses equality's enum conversions and keeps its own NULL semantics.
                     if [&left, &right].into_iter().any(|expr| {
@@ -614,8 +634,10 @@ impl<'sql> PredicateInput<'sql> {
                 crate::type_rules::explicit_collation(std::iter::once(&subject).chain(&values))?;
                 let op = if *negated { Comparison::Ne } else { Comparison::Eq };
                 let operator = if let Some(catalog) = parameters.builtins() {
-                    let Some(operator) = crate::overload::membership(catalog, op, &mut subject, &mut values)
-                        .map_err(|err| crate::diagnostic::locate(err, *pos))? else {
+                    let Some(operator) =
+                        crate::overload::membership(catalog, op, &mut subject, &mut values)
+                            .map_err(|err| crate::diagnostic::locate_comparison(err, *pos))?
+                    else {
                         let mut comparisons = values.into_iter().map(|item| {
                             catalog_comparison(catalog, op, subject.clone(), item)
                                 .map_err(|err| crate::diagnostic::locate(err, *pos))

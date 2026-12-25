@@ -61,6 +61,9 @@ pub trait Builtins: FunctionCatalog<Error = error::Error> {
         &self,
         oid: Oid,
     ) -> error::Result<Vec<(String, sql_types::SqlType)>>;
+    fn registered_object(&self, _ty: Oid, _raw: &str) -> error::Result<Oid> {
+        Err(sql_error::unsupported())
+    }
     fn regclass_input(&self, text: &str) -> error::Result<Oid>;
     fn declaration(&self, oid: Oid) -> error::Result<sql_types::SqlType> {
         oid.as_builtin().map(Oid::sql_type).ok_or_else(sql_error::unsupported)
@@ -111,6 +114,14 @@ pub trait Builtins: FunctionCatalog<Error = error::Error> {
         _ty: Oid,
     ) -> error::Error {
         sql_error::unsupported()
+    }
+    fn procedure_candidates(
+        &self,
+        _schema: Option<&str>,
+        _name: &str,
+        _arity: usize,
+    ) -> error::Result<Vec<::catalog::ProcedureCandidate>> {
+        Ok(Vec::new())
     }
     fn function_candidates(
         &self,
@@ -167,11 +178,19 @@ pub fn regclass_input(resolver: ::catalog::Resolver<'_, '_>, text: &str) -> erro
     if let Ok(number) = text.parse::<u32>() {
         return Ok(Oid(number));
     }
-    lookup_regclass(resolver, text)
+    resolve_regclass(resolver, text, false)
 }
 
 /// A cast from a typed text expression accepts relation names only.
 pub fn lookup_regclass(resolver: ::catalog::Resolver<'_, '_>, text: &str) -> error::Result<Oid> {
+    resolve_regclass(resolver, text, true)
+}
+
+fn resolve_regclass(
+    resolver: ::catalog::Resolver<'_, '_>,
+    text: &str,
+    check_schema: bool,
+) -> error::Result<Oid> {
     let (schema, table) = parser::postgres_object_name(text).ok_or_else(sql_error::syntax)?;
     if let Some(relation) = resolver.relation(::catalog::TableName {
         schema: schema.as_deref().unwrap_or_default(),
@@ -179,7 +198,7 @@ pub fn lookup_regclass(resolver: ::catalog::Resolver<'_, '_>, text: &str) -> err
     })? {
         return Ok(relation.oid());
     }
-    if let Some(schema) = schema {
+    if let Some(schema) = schema.filter(|_| check_schema) {
         if resolver.namespace_oid(&schema)?.is_none() {
             return Err(::catalog::Error::MissingSchema(schema).into());
         }

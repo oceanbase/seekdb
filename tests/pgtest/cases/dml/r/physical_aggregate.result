@@ -93,7 +93,7 @@ mode	percentile_disc
 7	5
 QUERY PLAN
 Aggregate
-  Output: mode() WITHIN GROUP (ORDER BY measures.v), percentile_disc('0.5'::double precision) WITHIN GROUP (ORDER BY measures.v DESC)
+  Output: mode() WITHIN GROUP (ORDER BY measures.v), percentile_disc(float8('0.5'::numeric)) WITHIN GROUP (ORDER BY measures.v DESC)
   ->  Seq Scan on pg_temp.measures
         Output: measures.v, measures.v
 QUERY PLAN

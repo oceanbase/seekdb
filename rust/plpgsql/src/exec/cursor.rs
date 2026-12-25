@@ -157,14 +157,22 @@ impl Execution<'_> {
         into: Option<&IntoTarget>,
     ) -> error::Result<u64> {
         let Some(target) = into else {
-            return self.host.fetch(name, id, motion, None);
+            return self.host.fetch(name, id, motion, false, None);
         };
+        let retain_layout = matches!(target.slots.as_slice(), [crate::compile::Destination { slot, field: None }]
+            if self.frame.program.namespace.types[*slot] == Oid::RECORD);
         self.host.fetch(
             name,
             id,
             motion,
+            retain_layout,
             Some(&mut |columns, values, n| {
-                let row = Datum::query_row(self.host.types(), columns, values)?;
+                let row = Datum::cursor_row(
+                    self.host.types(),
+                    columns,
+                    values,
+                    &self.host.layouts(name),
+                )?;
                 self.assign_row(target, row, n != 0)
             }),
         )

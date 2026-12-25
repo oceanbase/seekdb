@@ -100,14 +100,18 @@ impl<'a> NestedSql<'a> {
         self.caller_snapshot.is_none() && super::can_rebind_statement(self.tx.isolation(), false)
     }
 
+    fn advance_command(&self) {
+        self.session
+            .nested_command
+            .set(self.session.nested_command.get().wrapping_add(1));
+    }
+
     pub(super) fn statement<T>(
         &self,
         mut execute: impl FnMut(&Access<'_>, &mut DeferredChecks) -> error::Result<T>,
     ) -> error::Result<(T, DeferredChecks)> {
         let engine = self.session.instance.engine();
-        self.session
-            .nested_command
-            .set(self.session.nested_command.get().wrapping_add(1));
+        self.advance_command();
         let mut waiting = None;
         loop {
             self.control.check()?;
@@ -222,6 +226,10 @@ impl<'a> NestedSql<'a> {
             | Privileges(_)
             | DatabaseOwner(..)
             | RoleMembership(..)
+            | CreateComposite(..)
+            | AlterComposite(..)
+            | DropType { .. }
+            | AlterDomain(..)
             | CreateEnum(..)
             | CreateRange(..)
             | CreateExtension { .. }
@@ -232,6 +240,7 @@ impl<'a> NestedSql<'a> {
             | CreateDomain(..) => {}
             _ => return Err(sql_error::unsupported()),
         }
+        self.advance_command();
         let mut checks = DeferredChecks::default();
         self.session
             .instance
@@ -335,6 +344,7 @@ impl<'a> NestedSql<'a> {
                     query,
                     params,
                     options,
+                    &[],
                 )
             } else {
                 let write = query.analyzed_write(options);
@@ -391,6 +401,7 @@ impl<'a> NestedSql<'a> {
                     checks,
                     query,
                     params,
+                    &[],
                 )?;
                 if let Some(limit) = row_limit {
                     rows.truncate(limit);

@@ -34,7 +34,7 @@ impl Resolver<'_, '_> {
     }
 
     pub fn range_type(self, oid: Oid) -> Result<Option<SqlType>> {
-        if oid == Oid::INT4_RANGE {
+        if matches!(oid, Oid::INT4_RANGE | Oid::NUM_RANGE) {
             return Ok(Some(oid.sql_type()));
         }
         if oid < Oid(crate::FIRST) || !self.type_definition(oid)?.is_some_and(|t| t.typtype == "r") {

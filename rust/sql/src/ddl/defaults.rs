@@ -25,7 +25,7 @@ pub(crate) fn declaration<'a>(
     context: BindingContext<'_>,
     column: &mut ColumnDefinition,
     attributes: &[Node],
-    addition: Option<scalar::EvalContext<'a>>,
+    addition: Option<physical_expr::EvalContext<'a>>,
 ) -> error::Result<Option<row_store::RowTransform<'a>>> {
     if let Some(node) = attributes
         .iter()
@@ -47,7 +47,7 @@ pub(crate) fn declaration<'a>(
             if let Some(value) = resolver.domain_default(ty.oid())? {
                 // ADD needs the historical value, but future writes should
                 // still consult the type, not a copied column default.
-                let program = super::compile_assignment(&value, &[], column)?;
+                let program = compile(&value, column)?;
                 return backfill(column, program, &value, context);
             }
         }
@@ -64,7 +64,7 @@ pub(crate) fn current(
     let Some(assigned) = bind(resolver, context, column, value)? else {
         return Ok(None);
     };
-    let program = super::compile_assignment(&assigned, &[], column)?;
+    let program = compile(&assigned, column)?;
     // Type input runs at definition time. Character length restrictions
     // apply at assignment, when the default is actually needed.
     let bounded = column.sql_type.as_ref().is_some_and(|ty|
@@ -89,10 +89,28 @@ fn bind(
         let lookup = Binder::simple(resolver).with_temporal_input(context.temporal_converter);
         let ty = column.sql_type.clone().ok_or_else(sql_error::unsupported)?;
         let input = binding::bind_scalar_expression(node, context, &lookup, binding::ScalarUse::Default)?;
+        reject_shared_constants(&input)?;
         let assigned = binding::assignment_expression(&lookup, input, ty)?;
         return Ok(Some(assigned));
     }
     Ok(None)
+}
+
+// A local default cannot track a dependency on a shared role or database.
+fn reject_shared_constants(expr: &query::Expr) -> error::Result<()> {
+    use sql_types::Oid;
+    if let query::Expr::Call { function: query::Function::Cast, operands, return_type, .. } = expr {
+        if matches!(return_type.oid(), Oid::REGROLE | Oid::REGDATABASE)
+            && matches!(operands.as_ref(), [query::Expr::SignedInteger { .. }]) {
+            return Err(sql_error::Diagnostic::error(sql_error::SqlState::FEATURE_NOT_SUPPORTED,
+                format!("constant of the type {} cannot be used here", return_type.oid().name())).into());
+        }
+    }
+    let mut result = Ok(());
+    expr.for_each_child(|child| {
+        if result.is_ok() { result = reject_shared_constants(child); }
+    });
+    result
 }
 
 fn encode(resolver: Resolver<'_, '_>, assigned: query::Expr) -> error::Result<Vec<u8>> {
@@ -103,7 +121,7 @@ pub(crate) fn serial<'a>(
     resolver: Resolver<'_, '_>,
     column: &mut ColumnDefinition,
     sequence: catalog::Oid,
-    addition: Option<scalar::EvalContext<'a>>,
+    addition: Option<physical_expr::EvalContext<'a>>,
 ) -> error::Result<Option<row_store::RowTransform<'a>>> {
     let lookup = Binder::simple(resolver);
     let ty = column.sql_type.clone().ok_or_else(sql_error::unsupported)?;
@@ -111,13 +129,21 @@ pub(crate) fn serial<'a>(
     install(resolver, column, assigned, addition)
 }
 
+fn compile(
+    expression: &query::Expr,
+    column: &ColumnDefinition,
+) -> error::Result<std::sync::Arc<physical_expr::PhysicalExpr>> {
+    let target = row_store::RowCodec::column_type(column)?.sql_type;
+    plan_builder::build_default_assignment(expression, target).map_err(|_| sql_error::unsupported())
+}
+
 fn install<'a>(
     resolver: Resolver<'_, '_>,
     column: &mut ColumnDefinition,
     assigned: query::Expr,
-    addition: Option<scalar::EvalContext<'a>>,
+    addition: Option<physical_expr::EvalContext<'a>>,
 ) -> error::Result<Option<row_store::RowTransform<'a>>> {
-    let program = super::compile_assignment(&assigned, &[], column)?;
+    let program = compile(&assigned, column)?;
     let transform = match addition {
         Some(context) => backfill(column, program, &assigned, context)?,
         None => None,
@@ -128,9 +154,9 @@ fn install<'a>(
 
 fn backfill<'a>(
     column: &mut ColumnDefinition,
-    program: std::sync::Arc<scalar::PhysicalExpr>,
+    program: std::sync::Arc<physical_expr::PhysicalExpr>,
     assigned: &query::Expr,
-    context: scalar::EvalContext<'a>,
+    context: physical_expr::EvalContext<'a>,
 ) -> error::Result<Option<row_store::RowTransform<'a>>> {
     if assigned.exceeds_volatility(sql_types::postgres::routines::Volatility::Stable) {
         return Ok(Some(crate::row_transform(program, context)));

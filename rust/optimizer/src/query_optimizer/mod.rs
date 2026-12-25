@@ -104,7 +104,7 @@ pub fn prepare<'sql, C: Catalog>(
 
 /// Stable predicates independent of the joined write row guard the whole
 /// source. Leave unsupported expressions in the normal filter.
-pub fn write_startup(query: &mut Query<'_>) -> Vec<std::sync::Arc<scalar::PhysicalExpr>> {
+pub fn write_startup(query: &mut Query<'_>) -> Vec<std::sync::Arc<physical_expr::PhysicalExpr>> {
     let mut startup = Vec::new();
     query.filter.retain(|predicate| {
         let expr = Expr::Predicate(Box::new(predicate.clone()));
@@ -115,7 +115,7 @@ pub fn write_startup(query: &mut Query<'_>) -> Vec<std::sync::Arc<scalar::Physic
         {
             return true;
         }
-        let Ok(test) = crate::physical_planner::row_expression(&expr, &[]) else {
+        let Ok(test) = crate::physical_planner::build_row_expression(&expr, &[]) else {
             return true;
         };
         startup.push(test);
@@ -124,10 +124,8 @@ pub fn write_startup(query: &mut Query<'_>) -> Vec<std::sync::Arc<scalar::Physic
     startup
 }
 
-pub fn constant_gate(query: &Query<'_>) -> Option<std::sync::Arc<scalar::PhysicalExpr>> {
-    prune::empty_filter(query).then(|| {
-        scalar::PhysicalExpr::constant(scalar::ScalarValue::boolean(false), Oid::BOOL.sql_type())
-    })
+pub fn constant_gate(query: &Query<'_>) -> Option<physical_expr::ExpressionGroup> {
+    prune::empty_filter(query).then(crate::physical_planner::false_gate)
 }
 
 /// A non-null constant or a local NOT NULL column contributes exactly

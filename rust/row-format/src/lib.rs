@@ -74,6 +74,8 @@ pub enum Error {
     Unsupported,
     #[error("column does not exist")]
     UnknownColumn,
+    #[error("row type of datum tuple was altered after the datum's creation")]
+    DatumVersionMismatch,
     #[error("invalid row value")]
     InvalidRow,
     #[error("numeric value out of range")]
@@ -88,4 +90,13 @@ pub enum Error {
     ExclusionConflict { tablet: TabletId, attempted: Vec<String>, existing: Vec<String> },
     #[error("row storage failed: {0}")]
     Engine(error::Error),
+}
+
+impl From<values::Error> for Error {
+    fn from(error: values::Error) -> Self {
+        match error {
+            values::Error::DatumVersionMismatch => Self::DatumVersionMismatch,
+            _ => Self::InvalidRow,
+        }
+    }
 }

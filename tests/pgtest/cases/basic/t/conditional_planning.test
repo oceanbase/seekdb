@@ -13,10 +13,9 @@ SELECT i > 100 AND 1/0=1 FROM fold_input;
 SELECT i IN (i, 1/0) FROM fold_input;
 SELECT CASE WHEN false THEN 1/0 ELSE i END AS known, CASE WHEN i < 0 THEN 1/(i-i) ELSE i END AS per_row, COALESCE(1, 1/0) AS first_value FROM fold_input ORDER BY i;
 SELECT i FROM fold_input WHERE NULLIF(1, 1) IS NOT NULL;
-SELECT i AS unreachable FROM fold_input WHERE false AND COALESCE(i, 1/0) > 0;
-SELECT i AS folded_false FROM fold_input WHERE 1=2 AND (CASE WHEN i=1 THEN 1 ELSE 1/0 END)>0;
---error 22012
-SELECT i FROM fold_input WHERE COALESCE(i, 1/0) > 0 AND false;
+# An optimizer may reorder AND predicates. Put the guard inside CASE.
+SELECT i AS unreachable FROM fold_input WHERE CASE WHEN false THEN COALESCE(i, 1/0) > 0 ELSE false END;
+SELECT i AS folded_false FROM fold_input WHERE (1=2) AND i>0;
 --error 22012
 SELECT abs(COALESCE(i, 1/0)) FROM fold_input;
 --error 22012
@@ -48,10 +47,10 @@ SELECT CASE WHEN pass_int(1)=1 THEN 1 ELSE 1/0 END AS searched,
 DROP FUNCTION pass_int(int);
 SELECT CASE WHEN false THEN (SELECT 1/0) ELSE 2 END AS skipped;
 SELECT COALESCE(1, (SELECT 1/0)) AS first_nonnull;
-SELECT i AS excluded FROM (VALUES(1)) AS v(i) WHERE i < 0 AND 1/0 = 1;
+SELECT i AS excluded FROM (VALUES(1)) AS v(i) WHERE CASE WHEN i < 0 THEN 1/0 = 1 ELSE false END;
 SELECT CASE WHEN i=1 THEN i ELSE 1/0 END AS known_input FROM (VALUES(1)) AS v(i);
 --error 22012
-SELECT i FROM (VALUES(1),(2)) AS v(i) WHERE i < 0 AND 1/0 = 1;
+SELECT i FROM (VALUES(1),(2)) AS v(i) WHERE CASE WHEN i < 0 THEN 1/0 = 1 ELSE false END;
 SELECT COALESCE('ok'::varchar,(1/0)::text) AS first_text,
        COALESCE(date '2020-01-01',date '2000-01-01'+1/0) AS first_date;
 CREATE TEMP TABLE fold_dates (i int);
@@ -99,7 +98,7 @@ SELECT COALESCE(d.x,1/0) FROM preserved LEFT JOIN (SELECT j AS x FROM preserved)
 SELECT COALESCE(NOT NOT (i IS NULL),1/0=0) AS known_bool,
        CASE WHEN j IS NOT NULL THEN j ELSE 1/0 END AS known_int
 FROM preserved ORDER BY j;
-SELECT count(*) AS impossible FROM preserved WHERE j IS NULL AND 1/0=1;
+SELECT count(*) AS impossible FROM preserved WHERE CASE WHEN j IS NULL THEN 1/0=1 ELSE false END;
 SELECT EXISTS(SELECT 1/0 FROM preserved ORDER BY j FETCH FIRST 1 ROW WITH TIES) AS has_row;
 PREPARE fold_bound(int) AS SELECT EXISTS(SELECT 1/0 FROM missing LIMIT $1+1) AS found;
 SET plan_cache_mode = force_custom_plan;
@@ -151,4 +150,30 @@ execute bounds(1);
 select exists(select 1/0 from rx_exist order by v fetch first 1 row with ties) as e;
 deallocate bounds;
 drop table rx_exist;
+RESET plan_cache_mode;
+
+# Reachable UNION inputs are planned even when one relation is empty.
+create table rx_empty(i int);
+--error 22012
+select exists(select 1/0 from rx_empty union all select 1) as e;
+select case when false then exists(select 1/0 from rx_empty union all select 1) else false end as skipped;
+drop table rx_empty;
+
+# After the initial custom samples a generic plan cannot fold using the current argument.
+CREATE TABLE fold_auto(i int);
+INSERT INTO fold_auto VALUES (1),(2),(3);
+ANALYZE fold_auto;
+SET plan_cache_mode = auto;
+PREPARE choose_arm(int) AS SELECT COALESCE($1, 1/0) AS v FROM fold_auto WHERE i=$1;
+EXECUTE choose_arm(1);
+EXECUTE choose_arm(1);
+EXECUTE choose_arm(1);
+EXECUTE choose_arm(1);
+EXECUTE choose_arm(1);
+--error 22012
+EXECUTE choose_arm(1);
+SET plan_cache_mode = force_custom_plan;
+EXECUTE choose_arm(1);
+DEALLOCATE choose_arm;
+DROP TABLE fold_auto;
 RESET plan_cache_mode;

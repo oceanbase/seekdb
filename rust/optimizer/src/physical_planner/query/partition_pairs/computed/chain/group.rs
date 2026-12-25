@@ -208,12 +208,12 @@ impl Request {
             return Ok(());
         };
         let (Some(i), Some(j)) = (
-            Lowering::join(vec![a]).expression(left)?.input_slot(),
-            Lowering::join(vec![b]).expression(middle)?.input_slot(),
+            PhysicalExprBuilder::join(vec![a]).expression(left)?.input_slot(),
+            PhysicalExprBuilder::join(vec![b]).expression(middle)?.input_slot(),
         ) else {
             return Ok(());
         };
-        let expr = Lowering::join(vec![c]).expression(right)?;
+        let expr = PhysicalExprBuilder::join(vec![c]).expression(right)?;
         let mut fields = self.columns[x + y..].to_vec();
         fields.push(ColumnDesc::new(expr.result_type().clone(), true));
         let children = pairs

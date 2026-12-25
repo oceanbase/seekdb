@@ -19,7 +19,7 @@ pub fn constant_integer(expr: &Expr) -> Option<i64> {
     constant_value(expr)?.as_i64().ok()?
 }
 
-fn evaluate_constant(expr: &query::Expr) -> Option<Result<ScalarValue, scalar::Error>> {
+fn evaluate_constant(expr: &query::Expr) -> Option<Result<ScalarValue, physical_expr::Error>> {
     if expr.depends_on_row()
         || expr.uses_parameter()
         || expr.exceeds_volatility(sql_types::postgres::routines::Volatility::Immutable)
@@ -27,7 +27,7 @@ fn evaluate_constant(expr: &query::Expr) -> Option<Result<ScalarValue, scalar::E
         return None;
     }
     Some(
-        crate::physical_planner::row_expression(expr, &[])
+        crate::physical_planner::build_row_expression(expr, &[])
             .ok()?
             .evaluate(&[]),
     )

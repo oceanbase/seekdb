@@ -65,6 +65,8 @@ impl Oid {
             Self::TIME_ARRAY => Self::TIME,
             Self::INT2_ARRAY | Self::INT2_VECTOR => Self::INT2,
             Self::INT4_ARRAY => Self::INT4,
+            Self::NUM_RANGE_ARRAY => Self::NUM_RANGE,
+            Self::NUM_MULTIRANGE_ARRAY => Self::NUM_MULTIRANGE,
             Self::INT4_RANGE_ARRAY => Self::INT4_RANGE,
             Self::INT4_MULTIRANGE_ARRAY => Self::INT4_MULTIRANGE,
             Self::INT8_ARRAY => Self::INT8,
