@@ -15,6 +15,7 @@
 //! Bounds on a leading tuple prefix are conservative. The normal executor
 //! filter still checks the complete comparison, including trailing NULLs.
 use super::{Access, BindingId, Oid};
+use crate::ReadCatalog;
 use physical_plan::TupleSearch;
 use query::{CatalogColumnId, ColumnRef, Comparison, Expr, Function, Predicate};
 use values::ScalarValue;
@@ -384,7 +385,7 @@ fn signed_bitmap(
             let width = 28 + 4 * relation.codec().layout().len();
             let pages = (f64::from(rows) * width as f64 / 8192.0).ceil();
             let hits = (fraction * f64::from(rows)).max(1.0);
-            if 2.0 + 4.0 * hits.min(pages) < pages {
+            if 2.0 + access.random_page_cost() * hits.min(pages) < pages {
                 return Ok(Some((index.oid, TupleSearch {
                     heap: None, comparison, bitmap: true, bound: vec![ScalarValue::bigint(value)],
                 })));
@@ -448,11 +449,11 @@ fn array_bitmap(
             let width = 28 + resolver.estimated_payload(relation.oid())?;
             let pages = (f64::from(rows) * width as f64 / 8192.).ceil();
             let hits = f64::from(rows / groups.max(1.)) * keys.len() as f64;
-            if 2. + 4. * hits.min(pages) >= pages { continue; }
+            if 2. + access.random_page_cost() * hits.min(pages) >= pages { continue; }
         } else {
             // A unique point has at most one heap hit. Use the same
             // initial ten pages as an unmeasured fixed-width heap scan.
-            if !signed || !unique || filter.len() == 1 || 2. + 4. * keys.len() as f64 > 10. {
+            if !signed || !unique || filter.len() == 1 || 2. + access.random_page_cost() * keys.len() as f64 > 10. {
                 continue;
             }
         }

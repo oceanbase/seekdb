@@ -11,6 +11,11 @@ insert into accounts values(1,10),(2,3),(12,7),(13,8),(15,30);
 --let $mutation = delete from accounts t where t.k<10 returning t.v
 --source include/explain_write.inc
 
+begin;
+set local enable_partition_pruning=off;
 explain(costs off,verbose,analyze,format json,timing off,buffers off,summary off) update accounts set k=k+10 where k=2;
-select * from accounts order by k;
+select * from accounts order by k,v;
+rollback;
+explain(costs off,verbose,analyze,format json,timing off,buffers off,summary off) update accounts set k=k+10 where k=2;
+select * from accounts order by k,v;
 drop table accounts;

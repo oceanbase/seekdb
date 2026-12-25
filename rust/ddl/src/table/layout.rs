@@ -341,6 +341,9 @@ impl<'a> Alteration<'a> {
             if has_primary {
                 return Err(catalog::Error::MultiplePrimaryKeys.into());
             }
+            if index.nulls_not_distinct {
+                return Err(catalog::Error::PrimaryNullsNotDistinct.into());
+            }
             has_primary = true;
             for key in &index.columns {
                 let column = self.schema.columns.iter_mut().find(|c| c.definition.visible

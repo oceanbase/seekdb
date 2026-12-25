@@ -99,6 +99,10 @@ pub(crate) fn whole_row(
             {
                 return Ok(Some(Expr::Column(query::ColumnRef::Column(table.column_ref(&table.columns[0])))));
             }
+            // The range row includes column aliases and optional ordinality.
+            RangeTableEntry::Generator {
+                argument: Expr::Call { function: Function::UnnestArrays, .. }, ..
+            } if !table.null_extended => Oid::RECORD,
             // Materialized CTEs have a scan handle but no catalog row type.
             RangeTableEntry::Derived { .. }
             | RangeTableEntry::Generator {

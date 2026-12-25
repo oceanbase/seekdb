@@ -60,11 +60,14 @@ pub(super) struct Worker {
     pub temporary: Option<catalog::TemporaryNamespace>,
 }
 
-pub(super) struct LeaderGuard<'a>(&'a Cell<bool>);
+pub(super) struct LeaderGuard<'a> {
+    leader: &'a Cell<bool>,
+    previous: bool,
+}
 
 impl Drop for LeaderGuard<'_> {
     fn drop(&mut self) {
-        self.0.set(false);
+        self.leader.set(self.previous);
     }
 }
 
@@ -90,12 +93,44 @@ fn worker_error(error: error::Error) -> error::Error {
 
 impl Session {
     pub(super) fn parallel_leader(&self) -> LeaderGuard<'_> {
-        self.leader.set(true);
-        LeaderGuard(&self.leader)
+        // A restricted function may analyze another query on this leader.
+        LeaderGuard { leader: &self.leader, previous: self.leader.replace(true) }
+    }
+
+    pub(super) fn check_worker_read(&self, access: &Access<'_>, plan: &ReadPlan) -> error::Result<()> {
+        if self.worker.is_some() {
+            if plan.locks_rows {
+                return Err(Diagnostic::error(
+                    SqlState::INVALID_TRANSACTION_STATE,
+                    "cannot modify data in a parallel worker",
+                )
+                .into());
+            }
+            if access
+                .bindings
+                .borrow()
+                .iter()
+                .any(|b| b.table.is_temporary())
+            {
+                return Err(Diagnostic::error(
+                    SqlState::INVALID_TRANSACTION_STATE,
+                    "cannot access temporary tables during a parallel operation",
+                )
+                .into());
+            }
+        }
+        Ok(())
     }
 
     pub(super) fn in_parallel(&self) -> bool {
         self.worker.is_some() || self.leader.get()
+    }
+
+    pub(super) fn check_parallel_write(&self, tag: &str) -> error::Result<()> {
+        if self.in_parallel() {
+            return Err(crate::diagnostic::parallel_write(tag));
+        }
+        Ok(())
     }
 
     pub(super) fn gather(
@@ -104,8 +139,14 @@ impl Session {
         plan: &ReadPlan,
         parameters: &[ScalarValue],
         control: ExecContext<'_>,
-    ) -> error::Result<Option<(Vec<Vec<ScalarValue>>, u64)>> {
+    ) -> error::Result<Option<Vec<Vec<ScalarValue>>>> {
         control.check()?;
+        // Single-copy debug plans also fall back to the leader if no worker
+        // can launch. Preserve the planned Gather for EXPLAIN.
+        let workers = control.reserve_workers(1);
+        if workers.count() == 0 {
+            return Ok(None);
+        }
         let owner = access.owner.ok_or_else(sql_error::invalid_row)?;
         let context = Worker {
             snapshot: access.snapshot.clone(),
@@ -120,9 +161,11 @@ impl Session {
         let state = self.state.worker_snapshot();
         let timestamp = self.transaction_timestamp;
         let disconnected = self.disconnected.clone();
+        let io = engine::WorkerIo::new();
         // Only the leader owns the transaction, temporary namespace and connection
         // registration. The worker borrows the owner until its one result is joined.
         std::thread::scope(|scope| {
+            let io = &io;
             let worker = std::thread::Builder::new()
                 .name("sql-single-copy".into())
                 .stack_size(4 * 1024 * 1024)
@@ -134,10 +177,8 @@ impl Session {
                     session.settings = settings;
                     session.transaction_timestamp = timestamp;
                     session.worker = Some(context);
-                    let start = engine::thread_block_reads();
-                    let result = session
-                        .run_copy(owner, plan, parameters, control)
-                        .map(|batch| (batch, engine::thread_block_reads().wrapping_sub(start)));
+                    let _timing = io.enter();
+                    let result = session.run_copy(owner, plan, parameters, control.without_workers());
                     (result, session.notices.take())
                 });
             // As in nodeGather, only failure to launch permits leader execution.

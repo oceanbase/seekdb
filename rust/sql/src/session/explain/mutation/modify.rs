@@ -14,14 +14,19 @@
 
 //! The write operation owns the input rows. The arbiter and the actual
 //! RETURNING projection report their outcomes independently of that input.
+mod memory;
+use parser::query::PgExplainOptions;
+
 use super::super::{
     physical::{Action, ActionDetail, Leaf, Role, Runtime},
-    Plan,
+    BufferReads, Plan,
 };
 use super::*;
+use crate::select::PlanningMemory;
 use crate::write::InsertStats;
 
 pub(in crate::session) struct Modification {
+    memory: PlanningMemory,
     operation: &'static str,
     relation: String,
     targets: Vec<Leaf>,
@@ -43,7 +48,7 @@ struct Outcome {
     loops: u64,
     returned: usize,
     stats: InsertStats,
-    reads: Option<u64>,
+    reads: Option<BufferReads>,
 }
 
 impl Modification {
@@ -80,6 +85,7 @@ impl Modification {
         };
         let (read, origins) = super::super::Origins::nested(resolver, bound, true)?;
         let action = Self {
+            memory: PlanningMemory::default(),
             operation: "Merge",
             relation,
             schema,
@@ -101,7 +107,7 @@ impl Modification {
     pub(in crate::session) fn read_result(
         mut self,
         source: super::super::Plan,
-        analysis: Option<(Option<u64>, Option<u64>)>,
+        analysis: Option<(Option<u64>, Option<BufferReads>)>,
     ) -> Self {
         self.sources.push(source);
         if let Some((skipped, reads)) = analysis {
@@ -117,13 +123,30 @@ impl Modification {
         self
     }
 
+    // Execution consumes later write arms, so retain the size before it starts.
+    pub(in crate::session) fn merge_memory(
+        pair: &PairJoin,
+        plan: Option<&WritePlan>,
+        enabled: bool,
+    ) -> PlanningMemory {
+        if !enabled {
+            return PlanningMemory::default();
+        }
+        let mut memory = pair.planning_memory();
+        if let Some(plan) = plan {
+            memory += memory::write(plan);
+        }
+        memory
+    }
+
     pub(in crate::session) fn merge(
         access: &Access<'_>,
         pair: &PairJoin,
+        memory: PlanningMemory,
         output: &[String],
         verbose: bool,
         display: &[values::ScalarValue],
-        reads: Option<u64>,
+        reads: Option<BufferReads>,
     ) -> Result<Self> {
         let table = &pair.target.table;
         let alias = std::str::from_utf8(&pair.target.alias)?;
@@ -167,6 +190,7 @@ impl Modification {
             });
         }
         Ok(Self {
+            memory,
             operation: "Merge",
             relation: table.name.clone(),
             alias: (table.name != alias).then(|| alias.to_owned()),
@@ -189,13 +213,15 @@ impl Modification {
     pub(in crate::session) fn direct(
         access: &Access<'_>,
         plan: &WritePlan,
-        verbose: bool,
+        options: PgExplainOptions,
         values: &[values::ScalarValue],
     ) -> Result<Self> {
         if let Some(pair) = &plan.pair {
-            return Self::merge(access, pair, plan.output(), verbose, values, None);
+            let memory = Self::merge_memory(pair, Some(plan), options.memory);
+            return Self::merge(access, pair, memory, plan.output(), options.verbose, values, None);
         }
-        let mut action = Self::describe(access, plan, verbose, values)?;
+        let verbose = options.verbose;
+        let mut action = Self::describe(access, plan, options, values)?;
         if let Some(filters) = plan
             .target
             .terms
@@ -212,9 +238,15 @@ impl Modification {
     pub(super) fn describe(
         access: &Access<'_>,
         plan: &WritePlan,
-        verbose: bool,
+        options: PgExplainOptions,
         values: &[values::ScalarValue],
     ) -> Result<Self> {
+        let verbose = options.verbose;
+        let memory = if options.memory {
+            memory::write(plan)
+        } else {
+            PlanningMemory::default()
+        };
         let (table, relation, schema) = match &plan.target.table {
             ModifyTarget::Table(id) => {
                 let table = access.resolve(id)?;
@@ -301,6 +333,7 @@ impl Modification {
                         )?);
                     }
                     return Ok(Self {
+                        memory,
                         operation,
                         alias: terms.alias.clone(),
                         relation,
@@ -363,6 +396,7 @@ impl Modification {
                     }
                 }
                 return Ok(Self {
+                    memory,
                     operation,
                     alias: terms.alias.clone().filter(|a| a != &relation),
                     relation,
@@ -400,6 +434,7 @@ impl Modification {
                 sources.extend(input.describe(access, read, values)?);
             }
             return Ok(Self {
+                memory,
                 operation: if merging { "Merge" } else { operation },
                 alias: terms.alias.clone().filter(|alias| alias != &relation),
                 relation,
@@ -478,6 +513,7 @@ impl Modification {
                     Some(scan)
                 };
                 return Ok(Self {
+                    memory,
                     operation,
                     relation: table.name.clone(),
                     targets,
@@ -557,6 +593,7 @@ impl Modification {
         }
         let probes = Self::conflict_probes(access, plan, verbose, values, false)?;
         Ok(Self {
+            memory,
             operation,
             relation: table.name.clone(),
             targets: Vec::new(),
@@ -641,7 +678,7 @@ impl Modification {
         verbose: bool,
         display: &[values::ScalarValue],
         returned: usize,
-        reads: Option<u64>,
+        reads: Option<BufferReads>,
     ) -> Result<Self> {
         let terms = plan
             .target
@@ -787,7 +824,9 @@ impl Modification {
             );
         }
         children.extend(probes);
-        Plan::write_action(action, children, self.returning, self.output, runtime)
+        let mut plan = Plan::write_action(action, children, self.returning, self.output, runtime);
+        plan.add_memory(self.memory);
+        plan
     }
 }
 

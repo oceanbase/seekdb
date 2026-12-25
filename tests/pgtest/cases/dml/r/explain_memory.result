@@ -1,0 +1,32 @@
+QUERY PLAN
+Result
+QUERY PLAN
+Result
+Planning:
+  Memory: used=NkB  allocated=NkB
+QUERY PLAN
+Seq Scan on mem (actual rows=0.00 loops=1)
+Planning:
+  Memory: used=NkB  allocated=NkB
+read_plan
+t
+write_plan
+t
+wider_returning
+t
+wider_conflict
+t
+wider_merge
+t
+wider_write_cte
+t
+wider_matched
+t
+wider_check
+t
+wider_input
+t
+wider_cycle
+t
+count
+0

@@ -1,0 +1,41 @@
+QUERY PLAN
+Sort
+  Sort Key: p.id, p.val
+  ->  GroupAggregate
+        Sort Key: p.id
+        Group Key: p.id
+        Sort Key: p.val
+        Group Key: p.val
+        ->  Nested Loop
+              ->  Seq Scan on products p
+                    Filter: (id = 1)
+              ->  Seq Scan on copies c
+x	y	mask	n
+1	NULL	1	6
+NULL	10	2	3
+NULL	20	2	3
+x	y	n
+1	NULL	6
+NULL	10	3
+NULL	20	3
+x	n	nz
+NULL	3	2
+n
+0
+n
+0
+total
+12
+n
+2
+QUERY PLAN
+Limit
+  ->  Nested Loop
+        Filter: (p.id = 1)
+        ->  Seq Scan on copies c
+        ->  Materialize
+              ->  Seq Scan on products p
+x	y
+1	20
+n
+0

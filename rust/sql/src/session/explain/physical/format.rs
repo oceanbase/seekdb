@@ -15,10 +15,22 @@
 use super::{
     details::Detail, Aggregation, Algorithm, Id, Operator, Plan, Role, Runtime, Step, TablePath,
 };
+use super::super::BufferReads;
+use parser::query::PgExplainOptions;
 use serde_json::{json, Value};
 use sql_types::postgres::identifier::quote;
 
 impl Step {
+    // EXPLAIN IO describes read streams only. BUFFERS can also time
+    // reads from index lookups and range scans without a prefetch stream.
+    fn stream_io(&self, options: PgExplainOptions) -> Option<executor::ScanIo> {
+        self.io.filter(|_| options.io && match &self.op {
+            Operator::Scan { index: Some(key), .. } => key.bitmap,
+            Operator::Scan { path: TablePath::Sequential, index: None, .. } => true,
+            _ => false,
+        })
+    }
+
     fn label(&self) -> &'static str {
         match self.op {
             Operator::Modification(_) => "ModifyTable",
@@ -81,7 +93,7 @@ impl Step {
                 ..
             } => "Merge Join",
             Operator::Join {
-                algorithm: Algorithm::Hash(_),
+                algorithm: Algorithm::Hash(_) | Algorithm::ParallelHash(_),
                 ..
             } => "Hash Join",
             Operator::Join {
@@ -91,7 +103,7 @@ impl Step {
             Operator::Probe { kind, .. } => kind,
             Operator::Memoize { .. } => "Memoize",
             Operator::Materialize => "Materialize",
-            Operator::Hash => "Hash",
+            Operator::Hash | Operator::ParallelHash => "Hash",
         }
     }
 }
@@ -129,7 +141,42 @@ impl Role {
 }
 
 impl Plan {
-    pub(in crate::session) fn text(&self) -> Vec<String> {
+    // Steps are stored children first. A scan owns the reads on its cursor.
+    // An action or statement counter already includes all of its inputs.
+    fn buffer_reads(&self, options: PgExplainOptions, statement: Option<BufferReads>) -> Vec<Option<BufferReads>> {
+        if !options.buffers || !options.analyze {
+            return Vec::new();
+        }
+        let timed = engine::io_timing_enabled();
+        let mut samples: Vec<Option<BufferReads>> = Vec::with_capacity(self.steps.len());
+        for step in &self.steps {
+            let action = match &step.op {
+                Operator::Modification(action) => action.reads,
+                _ => None,
+            };
+            let reads = action.or_else(|| timed.then(|| {
+                let mut reads = step.io.map(BufferReads::from).unwrap_or_default();
+                for edge in &step.children {
+                    if let Some(child) = samples[edge.child.0] {
+                        reads += child;
+                    }
+                }
+                reads
+            }));
+            samples.push(reads);
+        }
+        if let (Some(root), Some(reads)) = (samples.last_mut(), statement) {
+            *root = Some(reads);
+        }
+        samples
+    }
+
+    pub(in crate::session) fn text_with_costs(
+        &self,
+        options: PgExplainOptions,
+        reads: Option<BufferReads>,
+    ) -> Vec<String> {
+        let buffers = self.buffer_reads(options, reads);
         let mut todo = vec![(Id(self.steps.len() - 1), 0usize, &Role::Outer)];
         let mut lines = Vec::new();
         while let Some((id, mut indent, role)) = todo.pop() {
@@ -177,8 +224,8 @@ impl Plan {
                         line.push_str(&quote(schema.clone()));
                         line.push('.');
                     }
-                    line.push_str(&quote(name.clone()));
-                    if alias != name {
+                    line.push_str(&quote(name.as_ref().unwrap_or(alias).clone()));
+                    if name.as_ref().is_some_and(|name| alias != name) {
                         line.push(' ');
                         line.push_str(&quote(alias.clone()));
                     }
@@ -231,6 +278,7 @@ impl Plan {
                     let method = match algorithm {
                         Algorithm::Merge(_) => "Merge",
                         Algorithm::Hash(_) => "Hash",
+                        Algorithm::ParallelHash(_) => "Parallel Hash",
                         Algorithm::NestedLoop { .. } => "Nested Loop",
                     };
                     line.push_str(&format!("{method} {kind} Join"))
@@ -251,7 +299,14 @@ impl Plan {
                     });
                 }
                 Operator::Append { parallel: true } => line.push_str("Parallel Append"),
+                Operator::ParallelHash => line.push_str("Parallel Hash"),
                 _ => line.push_str(step.label()),
+            }
+            if let Some(estimate) = step.estimate.filter(|_| options.costs) {
+                line.push_str(&format!(
+                    "  (cost={:.2}..{:.2} rows={} width={})",
+                    estimate.startup, estimate.total, estimate.rows, estimate.width
+                ));
             }
             let mut rejected = None;
             match step.runtime.per_loop() {
@@ -358,6 +413,20 @@ impl Plan {
             if let Some(n) = rejected {
                 lines.push(format!("{detail}Rows Removed by Filter: {n:.0}"));
             }
+            if let Some(io) = step.stream_io(options) {
+                // The synchronous reader has no prefetch queue. One block
+                // request at a time waits for completion on the calling worker.
+                lines.push(format!("{detail}Prefetch: avg=0.00 max=0 capacity=0"));
+                if io.requests != 0 {
+                    lines.push(format!(
+                        "{detail}I/O: count={} waits={} size={:.2} in-progress=1.00",
+                        io.requests, io.requests, io.blocks as f64 / io.requests as f64,
+                    ));
+                }
+            }
+            if let Some(Some(reads)) = buffers.get(id.0) {
+                reads.text(&detail, |line| lines.push(line));
+            }
             todo.extend(
                 step.children
                     .iter()
@@ -368,11 +437,24 @@ impl Plan {
         lines
     }
 
-    pub(in crate::session) fn json(&self) -> Value {
+    pub(in crate::session) fn json_with_costs(&self, options: PgExplainOptions, reads: Option<BufferReads>) -> Value {
+        let buffers = self.buffer_reads(options, reads);
         let steps = &self.steps;
         let mut plans: Vec<Value> = Vec::with_capacity(steps.len());
-        for step in steps {
+        for (index, step) in steps.iter().enumerate() {
             let mut plan = json!({});
+            if let Some(Some(reads)) = buffers.get(index) {
+                reads.json(&mut plan);
+            }
+            if let Some(io) = step.stream_io(options) {
+                plan["Average Prefetch Distance"] = json!(0.0);
+                plan["Max Prefetch Distance"] = json!(0);
+                plan["Prefetch Capacity"] = json!(0);
+                plan["I/O Count"] = json!(io.requests);
+                plan["I/O Waits"] = json!(io.requests);
+                plan["Average I/O Size"] = json!(io.blocks as f64 / io.requests.max(1) as f64);
+                plan["Average I/Os In Progress"] = json!(if io.requests == 0 { 0.0 } else { 1.0 });
+            }
             step.details(|field| {
                 use Detail::*;
                 match field {
@@ -466,9 +548,6 @@ impl Plan {
                     plan["Relation Name"] = json!(action.relation);
                     plan["Alias"] = json!(action.alias.as_ref().unwrap_or(&action.relation));
                     plan["Disabled"] = json!(false);
-                    if let Some(reads) = action.reads {
-                        plan["Shared Read Blocks"] = json!(reads);
-                    }
                 }
                 Operator::BitmapIndex { name, .. } => plan["Index Name"] = json!(name),
                 Operator::SetOp { command, hashed } => {
@@ -489,7 +568,9 @@ impl Plan {
                     alias,
                     ..
                 } => {
-                    plan["Function Name"] = json!(name);
+                    if let Some(name) = name {
+                        plan["Function Name"] = json!(name);
+                    }
                     plan["Alias"] = json!(alias);
                     if let Some(schema) = schema {
                         plan["Schema"] = json!(schema);
@@ -526,7 +607,13 @@ impl Plan {
                         plan["Schema"] = json!(schema);
                     }
                 }
-                Operator::Join { kind, .. } => plan["Join Type"] = json!(kind),
+                Operator::Join { kind, algorithm, .. } => {
+                    plan["Join Type"] = json!(kind);
+                    if matches!(algorithm, Algorithm::ParallelHash(_)) {
+                        plan["Parallel Aware"] = json!(true);
+                    }
+                }
+                Operator::ParallelHash => plan["Parallel Aware"] = json!(true),
                 Operator::Aggregate {
                     phase, strategy, ..
                 } => {
@@ -567,6 +654,12 @@ impl Plan {
                 | Operator::LockRows { .. } => {}
             }
             plan["Node Type"] = Value::from(step.label());
+            if let Some(estimate) = step.estimate.filter(|_| options.costs) {
+                plan["Startup Cost"] = json!(estimate.startup);
+                plan["Total Cost"] = json!(estimate.total);
+                plan["Plan Rows"] = json!(estimate.rows);
+                plan["Plan Width"] = json!(estimate.width);
+            }
             match step.runtime.per_loop() {
                 Runtime::Measured {
                     rows,

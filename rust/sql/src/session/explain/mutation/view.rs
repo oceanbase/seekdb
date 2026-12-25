@@ -48,6 +48,10 @@ pub(super) fn describe(
         .as_ref()
         .ok_or_else(sql_error::invalid_row)?;
     let stats = terms.view_join.as_ref().map(|s| s.borrow());
+    // Joined views admit one storage leaf per input, including inherited targets.
+    let io = |get: fn(&crate::session::ViewJoinMetrics) -> &Option<crate::write::ImageIo>| {
+        get(stats.as_deref()?).as_ref()?.get(0)
+    };
     let count = |get: fn(&crate::session::ViewJoinMetrics) -> (u64, u64)| {
         stats.as_ref().map_or(Runtime::NotRequested, |s| {
             let (loops, rows) = get(s);
@@ -133,8 +137,16 @@ pub(super) fn describe(
             (!pushed.is_empty()).then_some(read.removed),
         )
     });
-    let inner = Plan::view_scan(a, l, verbose, left, pushed, scanned);
-    let outer = Plan::view_scan(b, r, verbose, right, vec![], count(|m| (m.loops, m.probes)));
+    let inner = Plan::view_scan(a, l, verbose, left, pushed, scanned, io(|m| &m.left_io));
+    let outer = Plan::view_scan(
+        b,
+        r,
+        verbose,
+        right,
+        vec![],
+        count(|m| (m.loops, m.probes)),
+        io(|m| &m.right_io),
+    );
     let selected = stats.as_ref().map_or(Runtime::NotRequested, |_| {
         let images = terms.images.get();
         Runtime::observed(

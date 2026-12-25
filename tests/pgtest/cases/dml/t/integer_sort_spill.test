@@ -1,0 +1,11 @@
+--disable_query_log
+BEGIN;
+SET LOCAL work_mem = '64kB';
+SET LOCAL enable_hashagg = off;
+CREATE TEMP TABLE sort_inputs(k int, v bigint);
+INSERT INTO sort_inputs SELECT NULLIF(i%5, 0), i-3000 FROM generate_series(1, 6000) i;
+--replace_regex /Memory: [0-9]+kB/Memory: measured/
+EXPLAIN (ANALYZE, TIMING OFF, COSTS OFF, SUMMARY OFF, BUFFERS OFF)
+SELECT k, sum(v) FROM sort_inputs GROUP BY k ORDER BY k;
+SELECT k, count(*), sum(v) FROM sort_inputs GROUP BY k ORDER BY k;
+ROLLBACK;

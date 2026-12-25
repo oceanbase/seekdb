@@ -152,6 +152,9 @@ impl Datum {
         if value.is_null() {
             return Ok(Self::Null);
         }
+        if let Some(member) = value.enum_member() {
+            return Ok(Self::Enum(member));
+        }
         if let Ok(Some(n)) = value.as_i64() {
             return Ok(Self::Number(n));
         }
@@ -190,12 +193,14 @@ impl PartitionMap {
         let mut slots = Vec::new();
         let mut expression_slots = std::collections::BTreeSet::new();
         let mut types = Vec::new();
+        let mut collations = Vec::new();
         let mut orders = Vec::new();
         let mut sources = Vec::new();
         let mut names = Vec::new();
         let mut labels = Vec::new();
         let mut renderer = None;
         let mut inputs = None::<Arc<[u64]>>;
+        let strategy = p.strategy()?;
         let live = schema
             .columns
             .iter()
@@ -256,17 +261,20 @@ impl PartitionMap {
                     )
                 }
             };
-            let builtin = ty.base_type().builtin().unwrap_or(Oid::RECORD);
-            if !key.class.accepts(builtin)
+            let builtin = key_input(&ty);
+            if !strategy.supports_key(builtin)
+                || !key.class.accepts(builtin)
                 || (ty.collation_oid() == Oid::INVALID) != (key.collation == Oid::INVALID)
             {
                 return Err(Error::InvalidCatalog);
             }
             types.push(builtin);
-            orders.push(if builtin == Oid::RECORD {
-                KeyOrder::Record(RecordOrder::load(reader, ty.oid())?)
-            } else {
-                KeyOrder::load(reader, &key.class, builtin)?
+            collations.push(key.collation);
+            orders.push(match builtin {
+                Oid::RECORD => KeyOrder::Record(RecordOrder::load(reader, ty.oid())?),
+                Oid::ANYENUM if ty.is_named_enum() => KeyOrder::Enum(ty),
+                Oid::ANYENUM => return Err(Error::InvalidCatalog),
+                _ => KeyOrder::load(reader, &key.class, builtin)?,
             });
             sources.push(source);
             names.push(name);
@@ -277,9 +285,10 @@ impl PartitionMap {
             relation_oid: class.oid,
             relation: class.relname.clone(),
             key_label: labels.join(", "),
-            strategy: p.strategy()?,
+            strategy,
             slots,
             types,
+            collations,
             orders,
             names,
             sources,

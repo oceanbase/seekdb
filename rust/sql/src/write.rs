@@ -146,6 +146,25 @@ pub(crate) struct ImageClocks {
     pub append: ImageTiming,
 }
 
+/// Each physical input keeps its own totals across cursor reopens.
+#[derive(Default)]
+pub(crate) struct ImageIo(std::cell::RefCell<Vec<Option<executor::ScanIo>>>);
+
+impl ImageIo {
+    pub(crate) fn record(&self, slot: usize, sample: executor::ScanIo) {
+        let mut inputs = self.0.borrow_mut();
+        if inputs.len() <= slot {
+            inputs.resize(slot + 1, None);
+        }
+        let total = inputs[slot].get_or_insert_default();
+        *total += sample;
+    }
+
+    pub(crate) fn get(&self, slot: usize) -> Option<executor::ScanIo> {
+        self.0.borrow().get(slot).copied().flatten()
+    }
+}
+
 #[derive(Default)]
 pub(crate) struct ImageTiming {
     loops: u64,
@@ -178,6 +197,7 @@ pub(crate) struct WriteTerms {
     pub timing: Option<Box<WriteTiming>>,
     pub images: std::cell::Cell<executor::ImageStats>,
     pub scan_times: Option<std::cell::RefCell<ImageClocks>>,
+    pub scan_io: Option<ImageIo>,
     pub leaf_images: std::cell::RefCell<Vec<executor::ImageStats>>,
     pub source: Option<Box<crate::session::WriteSourcePlan>>,
     pub view_filters: Option<std::rc::Rc<crate::session::ViewFilters>>,
@@ -204,6 +224,9 @@ pub(crate) struct CompiledWrite<T> {
     pub table: ModifyTarget<T>,
     pub kind: WriteKind,
     pub(crate) operation: WriteOperation,
+    /// OLD rows may come from a subset of the target. Keep every leaf
+    /// available to route NEW rows after assignments and BEFORE triggers.
+    pub(crate) scan_slots: Option<Vec<usize>>,
     pub(crate) delete_key: Option<PrimaryKeyLookup>,
     pub(crate) checks: Vec<ViewCheck>,
     pub(crate) visibility: Vec<ViewCheck>,
@@ -298,6 +321,7 @@ pub(crate) fn lower_action<T>(
     let WriteSource { node, settings, .. } = statement;
     let mut terms = settings.explain_write.map(|options| Box::new(WriteTerms {
         scan_times: (options.analyze && options.timing).then(Default::default),
+        scan_io: (options.analyze && (options.io || engine::io_timing_enabled())).then(Default::default),
         ..Default::default()
     }));
     if let Some(terms) = &mut terms {
@@ -344,7 +368,7 @@ pub(crate) fn lower_action<T>(
             return Err(sql_error::unsupported());
         };
         if assignments.iter().any(|a| !table.catalog.columns.iter().any(|c|
-            c.id == a.column.0 && c.name == b"reltuples")) {
+            c.id == a.column.0 && matches!(c.name.as_slice(), b"reltuples" | b"relpages"))) {
             return Err(sql_error::unsupported());
         }
     }
@@ -383,6 +407,7 @@ pub(crate) fn lower_action<T>(
     check_default_privileges(resolver, &table.columns)?;
     Ok(CompiledWrite {
         terms,
+        scan_slots: None,
         delete_key,
         visibility: ViewCheck::compile(visibility, &table.columns, &table.virtuals, resolver)?,
         checks,
@@ -511,6 +536,7 @@ impl<T> CompiledWrite<T> {
         eval: physical_expr::EvalContext<'w>,
     ) -> crate::rows::write::StatementRows<'w, 'a> {
         let mut rows = writer.statement(&self.checks, eval);
+        rows.scan_slots = self.scan_slots.as_deref();
         rows.terms = self.terms.as_deref();
         rows.delete_key = self.delete_key;
         rows

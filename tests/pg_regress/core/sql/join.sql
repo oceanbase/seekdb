@@ -3947,7 +3947,8 @@ select t2.uunique1 from
   tenk1 t1 join tenk2 t2 on t1.two = t2.two; -- error, prefer "t2" suggestion
 select uunique1 from
   tenk1 t1 join tenk2 t2 on t1.two = t2.two; -- error, suggest both at once
-select ctid from
+-- Use tableoid to test qualification because ctid is not a system column here.
+select tableoid from
   tenk1 t1 join tenk2 t2 on t1.two = t2.two; -- error, need qualification
 
 --

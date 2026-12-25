@@ -15,9 +15,8 @@
 //! Page estimates for sequential scans and complete covering index walks.
 
 pub const PAGE: f64 = 8192.0;
-const CPU_OPERATOR_COST: f64 = 0.0025;
-const CPU_TUPLE_COST: f64 = 0.01;
-const RANDOM_PAGE: f64 = 4.0;
+pub const CPU_OPERATOR_COST: f64 = 0.0025;
+pub const CPU_TUPLE_COST: f64 = 0.01;
 const LEAF_FILL: f64 = 0.9;
 
 // PostgreSQL heap tuple header (aligned) and page item pointer.
@@ -27,14 +26,14 @@ pub fn heap_pages(rows: f64, payload: i64) -> f64 {
 
 // Charge a descent and each leaf, using an aligned IndexTupleData
 // header plus key and the page item pointer. Both scans visit all rows.
-pub fn index_pages_cost(rows: f64, key_bytes: i64) -> f64 {
+pub fn index_pages_cost(rows: f64, key_bytes: i64, random_page_cost: f64) -> f64 {
     let tuple = 8.0 + 8.0 * (key_bytes as f64 / 8.0).ceil();
-    RANDOM_PAGE * (1.0 + (rows * (tuple + 4.0) / (PAGE * LEAF_FILL)).ceil())
+    random_page_cost * (1.0 + (rows * (tuple + 4.0) / (PAGE * LEAF_FILL)).ceil())
 }
 
-pub fn prefer_covering(rows: f32, payload: i64, key_bytes: i64) -> bool {
+pub fn prefer_covering(rows: f32, payload: i64, key_bytes: i64, random_page_cost: f64) -> bool {
     let rows = f64::from(rows);
-    heap_pages(rows, payload) > index_pages_cost(rows, key_bytes) + 0.005 * rows
+    heap_pages(rows, payload) > index_pages_cost(rows, key_bytes, random_page_cost) + 0.005 * rows
 }
 
 // For a cached inner input, compare testing every row against a

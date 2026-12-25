@@ -58,7 +58,7 @@ impl Session {
         let probe = self.cancellation_probe();
         let control = match tx {
             Some(tx) => self.nested_control(tx, &probe)?,
-            None => self.read_control(&probe),
+            None => self.read_control(&probe, &self.instance.active_workers),
         };
         let output = host.call(library, symbol, input, &|| Ok(control.check()?))?;
         control.check()?;

@@ -98,18 +98,6 @@ impl<'sql> CallInput<'sql> {
             Some(SortInput::new(operand, &key, context))
         }).collect::<Option<Vec<_>>>()?;
         let star = matches!(syntax.arguments, [arg] if arg.kind() == NodeKind::Star);
-        let arguments = if star {
-            vec![]
-        } else {
-            syntax
-                .arguments
-                .iter()
-                .map(|node| {
-                    let value = node.variadic_argument().or_else(|| node.named_argument().map(|(_, arg)| arg));
-                    OperandInput::read_operand(value.unwrap_or(node), context, depth + 1)
-                })
-                .collect::<Option<Vec<_>>>()?
-        };
         // COALESCE and NULLIF are SQL syntax with special evaluation rules.
         let plain = schema.is_none() && syntax.ignore_nulls.is_none()
             && syntax.arguments.last().is_none_or(|arg| arg.variadic_argument().is_none())
@@ -119,6 +107,24 @@ impl<'sql> CallInput<'sql> {
             && window.is_none()
             && order.is_empty()
             && syntax.quantifier == AggregateQuantifier::Default;
+        let grouping = plain && syntax.name == "grouping";
+        // A GROUPING argument may belong to an outer grouped block.
+        let arguments_context = BindingContext {
+            preserve_boolean_groups: context.preserve_boolean_groups || (context.catalog_types && grouping),
+            ..context
+        };
+        let arguments = if star {
+            vec![]
+        } else {
+            syntax
+                .arguments
+                .iter()
+                .map(|node| {
+                    let value = node.variadic_argument().or_else(|| node.named_argument().map(|(_, arg)| arg));
+                    OperandInput::read_operand(value.unwrap_or(node), arguments_context, depth + 1)
+                })
+                .collect::<Option<Vec<_>>>()?
+        };
         if plain {
             match syntax.name {
                 "greatest" | "least" if context.catalog_types => {
@@ -136,7 +142,7 @@ impl<'sql> CallInput<'sql> {
             source: syntax.arguments,
             ignore_nulls: syntax.ignore_nulls,
             at_local: syntax.at_local,
-            grouping: plain && syntax.name == "grouping",
+            grouping,
             filter_offset: syntax.filter.map_or(0, crate::boolean::offset),
             filter: match syntax.filter {
                 Some(test) => Some(Box::new(OperandInput::read_operand(test, context, depth + 1)?)),
@@ -161,6 +167,40 @@ impl<'sql> CallInput<'sql> {
                 .window
                 .as_ref()
                 .is_some_and(WindowSpecInput::references_column)
+    }
+
+    /// The FROM shorthand resolves each operand against pg_catalog.unnest
+    /// separately, so each column keeps its own element type and collation.
+    pub(super) fn bind_unnest_arrays(
+        self,
+        scope: &Namespace<'_, 'sql>,
+        context: BindingContext<'_>,
+        catalog: &dyn BindingCatalog,
+    ) -> error::Result<Option<Expr>> {
+        let mut arrays = Vec::with_capacity(self.arguments.len());
+        let mut fields = Vec::with_capacity(self.arguments.len());
+        for (source, argument) in self.source.iter().zip(self.arguments) {
+            let call = Self {
+                schema: Some("pg_catalog"),
+                source: std::slice::from_ref(source),
+                offset: self.offset,
+                arguments: vec![argument],
+                ..Self::keyword(self.name)
+            };
+            let Some(value) = call.bind(scope, context, ColumnScope::From, catalog)? else {
+                return Ok(None);
+            };
+            let Expr::Call { function: query::Function::Procedure(procedure), operands, return_type, .. } = value else {
+                return Err(sql_error::unsupported());
+            };
+            if procedure.oid != sql_types::postgres::builtins::procedure::UNNEST || operands.len() != 1 {
+                return Err(sql_error::unsupported());
+            }
+            fields.push((self.name.to_owned(), return_type));
+            arrays.extend(operands.into_vec());
+        }
+        let result = sql_types::SqlType::anonymous_record(fields).ok_or_else(sql_error::unsupported)?;
+        overload::call(query::Function::UnnestArrays, arrays, result).map(Some)
     }
 
     pub(super) fn bind(
@@ -195,12 +235,18 @@ impl<'sql> CallInput<'sql> {
                 || arguments.iter().any(|arg| arg.has_aggregate(scope) || arg.has_window(scope)) {
                 return Err(crate::diagnostic::grouping());
             }
-            return Ok(Some(Expr::Aggregate(Box::new(query::Aggregate {
+            let aggregate = Expr::Aggregate(Box::new(query::Aggregate {
                 ordered_alias: None,
                 function: None, filter: None, arguments, order: Vec::new(), distinct: false,
                 nullable: false, return_type: Some(sql_types::Oid::INT4.sql_type()),
                 display_width: ColumnWidth::Default,
-            }))));
+            }));
+            if context.catalog_types {
+                if let (Some(frame), Some(start)) = (scope.query, prior_aggregates) {
+                    crate::outer_aggregate::register(frame, &aggregate, location, self.offset, start)?;
+                }
+            }
+            return Ok(Some(aggregate));
         }
         // MERGE resolves this expression to the current action in its
         // RETURNING projection. Ordinary expressions have no action row.
@@ -389,6 +435,7 @@ impl<'sql> CallInput<'sql> {
                     || !(parent_having || matches!(
                         location,
                         ColumnScope::FieldList | ColumnScope::Having | ColumnScope::Order
+                            | ColumnScope::Limit | ColumnScope::Offset
                     ))
                     || arguments
                         .iter()
@@ -464,7 +511,7 @@ impl<'sql> CallInput<'sql> {
                 }));
                 if context.catalog_types {
                     if let (Some(frame), Some(start)) = (scope.query, prior_aggregates) {
-                        crate::outer_aggregate::register(frame, &aggregate, self.offset, start)?;
+                        crate::outer_aggregate::register(frame, &aggregate, location, self.offset, start)?;
                     }
                 }
                 Ok(Some(aggregate))

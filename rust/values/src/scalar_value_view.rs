@@ -270,6 +270,10 @@ impl<'a> ScalarValueView<'a> {
             return Err(Error::TypeMismatch);
         }
         let ty = left_type.oid();
+        if ty == Oid::INT4_RANGE && ty == right_type.oid() {
+            let parse = |bytes: &[u8]| sql_types::postgres::Int4Range::from_bytes(bytes).ok_or(Error::TypeMismatch);
+            return Ok(parse(a)?.cmp(&parse(b)?));
+        }
         if ty == Oid::TSVECTOR && ty == right_type.oid() {
             let parse = |bytes: &[u8]| {
                 std::str::from_utf8(bytes).ok()

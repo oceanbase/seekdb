@@ -1,0 +1,50 @@
+inherited_role	quotient	outside
+fn_reader	21	none
+proconfig
+{role=fn_reader}
+inner_role	outer_role
+fn_reader	none
+quotient	missing
+21	NULL
+actor	outer_role
+root	none
+inner_role
+fn_reader
+inside_worker
+fn_reader/none
+granted
+17
+mixed
+64
+writer
+fn_reader
+actor
+fn_reader
+seen
+2
+inner_role	login_role	actor
+fn_reader	root	fn_caller
+actor	outer_role
+fn_caller	fn_caller
+actor	outer_role
+fn_caller	none
+inner_role	actor
+fn_reader	fn_caller
+recreated
+fn_reader
+saved
+17
+updated
+42
+inside
+after
+outside	actor
+after	none
+restored	actor
+before	none
+restored	actor
+before	none
+inside
+after
+outside	actor
+after	none

@@ -72,6 +72,7 @@ impl Class {
             relnatts: natts as i64,
             relhasindex: 0,
             relam: Oid(match kind { "r" => 2, "i" | "I" => 403, _ => 0 }),
+            relpages: 0,
             reltuples: (-1.0f32).into(),
             relchecks: 0,
             relhastriggers: 0,

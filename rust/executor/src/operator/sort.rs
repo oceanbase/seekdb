@@ -21,7 +21,7 @@ use physical_expr::Error;
 use sql_types::RowLayout;
 use values::{NullOrder, ScalarValue};
 
-use crate::operator::spill::{SortRow, Spill, SpillBudget};
+use crate::operator::spill::{SignedRuns, SortRow, Spill, SpillBudget};
 use crate::operator::{
     query::Pull,
     memory::{MemoryBudget, Reservation},
@@ -142,7 +142,7 @@ pub(super) fn compare(left: &SortRow, right: &SortRow, keys: &[BoundSortKey<'_>]
     Ok(Ordering::Equal)
 }
 
-fn sift<E>(
+pub(super) fn sift<E>(
     rows: &mut [SortRow],
     mut root: usize,
     greater: &mut impl FnMut(&SortRow, &SortRow) -> Result<bool, E>,
@@ -213,6 +213,7 @@ pub(super) struct Sort<'a, E> {
     memory: Reservation,
     spill_budget: Option<&'a SpillBudget>,
     spill: Option<Spill>,
+    runs: Option<SignedRuns>,
 }
 
 impl<'a, E: From<Error> + From<MemoryLimit>> Sort<'a, E> {
@@ -237,6 +238,7 @@ impl<'a, E: From<Error> + From<MemoryLimit>> Sort<'a, E> {
             memory: memory.reserve(),
             spill_budget: memory.spill.as_ref(),
             spill: None,
+            runs: None,
         })
     }
 
@@ -244,6 +246,22 @@ impl<'a, E: From<Error> + From<MemoryLimit>> Sort<'a, E> {
         if prefix > self.keys.len() { return Err(Error::InvalidRow); }
         self.prefix = prefix;
         Ok(self)
+    }
+
+    fn flush_run(&mut self, rows: &mut Vec<SortRow>) -> Result<(), E> {
+        self.stats.bytes = self.stats.bytes.max(self.memory.bytes());
+        self.stats.spilled = true;
+        sort(rows, &self.keys, self.check)?;
+        if self.runs.is_none() {
+            self.runs = Some(SignedRuns::new(self.spill_budget.ok_or(MemoryLimit)?)?);
+        }
+        let mut sorted = std::mem::take(rows).into_iter();
+        self.runs.as_mut().ok_or(Error::InvalidProgram)?.write(
+            sorted.len(), self.check, || Ok(sorted.next()),
+        )?;
+        drop(sorted);
+        self.memory.resize(0)?;
+        Ok(())
     }
 
     fn retain(&mut self, rows: &mut Vec<SortRow>, mut row: SortRow) -> Result<(), E> {
@@ -258,9 +276,17 @@ impl<'a, E: From<Error> + From<MemoryLimit>> Sort<'a, E> {
             row.spill(spill, &self.keys)?;
         }
         let additional = added_slots.saturating_add(row.retained_bytes());
+        // A full stable sort can merge complete integer rows. Prefix boundaries,
+        // window peer permutations and top-N heaps have separate ordering rules.
+        let can_flush = self.signed && !self.layout.is_empty() && self.prefix == 0 && !self.window_order
+            && self.bound.is_none() && self.spill_budget.is_some() && !rows.is_empty();
         let start_spill = self.spill.is_none() && self.memory.exceeds_sort_target(additional)
-            && row.can_spill(&self.keys);
+            && (can_flush || row.can_spill(&self.keys));
         if start_spill || self.memory.grow(additional).is_err() {
+            if can_flush {
+                self.flush_run(rows)?;
+                return self.retain(rows, row);
+            }
             let budget = self
                 .spill_budget
                 .filter(|_| self.spill.is_none())
@@ -373,9 +399,15 @@ impl<'a, E: From<Error> + From<MemoryLimit>> Sort<'a, E> {
             }
             self.stats.bytes = self.stats.bytes.max(self.memory.bytes());
             self.stats.spilled |= self.spill.is_some();
-            // Equal records may have different images. DISTINCT observes
-            // which peer represents the group, just as a window can.
-            if self.window_order || self.keys.iter().any(|k| k.declaration.record_fields().is_some()) {
+            if self.runs.is_some() {
+                self.flush_run(&mut rows)?;
+                self.runs.as_mut().ok_or(Error::InvalidProgram)?.prepare(
+                    self.layout.len(), self.stats.bytes, &mut self.memory, &self.keys, self.check,
+                )?;
+                self.stats.bytes = self.stats.bytes.max(self.memory.bytes());
+            } else if self.window_order || self.keys.iter().any(|k| k.declaration.record_fields().is_some()) {
+                // Equal records may have different images. DISTINCT observes
+                // which peer represents the group, just as a window can.
                 peer_sort::sort(&mut rows, &self.keys, self.check)?;
             } else {
                 sort(&mut rows, &self.keys[self.prefix..], self.check)?;
@@ -383,6 +415,19 @@ impl<'a, E: From<Error> + From<MemoryLimit>> Sort<'a, E> {
             self.sorted = rows.into_iter();
         }
         (self.check)()?;
+        if let Some(runs) = &mut self.runs {
+            let mut out = Vec::new();
+            while out.len() < max_rows.get() {
+                (self.check)()?;
+                let Some(row) = runs.next(&self.keys)? else { break };
+                out.push(row.into_values(None, self.layout)?);
+            }
+            if runs.is_empty() {
+                self.runs = None;
+                self.memory.resize(0)?;
+            }
+            return Ok((!out.is_empty()).then_some(out));
+        }
         let count = self.sorted.len().min(max_rows.get());
         if count == 0 {
             return Ok(None);

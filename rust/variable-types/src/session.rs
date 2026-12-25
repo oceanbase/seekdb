@@ -199,9 +199,52 @@ impl SessionSettings {
         })
     }
 
+    /// No extension requests query identifiers in auto mode.
+    pub fn compute_query_id(&self) -> bool {
+        matches!(self.get(Key::ComputeQueryId), Some(Value::Text(mode)) if mode == "on")
+    }
+
+    pub fn effective_io_concurrency(&self) -> usize {
+        let Some(Value::Integer(concurrency)) = self.get(Key::EffectiveIoConcurrency) else {
+            unreachable!()
+        };
+        usize::try_from(*concurrency).expect("validated effective_io_concurrency")
+    }
+
+    pub fn track_io_timing(&self) -> bool {
+        self.boolean(Key::TrackIoTiming)
+    }
+
+    pub fn max_parallel_maintenance_workers(&self) -> usize {
+        let Some(Value::Integer(workers)) = self.get(Key::MaxParallelMaintenanceWorkers) else {
+            unreachable!()
+        };
+        usize::try_from(*workers).expect("validated max_parallel_maintenance_workers")
+    }
+
+    pub fn max_parallel_workers(&self) -> usize {
+        let Some(Value::Integer(workers)) = self.get(Key::MaxParallelWorkers) else {
+            unreachable!()
+        };
+        usize::try_from(*workers).expect("validated max_parallel_workers")
+    }
+
     pub fn work_mem_bytes(&self) -> usize {
         let Some(Value::Integer(kb)) = self.get(Key::WorkMem) else { unreachable!() };
         usize::try_from(*kb * 1024).unwrap_or(usize::MAX)
+    }
+
+    pub fn hash_mem_bytes(&self) -> usize {
+        let multiplier = self.get(Key::HashMemMultiplier).unwrap().real();
+        (self.work_mem_bytes() as f64 * multiplier) as usize
+    }
+
+    pub fn default_random_page_cost() -> f64 {
+        Key::RandomPageCost.default_value().real()
+    }
+
+    pub fn random_page_cost(&self) -> f64 {
+        self.get(Key::RandomPageCost).unwrap().real()
     }
 
     pub fn boolean(&self, key: Key) -> bool {
@@ -421,6 +464,7 @@ impl SessionSettings {
             self.savepoints.truncate(i);
         }
     }
+
 
     pub fn finish(&mut self, commit: bool) {
         self.savepoints.clear();

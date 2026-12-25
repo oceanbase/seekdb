@@ -79,6 +79,7 @@ impl<R, E> BatchSource for Gather<R, E> {
 /// signals all workers and joins them before the borrowed statement can end.
 pub fn with_partitions<P, S, E, T>(
     partitions: impl IntoIterator<Item = P>,
+    io: impl crate::WorkerIo,
     open: impl Fn(P, Arc<AtomicBool>) -> Result<S, E> + Sync,
     unavailable: fn() -> E,
     run: impl FnOnce(&mut dyn BatchSource<Row = S::Row, Error = E>) -> Result<T, E>,
@@ -91,6 +92,7 @@ where
 {
     let cancel = Arc::new(AtomicBool::new(false));
     std::thread::scope(|scope| {
+        let io = &io;
         let mut gather = Gather {
             workers: Vec::new(),
             cancel: cancel.clone(),
@@ -105,6 +107,7 @@ where
                 .name("sql-partition".into())
                 .stack_size(4 * 1024 * 1024)
                 .spawn_scoped(scope, move || {
+                    let _io = io.enter();
                     let Ok(mut demand) = requests.recv() else {
                         return;
                     };

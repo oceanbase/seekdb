@@ -16,6 +16,83 @@
 
 use query::{ColumnRef, Expr, Query, RangeTableEntry, RelationRef, SortKey};
 
+// Repeated references to a grouping key share its probe after binding.
+// Keep every child through authorization, then release the unused ranges and
+// compact the query-local probe IDs before planning the remaining children.
+pub(super) fn prune_subqueries<'sql>(query: &mut Query<'sql>, unused: &mut Vec<RelationRef<'sql>>) {
+    let Some(grouping) = &query.grouping else { return };
+    if query.subqueries.len() < 2 || query.set.is_some() || !grouping.keys.iter().any(|key| {
+        let expr = match &key.expression {
+            Expr::OutputRef { index, .. } => query.projection.get(index.0).map(|item| &item.expression),
+            expression => Some(expression),
+        };
+        matches!(expr, Some(Expr::Subquery { kind: query::SubqueryKind::Scalar, .. }))
+    }) {
+        return;
+    }
+
+    fn visit(expression: &mut Expr, f: &mut impl FnMut(&mut usize)) {
+        match expression {
+            Expr::Subquery { index, .. } => f(index),
+            _ => expression.for_each_child_mut(|child| visit(child, f)),
+        }
+    }
+    fn slots(query: &mut Query<'_>, mut f: impl FnMut(&mut usize)) {
+        let mut root = |expr: &mut Expr| visit(expr, &mut f);
+        for item in &mut query.projection { root(&mut item.expression); }
+        for key in query.order.iter_mut().chain(query.grouping.iter_mut().flat_map(|g| &mut g.keys)) {
+            root(&mut key.expression);
+        }
+        for predicate in query.filter.iter_mut().chain(&mut query.having) {
+            predicate.for_each_child_mut(&mut root);
+        }
+        for (_, source) in &mut query.sources.nodes {
+            if let query::Source::Join { conditions, .. } = source {
+                for predicate in conditions { predicate.for_each_child_mut(&mut root); }
+            }
+        }
+        for source in &mut query.relations {
+            match source {
+                RangeTableEntry::Generator { argument, .. } => root(argument),
+                RangeTableEntry::Values { cells, .. } => cells.iter_mut().for_each(&mut root),
+                RangeTableEntry::JsonTable(table) => root(&mut table.document),
+                RangeTableEntry::Table(table) | RangeTableEntry::View { table, .. } => {
+                    if let Some(snapshot) = &mut table.snapshot { root(snapshot); }
+                    if let Some(query::SampleClause::Table { percent, seed, .. }) = &mut table.sampling {
+                        root(percent);
+                        if let Some(seed) = seed { root(seed); }
+                    }
+                }
+                RangeTableEntry::Derived { snapshot, .. } => snapshot.iter_mut().for_each(|expr| root(expr)),
+                _ => {}
+            }
+        }
+        if let Some(limit) = &mut query.limit {
+            for bound in limit.count.iter_mut().chain(&mut limit.offset) {
+                root(&mut bound.expression);
+            }
+        }
+    }
+    let mut ids = vec![None; query.subqueries.len()];
+    let mut valid = true;
+    slots(query, |index| match ids.get_mut(*index) {
+        Some(slot) => *slot = Some(0),
+        None => valid = false,
+    });
+    if !valid || ids.iter().all(Option::is_some) { return; }
+    for (slot, child) in ids.iter_mut().zip(std::mem::take(&mut query.subqueries)) {
+        if slot.is_some() {
+            *slot = Some(query.subqueries.len());
+            query.subqueries.push(child);
+        } else {
+            super::cte::collect_unused(child, unused);
+        }
+    }
+    slots(query, |index| {
+        if let Some(Some(new)) = ids.get(*index) { *index = *new; }
+    });
+}
+
 // A HAVING clause with no grouping keys or aggregate inputs represents
 // a single candidate row, even when WHERE would produce no source rows.
 fn independent_having(query: &Query<'_>) -> bool {

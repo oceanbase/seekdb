@@ -27,10 +27,11 @@ pub use access::{
     Isolation, LockObject, LockRelease, ObjectLockKind, ObjectLockMode, RowConflict, ScannedRows, Snapshot,
     Statement, StatementLocks, StatementWrites, Transaction, WriteError, WritePosition,
 };
-/// Number of physical block reads completed by the calling thread.
-pub fn thread_block_reads() -> u64 {
-    storage::io::thread_block_reads()
-}
+mod block_reads;
+pub use block_reads::{
+    io_timing_enabled, thread_block_read_time, thread_block_reads, thread_read_requests,
+    track_io_timing, WorkerIo,
+};
 pub use storage_row::{Mutation, ScanRange, TabletId, WriteTarget};
 
 use kv_api as kv;

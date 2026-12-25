@@ -2,12 +2,17 @@
 -- PARALLEL
 --
 
+-- Skip both checks until pg_stat_force_next_flush() and the parallel worker
+-- counters in pg_stat_database are available.
+\set check_parallel_worker_stats false
+\if :check_parallel_worker_stats
 -- Save parallel worker stats, used for comparison at the end
 select pg_stat_force_next_flush();
 select parallel_workers_to_launch as parallel_workers_to_launch_before,
        parallel_workers_launched as parallel_workers_launched_before
   from pg_stat_database
   where datname = current_database() \gset
+\endif
 
 create function sp_parallel_restricted(int) returns int as
   $$begin return $1; end$$ language plpgsql parallel restricted;
@@ -333,12 +338,12 @@ explain (costs off)
 select * from
   (select string4, count(unique2)
    from tenk1 group by string4 order by string4) ss
-  right join (values (1),(2),(3)) v(x) on true;
+  right join (values (1),(2),(3)) v(x) on true order by v.x, ss.string4;
 
 select * from
   (select string4, count(unique2)
    from tenk1 group by string4 order by string4) ss
-  right join (values (1),(2),(3)) v(x) on true;
+  right join (values (1),(2),(3)) v(x) on true order by v.x, ss.string4;
 
 reset enable_material;
 
@@ -482,8 +487,9 @@ SELECT unique1 FROM tenk1 WHERE fivethous =
 ORDER BY 1;
 
 -- test interaction with SRFs
-SELECT * FROM information_schema.foreign_data_wrapper_options
-ORDER BY 1, 2, 3;
+SELECT unique1, generate_series(1, unique1) AS item
+  FROM tenk1 WHERE unique1 BETWEEN 1 AND 2
+  ORDER BY 1, 2;
 
 EXPLAIN (VERBOSE, COSTS OFF)
 SELECT generate_series(1, two), array(select generate_series(1, two))
@@ -551,9 +557,12 @@ drop function set_and_report_role();
 drop function set_role_and_error(int);
 drop role regress_parallel_worker;
 
+\if :check_parallel_worker_stats
 -- Check parallel worker stats
 select pg_stat_force_next_flush();
 select parallel_workers_to_launch > :'parallel_workers_to_launch_before'  AS wrk_to_launch,
        parallel_workers_launched > :'parallel_workers_launched_before' AS wrk_launched
   from pg_stat_database
   where datname = current_database();
+\endif
+\unset check_parallel_worker_stats

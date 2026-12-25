@@ -27,15 +27,17 @@ pub(in crate::session) struct Analysis<'a> {
     pub control: ExecContext<'a>,
     pub pending: &'a mut DeferredChecks,
     pub values: &'a [ScalarValue],
-    options: PgExplainOptions,
+    display: PlanOutput,
     pub summary: Option<Summary>,
-    pub reads: u64,
+    pub reads: BufferReads,
 }
 
 #[derive(Default)]
 pub(in crate::session) struct Summary {
     pub(super) planning: Duration,
+    pub(super) planning_reads: BufferReads,
     pub(super) execution: Option<Duration>,
+    pub(super) serialization: serialization::Metrics,
 }
 
 impl Summary {
@@ -44,12 +46,17 @@ impl Summary {
         (millis(self.planning), self.execution.map(millis))
     }
 
+    pub(in crate::session) fn tracking(options: PgExplainOptions) -> Option<Self> {
+        let buffers = options.buffers && (options.output == PgExplainOutput::Text || engine::io_timing_enabled());
+        (options.summary || options.serialize.is_some() || buffers).then(Self::default)
+    }
+
     pub(in crate::session) fn planning<T>(
-        enabled: bool,
+        options: PgExplainOptions,
         prepare: impl FnOnce() -> error::Result<T>,
     ) -> error::Result<(T, Option<Self>)> {
-        let mut summary = enabled.then(Self::default);
-        let start = Self::start(&summary);
+        let mut summary = Self::tracking(options);
+        let start = Self::start_planning(&summary);
         let plan = prepare()?;
         Self::planned(&mut summary, start);
         Ok((plan, summary))
@@ -71,9 +78,14 @@ impl Summary {
         summary.as_ref().map(|_| Instant::now())
     }
 
-    pub(in crate::session) fn planned(summary: &mut Option<Self>, start: Option<Instant>) {
-        if let (Some(summary), Some(start)) = (summary, start) {
+    pub(in crate::session) fn start_planning(summary: &Option<Self>) -> Option<(Instant, BufferReads)> {
+        Some((Self::start(summary)?, BufferReads::snapshot()))
+    }
+
+    pub(in crate::session) fn planned(summary: &mut Option<Self>, start: Option<(Instant, BufferReads)>) {
+        if let (Some(summary), Some((start, before))) = (summary, start) {
             summary.planning += start.elapsed();
+            summary.planning_reads += before.elapsed();
         }
     }
 
@@ -87,22 +99,64 @@ impl Summary {
 impl Plan {
     pub(in crate::session) fn rows(
         self,
-        json: bool,
-        reads: Option<u64>,
+        access: &Access<'_>,
+        output: PlanOutput,
+        reads: Option<BufferReads>,
         summary: Option<&Summary>,
     ) -> error::Result<QueryRows> {
-        let times = summary.map(Summary::times);
-        if json {
-            json_plan::output(self.json(), reads, times)
+        let settings = output.options.settings.then(|| settings_snapshot(access));
+        self.render(output, reads, summary, settings)
+    }
+
+    pub(in crate::session) fn render(
+        self,
+        output: PlanOutput,
+        reads: Option<BufferReads>,
+        summary: Option<&Summary>,
+        settings: Option<PlannerSettings>,
+    ) -> error::Result<QueryRows> {
+        let options = output.options;
+        let memory = options.memory.then(|| self.memory_kb());
+        if options.output != PgExplainOutput::Text {
+            json_plan::output(output, self.json_with_costs(options, reads), summary, settings.as_deref(), memory)
         } else {
-            let (columns, mut lines) = text(self);
-            if let Some((planning, execution)) = times {
-                lines.push(vec![system_view::text(format!("Planning Time: {planning:.3} ms"))]);
-                if let Some(execution) = execution {
-                    lines.push(vec![system_view::text(format!("Execution Time: {execution:.3} ms"))]);
-                }
+            let times = summary.filter(|_| options.summary).map(Summary::times);
+            let mut lines: Vec<_> = self
+                .text_with_costs(options, reads)
+                .into_iter()
+                .map(|s| vec![system_view::text(s)])
+                .collect();
+            if let Some(settings) = settings.filter(|pairs| !pairs.is_empty()) {
+                let entries = settings.iter()
+                    .map(|(name, value)| format!("{name} = '{value}'"))
+                    .collect::<Vec<_>>();
+                lines.push(vec![system_view::text(format!("Settings: {}", entries.join(", ")))]);
             }
-            Ok((columns, lines))
+            if let Some(query_id) = output.query_id {
+                lines.push(vec![system_view::text(format!("Query Identifier: {query_id}"))]);
+            }
+            let buffers = summary.filter(|s| options.buffers && !s.planning_reads.is_empty());
+            if buffers.is_some() || memory.is_some() {
+                lines.push(vec![system_view::text("Planning:")]);
+            }
+            if let Some(summary) = buffers {
+                summary.planning_reads.text("  ", |line| lines.push(vec![system_view::text(line)]));
+            }
+            if let Some((used, allocated)) = memory {
+                lines.push(vec![system_view::text(format!(
+                    "  Memory: used={used}kB  allocated={allocated}kB"
+                ))]);
+            }
+            if let Some((planning, _)) = times {
+                lines.push(vec![system_view::text(format!("Planning Time: {planning:.3} ms"))]);
+            }
+            if let Some(report) = serialization::Report::new(options, summary) {
+                report.text(&mut lines);
+            }
+            if let Some((_, Some(execution))) = times {
+                lines.push(vec![system_view::text(format!("Execution Time: {execution:.3} ms"))]);
+            }
+            Ok((columns(), lines))
         }
     }
 }
@@ -113,17 +167,26 @@ impl<'a> Analysis<'a> {
         control: ExecContext<'a>,
         pending: &'a mut DeferredChecks,
         values: &'a [ScalarValue],
-        options: PgExplainOptions,
+        display: PlanOutput,
     ) -> Self {
         Self {
-            session, control, pending, values, options,
-            summary: options.summary.then(Summary::default),
-            reads: 0,
+            session,
+            control,
+            pending,
+            values,
+            display,
+            summary: Summary::tracking(display.options),
+            reads: BufferReads::default(),
         }
     }
 
-    pub(in crate::session) fn output(&self, plan: Plan) -> error::Result<QueryRows> {
-        plan.rows(self.options.json, self.options.buffers.then_some(self.reads), self.summary.as_ref())
+    pub(in crate::session) fn output(&self, access: &Access<'_>, plan: Plan) -> error::Result<QueryRows> {
+        plan.rows(
+            access,
+            self.display,
+            self.display.options.buffers.then_some(self.reads),
+            self.summary.as_ref(),
+        )
     }
 
     fn run(
@@ -141,21 +204,27 @@ impl<'a> Analysis<'a> {
         let control = self.control.with_metrics(metrics);
         let mut delivered = 0;
         let execution = Summary::start(&self.summary);
-        let start = engine::thread_block_reads();
-        let worker_reads = functions.run_read(plan, self.values, control, mode, |batch| {
+        let start = BufferReads::snapshot();
+        let mut receiver = if materialize { None } else { serialization::Receiver::new(self.display.options) };
+        let worker_launched = functions.run_read(plan, self.values, control, mode, |batch| {
             delivered += batch.len() as u64;
             if materialize {
                 control.account_rows(&mut retained, &batch)?;
                 rows.extend(batch);
+            } else if let Some(receiver) = &mut receiver {
+                receiver.batch(self.session, access, &functions, plan.columns(), &batch)?;
             }
             Ok(())
         })?;
+        if let (Some(summary), Some(receiver)) = (&mut self.summary, receiver) {
+            summary.serialization = receiver.metrics;
+        }
         Summary::executed(&mut self.summary, execution);
-        self.reads += engine::thread_block_reads().wrapping_sub(start) + worker_reads.unwrap_or(0);
+        self.reads += start.elapsed();
         self.pending.append(checks.into_inner());
         Ok((
             rows,
-            matches!(mode, Mode::SingleCopy).then_some((usize::from(worker_reads.is_some()), delivered)),
+            matches!(mode, Mode::SingleCopy).then_some((usize::from(worker_launched), delivered)),
         ))
     }
 }
@@ -199,7 +268,7 @@ impl ViewInput {
     pub(in crate::session) fn bind(
         access: &Access<'_>,
         oid: catalog::Oid,
-        analyze: bool,
+        options: PgExplainOptions,
     ) -> error::Result<Self> {
         let resolver = access.resolver()?;
         let query = resolver.view_source(oid)?;
@@ -208,7 +277,7 @@ impl ViewInput {
         Ok(Self {
             plan: plan.into(),
             origins: origins.ok_or_else(sql_error::invalid_row)?.into(),
-            metrics: analyze.then(Default::default),
+            metrics: options.analyze.then(|| super::metrics(options)),
         })
     }
 }
@@ -277,10 +346,11 @@ impl WriteSourcePlan {
             self.custom.set(!values.is_empty());
             return Ok(None);
         }
-        let description = self
+        let mut description = self
             .origins
             .bound(access, source, self.options.verbose, values)
             .ok_or_else(sql_error::unsupported)?;
+        description.track_memory(source, self.options.memory);
         Ok(Some(
             description.finish().with_gate(self.gate.as_deref(), None),
         ))
@@ -309,6 +379,7 @@ impl WriteSourcePlan {
             .origins
             .bound(access, source, self.options.verbose, values)
             .ok_or_else(sql_error::unsupported)?;
+        description.track_memory(source, self.options.memory);
         description.attach(&PlanMetrics::default());
         *self.measured.borrow_mut() = Some(
             description
@@ -331,9 +402,10 @@ impl WriteSourcePlan {
             .origins
             .bound(access, source, self.options.verbose, values)
             .ok_or_else(sql_error::unsupported)?;
+        description.track_memory(source, self.options.memory);
         // A command chain may reopen this input once per producer row.
         // The counters belong to the source across all of those openings.
-        let metrics = self.metrics.get_or_init(|| PlanMetrics::with_timing(self.options.timing));
+        let metrics = self.metrics.get_or_init(|| super::metrics(self.options));
         let output = execute(control.with_metrics(metrics))?;
         if self.action_filter {
             // The inlined anti join tests the missing key above the left
@@ -446,11 +518,15 @@ impl physical::Origins {
         let mut description = self
             .bound(access, plan, options.verbose, parameters)
             .ok_or_else(sql_error::unsupported)?;
+        if options.costs {
+            description.estimate(access, plan);
+        }
+        description.track_memory(plan, options.memory);
         choice.record();
         let mode = Mode::for_plan(access, plan);
         let mut gather = None;
         if let Some(run) = analysis {
-            let metrics = PlanMetrics::with_timing(run.options.timing);
+            let metrics = super::metrics(run.display.options);
             gather = run.run(access, plan, &metrics, false, mode)?.1;
             description.attach(&metrics);
         }
@@ -471,7 +547,7 @@ struct Reader<'p, 'a, 's, 'w> {
     writes: Option<cte::Writes<'a, 'w>>,
     types: Parameters<'p>,
     display: &'p [values::ScalarValue],
-    verbose: bool,
+    options: PgExplainOptions,
     analysis: Option<&'a mut Analysis<'s>>,
     scopes: Vec<Scope>,
 }
@@ -489,7 +565,7 @@ impl Reader<'_, '_, '_, '_> {
                 scope,
                 query,
                 self.types,
-                self.verbose,
+                self.options,
                 self.analysis.as_deref_mut(),
                 self.writes.as_mut(),
             );
@@ -498,19 +574,26 @@ impl Reader<'_, '_, '_, '_> {
             .analysis
             .as_ref()
             .map_or(self.display, |run| run.values);
-        let start = self.analysis.as_ref().and_then(|run| Summary::start(&run.summary));
+        let start = self
+            .analysis
+            .as_ref()
+            .and_then(|run| Summary::start_planning(&run.summary));
         let (plan, origins) = plan_input(scope, query, self.types, values)?;
+        let mut description = origins
+            .bound(scope, &plan, self.options.verbose, self.display)
+            .ok_or_else(sql_error::unsupported)?;
+        if self.options.costs {
+            description.estimate(scope, &plan);
+        }
+        description.track_memory(&plan, self.options.memory);
         if let Some(run) = self.analysis.as_deref_mut() {
             Summary::planned(&mut run.summary, start);
         }
-        let mut description = origins
-            .bound(scope, &plan, self.verbose, self.display)
-            .ok_or_else(sql_error::unsupported)?;
         let mode = Mode::for_plan(scope, &plan);
         let mut gather = None;
         let mut rows = Vec::new();
         if let Some(run) = self.analysis.as_deref_mut() {
-            let metrics = PlanMetrics::with_timing(run.options.timing);
+            let metrics = super::metrics(run.display.options);
             if !skip {
                 (rows, gather) = run.run(scope, &plan, &metrics, retain, mode)?;
             }
@@ -602,7 +685,7 @@ impl cte::Visitor for Reader<'_, '_, '_, '_> {
                 traversal,
                 result,
                 self.analysis.is_some(),
-                self.verbose,
+                self.options.verbose,
             )
             .ok_or_else(sql_error::unsupported)?;
         scope
@@ -618,7 +701,7 @@ pub(in crate::session) fn definitions(
     access: &Access<'_>,
     source: crate::QuerySource<'_>,
     types: Parameters<'_>,
-    verbose: bool,
+    options: PgExplainOptions,
     display: &[values::ScalarValue],
     analysis: Option<&mut Analysis<'_>>,
     writes: Option<cte::Writes<'_, '_>>,
@@ -628,7 +711,7 @@ pub(in crate::session) fn definitions(
         display,
         writes,
         types,
-        verbose,
+        options,
         analysis,
         scopes: Vec::new(),
     };
@@ -647,7 +730,8 @@ pub(in crate::session) fn read(
     access: &Access<'_>,
     source: crate::QuerySource<'_>,
     types: Parameters<'_>,
-    verbose: bool,
+    display: &[ScalarValue],
+    options: PgExplainOptions,
     analysis: Option<&mut Analysis<'_>>,
     writes: Option<cte::Writes<'_, '_>>,
 ) -> error::Result<physical::Plan> {
@@ -655,7 +739,13 @@ pub(in crate::session) fn read(
         && source.node.requires_cte_materialization()
         && super::super::write::commands::has_commands(source)
     {
-        return super::super::write::commands::describe(access, source, types, verbose, None);
+        return super::super::write::commands::describe(
+            access,
+            source,
+            types,
+            options,
+            None,
+        );
     }
     let mut analysis = analysis;
     let (common, inputs) = if source.node.requires_cte_materialization() {
@@ -663,8 +753,8 @@ pub(in crate::session) fn read(
             access,
             source,
             types,
-            verbose,
-            &[],
+            options,
+            display,
             analysis.as_deref_mut(),
             writes,
         )?
@@ -673,9 +763,9 @@ pub(in crate::session) fn read(
     };
     let mut reader = Reader {
         writes: None,
-        display: &[],
+        display,
         types,
-        verbose,
+        options,
         analysis,
         scopes: Vec::new(),
     };
@@ -693,15 +783,4 @@ pub(in crate::session) fn read(
         false,
     )?;
     Ok(main.with_definitions(inputs))
-}
-
-fn text(plan: physical::Plan) -> QueryRows {
-    let lines = plan.text();
-    (
-        columns(),
-        lines
-            .into_iter()
-            .map(|s| vec![system_view::text(s)])
-            .collect(),
-    )
 }

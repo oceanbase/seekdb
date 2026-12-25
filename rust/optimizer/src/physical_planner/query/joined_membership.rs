@@ -375,10 +375,14 @@ pub(super) fn hash_expansion<C: PlanCatalog>(
     // Two scans, grouping, series evaluation, result projection and filter.
     let tuple = 0.01;
     let op = 0.0025;
-    let common =
-        2.0 + outer * tuple + groups * (2. * tuple + 3. * op) + expanded * (2. * tuple + 5. * op);
-    let materialize = inner * 2. * op + (outer - 1.) * inner * op;
-    let nested = common + materialize + outer * inner * (tuple + op);
+    let scan = 1.0 + groups * (2. * tuple + 3. * op) + expanded * (2. * tuple + 5. * op);
+    let common = 1.0 + outer * tuple + scan;
+    let replay = if catalog.join_methods().materialize {
+        inner * 2. * op + (outer - 1.) * inner * op
+    } else {
+        (outer - 1.) * scan
+    };
+    let nested = common + replay + outer * inner * (tuple + op);
     let hash = common + inner * (tuple + op) + outer * op + tuple;
     Ok(nested > hash * 1.01 && outer > 1.)
 }

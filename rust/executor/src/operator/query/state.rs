@@ -357,7 +357,7 @@ impl<
             }
             N::Join {
                 outer, condition, ..
-            } if condition.lateral => {
+            } if condition.lateral || condition.reuse == physical_plan::InnerReuse::Rescan => {
                 ctx.control = ctx.control.with_sort_bound(None);
                 Self::Lateral(child(outer, ctx)?, None)
             }
@@ -376,7 +376,7 @@ impl<
         Box::new(match node {
             N::Join {
                 outer, condition, ..
-            } if condition.lateral => Self::Lateral(child(outer), None),
+            } if condition.lateral || condition.reuse == physical_plan::InnerReuse::Rescan => Self::Lateral(child(outer), None),
             N::IndexNestedLoopJoin(physical_plan::IndexNestedLoopJoin {
                 outer,
                 suffix: None,
@@ -623,7 +623,7 @@ impl<
                             rows: 0,
                         });
                 if hash.inner.is_none() {
-                    hash.inner = Some(reader.resume_scan(memory, table, None, ScanBounds::Full)?);
+                    hash.inner = Some(reader.resume_scan(memory, table, None, ScanBounds::Full, control.io_owner(node))?);
                 }
                 let inner = hash.inner.as_mut().ok_or_else(R::invalid_row)?;
                 let mut next = |left: bool| {
@@ -682,6 +682,13 @@ impl<
                 result
             }
             (Self::Join(child, state), N::IndexNestedLoopJoin(join)) => {
+                let owner = control.io_owner(node);
+                if state.tests.is_none()
+                    && join.condition.reuse == physical_plan::InnerReuse::CheckNonEmpty
+                    && R::index_io(owner).read(|| empty_index_input(reader, &reader.prepare(&join.inner.table)?, control))?
+                {
+                    return Ok(None);
+                }
                 let tests = state
                     .tests
                     .get_or_insert_with(|| JoinState::new(&join.condition, control));
@@ -692,14 +699,14 @@ impl<
                     pull!(child, &join.outer),
                     Some(join.outer_slot),
                     probes.as_mut(),
-                    |_, key| {
+                    |_, key| R::index_io(owner).read(|| {
                         check()?;
                         let base = reader.prepare(&join.inner.table)?;
                         let probe = reader.prepare_index(&base, &join.inner.index)?;
                         let search = IndexSearch::Point(key.ok_or_else(R::invalid_row)?.clone());
                         reader.resume_index(memory, &base, &probe, &search, &mut || check())
-                    },
-                    |rows, _, max| rows.read(control, max),
+                    }),
+                    |rows, _, max| R::index_io(owner).read(|| rows.read(control, max)),
                     join.condition.output,
                     |row| {
                         qualify(
@@ -803,7 +810,8 @@ impl<
                                 value.as_i64().ok().flatten().ok_or_else(R::invalid_row)?,
                             ),
                         };
-                        inner.probe(reader, table, bounds, memory, left, slots).map(ScanRows::Visible)
+                        inner.probe(reader, table, bounds, memory, left, slots, control.io_owner(node))
+                            .map(ScanRows::Visible)
                     },
                     |rows, _, max| rows.read(control, max),
                     condition.output,
@@ -823,13 +831,14 @@ impl<
                     outer,
                     inner: physical_plan::Inner::Table(table),
                     predicates,
-                    test: test @ physical_plan::SubqueryTest::Exists { negated, .. },
+                    test: physical_plan::SubqueryTest::Exists { negated, .. },
+                    materialize,
                 },
             ) => {
                 use inner::{Prepared, Suspended};
                 if storage.is_none() {
                     let mut base = Prepared::Table(reader.prepare(table)?, None);
-                    if reader.cacheable(table) && test.materializes(predicates.len()) {
+                    if reader.cacheable(table) && *materialize {
                         let mut read = 0;
                         base = base.reuse(
                             reader,
@@ -875,7 +884,7 @@ impl<
                                 sample.loops += 1;
                             }
                             let mut rows =
-                                input.probe(reader, table, ScanBounds::Full, memory, &left, &[])?;
+                                input.probe(reader, table, ScanBounds::Full, memory, &left, &[], control.io_owner(node))?;
                             let pass = 'probe: loop {
                                 check()?;
                                 let Some(right) = rows.next().transpose()? else {
@@ -962,7 +971,14 @@ impl<
                 })
                 .next_batch(max)
             }
-            (Self::Scan(source), N::Scan { table, access }) => source.read(table, access, ctx, max),
+            (Self::Scan(source), N::Scan { table, access }) => {
+                let owner = control.io_owner(node);
+                if matches!(access, ScanAccess::Secondary { .. }) {
+                    R::index_io(owner).read(|| source.read(table, access, ctx, None, max))
+                } else {
+                    source.read(table, access, ctx, owner, max)
+                }
+            }
             (
                 Self::Append { branches, current },
                 N::Append { children } | N::ValueRows { children },

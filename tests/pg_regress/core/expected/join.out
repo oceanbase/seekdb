@@ -10090,12 +10090,13 @@ ERROR:  column "uunique1" does not exist
 LINE 1: select uunique1 from
                ^
 HINT:  Perhaps you meant to reference the column "t1.unique1" or the column "t2.unique1".
-select ctid from
+-- Use tableoid to test qualification because ctid is not a system column here.
+select tableoid from
   tenk1 t1 join tenk2 t2 on t1.two = t2.two; -- error, need qualification
-ERROR:  column "ctid" does not exist
-LINE 1: select ctid from
+ERROR:  column "tableoid" does not exist
+LINE 1: select tableoid from
                ^
-DETAIL:  There are columns named "ctid", but they are in tables that cannot be referenced from this part of the query.
+DETAIL:  There are columns named "tableoid", but they are in tables that cannot be referenced from this part of the query.
 HINT:  Try using a table-qualified name.
 --
 -- Take care to reference the correct RTE

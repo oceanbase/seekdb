@@ -31,6 +31,39 @@ fn check_range(offset: u64, length: usize) -> io::Result<()> {
     Ok(())
 }
 
+/// Ask the OS to populate its page cache. A successful hint does not guarantee
+/// residency and never replaces the caller's checked read.
+pub fn prefetch_at(file: &File, offset: u64, length: u64) -> bool {
+    // A zero length would advise through EOF on Linux.
+    if length == 0 || offset.checked_add(length).is_none_or(|end| end > i64::MAX as u64) {
+        return false;
+    }
+    #[cfg(target_os = "linux")]
+    {
+        use std::os::fd::AsRawFd;
+        if offset + length > libc::off_t::MAX as u64 {
+            return false;
+        }
+        // SAFETY: the descriptor remains open and both signed offsets fit.
+        unsafe {
+            libc::posix_fadvise(file.as_raw_fd(), offset as _, length as _, libc::POSIX_FADV_WILLNEED) == 0
+        }
+    }
+    #[cfg(target_os = "macos")]
+    {
+        use std::os::fd::AsRawFd;
+        let Ok(ra_count) = libc::c_int::try_from(length) else { return false };
+        let advice = libc::radvisory { ra_offset: offset as _, ra_count };
+        // SAFETY: F_RDADVISE consumes a radvisory during this call only.
+        unsafe { libc::fcntl(file.as_raw_fd(), libc::F_RDADVISE, &advice) == 0 }
+    }
+    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+    {
+        let _ = file;
+        false
+    }
+}
+
 /// On Windows, this advances the shared file cursor as `FileExt::seek_read` does.
 pub fn read_at(file: &File, bytes: &mut [u8], offset: u64) -> io::Result<usize> {
     check_range(offset, bytes.len())?;

@@ -1,6 +1,15 @@
 --disable_query_log
 SELECT avg(x), var_pop(x), stddev_samp(x) FROM (VALUES(7000000000005::float8),(7000000000007::float8)) v(x);
 SELECT avg(x), stddev(x), var_samp(x), var_pop(x) FROM (VALUES (2::float4),(4::float4),(NULL)) v(x);
+BEGIN;
+SET LOCAL enable_sort = off;
+CREATE TEMP TABLE float_samples(k int, x float8);
+INSERT INTO float_samples VALUES (1,2);
+EXPLAIN (COSTS OFF) SELECT k, avg(x) FROM float_samples GROUP BY k;
+SELECT k, avg(x) FROM float_samples GROUP BY k;
+INSERT INTO float_samples VALUES (2,NULL),(1,4),(1,NULL),(3,6);
+SELECT k, avg(x), var_pop(x), regr_slope(x,x) FROM float_samples GROUP BY k ORDER BY k;
+ROLLBACK;
 SELECT var_pop('Infinity'::float8), var_samp('Infinity'::float4), stddev_pop('NaN'::float4);
 SELECT any_value(x), any_value(y), regr_count(y,x), regr_slope(y,x), regr_intercept(y,x), corr(y,x)
 FROM (VALUES (NULL,10::float8), (1::float8,2), (2,4), (3,NULL)) p(x,y);

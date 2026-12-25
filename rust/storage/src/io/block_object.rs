@@ -369,6 +369,16 @@ impl BlockObject {
         self.hold.set_published(published);
     }
 
+    /// Hint only the first physical fragment. Following a deferred chain
+    /// would require synchronous I/O before the scan reaches this object.
+    pub(crate) fn prefetch(&self) -> bool {
+        let id = self.reference().first;
+        let length = id.allocated_bytes(self.hold.block_size() as u64);
+        let Ok(region) = self.hold.region(id, 0..length) else { return false };
+        let (file, offset, length) = region.file_region();
+        file_io::prefetch_at(file.as_file(), offset, length)
+    }
+
     /// Read an exact logical range, verifying each physical block it touches.
     pub fn read_at(&self, offset: u64, bytes: &mut [u8]) -> Result<(), BlockError> {
         self.read_with_suffix_len(offset, bytes).map(|_| ())

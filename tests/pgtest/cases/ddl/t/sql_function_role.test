@@ -1,0 +1,160 @@
+--disable_query_log
+CREATE ROLE fn_reader;
+CREATE ROLE fn_caller;
+CREATE TABLE private_values (n int);
+CREATE FUNCTION helper() RETURNS text LANGUAGE sql AS 'SELECT current_setting(''role'') LIMIT 1';
+CREATE FUNCTION via_helper() RETURNS text LANGUAGE sql SET ROLE = fn_reader AS 'SELECT helper()';
+CREATE FUNCTION by_name(n int) RETURNS bigint LANGUAGE sql SET ROLE = fn_reader AS 'SELECT 42 / n';
+SELECT via_helper() AS inherited_role, by_name(2) AS quotient, current_setting('role') AS outside;
+DROP FUNCTION via_helper(), helper(), by_name(int);
+CREATE TABLE role_log (actor text);
+INSERT INTO private_values VALUES (17);
+CREATE FUNCTION report_role() RETURNS text AS $$ SELECT current_setting('role') $$
+  LANGUAGE sql PARALLEL SAFE SET ROLE = fn_reader;
+CREATE FUNCTION divide_as_reader(int) RETURNS int AS $$ SELECT 42 / $1 $$
+  LANGUAGE sql PARALLEL SAFE SET ROLE TO fn_reader;
+CREATE FUNCTION read_private() RETURNS int LANGUAGE sql SET ROLE = fn_reader
+  AS 'SELECT n FROM private_values';
+CREATE FUNCTION as_login() RETURNS name LANGUAGE sql SET ROLE = NONE
+  AS 'SELECT current_user';
+CREATE FUNCTION denied_role() RETURNS name LANGUAGE sql SECURITY DEFINER SET ROLE = fn_reader
+  AS 'SELECT current_user';
+CREATE FUNCTION denied_nested() RETURNS text LANGUAGE sql SECURITY DEFINER
+  AS 'SELECT report_role()';
+--delimiter //
+CREATE FUNCTION worker_report() RETURNS text LANGUAGE plpgsql PARALLEL SAFE AS $$
+BEGIN
+  RETURN report_role() || '/' || current_setting('role');
+END $$//
+CREATE FUNCTION definer_trigger() RETURNS trigger LANGUAGE plpgsql SECURITY DEFINER AS $$
+BEGIN
+  PERFORM report_role();
+  RETURN NEW;
+END $$//
+CREATE FUNCTION worker_write() RETURNS text LANGUAGE plpgsql PARALLEL SAFE AS $$
+BEGIN
+  RETURN write_role();
+END $$//
+CREATE FUNCTION write_role() RETURNS text LANGUAGE sql PARALLEL SAFE SET ROLE = fn_reader AS $$
+  INSERT INTO role_log VALUES (current_setting('role'));
+  SELECT current_setting('role')
+$$//
+--delimiter ;
+--error 22023
+CREATE FUNCTION missing_role() RETURNS int LANGUAGE sql SET ROLE = no_such_reader AS 'SELECT 1';
+SELECT proconfig FROM pg_proc WHERE proname = 'report_role';
+--kill
+--start
+SET debug_parallel_query = 0;
+SELECT report_role() AS inner_role, current_setting('role') AS outer_role;
+SELECT divide_as_reader(2) AS quotient, divide_as_reader(NULL) AS missing;
+--error 22012
+SELECT divide_as_reader(0);
+SELECT current_user AS actor, current_setting('role') AS outer_role;
+SET debug_parallel_query = 1;
+SELECT report_role() AS inner_role;
+SELECT worker_report() AS inside_worker;
+--error 22012
+SELECT divide_as_reader(0);
+RESET debug_parallel_query;
+--error 42501
+SELECT denied_role();
+--error 42501
+SELECT denied_nested();
+--error 42501
+SELECT read_private();
+GRANT SELECT ON private_values TO fn_reader;
+SELECT read_private() AS granted;
+CREATE FUNCTION read_column(n int, x int) RETURNS int LANGUAGE sql SET ROLE = fn_reader
+  AS 'SELECT n+x+$1 FROM private_values WHERE n=17';
+SELECT read_column(42,5) AS mixed;
+DROP FUNCTION read_column(int,int);
+GRANT INSERT ON role_log TO fn_reader;
+CREATE TRIGGER deny_role BEFORE INSERT ON role_log FOR EACH ROW EXECUTE FUNCTION definer_trigger();
+--error 42501
+INSERT INTO role_log VALUES ('forbidden');
+DROP TRIGGER deny_role ON role_log;
+SET debug_parallel_query = on;
+--error 25000
+SELECT worker_write();
+--error 25000
+SELECT write_role();
+RESET debug_parallel_query;
+SELECT write_role() AS writer;
+SELECT actor FROM role_log;
+GRANT SELECT ON role_log TO fn_reader;
+--delimiter //
+CREATE FUNCTION write_count() RETURNS bigint LANGUAGE sql SET ROLE = fn_reader AS $$
+  INSERT INTO role_log VALUES (current_setting('role'));
+  SELECT count(*) FROM role_log
+$$//
+--delimiter ;
+SELECT write_count() AS seen;
+DROP FUNCTION write_count();
+DROP TABLE role_log;
+SET ROLE fn_caller;
+SELECT report_role() AS inner_role, as_login() AS login_role, current_user AS actor;
+BEGIN;
+SAVEPOINT before_error;
+--error 22012
+SELECT divide_as_reader(0);
+ROLLBACK TO before_error;
+SELECT current_user AS actor, current_setting('role') AS outer_role;
+COMMIT;
+RESET ROLE;
+GRANT fn_reader TO fn_caller WITH INHERIT TRUE, SET FALSE;
+SET SESSION AUTHORIZATION fn_caller;
+--error 42501
+SELECT report_role();
+--error 42501
+CREATE FUNCTION forbidden() RETURNS int LANGUAGE sql SET ROLE = fn_reader AS 'SELECT 1';
+SELECT current_user AS actor, current_setting('role') AS outer_role;
+RESET SESSION AUTHORIZATION;
+GRANT fn_reader TO fn_caller WITH INHERIT FALSE, SET TRUE;
+SET SESSION AUTHORIZATION fn_caller;
+SELECT report_role() AS inner_role, current_user AS actor;
+RESET SESSION AUTHORIZATION;
+DROP TABLE private_values;
+DROP ROLE fn_reader;
+--error 22023
+SELECT report_role();
+CREATE ROLE fn_reader;
+SELECT report_role() AS recreated;
+DROP FUNCTION worker_report(), denied_nested(), denied_role(), read_private(), divide_as_reader(int), report_role(), as_login();
+DROP FUNCTION definer_trigger(), worker_write(), write_role();
+DROP ROLE fn_reader, fn_caller;
+
+CREATE TABLE named_log(n int);
+--delimiter //
+CREATE FUNCTION put_arg(x int) RETURNS int LANGUAGE sql SET ROLE=none AS $$
+  INSERT INTO named_log VALUES(x);
+  SELECT x
+$$//
+CREATE FUNCTION update_arg(x int, y int) RETURNS int LANGUAGE sql SET ROLE=none AS $$
+  UPDATE named_log SET n=y WHERE n=x;
+  SELECT n FROM named_log
+$$//
+--delimiter ;
+SELECT put_arg(17) AS saved;
+SELECT update_arg(17,42) AS updated;
+DROP FUNCTION put_arg(int), update_arg(int,int);
+DROP TABLE named_log;
+CREATE ROLE scope_reader;
+SET application_name = 'before';
+CREATE FUNCTION change_name() RETURNS text LANGUAGE sql SET ROLE=scope_reader AS
+  $$SELECT set_config('application_name','after',false)$$;
+BEGIN;
+SAVEPOINT s;
+SELECT change_name() AS inside;
+SELECT current_setting('application_name') AS outside, current_setting('role') AS actor;
+ROLLBACK TO s;
+SELECT current_setting('application_name') AS restored, current_setting('role') AS actor;
+COMMIT;
+--error 22012
+SELECT change_name(),1/0;
+SELECT current_setting('application_name') AS restored, current_setting('role') AS actor;
+SELECT change_name() AS inside;
+SELECT current_setting('application_name') AS outside, current_setting('role') AS actor;
+DROP FUNCTION change_name();
+RESET application_name;
+DROP ROLE scope_reader;

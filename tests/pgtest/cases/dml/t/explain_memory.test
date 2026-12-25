@@ -1,0 +1,61 @@
+--disable_query_log
+CREATE TEMP TABLE mem(i int primary key, v text);
+CREATE TEMP TABLE src(k int);
+EXPLAIN (MEMORY OFF, COSTS OFF) SELECT 1;
+--replace_regex /used=[1-9][0-9]*kB/used=NkB/ /allocated=[1-9][0-9]*kB/allocated=NkB/
+EXPLAIN (MEMORY, COSTS OFF, SUMMARY OFF) SELECT 1;
+PREPARE mem_plan AS SELECT * FROM mem;
+--replace_regex /used=[1-9][0-9]*kB/used=NkB/ /allocated=[1-9][0-9]*kB/allocated=NkB/
+EXPLAIN (MEMORY, ANALYZE, BUFFERS OFF, COSTS OFF, TIMING OFF, SUMMARY OFF) EXECUTE mem_plan;
+--delimiter //
+CREATE FUNCTION memory_kb(cmd text) RETURNS int LANGUAGE plpgsql AS $$
+DECLARE doc jsonb; used_kb int; allocated_kb int;
+BEGIN
+  FOR doc IN EXECUTE cmd LOOP
+    used_kb := jsonb_extract_path_text(doc, '0', 'Planning', 'Memory Used')::int;
+    allocated_kb := jsonb_extract_path_text(doc, '0', 'Planning', 'Memory Allocated')::int;
+    IF allocated_kb >= used_kb THEN RETURN used_kb; END IF;
+    RETURN NULL;
+  END LOOP;
+END;
+$$//
+--delimiter ;
+SELECT memory_kb('explain (memory, format json) select * from mem') > 0 AS read_plan;
+SELECT memory_kb('explain (memory, format json) insert into mem values (1)') > 0 AS write_plan;
+SELECT memory_kb('explain (memory, format json) insert into mem values(1) returning ' || quote_literal(repeat('x', 8192)))
+     > memory_kb('explain (memory, format json) insert into mem values(1) returning ''x''') AS wider_returning;
+SELECT memory_kb('explain (memory, format json) insert into mem values(1) on conflict (i) do update set v=' || quote_literal(repeat('x', 8192)))
+     > memory_kb('explain (memory, format json) insert into mem values(1) on conflict (i) do update set v=''x''') AS wider_conflict;
+SELECT memory_kb('explain (memory, format json) merge into mem t using src s on t.i=s.k when matched then update set v=' || quote_literal(repeat('x', 8192)))
+     > memory_kb('explain (memory, format json) merge into mem t using src s on t.i=s.k when matched then update set v=''x''') AS wider_merge;
+SELECT memory_kb('explain (memory, format json) with w as (insert into mem values(1) returning i) select ' || quote_literal(repeat('x', 8192)) || ' from w')
+     > memory_kb('explain (memory, format json) with w as (insert into mem values(1) returning i) select ''x'' from w') AS wider_write_cte;
+SELECT memory_kb('explain (memory, format json) merge into mem t using src s on t.i=s.k and t.i>0'
+                 || ' when matched and s.k=1 then update set v=' || quote_literal(repeat('x', 8192))
+                 || ' when matched and s.k=2 then delete')
+     > memory_kb('explain (memory, format json) merge into mem t using src s on t.i=s.k and t.i>0'
+                 || ' when matched and s.k=1 then update set v=''x'' when matched and s.k=2 then delete') AS wider_matched;
+CREATE TEMP VIEW short_check AS SELECT v FROM mem WHERE v <> 'a' WITH CHECK OPTION;
+CREATE TEMP VIEW long_check AS SELECT v FROM mem
+ WHERE v <> 'a' AND v <> 'b' AND v <> 'c' AND v <> 'd'
+   AND v <> 'e' AND v <> 'f' AND v <> 'g' AND v <> 'h'
+   AND v <> 'i' AND v <> 'j' AND v <> 'k' AND v <> 'l'
+ WITH CHECK OPTION;
+SELECT memory_kb('explain (memory, format json) insert into long_check values (''ok'')')
+     > memory_kb('explain (memory, format json) insert into short_check values (''ok'')') AS wider_check;
+DROP VIEW short_check, long_check;
+CREATE TEMP TABLE queued(id text);
+SELECT memory_kb('explain (memory, format json) insert into queued values (' || quote_literal(repeat('x', 8192)) || '),(''b'')')
+     > memory_kb('explain (memory, format json) insert into queued values (''x''),(''b'')') AS wider_input;
+DROP TABLE queued;
+SELECT memory_kb(prefix || quote_literal(repeat('x', 8192)) || suffix)
+     > memory_kb(prefix || quote_literal('x') || suffix) AS wider_cycle
+  FROM (VALUES (
+    'explain (memory, format json) select s.k,t.* from (values(1),(2)) s(k) cross join lateral ('
+      || 'with recursive r(n) as (select s.k union all select (n+1)%3 from r) cycle n set mark to ',
+    ' default ''no'' using path select n from r) t order by 1,2'
+  )) AS query_parts(prefix, suffix);
+SELECT count(*) FROM mem;
+DEALLOCATE mem_plan;
+DROP FUNCTION memory_kb(text);
+DROP TABLE mem, src;

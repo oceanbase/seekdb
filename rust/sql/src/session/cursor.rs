@@ -544,7 +544,8 @@ impl Session {
 
     fn materialize_cursor(&mut self, name: &str) -> error::Result<()> {
         let probe = self.cancellation_probe();
-        let control = self.read_control(&probe).with_sort_target(self.sort_target());
+        let active_workers = self.instance.active_workers.clone();
+        let control = self.read_control(&probe, &active_workers).with_sort_target(self.sort_target());
         let checks = std::cell::RefCell::default();
         let changes = self.start_cursor(name, &self.read_access()?, control, Some(&checks))?;
         self.finish_command(checks.into_inner());
@@ -596,7 +597,7 @@ impl Session {
             eager_casts = Some(casts);
             let probe = self.cancellation_probe();
             let control = self
-                .read_control(&probe)
+                .read_control(&probe, &self.instance.active_workers)
                 .with_sort_target(self.sort_target());
             let tx = self.active.as_ref().ok_or_else(sql_error::invalid_row)?;
             let checks = std::cell::RefCell::default();

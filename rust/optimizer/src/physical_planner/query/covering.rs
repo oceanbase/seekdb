@@ -105,6 +105,7 @@ pub(super) fn set_input<C: PlanCatalog>(
             catalog.estimated_payload(source)?,
             &input.columns,
             &keys,
+            catalog.random_page_cost(),
         ) {
             return Ok(None);
         }

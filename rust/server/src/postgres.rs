@@ -116,7 +116,7 @@ impl Server {
             },
             id,
         )
-        .with_trigger_host(trigger_host);
+        .with_trigger_host(trigger_host).with_row_serializer(output::row_serializer);
         let query = Arc::new(QueryHandler {
             input: Mutex::default(),
             cancellations: Arc::clone(&self.cancellations),

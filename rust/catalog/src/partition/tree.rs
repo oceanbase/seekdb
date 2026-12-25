@@ -28,31 +28,93 @@ enum Target {
     Leaf(usize),
 }
 
+/// The comparison's collation can come from either operand. IS NULL and
+/// comparisons of noncollatable types have no collation requirement.
+pub struct RestrictionKey<'a> {
+    pub expression: &'a query::Expr,
+    pub collation: Option<Oid>,
+}
+
+pub type Equality<'a> = (RestrictionKey<'a>, Datum);
+
+impl RestrictionKey<'_> {
+    pub(super) fn matches(&self, map: &PartitionMap, i: usize, codec: &row_store::RowCodec) -> bool {
+        if self.collation.is_some_and(|oid| oid != map.collations[i]) {
+            return false;
+        }
+        let mut expr = self.expression;
+        let ty = map.key_type(i).oid();
+        if expr.sql_type().is_none_or(|input| input.oid() != ty) {
+            return false;
+        }
+        // Only look through outer relabels after checking the comparison
+        // collation. Collations inside a computed key affect its value.
+        while !map.sources[i].matches(expr, codec) {
+            expr = match expr {
+                query::Expr::Collate { value, .. } => value,
+                query::Expr::Call { function: query::Function::Cast, operands, .. }
+                    if ty == Oid::TEXT && operands.len() == 1
+                        && operands[0].sql_type().is_some_and(|t| t.oid() == Oid::TEXT) => &operands[0],
+                _ => return false,
+            };
+        }
+        true
+    }
+}
+
 impl PartitionMap {
-    // An incomplete proof must keep every child, including DEFAULT.
-    pub(super) fn scan_range(&self, codec: &row_store::RowCodec, equal: &[(&query::Expr, Datum)])
+    pub(super) fn scan_range(&self, codec: &row_store::RowCodec, equal: &[Equality<'_>])
         -> Result<std::ops::Range<usize>>
     {
         let mut key = Vec::new();
-        for (i, source) in self.sources.iter().enumerate() {
+        for i in 0..self.sources.len() {
             if matches!(self.orders[i], KeyOrder::Sql(_)) {
                 return Ok(0..self.items.len());
             }
-            let Some((_, value)) = equal.iter().find(|(expr, _)|
-                expr.sql_type().is_some_and(|ty| ty.oid() == self.key_type(i).oid())
-                    && source.matches(expr, codec)) else { return Ok(0..self.items.len()) };
+            let Some((_, value)) = equal.iter().find(|(test, _)| test.matches(self, i, codec))
+                else { return self.prefix_range(key) };
             key.push(value.clone());
         }
         Ok(self.route_index(&key)?.map_or(0..0, |i| i..i+1))
+    }
+
+    fn prefix_range(&self, mut lower: Vec<Datum>) -> Result<std::ops::Range<usize>> {
+        // An incomplete hash key gives no routing information. A range
+        // prefix can span gaps or NULL suffixes that route to DEFAULT.
+        if lower.is_empty() || self.strategy != Strategy::Range || self.default.is_some() {
+            return Ok(0..self.items.len());
+        }
+        if lower.contains(&Datum::Null) {
+            return Ok(0..0);
+        }
+        // Sorted, disjoint partitions intersecting the open interval
+        // (prefix MINVALUE, prefix MAXVALUE) form a contiguous slice.
+        let mut upper = lower.clone();
+        lower.resize(self.sources.len(), Datum::Min);
+        upper.resize(self.sources.len(), Datum::Max);
+        let mut start = 0;
+        for (i, (_, bound)) in self.items.iter().enumerate() {
+            let Bound::Range(from, to) = bound else { return Err(Error::InvalidCatalog) };
+            if !self.compare(to, &lower)?.is_gt() {
+                start = i + 1;
+            } else if !self.compare(from, &upper)?.is_lt() {
+                return Ok(start..i);
+            }
+        }
+        Ok(start..self.items.len())
     }
 
     fn missing(&self, key: &[Datum]) -> Error {
         let values = key
             .iter()
             .zip(&self.types)
-            .map(|(datum, ty)| {
+            .enumerate()
+            .map(|(i, (datum, ty))| {
                 let mut text = match datum {
                     Datum::Null => "null".into(),
+                    Datum::Enum(member) => self.key_type(i).enum_members()
+                        .and_then(|members| members.label(*member))
+                        .unwrap_or_default().to_owned(),
                     Datum::Float(bits) => float_text(*bits, *ty),
                     Datum::Numeric(n) => n.to_sql_text(),
                     Datum::Text(bytes) => String::from_utf8_lossy(bytes).into_owned(),
@@ -156,7 +218,7 @@ impl Reader<'_> {
     /// or open a child descriptor before its parent bound has been checked.
     pub(crate) fn open_partition_scan(
         self, class: &Class, schema: VersionedColumns, only: bool,
-        equal: &[(&query::Expr, Datum)], virtuals: query::VirtualColumns,
+        equal: &[Equality<'_>], virtuals: query::VirtualColumns,
     ) -> Result<Relation> {
         let root = (!only).then(|| self.partition_children(class, &schema, false)).transpose()?;
         let codec = row_store::RowCodec::new(schema).map_err(|_| Error::InvalidCatalog)?;

@@ -91,6 +91,7 @@ pub const PROBE_LIMIT: usize = 128;
 
 pub struct Estimate<I> {
     pub rows: f64,
+    pub random_page_cost: f64,
     pub probe: Option<(I, usize, ScalarValue)>,
 }
 
@@ -111,7 +112,7 @@ impl Equality {
         };
         let sequential = sequential_cost(sample.rows);
         if let Some((index, hits, value)) = sample.probe {
-            let probe = 4.0 + hits as f64 * 0.025;
+            let probe = sample.random_page_cost + hits as f64 * 0.025;
             if hits < PROBE_LIMIT && probe < sequential {
                 *path = ScanAccess::Secondary {
                     index,

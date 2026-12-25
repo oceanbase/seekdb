@@ -14,15 +14,80 @@
 
 //! Associate a physical transition with its bound routine and output slot.
 //! The same inputs describe calls in a group and in a window frame.
-use super::{expressions, sort_key, Access, AggregateExpr, Label, Slots};
+use super::{expressions, sort_key, Access, AggregateExpr, BindingId, Label, Node, Operator, Slots};
 use optimizer::physical_planner::TargetOrigin;
 use physical_expr::InputSlot;
+use physical_plan::TransitionPhase;
 use sql_types::RowLayout;
 use std::{
     cell::RefCell,
     rc::Rc,
     sync::{Arc, Weak},
 };
+
+// A zero-row Values node has no expressions. Keep only the discarded
+// projection and its source names, keyed by the surviving input layout.
+pub(super) struct EmptyGroup {
+    layout: Weak<RowLayout>,
+    source: GroupSource,
+    projection: physical_plan::Projection,
+}
+
+enum GroupSource {
+    Scan(BindingId),
+    Join(Vec<String>, Slots),
+}
+
+impl EmptyGroup {
+    pub fn capture(origins: &super::Origins, layout: &Arc<RowLayout>, input: &Node) -> Option<Self> {
+        let input = match input {
+            Node::Sort { input, .. } => input.as_ref(),
+            node => node,
+        };
+        let Node::Projection { input, expressions } = input else {
+            return None;
+        };
+        let source = match input.as_ref() {
+            Node::Filter { input, .. } => input.as_ref(),
+            node => node,
+        };
+        let source = if let Node::Scan { table, .. } = source {
+            GroupSource::Scan(*table)
+        } else {
+            let (names, slots) = origins.join_inputs(source)?;
+            GroupSource::Join(names, slots)
+        };
+        Some(Self {
+            layout: Arc::downgrade(layout),
+            source,
+            projection: expressions.clone(),
+        })
+    }
+
+    pub fn matches(&self, layout: &Arc<RowLayout>) -> bool {
+        self.layout.as_ptr() == Arc::as_ptr(layout)
+    }
+
+    pub fn describe(
+        &self,
+        origins: &super::Origins,
+        access: &Access<'_>,
+        verbose: bool,
+        outer: Option<&Slots>,
+    ) -> Option<(Operator, Slots)> {
+        let (op, input) = match &self.source {
+            GroupSource::Scan(id) => {
+                let relation = origins.relation(id)?;
+                let slots = relation.slots(&relation.alias, verbose || origins.ranges > 1);
+                (Operator::EmptyScan(relation.alias.clone()), slots)
+            }
+            GroupSource::Join(names, slots) => (Operator::replacement(names), slots.clone()),
+        };
+        let (mut slots, _) = expressions::project(access, &self.projection, input, outer)?;
+        origins.targets.prepare(access, &self.layout.upgrade()?, &mut slots)?;
+        Some((op, slots))
+    }
+}
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Phase {
@@ -32,8 +97,15 @@ pub(super) enum Phase {
 }
 
 impl Phase {
+    fn from_transition(phase: &TransitionPhase) -> Self {
+        match phase {
+            TransitionPhase::Partial => Self::Partial,
+            TransitionPhase::Combine => Self::Finalize,
+            TransitionPhase::Splittable(_) | TransitionPhase::Serial => Self::Simple,
+        }
+    }
+
     fn transition(expr: &AggregateExpr) -> Option<Self> {
-        use physical_plan::TransitionPhase;
         use AggregateExpr::*;
         Some(match expr {
             GroupKey(_) | Dependent(_) | Grouping(_) => return None,
@@ -41,17 +113,13 @@ impl Phase {
             CombineString(_) | CombineArray { .. } => Self::Finalize,
             Call(c) if c.is_partial() => Self::Partial,
             Call(c) if c.is_combine() => Self::Finalize,
-            User { program, .. } => match program.phase {
-                TransitionPhase::Partial => Self::Partial,
-                TransitionPhase::Combine => Self::Finalize,
-                TransitionPhase::Splittable(_) | TransitionPhase::Serial => Self::Simple,
-            },
+            User { program, .. } => Self::from_transition(&program.phase),
+            Extremum { phase, .. } => Self::from_transition(phase),
             OrderedSet(_)
             | Ordered { .. }
             | SharedFinal { .. }
             | Call(_)
             | CountAll
-            | Extremum { .. }
             | JsonAgg { .. }
             | ArrayAgg { .. }
             | StringAgg { .. }
@@ -150,15 +218,16 @@ impl Origins {
                     }
                     _ => expr,
                 };
-                // A combining transition consumes a binary worker state,
-                // not a new SQL argument. Follow its physical input slot.
+                // A combining transition consumes a worker state, which
+                // for MIN and MAX is the unmodified winning value.
                 let phase = Phase::transition(expr);
                 if phase == Some(Phase::Finalize) {
                     let slot = match expr {
                         Call(call) => call.unary_input()?,
-                        User { slot, .. } | CombineString(slot) | CombineArray { slot, .. } => {
-                            *slot
-                        }
+                        User { slot, .. }
+                        | Extremum { slot, .. }
+                        | CombineString(slot)
+                        | CombineArray { slot, .. } => *slot,
                         _ => return None,
                     };
                     let Label::Partial { call, .. } = slots.get(slot.0)?.as_ref()? else {

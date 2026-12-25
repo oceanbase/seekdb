@@ -181,6 +181,10 @@ impl Reader<'_> {
 }
 
 impl ScanSource {
+    pub fn is_single_relation(&self) -> bool {
+        !self.descendants && !self.is_partitioned()
+    }
+
     pub fn is_partitioned(&self) -> bool {
         matches!(&self.root, Root::Columns(data) if data.0.relkind == "p")
     }
@@ -189,7 +193,7 @@ impl ScanSource {
         self,
         resolver: Resolver<'_, '_>,
         only: bool,
-        equal: &[(&query::Expr, crate::partition::Datum)],
+        equal: &[crate::partition::Equality<'_>],
         virtuals: query::VirtualColumns,
     ) -> Result<Relation> {
         let reader = resolver.reader;

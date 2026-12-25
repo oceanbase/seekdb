@@ -27,7 +27,26 @@ impl Session {
         self.with_block_depth(|| {
             let action = call.trigger;
             let catalog::TriggerProgram::Block(source) = &action.program else { return Err(sql_error::invalid_row()) };
-            let settings = &functions::AttemptSettings::default();
+            // A nested statement takes its access identity from its settings.
+            // Never replace a temporary role with the caller or publish it back.
+            let active = self.execution_settings();
+            let local;
+            let settings = match call.settings {
+                Some(shared) if !self.security_definer.get()
+                    && !self.security_restricted.get()
+                    && active.current_role() == self.settings.current_role() => shared,
+                _ => {
+                    let mut frame = active.clone();
+                    if let Some(shared) = call.settings {
+                        if let Some(pending) = shared.borrow().as_deref() {
+                            let key = variables::Key::EffectiveIoConcurrency;
+                            frame.assign(key, pending.get(key).cloned(), true, true);
+                        }
+                    }
+                    local = functions::AttemptSettings::new(Some(Box::new(frame)));
+                    &local
+                }
+            };
             let table = call.table;
             let snapshot = self.instance.engine().catalog_snapshot(tx)?;
             let resolver = self

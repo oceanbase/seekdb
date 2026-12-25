@@ -71,7 +71,8 @@ impl Cache {
             entries: RefCell::default(),
             remaining: Cell::new(
                 memory
-                    .sort_target
+                    .hash_target
+                    .or(memory.sort_target)
                     .unwrap_or(crate::operator::memory::DEFAULT_MEMORY_BUDGET_BYTES / 16),
             ),
             stats: Cell::default(),
@@ -260,7 +261,7 @@ impl<
             None,
             samples.as_mut(),
             |left, _| {
-                let prefixed = if condition.parent_width == 0 {
+                let prefixed = if !condition.lateral || condition.parent_width == 0 {
                     None
                 } else {
                     let parent = eval
@@ -288,16 +289,14 @@ impl<
                         }
                         OperatorState::start(&plan.root, memory)
                     });
-                    let outer = probe
-                        .prefixed
-                        .as_ref()
-                        .map_or(left, |(row, _)| row.as_slice());
+                    let outer = if condition.lateral {
+                        Some(probe.prefixed.as_ref().map_or(left, |(row, _)| row.as_slice()))
+                    } else {
+                        eval.outer
+                    };
                     let context = Context {
                         inputs: inputs.rescanned(rescans).subquery(),
-                        eval: EvalContext {
-                            outer: Some(outer),
-                            ..eval
-                        },
+                        eval: EvalContext { outer, ..eval },
                         reader,
                         control,
                         memory,

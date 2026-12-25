@@ -215,12 +215,23 @@ pub struct IndexSource {
     pub concurrent_lock: Option<LockObject>,
 }
 
+/// Prepare entries from the initial snapshot. The storage engine retains
+/// ownership of all writes and of the final concurrent-build replay.
+pub trait IndexScan {
+    fn scan(
+        &self,
+        rows: impl Iterator<Item = error::Result<ScannedRow>>,
+        insert: impl FnMut(&[u8], &[u8], storage_row::IndexRows) -> error::Result<()>,
+    ) -> error::Result<()>;
+}
+
 /// Only a newly staged index can be backfilled without reading existing rows.
 pub trait NewIndex {
     fn backfill(
         self,
         source: IndexSource,
         unique: bool,
+        scan: Option<impl IndexScan>,
         project: impl FnMut(&[u8], &[u8]) -> error::Result<storage_row::IndexRows>,
         duplicate: impl Fn(TabletId, &[u8], &[u8], error::Error) -> error::Result<()>,
     ) -> error::Result<()>;

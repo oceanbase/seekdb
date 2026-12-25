@@ -13,6 +13,7 @@
 // limitations under the License.
 
 mod block_file;
+mod block_reads;
 pub mod bitmap;
 mod extents;
 mod block_object;
@@ -29,8 +30,11 @@ pub use startup_layout::{StartupLayout, StartupMode, inspect_startup_layout};
 pub mod statistics;
 pub mod tmp_file;
 
+pub use block_reads::{
+    io_timing_enabled, thread_block_read_time, thread_block_reads, thread_read_requests,
+    track_io_timing, WorkerIo,
+};
 pub use block_file::{
-    thread_block_reads,
     IndexCharge, BlockConfig, BlockFile, BlockGroup, BlockId, BlockKind, BlockMember, BlockRegion,
     BlockSnapshot, SpaceBudget, UnmarkedBlockFile,
 };

@@ -14,6 +14,7 @@
 
 use catalog_storage::IndexSource;
 use crate::Ddl;
+use super::scan::ParallelIndex;
 
 pub(crate) struct GistBuild {
     pub ops: sql_types::postgres::ExclusionOps,
@@ -52,6 +53,7 @@ impl<S: catalog_storage::SchemaChange> Ddl<'_, S> {
         unique: bool,
         conflict_table: Option<&catalog::Table>,
         exclusion: Option<GistBuild>,
+        scan: Option<ParallelIndex<'_>>,
         project: &mut IndexKey<'_>,
     ) -> error::Result<()> {
         // The table is locked against writes during exclusion builds. Keys
@@ -83,7 +85,7 @@ impl<S: catalog_storage::SchemaChange> Ddl<'_, S> {
             }
             Ok(entries)
         };
-        target.backfill(source, unique, &mut checked, |tablet, primary, row, error| {
+        target.backfill(source, unique, scan, &mut checked, |tablet, primary, row, error| {
             let Some(table) = conflict_table else { return Err(error) };
             let descriptor = table.clone().into_descriptor()?;
             let values = descriptor.codec().decode(primary, row, None)?;

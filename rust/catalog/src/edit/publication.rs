@@ -17,6 +17,7 @@ use super::*;
 /// Extra information required when reconciling a locked table definition.
 pub enum TableChange<'a> {
     Storage,
+    Truncate,
     Columns {
         not_null: &'a [NotNullName],
         primary_name: Option<&'a str>,
@@ -117,7 +118,7 @@ impl CatalogEdit<'_> {
 
     pub fn stage_table(&self, edit: TableEdit, change: TableChange<'_>) -> Result<(), Error> {
         let (unique_constraint, primary_name, primary_include) = match change {
-            TableChange::Storage => (false, None, &[][..]),
+            TableChange::Storage | TableChange::Truncate => (false, None, &[][..]),
             TableChange::Columns { primary_name, primary_include, .. } => (true, primary_name, primary_include),
             TableChange::Index { constraint } => (constraint, None, &[][..]),
         };
@@ -125,6 +126,11 @@ impl CatalogEdit<'_> {
         let w = self.writer();
         let before = w.layout_base(&edit.before)?;
         let mut class = before.clone();
+        if matches!(change, TableChange::Truncate) {
+            class.relpages = 0;
+            class.reltuples = (-1.0f32).into();
+            class._ranges.clear();
+        }
         if matches!(change, TableChange::Columns { .. }) {
             self.validate_and_lock_columns(Some(&class), &table.schema)?;
         }

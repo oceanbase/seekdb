@@ -1,0 +1,148 @@
+QUERY PLAN
+Aggregate (actual rows=1.00 loops=1)
+  ->  Result (actual rows=3.00 loops=1)
+        SubPlan Filter: (excluded.y > 0)
+        Filter: (ALL ((samples.a <> excluded.x) OR (samples.b <> excluded.y)))
+        Rows Removed by Filter: 18
+        ->  Seq Scan on samples (actual rows=21.00 loops=1)
+        SubPlan all_1
+          ->  Hash (actual rows=2.00 loops=1)
+                ->  Seq Scan on excluded (actual rows=5.00 loops=1)
+QUERY PLAN
+Aggregate (actual rows=1.00 loops=1)
+  ->  Nested Loop (actual rows=8.00 loops=1)
+        ->  Seq Scan on samples (actual rows=4.00 loops=1)
+              Filter: (a > 1)
+              Rows Removed by Filter: 17
+        ->  Materialize (actual rows=2.00 loops=4)
+              ->  Seq Scan on excluded (actual rows=2.00 loops=1)
+                    Filter: (excluded.y = 1)
+                    Rows Removed by Filter: 3
+count
+3
+a	b
+1	2
+2	1
+3	3
+count
+8
+count
+8
+a	b	x	y
+2	1	1	1
+2	1	1	1
+2	2	1	1
+2	2	1	1
+2	NULL	1	1
+2	NULL	1	1
+3	3	1	1
+3	3	1	1
+count
+0
+count
+2
+a	b
+1	2
+3	3
+a	b
+1	1
+1	1
+1	1
+1	1
+1	1
+1	1
+1	1
+1	1
+1	1
+1	1
+1	1
+1	1
+1	1
+1	1
+1	2
+2	1
+2	2
+2	NULL
+3	3
+NULL	1
+NULL	NULL
+count
+21
+count
+0
+count
+5
+count
+8
+count
+0
+count
+0
+QUERY PLAN
+Limit (actual rows=1.00 loops=1)
+  ->  Result (actual rows=1.00 loops=1)
+        SubPlan Filter: (picked.y > 0)
+        Filter: (ANY ((drivers.a = picked.x) AND (drivers.b = picked.y)))
+        ->  Seq Scan on drivers (actual rows=1.00 loops=1)
+        SubPlan any_1
+          ->  Seq Scan on picked (actual rows=1.00 loops=1)
+QUERY PLAN
+Limit (actual rows=1.00 loops=1)
+  ->  Nested Loop (actual rows=1.00 loops=1)
+        Filter: (picked.y > 0)
+        ->  Seq Scan on drivers (actual rows=1.00 loops=1)
+              Filter: (a > 0)
+        ->  Seq Scan on picked (actual rows=1.00 loops=1)
+QUERY PLAN
+Aggregate (actual rows=1.00 loops=1)
+  ->  Result (actual rows=2.00 loops=1)
+        SubPlan Filter: (repeated.y > 0)
+        Filter: (ANY ((few.a = repeated.x) AND (few.b = repeated.y)))
+        ->  Seq Scan on few (actual rows=2.00 loops=1)
+        SubPlan any_1
+          ->  Seq Scan on repeated (actual rows=1.00 loops=2)
+QUERY PLAN
+Aggregate (actual rows=1.00 loops=1)
+  ->  Result (actual rows=0.00 loops=1)
+        SubPlan Filter: (repeated.y > 0)
+        Filter: (ALL ((few.a <> repeated.x) OR (few.b <> repeated.y)))
+        Rows Removed by Filter: 2
+        ->  Seq Scan on few (actual rows=2.00 loops=1)
+        SubPlan all_1
+          ->  Seq Scan on repeated (actual rows=1.00 loops=2)
+QUERY PLAN
+Aggregate (actual rows=1.00 loops=1)
+  ->  Result (actual rows=20.00 loops=1)
+        SubPlan Filter: (repeated.y > 0)
+        Filter: (ANY ((few.a = repeated.x) AND (few.b = repeated.y)))
+        ->  Seq Scan on few (actual rows=20.00 loops=1)
+        SubPlan any_1
+          ->  Hash (actual rows=1.00 loops=1)
+                ->  Seq Scan on repeated (actual rows=1.00 loops=1)
+QUERY PLAN
+Aggregate (actual rows=1.00 loops=1)
+  ->  Result (actual rows=0.00 loops=1)
+        SubPlan Filter: (repeated.y > 0)
+        Filter: (ALL ((few.a <> repeated.x) OR (few.b <> repeated.y)))
+        Rows Removed by Filter: 20
+        ->  Seq Scan on few (actual rows=20.00 loops=1)
+        SubPlan all_1
+          ->  Hash (actual rows=1.00 loops=1)
+                ->  Seq Scan on repeated (actual rows=1.00 loops=1)
+QUERY PLAN
+Aggregate (actual rows=1.00 loops=1)
+  ->  Nested Loop (actual rows=0.00 loops=1)
+        ->  Seq Scan on few (actual rows=0.00 loops=1)
+              Filter: (a > 2)
+              Rows Removed by Filter: 20
+        ->  Materialize (never executed)
+              ->  Seq Scan on repeated (never executed)
+                    Filter: (repeated.y > 0)
+count
+0
+count
+0
+count
+20
+count
+0

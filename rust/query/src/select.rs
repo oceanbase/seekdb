@@ -107,7 +107,7 @@ pub enum RangeTableEntry<'sql> {
     },
 }
 
-#[derive(serde::Serialize, serde::Deserialize)]
+#[derive(Clone, serde::Serialize, serde::Deserialize, PartialEq)]
 pub struct RelationRef<'sql> {
     /// OLD and NEW have no physical row for one side of INSERT or DELETE.
     #[serde(skip)]
@@ -137,6 +137,7 @@ pub struct RelationRef<'sql> {
     pub column_labels: Option<Box<ColumnLabels<'sql>>>,
 }
 
+#[derive(Clone, PartialEq)]
 pub struct ColumnLabels<'sql> {
     pub names: Vec<(u64, &'sql [u8])>,
 }
@@ -166,12 +167,22 @@ pub struct Grouping {
     /// Each set indexes the distinct grouping keys. An empty outer list
     /// denotes an ordinary GROUP BY, while an empty inner list is ().
     pub sets: Vec<Vec<usize>>,
+    /// Expansion loses tuple boundaries, overlapping keys and DISTINCT.
+    /// Store references to the same keys so renames apply to every occurrence.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub clause: Option<Box<GroupingClause>>,
     pub keys: Vec<SortKey>,
     /// Each occurrence of a relation and the primary key that allows its
     /// ungrouped values to appear in this query block.
     pub dependencies: Vec<(super::RelationIndex, catalog_types::Oid)>,
     pub explicit_direction: bool,
     pub rollup: bool,
+}
+
+#[derive(serde::Serialize, serde::Deserialize)]
+pub struct GroupingClause {
+    pub distinct: bool,
+    pub factors: Vec<::sql_types::query::GroupingFactor<Vec<usize>>>,
 }
 
 #[derive(serde::Serialize, serde::Deserialize)]
@@ -187,7 +198,7 @@ pub enum SetInput<'sql> {
     Values { rows: Vec<Expr>, generated: Option<(i64, Vec<u8>)> },
 }
 
-#[derive(serde::Serialize, serde::Deserialize)]
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
 pub struct TraversalSpec {
     /// Field indices refer to the non-recursive projection. Generated
     /// targets are appended to the UNION, never to either user arm.
@@ -220,11 +231,13 @@ pub enum SetBranchExecution {
     Pruned,
 }
 
+#[derive(Clone, PartialEq)]
 pub enum SampleClause {
     Fixed(Sampling),
     Table { block: bool, percent: Box<Expr>, seed: Option<Box<Expr>> },
 }
 
+#[derive(Clone, PartialEq)]
 pub struct Sampling {
     pub method: SampleMethod,
     pub scope: SampleScope,
@@ -232,6 +245,7 @@ pub struct Sampling {
     pub seed: Option<i64>,
 }
 
+#[derive(Clone, PartialEq)]
 pub struct TableIndexHints<'sql> {
     pub exclude: bool,
     pub force: bool,
@@ -273,7 +287,7 @@ pub struct AccessPathHint<'sql> {
     pub index: Option<(&'sql [u8], i64)>,
 }
 
-#[derive(Default, serde::Serialize, serde::Deserialize)]
+#[derive(Default, serde::Serialize, serde::Deserialize, PartialEq)]
 pub struct SelectOptions {
     /// Append a non-null marker after the derived plan has produced its
     /// visible tuple. This is planning state, never part of a stored view.
@@ -292,7 +306,7 @@ pub struct SelectOptions {
     pub calc_found_rows: bool,
 }
 
-#[derive(Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum QueryLock {
     KeyShare,
     KeyShareNoWait,
@@ -339,7 +353,7 @@ pub struct BoundJsonTable<'sql> {
     pub columns: Vec<JsonTableColumn<'sql>>,
 }
 
-#[derive(Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct PartitionSelection {
     pub names: Vec<Vec<u8>>,
     pub ids: Vec<u64>,
@@ -355,6 +369,8 @@ pub enum ColumnScope {
     Having,
     HavingAggregate,
     Order,
+    Limit,
+    Offset,
     NamedWindow,
 }
 

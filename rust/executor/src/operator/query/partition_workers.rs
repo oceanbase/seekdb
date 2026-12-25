@@ -39,12 +39,11 @@ pub(super) fn gather<R: StatementReader>(
         _ => return Err(Error::InvalidProgram.into()),
     };
     let stop = AtomicBool::new(false);
-    let interrupted =
-        |now| stop.load(Ordering::Acquire) || control.execution().probe_cancelled(now);
-    let worker_control = control
-        .participant(workers + 1)
-        .with_cancellation_probe(&interrupted);
+    let interrupted = |now| stop.load(Ordering::Acquire) || control.execution().probe_cancelled(now);
+    let worker_control = control.participant(workers + 1).without_workers().with_cancellation_probe(&interrupted);
+    let io = R::worker_io();
     std::thread::scope(|scope| {
+        let io = &io;
         let _stop = StopWorkers(&stop);
         let mut streams = Vec::with_capacity(workers);
         for id in 0..workers {
@@ -54,10 +53,11 @@ pub(super) fn gather<R: StatementReader>(
                 .name("sql-partition".into())
                 .stack_size(4 << 20)
                 .spawn_scoped(scope, move || {
+                    let _io = io.enter();
                     let result = run_worker(
                         input,
                         parameters,
-                        Some((id, owners)),
+                        Some(PartitionWorker { id, count: workers, owners }),
                         open(),
                         worker_control,
                         &mut |pull| crate::operator::streams::publish(pull, &tx),

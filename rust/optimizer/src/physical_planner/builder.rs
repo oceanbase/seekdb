@@ -23,7 +23,7 @@ pub(super) use set::{set_groups, project_set_output, finish_set, build_set_value
 
 use physical_plan::{
     AggregateExpr, FulltextSearch, Operator, PhysicalPlan, Projection, SortKey as PhysicalSortKey, PrimaryScan,
-    ScanAccess,
+    ScanAccess, TransitionPhase,
 };
 use sql_types::{ColumnDesc, Oid, RowLayout};
 use query::{
@@ -143,6 +143,30 @@ impl<'sql> ProjectionSpec<'sql> {
         }
     }
 
+    // PostgreSQL can evaluate a HAVING conjunct before grouping if all its
+    // keys are present in every set. Keep that key identity without moving
+    // evaluation. An aggregate or a nullable key keeps the entire conjunct
+    // (including both sides of an OR) on the projected group values.
+    fn common_having_slots(&self, group: &expression::LoweredGroup, keys: &[&Expr]) -> BTreeMap<usize, usize> {
+        let mut slots = BTreeMap::new();
+        if self.group_sets.is_empty() {
+            return slots;
+        }
+        for (predicate, range) in self.having.iter().zip(&group.having_inputs) {
+            if !predicate.is_immutable() {
+                continue;
+            }
+            let common = group.inputs[range.clone()].iter().map(|input| {
+                let index = keys.iter().position(|key| *key == input)?;
+                self.group_sets.iter().all(|set| set.contains(&index)).then_some(index)
+            }).collect::<Option<Vec<_>>>();
+            if let Some(indices) = common {
+                slots.extend(range.clone().zip(indices));
+            }
+        }
+        slots
+    }
+
     /// A scalar subquery outside an aggregate reads one result per group,
     /// including the single group produced by COUNT over an empty input.
     pub(super) fn group_probe_ids(&self) -> Result<std::collections::BTreeSet<usize>, PlanBuildError> {
@@ -155,7 +179,10 @@ impl<'sql> ProjectionSpec<'sql> {
                 let target = self.group_target(&key.expression)?;
                 keys.push(target.map_or(&key.expression, |t| &t.expression).clone());
             }
-            let targets = self.projection.iter().map(|t| &t.expression);
+            // Unselected ORDER BY expressions become hidden projections
+            // and read the same completed group as visible targets.
+            let targets = self.projection.iter().map(|t| &t.expression)
+                .chain(self.order.iter().map(|key| &key.expression));
             visit_group_inputs(&keys, targets, &self.having, |expr| {
                 if let Expr::Subquery { index, .. } = expr {
                     if !keys.contains(expr) {
@@ -166,6 +193,18 @@ impl<'sql> ProjectionSpec<'sql> {
         }
         Ok(ids)
     }
+}
+
+// Equal grouping expressions can have different target ordinals. Scalar
+// expressions read the earliest such target, while GROUPING() consults the
+// original GROUP BY order. Keep the set membership indices unchanged.
+fn group_expression_order(keys: &[SortKey]) -> Vec<usize> {
+    let mut order = (0..keys.len()).collect::<Vec<_>>();
+    order.sort_by_key(|&slot| match &keys[slot].expression {
+        Expr::OutputRef { index, .. } => index.0,
+        _ => usize::MAX,
+    });
+    order
 }
 
 fn visit_group_inputs<'a>(
@@ -468,6 +507,7 @@ pub(super) fn project_with_probes<'sql, T, I>(
     let mut sources = query.target_observer.as_ref().map(|_| Vec::new());
     let mut windows = Vec::<WindowGroup>::new();
     let mut group_keys = Vec::new();
+    let expression_order = group_expression_order(&query.group_keys);
     for key in &query.group_keys {
         // AggregateExpr::GroupKey forwards this value to the result. A key
         // written as an expression needs the same declaration as an alias.
@@ -526,6 +566,7 @@ pub(super) fn project_with_probes<'sql, T, I>(
             }
         }
     }
+    let mut having_slots = BTreeMap::new();
     let grouped = if project_windows {
         let targets = query.projection.iter().map(|t| &t.expression).chain(hidden_keys.iter().copied());
         let mut keys = Vec::new();
@@ -538,9 +579,10 @@ pub(super) fn project_with_probes<'sql, T, I>(
         let targets = query.projection.iter().map(|t| &t.expression).chain(hidden_keys.iter().copied());
         let ids = group_probes.iter().map(|(id, _)| *id).collect::<Vec<_>>();
         let targets = query.group_parameters.iter().chain(targets);
-        let (inputs, mut projected, tests) = bindings.group_projection(keys, targets, &query.having, &ids)?;
-        projected.drain(..query.group_parameters.len());
-        Some((inputs, projected, tests))
+        let mut group = bindings.group_projection(keys, targets, &query.having, &ids)?;
+        having_slots = query.common_having_slots(&group, &slot_expressions);
+        group.expressions.drain(..query.group_parameters.len());
+        Some(group)
     } else {
         None
     };
@@ -552,7 +594,7 @@ pub(super) fn project_with_probes<'sql, T, I>(
         output.push(output_column(key)?);
     }
     let targets = match &grouped {
-        Some((inputs, _, _)) => inputs.iter().collect::<Vec<_>>(),
+        Some(group) => group.inputs.iter().collect::<Vec<_>>(),
         None => query.projection.iter().map(|t| &t.expression).collect(),
     };
     let target_count = targets.len();
@@ -612,12 +654,12 @@ pub(super) fn project_with_probes<'sql, T, I>(
                 }
                 if let Some(kind) = aggregate.function.and_then(|f| sql_types::postgres::builtins::procedure::ordered_set(f.oid)) {
                     let keys = &slot_expressions[..group_keys.len()];
-                    let (inputs, direct, _) = bindings.group_projection(
+                    let expression::LoweredGroup { inputs, expressions: direct, .. } = bindings.group_projection(
                         keys.iter().map(|e| (*e).clone()).collect(), aggregate.arguments.iter(), &[], &[],
                     )?;
                     let group_slots = inputs.iter().map(|arg| {
-                        keys.iter().zip(&group_keys)
-                            .find_map(|(expr, key)| (*expr == arg).then_some(key.slot))
+                        expression_order.iter().copied()
+                            .find_map(|slot| (keys[slot] == arg).then_some(group_keys[slot].slot))
                             .ok_or(PlanBuildError::Unsupported)
                     }).collect::<Result<_, _>>()?;
                     let filter = if let Some(test) = &aggregate.filter {
@@ -783,8 +825,10 @@ pub(super) fn project_with_probes<'sql, T, I>(
                         },
                         (AggregateFunction::Min | AggregateFunction::Max | AggregateFunction::BoolAnd
                             | AggregateFunction::BoolOr | AggregateFunction::Every, 1) =>
-                            AggregateExpr::Extremum {slot: first, maximum: matches!(kind,
-                                AggregateFunction::Max | AggregateFunction::BoolOr)},
+                            AggregateExpr::Extremum {
+                                slot: first, maximum: matches!(kind, AggregateFunction::Max | AggregateFunction::BoolOr),
+                                phase: TransitionPhase::Serial,
+                            },
                         (_, 0) => return Err(PlanBuildError::Unsupported),
                         (_, arity) => {
                             let proc = aggregate.function.ok_or(PlanBuildError::Unsupported)?;
@@ -917,6 +961,7 @@ pub(super) fn project_with_probes<'sql, T, I>(
                         | AggregateFunction::Every | AggregateFunction::BoolOr, [argument]) => {
                         aggregates.push(AggregateExpr::Extremum {
                             slot, maximum: matches!(kind, AggregateFunction::Max | AggregateFunction::BoolOr),
+                            phase: TransitionPhase::Serial,
                         });
                         argument
                     }
@@ -996,9 +1041,21 @@ pub(super) fn project_with_probes<'sql, T, I>(
                 (argument, output_column(argument)?)
             }
             expression if !group_keys.is_empty() => {
-                let slot = slot_expressions[..group_keys.len()].iter().zip(&columns)
-                    .position(|(key, column)| *key == expression && column.sql_type == descriptor.sql_type)
-                    .ok_or(PlanBuildError::Unsupported)?;
+                // Equal expressions can name different dimensions. An alias
+                // or ordinal identifies its own output even when a subtotal
+                // omits it. A post-group projection remaps those outputs.
+                let referenced = query.group_keys.iter().position(|key| {
+                    let Expr::OutputRef { index, .. } = &key.expression else { return false };
+                    match &grouped {
+                        Some(group) => group.expressions[index.0].input_slot() == Some(physical_expr::InputSlot(idx)),
+                        None => index.0 == idx,
+                    }
+                });
+                let slot = referenced.or_else(|| having_slots.get(&idx).copied()).or_else(|| {
+                    expression_order.iter().copied().find(|&slot| {
+                        slot_expressions[slot] == expression && columns[slot].sql_type == descriptor.sql_type
+                    })
+                }).ok_or(PlanBuildError::Unsupported)?;
                 aggregates.push(AggregateExpr::GroupKey(physical_expr::InputSlot(slot)));
                 continue;
             }
@@ -1255,6 +1312,7 @@ pub(super) fn project_with_probes<'sql, T, I>(
                     AggregateFunction::Min | AggregateFunction::Max | AggregateFunction::Every
                     | AggregateFunction::BoolAnd | AggregateFunction::BoolOr => AggregateExpr::Extremum {
                         slot, maximum: matches!(function, AggregateFunction::Max | AggregateFunction::BoolOr),
+                        phase: TransitionPhase::Serial,
                     },
                     _ => return Err(PlanBuildError::Unsupported),
                 };
@@ -1528,7 +1586,7 @@ pub(super) fn project_with_probes<'sql, T, I>(
                 };
             }
         }
-        if let Some((_, expressions, predicates)) = post_group {
+        if let Some(expression::LoweredGroup { expressions, predicates, .. }) = post_group {
             // This projection may renumber or replace the ordering slots.
             sorted_by.clear();
             if !predicates.is_empty() {

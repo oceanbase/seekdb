@@ -201,7 +201,7 @@ impl Step {
                     emit(Flag("Inner Unique", true));
                 }
                 let fallback = match algorithm {
-                    Algorithm::Hash(keys) => {
+                    Algorithm::Hash(keys) | Algorithm::ParallelHash(keys) => {
                         emit(Text("Hash Cond", &conjunction(keys)));
                         Some("Hash Build Fallbacks")
                     }
@@ -278,7 +278,7 @@ impl Step {
                     emit(Rescan("SubPlan Build Fallbacks", self.fallbacks));
                 }
             }
-            Operator::Hash => {
+            Operator::Hash | Operator::ParallelHash => {
                 if self.fallbacks > 0 {
                     emit(Count("Hash Build Fallbacks", self.fallbacks));
                 }

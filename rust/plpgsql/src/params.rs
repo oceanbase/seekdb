@@ -25,8 +25,21 @@ enum Member {
 
 type SlotRef = (usize, Option<Member>);
 
+pub(crate) struct CaseOperand<'a> {
+    pub name: &'a str,
+    pub ty: SqlType,
+    pub value: ScalarValue,
+}
+
+#[derive(PartialEq)]
+enum Parameter {
+    Local(SlotRef),
+    CaseOperand,
+}
+
 pub(crate) enum Bindings<'a, 'p> {
     Locals(&'a Frame<'p>, Scope),
+    Case(&'a Frame<'p>, Scope, &'a CaseOperand<'a>),
     Using(Vec<(SqlType, ScalarValue)>),
 }
 
@@ -34,20 +47,24 @@ struct Locals<'a, 'p> {
     host: &'a dyn Host,
     frame: &'a Frame<'p>,
     scope: Scope,
-    parameters: Vec<SlotRef>,
+    operand: Option<&'a CaseOperand<'a>>,
+    parameters: Vec<Parameter>,
 }
 
 impl Bindings<'_, '_> {
     pub fn bind<T>(&self, host: &dyn Host, f: impl FnOnce(Bind<'_>) -> T) -> T {
-        match self {
-            Self::Using(values) => f(Bind::Positional(values)),
-            Self::Locals(frame, scope) => f(Bind::Named(&mut Locals {
-                host,
-                frame,
-                scope: *scope,
-                parameters: Vec::new(),
-            })),
-        }
+        let (frame, scope, operand) = match self {
+            Self::Using(values) => return f(Bind::Positional(values)),
+            Self::Locals(frame, scope) => (*frame, *scope, None),
+            Self::Case(frame, scope, operand) => (*frame, *scope, Some(*operand)),
+        };
+        f(Bind::Named(&mut Locals {
+            host,
+            frame,
+            scope,
+            operand,
+            parameters: Vec::new(),
+        }))
     }
 }
 
@@ -84,11 +101,14 @@ impl Parameters for Locals<'_, '_> {
 
     fn resolve(&mut self, path: &[&str]) -> Option<usize> {
         let slot = match path {
-            [name] => self.lookup(None, name, None),
-            [label, name] => self.lookup(Some(label), name, None),
-            [label, name, field] => self.lookup(Some(label), name, Some(field)),
-            _ => None,
-        }?;
+            [name] if self.operand.is_some_and(|operand| operand.name == *name) => {
+                Parameter::CaseOperand
+            }
+            [name] => Parameter::Local(self.lookup(None, name, None)?),
+            [label, name] => Parameter::Local(self.lookup(Some(label), name, None)?),
+            [label, name, field] => Parameter::Local(self.lookup(Some(label), name, Some(field))?),
+            _ => return None,
+        };
         if let Some(id) = self.parameters.iter().position(|s| *s == slot) {
             return Some(id);
         }
@@ -97,7 +117,10 @@ impl Parameters for Locals<'_, '_> {
         Some(id)
     }
     fn value(&self, id: usize, store: bool) -> error::Result<(SqlType, ScalarValue)> {
-        let (slot, field) = self.parameters.get(id).ok_or_else(sql_error::invalid_row)?;
+        let Parameter::Local((slot, field)) = self.parameters.get(id).ok_or_else(sql_error::invalid_row)? else {
+            let operand = self.operand.ok_or_else(sql_error::invalid_row)?;
+            return Ok((operand.ty.clone(), operand.value.clone()));
+        };
         let slot = *slot;
         let frame = self.frame;
         let ns = &frame.program.namespace;
@@ -171,7 +194,10 @@ impl Parameters for Locals<'_, '_> {
         Ok((ty, value))
     }
     fn name(&self, id: usize) -> error::Result<(usize, String)> {
-        let (slot, field) = self.parameters.get(id).ok_or_else(sql_error::invalid_row)?;
+        let Parameter::Local((slot, field)) = self.parameters.get(id).ok_or_else(sql_error::invalid_row)? else {
+            let operand = self.operand.ok_or_else(sql_error::invalid_row)?;
+            return Ok((id, operand.name.to_owned()));
+        };
         let slot = *slot;
         let (order, name) = self
             .frame
