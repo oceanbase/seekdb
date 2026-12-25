@@ -48,7 +48,7 @@ fn text(value: impl AsRef<[u8]>) -> ScalarValue {
 pub struct Handler {
     // Owned by one handler instance. Never hold this lock while compiling,
     // calling the host, or executing a function (which may recurse).
-    last: Mutex<Option<Compiled>>,
+    programs: Mutex<Vec<Compiled>>,
 }
 
 struct Compiled {
@@ -64,7 +64,7 @@ struct Compiled {
 impl Handler {
     fn program(&self, call: &Call<'_>) -> error::Result<Arc<Program>> {
         let def = &call.definition;
-        // One bounded entry, with neither polymorphic records nor catalog
+        // Bounded entries with neither polymorphic records nor catalog
         // lookups. The full definition is checked even on an OID hit.
         let scalar = |ty: &SqlType| {
             ty.builtin().and_then(Oid::as_builtin).is_some_and(|oid| !oid.pseudo())
@@ -77,7 +77,7 @@ impl Handler {
             && scalar(def.result)
             && def.args.iter().all(scalar);
         if eligible {
-            if let Some(entry) = self.last.lock().unwrap().as_ref() {
+            for entry in self.programs.lock().unwrap().iter() {
                 if entry.oid == call.oid
                     && entry.source.as_ref() == def.source
                     && entry.name.as_ref() == def.name
@@ -91,7 +91,12 @@ impl Handler {
         }
         let program = Arc::new(compile(call.types, def)?);
         if eligible && program.catalog_independent {
-            self.last.lock().unwrap().replace(Compiled {
+            let mut programs = self.programs.lock().unwrap();
+            programs.retain(|p| p.oid != call.oid || p.args.as_ref() != def.args);
+            if programs.len() >= 16 {
+                return Ok(program);
+            }
+            programs.push(Compiled {
                 oid: call.oid,
                 name: def.name.into(),
                 source: def.source.into(),

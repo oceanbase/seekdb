@@ -92,6 +92,10 @@ impl PreparedExpression {
         })
     }
 
+    pub fn retained_bytes(&self) -> usize {
+        self.root.retained_bytes() + std::mem::size_of_val(self.parameters.as_ref())
+    }
+
     pub fn evaluate(
         &self,
         values: &[ScalarValue],

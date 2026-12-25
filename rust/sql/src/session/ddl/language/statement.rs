@@ -77,14 +77,21 @@ struct ScalarPlan {
     columns: Vec<Column>,
 }
 
-/// Bounded scalar plans for the current query. An old
-/// snapshot or private catalog may neither publish nor acquire a plan.
+/// One session owns these immutable plans. Retention is optional and
+/// independently capped so it cannot consume a later query's working memory.
 #[derive(Default)]
-pub(in crate::session) struct StatementExpressions(RefCell<Vec<Arc<SavedScalar>>>);
+pub(in crate::session) struct ScalarPlans(RefCell<Option<PlanSet>>);
+
+struct PlanSet {
+    settings: variables::PlanSettings,
+    generation: u64,
+    entries: Vec<Arc<SavedScalar>>,
+    memory: executor::MemoryBudget,
+}
 
 struct SavedScalar {
     routine: (Oid, Oid),
-    generation: u64,
+    _charge: executor::Reservation,
     source: Box<[u8]>,
     parameters: Vec<Option<SqlType>>,
     resolution: Resolution,
@@ -112,20 +119,49 @@ impl Resolution {
     }
 }
 
-impl StatementExpressions {
-    fn find(&self, routine: (Oid, Oid), generation: u64, sql: &[u8]) -> Option<Arc<SavedScalar>> {
-        self.0.borrow().iter().find(|entry| {
-            entry.routine == routine && entry.generation == generation && &*entry.source == sql
-        }).cloned()
+impl ScalarPlans {
+    fn find(
+        &self, settings: &variables::SessionSettings, generation: u64,
+        routine: (Oid, Oid), sql: &[u8],
+    ) -> Option<Arc<SavedScalar>> {
+        let mut slot = self.0.borrow_mut();
+        let set = slot.as_ref()?;
+        if generation != set.generation || !set.settings.matches(settings) {
+            *slot = None;
+            return None;
+        }
+        set.entries.iter().find(|p| p.routine == routine && &*p.source == sql).cloned()
     }
 
-    fn save(&self, entry: SavedScalar) {
-        let mut plans = self.0.borrow_mut();
-        plans.retain(|old| old.generation == entry.generation
-            && (old.routine != entry.routine || old.source != entry.source));
-        // Optional reuse must not grow with dynamically supplied SQL.
-        if plans.len() < 32 {
-            plans.push(Arc::new(entry));
+    fn save(
+        &self, settings: &variables::SessionSettings, generation: u64, routine: (Oid, Oid),
+        sql: &[u8], parameters: Vec<Option<SqlType>>, resolution: Resolution, plan: &Arc<ScalarPlan>,
+    ) {
+        let mut slot = self.0.borrow_mut();
+        let set = slot.get_or_insert_with(|| PlanSet {
+            settings: settings.plan_settings(), generation, entries: Vec::new(),
+            memory: executor::MemoryBudget::new(256 * 1024, None),
+        });
+        // Preparation can reenter SQL. Never publish into another environment.
+        if generation != set.generation || !set.settings.matches(settings) {
+            return;
+        }
+        set.entries.retain(|p| p.routine != routine || &*p.source != sql);
+        if set.entries.len() >= 32 {
+            return;
+        }
+        let names = resolution.names.iter().flatten()
+            .map(|s| size_of::<String>() + s.capacity()).sum::<usize>();
+        let bytes = size_of::<SavedScalar>() + size_of::<ScalarPlan>() + sql.len() + names
+            + resolution.lookups.capacity() * size_of::<Option<usize>>()
+            + plan.expression.retained_bytes() + plan.ids.capacity() * size_of::<usize>()
+            + plan.columns.iter().map(|(name, _)| size_of::<Column>() + name.capacity()).sum::<usize>()
+            + parameters.capacity() * size_of::<Option<SqlType>>();
+        let mut charge = set.memory.reserve();
+        if charge.grow(bytes).is_ok() {
+            set.entries.push(Arc::new(SavedScalar {
+                routine, _charge: charge, source: sql.into(), parameters, resolution, plan: plan.clone(),
+            }));
         }
     }
 }
@@ -673,11 +709,11 @@ impl Statements for Invocation<'_, '_> {
             {
                 return None;
             }
-            Some((&self.session.routines.as_ref()?.plans, routine, access.snapshot.catalog_generation()?))
+            Some((&self.session.scalar_plans, routine, access.snapshot.catalog_generation()?))
         });
         if let (Some((slot, routine, generation)), Bind::Named(locals)) = (cache, &mut bind) {
             // Release the cache borrow before callbacks into the language.
-            if let Some(saved) = slot.find(routine, generation, input) {
+            if let Some(saved) = slot.find(env.settings(), generation, routine, input) {
                 if let Some(initial) = saved.rebind(*locals)? {
                     return Ok(Box::new(ScalarExecution {
                         host: self, plan: saved.plan.clone(), initial, epoch: self.expression_epoch.get(),
@@ -739,10 +775,7 @@ impl Statements for Invocation<'_, '_> {
                 }
                 let plan = Arc::new(ScalarPlan { expression, ids, columns });
                 if let Some((slot, routine, generation)) = cache {
-                    slot.save(SavedScalar {
-                        routine, generation, source: input.into(), parameters: args.types,
-                        resolution, plan: plan.clone(),
-                    });
+                    slot.save(env.settings(), generation, routine, input, args.types, resolution, &plan);
                 }
                 return Ok(Box::new(ScalarExecution {
                     host: self, plan, initial: args.values, epoch: self.expression_epoch.get(),

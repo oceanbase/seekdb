@@ -16,6 +16,7 @@
 mod cursor;
 mod host;
 mod statement;
+pub(in crate::session) use statement::ScalarPlans;
 use std::sync::Arc;
 mod trigger;
 mod types;
@@ -50,7 +51,6 @@ struct Routine {
 #[derive(Default)]
 pub(in crate::session) struct StatementRoutines {
     definitions: RefCell<Vec<(Oid, u64, Arc<Routine>)>>,
-    plans: statement::StatementExpressions,
 }
 
 impl Routine {

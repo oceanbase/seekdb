@@ -96,7 +96,34 @@ pub struct SessionSettings {
     reported: BTreeMap<Key, String>,
 }
 
+/// A prepared plan can depend on session-local parsing and name resolution.
+/// Weak references observe copy-on-write changes without pinning savepoints,
+/// temporary overrides, or the inherited snapshot in a plan cache.
+pub struct PlanSettings {
+    inherited: std::sync::Weak<Snapshot>,
+    overrides: std::sync::Weak<Overrides>,
+    login: (u32, Value, bool),
+    defaults: BTreeMap<Key, (Source, Value)>,
+}
+
+impl PlanSettings {
+    pub fn matches(&self, current: &SessionSettings) -> bool {
+        self.overrides.as_ptr() == Arc::as_ptr(&current.values)
+            && self.inherited.as_ptr() == Arc::as_ptr(&current.inherited)
+            && self.login == current.login && self.defaults == current.defaults
+    }
+}
+
 impl SessionSettings {
+    pub fn plan_settings(&self) -> PlanSettings {
+        PlanSettings {
+            inherited: Arc::downgrade(&self.inherited),
+            overrides: Arc::downgrade(&self.values),
+            login: self.login.clone(),
+            defaults: self.defaults.clone(),
+        }
+    }
+
     pub fn inherit(global: Arc<Snapshot>) -> Self {
         Self {
             placeholders: Arc::default(),
@@ -482,6 +509,27 @@ pub(crate) fn parse_path(mut input: &str) -> Option<Vec<String>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn plan_settings_follow_assignments_and_savepoints_without_holding_the_session() {
+        let mut s = SessionSettings::inherit(Arc::new(Snapshot::default()));
+        let original = s.plan_settings();
+        s.assign(Key::SearchPath, Some(Value::Text("a".into())), false, false);
+        assert!(!original.matches(&s));
+        let saved = s.plan_settings();
+        s.savepoint(b"scope");
+        s.assign(Key::SearchPath, Some(Value::Text("b".into())), true, true);
+        assert!(!saved.matches(&s));
+        assert_eq!(s.search_path(), ["b"]);
+        s.rollback_to(b"scope");
+        assert_eq!(s.search_path(), ["a"]);
+        assert!(saved.matches(&s));
+        s.set_login(11, "alice".into(), false);
+        assert!(!saved.matches(&s));
+        let alice = s.plan_settings();
+        s.apply_default(Source::Role, Key::WorkMem, Value::Integer(9000));
+        assert!(!alice.matches(&s));
+    }
 
     #[test]
     fn nested_definer_roles_do_not_escape_with_session_assignments() {

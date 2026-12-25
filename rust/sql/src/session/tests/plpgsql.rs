@@ -643,3 +643,21 @@ fn repeated_scalar_calls_keep_independent_plans_and_fresh_nulls() {
         }
     });
 }
+
+#[test]
+fn saved_scalar_plans_follow_date_style_and_rollback() {
+    with_session(|session| {
+        query(session, "SET DateStyle = 'ISO, MDY'").unwrap();
+        query(session, "CREATE FUNCTION read_month(x int) RETURNS int LANGUAGE plpgsql AS $$
+            BEGIN RETURN x + extract(month from date '02/03/2026')::int; END $$").unwrap();
+        let read = |session: &mut Session| {
+            query(session, "SELECT read_month(10)").unwrap()[0][0].as_i64().unwrap()
+        };
+        assert_eq!(read(session), Some(12));
+        query(session, "BEGIN").unwrap();
+        query(session, "SET LOCAL DateStyle = 'ISO, DMY'").unwrap();
+        assert_eq!(read(session), Some(13));
+        query(session, "ROLLBACK").unwrap();
+        assert_eq!(read(session), Some(12));
+    });
+}

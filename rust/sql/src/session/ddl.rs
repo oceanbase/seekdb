@@ -191,7 +191,7 @@ mod support;
 mod rule;
 mod trigger;
 mod language;
-pub(super) use language::StatementRoutines;
+pub(super) use language::{ScalarPlans, StatementRoutines};
 mod sql_source;
 mod cast;
 pub(super) mod opclass;

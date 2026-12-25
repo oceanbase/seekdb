@@ -294,6 +294,7 @@ impl From<sql_error::Diagnostic> for Notice {
 pub struct Session {
     wasm_budget: wasm_runtime::StatementBudget,
     routines: Option<ddl::StatementRoutines>,
+    scalar_plans: ddl::ScalarPlans,
     wasm_instance: Option<wasm_runtime::language::InstanceSlot>,
     pub(crate) memory: executor::MemoryBudget,
     worker: Option<parallel::Worker>,
@@ -428,6 +429,7 @@ impl Session {
         Self {
             wasm_budget: Default::default(),
             routines: None,
+            scalar_plans: Default::default(),
             wasm_instance: None,
             memory: executor::MemoryBudget::default(),
             instance,
