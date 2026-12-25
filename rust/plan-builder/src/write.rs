@@ -138,6 +138,16 @@ fn select_rows(
 }
 
 impl WriteColumn {
+    /// Compile a rule projection against the event row, applying the same
+    /// destination type and length checks as an ordinary INSERT.
+    pub fn row_assignment(
+        &self,
+        value: &query::Expr,
+        source: &[u64],
+    ) -> Result<Arc<PhysicalExpr>, PlanBuildError> {
+        self.assignment(&mut PhysicalExprBuilder::standalone(source), value, self.sql_type.clone())
+    }
+
     fn assignment(
         &self,
         builder: &mut PhysicalExprBuilder<'_>,

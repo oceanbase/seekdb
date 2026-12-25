@@ -124,32 +124,31 @@ impl BoundRules {
             };
             for rule in resolver.row_rules(source.oid(), event)? {
                 let start = planning.as_ref().map(|_| std::time::Instant::now());
-                let mut fields = Vec::new();
-                for (old, mut expr) in rule.fields {
-                    let columns = if old {
+                let mut fields = rule.fields;
+                for (old, expr) in &mut fields {
+                    let columns = if *old {
                         source.virtual_columns()
                     } else {
                         new_columns.as_ref().ok_or(catalog::Error::InvalidCatalog)?
                     };
-                    columns.expand_row(&mut expr);
+                    columns.expand_row(expr);
                     for oid in expr.called_functions() {
                         resolver.require_execute(oid)?;
                     }
-                    let program = plan_builder::build_row_expression(&expr, &ids)
-                        .map_err(|_| sql_error::unsupported())?;
-                    fields.push((old, program));
                 }
                 if let Some(dest) = rule.target {
                     let target = access.rule_target(&dest, delete)?;
+                    let columns = crate::rows::write_columns(&target);
                     let mut projection = Vec::new();
                     let width = dest.columns.len();
-                    for (id, (old, program)) in dest.columns.into_iter().cycle().zip(fields) {
-                        let slot = target
-                            .codec()
-                            .columns()
-                            .iter()
-                            .position(|c| c.id == id)
-                            .ok_or(catalog::Error::InvalidCatalog)?;
+                    for (index, (id, (old, expr))) in dest.columns.into_iter().cycle().zip(fields).enumerate() {
+                        let slot = columns.iter().position(|c| c.id == id).ok_or(catalog::Error::InvalidCatalog)?;
+                        let partial = rule.paths.get(index % width).is_some_and(|p| !p.assignment.path.is_empty());
+                        let program = if delete || partial {
+                            plan_builder::build_row_expression(&expr, &ids)
+                        } else {
+                            columns[slot].row_assignment(&expr, &ids)
+                        }.map_err(|_| sql_error::unsupported())?;
                         projection.push((slot, old, program));
                     }
                     let input = if delete {
@@ -177,7 +176,10 @@ impl BoundRules {
                         times.push(start.elapsed());
                     }
                 } else {
-                    rules.suppress.extend(fields);
+                    for (old, expr) in fields {
+                        let program = plan_builder::build_row_expression(&expr, &ids).map_err(|_| sql_error::unsupported())?;
+                        rules.suppress.push((old, program));
+                    }
                 }
             }
         }
