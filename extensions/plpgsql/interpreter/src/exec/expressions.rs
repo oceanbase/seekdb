@@ -36,12 +36,16 @@ impl Bound<'_> {
                 _ => None,
             }
         })?;
-        let Some(value) = value else { return Ok(None) };
-        Ok(Some(Evaluated {
+        Ok(value.map(|value| self.result(value)))
+    }
+
+    #[inline]
+    fn result(&self, value: ScalarValue) -> Evaluated {
+        Evaluated {
             ty: self.result_type,
             value: Datum::from_scalar(self.result_type, value),
             parameterized: self.parameterized,
-        }))
+        }
     }
 }
 
@@ -75,23 +79,29 @@ impl Execution<'_> {
         let result = if expr.row.is_none() {
             let (plan, slots) =
                 crate::params::prepare_expression(self.host, &self.frame, scope, &expr.sql)?;
-            let result = self.read_plan(&expr.sql, destination, &*plan)?;
             let result_type = match plan.columns() {
                 [(_, ty)] => ty.builtin(),
                 _ => None,
             };
             if let (Some(slots), Some(result_type)) = (slots, result_type) {
-                if self.frame.expressions.is_empty() {
-                    self.frame.expressions.resize_with(self.frame.program.expression_count, || None);
-                }
-                self.frame.expressions[expr.site] = Some(Box::new(Bound {
+                // The first result has the same scalar contract as later
+                // evaluations. Avoid constructing a temporary record for it.
+                let rows = self.read_rows(&expr.sql, destination, &*plan)?;
+                let value = rows.first.into_iter().flatten().next().unwrap_or(ScalarValue::NULL);
+                let bound = Box::new(Bound {
                     result_type,
                     parameterized: plan.parameterized(),
                     plan,
                     slots,
-                }));
+                });
+                let result = bound.result(value);
+                if self.frame.expressions.is_empty() {
+                    self.frame.expressions.resize_with(self.frame.program.expression_count, || None);
+                }
+                self.frame.expressions[expr.site] = Some(bound);
+                return Ok(result);
             }
-            result
+            self.read_plan(&expr.sql, destination, &*plan)?
         } else {
             self.block_query(
                 &expr.sql,

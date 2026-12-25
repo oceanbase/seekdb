@@ -315,12 +315,12 @@ impl Execution<'_> {
         self.read_plan(source, destination, &*plan)
     }
 
-    fn read_plan(
+    fn read_rows(
         &self,
         source: &[u8],
         destination: Destination<'_>,
         plan: &dyn sql_spi::Plan,
-    ) -> error::Result<QueryResult> {
+    ) -> error::Result<sql_spi::Output> {
         if matches!(destination, Destination::Subscript) {
             if let [column] = plan.columns() {
                 read::check_subscript(self.host.types(), column.1.oid())?;
@@ -344,6 +344,16 @@ impl Execution<'_> {
             })
         })?;
         read::check_cardinality(destination, rows.processed)?;
+        Ok(rows)
+    }
+
+    fn read_plan(
+        &self,
+        source: &[u8],
+        destination: Destination<'_>,
+        plan: &dyn sql_spi::Plan,
+    ) -> error::Result<QueryResult> {
+        let rows = self.read_rows(source, destination, plan)?;
         let mut row = Datum::query_row(self.host.types(), plan.columns(), rows.first)?;
         if let (Destination::Row(flags), Datum::Row(_, fields)) = (destination, &mut row) {
             if flags.len() != fields.len() {
