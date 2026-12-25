@@ -120,8 +120,7 @@ fn drop_dependents(
             oid if oid == Rewrite::DEF.oid => {
                 let rule = read.require::<Rewrite>(id)?;
                 if dropping(ObjectAddress::relation(rule.ev_class)) { continue; }
-                if rule.is_write_rule() { rule.description(read)? }
-                else { format!("{} {}", rule.view_kind(read)?, name(rule.ev_class)?) }
+                    format!("{} {}", rule.view_kind(read)?, name(rule.ev_class)?)
             }
             oid if oid == Class::DEF.oid && object.sub_id == 0 => {
                 let Some(index) = read.get::<IndexEntry>(id)? else { continue };
@@ -171,19 +170,10 @@ pub struct DependencyClosure<'a> {
 }
 
 impl Rewrite {
-    fn is_write_rule(&self) -> bool {
-        matches!(self.ev_type.as_str(), "2" | "3" | "4")
-    }
-
     pub(super) fn description(&self, read: Reader<'_>) -> Result<String, Error> {
         let owner = read.require::<Class>(self.ev_class)?;
         let kind = if owner.relkind == "v" { "view" } else { "table" };
-        if !self.is_write_rule() {
-            // The view's SELECT rule is named as a row-type user, without
-            // quoting it as an identifier in an executable SQL command.
-            return Ok(format!("rule {} on {kind} {}", self.rulename, owner.relname));
-        }
-        Ok(format!("rule {} on {kind} {}", quote(self.rulename.clone()), quote(owner.relname)))
+        Ok(format!("rule {} on {kind} {}", self.rulename, owner.relname))
     }
 }
 
@@ -304,15 +294,10 @@ impl CatalogEdit<'_> {
                     let rule = read.require::<Rewrite>(row.objid)?;
                     let owner = ObjectAddress::relation(rule.ev_class);
                     if roots.contains_key(&owner) { continue; }
-                    if rule.is_write_rule() {
-                        if !seen.insert(edge.dependent) { continue; }
-                        rule.description(read)?
-                    } else {
-                        if !seen.insert(owner) { continue; }
-                        let label = format!("{} {}", rule.view_kind(read)?, name(rule.ev_class)?);
-                        pending.push_back((owner, Some(label.clone())));
-                        label
-                    }
+                    if !seen.insert(owner) { continue; }
+                    let label = format!("{} {}", rule.view_kind(read)?, name(rule.ev_class)?);
+                    pending.push_back((owner, Some(label.clone())));
+                    label
                 } else if row.classid == Proc::DEF.oid {
                     if !seen.insert(edge.dependent) { continue; }
                     format!("function {}", resolver.object_name(Oid::REGPROCEDURE, row.objid)?)
@@ -428,24 +413,6 @@ impl CatalogEdit<'_> {
                     if let Some(error) = constraint_index {
                         return Err(error);
                     }
-                    let mut rules = BTreeSet::new();
-                    for dependency in writer.read.incoming(*root)? {
-                        let edge = dependency.edge()?;
-                        if edge.kind == DependencyKind::Normal && edge.dependent.class_id == Rewrite::DEF.oid {
-                            rules.insert(edge.dependent.object_id);
-                        }
-                    }
-                    let mut blockers = Vec::new();
-                    for oid in rules {
-                        let rule = writer.read.require::<Rewrite>(oid)?;
-                        if rule.is_write_rule() && !roots.contains_key(&ObjectAddress::relation(rule.ev_class)) {
-                            blockers.push(crate::Dependent::from(rule.description(writer.read)?));
-                        }
-                    }
-                    if !blockers.is_empty() {
-                        let table = writer.read.require::<Class>(root.object_id)?;
-                        return Err(Error::ObjectInUse(format!("table {}", quote(table.relname)), blockers));
-                    }
                 }
             }
             Err(error)
@@ -453,13 +420,6 @@ impl CatalogEdit<'_> {
         // Explicit targets have already been locked. Cascade can also
         // discover views through a source column or a namespace.
         for address in &order {
-            if address.class_id == Rewrite::DEF.oid && !roots.contains_key(address) {
-                let rule = writer.read.require::<Rewrite>(address.object_id)?;
-                if rule.is_write_rule() && !order.contains(&ObjectAddress::relation(rule.ev_class)) {
-                    let view = writer.read.require::<Class>(rule.ev_class)?;
-                    self.lock_relation_path(view, catalog_storage::ObjectLockMode::AccessExclusive)?;
-                }
-            }
             if let Some(kind) = SupportKind::from_class(address.class_id) {
                 if !roots.contains_key(address) { kind.lock(self, address.object_id)?; }
             }
@@ -953,13 +913,6 @@ impl DependencyClosure<'_> {
                     tables.push(format!("type {}", resolver.format_type(ty.oid, None)?));
                 }
             }
-            if object.class_id == Rewrite::DEF.oid {
-                let rule = self.writer.read.require::<Rewrite>(object.object_id)?;
-                if rule.is_write_rule() && !self.selected.contains(&ObjectAddress::relation(rule.ev_class)) {
-                    let label = rule.description(read)?;
-                    if !tables.contains(&label) { tables.push(label); }
-                }
-            }
             if object.class_id != Class::DEF.oid || object.sub_id != 0 {
                 continue;
             }
@@ -1326,17 +1279,6 @@ impl Writer<'_> {
             id if id == Rewrite::DEF.oid => {
                 let rule = self.read.require::<Rewrite>(oid)?;
                 self.remove(&rule)?;
-                if rule.is_write_rule() {
-                    if let Some(owner) = self.read.get::<Class>(rule.ev_class)? {
-                        if owner.relkind != "v" && !self.read.children::<Rewrite>(Oid(2693), owner.oid)?
-                            .iter().any(|r| r.oid != rule.oid) {
-                            let mut next = owner.clone();
-                            next.relhasrules = 0;
-                            self.change(Some(&owner), Some(&next))?;
-                        }
-                    }
-                    self.invalidate_relation(rule.ev_class)?;
-                }
             }
             id if id == Namespace::DEF.oid => {
                 let ns = self.read.require::<Namespace>(oid)?;

@@ -2564,3 +2564,19 @@ fn sql_body_returning_completes_writes_before_limit() {
         [vec![ScalarValue::integer(5)], vec![ScalarValue::integer(6)]]
     );
 }
+
+#[test]
+fn view_depth_limit_does_not_affect_the_next_statement() {
+    let dir = tempfile::tempdir().unwrap();
+    let instance = Instance::open(dir.path()).unwrap();
+    let config = Arc::new(Config::open(&dir.path().join("etc/test.conf"), Default::default()).unwrap());
+    let mut session = Session::new(instance.main, config, || false, 1);
+    query(&mut session, "CREATE TABLE v0(id INT PRIMARY KEY)").unwrap();
+    query(&mut session, "INSERT INTO v0 VALUES (7)").unwrap();
+    for i in 1..=32 {
+        query(&mut session, &format!("CREATE VIEW v{i} AS SELECT id FROM v{}", i - 1)).unwrap();
+    }
+    let err = query(&mut session, "SELECT id FROM v32").unwrap_err();
+    assert_eq!(crate::into_diagnostic(err).unwrap().state, sql_error::SqlState::PROGRAM_LIMIT_EXCEEDED);
+    assert_eq!(query(&mut session, "SELECT id FROM v1").unwrap(), vec![vec![ScalarValue::integer(7)]]);
+}

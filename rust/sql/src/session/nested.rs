@@ -243,23 +243,6 @@ impl<'a> NestedSql<'a> {
         Ok(result)
     }
 
-    pub(super) fn rule_write(
-        &self,
-        pending: &mut DeferredChecks,
-        write: WriteSource<'_>,
-    ) -> error::Result<(u64, Option<QueryRows>, super::write::CommandPlan)> {
-        let (result, checks) = self.statement(|access, checks| {
-            let notice = |message| self.session.function_notice(message);
-            let mut writer = self
-                .session
-                .statement_writer(access, &notice, self.can_rebind())?;
-            self.session
-                .run_rule_product(access, &mut writer, self.control, checks, write)
-        })?;
-        pending.append(checks);
-        Ok(result)
-    }
-
     pub(super) fn explain(
         &self,
         query: QuerySource<'_>,

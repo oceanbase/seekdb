@@ -110,12 +110,6 @@ pub(in crate::session::explain) fn conflict_filter(
 }
 
 impl Plan {
-    pub(in crate::session::explain) fn never_executed(&mut self) {
-        for step in &mut self.steps {
-            step.runtime = Runtime::NeverExecuted;
-        }
-    }
-
     pub(in crate::session) fn with_gate(mut self, test: Option<&str>, rows: Option<u64>) -> Self {
         if let Some(test) = test {
             let child = Id(self.steps.len() - 1);

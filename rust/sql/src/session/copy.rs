@@ -302,33 +302,6 @@ impl Session {
         Ok(std::str::from_utf8(path)?.to_owned())
     }
 
-    fn check_copy_rules(&self, query: &parser::Node) -> error::Result<()> {
-        use catalog::TriggerEvent::*;
-        let Some((target, event)) = query.simple_insert_target().map(|(t, _)| (t, Insert))
-            .or_else(|| query.as_update()?.sources().first()?.as_named_table().map(|t| (t, Update)))
-            .or_else(|| query.as_delete()?.sources().first()?.as_named_table().map(|t| (t, Delete)))
-        else { return Ok(()) };
-        let access = self.read_access()?;
-        let resolver = access.resolver()?;
-        let name = crate::rows::table_name((&target).into())?;
-        let Some(table) = resolver.relation(name)? else { return Ok(()) };
-        if !table.has_write_rules()? { return Ok(()); }
-        let message = if let Some(rule) = resolver.statement_rule(table.oid(), event)? {
-            match rule.actions.as_slice() {
-                [] if rule.instead => "DO INSTEAD NOTHING rules are not supported for COPY",
-                [] => return Ok(()),
-                _ if !rule.instead => "DO ALSO rules are not supported for COPY",
-                _ if rule.condition.is_some() => "conditional DO INSTEAD rules are not supported for COPY",
-                [_, _, ..] => "multi-statement DO INSTEAD rules are not supported for COPY",
-                [catalog::StatementAction::Notify(_)] => "COPY query must not be a utility command",
-                [_] => "COPY query must have a RETURNING clause",
-            }
-        } else if resolver.row_rules(table.oid(), event)?.iter().any(|rule| rule.target.is_some()) {
-            "DO ALSO rules are not supported for COPY"
-        } else { return Ok(()) };
-        Err(Diagnostic::error(SqlState::FEATURE_NOT_SUPPORTED, message).into())
-    }
-
     pub(super) fn prepare_copy_query(
         &mut self, copy: parser::CopyQuerySyntax<'_>, source: &[u8], settings: crate::CompileSettings,
     ) -> error::Result<Reply> {
@@ -337,7 +310,6 @@ impl Session {
         }
         if copy.query.kind() != parser::NodeKind::Select {
             let returning = copy.query.returning_projection();
-            self.check_copy_rules(returning.as_ref().map_or(copy.query, |(write, _)| write))?;
             if returning.is_none() && !copy.query.merge_returns_rows() {
                 return Err(Diagnostic::error(SqlState::FEATURE_NOT_SUPPORTED, "COPY query must have a RETURNING clause").into());
             }
@@ -510,7 +482,7 @@ impl Session {
             let mut rows = vec![assignments];
             if options.default.is_some() { rows.push(Vec::new()); }
             let plan = crate::write::plan_write(
-                BoundWrite::Insert { rows, on_conflict_do_nothing: false }, &columns,
+                BoundWrite::Insert(query::InsertValues { rows, on_conflict_do_nothing: false }), &columns,
             )?;
             crate::write::check_default_privileges(access.resolver()?, &columns)?;
             let WriteOperation::Insert { mut rows, layout, .. } = plan.operation else {
@@ -590,7 +562,7 @@ impl Session {
                     Target::Table(table) => copy.consume(access, source, &mut writer.statement(&[], eval), table, eval, control, session, &progress),
                     Target::View(view) => {
                         let mut rows = ViewRows {
-                            terms: None, joined: None, action: None,
+                            terms: None,
                             writer, access, checks: &[], eval, control, old: None, captured: &[],
                         };
                         copy.consume(access, source, &mut rows, view, eval, control, session, &progress)

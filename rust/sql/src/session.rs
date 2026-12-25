@@ -53,7 +53,6 @@ mod authorization;
 mod nested;
 pub(crate) mod trigger;
 mod explain;
-pub(crate) use write::{BoundRules, StatementProducts};
 pub(crate) use explain::{ViewFilters, ViewInput, WriteSourcePlan};
 pub(crate) use write::ViewJoinMetrics;
 mod write;
@@ -320,7 +319,6 @@ pub struct Session {
     native_host: Option<Arc<dyn trigger::native::INativeTriggerHost>>,
     execution_roles: authorization::ExecutionRoles,
     pub(crate) activity: nested::RelationActivity,
-    rewriting: RefCell<Vec<(Oid, catalog::TriggerEvent)>>,
     nested_command: std::cell::Cell<u64>,
 }
 
@@ -450,7 +448,6 @@ impl Session {
             native_host: None,
             execution_roles: Default::default(),
             activity: Default::default(),
-            rewriting: Default::default(),
             nested_command: Default::default(),
         }
     }

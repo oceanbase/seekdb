@@ -6,5 +6,3 @@ id	data
 1	one
 Warnings:
 NOTICE	00000	trigger "changed" for relation "updates" does not exist, skipping
-Warnings:
-NOTICE	00000	rule "absent" for relation "updates" does not exist, skipping

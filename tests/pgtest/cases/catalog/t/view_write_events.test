@@ -8,8 +8,8 @@ SELECT events & 4 != 0 AS upd, events & 8 != 0 AS ins, events & 16 != 0 AS del F
 select pg_column_is_updatable('event_v'::regclass,1::smallint,false) as expr,pg_column_is_updatable('event_v'::regclass,2::smallint,true) as direct,pg_column_is_updatable('event_e'::regclass,1::smallint,false) as nested;
 select pg_relation_is_updatable(0::regclass,false) as missing,pg_column_is_updatable('event_t'::regclass,(-1)::smallint,false) as systemcol,pg_relation_is_updatable(null::regclass,true) as unknown;
 select table_name,is_updatable,is_insertable_into,is_trigger_updatable,is_trigger_deletable,is_trigger_insertable_into from information_schema.views where table_name like 'event%' and table_schema='public' order by 1;
+--error 0A000
 create rule event_redirect as on insert to event_r do instead insert into event_t values(new.*);
 select pg_relation_is_updatable('event_r'::regclass,false) as redirected;
-drop rule event_redirect on event_r;
 drop view event_e,event_r,event_v;
 drop table event_t;

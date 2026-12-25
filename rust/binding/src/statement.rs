@@ -14,17 +14,13 @@
 
 //! Bound statements, relation metadata and expressions produced by name and type resolution.
 
-use crate::{CommonTableExpr, BoundDelete, BoundInsert, BoundUpdate, Predicate};
+use crate::{BoundDelete, BoundInsert, BoundUpdate, CommonTableExpr, Predicate};
 
 pub(crate) type Source = query::Source<Predicate>;
 pub(crate) type Sources = query::Sources<Predicate>;
 
-pub enum BoundStatement<'sql> {
-    Query(Query<'sql>),
-    Delete(BoundDelete<'sql>),
-    Insert(BoundInsert<'sql>),
-    Update(BoundUpdate<'sql>),
-}
+pub type BoundStatement<'sql> = query::BoundStatement<query::BoundQuery<'sql>, Write<'sql>>;
+pub type Write<'sql> = query::BoundWrite<BoundInsert<'sql>, BoundUpdate<'sql>, BoundDelete<'sql>>;
 
 pub struct BoundWriteFrom<'sql> {
     pub common_tables: Vec<CommonTableExpr<'sql>>,
@@ -36,3 +32,33 @@ pub struct BoundWriteFrom<'sql> {
 pub use query::{Query, RangeTableEntry, RelationRef};
 
 pub use query::TargetEntry;
+
+impl<'sql> BoundWriteFrom<'sql> {
+    fn block_mut<'a>(
+        &'a mut self,
+        filter: &'a mut error::Result<Option<Vec<Predicate>>>,
+    ) -> Result<Option<query::QueryBlock<'a, 'sql>>, &'a error::Error> {
+        // Defer reporting the diagnostic to the caller, preserving assignment error precedence.
+        let filter = filter.as_mut().map_err(|e| &*e)?;
+        Ok(filter.as_deref_mut().map(|filter| query::QueryBlock {
+            relations: &mut self.relations,
+            sources: &mut self.sources,
+            filter,
+            subqueries: &mut self.subqueries,
+            common_tables: &mut self.common_tables,
+            set: None,
+        }))
+    }
+}
+
+impl<'sql> BoundUpdate<'sql> {
+    pub fn block_mut(&mut self) -> Result<Option<query::QueryBlock<'_, 'sql>>, &error::Error> {
+        self.from.block_mut(&mut self.filter)
+    }
+}
+
+impl<'sql> BoundDelete<'sql> {
+    pub fn block_mut(&mut self) -> Result<Option<query::QueryBlock<'_, 'sql>>, &error::Error> {
+        self.from.block_mut(&mut self.filter)
+    }
+}

@@ -16,143 +16,12 @@
 //! RETURNING projection report their outcomes independently of that input.
 use super::super::{
     physical::{Action, ActionDetail, Leaf, Role, Runtime},
-    Plan, StatementPlan, Summary,
+    Plan,
 };
 use super::*;
 use crate::write::InsertStats;
 
-enum Product<'a> {
-    Row(&'a crate::rows::RowInput),
-    Projection(&'a crate::rows::UpdateAction),
-    Insert(
-        &'a physical_plan::write::WriteOperation,
-        Option<&'a crate::write::RuleValues>,
-    ),
-}
-
-fn also_output(
-    access: &Access<'_>,
-    table: &Relation,
-    row: &[physical_plan::write::Assignment],
-    origin: Option<&crate::write::RuleValues>,
-    values: &[values::ScalarValue],
-) -> Result<Vec<String>> {
-    let resolver = access.resolver()?;
-    let fields = origin
-        .map(|v| {
-            v.columns
-                .iter()
-                .enumerate()
-                .map(|(i, id)| (*id, format!(r#""*VALUES*".column{}"#, i + 1)))
-                .collect::<BTreeMap<_, _>>()
-        })
-        .unwrap_or_default();
-    let mut output = Vec::new();
-    for (slot, column) in table.codec().columns().iter().enumerate() {
-        if column.visibility != catalog_types::ColumnVisibility::Visible {
-            continue;
-        }
-        let oid = column.column_type.sql_type.oid();
-        let term = if let Some((_, expr)) =
-            origin.and_then(|o| o.assignments.iter().find(|(id, _)| *id == column.id))
-        {
-            assigned_value(resolver, "", &fields, oid, expr)?
-        } else if let Some(assignment) = row.iter().find(|a| a.slot.0 == slot) {
-            let physical_plan::write::WriteValue::Expression(expr) = &assignment.value else {
-                return Err(sql_error::unsupported());
-            };
-            super::super::physical::assignment(access, expr, values)
-                .ok_or_else(sql_error::unsupported)?
-        } else {
-            assigned_value(
-                resolver,
-                "",
-                &fields,
-                oid,
-                table
-                    .default_expression(slot)
-                    .as_deref()
-                    .unwrap_or(&Expr::Null),
-            )?
-        };
-        output.push(term);
-    }
-    Ok(output)
-}
-
-// Rule tests run against the image handed to the writer, after the
-// input scan has applied its own predicates. NULL does not suppress a row.
-struct RuleChecks {
-    suppress_matches: bool,
-    filter: Option<String>,
-    condition: Option<String>,
-    removed: Option<u64>,
-    matched: Option<u64>,
-}
-
-impl RuleChecks {
-    fn bind(
-        access: &Access<'_>,
-        plan: &WritePlan,
-        terms: &crate::write::WriteTerms,
-    ) -> Result<Option<Box<Self>>> {
-        let suppress = terms
-            .rules
-            .as_ref()
-            .map_or(&[][..], |r| r.suppress.as_slice());
-        let predicate = terms
-            .statement
-            .as_ref()
-            .and_then(|s| s.filter.as_ref())
-            .and_then(|f| f.expr.as_ref().map(|expr| (f, expr)));
-        if suppress.is_empty() && predicate.is_none() {
-            return Ok(None);
-        }
-        let table = access.resolve(plan.target.table.stored()?)?;
-        let test = |prior, expr: &physical_expr::PhysicalExpr| {
-            super::super::Plan::rule_test(access, &table, prior, expr)
-                .ok_or_else(sql_error::unsupported)
-        };
-        let mut filters = Vec::new();
-        let mut condition = None;
-        if let Some((filter, expr)) = predicate {
-            let term = test(filter.old, expr)?;
-            if filter.instead {
-                filters.push(format!("({term} IS NOT TRUE)"));
-            } else {
-                condition = Some(term);
-            }
-        }
-        for (prior, expr) in suppress {
-            filters.push(format!("({} IS NOT TRUE)", test(*prior, expr)?));
-        }
-        Ok(Some(Box::new(Self {
-            suppress_matches: predicate.is_some_and(|(f, _)| f.instead),
-            filter: (!filters.is_empty()).then(|| and(&filters)),
-            condition,
-            removed: None,
-            matched: None,
-        })))
-    }
-
-    fn measure(&mut self, terms: &crate::write::WriteTerms) {
-        let matches = terms.statement.as_ref().map_or(0, |s| s.matched.get());
-        if self.condition.is_some() {
-            self.matched = Some(matches);
-        }
-        if self.filter.is_some() {
-            self.removed =
-                Some(terms.suppressed.get() + if self.suppress_matches { matches } else { 0 });
-        }
-    }
-}
-
 pub(in crate::session) struct Modification {
-    checks: Option<Box<RuleChecks>>,
-    summary: Option<Summary>,
-    products: Vec<Modification>,
-    original: Option<usize>,
-    pub(in crate::session) replacement: Option<super::super::Plan>,
     operation: &'static str,
     relation: String,
     targets: Vec<Leaf>,
@@ -223,11 +92,6 @@ impl Modification {
             sources: vec![],
             returning: None,
             measured: None,
-            checks: None,
-            summary: None,
-            products: vec![],
-            original: Some(0),
-            replacement: None,
             tuples: None,
             probes: Vec::new(),
         };
@@ -316,11 +180,6 @@ impl Modification {
             sources: vec![super::super::Plan::merge_candidates(
                 access, pair, verbose, display,
             )?],
-            checks: None,
-            summary: None,
-            products: vec![],
-            original: Some(0),
-            replacement: None,
             tuples: merge,
             probes: super::super::Plan::merge_probes(pair, verbose),
             measured,
@@ -332,16 +191,6 @@ impl Modification {
         plan: &WritePlan,
         verbose: bool,
         values: &[values::ScalarValue],
-    ) -> Result<Self> {
-        Self::in_scope(access, plan, verbose, values, &mut Vec::new())
-    }
-
-    pub(in crate::session) fn in_scope(
-        access: &Access<'_>,
-        plan: &WritePlan,
-        verbose: bool,
-        values: &[values::ScalarValue],
-        path: &mut Vec<(catalog::Oid, TriggerEvent)>,
     ) -> Result<Self> {
         if let Some(pair) = &plan.pair {
             return Self::merge(access, pair, plan.output(), verbose, values, None);
@@ -357,286 +206,7 @@ impl Modification {
                 .probes
                 .extend(filters.describe(access, verbose, false)?);
         }
-        let terms = plan
-            .target
-            .terms
-            .as_deref()
-            .ok_or_else(sql_error::invalid_row)?;
-        action.checks = RuleChecks::bind(access, plan, terms)?;
-        if let Some(rules) = terms.rules.as_deref() {
-            for rule in &rules.actions {
-                let product = action.row_product(
-                    access,
-                    plan,
-                    &rule.target,
-                    Product::Row(&rule.input),
-                    verbose,
-                    values,
-                )?;
-                action.products.push(product);
-            }
-        }
-        for projection in &plan.target.update_actions {
-            let product = action.row_product(
-                access,
-                plan,
-                &projection.target,
-                Product::Projection(projection),
-                verbose,
-                values,
-            )?;
-            action.products.push(product);
-        }
-        for (index, (target, operation)) in plan.target.also.iter().enumerate() {
-            let product = action.row_product(
-                access,
-                plan,
-                target,
-                Product::Insert(operation, terms.also_values.get(index)),
-                verbose,
-                values,
-            )?;
-            action.products.push(product);
-        }
-        if let Some(times) = &terms.rule_time {
-            if let Some(planning) = times.planning {
-                action.summary = Some(Summary { planning, execution: None });
-                if times.products.len() != action.products.len() {
-                    return Err(sql_error::invalid_row());
-                }
-                for (product, &planning) in action.products.iter_mut().zip(&times.products) {
-                    product.summary = Some(Summary { planning, execution: None });
-                }
-            }
-        }
-        if plan.redirect_insert {
-            action.original = None;
-        } else if action.operation != "Insert" {
-            action.original = Some(action.products.len());
-        }
-        if let Some(trace) = &terms.statement {
-            trace.describe(access, &mut action, path)?;
-        }
         Ok(action)
-    }
-
-    pub(in crate::session) fn replace(
-        &mut self,
-        product: crate::session::write::Replacement,
-        stats: Option<InsertStats>,
-    ) -> Result<()> {
-        use super::super::Plan;
-        use crate::session::write::Replacement;
-        self.replacement = Some(match product {
-            Replacement::Command(plan) => plan,
-            Replacement::Select(read, copies) => {
-                let outer = if let Some(input) = self.sources.pop() {
-                    input
-                } else {
-                    Plan::write_values(self.multiple, std::mem::take(&mut self.assignments), stats)
-                };
-                outer.rule_select(read, copies)?
-            }
-        });
-        Ok(())
-    }
-
-    pub(in crate::session) fn statement_products(
-        &mut self,
-        replaces: bool,
-        after: bool,
-        actions: Vec<Self>,
-    ) {
-        if replaces {
-            self.original = None;
-        } else if !after {
-            self.original = Some(self.original.unwrap_or_default() + actions.len());
-        }
-        if after {
-            self.products.extend(actions);
-        } else {
-            self.products.splice(0..0, actions);
-        }
-    }
-
-    pub(in crate::session) fn skip(&mut self) {
-        self.measured = Some(Outcome {
-            elapsed: None,
-            loops: 0,
-            returned: 0,
-            stats: Default::default(),
-            reads: None,
-        });
-        for source in &mut self.sources {
-            source.never_executed();
-        }
-        for product in &mut self.products {
-            product.skip();
-        }
-    }
-
-    pub(in crate::session) fn repeat_default(&mut self, next: Self) -> Result<()> {
-        // Only INSERT DEFAULT VALUES repeats, once per matched source row.
-        if self.operation != "Insert"
-            || next.relation != self.relation
-            || !next.products.is_empty()
-            || !self.products.is_empty()
-        {
-            return Err(sql_error::unsupported());
-        }
-        if let (Some(total), Some(sample)) = (&mut self.summary, next.summary) {
-            total.planning += sample.planning;
-            if let (Some(total), Some(elapsed)) = (&mut total.execution, sample.execution) {
-                *total += elapsed;
-            }
-        }
-        let sample = next.measured.ok_or_else(sql_error::invalid_row)?;
-        let total = self.measured.as_mut().ok_or_else(sql_error::invalid_row)?;
-        total.elapsed = total.elapsed.zip(sample.elapsed).and_then(|(a, b)| {
-            Some([a[0].checked_add(b[0])?, a[1].checked_add(b[1])?])
-        });
-        total.loops += sample.loops;
-        total.stats.inputs += sample.stats.inputs;
-        total.stats.batches += sample.stats.batches;
-        total.stats.inserted += sample.stats.inserted;
-        if let (Some(a), Some(b)) = (&mut total.reads, sample.reads) {
-            *a += b;
-        }
-        Ok(())
-    }
-
-    fn row_product(
-        &self,
-        access: &Access<'_>,
-        plan: &WritePlan,
-        table: &Relation,
-        rule: Product<'_>,
-        verbose: bool,
-        values: &[values::ScalarValue],
-    ) -> Result<Self> {
-        use super::super::Plan;
-        use crate::rows::RowInput;
-        let terms = plan
-            .target
-            .terms
-            .as_deref()
-            .ok_or_else(sql_error::invalid_row)?;
-        let observation = terms
-            .row_metrics
-            .get(self.products.len())
-            .map_or(terms, |s| &s.input);
-        let schema = verbose.then(|| {
-            if table.is_temporary() {
-                "pg_temp".to_owned()
-            } else {
-                table.schema_name.to_string()
-            }
-        });
-        let mut sources = vec![];
-        let mut assignments = Vec::new();
-        if let Some(read) = &plan.source {
-            let source = observation
-                .source
-                .as_ref()
-                .ok_or_else(sql_error::invalid_row)?;
-            sources.extend(source.describe(access, read, values)?);
-        }
-        let scan = |source: &Relation| {
-            Plan::write_scan(
-                access,
-                plan,
-                source,
-                self.alias.as_deref().unwrap_or(&source.name),
-                verbose,
-                values,
-            )
-            .ok_or_else(sql_error::unsupported)
-        };
-        let mut operation = "Insert";
-        match rule {
-            Product::Row(RowInput::Delete { slot, key, .. }) => {
-                if plan.source.is_some() {
-                    return Err(sql_error::unsupported());
-                }
-                let source = access.resolve(plan.target.table.stored()?)?;
-                let input = scan(&source)?
-                    .row_delete(
-                        access,
-                        &source,
-                        table,
-                        *slot,
-                        key,
-                        plan.target.delete_key,
-                        verbose,
-                    )
-                    .ok_or_else(sql_error::unsupported)?;
-                sources.push(input);
-                operation = "Delete";
-            }
-            Product::Row(RowInput::Rule { fields, .. }) => {
-                let source = access.resolve(plan.target.table.stored()?)?;
-                if let Some(input) = sources.first_mut().filter(|_| verbose) {
-                    input.rule_projection(access, &source, &plan.target.operation, fields)?;
-                } else if verbose && plan.source.is_none() {
-                    assignments = Plan::row_fields(access, &source, fields, &self.assignments)
-                        .ok_or_else(sql_error::unsupported)?;
-                }
-                if plan.event() != TriggerEvent::Insert && plan.source.is_none() {
-                    sources.push(scan(&source)?);
-                }
-            }
-            Product::Projection(projection) | Product::Row(RowInput::Projection(projection)) => {
-                if verbose {
-                    assignments = Plan::update_fields(access, plan, projection, values)?;
-                }
-                if plan.source.is_none() {
-                    match &plan.target.table {
-                        ModifyTarget::Table(id) => sources.push(scan(&access.resolve(id)?)?),
-                        ModifyTarget::View(_) if terms.row_metrics.is_empty() => {
-                            sources.push(Plan::view_cursor(access, plan, terms, verbose, values)?)
-                        }
-                        ModifyTarget::View(_) => (),
-                    }
-                }
-            }
-            Product::Insert(operation, origin) => {
-                let physical_plan::write::WriteOperation::Insert { rows, .. } = operation else {
-                    return Err(sql_error::invalid_row());
-                };
-                if let Some(input) = sources.first_mut().filter(|_| verbose) {
-                    input.insert_projection(access, operation)?;
-                } else if let Some(row) = rows.first().filter(|_| verbose && plan.source.is_none())
-                {
-                    assignments = also_output(access, table, row, origin, values)?;
-                }
-            }
-        }
-        if verbose && plan.source.is_none() && operation == "Insert" {
-            if let Some(input) = sources.first_mut() {
-                input.row_projection(std::mem::take(&mut assignments))?;
-            }
-        }
-        Ok(Self {
-            operation,
-            relation: table.name.clone(),
-            schema,
-            alias: None,
-            targets: vec![],
-            output: vec![],
-            conflict: None,
-            multiple: self.multiple,
-            assignments,
-            sources,
-            returning: None,
-            measured: None,
-            checks: None,
-            summary: None,
-            products: vec![],
-            original: Some(0),
-            replacement: None,
-            tuples: None,
-            probes: vec![],
-        })
     }
 
     pub(super) fn describe(
@@ -678,50 +248,6 @@ impl Modification {
             Vec::new()
         };
         let mut targets = Vec::new();
-        if let Some(join) = &plan.target.delete_join {
-            let table = table.ok_or_else(sql_error::invalid_row)?;
-            let terms = plan
-                .target
-                .terms
-                .as_deref()
-                .ok_or_else(sql_error::invalid_row)?;
-            let action = terms
-                .rules
-                .as_ref()
-                .and_then(|r| r.key_update.as_ref())
-                .ok_or_else(sql_error::invalid_row)?;
-            let source =
-                super::super::Plan::rule_join(access, &table, plan, join, action, verbose, values)
-                    .ok_or_else(sql_error::unsupported)?;
-            if join.inherited {
-                targets.push(Leaf {
-                    name: relation.clone(),
-                    schema: schema.clone(),
-                    alias: join.target.clone(),
-                });
-            }
-            return Ok(Self {
-                operation: "Update",
-                alias: (!join.inherited && join.target != relation).then(|| join.target.clone()),
-                relation,
-                schema,
-                targets,
-                output,
-                sources: vec![source],
-                returning,
-                conflict: None,
-                multiple: false,
-                assignments: vec![],
-                measured: None,
-                checks: None,
-                summary: None,
-                products: vec![],
-                original: Some(0),
-                replacement: None,
-                tuples: None,
-                probes: vec![],
-            });
-        }
         if plan.source.is_some() && !plan.children.is_empty() {
             let alias = plan
                 .target
@@ -774,29 +300,9 @@ impl Modification {
                             verbose,
                         )?);
                     }
-                    let (relation, schema, alias) = if join.action.is_some() {
-                        let table = &join.left;
-                        let schema = verbose.then(|| {
-                            if table.is_temporary() {
-                                "pg_temp".to_owned()
-                            } else {
-                                table.schema_name.to_string()
-                            }
-                        });
-                        if join.inherited {
-                            targets.push(Leaf {
-                                name: table.name.clone(),
-                                schema: schema.clone(),
-                                alias: format!("{}_1", table.name),
-                            });
-                        }
-                        (table.name.clone(), schema, None)
-                    } else {
-                        (relation, schema, terms.alias.clone())
-                    };
                     return Ok(Self {
                         operation,
-                        alias,
+                        alias: terms.alias.clone(),
                         relation,
                         schema,
                         targets,
@@ -807,11 +313,6 @@ impl Modification {
                         sources,
                         returning,
                         measured: None,
-                        checks: None,
-                        summary: None,
-                        products: vec![],
-                        original: Some(0),
-                        replacement: None,
                         tuples: None,
                         probes: vec![],
                     });
@@ -874,11 +375,6 @@ impl Modification {
                     sources,
                     returning,
                     measured: None,
-                    checks: None,
-                    summary: None,
-                    products: vec![],
-                    original: Some(0),
-                    replacement: None,
                     tuples: None,
                     probes: Vec::new(),
                 });
@@ -916,11 +412,6 @@ impl Modification {
                 sources,
                 returning,
                 measured: None,
-                checks: None,
-                summary: None,
-                products: vec![],
-                original: Some(0),
-                replacement: None,
                 tuples: None,
                 probes: Vec::new(),
             });
@@ -929,16 +420,6 @@ impl Modification {
         let rows = match &plan.target.operation {
             WriteOperation::Insert { rows, .. } => rows,
             WriteOperation::Update { .. } | WriteOperation::Delete(_) => {
-                let update = plan
-                    .target
-                    .terms
-                    .as_ref()
-                    .and_then(|t| t.rules.as_ref().and_then(|r| r.key_update.as_ref()));
-                let operation = if update.is_some() {
-                    "Update"
-                } else {
-                    operation
-                };
                 for (handle, alias) in plan.write_leaves() {
                     let binding = access.binding(handle)?;
                     let mut leaves = binding.leaves();
@@ -971,7 +452,7 @@ impl Modification {
                         .ok_or_else(sql_error::unsupported)?
                         .describe(access, read, values)?
                 } else {
-                    let mut scan = super::super::Plan::write_scan(
+                    let scan = super::super::Plan::write_scan(
                         access,
                         plan,
                         &table,
@@ -980,10 +461,6 @@ impl Modification {
                         values,
                     )
                     .ok_or_else(sql_error::unsupported)?;
-                    if let Some(action) = update.filter(|_| verbose) {
-                        scan.rule_assignments(access, &table, action, values)
-                            .ok_or_else(sql_error::unsupported)?;
-                    }
                     if table.is_partitioned()
                         || !plan.children.is_empty()
                         || plan
@@ -1012,11 +489,6 @@ impl Modification {
                     assignments: Vec::new(),
                     sources: source.into_iter().collect(),
                     returning,
-                    checks: None,
-                    summary: None,
-                    products: vec![],
-                    original: Some(0),
-                    replacement: None,
                     tuples: None,
                     probes: Vec::new(),
                     measured: None,
@@ -1083,36 +555,7 @@ impl Modification {
                 assignments.push(term);
             }
         }
-        let mut probes = Self::conflict_probes(access, plan, verbose, values, false)?;
-        if let Some(action) = terms.rules.as_ref().and_then(|r| r.key_update.as_ref()) {
-            let input = super::super::Plan::insert_rule_probe(access, &table, action, verbose)
-                .ok_or_else(sql_error::unsupported)?;
-            let update = Self {
-                operation: "Update",
-                relation: table.name.clone(),
-                schema: schema.clone(),
-                alias: None,
-                targets: vec![],
-                output: vec![],
-                conflict: None,
-                multiple: false,
-                assignments: vec![],
-                sources: vec![input],
-                returning: None,
-                measured: None,
-                checks: None,
-                summary: None,
-                products: vec![],
-                original: Some(0),
-                replacement: None,
-                tuples: None,
-                probes: vec![],
-            };
-            probes.push((
-                super::super::physical::SubplanName::rule_update(),
-                super::super::Plan::modification(update),
-            ));
-        }
+        let probes = Self::conflict_probes(access, plan, verbose, values, false)?;
         Ok(Self {
             operation,
             relation: table.name.clone(),
@@ -1124,11 +567,6 @@ impl Modification {
             multiple,
             assignments,
             measured: None,
-            checks: None,
-            summary: None,
-            products: vec![],
-            original: Some(0),
-            replacement: None,
             tuples: None,
             probes,
             returning,
@@ -1136,35 +574,18 @@ impl Modification {
         })
     }
 
-    // A rewrite may run several actions, so never charge that whole interval
-    // to a single product or to the replaced original.
     pub(in crate::session) fn completed(
         mut self,
         elapsed: Option<[std::time::Duration; 2]>,
     ) -> Self {
-        if self.original.is_some() && self.products.is_empty() && self.replacement.is_none() {
-            if let Some(outcome) = &mut self.measured {
-                // A nested rule may already have timed its own action. The
-                // caller's interval also includes dispatch and rule setup.
-                if outcome.elapsed.is_none() {
-                    outcome.elapsed = elapsed.and_then(Runtime::nanos);
-                }
-            }
+        if let Some(outcome) = &mut self.measured {
+            outcome.elapsed = elapsed.and_then(Runtime::nanos);
         }
         self
     }
 
-    pub(in crate::session) fn plans(
-        self,
-        definitions: Vec<(String, Plan)>,
-    ) -> super::super::WritePlans {
-        use super::super::WritePlans;
-        if definitions.is_empty() && (self.original.is_none() || !self.products.is_empty()) {
-            let mut plans = Vec::new();
-            self.ordered(&mut plans);
-            return WritePlans::Rewritten(plans);
-        }
-        WritePlans::Single(Plan::modification(self).with_definitions(definitions))
+    pub(in crate::session) fn into_plan(self, definitions: Vec<(String, Plan)>) -> Plan {
+        self.finish().with_definitions(definitions)
     }
 
     fn conflict_probes(
@@ -1227,26 +648,6 @@ impl Modification {
             .terms
             .as_deref()
             .ok_or_else(sql_error::invalid_row)?;
-        if let Some(checks) = &mut self.checks {
-            checks.measure(terms);
-        }
-        if let Some(replacement) = terms.statement.as_ref().and_then(|t| t.replacement.take()) {
-            if let Some(source) = &terms.source {
-                self.sources.push(source.take()?);
-            }
-            self.replace(replacement, Some(terms.insert.get()))?;
-            return Ok(self);
-        }
-        if plan.redirect_insert {
-            self.measure_products(access, plan, terms, verbose, display)?;
-            return Ok(self);
-        }
-        if self.original.is_none() {
-            if let Some(trace) = &terms.statement {
-                self.products.extend(trace.observed.take());
-            }
-            return Ok(self);
-        }
         if self.operation == "Merge" {
             let mut candidates = 0;
             let mut counts = [0; 4];
@@ -1289,11 +690,6 @@ impl Modification {
             self.sources.push(super::super::Plan::view_cursor(
                 access, plan, terms, verbose, display,
             )?);
-        } else if let Some(metrics) = &terms.rule_metrics {
-            self.sources
-                .first_mut()
-                .ok_or_else(sql_error::invalid_row)?
-                .measure_rule(metrics.get(), terms.images.get())?;
         } else if let Some(scan) = self.sources.first_mut() {
             scan.measure_images(plan)?;
         }
@@ -1301,33 +697,11 @@ impl Modification {
             .extend(Self::conflict_probes(access, plan, verbose, display, true)?);
         self.returning = plan.measured_returning()?;
         let stats = terms.insert.get();
-        if let Some(trace) = &terms.insert_rule {
-            // The executor rejects an ON CONFLICT arbiter combined with
-            // this rule. Its one lookup is the only conditional child.
-            let [(_, probe)] = self.probes.as_mut_slice() else {
-                return Err(sql_error::invalid_row());
-            };
-            let rule = trace.get();
-            probe.measure_insert_rule(rule)?;
-            let skipped = rule
-                .hits
-                .checked_sub(rule.updated)
-                .ok_or_else(sql_error::invalid_row)?;
-            self.tuples = Some([stats.inserted, rule.updated, 0, skipped]);
-        }
         if let Some(filters) = &terms.view_filters {
             self.probes.extend(filters.describe(access, verbose, true)?);
         }
-        self.measure_products(access, plan, terms, verbose, display)?;
-        if let Some(trace) = &terms.statement {
-            self.statement_products(false, trace.after, trace.observed.take());
-        }
-        let time = terms.rule_time.as_deref();
-        if let Some(summary) = &mut self.summary {
-            summary.execution = time.and_then(|t| t.execution);
-        }
         self.measured = Some(Outcome {
-            elapsed: time.filter(|t| t.timing).and_then(|t| Runtime::nanos([t.execution?; 2])),
+            elapsed: None,
             loops: 1,
             returned,
             stats,
@@ -1336,93 +710,8 @@ impl Modification {
         Ok(self)
     }
 
-    fn measure_products(
-        &mut self,
-        access: &Access<'_>,
-        plan: &WritePlan,
-        terms: &crate::write::WriteTerms,
-        verbose: bool,
-        display: &[values::ScalarValue],
-    ) -> Result<()> {
-        if self.products.len() != terms.row_metrics.len() {
-            return Err(sql_error::invalid_row());
-        }
-        let first_insert = self
-            .products
-            .len()
-            .checked_sub(plan.target.also.len())
-            .ok_or_else(sql_error::invalid_row)?;
-        for (index, (action, sample)) in
-            self.products.iter_mut().zip(&terms.row_metrics).enumerate()
-        {
-            if let Some(input) = &sample.input.source {
-                let mut source = input.take()?;
-                if verbose && index >= first_insert {
-                    source.insert_projection(access, &plan.target.also[index - first_insert].1)?;
-                }
-                action.sources.push(source);
-            } else if sample.input.view_input.is_some() {
-                let mut input =
-                    super::super::Plan::view_cursor(access, plan, &sample.input, verbose, display)?;
-                if verbose {
-                    input.row_projection(std::mem::take(&mut action.assignments))?;
-                }
-                action.sources.push(input);
-            } else if let Some(input) = action.sources.first_mut() {
-                input.measure_product(sample)?;
-            }
-            let stats = sample.input.insert.get();
-            let elapsed = sample.elapsed.get();
-            if let Some(summary) = &mut action.summary {
-                summary.execution = elapsed;
-            }
-            action.measured = Some(Outcome {
-                elapsed: elapsed.filter(|_| terms.rule_time.as_ref().is_some_and(|t| t.timing))
-                    .and_then(|total| Runtime::nanos([total; 2])),
-                loops: 1,
-                returned: 0,
-                stats,
-                reads: None,
-            });
-        }
-        Ok(())
-    }
-
-    fn ordered(mut self, plans: &mut Vec<StatementPlan>) {
-        let after = self
-            .products
-            .split_off(self.original.unwrap_or(self.products.len()));
-        for product in std::mem::take(&mut self.products) {
-            product.ordered(plans);
-        }
-        if self.original.is_some() || self.replacement.is_some() {
-            let summary = self.summary.take();
-            plans.push(StatementPlan { plan: self.finish(), summary });
-        }
-        for product in after {
-            product.ordered(plans);
-        }
-    }
-
     fn finish(self) -> Plan {
-        if let Some(plan) = self.replacement {
-            return plan;
-        }
         let mut details = Vec::new();
-        if let Some(checks) = self.checks {
-            if let Some(condition) = checks.condition {
-                details.push(ActionDetail::Text("Rule Condition", condition));
-            }
-            if let Some(n) = checks.matched {
-                details.push(ActionDetail::Count("Rows Matching Rule", n));
-            }
-            if let Some(filter) = checks.filter {
-                details.push(ActionDetail::Text("Filter", filter));
-            }
-            if let Some(n) = checks.removed {
-                details.push(ActionDetail::Removed("Rows Removed by Filter", n));
-            }
-        }
         if let Some(info) = self.conflict {
             details.push(ActionDetail::Text(
                 "Conflict Resolution",
@@ -1503,14 +792,7 @@ impl Modification {
 }
 
 impl Plan {
-    // A single unconditional replacement supplies the root seen by the enclosing CTE.
-    pub(in crate::session) fn modification(mut action: Modification) -> Self {
-        while action.original.is_none()
-            && action.replacement.is_none()
-            && action.products.len() == 1
-        {
-            action = action.products.pop().unwrap();
-        }
+    pub(in crate::session) fn modification(action: Modification) -> Self {
         action.finish()
     }
 }

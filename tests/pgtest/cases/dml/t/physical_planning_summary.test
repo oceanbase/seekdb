@@ -28,12 +28,4 @@ select count(*) as writes from s10;
 select nextval('seq10') as calls;
 deallocate sr;
 deallocate sw;
-create temp table src(i int);
-create temp table dst(i int);
-create rule redir as on insert to src do instead insert into dst values(new.i);
---replace_regex /Time: [0-9]+[.][0-9]{3} ms/Time: TIME ms/
-explain(costs off,summary on) insert into src values(1);
---replace_regex /Time: [0-9]+[.][0-9]{3} ms/Time: TIME ms/
-explain(analyze,buffers off,timing off,costs off,summary on) insert into src values(2);
-select * from dst;
 rollback;

@@ -5,9 +5,8 @@ insert into stocks values (5,3,'a'),(5,4,'b'),(null,20,'c'),(2,1,'d');
 create temp table tags(ref int, tag text);
 insert into tags values(5,'high'),(2,'low'),(5,'high'),(null,'missing');
 create temp view tagged as select stocks.*, tag from stocks join tags on code=ref;
-create rule revise as on update to tagged do instead update stocks set qty=new.qty from tags where code=ref and code=old.code returning stocks.*, tag;
-update tagged set qty=30 where tag='high' returning old.*, new.*;
-update tagged set qty=55 where code is null returning *;
+update stocks set qty=30 where code=5;
+update stocks set qty=7 where code=2;
 alter table tags rename column tag to category;
 --delimiter //
 create function bump() returns trigger language plpgsql as $$
@@ -18,9 +17,6 @@ end;
 $$//
 --delimiter ;
 create trigger bump before update on stocks for each row execute function bump();
-update tagged set qty=qty+5 where code=2 returning old.*,new.*,*,new.qty-old.qty;
-select * from stocks order by label;
-drop rule revise on tagged;
 --delimiter //
 create function replace_stock() returns trigger language plpgsql as $$
 begin

@@ -29,15 +29,13 @@ mod single_copy;
 mod tuple;
 pub(crate) mod write;
 mod views;
-pub(crate) use views::{JoinedView, UpdateAction};
+pub(crate) use views::JoinedView;
 pub(crate) mod references;
 mod recheck;
 pub(crate) use recheck::IndexRecheck;
 mod deferred;
 pub(crate) use deferred::{ConstraintEvents, DeferredChecks};
-mod rule;
-pub(crate) use rule::{RuleRows, RowAction, RowInput, RuleStats};
-pub(crate) use write::{Writer, KeyUpdate};
+pub(crate) use write::Writer;
 
 /// A relation version identifies a catalog object. Its separate scan
 /// bindings may have different ONLY clauses and partition restrictions.
@@ -504,23 +502,6 @@ impl Access<'_> {
             .flatten())
     }
 
-    pub(crate) fn rule_target(&self, target: &catalog::RuleTarget, delete: bool) -> error::Result<Relation> {
-        let name = catalog::TableName { schema: &target.schema, table: &target.table };
-        self.locked_relation(name, engine::ObjectLockMode::RowExclusive, false, |relation| {
-            if relation.oid() != target.oid {
-                return Err(catalog::Error::InvalidCatalog.into());
-            }
-            if delete { relation.authorize(target.owner, None, Privileges::SELECT)?; }
-            relation.authorize(target.owner, None, if delete { Privileges::DELETE } else { Privileges::INSERT })?;
-            let actor = relation.policy_actor(target.owner, None)?;
-            let table = self.resolver()?.secure_write(relation.open_for_write(self.path)?, actor, if delete { Privileges::DELETE } else { Privileges::INSERT })?;
-            if table.has_rules {
-                return Err(sql_error::unsupported());
-            }
-            Ok(table)
-        })?.ok_or_else(|| crate::diagnostic::missing_relation(name.table))
-    }
-
     pub(crate) fn table(&self, source: TableReference<'_>) -> error::Result<Relation> {
         self.open_table(source, false)
     }
@@ -580,7 +561,7 @@ impl Access<'_> {
     pub(crate) fn inherited_write(
         &self, source: TableReference<'_>,
     ) -> error::Result<WriteTable<BindingId>> {
-        self.open_write(source, None, None, None, crate::write::ViewCommand::Ordinary, None)
+        self.open_write(source, None, None, None, crate::write::ViewCommand::Ordinary)
     }
 
     pub(crate) fn write_target(
@@ -589,27 +570,27 @@ impl Access<'_> {
         kind: &crate::WriteKind,
         descendants: Option<&mut Vec<Relation>>,
     ) -> error::Result<WriteTable<BindingId>> {
-        self.open_write(source, Some(kind), descendants, None, crate::write::ViewCommand::Ordinary, None)
+        self.open_write(source, Some(kind), descendants, None, crate::write::ViewCommand::Ordinary)
     }
 
     pub(crate) fn planned_target(
         &self, source: TableReference<'_>, kind: &crate::WriteKind, command: crate::write::ViewCommand,
-        family: &mut Vec<Relation>, planning: Option<&mut Vec<std::time::Duration>>,
+        family: &mut Vec<Relation>,
     ) -> error::Result<WriteTable<BindingId>> {
-        self.open_write(source, Some(kind), Some(family), None, command, planning)
+        self.open_write(source, Some(kind), Some(family), None, command)
     }
 
     pub(crate) fn action_target(
         &self, source: TableReference<'_>, kind: &crate::WriteKind, command: crate::write::ViewCommand,
     ) -> error::Result<WriteTable<BindingId>> {
-        self.open_write(source, Some(kind), None, None, command, None)
+        self.open_write(source, Some(kind), None, None, command)
     }
 
     pub(crate) fn conflict_read(
         &self, source: TableReference<'_>, lock: bool,
     ) -> error::Result<WriteTable<BindingId>> {
         let required = if lock { Privileges::SELECT.union(Privileges::UPDATE) } else { Privileges::SELECT };
-        self.open_write(source, Some(&crate::WriteKind::Delete), None, Some(required), crate::write::ViewCommand::Conflict, None)
+        self.open_write(source, Some(&crate::WriteKind::Delete), None, Some(required), crate::write::ViewCommand::Conflict)
     }
 
     fn catalog_update(&self, table: Oid, kind: &crate::WriteKind) -> bool {
@@ -624,7 +605,6 @@ impl Access<'_> {
         descendants: Option<&mut Vec<Relation>>,
         rights: Option<Privileges>,
         command: crate::write::ViewCommand,
-        planning: Option<&mut Vec<std::time::Duration>>,
     ) -> error::Result<WriteTable<BindingId>> {
         let name = table_name(source)?;
         if source.schema.is_none() && self.transition_tables.iter().any(|t| t.name == source.name) {
@@ -643,9 +623,8 @@ impl Access<'_> {
         let insert = matches!(kind, Some(crate::WriteKind::Insert));
         let mut access = None;
         let mut base_reads = None;
-        let mut actions = Vec::new();
         let mut views = Vec::new();
-        let (table, projection) = self.locked_relation(name, mode, false, |relation| {
+        let table = self.locked_relation(name, mode, false, |relation| {
             self.check_expansion(&relation)?;
             if relation.is_materialized_view() {
                 if command == crate::write::ViewCommand::Merge {
@@ -659,35 +638,11 @@ impl Access<'_> {
                     format!(r#"cannot change materialized view "{}""#, name.table),
                 ).into());
             }
-            if command == crate::write::ViewCommand::Merge && relation.has_write_rules()? {
-                return Err(views::merge_rules(name.table));
-            }
             if let Some(kind) = kind {
                 access = relation.column_access(self.actor()?, None, rights.unwrap_or_else(|| views::privilege(kind)), true)?;
             }
-            if insert && command != crate::write::ViewCommand::Copy && relation.recursive_insert_rule()? {
-                return Err(sql_error::Diagnostic::error(
-                    sql_error::SqlState::INVALID_OBJECT_DEFINITION,
-                    format!(r#"infinite recursion detected in rules for relation "{}""#, name.table),
-                ).into());
-            }
             if let Some(kind) = kind.filter(|_| relation.is_view()) {
-                let schema = relation.name().schema.as_bytes().to_vec();
-                if insert && command != crate::write::ViewCommand::Copy {
-                    if let Some(rule) = relation.insert_projection()? {
-                        let target = catalog::TableName { schema: &rule.schema, table: &rule.name };
-                        let dest = self.locked_relation(target, mode, false, |r| {
-                            r.authorize(self.actor()?, Some(relation.oid()), Privileges::INSERT)?;
-                            let actor = r.policy_actor(self.actor()?, Some(relation.oid()))?;
-                            Ok(self.resolver()?.secure_write(r.open_for_write(self.path)?, actor, Privileges::INSERT)?)
-                        })?
-                            .filter(|r| r.oid() == rule.target).ok_or(
-                                engine::TransactionError::Outcome(error::transaction::Failure::StaleSchema)
-                            )?;
-                        return Ok((ModifyTarget::Table(dest), Some((schema, rule.columns))));
-                    }
-                }
-                let route = self.writable_view(relation, kind, rights.unwrap_or_else(|| views::privilege(kind)), command, 0, planning)?;
+                let route = self.writable_view(relation, kind, rights.unwrap_or_else(|| views::privilege(kind)), command, 0)?;
                 if let Some(children) = descendants {
                     children.extend(route.children);
                 } else if !route.children.is_empty() {
@@ -695,8 +650,7 @@ impl Access<'_> {
                 }
                 base_reads = route.base_reads;
                 views = route.views;
-                actions = route.actions;
-                return Ok((route.base, None));
+                return Ok(route.base);
             }
             if !insert && relation.has_ordinary_children()? {
                 if let Some(children) = descendants {
@@ -705,7 +659,7 @@ impl Access<'_> {
                 }
             }
             let actor = relation.policy_actor(self.actor()?, None)?;
-            Ok((ModifyTarget::Table(self.resolver()?.secure_write(relation.open_for_write(self.path)?, actor, kind.map(views::privilege).unwrap_or_default())?), None))
+            Ok(ModifyTarget::Table(self.resolver()?.secure_write(relation.open_for_write(self.path)?, actor, kind.map(views::privilege).unwrap_or_default())?))
         })?
             .ok_or_else(|| crate::diagnostic::missing_relation(name.table))?;
         let table = match table {
@@ -723,7 +677,7 @@ impl Access<'_> {
                     }
                 }).collect();
                 return Ok(WriteTable {
-                    via_view: !views.is_empty(), base_reads, views, access, update_actions: actions,
+                    via_view: !views.is_empty(), base_reads, views, access,
                     virtuals: Default::default(), catalog: target.metadata.clone(),
                     handle: ModifyTarget::View(target), columns,
                 });
@@ -736,32 +690,10 @@ impl Access<'_> {
         {
             return Err(sql_error::unsupported());
         }
-        let mut columns = write_columns(&table);
+        let columns = write_columns(&table);
         let mut catalog = table.metadata();
-        let via_view = projection.is_some() || !views.is_empty();
-        if let Some((schema, fields)) = projection {
-            catalog.schema = schema;
-            let mut visible = Vec::with_capacity(fields.len());
-            for field in fields {
-                let mut attr = catalog.columns.iter().find(|c| c.id == field.target_id)
-                    .ok_or(catalog::Error::InvalidCatalog)?.clone();
-                attr.name = field.name.into_bytes();
-                visible.push(attr);
-                let dest = columns.iter_mut().find(|c| c.id == field.target_id)
-                    .ok_or(catalog::Error::InvalidCatalog)?;
-                // NEW in an explicit rule starts at NULL.
-                dest.default = match field.default {
-                    Some(value) => ColumnDefault::Expression {
-                        value: value.into(), program: Default::default(),
-                    },
-                    None => ColumnDefault::Constant(values::ScalarValue::NULL),
-                };
-            }
-            if let Some(access) = &mut access {
-                access.project(visible.iter().map(|c| c.id));
-            }
-            catalog.columns = visible;
-        } else if !via_view && table.has_rowid() {
+        let via_view = !views.is_empty();
+        if !via_view && table.has_rowid() {
             let mut column = table.codec().columns()[0].clone();
             column.name = catalog::ROWID_NAME.as_bytes().to_vec();
             catalog.columns.push(column);
@@ -774,7 +706,6 @@ impl Access<'_> {
             virtuals: table.virtual_columns().clone(),
             catalog,
             handle: ModifyTarget::Table(self.bind(table)),
-            update_actions: actions,
             columns,
         })
     }

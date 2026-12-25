@@ -12,77 +12,72 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! Expand stored definitions and virtual columns in the caller's scope.
+//! Expand stored definitions, automatic view writes and virtual columns in the caller's scope.
 
-use query::Query;
+use query::{codec::Oid, Query, QueryBlock, RelationRef};
+use std::collections::BTreeSet;
 
 mod generated;
-pub use generated::{expand_virtuals, expand_write, nullable_inputs};
+mod write;
 
-/// Expand each range-table entry independently, keeping the outer scope
-/// and projection intact. Siblings may reference the same view.
-pub fn expand<E>(
-    block: &mut Query<'_>,
-    resolve: &mut impl FnMut(
-        &query::RelationRef<'_>,
-        &[query::codec::Oid],
-    ) -> Result<Option<Box<Query<'static>>>, E>,
+pub use generated::{expand_virtuals, expand_write, nullable_inputs};
+pub use write::{ViewChecks, ViewFilter, ViewProjection, WriteViewError};
+
+pub enum ViewError {
+    Recursion,
+    Limit,
+}
+
+/// Expand views in place. A caller binding a new query can identify its
+/// views up front. Stored queries must resolve each source as its owner.
+pub fn expand_views<E>(
+    query: &mut Query<'_>,
+    root_views: Option<&BTreeSet<Oid>>,
+    mut resolve: impl FnMut(&RelationRef<'_>, Option<Oid>) -> Result<Option<Box<Query<'static>>>, E>,
+    fail: impl Fn(ViewError) -> E,
 ) -> Result<(), E> {
-    expand_block(block, resolve, &mut Vec::new())
+    let mut visited = 0;
+    expand_block(query.block_mut(), &mut Vec::new(), &mut |table, path| {
+        if path.is_empty() && root_views.is_some_and(|views| !views.contains(&table.id)) {
+            return Ok(None);
+        }
+        // Only ancestors imply recursion. Siblings may reuse the same view.
+        if path.contains(&table.id) {
+            return Err(fail(ViewError::Recursion));
+        }
+        visited += 1;
+        if path.len() >= 32 || visited > 4096 {
+            return Err(fail(ViewError::Limit));
+        }
+        resolve(table, path.last().copied())
+    })
 }
 
 fn expand_block<E>(
-    block: &mut Query<'_>,
-    resolve: &mut impl FnMut(
-        &query::RelationRef<'_>,
-        &[query::codec::Oid],
-    ) -> Result<Option<Box<Query<'static>>>, E>,
-    path: &mut Vec<query::codec::Oid>,
+    block: QueryBlock<'_, '_>,
+    path: &mut Vec<Oid>,
+    resolve: &mut impl FnMut(&RelationRef<'_>, &[Oid]) -> Result<Option<Box<Query<'static>>>, E>,
 ) -> Result<(), E> {
-    use query::{RangeTableEntry as Entry, SetInput};
-    for mut entry in std::mem::take(&mut block.relations) {
-        match &mut entry {
+    use query::RangeTableEntry as Entry;
+    for mut entry in std::mem::take(block.relations) {
+        match entry {
             Entry::Table(table) => {
-                if let Some(mut child) = resolve(table, path)? {
+                entry = if let Some(mut child) = resolve(&table, path)? {
                     path.push(table.id);
-                    expand_block(&mut child, resolve, path)?;
+                    expand_block(child.block_mut(), path, resolve)?;
                     path.pop();
-                    let Entry::Table(table) = entry else {
-                        unreachable!()
-                    };
-                    entry = Entry::View {
-                        table,
-                        query: child,
-                    };
-                }
+                    Entry::View { table, query: child }
+                } else {
+                    Entry::Table(table)
+                };
             }
-            Entry::Derived { query, .. } => expand_block(query, resolve, path)?,
+            Entry::Derived { ref mut query, .. } => expand_block(query.block_mut(), path, resolve)?,
             _ => {}
         }
         block.relations.push(entry);
     }
-    for child in &mut block.subqueries {
-        expand_block(child, resolve, path)?;
-    }
-    for cte in &mut block.common_tables {
-        expand_block(&mut cte.query, resolve, path)?;
-    }
-    if let Some(set) = &mut block.set {
-        match &mut set.input {
-            SetInput::Compound(branches) => {
-                for branch in branches {
-                    expand_block(&mut branch.query, resolve, path)?;
-                }
-            }
-            SetInput::Recursive(branches, _) => {
-                // The working relation has no storage of its own. Resolve
-                // and authorize the real inputs of both arms as usual.
-                for branch in branches.iter_mut() {
-                    expand_block(branch, resolve, path)?;
-                }
-            }
-            SetInput::Values { .. } => {}
-        }
+    for child in block.nested_queries() {
+        expand_block(child.block_mut(), path, resolve)?;
     }
     Ok(())
 }

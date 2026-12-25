@@ -27,12 +27,6 @@ use super::trigger::{AfterQueue, StatementEvents, Target};
 use crate::write::{ModifyTarget, WriteInput};
 
 mod composite;
-mod rule;
-mod products;
-pub(super) use products::{CommandPlan, Replacement};
-pub(crate) use products::StatementProducts;
-pub(crate) use rule::BoundRules;
-use rule::RuleScope;
 mod view;
 pub(super) use view::ViewRows;
 pub(crate) use view::JoinMetrics as ViewJoinMetrics;
@@ -61,9 +55,6 @@ pub(super) struct ConflictTerms<'a> {
 }
 
 pub(super) struct WritePlan {
-    pub(super) redirect_insert: bool,
-    default_input: bool,
-    replaces_delete: bool,
     pub(super) merging: bool,
     startup: Vec<std::sync::Arc<physical_expr::PhysicalExpr>>,
     pub(super) target: crate::CompiledWrite<crate::rows::BindingId>,
@@ -255,7 +246,6 @@ fn guard_query_records(query: &mut query::Query<'_>, depth: usize, versions: &[u
 /// hide rows that were just updated out of the view.
 fn returned_field(
     source: &query::RangeTableEntry<'_>, var: query::Var, stop: Option<catalog::Oid>,
-    rule: Option<&crate::write::RuleImage>, views: &[crate::write::WriteView],
 ) -> Option<query::Expr> {
     use query::{ColumnRef, Expr, RangeTableEntry};
     let RangeTableEntry::View { query, table } = source else {
@@ -266,28 +256,13 @@ fn returned_field(
     }
     let [base] = query.relations.as_slice() else { return None };
     let id = var.catalog_id()?.0;
-    if let Some(catalog::RuleOutput::Columns(ids)) = views.iter()
-        .find(|view| view.oid == table.id).and_then(|view| view.rule.as_ref()).map(|rule| &rule.output)
-    {
-        let mut child = var;
-        let dest = *ids.get(usize::try_from(id).ok()?.checked_sub(1)?)?;
-        child.identity = query::ColumnIdentity::Catalog(query::CatalogColumnId(dest));
-        return returned_field(base, child, stop, rule, views);
-    }
-    // The right side of each SET reads OLD, never another SET expression.
-    let assignment = rule.filter(|r| r.view == table.id)
-        .and_then(|r| r.assignments.iter().find(|(column, _)| *column == id));
-    let (mut field, input, remaining) = if let Some((_, expr)) = assignment {
-        (expr.clone(), source, None)
-    } else {
-        let index = usize::try_from(id).ok()?.checked_sub(1)?;
-        (query.scalar_projection(index)?, base, rule)
-    };
+    let index = usize::try_from(id).ok()?.checked_sub(1)?;
+    let mut field = query.scalar_projection(index)?;
     let mut invalid = false;
     field.substitute_columns(&mut |mut child, level| {
         let result = if level == 0 && child.relation.0 == 0 {
             child.relation = var.relation;
-            returned_field(input, child, stop, remaining, views)
+            returned_field(base, child, stop)
         } else { None };
         invalid |= result.is_none();
         result
@@ -337,19 +312,6 @@ impl Returning {
         missing_source: bool, ranges: &[String],
     ) -> error::Result<Self> {
         let kind = &target.kind;
-        if let Some(view) = target.views.iter().rev().find(|view| view.rule.as_ref()
-            .is_some_and(|rule| rule.instead && rule.output == catalog::RuleOutput::None))
-        {
-            let event = match kind {
-                crate::WriteKind::Insert => "INSERT",
-                crate::WriteKind::Update => "UPDATE",
-                crate::WriteKind::Delete => "DELETE",
-            };
-            let mut report = sql_error::Diagnostic::error(sql_error::SqlState::FEATURE_NOT_SUPPORTED,
-                format!(r#"cannot perform {event} RETURNING on relation "{}""#, view.name));
-            report.hint = Some(format!("You need an unconditional ON {event} DO INSTEAD rule with a RETURNING clause."));
-            return Err(report.into());
-        }
         let (mut slots, stop): (Vec<_>, _) = match &target.table {
             ModifyTarget::Table(id) => (access.resolve(id)?.codec().columns().iter().map(|c| c.id).collect(), None),
             ModifyTarget::View(view) => (view.metadata.columns.iter().map(|c| c.id).collect(), Some(view.metadata.id)),
@@ -490,19 +452,12 @@ impl Returning {
                             ModifyTarget::Table(id) => access.resolve(id)?.has_descendants(),
                             ModifyTarget::View(_) => true,
                         };
-                    let member = target.delete_join.as_ref().map(|join| sql_types::postgres::identifier::quote(join.target.clone()))
-                        .or_else(|| target.terms.as_ref().and_then(|terms| terms.inheritance_range.as_ref())
-                            .map(|name| sql_types::postgres::identifier::quote(format!("{name}_1"))));
-                    let join = match &target.table {
-                        ModifyTarget::View(v) => v.join.as_deref().filter(|j| j.action.is_some()),
-                        _ => None,
-                    };
+                    let member = target.terms.as_ref().and_then(|terms| terms.inheritance_range.as_ref())
+                        .map(|name| sql_types::postgres::identifier::quote(format!("{name}_1")));
                     let action = !query.projection[index].from_star
                         && explicit.next().is_some_and(parser::Node::is_merge_action_value);
                     output.push(if action {
                         "MERGE_ACTION()".to_owned()
-                    } else if let Some(join) = join {
-                        super::explain::mutation::view::returning_term(access.resolver()?, query, &expression, join)?
                     } else {
                         access.resolver()?.returning_term(query, &expression, qualified, member.as_deref())?
                     });
@@ -522,7 +477,7 @@ impl Returning {
                         return None;
                     }
                     let flag = presence(var.relation).map(|slot| (slot, var.column_type.sql_type.clone()));
-                    let result = returned_field(source, var, stop, target.rule_image.as_deref(), &target.views);
+                    let result = returned_field(source, var, stop);
                     invalid |= result.is_none();
                     match flag {
                         Some((slot, ty)) if whole.is_none() => Some(guard_image(result?, slot, ty)),
@@ -598,6 +553,14 @@ impl ModifyTarget<crate::rows::BindingId> {
 }
 
 impl WritePlan {
+    pub(in crate::session) fn event(&self) -> catalog::TriggerEvent {
+        match self.target.kind {
+            crate::WriteKind::Insert => catalog::TriggerEvent::Insert,
+            crate::WriteKind::Delete => catalog::TriggerEvent::Delete,
+            crate::WriteKind::Update => catalog::TriggerEvent::Update,
+        }
+    }
+
     fn events(&self, target: Target<'_>) -> StatementEvents {
         let mut events = StatementEvents::default();
         if !target.triggers().is_empty() {
@@ -632,17 +595,8 @@ impl WritePlan {
         })
     }
 
-    fn statement_products(&self) -> Option<&StatementProducts> {
-        self.target.terms.as_ref()?.statement.as_deref()
-    }
-
     pub(super) fn independent_merge(&self) -> bool {
-        self.pair.is_none() && self.merge_actions().all(|arm| {
-            let target = &arm.target;
-            arm.source.is_some() && target.also.is_empty() && target.update_actions.is_empty()
-                && target.delete_join.is_none() && target.views.iter().all(|v|
-                    v.also.is_none() && v.rule.as_ref().is_none_or(|rule| rule.instead))
-        })
+        self.pair.is_none() && self.merge_actions().all(|arm| arm.source.is_some())
     }
 
     pub(super) fn reads_images(&self) -> bool {
@@ -703,7 +657,6 @@ impl WritePlan {
             plan.merging = true;
             return Ok(plan);
         }
-        let start = write.settings.explain_write.filter(|o| o.summary).map(|_| Instant::now());
         let mut plan = Self::compile_action(access, write, types, None, ranges)?;
         if let (Some(options), ModifyTarget::View(view), None) =
             (write.settings.explain_write, &plan.target.table, &plan.source)
@@ -727,50 +680,6 @@ impl WritePlan {
                     }
                 }
                 plan.target.terms.as_mut().ok_or_else(sql_error::invalid_row)?.view_filters = filters;
-            }
-            let event = plan.event();
-            if base.has_rules {
-                let terms = plan.target.terms.as_mut().ok_or_else(sql_error::invalid_row)?;
-                if terms.rules.is_none() {
-                    terms.statement = StatementProducts::bind(access,&base,event,write.settings)?;
-                    let mut durations = Vec::new();
-                    let rules = BoundRules::bind(access, &base, event, plan.returning.is_some(),
-                        options.summary.then_some(&mut durations))?;
-                    if let Some(times) = &mut terms.rule_time {
-                        durations.append(&mut times.products);
-                        times.products = durations;
-                    }
-                    if options.analyze {
-                        if rules.key_update.is_some() && event == catalog::TriggerEvent::Insert {
-                            terms.insert_rule = Some(Default::default());
-                        } else if plan.target.delete_join.is_some() {
-                            terms.rule_metrics = Some(Default::default());
-                        }
-                    }
-                    terms.rules = Some(Box::new(rules));
-                }
-                if plan.returning.is_some() && terms.rules.as_ref().and_then(|r|r.key_update.as_ref()).is_some_and(|r| !r.returns_row) {
-                    return Err(sql_error::unsupported());
-                }
-            }
-        }
-        if let (Some(start), Some(times)) = (start, plan.target.terms.as_mut().and_then(|t| t.rule_time.as_mut())) {
-            // Product binding is nested in compile_action. Charge shared
-            // setup only once and exclude each independently timed interval.
-            times.planning = start.elapsed().checked_sub(times.products.iter().sum());
-        }
-        // Each product reopens the same bound input. Only the immutable
-        // plan and origins are shared, never an execution's counters.
-        if write.settings.explain_write.is_some_and(|o| o.analyze) {
-            if let Some(terms) = &mut plan.target.terms {
-                let count = terms.rules.as_ref().map_or(0, |r| r.actions.len())
-                    + plan.target.update_actions.len() + plan.target.also.len();
-                terms.row_metrics.resize_with(count, || {
-                    let mut sample = crate::rows::RuleStats::default();
-                    sample.input.view_input = terms.view_input.as_ref().map(|v| Box::new(v.for_product()));
-                    sample.input.source = terms.source.as_ref().map(|s| Box::new(s.for_product()));
-                    sample
-                });
             }
         }
         Ok(plan)
@@ -835,18 +744,13 @@ impl WritePlan {
             }
             let target = binding::write_target(write.node).ok_or_else(sql_error::unsupported)?;
             let mut family = Vec::new();
-            let mut projections = Vec::new();
-            let planning = write.settings.explain_write.filter(|o| o.summary).map(|_| &mut projections);
             let table = access.planned_target((&target.source).into(), &target.kind,
-                crate::write::ViewCommand::Ordinary, &mut family, planning)
+                crate::write::ViewCommand::Ordinary, &mut family)
                 .map_err(|err| crate::write::locate_target(target.source, err))?;
-            if table.views.iter().any(|v| v.rule.as_ref().is_some_and(|r| !r.new_keys.is_empty())) {
-                return Self::joined(access,write,types,target.source,None,capture);
-            }
             if target.source.only && table.views.is_empty() { family.clear(); }
             let resolver = access.resolver()?;
             let bound = crate::write::bind_action(resolver, write, types, &target, &table)?;
-            if let query::BoundWrite::Insert { rows, .. } = &bound {
+            if let query::BoundWrite::Insert(query::InsertValues { rows, .. }) = &bound {
                 if rows.iter().flatten().any(|a| a.value.expressions().into_iter()
                     .any(query::Expr::contains_set_returning_call))
                 {
@@ -855,27 +759,6 @@ impl WritePlan {
                 }
             }
             let mut root = crate::write::lower_action(resolver, write, target.kind, table, bound, false)?;
-            if let Some(times) = root.terms.as_mut().and_then(|t| t.rule_time.as_mut()) {
-                times.products.splice(..0, projections);
-            }
-            // WriteTerms are only captured by EXPLAIN. Choose the same rule
-            // path for execution from the lowered, unrestricted DELETE scan.
-            let loop_only = root.views.is_empty()
-                && matches!(&root.operation, physical_plan::write::WriteOperation::Delete(input)
-                    if matches!(input.selection, physical_plan::PrimaryKeySelection::Full)
-                        && input.condition.is_empty())
-                && access.settings.is_some_and(|(_, settings)| {
-                    !settings.boolean(variables::Key::EnableHashjoin) && !settings.boolean(variables::Key::EnableMergejoin)
-                });
-            if let (true, ModifyTarget::Table(id)) = (root.delete_key.is_some() || loop_only, &root.table) {
-                let base = access.resolve(id)?;
-                let alias = if root.views.is_empty() {
-                    target.source.alias.unwrap_or(target.source.name).as_text()
-                } else {
-                    base.name.as_bytes()
-                };
-                root.delete_join = crate::write::DeleteRuleJoin::bind(resolver, &base, root.delete_key, alias, target.source.only)?;
-            }
             if let Some(terms) = &mut root.terms {
                 if !matches!(root.kind, crate::WriteKind::Insert) {
                     terms.alias = target.source.alias.map(|name| std::str::from_utf8(name.as_text()))
@@ -895,7 +778,7 @@ impl WritePlan {
             // Bind against each physical layout before writing anything. Child
             // columns need not share the parent's IDs, order, or primary key.
             let children = Self::compile_children(access, &root, family, write, types, false)?;
-            return Ok(Self { default_input: false, replaces_delete: false, merging: false, redirect_insert: false, startup: Vec::new(), target: root, conflict: None, returning: None, actions: Vec::new(), matched: None, pair: None, key_width: 0, source: None, children });
+            return Ok(Self { merging: false, startup: Vec::new(), target: root, conflict: None, returning: None, actions: Vec::new(), matched: None, pair: None, key_width: 0, source: None, children });
         }
         Self::insert_query(access, write, types, None, capture)
     }
@@ -965,9 +848,7 @@ impl WritePlan {
         let command = if write.node.is_merge_action() { crate::write::ViewCommand::Merge }
             else { crate::write::ViewCommand::Joined };
         let mut family = Vec::new();
-        let mut projections = Vec::new();
-        let planning = write.settings.explain_write.filter(|o| o.summary).map(|_| &mut projections);
-        let mut table = access.planned_target((&target).into(), &kind, command, &mut family, planning)
+        let mut table = access.planned_target((&target).into(), &kind, command, &mut family)
             .map_err(|err| crate::write::locate_target(target, err))?;
         if target.only && table.views.is_empty() { family.clear(); }
         for (column, value) in write.node.update_assignments() {
@@ -994,22 +875,6 @@ impl WritePlan {
                     return Err(error.at_offset(value.span().start).into());
                 }
             }
-        }
-        if let Some(view) = table.views.iter().find(|v| v.rule.as_ref().is_some_and(|r| !r.new_keys.is_empty())) {
-            if table.views.len()!=1 || !family.is_empty() || returning.is_some() || capture.is_some()
-                || access.resolve(table.handle.stored()?)?.is_partitioned() {
-                return Err(sql_error::unsupported());
-            }
-            let (select, mutation, width) = view.new_image_plans(write.node)?;
-            let input = crate::QuerySource {node:&select, source:write.source, settings:write.settings};
-            return Self::projected(access,input,types,width,None,None,false,None,|inputs|{
-                let source = crate::WriteSource {node:&mutation,..write};
-                let mut root = crate::prepare_write(access.resolver()?,source,binding::state::Parameters::Prepared(inputs),|_,_|Ok(table))?;
-                if let Some(times) = root.terms.as_mut().and_then(|t| t.rule_time.as_mut()) {
-                    times.products.splice(..0, projections);
-                }
-                Ok(root)
-            });
         }
         let relation;
         let mut partitioned = false;
@@ -1072,9 +937,6 @@ impl WritePlan {
         })?;
         plan.children = children;
         if let Some(terms) = &mut plan.target.terms {
-            if let Some(times) = &mut terms.rule_time {
-                times.products.splice(..0, projections);
-            }
             terms.alias = target.alias.map(|alias| std::str::from_utf8(alias.as_text()))
                 .transpose()?.map(str::to_owned);
         }
@@ -1183,7 +1045,7 @@ impl WritePlan {
             let terms = target.terms.as_mut().ok_or_else(sql_error::invalid_row)?;
             terms.source = Some(Box::new(super::WriteSourcePlan::new(origins, options, access, &startup, action_filter)?));
         }
-        Ok(Self {default_input: false, replaces_delete: false, merging: false, redirect_insert: false, startup, target, conflict: None, returning, actions: Vec::new(), matched: None, pair: None, key_width, source: Some(source), children: Vec::new()})
+        Ok(Self { merging: false, startup, target, conflict: None, returning, actions: Vec::new(), matched: None, pair: None, key_width, source: Some(source), children: Vec::new()})
     }
 
     pub(super) fn parameter_types(&self, count: usize) -> Vec<Option<sql_types::SqlType>> {
@@ -1266,7 +1128,7 @@ impl WritePlan {
         self.for_inputs(access, target, input, eval, control, merge, terms, |parameters| {
             let table = match target {
                 Target::View(view) => {
-                    return self.apply_view(access, writer, view, parameters, eval, control, input.batch, terms, None);
+                    return self.apply_view(access, writer, view, parameters, eval, control, input.batch, terms);
                 }
                 Target::Table(table) => table,
             };
@@ -1274,7 +1136,7 @@ impl WritePlan {
                 let physical_plan::write::WriteOperation::Insert { rows, layout, .. } = &self.target.operation else {
                     return Err(sql_error::unsupported());
                 };
-                return executor::execute_insert(rows, &layout.workspace(0), parameters, &mut self.target.statement_rows(writer, eval, control), table, eval, control,
+                return executor::execute_insert(rows, &layout.workspace(0), parameters, &mut self.target.statement_rows(writer, eval), table, eval, control,
                     |writer, row| conflict.apply(access, writer, table, row, external, eval, control,
                         |phase| input.demand.map(|f| f(phase, pending, after)).transpose()));
             }
@@ -1292,7 +1154,6 @@ impl WritePlan {
         )?)
     }
 
-    /// A rule action uses the original query inputs, including joins.
     /// Keep source iteration and duplicate-target handling in one place.
     fn for_inputs(
         &self,
@@ -1560,9 +1421,6 @@ impl Session {
             sequences: &self.sequences,
             notice,
             references: Default::default(),
-            update_rule: None,
-            statement_filter: None,
-            suppress: Vec::new(),
             after_rows: Vec::new(),
             merge: false,
             returned: None,
@@ -1594,7 +1452,7 @@ impl Session {
         if write.settings.explain_write.is_some_and(|o| o.analyze) {
             return self.analyze_write(access, writer, control, pending, write, params, None);
         }
-        let result = self.execute_mutation(access, writer, control, pending, &mut after, write, params, RuleScope::Statement)?;
+        let result = self.execute_mutation(access, writer, control, pending, &mut after, write, params)?;
         // COPY streams RETURNING rows between the two sets of trigger notices.
         let notices = self.notices.borrow().len();
         after.finish(access, writer, pending)?;
@@ -1650,18 +1508,18 @@ impl Session {
         let common;
         let scope_access;
         let statement_access = access;
-        let (access, write, scope, definitions) = if materialized {
+        let (access, write, definitions) = if materialized {
             let definitions;
             (common, definitions) = super::explain::definitions(access, write.into(), types, options.verbose,
                 display, Some(&mut run), Some(cte::Writes { writer, after: &mut after }))?;
             body = write.node.without_with_clause();
             scope_access = access.with_common(&common);
-            (&scope_access, crate::WriteSource { node: &body, ..write }, RuleScope::Statement.with_clause(), definitions)
+            (&scope_access, crate::WriteSource { node: &body, ..write }, definitions)
         } else {
-            (access, write, RuleScope::Statement, Vec::new())
+            (access, write, Vec::new())
         };
         let planning = Summary::start(&run.summary);
-        let mut plan = self.bind_mutation(access, writer, write, types, scope, &[])?;
+        let mut plan = self.bind_mutation(access, writer, write, types, &[])?;
         if let Some(named) = named {
             named.selected(plan.columns())?;
         }
@@ -1673,7 +1531,7 @@ impl Session {
         let execution = Summary::start(&run.summary);
         after.finish(statement_access, writer, run.pending)?;
         Summary::executed(&mut run.summary, execution);
-        result.returned = Some(action.plans(definitions).rows(options.json, run.summary.as_ref())?);
+        result.returned = Some(action.into_plan(definitions).rows(options.json, None, run.summary.as_ref())?);
         Ok((result, notices))
     }
 
@@ -1704,7 +1562,7 @@ impl Session {
             let returned = measure.map(|options| {
                 let reads = start.map(|n| engine::thread_block_reads().wrapping_sub(n));
                 super::explain::mutation::Modification::merge(access, &pair, &[], options.verbose, display, reads)?
-                    .completed(elapsed).plans(Vec::new()).rows(options.json, summary.as_ref())
+                    .completed(elapsed).into_plan(Vec::new()).rows(options.json, None, summary.as_ref())
             }).transpose()?;
             return Ok(WriteResult { reply: Reply::Command("MERGE", Some(0)), returned, settings: functions.changes() });
         }
@@ -1724,7 +1582,7 @@ impl Session {
             source.attach(&metrics);
             let skipped = metrics.get(read.root()).map(|stats| stats.rows);
             let action = action.read_result(source.finish(), Some((skipped, reads)));
-            result.returned = Some(action.completed(elapsed).plans(Vec::new()).rows(options.json, summary.as_ref())?);
+            result.returned = Some(action.completed(elapsed).into_plan(Vec::new()).rows(options.json, None, summary.as_ref())?);
             return Ok(result);
         }
         self.run_merge_read(access, control, &bound.plan(resolver)?, parameters)
@@ -1735,7 +1593,6 @@ impl Session {
         pending: &mut crate::rows::DeferredChecks, after: &mut AfterQueue,
         write: crate::WriteSource<'_>,
         (types, parameters): (binding::state::Parameters<'_>, &[ScalarValue]),
-        scope: RuleScope,
     ) -> error::Result<WriteResult> {
         if let Some(node) = write.node.merge_read() {
             let query = crate::QuerySource { node, source: write.source, settings: write.settings };
@@ -1751,9 +1608,9 @@ impl Session {
             let common = self.execute_definitions(access, writer, control, pending, after, write.into(), params)?;
             let body = write.node.without_with_clause();
             return self.execute_mutation(&access.with_common(&common), writer, control, pending, after,
-                crate::WriteSource { node: &body, ..write }, params, scope.with_clause());
+                crate::WriteSource { node: &body, ..write }, params);
         }
-        let mut plan = self.bind_mutation(access, writer, write, types, scope, &[])?;
+        let mut plan = self.bind_mutation(access, writer, write, types, &[])?;
         let parameters = crate::relation_names::bind(access, types, parameters)?;
         self.run_mutation(access, writer, control, pending, after, &mut plan,
             MutationInput { parameters: &parameters, ..Default::default() })
@@ -1825,14 +1682,14 @@ impl Session {
 
     fn bind_mutation(
         &self, access: &Access<'_>, writer: &Writer<'_>, write: crate::WriteSource<'_>, types: binding::state::Parameters<'_>,
-        scope: RuleScope, ranges: &[String],
+        ranges: &[String],
     ) -> error::Result<WritePlan> {
         let plan = WritePlan::compile_scoped(access, write, types, ranges);
         // Binding can wait on a DDL lock. Recheck the snapshot before running any functions.
         if writer.can_rebind && access.needs_rebind(&plan)? {
             return Err(TxFailure::StaleWrite.into());
         }
-        let plan = plan?.resolve_rules(access, write, types, scope)?;
+        let plan = plan?;
         if writer.tx.is_read_only() {
             let relation = match &plan.target.table {
                 ModifyTarget::Table(id) => Some(access.resolve(id)?),
@@ -1868,123 +1725,17 @@ impl Session {
         let target = plan.target.table.destination(relation.as_ref())?;
         let source_oid = target.oid();
         let _active = self.use_relation(source_oid);
-        let mut statement = None;
-        if let Target::Table(table) = target {
-            if table.has_rules {
-                let event = plan.event();
-                statement = if let Some(terms) = plan.target.terms.as_mut() {
-                    terms.statement.as_mut().and_then(|s| s.rule.take())
-                } else {
-                    access.resolver()?.statement_rule(table.oid(), event)?
-                };
-                if let Some(rule) = &statement {
-                    if self.rewriting.borrow().contains(&(table.oid(), event)) {
-                        return Err(products::recursion(&table.name));
-                    }
-                    plan.validate_statement_rule(rule)?;
-                    if let [catalog::StatementAction::InsertDefaults { definitions, target, output }] = rule.actions.as_slice() {
-                        let sql = access.resolver()?.rule_defaults_sql(definitions, *target, *output)?;
-                        return self.default_rule_action(writer, control, pending, source_oid, &sql, plan);
-                    }
-                    // An independent UPDATE joins the source qualification.
-                    // Zero source rows suppress it; multiple matches must
-                    // still modify each destination tuple only once.
-                    if products::reads_input(rule) {
-                        let filter = match plan.target.terms.as_mut().and_then(|terms| terms.statement.as_mut()) {
-                            Some(trace) => trace.filter.take().ok_or_else(sql_error::invalid_row)?,
-                            None => products::bind_filter(access, table, rule)?,
-                        };
-                        writer.statement_filter = Some(filter);
-                    } else {
-                        self.run_statement_actions(access, writer, control, pending, table.oid(), rule, 1, plan.statement_products())?;
-                        if rule.instead {
-                            let tag = match plan.target.kind {
-                                crate::WriteKind::Insert => "INSERT",
-                                crate::WriteKind::Update => "UPDATE",
-                                crate::WriteKind::Delete => "DELETE",
-                            };
-                            return Ok(WriteResult { reply: Reply::Command(tag, Some(0)), returned: None, settings: None });
-                        }
-                        statement = None;
-                    }
-                }
-            }
-        }
         writer.transitions = Default::default();
-        let insert = matches!(plan.target.kind, crate::WriteKind::Insert);
-        let mut rules = if let Target::Table(table) = target {
-            let action = plan.target.terms.as_mut().and_then(|t| t.rules.take()).map(|a| *a);
-            self.prepare_row_actions(access, writer, table, plan.event(), plan.returning.is_some(), action)?
-        } else {
-            Vec::new()
-        };
-        rules.extend(std::mem::take(&mut plan.target.update_actions).into_iter().map(|action| crate::rows::RowAction {
-            target: action.target.clone(), input: crate::rows::RowInput::Projection(action),
-        }));
-        if plan.redirect_insert {
-            let count = plan.run_rules(access, writer, target, control, pending, input, &mut rules)?;
-            return Ok(WriteResult { reply: Reply::Command("INSERT", Some(count)), returned: None, settings: None });
-        }
-        if !insert && !rules.is_empty() {
-            plan.run_rules(access, writer, target, control, pending, input, &mut rules)?;
-        }
-        let original = plan.target.terms.as_ref().and_then(|t| t.rule_time.as_ref()).map(|_| Instant::now());
-        let replaced = statement.as_ref().is_some_and(|rule| rule.instead && rule.condition.is_none());
-        let joined = match target {
-            Target::View(view) => view.join.as_ref().and_then(|join| join.action.as_ref().map(|action| {
-                let updated: Vec<u64> = action.assignments.iter().map(|(i, _)| join.left.codec().columns()[*i].id).collect();
-                (join.left.clone(), updated)
-            })),
-            Target::Table(_) => None,
-        };
-        let events = if let Some((table, updated)) = &joined {
-            writer.prepare_references(self.instance.catalog()?, table)?;
-            writer.transitions.bind(table, table, catalog::TriggerEvent::Update)?;
-            StatementEvents::update_columns(updated.clone())
-        } else {
-            match (&writer.update_rule, plan.event()) {
-                (Some(rule), catalog::TriggerEvent::Delete) => StatementEvents::rule_update(target, rule),
-                _ => plan.events(target),
-            }
-        };
-        if !replaced {
-            after.begin(writer, joined.as_ref().map_or(target, |(table, _)| Target::Table(table)), &events, pending)?;
-        }
+        let events = plan.events(target);
+        after.begin(writer, target, &events, pending)?;
         writer.merge = merging;
-        let mut result = if merging {
+        let result = if merging {
             self.execute_merge(access, writer, control, pending, after, plan, relation.as_ref(), input, &events)?
         } else {
             self.execute_action(access, writer, control, pending, after, plan, relation.as_ref(), input, ActionRows::Write)?
         };
-        if !replaced {
-            let target = plan.target.table.destination(relation.as_ref())?;
-            if joined.is_some() { after.collect(writer, pending); }
-            after.submit(writer, joined.as_ref().map_or(target, |(table, _)| Target::Table(table)), &events, pending)?;
-        }
-        if let (Some(start), Some(times)) = (original, plan.target.terms.as_mut().and_then(|t| t.rule_time.as_mut())) {
-            times.execution = Some(start.elapsed());
-        }
-        if insert && (!rules.is_empty() || !plan.target.also.is_empty()) {
-            // Each product query owns its statement triggers. INSERT's
-            // original query runs first; UPDATE and DELETE run last.
-            std::mem::take(after).finish(access, writer, pending)?;
-            plan.run_rules(access, writer, plan.target.table.destination(relation.as_ref())?, control, pending, input, &mut rules)?;
-        }
-        if let Some(rule) = statement {
-            let matches = writer.statement_filter.take().map_or(1, |filter| filter.matched);
-            if let Some(trace) = plan.statement_products() {
-                trace.matched.set(matches as u64);
-            }
-            std::mem::take(after).finish(access, writer, pending)?;
-            let count = if let [catalog::StatementAction::SelectColumn(id, num, label)] = rule.actions.as_slice() {
-                result.returned = Some(self.rule_select(access, writer, control, *id, *num, label, matches, plan.statement_products())?);
-                0
-            } else {
-                self.run_statement_actions(access, writer, control, pending, source_oid, &rule, matches, plan.statement_products())?
-            };
-            if replaced && insert { result.reply = Reply::Command("INSERT", Some(count)); }
-        }
-        if plan.replaces_delete { result.reply = Reply::Command("DELETE", Some(0)); }
+        let target = plan.target.table.destination(relation.as_ref())?;
+        after.submit(writer, target, &events, pending)?;
         Ok(result)
     }
 
@@ -2019,7 +1770,7 @@ impl Session {
             functions.observe_views(filters);
         }
         writer.returned = plan.returning.as_ref().map(|_| Vec::new());
-        writer.return_images = plan.returning.as_ref().is_some_and(|output| !output.versions.is_empty() || plan.target.rule_image.is_some());
+        writer.return_images = plan.returning.as_ref().is_some_and(|output| !output.versions.is_empty());
         writer.return_xids = plan.returning.as_ref().is_some_and(|r| r.needs_xmin || r.needs_xmax);
         writer.return_old_xmin = plan.returning.as_ref().is_some_and(|output| output.needs_xmin);
         let destination = plan.target.table.destination(relation)?;
@@ -2112,17 +1863,6 @@ impl Session {
                 let crate::rows::write::ReturnedRow { row: image, event: action, old_xmin, table: leaf, old_table } = image;
                 let insert = matches!(plan.target.kind, crate::WriteKind::Insert);
                 let mut values = image.into_values();
-                if plan.target.rule_image.is_some() {
-                    // RETURNING OLD/NEW on a rule projects the original update
-                    // over OLD. Keep captured join columns after the images.
-                    for i in 0..width {
-                        values[i] = values[width + i].clone();
-                        values[2 * width + i] = values[i].clone();
-                    }
-                    if output.versions.is_empty() {
-                        values.drain(width..3 * width);
-                    }
-                }
                 let xmin = if output.needs_xmin {
                     let xid = match action {
                         catalog::TriggerEvent::Delete => old_xmin.ok_or_else(sql_error::invalid_row)?,
@@ -2226,11 +1966,7 @@ impl Session {
                     rows
                 }
             };
-            // An INSTEAD action can emit rows for a different command.
-            // Its UPDATE tuples do not count as deleted rows.
-            if writer.update_rule.is_none() {
-                changed = rows.len() as u64;
-            }
+            changed = rows.len() as u64;
             Some((output.columns.clone(), rows))
         } else { None };
         let settings = functions.changes();

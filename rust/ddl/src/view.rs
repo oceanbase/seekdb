@@ -14,7 +14,6 @@
 
 //! View definitions, rewrite rules and storage replacement for materialized views.
 pub(crate) mod as_query;
-pub(crate) mod rule;
 
 use super::Ddl;
 use catalog::TableName;
@@ -39,42 +38,6 @@ impl<S: catalog_storage::SchemaChange> Ddl<'_, S> {
         change: catalog::ViewChange<'_>,
     ) -> error::Result<()> {
         self.execute(|catalog| Ok(catalog.stage_alter_view(name, change)?))
-    }
-
-    pub(crate) fn create_statement_rule(
-        &self, source: TableName<'_>, name: &str, replace: bool, rule: catalog::StatementRule<TableName<'_>>,
-    ) -> error::Result<()> {
-        self.execute(|catalog| Ok(catalog.stage_statement_rule(source, name, replace, rule)?))
-    }
-
-    pub(crate) fn create_view_rule(
-        &self, view: TableName<'_>, name: &str, target: TableName<'_>, replace: bool, action: catalog::ViewRule,
-    ) -> error::Result<()> {
-        self.execute(|catalog| Ok(catalog.stage_view_rule(view, name, target, replace, action)?))
-    }
-
-    pub(crate) fn create_row_rule(
-        &self, owner: TableName<'_>, name: &str, target: Option<TableName<'_>>,
-        update: bool, delete_column: Option<&str>, fields: Vec<(bool, query::Expr)>,
-        insert: Option<catalog::RuleInsert>,
-    ) -> error::Result<()> {
-        self.execute(|catalog| Ok(catalog.stage_row_rule(owner, name, target, update, delete_column, fields, insert)?))
-    }
-
-    pub(crate) fn drop_rule(&self, view: TableName<'_>, rule: &str, behavior: catalog::DropBehavior) -> error::Result<()> {
-        self.execute(|catalog| Ok(catalog.drop_rule(view, rule, behavior)?))
-    }
-
-    pub(crate) fn create_insert_rule(
-        &self,
-        view: TableName<'_>,
-        rule: &str,
-        target: TableName<'_>,
-        update: bool,
-        expressions: Vec<query::Expr>,
-        images: Vec<catalog::ImageExpression>,
-    ) -> error::Result<()> {
-        self.execute(|catalog| Ok(catalog.stage_insert_rule(view, rule, target, update, expressions, images)?))
     }
 
     fn materialize_view(&self, name: TableName<'_>, query: query::Query<'_>, data: bool) -> error::Result<()> {
