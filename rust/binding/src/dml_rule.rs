@@ -63,7 +63,20 @@ impl DmlRuleScope {
         self.0.iter().find(|t| t.relation.visible_name() == name)
     }
 
-    pub fn condition(
+    pub fn qualification(
+        &self,
+        node: &Node,
+        context: BindingContext<'_>,
+        catalog: &(impl CatalogSnapshot + ParameterFacts),
+    ) -> error::Result<Expr> {
+        // Event columns are visible by name only in the rule qualification.
+        // In an action, unqualified names belong to the destination.
+        let expr = bind_schema_expression(node, &self.0, self.context(context), catalog, false)?;
+        super::write::check_where(&expr)?;
+        Ok(expr)
+    }
+
+    pub fn action_filter(
         &self,
         node: &Node,
         context: BindingContext<'_>,

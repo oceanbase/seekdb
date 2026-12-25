@@ -168,11 +168,11 @@ impl super::Session {
         let settings = self.compile_settings();
         let context = settings.binding(owner.schema.as_bytes(), false);
         let scope = DmlRuleScope::new(&source, event, context)?;
-        let condition = syntax.condition.map(|node| scope.condition(node, context, &snapshot)).transpose()?;
+        let condition = syntax.condition.map(|node| scope.qualification(node, context, &snapshot)).transpose()?;
         let mut actions = Vec::new();
         let expanded = syntax.actions.iter().map(|node| scope.expand_insert(node)).collect::<error::Result<Vec<_>>>()?;
         for (input, (expanded, filter)) in syntax.actions.iter().zip(&expanded) {
-            let filter = filter.map(|node| scope.condition(node, context, &snapshot)).transpose()?;
+            let filter = filter.map(|node| scope.action_filter(node, context, &snapshot)).transpose()?;
             let node = expanded.as_ref().unwrap_or(input);
             let target = binding::write_target(node).ok_or_else(sql_error::unsupported)?;
             if node.identity_override().is_some() || node.on_conflict_do_nothing() {

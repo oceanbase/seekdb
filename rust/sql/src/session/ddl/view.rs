@@ -161,14 +161,24 @@ impl Session {
             schema: rule.view.schema.map(parser::Node::as_text), name: rule.view.table.as_text(),
         })?;
         let owner = resolver.relation(view)?.ok_or(catalog::Error::TableNotFound)?;
-        if rule.output.is_empty() && !rule.table_update && rule.action.kind() == parser::NodeKind::Insert
-            && (rule.condition.is_some() && !owner.is_view()
-                || owner.is_view() && rule.select && rule.instead
-                || !owner.is_view() && rule.instead && rule.action.simple_insert_target()
-                    .is_some_and(|(_, fields)| !fields.is_empty() && fields.iter().all(|f| f.column_path().is_some())))
-        {
+        let event = rule.action.kind();
+        let bound = match event {
+            parser::NodeKind::Insert if owner.is_view() => rule.select && rule.instead,
+            // Keep projections of NEW without a target list on the row
+            // path, which can consume the output of a writable CTE.
+            parser::NodeKind::Insert => rule.condition.is_some() || rule.instead
+                && (rule.action.insert_value_rows().is_some_and(|rows|
+                    rows.flatten().any(|value| !value.references_rule_image(b"new")))
+                    || rule.action.simple_insert_target()
+                        .is_some_and(|(_, fields)| !fields.is_empty() && fields.iter().all(|f| f.column_path().is_some()))),
+            // The action key can match more rows than the view predicate.
+            parser::NodeKind::Delete => owner.is_view() && rule.instead && rule.condition.is_none()
+                && rule.action.write_sources().is_empty(),
+            _ => false,
+        };
+        if bound && rule.output.is_empty() && !rule.table_update {
             return self.create_dml_rule(ddl, parser::StatementRuleSyntax {
-                replace: rule.replace, name: rule.name, relation: rule.view, event: parser::NodeKind::Insert,
+                replace: rule.replace, name: rule.name, relation: rule.view, event,
                 instead: rule.instead, condition: rule.condition, actions: std::slice::from_ref(rule.action), bound_actions: true,
             }, sql);
         }

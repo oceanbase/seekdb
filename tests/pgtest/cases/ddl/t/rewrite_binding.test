@@ -1,0 +1,24 @@
+--disable_query_log
+CREATE TABLE rule_items(id int, n int);
+CREATE TABLE rule_events(id int);
+CREATE OR REPLACE RULE route AS ON INSERT TO rule_items DO INSTEAD INSERT INTO rule_events VALUES (7);
+INSERT INTO rule_items VALUES (10, 0);
+CREATE OR REPLACE RULE route AS ON INSERT TO rule_items WHERE id < 10 DO INSTEAD INSERT INTO rule_events VALUES (8);
+INSERT INTO rule_items VALUES (9, 0);
+SELECT id FROM rule_events ORDER BY id;
+DROP RULE route ON rule_items;
+INSERT INTO rule_items VALUES (1, 1), (2, 1), (2, 2);
+CREATE VIEW rule_entries AS SELECT * FROM rule_items;
+CREATE RULE remove_pair AS ON DELETE TO rule_entries DO INSTEAD DELETE FROM rule_items WHERE id = OLD.id;
+DELETE FROM rule_entries WHERE n = 2;
+SELECT id, n FROM rule_items ORDER BY id, n;
+DROP VIEW rule_entries;
+DROP TABLE rule_items, rule_events;
+CREATE TABLE rule_names(name text);
+CREATE TABLE rule_tags(name text, tag int);
+CREATE RULE remove_tags AS ON DELETE TO rule_names DO ALSO DELETE FROM rule_tags WHERE name = OLD.name;
+INSERT INTO rule_names VALUES ('alpha'), ('beta');
+INSERT INTO rule_tags VALUES ('alpha', 1), ('alpha', 2), ('beta', 3);
+DELETE FROM rule_names WHERE name = 'alpha';
+SELECT tag FROM rule_tags ORDER BY tag;
+DROP TABLE rule_names, rule_tags;
