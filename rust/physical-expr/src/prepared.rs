@@ -26,22 +26,34 @@ use values::Truth;
 pub struct PreparedExpression {
     root: Arc<PhysicalExpr>,
     // Eager callers must validate all supplied slots, including unused ones.
-    parameters: Box<[ParameterCheck]>,
+    parameters: Box<[ValueCheck]>,
     evaluation: EvaluationPlan,
 }
 
-// Resolve the bounds of signed slots once, but check each new payload.
-// Integer width alone does not distinguish booleans and object IDs.
-enum ParameterCheck {
+// Resolve signed bounds for parameter loads and same-type assignments
+// once. Integer width alone does not distinguish booleans and object IDs.
+enum ValueCheck {
     Signed(i64, i64),
     Declared(SqlType),
 }
 
-impl ParameterCheck {
+impl ValueCheck {
     fn bind(ty: &SqlType) -> Self {
         match ty.signed_bounds() {
             Some((low, high)) => Self::Signed(low, high),
             None => Self::Declared(ty.clone()),
+        }
+    }
+
+    // Only prepared assignments with identical source and target types reach here.
+    #[inline]
+    fn assign(&self, value: ScalarValue, context: &EvalContext<'_>) -> Result<ScalarValue, Error> {
+        match self {
+            Self::Signed(..) => {
+                self.validate(&value)?;
+                Ok(value)
+            }
+            Self::Declared(ty) => crate::assignment::apply(value, ty, ty, context),
         }
     }
 
@@ -61,14 +73,14 @@ impl ParameterCheck {
 // Leave all other operations and their short-circuit rules to the tree.
 enum EvaluationPlan {
     Call(Call, Option<Range<usize>>),
-    AssignCall(Call, SqlType),
+    AssignCall(Call, ValueCheck),
     Steps { code: Box<[Step]>, slots: usize },
     Tree,
 }
 
 enum Operand {
     // Lazy loads check the current payload at the point of use.
-    Parameter(usize, ParameterCheck),
+    Parameter(usize, ValueCheck),
     Literal(ScalarValue),
 }
 
@@ -76,7 +88,7 @@ impl Operand {
     fn bind(expr: &PhysicalExpr) -> Option<Self> {
         match expr.kind() {
             Kind::Parameter { slot } => {
-                Some(Self::Parameter(*slot, ParameterCheck::bind(expr.result_type())))
+                Some(Self::Parameter(*slot, ValueCheck::bind(expr.result_type())))
             }
             Kind::Constant(value) => Some(Self::Literal(value.clone())),
             _ => None,
@@ -86,7 +98,7 @@ impl Operand {
     #[inline]
     fn get<'a>(
         &'a self,
-        input: &impl Fn(usize, &ParameterCheck) -> Result<&'a ScalarValue, Error>,
+        input: &impl Fn(usize, &ValueCheck) -> Result<&'a ScalarValue, Error>,
     ) -> Result<&'a ScalarValue, Error> {
         match self {
             Self::Parameter(slot, check) => input(*slot, check),
@@ -102,7 +114,7 @@ struct Call {
 
 enum Step {
     Load(usize, Operand),
-    Assign(usize, SqlType),
+    Assign(usize, ValueCheck),
     IsNull(usize, SqlType),
     Check(usize),
     Direct(usize, Call),
@@ -170,7 +182,7 @@ impl EvaluationPlan {
                 }
                 Kind::AssignSqlValue { input, target } if input.result_type() == target => {
                     lower(input, steps, base, width)?;
-                    steps.push(Step::Assign(base, target.clone()));
+                    steps.push(Step::Assign(base, ValueCheck::bind(target)));
                 }
                 Kind::Case { selector: None, arms, otherwise, text_type: None } => {
                     let mut exits = Vec::with_capacity(arms.len());
@@ -213,7 +225,7 @@ impl EvaluationPlan {
             if arguments.len() <= EvalContext::CHECK_INTERVAL {
                 if let Some(call) = Call::bind(function, arguments) {
                     return match root.kind() {
-                        Kind::AssignSqlValue { target, .. } => Self::AssignCall(call, target.clone()),
+                        Kind::AssignSqlValue { target, .. } => Self::AssignCall(call, ValueCheck::bind(target)),
                         _ => Self::Call(call, PhysicalExpr::parameter_range(arguments)),
                     };
                 }
@@ -284,7 +296,7 @@ impl PreparedExpression {
         }
         Some(Self {
             root: root.clone(),
-            parameters: types.iter().map(|ty| ty.as_ref().map(ParameterCheck::bind)).collect::<Option<_>>()?,
+            parameters: types.iter().map(|ty| ty.as_ref().map(ValueCheck::bind)).collect::<Option<_>>()?,
             evaluation: EvaluationPlan::prepare(root),
         })
     }
@@ -309,15 +321,15 @@ impl PreparedExpression {
         context: &EvalContext<'_>,
     ) -> Result<ScalarValue, Error> {
         context.check_iteration(0)?;
-        let input = |slot, check: &ParameterCheck| -> Result<&ScalarValue, Error> {
+        let input = |slot, check: &ValueCheck| -> Result<&ScalarValue, Error> {
             let value = fetch(slot).ok_or(Error::MissingInput)?;
             check.validate(value)?;
             Ok(value)
         };
         match &self.evaluation {
             EvaluationPlan::Call(call, _) => return call.invoke(input, context),
-            EvaluationPlan::AssignCall(call, ty) => {
-                return crate::assignment::apply(call.invoke(input, context)?, ty, ty, context);
+            EvaluationPlan::AssignCall(call, target) => {
+                return target.assign(call.invoke(input, context)?, context);
             }
             EvaluationPlan::Steps { code, slots } => return Self::run_steps(code, *slots, input, context),
             EvaluationPlan::Tree => {}
@@ -353,8 +365,8 @@ impl PreparedExpression {
                 Ok(call.function.invoke(&values[range.clone()], &context.functions)?)
             }
             EvaluationPlan::Call(call, None) => call.invoke(|i, _| Ok(&values[i]), context),
-            EvaluationPlan::AssignCall(call, ty) => {
-                crate::assignment::apply(call.invoke(|i, _| Ok(&values[i]), context)?, ty, ty, context)
+            EvaluationPlan::AssignCall(call, target) => {
+                target.assign(call.invoke(|i, _| Ok(&values[i]), context)?, context)
             }
             EvaluationPlan::Steps { code, slots } => Self::run_steps(code, *slots, |i, _| Ok(&values[i]), context),
             EvaluationPlan::Tree => match self.root.kind() {
@@ -372,7 +384,7 @@ impl PreparedExpression {
     fn run_steps<'a>(
         steps: &'a [Step],
         width: usize,
-        input: impl Fn(usize, &ParameterCheck) -> Result<&'a ScalarValue, Error>,
+        input: impl Fn(usize, &ValueCheck) -> Result<&'a ScalarValue, Error>,
         context: &EvalContext<'_>,
     ) -> Result<ScalarValue, Error> {
         let run = |slots: &mut [ScalarValue]| {
@@ -389,9 +401,9 @@ impl PreparedExpression {
                     Step::IsNull(slot, ty) => {
                         slots[*slot] = ScalarValue::boolean(slots[*slot].view(ty)?.is_null());
                     }
-                    Step::Assign(slot, ty) => {
+                    Step::Assign(slot, target) => {
                         let value = std::mem::replace(&mut slots[*slot], ScalarValue::NULL);
-                        slots[*slot] = crate::assignment::apply(value, ty, ty, context)?;
+                        slots[*slot] = target.assign(value, context)?;
                     }
                     Step::Check(index) => context.check_iteration(*index)?,
                     Step::Load(slot, operand) => slots[*slot] = operand.get(&input)?.clone(),
@@ -437,7 +449,7 @@ impl Call {
     #[inline]
     fn invoke<'a>(
         &'a self,
-        input: impl Fn(usize, &ParameterCheck) -> Result<&'a ScalarValue, Error>,
+        input: impl Fn(usize, &ValueCheck) -> Result<&'a ScalarValue, Error>,
         context: &EvalContext<'_>,
     ) -> Result<ScalarValue, Error> {
         let functions = &context.functions;

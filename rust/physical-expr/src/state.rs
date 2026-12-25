@@ -214,6 +214,7 @@ mod tests {
                     let result = expr.evaluate_without_row(&[], context);
                     let plan = crate::PreparedExpression::prepare(&expr, &[]).unwrap();
                     assert_eq!(plan.evaluate(&[], &context), result);
+                    assert_eq!(plan.evaluate_lazy(&|_| None, &context), result);
                     result
                 };
                 let int = ScalarValue::bigint;
