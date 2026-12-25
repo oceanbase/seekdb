@@ -96,8 +96,10 @@ To add a passing case, keep the original files and schedule in `core/` intact.
 CI shares the PostgreSQL client archive through `DEP_CACHE_DIR` alongside
 the Go toolchain. The runner uses shared NFS when available and falls back
 to a job-local cache. On a cache miss or a failed integrity check, CI builds
-the commit pinned in `UPSTREAM_VERSION` with a C compiler, GNU Make, Bison,
-Flex and Perl. Each job runs its own local copy.
+the commit pinned in `UPSTREAM_VERSION`. If the Ubuntu amd64 runner lacks
+Bison, Flex or M4, the setup script verifies and unpacks their packages into
+the job directory without installing system packages. Each job runs its own
+local copy of the client.
 
 ### Standalone psql commands
 
