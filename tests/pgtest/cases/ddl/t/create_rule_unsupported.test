@@ -16,6 +16,9 @@ CREATE OR REPLACE RULE "_RETURN" AS ON SELECT TO rule_view DO INSTEAD SELECT 0 A
 --error 0A000
 CREATE RULE batch AS ON INSERT TO rule_view DO ALSO
   (INSERT INTO rule_log VALUES (NEW.id); DELETE FROM rule_base;)//
+--error 0A000
+CREATE RULE empty_actions AS ON INSERT TO rule_view DO ALSO
+  (; INSERT INTO rule_log VALUES (NEW.id);; DELETE FROM rule_base;;)//
 --delimiter ;
 --error 2BP01
 DROP RULE "_RETURN" ON rule_view CASCADE;

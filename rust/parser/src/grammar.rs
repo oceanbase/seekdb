@@ -1622,9 +1622,9 @@ peg::parser! {
                     }) {
                 MergeBranch { category, guard, action }
             }
-        rule write_statement() -> Node
-            = merge_statement()
-            / write:(insert() / update() / delete())
+        rule write_statement() -> Node = merge_statement() / insert_update_delete()
+        rule insert_update_delete() -> Node
+            = write:(insert() / update() / delete())
               output:(items:returning_items() { items })? {
                 let mut write = write;
                 if let Some(items) = output { write.children.push(Node::new(Kind::Returning, items)); }
@@ -3016,9 +3016,9 @@ peg::parser! {
               behavior:drop_behavior() { Node::new(Kind::TruncateTable,targets).value(behavior | restart) }
 
         // Unsupported rules still need a statement boundary for batch parsing.
-        // Only an action list may consume semicolons between commands.
+        // MERGE is valid at top level but is not a PostgreSQL rule action.
         rule pg_rule_action()
-            = write_statement() / select_statement() / kw("notify") ident() ("," _ string())?
+            = insert_update_delete() / select_statement() / kw("notify") ident() ("," _ string())?
 
         rule create_ddl() -> Node
             = kw("aggregate") name:expression_name()
@@ -3043,7 +3043,7 @@ peg::parser! {
             / (kw("or") kw("replace"))? kw("rule") ident() kw("as") kw("on")
               (kw("select") / kw("insert") / kw("update") / kw("delete"))
               kw("to") relation_name() (kw("where") expr(0))? kw("do") (kw("instead") / kw("also"))?
-              (kw("nothing") / "(" _ (pg_rule_action() ** (";" _)) (";" _)? ")" _ / pg_rule_action()) {
+              (kw("nothing") / pg_rule_action() / "(" _ pg_rule_action()? (";" _ pg_rule_action()?)* ")" _) {
                 Node::new(Kind::PgCreateRule, vec![])
             }
             / view_definition()
