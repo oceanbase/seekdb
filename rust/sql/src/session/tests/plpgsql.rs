@@ -30,6 +30,26 @@ fn failure(session: &mut Session, source: &str) -> sql_error::Diagnostic {
 }
 
 #[test]
+fn consecutive_calls_share_one_statement_deadline() {
+    with_session(|session| {
+        query(session, "CREATE FUNCTION pause_row(v integer) RETURNS integer LANGUAGE plpgsql AS $$
+            BEGIN
+                PERFORM pg_sleep(0.16);
+                IF v = 2 THEN RAISE EXCEPTION 'completed both waits'; END IF;
+                RETURN v;
+            END $$").unwrap();
+        let both = "SELECT sum(pause_row(i)) FROM generate_series(1,2) AS t(i)";
+        // Each wait fits separately. If the second call starts another timer,
+        // the exception will win over the statement timeout.
+        assert_eq!(failure(session, both).state, SqlState::RAISE_EXCEPTION);
+        query(session, "SET statement_timeout = '225ms'").unwrap();
+        assert_eq!(failure(session, both).state, SqlState::QUERY_CANCELED);
+        query(session, "RESET statement_timeout").unwrap();
+        assert_eq!(failure(session, both).state, SqlState::RAISE_EXCEPTION);
+    });
+}
+
+#[test]
 fn language_selection_is_local_to_each_instance() {
     let first = tempfile::tempdir().unwrap();
     let second = tempfile::tempdir().unwrap();

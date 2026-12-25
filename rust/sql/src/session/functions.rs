@@ -1830,9 +1830,14 @@ impl Session {
                 None => ExecContext::default(),
             };
         }
-        let statement = self
-            .timeout(variables::Key::StatementTimeout)
+        // Start the statement timer once. A nested read inherits the remaining
+        // time, and the transaction deadline can still take precedence.
+        let start = || self.timeout(variables::Key::StatementTimeout)
             .and_then(|timeout| Instant::now().checked_add(timeout));
+        let statement = match &self.statement {
+            Some(run) => *run.deadline.get_or_init(start),
+            None => start(),
+        };
         let transaction = self.active.as_ref().map_or(self.implicit_deadline, engine::Transaction::deadline);
         match (statement, transaction) {
             (Some(end), Some(transaction)) if transaction <= end => {

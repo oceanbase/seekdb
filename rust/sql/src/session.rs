@@ -291,9 +291,16 @@ impl From<sql_error::Diagnostic> for Notice {
     }
 }
 
+/// Owned by one query, including retries and nested routine calls.
+#[derive(Default)]
+struct StatementExecution {
+    deadline: std::cell::OnceCell<Option<Instant>>,
+    routines: ddl::StatementRoutines,
+}
+
 pub struct Session {
     wasm_budget: wasm_runtime::StatementBudget,
-    routines: Option<ddl::StatementRoutines>,
+    statement: Option<StatementExecution>,
     scalar_plans: ddl::ScalarPlans,
     wasm_instance: Option<wasm_runtime::language::InstanceSlot>,
     pub(crate) memory: executor::MemoryBudget,
@@ -428,7 +435,7 @@ impl Session {
         let snapshot = config.snapshot();
         Self {
             wasm_budget: Default::default(),
-            routines: None,
+            statement: None,
             scalar_plans: Default::default(),
             wasm_instance: None,
             memory: executor::MemoryBudget::default(),
@@ -984,10 +991,10 @@ impl Session {
         mut emit: impl FnMut(&[crate::SelectColumn], Vec<Vec<ScalarValue>>, ObjectNames<'_>) -> error::Result<()>,
     ) -> error::Result<Reply> {
         self.wasm_budget = Default::default();
-        self.routines = Some(Default::default());
+        self.statement = Some(Default::default());
         self.wasm_instance = Some(Default::default());
         let result = self.query_inner(query, prepared, failed_transaction, &mut emit);
-        self.routines = None;
+        self.statement = None;
         self.wasm_instance = None;
         result
     }

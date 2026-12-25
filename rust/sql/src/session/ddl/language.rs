@@ -181,7 +181,8 @@ impl Session {
             };
             // Only an unmodified top-level caller can reuse authorization
             // and search-path decisions from this statement's snapshot.
-            let cache = self.routines.as_ref().filter(|_| {
+            let routines = self.statement.as_ref().map(|s| &s.routines);
+            let cache = routines.filter(|_| {
                 set.is_none() && current.is_none() && polymorphic == Default::default()
                     && self.routine_stack.borrow().is_empty() && self.worker.is_none()
                     && self.temporary.get().is_none()
@@ -228,7 +229,7 @@ impl Session {
             // it at zero on every call probes the socket on every input row.
             // Keep deadlines and the invocation's own control state local.
             let local_probe;
-            let probe: &(dyn Fn(std::time::Instant) -> bool + Sync) = match &self.routines {
+            let probe: &(dyn Fn(std::time::Instant) -> bool + Sync) = match routines {
                 Some(routines) => routines.frontend_probe
                     .get_or_init(|| Box::new(self.cancellation_probe())).as_ref(),
                 None => {
