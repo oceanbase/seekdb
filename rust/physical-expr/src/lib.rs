@@ -39,7 +39,7 @@ pub use assignment::{AssignmentDiagnostic, AssignmentIssue, AssignmentMode, Assi
 #[cfg(any(test, feature = "test-support"))]
 pub use context::with_test_context;
 pub use context::{with_standalone_context, EvalContext, Warning};
-pub use control::ExecControl;
+pub use control::{ExecControl, InterruptPoll};
 pub use diagnostic::interruption_diagnostic;
 pub use error::Error;
 pub use evaluate::{matches_filter, SetRows};

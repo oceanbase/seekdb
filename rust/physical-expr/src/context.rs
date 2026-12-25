@@ -34,6 +34,7 @@ pub struct EvalContext<'a> {
     pub assignment_mode: AssignmentMode,
     pub assignment_site: Option<AssignmentSite>,
     pub control: ExecControl<'a>,
+    pub interrupt_poll: Option<&'a crate::InterruptPoll>,
 }
 
 pub enum Warning<'a> {
@@ -75,6 +76,7 @@ impl<'a> EvalContext<'a> {
             functions,
             state,
             control,
+            interrupt_poll: None,
             generic_plan: false,
             outer: None,
             notice: None,
@@ -94,6 +96,7 @@ impl<'a> EvalContext<'a> {
     {
         EvalContext {
             control: *control,
+            interrupt_poll: None,
             functions: FunctionContext {
                 control,
                 ..self.functions
@@ -104,7 +107,13 @@ impl<'a> EvalContext<'a> {
 
     pub(super) const CHECK_INTERVAL: usize = 64;
 
-    pub fn check_iteration(self, index: usize) -> Result<(), Error> {
+    #[inline]
+    pub fn check_iteration(&self, index: usize) -> Result<(), Error> {
+        if index == 0 {
+            if let Some(poll) = self.interrupt_poll {
+                return poll.check(&self.control).map_err(Error::Interrupted);
+            }
+        }
         if index.is_multiple_of(Self::CHECK_INTERVAL) {
             self.control.check().map_err(Error::Interrupted)?;
         }

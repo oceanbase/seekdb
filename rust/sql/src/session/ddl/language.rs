@@ -96,6 +96,7 @@ struct Invocation<'a, 'tx> {
     routine: Option<(Oid, Oid)>,
     point: RefCell<Option<Box<statement::SavedPoint>>>,
     expression_epoch: std::cell::Cell<u64>,
+    interrupt_poll: physical_expr::InterruptPoll,
     expression_calls: std::cell::OnceCell<Box<functions::Calls<'a>>>,
     ddl: &'a Ddl<'tx>,
     run: spi::Run<'a>,
@@ -219,6 +220,7 @@ impl Session {
                     self.routine_stack.borrow().is_empty()).then_some((oid, role)),
                 point: Default::default(),
                 expression_epoch: Default::default(),
+                interrupt_poll: Default::default(),
                 ddl: &ddl,
                 run: spi::Run {
                     control: self.read_control(&probe),
@@ -297,6 +299,7 @@ impl Session {
             routine: None,
             point: Default::default(),
             expression_epoch: Default::default(),
+            interrupt_poll: Default::default(),
             ddl,
             run: spi::Run {
                 control: self.read_control(&probe),

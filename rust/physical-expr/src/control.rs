@@ -104,7 +104,8 @@ impl<'a> ExecControl<'a> {
         }
     }
 
-    pub fn check(self) -> Result<(), ExecutionInterruption> {
+    #[inline]
+    fn check_signals(&self) -> Result<(), ExecutionInterruption> {
         if self
             .disconnected
             .is_some_and(|flag| flag.load(Ordering::Acquire))
@@ -117,6 +118,11 @@ impl<'a> ExecControl<'a> {
         {
             return Err(ExecutionInterruption::Cancelled);
         }
+        Ok(())
+    }
+
+    pub fn check(self) -> Result<(), ExecutionInterruption> {
+        self.check_signals()?;
         if self.probe.is_some() || self.deadline.is_some() {
             let now = Instant::now();
             if self.probe_cancelled(now) {
@@ -127,5 +133,61 @@ impl<'a> ExecControl<'a> {
             }
         }
         Ok(())
+    }
+}
+
+/// One local execution may share a polling interval across short operations.
+/// Use only with a periodic frontend probe, never a worker stop condition.
+/// Cancellation flags and active deadlines are checked on every call.
+#[derive(Default)]
+pub struct InterruptPoll(std::cell::Cell<usize>);
+
+impl InterruptPoll {
+    #[inline]
+    pub fn check(&self, control: &ExecControl<'_>) -> Result<(), ExecutionInterruption> {
+        let tick = self.0.get();
+        self.0.set(tick.wrapping_add(1));
+        if control.deadline.is_some() || tick.is_multiple_of(crate::EvalContext::CHECK_INTERVAL) {
+            (*control).check()
+        } else {
+            control.check_signals()
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ExecutionInterruption::{Cancelled, Disconnected, TimedOut, TransactionTimedOut};
+
+    #[test]
+    fn short_operations_observe_signals_and_deadlines_between_frontend_polls() {
+        let poll = InterruptPoll::default();
+        let disconnected = AtomicBool::new(false);
+        let mut control = ExecControl::default().with_disconnect(Some(&disconnected));
+        let cancelled = AtomicBool::new(false);
+        control.cancelled = Some(&cancelled);
+        assert_eq!(poll.check(&control), Ok(()));
+        cancelled.store(true, Ordering::Release);
+        assert_eq!(poll.check(&control), Err(Cancelled));
+        disconnected.store(true, Ordering::Release);
+        assert_eq!(poll.check(&control), Err(Disconnected));
+        for (transaction, reason) in [(false, TimedOut), (true, TransactionTimedOut)] {
+            let timed = ExecControl::new(Instant::now(), transaction, None);
+            assert_eq!(poll.check(&timed), Err(reason));
+        }
+    }
+
+    #[test]
+    fn short_operations_cannot_starve_a_periodic_frontend_probe() {
+        let pending = AtomicBool::new(false);
+        let probe = |_: Instant| pending.load(Ordering::Acquire);
+        let control = ExecControl::default().with_cancellation_probe(&probe);
+        let poll = InterruptPoll::default();
+        assert_eq!(poll.check(&control), Ok(()));
+        pending.store(true, Ordering::Release);
+        assert!((0..crate::EvalContext::CHECK_INTERVAL).any(|_| poll.check(&control) == Err(Cancelled)));
+        let nested = InterruptPoll::default();
+        assert_eq!(nested.check(&control), Err(Cancelled));
     }
 }

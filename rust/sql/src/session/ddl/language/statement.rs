@@ -235,7 +235,10 @@ impl<'a, 'call> ScalarExecution<'a, 'call> {
         // PreparedExpression excludes SQL routine bodies that emit notices.
         Self {
             calls,
-            context: calls.context(),
+            context: physical_expr::EvalContext {
+                interrupt_poll: Some(&host.interrupt_poll),
+                ..calls.context()
+            },
             plan,
             initial,
             generation: &host.expression_epoch,

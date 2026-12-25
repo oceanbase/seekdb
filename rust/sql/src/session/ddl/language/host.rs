@@ -76,7 +76,7 @@ impl Host for Invocation<'_, '_> {
         self
     }
     fn check(&self) -> error::Result<()> {
-        Ok(self.run.control.check()?)
+        Ok(self.interrupt_poll.check(&self.run.control.execution())?)
     }
     fn setting(&self, name: &str) -> Option<sql_spi::Setting> {
         setting(self.environment().settings(), name)
