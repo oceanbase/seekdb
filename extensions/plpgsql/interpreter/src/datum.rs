@@ -48,6 +48,7 @@ impl Datum {
         Ok(Self::Row(Oid::RECORD, fields))
     }
 
+    #[inline]
     pub(crate) fn from_scalar(ty: Oid, value: ScalarValue) -> Self {
         if value.is_null() {
             Self::Null
@@ -261,6 +262,7 @@ impl Datum {
         ))
     }
 
+    #[inline]
     pub(crate) fn scalar(&self) -> error::Result<ScalarValue> {
         match self {
             Self::Null => Ok(ScalarValue::NULL),
