@@ -32,17 +32,40 @@ pub struct PreparedExpression {
 // A bounded operand stack can evaluate calls and searched CASE.
 // Leave all other operations and their short-circuit rules to the tree.
 enum EvaluationPlan {
-    Call(Option<Range<usize>>),
+    Call(Call, Option<Range<usize>>),
     Steps(Box<[Step]>),
     Tree,
 }
 
-enum Step {
+enum Operand {
     Parameter(usize),
     Literal(ScalarValue),
+}
+
+impl Operand {
+    #[inline]
+    fn get<'a>(
+        &'a self,
+        input: &impl Fn(usize) -> Result<&'a ScalarValue, Error>,
+    ) -> Result<&'a ScalarValue, Error> {
+        match self {
+            Self::Parameter(slot) => input(*slot),
+            Self::Literal(value) => Ok(value),
+        }
+    }
+}
+
+struct Call {
+    function: Arc<sql_function::FunctionInfo>,
+    arguments: Box<[Operand]>,
+}
+
+enum Step {
+    Load(Operand),
     Assign(SqlType),
     IsNull(SqlType),
     Check(usize),
+    Direct(Call),
     Invoke(Arc<sql_function::FunctionInfo>, usize),
     JumpUnlessTrue { ty: SqlType, target: usize },
     Jump(usize),
@@ -57,11 +80,19 @@ impl EvaluationPlan {
                 return None;
             }
             match expr.kind() {
-                Kind::Constant(value) => steps.push(Step::Literal(value.clone())),
-                Kind::Parameter { slot } => steps.push(Step::Parameter(*slot)),
+                Kind::Constant(value) => steps.push(Step::Load(Operand::Literal(value.clone()))),
+                Kind::Parameter { slot } => steps.push(Step::Load(Operand::Parameter(*slot))),
                 Kind::Call { arguments, function, .. } => {
                     if !arguments.is_empty() {
                         steps.push(Step::Check(0));
+                    }
+                    // Short leaf calls can borrow all their inputs. Only
+                    // the result needs a slot in the enclosing expression.
+                    if arguments.len() <= 2 {
+                        if let Some(call) = Call::bind(function, arguments) {
+                            steps.push(Step::Direct(call));
+                            return Some(());
+                        }
                     }
                     for (index, child) in arguments.iter().enumerate() {
                         lower(child, steps, base + index)?;
@@ -96,7 +127,7 @@ impl EvaluationPlan {
                     if let Some(otherwise) = otherwise {
                         lower(otherwise, steps, base)?;
                     } else {
-                        steps.push(Step::Literal(ScalarValue::NULL));
+                        steps.push(Step::Load(Operand::Literal(ScalarValue::NULL)));
                     }
                     for exit in exits {
                         steps[exit] = Step::Jump(steps.len());
@@ -107,11 +138,11 @@ impl EvaluationPlan {
             Some(())
         }
         match root.kind() {
-            Kind::Call { arguments, .. } => {
-                if arguments.len() <= EvalContext::CHECK_INTERVAL
-                    && arguments.iter().all(|arg| matches!(arg.kind(), Kind::Parameter { .. } | Kind::Constant(_)))
-                {
-                    return Self::Call(PhysicalExpr::parameter_range(arguments));
+            Kind::Call { arguments, function, .. } => {
+                if arguments.len() <= EvalContext::CHECK_INTERVAL {
+                    if let Some(call) = Call::bind(function, arguments) {
+                        return Self::Call(call, PhysicalExpr::parameter_range(arguments));
+                    }
                 }
             }
             Kind::Case { .. } => {}
@@ -186,8 +217,13 @@ impl PreparedExpression {
 
     pub fn retained_bytes(&self) -> usize {
         let steps = match &self.evaluation {
-            EvaluationPlan::Steps(steps) => std::mem::size_of_val(steps.as_ref()),
-            _ => 0,
+            EvaluationPlan::Call(call, _) => call.retained_bytes(),
+            EvaluationPlan::Steps(steps) => std::mem::size_of_val(steps.as_ref())
+                + steps.iter().map(|step| match step {
+                    Step::Direct(call) => call.retained_bytes(),
+                    _ => 0,
+                }).sum::<usize>(),
+            EvaluationPlan::Tree => 0,
         };
         self.root.retained_bytes() + std::mem::size_of_val(self.parameters.as_ref()) + steps
     }
@@ -204,8 +240,8 @@ impl PreparedExpression {
             value.validate_type(&self.parameters[slot])?;
             Ok(value)
         };
-        if let EvaluationPlan::Call(_) = &self.evaluation {
-            return self.invoke_call(input, context);
+        if let EvaluationPlan::Call(call, _) = &self.evaluation {
+            return call.invoke(input, context);
         }
         if let EvaluationPlan::Steps(steps) = &self.evaluation {
             return Self::run_steps(steps, input, context);
@@ -237,11 +273,10 @@ impl PreparedExpression {
             value.validate_type(ty)?;
         }
         match &self.evaluation {
-            EvaluationPlan::Call(Some(range)) => {
-                let Kind::Call { function, .. } = self.root.kind() else { unreachable!() };
-                Ok(function.invoke(&values[range.clone()], &context.functions)?)
+            EvaluationPlan::Call(call, Some(range)) => {
+                Ok(call.function.invoke(&values[range.clone()], &context.functions)?)
             }
-            EvaluationPlan::Call(None) => self.invoke_call(|i| Ok(&values[i]), context),
+            EvaluationPlan::Call(call, None) => call.invoke(|i| Ok(&values[i]), context),
             EvaluationPlan::Steps(steps) => Self::run_steps(steps, |i| Ok(&values[i]), context),
             EvaluationPlan::Tree => match self.root.kind() {
                 Kind::Constant(value) => Ok(value.clone()),
@@ -255,36 +290,8 @@ impl PreparedExpression {
         }
     }
 
-    // A prepared call only needs current parameter values and bound literals.
-    // Use the regular function entry even when the arguments are not adjacent.
-    #[inline]
-    fn invoke_call<'a>(
-        &'a self,
-        input: impl Fn(usize) -> Result<&'a ScalarValue, Error>,
-        context: &EvalContext<'_>,
-    ) -> Result<ScalarValue, Error> {
-        let Kind::Call { arguments, function, .. } = self.root.kind() else { unreachable!() };
-        let operand = |argument: &'a Arc<PhysicalExpr>| match argument.kind() {
-            Kind::Parameter { slot } => input(*slot),
-            Kind::Constant(value) => Ok(value),
-            _ => unreachable!(),
-        };
-        let functions = &context.functions;
-        match arguments.as_ref() {
-            [] => Ok(function.invoke(&[], functions)?),
-            [one] => Ok(function.invoke(std::slice::from_ref(operand(one)?), functions)?),
-            [a, b] => Ok(function.invoke_binary(operand(a)?, operand(b)?, functions)?),
-            _ => context.state.with_arguments(0, |args| {
-                for argument in arguments.iter() {
-                    args.push(operand(argument)?.clone());
-                }
-                Ok(function.invoke(args, functions)?)
-            }),
-        }
-    }
-
     fn run_steps<'a>(
-        steps: &[Step],
+        steps: &'a [Step],
         input: impl Fn(usize) -> Result<&'a ScalarValue, Error>,
         context: &EvalContext<'_>,
     ) -> Result<ScalarValue, Error> {
@@ -309,8 +316,8 @@ impl PreparedExpression {
                         stack.push(crate::assignment::apply(value, ty, ty, context)?);
                     }
                     Step::Check(index) => context.check_iteration(*index)?,
-                    Step::Parameter(slot) => stack.push(input(*slot)?.clone()),
-                    Step::Literal(value) => stack.push(value.clone()),
+                    Step::Load(operand) => stack.push(operand.get(&input)?.clone()),
+                    Step::Direct(call) => stack.push(call.invoke(&input, context)?),
                     Step::Invoke(function, arity) => {
                         let start = stack.len() - arity;
                         let value = function.invoke(&stack[start..], &context.functions)?;
@@ -322,5 +329,45 @@ impl PreparedExpression {
             debug_assert_eq!(stack.len(), 1);
             stack.pop().ok_or(Error::MissingInput)
         })
+    }
+}
+
+impl Call {
+    // Resolve literals and parameter indices once. The values of parameters
+    // remain invocation-local and are fetched strictly in SQL argument order.
+    fn bind(
+        function: &Arc<sql_function::FunctionInfo>,
+        arguments: &[Arc<PhysicalExpr>],
+    ) -> Option<Self> {
+        let arguments = arguments.iter().map(|arg| match arg.kind() {
+            Kind::Parameter { slot } => Some(Operand::Parameter(*slot)),
+            Kind::Constant(value) => Some(Operand::Literal(value.clone())),
+            _ => None,
+        }).collect::<Option<Box<[_]>>>()?;
+        Some(Self { function: function.clone(), arguments })
+    }
+
+    fn retained_bytes(&self) -> usize {
+        std::mem::size_of_val(self.arguments.as_ref())
+    }
+
+    #[inline]
+    fn invoke<'a>(
+        &'a self,
+        input: impl Fn(usize) -> Result<&'a ScalarValue, Error>,
+        context: &EvalContext<'_>,
+    ) -> Result<ScalarValue, Error> {
+        let functions = &context.functions;
+        match self.arguments.as_ref() {
+            [] => Ok(self.function.invoke(&[], functions)?),
+            [one] => Ok(self.function.invoke(std::slice::from_ref(one.get(&input)?), functions)?),
+            [a, b] => Ok(self.function.invoke_binary(a.get(&input)?, b.get(&input)?, functions)?),
+            args => context.state.with_arguments(0, |values| {
+                for arg in args {
+                    values.push(arg.get(&input)?.clone());
+                }
+                Ok(self.function.invoke(values, functions)?)
+            }),
+        }
     }
 }
