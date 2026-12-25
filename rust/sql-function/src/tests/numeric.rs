@@ -312,3 +312,32 @@ fn decimal_rounding_and_truncation_have_separate_overloads() {
         Ok(decimal("-1.5"))
     );
 }
+
+#[test]
+fn integer_conversions_honor_the_declared_width_and_propagate_nulls() {
+    use procedure::*;
+    for (oid, source, target) in [
+        (INT2_FROM_INT4, IntegerWidth::I32, IntegerWidth::I16),
+        (INT2_FROM_INT8, IntegerWidth::I64, IntegerWidth::I16),
+        (INT4_FROM_INT2, IntegerWidth::I16, IntegerWidth::I32),
+        (INT4_FROM_INT8, IntegerWidth::I64, IntegerWidth::I32),
+        (INT8_FROM_INT2, IntegerWidth::I16, IntegerWidth::I64),
+        (INT8_FROM_INT4, IntegerWidth::I32, IntegerWidth::I64),
+    ] {
+        let (low, high) = target.bounds();
+        let (from_min, from_max) = source.bounds();
+        assert_eq!(invoke(oid, &[ScalarValue::NULL]), Ok(ScalarValue::NULL));
+        for value in [from_min, low - 1, low, -1, 0, high, high + 1, from_max] {
+            if !(from_min..=from_max).contains(&value) {
+                continue;
+            }
+            let n = ScalarValue::bigint(value as i64);
+            let result = invoke(oid, std::slice::from_ref(&n));
+            if (low..=high).contains(&value) {
+                assert_eq!(result, Ok(n));
+            } else {
+                assert_eq!(result, Err(FunctionError::SignedOutOfRange { width: target, value }));
+            }
+        }
+    }
+}

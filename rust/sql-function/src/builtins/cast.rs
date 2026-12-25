@@ -427,6 +427,16 @@ pub fn literal_output(ty: Oid, input: &str, interval_style: &str, bytea_escape: 
 /// procedures may also be invoked directly, with a runtime typmod.
 pub(crate) fn convert(call: &FunctionCall<'_>) -> Result<ScalarValue, FunctionError> {
     let target = call.return_type();
+    // A pg_cast procedure can also implement OID and reg* conversions.
+    // Both bound types must denote signed integers. See INT4_FROM_INT2.
+    let source = call.argument_type(0)?;
+    if matches!(source.oid(), Oid::INT2 | Oid::INT4 | Oid::INT8)
+        && matches!(target.oid(), Oid::INT2 | Oid::INT4 | Oid::INT8)
+        && call.arguments().len() == 1
+    {
+        let width = target.integer_width().ok_or(FunctionError::InvalidProgram)?;
+        return cast_integer(width, call.value(0)?.view(source)?, OverflowPolicy::Error);
+    }
     let declaration;
     let result = if call.arguments().len() > 1 {
         declaration = SqlType::from_catalog(target.oid(), call.int4(1)?, target.collation_oid())
@@ -455,7 +465,7 @@ pub(crate) fn convert(call: &FunctionCall<'_>) -> Result<ScalarValue, FunctionEr
     convert_value(
         call.context(),
         call.value(0)?.clone(),
-        call.argument_type(0)?,
+        source,
         result,
     )
 }
