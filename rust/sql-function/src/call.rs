@@ -28,6 +28,7 @@ pub(crate) struct FunctionCall<'call> {
 }
 
 impl FunctionInfo {
+    #[inline]
     pub fn invoke(
         &self,
         arguments: &[ScalarValue],
@@ -46,6 +47,14 @@ impl FunctionInfo {
         if !self.description.variadic_array {
             return (self.entry)(&FunctionCall { info: self, element: None, arguments, context });
         }
+        self.invoke_variadic(arguments, context)
+    }
+
+    fn invoke_variadic(
+        &self,
+        arguments: &[ScalarValue],
+        context: &FunctionContext<'_>,
+    ) -> Result<ScalarValue, FunctionError> {
         let (array, fixed) = arguments.split_last().ok_or(FunctionError::InvalidProgram)?;
         let ty = self.description.argument_types[fixed.len()].base_type().oid();
         let element = ty.array_element().ok_or(FunctionError::InvalidProgram)?.sql_type();
@@ -81,6 +90,7 @@ impl<'call> FunctionCall<'call> {
         self.context
     }
 
+    #[inline]
     pub fn arguments(&self) -> &'call [ScalarValue] {
         self.arguments
     }
@@ -130,6 +140,7 @@ impl<'call> FunctionCall<'call> {
         Ok(self.value(index)?.is_null())
     }
 
+    #[inline]
     pub fn return_type(&self) -> &'call SqlType {
         &self.info.description.return_type
     }

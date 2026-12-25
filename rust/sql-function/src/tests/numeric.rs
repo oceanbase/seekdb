@@ -96,6 +96,36 @@ fn signed_arithmetic_reports_overflow_and_division_by_zero() {
 }
 
 #[test]
+fn mixed_integer_arithmetic_keeps_operand_order_and_result_width() {
+    use ScalarValue as V;
+
+    let wide = i64::from(i32::MAX) + 1;
+    assert_eq!(
+        invoke(procedure::INT84PL, &[V::bigint(wide), V::integer(1)]),
+        Ok(V::bigint(wide + 1))
+    );
+    assert_eq!(
+        invoke(procedure::INT48MI, &[V::integer(-1), V::bigint(wide)]),
+        Ok(V::bigint(-1 - wide))
+    );
+    assert_eq!(
+        invoke(procedure::INT24MUL, &[V::smallint(2), V::integer(i32::MAX)]),
+        Err(FunctionError::SignedOutOfRange {
+            width: IntegerWidth::I32,
+            value: i128::from(i32::MAX) * 2,
+        })
+    );
+    assert_eq!(
+        invoke(procedure::INT82DIV, &[V::bigint(-7), V::smallint(2)]),
+        Ok(V::bigint(-3))
+    );
+    assert_eq!(
+        invoke(procedure::INT82DIV, &[V::NULL, V::smallint(0)]),
+        Ok(V::NULL)
+    );
+}
+
+#[test]
 fn mixed_float_overloads_keep_distinct_argument_types() {
     let info = prepare(procedure::FLOAT48PL);
     assert_eq!(

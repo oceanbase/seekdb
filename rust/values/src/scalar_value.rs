@@ -93,6 +93,7 @@ impl ScalarValue {
         Self(Repr::Float64(value))
     }
 
+    #[inline]
     pub fn signed_integer(width: IntegerWidth, value: i64) -> Result<Self, Error> {
         match width {
             IntegerWidth::I16 if i16::try_from(value).is_ok() => Ok(Self::bigint(value)),
@@ -325,6 +326,7 @@ impl ScalarValue {
         }
     }
 
+    #[inline]
     pub fn is_null(&self) -> bool {
         matches!(self.0, Repr::Null)
     }
@@ -340,6 +342,7 @@ impl ScalarValue {
         })
     }
 
+    #[inline]
     pub fn as_i64(&self) -> Result<Option<i64>, Error> {
         match self.0 {
             Repr::Null => Ok(None),

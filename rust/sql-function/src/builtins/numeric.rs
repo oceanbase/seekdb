@@ -49,6 +49,7 @@ pub(crate) fn lcm(call: &FunctionCall<'_>) -> Result<ScalarValue, FunctionError>
     integer_result(call.return_type(), value)
 }
 
+#[inline]
 fn checked_signed(operation: Arithmetic, left: i64, right: i64) -> Option<i64> {
     match operation {
         Arithmetic::Add => left.checked_add(right),
@@ -132,30 +133,33 @@ fn arithmetic(
     call: &FunctionCall<'_>,
     operation: Arithmetic,
 ) -> Result<ScalarValue, FunctionError> {
-    use ScalarValueView::{Float32, Float64, Signed};
+    use ScalarValueView::{Float32, Float64};
+
+    // The registered integer overloads have two signed inputs, including
+    // mixed widths. Their result declaration determines the overflow check.
+    if let Some(width) = call.return_type().integer_width() {
+        let [left, right] = call.arguments() else {
+            return Err(FunctionError::InvalidProgram);
+        };
+        let left = left.as_i64()?.ok_or(FunctionError::TypeMismatch)?;
+        let right = right.as_i64()?.ok_or(FunctionError::TypeMismatch)?;
+        if right == 0 && matches!(operation, Arithmetic::Divide | Arithmetic::Modulo) {
+            return Err(FunctionError::DivisionByZero);
+        }
+        let value = checked_signed(operation, left, right).ok_or(FunctionError::Overflow {
+            operation,
+            left,
+            right,
+        })?;
+        return ScalarValue::signed_integer(width, value).map_err(|_| FunctionError::SignedOutOfRange {
+            width,
+            value: value.into(),
+        });
+    }
+
     let left = call.view(0)?;
     let right = call.view(1)?;
     match (left, right) {
-        (Signed { value: left, .. }, Signed { value: right, .. }) => {
-            if right == 0 && matches!(operation, Arithmetic::Divide | Arithmetic::Modulo) {
-                return Err(FunctionError::DivisionByZero);
-            }
-            // int2/int4 arithmetic must fail at this operation even if an
-            // outer cast could hold the mathematical result.
-            let width = call
-                .return_type()
-                .integer_width()
-                .ok_or(FunctionError::TypeMismatch)?;
-            let value = checked_signed(operation, left, right).ok_or(FunctionError::Overflow {
-                operation,
-                left,
-                right,
-            })?;
-            ScalarValue::signed_integer(width, value).map_err(|_| FunctionError::SignedOutOfRange {
-                width,
-                value: value.into(),
-            })
-        }
         (Float32 { .. } | Float64 { .. }, Float32 { .. } | Float64 { .. }) => {
             // Mixed float48/float84 procedures compute in double precision.
             // Keep the original slot types and widen only inside the kernel.
