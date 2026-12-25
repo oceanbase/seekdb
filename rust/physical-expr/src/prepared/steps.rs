@@ -18,7 +18,14 @@
 use super::{Call, Error, EvalContext, Kind, Operand, PhysicalExpr, ScalarValue, SqlType, ValueCheck};
 use std::sync::Arc;
 
+struct NativeTest {
+    comparison: crate::PreparedComparison,
+    left: SqlType,
+    right: SqlType,
+}
+
 enum Step {
+    NativeCompare { slot: usize, test: Box<NativeTest> },
     Recall { slot: usize, memo: usize, target: usize },
     Remember { slot: usize, memo: usize },
     Load(usize, Operand),
@@ -214,6 +221,25 @@ impl Builder {
                 self.lower(input, base)?;
                 self.code.push(Step::Assign(base, ValueCheck::bind(target)));
             }
+            Kind::NativeCompare(op, collation, left, right) => {
+                self.lower(left, base)?;
+                // Only null-safe equality needs its right operand for a NULL left input.
+                let guard = (*op != sql_types::postgres::Comparison::NullSafeEq).then(|| {
+                    let guard = self.code.len();
+                    self.code.push(Step::Jump(0));
+                    guard
+                });
+                self.lower(right, base + 1)?;
+                let test = NativeTest {
+                    comparison: crate::PreparedComparison::Native(*op, *collation),
+                    left: left.result_type().clone(),
+                    right: right.result_type().clone(),
+                };
+                self.code.push(Step::NativeCompare { slot: base, test: Box::new(test) });
+                if let Some(guard) = guard {
+                    self.code[guard] = Step::JumpNull { slot: base, negated: false, target: self.code.len() };
+                }
+            }
             Kind::NullIf(crate::PreparedComparison::Catalog(function), left, right) => {
                 self.lower(left, base)?;
                 self.lower(right, base + 1)?;
@@ -283,6 +309,7 @@ impl Program {
     pub(super) fn retained_bytes(&self) -> usize {
         std::mem::size_of_val(self.code.as_ref()) + self.code.iter().map(|step| match step {
             Step::Direct(_, call) => call.retained_bytes(),
+            Step::NativeCompare { .. } => std::mem::size_of::<NativeTest>(),
             _ => 0,
         }).sum::<usize>()
     }
@@ -308,6 +335,12 @@ impl Program {
                     Step::Remember { slot, memo } => {
                         memoized[*memo] = slots[*slot].clone();
                         present |= 1u64 << *memo;
+                    }
+                    Step::NativeCompare { slot, test } => {
+                        let right = std::mem::replace(&mut slots[*slot + 1], ScalarValue::NULL);
+                        slots[*slot] = test.comparison.test(
+                            &slots[*slot], right, &test.left, &test.right, *context,
+                        )?.into();
                     }
                     Step::Compare { subject, argument, function } => {
                         let value = function.invoke_binary(&slots[*subject], &slots[*argument], &context.functions)?;

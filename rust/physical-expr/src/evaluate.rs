@@ -82,7 +82,7 @@ fn decimal_operand(value: ScalarValueView<'_>) -> Result<std::borrow::Cow<'_, De
 }
 
 impl PreparedComparison {
-    fn test(&self, left: &ScalarValue, right: ScalarValue, left_type: &SqlType, right_type: &SqlType, context: EvalContext<'_>) -> Result<Truth, Error> {
+    pub(super) fn test(&self, left: &ScalarValue, right: ScalarValue, left_type: &SqlType, right_type: &SqlType, context: EvalContext<'_>) -> Result<Truth, Error> {
         match self {
             Self::UserComparison(oid) => Ok(context.functions.services
                 .call(SessionFunction::UserComparison { procedure: *oid, operator: None }, &[left.clone(), right])?.truth()?),
