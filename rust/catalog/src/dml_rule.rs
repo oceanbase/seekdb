@@ -142,9 +142,11 @@ impl RowRule {
         }
         // The dedicated delete join stores i64 keys. Use the ordinary
         // comparison path for other supported equality operands.
-        if event == "4" {
-            return Ok(shared || self.fields.first().is_some_and(|(_, key)| !key.return_type().is_signed_integer()));
+        if event == "4" && self.fields.first().is_some_and(|(_, key)| !key.return_type().is_signed_integer()) {
+            return Ok(true);
         }
+        // Direct row writes cannot fire rules on the destination, including
+        // a DELETE that in turn archives the deleted row.
         Ok(shared || reader.require::<Class>(dest.oid)?.relhasrules != 0)
     }
 
