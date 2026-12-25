@@ -266,6 +266,30 @@ mod tests {
     }
 
     #[test]
+    fn prepared_comparisons_enforce_both_input_declarations_before_calling_the_operator() {
+        use crate::{PhysicalExprKind as Kind, PreparedExpression};
+        let types = [Oid::INT2.sql_type(), Oid::INT4.sql_type()];
+        let arg = |slot: usize| PhysicalExpr::try_new(
+            Kind::Parameter { slot }, types[slot].clone(),
+        ).unwrap();
+        let expr = call(0, procedure::INT24LT, [arg(0), arg(1)]);
+        let plan = PreparedExpression::prepare(&expr, &types.map(Some)).unwrap();
+        with_test_context(|context| {
+            let check = |a, b, expected| {
+                let values = [ScalarValue::bigint(a), ScalarValue::bigint(b)];
+                assert_eq!(plan.evaluate(&values, &context), expected);
+                assert_eq!(plan.evaluate_lazy(&|i| values.get(i), &context), expected);
+            };
+            check(-32768, 32768, Ok(ScalarValue::boolean(true)));
+            check(-32769, 0, Err(Error::TypeMismatch));
+            check(32768, 0, Err(Error::TypeMismatch));
+            check(0, i64::from(i32::MAX) + 1, Err(Error::TypeMismatch));
+            check(0, i64::from(i32::MIN) - 1, Err(Error::TypeMismatch));
+            check(32767, -32768, Ok(ScalarValue::boolean(false)));
+        });
+    }
+
+    #[test]
     fn prepared_integer_cast_keeps_the_overflow_policy_and_recovers() {
         use crate::{PhysicalExprKind as Kind, PreparedExpression};
         use sql_types::IntegerWidth;
