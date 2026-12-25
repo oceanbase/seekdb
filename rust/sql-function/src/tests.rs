@@ -55,6 +55,143 @@ fn text(value: &str) -> ScalarValue {
 }
 
 #[test]
+fn jsonpath_reports_pg_method_and_accessor_states() {
+    for (doc, path, state) in [
+        ("1", "strict $.a", "2203A"),
+        ("1", "strict $.*", "2203C"),
+        ("1", "strict $.size()", "22039"),
+        ("true", "-$", "2203B"),
+        ("null", "$.string()", "22036"),
+        ("false", "$.datetime()", "22031"),
+        (r#""bad""#, "$.double()", "22036"),
+        (r#""abc""#, r#"$.split_part(",",0)"#, "22023"),
+        (r#""abc""#, r#"$.split_part(",",9223372036854775808)"#, "22023"),
+        (r#""1e-401""#, "$.double()", "22036"),
+        (r#""12:13:14+08:02:03""#, "$.time_tz()", "22031"),
+        (r#""24:00:00""#, "$.time()", "22031"),
+        (r#""12:13:14 UTC""#, "$.datetime()", "22031"),
+    ] {
+        let args = [text(doc), text(path), text("{}"), ScalarValue::boolean(false)];
+        assert!(matches!(invoke(procedure::JSONB_PATH_QUERY_ARRAY, &args),
+            Err(FunctionError::Function(d)) if d.state.code() == state), "{path}");
+    }
+}
+
+#[test]
+fn jsonpath_double_validates_numbers_and_converts_only_strings() {
+    for (doc, path, expected) in [
+        ("[9007199254740992,9007199254740993]", "$[*] ? (@.double() == 9007199254740992)", "[9007199254740992]"),
+        (r#"[1.00,"1.2345678901234567","0x10"]"#, "$[*].double()", "[1.00, 1.23456789012346, 16]"),
+        (r#"[2,"1e-401",3]"#, "$[*].double()", "[2]"),
+    ] {
+        let args = [text(doc), text(path), text("{}"), ScalarValue::boolean(true)];
+        assert_eq!(invoke(procedure::JSONB_PATH_QUERY_ARRAY, &args), Ok(text(expected)), "{doc}");
+    }
+}
+
+#[test]
+fn jsonpath_methods_preserve_decoded_arguments_and_silent_errors() {
+    for (doc, path, expected) in [
+        (r#""a\u0001b""#, r#"$.replace("\u0001","X")"#, r#"["aXb"]"#),
+        (r#""abc""#, r#"$.replace("b","\\u001f")"#, r#"["a\\u001fc"]"#),
+        (r#""\u001fa\u001f""#, r#"$.btrim("\u001f")"#, r#"["a"]"#),
+        (r#""a\u000bb""#, r#"$.split_part("\u000b",-1)"#, r#"["b"]"#),
+        (r#""abc""#, r#"$.split_part(",",9223372036854775808)"#, "[]"),
+        (r#"[" a,b "," c,d "]"#, r#"$[*].btrim().split_part(",",2)"#, r#"["b", "d"]"#),
+        (r#""12:13:14EST""#, "$.time_tz()", r#"["12:13:14-05:00"]"#),
+        (r#"["12:13:14Z","12:13:14+08:02:03"]"#, "$[*].time_tz()", r#"["12:13:14+00:00"]"#),
+    ] {
+        let args = [text(doc), text(path), text("{}"), ScalarValue::boolean(true)];
+        assert_eq!(invoke(procedure::JSONB_PATH_QUERY_ARRAY, &args), Ok(text(expected)), "{path}");
+    }
+}
+
+#[test]
+fn jsonpath_item_arguments_are_scoped_to_the_current_step() {
+    let args = [
+        text(r#"["aaa","aba","bbb"]"#),
+        text(r#"$[*].replace("a","b").replace("b","c")"#),
+        text("{}"),
+        ScalarValue::boolean(false),
+    ];
+    assert_eq!(
+        invoke(procedure::JSONB_PATH_QUERY_ARRAY, &args),
+        Ok(text(r#"["ccc", "ccc", "ccc"]"#))
+    );
+}
+
+#[test]
+fn jsonpath_item_failure_keeps_only_completed_results_in_silent_mode() {
+    let mut args = [
+        text(r#"["2", 3, "bad", 4]"#),
+        text("$[*].double()"),
+        text("{}"),
+        ScalarValue::boolean(true),
+    ];
+    assert_eq!(invoke(procedure::JSONB_PATH_QUERY_ARRAY, &args), Ok(text("[2, 3]")));
+    args[3] = ScalarValue::boolean(false);
+    assert!(matches!(invoke(procedure::JSONB_PATH_QUERY_ARRAY, &args),
+        Err(FunctionError::Function(d)) if d.state.code() == "22036"));
+}
+
+#[test]
+fn jsonpath_comparison_preserves_exact_operands_and_decimal_arithmetic() {
+    for (document, path, expected) in [
+        (r#"{"x":9007199254740992}"#, "$.x == 9007199254740993", false),
+        (r#"{"x":9007199254740993}"#, "$.x > 9007199254740992", true),
+        ("1.00000000000000001", "$ == 1", false),
+        ("0.3", "$ == 0.1 + 0.2", true),
+    ] {
+        let args = [text(document), text(path)];
+        assert_eq!(invoke(procedure::JSONB_PATH_MATCH_OPR, &args), Ok(ScalarValue::boolean(expected)));
+    }
+}
+
+#[test]
+fn jsonpath_cancellation_is_not_a_silent_json_error() {
+    struct CancelAfterStart(std::cell::Cell<u32>);
+    impl ExecutionControl for CancelAfterStart {
+        fn check(&self) -> Result<(), FunctionError> {
+            if self.0.replace(self.0.get() + 1) == 0 {
+                Ok(())
+            } else {
+                Err(FunctionError::Interrupted(ExecutionInterruption::Cancelled))
+            }
+        }
+    }
+    with_context(|ctx| {
+        let control = CancelAfterStart(std::cell::Cell::new(0));
+        let ctx = FunctionContext { control: &control, ..ctx };
+        let args = [text(r#"{"v":{"id":2}}"#), text("$.**.id ? (@ > 1)")];
+        assert_eq!(prepare(procedure::JSONB_PATH_EXISTS_OPR).invoke(&args, &ctx),
+            Err(FunctionError::Interrupted(ExecutionInterruption::Cancelled)));
+    });
+}
+
+#[test]
+fn jsonpath_string_expansion_obeys_query_budget() {
+    struct Small;
+    impl ExecutionControl for Small {
+        fn memory_budget_bytes(&self) -> usize { 512 }
+        fn check(&self) -> Result<(), FunctionError> { Ok(()) }
+    }
+    with_context(|ctx| {
+        let ctx = FunctionContext { control: &Small, ..ctx };
+        let overlap = [
+            text(r#""0123456789012345aaa""#), text(r#"$.split_part("aa",-1)"#),
+            text("{}"), ScalarValue::boolean(false),
+        ];
+        assert_eq!(prepare(procedure::JSONB_PATH_QUERY_ARRAY).invoke(&overlap, &ctx),
+            Ok(text(r#"["a"]"#)));
+        let args = [text(&format!("\"{}\"", "a".repeat(64))),
+            text(r#"$.replace("a","abcdefghij")"#), text("{}"), ScalarValue::boolean(true)];
+        assert!(matches!(prepare(procedure::JSONB_PATH_QUERY_ARRAY).invoke(&args, &ctx),
+            Err(FunctionError::Function(d)) if d.state == sql_error::SqlState::OUT_OF_MEMORY));
+    });
+}
+
+
+#[test]
 fn jsonpath_named_functions_distinguish_missing_and_json_null() {
     let first = prepare(procedure::JSONB_PATH_QUERY_FIRST);
     let all = prepare(procedure::JSONB_PATH_QUERY_ARRAY);

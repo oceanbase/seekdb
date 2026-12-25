@@ -159,7 +159,7 @@ fn quoted(out: &mut String, s: &str) {
 }
 
 impl Step {
-    fn format(&self, out: &mut String) {
+    pub fn format(&self, out: &mut String) {
         match self {
             Self::Key(key) => {
                 out.push('.');

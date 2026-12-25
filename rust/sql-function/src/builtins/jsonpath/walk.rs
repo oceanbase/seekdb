@@ -130,13 +130,13 @@ impl Context<'_> {
         match step {
             Step::Key(_) | Step::Members if !value.starts_with('{') => {
                 if !self.lax {
-                    let prefix = if matches!(step, Step::Members) {
-                        "wildcard "
+                    let (code, prefix) = if matches!(step, Step::Members) {
+                        (SqlState::SQL_JSON_OBJECT_NOT_FOUND, "wildcard ")
                     } else {
-                        ""
+                        (SqlState::SQL_JSON_MEMBER_NOT_FOUND, "")
                     };
                     return Err(report(
-                        SqlState::SQL_JSON_OBJECT_NOT_FOUND,
+                        code,
                         format!(
                             "jsonpath {prefix}member accessor can only be applied to an object"
                         ),
@@ -247,7 +247,7 @@ impl Context<'_> {
                     }
                 }
             }
-            Step::Method(name, args) => self.method(value, name, args, dest)?,
+            Step::Method(..) => self.method(value, step, dest)?,
         }
         Ok(())
     }

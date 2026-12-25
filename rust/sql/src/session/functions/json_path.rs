@@ -89,14 +89,12 @@ impl Calls<'_> {
         }
         if oid.is_true_array() || base.is_composite() || base.record_element().is_some() {
             if !value && !spec.omit_quotes && raw.starts_with('"') {
-                let message = if base.is_composite() {
-                    "cannot call populate_composite on a scalar"
+                let (state, message) = if base.is_composite() {
+                    (SqlState::INVALID_PARAMETER_VALUE, "cannot call populate_composite on a scalar")
                 } else {
-                    "expected JSON array"
+                    (SqlState::INVALID_TEXT_REPRESENTATION, "expected JSON array")
                 };
-                return Err(
-                    Diagnostic::error(SqlState::INVALID_TEXT_REPRESENTATION, message).into(),
-                );
+                return Err(Diagnostic::error(state, message).into());
             }
             return self.populate_field(ty, "", &ScalarValue::NULL, raw);
         }

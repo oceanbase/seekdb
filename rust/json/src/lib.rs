@@ -311,6 +311,41 @@ fn key_hash(key: &str) -> u64 {
     hasher.finish()
 }
 
+// With serde_json's arbitrary_precision feature a decimal or an integer
+// outside i64/u64 is delivered as a synthetic one-field map. A JSON object
+// key always enters visit_some, even if the user chose the same spelling as
+// the number marker. Detect the representation before charging object depth.
+struct FirstKey<K>(K);
+
+impl<'de, K: DeserializeSeed<'de>> DeserializeSeed<'de> for FirstKey<K> {
+    type Value = Option<K::Value>;
+
+    fn deserialize<D: Deserializer<'de>>(self, d: D) -> std::result::Result<Self::Value, D::Error> {
+        d.deserialize_option(self)
+    }
+}
+
+impl<'de, K: DeserializeSeed<'de>> Visitor<'de> for FirstKey<K> {
+    type Value = Option<K::Value>;
+
+    fn expecting(&self, fmt: &mut fmt::Formatter) -> fmt::Result {
+        fmt.write_str("a JSON key or numeric token")
+    }
+
+    fn visit_some<D: Deserializer<'de>>(self, d: D) -> std::result::Result<Self::Value, D::Error> {
+        self.0.deserialize(d).map(Some)
+    }
+
+    fn visit_borrowed_str<E>(self, _: &'de str) -> std::result::Result<Self::Value, E> {
+        Ok(None)
+    }
+}
+
+fn number_value<'de, A: MapAccess<'de>>(map: &mut A) -> std::result::Result<f64, A::Error> {
+    let literal = map.next_value::<String>()?;
+    serde_json::from_str::<f64>(&literal).map_err(serde::de::Error::custom)
+}
+
 #[derive(Clone, Copy)]
 struct DocumentSeed {
     depth: u32,
@@ -406,11 +441,18 @@ impl<'de> Visitor<'de> for DocumentVisitor {
     where
         A: MapAccess<'de>,
     {
+        let mut first = match map.next_key_seed(FirstKey(std::marker::PhantomData::<String>))? {
+            Some(None) => return self.visit_f64(number_value(&mut map)?),
+            other => Some(other.flatten()),
+        };
         let nested = self.nested().map_err(serde::de::Error::custom)?;
         let policy = self.seed.options.duplicate_policy;
         let mut entries = Vec::with_capacity(map.size_hint().unwrap_or(0));
         let mut positions: Option<HashMap<u64, Vec<usize>>> = None;
-        while let Some(key) = map.next_key::<String>()? {
+        while let Some(key) = match first.take() {
+            Some(key) => key,
+            None => map.next_key::<String>()?,
+        } {
             let value = map.next_value_seed(nested)?;
             if self.seed.options.schema && key == "$ref" {
                 if let Document::String(reference) = &value {
@@ -525,21 +567,20 @@ impl<'de> Visitor<'de> for ValidateSeed {
     where
         A: MapAccess<'de>,
     {
+        let key = Self { depth: 0, ..self };
+        let first = map.next_key_seed(FirstKey(key))?;
+        if first == Some(None) {
+            return self.visit_f64(number_value(&mut map)?);
+        }
         if self.depth >= self.max_depth {
             return Err(serde::de::Error::custom(DEPTH_ERROR));
         }
-        let nested = Self {
-            depth: self.depth + 1,
-            max_depth: self.max_depth,
-        };
-        while map
-            .next_key_seed(ValidateSeed {
-                depth: 0,
-                max_depth: self.max_depth,
-            })?
-            .is_some()
-        {
+        let nested = Self { depth: self.depth + 1, ..self };
+        if first.is_some() {
             map.next_value_seed(nested)?;
+            while map.next_key_seed(key)?.is_some() {
+                map.next_value_seed(nested)?;
+            }
         }
         Ok(())
     }

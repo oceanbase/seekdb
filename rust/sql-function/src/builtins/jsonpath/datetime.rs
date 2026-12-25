@@ -14,7 +14,7 @@
 
 //! SQL/JSON datetime items retain their SQL type and original displacement.
 //! Only casts across a time-zone boundary can consult the session zone.
-use super::super::{date_mask, timestamp_input};
+use sql_types::postgres::time::{fixed_offset, Time};
 use super::*;
 use sql_types::postgres::{timestamp, Date, DateStyle};
 use std::cmp::Ordering;
@@ -34,7 +34,7 @@ fn invalid(message: impl Into<String>) -> Error {
 
 fn unknown(raw: &str, name: &str) -> Error {
     let mut d = Diagnostic::error(
-        SqlState::INVALID_DATETIME_FORMAT,
+        SqlState::INVALID_ARGUMENT_FOR_SQL_JSON_DATETIME_FUNCTION,
         format!(r#"{name} format is not recognized: "{raw}""#),
     );
     if name == "datetime" {
@@ -79,34 +79,14 @@ impl Value {
         }
     }
     pub(super) fn text(&self) -> String {
-        use std::fmt::Write;
-        let mut result = self
-            .date
-            .map_or_else(String::new, |d| d.text(DateStyle::Iso));
-        if let Some(time) = self.time {
+        let mut result = self.date.map_or_else(String::new, |d| d.text(DateStyle::Iso));
+        if let Some(micros) = self.time {
             if self.date.is_some() {
                 result.push('T');
             }
-            let sec = time / SECOND;
-            let _ = write!(
-                result,
-                "{:02}:{:02}:{:02}",
-                sec / 3600,
-                sec / 60 % 60,
-                sec % 60
-            );
-            if time % SECOND != 0 {
-                result.push_str(format!(".{:06}", time % SECOND).trim_end_matches('0'));
-            }
-            if let Some(east) = self.east {
-                let n = east.unsigned_abs();
-                let _ = write!(
-                    result,
-                    "{}{:02}:{:02}",
-                    if east < 0 { '-' } else { '+' },
-                    n / 3600,
-                    n / 60 % 60
-                );
+            result.push_str(&Time { micros, east: self.east }.to_string());
+            if self.east.is_some_and(|east| east % 3600 == 0) {
+                result.push_str(":00");
             }
         }
         result
@@ -239,204 +219,68 @@ impl Value {
     }
 }
 
-fn clock(hour: i32, minute: i32, second: i32, fraction: i32) -> Option<i64> {
-    if !(0..=24).contains(&hour) || !(0..60).contains(&minute) || !(0..60).contains(&second) {
+// DCH_TZ consumes an adjacent abbreviation or falls through to TZH[:TZM].
+// Generic SQL time input also accepts HHMM and offset seconds.
+fn displacement(suffix: &str) -> Option<i32> {
+    let zone = suffix.trim_start();
+    let Some(offset) = zone.strip_prefix(['+', '-']) else {
+        return fixed_offset(suffix).ok();
+    };
+    let (h, m) = offset.split_once(':').unwrap_or((offset, "0"));
+    let (h, m) = (h.parse::<u8>().ok()?, m.parse::<u8>().ok()?);
+    if h > 15 || m > 59 {
         return None;
     }
-    let time = i64::from(hour * 3600 + minute * 60 + second) * SECOND + i64::from(fraction);
-    (time <= timestamp::DAY).then_some(time)
-}
-
-fn displacement(hours: i32, minutes: i32, negative: bool) -> Option<i32> {
-    if !(0..=15).contains(&hours) || !(0..60).contains(&minutes) {
-        return None;
-    }
-    Some((hours * 3600 + minutes * 60) * if negative { -1 } else { 1 })
-}
-
-fn zone(raw: &str) -> Option<i32> {
-    if raw == "Z" {
-        return Some(0);
-    }
-    if let Some(body) = raw.strip_prefix(['+', '-']) {
-        let (h, m) = body.split_once(':').unwrap_or((body, "0"));
-        return displacement(h.parse().ok()?, m.parse().ok()?, raw.starts_with('-'));
-    }
-    match timestamp_input::zone(raw, raw).ok()?? {
-        timestamp_input::Zone::Fixed(n) => Some(n),
-        _ => None,
-    }
+    let sign = if zone.starts_with('-') { -1 } else { 1 };
+    Some(sign * (i32::from(h) * 3600 + i32::from(m) * 60))
 }
 
 fn iso(raw: &str) -> Option<Value> {
-    let mut rest = raw;
-    let mut date = None;
-    if rest
-        .find('-')
-        .is_some_and(|i| rest[..i].bytes().all(|b| b.is_ascii_digit()))
-    {
-        let end = rest.find(['T', ' ']).unwrap_or(rest.len());
-        let mut parts = rest[..end].split('-');
-        date = Some(Date::from_calendar(
-            parts.next()?.parse().ok()?,
-            parts.next()?.parse().ok()?,
-            parts.next()?.parse().ok()?,
-        )?);
-        if parts.next().is_some() {
+    let (head, tail) = raw.split_at(raw.find(['T', ' ']).unwrap_or(raw.len()));
+    let (date, rest) = if head.find('-').is_some_and(|i| head[..i].bytes().all(|b| b.is_ascii_digit())) {
+        let (year, md) = head.split_once('-')?;
+        let (month, day) = md.split_once('-')?;
+        let date = Some(Date::from_calendar(year.parse().ok()?, month.parse().ok()?, day.parse().ok()?)?);
+        if tail.is_empty() {
+            return Some(Value { date, time: None, east: None });
+        }
+        (date, tail[1..].trim_start())
+    } else {
+        (None, raw)
+    };
+    let end = rest.find(|ch: char| !ch.is_ascii_digit() && !matches!(ch, ':' | '.')).unwrap_or(rest.len());
+    let (clock, suffix) = rest.split_at(end);
+    // The implicit HH24:MI:SS[.US][TZ] templates disallow 24:00 and leap seconds.
+    let hms = if let Some((hms, fraction)) = clock.split_once('.') {
+        if !(1..=6).contains(&fraction.len()) {
             return None;
         }
-        if end == rest.len() {
-            return Some(Value {
-                date,
-                time: None,
-                east: None,
-            });
-        }
-        rest = rest[end + 1..].trim_start();
-    }
-    let end = rest
-        .find(|ch: char| !ch.is_ascii_digit() && !matches!(ch, ':' | '.'))
-        .unwrap_or(rest.len());
-    let mut parts = rest[..end].split(':');
-    let h = parts.next()?.parse().ok()?;
-    let m = parts.next()?.parse().ok()?;
-    let sec = parts.next()?;
-    if parts.next().is_some() {
+        hms
+    } else {
+        clock
+    };
+    if hms.matches(':').count() != 2 || hms.rsplit(':').next()?.parse::<u8>().ok()? > 59 {
         return None;
     }
-    let (s, fraction) = sec.split_once('.').unwrap_or((sec, ""));
-    if fraction.len() > 6 {
-        return None;
-    }
-    let us = format!("{fraction:0<6}").parse().ok()?;
-    let time = Some(clock(h, m, s.parse().ok()?, us)?);
-    let suffix = rest[end..].trim_start();
-    let east = if suffix.is_empty() {
-        None
-    } else {
-        Some(zone(suffix)?)
-    };
-    Some(Value { date, time, east })
-}
-
-fn template(mut raw: &str, mut format: &str) -> Result<Value> {
-    let mut fields = [0; 8];
-    let (mut has_date, mut has_time, mut has_zone, mut west) = (false, false, false, false);
-    let short = || invalid("input string is too short for datetime format");
-    while !format.is_empty() {
-        if let Some(mask) = format.strip_prefix('"') {
-            let (literal, tail) = mask.split_once('"').ok_or_else(short)?;
-            for c in literal.chars() {
-                raw = raw
-                    .strip_prefix(c)
-                    .ok_or_else(|| invalid(format!(r#"unmatched format character "{c}""#)))?;
-            }
-            format = tail;
-            continue;
-        }
-        // Token names are case insensitive. Quoted literals remain exact.
-        let token_prefix = format
-            .chars()
-            .take(5)
-            .collect::<String>()
-            .to_ascii_uppercase();
-        let Some(token) = date_mask::token(&token_prefix) else {
-            let c = format.chars().next().ok_or_else(short)?;
-            if !matches!(c, ' ' | '-' | '.' | '/' | ':' | ',' | ';') {
-                return Err(invalid(format!(
-                    r#"invalid datetime format separator: "{c}""#
-                )));
-            }
-            raw = raw.strip_prefix(c).ok_or_else(short)?;
-            format = &format[c.len_utf8()..];
-            continue;
-        };
-        let field = match token {
-            "YYYY" => 0,
-            "MM" => 1,
-            "DD" => 2,
-            "HH24" => 3,
-            "MI" => 4,
-            "SS" => 5,
-            "TZH" => 6,
-            "TZM" => 7,
-            _ => {
-                return Err(invalid(format!(
-                    "unsupported datetime format field {token}"
-                )))
-            }
-        };
-        format = &format[token.len()..];
-        if field == 6 {
-            west = raw.starts_with('-');
-            raw = raw.strip_prefix(['-', '+']).unwrap_or(raw);
-        }
-        let width = match field {
-            0 => 4,
-            6 if !raw.as_bytes().get(1).is_some_and(u8::is_ascii_digit) => 1,
-            _ => 2,
-        };
-        let text = raw.get(..width).ok_or_else(short)?;
-        fields[field] = text.parse::<i32>().map_err(|_| {
-            let mut d = Diagnostic::error(
-                SqlState::INVALID_DATETIME_FORMAT,
-                format!(r#"invalid value "{text}" for "{token}""#),
-            );
-            d.detail = Some("Value must be an integer.".into());
-            Error::Function(Box::new(d))
-        })?;
-        raw = &raw[width..];
-        has_date |= field < 3;
-        has_time |= (3..=5).contains(&field);
-        has_zone |= field >= 6;
-    }
-    if !raw.is_empty() {
-        return Err(invalid(
-            "trailing characters remain in input string after datetime format",
-        ));
-    }
-    let [year, mon, day, h, m, s, zh, zm] = fields;
-    let date = if has_date {
-        Some(Date::from_calendar(year, mon, day).ok_or_else(short)?)
-    } else {
-        None
-    };
-    let time = if has_time {
-        Some(clock(h, m, s, 0).ok_or_else(short)?)
-    } else {
-        None
-    };
-    let east = if has_zone {
-        Some(displacement(zh, zm, west).ok_or_else(short)?)
-    } else {
-        None
-    };
-    Ok(Value { date, time, east })
+    let east = if suffix.is_empty() { None } else { Some(displacement(suffix)?) };
+    let micros = Time::parse(clock, None).ok()?.micros;
+    (micros < timestamp::DAY).then_some(Value { date, time: Some(micros), east })
 }
 
 pub(super) fn parse(raw: &str, name: &str, args: &[Expr], cx: &Context<'_>) -> Result<Value> {
-    let mut value = if let Some(Expr::String(mask)) = args.first() {
-        template(raw, mask)?
-    } else {
-        iso(raw).ok_or_else(|| unknown(raw, name))?
-    };
+    let mut value = iso(raw).ok_or_else(|| unknown(raw, name))?;
     value = value.cast(cx, raw, name)?;
     if let Some(Expr::Number(n)) = args.first() {
-        let p=n.parse::<i32>().map_err(|_|report(SqlState::NUMERIC_VALUE_OUT_OF_RANGE,format!("time precision of jsonpath item method .{name}() is out of range for type integer")))?;
+        let p = n.parse::<i32>().map_err(|_| {
+            report(
+                SqlState::INVALID_ARGUMENT_FOR_SQL_JSON_DATETIME_FUNCTION,
+                format!("time precision of jsonpath item method .{name}() is out of range for type integer"),
+            )
+        })?;
         if p > 6 {
-            let kind = if value.date.is_some() {
-                "TIMESTAMP"
-            } else {
-                "TIME"
-            };
-            let suffix = if value.east.is_some() {
-                " WITH TIME ZONE"
-            } else {
-                ""
-            };
-            (cx.warn)(format!(
-                "{kind}({p}){suffix} precision reduced to maximum allowed, 6"
-            ));
+            let kind = if value.date.is_some() { "TIMESTAMP" } else { "TIME" };
+            let suffix = if value.east.is_some() { " WITH TIME ZONE" } else { "" };
+            (cx.warn)(format!("{kind}({p}){suffix} precision reduced to maximum allowed, 6"));
         }
         let micros = value.wall().try_into().map_err(|_| unknown(raw, name))?;
         value.set_time(timestamp::round(micros, p).ok_or_else(|| unknown(raw, name))?)?;

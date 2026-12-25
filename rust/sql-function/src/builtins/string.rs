@@ -312,10 +312,13 @@ pub(crate) fn rtrim_bytes(call: &FunctionCall<'_>) -> Result<ScalarValue, Functi
 }
 
 pub(crate) fn initcap(call: &FunctionCall<'_>) -> Result<ScalarValue, FunctionError> {
+    call.text_result(&initcap_c(&call.text(0)?))
+}
+
+pub(super) fn initcap_c(source: &str) -> String {
     // The default database uses C character classification. Non-ASCII
     // bytes do not start or continue a word in that locale.
     let mut inside = false;
-    let source = call.text(0)?;
     let mut out = String::with_capacity(source.len());
     for ch in source.chars() {
         out.push(if inside {
@@ -325,7 +328,7 @@ pub(crate) fn initcap(call: &FunctionCall<'_>) -> Result<ScalarValue, FunctionEr
         });
         inside = ch.is_ascii_alphanumeric();
     }
-    call.text_result(&out)
+    out
 }
 
 pub(crate) fn translate(call: &FunctionCall<'_>) -> Result<ScalarValue, FunctionError> {

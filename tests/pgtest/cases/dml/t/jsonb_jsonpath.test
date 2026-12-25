@@ -5,7 +5,6 @@ CREATE DATABASE pg19_jsonb_jsonpath;
 --connect (regress,,,,pg19_jsonb_jsonpath)
 
 -- Error responses may include partial rows. Check SQLSTATE instead of those rows.
--- Paired SQLSTATEs list PostgreSQL first and the known SeekDB variant second.
 select jsonb '{"a": 12}' @? '$';
 select jsonb '{"a": 12}' @? '1';
 select jsonb '{"a": 12}' @? '$.a.b';
@@ -55,12 +54,12 @@ select jsonb '[{"a": 1}, {"a": 2}]' @? '$[0 to 1] ? (@.a > 1)';
 select jsonb_path_exists('[{"a": 1}, {"a": 2}, 3]', 'lax $[*].a', silent => false);
 select jsonb_path_exists('[{"a": 1}, {"a": 2}, 3]', 'lax $[*].a', silent => true);
 --disable_result_log ONCE
---error 2203A,2203C
+--error 2203A
 select jsonb_path_exists('[{"a": 1}, {"a": 2}, 3]', 'strict $[*].a', silent => false);
 select jsonb_path_exists('[{"a": 1}, {"a": 2}, 3]', 'strict $[*].a', silent => true);
 select jsonb_path_query('1', 'lax $.a');
 --disable_result_log ONCE
---error 2203A,2203C
+--error 2203A
 select jsonb_path_query('1', 'strict $.a');
 --disable_result_log ONCE
 --error 2203C
@@ -69,7 +68,7 @@ select jsonb_path_query('1', 'strict $.a', silent => true);
 select jsonb_path_query('1', 'strict $.*', silent => true);
 select jsonb_path_query('[]', 'lax $.a');
 --disable_result_log ONCE
---error 2203A,2203C
+--error 2203A
 select jsonb_path_query('[]', 'strict $.a');
 select jsonb_path_query('[]', 'strict $.a', silent => true);
 select jsonb_path_query('{}', 'lax $.a');
@@ -114,7 +113,7 @@ select jsonb_path_query('[1]', 'lax $[0]');
 select jsonb_path_query('[1]', 'lax $[*]');
 select jsonb_path_query('[1,2,3]', 'lax $[*]');
 --disable_result_log ONCE
---error 2203A,2203C
+--error 2203A
 select jsonb_path_query('[1,2,3]', 'strict $[*].a');
 select jsonb_path_query('[1,2,3]', 'strict $[*].a', silent => true);
 select jsonb_path_query('[]', '$[last]');
@@ -268,10 +267,10 @@ select jsonb_path_query('1', '$ + "2"');
 --error 22038
 select jsonb_path_query('[1, 2]', '3 * $');
 --disable_result_log ONCE
---error 2203B,22036
+--error 2203B
 select jsonb_path_query('"a"', '-$');
 --disable_result_log ONCE
---error 2203B,22036
+--error 2203B
 select jsonb_path_query('[1,"2",3]', '+$');
 select jsonb_path_query('1', '$ + "2"', silent => true);
 select jsonb_path_query('[1, 2]', '3 * $', silent => true);
@@ -339,7 +338,7 @@ select jsonb_path_query('[1, 2, 3]', '($[*] > 3).type()');
 select jsonb_path_query('[1, 2, 3]', '($[*].a > 3).type()');
 select jsonb_path_query('[1, 2, 3]', 'strict ($[*].a > 3).type()');
 --disable_result_log ONCE
---error 22039,2203G
+--error 22039
 select jsonb_path_query('[1,null,true,"11",[],[1],[1,2,3],{},{"a":1,"b":2}]', 'strict $[*].size()');
 select jsonb_path_query('[1,null,true,"11",[],[1],[1,2,3],{},{"a":1,"b":2}]', 'strict $[*].size()', silent => true);
 select jsonb_path_query('[1,null,true,"11",[],[1],[1,2,3],{},{"a":1,"b":2}]', 'lax $[*].size()');
@@ -349,57 +348,57 @@ select jsonb_path_query('[0, 1, -2, -3.4, 5.6]', '$[*].ceiling()');
 select jsonb_path_query('[0, 1, -2, -3.4, 5.6]', '$[*].ceiling().abs()');
 select jsonb_path_query('[0, 1, -2, -3.4, 5.6]', '$[*].ceiling().abs().type()');
 --disable_result_log ONCE
---error 2203C,2203G
+--error 2203C
 select jsonb_path_query('[{},1]', '$[*].keyvalue()');
 select jsonb_path_query('[{},1]', '$[*].keyvalue()', silent => true);
 select jsonb_path_query('{}', '$.keyvalue()');
 select jsonb_path_query('{"a": 1, "b": [1, 2], "c": {"a": "bbb"}}', '$.keyvalue()');
 select jsonb_path_query('[{"a": 1, "b": [1, 2]}, {"c": {"a": "bbb"}}]', '$[*].keyvalue()');
 --disable_result_log ONCE
---error 2203C,2203G
+--error 2203C
 select jsonb_path_query('[{"a": 1, "b": [1, 2]}, {"c": {"a": "bbb"}}]', 'strict $.keyvalue()');
 select jsonb_path_query('[{"a": 1, "b": [1, 2]}, {"c": {"a": "bbb"}}]', 'lax $.keyvalue()');
 --disable_result_log ONCE
---error 2203C,2203G
+--error 2203C
 select jsonb_path_query('[{"a": 1, "b": [1, 2]}, {"c": {"a": "bbb"}}]', 'strict $.keyvalue().a');
 select jsonb '{"a": 1, "b": [1, 2]}' @? 'lax $.keyvalue()';
 select jsonb '{"a": 1, "b": [1, 2]}' @? 'lax $.keyvalue().key';
 --disable_result_log ONCE
---error 22036,2203G
+--error 22036
 select jsonb_path_query('null', '$.double()');
 --disable_result_log ONCE
---error 22036,2203G
+--error 22036
 select jsonb_path_query('true', '$.double()');
 select jsonb_path_query('null', '$.double()', silent => true);
 select jsonb_path_query('true', '$.double()', silent => true);
 select jsonb_path_query('[]', '$.double()');
 --disable_result_log ONCE
---error 22036,2203G
+--error 22036
 select jsonb_path_query('[]', 'strict $.double()');
 --disable_result_log ONCE
---error 22036,2203G
+--error 22036
 select jsonb_path_query('{}', '$.double()');
 select jsonb_path_query('[]', 'strict $.double()', silent => true);
 select jsonb_path_query('{}', '$.double()', silent => true);
 select jsonb_path_query('1.23', '$.double()');
 select jsonb_path_query('"1.23"', '$.double()');
 --disable_result_log ONCE
---error 22036,2203G
+--error 22036
 select jsonb_path_query('"1.23aaa"', '$.double()');
 --disable_result_log ONCE
---error 22036,2203G
+--error 22036
 select jsonb_path_query('1e1000', '$.double()');
 --disable_result_log ONCE
---error 22036,2203G
+--error 22036
 select jsonb_path_query('"nan"', '$.double()');
 --disable_result_log ONCE
---error 22036,2203G
+--error 22036
 select jsonb_path_query('"NaN"', '$.double()');
 --disable_result_log ONCE
---error 22036,2203G
+--error 22036
 select jsonb_path_query('"inf"', '$.double()');
 --disable_result_log ONCE
---error 22036,2203G
+--error 22036
 select jsonb_path_query('"-inf"', '$.double()');
 select jsonb_path_query('"inf"', '$.double()', silent => true);
 select jsonb_path_query('"-inf"', '$.double()', silent => true);
@@ -434,23 +433,23 @@ select jsonb_path_query('[null, 1, "a\b", "a\\b", "^a\\b$"]', 'lax $[*] ? (@ lik
 select jsonb_path_query('[null, 1, "a\b", "a\\b", "^a\\b$"]', 'lax $[*] ? (@ like_regex "^a\\B$" flag "iq")');
 select jsonb_path_query('[null, 1, "a\b", "a\\b", "^a\\b$"]', 'lax $[*] ? (@ like_regex "^a\\b$" flag "")');
 --disable_result_log ONCE
---error 22031,2203G
+--error 22031
 select jsonb_path_query('null', '$.datetime()');
 --disable_result_log ONCE
---error 22031,2203G
+--error 22031
 select jsonb_path_query('true', '$.datetime()');
 --disable_result_log ONCE
---error 22031,2203G
+--error 22031
 select jsonb_path_query('1', '$.datetime()');
 select jsonb_path_query('[]', '$.datetime()');
 --disable_result_log ONCE
---error 22031,2203G
+--error 22031
 select jsonb_path_query('[]', 'strict $.datetime()');
 --disable_result_log ONCE
---error 22031,2203G
+--error 22031
 select jsonb_path_query('{}', '$.datetime()');
 --disable_result_log ONCE
---error 22031,22007
+--error 22031
 select jsonb_path_query('"bogus"', '$.datetime()');
 --disable_result_log ONCE
 --error 22007
@@ -495,42 +494,42 @@ select jsonb_path_query('"12z34"', '$.datetime("HH24zMI")');
 
 -- Test .bigint()
 --disable_result_log ONCE
---error 22036,2203G
+--error 22036
 select jsonb_path_query('null', '$.bigint()');
 --disable_result_log ONCE
---error 22036,2203G
+--error 22036
 select jsonb_path_query('true', '$.bigint()');
 select jsonb_path_query('null', '$.bigint()', silent => true);
 select jsonb_path_query('true', '$.bigint()', silent => true);
 select jsonb_path_query('[]', '$.bigint()');
 --disable_result_log ONCE
---error 22036,2203G
+--error 22036
 select jsonb_path_query('[]', 'strict $.bigint()');
 --disable_result_log ONCE
---error 22036,2203G
+--error 22036
 select jsonb_path_query('{}', '$.bigint()');
 select jsonb_path_query('[]', 'strict $.bigint()', silent => true);
 select jsonb_path_query('{}', '$.bigint()', silent => true);
 --disable_result_log ONCE
---error 22036,2203G
+--error 22036
 select jsonb_path_query('"1.23"', '$.bigint()');
 --disable_result_log ONCE
---error 22036,2203G
+--error 22036
 select jsonb_path_query('"1.23aaa"', '$.bigint()');
 --disable_result_log ONCE
---error 22036,2203G
+--error 22036
 select jsonb_path_query('1e1000', '$.bigint()');
 --disable_result_log ONCE
---error 22036,2203G
+--error 22036
 select jsonb_path_query('"nan"', '$.bigint()');
 --disable_result_log ONCE
---error 22036,2203G
+--error 22036
 select jsonb_path_query('"NaN"', '$.bigint()');
 --disable_result_log ONCE
---error 22036,2203G
+--error 22036
 select jsonb_path_query('"inf"', '$.bigint()');
 --disable_result_log ONCE
---error 22036,2203G
+--error 22036
 select jsonb_path_query('"-inf"', '$.bigint()');
 select jsonb_path_query('"inf"', '$.bigint()', silent => true);
 select jsonb_path_query('"-inf"', '$.bigint()', silent => true);
@@ -541,10 +540,10 @@ select jsonb_path_query('1.83', '$.bigint()');
 select jsonb_path_query('1234567890123', '$.bigint()');
 select jsonb_path_query('"1234567890123"', '$.bigint()');
 --disable_result_log ONCE
---error 22036,2203G
+--error 22036
 select jsonb_path_query('12345678901234567890', '$.bigint()');
 --disable_result_log ONCE
---error 22036,2203G
+--error 22036
 select jsonb_path_query('"12345678901234567890"', '$.bigint()');
 select jsonb_path_query('"+123"', '$.bigint()');
 select jsonb_path_query('-123', '$.bigint()');
@@ -553,46 +552,46 @@ select jsonb_path_query('123', '$.bigint() * 2');
 
 -- Test .boolean()
 --disable_result_log ONCE
---error 22036,2203G
+--error 22036
 select jsonb_path_query('null', '$.boolean()');
 select jsonb_path_query('null', '$.boolean()', silent => true);
 select jsonb_path_query('[]', '$.boolean()');
 --disable_result_log ONCE
---error 22036,2203G
+--error 22036
 select jsonb_path_query('[]', 'strict $.boolean()');
 --disable_result_log ONCE
---error 22036,2203G
+--error 22036
 select jsonb_path_query('{}', '$.boolean()');
 select jsonb_path_query('[]', 'strict $.boolean()', silent => true);
 select jsonb_path_query('{}', '$.boolean()', silent => true);
 --disable_result_log ONCE
---error 22036,2203G
+--error 22036
 select jsonb_path_query('1.23', '$.boolean()');
 --disable_result_log ONCE
---error 22036,2203G
+--error 22036
 select jsonb_path_query('"1.23"', '$.boolean()');
 --disable_result_log ONCE
---error 22036,2203G
+--error 22036
 select jsonb_path_query('"1.23aaa"', '$.boolean()');
 --disable_result_log ONCE
---error 22036,2203G
+--error 22036
 select jsonb_path_query('1e1000', '$.boolean()');
 --disable_result_log ONCE
---error 22036,2203G
+--error 22036
 select jsonb_path_query('"nan"', '$.boolean()');
 --disable_result_log ONCE
---error 22036,2203G
+--error 22036
 select jsonb_path_query('"NaN"', '$.boolean()');
 --disable_result_log ONCE
---error 22036,2203G
+--error 22036
 select jsonb_path_query('"inf"', '$.boolean()');
 --disable_result_log ONCE
---error 22036,2203G
+--error 22036
 select jsonb_path_query('"-inf"', '$.boolean()');
 select jsonb_path_query('"inf"', '$.boolean()', silent => true);
 select jsonb_path_query('"-inf"', '$.boolean()', silent => true);
 --disable_result_log ONCE
---error 22036,2203G
+--error 22036
 select jsonb_path_query('"100"', '$.boolean()');
 select jsonb_path_query('true', '$.boolean()');
 select jsonb_path_query('false', '$.boolean()');
@@ -619,32 +618,32 @@ select jsonb_path_query_array('[1, "yes", false]', '$[*].boolean()');
 
 -- Test .date()
 --disable_result_log ONCE
---error 22031,2203G
+--error 22031
 select jsonb_path_query('null', '$.date()');
 --disable_result_log ONCE
---error 22031,2203G
+--error 22031
 select jsonb_path_query('true', '$.date()');
 --disable_result_log ONCE
---error 22031,2203G
+--error 22031
 select jsonb_path_query('1', '$.date()');
 select jsonb_path_query('[]', '$.date()');
 --disable_result_log ONCE
---error 22031,2203G
+--error 22031
 select jsonb_path_query('[]', 'strict $.date()');
 --disable_result_log ONCE
---error 22031,2203G
+--error 22031
 select jsonb_path_query('{}', '$.date()');
 --disable_result_log ONCE
---error 22031,22007
+--error 22031
 select jsonb_path_query('"bogus"', '$.date()');
 select jsonb '"2023-08-15"' @? '$.date()';
 select jsonb_path_query('"2023-08-15"', '$.date()');
 select jsonb_path_query('"2023-08-15"', '$.date().type()');
 --disable_result_log ONCE
---error 22031,22007
+--error 22031
 select jsonb_path_query('"12:34:56"', '$.date()');
 --disable_result_log ONCE
---error 22031,22007
+--error 22031
 select jsonb_path_query('"12:34:56 +05:30"', '$.date()');
 select jsonb_path_query('"2023-08-15 12:34:56"', '$.date()');
 --disable_result_log ONCE
@@ -657,39 +656,39 @@ select jsonb_path_query('"2023-08-15"', '$.date(2)');
 
 -- Test .decimal()
 --disable_result_log ONCE
---error 22036,2203G
+--error 22036
 select jsonb_path_query('null', '$.decimal()');
 --disable_result_log ONCE
---error 22036,2203G
+--error 22036
 select jsonb_path_query('true', '$.decimal()');
 select jsonb_path_query('null', '$.decimal()', silent => true);
 select jsonb_path_query('true', '$.decimal()', silent => true);
 select jsonb_path_query('[]', '$.decimal()');
 --disable_result_log ONCE
---error 22036,2203G
+--error 22036
 select jsonb_path_query('[]', 'strict $.decimal()');
 --disable_result_log ONCE
---error 22036,2203G
+--error 22036
 select jsonb_path_query('{}', '$.decimal()');
 select jsonb_path_query('[]', 'strict $.decimal()', silent => true);
 select jsonb_path_query('{}', '$.decimal()', silent => true);
 select jsonb_path_query('1.23', '$.decimal()');
 select jsonb_path_query('"1.23"', '$.decimal()');
 --disable_result_log ONCE
---error 22036,2203G
+--error 22036
 select jsonb_path_query('"1.23aaa"', '$.decimal()');
 select jsonb_path_query('1e1000', '$.decimal()');
 --disable_result_log ONCE
---error 22036,2203G
+--error 22036
 select jsonb_path_query('"nan"', '$.decimal()');
 --disable_result_log ONCE
---error 22036,2203G
+--error 22036
 select jsonb_path_query('"NaN"', '$.decimal()');
 --disable_result_log ONCE
---error 22036,2203G
+--error 22036
 select jsonb_path_query('"inf"', '$.decimal()');
 --disable_result_log ONCE
---error 22036,2203G
+--error 22036
 select jsonb_path_query('"-inf"', '$.decimal()');
 select jsonb_path_query('"inf"', '$.decimal()', silent => true);
 select jsonb_path_query('"-inf"', '$.decimal()', silent => true);
@@ -703,11 +702,11 @@ select jsonb_path_query('"-12.3"', '$.decimal()');
 select jsonb_path_query('12.3', '$.decimal() * 2');
 select jsonb_path_query('12345.678', '$.decimal(6, 1)');
 --disable_result_log ONCE
---error 22036,2203G
+--error 22036
 select jsonb_path_query('12345.678', '$.decimal(6, 2)');
 select jsonb_path_query('1234.5678', '$.decimal(6, 2)');
 --disable_result_log ONCE
---error 22036,2203G
+--error 22036
 select jsonb_path_query('12345.678', '$.decimal(4, 6)');
 --disable_result_log ONCE
 --error 22023
@@ -731,10 +730,10 @@ select jsonb_path_query('0.0123456', '$.decimal(1,2)');
 select jsonb_path_query('0.0012345', '$.decimal(2,4)');
 select jsonb_path_query('-0.00123456', '$.decimal(2,-4)');
 --disable_result_log ONCE
---error 22036,22003
+--error 22036
 select jsonb_path_query('12.3', '$.decimal(12345678901,1)');
 --disable_result_log ONCE
---error 22036,22003
+--error 22036
 select jsonb_path_query('12.3', '$.decimal(1,12345678901)');
 
 -- An out-of-range precision or scale does not fail in silent mode.
@@ -747,42 +746,42 @@ select '1234.5678'::jsonb @? '$.decimal(0)';
 
 -- Test .integer()
 --disable_result_log ONCE
---error 22036,2203G
+--error 22036
 select jsonb_path_query('null', '$.integer()');
 --disable_result_log ONCE
---error 22036,2203G
+--error 22036
 select jsonb_path_query('true', '$.integer()');
 select jsonb_path_query('null', '$.integer()', silent => true);
 select jsonb_path_query('true', '$.integer()', silent => true);
 select jsonb_path_query('[]', '$.integer()');
 --disable_result_log ONCE
---error 22036,2203G
+--error 22036
 select jsonb_path_query('[]', 'strict $.integer()');
 --disable_result_log ONCE
---error 22036,2203G
+--error 22036
 select jsonb_path_query('{}', '$.integer()');
 select jsonb_path_query('[]', 'strict $.integer()', silent => true);
 select jsonb_path_query('{}', '$.integer()', silent => true);
 --disable_result_log ONCE
---error 22036,2203G
+--error 22036
 select jsonb_path_query('"1.23"', '$.integer()');
 --disable_result_log ONCE
---error 22036,2203G
+--error 22036
 select jsonb_path_query('"1.23aaa"', '$.integer()');
 --disable_result_log ONCE
---error 22036,2203G
+--error 22036
 select jsonb_path_query('1e1000', '$.integer()');
 --disable_result_log ONCE
---error 22036,2203G
+--error 22036
 select jsonb_path_query('"nan"', '$.integer()');
 --disable_result_log ONCE
---error 22036,2203G
+--error 22036
 select jsonb_path_query('"NaN"', '$.integer()');
 --disable_result_log ONCE
---error 22036,2203G
+--error 22036
 select jsonb_path_query('"inf"', '$.integer()');
 --disable_result_log ONCE
---error 22036,2203G
+--error 22036
 select jsonb_path_query('"-inf"', '$.integer()');
 select jsonb_path_query('"inf"', '$.integer()', silent => true);
 select jsonb_path_query('"-inf"', '$.integer()', silent => true);
@@ -791,10 +790,10 @@ select jsonb_path_query('"123"', '$.integer()');
 select jsonb_path_query('1.23', '$.integer()');
 select jsonb_path_query('1.83', '$.integer()');
 --disable_result_log ONCE
---error 22036,2203G
+--error 22036
 select jsonb_path_query('12345678901', '$.integer()');
 --disable_result_log ONCE
---error 22036,2203G
+--error 22036
 select jsonb_path_query('"12345678901"', '$.integer()');
 select jsonb_path_query('"+123"', '$.integer()');
 select jsonb_path_query('-123', '$.integer()');
@@ -803,39 +802,39 @@ select jsonb_path_query('123', '$.integer() * 2');
 
 -- Test .number()
 --disable_result_log ONCE
---error 22036,2203G
+--error 22036
 select jsonb_path_query('null', '$.number()');
 --disable_result_log ONCE
---error 22036,2203G
+--error 22036
 select jsonb_path_query('true', '$.number()');
 select jsonb_path_query('null', '$.number()', silent => true);
 select jsonb_path_query('true', '$.number()', silent => true);
 select jsonb_path_query('[]', '$.number()');
 --disable_result_log ONCE
---error 22036,2203G
+--error 22036
 select jsonb_path_query('[]', 'strict $.number()');
 --disable_result_log ONCE
---error 22036,2203G
+--error 22036
 select jsonb_path_query('{}', '$.number()');
 select jsonb_path_query('[]', 'strict $.number()', silent => true);
 select jsonb_path_query('{}', '$.number()', silent => true);
 select jsonb_path_query('1.23', '$.number()');
 select jsonb_path_query('"1.23"', '$.number()');
 --disable_result_log ONCE
---error 22036,2203G
+--error 22036
 select jsonb_path_query('"1.23aaa"', '$.number()');
 select jsonb_path_query('1e1000', '$.number()');
 --disable_result_log ONCE
---error 22036,2203G
+--error 22036
 select jsonb_path_query('"nan"', '$.number()');
 --disable_result_log ONCE
---error 22036,2203G
+--error 22036
 select jsonb_path_query('"NaN"', '$.number()');
 --disable_result_log ONCE
---error 22036,2203G
+--error 22036
 select jsonb_path_query('"inf"', '$.number()');
 --disable_result_log ONCE
---error 22036,2203G
+--error 22036
 select jsonb_path_query('"-inf"', '$.number()');
 select jsonb_path_query('"inf"', '$.number()', silent => true);
 select jsonb_path_query('"-inf"', '$.number()', silent => true);
@@ -850,15 +849,15 @@ select jsonb_path_query('12.3', '$.number() * 2');
 
 -- Test .string()
 --disable_result_log ONCE
---error 22036,2203G
+--error 22036
 select jsonb_path_query('null', '$.string()');
 select jsonb_path_query('null', '$.string()', silent => true);
 select jsonb_path_query('[]', '$.string()');
 --disable_result_log ONCE
---error 22036,2203G
+--error 22036
 select jsonb_path_query('[]', 'strict $.string()');
 --disable_result_log ONCE
---error 22036,2203G
+--error 22036
 select jsonb_path_query('{}', '$.string()');
 select jsonb_path_query('[]', 'strict $.string()', silent => true);
 select jsonb_path_query('{}', '$.string()', silent => true);
@@ -904,34 +903,34 @@ select jsonb_path_query('"   hello   "', '$.ltrim(" ")');
 select jsonb_path_query('"   hello   "', '$.ltrim()');
 select jsonb_path_query('"zzzytest"', '$.ltrim("xyz")');
 --disable_result_log ONCE
---error 22023,2203G
+--error 22023
 select jsonb_path_query('null', '$.ltrim()');
 select jsonb_path_query('null', '$.ltrim()', silent => true);
 select jsonb_path_query('[]', '$.ltrim()');
 --disable_result_log ONCE
---error 22023,2203G
+--error 22023
 select jsonb_path_query('[]', 'strict $.ltrim()');
 --disable_result_log ONCE
---error 22023,2203G
+--error 22023
 select jsonb_path_query('{}', '$.ltrim()');
 select jsonb_path_query('[]', 'strict $.ltrim()', silent => true);
 select jsonb_path_query('{}', '$.ltrim()', silent => true);
 --disable_result_log ONCE
---error 22023,2203G
+--error 22023
 select jsonb_path_query('1.23', '$.ltrim()');
 select jsonb_path_query('"1.23"', '$.ltrim()');
 select jsonb_path_query('"1.23aaa"', '$.ltrim()');
 --disable_result_log ONCE
---error 22023,2203G
+--error 22023
 select jsonb_path_query('1234', '$.ltrim()');
 --disable_result_log ONCE
---error 22023,2203G
+--error 22023
 select jsonb_path_query('true', '$.ltrim()');
 --disable_result_log ONCE
---error 22023,2203G
+--error 22023
 select jsonb_path_query('1234', '$.ltrim().type()');
 --disable_result_log ONCE
---error 22023,2203G
+--error 22023
 select jsonb_path_query('[2, true]', '$.ltrim()');
 select jsonb_path_query_array('["  maybe  ", "  yes", "  no"]', '$[*].ltrim()');
 select jsonb_path_query_array('["  maybe  ", "  yes", "  no"]', '$[*].ltrim().type()');
@@ -948,118 +947,118 @@ select jsonb_path_query('"   hello   "', '$.btrim()');
 
 -- test .lower()
 --disable_result_log ONCE
---error 22023,2203G
+--error 22023
 select jsonb_path_query('null', '$.lower()');
 select jsonb_path_query('null', '$.lower()', silent => true);
 select jsonb_path_query('[]', '$.lower()');
 --disable_result_log ONCE
---error 22023,2203G
+--error 22023
 select jsonb_path_query('[]', 'strict $.lower()');
 --disable_result_log ONCE
---error 22023,2203G
+--error 22023
 select jsonb_path_query('{}', '$.lower()');
 select jsonb_path_query('[]', 'strict $.lower()', silent => true);
 select jsonb_path_query('{}', '$.lower()', silent => true);
 --disable_result_log ONCE
---error 22023,2203G
+--error 22023
 select jsonb_path_query('1.23', '$.lower()');
 select jsonb_path_query('"1.23"', '$.lower()');
 select jsonb_path_query('"1.23aaa"', '$.lower()');
 --disable_result_log ONCE
---error 22023,2203G
+--error 22023
 select jsonb_path_query('1234', '$.lower()');
 --disable_result_log ONCE
---error 22023,2203G
+--error 22023
 select jsonb_path_query('true', '$.lower()');
 --disable_result_log ONCE
---error 22023,2203G
+--error 22023
 select jsonb_path_query('1234', '$.lower().type()');
 --disable_result_log ONCE
---error 22023,2203G
+--error 22023
 select jsonb_path_query('[2, true]', '$.lower()');
 select jsonb_path_query_array('["maybe", "yes", "no"]', '$[*].lower()');
 select jsonb_path_query_array('["maybe", "yes", "no"]', '$[*].lower().type()');
 
 -- test .upper()
 --disable_result_log ONCE
---error 22023,2203G
+--error 22023
 select jsonb_path_query('null', '$.upper()');
 select jsonb_path_query('null', '$.upper()', silent => true);
 select jsonb_path_query('[]', '$.upper()');
 --disable_result_log ONCE
---error 22023,2203G
+--error 22023
 select jsonb_path_query('[]', 'strict $.upper()');
 --disable_result_log ONCE
---error 22023,2203G
+--error 22023
 select jsonb_path_query('{}', '$.upper()');
 select jsonb_path_query('[]', 'strict $.upper()', silent => true);
 select jsonb_path_query('{}', '$.upper()', silent => true);
 --disable_result_log ONCE
---error 22023,2203G
+--error 22023
 select jsonb_path_query('1.23', '$.upper()');
 select jsonb_path_query('"1.23"', '$.upper()');
 select jsonb_path_query('"1.23aaa"', '$.upper()');
 --disable_result_log ONCE
---error 22023,2203G
+--error 22023
 select jsonb_path_query('1234', '$.upper()');
 --disable_result_log ONCE
---error 22023,2203G
+--error 22023
 select jsonb_path_query('true', '$.upper()');
 --disable_result_log ONCE
---error 22023,2203G
+--error 22023
 select jsonb_path_query('1234', '$.upper().type()');
 --disable_result_log ONCE
---error 22023,2203G
+--error 22023
 select jsonb_path_query('[2, true]', '$.upper()');
 select jsonb_path_query_array('["maybe", "yes", "no"]', '$[*].upper()');
 select jsonb_path_query_array('["maybe", "yes", "no"]', '$[*].upper().type()');
 
 -- test .initcap()
 --disable_result_log ONCE
---error 22023,2203G
+--error 22023
 select jsonb_path_query('null', '$.initcap()');
 select jsonb_path_query('null', '$.initcap()', silent => true);
 select jsonb_path_query('[]', '$.initcap()');
 --disable_result_log ONCE
---error 22023,2203G
+--error 22023
 select jsonb_path_query('[]', 'strict $.initcap()');
 --disable_result_log ONCE
---error 22023,2203G
+--error 22023
 select jsonb_path_query('{}', '$.initcap()');
 select jsonb_path_query('[]', 'strict $.initcap()', silent => true);
 select jsonb_path_query('{}', '$.initcap()', silent => true);
 --disable_result_log ONCE
---error 22023,2203G
+--error 22023
 select jsonb_path_query('1.23', '$.initcap()');
 select jsonb_path_query('"1.23"', '$.initcap()');
 select jsonb_path_query('"1.23aaa"', '$.initcap()');
 --disable_result_log ONCE
---error 22023,2203G
+--error 22023
 select jsonb_path_query('1234', '$.initcap()');
 --disable_result_log ONCE
---error 22023,2203G
+--error 22023
 select jsonb_path_query('true', '$.initcap()');
 --disable_result_log ONCE
---error 22023,2203G
+--error 22023
 select jsonb_path_query('1234', '$.initcap().type()');
 --disable_result_log ONCE
---error 22023,2203G
+--error 22023
 select jsonb_path_query('[2, true]', '$.initcap()');
 select jsonb_path_query('["maybe yes", "probably no"]', '$.initcap()');
 
 -- Test .replace()
 --disable_result_log ONCE
---error 22023,2203G
+--error 22023
 select jsonb_path_query('null', '$.replace("x", "bye")');
 select jsonb_path_query('null', '$.replace("x", "bye")', silent => true);
 select jsonb_path_query('["x", "y", "z"]', '$.replace("x", "bye")');
 --disable_result_log ONCE
---error 22023,2203G
+--error 22023
 select jsonb_path_query('{}', '$.replace("x", "bye")');
 select jsonb_path_query('[]', 'strict $.replace("x", "bye")', silent => true);
 select jsonb_path_query('{}', '$.replace("x", "bye")', silent => true);
 --disable_result_log ONCE
---error 22023,2203G
+--error 22023
 select jsonb_path_query('1.23', '$.replace("x", "bye")');
 select jsonb_path_query('"hello world"', '$.replace("hello","bye")');
 select jsonb_path_query('"hello world"', '$.replace("hello","bye") starts with "bye"');
@@ -1072,7 +1071,7 @@ select jsonb_path_query('"abc,def,ghi,jkl"', '$.split_part(",", -2)');
 select jsonb_path_query('"a,b"', '$.split_part(",", 0)');
 select jsonb_path_query('"a,b"', '$.split_part(",", 0)', silent => true);
 --disable_result_log ONCE
---error 22023,22003
+--error 22023
 select jsonb_path_query('"a,b"', '$.split_part(",", 2147483648)');
 select jsonb_path_query('"a,b"', '$.split_part(",", 2147483648)', silent => true);
 
@@ -1085,29 +1084,29 @@ select jsonb_path_query('"   hElLo WorlD "', '$.btrim().lower().upper().lower().
 
 -- Test .time()
 --disable_result_log ONCE
---error 22031,2203G
+--error 22031
 select jsonb_path_query('null', '$.time()');
 --disable_result_log ONCE
---error 22031,2203G
+--error 22031
 select jsonb_path_query('true', '$.time()');
 --disable_result_log ONCE
---error 22031,2203G
+--error 22031
 select jsonb_path_query('1', '$.time()');
 select jsonb_path_query('[]', '$.time()');
 --disable_result_log ONCE
---error 22031,2203G
+--error 22031
 select jsonb_path_query('[]', 'strict $.time()');
 --disable_result_log ONCE
---error 22031,2203G
+--error 22031
 select jsonb_path_query('{}', '$.time()');
 --disable_result_log ONCE
---error 22031,22007
+--error 22031
 select jsonb_path_query('"bogus"', '$.time()');
 select jsonb '"12:34:56"' @? '$.time()';
 select jsonb_path_query('"12:34:56"', '$.time()');
 select jsonb_path_query('"12:34:56"', '$.time().type()');
 --disable_result_log ONCE
---error 22031,22007
+--error 22031
 select jsonb_path_query('"2023-08-15"', '$.time()');
 --disable_result_log ONCE
 --error 0A000
@@ -1121,7 +1120,7 @@ select jsonb_path_query('"12:34:56.789"', '$.time(-1)');
 --error 42601
 select jsonb_path_query('"12:34:56.789"', '$.time(2.0)');
 --disable_result_log ONCE
---error 22031,22003
+--error 22031
 select jsonb_path_query('"12:34:56.789"', '$.time(12345678901)');
 select jsonb_path_query('"12:34:56.789"', '$.time(0)');
 select jsonb_path_query('"12:34:56.789"', '$.time(2)');
@@ -1131,32 +1130,32 @@ select jsonb_path_query('"12:34:56.789012"', '$.time(8)');
 
 -- Test .time_tz()
 --disable_result_log ONCE
---error 22031,2203G
+--error 22031
 select jsonb_path_query('null', '$.time_tz()');
 --disable_result_log ONCE
---error 22031,2203G
+--error 22031
 select jsonb_path_query('true', '$.time_tz()');
 --disable_result_log ONCE
---error 22031,2203G
+--error 22031
 select jsonb_path_query('1', '$.time_tz()');
 select jsonb_path_query('[]', '$.time_tz()');
 --disable_result_log ONCE
---error 22031,2203G
+--error 22031
 select jsonb_path_query('[]', 'strict $.time_tz()');
 --disable_result_log ONCE
---error 22031,2203G
+--error 22031
 select jsonb_path_query('{}', '$.time_tz()');
 --disable_result_log ONCE
---error 22031,22007
+--error 22031
 select jsonb_path_query('"bogus"', '$.time_tz()');
 select jsonb '"12:34:56 +05:30"' @? '$.time_tz()';
 select jsonb_path_query('"12:34:56 +05:30"', '$.time_tz()');
 select jsonb_path_query('"12:34:56 +05:30"', '$.time_tz().type()');
 --disable_result_log ONCE
---error 22031,22007
+--error 22031
 select jsonb_path_query('"2023-08-15"', '$.time_tz()');
 --disable_result_log ONCE
---error 22031,22007
+--error 22031
 select jsonb_path_query('"2023-08-15 12:34:56"', '$.time_tz()');
 --disable_result_log ONCE
 --error 42601
@@ -1165,7 +1164,7 @@ select jsonb_path_query('"12:34:56.789 +05:30"', '$.time_tz(-1)');
 --error 42601
 select jsonb_path_query('"12:34:56.789 +05:30"', '$.time_tz(2.0)');
 --disable_result_log ONCE
---error 22031,22003
+--error 22031
 select jsonb_path_query('"12:34:56.789 +05:30"', '$.time_tz(12345678901)');
 select jsonb_path_query('"12:34:56.789 +05:30"', '$.time_tz(0)');
 select jsonb_path_query('"12:34:56.789 +05:30"', '$.time_tz(2)');
@@ -1175,33 +1174,33 @@ select jsonb_path_query('"12:34:56.789012 +05:30"', '$.time_tz(8)');
 
 -- Test .timestamp()
 --disable_result_log ONCE
---error 22031,2203G
+--error 22031
 select jsonb_path_query('null', '$.timestamp()');
 --disable_result_log ONCE
---error 22031,2203G
+--error 22031
 select jsonb_path_query('true', '$.timestamp()');
 --disable_result_log ONCE
---error 22031,2203G
+--error 22031
 select jsonb_path_query('1', '$.timestamp()');
 select jsonb_path_query('[]', '$.timestamp()');
 --disable_result_log ONCE
---error 22031,2203G
+--error 22031
 select jsonb_path_query('[]', 'strict $.timestamp()');
 --disable_result_log ONCE
---error 22031,2203G
+--error 22031
 select jsonb_path_query('{}', '$.timestamp()');
 --disable_result_log ONCE
---error 22031,22007
+--error 22031
 select jsonb_path_query('"bogus"', '$.timestamp()');
 select jsonb '"2023-08-15 12:34:56"' @? '$.timestamp()';
 select jsonb_path_query('"2023-08-15 12:34:56"', '$.timestamp()');
 select jsonb_path_query('"2023-08-15 12:34:56"', '$.timestamp().type()');
 select jsonb_path_query('"2023-08-15"', '$.timestamp()');
 --disable_result_log ONCE
---error 22031,22007
+--error 22031
 select jsonb_path_query('"12:34:56"', '$.timestamp()');
 --disable_result_log ONCE
---error 22031,22007
+--error 22031
 select jsonb_path_query('"12:34:56 +05:30"', '$.timestamp()');
 --disable_result_log ONCE
 --error 42601
@@ -1210,7 +1209,7 @@ select jsonb_path_query('"2023-08-15 12:34:56.789"', '$.timestamp(-1)');
 --error 42601
 select jsonb_path_query('"2023-08-15 12:34:56.789"', '$.timestamp(2.0)');
 --disable_result_log ONCE
---error 22031,22003
+--error 22031
 select jsonb_path_query('"2023-08-15 12:34:56.789"', '$.timestamp(12345678901)');
 select jsonb_path_query('"2023-08-15 12:34:56.789"', '$.timestamp(0)');
 select jsonb_path_query('"2023-08-15 12:34:56.789"', '$.timestamp(2)');
@@ -1220,23 +1219,23 @@ select jsonb_path_query('"2023-08-15 12:34:56.789012"', '$.timestamp(8)');
 
 -- Test .timestamp_tz()
 --disable_result_log ONCE
---error 22031,2203G
+--error 22031
 select jsonb_path_query('null', '$.timestamp_tz()');
 --disable_result_log ONCE
---error 22031,2203G
+--error 22031
 select jsonb_path_query('true', '$.timestamp_tz()');
 --disable_result_log ONCE
---error 22031,2203G
+--error 22031
 select jsonb_path_query('1', '$.timestamp_tz()');
 select jsonb_path_query('[]', '$.timestamp_tz()');
 --disable_result_log ONCE
---error 22031,2203G
+--error 22031
 select jsonb_path_query('[]', 'strict $.timestamp_tz()');
 --disable_result_log ONCE
---error 22031,2203G
+--error 22031
 select jsonb_path_query('{}', '$.timestamp_tz()');
 --disable_result_log ONCE
---error 22031,22007
+--error 22031
 select jsonb_path_query('"bogus"', '$.timestamp_tz()');
 select jsonb '"2023-08-15 12:34:56 +05:30"' @? '$.timestamp_tz()';
 select jsonb_path_query('"2023-08-15 12:34:56 +05:30"', '$.timestamp_tz()');
@@ -1246,10 +1245,10 @@ select jsonb_path_query('"2023-08-15 12:34:56 +05:30"', '$.timestamp_tz().type()
 select jsonb_path_query('"2023-08-15"', '$.timestamp_tz()');
 select jsonb_path_query_tz('"2023-08-15"', '$.timestamp_tz()');
 --disable_result_log ONCE
---error 22031,22007
+--error 22031
 select jsonb_path_query('"12:34:56"', '$.timestamp_tz()');
 --disable_result_log ONCE
---error 22031,22007
+--error 22031
 select jsonb_path_query('"12:34:56 +05:30"', '$.timestamp_tz()');
 --disable_result_log ONCE
 --error 42601
@@ -1258,7 +1257,7 @@ select jsonb_path_query('"2023-08-15 12:34:56.789 +05:30"', '$.timestamp_tz(-1)'
 --error 42601
 select jsonb_path_query('"2023-08-15 12:34:56.789 +05:30"', '$.timestamp_tz(2.0)');
 --disable_result_log ONCE
---error 22031,22003
+--error 22031
 select jsonb_path_query('"2023-08-15 12:34:56.789 +05:30"', '$.timestamp_tz(12345678901)');
 select jsonb_path_query('"2023-08-15 12:34:56.789 +05:30"', '$.timestamp_tz(0)');
 select jsonb_path_query('"2023-08-15 12:34:56.789 +05:30"', '$.timestamp_tz(2)');
@@ -1351,12 +1350,12 @@ select jsonb_path_query('"2017-03-10 12:34:56+3:10"', '$.datetime().type()');
 select jsonb_path_query('"2017-03-10 12:34:56+3:10"', '$.datetime()');
 select jsonb_path_query('"2017-03-10T12:34:56+3:10"', '$.datetime()');
 --disable_result_log ONCE
---error 22031,22007
+--error 22031
 select jsonb_path_query('"2017-03-10t12:34:56+3:10"', '$.datetime()');
 select jsonb_path_query('"2017-03-10 12:34:56.789+3:10"', '$.datetime()');
 select jsonb_path_query('"2017-03-10T12:34:56.789+3:10"', '$.datetime()');
 --disable_result_log ONCE
---error 22031,22007
+--error 22031
 select jsonb_path_query('"2017-03-10t12:34:56.789+3:10"', '$.datetime()');
 select jsonb_path_query('"2017-03-10T12:34:56.789EST"', '$.datetime()');
 select jsonb_path_query('"2017-03-10T12:34:56.789Z"', '$.datetime()');

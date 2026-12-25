@@ -5,7 +5,6 @@ CREATE DATABASE pg19_sqljson;
 --connect (regress,,,,pg19_sqljson)
 
 -- Error responses may include partial rows. Check SQLSTATE instead of those rows.
--- Paired SQLSTATEs list PostgreSQL first and the known SeekDB variant second.
 
 -- JSON()
 --disable_result_log ONCE
@@ -90,7 +89,7 @@ SELECT JSON_OBJECT(RETURNING jsonb FORMAT JSON);
 SELECT JSON_OBJECT(RETURNING text);
 SELECT JSON_OBJECT(RETURNING text FORMAT JSON);
 --disable_result_log ONCE
---error 0A000,42804
+--error 0A000
 SELECT JSON_OBJECT(RETURNING text FORMAT JSON ENCODING UTF8);
 --disable_result_log ONCE
 --error 22023
@@ -239,7 +238,7 @@ SELECT JSON_ARRAY(RETURNING jsonb FORMAT JSON);
 SELECT JSON_ARRAY(RETURNING text);
 SELECT JSON_ARRAY(RETURNING text FORMAT JSON);
 --disable_result_log ONCE
---error 0A000,42804
+--error 0A000
 SELECT JSON_ARRAY(RETURNING text FORMAT JSON ENCODING UTF8);
 --disable_result_log ONCE
 --error 22023

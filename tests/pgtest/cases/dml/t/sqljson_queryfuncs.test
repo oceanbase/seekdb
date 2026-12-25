@@ -5,7 +5,6 @@ CREATE DATABASE pg19_sqljson_queryfuncs;
 --connect (regress,,,,pg19_sqljson_queryfuncs)
 
 -- Error responses may include partial rows. Check SQLSTATE instead of those rows.
--- Paired SQLSTATEs list PostgreSQL first and the known SeekDB variant second.
 
 -- JSON_EXISTS
 SELECT JSON_EXISTS(NULL::jsonb, '$');
@@ -17,7 +16,7 @@ SELECT JSON_EXISTS(jsonb '[]', '$');
 SELECT JSON_EXISTS(jsonb '1', '$.a');
 SELECT JSON_EXISTS(jsonb '1', 'strict $.a');
 --disable_result_log ONCE
---error 2203A,2203C
+--error 2203A
 SELECT JSON_EXISTS(jsonb '1', 'strict $.a' ERROR ON ERROR);
 SELECT JSON_EXISTS(jsonb 'null', '$.a');
 SELECT JSON_EXISTS(jsonb '[]', '$.a');
@@ -111,7 +110,7 @@ SELECT JSON_VALUE(jsonb '{}', '$');
 SELECT JSON_VALUE(jsonb '{}', '$' ERROR ON ERROR);
 SELECT JSON_VALUE(jsonb '1', '$.a');
 --disable_result_log ONCE
---error 2203A,2203C
+--error 2203A
 SELECT JSON_VALUE(jsonb '1', 'strict $.a' ERROR ON ERROR);
 SELECT JSON_VALUE(jsonb '1', 'strict $.a' DEFAULT 'error' ON ERROR);
 SELECT JSON_VALUE(jsonb '1', 'lax $.a' ERROR ON ERROR);
@@ -127,7 +126,7 @@ SELECT JSON_VALUE(jsonb '1', 'lax $.a' DEFAULT '2' ON EMPTY DEFAULT '3' ON ERROR
 --error 22035
 SELECT JSON_VALUE(jsonb '1', 'lax $.a' ERROR ON EMPTY DEFAULT '3' ON ERROR);
 --disable_result_log ONCE
---error 22034,2203F
+--error 22034
 SELECT JSON_VALUE(jsonb '[1,2]', '$[*]' ERROR ON ERROR);
 SELECT JSON_VALUE(jsonb '[1,2]', '$[*]' DEFAULT '0' ON ERROR);
 --disable_result_log ONCE
@@ -402,7 +401,7 @@ CREATE TYPE comp_abc AS (a text, b int, c timestamp);
 SELECT JSON_QUERY(jsonb'{"rec": "(abc,42,01.02.2003)"}', '$.rec' returning comp_abc omit quotes);
 SELECT JSON_QUERY(jsonb'{"rec": "(abc,42,01.02.2003)"}', '$.rec' returning comp_abc keep quotes);
 --disable_result_log ONCE
---error 22023,22P02
+--error 22023
 SELECT JSON_QUERY(jsonb'{"rec": "(abc,42,01.02.2003)"}', '$.rec' returning comp_abc keep quotes error on error);
 DROP TYPE comp_abc;
 

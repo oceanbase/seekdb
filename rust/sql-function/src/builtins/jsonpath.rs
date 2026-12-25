@@ -29,6 +29,7 @@ mod datetime;
 mod query;
 pub use query::sql_path_item;
 pub(crate) use query::stored_path;
+mod scalar;
 mod methods;
 mod mutability;
 pub use mutability::path_is_mutable;
@@ -128,6 +129,18 @@ fn input(value: &ScalarValue) -> Result<&str> {
     postgres_utf8(value.as_bytes()?.ok_or(Error::TypeMismatch)?)
 }
 
+fn array(items: Vec<Item>) -> String {
+    let mut result = String::from("[");
+    for item in items {
+        if result.len() > 1 {
+            result.push_str(", ");
+        }
+        result.push_str(&item.raw);
+    }
+    result.push(']');
+    result
+}
+
 fn output(value: &str) -> Result<ScalarValue> {
     Ok(ScalarValue::from_bytes(
         &Oid::JSONB.sql_type(),
@@ -192,6 +205,7 @@ struct Context<'a> {
     mode: Mode,
     silent: bool,
     ticks: Cell<usize>,
+    method_cache: scalar::MethodCache,
 }
 
 #[derive(Clone, Copy, Default)]
@@ -288,7 +302,7 @@ impl Context<'_> {
                             break;
                         }
                         return Err(report(
-                            SqlState::NON_NUMERIC_SQL_JSON_ITEM,
+                            SqlState::SQL_JSON_NUMBER_NOT_FOUND,
                             format!(
                                 "operand of unary jsonpath operator {op} is not a numeric value"
                             ),
@@ -434,8 +448,11 @@ fn execute(
         silent,
         with_ids: path.uses_keyvalue,
         ticks: Cell::new(0),
+        method_cache: scalar::MethodCache::default(),
     };
-    match cx.evaluate(&path.expr, Scope::default(), false, true) {
+    let result = cx.evaluate(&path.expr, Scope::default(), false, true);
+    control.check()?;
+    match result {
         Ok(items) => Ok(Some(items)),
         Err(e) if silent && soft(&e) => Ok(None),
         Err(e) => Err(e),
@@ -525,15 +542,7 @@ pub(crate) fn jsonb_path(call: &FunctionCall<'_>) -> Result<ScalarValue> {
         JSONB_PATH_EXISTS_OPR | JSONB_PATH_EXISTS | JSONB_PATH_EXISTS_TZ => {
             Ok(seq.map_or(ScalarValue::NULL, |v| ScalarValue::boolean(!v.is_empty())))
         }
-        JSONB_PATH_QUERY_ARRAY | JSONB_PATH_QUERY_ARRAY_TZ => output(&format!(
-            "[{}]",
-            seq.unwrap_or_default()
-                .values
-                .into_iter()
-                .map(|v| v.raw)
-                .collect::<Vec<_>>()
-                .join(", ")
-        )),
+        JSONB_PATH_QUERY_ARRAY | JSONB_PATH_QUERY_ARRAY_TZ => output(&array(seq.unwrap_or_default().values)),
         JSONB_PATH_QUERY_FIRST | JSONB_PATH_QUERY_FIRST_TZ => seq
             .as_ref()
             .and_then(|v| v.first())

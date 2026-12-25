@@ -35,14 +35,12 @@ fn encoding(node: &Node, target: Oid, input: bool) -> error::Result<()> {
         .into());
     }
     if target != Oid::BYTEA {
-        let message = if input {
-            "JSON ENCODING clause is only allowed for bytea input type"
+        let (state, message) = if input {
+            (SqlState::DATATYPE_MISMATCH, "JSON ENCODING clause is only allowed for bytea input type")
         } else {
-            "cannot set JSON encoding for non-bytea output types"
+            (SqlState::FEATURE_NOT_SUPPORTED, "cannot set JSON encoding for non-bytea output types")
         };
-        return Err(Diagnostic::error(SqlState::DATATYPE_MISMATCH, message)
-            .at_offset(at)
-            .into());
+        return Err(Diagnostic::error(state, message).at_offset(at).into());
     }
     if name != "utf8" {
         let mut d = Diagnostic::error(SqlState::FEATURE_NOT_SUPPORTED, "unsupported JSON encoding")

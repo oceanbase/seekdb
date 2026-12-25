@@ -116,7 +116,11 @@ pub fn sql_path_item(
     if spec.function == PathFunction::Value {
         if items.len() != 1 || items[0].starts_with(['[', '{']) {
             return Err(report(
-                SqlState::SQL_JSON_SCALAR_REQUIRED,
+                if items.len() > 1 {
+                    SqlState::MORE_THAN_ONE_SQL_JSON_ITEM
+                } else {
+                    SqlState::SQL_JSON_SCALAR_REQUIRED
+                },
                 "JSON path expression in JSON_VALUE must return single scalar item",
             ));
         }
@@ -146,14 +150,7 @@ pub fn sql_path_item(
     } else if spec.wrapper == Wrapper::Always
         || (spec.wrapper == Wrapper::Conditional && items.len() > 1)
     {
-        return Ok(Some(format!(
-            "[{}]",
-            items
-                .into_iter()
-                .map(|x| x.raw)
-                .collect::<Vec<_>>()
-                .join(", ")
-        )));
+        return Ok(Some(array(items)));
     } else if items.len() != 1 {
         let mut d=Diagnostic::error(SqlState::MORE_THAN_ONE_SQL_JSON_ITEM,"JSON path expression in JSON_QUERY must return single item when no wrapper is requested");
         d.hint = Some("Use the WITH WRAPPER clause to wrap SQL/JSON items into an array.".into());

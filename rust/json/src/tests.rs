@@ -2947,3 +2947,21 @@ fn owned_document_decode_keeps_nested_values_and_duplicate_order() {
     let output = OwnedEditor::from_document(document).unwrap().finish().unwrap();
     assert_eq!(output, expected);
 }
+
+#[test]
+fn decimal_tokens_do_not_consume_object_depth_or_shadow_user_keys() {
+    let options = ParseOptions { max_depth: 1, ..ParseOptions::default() };
+    let text = br#"{"$serde_json::private::Number":"1.5","n":1.25}"#;
+    validate(text, options).unwrap();
+    assert_eq!(
+        parse(text, options).unwrap(),
+        Document::Object(vec![
+            ("$serde_json::private::Number".into(), Document::String("1.5".into())),
+            ("n".into(), Document::Number(Number::F64(1.25))),
+        ])
+    );
+    for invalid in [b"1e999".as_slice(), br#"{"a":{}}"#] {
+        assert!(parse(invalid, options).is_err());
+        assert!(validate(invalid, options).is_err());
+    }
+}

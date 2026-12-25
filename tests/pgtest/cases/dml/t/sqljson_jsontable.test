@@ -5,7 +5,6 @@ CREATE DATABASE pg19_sqljson_jsontable;
 --connect (regress,,,,pg19_sqljson_jsontable)
 
 -- Error responses may include partial rows. Check SQLSTATE instead of those rows.
--- Paired SQLSTATEs list PostgreSQL first and the known SeekDB variant second.
 
 -- JSON_TABLE
 -- Should fail (JSON_TABLE can be used only in FROM clause)
@@ -22,7 +21,7 @@ SELECT * FROM JSON_TABLE('[]', 'strict $.a' COLUMNS (js2 int PATH '$') DEFAULT 1
 SELECT * FROM JSON_TABLE('[]', 'strict $.a' COLUMNS (js2 int PATH '$') NULL ON ERROR);
 SELECT * FROM JSON_TABLE('[]', 'strict $.a' COLUMNS (js2 int PATH '$') EMPTY ON ERROR);
 --disable_result_log ONCE
---error 2203A,2203C
+--error 2203A
 SELECT * FROM JSON_TABLE('[]', 'strict $.a' COLUMNS (js2 int PATH '$') ERROR ON ERROR);
 
 -- Column and path names must be distinct
@@ -284,7 +283,7 @@ FROM
 --error 22035
 SELECT * FROM JSON_TABLE(jsonb '1', '$' COLUMNS (a int PATH '$.a' ERROR ON EMPTY)) jt;
 --disable_result_log ONCE
---error 2203A,2203C
+--error 2203A
 SELECT * FROM JSON_TABLE(jsonb '1', '$' COLUMNS (a int PATH 'strict $.a' ERROR ON ERROR) ERROR ON ERROR) jt;
 --disable_result_log ONCE
 --error 22035

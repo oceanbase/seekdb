@@ -12,8 +12,9 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! SQL/JSON item conversions use exact PostgreSQL numeric operations.
+//! PG item methods and exact decimal arithmetic. Delegate only one scalar at a time.
 use super::*;
+use scalar::method_error;
 
 fn range_error(_: values::DecimalError) -> Error {
     report(
@@ -45,131 +46,54 @@ fn literal(expr: &Expr) -> Option<&str> {
 }
 
 fn argument(name: &str, ty: &str, value: &str) -> Error {
-    report(
-        SqlState::SQL_JSON_ITEM_CANNOT_BE_CAST_TO_TARGET_TYPE,
+    method_error(
+        name,
         format!(r#"argument "{value}" of jsonpath item method .{name}() is invalid for type {ty}"#),
     )
 }
 
-fn string_method(s: &str, name: &str, args: &[Expr]) -> Result<String> {
-    let first = args.first().and_then(literal).unwrap_or(" ");
-    let second = args.get(1).and_then(literal).unwrap_or("");
-    let trim = |c: char| first.contains(c);
-    Ok(match name {
-        "lower" => s.to_ascii_lowercase(),
-        "upper" => s.to_ascii_uppercase(),
-        "initcap" => {
-            let mut beginning = true;
-            s.chars()
-                .map(|c| {
-                    let out = if beginning {
-                        c.to_ascii_uppercase()
-                    } else {
-                        c.to_ascii_lowercase()
-                    };
-                    beginning = !c.is_ascii_alphanumeric();
-                    out
-                })
-                .collect()
-        }
-        "ltrim" => s.trim_start_matches(trim).into(),
-        "rtrim" => s.trim_end_matches(trim).into(),
-        "btrim" => s.trim_matches(trim).into(),
-        "replace" if first.is_empty() => s.into(),
-        "replace" => s.replace(first, second),
-        "split_part" => {
-            let n=second.parse::<i32>().map_err(|_|report(SqlState::NUMERIC_VALUE_OUT_OF_RANGE,"field position of jsonpath item method .split_part() is out of range for type integer"))?;
-            if n == 0 {
-                return Err(report(
-                    SqlState::INVALID_PARAMETER_VALUE,
-                    "field position of jsonpath item method .split_part() must not be zero",
-                ));
-            }
-            if first.is_empty() {
-                if n.unsigned_abs() == 1 {
-                    s.into()
-                } else {
-                    String::new()
-                }
-            } else {
-                let index = n.unsigned_abs() as usize - 1;
-                if n < 0 {
-                    s.rsplit(first).nth(index)
-                } else {
-                    s.split(first).nth(index)
-                }
-                .unwrap_or_default()
-                .into()
-            }
-        }
-        _ => return Err(Error::InvalidProgram),
-    })
+// PG19 jpiDouble checks the float8 range of both input kinds. Only strings
+// go through float8_numeric, which prints DBL_DIG significant digits.
+fn double(raw: &str) -> Result<String> {
+    let decoded = raw.starts_with('"').then(|| unquote(raw)).transpose()?;
+    let text = decoded.as_deref().unwrap_or(raw);
+    let number = super::super::float::input(text, Oid::FLOAT8)
+        .map_err(|_| argument("double", "double precision", text))?
+        .as_float().ok().flatten().ok_or(Error::InvalidProgram)?;
+    if !number.is_finite() {
+        return Err(method_error("double", "NaN or Infinity is not allowed for jsonpath item method .double()"));
+    }
+    if decoded.is_none() {
+        return Ok(raw.to_owned());
+    }
+    let decimals = f64::DIGITS as usize - 1;
+    let rounded = Decimal::postgres_input(&format!("{number:.decimals$e}")).map_err(range_error)?;
+    Ok(rounded.trimmed().to_sql_text())
 }
 
-fn convert(name: &str, raw: &str, args: &[Expr]) -> Result<String> {
-    let quoted = raw.starts_with('"');
-    let value = if quoted {
+fn decimal(name: &str, raw: &str, args: &[Expr]) -> Result<String> {
+    let value = if raw.starts_with('"') {
         unquote(raw)?
     } else {
         raw.to_owned()
     };
     let text = value.trim();
-    let bad = |ty| argument(name, ty, &value);
-    if name == "boolean" {
-        if quoted {
-            let truth = match text.to_ascii_lowercase().as_str() {
-                "1" | "t" | "tr" | "tru" | "true" | "y" | "ye" | "yes" | "on" => true,
-                "0" | "f" | "fa" | "fal" | "fals" | "false" | "n" | "no" | "of" | "off" => false,
-                _ => return Err(bad("boolean")),
-            };
-            return Ok(truth.to_string());
-        }
-        if let Some(n) = numeric(raw) {
-            if n.minimum_scale() != 0 || n.truncated_coefficient_i64(0).is_none() {
-                return Err(bad("boolean"));
-            }
-            return Ok((!n.is_zero()).to_string());
-        }
-        return Ok(value);
-    }
-    if matches!(name, "integer" | "bigint") {
-        let n = if quoted {
-            text.parse::<i64>().map_err(|_| bad(name))?
-        } else {
-            numeric(raw)
-                .and_then(|n| n.round_to_i128_saturating().try_into().ok())
-                .ok_or_else(|| bad(name))?
-        };
-        if name == "integer" && i32::try_from(n).is_err() {
-            return Err(bad(name));
-        }
-        return Ok(n.to_string());
-    }
-    let nonfinite = || {
-        report(
-            SqlState::SQL_JSON_ITEM_CANNOT_BE_CAST_TO_TARGET_TYPE,
-            format!("NaN or Infinity is not allowed for jsonpath item method .{name}()"),
-        )
-    };
-    if name == "double" {
-        let f = text.parse::<f64>().map_err(|_| bad("double precision"))?;
-        if !f.is_finite() {
-            return Err(if quoted && text.chars().any(|c| c.is_ascii_alphabetic()) {
-                nonfinite()
-            } else {
-                bad("double precision")
-            });
-        }
-        return Ok(f.to_string());
-    }
-    let mut n = Decimal::postgres_input(text).map_err(|_| bad("numeric"))?;
+    let bad = || argument(name, "numeric", &value);
+    let mut n = Decimal::postgres_input(text).map_err(|_| bad())?;
     if !n.is_finite() {
-        return Err(nonfinite());
+        return Err(method_error(
+            name,
+            format!("NaN or Infinity is not allowed for jsonpath item method .{name}()"),
+        ));
     }
-    if name == "decimal" && !args.is_empty() {
-        let int = |i: usize, name: &str| -> Result<i32> {
-            args.get(i).and_then(literal).unwrap_or("0").parse().map_err(|_| report(
-                SqlState::NUMERIC_VALUE_OUT_OF_RANGE,format!("{name} of jsonpath item method .decimal() is out of range for type integer")))
+    if !args.is_empty() {
+        let int = |i: usize, field: &str| -> Result<i32> {
+            args.get(i).and_then(literal).unwrap_or("0").parse().map_err(|_| {
+                method_error(
+                    name,
+                    format!("{field} of jsonpath item method .decimal() is out of range for type integer"),
+                )
+            })
         };
         let (precision, scale) = (int(0, "precision")?, int(1, "scale")?);
         if !(1..=1000).contains(&precision) {
@@ -184,33 +108,28 @@ fn convert(name: &str, raw: &str, args: &[Expr]) -> Result<String> {
                 format!("NUMERIC scale {scale} must be between -1000 and 1000"),
             ));
         }
-        let ty = sql_types::SqlType::numeric(precision as u16, scale as i16)
-            .ok_or_else(|| bad("numeric"))?;
-        n = n.rescale(scale, true).map_err(|_| bad("numeric"))?;
+        let ty = sql_types::SqlType::numeric(precision as u16, scale as i16).ok_or_else(bad)?;
+        n = n.rescale(scale, true).map_err(|_| bad())?;
         if scale < 0 {
-            if !n.is_zero()
-                && n.to_sql_text().trim_start_matches('-').len() > (precision - scale) as usize
-            {
-                return Err(bad("numeric"));
+            if !n.is_zero() && n.to_sql_text().trim_start_matches('-').len() > (precision - scale) as usize {
+                return Err(bad());
             }
         } else {
-            n = n.cast(&ty).map_err(|_| bad("numeric"))?;
+            n = n.cast(&ty).map_err(|_| bad())?;
         }
     }
     Ok(n.to_sql_text())
 }
 
 impl Context<'_> {
-    pub(super) fn method(
-        &self,
-        value: &Item,
-        name: &str,
-        args: &[Expr],
-        dest: &mut Items,
-    ) -> Result<()> {
+    pub(super) fn method(&self, value: &Item, step: &Step, dest: &mut Items) -> Result<()> {
+        let Step::Method(name, args) = step else {
+            return Err(Error::InvalidProgram);
+        };
+        let name = name.as_str();
         let invalid = |what: &str| {
-            report(
-                SqlState::SQL_JSON_ITEM_CANNOT_BE_CAST_TO_TARGET_TYPE,
+            method_error(
+                name,
                 format!("jsonpath item method .{name}() can only be applied to {what}"),
             )
         };
@@ -223,10 +142,12 @@ impl Context<'_> {
             "size" if self.lax => "1".into(),
             "size" => return Err(invalid("an array")),
             "abs" | "floor" | "ceiling" => {
-                let n = numeric(value).ok_or_else(|| report(
-                    SqlState::NON_NUMERIC_SQL_JSON_ITEM,
-                    format!("jsonpath item method .{name}() can only be applied to a numeric value"),
-                ))?;
+                let n = numeric(value).ok_or_else(|| {
+                    report(
+                        SqlState::NON_NUMERIC_SQL_JSON_ITEM,
+                        format!("jsonpath item method .{name}() can only be applied to a numeric value"),
+                    )
+                })?;
                 if name == "abs" {
                     value.trim_start_matches('-').to_owned()
                 } else {
@@ -246,18 +167,14 @@ impl Context<'_> {
                 if ty != "object" {
                     return Err(invalid("an object"));
                 }
-                for (key, v) in pg::object_entries(value, pg::ObjectOutput::Jsonb)
-                    .map_err(|_| Error::InvalidText)?
+                for (key, v) in
+                    pg::object_entries(value, pg::ObjectOutput::Jsonb).map_err(|_| Error::InvalidText)?
                 {
                     let v = v.ok_or(Error::InvalidText)?;
                     self.push(
                         dest,
                         Item {
-                            raw: format!(
-                                r#"{{"id": {}, "key": {}, "value": {v}}}"#,
-                                value.id,
-                                quote(&key)
-                            ),
+                            raw: format!(r#"{{"id": {}, "key": {}, "value": {v}}}"#, value.id, quote(&key)),
                             id: 0,
                             datetime: None,
                         },
@@ -265,24 +182,45 @@ impl Context<'_> {
                 }
                 return Ok(());
             }
-            "string" => match ty {
-                "string" => value.raw.clone(),
-                "boolean" | "number" => quote(value),
-                _ => return Err(invalid("a boolean, string, numeric, or datetime value")),
-            },
-            "boolean" | "integer" | "bigint" | "number" | "decimal" | "double" => {
-                if !matches!(ty, "number" | "string") && !(name == "boolean" && ty == "boolean") {
-                    return Err(invalid(if name == "boolean" {
-                        "a boolean, string, or numeric value"
-                    } else {
-                        "a string or numeric value"
-                    }));
-                }
-                convert(name, value, args)?
+            "string" if matches!(ty, "string" | "boolean" | "number") => self.scalar(value, step)?,
+            "string" => return Err(invalid("a boolean, string, numeric, or datetime value")),
+            "integer" | "bigint" if ty == "string" => {
+                let s = unquote(value)?;
+                sql_types::postgres::integer::signed(&s)
+                    .ok()
+                    .and_then(|n| i64::try_from(n).ok())
+                    .filter(|&n| name == "bigint" || i32::try_from(n).is_ok())
+                    .ok_or_else(|| argument(name, name, &s))?
+                    .to_string()
             }
+            // PG accepts unique boolean prefixes but rejects scaled numerics like 1.00.
+            "boolean" => {
+                let truth = match ty {
+                    "string" => {
+                        let s = unquote(value)?;
+                        sql_types::postgres::parse_boolean(s.trim())
+                            .ok_or_else(|| argument(name, name, &s))?
+                    }
+                    "number" => value.parse::<i32>().map_err(|_| argument(name, name, value))? != 0,
+                    "boolean" => return self.push(dest, value.raw.clone()),
+                    _ => return Err(invalid("a boolean, string, or numeric value")),
+                };
+                truth.to_string()
+            }
+            "integer" | "bigint" | "number" | "decimal" | "double" if !matches!(ty, "number" | "string") => {
+                return Err(invalid("a string or numeric value"))
+            }
+            "integer" | "bigint" => self.scalar(value, step)?,
+            "double" => double(value)?,
+            "number" | "decimal" => decimal(name, value, args)?,
             _ if ty != "string" => return Err(invalid("a string")),
             "date" | "datetime" | "time" | "time_tz" | "timestamp" | "timestamp_tz" => {
-                let dt = datetime::parse(&unquote(value)?, name, args, self)?;
+                let text = if matches!(args.first(), Some(Expr::String(_))) {
+                    unquote(&self.scalar(value, step)?)?
+                } else {
+                    unquote(value)?
+                };
+                let dt = datetime::parse(&text, name, args, self)?;
                 return self.push(
                     dest,
                     Item {
@@ -292,7 +230,11 @@ impl Context<'_> {
                     },
                 );
             }
-            _ => quote(&string_method(&unquote(value)?, name, args)?),
+            "lower" => quote(&unquote(value)?.to_ascii_lowercase()),
+            "upper" => quote(&unquote(value)?.to_ascii_uppercase()),
+            "initcap" => quote(&super::super::string::initcap_c(&unquote(value)?)),
+            "replace" | "split_part" | "btrim" | "ltrim" | "rtrim" => self.scalar(value, step)?,
+            _ => return Err(Error::InvalidProgram),
         };
         self.push(dest, v)
     }
