@@ -46,6 +46,21 @@ PL/pgSQL 的解析、解释执行和报错定位随 `plpgsql.wasm` 交付。Serv
 
 验证新类型时可以先运行普通 SELECT，再分别用 LANGUAGE SQL 和 LANGUAGE plpgsql 的同签名函数返回输入值，最后验证表达式、赋值和 NULL。当前实测枚举、域和命名复合类型可以往返。直接 SELECT 可返回 tsvector，但两种函数声明使用 tsvector 时都返回 0A000。用匿名 record 作为入参则在创建时返回 42P16。排查时应先确认失败阶段。
 
+### 复用参数化标量表达式
+
+同一段 SQL 反复计算、只有参数值变化时，过程语言可以复用本次调用中的计划。SQL 引擎解析类型、选择函数并执行表达式。插件负责从自己的变量环境取值，无需实现算术、类型提升或 NULL 规则。
+
+1. 第一次实际执行时调用 `Host::prepare(source, bind, Purpose::Expression)`。按原有的 `Plan::read` 接口获取初次结果，保留列类型和诊断信息。
+2. 检查 `Plan::expression_parameters()`。返回 `Some(ids)` 才能复用。按给出的顺序把每个 ID 对应到本地变量。命名绑定的 ID 来自这次 `Parameters::resolve`，位置绑定从零开始。变量位置或声明类型不稳定时，释放计划并在下次重新准备。
+3. 后续执行按同一顺序读取**当前值**，用 `Plan::evaluate(&values)` 获取一个 `ScalarValue`，按 `plan.columns()[0]` 的声明解释结果。每次都是一次带参数的 SPI 求值，请求不再携带 SQL 文本。失败时传播原 SQL 错误，禁止为重试而再执行原表达式。
+4. 离开有效作用域就释放计划。禁止跨调用、跨会话、跨回滚或在解析环境可能变化后继续用同一份绑定。SDK 按原先的 `Release` 规则归还句柄。即使 Wasm 实例由同一条语句复用，计划表也仅属于一次调用。
+
+[SQL 层](../../../rust/sql/src/session/spi.rs)先在优化前排除有关系、子查询或非 immutable 投影的表达式，再检查物理计划是否为单行单列投影。当前只接受参数化计划。标量层允许内建类型的参数、常量、不可变的标量函数和简单比较，表达式节点和参数个数各不超过 64。复杂表达式仍可由普通计划执行。每次求值检查参数、取消和超时。直接参数连续时借用参数切片，其余调用复用 SQL 求值器及当前执行的参数缓冲。
+
+[PL/pgSQL](../../../extensions/plpgsql/interpreter/src/exec/expressions.rs) 用词法作用域和表达式源码偏移定位循环里的绑定。首次经过某个分支时才准备它，不会提前计算未进入的分支。记录字段、整行结果和不能保证变量布局稳定的情形不复用。普通 SQL、嵌套块和嵌套循环等边界会清理外层绑定。离开循环或出错时释放该循环的计划。不同函数调用间的过程编译和计划复用不在此范围。
+
+[消息定义](../../../rust/sql-spi/src/wire.rs)增加 `PrepareExpression(sql, binding)` 和 `Evaluate(id, values)`。准备回复比 `Prepare` 多一个可选的参数 ID 列表，求值回复为单个值。WIT 导出和原有 `Prepare` 回复保持不变。使用新操作时请配套构建 Server 和 SDK。
+
 ### 将查询结果直接交给调用方
 
 在返回集合的函数中，插件通过 [RowReceiver](../../../rust/sql-spi/src/language.rs) 选择输出方式。
