@@ -207,10 +207,14 @@ mod tests {
                 let ty = oid.sql_type();
                 let assign = |value| {
                     let input = PhysicalExpr::constant(value, ty.clone());
-                    PhysicalExpr::try_new(
+                    let expr = PhysicalExpr::try_new(
                         Kind::AssignSqlValue { input, target: ty.clone() },
                         ty.clone(),
-                    ).unwrap().evaluate_without_row(&[], context)
+                    ).unwrap();
+                    let result = expr.evaluate_without_row(&[], context);
+                    let plan = crate::PreparedExpression::prepare(&expr, &[]).unwrap();
+                    assert_eq!(plan.evaluate(&[], &context), result);
+                    result
                 };
                 let int = ScalarValue::bigint;
                 assert_eq!(assign(ScalarValue::NULL), Ok(ScalarValue::NULL));
@@ -258,6 +262,33 @@ mod tests {
                 check(ScalarValue::NULL, Ok(ScalarValue::NULL));
                 check(int(high), Ok(int(high)));
             }
+        });
+    }
+
+    #[test]
+    fn prepared_integer_cast_keeps_the_overflow_policy_and_recovers() {
+        use crate::{PhysicalExprKind as Kind, PreparedExpression};
+        use sql_types::IntegerWidth;
+        use values::OverflowPolicy;
+        let ty = Oid::INT8.sql_type();
+        let input = PhysicalExpr::try_new(Kind::Parameter { slot: 0 }, ty.clone()).unwrap();
+        let make = |overflow| {
+            let cast = PhysicalExpr::try_new(
+                Kind::CastInteger { input: input.clone(), target: IntegerWidth::I16, overflow },
+                Oid::INT2.sql_type(),
+            ).unwrap();
+            PreparedExpression::prepare(&cast, &[Some(ty.clone())]).unwrap()
+        };
+        let strict = make(OverflowPolicy::Error);
+        let clamp = make(OverflowPolicy::Clamp);
+        let int = ScalarValue::bigint;
+        with_test_context(|context| {
+            let too_large = int(32768);
+            assert_eq!(strict.evaluate_lazy(&|_| Some(&too_large), &context),
+                Err(Error::SignedOutOfRange { width: IntegerWidth::I16, value: 32768 }));
+            assert_eq!(clamp.evaluate(&[too_large], &context), Ok(int(32767)));
+            assert_eq!(strict.evaluate(&[ScalarValue::NULL], &context), Ok(ScalarValue::NULL));
+            assert_eq!(strict.evaluate(&[int(-222)], &context), Ok(int(-222)));
         });
     }
 

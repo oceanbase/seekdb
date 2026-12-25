@@ -172,7 +172,7 @@ impl EvaluationPlan {
                     }
                 }
             }
-            Kind::Case { .. } => {}
+            Kind::Case { .. } | Kind::AssignSqlValue { .. } => {}
             _ => return Self::Tree,
         }
         let mut steps = Vec::new();
