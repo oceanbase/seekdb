@@ -131,7 +131,7 @@ const FAMILIES: &[(u32, Oid, &str)] = &[
     (3194, BTREE, "record_image_ops"),
 ];
 
-const CLASSES: &[(u32, Oid, &str, u32, Oid, bool)] = &[
+static CLASSES: &[(u32, Oid, &str, u32, Oid, bool)] = &[
     (ARRAY_OPS.0, GIN, "array_ops", 2745, Oid::ANYARRAY, true),
     (JSONB_OPS.0, GIN, "jsonb_ops", 4036, Oid::JSONB, true),
     (JSONB_PATH_OPS.0, GIN, "jsonb_path_ops", 4037, Oid::JSONB, false),

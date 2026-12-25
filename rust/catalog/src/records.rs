@@ -521,7 +521,7 @@ macro_rules! relations {
             }
         }
         )+
-        pub(crate) const TABLES: &[Definition] = &[$($row::DEF,)+];
+        pub(crate) static TABLES: &[Definition] = &[$($row::DEF,)+];
     }
 }
 
