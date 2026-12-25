@@ -590,7 +590,8 @@ impl Execution<'_> {
                 return self.convert_and_assign(slot, ty, value);
             }
         }
-        if matches!(value, Datum::Scalar(from, _) if from == ty) {
+        if let Datum::Scalar(from, _) = value {
+            let value = if from == ty { value } else { value.assignment(self.host, ty)? };
             return self.frame.store(slot, value);
         }
         self.convert_and_assign(slot, ty, value)

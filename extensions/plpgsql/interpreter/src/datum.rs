@@ -190,7 +190,8 @@ impl Datum {
             }
             return self.cast(resolver, target);
         };
-        Self::read(host.types(), target.sql_type(), result)
+        // SPI assignment above accepts only built-in scalar targets.
+        Ok(Self::from_scalar(target, result))
     }
 
     pub(crate) fn cast(self, resolver: Resolver<'_>, target: Oid) -> error::Result<Self> {
