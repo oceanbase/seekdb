@@ -133,6 +133,11 @@ impl<'p> Frame<'p> {
         if let Some(target) = self.program.namespace.declared.get(&slot) {
             value = value.apply_typmod(self.resolver, target)?;
         }
+        self.store(slot, value)
+    }
+
+    /// Publish the converted value only after checking the target constraint.
+    fn store(&mut self, slot: usize, value: Datum) -> error::Result<()> {
         if matches!(value, Datum::Null) {
             if let Some(name) = self.program.namespace.not_null.get(&slot) {
                 return Err(Diagnostic::error(
@@ -543,11 +548,23 @@ impl Execution<'_> {
 
     fn assign(&mut self, slot: usize, value: Datum) -> error::Result<()> {
         let namespace = &self.frame.program.namespace;
-        if let Some(domain) = namespace.declared.get(&slot).filter(|ty| ty.is_domain()) {
-            let value = value.into_domain(self.host, domain)?;
-            return self.frame.assign(slot, value);
-        }
         let ty = namespace.types[slot];
+        if let Some(declared) = namespace.declared.get(&slot) {
+            if declared.is_domain() {
+                let value = value.into_domain(self.host, declared)?;
+                return self.frame.assign(slot, value);
+            }
+            if declared.typmod() >= 0 {
+                return self.convert_and_assign(slot, ty, value);
+            }
+        }
+        if matches!(value, Datum::Scalar(from, _) if from == ty) {
+            return self.frame.store(slot, value);
+        }
+        self.convert_and_assign(slot, ty, value)
+    }
+
+    fn convert_and_assign(&mut self, slot: usize, ty: Oid, value: Datum) -> error::Result<()> {
         let value = match value {
             Datum::Named(oid, values) if ty == Oid::RECORD => {
                 let layout = self.host.types().composite_slots(oid)?;
