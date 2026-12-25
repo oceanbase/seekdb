@@ -25,6 +25,7 @@ use values::Truth;
 
 pub struct PreparedExpression {
     root: Arc<PhysicalExpr>,
+    // Eager callers must validate all supplied slots, including unused ones.
     parameters: Box<[ParameterCheck]>,
     evaluation: EvaluationPlan,
 }
@@ -66,14 +67,17 @@ enum EvaluationPlan {
 }
 
 enum Operand {
-    Parameter(usize),
+    // Lazy loads check the current payload at the point of use.
+    Parameter(usize, ParameterCheck),
     Literal(ScalarValue),
 }
 
 impl Operand {
     fn bind(expr: &PhysicalExpr) -> Option<Self> {
         match expr.kind() {
-            Kind::Parameter { slot } => Some(Self::Parameter(*slot)),
+            Kind::Parameter { slot } => {
+                Some(Self::Parameter(*slot, ParameterCheck::bind(expr.result_type())))
+            }
             Kind::Constant(value) => Some(Self::Literal(value.clone())),
             _ => None,
         }
@@ -82,10 +86,10 @@ impl Operand {
     #[inline]
     fn get<'a>(
         &'a self,
-        input: &impl Fn(usize) -> Result<&'a ScalarValue, Error>,
+        input: &impl Fn(usize, &ParameterCheck) -> Result<&'a ScalarValue, Error>,
     ) -> Result<&'a ScalarValue, Error> {
         match self {
-            Self::Parameter(slot) => input(*slot),
+            Self::Parameter(slot, check) => input(*slot, check),
             Self::Literal(value) => Ok(value),
         }
     }
@@ -133,8 +137,7 @@ impl EvaluationPlan {
             }
             *width = (*width).max(base + 1);
             match expr.kind() {
-                Kind::Constant(value) => steps.push(Step::Load(base, Operand::Literal(value.clone()))),
-                Kind::Parameter { slot } => steps.push(Step::Load(base, Operand::Parameter(*slot))),
+                Kind::Constant(_) | Kind::Parameter { .. } => steps.push(Step::Load(base, Operand::bind(expr)?)),
                 Kind::Call { arguments, function, .. } => {
                     if !arguments.is_empty() {
                         check(steps, 0);
@@ -306,9 +309,9 @@ impl PreparedExpression {
         context: &EvalContext<'_>,
     ) -> Result<ScalarValue, Error> {
         context.check_iteration(0)?;
-        let input = |slot| -> Result<&ScalarValue, Error> {
+        let input = |slot, check: &ParameterCheck| -> Result<&ScalarValue, Error> {
             let value = fetch(slot).ok_or(Error::MissingInput)?;
-            self.parameters[slot].validate(value)?;
+            check.validate(value)?;
             Ok(value)
         };
         match &self.evaluation {
@@ -349,11 +352,11 @@ impl PreparedExpression {
             EvaluationPlan::Call(call, Some(range)) => {
                 Ok(call.function.invoke(&values[range.clone()], &context.functions)?)
             }
-            EvaluationPlan::Call(call, None) => call.invoke(|i| Ok(&values[i]), context),
+            EvaluationPlan::Call(call, None) => call.invoke(|i, _| Ok(&values[i]), context),
             EvaluationPlan::AssignCall(call, ty) => {
-                crate::assignment::apply(call.invoke(|i| Ok(&values[i]), context)?, ty, ty, context)
+                crate::assignment::apply(call.invoke(|i, _| Ok(&values[i]), context)?, ty, ty, context)
             }
-            EvaluationPlan::Steps { code, slots } => Self::run_steps(code, *slots, |i| Ok(&values[i]), context),
+            EvaluationPlan::Steps { code, slots } => Self::run_steps(code, *slots, |i, _| Ok(&values[i]), context),
             EvaluationPlan::Tree => match self.root.kind() {
                 Kind::Constant(value) => Ok(value.clone()),
                 _ => self.root.eval(
@@ -369,7 +372,7 @@ impl PreparedExpression {
     fn run_steps<'a>(
         steps: &'a [Step],
         width: usize,
-        input: impl Fn(usize) -> Result<&'a ScalarValue, Error>,
+        input: impl Fn(usize, &ParameterCheck) -> Result<&'a ScalarValue, Error>,
         context: &EvalContext<'_>,
     ) -> Result<ScalarValue, Error> {
         let run = |slots: &mut [ScalarValue]| {
@@ -434,7 +437,7 @@ impl Call {
     #[inline]
     fn invoke<'a>(
         &'a self,
-        input: impl Fn(usize) -> Result<&'a ScalarValue, Error>,
+        input: impl Fn(usize, &ParameterCheck) -> Result<&'a ScalarValue, Error>,
         context: &EvalContext<'_>,
     ) -> Result<ScalarValue, Error> {
         let functions = &context.functions;
