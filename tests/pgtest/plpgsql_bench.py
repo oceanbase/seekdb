@@ -13,6 +13,26 @@ import subprocess
 from contextlib import ExitStack, contextmanager
 
 
+# A scalar loop has no trailing UPDATE. Compare it with the procedure at
+# the same input size to separate interpreter work from statement overhead.
+LOOPS = {
+    "scalar": ("s := s+i;", lambda n: n * (n + 1) // 2),
+    "multiply": ("s := s+i*2;", lambda n: n * (n + 1)),
+    "mixed": ("s := s+(i%7)*2; s := s-1;", lambda n: sum(2 * (i % 7) - 1 for i in range(1, n + 1))),
+    "branch": ("IF i%2=0 THEN s := s+i; ELSE s := s-1; END IF;", lambda n: (n // 2)**2 - n % 2),
+    "choose": ("s := s + CASE WHEN i%2=0 THEN 1 ELSE 2 END;", lambda n: (3 * n + 1) // 2),
+    "widen": ("s := i;", lambda n: n),
+}
+
+# Each function computes v+1 through a different sequence of assignments.
+ROW_FUNCTIONS = {
+    "rowlocal": ("int", "DECLARE x int; BEGIN x := v+1; RETURN x; END"),
+    "rowwide": ("bigint", "DECLARE x bigint := 1; y bigint; BEGIN y := v+x; RETURN y; END"),
+    "rowcast": ("bigint", "BEGIN RETURN v+1; END"),
+    "rowif": ("int", "BEGIN IF v>0 THEN RETURN v+1; END IF; RETURN 0; END"),
+}
+
+
 @contextmanager
 def connect(service):
     env = dict(os.environ, PGSERVICE=service, LC_ALL="C")
@@ -36,7 +56,7 @@ def connect(service):
             proc.stdin.close()
 
 
-def prepare(run, prefix):
+def prepare(run, prefix, functions):
     run(f"""
 CREATE TABLE {prefix}_sink(total bigint);
 INSERT INTO {prefix}_sink VALUES(-1);
@@ -55,9 +75,20 @@ END $$;
 CREATE FUNCTION {prefix}_inc(v int) RETURNS int LANGUAGE plpgsql AS $$
 BEGIN RETURN v+1; END $$;
 """)
+    for name in functions:
+        if name in LOOPS:
+            step, _ = LOOPS[name]
+            run(f"""CREATE FUNCTION {prefix}_{name}(n int) RETURNS bigint LANGUAGE plpgsql AS $$
+                DECLARE s bigint := 0;
+                BEGIN FOR i IN 1..n LOOP {step} END LOOP; RETURN s; END $$;""")
+        else:
+            result, body = ROW_FUNCTIONS[name]
+            run(f"CREATE FUNCTION {prefix}_{name}(v int) RETURNS {result} LANGUAGE plpgsql AS $$ {body} $$;")
 
 
-def cleanup(run, prefix):
+def cleanup(run, prefix, functions):
+    for name in functions:
+        run(f"DROP FUNCTION {prefix}_{name}(int);")
     run(f"""
 DROP FUNCTION {prefix}_inc(int);
 DROP PROCEDURE {prefix}_copy(int);
@@ -74,8 +105,12 @@ def measure(run, prefix, case):
         run(f"UPDATE {prefix}_sink SET total=-1;")
         sql = f"CALL {prefix}_{kind}({n});"
         expected = n * (n + 1) // 2 if kind == "sum" else n
+    elif kind in LOOPS:
+        sql = f"SELECT {prefix}_{kind}({n});"
+        expected = LOOPS[kind][1](n)
     else:
-        expr = f"{prefix}_inc(i)" if kind == "row" else "i+1"
+        name = "inc" if kind == "row" else kind
+        expr = "i+1" if kind == "sql" else f"{prefix}_{name}(i)"
         sql = f"SELECT sum({expr}) FROM generate_series(1,{n}) t(i);"
         expected = n * (n + 3) // 2
     rows = run(f"\\timing on\n{sql}\n\\timing off")
@@ -96,10 +131,11 @@ def compare(clients, cases, rounds, seed):
     reference = next(iter(clients))
     prefix = "plbench_" + secrets.token_hex(5)
     samples = {(key, case): [] for key in clients for case in cases}
+    functions = sorted({name for name, _ in cases if name in LOOPS or name in ROW_FUNCTIONS})
     with ExitStack() as fixtures:
         for key, run in clients.items():
-            prepare(run, prefix)
-            fixtures.callback(cleanup, run, prefix)
+            prepare(run, prefix, functions)
+            fixtures.callback(cleanup, run, prefix, functions)
         for trial in range(-1, rounds):
             for case in rng.sample(cases, len(cases)):
                 order = rng.sample(list(clients), len(clients))
@@ -126,6 +162,7 @@ if __name__ == "__main__":
     parser.add_argument("--seed", type=int, default=703)
     parser.add_argument("--loops", type=int, nargs="+", default=[0, 1000, 10000, 100000])
     parser.add_argument("--controls", action="store_true", help="include copy, row calls and plain SQL")
+    parser.add_argument("--expressions", action="store_true", help="include pure loops, conditions, casts and row calls with locals")
     args = parser.parse_args()
     if args.rounds < 1 or len(set(args.services)) != len(args.services):
         parser.error("specify positive rounds and distinct services")
@@ -134,6 +171,11 @@ if __name__ == "__main__":
     cases = [("sum", n) for n in args.loops]
     if args.controls:
         cases.extend([("copy", 100000), ("row", 1000), ("sql", 1000)])
+    if args.expressions:
+        cases.extend(("scalar", n) for n in args.loops)
+        cases.extend([("multiply", 100000), ("mixed", 10000), ("branch", 10000),
+                      ("choose", 10000), ("widen", 10000)])
+        cases.extend((name, 1000) for name in ROW_FUNCTIONS)
     with ExitStack() as stack:
         compare({key: stack.enter_context(connect(key)) for key in args.services},
                 cases, args.rounds, args.seed)
