@@ -562,6 +562,21 @@ impl Relation {
         self.primary_index_oid
     }
 
+    /// A direct key lookup reads the base tablet. Single-column bootstrap
+    /// indexes on that tablet have no separate logical index descriptor.
+    pub fn primary_probe_key(&self) -> Option<(&str, u64)> {
+        let [slot] = self.codec().primary_slots() else { return None };
+        let column = self.codec().columns().get(*slot)?;
+        let name = self.primary_name.as_deref().or_else(|| {
+            let definition = crate::TABLES.iter().find(|d| d.oid == self.oid)?;
+            let index = definition.indexes.iter().find(|index| {
+                index.primary && matches!(index.keys, [key] if column.name == key.as_bytes())
+            })?;
+            Some(index.name)
+        })?;
+        Some((name, column.id))
+    }
+
     pub fn is_temporary(&self) -> bool {
         crate::temporary_schema(&self.schema_name)
     }

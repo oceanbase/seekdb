@@ -66,7 +66,9 @@ pub struct ScanTable<T> {
 pub struct JoinMethods {
     pub partitionwise: bool,
     pub nested_loop: bool,
+    pub materialize: bool,
     pub hash: bool,
+    pub parallel_hash: bool,
     pub merge: bool,
 }
 
@@ -75,7 +77,9 @@ impl Default for JoinMethods {
         Self {
             partitionwise: false,
             nested_loop: true,
+            materialize: true,
             hash: true,
+            parallel_hash: true,
             merge: true,
         }
     }
@@ -102,6 +106,7 @@ pub struct ExtremumPath<T, I> {
 
 pub struct PartitionParallelism {
     pub workers: usize,
+    pub parallel_append: bool,
     pub setup: f32,
     pub transfer: f32,
     pub scan_workers: Vec<usize>,
@@ -199,6 +204,15 @@ pub trait PlanCatalog {
     ) {
     }
 
+    /// A pruned group keeps the input layout, but loses the projection
+    /// that identifies its grouping keys and aggregate arguments.
+    fn observe_empty_group(
+        &mut self,
+        _layout: &std::sync::Arc<sql_types::RowLayout>,
+        _input: &Operator<Self::Table, Self::Index>,
+    ) {
+    }
+
     /// The inline input is still identifiable here, before the parent
     /// projection consumes it. Ordinary planning retains no extra state.
     fn observe_inline(
@@ -236,6 +250,18 @@ pub trait PlanCatalog {
         Ok(false)
     }
     fn is_working_table(&self, _: &Self::Table) -> bool {
+        false
+    }
+    /// A policy or a computed column may evaluate expressions on rows a
+    /// short-circuiting probe would never read. Require a plain scan.
+    fn can_prefilter_scan(&self, _: &Self::Table) -> Result<bool, Self::Error> {
+        Ok(false)
+    }
+    /// Row marks identify their source by its position in the join tree.
+    fn locks_rows(&self) -> bool {
+        false
+    }
+    fn can_reorder_scan(&self, _: &RelationRef<'_>) -> bool {
         false
     }
     fn join_methods(&self) -> JoinMethods {
@@ -488,6 +514,9 @@ pub trait PlanCatalog {
     fn seqscan_enabled(&self) -> bool {
         true
     }
+    fn random_page_cost(&self) -> f64;
+    /// Memory needed by the executor's integer hash chains and retained build rows.
+    fn single_key_build_bytes(&self, rows: usize) -> f64;
     fn memoize_enabled(&self) -> bool {
         true
     }

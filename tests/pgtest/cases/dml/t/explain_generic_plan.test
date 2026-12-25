@@ -1,0 +1,64 @@
+--disable_query_log
+create table gen_part (
+  key1 integer not null,
+  key2 integer not null
+) partition by list (key1);
+create table gen_part_1
+  partition of gen_part for values in (1)
+  partition by range (key2);
+create table gen_part_1_1
+  partition of gen_part_1 for values from (1) to (2);
+create table gen_part_1_2
+  partition of gen_part_1 for values from (2) to (3);
+create table gen_part_2
+  partition of gen_part for values in (2);
+EXPLAIN (GENERIC_PLAN, COSTS OFF) SELECT * FROM gen_part WHERE key1 = 1 AND key2 = $1;
+EXPLAIN (GENERIC_PLAN, COSTS OFF) SELECT * FROM gen_part WHERE key1 = $1;
+EXPLAIN (GENERIC_PLAN, COSTS OFF) SELECT * FROM gen_part WHERE key1 = 1 AND key2 = 2;
+--delimiter //
+CREATE FUNCTION plan_for(text) RETURNS SETOF text LANGUAGE plpgsql AS $$
+DECLARE ln text;
+BEGIN
+  FOR ln IN EXECUTE $1 LOOP
+    RETURN NEXT ln;
+  END LOOP;
+END;
+$$//
+--delimiter ;
+SELECT plan_for('explain (generic_plan, costs off) select key1, key2 from gen_part where key1=1 and key2=$1');
+--error 22023
+SELECT plan_for('explain (analyze, generic_plan) select key1 from gen_part where key2=$1');
+CREATE SEQUENCE ticks;
+EXPLAIN (GENERIC_PLAN, COSTS OFF) SELECT nextval('ticks');
+--error 22023
+EXPLAIN (GENERIC_PLAN, ANALYZE) SELECT nextval('ticks');
+SELECT is_called FROM ticks;
+CREATE TABLE t(v int);
+--error 42P02
+EXPLAIN (GENERIC_PLAN FALSE, COSTS OFF) SELECT * FROM t WHERE v=$1;
+--delimiter //
+CREATE FUNCTION bound_plan(text) RETURNS SETOF text LANGUAGE plpgsql AS $$
+DECLARE ln text;
+BEGIN
+  FOR ln IN EXECUTE $1 USING 7 LOOP
+    RETURN NEXT ln;
+  END LOOP;
+END;
+$$//
+--delimiter ;
+SELECT bound_plan('explain (generic_plan, costs off) select * from t where v=$1');
+--error 42P02
+SELECT bound_plan('explain (generic_plan, costs off) select * from t where v=$2');
+DROP FUNCTION bound_plan(text);
+EXPLAIN (GENERIC_PLAN, COSTS OFF) SELECT * FROM t WHERE v=$1;
+EXPLAIN (GENERIC_PLAN, COSTS OFF) INSERT INTO t VALUES($1);
+EXPLAIN (GENERIC_PLAN, COSTS OFF) UPDATE t SET v=$1 WHERE v=$2;
+EXPLAIN (GENERIC_PLAN, COSTS OFF) CREATE TABLE xt AS SELECT $1::int AS i;
+--error 22023
+EXPLAIN (ANALYZE, GENERIC_PLAN) CREATE TABLE xt AS SELECT 1 AS i;
+SELECT to_regclass('xt') IS NULL AS absent;
+SELECT count(*) FROM t;
+SELECT count(*) FROM pg_prepared_statements;
+DROP TABLE gen_part, t;
+DROP SEQUENCE ticks;
+DROP FUNCTION plan_for(text);

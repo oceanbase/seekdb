@@ -1,0 +1,118 @@
+--disable_query_log
+CREATE TABLE pairs(a int, b int);
+INSERT INTO pairs VALUES (1,1),(1,2),(2,2),(3,3),(4,4),(5,NULL),(NULL,3);
+SELECT a,b FROM pairs WHERE b IN ((SELECT 1),(SELECT 2)) ORDER BY a,b;
+SELECT a,b FROM pairs WHERE b NOT IN ((SELECT 1),(SELECT 2)) ORDER BY a,b;
+SELECT a,b FROM pairs WHERE b IN ((SELECT NULL::int),(SELECT 3)) ORDER BY a,b;
+SELECT a,b FROM pairs WHERE b NOT IN ((SELECT NULL::int),(SELECT 3)) ORDER BY a,b;
+SELECT a,b FROM pairs WHERE b IN ((SELECT 1 WHERE false),(SELECT 2)) ORDER BY a,b;
+SELECT a,b FROM pairs WHERE a IN ((SELECT b),(SELECT b + 1)) ORDER BY a,b;
+SELECT a,b FROM pairs WHERE a IN ((SELECT b),1,(SELECT 4)) ORDER BY a,b;
+SELECT a,b FROM pairs WHERE (SELECT b) IN ((SELECT 3), (SELECT 4)) ORDER BY a,b;
+CREATE SEQUENCE calls;
+SELECT a,b FROM pairs WHERE b IN ((SELECT nextval('calls')::int),(SELECT nextval('calls')::int)) ORDER BY a,b;
+SELECT last_value FROM calls;
+--error 21000
+SELECT a FROM pairs WHERE b IN ((SELECT 1),(SELECT a FROM pairs));
+PREPARE member(int,int) AS SELECT a,b FROM pairs WHERE a IN ((SELECT $1), (SELECT $2)) ORDER BY a,b;
+EXECUTE member(1,1);
+EXECUTE member(NULL,5);
+DEALLOCATE member;
+DROP TABLE pairs;
+DROP SEQUENCE calls;
+set enable_sort to 0;
+create table rangep (a int, b int) partition by range (a);
+create table rangep_0_to_100 partition of rangep for values from (0) to (100) partition by list (b);
+create table rangep_0_to_100_1 partition of rangep_0_to_100 for values in(1);
+create table rangep_0_to_100_2 partition of rangep_0_to_100 for values in(2);
+create table rangep_0_to_100_3 partition of rangep_0_to_100 for values in(3);
+create table rangep_100_to_200 partition of rangep for values from (100) to (200);
+INSERT INTO rangep VALUES (1,1),(6,2),(3,3),(125,4),(102,1),(57,2),(46,3);
+create index on rangep (a);
+
+EXPLAIN (COSTS OFF)
+select * from rangep where b IN((select 1),(select 2)) order by a;
+select * from rangep where b IN((select 1),(select 2)) order by a;
+reset enable_sort;
+drop table rangep;
+
+-- Correlated terms can short circuit. Multiple independent members are
+-- evaluated together before the remaining row-dependent comparisons.
+CREATE TABLE limits(a int,b int);
+INSERT INTO limits VALUES (1,1);
+SELECT a FROM limits WHERE a IN ((SELECT b),(SELECT 1/(b-1)));
+SELECT a FROM limits WHERE a NOT IN ((SELECT b),(SELECT 1/(b-1)));
+SELECT a FROM limits WHERE a IN ((SELECT 1/(b-1)),1,(SELECT 4));
+--error 22012
+SELECT a FROM limits WHERE a IN ((SELECT 1/(b-1)),1);
+--error 21000
+SELECT a FROM limits WHERE a IN ((SELECT b),1,(SELECT 1 FROM generate_series(1,2)));
+CREATE SEQUENCE probes;
+SELECT a FROM limits WHERE a IN ((SELECT b),(SELECT nextval('probes')+b));
+SELECT is_called FROM probes;
+SELECT a FROM limits WHERE a IN (1,(SELECT nextval('probes')),(SELECT nextval('probes')+b));
+SELECT last_value FROM probes;
+DROP SEQUENCE probes;
+CREATE SEQUENCE counted;
+SELECT a FROM limits WHERE nextval('counted') IN ((SELECT b+5),(SELECT b+1));
+SELECT last_value FROM counted;
+SELECT a FROM limits WHERE nextval('counted') IN (0,1,(SELECT b+3));
+SELECT last_value FROM counted;
+DROP SEQUENCE counted;
+-- Every comparison also needs its own lazy scalar subquery slot.
+CREATE SEQUENCE counted;
+SELECT a FROM limits WHERE (SELECT nextval('counted')) IN ((SELECT b+5),(SELECT b+1));
+SELECT last_value FROM counted;
+SELECT a FROM limits WHERE (SELECT nextval('counted') + b - 1) IN (0,1,(SELECT b+3));
+SELECT last_value FROM counted;
+SELECT a FROM limits WHERE (SELECT nextval('counted')) NOT IN (0,1,(SELECT b+4));
+SELECT last_value FROM counted;
+DROP SEQUENCE counted;
+DROP TABLE limits;
+
+-- Independent derived sources still belong to the array group.
+CREATE TABLE t(a int,b int);
+INSERT INTO t VALUES (1,1);
+--error 21000
+SELECT a FROM t WHERE a IN ((SELECT b),1,(SELECT x FROM (SELECT 2 AS x FROM generate_series(1,2)) d));
+SELECT a FROM t WHERE a IN ((SELECT b),1,(SELECT x FROM (SELECT 2 AS x FROM generate_series(1,b+1)) d));
+DROP TABLE t;
+
+CREATE TABLE z(a int);
+INSERT INTO z VALUES(1),(2);
+CREATE SEQUENCE seq;
+SELECT a FROM z WHERE a IN ((SELECT nextval('seq')+(SELECT 0)),(SELECT 99)) ORDER BY a;
+SELECT last_value FROM seq;
+DROP SEQUENCE seq;
+CREATE SEQUENCE seq;
+SELECT a FROM z WHERE a IN ((SELECT nextval('seq')+(SELECT a-a)),(SELECT 99)) ORDER BY a;
+SELECT last_value FROM seq;
+DROP SEQUENCE seq;
+DROP TABLE z;
+
+CREATE TABLE subject_only(b int);
+INSERT INTO subject_only VALUES(1);
+CREATE SEQUENCE s;
+SELECT b FROM subject_only WHERE (SELECT nextval('s')) IN (b+5,b+1);
+SELECT last_value FROM s;
+DROP SEQUENCE s;
+DROP TABLE subject_only;
+
+CREATE TABLE rejected(a int, b int);
+INSERT INTO rejected VALUES(1,NULL);
+SELECT a FROM rejected WHERE a NOT IN ((SELECT b),(SELECT 1/(a-1)));
+--error 22012
+SELECT a, a NOT IN ((SELECT b),(SELECT 1/(a-1))) FROM rejected;
+DROP TABLE rejected;
+
+CREATE TABLE early(a int,b int);
+INSERT INTO early VALUES (1,1),(2,3),(3,NULL),(NULL,4);
+CREATE SEQUENCE q;
+SELECT a FROM early WHERE (SELECT nextval('q')::int%5) NOT IN ((SELECT a),(SELECT b),(SELECT 2)) ORDER BY a;
+SELECT last_value FROM q;
+DROP SEQUENCE q;
+CREATE SEQUENCE q;
+SELECT a FROM early WHERE a NOT IN ((SELECT a-2),(SELECT nextval('q')::int+b),(SELECT b % 2)) ORDER BY a;
+SELECT last_value FROM q;
+DROP SEQUENCE q;
+DROP TABLE early;

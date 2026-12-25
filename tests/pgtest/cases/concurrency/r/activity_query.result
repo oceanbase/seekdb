@@ -1,6 +1,6 @@
 woke
 t
-state	retained	cleared
-idle	t	t
-hidden	query
-t	<insufficient privilege>
+state	identified	retained	cleared
+idle	t	t	t
+hidden	id_hidden	query
+t	t	<insufficient privilege>

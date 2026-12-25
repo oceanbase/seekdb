@@ -80,7 +80,7 @@ impl<S: catalog_storage::SchemaChange> Ddl<'_, S> {
                 self.retire(&old)?;
                 let new = self.stage_table_roots(&catalog, table.schema(), table.indexes.len())?;
                 edit.replace_tablets(&new)?;
-                catalog.stage_table(edit, TableChange::Storage)?;
+                catalog.stage_table(edit, TableChange::Truncate)?;
             }
             for oid in targets.triggers {
                 fire(oid, false)?;

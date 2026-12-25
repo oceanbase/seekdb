@@ -16,7 +16,9 @@
 //! Both the child and the retained rows charge the same statement budget.
 
 use super::*;
+use crate::operator::full_hash::ProbeIndex;
 use crate::operator::memory::Reservation;
+use std::collections::HashSet;
 use physical_plan::{Inner, RecordKey};
 
 fn record_key(value: &ScalarValue, key: RecordKey) -> Result<Option<i64>, physical_expr::Error> {
@@ -24,6 +26,37 @@ fn record_key(value: &ScalarValue, key: RecordKey) -> Result<Option<i64>, physic
 }
 
 type Entry = (i64, usize, Vec<ScalarValue>);
+type Buckets = std::collections::HashMap<i64, std::ops::Range<usize>>;
+
+// Equal keys are contiguous in scan order. When the optional hash index
+// would exceed the target, probe the same ranges by binary search.
+fn index_ranges(entries: &[Entry], memory: &mut Reservation) -> Option<Buckets> {
+    let distinct = entries.chunk_by(|a, b| a.0 == b.0).count();
+    let bytes = distinct.saturating_mul(64);
+    if memory.exceeds_hash_target(bytes) || memory.grow(bytes).is_err() {
+        return None;
+    }
+    let mut buckets = Buckets::new();
+    if buckets.try_reserve(distinct).is_err() {
+        memory.release(bytes);
+        return None;
+    }
+    let mut start = 0;
+    for group in entries.chunk_by(|a, b| a.0 == b.0) {
+        buckets.insert(group[0].0, start..start + group.len());
+        start += group.len();
+    }
+    Some(buckets)
+}
+
+fn lookup_range(entries: &[Entry], buckets: Option<&Buckets>, key: i64) -> Option<std::ops::Range<usize>> {
+    if let Some(index) = buckets {
+        return index.get(&key).cloned();
+    }
+    let start = entries.partition_point(|entry| entry.0 < key);
+    let len = entries[start..].partition_point(|entry| entry.0 == key);
+    (len > 0).then_some(start..start + len)
+}
 
 /// A portal outlives the storage reader used for the build phase. Retain
 /// only owned build rows or reopen the same table after a budget fallback.
@@ -32,7 +65,7 @@ pub(super) enum Suspended {
     Buffer(std::sync::Arc<Vec<Row>>, Reservation),
     Lookup {
         entries: std::sync::Arc<Vec<Entry>>,
-        buckets: std::collections::HashMap<i64, std::ops::Range<usize>>,
+        buckets: Option<Buckets>,
         _memory: Reservation,
     },
 }
@@ -41,9 +74,10 @@ impl Suspended {
     pub(super) fn probe<R: ResumableReader>(
         &self, reader: &R, table: &R::Table, bounds: ScanBounds<'_>,
         memory: &MemoryBudget, left: &[ScalarValue], slots: &[physical_expr::InputSlot],
+        owner: Option<crate::operator::ScanOwner<'_>>,
     ) -> Result<OwnedScan<R::Error>, R::Error> {
         match self {
-            Self::Rescan => reader.resume_scan(memory, table, None, bounds),
+            Self::Rescan => reader.resume_scan(memory, table, None, bounds, owner),
             Self::Buffer(rows, _held) => {
                 let rows = rows.clone();
                 Ok(Box::new((0..rows.len()).map(move |i| Ok(rows[i].clone()))))
@@ -52,8 +86,8 @@ impl Suspended {
                 let mut matches = Vec::new();
                 for slot in slots {
                     let key = left.get(slot.0).ok_or_else(R::invalid_row)?.as_i64().map_err(physical_expr::Error::from)?;
-                    if let Some(range) = key.and_then(|key| buckets.get(&key)) {
-                        if !matches.contains(range) { matches.push(range.clone()); }
+                    if let Some(range) = key.and_then(|key| lookup_range(entries, buckets.as_ref(), key)) {
+                        if !matches.contains(&range) { matches.push(range); }
                     }
                 }
                 let rows = entries.clone();
@@ -77,7 +111,7 @@ pub(super) enum Prepared<'a, S> {
         field: Option<RecordKey>,
         layout: RowLayout,
         entries: Vec<Entry>,
-        buckets: std::collections::HashMap<i64, std::ops::Range<usize>>,
+        buckets: Option<Buckets>,
         _memory: Reservation,
     },
     Function(
@@ -197,7 +231,7 @@ pub(super) fn right_semi_join<R: StatementReader>(
         control.check()?;
         let bytes = batch.iter().fold(0usize, |n, row| n.saturating_add(row_bytes(row)).saturating_add(160));
         rows.extend(batch);
-        if rows.len() > MAX_BUILD || reservation.grow(bytes).is_err() {
+        if rows.len() > MAX_BUILD || reservation.grow(bytes).is_err() || reservation.exceeds_hash_target(0) {
             if let Some(metrics) = control.metrics {
                 metrics.record_build(owner, rows.len() as u64, None);
             }
@@ -254,7 +288,7 @@ pub(super) fn exists<'a, R: StatementReader>(
         let mut read = control.metrics.map(|_| 0u64);
         let keys = if matches!(access, ScanAccess::Secondary { .. }) {
             let mut reservation = memory.reserve();
-            let mut keys = std::collections::HashSet::new();
+            let mut keys = HashSet::new();
             let mut complete = false;
             super::scan(node, inputs, reader, control, None, &mut |pull| {
                 while let Some(batch) = pull(NonZeroUsize::new(256).unwrap())? {
@@ -269,7 +303,7 @@ pub(super) fn exists<'a, R: StatementReader>(
                 complete = true;
                 Ok(())
             })?;
-            complete.then_some(NumericKeys { keys, has_null: false, _memory: reservation })
+            complete.then(|| NumericKeys::new(keys, false, reservation))
         } else {
             let owner = control.metrics.map(|metrics| metrics.scan_owner(node));
             let storage = Prepared::Table(reader.prepare(table)?, owner);
@@ -277,7 +311,7 @@ pub(super) fn exists<'a, R: StatementReader>(
         };
         if let (Some(metrics), Some(rows)) = (control.metrics, read) {
             metrics.record(node, rows, if keys.is_some() { LoopEnd::Exhausted } else { LoopEnd::Stopped });
-            metrics.record_build(node, rows, keys.as_ref().map(|k| k.keys.len()));
+            metrics.record_build(node, rows, keys.as_ref().map(NumericKeys::len));
         }
         let _ = cache.set(keys);
     }
@@ -385,15 +419,35 @@ impl FirstRows {
     }
 }
 
+impl<T: Ord + std::hash::Hash> ProbeIndex<HashSet<T>> {
+    pub(super) fn len(&self) -> usize {
+        match self {
+            Self::Hashed(keys) => keys.len(),
+            Self::Sorted(keys) => keys.len(),
+        }
+    }
+
+    pub(super) fn is_empty(&self) -> bool { self.len() == 0 }
+
+    pub(super) fn contains<Q: Ord + std::hash::Hash + ?Sized>(&self, key: &Q) -> bool
+    where T: std::borrow::Borrow<Q> {
+        match self {
+            Self::Hashed(keys) => keys.contains(key),
+            Self::Sorted(keys) => keys.binary_search_by(|value| value.borrow().cmp(key)).is_ok(),
+        }
+    }
+}
+
 pub(super) struct TextKeys {
-    pub(super) keys: std::collections::HashSet<Vec<u8>>,
+    pub(super) keys: ProbeIndex<HashSet<Vec<u8>>>,
     _memory: Reservation,
 }
 
 pub(super) use values::float_key;
 
-fn insert_key(keys: &mut std::collections::HashSet<i64>, reservation: &mut Reservation, value: i64) -> bool {
+fn insert_key(keys: &mut HashSet<i64>, reservation: &mut Reservation, value: i64) -> bool {
     if keys.len() == keys.capacity() {
+        if keys.contains(&value) { return true; }
         let target = keys.len().saturating_mul(2).max(16);
         if reservation.resize(target.saturating_mul(24)).is_err()
             || keys.try_reserve(target - keys.len()).is_err()
@@ -406,12 +460,17 @@ fn insert_key(keys: &mut std::collections::HashSet<i64>, reservation: &mut Reser
 }
 
 pub(super) struct NumericKeys {
-    keys: std::collections::HashSet<i64>,
+    keys: ProbeIndex<HashSet<i64>>,
     has_null: bool,
     _memory: Reservation,
 }
 
 impl NumericKeys {
+    fn new(keys: HashSet<i64>, has_null: bool, mut memory: Reservation) -> Self {
+        let keys = ProbeIndex::new(keys.len(), keys, memory.bytes(), &mut memory);
+        Self { keys, has_null, _memory: memory }
+    }
+
     pub(super) fn len(&self) -> usize {
         self.keys.len()
     }
@@ -472,13 +531,12 @@ impl<'m, S> Prepared<'m, S> {
         self, outer: &'m RecordKey, inner: RecordKey, control: ExecContext<'_>,
     ) -> Result<Self, R::Error> {
         let Self::Rows { layout, values, mut _memory } = self else { return Ok(self) };
-        // Charge the key, row index, bucket and temporary entry array
-        // before taking ownership of any row. Fall back to a full scan.
+        // Reserve the entry array before taking ownership of any row.
         let mut entries = Vec::new();
-        let mut buckets = std::collections::HashMap::new();
-        let extra = values.len().saturating_mul(size_of::<Entry>() + 64).saturating_add(layout.heap_bytes());
-        if extra > control.memory_budget_bytes() / 4 || entries.try_reserve_exact(values.len()).is_err()
-            || buckets.try_reserve(values.len()).is_err() || _memory.grow(extra).is_err()
+        let extra = values.len().saturating_mul(size_of::<Entry>()).saturating_add(layout.heap_bytes());
+        if extra.saturating_add(values.len().saturating_mul(64)) > control.memory_budget_bytes() / 4
+            || entries.try_reserve_exact(values.len()).is_err()
+            || _memory.grow(extra).is_err()
         {
             return Ok(Self::Rows { layout, values, _memory });
         }
@@ -489,11 +547,7 @@ impl<'m, S> Prepared<'m, S> {
             }
         }
         entries.sort_unstable_by_key(|(key, position, _)| (*key, *position));
-        let mut start = 0;
-        for group in entries.chunk_by(|a,b| a.0 == b.0) {
-            buckets.insert(group[0].0, start..start + group.len());
-            start += group.len();
-        }
+        let buckets = index_ranges(&entries, &mut _memory);
         Ok(Self::Lookup { outer: std::slice::from_ref(&outer.input), field: Some(*outer),
             layout: layout.clone(), entries, buckets, _memory })
     }
@@ -553,16 +607,7 @@ impl<'m, S> Prepared<'m, S> {
             return finish(self, scanned, None);
         }
         entries.sort_unstable_by_key(|(key, order, _)| (*key, *order));
-        let distinct = entries.chunk_by(|a, b| a.0 == b.0).count();
-        let mut buckets = std::collections::HashMap::new();
-        if reservation.grow(distinct.saturating_mul(64)).is_err() || buckets.try_reserve(distinct).is_err() {
-            return finish(self, scanned, None);
-        }
-        let mut start = 0;
-        for group in entries.chunk_by(|a, b| a.0 == b.0) {
-            buckets.insert(group[0].0, start..start + group.len());
-            start += group.len();
-        }
+        let buckets = index_ranges(&entries, &mut reservation);
         let stored = entries.len();
         finish(Self::Lookup {
             buckets, outer, field: None,
@@ -579,8 +624,9 @@ impl<'m, S> Prepared<'m, S> {
         &self, reader: &R, slot: physical_expr::InputSlot, control: ExecContext<'_>, memory: &'a MemoryBudget, mut read: Option<&mut u64>,
     ) -> Result<Option<TextKeys>, R::Error> {
         let mut rows = self.scan(reader, ScanBounds::Full, None)?;
-        let mut keys = std::collections::HashSet::new();
+        let mut keys = HashSet::new();
         let mut reservation = memory.reserve();
+        const ENTRY_BYTES: usize = 64;
         let mut retained = 0usize;
         let ty = sql_types::Oid::TEXT.sql_type();
         while let Some(row) = rows.advance()? {
@@ -589,12 +635,14 @@ impl<'m, S> Prepared<'m, S> {
             let Some(value) = row.value(slot.0, &ty).and_then(|v| v.as_bytes()).map_err(physical_expr::Error::from)?
                 else { continue };
             if keys.contains(value) { continue; }
-            retained = retained.saturating_add(value.len()).saturating_add(64);
+            retained = retained.saturating_add(value.len()).saturating_add(ENTRY_BYTES);
             if reservation.resize(retained).is_err() || keys.try_reserve(1).is_err() {
                 return Ok(None);
             }
             keys.insert(value.to_vec());
         }
+        let count = keys.len();
+        let keys = ProbeIndex::new(count, keys, count * ENTRY_BYTES, &mut reservation);
         Ok(Some(TextKeys { keys, _memory: reservation }))
     }
 
@@ -615,7 +663,7 @@ impl<'m, S> Prepared<'m, S> {
         control: ExecContext<'_>, memory: &'a MemoryBudget, mut read: Option<&mut u64>,
     ) -> Result<Option<NumericKeys>, R::Error> {
         let mut rows = self.scan(reader, ScanBounds::Full, None)?;
-        let mut keys = std::collections::HashSet::new();
+        let mut keys = HashSet::new();
         let mut has_null = false;
         let mut reservation = memory.reserve();
         while let Some(row) = rows.advance()? {
@@ -630,11 +678,7 @@ impl<'m, S> Prepared<'m, S> {
             };
             if !insert_key(&mut keys, &mut reservation, value) { return Ok(None); }
         }
-        Ok(Some(NumericKeys {
-            keys,
-            has_null,
-            _memory: reservation,
-        }))
+        Ok(Some(NumericKeys::new(keys, has_null, reservation)))
     }
 
     pub(super) fn layout<R: StatementReader<Storage = S>>(&self) -> &RowLayout {
@@ -649,7 +693,7 @@ impl<'m, S> Prepared<'m, S> {
         reader: &'a R,
         bounds: ScanBounds,
         outer: Option<(&[ScalarValue], &[ScalarValue], EvalContext<'_>)>,
-    ) -> Result<impl Cursor<Error = R::Error> + 'a, R::Error> {
+    ) -> Result<Rows<'a, R::Cursor<'a>>, R::Error> {
         match self {
             Self::Table(storage, owner) => Ok(Rows::Scan(match owner {
                 Some(owner) => reader.measured_scan(storage, bounds, *owner)?,
@@ -669,7 +713,7 @@ impl<'m, S> Prepared<'m, S> {
                         Some(field) => record_key(value, *field)?,
                         None => value.as_i64().map_err(physical_expr::Error::from)?,
                     };
-                    Ok(key.and_then(|k| buckets.get(&k)).map_or(&entries[..0], |range| &entries[range.clone()]))
+                    Ok(key.and_then(|k| lookup_range(entries, buckets.as_ref(), k)).map_or(&entries[..0], |range| &entries[range]))
                 };
                 if let [slot] = slots {
                     return Ok(Rows::Matches(layout, matches(*slot)?.iter()));
@@ -747,7 +791,7 @@ impl<'m, S> Prepared<'m, S> {
     }
 }
 
-enum Rows<'a, C> {
+pub(super) enum Rows<'a, C> {
     Scan(C),
     Matches(&'a RowLayout, std::slice::Iter<'a, Entry>),
     Union(&'a RowLayout, Vec<&'a [Entry]>),
@@ -819,4 +863,80 @@ impl<T: RowAccess> RowAccess for Item<'_, T> {
             Self::Saved(_,row)=>row.get(slot).ok_or(values::Error::InvalidRow)?.view(declaration)
         }
     }
+}
+
+#[test]
+fn compact_lookup_preserves_duplicate_ranges_and_misses() {
+    let entries = [(i64::MIN, 0, vec![]), (7, 1, vec![]), (7, 2, vec![]), (9, 3, vec![])];
+    for target in [1, 4096] {
+        let control = ExecContext::default().with_hash_target(target);
+        let mut memory = MemoryBudget::from_context(control).reserve();
+        let buckets = index_ranges(&entries, &mut memory);
+        assert_eq!(buckets.is_some(), target == 4096);
+        let find = |key| lookup_range(&entries, buckets.as_ref(), key);
+        assert_eq!(find(i64::MIN), Some(0..1));
+        assert_eq!(find(7), Some(1..3));
+        assert_eq!(find(8), None);
+        assert_eq!(find(9), Some(3..4));
+        assert_eq!(find(i64::MAX), None);
+    }
+}
+
+#[test]
+fn large_membership_keeps_all_distinct_keys_and_not_in_null_semantics() {
+    let limit = 4 * 1024 * 1024;
+    for target in [128 * 1024, limit] {
+        let control = ExecContext::default().with_hash_target(target);
+        let budget = MemoryBudget::new(limit, None).for_execution(control);
+        let mut memory = budget.reserve();
+        let mut keys = HashSet::new();
+        for key in (1..=20_000).rev() {
+            assert!(insert_key(&mut keys, &mut memory, key));
+            assert!(insert_key(&mut keys, &mut memory, key));
+        }
+        let set = NumericKeys::new(keys, false, memory);
+        assert_eq!(matches!(set.keys, ProbeIndex::Sorted(_)), target < limit);
+        assert_eq!(set.len(), 20_000);
+        for key in 1..=20_000 {
+            assert!(set.contains(key));
+            assert!(!set.excludes(Some(key)));
+        }
+        assert!(!set.contains(20_001));
+        assert!(set.excludes(Some(20_001)));
+        assert!(!set.excludes(None));
+        drop(set);
+        budget.reserve().grow(limit).unwrap();
+    }
+}
+
+#[test]
+fn membership_preserves_the_full_hash_when_conversion_has_no_headroom() {
+    let control = ExecContext::default().with_hash_target(1);
+    let budget = MemoryBudget::from_context(control);
+    let mut memory = budget.reserve();
+    let mut keys = HashSet::new();
+    assert!(insert_key(&mut keys, &mut memory, 7));
+    let mut other = budget.reserve();
+    other.grow(control.memory_budget_bytes() - memory.bytes()).unwrap();
+    let set = NumericKeys::new(keys, true, memory);
+    assert!(matches!(set.keys, ProbeIndex::Hashed(_)));
+    assert!(set.contains(7));
+    assert!(!set.excludes(Some(8)));
+    assert!(!set.excludes(None));
+    let empty = NumericKeys::new(HashSet::new(), false, budget.reserve());
+    assert!(empty.excludes(None));
+}
+
+#[test]
+fn sorted_membership_retains_binary_text_and_its_payload_charge() {
+    let control = ExecContext::default().with_hash_target(1);
+    let mut memory = MemoryBudget::from_context(control).reserve();
+    let keys = HashSet::from([vec![0xffu8, 0], vec![]]);
+    let table_bytes = 128;
+    memory.grow(table_bytes + 2).unwrap();
+    let set = ProbeIndex::new(keys.len(), keys, table_bytes, &mut memory);
+    assert!(set.contains(&[0xff, 0][..]));
+    assert!(set.contains(&[][..]));
+    assert!(!set.contains(&[0xff][..]));
+    assert_eq!(memory.bytes(), 2 * size_of::<Vec<u8>>() + 2);
 }

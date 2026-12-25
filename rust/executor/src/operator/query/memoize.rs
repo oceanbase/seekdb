@@ -71,7 +71,8 @@ impl Cache {
             entries: RefCell::default(),
             remaining: Cell::new(
                 memory
-                    .sort_target
+                    .hash_target
+                    .or(memory.sort_target)
                     .unwrap_or(crate::operator::memory::DEFAULT_MEMORY_BUDGET_BYTES / 16),
             ),
             stats: Cell::default(),
@@ -260,7 +261,7 @@ impl<
             None,
             samples.as_mut(),
             |left, _| {
-                let prefixed = if condition.parent_width == 0 {
+                let prefixed = if !condition.lateral || condition.parent_width == 0 {
                     None
                 } else {
                     let parent = eval
@@ -288,16 +289,14 @@ impl<
                         }
                         OperatorState::start(&plan.root, memory)
                     });
-                    let outer = probe
-                        .prefixed
-                        .as_ref()
-                        .map_or(left, |(row, _)| row.as_slice());
+                    let outer = if condition.lateral {
+                        Some(probe.prefixed.as_ref().map_or(left, |(row, _)| row.as_slice()))
+                    } else {
+                        eval.outer
+                    };
                     let context = Context {
                         inputs: inputs.rescanned(rescans).subquery(),
-                        eval: EvalContext {
-                            outer: Some(outer),
-                            ..eval
-                        },
+                        eval: EvalContext { outer, ..eval },
                         reader,
                         control,
                         memory,
@@ -379,6 +378,21 @@ mod tests {
         assert!(replay.next(&cache, unexpected).unwrap().is_none());
         let stats = cache.take_stats();
         assert_eq!((stats.misses, stats.hits, stats.overflows), (3, 1, 0));
+    }
+
+    #[test]
+    fn memoize_uses_the_hash_target_even_when_the_sort_target_is_smaller() {
+        let memory = MemoryBudget::from_context(
+            ExecContext::default().with_sort_target(1).with_hash_target(4096),
+        );
+        let cache = memoize(&memory);
+        let key = [ScalarValue::bigint(1)];
+        let mut rows = cache.rows(&key, &memory).unwrap();
+        let row = vec![ScalarValue::bigint(42)];
+        rows.next::<Error>(&cache, || Ok(Some(row.clone()))).unwrap();
+        rows.next::<Error>(&cache, || Ok(None)).unwrap();
+        let mut replay = cache.rows(&key, &memory).unwrap();
+        assert_eq!(replay.next(&cache, || Err(Error::InvalidRow)).unwrap(), Some(row));
     }
 
     #[test]

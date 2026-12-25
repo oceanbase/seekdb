@@ -1,0 +1,67 @@
+?column?
+t
+flag	count
+t	2
+count
+2
+flag	count
+NULL	2
+NULL	6
+flag	count
+t	5
+flag	count
+t	3
+x	y	count
+t	t	2
+a	b	count
+3	2	1
+a	total
+1	2
+1	5
+3	2
+3	2
+NULL	1
+NULL	1
+grouping
+0
+count
+1
+count
+1
+count
+1
+count
+1
+grouping	count
+1	1
+count
+1
+count
+1
+a	b
+1	1
+row_number
+1
+row_number
+1
+flag
+t
+flag
+t
+flag
+t
+flag
+t
+?column?
+t
+f
+t
+grouping
+0
+1
+grouping
+1
+count
+1
+ok
+1

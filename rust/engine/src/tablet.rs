@@ -35,7 +35,7 @@ mod verification;
 pub use verification::IndexColumn;
 mod counter;
 mod disk_rows;
-use storage::sstable::PhysicalRow;
+use storage::sstable::{PhysicalRow, Projection};
 pub const MAX_ROW_BYTES: usize = storage::sstable::MAX_ROW_BYTES;
 use storage::sstable::{append_pending_identity, decode_key, row_namespace, row_prefix};
 mod sstable_manifest;
@@ -245,6 +245,7 @@ pub(crate) struct TabletView {
 #[derive(Clone)]
 pub struct TabletRead {
     columns: Option<Arc<[u32]>>,
+    prefetch: usize,
     physical: Arc<TabletView>,
     overlay: Arc<transaction::PhysicalReadLease>,
     version: u64,
@@ -343,14 +344,30 @@ impl BlockSampleScan {
 }
 
 impl TabletRead {
+    /// Limit speculative reads across this scan's merged SSTables to 4 MiB.
+    /// Each macroblock hint covers at most one physical block.
+    pub fn with_prefetch(mut self, depth: usize) -> Self {
+        self.prefetch = depth.min((4 << 20) / TABLE_BLOCK_BYTES as usize);
+        self
+    }
+
+    fn projection(&self, include_values: bool) -> Projection {
+        if include_values {
+            self.columns.clone().map_or(Projection::All, Projection::Columns)
+        } else {
+            Projection::Keys
+        }
+    }
+
     /// Pin the same physical generation and create independent scan state.
     pub fn worker_factory(&self) -> impl Fn() -> Result<Self, Error> + Sync + use<> {
         let physical = self.physical.clone();
         let columns = self.columns.clone();
+        let prefetch = self.prefetch;
         let version = self.version;
         let overlay = self.overlay.worker_factory();
         move || Ok(Self {
-            columns: columns.clone(), physical: physical.clone(), version,
+            columns: columns.clone(), physical: physical.clone(), version, prefetch,
             overlay: Arc::new(overlay().map_err(Error::transaction)?),
         })
     }
@@ -517,7 +534,7 @@ impl TabletRead {
         }
         let before = (if change.base_version == 0 { u64::MAX } else { change.base_version }, change.base_sequence);
         let bounds = self.physical.key_range(Bound::Included(key), Bound::Included(key));
-        self.physical.project_disk_rows(bounds, false, Some(&self.overlay), Some(before), include_values, self.columns.clone())
+        self.physical.project_disk_rows(bounds, false, Some(&self.overlay), Some(before), self.projection(include_values), 0)
             .find(|row| row.as_ref().map_or(true, |row| row.version == u64::MAX || row.version <= self.version))
             .transpose()
     }
@@ -627,11 +644,11 @@ impl TabletRead {
         }
         if !self.physical.tables.iter().any(|table| table.has_pending()) {
             if upper == 0 { return Ok(None); }
-            return self.physical.project_disk_rows(point_range(self.physical.tablet, key, upper), false, None, None, include_values, self.columns.clone())
+            return self.physical.project_disk_rows(point_range(self.physical.tablet, key, upper), false, None, None, self.projection(include_values), 0)
                 .next().transpose();
         }
         let range = self.physical.key_range(Bound::Included(key), Bound::Included(key));
-        self.physical.project_disk_rows(range, false, Some(&self.overlay), None, include_values, self.columns.clone()).find(|row| {
+        self.physical.project_disk_rows(range, false, Some(&self.overlay), None, self.projection(include_values), 0).find(|row| {
             row.as_ref().map_or(true, |row| row.version <= upper || (upper == self.version && row.version == u64::MAX))
         }).transpose()
     }
@@ -678,7 +695,8 @@ impl TabletScan {
                 self.upper.as_ref().map(Vec::as_slice),
             );
             self.read.physical.project_disk_rows(
-                bounds, self.reverse, Some(&self.read.overlay), None, self.include_values, self.read.columns.clone(),
+                bounds, self.reverse, Some(&self.read.overlay), None,
+                self.read.projection(self.include_values), self.read.prefetch,
             ).peekable()
         });
         while let Some(row) = disk.next().transpose()? {
@@ -1139,6 +1157,7 @@ impl TabletStore {
                     }
                     return Ok((TabletRead {
                         columns: None,
+                        prefetch: 0,
                         physical,
                         overlay: Arc::new(overlay),
                         version: snapshot.version(),

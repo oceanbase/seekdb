@@ -105,6 +105,7 @@ settings! {
     DefaultTextSearchConfig => default_text_search_config: SessionDefault, Text(Cow::Borrowed("pg_catalog.english")), "default text search configuration";
     DefaultIsolation => default_transaction_isolation: SessionDefault, Isolation(Isolation::ReadCommitted), "isolation level for new transactions";
     DefaultReadOnly => default_transaction_read_only: SessionDefault, Bool(false), "read-only default for new transactions", report = true;
+    EffectiveIoConcurrency => effective_io_concurrency: SessionDefault, Integer(16) { min: 0, max: 1000, bytes: false }, "Number of simultaneous requests that can be handled efficiently by the disk subsystem.";
     EnableBitmapscan => enable_bitmapscan: SessionDefault, Bool(true), "enable bitmap scan plans";
     EnableEagerAggregate => enable_eager_aggregate: SessionDefault, Bool(true), "enable aggregation before joins";
     EnableHashagg => enable_hashagg: SessionDefault, Bool(true), "enable hashed aggregation plans";
@@ -112,9 +113,13 @@ settings! {
     EnableIncrementalSort => enable_incremental_sort: SessionDefault, Bool(true), "enable incremental sort plans";
     EnableIndexonlyscan => enable_indexonlyscan: SessionDefault, Bool(true), "enable index-only scan plans";
     EnableIndexscan => enable_indexscan: SessionDefault, Bool(true), "enable index scan plans";
+    EnableMaterial => enable_material: SessionDefault, Bool(true), "enable materialization of intermediate results";
     EnableMemoize => enable_memoize: SessionDefault, Bool(true), "enable memoization of parameterized scans";
     EnableMergejoin => enable_mergejoin: SessionDefault, Bool(true), "enable merge join plans";
     EnableNestloop => enable_nestloop: SessionDefault, Bool(true), "enable nested-loop join plans";
+    EnableParallelAppend => enable_parallel_append: SessionDefault, Bool(true), "enable parallel append plans";
+    EnableParallelHash => enable_parallel_hash: SessionDefault, Bool(true), "enable parallel hash plans";
+    EnablePartitionPruning => enable_partition_pruning: SessionDefault, Bool(true), "Enables plan-time and execution-time partition pruning.";
     EnablePartitionwiseAggregate => enable_partitionwise_aggregate: SessionDefault, Bool(false), "enable partitionwise aggregation and grouping";
     EnablePartitionwiseJoin => enable_partitionwise_join: SessionDefault, Bool(false), "enable partitionwise join";
     EnablePresortedAggregate => enable_presorted_aggregate: SessionDefault, Bool(true), "enable plans providing presorted aggregate input";
@@ -124,6 +129,7 @@ settings! {
     FromCollapseLimit => from_collapse_limit: SessionDefault, Integer(8) { min: 1, max: i32::MAX as u64, bytes: false }, "Sets the FROM-list size beyond which subqueries are not collapsed.";
     Geqo => geqo: SessionDefault, Bool(true), "Enables genetic query optimization.";
     GeqoThreshold => geqo_threshold: SessionDefault, Integer(12) { min: 2, max: i32::MAX as u64, bytes: false }, "Sets the threshold of FROM items beyond which GEQO is used.";
+    HashMemMultiplier => hash_mem_multiplier: SessionDefault, Text(Cow::Borrowed("2")), "Multiple of \"work_mem\" to use for hash tables.";
     IntegerDatetimes => integer_datetimes: ReadOnly, Bool(true), "integer date and time storage", report = true;
     IntervalStyle => intervalstyle: SessionDefault, Text(Cow::Borrowed("postgres")), "interval display format", report = true;
     Ipv6 => ipv6: Restart, Bool(false), "listen on IPv6 only";
@@ -133,6 +139,8 @@ settings! {
     LockTimeout => lock_timeout: SessionDefault, Integer(0) { min: 0, max: i32::MAX as u64, bytes: false }, "maximum time for an individual lock wait", unit = "ms";
     MaintenanceIntervalMs => maintenance_interval_ms: Dynamic, Integer(10_000) { min: 1, max: 86_400_000, bytes: false }, "storage maintenance interval in milliseconds";
     MaintenanceWorkers => maintenance_workers: Dynamic, Integer(4) { min: 1, max: 64, bytes: false }, "number of storage maintenance workers";
+    MaxParallelMaintenanceWorkers => max_parallel_maintenance_workers: SessionDefault, Integer(2) { min: 0, max: 1024, bytes: false }, "Sets the maximum number of parallel processes per maintenance operation.";
+    MaxParallelWorkers => max_parallel_workers: SessionDefault, Integer(8) { min: 0, max: 1024, bytes: false }, "Sets the maximum number of parallel workers that can be active at one time.";
     MaxParallelWorkersPerGather => max_parallel_workers_per_gather: SessionDefault, Integer(2) { min: 0, max: 1024, bytes: false }, "maximum parallel workers per gather";
     MaxStackDepth => max_stack_depth: SessionDefault, Integer(2048) { min: 100, max: i32::MAX as u64, bytes: false }, "maximum stack depth for nested operations", unit = "kB";
     MaxSyslogFileCount => max_syslog_file_count: Restart, Integer(2) { min: 0, max: u64::MAX, bytes: false }, "maximum number of server log files";
@@ -149,6 +157,7 @@ settings! {
     PlpgsqlPrintStrictParams => plpgsql.print_strict_params: SessionDefault, Bool(false), "show PL/pgSQL parameters on STRICT violations";
     PlpgsqlVariableConflict => plpgsql.variable_conflict: SessionDefault, Text(Cow::Borrowed("error")), "resolve conflicting PL/pgSQL and SQL names";
     Port => port: Restart, Integer(5432) { min: 0, max: 65535, bytes: false }, "PostgreSQL port (0 lets the OS choose)";
+    RandomPageCost => random_page_cost: SessionDefault, Text(Cow::Borrowed("4")), "Sets the planner's estimate of the cost of a nonsequentially fetched disk page.";
     RestrictNonsystemRelationKind => restrict_nonsystem_relation_kind: SessionDefault, Text(Cow::Borrowed("")), "restrict access to non-system views and foreign tables";
     Role => role: ReadOnly, Text(Cow::Borrowed("none")), "active role";
     ScramIterations => scram_iterations: SessionDefault, Integer(4096) { min: 1, max: 1000000, bytes: false }, "SCRAM password iteration count";
@@ -164,6 +173,7 @@ settings! {
     SyslogLevel => syslog_level: Dynamic, Text(Cow::Borrowed("INFO")), "server log level";
     TimeZone => timezone: SessionDefault, TimeZone(TimeZone::DEFAULT), "session time zone (name, hours east or POSIX offset)", report = true;
     TrackActivities => track_activities: SessionDefault, Bool(true), "report backend query activity";
+    TrackIoTiming => track_io_timing: SessionDefault, Bool(false), "Collects timing statistics for database I/O activity.";
     TransactionIsolation => transaction_isolation: SessionDefault, Isolation(Isolation::ReadCommitted), "transaction isolation level";
     TransactionReadOnly => transaction_read_only: SessionDefault, Bool(false), "start transactions in read-only mode";
     TransactionTimeout => transaction_timeout: SessionDefault, Integer(0) { min: 0, max: i32::MAX as u64, bytes: false }, "maximum duration of a transaction", unit = "ms";
@@ -260,15 +270,15 @@ impl Key {
 
     pub fn superuser_only(self) -> bool {
         matches!(self, Self::LoCompatPrivileges | Self::SessionReplicationRole
-            | Self::ComputeQueryId | Self::TrackActivities)
+            | Self::ComputeQueryId | Self::TrackActivities | Self::TrackIoTiming | Self::MaxStackDepth)
     }
 
     pub fn context(self) -> &'static str {
-        if self.superuser_only() { return "superuser"; }
         match self.definition().mode {
             Mode::ReadOnly => "internal",
             Mode::Bootstrap | Mode::Restart => "postmaster",
             Mode::Dynamic => "sighup",
+            Mode::SessionDefault if self.superuser_only() => "superuser",
             Mode::SessionDefault => "user",
         }
     }
@@ -278,6 +288,7 @@ impl Key {
             Kind::Bool => "bool",
             Kind::Signed | Kind::Integer { .. } => "integer",
             Kind::Isolation => "enum",
+            Kind::Text if self.real_bounds().is_some() => "real",
             Kind::Text if matches!(self, Self::ParallelSetupCost | Self::ParallelTupleCost) => "real",
             Kind::Text if self.choices().is_some() => "enum",
             Kind::Text | Kind::TimeZone => "string",
@@ -287,10 +298,26 @@ impl Key {
     pub fn bounds(self) -> Option<(i128, i128)> {
         match self.definition().kind {
             Kind::Integer { min, max, .. } => Some((min.into(), max.into())),
+            Kind::Text if self == Self::HashMemMultiplier => Some((1, 1000)),
             Kind::Signed if self == Self::ExtraFloatDigits => Some((-15, 3)),
             Kind::Signed => Some((i64::MIN.into(), i64::MAX.into())),
             _ => None,
         }
+    }
+
+    fn real_bounds(self) -> Option<(f64, f64)> {
+        match self {
+            Self::HashMemMultiplier => self.bounds().map(|(min, max)| (min as f64, max as f64)),
+            Self::RandomPageCost => Some((0.0, f64::MAX)),
+            _ => None,
+        }
+    }
+
+    pub fn display_bounds(self) -> Option<(String, String)> {
+        if let Some((min, max)) = self.real_bounds() {
+            return Some((show_real(min), show_real(max)));
+        }
+        self.bounds().map(|(min, max)| (min.to_string(), max.to_string()))
     }
 
     pub fn choices(self) -> Option<&'static [&'static str]> {
@@ -332,6 +359,7 @@ impl Key {
 
     pub fn show(self, value: &Value) -> String {
         match value {
+            Value::Text(_) if self.real_bounds().is_some() => show_real(value.real()),
             Value::Integer(n) if self.unit() == Some("8kB") && *n != 0 => {
                 Self::WorkMem.show(&Value::Integer(n * 8))
             }
@@ -371,12 +399,33 @@ impl Key {
                 format!("invalid value for {}", self.name()),
             )
         };
+        if let Some((min, max)) = self.real_bounds() {
+            let value = parse_real(text).ok_or_else(|| {
+                io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    format!(r#"invalid value for parameter "{}": "{text}""#, self.name()),
+                )
+            })?;
+            if !(min..=max).contains(&value) {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    format!(
+                        r#"{} is outside the valid range for parameter "{}" ({} .. {})"#,
+                        show_real(value), self.name(), show_real(min), show_real(max)
+                    ),
+                ));
+            }
+            return Ok(Value::Text(Cow::Owned(value.to_string())));
+        }
         if matches!(self, Self::ParallelSetupCost | Self::ParallelTupleCost) {
             let cost = text.parse::<f64>().map_err(|_| invalid())?;
             if !cost.is_finite() || cost < 0.0 { return Err(invalid()); }
             return Ok(Value::Text(Cow::Owned(cost.to_string())));
         }
-        if matches!(self, Self::SynchronousCommit | Self::DebugParallelQuery) {
+        if matches!(
+            self,
+            Self::ComputeQueryId | Self::DebugParallelQuery | Self::SynchronousCommit
+        ) {
             let value = match text.to_ascii_lowercase().as_str() {
                 "true" | "yes" | "1" => Some("on"),
                 "false" | "no" | "0" => Some("off"),
@@ -419,11 +468,6 @@ impl Key {
             return Err(io::Error::new(io::ErrorKind::Unsupported, "non-standard string literals are not supported"));
         }
 
-        if self == Self::ComputeQueryId {
-            if let Some(Value::Bool(enabled)) = Kind::Bool.parse(text) {
-                return Ok(Value::Text(Cow::Borrowed(if enabled { "on" } else { "off" })));
-            }
-        }
         if let (Kind::Text, Some(choices)) = (&self.definition().kind, self.choices()) {
             return choices
                 .iter()
@@ -565,6 +609,13 @@ pub enum Value {
     Text(Cow<'static, str>),
 }
 
+impl Value {
+    pub(crate) fn real(&self) -> f64 {
+        let Self::Text(text) = self else { unreachable!() };
+        text.parse().expect("validated real setting")
+    }
+}
+
 impl fmt::Display for Value {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
@@ -575,6 +626,50 @@ impl fmt::Display for Value {
             Self::TimeZone(zone) => zone.fmt(formatter),
             Self::Text(value) => formatter.write_str(value),
         }
+    }
+}
+
+fn parse_real(text: &str) -> Option<f64> {
+    let text = text.trim_ascii();
+    let value = text.parse::<f64>().ok()?;
+    // PostgreSQL rejects strtod range errors, including a nonzero input
+    // that rounded to zero. An explicit zero may have any exponent.
+    if value.is_nan() || value.is_subnormal() {
+        return None;
+    }
+    if value.is_infinite() {
+        let literal = text.trim_start_matches(['+', '-']);
+        return (literal.eq_ignore_ascii_case("inf") || literal.eq_ignore_ascii_case("infinity"))
+            .then_some(value);
+    }
+    if value == 0.0 {
+        let mantissa = text.split(['e', 'E']).next().unwrap();
+        if mantissa.bytes().any(|b| matches!(b, b'1'..=b'9')) {
+            return None;
+        }
+    }
+    Some(value)
+}
+
+// GUC display uses %g. Round to six significant digits before choosing
+// the notation, since rounding can change the exponent.
+fn show_real(value: f64) -> String {
+    if !value.is_finite() || value == 0.0 {
+        return value.to_string();
+    }
+    let rounded = format!("{value:.5e}");
+    let (mantissa, exponent) = rounded.split_once('e').unwrap();
+    let exponent = exponent.parse::<i32>().unwrap();
+    if !(-4..6).contains(&exponent) {
+        let mantissa = mantissa.trim_end_matches('0').trim_end_matches('.');
+        return format!("{mantissa}e{exponent:+03}");
+    }
+    let places = (5 - exponent) as usize;
+    let fixed = format!("{value:.places$}");
+    if places == 0 {
+        fixed
+    } else {
+        fixed.trim_end_matches('0').trim_end_matches('.').to_owned()
     }
 }
 
@@ -776,12 +871,20 @@ mod tests {
             assert_eq!(debug.parse(input).unwrap().to_string(), value);
         }
         assert!(debug.parse("reg").is_err());
-        let workers = Key::named(b"max_parallel_workers_per_gather").unwrap();
-        assert_eq!(workers.default_value(), &Value::Integer(2));
-        assert_eq!(workers.parse("0").unwrap(), Value::Integer(0));
-        assert_eq!(workers.parse("1024").unwrap(), Value::Integer(1024));
-        assert!(workers.parse("1025").is_err());
-        assert!(workers.parse("-1").is_err());
+        assert!(debug.parse("ReGrEsS").is_err());
+        for (name, default) in [
+            ("max_parallel_maintenance_workers", 2),
+            ("max_parallel_workers", 8),
+            ("max_parallel_workers_per_gather", 2),
+        ] {
+            let workers = Key::named(name.as_bytes()).unwrap();
+            assert_eq!(workers.context(), "user");
+            assert_eq!(workers.default_value(), &Value::Integer(default));
+            assert_eq!(workers.parse("0").unwrap(), Value::Integer(0));
+            assert_eq!(workers.parse("1024").unwrap(), Value::Integer(1024));
+            assert!(workers.parse("1025").is_err());
+            assert!(workers.parse("-1").is_err());
+        }
     }
 
     #[test]

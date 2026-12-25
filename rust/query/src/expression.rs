@@ -364,14 +364,14 @@ pub struct SortKey {
     pub nulls_first: bool,
 }
 
-#[derive(serde::Serialize, serde::Deserialize)]
+#[derive(Clone, serde::Serialize, serde::Deserialize, PartialEq)]
 pub struct Limit {
     pub with_ties: bool,
     pub count: Option<LimitValue>,
     pub offset: Option<LimitValue>,
 }
 
-#[derive(serde::Serialize, serde::Deserialize)]
+#[derive(Clone, serde::Serialize, serde::Deserialize, PartialEq)]
 pub struct LimitValue {
     pub expression: Expr,
     pub cast_signed: bool,

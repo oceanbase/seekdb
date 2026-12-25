@@ -1,0 +1,55 @@
+--disable_query_log
+SHOW hash_mem_multiplier;
+SET hash_mem_multiplier = 1.0;
+EXPLAIN (SETTINGS, COSTS OFF) SELECT 1;
+BEGIN;
+SET LOCAL hash_mem_multiplier = 2.5e+0;
+SELECT current_setting('hash_mem_multiplier') AS factor;
+SAVEPOINT s;
+SELECT set_config('hash_mem_multiplier','3.125',true) AS factor;
+ROLLBACK TO s;
+SHOW hash_mem_multiplier;
+COMMIT;
+SHOW hash_mem_multiplier;
+SET hash_mem_multiplier = 1000;
+SHOW hash_mem_multiplier;
+--error 22023
+SET hash_mem_multiplier = 1000.01;
+--error 22023
+SET hash_mem_multiplier = 0.999;
+--error 22023
+SET hash_mem_multiplier = 'NaN';
+--error 22023
+SET hash_mem_multiplier = 'Infinity';
+SHOW hash_mem_multiplier;
+SET hash_mem_multiplier = '1.23456789';
+SHOW hash_mem_multiplier;
+RESET hash_mem_multiplier;
+SHOW hash_mem_multiplier;
+BEGIN;
+SET LOCAL work_mem='64kB';
+CREATE TEMP TABLE sizes(n int);
+INSERT INTO sizes VALUES (4096),(4096),(1),(1),(1),(null),(null),(1);
+ANALYZE sizes;
+--delimiter //
+CREATE FUNCTION overflows(factor text) RETURNS int LANGUAGE plpgsql AS $$
+DECLARE doc jsonb;
+BEGIN
+  IF factor IS NOT NULL THEN
+    PERFORM set_config('hash_mem_multiplier',factor,true);
+  END IF;
+  FOR doc IN EXECUTE 'explain (analyze, format json) select count(*) from sizes d, generate_series(1,d.n) s' LOOP
+    RETURN jsonb_extract_path_text(doc, '0','Plan','Plans','0','Plans','1','Cache Overflows')::int;
+  END LOOP;
+END;
+$$//
+--delimiter ;
+SET LOCAL hash_mem_multiplier=1;
+SELECT overflows(NULL) > 0 AS overflow;
+SELECT count(*),sum(s) FROM sizes d, generate_series(1,d.n) s;
+SELECT overflows('64') = 0 AS nested_fits;
+SET LOCAL hash_mem_multiplier=64;
+SELECT overflows(NULL) = 0 AS fits;
+SELECT count(*),sum(s) FROM sizes d, generate_series(1,d.n) s;
+SHOW work_mem;
+ROLLBACK;

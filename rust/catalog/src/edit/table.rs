@@ -13,6 +13,7 @@
 // limitations under the License.
 
 use super::*;
+use crate::RelationEstimates;
 use sql_types::postgres::acl::Privileges;
 
 pub struct TableEdit {
@@ -238,23 +239,37 @@ impl CatalogEdit<'_> {
     }
 
     pub fn publish_cardinality(&self, target: MaintenanceTarget) -> Result<(), Error> {
-        self.set_cardinality(target.class, target.count as f32, target.ranges)
+        // Express the same persisted bytes as pg_relation_size in PostgreSQL blocks.
+        // A partitioned parent has an inherited row estimate and no storage of its own.
+        const BLOCK_BYTES: u64 = 8192;
+        let pages = match target.heap {
+            Some(heap) => {
+                let bytes = self.snapshot.sstable_bytes(heap.tablet)?;
+                i32::try_from(bytes / BLOCK_BYTES).unwrap_or(i32::MAX)
+            }
+            None => -1,
+        };
+        let estimates = RelationEstimates { tuples: target.count as f32, pages };
+        self.set_cardinality(target.class, estimates, target.ranges)
     }
 
     /// A direct update of pg_class must follow the same invalidation path
     /// as ANALYZE, including for relations that are themselves catalogs.
-    pub fn update_cardinality(&self, oid: Oid, before: f32, after: f32) -> Result<(), Error> {
+    pub fn update_cardinality(
+        &self, oid: Oid, before: RelationEstimates, after: RelationEstimates,
+    ) -> Result<(), Error> {
         let old = self.writer().read.require::<Class>(oid)?;
         let locked = self.lock_resolved(old, catalog_storage::ObjectLockMode::ShareUpdateExclusive, None)?;
-        if locked.reltuples.value().to_bits() != before.to_bits() {
+        if locked.reltuples != before.tuples.into() || locked.relpages != i64::from(before.pages) {
             return Err(Error::Transaction(error::transaction::Failure::StaleSchema));
         }
         self.set_cardinality(locked, after, None)
     }
 
-    fn set_cardinality(&self, old: Class, estimate: f32, ranges: Option<Vec<u8>>) -> Result<(), Error> {
+    fn set_cardinality(&self, old: Class, estimates: RelationEstimates, ranges: Option<Vec<u8>>) -> Result<(), Error> {
         let mut new = old.clone();
-        new.reltuples = estimate.into();
+        new.reltuples = estimates.tuples.into();
+        new.relpages = estimates.pages.into();
         if let Some(ranges) = ranges { new._ranges = ranges; }
         if old != new {
             let writer = self.writer();

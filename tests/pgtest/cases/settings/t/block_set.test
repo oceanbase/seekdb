@@ -1,0 +1,155 @@
+--disable_query_log
+SET effective_io_concurrency = 0;
+--error 22023
+SET effective_io_concurrency = 1001;
+BEGIN;
+--delimiter //
+DO $$BEGIN SET effective_io_concurrency = 50; END$$//
+--delimiter ;
+SHOW effective_io_concurrency;
+--delimiter //
+DO $$
+BEGIN
+  SET effective_io_concurrency = 75;
+  SET effective_io_concurrency = 1001;
+  RAISE EXCEPTION 'an out-of-range value was accepted';
+EXCEPTION WHEN invalid_parameter_value THEN
+END $$//
+--delimiter ;
+SHOW effective_io_concurrency;
+--delimiter //
+DO $$BEGIN SET LOCAL effective_io_concurrency TO 0; END$$//
+DO $$BEGIN EXECUTE 'SET effective_io_concurrency TO DEFAULT'; END$$//
+--delimiter ;
+SHOW effective_io_concurrency;
+RESET effective_io_concurrency;
+SELECT current_setting('effective_io_concurrency') AS prefetch;
+ROLLBACK;
+SHOW effective_io_concurrency;
+BEGIN;
+--delimiter //
+DO $$
+BEGIN
+  SET LOCAL effective_io_concurrency = 73;
+  SET effective_io_concurrency FROM CURRENT;
+END $$//
+--delimiter ;
+COMMIT;
+SHOW effective_io_concurrency;
+RESET effective_io_concurrency;
+--delimiter //
+--error 22023
+DO $$BEGIN SET effective_io_concurrency TO -1; END$$//
+--delimiter ;
+BEGIN READ ONLY;
+--delimiter //
+DO $$BEGIN SET effective_io_concurrency FROM CURRENT; END$$//
+--delimiter ;
+ROLLBACK;
+--delimiter //
+--error 42704
+DO $$ BEGIN SET no_such_parameter = 1; END $$//
+--delimiter ;
+CREATE ROLE settings_block_user;
+SET ROLE settings_block_user;
+--delimiter //
+--error 42501
+DO $$ BEGIN SET session_replication_role = replica; END $$//
+--delimiter ;
+RESET ROLE;
+DROP ROLE settings_block_user;
+SET app.actor='old';
+CREATE TABLE block_audit(actor text);
+--delimiter //
+CREATE FUNCTION block_stamp() RETURNS trigger LANGUAGE plpgsql AS $$BEGIN NEW.actor := current_setting('app.actor'); RETURN NEW; END$$//
+--delimiter ;
+CREATE TRIGGER stamp BEFORE INSERT ON block_audit FOR EACH ROW EXECUTE FUNCTION block_stamp();
+--delimiter //
+--error 0A000
+DO $$BEGIN SET LOCAL app.actor='new'; INSERT INTO block_audit VALUES ('x'); END$$//
+--delimiter ;
+SELECT count(*) AS stamped FROM block_audit;
+SHOW app.actor;
+DROP TABLE block_audit;
+DROP FUNCTION block_stamp();
+CREATE SCHEMA block_other;
+CREATE TABLE public.block_table(i int);
+CREATE TABLE block_other.block_table(i int);
+INSERT INTO public.block_table VALUES (1);
+INSERT INTO block_other.block_table VALUES (2);
+SET search_path = public;
+CREATE TABLE public.history(v text);
+CREATE TABLE block_other.history(v text);
+--delimiter //
+CREATE FUNCTION record_truncation() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+  INSERT INTO history VALUES (TG_WHEN);
+  RETURN NULL;
+END $$//
+--delimiter ;
+CREATE TRIGGER pre BEFORE TRUNCATE ON block_other.block_table FOR EACH STATEMENT EXECUTE FUNCTION record_truncation();
+CREATE TRIGGER post AFTER TRUNCATE ON block_other.block_table FOR EACH STATEMENT EXECUTE FUNCTION record_truncation();
+--delimiter //
+DO $$ BEGIN SET LOCAL search_path=block_other; TRUNCATE TABLE block_table; END $$//
+--delimiter ;
+SELECT count(*) AS outside FROM public.history;
+SELECT * FROM block_other.history ORDER BY v;
+DROP TABLE public.history, block_other.history;
+SELECT * FROM public.block_table;
+SELECT * FROM block_other.block_table;
+SHOW search_path;
+INSERT INTO block_other.block_table VALUES (2);
+--delimiter //
+DO $$
+DECLARE line text;
+BEGIN
+  SET LOCAL search_path = block_other;
+  FOR line IN EXECUTE 'EXPLAIN (ANALYZE, COSTS OFF) CREATE TABLE copied AS SELECT * FROM block_table'
+  LOOP NULL; END LOOP;
+  DROP TABLE block_table;
+END $$//
+--delimiter ;
+SELECT * FROM block_other.copied;
+SELECT * FROM block_table;
+DROP TABLE public.block_table;
+DROP TABLE block_other.copied;
+DROP FUNCTION record_truncation();
+DROP SCHEMA block_other;
+RESET search_path;
+CREATE TABLE block_parent(id int PRIMARY KEY);
+CREATE TABLE block_child(id int PRIMARY KEY, ref int REFERENCES block_parent);
+SET session_replication_role=replica;
+--delimiter //
+--error 0A000
+DO $$ BEGIN SET LOCAL session_replication_role=origin; INSERT INTO block_child VALUES(1,99); END $$//
+--delimiter ;
+SELECT count(*) AS orphans FROM block_child;
+SHOW session_replication_role;
+SET session_replication_role=origin;
+--delimiter //
+--error 0A000
+DO $$ BEGIN SET LOCAL session_replication_role=replica; INSERT INTO block_child VALUES(2,99); END $$//
+--delimiter ;
+--error 23503
+INSERT INTO block_child VALUES (7, 99);
+DROP TABLE block_child;
+DROP TABLE block_parent;
+SET enable_seqscan=on;
+CREATE TABLE block_probe(id int);
+--delimiter //
+CREATE FUNCTION block_flip() RETURNS trigger LANGUAGE plpgsql AS $$BEGIN SET enable_seqscan=off; RETURN NEW; END$$//
+CREATE FUNCTION block_normal() RETURNS integer LANGUAGE plpgsql AS $$BEGIN SET enable_seqscan=off; RETURN 1; END$$//
+CREATE FUNCTION block_definer() RETURNS integer LANGUAGE sql SECURITY DEFINER AS 'SELECT block_normal()'//
+--delimiter ;
+CREATE TRIGGER flip BEFORE INSERT ON block_probe FOR EACH ROW EXECUTE FUNCTION block_flip();
+INSERT INTO block_probe VALUES(1);
+SHOW enable_seqscan;
+SELECT count(*) AS inserted FROM block_probe;
+SET enable_seqscan=on;
+SELECT block_definer();
+SHOW enable_seqscan;
+RESET enable_seqscan;
+DROP TABLE block_probe;
+DROP FUNCTION block_flip();
+DROP FUNCTION block_definer();
+DROP FUNCTION block_normal();

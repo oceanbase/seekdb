@@ -111,6 +111,15 @@ impl WorkspaceLayout {
         }
     }
 
+    /// Live and allocated bytes of plan metadata. Runtime argument buffers
+    /// belong to each execution and are excluded.
+    pub fn heap_usage(&self) -> (usize, usize) {
+        (
+            size_of_val(self.arities.as_slice()),
+            self.arities.capacity() * size_of::<usize>(),
+        )
+    }
+
     pub(crate) fn arities(&self) -> &[usize] {
         &self.arities
     }
@@ -181,6 +190,16 @@ impl ExpressionGroup {
             expressions,
             layout,
         }
+    }
+
+    /// Live and allocated bytes of the pointer array and its workspace layout.
+    /// Shared expression trees are counted by the enclosing plan.
+    pub fn heap_usage(&self) -> (usize, usize) {
+        let (used, allocated) = self.layout.heap_usage();
+        (
+            used + size_of_val(self.as_slice()),
+            allocated + self.expressions.capacity() * size_of::<Arc<PhysicalExpr>>(),
+        )
     }
 
     pub fn as_slice(&self) -> &[Arc<PhysicalExpr>] {

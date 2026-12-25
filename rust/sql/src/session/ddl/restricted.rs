@@ -28,6 +28,20 @@ impl Drop for Restore<'_> {
 }
 
 impl Session {
+    // Changing to the same user still establishes a security-definer
+    // boundary. It applies to SET ROLE in indirectly invoked functions too.
+    pub(in crate::session) fn with_routine_role<T>(
+        &self,
+        tx: &engine::Transaction,
+        role: catalog::Oid,
+        definer: bool,
+        run: impl FnOnce() -> error::Result<T>,
+    ) -> error::Result<T> {
+        let flag = &self.security_definer;
+        let _restore = definer.then(|| Restore(flag, flag.replace(true)));
+        self.with_execution_role(tx, role, run)
+    }
+
     pub(super) fn restricted_operation<T>(&self, run: impl FnOnce() -> T) -> T {
         let flag = &self.security_restricted;
         let _restore = Restore(flag, flag.replace(true));

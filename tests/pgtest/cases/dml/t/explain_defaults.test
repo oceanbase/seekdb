@@ -1,0 +1,38 @@
+--disable_query_log
+CREATE TABLE int8_tbl(q1 bigint, q2 bigint);
+INSERT INTO int8_tbl SELECT i,i FROM generate_series(1,5) i;
+ANALYZE int8_tbl;
+--delimiter //
+CREATE FUNCTION explain_filter(text) RETURNS SETOF text LANGUAGE plpgsql AS $$
+DECLARE ln text;
+BEGIN
+  FOR ln IN EXECUTE $1 LOOP
+    CONTINUE WHEN ln ~ ' +Buffers: .*' OR ln = 'Planning:';
+    RETURN NEXT regexp_replace(ln, '-?\m\d+\M', 'N', 'g');
+  END LOOP;
+END;
+$$//
+--delimiter ;
+EXPLAIN SELECT 1;
+SELECT explain_filter('explain select * from int8_tbl i8');
+SELECT explain_filter('explain analyze verbose select * from int8_tbl i8');
+SELECT explain_filter('explain (analyze, timing off, summary off) select * from int8_tbl i8');
+SELECT explain_filter('explain (buffers, format text) select * from int8_tbl i8');
+SELECT explain_filter('explain (verbose) declare test_cur cursor for select * from int8_tbl');
+SELECT explain_filter('explain (verbose) create table test_ctas as select 1');
+PREPARE pp AS INSERT INTO int8_tbl VALUES(7, 42);
+EXPLAIN EXECUTE pp;
+SELECT count(*) FROM int8_tbl;
+EXPLAIN (ANALYZE, COSTS OFF, TIMING OFF, SUMMARY OFF, BUFFERS OFF) EXECUTE pp;
+SELECT count(*) FROM int8_tbl;
+SELECT explain_filter('explain (analyze, costs off, timing off, buffers off, summary off) create table test_ctas as select * from int8_tbl');
+SELECT count(*) FROM test_ctas;
+--error 0A000
+EXPLAIN (COSTS, FORMAT JSON) SELECT 1;
+EXPLAIN (COSTS ON, FORMAT JSON, COSTS OFF) SELECT 1;
+EXPLAIN (FORMAT JSON, COSTS ON, FORMAT TEXT) SELECT 1;
+--error 22023
+EXPLAIN (TIMING ON) SELECT 1;
+DEALLOCATE pp;
+DROP TABLE test_ctas, int8_tbl;
+DROP FUNCTION explain_filter(text);

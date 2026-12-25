@@ -19,14 +19,10 @@ use crate::operator::memory::Reservation;
 use physical_plan::AggregateCall;
 use sql_function::{AggregateState, FunctionContext};
 
-#[derive(Clone)]
-pub(super) struct Accumulator(AggregateState);
+#[derive(Clone, Default)]
+pub(super) struct Accumulator(Option<AggregateState>);
 
 impl Accumulator {
-    pub(super) fn new(call: &AggregateCall) -> Self {
-        Self(call.function().initial.clone())
-    }
-
     pub(super) fn advance(
         &mut self,
         call: &AggregateCall,
@@ -34,8 +30,15 @@ impl Accumulator {
         context: &FunctionContext<'_>,
         memory: &mut Reservation,
     ) -> Result<(), GroupError> {
-        let previous = std::mem::take(&mut self.0);
-        memory.release(previous.retained_bytes());
+        // A heap-backed initial value belongs to the plan. Only a state
+        // saved by an earlier advance has charged this group.
+        let (previous, charged) = match self.0.take() {
+            Some(state) => {
+                let bytes = state.retained_bytes();
+                (state, bytes)
+            }
+            None => (call.function().initial.clone(), 0),
+        };
         let mut inputs = call
             .inputs()
             .map(|slot| row.get(slot.0).ok_or(Error::MissingInput));
@@ -45,13 +48,19 @@ impl Accumulator {
             .function()
             .advance_inputs(previous, first, second, Some(context))
             .map_err(Error::from)?;
-        memory.grow(next.retained_bytes())?;
-        self.0 = next;
+        let retained = next.retained_bytes();
+        if retained > charged {
+            memory.grow(retained - charged)?;
+        } else {
+            memory.release(charged - retained);
+        }
+        self.0 = Some(next);
         Ok(())
     }
 
     pub(super) fn finish(self, call: &AggregateCall) -> Result<ScalarValue, Error> {
-        Ok(call.function().finish(self.0)?)
+        let state = self.0.unwrap_or_else(|| call.function().initial.clone());
+        Ok(call.function().finish(state)?)
     }
 }
 
@@ -80,6 +89,37 @@ mod tests {
     }
 
     #[test]
+    fn average_charges_its_heap_state_once_per_group() {
+        let call = AggregateCall::new(
+            AggregateDefinition {
+                transition: procedure::FLOAT8_ACCUM,
+                transition_strict: true,
+                final_function: procedure::FLOAT8_AVG,
+                state_type: Oid::FLOAT8_ARRAY,
+                result_type: Oid::FLOAT8,
+                initial_value: Some("{0,0,0}".into()),
+            },
+            Some(InputSlot(0)),
+        )
+        .unwrap();
+        let budget = MemoryBudget::new(call.function().initial.retained_bytes(), None);
+        sql_function::with_standalone_context(|context| {
+            let mut memory = budget.reserve();
+            let mut first = Accumulator::default();
+            for value in [2.0, 4.0] {
+                let row = [ScalarValue::double(value)];
+                assert!(first.advance(&call, &row, &context, &mut memory).is_ok());
+            }
+            let mut second = Accumulator::default();
+            assert!(matches!(
+                second.advance(&call, &[ScalarValue::double(1.0)], &context, &mut memory),
+                Err(GroupError::Memory(_))
+            ));
+            assert_eq!(first.finish(&call).unwrap(), ScalarValue::double(3.0));
+        });
+    }
+
+    #[test]
     fn count_checks_overflow_on_each_row() {
         let mut memory = MemoryBudget::new(usize::MAX, None).reserve();
         for (transition, seed) in [
@@ -88,7 +128,7 @@ mod tests {
         ] {
             let call = count(transition, seed, 0);
             sql_function::with_standalone_context(|context| {
-                let mut accumulator = Accumulator::new(&call);
+                let mut accumulator = Accumulator::default();
                 assert!(matches!(
                     accumulator.advance(&call, &[], &context, &mut memory),
                     Err(GroupError::Scalar(Error::IntegerDomainOutOfRange))
@@ -107,7 +147,7 @@ mod tests {
             ScalarValue::NULL,
         ];
         sql_function::with_standalone_context(|context| {
-            let mut accumulator = Accumulator::new(&call);
+            let mut accumulator = Accumulator::default();
             assert!(accumulator
                 .advance(&call, &row, &context, &mut memory)
                 .is_ok());
@@ -121,7 +161,7 @@ mod tests {
                 .is_ok());
             assert_eq!(accumulator.finish(&call).unwrap(), ScalarValue::bigint(1));
 
-            let mut other = Accumulator::new(&call);
+            let mut other = Accumulator::default();
             assert!(matches!(
                 other.advance(&call, &row[..2], &context, &mut memory),
                 Err(GroupError::Scalar(Error::MissingInput))

@@ -138,7 +138,15 @@ QUERY PLAN
 [{"Plan":{"Actual Loops":1,"Actual Rows":0,"Alias":"accounts","Async Capable":false,"Disabled":false,"Node Type":"ModifyTable","Operation":"Update","Parallel Aware":false,"Plans":[{"Actual Loops":1,"Actual Rows":1.0,"Node Type":"Append","Parent Relationship":"Outer","Plans":[{"Actual Loops":1,"Actual Rows":1.0,"Alias":"accounts_1","Filter":"(accounts_1.k = 2)","Node Type":"Seq Scan","Output":["(accounts_1.k + 10)","accounts_1.tableoid","accounts_1._rowid"],"Parent Relationship":"Member","Relation Name":"lo","Rows Removed by Filter":1.0,"Schema":"pg_temp"},{"Actual Loops":1,"Actual Rows":0.0,"Alias":"accounts_2","Filter":"(accounts_2.k = 2)","Node Type":"Seq Scan","Output":["(accounts_2.k + 10)","accounts_2.tableoid","accounts_2._rowid"],"Parent Relationship":"Member","Relation Name":"hi","Rows Removed by Filter":3.0,"Schema":"pg_temp"},{"Actual Loops":1,"Actual Rows":0.0,"Alias":"accounts_3","Filter":"(accounts_3.k = 2)","Node Type":"Seq Scan","Output":["(accounts_3.k + 10)","accounts_3.tableoid","accounts_3._rowid"],"Parent Relationship":"Member","Relation Name":"vacant","Rows Removed by Filter":0.0,"Schema":"pg_temp"}]}],"Relation Name":"accounts","Schema":"pg_temp","Target Tables":[{"Alias":"accounts_1","Relation Name":"lo","Schema":"pg_temp"},{"Alias":"accounts_2","Relation Name":"hi","Schema":"pg_temp"},{"Alias":"accounts_3","Relation Name":"vacant","Schema":"pg_temp"}]}}]
 k	v
 1	10
-12	7
 12	3
+12	7
+13	8
+15	30
+QUERY PLAN
+[{"Plan":{"Actual Loops":1,"Actual Rows":0,"Alias":"accounts","Async Capable":false,"Disabled":false,"Node Type":"ModifyTable","Operation":"Update","Parallel Aware":false,"Plans":[{"Actual Loops":1,"Actual Rows":1.0,"Alias":"accounts_1","Filter":"(accounts_1.k = 2)","Node Type":"Seq Scan","Output":["(accounts_1.k + 10)","accounts_1.tableoid","accounts_1._rowid"],"Parent Relationship":"Outer","Relation Name":"lo","Rows Removed by Filter":1.0,"Schema":"pg_temp"}],"Relation Name":"accounts","Schema":"pg_temp","Target Tables":[{"Alias":"accounts_1","Relation Name":"lo","Schema":"pg_temp"}]}}]
+k	v
+1	10
+12	3
+12	7
 13	8
 15	30

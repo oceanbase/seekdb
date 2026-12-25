@@ -1,0 +1,78 @@
+max_parallel_workers
+8
+QUERY PLAN
+Result
+Settings: max_parallel_workers = '0'
+active_setting
+3
+changed
+0
+max_parallel_workers
+3
+max_parallel_workers
+0
+max_parallel_workers
+0
+max_parallel_workers
+8
+v
+0
+1
+2
+3
+4
+5
+6
+QUERY PLAN
+Unique (actual rows=7.00 loops=1)
+  ->  Gather Merge (actual rows=7.00 loops=1)
+        Workers Planned: 4
+        Workers Launched: 0
+        ->  Sort (actual rows=7.00 loops=1)
+              Sort Key: v
+              Sort Method: heapsort  Memory: 1kB
+              ->  HashAggregate (actual rows=7.00 loops=1)
+                    Group Key: v
+                    ->  Parallel Seq Scan on mp_data (actual rows=10000.00 loops=1)
+v
+0
+1
+2
+3
+4
+5
+6
+QUERY PLAN
+Unique (actual rows=7.00 loops=1)
+  ->  Gather Merge (actual rows=7.00 loops=1)
+        Workers Planned: 4
+        Workers Launched: 1
+        ->  Sort (actual rows=7.00 loops=1)
+              Sort Key: v
+              Sort Method: heapsort  Memory: 1kB
+              ->  HashAggregate (actual rows=7.00 loops=1)
+                    Group Key: v
+                    ->  Parallel Seq Scan on mp_data (actual rows=10000.00 loops=1)
+v
+0
+1
+2
+3
+4
+5
+6
+QUERY PLAN
+Unique (actual rows=7.00 loops=1)
+  ->  Gather Merge (actual rows=7.00 loops=1)
+        Workers Planned: 4
+        Workers Launched: 0
+        ->  Sort (actual rows=7.00 loops=1)
+              Sort Key: v
+              Sort Method: heapsort  Memory: 1kB
+              ->  HashAggregate (actual rows=7.00 loops=1)
+                    Group Key: v
+                    ->  Parallel Seq Scan on mp_data (actual rows=10000.00 loops=1)
+copied
+7
+copied
+7

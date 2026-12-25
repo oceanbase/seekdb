@@ -136,6 +136,10 @@ fn resolution_error(
     let (state, reason) = match error {
         ResolutionError::Catalog(error) => return error,
         ResolutionError::Unsupported => return sql_error::unsupported(),
+        ResolutionError::UnknownPolymorphicType => return Diagnostic::error(
+            SqlState::DATATYPE_MISMATCH,
+            "could not determine polymorphic type because input has type unknown",
+        ).into(),
         ResolutionError::Undefined => (SqlState::UNDEFINED_FUNCTION, "does not exist"),
         ResolutionError::Ambiguous => (SqlState::AMBIGUOUS_FUNCTION, "is not unique"),
     };
@@ -662,6 +666,16 @@ pub(crate) fn coerce(
                 form: LiteralForm::EnumMember(member),
                 return_type: target,
             })));
+        }
+        // A typed value needs an assignment cast. Only unknown strings
+        // may be interpreted directly as labels of the target enum.
+        if context == Coercion::Assignment && path.is_none() {
+            if let Some(from) = value.sql_type().filter(|ty| ty.base_type().oid() != target.oid()) {
+                return Err(Diagnostic::error(
+                    SqlState::DATATYPE_MISMATCH,
+                    format!("cannot cast type {} to {}", catalog.type_label(from.oid())?, catalog.type_label(target.oid())?),
+                ).into());
+            }
         }
         return call(Function::EnumCast(target.oid()), vec![value], target);
     }

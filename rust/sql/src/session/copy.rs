@@ -716,7 +716,7 @@ impl Session {
             self.read(crate::QuerySource { node, source, settings }, None, None, &mut emit)?;
             self.notices.get_mut().len()
         } else {
-            let (_, notices) = self.write(crate::WriteSource { node, source, settings }, None, &mut emit)?;
+            let (_, notices) = self.write(crate::WriteSource { node, source, settings }, None, None, &mut emit)?;
             notices
         };
         writer.finish()?;

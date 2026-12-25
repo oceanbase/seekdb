@@ -146,6 +146,17 @@ impl Expr {
         })
     }
 
+    /// A procedural call requires a session language handler even in a scalar argument.
+    pub fn calls_procedural_function(&self) -> bool {
+        if let Self::Call { sql: Some(def), .. } = self {
+            if def.uses_block() || matches!(&def.body, crate::FunctionBody::Expression(body)
+                if body.calls_procedural_function()) {
+                return true;
+            }
+        }
+        self.any_child(Self::calls_procedural_function)
+    }
+
     fn requires_transaction(&self) -> bool {
         use sql_types::postgres::routines::SessionFunction::*;
         // User aggregate callbacks are resolved after this traversal. A

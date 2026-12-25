@@ -19,6 +19,7 @@ use ddl::host::StatementAccess;
 pub(super) struct Binding<'a> {
     pub env: &'a Environment<'a>,
     pub access: crate::rows::Access<'a>,
+    pub argument_settings: std::cell::OnceCell<Box<variables::SessionSettings>>,
 }
 
 impl StatementAccess for Binding<'_> {
@@ -40,7 +41,7 @@ impl StatementAccess for Binding<'_> {
         query: ddl::command::QuerySource<'_>,
         explain: Option<parser::query::PgExplainOptions>,
     ) -> error::Result<impl ddl::host::QueryPlan<Output = Self::Output> + '_> {
-        super::create_as::plan(self.env.session, &self.access, self.env.ddl_query(query), explain)
+        super::create_as::plan(self, self.env.ddl_query(query), explain)
     }
 
     fn resolver(&self) -> error::Result<catalog::Resolver<'_, '_>> {

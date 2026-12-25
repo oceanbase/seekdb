@@ -723,6 +723,37 @@ fn catalog_revision_fences_old_writers_after_replay() {
 }
 
 #[test]
+fn relation_pages_track_persisted_bytes_after_maintenance() {
+    use crate::session::{tests::query, Session};
+    use variables::instance::Config;
+
+    let dir = tempfile::tempdir().unwrap();
+    let store = Instance::open(dir.path()).unwrap().main;
+    let path = dir.path().join("etc/test.conf");
+    let config = std::sync::Arc::new(Config::open(&path, Default::default()).unwrap());
+    let mut session = Session::new(store.clone(), config, || false, 1);
+    let mut run = |sql| query(&mut session, sql).unwrap();
+    run("CREATE TABLE measured(id int, payload text)");
+    run("INSERT INTO measured SELECT i, md5(i::text) FROM generate_series(1,2048) AS g(i)");
+    let stats = "SELECT relpages, pg_relation_size(oid) FROM pg_class WHERE relname='measured'";
+    run("ANALYZE measured");
+    let before = run(stats);
+    assert_eq!(before[0][0].as_i64().unwrap(), Some(0));
+    assert_eq!(before[0][1].as_i64().unwrap(), Some(0));
+
+    store.checkpoint().unwrap();
+    let persisted = run(stats);
+    let blocks = persisted[0][1].as_i64().unwrap().unwrap() / 8192;
+    assert!(blocks > 0);
+    assert_eq!(persisted[0][0].as_i64().unwrap(), Some(0));
+    for command in ["ANALYZE measured", "VACUUM measured"] {
+        run("UPDATE pg_class SET relpages = 0 WHERE relname='measured'");
+        run(command);
+        assert_eq!(run(stats)[0][0].as_i64().unwrap(), Some(blocks), "{command}");
+    }
+}
+
+#[test]
 fn index_projection_blocks_writers_but_allows_readers_until_commit() {
     use crate::session::{tests::query, Session};
     use values::ScalarValue;

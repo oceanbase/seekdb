@@ -38,7 +38,7 @@ impl Effects for Runtime<'_, '_> {
         self.pending.on_commit.push(action);
     }
     fn fire_truncate(&mut self, oid: catalog::Oid, before: bool) -> error::Result<()> {
-        self.env.session.fire_truncate(self.env.transaction(), oid, before, self.pending)
+        self.env.session.fire_truncate(self.env.transaction(), self.env.attempt, oid, before, self.pending)
     }
     fn role_password(
         &self,
@@ -96,7 +96,11 @@ impl Execution for Runtime<'_, '_> {
     }
 
     fn access(&self) -> error::Result<impl StatementAccess<Output = Self::Output> + '_> {
-        Ok(super::access::Binding { env: self.env, access: self.env.access()? })
+        Ok(super::access::Binding {
+            env: self.env,
+            access: self.env.access()?,
+            argument_settings: Default::default(),
+        })
     }
     fn validate_default(&self, value: &query::Expr, ty: &sql_types::SqlType, literal: bool) -> error::Result<()> {
         let program = plan_builder::build_default_assignment(value, ty.clone()).map_err(|_| sql_error::unsupported())?;

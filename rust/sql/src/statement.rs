@@ -66,6 +66,18 @@ pub(crate) struct WriteSource<'sql> {
     pub(crate) settings: CompileSettings,
 }
 
+impl WriteSource<'_> {
+    pub(crate) fn command_tag(&self) -> &'static str {
+        match self.node.kind() {
+            parser::NodeKind::Insert => "INSERT",
+            parser::NodeKind::Update => "UPDATE",
+            parser::NodeKind::Delete => "DELETE",
+            parser::NodeKind::Merge => "MERGE",
+            _ => "a write",
+        }
+    }
+}
+
 impl<'sql> QuerySource<'sql> {
     pub(crate) fn analyzed_write(mut self, options: parser::query::PgExplainOptions) -> WriteSource<'sql> {
         self.settings.explain_write = Some(options);
@@ -180,6 +192,32 @@ fn map_transaction(command: parser::TransactionCommand) -> Option<TransactionCom
 }
 
 impl ParsedStatement<'_> {
+    pub(crate) fn query_id(&self, statement: &Statement<'_>) -> i64 {
+        match statement {
+            Statement::Select { query, .. } => return query.node.query_id(),
+            Statement::Write(write) => return write.node.query_id(),
+            // Activity identifies the EXECUTE command, while EXPLAIN identifies its body.
+            Statement::Session(SessionCommand::Execute { .. }) => {
+                if let Some(node) = self.syntax_root() {
+                    return node.query_id();
+                }
+            }
+            _ => {}
+        }
+        // Utility nodes can omit object names. Fast transaction commands have no tree.
+        use std::hash::{DefaultHasher, Hash, Hasher};
+        let mut hash = DefaultHasher::new();
+        self.source.hash(&mut hash);
+        match hash.finish() as i64 { 0 => 1, id => id }
+    }
+
+    pub(crate) fn syntax_root(&self) -> Option<&Node> {
+        match &self.syntax {
+            ParsedSyntax::Transaction(_) => None,
+            ParsedSyntax::Sql(parsed) => Some(parsed.root()),
+        }
+    }
+
     pub(crate) fn precision_warnings(&self) -> &[String] {
         match &self.syntax {
             ParsedSyntax::Transaction(_) => &[],
@@ -296,6 +334,17 @@ impl ParsedStatement<'_> {
             return Ok(());
         }
         let ParsedSyntax::Sql(parsed) = &self.syntax else { return Err(sql_error::unsupported()) };
+        // Without a USING list, GENERIC_PLAN infers the parameters of its
+        // query. An explicit USING list still has to cover every reference.
+        if supplied == 0 {
+            use parser::query::ExplainFormat;
+            let root = parsed.root();
+            if matches!(root.explained_select(), Some((_, ExplainFormat::Postgres(options))) if options.generic_plan)
+                || root.explained_creation().is_some_and(|(_, options)| options.generic_plan)
+            {
+                return Ok(());
+            }
+        }
         let (index, offset) = parsed.first_unbound_parameter(supplied).ok_or_else(sql_error::invalid_row)?;
         let mut report = sql_error::Diagnostic::error(
             sql_error::SqlState::UNDEFINED_PARAMETER, format!("there is no parameter ${index}"),
@@ -343,14 +392,48 @@ impl ParsedStatement<'_> {
         if node.is_start_transaction() {
             return Ok(Statement::Transaction(TransactionCommand::Start(None)));
         }
-        if let Some(message) = node.explain_option_error() {
-            return Err(sql_error::Diagnostic::error(sql_error::SqlState::INVALID_PARAMETER_VALUE, message).into());
+        if let Some(error) = node.explain_option_error() {
+            use parser::query::ExplainOptionError;
+            use sql_error::{Diagnostic, SqlState};
+            return Err(match error {
+                ExplainOptionError::InvalidFormat { value, offset } => Diagnostic::error(
+                    SqlState::INVALID_PARAMETER_VALUE,
+                    format!(r#"unrecognized value for EXPLAIN option "format": "{}""#, String::from_utf8_lossy(value)),
+                ).at_offset(offset).into(),
+                ExplainOptionError::InvalidSerialize { value, offset } => Diagnostic::error(
+                    SqlState::INVALID_PARAMETER_VALUE,
+                    format!(r#"unrecognized value for EXPLAIN option "serialize": "{}""#, String::from_utf8_lossy(value)),
+                ).at_offset(offset).into(),
+                ExplainOptionError::InvalidIo => Diagnostic::error(
+                    SqlState::SYNTAX_ERROR, "io requires a Boolean value",
+                ).into(),
+                ExplainOptionError::UnsupportedFormat => sql_error::unsupported(),
+                ExplainOptionError::AnalyzeGenericPlan => Diagnostic::error(
+                    SqlState::INVALID_PARAMETER_VALUE,
+                    "EXPLAIN options ANALYZE and GENERIC_PLAN cannot be used together",
+                ).into(),
+                ExplainOptionError::TimingRequiresAnalyze => Diagnostic::error(
+                    SqlState::INVALID_PARAMETER_VALUE, "EXPLAIN option TIMING requires ANALYZE",
+                ).into(),
+                ExplainOptionError::IoRequiresAnalyze => Diagnostic::error(
+                    SqlState::INVALID_PARAMETER_VALUE, "EXPLAIN option IO requires ANALYZE",
+                ).into(),
+                ExplainOptionError::SerializeRequiresAnalyze => Diagnostic::error(
+                    SqlState::INVALID_PARAMETER_VALUE, "EXPLAIN option SERIALIZE requires ANALYZE",
+                ).into(),
+            });
         }
         if let Some(command) = session_command(node, self.source) {
             return Ok(Statement::Session(command));
         }
         let explained = node.explained_select();
         let command = explained.map_or(node, |(inner, _)| inner);
+        // EXPLAIN plans the underlying SELECT without opening a portal.
+        let command = if command.kind() == NodeKind::PgDeclareCursor {
+            binding::explained_cursor_query(command)?
+        } else {
+            command
+        };
         if command.kind() == NodeKind::Merge {
             use sql_error::{Diagnostic, SqlState};
             if command.with_clause().is_recursive() {
@@ -376,10 +459,9 @@ impl ParsedStatement<'_> {
             }
         }
         if node.kind() == NodeKind::Select || explained.is_some() {
-            let (node, explain) = explained.map_or((node, None), |(node, format)| (node, Some(format)));
             return Ok(Statement::Select {
-                query: QuerySource { node, source: self.source, settings: self.settings },
-                explain,
+                query: QuerySource { node: command, source: self.source, settings: self.settings },
+                explain: explained.map(|(_, format)| format),
             });
         }
         if let Some(copy) = node.pg_copy_query() {

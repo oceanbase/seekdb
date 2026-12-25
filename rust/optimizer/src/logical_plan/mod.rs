@@ -29,6 +29,7 @@ pub mod joined_exists;
 pub mod witness;
 pub mod constant_join;
 mod scalar_projection;
+mod membership;
 mod collapse;
 pub use collapse::collapse_from;
 mod singleton;
@@ -91,7 +92,7 @@ fn optimize_block(mut query: Query<'_>, lateral: bool) -> Result<LogicalPlan<'_>
             projected_row_test(&mut item.expression, &mut row_tests);
         }
         for predicate in &mut query.filter {
-            // A correlated aggregate or VALUES branch must be evaluated
+            // A correlated aggregate, window or VALUES branch must be evaluated
             // with the current parent row, including nested subqueries.
             if let Predicate::Compare { left, operator, right: Expr::Quantified { query: sub, any }, .. } = predicate {
                 if let Expr::Subquery { index, .. } = **sub {
@@ -115,7 +116,8 @@ fn optimize_block(mut query: Query<'_>, lateral: bool) -> Result<LogicalPlan<'_>
                     });
                     let parameterized = !hashable
                         && (lateral || correlated_function || !independent_probe(child, 1));
-                    if (parameterized || child.options.values_list || grouped && matches!(left, Expr::Row(_)))
+                    let row_projection = matches!(left, Expr::Row(_)) && (grouped || projects_window(child));
+                    if (parameterized || child.options.values_list || row_projection)
                         && !independent_probe(child, 0)
                     {
                         // Keep the complete child plan under the parent bindings.
@@ -133,7 +135,7 @@ fn optimize_block(mut query: Query<'_>, lateral: bool) -> Result<LogicalPlan<'_>
             }
         }
     }
-    let targets = probe_kinds(&mut query);
+    let (targets, copies) = probe_kinds(&mut query)?;
     let mut root = if let Some(set) = query.set.take() {
         distinct = match set.operator {
             SetOperator::Union => true,
@@ -191,7 +193,7 @@ fn optimize_block(mut query: Query<'_>, lateral: bool) -> Result<LogicalPlan<'_>
         }
     } else if !query.subqueries.is_empty() && (lateral || !query.sources.roots.is_empty() || !query.filter.is_empty()
         || query.subqueries.iter().any(|child| child.projection.len() > 1)
-        || !row_tests.is_empty() || targets.len() > 1 || targets.contains(&Some(SubqueryKind::Set))
+        || !row_tests.is_empty() || !copies.is_empty() || targets.len() > 1 || targets.contains(&Some(SubqueryKind::Set))
         || targets.contains(&Some(SubqueryKind::Array))) {
         // A projection without FROM evaluates its probes against a single
         // empty row. A LATERAL block still needs that row to carry its
@@ -233,7 +235,7 @@ fn optimize_block(mut query: Query<'_>, lateral: bool) -> Result<LogicalPlan<'_>
         let fixed = !lateral && fixed_exists::prove(&query).is_some();
         if targets.iter().all(Option::is_some) && !simple_exists && !fixed && correlation.is_none() {
             let mut outer = source(&mut query)?;
-            let probes = plan_probes(&mut query, targets, row_tests)?;
+            let probes = plan_probes(&mut query, targets, copies, row_tests)?;
             let probes = attach_source_probes(&mut outer, probes)?;
             if probes.is_empty() {
                 outer
@@ -456,6 +458,10 @@ pub fn key_output(columns: &[query::TargetEntry<'_>], expression: &Expr) -> Opti
     }
 }
 
+fn contains_probe(value: &Expr) -> bool {
+    matches!(value, Expr::Subquery { .. }) || value.any_child(contains_probe)
+}
+
 /// Mark whole expression trees for the final projection. Unordered LIMIT is
 /// already demand driven. Group and DISTINCT inputs stay before their consumer.
 fn final_outputs(columns: &[query::TargetEntry<'_>], order: &[query::SortKey], distinct: bool) -> Vec<usize> {
@@ -488,9 +494,6 @@ fn final_outputs(columns: &[query::TargetEntry<'_>], order: &[query::SortKey], d
     }
     // A scalar probe belongs to this input row. Materializing it in a
     // sort key slot bypasses the short circuit in CASE and COALESCE.
-    fn contains_probe(value: &Expr) -> bool {
-        matches!(value, Expr::Subquery { .. }) || value.any_child(contains_probe)
-    }
     columns.iter().enumerate().filter_map(|(index, column)| {
         (!required[index] && !matches!(column.expression, Expr::Window(_) | Expr::Column(_))
             && !contains_probe(&column.expression))
@@ -689,45 +692,43 @@ fn attach_source_probes<'sql>(
 
 // Only quantified comparisons require the separate set-filter path.
 // Scalar, ARRAY and EXISTS results are lazy slots in the current row.
-fn probe_kinds(query: &mut Query<'_>) -> Vec<Option<SubqueryKind>> {
+fn probe_kinds(query: &mut Query<'_>) -> Result<(Vec<Option<SubqueryKind>>, Vec<usize>), Unsupported> {
     let mut kinds = vec![None; query.subqueries.len()];
-    if kinds.is_empty() { return kinds; }
+    let mut lists = membership::Lists::new(&query.subqueries);
+    if kinds.is_empty() { return Ok((kinds, lists.copies)); }
     for (_, source) in &mut query.sources.nodes {
         if let Source::Join { conditions, .. } = source {
             for predicate in conditions {
                 nested_membership(predicate, true);
+                lists.predicate(predicate)?;
                 collect_predicate(predicate, &mut kinds);
             }
         }
     }
-    for relation in &query.relations {
+    for relation in &mut query.relations {
         if let RangeTableEntry::Generator { argument, .. } = relation {
+            lists.expression(argument)?;
             collect_expr(argument, &mut kinds);
         }
     }
-    for target in &query.projection {
+    for target in &mut query.projection {
+        lists.expression(&mut target.expression)?;
         collect_expr(&target.expression, &mut kinds);
     }
-    for key in &query.order {
+    for key in query.order.iter_mut().chain(query.grouping.iter_mut().flat_map(|g| &mut g.keys)) {
+        lists.expression(&mut key.expression)?;
         collect_expr(&key.expression, &mut kinds);
     }
+    lists.conditions(&mut query.filter)?;
+    lists.conditions(&mut query.having)?;
     for predicate in query.filter.iter().chain(&query.having) {
         collect_predicate(predicate, &mut kinds);
     }
-    kinds
+    Ok((kinds, lists.copies))
 }
 
 fn collect_predicate(predicate: &Predicate, kinds: &mut [Option<SubqueryKind>]) {
-    use Predicate::*;
-    match predicate {
-        Truth(e) | Not(e) | NullTest { operand: e, .. } | Exists { query: e, .. } => collect_expr(e, kinds),
-        Logical { operands, .. } => operands.iter().for_each(|e| collect_expr(e, kinds)),
-        Compare { left, right, .. } => {
-            collect_expr(left, kinds);
-            collect_expr(right, kinds);
-        }
-        _ => {}
-    }
+    predicate.for_each_child(|expr| collect_expr(expr, kinds));
 }
 
 fn collect_expr(expr: &Expr, kinds: &mut [Option<SubqueryKind>]) {
@@ -772,11 +773,11 @@ fn independent_probe(query: &Query<'_>, depth: usize) -> bool {
             RangeTableEntry::CommonTable { reference, .. } => query.common_tables.get(reference.index)
                 .is_some_and(|table| independent_probe(&table.query, depth)),
             RangeTableEntry::Generator { argument, .. } => !outside(argument),
-            RangeTableEntry::Derived { query, lateral: false, snapshot: None, .. }
-                if query.options.values_list => independent_probe(query, depth),
-            // Inlining a constant WITH input introduces a derived relation
-            // even when a filter or an outer join prevents singleton folding.
-            other => singleton::literal_source(other),
+            // Only LATERAL introduces a parent binding. Ordinary derived
+            // tables and UNION branches inherit the enclosing parent.
+            RangeTableEntry::Derived { query, lateral, snapshot: None, .. } =>
+                independent_probe(query, depth + usize::from(*lateral)),
+            _ => false,
         })
         && query.subqueries.iter().all(|child| independent_probe(child, depth + 1))
 }
@@ -836,9 +837,6 @@ fn projected_row_test(expr: &mut Expr, tests: &mut RowTests) {
 fn take_row_test(
     predicate: &mut Predicate, tests: &mut RowTests, parameterized: bool,
 ) -> Option<Expr> {
-    fn has_probe(e: &Expr) -> bool {
-        matches!(e, Expr::Subquery { .. }) || e.any_child(has_probe)
-    }
     let Predicate::Compare { left, operator, right: Expr::Quantified { query, any }, .. } = predicate else {
         return None;
     };
@@ -847,7 +845,7 @@ fn take_row_test(
         || !(matches!(operator.operation(), Some(query::Comparison::Eq | query::Comparison::Ne))
             || matches!(operator, query::ComparisonOperator::NamedComparison { .. }))
         || !(left.is_immutable()
-            || parameterized && !left.contains_window() && !left.contains_set_returning_call() && !has_probe(left))
+            || parameterized && !left.contains_window() && !left.contains_set_returning_call() && !contains_probe(left))
         || left.contains_aggregate()
     {
         return None;
@@ -866,10 +864,11 @@ fn take_row_test(
 fn plan_probes<'sql>(
     query: &mut Query<'sql>,
     kinds: Vec<Option<SubqueryKind>>,
+    copies: Vec<usize>,
     row_tests: RowTests,
 ) -> Result<Vec<ScalarProbe<'sql>>, Unsupported> {
     let mut tests = row_tests.slots.into_iter();
-    std::mem::take(&mut query.subqueries).into_iter().zip(kinds).map(|(mut child, kind)| {
+    let mut probes = std::mem::take(&mut query.subqueries).into_iter().zip(kinds).map(|(mut child, kind)| {
         let kind = kind.ok_or(Unsupported)?;
         if let Some(test) = tests.next().flatten() {
             let RowTest { left, operator, any } = *test;
@@ -924,18 +923,18 @@ fn plan_probes<'sql>(
             col.expression.contains_aggregate() || matches!(col.expression, Expr::Window(_)))) {
             return Err(Unsupported);
         }
-        // An uncorrelated array of independent scalar results can be
-        // materialized once, just like one without nested probes.
-        let cache_array = kind == SubqueryKind::Array
+        // An uncorrelated scalar or array of independent probes is a
+        // single result for this execution, even with a volatile target.
+        let cache_nested = matches!(kind, SubqueryKind::Scalar | SubqueryKind::Array)
             && child.subqueries.iter().all(|q| independent_probe(q, 0));
-        let independent = (child.subqueries.is_empty() || policy.is_some() || cache_array)
+        let independent = (child.subqueries.is_empty() || policy.is_some() || cache_nested)
             && independent_probe(&child, 0);
-        let nested = probe_kinds(&mut child);
+        let (nested, copies) = probe_kinds(&mut child)?;
         // The source expands merged USING keys in all consumers. Keep
         // targets, sort keys and nested subqueries attached until then.
         let mut input = source(&mut child)?;
         let tests = RowTests::new(nested.len());
-        let children = plan_probes(&mut child, nested, tests)?;
+        let children = plan_probes(&mut child, nested, copies, tests)?;
         let order = std::mem::take(&mut child.order);
         child.limit = None;
         let limit = limit?.unwrap_or_default();
@@ -964,7 +963,9 @@ fn plan_probes<'sql>(
         Ok(ScalarProbe::Rows(Box::new(RowProbe {
             kind, distinct, children, order, limit, independent, input, predicates: child.filter, target,
         })))
-    }).collect()
+    }).collect::<Result<Vec<_>, _>>()?;
+    membership::copy_probes(&mut probes, copies)?;
+    Ok(probes)
 }
 
 fn simple_exists_projection(child: &Query<'_>) -> bool {
@@ -995,6 +996,10 @@ fn simple_subquery(child: &Query<'_>) -> bool {
         && !child.options.calc_found_rows
 }
 
+fn projects_window(child: &Query<'_>) -> bool {
+    child.projection.iter().any(|column| column.expression.contains_window())
+}
+
 // A set predicate in WHERE only needs to know whether the outer row
 // survives. Keep both blocks' column identities intact until slot assignment.
 fn subquery_filter<'sql>(query: &mut Query<'sql>, correlation: Option<Predicate>) -> Result<LogicalPlan<'sql>, Unsupported> {
@@ -1010,9 +1015,12 @@ fn subquery_filter<'sql>(query: &mut Query<'sql>, correlation: Option<Predicate>
         && child.projection.first().is_some_and(|t| !matches!(t.expression, Expr::Column(_))
             && !t.expression.exceeds_volatility(sql_types::postgres::routines::Volatility::Immutable))
         && independent_probe(&child, 0);
+    // A window in any compared field must see the filtered inner
+    // rows before the comparison reads its output by ordinal.
+    let projected = computed_key || child.relations.len() > 1 || !simple_subquery(&child)
+        || projects_window(&child);
     // Keep set operations attached through the independence check. Their
     // ORDER BY and LIMIT apply to the set before probing its output slots.
-    let projected = computed_key || child.relations.len() > 1 || !simple_subquery(&child);
     if projected && correlation.is_none() && !independent_probe(&child, 0) {
         return Err(Unsupported);
     }

@@ -1,0 +1,64 @@
+--disable_query_log
+CREATE TEMP TABLE cursor_rows(k int);
+INSERT INTO cursor_rows VALUES (3),(1),(2);
+CREATE TEMP SEQUENCE cursor_calls;
+
+-- Planning needs neither a transaction block nor an open portal.
+EXPLAIN (COSTS OFF) DECLARE c BINARY INSENSITIVE NO SCROLL CURSOR WITH HOLD FOR
+  SELECT nextval('cursor_calls') FROM cursor_rows;
+SELECT is_called FROM cursor_calls;
+--error 25P01
+DECLARE c CURSOR FOR SELECT k FROM cursor_rows;
+
+-- The lock belongs to the subquery. EXPLAIN can show it, but the executor
+-- still rejects opening this scrollable cursor before evaluating nextval.
+EXPLAIN (COSTS OFF) DECLARE c SCROLL CURSOR FOR
+  SELECT (SELECT k FROM cursor_rows LIMIT 1 FOR UPDATE);
+BEGIN;
+--error 0A000
+DECLARE c SCROLL CURSOR FOR
+  SELECT nextval('cursor_calls'), (SELECT k FROM cursor_rows LIMIT 1 FOR UPDATE);
+ROLLBACK;
+SELECT is_called FROM cursor_calls;
+
+BEGIN;
+SET LOCAL enable_indexscan = off;
+EXPLAIN (COSTS OFF) DECLARE c SCROLL CURSOR FOR SELECT k FROM cursor_rows ORDER BY k;
+DECLARE c SCROLL CURSOR FOR SELECT k FROM cursor_rows ORDER BY k;
+FETCH NEXT FROM c;
+-- ANALYZE consumes the SELECT exactly once without touching the named cursor.
+EXPLAIN (ANALYZE, COSTS OFF, TIMING OFF, BUFFERS OFF, SUMMARY OFF)
+  DECLARE c NO SCROLL CURSOR FOR SELECT nextval('cursor_calls') FROM cursor_rows;
+SELECT nextval('cursor_calls');
+FETCH NEXT FROM c;
+FETCH BACKWARD FROM c;
+CLOSE c;
+EXPLAIN (FORMAT JSON, COSTS OFF) DECLARE c CURSOR WITHOUT HOLD FOR SELECT k FROM cursor_rows;
+--error 34000
+FETCH NEXT FROM c;
+ROLLBACK;
+
+--error 42P01
+EXPLAIN (COSTS OFF) DECLARE c CURSOR FOR SELECT * FROM missing_cursor_table;
+--error 42P11
+EXPLAIN (COSTS OFF) DECLARE c SCROLL NO SCROLL CURSOR FOR SELECT 1;
+--error 42P11
+EXPLAIN (COSTS OFF) DECLARE c INSENSITIVE ASENSITIVE CURSOR FOR SELECT 1;
+--error 0A000
+EXPLAIN (COSTS OFF) DECLARE c SCROLL CURSOR FOR SELECT k FROM cursor_rows FOR SHARE;
+--error 0A000
+EXPLAIN (COSTS OFF) DECLARE c CURSOR WITH HOLD FOR SELECT k FROM cursor_rows FOR UPDATE;
+--error 42P11
+EXPLAIN (COSTS OFF) DECLARE c INSENSITIVE CURSOR FOR SELECT k FROM cursor_rows FOR UPDATE;
+--error 42601
+EXPLAIN (COSTS OFF) FETCH NEXT FROM c;
+--error 42601
+EXPLAIN (COSTS OFF) DECLARE c CURSOR FOR SELECT k INTO copied FROM cursor_rows;
+--error 42601
+EXPLAIN (COSTS OFF) DECLARE c CURSOR FOR DELETE FROM cursor_rows;
+--error 0A000
+EXPLAIN (ANALYZE, COSTS OFF, BUFFERS OFF) DECLARE c CURSOR FOR
+  WITH removed AS (DELETE FROM cursor_rows RETURNING k) SELECT * FROM removed;
+SELECT count(*) FROM cursor_rows;
+DROP SEQUENCE cursor_calls;
+DROP TABLE cursor_rows;

@@ -107,29 +107,11 @@ impl CatalogEdit<'_> {
             classes.push(class.to_string());
             collations.push(collation.to_string());
             let logical = key.sql_type().ok_or(Error::InvalidPartition)?;
-            let ty = match logical.base_type().builtin() {
-                Some(ty) => ty,
-                None => {
-                    crate::partition::RecordOrder::load(w.read, logical.oid())?;
-                    Oid::RECORD
-                }
-            };
-            if !matches!(
-                ty,
-                Oid::INT2
-                    | Oid::INT4
-                    | Oid::INT8
-                    | Oid::DATE
-                    | Oid::BOOL
-                    | Oid::TEXT
-                    | Oid::BPCHAR
-                    | Oid::VARCHAR
-                    | Oid::NUMERIC_ARRAY
-                    | Oid::FLOAT4_ARRAY
-                    | Oid::FLOAT8_ARRAY
-            ) && !(matches!(ty, Oid::NUMERIC | Oid::FLOAT4 | Oid::FLOAT8 | Oid::TIMESTAMP | Oid::MONEY | Oid::RECORD | Oid::INT4_RANGE | Oid::INT2_ARRAY | Oid::INT4_ARRAY
-                | Oid::OID_ARRAY | Oid::TEXT_ARRAY) && strategy != Strategy::Hash)
-            {
+            let ty = crate::partition::key_input(&logical);
+            if ty == Oid::RECORD {
+                crate::partition::RecordOrder::load(w.read, logical.oid())?;
+            }
+            if !strategy.supports_key(ty) {
                 return Err(Error::UnsupportedConstraint);
             }
             if let query::Expr::Column(query::ColumnRef::Column(var)) = &key {

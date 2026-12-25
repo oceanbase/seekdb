@@ -1,0 +1,178 @@
+--disable_query_log
+--delimiter //
+CREATE FUNCTION plan_rows(cmd text) RETURNS SETOF text LANGUAGE plpgsql AS $$
+DECLARE line text;
+BEGIN
+  FOR line IN EXECUTE cmd LOOP
+    RETURN NEXT line;
+  END LOOP;
+END $$//
+--delimiter ;
+CREATE TABLE prices(k int, cost int);
+INSERT INTO prices VALUES (1,10),(2,23);
+PREPARE read_price(int,int) AS SELECT avg(cost) FROM prices WHERE k BETWEEN $1 AND $2;
+SELECT count(*) > 0 AS planned FROM plan_rows('EXPLAIN (COSTS OFF) EXECUTE read_price(1,2)');
+SELECT count(*) > 0 AS analyzed FROM plan_rows('EXPLAIN (ANALYZE, COSTS OFF, TIMING OFF, SUMMARY OFF, BUFFERS OFF) EXECUTE read_price(2,3)');
+EXECUTE read_price(2,3);
+--error 42601
+SELECT * FROM plan_rows('EXPLAIN (COSTS OFF) EXECUTE read_price(1)');
+DEALLOCATE read_price;
+DROP TABLE prices;
+--error 26000
+SELECT * FROM plan_rows('EXPLAIN (COSTS OFF) EXECUTE read_price(1,3)');
+CREATE SEQUENCE calls;
+PREPARE add_call(bigint) AS SELECT nextval('calls') + $1;
+SELECT count(*)>0 AS planned FROM plan_rows('EXPLAIN (COSTS OFF) EXECUTE add_call(nextval(''calls''))');
+SELECT nextval('calls');
+SELECT count(*)>0 AS analyzed FROM plan_rows('EXPLAIN (ANALYZE, COSTS OFF, BUFFERS OFF) EXECUTE add_call(nextval(''calls''))');
+SELECT nextval('calls');
+DEALLOCATE add_call;
+DROP SEQUENCE calls;
+
+CREATE TABLE recorded(i int);
+PREPARE add_item(int) AS INSERT INTO recorded VALUES ($1);
+SELECT count(*) > 0 AS planned FROM plan_rows('EXPLAIN (COSTS OFF) EXECUTE add_item(1)');
+SELECT count(*) FROM recorded;
+BEGIN;
+SELECT count(*) > 0 AS analyzed FROM plan_rows('EXPLAIN (ANALYZE, COSTS OFF, BUFFERS OFF) EXECUTE add_item(2)');
+SELECT * FROM recorded;
+ROLLBACK;
+SELECT count(*) FROM recorded;
+DEALLOCATE add_item;
+DROP TABLE recorded;
+DROP FUNCTION plan_rows(text);
+
+--delimiter //
+CREATE FUNCTION grab_plan(cmd text) RETURNS boolean LANGUAGE plpgsql AS $$
+DECLARE line text;
+BEGIN
+  EXECUTE cmd INTO line;
+  RETURN line IS NOT NULL;
+END $$//
+CREATE FUNCTION all_lines(cmd text) RETURNS SETOF text LANGUAGE plpgsql AS $$
+BEGIN
+  RETURN QUERY EXECUTE cmd;
+END $$//
+--delimiter ;
+PREPARE p(int) AS SELECT $1 + 2;
+SET plan_cache_mode = force_custom_plan;
+SELECT grab_plan('EXPLAIN (COSTS OFF) EXECUTE p(1)');
+SELECT count(*) > 0 AS analyzed FROM all_lines('EXPLAIN (ANALYZE, COSTS OFF, BUFFERS OFF) EXECUTE p(2)');
+SET plan_cache_mode = force_generic_plan;
+SELECT count(*) > 0 AS planned FROM all_lines('EXPLAIN (COSTS OFF) EXECUTE p(4)');
+SELECT generic_plans, custom_plans FROM pg_prepared_statements WHERE name = 'p';
+RESET plan_cache_mode;
+-- A parameter of the utility command is not bound by SPI USING.
+--delimiter //
+--error 42P02
+DO $$
+DECLARE line text;
+BEGIN
+  FOR line IN EXECUTE 'EXPLAIN (COSTS OFF) EXECUTE p($1)' USING 5 LOOP
+    EXIT;
+  END LOOP;
+END $$//
+CREATE FUNCTION stable_plan() RETURNS text STABLE LANGUAGE plpgsql AS $$
+DECLARE line text;
+BEGIN
+  EXECUTE 'EXPLAIN (COSTS OFF) EXECUTE p(1)' INTO line;
+  RETURN line;
+END $$//
+--delimiter ;
+--error 0A000
+SELECT stable_plan();
+DROP FUNCTION stable_plan();
+DEALLOCATE p;
+DROP FUNCTION grab_plan(text);
+DROP FUNCTION all_lines(text);
+
+CREATE TABLE parallel_sink(i int);
+PREPARE log_once AS INSERT INTO parallel_sink VALUES (1);
+--delimiter //
+CREATE FUNCTION try_logging(cmd text) RETURNS int LANGUAGE plpgsql PARALLEL RESTRICTED AS $$
+BEGIN
+  EXECUTE cmd;
+  RETURN 1;
+END $$//
+--delimiter ;
+-- A nested plan must restore the leader state of its caller.
+--delimiter //
+CREATE FUNCTION restricted_read() RETURNS int LANGUAGE plpgsql PARALLEL RESTRICTED AS $$
+BEGIN RETURN 1; END $$//
+CREATE FUNCTION nested_logging() RETURNS int LANGUAGE plpgsql PARALLEL RESTRICTED AS $$
+BEGIN
+  EXECUTE 'EXPLAIN (ANALYZE, BUFFERS OFF, COSTS OFF) EXECUTE read_first';
+  EXECUTE 'EXPLAIN (ANALYZE, BUFFERS OFF, COSTS OFF) EXECUTE log_once';
+  RETURN 1;
+END $$//
+--delimiter ;
+PREPARE read_first AS SELECT restricted_read();
+PREPARE skip_matching AS MERGE INTO parallel_sink t
+  USING (SELECT 1 AS k) s ON t.i=s.k WHEN MATCHED THEN DO NOTHING;
+PREPARE lock_rows AS SELECT i FROM parallel_sink FOR UPDATE;
+PREPARE change_rows AS WITH w AS (INSERT INTO parallel_sink VALUES (1) RETURNING i) SELECT * FROM w;
+SET debug_parallel_query = on;
+SET max_parallel_workers_per_gather = 2;
+--error 25000
+SELECT try_logging('EXPLAIN (ANALYZE, BUFFERS OFF, COSTS OFF) EXECUTE log_once');
+--error 25000
+SELECT try_logging('EXPLAIN (COSTS OFF) EXECUTE log_once');
+--error 25000
+SELECT try_logging('EXPLAIN (ANALYZE, BUFFERS OFF, COSTS OFF) INSERT INTO parallel_sink VALUES (2)');
+--error 25000
+SELECT nested_logging();
+--error 25000
+SELECT try_logging('EXPLAIN (ANALYZE, BUFFERS OFF, COSTS OFF) EXECUTE skip_matching');
+BEGIN READ ONLY;
+--error 25006
+SELECT try_logging('EXPLAIN (ANALYZE, BUFFERS OFF, COSTS OFF) EXECUTE change_rows');
+ROLLBACK;
+BEGIN READ ONLY;
+--error 25006
+SELECT try_logging('EXPLAIN (ANALYZE, BUFFERS OFF, COSTS OFF) EXECUTE lock_rows');
+ROLLBACK;
+SELECT count(*) FROM parallel_sink;
+RESET max_parallel_workers_per_gather;
+RESET debug_parallel_query;
+SELECT try_logging('EXPLAIN (ANALYZE, BUFFERS OFF, COSTS OFF) EXECUTE log_once');
+SELECT i FROM parallel_sink;
+DROP FUNCTION try_logging(text);
+DEALLOCATE log_once;
+DEALLOCATE skip_matching;
+DEALLOCATE lock_rows;
+DEALLOCATE change_rows;
+DEALLOCATE read_first;
+DROP FUNCTION nested_logging();
+DROP FUNCTION restricted_read();
+
+SET plan_cache_mode = force_custom_plan;
+PREPARE pending_insert(int) AS INSERT INTO parallel_sink VALUES ($1);
+--delimiter //
+DO $$
+BEGIN
+  PERFORM set_config('plan_cache_mode', 'force_generic_plan', true);
+  EXECUTE 'EXPLAIN (COSTS OFF) EXECUTE pending_insert(7)';
+  EXECUTE 'EXPLAIN (ANALYZE, BUFFERS OFF, COSTS OFF) EXECUTE pending_insert(8)';
+END $$//
+--delimiter ;
+SELECT generic_plans, custom_plans FROM pg_prepared_statements WHERE name = 'pending_insert';
+SHOW plan_cache_mode;
+SELECT i FROM parallel_sink ORDER BY i;
+DEALLOCATE pending_insert;
+RESET plan_cache_mode;
+DROP TABLE parallel_sink;
+
+-- Plan selection observes a setting applied by the argument expression.
+SET plan_cache_mode = force_custom_plan;
+CREATE TABLE chosen(mode text);
+PREPARE change_mode(text) AS INSERT INTO chosen VALUES ($1);
+--delimiter //
+DO $$BEGIN
+  EXECUTE 'EXPLAIN (COSTS OFF) EXECUTE change_mode(set_config(''plan_cache_mode'', ''force_generic_plan'', true))';
+END $$//
+--delimiter ;
+SELECT generic_plans, custom_plans FROM pg_prepared_statements WHERE name = 'change_mode';
+SHOW plan_cache_mode;
+DEALLOCATE change_mode;
+DROP TABLE chosen;
+RESET plan_cache_mode;

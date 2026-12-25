@@ -1,0 +1,26 @@
+QUERY PLAN
+- Plan:
+    Node Type: "Seq Scan"
+    Relation Name: "t"
+    Alias: "t"
+QUERY PLAN
+Result
+QUERY PLAN
+- Plan:
+    Node Type: "Seq Scan"
+    Relation Name: "t"
+    Schema: "public"
+    Alias: "a: b\"c"
+    Actual Rows: 1.0
+    Actual Loops: 1
+    Output:
+      - "\"a: b\"\"c\".i"
+  Settings:
+    plan_cache_mode: "force_generic_plan"
+documents	has_plan
+1	t
+QUERY PLAN
+- Plan:
+    Node Type: "Result"
+absent
+t

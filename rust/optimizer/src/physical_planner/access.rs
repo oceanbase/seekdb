@@ -68,6 +68,27 @@ pub fn full_hash_clause(conditions: &[Predicate], right_range: usize) -> Option<
 pub use crate::access::key_comparison;
 pub(super) use crate::access::signed_key_pair;
 
+/// Building a reusable inner input can visit rows a short-circuiting
+/// probe would skip. Only move direct tests that cannot throw or call
+/// user code, even when there are no matching outer rows.
+pub(super) fn can_prefilter(predicate: &Predicate, relation: RelationIndex) -> bool {
+    let column = match predicate {
+        Predicate::Compare { left, operator, right, .. }
+            if operator.is_immutable() && key_comparison(*operator).is_some() =>
+        {
+            match (left, right) {
+                (Expr::Column(ColumnRef::Column(column)), Expr::SignedInteger { .. })
+                | (Expr::SignedInteger { .. }, Expr::Column(ColumnRef::Column(column))) => column,
+                _ => return false,
+            }
+        }
+        Predicate::NullTest { operand: Expr::Column(ColumnRef::Column(column)), row_width: None, .. } => column,
+        _ => return false,
+    };
+    column.relation == relation && !column.generated && column.catalog_id().is_some()
+        && column.column_type.sql_type.is_signed_integer()
+}
+
 /// Bind a complete equality key once per execution. The original clauses
 /// still run against the fetched row. Never evaluate volatile or row-dependent
 /// expressions while planning, even for missing keys.

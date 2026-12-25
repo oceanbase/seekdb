@@ -47,6 +47,12 @@ impl FunctionCatalog for Catalog {
         if matches!(name, CallName::Function("unreadable")) {
             return Err("snapshot failed");
         }
+        if matches!(name, CallName::Function("missing_kernel")) {
+            let mut declaration = routine(procedure::BOOLEQ).unwrap();
+            declaration.name = "missing_kernel";
+            declaration.executable = false;
+            return Ok(vec![declaration]);
+        }
         Ok(self.0.iter().map(|&oid| routine(oid).unwrap()).collect())
     }
 
@@ -125,9 +131,8 @@ fn a_missing_signature_is_distinct_from_a_catalog_failure_or_missing_kernel() {
         panic!("expected a routine")
     };
     assert_eq!(selected.routine.oid, procedure::JSONB_DELETE_INT4);
-    let missing_kernel = Catalog(&[procedure::RANGE_EQ]);
     assert_eq!(
-        function(&missing_kernel, "range_eq", &[Some(Oid::INT4_RANGE), Some(Oid::INT4_RANGE)], true),
+        function(&empty, "missing_kernel", &[Some(Oid::BOOL), Some(Oid::BOOL)], true),
         Err(ResolutionError::Unsupported)
     );
 }

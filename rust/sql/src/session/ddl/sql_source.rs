@@ -232,7 +232,10 @@ impl Session {
             let access = if def.volatility == sql_types::postgres::routines::Volatility::Volatile
                 && def.result.oid() != Oid::VOID
             {
-                current = self.access_for(Some(owner), None)?;
+                current = Access {
+                    statement_settings: Some(settings),
+                    ..self.access_for(Some(owner), None)?
+                };
                 &current
             } else {
                 access

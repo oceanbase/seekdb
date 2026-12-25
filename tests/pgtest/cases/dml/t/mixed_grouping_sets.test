@@ -1,0 +1,19 @@
+--disable_query_log
+CREATE TEMP TABLE mixed_keys (bucket int, flags bit(2), tx xid, v int);
+INSERT INTO mixed_keys VALUES
+    (1, B'00', '1', 1), (1, B'00', '2', 2),
+    (2, B'11', '1', 4), (2, B'00', '2', 8);
+SELECT flags, tx, grouping(flags, tx) AS mask, count(*), sum(v)
+FROM mixed_keys GROUP BY GROUPING SETS ((flags), (tx)) ORDER BY 3, 5;
+EXPLAIN (COSTS OFF) SELECT flags, tx, count(*)
+FROM mixed_keys GROUP BY GROUPING SETS ((flags), (tx));
+SELECT bucket, flags, tx, grouping(flags, tx) AS mask, count(*), sum(v)
+FROM mixed_keys GROUP BY GROUPING SETS ((bucket, flags), (bucket, tx)) ORDER BY 4, 1, 6;
+EXPLAIN (COSTS OFF) SELECT bucket, flags, tx, count(*)
+FROM mixed_keys GROUP BY GROUPING SETS ((bucket, flags), (bucket, tx));
+--error 0A000
+SELECT count(*) FROM mixed_keys GROUP BY ROLLUP(flags, tx);
+--error 0A000
+SELECT count(*) FROM mixed_keys GROUP BY GROUPING SETS ((bucket), (flags, tx));
+--error 0A000
+SELECT count(*) FROM mixed_keys GROUP BY flags, tx;

@@ -1,0 +1,28 @@
+--disable_query_log
+CREATE TABLE codes(k text COLLATE "C") PARTITION BY LIST(k);
+CREATE TABLE codes_a PARTITION OF codes FOR VALUES IN ('a');
+CREATE TABLE codes_b PARTITION OF codes FOR VALUES IN ('b');
+CREATE TABLE codes_more PARTITION OF codes DEFAULT;
+INSERT INTO codes VALUES ('a'),('b'),('a'),('A'),('aa'),(NULL);
+
+EXPLAIN (COSTS OFF) SELECT k FROM codes WHERE k COLLATE "C" = 'a' COLLATE "C";
+EXPLAIN (COSTS OFF) SELECT k FROM codes WHERE k COLLATE "POSIX" = 'a' COLLATE "POSIX";
+SELECT k FROM codes WHERE k COLLATE "C" = 'a' COLLATE "C";
+SELECT k FROM codes WHERE k COLLATE "POSIX" = 'a' COLLATE "POSIX";
+SELECT k FROM codes WHERE 'a' COLLATE "C" = k ORDER BY k;
+--error 42P21
+EXPLAIN (COSTS OFF) SELECT k FROM codes WHERE k COLLATE "C" = 'a' COLLATE "POSIX";
+DROP TABLE codes;
+
+-- Identical partition expressions use distinct comparison collations.
+CREATE TABLE pairs(k text) PARTITION BY RANGE (substr(k,1) COLLATE "POSIX", substr(k,1) COLLATE "C");
+CREATE TABLE pairs_lower PARTITION OF pairs FOR VALUES FROM ('a','a') TO ('a','e');
+CREATE TABLE pairs_upper PARTITION OF pairs FOR VALUES FROM ('a','e') TO ('a','z');
+CREATE TABLE pairs_other PARTITION OF pairs FOR VALUES FROM ('b','a') TO ('b','e');
+INSERT INTO pairs VALUES ('a'),('a'),('b');
+EXPLAIN (COSTS OFF) SELECT * FROM pairs WHERE substr(k,1) = 'a' COLLATE "C";
+EXPLAIN (COSTS OFF) SELECT * FROM pairs WHERE substr(k,1) = 'a' COLLATE "POSIX";
+SELECT k FROM pairs WHERE substr(k,1) = 'a' COLLATE "C";
+SELECT k FROM pairs WHERE substr(k,1) = 'a' COLLATE "POSIX";
+SELECT k FROM pairs WHERE substr(k,1) = 'b' COLLATE "POSIX" AND substr(k,1) = 'b' COLLATE "C";
+DROP TABLE pairs;

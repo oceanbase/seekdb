@@ -1,0 +1,63 @@
+QUERY PLAN
+Result
+QUERY PLAN
+Result (actual rows=1.00 loops=1)
+Serialization: output=1kB  format=text
+QUERY PLAN
+Result (actual rows=0.00 loops=1)
+  Filter: false
+  Rows Removed by Filter: 1
+Serialization: output=0kB  format=binary
+exact_kb	next_kb
+1	2
+textual	binary_kb	nulls_kb
+7	14	6
+final_only
+1
+prepared_kb
+14
+measured_io
+t
+io_off
+t
+mode
+binary
+no_timing
+t
+QUERY PLAN
+Seq Scan on ser (actual rows=2.00 loops=1)
+Serialization: output=0kB  format=text
+count
+2
+QUERY PLAN
+Insert on ser (actual rows=0.00 loops=1)
+  ->  Result (actual rows=1.00 loops=1)
+Serialization: output=0kB  format=text
+QUERY PLAN
+Insert on ser (actual rows=1.00 loops=1)
+  ->  Result (actual rows=1.00 loops=1)
+Serialization: output=3kB  format=text
+count
+4
+update_io
+t
+producer_io
+t
+delete_io
+t
+lateral_io
+t
+recursive_io
+t
+rescan_io
+t
+unused_io
+f
+conflict_io
+t
+skipped_io
+f
+exists_io
+t
+view_io
+t

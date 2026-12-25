@@ -225,7 +225,7 @@ impl ConstraintEvents {
                     ))
                 }
             };
-            row.fire(session, tx, generated, table, &transitions)?;
+            row.fire(session, tx, generated, None, table, &transitions)?;
         }
         references.flush(session, store, tx, path, control, generated)?;
         Ok(())

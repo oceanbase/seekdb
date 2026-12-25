@@ -197,45 +197,51 @@ fn conflict(
     info(Some(and(&filter)))
 }
 
-fn merge_read(access: &Access<'_>, query: crate::QuerySource<'_>, types: Parameters<'_>, verbose: bool, display: &[values::ScalarValue]) -> Result<Option<Modification>> {
+fn merge_read(access: &Access<'_>, query: crate::QuerySource<'_>, types: Parameters<'_>, options: parser::query::PgExplainOptions, display: &[values::ScalarValue]) -> Result<Option<Modification>> {
+    let verbose = options.verbose;
     let Some(node) = query.node.merge_read() else { return Ok(None) };
     let bound = crate::select::analyze_select(access.resolver()?, b"", crate::QuerySource { node, ..query },
         crate::select::SelectPurpose::Execute(types), || Ok(access))?;
     if let Some(pair) = PairJoin::read_only(access, &bound.query) {
-        return Modification::merge(access, &pair, &[], verbose, display, None).map(Some);
+        let memory = Modification::merge_memory(&pair, None, options.memory);
+        return Modification::merge(access, &pair, memory, &[], verbose, display, None).map(Some);
     }
     let (action, read, origins) = Modification::read_merge(access, bound, verbose)?;
-    let source = origins.bound(access, &read, verbose, display).ok_or_else(sql_error::unsupported)?;
+    let mut source = origins.bound(access, &read, verbose, display).ok_or_else(sql_error::unsupported)?;
+    source.track_memory(&read, options.memory);
     Ok(Some(action.read_result(source.finish(), None)))
 }
 
 pub(in crate::session) fn describe(
     access: &Access<'_>, write: crate::WriteSource<'_>, types: Parameters<'_>,
-    options: parser::query::PgExplainOptions, named: Option<&crate::session::write::NamedWrite<'_>>,
+    output: super::PlanOutput, named: Option<&crate::session::write::NamedWrite<'_>>,
 ) -> Result<QueryRows> {
-    let (plan, summary) = super::Summary::planning(options.summary, || {
-        prepare(access, write, types, options.verbose, named)
-    })?;
-    plan.rows(options.json, None, summary.as_ref())
+    let options = output.options;
+    let (plan, summary) =
+        super::Summary::planning(options, || prepare(access, write, types, options, named))?;
+    plan.rows(access, output, None, summary.as_ref())
 }
 
 fn prepare(
-    access: &Access<'_>, write: crate::WriteSource<'_>, types: Parameters<'_>,
-    verbose: bool, named: Option<&crate::session::write::NamedWrite<'_>>,
+    access: &Access<'_>,
+    write: crate::WriteSource<'_>,
+    types: Parameters<'_>,
+    options: parser::query::PgExplainOptions,
+    named: Option<&crate::session::write::NamedWrite<'_>>,
 ) -> Result<super::Plan> {
     use crate::session::write::commands;
     let display = named.map_or(&[][..], |n| n.display);
     let query = write.into();
     let materialized = write.node.requires_cte_materialization();
     if materialized && commands::has_commands(query) {
-        return commands::describe(access, query, types, verbose, named);
+        return commands::describe(access, query, types, options, named);
     }
     let validate = |columns: &[crate::SelectColumn]| {
         if let Some(named) = named { named.metadata.validate_result(columns)?; }
         Ok::<_, error::Error>(())
     };
     let (common, definitions) = if materialized {
-        super::definitions(access, query, types, verbose, display, None, None)?
+        super::definitions(access, query, types, options, display, None, None)?
     } else {
         (Vec::new(), Vec::new())
     };
@@ -247,11 +253,11 @@ fn prepare(
     } else {
         (access, write)
     };
-    if let Some(action) = merge_read(access, write.into(), types, verbose, display)? {
+    if let Some(action) = merge_read(access, write.into(), types, options, display)? {
         validate(&[])?;
         return Ok(action.into_plan(definitions));
     }
     let plan = WritePlan::compile(access, write, types)?;
     validate(plan.columns())?;
-    Ok(Modification::direct(access, &plan, verbose, display)?.into_plan(definitions))
+    Ok(Modification::direct(access, &plan, options, display)?.into_plan(definitions))
 }

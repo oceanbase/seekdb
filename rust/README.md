@@ -1,5 +1,8 @@
 # Rust workspace boundaries
 
+For the SQL and catalog behavior adopted from seekrust #2894, see the
+[PostgreSQL compatibility decision](postgresql-compatibility.md).
+
 ## Verify the boundary
 
 Run `./build.py init` once to install the build and analysis tools.

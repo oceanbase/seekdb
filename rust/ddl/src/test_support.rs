@@ -85,6 +85,7 @@ impl<S: SchemaChange> Ddl<'_, S> {
             catalog::IndexAccess::Btree,
             Vec::new(),
             None,
+            None,
             &mut |key, row| {
                 Ok(project(key, row)?
                     .into_iter()

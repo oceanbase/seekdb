@@ -1,0 +1,89 @@
+a	b
+1	1
+1	2
+a	b
+2	2
+3	3
+4	4
+a	b
+1	1
+1	2
+a	b
+1	2
+a	b
+a	b
+1	1
+1	2
+a	b
+1	1
+1	2
+a	b
+1	1
+a	b
+1	2
+2	2
+3	3
+4	4
+a	b
+a	b
+1	1
+1	2
+2	2
+3	3
+4	4
+5	NULL
+NULL	3
+a	b	found
+1	1	t
+1	2	t
+2	2	f
+3	3	f
+4	4	f
+5	NULL	NULL
+NULL	3	NULL
+a	b
+1	1
+1	2
+a	b
+1	1
+1	2
+a	b
+2	2
+3	3
+4	4
+NULL	3
+a	b
+1	1
+1	2
+2	2
+3	3
+4	4
+a	b
+1	2
+a	b
+1	1
+a	b
+1	2
+a	b
+1	1
+1	2
+count
+128
+count
+0
+QUERY PLAN
+Aggregate
+  Output: count(*)
+  ->  Result
+        Output: ordered_pairs.a, ordered_pairs.b
+        Filter: (ANY ((ordered_pairs.a = ordered_pairs_1.a) AND (ordered_pairs.b = row_number() OVER w1)))
+        ->  Seq Scan on public.ordered_pairs
+              Output: ordered_pairs.a, ordered_pairs.b
+        SubPlan any_1
+          ->  Hash
+                ->  Materialize
+                      ->  WindowAgg
+                            Output: ordered_pairs_1.a, row_number() OVER w1
+                            Window: w1 AS (ROWS UNBOUNDED PRECEDING)
+                            ->  Seq Scan on public.ordered_pairs ordered_pairs_1
+                                  Output: ordered_pairs_1.a

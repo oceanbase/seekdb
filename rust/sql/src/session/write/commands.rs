@@ -31,11 +31,11 @@ mod membership;
 mod description;
 pub(in crate::session) use description::describe;
 use description::Observation;
-use crate::session::explain::{Plan, Summary};
+use crate::session::explain::{BufferReads, Plan, Summary};
 
 pub(super) struct GroupPlan {
     pub plan: Plan,
-    pub reads: Option<u64>,
+    pub reads: Option<BufferReads>,
     pub summary: Option<Summary>,
 }
 
@@ -545,17 +545,25 @@ impl Session {
         group.with_start = Some(writer.snapshot.current_write_position()?);
         let writer = &group;
         let options = query.settings.explain_write.filter(|o| o.analyze);
-        let mut observation = options.map(|o| Observation::new(o, named.map_or(&[], |n| n.display)));
-        let mut summary = options.filter(|o| o.summary).map(|_| Summary::default());
-        let planning = Summary::start(&summary);
-        let (common, mut commands, body) = bind_group(access, Some(writer), control, query, params.0, observation.as_mut())?;
+        let mut observation =
+            options.map(|o| Observation::new(o, named.map_or(&[], |n| n.display)));
+        let mut summary = options.and_then(Summary::tracking);
+        let planning = Summary::start_planning(&summary);
+        let (common, mut commands, body) = bind_group(
+            access,
+            Some(writer),
+            control,
+            query,
+            params.0,
+            observation.as_mut(),
+        )?;
         if let Some(named) = named {
             let main = commands.last().ok_or_else(sql_error::invalid_row)?;
             named.selected(main.columns())?;
         }
         Summary::planned(&mut summary, planning);
         let execution = Summary::start(&summary);
-        let start = options.filter(|o| o.buffers).map(|_| engine::thread_block_reads());
+        let start = options.filter(|o| o.buffers).map(|_| BufferReads::snapshot());
         let control = match observation.as_ref().and_then(|o| o.metrics.as_ref()) {
             Some(metrics) => control.with_metrics(metrics),
             None => control,
@@ -614,8 +622,15 @@ impl Session {
         }
         let main = results.main.ok_or_else(sql_error::invalid_row)?;
         if let Some(observation) = observation {
+            if let Some(options) = options {
+                let output = match &main {
+                    Output::Read(rows) => Some(rows),
+                    Output::Write(write) => write.returned.as_ref(),
+                };
+                Summary::serialize_result(&mut summary, self, access, options, output)?;
+            }
             Summary::executed(&mut summary, execution);
-            let reads = start.map(|n| engine::thread_block_reads().wrapping_sub(n));
+            let reads = start.map(BufferReads::elapsed);
             let returned = match &main {
                 Output::Read((_, rows)) => rows.len(),
                 Output::Write(write) => write.returned.as_ref().map_or(0, |(_, rows)| rows.len()),
@@ -625,6 +640,52 @@ impl Session {
         }
         Ok((main,None))
     }
+}
+
+// Bind without a writer so no command runs, even for a modifying CTE.
+// Only mutation targets and the marked inputs of FOR ... OF require write
+// access. A join or an INSERT source can read permanent relations freely.
+pub(in crate::session) fn check_read_only_select(
+    access: &Access<'_>, query: QuerySource<'_>, types: Parameters<'_>, control: ExecContext<'_>,
+) -> error::Result<()> {
+    use physical_plan::LockPolicy::*;
+    let (_, commands, _) = bind_group(access, None, control, query, types, None)?;
+    let scope = access.with_common(&[]);
+    for command in commands {
+        scope.bindings.replace(command.bindings);
+        let check = |id: &crate::rows::BindingId, tag: &str| -> error::Result<()> {
+            let table = scope.resolve(id)?;
+            if !table.is_temporary() || table.leaves().iter().any(|leaf| !leaf.is_temporary()) {
+                return Err(crate::diagnostic::read_only(tag));
+            }
+            Ok(())
+        };
+        match command.operation {
+            Operation::Write { plan } => match &plan.target.table {
+                ModifyTarget::Table(id) => check(id, "SELECT")?,
+                ModifyTarget::View(_) => return Err(crate::diagnostic::read_only("SELECT")),
+            },
+            Operation::Read(plan) => {
+                let mut node = plan.root();
+                while let Some(input) = node.unary_input() {
+                    if let Operator::LockRows { marks, policy, .. } = node {
+                        let tag = match policy {
+                            KeyShare | KeyShareNoWait | KeyShareSkipLocked => "SELECT FOR KEY SHARE",
+                            Share | ShareNoWait | ShareSkipLocked => "SELECT FOR SHARE",
+                            NoKeyUpdate | NoKeyUpdateNoWait | NoKeyUpdateSkipLocked => "SELECT FOR NO KEY UPDATE",
+                            Wait | NoWait | SkipLocked => "SELECT FOR UPDATE",
+                        };
+                        for mark in marks {
+                            check(input.locking_table(mark.source).ok_or_else(sql_error::invalid_row)?, tag)?;
+                        }
+                    }
+                    node = input;
+                }
+            }
+            Operation::MergeRead(_) => {}
+        }
+    }
+    Ok(())
 }
 
 fn bind_group(

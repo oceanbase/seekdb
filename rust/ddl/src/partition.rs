@@ -159,13 +159,10 @@ fn keys(
             if let Some(collate) = collate {
                 binding::declaration::resolve_collation(resolver, collate, &mut logical)?;
             }
-            let ty = match logical.base_type().builtin() {
-                Some(ty) => ty,
-                None => {
-                    resolver.composite_fields(logical.oid())?;
-                    Oid::RECORD
-                }
-            };
+            let ty = catalog::partition::key_input(&logical);
+            if ty == Oid::RECORD {
+                resolver.composite_fields(logical.oid())?;
+            }
             let class = class.map(|name| binding::declaration::table_name(name.into())).transpose()?;
             let class = binding::declaration::resolve_operator_class(resolver, strategy.index_method(), ty, class)?;
             Ok(catalog::partition::Key { expression: expr, class, collation: logical.collation_oid() })

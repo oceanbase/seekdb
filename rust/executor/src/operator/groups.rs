@@ -500,7 +500,7 @@ impl Group {
                     }
                     continue;
                 }
-                AggregateExpr::Extremum{slot,maximum}=>{
+                AggregateExpr::Extremum { slot, maximum, .. } => {
                     let value=row.get(slot.0).ok_or(Error::InvalidRow)?;
                     if value.is_null(){continue;}
                     if let State::Value(prev)=state {
@@ -614,7 +614,7 @@ impl Group {
                 }
                 AggregateExpr::Call(call) => {
                     if matches!(state, State::Empty) {
-                        *state = State::Call(call::Accumulator::new(call));
+                        *state = State::Call(call::Accumulator::default());
                     }
                     let State::Call(accumulator) = state else { return Err(Error::InvalidProgram.into()) };
                     accumulator.advance(call, row, &eval.functions, memory)?;
@@ -764,7 +764,7 @@ impl Group {
             let state = std::mem::take(self.states.get_mut(index).ok_or(Error::InvalidProgram)?);
             if let AggregateExpr::Call(call) = expr {
                 let accumulator = match state {
-                    State::Empty => call::Accumulator::new(call),
+                    State::Empty => call::Accumulator::default(),
                     State::Call(accumulator) => accumulator,
                     _ => return Err(Error::InvalidProgram),
                 };

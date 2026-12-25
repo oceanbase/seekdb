@@ -136,15 +136,10 @@ impl Required {
         b.append_columns(&mut cols)?;
         // Retain the range numbers of the original query without adding
         // any slots for the relation outside the subplan's scope.
-        let mut bindings = PhysicalExprBuilder::join(vec![&[], &b.slots]);
-        let (predicates, test) = bindings.subquery(&sub.slots, predicates, test)?;
-        params.extend(bindings.parameter_types());
-        let filtered = Operator::SubqueryFilter {
-            outer: Box::new(outer_node(b.source)),
-            inner: sub.source,
-            predicates: physical_expr::ExpressionGroup::predicates(predicates),
-            test,
-        };
+        let mut lower = PhysicalExprBuilder::join(vec![&[], &b.slots]);
+        let (predicates, test) = lower.subquery(&sub.slots, predicates, test)?;
+        params.extend(lower.parameter_types());
+        let filtered = Operator::subquery_filter(Box::new(outer_node(b.source)), sub.source, predicates, test);
         let root = Operator::Join {
             outer: Box::new(outer_node(a.source)),
             inner: Inner::Query(Box::new(PhysicalPlan {

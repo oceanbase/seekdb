@@ -154,7 +154,7 @@ pub(crate) fn serve(
                         .is_some_and(|rx| !matches!(rx.try_recv(), Ok(None)))
             },
             id,
-        ).with_trigger_host(trigger_host))),
+        ).with_trigger_host(trigger_host).with_row_serializer(output::row_serializer))),
         output: Arc::new(stream.try_clone()?),
 
     });

@@ -14,13 +14,18 @@
 
 //! An aggregate belongs to the nearest level supplying any of its inputs,
 //! including FILTER and correlated references inside scalar arguments.
-use query::{ColumnRef, Expr, Query, RangeTableEntry, SubqueryKind};
+use query::{ColumnScope, Expr, Query, RangeTableEntry, SubqueryKind};
 
 // Removing the intervening SELECT must not change how many rows the scalar
 // subquery returns or discard any expression with observable effects.
 fn singleton(block: &Query<'_>) -> bool {
     if block.projection.len() != 1
-        || block.grouping.is_some()
+        // Grouping a single row by its columns still returns one row.
+        // Expressions may have effects, and sets may produce multiple rows.
+        || block.grouping.as_ref().is_some_and(|group| {
+            group.rollup || !group.sets.is_empty()
+                || group.keys.iter().any(|key| !matches!(key.expression, Expr::Column(_)))
+        })
         || !block.having.is_empty()
         || !block.filter.is_empty()
         || !block.order.is_empty()
@@ -83,15 +88,11 @@ impl References {
     fn inspect(&mut self, expr: &Expr, depth: usize) {
         match expr {
             Expr::Column(_) if depth == 0 => self.local = true,
-            Expr::OuterColumn {
-                levels,
-                value: ColumnRef::Column(_),
-            } => {
+            Expr::OuterColumn { levels, .. } => {
                 self.local |= *levels == depth;
                 self.parent |= *levels == depth + 1;
             }
-            Expr::OuterColumn { .. }
-            | Expr::OuterOutput { .. }
+            Expr::OuterOutput { .. }
             | Expr::OutputRef { .. }
             | Expr::Window(_)
             | Expr::Call {
@@ -159,7 +160,12 @@ pub(super) fn promote(expr: Expr, children: &mut Vec<Query<'_>>) -> Expr {
             p.for_each_child(|e| refs.inspect(e, 1));
         }
     }
-    if !refs.parent || refs.local {
+    // A GROUPING call may cross several singleton SELECTs. Leave any
+    // remaining outer references intact until it reaches its owner.
+    let target = &block.projection[0].expression;
+    let outer_grouping = matches!(target, Expr::Aggregate(a) if a.function.is_none())
+        && target.references_outer();
+    if refs.local || (!refs.parent && !outer_grouping) {
         return expr;
     }
     let mut block = children.pop().unwrap();
@@ -197,7 +203,10 @@ pub(super) fn grouped_parameter(targets: &[query::TargetEntry<'_>], children: &[
 pub(super) fn unresolved(block: &Query<'_>) -> bool {
     fn external(expr: &Expr) -> bool {
         match expr {
-            Expr::Aggregate(_) => expr.references_outer() && !expr.references_local_input(),
+            // GROUPING over an enclosing block's keys can be supplied by
+            // its completed group without removing the scalar scan.
+            Expr::Aggregate(a) => a.function.is_some()
+                && expr.references_outer() && !expr.references_local_input(),
             _ => expr.any_child(external),
         }
     }
@@ -270,6 +279,7 @@ impl ArgumentScope {
 pub(super) fn register(
     mut frame: crate::namespace::QueryScope<'_, '_>,
     aggregate: &Expr,
+    mut location: ColumnScope,
     offset: Option<usize>,
     start: usize,
 ) -> error::Result<()> {
@@ -288,9 +298,6 @@ pub(super) fn register(
         arguments.inspect(aggregate, &frame.state.subqueries.borrow(), 0, 0);
         arguments.check(frame, offset)?;
     }
-    if !aggregate.references_outer() || aggregate.references_local_input() {
-        return Ok(());
-    }
     fn inspect(e: &Expr, nearest: &mut usize) {
         match e {
             Expr::OuterColumn { levels, .. } | Expr::OuterOutput { levels, .. } => {
@@ -299,11 +306,17 @@ pub(super) fn register(
             _ => e.for_each_child(|child| inspect(child, nearest)),
         }
     }
-    let mut nearest = usize::MAX;
-    inspect(aggregate, &mut nearest);
+    let mut nearest = 0;
+    if aggregate.references_outer() && !aggregate.references_local_input() {
+        nearest = usize::MAX;
+        inspect(aggregate, &mut nearest);
+    }
+    // Placement is determined by the clause containing the call at
+    // its semantic level, even across multiple nested SELECT lists.
     for distance in 0..nearest {
         let Some(scope) = frame.parent else { return Ok(()) };
-        if distance + 1 == nearest && scope.location == crate::ColumnScope::From && scope.lateral {
+        location = scope.location;
+        if distance + 1 == nearest && location == ColumnScope::From && scope.lateral {
             return Err(crate::diagnostic::locate(
                 sql_error::Diagnostic::error(
                     sql_error::SqlState::GROUPING_ERROR,
@@ -317,6 +330,41 @@ pub(super) fn register(
         };
         frame = parent;
     }
-    frame.state.correlated_aggregates.borrow_mut().push(offset);
+    if nearest != 0 {
+        frame.state.correlated_aggregates.borrow_mut().push(offset);
+    }
+    // The owner's GROUP BY may still be unbound while a subquery in
+    // its SELECT list is binding. Check all arguments there, using the
+    // same column levels as the owner's grouping keys.
+    if let Expr::Aggregate(call) = aggregate {
+        if call.function.is_none() {
+            let forbidden = match location {
+                ColumnScope::Where => Some("WHERE"),
+                ColumnScope::On => Some("JOIN conditions"),
+                ColumnScope::Group => Some("GROUP BY"),
+                ColumnScope::Limit => Some("LIMIT"),
+                ColumnScope::Offset => Some("OFFSET"),
+                ColumnScope::From => Some("functions in FROM"),
+                ColumnScope::FieldList | ColumnScope::Having | ColumnScope::HavingAggregate
+                | ColumnScope::Order | ColumnScope::NamedWindow => None,
+            };
+            if let Some(clause) = forbidden {
+                return Err(crate::diagnostic::locate(
+                    sql_error::Diagnostic::error(
+                        sql_error::SqlState::GROUPING_ERROR,
+                        format!("grouping operations are not allowed in {clause}"),
+                    ).into(),
+                    offset,
+                ));
+            }
+            let mut arguments = frame.state.grouping_arguments.borrow_mut();
+            for mut argument in call.arguments.iter().cloned() {
+                for _ in 0..nearest {
+                    adjust(&mut argument, 0, 0);
+                }
+                arguments.push(argument);
+            }
+        }
+    }
     Ok(())
 }

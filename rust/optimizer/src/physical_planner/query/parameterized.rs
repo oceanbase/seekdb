@@ -319,7 +319,8 @@ pub(super) fn lateral_key<C: PlanCatalog>(
     };
     // Account for index descent and a random heap fetch per expected hit.
     let pages = (rows * (28. + catalog.estimated_payload(table)? as f32) / 8192.).ceil();
-    Ok((4. * (1. + rows / groups.max(1.)) < pages + rows * 0.01).then_some(id.0))
+    let probe = catalog.random_page_cost() * f64::from(1. + rows / groups.max(1.));
+    Ok((probe < f64::from(pages + rows * 0.01)).then_some(id.0))
 }
 
 pub(super) fn bind_lateral<C: PlanCatalog>(

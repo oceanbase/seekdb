@@ -1,0 +1,17 @@
+--disable_query_log
+CREATE TABLE snapshot_base(n int);
+CREATE TABLE snapshot_parts(k int, n int) PARTITION BY LIST(k);
+CREATE TABLE part_one PARTITION OF snapshot_parts FOR VALUES IN (1);
+CREATE TABLE part_two(k int, n int);
+INSERT INTO part_two VALUES (2,10);
+BEGIN ISOLATION LEVEL REPEATABLE READ;
+SELECT count(*) FROM snapshot_base;
+--connect publisher
+ALTER TABLE snapshot_parts ATTACH PARTITION part_two FOR VALUES IN (2);
+--switch default
+-- The row was visible before ATTACH. Prune against the locked partition tree.
+UPDATE snapshot_parts SET n=n+1 WHERE k=2 RETURNING k,n;
+COMMIT;
+SELECT * FROM part_two;
+--disconnect publisher
+DROP TABLE snapshot_parts, snapshot_base;

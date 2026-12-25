@@ -15,7 +15,7 @@
 //! An EXISTS action guard executes after locating the conflicting tuple.
 //! The incoming row supplies query parameters, just as it does for SET.
 use super::{Access, ExecContext};
-use crate::{rows::BindingId, select, session::ReadPlan};
+use crate::{rows::BindingId, select, session::ReadPlan, ReadCatalog};
 use catalog::{Oid, Relation};
 use error::Result;
 use query::{BoundParameter, ColumnRef, Expr, Predicate};
@@ -98,7 +98,9 @@ impl Exists {
             path: Path::Query {
                 read: Box::new(plan),
                 origins,
-                metrics: analyze.then(Default::default),
+                metrics: options.filter(|o| o.analyze).map(|o| {
+                    Box::new(crate::session::explain::metrics(o))
+                }),
             },
         })
     }
@@ -225,7 +227,7 @@ fn prefix(
         .ceil()
         .min(pages);
     let descent = (rows.log2().ceil() + 50.0) * 0.0025;
-    let probe = descent + 4.0 * (1.0 + heap) / matches + 0.0175;
+    let probe = descent + access.random_page_cost() * (1.0 + heap) / matches + 0.0175;
     if enabled(variables::Key::EnableSeqscan) && sequential <= probe {
         return Ok(None);
     }

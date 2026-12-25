@@ -29,6 +29,10 @@ impl<'sql> Command<'sql> {
         }
     }
 
+    pub fn explain_options(&self) -> Option<parser::query::PgExplainOptions> {
+        self.creation()?.explain()
+    }
+
     /// PL executes a nested DO with the caller's block depth and notices.
     pub fn inline_block(&self) -> Option<(Option<&'sql [u8]>, &'sql [u8], parser::Span)> {
         match self.0 {

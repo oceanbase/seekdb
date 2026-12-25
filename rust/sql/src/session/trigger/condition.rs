@@ -90,6 +90,7 @@ impl Session {
     pub(super) fn trigger_condition(
         &self,
         tx: &Transaction,
+        settings: Option<&functions::AttemptSettings>,
         table: Option<&Relation>,
         old: Option<&[ScalarValue]>,
         new: Option<&[ScalarValue]>,
@@ -110,7 +111,8 @@ impl Session {
             };
             values.push(value);
         }
-        let access = self.access_for(Some(tx), None)?;
+        let mut access = self.access_for(Some(tx), None)?;
+        access.statement_settings = settings;
         functions::Calls::new(self, &access).evaluate(|eval| {
             let value = condition.predicate.evaluate_with_context(&values, eval)?;
             Ok(value.as_i64().map_err(physical_expr::Error::from)? == Some(1))

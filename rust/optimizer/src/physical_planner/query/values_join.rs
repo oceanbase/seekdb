@@ -151,8 +151,9 @@ pub(super) struct Path<I> {
 }
 
 impl Estimate {
-    fn selective(&self, n: usize) -> bool {
-        n > 0 && (n as f32) * (1. + self.rows / self.groups.max(1.)) * 4. < self.rows
+    fn selective(&self, n: usize, random_page_cost: f64) -> bool {
+        let probes = n as f32 * (1. + self.rows / self.groups.max(1.));
+        n > 0 && f64::from(probes) * random_page_cost < f64::from(self.rows)
     }
 
     pub(super) fn choose<C: PlanCatalog>(
@@ -178,7 +179,7 @@ impl Estimate {
         };
         // Charge an index descent and random heap visits per distinct
         // driving key. Use the pre-distinct row count as an upper bound.
-        if !self.selective(n) {
+        if !self.selective(n, catalog.random_page_cost()) {
             return Ok(None);
         }
         let SubqueryTest::Quantified {
@@ -447,7 +448,7 @@ impl Direct {
             || condition.lateral
             || !condition.predicates.is_empty()
             || !condition.on_probes.is_empty()
-            || !self.cost.selective(rows.len())
+            || !self.cost.selective(rows.len(), catalog.random_page_cost())
         {
             return Ok(root);
         }
@@ -625,7 +626,7 @@ pub(super) fn prefer_covering<C: PlanCatalog>(
     };
     let rows = f64::from(n);
     let heap = super::scan_cost::heap_pages(rows, catalog.estimated_payload(table)?);
-    Ok(heap > super::scan_cost::index_pages_cost(rows, 8))
+    Ok(heap > super::scan_cost::index_pages_cost(rows, 8, catalog.random_page_cost()))
 }
 
 /// A projected array needs only the selected key. A correlated equality

@@ -18,8 +18,10 @@ use std::time::{Duration, Instant};
 
 use bytes::BytesMut;
 use pgwire::api::portal::Format;
+use pgwire::api::results::FieldInfo;
 use pgwire::messages::data::RowDescription;
 use pgwire::messages::Message;
+use pgwire::types::format::FormatOptions;
 use values::ScalarValue;
 use sql::SelectColumn;
 
@@ -39,6 +41,49 @@ pub(super) fn notice_message(notice: sql::Notice) -> pgwire::messages::response:
     info.into()
 }
 
+fn format_options(session: &sql::Session) -> Option<FormatOptions> {
+    let style = session.date_style();
+    let interval = session.interval_style();
+    let extra = session.extra_float_digits();
+    let bytea = session.bytea_output();
+    (style != "ISO, MDY" || interval != "postgres" || extra != 1 || bytea != "hex").then(|| {
+        let mut options = FormatOptions::default();
+        options.bytea_output = bytea.to_owned();
+        options.date_style = style.to_owned();
+        options.extra_float_digits = extra;
+        options.interval_style = interval.to_owned();
+        options
+    })
+}
+
+fn output_fields(
+    columns: &[SelectColumn],
+    format: &Format,
+    options: Option<FormatOptions>,
+) -> error::Result<Vec<FieldInfo>> {
+    let fields = types::fields(columns, format)?;
+    let Some(options) = options else { return Ok(fields) };
+    let options = Arc::new(options);
+    Ok(fields.into_iter().map(|field| field.with_format_options(options.clone())).collect())
+}
+
+pub(super) fn row_serializer(
+    session: &sql::Session,
+    columns: &[SelectColumn],
+    binary: bool,
+) -> error::Result<sql::RowSerializer> {
+    let format = if binary { Format::UnifiedBinary } else { Format::UnifiedText };
+    let fields = output_fields(columns, &format, format_options(session))?;
+    let mut encoder = types::RowEncoder::new(columns, fields);
+    let zone = session.statement_clock();
+    Ok(Box::new(move |columns, values, names| {
+        let row = encoder.encode(columns, values, names, &zone)?;
+        // pgwire stores the field count separately. The buffer already
+        // includes each field's length, including -1 for NULL.
+        Ok((size_of::<i16>() + row.data.len()) as u64)
+    }))
+}
+
 pub(super) struct Rows<'a> {
     socket: &'a TcpStream,
     format: &'a Format,
@@ -46,7 +91,7 @@ pub(super) struct Rows<'a> {
     encoder: Option<types::RowEncoder>,
     pending: BytesMut,
     count: usize,
-    formats: Option<pgwire::types::format::FormatOptions>,
+    formats: Option<FormatOptions>,
     zone: sql::StatementClock,
 }
 
@@ -73,18 +118,7 @@ impl<'a> Rows<'a> {
     }
 
     pub(super) fn set_format(&mut self, session: &sql::Session) {
-        let style = session.date_style();
-        let interval = session.interval_style();
-        let extra = session.extra_float_digits();
-        let bytea = session.bytea_output();
-        self.formats = (style != "ISO, MDY" || interval != "postgres" || extra != 1 || bytea != "hex").then(|| {
-            let mut options = pgwire::types::format::FormatOptions::default();
-            options.bytea_output = bytea.to_owned();
-            options.date_style = style.to_owned();
-            options.extra_float_digits = extra;
-            options.interval_style = interval.to_owned();
-            options
-        });
+        self.formats = format_options(session);
         self.zone = session.statement_clock();
     }
 
@@ -133,14 +167,7 @@ impl<'a> Rows<'a> {
             } else {
                 self.format
             };
-            let mut fields = types::fields(columns, format)?;
-            if let Some(options) = self.formats.take() {
-                let options = Arc::new(options);
-                fields = fields
-                    .into_iter()
-                    .map(|f| f.with_format_options(options.clone()))
-                    .collect();
-            }
+            let fields = output_fields(columns, format, self.formats.take())?;
             if let Some(expected) = self.expected {
                 if expected.len() != columns.len()
                     || expected

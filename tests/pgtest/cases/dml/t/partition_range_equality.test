@@ -1,0 +1,48 @@
+--disable_query_log
+CREATE TABLE slots(span int4range) PARTITION BY LIST(span);
+CREATE TABLE bounded PARTITION OF slots FOR VALUES IN ('[1,2]');
+CREATE TABLE open_end PARTITION OF slots FOR VALUES IN ('[2,)');
+INSERT INTO slots VALUES ('[1,2]'),('[1,3)'),('[2,)');
+EXPLAIN (COSTS OFF) SELECT * FROM slots WHERE span='[1,2]'::int4range;
+EXPLAIN (COSTS OFF) SELECT * FROM slots WHERE span='(1,2)'::int4range;
+EXPLAIN (COSTS OFF) SELECT * FROM slots WHERE '[2,)'::int4range=span;
+SELECT * FROM slots WHERE span='[1,2]'::int4range;
+SELECT count(*) FROM slots WHERE span='(1,2)'::int4range;
+SELECT * FROM slots WHERE span='[2,)';
+CREATE TABLE none_left PARTITION OF slots FOR VALUES IN ('empty');
+CREATE TABLE remaining PARTITION OF slots DEFAULT;
+INSERT INTO slots VALUES ('empty'),('(1,2)'),(NULL),('(,3)'),('(,)');
+SELECT span FROM slots WHERE span='(1,2)'::int4range;
+SELECT span FROM slots WHERE span=int4range(1,2,'[]');
+SELECT span FROM slots WHERE range_eq(span,int4range(2,NULL));
+SELECT count(*) FROM slots WHERE span=NULL::int4range;
+SELECT range_eq('empty'::int4range, '(1,2)'::int4range) AS canonical,
+       int4range(1,3)=int4range(1,2) AS different,
+       NULL::int4range=int4range(1,3) AS unknown_result;
+SELECT '(,-2147483648)'::int4range='empty'::int4range AS unbounded,
+       '(,)'::int4range='[-2147483648,)'::int4range AS finite;
+PREPARE pick_range(int4range) AS SELECT count(*) FROM slots WHERE span=$1;
+SET plan_cache_mode=force_custom_plan;
+EXECUTE pick_range('(0,2]');
+EXECUTE pick_range('(1,2)');
+SET plan_cache_mode=force_generic_plan;
+EXECUTE pick_range('[2,)');
+EXECUTE pick_range('[1,2]');
+EXECUTE pick_range(NULL);
+RESET plan_cache_mode;
+DEALLOCATE pick_range;
+DROP TABLE slots;
+CREATE TABLE event_ranges(v int4range CHECK(v = '[1,2]'::int4range));
+INSERT INTO event_ranges VALUES ('[1,3)'),(NULL);
+CREATE VIEW selected_ranges AS SELECT v FROM event_ranges WHERE v = '(0,2]'::int4range;
+--kill
+--start
+SELECT v FROM selected_ranges;
+--error 23514
+INSERT INTO event_ranges VALUES ('empty');
+--error 42883
+SELECT v FROM event_ranges WHERE v = '[1,3)'::text;
+--error 42804
+SELECT range_eq('empty','empty');
+DROP VIEW selected_ranges;
+DROP TABLE event_ranges;

@@ -31,6 +31,78 @@ DECLARE v pl_rows%ROWTYPE;
 BEGIN EXECUTE 'SELECT * FROM pl_rows' INTO v; RAISE NOTICE 'read % %', v.n, v.label; RETURN v; END $$//
 --delimiter ;
 SELECT pl_into() AS pair;
+--delimiter //
+CREATE FUNCTION pl_variant(n int) RETURNS record LANGUAGE plpgsql PARALLEL SAFE AS $$
+BEGIN
+  RETURN CASE n
+           WHEN 1 THEN ROW(n, NULL::text)
+           WHEN 2 THEN ROW('a,b'::text, 4.2)
+           WHEN 3 THEN ROW(NULL::int)
+           WHEN 4 THEN ROW(1 / (n - 4))
+         END;
+END $$//
+CREATE FUNCTION pl_first(n int) RETURNS text LANGUAGE plpgsql AS $$
+DECLARE r record;
+BEGIN r := pl_variant(n); RETURN r.f1; END $$//
+--delimiter ;
+SELECT pl_variant(i) AS item FROM generate_series(1, 3) AS s(i) ORDER BY i;
+SELECT pl_variant(NULL) AS absent, pl_first(1) AS number, pl_first(2) AS label;
+SELECT * FROM pl_variant(1) AS t(a int, b text);
+--error 42804
+SELECT * FROM pl_variant(2) AS t(a int, b text);
+--error 42804
+SELECT * FROM pl_variant(3) AS t(a int, b text);
+--error 22012
+SELECT pl_variant(4);
+--delimiter //
+CREATE FUNCTION pl_wrapped(n int) RETURNS record LANGUAGE plpgsql AS $$
+BEGIN RETURN ROW(pl_variant(n), 2); END $$//
+CREATE FUNCTION pl_inner(n int) RETURNS record LANGUAGE plpgsql AS $$
+DECLARE r record;
+BEGIN r := pl_wrapped(n); RETURN r.f1; END $$//
+--delimiter ;
+SELECT pl_wrapped(1) AS nested, pl_wrapped(NULL) AS missing;
+SELECT pl_inner(1) AS nested, pl_inner(NULL) AS missing;
+CREATE DOMAIN pl_d AS integer;
+--delimiter //
+CREATE FUNCTION pl_untyped() RETURNS record LANGUAGE plpgsql AS $$
+BEGIN RETURN ROW(1::pl_d, 'hello'); END $$//
+CREATE FUNCTION pl_nested() RETURNS record LANGUAGE plpgsql AS $$
+BEGIN RETURN ROW(pl_untyped(), 2); END $$//
+--delimiter ;
+SELECT pl_nested() AS nested;
+--delimiter //
+CREATE OR REPLACE FUNCTION pl_untyped() RETURNS record LANGUAGE plpgsql AS $$
+BEGIN RETURN ROW('pl_rows'::regclass, 'int4'::regtype); END $$//
+--delimiter ;
+SELECT pl_nested() AS nested;
+--delimiter //
+CREATE FUNCTION pl_sibling() RETURNS int LANGUAGE plpgsql AS $$
+DECLARE r record;
+BEGIN SELECT pl_untyped() AS obj, 2 AS k INTO r; RETURN r.k; END $$//
+CREATE FUNCTION pl_alias() RETURNS regclass LANGUAGE plpgsql AS $$
+DECLARE r record;
+BEGIN r := pl_untyped(); RETURN r.f1; END $$//
+--delimiter ;
+SELECT pl_sibling() AS sibling, pl_alias() AS object_name;
+DROP FUNCTION pl_sibling();
+DROP FUNCTION pl_alias();
+DROP FUNCTION pl_nested();
+DROP FUNCTION pl_untyped();
+DROP DOMAIN pl_d;
+DROP FUNCTION pl_inner(int);
+DROP FUNCTION pl_wrapped(int);
+--delimiter //
+CREATE FUNCTION pl_empty(n int) RETURNS record LANGUAGE plpgsql AS $$
+BEGIN RETURN CASE n WHEN 1 THEN ROW() WHEN 2 THEN ROW(NULL::int) END; END $$//
+CREATE FUNCTION pl_forward(n int) RETURNS record LANGUAGE plpgsql AS $$
+BEGIN RETURN pl_empty(n); END $$//
+--delimiter ;
+SELECT pl_forward(1) AS empty_row, pl_forward(2) AS one_null, pl_forward(3) AS missing;
+DROP FUNCTION pl_forward(int);
+DROP FUNCTION pl_empty(int);
+DROP FUNCTION pl_first(int);
+DROP FUNCTION pl_variant(int);
 DROP FUNCTION pl_into();
 DROP FUNCTION pl_make();
 DROP FUNCTION pl_anypair();

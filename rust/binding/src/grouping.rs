@@ -20,6 +20,8 @@ use parser::{
     query::{Grouping as ParsedGrouping, NullPlacement, SortDirection, SortKey as ParsedSortKey},
     LiteralKind, Node,
 };
+use query::GroupingClause;
+use sql_types::query::{GroupingElement, GroupingFactor};
 
 use crate::namespace::bind_catalog_column;
 use crate::scalar::{OperandInput, MAX_EXPRESSION_DEPTH};
@@ -40,7 +42,7 @@ pub(crate) struct GroupScope<'a> {
 pub(crate) struct GroupingInput<'sql> {
     keys: Vec<(ParsedSortKey<'sql>, GroupKey<'sql>)>,
     rollup: bool,
-    set_factors: Option<Vec<(bool, Vec<usize>)>>,
+    set_factors: Option<Vec<GroupingFactor<usize>>>,
     distinct: bool,
 }
 
@@ -57,7 +59,7 @@ impl<'sql> GroupingInput<'sql> {
         for sort in grouping.keys() {
             let mut pending = vec![(sort.expression, 0)];
             while let Some((node, depth)) = pending.pop() {
-                let key = if let Some(row) = node.row_expression() {
+                let key = if let Some(row) = node.implicit_row() {
                     if set_factors.is_some() { return None; }
                     if depth >= MAX_EXPRESSION_DEPTH {
                         return None;
@@ -147,60 +149,34 @@ impl<'sql> GroupingInput<'sql> {
                 },
             });
         }
-        let mut sets = Vec::new();
-        if let Some(factors) = &self.set_factors {
-            let mut inputs = std::mem::take(&mut keys).into_iter();
-            sets.push(Vec::<usize>::new());
-            for (rollup, sizes) in factors {
-                let count = sizes.len() + usize::from(*rollup);
-                if sets.len().saturating_mul(count) > 4096 {
-                    return Err(sql_error::Diagnostic::error(
-                        sql_error::SqlState::PROGRAM_LIMIT_EXCEEDED,
-                        "too many grouping sets present (maximum 4096)",
-                    ).into());
-                }
-                let mut alternatives = Vec::with_capacity(count);
-                let mut members = Vec::new();
-                if *rollup {
-                    alternatives.push(Vec::new());
-                }
-                for &size in sizes {
-                    if !rollup {
-                        members.clear();
-                    }
-                    for key in inputs.by_ref().take(size) {
-                        let index = keys.iter().position(|k| k.expression == key.expression)
-                            .unwrap_or_else(|| { keys.push(key); keys.len() - 1 });
-                        if !members.contains(&index) {
-                            members.push(index);
+        let clause = match &self.set_factors {
+            Some(factors) => {
+                let children = scope.query.filter(|_| context.catalog_types
+                    && keys.iter().any(|k| matches!(k.expression, Expr::Subquery { .. })))
+                    .map(|scope| scope.state.subqueries.borrow());
+                let children = children.as_deref().map_or(&[][..], Vec::as_slice);
+                // A plain grouping expression identifies the first matching
+                // target. Explicit aliases and ordinals can name a later,
+                // equal target that another grouping set may omit.
+                if keys.iter().any(|key| matches!(key.expression, Expr::OutputRef { .. })) {
+                    for key in &mut keys {
+                        if matches!(key.expression, Expr::OutputRef { .. }) {
+                            continue;
+                        }
+                        if let Some((index, target)) = projection.iter().enumerate()
+                            .find(|(_, target)| same_group_key(&target.expression, &key.expression, children))
+                        {
+                            key.expression = output(index, target);
                         }
                     }
-                    alternatives.push(members.clone());
                 }
-                if *rollup {
-                    alternatives.reverse();
-                }
-                let mut product = Vec::with_capacity(sets.len() * count);
-                for prefix in sets {
-                    for suffix in &alternatives {
-                        let mut set = prefix.clone();
-                        set.extend(suffix.iter().filter(|i| !prefix.contains(i)).copied());
-                        product.push(set);
-                    }
-                }
-                sets = product;
+                Some(Box::new(bind_grouping_clause(&mut keys, factors, self.distinct, children)?))
             }
-            if self.distinct {
-                let mut seen = std::collections::HashSet::new();
-                sets.retain(|set| {
-                    let mut normalized = set.clone();
-                    normalized.sort_unstable();
-                    seen.insert(normalized)
-                });
-            }
-        }
+            None => None,
+        };
         Ok(Some(Grouping {
-            sets,
+            sets: clause.as_deref().map(expand_grouping_sets).unwrap_or_default(),
+            clause,
             keys,
             dependencies: Vec::new(),
             explicit_direction,
@@ -209,11 +185,211 @@ impl<'sql> GroupingInput<'sql> {
     }
 }
 
+// Check the entire product before allocating subsets, even with DISTINCT.
+fn check_grouping_set_count(factors: &[GroupingFactor<usize>]) -> error::Result<()> {
+    let mut product = 1usize;
+    for factor in factors {
+        let mut count = 0;
+        for item in &factor.elements {
+            count += match item {
+                GroupingElement::Simple(_) => 1,
+                GroupingElement::Rollup(widths) => widths.len() + 1,
+                GroupingElement::Cube(widths) if widths.len() <= 12 => 1 << widths.len(),
+                GroupingElement::Cube(_) => {
+                    return Err(sql_error::Diagnostic::error(
+                        sql_error::SqlState::TOO_MANY_COLUMNS,
+                        "CUBE is limited to 12 elements",
+                    ).into());
+                }
+            };
+            if product.saturating_mul(count) > 4096 {
+                return Err(sql_error::Diagnostic::error(
+                    sql_error::SqlState::STATEMENT_TOO_COMPLEX,
+                    "too many grouping sets present (maximum 4096)",
+                ).into());
+            }
+        }
+        product *= count;
+    }
+    Ok(())
+}
+
+// Assign a single dimension to equivalent inline keys before expanding
+// GROUPING SETS and applying DISTINCT. Explicit target ordinals remain distinct.
+fn same_group_key(left: &Expr, right: &Expr, children: &[query::Query<'_>]) -> bool {
+    if left == right { return true; }
+    match (left, right) {
+        (Expr::Subquery { index: a, kind: query::SubqueryKind::Scalar, .. },
+         Expr::Subquery { index: b, kind: query::SubqueryKind::Scalar, .. }) =>
+            children.get(*a).zip(children.get(*b)).is_some_and(|(a, b)| same_subquery(a, b)),
+        _ => false,
+    }
+}
+
+fn bind_grouping_clause(
+    keys: &mut Vec<SortKey>,
+    factors: &[GroupingFactor<usize>],
+    distinct: bool,
+    children: &[query::Query<'_>],
+) -> error::Result<GroupingClause> {
+    check_grouping_set_count(factors)?;
+    let mut inputs = std::mem::take(keys).into_iter();
+    let mut tuple = |width| {
+        let mut members = Vec::new();
+        for key in inputs.by_ref().take(width) {
+            let index = keys.iter().position(|k| same_group_key(&k.expression, &key.expression, children))
+                .unwrap_or_else(|| { keys.push(key); keys.len() - 1 });
+            if !members.contains(&index) {
+                members.push(index);
+            }
+        }
+        members
+    };
+    let factors = factors.iter().map(|factor| GroupingFactor {
+        explicit_sets: factor.explicit_sets,
+        elements: factor.elements.iter().map(|item| match item {
+            GroupingElement::Simple(width) => GroupingElement::Simple(tuple(*width)),
+            GroupingElement::Rollup(widths) => GroupingElement::Rollup(widths.iter().copied().map(&mut tuple).collect()),
+            GroupingElement::Cube(widths) => GroupingElement::Cube(widths.iter().copied().map(&mut tuple).collect()),
+        }).collect(),
+    }).collect();
+    Ok(GroupingClause { distinct, factors })
+}
+
+fn expand_grouping_sets(clause: &GroupingClause) -> Vec<Vec<usize>> {
+    let union = |prefix: &[usize], suffix: &[usize]| {
+        let mut set = Vec::with_capacity(prefix.len() + suffix.len());
+        set.extend_from_slice(prefix);
+        set.extend(suffix.iter().filter(|i| !prefix.contains(i)).copied());
+        set
+    };
+    let mut sets = Vec::<Vec<usize>>::new();
+    for factor in &clause.factors {
+        let mut alternatives = Vec::new();
+        for item in &factor.elements {
+            match item {
+                GroupingElement::Simple(members) => alternatives.push(members.clone()),
+                GroupingElement::Rollup(tuples) | GroupingElement::Cube(tuples) => {
+                    let start = alternatives.len();
+                    alternatives.push(Vec::new());
+                    for members in tuples {
+                        // ROLLUP extends only its longest prefix. CUBE extends
+                        // every subset of the preceding dimensions.
+                        let first = if matches!(item, GroupingElement::Rollup(_)) {
+                            alternatives.len() - 1
+                        } else {
+                            start
+                        };
+                        for index in first..alternatives.len() {
+                            alternatives.push(union(&alternatives[index], members));
+                        }
+                    }
+                    alternatives[start..].reverse();
+                }
+            }
+        }
+        if sets.is_empty() {
+            sets = alternatives;
+            continue;
+        }
+        let mut product = Vec::with_capacity(sets.len() * alternatives.len());
+        for prefix in sets {
+            for suffix in &alternatives {
+                product.push(union(&prefix, suffix));
+            }
+        }
+        sets = product;
+    }
+    if clause.distinct {
+        let mut seen = std::collections::HashSet::new();
+        sets.retain(|set| {
+            let mut normalized = set.clone();
+            normalized.sort_unstable();
+            seen.insert(normalized)
+        });
+    }
+    sets
+}
+
+// Scalar subqueries have occurrence-local IDs. Compare the resolved inputs,
+// including the outer relation and column identities, before reusing a key.
+// Walk nested probes in pairs so their local IDs are compared in their own scope.
+fn same_subquery(left: &query::Query<'_>, right: &query::Query<'_>) -> bool {
+    use query::RangeTableEntry::Table;
+    let mut pending = vec![(left, right)];
+    while let Some((left, right)) = pending.pop() {
+        if left.options != right.options || left.lock != right.lock || left.lock_targets != right.lock_targets
+            || left.grouping.is_some() || right.grouping.is_some()
+            || left.set.is_some() || right.set.is_some()
+            || !left.common_tables.is_empty() || !right.common_tables.is_empty()
+            || left.relations.len() != right.relations.len()
+            || !left.relations.iter().zip(&right.relations)
+                .all(|pair| matches!(pair, (Table(a), Table(b)) if a == b))
+            || left.sources != right.sources || left.filter != right.filter
+            || left.having != right.having || left.order != right.order || left.limit != right.limit
+            || left.projection.len() != right.projection.len()
+            || !left.projection.iter().zip(&right.projection).all(|(a, b)|
+                a.expression == b.expression && a.sql_type == b.sql_type && a.display_name == b.display_name)
+            || left.subqueries.len() != right.subqueries.len()
+        {
+            return false;
+        }
+        pending.extend(left.subqueries.iter().zip(&right.subqueries));
+    }
+    true
+}
+
+pub(crate) fn bind_grouped_subqueries(
+    projection: &mut [TargetEntry<'_>],
+    order: &mut [SortKey],
+    having: &mut [query::Predicate],
+    grouping: &Grouping,
+    children: &[query::Query<'_>],
+    arguments: &mut [Expr],
+) {
+    if children.len() < 2 { return; }
+    let keys = grouping.keys.iter().filter_map(|key| {
+        let expression = match &key.expression {
+            Expr::OutputRef { index, .. } => &projection.get(index.0)?.expression,
+            expression => expression,
+        };
+        match expression {
+            Expr::Subquery { index, kind: query::SubqueryKind::Scalar, .. } => Some(*index),
+            _ => None,
+        }
+    }).collect::<Vec<_>>();
+    if keys.is_empty() { return; }
+    // Only references above the aggregate read a completed group value.
+    // An ordinary aggregate argument must still probe its own input row.
+    fn bind(expr: &mut Expr, keys: &[usize], children: &[query::Query<'_>]) {
+        match expr {
+            Expr::Subquery { index, kind: query::SubqueryKind::Scalar, .. } => {
+                if keys.contains(index) { return; }
+                let Some(child) = children.get(*index) else { return };
+                if let Some(&key) = keys.iter().find(|&&key| children.get(key)
+                    .is_some_and(|group| same_subquery(group, child)))
+                {
+                    *index = key;
+                }
+            }
+            Expr::Aggregate(call) if call.function.is_some() => {}
+            _ => expr.for_each_child_mut(|child| bind(child, keys, children)),
+        }
+    }
+    for expression in projection.iter_mut().map(|t| &mut t.expression)
+        .chain(order.iter_mut().map(|k| &mut k.expression)).chain(arguments)
+    {
+        bind(expression, &keys, children);
+    }
+    for predicate in having {
+        predicate.for_each_child_mut(|expr| bind(expr, &keys, children));
+    }
+}
+
 pub(crate) fn check_grouping_arguments(
     projection: &[TargetEntry<'_>],
     grouping: Option<&Grouping>,
-    having: &[query::Predicate],
-    order: &[SortKey],
+    arguments: &[Expr],
 ) -> error::Result<()> {
     let matches_key = |expr: &Expr| grouping.is_some_and(|group| group.keys.iter().any(|key| {
         match &key.expression {
@@ -221,20 +397,7 @@ pub(crate) fn check_grouping_arguments(
             key => key == expr,
         }
     }));
-    let invalid = |expr: &Expr| {
-        let mut invalid = false;
-        expr.visit_group_inputs(&[], &mut |node| {
-            if let Expr::Aggregate(agg) = node {
-                invalid |= agg.function.is_none()
-                    && !agg.arguments.iter().all(matches_key);
-            }
-        });
-        invalid
-    };
-    if projection.iter().any(|entry| invalid(&entry.expression))
-        || having.iter().any(|test| test.any_child(invalid))
-        || order.iter().any(|key| invalid(&key.expression))
-    {
+    if !arguments.iter().all(matches_key) {
         return Err(sql_error::Diagnostic::error(sql_error::SqlState::GROUPING_ERROR,
             "arguments to GROUPING must be grouping expressions of the associated query level").into());
     }

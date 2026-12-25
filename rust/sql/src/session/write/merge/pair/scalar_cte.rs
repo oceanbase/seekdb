@@ -72,6 +72,11 @@ pub(super) fn project(e: &mut Expr, start: usize, count: usize) -> Option<()> {
 }
 
 impl Probe {
+    pub(super) fn account(&self, storage: &mut PlanStorage<'_>) {
+        storage.expressions(&self.predicates);
+        storage.expression(&self.value);
+    }
+
     pub(super) fn bind(
         access: &Access<'_>,
         parent: &query::Query<'_>,

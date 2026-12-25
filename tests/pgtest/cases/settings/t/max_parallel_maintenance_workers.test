@@ -1,0 +1,45 @@
+--disable_query_log
+SHOW max_parallel_maintenance_workers;
+SET max_parallel_maintenance_workers = 0;
+BEGIN;
+SET LOCAL max_parallel_maintenance_workers = 4;
+SELECT current_setting('max_parallel_maintenance_workers') AS active_setting;
+SAVEPOINT local_value;
+SELECT set_config('max_parallel_maintenance_workers', '0', true) AS changed;
+ROLLBACK TO local_value;
+SHOW max_parallel_maintenance_workers;
+COMMIT;
+SHOW max_parallel_maintenance_workers;
+--error 22023
+SET max_parallel_maintenance_workers = '-1';
+--error 22023
+SET max_parallel_maintenance_workers = '1025';
+--error 22023
+SET max_parallel_maintenance_workers = 'abc';
+SHOW max_parallel_maintenance_workers;
+RESET max_parallel_maintenance_workers;
+SHOW max_parallel_maintenance_workers;
+BEGIN;
+CREATE TABLE mi_work (i int,k int,s text);
+INSERT INTO mi_work SELECT g,g%257,repeat('x',g%32) FROM generate_series(1,20000) g;
+INSERT INTO mi_work VALUES (NULL,NULL,NULL),(NULL,NULL,'extra');
+SET LOCAL enable_seqscan=off;
+SET LOCAL max_parallel_maintenance_workers=0;
+CREATE INDEX mi_single ON mi_work(k,i);
+SELECT count(*),sum(i) FROM mi_work WHERE k=0;
+DROP INDEX mi_single;
+SET LOCAL max_parallel_workers=1;
+SET LOCAL max_parallel_maintenance_workers=4;
+CREATE INDEX mi_pair ON mi_work(k,i);
+CREATE UNIQUE INDEX mi_unique ON mi_work(i);
+SELECT count(*),sum(i) FROM mi_work WHERE k=0;
+SELECT i,k FROM mi_work WHERE k=3 ORDER BY i LIMIT 5;
+SELECT count(*) FROM mi_work WHERE i IS NULL;
+SAVEPOINT before_duplicate;
+--error 23505
+CREATE UNIQUE INDEX mi_duplicate ON mi_work(k);
+ROLLBACK TO before_duplicate;
+SELECT count(*) FROM mi_work;
+REINDEX TABLE mi_work;
+SELECT count(*),sum(i) FROM mi_work WHERE k=0;
+ROLLBACK;

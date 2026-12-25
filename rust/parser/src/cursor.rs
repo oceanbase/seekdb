@@ -16,6 +16,16 @@ use crate::{Node, NodeKind};
 
 pub use sql_types::query::CursorMotion;
 
+#[derive(Clone, Copy)]
+pub enum CursorOption {
+    Scroll = 1,
+    NoScroll = 2,
+    Binary = 4,
+    Asensitive = 8,
+    Insensitive = 16,
+    Hold = 32,
+}
+
 pub enum CursorCommand<'a> {
     Fetch {
         name: &'a str,
@@ -26,6 +36,26 @@ pub enum CursorCommand<'a> {
 }
 
 impl Node {
+    pub fn cursor_option(&self, option: CursorOption) -> bool {
+        self.kind == NodeKind::PgDeclareCursor && self.value & option as u64 != 0
+    }
+
+    pub fn cursor_binary(&self) -> bool {
+        self.cursor_option(CursorOption::Binary)
+    }
+
+    pub fn cursor_hold(&self) -> bool {
+        self.cursor_option(CursorOption::Hold)
+    }
+
+    pub fn cursor_scroll(&self) -> Option<bool> {
+        if self.cursor_option(CursorOption::Scroll) {
+            Some(true)
+        } else {
+            self.cursor_option(CursorOption::NoScroll).then_some(false)
+        }
+    }
+
     pub fn cursor_command(&self) -> Option<CursorCommand<'_>> {
         let name = self.text.as_str();
         let is_move = match self.kind {

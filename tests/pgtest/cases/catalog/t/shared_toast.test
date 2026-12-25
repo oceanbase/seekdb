@@ -1,5 +1,7 @@
 --disable_query_log
 --error 0A000
+SELECT count(*) FROM pg_toast.pg_toast_1213;
+--error 0A000
 SELECT chunk_id FROM pg_toast.pg_toast_1213 LIMIT 0;
 CREATE TABLE empty_driver(id bigint PRIMARY KEY);
 --error 0A000

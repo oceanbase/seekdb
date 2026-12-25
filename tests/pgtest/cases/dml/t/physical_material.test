@@ -1,0 +1,41 @@
+--disable_query_log
+BEGIN;
+CREATE TEMP TABLE l(a int,b int);
+CREATE TEMP TABLE r(x int,y int);
+INSERT INTO l VALUES (1,1),(1,2),(2,3),(3,4),(NULL,2);
+INSERT INTO r VALUES (1,2),(1,2),(2,3),(NULL,5);
+ANALYZE l;
+ANALYZE r;
+SET LOCAL enable_hashjoin=off;
+SET LOCAL enable_mergejoin=off;
+SET LOCAL enable_material=off;
+-- Rescans must preserve inner-only filters and NULL semantics.
+EXPLAIN (COSTS OFF) SELECT count(*) FROM l,r WHERE l.a>1 AND r.x>1;
+SELECT count(*) FROM l,r WHERE l.a>1 AND r.x>1;
+SELECT count(*) FROM l,r WHERE l.a>1 AND r.x>3;
+EXPLAIN (COSTS OFF) SELECT a,b FROM l WHERE EXISTS (SELECT 1 FROM r WHERE y>b AND x>1);
+SELECT a,b FROM l WHERE EXISTS (SELECT 1 FROM r WHERE y>b AND x>1) ORDER BY 1,2;
+EXPLAIN (COSTS OFF) SELECT a,b,(a,b) IN (SELECT x,y FROM r) AS hit FROM l;
+SELECT a,b,(a,b) IN (SELECT x,y FROM r) AS hit FROM l ORDER BY 1,2;
+-- A non-hashed membership subplan can itself contain an independent join.
+EXPLAIN (COSTS OFF) SELECT a,b FROM l WHERE (a,b) NOT IN (SELECT u.x,v.y FROM r u,r v);
+SELECT a,b FROM l WHERE (a,b) NOT IN (SELECT u.x,v.y FROM r u,r v) ORDER BY 1,2;
+-- Reopen a derived sort and limit on each probe.
+EXPLAIN (ANALYZE,COSTS OFF,BUFFERS OFF,TIMING OFF,SUMMARY OFF)
+  SELECT count(*) FROM l LEFT JOIN (SELECT * FROM r ORDER BY x,y LIMIT 3) s ON l.a=s.x;
+SELECT count(*) FROM l LEFT JOIN (SELECT * FROM r ORDER BY x,y LIMIT 3) s ON l.a=s.x;
+-- A materialized CTE and a volatile derived table each evaluate nextval once.
+CREATE TEMP SEQUENCE counted;
+WITH init AS MATERIALIZED (SELECT nextval('counted') AS n) SELECT a.n,b.n FROM init a,init b;
+SELECT a,n FROM l CROSS JOIN (SELECT nextval('counted') AS n) s ORDER BY 1;
+SELECT nextval('counted');
+SET LOCAL enable_mergejoin=on;
+EXPLAIN (COSTS OFF) SELECT * FROM l FULL JOIN r ON false;
+SELECT count(*) FROM l FULL JOIN r ON false;
+CREATE TEMP TABLE limits(n int);
+INSERT INTO limits SELECT i%4 FROM generate_series(1,1200) i;
+ANALYZE limits;
+SET LOCAL enable_memoize=on;
+EXPLAIN (COSTS OFF) SELECT count(*) FROM limits l,generate_series(1,l.n) s;
+SELECT count(*),sum(s) FROM limits l,generate_series(1,l.n) s;
+ROLLBACK;

@@ -1,0 +1,67 @@
+enable_partition_pruning
+on
+QUERY PLAN
+Result
+Settings: enable_partition_pruning = 'off'
+active_setting
+on
+changed
+off
+enable_partition_pruning
+on
+enable_partition_pruning
+off
+enable_partition_pruning
+off
+enable_partition_pruning
+on
+QUERY PLAN
+Seq Scan on pr1 pr
+  Filter: (a = 1)
+QUERY PLAN
+Update on pr
+  Update on pr1 pr_1
+  ->  Seq Scan on pr1 pr_1
+        Filter: (a = 1)
+QUERY PLAN
+Delete on pr
+  Delete on pr1 pr_1
+  ->  Seq Scan on pr1 pr_1
+        Filter: (a = 1)
+QUERY PLAN
+Result
+  Filter: (a = 1)
+  ->  Append
+        ->  Seq Scan on pr1 pr_1
+        ->  Seq Scan on pr2 pr_2
+QUERY PLAN
+Update on pr
+  Update on pr1 pr_1
+  Update on pr2 pr_2
+  ->  Append
+        ->  Seq Scan on pr1 pr_1
+              Filter: (a = 1)
+        ->  Seq Scan on pr2 pr_2
+              Filter: (a = 1)
+QUERY PLAN
+Delete on pr
+  Delete on pr1 pr_1
+  Delete on pr2 pr_2
+  ->  Append
+        ->  Seq Scan on pr1 pr_1
+              Filter: (a = 1)
+        ->  Seq Scan on pr2 pr_2
+              Filter: (a = 1)
+a	v
+1	10
+a	v
+2	20
+a	v
+2	10
+a	v
+2	10
+2	20
+a	v
+2	10
+a	v
+2	20

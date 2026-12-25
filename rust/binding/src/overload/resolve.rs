@@ -32,6 +32,7 @@ pub(super) enum ResolutionError<E> {
     Catalog(E),
     Undefined,
     Ambiguous,
+    UnknownPolymorphicType,
     Unsupported,
 }
 
@@ -253,6 +254,7 @@ fn select<C: FunctionCatalog + ?Sized, S: Signature>(
             }
         }
         let mut array = None;
+        let mut range = None;
         let mut score = (0, 0);
         let mut conversions = Vec::with_capacity(inputs.len());
         for (index, &source) in inputs.iter().enumerate() {
@@ -260,10 +262,12 @@ fn select<C: FunctionCatalog + ?Sized, S: Signature>(
             conversions.push(match source {
                 _ if routine.checked_polymorphic() && target.family().is_some() => ArgumentConversion::Any,
                 Some(ty) if target == Oid::ANY_RANGE => {
-                    if catalog.range_subtype(ty)?.is_none() {
+                    if catalog.range_subtype(ty)?.is_none()
+                        || range.replace(ty).is_some_and(|previous| previous != ty)
+                    {
                         continue 'candidate;
                     }
-                    ArgumentConversion::Any
+                    ArgumentConversion::Exact
                 }
                 _ if target == Oid::ANYCOMPATIBLE && is_operator => {
                     let Some(ty) = source else { continue 'candidate };
@@ -330,6 +334,15 @@ fn select<C: FunctionCatalog + ?Sized, S: Signature>(
                 }
             });
         }
+        // An unknown operand takes the concrete range type of its peer.
+        // Different range types can have the same subtype but different bounds.
+        if let Some(range) = range {
+            for conversion in &mut conversions {
+                if *conversion == ArgumentConversion::Unknown(Oid::ANY_RANGE) {
+                    *conversion = ArgumentConversion::Unknown(range);
+                }
+            }
+        }
         if score > best {
             matches.clear();
             best = score;
@@ -355,6 +368,12 @@ fn select<C: FunctionCatalog + ?Sized, S: Signature>(
     let Some(routine) = selected.routine.builtin() else {
         return Ok(selected);
     };
+    if routine.comparison.is_some() && routine.args == [Oid::ANY_RANGE, Oid::ANY_RANGE] {
+        let range = inputs.iter().flatten().next().ok_or(ResolutionError::UnknownPolymorphicType)?;
+        if *range != Oid::INT4_RANGE {
+            return Err(ResolutionError::Unsupported);
+        }
+    }
     // A unary RECORD aggregate retains its argument's field descriptor.
     // The binder checks that the caller really supplies such a layout.
     let record_aggregate = routine.result == Oid::RECORD && routine.args == [Oid::RECORD]

@@ -390,6 +390,7 @@ impl NewIndex for StagedTablet<'_> {
         self,
         source: catalog_storage::IndexSource,
         unique: bool,
+        scan: Option<impl catalog_storage::IndexScan>,
         mut project: impl FnMut(&[u8], &[u8]) -> error::Result<storage_row::IndexRows>,
         duplicate: impl Fn(TabletId, &[u8], &[u8], error::Error) -> error::Result<()>,
     ) -> error::Result<()> {
@@ -435,6 +436,13 @@ impl NewIndex for StagedTablet<'_> {
         })?;
 
         run_statement(storage, tx, |statement| {
+            if let Some(scan) = scan {
+                let rows = rows.map(|row| {
+                    let (key, row) = row?;
+                    Ok((key, row.value))
+                });
+                return scan.scan(rows, |primary, row, entries| insert(statement, primary, row, entries));
+            }
             for row in rows {
                 let (primary, row) = row?;
                 insert(statement, &primary, &row.value, project(&primary, &row.value)?)?;

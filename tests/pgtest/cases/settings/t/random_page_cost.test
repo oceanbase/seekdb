@@ -1,0 +1,52 @@
+--disable_query_log
+SHOW random_page_cost;
+SET random_page_cost = 2;
+EXPLAIN (SETTINGS, COSTS OFF) SELECT 1;
+BEGIN;
+SET LOCAL random_page_cost = 0;
+SELECT current_setting('random_page_cost') AS active_setting;
+SAVEPOINT local_value;
+SELECT set_config('random_page_cost', '2', true) AS changed;
+ROLLBACK TO local_value;
+SHOW random_page_cost;
+COMMIT;
+SHOW random_page_cost;
+--error 22023
+SET random_page_cost = '-1';
+--error 22023
+SET random_page_cost = 'NaN';
+--error 22023
+SET random_page_cost = 'Infinity';
+--error 22023
+SET random_page_cost = 'abc';
+--error 22023
+SET random_page_cost = '1e309';
+SHOW random_page_cost;
+RESET random_page_cost;
+SHOW random_page_cost;
+SET random_page_cost = 1.23456789;
+SHOW random_page_cost;
+SET random_page_cost = 1e-50;
+SHOW random_page_cost;
+SET random_page_cost = 1.7976931348623157e308;
+SHOW random_page_cost;
+--error 22023
+SET random_page_cost = '1e-9999';
+SET random_page_cost = -0;
+SHOW random_page_cost;
+SET random_page_cost = '-0.0';
+SHOW random_page_cost;
+RESET random_page_cost;
+BEGIN;
+CREATE TEMP TABLE readings (k integer, v integer);
+INSERT INTO readings SELECT (i*73)%10000, i FROM generate_series(0,9999) AS s(i);
+CREATE INDEX readings_k ON readings(k);
+ANALYZE readings;
+INSERT INTO readings VALUES (0,101),(9999,999),(NULL,111);
+SET LOCAL random_page_cost=4;
+EXPLAIN (COSTS OFF) SELECT k,v FROM readings WHERE k < 3;
+SELECT k,v FROM readings WHERE k < 3 ORDER BY k,v;
+SET LOCAL random_page_cost=100;
+EXPLAIN (COSTS OFF) SELECT k,v FROM readings WHERE k < 3;
+SELECT k,v FROM readings WHERE k < 3 ORDER BY k,v;
+ROLLBACK;

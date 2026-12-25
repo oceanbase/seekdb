@@ -75,12 +75,7 @@ impl<T> Join<T> {
             input: Box::new(input),
             expressions: self.projection,
         };
-        Node::SubqueryFilter {
-            outer: Box::new(outer),
-            inner: Inner::Table(self.table),
-            predicates: Default::default(),
-            test: self.test,
-        }
+        Node::subquery_filter(Box::new(outer), Inner::Table(self.table), Vec::new(), self.test)
     }
 }
 

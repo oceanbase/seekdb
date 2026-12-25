@@ -1,0 +1,85 @@
+QUERY PLAN
+Aggregate
+  ->  Nested Loop
+        Filter: (r.x > 1)
+        ->  Seq Scan on l
+              Filter: (a > 1)
+        ->  Seq Scan on r
+count
+2
+count
+0
+QUERY PLAN
+Result
+  SubPlan Filter: ((r.y > l.b) AND (r.x > 1))
+  Filter: EXISTS(SubPlan exists_1)
+  ->  Seq Scan on l
+  SubPlan exists_1
+    ->  Seq Scan on r
+a	b
+1	1
+1	2
+NULL	2
+QUERY PLAN
+Result
+  ->  Seq Scan on l
+  SubPlan any_1
+    ->  Seq Scan on r
+a	b	hit
+1	1	f
+1	2	t
+2	3	t
+3	4	f
+NULL	2	NULL
+QUERY PLAN
+Result
+  Filter: (ALL ((l.a <> u.x) OR (l.b <> v.y)))
+  ->  Seq Scan on l
+  SubPlan all_1
+    ->  Nested Loop
+          ->  Seq Scan on r u
+          ->  Seq Scan on r v
+a	b
+1	1
+3	4
+QUERY PLAN
+Aggregate (actual rows=1.00 loops=1)
+  ->  Nested Loop Left Join (actual rows=7.00 loops=1)
+        Join Filter: (l.a = r.x)
+        Rows Removed by Join Filter: 10
+        ->  Seq Scan on l (actual rows=5.00 loops=1)
+        ->  Limit (actual rows=3.00 loops=5)
+              ->  Sort (actual rows=3.00 loops=5)
+                    Sort Key: r.x, r.y
+                    Sort Method: heapsort  Memory: 1kB
+                    ->  Seq Scan on r (actual rows=4.00 loops=5)
+count
+7
+n	n
+1	1
+a	n
+1	2
+1	2
+2	2
+3	2
+NULL	2
+nextval
+3
+QUERY PLAN
+Merge Full Join
+  Join Filter: false
+  ->  Seq Scan on l
+  ->  Materialize
+        ->  Seq Scan on r
+count
+9
+QUERY PLAN
+Aggregate
+  ->  Nested Loop
+        ->  Seq Scan on limits l
+        ->  Memoize
+              Cache Key: l.n
+              Cache Mode: binary
+              ->  Function Scan on generate_series s
+count	sum
+1800	3000

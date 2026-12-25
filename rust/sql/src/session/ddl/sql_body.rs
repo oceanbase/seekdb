@@ -18,6 +18,7 @@ use super::{Notices, Session};
 use crate::rows::DeferredChecks;
 use crate::session::{functions, nested::NestedSql, parse, Access, Parameters};
 use catalog::Oid;
+use sql_error::{Diagnostic, SqlState};
 use std::cell::RefCell;
 use std::num::NonZeroUsize;
 use values::ScalarValue;
@@ -72,6 +73,39 @@ impl Session {
         Ok(Some((columns, vec![row])))
     }
 
+    // proconfig stores names. A drop, rename, or membership change since
+    // CREATE FUNCTION must be visible to the invocation.
+    pub(super) fn function_role(
+        &self,
+        resolver: catalog::Resolver<'_, '_>,
+        name: &str,
+        definition: Option<&mut Notices>,
+    ) -> error::Result<Option<(u32, String, bool)>> {
+        if name == "none" {
+            return Ok(None);
+        }
+        let (role, superuser) = match resolver.role_identity(name) {
+            Ok(identity) => identity,
+            Err(catalog::Error::MissingMember("role", _)) => {
+                let message = format!(r#"role "{name}" does not exist"#);
+                if let Some(notices) = definition {
+                    notices.push((SqlState::UNDEFINED_OBJECT, message.clone()));
+                }
+                return Err(Diagnostic::error(SqlState::INVALID_PARAMETER_VALUE, message).into());
+            }
+            Err(error) => return Err(error.into()),
+        };
+        if !self.can_set_role(resolver, role)? {
+            if let Some(notices) = definition {
+                notices.push((SqlState::INSUFFICIENT_PRIVILEGE,
+                    format!(r#"permission will be denied to set role "{name}""#)));
+            }
+            return Err(Diagnostic::error(SqlState::INSUFFICIENT_PRIVILEGE,
+                format!(r#"permission denied to set role "{name}""#)).into());
+        }
+        Ok(Some((role.0, name.to_owned(), superuser)))
+    }
+
     pub(super) fn invocation_settings(
         &self,
         outer: &Access<'_>,
@@ -79,15 +113,28 @@ impl Session {
         caller: &variables::SessionSettings,
     ) -> error::Result<variables::SessionSettings> {
         let mut settings = caller.clone();
+        let mut role = None;
         let mut options = Vec::with_capacity(block.config.len());
         for item in &block.config {
             let (name, raw) = item.split_once('=').ok_or(catalog::Error::InvalidCatalog)?;
+            if name == variables::Key::Role.name() {
+                role = Some(raw);
+                continue;
+            }
             let key = Self::session_key(name.as_bytes())?;
             let value = Self::parse_parameter(&settings, key, raw)?;
             options.push((key, value));
         }
         settings.enter_function(options);
-        if block.definer {
+        if let Some(name) = role {
+            if block.definer || self.security_definer.get() {
+                return Err(Diagnostic::error(SqlState::INSUFFICIENT_PRIVILEGE,
+                    r#"cannot set parameter "role" within security-definer function"#).into());
+            }
+            self.check_restricted(r#"set parameter "role""#)?;
+            let identity = self.function_role(outer.resolver()?, name, None)?;
+            settings.set_identity(false, identity, false, true);
+        } else if block.definer {
             let resolver = outer.resolver()?;
             let user = resolver.user_name(block.role)?;
             let (id, superuser) = resolver.role_identity(&user)?;
@@ -113,6 +160,7 @@ impl Session {
         let tx = outer.owner.ok_or_else(sql_error::unsupported)?;
         let caller = outer.settings.map_or(self.execution_settings(), |(_, settings)| settings);
         let settings = self.invocation_settings(outer, block, parent.borrow().as_deref().unwrap_or(caller))?;
+        let role = Oid(settings.current_role());
         let local = RefCell::new(Some(Box::new(settings.clone())));
         let path = self.path_for(&settings);
         let access = Access {
@@ -125,7 +173,7 @@ impl Session {
         let start = self.notices.borrow().len();
         // Keep events local until the complete routine has succeeded.
         let checks = RefCell::default();
-        let result = self.with_execution_role(tx, block.role, || {
+        let result = self.with_routine_role(tx, role, block.definer, || {
             self.run_sql_commands(&access, block, args, commands, &checks)
         });
         if matches!(settings.get(variables::Key::ClientMinMessages),
@@ -295,6 +343,7 @@ impl Session {
                     column.sql_type = Some(function.result.clone());
                 }
                 let plan = analyzed.plan(current)?;
+                self.check_worker_read(access, &plan)?;
                 self.routine_records.borrow_mut().bind(block.oid, source, &plan, current)?;
                 let probe = self.cancellation_probe();
                 let control = self.nested_control(tx, &probe)?;
@@ -334,7 +383,11 @@ impl Session {
                 let tx = access.owner.ok_or_else(sql_error::unsupported)?;
                 let probe = self.cancellation_probe();
                 let control = self.nested_control(tx, &probe)?;
-                NestedSql::new(self, tx, control).write(
+                let mut nested = NestedSql::new(self, tx, control);
+                if let Some(settings) = access.statement_settings {
+                    nested = nested.with_settings(settings);
+                }
+                nested.write(
                     &mut checks.borrow_mut(),
                     write,
                     (Parameters::Prepared(&types), args),

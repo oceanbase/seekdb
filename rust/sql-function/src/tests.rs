@@ -171,6 +171,9 @@ fn only_executable_scalar_signatures_can_be_prepared_as_ordinary_calls() {
         if signature.variadic != Oid::INVALID {
             *call.argument_types.last_mut().unwrap() = signature.variadic.sql_type();
         }
+        if signature.oid == procedure::RANGE_EQ {
+            call.argument_types.fill(Oid::INT4_RANGE.sql_type());
+        }
         if signature.args().contains(&Oid::ANYENUM) {
             // A polymorphic call is executable only after type resolution.
             let concrete = SqlType::named_enum(Oid(20001), [(Oid(20002), "ready".into())]).unwrap();
@@ -200,6 +203,33 @@ fn only_executable_scalar_signatures_can_be_prepared_as_ordinary_calls() {
         FunctionManager::prepare(call),
         Err(PrepareError::NoScalarEntry(Oid::INVALID))
     );
+}
+
+#[test]
+fn range_equality_requires_the_same_concrete_range_type() {
+    let mut call = description(procedure::RANGE_EQ);
+    assert!(FunctionManager::prepare(call.clone()).is_err());
+    let integer_range = Oid::INT4_RANGE.sql_type();
+    call.argument_types[0] = integer_range.clone();
+    call.argument_types[1] = SqlType::range(Oid(20001), Oid::INT4).unwrap();
+    assert!(FunctionManager::prepare(call.clone()).is_err());
+    call.argument_types[1] = integer_range.clone();
+    let equal = FunctionManager::prepare(call).unwrap();
+    let value = |bytes: &[u8]| ScalarValue::from_bytes(&integer_range, bytes).unwrap();
+    with_context(|context| {
+        assert_eq!(
+            equal.invoke(&[value(b"[1,3)"), value(b"[1,3)")], &context),
+            Ok(ScalarValue::boolean(true))
+        );
+        assert_eq!(
+            equal.invoke(&[value(b"empty"), value(b"(,)")], &context),
+            Ok(ScalarValue::boolean(false))
+        );
+        assert_eq!(
+            equal.invoke(&[value(b"empty"), ScalarValue::NULL], &context),
+            Ok(ScalarValue::NULL)
+        );
+    });
 }
 
 #[test]

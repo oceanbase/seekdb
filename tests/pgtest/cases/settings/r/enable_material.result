@@ -1,0 +1,64 @@
+enable_material
+on
+enable_material
+off
+enable_material
+on
+enable_material
+off
+enable_material
+on
+enable_material
+off
+enable_material
+on
+QUERY PLAN
+Nested Loop Left Join (actual rows=3.00 loops=1)
+  Join Filter: (l.k = r.k)
+  Rows Removed by Join Filter: 7
+  ->  Seq Scan on outer_rows l (actual rows=3.00 loops=1)
+  ->  Materialize (actual rows=3.00 loops=3)
+        ->  Seq Scan on inner_rows r (actual rows=3.00 loops=1)
+k	k
+1	1
+2	NULL
+3	3
+QUERY PLAN
+Nested Loop Left Join (actual rows=3.00 loops=1)
+  Join Filter: (l.k = r.k)
+  Rows Removed by Join Filter: 7
+  ->  Seq Scan on outer_rows l (actual rows=3.00 loops=1)
+  ->  Seq Scan on inner_rows r (actual rows=3.00 loops=3)
+k	k
+1	1
+2	NULL
+3	3
+QUERY PLAN
+Nested Loop Left Join (actual rows=1.00 loops=1)
+  Join Filter: (l.k <> 2)
+  Rows Removed by Join Filter: 2
+  Filter: (s.v IS NULL)
+  Rows Removed by Filter: 4
+  ->  Seq Scan on outer_rows l (actual rows=3.00 loops=1)
+  ->  Append (actual rows=2.00 loops=3)
+        ->  Result (actual rows=1.00 loops=3)
+        ->  Result (actual rows=1.00 loops=3)
+k	v
+2	NULL
+enable_material
+on
+QUERY PLAN
+Aggregate (actual rows=1.00 loops=1)
+  ->  Nested Loop (actual rows=400.00 loops=1)
+        Join Filter: (lhs.k > 1)
+        Rows Removed by Join Filter: 105
+        ->  Seq Scan on rhs (actual rows=5.00 loops=1)
+              Filter: (y = 0)
+              Rows Removed by Filter: 96
+        ->  Seq Scan on lhs (actual rows=101.00 loops=5)
+count
+400
+count
+400
+count
+0

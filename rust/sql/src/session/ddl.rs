@@ -48,6 +48,24 @@ impl DatabaseRenames {
     }
 }
 
+pub(super) struct MaintenanceBudget<'a> {
+    control: executor::ExecContext<'a>,
+    limit: usize,
+}
+
+impl MaintenanceBudget<'_> {
+    fn workers(&self) -> Option<&dyn ::ddl::MaintenanceWorkers> {
+        (self.limit > 0).then_some(self)
+    }
+}
+
+impl ::ddl::MaintenanceWorkers for MaintenanceBudget<'_> {
+    fn with_workers(&self, requested: usize, operation: &mut dyn FnMut(usize)) {
+        let slots = self.control.reserve_workers(requested.min(self.limit));
+        operation(slots.count());
+    }
+}
+
 pub(super) use ::ddl::notices::Notices;
 
 mod access;
@@ -148,7 +166,7 @@ impl Session {
             // A failed scan leaves that definition available for REINDEX.
             self.active = Some(self.begin_transaction(false)?);
             let built = self.active.as_ref().ok_or_else(sql_error::invalid_row)
-                .and_then(|tx| build.finish(&self.ddl_context(tx)?));
+                .and_then(|tx| self.with_ddl_context(tx, |ddl| build.finish(ddl)));
             self.transaction(if built.is_ok() { TransactionCommand::Commit } else { TransactionCommand::Rollback })?;
             built.map_err(|error| parsed.locate(error))?;
         }
@@ -160,16 +178,33 @@ impl Session {
         // FINALIZE re-enters exactly the same second transaction.
         let pending = self.with_statement(true, |session, access, writer, _, _| {
             let resolver = access.resolver()?;
-            detach.begin(&session.ddl_context(writer.tx)?, resolver)
+            session.with_ddl_context(writer.tx, |ddl| detach.begin(ddl, resolver))
         })?;
         self.with_statement(true, |session, _, writer, _, _| {
-            pending.finish(&session.ddl_context(writer.tx)?)
+            session.with_ddl_context(writer.tx, |ddl| pending.finish(ddl))
         })?;
         Ok(super::Reply::Command("ALTER TABLE", None))
     }
 
-    pub(super) fn ddl_context<'a>(&'a self, tx: &'a engine::Transaction) -> error::Result<Ddl<'a>> {
-        self.ddl_for(tx, self.execution_settings())
+    pub(super) fn maintenance_budget(&self, settings: &variables::SessionSettings) -> MaintenanceBudget<'_> {
+        let control = self.statement_limits(
+            executor::ExecContext::default(), settings, &self.instance.active_workers,
+        );
+        let limit = if self.in_parallel() { 0 } else {
+            settings.max_parallel_workers().min(settings.max_parallel_maintenance_workers())
+        };
+        MaintenanceBudget { control, limit }
+    }
+
+    pub(super) fn with_ddl_context<T>(
+        &self,
+        tx: &engine::Transaction,
+        run: impl FnOnce(&Ddl<'_>) -> error::Result<T>,
+    ) -> error::Result<T> {
+        let settings = self.execution_settings();
+        let budget = self.maintenance_budget(settings);
+        let ddl = self.ddl_for(tx, settings)?.with_maintenance_workers(budget.workers());
+        run(&ddl)
     }
 
     fn ddl_for<'a>(&'a self, tx: &'a engine::Transaction, settings: &'a variables::SessionSettings) -> error::Result<Ddl<'a>> {
@@ -201,7 +236,9 @@ impl Session {
         let namespace = self.temporary.get().ok_or_else(sql_error::invalid_row)?;
         let snapshot = self.instance.engine().catalog_snapshot(tx)?;
         if actions.is_empty() && !snapshot.has_transaction_writes() { return Ok(registered.to_vec()); }
-        self.ddl_context(tx)?.apply_on_commit(namespace, &snapshot, registered.iter().chain(actions).copied())
+        self.with_ddl_context(tx, |ddl| {
+            ddl.apply_on_commit(namespace, &snapshot, registered.iter().chain(actions).copied())
+        })
     }
 
     fn stage_ddl(
@@ -250,6 +287,9 @@ impl Session {
         relations: &[crate::rows::CommonRows],
     ) -> error::Result<(super::Reply, Option<::ddl::host::IndexBuild>)> {
         use ::ddl::host::{StatementOptions, Outcome};
+        if self.procedural_argument.get() {
+            return Err(sql_error::unsupported());
+        }
         if command.creates_temporary_type() {
             self.check_restricted("create a type in a temporary schema")?;
         }
@@ -265,7 +305,10 @@ impl Session {
         }
         let current = statement.settings();
         let notice = |message| self.function_notice(message);
-        let ddl = self.ddl_for(tx, current)?.with_notice(&notice);
+        let budget = self.maintenance_budget(current);
+        let ddl = self.ddl_for(tx, current)?
+            .with_maintenance_workers(budget.workers())
+            .with_notice(&notice);
         if let Some(namespace) = namespace {
             ddl.ensure_temporary_namespace(namespace)?;
             namespace.record_access();

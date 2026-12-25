@@ -12,7 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use std::ops::{Bound, RangeBounds};
+use std::ops::{Bound, Range, RangeBounds};
 use std::sync::Arc;
 
 use crate::sstable::micro_block::{self, Cell, FlatDatum, FlatFinishOptions, FlatWriter};
@@ -325,10 +325,43 @@ enum ReadSelection {
     Framed(Arc<[u32]>),
 }
 
+/// Distances are in macroblocks, measured from the last demand read. Grow
+/// by one per block consumed, so short scans never fill a large window.
+#[derive(Default)]
+struct PrefetchWindow {
+    capacity: usize,
+    target: usize,
+    ahead: usize,
+}
+
+impl PrefetchWindow {
+    fn advance(
+        &mut self,
+        remaining: Range<usize>,
+        reverse: bool,
+        mut hint: impl FnMut(usize) -> bool,
+    ) {
+        self.ahead = self.ahead.saturating_sub(1);
+        while self.ahead < self.target.min(remaining.len()) {
+            let next = if reverse {
+                remaining.end - 1 - self.ahead
+            } else {
+                remaining.start + self.ahead
+            };
+            if !hint(next) {
+                break;
+            }
+            self.ahead += 1;
+        }
+        self.target = (self.target + 1).min(self.capacity);
+    }
+}
+
 struct RowCursor {
     bounds: (Bound<Vec<u8>>, Bound<Vec<u8>>),
     blocks: Option<std::ops::Range<usize>>,
     window: Option<crate::sstable::index::Window>,
+    prefetch: PrefetchWindow,
     rows: std::vec::IntoIter<StoredRow>,
     reverse: bool,
     selection: ReadSelection,
@@ -398,6 +431,7 @@ impl RowCursor {
             bounds,
             blocks: None,
             window: None,
+            prefetch: PrefetchWindow::default(),
             rows: Vec::new().into_iter(),
             reverse,
             selection,
@@ -551,6 +585,17 @@ impl RowCursor {
             if !self.pending_only || entry.single_through == u64::MAX {
                 self.rows = self.load(table, end, &entry)?.into_iter();
             }
+            if self.prefetch.capacity != 0 {
+                let remaining = self.blocks.as_ref().unwrap().clone();
+                self.prefetch.advance(remaining, self.reverse, |next| {
+                    // Never fault in another index page for a speculative read.
+                    // Only the demand path reports errors and decodes rows.
+                    if pin.as_ref().is_some_and(|page| !page.covers(next)) {
+                        return false;
+                    }
+                    table.macros.entry(next, &mut pin).is_ok_and(|(_, entry)| entry.object.prefetch())
+                });
+            }
             self.window = pin;
         }
     }
@@ -575,6 +620,11 @@ impl<T: AsRef<Sstable>> VersionRows<T> {
         };
         let cursor = RowCursor::new(bounds.into(), reverse, selection);
         Self { table, cursor }
+    }
+
+    pub fn with_prefetch(mut self, capacity: usize) -> Self {
+        self.cursor.prefetch.capacity = capacity;
+        self
     }
 }
 
@@ -606,6 +656,10 @@ impl<T: AsRef<Sstable>> Rows<T> {
     ) -> Self {
         Self(VersionRows::new(table, bounds, reverse, projection))
     }
+
+    pub fn with_prefetch(self, capacity: usize) -> Self {
+        Self(self.0.with_prefetch(capacity))
+    }
 }
 
 impl<T: AsRef<Sstable>> Iterator for Rows<T> {
@@ -623,3 +677,52 @@ impl<T: AsRef<Sstable>> Iterator for Rows<T> {
 }
 
 mod reuse;
+
+#[cfg(test)]
+mod tests {
+    use super::PrefetchWindow;
+
+    #[test]
+    fn prefetch_follows_the_scan_once_in_either_direction() {
+        for capacity in [0, 1, 16, 50, 1000] {
+            for reverse in [false, true] {
+                let mut window = PrefetchWindow { capacity, ..Default::default() };
+                let mut remaining = 17..145;
+                let mut hinted = Vec::new();
+                let mut farthest = 0;
+                while let Some(current) = if reverse { remaining.next_back() } else { remaining.next() } {
+                    window.advance(remaining.clone(), reverse, |next| {
+                        assert!(remaining.contains(&next));
+                        farthest = farthest.max(next.abs_diff(current));
+                        hinted.push(next);
+                        true
+                    });
+                }
+                // The first two reads establish direction and demand. With
+                // 128 blocks, the growing window meets the tail at depth 63.
+                let mut expected: Vec<_> = (17..145).collect();
+                if reverse {
+                    expected.reverse();
+                }
+                assert_eq!(hinted, if capacity == 0 { &[][..] } else { &expected[2..] });
+                assert_eq!(farthest, capacity.min(63));
+            }
+        }
+    }
+
+    #[test]
+    fn prefetch_stops_at_an_unavailable_page_and_resumes_on_demand() {
+        let mut window = PrefetchWindow { capacity: 50, ..Default::default() };
+        let mut hinted = Vec::new();
+        for current in 0..9 {
+            window.advance(current + 1..9, false, |next| {
+                if next >= 5 && current < 5 {
+                    return false;
+                }
+                hinted.push(next);
+                true
+            });
+        }
+        assert_eq!(hinted, [2, 3, 4, 6, 7, 8]);
+    }
+}

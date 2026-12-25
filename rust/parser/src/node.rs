@@ -252,37 +252,116 @@ impl Node {
         }
     }
 
-    /// Identify a statement shape within this build. Ignore source offsets
-    /// and constant values, retaining literal types and parameter numbers.
+    /// Identify the statement before rewriting or planning. Names include explicit
+    /// schema qualifiers and aliases. Like the parser's node tags, identifiers are
+    /// local to this build and do not encode resolved catalog OIDs.
     pub fn query_id(&self) -> i64 {
-        use std::hash::{DefaultHasher, Hash, Hasher};
-        let mut hash = DefaultHasher::new();
-        let mut stack = vec![self];
-        while let Some(node) = stack.pop() {
-            node.kind.hash(&mut hash);
-            node.children.len().hash(&mut hash);
-            // Membership and comparison operators carry error offsets.
-            match &node.operator {
-                Some(Operator::Binary(op)) => op.hash(&mut hash),
-                Some(Operator::Unary(op)) => op.hash(&mut hash),
-                Some(Operator::Membership(_)) | None => {}
+        use sql_types::postgres::hash_bytes_extended;
+
+        let mut hash = 0;
+        self.visit_query_shape(|kind, depth, flags, name| {
+            // Depth distinguishes trees with the same preorder sequence of nodes.
+            // Chain the hashes so memory usage is independent of the query length.
+            let mut header = [0; 24];
+            header[..4].copy_from_slice(&(kind as u32).to_le_bytes());
+            header[4..8].copy_from_slice(&(depth as u32).to_le_bytes());
+            header[8..16].copy_from_slice(&flags.to_le_bytes());
+            header[16..].copy_from_slice(&(name.len() as u64).to_le_bytes());
+            hash = hash_bytes_extended(&header, hash);
+            if !name.is_empty() {
+                hash = hash_bytes_extended(name, hash);
             }
-            if !crate::expression::is_literal(node) || node.kind == Kind::Parameter {
-                match node.kind {
-                    Kind::Binary | Kind::Any | Kind::All => {}
-                    Kind::ArrayComparison => (node.value & 1).hash(&mut hash),
-                    _ => node.value.hash(&mut hash),
-                }
-                node.as_text().hash(&mut hash);
-            }
-            stack.extend(node.children.iter().rev());
+        });
+        // Zero is reserved for a statement with no query identifier.
+        if hash == 0 {
+            1
+        } else {
+            hash as i64
         }
-        match hash.finish() as i64 { 0 => 1, id => id }
     }
 
     pub fn kind(&self) -> Kind { self.kind }
     pub fn as_text(&self) -> &[u8] { self.text.as_bytes() }
     pub fn span(&self) -> ast::Span { ast::Span { start: self.start, end: self.end } }
+
+    /// Visit a PostgreSQL query in preorder, reporting kind, depth, semantic
+    /// flags and name. Keep the meaning of the overloaded value field here
+    /// so consumers never need to distinguish flags from source offsets.
+    fn visit_query_shape(&self, mut visit: impl FnMut(Kind, usize, u64, &[u8])) {
+        let root = match self.kind {
+            Kind::Explain | Kind::ExplainCreateAs => self.children.last().unwrap_or(self),
+            _ => self,
+        };
+        // One iterator per level, even for wide VALUES lists.
+        let mut stack = vec![(Kind::Missing, std::slice::from_ref(root).iter())];
+        while !stack.is_empty() {
+            let depth = stack.len() - 1;
+            let (parent, siblings) = &mut stack[depth];
+            let Some(node) = siblings.next() else {
+                stack.pop();
+                continue;
+            };
+            let node = node.unparenthesized();
+            if matches!(node.kind, Kind::Hints | Kind::StringColumnName) {
+                continue;
+            }
+            // EXECUTE is a utility command. Its arguments are raw constants,
+            // unlike the typed constants normalized in the prepared body.
+            if root.kind == Kind::Execute && crate::expression::is_literal(node) {
+                visit(node.kind, depth, node.value, node.as_text());
+                continue;
+            }
+            if let Some((kind, flags)) = node.numeric_query_shape(*parent) {
+                visit(kind, depth, flags, &[]);
+                continue;
+            }
+            let flags = match node.kind {
+                Kind::Binary => node.binary_operator() as u64,
+                Kind::Unary => node.unary_operator() as u64,
+                Kind::Any | Kind::All | Kind::Ident | Kind::Collation
+                | Kind::SampleInt | Kind::SampleDecimal | Kind::Bool => 0,
+                Kind::Is => node.value | (crate::expression::is_test(node).value << 1),
+                Kind::Select => node.value & 2, // VALUES, independent of parentheses
+                Kind::ArrayComparison => node.value & 1, // ALL vs ANY
+                Kind::Limit => u64::from(node.value != 0), // FETCH WITH TIES
+                Kind::LockWait => u64::from(node.value == u64::MAX),
+                _ => node.value,
+            };
+            let name = match node.kind {
+                Kind::Ident | Kind::QualifiedOperator | Kind::ArrayComparison | Kind::SortKey
+                | Kind::CastType | Kind::DataType | Kind::Collation | Kind::DateUnit | Kind::Charset
+                | Kind::PgCurrentOf | Kind::Execute | Kind::SystemVariable => node.as_text(),
+                _ => &[],
+            };
+            visit(node.kind, depth, flags, name);
+            if !node.children.is_empty() {
+                stack.push((node.kind, node.children.iter()));
+            }
+        }
+    }
+
+    fn numeric_query_shape(&self, parent: Kind) -> Option<(Kind, u64)> {
+        use ast::UnaryOperator::{Minus, Plus};
+        // Positional references and type modifiers look like literals.
+        if self.kind == Kind::Int && matches!(parent, Kind::SortKey | Kind::Distinct | Kind::CastType | Kind::DataType) {
+            return Some((Kind::Int, self.value));
+        }
+        // A sign on a numeric constant contributes to its type, whereas
+        // negating a column is an operation in the expression tree.
+        let (number, negative) = match self.operator {
+            Some(Operator::Unary(sign @ (Plus | Minus))) => (self.children[0].unparenthesized(), sign == Minus),
+            _ => (self, false),
+        };
+        match number.kind {
+            Kind::Int => {
+                let wide = number.value > i32::MAX as u64 + u64::from(negative);
+                Some((Kind::Int, u64::from(wide)))
+            }
+            Kind::Uint if negative && number.value == 1 << 63 => Some((Kind::Int, 1)),
+            Kind::Uint | Kind::Number | Kind::Double => Some((Kind::Number, 0)),
+            _ => None,
+        }
+    }
 
     pub fn unparenthesized(&self) -> &Self {
         let mut node = self;
@@ -525,6 +604,10 @@ impl Node {
             .then(|| (crate::expression::quantified_query(node), node.kind == Kind::Any, node.value as usize))
     }
 
+    // ExprList tags 1 and 2 denote whole conflict images. A written ROW(...)
+    // remains a regular record even when all fields come from excluded.
+    pub(crate) const EXPLICIT_ROW: u64 = 3;
+
     pub fn conflict_image(&self) -> Option<ConflictImage> {
         let node = self.unparenthesized();
         if node.kind != Kind::ExprList {return None;}
@@ -538,6 +621,12 @@ impl Node {
     pub fn row_expression(&self) -> Option<&[Self]> {
         let node = self.unparenthesized();
         matches!(node.kind, Kind::ExprList | Kind::ValueVector).then(|| crate::query::row_elements(node))
+    }
+
+    /// GROUP BY expands (a, b) into keys, but ROW(a, b) is a single record.
+    pub fn implicit_row(&self) -> Option<&[Self]> {
+        let node = self.unparenthesized();
+        (node.kind == Kind::ExprList && node.value == 0).then_some(&node.children)
     }
 
     pub fn row_wildcard(&self) -> Option<&[Self]> {
@@ -859,23 +948,6 @@ impl Node {
 
     pub fn cursor_query(&self) -> Option<&Self> {
         self.children.first().filter(|_| self.kind == Kind::PgDeclareCursor)
-    }
-
-    pub(crate) const CURSOR_HOLD: u64 = 4;
-
-    pub(crate) const CURSOR_BINARY: u64 = 8;
-
-    pub fn cursor_binary(&self) -> bool {
-        self.kind == Kind::PgDeclareCursor && self.value & Self::CURSOR_BINARY != 0
-    }
-
-    pub fn cursor_hold(&self) -> bool {
-        self.kind == Kind::PgDeclareCursor && self.value & Self::CURSOR_HOLD != 0
-    }
-
-    pub fn cursor_scroll(&self) -> Option<bool> {
-        let scroll = self.value & !(Self::CURSOR_HOLD | Self::CURSOR_BINARY);
-        (self.kind == Kind::PgDeclareCursor && scroll != 0).then_some(scroll == 1)
     }
 
     pub fn move_only(&self) -> bool {
@@ -1640,5 +1712,68 @@ impl Node {
         }
         children.extend(query.with);
         Self::new(Kind::Select, children).value(u64::from(query.parenthesized) | (u64::from(query.values_list) << 1)).expression(0, 0)
+    }
+}
+
+#[cfg(test)]
+mod query_id_tests {
+    use crate::{parse, ParseMode, SqlMode, StackBounds};
+
+    fn identifier(sql: &str) -> i64 {
+        let mode = SqlMode::default();
+        let bounds = StackBounds {
+            low: 0,
+            high: usize::MAX,
+        };
+        let parsed = parse(sql.as_bytes(), mode, ParseMode::Sql, bounds)
+            .unwrap_or_else(|error| panic!("{sql}: {error:?}"));
+        let identifier = parsed.root().query_id();
+        assert_ne!(identifier, 0);
+        identifier
+    }
+
+    #[test]
+    fn ignores_explain_options_offsets_and_literal_payloads() {
+        for (left, right) in [
+            (
+                "select a + 1 from s.t where b <> 'short'",
+                "EXPLAIN (VERBOSE, FORMAT JSON) SELECT (A /* comment */ + 42) FROM s.t WHERE b != 'hello world'",
+            ),
+            ("select true, -2147483648, 3.14", "select false, 2, 5e3"),
+            ("select true is true", "select false is true"),
+            ("select a > any (select 1)", "select a  > any (select 123)"),
+            ("select a > all (array[1])", "select a  > all (array[17])"),
+            (
+                "select a order by a fetch first 1 row with ties",
+                "select a order by a fetch first 10 rows with ties",
+            ),
+            ("update t set a = 1 where b = 2", "update t set a = -90 where b = 0"),
+        ] {
+            assert_eq!(identifier(left), identifier(right), "{left} vs {right}");
+        }
+    }
+
+    #[test]
+    fn distinguishes_types_names_operators_and_structure() {
+        for (left, right) in [
+            ("select 1", "select '1'"),
+            ("select 1", "select 2147483648"),
+            ("select 1::int", "select 1::bigint"),
+            ("select 'a'::varchar(2)", "select 'a'::varchar(5)"),
+            ("select a from t", "select \"A\" from t"),
+            ("select a from s.t", "select a from r.t"),
+            ("select a from s.t", "select a from s.u"),
+            ("select a + 1", "select a - 1"),
+            ("select a is true", "select a is false"),
+            ("select a in (1, 2)", "select a not in (1, 2)"),
+            ("select a > any (array[1])", "select a > all (array[1])"),
+            ("select a, b order by 1", "select a, b order by 2"),
+            ("select f(g(a), b)", "select f(g(a, b))"),
+            ("select $1, $1", "select $1, $2"),
+            ("execute active_read(1)", "execute active_read(2)"),
+            ("execute active_read('a')", "execute active_read('b')"),
+        ] {
+            assert_ne!(identifier(left), identifier(right), "{left} vs {right}");
+        }
     }
 }

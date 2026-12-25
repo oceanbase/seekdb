@@ -19,6 +19,7 @@ use physical_plan::{IndexSearch, Operator as Node, PrimaryKeySelection, PrimaryS
 use crate::operator::{Cursor, ExecContext, MemoryLimit, PartitionReader, ReadInterruption, Scan, StatementReader};
 use physical_expr::{Error, EvalContext};
 use std::num::NonZeroUsize;
+use std::ops::RangeInclusive;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{sync_channel, Receiver};
 use values::{RowAccess, ScalarValue};
@@ -26,7 +27,21 @@ use values::{RowAccess, ScalarValue};
 type Row = Vec<ScalarValue>;
 type Message<E> = Result<Option<Vec<Row>>, E>;
 
-use crate::operator::reader::Invocation;
+use crate::operator::reader::{IndexIo, Invocation, WorkerIo};
+
+/// Combine adjacent planned ranges when fewer workers are available.
+/// Keep both unbounded tails and use exactly the same split for every scan.
+pub(super) fn worker_ranges(
+    planned: &[RangeInclusive<i64>],
+    workers: usize,
+) -> impl Iterator<Item = RangeInclusive<i64>> + '_ {
+    let workers = workers.min(planned.len());
+    (0..workers).map(move |id| {
+        let first = id * planned.len() / workers;
+        let last = (id + 1) * planned.len() / workers - 1;
+        *planned[first].start()..=*planned[last].end()
+    })
+}
 
 struct Stream<E> {
     channel: Receiver<Message<E>>,
@@ -73,8 +88,9 @@ fn partial<T, I, E: From<Error> + From<MemoryLimit> + From<ReadInterruption>>(
 ) -> Result<(), E> {
     // Probe only rows that survived the worker's scan qualifications.
     if let Some((slot, set)) = semi {
-        return partial(node, source, params, eval, memory, control, None, &mut |child| {
-            run(&mut |limit| loop {
+        let Node::Join { outer, .. } = node else { return Err(Error::InvalidProgram.into()) };
+        return partial(outer, source, params, eval, memory, control, None, &mut |child| {
+            let mut pull = |limit| loop {
                 control.check()?;
                 let Some(rows) = child(limit)? else { return Ok(None) };
                 let mut matches = Vec::new();
@@ -91,7 +107,11 @@ fn partial<T, I, E: From<Error> + From<MemoryLimit> + From<ReadInterruption>>(
                 if !matches.is_empty() {
                     return Ok(Some(matches));
                 }
-            })
+            };
+            match control.metrics {
+                Some(metrics) => measure(node, metrics, &mut pull, run),
+                None => run(&mut pull),
+            }
         });
     }
     let open = |run: &mut Run<'_, E>| {
@@ -128,8 +148,26 @@ pub(super) fn gather<R: StatementReader>(
     memory: &MemoryBudget,
     run: &mut Run<'_, R::Error>,
 ) -> Result<(), R::Error> {
+    let mut start = match leader_end {
+        None => i64::MIN,
+        Some(end) if keys.is_empty() && end < splits.first().copied().unwrap_or(i64::MAX) => end + 1,
+        _ => return Err(Error::InvalidProgram.into()),
+    };
+    let mut planned = Vec::with_capacity(splits.len() + 1);
+    for &end in splits {
+        if end < start || end == i64::MAX { return Err(Error::InvalidProgram.into()); }
+        planned.push(start..=end);
+        start = end + 1;
+    }
+    planned.push(start..=i64::MAX);
+    // Build and probe use the same slots in consecutive thread scopes.
+    // Even a non-participating leader must cover the full scan at zero.
+    let workers = control.reserve_workers(planned.len());
+    let count = workers.count();
+    let ranges = || worker_ranges(&planned, count);
+    let leader_end = if count == 0 { Some(i64::MAX) } else { leader_end };
     let mut budget = memory.reserve();
-    let (input, semi) = match input {
+    let (scan_input, semi) = match input {
         Node::Join {
             outer,
             inner: physical_plan::Inner::Table(table),
@@ -148,15 +186,15 @@ pub(super) fn gather<R: StatementReader>(
             let [slot] = probe.as_slice() else {
                 return Err(Error::InvalidProgram.into());
             };
-            let set = build_keys(reader, table, key.0, splits, leader_end, control)?;
+            let set = build_keys(reader, table, key.0, ranges(), leader_end, control, input)?;
             budget.grow(set.iter().map(|s| s.capacity() * 16).sum())?;
             (outer.as_ref(), Some((slot.0, set)))
         }
         _ => (input, None),
     };
-    let mut scan = input;
+    let mut scan = scan_input;
     while let Some(child) = scan.unary_input() { scan = child; }
-    let slots = input.scan_slots().ok_or(Error::MissingInput)?;
+    let slots = scan_input.scan_slots().ok_or(Error::MissingInput)?;
     let mut stores = Vec::new();
     let mut probe = None;
     match scan {
@@ -165,7 +203,8 @@ pub(super) fn gather<R: StatementReader>(
             match access {
                 ScanAccess::Table(PrimaryScan::Serial(PrimaryKeySelection::Full)) => (),
                 ScanAccess::Secondary { index, key: IndexSearch::Tuple(key) } if splits.is_empty() || keys.is_empty() => {
-                    probe = Some((reader.prepare_index(&storage, index)?, key));
+                    let mut io = R::index_io(control.io_owner(scan));
+                    probe = Some((io.read(|| reader.prepare_index(&storage, index))?, key));
                 }
                 _ => return Err(Error::MissingInput.into()),
             }
@@ -188,19 +227,6 @@ pub(super) fn gather<R: StatementReader>(
         let projection = mapping.as_ref().map(|(columns, child)| (columns.as_slice(), *child));
         branches.push((reader.snapshot(storage, index)?, R::layout(storage), projection));
     }
-    let mut start = match leader_end {
-        None => i64::MIN,
-        Some(end) if keys.is_empty() && end < splits.first().copied().unwrap_or(i64::MAX) => end + 1,
-        _ => return Err(Error::InvalidProgram.into()),
-    };
-    let mut ranges = Vec::with_capacity(splits.len() + 1);
-    for &end in splits {
-        if end < start || end == i64::MAX { return Err(Error::InvalidProgram.into()); }
-        ranges.push(start..=end);
-        start = end + 1;
-    }
-    ranges.push(start..=i64::MAX);
-    let count = ranges.len();
     let stop = AtomicBool::new(false);
     let interrupted = |now| stop.load(Ordering::Acquire) || control.execution().probe_cancelled(now);
     let participant = control.participant(count + 1).with_cancellation_probe(&interrupted);
@@ -211,15 +237,22 @@ pub(super) fn gather<R: StatementReader>(
         let mut arms = branches.iter();
         let stop = &stop;
         let mut active = None;
-        let mut index = if ordered { Some(branches[0].0.ordered(range.clone())?) } else { None };
+        let mut index = if ordered {
+            let mut io = R::index_io(control.io_owner(scan));
+            let rows = io.read(|| branches[0].0.ordered(range.clone()))?;
+            Some((rows, io))
+        } else { None };
         Ok::<_, R::Error>(move || -> Result<Option<Row>, R::Error> {
             if stop.load(Ordering::Acquire) { return Ok(None); }
             control.check()?;
-            if let Some(rows) = &mut index { return rows.next().transpose(); }
+            if let Some((rows, io)) = &mut index {
+                return io.read(|| rows.next().transpose());
+            }
             loop {
                 if active.is_none() {
                     let Some((snapshot, layout, mapping)) = arms.next() else { return Ok(None) };
-                    let cursor = snapshot.open(range.clone())?;
+                    let source = mapping.as_ref().and_then(|(_, branch)| branch.unary_input()).unwrap_or(scan);
+                    let cursor = snapshot.open(range.clone(), control.io_owner(source))?;
                     let mapped = mapping.map(|(columns, branch)| {
                         let read = control.metrics.and_then(|metrics| {
                             // forwarded_scan validated Projection -> Scan.
@@ -248,21 +281,23 @@ pub(super) fn gather<R: StatementReader>(
             }
         })
     };
+    let io = R::worker_io();
     std::thread::scope(|scope| {
+        let io = &io;
         let _stop = crate::operator::query::StopWorkers(&stop);
         let mut streams = Vec::new();
-        for range in ranges {
+        for range in ranges() {
             let (send, channel) = sync_channel(0);
             streams.push(Stream { channel, batch: Vec::new().into_iter().peekable(), done: false });
             let open = &open;
             std::thread::Builder::new().name("sql-gather".into()).stack_size(4 << 20)
                 .spawn_scoped(scope, move || {
+                    let _io = io.enter();
                     let result: Result<(), R::Error> = physical_expr::with_standalone_context(|eval| {
                         let control = participant;
                         let execution = control.execution();
                         let eval = eval.with_control(&execution);
-                        let mut memory = MemoryBudget::new(control.memory_budget_bytes(), control.spill_limit());
-                        memory.sort_target = control.sort_target;
+                        let memory = MemoryBudget::from_context(control);
                         let mut source = open(range)?;
                         partial(input, &mut source, params, eval, &memory, control, semi, &mut |pull| {
                             while let Some(batch) = pull(NonZeroUsize::new(64).unwrap())? {
@@ -301,8 +336,7 @@ pub(super) fn gather<R: StatementReader>(
                 let control = participant;
                 let execution = control.execution();
                 let eval = eval.with_control(&execution);
-                let mut memory = MemoryBudget::new(control.memory_budget_bytes(), control.spill_limit());
-                memory.sort_target = control.sort_target;
+                let memory = MemoryBudget::from_context(control);
                 partial(input, &mut source, params, eval, &memory, control, semi, &mut |local| {
                     let mut done = false;
                     run(&mut |max| {
@@ -337,9 +371,10 @@ fn build_keys<R: StatementReader>(
     reader: &R,
     table: &R::Table,
     slot: usize,
-    splits: &[i64],
+    ranges: impl Iterator<Item = RangeInclusive<i64>>,
     leader_end: Option<i64>,
     control: ExecContext<'_>,
+    owner: &Node<R::Table, R::Index>,
 ) -> Result<Vec<std::collections::HashSet<i64>>, R::Error> {
     use std::sync::{atomic::AtomicUsize, Mutex};
     let storage = reader.prepare_selected(table, &[slot])?;
@@ -350,9 +385,11 @@ fn build_keys<R: StatementReader>(
         .collect::<Vec<_>>();
     let bytes = AtomicUsize::new(0);
     let build = |range| -> Result<(), R::Error> {
-        let mut cursor = snapshot.open(range)?;
+        let mut cursor = snapshot.open(range, control.io_owner(owner))?;
+        let (mut read, mut inserted) = (0, 0);
         while let Some(row) = cursor.advance()? {
             control.check()?;
+            read += 1;
             let values = row.into_row_values(layout).map_err(Error::from)?;
             let Some(n) = values
                 .get(slot)
@@ -373,26 +410,29 @@ fn build_keys<R: StatementReader>(
                 return Err(MemoryLimit.into());
             }
             part.insert(n);
+            inserted += 1;
+        }
+        if let Some(metrics) = control.metrics {
+            metrics.record_build(owner, read, Some(inserted));
         }
         Ok(())
     };
+    let io = R::worker_io();
     std::thread::scope(|scope| -> Result<(), R::Error> {
+        let io = &io;
         let mut workers = Vec::new();
         let build = &build;
-        let mut start = leader_end.map_or(i64::MIN, |end| end.saturating_add(1));
-        for &end in splits.iter().chain(std::iter::once(&i64::MAX)) {
-            if end < start {
-                return Err(Error::InvalidProgram.into());
-            }
-            let range = start..=end;
+        for range in ranges {
             workers.push(
                 std::thread::Builder::new()
                     .name("sql-parallel-hash".into())
                     .stack_size(4 << 20)
-                    .spawn_scoped(scope, move || build(range))
+                    .spawn_scoped(scope, move || {
+                        let _io = io.enter();
+                        build(range)
+                    })
                     .map_err(|_| R::worker_unavailable())?,
             );
-            start = end.saturating_add(1);
         }
         if let Some(end) = leader_end {
             build(i64::MIN..=end)?;

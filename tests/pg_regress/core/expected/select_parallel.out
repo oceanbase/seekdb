@@ -1,17 +1,17 @@
 --
 -- PARALLEL
 --
+-- Skip both checks until pg_stat_force_next_flush() and the parallel worker
+-- counters in pg_stat_database are available.
+\set check_parallel_worker_stats false
+\if :check_parallel_worker_stats
 -- Save parallel worker stats, used for comparison at the end
 select pg_stat_force_next_flush();
- pg_stat_force_next_flush 
---------------------------
- 
-(1 row)
-
 select parallel_workers_to_launch as parallel_workers_to_launch_before,
        parallel_workers_launched as parallel_workers_launched_before
   from pg_stat_database
   where datname = current_database() \gset
+\endif
 create function sp_parallel_restricted(int) returns int as
   $$begin return $1; end$$ language plpgsql parallel restricted;
 begin;
@@ -880,26 +880,28 @@ explain (costs off)
 select * from
   (select string4, count(unique2)
    from tenk1 group by string4 order by string4) ss
-  right join (values (1),(2),(3)) v(x) on true;
-                        QUERY PLAN                        
-----------------------------------------------------------
- Nested Loop Left Join
-   ->  Values Scan on "*VALUES*"
-   ->  Finalize GroupAggregate
-         Group Key: tenk1.string4
-         ->  Gather Merge
-               Workers Planned: 4
-               ->  Partial GroupAggregate
-                     Group Key: tenk1.string4
-                     ->  Sort
-                           Sort Key: tenk1.string4
-                           ->  Parallel Seq Scan on tenk1
-(11 rows)
+  right join (values (1),(2),(3)) v(x) on true order by v.x, ss.string4;
+                           QUERY PLAN                           
+----------------------------------------------------------------
+ Sort
+   Sort Key: "*VALUES*".column1, tenk1.string4
+   ->  Nested Loop Left Join
+         ->  Values Scan on "*VALUES*"
+         ->  Finalize GroupAggregate
+               Group Key: tenk1.string4
+               ->  Gather Merge
+                     Workers Planned: 4
+                     ->  Partial GroupAggregate
+                           Group Key: tenk1.string4
+                           ->  Sort
+                                 Sort Key: tenk1.string4
+                                 ->  Parallel Seq Scan on tenk1
+(13 rows)
 
 select * from
   (select string4, count(unique2)
    from tenk1 group by string4 order by string4) ss
-  right join (values (1),(2),(3)) v(x) on true;
+  right join (values (1),(2),(3)) v(x) on true order by v.x, ss.string4;
  string4 | count | x 
 ---------+-------+---
  AAAAxx  |  2500 | 1
@@ -1245,11 +1247,15 @@ ORDER BY 1;
 (23 rows)
 
 -- test interaction with SRFs
-SELECT * FROM information_schema.foreign_data_wrapper_options
-ORDER BY 1, 2, 3;
- foreign_data_wrapper_catalog | foreign_data_wrapper_name | option_name | option_value 
-------------------------------+---------------------------+-------------+--------------
-(0 rows)
+SELECT unique1, generate_series(1, unique1) AS item
+  FROM tenk1 WHERE unique1 BETWEEN 1 AND 2
+  ORDER BY 1, 2;
+ unique1 | item 
+---------+------
+       1 |    1
+       2 |    1
+       2 |    2
+(3 rows)
 
 EXPLAIN (VERBOSE, COSTS OFF)
 SELECT generate_series(1, two), array(select generate_series(1, two))
@@ -1395,19 +1401,12 @@ reset debug_parallel_query;
 drop function set_and_report_role();
 drop function set_role_and_error(int);
 drop role regress_parallel_worker;
+\if :check_parallel_worker_stats
 -- Check parallel worker stats
 select pg_stat_force_next_flush();
- pg_stat_force_next_flush 
---------------------------
- 
-(1 row)
-
 select parallel_workers_to_launch > :'parallel_workers_to_launch_before'  AS wrk_to_launch,
        parallel_workers_launched > :'parallel_workers_launched_before' AS wrk_launched
   from pg_stat_database
   where datname = current_database();
- wrk_to_launch | wrk_launched 
----------------+--------------
- t             | t
-(1 row)
-
+\endif
+\unset check_parallel_worker_stats

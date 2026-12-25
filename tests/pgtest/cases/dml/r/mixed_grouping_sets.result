@@ -1,0 +1,27 @@
+flags	tx	mask	count	sum
+11	NULL	1	1	4
+00	NULL	1	3	11
+NULL	1	2	2	5
+NULL	2	2	2	10
+QUERY PLAN
+GroupAggregate
+  Sort Key: flags
+  Group Key: flags
+  Sort Key: tx
+  Group Key: tx
+  ->  Seq Scan on mixed_keys
+bucket	flags	tx	mask	count	sum
+1	00	NULL	1	2	3
+2	11	NULL	1	1	4
+2	00	NULL	1	1	8
+1	NULL	1	2	1	1
+1	NULL	2	2	1	2
+2	NULL	1	2	1	4
+2	NULL	2	2	1	8
+QUERY PLAN
+GroupAggregate
+  Sort Key: bucket, flags
+  Group Key: bucket, flags
+  Sort Key: bucket, tx
+  Group Key: bucket, tx
+  ->  Seq Scan on mixed_keys

@@ -1860,11 +1860,13 @@ impl Node {
         Some(SupportSyntax { kind: self.as_text(), name: TableNameSyntax::from_relation(&self.children[0]), command })
     }
 
-    pub fn pg_maintenance(&self) -> Option<(Option<TableNameSyntax<'_>>, bool, bool, bool, &[Node])> {
-        (self.kind == Kind::PgMaintenance).then(|| (
-            self.children.first().filter(|n| n.kind != Kind::Missing).map(TableNameSyntax::from_relation),
-            self.value & 1 != 0, self.value & 2 != 0, self.value & 4 != 0, &self.children[1..],
-        ))
+    pub fn maintenance_options(&self) -> (bool, bool, bool) {
+        (self.value & 1 != 0, self.value & 2 != 0, self.value & 4 != 0)
+    }
+
+    pub fn maintenance_tables(&self) -> impl Iterator<Item = (TableNameSyntax<'_>, &[Node])> {
+        self.children.iter().filter(|table| table.kind == Kind::PgMaintenanceTable)
+            .map(|table| (TableNameSyntax::from_relation(&table.children[0]), &table.children[1..]))
     }
 
     pub fn analyze_table(&self) -> Option<AnalyzeDefinition<'_>> {

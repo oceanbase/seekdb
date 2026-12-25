@@ -17,9 +17,10 @@
 pub(super) mod keys;
 mod scan;
 pub(super) use scan::{plan, PlanChoice};
-use super::{PreparedMetadata, Session, Statement};
+use super::{explain, Access, Parameters, PreparedMetadata, QueryRows, ReadPlan, Session, Statement};
 use sql_error::{Diagnostic, SqlState};
 use std::sync::{Arc, atomic::{AtomicI64, Ordering}};
+use values::ScalarValue;
 
 #[derive(Default)]
 pub(super) struct PlanUsage {
@@ -69,6 +70,57 @@ pub struct PreparedStatement {
     declaration: Option<String>,
 }
 
+// Keep the plan and its choice together until the statement snapshot is
+// accepted. Only rendering the selected plan charges pg_prepared_statements.
+pub(super) struct ExplainedRead<'a> {
+    plan: ReadPlan,
+    origins: Box<explain::Origins>,
+    choice: PlanChoice,
+    values: &'a [ScalarValue],
+    types: Parameters<'a>,
+    output: explain::PlanOutput,
+    summary: Option<explain::Summary>,
+}
+
+impl<'a> ExplainedRead<'a> {
+    pub(super) fn compile(
+        access: &Access<'_>,
+        query: crate::QuerySource<'_>,
+        metadata: &'a PreparedMetadata,
+        values: &'a [ScalarValue],
+        output: explain::PlanOutput,
+    ) -> error::Result<Self> {
+        let ((plan, origins, choice), summary) =
+            explain::Summary::planning(output.options, || plan(access, query, metadata, values, true))?;
+        Ok(Self {
+            plan, origins: origins.ok_or_else(sql_error::invalid_row)?, choice, values,
+            types: Parameters::Prepared(&metadata.parameters), output, summary,
+        })
+    }
+
+    pub(super) fn describe(self, access: &Access<'_>) -> error::Result<QueryRows> {
+        let description = self.origins.prepared(
+            access, &self.plan, &self.choice, self.values, self.output.options, None,
+        )?;
+        description.rows(access, self.output, None, self.summary.as_ref())
+    }
+
+    pub(super) fn analyze(
+        mut self, session: &Session, access: &Access<'_>, control: executor::ExecContext<'_>,
+        pending: &mut crate::rows::DeferredChecks,
+    ) -> error::Result<QueryRows> {
+        let start = explain::Summary::start_planning(&self.summary);
+        let bound = crate::relation_names::bind(access, self.types, self.values)?;
+        explain::Summary::planned(&mut self.summary, start);
+        let mut run = explain::Analysis::new(session, control, pending, &bound, self.output);
+        run.summary = self.summary;
+        let description = self.origins.prepared(
+            access, &self.plan, &self.choice, self.values, self.output.options, Some(&mut run),
+        )?;
+        run.output(access, description)
+    }
+}
+
 fn name(bytes: &[u8]) -> error::Result<&str> {
     std::str::from_utf8(bytes).map_err(|_| sql_error::syntax())
 }
@@ -79,6 +131,53 @@ fn missing(name: &str) -> error::Error {
         format!("prepared statement \"{name}\" does not exist"),
     )
     .into()
+}
+
+#[derive(Default)]
+pub(super) struct ExecuteArguments {
+    programs: Vec<Arc<physical_expr::PhysicalExpr>>,
+    pub(super) requires_transaction: bool,
+}
+
+impl ExecuteArguments {
+    pub(super) fn evaluate(
+        &self,
+        session: &Session,
+        access: &crate::rows::Access<'_>,
+        settings: Option<&super::AttemptSettings>,
+    ) -> error::Result<Vec<values::ScalarValue>> {
+        if self.programs.is_empty() {
+            return Ok(Vec::new());
+        }
+        // A transaction owner for a language handler does not give the parameter
+        // its own write snapshot or a queue for deferred constraints. Keep that
+        // restriction active across nested SQL, even when it creates a local queue.
+        struct Restore<'a>(&'a std::cell::Cell<bool>, bool);
+        impl Drop for Restore<'_> {
+            fn drop(&mut self) {
+                self.0.set(self.1);
+            }
+        }
+        let flag = &session.procedural_argument;
+        // Even a read-only argument may inherit pending changes from a DO
+        // block. It cannot write through that shared frame via set_config.
+        let _restore = (self.requires_transaction || settings.is_some())
+            .then(|| Restore(flag, flag.replace(true)));
+        let mut functions = super::functions::Calls::new(session, access);
+        if let Some(settings) = settings {
+            functions = functions.with_settings(settings);
+        }
+        let values = functions.evaluate(|eval| {
+            self.programs
+                .iter()
+                .map(|program| Ok(program.evaluate_with_context(&[], eval)?))
+                .collect()
+        })?;
+        if functions.changes().is_some() {
+            return Err(sql_error::unsupported());
+        }
+        Ok(values)
+    }
 }
 
 impl Session {
@@ -146,22 +245,29 @@ impl Session {
         )
     }
 
-    pub(super) fn execute_arguments(
+    pub(super) fn bind_execute_arguments(
         &self,
         access: &crate::rows::Access<'_>,
         metadata: &PreparedMetadata,
         args: &[parser::Node],
-    ) -> error::Result<Vec<values::ScalarValue>> {
+    ) -> error::Result<ExecuteArguments> {
         if args.is_empty() {
-            return Ok(Vec::new());
+            return Ok(ExecuteArguments::default());
         }
         let resolver = access.resolver()?;
         let catalog = binding::state::Binder::simple(resolver);
         let context = self.compile_settings().binding(b"", false);
         let mut programs = Vec::with_capacity(args.len());
+        let mut requires_transaction = false;
         for (slot, (node, ty)) in args.iter().zip(&metadata.parameters).enumerate() {
             let ty = ty.as_ref().ok_or_else(sql_error::unsupported)?;
             let expr = binding::bind_scalar_expression(node, context, &catalog, binding::ScalarUse::ExecuteArgument)?;
+            if expr.contains_set_returning_call() {
+                return Err(Diagnostic::error(
+                    SqlState::FEATURE_NOT_SUPPORTED,
+                    "set-returning functions are not allowed in EXECUTE parameters",
+                ).at_offset(node.span().start).into());
+            }
             let input = expr.sql_type().and_then(|ty| ty.builtin());
             let value =
                 binding::assignment_expression(&catalog, expr, ty.clone()).map_err(|e| {
@@ -182,19 +288,10 @@ impl Session {
                     report.hint = Some("You will need to rewrite or cast the expression.".into());
                     report.at_offset(node.span().start).into()
                 })?;
-            programs.push(plan_builder::build_row_assignment(&value, &[], ty.clone())?);
+            requires_transaction |= value.calls_procedural_function();
+            programs.push(plan_builder::build_session_assignment(&value, &[], ty.clone())?);
         }
-        let functions = super::functions::Calls::new(self, access);
-        let values = functions.evaluate(|eval| {
-            programs
-                .iter()
-                .map(|p| Ok(p.evaluate_with_context(&[], eval)?))
-                .collect()
-        })?;
-        if functions.changes().is_some() {
-            return Err(sql_error::unsupported());
-        }
-        Ok(values)
+        Ok(ExecuteArguments { programs, requires_transaction })
     }
 
     pub(super) fn deallocate(&mut self, key: &[u8]) -> error::Result<super::Reply> {

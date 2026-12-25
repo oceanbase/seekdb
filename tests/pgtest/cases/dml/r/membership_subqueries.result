@@ -1,0 +1,117 @@
+a	b
+1	1
+1	2
+2	2
+a	b
+3	3
+4	4
+NULL	3
+a	b
+3	3
+NULL	3
+a	b
+a	b
+1	2
+2	2
+a	b
+1	1
+2	2
+3	3
+4	4
+a	b
+1	1
+1	2
+2	2
+3	3
+4	4
+a	b
+3	3
+4	4
+NULL	3
+a	b
+1	1
+1	2
+2	2
+last_value
+2
+a	b
+1	1
+1	2
+a	b
+5	NULL
+QUERY PLAN
+Sort
+  Sort Key: a
+  ->  Result
+        Filter: (b IN ((InitPlan expr_1).col1, (InitPlan expr_2).col1))
+        InitPlan expr_1
+          ->  Result
+        InitPlan expr_2
+          ->  Result
+        ->  Append
+              ->  Seq Scan on rangep_0_to_100_1 rangep_1
+              ->  Seq Scan on rangep_0_to_100_2 rangep_2
+              ->  Seq Scan on rangep_0_to_100_3 rangep_3
+              ->  Seq Scan on rangep_100_to_200 rangep_4
+a	b
+1	1
+6	2
+57	2
+102	1
+a
+1
+a
+a
+1
+a
+1
+is_called
+f
+a
+1
+last_value
+1
+a
+1
+last_value
+2
+a
+1
+last_value
+4
+a
+1
+last_value
+2
+a
+1
+last_value
+4
+a
+1
+last_value
+6
+a
+1
+a
+1
+last_value
+1
+a
+1
+2
+last_value
+2
+b
+1
+last_value
+2
+a
+a
+1
+last_value
+3
+a
+2
+last_value
+1
