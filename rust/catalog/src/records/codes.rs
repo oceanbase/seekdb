@@ -106,7 +106,7 @@ impl<T: CatalogCode> Field for T {
         0
     }
 
-    fn write_field(&self, row: &mut super::RowEncoder) -> super::Result<()> {
+    fn write_field(&self, row: &mut super::RowEncoder) -> super::ImageResult<()> {
         row.push(Some(&[self.code()]))
     }
 
