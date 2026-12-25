@@ -607,6 +607,22 @@ fn row_calls_rebind_parameters_and_see_replaced_definitions() {
 }
 
 #[test]
+fn many_routines_rebind_their_arguments_and_casts_when_revisited() {
+    with_session(|session| {
+        // Create all routines first. DDL in the execution loop would
+        // invalidate earlier plans instead of exercising a busy session.
+        for i in 1..=40 {
+            query(session, &format!("CREATE FUNCTION offset_{i}(x int)
+                RETURNS bigint LANGUAGE plpgsql AS $$ BEGIN RETURN x + {i}; END $$")).unwrap();
+        }
+        for i in (1..=40).chain([1, 40, 3, 39]) {
+            let sql = format!("SELECT sum(offset_{i}(x))::bigint FROM generate_series(1,3) t(x)");
+            assert_eq!(query(session, &sql).unwrap()[0][0].as_i64().unwrap(), Some(6 + i * 3));
+        }
+    });
+}
+
+#[test]
 fn local_type_names_follow_the_current_search_path() {
     with_session(|session| {
         query(session, "CREATE SCHEMA shadow").unwrap();

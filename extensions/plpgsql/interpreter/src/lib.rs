@@ -37,6 +37,7 @@ use sql_spi::{
 };
 use sql_types::{Oid, SqlType};
 use values::{record, ScalarValue};
+use std::collections::VecDeque;
 use std::sync::{Arc, Mutex};
 type Resolver<'a> = &'a dyn Types;
 
@@ -48,7 +49,7 @@ fn text(value: impl AsRef<[u8]>) -> ScalarValue {
 pub struct Handler {
     // Owned by one handler instance. Never hold this lock while compiling,
     // calling the host, or executing a function (which may recurse).
-    programs: Mutex<Vec<Compiled>>,
+    programs: Mutex<VecDeque<Compiled>>,
 }
 
 struct Compiled {
@@ -77,7 +78,7 @@ impl Handler {
             && scalar(def.result)
             && def.args.iter().all(scalar);
         if eligible {
-            let cached = self.programs.lock().unwrap().iter()
+            let cached = self.programs.lock().unwrap().iter().rev()
                 .find(|entry| entry.oid == call.oid
                     && entry.source.as_ref() == def.source
                     && entry.name.as_ref() == def.name
@@ -95,10 +96,12 @@ impl Handler {
         if eligible && program.type_names.is_some() {
             let mut programs = self.programs.lock().unwrap();
             programs.retain(|p| p.oid != call.oid || p.args.as_ref() != def.args);
+            // A busy handler must still reuse routines compiled after the
+            // first sixteen. Active frames hold their own program references.
             if programs.len() >= 16 {
-                return Ok(program);
+                programs.pop_front();
             }
-            programs.push(Compiled {
+            programs.push_back(Compiled {
                 oid: call.oid,
                 name: def.name.into(),
                 source: def.source.into(),
