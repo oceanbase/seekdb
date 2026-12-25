@@ -9,9 +9,6 @@
 # Preserve upstream license and notice texts verbatim.
 licenses/** -whitespace
 
-# psql pads column headers and data in the copied regression output.
-tests/pg_regress/ci/expected/*.out -whitespace
-
 # All OceanBase code is auto-formatted using clang-format.
 *.c filter=codeformat
 *.cc filter=codeformat

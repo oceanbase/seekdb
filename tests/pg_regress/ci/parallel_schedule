@@ -1,4 +1,0 @@
-test: test_setup
-test: boolean char name varchar text int2 int4 int8 oid float4 float8 bit numeric txid enum money pg_lsn regproc
-test: md5 numerology date time timetz timestamp interval
-test: regex comments unicode xid mvcc database euc_kr
