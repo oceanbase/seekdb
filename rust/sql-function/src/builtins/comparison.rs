@@ -30,10 +30,18 @@ pub(crate) fn record_image(call: &FunctionCall<'_>) -> Result<ScalarValue, Funct
     Ok(ScalarValue::boolean(equal == positive))
 }
 
+// All integer overloads use the same lossless signed payload, including
+// mixed-width comparisons. The catalog fixes the operand types at bind time.
+#[inline]
+fn integer_order(call: &FunctionCall<'_>) -> Result<std::cmp::Ordering, FunctionError> {
+    let [a, b] = call.arguments() else { return Err(FunctionError::InvalidProgram) };
+    let left = a.as_i64()?.ok_or(FunctionError::TypeMismatch)?;
+    let right = b.as_i64()?.ok_or(FunctionError::TypeMismatch)?;
+    Ok(left.cmp(&right))
+}
+
 pub(crate) fn integer_cmp(call: &FunctionCall<'_>) -> Result<ScalarValue, FunctionError> {
-    let left = call.value(0)?.as_i64()?.ok_or(FunctionError::TypeMismatch)?;
-    let right = call.value(1)?.as_i64()?.ok_or(FunctionError::TypeMismatch)?;
-    Ok(ScalarValue::bigint(left.cmp(&right) as i64))
+    Ok(ScalarValue::bigint(integer_order(call)? as i64))
 }
 
 fn compare(call: &FunctionCall<'_>, operation: Comparison) -> Result<ScalarValue, FunctionError> {
@@ -88,13 +96,26 @@ fn calendar_key(call: &FunctionCall<'_>, index: usize, ty: Oid, zoned: bool) -> 
 }
 
 macro_rules! comparisons {
-    ($($name:ident => $operation:ident),+ $(,)?) => {
+    ($($name:ident, $integer:ident => $operation:ident),+ $(,)?) => {
         $(
             pub(crate) fn $name(call: &FunctionCall<'_>) -> Result<ScalarValue, FunctionError> {
                 compare(call, Comparison::$operation)
+            }
+            pub(crate) fn $integer(call: &FunctionCall<'_>) -> Result<ScalarValue, FunctionError> {
+                if call.input_collation().is_some() {
+                    return Err(FunctionError::TypeMismatch);
+                }
+                Ok(ScalarValue::boolean(Comparison::$operation.test(integer_order(call)?)))
             }
         )+
     };
 }
 
-comparisons!(eq => Eq, ne => Ne, lt => Lt, le => Le, gt => Gt, ge => Ge);
+comparisons!(
+    eq, integer_eq => Eq,
+    ne, integer_ne => Ne,
+    lt, integer_lt => Lt,
+    le, integer_le => Le,
+    gt, integer_gt => Gt,
+    ge, integer_ge => Ge,
+);

@@ -484,6 +484,42 @@ fn implicit_character_coercion_only_discards_trailing_spaces() {
 }
 
 #[test]
+fn integer_comparisons_preserve_order_for_all_widths_and_strict_nulls() {
+    let mut checked = 0;
+    for signature in PROCEDURES {
+        let Some(operation) = signature.comparison else { continue };
+        let [left, right] = signature.args() else { continue };
+        let bounds = |ty: Oid| match ty {
+            Oid::INT2 => Some((i16::MIN as i64, i16::MAX as i64)),
+            Oid::INT4 => Some((i32::MIN as i64, i32::MAX as i64)),
+            Oid::INT8 => Some((i64::MIN, i64::MAX)),
+            _ => None,
+        };
+        let (Some((lo, hi)), Some((min, max))) = (bounds(*left), bounds(*right)) else {
+            continue;
+        };
+        let f = prepare(signature.oid);
+        with_context(|context| {
+            for (a, b) in [(lo, max), (hi, min), (lo, min), (hi, max), (-1, -1)] {
+                let inputs = [ScalarValue::bigint(a), ScalarValue::bigint(b)];
+                let expected = ScalarValue::boolean(operation.test(a.cmp(&b)));
+                assert_eq!(f.invoke(&inputs, &context), Ok(expected), "{:?}", signature.oid);
+            }
+            assert_eq!(
+                f.invoke(&[ScalarValue::NULL, ScalarValue::integer(1)], &context),
+                Ok(ScalarValue::NULL)
+            );
+            assert_eq!(
+                f.invoke(&[text("42"), ScalarValue::integer(1)], &context),
+                Err(FunctionError::TypeMismatch)
+            );
+        });
+        checked += 1;
+    }
+    assert_eq!(checked, 3 * 3 * 6);
+}
+
+#[test]
 fn comparisons_keep_integer_precision_bytes_and_fixed_character_padding() {
     let maximum = ScalarValue::bigint(i64::MAX);
     assert_eq!(
