@@ -42,13 +42,6 @@ fn document(plan: Value, summary: Option<(f64, Option<f64>)>) -> Value {
     result
 }
 
-pub(super) fn documents(plans: &[super::StatementPlan]) -> error::Result<QueryRows> {
-    let documents = plans.iter().map(|statement| {
-        document(statement.plan.json(), statement.summary.as_ref().map(super::Summary::times))
-    });
-    rows(&Value::Array(documents.collect()).to_string())
-}
-
 pub(in crate::session) fn rows(text: &str) -> error::Result<QueryRows> {
     let result = values::ScalarValue::from_bytes(&Oid::JSON.sql_type(), text.as_bytes())
         .map_err(|_| sql_error::invalid_row())?;

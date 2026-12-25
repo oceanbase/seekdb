@@ -34,14 +34,6 @@ impl Name {
         }
     }
 
-    pub(in crate::session::explain) fn rule_update() -> Self {
-        Self {
-            init: false,
-            kind: "update",
-            number: 1,
-        }
-    }
-
     pub(in crate::session::explain) fn conflict_guard() -> Self {
         Self {
             init: false,

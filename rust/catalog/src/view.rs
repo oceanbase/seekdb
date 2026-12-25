@@ -606,6 +606,16 @@ impl Attribute {
 }
 
 impl Reader<'_> {
+    pub(crate) fn view_default(self, field: &Attribute) -> Result<Option<query::Expr>> {
+        if field.atthasdef == 0 {
+            return Ok(None);
+        }
+        let d = self.lookup::<DefaultExpr>(Oid(2656), &pair(field.attrelid, field.attnum))?
+            .ok_or(Error::InvalidCatalog)?;
+        query::codec::decode_default(d.adbin.as_bytes(), &self.resolver())
+            .map(Some).map_err(|_| Error::InvalidCatalog)
+    }
+
     pub(crate) fn select_rule(self, class: &Class) -> Result<Rewrite> {
         self.rewrite_rule(class.oid, RETURN)?
             .ok_or(Error::InvalidCatalog)

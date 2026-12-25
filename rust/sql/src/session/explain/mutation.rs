@@ -12,17 +12,16 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! Bind the actions of a rewritten modification. Keep the
-//! target, its OLD scan and any rule actions distinct: they may name the
-//! same physical relation with different range aliases.
+//! Describe a modification and its input scan. They can name the same
+//! physical relation with different range aliases.
 mod modify;
 pub(in crate::session) use modify::Modification;
-pub(in crate::session) mod view;
+mod view;
 
 use super::{Access, Parameters, QueryRows};
 
 use crate::{WriteKind, session::write::{PairJoin, WritePlan}, write::WriteView};
-use catalog::{Relation, Resolver, TriggerEvent};
+use catalog::{Relation, Resolver};
 use crate::write::{ModifyTarget, TriggerView};
 use error::Result;
 use query::{Expr, Predicate};
@@ -214,22 +213,22 @@ pub(in crate::session) fn describe(
     access: &Access<'_>, write: crate::WriteSource<'_>, types: Parameters<'_>,
     options: parser::query::PgExplainOptions, named: Option<&crate::session::write::NamedWrite<'_>>,
 ) -> Result<QueryRows> {
-    let (plans, summary) = super::Summary::planning(options.summary, || {
+    let (plan, summary) = super::Summary::planning(options.summary, || {
         prepare(access, write, types, options.verbose, named)
     })?;
-    plans.rows(options.json, summary.as_ref())
+    plan.rows(options.json, None, summary.as_ref())
 }
 
 fn prepare(
     access: &Access<'_>, write: crate::WriteSource<'_>, types: Parameters<'_>,
     verbose: bool, named: Option<&crate::session::write::NamedWrite<'_>>,
-) -> Result<super::WritePlans> {
+) -> Result<super::Plan> {
     use crate::session::write::commands;
     let display = named.map_or(&[][..], |n| n.display);
     let query = write.into();
     let materialized = write.node.requires_cte_materialization();
     if materialized && commands::has_commands(query) {
-        return commands::describe(access, query, types, verbose, named).map(super::WritePlans::Single);
+        return commands::describe(access, query, types, verbose, named);
     }
     let validate = |columns: &[crate::SelectColumn]| {
         if let Some(named) = named { named.metadata.validate_result(columns)?; }
@@ -250,9 +249,9 @@ fn prepare(
     };
     if let Some(action) = merge_read(access, write.into(), types, verbose, display)? {
         validate(&[])?;
-        return Ok(action.plans(definitions));
+        return Ok(action.into_plan(definitions));
     }
-    let plan = WritePlan::describe_command(access, write, types)?;
+    let plan = WritePlan::compile(access, write, types)?;
     validate(plan.columns())?;
-    Ok(Modification::direct(access, &plan, verbose, display)?.plans(definitions))
+    Ok(Modification::direct(access, &plan, verbose, display)?.into_plan(definitions))
 }

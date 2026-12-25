@@ -40,9 +40,6 @@ pub(crate) struct Writer<'a> {
     pub(crate) resolver: catalog::Resolver<'a, 'a>,
     pub(crate) authorized_functions: std::collections::BTreeSet<catalog::Oid>,
     pub(crate) after_rows: Vec<RowEvent>,
-    pub(crate) update_rule: Option<KeyUpdate>,
-    pub(crate) statement_filter: Option<StatementFilter>,
-    pub(crate) suppress: Vec<(bool, std::sync::Arc<physical_expr::PhysicalExpr>)>,
     pub(crate) transitions: crate::session::trigger::TransitionTables,
     pub(crate) merge: bool,
     pub(crate) return_images: bool,
@@ -61,32 +58,7 @@ pub(crate) struct ReturnedRow {
     pub table: catalog::Oid,
 }
 
-pub(crate) struct KeyUpdate {
-    pub returns_row: bool,
-    pub key: usize,
-    pub fields: Vec<(usize, std::sync::Arc<physical_expr::PhysicalExpr>)>,
-}
-
-pub(crate) struct StatementFilter {
-    pub old: bool,
-    pub expr: Option<std::sync::Arc<physical_expr::PhysicalExpr>>,
-    pub instead: bool,
-    pub matched: usize,
-}
-
 impl Writer<'_> {
-    fn filter_statement(&mut self, old: &[ScalarValue], new: &[ScalarValue]) -> error::Result<bool> {
-        let Some(filter) = self.statement_filter.as_mut() else { return Ok(false) };
-        let image = if filter.old { old } else { new };
-        if let Some(expr) = &filter.expr {
-            if self.session.evaluate_rule(self.tx, expr, image)? != ScalarValue::boolean(true) {
-                return Ok(false);
-            }
-        }
-        filter.matched += 1;
-        Ok(filter.instead)
-    }
-
     pub(super) fn identity_value(&self, storage: &Relation, slot: usize) -> error::Result<ScalarValue> {
         let (_, sequence) = storage.identity_sequence(slot).ok_or(catalog::Error::InvalidCatalog)?;
         Ok(ScalarValue::bigint(self.sequences.borrow_mut().next(sequence, &self.engine.catalog_transaction(self.tx))?))
@@ -255,9 +227,6 @@ impl Writer<'_> {
             tx: self.tx,
             statement: self.statement,
             references: Default::default(),
-            update_rule: None,
-            statement_filter: None,
-            suppress: Vec::new(),
             after_rows: Vec::new(),
             transitions: Default::default(),
             merge: false,
@@ -388,14 +357,13 @@ fn check_record_domains(
     Ok(())
 }
 
-/// One execution of a write plan. Nested rules, COPY and referential
+/// One execution of a write plan. COPY and referential
 /// actions must never inherit checks from the caller's view chain.
 pub(crate) struct StatementRows<'w, 'a> {
     pub(crate) terms: Option<&'w crate::write::WriteTerms>,
     pub(crate) probing_conflict: bool,
     pub(crate) source_leaf: Option<catalog::Oid>,
     pub(crate) delete_key: Option<crate::write::PrimaryKeyLookup>,
-    pub(crate) delete_join: Option<(&'w crate::write::DeleteRuleJoin, executor::ExecContext<'w>)>,
     pub(crate) writer: &'w mut Writer<'a>,
     statement_checks: Option<(&'w [crate::write::ViewCheck], physical_expr::EvalContext<'w>)>,
 }
@@ -406,11 +374,11 @@ impl<'a> Writer<'a> {
         checks: &'w [crate::write::ViewCheck],
         eval: physical_expr::EvalContext<'w>,
     ) -> StatementRows<'w, 'a> {
-        StatementRows { writer: self, terms: None, probing_conflict: false, source_leaf: None, delete_key: None, delete_join: None, statement_checks: Some((checks, eval)) }
+        StatementRows { writer: self, terms: None, probing_conflict: false, source_leaf: None, delete_key: None, statement_checks: Some((checks, eval)) }
     }
 
     pub(crate) fn direct(&mut self) -> StatementRows<'_, 'a> {
-        StatementRows { writer: self, terms: None, probing_conflict: false, source_leaf: None, delete_key: None, delete_join: None, statement_checks: None }
+        StatementRows { writer: self, terms: None, probing_conflict: false, source_leaf: None, delete_key: None, statement_checks: None }
     }
 }
 
@@ -431,56 +399,15 @@ impl StatementRows<'_, '_> {
         if let Some(stats) = self.terms.map(|terms| &terms.insert) {
             let mut current = stats.get();
             if inserted { current.inserted += 1; }
-            else if self.writer.update_rule.is_none() { current.conflicts += 1; }
+            else { current.conflicts += 1; }
             stats.set(current);
         }
         Ok((inserted, normalized))
     }
 
-    // Rule actions see the original statement snapshot. Route a matching
-    // pair through UPDATE so constraints, indexes and references see both
-    // row images even when the original statement was a DELETE.
-    fn update_by_rule(
-        &mut self, table: &Relation, before: &[ScalarValue], image: &[ScalarValue],
-    ) -> error::Result<bool> {
-        let rule = self.writer.update_rule.as_ref().ok_or_else(sql_error::invalid_row)?;
-        let mut after = before.to_vec();
-        let mut assigned = Vec::new();
-        for (slot, expr) in &rule.fields {
-            after[*slot] = self.writer.session.evaluate_rule(self.writer.tx, expr, image)?;
-            assigned.push(table.codec().columns()[*slot].id);
-        }
-        self.writer.direct().update(table, before, &after, &assigned)
-    }
-
     fn insert_normalized(
         &mut self, target: &Relation, storage: &Relation, row: &[ScalarValue], arbiters: Option<&[engine::TabletId]>,
     ) -> error::Result<bool> {
-        if let Some(rule) = &self.writer.update_rule {
-            if arbiters.is_some() { return Err(sql_error::unsupported()); }
-            let slot = rule.key;
-            if let Some(value) = row[slot].as_i64().map_err(physical_expr::Error::from)? {
-                let key = crate::write::PrimaryKeyLookup { column: storage.codec().columns()[slot].id, value };
-                if storage.primary_probe(key.column).is_none() { return Err(sql_error::unsupported()); }
-                let mut scan = self.writer.direct();
-                scan.delete_key = Some(key);
-                let mut found = None;
-                scan.visit(storage, ScanBounds::Full, |prior| { found = Some(prior); Ok(()) })?;
-                let updated = if let Some(prior) = &found {
-                    self.update_by_rule(storage, prior.values(), row)?
-                } else {
-                    false
-                };
-                if let Some(trace) = self.terms.and_then(|t| t.insert_rule.as_deref()) {
-                    let mut stats = trace.get();
-                    stats.probes += 1;
-                    stats.hits += u64::from(found.is_some());
-                    stats.updated += u64::from(updated);
-                    trace.set(stats);
-                }
-                if found.is_some() { return Ok(false); }
-            }
-        }
         self.check_constraints(storage, row)
             .map_err(|e| crate::diagnostic::check_failure(&self.writer.details, self.writer.date_style, e, storage, row))?;
         let leaf = storage.leaf()?;
@@ -607,129 +534,6 @@ fn check_policy(writer: &Writer<'_>, target: &Relation, leaf: &Relation, row: &[
         format!(r#"new row violates row-level security policy{name} for table "{}""#, target.name)).into())
 }
 
-/// The rule equates the same immediate unique column on OLD and the
-/// update target. NULLs never match. A key can satisfy only one outer row.
-#[derive(Default)]
-struct MaterializedOld {
-    keys: Vec<i64>,
-    next: usize,
-    sorted: bool,
-}
-
-impl MaterializedOld {
-    fn push(&mut self, key: i64, control: executor::ExecContext<'_>, used: &mut usize) -> error::Result<()> {
-        if self.keys.len() == self.keys.capacity() {
-            let grow = self.keys.capacity().max(1);
-            control.account_bytes(used, grow.saturating_mul(std::mem::size_of::<i64>()))?;
-            self.keys.try_reserve_exact(grow).map_err(|_| sql_error::Diagnostic::error(
-                sql_error::SqlState::OUT_OF_MEMORY, "out of memory"))?;
-        }
-        self.keys.push(key);
-        Ok(())
-    }
-
-    fn matches(&mut self, key: i64, control: executor::ExecContext<'_>) -> error::Result<bool> {
-        if !self.sorted {
-            // Resume after the previous unique match. Both scans usually
-            // visit the same keys in sequence, but need not agree on order.
-            while let Some(&old) = self.keys.get(self.next) {
-                control.check()?;
-                self.next += 1;
-                if old == key {
-                    return Ok(true);
-                }
-            }
-            // A different scan order or visibility can put the match
-            // before the cursor. Reposition from the entire materialization
-            // without repeatedly rewinding it for every remaining target.
-            control.check()?;
-            self.keys.sort_unstable();
-            control.check()?;
-            self.sorted = true;
-        }
-        Ok(self.keys.binary_search(&key).is_ok())
-    }
-}
-
-impl crate::write::DeleteRuleJoin {
-    fn visit<const TRACK: bool>(
-        &self, storage: &Relation, engine: &engine::StorageEngine, snapshot: &engine::Snapshot,
-        control: executor::ExecContext<'_>,
-        probe_bound: &dyn Fn(&row_store::UniqueProbe, i64) -> error::Result<Option<row_store::RowKey>>,
-        consume: &mut dyn FnMut(Row) -> error::Result<()>, counts: &mut crate::write::RuleMetrics,
-    ) -> error::Result<()> {
-        let key = |row: &Row| -> error::Result<Option<i64>> {
-            let value = row.values().get(self.slot).ok_or_else(sql_error::invalid_row)?;
-            Ok(value.as_i64().map_err(physical_expr::Error::from)?)
-        };
-        if TRACK { counts.target.loops += 1; }
-        control.check()?;
-        let crate::write::DeleteRulePath::Point { value, index } = &self.path else {
-            // Collect OLD before any assignment can change a rule key.
-            let read = engine.read(storage.leaf()?.base.tablet, snapshot, None)?;
-            let mut inner = MaterializedOld::default();
-            let mut used = 0;
-            if TRACK { counts.original.loops += 1; }
-            let mut originals = scan(storage, storage, &read, ScanBounds::Full)?;
-            while let Some(old) = originals.advance()? {
-                control.check()?;
-                if TRACK { counts.original.rows += 1; }
-                if let Some(value) = key(&old)? {
-                    inner.push(value, control, &mut used)?;
-                }
-            }
-            let mut targets = scan(storage, storage, &read, ScanBounds::Full)?;
-            while let Some(target) = targets.advance()? {
-                control.check()?;
-                if TRACK { counts.target.rows += 1; }
-                let Some(value) = key(&target)? else { continue };
-                if TRACK { counts.materialized.loops += 1; }
-                if inner.matches(value, control)? {
-                    if TRACK { counts.materialized.rows += 1; }
-                    // The unrestricted path retains every match in
-                    // read_images until both scans have finished.
-                    let fields = target.into_values();
-                    control.account_rows(&mut used, std::slice::from_ref(&fields))?;
-                    consume(Row::from_values(fields))?;
-                }
-            }
-            return Ok(());
-        };
-        let bounds = || match index {
-            Some((_, probe)) => probe_bound(probe, *value),
-            None => Ok(Some(row_store::RowKey::new())),
-        };
-        fn selection(key: &[u8]) -> ScanBounds<'_> {
-            if key.is_empty() { ScanBounds::Full } else { ScanBounds::Encoded(key) }
-        }
-        let Some(outer) = bounds()? else { return Ok(()) };
-        let read = engine.read(storage.leaf()?.base.tablet, snapshot, None)?;
-        let mut targets = scan(storage, storage, &read, selection(&outer))?;
-        while let Some(target) = targets.advance()? {
-            control.check()?;
-            if key(&target)? != Some(*value) {
-                if TRACK { counts.target.removed += 1; }
-                continue;
-            }
-            if TRACK { counts.target.rows += 1; counts.original.loops += 1; }
-            let Some(inner) = bounds()? else { continue };
-            let mut originals = scan(storage, storage, &read, selection(&inner))?;
-            while let Some(old) = originals.advance()? {
-                control.check()?;
-                if key(&old)? == Some(*value) {
-                    // read_images evaluates residual DELETE filters here.
-                    // The unique key identifies this same target row.
-                    if TRACK { counts.original.rows += 1; }
-                    consume(old)?;
-                    break;
-                }
-                if TRACK { counts.original.removed += 1; }
-            }
-        }
-        Ok(())
-    }
-}
-
 impl StatementWriter for StatementRows<'_, '_> {
     type Storage = Relation;
     const MAX_ROW_BYTES: usize = engine::MAX_ROW_BYTES;
@@ -777,16 +581,6 @@ impl StatementWriter for StatementRows<'_, '_> {
             let locator = probe.locator(storage.leaf()?.base.tablet, &value, &row.value)?;
             Ok(Some(row_store::RowKey::from_slice(locator)))
         };
-        if let Some((join, control)) = self.delete_join {
-            let mut counts = crate::write::RuleMetrics::default();
-            if let Some(trace) = self.terms.and_then(|t| t.rule_metrics.as_deref()) {
-                counts = trace.get();
-                join.visit::<true>(storage, self.writer.engine, snapshot, control, &probe_bound, &mut consume, &mut counts)?;
-                trace.set(counts);
-                return Ok(());
-            }
-            return join.visit::<false>(storage, self.writer.engine, snapshot, control, &probe_bound, &mut consume, &mut counts);
-        }
         use crate::write::Interval;
         let clocks = sample.and_then(|counts| Some((counts, self.terms?.scan_times.as_ref()?)));
         // A unique-key lookup is part of the same physical scan, including misses.
@@ -875,7 +669,6 @@ impl StatementWriter for StatementRows<'_, '_> {
 
     fn insert(&mut self, storage: &Relation, row: &[ScalarValue], on_conflict_do_nothing: bool)
         -> error::Result<bool> {
-        if self.writer.filter_statement(&[], row)? { return Ok(false); }
         let Some(row) = self.writer.before_insert(storage, row)? else { return Ok(false) };
         self.insert_with_arbiters(storage, &row, on_conflict_do_nothing.then_some(&[])).map(|(inserted, _)| inserted)
     }
@@ -885,15 +678,6 @@ impl StatementWriter for StatementRows<'_, '_> {
     }
 
     fn delete(&mut self, storage: &Relation, row: &[ScalarValue]) -> error::Result<bool> {
-        if self.writer.filter_statement(row, &[])? { return Ok(false); }
-        if let Some(rule) = &self.writer.update_rule {
-            // SQL equality does not match NULL to itself. The UPDATE
-            // captures its own RETURNING row, but no DELETE was performed.
-            if !row[rule.key].is_null() {
-                self.update_by_rule(storage, row, row)?;
-            }
-            return Ok(false);
-        }
         let leaf = storage.route(row)?;
         if self.writer.modified_in_with(leaf, row)? {
             return Ok(false);
@@ -964,16 +748,6 @@ impl StatementWriter for StatementRows<'_, '_> {
             Some(row) => (&row.storage, row.before.as_slice(), row.after.as_slice()),
             None => (storage, before, after),
         };
-        if self.writer.filter_statement(before, after)? { return Ok(false); }
-        for (prior, condition) in &self.writer.suppress {
-            let image = if *prior { before } else { after };
-            if self.writer.session.evaluate_rule(self.writer.tx, condition, image)? == ScalarValue::boolean(true) {
-                if let Some(terms) = self.terms {
-                    terms.suppressed.set(terms.suppressed.get() + 1);
-                }
-                return Ok(false);
-            }
-        }
         let source = storage.route(before)?;
         if self.writer.modified_in_with(source, before)? {
             return Ok(false);

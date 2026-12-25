@@ -361,16 +361,6 @@ impl WriteCapabilities {
             if self.include_triggers {
                 writes.events = writes.triggers;
             }
-            for rule in reader.children::<Rewrite>(Oid(2693), class.oid)? {
-                if rule.is_instead != 0 && rule.ev_qual == "<>" {
-                    writes.events.0 |= match rule.ev_type.as_str() {
-                        "2" => Events::UPDATE,
-                        "3" => Events::INSERT,
-                        "4" => Events::DELETE,
-                        _ => continue,
-                    };
-                }
-            }
             let (query, _) = reader.view_definition(class)?;
             let mut columns = vec![writes.events; query.projection.len()];
             let rowid = ViewMapping::rowid_source(reader, &query)?;

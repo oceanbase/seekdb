@@ -967,67 +967,6 @@ impl<'n> ResolvedRelation<'_, 'n> {
         NonZeroU64::new(self.class._revision.try_into()?).ok_or(Error::InvalidCatalog)
     }
 
-    pub fn recursive_insert_rule(&self) -> Result<bool> {
-        if self.class.relhasrules != 0 && !self.is_view() {
-            for rule in self.reader.children::<Rewrite>(Oid(2693), self.oid())? {
-                if rule.ev_type == "3" && rule.is_instead != 0 && rule.ev_action.starts_with("INSERT ") && crate::rule::InsertAction::decode(&rule)?.target == self.oid() {
-                    return Ok(true);
-                }
-            }
-        }
-        Ok(false)
-    }
-
-    pub fn has_write_rules(&self) -> Result<bool> {
-        Ok(self.class.relhasrules != 0 && self.reader.children::<Rewrite>(Oid(2693), self.oid())?
-            .iter().any(|rule| rule.ev_type != "1" && rule.ev_enabled == "O"))
-    }
-
-    pub fn view_rule_target(&self, rule: &crate::ViewRule) -> Result<crate::RuleTarget> {
-        let dest = self.reader.require::<Class>(rule.target)?;
-        Ok(crate::RuleTarget {
-            oid: dest.oid, owner: self.class.relowner,
-            schema: self.reader.require::<Namespace>(dest.relnamespace)?.nspname,
-            table: dest.relname, columns: rule.assignments.iter().map(|(id, _)| *id).collect(),
-        })
-    }
-
-    /// Resolve the function from the write snapshot so a replacement
-    /// takes effect even for an existing trigger.
-    pub fn view_rule(&self, event: crate::TriggerEvent) -> Result<Option<crate::ViewRule>> {
-        let code = match event {
-            crate::TriggerEvent::Insert => "3", crate::TriggerEvent::Update => "2",
-            crate::TriggerEvent::Delete => "4", _ => return Ok(None),
-        };
-        for rule in self.reader.children::<Rewrite>(Oid(2693), self.oid())? {
-            if rule.ev_type == code && rule.ev_enabled == "O" && rule.ev_action.starts_with("VIEW ") {
-                return Ok(Some(crate::rule::StoredViewRule::load(self.reader, &rule)?.0));
-            }
-        }
-        Ok(None)
-    }
-
-    pub fn insert_projection(&self) -> Result<Option<crate::InsertProjection>> {
-        self.rule_projection("3")
-    }
-
-    pub fn update_projection(&self) -> Result<Option<crate::InsertProjection>> {
-        self.rule_projection("2")
-    }
-
-    fn rule_projection(&self, event: &str) -> Result<Option<crate::InsertProjection>> {
-        if !self.is_view() {
-            return Err(Error::WrongObjectType);
-        }
-        for rule in self.reader.children::<Rewrite>(Oid(2693), self.oid())? {
-            if rule.ev_type == event && rule.ev_action.starts_with("INSERT ") {
-                let action = crate::rule::InsertAction::decode(&rule)?;
-                return action.project(self.reader, self.oid()).map(Some);
-            }
-        }
-        Ok(None)
-    }
-
     pub fn view_check_option(&self) -> Option<crate::ViewCheckOption> {
         self.class.view_check_value().and_then(crate::ViewCheckOption::parse)
     }
@@ -1137,7 +1076,6 @@ impl<'n> ResolvedRelation<'_, 'n> {
     pub fn open_for_write(&self, path: SearchPath<'_>) -> Result<Relation> {
         if self.class.relkind == "m" { return Err(Error::WrongObjectType); }
         let mut table = self.open_with(Some(path))?;
-        table.has_rules = self.class.relhasrules != 0;
         if self.class.relhastriggers != 0 {
             table.triggers = Some(self.trigger_descriptors(path, table.codec().columns())?.into());
         }
@@ -1288,68 +1226,5 @@ impl Class {
             options.trim_matches(['{', '}']).split(',').any(|item|
                 item.split_once('=').is_some_and(|(name, value)| name == key &&
                     matches!(value.to_ascii_lowercase().as_str(), "on" | "true" | "1" | "yes"))))
-    }
-}
-
-impl Resolver<'_, '_> {
-    pub fn statement_rule(self, oid: Oid, event: crate::TriggerEvent) -> Result<Option<crate::StatementRule<Oid>>> {
-        let code = crate::rule::event_code(event)?;
-        for rule in self.reader.children::<Rewrite>(Oid(2693), oid)? {
-            if rule.ev_type == code && rule.ev_enabled == "O" && rule.ev_action.starts_with("STMT ") {
-                return Ok(Some(crate::rule::StoredStatementRule::load(self.reader, &rule)?.0));
-            }
-        }
-        Ok(None)
-    }
-
-    pub fn table_update_rule(self, oid: Oid, event: crate::TriggerEvent) -> Result<Option<crate::ViewRule>> {
-        let code = match event {
-            crate::TriggerEvent::Delete => "4", crate::TriggerEvent::Insert => "3",
-            _ => return Ok(None),
-        };
-        for rule in self.reader.children::<Rewrite>(Oid(2693), oid)? {
-            if rule.ev_type == code && rule.ev_enabled == "O" && rule.ev_action.starts_with("VIEW ") {
-                let (action, _) = crate::rule::StoredViewRule::load(self.reader, &rule)?;
-                if action.target == oid { return Ok(Some(action)); }
-            }
-        }
-        Ok(None)
-    }
-
-    /// A rewrite action sees the proposed NEW values before BEFORE ROW
-    /// triggers or storage normalization. Both kinds of generated columns
-    /// are expressions over that input. OLD still reads stored values.
-    pub fn rule_new_columns(self, table: &Relation) -> Result<query::VirtualColumns> {
-        if table.generated_columns().is_empty() {
-            return Ok(table.virtual_columns().clone());
-        }
-        let class = self.reader.require::<Class>(table.oid())?;
-        let schema = self.reader.column_schema(&class)?;
-        let mut expressions = std::collections::BTreeMap::new();
-        for column in &schema.columns {
-            if column.lifetime.contains(schema.generation) && column.definition.generated {
-                let storage = &column.definition.storage;
-                let expr = self.generation_expression(table.oid(), &storage.current_default)?;
-                expressions.insert(storage.id, crate::expression::specialize_tableoid(&expr, table.oid()).into_owned());
-            }
-        }
-        Ok(query::VirtualColumns::new(expressions))
-    }
-
-    pub fn row_rules(self, oid: Oid, event: crate::TriggerEvent) -> Result<Vec<crate::RowRule>> {
-        let mut actions = Vec::new();
-        let code = match event {
-            crate::TriggerEvent::Delete => "4",
-            crate::TriggerEvent::Update => "2",
-            crate::TriggerEvent::Insert => "3",
-            crate::TriggerEvent::Truncate => return Ok(actions),
-        };
-        for rule in self.reader.children::<Rewrite>(Oid(2693), oid)? {
-            if rule.ev_type == code && rule.ev_enabled == "O"
-                && rule.ev_action.starts_with("ROW ") {
-                actions.push(crate::rule::StoredRowRule::load(self.reader, &rule)?.0);
-            }
-        }
-        Ok(actions)
     }
 }

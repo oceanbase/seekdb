@@ -21,7 +21,7 @@ use binding::state::Binder;
 use crate::{TableReference, WriteSource};
 
 mod view;
-pub(crate) use view::{AlsoRule, ViewCommand, WriteView, ViewCheck, WriteInput};
+pub(crate) use view::{ViewCommand, WriteView, ViewCheck, WriteInput};
 
 pub use binding::WriteKind;
 pub use plan_builder::{ColumnDefault, WriteColumn};
@@ -35,7 +35,6 @@ pub(crate) enum ModifyTarget<T> {
 
 pub(crate) struct TriggerView {
     pub join: Option<Box<crate::rows::JoinedView>>,
-    pub also: Option<Box<AlsoRule>>,
     pub metadata: Table,
     pub name: String,
     pub layout: sql_types::RowLayout,
@@ -53,7 +52,6 @@ impl<T> ModifyTarget<T> {
 }
 
 pub(crate) struct WriteTable<T> {
-    pub(crate) update_actions: Vec<crate::rows::UpdateAction>,
     pub via_view: bool,
     pub base_reads: Option<catalog::ColumnAccess>,
     pub views: Vec<WriteView>,
@@ -78,8 +76,6 @@ impl<T> WriteTable<T> {
     pub(crate) fn row_details<I: Iterator<Item = u64>>(&self, modified: impl FnOnce() -> I) -> crate::diagnostic::RowDetails {
         use crate::diagnostic::RowDetails;
         let access = if self.via_view {
-            // Explicit rules need their own target mapping for diagnostics.
-            if self.views.is_empty() { return RowDetails::Hidden; }
             &self.base_reads
         } else {
             &self.access
@@ -172,17 +168,6 @@ impl ImageTiming {
     }
 }
 
-/// Only EXPLAIN records the independent bind and execution intervals of
-/// statements produced by rewrite. Action slots follow run_rules order.
-#[derive(Default)]
-pub(crate) struct RuleTiming {
-    pub summary: bool,
-    pub planning: Option<std::time::Duration>,
-    pub products: Vec<std::time::Duration>,
-    pub execution: Option<std::time::Duration>,
-    pub timing: bool,
-}
-
 /// Preserve the original qualifications separately from the view filters
 /// and internal locator probes which will be combined during lowering.
 #[derive(Default)]
@@ -195,14 +180,6 @@ pub(crate) struct WriteTerms {
     pub scan_times: Option<std::cell::RefCell<ImageClocks>>,
     pub leaf_images: std::cell::RefCell<Vec<executor::ImageStats>>,
     pub source: Option<Box<crate::session::WriteSourcePlan>>,
-    pub rules: Option<Box<crate::session::BoundRules>>,
-    pub statement: Option<Box<crate::session::StatementProducts>>,
-    pub suppressed: std::cell::Cell<u64>,
-    pub also_values: Vec<RuleValues>,
-    pub rule_time: Option<Box<RuleTiming>>,
-    pub row_metrics: Vec<crate::rows::RuleStats>,
-    pub insert_rule: Option<Box<std::cell::Cell<InsertRuleStats>>>,
-    pub rule_metrics: Option<Box<std::cell::Cell<RuleMetrics>>>,
     pub view_filters: Option<std::rc::Rc<crate::session::ViewFilters>>,
     pub view_input: Option<Box<crate::session::ViewInput>>,
     pub view_join: Option<Box<std::cell::RefCell<crate::session::ViewJoinMetrics>>>,
@@ -221,30 +198,13 @@ impl WriteTerms {
     }
 }
 
-/// Column provenance before NEW is substituted into each VALUES tuple.
-pub(crate) struct RuleValues {
-    pub columns: Vec<u64>,
-    pub assignments: Vec<(u64, query::Expr)>,
-}
-
-/// RETURNING NEW.* on a rule refers to the submitted update at the rule's
-/// view level. Its values can differ from the action and its trigger output.
-pub(crate) struct RuleImage {
-    pub view: catalog::Oid,
-    pub assignments: Vec<(u64, query::Expr)>,
-}
-
 pub(crate) struct CompiledWrite<T> {
-    pub(crate) update_actions: Vec<crate::rows::UpdateAction>,
-    pub(crate) rule_image: Option<Box<RuleImage>>,
     pub terms: Option<Box<WriteTerms>>,
     pub details: crate::diagnostic::RowDetails,
     pub table: ModifyTarget<T>,
     pub kind: WriteKind,
     pub(crate) operation: WriteOperation,
-    pub(crate) also: Vec<(catalog::Relation, WriteOperation)>,
     pub(crate) delete_key: Option<PrimaryKeyLookup>,
-    pub(crate) delete_join: Option<Box<DeleteRuleJoin>>,
     pub(crate) checks: Vec<ViewCheck>,
     pub(crate) visibility: Vec<ViewCheck>,
     pub(crate) views: Vec<WriteView>,
@@ -256,66 +216,6 @@ pub(crate) struct CompiledWrite<T> {
 pub(crate) struct PrimaryKeyLookup {
     pub column: u64,
     pub value: i64,
-}
-
-#[derive(Clone, Copy, Default)]
-pub(crate) struct InsertRuleStats {
-    pub probes: u64,
-    pub hits: u64,
-    pub updated: u64,
-}
-
-#[derive(Clone, Copy, Default)]
-pub(crate) struct RuleMetrics {
-    pub target: executor::ImageStats,
-    pub original: executor::ImageStats,
-    pub materialized: executor::ImageStats,
-}
-
-/// A rule joins the UPDATE target to OLD on a unique column. A point
-/// restriction propagates to both scans. Otherwise buffer the OLD keys.
-pub(crate) struct DeleteRuleJoin {
-    pub slot: usize,
-    pub path: DeleteRulePath,
-    pub source: String,
-    pub target: String,
-    pub inherited: bool,
-}
-
-pub(crate) enum DeleteRulePath {
-    Materialize,
-    Point { value: i64, index: Option<(Vec<u8>, row_store::UniqueProbe)> },
-}
-
-impl DeleteRuleJoin {
-    pub fn bind(resolver: catalog::Resolver<'_, '_>, table: &catalog::Relation, key: Option<PrimaryKeyLookup>,
-        alias: &[u8], only: bool) -> error::Result<Option<Box<Self>>> {
-        if !table.has_rules || table.has_descendants() { return Ok(None); }
-        // The catalog already checked that OLD and the target have the
-        // same attribute number. Only the target is a physical column ID.
-        let rule = resolver.table_update_rule(table.oid(), catalog::TriggerEvent::Delete)?;
-        let Some((column, _)) = rule.and_then(|r| r.key) else { return Ok(None) };
-        if key.is_some_and(|key| key.column != column) { return Ok(None); }
-        let (name, probe) = table.immediate_unique_probe(column).ok_or_else(sql_error::unsupported)?;
-        let slot = table.codec().columns().iter().position(|c| c.id == column).ok_or_else(sql_error::invalid_row)?;
-        let relation = catalog::TableName { schema: &table.schema_name, table: &table.name };
-        let inherited = !only && resolver.relation(relation)?.is_some_and(|r| r.inheritance_target());
-        let alias = std::str::from_utf8(alias)?;
-        let source = if inherited { format!("{alias}_1") } else { alias.to_owned() };
-        let target = match (inherited, alias == table.name) {
-            (true, true) => format!("{}_2", table.name),
-            (false, false) => table.name.clone(),
-            _ => format!("{}_1", table.name),
-        };
-        let path = match key {
-            Some(key) => DeleteRulePath::Point {
-                value: key.value,
-                index: (!inherited).then(|| (name.to_vec(), probe)),
-            },
-            None => DeleteRulePath::Materialize,
-        };
-        Ok(Some(Box::new(Self { slot, path, source, target, inherited })))
-    }
 }
 
 impl PrimaryKeyLookup {
@@ -397,11 +297,6 @@ pub(crate) fn lower_action<T>(
 ) -> error::Result<CompiledWrite<T>> {
     let WriteSource { node, settings, .. } = statement;
     let mut terms = settings.explain_write.map(|options| Box::new(WriteTerms {
-        rule_time: (options.summary || options.timing).then(|| Box::new(RuleTiming {
-            summary: options.summary,
-            timing: options.timing,
-            ..Default::default()
-        })),
         scan_times: (options.analyze && options.timing).then(Default::default),
         ..Default::default()
     }));
@@ -423,24 +318,10 @@ pub(crate) fn lower_action<T>(
     }
     let mut checks = view::ViewChecks::default();
     let mut visibility = conflict.then(view::ViewChecks::default);
-    let mut also = Vec::new();
-    let mut rule_image = None;
     let mut layers = table.views.iter().rev().peekable();
     while let Some(view) = layers.next() {
         let destination = layers.peek().map_or(&table.catalog, |v| &v.metadata);
-        if let Some(extra) = view.compile_also(resolver, &bound, terms.as_deref_mut())? { also.push(extra); }
-        if rule_image.is_none() {
-            rule_image = view.rule_image(&bound)?;
-        }
         view.project(resolver, destination, &mut bound, &mut checks, visibility.as_mut())?;
-    }
-    if let ModifyTarget::View(target) = &table.handle {
-        if let Some(rule) = &target.also {
-            also.push(rule.compile(resolver, &bound, terms.as_deref_mut(), |id| {
-                let slot = target.metadata.columns.iter().position(|c| c.id == id)?;
-                Some(target.defaults.get(slot)?.as_deref().cloned().unwrap_or(query::Expr::Null))
-            })?);
-        }
     }
     // Check the destination after applying view mappings. A view may
     // rename the storage key, and its first ordinary attribute also has ID 1.
@@ -492,24 +373,20 @@ pub(crate) fn lower_action<T>(
             }
         }
     }
-    if let (ModifyTarget::View(view), query::BoundWrite::Update(query::UpdateRows { filter, assignments, .. })) = (&mut table.handle, &bound) {
+    if let (ModifyTarget::View(view), query::BoundWrite::Update(query::UpdateRows { filter, .. })) = (&mut table.handle, &bound) {
         if let Some(join) = std::sync::Arc::get_mut(view).and_then(|v| v.join.as_deref_mut()) {
-            join.plan_update(filter, assignments)?;
+            join.push_filter(filter)?;
         }
     }
     let delete_key = PrimaryKeyLookup::bind(&bound);
     let plan_builder::BuiltWrite { operation, parameter_types } = plan_write(bound, &table.columns)?;
     check_default_privileges(resolver, &table.columns)?;
     Ok(CompiledWrite {
-        rule_image,
         terms,
-        also,
         delete_key,
-        delete_join: None,
         visibility: visibility.unwrap_or_default().compile(&table.columns, &table.virtuals, resolver)?,
         checks,
         details,
-        update_actions: table.update_actions,
         views: table.views,
         access: table.access,
         table: table.handle,
@@ -632,12 +509,10 @@ impl<T> CompiledWrite<T> {
         &'w self,
         writer: &'w mut crate::rows::Writer<'a>,
         eval: physical_expr::EvalContext<'w>,
-        control: executor::ExecContext<'w>,
     ) -> crate::rows::write::StatementRows<'w, 'a> {
         let mut rows = writer.statement(&self.checks, eval);
         rows.terms = self.terms.as_deref();
         rows.delete_key = self.delete_key;
-        rows.delete_join = self.delete_join.as_deref().map(|join| (join, control));
         rows
     }
 
@@ -697,7 +572,7 @@ impl<T> CompiledWrite<T> {
         &self, writer: &mut crate::rows::Writer<'_>, storage: &catalog::Relation, parameters: &[values::ScalarValue],
         eval: physical_expr::EvalContext<'_>, control: executor::ExecContext<'_>, batch: executor::WriteBatch<'_>,
     ) -> error::Result<(u64, u64)> {
-        let mut rows = self.statement_rows(writer, eval, control);
+        let mut rows = self.statement_rows(writer, eval);
         executor::WriteState {
             operation: &self.operation, writer: &mut rows, storage, eval, control,
         }.execute(parameters, batch)

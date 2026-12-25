@@ -15,7 +15,7 @@
 //! INSTEAD OF receives a view tuple. Only the SQL run by the
 //! trigger function can turn that tuple into stored rows.
 mod join;
-pub(crate) use join::{JoinMetrics, Stage};
+pub(crate) use join::JoinMetrics;
 use super::{Access, Target, Writer};
 use crate::rows::write::ReturnedRow;
 use crate::write::ViewCheck;
@@ -26,9 +26,7 @@ use values::{Row, ScalarValue};
 
 pub(in crate::session) struct ViewRows<'a, 'tx, 'read> {
     pub terms: Option<&'a crate::write::WriteTerms>,
-    pub joined: Option<join::ActionRows>,
     pub writer: &'a mut Writer<'tx>,
-    pub action: Option<&'a crate::rows::UpdateAction>,
     pub access: &'a Access<'read>,
     pub old: Option<&'a [ScalarValue]>,
     pub captured: &'a [ScalarValue],
@@ -47,18 +45,6 @@ impl ViewRows<'_, '_, '_> {
         assigned: &[u64],
     ) -> error::Result<bool> {
         let writer = &mut self.writer;
-        if let Some(action) = self.action {
-            return action.write(
-                writer,
-                old.ok_or_else(sql_error::invalid_row)?,
-                new.ok_or_else(sql_error::invalid_row)?,
-            );
-        }
-        if let Some(rows) = &mut self.joined {
-            let join = view.join.as_deref().ok_or_else(sql_error::invalid_row)?;
-            return rows.capture(join, old.ok_or_else(sql_error::invalid_row)?,
-                new.ok_or_else(sql_error::invalid_row)?, self.control);
-        }
         let Some(row) = writer.session.trigger_row(
             writer.tx,
             Target::View(view),
@@ -150,10 +136,10 @@ impl StatementWriter for ViewRows<'_, '_, '_> {
         }
         if let Some(join) = view.join.as_deref() {
             if let Some(stats) = self.terms.and_then(|t| t.view_join.as_deref()) {
-                return join::visit::<true>(&mut stats.borrow_mut().original,
+                return join::visit::<true>(&mut stats.borrow_mut(),
                     self.writer, join, self.control, self.eval, consume);
             }
-            return join::visit::<false>(&mut Stage::default(), self.writer, join, self.control, self.eval, consume);
+            return join::visit::<false>(&mut JoinMetrics::default(), self.writer, join, self.control, self.eval, consume);
         }
         let stored;
         let (plan, control) = if let Some(input) = self.terms.and_then(|t| t.view_input.as_deref()) {
@@ -217,7 +203,6 @@ impl super::WritePlan {
         control: ExecContext<'_>,
         input_batch: executor::WriteBatch<'_>,
         terms: Option<&crate::write::WriteTerms>,
-        action: Option<&crate::rows::UpdateAction>,
     ) -> error::Result<(u64, u64)> {
         let (input, old) =
             if self.source.is_some() && !matches!(self.target.kind, crate::WriteKind::Insert) {
@@ -240,32 +225,18 @@ impl super::WritePlan {
             .checked_sub(width)
             .ok_or_else(sql_error::invalid_row)?;
         let (mutation, captured) = input.split_at(split);
-        let joined = if view.join.as_deref().is_some_and(|j| j.action.is_some()) {
-            if self.source.is_some() || action.is_some() || !captured.is_empty() { return Err(sql_error::unsupported()); }
-            Some(join::ActionRows::default())
-        } else { None };
         let mut rows = ViewRows {
             terms,
-            joined, writer,
+            writer,
             access,
-            action,
             checks: &self.target.checks,
             eval,
             control,
             old,
             captured,
         };
-        let counts = executor::WriteState {
+        executor::WriteState {
             operation: &self.target.operation, writer: &mut rows, storage: view, eval, control,
-        }.execute(mutation, input_batch)?;
-        if let Some(joined) = rows.joined {
-            let join = view.join.as_deref().ok_or_else(sql_error::invalid_row)?;
-            let count = if let Some(stats) = rows.terms.and_then(|t| t.view_join.as_deref()) {
-                joined.execute::<true>(&mut stats.borrow_mut(), rows.writer, join, control)?
-            } else {
-                joined.execute::<false>(&mut JoinMetrics::default(), rows.writer, join, control)?
-            };
-            Ok((count, count))
-        } else { Ok(counts) }
+        }.execute(mutation, input_batch)
     }
 }

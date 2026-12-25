@@ -196,14 +196,6 @@ pub(crate) struct ViewInput {
 }
 
 impl ViewInput {
-    pub(in crate::session) fn for_product(&self) -> Self {
-        Self {
-            plan: self.plan.clone(),
-            origins: self.origins.clone(),
-            metrics: self.metrics.as_ref().map(|_| Default::default()),
-        }
-    }
-
     pub(in crate::session) fn bind(
         access: &Access<'_>,
         oid: catalog::Oid,
@@ -256,15 +248,6 @@ impl WriteSourcePlan {
         Ok(Self::input(origins.into(), options, gate, action_filter))
     }
 
-    pub(in crate::session) fn for_product(&self) -> Self {
-        Self::input(
-            self.origins.clone(),
-            self.options,
-            self.gate.clone(),
-            self.action_filter,
-        )
-    }
-
     fn input(
         origins: std::rc::Rc<Origins>,
         options: parser::query::PgExplainOptions,
@@ -301,25 +284,6 @@ impl WriteSourcePlan {
         Ok(Some(
             description.finish().with_gate(self.gate.as_deref(), None),
         ))
-    }
-
-    pub(in crate::session) fn rule_projection(
-        &self,
-        access: &Access<'_>,
-        table: &catalog::Relation,
-        operation: &physical_plan::write::WriteOperation,
-        input: &crate::rows::RowInput,
-    ) -> error::Result<()> {
-        if self.options.verbose {
-            if let crate::rows::RowInput::Rule { fields, .. } = input {
-                self.measured
-                    .borrow_mut()
-                    .as_mut()
-                    .ok_or_else(sql_error::invalid_row)?
-                    .rule_projection(access, table, operation, fields)?;
-            }
-        }
-        Ok(())
     }
 
     pub(in crate::session) fn write_leaves(&self) -> &[(crate::rows::BindingId, String)] {

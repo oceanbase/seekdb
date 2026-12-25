@@ -28,8 +28,6 @@ pub(crate) enum ViewCommand { Ordinary, Joined, Merge, Conflict, Copy }
 #[derive(Clone)]
 pub(crate) struct WriteView {
     command: ViewCommand,
-    pub rule: Option<catalog::ViewRule>,
-    pub(crate) also: Option<Box<AlsoRule>>,
     pub(crate) oid: catalog::Oid,
     pub(crate) name: String,
     check: Option<catalog::ViewCheckOption>,
@@ -132,7 +130,7 @@ impl WriteView {
         report.hint = Some(if command == ViewCommand::Merge {
             format!("To enable {action} the view using MERGE, provide an INSTEAD OF {event} trigger.")
         } else {
-            format!("To enable {action} the view, provide an INSTEAD OF {event} trigger or an unconditional ON {event} DO INSTEAD rule.")
+            format!("To enable {action} the view, provide an INSTEAD OF {event} trigger.")
         });
         report.into()
     }
@@ -143,7 +141,6 @@ impl WriteView {
         command: ViewCommand,
         mapping: catalog::ViewMapping,
         access: Option<catalog::ColumnAccess>,
-        rule: Option<catalog::ViewRule>,
     ) -> error::Result<Self> {
         let metadata = binding::catalog::view_metadata(view)?;
         if metadata.columns.len() != mapping.columns.len() {
@@ -160,8 +157,6 @@ impl WriteView {
         };
         Ok(Self {
             command,
-            rule,
-            also: None,
             oid: view.oid(),
             name: view.name().table.into(),
             check: view.view_check_option(),
@@ -173,45 +168,9 @@ impl WriteView {
         })
     }
 
-    /// Match NEW keys before assigning action expressions. A field omitted
-    /// by the caller still comes from the source view, not the destination
-    /// row found by the possibly changed key.
-    pub(crate) fn new_image_plans(
-        &self,
-        write: &parser::Node,
-    ) -> error::Result<(parser::Node, parser::Node, usize)> {
-        let rule = self.rule.as_ref().ok_or_else(sql_error::unsupported)?;
-        let mut fields = Vec::new();
-        for &(_, id) in &rule.new_keys {
-            let column = self
-                .metadata
-                .columns
-                .iter()
-                .find(|c| c.id == id)
-                .ok_or(catalog::Error::InvalidCatalog)?;
-            fields.push(column.name.as_slice());
-        }
-        let width = fields.len();
-        for column in &self.metadata.columns {
-            if !fields.contains(&column.name.as_slice())
-                && rule
-                    .assignments
-                    .iter()
-                    .any(|(_, expr)| expr.references_column(query::CatalogColumnId(column.id)))
-            {
-                fields.push(column.name.as_slice());
-            }
-        }
-        let (read, mutation) = write
-            .new_image_plans(&fields, width)
-            .ok_or_else(sql_error::unsupported)?;
-        Ok((read, mutation, width))
-    }
-
     /// Column IDs are local to a physical table. Rebind the bottom
     /// projection by inherited attribute identity, including its predicates.
     pub fn retarget(&mut self, leaf: &catalog::Relation) -> error::Result<()> {
-        if self.rule.is_some() || self.also.is_some() { return Err(sql_error::unsupported()); }
         let map = |id| -> error::Result<u64> { Ok(leaf.leaf_ids(&[id])?[0]) };
         let mut invalid = false;
         let mut replace = |mut var: query::Var, level| {
@@ -293,69 +252,6 @@ impl WriteView {
         }
     }
 
-    pub(super) fn rule_image(&self, write: &BoundWrite) -> error::Result<Option<Box<super::RuleImage>>> {
-        let Some(rule) = self.rule.as_ref().filter(|rule| rule.instead) else { return Ok(None) };
-        let BoundWrite::Update(query::UpdateRows { assignments, .. }) = write else { return Ok(None) };
-        if !matches!(rule.output, catalog::RuleOutput::New | catalog::RuleOutput::Old) {
-            return Ok(None);
-        }
-        let mut image = super::RuleImage { view: self.oid, assignments: Vec::new() };
-        if matches!(rule.output, catalog::RuleOutput::New) {
-            for item in assignments {
-                let id = item.column.0;
-                let value = match &item.value {
-                    AssignmentValue::Scalar(expr) => expr.clone(),
-                    AssignmentValue::Default => self.default_value(id),
-                    _ => return Err(sql_error::unsupported()),
-                };
-                image.assignments.push((id, value));
-            }
-        }
-        Ok(Some(Box::new(image)))
-    }
-
-    fn rule_assignments(
-        action: &catalog::ViewRule, destination: &Table, row: &[Assignment],
-        insert: bool, calls: &mut BTreeSet<catalog::Oid>, missing: impl Fn(u64) -> Option<Expr>,
-    ) -> error::Result<Vec<Assignment>> {
-        // NEW contains the submitted value, the view default, or NULL
-        // on INSERT. An unchanged UPDATE field comes from the OLD image.
-        let mut result = Vec::new();
-        for (id, expr) in &action.assignments {
-            let column = destination.columns.iter().find(|c| c.id == *id)
-                .ok_or(catalog::Error::InvalidCatalog)?;
-            let mut expr = expr.clone();
-            let mut invalid = false;
-            expr.substitute_columns(&mut |var, level| {
-                let id = var.catalog_id()?.0;
-                if level != 0 || var.relation.0 != 0 { invalid = true; return None; }
-                match row.iter().find(|a| a.column.0 == id).map(|a| &a.value) {
-                    Some(AssignmentValue::Scalar(expr)) => Some(expr.clone()),
-                    Some(AssignmentValue::Default) if !insert => Some(Expr::Null),
-                    Some(AssignmentValue::Default) | None => missing(id),
-                    _ => { invalid = true; None }
-                }
-            });
-            if invalid { return Err(sql_error::unsupported()); }
-            calls.extend(expr.called_functions());
-            result.push(Assignment { column: CatalogColumnId(*id),
-                target_type: column.column_type.sql_type.clone(), value: AssignmentValue::Scalar(expr) });
-        }
-        Ok(result)
-    }
-
-    pub(super) fn compile_also(
-        &self, resolver: catalog::Resolver<'_, '_>, write: &BoundWrite,
-        terms: Option<&mut super::WriteTerms>,
-    ) -> error::Result<Option<(catalog::Relation, super::WriteOperation)>> {
-        self.also.as_ref().map(|rule| rule.compile(resolver, write, terms, |id| Some(self.default_value(id)))).transpose()
-    }
-
-    fn default_value(&self, id: u64) -> Expr {
-        self.defaults.iter().find(|(slot, _)| self.metadata.columns[*slot].id == id)
-            .map_or(Expr::Null, |(_, default)| default.clone())
-    }
-
     fn assignments(
         &self,
         destination: &Table,
@@ -379,16 +275,6 @@ impl WriteView {
             calls.extend(expr.called_functions());
         }
 
-        if let Some(action) = self.rule.as_ref().filter(|a| a.instead) {
-            if !action.new_keys.is_empty() && self.command != ViewCommand::Joined {
-                return Err(sql_error::unsupported());
-            }
-            *row = Self::rule_assignments(action, destination, row, insert, calls, |id| {
-                if insert { Some(self.default_value(id)) }
-                else { Some(self.columns.get(id as usize - 1)?.expression.clone()) }
-            })?;
-            return Ok(());
-        }
         let mut assigned = BTreeSet::new();
         for assignment in row {
             let id = self.target(assignment.column.0, insert)?;
@@ -465,10 +351,7 @@ impl WriteView {
         if invalid {
             return Err(sql_error::unsupported());
         }
-        if self.rule.as_ref().is_some_and(|a| a.instead) {
-            checks.pending.clear();
-            checks.cascade = false;
-        } else if !matches!(write, BoundWrite::Delete(_)) {
+        if !matches!(write, BoundWrite::Delete(_)) {
             checks.cascade |= self.check == Some(catalog::ViewCheckOption::Cascaded);
             if (checks.cascade || self.check.is_some()) && !self.filter.is_empty() {
                 let conditions = self
@@ -510,11 +393,6 @@ impl WriteView {
                     });
                     filter.extend(self.filter.iter().cloned());
                     filter.extend(later);
-                }
-                if let Some((_, old)) = self.rule.as_ref().and_then(|a| a.key) {
-                    let operand = self.columns.get(old as usize - 1)
-                        .ok_or(catalog::Error::InvalidCatalog)?.expression.clone();
-                    filter.push(query::Predicate::NullTest { row_width: None, operand, negated: true });
                 }
                 if let BoundWrite::Update(query::UpdateRows { assignments, .. }) = write {
                     self.assignments(destination, assignments, false, &mut calls)?;
@@ -590,53 +468,5 @@ impl ViewChecks {
                 Ok(ViewCheck { name, conditions })
             })
             .collect()
-    }
-}
-
-/// A DO ALSO INSERT consumes its own copy of the submitted view tuple.
-/// This applies to both automatically writable and trigger-backed views.
-#[derive(Clone)]
-pub(crate) struct AlsoRule {
-    pub target: catalog::Relation,
-    pub action: catalog::ViewRule,
-}
-
-impl AlsoRule {
-    pub(super) fn compile(
-        &self, resolver: catalog::Resolver<'_, '_>, write: &BoundWrite,
-        terms: Option<&mut super::WriteTerms>,
-        default: impl Fn(u64) -> Option<Expr>,
-    ) -> error::Result<(catalog::Relation, super::WriteOperation)> {
-        let table = &self.target;
-        let BoundWrite::Insert(query::InsertValues { rows, .. }) = write else { return Err(sql_error::unsupported()) };
-        let mut terms = terms;
-        let time = terms.as_deref().and_then(|t| t.rule_time.as_ref())
-            .filter(|t| t.summary).map(|_| std::time::Instant::now());
-        if let Some(terms) = terms.as_deref_mut().filter(|_| rows.len() > 1) {
-            // Preserve the VALUES positions for supplied columns. Resolve
-            // omitted NEW fields with the same defaults as the actual write.
-            let columns: Vec<_> = rows[0].iter().map(|a| a.column.0).collect();
-            let mut assignments = self.action.assignments.clone();
-            for (_, expr) in &mut assignments {
-                expr.substitute_columns(&mut |var, level| {
-                    let id = var.catalog_id()?.0;
-                    if level == 0 && !columns.contains(&id) { default(id) } else { None }
-                });
-            }
-            terms.also_values.push(super::RuleValues { columns, assignments });
-        }
-        let metadata = table.metadata();
-        let mut calls = BTreeSet::new();
-        let rows = rows.iter().map(|row| WriteView::rule_assignments(&self.action, &metadata, row, true, &mut calls, &default))
-            .collect::<error::Result<Vec<_>>>()?;
-        for oid in calls { resolver.require_execute(oid)?; }
-        let write = BoundWrite::Insert(query::InsertValues { rows, on_conflict_do_nothing: false });
-        let columns = crate::rows::write_columns(table);
-        let plan = crate::write::plan_write(write, &columns)?;
-        super::check_default_privileges(resolver, &columns)?;
-        if let (Some(start), Some(times)) = (time, terms.and_then(|t| t.rule_time.as_mut())) {
-            times.products.push(start.elapsed());
-        }
-        Ok((table.clone(), plan.operation))
     }
 }
