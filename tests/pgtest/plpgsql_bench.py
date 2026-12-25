@@ -21,6 +21,15 @@ LOOPS = {
     "mixed": ("s := s+(i%7)*2; s := s-1;", lambda n: sum(2 * (i % 7) - 1 for i in range(1, n + 1))),
     "branch": ("IF i%2=0 THEN s := s+i; ELSE s := s-1; END IF;", lambda n: (n // 2)**2 - n % 2),
     "choose": ("s := s + CASE WHEN i%2=0 THEN 1 ELSE 2 END;", lambda n: (3 * n + 1) // 2),
+    "simplecase": ("s := s + CASE i%2 WHEN 0 THEN 1 ELSE 2 END;", lambda n: 2 * n - n // 2),
+    "shared": ("s := s + (i%3) + (i%3);", lambda n: 2 * sum(i % 3 for i in range(1, n + 1))),
+    "logical": ("IF (i%2=0 OR i%3=0) AND i<=n THEN s := s+1; END IF;", lambda n: n // 2 + n // 3 - n // 6),
+    "member": ("IF i%4 IN (1, 3) THEN s := s+1; END IF;", lambda n: (n + 1) // 2),
+    "bounds": ("IF i BETWEEN 10 AND n THEN s := s+1; END IF;", lambda n: max(0, n - 9)),
+    "distinct": ("IF i%2 IS DISTINCT FROM 1 THEN s := s+1; END IF;", lambda n: n // 2),
+    # The third argument would divide by zero on the last iteration.
+    "nonnull": ("s := s + coalesce(nullif(i%2, 0), 2, 1/(n-i));", lambda n: n + n // 2),
+    "least": ("s := s + least(i, 2);", lambda n: max(0, 2 * n - 1)),
     "widen": ("s := i;", lambda n: n),
 }
 
@@ -173,8 +182,8 @@ if __name__ == "__main__":
         cases.extend([("copy", 100000), ("row", 1000), ("sql", 1000)])
     if args.expressions:
         cases.extend(("scalar", n) for n in args.loops)
-        cases.extend([("multiply", 100000), ("mixed", 10000), ("branch", 10000),
-                      ("choose", 10000), ("widen", 10000)])
+        cases.extend((name, 100000 if name == "multiply" else 10000)
+                     for name in LOOPS if name != "scalar")
         cases.extend((name, 1000) for name in ROW_FUNCTIONS)
     with ExitStack() as stack:
         compare({key: stack.enter_context(connect(key)) for key in args.services},
