@@ -24,6 +24,7 @@ import socket
 import subprocess
 import sys
 import time
+from collections import Counter
 from pathlib import Path
 from typing import Dict, List, Optional, Set, Tuple
 
@@ -328,8 +329,8 @@ def resolve_schedule(script_dir: Path, suite: str, schedule_arg: Optional[str]) 
         return schedules_dir / "gate.schedule"
     if schedule_arg == "basic":
         return schedules_dir / "basic_track.schedule"
-    if schedule_arg == "core":
-        return script_dir / "core" / "parallel_schedule"
+    if schedule_arg in ("core", "ci"):
+        return script_dir / schedule_arg / "parallel_schedule"
     if schedule_arg == "full":
         if suite == "isolation":
             return upstream_dir / "isolation" / "isolation_schedule"
@@ -441,7 +442,7 @@ def main() -> int:
     parser.add_argument("--seekdb-arg", action="append", default=[], help="Extra argument forwarded to seekdb binary (repeatable)")
     parser.add_argument("--startup-timeout", type=int, default=60, help="Seconds to wait for self-started seekdb readiness")
     parser.add_argument("--suite", choices=("regress", "isolation"), default="regress")
-    parser.add_argument("--schedule", default="", help="psql | gate | basic | core | full | <custom schedule path>")
+    parser.add_argument("--schedule", default="", help="psql | gate | basic | core | ci | full | <custom schedule path>")
     parser.add_argument("--user", default="")
     parser.add_argument("--dbname", default="")
     parser.add_argument("--maintenance-db", default="")
@@ -458,9 +459,10 @@ def main() -> int:
 
     schedule_path = resolve_schedule(script_dir, args.suite, args.schedule)
     local_psql = schedule_path == script_dir / "schedules" / "psql.schedule"
-    core = schedule_path == script_dir / "core" / "parallel_schedule"
-    if core and args.suite != "regress":
-        parser.error("--schedule core requires --suite regress")
+    ci = schedule_path == script_dir / "ci" / "parallel_schedule"
+    curated = ci or schedule_path == script_dir / "core" / "parallel_schedule"
+    if curated and args.suite != "regress":
+        parser.error(f"--schedule {schedule_path.parent.name} requires --suite regress")
     if args.use_server_timezone and args.suite != "regress":
         parser.error("--use-server-timezone requires --suite regress")
     if local_psql and args.suite != "regress":
@@ -488,13 +490,20 @@ def main() -> int:
         return 2
 
     input_dir = script_dir / "upstream" / args.suite
-    if core:
-        input_dir = script_dir / "core"
+    if curated:
+        input_dir = schedule_path.parent
     elif local_psql:
         input_dir = script_dir / "local"
     if not input_dir.is_dir():
         print(f"Test directory not found: {input_dir}", file=sys.stderr)
         return 2
+    if ci:
+        # Extra *_N.out files let pg_regress accept alternate results.
+        ci_cases = {p.stem for p in (input_dir / "sql").glob("*.sql")}
+        expected = {p.stem for p in (input_dir / "expected").glob("*.out")}
+        if not ci_cases or ci_cases != expected:
+            parser.error(f"ci requires one expected output per SQL case. "
+                         f"Missing {sorted(ci_cases - expected)}, extra {sorted(expected - ci_cases)}")
 
     try:
         pg_bin_dir = resolve_pg_bin_dir(script_dir, args.pg_bin_dir or None, args.suite)
@@ -549,10 +558,11 @@ def main() -> int:
                 "stdout": server_log_fh,
                 "stderr": subprocess.STDOUT,
             }
-            if core:
+            if curated:
                 # Only the server started for this run needs access to COPY fixtures.
                 server_env = os.environ.copy()
-                server_env.setdefault("SEEKDB_COPY_ROOT", str(input_dir / "data"))
+                if ci or "SEEKDB_COPY_ROOT" not in server_env:
+                    server_env["SEEKDB_COPY_ROOT"] = str(input_dir / "data")
                 popen_kwargs["env"] = server_env
             if os.name != "nt":
                 popen_kwargs["start_new_session"] = True
@@ -576,7 +586,7 @@ def main() -> int:
             f"--schedule={schedule_path}",
         ]
         if args.suite == "regress":
-            if core:
+            if curated:
                 cmd.append(f"--expecteddir={input_dir}")
             if args.use_server_timezone:
                 # pg_regress overrides PGTZ after startup, before invoking psql.
@@ -613,7 +623,7 @@ def main() -> int:
     duration_sec = round(time.monotonic() - start_ts, 3)
     passed_tests, failed_tests = parse_tap_results(runner_output)
     unsupported_set = set()
-    if args.suite == "regress" and (args.unsupported_file or not core):
+    if args.suite == "regress" and (args.unsupported_file or not curated):
         unsupported_file = args.unsupported_file or script_dir / "schedules" / "unsupported.yaml"
         unsupported_set = load_unsupported_tests(Path(unsupported_file))
     xpass_tests = [str(item["name"]) for item in passed_tests if str(item["name"]) in unsupported_set]
@@ -667,6 +677,14 @@ def main() -> int:
 
     total_tests = len(passed_tests) + len(failed_tests)
     has_fatal_server_error = len(fatal_reasons) > 0
+    coverage_error = ""
+    if ci:
+        # Compare actual TAP results with the files so a schedule edit cannot silently skip a case.
+        planned = Counter(ci_cases)
+        executed = Counter(str(item["name"]) for item in passed_tests + failed_tests)
+        if planned != executed:
+            coverage_error = (f"ci must run each SQL case once. Missing {sorted(planned - executed)}, "
+                              f"unexpected or repeated {sorted(executed - planned)}")
 
     summary: Dict[str, object] = {
         "suite": args.suite,
@@ -690,6 +708,9 @@ def main() -> int:
         "output_dir": str(output_dir),
     }
 
+    if coverage_error:
+        summary["coverage_error"] = coverage_error
+        print(coverage_error, file=sys.stderr)
     summary_path = output_dir / "summary.json"
     summary_path.write_text(json.dumps(summary, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
 
@@ -711,7 +732,7 @@ def main() -> int:
 
     if has_fatal_server_error:
         return 3
-    if runner_proc.returncode != 0 or len(failed_tests) > 0 or total_tests == 0:
+    if runner_proc.returncode != 0 or len(failed_tests) > 0 or total_tests == 0 or coverage_error:
         return 1
     return 0
 

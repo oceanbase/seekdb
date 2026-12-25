@@ -5,6 +5,7 @@ This directory vendors the upstream PostgreSQL 19 (`REL_19_STABLE`) regression, 
 ## Directory layout
 
 - `core/`: Curated SQL and a single set of expected outputs generated on PostgreSQL 19. Run with `--schedule core`. Use explicit ordering where row order matters and check data changes independently of physical plans.
+- `ci/` holds independent copies of passing cases from `core/`, their primary expected outputs, COPY data and a dedicated `parallel_schedule`.
 - `upstream/COPYRIGHT`: Verbatim PostgreSQL License copyright notice exported from the upstream PostgreSQL root directory.
 - `upstream/regress/`: Upstream PostgreSQL `src/test/regress` test cases (`sql/`, `expected/`, `data/`, `parallel_schedule`, `resultmap`).
 - `upstream/isolation/`: Upstream PostgreSQL `src/test/isolation` concurrency specs (`specs/`, `expected/`, `isolation_schedule`).
@@ -68,6 +69,29 @@ Pass `--pg-bin-dir /path/to/pg19/bin` if client binaries are outside `PATH` and 
   --schedule gate \
   --dbname test
 ```
+
+### Run the seekrust CI suite
+
+Use a fresh instance for each run. The runner reads SQL, expected output and
+COPY data from `ci/` and checks that every SQL file ran exactly once.
+
+```bash
+./tests/pg_regress/run.sh --schedule ci \
+  --seekdb target/release/seekdb --run-dir "$(mktemp -d)" \
+  --pg-bin-dir build/pg19-client/bin --user root
+```
+
+To add a passing case, keep the original files and schedule in `core/` intact.
+
+1. Copy `core/sql/<case>.sql` and `core/expected/<case>.out` to the matching
+   directories in `ci/`. Preserve the bytes, including psql padding. Leave
+   alternate expected outputs in `core/`.
+2. Copy any required data into `ci/data/`. Include any prerequisite cases.
+3. Add each name once to `ci/parallel_schedule`. Keep `test_setup` on the
+   first line by itself. Tests on the same line run in parallel, and each
+   line finishes before the next one starts. Preserve the ordering in
+   `core/parallel_schedule` when adding groups.
+4. Run the full CI suite above. Fix any differences before adding the case.
 
 ### Standalone psql commands
 
