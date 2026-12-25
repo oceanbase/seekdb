@@ -113,10 +113,13 @@ struct Resolution {
 impl Resolution {
     // Replay negative lookups too. A previously unbound name can now
     // refer to a local variable instead of a column.
-    fn matches(&self, locals: &mut dyn sql_spi::Parameters) -> bool {
+    fn names_match(&self, locals: &mut dyn sql_spi::Parameters) -> bool {
         let Some(names) = &self.names else { return false };
-        self.preference == Some(Self::policy(locals.conflict()))
-            && names.iter().zip(&self.lookups).all(|(name, id)| locals.resolve(&[name]) == *id)
+        names.iter().zip(&self.lookups).all(|(name, id)| locals.resolve(&[name]) == *id)
+    }
+
+    fn matches(&self, locals: &mut dyn sql_spi::Parameters) -> bool {
+        self.preference == Some(Self::policy(locals.conflict())) && self.names_match(locals)
     }
 
     fn policy(mode: sql_types::query::NameConflict<'_>) -> sql_types::query::NameConflict<'static> {

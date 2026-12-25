@@ -251,7 +251,9 @@ impl SavedScalar {
     // Replay every simple-name lookup, including negative results. IDs are
     // local to this binding and cannot be treated as language variable slots.
     fn rebind(&self, locals: &mut dyn sql_spi::Parameters) -> error::Result<Option<Row>> {
-        if !self.resolution.matches(locals) {
+        // Scalar plans have no FROM, subqueries or output references.
+        // There is no competing column, but locals can still shadow each other.
+        if !self.resolution.names_match(locals) {
             return Ok(None);
         }
         let mut values = Row::with_capacity(self.parameters.len());
