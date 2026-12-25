@@ -202,14 +202,14 @@ impl CatalogEdit<'_> {
             return Err(Error::NotOwner("schema", ns.nspname));
         }
         // Schema ownership covers non-shared relations, including tables owned by other roles.
-        let mut tables: Vec<_> = read.all::<Class>()?.into_iter()
+        // The primary scan already gives the OID order required for locking.
+        read.all::<Class>()?.into_iter()
             .filter(|c| c.relnamespace == ns.oid && c.relkind == "r" && c.oid >= Oid(FIRST))
-            .collect();
-        tables.sort_by_key(|c| c.oid);
-        tables.into_iter().map(|class| {
-            let locked = self.lock_relation_path(class, ObjectLockMode::AccessExclusive)?;
-            self.open_locked(locked, schema)
-        }).collect()
+            .map(|class| {
+                let locked = self.lock_relation_path(class, ObjectLockMode::AccessExclusive)?;
+                self.open_locked(locked, schema)
+            })
+            .collect()
     }
 
     pub fn lock_reindex(

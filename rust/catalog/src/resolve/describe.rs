@@ -925,11 +925,10 @@ impl Resolver<'_, '_> {
     /// Base columns of candidate join indexes in planner traversal order.
     /// Predicate implication runs before parameterized paths are considered.
     pub fn join_index_columns(self, table: Oid) -> Result<(bool, Vec<Vec<u64>>)> {
-        let mut indexes = self.reader.index_entries(table)?;
-        indexes.sort_by_key(|i| std::cmp::Reverse(i.indexrelid));
+        let indexes = self.reader.index_entries(table)?;
         let mut partial = false;
         let mut columns = Vec::new();
-        for index in indexes.iter().filter(|i| i.indisvalid != 0) {
+        for index in indexes.iter().rev().filter(|i| i.indisvalid != 0) {
             partial |= index.indpred.is_some();
             let keys = index.indkey.split_whitespace().take(usize::try_from(index.indnkeyatts)?)
                 .filter_map(|s| s.parse::<u16>().ok().filter(|n| *n > 0))

@@ -83,10 +83,12 @@ impl CatalogEdit<'_> {
             let w = self.writer();
             let snapshot = w.tx.view()?;
             let read = Reader { snapshot: snapshot.as_ref(), ..w.read };
-            let mut links = read.children::<Inheritance>(Oid(2187), class.oid)?;
+            let links = read.children_in_lock_order(class.oid)?;
             let default = read.require::<Partitioned>(class.oid)?.partdefid;
-            links.sort_by_key(|link| link.inhrelid == default);
-            for link in links {
+            // Keep sibling order and visit the default partition last.
+            let ordinary = links.iter().filter(|link| link.inhrelid != default);
+            let fallback = links.iter().filter(|link| link.inhrelid == default);
+            for link in ordinary.chain(fallback) {
                 let leaf = self.lock_child(link.inhrelid, ShareRowExclusive)?;
                 self.copy_foreign_branch(key, &leaf, side, base)?;
             }

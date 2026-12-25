@@ -143,9 +143,8 @@ impl Reader<'_> {
         table: Oid,
         comments: bool,
     ) -> Result<Vec<CopiedStatistics>, Error> {
-        let mut rows = self.children::<Statistics>(Oid(3379), table)?;
-        rows.sort_by_key(|s| s.oid);
-        rows.into_iter()
+        self.children::<Statistics>(Oid(3379), table)?
+            .into_iter()
             .map(|row| {
                 let columns = row
                     .keys()?
