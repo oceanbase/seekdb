@@ -202,12 +202,15 @@ impl PreparedExpression {
                 debug_assert_eq!(stack.len(), 1);
                 stack.pop().ok_or(Error::MissingInput)
             }),
-            EvaluationPlan::Tree => self.root.eval(
-                &|_, _| Err(Error::MissingInput),
-                values,
-                *context,
-                Evaluation::Standalone,
-            ),
+            EvaluationPlan::Tree => match self.root.kind() {
+                Kind::Constant(value) => Ok(value.clone()),
+                _ => self.root.eval(
+                    &|_, _| Err(Error::MissingInput),
+                    values,
+                    *context,
+                    Evaluation::Standalone,
+                ),
+            },
         }
     }
 }

@@ -201,6 +201,25 @@ mod tests {
     }
 
     #[test]
+    fn prepared_literals_preserve_null_and_observe_cancellation() {
+        use crate::{ExecControl, PreparedExpression};
+        use sql_function::ExecutionInterruption;
+        with_test_context(|context| {
+            let cancelled = ExecControl::default().with_cancellation_probe(&|_| true);
+            for value in [ScalarValue::integer(17), ScalarValue::NULL] {
+                let literal = PhysicalExpr::constant(value.clone(), Oid::INT4.sql_type());
+                let plan = PreparedExpression::prepare(&literal, &[]).unwrap();
+                assert_eq!(
+                    plan.evaluate(&[], &context.with_control(&cancelled)),
+                    Err(Error::Interrupted(ExecutionInterruption::Cancelled))
+                );
+                assert_eq!(plan.evaluate(&[], &context), Ok(value));
+                assert_eq!(plan.evaluate(&[ScalarValue::NULL], &context), Err(Error::MissingInput));
+            }
+        });
+    }
+
+    #[test]
     fn prepared_calls_rebind_values_and_recover_after_errors() {
         use crate::{ExecControl, PreparedExpression};
         use sql_function::ExecutionInterruption;
