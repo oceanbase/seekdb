@@ -29,7 +29,7 @@ use values::ScalarValue;
 
 pub(super) struct Frame<'p> {
     pub program: &'p Program,
-    expressions: Vec<Option<Box<expressions::Bound<'p>>>>,
+    expressions: Vec<Option<expressions::Bound<'p>>>,
     resolver: Resolver<'p>,
     pub slots: Vec<Datum>,
     pub(super) set: Option<SetResult<'p>>,

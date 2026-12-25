@@ -564,6 +564,36 @@ fn repeated_expressions_follow_their_scope_across_nested_loops_and_rollback() {
 }
 
 #[test]
+fn expressions_distinguish_reordered_locals_from_changing_record_fields() {
+    with_session(|session| {
+        query(session, "CREATE FUNCTION use_slots(a int, b int) RETURNS int LANGUAGE plpgsql AS $$
+          DECLARE z int := b - a; s int := 0;
+          BEGIN
+            FOR i IN 1..4 LOOP
+              s := i + z*10 + a + s + i;
+            END LOOP;
+            RETURN s;
+          END $$").unwrap();
+        query(session, "CREATE FUNCTION use_fields(a int, b int) RETURNS int LANGUAGE plpgsql AS $$
+          DECLARE r record; x int := a*2; s int := 0;
+          BEGIN
+            FOR i IN 1..4 LOOP
+              IF i%2=0 THEN SELECT a+i AS lo, b+i AS hi INTO r;
+              ELSE SELECT b+i AS hi, a+i AS lo INTO r; END IF;
+              s := s + x*3 + b*2 + x + i + r.lo*10 + r.hi;
+            END LOOP;
+            RETURN s;
+          END $$").unwrap();
+        for (a, b, slots, fields) in [(3, 17, 592, 540), (5, -1, -200, 468), (3, 17, 592, 540)] {
+            let sql = format!("SELECT use_slots({a},{b}), use_fields({a},{b})");
+            let rows = query(session, &sql).unwrap();
+            assert_eq!(rows[0][0].as_i64().unwrap(), Some(slots));
+            assert_eq!(rows[0][1].as_i64().unwrap(), Some(fields));
+        }
+    });
+}
+
+#[test]
 fn row_calls_rebind_parameters_and_see_replaced_definitions() {
     with_session(|session| {
         for (increment, sum) in [(1, 152), (7, 248)] {

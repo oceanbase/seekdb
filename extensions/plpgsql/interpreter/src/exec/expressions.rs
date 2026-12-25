@@ -22,15 +22,15 @@ pub(super) struct Bound<'a> {
     plan: Box<dyn Plan + 'a>,
     result_type: Oid,
     parameterized: bool,
-    slots: Vec<usize>,
 }
 
 impl Bound<'_> {
     #[inline]
     fn evaluate(&self, frame: &[Datum]) -> error::Result<Option<Evaluated>> {
+        let Some(slots) = self.plan.expression_parameters() else { return Ok(None) };
         let value = self.plan.try_evaluate_with(&|index| {
             static NULL: ScalarValue = ScalarValue::NULL;
-            match &frame[*self.slots.get(index)?] {
+            match frame.get(*slots.get(index)?)? {
                 Datum::Null => Some(&NULL),
                 Datum::Scalar(_, value) => Some(value),
                 _ => None,
@@ -77,23 +77,30 @@ impl Execution<'_> {
             None => Destination::Expression(expr.assignment.as_deref()),
         };
         let result = if expr.row.is_none() {
-            let (plan, slots) =
-                crate::params::prepare_expression(self.host, &self.frame, scope, &expr.sql)?;
+            let plan = super::Bindings::Locals(&self.frame, scope).bind(self.host, |bind| {
+                self.host.prepare(&expr.sql, bind, sql_spi::Purpose::Expression)
+            })?;
+            // Field positions can change after a record assignment. Only
+            // direct scalar datum numbers are stable across evaluations.
+            let reusable = plan.expression_parameters().is_some_and(|slots| {
+                slots.iter().all(|&slot| {
+                    matches!(self.frame.slots.get(slot), Some(Datum::Null | Datum::Scalar(..)))
+                })
+            });
             let result_type = match plan.columns() {
                 [(_, ty)] => ty.builtin(),
                 _ => None,
             };
-            if let (Some(slots), Some(result_type)) = (slots, result_type) {
+            if let (true, Some(result_type)) = (reusable, result_type) {
                 // The first result has the same scalar contract as later
                 // evaluations. Avoid constructing a temporary record for it.
                 let rows = self.read_rows(&expr.sql, destination, &*plan)?;
                 let value = rows.first.into_iter().flatten().next().unwrap_or(ScalarValue::NULL);
-                let bound = Box::new(Bound {
+                let bound = Bound {
                     result_type,
                     parameterized: plan.parameterized(),
                     plan,
-                    slots,
-                });
+                };
                 let result = bound.result(value);
                 if self.frame.expressions.is_empty() {
                     self.frame.expressions.resize_with(self.frame.program.expression_count, || None);

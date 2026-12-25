@@ -34,7 +34,7 @@ struct Locals<'a, 'p> {
     host: &'a dyn Host,
     frame: &'a Frame<'p>,
     scope: Scope,
-    parameters: Vec<SlotRef>,
+    members: Vec<(usize, Member)>,
 }
 
 impl Bindings<'_, '_> {
@@ -45,29 +45,10 @@ impl Bindings<'_, '_> {
                 host,
                 frame,
                 scope: *scope,
-                parameters: Vec::new(),
+                members: Vec::new(),
             })),
         }
     }
-}
-
-/// Translate SQL parameter order into stable scalar slots. Record fields
-/// can change type or position when another query assigns the record.
-pub(super) fn prepare_expression<'a>(
-    host: &'a dyn Host,
-    frame: &Frame<'_>,
-    scope: Scope,
-    source: &[u8],
-) -> error::Result<(Box<dyn sql_spi::Plan + 'a>, Option<Vec<usize>>)> {
-    let mut locals = Locals { host, frame, scope, parameters: Vec::new() };
-    let plan = host.prepare(source, Bind::Named(&mut locals), sql_spi::Purpose::Expression)?;
-    let slots = plan.expression_parameters().and_then(|ids| {
-        ids.iter().map(|id| {
-            let &(slot, None) = locals.parameters.get(*id)? else { return None };
-            matches!(frame.slots[slot], Datum::Null | Datum::Scalar(..)).then_some(slot)
-        }).collect()
-    });
-    Ok((plan, slots))
 }
 
 impl Parameters for Locals<'_, '_> {
@@ -102,22 +83,24 @@ impl Parameters for Locals<'_, '_> {
     }
 
     fn resolve(&mut self, path: &[&str]) -> Option<usize> {
-        let slot = match path {
+        let (slot, member) = match path {
             [name] => self.lookup(None, name, None),
             [label, name] => self.lookup(Some(label), name, None),
             [label, name, field] => self.lookup(Some(label), name, Some(field)),
             _ => None,
         }?;
-        if let Some(id) = self.parameters.iter().position(|s| *s == slot) {
-            return Some(id);
-        }
-        let id = self.parameters.len();
-        self.parameters.push(slot);
-        Some(id)
+        // A variable's binding ID is its datum number. Only record members
+        // need a lookup table, with IDs beyond the end of the frame.
+        let Some(member) = member else { return Some(slot) };
+        let key = (slot, member);
+        let index = self.members.iter().position(|entry| *entry == key).unwrap_or_else(|| {
+            self.members.push(key);
+            self.members.len() - 1
+        });
+        Some(self.frame.slots.len() + index)
     }
     fn value(&self, id: usize) -> error::Result<(SqlType, ScalarValue)> {
-        let (slot, field) = self.parameters.get(id).ok_or_else(sql_error::invalid_row)?;
-        let slot = *slot;
+        let (slot, field) = self.parameter(id)?;
         let frame = self.frame;
         let ns = &frame.program.namespace;
         let value = &frame.slots[slot];
@@ -160,8 +143,7 @@ impl Parameters for Locals<'_, '_> {
         Ok((ty, value))
     }
     fn name(&self, id: usize) -> error::Result<(usize, String)> {
-        let (slot, field) = self.parameters.get(id).ok_or_else(sql_error::invalid_row)?;
-        let slot = *slot;
+        let (slot, field) = self.parameter(id)?;
         let (order, name) = self
             .frame
             .program
@@ -190,6 +172,14 @@ impl Parameters for Locals<'_, '_> {
 }
 
 impl Locals<'_, '_> {
+    fn parameter(&self, id: usize) -> error::Result<(usize, Option<&Member>)> {
+        let Some(index) = id.checked_sub(self.frame.slots.len()) else {
+            return Ok((id, None));
+        };
+        let (slot, member) = self.members.get(index).ok_or_else(sql_error::invalid_row)?;
+        Ok((*slot, Some(member)))
+    }
+
     fn lookup(&self, label: Option<&str>, name: &str, field: Option<&str>) -> Option<SlotRef> {
         let frame = self.frame;
         let scope = self.scope;
