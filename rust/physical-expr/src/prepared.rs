@@ -60,6 +60,7 @@ impl ParameterCheck {
 // Leave all other operations and their short-circuit rules to the tree.
 enum EvaluationPlan {
     Call(Call, Option<Range<usize>>),
+    AssignCall(Call, SqlType),
     Steps(Box<[Step]>),
     Tree,
 }
@@ -192,16 +193,23 @@ impl EvaluationPlan {
             }
             Some(())
         }
-        match root.kind() {
-            Kind::Call { arguments, function, .. } => {
-                if arguments.len() <= EvalContext::CHECK_INTERVAL {
-                    if let Some(call) = Call::bind(function, arguments) {
-                        return Self::Call(call, PhysicalExpr::parameter_range(arguments));
-                    }
+        // A direct call can write an assignment destination without an
+        // intermediate stack. Apply the destination policy after evaluation.
+        let input = match root.kind() {
+            Kind::AssignSqlValue { input, .. } => input.as_ref(),
+            _ => root,
+        };
+        if let Kind::Call { arguments, function, .. } = input.kind() {
+            if arguments.len() <= EvalContext::CHECK_INTERVAL {
+                if let Some(call) = Call::bind(function, arguments) {
+                    return match root.kind() {
+                        Kind::AssignSqlValue { target, .. } => Self::AssignCall(call, target.clone()),
+                        _ => Self::Call(call, PhysicalExpr::parameter_range(arguments)),
+                    };
                 }
             }
-            Kind::Case { .. } | Kind::AssignSqlValue { .. } => {}
-            _ => return Self::Tree,
+        } else if !matches!(root.kind(), Kind::Case { .. } | Kind::AssignSqlValue { .. }) {
+            return Self::Tree;
         }
         let mut steps = Vec::new();
         if lower(root, &mut steps, 0).is_some() {
@@ -272,7 +280,7 @@ impl PreparedExpression {
 
     pub fn retained_bytes(&self) -> usize {
         let steps = match &self.evaluation {
-            EvaluationPlan::Call(call, _) => call.retained_bytes(),
+            EvaluationPlan::Call(call, _) | EvaluationPlan::AssignCall(call, _) => call.retained_bytes(),
             EvaluationPlan::Steps(steps) => std::mem::size_of_val(steps.as_ref())
                 + steps.iter().map(|step| match step {
                     Step::Direct(call) => call.retained_bytes(),
@@ -295,11 +303,13 @@ impl PreparedExpression {
             self.parameters[slot].validate(value)?;
             Ok(value)
         };
-        if let EvaluationPlan::Call(call, _) = &self.evaluation {
-            return call.invoke(input, context);
-        }
-        if let EvaluationPlan::Steps(steps) = &self.evaluation {
-            return Self::run_steps(steps, input, context);
+        match &self.evaluation {
+            EvaluationPlan::Call(call, _) => return call.invoke(input, context),
+            EvaluationPlan::AssignCall(call, ty) => {
+                return crate::assignment::apply(call.invoke(input, context)?, ty, ty, context);
+            }
+            EvaluationPlan::Steps(steps) => return Self::run_steps(steps, input, context),
+            EvaluationPlan::Tree => {}
         }
         if let Kind::Constant(value) = self.root.kind() {
             return Ok(value.clone());
@@ -332,6 +342,9 @@ impl PreparedExpression {
                 Ok(call.function.invoke(&values[range.clone()], &context.functions)?)
             }
             EvaluationPlan::Call(call, None) => call.invoke(|i| Ok(&values[i]), context),
+            EvaluationPlan::AssignCall(call, ty) => {
+                crate::assignment::apply(call.invoke(|i| Ok(&values[i]), context)?, ty, ty, context)
+            }
             EvaluationPlan::Steps(steps) => Self::run_steps(steps, |i| Ok(&values[i]), context),
             EvaluationPlan::Tree => match self.root.kind() {
                 Kind::Constant(value) => Ok(value.clone()),
