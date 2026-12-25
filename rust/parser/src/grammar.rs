@@ -3015,6 +3015,11 @@ peg::parser! {
               restart:(kw("restart") kw("identity") {1} / kw("continue") kw("identity") {0} / {0})
               behavior:drop_behavior() { Node::new(Kind::TruncateTable,targets).value(behavior | restart) }
 
+        // Unsupported rules still need a statement boundary for batch parsing.
+        // Only an action list may consume semicolons between commands.
+        rule pg_rule_action()
+            = write_statement() / select_statement() / kw("notify") ident() ("," _ string())?
+
         rule create_ddl() -> Node
             = kw("aggregate") name:expression_name()
               input:aggregate_signature()?
@@ -3034,6 +3039,12 @@ peg::parser! {
               kw("for") from:string() kw("to") to:string() kw("from") proc:relation_name() {?
                 Ok(Node::new(Kind::PgSupportCreate, vec![Node::relation(name)?, from, to,
                     Node::relation(proc)?]).text("conversion".into()))
+            }
+            / (kw("or") kw("replace"))? kw("rule") ident() kw("as") kw("on")
+              (kw("select") / kw("insert") / kw("update") / kw("delete"))
+              kw("to") relation_name() (kw("where") expr(0))? kw("do") (kw("instead") / kw("also"))?
+              (kw("nothing") / "(" _ (pg_rule_action() ** (";" _)) (";" _)? ")" _ / pg_rule_action()) {
+                Node::new(Kind::PgCreateRule, vec![])
             }
             / view_definition()
             / replace:(kw("or") kw("replace"))? kw("function")
@@ -4227,8 +4238,6 @@ peg::parser! {
         pub rule statement_end() -> usize = (statement() / _) (";" / ![_]) end:position!() { end }
         pub rule query() -> Node = value:(
                 value:statement() (";" _)* { value }
-                // Reject the whole command, including action lists with embedded semicolons.
-                / _ kw("create") (kw("or") kw("replace"))? kw("rule") [_]* { Node::new(Kind::PgCreateRule, vec![]) }
                 / text:$(_ (";" _)*) { Node::new(Kind::EmptyQuery,vec![]).value(u64::from(text.iter().any(|byte| !byte.is_ascii_whitespace() && *byte!=b';'))) }
             ) { value }
     }

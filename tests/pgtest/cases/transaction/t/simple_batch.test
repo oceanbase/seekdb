@@ -7,6 +7,14 @@ INSERT INTO batch_items VALUES (2); INSERT INTO batch_items VALUES (1); INSERT I
 BEGIN; INSERT INTO batch_items VALUES (4); COMMIT; INSERT INTO batch_items VALUES (5); SELECT 1/0//
 --error 42601
 BEGIN; INSERT INTO batch_items VALUES (6); COMMIT; SELECT FROM (//
+--error 42601
+BEGIN; DELETE FROM batch_items; COMMIT; CREATE RULE r AS ON INSERT TO batch_items DO INSTEAD NOTHING; SELECT 1 + ;//
+--error 42601
+CREATE OR REPLACE RULE r AS ON INSERT TO batch_items DO ALSO
+  (INSERT INTO batch_items VALUES (7); NOTIFY changed, 'a;b';); SELECT 1 + ;//
+--error 0A000
+CREATE OR REPLACE RULE r AS ON INSERT TO batch_items DO ALSO
+  (INSERT INTO batch_items VALUES (7); NOTIFY changed, 'a;b';); SELECT 1//
 --error 22012
 CREATE TABLE batch_transient (id INT); INSERT INTO batch_transient VALUES (1); SELECT 1/0//
 --delimiter ;
