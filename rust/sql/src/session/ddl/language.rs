@@ -39,6 +39,10 @@ pub(super) fn stack_bounds() -> parser::StackBounds {
 
 struct Invocation<'a, 'tx> {
     session: &'a Session,
+    // Only immutable scalar expressions may use the calling statement's
+    // services. Regular SPI reads still acquire their own query snapshot.
+    expression_access: &'a Access<'a>,
+    expression_calls: std::cell::OnceCell<Box<functions::Calls<'a>>>,
     ddl: &'a Ddl<'tx>,
     run: spi::Run<'a>,
     pending: RefCell<Option<&'a mut DeferredChecks>>,
@@ -130,6 +134,8 @@ impl Session {
             let probe = self.cancellation_probe();
             let host = Invocation {
                 session: self,
+                expression_access: access,
+                expression_calls: Default::default(),
                 ddl: &ddl,
                 run: spi::Run {
                     control: self.read_control(&probe),
@@ -197,11 +203,14 @@ impl Session {
         pending: &mut DeferredChecks,
     ) -> error::Result<()> {
         let env = self.environment(ddl.storage().transaction(), settings);
-        let handler = self.instance.languages.resolve(env.access()?.resolver()?, language.unwrap_or(crate::languages::DEFAULT_LANGUAGE.as_bytes()))?;
+        let access = env.access()?;
+        let handler = self.instance.languages.resolve(access.resolver()?, language.unwrap_or(crate::languages::DEFAULT_LANGUAGE.as_bytes()))?;
         ddl.require_language(handler.oid)?;
         let probe = self.cancellation_probe();
         let host = Invocation {
             session: self,
+            expression_access: &access,
+            expression_calls: Default::default(),
             ddl,
             run: spi::Run {
                 control: self.read_control(&probe),

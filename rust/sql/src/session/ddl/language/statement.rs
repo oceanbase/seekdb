@@ -79,6 +79,7 @@ struct Prepared<'a, 'call, 'tx> {
     columns: Vec<Column>,
     args: Arguments,
     constant: bool,
+    expression: Option<(physical_expr::PreparedExpression, Vec<usize>)>,
     prefix: usize,
 }
 
@@ -110,6 +111,21 @@ impl Plan for Prepared<'_, '_, '_> {
     }
     fn constant(&self) -> bool {
         self.constant
+    }
+
+    fn expression_parameters(&self) -> Option<&[usize]> {
+        self.expression.as_ref().map(|(_, ids)| ids.as_slice())
+    }
+
+    fn evaluate(&self, values: &[ScalarValue]) -> error::Result<ScalarValue> {
+        let (expression, _) = self.expression.as_ref().ok_or_else(sql_error::invalid_row)?;
+        let host = self.host;
+        let control = host.run.control.execution();
+        let calls = host.expression_calls.get_or_init(|| {
+            Box::new(functions::Calls::new(host.session, host.expression_access)
+                .with_settings(host.run.settings))
+        });
+        calls.evaluate(|context| Ok(expression.evaluate(values, context.with_control(&control))?))
     }
 
     fn read(&self, demand: Demand) -> error::Result<Output> {
@@ -284,7 +300,7 @@ impl Invocation<'_, '_> {
         bind: Bind<'_>,
         names: bool,
         positioned: bool,
-    ) -> error::Result<(crate::ParsedStatement<'a>, Arguments, Option<String>)> {
+    ) -> error::Result<(crate::ParsedStatement<'a>, Arguments, Option<String>, Vec<usize>)> {
         let settings = access
             .settings
             .map(|(_, s)| s)
@@ -292,6 +308,7 @@ impl Invocation<'_, '_> {
         let mut parsed = parse(source, Session::compile_settings_for(settings))?;
         let mut args = Arguments::default();
         let mut cursor = None;
+        let parameter_ids;
         match bind {
             Bind::Named(locals) => {
                 use sql_types::query::NameConflict;
@@ -305,8 +322,8 @@ impl Invocation<'_, '_> {
                     NameConflict::PreferParameter => NameConflict::PreferParameter,
                 };
                 parsed.expand_record_stars(|name| locals.record_fields(name));
-                let ids = parsed.bind_external_parameters(policy, |path| locals.resolve(path))?;
-                for id in ids {
+                parameter_ids = parsed.bind_external_parameters(policy, |path| locals.resolve(path))?;
+                for &id in &parameter_ids {
                     let (ty, value) = locals.value(id)?;
                     if names {
                         args.names.push(locals.name(id)?);
@@ -321,6 +338,7 @@ impl Invocation<'_, '_> {
                 }
             }
             Bind::Positional(values) => {
+                parameter_ids = Vec::new();
                 for (ty, value) in values {
                     if names {
                         let pos = args.values.len() + 1;
@@ -335,7 +353,7 @@ impl Invocation<'_, '_> {
                 }
             }
         }
-        Ok((parsed, args, cursor))
+        Ok((parsed, args, cursor, parameter_ids))
     }
     fn check_worker_read(&self, access: &Access<'_>, plan: &ReadPlan) -> error::Result<()> {
         if self.session.worker.is_some() {
@@ -449,17 +467,18 @@ impl Statements for Invocation<'_, '_> {
                 err
             }
         };
-        let (parsed, args, _) = self
+        let (parsed, args, _, mut ids) = self
             .bind(&access, input, bind, false, false)
             .map_err(context)?;
         let mut constant = false;
+        let mut reusable = false;
         let mut locator = None;
         let purpose = match purpose {
             Purpose::Query => spi::Purpose::Query,
             Purpose::Cursor { positioned } => {
                 spi::Purpose::Cursor(positioned.then_some(&mut locator))
             }
-            Purpose::Expression => spi::Purpose::Expression(&mut constant),
+            Purpose::Expression => spi::Purpose::Expression { constant: &mut constant, reusable: &mut reusable },
             Purpose::ResultSet => spi::Purpose::ResultSet,
         };
         let command_kind = parsed.classify().map_err(context)?;
@@ -492,7 +511,18 @@ impl Statements for Invocation<'_, '_> {
         let Access {
             bindings, snapshot, ..
         } = access;
+        let expression = if reusable && bindings.borrow().is_empty() {
+            plan.prepare_expression(&args.types).map(|expr| {
+                if ids.is_empty() {
+                    ids.extend(0..args.types.len());
+                }
+                (expr, ids)
+            })
+        } else {
+            None
+        };
         Ok(Box::new(Prepared {
+            expression,
             prefix,
             host: self,
             env,
@@ -517,7 +547,7 @@ impl Statements for Invocation<'_, '_> {
         let access = self.query_access(&env)?;
         let dynamic = matches!(bind, Bind::Positional(_));
         let capture = !matches!(demand, Demand::Discard);
-        let (parsed, args, cursor) =
+        let (parsed, args, cursor, _) =
             self.bind(&access, source, bind, names, true)
                 .map_err(|error| {
                     if capture {

@@ -114,6 +114,18 @@ impl<'a> Driver<'a, '_> {
                 self.plans.insert(id, plan);
                 Ok(bytes)
             }
+            PrepareExpression(sql, b) => {
+                let host = host()?;
+                let plan = self.bound(b, |bind| host.prepare(&sql, bind, Purpose::Expression))?;
+                let id = self.token()?;
+                let bytes = done((id, plan.columns(), plan.parameterized(), plan.constant(), plan.expression_parameters()))?;
+                self.plans.insert(id, plan);
+                Ok(bytes)
+            }
+            Evaluate(id, values) => {
+                let plan = self.plans.get(&id).ok_or_else(sql_error::invalid_row)?;
+                done(plan.evaluate(&values)?)
+            }
             Execute(sql, b, d, n) => {
                 let host = host()?;
                 done(self.bound(b, |bind| host.execute(&sql, bind, d, n))?)

@@ -66,8 +66,12 @@ impl Session {
             let ddl = self.ddl_context(tx)?;
             let mut notices = Notices::default();
             let probe = self.cancellation_probe();
+            let env = self.environment(tx, settings);
+            let access = env.access_at(snapshot.clone());
             let host = Invocation {
                 session: self,
+                expression_access: &access,
+                expression_calls: Default::default(),
                 ddl: &ddl,
                 run: spi::Run {
                     // Every row trigger shares the outer command's deadline.

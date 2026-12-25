@@ -47,16 +47,24 @@ struct Prepared {
     columns: Vec<Column>,
     parameterized: bool,
     constant: bool,
+    parameters: Option<Vec<usize>>,
 }
 impl Statements for Session {
     fn prepare(&self, sql: &[u8], bind: Bind<'_>, purpose: Purpose) -> Result<Box<dyn Plan + '_>> {
-        let (id, columns, parameterized, constant) =
-            bound(bind, |b| Request::Prepare(sql.into(), b, purpose))?;
+        let (id, columns, parameterized, constant, parameters) =
+            if matches!(purpose, Purpose::Expression) {
+                bound(bind, |b| Request::PrepareExpression(sql.into(), b))?
+            } else {
+                let (id, columns, parameterized, constant) =
+                    bound(bind, |b| Request::Prepare(sql.into(), b, purpose))?;
+                (id, columns, parameterized, constant, None)
+            };
         Ok(Box::new(Prepared {
             id,
             columns,
             parameterized,
             constant,
+            parameters,
         }))
     }
     fn execute(&self, sql: &[u8], bind: Bind<'_>, demand: Demand, names: bool) -> Result<Executed> {
@@ -82,6 +90,12 @@ impl Plan for Prepared {
     }
     fn constant(&self) -> bool {
         self.constant
+    }
+    fn expression_parameters(&self) -> Option<&[usize]> {
+        self.parameters.as_deref()
+    }
+    fn evaluate(&self, values: &[ScalarValue]) -> Result<ScalarValue> {
+        rpc(Request::Evaluate(self.id, values.into()))
     }
     fn read(&self, demand: Demand) -> Result<Output> {
         rpc(Request::Read(self.id, demand))

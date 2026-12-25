@@ -264,6 +264,24 @@ pub(crate) struct SelectExplanation<'a, T> {
 impl<T, I> CompiledQuery<T, I> {
     pub(crate) fn into_physical(self) -> PhysicalPlan<T, I> { self.plan }
 
+    /// Only a projection over exactly one empty input row can be reduced to
+    /// scalar evaluation without losing filters, locks or statement options.
+    pub(crate) fn prepare_expression(&self, types: &[Option<SqlType>]) -> Option<physical_expr::PreparedExpression> {
+        if self.locks_rows || self.expanded || self.retained_ctes.is_some() || self.timeout_hint_us.is_some() {
+            return None;
+        }
+        let Operator::Projection {
+            input, expressions: Projection::Expressions { items, memo_slots: 0, .. },
+        } = &self.plan.root else { return None };
+        let [physical_plan::ProjectionItem::Compute { expr, result_type }] = items.as_slice() else {
+            return None;
+        };
+        if !matches!(input.as_ref(), Operator::OneRow) || expr.result_type() != result_type {
+            return None;
+        }
+        physical_expr::PreparedExpression::prepare(expr, types)
+    }
+
     pub(crate) fn supports_backward_scan(&self) -> bool {
         let mut node = &self.plan.root;
         while let Operator::Projection { input, .. }

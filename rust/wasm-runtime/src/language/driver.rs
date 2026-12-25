@@ -224,6 +224,7 @@ impl<'a, 't> Driver<'a, 't> {
                 request,
                 Request::Execute(..)
                     | Request::Read(..)
+                    | Request::Evaluate(..)
                     | Request::Stream(..)
                     | Request::Forward(..)
             );

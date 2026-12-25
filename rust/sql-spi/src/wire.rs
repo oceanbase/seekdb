@@ -237,6 +237,9 @@ pub enum Request {
     ArrayTypeOid(Oid),
     DomainType(Oid),
     AssignmentCast(Oid, Oid),
+    // Keep Prepare and its response unchanged for ordinary plans.
+    PrepareExpression(Vec<u8>, Binding),
+    Evaluate(u32, Row),
 }
 
 /// A sequence of complete MessagePack rows. A single oversized row travels

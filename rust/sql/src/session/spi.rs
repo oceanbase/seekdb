@@ -124,7 +124,7 @@ pub(super) enum Purpose<'a> {
     Query,
     ResultSet,
     Cursor(Option<&'a mut Option<catalog::RelationVersion>>),
-    Expression(&'a mut bool),
+    Expression { constant: &'a mut bool, reusable: &'a mut bool },
 }
 
 /// A cursor may need an extra physical locator column. Expression callers
@@ -176,16 +176,17 @@ pub(super) fn prepare(
     .map_err(|err| parsed.locate(err))?;
     if let Purpose::Cursor(Some(locator)) = purpose {
         *locator = analyzed.cursor_locator()?;
-    } else if let Purpose::Expression(constant) = purpose {
-        // Only a constant can fail during PG's planning-time expression evaluation.
-        *constant = matches!(mode, Parameters::Simple)
-            && analyzed.query.relations.is_empty()
+    } else if let Purpose::Expression { constant, reusable } = purpose {
+        // Check before optimization can fold a subquery or prune a relation.
+        let immutable = analyzed.query.relations.is_empty()
             && analyzed.query.subqueries.is_empty()
             && analyzed
                 .query
                 .projection
                 .iter()
                 .all(|target| !target.expression.exceeds_volatility(Volatility::Immutable));
+        *constant = immutable && matches!(mode, Parameters::Simple);
+        *reusable = immutable && matches!(mode, Parameters::Prepared(_));
     }
     let plan = analyzed.plan(resolver).map_err(|err| parsed.locate(err))?;
     Ok(Some(plan))
