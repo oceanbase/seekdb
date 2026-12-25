@@ -37,6 +37,7 @@ use sql_spi::{
 };
 use sql_types::{Oid, SqlType};
 use values::{record, ScalarValue};
+use std::sync::{Arc, Mutex};
 type Resolver<'a> = &'a dyn Types;
 
 fn text(value: impl AsRef<[u8]>) -> ScalarValue {
@@ -44,7 +45,65 @@ fn text(value: impl AsRef<[u8]>) -> ScalarValue {
 }
 
 #[derive(Default)]
-pub struct Handler;
+pub struct Handler {
+    // Owned by one handler instance. Never hold this lock while compiling,
+    // calling the host, or executing a function (which may recurse).
+    last: Mutex<Option<Compiled>>,
+}
+
+struct Compiled {
+    oid: Oid,
+    name: Box<str>,
+    source: Box<[u8]>,
+    names: Box<[String]>,
+    args: Box<[SqlType]>,
+    result: SqlType,
+    program: Arc<Program>,
+}
+
+impl Handler {
+    fn program(&self, call: &Call<'_>) -> error::Result<Arc<Program>> {
+        let def = &call.definition;
+        // One bounded entry, with neither polymorphic records nor catalog
+        // lookups. The full definition is checked even on an OID hit.
+        let scalar = |ty: &SqlType| {
+            ty.builtin().and_then(Oid::as_builtin).is_some_and(|oid| !oid.pseudo())
+        };
+        let eligible = !def.returns_set
+            && def.outputs.is_empty()
+            && def.bindings.is_empty()
+            && def.source.len() <= 4096
+            && def.args.len() <= 64
+            && scalar(def.result)
+            && def.args.iter().all(scalar);
+        if eligible {
+            if let Some(entry) = self.last.lock().unwrap().as_ref() {
+                if entry.oid == call.oid
+                    && entry.source.as_ref() == def.source
+                    && entry.name.as_ref() == def.name
+                    && entry.names.as_ref() == def.names
+                    && entry.args.as_ref() == def.args
+                    && &entry.result == def.result
+                {
+                    return Ok(entry.program.clone());
+                }
+            }
+        }
+        let program = Arc::new(compile(call.types, def)?);
+        if eligible && program.catalog_independent {
+            self.last.lock().unwrap().replace(Compiled {
+                oid: call.oid,
+                name: def.name.into(),
+                source: def.source.into(),
+                names: def.names.into(),
+                args: def.args.into(),
+                result: def.result.clone(),
+                program: program.clone(),
+            });
+        }
+        Ok(program)
+    }
+}
 
 fn compile(types: &dyn sql_spi::TypeCatalog, def: &Definition<'_>) -> error::Result<Program> {
     Program::compile_function(
@@ -129,7 +188,7 @@ impl Language for Handler {
 
     fn call(&self, host: &dyn Host, input: Invocation<'_, '_>) -> error::Result<Returned> {
         match input {
-            Invocation::Function(call, set) => Self::function(host, call, set).map(Returned::Value),
+            Invocation::Function(call, set) => self.function(host, call, set).map(Returned::Value),
             Invocation::Trigger(call) => trigger::invoke(host, call).map(Returned::Trigger),
         }
     }
@@ -163,15 +222,16 @@ impl syntax::RecordBody {
 
 impl Handler {
     fn function(
+        &self,
         host: &dyn Host,
         call: Call<'_>,
         mut set: Option<Set<'_>>,
     ) -> error::Result<ScalarValue> {
+        let program = self.program(&call)?;
         let def = call.definition;
         let resolver = call.types;
         let signature = call.signature;
         let outputs = def.outputs;
-        let program = compile(resolver, &def)?;
         let mut frame = Frame::new(&program, resolver, def.args, call.arguments)?;
         frame.routine_oid = call.oid;
         if def.returns_set {

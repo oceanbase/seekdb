@@ -15,7 +15,7 @@
 use super::{Compiler, Diagnostic, Local, Namespace, Oid, Scope, SqlState, SqlType};
 use crate::syntax::{BlockDeclaration, BlockDeclarationKind, BlockVariable, BlockVariableType};
 use sql_types::query::Span;
-use std::{collections::BTreeSet, rc::Rc};
+use std::{collections::BTreeSet, sync::Arc};
 
 impl Namespace {
     pub(super) fn check_assignable(&self, slot: usize, offset: usize) -> error::Result<()> {
@@ -300,7 +300,7 @@ impl Compiler<'_, '_> {
         &mut self,
         declarations: Vec<BlockDeclaration>,
         scope: &mut Scope,
-        label: &Option<Rc<str>>,
+        label: &Option<Arc<str>>,
     ) -> error::Result<Vec<Local>> {
         let mut names = BTreeSet::new();
         let mut locals = Vec::new();

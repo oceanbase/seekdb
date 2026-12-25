@@ -17,7 +17,7 @@ use crate::syntax::{BlockForSource, BlockLoop, BlockLoopKind, BlockName};
 use sql_types::query::Span;
 use sql_error::{Diagnostic, SqlState};
 use sql_types::Oid;
-use std::rc::Rc;
+use std::sync::Arc;
 
 pub(crate) struct IntLoop {
     pub slot: usize,
@@ -58,7 +58,7 @@ pub(crate) enum Jump {
 
 pub(super) struct Label {
     offset: usize,
-    name: Option<Rc<str>>,
+    name: Option<Arc<str>>,
     is_loop: bool,
 }
 
@@ -69,7 +69,7 @@ pub(super) enum Target {
 }
 
 impl Compiler<'_, '_> {
-    pub(super) fn enter_label(&mut self, offset: usize, name: &Option<Rc<str>>, is_loop: bool) {
+    pub(super) fn enter_label(&mut self, offset: usize, name: &Option<Arc<str>>, is_loop: bool) {
         self.labels.push(Label {
             offset,
             name: name.clone(),
@@ -184,7 +184,7 @@ impl Compiler<'_, '_> {
         offset: usize,
         scope: Scope,
     ) -> error::Result<Action> {
-        let label = spec.label.map(Rc::from);
+        let label = spec.label.map(Arc::from);
         self.enter_label(offset, &label, true);
         let mut inner = scope;
         let kind = match spec.kind {

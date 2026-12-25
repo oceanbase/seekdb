@@ -22,13 +22,13 @@ pub(super) use loops::{IntLoop, Jump, Loop, LoopKind, Query};
 use crate::syntax::{BlockAction, BlockExpr, BlockStatement};
 use sql_error::{Diagnostic, SqlState};
 use sql_types::SqlType;
-use std::{collections::BTreeSet, rc::Rc};
+use std::{collections::BTreeSet, sync::Arc};
 
 pub(super) type Scope = Option<usize>;
 
 struct Binding {
     parent: Scope,
-    label: Option<Rc<str>>,
+    label: Option<Arc<str>>,
     name: String,
     slot: usize,
 }
@@ -60,7 +60,7 @@ impl Namespace {
         })
     }
 
-    fn bind(&mut self, scope: &mut Scope, label: &Option<Rc<str>>, name: String, slot: usize) {
+    fn bind(&mut self, scope: &mut Scope, label: &Option<Arc<str>>, name: String, slot: usize) {
         self.bind_alias(scope, label, name, slot);
         self.refnames.resize(self.types.len(), None);
         self.refnames[slot] = *scope;
@@ -69,7 +69,7 @@ impl Namespace {
     fn bind_alias(
         &mut self,
         scope: &mut Scope,
-        label: &Option<Rc<str>>,
+        label: &Option<Arc<str>>,
         name: String,
         slot: usize,
     ) {
@@ -116,6 +116,7 @@ pub(crate) struct ReturnSpec<'a> {
 }
 
 pub(crate) struct Program {
+    pub(super) catalog_independent: bool,
     pub(super) expression_count: usize,
     pub(super) namespace: Namespace,
     pub(super) found: usize,
@@ -241,6 +242,7 @@ pub(super) enum Action {
 }
 
 struct Compiler<'a, 'b> {
+    has_declarations: bool,
     expression_count: std::cell::Cell<usize>,
     resolver: &'b dyn sql_spi::TypeCatalog,
     source: &'a [u8],
@@ -289,7 +291,7 @@ impl Program {
         let block = crate::syntax::parse(source)?;
         let mut namespace = Namespace::default();
         let mut scope = None;
-        let label = Some(Rc::from(name));
+        let label = Some(Arc::from(name));
         let result = spec.ty;
         let mut outputs = Vec::with_capacity(spec.outputs.len());
         namespace.types.extend(types.iter().map(SqlType::oid));
@@ -339,6 +341,7 @@ impl Program {
         namespace.types.push(Oid::BOOL);
         namespace.bind(&mut scope, &label, "found".into(), found);
         let mut compiler = Compiler {
+            has_declarations: false,
             expression_count: Default::default(),
             resolver,
             source,
@@ -373,6 +376,10 @@ impl Program {
             }
         }
         Ok(Self {
+            // A declaration can resolve a type through search_path even
+            // when the resulting OID happens to be a built-in.
+            catalog_independent: !compiler.has_declarations
+                && compiler.namespace.types.iter().all(|ty| ty.as_builtin().is_some()),
             expression_count: compiler.expression_count.get(),
             namespace: compiler.namespace,
             print_strict_params,
@@ -438,7 +445,8 @@ impl Compiler<'_, '_> {
     }
 
     fn block(&mut self, block: crate::syntax::Block, mut scope: Scope) -> error::Result<Block> {
-        let label = block.label.map(Rc::from);
+        self.has_declarations |= !block.declarations.is_empty();
+        let label = block.label.map(Arc::from);
         self.enter_label(block.offset, &label, false);
         let locals = self.declarations(block.declarations, &mut scope, &label)?;
         let body = self.statements(block.body, scope)?;

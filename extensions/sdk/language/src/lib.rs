@@ -58,7 +58,7 @@ fn required<T: DeserializeOwned>(request: Request) -> T {
     rpc(request).expect("invalid SPI response")
 }
 
-impl<L: Language + Default> Guest for Component<L> {
+impl<L: Language + Default + 'static> Guest for Component<L> {
     #[cfg(feature = "statement-reuse")]
     fn statement_reuse() {}
 
@@ -125,7 +125,21 @@ impl RowReceiver for OutputRows {
     }
 }
 
-fn invoke<L: Language + Default>(input: &[u8]) -> SqlResult<Returned> {
+// A component exports one language. A reusable instance belongs to one
+// statement, so its handler can retain immutable compilation results.
+fn with_handler<L: Language + Default + 'static, T>(run: impl FnOnce(&dyn Language) -> T) -> T {
+    #[cfg(feature = "statement-reuse")]
+    {
+        thread_local! {
+            static INSTANCE: std::cell::OnceCell<Box<dyn Language>> = const { std::cell::OnceCell::new() };
+        }
+        INSTANCE.with(|slot| run(slot.get_or_init(|| Box::new(L::default())).as_ref()))
+    }
+    #[cfg(not(feature = "statement-reuse"))]
+    run(&L::default())
+}
+
+fn invoke<L: Language + Default + 'static>(input: &[u8]) -> SqlResult<Returned> {
     let returned = match decode(input)? {
         Invoke::Function {
             oid,
@@ -139,7 +153,7 @@ fn invoke<L: Language + Default>(input: &[u8]) -> SqlResult<Returned> {
                 fields,
                 receiver: &mut output,
             });
-            let result = L::default().call(
+            let result = with_handler::<L, _>(|handler| handler.call(
                 &Session,
                 Invocation::Function(
                     Call {
@@ -151,7 +165,7 @@ fn invoke<L: Language + Default>(input: &[u8]) -> SqlResult<Returned> {
                     },
                     set,
                 ),
-            )?;
+            ))?;
             output.flush()?;
             result
         }
