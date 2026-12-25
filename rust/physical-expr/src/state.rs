@@ -194,6 +194,39 @@ mod tests {
     }
 
     #[test]
+    fn prepared_case_checks_the_selected_character_assignment() {
+        use crate::{PhysicalExprKind as Kind, PreparedExpression};
+        use charset::TextCollation;
+        let ty = sql_types::SqlType::varchar(2, TextCollation::C);
+        let flag = Oid::BOOL.sql_type();
+        let guard = PhysicalExpr::try_new(Kind::Parameter { slot: 0 }, flag.clone()).unwrap();
+        let text = |s: &str| ScalarValue::text(Arc::from(s.as_bytes()), TextCollation::C).unwrap();
+        let assign = |s| {
+            let input = PhysicalExpr::constant(text(s), ty.clone());
+            PhysicalExpr::try_new(
+                Kind::AssignSqlValue { input, target: ty.clone() },
+                ty.clone(),
+            ).unwrap()
+        };
+        let expr = PhysicalExpr::try_new(
+            Kind::Case {
+                selector: None,
+                arms: vec![(guard, assign("三字符"))],
+                otherwise: Some(assign("两字 ")),
+                text_type: None,
+            },
+            ty.clone(),
+        ).unwrap();
+        let plan = PreparedExpression::prepare(&expr, &[Some(flag)]).unwrap();
+        with_test_context(|context| {
+            let run = |yes| plan.evaluate(&[ScalarValue::boolean(yes)], &context);
+            assert_eq!(run(false), Ok(text("两字")));
+            assert_eq!(run(true), Err(Error::ValueTooLong));
+            assert_eq!(run(false), Ok(text("两字")));
+        });
+    }
+
+    #[test]
     fn prepared_case_rebinds_the_guard_before_evaluating_the_selected_arm() {
         use crate::{PhysicalExprKind as Kind, PreparedExpression};
         let ty = Oid::INT4.sql_type();
