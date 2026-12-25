@@ -26,6 +26,7 @@ pub(super) struct Bound<'a> {
 }
 
 impl Bound<'_> {
+    #[inline]
     fn evaluate(&self, frame: &[Datum]) -> error::Result<Option<Evaluated>> {
         let value = self.plan.try_evaluate_with(&|index| {
             static NULL: ScalarValue = ScalarValue::NULL;
@@ -45,6 +46,7 @@ impl Bound<'_> {
 }
 
 impl Execution<'_> {
+    #[inline]
     pub(super) fn query_expression(
         &mut self,
         expr: &Expression,

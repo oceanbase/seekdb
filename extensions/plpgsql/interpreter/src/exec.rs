@@ -469,65 +469,74 @@ impl Execution<'_> {
         self.evaluate_typed(expr, scope).map(|result| result.value)
     }
 
+    #[inline]
     fn evaluate_typed(&mut self, expr: &Expression, scope: Scope) -> error::Result<Evaluated> {
-        if let Some((slot, field)) = &expr.variable {
-            let value = &self.frame.slots[*slot];
-            let Some(field) = field else {
-                return Ok(Evaluated {
-                    ty: self.frame.program.namespace.types[*slot],
-                    value: value.clone(),
-                    parameterized: true,
-                });
-            };
-            let ns = &self.frame.program.namespace;
-            let index = self.frame.field_index(*slot, field).ok_or_else(|| {
-                let name = ns.parameter_name(*slot).unwrap_or("");
-                let error = if matches!(value, Datum::Null) && ns.types[*slot] == Oid::RECORD {
-                    unassigned_record(name)
-                } else {
-                    Diagnostic::error(
-                        SqlState::UNDEFINED_COLUMN,
-                        format!(r#"record "{name}" has no field "{field}""#),
-                    )
-                    .into()
-                };
-                annotate(self.host, error, |d| {
-                    add_context(
-                        d,
-                        format!(
-                            r#"PL/pgSQL expression "{}""#,
-                            String::from_utf8_lossy(
-                                expr.sql.strip_prefix(b"SELECT ").unwrap_or(&expr.sql)
-                            )
-                        ),
-                    )
-                })
-            })?;
-            let (_, ty, value) = self.frame.field(*slot, index)?;
-            return Ok(Evaluated {
-                ty: ty.oid(),
-                value: value.clone(),
+        match &expr.variable {
+            Some((slot, None)) => Ok(Evaluated {
+                ty: self.frame.program.namespace.types[*slot],
+                value: self.frame.slots[*slot].clone(),
                 parameterized: true,
-            });
+            }),
+            Some((slot, Some(field))) => self.evaluate_field(expr, *slot, field),
+            None => self.query_expression(expr, scope)
+                .map_err(|error| self.expression_error(expr, error)),
         }
+    }
 
-        self.query_expression(expr, scope)
-        .map_err(|error| {
-            annotate(self.host, error, |report| {
-                let prefix = "SELECT ".len();
-                let source = String::from_utf8_lossy(&expr.sql[prefix..]);
-                let lhs = expr.assignment.as_deref().unwrap_or("");
-                if let Some(position) = report.position.take() {
-                    report.internal_query = Some(Box::new(sql_error::InternalQuery {
-                        sql: format!("{lhs}{source}"),
-                        position: position.saturating_sub(prefix).max(1) + lhs.chars().count(),
-                    }));
-                } else if report.state == SqlState::CARDINALITY_VIOLATION
-                    && report.context.is_none()
-                {
-                    add_context(report, format!("query: {lhs}{source}"));
-                }
+    fn evaluate_field(
+        &self,
+        expr: &Expression,
+        slot: usize,
+        field: &str,
+    ) -> error::Result<Evaluated> {
+        let ns = &self.frame.program.namespace;
+        let index = self.frame.field_index(slot, field).ok_or_else(|| {
+            let name = ns.parameter_name(slot).unwrap_or("");
+            let error = if matches!(self.frame.slots[slot], Datum::Null) && ns.types[slot] == Oid::RECORD {
+                unassigned_record(name)
+            } else {
+                Diagnostic::error(
+                    SqlState::UNDEFINED_COLUMN,
+                    format!(r#"record "{name}" has no field "{field}""#),
+                )
+                .into()
+            };
+            annotate(self.host, error, |d| {
+                add_context(
+                    d,
+                    format!(
+                        r#"PL/pgSQL expression "{}""#,
+                        String::from_utf8_lossy(
+                            expr.sql.strip_prefix(b"SELECT ").unwrap_or(&expr.sql)
+                        )
+                    ),
+                )
             })
+        })?;
+        let (_, ty, value) = self.frame.field(slot, index)?;
+        Ok(Evaluated {
+            ty: ty.oid(),
+            value: value.clone(),
+            parameterized: true,
+        })
+    }
+
+    #[cold]
+    fn expression_error(&self, expr: &Expression, error: error::Error) -> error::Error {
+        annotate(self.host, error, |report| {
+            let prefix = "SELECT ".len();
+            let source = String::from_utf8_lossy(&expr.sql[prefix..]);
+            let lhs = expr.assignment.as_deref().unwrap_or("");
+            if let Some(position) = report.position.take() {
+                report.internal_query = Some(Box::new(sql_error::InternalQuery {
+                    sql: format!("{lhs}{source}"),
+                    position: position.saturating_sub(prefix).max(1) + lhs.chars().count(),
+                }));
+            } else if report.state == SqlState::CARDINALITY_VIOLATION
+                && report.context.is_none()
+            {
+                add_context(report, format!("query: {lhs}{source}"));
+            }
         })
     }
 
