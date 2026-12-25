@@ -753,6 +753,25 @@ fn repeated_case_and_boolean_conditions_skip_unselected_divisions() {
 }
 
 #[test]
+fn repeated_conditions_observe_current_parameters_and_unknown_values() {
+    with_session(|session| {
+        query(session, "CREATE FUNCTION repeated_conditions(n int, b bool) RETURNS int LANGUAGE plpgsql AS $$
+          DECLARE s int := 0;
+          BEGIN
+            FOR i IN 1..n LOOP
+              s := s + CASE WHEN (i%2=0 AND b) OR i%3=0 THEN 2
+                            WHEN (i%2=0 AND b) IS NULL THEN 1
+                            ELSE 0 END;
+            END LOOP;
+            RETURN s;
+          END $$").unwrap();
+        let row = query(session, "SELECT repeated_conditions(12,NULL), repeated_conditions(12,true),
+            repeated_conditions(12,false), repeated_conditions(5,NULL)").unwrap();
+        assert_eq!(row[0], [12, 16, 8, 4].map(ScalarValue::integer));
+    });
+}
+
+#[test]
 fn repeated_select_into_uses_current_locals_and_observes_table_replacement() {
     with_session(|session| {
         query(session, "CREATE TABLE lookup_values(k int, v int)").unwrap();

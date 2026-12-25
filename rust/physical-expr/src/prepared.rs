@@ -74,7 +74,7 @@ enum EvaluationPlan {
     Call(Call, Option<Range<usize>>),
     AssignCall(Call, ValueCheck),
     Steps { code: Box<[Step]>, slots: usize },
-    Tree,
+    Tree { memo_slots: usize },
 }
 
 enum Operand {
@@ -232,27 +232,35 @@ impl EvaluationPlan {
                 }
             }
         } else if !matches!(root.kind(), Kind::Case { .. } | Kind::AssignSqlValue { .. }) {
-            return Self::Tree;
+            return Self::Tree { memo_slots: 0 };
         }
         let mut steps = Vec::new();
         let mut width = 0;
         if lower(root, &mut steps, 0, &mut width).is_some() {
             Self::Steps { code: steps.into_boxed_slice(), slots: width }
         } else {
-            Self::Tree
+            Self::Tree { memo_slots: 0 }
         }
     }
 }
 
 impl PreparedExpression {
     /// Accept only immutable, row-independent operations over built-in types.
-    /// Unknown node kinds keep the ordinary executor's lifecycle and semantics.
     pub fn prepare(root: &Arc<PhysicalExpr>, types: &[Option<SqlType>]) -> Option<Self> {
+        Self::prepare_projection(root, types, 0)
+    }
+
+    /// A one-column projection may contain shared immutable subexpressions.
+    /// Its layout belongs to the plan. Cached values belong to a single row.
+    pub fn prepare_projection(
+        root: &Arc<PhysicalExpr>, types: &[Option<SqlType>], memo_slots: usize,
+    ) -> Option<Self> {
         fn supported(
             node: &PhysicalExpr,
             types: &[Option<SqlType>],
+            memo_slots: usize,
         ) -> bool {
-            if node.projection_slot().is_some()
+            if node.projection_slot().is_some_and(|slot| slot >= memo_slots)
                 || node.result_type().builtin().is_none()
             {
                 return false;
@@ -285,20 +293,25 @@ impl PreparedExpression {
             }
             let mut valid = true;
             node.kind().visit_children(|child| {
-                valid = valid && supported(child, types);
+                valid = valid && supported(child, types, memo_slots);
             });
             valid
         }
 
         // PhysicalExpr already bounds depth and total nodes. A polling
         // interval is not a limit on the number of branches in a scalar.
-        if !supported(root, types) {
+        if memo_slots > crate::expression::MAX_EVALUATION_NODES || !supported(root, types, memo_slots) {
             return None;
         }
         Some(Self {
             root: root.clone(),
             parameters: types.iter().map(|ty| ty.as_ref().map(ValueCheck::bind)).collect::<Option<_>>()?,
-            evaluation: EvaluationPlan::prepare(root),
+            evaluation: if memo_slots == 0 {
+                EvaluationPlan::prepare(root)
+            } else {
+                // The tree evaluates shared nodes lazily, including under CASE.
+                EvaluationPlan::Tree { memo_slots }
+            },
         })
     }
 
@@ -310,7 +323,7 @@ impl PreparedExpression {
                     Step::Direct(_, call) => call.retained_bytes(),
                     _ => 0,
                 }).sum::<usize>(),
-            EvaluationPlan::Tree => 0,
+            EvaluationPlan::Tree { .. } => 0,
         };
         self.root.retained_bytes() + std::mem::size_of_val(self.parameters.as_ref()) + steps
     }
@@ -333,17 +346,28 @@ impl PreparedExpression {
                 return target.assign(call.invoke(input, context)?, context);
             }
             EvaluationPlan::Steps { code, slots } => return Self::run_steps(code, *slots, input, context),
-            EvaluationPlan::Tree => {}
+            EvaluationPlan::Tree { memo_slots } => {
+                self.evaluate_tree(*memo_slots, &[], Some(fetch), context)
+            }
         }
+    }
+
+    fn evaluate_tree<'a>(
+        &self,
+        memo_slots: usize,
+        values: &[ScalarValue],
+        fetch: Option<&'a dyn Fn(usize) -> Option<&'a ScalarValue>>,
+        context: &EvalContext<'_>,
+    ) -> Result<ScalarValue, Error> {
         if let Kind::Constant(value) = self.root.kind() {
             return Ok(value.clone());
         }
-        self.root.eval(
-            &|_, _| Err(Error::MissingInput),
-            &[],
-            context,
-            Evaluation::Parameters(fetch),
-        )
+        let memo = (memo_slots != 0).then(|| std::cell::RefCell::new(vec![None; memo_slots]));
+        let evaluation = match fetch {
+            Some(fetch) => Evaluation::Parameters(fetch, memo.as_ref()),
+            None => memo.as_ref().map_or(Evaluation::Standalone, Evaluation::Projection),
+        };
+        self.root.eval(&|_, _| Err(Error::MissingInput), values, context, evaluation)
     }
 
     pub fn evaluate(
@@ -370,15 +394,7 @@ impl PreparedExpression {
                 target.assign(call.invoke(|i, _| Ok(&values[i]), context)?, context)
             }
             EvaluationPlan::Steps { code, slots } => Self::run_steps(code, *slots, |i, _| Ok(&values[i]), context),
-            EvaluationPlan::Tree => match self.root.kind() {
-                Kind::Constant(value) => Ok(value.clone()),
-                _ => self.root.eval(
-                    &|_, _| Err(Error::MissingInput),
-                    values,
-                    context,
-                    Evaluation::Standalone,
-                ),
-            },
+            EvaluationPlan::Tree { memo_slots } => self.evaluate_tree(*memo_slots, values, None, context),
         }
     }
 

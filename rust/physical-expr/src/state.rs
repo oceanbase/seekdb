@@ -153,6 +153,39 @@ mod tests {
     }
 
     #[test]
+    fn prepared_projection_shares_a_value_only_within_one_evaluation() {
+        use crate::{PhysicalExprKind as Kind, PreparedExpression};
+        let ty = Oid::INT4.sql_type();
+        let types = [Some(ty.clone()), Some(ty.clone())];
+        let param = |slot| PhysicalExpr::try_new(Kind::Parameter { slot }, ty.clone()).unwrap();
+        let int = ScalarValue::integer;
+        let twice = call(0, procedure::INT4PL, [param(0), param(0)]).with_memo_slot(0);
+        let divide = call(1, procedure::INT4DIV, [twice.clone(), param(1)]);
+        let total = call(2, procedure::INT4PL, [divide, twice]);
+        assert!(PreparedExpression::prepare_projection(&total, &types, 0).is_none());
+        let plan = PreparedExpression::prepare_projection(&total, &types, 1).unwrap();
+        with_test_context(|context| {
+            let run = |x: ScalarValue, divisor: i32| {
+                let values = [x, int(divisor)];
+                let reads = std::cell::Cell::new(0);
+                let lazy = plan.evaluate_lazy(&|slot| {
+                    if slot == 0 {
+                        reads.set(reads.get() + 1);
+                    }
+                    values.get(slot)
+                }, &context);
+                assert_eq!(reads.get(), 2);
+                assert_eq!(plan.evaluate(&values, &context), lazy);
+                lazy
+            };
+            assert_eq!(run(int(5), 2), Ok(int(15)));
+            assert_eq!(run(int(7), 0), Err(Error::DivisionByZero));
+            assert_eq!(run(ScalarValue::NULL, 1), Ok(ScalarValue::NULL));
+            assert_eq!(run(int(4), 1), Ok(int(16)));
+        });
+    }
+
+    #[test]
     fn a_nested_case_consumes_only_the_selected_branch() {
         use crate::{PhysicalExprKind as Kind, PreparedExpression};
         let ty = Oid::INT4.sql_type();

@@ -271,7 +271,7 @@ impl<T, I> CompiledQuery<T, I> {
             return None;
         }
         let Operator::Projection {
-            input, expressions: Projection::Expressions { items, memo_slots: 0, .. },
+            input, expressions: Projection::Expressions { items, memo_slots, .. },
         } = &self.plan.root else { return None };
         if !matches!(input.as_ref(), Operator::OneRow) {
             return None;
@@ -279,7 +279,7 @@ impl<T, I> CompiledQuery<T, I> {
         match items.as_slice() {
             [physical_plan::ProjectionItem::Compute { expr, result_type }]
                 if expr.result_type() == result_type =>
-                    physical_expr::PreparedExpression::prepare(expr, types),
+                    physical_expr::PreparedExpression::prepare_projection(expr, types, *memo_slots),
             [physical_plan::ProjectionItem::Constant(value)] if types.is_empty() => {
                 let [column] = self.columns.as_slice() else { return None };
                 let expr = physical_expr::PhysicalExpr::constant(

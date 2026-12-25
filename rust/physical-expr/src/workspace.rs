@@ -26,17 +26,18 @@ use values::{ScalarValue, ScalarValueView, Truth};
 /// A standalone expression uses ExpressionState's dynamic argument buffers.
 /// A bound tree already has a frame for each call, owned by its operator.
 #[derive(Clone, Copy)]
-pub(super) enum Evaluation<'a> {
+pub(super) enum Evaluation<'a, 'params> {
     Standalone,
-    Parameters(&'a dyn Fn(usize) -> Option<&'a ScalarValue>),
+    Parameters(&'a dyn Fn(usize) -> Option<&'params ScalarValue>, Option<&'a ProjectionMemo>),
     Projection(&'a ProjectionMemo),
     Bound(&'a ExpressionWorkspace),
 }
 
-impl<'a> Evaluation<'a> {
+impl<'a> Evaluation<'a, '_> {
     pub(super) fn memo(self) -> Option<&'a ProjectionMemo> {
         match self {
-            Self::Standalone | Self::Parameters(_) => None,
+            Self::Standalone => None,
+            Self::Parameters(_, memo) => memo,
             Self::Projection(memo) => Some(memo),
             Self::Bound(workspace) => workspace.memo.as_ref(),
         }

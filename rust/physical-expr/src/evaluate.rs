@@ -587,12 +587,12 @@ impl PhysicalExpr {
         input: &dyn Fn(InputSlot, &'a SqlType) -> Result<EvalValue<'a>, Error>,
         parameters: &'a [ScalarValue],
         context: &EvalContext<'_>,
-        evaluation: Evaluation<'_>,
+        evaluation: Evaluation<'_, '_>,
     ) -> Result<EvalValue<'a>, Error> {
         match self.kind() {
             PhysicalExprKind::Input(slot) => input(*slot, self.result_type()),
             PhysicalExprKind::Parameter { slot } => {
-                if let Evaluation::Parameters(fetch) = evaluation {
+                if let Evaluation::Parameters(fetch, _) = evaluation {
                     let value = fetch(*slot).ok_or(Error::MissingInput)?;
                     value.validate_type(self.result_type())?;
                     return Ok(EvalValue::Owned(value.clone(), self.result_type()));
@@ -610,7 +610,7 @@ impl PhysicalExpr {
         input: &dyn Fn(InputSlot, &'a SqlType) -> Result<EvalValue<'a>, Error>,
         parameters: &'a [ScalarValue],
         context: &EvalContext<'_>,
-        evaluation: Evaluation<'_>,
+        evaluation: Evaluation<'_, '_>,
     ) -> Result<ScalarValue, Error> {
         let Some((slot, memo)) = self.projection_slot().zip(evaluation.memo()) else {
             return self.eval_kind(input, parameters, context, evaluation);
@@ -628,7 +628,7 @@ impl PhysicalExpr {
         input: &dyn Fn(InputSlot, &'a SqlType) -> Result<EvalValue<'a>, Error>,
         parameters: &'a [ScalarValue],
         context: &EvalContext<'_>,
-        evaluation: Evaluation<'_>,
+        evaluation: Evaluation<'_, '_>,
     ) -> Result<ScalarValue, Error> {
         let operand = |expr: &'a Arc<Self>| expr.operand(input, parameters, context, evaluation);
         let child = |expr: &'a Arc<Self>| expr.eval(input, parameters, context, evaluation);

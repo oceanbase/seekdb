@@ -533,7 +533,7 @@ impl<T> PhysicalExprKind<T> {
 }
 
 pub(crate) const MAX_DEPTH: usize = 64;
-const MAX_EVALUATION_NODES: usize = 65_536;
+pub(super) const MAX_EVALUATION_NODES: usize = 65_536;
 
 /// An immutable executable expression. Each child is independently owned.
 #[derive(Clone, Debug)]
