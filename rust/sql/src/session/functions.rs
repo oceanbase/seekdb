@@ -27,6 +27,7 @@ use std::cell::{OnceCell, RefCell};
 use values::ScalarValue;
 
 mod format;
+mod hash_partition;
 mod input;
 mod wasm;
 mod json;
@@ -398,6 +399,56 @@ impl<'a> Calls<'a> {
             (ObjectName(kind), [id]) =>{let id=id.as_i64().ok().flatten().ok_or_else(||sql_error::invalid_row())?;
 Ok(text(self.access.resolver()?.object_name(kind, Oid(id as u32))?))
             }
+            (TransactionTimestamp, []) => Ok(ScalarValue::bigint(
+                self.session.transaction_timestamp - sql_types::postgres::timestamp::UNIX_OFFSET,
+            )),
+            (ObjectId(ty @ (Oid::REGOPER | Oid::REGOPERATOR | Oid::REGCOLLATION | Oid::REGDATABASE | Oid::REGDICTIONARY)), [name]) => {
+                Ok(ScalarValue::bigint(binding::registered_object(self.access.resolver()?, ty, text_arg(name)?)?.into()))
+            }
+            (ToRegtype | ToRegtypemod | ToRegprocedure | ToRegproc | ToObject(_), [name]) => {
+                let raw = text_arg(name)?.trim();
+                let resolver = self.access.resolver()?;
+                let catalog = binding::state::Binder::simple(resolver);
+                let lookup = || -> error::Result<ScalarValue> {
+                    if let ToObject(ty) = function {
+                        return Ok(ScalarValue::bigint(binding::registered_object(resolver, ty, raw)?.into()));
+                    }
+                    if !matches!(function, ToRegtypemod) {
+                        if raw == "-" { return Ok(ScalarValue::bigint(0)); }
+                        if let Ok(oid) = raw.parse::<u32>() { return Ok(ScalarValue::bigint(oid.into())); }
+                    }
+                    let value = match function {
+                        ToRegproc => {
+                            let Some((schema, name)) = parser::postgres_object_name(raw) else {
+                                return Ok(ScalarValue::NULL);
+                            };
+                            match resolver.procedure_oids(schema.as_deref(), &name)?.as_slice() {
+                                [oid] => i64::from(*oid),
+                                _ => return Ok(ScalarValue::NULL),
+                            }
+                        }
+                        ToRegprocedure => binding::procedure_input(&catalog, raw)?.into(),
+                        _ => {
+                            let (oid, typmod) = binding::input_type(&catalog, raw)?;
+                            if matches!(function, ToRegtypemod) { typmod.into() } else { oid.into() }
+                        }
+                    };
+                    Ok(ScalarValue::bigint(value))
+                };
+                // A bad name or signature is a soft failure. Storage and
+                // permission errors must still abort the statement.
+                lookup().or_else(|error| {
+                    if matches!(error.downcast_ref::<catalog::Error>(), Some(catalog::Error::SchemaNotFound))
+                        || error.downcast_ref::<Diagnostic>().is_some_and(|d| matches!(d.state,
+                            SqlState::UNDEFINED_OBJECT | SqlState::UNDEFINED_FUNCTION | SqlState::INVALID_SCHEMA_NAME
+                            | SqlState::AMBIGUOUS_FUNCTION | SqlState::INVALID_TEXT_REPRESENTATION | SqlState::SYNTAX_ERROR | SqlState::INVALID_PARAMETER_VALUE))
+                    {
+                        Ok(ScalarValue::NULL)
+                    } else {
+                        Err(error)
+                    }
+                })
+            }
             (ObjectId(Oid::REGCLASS), [name]) => {
                 let oid = binding::catalog::regclass_input(self.access.resolver()?, text_arg(name)?)?;
                 Ok(ScalarValue::bigint(oid.into()))
@@ -409,7 +460,7 @@ Ok(text(self.access.resolver()?.object_name(kind, Oid(id as u32))?))
             (ObjectId(_) | ToRegclass | ToRegnamespace | ToRegrole, [raw]) =>{let raw=raw.as_bytes().ok().flatten().ok_or_else(||sql_error::invalid_row())?;
 
                 let raw = std::str::from_utf8(raw).map_err(|_| sql_error::invalid_row())?.trim();
-                if matches!(function, ObjectId(_) | ToRegrole) {
+                if matches!(function, ObjectId(_) | ToRegrole | ToRegnamespace | ToRegclass) {
                     if raw == "-" { return Ok(ScalarValue::bigint(0)); }
                     if let Ok(n) = raw.parse::<u32>() { return Ok(ScalarValue::bigint(n.into())); }
                 }
@@ -427,13 +478,8 @@ Ok(text(self.access.resolver()?.object_name(kind, Oid(id as u32))?))
                 };
                 let resolver = self.access.resolver()?;
                 if matches!(function, ObjectId(sql_types::postgres::Oid::REGPROC)) {
-                    return match resolver.procedure_oids(schema.as_deref(), &name)?.as_slice() {
-                        [id] => Ok(ScalarValue::bigint((*id).into())),
-                        [] => Err(Diagnostic::error(SqlState::UNDEFINED_FUNCTION,
-                            format!("function \"{raw}\" does not exist")).into()),
-                        _ => Err(Diagnostic::error(SqlState::AMBIGUOUS_FUNCTION,
-                            format!("more than one function named \"{raw}\"")).into()),
-                    };
+                    let binder = binding::state::Binder::simple(resolver);
+                    return Ok(ScalarValue::bigint(binding::procedure_name_input(&binder, raw)?.into()));
                 }
                 if matches!(function, ObjectId(Oid::REGROLE) | ToRegrole) {
                     let id = if schema.is_some() { None } else { resolver.role_oid(&name)? };
@@ -452,7 +498,7 @@ Ok(text(self.access.resolver()?.object_name(kind, Oid(id as u32))?))
                 if id.is_none() && matches!(function, ObjectId(_)) {
                     let (code, kind) = if namespace { (SqlState::INVALID_SCHEMA_NAME, "schema") }
                         else { (SqlState::UNDEFINED_TABLE, "relation") };
-                    return Err(Diagnostic::error(code, format!("{kind} \"{raw}\" does not exist")).into());
+                    return Err(Diagnostic::error(code, format!("{kind} \"{name}\" does not exist")).into());
                 }
                 Ok(id.map_or(ScalarValue::NULL, |id| ScalarValue::bigint(id.into())))
 
@@ -475,6 +521,9 @@ Ok(self.access.resolver()?.partition_constraint(Oid(id as u32))?.map_or(ScalarVa
                     oid_arg(id)?, number.try_into()?, triggers.as_i64() == Ok(Some(1)),
                 )?;
                 Ok(ScalarValue::boolean(granted))
+            }
+            (HashPartition { variadic }, [id, modulus, remainder, keys @ ..]) => {
+                self.hash_partition(id, modulus, remainder, keys, variadic)
             }
             (PartitionRoot, [id]) =>{let id=id.as_i64().ok().flatten().ok_or_else(||sql_error::invalid_row())?;
 Ok(self.access.resolver()?.ancestors(Oid(id as u32))?.last()
@@ -709,14 +758,6 @@ Ok(ScalarValue::bigint(i64::from(input.starts_with(prefix))))
                 let width = count.as_i64().map_err(physical_expr::Error::from)?.ok_or_else(sql_error::invalid_row)?;
                 let fill = rest.first().map(text_arg).transpose()?.unwrap_or(" ");
                 pad_text(text_arg(value)?, width.max(0) as usize, fill, function == Lpad)
-            }
-            (Left | Right, [value, count]) => {
-                let input = text_arg(value)?;
-                let n = count.as_i64().map_err(physical_expr::Error::from)?.ok_or_else(sql_error::invalid_row)?;
-                let width = input.chars().count();
-                let take = if n < 0 { width.saturating_sub(n.unsigned_abs() as usize) } else { width.min(n as usize) };
-                let start = if function == Right { width - take } else { 0 };
-                Ok(text(input.chars().skip(start).take(take).collect::<String>()))
             }
             (op @ (JsonbSet | JsonbInsert | JsonbSetLax | JsonbDeletePath), args) => json::edit_path(op, args),
             (JsonbDeleteIndex, [document, index]) => {

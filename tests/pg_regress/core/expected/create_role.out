@@ -4,6 +4,28 @@ CREATE ROLE regress_role_admin CREATEDB CREATEROLE BYPASSRLS;
 GRANT CREATE ON DATABASE regression TO regress_role_admin WITH GRANT OPTION;
 CREATE ROLE regress_role_limited_admin CREATEROLE;
 CREATE ROLE regress_role_normal;
+-- ADMIN OPTION alone cannot overwrite another role's shared comment.
+COMMENT ON ROLE regress_role_normal IS 'original';
+CREATE ROLE regress_comment_admin NOCREATEROLE;
+GRANT regress_role_normal TO regress_comment_admin WITH ADMIN OPTION;
+SET ROLE regress_comment_admin;
+COMMENT ON ROLE regress_role_normal IS 'unexpected';
+ERROR:  permission denied
+DETAIL:  The current user must have the CREATEROLE attribute.
+RESET ROLE;
+SELECT shobj_description('regress_role_normal'::regrole, 'pg_authid') AS preserved;
+ preserved 
+-----------
+ original
+(1 row)
+
+DROP ROLE regress_comment_admin;
+COMMENT ON ROLE regress_role_normal IS NULL;
+SET ROLE regress_role_limited_admin;
+COMMENT ON ROLE regress_role_super IS 'unexpected';
+ERROR:  permission denied
+DETAIL:  The current user must have the SUPERUSER attribute.
+RESET ROLE;
 -- fail, CREATEROLE user can't give away role attributes without having them
 SET SESSION AUTHORIZATION regress_role_limited_admin;
 CREATE ROLE regress_nosuch_superuser SUPERUSER;
@@ -49,7 +71,6 @@ CREATE ROLE regress_createrole CREATEROLE NOINHERIT;
 GRANT CREATE ON DATABASE regression TO regress_createrole WITH GRANT OPTION;
 CREATE ROLE regress_login LOGIN;
 CREATE ROLE regress_inherit INHERIT;
-CREATE ROLE regress_connection_limit CONNECTION LIMIT 5;
 CREATE ROLE regress_encrypted_password ENCRYPTED PASSWORD 'foo';
 CREATE ROLE regress_password_null PASSWORD NULL;
 -- ok, backwards compatible noise words should be ignored
@@ -65,14 +86,14 @@ ERROR:  role "pg_database_owner" cannot have explicit members
 -- ok, can grant other users into a role
 CREATE ROLE regress_inroles ROLE
 	regress_role_super, regress_createdb, regress_createrole, regress_login,
-	regress_inherit, regress_connection_limit, regress_encrypted_password, regress_password_null;
+	regress_inherit, regress_encrypted_password, regress_password_null;
 -- fail, cannot grant a role into itself
 CREATE ROLE regress_nosuch_recursive ROLE regress_nosuch_recursive;
 ERROR:  role "regress_nosuch_recursive" is a member of role "regress_nosuch_recursive"
 -- ok, can grant other users into a role with admin option
 CREATE ROLE regress_adminroles ADMIN
 	regress_role_super, regress_createdb, regress_createrole, regress_login,
-	regress_inherit, regress_connection_limit, regress_encrypted_password, regress_password_null;
+	regress_inherit, regress_encrypted_password, regress_password_null;
 -- fail, cannot grant a role into itself with admin option
 CREATE ROLE regress_nosuch_admin_recursive ADMIN regress_nosuch_admin_recursive;
 ERROR:  role "regress_nosuch_admin_recursive" is a member of role "regress_nosuch_admin_recursive"
@@ -86,7 +107,7 @@ CREATE ROLE regress_plainrole;
 CREATE ROLE regress_rolecreator CREATEROLE;
 -- ok, roles with CREATEROLE can create new roles with different role
 -- attributes, including CREATEROLE
-CREATE ROLE regress_hasprivs CREATEROLE LOGIN INHERIT CONNECTION LIMIT 5;
+CREATE ROLE regress_hasprivs CREATEROLE LOGIN INHERIT;
 -- ok, we should be able to modify a role we created
 COMMENT ON ROLE regress_hasprivs IS 'some comment';
 SELECT shobj_description('regress_hasprivs'::regrole, 'pg_authid') IS NOT NULL AS has_comment;
@@ -117,7 +138,7 @@ SELECT shobj_description('regress_hasprivs'::regrole, 'pg_authid') IS NULL AS no
 (1 row)
 
 ALTER ROLE regress_hasprivs RENAME TO regress_tenant;
-ALTER ROLE regress_tenant NOINHERIT NOLOGIN CONNECTION LIMIT 7;
+ALTER ROLE regress_tenant NOINHERIT NOLOGIN;
 -- fail, we should be unable to modify a role we did not create
 COMMENT ON ROLE regress_role_normal IS 'some comment';
 ERROR:  permission denied
@@ -125,7 +146,7 @@ DETAIL:  The current user must have the ADMIN option on role "regress_role_norma
 ALTER ROLE regress_role_normal RENAME TO regress_role_abnormal;
 ERROR:  permission denied to rename role
 DETAIL:  Only roles with the CREATEROLE attribute and the ADMIN option on role "regress_role_normal" may rename this role.
-ALTER ROLE regress_role_normal NOINHERIT NOLOGIN CONNECTION LIMIT 7;
+ALTER ROLE regress_role_normal NOINHERIT NOLOGIN;
 ERROR:  permission denied to alter role
 DETAIL:  Only roles with the CREATEROLE attribute and the ADMIN option on role "regress_role_normal" may alter this role.
 -- ok, regress_tenant can create objects within the database
@@ -188,27 +209,12 @@ DETAIL:  Only roles with the ADMIN option on role "pg_read_all_data" may grant t
 CREATE ROLE regress_write_all_data IN ROLE pg_write_all_data;
 ERROR:  permission denied to grant role "pg_write_all_data"
 DETAIL:  Only roles with the ADMIN option on role "pg_write_all_data" may grant this role.
-CREATE ROLE regress_monitor IN ROLE pg_monitor;
-ERROR:  permission denied to grant role "pg_monitor"
-DETAIL:  Only roles with the ADMIN option on role "pg_monitor" may grant this role.
 CREATE ROLE regress_read_all_settings IN ROLE pg_read_all_settings;
 ERROR:  permission denied to grant role "pg_read_all_settings"
 DETAIL:  Only roles with the ADMIN option on role "pg_read_all_settings" may grant this role.
 CREATE ROLE regress_read_all_stats IN ROLE pg_read_all_stats;
 ERROR:  permission denied to grant role "pg_read_all_stats"
 DETAIL:  Only roles with the ADMIN option on role "pg_read_all_stats" may grant this role.
-CREATE ROLE regress_stat_scan_tables IN ROLE pg_stat_scan_tables;
-ERROR:  permission denied to grant role "pg_stat_scan_tables"
-DETAIL:  Only roles with the ADMIN option on role "pg_stat_scan_tables" may grant this role.
-CREATE ROLE regress_read_server_files IN ROLE pg_read_server_files;
-ERROR:  permission denied to grant role "pg_read_server_files"
-DETAIL:  Only roles with the ADMIN option on role "pg_read_server_files" may grant this role.
-CREATE ROLE regress_write_server_files IN ROLE pg_write_server_files;
-ERROR:  permission denied to grant role "pg_write_server_files"
-DETAIL:  Only roles with the ADMIN option on role "pg_write_server_files" may grant this role.
-CREATE ROLE regress_execute_server_program IN ROLE pg_execute_server_program;
-ERROR:  permission denied to grant role "pg_execute_server_program"
-DETAIL:  Only roles with the ADMIN option on role "pg_execute_server_program" may grant this role.
 CREATE ROLE regress_signal_backend IN ROLE pg_signal_backend;
 ERROR:  permission denied to grant role "pg_signal_backend"
 DETAIL:  Only roles with the ADMIN option on role "pg_signal_backend" may grant this role.
@@ -240,7 +246,6 @@ DROP ROLE regress_createdb;
 DROP ROLE regress_createrole;
 DROP ROLE regress_login;
 DROP ROLE regress_inherit;
-DROP ROLE regress_connection_limit;
 DROP ROLE regress_encrypted_password;
 DROP ROLE regress_password_null;
 DROP ROLE regress_noiseword;

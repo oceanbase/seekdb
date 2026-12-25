@@ -15,7 +15,7 @@
 //! Attribute numbers and expression trees are durable. Only the open
 //! descriptor owns physical input slots and compiled programs.
 use super::*;
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
 pub(crate) enum KeyDefinition {
     Column(u16),
@@ -87,22 +87,21 @@ pub(super) struct Program {
     compiler: RowExpressionCompiler,
     inputs: Arc<[u64]>,
     expression: query::Expr,
-    code: row_store::RowExpression,
+    code: OnceLock<row_store::RowExpression>,
 }
 
 impl Source {
-    fn compile(
+    fn computed(
         compiler: RowExpressionCompiler,
         inputs: Arc<[u64]>,
         expression: query::Expr,
-    ) -> Result<Self> {
-        let code = compiler(&expression, &inputs)?;
-        Ok(Self::Computed(Arc::new(Program {
+    ) -> Self {
+        Self::Computed(Arc::new(Program {
             compiler,
             inputs,
             expression,
-            code,
-        })))
+            code: OnceLock::new(),
+        }))
     }
 
     pub(super) fn remap(&mut self, to_leaf: &[usize], to_parent: &[usize]) -> Result<()> {
@@ -113,7 +112,7 @@ impl Source {
                     .iter()
                     .map(|i| p.inputs.get(*i).copied().ok_or(Error::InvalidCatalog))
                     .collect::<Result<Vec<_>>>()?;
-                *self = Self::compile(p.compiler, inputs.into(), p.expression.clone())?;
+                *self = Self::computed(p.compiler, inputs.into(), p.expression.clone());
             }
         }
         Ok(())
@@ -132,7 +131,18 @@ impl Source {
             Self::Slot(i) => Ok(Datum::from_value(
                 row.get(*i).ok_or(Error::InvalidCatalog)?,
             )?),
-            Self::Computed(p) => Ok(Datum::from_value(&p.code.evaluate(row)?)?),
+            Self::Computed(p) => {
+                // DDL needs the bound key and its dependencies without executing
+                // a procedural function. Compile only when routing the first row.
+                let code = match p.code.get() {
+                    Some(code) => code,
+                    None => {
+                        let compiled = (p.compiler)(&p.expression, &p.inputs)?;
+                        p.code.get_or_init(|| compiled)
+                    }
+                };
+                Ok(Datum::from_value(&code.evaluate(row)?)?)
+            }
         }
     }
 }
@@ -236,11 +246,11 @@ impl PartitionMap {
                         }
                     }
                     (
-                        Source::compile(
+                        Source::computed(
                             reader.compiler.ok_or(Error::UnsupportedConstraint)?,
                             ids.clone(),
                             expr,
-                        )?,
+                        ),
                         ty,
                         None,
                     )

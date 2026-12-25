@@ -18,6 +18,7 @@ use catalog_storage::ObjectLockMode;
 use sql_types::{postgres::routines::Volatility, SqlType};
 
 pub enum FunctionChange<'a> {
+    RenameFunction(&'a str),
     RenameAggregate(&'a str),
     CommentFunction(Option<&'a str>),
     CommentAggregate(Option<&'a str>),
@@ -289,6 +290,20 @@ impl CatalogEdit<'_> {
         self.lock_record(&row, catalog_storage::ObjectLockKind::Procedure, mode)
     }
 
+    pub(super) fn check_function_destination(&self, old: &Proc, name: &str, ns: Oid) -> Result<(), Error> {
+        let read = self.writer().read;
+        let key = procedure_key(name, &old.proargtypes, ns);
+        if read.lookup::<Proc>(Oid(2691), &key)?.is_some() {
+            let schema = read.require::<Namespace>(ns)?.nspname;
+            let args = old.proargtypes.split_ascii_whitespace().map(|s| {
+                let oid = Oid(s.parse().map_err(|_| Error::InvalidCatalog)?);
+                read.resolver().format_type(oid, None)
+            }).collect::<Result<Vec<_>, Error>>()?;
+            return Err(Error::FunctionNameConflict(name.into(), args.join(", "), schema));
+        }
+        Ok(())
+    }
+
     fn check_session_dependencies(&self, oid: Oid, language: Oid) -> Result<(), Error> {
         let w = self.writer();
         for dep in w.read.incoming(ObjectAddress::procedure(oid))? {
@@ -325,6 +340,18 @@ impl CatalogEdit<'_> {
                     return Err(Error::WrongObjectType);
                 }
                 return w.set_comment(ObjectAddress::procedure(oid), text);
+            }
+            FunctionChange::RenameFunction(name) => {
+                check_name(name)?;
+                if !self.superuser()? && !w.read.schema_access(
+                    self.actor, old.pronamespace, sql_types::postgres::acl::Privileges::CREATE,
+                )? {
+                    let ns = w.read.require::<Namespace>(old.pronamespace)?;
+                    return Err(Error::RelationPermission("schema", ns.nspname));
+                }
+                self.check_function_destination(&old, name, old.pronamespace)?;
+                next.proname = name.into();
+                w.change(Some(&old), Some(&next))?;
             }
             FunctionChange::RenameAggregate(name) => {
                 if old.prokind != sql_types::postgres::routines::ProcedureKind::Aggregate || !old.user_defined() {

@@ -14,7 +14,7 @@ SELECT first_num(3), first_num(0);
 BEGIN;
 CREATE TABLE coffee(id int);
 SAVEPOINT before_lookup;
---error 3F000
+--error 42P01
 SELECT object_label('missing_schema.coffee');
 ROLLBACK TO before_lookup;
 SELECT object_label('public.coffee');

@@ -30,6 +30,14 @@ pub fn build_session_expression(
     PhysicalExprBuilder::new(columns).expression(expr)
 }
 
+/// Build a column or domain default that can call session routines without an input row.
+pub fn build_default_assignment(
+    expr: &Expr,
+    target: SqlType,
+) -> Result<Arc<PhysicalExpr>, PlanBuildError> {
+    PhysicalExprBuilder::new(&[]).assignment(expr, target)
+}
+
 /// Use the same destination assignment as INSERT and UPDATE during a rewrite.
 pub fn build_row_assignment(
     expr: &Expr,

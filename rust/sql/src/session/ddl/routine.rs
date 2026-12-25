@@ -99,12 +99,23 @@ pub(super) fn resolve_routine(
     omitted_signature: bool, if_exists: bool, notices: &mut Notices,
     target: RoutineTarget, nodes: &[(Option<&[u8]>, &parser::Node)],
 ) -> error::Result<Option<catalog::Oid>> {
-    let kind = match target {
-        RoutineTarget::Function => "function",
-        RoutineTarget::Aggregate => "aggregate",
-        RoutineTarget::Procedure => "procedure",
-        RoutineTarget::Routine => "routine",
-    };
+    let Some(oid) = lookup_routine(resolver, name, args, omitted_signature, if_exists, notices, target, nodes)?
+        else { return Ok(None) };
+    if !target.accepts(resolver.routine_kind(oid)?) {
+        let qualified = if name.schema.is_empty() { name.table.to_owned() } else { format!("{}.{}", name.schema, name.table) };
+        let types = args.iter().map(|t| resolver.format_type(t.oid(), None)).collect::<Result<Vec<_>, _>>()?.join(", ");
+        return Err(Diagnostic::error(SqlState::WRONG_OBJECT_TYPE,
+            format!("{qualified}({types}) is not a {}", target.label())).into());
+    }
+    Ok(Some(oid))
+}
+
+fn lookup_routine(
+    resolver: Resolver<'_, '_>, name: catalog::TableName<'_>, args: &[SqlType],
+    omitted_signature: bool, if_exists: bool, notices: &mut Notices,
+    target: RoutineTarget, nodes: &[(Option<&[u8]>, &parser::Node)],
+) -> error::Result<Option<catalog::Oid>> {
+    let kind = target.label();
     let schema = (!name.schema.is_empty()).then_some(name.schema);
     let types = args
         .iter()
@@ -150,16 +161,6 @@ pub(super) fn resolve_routine(
         )
         .into());
     };
-    let actual = resolver.routine_kind(oid)?;
-    let matches = match target {
-        RoutineTarget::Routine => true,
-        RoutineTarget::Procedure => actual == ProcedureKind::Procedure,
-        RoutineTarget::Aggregate => actual == ProcedureKind::Aggregate,
-        RoutineTarget::Function => matches!(actual, ProcedureKind::Function | ProcedureKind::Window),
-    };
-    if !matches {
-        return Err(Diagnostic::error(SqlState::WRONG_OBJECT_TYPE, format!("{qualified}({types}) is not a {kind}")).into());
-    }
     Ok(Some(oid))
 }
 
@@ -196,7 +197,7 @@ pub(super) fn grant_function(
     let args = reference.args.unwrap_or_default().into_iter()
         .map(|node| signature_type(resolver, node))
         .collect::<error::Result<Vec<_>>>()?;
-    let oid = resolve_function(resolver, name, &args, RoutineTarget::Routine, omitted, false, notices)?
+    let oid = lookup_routine(resolver, name, &args, omitted, false, notices, kind, &[])?
         .ok_or_else(sql_error::unsupported)?;
     check_routine_kind(resolver, oid, kind, true)?;
     Ok(oid)
@@ -515,6 +516,7 @@ impl Session {
                 use catalog::FunctionChange;
                 use parser::FunctionAlter;
                 match alter {
+                    FunctionAlter::Rename(name) => ddl.alter_function(oid, FunctionChange::RenameFunction(name))?,
                     FunctionAlter::Setting(action) => {
                         let change = if action.kind() == parser::NodeKind::ResetParameter
                             && action.as_text().eq_ignore_ascii_case(b"all")

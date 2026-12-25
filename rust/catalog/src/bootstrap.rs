@@ -94,6 +94,10 @@ impl ClusterCatalog {
 
     /// The marker, fixed roots, indexes and seed rows have one WAL decision.
     pub fn initialize(&self, engine: &impl Bootstrap) -> Result<()> {
+        self.initialize_with_password(engine, None)
+    }
+
+    pub fn initialize_with_password(&self, engine: &impl Bootstrap, verifier: Option<String>) -> Result<()> {
         let snapshot = engine.current_view()?;
         let marker = Records {
             snapshot: &snapshot,
@@ -132,6 +136,7 @@ impl ClusterCatalog {
                 })?;
             }
             let root = RoleOptions {
+                password: Some(verifier.clone()),
                 login: Some(true),
                 superuser: Some(true),
                 createrole: Some(true),

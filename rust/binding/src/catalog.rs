@@ -60,6 +60,9 @@ pub trait Builtins: FunctionCatalog<Error = error::Error> {
         &self,
         oid: Oid,
     ) -> error::Result<Vec<(String, sql_types::SqlType)>>;
+    fn registered_object(&self, _ty: Oid, _raw: &str) -> error::Result<Oid> {
+        Err(sql_error::unsupported())
+    }
     fn regclass_input(&self, text: &str) -> error::Result<Oid>;
     fn declaration(&self, oid: Oid) -> error::Result<sql_types::SqlType> {
         oid.as_builtin().map(Oid::sql_type).ok_or_else(sql_error::unsupported)
@@ -177,11 +180,6 @@ pub fn lookup_regclass(resolver: ::catalog::Resolver<'_, '_>, text: &str) -> err
         table: &table,
     })? {
         return Ok(relation.oid());
-    }
-    if let Some(schema) = schema {
-        if resolver.namespace_oid(&schema)?.is_none() {
-            return Err(::catalog::Error::MissingSchema(schema).into());
-        }
     }
     Err(Diagnostic::error(
         SqlState::UNDEFINED_TABLE,

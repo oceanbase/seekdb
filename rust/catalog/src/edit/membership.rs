@@ -234,6 +234,8 @@ fn revoke_downstream(rows: &mut Grants, member: Oid, cascade: bool) -> Result<()
 impl Writer<'_> {
     pub(super) fn initial_members(
         self,
+        actor: Oid,
+        self_grant: MemberOptions,
         role: &Role,
         admins: &[&str],
         members: &[&str],
@@ -259,6 +261,26 @@ impl Writer<'_> {
                 });
             }
         }
+        // A delegated creator can administer the new role without assuming
+        // its identity or inheriting privileges on objects it later creates.
+        if !self.read.superuser(actor)? {
+            if let Some(grant) = rows.get_mut(&(actor, SUPERUSER)) {
+                grant.admin_option = 1;
+            } else {
+                rows.insert((actor, SUPERUSER), Membership {
+                    oid: self.oid()?, roleid: role.oid, member: actor, grantor: SUPERUSER,
+                    admin_option: 1, inherit_option: 0, set_option: 0,
+                });
+            }
+            // A second, independently revocable grant is made by the creator.
+            if self_grant.set == Some(true) || self_grant.inherit == Some(true) {
+                rows.insert((actor, actor), Membership {
+                    oid: self.oid()?, roleid: role.oid, member: actor, grantor: actor,
+                    admin_option: 0, inherit_option: self_grant.inherit.unwrap_or(false).into(),
+                    set_option: self_grant.set.unwrap_or(false).into(),
+                });
+            }
+        }
         // The new role is not visible on this statement snapshot. A new
         // cycle must run from a parent back to one of the initial members.
         let mut seen = BTreeSet::new();
@@ -267,6 +289,12 @@ impl Writer<'_> {
             if parent == Role::DATABASE_OWNER {
                 return Err(Error::DatabaseOwnerTarget);
             }
+            let target = self.read.require::<Role>(parent)?;
+            if target.rolsuper != 0 && !self.read.superuser(actor)? {
+                return Err(Error::RolePermission(format!(r#"grant role "{name}""#),
+                    "Only roles with the SUPERUSER attribute may grant roles with the SUPERUSER attribute.".into()));
+            }
+            let grantor = self.read.grantor(actor, &target, None, true, false)?;
             if !seen.insert(parent) {
                 continue;
             }
@@ -280,7 +308,7 @@ impl Writer<'_> {
                 oid: self.oid()?,
                 roleid: parent,
                 member: role.oid,
-                grantor: SUPERUSER,
+                grantor,
                 admin_option: 0,
                 inherit_option: role.rolinherit,
                 set_option: 1,
@@ -560,7 +588,7 @@ impl DatabaseCatalog<'_> {
     ) -> error::Result<()> {
         // The unique name index handles concurrent creates. Initial grants
         // reference existing roles, never the shared settings catalog.
-        if definition.parents.is_empty() && definition.members.is_empty() && definition.admins.is_empty() {
+        if actor == SUPERUSER && definition.parents.is_empty() && definition.members.is_empty() && definition.admins.is_empty() {
             return Ok(());
         }
         let initial = tx.view()?;
@@ -568,8 +596,16 @@ impl DatabaseCatalog<'_> {
         // Check the creator and name before looking up or waiting for any member.
         read.check_role_creation(actor, definition.name)?;
         let parents = definition.parents.iter().map(|name| read.role_id(name)).collect::<Result<_, _>>()?;
-        let members = definition.admins.iter().chain(&definition.members)
-            .map(|name| read.role_id(name)).collect::<Result<_, _>>()?;
+        let mut members = BTreeSet::new();
+        if !read.superuser(actor)? {
+            members.insert(actor);
+        }
+        for &name in definition.admins.iter().chain(&definition.members) {
+            if name == definition.name {
+                return Err(Error::MembershipCycle(name.into(), name.into()).into());
+            }
+            members.insert(read.role_id(name)?);
+        }
         with_lock_retry(tx, || lock_membership_paths(tx, &parents, &members))?;
         let current = tx.view()?;
         let read = ClusterCatalog.shared(current.as_ref());

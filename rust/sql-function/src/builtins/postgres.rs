@@ -42,6 +42,17 @@ pub(crate) fn session(call: &FunctionCall<'_>) -> Result<ScalarValue, Error> {
         },
         SessionFunction::ArrayPositions(_) => SessionFunction::ArrayPositions(call.argument_type(0)?.base_type().oid()),
         SessionFunction::ArrayPosition(_) => SessionFunction::ArrayPosition(call.argument_type(0)?.base_type().oid()),
+        SessionFunction::HashPartition { .. } => {
+            // Preserve the type of each key, including typed NULLs, across
+            // the untyped session service interface.
+            let mut args = call.arguments()[..3].to_vec();
+            for (i, value) in call.arguments().iter().enumerate().skip(3) {
+                args.push(ScalarValue::bigint(call.argument_type(i)?.base_type().oid().0.into()));
+                args.push(value.clone());
+            }
+            let variadic = call.info.description.variadic_array;
+            return call.context().services.call(SessionFunction::HashPartition { variadic }, &args);
+        }
         SessionFunction::JsonBuild { object, binary } => {
             // Report an unmatched key before attempting any key conversion.
             if object && !call.arguments().len().is_multiple_of(2) {

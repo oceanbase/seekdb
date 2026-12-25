@@ -719,6 +719,12 @@ impl WritePlan {
             let base = access.resolve(id)?;
             if !plan.target.views.is_empty() && plan.target.terms.as_ref().is_some_and(|t|t.view_filters.is_none()) {
                 let filters = super::ViewFilters::bind(access, &plan.target, &base, options.analyze)?;
+                // All inherited scans reference the same view predicate subplans.
+                for child in &mut plan.children {
+                    if let Some(terms) = &mut child.terms {
+                        terms.view_filters = filters.clone();
+                    }
+                }
                 plan.target.terms.as_mut().ok_or_else(sql_error::invalid_row)?.view_filters = filters;
             }
             let event = plan.event();

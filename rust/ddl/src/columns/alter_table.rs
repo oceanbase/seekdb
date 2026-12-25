@@ -601,7 +601,7 @@ impl<S: catalog_storage::SchemaChange> Ddl<'_, S> {
         }
         if mode == AlterMode::Definition {
             for (id, existing) in descendants {
-                self.with_catalog(|edit| Ok(edit.reconcile_ordinary(id, &existing, retained_columns)?))?;
+                self.with_catalog(|edit| Ok(edit.reconcile_ordinary(id, &existing, retained_columns, &mut notices.merged)?))?;
             }
             for parent in &parents {
                 catalog.project_partition_records(parent)?;

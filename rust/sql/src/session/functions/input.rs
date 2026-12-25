@@ -47,6 +47,31 @@ impl Calls<'_> {
         let resolver = self.access.resolver()?;
         let catalog = binding::state::Binder::simple(resolver);
         let (oid, modifier) = binding::input_type(&catalog, text_arg(name)?)?;
+        if oid == Oid::REGTYPE {
+            let raw = text_arg(value)?.trim();
+            if raw != "-" && raw.parse::<u32>().is_err() {
+                // Parse type syntax before the soft lookup. Malformed names
+                // and invalid modifiers are statement errors in PostgreSQL.
+                if raw.split('.').all(|s| !s.is_empty() && s.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')) {
+                    let parts = raw.split('.').count();
+                    if parts > 3 {
+                        return Err(Diagnostic::error(SqlState::SYNTAX_ERROR,
+                            format!("improper qualified name (too many dotted names): {raw}")).into());
+                    }
+                    if parts == 3 {
+                        return Err(Diagnostic::error(SqlState::FEATURE_NOT_SUPPORTED,
+                            format!("cross-database references are not implemented: {raw}")).into());
+                    }
+                }
+                return match binding::input_type(&catalog, raw) {
+                    Ok(_) => Ok(None),
+                    Err(err) if err.downcast_ref::<Diagnostic>().is_some_and(|d| matches!(
+                        d.state, SqlState::UNDEFINED_OBJECT | SqlState::INVALID_SCHEMA_NAME)) =>
+                        Ok(Some(crate::into_diagnostic(err)?)),
+                    Err(err) => Err(err),
+                };
+            }
+        }
         if oid == Oid::ACLITEM {
             let item = match text_arg(value)?.parse::<sql_types::postgres::acl::AclItem>() {
                 Ok(item) => item,
@@ -151,6 +176,11 @@ impl Calls<'_> {
             Oid::REGCLASS => ScalarValue::bigint(
                 binding::catalog::regclass_input(self.access.resolver()?, raw)?.into(),
             ),
+            Oid::REGCONFIG => ScalarValue::bigint(sql_types::postgres::SearchConfig::parse_oid(raw)
+                .ok_or_else(|| Diagnostic::error(SqlState::UNDEFINED_OBJECT,
+                    format!(r#"text search configuration "{raw}" does not exist"#)))?.into()),
+            oid @ (Oid::REGOPER | Oid::REGOPERATOR | Oid::REGDATABASE | Oid::REGCOLLATION | Oid::REGDICTIONARY) =>
+                ScalarValue::bigint(binding::registered_object(self.access.resolver()?, oid, raw)?.into()),
             Oid::REGPROCEDURE => {
                 let catalog = binding::state::Binder::simple(self.access.resolver()?);
                 ScalarValue::bigint(binding::procedure_input(&catalog, raw)?.into())

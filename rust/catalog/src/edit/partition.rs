@@ -149,7 +149,14 @@ impl CatalogEdit<'_> {
                         .map(|c| c.definition.storage.id)
                         .collect()
                 });
-                w.read.compiler.ok_or(Error::UnsupportedConstraint)?(&key, ids)?;
+                // A procedural block is type-checked against its declared
+                // result at call time. DDL only needs its bound signature.
+                let compiler = w.read.compiler.ok_or(Error::UnsupportedConstraint)?;
+                if !matches!(&key, query::Expr::Call { sql: Some(def), .. }
+                    if def.language.is_procedural() && matches!(def.body, query::FunctionBody::Block { .. }))
+                {
+                    compiler(&key, ids)?;
+                }
                 numbers.push(0);
                 expressions.push(key);
             }

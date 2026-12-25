@@ -263,6 +263,23 @@ impl<'s, 'p> Resolver<'s, 'p> {
         Ok(temporary_schema(&namespace.nspname))
     }
 
+    /// Row types follow ordinary inheritance transitively, including diamonds.
+    pub fn inherits_row_type(self, from: Oid, to: Oid) -> Result<bool> {
+        let Some(source) = self.reader.get::<TypeDefinition>(from)? else { return Ok(false) };
+        let Some(target) = self.reader.get::<TypeDefinition>(to)? else { return Ok(false) };
+        if source.typtype != "c" || target.typtype != "c" { return Ok(false); }
+        let mut pending = vec![source.typrelid];
+        let mut seen = std::collections::BTreeSet::new();
+        while let Some(rel) = pending.pop() {
+            if !seen.insert(rel) { continue; }
+            for edge in self.reader.inheritance_links(rel)? {
+                if edge.inhparent == target.typrelid { return Ok(true); }
+                pending.push(edge.inhparent);
+            }
+        }
+        Ok(false)
+    }
+
     pub fn composite_fields(self, oid: Oid) -> Result<Vec<(String, sql_types::SqlType)>> {
         Ok(self.composite_slots(oid)?.into_iter().flatten().collect())
     }

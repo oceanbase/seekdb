@@ -322,7 +322,7 @@ impl<'a> Description<'a> {
                     }
                 }
                 let (pairs, build_left) = match method {
-                    JoinMethod::NestedLoop { probe: None } => (Vec::new(), false),
+                    JoinMethod::NestedLoop { probe: None } | JoinMethod::RecordHash { .. } => (Vec::new(), false),
                     JoinMethod::Merge { keys } | JoinMethod::MergeDescending { keys } => {
                         (keys.clone(), false)
                     }
@@ -521,7 +521,7 @@ impl<'a> Description<'a> {
         if alternatives {
             keys = vec![format!("({})", keys.join(" OR "))];
         }
-        let algorithm = match node {
+        let mut algorithm = match node {
             PhysicalOperator::IndexNestedLoopJoin(_)
             | PhysicalOperator::Join {
                 method: JoinMethod::NestedLoop { .. },
@@ -533,6 +533,7 @@ impl<'a> Description<'a> {
                 self.merge_inputs(node, method, &mut left, &mut right, &pairs, &mut keys)?;
                 Algorithm::Merge(keys)
             }
+            PhysicalOperator::Join { method: JoinMethod::RecordHash { .. }, .. } => Algorithm::Hash(Vec::new()),
             _ if !keys.is_empty() => Algorithm::Hash(keys),
             _ => return None,
         };
@@ -590,6 +591,14 @@ impl<'a> Description<'a> {
         };
         let mut prefilter = None;
         let residual = match node {
+            PhysicalOperator::Join { method: JoinMethod::RecordHash { .. }, .. } => {
+                // record_keys selects the first ON expression, including the
+                // field access on each side. Other predicates remain filters.
+                let (key, rest) = condition.predicates.split_first()?;
+                let Algorithm::Hash(keys) = &mut algorithm else { return None };
+                keys.push(expressions::term(access, key, slots, outer, 0)?);
+                expressions::predicates(access, rest, slots, outer)?
+            }
             PhysicalOperator::Join {
                 condition:
                     physical_plan::JoinCondition {

@@ -46,6 +46,12 @@ pub struct AdmissionGuard {
     name: String,
 }
 
+impl AdmissionGuard {
+    pub fn name(&self) -> &str {
+        &self.name
+    }
+}
+
 impl Directory {
     pub fn connect(self: &Arc<Self>, engine: &impl Bootstrap, name: &str) -> Result<Connection> {
         {

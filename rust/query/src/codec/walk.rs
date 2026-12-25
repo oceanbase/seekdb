@@ -581,7 +581,21 @@ impl<C: Catalog> Context<'_, C> {
                 if matches!(self.levels.first().and_then(|s| s.slots.first()), Some(Slot::Arguments(_))) {
                     return Err(Error::Unsupported);
                 }
-                let def = self.catalog.sql_function(oid).map_err(Error::Catalog)?;
+                let mut def = self.catalog.sql_function(oid).map_err(Error::Catalog)?;
+                // Binding specializes anyelement before comparing a view's
+                // definition with pg_proc. Restore the same signature on load.
+                if let Some(index) = def.args.iter().position(|ty| ty.oid() == Oid::ANYELEMENT).filter(|_| !self.row_expression) {
+                    if let Some(element) = operands.get(index).and_then(Expr::sql_type)
+                        .and_then(|ty| ty.builtin()).filter(|oid| !oid.pseudo())
+                    {
+                        let mut types = sql_types::postgres::polymorphic::PolymorphicTypes::default();
+                        types.exact.element = element;
+                        std::sync::Arc::make_mut(&mut def).specialize(types, |oid| {
+                            oid.as_builtin().filter(|ty| !ty.pseudo()).map(Oid::sql_type)
+                                .ok_or(Error::Unsupported)
+                        })?;
+                    }
+                }
                 if matches!(self.levels.first().and_then(|s| s.slots.first()), Some(Slot::DomainValue(_)))
                     && matches!(def.body, crate::FunctionBody::Block { .. })
                 {

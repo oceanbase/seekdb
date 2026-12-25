@@ -178,7 +178,7 @@ pub(in crate::session) fn json_value(
 fn json_field(access: Option<&super::Access<'_>>, ty: SqlType, text: &str) -> error::Result<String> {
     match ty.builtin() {
         Some(kind @ (Oid::REGCLASS | Oid::REGTYPE | Oid::REGROLE | Oid::REGNAMESPACE | Oid::REGPROC
-            | Oid::REGPROCEDURE | Oid::REGOPERATOR)) if access.is_some() => {
+            | Oid::REGPROCEDURE | Oid::REGOPERATOR | Oid::REGOPER | Oid::REGCOLLATION | Oid::REGDATABASE | Oid::REGDICTIONARY)) if access.is_some() => {
             let Ok(oid) = text.parse::<u32>() else { return quote(text) };
             quote(&access.ok_or_else(sql_error::unsupported)?.resolver()?.object_name(kind, catalog::Oid(oid))?)
         }

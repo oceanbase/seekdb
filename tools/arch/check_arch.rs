@@ -491,6 +491,7 @@ fn install() -> Result<(), Box<dyn Error>> {
             "--profile",
             "minimal",
             "--no-self-update",
+            "--no-update",
         ])
         .status()?;
     if !status.success() {

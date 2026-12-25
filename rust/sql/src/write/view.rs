@@ -584,7 +584,7 @@ impl ViewChecks {
                         for oid in expr.called_functions() {
                             resolver.require_execute(oid)?;
                         }
-                        Ok(plan_builder::build_row_expression(&expr, &slots)?)
+                        Ok(plan_builder::build_session_expression(&expr, &slots)?)
                     })
                     .collect::<error::Result<_>>()?;
                 Ok(ViewCheck { name, conditions })

@@ -17,6 +17,12 @@ use super::membership::MembershipWrites;
 
 pub(super) const SUPERUSER: Oid = Oid(10);
 
+pub(super) enum MissingRolePrivilege {
+    Superuser,
+    CreateRole,
+    Admin,
+}
+
 impl Role {
     pub(crate) fn new(oid: Oid, name: &str, options: RoleOptions) -> Self {
         Self {
@@ -30,7 +36,7 @@ impl Role {
             rolreplication: 0,
             rolbypassrls: options.bypassrls.unwrap_or(false).into(),
             rolconnlimit: -1,
-            rolpassword: None,
+            rolpassword: options.password.flatten(),
             rolvaliduntil: None,
         }
     }
@@ -52,12 +58,58 @@ impl Role {
 
 impl Reader<'_> {
     pub(super) fn check_role_creation(self, actor: Oid, name: &str) -> Result<(), Error> {
-        if !self.superuser(actor)? {
+        if !self.superuser(actor)? && self.require::<Role>(actor)?.rolcreaterole == 0 {
             return Err(Error::PermissionDenied("create role"));
         }
         check_name(name)?;
         if self.lookup::<Role>(Oid(2676), name.as_bytes())?.is_some() {
             return Err(Error::RoleExists(name.into()));
+        }
+        Ok(())
+    }
+
+    pub(super) fn missing_role_privilege(self, actor: Oid, target: &Role) -> Result<Option<MissingRolePrivilege>, Error> {
+        Ok(if self.superuser(actor)? {
+            None
+        } else if target.rolsuper != 0 {
+            Some(MissingRolePrivilege::Superuser)
+        } else if self.require::<Role>(actor)?.rolcreaterole == 0 {
+            Some(MissingRolePrivilege::CreateRole)
+        } else if !self.role_privilege(actor, target.oid, "MEMBER WITH ADMIN OPTION")? {
+            Some(MissingRolePrivilege::Admin)
+        } else {
+            None
+        })
+    }
+
+    fn check_role_admin(self, actor: Oid, target: &Role, verb: &str) -> Result<(), Error> {
+        let detail = match self.missing_role_privilege(actor, target)? {
+            None => return Ok(()),
+            Some(MissingRolePrivilege::Superuser) =>
+                format!("Only roles with the SUPERUSER attribute may {verb} roles with the SUPERUSER attribute."),
+            Some(MissingRolePrivilege::CreateRole | MissingRolePrivilege::Admin) =>
+                format!(r#"Only roles with the CREATEROLE attribute and the ADMIN option on role "{}" may {verb} this role."#, target.rolname),
+        };
+        Err(Error::RolePermission(format!("{verb} role"), detail))
+    }
+
+    fn check_role_attributes(self, actor: Oid, options: &RoleOptions, creating: bool) -> Result<(), Error> {
+        if self.superuser(actor)? { return Ok(()); }
+        let user = self.require::<Role>(actor)?;
+        for (name, setting, held) in [
+            ("SUPERUSER", options.superuser, user.rolsuper),
+            ("BYPASSRLS", options.bypassrls, user.rolbypassrls),
+            ("CREATEDB", options.createdb, user.rolcreatedb),
+        ] {
+            if held == 0 && setting.is_some_and(|enabled| enabled || !creating) {
+                let (action, operation) = if creating {
+                    ("create role", "create roles with")
+                } else {
+                    ("alter role", "change")
+                };
+                return Err(Error::RolePermission(action.into(),
+                    format!("Only roles with the {name} attribute may {operation} the {name} attribute.")));
+            }
         }
         Ok(())
     }
@@ -72,7 +124,7 @@ impl Reader<'_> {
     }
 }
 
-#[derive(Default, Clone, Copy)]
+#[derive(Default, Clone)]
 pub struct RoleOptions {
     pub login: Option<bool>,
     pub inherit: Option<bool>,
@@ -80,11 +132,12 @@ pub struct RoleOptions {
     pub createrole: Option<bool>,
     pub createdb: Option<bool>,
     pub bypassrls: Option<bool>,
-    /// Some(false) clears the credential. Never retain plaintext in the catalog command.
-    pub password: Option<bool>,
+    /// None leaves the verifier unchanged, Some(None) clears it.
+    pub password: Option<Option<String>>,
 }
 
 pub struct RoleDefinition<'a> {
+    pub self_grant: MemberOptions,
     pub name: &'a str,
     pub options: RoleOptions,
     pub admins: Vec<&'a str>,
@@ -110,14 +163,16 @@ impl ClusterEdit<'_> {
             name,
             options,
             admins,
+            self_grant,
             members,
             parents,
         } = definition;
         let w = self.shared();
         w.read.check_role_creation(actor, name)?;
+        w.read.check_role_attributes(actor, &options, true)?;
         let role = Role::new(w.oid()?, name, options);
         w.insert(&role)?;
-        w.initial_members(&role, &admins, &members, &parents)
+        w.initial_members(actor, self_grant, &role, &admins, &members, &parents)
     }
 
     pub fn rename_role(&self, actor: Oid, session: Oid, name: &str, dest: &str) -> Result<(), Error> {
@@ -126,10 +181,11 @@ impl ClusterEdit<'_> {
         let writer = self.shared();
         let before = writer.read.require::<Role>(writer.read.role_id(name)?)?;
         if before.oid == session || before.oid == actor || before.oid < Oid(FIRST)
-            || dest.starts_with("pg_") || matches!(dest, "public" | "none") || !writer.read.superuser(actor)?
+            || dest.starts_with("pg_") || matches!(dest, "public" | "none")
         {
             return Err(Error::PermissionDenied("rename role"));
         }
+        writer.read.check_role_admin(actor, &before, "rename")?;
         if writer.read.lookup::<Role>(Oid(2676), dest.as_bytes())?.is_some() {
             return Err(Error::RoleExists(dest.into()));
         }
@@ -161,14 +217,19 @@ impl ClusterEdit<'_> {
         }
         let attributes = [options.login, options.inherit, options.superuser, options.createdb,
             options.createrole, options.bypassrls];
-        if before.oid < Oid(FIRST) || (!superuser && attributes.iter().any(Option::is_some)) {
+        // Never turn password authentication back into passwordless local access.
+        let root_password_change = before.oid == SUPERUSER && superuser
+            && attributes.iter().all(Option::is_none) && matches!(options.password, Some(Some(_)));
+        if before.oid < Oid(FIRST) && !root_password_change {
             return Err(Error::PermissionDenied("alter role"));
         }
+        if attributes.iter().any(Option::is_some) {
+            w.read.check_role_admin(actor, &before, "alter")?;
+            w.read.check_role_attributes(actor, &options, false)?;
+        }
         let mut after = before.clone();
-        match options.password {
-            Some(true) => return Err(Error::RolePasswordUnsupported),
-            Some(false) => after.rolpassword = None,
-            None => {}
+        if let Some(verifier) = options.password {
+            after.rolpassword = verifier;
         }
         if let Some(value) = options.login {
             after.rolcanlogin = value.into();
@@ -210,7 +271,7 @@ impl DatabaseCatalog<'_> {
     ) -> Result<Vec<&'a str>, Error> {
         let initial = tx.view()?;
         let read = ClusterCatalog.shared(initial.as_ref());
-        if !read.superuser(actor)? {
+        if !read.superuser(actor)? && read.require::<Role>(actor)?.rolcreaterole == 0 {
             return Err(Error::PermissionDenied("drop role"));
         }
         let mut missing = Vec::new();
@@ -224,9 +285,13 @@ impl DatabaseCatalog<'_> {
                 missing.push(name);
                 continue;
             };
-            if role.oid == SUPERUSER || role.oid == actor || role.oid == session {
+            if role.oid == actor {
+                return Err(Error::DropCurrentUser);
+            }
+            if role.oid == SUPERUSER || role.oid == session {
                 return Err(Error::PermissionDenied("drop current user"));
             }
+            read.check_role_admin(actor, &role, "drop")?;
             if role.oid < Oid(FIRST) {
                 return Err(Error::PinnedRole(name.into()));
             }
@@ -282,6 +347,7 @@ impl DatabaseCatalog<'_> {
             }
         }
         for role in &roles {
+            w.set_role_comment(role.oid, None)?;
             w.remove(role)?;
         }
         Ok(missing)

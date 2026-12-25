@@ -1,12 +1,16 @@
 --disable_query_log
 create temporary table versions(k integer);
+--error 42701
 alter table versions add column ctid int;
-alter table versions rename ctid to user_value;
+alter table versions add column user_ctid int;
+alter table versions rename user_ctid to user_value;
+--error 42701
 alter table versions rename user_value to ctid;
+alter table versions rename user_value to user_ctid;
 insert into versions values (9,42);
-select ctid from versions;
+select user_ctid from versions;
 truncate versions;
-alter table versions drop column ctid;
+alter table versions drop column user_ctid;
 insert into versions values (1),(2) returning k;
 --error 42703
 select ctid from versions;
