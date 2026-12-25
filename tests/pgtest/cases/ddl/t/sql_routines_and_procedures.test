@@ -142,7 +142,9 @@ SELECT take_tmp();
 
 CREATE TABLE row_range_base(i int);
 --error 42704
-CREATE TYPE row_range_bad AS RANGE (SUBTYPE = row_range_base);
+CREATE TYPE row_range AS RANGE (SUBTYPE = row_range_base, SUBTYPE_OPCLASS = missing_row_ops);
+CREATE TYPE row_range AS RANGE (SUBTYPE = row_range_base);
+DROP TYPE row_range;
 
 DROP FUNCTION sync_atomic(), atomic_expr(int), rec_sum(int), pct_ret(int), multi_sec(),
               forward_pair(pair_tbl), store_pair(pair_tbl), total(pair_tbl), write_two(int), plain_fn(int);
