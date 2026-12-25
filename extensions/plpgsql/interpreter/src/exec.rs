@@ -806,7 +806,6 @@ impl Execution<'_> {
     fn statement(&mut self, stmt: &Statement) -> error::Result<Flow> {
         let scope = stmt.scope;
         match &stmt.action {
-            Action::Null => (),
             Action::Perform(source) => self.execute_sql(source, None, scope, None)?,
             Action::Sql { source, into } => self.execute_sql(source, None, scope, into.as_ref())?,
             Action::Diagnostics { stacked, items } => {

@@ -238,7 +238,6 @@ pub(super) enum Action {
     ReturnNext(Option<Expression>),
     ReturnQuery(Query),
     Return(Option<Expression>),
-    Null,
 }
 
 struct Compiler<'a, 'b> {
@@ -761,7 +760,7 @@ impl Compiler<'_, '_> {
                     }
                     Action::Return(value.map(|expr| self.expression(expr, scope)))
                 }
-                BlockAction::Null => Action::Null,
+                BlockAction::Null => continue,
             };
             statements.push(Statement {
                 line,
