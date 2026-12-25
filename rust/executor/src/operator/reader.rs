@@ -383,6 +383,7 @@ impl<'a> ExecContext<'a> {
         Self { execution: self.execution.with_cancellation_probe(probe), ..self }
     }
 
+    #[inline]
     pub fn execution(self) -> physical_expr::ExecControl<'a> {
         self.execution
     }
