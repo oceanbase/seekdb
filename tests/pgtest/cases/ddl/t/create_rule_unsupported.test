@@ -1,4 +1,6 @@
 --disable_query_log
+--source include/catalog_state.inc
+--let $initial = $catalog_state
 CREATE TABLE rule_base (id int PRIMARY KEY, n int);
 CREATE TABLE rule_log (id int);
 CREATE VIEW rule_view AS SELECT * FROM rule_base;
@@ -20,8 +22,17 @@ CREATE RULE batch AS ON INSERT TO rule_view DO ALSO
 CREATE RULE empty_actions AS ON INSERT TO rule_view DO ALSO
   (; INSERT INTO rule_log VALUES (NEW.id);; DELETE FROM rule_base;;)//
 --delimiter ;
---error 2BP01
+--error 0A000
+DROP RULE IF EXISTS absent ON rule_base;
+--error 0A000
+DROP RULE absent ON no_such_schema.missing RESTRICT;
+--error 0A000
 DROP RULE "_RETURN" ON rule_view CASCADE;
+CREATE MATERIALIZED VIEW rule_mv AS SELECT * FROM rule_view;
+--error 0A000
+DROP RULE "_RETURN" ON rule_mv CASCADE;
+--error 0A000
+DROP RULE IF EXISTS absent ON rule_mv;
 SELECT rulename, ev_type, is_instead FROM pg_rewrite
   WHERE ev_class IN ('rule_view'::regclass, 'rule_base'::regclass);
 INSERT INTO rule_view VALUES (1, 10), (2, 20);
@@ -29,7 +40,14 @@ UPDATE rule_view SET n = n + 1 WHERE id = 1 RETURNING n;
 DELETE FROM rule_view WHERE id = 2 RETURNING n;
 SELECT * FROM rule_base;
 SELECT count(*) FROM rule_log;
+REFRESH MATERIALIZED VIEW rule_mv;
+SELECT * FROM rule_mv;
+DROP MATERIALIZED VIEW rule_mv;
 CREATE OR REPLACE VIEW rule_view AS SELECT id, n + 1 AS n FROM rule_base;
 SELECT * FROM rule_view;
 DROP VIEW rule_view;
 DROP TABLE rule_base, rule_log;
+--source include/catalog_state.inc
+if ($initial != $catalog_state) {
+  --die view or rule metadata still present
+}

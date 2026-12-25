@@ -40,10 +40,6 @@ impl<S: catalog_storage::SchemaChange> Ddl<'_, S> {
         self.execute(|catalog| Ok(catalog.stage_alter_view(name, change)?))
     }
 
-    pub(crate) fn drop_rule(&self, view: TableName<'_>, rule: &str, behavior: catalog::DropBehavior) -> error::Result<()> {
-        self.execute(|catalog| Ok(catalog.drop_rule(view, rule, behavior)?))
-    }
-
     fn materialize_view(&self, name: TableName<'_>, query: query::Query<'_>, data: bool) -> error::Result<()> {
         self.execute(|edit| Ok(edit.materialize_view(name, query, data)?))
     }

@@ -279,8 +279,6 @@ pub enum Error {
     UnsupportedView,
     #[error("WITH CHECK OPTION is supported only on automatically updatable views")]
     InvalidViewCheck(&'static str),
-    #[error(r#"rule "{0}" for relation "{1}" does not exist"#)]
-    MissingRule(String, String),
     #[error("cannot drop columns from view")]
     DropViewColumns,
     #[error(r#"cannot change name of view column "{0}" to "{1}""#)]

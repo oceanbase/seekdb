@@ -3569,9 +3569,8 @@ peg::parser! {
                 Ok(Node::new(Kind::PgSupportDrop, vec![Node::relation(name)?]).text(kind)
                     .value(behavior | (u64::from(optional.is_some()) << 2)))
             }
-            / kw("rule") optional:if_exists()? name:ident() kw("on") view:relation_name() behavior:drop_behavior() {?
-                Ok(Node::new(Kind::PgDropRule, vec![Node::relation(view)?]).text(name.text)
-                    .value(u64::from(optional.is_some()) | behavior))
+            / kw("rule") if_exists()? ident() kw("on") relation_name() drop_behavior() {
+                Node::new(Kind::PgDropRule, vec![])
             }
             / kw("trigger") exists:if_exists()? name:ident()
                 kw("on") table:relation_name() behavior:drop_behavior() {?

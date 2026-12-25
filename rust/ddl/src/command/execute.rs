@@ -94,18 +94,6 @@ impl<'sql> Command<'sql> {
             Support(syntax) => ddl.resolve(|resolver| {
                 support::execute(ddl, resolver, |value, ty| runtime.validate_input(value, ty), syntax, notices)
             })?,
-            DropRule { view, name, if_exists, behavior } => ddl.resolve(|resolver| {
-                if let Some(owner) = member_owner(resolver, table_name(view)?, if_exists, notices)? {
-                    if let Err(error) = ddl.drop_rule(owner, name, behavior) {
-                        if let (Some(e @ catalog::Error::MissingRule(..)), true) = (error.downcast_ref(), if_exists) {
-                            notices.push((sql_error::SqlState::SUCCESSFUL_COMPLETION, format!("{e}, skipping")));
-                        } else {
-                            return Err(error);
-                        }
-                    }
-                }
-                Ok("DROP RULE")
-            })?,
             Maintenance(command) => command.execute(ddl, env.statistics_target, notices)?,
             Comment(target, object, text) => ddl.resolve(|resolver| {
                 let relation = table::relation::require(resolver, target)?;

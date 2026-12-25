@@ -1860,12 +1860,6 @@ impl Node {
         Some(SupportSyntax { kind: self.as_text(), name: TableNameSyntax::from_relation(&self.children[0]), command })
     }
 
-    pub fn drop_rule(&self) -> Option<(TableNameSyntax<'_>, bool, bool)> {
-        (self.kind == Kind::PgDropRule).then(|| (
-            TableNameSyntax::from_relation(&self.children[0]), self.value & 1 != 0, self.value & 2 != 0,
-        ))
-    }
-
     pub fn pg_maintenance(&self) -> Option<(Option<TableNameSyntax<'_>>, bool, bool, bool, &[Node])> {
         (self.kind == Kind::PgMaintenance).then(|| (
             self.children.first().filter(|n| n.kind != Kind::Missing).map(TableNameSyntax::from_relation),

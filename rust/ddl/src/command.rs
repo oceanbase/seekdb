@@ -54,7 +54,6 @@ pub(crate) enum Operation<'sql> {
     Policy(parser::TableNameSyntax<'sql>, parser::PolicyAction<'sql>, &'sql [u8]),
     Privileges(parser::RelationPrivileges<'sql>),
     Support(parser::SupportSyntax<'sql>),
-    DropRule { view: TableReference<'sql>, name: &'sql str, if_exists: bool, behavior: DropBehavior },
     Maintenance(TableMaintenance<'sql>),
     Sequence(Sequence<'sql>),
     ClusterTable(TableReference<'sql>, Option<&'sql str>),
@@ -251,15 +250,9 @@ pub(crate) fn lower<'a>(node: &'a Node, source: &'a [u8]) -> error::Result<Optio
         NodeKind::PgCreateRule => return Err(sql_error::Diagnostic::error(
             sql_error::SqlState::FEATURE_NOT_SUPPORTED, "CREATE RULE is not supported",
         ).into()),
-        NodeKind::PgDropRule => {
-            let (view, if_exists, cascade) = node.drop_rule().ok_or_else(sql_error::syntax)?;
-            Operation::DropRule {
-                view: view.into(),
-                name: std::str::from_utf8(node.as_text())?,
-                if_exists,
-                behavior: if cascade { DropBehavior::Cascade } else { DropBehavior::Restrict },
-            }
-        }
+        NodeKind::PgDropRule => return Err(sql_error::Diagnostic::error(
+            sql_error::SqlState::FEATURE_NOT_SUPPORTED, "DROP RULE is not supported",
+        ).into()),
         NodeKind::PgMaintenance => Operation::Maintenance(TableMaintenance::parse(node)?),
         NodeKind::PgCall => {
             let (name, args) = node.pg_call().ok_or_else(sql_error::syntax)?;

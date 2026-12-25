@@ -10,5 +10,4 @@ update updates set data='one' returning id,data;
 select * from updates;
 drop trigger changed on updates;
 drop trigger if exists changed on updates;
-drop rule if exists absent on updates;
 drop table updates;

@@ -52,17 +52,6 @@ impl Reader<'_> {
 }
 
 impl CatalogEdit<'_> {
-    pub fn drop_rule(&self, view: TableName<'_>, name: &str, behavior: DropBehavior) -> Result<(), Error> {
-        let owner = self.lock_definition(view, &["v", "r", "p"], catalog_storage::ObjectLockMode::AccessExclusive)?;
-        let w = self.writer();
-        let rule = w
-            .read
-            .lookup::<Rewrite>(Oid(2693), &relation_name_key(owner.oid, name))?
-            .ok_or_else(|| Error::MissingRule(name.into(), view.table.into()))?;
-        self.dependency_closure(&[ObjectAddress::rule(rule.oid)], behavior)?
-            .apply()
-    }
-
     pub fn stage_create_view(
         &self,
         name: TableName<'_>,

@@ -22,6 +22,12 @@ CREATE RULE r AS ON UPDATE TO batch_items DO ALSO
 --error 42601
 CREATE RULE r AS ON UPDATE TO batch_items DO ALSO
   (WITH src AS (SELECT 1 AS id) MERGE INTO batch_items a USING src b ON a.id = b.id WHEN MATCHED THEN DELETE;)//
+--error 42601
+BEGIN; DELETE FROM batch_items; COMMIT; DROP RULE IF EXISTS "r;name" ON batch_items CASCADE; SELECT 1 + ;//
+--error 0A000
+DROP RULE IF EXISTS "r;name" ON batch_items CASCADE; SELECT 1//
+--error 42601
+DROP RULE IF EXISTS bad ON ;//
 --error 22012
 CREATE TABLE batch_transient (id INT); INSERT INTO batch_transient VALUES (1); SELECT 1/0//
 --delimiter ;
