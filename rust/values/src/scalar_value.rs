@@ -69,26 +69,32 @@ enum ValueLayout {
 impl ScalarValue {
     pub const NULL: Self = Self(Repr::Null);
 
+    #[inline]
     pub const fn smallint(value: i16) -> Self {
         Self::bigint(value as i64)
     }
 
+    #[inline]
     pub const fn integer(value: i32) -> Self {
         Self::bigint(value as i64)
     }
 
+    #[inline]
     pub const fn bigint(value: i64) -> Self {
         Self(Repr::Signed(value))
     }
 
+    #[inline]
     pub const fn boolean(value: bool) -> Self {
         Self::bigint(value as i64)
     }
 
+    #[inline]
     pub const fn float(value: f32) -> Self {
         Self(Repr::Float32(value))
     }
 
+    #[inline]
     pub const fn double(value: f64) -> Self {
         Self(Repr::Float64(value))
     }
