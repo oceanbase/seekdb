@@ -1,0 +1,13 @@
+[package]
+name = "hnsw-guest"
+version = "0.1.0"
+edition = "2024"
+[lib]
+path = "lib.rs"
+crate-type = ["cdylib"]
+[dependencies]
+wit-bindgen = "=0.46.0"
+[workspace]
+
+[features]
+shared = []
