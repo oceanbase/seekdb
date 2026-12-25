@@ -191,6 +191,7 @@ mod support;
 mod rule;
 mod trigger;
 mod language;
+pub(super) use language::StatementExpressions;
 mod sql_source;
 mod cast;
 pub(super) mod opclass;

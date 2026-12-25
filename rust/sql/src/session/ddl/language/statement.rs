@@ -77,6 +77,46 @@ struct ScalarPlan {
     columns: Vec<Column>,
 }
 
+/// One statement-local entry for a repeatedly invoked scalar. An old
+/// snapshot or private catalog may neither publish nor acquire a plan.
+#[derive(Default)]
+pub(in crate::session) struct StatementExpressions(RefCell<Option<SavedScalar>>);
+
+struct SavedScalar {
+    routine: (Oid, Oid),
+    generation: u64,
+    source: Box<[u8]>,
+    parameters: Vec<Option<SqlType>>,
+    resolution: Resolution,
+    plan: Arc<ScalarPlan>,
+}
+
+// A variable may shadow a column or another variable at the same SQL text.
+// Capture the decisions made by the parser, including unresolved names.
+#[derive(Default, PartialEq)]
+struct Resolution {
+    preference: Option<sql_types::query::NameConflict<'static>>,
+    lookups: Vec<Option<usize>>,
+    expanded: bool,
+}
+
+impl StatementExpressions {
+    fn find(
+        &self,
+        routine: (Oid, Oid),
+        generation: u64,
+        source: &[u8],
+        args: &Arguments,
+        resolution: &Resolution,
+    ) -> Option<Arc<ScalarPlan>> {
+        let slot = self.0.borrow();
+        let saved = slot.as_ref()?;
+        (saved.routine == routine && saved.generation == generation
+            && &*saved.source == source && saved.parameters == args.types
+            && &saved.resolution == resolution).then(|| saved.plan.clone())
+    }
+}
+
 struct ScalarExecution<'a, 'call, 'tx> {
     host: &'a Invocation<'call, 'tx>,
     plan: Arc<ScalarPlan>,
@@ -367,6 +407,7 @@ impl Invocation<'_, '_> {
         bind: Bind<'_>,
         names: bool,
         positioned: bool,
+        resolution: Option<&mut Resolution>,
     ) -> error::Result<(crate::ParsedStatement<'a>, Arguments, Option<String>, Vec<usize>)> {
         let settings = access
             .settings
@@ -388,8 +429,28 @@ impl Invocation<'_, '_> {
                     NameConflict::PreferColumn => NameConflict::PreferColumn,
                     NameConflict::PreferParameter => NameConflict::PreferParameter,
                 };
-                parsed.expand_record_stars(|name| locals.record_fields(name));
-                parameter_ids = parsed.bind_external_parameters(policy, |path| locals.resolve(path))?;
+                let mut resolution = resolution;
+                if let Some(shape) = resolution.as_deref_mut() {
+                    // Error text is diagnostic data, not part of name resolution.
+                    shape.preference = Some(match policy {
+                        NameConflict::Error(_) => NameConflict::Error(""),
+                        NameConflict::PreferParameter => NameConflict::PreferParameter,
+                        NameConflict::PreferColumn => NameConflict::PreferColumn,
+                    });
+                }
+                parsed.expand_record_stars(|name| {
+                    if let Some(shape) = resolution.as_deref_mut() {
+                        shape.expanded = true;
+                    }
+                    locals.record_fields(name)
+                });
+                parameter_ids = parsed.bind_external_parameters(policy, |path| {
+                    let id = locals.resolve(path);
+                    if let Some(shape) = resolution.as_deref_mut() {
+                        shape.lookups.push(id);
+                    }
+                    id
+                })?;
                 for &id in &parameter_ids {
                     let (ty, value) = locals.value(id)?;
                     if names {
@@ -534,9 +595,32 @@ impl Statements for Invocation<'_, '_> {
                 err
             }
         };
+        let cache = self.routine.and_then(|routine| {
+            // Reuse only in the outer statement's original settings and
+            // role. Scoped routines, triggers and nested calls have no key.
+            if !matches!(purpose, Purpose::Expression)
+                || self.expression_epoch.get() != 0
+                || input.len() > 4096
+                || self.run.settings.borrow().is_some()
+                || self.session.temporary.get().is_some()
+                || self.session.worker.is_some()
+            {
+                return None;
+            }
+            Some((self.session.expressions.as_ref()?, routine, access.snapshot.catalog_generation()?))
+        });
+        let mut resolution = Resolution::default();
         let (parsed, args, _, mut ids) = self
-            .bind(&access, input, bind, false, false)
+            .bind(&access, input, bind, false, false, cache.map(|_| &mut resolution))
             .map_err(context)?;
+        let cache = cache.filter(|_| !resolution.expanded && !args.types.is_empty());
+        if let Some((slot, routine, generation)) = cache {
+            if let Some(plan) = slot.find(routine, generation, input, &args, &resolution) {
+                return Ok(Box::new(ScalarExecution {
+                    host: self, plan, initial: args.values, epoch: self.expression_epoch.get(),
+                }));
+            }
+        }
         let mut constant = false;
         let mut reusable = false;
         let mut locator = None;
@@ -585,6 +669,12 @@ impl Statements for Invocation<'_, '_> {
                     ids.extend(0..args.types.len());
                 }
                 let plan = Arc::new(ScalarPlan { expression, ids, columns });
+                if let Some((slot, routine, generation)) = cache {
+                    slot.0.replace(Some(SavedScalar {
+                        routine, generation, source: input.into(), parameters: args.types,
+                        resolution, plan: plan.clone(),
+                    }));
+                }
                 return Ok(Box::new(ScalarExecution {
                     host: self, plan, initial: args.values, epoch: self.expression_epoch.get(),
                 }));
@@ -617,7 +707,7 @@ impl Statements for Invocation<'_, '_> {
         let dynamic = matches!(bind, Bind::Positional(_));
         let capture = !matches!(demand, Demand::Discard);
         let (parsed, args, cursor, _) =
-            self.bind(&access, source, bind, names, true)
+            self.bind(&access, source, bind, names, true, None)
                 .map_err(|error| {
                     if capture {
                         sql_context(error, source)

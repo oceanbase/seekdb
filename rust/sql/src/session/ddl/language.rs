@@ -16,6 +16,7 @@
 mod cursor;
 mod host;
 mod statement;
+pub(in crate::session) use statement::StatementExpressions;
 mod trigger;
 mod types;
 
@@ -42,6 +43,7 @@ struct Invocation<'a, 'tx> {
     // Only immutable scalar expressions may use the calling statement's
     // services. Regular SPI reads still acquire their own query snapshot.
     expression_access: &'a Access<'a>,
+    routine: Option<(Oid, Oid)>,
     expression_epoch: std::cell::Cell<u64>,
     expression_calls: std::cell::OnceCell<Box<functions::Calls<'a>>>,
     ddl: &'a Ddl<'tx>,
@@ -143,6 +145,8 @@ impl Session {
                 session: self,
                 expression_access: access,
                 expression_calls: Default::default(),
+                routine: (!scoped && set.is_none() && !def.returns_set &&
+                    self.routine_stack.borrow().is_empty()).then_some((oid, role)),
                 expression_epoch: Default::default(),
                 ddl: &ddl,
                 run: spi::Run {
@@ -219,6 +223,7 @@ impl Session {
             session: self,
             expression_access: &access,
             expression_calls: Default::default(),
+            routine: None,
             expression_epoch: Default::default(),
             ddl,
             run: spi::Run {

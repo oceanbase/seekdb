@@ -562,3 +562,16 @@ fn repeated_expressions_follow_their_scope_across_nested_loops_and_rollback() {
         assert_eq!(query(session, "SELECT caught_sum()").unwrap()[0][0].as_i64().unwrap(), Some(97));
     });
 }
+
+#[test]
+fn row_calls_rebind_parameters_and_see_replaced_definitions() {
+    with_session(|session| {
+        for (increment, sum) in [(1, 152), (7, 248)] {
+            query(session, &format!("CREATE OR REPLACE FUNCTION shift_value(x int)
+              RETURNS int LANGUAGE plpgsql AS $$ BEGIN RETURN x + {increment}; END $$")).unwrap();
+            let rows = query(session,
+                "SELECT sum(shift_value(i)) FROM generate_series(1,16) t(i)").unwrap();
+            assert_eq!(rows[0][0].as_i64().unwrap(), Some(sum));
+        }
+    });
+}
