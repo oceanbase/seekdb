@@ -20,7 +20,8 @@ use query::{codec, Query, TargetEntry};
 use sql_types::SqlType;
 
 pub(crate) mod update;
-pub use update::{ViewCheckOption, ViewColumn, ViewMapping};
+pub use query::{ViewCheckOption, ViewColumn};
+pub use update::ViewMapping;
 pub(crate) use update::WriteCapabilities;
 
 macro_rules! system_views {

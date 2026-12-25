@@ -15,6 +15,32 @@
 use super::{Expr, Predicate};
 use ::sql_types::SqlType;
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum ViewCheckOption {
+    Local,
+    Cascaded,
+}
+
+impl ViewCheckOption {
+    pub fn parse(value: &str) -> Option<Self> {
+        if value.eq_ignore_ascii_case("local") {
+            Some(Self::Local)
+        } else if value.eq_ignore_ascii_case("cascaded") {
+            Some(Self::Cascaded)
+        } else {
+            None
+        }
+    }
+}
+
+#[derive(Clone)]
+pub struct ViewColumn {
+    pub expression: Expr,
+    /// Catalog ID in the immediate source, or the reason this slot is read-only.
+    pub target: std::result::Result<u64, &'static str>,
+}
+
+#[derive(Clone)]
 pub enum AssignmentValue {
     Default,
     Scalar(Expr),
@@ -53,6 +79,7 @@ impl AssignmentValue {
     }
 }
 
+#[derive(Clone)]
 pub struct Assignment {
     pub column: super::CatalogColumnId,
     pub target_type: SqlType,

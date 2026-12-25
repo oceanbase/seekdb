@@ -14,26 +14,8 @@
 
 //! Structural updatability of a stored SELECT, independent of the caller's ACL.
 use super::*;
-use query::{ColumnRef, Expr, Function, RangeTableEntry, RelationRef};
+use query::{ColumnRef, Expr, Function, RangeTableEntry, RelationRef, ViewColumn};
 use std::collections::BTreeMap;
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub enum ViewCheckOption {
-    Local,
-    Cascaded,
-}
-
-impl ViewCheckOption {
-    pub fn parse(value: &str) -> Option<Self> {
-        if value.eq_ignore_ascii_case("local") {
-            Some(Self::Local)
-        } else if value.eq_ignore_ascii_case("cascaded") {
-            Some(Self::Cascaded)
-        } else {
-            None
-        }
-    }
-}
 
 impl Class {
     pub(crate) fn view_check_value(&self) -> Option<&str> {
@@ -49,13 +31,6 @@ pub struct ViewMapping {
     pub source: RelationRef<'static>,
     pub columns: Vec<ViewColumn>,
     pub filter: Vec<query::Predicate>,
-}
-
-#[derive(Clone)]
-pub struct ViewColumn {
-    pub expression: Expr,
-    /// Catalog ID in the immediate source, or the reason this slot is read-only.
-    pub target: std::result::Result<u64, &'static str>,
 }
 
 fn has_filter_subquery(query: &Query<'_>) -> bool {
