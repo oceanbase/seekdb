@@ -51,8 +51,27 @@ fn checked_construction_rejects_out_of_range_values_and_unregistered_widths() {
     ] {
         assert_eq!(ScalarValue::signed_integer(id, 1), Err(Error::TypeMismatch));
     }
-    assert!(ScalarValue::signed_integer(IntegerWidth::I16, 32768).is_err());
-    assert!(ScalarValue::signed_integer(IntegerWidth::I32, i64::MIN).is_err());
+    for (width, min, max) in [
+        (IntegerWidth::I16, i64::from(i16::MIN), i64::from(i16::MAX)),
+        (IntegerWidth::I32, i64::from(i32::MIN), i64::from(i32::MAX)),
+        (IntegerWidth::I64, i64::MIN, i64::MAX),
+    ] {
+        for value in [min, 0, max] {
+            assert_eq!(
+                ScalarValue::signed_integer(width, value),
+                Ok(ScalarValue::bigint(value))
+            );
+        }
+        for value in [min.checked_sub(1), max.checked_add(1)]
+            .into_iter()
+            .flatten()
+        {
+            assert_eq!(
+                ScalarValue::signed_integer(width, value),
+                Err(Error::TypeMismatch)
+            );
+        }
+    }
     assert_eq!(
         ScalarValue::bigint(-1)
             .view(&Oid::INT8.sql_type())

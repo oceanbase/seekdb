@@ -94,8 +94,12 @@ impl ScalarValue {
     }
 
     pub fn signed_integer(width: IntegerWidth, value: i64) -> Result<Self, Error> {
-        let declaration = SqlType::integer(width).ok_or(Error::TypeMismatch)?;
-        Ok(ScalarValueView::signed_with_type(&declaration, value)?.into_owned())
+        match width {
+            IntegerWidth::I16 if i16::try_from(value).is_ok() => Ok(Self::bigint(value)),
+            IntegerWidth::I32 if i32::try_from(value).is_ok() => Ok(Self::bigint(value)),
+            IntegerWidth::I64 => Ok(Self::bigint(value)),
+            _ => Err(Error::TypeMismatch),
+        }
     }
 
     /// Stable identity for equality keys. Member OIDs do not encode rank.
