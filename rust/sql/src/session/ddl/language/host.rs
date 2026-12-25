@@ -112,29 +112,7 @@ impl Host for Invocation<'_, '_> {
         target: Oid,
         value: &ScalarValue,
     ) -> error::Result<Option<ScalarValue>> {
-        let env = self.environment();
-        let access = env.access()?;
-        let resolver = access.resolver()?;
-        let catalog = binding::state::Binder::simple(resolver);
-        if !binding::can_assign(&catalog, source, target)? {
-            return Ok(None);
-        }
-        self.invalidate_expressions();
-        let result =
-            spi::assignment(self.session, &access, source, target, value).map_err(|error| {
-                let function = resolver
-                    .cast(source, target)
-                    .ok()
-                    .flatten()
-                    .and_then(|cast| cast.sql_function());
-                let Some(name) = function.and_then(|oid| resolver.function_label(oid).ok()) else {
-                    return error;
-                };
-                spi::annotate(error, |report| {
-                    spi::add_context(report, format!(r#"SQL function "{name}" statement 1"#));
-                })
-            })?;
-        Ok(Some(result))
+        self.assign_value(source, target, value)
     }
 
     fn subtransaction(&self, body: &mut dyn FnMut() -> error::Result<()>) -> error::Result<()> {

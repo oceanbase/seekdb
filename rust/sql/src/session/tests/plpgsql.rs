@@ -594,6 +594,29 @@ fn local_type_names_follow_the_current_search_path() {
 }
 
 #[test]
+fn assignment_casts_use_fresh_values_after_overflow_and_rollback() {
+    with_session(|session| {
+        query(session, "CREATE FUNCTION narrow_value(v int) RETURNS bigint LANGUAGE plpgsql AS $$
+            DECLARE x smallint;
+            BEGIN x := v; RETURN x; END $$").unwrap();
+        let read = |session: &mut Session, n| {
+            query(session, &format!("SELECT narrow_value({n})")).unwrap()[0][0].as_i64().unwrap()
+        };
+        assert_eq!(read(session, -32768), Some(-32768));
+        query(session, "BEGIN").unwrap();
+        query(session, "SAVEPOINT before_error").unwrap();
+        assert_eq!(
+            failure(session, "SELECT narrow_value(32768)").state,
+            SqlState::NUMERIC_VALUE_OUT_OF_RANGE,
+        );
+        query(session, "ROLLBACK TO SAVEPOINT before_error").unwrap();
+        assert_eq!(read(session, 32767), Some(32767));
+        query(session, "COMMIT").unwrap();
+        assert_eq!(read(session, 13), Some(13));
+    });
+}
+
+#[test]
 fn repeated_case_and_boolean_conditions_skip_unselected_divisions() {
     with_session(|session| {
         query(session, "CREATE FUNCTION guarded_sum() RETURNS int LANGUAGE plpgsql AS $$

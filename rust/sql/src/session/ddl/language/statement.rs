@@ -15,6 +15,9 @@
 //! Adapt caller parameters and consumption limits to a native read or write.
 //! Prepared reads own their snapshot and bindings, including across re-entrant
 //! loop bodies. Only OPEN transfers ownership to the session's portal table.
+mod cache;
+pub(in crate::session) use cache::ScalarPlans;
+
 use super::*;
 use crate::session::{environment::Environment, output_batch_size, point_reads, ReadPlan};
 use sql_spi::{
@@ -77,27 +80,6 @@ struct ScalarPlan {
     columns: Vec<Column>,
 }
 
-/// One session owns these immutable plans. Retention is optional and
-/// independently capped so it cannot consume a later query's working memory.
-#[derive(Default)]
-pub(in crate::session) struct ScalarPlans(RefCell<Option<PlanSet>>);
-
-struct PlanSet {
-    settings: variables::PlanSettings,
-    generation: u64,
-    entries: Vec<Arc<SavedScalar>>,
-    memory: executor::MemoryBudget,
-}
-
-struct SavedScalar {
-    routine: (Oid, Oid),
-    _charge: executor::Reservation,
-    source: Box<[u8]>,
-    parameters: Vec<Option<SqlType>>,
-    resolution: Resolution,
-    plan: Arc<ScalarPlan>,
-}
-
 // A variable may shadow a column or another variable at the same SQL text.
 // Capture the decisions made by the parser, including unresolved names.
 #[derive(Clone, Default, PartialEq)]
@@ -116,79 +98,6 @@ impl Resolution {
             PreferColumn => PreferColumn,
             PreferParameter => PreferParameter,
         }
-    }
-}
-
-impl ScalarPlans {
-    fn find(
-        &self, settings: &variables::SessionSettings, generation: u64,
-        routine: (Oid, Oid), sql: &[u8],
-    ) -> Option<Arc<SavedScalar>> {
-        let mut slot = self.0.borrow_mut();
-        let set = slot.as_ref()?;
-        if generation != set.generation || !set.settings.matches(settings) {
-            *slot = None;
-            return None;
-        }
-        set.entries.iter().find(|p| p.routine == routine && &*p.source == sql).cloned()
-    }
-
-    fn save(
-        &self, settings: &variables::SessionSettings, generation: u64, routine: (Oid, Oid),
-        sql: &[u8], parameters: Vec<Option<SqlType>>, resolution: Resolution, plan: &Arc<ScalarPlan>,
-    ) {
-        let mut slot = self.0.borrow_mut();
-        let set = slot.get_or_insert_with(|| PlanSet {
-            settings: settings.plan_settings(), generation, entries: Vec::new(),
-            memory: executor::MemoryBudget::new(256 * 1024, None),
-        });
-        // Preparation can reenter SQL. Never publish into another environment.
-        if generation != set.generation || !set.settings.matches(settings) {
-            return;
-        }
-        set.entries.retain(|p| p.routine != routine || &*p.source != sql);
-        if set.entries.len() >= 32 {
-            return;
-        }
-        let names = resolution.names.iter().flatten()
-            .map(|s| size_of::<String>() + s.capacity()).sum::<usize>();
-        let bytes = size_of::<SavedScalar>() + size_of::<ScalarPlan>() + sql.len() + names
-            + resolution.lookups.capacity() * size_of::<Option<usize>>()
-            + plan.expression.retained_bytes() + plan.ids.capacity() * size_of::<usize>()
-            + plan.columns.iter().map(|(name, _)| size_of::<Column>() + name.capacity()).sum::<usize>()
-            + parameters.capacity() * size_of::<Option<SqlType>>();
-        let mut charge = set.memory.reserve();
-        if charge.grow(bytes).is_ok() {
-            set.entries.push(Arc::new(SavedScalar {
-                routine, _charge: charge, source: sql.into(), parameters, resolution, plan: plan.clone(),
-            }));
-        }
-    }
-}
-
-impl SavedScalar {
-    // Replay every simple-name lookup, including negative results. IDs are
-    // local to this binding and cannot be treated as language variable slots.
-    fn rebind(&self, locals: &mut dyn sql_spi::Parameters) -> error::Result<Option<Row>> {
-        let shape = &self.resolution;
-        let Some(names) = &shape.names else { return Ok(None) };
-        if shape.preference != Some(Resolution::policy(locals.conflict())) {
-            return Ok(None);
-        }
-        for (name, id) in names.iter().zip(&shape.lookups) {
-            if locals.resolve(&[name]) != *id {
-                return Ok(None);
-            }
-        }
-        let mut values = Row::with_capacity(self.parameters.len());
-        for (id, expected) in self.plan.ids.iter().zip(&self.parameters) {
-            let (ty, value) = locals.value(*id)?;
-            if expected.as_ref() != Some(&ty) {
-                return Ok(None);
-            }
-            values.push(value);
-        }
-        Ok(Some(values))
     }
 }
 
@@ -227,11 +136,7 @@ struct ScalarExecution<'a, 'call> {
 
 impl<'a, 'call> ScalarExecution<'a, 'call> {
     fn bind(host: &'a Invocation<'call, '_>, plan: Arc<ScalarPlan>, initial: Row) -> Self {
-        let calls = host.expression_calls.get_or_init(|| {
-            Box::new(functions::Calls::new(host.session, host.expression_access)
-                .with_settings(host.run.settings)
-                .with_control(host.run.control.execution()))
-        });
+        let calls = host.scalar_calls();
         // PreparedExpression excludes SQL routine bodies that emit notices.
         Self {
             calls,
@@ -445,7 +350,64 @@ impl Plan for Prepared<'_, '_, '_> {
     }
 }
 
-impl Invocation<'_, '_> {
+impl<'call> Invocation<'call, '_> {
+    fn scalar_calls(&self) -> &functions::Calls<'call> {
+        self.expression_calls.get_or_init(|| {
+            Box::new(functions::Calls::new(self.session, self.expression_access)
+                .with_settings(self.run.settings)
+                .with_control(self.run.control.execution()))
+        })
+    }
+
+    // SPI assignment takes bare OIDs. The language applies the destination
+    // typmod and domain constraints separately after the conversion.
+    pub(super) fn assign_value(
+        &self, source: Oid, target: Oid, value: &ScalarValue,
+    ) -> error::Result<Option<ScalarValue>> {
+        let env = self.environment();
+        let access = env.access()?;
+        let cache = self.plan_cache(&access, env.settings());
+        let evaluate = |plan: &physical_expr::PreparedExpression| {
+            self.scalar_calls().evaluate(|ctx| {
+                Ok(Some(plan.evaluate(std::slice::from_ref(value), &ctx)?))
+            })
+        };
+        if let Some(saved) = cache.and_then(|scope| scope.cast(source, target)) {
+            return evaluate(&saved.plan);
+        }
+        let resolver = access.resolver()?;
+        let catalog = binding::state::Binder::simple(resolver);
+        if !binding::can_assign(&catalog, source, target)? {
+            return Ok(None);
+        }
+        let convert = || match spi::prepare_assignment(&access, source, target)? {
+            spi::Assignment::Scalar(plan) => {
+                let result = evaluate(&plan)?;
+                if let Some(scope) = cache {
+                    scope.save_cast(source, target, plan);
+                }
+                Ok(result)
+            }
+            spi::Assignment::General(program) => {
+                self.invalidate_expressions();
+                spi::run_assignment(self.session, &access, &program, value).map(Some)
+            }
+        };
+        convert().map_err(|error| {
+            let function = resolver
+                .cast(source, target)
+                .ok()
+                .flatten()
+                .and_then(|cast| cast.sql_function());
+            let Some(name) = function.and_then(|oid| resolver.function_label(oid).ok()) else {
+                return error;
+            };
+            spi::annotate(error, |report| {
+                spi::add_context(report, format!(r#"SQL function "{name}" statement 1"#));
+            })
+        })
+    }
+
     // Catalog lookups may see newer DDL, but query rows obey the caller's
     // isolation level. Stable functions keep the invoking statement's view.
     fn query_access<'a>(&self, env: &'a Environment<'_>) -> error::Result<Access<'a>> {
@@ -726,27 +688,16 @@ impl Statements for Invocation<'_, '_> {
             }
         };
         let mut bind = bind;
-        let cache = self.routine.and_then(|routine| {
-            // Reuse only in the outer statement's original settings and
-            // role. Scoped routines, triggers and nested calls have no key.
-            if !matches!(bind, Bind::Named(_))
-                || !matches!(purpose, Purpose::Expression)
-                || self.expression_epoch.get() != 0
-                || input.len() > 4096
-                || self.run.settings.borrow().is_some()
-                || self.session.temporary.get().is_some()
-                || self.session.worker.is_some()
-            {
-                return None;
-            }
-            Some((&self.session.scalar_plans, routine, access.snapshot.catalog_generation()?))
-        });
-        if let (Some((slot, routine, generation)), Bind::Named(locals)) = (cache, &mut bind) {
-            // Release the cache borrow before callbacks into the language.
-            if let Some(saved) = slot.find(env.settings(), generation, routine, input) {
-                if let Some(initial) = saved.rebind(*locals)? {
-                    return Ok(Box::new(ScalarExecution::bind(self, saved.plan.clone(), initial)));
-                }
+        let cache = if matches!(bind, Bind::Named(_))
+            && matches!(purpose, Purpose::Expression) && input.len() <= 4096
+        {
+            self.plan_cache(&access, env.settings())
+        } else {
+            None
+        };
+        if let (Some(scope), Bind::Named(locals)) = (cache, &mut bind) {
+            if let Some((plan, initial)) = scope.rebind(input, *locals)? {
+                return Ok(Box::new(ScalarExecution::bind(self, plan, initial)));
             }
         }
         let mut resolution = Resolution { names: Some(Vec::new()), ..Default::default() };
@@ -802,8 +753,8 @@ impl Statements for Invocation<'_, '_> {
                     ids.extend(0..args.types.len());
                 }
                 let plan = Arc::new(ScalarPlan { expression, ids, columns });
-                if let Some((slot, routine, generation)) = cache {
-                    slot.save(env.settings(), generation, routine, input, args.types, resolution, &plan);
+                if let Some(scope) = cache {
+                    scope.save(input, args.types, resolution, &plan);
                 }
                 return Ok(Box::new(ScalarExecution::bind(self, plan, args.values)));
             }

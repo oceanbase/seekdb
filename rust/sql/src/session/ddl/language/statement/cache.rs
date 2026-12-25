@@ -1,0 +1,206 @@
+// Copyright (c) 2026 OceanBase.
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+//! Session-local immutable SQL plans. Both casts and scalar expressions
+//! share the same catalog and settings checks, retention limit and budget.
+
+use super::{Access, Invocation, Oid, RefCell, Resolution, Row, ScalarPlan, SqlType};
+use std::sync::Arc;
+
+/// One session owns these immutable plans. Retention is optional and
+/// independently capped so it cannot consume a later query's working memory.
+#[derive(Default)]
+pub(in crate::session) struct ScalarPlans(RefCell<Option<PlanSet>>);
+
+struct PlanSet {
+    settings: variables::PlanSettings,
+    generation: u64,
+    entries: Vec<Arc<SavedScalar>>,
+    casts: Vec<Arc<SavedCast>>,
+    memory: executor::MemoryBudget,
+}
+
+pub(super) struct SavedCast {
+    role: Oid,
+    source: Oid,
+    target: Oid,
+    _charge: executor::Reservation,
+    pub(super) plan: physical_expr::PreparedExpression,
+}
+
+struct SavedScalar {
+    routine: (Oid, Oid),
+    _charge: executor::Reservation,
+    source: Box<[u8]>,
+    parameters: Vec<Option<SqlType>>,
+    resolution: Resolution,
+    plan: Arc<ScalarPlan>,
+}
+
+#[derive(Clone, Copy)]
+pub(super) struct Scope<'a> {
+    plans: &'a ScalarPlans,
+    settings: &'a variables::SessionSettings,
+    generation: u64,
+    routine: Oid,
+    role: Oid,
+}
+
+impl Invocation<'_, '_> {
+    // Only a top-level call in the original role and settings can reuse
+    // a plan. The generation check excludes private and stale catalog views.
+    pub(super) fn plan_cache<'a>(
+        &'a self,
+        access: &Access<'_>,
+        settings: &'a variables::SessionSettings,
+    ) -> Option<Scope<'a>> {
+        let (routine, role) = self.routine?;
+        if self.expression_epoch.get() != 0
+            || self.run.settings.borrow().is_some()
+            || self.session.temporary.get().is_some()
+            || self.session.worker.is_some()
+        {
+            return None;
+        }
+        Some(Scope {
+            plans: &self.session.scalar_plans,
+            settings,
+            generation: access.snapshot.catalog_generation()?,
+            routine,
+            role,
+        })
+    }
+}
+
+impl Scope<'_> {
+    fn lookup<T>(&self, find: impl FnOnce(&PlanSet) -> Option<T>) -> Option<T> {
+        let mut slot = self.plans.0.borrow_mut();
+        let set = slot.as_ref()?;
+        if self.generation != set.generation || !set.settings.matches(self.settings) {
+            *slot = None;
+            return None;
+        }
+        find(set)
+    }
+
+    fn update(&self, save: impl FnOnce(&mut PlanSet)) {
+        let mut slot = self.plans.0.borrow_mut();
+        let set = slot.get_or_insert_with(|| PlanSet {
+            settings: self.settings.plan_settings(),
+            generation: self.generation,
+            entries: Vec::new(),
+            casts: Vec::new(),
+            memory: executor::MemoryBudget::new(256 * 1024, None),
+        });
+        // Preparation can reenter SQL. Never publish into another environment.
+        if self.generation != set.generation || !set.settings.matches(self.settings) {
+            return;
+        }
+        save(set);
+    }
+
+    pub(super) fn rebind(
+        &self, sql: &[u8], locals: &mut dyn sql_spi::Parameters,
+    ) -> error::Result<Option<(Arc<ScalarPlan>, Row)>> {
+        // Release the cache borrow before callbacks into the language.
+        let saved = self.lookup(|set| {
+            set.entries.iter()
+                .find(|p| p.routine == (self.routine, self.role) && &*p.source == sql)
+                .cloned()
+        });
+        let Some(saved) = saved else { return Ok(None) };
+        Ok(saved.rebind(locals)?.map(|row| (saved.plan.clone(), row)))
+    }
+
+    pub(super) fn save(
+        &self, sql: &[u8], parameters: Vec<Option<SqlType>>,
+        resolution: Resolution, plan: &Arc<ScalarPlan>,
+    ) {
+        self.update(|set| set.save((self.routine, self.role), sql, parameters, resolution, plan));
+    }
+
+    pub(super) fn cast(&self, source: Oid, target: Oid) -> Option<Arc<SavedCast>> {
+        self.lookup(|set| {
+            set.casts.iter()
+                .find(|p| p.role == self.role && p.source == source && p.target == target)
+                .cloned()
+        })
+    }
+
+    pub(super) fn save_cast(&self, source: Oid, target: Oid, plan: physical_expr::PreparedExpression) {
+        self.update(|set| {
+            if let Some(charge) = set.reserve(size_of::<SavedCast>() + plan.retained_bytes()) {
+                set.casts.push(Arc::new(SavedCast {
+                    role: self.role, source, target, plan, _charge: charge,
+                }));
+            }
+        });
+    }
+}
+
+impl PlanSet {
+    fn reserve(&self, bytes: usize) -> Option<executor::Reservation> {
+        if self.entries.len() + self.casts.len() >= 32 {
+            return None;
+        }
+        let mut charge = self.memory.reserve();
+        charge.grow(bytes).ok()?;
+        Some(charge)
+    }
+
+    fn save(
+        &mut self, routine: (Oid, Oid), sql: &[u8], parameters: Vec<Option<SqlType>>,
+        resolution: Resolution, plan: &Arc<ScalarPlan>,
+    ) {
+        self.entries.retain(|p| p.routine != routine || &*p.source != sql);
+        let names = resolution.names.iter().flatten()
+            .map(|s| size_of::<String>() + s.capacity()).sum::<usize>();
+        let bytes = size_of::<SavedScalar>() + size_of::<ScalarPlan>() + sql.len() + names
+            + resolution.lookups.capacity() * size_of::<Option<usize>>()
+            + plan.expression.retained_bytes() + plan.ids.capacity() * size_of::<usize>()
+            + plan.columns.iter().map(|(name, _)| size_of::<sql_spi::Column>() + name.capacity()).sum::<usize>()
+            + parameters.capacity() * size_of::<Option<SqlType>>();
+        if let Some(charge) = self.reserve(bytes) {
+            self.entries.push(Arc::new(SavedScalar {
+                routine, _charge: charge, source: sql.into(), parameters, resolution, plan: plan.clone(),
+            }));
+        }
+    }
+}
+
+impl SavedScalar {
+    // Replay every simple-name lookup, including negative results. IDs are
+    // local to this binding and cannot be treated as language variable slots.
+    fn rebind(&self, locals: &mut dyn sql_spi::Parameters) -> error::Result<Option<Row>> {
+        let shape = &self.resolution;
+        let Some(names) = &shape.names else { return Ok(None) };
+        if shape.preference != Some(Resolution::policy(locals.conflict())) {
+            return Ok(None);
+        }
+        for (name, id) in names.iter().zip(&shape.lookups) {
+            if locals.resolve(&[name]) != *id {
+                return Ok(None);
+            }
+        }
+        let mut values = Row::with_capacity(self.parameters.len());
+        for (id, expected) in self.plan.ids.iter().zip(&self.parameters) {
+            let (ty, value) = locals.value(*id)?;
+            if expected.as_ref() != Some(&ty) {
+                return Ok(None);
+            }
+            values.push(value);
+        }
+        Ok(Some(values))
+    }
+}

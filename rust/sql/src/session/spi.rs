@@ -212,13 +212,16 @@ pub(super) fn prepare(
     Ok(Some(plan))
 }
 
-pub(super) fn assignment(
-    session: &Session,
+pub(super) enum Assignment {
+    Scalar(physical_expr::PreparedExpression),
+    General(std::sync::Arc<physical_expr::PhysicalExpr>),
+}
+
+pub(super) fn prepare_assignment(
     access: &Access<'_>,
     source: catalog::Oid,
     target: catalog::Oid,
-    value: &ScalarValue,
-) -> error::Result<ScalarValue> {
+) -> error::Result<Assignment> {
     let catalog = binding::state::Binder::simple(access.resolver()?);
     let input = query::Expr::Parameter(query::BoundParameter::Value {
         index: 0,
@@ -226,6 +229,24 @@ pub(super) fn assignment(
     });
     let assigned = binding::assignment_expression(&catalog, input, target.sql_type())?;
     let program = plan_builder::build_row_assignment(&assigned, &[], target.sql_type())?;
+    // A user cast needs its own authorization and error context even if
+    // its SQL function can be inlined into an immutable expression.
+    if !assigned.exceeds_volatility(Volatility::Immutable)
+        && assigned.called_functions().iter().all(|oid| *oid < catalog::Oid::FIRST_USER)
+    {
+        if let Some(plan) = physical_expr::PreparedExpression::prepare(&program, &[Some(source.sql_type())]) {
+            return Ok(Assignment::Scalar(plan));
+        }
+    }
+    Ok(Assignment::General(program))
+}
+
+pub(super) fn run_assignment(
+    session: &Session,
+    access: &Access<'_>,
+    program: &physical_expr::PhysicalExpr,
+    value: &ScalarValue,
+) -> error::Result<ScalarValue> {
     let functions = Calls::new(session, access);
     let result = functions.evaluate(|ctx| {
         Ok(program.evaluate_with_values(&[], std::slice::from_ref(value), ctx)?)
