@@ -43,11 +43,18 @@ struct Invocation {
 }
 
 impl ViewFilters {
+    pub(in crate::session) fn charge_plans(&self, storage: &mut crate::select::PlanStorage<'_>) {
+        // OLD and NEW have separate invocations of the same compiled read.
+        for entry in &self.entries {
+            storage.totals += entry.plan.planning_memory();
+        }
+    }
+
     pub(in crate::session) fn bind(
         base: &super::super::Access<'_>,
         target: &crate::CompiledWrite<BindingId>,
         table: &catalog::Relation,
-        analyze: bool,
+        options: parser::query::PgExplainOptions,
     ) -> error::Result<Option<Rc<Self>>> {
         let conditions: &[Arc<PhysicalExpr>] = match &target.operation {
             WriteOperation::Update { rows, .. } | WriteOperation::Delete(rows) => &rows.condition,
@@ -105,7 +112,7 @@ impl ViewFilters {
             let call = Invocation {
                 args,
                 name: SubplanName::view_filter(checking, index + 1),
-                metrics: analyze.then(Default::default),
+                metrics: options.analyze.then(|| super::super::metrics(options)),
             };
             let entry = &mut entries[index];
             let slot = if checking {

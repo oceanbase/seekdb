@@ -1,0 +1,73 @@
+--disable_query_log
+SHOW track_io_timing;
+SET track_io_timing = on;
+BEGIN;
+SET LOCAL track_io_timing = off;
+SELECT current_setting('track_io_timing') AS active_setting;
+SAVEPOINT local_value;
+SELECT set_config('track_io_timing', 'on', true) AS changed;
+ROLLBACK TO local_value;
+SHOW track_io_timing;
+COMMIT;
+SHOW track_io_timing;
+--error 22023
+SET track_io_timing = 'bad';
+SHOW track_io_timing;
+RESET track_io_timing;
+SHOW track_io_timing;
+CREATE ROLE timing_reader;
+SET track_io_timing=on;
+SET ROLE timing_reader;
+SHOW track_io_timing;
+--error 42501
+SET track_io_timing=off;
+--error 42501
+RESET track_io_timing;
+--error 42501
+SELECT set_config('track_io_timing','off',false);
+--error 42501
+ALTER ROLE timing_reader SET track_io_timing=on;
+--error 42501
+ALTER SYSTEM SET track_io_timing=on;
+--error 42501
+ALTER SYSTEM RESET track_io_timing;
+SHOW track_io_timing;
+RESET ALL;
+SHOW track_io_timing;
+RESET ROLE;
+RESET track_io_timing;
+DROP ROLE timing_reader;
+CREATE TABLE timed_item(k int);
+INSERT INTO timed_item VALUES(42);
+--delimiter //
+CREATE FUNCTION has_io_fields(options text) RETURNS boolean LANGUAGE plpgsql AS $$
+DECLARE
+    plan_text text;
+BEGIN
+    EXECUTE 'EXPLAIN (ANALYZE, TIMING OFF, COSTS OFF, SUMMARY OFF, FORMAT JSON, ' || options || ') SELECT * FROM timed_item' INTO plan_text;
+    RETURN plan_text LIKE '%"Shared I/O Read Time"%'
+       AND plan_text LIKE '%"Shared I/O Write Time"%'
+       AND plan_text LIKE '%"Local I/O Read Time"%'
+       AND plan_text LIKE '%"Local I/O Write Time"%'
+       AND plan_text LIKE '%"Temp I/O Read Time"%'
+       AND plan_text LIKE '%"Temp I/O Write Time"%';
+END$$//
+--delimiter ;
+SELECT has_io_fields('BUFFERS ON') AS disabled;
+SET track_io_timing=on;
+SELECT has_io_fields('BUFFERS ON') AS enabled;
+SELECT has_io_fields('BUFFERS OFF') AS no_buffers;
+RESET track_io_timing;
+DROP FUNCTION has_io_fields(text);
+DROP TABLE timed_item;
+CREATE ROLE timing_reader;
+ALTER ROLE timing_reader SET track_io_timing=on;
+ALTER ROLE timing_reader SET enable_seqscan=off;
+SET ROLE timing_reader;
+--error 42501
+ALTER SYSTEM RESET ALL;
+ALTER ROLE timing_reader RESET ALL;
+RESET ROLE;
+SELECT setconfig FROM pg_db_role_setting WHERE setrole = (SELECT oid FROM pg_roles WHERE rolname = 'timing_reader');
+ALTER ROLE timing_reader RESET ALL;
+DROP ROLE timing_reader;

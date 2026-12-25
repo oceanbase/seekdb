@@ -13,6 +13,7 @@ SET ROLE gate;
 --delimiter //
 CREATE FUNCTION receive_item() RETURNS trigger SECURITY DEFINER LANGUAGE plpgsql AS $$
 BEGIN
+  SET LOCAL effective_io_concurrency = 0;
   INSERT INTO audit VALUES(NEW.k,current_user,current_user=session_user);
   INSERT INTO queue VALUES(NEW.k+10);
   IF NEW.k=3 THEN RAISE EXCEPTION 'reject'; END IF;

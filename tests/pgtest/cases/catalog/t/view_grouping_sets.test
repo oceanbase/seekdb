@@ -1,0 +1,36 @@
+--disable_query_log
+CREATE TABLE group_data (a int, b int, c int, d int);
+INSERT INTO group_data VALUES (1,1,1,1),(1,1,1,2),(1,1,2,2),(1,2,2,2),(2,2,2,2);
+CREATE VIEW subtotals AS SELECT a,b,grouping(a,b) AS mask,sum(c) AS total
+  FROM group_data GROUP BY ROLLUP ((a,b,c),(c,d));
+CREATE VIEW combinations AS SELECT a,b,c,grouping(a,b,c) AS mask,count(*) AS n
+  FROM group_data GROUP BY DISTINCT GROUPING SETS (a,(),a), CUBE ((b,c),a);
+CREATE VIEW repeated AS SELECT a,count(*) AS n FROM group_data
+  GROUP BY GROUPING SETS (a,a,(),());
+CREATE VIEW grand_total AS SELECT count(*) AS n FROM group_data GROUP BY ();
+CREATE VIEW single_set AS SELECT count(*) AS n FROM group_data GROUP BY GROUPING SETS (());
+ALTER TABLE group_data RENAME COLUMN c TO "C+";
+--kill
+--start
+SELECT pg_get_viewdef('subtotals'::regclass,true);
+--let $definition = `SELECT pg_get_viewdef('subtotals'::regclass,true)`
+--eval CREATE VIEW restored AS $definition
+SELECT * FROM restored ORDER BY mask,a,b,total;
+DROP VIEW restored;
+SELECT pg_get_viewdef('combinations'::regclass) LIKE
+  '%GROUP BY DISTINCT GROUPING SETS ((a), (), (a)), CUBE((b, "C+"), a);' AS product;
+--let $definition = `SELECT pg_get_viewdef('combinations'::regclass)`
+--eval CREATE VIEW restored AS $definition
+SELECT count(*) AS differences FROM (
+  (SELECT * FROM restored EXCEPT ALL SELECT * FROM combinations)
+  UNION ALL
+  (SELECT * FROM combinations EXCEPT ALL SELECT * FROM restored)
+) changed;
+DROP VIEW restored;
+--let $definition = `SELECT pg_get_viewdef('repeated'::regclass)`
+--eval CREATE VIEW restored AS $definition
+SELECT * FROM restored ORDER BY a;
+SELECT pg_get_viewdef('grand_total'::regclass) LIKE '%GROUP BY ();' AS empty_set,
+       pg_get_viewdef('single_set'::regclass) LIKE '%GROUP BY GROUPING SETS (());' AS wrapped;
+DROP VIEW restored,subtotals,combinations,repeated,grand_total,single_set;
+DROP TABLE group_data;

@@ -137,6 +137,17 @@ fn parallel_debug_dispatches_only_one_copy_and_forwards_errors_and_notices() {
         [vec![ScalarValue::bigint(9)]]
     );
     assert_eq!(count(), 1);
+    query(&mut session, "SET max_parallel_workers = 0").unwrap();
+    let json = query(
+        &mut session,
+        "EXPLAIN (ANALYZE, FORMAT JSON, COSTS OFF, TIMING OFF) SELECT safe_fn(3)",
+    )
+    .unwrap();
+    let json: serde_json::Value =
+        serde_json::from_slice(json[0][0].as_bytes().unwrap().unwrap()).unwrap();
+    assert_eq!(json[0]["Plan"]["Workers Planned"], 1);
+    assert_eq!(json[0]["Plan"]["Workers Launched"], 0);
+    assert_eq!(count(), 0);
 }
 
 #[test]
@@ -176,4 +187,42 @@ fn parallel_pl_reads_use_the_leaders_statement_snapshot_and_transaction() {
     assert_eq!(read(&mut session), [vec![ScalarValue::bigint(3)]]);
     query(&mut session, "ROLLBACK").unwrap();
     assert_eq!(read(&mut session), [vec![ScalarValue::bigint(2)]]);
+}
+
+#[test]
+fn maintenance_workers_share_query_capacity_and_obey_both_limits() {
+    use ::ddl::MaintenanceWorkers;
+
+    fn budget(session: &Session) -> impl MaintenanceWorkers + '_ {
+        session.maintenance_budget(session.execution_settings())
+    }
+
+    let directory = tempfile::tempdir().unwrap();
+    let instance = Instance::open(directory.path()).unwrap();
+    let config = Config::open(&directory.path().join("etc/test.conf"), Default::default()).unwrap();
+    let mut session = Session::new(instance.main, Arc::new(config), || false, 1);
+    query(&mut session, "SET max_parallel_workers = 3").unwrap();
+    query(&mut session, "SET max_parallel_maintenance_workers = 2").unwrap();
+    let mut observed = Vec::new();
+    budget(&session).with_workers(8, &mut |count| {
+        observed.push(count);
+        budget(&session).with_workers(8, &mut |remaining| observed.push(remaining));
+    });
+    budget(&session).with_workers(1, &mut |count| observed.push(count));
+    query(&mut session, "SET max_parallel_maintenance_workers = 0").unwrap();
+    budget(&session).with_workers(8, &mut |count| observed.push(count));
+    query(&mut session, "RESET max_parallel_maintenance_workers").unwrap();
+    budget(&session).with_workers(8, &mut |count| observed.push(count));
+    query(&mut session, "SET max_parallel_workers = 0").unwrap();
+    budget(&session).with_workers(8, &mut |count| observed.push(count));
+    assert_eq!(observed, [2, 1, 1, 0, 2, 0]);
+
+    // PL utility statements use the pending settings even if the caller
+    // cannot launch workers. The session's own budget remains unchanged.
+    let mut local = session.execution_settings().clone();
+    local.assign(variables::Key::MaxParallelWorkers, Some(variables::Value::Integer(3)), true, true);
+    session.maintenance_budget(&local).with_workers(8, &mut |count| assert_eq!(count, 2));
+    local.assign(variables::Key::MaxParallelMaintenanceWorkers, Some(variables::Value::Integer(0)), true, true);
+    session.maintenance_budget(&local).with_workers(8, &mut |count| assert_eq!(count, 0));
+    budget(&session).with_workers(8, &mut |count| assert_eq!(count, 0));
 }

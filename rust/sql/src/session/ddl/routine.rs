@@ -56,23 +56,19 @@ impl Session {
             }
             parsed.routine_record_arguments(routine, &records);
         }
-        let count = parsed.parameter_count().map_err(|_| sql_error::unsupported())? as usize;
         parsed.check_parameters(args.len())?;
-        let slots = if names.is_empty() && count != 0 {
-            (0..count).collect()
-        } else {
-            let ordinals = (1..=count).map(|i| format!("${i}")).collect::<Vec<_>>();
-            let locals = names
-                .iter()
-                .chain(&ordinals)
-                .map(|name| parser::LocalName::Value(name))
-                .collect::<Vec<_>>();
-            parsed
-                .bind_locals(&locals)?
-                .into_iter()
-                .map(|i| i.checked_sub(names.len()).unwrap_or(i))
-                .collect()
-        };
+        // A positional reference always selects the argument. Bare identifiers
+        // first look for a column, including in SQL functions with SET options.
+        let slots = parsed.bind_external_parameters(parser::NameConflict::PreferColumn, |path| {
+            let name = match path {
+                [name] => name,
+                [prefix, name] if *prefix == routine => name,
+                _ => return None,
+            };
+            name.strip_prefix('$').and_then(|n| n.parse::<usize>().ok())
+                .and_then(|n| n.checked_sub(1)).filter(|&n| n < args.len())
+                .or_else(|| names.iter().position(|argument| argument == *name))
+        })?;
         Ok((parsed, slots))
     }
 
@@ -249,6 +245,7 @@ impl Session {
         }
         let plan = analyzed.plan(resolver)?;
         let Some((parameters, control)) = execution else { return Ok(None) };
+        self.check_worker_read(access, &plan)?;
         // Assignment binding leaves numeric scale enforcement to the
         // destination. SQL function rows never pass through a table writer.
         // Apply the declared scale after any set operation has finished.
@@ -386,9 +383,17 @@ impl Session {
     ) -> error::Result<CompiledBody<'a, Validation>> {
         let Body {
             syntax: body, args, names, result, outputs, bindings, procedure, polymorphic_sql, polymorphic_block,
-            volatility, has_defaults, has_settings, module, handler,
+            volatility, has_defaults, settings, module, handler,
         } = input;
         let (scope, aliases) = parameter_scope(name, names, args)?;
+        let has_settings = !settings.is_empty();
+        let role = settings.iter().find_map(|item| item.strip_prefix("role="));
+        if let Some(name) = role {
+            if body.language != Some(b"sql") {
+                return Err(sql_error::unsupported());
+            }
+            self.function_role(resolver, name, Some(messages))?;
+        }
         let wasm = !body.plpgsql && body.language == Some(b"wasm");
         let sql_source = !wasm && !body.language_c && !body.internal && !body.plpgsql && !body.standard;
         let defer = sql_source && !env.settings().boolean(variables::Key::CheckFunctionBodies);
@@ -674,6 +679,9 @@ impl Session {
                     && !row_query
                     && (!procedure || self.validate_sql_body(commands, Oid::VOID).is_ok()))
         });
+        if script.is_none() && role.is_some() {
+            return Err(sql_error::unsupported());
+        }
         if body.security_definer || has_settings {
             // Expressions run without a session. Keep the routine boundary for identity changes.
             offered = None;

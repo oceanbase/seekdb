@@ -178,7 +178,7 @@ pub(super) fn choose<C: PlanCatalog>(
         return Ok(
             (kind == JoinKind::Inner && l > 1. && l >= r).then_some(Path::Loop {
                 reverse: false,
-                buffer: true,
+                buffer: methods.materialize,
             }),
         );
     }
@@ -209,7 +209,7 @@ pub(super) fn choose<C: PlanCatalog>(
     // outer row, even when the key is NULL. Compare the two right-build
     // alternatives only when all ON terms are equality keys. Keep every
     // predicate at execution time regardless of the estimates.
-    if kind == JoinKind::Left && !build_left && l > 1.0 && rhs.len() == on.len()
+    if methods.materialize && kind == JoinKind::Left && !build_left && l > 1.0 && rhs.len() == on.len()
         && catalog.strict_join_columns(b, &rhs)?
     {
         if let (Some(slots), Some(limit)) = (catalog.scan_width(b), catalog.work_mem_bytes()) {

@@ -1,0 +1,66 @@
+--disable_query_log
+CREATE TABLE page_stats(k integer, t text);
+SELECT relpages, pg_typeof(relpages), reltuples FROM pg_class WHERE relname='page_stats';
+ANALYZE page_stats;
+-- Private inserts contribute rows, but have no persisted bytes yet.
+BEGIN;
+INSERT INTO page_stats SELECT i, repeat('a',34) FROM generate_series(1,200) i;
+SELECT relpages, reltuples, pg_relation_size(oid)/8192 AS actual FROM pg_class WHERE relname='page_stats';
+SAVEPOINT initial;
+UPDATE pg_class SET reltuples=2, relpages=pg_relation_size('page_stats')/8192
+  WHERE relname='page_stats' RETURNING relpages, reltuples;
+SAVEPOINT estimates;
+UPDATE pg_class SET relpages=8 WHERE oid='page_stats'::regclass RETURNING relpages, reltuples;
+UPDATE pg_class SET reltuples=1.5 WHERE relname='page_stats' RETURNING relpages, reltuples;
+UPDATE pg_class SET relpages=relpages+1, reltuples=relpages WHERE relname='page_stats'
+  RETURNING relpages, reltuples;
+ROLLBACK TO estimates;
+SELECT relpages, reltuples FROM pg_class WHERE relname='page_stats';
+ROLLBACK TO initial;
+SELECT relpages, reltuples FROM pg_class WHERE relname='page_stats';
+UPDATE pg_class SET relpages=8 WHERE relname='page_stats';
+ANALYZE page_stats;
+SELECT relpages, reltuples FROM pg_class WHERE relname='page_stats';
+COMMIT;
+--error 22003
+UPDATE pg_class SET reltuples=9, relpages=2147483648 WHERE relname='page_stats';
+--error 23502
+UPDATE pg_class SET reltuples=9, relpages=NULL WHERE relname='page_stats';
+--error 23502
+UPDATE pg_class SET relpages=9, reltuples=NULL WHERE relname='page_stats';
+--error 0A000
+UPDATE pg_class SET relpages=9, relname='other' WHERE false;
+CREATE ROLE page_stats_reader;
+SET ROLE page_stats_reader;
+--error 42501
+UPDATE pg_class SET relpages=3 WHERE false;
+--error 42501
+UPDATE pg_class SET reltuples=5, relpages=3 WHERE relname='page_stats';
+RESET ROLE;
+DROP ROLE page_stats_reader;
+SELECT relpages, reltuples FROM pg_class WHERE relname='page_stats';
+UPDATE pg_class SET relpages=-1, reltuples=0 WHERE relname='page_stats';
+VACUUM page_stats;
+-- The first flush can run between VACUUM and this read.
+SELECT relpages BETWEEN 0 AND pg_relation_size(oid)/8192 AS valid_pages, reltuples FROM pg_class WHERE relname='page_stats';
+UPDATE pg_class SET relpages=8 WHERE relname='page_stats';
+BEGIN;
+TRUNCATE page_stats;
+SELECT relpages, reltuples FROM pg_class WHERE relname='page_stats';
+ROLLBACK;
+SELECT relpages, reltuples FROM pg_class WHERE relname='page_stats';
+SELECT count(*) FROM page_stats;
+DROP TABLE page_stats;
+
+CREATE TABLE page_parent(k integer) PARTITION BY LIST(k);
+CREATE TABLE page_leaf PARTITION OF page_parent FOR VALUES IN (1);
+BEGIN;
+INSERT INTO page_parent VALUES (1),(1);
+ANALYZE page_parent;
+COMMIT;
+--error 23502
+UPDATE pg_class SET reltuples=10, relpages=CASE WHEN relname='page_leaf' THEN NULL ELSE 5 END
+  WHERE relname IN ('page_parent','page_leaf');
+SELECT relname, relpages, reltuples FROM pg_class
+  WHERE relname IN ('page_parent','page_leaf') ORDER BY relname;
+DROP TABLE page_parent;

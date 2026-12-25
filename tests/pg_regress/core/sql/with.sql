@@ -1319,7 +1319,7 @@ SELECT * FROM t
 UNION ALL
 SELECT * FROM t2;
 
-SELECT * FROM y;
+SELECT * FROM y order by a;
 
 -- unconditional DO INSTEAD rule
 CREATE RULE y_rule AS ON DELETE TO y DO INSTEAD
@@ -1330,7 +1330,7 @@ WITH t AS (
 )
 SELECT * FROM t;
 
-SELECT * FROM y;
+SELECT * FROM y order by a;
 
 DROP RULE y_rule ON y;
 
@@ -1447,7 +1447,7 @@ WITH RECURSIVE t(a) AS (
 )
 SELECT * FROM t2 JOIN y USING (a) ORDER BY a;
 
-SELECT * FROM y;
+SELECT * FROM y order by a;
 
 -- data-modifying WITH in a modifying statement
 WITH t AS (
@@ -1696,12 +1696,12 @@ SELECT * FROM parent;
 WITH wcte AS ( INSERT INTO child1 VALUES ( 42, 'new' ) RETURNING id AS newid )
 UPDATE parent SET id = id + newid FROM wcte;
 
-SELECT * FROM parent;
+SELECT * FROM parent order by id, val;
 
 WITH rcte AS ( SELECT max(id) AS maxid FROM parent )
 DELETE FROM parent USING rcte WHERE id = maxid;
 
-SELECT * FROM parent;
+SELECT * FROM parent order by id, val;
 
 WITH wcte AS ( INSERT INTO child2 VALUES ( 42, 'new2' ) RETURNING id AS newid )
 DELETE FROM parent USING wcte WHERE id = newid;

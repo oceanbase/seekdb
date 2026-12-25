@@ -1,0 +1,55 @@
+enable_parallel_hash
+on
+QUERY PLAN
+Result
+Settings: enable_parallel_hash = 'off'
+active_setting
+on
+changed
+off
+enable_parallel_hash
+on
+enable_parallel_hash
+off
+enable_parallel_hash
+off
+enable_parallel_hash
+on
+QUERY PLAN
+Aggregate
+  ->  Gather
+        Workers Planned: 2
+        ->  Parallel Hash Semi Join
+              Hash Cond: (c.a = m.k)
+              ->  Parallel Seq Scan on ps_candidate c
+                    Filter: (b < 10001)
+              ->  Parallel Hash
+                    ->  Parallel Seq Scan on ps_member m
+count
+5002
+QUERY PLAN
+Aggregate
+  ->  Result
+        Filter: (c.b < 10001)
+        ->  Result
+              SubPlan Filter: (m.k = c.a)
+              Filter: EXISTS(SubPlan exists_1)
+              ->  Seq Scan on ps_candidate c
+              SubPlan exists_1
+                ->  Hash
+                      ->  Seq Scan on ps_member m
+count
+5002
+QUERY PLAN
+Aggregate
+  ->  Result
+        Filter: (c.b < 10001)
+        ->  Result
+              SubPlan Filter: (m.k = c.a)
+              Filter: EXISTS(SubPlan exists_1)
+              ->  Seq Scan on ps_candidate c
+              SubPlan exists_1
+                ->  Hash
+                      ->  Seq Scan on ps_member m
+generic_plans	custom_plans
+1	0

@@ -60,10 +60,14 @@ fn bind_input(expr: &mut Expr, inputs: &mut Vec<TargetEntry<'_>>) -> Result<(), 
         }
         None => return expr.try_for_each_child_mut(|child| bind_input(child, inputs)),
     };
+    bind_slot(expr, index, &inputs[index])
+}
+
+fn bind_slot(expr: &mut Expr, index: usize, input: &TargetEntry<'_>) -> Result<(), PlanBuildError> {
     *expr = Expr::Column(ColumnRef::Column(Var {
         relation: RelationIndex(0),
         identity: ColumnIdentity::Output(OutputOrdinal(index)),
-        column_type: target_column(&inputs[index])?,
+        column_type: target_column(input)?,
         width: expr.width(),
         generated: false,
     }));
@@ -79,19 +83,32 @@ pub(super) fn project<'sql, T, I>(
 ) -> Result<PlannedBlock<'sql, T, I>, PlanBuildError> {
     let mut keys = std::mem::take(&mut spec.group_keys);
     let mut projection = Vec::with_capacity(keys.len());
-    for key in &mut keys {
-        if let Some(target) = spec.group_target(&key.expression)? {
-            key.expression = target.expression.clone();
+    let mut output_keys = vec![None; spec.projection.len()];
+    // bind_input searches the child projection in order, including for keys
+    // nested in a window's arguments, PARTITION BY or ORDER BY.
+    for key_index in group_expression_order(&keys) {
+        let key = &mut keys[key_index];
+        let slot = projection.len();
+        let source = spec.group_target(&key.expression)?;
+        let expression = source.map_or(&key.expression, |entry| &entry.expression);
+        projection.push(target(expression.clone()));
+        // Remap explicit references in both stages to the new child slots.
+        if let Expr::OutputRef { index, .. } = &mut key.expression {
+            output_keys[index.0] = Some(slot);
+            *index = OutputOrdinal(slot);
         }
-        projection.push(target(key.expression.clone()));
     }
     let original = spec
         .projection
         .iter()
         .map(|t| t.expression.clone())
         .collect::<Vec<_>>();
-    for target in &mut spec.projection {
-        bind_input(&mut target.expression, &mut projection)?;
+    for (target, key) in spec.projection.iter_mut().zip(output_keys) {
+        if let Some(slot) = key {
+            bind_slot(&mut target.expression, slot, &projection[slot])?;
+        } else {
+            bind_input(&mut target.expression, &mut projection)?;
+        }
     }
     for key in &mut spec.order {
         bind_input(&mut key.expression, &mut projection)?;

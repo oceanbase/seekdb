@@ -74,6 +74,7 @@ pub struct RowStore {
     cache: std::sync::Arc<::catalog::Cache>,
     directory: std::sync::Arc<::catalog::Directory>,
     backends: std::sync::Arc<system_view::Backends>,
+    active_workers: std::sync::Arc<std::sync::atomic::AtomicUsize>,
     connection: Option<std::sync::Arc<::catalog::Connection>>,
 }
 mod instance;
@@ -131,7 +132,7 @@ pub mod interval {
 
 pub use select::SelectColumn;
 pub use diagnostic::{into_diagnostic, OutputError};
-pub use session::{CopyOutput, CopySummary, CopyRequest, Notice, ObjectNames, PreparedMetadata, PreparedStatement, Reply, Session};
+pub use session::{CopyOutput, CopySummary, CopyRequest, Notice, ObjectNames, PreparedMetadata, PreparedStatement, Reply, RowSerializer, Session};
 pub use session::trigger::native::INativeTriggerHost;
 
 

@@ -196,11 +196,11 @@ pub(super) fn estimate<C: PlanCatalog>(
     }
     // Compare random probes into the third table with a sequential pass.
     // On a large intermediate result build both restricted hash tables.
-    let probe_cost = 4. * nc.max(2.).log2();
-    if right * probe_cost < left {
+    let probe_cost = catalog.random_page_cost() * f64::from(nc.max(2.).log2());
+    if f64::from(right) * probe_cost < f64::from(left) {
         return Ok(None);
     }
-    let hash = rows.max(1.) * probe_cost > nc;
+    let hash = f64::from(rows.max(1.)) * probe_cost > f64::from(nc);
     Ok(Some(Path {
         keys: pairs,
         fixed,

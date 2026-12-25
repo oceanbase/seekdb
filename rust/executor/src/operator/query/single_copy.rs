@@ -29,7 +29,9 @@ pub(super) fn gather<R: StatementReader>(
     let stop = AtomicBool::new(false);
     let interrupted = |now| stop.load(Ordering::Acquire) || control.execution().probe_cancelled(now);
     let worker_control = control.with_cancellation_probe(&interrupted);
+    let io = R::worker_io();
     std::thread::scope(|scope| {
+        let io = &io;
         let _stop = StopWorkers(&stop);
         let (request, requests) = sync_channel::<NonZeroUsize>(1);
         let (reply, replies) = sync_channel(1);
@@ -37,11 +39,10 @@ pub(super) fn gather<R: StatementReader>(
             .name("sql-gather".into())
             .stack_size(4 << 20)
             .spawn_scoped(scope, move || {
+                let _io = io.enter();
                 let control = worker_control;
                 let reader = open();
-                let mut memory =
-                    MemoryBudget::new(control.memory_budget_bytes(), control.spill_limit());
-                memory.sort_target = control.sort_target;
+                let memory = MemoryBudget::from_context(control);
                 let result = physical_expr::with_standalone_context(|eval| {
                     let execution = control.execution();
                     let eval = eval.with_control(&execution);

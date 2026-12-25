@@ -13,7 +13,7 @@
 // limitations under the License.
 
 //! PostgreSQL hash_array_extended for partition routing.
-use super::{hash_bytes, Error, Result, HASH_PARTITION_SEED};
+use super::{hash_bytes, hash_integer, Error, Result, HASH_PARTITION_SEED};
 use values::order_key::{ArrayElement, ArrayOrder};
 use values::Decimal;
 
@@ -28,6 +28,7 @@ pub(super) fn hash(order: ArrayOrder, value: &[u8]) -> Result<u64> {
             .map_err(|_| Error::InvalidPartition)?;
         let part = match element {
             None => 0,
+            Some(ArrayElement::Integer(n)) => hash_integer(n),
             Some(ArrayElement::Numeric(n)) => numeric(&n),
             Some(ArrayElement::Float(n)) => floating(n),
             _ => return Err(Error::InvalidPartition),

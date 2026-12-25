@@ -261,3 +261,22 @@ fn changing_a_text_collation_keeps_the_lob_byte_limit() {
         }
     }
 }
+
+#[test]
+fn retained_record_charges_the_descriptor_even_for_null_fields() {
+    let fields: Vec<_> = (1..=100)
+        .map(|index| (format!("field_{index}"), Oid::INT4.sql_type()))
+        .collect();
+    let names: usize = fields.iter().map(|(name, _)| name.capacity()).sum();
+    let entries = fields.capacity() * size_of::<(String, SqlType)>();
+    let layout = SqlType::anonymous_record(fields).unwrap();
+    let bytes = format!("({})", ",".repeat(99));
+    let value = ScalarValue::binary(bytes.as_bytes().into()).with_record_type(&layout).unwrap();
+    assert!(value.retained_payload_bytes() >= entries + names + bytes.len());
+    let nested = SqlType::anonymous_record(vec![
+        ("a".to_owned(), layout.clone()),
+        ("b".to_owned(), layout.clone()),
+    ]).unwrap();
+    assert!(nested.record_heap_bytes() > layout.record_heap_bytes());
+    assert!(nested.record_heap_bytes() < 2 * layout.record_heap_bytes());
+}

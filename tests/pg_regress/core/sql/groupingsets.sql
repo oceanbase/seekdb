@@ -56,14 +56,14 @@ set enable_hashagg = false;  -- test hashing explicitly later
 -- simple rollup with multiple plain aggregates, with and without ordering
 -- (and with ordering differing from grouping)
 
-select a, b, grouping(a,b), sum(v), count(*), max(v)
-  from gstest1 group by rollup (a,b);
+select * from (select a, b, grouping(a,b), sum(v), count(*), max(v)
+  from gstest1 group by rollup (a,b)) as grouped order by 1, 2, 3;
 select a, b, grouping(a,b), sum(v), count(*), max(v)
   from gstest1 group by rollup (a,b) order by a,b;
 select a, b, grouping(a,b), sum(v), count(*), max(v)
   from gstest1 group by rollup (a,b) order by b desc, a;
 select a, b, grouping(a,b), sum(v), count(*), max(v)
-  from gstest1 group by rollup (a,b) order by coalesce(a,0)+coalesce(b,0);
+  from gstest1 group by rollup (a,b) order by coalesce(a,0)+coalesce(b,0), a, b;
 
 -- various types of ordered aggs
 select a, b, grouping(a,b),
@@ -159,11 +159,11 @@ select a, d, grouping(a,b,c)
 explain (costs off)
 select g as alias1, g as alias2
   from generate_series(1,3) g
- group by alias1, rollup(alias2);
+ group by alias1, rollup(alias2) order by 1, 2;
 
 select g as alias1, g as alias2
   from generate_series(1,3) g
- group by alias1, rollup(alias2);
+ group by alias1, rollup(alias2) order by 1, 2;
 
 -- check that pulled-up subquery outputs still go to null when appropriate
 select four, x
@@ -285,7 +285,7 @@ group by ss.x;
 
 select a, b, sum(v.x)
   from (values (1),(2)) v(x), gstest_data(v.x)
- group by rollup (a,b);
+ group by rollup (a,b) order by 1, 2;
 
 select *
   from (values (1),(2)) v(x),
@@ -307,7 +307,7 @@ select(select (select grouping(e,f) from (values (1)) v2(c)) from (values (1,2))
 select(select (select grouping(c) from (values (1)) v2(c) GROUP BY c) from (values (1,2)) v1(a,b) group by (a,b)) from (values(6,7)) v3(e,f) GROUP BY ROLLUP(e,f);
 
 -- Combinations of operations
-select a, b, c, d from gstest2 group by rollup(a,b),grouping sets(c,d);
+select a, b, c, d from gstest2 group by rollup(a,b),grouping sets(c,d) order by 1, 2, 3, 4;
 select a, b from (values (1,2),(2,3)) v(a,b) group by a,b, grouping sets(a);
 
 -- Tests for chained aggregates
@@ -317,7 +317,7 @@ select(select (select grouping(a,b) from (values (1)) v2(c)) from (values (1,2))
 select(select (select grouping(a,b) from (values (1)) v2(c)) from (values (1,2)) v1(a,b) group by (a,b)) from (values(6,7)) v3(e,f) GROUP BY CUBE((e+1),(f+1)) ORDER BY (e+1),(f+1);
 select a, b, sum(c), sum(sum(c)) over (order by a,b) as rsum
   from gstest2 group by cube (a,b) order by rsum, a, b;
-select a, b, sum(c) from (values (1,1,10),(1,1,11),(1,2,12),(1,2,13),(1,3,14),(2,3,15),(3,3,16),(3,4,17),(4,1,18),(4,1,19)) v(a,b,c) group by rollup (a,b);
+select a, b, sum(c) from (values (1,1,10),(1,1,11),(1,2,12),(1,2,13),(1,3,14),(2,3,15),(3,3,16),(3,4,17),(4,1,18),(4,1,19)) v(a,b,c) group by rollup (a,b) order by 1, 2;
 select a, b, sum(v.x)
   from (values (1),(2)) v(x), gstest_data(v.x)
  group by cube (a,b) order by a,b;
@@ -327,15 +327,19 @@ explain (costs off)
 select * from gstest1 group by grouping sets((a,b,v),(v)) order by v,b,a;
 
 -- Agg level check. This query should error out.
+-- Check only SQLSTATE and message because the error position varies.
+\set VERBOSITY sqlstate
 select (select grouping(a,b) from gstest2) from gstest2 group by a,b;
+\echo :LAST_ERROR_MESSAGE
+\set VERBOSITY default
 
 --Nested queries
-select a, b, sum(c), count(*) from gstest2 group by grouping sets (rollup(a,b),a);
+select a, b, sum(c), count(*) from gstest2 group by grouping sets (rollup(a,b),a) order by 1, 2;
 
 -- HAVING queries
 select ten, sum(distinct four) from onek a
 group by grouping sets((ten,four),(ten))
-having exists (select 1 from onek b where sum(distinct a.four) = b.four);
+having exists (select 1 from onek b where sum(distinct a.four) = b.four) order by 1, 2;
 
 -- Tests around pushdown of HAVING clauses, partially testing against previous bugs
 select a,count(*) from gstest2 group by rollup(a) order by a;
@@ -405,10 +409,17 @@ select sum(ten) from onek group by rollup(four::text), two order by 1;
 
 set enable_hashagg = true;
 
--- failure cases
+-- No common grouping strategy for these two keys.
 
 select count(*) from gstest4 group by rollup(unhashable_col,unsortable_col);
-select array_agg(v order by v) from gstest4 group by grouping sets ((id,unsortable_col),(id));
+
+-- PostgreSQL needs sortable keys for an ordered aggregate. Test the
+-- original xid grouping key directly in pgtest's dml.ordered_xid_groups.
+select id, grouping(unsortable_col::text) as subtotal,
+       unsortable_col::text as xid_key, array_agg(v order by v)
+  from gstest4
+ group by grouping sets ((id, unsortable_col::text), (id))
+ order by 1, 2, 3;
 
 -- simple cases
 

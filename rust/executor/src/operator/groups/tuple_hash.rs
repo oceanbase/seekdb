@@ -141,8 +141,7 @@ impl<V> Table<V> {
         }
     }
 
-    fn grow(&mut self) -> Result<(), MemoryLimit> {
-        let size = (self.slots.len() * 2).max(2);
+    fn grow(&mut self, size: usize) -> Result<(), MemoryLimit> {
         self.retained.grow(size * size_of::<Option<Entry<V>>>())?;
         let mut slots = Vec::with_capacity(size);
         slots.resize_with(size, || None);
@@ -164,10 +163,18 @@ impl<V> Table<V> {
         keys: &[SortKey],
         create: impl FnOnce() -> Result<(V, usize), Error>,
     ) -> Result<&mut V, E> {
-        if self.members >= self.slots.len() * 9 / 10 {
-            self.grow()?;
-        }
         let hash = tuple_hash(row, layout, keys, &mut self.key)?;
+        if self.members >= self.slots.len() * 9 / 10 {
+            let size = (self.slots.len() * 2).max(2);
+            // Under pressure, avoid doubling the table for another row
+            // of an existing group. New groups still require a free slot.
+            if !self.slots.is_empty() && self.retained.exceeds_hash_target(size * size_of::<Option<Entry<V>>>()) {
+                if let Ok(found) = probe(&self.slots, hash, &self.key) {
+                    return Ok(&mut self.slots[found].as_mut().ok_or(Error::InvalidProgram)?.values);
+                }
+            }
+            self.grow(size)?;
+        }
         let index = match probe(&self.slots, hash, &self.key) {
             Ok(found) => found,
             Err(vacant) => {

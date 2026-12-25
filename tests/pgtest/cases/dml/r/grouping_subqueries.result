@@ -1,0 +1,37 @@
+mask	s	n
+1	NULL	1
+1	NULL	2
+0	10	2
+0	20	1
+mask	s	o
+1	NULL	NULL
+1	NULL	NULL
+0	10	10
+0	20	20
+s	n
+10	2
+20	1
+mask	s
+0	1
+0	2
+0	3
+1	NULL
+1	NULL
+last_value
+3
+mask	s	n
+0	10	2
+0	10	2
+0	20	1
+0	20	1
+mask	s	n
+0	10	2
+0	20	1
+mask	s	n
+0	10	2
+0	20	1
+mask	s	t	n
+0	20	NULL	1
+0	10	NULL	2
+1	NULL	20	1
+1	NULL	10	2

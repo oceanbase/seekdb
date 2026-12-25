@@ -1,0 +1,47 @@
+QUERY PLAN
+Result
+  Filter: ((key1 = 1) AND (key2 = $1))
+  ->  Append
+        ->  Seq Scan on gen_part_1_1 gen_part_1
+        ->  Seq Scan on gen_part_1_2 gen_part_2
+QUERY PLAN
+Result
+  Filter: (key1 = $1)
+  ->  Append
+        ->  Seq Scan on gen_part_1_1 gen_part_1
+        ->  Seq Scan on gen_part_1_2 gen_part_2
+        ->  Seq Scan on gen_part_2 gen_part_3
+QUERY PLAN
+Seq Scan on gen_part_1_2 gen_part
+  Filter: ((key1 = 1) AND (key2 = 2))
+plan_for
+Result
+  Filter: ((key1 = 1) AND (key2 = $1))
+  ->  Append
+        ->  Seq Scan on gen_part_1_1 gen_part_1
+        ->  Seq Scan on gen_part_1_2 gen_part_2
+QUERY PLAN
+Result
+is_called
+f
+bound_plan
+Seq Scan on t
+  Filter: (v = 7)
+QUERY PLAN
+Seq Scan on t
+  Filter: (v = $1)
+QUERY PLAN
+Insert on t
+  ->  Result
+QUERY PLAN
+Update on t
+  ->  Seq Scan on t
+        Filter: (v = $2)
+QUERY PLAN
+Result
+absent
+t
+count
+0
+count
+0

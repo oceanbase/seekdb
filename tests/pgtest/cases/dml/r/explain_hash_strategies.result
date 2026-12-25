@@ -1,0 +1,35 @@
+QUERY PLAN
+Gather
+  Workers Planned: 4
+  ->  Parallel Hash Semi Join
+        Hash Cond: (t1.fivethous = t2.fivethous)
+        ->  Parallel Seq Scan on keys t1
+              Filter: (fivethous < 5)
+        ->  Parallel Hash
+              ->  Parallel Seq Scan on keys t2
+QUERY PLAN
+Aggregate (actual rows=1.00 loops=1)
+  Output: count(*)
+  ->  Hash Join (actual rows=100010.00 loops=1)
+        Hash Cond: (a.hundred = b.thousand)
+        ->  Seq Scan on public.keys a (actual rows=10002.00 loops=1)
+              Output: a.fivethous, a.hundred, a.thousand
+        ->  Hash (actual rows=1000.00 loops=1)
+              Output: b.thousand
+              ->  Seq Scan on public.keys b (actual rows=10000.00 loops=1)
+                    Output: b.thousand
+                    Filter: ((b.fivethous % 10) < 10)
+                    Rows Removed by Filter: 2
+fivethous	hundred	thousand
+0	0	0
+0	0	0
+1	1	1
+1	1	1
+2	2	2
+2	2	2
+3	3	3
+3	3	3
+4	4	4
+4	4	4
+count
+100010

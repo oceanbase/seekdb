@@ -351,6 +351,40 @@ fn nested_ddl_preserves_the_updated_row_and_rechecks_its_layout() {
 }
 
 #[test]
+fn dynamic_explain_reports_the_inner_query_identifier() {
+    with_session(|session| {
+        query(session, "SET compute_query_id = on").unwrap();
+        query(session, "CREATE TABLE items(k int)").unwrap();
+        query(session, "CREATE FUNCTION plan_lines(text) RETURNS SETOF text LANGUAGE plpgsql AS $$
+            DECLARE line text;
+            BEGIN
+                FOR line IN EXECUTE $1 LOOP
+                    RETURN NEXT line;
+                END LOOP;
+            END $$").unwrap();
+        let direct = query(session, "EXPLAIN (VERBOSE) SELECT * FROM items").unwrap();
+        let label = direct.last().unwrap()[0].as_bytes().unwrap().unwrap();
+        assert!(label.starts_with(b"Query Identifier: "));
+        for statement in [
+            "SELECT * FROM items",
+            "DECLARE cur CURSOR FOR SELECT * FROM items",
+            "CREATE TABLE saved AS SELECT * FROM items",
+        ] {
+            let sql = format!("SELECT plan_lines('EXPLAIN (VERBOSE) {statement}')");
+            let rows = query(session, &sql).unwrap();
+            assert_eq!(rows.last().unwrap()[0].as_bytes().unwrap(), Some(label), "{statement}");
+        }
+        // The top-level CTE policy fences the volatile input before planning.
+        let sql = "EXPLAIN (VERBOSE) WITH c AS NOT MATERIALIZED
+            (SELECT k, random() AS n FROM items) SELECT * FROM c";
+        let top = query(session, sql).unwrap();
+        let dynamic = query(session, &format!("SELECT plan_lines('{sql}')")).unwrap();
+        assert_eq!(top.last(), dynamic.last());
+        assert_ne!(top.last(), direct.last());
+    });
+}
+
+#[test]
 fn language_selection_is_local_to_each_instance() {
     let first = tempfile::tempdir().unwrap();
     let second = tempfile::tempdir().unwrap();

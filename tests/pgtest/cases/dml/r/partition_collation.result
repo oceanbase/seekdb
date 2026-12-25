@@ -1,0 +1,40 @@
+QUERY PLAN
+Seq Scan on codes_a codes
+  Filter: (k = 'a'::text COLLATE "C")
+QUERY PLAN
+Result
+  Filter: ((k)::text = 'a'::text COLLATE "POSIX")
+  ->  Append
+        ->  Seq Scan on codes_a codes_1
+        ->  Seq Scan on codes_b codes_2
+        ->  Seq Scan on codes_more codes_3
+k
+a
+a
+k
+a
+a
+k
+a
+a
+QUERY PLAN
+Result
+  Filter: (substr(k, 1) = 'a'::text COLLATE "C")
+  ->  Append
+        ->  Seq Scan on pairs_lower pairs_1
+        ->  Seq Scan on pairs_upper pairs_2
+        ->  Seq Scan on pairs_other pairs_3
+QUERY PLAN
+Result
+  Filter: (substr(k, 1) = 'a'::text COLLATE "POSIX")
+  ->  Append
+        ->  Seq Scan on pairs_lower pairs_1
+        ->  Seq Scan on pairs_upper pairs_2
+k
+a
+a
+k
+a
+a
+k
+b

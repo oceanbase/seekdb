@@ -1,0 +1,14 @@
+classify_doc	classify_doc	classify_doc
+plan	object	array
+classify_doc	classify_doc	classify_doc	classify_doc
+scalar	scalar	other	other
+choose_case	choose_case	simple_case
+0	50	2
+case_once
+10
+last_value
+1
+case_candidates
+1
+last_value
+2

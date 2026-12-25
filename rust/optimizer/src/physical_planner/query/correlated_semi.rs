@@ -427,12 +427,7 @@ pub(super) fn restrict_right<C: PlanCatalog>(
         )?;
         parameters.extend(bindings.parameter_types());
         input.source = Inner::Query(Box::new(PhysicalPlan {
-            root: Node::SubqueryFilter {
-                outer: Box::new(outer),
-                inner: inner.source,
-                predicates: physical_expr::ExpressionGroup::predicates(predicates),
-                test,
-            },
+            root: Node::subquery_filter(Box::new(outer), inner.source, predicates, test),
             output: RowLayout::new(columns),
         }));
         conditions.remove(index);

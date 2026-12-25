@@ -20,7 +20,7 @@ use ::sql_types::Oid as TypeOid;
 
 impl<C: Catalog> Context<'_, C> {
     fn range_member(&mut self, argument: &mut Expr) -> Result<(), Error<C::Error>> {
-        if let Expr::Call { function: function @ Function::Sql { .. }, sql, operands, return_type, .. } = argument {
+        if let Expr::Call { function: function @ (Function::Sql { .. } | Function::UnnestArrays), sql, operands, return_type, .. } = argument {
             let children = self.call_operands(function, sql, operands, return_type, true)?;
             self.expressions(children)?;
         } else {
@@ -830,6 +830,9 @@ impl<C: Catalog> Context<'_, C> {
                         if *ty == sql_types::postgres::Oid::ANYELEMENT {
                             return v.try_return_type().is_none();
                         }
+                        if *ty == Oid::ANY_RANGE && routine.comparison.is_some() {
+                            return actual() != Some(Oid::INT4_RANGE);
+                        }
                         if *ty == sql_types::postgres::Oid::ANYARRAY {
                             // The unary array-to-element signature was checked above,
                             // including arrays of named records and enums.
@@ -1000,6 +1003,16 @@ impl<C: Catalog> Context<'_, C> {
                 } else { names };
                 if result.oid() != TypeOid::JSON || names.len() != fields.len()
                     || !names.iter().all(|e| e.sql_type().and_then(|t| t.builtin()) == Some(TypeOid::TEXT)) {
+                    return Err(Error::InvalidDefinition);
+                }
+            }
+            Function::UnnestArrays => {
+                let fields = result.record_fields().ok_or(Error::InvalidDefinition)?;
+                if !from_function || operands.len() < 2 || operands.len() != fields.len()
+                    || operands.iter().zip(fields).any(|(array, (_, element))| {
+                        array.try_return_type().and_then(|ty| ty.base_type().oid().array_element()) != Some(element.oid())
+                    })
+                {
                     return Err(Error::InvalidDefinition);
                 }
             }

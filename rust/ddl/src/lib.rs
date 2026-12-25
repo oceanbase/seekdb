@@ -46,6 +46,7 @@ mod temporary;
 mod view;
 
 pub use command::Command;
+pub use index::scan::MaintenanceWorkers;
 pub use table::truncate::reset_unlogged;
 pub use temporary::{discard_temporary, discard_temporary_contents};
 use catalog::DropBehavior;
@@ -64,6 +65,7 @@ pub trait RelationUse {
 pub struct Ddl<'a, S> {
     usage: Option<&'a dyn RelationUse>,
     notice: Option<&'a dyn Fn(String)>,
+    maintenance_workers: Option<&'a dyn MaintenanceWorkers>,
     storage: S,
     catalog: DatabaseCatalog<'a>,
     actor: catalog::Oid,
@@ -78,7 +80,7 @@ impl<'a, S: SchemaChange> Ddl<'a, S> {
         actor: catalog::Oid,
         path: catalog::SearchPath<'a>,
     ) -> Self {
-        Self { storage, catalog, usage: None, notice: None, actor, path }
+        Self { storage, catalog, usage: None, notice: None, maintenance_workers: None, actor, path }
     }
 
     // Only namespace cleanup and unlogged recovery run without a user statement.
@@ -88,6 +90,11 @@ impl<'a, S: SchemaChange> Ddl<'a, S> {
 
     pub fn with_relation_use(mut self, usage: &'a dyn RelationUse) -> Self {
         self.usage = Some(usage);
+        self
+    }
+
+    pub fn with_maintenance_workers(mut self, workers: Option<&'a dyn MaintenanceWorkers>) -> Self {
+        self.maintenance_workers = workers;
         self
     }
 

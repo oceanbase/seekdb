@@ -719,7 +719,7 @@ impl<'a, 's, 'p> Definition<'a, 's, 'p> {
                     return Err(Error::UnsupportedView);
                 }
                 sql.push_str(if self.pretty { "\n  GROUP BY " } else { " GROUP BY " });
-                sql.push_str(&self.sort_keys(&group.keys, KeyContext::Group)?);
+                sql.push_str(&self.group_by(group)?);
             }
             if !q.having.is_empty() {
                 sql.push_str(&format!(" HAVING {}", self.conditions(&q.having)?));
@@ -1322,6 +1322,39 @@ impl<'a, 's, 'p> Definition<'a, 's, 'p> {
         Ok(text)
     }
 
+    fn group_by(&mut self, group: &'a query::Grouping) -> Result<String> {
+        use sql_types::query::GroupingElement;
+        let Some(clause) = &group.clause else {
+            return self.sort_keys(&group.keys, KeyContext::Group);
+        };
+        let keys = group.keys.iter().map(|key| self.expr(&key.expression)).collect::<Result<Vec<_>>>()?;
+        let tuple = |indices: &[usize], parenthesize: bool| -> Result<String> {
+            let members = indices.iter().map(|&index| {
+                keys.get(index).map(String::as_str).ok_or(Error::InvalidCatalog)
+            }).collect::<Result<Vec<_>>>()?;
+            let text = members.join(", ");
+            Ok(if parenthesize || members.len() != 1 { format!("({text})") } else { text })
+        };
+        let mut factors = Vec::new();
+        for factor in &clause.factors {
+            let mut alternatives = Vec::new();
+            for element in &factor.elements {
+                alternatives.push(match element {
+                    GroupingElement::Simple(indices) => tuple(indices, factor.explicit_sets)?,
+                    GroupingElement::Rollup(tuples) | GroupingElement::Cube(tuples) => {
+                        let kind = if matches!(element, GroupingElement::Rollup(_)) { "ROLLUP" } else { "CUBE" };
+                        let parts = tuples.iter().map(|indices| tuple(indices, false)).collect::<Result<Vec<_>>>()?;
+                        format!("{kind}({})", parts.join(", "))
+                    }
+                });
+            }
+            let text = alternatives.join(", ");
+            factors.push(if factor.explicit_sets { format!("GROUPING SETS ({text})") } else { text });
+        }
+        let modifier = if clause.distinct { "DISTINCT " } else { "" };
+        Ok(format!("{modifier}{}", factors.join(", ")))
+    }
+
     fn sort_keys(&mut self, keys: &'a [SortKey], context: KeyContext) -> Result<String> {
         let mut parts = Vec::new();
         for key in keys {
@@ -1785,6 +1818,7 @@ impl<'a, 's, 'p> Definition<'a, 's, 'p> {
                     format!("ARRAY[{}]", args.join(", "))
                 }
                 Function::ArrayConstructor => format!("ARRAY[{}]", self.args(operands)?),
+                Function::UnnestArrays => format!("UNNEST({})", self.args(operands)?),
                 Function::ArrayComparison { procedure, all } => {
                     let [value, array] = operands.as_ref() else { return Err(Error::InvalidCatalog) };
                     let oid = procedure.operator.ok_or(Error::InvalidCatalog)?;

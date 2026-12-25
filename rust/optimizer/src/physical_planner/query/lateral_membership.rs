@@ -50,12 +50,7 @@ impl<T, I> Membership<T, I> {
     pub(super) fn apply(self, outer: Node<T, I>) -> Node<T, I> {
         let outer = Box::new(outer);
         match self {
-            Self::Values(inner, test) => Node::SubqueryFilter {
-                outer,
-                inner,
-                test,
-                predicates: Default::default(),
-            },
+            Self::Values(inner, test) => Node::subquery_filter(outer, inner, Vec::new(), test),
             Self::Indexed(inner, condition) => Node::Join {
                 outer,
                 inner,

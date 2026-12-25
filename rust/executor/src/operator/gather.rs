@@ -79,6 +79,7 @@ impl<R, E> BatchSource for Gather<R, E> {
 /// signals all workers and joins them before the borrowed statement can end.
 pub fn with_partitions<P, S, E, T>(
     partitions: impl IntoIterator<Item = P>,
+    io: impl crate::WorkerIo,
     open: impl Fn(P, Arc<AtomicBool>) -> Result<S, E> + Sync,
     unavailable: fn() -> E,
     run: impl FnOnce(&mut dyn BatchSource<Row = S::Row, Error = E>) -> Result<T, E>,
@@ -91,6 +92,7 @@ where
 {
     let cancel = Arc::new(AtomicBool::new(false));
     std::thread::scope(|scope| {
+        let io = &io;
         let mut gather = Gather {
             workers: Vec::new(),
             cancel: cancel.clone(),
@@ -105,6 +107,7 @@ where
                 .name("sql-partition".into())
                 .stack_size(4 * 1024 * 1024)
                 .spawn_scoped(scope, move || {
+                    let _io = io.enter();
                     let Ok(mut demand) = requests.recv() else {
                         return;
                     };
@@ -141,9 +144,32 @@ where
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::operator::Scan;
+    use crate::operator::{ExecContext, Scan};
     use std::sync::atomic::AtomicUsize;
     use std::sync::Barrier;
+
+    #[test]
+    fn concurrent_gathers_share_slots_and_release_them_on_error() {
+        let active = AtomicUsize::new(0);
+        let control = ExecContext::default().with_worker_limit(3, &active);
+        let held = control.reserve_workers(2);
+        assert_eq!(held.count(), 2);
+        let peer = ExecContext::default().with_worker_limit(3, &active);
+        let result = std::thread::scope(|scope| {
+            scope.spawn(|| {
+                let remaining = peer.reserve_workers(4);
+                assert_eq!(remaining.count(), 1);
+                assert_eq!(control.reserve_workers(1).count(), 0);
+                Err::<(), _>("aborted query")
+            }).join().unwrap()
+        });
+        assert!(result.is_err());
+        assert_eq!(control.reserve_workers(4).count(), 1);
+        assert_eq!(control.with_worker_limit(1, &active).reserve_workers(1).count(), 0);
+        drop(held);
+        assert_eq!(control.without_workers().reserve_workers(1).count(), 0);
+        assert_eq!(control.reserve_workers(4).count(), 3);
+    }
 
     #[test]
     fn bounded_pulls_then_drop_close_every_open_cursor() {
@@ -157,6 +183,7 @@ mod tests {
         }
         with_partitions(
             [0, 1],
+            (),
             |partition, _| {
                 let resource = Cursor(&released);
                 let pulls = &pulls;
@@ -190,6 +217,7 @@ mod tests {
         let finished = AtomicBool::new(false);
         let result = with_partitions(
             [false, true],
+            (),
             |fails, cancel| {
                 let (barrier, finished) = (&barrier, &finished);
                 Ok(Scan(move || -> Result<Option<()>, i32> {

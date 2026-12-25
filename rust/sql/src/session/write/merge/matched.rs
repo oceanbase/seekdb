@@ -114,6 +114,15 @@ impl WritePlan {
 }
 
 impl MatchedJoin {
+    pub(in crate::session::write) fn charge_programs(&self, storage: &mut crate::select::PlanStorage<'_>) {
+        // The first matched action owns the shared read's EXPLAIN entry.
+        // The join keeps a separate projection for each matched action.
+        storage.fixed(size_of_val(self) - size_of_val(&self.read));
+        for projection in storage.vector(&self.arms).iter().flatten() {
+            storage.expressions(projection);
+        }
+    }
+
     fn bind(
         access: &Access<'_>,
         source: QuerySource<'_>,

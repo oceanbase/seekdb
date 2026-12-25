@@ -1,0 +1,71 @@
+--disable_query_log
+SHOW enable_material;
+--error 22023
+SET enable_material = 'sometimes';
+SET enable_material = false;
+SHOW enable_material;
+BEGIN;
+SET LOCAL enable_material = on;
+SHOW enable_material;
+SAVEPOINT local_setting;
+SET LOCAL enable_material TO off;
+SHOW enable_material;
+ROLLBACK TO local_setting;
+SHOW enable_material;
+COMMIT;
+SHOW enable_material;
+RESET enable_material;
+SHOW enable_material;
+
+BEGIN;
+CREATE TEMP TABLE outer_rows(k int);
+CREATE TEMP TABLE inner_rows(k int);
+INSERT INTO outer_rows VALUES (1),(2),(3);
+INSERT INTO inner_rows VALUES (1),(3),(4);
+ANALYZE outer_rows;
+ANALYZE inner_rows;
+SET LOCAL enable_hashjoin=off;
+SET LOCAL enable_mergejoin=off;
+PREPARE pairs AS SELECT l.k,r.k FROM outer_rows l LEFT JOIN inner_rows r ON l.k=r.k ORDER BY 1,2;
+EXPLAIN (ANALYZE,COSTS OFF,BUFFERS OFF,TIMING OFF,SUMMARY OFF)
+  SELECT l.k,r.k FROM outer_rows l LEFT JOIN inner_rows r ON l.k=r.k;
+EXECUTE pairs;
+SET LOCAL enable_material=off;
+EXPLAIN (ANALYZE,COSTS OFF,BUFFERS OFF,TIMING OFF,SUMMARY OFF)
+  SELECT l.k,r.k FROM outer_rows l LEFT JOIN inner_rows r ON l.k=r.k;
+EXECUTE pairs;
+DEALLOCATE pairs;
+-- The inner query must run three times, including the null-extended row.
+EXPLAIN (ANALYZE,COSTS OFF,BUFFERS OFF,TIMING OFF,SUMMARY OFF)
+  SELECT * FROM outer_rows l LEFT JOIN (SELECT text 'abc' UNION ALL SELECT text 'xyz') s(v)
+    ON l.k<>2 WHERE s.v IS NULL;
+SELECT * FROM outer_rows l LEFT JOIN (SELECT text 'abc' UNION ALL SELECT text 'xyz') s(v)
+  ON l.k<>2 WHERE s.v IS NULL;
+ROLLBACK;
+SHOW enable_material;
+
+-- Without a buffer, the selective input drives the product.
+CREATE TABLE lhs(u int, k int);
+CREATE TABLE rhs(y int);
+INSERT INTO lhs SELECT i,i%10 FROM generate_series(1,100) i;
+INSERT INTO rhs SELECT i%20 FROM generate_series(1,100) i;
+INSERT INTO lhs VALUES(0,NULL);
+INSERT INTO rhs VALUES(NULL);
+ANALYZE lhs;
+ANALYZE rhs;
+SET enable_material=off;
+EXPLAIN (ANALYZE,COSTS OFF,BUFFERS OFF,TIMING OFF,SUMMARY OFF)
+  SELECT count(*) FROM lhs,rhs WHERE k>1 AND y=0;
+SELECT count(*) FROM lhs,rhs WHERE k>1 AND y=0;
+SELECT count(*) FROM lhs,rhs WHERE 0=y AND 1<k;
+-- Do not open a protected input first when the driver is empty.
+CREATE ROLE material_reader;
+GRANT SELECT ON lhs,rhs TO material_reader;
+ALTER TABLE rhs ENABLE ROW LEVEL SECURITY;
+CREATE POLICY allow_rhs ON rhs FOR SELECT USING(10/y > 0);
+SET ROLE material_reader;
+SELECT count(*) FROM lhs,rhs WHERE k>11 AND y=3;
+RESET ROLE;
+RESET enable_material;
+DROP TABLE lhs,rhs;
+DROP ROLE material_reader;

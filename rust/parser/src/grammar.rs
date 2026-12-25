@@ -17,7 +17,8 @@ use std::borrow::Cow;
 use crate::budget::Budget;
 use sql_types::postgres::interval::Range as IntervalRange;
 use crate::diagnostic::Diagnostics;
-use crate::query::explain::Setting as ExplainSetting;
+use crate::query::explain::{ExplainOption, Setting as ExplainSetting};
+use crate::CursorOption;
 
 pub enum RoutineCommand {
     Sql(Vec<u8>),
@@ -207,6 +208,25 @@ fn range_functions(items: Vec<(Node, Vec<Node>)>) -> Result<Node, &'static str> 
         }
     }
     Ok(Node::new(Kind::RowsFrom, functions))
+}
+
+// A tuple is one dimension of CUBE or ROLLUP. Flatten its nested rows only
+// after parsing the entire expression, so e.g. (a + b) * c stays one key.
+fn grouping_tuple(key: Node) -> Node {
+    if key.children[0].implicit_row().is_none() {
+        return Node::new(Kind::SortList, vec![key]);
+    }
+    let mut pending = key.into_children();
+    pending.truncate(1);
+    let mut keys = Vec::new();
+    while let Some(value) = pending.pop() {
+        if value.implicit_row().is_some() {
+            pending.extend(value.into_children().into_iter().rev());
+        } else {
+            keys.push(Node::new(Kind::SortKey, vec![value]));
+        }
+    }
+    Node::new(Kind::SortList, keys)
 }
 
 fn boolean_chain(op: &str, first: Node, mut rest: Vec<Node>) -> Result<Node, &'static str> {
@@ -681,7 +701,7 @@ peg::parser! {
                 }
             }
             / depth(level) start:position!() kw("row") "(" _ values:(expr(level+1) ** ("," _)) ")" end:position!() _ {?
-                Node::new(Kind::ExprList,values).expression(start,end)
+                Node::new(Kind::ExprList, values).value(Node::EXPLICIT_ROW).expression(start, end)
             }
             / depth(level) start:position!() kw("exists") "(" _ query:select(level+1) ")" end:position!() _
                 {? Node::new(Kind::Exists, vec![query]).expression(start, end) }
@@ -1443,41 +1463,44 @@ peg::parser! {
             }
             / kind:(kw("distinct") { Kind::Distinct } / kw("all") { Kind::All }) { Node::new(kind,vec![]) }
         rule grouping_set(level: usize) -> Node
-            = values:("(" _ items:(expr(level) ** ("," _)) ")" _ { items }
-                / item:expr(level) { vec![item] }) {
-                Node::new(Kind::SortList, values.into_iter().map(|value|
-                    Node::new(Kind::SortKey, vec![value])).collect())
-            }
+            = value:expr(level) { grouping_tuple(Node::new(Kind::SortKey, vec![value])) }
         // Nested GROUPING SETS concatenate alternatives. Commas between
         // top-level factors instead multiply them after name resolution.
         rule grouping_alternatives(level: usize) -> Vec<Node>
             = depth(level) kw("grouping") kw("sets") "(" _
-              parts:(grouping_alternatives(level+1) ++ ("," _)) ")" _ {
+              parts:((grouping_alternatives(level+1) / item:grouping_set(level+1) { vec![item] }) ++ ("," _)) ")" _ {
                 parts.into_iter().flatten().collect()
             }
-            / item:grouping_set(level) { vec![item] }
+            / kind:(kw("rollup") { Kind::Rollup } / kw("cube") { Kind::Cube })
+              "(" _ items:(grouping_set(level+1) ++ ("," _)) ")" _ {
+                vec![Node::new(kind, items)]
+            }
+            / "(" _ ")" _ { vec![Node::new(Kind::SortList, vec![])] }
         rule grouping_factor(level: usize) -> Node
-            = kw("rollup") "(" _ items:(grouping_set(level) ++ ("," _)) ")" _ {
-                Node::new(Kind::GroupingSets, items).value(1)
+            = explicit:(&kw("grouping") { true } / { false })
+              sets:grouping_alternatives(level) { Node::new(Kind::GroupingSets, sets).value(explicit.into()) }
+            / value:expr(level) direction:(kw("asc") { Kind::Asc } / kw("desc") { Kind::Desc })? {
+                let mut children = vec![value];
+                children.extend(direction.map(|kind| Node::new(kind, vec![])));
+                Node::new(Kind::SortKey, children)
             }
-            / kw("cube") "(" _ items:(grouping_set(level) ++ ("," _)) ")" _ {
-                Node::new(Kind::GroupingSets, items).value(2)
-            }
-            / sets:grouping_alternatives(level) { Node::new(Kind::GroupingSets, sets) }
         rule group_by(level: usize) -> Node
             = kw("group") kw("by")
               modifier:(kw("distinct") { true } / kw("all") { false })?
-              &(kw("grouping") kw("sets") / (kw("rollup") / kw("cube")) "(" / "(" _ ")")
-              factors:(grouping_factor(level) ++ ("," _)) {
-                Node::new(Kind::GroupBy, factors).value(modifier.unwrap_or(false).into())
-            }
-            / kw("group") kw("by") keys:((value:expr(level)
-                direction:(kw("asc") { Kind::Asc } / kw("desc") { Kind::Desc })? {
-                    let mut children=vec![value];children.extend(direction.map(|kind| Node::new(kind,vec![])));
-                    Node::new(Kind::SortKey,children)
-                }) ++ ("," _)) rollup:(kw("with") kw("rollup") { Node::new(Kind::Rollup,vec![]) })? {
-                    let mut children=vec![Node::new(Kind::SortList,keys)];children.extend(rollup);Node::new(Kind::GroupBy,children)
+              factors:(grouping_factor(level) ++ ("," _))
+              rollup:(kw("with") kw("rollup") { Node::new(Kind::Rollup, vec![]) })? {?
+                if factors.iter().all(|factor| factor.kind == Kind::SortKey) {
+                    let mut children = vec![Node::new(Kind::SortList, factors)];
+                    children.extend(rollup);
+                    return Ok(Node::new(Kind::GroupBy, children));
                 }
+                if rollup.is_some() { return Err("grouping sets without WITH ROLLUP"); }
+                let factors = factors.into_iter().map(|factor| match factor.kind {
+                    Kind::SortKey => Node::new(Kind::GroupingSets, vec![grouping_tuple(factor)]),
+                    _ => factor,
+                }).collect();
+                Ok(Node::new(Kind::GroupBy, factors).value(modifier.unwrap_or(false).into()))
+            }
         rule pg_into_table() -> Node
             = kw("into") temp:temporary()? unlogged:kw("unlogged")?
               kw("table")? start:position!() name:relation_name() end:position!() {?
@@ -3715,8 +3738,16 @@ peg::parser! {
         rule parameter_values() -> Vec<Node>
             = kw("default") { vec![] }
             / kw("null") { vec![Node::new(Kind::Null, vec![])] }
-            / values:((string() / n:syntax_text(<$([b'+'|b'-']? [b'0'..=b'9']+ ("." [b'0'..=b'9']+)?)>) _ {
-                Node::new(Kind::String,vec![]).text(n.into())
+            / values:((string() / n:syntax_text(<$([b'+'|b'-']? pg_coefficient() pg_exponent()?)>) !cont() _ {
+                // Integer tokens are converted to numbers by the SQL lexer.
+                // Preserve real literals verbatim for the setting's own parser.
+                let value = if n.contains(['.', 'e', 'E']) {
+                    n.to_string()
+                } else {
+                    let digits = n.replace('_', "");
+                    digits.parse::<i32>().map(|i| i.to_string()).unwrap_or(digits)
+                };
+                Node::new(Kind::String,vec![]).text(value)
             } / !kw("null") name:qualified_ident() { Node::name(name) }) ++ ("," _)) { values }
         rule parameter_assignment() -> Node
             = kw("time") kw("zone") values:parameter_values() { Node::new(Kind::SetParameter,values).text("timezone".into()) }
@@ -3870,6 +3901,13 @@ peg::parser! {
               value:((kw("true") / kw("on") / kw("yes") / "1" _) { true }
                 / (kw("false") / kw("off") / kw("no") / "0" _) { false })?
               { (full, value.unwrap_or(true)) }
+        rule pg_maintenance_table(analyze: bool) -> Node
+            = table:relation_name()
+              columns:(enabled(analyze) "(" _ fields:(ident() ++ ("," _)) ")" _ { fields })? {?
+                let mut children = vec![Node::relation(table)?];
+                children.extend(columns.unwrap_or_default().into_iter().map(Node::name));
+                Ok(Node::new(Kind::PgMaintenanceTable, children))
+            }
         rule pg_maintenance() -> Node
             = options:(
                 (kw("analyze") / kw("analyse")) { (false, true, false) }
@@ -3883,50 +3921,66 @@ peg::parser! {
                 / kw("vacuum") full:kw("full")? analyze:(kw("analyze") / kw("analyse"))? {
                     (true, analyze.is_some(), full.is_some())
                 }
-            ) table:relation_name()? columns:("(" _ fields:(ident() ++ ("," _)) ")" _ { fields })? {?
-                if columns.is_some() && (!options.1 || table.is_none()) { return Err("ANALYZE table"); }
-                let mut children = vec![Node::optional(table.map(Node::relation).transpose()?)];
-                children.extend(columns.unwrap_or_default().into_iter().map(Node::name));
-                Ok(Node::new(Kind::PgMaintenance, children).value(u64::from(options.0) | (u64::from(options.1) << 1) | (u64::from(options.2) << 2)))
+            ) tables:(pg_maintenance_table(options.1) ** ("," _)) {
+                Node::new(Kind::PgMaintenance, tables).value(u64::from(options.0) | (u64::from(options.1) << 1) | (u64::from(options.2) << 2))
             }
         pub rule expression() -> Node = _ value:expr(0) { value }
         rule explain_boolean() -> bool
             = (kw("off") / kw("false") / "0" _) { false }
             / (kw("on") / kw("true") / "1" _)? { true }
-        rule explain_option() -> (ExplainSetting, bool)
-            = name:(kw("analyze") { ExplainSetting::Analyze }
+        rule explain_argument() -> Node
+            = string()
+            / !"`" name:ident() { Node::name(name) }
+            / name:name_keyword() enabled(matches!(name.text.as_str(), "true" | "false" | "on")
+                || sql_types::postgres::identifier::type_function_keyword(&name.text)) { Node::name(name) }
+            / start:position!() sign:("-" _ { -1 } / "+" _ { 1 })? value:number() {
+                if value.kind == Kind::Int {
+                    let integer = (value.value as i64) * sign.unwrap_or(1);
+                    Node::new(Kind::Int, vec![]).value(integer as u64).text(integer.to_string()).at(start, value.end)
+                } else if sign == Some(-1) {
+                    let text = format!("-{}", value.text.as_str());
+                    value.text(text)
+                } else {
+                    value
+                }
+            }
+        rule explain_option() -> ExplainOption
+            = name:((kw("analyze") / kw("analyse")) { ExplainSetting::Analyze }
                 / kw("verbose") { ExplainSetting::Verbose }
                 / kw("timing") { ExplainSetting::Timing }
                 / kw("summary") { ExplainSetting::Summary }
+                / kw("settings") { ExplainSetting::Settings }
+                / kw("generic_plan") { ExplainSetting::GenericPlan }
+                / kw("memory") { ExplainSetting::Memory }
                 / kw("costs") { ExplainSetting::Costs }
                 / kw("buffers") { ExplainSetting::Buffers })
-                on:explain_boolean() { (name,on) }
-            / kw("format") json:(kw("json") { true } / kw("text") { false })
-                { (ExplainSetting::Json,json) }
+                on:explain_boolean() { ExplainOption::Boolean(name, on) }
+            / start:position!() kw("format") value:(string() / !"`" name:ident() { Node::name(name) }) {
+                let end = value.end;
+                ExplainOption::Argument(value.with_kind(Kind::ExplainPgFormat).at(start, end))
+            }
+            / start:position!() kind:(kw("serialize") { Kind::ExplainPgSerialize } / kw("io") { Kind::ExplainPgIo })
+              value:explain_argument()? end:position!() {
+                ExplainOption::Argument(Node::new(kind, value.into_iter().collect()).at(start, end))
+            }
+        rule pg_explain_format() -> Node
+            = kw("explain") hints()? options:(
+                "(" _ options:(explain_option() ++ ("," _)) ")" _ { options }
+                / analyze:((kw("analyze") / kw("analyse")) { ExplainOption::Boolean(ExplainSetting::Analyze, true) })?
+                  verbose:(kw("verbose") { ExplainOption::Boolean(ExplainSetting::Verbose, true) })?
+                  { analyze.into_iter().chain(verbose).collect() }
+            ) { ExplainSetting::format(options) }
         rule explain_creation() -> Node
-            = kw("explain") options:(
-                kw("analyze") { vec![(ExplainSetting::Analyze, true)] }
-                / "(" _ options:(explain_option() ++ ("," _)) ")" _ { options }
-            )? creation:(select_statement() / ddl()) {?
+            = format:pg_explain_format() creation:(select_statement() / ddl()) {?
                 if creation.kind != Kind::CreateTable {
                     return Err("CREATE TABLE AS or SELECT INTO");
                 }
-                let format = ExplainSetting::format(options.unwrap_or_default());
                 Ok(Node::new(Kind::ExplainCreateAs, vec![format, creation]))
             }
         rule explain() -> Node
-            = kw("explain") execution:execute_named() {
-                Node::new(Kind::Explain, vec![ExplainSetting::format(vec![]), execution])
+            = format:pg_explain_format() value:(select(0) / write_statement() / execute_named() / pg_declare_cursor(true)) {
+                Node::new(Kind::Explain, vec![format, value])
             }
-            / kw("explain") format:("(" _ options:(explain_option() ++ ("," _)) ")" _
-                    { ExplainSetting::format(options) })?
-            value:(select(0) / write_statement()
-                / enabled(format.as_ref().and_then(Node::pg_explain_format).is_some()) command:(execute_named() / pg_declare_cursor()) { command }) {
-                let mut children=vec![];
-                children.extend(format);
-                children.push(value);
-                Node::new(Kind::Explain,children)
-        }
         rule copy_word() -> Node
             = start:position!() name:word_text() end:position!() _ {
                 Node::new(Kind::String, vec![]).text(name.to_ascii_lowercase()).at(start, end)
@@ -4208,18 +4262,30 @@ peg::parser! {
                     / name:ident() { Node::name(name) } / string()) { role.with_kind(kind).value(action.1 as u64) }
         ) { command }
 
-        rule pg_declare_cursor() -> Node
-            = kw("declare") name:ident() binary:kw("binary")? kw("insensitive")?
-              scroll:(kw("scroll") { 1 } / kw("no") kw("scroll") { 2 })?
+        rule pg_cursor_options(explained: bool) -> u64
+            = enabled(explained) options:(kw("scroll") { CursorOption::Scroll }
+                / kw("no") kw("scroll") { CursorOption::NoScroll }
+                / kw("binary") { CursorOption::Binary }
+                / kw("asensitive") { CursorOption::Asensitive }
+                / kw("insensitive") { CursorOption::Insensitive })* {
+                options.into_iter().fold(0, |flags, option| flags | option as u64)
+            }
+            / binary:kw("binary")? insensitive:kw("insensitive")?
+              scroll:(kw("scroll") { CursorOption::Scroll } / kw("no") kw("scroll") { CursorOption::NoScroll })? {
+                scroll.map_or(0, |option| option as u64)
+                    | if binary.is_some() { CursorOption::Binary as u64 } else { 0 }
+                    | if insensitive.is_some() { CursorOption::Insensitive as u64 } else { 0 }
+            }
+        rule pg_declare_cursor(explained: bool) -> Node
+            = kw("declare") name:ident() flags:pg_cursor_options(explained)
               kw("cursor") hold:(kw("with") kw("hold") { true } / kw("without") kw("hold") { false })?
               kw("for") select:select(0) {
                 Node::new(Kind::PgDeclareCursor, vec![select]).text(name.text)
-                    .value(scroll.unwrap_or(0)
-                        | if binary.is_some() { Node::CURSOR_BINARY } else { 0 }
-                        | if hold == Some(true) { Node::CURSOR_HOLD } else { 0 })
+                    .value(flags | if hold == Some(true) { CursorOption::Hold as u64 } else { 0 })
             }
         rule pg_cursor() -> Node
-            = pg_declare_cursor() / command:pg_cursor_command() { command }
+            = pg_declare_cursor(false)
+            / command:pg_cursor_command() { command }
         rule routine_command() -> RoutineCommand
             = kw("declare") ident() kw("cursor") kw("with") kw("hold") kw("for") select(0) {
                 RoutineCommand::HoldCursor

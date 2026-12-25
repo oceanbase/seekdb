@@ -54,6 +54,13 @@ struct GroupProjection {
     probes: BTreeMap<usize, physical_expr::InputSlot>,
 }
 
+pub(super) struct LoweredGroup {
+    pub(super) inputs: Vec<Expr>,
+    pub(super) having_inputs: Vec<std::ops::Range<usize>>,
+    pub(super) expressions: Vec<Arc<PhysicalExpr>>,
+    pub(super) predicates: Vec<Arc<PhysicalExpr>>,
+}
+
 pub struct PhysicalExprBuilder<'a> {
     standalone: bool,
     set_width: usize,
@@ -108,6 +115,16 @@ impl<'a> PhysicalExprBuilder<'a> {
         predicates: &[Predicate],
         test: &crate::SubqueryTest,
     ) -> Result<(Vec<Arc<PhysicalExpr>>, physical_plan::SubqueryTest), PlanBuildError> {
+        self.subquery_with_pair_filter(columns, predicates, test, false)
+    }
+
+    pub(crate) fn subquery_with_pair_filter(
+        &mut self,
+        columns: &'a [u64],
+        predicates: &[Predicate],
+        test: &crate::SubqueryTest,
+        filtered_pair: bool,
+    ) -> Result<(Vec<Arc<PhysicalExpr>>, physical_plan::SubqueryTest), PlanBuildError> {
         use physical_plan::SubqueryTest;
         let left = match test {
             crate::SubqueryTest::Quantified { left: Expr::Row(fields), .. } =>
@@ -137,7 +154,7 @@ impl<'a> PhysicalExprBuilder<'a> {
                     Some(op @ (Eq | Ne)) => {
                         let mut pairs = Vec::with_capacity(fields.len());
                         let mut slots = Vec::new();
-                        let hashable = fields.len() == 2 && predicates.is_empty()
+                        let hashable = fields.len() == 2 && (predicates.is_empty() || filtered_pair)
                             && crate::access::key_comparison(*operator) == Some(if *any { Eq } else { Ne });
                         for (lhs, field) in left.into_iter().zip(fields) {
                             let rhs = self.expression(field)?;
@@ -355,7 +372,7 @@ impl<'a> PhysicalExprBuilder<'a> {
         targets: impl Iterator<Item = &'e Expr> + Clone,
         having: &[Predicate],
         probe_ids: &[usize],
-    ) -> Result<(Vec<Expr>, Vec<Arc<PhysicalExpr>>, Vec<Arc<PhysicalExpr>>), PlanBuildError> {
+    ) -> Result<LoweredGroup, PlanBuildError> {
         // ScalarApply appends independent results to the aggregate row. The
         // width includes aggregates referenced only in HAVING or ORDER BY.
         let mut probes = BTreeMap::new();
@@ -366,6 +383,9 @@ impl<'a> PhysicalExprBuilder<'a> {
                     width += 1;
                 }
             });
+            // With no visible group inputs, project_with_probes emits
+            // one hidden GroupKey or CountAll to preserve cardinality.
+            let width = width.max(1);
             for (i, &id) in probe_ids.iter().enumerate() {
                 probes.insert(id, physical_expr::InputSlot(width + i));
             }
@@ -373,14 +393,22 @@ impl<'a> PhysicalExprBuilder<'a> {
         self.grouped = Some(GroupProjection { keys, inputs: Vec::new(), probes });
         let expressions = targets.map(|t| self.expression(t)).collect::<Result<_, _>>()?;
         // HAVING can consume aggregates that are absent from SELECT.
-        let predicates = having.iter().map(|p| self.predicate(p)).collect::<Result<_, _>>()?;
+        let mut having_inputs = Vec::with_capacity(having.len());
+        let mut predicates = Vec::with_capacity(having.len());
+        let mut start = self.grouped.as_ref().ok_or(PlanBuildError::Unsupported)?.inputs.len();
+        for predicate in having {
+            predicates.push(self.predicate(predicate)?);
+            let end = self.grouped.as_ref().ok_or(PlanBuildError::Unsupported)?.inputs.len();
+            having_inputs.push(start..end);
+            start = end;
+        }
         let group = self.grouped.take().ok_or(PlanBuildError::Unsupported)?;
         if let Some(first) = group.probes.values().map(|slot| slot.0).min() {
-            if first != group.inputs.len() {
+            if first != group.inputs.len().max(1) {
                 return Err(PlanBuildError::Unsupported);
             }
         }
-        Ok((group.inputs, expressions, predicates))
+        Ok(LoweredGroup { inputs: group.inputs, having_inputs, expressions, predicates })
     }
 
     pub fn expression(&mut self, expression: &Expr) -> Result<Arc<PhysicalExpr>, PlanBuildError> {
@@ -664,6 +692,12 @@ impl<'a> PhysicalExprBuilder<'a> {
                     inputs: operands.iter().map(|v| self.expression(v)).collect::<Result<_, _>>()?,
                     collation: return_type.base_type().text_collation(),
                 },
+            Expr::Call { function: query::Function::UnnestArrays, operands, .. } if has_output_fields =>
+                PhysicalExprKind::SessionCall {
+                    function: sql_types::postgres::routines::SessionFunction::UnnestArrays,
+                    fields: Box::default(),
+                    arguments: operands.iter().map(|array| self.expression(array)).collect::<Result<_, _>>()?,
+                },
             Expr::Call { function: query::Function::JsonArray { absent, returning }, operands, .. } => {
                 use sql_types::postgres::routines::SessionFunction;
                 let mut arguments = Vec::with_capacity(operands.len());
@@ -935,8 +969,16 @@ impl<'a> PhysicalExprBuilder<'a> {
                         physical_expr::IntegerMembership::prepare(*equality, &members),
                     _ => None,
                 };
+                // PostgreSQL builds an array for multiple non-row values.
+                // Literal-only and hashed lists need no runtime materialization.
+                let evaluate_list = index.is_none() && values.len() > 1
+                    && !matches!(operator, query::ComparisonOperator::Native(_))
+                    && member.result_type().base_type().oid().array_type().is_some()
+                    && values.iter().any(|value| !matches!(value, Expr::Literal(_) | Expr::Null | Expr::Boolean(_) | Expr::Parameter(_)))
+                    && !values.iter().any(Expr::depends_on_row);
                 PhysicalExprKind::In {
                     index,
+                    evaluate_list,
                     operator: prepare_comparison(*operator, *comparison_type, &input, member)?,
                     input, members, all: *negated,
                 }
@@ -966,10 +1008,25 @@ impl<'a> PhysicalExprBuilder<'a> {
                 }
             }
             Predicate::Logical { operator, operands } => {
-                let inputs = operands
-                    .iter()
-                    .map(|operand| self.expression(operand))
-                    .collect::<Result<_, _>>()?;
+                // Parentheses distinguish grouping keys during binding. Once
+                // grouped subexpressions have been identified, execute each
+                // remaining AND/OR chain as a single short-circuit operation.
+                let mut inputs = Vec::with_capacity(operands.len());
+                let mut pending = Vec::new();
+                let mut source = operands.iter();
+                while let Some(operand) = pending.pop().or_else(|| source.next()) {
+                    if let Expr::Predicate(test) = operand {
+                        if let Predicate::Logical { operator: child, operands: nested } = test.as_ref() {
+                            if child == operator && *operator != LogicalOperator::Xor
+                                && !self.grouped.as_ref().is_some_and(|group| group.keys.contains(operand))
+                            {
+                                pending.extend(nested.iter().rev());
+                                continue;
+                            }
+                        }
+                    }
+                    inputs.push(self.expression(operand)?);
+                }
                 match operator {
                     LogicalOperator::And => PhysicalExprKind::And(inputs),
                     LogicalOperator::Or => PhysicalExprKind::Or(inputs),
@@ -1120,6 +1177,30 @@ fn resolved_type(expression: &Expr) -> Result<SqlType, PlanBuildError> {
         .try_return_type()
         .cloned()
         .ok_or(PlanBuildError::Unsupported)
+}
+
+#[test]
+fn long_logical_chains_lower_in_order_up_to_grouped_operands() {
+    for operator in [LogicalOperator::And, LogicalOperator::Or] {
+        let pair = |left, right| Expr::Predicate(Box::new(Predicate::Logical {
+            operator,
+            operands: vec![left, right],
+        }));
+        let key = pair(Expr::Boolean(false), Expr::Boolean(true));
+        let mut expression = key.clone();
+        for _ in 0..80 {
+            expression = pair(Expr::Boolean(true), expression);
+        }
+        let mut lower = PhysicalExprBuilder::new(&[]);
+        lower.grouped = Some(GroupProjection { keys: vec![key], ..Default::default() });
+        let physical = lower.expression(&expression).unwrap();
+        let inputs = match physical.kind() {
+            PhysicalExprKind::And(inputs) | PhysicalExprKind::Or(inputs) => inputs,
+            _ => panic!("expected a logical chain"),
+        };
+        assert_eq!(inputs.len(), 81);
+        assert_eq!(inputs[80].input_slot(), Some(physical_expr::InputSlot(0)));
+    }
 }
 
 #[test]

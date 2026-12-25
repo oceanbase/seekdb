@@ -42,6 +42,13 @@ mod edit;
 mod records;
 pub use records::{AggregateFinalModify, TypeDefinition};
 pub const RELATION_CATALOG: Oid = <records::Class as records::Record>::DEF.oid;
+
+/// The two estimates published together in the relation's pg_class row.
+pub struct RelationEstimates {
+    pub tuples: f32,
+    pub pages: i32,
+}
+
 mod opclass;
 pub use opclass::{IndexAccess, IndexMethod, RECORD_IMAGE_OPS, TEXT_PATTERN_OPS};
 mod resolve;

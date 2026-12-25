@@ -114,6 +114,38 @@ pub(super) struct Conflict {
 }
 
 impl Conflict {
+    pub(super) fn charge_programs(&self, storage: &mut crate::select::PlanStorage<'_>) {
+        // The compiled update is embedded in Conflict, separately from the INSERT.
+        storage.fixed(size_of_val(self));
+        storage.vector(&self.arbiters);
+        storage.vector(&self.parameters);
+        storage.expressions(&self.guard);
+        if let Some(update) = &self.update {
+            storage.write_target(update);
+        }
+        // Conflict probes have their own executor metrics, but their display
+        // nodes do not own the compiled reads. Charge each here once.
+        for projection in [&self.guard_query, &self.assignment_query].into_iter().flatten() {
+            storage.vector(&projection.slots);
+            storage.totals += projection.read.planning_memory();
+        }
+        if let Some(probe) = &self.exists {
+            storage.fixed(size_of_val(probe.as_ref()));
+            if let super::exists::Path::Query { read, .. } = &probe.path {
+                storage.totals += read.planning_memory();
+            }
+        }
+        for expression in storage.vector(&self.projected).iter().flatten() {
+            storage.expression(expression);
+        }
+        for expression in storage.vector(&self.expressions) {
+            storage.fixed(expression.heap_bytes());
+        }
+        for (_, expression) in storage.vector(&self.excluded) {
+            storage.fixed(expression.heap_bytes());
+        }
+    }
+
     pub(super) fn has_projections(&self) -> bool {
         self.exists.is_none() && (self.assignment_query.is_some() || self.guard_query.is_some())
     }
@@ -462,7 +494,9 @@ impl Conflict {
                         // then the visible columns of the locked target row.
                         let observation = origins.map(|origins| Box::new(ProjectionObservation {
                             origins, image_offset,
-                            metrics: options.is_some_and(|o| o.analyze).then(Default::default),
+                            metrics: options.filter(|o| o.analyze).map(|o| {
+                                crate::session::explain::metrics(o)
+                            }),
                         }));
                         Ok(Box::new(ConflictProjection { read, slots, observation }))
                     };

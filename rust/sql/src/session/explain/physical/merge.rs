@@ -219,7 +219,7 @@ impl Plan {
                 }),
             };
             let sample = stats.and_then(|s| s.leaves[index].get(i));
-            let runtime = measured(sample.map(|s| s.0), sample.map(|s| s.1).filter(|n| *n > 0))
+            let runtime = measured(sample.map(|s| s.rows), sample.map(|s| s.removed).filter(|n| *n > 0))
                 .with_time(times.and_then(|t| t.leaves[index].get(i).copied()));
             let id = self.step(
                 op,
@@ -232,6 +232,7 @@ impl Plan {
                 runtime,
             );
             self.steps[id.0].filter = filters;
+            self.steps[id.0].io = sample.and_then(|s| s.io);
             children.push(Edge {
                 child: id,
                 role: Role::Member,

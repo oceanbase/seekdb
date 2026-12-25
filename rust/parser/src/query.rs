@@ -19,17 +19,39 @@ use crate::ast::{
 pub use crate::ast::{NullPlacement, SortDirection};
 use crate::node::{Kind, Node};
 use crate::AstExpr;
+use sql_types::query::{GroupingElement, GroupingFactor};
 
 pub(crate) mod explain;
+pub use explain::ExplainOptionError;
+
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub enum PgExplainOutput {
+    #[default]
+    Text,
+    Json,
+    Yaml,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum PgSerialize {
+    Text,
+    Binary,
+}
 
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub struct PgExplainOptions {
     pub verbose: bool,
     pub analyze: bool,
+    pub settings: bool,
+    pub generic_plan: bool,
+    pub memory: bool,
+    pub costs: bool,
     pub buffers: bool,
+    pub io: bool,
+    pub serialize: Option<PgSerialize>,
     pub timing: bool,
     pub summary: bool,
-    pub json: bool,
+    pub output: PgExplainOutput,
 }
 
 #[derive(Clone, Copy)]
@@ -86,19 +108,20 @@ impl<'a> Grouping<'a> {
         grouping_keys(self.0).map(sort_key)
     }
 
-    /// Sizes refer to consecutive slices of keys(), before key deduplication.
-    pub fn set_factors(&self) -> Option<Vec<(bool, Vec<usize>)>> {
+    /// Each width counts consecutive keys. Zero represents ().
+    pub fn set_factors(&self) -> Option<Vec<GroupingFactor<usize>>> {
         child(self.0, Kind::GroupingSets)?;
-        let mut factors = Vec::new();
-        for sets in &self.0.children {
-            let sizes = sets.children.iter().map(|set| set.children.len());
-            if sets.value == 2 {
-                factors.extend(sizes.map(|size| (false, vec![size, 0])));
-            } else {
-                factors.push((sets.value == 1, sizes.collect()));
-            }
-        }
-        Some(factors)
+        Some(self.0.children.iter().map(|factor| GroupingFactor {
+            explicit_sets: factor.value != 0,
+            elements: factor.children.iter().map(|item| {
+                let widths = || item.children.iter().map(|tuple| tuple.children.len()).collect();
+                match item.kind {
+                    Kind::Rollup => GroupingElement::Rollup(widths()),
+                    Kind::Cube => GroupingElement::Cube(widths()),
+                    _ => GroupingElement::Simple(item.children.len()),
+                }
+            }).collect(),
+        }).collect())
     }
 
     pub fn distinct(&self) -> bool {
@@ -1268,6 +1291,9 @@ pub(crate) fn grouping_keys(grouping: &Node) -> impl Iterator<Item = &Node> {
         Kind::GroupingSets => node.children.as_slice(),
         Kind::SortList => std::slice::from_ref(node),
         _ => &[],
+    }).flat_map(|item| match item.kind {
+        Kind::Rollup | Kind::Cube => item.children.as_slice(),
+        _ => std::slice::from_ref(item),
     }).flat_map(|list| list.children.iter())
 }
 pub(crate) fn grouping_with_rollup(grouping: &Node) -> bool {

@@ -165,7 +165,7 @@ pub enum KeyArgument {
 pub enum PrimaryScan {
     Point(Vec<KeyArgument>),
     Serial(PrimaryKeySelection),
-    /// Disjoint worker ranges covering the signed primary-key space.
+    /// Adjacent ranges in ascending order covering the signed primary-key space.
     ParallelRanges(Box<[RangeInclusive<i64>]>),
 }
 
@@ -293,7 +293,9 @@ pub enum AggregateExpr {
     /// Proven constant within the group, including the null value.
     Dependent(InputSlot),
     CountAll,
-    Extremum { slot: InputSlot, maximum: bool },
+    // Both stages compare ordinary SQL values. The slot type alone cannot
+    // distinguish an original argument from a partition's winning value.
+    Extremum { slot: InputSlot, maximum: bool, phase: TransitionPhase },
     /// With a key slot, aggregate object fields instead of array elements.
     JsonAgg {
         kind: sql_types::postgres::builtins::procedure::JsonAggregate,
@@ -337,6 +339,12 @@ pub enum JoinOutput {
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum InnerReuse {
     Scan,
+    /// Reopen an independent query per outer row, without binding that row
+    /// as a parameter or retaining results between probes.
+    Rescan,
+    /// A reversed index loop must not evaluate a computed ON key when
+    /// the original left input is empty. Remember its presence once.
+    CheckNonEmpty,
     /// Exact integer or binary-collated text lookup parameter, including SQL NULL.
     Memoize { slot: InputSlot, column: u64 },
     /// A filtered scalar result depends on both the comparison value
@@ -618,7 +626,7 @@ pub enum SubqueryTest {
 impl SubqueryTest {
     /// Only a direct table needs an explicit buffer. An independent
     /// query already returns retained rows.
-    pub fn materializes(&self, predicate_count: usize) -> bool {
+    fn materializes(&self, predicate_count: usize) -> bool {
         match self {
             Self::Exists { membership, local, .. } => membership.is_none() && local.len() < predicate_count,
             Self::Quantified { text, .. } => text.as_ref().is_some_and(|probe| !probe.hashed()),
@@ -950,6 +958,7 @@ pub enum Operator<T, I> {
         inner: Inner<T, I>,
         predicates: ExpressionGroup,
         test: SubqueryTest,
+        materialize: bool,
     },
     Join { outer: Box<Self>, inner: Inner<T, I>, method: JoinMethod, condition: JoinCondition<T, I> },
     IndexNestedLoopJoin(IndexNestedLoopJoin<T, I>),
@@ -965,6 +974,14 @@ pub struct ScalarApplication<'a, T, I> {
 }
 
 impl<T, I> Operator<T, I> {
+    pub fn subquery_filter(
+        outer: Box<Self>, inner: Inner<T, I>, predicates: Vec<Arc<PhysicalExpr>>, test: SubqueryTest,
+    ) -> Self {
+        let materialize = matches!(inner, Inner::Query(_)) || test.materializes(predicates.len());
+        let predicates = ExpressionGroup::predicates(predicates);
+        Self::SubqueryFilter { outer, inner, predicates, test, materialize }
+    }
+
     /// Predicate in the parent Filter that rechecks this bitmap scan.
     pub fn bitmap_recheck(&self) -> Option<usize> {
         match self {

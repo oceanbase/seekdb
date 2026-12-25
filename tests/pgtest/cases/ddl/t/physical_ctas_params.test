@@ -16,3 +16,16 @@ select generic_plans,custom_plans from pg_prepared_statements where name='get_ct
 rollback;
 deallocate get_ct;
 select to_regclass('ct_new') is null, to_regclass('ct_gen') is null;
+begin;
+set local datestyle = 'ISO, MDY';
+--delimiter //
+create function ctp_flip_date() returns int language plpgsql as $$
+begin
+  set local datestyle = 'ISO, DMY';
+  return 1;
+end $$//
+--delimiter ;
+prepare ctp_date(int) as select '12/31/2024'::date as dt;
+explain (costs off) create temp table ct_date as execute ctp_date(ctp_flip_date());
+deallocate ctp_date;
+rollback;

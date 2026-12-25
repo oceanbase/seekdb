@@ -148,9 +148,11 @@ pub(in super::super) fn build<C: PlanCatalog>(
     for [(left, n), (right, m)] in pairs {
         let n = Path::filtered_rows(catalog, &left, filters, n)?.round();
         let m = Path::filtered_rows(catalog, &right, rhs, m)?.round();
-        // Prefer a buffered scan if there are fewer candidate comparisons
-        // than key insertions and probes for a hash table.
-        let loops = catalog.join_methods().nested_loop && n * m < n + m;
+        // Compare candidate pairs with the cost of hash insertions and probes.
+        // Without buffering, every subsequent probe also reads the inner.
+        let methods = catalog.join_methods();
+        let rescans = if methods.materialize { 0. } else { (n - 1.).max(0.) * m };
+        let loops = methods.nested_loop && n * m + rescans < n + m;
         children.push(Node::Join {
             outer: Box::new(filtered(left, &outer_tests)),
             inner: Inner::Query(Box::new(PhysicalPlan {
@@ -172,7 +174,7 @@ pub(in super::super) fn build<C: PlanCatalog>(
                 lateral: false,
                 parent_width: 0,
                 on_probes: vec![],
-                reuse: if loops {
+                reuse: if loops && methods.materialize {
                     InnerReuse::Materialize
                 } else {
                     InnerReuse::Scan

@@ -25,38 +25,61 @@ use values::ScalarValue;
 
 pub(super) struct Plan<'a> {
     session: &'a Session,
-    access: &'a Access<'a>,
+    access: Access<'a>,
     input: ReadPlan,
     values: Vec<ScalarValue>,
     show_parameters: bool,
-    explain: Option<PgExplainOptions>,
+    output: explain::PlanOutput,
     origins: Option<explain::Origins>,
     summary: Option<explain::Summary>,
 }
 
 pub(super) fn plan<'a>(
-    session: &'a Session,
-    access: &'a Access<'a>,
+    binding: &'a super::access::Binding<'a>,
     query: crate::QuerySource<'_>,
     explain: Option<PgExplainOptions>,
 ) -> error::Result<Plan<'a>> {
+    let session = binding.env.session;
+    let access = &binding.access;
     let args = query.node.execution_arguments();
     let statement = args.map(|args| session.require_statement(query.node.as_text(), args.len())).transpose()?;
     let parsed;
-    let (query, parameters, values) = if let Some(saved) = &statement {
+    let (mut query, parameters, values) = if let Some(saved) = &statement {
         parsed = saved.parse(query.settings)?;
         let query = saved.select(&parsed)?;
-        let values = session.execute_arguments(access, &saved.metadata, args.unwrap_or_default())?;
+        let arguments = session.bind_execute_arguments(access, &saved.metadata, args.unwrap_or_default())?;
+        let values = arguments.evaluate(session, access, access.statement_settings)?;
         (query, Parameters::Prepared(saved.metadata.parameters.as_slice()), values)
+    } else if explain.is_some_and(|options| options.generic_plan) {
+        (query, Parameters::Prepared(&[]), Vec::new())
     } else {
         (query, Parameters::Simple, Vec::new())
     };
+    // EXECUTE arguments may change scan settings. Freeze them for both planning
+    // and execution without borrowing the mutable attempt across further PL calls.
+    // Keep the original DDL identity, namespace and catalog snapshot.
+    let mut source = access.with_common(access.common);
+    let mut settings = binding.env.settings();
+    if statement.is_some() {
+        if let Some(mut pending) = binding.env.attempt.borrow().clone() {
+            if pending.current_role() != settings.current_role() {
+                let role = (settings.current_role(), settings.current_user().to_owned(), settings.superuser());
+                pending.set_identity(false, Some(role), true, true);
+            }
+            settings = binding.argument_settings.get_or_init(|| pending);
+            source.settings = Some((session.config.as_ref(), settings));
+            // The prepared statement's literals were parsed before evaluating the arguments.
+            Session::apply_planner_settings(&mut query.settings, settings);
+        }
+    }
+    let access = &source;
+    let output = explain::PlanOutput::new(access, query.node, explain.unwrap_or_default());
     let values = match crate::relation_names::bind(access, parameters, &values)? {
         std::borrow::Cow::Borrowed(_) => values,
         std::borrow::Cow::Owned(bound) => bound,
     };
     let ((input, origins), summary) =
-        explain::Summary::planning(explain.is_some_and(|display| display.summary), || match explain {
+        explain::Summary::planning(output.options, || match explain {
             Some(_) => {
                 let (plan, origins) = explain::plan_input(access, query, parameters, &values)?;
                 Ok((plan, Some(origins)))
@@ -68,13 +91,13 @@ pub(super) fn plan<'a>(
         })?;
     let show_parameters = if let Some(saved) = &statement {
         saved.metadata.validate_result(input.columns())?;
-        let generic = saved.metadata.parameters.is_empty() || session.force_generic_plan();
+        let generic = saved.metadata.parameters.is_empty() || Session::force_generic_plan_for(settings);
         saved.metadata.usage.record(generic);
         !generic
     } else {
         false
     };
-    Ok(Plan { session, access, input, values, show_parameters, explain, origins, summary })
+    Ok(Plan { session, access: source, input, values, show_parameters, output, origins, summary })
 }
 
 impl QueryPlan for Plan<'_> {
@@ -85,20 +108,29 @@ impl QueryPlan for Plan<'_> {
     }
 
     fn execution(&mut self) -> error::Result<impl FnOnce(Option<Destination<'_>>) -> error::Result<Reply> + '_> {
-        let Self { session, access, input, values, show_parameters, explain, origins, summary } = self;
+        let Self { session, access, input, values, show_parameters, output, origins, summary } = self;
+        let access = &*access;
         let input = &*input;
-        let display = explain.unwrap_or_default();
+        let display = output.options;
         let parameters = if *show_parameters { &values[..] } else { &[] };
         let description = origins
             .as_ref()
             .map(|origins| {
-                origins.bound(access, input, display.verbose, parameters).ok_or_else(sql_error::unsupported)
+                let mut description = origins.bound(access, input, display.verbose, parameters)
+                    .ok_or_else(sql_error::unsupported)?;
+                if display.costs {
+                    description.estimate(access, input);
+                }
+                description.track_memory(input, display.memory);
+                Ok::<_, error::Error>(description)
             })
             .transpose()?;
-        let metrics = explain.filter(|o| o.analyze).map(|o| executor::PlanMetrics::with_timing(o.timing));
+        let metrics = display.analyze.then(|| explain::metrics(display));
         let execution = explain::Summary::start(summary);
         Ok(move |target: Option<Destination<'_>>| {
-            let start = (display.analyze && display.json && display.buffers).then(engine::thread_block_reads);
+            let _timing = engine::track_io_timing(display.buffers
+                && access.settings.is_some_and(|(_, settings)| settings.track_io_timing()));
+            let start = (display.analyze && display.buffers).then(explain::BufferReads::snapshot);
             let count = if let Some(target) = target {
                 let tx = access.owner.ok_or_else(sql_error::invalid_row)?;
                 let current = session.instance.engine().catalog_snapshot(tx)?;
@@ -123,19 +155,28 @@ impl QueryPlan for Plan<'_> {
             let Some(mut description) = description else {
                 return Ok(Reply::Command("SELECT", Some(count)));
             };
-            let reads = start.map(|n| engine::thread_block_reads().wrapping_sub(n));
+            let reads = start.map(explain::BufferReads::elapsed);
             if let Some(metrics) = &metrics {
                 explain::Summary::executed(summary, execution);
                 description.attach(metrics);
             }
-            Ok(Reply::Plan(description.finish().rows(display.json, reads, summary.as_ref())?))
+            let plan = description.finish();
+            let settings = access.statement_settings.map(|attempt| attempt.borrow());
+            let rows = match settings.as_deref().and_then(|s| s.as_deref()) {
+                Some(staged) if display.settings => plan.render(
+                    *output, reads, summary.as_ref(), Some(explain::planning_settings(staged)),
+                )?,
+                _ => plan.rows(access, *output, reads, summary.as_ref())?,
+            };
+            Ok(Reply::Plan(rows))
         })
     }
 }
 
 pub(super) fn skipped(explain: Option<PgExplainOptions>, planned: bool) -> error::Result<Reply> {
     Ok(match explain {
-        Some(options) if !planned && options.json => Reply::Plan(explain::json_rows(r#"["CREATE TABLE AS"]"#)?),
+        Some(options) if !planned && options.output != parser::query::PgExplainOutput::Text =>
+            Reply::Plan(explain::encode(options.output, &serde_json::json!(["CREATE TABLE AS"]))?),
         Some(options) => Reply::Plan((explain::plan_columns(options), Vec::new())),
         None => Reply::Command("SELECT", Some(0)),
     })
@@ -168,7 +209,9 @@ impl Session {
             functions
         };
         let result = functions.evaluate(|eval| {
-            let control = metrics.map(|m| executor::ExecContext::default().with_metrics(m)).unwrap_or_default();
+            let effective = access.settings.map_or_else(|| self.execution_settings(), |(_, current)| current);
+            let control = self.statement_limits(executor::ExecContext::default(), effective, &self.instance.active_workers);
+            let control = metrics.map_or(control, |m| control.with_metrics(m));
             plan.execute(values, access, control, eval, |mut batches| {
                 let mut batch = executor::RowBatch::new(NonZeroUsize::new(128).unwrap());
                 loop {

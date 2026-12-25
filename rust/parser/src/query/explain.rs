@@ -14,17 +14,77 @@
 
 //! Normalize PostgreSQL EXPLAIN options before dispatching by statement.
 //! Only a requested EXPLAIN carries this state, in its format node.
-use super::{ExplainFormat, Kind, Node};
+use super::{ExplainFormat, Kind, Node, PgExplainOptions, PgExplainOutput, PgSerialize};
+
+pub(crate) enum ExplainOption {
+    Boolean(Setting, bool),
+    Argument(Node),
+}
+
+pub enum ExplainOptionError<'a> {
+    InvalidFormat { value: &'a [u8], offset: usize },
+    InvalidSerialize { value: &'a [u8], offset: usize },
+    InvalidIo,
+    UnsupportedFormat,
+    TimingRequiresAnalyze,
+    IoRequiresAnalyze,
+    SerializeRequiresAnalyze,
+    AnalyzeGenericPlan,
+}
+
+// The lexer folds unquoted names only. Quoted values are case-sensitive.
+fn output_format(name: &Node) -> Result<PgExplainOutput, ExplainOptionError<'_>> {
+    match name.as_text() {
+        b"text" => Ok(PgExplainOutput::Text),
+        b"json" => Ok(PgExplainOutput::Json),
+        b"yaml" => Ok(PgExplainOutput::Yaml),
+        b"xml" => Err(ExplainOptionError::UnsupportedFormat),
+        value => Err(ExplainOptionError::InvalidFormat {
+            value,
+            offset: name.start,
+        }),
+    }
+}
+
+fn serialization(option: &Node) -> Result<Option<PgSerialize>, ExplainOptionError<'_>> {
+    match option.children.first().map(Node::as_text) {
+        None | Some(b"text") => Ok(Some(PgSerialize::Text)),
+        Some(b"binary") => Ok(Some(PgSerialize::Binary)),
+        Some(b"off" | b"none") => Ok(None),
+        Some(value) => Err(ExplainOptionError::InvalidSerialize {
+            value,
+            offset: option.start,
+        }),
+    }
+}
+
+fn io_enabled(option: &Node) -> Result<bool, ExplainOptionError<'_>> {
+    let Some(argument) = option.children.first() else {
+        return Ok(true);
+    };
+    let value = argument.as_text();
+    if argument.kind == Kind::Int && argument.value <= 1 {
+        Ok(argument.value == 1)
+    } else if value.eq_ignore_ascii_case(b"true") || value.eq_ignore_ascii_case(b"on") {
+        Ok(true)
+    } else if value.eq_ignore_ascii_case(b"false") || value.eq_ignore_ascii_case(b"off") {
+        Ok(false)
+    } else {
+        Err(ExplainOptionError::InvalidIo)
+    }
+}
 
 #[derive(Clone, Copy)]
 pub(crate) enum Setting {
     Analyze,
     Verbose,
+    Settings,
+    GenericPlan,
+    Memory,
     Costs,
     Timing,
     Summary,
     Buffers,
-    Json,
 }
 
 impl Setting {
@@ -32,11 +92,19 @@ impl Setting {
         1 << (self as u32)
     }
 
-    pub(crate) fn format(options: Vec<(Self, bool)>) -> Node {
+    pub(crate) fn format(options: Vec<ExplainOption>) -> Node {
         let mut bits = 0;
+        let mut arguments = Vec::new();
         // Preserve explicit OFF separately from the option being absent.
         // PostgreSQL processes repeated settings from left to right.
-        for (setting, on) in options {
+        for option in options {
+            let (setting, on) = match option {
+                ExplainOption::Boolean(setting, on) => (setting, on),
+                ExplainOption::Argument(argument) => {
+                    arguments.push(argument);
+                    continue;
+                }
+            };
             let mask = setting.mask();
             bits |= mask << 32;
             if on {
@@ -45,7 +113,7 @@ impl Setting {
                 bits &= !mask;
             }
         }
-        Node::new(Kind::ExplainPgOptions, vec![]).value(bits)
+        Node::new(Kind::ExplainPgOptions, arguments).value(bits)
     }
 
     fn get(self, format: &Node) -> Option<bool> {
@@ -55,49 +123,81 @@ impl Setting {
 }
 
 impl Node {
-    pub(crate) fn pg_explain_options(&self) -> Option<super::PgExplainOptions> {
-        use Setting::*;
-        if self.kind != Kind::ExplainPgOptions || Costs.get(self) == Some(true) {
+    pub(crate) fn pg_explain_options(&self) -> Option<PgExplainOptions> {
+        if self.kind != Kind::ExplainPgOptions {
             return None;
         }
+        self.parse_explain_options().ok()
+    }
+
+    fn parse_explain_options(&self) -> Result<PgExplainOptions, ExplainOptionError<'_>> {
+        use Setting::*;
+        let mut output = Ok(PgExplainOutput::Text);
+        let mut serialize = None;
+        let mut io = false;
+        for argument in &self.children {
+            match argument.kind {
+                Kind::ExplainPgFormat => {
+                    // XML is valid but only unsupported if it remains the final format.
+                    output = match output_format(argument) {
+                        Err(error @ ExplainOptionError::InvalidFormat { .. }) => return Err(error),
+                        format => format,
+                    };
+                }
+                Kind::ExplainPgSerialize => serialize = serialization(argument)?,
+                Kind::ExplainPgIo => io = io_enabled(argument)?,
+                _ => unreachable!(),
+            }
+        }
+        let output = output?;
+        let costs = Costs.get(self);
+        if output == PgExplainOutput::Json && costs == Some(true) {
+            return Err(ExplainOptionError::UnsupportedFormat);
+        }
         let analyze = Analyze.get(self).unwrap_or(false);
-        let json = Json.get(self).unwrap_or(false);
-        // Keep the existing JSON contract deterministic unless timing
-        // or summary fields were explicitly requested.
-        let timed = analyze && !json;
-        Some(super::PgExplainOptions {
+        // Preserve compact JSON defaults unless extra instrumentation was requested.
+        let compact = output == PgExplainOutput::Json && serialize.is_none() && !io;
+        let statistics = analyze && !compact;
+        Ok(PgExplainOptions {
             verbose: Verbose.get(self).unwrap_or(false),
             analyze,
-            buffers: Buffers.get(self).unwrap_or(false),
-            json,
-            timing: Timing.get(self).unwrap_or(timed),
-            summary: Summary.get(self).unwrap_or(timed),
+            settings: Settings.get(self).unwrap_or(false),
+            generic_plan: GenericPlan.get(self).unwrap_or(false),
+            memory: Memory.get(self).unwrap_or(false),
+            costs: costs.unwrap_or(!compact),
+            buffers: Buffers.get(self).unwrap_or(statistics),
+            io,
+            serialize,
+            output,
+            timing: Timing.get(self).unwrap_or(statistics),
+            summary: Summary.get(self).unwrap_or(statistics),
         })
     }
 
-    pub(crate) fn pg_explain_format(&self) -> Option<ExplainFormat> {
-        use Setting::*;
-        let options = self.pg_explain_options()?;
-        if !options.json {
-            if Costs.get(self) != Some(false) || options.buffers {
-                return None;
-            }
-            if options.analyze && Buffers.get(self) != Some(false) {
-                return None;
-            }
-        }
-        Some(ExplainFormat::Postgres(options))
-    }
-
-    pub fn explain_option_error(&self) -> Option<&'static str> {
+    pub fn explain_option_error(&self) -> Option<ExplainOptionError<'_>> {
         let [format, _] = self.children.as_slice() else {
             return None;
         };
-        (matches!(self.kind, Kind::Explain | Kind::ExplainCreateAs)
-            && format.kind == Kind::ExplainPgOptions
-            && Setting::Timing.get(format) == Some(true)
-            && Setting::Analyze.get(format) != Some(true))
-        .then_some("EXPLAIN option TIMING requires ANALYZE")
+        if !matches!(self.kind, Kind::Explain | Kind::ExplainCreateAs)
+            || format.kind != Kind::ExplainPgOptions
+        {
+            return None;
+        }
+        let options = match format.parse_explain_options() {
+            Ok(options) => options,
+            Err(error) => return Some(error),
+        };
+        if !options.analyze && options.timing {
+            return Some(ExplainOptionError::TimingRequiresAnalyze);
+        }
+        if !options.analyze && options.io {
+            return Some(ExplainOptionError::IoRequiresAnalyze);
+        }
+        if !options.analyze && options.serialize.is_some() {
+            return Some(ExplainOptionError::SerializeRequiresAnalyze);
+        }
+        (options.analyze && options.generic_plan)
+            .then_some(ExplainOptionError::AnalyzeGenericPlan)
     }
 
     pub fn explained_select(&self) -> Option<(&Node, ExplainFormat)> {
@@ -110,17 +210,13 @@ impl Node {
             [format, query] => (format, query),
             _ => return None,
         };
-        let mode = format.pg_explain_format()?;
+        let mode = Postgres(format.pg_explain_options()?);
         match (query.kind, mode) {
             (Kind::Select, _) => Some((query, mode)),
-            // Describe the cursor query without registering or fetching a portal.
-            (Kind::PgDeclareCursor, Postgres(options)) if !options.analyze => {
-                Some((query.cursor_query()?, mode))
-            }
             (
-                Kind::Insert | Kind::Update | Kind::Delete | Kind::Merge,
+                Kind::PgDeclareCursor | Kind::Insert | Kind::Update | Kind::Delete | Kind::Merge,
                 Postgres(_),
-            ) if Setting::Costs.get(format) != Some(true) => Some((query, mode)),
+            ) => Some((query, mode)),
             _ => None,
         }
     }

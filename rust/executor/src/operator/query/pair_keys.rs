@@ -81,29 +81,61 @@ impl Index {
     }
 }
 
-pub(super) fn build<'a, R: StatementReader>(
-    storage: &inner::Prepared<'_, R::Storage>,
-    reader: &R,
+/// A filtered probe may be decided by the first row. Keep both the
+/// prefix and the cursor so later probes can resume, without rescanning.
+pub(super) struct Probe<C> {
+    rows: Option<C>,
     slots: [InputSlot; 2],
-    control: ExecContext<'_>,
-    memory: &MemoryBudget,
-    mut read: Option<&mut u64>,
-) -> Result<Option<Index>, R::Error> {
-    let mut rows = storage.scan(reader, ScanBounds::Full, None)?;
-    let mut index = Index::new(memory);
-    while let Some(row) = rows.advance()? {
-        control.check()?;
-        if let Some(count) = read.as_deref_mut() { *count += 1; }
-        let get = |slot: InputSlot| {
-            row.value(slot.0, &sql_types::Oid::INT8.sql_type())
-                .and_then(|value| value.as_i64())
-                .map_err(physical_expr::Error::from)
-        };
-        if !index.insert(get(slots[0])?, get(slots[1])?) {
-            return Ok(None);
-        }
+    index: Index,
+}
+
+impl<C: Cursor> Probe<C>
+where
+    C::Error: From<Error> + From<ReadInterruption>,
+{
+    pub(super) fn new(rows: C, slots: [InputSlot; 2], memory: &MemoryBudget) -> Self {
+        Self { rows: Some(rows), slots, index: Index::new(memory) }
     }
-    Ok(Some(index))
+
+    pub(super) fn len(&self) -> usize {
+        self.index.len()
+    }
+
+    /// None discards the partial index and retries this probe on the scan path.
+    pub(super) fn accepts(
+        &mut self,
+        [x, y]: [Key; 2],
+        any: bool,
+        filtered: bool,
+        control: ExecContext<'_>,
+        mut read: Option<&mut u64>,
+        keep: impl Fn(&dyn RowAccess) -> Result<bool, Error>,
+    ) -> Result<Option<bool>, C::Error> {
+        if let Some(mut rows) = self.rows.take() {
+            // A match proves IN, and a compatible (possibly NULL) row
+            // disproves acceptance by NOT IN. Only the converse needs EOF.
+            while !filtered || self.index.accepts(x, y, any) != any {
+                let Some(row) = rows.advance()? else {
+                    return Ok(Some(self.index.accepts(x, y, any)));
+                };
+                control.check()?;
+                if let Some(count) = read.as_deref_mut() { *count += 1; }
+                if !keep(&row)? {
+                    continue;
+                }
+                let get = |slot: InputSlot| {
+                    row.value(slot.0, &sql_types::Oid::INT8.sql_type())
+                        .and_then(|value| value.as_i64())
+                        .map_err(physical_expr::Error::from)
+                };
+                if !self.index.insert(get(self.slots[0])?, get(self.slots[1])?) {
+                    return Ok(None);
+                }
+            }
+            self.rows = Some(rows);
+        }
+        Ok(Some(self.index.accepts(x, y, any)))
+    }
 }
 
 #[cfg(test)]

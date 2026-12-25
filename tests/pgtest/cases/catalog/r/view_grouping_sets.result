@@ -1,0 +1,31 @@
+pg_get_viewdef
+ SELECT a,
+    b,
+    GROUPING(a, b) AS mask,
+    sum("C+") AS total
+   FROM group_data
+  GROUP BY ROLLUP((a, b, "C+"), ("C+", d));
+a	b	mask	total
+1	1	0	1
+1	1	0	1
+1	1	0	2
+1	1	0	2
+1	1	0	2
+1	2	0	2
+1	2	0	2
+2	2	0	2
+2	2	0	2
+NULL	NULL	3	8
+product
+t
+differences
+0
+a	n
+1	4
+1	4
+2	1
+2	1
+NULL	5
+NULL	5
+empty_set	wrapped
+t	t

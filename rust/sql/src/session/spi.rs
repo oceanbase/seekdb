@@ -132,11 +132,11 @@ pub(super) enum Purpose<'a> {
 pub(super) fn prepare(
     access: &Access<'_>,
     parsed: &crate::ParsedStatement<'_>,
-    statement: crate::Statement<'_>,
+    statement: &crate::Statement<'_>,
     mode: Parameters<'_>,
     purpose: Purpose<'_>,
 ) -> error::Result<Option<ReadPlan>> {
-    let query = match statement {
+    let query = match *statement {
         crate::Statement::Select {
             query,
             explain: None,
@@ -145,7 +145,7 @@ pub(super) fn prepare(
                 .map(Some)
                 .map_err(|err| parsed.locate(err));
         }
-        crate::Statement::Ddl(command)
+        crate::Statement::Ddl(ref command)
             if matches!(purpose, Purpose::ReturnQuery) && command.creation().is_some() =>
         {
             return Err(Diagnostic::error(

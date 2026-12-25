@@ -33,6 +33,7 @@ fn localize_ctes<'sql>(
     depth: usize,
     unused: &mut Vec<RelationRef<'sql>>,
 ) -> Result<(), Unsupported> {
+    super::grouping::prune_subqueries(block, unused);
     super::grouping::prune_source(block, unused);
     let definitions = std::mem::take(&mut block.common_tables);
     let count = definitions.len();
@@ -84,7 +85,7 @@ fn localize_ctes<'sql>(
 
 // Unreferenced definitions are still bound and authorized. Account for
 // exactly their base table handles without executing or planning them.
-fn collect_unused<'sql>(block: Query<'sql>, unused: &mut Vec<RelationRef<'sql>>) {
+pub(super) fn collect_unused<'sql>(block: Query<'sql>, unused: &mut Vec<RelationRef<'sql>>) {
     for relation in block.relations {
         match relation {
             RangeTableEntry::Table(table) => unused.push(table),

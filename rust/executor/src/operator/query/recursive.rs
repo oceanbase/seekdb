@@ -68,6 +68,7 @@ pub(super) fn iterate<R: StatementReader>(
     memory: &MemoryBudget,
     check: &dyn Fn() -> Result<(), R::Error>,
     mut stats: Option<&mut crate::operator::RecursiveStats>,
+    io_owner: Option<crate::operator::ScanOwner<'_>>,
     run: &mut Run<'_, R::Error>,
 ) -> Result<(), R::Error> {
     let base = joined.map(|(_, table)| reader.prepare(table)).transpose()?;
@@ -107,9 +108,13 @@ pub(super) fn iterate<R: StatementReader>(
                 // row stays charged until every match has been consumed.
                 if current.is_empty() {
                     let Some(front) = work.front() else { return Ok(None) };
+                    let open = || match io_owner {
+                        Some(owner) => reader.measured_scan(table, ScanBounds::Full, owner),
+                        None => reader.scan(table, ScanBounds::Full),
+                    };
                     if let Some((key, _)) = lookup {
                         if index.is_none() {
-                            let scan = reader.scan(table, ScanBounds::Full)?;
+                            let scan = open()?;
                             index = Some(build_lookup(scan, R::layout(table), key, check, &mut indexed, stats.as_deref_mut())?);
                         }
                         if ordered_level != Some(front.level) {
@@ -121,7 +126,7 @@ pub(super) fn iterate<R: StatementReader>(
                         matches = work.front().ok_or(Error::MissingInput)?.probe;
                         next_match = 0;
                     } else {
-                        cursor = Some(reader.scan(table, ScanBounds::Full)?);
+                        cursor = Some(open()?);
                         if let Some(sample) = &mut stats { sample.base.loops += 1; }
                     }
                     let WorkRow { values: row, level, .. } = work.pop_front().ok_or(Error::MissingInput)?;

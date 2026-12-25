@@ -17,7 +17,7 @@
 use physical_plan::{AnnSearch, FulltextSearch};
 use sql_types::RowLayout;
 use std::ops::RangeInclusive;
-use std::sync::atomic::AtomicBool;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 use values::{RowAccess, ScalarValue};
 
@@ -31,11 +31,45 @@ pub use sql_function::ExecutionInterruption as ReadInterruption;
 #[derive(Clone, Copy, Default)]
 pub struct ExecContext<'a> {
     execution: physical_expr::ExecControl<'a>,
+    workers: WorkerLimit<'a>,
     pub(crate) sort_target: Option<usize>,
+    pub(crate) hash_target: Option<usize>,
     pub(crate) sort_bound: Option<usize>,
     spill_limit: Option<u64>,
     pub(crate) metrics: Option<&'a PlanMetrics>,
 }
+
+#[derive(Clone, Copy, Default)]
+enum WorkerLimit<'a> {
+    #[default]
+    Unlimited,
+    Disabled,
+    Shared { limit: usize, active: &'a AtomicUsize },
+}
+
+/// Keep the slots until the scoped threads have joined, including on early
+/// exit and partial startup. A nested Gather must never wait for its parent.
+#[must_use]
+pub struct WorkerReservation<'a> {
+    count: usize,
+    active: Option<&'a AtomicUsize>,
+}
+
+impl WorkerReservation<'_> {
+    pub fn count(&self) -> usize {
+        self.count
+    }
+}
+
+impl Drop for WorkerReservation<'_> {
+    fn drop(&mut self) {
+        if let Some(active) = self.active {
+            active.fetch_sub(self.count, Ordering::Relaxed);
+        }
+    }
+}
+
+type ScanReads = std::sync::Mutex<std::collections::HashMap<(usize, usize), ScanIo>>;
 
 /// Measurements are scoped to one physical plan, which stays borrowed from
 /// execution through rendering. Node addresses are keys, never dereferenced.
@@ -46,6 +80,8 @@ pub struct PlanMetrics {
     // Ordinals follow the scan's selected storage cursors or bitmap
     // inputs. A cursor can be opened but never pulled.
     scan_inputs: std::sync::Mutex<std::collections::HashMap<usize, Vec<ProbeStats>>>,
+    // Keyed by the owning node and the selected storage cursor ordinal.
+    scan_io: Option<std::sync::Arc<ScanReads>>,
     recursive: std::sync::Mutex<std::collections::HashMap<usize, RecursiveStats>>,
     // Only executions with implicit merge inputs allocate entries here.
     merge: std::sync::Mutex<std::collections::HashMap<usize, [MergeInputStats; 2]>>,
@@ -124,6 +160,23 @@ pub struct ProbeStats {
     pub rows: u64,
 }
 
+/// Aggregate before taking averages so workers and rescans are weighted
+/// by their actual request counts.
+#[derive(Clone, Copy, Default)]
+pub struct ScanIo {
+    pub requests: u64,
+    pub blocks: u64,
+    pub read_time: Duration,
+}
+
+impl std::ops::AddAssign for ScanIo {
+    fn add_assign(&mut self, sample: Self) {
+        self.requests += sample.requests;
+        self.blocks += sample.blocks;
+        self.read_time += sample.read_time;
+    }
+}
+
 #[derive(Clone, Copy, PartialEq)]
 pub struct SortStats {
     pub bounded: bool,
@@ -139,9 +192,42 @@ pub struct ScanOwner<'a> {
     key: usize,
 }
 
+/// A suspended cursor keeps the I/O counters for its leaf without
+/// retaining a reference to the execution context that opened it.
+pub struct ScanIoRecorder {
+    scans: Option<std::sync::Arc<ScanReads>>,
+    key: (usize, usize),
+}
+
+impl ScanIoRecorder {
+    pub fn record(&self, sample: ScanIo) {
+        if let Some(scans) = &self.scans {
+            *scans.lock().unwrap().entry(self.key).or_default() += sample;
+        }
+    }
+}
+
 impl ScanOwner<'_> {
     pub fn record(self, sample: Vec<ProbeStats>) {
         self.metrics.record_inputs(self.key, sample);
+    }
+
+    pub fn tracks_io(self) -> bool {
+        self.metrics.scan_io.is_some()
+    }
+
+    pub fn io_recorder(self, ordinal: usize) -> ScanIoRecorder {
+        ScanIoRecorder { scans: self.metrics.scan_io.clone(), key: (self.key, ordinal) }
+    }
+
+    pub fn record_io(self, ordinal: usize, sample: ScanIo) {
+        self.io_recorder(ordinal).record(sample);
+    }
+
+    /// A bitmap scan owns a single heap cursor at slot zero. Its indexes
+    /// follow in the same order as the bitmap's probe statistics.
+    pub fn record_bitmap_index_io(self, ordinal: usize, sample: ScanIo) {
+        self.record_io(ordinal + 1, sample);
     }
 }
 
@@ -218,6 +304,21 @@ impl<T, I> Drop for Invocation<'_, T, I> {
 impl PlanMetrics {
     pub fn with_timing(timing: bool) -> Self {
         Self { timing, ..Self::default() }
+    }
+
+    pub fn with_io(mut self, enabled: bool) -> Self {
+        self.scan_io = enabled.then(Default::default);
+        self
+    }
+
+    /// None if the scan never visited data, even when its cursor was opened.
+    pub fn scan_io<T, I>(&self, node: &physical_plan::Operator<T, I>, ordinal: usize) -> Option<ScanIo> {
+        let key = (std::ptr::from_ref(node).addr(), ordinal);
+        self.scan_io.as_ref()?.lock().unwrap().get(&key).copied()
+    }
+
+    pub fn bitmap_index_io<T, I>(&self, node: &physical_plan::Operator<T, I>, ordinal: usize) -> Option<ScanIo> {
+        self.scan_io(node, ordinal + 1)
     }
 
     fn update<T, I>(&self, node: &physical_plan::Operator<T, I>, f: impl FnOnce(&mut NodeStats)) {
@@ -359,12 +460,42 @@ impl PlanMetrics {
 }
 
 impl<'a> ExecContext<'a> {
+    pub fn with_worker_limit(self, limit: usize, active: &'a AtomicUsize) -> Self {
+        Self { workers: WorkerLimit::Shared { limit, active }, ..self }
+    }
+
+    pub fn without_workers(self) -> Self {
+        Self { workers: WorkerLimit::Disabled, ..self }
+    }
+
+    /// Reserve up to the requested number of workers against the instance's
+    /// current usage. Only the count is shared, never data from a worker.
+    pub fn reserve_workers(self, requested: usize) -> WorkerReservation<'a> {
+        let count = match self.workers {
+            WorkerLimit::Unlimited => requested,
+            WorkerLimit::Disabled => 0,
+            WorkerLimit::Shared { limit, active } => {
+                if let Ok(used) = active.try_update(Ordering::Relaxed, Ordering::Relaxed, |used| {
+                    (used < limit && requested != 0).then(|| used.saturating_add(requested).min(limit))
+                }) {
+                    return WorkerReservation { count: requested.min(limit - used), active: Some(active) };
+                }
+                0
+            }
+        };
+        WorkerReservation { count, active: None }
+    }
+
     pub(crate) fn with_sort_bound(self, sort_bound: Option<usize>) -> Self {
         Self { sort_bound, ..self }
     }
 
     pub fn with_metrics(self, metrics: &'a PlanMetrics) -> Self {
         Self { metrics: Some(metrics), ..self }
+    }
+
+    pub(crate) fn io_owner<T, I>(self, node: &physical_plan::Operator<T, I>) -> Option<ScanOwner<'a>> {
+        self.metrics.map(|metrics| metrics.scan_owner(node)).filter(|owner| owner.tracks_io())
     }
 
     pub fn new(deadline: Instant, cancelled: Option<&'a AtomicBool>) -> Self {
@@ -395,6 +526,12 @@ impl<'a> ExecContext<'a> {
     /// remains in force for in-memory keys and other operators.
     pub fn with_sort_target(self, bytes: usize) -> Self {
         Self { sort_target: Some(bytes), spill_limit: self.spill_limit.or(Some(u64::MAX)), ..self }
+    }
+
+    /// Per-operator target for hash structures. A participant retains its
+    /// own target but cannot exceed its share of the statement limit.
+    pub fn with_hash_target(self, bytes: usize) -> Self {
+        Self { hash_target: Some(bytes), ..self }
     }
 
     /// Give local operators and SQL functions the same share of statement
@@ -493,6 +630,18 @@ pub trait ScanReader: ReadTypes {
     }
 }
 
+/// Charge only the work of opening an index or pulling its next row.
+/// Consumers may run other scans between two calls.
+pub trait IndexIo {
+    fn read<T>(&mut self, read: impl FnOnce() -> T) -> T;
+}
+
+impl IndexIo for () {
+    fn read<T>(&mut self, read: impl FnOnce() -> T) -> T {
+        read()
+    }
+}
+
 /// Lookup returns candidate primary keys. SQL fetches base rows from the
 /// same snapshot and rechecks the index predicate or join conditions.
 pub trait IndexReader: ScanReader {
@@ -500,6 +649,7 @@ pub trait IndexReader: ScanReader {
     type Probe;
     type Locator: AsRef<[u8]>;
     fn invalid_row() -> Self::Error;
+    fn index_io(_owner: Option<ScanOwner<'_>>) -> impl IndexIo + '_ {}
 
     /// Bind once for the scan or the entire inner side of an index join.
     fn prepare_index(&self, base: &Self::Storage, index: &Self::Index) -> Result<Self::Probe, Self::Error>;
@@ -521,6 +671,7 @@ pub trait IndexReader: ScanReader {
         &'a self, _base: &'a Self::Storage, _searches: &[(&'a Self::Probe, &physical_plan::TupleSearch)],
         _bitmap_rows: Option<&mut Option<u64>>,
         _inputs: Option<&mut [ProbeStats]>,
+        _bitmap_io: Option<ScanOwner<'a>>,
         _check: &'a mut dyn FnMut() -> Result<(), Self::Error>,
     ) -> Result<Box<dyn Iterator<Item = Result<Vec<ScalarValue>, Self::Error>> + 'a>, Self::Error> {
         Err(Self::invalid_row())
@@ -550,13 +701,25 @@ pub trait FulltextReader: ReadTypes {
 pub trait PartitionReader: Sync {
     type Error;
     fn ordered(&self, range: RangeInclusive<i64>) -> Result<Box<dyn Iterator<Item = Result<Vec<ScalarValue>, Self::Error>> + '_>, Self::Error>;
-    fn open(
-        &self, keys: RangeInclusive<i64>,
-    ) -> Result<impl Cursor<Error = Self::Error> + '_, Self::Error>;
+    fn open<'a>(
+        &'a self, keys: RangeInclusive<i64>, owner: Option<ScanOwner<'a>>,
+    ) -> Result<impl Cursor<Error = Self::Error> + 'a, Self::Error>;
+}
+
+/// The reader owns the thread-local counters. Keep the collector on the
+/// leader and hold one guard for the lifetime of each worker.
+pub trait WorkerIo: Sync {
+    fn enter(&self) -> impl Sized + '_;
+}
+
+impl WorkerIo for () {
+    fn enter(&self) -> impl Sized + '_ {}
 }
 
 pub trait PartitionedReader: IndexReader {
     fn worker_unavailable() -> Self::Error;
+    fn worker_io() -> impl WorkerIo {}
+
     /// Construct a worker-local reader on the calling statement's snapshot.
     fn worker_reader(&self) -> Option<impl FnOnce() -> Self + Send> where Self: Sized {
         None::<fn() -> Self>
@@ -574,3 +737,59 @@ impl<R> StatementReader for R
 where
     R: crate::operator::ResumableReader<Error: Send + 'static, Table: Sync, Index: Sync> + AnnReader + FulltextReader + PartitionedReader,
 {}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use physical_plan::{Operator, PrimaryKeySelection, PrimaryScan, ScanAccess};
+
+    #[test]
+    fn scan_io_sums_rescans_per_input_without_node_timing() {
+        let node = Operator::<(), ()>::Scan {
+            table: (),
+            access: ScanAccess::Table(PrimaryScan::Serial(PrimaryKeySelection::Full)),
+        };
+        let metrics = PlanMetrics::with_timing(false).with_io(true);
+        let owner = ExecContext::default().with_metrics(&metrics).io_owner(&node).unwrap();
+        for (input, micros) in [(0, 7), (1, 3), (0, 5)] {
+            owner.record_io(input, ScanIo { requests: 1, blocks: 2, read_time: Duration::from_micros(micros) });
+        }
+        let first = metrics.scan_io(&node, 0).unwrap();
+        assert_eq!((first.requests, first.blocks, first.read_time.as_micros()), (2, 4, 12));
+        assert_eq!(metrics.scan_io(&node, 1).unwrap().read_time.as_micros(), 3);
+    }
+
+    #[test]
+    fn resumed_scans_keep_their_io_separate_from_sibling_reads() {
+        let node = Operator::<(), ()>::Scan {
+            table: (),
+            access: ScanAccess::Table(PrimaryScan::Serial(PrimaryKeySelection::Full)),
+        };
+        let metrics = PlanMetrics::default().with_io(true);
+        let owner = metrics.scan_owner(&node);
+        let first = owner.io_recorder(0);
+        let second = owner.io_recorder(0);
+        let reads = |requests| ScanIo { requests, ..ScanIo::default() };
+        first.record(reads(1));
+        owner.record_io(1, reads(20));
+        std::thread::spawn(move || second.record(reads(3))).join().unwrap();
+        assert_eq!(metrics.scan_io(&node, 0).unwrap().requests, 4);
+        assert_eq!(metrics.scan_io(&node, 1).unwrap().requests, 20);
+    }
+
+    #[test]
+    fn bitmap_inputs_do_not_inflate_the_heap_read_stream() {
+        let node = Operator::<(), ()>::Scan { table: (), access: ScanAccess::BitmapOr(vec![]) };
+        let metrics = PlanMetrics::default().with_io(true);
+        let owner = metrics.scan_owner(&node);
+        let reads = |blocks| ScanIo { blocks, requests: 1, read_time: Duration::from_micros(blocks) };
+        owner.record_bitmap_index_io(0, reads(2));
+        owner.record_bitmap_index_io(1, reads(3));
+        owner.record_io(0, reads(4));
+        owner.record_bitmap_index_io(0, reads(1));
+        let heap = metrics.scan_io(&node, 0).unwrap();
+        assert_eq!((heap.requests, heap.blocks), (1, 4));
+        assert_eq!(metrics.bitmap_index_io(&node, 0).unwrap().read_time.as_micros(), 3);
+        assert_eq!(metrics.bitmap_index_io(&node, 1).unwrap().requests, 1);
+    }
+}

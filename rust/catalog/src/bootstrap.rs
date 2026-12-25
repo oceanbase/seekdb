@@ -749,14 +749,14 @@ fn procedure(p: &ProcedureSignature) -> Proc {
             if matches!(p.oid, COUNT_STAR | COUNT_ANY) { INT8INC_SUPPORT } else { Oid::INVALID }
         },
         proparallel: match implementation {
-            _ if p.oid == sql_types::postgres::builtins::procedure::PG_SLEEP => "s",
+            _ if matches!(p.oid, procedure::PG_SLEEP | procedure::PI) => "s",
             Implementation::Session(SessionFunction::BlockingPids | SessionFunction::Repeat | SessionFunction::Lpad
                 | SessionFunction::Rpad | SessionFunction::EnumEndpoint { .. } | SessionFunction::EnumRange(_) | SessionFunction::ArrayPosition(_) | SessionFunction::ArrayPositions(_)) => "s",
             _ => "u",
         }.into(),
         prosecdef: 0, proleakproof: 0, proacl: matches!(name, "lo_import" | "lo_export").then(|| "{root=X/root}".into()),
         prolang: Oid(12),
-        prosrc: name.into(),
+        prosrc: if p.oid == procedure::PI { "dpi" } else { name }.into(),
         probin: None,
         proallargtypes: None, proargmodes: None, proargnames: None, pronargdefaults: 0, proargdefaults: None, prosqlbody: None, proconfig: None,
         _body: Vec::new(),

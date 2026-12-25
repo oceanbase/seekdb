@@ -12,7 +12,10 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! Temporary storage for byte payloads that do not participate in sort keys.
+//! Temporary storage for sorted runs and non-key byte payloads.
+
+mod runs;
+pub(super) use runs::SignedRuns;
 
 use std::sync::Arc;
 use std::fs::{File, OpenOptions};
@@ -299,10 +302,14 @@ impl Spill {
             .try_reserve_exact(len)
             .map_err(|_| Error::SpillMemory)?;
         buffer.resize(len, 0);
+        self.read_into(offset, &mut buffer)?;
+        Ok(buffer)
+    }
+
+    fn read_into(&mut self, offset: u64, buffer: &mut [u8]) -> Result<(), Error> {
         let file = self.file.as_mut().ok_or(Error::InvalidRow)?;
         file.seek(SeekFrom::Start(offset)).map_err(io_error)?;
-        file.read_exact(&mut buffer).map_err(io_error)?;
-        Ok(buffer)
+        file.read_exact(buffer).map_err(io_error)
     }
 }
 

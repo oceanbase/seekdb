@@ -1,0 +1,35 @@
+QUERY PLAN
+Result
+Settings: plan_cache_mode = 'force_generic_plan'
+QUERY PLAN
+Result
+cache_mode
+force_generic_plan
+hidden
+t
+QUERY PLAN
+Result (actual rows=1.00 loops=1)
+Settings: plan_cache_mode = 'force_custom_plan'
+plan_cache_mode
+force_custom_plan
+QUERY PLAN
+Result (actual rows=1.00 loops=1)
+Settings: plan_cache_mode = 'force_generic_plan'
+mode
+force_generic_plan
+memory
+8MB
+hashjoin
+off
+QUERY PLAN
+Result
+QUERY PLAN
+[{"Plan":{"Node Type":"Result"},"Settings":{}}]
+QUERY PLAN
+[{"Plan":{"Actual Loops":1,"Actual Rows":0,"Alias":"src","Async Capable":false,"Disabled":false,"Node Type":"ModifyTable","Operation":"Update","Parallel Aware":false,"Plans":[{"Actual Loops":1,"Actual Rows":1.0,"Alias":"src","Node Type":"Seq Scan","Parent Relationship":"Outer","Relation Name":"src"}],"Relation Name":"src"},"Settings":{"plan_cache_mode":"force_custom_plan"}}]
+QUERY PLAN
+Update on src (actual rows=0.00 loops=1)
+  ->  Seq Scan on src (actual rows=1.00 loops=1)
+Settings: plan_cache_mode = 'force_custom_plan'
+v
+force_custom_plan

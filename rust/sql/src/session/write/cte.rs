@@ -37,29 +37,36 @@ pub(in crate::session) struct Writes<'a, 'w> {
 }
 
 pub(in crate::session) fn observed_write(
-    access: &Access<'_>, mut query: QuerySource<'_>, types: Parameters<'_>, verbose: bool,
+    access: &Access<'_>, mut query: QuerySource<'_>, types: Parameters<'_>, options: PgExplainOptions,
     run: Option<&mut explain::Analysis<'_>>, writes: Option<&mut Writes<'_, '_>>,
 ) -> error::Result<(Plan, QueryRows)> {
-    query.settings.explain_write = Some(PgExplainOptions { verbose, analyze: run.is_some(), ..Default::default() });
+    // Measure the producer's own scans. Serialization belongs to the final receiver.
+    query.settings.explain_write = Some(PgExplainOptions {
+        verbose: options.verbose,
+        memory: options.memory,
+        io: options.io,
+        analyze: run.is_some(),
+        ..Default::default()
+    });
     let write = WriteSource { node: query.node, source: query.source, settings: query.settings };
     let (action, rows) = if let Some(run) = run {
         let writes = writes.ok_or_else(sql_error::unsupported)?;
         let writer = &mut writes.writer.nested();
-        let planning = explain::Summary::start(&run.summary);
+        let planning = explain::Summary::start_planning(&run.summary);
         let mut plan = run.session.bind_mutation(access, writer, write, types, &[])?;
         let parameters = crate::relation_names::bind(access, types, run.values)?;
         explain::Summary::planned(&mut run.summary, planning);
-        let start = engine::thread_block_reads();
+        let start = explain::BufferReads::snapshot();
         let (result, action) = run.session.run_action(access, writer, run.control, run.pending, writes.after,
-            write, &mut plan, &parameters, &[], 0, run.summary.as_mut())?;
-        run.reads += engine::thread_block_reads().wrapping_sub(start);
+            write, &mut plan, &parameters, &[], Default::default(), run.summary.as_mut())?;
+        run.reads += start.elapsed();
         if result.settings.is_some() {
             return Err(sql_error::unsupported());
         }
         (action, result.returned.unwrap_or_default())
     } else {
         let plan = super::WritePlan::compile(access, write, types)?;
-        let action = Modification::direct(access, &plan, verbose, &[])?;
+        let action = Modification::direct(access, &plan, options, &[])?;
         (action, (plan.columns().to_vec(), Vec::new()))
     };
     Ok((Plan::modification(action), rows))
@@ -69,8 +76,9 @@ impl Session {
     pub(in crate::session) fn analyze_query(
         &self, access: &Access<'_>, writer: &mut Writer<'_>, control: ExecContext<'_>,
         pending: &mut DeferredChecks, mut query: QuerySource<'_>,
-        params: (Parameters<'_>, &[ScalarValue]), options: PgExplainOptions,
+        params: (Parameters<'_>, &[ScalarValue]), output: explain::PlanOutput,
     ) -> error::Result<QueryRows> {
+        let options = output.options;
         if query.node.requires_cte_materialization() && super::commands::has_commands(query) {
             query.settings.explain_write = Some(options);
             let mut after = AfterQueue::default();
@@ -82,20 +90,26 @@ impl Session {
             let execution = explain::Summary::start(&group.summary);
             after.finish(access, writer, pending)?;
             explain::Summary::executed(&mut group.summary, execution);
-            return group.plan.rows(options.json, group.reads, group.summary.as_ref());
+            return group
+                .plan
+                .rows(access, output, group.reads, group.summary.as_ref());
         }
-        let mut run = explain::Analysis::new(self, control, pending, params.1, options);
+        let mut run = explain::Analysis::new(self, control, pending, params.1, output);
         let mut after = (query.node.requires_cte_materialization()
-            && query.node.materialized_with_clause().definitions().any(|d| d.query.as_query().is_none()))
-            .then(AfterQueue::default);
+            && query
+                .node
+                .materialized_with_clause()
+                .definitions()
+                .any(|d| d.query.as_query().is_none()))
+        .then(AfterQueue::default);
         let writes = after.as_mut().map(|after| Writes { writer, after });
-        let plan = explain::read(access, query, params.0, options.verbose, Some(&mut run), writes)?;
+        let plan = explain::read(access, query, params.0, &[], options, Some(&mut run), writes)?;
         if let Some(after) = after {
             let execution = explain::Summary::start(&run.summary);
             after.finish(access, writer, run.pending)?;
             explain::Summary::executed(&mut run.summary, execution);
         }
-        run.output(plan)
+        run.output(access, plan)
     }
 
 
@@ -256,6 +270,7 @@ impl Session {
         (types, parameters): (Parameters<'_>, &[ScalarValue]),
     ) -> error::Result<QueryRows> {
         let plan = compile_read(access, query, types)?;
+        self.check_worker_read(access, &plan)?;
         self.collect_plan(access, control, pending, &plan, parameters)
     }
 

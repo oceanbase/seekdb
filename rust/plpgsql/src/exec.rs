@@ -20,7 +20,7 @@ mod sets;
 use super::compile::{
     Action, Block, Cursor, Expression, IntoTarget, Jump, Program, Scope, Statement,
 };
-use super::{read::Fetch, Bindings, Destination, QueryResult};
+use super::{params::CaseOperand, read::Fetch, Bindings, Destination, QueryResult};
 use super::{Datum, Host, Oid, Resolver, SqlState, SqlType};
 pub(super) use sets::SetResult;
 use sql_error::Diagnostic;
@@ -239,6 +239,7 @@ impl Action {
             Self::Transaction { commit: true, .. } => "COMMIT",
             Self::Transaction { commit: false, .. } => "ROLLBACK",
             Self::If { .. } => "IF",
+            Self::Case { .. } => "CASE",
             Self::Cursor(cursor) => match **cursor {
                 Cursor::Open(_) => "OPEN",
                 Cursor::Fetch { into: Some(_), .. } => "FETCH",
@@ -388,13 +389,13 @@ impl Execution<'_> {
                     }
                 },
                 Action::If { branches, else_body } => {
-                    let mut selected = else_body;
-                    for (condition, body) in branches {
-                        if self.condition(condition, stmt)? {
-                            selected = body;
-                            break;
-                        }
-                    }
+                    let selected = self.select_branch(stmt, None, branches, Some(else_body))?;
+                    self.statements(selected)?
+                }
+                Action::Case { operand, branches, else_body } => {
+                    let selected = self.select_branch(
+                        stmt, operand.as_ref(), branches, else_body.as_deref(),
+                    )?;
                     self.statements(selected)?
                 }
                 Action::Loop(spec) => self.run_loop(spec, stmt)?,
@@ -427,9 +428,52 @@ impl Execution<'_> {
         Ok(Flow::Next)
     }
 
-    fn condition(&mut self, expr: &Expression, stmt: &Statement) -> error::Result<bool> {
-        self.evaluate(expr, stmt.scope)
-            .and_then(|value| value.cast(self.host.types(), Oid::BOOL))
+    fn select_branch<'a>(
+        &self,
+        stmt: &Statement,
+        operand: Option<&(String, Expression)>,
+        branches: &'a [(Expression, Vec<Statement>)],
+        else_body: Option<&'a [Statement]>,
+    ) -> error::Result<&'a [Statement]> {
+        let operand = operand
+            .map(|(name, expr)| -> error::Result<_> {
+                let result = self.evaluate_typed(expr, stmt.scope)?;
+                Ok(CaseOperand {
+                    name,
+                    ty: self.host.types().function_type(result.ty)?,
+                    value: result.value.scalar()?,
+                })
+            })
+            .transpose()
+            .map_err(|error| self.context(error, stmt, stmt.action.label()))?;
+        for (condition, body) in branches {
+            if self.condition_with_operand(condition, stmt, operand.as_ref())? {
+                return Ok(body);
+            }
+        }
+        else_body.ok_or_else(|| {
+            let mut error = Diagnostic::error(SqlState::CASE_NOT_FOUND, "case not found");
+            error.hint = Some("CASE statement is missing ELSE part.".into());
+            self.context(error.into(), stmt, stmt.action.label())
+        })
+    }
+
+    fn condition(&self, expr: &Expression, stmt: &Statement) -> error::Result<bool> {
+        self.condition_with_operand(expr, stmt, None)
+    }
+
+    fn condition_with_operand(
+        &self,
+        expr: &Expression,
+        stmt: &Statement,
+        operand: Option<&CaseOperand<'_>>,
+    ) -> error::Result<bool> {
+        let bindings = match operand {
+            Some(value) => Bindings::Case(&self.frame, stmt.scope, value),
+            None => Bindings::Locals(&self.frame, stmt.scope),
+        };
+        self.evaluate_bound(expr, bindings)
+            .and_then(|result| result.value.cast(self.host.types(), Oid::BOOL))
             .and_then(|value| {
                 Ok(value
                     .scalar()?
@@ -470,7 +514,11 @@ impl Execution<'_> {
         self.evaluate_typed(expr, scope).map(|result| result.value)
     }
 
-    fn evaluate_typed(&mut self, expr: &Expression, scope: Scope) -> error::Result<Evaluated> {
+    fn evaluate_typed(&self, expr: &Expression, scope: Scope) -> error::Result<Evaluated> {
+        self.evaluate_bound(expr, Bindings::Locals(&self.frame, scope))
+    }
+
+    fn evaluate_bound(&self, expr: &Expression, bindings: Bindings<'_, '_>) -> error::Result<Evaluated> {
         if let Some((slot, field)) = &expr.variable {
             let value = &self.frame.slots[*slot];
             let Some(field) = field else {
@@ -507,7 +555,7 @@ impl Execution<'_> {
             let (_, ty, value) = self.frame.field(*slot, index)?;
             return Ok(Evaluated {
                 ty: ty.oid(),
-                value: value.clone(),
+                value: value.clone().expression(self.host.types(), ty.clone())?,
                 parameterized: true,
             });
         }
@@ -518,7 +566,7 @@ impl Execution<'_> {
                 Some(flags) => Destination::Row(flags),
                 None => Destination::Expression(expr.assignment.as_deref()),
             },
-            Bindings::Locals(&self.frame, scope),
+            bindings,
         )
         .and_then(
             |QueryResult {
@@ -537,7 +585,7 @@ impl Execution<'_> {
                 let [field] = <[_; 1]>::try_from(fields).map_err(|_| sql_error::unsupported())?;
                 Ok(Evaluated {
                     ty: field.ty.oid(),
-                    value: field.value,
+                    value: field.value.expression(self.host.types(), field.ty)?,
                     parameterized,
                 })
             },
@@ -863,6 +911,7 @@ impl Execution<'_> {
             Action::Cursor(_)
             | Action::Block(_)
             | Action::If { .. }
+            | Action::Case { .. }
             | Action::Loop(_)
             | Action::Rethrow
             | Action::Jump { .. } => {

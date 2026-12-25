@@ -1,0 +1,49 @@
+planned
+t
+analyzed
+t
+avg
+23.0000000000000000
+planned
+t
+nextval
+2
+analyzed
+t
+nextval
+5
+planned
+t
+count
+0
+analyzed
+t
+i
+2
+count
+0
+grab_plan
+t
+analyzed
+t
+planned
+t
+generic_plans	custom_plans
+1	2
+count
+0
+try_logging
+1
+i
+1
+generic_plans	custom_plans
+2	0
+plan_cache_mode
+force_custom_plan
+i
+1
+8
+generic_plans	custom_plans
+1	0
+plan_cache_mode
+force_custom_plan

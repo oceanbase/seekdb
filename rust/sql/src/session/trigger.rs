@@ -137,6 +137,7 @@ impl StatementEvents {
 }
 
 pub(super) struct Call<'a> {
+    pub settings: Option<&'a super::AttemptSettings>,
     pub table: Target<'a>,
     pub relations: Vec<crate::rows::CommonRows>,
     pub trigger: &'a TriggerDescriptor,
@@ -172,7 +173,7 @@ impl Session {
             .trigger
             .definer
             .unwrap_or_else(|| catalog::Oid(self.execution_settings().current_role()));
-        self.with_execution_role(tx, actor, || {
+        self.with_routine_role(tx, actor, call.trigger.definer.is_some(), || {
             self.in_trigger(|| match &call.trigger.program {
                 TriggerProgram::Native { library, symbol } => self.native_trigger(tx, library, symbol, &call),
                 _ => self.execute_trigger_function(tx, call, pending),
@@ -193,6 +194,7 @@ impl Session {
     pub(crate) fn trigger_row<'a>(
         &self,
         tx: &Transaction,
+        settings: Option<&super::AttemptSettings>,
         table: Target<'_>,
         insert_root: Option<&Relation>,
         old: Option<&'a [ScalarValue]>,
@@ -238,7 +240,7 @@ impl Session {
                 let Target::Table(relation) = table else {
                     return Err(catalog::Error::InvalidCatalog.into());
                 };
-                if !self.trigger_condition(tx, Some(relation), old, current, condition)? {
+                if !self.trigger_condition(tx, settings, Some(relation), old, current, condition)? {
                     continue;
                 }
             }
@@ -249,6 +251,7 @@ impl Session {
                 continue;
             }
             let call = Call {
+                settings,
                 table,
                 relations: Vec::new(),
                 trigger,
@@ -328,13 +331,14 @@ impl Session {
                 && t.matches_columns(event, assigned)
         }) {
             if let Some(condition) = &trigger.condition {
-                if !self.trigger_condition(writer.tx, None, None, None, condition)? {
+                if !self.trigger_condition(writer.tx, writer.statement_settings, None, None, None, condition)? {
                     continue;
                 }
             }
             self.invoke_trigger(
                 writer.tx,
                 Call {
+                    settings: writer.statement_settings,
                     table,
                     relations: writer.transitions.bindings(event, trigger)?,
                     trigger,
@@ -352,30 +356,28 @@ impl Session {
     pub(super) fn fire_truncate(
         &self,
         tx: &Transaction,
+        settings: &super::AttemptSettings,
         oid: catalog::Oid,
         before: bool,
         pending: &mut DeferredChecks,
     ) -> error::Result<()> {
-        let snapshot = self.instance.engine().catalog_snapshot(tx)?;
-        let table = self
-            .instance
-            .catalog()?
-            .resolver(&snapshot)
-            .with_search_path(self.search_path())
-            .cascade_target(oid)?;
+        let env = self.environment(tx, settings);
+        let access = env.access()?;
+        let table = access.resolver()?.cascade_target(oid)?;
         let event = TriggerEvent::Truncate;
         for trigger in table.statement_triggers(event, before) {
             if !trigger.mode.enabled(self.is_replica()) {
                 continue;
             }
             if let Some(condition) = &trigger.condition {
-                if !self.trigger_condition(tx, None, None, None, condition)? {
+                if !self.trigger_condition(tx, Some(settings), None, None, None, condition)? {
                     continue;
                 }
             }
             self.invoke_trigger(
                 tx,
                 Call {
+                    settings: Some(settings),
                     table: Target::Table(&table),
                     relations: Vec::new(),
                     trigger,
@@ -417,6 +419,7 @@ impl AfterRow {
         session: &Session,
         tx: &Transaction,
         checks: &mut DeferredChecks,
+        settings: Option<&super::AttemptSettings>,
         table: &Relation,
         tables: &TransitionTables,
     ) -> error::Result<()> {
@@ -425,6 +428,7 @@ impl AfterRow {
             return Ok(());
         };
         let call = Call {
+            settings,
             table: Target::Table(table),
             relations: tables.bindings(self.event, trigger)?,
             trigger,
@@ -523,7 +527,7 @@ impl Writer<'_> {
             if let Some(condition) = &trigger.condition {
                 if !self
                     .session
-                    .trigger_condition(self.tx, Some(leaf), old, new, condition)?
+                    .trigger_condition(self.tx, self.statement_settings, Some(leaf), old, new, condition)?
                 {
                     continue;
                 }

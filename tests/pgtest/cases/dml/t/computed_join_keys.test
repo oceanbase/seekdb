@@ -1,0 +1,45 @@
+--disable_query_log
+CREATE TEMP TABLE measures(id int, x int, y int, z int);
+INSERT INTO measures VALUES (0,0,0,0),(1,1,1,1),(1,1,1,2),(2,1,2,0),(3,2,3,1),(NULL,0,1,NULL);
+CREATE INDEX measures_id ON measures(id);
+ANALYZE measures;
+EXPLAIN (COSTS OFF) SELECT count(*) AS n FROM measures a JOIN measures b
+ON a.id = COALESCE(b.y, (SELECT 1 / id FROM measures WHERE id = 0));
+SELECT sum(c) AS total FROM (
+  SELECT (SELECT count(*) FROM measures a JOIN measures b ON a.id = b.z + p.x
+          WHERE a.y = p.x) AS c
+  FROM measures p WHERE p.id < 3) s;
+SELECT p.id, p.z, (SELECT count(*) FROM measures a JOIN measures b ON a.id = b.z + p.x
+                   WHERE a.y = p.x) AS n
+FROM measures p ORDER BY 1,2;
+SELECT count(*) AS n FROM measures a JOIN measures b
+ON a.id = COALESCE(b.y, (SELECT 1 / id FROM measures WHERE id = 0));
+SELECT count(*) AS n FROM measures a JOIN measures b
+ON a.id = CASE WHEN b.y < ALL (SELECT 10000) THEN b.y END;
+SELECT count(*) AS n FROM measures a JOIN measures b
+ON a.id = CASE WHEN b.y < ALL (SELECT 2) THEN b.y END;
+SELECT count(*) AS n FROM measures a JOIN measures b
+ON a.id = CASE WHEN b.y < ALL (SELECT NULL::int) THEN b.y END;
+SELECT count(*) AS n FROM measures a JOIN measures b
+ON COALESCE(b.z, (SELECT id FROM measures WHERE id = 0)) = a.id;
+--error 22012
+SELECT count(*) AS n FROM measures a JOIN measures b
+ON a.id = COALESCE(b.z, (SELECT 1 / id FROM measures WHERE id = 0));
+SELECT count(*) AS n FROM measures a JOIN measures b ON a.id = b.z + 1 AND a.y < b.y;
+SELECT 42 AS ok;
+-- An empty lookup relation must not evaluate a key that would divide by zero.
+CREATE TEMP TABLE empty_left(id int);
+CREATE INDEX empty_id ON empty_left(id);
+ANALYZE empty_left;
+SET enable_hashjoin TO off;
+SET enable_mergejoin TO off;
+EXPLAIN (COSTS OFF) SELECT count(*) AS n FROM empty_left a JOIN measures b
+ON a.id = COALESCE(b.z, (SELECT 1 / id FROM measures WHERE id = 0));
+SELECT count(*) AS n FROM empty_left a JOIN measures b
+ON a.id = COALESCE(b.z, (SELECT 1 / id FROM measures WHERE id = 0));
+RESET enable_hashjoin;
+RESET enable_mergejoin;
+BEGIN;
+SELECT a.id, a.x, b.z FROM measures a JOIN measures b ON a.id = b.z + 1
+ORDER BY 1,2,3 FOR UPDATE OF a;
+ROLLBACK;

@@ -195,7 +195,7 @@ pub(super) fn build<C: PlanCatalog>(
     for (rows, next, other) in iter {
         // Replaying a compound inner avoids reopening the join for every
         // match. A singleton prefix can just drive the next function.
-        let materialize = order.len() > 1 && estimate > 1.0;
+        let materialize = catalog.join_methods().materialize && order.len() > 1 && estimate > 1.0;
         estimate *= rows;
         let (outer, inner) = if materialize {
             order.insert(0, next);
@@ -253,7 +253,7 @@ pub(super) fn build<C: PlanCatalog>(
 pub(super) fn smaller_left<C: PlanCatalog>(
     left: &query::RelationRef<'_>, right: &query::RelationRef<'_>, catalog: &C,
 ) -> Result<bool, C::Error> {
-    if left.only != right.only || [left, right].iter().any(|t|
+    if !catalog.join_methods().materialize || left.only != right.only || [left, right].iter().any(|t|
         t.sampling.is_some() || t.snapshot.is_some() || t.partitions.is_some() || t.index_hints.is_some())
     {
         return Ok(false);
@@ -335,7 +335,7 @@ pub(super) fn prefer_left_buffer<C: PlanCatalog>(
     // Two scans of the same materialized row set already share its storage.
     // Put its restricted scan on the outside to minimize inner rescans.
     // For heap scans, buffering the restricted side saves materialization.
-    let side = usize::from(a.id == catalog_types::Oid::INVALID);
+    let side = usize::from(!catalog.join_methods().materialize || a.id == catalog_types::Oid::INVALID);
     fn local(expr: &Expr, side: usize, found: &mut bool) -> bool {
         match expr {
             Expr::Column(ColumnRef::Column(v)) => {
@@ -371,7 +371,8 @@ pub(super) fn build_reversed<C: PlanCatalog>(
         return Err(Unsupported.into());
     };
     let filter_outer = matches!(&*right, LogicalPlan::Scan { table, .. }
-        if table.id == catalog_types::Oid::INVALID && !spec.filter.is_empty());
+        if quals.is_none() && !spec.filter.is_empty()
+            && (table.id == catalog_types::Oid::INVALID || !catalog.join_methods().materialize));
     let left = input(*left, &[], &[], &[], catalog, parameters)?;
     let right = input(*right, &[], &[], &[], catalog, parameters)?;
     let (left, right) = if let Some(loops) = quals {

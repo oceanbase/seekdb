@@ -21,7 +21,7 @@ use physical_expr::Error;
 use sql_types::RowLayout;
 use values::{NullOrder, ScalarValue};
 
-use crate::operator::spill::{SortRow, Spill, SpillBudget};
+use crate::operator::spill::{SignedRuns, SortRow, Spill, SpillBudget};
 use crate::operator::{
     query::Pull,
     memory::{MemoryBudget, Reservation},
@@ -139,7 +139,7 @@ pub(super) fn compare(left: &SortRow, right: &SortRow, keys: &[BoundSortKey<'_>]
     Ok(Ordering::Equal)
 }
 
-fn sift<E>(
+pub(super) fn sift<E>(
     rows: &mut [SortRow],
     mut root: usize,
     greater: &mut impl FnMut(&SortRow, &SortRow) -> Result<bool, E>,
@@ -210,6 +210,7 @@ pub(super) struct Sort<'a, E> {
     memory: Reservation,
     spill_budget: Option<&'a SpillBudget>,
     spill: Option<Spill>,
+    runs: Option<SignedRuns>,
 }
 
 impl<'a, E: From<Error> + From<MemoryLimit>> Sort<'a, E> {
@@ -234,6 +235,7 @@ impl<'a, E: From<Error> + From<MemoryLimit>> Sort<'a, E> {
             memory: memory.reserve(),
             spill_budget: memory.spill.as_ref(),
             spill: None,
+            runs: None,
         })
     }
 
@@ -241,6 +243,22 @@ impl<'a, E: From<Error> + From<MemoryLimit>> Sort<'a, E> {
         if prefix > self.keys.len() { return Err(Error::InvalidRow); }
         self.prefix = prefix;
         Ok(self)
+    }
+
+    fn flush_run(&mut self, rows: &mut Vec<SortRow>) -> Result<(), E> {
+        self.stats.bytes = self.stats.bytes.max(self.memory.bytes());
+        self.stats.spilled = true;
+        sort(rows, &self.keys, self.check)?;
+        if self.runs.is_none() {
+            self.runs = Some(SignedRuns::new(self.spill_budget.ok_or(MemoryLimit)?)?);
+        }
+        let mut sorted = std::mem::take(rows).into_iter();
+        self.runs.as_mut().ok_or(Error::InvalidProgram)?.write(
+            sorted.len(), self.check, || Ok(sorted.next()),
+        )?;
+        drop(sorted);
+        self.memory.resize(0)?;
+        Ok(())
     }
 
     fn retain(&mut self, rows: &mut Vec<SortRow>, mut row: SortRow) -> Result<(), E> {
@@ -255,9 +273,17 @@ impl<'a, E: From<Error> + From<MemoryLimit>> Sort<'a, E> {
             row.spill(spill, &self.keys)?;
         }
         let additional = added_slots.saturating_add(row.retained_bytes());
+        // A full stable sort can merge complete integer rows. Prefix boundaries,
+        // window peer permutations and top-N heaps have separate ordering rules.
+        let can_flush = self.signed && !self.layout.is_empty() && self.prefix == 0 && !self.window_order
+            && self.bound.is_none() && self.spill_budget.is_some() && !rows.is_empty();
         let start_spill = self.spill.is_none() && self.memory.exceeds_sort_target(additional)
-            && row.can_spill(&self.keys);
+            && (can_flush || row.can_spill(&self.keys));
         if start_spill || self.memory.grow(additional).is_err() {
+            if can_flush {
+                self.flush_run(rows)?;
+                return self.retain(rows, row);
+            }
             let budget = self
                 .spill_budget
                 .filter(|_| self.spill.is_none())
@@ -370,9 +396,15 @@ impl<'a, E: From<Error> + From<MemoryLimit>> Sort<'a, E> {
             }
             self.stats.bytes = self.stats.bytes.max(self.memory.bytes());
             self.stats.spilled |= self.spill.is_some();
-            // Equal records may have different images. DISTINCT observes
-            // which peer represents the group, just as a window can.
-            if self.window_order || self.keys.iter().any(|k| k.declaration.record_fields().is_some()) {
+            if self.runs.is_some() {
+                self.flush_run(&mut rows)?;
+                self.runs.as_mut().ok_or(Error::InvalidProgram)?.prepare(
+                    self.layout.len(), self.stats.bytes, &mut self.memory, &self.keys, self.check,
+                )?;
+                self.stats.bytes = self.stats.bytes.max(self.memory.bytes());
+            } else if self.window_order || self.keys.iter().any(|k| k.declaration.record_fields().is_some()) {
+                // Equal records may have different images. DISTINCT observes
+                // which peer represents the group, just as a window can.
                 peer_sort::sort(&mut rows, &self.keys, self.check)?;
             } else {
                 sort(&mut rows, &self.keys[self.prefix..], self.check)?;
@@ -380,6 +412,19 @@ impl<'a, E: From<Error> + From<MemoryLimit>> Sort<'a, E> {
             self.sorted = rows.into_iter();
         }
         (self.check)()?;
+        if let Some(runs) = &mut self.runs {
+            let mut out = Vec::new();
+            while out.len() < max_rows.get() {
+                (self.check)()?;
+                let Some(row) = runs.next(&self.keys)? else { break };
+                out.push(row.into_values(None, self.layout)?);
+            }
+            if runs.is_empty() {
+                self.runs = None;
+                self.memory.resize(0)?;
+            }
+            return Ok((!out.is_empty()).then_some(out));
+        }
         let count = self.sorted.len().min(max_rows.get());
         if count == 0 {
             return Ok(None);
@@ -524,6 +569,96 @@ mod budget_tests {
             assert_eq!(actual, full[..n]);
             assert!(sort.stats.bounded && !sort.stats.spilled);
         }
+    }
+
+    #[test]
+    fn signed_runs_merge_stable_nulls_and_ties_across_pulls() {
+        use std::cmp::Reverse;
+
+        let layout = RowLayout::new(vec![ColumnDesc::new(Oid::INT8.sql_type(), true); 3]);
+        let keys = [
+            SortKey { descending: true, nulls_first: true, ..KEY },
+            SortKey { slot: InputSlot(1), ..KEY },
+        ];
+        let rows: Vec<_> = (0..2049).map(|n| vec![
+            match n % 11 {
+                0 => ScalarValue::NULL,
+                1 => ScalarValue::bigint(i64::MIN),
+                2 => ScalarValue::bigint(i64::MAX),
+                value => ScalarValue::bigint(value - 6),
+            },
+            if n % 7 == 0 { ScalarValue::NULL } else { ScalarValue::bigint(n % 3) },
+            ScalarValue::bigint(n),
+        ]).collect();
+        let mut expected = rows.clone();
+        expected.sort_by_key(|row| {
+            let first = row[0].as_i64().unwrap();
+            let second = row[1].as_i64().unwrap();
+            (first.is_some(), Reverse(first), second.is_none(), second)
+        });
+
+        // The hard limit alone forces more runs than a single merge can open.
+        let budget = MemoryBudget::new(4096, Some(128 * 1024));
+        let mut sort: Sort<'_, Failure> = Sort::new(&keys, &layout, &|| Ok(()), &budget).unwrap();
+        let mut input = rows.chunks(17);
+        let mut actual = Vec::new();
+        let mut demand = NonZeroUsize::new(17).unwrap();
+        while let Some(batch) = sort.next_batch(
+            &mut |_| Ok(input.next().map(<[_]>::to_vec)), demand,
+        ).unwrap() {
+            assert!(!batch.is_empty() && batch.len() <= demand.get());
+            actual.extend(batch);
+            demand = NonZeroUsize::new(7).unwrap();
+        }
+        assert_eq!(actual, expected);
+        assert!(sort.stats.spilled);
+        budget.reserve().grow(4096).unwrap();
+    }
+
+    #[test]
+    fn signed_sort_respects_spill_limits_and_releases_after_cancellation() {
+        let layout = RowLayout::new(vec![ColumnDesc::new(Oid::INT8.sql_type(), true); 2]);
+        let rows: Vec<_> = (0..257).rev().map(|n| vec![
+            ScalarValue::bigint(n % 5), ScalarValue::bigint(n),
+        ]).collect();
+        let mut expected = rows.clone();
+        expected.sort_by_key(|row| row[0].as_i64().unwrap());
+
+        let mut tiny_disk = MemoryBudget::new(64 * 1024, Some(100));
+        tiny_disk.sort_target = Some(4096);
+        assert!(matches!(
+            sorted(&rows, &layout, &tiny_disk, &|| Ok(())),
+            Err(Failure::Query(Error::SpillLimit))
+        ));
+        assert!(matches!(
+            sorted(&rows, &layout, &MemoryBudget::new(4096, None), &|| Ok(())),
+            Err(Failure::Limit)
+        ));
+
+        // The rows fit in RAM. The per-sort target must still force a spill.
+        let mut budget = MemoryBudget::new(64 * 1024, Some(10 * 1024));
+        budget.sort_target = Some(4096);
+        let cancelled = std::cell::Cell::new(false);
+        let check = || if cancelled.get() { Err(Failure::Cancelled) } else { Ok(()) };
+        let mut sort = Sort::new(&[KEY], &layout, &check, &budget).unwrap();
+        let mut source = Some(rows.clone());
+        let mut pull = |_| Ok(source.take());
+        let demand = NonZeroUsize::new(rows.len()).unwrap();
+        let first = sort.next_batch(&mut pull, demand).unwrap().unwrap();
+        assert_eq!(first, expected);
+        assert!(sort.stats.spilled);
+        budget.reserve().grow(64 * 1024).unwrap();
+
+        let mut sort = Sort::new(&[KEY], &layout, &check, &budget).unwrap();
+        let mut input = rows.chunks(3);
+        let mut pull = |_| Ok(input.next().map(<[_]>::to_vec));
+        let demand = NonZeroUsize::new(3).unwrap();
+        assert_eq!(sort.next_batch(&mut pull, demand).unwrap().unwrap(), expected[..3]);
+        cancelled.set(true);
+        assert!(matches!(sort.next_batch(&mut pull, demand), Err(Failure::Cancelled)));
+        drop(sort);
+        budget.reserve().grow(64 * 1024).unwrap();
+        assert_eq!(sorted(&rows, &layout, &budget, &|| Ok(())).unwrap(), expected);
     }
 
     #[test]

@@ -80,7 +80,7 @@ pub use query::Aggregate;
 pub use case::CaseExpr;
 pub use grouping::{BindingWarning, Grouping};
 pub use insert::{BoundInsert, InsertRow, InsertRows, WriteColumn};
-pub use lock::QueryLock;
+pub use lock::{explained_cursor_query, QueryLock};
 pub use partition::PartitionSelection;
 pub use options::{SelectOptionError, SelectOptions, bind_select_options};
 use namespace::Namespace;
@@ -122,6 +122,7 @@ pub struct BindingContext<'a> {
     catalog_types: bool,
     pub retain_column_labels: bool,
     defer_predicate_rewrite: bool,
+    preserve_boolean_groups: bool,
     copy_where: bool,
     pub sql_auto_is_null: bool,
     pub view_definitions: Option<&'a ViewDefinitions>,
@@ -185,6 +186,7 @@ impl Default for BindingContext<'_> {
             catalog_types: false,
             retain_column_labels: false,
             defer_predicate_rewrite: false,
+            preserve_boolean_groups: false,
             sql_auto_is_null: false,
             view_definitions: None,
             no_backslash_escapes: false,
@@ -421,22 +423,29 @@ fn bind_query_block<'sql>(
         return Ok(None);
     };
     if context.catalog_types { lock::check_grouping(query)?; }
+    // Only expressions matched against group keys need PostgreSQL's
+    // parenthesis structure. In particular, WHERE and ON can still read
+    // deeply nested AND/OR chains iteratively.
+    let grouped_context = BindingContext {
+        preserve_boolean_groups: context.catalog_types && query.grouping().is_some(),
+        ..context
+    };
     let grouping = match query.grouping() {
         Some(grouping) => {
-            let Some(grouping) = grouping::GroupingInput::read(grouping, context) else {
+            let Some(grouping) = grouping::GroupingInput::read(grouping, grouped_context) else {
                 return Ok(None);
             };
             Some(grouping)
         }
         None => None,
     };
-    let Some(having) = Conditions::read(query.having().map(parser::AstExpr::as_node), context) else {
+    let Some(having) = Conditions::read(query.having().map(parser::AstExpr::as_node), grouped_context) else {
         return Ok(None);
     };
     let Some(tail) = tail::TailInput::read(
         query.order(),
         query.limit(),
-        context,
+        grouped_context,
         tail::TailScope::Select,
     ) else {
         return Ok(None);
@@ -459,9 +468,9 @@ fn bind_query_block<'sql>(
         {
             expressions.push(ProjectionInput::ExistsStar);
         } else if let Some(base) = node.record_star().filter(|_| context.catalog_types && item.alias().is_none()) {
-            let Some(value) = OperandInput::read(base, context) else { return Ok(None) };
+            let Some(value) = OperandInput::read(base, grouped_context) else { return Ok(None) };
             expressions.push(ProjectionInput::RecordStar(value));
-        } else if let Some(operand) = OperandInput::read_operand(node, context, 0) {
+        } else if let Some(operand) = OperandInput::read_operand(node, grouped_context, 0) {
             if !context.catalog_types && !has_sources && parent.is_none() && operand.references_column() {
                 return Ok(None);
             }
@@ -501,7 +510,7 @@ fn bind_query_block<'sql>(
         };
         Some(bound)
     };
-    let Some(windows) = window::bind_named_windows(query.named_windows(), &namespace, context, catalog)?
+    let Some(windows) = window::bind_named_windows(query.named_windows(), &namespace, grouped_context, catalog)?
     else {
         return Ok(None);
     };
@@ -736,7 +745,7 @@ fn bind_query_block<'sql>(
         }),
         ..namespace
     };
-    let Some((mut grouping, having, tail::BoundTail { order, limit })) =
+    let Some((mut grouping, mut having, tail::BoundTail { mut order, limit })) =
         (|| -> error::Result<_> {
             // PostgreSQL resolves ordering expressions before grouping keys.
             let order_first = if context.catalog_types {
@@ -771,7 +780,7 @@ fn bind_query_block<'sql>(
                 }
             };
             if query.distinct_on().len() > 0 {
-                let Some(keys) = tail::TailInput::read(query.distinct_on(), None, context, tail::TailScope::Select)
+                let Some(keys) = tail::TailInput::read(query.distinct_on(), None, grouped_context, tail::TailScope::Select)
                     else { return Ok(None) };
                 let Some(keys) = keys.bind(&output, context, catalog)? else { return Ok(None) };
                 options.requested_order = tail.order.len();
@@ -787,12 +796,28 @@ fn bind_query_block<'sql>(
         return Ok(None);
     };
     if context.catalog_types {
-        grouping::check_grouping_arguments(&projection, grouping.as_ref(), &having, &order)?;
+        if let Some(group) = &grouping {
+            grouping::bind_grouped_subqueries(
+                &mut projection, &mut order, &mut having, group,
+                &state.subqueries.borrow(), &mut state.grouping_arguments.borrow_mut(),
+            );
+        }
+        let output = Namespace { output: Some(&projection), ..namespace };
+        grouping::check_grouping_arguments(&projection, grouping.as_ref(), &state.grouping_arguments.borrow())?;
         if let Some(builtins) = catalog.builtins() {
             grouping::check_columns(query, &output, grouping.as_mut(), &having, &order, builtins)?;
         }
         if let Some(group) = &grouping {
-            set::check_group_keys("GROUP BY", group.keys.iter().filter_map(|key| set::group_key_type(output.target(&key.expression))))?;
+            let key_types = group.keys.iter().map(|key| set::group_key_type(output.target(&key.expression)));
+            if group.sets.is_empty() {
+                set::check_group_keys("GROUP BY", key_types.flatten())?;
+            } else {
+                // Each expanded set needs a common grouping method only for its own keys.
+                let key_types = key_types.collect::<Vec<_>>();
+                for members in &group.sets {
+                    set::check_group_keys("GROUP BY", members.iter().filter_map(|&i| key_types[i]))?;
+                }
+            }
         }
         lock::check_output(query, options.distinct, projection.iter().map(|item| &item.expression)
             .chain(order.iter().map(|key| &key.expression)))?;
@@ -940,6 +965,7 @@ struct ParseState<'sql> {
     fulltext: Cell<namespace::FulltextMatches>,
     subqueries: RefCell<Vec<Query<'sql>>>,
     correlated_aggregates: RefCell<Vec<Option<usize>>>,
+    grouping_arguments: RefCell<Vec<Expr>>,
 }
 
 impl<'sql> ParseState<'sql> {

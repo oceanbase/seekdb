@@ -215,6 +215,11 @@ pub(super) enum Action {
         branches: Vec<(Expression, Vec<Statement>)>,
         else_body: Vec<Statement>,
     },
+    Case {
+        operand: Option<(String, Expression)>,
+        branches: Vec<(Expression, Vec<Statement>)>,
+        else_body: Option<Vec<Statement>>,
+    },
     Assign {
         slot: usize,
         path: Option<Box<AssignmentPath>>,
@@ -522,6 +527,30 @@ impl Compiler<'_, '_> {
         }
     }
 
+    fn case_condition(
+        &self,
+        mut values: Vec<BlockExpr>,
+        operand: Option<&str>,
+        scope: Scope,
+    ) -> Expression {
+        let Some(name) = operand else {
+            return self.expression(values.pop().expect("searched CASE condition"), scope);
+        };
+        // Keep the original WHEN list together so SQL resolves equality operators,
+        // coerces unknown literals and handles NULL just as it does for IN.
+        let start = values[0].span.start;
+        let end = values.last().unwrap().span.end;
+        let mut sql = format!(r#"SELECT "{name}" IN ("#).into_bytes();
+        sql.extend_from_slice(&self.source[start..end]);
+        sql.extend_from_slice(b"\n)");
+        Expression {
+            assignment: None,
+            sql,
+            row: None,
+            variable: None,
+        }
+    }
+
     fn statements(
         &mut self,
         body: Vec<BlockStatement>,
@@ -615,6 +644,30 @@ impl Compiler<'_, '_> {
                         .collect::<error::Result<_>>()?,
                     else_body: self.statements(else_body, scope)?,
                 },
+                BlockAction::Case { operand, branches, else_body } => {
+                    let operand = operand.map(|expr| {
+                        let mut index = offset;
+                        let name = loop {
+                            let name = format!("__Case__Variable_{index}__");
+                            if self.namespace.lookup(scope, None, &name).is_none() {
+                                break name;
+                            }
+                            index += 1;
+                        };
+                        (name, self.expression(expr, scope))
+                    });
+                    let name = operand.as_ref().map(|(name, _)| name.as_str());
+                    let mut compiled = Vec::with_capacity(branches.len());
+                    for (values, body) in branches {
+                        let condition = self.case_condition(values, name, scope);
+                        compiled.push((condition, self.statements(body, scope)?));
+                    }
+                    Action::Case {
+                        operand,
+                        branches: compiled,
+                        else_body: else_body.map(|body| self.statements(body, scope)).transpose()?,
+                    }
+                }
                 BlockAction::Assign {
                     name,
                     subscripts,

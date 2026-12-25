@@ -47,20 +47,41 @@ impl Datum {
         let mut values = values.into_iter().flatten();
         let mut fields = Vec::with_capacity(columns.len());
         for column in columns {
-            let ty = column.1.clone();
             let value = values.next().unwrap_or(ScalarValue::NULL);
-            fields.push(Field {
-                name: column.0.clone(),
-                value: if !value.is_null() && layouts.slots(ty.oid()).is_some() {
-                    let text = resolver.output(&value, Oid::TEXT)?;
-                    Self::decode_record(resolver, ty.clone(), text, 0, layouts)?
-                } else {
-                    Self::read(resolver, ty.clone(), value)?
-                },
-                ty,
-            });
+            // Keep the selected layout on the field too. It becomes part
+            // of the enclosing descriptor for RETURN ROW(record_expr, ...).
+            let ty = if column.1.oid() == Oid::RECORD {
+                match value.record_type() {
+                    Some(actual) => actual.clone(),
+                    None if value.is_null() && column.1.record_fields().is_none() => {
+                        SqlType::anonymous_record(Vec::new()).ok_or_else(sql_error::invalid_row)?
+                    }
+                    None => column.1.clone(),
+                }
+            } else {
+                column.1.clone()
+            };
+            // A projection (including a cursor, INTO or ROW constructor)
+            // may just forward a nested record or use a sibling column.
+            // Expand it only when the record itself becomes an expression.
+            let datum = if !value.is_null() && layouts.slots(ty.oid()).is_some() {
+                let text = resolver.output(&value, Oid::TEXT)?;
+                Self::decode_record(resolver, ty.clone(), text, 0, layouts)?
+            } else if ty.oid() == Oid::RECORD && !value.is_null() && value.named_record().is_none() {
+                Self::Scalar(Oid::RECORD, value)
+            } else {
+                Self::read(resolver, ty.clone(), value)?
+            };
+            fields.push(Field { name: column.0.clone(), ty, value: datum });
         }
         Ok(Self::Row(Oid::RECORD, fields))
+    }
+
+    pub(crate) fn expression(self, resolver: Resolver<'_>, ty: SqlType) -> error::Result<Self> {
+        match self {
+            Self::Scalar(Oid::RECORD, value) => Self::read(resolver, ty, value),
+            other => Ok(other),
+        }
     }
 
     pub(crate) fn read(
@@ -71,7 +92,8 @@ impl Datum {
         if value.is_null() {
             return Ok(Self::Null);
         }
-        let ty = ty.base_type().clone();
+        let ty = ty.base_type();
+        let ty = if ty.oid() == Oid::RECORD { value.record_type().unwrap_or(ty) } else { ty }.clone();
         if ty.is_composite() || ty.record_element().is_some() || ty.oid() == Oid::RECORD {
             if let Some(bytes) = value.as_bytes().map_err(|_| sql_error::invalid_row())? {
                 values::record::LayoutChange::check(bytes).map_err(|_| sql_error::datum_version_mismatch())?;
@@ -118,8 +140,10 @@ impl Datum {
         layouts: &sql_spi::RecordLayouts,
     ) -> error::Result<Self> {
         let ty = ty.base_type();
-        if let Some(ty) = ty.builtin() {
-            return Ok(Self::Scalar(ty, resolver.input(text, ty, -1)?));
+        if let Some(oid) = ty.builtin() {
+            // Bare literals carry text even when the declared field type is UNKNOWN.
+            let input = if oid == Oid::UNKNOWN { Oid::TEXT } else { oid };
+            return Ok(Self::Scalar(input, resolver.input(text, input, -1)?));
         }
         if depth >= 64 {
             return Err(sql_error::unsupported());
@@ -429,9 +453,16 @@ impl Datum {
                 }
             }
         }
-        Ok(ScalarValue::binary(
-            self.display(resolver)?.into_bytes().into(),
-        ))
+        let bytes = self.display(resolver)?.into_bytes().into();
+        if let (Oid::RECORD, Self::Row(_, fields)) = (target, self) {
+            let layout = fields.into_iter().map(|f| (f.name, f.ty)).collect();
+            // Some record producers still expose only a pseudo-type. A
+            // missing descriptor must not invalidate the rendered result.
+            if let Some(ty) = SqlType::anonymous_record(layout) {
+                return Ok(ScalarValue::record(bytes, ty));
+            }
+        }
+        Ok(ScalarValue::binary(bytes))
     }
 
     pub(crate) fn scalar(&self) -> error::Result<ScalarValue> {

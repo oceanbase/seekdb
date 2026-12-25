@@ -246,7 +246,15 @@ impl ScalarValue {
         if self.is_null() || ty.record_fields().is_none_or(|fields| fields.is_empty()) {
             return Ok(self);
         }
-        Ok(Self(Repr::TypedBytes(Arc::new((ValueLayout::Record(ty.clone()), self.into_bytes()?)))))
+        Ok(Self::record(self.into_bytes()?, ty.clone()))
+    }
+
+    /// A constructed row knows its exact shape, even when it has zero
+    /// columns. An empty *static* descriptor in with_record_type instead
+    /// means the concrete shape is determined by the value.
+    pub fn record(bytes: Arc<[u8]>, layout: SqlType) -> Self {
+        debug_assert!(layout.record_fields().is_some());
+        Self(Repr::TypedBytes(Arc::new((ValueLayout::Record(layout), bytes))))
     }
 
     pub fn with_prior_layout(self, change: crate::record::LayoutChange) -> Result<Self, Error> {
@@ -341,6 +349,7 @@ impl ScalarValue {
         match &self.0 {
             Repr::TypedBytes(row) => {
                 let extra = match &row.0 {
+                    ValueLayout::Record(ty) => ty.record_heap_bytes(),
                     ValueLayout::RecordArray(types) => types.capacity().saturating_mul(size_of::<SqlType>()),
                     _ => 0,
                 };

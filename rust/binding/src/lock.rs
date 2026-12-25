@@ -25,6 +25,44 @@ fn strength(query: Query<'_>) -> &'static str {
     }
 }
 
+/// Check cursor options before EXPLAIN can plan or analyze the query.
+pub fn explained_cursor_query(declaration: &parser::Node) -> error::Result<&parser::Node> {
+    use parser::CursorOption::*;
+    use sql_error::{Diagnostic, SqlState};
+
+    let has = |option| declaration.cursor_option(option);
+    if has(Scroll) && has(NoScroll) {
+        return Err(Diagnostic::error(SqlState::INVALID_CURSOR_DEFINITION,
+            "cannot specify both SCROLL and NO SCROLL").into());
+    }
+    if has(Asensitive) && has(Insensitive) {
+        return Err(Diagnostic::error(SqlState::INVALID_CURSOR_DEFINITION,
+            "cannot specify both ASENSITIVE and INSENSITIVE").into());
+    }
+    let node = declaration.cursor_query().ok_or_else(sql_error::invalid_row)?;
+    let query = node.as_query().ok_or_else(sql_error::invalid_row)?;
+    if query.with_clause().definitions().any(|definition| definition.query.as_query().is_none()) {
+        return Err(Diagnostic::error(SqlState::FEATURE_NOT_SUPPORTED,
+            "DECLARE CURSOR must not contain data-modifying statements in WITH").into());
+    }
+    if query.lock().is_some() && !query.sources().is_empty() {
+        let (state, prefix, reason, detail) = if has(Hold) {
+            (SqlState::FEATURE_NOT_SUPPORTED, "CURSOR WITH HOLD", "not supported", "Holdable")
+        } else if has(Scroll) {
+            (SqlState::FEATURE_NOT_SUPPORTED, "SCROLL CURSOR", "not supported", "Scrollable")
+        } else if has(Insensitive) {
+            (SqlState::INVALID_CURSOR_DEFINITION, "INSENSITIVE CURSOR", "not valid", "Insensitive")
+        } else {
+            return Ok(node);
+        };
+        let mut report = Diagnostic::error(state,
+            format!("DECLARE {prefix} ... FOR {} is {reason}", strength(query)));
+        report.detail = Some(format!("{detail} cursors must be READ ONLY."));
+        return Err(report.into());
+    }
+    Ok(node)
+}
+
 pub(super) fn check_set(query: Query<'_>) -> error::Result<()> {
     if query.lock().is_some() {
         return Err(sql_error::Diagnostic::error(sql_error::SqlState::FEATURE_NOT_SUPPORTED,

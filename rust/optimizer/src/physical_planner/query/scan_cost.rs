@@ -17,7 +17,7 @@ use catalog_types::{Column, ColumnVisibility};
 use crate::physical_planner::cost;
 pub(super) use crate::physical_planner::cost::{cheap_rescan, heap_pages, index_pages_cost, prefer_unique_loop};
 
-pub(super) fn prefer_covering(rows: f32, payload: i64, columns: &[Column], keys: &[u64]) -> bool {
+pub(super) fn prefer_covering(rows: f32, payload: i64, columns: &[Column], keys: &[u64], random_page_cost: f64) -> bool {
     let width = |c: &Column| i64::from(c.column_type.sql_type.oid().len_bytes());
     let mut key_bytes = 0;
     for key in keys {
@@ -35,7 +35,7 @@ pub(super) fn prefer_covering(rows: f32, payload: i64, columns: &[Column], keys:
         .filter(|c| c.visibility != ColumnVisibility::Hidden)
         .map(|c| width(c).max(0))
         .sum();
-    cost::prefer_covering(rows, payload.max(fixed), key_bytes)
+    cost::prefer_covering(rows, payload.max(fixed), key_bytes, random_page_cost)
 }
 
 // Keep the planner's work_mem estimate in tuple bytes, as for

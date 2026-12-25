@@ -120,8 +120,16 @@ impl ScalarEntry {
             } else {
                 signature.args[index]
             };
-            if expected == Oid::ANY_RANGE && argument.range_subtype() == Some(result) {
-                continue;
+            if expected == Oid::ANY_RANGE {
+                if signature.comparison.is_some() {
+                    if argument.base_type().oid() != Oid::INT4_RANGE {
+                        return Err(PrepareError::ArgumentType(index));
+                    }
+                    continue;
+                }
+                if argument.range_subtype() == Some(result) {
+                    continue;
+                }
             }
             if expected == Oid::RECORD && argument.base_type().is_composite() {
                 continue;

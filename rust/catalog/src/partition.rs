@@ -22,6 +22,7 @@ mod tree;
 mod join;
 pub use join::JoinRestriction;
 pub(crate) use tree::Dispatch;
+pub use tree::{Equality, RestrictionKey};
 mod keys;
 mod record;
 pub(crate) use record::RecordOrder;
@@ -41,6 +42,7 @@ enum KeyOrder {
     Array(Oid),
     Int4Range,
     Record(RecordOrder),
+    Enum(sql_types::SqlType),
     Sql(std::sync::Arc<row_store::RowExpression>),
     Hash(std::sync::Arc<row_store::RowExpression>),
 }
@@ -86,6 +88,11 @@ impl KeyOrder {
         Ok(match (self, left, right) {
             (Self::BlankPadded, Datum::Text(a), Datum::Text(b)) => unpad(a).cmp(unpad(b)),
             (Self::Record(order), Datum::Text(a), Datum::Text(b)) => order.compare(a, b)?,
+            (Self::Enum(ty), Datum::Enum(a), Datum::Enum(b)) => {
+                let members = ty.enum_members().ok_or(Error::InvalidCatalog)?;
+                let rank = |member| members.rank(member).ok_or(Error::InvalidPartition);
+                rank(*a)?.cmp(&rank(*b)?)
+            }
             (Self::Int4Range, Datum::Text(a), Datum::Text(b)) => {
                 let parse = |v: &[u8]| sql_types::postgres::Int4Range::from_bytes(v).ok_or(Error::InvalidCatalog);
                 parse(a)?.cmp(&parse(b)?)
@@ -135,7 +142,32 @@ pub struct Key {
     pub collation: Oid,
 }
 
+/// The operator class uses a polymorphic input for named enums and records.
+/// Bound coercion and pruning still need the concrete declaration.
+pub fn key_input(ty: &sql_types::SqlType) -> Oid {
+    if ty.is_named_enum() {
+        Oid::ANYENUM
+    } else {
+        ty.base_type().builtin().unwrap_or(Oid::RECORD)
+    }
+}
+
 impl Strategy {
+    pub(crate) fn supports_key(self, input: Oid) -> bool {
+        match input {
+            Oid::INT2 | Oid::INT4 | Oid::INT8 | Oid::DATE | Oid::BOOL | Oid::TEXT
+            | Oid::BPCHAR | Oid::VARCHAR | Oid::INT2_ARRAY | Oid::INT4_ARRAY
+            | Oid::NUMERIC_ARRAY | Oid::FLOAT4_ARRAY | Oid::FLOAT8_ARRAY => true,
+            Oid::INT8_ARRAY => self == Self::Hash,
+            Oid::ANYENUM => self == Self::List,
+            Oid::NUMERIC | Oid::FLOAT4 | Oid::FLOAT8 | Oid::TIMESTAMP | Oid::MONEY
+            | Oid::RECORD | Oid::INT4_RANGE | Oid::OID_ARRAY | Oid::TEXT_ARRAY => {
+                self != Self::Hash
+            }
+            _ => false,
+        }
+    }
+
     pub(crate) fn code(self) -> &'static str {
         match self {
             Self::Range => "r",
@@ -162,6 +194,8 @@ impl Partitioned {
 pub enum Datum {
     Min,
     Null,
+    /// The member OID survives label changes and sort position renumbering.
+    Enum(Oid),
     Number(i64),
     /// Widened, canonical bits keep infinities and NaN lossless in JSON bounds.
     Float(i64),
@@ -206,9 +240,16 @@ impl Bound {
             .map_err(|_| Error::InvalidCatalog)
     }
 
-    pub(crate) fn validate(&self, strategy: Strategy, types: &[Oid]) -> Result<()> {
+    pub(crate) fn validate(
+        &self,
+        strategy: Strategy,
+        types: &[Oid],
+        members: Option<&sql_types::EnumMembers>,
+    ) -> Result<()> {
         let valid = |d: &Datum, t: Oid| match d {
             Datum::Min | Datum::Max | Datum::Null => true,
+            Datum::Enum(member) => t == Oid::ANYENUM
+                && members.is_some_and(|values| values.rank(*member).is_some()),
             Datum::Float(_) => matches!(t, Oid::FLOAT4 | Oid::FLOAT8),
             Datum::Numeric(_) => t == Oid::NUMERIC,
             Datum::Number(n) => match t {
@@ -270,6 +311,13 @@ fn hash_bytes(bytes: &[u8]) -> u64 {
     sql_types::postgres::hash_bytes_extended(bytes, HASH_PARTITION_SEED)
 }
 
+// PostgreSQL folds int8 so equal int2, int4 and int8 values hash alike.
+fn hash_integer(value: i64) -> u64 {
+    let high = (value >> 32) as u32;
+    let key = (value as u32) ^ if value >= 0 { high } else { !high };
+    hash_bytes(&key.to_le_bytes())
+}
+
 // bpchar ignores only trailing ASCII spaces, including in hash support.
 fn unpad(value: &[u8]) -> &[u8] {
     let end = value.iter().rposition(|&byte| byte != b' ').map_or(0, |i| i + 1);
@@ -294,14 +342,10 @@ fn hash_key(values: &[Datum], orders: &[KeyOrder]) -> Result<u64> {
                 let Ok(Some(n)) = value.as_i64() else { return Err(Error::InvalidPartition) };
                 n as u64
             }
-            (_, Datum::Numeric(_) | Datum::Float(_)) => return Err(Error::InvalidPartition),
-            (_, Datum::Number(n)) => {
-                let high = (n >> 32) as u32;
-                let key = (*n as u32) ^ if *n >= 0 { high } else { !high };
-                hash_bytes(&key.to_le_bytes())
-            }
+            (_, Datum::Numeric(_) | Datum::Float(_) | Datum::Enum(_)) => return Err(Error::InvalidPartition),
+            (_, Datum::Number(n)) => hash_integer(*n),
             (KeyOrder::BlankPadded, Datum::Text(value)) => hash_bytes(unpad(value)),
-            (KeyOrder::Array(ty @ (Oid::NUMERIC_ARRAY | Oid::FLOAT4_ARRAY | Oid::FLOAT8_ARRAY)), Datum::Text(value)) => {
+            (KeyOrder::Array(ty), Datum::Text(value)) => {
                 let order = values::order_key::ArrayOrder::new(*ty).ok_or(Error::InvalidCatalog)?;
                 array_hash::hash(order, value)?
             }
@@ -333,6 +377,7 @@ pub struct PartitionMap {
     relation: String,
     key_label: String,
     pub(crate) types: Vec<Oid>,
+    collations: Vec<Oid>,
     orders: Vec<KeyOrder>,
     pub(crate) items: Vec<(Oid, Bound)>,
     pub(crate) default: Option<Oid>,
@@ -367,6 +412,7 @@ impl PartitionMap {
     pub fn key_type(&self, i: usize) -> sql_types::SqlType {
         match &self.orders[i] {
             KeyOrder::Record(record) => record.ty.clone(),
+            KeyOrder::Enum(ty) => ty.clone(),
             _ => self.types[i].sql_type(),
         }
     }
@@ -374,7 +420,7 @@ impl PartitionMap {
     pub fn hash_matches(&self, key: &[Datum], modulus: u32, remainder: u32) -> Result<bool> {
         if key.len() != self.orders.len() { return Err(Error::InvalidPartition); }
         let bound = Bound::Hash { modulus, remainder };
-        bound.validate(self.strategy, &self.types)?;
+        bound.validate(self.strategy, &self.types, None)?;
         bound.contains(self, key)
     }
 
@@ -443,7 +489,11 @@ impl PartitionMap {
     }
 
     pub fn validate(&self, bound: &Bound) -> Result<()> {
-        bound.validate(self.strategy, &self.types)?;
+        let members = match self.orders.as_slice() {
+            [KeyOrder::Enum(ty)] => ty.enum_members(),
+            _ => None,
+        };
+        bound.validate(self.strategy, &self.types, members)?;
         if matches!(bound, Bound::Range(lo, hi) if !self.compare(lo, hi)?.is_lt()) {
             return Err(Error::InvalidPartition);
         }

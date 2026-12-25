@@ -82,12 +82,16 @@ impl<'sql> SessionDefaults<'sql> {
         Ok(Self { database, role, change })
     }
 
-    pub fn execute(self, ddl: &Ddl<'_, impl catalog_storage::SchemaChange>) -> error::Result<&'static str> {
+    pub fn execute(
+        self,
+        ddl: &Ddl<'_, impl catalog_storage::SchemaChange>,
+        can_reset: impl Fn(&str) -> bool,
+    ) -> error::Result<&'static str> {
         let tag = if self.role.is_some() { "ALTER ROLE" } else { "ALTER DATABASE" };
         let role = self.role.filter(|name| !name.eq_ignore_ascii_case("all"));
         ddl.catalog.lock_settings(&ddl.storage)?;
         ddl.execute_cluster(|catalog| {
-            catalog.alter_defaults(self.database, role, self.change)?;
+            catalog.alter_defaults(self.database, role, self.change, can_reset)?;
             Ok(tag)
         })
     }

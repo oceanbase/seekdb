@@ -362,6 +362,7 @@ impl Parsed {
         if matches!(
             self.root.kind,
             Kind::Select | Kind::Returning | Kind::Insert | Kind::Update | Kind::Delete | Kind::Merge | Kind::Explain
+            | Kind::PgCall | Kind::PgDeclareCursor
         ) {
             bind(&mut self.root, mode, &mut lookup, &mut used, false)?;
         }
@@ -394,6 +395,205 @@ impl Parsed {
 mod tests {
     use super::*;
 
+    fn parse_explain(sql: &str) -> Parsed {
+        parse(
+            sql.as_bytes(),
+            SqlMode::default(),
+            ParseMode::Sql,
+            StackBounds {
+                low: 0,
+                high: usize::MAX,
+            },
+        )
+        .unwrap_or_else(|_| panic!("failed to parse {sql}"))
+    }
+
+    #[test]
+    fn postgres_explain_defaults_follow_the_final_format() {
+        use crate::query::{ExplainFormat, PgExplainOptions};
+        let options = |sql| {
+            parse_explain(sql)
+                .root()
+                .explained_select()
+                .unwrap()
+                .1
+        };
+        let text = PgExplainOptions {
+            costs: true,
+            ..Default::default()
+        };
+        let analyzed = PgExplainOptions {
+            analyze: true,
+            buffers: true,
+            timing: true,
+            summary: true,
+            ..text
+        };
+        assert_eq!(options("EXPLAIN SELECT 1"), ExplainFormat::Postgres(text));
+        assert_eq!(
+            options("EXPLAIN VERBOSE SELECT 1"),
+            ExplainFormat::Postgres(PgExplainOptions {
+                verbose: true,
+                ..text
+            })
+        );
+        assert_eq!(
+            options("EXPLAIN ANALYZE SELECT 1"),
+            ExplainFormat::Postgres(analyzed)
+        );
+        assert_eq!(
+            options("EXPLAIN (ANALYZE, COSTS OFF, BUFFERS OFF) SELECT 1"),
+            ExplainFormat::Postgres(PgExplainOptions {
+                costs: false,
+                buffers: false,
+                ..analyzed
+            })
+        );
+        assert_eq!(
+            options("EXPLAIN (COSTS OFF, COSTS ON, BUFFERS) DELETE FROM t"),
+            ExplainFormat::Postgres(PgExplainOptions {
+                buffers: true,
+                ..text
+            })
+        );
+        let json = PgExplainOptions {
+            output: crate::query::PgExplainOutput::Json,
+            analyze: true,
+            ..Default::default()
+        };
+        assert_eq!(
+            options("EXPLAIN (FORMAT TEXT, ANALYZE, FORMAT JSON) SELECT 1"),
+            ExplainFormat::Postgres(json)
+        );
+        let unsupported = parse_explain("EXPLAIN (ANALYZE, FORMAT JSON, COSTS ON) SELECT 1");
+        assert!(matches!(
+            unsupported.root().explain_option_error(),
+            Some(crate::query::ExplainOptionError::UnsupportedFormat)
+        ));
+        assert_eq!(
+            options("EXPLAIN (ANALYZE, FORMAT JSON, COSTS ON, COSTS OFF) SELECT 1"),
+            ExplainFormat::Postgres(json)
+        );
+        assert_eq!(
+            options("EXPLAIN (FORMAT JSON, COSTS ON, FORMAT TEXT) SELECT 1"),
+            ExplainFormat::Postgres(text)
+        );
+    }
+
+    #[test]
+    fn postgres_explain_serialization_and_io() {
+        use crate::query::{ExplainFormat, PgExplainOutput, PgSerialize};
+        fn options(sql: &str) -> crate::query::PgExplainOptions {
+            let parsed = parse_explain(sql);
+            assert!(parsed.root().explain_option_error().is_none(), "{sql}");
+            let (_, ExplainFormat::Postgres(options)) = parsed.root().explained_select().unwrap()
+            else {
+                panic!("{sql}")
+            };
+            options
+        }
+        let yaml = options("EXPLAIN (ANALYZE, SERIALIZE, BUFFERS, IO, FORMAT YAML) SELECT 1");
+        assert_eq!(yaml.output, PgExplainOutput::Yaml);
+        assert_eq!(yaml.serialize, Some(PgSerialize::Text));
+        assert!(yaml.io && yaml.buffers && yaml.timing && yaml.summary);
+        let binary = options("EXPLAIN (ANALYZE, SERIALIZE TEXT, SERIALIZE BINARY, TIMING OFF, FORMAT JSON) SELECT 1");
+        assert_eq!(binary.serialize, Some(PgSerialize::Binary));
+        assert!(binary.costs && binary.buffers && binary.summary && !binary.timing && !binary.io);
+        for value in ["ON", "TRUE", "1", "+01", "0x01", "'TrUe'"] {
+            let json = options(&format!("EXPLAIN (ANALYZE, FORMAT JSON, IO {value}) SELECT 1"));
+            assert!(json.io && json.timing && json.summary && json.buffers && json.costs);
+        }
+        for value in ["NONE", "OFF"] {
+            let off = options(&format!("EXPLAIN (SERIALIZE, SERIALIZE {value}, IO, IO 0) SELECT 1"));
+            assert_eq!(off, options("EXPLAIN SELECT 1"));
+        }
+        let creation = parse_explain(
+            "EXPLAIN (ANALYZE, BUFFERS OFF, SERIALIZE) CREATE TEMP TABLE t AS SELECT 1 AS i",
+        );
+        let (_, options) = creation.root().explained_creation().unwrap();
+        assert_eq!(options.serialize, Some(PgSerialize::Text));
+        assert!(!options.buffers);
+    }
+
+    #[test]
+    fn postgres_explain_reports_invalid_arguments_before_option_conflicts() {
+        use crate::query::ExplainOptionError;
+        for value in ["ON", "TRUE", "FALSE", "1", "0", "'TEXT'"] {
+            let sql = format!("EXPLAIN (SERIALIZE {value}, SERIALIZE OFF, IO) SELECT 1");
+            let parsed = parse_explain(&sql);
+            assert!(matches!(
+                parsed.root().explain_option_error(),
+                Some(ExplainOptionError::InvalidSerialize { offset: 9, .. })
+            ));
+        }
+        for value in ["'1'", "yes", "2", "-1"] {
+            let sql = format!("EXPLAIN (IO {value}, IO OFF, SERIALIZE bogus) SELECT 1");
+            let parsed = parse_explain(&sql);
+            assert!(matches!(
+                parsed.root().explain_option_error(),
+                Some(ExplainOptionError::InvalidIo)
+            ));
+        }
+        let io = parse_explain("EXPLAIN (SERIALIZE, IO) EXECUTE p");
+        assert!(matches!(
+            io.root().explain_option_error(),
+            Some(ExplainOptionError::IoRequiresAnalyze)
+        ));
+        let serialize = parse_explain("EXPLAIN (SERIALIZE BINARY, IO FALSE) SELECT 1");
+        assert!(matches!(
+            serialize.root().explain_option_error(),
+            Some(ExplainOptionError::SerializeRequiresAnalyze)
+        ));
+    }
+
+    #[test]
+    fn postgres_explain_normalizes_options_before_dispatch() {
+        use crate::query::{ExplainFormat, ExplainOptionError};
+        let cursor = parse_explain(
+            "EXPLAIN ANALYZE VERBOSE DECLARE c CURSOR FOR SELECT 1",
+        );
+        let (target, ExplainFormat::Postgres(options)) = cursor.root().explained_select().unwrap()
+        else {
+            panic!()
+        };
+        assert_eq!(target.kind(), Kind::PgDeclareCursor);
+        assert!(options.analyze && options.verbose && options.buffers && options.costs);
+        let creation = parse_explain(
+            "EXPLAIN ANALYZE VERBOSE CREATE TABLE t AS SELECT 1 AS i",
+        );
+        assert_eq!(creation.root().explained_creation().unwrap().1, options);
+        let execution = parse_explain("EXPLAIN (VERBOSE, ANALYZE) EXECUTE p(1)");
+        assert_eq!(execution.root().explained_execution().unwrap().1, options);
+        let bare = parse_explain("EXPLAIN EXECUTE p");
+        assert!(bare.root().explained_execution().unwrap().1.costs);
+        let invalid = parse_explain("EXPLAIN (FORMAT bogus) DECLARE c CURSOR FOR SELECT 1");
+        assert!(matches!(
+            invalid.root().explain_option_error(),
+            Some(ExplainOptionError::InvalidFormat { .. })
+        ));
+        let yaml = parse_explain("EXPLAIN (FORMAT YAML) EXECUTE p");
+        let display = yaml.root().explained_execution().unwrap().1;
+        assert_eq!(display.output, crate::query::PgExplainOutput::Yaml);
+        assert!(display.costs);
+        let unsupported = parse_explain("EXPLAIN (FORMAT XML) EXECUTE p");
+        assert!(matches!(
+            unsupported.root().explain_option_error(),
+            Some(ExplainOptionError::UnsupportedFormat)
+        ));
+        let invalid = parse_explain("EXPLAIN (GENERIC_PLAN, ANALYZE) SELECT $1");
+        assert!(matches!(
+            invalid.root().explain_option_error(),
+            Some(ExplainOptionError::AnalyzeGenericPlan)
+        ));
+        let valid = parse_explain("EXPLAIN (GENERIC_PLAN, ANALYZE, GENERIC_PLAN FALSE) SELECT 1");
+        assert!(valid.root().explain_option_error().is_none());
+        let timing = parse_explain("EXPLAIN (TIMING) CREATE TABLE t AS SELECT 1 AS i");
+        assert!(matches!(
+            timing.root().explain_option_error(),
+            Some(ExplainOptionError::TimingRequiresAnalyze)
+        ));
+    }
+
     #[test]
     fn pl_parameters_share_slots_and_reject_unknown_ordinals() {
         let statement = |sql: &[u8]| parse(
@@ -409,6 +609,9 @@ mod tests {
         let mut query = statement(b"SELECT $2, v, f.v, b.v, t.v, b.r.v FROM t");
         assert_eq!(query.bind_external_parameters(crate::NameConflict::PreferParameter, lookup).unwrap(), [7, 3, 8]);
         assert_eq!(query.parameters(), 3);
+        for sql in [b"CALL log_entry(v)".as_slice(), b"DECLARE c CURSOR FOR SELECT $2"] {
+            assert_eq!(statement(sql).bind_external_parameters(crate::NameConflict::PreferColumn, lookup).unwrap(), [7]);
+        }
         for sql in [b"INSERT INTO t(v) VALUES (1)".as_slice(), b"UPDATE t SET v = 1"] {
             assert!(statement(sql).bind_external_parameters(crate::NameConflict::PreferParameter, lookup).unwrap().is_empty());
         }

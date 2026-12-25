@@ -776,6 +776,47 @@ fn aggregate_and_window_modifiers_follow_the_resolved_kind() {
 }
 
 #[test]
+fn grouped_filters_read_parenthesized_chains_at_one_depth() {
+    use crate::predicate::PredicateInput;
+    for operator in ["AND", "OR"] {
+        let sql = format!(
+            "SELECT 1 GROUP BY TRUE OR FALSE HAVING TRUE {operator} (TRUE {operator} (TRUE {operator} TRUE))"
+        );
+        let parsed = parse_postgres(&sql);
+        let having = parsed.root().as_query().unwrap().having().unwrap();
+        let context = BindingContext {
+            catalog_types: true,
+            preserve_boolean_groups: true,
+            ..BindingContext::default()
+        };
+        // Exercise the depth boundary without requiring a deep parser stack.
+        let depth = crate::scalar::MAX_EXPRESSION_DEPTH - 2;
+        let Some(PredicateInput::Logical(_, operands, groups)) =
+            PredicateInput::read(having.as_node(), context, depth)
+        else {
+            panic!("expected logical operands");
+        };
+        assert_eq!(operands.len(), 4);
+        assert_eq!(groups.len(), 2);
+    }
+}
+
+#[test]
+fn where_chains_stay_flat_even_in_grouped_queries() {
+    for operator in ["AND", "OR"] {
+        let sql = format!(
+            "SELECT 1 WHERE NOT (TRUE {operator} (TRUE {operator} TRUE)) GROUP BY 1"
+        );
+        inspect_query(&sql, |query| {
+            let [Predicate::Not(Expr::Predicate(test))] = query.filter.as_slice() else {
+                panic!("expected negated filter");
+            };
+            assert!(matches!(test.as_ref(), Predicate::Logical { operands, .. } if operands.len() == 3));
+        }).unwrap();
+    }
+}
+
+#[test]
 fn binds_group_conflicts_and_having_in_clause_order() {
     let sql = r#"SELECT secret AS "Id", count(*) AS n FROM db.tab
                  GROUP BY "Id" HAVING "Id" > 0 AND n >= $1"#;

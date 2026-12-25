@@ -71,6 +71,8 @@ pub enum Function {
     /// The row is followed by its optional formatting flag and field names.
     JsonRecord { pretty: bool },
     JsonArray { absent: bool, returning: Oid },
+    /// FROM unnest(a, b, ...) pairs independently typed arrays by position.
+    UnnestArrays,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -427,6 +429,7 @@ impl crate::Expr {
                 if matches!(
                     f,
                     sql_types::postgres::routines::SessionFunction::JsonPopulate { .. }
+                        | sql_types::postgres::routines::SessionFunction::UnnestArrays
                         | sql_types::postgres::routines::SessionFunction::Unnest(_)
                         | sql_types::postgres::routines::SessionFunction::ExpandArray(_)
                 ) {
@@ -473,6 +476,7 @@ impl Function {
         use sql_types::postgres::routines::SessionFunction;
         Some(match self {
             Self::Procedure(p) => routine(p.oid)?.implementation,
+            Self::UnnestArrays => Implementation::Session(SessionFunction::UnnestArrays),
             Self::RangeConstructor(oid) => Implementation::Session(SessionFunction::RangeConstructor(oid)),
             Self::RecordInput(oid) => Implementation::Session(SessionFunction::RecordInput(oid)),
             Self::DomainCast(oid, position) => Implementation::Session(SessionFunction::DomainInput(oid, position)),
@@ -567,7 +571,7 @@ impl ProcedureRef {
 
 /// Binder has already rejected incompatible explicit collations. Prefer an
 /// explicit choice, then non-default column collation, then database default.
-pub fn input_collation(operands: &[Expr]) -> Option<Oid> {
+pub fn input_collation<'a>(operands: impl IntoIterator<Item = &'a Expr>) -> Option<Oid> {
     let mut selected = None;
     for operand in operands {
         let Some(input) = operand.sql_type() else { continue };

@@ -662,7 +662,12 @@ fn resolve_column(
                 table.columns.iter()
                     .filter(move |column| names_equal(&column.name, name)
                         && (!qualifier.is_empty() || !table.requires_qualifier(column)))
-                    .take(if context.catalog_types && matches!(table.relation, crate::RangeTableEntry::Derived { .. }) {
+                    // Derived tables and FROM functions can expose multiple
+                    // columns with the same name even within a single range.
+                    .take(if context.catalog_types && matches!(table.relation,
+                        crate::RangeTableEntry::Derived { .. }
+                        | crate::RangeTableEntry::Generator { function_source: true, .. })
+                    {
                         2
                     } else { 1 })
                     .filter_map(move |column| {

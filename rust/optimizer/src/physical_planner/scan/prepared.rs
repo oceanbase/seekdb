@@ -91,6 +91,7 @@ pub const PROBE_LIMIT: usize = 128;
 
 pub struct Estimate<I> {
     pub rows: f64,
+    pub random_page_cost: f64,
     pub probe: Option<(I, usize, ScalarValue)>,
 }
 
@@ -111,7 +112,7 @@ impl Equality {
         };
         let sequential = sequential_cost(sample.rows);
         if let Some((index, hits, value)) = sample.probe {
-            let probe = 4.0 + hits as f64 * 0.025;
+            let probe = sample.random_page_cost + hits as f64 * 0.025;
             if hits < PROBE_LIMIT && probe < sequential {
                 *path = ScanAccess::Secondary {
                     index,
@@ -135,10 +136,12 @@ mod tests {
 
     #[test]
     fn a_custom_scan_needs_a_cheaper_uncapped_probe() {
-        for (rows, hits, indexed) in [
-            (10., 1, false),
-            (1000., 1, true),
-            (1000., PROBE_LIMIT, false),
+        for (rows, hits, random_page_cost, indexed) in [
+            (10., 1, 4., false),
+            (10., 1, 1., true),
+            (1000., 1, 4., true),
+            (1000., 1, 25., false),
+            (1000., PROBE_LIMIT, 4., false),
         ] {
             let mut plan = crate::OptimizedPlan {
                 root: Operator::Scan {
@@ -159,6 +162,7 @@ mod tests {
                     assert_eq!((*table, column, param), (1, 2, 0));
                     Ok::<_, ()>(Some(Estimate {
                         rows,
+                        random_page_cost,
                         probe: Some((3, hits, ScalarValue::integer(7))),
                     }))
                 })

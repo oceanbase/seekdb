@@ -107,6 +107,92 @@ pub(super) fn query(session: &mut Session, sql: &str) -> Result<Vec<Vec<ScalarVa
 }
 
 #[test]
+fn explain_query_id_is_a_verbose_statement_property() {
+    let dir = tempfile::tempdir().unwrap();
+    let instance = Instance::open(dir.path()).unwrap();
+    let config = Arc::new(Config::open(&dir.path().join("etc/test.conf"), Default::default()).unwrap());
+    let mut session = Session::new(instance.main, config, || false, 1);
+    let mut explain = |sql: &str| {
+        query(&mut session, sql).unwrap().into_iter().map(|row| {
+            String::from_utf8(row[0].as_bytes().unwrap().unwrap().to_vec()).unwrap()
+        }).collect::<Vec<_>>()
+    };
+    for mode in ["off", "auto"] {
+        explain(&format!("SET compute_query_id = {mode}"));
+        let lines = explain("EXPLAIN (VERBOSE, COSTS OFF) SELECT 1");
+        assert_eq!(lines, ["Result", "  Output: 1"], "{mode}");
+    }
+    explain("SET compute_query_id = on");
+    assert_eq!(explain("EXPLAIN (COSTS OFF) SELECT 1"), ["Result"]);
+    explain("SET enable_seqscan = off");
+    let lines = explain("EXPLAIN (VERBOSE, SETTINGS, MEMORY, SUMMARY) SELECT 1");
+    let settings = lines.iter().position(|line| line.starts_with("Settings:")).unwrap();
+    let label = &lines[settings + 1];
+    let id: i64 = label.strip_prefix("Query Identifier: ").unwrap().parse().unwrap();
+    assert_ne!(id, 0);
+    assert_eq!(lines[settings + 2], "Planning:");
+
+    let json = explain("EXPLAIN (VERBOSE, ANALYZE, FORMAT JSON) SELECT 22");
+    let json: serde_json::Value = serde_json::from_str(&json[0]).unwrap();
+    assert_eq!(json[0]["Query Identifier"].as_i64(), Some(id));
+    assert!(json[0]["Plan"].get("Query Identifier").is_none());
+    let yaml = explain("EXPLAIN (VERBOSE, FORMAT YAML) SELECT 33");
+    assert!(yaml[0].ends_with(&format!("\n  {label}")));
+
+    explain("CREATE TABLE items(k int)");
+    explain("CREATE TABLE incoming(k int)");
+    explain("PREPARE lookup(int) AS SELECT * FROM items WHERE k = $1");
+    explain("PREPARE remove_item(int) AS DELETE FROM items WHERE k = $1");
+    let mut identifier = |sql: &str| {
+        let lines = explain(sql);
+        let mut ids = lines.iter().filter_map(|line| line.strip_prefix("Query Identifier: "));
+        let id = ids.next().unwrap().parse::<i64>().unwrap();
+        assert_eq!(ids.next(), None, "{sql}");
+        id
+    };
+    let lookup = identifier("EXPLAIN (VERBOSE) EXECUTE lookup(1)");
+    assert_eq!(identifier("EXPLAIN (VERBOSE, ANALYZE) EXECUTE lookup(2)"), lookup);
+    assert_eq!(identifier("EXPLAIN (VERBOSE) CREATE TABLE saved AS EXECUTE lookup(3)"), lookup);
+    let delete = identifier("EXPLAIN (VERBOSE) EXECUTE remove_item(1)");
+    assert_ne!(delete, lookup);
+    assert_eq!(identifier("EXPLAIN (VERBOSE, ANALYZE) EXECUTE remove_item(2)"), delete);
+    let merge = "MERGE INTO items t USING incoming s ON t.k=s.k WHEN MATCHED THEN DO NOTHING";
+    let planned = identifier(&format!("EXPLAIN (VERBOSE) {merge}"));
+    assert_eq!(identifier(&format!("EXPLAIN (VERBOSE, ANALYZE) {merge}")), planned);
+}
+
+#[test]
+fn explain_serializes_only_the_final_write_output() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    static ENCODED: AtomicUsize = AtomicUsize::new(0);
+
+    let dir = tempfile::tempdir().unwrap();
+    let config = Arc::new(Config::open(&dir.path().join("etc/test.conf"), Default::default()).unwrap());
+    let instance = Instance::open(dir.path()).unwrap();
+    let mut session = Session::new(instance.main, config, || false, 1).with_row_serializer(|_, _, _| {
+        Ok(Box::new(|_, _, _| {
+            ENCODED.fetch_add(1, Ordering::Relaxed);
+            Ok(10)
+        }))
+    });
+    for statement in [
+        "CREATE TEMP TABLE journal (seq int GENERATED ALWAYS AS IDENTITY)",
+        "CREATE TEMP TABLE receipts (num int GENERATED ALWAYS AS IDENTITY)",
+        "CREATE TEMP VIEW receipt_input AS SELECT * FROM receipts",
+    ] {
+        query(&mut session, statement).unwrap();
+    }
+    let command = "EXPLAIN (ANALYZE, SERIALIZE)
+        WITH logged AS (INSERT INTO journal DEFAULT VALUES RETURNING seq)
+        INSERT INTO receipt_input DEFAULT VALUES";
+    query(&mut session, &format!("{command} RETURNING num")).unwrap();
+    assert_eq!(ENCODED.swap(0, Ordering::Relaxed), 1);
+    query(&mut session, command).unwrap();
+    assert_eq!(ENCODED.load(Ordering::Relaxed), 0);
+    assert_eq!(query(&mut session, "SELECT seq FROM journal").unwrap().len(), 2);
+}
+
+#[test]
 fn operator_statistics_honor_the_readers_acl_after_reopen() {
     let dir = tempfile::tempdir().unwrap();
     let config = Arc::new(Config::open(&dir.path().join("etc/test.conf"), Default::default()).unwrap());

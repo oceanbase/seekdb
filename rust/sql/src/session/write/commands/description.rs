@@ -21,7 +21,7 @@ use parser::query::PgExplainOptions;
 enum Part {
     Read(Box<Origins>),
     Write(Box<Modification>),
-    Pair,
+    Pair(crate::select::PlanningMemory),
     Merge(Box<Modification>, Box<Origins>),
 }
 
@@ -40,7 +40,7 @@ impl<'a> Observation<'a> {
             options,
             parts: Vec::new(),
             ranges: Vec::new(),
-            metrics: options.analyze.then(|| executor::PlanMetrics::with_timing(options.timing)),
+            metrics: options.analyze.then(|| crate::session::explain::metrics(options)),
         }
     }
 
@@ -81,14 +81,15 @@ impl<'a> Observation<'a> {
         if let ModifyTarget::Table(id) = &plan.target.table {
             self.ranges.push(scope.resolve(id)?.name.clone());
         }
-        if let Some(pair) = &mut plan.pair {
-            if self.options.analyze {
-                pair.observe(self.options.timing);
+        if let Some(pair) = &plan.pair {
+            let memory = Modification::merge_memory(pair, Some(plan), self.options.memory);
+            if let Some(pair) = plan.pair.as_mut().filter(|_| self.options.analyze) {
+                pair.observe(self.options.timing, self.options.io);
             }
-            self.parts.push(Part::Pair);
+            self.parts.push(Part::Pair(memory));
             return Ok(());
         }
-        let action = Modification::direct(scope, plan, self.options.verbose, self.display)?;
+        let action = Modification::direct(scope, plan, self.options, self.display)?;
         self.parts.push(Part::Write(Box::new(action)));
         Ok(())
     }
@@ -111,6 +112,7 @@ impl<'a> Observation<'a> {
                 let mut description = origins
                     .bound(&scope, input, self.options.verbose, self.display)
                     .ok_or_else(sql_error::unsupported)?;
+                description.track_memory(input, self.options.memory);
                 if let Some(metrics) = &self.metrics {
                     description.attach(metrics);
                 }
@@ -130,11 +132,12 @@ impl<'a> Observation<'a> {
                         .map(|m| (m.get(input.root()).map(|s| s.rows), None));
                     Plan::modification(action.read_result(describe(&input, &origins)?, analysis))
                 }
-                (Operation::Write { plan, .. }, Part::Pair) => {
+                (Operation::Write { plan, .. }, Part::Pair(memory)) => {
                     let pair = plan.pair.as_deref().ok_or_else(sql_error::invalid_row)?;
                     Plan::modification(Modification::merge(
                         &scope,
                         pair,
+                        memory,
                         plan.output(),
                         self.options.verbose,
                         self.display,
@@ -173,11 +176,12 @@ pub(in crate::session) fn describe(
     access: &Access<'_>,
     mut query: QuerySource<'_>,
     types: Parameters<'_>,
-    verbose: bool,
+    display: PgExplainOptions,
     named: Option<&crate::session::write::NamedWrite<'_>>,
 ) -> error::Result<Plan> {
     let options = PgExplainOptions {
-        verbose,
+        verbose: display.verbose,
+        memory: display.memory,
         ..Default::default()
     };
     query.settings.explain_write = Some(options);

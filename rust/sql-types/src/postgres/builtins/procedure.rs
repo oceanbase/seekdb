@@ -1380,7 +1380,7 @@ macro_rules! builtin_procedures {
             ERFC = 6220: erfc(FLOAT8) -> FLOAT8, null Strict, Immutable, Propagate, scalar(float_math);
             GAMMA = 6383: gamma(FLOAT8) -> FLOAT8, null Strict, Immutable, Propagate, scalar(float_math);
             LGAMMA = 6384: lgamma(FLOAT8) -> FLOAT8, null Strict, Immutable, Propagate, scalar(float_math);
-            PI = 1610: pi() -> FLOAT8, null Strict, Immutable, Propagate, scalar(float_math);
+            PI = 1610: pi() -> FLOAT8, null Strict, Immutable, Never, scalar(float_math);
             SIN_FLOAT8 = 1604: sin(FLOAT8) -> FLOAT8, null Strict, Immutable, Propagate, scalar(sine);
             COS_FLOAT8 = 1605: cos(FLOAT8) -> FLOAT8, null Strict, Immutable, Propagate, scalar(cosine);
             INT2ABS = 1253: int2abs(INT2) -> INT2, null Strict, Immutable, Propagate, scalar(abs), operator 682 "@";
@@ -1966,7 +1966,7 @@ macro_rules! builtin_procedures {
             JSONB_DELETE_TEXT_ARRAY = 3343: jsonb_delete(JSONB, TEXT_ARRAY) -> JSONB, variadic TEXT, null Strict, Immutable, Always, scalar(jsonb_delete_keys), operator 3398 "-";
             CASH_DIV_CASH = 3822: cash_div_cash(MONEY, MONEY) -> FLOAT8, null Strict, Immutable, Always, scalar(cash), operator 3825 "/";
             // Exclusion constraints store and resolve these operator OIDs.
-            RANGE_EQ = 3855: range_eq(ANY_RANGE, ANY_RANGE) -> BOOL, null Strict, Immutable, Propagate, declaration_only, operator 3882 "=";
+            RANGE_EQ = 3855: range_eq(ANY_RANGE, ANY_RANGE) -> BOOL, null Strict, Immutable, Propagate, scalar(eq), operator 3882 Eq;
             RANGE_OVERLAPS = 3857: range_overlaps(ANY_RANGE, ANY_RANGE) -> BOOL, null Strict, Immutable, Propagate, declaration_only, operator 3888 "&&";
             RANGE_ADJACENT = 3862: range_adjacent(ANY_RANGE, ANY_RANGE) -> BOOL, null Strict, Immutable, Propagate, declaration_only, operator 3897 "-|-";
             PG_LSN_PLI = 5022: pg_lsn_pli(PG_LSN, NUMERIC) -> PG_LSN, null Strict, Immutable, Always, scalar(lsn_arithmetic), operator 5025 "+";

@@ -15,6 +15,7 @@
 use std::{collections::BTreeMap, iter::Peekable, ops::{Bound, RangeBounds}};
 
 use std::sync::Arc;
+use storage::sstable::Projection;
 use transaction::{FrozenRowVersion, Outcome, PhysicalReadLease, TxId, VisibleVersion};
 
 use super::{PinnedTable, Error, PhysicalRow, TabletView};
@@ -27,7 +28,7 @@ pub(crate) struct CommittedRows {
 impl TabletView {
 
     pub(crate) fn disk_rows(&self, range: crate::kv::Range, reverse: bool) -> Rows {
-        self.project_disk_rows(range, reverse, None, None, true, None)
+        self.project_disk_rows(range, reverse, None, None, Projection::All, 0)
     }
 
     pub(crate) fn project_disk_rows(
@@ -36,13 +37,14 @@ impl TabletView {
         reverse: bool,
         lease: Option<&Arc<PhysicalReadLease>>,
         before: Option<(u64, u64)>,
-        include_values: bool,
-        columns: Option<Arc<[u32]>>,
+        projection: Projection,
+        prefetch: usize,
     ) -> Rows {
-        let projection = if include_values {
-            columns.map_or(storage::sstable::Projection::All, storage::sstable::Projection::Columns)
-        } else {
-            storage::sstable::Projection::Keys
+        // Split the window across the streams instead of multiplying the
+        // configured depth by the number of generations in a tablet.
+        let depth = |index: usize| {
+            let count = self.tables.len();
+            prefetch / count + usize::from(index < prefetch % count)
         };
         if self.tables.iter().any(|table| table.needs_sequence_merge()) {
             let mut raw = range.clone();
@@ -56,9 +58,9 @@ impl TabletView {
                     raw.end = Bound::Excluded(super::row_end(self.tablet, &key));
                 }
             }
-            return Rows::Mixed(MixedRows { streams: self.tables.iter().map(|table| {
+            return Rows::Mixed(MixedRows { streams: self.tables.iter().enumerate().map(|(index, table)| {
                 let rows = storage::sstable::VersionRows::new(table.clone(), raw.clone(), reverse, projection.clone());
-                (table.clone(), rows.peekable())
+                (table.clone(), rows.with_prefetch(depth(index)).peekable())
             }).collect(),
                 range, reverse, lease: lease.cloned(), before, buffered: Vec::new().into_iter() });
         }
@@ -66,9 +68,10 @@ impl TabletView {
             streams: self
                 .tables
                 .iter()
-                .map(|table| {
+                .enumerate()
+                .map(|(index, table)| {
                     let rows = storage::sstable::Rows::new(table.clone(), range.clone(), reverse, projection.clone());
-                    rows.peekable()
+                    rows.with_prefetch(depth(index)).peekable()
                 })
                 .collect(),
             reverse,

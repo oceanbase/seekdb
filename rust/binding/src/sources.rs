@@ -1434,9 +1434,18 @@ fn bind_range_functions<'sql>(
     let mut bind = |item: &GeneratorTable<'sql>, default: &[u8]| -> error::Result<bool> {
         let input = OperandInput::read(item.argument, context);
         let Some(input) = input else { return Ok(false) };
-        let Some(mut value) = input.bind(scope, context, ColumnScope::From, catalog)? else {
-            return Ok(false);
+        let value = match input {
+            OperandInput::Call(call) if context.catalog_types
+                && item.argument.function_syntax().is_some_and(|syntax| {
+                    syntax.name == "unnest" && syntax.qualifiers.is_empty()
+                        && syntax.arguments.len() > 1 && !syntax.variadic
+                        && syntax.quantifier == parser::AggregateQuantifier::Default
+                        && syntax.order().len() == 0 && syntax.filter.is_none()
+                        && syntax.window.is_none() && syntax.ignore_nulls.is_none()
+                }) => call.bind_unnest_arrays(scope, context, catalog)?,
+            input => input.bind(scope, context, ColumnScope::From, catalog)?,
         };
+        let Some(mut value) = value else { return Ok(false) };
         let types = catalog.builtins().ok_or_else(sql_error::unsupported)?;
         bind_function_columns(&mut value, item.columns, types).map_err(|error| {
             let offset = item
@@ -1497,7 +1506,7 @@ fn bind_range_functions<'sql>(
         fields.push((b"ordinality".to_vec(), Oid::INT8.sql_type()));
     }
     if table.columns.len() > fields.len() {
-        return Err(sql_error::unsupported());
+        return Err(crate::diagnostic::alias_width(alias, fields.len(), table.columns.len(), false));
     }
     let mut columns = Vec::with_capacity(fields.len());
     for (i, (name, ty)) in fields.into_iter().enumerate() {

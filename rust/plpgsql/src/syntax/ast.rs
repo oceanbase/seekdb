@@ -288,6 +288,11 @@ pub(crate) enum BlockAction {
         branches: Vec<(BlockExpr, Vec<BlockStatement>)>,
         else_body: Vec<BlockStatement>,
     },
+    Case {
+        operand: Option<BlockExpr>,
+        branches: Vec<(Vec<BlockExpr>, Vec<BlockStatement>)>,
+        else_body: Option<Vec<BlockStatement>>,
+    },
     Assign {
         name: BlockName,
         subscripts: Vec<BlockAssignmentExpr>,

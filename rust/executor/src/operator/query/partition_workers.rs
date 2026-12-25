@@ -39,8 +39,10 @@ pub(super) fn gather<R: StatementReader>(
     };
     let stop = AtomicBool::new(false);
     let interrupted = |now| stop.load(Ordering::Acquire) || control.execution().probe_cancelled(now);
-    let worker_control = control.participant(workers + 1).with_cancellation_probe(&interrupted);
+    let worker_control = control.participant(workers + 1).without_workers().with_cancellation_probe(&interrupted);
+    let io = R::worker_io();
     std::thread::scope(|scope| {
+        let io = &io;
         let _stop = StopWorkers(&stop);
         let mut streams = Vec::with_capacity(workers);
         for id in 0..workers {
@@ -50,18 +52,17 @@ pub(super) fn gather<R: StatementReader>(
                 .name("sql-partition".into())
                 .stack_size(4 << 20)
                 .spawn_scoped(scope, move || {
+                    let _io = io.enter();
                     let control = worker_control;
                     let reader = open();
-                    let mut memory =
-                        MemoryBudget::new(control.memory_budget_bytes(), control.spill_limit());
-                    memory.sort_target = control.sort_target;
+                    let memory = MemoryBudget::from_context(control);
                     let result = physical_expr::with_standalone_context(|eval| {
                         let execution = control.execution();
                         let eval = eval.with_control(&execution);
                         let slots = crate::operator::projection::scan_slots(input);
                         let inputs = Inputs {
                             parameters,
-                            worker: Some((id, owners)),
+                            worker: Some(PartitionWorker { id, count: workers, owners }),
                             scan_slots: slots.as_deref(),
                             constants: &apply::Constants::default(),
                         };
@@ -138,4 +139,40 @@ fn combine<R: StatementReader>(
         Ok(Some(rows.by_ref().take(n.get()).collect()))
     };
     run(&mut pull)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn fewer_participants_cover_whole_branches_and_shared_ranges_once() {
+        let owners = [Some(0), Some(1), Some(2), Some(3), Some(4), None];
+        let shared = PrimaryScan::ParallelRanges(Box::new([
+            i64::MIN..=-2, -1..=0, 1..=4, 5..=8, 9..=i64::MAX,
+        ]));
+        for count in 1..=5 {
+            let mut visits = [0; 5];
+            let mut next = Some(i64::MIN);
+            for id in 0..count {
+                let worker = Some(PartitionWorker { id, count, owners: &owners });
+                let inputs = Inputs { worker, parameters: &[], scan_slots: None, constants: &apply::Constants::default() };
+                for (index, visits) in visits.iter_mut().enumerate() {
+                    if inputs.append_child(index).unwrap().is_some() {
+                        *visits += 1;
+                    }
+                }
+                let child = inputs.append_child(5).unwrap().unwrap();
+                let mut values = Vec::new();
+                let Some(ScanBounds::PrimaryRange { first, last }) = child.primary_bounds(&shared, &mut values).unwrap() else {
+                    panic!("missing shared range");
+                };
+                assert_eq!(Some(first), next);
+                assert!(first <= last);
+                next = last.checked_add(1);
+            }
+            assert_eq!(visits, [1; 5]);
+            assert_eq!(next, None);
+        }
+    }
 }

@@ -1,4 +1,19 @@
 --disable_query_log
+select pi(), pg_catalog.pi() as qualified, pg_typeof(pi()) as kind;
+select oid, proname, pronargs, prorettype, provolatile, proparallel, proisstrict, prosrc
+from pg_proc where proname = 'pi';
+--error 42883
+select pi(1);
+create table pi_keys (x numeric, t text);
+insert into pi_keys
+select v, v::text from (
+    select round((d / pi())::numeric, 7) as v from generate_series(1, 20) as d
+) s;
+insert into pi_keys select * from pi_keys;
+select count(*), min(x), max(x) from pi_keys;
+select count(*) as matches from pi_keys a join pi_keys b
+on a.x = b.t::numeric and a.t::numeric = b.x;
+drop table pi_keys;
 set extra_float_digits=-1;
 select n, sinh(n),cosh(n),tanh(n),asinh(n),acosh(n) from (values (1::float8),(2),('Infinity'::float8),('NaN'::float8)) t(n);
 select v,gamma(v),lgamma(v),erf(v),erfc(v) from (values (0.5),(1),(5),('Infinity'::float8),('NaN'::float8)) t(v);

@@ -569,7 +569,12 @@ impl PhysicalExpr {
             let row = vec![ScalarValue::NULL; width];
             return Ok(Box::new(std::iter::once(Ok(row))));
         }
-        let rows = context.functions.services.call_set_in(function, &args, self.result_type(), sql_function::SetContext { fields, reserve })?;
+        let set = sql_function::SetContext {
+            fields,
+            argument_type: &|index| arguments[index].result_type().base_type().oid(),
+            reserve,
+        };
+        let rows = context.functions.services.call_set_in(function, &args, self.result_type(), set)?;
         Ok(Box::new(rows.map(|row| row.map_err(Error::from))))
     }
 
@@ -1006,8 +1011,20 @@ impl PhysicalExpr {
                     Truth::Unknown
                 }.into())
             }
-            PhysicalExprKind::In { index, operator, input, members, all } => {
+            PhysicalExprKind::In { index, evaluate_list, operator, input, members, all } => {
                 let value = child(input)?;
+                // A multi-value CASE branch uses IN. The comparisons can stop
+                // early, but each expression forming the array runs exactly once.
+                let mut evaluated = if *evaluate_list {
+                    let mut values = Vec::with_capacity(members.len());
+                    for (offset, member) in members.iter().enumerate() {
+                        context.check_iteration(offset)?;
+                        values.push(child(member)?);
+                    }
+                    Some(values.into_iter())
+                } else {
+                    None
+                };
                 // User operators need not be strict. Let the resolved
                 // function decide which null arguments it accepts.
                 if value.is_null() && !matches!(operator, PreparedComparison::UserComparison(_)) {
@@ -1031,8 +1048,12 @@ impl PhysicalExpr {
                 for (step, offset) in candidates.enumerate() {
                     context.check_iteration(step)?;
                     let member = &members[offset];
+                    let item = match &mut evaluated {
+                        Some(items) => items.next().ok_or(Error::InvalidProgram)?,
+                        None => child(member)?,
+                    };
                     let test = |op: &PreparedComparison| op.test(
-                        &value, child(member)?, input.result_type(), member.result_type(), context);
+                        &value, item, input.result_type(), member.result_type(), context);
                     let matched = if let Some(table) = index {
                         let equal = test(&PreparedComparison::UserComparison(table.equality))?;
                         if *all { equal.negated() } else { equal }

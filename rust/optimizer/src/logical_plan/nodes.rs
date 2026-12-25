@@ -18,6 +18,7 @@ use query::{
     Expr, SortKey, Predicate, RelationRef, TargetEntry, RelationIndex,
 };
 
+#[derive(Clone)]
 pub enum SubqueryTest {
     Exists { negated: bool },
     Quantified {
@@ -34,12 +35,14 @@ pub struct RowLimit {
     pub offset: u64,
 }
 
+#[derive(Clone)]
 pub enum ScalarProbe<'sql> {
     Rows(Box<RowProbe<'sql>>),
     RowTest { input: Box<LogicalPlan<'sql>>, test: Box<SubqueryTest>, correlated:bool },
     Query { kind: query::SubqueryKind, input: Box<LogicalPlan<'sql>>, independent: bool },
 }
 
+#[derive(Clone)]
 pub struct RowProbe<'sql> {
     pub distinct: bool,
     pub independent: bool,
@@ -54,12 +57,14 @@ pub struct RowProbe<'sql> {
 
 /// Existing bindings moved from the recursive term and its defining CTE.
 /// Planning consumes these bindings before a physical plan can enter a cache.
+#[derive(Clone)]
 pub struct WorkTable<'sql> {
     pub name: Vec<u8>,
     pub alias: Option<std::borrow::Cow<'sql, [u8]>>,
     pub columns: Vec<std::borrow::Cow<'sql, [u8]>>,
 }
 
+#[derive(Clone)]
 pub struct RecursiveAnchor<'sql> {
     pub input: LogicalPlan<'sql>,
     pub work: WorkTable<'sql>,
@@ -96,6 +101,7 @@ impl JoinScope {
     }
 }
 
+#[derive(Clone)]
 pub enum LogicalPlan<'sql> {
     OneRow,
     Recursive {

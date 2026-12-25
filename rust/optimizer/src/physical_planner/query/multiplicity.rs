@@ -179,7 +179,7 @@ pub(super) fn compact<C: PlanCatalog>(
     Ok(())
 }
 
-fn cardinality_only(spec: &ProjectionSpec<'_>) -> bool {
+pub(super) fn cardinality_only(spec: &ProjectionSpec<'_>) -> bool {
     spec.group_keys.is_empty()
         && spec.group_sets.is_empty()
         && spec.having.is_empty()

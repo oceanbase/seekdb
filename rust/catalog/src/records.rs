@@ -843,6 +843,7 @@ relations! {
         relam: OID, reltuples: FLOAT4, relchecks: INT2, relhastriggers: BOOL, relrowsecurity: BOOL,
         relforcerowsecurity: BOOL, reltablespace: OID, reloftype: OID, reltoastrelid: OID,
         relreplident: CHAR, relpartbound: OptionalNode, reloptions: OptionalArray, relacl: Acl, relispopulated: BOOL,
+        relpages: INT4,
         _revision: HiddenInt,
         _generation: HiddenInt,
         _ranges: HiddenBytes,

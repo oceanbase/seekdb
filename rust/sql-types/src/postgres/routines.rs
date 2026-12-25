@@ -248,6 +248,8 @@ pub enum SessionFunction {
     Keywords,
     AvailableExtensions,
     Unnest(Oid),
+    /// FROM unnest(a, b, ...) yields one column per array, even if some arrays are NULL.
+    UnnestArrays,
     ExpandArray(Oid),
     CurrentSchemas,
     Stored(RoutineCall),
@@ -453,6 +455,7 @@ impl SessionFunction {
                 | Self::TimestampSeries { .. }
                 | Self::GenerateSubscripts(_)
                 | Self::Unnest(_)
+                | Self::UnnestArrays
                 | Self::ExpandArray(_)
                 | Self::JsonPopulate {
                     mode: PopulateMode::Set | PopulateMode::ToSet,
@@ -477,7 +480,7 @@ impl SessionFunction {
     }
 
     pub fn strict(self) -> bool {
-        !matches!(self, Self::RangeConstructor(_) | Self::Stored(RoutineCall { strict: false, .. }) | Self::JsonbSetLax | Self::ViewPredicate(_) | Self::UserComparison { .. } | Self::EnumEndpoint { .. } | Self::EnumRange(_) | Self::ArrayPosition(_) | Self::ArrayPositions(_) | Self::StringToArray | Self::StringToTable | Self::JsonBuild { .. } | Self::JsonRecord | Self::JsonPopulate { .. } | Self::JsonArray { .. } | Self::DomainInput(..) | Self::ConcatWs | Self::Format | Self::SetConfig | Self::FormatType | Self::Native { strict: false, .. })
+        !matches!(self, Self::UnnestArrays | Self::RangeConstructor(_) | Self::Stored(RoutineCall { strict: false, .. }) | Self::JsonbSetLax | Self::ViewPredicate(_) | Self::UserComparison { .. } | Self::EnumEndpoint { .. } | Self::EnumRange(_) | Self::ArrayPosition(_) | Self::ArrayPositions(_) | Self::StringToArray | Self::StringToTable | Self::JsonBuild { .. } | Self::JsonRecord | Self::JsonPopulate { .. } | Self::JsonArray { .. } | Self::DomainInput(..) | Self::ConcatWs | Self::Format | Self::SetConfig | Self::FormatType | Self::Native { strict: false, .. })
     }
 }
 

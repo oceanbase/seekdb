@@ -16,6 +16,8 @@ mod query_catalog;
 use query_catalog::QueryCatalog;
 use optimizer::physical_planner::join;
 mod presence;
+mod plan_memory;
+pub(crate) use plan_memory::{PlanStorage, PlanningMemory};
 use catalog_types::Table;
 use executor::{ExecContext, StatementReader};
 pub use executor::QueryBatches;
@@ -123,6 +125,8 @@ pub(crate) trait ReadCatalog {
         -> error::Result<Option<Self::Index>> { Ok(None) }
     fn authorize_select(&mut self, _metadata: &Self::Metadata) -> error::Result<()> { Ok(()) }
     fn is_working_table(&self, _: &Self::Table) -> bool { false }
+    fn can_reorder_scan(&self, _: &Self::Metadata) -> bool { false }
+    fn can_prefilter_scan(&self, _: &Self::Table) -> error::Result<bool> { Ok(false) }
 
     fn prepare_scan(&mut self, metadata: Self::Metadata, instance: usize, only: bool,
         filters: &[query::Predicate], virtuals: query::VirtualColumns, parameters: ScanParameters<'_>) -> error::Result<Self::Table>;
@@ -193,6 +197,7 @@ pub(crate) trait ReadCatalog {
         -> error::Result<Option<optimizer::physical_planner::ParallelScan>> { Ok(None) }
     fn sort_enabled(&self) -> bool { true }
     fn seqscan_enabled(&self) -> bool { true }
+    fn random_page_cost(&self) -> f64 { variables::SessionSettings::default_random_page_cost() }
     fn memoize_enabled(&self) -> bool { true }
     fn work_mem_bytes(&self) -> Option<usize> { None }
     fn debug_worker(&self, _root: &Operator<Self::Table, Self::Index>) -> bool { false }
@@ -1057,6 +1062,7 @@ pub(crate) trait PlanOrigins<T, I> {
         resolver: catalog::Resolver<'_, '_>);
     fn empty_join(&mut self, gate: &std::sync::Arc<physical_expr::PhysicalExpr>, input: &physical_plan::Operator<T, I>,
         lateral: Option<&physical_plan::Projection>);
+    fn empty_group(&mut self, layout: &std::sync::Arc<sql_types::RowLayout>, input: &physical_plan::Operator<T, I>);
     fn expanded(&mut self, query: &query::Query<'_>, resolver: catalog::Resolver<'_, '_>) -> error::Result<()>;
     fn scan(&mut self, scan: &ScanTable<T>, labels: Option<&query::ColumnLabels<'_>>);
     fn inline(&mut self, origin: &ColumnOrigin, input: &physical_plan::Inner<T, I>,
@@ -1245,6 +1251,12 @@ impl<C: ReadCatalog> StorageCatalog<'_, '_, C> {
     }
 }
 
+/// Fallback density for a fixed-width heap before its first ANALYZE.
+pub(crate) fn initial_heap_rows(payload: i64) -> f32 {
+    let bytes = 24 + 4 + payload; // aligned heap tuple header and item pointer
+    (10 * ((8192 - 24) / bytes).max(1)) as f32
+}
+
 impl<C: ReadCatalog> PlanCatalog for StorageCatalog<'_, '_, C> {
     fn function_type(&self, oid: sql_types::Oid) -> error::Result<SqlType> { Ok(self.resolver.function_type(oid)?) }
     type Table = C::Table;
@@ -1292,6 +1304,11 @@ impl<C: ReadCatalog> PlanCatalog for StorageCatalog<'_, '_, C> {
         input: &physical_plan::Operator<Self::Table, Self::Index>,
         lateral: Option<&physical_plan::Projection>) {
         if let Some(observer) = &mut self.origins_observer { observer.empty_join(gate, input, lateral); }
+    }
+
+    fn observe_empty_group(&mut self, layout: &std::sync::Arc<sql_types::RowLayout>,
+        input: &physical_plan::Operator<Self::Table, Self::Index>) {
+        if let Some(observer) = &mut self.origins_observer { observer.empty_group(layout, input); }
     }
 
     fn retain_probe_layouts(&self) -> bool {
@@ -1426,6 +1443,11 @@ impl<C: ReadCatalog> PlanCatalog for StorageCatalog<'_, '_, C> {
         Ok(self.resolver.strict_join_key(source.id, source.only, columns)?)
     }
 
+    fn can_reorder_scan(&self, source: &RelationRef<'_>) -> bool {
+        self.tables.iter().find(|t| t.columns.id == source.id && t.columns.version == source.version)
+            .is_some_and(|t| t.virtuals.is_empty() && self.catalog.can_reorder_scan(&t.handle))
+    }
+
     fn scan_slot(&self, source: &RelationRef<'_>, column: u64) -> Option<usize> {
         self.tables.iter().find(|t| t.columns.id == source.id && t.columns.version == source.version)?
             .slots.iter().position(|&id| id == column)
@@ -1494,14 +1516,18 @@ impl<C: ReadCatalog> PlanCatalog for StorageCatalog<'_, '_, C> {
         let Some(table) = self.tables.iter().find(|t| t.columns.id == source.id) else {
             return Ok(None);
         };
-        let mut bytes = 24 + 4; // aligned heap tuple header and item pointer
+        let mut payload = 0;
         for column in &table.columns.columns {
-            if column.visibility == catalog_types::ColumnVisibility::Hidden { continue; }
+            if column.visibility == catalog_types::ColumnVisibility::Hidden {
+                continue;
+            }
             let width = column.column_type.sql_type.oid().len_bytes();
-            if width <= 0 { return Ok(None); }
-            bytes += i32::from(width);
+            if width <= 0 {
+                return Ok(None);
+            }
+            payload += i64::from(width);
         }
-        Ok(Some((10 * ((8192 - 24) / bytes).max(1)) as f32))
+        Ok(Some(initial_heap_rows(payload)))
     }
 
     fn covering_index(&self, table: &Self::Table, keys: &[u64], required: &[u64])
@@ -1689,6 +1715,11 @@ impl<C: ReadCatalog> PlanCatalog for StorageCatalog<'_, '_, C> {
 
     fn sort_enabled(&self) -> bool { self.catalog.sort_enabled() }
     fn seqscan_enabled(&self) -> bool { self.catalog.seqscan_enabled() }
+    fn random_page_cost(&self) -> f64 { self.catalog.random_page_cost() }
+
+    fn single_key_build_bytes(&self, rows: usize) -> f64 {
+        executor::IntChains::single_key_build_bytes(rows)
+    }
 
     fn memoize_enabled(&self) -> bool { self.catalog.memoize_enabled() }
     fn work_mem_bytes(&self) -> Option<usize> { self.catalog.work_mem_bytes() }
@@ -1731,12 +1762,20 @@ impl<C: ReadCatalog> PlanCatalog for StorageCatalog<'_, '_, C> {
         self.index_scan
     }
 
+    fn can_prefilter_scan(&self, table: &Self::Table) -> error::Result<bool> {
+        self.catalog.can_prefilter_scan(table)
+    }
+
     fn is_working_table(&self, table: &Self::Table) -> bool {
         self.catalog.is_working_table(table)
     }
 
     fn join_methods(&self) -> optimizer::physical_planner::JoinMethods {
         self.joins
+    }
+
+    fn locks_rows(&self) -> bool {
+        self.locks_rows
     }
 
     fn take_table(&mut self, source: &RelationRef<'_>, filters: &[query::Predicate]) -> error::Result<ScanTable<C::Table>> {
@@ -1816,7 +1855,7 @@ pub(crate) fn scalar_function_safety(query: &query::Query<'_>) -> Option<query::
             Expr::Null | Expr::Boolean(_) | Expr::Literal(_) | Expr::Parameter(_)
                 | Expr::SignedInteger { .. } | Expr::UnsignedInteger { .. } => return Some(()),
             Expr::Call { function: Function::Sql { .. }, sql: Some(def), operands, .. }
-                if def.uses_block() && !def.returns_set && !def.result.is_composite()
+                if def.routine_call().is_some() && !def.returns_set && !def.result.is_composite()
                     && !def.result.is_domain() && def.result.oid() != sql_types::Oid::RECORD => {
                 *safety = Some(safety.map_or(def.parallel, |other| other.max(def.parallel)));
                 operands

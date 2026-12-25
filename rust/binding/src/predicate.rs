@@ -42,32 +42,11 @@ pub(crate) fn comparison(operator: BinaryOperator) -> Option<Comparison> {
     })
 }
 
-pub(crate) fn logical_operands<'sql>(
-    operator: BinaryOperator,
-    left: &'sql Node,
-    right: &'sql Node,
-) -> Option<(LogicalOperator, impl Iterator<Item = &'sql Node>)> {
-    let logical = match operator {
-        BinaryOperator::LogicalAnd => LogicalOperator::And,
-        BinaryOperator::LogicalOr => LogicalOperator::Or,
-        BinaryOperator::LogicalXor => LogicalOperator::Xor,
-        _ => return None,
-    };
-    let mut pending = vec![right, left];
-    let operands = std::iter::from_fn(move || {
-        while let Some(node) = pending.pop() {
-            if let Some((_, left, right)) = node
-                .binary_expression()
-                .filter(|(kind, ..)| *kind == operator && logical != LogicalOperator::Xor)
-            {
-                pending.extend([right, left]);
-            } else {
-                return Some(node);
-            }
-        }
-        None
-    });
-    Some((logical, operands))
+// Close a parenthesized operand after reading end_input leaves. Inner
+// groups have already been reduced to one value on the output stack.
+pub(crate) struct LogicalGroup {
+    end_input: usize,
+    first_output: usize,
 }
 
 pub(crate) trait BindPredicate: Sized {
@@ -209,7 +188,7 @@ pub(crate) enum PredicateInput<'sql> {
         binary_pattern: bool,
         insensitive: bool,
     },
-    Logical(LogicalOperator, Vec<(OperandInput<'sql>, usize)>),
+    Logical(LogicalOperator, Vec<(OperandInput<'sql>, usize)>, Vec<LogicalGroup>),
     Not(OperandInput<'sql>, Option<usize>),
     Between([OperandInput<'sql>; 3], bool, bool),
     Membership(OperandInput<'sql>, Vec<OperandInput<'sql>>, bool, Option<usize>),
@@ -296,9 +275,47 @@ impl<'sql> PredicateInput<'sql> {
             ));
         }
         let (operator, left, right) = node.binary_expression()?;
-        if let Some((logical, inputs)) = logical_operands(operator, left, right) {
-            let operands = inputs.map(|arg| Some((read(arg)?, offset(arg)))).collect::<Option<Vec<_>>>()?;
-            return Some(Self::Logical(logical, operands));
+        let logical = match operator {
+            BinaryOperator::LogicalAnd => Some(LogicalOperator::And),
+            BinaryOperator::LogicalOr => Some(LogicalOperator::Or),
+            BinaryOperator::LogicalXor => Some(LogicalOperator::Xor),
+            _ => None,
+        };
+        if let Some(logical) = logical {
+            // The parser balances ordinary chains. PostgreSQL extends a
+            // left-hand subchain but retains explicit groups on the right.
+            // Read all leaves at the same depth, recording group boundaries
+            // in postorder instead of recursing through every parenthesis.
+            enum Step<'a> {
+                Visit(&'a Node, bool),
+                Close(usize),
+            }
+            let mut pending = vec![Step::Visit(right, false), Step::Visit(left, true)];
+            let mut operands = Vec::new();
+            let mut groups = Vec::new();
+            let mut outputs = 0;
+            while let Some(step) = pending.pop() {
+                match step {
+                    Step::Close(first_output) => {
+                        groups.push(LogicalGroup { end_input: operands.len(), first_output });
+                        outputs = first_output + 1;
+                    }
+                    Step::Visit(node, first) => {
+                        if let Some((_, left, right)) = node.binary_expression()
+                            .filter(|(kind, ..)| *kind == operator && logical != LogicalOperator::Xor)
+                        {
+                            let nested = context.preserve_boolean_groups && !first
+                                && node.kind() == parser::NodeKind::Parenthesized;
+                            if nested { pending.push(Step::Close(outputs)); }
+                            pending.extend([Step::Visit(right, false), Step::Visit(left, first || nested)]);
+                        } else {
+                            operands.push((read(node)?, offset(node)));
+                            outputs += 1;
+                        }
+                    }
+                }
+            }
+            return Some(Self::Logical(logical, operands, groups));
         }
         let comparison = comparison(operator)?;
         if let Some((query, any, offset)) = right.quantified_subquery() {
@@ -320,7 +337,7 @@ impl<'sql> PredicateInput<'sql> {
             Self::BooleanTest(operand, ..) | Self::NullTest(operand, _) | Self::Not(operand, _) | Self::Truth(operand, _) => test(operand),
             Self::Compare(_, operands, _) => operands.iter().any(test),
             Self::Like { operands, escape, .. } => operands.iter().any(&test) || escape.iter().any(test),
-            Self::Logical(_, operands) => operands.iter().any(|(arg, _)| test(arg)),
+            Self::Logical(_, operands, _) => operands.iter().any(|(arg, _)| test(arg)),
             Self::Between(operands, ..) => operands.iter().any(test),
             Self::Membership(subject, values, ..) => test(subject) || values.iter().any(test),
             Self::Exists(_) => false,
@@ -335,7 +352,7 @@ impl<'sql> PredicateInput<'sql> {
     pub(crate) fn membership_size(&self) -> usize {
         match self {
             Self::Membership(_, values, ..) => values.len(),
-            Self::Logical(_, operands) => operands.iter().map(|(arg, _)| arg.membership_size()).sum(),
+            Self::Logical(_, operands, _) => operands.iter().map(|(arg, _)| arg.membership_size()).sum(),
             _ => 0,
         }
     }
@@ -600,15 +617,23 @@ impl<'sql> PredicateInput<'sql> {
                     right,
                 }
             }
-            Self::Logical(operator, values) => {
+            Self::Logical(operator, values, groups) => {
                 let mut operands = Vec::with_capacity(values.len());
                 let label = match operator {
                     LogicalOperator::And => "AND",
                     LogicalOperator::Or => "OR",
                     LogicalOperator::Xor => "XOR",
                 };
-                for (value, pos) in values {
+                let mut groups = groups.iter().peekable();
+                for (index, (value, pos)) in values.iter().enumerate() {
                     operands.push(boolean(bind!(value), label, *pos)?);
+                    while let Some(group) = groups.next_if(|group| group.end_input == index + 1) {
+                        let nested = operands.split_off(group.first_output);
+                        operands.push(Expr::Predicate(Box::new(Predicate::Logical {
+                            operator: *operator,
+                            operands: nested,
+                        })));
+                    }
                 }
                 Predicate::Logical {
                     operator: *operator,
@@ -816,6 +841,14 @@ impl<'sql> Conditions<'sql> {
                 return Ok(None);
             }
         }
+        // A boolean grouping key supplies one value to HAVING, possibly
+        // NULL in a subtotal. Keep it intact when splitting conjunctions.
+        let is_group_key = |predicate: &Predicate| {
+            context.catalog_types && location == ColumnScope::Having
+                && scope.grouping.is_some_and(|group| group.keys.iter().any(|key| {
+                    matches!(scope.target(&key.expression), Expr::Predicate(test) if test.as_ref() == predicate)
+                }))
+        };
         let mut result = Vec::with_capacity(self.0.len());
         for input in &self.0 {
             let Some(predicate) = input.bind(scope, context, location, parameters)? else {
@@ -826,14 +859,27 @@ impl<'sql> Conditions<'sql> {
                 continue;
             }
             match predicate {
+                predicate if is_group_key(&predicate) => {
+                    result.push(Predicate::Truth(Expr::Predicate(Box::new(predicate))));
+                }
                 Predicate::Logical {
                     operator: LogicalOperator::And,
-                    operands,
+                    mut operands,
                 } => {
-                    result.extend(operands.into_iter().map(|operand| match operand {
-                        Expr::Predicate(predicate) => *predicate,
-                        operand => Predicate::Truth(operand),
-                    }));
+                    // Expose every conjunct (including join equalities) in
+                    // source order, stopping at a grouped subtree at any depth.
+                    operands.reverse();
+                    while let Some(operand) = operands.pop() {
+                        match operand {
+                            Expr::Predicate(predicate) if !is_group_key(&predicate) => match *predicate {
+                                Predicate::Logical { operator: LogicalOperator::And, operands: nested } => {
+                                    operands.extend(nested.into_iter().rev());
+                                }
+                                other => result.push(other),
+                            },
+                            other => result.push(Predicate::Truth(other)),
+                        }
+                    }
                 }
                 predicate => result.push(predicate),
             }

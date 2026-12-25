@@ -230,6 +230,7 @@ impl ScanReader for PointReader {
 impl executor::ResumableReader for PointReader {
     fn resume_scan(
         &self, memory: &executor::MemoryBudget, table: &Self::Table, _: Option<&[usize]>, bounds: ScanBounds,
+        _: Option<executor::ScanOwner<'_>>,
     ) -> Result<executor::OwnedScan<Self::Error>, Self::Error> {
         let layout = self.prepare(table)?;
         let mut scan = self.scan(&layout, bounds)?;
@@ -294,7 +295,7 @@ impl PartitionReader for PointReader {
     fn ordered(&self, _: RangeInclusive<i64>) -> Result<Box<dyn Iterator<Item = Result<Vec<ScalarValue>, StorageError>> + '_>, StorageError> {
         Err(StorageError::Storage)
     }
-    fn open(&self, _: RangeInclusive<i64>) -> Result<impl Cursor<Error = StorageError> + '_, StorageError> {
+    fn open<'a>(&'a self, _: RangeInclusive<i64>, _: Option<executor::ScanOwner<'a>>) -> Result<impl Cursor<Error = StorageError> + 'a, StorageError> {
         Err::<PointCursor<'_>, _>(StorageError::Storage)
     }
 }

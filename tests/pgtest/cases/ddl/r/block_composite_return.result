@@ -8,3 +8,23 @@ pair
 (4,tea)
 Warnings:
 NOTICE	00000	read 4 tea
+item
+(1,)
+("a,b",4.2)
+()
+absent	number	label
+NULL	1	a,b
+a	b
+1	NULL
+nested	missing
+("(1,)",2)	(,2)
+nested	missing
+(1,)	NULL
+nested
+("(1,hello)",2)
+nested
+("(pl_rows,integer)",2)
+sibling	object_name
+2	pl_rows
+empty_row	one_null	missing
+()	()	NULL

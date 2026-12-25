@@ -31,7 +31,11 @@ fn parameter(name: &str) -> error::Result<Parameter> {
     Ok(match name {
         "parallel_workers" => Integer(0, 1024),
         "toast_tuple_target" => Integer(128, 8160),
-        "oids" | "fillfactor" | "log_autoanalyze_min_duration" | "log_autovacuum_min_duration"
+        "oids" => return Err(Diagnostic::error(
+            SqlState::FEATURE_NOT_SUPPORTED,
+            "tables declared WITH OIDS are not supported",
+        ).into()),
+        "fillfactor" | "log_autoanalyze_min_duration" | "log_autovacuum_min_duration"
         | "user_catalog_table" => return Err(sql_error::unsupported()),
         _ if name.starts_with("autovacuum_") || name.starts_with("vacuum_") || name.starts_with("toast.") => {
             return Err(sql_error::unsupported());
@@ -143,6 +147,9 @@ fn bind_options(
                 "parameter \"{name}\" specified more than once"
             )));
         }
+        if reset && arg.is_some() {
+            return Err(sql_error::syntax());
+        }
         let kind = if matches!(target, Target::View) {
             match name {
                 "security_barrier" | "security_invoker" => Parameter::Boolean,
@@ -154,9 +161,6 @@ fn bind_options(
             parameter(name)?
         };
         let value = if reset {
-            if arg.is_some() {
-                return Err(sql_error::syntax());
-            }
             None
         } else {
             let value = std::str::from_utf8(arg.unwrap_or(b"true")).map_err(|_| sql_error::syntax())?;

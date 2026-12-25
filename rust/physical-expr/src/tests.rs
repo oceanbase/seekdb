@@ -53,6 +53,31 @@ fn array_membership_observes_rebound_values_in_nested_evaluations() {
 }
 
 #[test]
+fn bound_membership_builds_the_whole_array_before_the_first_match() {
+    with_test_context(|context| {
+        let value = ScalarValue::bigint(7);
+        for evaluate_list in [true, false] {
+            let predicate = PhysicalExpr::try_new(PhysicalExprKind::In {
+                evaluate_list,
+                input: PhysicalExpr::constant(value.clone(), BIGINT),
+                members: vec![PhysicalExpr::input(InputSlot(0), BIGINT), PhysicalExpr::input(InputSlot(1), BIGINT)],
+                index: None,
+                operator: PreparedComparison::Native(Comparison::Eq, None),
+                all: false,
+            }, BOOLEAN).unwrap();
+            let group = ExpressionGroup::predicates(vec![predicate]);
+            let result = group.matches_with_values(
+                |slot| if slot.0 == 0 { Ok(&value) } else { Err(Error::MissingInput) },
+                &[],
+                context,
+                &group.workspace(),
+            );
+            assert_eq!(result, if evaluate_list { Err(Error::MissingInput) } else { Ok(true) });
+        }
+    });
+}
+
+#[test]
 fn membership_stops_on_cancellation_and_disconnect() {
     with_test_context(|context| {
         use std::cell::Cell;
@@ -61,6 +86,7 @@ fn membership_stops_on_cancellation_and_disconnect() {
 
         let member = PhysicalExpr::input(InputSlot(1), BIGINT);
         let expression = PhysicalExpr::try_new(PhysicalExprKind::In {
+            evaluate_list: false,
             input: PhysicalExpr::input(InputSlot(0), BIGINT), members: vec![member; 200],
             index: None, operator: PreparedComparison::Native(Comparison::Eq, None), all: false,
         }, BOOLEAN).unwrap();
@@ -743,6 +769,7 @@ fn membership_and_case_convert_only_the_floating_comparison_pairs() {
         signed(2),
         signed(0),
         Node::In {
+            evaluate_list: false,
             index: None,
             input: 0,
             members: vec![1, 2],

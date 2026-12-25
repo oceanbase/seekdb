@@ -29,6 +29,8 @@ pub struct FunctionContext<'execution> {
 
 pub struct SetContext<'a> {
     pub fields: &'a [(String, Oid)],
+    /// Array and vector arguments may have the same element type but different storage.
+    pub argument_type: &'a dyn Fn(usize) -> Oid,
     pub reserve: &'a mut dyn FnMut(usize) -> bool,
 }
 

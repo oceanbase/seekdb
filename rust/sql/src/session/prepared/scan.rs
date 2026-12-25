@@ -17,7 +17,7 @@
 
 use super::PreparedMetadata;
 use crate::session::explain::Origins;
-use crate::{rows::Access, select, session::ReadPlan, QuerySource};
+use crate::{rows::Access, select, session::ReadPlan, QuerySource, ReadCatalog};
 use binding::state::Parameters;
 use optimizer::physical_planner::scan::prepared::{
     sequential_cost, Equality, Estimate, PROBE_LIMIT,
@@ -126,7 +126,7 @@ pub(in crate::session) fn plan(
                 } else {
                     None
                 };
-                Ok(Some(Estimate { rows, probe }))
+                Ok(Some(Estimate { rows, probe, random_page_cost: access.random_page_cost() }))
             },
         )?;
         sample = estimate.or(sample);

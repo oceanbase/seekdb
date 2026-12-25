@@ -1,0 +1,43 @@
+--disable_query_log
+SELECT * FROM unnest(ARRAY[10,20], ARRAY['a','b','c'], ARRAY[4.2]) WITH ORDINALITY AS u(i,v,n,k);
+SELECT * FROM unnest(ARRAY[1,2], ARRAY['x']);
+SELECT * FROM unnest(ARRAY[1], ARRAY[2,3]) AS u(num);
+SELECT u FROM unnest(ARRAY[1,2], ARRAY['a']) WITH ORDINALITY AS u(i,v,k);
+SELECT pg_typeof(i) AS itype, pg_typeof(v) AS vtype FROM unnest(ARRAY[1,2], ARRAY['x']) AS u(i,v);
+SELECT * FROM unnest(ARRAY[NULL,2], ARRAY[]::text[]) AS u(i,v);
+SELECT count(*) FROM unnest(NULL::int[], ARRAY[]::text[]) AS u(i,v);
+SELECT * FROM unnest(ARRAY[[1,2],[3,4]], ARRAY[5]) AS u(i,j);
+SELECT v||'a' AS label, CASE grouping(v||'a') WHEN 1 THEN 1 ELSE 0 END AS simple_case,
+       CASE WHEN grouping(v||'a') = 1 THEN 1 ELSE 0 END AS searched_case, count(*)
+  FROM unnest(ARRAY[1,1], ARRAY['a','b']) AS u(i,v)
+ GROUP BY ROLLUP(i, v||'a') ORDER BY 1,4;
+CREATE TABLE array_pairs(id int, x int[], y text[]);
+INSERT INTO array_pairs VALUES (1,ARRAY[3,4],ARRAY['a']), (2,NULL,NULL), (3,NULL,ARRAY['b','c']);
+CREATE VIEW paired_items AS
+  SELECT id,i,v FROM array_pairs CROSS JOIN LATERAL unnest(x,y) AS u(i,v);
+SELECT * FROM paired_items ORDER BY id,i,v;
+SELECT id,i,v,k FROM array_pairs LEFT JOIN LATERAL unnest(x,y) WITH ORDINALITY AS u(i,v,k) ON true ORDER BY id,k;
+DROP VIEW paired_items;
+DROP TABLE array_pairs;
+--error 42883
+SELECT unnest(ARRAY[1], ARRAY[2]);
+--error 42883
+SELECT * FROM pg_catalog.unnest(ARRAY[1], ARRAY[2]);
+--error 42883
+SELECT * FROM unnest(ARRAY[1], 2);
+--error 42P10
+SELECT * FROM unnest(ARRAY[1], ARRAY[2]) AS u(i,j,k);
+--error 42702
+SELECT u.unnest FROM unnest(ARRAY[1], ARRAY[true]) AS u;
+--error 42702
+SELECT unnest FROM unnest(ARRAY[1], ARRAY[true]) AS u;
+CREATE FUNCTION unnest(int[],int[]) RETURNS int LANGUAGE SQL AS 'SELECT 9';
+SELECT * FROM unnest(ARRAY[1], ARRAY[2]) AS u(i,j);
+SELECT * FROM public.unnest(ARRAY[1], ARRAY[2]) AS u(n);
+SELECT unnest(ARRAY[1], ARRAY[2]) AS n;
+DROP FUNCTION unnest(int[],int[]);
+SELECT * FROM unnest(ARRAY[1,2]) AS u(n);
+SELECT * FROM unnest('1 2'::int2vector, '3 4'::oidvector, '{"2026-12-24 00:00:00"}'::timestamp[]) u(a,b,t);
+SELECT unnest('{"2026-12-24 00:00:00",NULL,"1998-02-01 12:34:56.123456"}'::timestamp[]) AS t;
+EXPLAIN (VERBOSE, COSTS OFF) SELECT * FROM unnest(ARRAY[1,2], ARRAY[3]) WITH ORDINALITY AS u(a,b,n) WHERE a > 1;
+EXPLAIN (VERBOSE, COSTS OFF, FORMAT JSON) SELECT * FROM unnest(ARRAY[1,2], ARRAY[3]) AS u(a,b);

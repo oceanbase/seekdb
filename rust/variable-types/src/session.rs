@@ -199,9 +199,52 @@ impl SessionSettings {
         })
     }
 
+    /// No extension requests query identifiers in auto mode.
+    pub fn compute_query_id(&self) -> bool {
+        matches!(self.get(Key::ComputeQueryId), Some(Value::Text(mode)) if mode == "on")
+    }
+
+    pub fn effective_io_concurrency(&self) -> usize {
+        let Some(Value::Integer(concurrency)) = self.get(Key::EffectiveIoConcurrency) else {
+            unreachable!()
+        };
+        usize::try_from(*concurrency).expect("validated effective_io_concurrency")
+    }
+
+    pub fn track_io_timing(&self) -> bool {
+        self.boolean(Key::TrackIoTiming)
+    }
+
+    pub fn max_parallel_maintenance_workers(&self) -> usize {
+        let Some(Value::Integer(workers)) = self.get(Key::MaxParallelMaintenanceWorkers) else {
+            unreachable!()
+        };
+        usize::try_from(*workers).expect("validated max_parallel_maintenance_workers")
+    }
+
+    pub fn max_parallel_workers(&self) -> usize {
+        let Some(Value::Integer(workers)) = self.get(Key::MaxParallelWorkers) else {
+            unreachable!()
+        };
+        usize::try_from(*workers).expect("validated max_parallel_workers")
+    }
+
     pub fn work_mem_bytes(&self) -> usize {
         let Some(Value::Integer(kb)) = self.get(Key::WorkMem) else { unreachable!() };
         usize::try_from(*kb * 1024).unwrap_or(usize::MAX)
+    }
+
+    pub fn hash_mem_bytes(&self) -> usize {
+        let multiplier = self.get(Key::HashMemMultiplier).unwrap().real();
+        (self.work_mem_bytes() as f64 * multiplier) as usize
+    }
+
+    pub fn default_random_page_cost() -> f64 {
+        Key::RandomPageCost.default_value().real()
+    }
+
+    pub fn random_page_cost(&self) -> f64 {
+        self.get(Key::RandomPageCost).unwrap().real()
     }
 
     pub fn boolean(&self, key: Key) -> bool {
@@ -416,6 +459,7 @@ impl SessionSettings {
         }
     }
 
+
     pub fn finish(&mut self, commit: bool) {
         self.savepoints.clear();
         if let Some(old) = self.before.take() {
@@ -526,6 +570,108 @@ mod tests {
         assert_eq!(settings.get(key), Some(&Value::Integer(100)));
         settings.finish(false);
         assert_eq!(settings.get(key), Some(key.default_value()));
+    }
+
+    #[test]
+    fn compute_query_id_accepts_only_complete_enum_names_and_boolean_aliases() {
+        let mut session = SessionSettings::inherit(Arc::default());
+        let key = Key::named(b"compute_query_id").unwrap();
+        assert_eq!(key.context(), "superuser");
+        assert_eq!(key.vartype(), "enum");
+        assert_eq!(key.choices().unwrap(), &["auto", "on", "off"]);
+        assert_eq!(key.show(session.get(key).unwrap()), "auto");
+        assert!(!session.compute_query_id());
+        for (input, expected) in [
+            ("AUTO", "auto"),
+            ("ON", "on"),
+            ("true", "on"),
+            ("YES", "on"),
+            ("1", "on"),
+            ("off", "off"),
+            ("FALSE", "off"),
+            ("no", "off"),
+            ("0", "off"),
+        ] {
+            let value = session.parse(key, input).unwrap();
+            session.assign(key, Some(value), false, false);
+            assert_eq!(key.show(session.get(key).unwrap()), expected);
+            assert_eq!(session.compute_query_id(), expected == "on");
+        }
+        for invalid in ["aut", "reg", "ReGrEsS", "o", "of", "t", "f", "y", "n", "2", " on "] {
+            assert!(session.parse(key, invalid).is_err(), "accepted {invalid}");
+        }
+    }
+
+    #[test]
+    fn compute_query_id_tracks_local_overrides_and_reset() {
+        let mut session = SessionSettings::inherit(Arc::default());
+        let key = Key::ComputeQueryId;
+        session.assign(key, Some(session.parse(key, "on").unwrap()), false, false);
+        session.assign(key, Some(session.parse(key, "off").unwrap()), true, true);
+        assert!(!session.compute_query_id());
+        session.finish(true);
+        assert!(session.compute_query_id());
+        session.assign(key, None, false, false);
+        assert!(!session.compute_query_id());
+    }
+
+    #[test]
+    fn effective_io_concurrency_accepts_zero_and_respects_local_overrides() {
+        let mut session = SessionSettings::inherit(Arc::default());
+        let key = Key::EffectiveIoConcurrency;
+        assert_eq!(key.display_bounds(), Some(("0".into(), "1000".into())));
+        assert_eq!(session.effective_io_concurrency(), 16);
+        for invalid in ["-1", "1001", "1kB"] {
+            assert!(session.parse(key, invalid).is_err(), "accepted {invalid}");
+        }
+        session.assign(key, Some(session.parse(key, "0").unwrap()), false, false);
+        assert_eq!(session.effective_io_concurrency(), 0);
+        session.assign(key, Some(session.parse(key, "1000").unwrap()), true, true);
+        assert_eq!(session.effective_io_concurrency(), 1000);
+        session.finish(true);
+        assert_eq!(session.effective_io_concurrency(), 0);
+        session.assign(key, None, false, false);
+        assert_eq!(session.effective_io_concurrency(), 16);
+    }
+
+    #[test]
+    fn maintenance_worker_limit_respects_local_overrides_independently_of_parallel_workers() {
+        let mut session = SessionSettings::inherit(Arc::default());
+        let key = Key::MaxParallelMaintenanceWorkers;
+        assert_eq!(session.max_parallel_maintenance_workers(), 2);
+        session.assign(key, Some(Value::Integer(0)), false, false);
+        session.assign(key, Some(Value::Integer(16)), true, true);
+        assert_eq!(session.max_parallel_maintenance_workers(), 16);
+        assert_eq!(session.max_parallel_workers(), 8);
+        session.finish(true);
+        assert_eq!(session.max_parallel_maintenance_workers(), 0);
+    }
+
+    #[test]
+    fn random_page_cost_uses_full_precision_but_displays_six_digits() {
+        let mut session = SessionSettings::inherit(Arc::default());
+        let key = Key::RandomPageCost;
+        assert_eq!(SessionSettings::default_random_page_cost(), 4.0);
+        assert_eq!(session.random_page_cost(), 4.0);
+        assert_eq!(key.display_bounds(), Some(("0".into(), "1.79769e+308".into())));
+        for (input, display) in [
+            ("1.23456789", "1.23457"),
+            ("999999.9", "1e+06"),
+            ("100000", "100000"),
+            ("9.999999e-5", "0.0001"),
+            ("1e-50", "1e-50"),
+            ("1.7976931348623157e308", "1.79769e+308"),
+            ("-0.0", "-0"),
+            ("0e-9999", "0"),
+        ] {
+            let value = session.parse(key, input).unwrap();
+            assert_eq!(key.show(&value), display);
+            session.assign(key, Some(value), false, false);
+            assert_eq!(session.random_page_cost().to_bits(), input.parse::<f64>().unwrap().to_bits());
+        }
+        for invalid in ["-1", "NaN", "Infinity", "1e309", "1e-9999", "1e-320"] {
+            assert!(session.parse(key, invalid).is_err(), "accepted {invalid}");
+        }
     }
 
     #[test]

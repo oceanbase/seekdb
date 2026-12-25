@@ -130,7 +130,7 @@ impl Session {
                 routine: oid,
                 records: &self.routine_records,
                 run: spi::Run {
-                    control: self.read_control(&probe),
+                    control: self.read_control(&probe, &self.instance.active_workers),
                     settings,
                 },
                 pending: RefCell::new(pending),
@@ -139,7 +139,7 @@ impl Session {
                 caller_snapshot: (def.volatility != Volatility::Volatile).then_some(&access.snapshot),
             };
             let _entry = self.enter_language(handler, &signature);
-            let result = self.with_execution_role(owner, role, || handler.call(
+            let result = self.with_routine_role(owner, role, block.definer, || handler.call(
                 &host,
                 sql_spi::Invocation::Function(
                     Call {
@@ -213,7 +213,7 @@ impl Session {
             records: &RefCell::default(),
             transactions,
             run: spi::Run {
-                control: self.read_control(&probe),
+                control: self.read_control(&probe, &self.instance.active_workers),
                 settings,
             },
             pending: RefCell::new(Some(pending)),

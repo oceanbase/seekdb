@@ -1,0 +1,13 @@
+QUERY PLAN
+GroupAggregate (actual rows=5.00 loops=1)
+  Group Key: k
+  ->  Sort (actual rows=6000.00 loops=1)
+        Sort Key: k
+        Sort Method: heapsort  Memory: measured (spilled)
+        ->  Seq Scan on sort_inputs (actual rows=6000.00 loops=1)
+k	count	sum
+1	1200	-1800
+2	1200	-600
+3	1200	600
+4	1200	1800
+NULL	1200	3000

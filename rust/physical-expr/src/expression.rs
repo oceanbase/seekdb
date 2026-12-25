@@ -184,6 +184,8 @@ pub enum PhysicalExprKind<T = Arc<PhysicalExpr>> {
     },
     In {
         index: Option<Arc<IntegerMembership>>,
+        /// Build PostgreSQL scalar-array inputs before testing membership.
+        evaluate_list: bool,
         operator: PreparedComparison,
         input: T,
         members: Vec<T>,
@@ -340,12 +342,14 @@ impl<T> PhysicalExprKind<T> {
             },
             Self::In {
                 index,
+                evaluate_list,
                 operator,
                 input,
                 members,
                 all,
             } => PhysicalExprKind::In {
                 index,
+                evaluate_list,
                 operator,
                 input: map(input)?,
                 members: members.into_iter().map(&mut map).collect::<Result<_, _>>()?,
@@ -607,6 +611,13 @@ impl PhysicalExpr {
     /// Charge the tree and retained literal buffers to its cache entry.
     /// Shared subtrees are conservatively counted at each reference.
     pub fn retained_bytes(&self) -> usize {
+        self.retained_bytes_if(&mut |_| true)
+    }
+
+    /// A plan can share subtrees across expressions. Skip a subtree when
+    /// the owner has already accounted for it through another reference.
+    pub fn retained_bytes_if(&self, include: &mut impl FnMut(&Self) -> bool) -> usize {
+        if !include(self) { return 0; }
         let mut bytes = size_of::<Self>() + 2 * size_of::<usize>();
         if let PhysicalExprKind::Constant(value) = &self.kind {
             bytes += value.retained_payload_bytes();
@@ -614,10 +625,10 @@ impl PhysicalExpr {
         if let PhysicalExprKind::SqlCall { body, assertions, notices, .. } = &self.kind {
             bytes += assertions.capacity() * size_of::<FunctionAssertion>();
             for check in assertions {
-                bytes += check.condition.retained_bytes();
-                bytes += check.message.as_ref().map_or(0, |msg| msg.retained_bytes());
+                bytes += check.condition.retained_bytes_if(include);
+                bytes += check.message.as_ref().map_or(0, |msg| msg.retained_bytes_if(include));
             }
-            bytes += body.retained_bytes() + notices.capacity() * size_of::<FunctionNotice>();
+            bytes += body.retained_bytes_if(include) + notices.capacity() * size_of::<FunctionNotice>();
             for n in notices {
                 bytes += n.parts.capacity() * size_of::<String>() + n.parts.iter().map(String::capacity).sum::<usize>();
                 bytes += n.arguments.capacity() * size_of::<NoticeArgument<(usize, sql_types::Oid)>>();
@@ -633,7 +644,7 @@ impl PhysicalExpr {
                 }
             }
         }
-        self.kind.visit_children(|child| bytes += size_of::<Arc<Self>>() + child.retained_bytes());
+        self.kind.visit_children(|child| bytes += size_of::<Arc<Self>>() + child.retained_bytes_if(include));
         bytes
     }
 

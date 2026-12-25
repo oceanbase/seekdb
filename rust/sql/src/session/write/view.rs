@@ -47,6 +47,7 @@ impl ViewRows<'_, '_, '_> {
         let writer = &mut self.writer;
         let Some(row) = writer.session.trigger_row(
             writer.tx,
+            writer.statement_settings,
             Target::View(view),
             None,
             old,
