@@ -21,6 +21,7 @@ use crate::{Error, EvalContext, PhysicalExpr, PhysicalExprKind as Kind, ScalarVa
 use sql_types::postgres::routines::Volatility;
 use sql_types::SqlType;
 use std::{ops::Range, sync::Arc};
+use values::Truth;
 
 pub struct PreparedExpression {
     root: Arc<PhysicalExpr>,
@@ -28,8 +29,8 @@ pub struct PreparedExpression {
     evaluation: EvaluationPlan,
 }
 
-// The tree remains authoritative for control flow, casts and comparisons.
-// A straight-line call tree has a fixed evaluation order and operand count.
+// A bounded operand stack can evaluate calls and searched CASE.
+// Leave all other operations and their short-circuit rules to the tree.
 enum EvaluationPlan {
     Call(Option<Range<usize>>),
     Steps(Box<[Step]>),
@@ -39,16 +40,20 @@ enum EvaluationPlan {
 enum Step {
     Parameter(usize),
     Literal(ScalarValue),
-    Check,
+    Assign(SqlType),
+    IsNull(SqlType),
+    Check(usize),
     Invoke(Arc<sql_function::FunctionInfo>, usize),
+    JumpUnlessTrue { ty: SqlType, target: usize },
+    Jump(usize),
 }
 
 impl EvaluationPlan {
     fn prepare(root: &PhysicalExpr) -> Self {
-        fn lower(expr: &PhysicalExpr, steps: &mut Vec<Step>) -> Option<()> {
-            // Keep the linear operand stack bounded. Larger calls retain
-            // ordinary tree evaluation and its periodic interrupt checks.
-            if steps.len() >= EvalContext::CHECK_INTERVAL {
+        // Each subtree leaves one value above its live siblings. Alternative
+        // branches reuse that slot, regardless of the number of CASE arms.
+        fn lower(expr: &PhysicalExpr, steps: &mut Vec<Step>, base: usize) -> Option<()> {
+            if base >= EvalContext::CHECK_INTERVAL {
                 return None;
             }
             match expr.kind() {
@@ -56,25 +61,64 @@ impl EvaluationPlan {
                 Kind::Parameter { slot } => steps.push(Step::Parameter(*slot)),
                 Kind::Call { arguments, function, .. } => {
                     if !arguments.is_empty() {
-                        steps.push(Step::Check);
+                        steps.push(Step::Check(0));
                     }
-                    for child in arguments {
-                        lower(child, steps)?;
+                    for (index, child) in arguments.iter().enumerate() {
+                        lower(child, steps, base + index)?;
                     }
                     steps.push(Step::Invoke(function.clone(), arguments.len()));
+                }
+                Kind::IsNull(input) => {
+                    lower(input, steps, base)?;
+                    steps.push(Step::IsNull(input.result_type().clone()));
+                }
+                Kind::AssignSqlValue { input, target } if input.result_type() == target => {
+                    lower(input, steps, base)?;
+                    steps.push(Step::Assign(target.clone()));
+                }
+                Kind::Case { selector: None, arms, otherwise, text_type: None } => {
+                    let mut exits = Vec::with_capacity(arms.len());
+                    for (index, (condition, result)) in arms.iter().enumerate() {
+                        if index.is_multiple_of(EvalContext::CHECK_INTERVAL) {
+                            steps.push(Step::Check(index));
+                        }
+                        lower(condition, steps, base)?;
+                        let guard = steps.len();
+                        steps.push(Step::Jump(0));
+                        lower(result, steps, base)?;
+                        exits.push(steps.len());
+                        steps.push(Step::Jump(0));
+                        steps[guard] = Step::JumpUnlessTrue {
+                            ty: condition.result_type().clone(),
+                            target: steps.len(),
+                        };
+                    }
+                    if let Some(otherwise) = otherwise {
+                        lower(otherwise, steps, base)?;
+                    } else {
+                        steps.push(Step::Literal(ScalarValue::NULL));
+                    }
+                    for exit in exits {
+                        steps[exit] = Step::Jump(steps.len());
+                    }
                 }
                 _ => return None,
             }
             Some(())
         }
-        let Kind::Call { arguments, .. } = root.kind() else { return Self::Tree };
-        if arguments.len() <= EvalContext::CHECK_INTERVAL
-            && arguments.iter().all(|arg| matches!(arg.kind(), Kind::Parameter { .. } | Kind::Constant(_)))
-        {
-            return Self::Call(PhysicalExpr::parameter_range(arguments));
+        match root.kind() {
+            Kind::Call { arguments, .. } => {
+                if arguments.len() <= EvalContext::CHECK_INTERVAL
+                    && arguments.iter().all(|arg| matches!(arg.kind(), Kind::Parameter { .. } | Kind::Constant(_)))
+                {
+                    return Self::Call(PhysicalExpr::parameter_range(arguments));
+                }
+            }
+            Kind::Case { .. } => {}
+            _ => return Self::Tree,
         }
         let mut steps = Vec::new();
-        if lower(root, &mut steps).is_some() {
+        if lower(root, &mut steps, 0).is_some() {
             Self::Steps(steps.into_boxed_slice())
         } else {
             Self::Tree
@@ -245,9 +289,26 @@ impl PreparedExpression {
         context: &EvalContext<'_>,
     ) -> Result<ScalarValue, Error> {
         context.state.with_arguments(0, |stack| {
-            for step in steps {
+            let mut pc = 0;
+            while let Some(step) = steps.get(pc) {
+                pc += 1;
                 match step {
-                    Step::Check => context.check_iteration(0)?,
+                    Step::Jump(target) => pc = *target,
+                    Step::JumpUnlessTrue { ty, target } => {
+                        let condition = stack.pop().ok_or(Error::InvalidProgram)?;
+                        if condition.view(ty)?.truth()? != Truth::True {
+                            pc = *target;
+                        }
+                    }
+                    Step::IsNull(ty) => {
+                        let value = stack.pop().ok_or(Error::InvalidProgram)?;
+                        stack.push(ScalarValue::boolean(value.view(ty)?.is_null()));
+                    }
+                    Step::Assign(ty) => {
+                        let value = stack.pop().ok_or(Error::InvalidProgram)?;
+                        stack.push(crate::assignment::apply(value, ty, ty, *context)?);
+                    }
+                    Step::Check(index) => context.check_iteration(*index)?,
                     Step::Parameter(slot) => stack.push(input(*slot)?.clone()),
                     Step::Literal(value) => stack.push(value.clone()),
                     Step::Invoke(function, arity) => {

@@ -122,6 +122,78 @@ mod tests {
     }
 
     #[test]
+    fn prepared_comparisons_preserve_null_short_circuiting_and_error_order() {
+        use crate::{PhysicalExprKind as Kind, PreparedExpression};
+        use sql_types::postgres::Comparison;
+        let ty = Oid::INT4.sql_type();
+        let param = |slot| PhysicalExpr::try_new(Kind::Parameter { slot }, ty.clone()).unwrap();
+        let divide = call(0, procedure::INT4DIV, [param(1), param(2)]);
+        let comparison = |op| {
+            let expr = PhysicalExpr::try_new(
+                Kind::NativeCompare(op, None, param(0), divide.clone()),
+                Oid::BOOL.sql_type(),
+            ).unwrap();
+            PreparedExpression::prepare(&expr, &vec![Some(ty.clone()); 3]).unwrap()
+        };
+        let strict = comparison(Comparison::Lt);
+        let null_safe = comparison(Comparison::NullSafeEq);
+        let int = ScalarValue::integer;
+        let null = ScalarValue::NULL;
+        with_test_context(|context| {
+            let zero = [null.clone(), int(10), int(0)];
+            let missing = |i| zero[..1].get(i);
+            assert_eq!(strict.evaluate_lazy(&missing, &context), Ok(null.clone()));
+            assert_eq!(null_safe.evaluate_lazy(&missing, &context), Err(Error::MissingInput));
+            assert_eq!(strict.evaluate(&zero, &context), Ok(null.clone()));
+            assert_eq!(null_safe.evaluate(&zero, &context), Err(Error::DivisionByZero));
+            let values = [int(3), int(10), int(2)];
+            assert_eq!(strict.evaluate_lazy(&|i| values.get(i), &context), Ok(ScalarValue::boolean(true)));
+            assert_eq!(null_safe.evaluate(&[null.clone(), null, int(2)], &context), Ok(ScalarValue::boolean(true)));
+        });
+    }
+
+    #[test]
+    fn a_nested_case_consumes_only_the_selected_branch() {
+        use crate::{PhysicalExprKind as Kind, PreparedExpression};
+        let ty = Oid::INT4.sql_type();
+        let types = [Oid::BOOL.sql_type(), Oid::BOOL.sql_type(), ty.clone(), ty.clone()];
+        let param = |slot: usize| {
+            PhysicalExpr::try_new(Kind::Parameter { slot }, types[slot].clone()).unwrap()
+        };
+        let int = ScalarValue::integer;
+        let literal = |v| PhysicalExpr::constant(int(v), ty.clone());
+        let divide = call(0, procedure::INT4DIV, [literal(60), param(2)]);
+        let assign = |input| {
+            PhysicalExpr::try_new(
+                Kind::AssignSqlValue { input, target: ty.clone() },
+                ty.clone(),
+            ).unwrap()
+        };
+        let case = PhysicalExpr::try_new(
+            Kind::Case {
+                selector: None,
+                arms: vec![(param(0), assign(divide)), (param(1), assign(param(3)))],
+                otherwise: None,
+                text_type: None,
+            },
+            ty.clone(),
+        ).unwrap();
+        let expr = call(1, procedure::INT4PL, [literal(3), case]);
+        let plan = PreparedExpression::prepare(&expr, &types.map(Some)).unwrap();
+        let yes = ScalarValue::boolean(true);
+        let no = ScalarValue::boolean(false);
+        let null = ScalarValue::NULL;
+        with_test_context(|context| {
+            let run = |values: &[ScalarValue]| plan.evaluate_lazy(&|i| values.get(i), &context);
+            assert_eq!(run(&[null.clone(), yes.clone(), int(0), int(7)]), Ok(int(10)));
+            assert_eq!(run(&[no.clone(), null.clone()]), Ok(null));
+            assert_eq!(run(&[yes.clone(), no.clone(), int(0)]), Err(Error::DivisionByZero));
+            assert_eq!(run(&[yes.clone(), yes.clone(), int(3)]), Ok(int(23)));
+            assert_eq!(run(&[no, yes]), Err(Error::MissingInput));
+        });
+    }
+
+    #[test]
     fn prepared_case_rebinds_the_guard_before_evaluating_the_selected_arm() {
         use crate::{PhysicalExprKind as Kind, PreparedExpression};
         let ty = Oid::INT4.sql_type();
@@ -193,6 +265,23 @@ mod tests {
             let control = ExecControl::default().with_cancellation_probe(&|_| true);
             assert_eq!(
                 plan.evaluate_lazy(&|i| values.get(i), &context.with_control(&control)),
+                Err(Error::Interrupted(ExecutionInterruption::Cancelled))
+            );
+            // A wide CASE must also poll after it starts scanning. The
+            // frontend can become ready after the initial execution check.
+            use std::sync::atomic::{AtomicBool, Ordering};
+            let ready = AtomicBool::new(false);
+            let probe = |_| ready.load(Ordering::Acquire);
+            let control = ExecControl::default().with_cancellation_probe(&probe);
+            let poll = crate::InterruptPoll::default();
+            let mut running = context.with_control(&control);
+            running.interrupt_poll = Some(&poll);
+            let fetch = |i| {
+                ready.store(true, Ordering::Release);
+                values.get(i)
+            };
+            assert_eq!(
+                plan.evaluate_lazy(&fetch, &running),
                 Err(Error::Interrupted(ExecutionInterruption::Cancelled))
             );
             assert_eq!(plan.evaluate_lazy(&|i| values.get(i), &context), Ok(int(7)));
