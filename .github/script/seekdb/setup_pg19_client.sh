@@ -10,7 +10,7 @@ build_id=$({ sha256sum "$builder"; getconf GNU_LIBC_VERSION; } | sha256sum | cut
 archive="pg19-client-$(uname -m)-$commit-$build_id.tar.gz"
 cache="$DEP_CACHE_DIR/$archive"
 dir=$(mktemp -d "${RUNNER_TEMP:?}/pg19-client.XXXXXX")
-client="$dir/client"
+client="${1:?missing PG19 client directory}"
 mkdir -p "$client"
 
 # The Ubuntu amd64 job runs without root. Unpack the missing build tools
@@ -64,12 +64,20 @@ valid() {
   fi
   source_dir="$dir/postgres"
   git init -q "$source_dir"
-  timeout 180 git -C "$source_dir" fetch --no-tags --depth=1 https://github.com/postgres/postgres.git "$commit" ||
-    timeout 180 git -C "$source_dir" fetch --no-tags --depth=1 https://git.postgresql.org/git/postgresql.git "$commit"
+  # Retry transient GitHub gateway failures before falling back to the upstream server.
+  for attempt in 1 2 3; do
+    if timeout 120 git -C "$source_dir" fetch --no-tags --depth=1 https://github.com/postgres/postgres.git "$commit"; then
+      break
+    fi
+    if [[ "$attempt" == 3 ]]; then
+      timeout 120 git -C "$source_dir" fetch --no-tags --depth=1 https://git.postgresql.org/git/postgresql.git "$commit"
+      break
+    fi
+    sleep "$((attempt * 5))"
+  done
   "$builder" --pg-repo "$source_dir" --ref "$commit" --output-dir "$client" \
     --archive "$dir/$archive" -j "${BUILD_JOBS:-24}"
   valid "$client"
   cp "$dir/$archive" "$cache"
   sha256sum < "$dir/$archive" > "$cache.sha256"
 ) 9>"$cache.lock"
-echo "PG_BIN_DIR=$client/bin" >> "$GITHUB_ENV"

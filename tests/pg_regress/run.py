@@ -196,16 +196,31 @@ def wait_for_pg_ready(
     probe_db: str,
     proc: subprocess.Popen,
     timeout_sec: int,
-) -> None:
+    run_dir: Path,
+) -> int:
     deadline = time.monotonic() + max(1, timeout_sec)
     last_err = ""
     while time.monotonic() < deadline:
         if proc.poll() is not None:
             raise RuntimeError(f"Spawned seekdb process exited early with code {proc.returncode}")
+        if port == 0:
+            # As in pgtest, wait for this child to publish its bound port.
+            try:
+                record = (run_dir / "run" / "instance.lock").read_text(encoding="ascii")
+            except FileNotFoundError:
+                record = ""
+            match = re.fullmatch(rf"{proc.pid}\n([0-9]+)\n", record)
+            if not match:
+                last_err = "waiting for instance.lock"
+                time.sleep(0.05)
+                continue
+            port = int(match.group(1))
+            if not 1 <= port <= 65535:
+                raise RuntimeError(f"Invalid port in instance.lock: {port}")
         try:
             res = run_psql_query(psql_bin, env, host, port, user, probe_db, "SELECT 1", timeout=5)
             if res.returncode == 0:
-                return
+                return port
             last_err = (res.stderr or res.stdout).strip()
         except subprocess.TimeoutExpired:
             last_err = "psql probe timed out"
@@ -548,7 +563,7 @@ def main() -> int:
             run_dir.mkdir(parents=True, exist_ok=True)
             ipv6 = "--ipv6" in args.seekdb_arg
             host = "::1" if ipv6 else "127.0.0.1"
-            port = args.port if args.port > 0 else find_free_port(ipv6)
+            port = args.port if ci or args.port > 0 else find_free_port(ipv6)
             seekdb_bin = str(Path(args.seekdb).resolve())
             seekdb_cmd = [seekdb_bin, f"--port={port}"] + list(args.seekdb_arg)
             server_log_path = run_dir / "seekdb_server.log"
@@ -567,7 +582,9 @@ def main() -> int:
             if os.name != "nt":
                 popen_kwargs["start_new_session"] = True
             spawned_proc = subprocess.Popen(seekdb_cmd, **popen_kwargs)
-            wait_for_pg_ready(psql_bin, env, host, port, user, maintenance_db, spawned_proc, args.startup_timeout)
+            port = wait_for_pg_ready(
+                psql_bin, env, host, port, user, maintenance_db, spawned_proc, args.startup_timeout, run_dir
+            )
         else:
             host, port = parse_endpoint(args.database)
 

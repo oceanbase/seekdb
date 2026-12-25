@@ -75,6 +75,11 @@ Pass `--pg-bin-dir /path/to/pg19/bin` if client binaries are outside `PATH` and 
 Use a fresh instance for each run. The runner reads SQL, expected output and
 COPY data from `ci/` and checks that every SQL file ran exactly once.
 
+CI starts `pgtest` and the PG19 setup and regression run in parallel. They
+share a release binary and use separate run directories. Each server binds
+its own port and publishes it in `run/instance.lock`. CI reports both
+results and fails if either suite fails.
+
 ```bash
 ./tests/pg_regress/run.sh --schedule ci \
   --seekdb target/release/seekdb --run-dir "$(mktemp -d)" \

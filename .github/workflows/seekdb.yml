@@ -219,77 +219,24 @@ jobs:
           name: pgtest-vendor
           path: tools/sqltest/vendor
 
-      - name: Run pgtest
+      - name: Run pgtest and pg_regress in parallel
+        id: postgres-tests
         if: github.base_ref == 'seekrust' || github.ref == 'refs/heads/seekrust'
         shell: bash
         env:
           GOPROXY: "off"
-        run: |
-          set -euo pipefail
-          RUN_DIR=$(mktemp -d "${RUNNER_TEMP:?}/sqltest.XXXXXX")
-          TEST_ROOT="$GITHUB_WORKSPACE/tests/pgtest"
-          RESULT=0
-          go -C tools/sqltest run -mod=vendor . --seekdb "$GITHUB_WORKSPACE/$SEEKDB_BINARY_PATH" \
-            --test-root "$TEST_ROOT" --run-dir "$RUN_DIR" -j 24 --case-timeout 1h \
-            2>&1 | awk -v summary_file="$GITHUB_STEP_SUMMARY" '
-              { print; fflush() }
-              /^\[SUMMARY\] / { summary = $0 }
-              /^FAILS: / { fails = $0 }
-              END {
-                if (summary != "") {
-                  print "### pgtest\n\n" summary >> summary_file
-                  if (fails != "") {
-                    print "\n" fails >> summary_file
-                  }
-                }
-              }
-            ' || RESULT=$?
-          if ! grep -q '^### pgtest$' "$GITHUB_STEP_SUMMARY" 2>/dev/null; then
-            printf '### pgtest\n\nNo pgtest summary was produced (exit code %s).\n' "$RESULT" >> "$GITHUB_STEP_SUMMARY"
-          fi
-          exit "$RESULT"
-
-      - name: Set up PostgreSQL 19 client tools
-        if: github.base_ref == 'seekrust' || github.ref == 'refs/heads/seekrust'
-        shell: bash
-        timeout-minutes: 15
-        env:
           GIT_TERMINAL_PROMPT: '0'
-        run: bash .github/script/seekdb/setup_pg19_client.sh
-
-      - name: Run pg_regress
-        id: pg-regress
-        if: github.base_ref == 'seekrust' || github.ref == 'refs/heads/seekrust'
-        shell: bash
-        timeout-minutes: 15
-        env:
-          LC_ALL: C
-        run: |
-          set -euo pipefail
-          unset DATABASE DB_HOST DB_PORT PGOPTIONS
-          run_dir=$(mktemp -d "${RUNNER_TEMP:?}/pg-regress.XXXXXX")
-          echo "run_dir=$run_dir" >> "$GITHUB_OUTPUT"
-          result=0
-          tests/pg_regress/run.sh --schedule ci --user root --run-dir "$run_dir" \
-            --seekdb "$GITHUB_WORKSPACE/$SEEKDB_BINARY_PATH" --pg-bin-dir "$PG_BIN_DIR" \
-            2>&1 | tee "$run_dir/runner.log" || result=$?
-          {
-            printf '### pg_regress (exit %s)\n\n' "$result"
-            sed 's/^/    /' "$run_dir/runner.log"
-          } >> "$GITHUB_STEP_SUMMARY"
-          if [[ "$result" == 0 ]]; then
-            test -s "$run_dir/pg_regress_output/summary.json"
-          fi
-          exit "$result"
+        run: bash .github/script/seekdb/postgres_tests.sh
 
       - name: Upload pg_regress failure logs
-        if: failure() && steps.pg-regress.outcome == 'failure' && steps.pg-regress.outputs.run_dir != ''
+        if: failure() && steps.postgres-tests.outputs.pg_regress_failed == 'true'
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: pg-regress-failure
           path: |
-            ${{ steps.pg-regress.outputs.run_dir }}/pg_regress_output/
-            ${{ steps.pg-regress.outputs.run_dir }}/runner.log
-            ${{ steps.pg-regress.outputs.run_dir }}/seekdb_server.log
+            ${{ steps.postgres-tests.outputs.run_dir }}/pg_regress_output/
+            ${{ steps.postgres-tests.outputs.run_dir }}/setup.log
+            ${{ steps.postgres-tests.outputs.run_dir }}/runner.log
+            ${{ steps.postgres-tests.outputs.run_dir }}/seekdb_server.log
           retention-days: 7
           overwrite: true
