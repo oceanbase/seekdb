@@ -97,8 +97,10 @@ struct Invocation<'a, 'tx> {
     routine: Option<(Oid, Oid)>,
     point: RefCell<Option<Box<statement::SavedPoint>>>,
     expression_epoch: std::cell::Cell<u64>,
-    interrupt_poll: physical_expr::InterruptPoll,
-    expression_calls: std::cell::OnceCell<Box<functions::Calls<'a>>>,
+    casts: statement::BoundCasts,
+    interrupt_poll: &'a physical_expr::InterruptPoll,
+    expression_calls: &'a std::cell::OnceCell<Box<functions::Calls<'a>>>,
+    expression_context: std::cell::OnceCell<physical_expr::EvalContext<'a>>,
     ddl: &'a Ddl<'tx>,
     run: spi::Run<'a>,
     pending: RefCell<Option<&'a mut DeferredChecks>>,
@@ -112,6 +114,7 @@ impl Invocation<'_, '_> {
     // arbitrary SQL or change visibility invalidate bindings at their boundary.
     fn invalidate_expressions(&self) {
         self.expression_epoch.set(self.expression_epoch.get().wrapping_add(1));
+        self.casts.clear();
     }
 
     fn budget(&self) -> wasm_runtime::CallBudget {
@@ -227,12 +230,14 @@ impl Session {
             let host = Invocation {
                 session: self,
                 expression_access: access,
-                expression_calls: Default::default(),
+                expression_calls: &Default::default(),
+                expression_context: Default::default(),
                 routine: (!scoped && set.is_none() && !def.returns_set &&
                     self.routine_stack.borrow().is_empty()).then_some((oid, role)),
                 point: Default::default(),
                 expression_epoch: Default::default(),
-                interrupt_poll: Default::default(),
+                casts: Default::default(),
+                interrupt_poll: &Default::default(),
                 ddl: &ddl,
                 run: spi::Run {
                     control: self.read_control(probe),
@@ -307,11 +312,13 @@ impl Session {
         let host = Invocation {
             session: self,
             expression_access: &access,
-            expression_calls: Default::default(),
+            expression_calls: &Default::default(),
+            expression_context: Default::default(),
             routine: None,
             point: Default::default(),
             expression_epoch: Default::default(),
-            interrupt_poll: Default::default(),
+            casts: Default::default(),
+            interrupt_poll: &Default::default(),
             ddl,
             run: spi::Run {
                 control: self.read_control(&probe),

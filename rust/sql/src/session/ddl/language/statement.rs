@@ -17,6 +17,7 @@
 //! loop bodies. Only OPEN transfers ownership to the session's portal table.
 mod cache;
 pub(in crate::session) use cache::ScalarPlans;
+pub(super) use cache::BoundCasts;
 
 use super::*;
 use crate::session::{environment::Environment, output_batch_size, point_reads, ReadPlan};
@@ -127,7 +128,7 @@ impl SavedPoint {
 // Only the immutable SQL plan can be shared by different invocations.
 struct ScalarExecution<'a, 'call> {
     calls: &'a functions::Calls<'call>,
-    context: physical_expr::EvalContext<'a>,
+    context: &'a physical_expr::EvalContext<'call>,
     plan: Arc<ScalarPlan>,
     initial: Row,
     generation: &'a std::cell::Cell<u64>,
@@ -136,14 +137,9 @@ struct ScalarExecution<'a, 'call> {
 
 impl<'a, 'call> ScalarExecution<'a, 'call> {
     fn bind(host: &'a Invocation<'call, '_>, plan: Arc<ScalarPlan>, initial: Row) -> Self {
-        let calls = host.scalar_calls();
-        // PreparedExpression excludes SQL routine bodies that emit notices.
         Self {
-            calls,
-            context: physical_expr::EvalContext {
-                interrupt_poll: Some(&host.interrupt_poll),
-                ..calls.context()
-            },
+            calls: host.scalar_calls(),
+            context: host.scalar_context(),
             plan,
             initial,
             generation: &host.expression_epoch,
@@ -152,7 +148,7 @@ impl<'a, 'call> ScalarExecution<'a, 'call> {
     }
 
     fn evaluate(&self, values: &[ScalarValue]) -> error::Result<ScalarValue> {
-        self.plan.expression.evaluate(values, &self.context)
+        self.plan.expression.evaluate(values, self.context)
             .map_err(|error| self.calls.execution_error(error.into()))
     }
 }
@@ -181,7 +177,7 @@ impl Plan for ScalarExecution<'_, '_> {
         if self.epoch != self.generation.get() {
             return Ok(None);
         }
-        self.plan.expression.evaluate_lazy(fetch, &self.context)
+        self.plan.expression.evaluate_lazy(fetch, self.context)
             .map(Some).map_err(|error| self.calls.execution_error(error.into()))
     }
 
@@ -351,11 +347,21 @@ impl Plan for Prepared<'_, '_, '_> {
 }
 
 impl<'call> Invocation<'call, '_> {
-    fn scalar_calls(&self) -> &functions::Calls<'call> {
+    fn scalar_calls(&self) -> &'call functions::Calls<'call> {
         self.expression_calls.get_or_init(|| {
             Box::new(functions::Calls::new(self.session, self.expression_access)
                 .with_settings(self.run.settings)
                 .with_control(self.run.control.execution()))
+        })
+    }
+
+    // PreparedExpression excludes SQL routine bodies that emit notices.
+    // The same invocation owns the expression state, deadline and services
+    // for every scalar plan, including coercions.
+    fn scalar_context(&self) -> &physical_expr::EvalContext<'call> {
+        self.expression_context.get_or_init(|| physical_expr::EvalContext {
+            interrupt_poll: Some(self.interrupt_poll),
+            ..self.scalar_calls().context()
         })
     }
 
@@ -364,15 +370,18 @@ impl<'call> Invocation<'call, '_> {
     pub(super) fn assign_value(
         &self, source: Oid, target: Oid, value: &ScalarValue,
     ) -> error::Result<Option<ScalarValue>> {
+        let evaluate = |plan: &physical_expr::PreparedExpression| {
+            plan.evaluate(std::slice::from_ref(value), self.scalar_context())
+                .map(Some).map_err(|error| self.scalar_calls().execution_error(error.into()))
+        };
+        if let Some(saved) = self.casts.find(source, target) {
+            return evaluate(&saved.plan);
+        }
         let env = self.environment();
         let access = env.access()?;
         let cache = self.plan_cache(&access, env.settings());
-        let evaluate = |plan: &physical_expr::PreparedExpression| {
-            self.scalar_calls().evaluate(|ctx| {
-                Ok(Some(plan.evaluate(std::slice::from_ref(value), &ctx)?))
-            })
-        };
         if let Some(saved) = cache.and_then(|scope| scope.cast(source, target)) {
+            self.casts.bind(saved.clone());
             return evaluate(&saved.plan);
         }
         let resolver = access.resolver()?;
@@ -380,11 +389,12 @@ impl<'call> Invocation<'call, '_> {
         if !binding::can_assign(&catalog, source, target)? {
             return Ok(None);
         }
+        let epoch = self.expression_epoch.get();
         let convert = || match spi::prepare_assignment(&access, source, target)? {
             spi::Assignment::Scalar(plan) => {
                 let result = evaluate(&plan)?;
-                if let Some(scope) = cache {
-                    scope.save_cast(source, target, plan);
+                if self.expression_epoch.get() == epoch {
+                    self.save_cast(cache, source, target, plan);
                 }
                 Ok(result)
             }

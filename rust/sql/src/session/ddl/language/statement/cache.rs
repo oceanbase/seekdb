@@ -16,7 +16,9 @@
 //! share the same catalog and settings checks, retention limit and budget.
 
 use super::{Access, Invocation, Oid, RefCell, Resolution, Row, ScalarPlan, SqlType};
-use std::sync::Arc;
+use std::{cell::RefMut, sync::Arc};
+
+const MAX_PLANS: usize = 32;
 
 /// One session owns these immutable plans. Retention is optional and
 /// independently capped so it cannot consume a later query's working memory.
@@ -27,16 +29,44 @@ struct PlanSet {
     settings: variables::PlanSettings,
     generation: u64,
     entries: Vec<Arc<SavedScalar>>,
-    casts: Vec<Arc<SavedCast>>,
+    casts: Vec<(Oid, Arc<SavedCast>)>,
     memory: executor::MemoryBudget,
 }
 
 pub(super) struct SavedCast {
-    role: Oid,
     source: Oid,
     target: Oid,
     _charge: executor::Reservation,
     pub(super) plan: physical_expr::PreparedExpression,
+}
+
+impl SavedCast {
+    fn accepts(&self, source: Oid, target: Oid) -> bool {
+        self.source == source && self.target == target
+    }
+}
+
+/// Cast execution bindings live until the next visibility change. A
+/// subtransaction or nested routine may bind a plan without publishing it
+/// to this session. Never hold a borrow across expression evaluation.
+#[derive(Default)]
+pub(in crate::session::ddl::language) struct BoundCasts(RefCell<Vec<Arc<SavedCast>>>);
+
+impl BoundCasts {
+    pub(in crate::session::ddl::language) fn clear(&self) {
+        self.0.borrow_mut().clear();
+    }
+
+    pub(super) fn find(&self, source: Oid, target: Oid) -> Option<Arc<SavedCast>> {
+        self.0.borrow().iter().find(|c| c.accepts(source, target)).cloned()
+    }
+
+    pub(super) fn bind(&self, cast: Arc<SavedCast>) {
+        let mut entries = self.0.borrow_mut();
+        if entries.len() < MAX_PLANS {
+            entries.push(cast);
+        }
+    }
 }
 
 struct SavedScalar {
@@ -58,6 +88,31 @@ pub(super) struct Scope<'a> {
 }
 
 impl Invocation<'_, '_> {
+    pub(super) fn save_cast(
+        &self, scope: Option<Scope<'_>>, source: Oid, target: Oid,
+        plan: physical_expr::PreparedExpression,
+    ) {
+        let bytes = size_of::<SavedCast>() + plan.retained_bytes();
+        let mut shared = scope.as_ref().and_then(|s| s.writable().map(|set| (s.role, set)));
+        let charge = match shared.as_mut().and_then(|(_, set)| set.reserve(bytes)) {
+            Some(charge) => charge,
+            None => {
+                // Private plans must stay within the active query's budget.
+                shared = None;
+                let mut charge = self.session.memory.for_execution(self.run.control).reserve();
+                if charge.grow(bytes).is_err() {
+                    return;
+                }
+                charge
+            }
+        };
+        let cast = Arc::new(SavedCast { source, target, plan, _charge: charge });
+        if let Some((role, mut set)) = shared {
+            set.casts.push((role, cast.clone()));
+        }
+        self.casts.bind(cast);
+    }
+
     // Only a top-level call in the original role and settings can reuse
     // a plan. The generation check excludes private and stale catalog views.
     pub(super) fn plan_cache<'a>(
@@ -94,20 +149,21 @@ impl Scope<'_> {
         find(set)
     }
 
-    fn update(&self, save: impl FnOnce(&mut PlanSet)) {
-        let mut slot = self.plans.0.borrow_mut();
-        let set = slot.get_or_insert_with(|| PlanSet {
-            settings: self.settings.plan_settings(),
-            generation: self.generation,
-            entries: Vec::new(),
-            casts: Vec::new(),
-            memory: executor::MemoryBudget::new(256 * 1024, None),
+    fn writable(&self) -> Option<RefMut<'_, PlanSet>> {
+        let set = RefMut::map(self.plans.0.borrow_mut(), |slot| {
+            slot.get_or_insert_with(|| PlanSet {
+                settings: self.settings.plan_settings(),
+                generation: self.generation,
+                entries: Vec::new(),
+                casts: Vec::new(),
+                memory: executor::MemoryBudget::new(256 * 1024, None),
+            })
         });
         // Preparation can reenter SQL. Never publish into another environment.
         if self.generation != set.generation || !set.settings.matches(self.settings) {
-            return;
+            return None;
         }
-        save(set);
+        Some(set)
     }
 
     pub(super) fn rebind(
@@ -127,31 +183,23 @@ impl Scope<'_> {
         &self, sql: &[u8], parameters: Vec<Option<SqlType>>,
         resolution: Resolution, plan: &Arc<ScalarPlan>,
     ) {
-        self.update(|set| set.save((self.routine, self.role), sql, parameters, resolution, plan));
+        if let Some(mut set) = self.writable() {
+            set.save((self.routine, self.role), sql, parameters, resolution, plan);
+        }
     }
 
     pub(super) fn cast(&self, source: Oid, target: Oid) -> Option<Arc<SavedCast>> {
         self.lookup(|set| {
             set.casts.iter()
-                .find(|p| p.role == self.role && p.source == source && p.target == target)
-                .cloned()
+                .find(|(role, p)| *role == self.role && p.accepts(source, target))
+                .map(|(_, cast)| cast.clone())
         })
-    }
-
-    pub(super) fn save_cast(&self, source: Oid, target: Oid, plan: physical_expr::PreparedExpression) {
-        self.update(|set| {
-            if let Some(charge) = set.reserve(size_of::<SavedCast>() + plan.retained_bytes()) {
-                set.casts.push(Arc::new(SavedCast {
-                    role: self.role, source, target, plan, _charge: charge,
-                }));
-            }
-        });
     }
 }
 
 impl PlanSet {
     fn reserve(&self, bytes: usize) -> Option<executor::Reservation> {
-        if self.entries.len() + self.casts.len() >= 32 {
+        if self.entries.len() + self.casts.len() >= MAX_PLANS {
             return None;
         }
         let mut charge = self.memory.reserve();

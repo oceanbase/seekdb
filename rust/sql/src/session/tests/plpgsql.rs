@@ -617,6 +617,40 @@ fn assignment_casts_use_fresh_values_after_overflow_and_rollback() {
 }
 
 #[test]
+fn nested_assignment_casts_rebind_after_sql_and_error_recovery() {
+    with_session(|session| {
+        query(session, "CREATE FUNCTION collect_values(n int) RETURNS bigint LANGUAGE plpgsql AS $$
+          DECLARE x smallint; y bigint; total bigint := 0;
+          BEGIN
+            FOR i IN 1..3 LOOP
+              BEGIN
+                x := n + i;
+                y := x;
+                total := total + y;
+              EXCEPTION WHEN numeric_value_out_of_range THEN
+                x := -i;
+                y := x;
+                total := total + y;
+              END;
+              PERFORM 1;
+              x := i;
+              y := x;
+              total := total + y;
+            END LOOP;
+            RETURN total;
+          END $$").unwrap();
+        query(session, "CREATE FUNCTION outer_values(n int) RETURNS bigint LANGUAGE plpgsql AS $$
+          BEGIN RETURN collect_values(n); END $$").unwrap();
+        let read = |session: &mut Session, n| {
+            query(session, &format!("SELECT outer_values({n})")).unwrap()[0][0].as_i64().unwrap()
+        };
+        assert_eq!(read(session, 32766), Some(32768));
+        assert_eq!(read(session, 32767), Some(0));
+        assert_eq!(read(session, 10), Some(42));
+    });
+}
+
+#[test]
 fn repeated_case_and_boolean_conditions_skip_unselected_divisions() {
     with_session(|session| {
         query(session, "CREATE FUNCTION guarded_sum() RETURNS int LANGUAGE plpgsql AS $$

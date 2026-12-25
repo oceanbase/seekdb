@@ -71,11 +71,13 @@ impl Session {
             let host = Invocation {
                 session: self,
                 expression_access: &access,
-                expression_calls: Default::default(),
+                expression_calls: &Default::default(),
+                expression_context: Default::default(),
                 routine: None,
                 point: Default::default(),
                 expression_epoch: Default::default(),
-                interrupt_poll: Default::default(),
+                casts: Default::default(),
+                interrupt_poll: &Default::default(),
                 ddl: &ddl,
                 run: spi::Run {
                     // Every row trigger shares the outer command's deadline.
