@@ -1,0 +1,19 @@
+--disable_query_log
+CREATE TABLE r5_base(id int PRIMARY KEY, n int DEFAULT 42);
+CREATE VIEW r5_view AS SELECT id, n FROM r5_base;
+CREATE TABLE r5_audit(id int, n int);
+CREATE RULE log_row AS ON INSERT TO r5_view DO ALSO INSERT INTO r5_audit SELECT NEW.id, NEW.n WHERE NEW.n IS NOT NULL;
+INSERT INTO r5_view(id) VALUES (1);
+INSERT INTO r5_view(id, n) VALUES (2, 42);
+SELECT id, n FROM r5_base ORDER BY id;
+SELECT id AS r5_audited FROM r5_audit ORDER BY id;
+INSERT INTO r5_view VALUES (3, DEFAULT), (4, 9);
+ALTER VIEW r5_view ALTER n SET DEFAULT 7;
+CREATE VIEW r5_outer AS SELECT n AS amount, id FROM r5_view;
+INSERT INTO r5_outer(id) VALUES (5);
+INSERT INTO r5_outer(amount, id) VALUES (8, 6);
+SELECT id, n FROM r5_base WHERE id > 2 ORDER BY id;
+SELECT id, n FROM r5_audit WHERE id > 2 ORDER BY id;
+DROP VIEW r5_outer;
+DROP VIEW r5_view;
+DROP TABLE r5_base, r5_audit;

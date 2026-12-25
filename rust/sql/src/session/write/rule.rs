@@ -166,6 +166,7 @@ impl BoundRules {
                         }
                     } else {
                         RowInput::Rule {
+                            new_slots: super::dml::new_slots(projection.iter().map(|(_, old, expr)| (*old, expr))),
                             fields: projection,
                             width,
                             paths: rule.paths.into_iter().map(|p| p.assignment).collect(),

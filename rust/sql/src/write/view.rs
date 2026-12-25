@@ -48,6 +48,10 @@ impl rewrite::write::View for WriteView {
     fn column(&self, id: u64) -> Option<&Expr> {
         Some(&self.columns.get(id.checked_sub(1)? as usize)?.expression)
     }
+
+    fn default_columns(&self) -> impl Iterator<Item = u64> {
+        self.defaults.iter().map(|(slot, _)| self.metadata.columns[*slot].id)
+    }
 }
 
 fn locator_field(column: &catalog_types::Column) -> Expr {

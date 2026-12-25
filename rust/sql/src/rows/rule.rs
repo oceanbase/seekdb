@@ -39,6 +39,7 @@ pub(crate) enum RowInput {
     },
     Projection(UpdateAction),
     Rule {
+        new_slots: std::collections::BTreeSet<usize>,
         fields: Vec<(usize, bool, Arc<physical_expr::PhysicalExpr>)>,
         width: usize,
         paths: Vec<sql_types::postgres::PartialAssignment<ScalarValue>>,
@@ -78,7 +79,7 @@ impl RuleRows<'_, '_> {
                 }
                 Ok(false)
             }
-            RowInput::Rule { fields, width, paths } => {
+            RowInput::Rule { fields, width, paths, .. } => {
                 let mut inserted = false;
                 for tuple in fields.chunks_exact(*width) {
                     let mut row = vec![ScalarValue::NULL; self.target.codec().columns().len()];
@@ -112,6 +113,14 @@ impl StatementWriter for RuleRows<'_, '_> {
 
     fn image_stats(&self) -> Option<&std::cell::Cell<executor::ImageStats>> {
         self.metrics.map(|stats| &stats.input.images)
+    }
+
+    fn needs_assignment(&self, row: usize, slot: usize, column: u64) -> bool {
+        match &*self.input {
+            RowInput::Capture { projection, .. } => projection.needs_assignment(row, slot, column),
+            RowInput::Rule { new_slots, .. } => new_slots.contains(&slot),
+            _ => true,
+        }
     }
 
     fn finish_insert(&mut self, inputs: usize) {

@@ -19,7 +19,7 @@
 mod expand;
 mod view;
 pub use expand::{ActionInput, BoundAction, Catalog, Expansion, Source, Target};
-pub use view::{base_field, View};
+pub use view::{base_field, OmittedColumns, View};
 
 use super::{ExpansionKind, Rewriter};
 use query::{codec::Oid, dml_rule::TARGET, BoundParameter, BoundWrite, DmlRule, Expr, Var, WriteKind};

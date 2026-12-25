@@ -76,12 +76,38 @@ impl ImageTest {
     }
 }
 
+// Collect dependencies after expanding generated columns. Both row rules
+// and the ordered action graph must skip unused volatile assignments.
+pub(super) fn new_slots<'a>(fields: impl Iterator<Item = (bool, &'a Program)>) -> std::collections::BTreeSet<usize> {
+    let mut slots = std::collections::BTreeSet::new();
+    for (old, value) in fields {
+        if !old {
+            value.visit_inputs(&mut |slot| {
+                slots.insert(slot.0);
+            });
+        }
+    }
+    slots
+}
+
 pub(crate) struct Projection {
+    new_slots: std::collections::BTreeSet<usize>,
+    omitted: write::OmittedColumns,
     tests: Vec<ImageTest>,
     fields: Vec<Field>,
 }
 
 impl Projection {
+    fn new(tests: Vec<ImageTest>, fields: Vec<Field>, omitted: write::OmittedColumns) -> Self {
+        let inputs = fields.iter().chain(tests.iter().flat_map(|test| &test.fields));
+        let new_slots = new_slots(inputs.map(|field| (field.old, &field.value)));
+        Self { new_slots, omitted, tests, fields }
+    }
+
+    pub(crate) fn needs_assignment(&self, row: usize, slot: usize, column: u64) -> bool {
+        self.new_slots.contains(&slot) && !self.omitted.contains(row, column)
+    }
+
     pub(crate) fn project(
         &self,
         writer: &Writer<'_>,
@@ -157,7 +183,10 @@ impl Batch {
                 write::ActionInput::Rows { tests, fields } => {
                     let tests = tests.into_iter().map(bind).collect::<error::Result<_>>()?;
                     let fields = Field::bind(access, parent, fields)?;
-                    ActionInput::Rows { parent: action.parent, projection: Arc::new(Projection { tests, fields }) }
+                    ActionInput::Rows {
+                        parent: action.parent,
+                        projection: Arc::new(Projection::new(tests, fields, action.omitted)),
+                    }
                 }
             };
             let operation = crate::write::lower_bound(
@@ -230,7 +259,12 @@ impl Batch {
                 }.execute(params, input.batch)
             })
         })?;
-        let RowInput::Capture { rows, .. } = captured else { unreachable!() };
+        let RowInput::Capture { mut rows, .. } = captured else { unreachable!() };
+        // A qualified independent UPDATE/DELETE needs a source match, but
+        // multiple matches must not modify a destination tuple repeatedly.
+        if projection.fields.is_empty() && self.actions[index].plan.target.kind != query::WriteKind::Insert {
+            rows.truncate(1);
+        }
         Ok(Some(rows))
     }
 

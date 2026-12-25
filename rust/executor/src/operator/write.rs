@@ -50,6 +50,9 @@ pub trait StatementWriter {
         self.visit(storage, selection, consume)
     }
 
+    /// Image projections can skip assignments that no NEW field reads.
+    fn needs_assignment(&self, _row: usize, _slot: usize, _column: u64) -> bool { true }
+
     /// The entire input batch reached the consumer, including rows
     /// suppressed by BEFORE triggers or conflict handling.
     fn finish_insert(&mut self, _inputs: usize) {}
@@ -195,6 +198,7 @@ impl<W: StatementWriter> WriteState<'_, W> {
                     let expressions = workspace.row();
                     let mut after = before.clone();
                     for (assignment, &column) in assignments.iter().zip(&columns) {
+                        if !writer.needs_assignment(offset + index, assignment.slot.0, column) { continue; }
                         let assignment_site = Some(AssignmentSite { column, row: (offset + index) as u64 + 1 });
                         let value = evaluate_assignment(writer, storage, assignment, Some(&before), parameters, EvalContext { assignment_site, ..eval }, &expressions)?;
                         after.set_with_layout(layout, assignment.slot.0, value).map_err(Error::from)?;
@@ -240,7 +244,9 @@ fn insert_rows<W: StatementWriter>(
         let expressions = workspace.row();
         let mut row = Row::nulls(layout);
         for assignment in assignments {
-            let assignment_site = Some(AssignmentSite { column: W::column_id(storage, assignment.slot.0), row: (offset + index) as u64 + 1 });
+            let column = W::column_id(storage, assignment.slot.0);
+            if !writer.needs_assignment(offset + index, assignment.slot.0, column) { continue; }
+            let assignment_site = Some(AssignmentSite { column, row: (offset + index) as u64 + 1 });
             let value = evaluate_assignment(writer, storage, assignment, None, parameters, EvalContext { assignment_site, ..eval }, &expressions)?;
             row.set_with_layout(layout, assignment.slot.0, value).map_err(Error::from)?;
         }

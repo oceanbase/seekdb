@@ -51,12 +51,17 @@ pub enum ActionInput {
 }
 
 impl ActionInput {
-    fn bind(condition: Option<&Expr>, filter: Option<Expr>, statement: &mut BoundWrite) -> Self {
+    fn bind(parent: &BoundWrite, condition: Option<&Expr>, filter: Option<Expr>, statement: &mut BoundWrite) -> Self {
         let fields = capture_images(statement);
         let filter = filter.map(Test::bind);
-        // A source-free SELECT without image references runs once even
-        // when the event matches no rows. A rule qualification needs rows.
-        if fields.is_empty() && condition.is_none() && filter.as_ref().is_none_or(|test| test.fields.is_empty()) {
+        // The event WHERE joins the action to its source even without
+        // OLD/NEW references. An unqualified independent action runs once.
+        let qualified = parent.filter().is_some_and(|predicates| !predicates.is_empty());
+        if !qualified
+            && fields.is_empty()
+            && condition.is_none()
+            && filter.as_ref().is_none_or(|test| test.fields.is_empty())
+        {
             return Self::Once(filter);
         }
         let tests = condition.cloned().map(Test::bind).into_iter().chain(filter).collect();
@@ -65,6 +70,7 @@ impl ActionInput {
 }
 
 pub struct BoundAction<T> {
+    pub omitted: view::OmittedColumns,
     pub parent: Target,
     pub input: ActionInput,
     pub table: T,
@@ -82,15 +88,19 @@ impl<E> Rewriter<E> {
         &self,
         catalog: &C,
         table: &C::Table,
-        kind: WriteKind,
+        statement: &BoundWrite,
         target: Target,
-    ) -> Result<Event<Target, Action<C::Target>>, E> {
+    ) -> Result<Event<Target, view::ScopedAction<C::Target>>, E> {
+        let kind = statement.kind();
         let Source { mut relation, has_rules, views } = catalog.source(table)?;
-        let mut rules = if has_rules { catalog.rules(relation, kind)? } else { Vec::new() };
+        let mut rules = Vec::new();
+        if has_rules {
+            view::merge(&mut rules, catalog.rules(relation, kind)?, views, 0, statement).map_err(self.fail)?;
+        }
         for (index, view) in views.iter().enumerate() {
             relation = view.relation();
             let layer = catalog.rules(relation, kind)?;
-            view::merge(&mut rules, layer, &views[..=index]).map_err(self.fail)?;
+            view::merge(&mut rules, layer, views, index + 1, statement).map_err(self.fail)?;
         }
         Ok(Event { relation, target, kind, rules })
     }
@@ -103,19 +113,23 @@ impl<E> Rewriter<E> {
         table: &C::Table,
         statement: &BoundWrite,
     ) -> Result<Option<Expansion<C::Table>>, E> {
-        let event = self.event(catalog, table, statement.kind(), Target::Root)?;
+        let event = self.event(catalog, table, statement, Target::Root)?;
         if event.rules.is_empty() {
             return Ok(None);
         }
-        let mut actions = Vec::new();
+        let mut actions: Vec<BoundAction<C::Table>> = Vec::new();
         let products = self.rewrite(Input::Write(Write {
             event,
-            fire: &mut |&parent, condition, mut action| {
-                let input = ActionInput::bind(condition, action.filter.take(), &mut action.statement);
+            fire: &mut |&parent, condition, view::ScopedAction { mut action, omitted }| {
+                let source = match parent {
+                    Target::Root => statement,
+                    Target::Action(index) => &actions[index].statement,
+                };
+                let input = ActionInput::bind(source, condition, action.filter.take(), &mut action.statement);
                 let table = catalog.open(&mut action)?;
                 let target = Target::Action(actions.len());
-                let child = self.event(catalog, &table, action.statement.kind(), target)?;
-                actions.push(BoundAction { parent, input, table, statement: action.statement });
+                let child = self.event(catalog, &table, &action.statement, target)?;
+                actions.push(BoundAction { parent, input, table, omitted, statement: action.statement });
                 Ok(child)
             },
         }))?;
@@ -229,23 +243,31 @@ mod tests {
     #[test]
     fn nested_view_conditions_and_exclusions_use_the_same_base_image() {
         let view = |id| Table(Oid(4), vec![Layer(Oid(8), column(TARGET, 9)), Layer(Oid(7), column(TARGET, id))]);
-        let tree = REWRITER.expand_rules(&Rules, &view(1), &insert()).ok().unwrap().unwrap();
+        let statement = BoundWrite::Insert(InsertValues {
+            rows: vec![vec![query::Assignment {
+                column: CatalogColumnId(1),
+                target_type: Expr::Boolean(true).return_type().clone(),
+                value: query::AssignmentValue::Scalar(Expr::Boolean(true)),
+            }]],
+            on_conflict_do_nothing: false,
+        });
+        let tree = REWRITER.expand_rules(&Rules, &view(1), &statement).ok().unwrap().unwrap();
         let ActionInput::Rows { tests, .. } = &tree.actions[0].input else { panic!("expected row input") };
         for test in [&tests[0], &tree.commands[0].exclusions[0]] {
             assert!(!test.fields[0].old);
             assert!(test.fields[0].expr == column(TARGET, 9));
         }
-        assert!(matches!(REWRITER.expand_rules(&Rules, &view(2), &insert()), Err(Failure::InvalidViewColumn)));
+        assert!(matches!(REWRITER.expand_rules(&Rules, &view(2), &statement), Err(Failure::InvalidViewColumn)));
     }
 
     #[test]
     fn only_dependent_actions_require_parent_rows() {
-        let independent = ActionInput::bind(None, Some(Expr::Boolean(false)), &mut insert());
+        let independent = ActionInput::bind(&insert(), None, Some(Expr::Boolean(false)), &mut insert());
         assert!(matches!(independent, ActionInput::Once(Some(_))));
-        let dependent = ActionInput::bind(None, Some(column(OLD, 1)), &mut insert());
+        let dependent = ActionInput::bind(&insert(), None, Some(column(OLD, 1)), &mut insert());
         let ActionInput::Rows { tests, .. } = dependent else { panic!("expected OLD input") };
         assert!(tests[0].fields[0].old && tests[0].fields[0].expr == column(TARGET, 1));
-        let qualified = ActionInput::bind(Some(&Expr::Boolean(true)), None, &mut insert());
+        let qualified = ActionInput::bind(&insert(), Some(&Expr::Boolean(true)), None, &mut insert());
         assert!(matches!(qualified, ActionInput::Rows { .. }));
     }
 }

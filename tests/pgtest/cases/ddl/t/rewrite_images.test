@@ -1,0 +1,28 @@
+--disable_query_log
+CREATE TABLE r1_src(id int PRIMARY KEY);
+CREATE TABLE r1_dst(id int PRIMARY KEY);
+INSERT INTO r1_src VALUES (1);
+INSERT INTO r1_dst VALUES (42);
+CREATE RULE clean AS ON UPDATE TO r1_src DO ALSO DELETE FROM r1_dst WHERE id = 42;
+UPDATE r1_src SET id = 2 WHERE id = 999;
+SELECT id AS r1_kept FROM r1_dst;
+UPDATE r1_src SET id = 2 WHERE id = 1;
+SELECT count(*) AS r1_after_match FROM r1_dst;
+DROP TABLE r1_src, r1_dst;
+CREATE TABLE r4_src(id int PRIMARY KEY, n int);
+CREATE TABLE r4_audit(id int);
+CREATE SEQUENCE r4_seq START WITH 1;
+INSERT INTO r4_src VALUES (1, 0);
+CREATE RULE archive AS ON UPDATE TO r4_src DO ALSO INSERT INTO r4_audit SELECT OLD.id;
+UPDATE r4_src SET n = nextval('r4_seq') WHERE id = 1;
+SELECT n AS r4_n FROM r4_src;
+SELECT nextval('r4_seq') AS r4_next;
+SELECT id AS r4_audit_id FROM r4_audit;
+DROP RULE archive ON r4_src;
+CREATE RULE archive_values AS ON UPDATE TO r4_src DO ALSO INSERT INTO r4_audit VALUES (OLD.id);
+UPDATE r4_src SET n = nextval('r4_seq') WHERE id = 1;
+SELECT n AS values_n FROM r4_src;
+SELECT nextval('r4_seq') AS values_next;
+SELECT count(*) AS audit_rows FROM r4_audit;
+DROP TABLE r4_src, r4_audit;
+DROP SEQUENCE r4_seq;
