@@ -249,9 +249,11 @@ pub(super) fn returns(
         .zip(output_types)
     {
         bindings.push(query::PlOutput { position, inout });
+        // SQL has separate input and output namespaces. PL/pgSQL also
+        // declares both sets of names as variables in the same block.
         if !name.is_empty()
             && (!used.insert(name)
-                || (!inout && syntax.args.iter().any(|(arg, _)| *arg == Some(name))))
+                || (procedural && !inout && syntax.args.iter().any(|(arg, _)| *arg == Some(name))))
         {
             return Err(Diagnostic::error(
                 SqlState::INVALID_FUNCTION_DEFINITION,
@@ -339,7 +341,7 @@ pub(super) fn returns(
         }
         _ if procedure && !outputs.is_empty() => Oid::RECORD.sql_type(),
         _ if !procedure
-            && (procedural || polymorphic_sql || outputs.iter().any(|(_, oid)| oid.family().is_some()))
+            && procedural
             && (implicit_output || body.result.kind() == parser::NodeKind::Missing) =>
         {
             match outputs.as_slice() {
