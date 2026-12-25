@@ -24,6 +24,16 @@ use sql_types::{
 use values::Temporal;
 use values::{Decimal, DecimalError, OverflowPolicy, ScalarValue, ScalarValueView};
 
+// A signed SQL payload already fits in i64. Use the same target-width
+// check for integer casts and integer arithmetic.
+#[inline]
+pub(super) fn checked_integer(width: IntegerWidth, value: i64) -> Result<ScalarValue, FunctionError> {
+    ScalarValue::signed_integer(width, value).map_err(|_| FunctionError::SignedOutOfRange {
+        width,
+        value: value.into(),
+    })
+}
+
 pub fn cast_integer(
     target: IntegerWidth,
     value: ScalarValueView<'_>,
@@ -435,7 +445,10 @@ pub(crate) fn convert(call: &FunctionCall<'_>) -> Result<ScalarValue, FunctionEr
         && call.arguments().len() == 1
     {
         let width = target.integer_width().ok_or(FunctionError::InvalidProgram)?;
-        return cast_integer(width, call.value(0)?.view(source)?, OverflowPolicy::Error);
+        return match call.value(0)?.as_i64()? {
+            Some(value) => checked_integer(width, value),
+            None => Ok(ScalarValue::NULL),
+        };
     }
     let declaration;
     let result = if call.arguments().len() > 1 {

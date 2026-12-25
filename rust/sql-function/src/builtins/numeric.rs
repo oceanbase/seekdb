@@ -166,10 +166,7 @@ fn integer_arithmetic(
         left,
         right,
     })?;
-    ScalarValue::signed_integer(width, value).map_err(|_| FunctionError::SignedOutOfRange {
-        width,
-        value: value.into(),
-    })
+    super::cast::checked_integer(width, value)
 }
 
 fn non_integer_arithmetic(
