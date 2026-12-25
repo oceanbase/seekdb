@@ -258,6 +258,51 @@ mod tests {
     }
 
     #[test]
+    fn prepared_sql_comparisons_rebind_subjects_without_evaluating_dead_arms() {
+        use crate::{CaseSelector, PhysicalExprKind as Kind, PreparedComparison, PreparedExpression};
+
+        let ty = Oid::INT4.sql_type();
+        let types = [Some(ty.clone()), Some(ty.clone())];
+        let param = |slot| PhysicalExpr::try_new(Kind::Parameter { slot }, ty.clone()).unwrap();
+        let int = ScalarValue::integer;
+        let literal = |n| PhysicalExpr::constant(int(n), ty.clone());
+        let Kind::Call { function, .. } = test_call(procedure::INT4EQ, [(), ()]) else {
+            unreachable!();
+        };
+        let eq = PreparedComparison::Catalog(function);
+        let prepare = |kind, output| {
+            let expr = PhysicalExpr::try_new(kind, output).unwrap();
+            PreparedExpression::prepare(&expr, &types)
+        };
+        let choice = |operator: PreparedComparison| Kind::Case {
+            selector: Some(CaseSelector {
+                input: param(0), comparisons: vec![operator.into()].into(),
+            }),
+            arms: vec![(literal(2), literal(7))],
+            otherwise: Some(call(0, procedure::INT4DIV, [literal(30), param(1)])),
+            text_type: None,
+        };
+        let case = prepare(choice(eq.clone()), ty.clone()).unwrap();
+        assert!(prepare(choice(PreparedComparison::UserComparison(Oid(99_999))), ty.clone()).is_none());
+        let null_if = prepare(Kind::NullIf(eq.clone(), param(0), param(1)), ty.clone()).unwrap();
+        let member = prepare(Kind::In {
+            index: None, operator: eq, input: param(0), members: vec![literal(3), param(1)], all: false,
+        }, Oid::BOOL.sql_type()).unwrap();
+        with_test_context(|context| {
+            let run = |plan: &PreparedExpression, args: &[ScalarValue]| {
+                plan.evaluate_lazy(&|i| args.get(i), &context)
+            };
+            assert_eq!(run(&case, &[int(2)]), Ok(int(7)));
+            assert_eq!(run(&case, &[int(3), int(0)]), Err(Error::DivisionByZero));
+            assert_eq!(run(&case, &[ScalarValue::NULL, int(6)]), Ok(int(5)));
+            assert_eq!(run(&member, &[int(3)]), Ok(ScalarValue::boolean(true)));
+            assert_eq!(run(&member, &[int(1), ScalarValue::NULL]), Ok(ScalarValue::NULL));
+            assert_eq!(run(&null_if, &[int(2), int(2)]), Ok(ScalarValue::NULL));
+            assert_eq!(run(&null_if, &[int(2), int(1)]), Ok(int(2)));
+        });
+    }
+
+    #[test]
     fn a_nested_case_consumes_only_the_selected_branch() {
         use crate::{PhysicalExprKind as Kind, PreparedExpression};
         let ty = Oid::INT4.sql_type();

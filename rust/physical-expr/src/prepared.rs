@@ -18,7 +18,7 @@
 
 use crate::workspace::Evaluation;
 use crate::{Error, EvalContext, PhysicalExpr, PhysicalExprKind as Kind, ScalarValue};
-use sql_types::postgres::routines::Volatility;
+use sql_types::postgres::routines::{routine, Volatility};
 use sql_types::SqlType;
 use std::{ops::Range, sync::Arc};
 
@@ -289,6 +289,24 @@ impl PreparedExpression {
     pub fn prepare_projection(
         root: &Arc<PhysicalExpr>, types: &[Option<SqlType>], memo_slots: usize,
     ) -> Option<Self> {
+        // A comparison can hide a procedure and an implicit cast. Admit
+        // only built-ins whose volatility is known without a session.
+        fn immutable(function: &sql_function::FunctionInfo) -> bool {
+            routine(function.oid())
+                .is_some_and(|routine| routine.volatility == Volatility::Immutable)
+        }
+        fn comparison(operator: &crate::PreparedComparison) -> bool {
+            match operator {
+                crate::PreparedComparison::Native(..) => true,
+                crate::PreparedComparison::Catalog(function) => immutable(function),
+                crate::PreparedComparison::UserComparison(_) => false,
+            }
+        }
+        fn subject(operator: &crate::PreparedSubjectComparison) -> bool {
+            comparison(&operator.comparison) && operator.cast.as_ref().is_none_or(|cast| {
+                cast.target.builtin().is_some() && cast.function.as_deref().is_none_or(immutable)
+            })
+        }
         fn supported(
             node: &PhysicalExpr,
             types: &[Option<SqlType>],
@@ -307,11 +325,15 @@ impl PreparedExpression {
                     volatility: Volatility::Immutable,
                     ..
                 } if !node.returns_set() => {}
-                // Searched CASE uses ordinary boolean predicates. Simple
-                // CASE may dispatch user-defined comparison functions.
+                Kind::Case { selector: Some(selector), .. }
+                    if selector.comparisons.iter().all(subject) => {}
+                Kind::Between { operators, .. } if operators.iter().all(subject) => {}
+                Kind::NullIf(operator, ..) | Kind::In { operator, .. }
+                    if comparison(operator) => {}
                 Kind::AssignSqlValue { input, target } if input.result_type() == target => {}
                 Kind::Constant(_)
                 | Kind::NativeCompare(..)
+                | Kind::MinMax { .. }
                 | Kind::Case { selector: None, .. }
                 | Kind::FirstNonNull { .. }
                 | Kind::And(_)
