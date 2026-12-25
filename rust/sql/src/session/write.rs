@@ -333,7 +333,7 @@ impl Returning {
         let images = query.node.as_query().into_iter().flat_map(|q| q.sources())
             .filter_map(|table| table.returning_image()).collect::<Vec<_>>();
         let version = |alias: &[u8]| images.iter().find(|(name, _)| *name == alias).map(|(_, new)| usize::from(*new));
-        let mut analyzed = crate::select::analyze_select(access.resolver()?, b"", query, purpose, || Ok(access))?;
+        let mut analyzed = crate::select::analyze_select(access.resolver()?, b"", query, purpose, access)?;
         if analyzed.query.projection.is_empty() {
             let start = query.node.as_query().and_then(|q| q.projections().next())
                 .map(|p| p.expression().as_node().span().start).ok_or_else(sql_error::syntax)?;
@@ -970,7 +970,7 @@ impl WritePlan {
         } else {
             crate::select::SelectPurpose::WriteSource(types)
         };
-        let mut analyzed = crate::select::analyze_select(resolver, b"", input, purpose(), || Ok(access))?;
+        let mut analyzed = crate::select::analyze_select(resolver, b"", input, purpose(), access)?;
         // Validate the original scope first. Rebinding the pulled-up form
         // gives each occurrence its own subplan and correlation depth.
         let expanded = (capture.as_ref().is_some_and(|c| c.single) && locator.is_some()
@@ -979,7 +979,7 @@ impl WritePlan {
         if let Some(node) = &expanded {
             let source = crate::QuerySource { node, ..input };
             if let Ok(next) = crate::select::analyze_select(resolver, b"", source,
-                purpose(), || Ok(access)) {
+                purpose(), access) {
                 analyzed = next;
             }
         }
@@ -1554,7 +1554,7 @@ impl Session {
         let display = named.map_or(&[][..], |n| n.display);
         let resolver = access.resolver()?;
         let bound = crate::select::analyze_select(resolver, b"", query,
-            crate::select::SelectPurpose::Execute(types), || Ok(access))?;
+            crate::select::SelectPurpose::Execute(types), access)?;
         if let Some(mut pair) = PairJoin::read_only(access, &bound.query) {
             if let Some(named) = named { named.selected(&[])?; }
             let functions = super::functions::Calls::new(self, access);

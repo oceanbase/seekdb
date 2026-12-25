@@ -258,7 +258,7 @@ fn compile_read(access: &Access<'_>, query: crate::QuerySource<'_>, parameters: 
 fn plan_read(
     access: &Access<'_>, query: crate::QuerySource<'_>, parameters: Parameters<'_>, scans: ScanParameters<'_>,
 ) -> error::Result<ReadPlan> {
-    crate::prepare_select(access.resolver()?, b"", query, parameters, scans, || Ok(access))
+    crate::prepare_select(access.resolver()?, b"", query, parameters, scans, access)
 }
 
 fn compile_write(access: &Access<'_>, source: crate::WriteSource<'_>, parameters: Parameters<'_>)

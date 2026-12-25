@@ -64,7 +64,7 @@ pub(in crate::session) fn plan(
         b"",
         source,
         select::SelectPurpose::Execute(types),
-        || Ok(access),
+        access,
     )?;
     let mut sample = None;
     if matches!(analyzed.query.subqueries.as_slice(), [q] if q.options.values_list) && !generic {

@@ -60,7 +60,7 @@ impl<'a> Observation<'a> {
             b"",
             query,
             crate::select::SelectPurpose::Execute(types),
-            || Ok(scope),
+            scope,
         )?;
         let (action, read, origins) =
             Modification::read_merge(scope, bound, self.options.verbose)?;

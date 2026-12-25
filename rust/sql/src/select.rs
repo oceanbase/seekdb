@@ -836,7 +836,7 @@ pub(crate) fn analyze_select<'sql, C: ReadCatalog>(
     schema: &'sql [u8],
     query: QuerySource<'sql>,
     purpose: SelectPurpose<'_>,
-    catalog: impl FnOnce() -> error::Result<C>,
+    catalog: C,
 ) -> error::Result<AnalyzedSelect<'sql, C>> {
     let QuerySource {
         node,
@@ -857,7 +857,6 @@ pub(crate) fn analyze_select<'sql, C: ReadCatalog>(
             binding::state::Parameters::Simple
         }
     };
-    let catalog = catalog()?;
     let languages = catalog.languages();
     let statement = SelectCatalog {
         binder: Binder::new(resolver, parameters).with_language_errors(move |call, name, ty| {
@@ -934,7 +933,7 @@ pub fn prepare_select<C: ReadCatalog>(
     query: QuerySource<'_>,
     parameters: binding::state::Parameters<'_>,
     scans: ScanParameters<'_>,
-    catalog: impl FnOnce() -> error::Result<C>,
+    catalog: C,
 ) -> error::Result<CompiledQuery<C::Table, C::Index>> {
     let analyzed = analyze_select(resolver, schema, query, SelectPurpose::Execute(parameters), catalog)?;
     plan_observing_rewrite(resolver, analyzed, scans, |_| Ok(()))

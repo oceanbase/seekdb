@@ -174,7 +174,7 @@ impl Session {
         };
         let resolver = access.resolver()?;
         let mut analyzed = crate::select::analyze_select(resolver, b"", query,
-            crate::select::SelectPurpose::Execute(Parameters::Prepared(&params)), || Ok(access))?;
+            crate::select::SelectPurpose::Execute(Parameters::Prepared(&params)), access)?;
         let discard = result.oid() == Oid::VOID;
         let mut modifiers = Vec::new();
         let anonymous = result.oid() == Oid::RECORD;

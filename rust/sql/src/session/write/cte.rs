@@ -113,7 +113,7 @@ impl Session {
             // a materialized input whose only consumers are dead sublinks.
             let access = self.read_access()?;
             if let Ok(mut analyzed) = analyze_select(access.resolver()?, b"", query,
-                SelectPurpose::Execute(types), || Ok(&access))
+                SelectPurpose::Execute(types), &access)
             {
                 if optimizer::prune_scalar_outputs(&mut analyzed.query, &mut Vec::new()).is_some() {
                     return Ok(None);
@@ -127,7 +127,7 @@ impl Session {
         { return Ok(None); }
         let access = self.read_access()?;
         let part = QuerySource { node: def.query, ..query };
-        let Ok(analyzed) = analyze_select(access.resolver()?, b"", part, SelectPurpose::Execute(types), || Ok(&access))
+        let Ok(analyzed) = analyze_select(access.resolver()?, b"", part, SelectPurpose::Execute(types), &access)
             else { return Ok(None) };
         if analyzed.can_inline_cte() {
             Ok(query.node.inline_shared_definition())
@@ -369,7 +369,7 @@ fn recursive_demand(access: &Access<'_>, query: QuerySource<'_>, types: Paramete
     }
     let body = query.node.without_with_clause();
     let part = QuerySource { node: &body, ..query };
-    let plan = analyze_select(access.resolver().ok()?, b"", part, SelectPurpose::Execute(types), || Ok(access)).ok()?.query;
+    let plan = analyze_select(access.resolver().ok()?, b"", part, SelectPurpose::Execute(types), access).ok()?.query;
     if plan.relations.len() != 1 || !plan.filter.is_empty() || !plan.order.is_empty()
         || plan.options.distinct || plan.grouping.is_some() || !plan.having.is_empty()
         || plan.set.is_some() || !plan.subqueries.is_empty() || plan.lock.is_some()
@@ -654,7 +654,7 @@ fn validate_step(
         let body = part.node.without_with_clause();
         return validate_step(&access.with_common(&inputs), QuerySource { node: &body, ..part }, types, work, anchor);
     }
-    let term = analyze_select(access.resolver()?, b"", part, SelectPurpose::Execute(types), || Ok(access))?.query;
+    let term = analyze_select(access.resolver()?, b"", part, SelectPurpose::Execute(types), access)?.query;
     if let Some(i) = term.projection.iter().position(|column| column.expression.contains_aggregate()) {
         let error = Diagnostic::error(SqlState::INVALID_RECURSION,
             "aggregate functions are not allowed in a recursive query's recursive term");

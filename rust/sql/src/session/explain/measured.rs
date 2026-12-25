@@ -174,7 +174,7 @@ pub(in crate::session) fn plan_input(
         b"",
         source,
         select::SelectPurpose::Explain(types),
-        || Ok(access),
+        access,
     )?;
     let mut origins = super::physical::Origins::new(&analyzed.query);
     let plan = select::plan_with_origins(

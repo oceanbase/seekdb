@@ -93,7 +93,7 @@ fn prepare_select(
     let resolver = store.catalog().unwrap().resolver(&snapshot);
 
     let parameters = if prepared { Parameters::Prepared(&[]) } else { Parameters::Simple };
-    crate::prepare_select(resolver, b"test", query, parameters, crate::select::ScanParameters::Execute(&[]), || Ok(LocalCatalog))
+    crate::prepare_select(resolver, b"test", query, parameters, crate::select::ScanParameters::Execute(&[]), LocalCatalog)
 }
 
 #[derive(Debug, Clone, Eq, PartialEq)]
