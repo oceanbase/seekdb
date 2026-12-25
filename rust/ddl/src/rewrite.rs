@@ -12,7 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use super::{columns::StorageAction, Ddl};
+use crate::{table::layout::StorageAction, Ddl};
 use catalog::{CatalogEdit, Check, Relation, TableEdit};
 use catalog_types::native_table::VersionedColumns;
 
@@ -109,19 +109,19 @@ impl<S: catalog_storage::SchemaChange> Ddl<'_, S> {
                         if index.constraint_key(target.codec(), row)?
                             .is_some_and(|key| !keys.insert(key))
                         {
-                            return Err(super::index_backfill::index_build_error(&target,
+                            return Err(crate::index::backfill::index_build_error(&target,
                                 row_store::Error::DuplicateKey { tablet: index.tablet }, row));
                         }
                     }
                     match (&writer, action) {
                         (Some(writer), StorageAction::Rewrite) => {
                             writer.insert_rewritten_with_notice(leaf, row, self.notice)
-                                .map_err(|error| super::index_backfill::index_build_error(&target, error, row))?;
+                                .map_err(|error| crate::index::backfill::index_build_error(&target, error, row))?;
                             storage_row::catalog_step("rewrite");
                         }
                         (Some(writer), StorageAction::Backfill { first }) => {
                             writer.backfill_indexes(leaf, first, row)
-                                .map_err(|error| super::index_backfill::index_build_error(&target, error, row))?;
+                                .map_err(|error| crate::index::backfill::index_build_error(&target, error, row))?;
                             storage_row::catalog_step("backfill");
                         }
                         (None, StorageAction::Validate) => storage_row::catalog_step("validate"),

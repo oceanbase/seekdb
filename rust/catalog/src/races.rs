@@ -521,6 +521,59 @@ fn local_filenodes_cannot_be_imported_from_another_database() -> Result<()> {
 }
 
 #[test]
+fn adding_a_dependency_does_not_probe_non_unique_indexes() -> error::Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let engine = store(tmp.path());
+    let db = ClusterCatalog.database(&engine.snapshot(None)?, DEFAULT_DATABASE)?;
+    let add = |edges: &[(ObjectAddress, ObjectAddress)]| -> error::Result<u64> {
+        let tx = engine.begin(Isolation::ReadCommitted, false)?;
+        let view = engine.catalog_snapshot(&tx)?;
+        let writer = Writer { read: db.local(&view), tx: &engine.catalog_transaction(&tx) };
+        let before = engine::thread_block_reads();
+        for &(from, to) in edges {
+            writer.record_dependency(from, to, DependencyKind::Normal)?;
+        }
+        let reads = engine::thread_block_reads() - before;
+        engine.commit(&tx)?;
+        Ok(reads)
+    };
+    let [a, b, c, d] = [1, 2, 3, 4].map(|n| ObjectAddress::relation(Oid(FIRST + n)));
+    add(&[(a, b), (c, d)])?;
+    engine.checkpoint()?;
+
+    // The primary key grows, but both secondary keys fall inside old blocks.
+    assert_eq!(add(&[(a, c)])?, 0);
+    let view = engine.snapshot(None)?;
+    let read = db.local(&view);
+    let edges = read.outgoing(a)?;
+    assert_eq!(edges.iter().map(|e| e.refobjid).collect::<Vec<_>>(), [b.object_id, c.object_id]);
+    assert_eq!(read.incoming(c)?, [edges[1].clone()]);
+    let retained = read.incoming(d)?;
+    assert_eq!(retained.len(), 1);
+    assert_eq!(retained[0].objid, c.object_id);
+    Ok(())
+}
+
+#[test]
+fn unique_catalog_index_rejects_the_same_name_with_a_new_oid() -> error::Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let engine = store(tmp.path());
+    let tx = engine.begin(Isolation::ReadCommitted, false)?;
+    let view = engine.catalog_snapshot(&tx)?;
+    let read = ClusterCatalog.database(&view, DEFAULT_DATABASE)?.local(&view);
+    let writer = Writer { read, tx: &engine.catalog_transaction(&tx) };
+    let mut duplicate = read.require::<Namespace>(PG_CATALOG)?;
+    duplicate.oid = writer.oid()?;
+    let error = writer.insert(&duplicate).unwrap_err();
+    engine.abort(&tx)?;
+    assert!(matches!(
+        engine::transaction_failure(&error.into()),
+        Some(error::transaction::Failure::DuplicateKey { .. })
+    ));
+    Ok(())
+}
+
+#[test]
 fn catalog_primary_keys_reject_out_of_range_oids() -> Result<()> {
     let row = Namespace {
         oid: Oid(u32::MAX),

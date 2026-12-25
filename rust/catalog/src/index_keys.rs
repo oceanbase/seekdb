@@ -183,65 +183,78 @@ impl IndexEntry {
     }
 }
 
-pub fn compile_index_predicate(
-    predicate: Option<&Expr>,
+/// Compile a new or stored index against one physical row layout. The
+/// predicate and all key expressions share column IDs, expansion and owner.
+pub struct IndexCompiler<'a> {
     compiler: Option<RowExpressionCompiler>,
-    codec: &RowCodec,
-    owner: Option<&str>,
-    virtuals: &query::VirtualColumns,
-) -> Result<Option<row_store::RowExpression>> {
-    predicate.map(|expr| {
-        let ids: Vec<_> = codec.columns().iter().map(|c| c.id).collect();
-        let mut expanded = expr.clone();
-        virtuals.expand_row(&mut expanded);
-        compiler.ok_or(Error::UnsupportedConstraint)?(&expanded, &ids).map(|eval| eval.with_owner(owner))
-    }).transpose()
+    codec: &'a RowCodec,
+    owner: Option<&'a str>,
+    virtuals: &'a query::VirtualColumns,
+    ids: std::cell::OnceCell<Vec<u64>>,
 }
 
-pub fn compile_parts(
-    parts: &[IndexPart],
-    compiler: Option<RowExpressionCompiler>,
-    codec: &RowCodec,
-    owner: Option<&str>,
-    virtuals: &query::VirtualColumns,
-) -> Result<Vec<KeyPart>> {
-    if parts.is_empty() {
-        return Ok(Vec::new());
+impl<'a> IndexCompiler<'a> {
+    pub(crate) fn new(
+        compiler: Option<RowExpressionCompiler>,
+        codec: &'a RowCodec,
+        owner: Option<&'a str>,
+        virtuals: &'a query::VirtualColumns,
+    ) -> Self {
+        Self { compiler, codec, owner, virtuals, ids: Default::default() }
     }
-    let ids: Vec<_> = codec.columns().iter().map(|c| c.id).collect();
-    parts
-        .iter()
-        .map(|part| match part {
-            IndexPart::Included(id) if ids.contains(id) => Ok(KeyPart::Included(*id)),
-            IndexPart::Included(_) => Err(Error::InvalidCatalog),
-            IndexPart::Column(id, key) => {
-                let slot = ids.iter().position(|v| v == id).ok_or(Error::InvalidCatalog)?;
-                Ok(if key.opclass == Some(crate::RECORD_IMAGE_OPS) {
-                    KeyPart::RecordImage(slot, key.order)
-                } else {
-                    KeyPart::Column(slot, codec.column_format(slot, key.order).map_err(|_| Error::InvalidCatalog)?)
-                })
-            }
-            IndexPart::Expression(expr, options) => {
-                let mut expanded = expr.value.clone();
-                virtuals.expand_row(&mut expanded);
-                let physical = match &expanded {
-                    Expr::Call { function: query::Function::Cast, return_type, operands, .. }
-                        if return_type.is_domain() && operands.len() == 1
-                            && operands[0].try_return_type() == Some(return_type.base_type()) => &operands[0],
-                    value => value,
-                };
-                let eval = compiler.ok_or(Error::UnsupportedConstraint)?(physical, &ids)?.with_owner(owner);
-                Ok(match &expr.record {
-                    Some(key) => KeyPart::Record(eval, key.clone(), options.order),
-                    None => {
-                        let ty = expr.value.try_return_type().ok_or(Error::InvalidCatalog)?;
-                        KeyPart::Expression(eval, KeyFormat::new(ty, options.order))
-                    }
-                })
-            }
-        })
-        .collect()
+
+    fn ids(&self) -> &[u64] {
+        self.ids.get_or_init(|| self.codec.columns().iter().map(|c| c.id).collect())
+    }
+
+    pub fn predicate(&self, predicate: Option<&Expr>) -> Result<Option<row_store::RowExpression>> {
+        predicate.map(|expr| {
+            let mut expanded = expr.clone();
+            self.virtuals.expand_row(&mut expanded);
+            self.compiler.ok_or(Error::UnsupportedConstraint)?(&expanded, self.ids())
+                .map(|eval| eval.with_owner(self.owner))
+        }).transpose()
+    }
+
+    pub fn parts(&self, parts: &[IndexPart]) -> Result<Vec<KeyPart>> {
+        if parts.is_empty() {
+            return Ok(Vec::new());
+        }
+        let ids = self.ids();
+        parts
+            .iter()
+            .map(|part| match part {
+                IndexPart::Included(id) if ids.contains(id) => Ok(KeyPart::Included(*id)),
+                IndexPart::Included(_) => Err(Error::InvalidCatalog),
+                IndexPart::Column(id, key) => {
+                    let slot = ids.iter().position(|v| v == id).ok_or(Error::InvalidCatalog)?;
+                    Ok(if key.opclass == Some(crate::RECORD_IMAGE_OPS) {
+                        KeyPart::RecordImage(slot, key.order)
+                    } else {
+                        KeyPart::Column(slot, self.codec.column_format(slot, key.order).map_err(|_| Error::InvalidCatalog)?)
+                    })
+                }
+                IndexPart::Expression(expr, options) => {
+                    let mut expanded = expr.value.clone();
+                    self.virtuals.expand_row(&mut expanded);
+                    let physical = match &expanded {
+                        Expr::Call { function: query::Function::Cast, return_type, operands, .. }
+                            if return_type.is_domain() && operands.len() == 1
+                                && operands[0].try_return_type() == Some(return_type.base_type()) => &operands[0],
+                        value => value,
+                    };
+                    let eval = self.compiler.ok_or(Error::UnsupportedConstraint)?(physical, ids)?.with_owner(self.owner);
+                    Ok(match &expr.record {
+                        Some(key) => KeyPart::Record(eval, key.clone(), options.order),
+                        None => {
+                            let ty = expr.value.try_return_type().ok_or(Error::InvalidCatalog)?;
+                            KeyPart::Expression(eval, KeyFormat::new(ty, options.order))
+                        }
+                    })
+                }
+            })
+            .collect()
+    }
 }
 
 #[derive(Default)]

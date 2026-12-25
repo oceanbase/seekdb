@@ -1,0 +1,11 @@
+--disable_query_log
+CREATE TABLE skip_ctas(i int);
+CREATE SEQUENCE skip_count;
+--error 42P01
+CREATE TABLE IF NOT EXISTS skip_ctas AS SELECT * FROM absent_ctas;
+CREATE TABLE IF NOT EXISTS skip_ctas AS SELECT nextval('skip_count');
+CREATE TABLE IF NOT EXISTS skip_ctas AS EXECUTE absent_ctas;
+EXPLAIN (FORMAT JSON, COSTS OFF) CREATE TABLE IF NOT EXISTS skip_ctas AS SELECT * FROM absent_ctas;
+SELECT nextval('skip_count'), count(*) FROM skip_ctas;
+DROP TABLE skip_ctas;
+DROP SEQUENCE skip_count;

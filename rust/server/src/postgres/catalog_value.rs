@@ -58,7 +58,7 @@ impl ToSql for InternalChar {
 
 impl ToSqlText for InternalChar {
     fn to_sql_text(&self, _: &Type, out: &mut BytesMut, _: &FormatOptions) -> Encoded {
-        values::write_postgres_char(out, self.0)?;
+        sql_types::postgres::write_char(out, self.0)?;
         Ok(IsNull::No)
     }
 }

@@ -91,6 +91,7 @@ impl Session {
         volatility: sql_types::postgres::routines::Volatility,
         control: executor::ExecContext<'_>,
         pending: Option<&mut crate::rows::DeferredChecks>,
+        settings: &crate::session::AttemptSettings,
     ) -> error::Result<ScalarValue> {
         let parsed = parse(source, self.compile_settings())?;
         if let crate::Statement::Write(write) = parsed.classify()? {
@@ -112,10 +113,9 @@ impl Session {
             )?;
             return Ok(ScalarValue::NULL);
         }
-        let crate::Statement::Ddl(command @ crate::DdlStatement::CreateAs { .. }) =
-            parsed.classify()?
-        else {
-            return Err(sql_error::unsupported());
+        let command = match parsed.classify()? {
+            crate::Statement::Ddl(command) if command.creation().is_some() => command,
+            _ => return Err(sql_error::unsupported()),
         };
         if volatility != sql_types::postgres::routines::Volatility::Volatile {
             return Err(sql_error::Diagnostic::error(
@@ -125,13 +125,9 @@ impl Session {
             .into());
         }
         let mut notices = Notices::default();
-        let notice = |message| self.function_notice(message);
-        let ddl = self.ddl_context(owner)?.with_notice(&notice);
-        let result = NestedSql::new(self, owner, control).utility(
-            &ddl,
+        let result = NestedSql::new(self, owner, control).with_settings(settings).utility(
             command,
             &mut notices,
-            &mut None,
             pending.ok_or_else(sql_error::unsupported)?,
         );
         self.notices.borrow_mut().extend(notices.0);
@@ -301,7 +297,7 @@ impl Session {
                     Ok(Some(value))
                 }
             } else if utility {
-                self.sql_utility(owner, source.as_bytes(), def.volatility, control, pending)
+                self.sql_utility(owner, source.as_bytes(), def.volatility, control, pending, settings)
                     .map(Some)
             } else {
                 self.function_query(

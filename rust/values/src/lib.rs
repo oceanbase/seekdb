@@ -17,7 +17,7 @@
 pub mod array;
 pub mod decimal;
 pub mod order_key;
-pub mod postgres_text;
+pub mod text_output;
 pub mod record;
 mod temporal;
 pub use temporal::{
@@ -58,34 +58,4 @@ pub enum Error {
 pub enum OverflowPolicy {
     Clamp,
     Error,
-}
-
-/// PostgreSQL's internal "char" accepts a three-digit octal escape or
-/// the first byte of the input, even when that splits a UTF-8 character.
-pub fn parse_postgres_char(input: &[u8]) -> u8 {
-    match input {
-        [b'\\', high, middle, low] if input[1..].iter().all(|digit| matches!(digit, b'0'..=b'7')) => {
-            ((high - b'0') << 6) | ((middle - b'0') << 3) | (low - b'0')
-        }
-        [first, ..] => *first,
-        [] => 0,
-    }
-}
-
-pub fn write_postgres_char(out: &mut impl std::fmt::Write, byte: u8) -> std::fmt::Result {
-    match byte {
-        0 => Ok(()),
-        1..=127 => out.write_char(char::from(byte)),
-        _ => write!(out, "\\{byte:03o}"),
-    }
-}
-
-/// PostgreSQL uses fixed notation for exponents in [-4, 6) for float4
-/// and [-4, 15) for float8. Compare against the lower bound in the
-/// original precision so that 0.0001::real stays in fixed notation.
-pub fn write_postgres_float<T>(out: &mut impl std::fmt::Write, number: T) -> std::fmt::Result
-where
-    T: std::fmt::Display + std::fmt::LowerExp + Into<f64> + Copy,
-{
-    write!(out, "{}", sql_types::postgres::FloatText(number))
 }

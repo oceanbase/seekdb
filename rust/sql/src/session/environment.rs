@@ -13,17 +13,16 @@
 // limitations under the License.
 
 use super::{system_view, Key, QueryRows, Session};
-use crate::{rows::table_name, TableReference};
 
 use super::{Access, AttemptSettings};
 
 pub(super) struct Environment<'a> {
-    session: &'a Session,
+    pub(super) session: &'a Session,
     tx: &'a engine::Transaction,
     pub(super) restarted: Option<std::sync::Arc<engine::Transaction>>,
     pub(super) transitions: &'a [crate::rows::CommonRows],
     current: Option<Box<variables::SessionSettings>>,
-    attempt: &'a AttemptSettings,
+    pub(super) attempt: &'a AttemptSettings,
 }
 
 impl Environment<'_> {
@@ -87,7 +86,7 @@ impl Session {
     }
 
     pub(super) fn search_path(&self) -> catalog::SearchPath<'_> {
-        catalog::SearchPath::new(self.settings.search_path(), self.execution_settings().current_user()).with_temporary(self.worker.as_ref().and_then(|w| w.temporary.as_ref()).or(self.temporary.get()))
+        self.path_for(self.execution_settings())
     }
 
     pub(super) fn custom_name(name: &[u8]) -> error::Result<Option<&str>> {
@@ -343,78 +342,16 @@ impl Session {
         })
     }
 
-    pub(super) fn alter_defaults(
-        &mut self,
-        database: Option<&[u8]>,
-        role: Option<&[u8]>,
-        action: &parser::Node,
-    ) -> error::Result<()> {
-        use parser::NodeKind;
-        let database = database
-            .map(std::str::from_utf8)
-            .transpose()
-            .map_err(|_| sql_error::syntax())?;
-        let role = role
-            .map(std::str::from_utf8)
-            .transpose()
-            .map_err(|_| sql_error::syntax())?
-            .filter(|s| !s.eq_ignore_ascii_case("all"));
-        let (key, value) = if action.kind() == NodeKind::ResetParameter
-            && action.as_text().eq_ignore_ascii_case(b"all")
-        {
-            (None, None)
-        } else {
+    pub(super) fn alter_defaults(&mut self, node: &parser::Node) -> error::Result<&'static str> {
+        let command = ::ddl::command::SessionDefaults::prepare(node, |action| {
             let key = Self::session_key(action.as_text())?;
-            (
-                Some(key.name()),
-                self.parameter_input(key, action)?.map(|v| v.to_string()),
-            )
-        };
-        self.with_settings_transaction(|session| {
-            let tx = session.active.as_ref().ok_or_else(sql_error::invalid_row)?;
+            Ok((key.name(), self.parameter_input(key, action)?.map(|value| value.to_string())))
+        })?;
+        self.with_session_transaction(|session, tx| {
             if tx.is_read_only() {
                 return Err(error::transaction::Failure::ReadOnly.into());
             }
-            ::ddl::Ddl::in_transaction(session.instance.catalog()?, session.instance.engine().catalog_transaction(tx)).alter_defaults(
-                database,
-                role,
-                key,
-                value.as_deref(),
-            )
+            command.execute(&session.ddl_context(tx)?)
         })
-    }
-
-    fn with_settings_transaction<T>(
-        &mut self,
-        operation: impl FnOnce(&mut Self) -> error::Result<T>,
-    ) -> error::Result<T> {
-        use super::TransactionCommand;
-        let implicit = self.active.is_none();
-        if self.active.is_none() {
-            self.begin()?;
-        }
-        let result = operation(self);
-        if implicit {
-            self.transaction(if result.is_ok() {
-                TransactionCommand::Commit
-            } else {
-                TransactionCommand::Rollback
-            })?;
-        }
-        result
-    }
-
-    pub(super) fn lookup_name<'a>(&'a self, tx: &engine::Transaction, source: TableReference<'a>)
-        -> error::Result<catalog::TableName<'a>>
-    {
-        let name = table_name(source)?;
-        let snapshot = self.instance.engine().catalog_snapshot(tx)?;
-        let resolver = self.instance.catalog()?.resolver(&snapshot);
-        let relation = resolver
-            .with_search_path(self.search_path())
-            .relation(name)?;
-        relation
-            .map(|r| r.name())
-            .ok_or_else(|| catalog::Error::TableNotFound.into())
     }
 }

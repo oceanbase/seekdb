@@ -1,0 +1,10 @@
+nextval
+11
+Warnings:
+NOTICE	42P07	relation "owned_skip" already exists, skipping
+Warnings:
+NOTICE	00000	relation "missing_skip" does not exist, skipping
+nextval
+12
+removed
+t

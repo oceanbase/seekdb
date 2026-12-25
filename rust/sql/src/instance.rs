@@ -110,8 +110,7 @@ impl RowStore {
         namespace: &catalog::TemporaryNamespace,
     ) -> error::Result<()> {
         self.maintenance_transaction(|tx| {
-            ddl::Ddl::in_transaction(database, self.engine().catalog_transaction(tx))
-                .discard_temporary(namespace)
+            ddl::discard_temporary(database, self.engine().catalog_transaction(tx), namespace)
         })
     }
 
@@ -127,7 +126,6 @@ impl RowStore {
 
     /// Restore all unlogged objects atomically before admitting sessions.
     pub fn reset_unlogged(&self) -> error::Result<()> {
-        use catalog::{TableName, UnloggedRelation};
         let engine = self.engine();
         let relations = ClusterCatalog.unlogged_relations(engine.as_ref())?;
         if relations.is_empty() {
@@ -138,15 +136,7 @@ impl RowStore {
                 let snapshot = engine.catalog_snapshot(tx)?;
                 let db = ClusterCatalog.database(&snapshot, &database)?
                     .with_expression_compiler(super::compile_row_expression);
-                let ddl = ddl::Ddl::in_transaction(db, engine.catalog_transaction(tx));
-                match relation {
-                    UnloggedRelation::Table(table) => ddl.truncate_table(TableName {
-                        schema: &schema, table: &table,
-                    })?,
-                    UnloggedRelation::Sequence(sequence) => ddl.reset_unlogged_sequence(TableName {
-                        schema: &schema, table: &sequence,
-                    })?,
-                }
+                ddl::reset_unlogged(db, engine.catalog_transaction(tx), &schema, relation)?;
             }
             Ok(())
         })

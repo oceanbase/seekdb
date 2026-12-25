@@ -29,7 +29,7 @@ mod single_copy;
 mod tuple;
 pub(crate) mod write;
 mod views;
-pub(crate) use views::{bind_view_action, JoinedView, UpdateAction};
+pub(crate) use views::{JoinedView, UpdateAction};
 pub(crate) mod references;
 mod recheck;
 pub(crate) use recheck::IndexRecheck;
@@ -191,14 +191,7 @@ pub(crate) struct Access<'a> {
     pub snapshot: Snapshot,
 }
 
-pub(crate) fn table_name<'a>(source: TableReference<'a>) -> error::Result<catalog::TableName<'a>> {
-    let table = std::str::from_utf8(source.name).map_err(|_| sql_error::syntax())?;
-    let schema = match source.schema {
-        Some(name) => std::str::from_utf8(name).map_err(|_| sql_error::syntax())?,
-        None => "",
-    };
-    Ok(catalog::TableName { schema, table })
-}
+pub(crate) use binding::declaration::table_name;
 
 impl catalog::ILiteralOutput for Access<'_> {
     fn interval_style(&self) -> &str {
@@ -817,28 +810,6 @@ pub(crate) fn write_columns(table: &Relation) -> Vec<WriteColumn> {
         .collect()
 }
 
-pub(crate) fn view_metadata(r: &catalog::ResolvedRelation<'_, '_>) -> error::Result<catalog_types::Table> {
-    let mut columns = Vec::new();
-    for (slot, (name, logical)) in r.view_columns()?.into_iter().enumerate() {
-        columns.push(catalog_types::Column {
-            width: catalog_types::ColumnWidth::Default,
-            id: slot as u64 + 1,
-            name: name.into_bytes(),
-            visibility: catalog_types::ColumnVisibility::Visible,
-            not_null_for_read: false,
-            auto_increment: false,
-            generated: false,
-            column_type: binding::column_type(logical, true)?,
-        });
-    }
-    Ok(catalog_types::Table {
-        id: r.oid(),
-        schema: r.name().schema.as_bytes().to_vec(),
-        version: r.revision()?,
-        columns,
-    })
-}
-
 pub(crate) enum Source {
     Stored(catalog::ScanSource, Snapshot, Option<Oid>),
     Virtual(catalog::RelationVersion, VirtualSource),
@@ -873,7 +844,7 @@ impl ReadCatalog for &Access<'_> {
             if !r.is_view() {
                 return Ok(ReadSource::Base(base_table(r, snapshot, self.actor()?, None)?));
             }
-            Ok(ReadSource::View(view_metadata(&r)?))
+            Ok(ReadSource::View(binding::catalog::view_metadata(&r)?))
         })
     }
 

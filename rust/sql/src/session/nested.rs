@@ -187,59 +187,12 @@ impl<'a> NestedSql<'a> {
     /// Some commands stage several catalog operations under one savepoint.
     pub(super) fn utility(
         &self,
-        ddl: &super::ddl::Ddl<'_>,
         command: crate::DdlStatement<'_>,
         notices: &mut super::ddl::Notices,
-        settings: &mut Option<Box<variables::SessionSettings>>,
         pending: &mut DeferredChecks,
     ) -> error::Result<()> {
-        use crate::DdlStatement::*;
         self.control.check()?;
-        match &command {
-            CreateIndex(index) if index.concurrently => {
-                return Err(sql_error::Diagnostic::error(
-                    sql_error::SqlState::ACTIVE_SQL_TRANSACTION,
-                    "CREATE INDEX CONCURRENTLY cannot be executed from a function",
-                )
-                .into());
-            }
-            Maintenance { vacuum: true, .. } => {
-                return Err(sql_error::Diagnostic::error(
-                    sql_error::SqlState::ACTIVE_SQL_TRANSACTION,
-                    "VACUUM cannot be executed from a function or procedure",
-                )
-                .into());
-            }
-            Maintenance { vacuum: false, .. }
-            | CreateTable(_)
-            | CreatePartition { .. }
-            | CreateIndex(_)
-            | CreateAs { .. }
-            | CreateView { .. }
-            | AlterTable { .. }
-            | TruncateTable { .. }
-            | DropRelations { .. }
-            | CreateSequence { .. }
-            | AlterSequence { .. }
-            | Trigger(_)
-            | Function(..)
-            | Privileges(_)
-            | DatabaseOwner(..)
-            | RoleMembership(..)
-            | CreateComposite(..)
-            | AlterComposite(..)
-            | DropType { .. }
-            | AlterDomain(..)
-            | CreateEnum(..)
-            | CreateRange(..)
-            | CreateExtension { .. }
-            | DropExtension { .. }
-            | Comment(..)
-            | CommentDomain(..)
-            | CommentFunction(..)
-            | CreateDomain(..) => {}
-            _ => return Err(sql_error::unsupported()),
-        }
+        command.check_nested()?;
         self.advance_command();
         let mut checks = DeferredChecks::default();
         self.session
@@ -247,10 +200,10 @@ impl<'a> NestedSql<'a> {
             .engine()
             .with_savepoint(self.tx, || -> error::Result<()> {
                 self.session.stage_utility(
-                    ddl,
+                    self.tx,
                     command,
                     notices,
-                    settings,
+                    self.settings.ok_or_else(sql_error::invalid_row)?,
                     &mut checks,
                     self.relations,
                 )?;

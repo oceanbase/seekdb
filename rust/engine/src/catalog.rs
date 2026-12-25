@@ -331,6 +331,10 @@ impl Edit for CatalogTransaction<'_> {
 }
 
 impl SchemaChange for CatalogTransaction<'_> {
+    fn is_duplicate_key(&self, error: &error::Error) -> bool {
+        matches!(crate::transaction_failure(error), Some(error::transaction::Failure::DuplicateKey { .. }))
+    }
+
     fn with_savepoint<T>(&self, stage: impl FnOnce() -> error::Result<T>) -> error::Result<T> {
         self.engine.with_savepoint(self.tx, stage)
     }

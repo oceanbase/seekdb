@@ -1,0 +1,16 @@
+QUERY PLAN
+Result
+Warnings:
+NOTICE	42P07	relation "keep_rows" already exists, skipping
+Warnings:
+NOTICE	42P07	relation "keep_rows" already exists, skipping
+QUERY PLAN
+Result (actual rows=1.00 loops=1)
+i
+10
+i
+7
+count
+0
+i
+11

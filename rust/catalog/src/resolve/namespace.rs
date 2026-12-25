@@ -202,6 +202,10 @@ impl<'s, 'p> Resolver<'s, 'p> {
         Ok(value)
     }
 
+    pub fn index_compiler<'a>(self, table: &'a Relation, owner: &'a str) -> crate::IndexCompiler<'a> {
+        crate::IndexCompiler::new(self.reader.compiler, table.codec(), Some(owner), table.virtual_columns())
+    }
+
     pub fn index_owner(self, table: Oid) -> Result<String> {
         self.user_name(self.reader.require::<Class>(table)?.relowner)
     }

@@ -396,3 +396,51 @@ pub fn invalid_parameters() -> error::Error {
     )
     .into()
 }
+
+pub fn unknown_column() -> error::Error {
+    Diagnostic::error(SqlState::UNDEFINED_COLUMN, "column does not exist").into()
+}
+
+pub fn invalid_definition() -> error::Error {
+    Diagnostic::error(
+        SqlState::INVALID_TABLE_DEFINITION,
+        "invalid table definition",
+    )
+    .into()
+}
+
+pub struct Notice {
+    pub severity: &'static str,
+    pub state: SqlState,
+    pub message: String,
+    pub detail: Option<String>,
+    pub hint: Option<String>,
+    pub context: Option<String>,
+    pub position: Option<usize>,
+}
+
+impl Notice {
+    pub fn new(severity: &'static str, state: SqlState, message: String) -> Self {
+        Self { severity, state, message, detail: None, hint: None, context: None, position: None }
+    }
+}
+
+impl From<Diagnostic> for Notice {
+    fn from(d: Diagnostic) -> Self {
+        Self { severity: d.severity.as_str(), state: d.state, message: d.message,
+            detail: d.detail, hint: d.hint, context: d.context, position: d.position }
+    }
+}
+
+pub fn read_only(command: &str) -> error::Error {
+    Diagnostic::error(SqlState::READ_ONLY_SQL_TRANSACTION,
+        format!("cannot execute {command} in a read-only transaction")).into()
+}
+
+pub fn missing_relation(name: &str) -> error::Error {
+    Diagnostic::error(
+        SqlState::UNDEFINED_TABLE,
+        format!("relation \"{name}\" does not exist"),
+    )
+    .into()
+}

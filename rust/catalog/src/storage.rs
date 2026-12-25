@@ -14,7 +14,7 @@
 
 use crate::{records::*, Error, Oid, Result};
 use catalog_storage::{Edit, View};
-use storage_row::TabletId;
+use storage_row::{Mutation, TabletId};
 use row_store::key;
 use std::num::NonZeroU64;
 
@@ -87,12 +87,12 @@ impl Definition {
     }
 
     pub(crate) fn secondary(&self, db: DatabaseId, oid: Oid) -> Result<TabletId> {
-        let index = self
-            .indexes
-            .iter()
-            .find(|i| i.oid == oid && !i.primary)
-            .ok_or(Error::InvalidCatalog)?;
+        let index = self.secondary_index(oid).ok_or(Error::InvalidCatalog)?;
         Ok(self.index_tablet(db, index))
+    }
+
+    fn secondary_index(&self, oid: Oid) -> Option<&IndexDefinition> {
+        self.indexes.iter().find(|i| i.oid == oid && !i.primary)
     }
 }
 
@@ -362,10 +362,15 @@ impl Writer<'_> {
                 .records(definition.secondary(self.read.db, *index)?)
                 .change(self.tx, k, Some(pk), None)?;
         }
-        for (index, k) in new.iter().filter(|x| !old.contains(x)) {
-            self.read
-                .records(definition.secondary(self.read.db, *index)?)
-                .change(self.tx, k, None, Some(pk))?;
+        for (oid, key) in new.iter().filter(|x| !old.contains(x)) {
+            let index = definition.secondary_index(*oid).ok_or(Error::InvalidCatalog)?;
+            let entry = if index.unique {
+                Mutation::insert(key, pk)
+            } else {
+                // The encoded key already includes the primary key of this row.
+                Mutation::put(key, pk)
+            };
+            self.tx.change(definition.index_tablet(self.read.db, index), entry)?;
         }
         Ok(tablet)
     }

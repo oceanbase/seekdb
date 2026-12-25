@@ -294,15 +294,16 @@ impl Table {
         codec.bind_record_columns(&records);
         let mut indexes = Vec::with_capacity(self.indexes.len());
         let mut targets = Vec::with_capacity(self.indexes.len());
+        let compiler = crate::IndexCompiler::new(self.compiler, &codec, self.index_owner.as_deref(), &virtuals);
         for index in self.indexes.into_iter().filter(|i| i.ready) {
             let (encoding, parts) = if let Some(encoding) = index.catalog_encoding {
                 (encoding, Vec::new())
             } else if let Some(encoding) = index.access.projected_encoding() {
-                (encoding, crate::compile_parts(&index.parts, self.compiler, &codec, self.index_owner.as_deref(), &virtuals)?)
+                (encoding, compiler.parts(&index.parts)?)
             } else if index.parts.is_empty() {
                 codec.column_key(index.column).map_err(|_| Error::InvalidCatalog)?
             } else {
-                (IndexEncoding::Tuple, crate::compile_parts(&index.parts, self.compiler, &codec, self.index_owner.as_deref(), &virtuals)?)
+                (IndexEncoding::Tuple, compiler.parts(&index.parts)?)
             };
             let mut exclusion_fields = Vec::new();
             if matches!(index.access, crate::IndexAccess::GistExclusion(_)) {
@@ -332,9 +333,7 @@ impl Table {
                 name: index.name,
                 column: index.column,
             });
-            let predicate = match crate::compile_index_predicate(
-                index.predicate.as_deref(), self.compiler, &codec, self.index_owner.as_deref(), &virtuals,
-            ) {
+            let predicate = match compiler.predicate(index.predicate.as_deref()) {
                 // A scan cannot invoke a language handler to fold a constant
                 // predicate. Keep the index partial and reject any attempt to
                 // maintain it through this read-only descriptor. REFRESH builds
@@ -792,6 +791,39 @@ impl Relation {
             _ => self.codec().columns().iter().position(|col| col.id == index.column).map(|i| vec![i]),
         };
         Some((String::from_utf8_lossy(&index.name).into_owned(), slots))
+    }
+
+    /// A single-column primary key lookup on a relation with one physical target.
+    pub fn primary_probe(&self, column: u64) -> Option<(&[u8], row_store::UniqueProbe)> {
+        if self.has_descendants() || self.is_partitioned() { return None; }
+        if let Some(name) = &self.primary_name {
+            if !self.codec().compact_primary() { return None; }
+            return Some((name.as_bytes(), self.leaf().ok()?.unique_probe(None, &[column]).ok()?));
+        }
+        let index = self.indexes().iter().find(|i| i.primary)?;
+        let target = self.index_target(index.oid).ok()?;
+        if !target.unique { return None; }
+        let probe = self.leaf().ok()?.unique_probe(Some(target), &[column]).ok()?;
+        Some((&index.name, probe))
+    }
+
+    /// A non-null equality on this column identifies at most one row immediately.
+    /// A partial or deferred index cannot provide this guarantee.
+    pub fn immediate_unique_probe(&self, id: u64) -> Option<(&[u8], row_store::UniqueProbe)> {
+        let leaf = self.leaf().ok()?;
+        if let Some(name) = &self.primary_name {
+            if let Ok(probe) = leaf.unique_probe(None, &[id]) {
+                return Some((name.as_bytes(), probe));
+            }
+        }
+        self.indexes().iter().find_map(|index| {
+            if index.exclusion || index.partial || index.timing != crate::ConstraintTiming::Immediate {
+                return None;
+            }
+            let target = self.index_target(index.oid).ok().filter(|target| target.unique)?;
+            let probe = leaf.unique_probe(Some(target), &[id]).ok()?;
+            Some((index.name.as_slice(), probe))
+        })
     }
 
     pub fn deferred_index(&self, tablet: TabletId) -> bool {

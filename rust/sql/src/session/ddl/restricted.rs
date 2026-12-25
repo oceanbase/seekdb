@@ -17,7 +17,6 @@
 //! to a superuser refreshing a view owned by that same superuser.
 
 use super::Session;
-use crate::DdlStatement;
 use sql_error::{Diagnostic, SqlState};
 
 struct Restore<'a>(&'a std::cell::Cell<bool>, bool);
@@ -42,27 +41,6 @@ impl Session {
                 format!("cannot {operation} within security-restricted operation"),
             )
             .into());
-        }
-        Ok(())
-    }
-
-    pub(super) fn check_type_namespace(&self, command: &DdlStatement<'_>) -> error::Result<()> {
-        let in_temp = |schema: Option<&[u8]>| schema == Some(b"pg_temp");
-        let temporary = match command {
-            DdlStatement::CreateDomain(name, ..) | DdlStatement::CreateEnum(name, ..) => {
-                in_temp(name.schema)
-            }
-            DdlStatement::CreateRange(name, options) => {
-                in_temp(name.schema)
-                    || options.iter().any(|option| {
-                        matches!(option.range_option(), Some(parser::RangeOption::Multirange(name))
-                    if in_temp(name.schema.map(parser::Node::as_text)))
-                    })
-            }
-            _ => false,
-        };
-        if temporary {
-            self.check_restricted("create a type in a temporary schema")?;
         }
         Ok(())
     }

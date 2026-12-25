@@ -13,166 +13,14 @@
 // limitations under the License.
 
 mod atomic;
-mod change;
 mod record;
-mod signature;
-use super::{table_name, Ddl, Notices, Session};
-use catalog::{FunctionDefinition, Oid, Resolver};
-use ddl::DropBehavior;
+use super::{Notices, Session};
+use crate::session::environment::Environment;
+use catalog::{Oid, Resolver};
 use sql_error::{Diagnostic, SqlState};
-use sql_types::{postgres::routines::{ProcedureKind, Volatility}, SqlType};
-use parser::RoutineTarget;
+use sql_types::{postgres::routines::{RoutineLanguage, Volatility}, SqlType};
 
-pub(super) use crate::ddl::signature_type;
-
-fn function_cost(text: &[u8]) -> error::Result<f32> {
-    std::str::from_utf8(text)?
-        .parse::<f32>()
-        .ok()
-        .filter(|n| n.is_finite() && *n > 0.0)
-        .ok_or_else(|| {
-            Diagnostic::error(SqlState::INVALID_PARAMETER_VALUE, "COST must be positive").into()
-        })
-}
-
-fn function_volatility(value: &parser::FunctionVolatility) -> Volatility {
-    match value {
-        parser::FunctionVolatility::Immutable => Volatility::Immutable,
-        parser::FunctionVolatility::Stable => Volatility::Stable,
-        parser::FunctionVolatility::Volatile => Volatility::Volatile,
-    }
-}
-
-pub(super) fn resolve_function(
-    resolver: Resolver<'_, '_>,
-    name: catalog::TableName<'_>,
-    args: &[SqlType],
-    kind: RoutineTarget,
-    omitted_signature: bool,
-    if_exists: bool,
-    notices: &mut Notices,
-) -> error::Result<Option<catalog::Oid>> {
-    resolve_routine(resolver, name, args, omitted_signature, if_exists, notices, kind, &[])
-}
-
-pub(super) fn resolve_routine(
-    resolver: Resolver<'_, '_>, name: catalog::TableName<'_>, args: &[SqlType],
-    omitted_signature: bool, if_exists: bool, notices: &mut Notices,
-    target: RoutineTarget, nodes: &[(Option<&[u8]>, &parser::Node)],
-) -> error::Result<Option<catalog::Oid>> {
-    let Some(oid) = lookup_routine(resolver, name, args, omitted_signature, if_exists, notices, target, nodes)?
-        else { return Ok(None) };
-    if !target.accepts(resolver.routine_kind(oid)?) {
-        let qualified = if name.schema.is_empty() { name.table.to_owned() } else { format!("{}.{}", name.schema, name.table) };
-        let types = args.iter().map(|t| resolver.format_type(t.oid(), None)).collect::<Result<Vec<_>, _>>()?.join(", ");
-        return Err(Diagnostic::error(SqlState::WRONG_OBJECT_TYPE,
-            format!("{qualified}({types}) is not a {}", target.label())).into());
-    }
-    Ok(Some(oid))
-}
-
-fn lookup_routine(
-    resolver: Resolver<'_, '_>, name: catalog::TableName<'_>, args: &[SqlType],
-    omitted_signature: bool, if_exists: bool, notices: &mut Notices,
-    target: RoutineTarget, nodes: &[(Option<&[u8]>, &parser::Node)],
-) -> error::Result<Option<catalog::Oid>> {
-    let kind = target.label();
-    let schema = (!name.schema.is_empty()).then_some(name.schema);
-    let types = args
-        .iter()
-        .map(|t| resolver.format_type(t.oid(), None))
-        .collect::<Result<Vec<_>, _>>()?
-        .join(", ");
-    let qualified = schema.map_or_else(|| name.table.to_owned(), |ns| format!("{ns}.{}", name.table));
-    let signature = if target == RoutineTarget::Aggregate && args.is_empty() { "*" } else { &types };
-    let label = format!("{kind} {qualified}({signature})");
-    let oid = if omitted_signature {
-        match resolver.procedure_oids(schema, name.table)?.as_slice() {
-            [] => None,
-            [oid] => Some(*oid),
-            _ => {
-                let mut report = Diagnostic::error(SqlState::AMBIGUOUS_FUNCTION,
-                    format!(r#"{kind} name "{qualified}" is not unique"#));
-                report.hint = Some(format!("Specify the argument list to select the {kind} unambiguously."));
-                return Err(report.into());
-            }
-        }
-    } else {
-        resolver.typed_function_oid(schema, name.table, args)?
-    };
-    let Some(oid) = oid else {
-        if if_exists {
-            let types = nodes.iter().zip(args).map(|((_, node), ty)| {
-                super::type_drop::signature_label(resolver, node, ty.oid())
-            }).collect::<Result<Vec<_>, _>>()?.join(",");
-            let label = format!("{kind} {qualified}({types})");
-            notices.push((
-                SqlState::SUCCESSFUL_COMPLETION,
-                format!("{label} does not exist, skipping"),
-            ));
-            return Ok(None);
-        }
-        return Err(Diagnostic::error(
-            SqlState::UNDEFINED_FUNCTION,
-            if omitted_signature {
-                format!(r#"could not find a {kind} named "{qualified}""#)
-            } else {
-                format!("{label} does not exist")
-            },
-        )
-        .into());
-    };
-    Ok(Some(oid))
-}
-
-pub(super) fn check_routine_kind(
-    resolver: Resolver<'_, '_>, oid: catalog::Oid, kind: RoutineTarget, grant: bool,
-) -> error::Result<()> {
-    let actual = resolver.routine_kind(oid)?;
-    let matches = if grant { kind.grants(actual) } else { kind.accepts(actual) };
-    if !matches {
-        let kind = kind.label();
-        let name = resolver.object_name(catalog::Oid::REGPROCEDURE, oid)?;
-        let article = if kind == "aggregate" { "an" } else { "a" };
-        return Err(Diagnostic::error(SqlState::WRONG_OBJECT_TYPE, format!("{name} is not {article} {kind}")).into());
-    }
-    Ok(())
-}
-
-pub(super) fn function_reference(
-    resolver: Resolver<'_, '_>,
-    reference: parser::FunctionReference<'_>,
-    notices: &mut Notices,
-) -> error::Result<catalog::Oid> {
-    reference_oid(resolver, reference, RoutineTarget::Function, false, notices)
-}
-
-pub(super) fn grant_function(
-    resolver: Resolver<'_, '_>,
-    reference: parser::FunctionReference<'_>,
-    kind: RoutineTarget,
-    notices: &mut Notices,
-) -> error::Result<catalog::Oid> {
-    reference_oid(resolver, reference, kind, true, notices)
-}
-
-fn reference_oid(
-    resolver: Resolver<'_, '_>,
-    reference: parser::FunctionReference<'_>,
-    target: RoutineTarget,
-    grant: bool,
-    notices: &mut Notices,
-) -> error::Result<catalog::Oid> {
-    let name = super::opclass::object_name(&reference.name)?;
-    let omitted = reference.args.is_none();
-    let args = reference.args.unwrap_or_default().into_iter()
-        .map(|node| signature_type(resolver, node))
-        .collect::<error::Result<Vec<_>>>()?;
-    let oid = lookup_routine(resolver, name, &args, omitted, false, notices, target, &[])?
-        .ok_or_else(sql_error::unsupported)?;
-    check_routine_kind(resolver, oid, target, grant)?;
-    Ok(oid)
-}
+use ::ddl::routine::{Body, CompiledBody};
 
 fn body_error(err: error::Error, offset: usize) -> error::Error {
     match err.downcast::<sql_error::LocatedDiagnostic>() {
@@ -459,265 +307,100 @@ impl Session {
         }
         Ok(Some(value))
     }
+}
 
-    pub(super) fn function_ddl(
+/// The body of a recursive SQL function can be fully checked only after
+/// its own catalog row is visible in the creating transaction.
+pub(super) struct Validation {
+    names: Vec<String>,
+    args: Vec<SqlType>,
+    result: SqlType,
+    outputs: Vec<(String, Oid)>,
+    volatility: Volatility,
+}
+
+impl ::ddl::routine::Compiler for super::runtime::Runtime<'_, '_> {
+    type Handler = &'static dyn sql_spi::Language;
+
+    type Validation = Validation;
+
+    fn invalidate(&self, oid: Oid) {
+        self.env.session.routine_records.borrow_mut().invalidate(oid);
+    }
+
+    fn validate_created(&self, name: &str, source: &[u8], validation: Validation) -> error::Result<()> {
+        let session = self.env.session;
+        let access = self.env.access()?;
+        let Validation { names, args, result, outputs, volatility } = validation;
+        if !outputs.is_empty() || result.oid() == Oid::RECORD {
+            session.record_query(&access, source, &names, &args, &outputs, volatility, None)?;
+        } else {
+            session.function_query(
+                &access, name, source, &names, &args, &result, None, None, None,
+            ).map_err(|error| match error.downcast::<Diagnostic>() {
+                Ok(mut report) if report.state == SqlState::CANNOT_COERCE => {
+                    report.context = Some(format!(r#"SQL function "{}""#, name));
+                    report.into()
+                }
+                Ok(report) => report.into(),
+                Err(error) => error,
+            })?;
+        }
+        Ok(())
+    }
+
+    fn handler(&self, resolver: Resolver<'_, '_>, name: &[u8]) -> error::Result<Self::Handler> {
+        self.env.session.instance.languages.resolve(resolver, name)
+    }
+
+    fn settings(&self, nodes: &[parser::Node]) -> error::Result<Vec<String>> {
+        Ok(self.env.session.function_settings(nodes)?.into_iter()
+            .map(|(key, value)| format!("{}={value}", key.name())).collect())
+    }
+
+    fn setting(&self, node: &parser::Node) -> error::Result<(&'static str, Option<String>)> {
+        let key = Session::session_key(node.as_text())?;
+        let mut options = self.env.session.function_settings(std::slice::from_ref(node))?;
+        Ok((key.name(), options.pop().map(|(_, value)| value)))
+    }
+
+    fn compile<'a>(
         &self,
-        ddl: &Ddl<'_>,
         resolver: Resolver<'_, '_>,
-        syntax: parser::FunctionSyntax<'_>,
-        behavior: DropBehavior,
+        name: catalog::TableName<'a>,
+        input: Body<'a, Self::Handler>,
         notices: &mut Notices,
-        installation: Option<&super::extension::Installation<'_>>,
-    ) -> error::Result<&'static str> {
-        let name = table_name(crate::TableReference {
-            schema: installation.map(|i| i.schema.as_bytes()).or_else(|| syntax.name.schema.map(parser::Node::as_text)),
-            name: syntax.name.table.as_text(),
-        })?;
-        let drop_tag = change::drop_tag(syntax.target);
-        if syntax.if_exists && !name.schema.is_empty() && resolver.namespace_oid(name.schema)?.is_none() {
-            super::missing_object("schema", name.schema, SqlState::INVALID_SCHEMA_NAME, true, notices)?;
-            return Ok(drop_tag);
-        }
-        let config = match &syntax.body {
-            Some(body) => {
-                if let Some(message) = body.definition_error {
-                    return Err(
-                        Diagnostic::error(SqlState::INVALID_FUNCTION_DEFINITION, message).into(),
-                    );
-                }
-                change::validate_attributes(syntax.invalid_attribute)?;
-                let config = self.function_settings(body.settings)?;
-                if !config.is_empty() && (body.standard || body.internal || body.language_c
-                    || syntax.target != RoutineTarget::Function)
-                {
-                    return Err(sql_error::unsupported());
-                }
-                config
-            }
-            None => Vec::new(),
-        };
-        // A C input function may introduce its own shell return type.
-        // Its byte layout and permitted host signature are checked together
-        // when CREATE TYPE completes the shell.
-        if let (Some(body), [(_, arg)]) = (syntax.body.as_ref(), syntax.args.as_slice()) {
-            if body.language_c && body.strict && !body.returns_set && !body.replace
-                && matches!(body.volatility, parser::FunctionVolatility::Immutable)
-            {
-                let input = parser::expression::declared_type_name(arg);
-                let output = parser::expression::declared_type_name(body.result);
-                let is_cstring = |name: Option<(Option<&str>, &str)>|
-                    matches!(name, Some((None | Some("pg_catalog"), "cstring")));
-                if is_cstring(input) || is_cstring(output) {
-                    let incoming = is_cstring(input);
-                    let target = if incoming { body.result } else { *arg };
-                    let (schema, label) = parser::expression::declared_type_name(target)
-                        .ok_or_else(sql_error::unsupported)?;
-                    if target.collection_children().is_some()
-                        || parser::expression::type_syntax(target).argument_count != 0 {
-                        return Err(sql_error::unsupported());
-                    }
-                    let custom = match resolver.type_oid(schema, label)? {
-                        Some(id) => {
-                            if resolver.type_definition(id)?.is_some_and(|row| row.typisdefined == 0) {
-                                let kind = if incoming { "return" } else { "argument" };
-                                let mut notice = super::super::Notice::new("NOTICE", SqlState::SUCCESSFUL_COMPLETION,
-                                    format!("{kind} type {label} is only a shell"));
-                                if !incoming { notice.position = Some(arg.span().start + 1); }
-                                notices.0.push(notice);
-                            }
-                            id
-                        }
-                        None if incoming => {
-                            let dest = resolver.creation_target(catalog::TableName {
-                                schema: schema.unwrap_or(""), table: label,
-                            })?;
-                            let id = ddl.create_shell(dest)?;
-                            let mut notice = super::super::Notice::new("NOTICE", SqlState::SUCCESSFUL_COMPLETION,
-                                format!(r#"type "{label}" is not yet defined"#));
-                            notice.detail = Some("Creating a shell type definition.".into());
-                            notices.0.push(notice);
-                            id
-                        }
-                        None => return Err(sql_error::unsupported()),
-                    };
-                    let (arg, result) = if incoming { (Oid::CSTRING, custom) } else { (custom, Oid::CSTRING) };
-                    let symbol = std::str::from_utf8(body.symbol.unwrap_or(syntax.name.table.as_text()))?;
-                    ddl.create_io_function(resolver.creation_target(name)?, arg, result, symbol,
-                        Some(std::str::from_utf8(body.source)?))?;
-                    return Ok("CREATE FUNCTION");
-                }
-            }
-        }
-        if let Some(body) = syntax.body.as_ref().filter(|body| body.internal && body.strict && !body.returns_set
-            && !body.replace && matches!(body.volatility, parser::FunctionVolatility::Immutable)
-            && matches!(body.source,b"textin" | b"textout" | b"int4in" | b"int4out" | b"int8in" | b"int8out")) {
-            let [(_,arg)] = syntax.args.as_slice() else { return Err(sql_error::unsupported()) };
-            let input = crate::ddl::declared_type_oid(resolver,arg)?.ok_or_else(sql_error::unsupported)?;
-            let result = crate::ddl::declared_type_oid(resolver,body.result)?.ok_or_else(sql_error::unsupported)?;
-            ddl.create_io_function(resolver.creation_target(name)?,input,result,std::str::from_utf8(body.source)?,None)?;
-            for (id, kind, position) in [(input, "argument", Some(arg.span().start + 1)), (result,"return", None)] {
-                if let Some(row) = resolver.type_definition(id)?.filter(|row| row.typisdefined == 0) {
-                    let mut notice = super::super::Notice::new("NOTICE",SqlState::SUCCESSFUL_COMPLETION,
-                        format!("{kind} type {} is only a shell",row.typname));
-                    notice.position = position;
-                    notices.0.push(notice);
-                }
-            }
-            return Ok("CREATE FUNCTION");
-        }
-        let Some(parameters) = signature::parameters(resolver, &syntax, notices)? else {
-            return Ok(drop_tag);
-        };
-        let Some(body) = &syntax.body else {
-            let Some(oid) =
-                change::existing_oid(resolver, name, &syntax, &parameters.args, notices)?
-            else {
-                return Ok(drop_tag);
-            };
-            return change::apply(self, ddl, resolver, oid, syntax, behavior, notices);
-        };
+    ) -> error::Result<CompiledBody<'a, Validation>> {
+        self.env.session.compile_routine(self.env, resolver, name, input, notices)
+    }
+}
+
+impl Session {
+    fn compile_routine<'a>(
+        &self,
+        env: &Environment<'_>,
+        resolver: Resolver<'_, '_>,
+        name: catalog::TableName<'a>,
+        input: Body<'a, &'static dyn sql_spi::Language>,
+        messages: &mut Notices,
+    ) -> error::Result<CompiledBody<'a, Validation>> {
+        let Body {
+            syntax: body, args, names, result, outputs, bindings, procedure, polymorphic_sql, polymorphic_block,
+            volatility, has_defaults, has_settings, module, handler,
+        } = input;
+        let (scope, aliases) = parameter_scope(name, names, args)?;
         let wasm = !body.plpgsql && body.language == Some(b"wasm");
         let sql_source = !wasm && !body.language_c && !body.internal && !body.plpgsql && !body.standard;
-        let defer = sql_source
-            && !self
-                .execution_settings()
-                .boolean(variables::Key::CheckFunctionBodies);
-        let name = resolver.creation_target(name)?;
-        if body.leakproof && !self.execution_settings().superuser() {
-            return Err(Diagnostic::error(SqlState::INSUFFICIENT_PRIVILEGE,
-                "only superuser can define a leakproof function").into());
-        }
-        let cost = match body.cost {
-            Some(text) => function_cost(text)?,
-            None if body.internal || body.language_c => 1.0,
-            None => 100.0,
+        let defer = sql_source && !env.settings().boolean(variables::Key::CheckFunctionBodies);
+        let stack = super::language::stack_bounds;
+        let bind_assignment = |scope, node: &parser::Node, ty| {
+            let context = Session::compile_settings_for(env.settings()).binding(name.schema.as_bytes(), false);
+            binding::bind_row_expression(
+                node, scope, name.table.as_bytes(), context, &binding::state::Binder::simple(resolver),
+                query::RowExpressionKind::Assignment(ty),
+            )
         };
-        let procedure = syntax.target == RoutineTarget::Procedure;
-        let kind = if procedure {
-            ProcedureKind::Procedure
-        } else if body.window {
-            ProcedureKind::Window
-        } else {
-            ProcedureKind::Function
-        };
-        let previous = if body.replace {
-            resolver.typed_function_oid(Some(name.schema), name.table, &parameters.args)?
-        } else {
-            None
-        };
-        if let Some(previous) = previous {
-            let old = resolver.routine_kind(previous)?;
-            if old != kind {
-                let object = match old {
-                    ProcedureKind::Aggregate => "an aggregate function",
-                    ProcedureKind::Function => "a function",
-                    ProcedureKind::Procedure => "a procedure",
-                    ProcedureKind::Window => "a window function",
-                };
-                let mut error =
-                    Diagnostic::error(SqlState::WRONG_OBJECT_TYPE, "cannot change routine kind");
-                error.detail = Some(format!(r#""{}" is {object}."#, name.table));
-                return Err(error.into());
-            }
-        }
-        let declared = if procedure {
-            Some(Oid::VOID)
-        } else {
-            crate::ddl::declared_type_oid(resolver, body.result)?
-        };
-        let handler = body
-            .language
-            .filter(|_| body.plpgsql)
-            .map(|language| self.instance.languages.resolve(resolver, language))
-            .transpose()?;
-        let signature::Returns {
-            outputs,
-            bindings,
-            output_parameters,
-            variadic,
-            polymorphic_sql,
-            polymorphic_block,
-            result,
-        } = signature::returns(
-            resolver,
-            &syntax,
-            body,
-            &parameters,
-            declared,
-            handler.is_some(),
-            notices,
-        )?;
-        let args = parameters.args;
-        if let Some(previous) = previous.filter(|_| kind == ProcedureKind::Function) {
-            let (old_result, _) = resolver.routine_result_and_volatility(previous)?;
-            if old_result != result.oid() {
-                let mut error = Diagnostic::error(
-                    SqlState::INVALID_FUNCTION_DEFINITION,
-                    "cannot change return type of existing function",
-                );
-                let signature = resolver.object_name(Oid::REGPROCEDURE, previous)?;
-                error.hint = Some(format!("Use DROP FUNCTION {signature} first."));
-                return Err(error.into());
-            }
-        }
-        // Parameter defaults are analyzed without the routine's argument
-        // namespace. Only the body can refer to other input parameters.
-        let mut defaults = Vec::new();
-        for (node, ty) in body.defaults.iter().zip(&args) {
-            if let Some(node) = node {
-                let scope = catalog_types::Table {
-                    id: Oid::INVALID,
-                    schema: name.schema.as_bytes().to_vec(),
-                    version: std::num::NonZeroU64::MIN,
-                    columns: Vec::new(),
-                };
-                defaults.push(self.bind_row_expression(
-                    name, resolver, scope, node, ddl::ExpressionUse::Assignment(ty.clone()),
-                )?);
-            } else if !defaults.is_empty() {
-                return Err(Diagnostic::error(SqlState::INVALID_FUNCTION_DEFINITION,
-                    "input parameters after one with a default value must also have defaults").into());
-            }
-        }
-        let mut columns = Vec::new();
-        let mut names = Vec::new();
-        let mut aliases = Vec::new();
-        for (i, ((arg, _), ty)) in syntax.args.iter().zip(&args).enumerate() {
-            let arg =
-                std::str::from_utf8(arg.unwrap_or_default()).map_err(|_| sql_error::syntax())?;
-            if !arg.is_empty() && names.iter().any(|n| n == arg) {
-                return Err(Diagnostic::error(
-                    SqlState::INVALID_FUNCTION_DEFINITION,
-                    format!("parameter name \"{arg}\" used more than once"),
-                )
-                .into());
-            }
-            names.push(arg.to_string());
-            let alias = if arg.is_empty() {
-                format!("${}", i + 1)
-            } else {
-                arg.to_string()
-            };
-            columns.push(catalog_types::Column {
-                id: i as u64 + 1,
-                name: alias.as_bytes().to_vec(),
-                width:catalog_types::ColumnWidth::Default,
-                visibility: catalog_types::ColumnVisibility::Visible,
-                not_null_for_read: false,
-                generated: false,
-                auto_increment: false,
-                column_type:binding::column_type(ty.clone(), true)?,
-            });
-            aliases.push(alias);
-        }
-        let scope = catalog_types::Table {
-            id: catalog::Oid::INVALID,
-            schema: name.schema.as_bytes().to_vec(),
-            version: std::num::NonZeroU64::MIN,
-            columns,
-        };
-        let messages = notices;
-        for argument in &args {
+        for argument in args {
             if argument.is_composite()
                 && resolver.temporary_type_dependency(name.schema, argument.oid())?
             {
@@ -730,18 +413,12 @@ impl Session {
                 break;
             }
         }
-        let stack = super::language::stack_bounds;
-        let volatility = match body.volatility {
-            parser::FunctionVolatility::Immutable => Volatility::Immutable,
-            parser::FunctionVolatility::Stable => Volatility::Stable,
-            parser::FunctionVolatility::Volatile => Volatility::Volatile,
-        };
         let mut offered = None;
         if let Some(handler) = handler {
             handler.validate(sql_spi::Validation::Function {
                 types: &super::language::Schema(resolver),
                 definition: sql_spi::Definition {
-                    name: name.table, source: body.source, names: &names, args: &args, result: &result,
+                    name: name.table, source: body.source, names, args, result,
                     returns_set: body.returns_set, outputs: &outputs, bindings: &bindings,
                 },
                 span: body.source_span,
@@ -753,7 +430,7 @@ impl Session {
         // Index keys and stored constraints run without session services.
         let projection = |source: &[u8], target: &SqlType| -> error::Result<Option<query::Expr>> {
             let mut parsed = parser::parse(
-                source, crate::statement::postgres_mode(self.compile_settings()),
+                source, crate::statement::postgres_mode(Session::compile_settings_for(env.settings())),
                 parser::ParseMode::Sql, stack(),
             ).map_err(|_| sql_error::syntax())?;
             let Some(expr) = parsed.sql_function_body(&aliases) else { return Ok(None) };
@@ -761,7 +438,7 @@ impl Session {
             // time. An assignment cast would silently convert mismatched fields.
             if target.is_composite() {
                 let binder = binding::state::Binder::simple(resolver);
-                let context = self.compile_settings().binding(name.schema.as_bytes(), false);
+                let context = Session::compile_settings_for(env.settings()).binding(name.schema.as_bytes(), false);
                 let value = binding::bind_table_expression(
                     expr, scope.clone(), name.table.as_bytes(), context, &binder,
                 )?;
@@ -775,8 +452,7 @@ impl Session {
                 }
                 return binding::assignment_expression(&binder, value, target.clone()).map(Some);
             }
-            self.bind_row_expression(name, resolver, scope.clone(), expr,
-                ddl::ExpressionUse::Assignment(target.clone())).map(Some)
+            bind_assignment(scope.clone(), expr, target.clone()).map(Some)
         };
         let mut notices = Vec::new();
         let mut assertions = Vec::new();
@@ -784,19 +460,19 @@ impl Session {
         let mut source = body.source;
         let scalar = if wasm {
             self.require_extension_admin()?;
-            if body.window || body.security_definer || !config.is_empty() || !body.strict
-                || body.returns_set || !defaults.is_empty() || procedure || !outputs.is_empty() {
+            if body.window || body.security_definer || has_settings || !body.strict
+                || body.returns_set || has_defaults || procedure || !outputs.is_empty() {
                 return Err(sql_error::unsupported());
             }
             let module = match body.source {
-                b"MODULE_PATHNAME" => installation.and_then(|i| i.module).ok_or_else(sql_error::unsupported)?,
+                b"MODULE_PATHNAME" => module.ok_or_else(sql_error::unsupported)?,
                 path => std::str::from_utf8(path)?,
             };
             source = body.symbol.ok_or_else(sql_error::unsupported)?;
-            native = Some(self.bind_wasm(module, std::str::from_utf8(source)?, &args, result.oid())?);
+            native = Some(self.bind_wasm(module, std::str::from_utf8(source)?, args, result.oid())?);
             None
         } else if body.window {
-            if !self.execution_settings().superuser() {
+            if !env.settings().superuser() {
                 return Err(Diagnostic::error(SqlState::INSUFFICIENT_PRIVILEGE,
                     "permission denied for language internal").into());
             }
@@ -823,26 +499,26 @@ impl Session {
                 return Err(Diagnostic::error(SqlState::INVALID_FUNCTION_DEFINITION,
                     "window function signature does not match internal implementation").into());
             }
-            native = Some(query::FunctionBody::Window { implementation:oid,names:names.clone() });
+            native = Some(query::FunctionBody::Window { implementation:oid,names:names.to_vec() });
             None
         } else if body.language_c {
-            if !self.execution_settings().superuser() {
+            if !env.settings().superuser() {
                 return Err(Diagnostic::error(SqlState::INSUFFICIENT_PRIVILEGE,
                     "permission denied for language c").into());
             }
             if body.returns_set {
                 return Err(sql_error::unsupported());
             }
-            source = body.symbol.unwrap_or(syntax.name.table.as_text());
+            source = body.symbol.unwrap_or(name.table.as_bytes());
             let library = std::str::from_utf8(body.source)?;
-            self.validate_native_scalar(ddl.storage().transaction(), library,
-                std::str::from_utf8(source)?, &args, &result, body.strict)?;
+            self.validate_native_scalar(env.transaction(), library,
+                std::str::from_utf8(source)?, args, result, body.strict)?;
             native = Some(query::FunctionBody::Native {
                 result: result.oid(), library: library.to_owned(),
             });
             None
         } else if body.internal {
-            if !self.execution_settings().superuser() {
+            if !env.settings().superuser() {
                 return Err(Diagnostic::error(SqlState::INSUFFICIENT_PRIVILEGE,
                     "permission denied for language internal").into());
             }
@@ -883,7 +559,7 @@ impl Session {
             && !body.language_c
             && !body.internal
             && result.oid() != Oid::VOID
-            && crate::session::parse(body.source, self.compile_settings())
+            && crate::session::parse(body.source, Session::compile_settings_for(env.settings()))
                 .is_ok_and(|p| matches!(p.classify(), Ok(crate::Statement::Write(_))));
         let query_body = !wasm
             && !procedure
@@ -893,7 +569,7 @@ impl Session {
             && (result.builtin().is_some() || result.is_domain() || result.is_composite())
             && parser::parse(
                 body.source,
-                crate::statement::postgres_mode(self.compile_settings()),
+                crate::statement::postgres_mode(Session::compile_settings_for(env.settings())),
                 parser::ParseMode::Sql,
                 parser::StackBounds {
                     low: 0,
@@ -940,13 +616,13 @@ impl Session {
                     continue;
                 };
                 let Ok((statement, slots)) =
-                    self.routine_statement(sql, &names, &args, resolver, name.table)
+                    self.routine_statement(sql, names, args, resolver, name.table)
                 else {
                     continue;
                 };
                 if args.iter().any(SqlType::is_composite) {
                     if let Ok(crate::Statement::Write(write)) = statement.classify() {
-                        let access = self.access_for(Some(ddl.storage().transaction()), None)?;
+                        let access = env.access()?;
                         let types = slots
                             .iter()
                             .map(|&i| Some(args[i].clone()))
@@ -966,20 +642,19 @@ impl Session {
                         })?;
                     }
                 }
-                if let Ok(crate::Statement::Ddl(crate::DdlStatement::Call(target, arguments))) =
-                    statement.classify()
-                {
+                if let Ok(crate::Statement::Ddl(command)) = statement.classify() {
+                    let Some((target, arguments)) = command.procedure_call() else { continue };
                     let types = slots
                         .iter()
                         .map(|&i| Some(args[i].clone()))
                         .collect::<Vec<_>>();
                     let call = binding::bind_procedure(
                         resolver,
-                        super::opclass::object_name(&target)?,
+                        binding::declaration::object_name(target)?,
                         target.table.span().start,
                         arguments,
                         binding::state::Parameters::Prepared(&types),
-                        self.compile_settings().binding(b"", false),
+                        Session::compile_settings_for(env.settings()).binding(b"", false),
                     )?;
                     if !call.output_fields().is_empty() {
                         let mut error = Diagnostic::error(SqlState::FEATURE_NOT_SUPPORTED,
@@ -992,14 +667,14 @@ impl Session {
         }
         let script = commands.filter(|commands| {
             body.security_definer
-                || !config.is_empty()
+                || has_settings
                 || commands.len() > 1
                 || (result.oid() == Oid::VOID
                     && !query_body
                     && !row_query
                     && (!procedure || self.validate_sql_body(commands, Oid::VOID).is_ok()))
         });
-        if body.security_definer || !config.is_empty() {
+        if body.security_definer || has_settings {
             // Expressions run without a session. Keep the routine boundary for identity changes.
             offered = None;
         }
@@ -1018,22 +693,22 @@ impl Session {
             && (procedure
                 || (result.oid() == Oid::VOID
                     && !body.returns_set
-                    && matches!(crate::session::parse(body.source, self.compile_settings())?.classify()?,
+                    && matches!(crate::session::parse(body.source, Session::compile_settings_for(env.settings()))?.classify()?,
                     crate::Statement::Write(write) if write.node.kind() == parser::NodeKind::Insert)))
         {
             let insert = if body.source.is_empty() {
                 None
             } else {
                 let (parsed, slots) =
-                    self.routine_statement(body.source, &names, &args, resolver, name.table)?;
+                    self.routine_statement(body.source, names, args, resolver, name.table)?;
                 match parsed.classify()? {
                     crate::Statement::Write(write)
                         if write.node.kind() == parser::NodeKind::Insert =>
                     {
-                        let access = self.access_for(Some(ddl.storage().transaction()), None)?;
-                        Some(Box::new(atomic::bind_insert(&access, write, slots, &args)?))
+                        let access = env.access()?;
+                        Some(Box::new(atomic::bind_insert(&access, write, slots, args)?))
                     }
-                    crate::Statement::Ddl(crate::DdlStatement::CreateTable(_)) => {
+                    crate::Statement::Ddl(command) if command.is_create_table() => {
                         return Err(Diagnostic::error(
                             SqlState::FEATURE_NOT_SUPPORTED,
                             "CREATE TABLE is not yet supported in unquoted SQL function body",
@@ -1094,7 +769,7 @@ impl Session {
                     && (!result.is_composite() || volatility == Volatility::Immutable)
             }) {
                 let bind = || -> error::Result<Option<_>> {
-                    let Some(expr) = projection(&sql, &result)? else { return Ok(None) };
+                    let Some(expr) = projection(&sql, result)? else { return Ok(None) };
                     if calls_user_function(&expr) { return Ok(None); }
                     let mut bound = Vec::with_capacity(checks.len());
                     for check in checks {
@@ -1133,7 +808,7 @@ impl Session {
         } else if let Some(native) = native { native } else if polymorphic_sql {
             // A polymorphic SQL body can only be analyzed once the call
             // supplies concrete parameter types. Check the statement syntax now.
-            let parsed = crate::session::parse(body.source, self.compile_settings())?;
+            let parsed = crate::session::parse(body.source, Session::compile_settings_for(env.settings()))?;
             if !matches!(parsed.classify()?, crate::Statement::Select { explain: None, .. }) {
                 return Err(sql_error::unsupported());
             }
@@ -1145,7 +820,7 @@ impl Session {
                 select: None,
             }
         } else if sql_source && !returning && (query_body || row_query || !outputs.is_empty())
-            && crate::session::parse(body.source, self.compile_settings())?
+            && crate::session::parse(body.source, Session::compile_settings_for(env.settings()))?
                 .classify().is_ok_and(|stmt| matches!(stmt, crate::Statement::Select { explain: None, .. }))
         {
             validate_after_create = true;
@@ -1159,22 +834,7 @@ impl Session {
             || row_query
             || (!body.plpgsql && !outputs.is_empty())
         {
-            let tx = ddl.storage().transaction();
-            let access = crate::session::Access {
-                memory: &self.memory,
-                statement: None,
-                path: self.search_path(),
-                prepared: Some(&self.statements),
-                cursors: Some(crate::session::cursor::View { sql: &self.activity.cursors, procedural: &self.portals }),
-                settings: Some((self.config.as_ref(), self.execution_settings())),
-                statement_settings: None,
-                bindings: Default::default(),
-                common: &[], transition_tables: &[],
-                owner: Some(tx),
-                reads: None,
-                instance: &self.instance,
-                snapshot: self.instance.engine().catalog_snapshot(tx)?,
-            };
+            let access = env.access()?;
             let mut updates = Vec::new();
             let mut select = None;
             if !outputs.is_empty() || result.oid() == Oid::RECORD || returning {
@@ -1191,22 +851,23 @@ impl Session {
                 self.record_query(
                     &access,
                     body.source,
-                    &names,
-                    &args,
+                    names,
+                    args,
                     expected,
                     volatility,
                     None,
                 )?;
             } else if result.oid() == Oid::VOID {
-                let parsed = crate::session::parse(body.source, self.compile_settings())?;
+                let parsed = crate::session::parse(body.source, Session::compile_settings_for(env.settings()))?;
                 match parsed.classify()? {
                     crate::Statement::Write(write) if body.atomic && args.is_empty() => {
                         updates = atomic::bind(&access, name, write, messages)
                             .map_err(|err| body_error(err, body.source_offset))?;
                     }
-                    crate::Statement::Ddl(crate::DdlStatement::CreateAs { query, .. }) => {
+                    crate::Statement::Ddl(command) => {
+                        let query = command.creation().ok_or_else(sql_error::unsupported)?.query();
                         // Validate without creating the target or running the source.
-                        crate::session::plan_read(&access, query, binding::state::Parameters::Simple,
+                        crate::session::plan_read(&access, env.ddl_query(query), binding::state::Parameters::Simple,
                             crate::select::ScanParameters::Describe)?;
                     }
                     crate::Statement::Select { .. } => {
@@ -1214,9 +875,9 @@ impl Session {
                             &access,
                             name.table,
                             body.source,
-                            &names,
-                            &args,
-                            &result,
+                            names,
+                            args,
+                            result,
                             None,
                             None,
                             None,
@@ -1229,9 +890,9 @@ impl Session {
                     &access,
                     name.table,
                     body.source,
-                    &names,
-                    &args,
-                    &result,
+                    names,
+                    args,
+                    result,
                     None,
                     None,
                     None,
@@ -1251,7 +912,7 @@ impl Session {
             if body.standard && updates.is_empty() {
                 let mut bind = |source: &[u8], returns: bool| -> error::Result<_> {
                     let (parsed, slots) =
-                        self.routine_statement(source, &names, &args, resolver, name.table)?;
+                        self.routine_statement(source, names, args, resolver, name.table)?;
                     let crate::Statement::Select {
                         query,
                         explain: None,
@@ -1264,7 +925,7 @@ impl Session {
                         .map(|&slot| Some(args[slot].clone()))
                         .collect::<Vec<_>>();
                     let mut statement =
-                        atomic::bind_select(&access, name, query, &types, slots, &args, messages)?;
+                        atomic::bind_select(&access, name, query, &types, slots, args, messages)?;
                     statement.returns = returns;
                     Ok(statement)
                 };
@@ -1289,7 +950,7 @@ impl Session {
                 let offset = body.source_offset;
                 let mut parsed = parser::parse(
                     source,
-                    crate::statement::postgres_mode(self.compile_settings()),
+                    crate::statement::postgres_mode(Session::compile_settings_for(env.settings())),
                     parser::ParseMode::Sql,
                     parser::StackBounds {
                         low: 0,
@@ -1355,8 +1016,7 @@ impl Session {
                 }
                 if procedure {
                     let binder = binding::state::Binder::simple(resolver);
-                    let context = self
-                        .compile_settings()
+                    let context = Session::compile_settings_for(env.settings())
                         .binding(name.schema.as_bytes(), false);
                     binding::bind_table_expression(
                         expr,
@@ -1367,8 +1027,7 @@ impl Session {
                     )
                 } else if result.is_composite() && !body.plpgsql && !body.internal {
                     let binder = binding::state::Binder::simple(resolver);
-                    let context = self
-                        .compile_settings()
+                    let context = Session::compile_settings_for(env.settings())
                         .binding(name.schema.as_bytes(), false);
                     let value = binding::bind_table_expression(
                         expr,
@@ -1396,13 +1055,7 @@ impl Session {
                         _ => binding::assignment_expression(&binder, value, result.clone()),
                     }
                 } else {
-                    self.bind_row_expression(
-                        name,
-                        resolver,
-                        scope,
-                        expr,
-                        ddl::ExpressionUse::Assignment(result.clone()),
-                    )
+                    bind_assignment(scope, expr, result.clone())
                 }
             };
             let expression = match expr {
@@ -1424,7 +1077,7 @@ impl Session {
                 Some(expr) => {
                     let expr = if expr
                         .sql_type()
-                        .is_some_and(|ty| ty.is_domain() && ty.base_type() == &result)
+                        .is_some_and(|ty| ty.is_domain() && ty.base_type() == result)
                     {
                         query::Expr::Call {
                             function: query::Function::Cast,
@@ -1454,113 +1107,60 @@ impl Session {
                 atomic::report_temporary(messages, name.table, kind, &relation);
             }
         }
-        let replaced = if body.replace {
-            let inputs = args.iter().map(SqlType::oid).collect::<Vec<_>>();
-            resolver.function_oid(Some(name.schema), name.table, &inputs)?
-        } else {
-            None
-        };
-        let validation = validate_after_create.then(|| {
-            let fields = match &value {
+        let validation = validate_after_create.then(|| Validation {
+            names: names.to_vec(),
+            args: args.to_vec(),
+            result: result.clone(),
+            outputs: match &value {
                 query::FunctionBody::SqlQuery { outputs, .. } => outputs.clone(),
                 _ => Vec::new(),
-            };
-            (names.clone(), args.clone(), result.clone(), fields)
-        });
-        ddl.create_function(
-            name,
-            FunctionDefinition {
-                variadic,
-                outputs: output_parameters,
-                kind,
-                replace: body.replace,
-                defaults,
-                standard: body.standard,
-                atomic: body.atomic,
-                language: handler.map_or(sql_types::postgres::routines::RoutineLanguage::Sql, |h| h.language()),
-                internal: body.internal,
-                security_definer: body.security_definer,
-                config: config.into_iter().map(|(key, value)| format!("{}={value}", key.name())).collect(),
-                strict: body.strict,
-                assertions,
-                leakproof: body.leakproof,
-                parallel: body.parallel,
-                cost,
-                notices,
-                args,
-                names,
-                result,
-                returns_set: body.returns_set,
-                volatility,
-                source: std::str::from_utf8(source)
-                    .map_err(|_| sql_error::syntax())?
-                    .into(),
-                body: value,
             },
-            installation.map(|i| i.oid),
-        )?;
-        if let Some(oid) = replaced {
-            self.routine_records.borrow_mut().invalidate(oid);
-        }
-        if let Some((names, args, result, outputs)) = validation {
-            let access = self.access_for(Some(ddl.storage().transaction()), None)?;
-            if !outputs.is_empty() || result.oid() == Oid::RECORD {
-                self.record_query(&access, body.source, &names, &args, &outputs, volatility, None)?;
-            } else {
-                self.function_query(
-                    &access, name.table, body.source, &names, &args, &result, None, None, None,
-                ).map_err(|error| match error.downcast::<Diagnostic>() {
-                    Ok(mut report) if report.state == SqlState::CANNOT_COERCE => {
-                        report.context = Some(format!(r#"SQL function "{}""#, name.table));
-                        report.into()
-                    }
-                    Ok(report) => report.into(),
-                    Err(error) => error,
-                })?;
-            }
-        }
-        Ok(if procedure { "CREATE PROCEDURE" } else { "CREATE FUNCTION" })
+            volatility,
+        });
+        Ok(CompiledBody {
+            body: value,
+            language: handler.map_or(RoutineLanguage::Sql, |h| h.language()),
+            source,
+            assertions,
+            notices,
+            validation,
+        })
     }
 }
 
-impl Session {
-    pub(super) fn complete_fixed_type(
-        &self, ddl: &Ddl<'_>, resolver: Resolver<'_, '_>, name: catalog::TableName<'_>, options: &[parser::Node],
-    ) -> error::Result<()> {
-        let mut args = std::collections::BTreeMap::new();
-        for option in options {
-            let (key, value) = option.storage_parameter().ok_or_else(sql_error::syntax)?;
-            let key = std::str::from_utf8(key)?;
-            if !matches!(key, "input" | "output" | "internallength" | "alignment" | "typmod_in" | "typmod_out") {
-                return Err(sql_error::unsupported());
-            }
-            let value = std::str::from_utf8(value.ok_or_else(sql_error::syntax)?)?;
-            if args.insert(key, value).is_some() { return Err(sql_error::syntax()); }
-        }
-        let required = |key: &str| args.get(key).copied().ok_or_else(sql_error::unsupported);
-        let size = required("internallength")?.parse::<i16>().ok().filter(|n| *n > 0)
-            .ok_or_else(sql_error::unsupported)?;
-        let alignment = match args.get("alignment").copied().unwrap_or("int4") {
-            "char" => 'c', "int2" => 's', "int4" => 'i', "double" => 'd',
-            _ => return Err(sql_error::unsupported()),
+/// The language compiler uses both the positional slot and the SQL name.
+fn parameter_scope(
+    name: catalog::TableName<'_>,
+    names: &[String],
+    args: &[SqlType],
+) -> error::Result<(catalog_types::Table, Vec<String>)> {
+    let mut columns = Vec::with_capacity(args.len());
+    let mut aliases = Vec::with_capacity(args.len());
+    for (i, (arg, ty)) in names.iter().zip(args).enumerate() {
+        let alias = if arg.is_empty() {
+            format!("${}", i + 1)
+        } else {
+            arg.clone()
         };
-        let modifiers = match (args.get("typmod_in"), args.get("typmod_out")) {
-            (None, None) => None,
-            (Some(&"numerictypmodin"), Some(&"numerictypmodout")) => Some((Oid(2917), Oid(2918))),
-            _ => return Err(sql_error::unsupported()),
-        };
-        let id = resolver.type_oid(Some(name.schema), name.table)?.ok_or_else(sql_error::unsupported)?;
-        let function = |key, arg| -> error::Result<Oid> {
-            let proc = resolver.function_oid(None, required(key)?, &[arg])?.ok_or_else(sql_error::unsupported)?;
-            let io = resolver.fixed_io(proc, size)?;
-            if io.input != (key == "input") { return Err(sql_error::unsupported()); }
-            self.type_io(Some(ddl.storage().transaction()), &io, None)?;
-            Ok(proc)
-        };
-        let input = function("input", Oid::CSTRING)?;
-        let output = function("output", id)?;
-        ddl.complete_base_type(id, input, output, catalog::BaseLayout::Fixed { size, alignment, modifiers })
+        columns.push(catalog_types::Column {
+            id: i as u64 + 1,
+            name: alias.as_bytes().to_vec(),
+            width: catalog_types::ColumnWidth::Default,
+            visibility: catalog_types::ColumnVisibility::Visible,
+            not_null_for_read: false,
+            generated: false,
+            auto_increment: false,
+            column_type: binding::column_type(ty.clone(), true)?,
+        });
+        aliases.push(alias);
     }
+    let scope = catalog_types::Table {
+        id: catalog::Oid::INVALID,
+        schema: name.schema.as_bytes().to_vec(),
+        version: std::num::NonZeroU64::MIN,
+        columns,
+    };
+    Ok((scope, aliases))
 }
 
 fn calls_user_function(expr: &query::Expr) -> bool {

@@ -15,7 +15,7 @@
 //! DDL owns locking and physical retirement. The catalog computes the
 //! dependency closure and removes the typed records on the same snapshot.
 use super::{Ddl, DropBehavior};
-use catalog::{CatalogEdit, ObjectAddress, TableEdit, TableName};
+use catalog::{CatalogEdit, ObjectAddress, TableEdit};
 
 impl<S: catalog_storage::SchemaChange> Ddl<'_, S> {
     pub(super) fn delete_with_notices(
@@ -90,33 +90,5 @@ impl<S: catalog_storage::SchemaChange> Ddl<'_, S> {
         self.retire(&retired)?;
         plan.apply()?;
         self.rebuild_record_indexes(indexes)
-    }
-}
-
-impl<S: catalog_storage::SchemaChange> Ddl<'_, S> {
-    pub(super) fn drop_relations(
-        &self,
-        mut names: Vec<TableName<'_>>,
-        if_exists: bool,
-        behavior: DropBehavior,
-        path: catalog::SearchPath<'_>,
-        lock: impl Fn(&CatalogEdit<'_>, TableName<'_>) -> Result<ObjectAddress, catalog::Error>,
-    ) -> error::Result<Vec<String>> {
-        names.sort_unstable_by_key(|n| (n.schema, n.table));
-        names.dedup_by_key(|n| (n.schema, n.table));
-        self.execute(|catalog| {
-            let mut roots = Vec::new();
-            for name in names {
-                match lock(&catalog, name) {
-                    Err(catalog::Error::TableNotFound | catalog::Error::SchemaNotFound)
-                        if if_exists =>
-                    {
-                        continue
-                    }
-                    root => roots.push(root?),
-                }
-            }
-            self.delete_with_notices(&catalog, &roots, behavior, &mut [], path)
-        })
     }
 }
