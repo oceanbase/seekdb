@@ -121,7 +121,7 @@ pub(super) fn prepare_select(
 }
 
 pub(super) enum Purpose<'a> {
-    Query,
+    Query(Option<&'a mut bool>),
     ResultSet,
     Cursor(Option<&'a mut Option<catalog::RelationVersion>>),
     Expression { constant: &'a mut bool, reusable: &'a mut bool },
@@ -176,6 +176,22 @@ pub(super) fn prepare(
     .map_err(|err| parsed.locate(err))?;
     if let Purpose::Cursor(Some(locator)) = purpose {
         *locator = analyzed.cursor_locator()?;
+    } else if let Purpose::Query(Some(reusable)) = purpose {
+        // Check the original query before the optimizer can simplify away
+        // dependencies. The physical plan must also be a single serial scan.
+        let query = &analyzed.query;
+        *reusable = matches!(query.relations.as_slice(), [query::RangeTableEntry::Table(table)]
+            if table.sampling.is_none() && table.snapshot.is_none() && table.partitions.is_none())
+            && query.subqueries.is_empty() && query.common_tables.is_empty()
+            && query.lock.is_none() && query.set.is_none() && query.warnings.is_empty()
+            && query.order.is_empty() && query.grouping.is_none() && query.having.is_empty()
+            && query.limit.is_none() && query.named_window_columns.is_empty()
+            && !query.options.calc_found_rows && !query.options.distinct
+            && query.projection.iter().all(|item| item.expression.is_immutable()
+                && !item.expression.contains_set_returning_call()
+                && !item.expression.contains_window() && !item.expression.contains_aggregate())
+            && query.filter.iter().all(query::Predicate::is_immutable)
+            && query.called_functions().iter().all(|oid| *oid < catalog::Oid::FIRST_USER);
     } else if let Purpose::Expression { constant, reusable } = purpose {
         // Check before optimization can fold a subquery or prune a relation.
         let immutable = analyzed.query.relations.is_empty()

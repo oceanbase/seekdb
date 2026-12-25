@@ -36,7 +36,7 @@ struct Entry {
     plan: Arc<ReadPlan>,
 }
 
-pub(super) fn rebind(access: &Access<'_>, table_name: &str, plan: &ReadPlan) -> error::Result<bool> {
+fn rebind(access: &Access<'_>, table_name: &str, plan: &ReadPlan) -> error::Result<bool> {
     let current = access.cached_table(catalog::TableName {
         schema: "", table: table_name,
     })?;
@@ -47,7 +47,7 @@ pub(super) fn rebind(access: &Access<'_>, table_name: &str, plan: &ReadPlan) -> 
     Ok(true)
 }
 
-pub(super) fn parameter_table(
+fn parameter_table(
     access: &Access<'_>, plan: &ReadPlan, ty: &sql_types::SqlType,
 ) -> error::Result<Option<String>> {
     let Some(id) = plan.primary_point_table().filter(|_| {

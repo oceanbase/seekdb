@@ -96,7 +96,7 @@ struct Invocation<'a, 'tx> {
     // services. Regular SPI reads still acquire their own query snapshot.
     expression_access: &'a Access<'a>,
     routine: Option<(Oid, Oid)>,
-    point: RefCell<Option<Box<statement::SavedPoint>>>,
+    saved_read: RefCell<Option<Box<statement::SavedRead>>>,
     expression_epoch: std::cell::Cell<u64>,
     casts: statement::BoundCasts,
     interrupt_poll: &'a physical_expr::InterruptPoll,
@@ -235,7 +235,7 @@ impl Session {
                 expression_context: Default::default(),
                 routine: (!scoped && set.is_none() && !def.returns_set &&
                     self.routine_stack.borrow().is_empty()).then_some((oid, role)),
-                point: Default::default(),
+                saved_read: Default::default(),
                 expression_epoch: Default::default(),
                 casts: Default::default(),
                 interrupt_poll: &Default::default(),
@@ -316,7 +316,7 @@ impl Session {
             expression_calls: &Default::default(),
             expression_context: Default::default(),
             routine: None,
-            point: Default::default(),
+            saved_read: Default::default(),
             expression_epoch: Default::default(),
             casts: Default::default(),
             interrupt_poll: &Default::default(),

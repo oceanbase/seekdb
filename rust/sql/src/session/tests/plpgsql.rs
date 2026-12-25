@@ -722,6 +722,49 @@ fn repeated_case_and_boolean_conditions_skip_unselected_divisions() {
 }
 
 #[test]
+fn repeated_select_into_uses_current_locals_and_observes_table_replacement() {
+    with_session(|session| {
+        query(session, "CREATE TABLE lookup_values(k int, v int)").unwrap();
+        query(session, "INSERT INTO lookup_values VALUES (1,10),(2,20),(3,30)").unwrap();
+        query(session, "CREATE FUNCTION scoped_read() RETURNS int LANGUAGE plpgsql AS $$
+          DECLARE wanted int := 1; x int; s int;
+          BEGIN
+            SELECT v INTO x FROM lookup_values WHERE k=wanted;
+            s := x;
+            DECLARE wanted int := 2;
+            BEGIN
+              SELECT v INTO x FROM lookup_values WHERE k=wanted;
+              s := s*100+x;
+            END;
+            SELECT v INTO x FROM lookup_values WHERE k=wanted;
+            RETURN s*100+x;
+          END $$").unwrap();
+        query(session, "CREATE FUNCTION replace_during_read() RETURNS int LANGUAGE plpgsql AS $$
+          DECLARE total int := 0; bias int := 1; x int; y int;
+          BEGIN
+            FOR i IN 1..4 LOOP
+              SELECT v+bias,k INTO x,y FROM lookup_values WHERE k=i;
+              IF FOUND THEN total := total+x+y; ELSE total := total-1; END IF;
+              bias := bias+1;
+              IF i=2 THEN
+                ALTER TABLE lookup_values RENAME TO old_values;
+                CREATE TABLE lookup_values(k int,v int);
+                INSERT INTO lookup_values VALUES(3,300);
+              END IF;
+            END LOOP;
+            RETURN total;
+          END $$").unwrap();
+        let scoped = "SELECT scoped_read()";
+        assert_eq!(query(session, scoped).unwrap()[0][0].as_i64().unwrap(), Some(102010));
+        query(session, "BEGIN").unwrap();
+        let rows = query(session, "SELECT replace_during_read()").unwrap();
+        assert_eq!(rows[0][0].as_i64().unwrap(), Some(341));
+        query(session, "ROLLBACK").unwrap();
+        assert_eq!(query(session, scoped).unwrap()[0][0].as_i64().unwrap(), Some(102010));
+    });
+}
+
+#[test]
 fn procedural_point_reads_follow_keys_writes_and_missing_rows() {
     with_session(|session| {
         query(session, "CREATE TABLE key_values (k int PRIMARY KEY, v int)").unwrap();

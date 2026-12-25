@@ -498,7 +498,7 @@ impl Access<'_> {
     ) -> error::Result<Option<Relation>> {
         Ok(self
             .locked_relation(name, engine::ObjectLockMode::AccessShare, false, |r| {
-                // Point plans only store a relation version. Rebind the
+                // A cached scan stores only the relation version. Rebind the
                 // projection and predicate when grants are column-specific.
                 if r.policy_actor(self.actor()?, None)?.is_some() || r.is_view() || r.is_materialized_view() || r.is_partitioned_table() || r.has_ordinary_children()?
                     || r.column_access(self.actor()?, None, Privileges::SELECT, false)?.is_some()

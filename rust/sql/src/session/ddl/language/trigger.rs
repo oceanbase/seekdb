@@ -74,7 +74,7 @@ impl Session {
                 expression_calls: &Default::default(),
                 expression_context: Default::default(),
                 routine: None,
-                point: Default::default(),
+                saved_read: Default::default(),
                 expression_epoch: Default::default(),
                 casts: Default::default(),
                 interrupt_poll: &Default::default(),

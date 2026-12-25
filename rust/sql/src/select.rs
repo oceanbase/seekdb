@@ -401,16 +401,21 @@ impl<T, I> CompiledQuery<T, I> {
     }
 
     pub(crate) fn sequential_scan(&self) -> Option<&T> {
-        Self::plain_scan(&self.plan.root)
+        let (table, selection) = self.plain_serial_scan()?;
+        matches!(selection, PrimaryKeySelection::Full).then_some(table)
     }
 
-    fn plain_scan(mut node: &Operator<T, I>) -> Option<&T> {
+    /// Projections and filters over a single serial table scan. A caller
+    /// may need to distinguish a full scan from a parameterized key lookup.
+    pub(crate) fn plain_serial_scan(&self) -> Option<(&T, &PrimaryKeySelection)> {
+        let mut node = &self.plan.root;
         while matches!(node, Operator::Projection { .. } | Operator::Filter { .. }) {
             node = node.unary_input()?;
         }
         match node {
-            Operator::Scan { table, access: ScanAccess::Table(
-                PrimaryScan::Serial(PrimaryKeySelection::Full)) } => Some(table),
+            Operator::Scan { table, access: ScanAccess::Table(PrimaryScan::Serial(selection)) } => {
+                Some((table, selection))
+            }
             _ => None,
         }
     }

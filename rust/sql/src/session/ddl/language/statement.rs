@@ -16,11 +16,13 @@
 //! Prepared reads own their snapshot and bindings, including across re-entrant
 //! loop bodies. Only OPEN transfers ownership to the session's portal table.
 mod cache;
+mod read;
+pub(super) use read::SavedRead;
 pub(in crate::session) use cache::ScalarPlans;
 pub(super) use cache::BoundCasts;
 
 use super::*;
-use crate::session::{environment::Environment, output_batch_size, point_reads, ReadPlan};
+use crate::session::{environment::Environment, output_batch_size, ReadPlan};
 use sql_spi::{
     Arguments, Bind, Column, CommandKind, Demand, Executed, Output, Plan, Purpose, Row, Statements, StreamMode,
 };
@@ -127,29 +129,6 @@ impl Resolution {
     }
 }
 
-/// A point read keeps only a template for this invocation. Each execution
-/// must lock and authorize the table again against the new query snapshot.
-pub(super) struct SavedPoint {
-    generation: u64,
-    source: Box<[u8]>,
-    settings: crate::CompileSettings,
-    resolution: Resolution,
-    table: String,
-    plan: Arc<ReadPlan>,
-}
-
-impl SavedPoint {
-    fn matches(
-        &self, query: crate::QuerySource<'_>, generation: u64,
-        resolution: &Resolution, ty: &SqlType,
-    ) -> bool {
-        self.generation == generation && self.source.as_ref() == query.source
-            && self.settings == query.settings && self.plan.parameter_type(0) == Some(ty)
-            && &self.resolution == resolution
-    }
-}
-
-// Execution services and their control flags belong to this invocation.
 // Only the immutable SQL plan can be shared by different invocations.
 struct ScalarExecution<'a, 'call> {
     calls: &'a functions::Calls<'call>,
@@ -737,7 +716,7 @@ impl Statements for Invocation<'_, '_> {
         let mut reusable = false;
         let mut locator = None;
         let purpose = match purpose {
-            Purpose::Query => spi::Purpose::Query,
+            Purpose::Query => spi::Purpose::Query(None),
             Purpose::Cursor { positioned } => {
                 spi::Purpose::Cursor(positioned.then_some(&mut locator))
             }
@@ -813,102 +792,49 @@ impl Statements for Invocation<'_, '_> {
         let access = env.access_at(self.query_snapshot()?);
         let dynamic = matches!(bind, Bind::Positional(_));
         let capture = !matches!(demand, Demand::Discard);
-        let point = !dynamic && self.routine.is_some() && self.session.worker.is_none()
-            && self.session.temporary.get().is_none() && self.run.settings.borrow().is_none()
-            && crate::PointRead::named_parameter(source);
-        let mut resolution = Resolution::default();
-        let (parsed, args, cursor, _) =
-            self.bind(&access, source, bind, names, true, point.then_some(&mut resolution))
-                .map_err(|error| {
-                    if capture {
-                        sql_context(error, source)
-                    } else {
-                        error
-                    }
-                })?;
-        let mode = mode(&args);
+        let reusable = self.can_save_read(source, dynamic);
+        let mut bind = bind;
+        if reusable {
+            if let Bind::Named(locals) = &mut bind {
+                if let Some(result) = self.try_saved_read(source, *locals, demand, names, &access)? {
+                    return Ok(result);
+                }
+            }
+        }
+        let mut resolution = Resolution { names: reusable.then(Vec::new), ..Default::default() };
+        let (parsed, args, cursor, ids) = self
+            .bind(&access, source, bind, names, true, reusable.then_some(&mut resolution))
+            .map_err(|err| if capture { sql_context(err, source) } else { err })?;
         let command = parsed.classify()?;
         if let crate::Statement::Select { query, explain } = command {
-            let nested = self.nested();
-            let writable = self.pending.borrow().is_some();
-            // EXPLAIN and materialized WITH already run as nested statements.
-            // A worker executes against its assigned snapshot.
+            // EXPLAIN and materialized WITH manage their own nested statements.
+            // Workers execute against their assigned snapshots.
             let ordinary = explain.is_none() && !query.node.requires_cte_materialization();
-            let key = match args.types.as_slice() {
-                [Some(ty)] if ordinary && point && !resolution.expanded
-                    && matches!(ty.oid(), Oid::INT2 | Oid::INT4 | Oid::INT8) => Some(ty),
-                _ => None,
-            };
-            let execute = |access: &Access<'_>, checks: &mut DeferredChecks| {
-                let compile = || if ordinary && dynamic && !capture {
+            let outer = (!ordinary || self.session.worker.is_some()).then_some(&access);
+            return self.execute_read(source, args, demand, outer, |access, args| {
+                let mut eligible = false;
+                let save = (reusable && ordinary).then_some(&mut eligible);
+                let plan = if ordinary && dynamic && !capture {
                     self.check_locking_read(query.node)?;
-                    spi::prepare_select(access, query, mode).map_err(|error| parsed.locate(error))
+                    spi::prepare_select(access, query, mode(args)).map_err(|error| parsed.locate(error))?
                 } else {
                     self.prepare_read(
-                        access, &parsed, crate::Statement::Select { query, explain }, &args, spi::Purpose::Query,
+                        access, &parsed, crate::Statement::Select { query, explain }, args,
+                        spi::Purpose::Query(save),
                     )
                     .and_then(|plan| plan.ok_or_else(sql_error::unsupported))
-                    .map_err(|error| if capture { sql_context(error, source) } else { error })
+                    .map_err(|err| if capture { sql_context(err, source) } else { err })?
                 };
-                let plan = (|| {
-                    let Some((ty, generation)) = key.and_then(|ty| {
-                        Some((ty, access.snapshot.catalog_generation()?))
-                    }) else {
-                        return compile().map(Arc::new);
-                    };
-                    let saved = self.point.take();
-                    if let Some(entry) = saved.filter(|e| e.matches(query, generation, &resolution, ty)) {
-                        if point_reads::rebind(access, &entry.table, &entry.plan)? {
-                            let plan = entry.plan.clone();
-                            self.point.replace(Some(entry));
-                            return Ok(plan);
-                        }
+                let plan = Arc::new(plan);
+                if eligible {
+                    if let Some(read) = SavedRead::new(access, source, &resolution, &ids, args, &plan)? {
+                        self.saved_read.replace(Some(read));
                     }
-                    let plan = Arc::new(compile()?);
-                    if let Some(table) = point_reads::parameter_table(access, &plan, ty)? {
-                        self.point.replace(Some(Box::new(SavedPoint {
-                            generation, source: query.source.into(), settings: query.settings,
-                            resolution: resolution.clone(), table, plan: plan.clone(),
-                        })));
-                    }
-                    Ok(plan)
-                })();
-                // A DDL lock wait can invalidate even a negative lookup. Retry
-                // before pulling any rows, never after a side effect.
-                if ordinary && self.session.worker.is_none() && nested.can_rebind() && access.needs_rebind(&plan)? {
-                    return Err(error::transaction::Failure::StaleWrite.into());
                 }
-                let plan = plan?;
-                self.check_worker_read(access, &plan)?;
-                // Publish set_config changes only when this statement attempt succeeds.
-                let run = spi::Run {
-                    settings: access.statement_settings.unwrap_or(self.run.settings),
-                    ..self.run
-                };
-                let rows = spi::read(
-                    self.session, access, &plan, &args.values, demand,
-                    writable.then_some(checks), run,
-                )
-                .map_err(|error| if capture { sql_context(error, source) } else { error })?;
-                Ok((rows, if capture { columns(plan.columns())? } else { Vec::new() }))
-            };
-            let ((rows, columns), checks) = if ordinary && self.session.worker.is_none() {
-                nested.statement(execute)?
-            } else {
-                let mut checks = DeferredChecks::default();
-                (execute(&access, &mut checks)?, checks)
-            };
-            if let Some(pending) = self.pending.borrow_mut().as_deref_mut() {
-                pending.append(checks);
-            }
-            return Ok(Executed {
-                kind: CommandKind::Query,
-                columns,
-                row: rows.first,
-                arguments: args,
-                processed: rows.processed,
-            });
+                Ok(Some(plan))
+            })?.ok_or_else(sql_error::invalid_row);
         }
+        let mode = mode(&args);
         if capture
             && !matches!(&command, crate::Statement::Write(write) if write.node.has_returning())
         {
