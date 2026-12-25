@@ -93,6 +93,13 @@ To add a passing case, keep the original files and schedule in `core/` intact.
    `core/parallel_schedule` when adding groups.
 4. Run the full CI suite above. Fix any differences before adding the case.
 
+GitHub Actions builds the client at the commit in `UPSTREAM_VERSION` on a
+cache miss. The build container needs a C compiler, GNU Make, Bison, Flex
+and Perl. To warm the cache for incoming PRs, run **SeekDB CI** on the
+`seekrust` branch after the first merge or a change to the client build,
+version manifest or workflow. [GitHub scopes caches created by PRs to the
+individual PR](https://docs.github.com/en/actions/reference/workflows-and-actions/dependency-caching#restrictions-for-accessing-a-cache).
+
 ### Standalone psql commands
 
 Run the single local case with the PostgreSQL 19 client on a fresh instance.
