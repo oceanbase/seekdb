@@ -1,5 +1,7 @@
 # 原生过程执行第二轮对照
 
+最新的中断检查、求值上下文和按需取参结果见[第三轮对照](native-expression-parameters.md)。
+
 本轮针对[上一轮](native-expression-results.md)逐行调用仍重复解析、反复解码函数定义的问题。基线是 `2d9aceebb9`，终点是 `4f38b312e3`。SQL 和 SPI 都使用产品代码，只有计时环境把语言入口接到 Rust 解释器。服务端没有新增原生语言入口。
 
 ## PG 的做法如何落到代码里
