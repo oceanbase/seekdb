@@ -55,8 +55,15 @@ impl Environment<'_> {
 }
 
 impl Session {
+    pub(super) fn path_for_user<'a>(
+        &'a self, schemas: &'a [String], user: &'a str,
+    ) -> catalog::SearchPath<'a> {
+        let temporary = self.worker.as_ref().and_then(|w| w.temporary.as_ref()).or(self.temporary.get());
+        catalog::SearchPath::new(schemas, user).with_temporary(temporary)
+    }
+
     pub(super) fn path_for<'a>(&'a self, settings: &'a variables::SessionSettings) -> catalog::SearchPath<'a> {
-        catalog::SearchPath::new(settings.search_path(), settings.current_user()).with_temporary(self.worker.as_ref().and_then(|w| w.temporary.as_ref()).or(self.temporary.get()))
+        self.path_for_user(settings.search_path(), settings.current_user())
     }
 
     pub(super) fn environment<'a>(&'a self, tx: &'a engine::Transaction, attempt: &'a AttemptSettings) -> Environment<'a> {
@@ -64,7 +71,7 @@ impl Session {
     }
 
     pub(super) fn search_path(&self) -> catalog::SearchPath<'_> {
-        catalog::SearchPath::new(self.settings.search_path(), self.execution_settings().current_user()).with_temporary(self.worker.as_ref().and_then(|w| w.temporary.as_ref()).or(self.temporary.get()))
+        self.path_for_user(self.settings.search_path(), self.execution_settings().current_user())
     }
 
     pub(super) fn custom_name(name: &[u8]) -> error::Result<Option<&str>> {

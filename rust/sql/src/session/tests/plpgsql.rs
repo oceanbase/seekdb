@@ -636,6 +636,17 @@ fn local_type_names_follow_the_current_search_path() {
         assert_eq!(failure(session, sql).state, SqlState::CHECK_VIOLATION);
         query(session, "RESET search_path").unwrap();
         assert_eq!(query(session, sql).unwrap()[0][0].as_i64().unwrap(), Some(36));
+        // A routine's own path takes precedence over the caller's path.
+        query(session, "ALTER FUNCTION public.local_value(integer)
+            SET search_path = shadow, pg_catalog, public").unwrap();
+        assert_eq!(failure(session, sql).state, SqlState::CHECK_VIOLATION);
+        query(session, "BEGIN").unwrap();
+        query(session, "ALTER FUNCTION public.local_value(integer) RESET search_path").unwrap();
+        assert_eq!(query(session, sql).unwrap()[0][0].as_i64().unwrap(), Some(36));
+        query(session, "ROLLBACK").unwrap();
+        assert_eq!(failure(session, sql).state, SqlState::CHECK_VIOLATION);
+        query(session, "ALTER FUNCTION public.local_value(integer) RESET search_path").unwrap();
+        assert_eq!(query(session, sql).unwrap()[0][0].as_i64().unwrap(), Some(36));
         // The same search path can resolve a different object after DDL.
         query(session, "DROP DOMAIN shadow.int4").unwrap();
         query(session, "SET search_path = shadow, pg_catalog, public").unwrap();

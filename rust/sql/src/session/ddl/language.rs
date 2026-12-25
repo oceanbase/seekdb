@@ -163,8 +163,8 @@ impl Session {
             let owner = access.owner.ok_or_else(sql_error::unsupported)?;
             let current = settings.borrow().clone();
             let caller = access.settings.map_or(self.execution_settings(), |(_, settings)| settings);
-            let path = self.path_for(current.as_deref().unwrap_or(caller));
-            let resolver = access.resolver()?.with_search_path(path);
+            let active = current.as_deref().unwrap_or(caller);
+            let resolver = access.resolver()?.with_search_path(self.path_for(active));
             let load = || -> error::Result<Routine> {
                 let name = resolver.function_scan_name(oid, false)?;
                 let mut block = resolver.block_function(oid)?;
@@ -195,13 +195,21 @@ impl Session {
             };
             let Routine { name, signature, block, handler, .. } = routine.as_ref();
             let local;
+            let (schemas, user);
             let parent = settings;
             let scoped = routine.scoped();
-            let settings = if scoped {
-                local = RefCell::new(Some(Box::new(self.invocation_settings(access, block, current.as_deref().unwrap_or(caller))?)));
-                &local
+            let (settings, schema) = if scoped {
+                // Resolve declarations in the function's entry environment.
+                // SPI can change the active settings while the handler runs.
+                let initial = self.invocation_settings(access, block, active)?;
+                schemas = initial.search_path().to_vec();
+                user = initial.current_user().to_owned();
+                let path = self.path_for_user(&schemas, &user);
+                let schema = Schema::new(resolver.with_search_path(path));
+                local = RefCell::new(Some(Box::new(initial)));
+                (&local, schema)
             } else {
-                settings
+                (settings, Schema::new(resolver).with_names(&routine.types, active))
             };
             let role = block.role;
             let def = &block.definition;
@@ -265,7 +273,7 @@ impl Session {
                     Call {
                         oid,
                         signature,
-                        types: &Schema::new(resolver).with_names(&routine.types, caller),
+                        types: &schema,
                         arguments: args,
                         definition: Definition {
                             name,
