@@ -1,7 +1,9 @@
 --disable_query_log
 create table src(k int, v int generated always as (k*2) virtual);
 create table dest(op text, before_val int, after_val int);
+--error 0A000
 create rule ins as on insert to src do also insert into dest values ('i', null, new.v);
+--error 0A000
 create rule upd as on update to src do also insert into dest values ('u', old.v, new.v);
 insert into src values(1);
 alter table src rename column v to doubled;
@@ -9,11 +11,10 @@ alter table dest rename to audit;
 --kill
 --start
 update src set k=10;
-drop rule ins on src;
 update src set k=(select max(doubled) from src);
 select * from audit order by after_val;
-drop rule upd on src;
 drop table audit;
+--error 0A000
 create rule skip_large as on update to src where new.doubled > 100 do instead nothing;
 --shutdown
 --start

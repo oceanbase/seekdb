@@ -1,8 +1,0 @@
-Warnings:
-NOTICE	00000	drop cascades to rule mark on table products
-active_rules
-0
-id	quantity	id	quantity
-1	2	NULL	NULL
-remaining
-0

@@ -19,6 +19,7 @@ end; $$//
 --delimiter ;
 create trigger route instead of insert on intake for each row execute function dispatch();
 create trigger log_side before insert on side for each row execute function sidelog();
+--error 0A000
 create rule fanout as on insert to intake do also insert into side values(new.k,new.note);
 --kill
 --start

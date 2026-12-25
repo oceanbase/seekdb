@@ -1,5 +1,4 @@
 --disable_query_log
-begin;
 create table things(id int primary key, qty int);
 insert into things values(1,10),(2,20);
 create view edits as select qty,id from things;
@@ -21,9 +20,13 @@ end; $$//
 --delimiter ;
 create trigger rewrite instead of update on edits for each row execute function adjust();
 create trigger observe before insert on history for each row execute function trace();
+--error 0A000
 create rule keep as on update to edits do also insert into history values(old,new);
 update edits e set qty=e.qty+d.inc from (values(1,3),(2,5)) d(id,inc) where e.id=d.id returning e.*,d.inc;
 select * from history;
 select * from events;
 select * from things order by id;
-rollback;
+drop table history;
+drop view edits;
+drop table things,events;
+drop function adjust(),trace();

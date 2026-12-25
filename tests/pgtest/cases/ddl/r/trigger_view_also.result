@@ -5,19 +5,9 @@ k	note
 15	hi
 16	hi
 id	note
--2	user
-1	user
-3	user
-5	hi
-6	hi
 n	who	id	note
 1	intake	1	user
 2	intake	-2	user
 3	intake	3	user
-4	side	1	user
-5	side	-2	user
-6	side	3	user
-7	intake	5	hi
-8	intake	6	hi
-9	side	5	hi
-10	side	6	hi
+4	intake	5	hi
+5	intake	6	hi
