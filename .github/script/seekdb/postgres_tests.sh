@@ -4,7 +4,6 @@ set -euo pipefail
 seekdb="$GITHUB_WORKSPACE/$SEEKDB_BINARY_PATH"
 pgtest_dir=$(mktemp -d "${RUNNER_TEMP:?}/sqltest.XXXXXX")
 regress_dir=$(mktemp -d "$RUNNER_TEMP/pg-regress.XXXXXX")
-echo "run_dir=$regress_dir" >> "$GITHUB_OUTPUT"
 
 run_pgtest() {
   go -C tools/sqltest run -mod=vendor . --seekdb "$seekdb" \
@@ -37,18 +36,14 @@ pgtest_status=0
 regress_status=0
 wait "$pgtest_pid" || pgtest_status=$?
 wait "$regress_pid" || regress_status=$?
-if (( regress_status != 0 )); then
-  echo "pg_regress_failed=true" >> "$GITHUB_OUTPUT"
-fi
 {
   printf '### pgtest\n\n'
   grep -E '^(\[SUMMARY\] |FAILS: )' "$pgtest_dir/runner.log" ||
     printf 'No pgtest summary was produced (exit code %s).\n' "$pgtest_status"
   printf '\n### pg_regress (exit %s)\n\n' "$regress_status"
-  if [[ -s "$regress_dir/runner.log" ]]; then
-    sed 's/^/    /' "$regress_dir/runner.log"
-  else
-    echo "No pg_regress summary was produced. See setup.log."
+  if [[ ! -s "$regress_dir/runner.log" ]] ||
+      ! grep -E '^(\[pg_regress\] suite=|  [[:alnum:]_]+ \([0-9]+\): |  FATAL: )' "$regress_dir/runner.log"; then
+    echo "No pg_regress summary was produced. See the step log."
   fi
 } >> "$GITHUB_STEP_SUMMARY"
 

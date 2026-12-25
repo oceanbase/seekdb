@@ -220,23 +220,9 @@ jobs:
           path: tools/sqltest/vendor
 
       - name: Run pgtest and pg_regress in parallel
-        id: postgres-tests
         if: github.base_ref == 'seekrust' || github.ref == 'refs/heads/seekrust'
         shell: bash
         env:
           GOPROXY: "off"
           GIT_TERMINAL_PROMPT: '0'
         run: bash .github/script/seekdb/postgres_tests.sh
-
-      - name: Upload pg_regress failure logs
-        if: failure() && steps.postgres-tests.outputs.pg_regress_failed == 'true'
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
-        with:
-          name: pg-regress-failure
-          path: |
-            ${{ steps.postgres-tests.outputs.run_dir }}/pg_regress_output/
-            ${{ steps.postgres-tests.outputs.run_dir }}/setup.log
-            ${{ steps.postgres-tests.outputs.run_dir }}/runner.log
-            ${{ steps.postgres-tests.outputs.run_dir }}/seekdb_server.log
-          retention-days: 7
-          overwrite: true
