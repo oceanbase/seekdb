@@ -1,5 +1,10 @@
 include = ["../rust/wasm-runtime/cranelift.toml"]
 
+# A frame pointer gives the unwinder a stable stack base, so changes to
+# the stack pointer need fewer unwind instructions on x86-64.
+[target.x86_64-unknown-linux-gnu]
+rustflags = ["-Cforce-frame-pointers=yes"]
+
 [env]
 # Build the server's jemalloc with one-second dirty page decay and no muzzy delay.
 JEMALLOC_SYS_WITH_MALLOC_CONF = "dirty_decay_ms:1000,muzzy_decay_ms:0"
