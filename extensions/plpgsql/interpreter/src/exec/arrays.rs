@@ -284,6 +284,7 @@ impl Execution<'_> {
         value.assignment(self.host, Oid::INT4)?.scalar()
     }
 
+    #[inline(never)]
     pub(super) fn assign_part(
         &mut self,
         slot: usize,

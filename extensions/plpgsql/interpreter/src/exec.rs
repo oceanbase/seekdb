@@ -493,6 +493,7 @@ impl Execution<'_> {
         }
     }
 
+    #[inline(never)]
     fn evaluate_field(
         &self,
         expr: &Expression,
