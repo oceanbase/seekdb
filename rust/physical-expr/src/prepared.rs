@@ -154,13 +154,13 @@ impl PreparedExpression {
     pub fn evaluate_lazy<'a>(
         &self,
         fetch: &'a dyn Fn(usize) -> Option<&'a ScalarValue>,
-        context: EvalContext<'_>,
+        context: &EvalContext<'_>,
     ) -> Result<ScalarValue, Error> {
         context.check_iteration(0)?;
         self.root.eval(
             &|_, _| Err(Error::MissingInput),
             &[],
-            context,
+            *context,
             Evaluation::Parameters(fetch),
         )
     }
@@ -168,7 +168,7 @@ impl PreparedExpression {
     pub fn evaluate(
         &self,
         values: &[ScalarValue],
-        context: EvalContext<'_>,
+        context: &EvalContext<'_>,
     ) -> Result<ScalarValue, Error> {
         context.check_iteration(0)?;
         if values.len() != self.parameters.len() {
@@ -205,7 +205,7 @@ impl PreparedExpression {
             EvaluationPlan::Tree => self.root.eval(
                 &|_, _| Err(Error::MissingInput),
                 values,
-                context,
+                *context,
                 Evaluation::Standalone,
             ),
         }

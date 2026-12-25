@@ -140,7 +140,7 @@ mod tests {
         let plan = PreparedExpression::prepare(&expr, &vec![Some(ty); 3]).unwrap();
         let int = ScalarValue::integer;
         with_test_context(|context| {
-            let run = |guard, divisor| plan.evaluate(&[guard, int(12), int(divisor)], context);
+            let run = |guard, divisor| plan.evaluate(&[guard, int(12), int(divisor)], &context);
             assert_eq!(run(ScalarValue::NULL, 0), Ok(int(12)));
             assert_eq!(run(int(1), 0), Err(Error::DivisionByZero));
             assert_eq!(run(int(2), 4), Ok(int(3)));
@@ -180,23 +180,23 @@ mod tests {
                 0 | 80 => values.get(slot),
                 _ => panic!("unselected CASE parameter {slot}"),
             };
-            assert_eq!(plan.evaluate_lazy(&first, context), Ok(int(56)));
+            assert_eq!(plan.evaluate_lazy(&first, &context), Ok(int(56)));
             values[0] = int(1);
             values[79] = ScalarValue::NULL;
             values[159] = int(99);
-            assert_eq!(plan.evaluate_lazy(&|i| values.get(i), context), Ok(int(99)));
+            assert_eq!(plan.evaluate_lazy(&|i| values.get(i), &context), Ok(int(99)));
             values[79] = int(1);
-            assert_eq!(plan.evaluate_lazy(&|i| values[..160].get(i), context), Err(Error::MissingInput));
+            assert_eq!(plan.evaluate_lazy(&|i| values[..160].get(i), &context), Err(Error::MissingInput));
             values[160] = ScalarValue::binary(vec![1].into());
-            assert!(plan.evaluate_lazy(&|i| values.get(i), context).is_err());
+            assert!(plan.evaluate_lazy(&|i| values.get(i), &context).is_err());
             values[160] = int(7);
             let control = ExecControl::default().with_cancellation_probe(&|_| true);
             assert_eq!(
-                plan.evaluate_lazy(&|i| values.get(i), context.with_control(&control)),
+                plan.evaluate_lazy(&|i| values.get(i), &context.with_control(&control)),
                 Err(Error::Interrupted(ExecutionInterruption::Cancelled))
             );
-            assert_eq!(plan.evaluate_lazy(&|i| values.get(i), context), Ok(int(7)));
-            assert_eq!(plan.evaluate(&values, context), Ok(int(7)));
+            assert_eq!(plan.evaluate_lazy(&|i| values.get(i), &context), Ok(int(7)));
+            assert_eq!(plan.evaluate(&values, &context), Ok(int(7)));
         });
     }
 
@@ -221,14 +221,14 @@ mod tests {
                 (nested, [int(2), int(7)], int(7), [int(0), int(9)]),
             ] {
                 let plan = PreparedExpression::prepare(&expr, &types).unwrap();
-                assert_eq!(plan.evaluate(&zero, context), Err(Error::DivisionByZero));
-                assert_eq!(plan.evaluate(&inputs[..1], context), Err(Error::MissingInput));
-                assert!(plan.evaluate(&[ScalarValue::binary(vec![1].into()), int(2)], context).is_err());
-                assert_eq!(plan.evaluate(&[int(1), ScalarValue::NULL], context), Ok(ScalarValue::NULL));
+                assert_eq!(plan.evaluate(&zero, &context), Err(Error::DivisionByZero));
+                assert_eq!(plan.evaluate(&inputs[..1], &context), Err(Error::MissingInput));
+                assert!(plan.evaluate(&[ScalarValue::binary(vec![1].into()), int(2)], &context).is_err());
+                assert_eq!(plan.evaluate(&[int(1), ScalarValue::NULL], &context), Ok(ScalarValue::NULL));
                 let control = ExecControl::default().with_cancellation_probe(&|_| true);
-                assert_eq!(plan.evaluate(&inputs, context.with_control(&control)),
+                assert_eq!(plan.evaluate(&inputs, &context.with_control(&control)),
                     Err(Error::Interrupted(ExecutionInterruption::Cancelled)));
-                assert_eq!(plan.evaluate(&inputs, context), Ok(expected));
+                assert_eq!(plan.evaluate(&inputs, &context), Ok(expected));
             }
         });
     }
