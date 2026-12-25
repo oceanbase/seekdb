@@ -315,8 +315,13 @@ mod tests {
         assert!(prepare(choice(PreparedComparison::UserComparison(Oid(99_999))), ty.clone()).is_none());
         let null_if = prepare(Kind::NullIf(eq.clone(), param(0), param(1)), ty.clone()).unwrap();
         let member = prepare(Kind::In {
-            index: None, operator: eq, input: param(0), members: vec![literal(3), param(1)], all: false,
+            index: None, operator: eq.clone(), input: param(0), members: vec![literal(3), param(1)], all: false,
         }, Oid::BOOL.sql_type()).unwrap();
+        let members = vec![literal(3)];
+        let index = crate::IntegerMembership::prepare(Oid(99_999), &members).unwrap();
+        assert!(prepare(Kind::In {
+            index: Some(index), operator: eq, input: param(0), members, all: false,
+        }, Oid::BOOL.sql_type()).is_none());
         with_test_context(|context| {
             let run = |plan: &PreparedExpression, args: &[ScalarValue]| {
                 plan.evaluate_lazy(&|i| args.get(i), &context)
@@ -326,8 +331,92 @@ mod tests {
             assert_eq!(run(&case, &[ScalarValue::NULL, int(6)]), Ok(int(5)));
             assert_eq!(run(&member, &[int(3)]), Ok(ScalarValue::boolean(true)));
             assert_eq!(run(&member, &[int(1), ScalarValue::NULL]), Ok(ScalarValue::NULL));
+            assert_eq!(run(&null_if, &[ScalarValue::NULL]), Err(Error::MissingInput));
+            assert_eq!(run(&null_if, &[int(2), ScalarValue::NULL]), Ok(int(2)));
             assert_eq!(run(&null_if, &[int(2), int(2)]), Ok(ScalarValue::NULL));
             assert_eq!(run(&null_if, &[int(2), int(1)]), Ok(int(2)));
+        });
+    }
+
+    #[test]
+    fn prepared_coalesce_and_boolean_tests_skip_unreached_inputs() {
+        use crate::{PhysicalExprKind as Kind, PreparedExpression};
+        use values::Truth;
+
+        let flag = Oid::BOOL.sql_type();
+        let args = [Some(flag.clone()), Some(flag.clone())];
+        let param = |slot| PhysicalExpr::try_new(Kind::Parameter { slot }, flag.clone()).unwrap();
+        let coalesce = PhysicalExpr::try_new(
+            Kind::FirstNonNull { inputs: vec![param(0), param(1)], text_type: None },
+            flag.clone(),
+        ).unwrap();
+        with_test_context(|context| {
+            for expected in [Truth::False, Truth::Unknown, Truth::True] {
+                for negated in [false, true] {
+                    let root = PhysicalExpr::try_new(
+                        Kind::IsTruth { input: coalesce.clone(), expected, negated },
+                        flag.clone(),
+                    ).unwrap();
+                    let plan = PreparedExpression::prepare(&root, &args).unwrap();
+                    let run = |row: &[ScalarValue]| plan.evaluate_lazy(&|i| row.get(i), &context);
+                    let matches = |v| Ok(ScalarValue::boolean((v == expected) ^ negated));
+                    assert_eq!(run(&[ScalarValue::boolean(false)]), matches(Truth::False));
+                    assert_eq!(run(&[ScalarValue::NULL]), Err(Error::MissingInput));
+                    assert_eq!(run(&[ScalarValue::NULL, ScalarValue::boolean(true)]), matches(Truth::True));
+                    assert_eq!(run(&[ScalarValue::NULL, ScalarValue::NULL]), matches(Truth::Unknown));
+                }
+            }
+        });
+    }
+
+    #[test]
+    fn range_and_membership_comparisons_handle_unknown_and_reached_bounds() {
+        use crate::{PhysicalExprKind as Kind, PreparedComparison, PreparedExpression};
+
+        let ty = Oid::INT4.sql_type();
+        let args = [(); 3].map(|_| Some(ty.clone()));
+        let param = |slot| PhysicalExpr::try_new(Kind::Parameter { slot }, ty.clone()).unwrap();
+        let op = |oid| {
+            let Kind::Call { function, .. } = test_call(oid, [(), ()]) else { unreachable!() };
+            PreparedComparison::Catalog(function)
+        };
+        let prepare = |kind| {
+            let expr = PhysicalExpr::try_new(kind, Oid::BOOL.sql_type()).unwrap();
+            PreparedExpression::prepare(&expr, &args).unwrap()
+        };
+        let int = ScalarValue::integer;
+        with_test_context(|context| {
+            for negated in [false, true] {
+                let ops = if negated {
+                    [procedure::INT4LT, procedure::INT4GT]
+                } else {
+                    [procedure::INT4GE, procedure::INT4LE]
+                };
+                let range = prepare(Kind::Between {
+                    operators: ops.map(|oid| op(oid).into()),
+                    input: param(0), lower: param(1), upper: param(2), negated,
+                });
+                let member = prepare(Kind::In {
+                    index: None,
+                    operator: op(if negated { procedure::INT4NE } else { procedure::INT4EQ }),
+                    input: param(0), members: vec![param(1), param(2)], all: negated,
+                });
+                let run = |plan: &PreparedExpression, row: &[ScalarValue]| {
+                    plan.evaluate_lazy(&|i| row.get(i), &context)
+                };
+                let yes = || Ok(ScalarValue::boolean(!negated));
+                let no = || Ok(ScalarValue::boolean(negated));
+                assert_eq!(run(&range, &[int(1), int(2)]), no());
+                assert_eq!(run(&range, &[int(1), int(1), int(1)]), yes());
+                assert_eq!(run(&range, &[int(2), ScalarValue::NULL]), Err(Error::MissingInput));
+                assert_eq!(run(&range, &[int(2), ScalarValue::NULL, int(1)]), no());
+                assert_eq!(run(&range, &[int(2), ScalarValue::NULL, int(3)]), Ok(ScalarValue::NULL));
+                assert_eq!(run(&member, &[ScalarValue::NULL]), Ok(ScalarValue::NULL));
+                assert_eq!(run(&member, &[int(2), int(2)]), yes());
+                assert_eq!(run(&member, &[int(2), ScalarValue::NULL, int(2)]), yes());
+                assert_eq!(run(&member, &[int(2), ScalarValue::NULL, int(0)]), Ok(ScalarValue::NULL));
+                assert_eq!(run(&member, &[int(2), int(3), int(1)]), no());
+            }
         });
     }
 

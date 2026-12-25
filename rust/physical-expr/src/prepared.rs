@@ -195,7 +195,7 @@ impl PreparedExpression {
                 Kind::Case { selector: Some(selector), .. }
                     if selector.comparisons.iter().all(subject) => {}
                 Kind::Between { operators, .. } if operators.iter().all(subject) => {}
-                Kind::NullIf(operator, ..) | Kind::In { operator, .. }
+                Kind::NullIf(operator, ..) | Kind::In { index: None, operator, .. }
                     if comparison(operator) => {}
                 Kind::AssignSqlValue { input, target } if input.result_type() == target => {}
                 Kind::Constant(_)

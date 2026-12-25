@@ -25,11 +25,16 @@ enum Step {
     Assign(usize, ValueCheck),
     NullTest { slot: usize, ty: SqlType, negated: bool },
     Not(usize),
+    TestTruth { slot: usize, expected: values::Truth, negated: bool },
+    JumpNull { slot: usize, negated: bool, target: usize },
+    TakeNext(usize),
     Bool { slot: usize, input: usize, decisive: bool, target: usize },
     Check(usize),
     Direct(usize, Call),
     Apply(usize, Arc<sql_function::FunctionInfo>, Operand),
     Invoke(usize, Arc<sql_function::FunctionInfo>, usize),
+    Compare { subject: usize, argument: usize, function: Arc<sql_function::FunctionInfo> },
+    NullIf { slot: usize, function: Arc<sql_function::FunctionInfo> },
     JumpUnlessTrue { slot: usize, target: usize },
     Jump(usize),
 }
@@ -66,6 +71,47 @@ impl Builder {
         } else {
             self.emit(expr, base)
         }
+    }
+
+    fn compare(
+        &mut self, predicate: &crate::PreparedSubjectComparison, subject: usize, argument: usize,
+    ) -> Option<()> {
+        // A coercion of the subject may fail before the argument is read.
+        // Keep that ordering in the tree for comparisons with a cast.
+        if predicate.cast.is_some() {
+            return None;
+        }
+        let crate::PreparedComparison::Catalog(function) = &predicate.comparison else {
+            return None;
+        };
+        self.code.push(Step::Compare { subject, argument, function: function.clone() });
+        Some(())
+    }
+
+    // The first term initializes the running result. Keep it, including NULL,
+    // until a decisive term ends the list (false for AND, true for OR).
+    fn boolean_list(
+        &mut self, base: usize, count: usize, decisive: bool,
+        mut emit: impl FnMut(&mut Self, usize, usize) -> Option<()>,
+    ) -> Option<()> {
+        if count == 0 {
+            return None;
+        }
+        let mut exits = Vec::with_capacity(count);
+        for index in 0..count {
+            if index.is_multiple_of(EvalContext::CHECK_INTERVAL) {
+                self.check(index);
+            }
+            let input = base + usize::from(index != 0);
+            emit(self, index, input)?;
+            exits.push((self.code.len(), input));
+            self.code.push(Step::Jump(0));
+        }
+        let target = self.code.len();
+        for (exit, input) in exits {
+            self.code[exit] = Step::Bool { slot: base, input, decisive, target };
+        }
+        Some(())
     }
 
     fn emit(&mut self, expr: &PhysicalExpr, base: usize) -> Option<()> {
@@ -113,51 +159,91 @@ impl Builder {
                 self.lower(input, base)?;
                 self.code.push(Step::Not(base));
             }
-            Kind::And(inputs) | Kind::Or(inputs) if !inputs.is_empty() => {
-                // The first operand initializes the running result. Keep
-                // it (including NULL) while evaluating the remaining terms.
-                let decisive = matches!(expr.kind(), Kind::Or(_));
-                let mut exits = Vec::with_capacity(inputs.len());
+            Kind::IsTruth { input, expected, negated } if input.result_type().oid() == sql_types::Oid::BOOL => {
+                self.lower(input, base)?;
+                self.code.push(Step::TestTruth { slot: base, expected: *expected, negated: *negated });
+            }
+            Kind::FirstNonNull { inputs, text_type: None } if !inputs.is_empty() => {
+                let mut exits = Vec::new();
                 for (index, term) in inputs.iter().enumerate() {
-                    if term.result_type().oid() != sql_types::Oid::BOOL {
-                        return None;
-                    }
                     if index.is_multiple_of(EvalContext::CHECK_INTERVAL) {
                         self.check(index);
                     }
-                    let input = base + usize::from(index != 0);
-                    self.lower(term, input)?;
-                    exits.push(self.code.len());
-                    self.code.push(Step::Bool { slot: base, input, decisive, target: 0 });
-                }
-                let end = self.code.len();
-                for exit in exits {
-                    if let Step::Bool { target, .. } = &mut self.code[exit] {
-                        *target = end;
+                    self.lower(term, base)?;
+                    if index + 1 < inputs.len() {
+                        exits.push(self.code.len());
+                        self.code.push(Step::Jump(0));
                     }
                 }
+                for exit in exits {
+                    self.code[exit] = Step::JumpNull { slot: base, negated: true, target: self.code.len() };
+                }
+            }
+            Kind::And(inputs) | Kind::Or(inputs) => {
+                let decisive = matches!(expr.kind(), Kind::Or(_));
+                self.boolean_list(base, inputs.len(), decisive, |builder, index, slot| {
+                    let term = &inputs[index];
+                    if term.result_type().oid() != sql_types::Oid::BOOL {
+                        return None;
+                    }
+                    builder.lower(term, slot)
+                })?;
+            }
+            Kind::In { index: None, operator: crate::PreparedComparison::Catalog(function), input, members, all } => {
+                self.lower(input, base)?;
+                let skip = self.code.len();
+                self.code.push(Step::Jump(0));
+                self.boolean_list(base + 1, members.len(), !*all, |builder, index, slot| {
+                    builder.lower(&members[index], slot)?;
+                    builder.code.push(Step::Compare { subject: base, argument: slot, function: function.clone() });
+                    Some(())
+                })?;
+                self.code.push(Step::TakeNext(base));
+                self.code[skip] = Step::JumpNull { slot: base, negated: false, target: self.code.len() };
+            }
+            Kind::Between { operators, input, lower, upper, negated } => {
+                self.lower(input, base)?;
+                self.boolean_list(base + 1, 2, *negated, |builder, index, slot| {
+                    let bound = if index == 0 { lower } else { upper };
+                    builder.lower(bound, slot)?;
+                    builder.compare(&operators[index], base, slot)
+                })?;
+                self.code.push(Step::TakeNext(base));
             }
             Kind::AssignSqlValue { input, target } if input.result_type() == target => {
                 self.lower(input, base)?;
                 self.code.push(Step::Assign(base, ValueCheck::bind(target)));
             }
-            Kind::Case { selector: None, arms, otherwise, text_type: None } => {
+            Kind::NullIf(crate::PreparedComparison::Catalog(function), left, right) => {
+                self.lower(left, base)?;
+                self.lower(right, base + 1)?;
+                self.code.push(Step::NullIf { slot: base, function: function.clone() });
+            }
+            Kind::Case { selector, arms, otherwise, text_type: None } => {
+                // Preserve the selector until a matching branch has been chosen.
+                let test = base + usize::from(selector.is_some());
+                if let Some(selector) = selector {
+                    self.lower(&selector.input, base)?;
+                }
                 let mut exits = Vec::with_capacity(arms.len());
                 for (index, (condition, result)) in arms.iter().enumerate() {
                     if index.is_multiple_of(EvalContext::CHECK_INTERVAL) {
                         self.check(index);
                     }
-                    // Boolean and signed guards use the same three-way
-                    // test. Other truth conversions stay in the tree.
-                    condition.result_type().signed_bounds()?;
-                    self.lower(condition, base)?;
+                    self.lower(condition, test)?;
+                    if let Some(selector) = selector {
+                        self.compare(selector.comparisons.get(index)?, base, test)?;
+                    } else {
+                        // Other truth conversions stay in the tree.
+                        condition.result_type().signed_bounds()?;
+                    }
                     let guard = self.code.len();
                     self.code.push(Step::Jump(0));
                     self.lower(result, base)?;
                     exits.push(self.code.len());
                     self.code.push(Step::Jump(0));
                     self.code[guard] = Step::JumpUnlessTrue {
-                        slot: base,
+                        slot: test,
                         target: self.code.len(),
                     };
                 }
@@ -223,6 +309,18 @@ impl Program {
                         memoized[*memo] = slots[*slot].clone();
                         present |= 1u64 << *memo;
                     }
+                    Step::Compare { subject, argument, function } => {
+                        let value = function.invoke_binary(&slots[*subject], &slots[*argument], &context.functions)?;
+                        slots[*argument] = value.truth()?.into();
+                    }
+                    Step::NullIf { slot, function } => {
+                        let (left, right) = (&slots[*slot], &slots[*slot + 1]);
+                        if !left.is_null() && !right.is_null()
+                            && function.invoke_binary(left, right, &context.functions)?.truth()? == values::Truth::True
+                        {
+                            slots[*slot] = ScalarValue::NULL;
+                        }
+                    }
                     Step::Jump(target) => pc = *target,
                     Step::JumpUnlessTrue { slot, target } => {
                         if slots[*slot].as_i64()?.unwrap_or(0) == 0 {
@@ -231,6 +329,18 @@ impl Program {
                     }
                     Step::NullTest { slot, ty, negated } => {
                         slots[*slot] = ScalarValue::boolean(slots[*slot].view(ty)?.is_null() ^ negated);
+                    }
+                    Step::TakeNext(slot) => {
+                        slots[*slot] = std::mem::replace(&mut slots[*slot + 1], ScalarValue::NULL);
+                    }
+                    Step::JumpNull { slot, negated, target } => {
+                        if slots[*slot].is_null() ^ negated {
+                            pc = *target;
+                        }
+                    }
+                    Step::TestTruth { slot, expected, negated } => {
+                        let actual = slots[*slot].truth()?;
+                        slots[*slot] = ScalarValue::boolean((actual == *expected) ^ negated);
                     }
                     Step::Not(slot) => {
                         if let Some(value) = slots[*slot].as_i64()? {
