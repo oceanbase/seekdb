@@ -100,6 +100,19 @@ impl PreparedComparison {
                         right.as_bytes()?.ok_or(Error::TypeMismatch)?, fields)?
                 } else if left_type.is_composite() && right_type.is_composite() {
                     let types = context.functions.services.composite_types(left_type.oid())?;
+                    if left_type.oid() != right_type.oid() {
+                        let other = context
+                            .functions
+                            .services
+                            .composite_types(right_type.oid())?;
+                        if let Some(report) =
+                            sql_function::record_mismatch(types.iter(), other.iter(), &|oid| {
+                                Ok::<_, Error>(oid.display_name().to_string())
+                            })?
+                        {
+                            return Err(Error::Function(Box::new(report)));
+                        }
+                    }
                     record::field_order(left.as_bytes()?.ok_or(Error::TypeMismatch)?,
                         right.as_bytes()?.ok_or(Error::TypeMismatch)?, types.iter())?
                 } else {
@@ -536,7 +549,13 @@ impl PhysicalExpr {
         };
         let Some((function, arguments)) = set else {
             let value = self.evaluate_with_values(inputs, parameters, context)?;
-            return Ok(Box::new(std::iter::once(Ok(vec![value]))));
+            let row = if let Some(fields) = result.record_fields() {
+                let types = fields.iter().map(|(_, ty)| ty.clone()).collect();
+                record::expand(&value, types)?
+            } else {
+                vec![value]
+            };
+            return Ok(Box::new(std::iter::once(Ok(row))));
         };
         let args = arguments
             .iter()
@@ -566,7 +585,16 @@ impl PhysicalExpr {
         evaluation: Evaluation<'_>,
     ) -> Result<EvalValue<'a>, Error> {
         match self.kind() {
-            PhysicalExprKind::Input(slot) => input(*slot, self.result_type()),
+            PhysicalExprKind::Input(slot) => {
+                let value = input(*slot, self.result_type())?;
+                let ty = self.result_type().base_type();
+                if ty.is_composite() || ty.record_element().is_some() {
+                    if let Some(bytes) = value.view()?.as_bytes()? {
+                        record::check_stored(bytes)?;
+                    }
+                }
+                Ok(value)
+            }
             PhysicalExprKind::Parameter { slot } => {
                 let value = parameters.get(*slot).ok_or(Error::MissingInput)?;
                 Ok(EvalValue::Shared(value, self.result_type()))
@@ -601,7 +629,16 @@ impl PhysicalExpr {
         context: EvalContext<'_>,
         evaluation: Evaluation<'_>,
     ) -> Result<ScalarValue, Error> {
-        let child = |expr: &'a Arc<Self>| expr.eval(input, parameters, context, evaluation);
+        let child = |expr: &'a Arc<Self>| -> Result<ScalarValue, Error> {
+            let value = expr.eval(input, parameters, context, evaluation)?;
+            let ty = expr.result_type().base_type();
+            if ty.is_composite() || ty.record_element().is_some() {
+                if let Some(bytes) = value.as_bytes()? {
+                    record::check_stored(bytes)?;
+                }
+            }
+            Ok(value)
+        };
         let operand = |expr: &'a Arc<Self>| expr.operand(input, parameters, context, evaluation);
         let kind = self.kind();
         match kind {

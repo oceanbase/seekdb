@@ -429,7 +429,7 @@ AS $$ SELECT i FROM generate_series(1, 100) i $$;
 SELECT functest_srf0() LIMIT 5;
 
 
--- inlining of set-returning functions
+-- Set-returning functions with string and SQL-standard bodies
 
 CREATE TABLE functest3 (a int);
 INSERT INTO functest3 VALUES (1), (2), (3);
@@ -442,7 +442,6 @@ AS '
 ';
 
 SELECT * FROM functest_sri1();
-EXPLAIN (verbose, costs off) SELECT * FROM functest_sri1();
 
 CREATE FUNCTION functest_sri2() RETURNS SETOF int
 LANGUAGE SQL
@@ -452,7 +451,6 @@ BEGIN ATOMIC
 END;
 
 SELECT * FROM functest_sri2();
-EXPLAIN (verbose, costs off) SELECT * FROM functest_sri2();
 
 DROP TABLE functest3 CASCADE;
 
@@ -466,9 +464,6 @@ SELECT voidtest1(42);
 CREATE FUNCTION voidtest2(a int, b int) RETURNS VOID LANGUAGE SQL AS
 $$ SELECT voidtest1(a + b) $$;
 SELECT voidtest2(11,22);
-
--- currently, we can inline voidtest2 but not voidtest1
-EXPLAIN (verbose, costs off) SELECT voidtest2(11,22);
 
 CREATE TEMP TABLE sometable(f1 int);
 

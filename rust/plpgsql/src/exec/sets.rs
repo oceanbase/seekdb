@@ -26,6 +26,7 @@ fn memory_limit() -> Diagnostic {
 pub(crate) struct SetResult<'a> {
     resolver: Resolver<'a>,
     fields: Vec<(String, Oid)>,
+    pub(super) layouts: sql_spi::RecordLayouts,
     record_projection: Option<Vec<sql_types::SqlType>>,
     rows: &'a mut Vec<Vec<ScalarValue>>,
     reserve: &'a mut dyn FnMut(usize) -> bool,
@@ -72,6 +73,7 @@ impl<'a> SetResult<'a> {
         };
         Ok(Self {
             fields,
+            layouts: Default::default(),
             resolver,
             record_projection,
             rows,
@@ -126,8 +128,9 @@ impl<'a> SetResult<'a> {
                     .map(|f| f.value.return_value(resolver, f.ty.oid()))
                     .collect::<error::Result<Vec<_>>>()?
             }
-            Datum::Named(oid, fields) => {
+            Datum::Named(oid, fields, prior) => {
                 let layout = resolver.composite_slots(oid)?;
+                sql_spi::RecordLayouts::check(&prior, &layout)?;
                 let live = layout
                     .into_iter()
                     .zip(fields)
@@ -138,7 +141,7 @@ impl<'a> SetResult<'a> {
                     .map(|(oid, v)| v.return_value(resolver, oid))
                     .collect::<error::Result<Vec<_>>>()?
             }
-            Datum::Scalar(..) => {
+            Datum::Scalar(..) | Datum::Container(..) => {
                 return Err(Diagnostic::error(
                     SqlState::DATATYPE_MISMATCH,
                     "cannot return non-composite value from function returning composite type",
@@ -212,11 +215,14 @@ impl Execution<'_> {
                 return set.append_record(resolver, value, message);
             }
         } else {
+            let set = self.frame.set.as_mut().ok_or_else(sql_error::invalid_row)?;
             self.frame
                 .program
                 .outputs
                 .iter()
-                .map(|&slot| self.frame.slots[slot].scalar())
+                .map(|&slot| {
+                    self.frame.slots[slot].materialize(self.host.types(), &mut set.layouts)
+                })
                 .collect::<error::Result<Vec<_>>>()?
         };
         self.frame

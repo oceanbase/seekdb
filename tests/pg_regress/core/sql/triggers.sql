@@ -20,7 +20,11 @@ COPY main_table (a,b) FROM stdin;
 
 CREATE FUNCTION trigger_func() RETURNS trigger LANGUAGE plpgsql AS '
 BEGIN
-	RAISE NOTICE ''trigger_func(%) called: action = %, when = %, level = %'', TG_ARGV[0], TG_OP, TG_WHEN, TG_LEVEL;
+	IF TG_ARGV[0] IN (''modified_a'', ''modified_any'') THEN
+		INSERT INTO before_events VALUES (TG_ARGV[0], TG_OP, TG_WHEN, TG_LEVEL, OLD.a, OLD.b);
+	ELSE
+		RAISE NOTICE ''trigger_func(%) called: action = %, when = %, level = %'', TG_ARGV[0], TG_OP, TG_WHEN, TG_LEVEL;
+	END IF;
 	RETURN NULL;
 END;';
 
@@ -96,7 +100,11 @@ COPY main_table FROM stdin;
 456	999
 \.
 DELETE FROM main_table WHERE a IN (123, 456);
+-- UPDATE has no cross-row firing order. Check each BEFORE event by its old row.
+CREATE TEMP TABLE before_events (name text, op text, timing text, lvl text, a int, b int);
 UPDATE main_table SET a = 50, b = 60;
+SELECT * FROM before_events ORDER BY a, b, name;
+DROP TABLE before_events;
 SELECT * FROM main_table ORDER BY a, b;
 SELECT pg_get_triggerdef(oid, true) FROM pg_trigger WHERE tgrelid = 'main_table'::regclass AND tgname = 'modified_a';
 SELECT pg_get_triggerdef(oid, false) FROM pg_trigger WHERE tgrelid = 'main_table'::regclass AND tgname = 'modified_a';
@@ -770,7 +778,7 @@ UPDATE city_view v SET population = 599657
 
 \set QUIET true
 
-SELECT * FROM city_view;
+SELECT * FROM city_view ORDER BY city_id;
 
 DROP TABLE city_table CASCADE;
 DROP TABLE country_table;
@@ -988,11 +996,11 @@ insert into self_ref_trigger values (5, 3, 'grandchild 2');
 
 update self_ref_trigger set data = 'root!' where id = 1;
 
-select * from self_ref_trigger;
+select * from self_ref_trigger order by id;
 
 delete from self_ref_trigger;
 
-select * from self_ref_trigger;
+select * from self_ref_trigger order by id;
 
 drop table self_ref_trigger;
 drop function self_ref_trigger_ins_func();
@@ -2291,7 +2299,7 @@ insert into trig_table values
 
 update refd_table set a = 11 where b = 'one';
 
-select * from trig_table;
+select * from trig_table order by a, b;
 
 delete from refd_table where length(b) = 3;
 

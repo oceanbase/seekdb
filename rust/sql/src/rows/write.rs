@@ -204,7 +204,11 @@ impl Writer<'_> {
     /// BEFORE may run SQL or suppress the change. Protect the input tuple
     /// before calling it, even if there will be no physical write.
     fn lock_before_trigger(
-        &self, leaf: &Relation, old: &[ScalarValue], updated: Option<&[u64]>,
+        &self,
+        leaf: &Relation,
+        old: &[ScalarValue],
+        updated: Option<&[u64]>,
+        snapshot: &engine::Snapshot,
     ) -> error::Result<()> {
         use catalog::{TriggerEvent, TriggerTiming};
         use engine::RowLockMode;
@@ -231,7 +235,7 @@ impl Writer<'_> {
         self.lock_old(leaf, &values, mode)?;
         // An earlier row's trigger may have changed this tuple. Do not
         // expose its stale OLD to a second user function, even if it skips.
-        self.check_reentry(leaf, &values, Modification::BeforeTrigger)
+        self.check_reentry_since(leaf, &values, Modification::BeforeTrigger, snapshot)
     }
 
     /// Share storage and the rollback boundary, but isolate per-target state.
@@ -269,6 +273,7 @@ impl Writer<'_> {
         mut row: std::borrow::Cow<'a, [ScalarValue]>,
         storage: &Relation,
         assigned: Option<&[u64]>,
+        eval: Option<physical_expr::EvalContext<'_>>,
     ) -> error::Result<std::borrow::Cow<'a, [ScalarValue]>> {
         // Check only the leaf receiving this row. A read or DELETE does not
         // evaluate a stored generation expression or a CHECK constraint.
@@ -281,26 +286,106 @@ impl Writer<'_> {
             if assigned.is_some_and(|ids| !ids.contains(&storage.codec().columns()[*slot].id)) {
                 continue;
             }
-            let value = physical_expr::record::normalize(&row[*slot], types, |oid, field| -> error::Result<()> {
+            let value = &row[*slot];
+            let ty = &storage.codec().columns()[*slot].column_type.sql_type;
+            let Some(bytes) = value.as_bytes().map_err(physical_expr::Error::from)? else {
+                continue;
+            };
+            physical_expr::record::check_stored(bytes)?;
+            let mut check = |oid, field: &ScalarValue| -> error::Result<()> {
                 for check in self.resolver.domain_input_checks(oid)? {
-                    check.verify("", std::slice::from_ref(field), Some(self.notice))?;
+                    let row = std::slice::from_ref(field);
+                    if let Some(context) = eval {
+                        check.verify_with_calls(
+                            "",
+                            row,
+                            Some(self.notice),
+                            &|function, args| {
+                                Ok(context
+                                    .functions
+                                    .services
+                                    .call(function, args)
+                                    .map_err(physical_expr::Error::from)?)
+                            },
+                        )?;
+                    } else {
+                        check.verify("", row, Some(self.notice))?;
+                    }
                 }
                 Ok(())
-            })?;
-            row.to_mut()[*slot] = value;
+            };
+            if let Some(change) = value.prior_layout() {
+                let layouts = sql_spi::RecordLayouts::capture([ty], |oid| {
+                    Ok(self.resolver.composite_slots(oid)?)
+                })?;
+                let current = layouts
+                    .slots(change.record)
+                    .and_then(|fields| fields.get(change.attribute.checked_sub(1)? as usize))
+                    .and_then(Option::as_ref);
+                if current.is_none_or(|(_, ty)| ty.oid() != change.current) {
+                    return Err(sql_error::datum_version_mismatch());
+                }
+                check_record_domains(value, ty, &layouts, &mut check)?;
+                row.to_mut()[*slot] = change.store(bytes);
+            } else if ty.base_type().is_composite() {
+                let value = physical_expr::record::normalize(value, types, check)?;
+                row.to_mut()[*slot] = value;
+            }
         }
         for (slot, program) in storage.generated_columns() {
             let value = program.evaluate(&row)?;
             row.to_mut()[*slot] = value;
             if row[*slot].is_null() && !storage.codec().columns()[*slot].column_type.nullable {
                 return Err(crate::diagnostic::write_failure(
-                    &self.details, self.date_style,
-                    row_store::Error::NotNull { slot: *slot }, storage, &row,
+                    &self.details,
+                    self.date_style,
+                    row_store::Error::NotNull { slot: *slot },
+                    storage,
+                    &row,
                 ));
             }
         }
         Ok(row)
     }
+
+}
+
+fn check_record_domains(
+    value: &ScalarValue,
+    ty: &sql_types::SqlType,
+    layouts: &sql_spi::RecordLayouts,
+    check: &mut dyn FnMut(catalog::Oid, &ScalarValue) -> error::Result<()>,
+) -> error::Result<()> {
+    if ty.is_domain() {
+        check(ty.oid(), value)?;
+    }
+    let ty = ty.base_type();
+    if value.is_null() {
+        return Ok(());
+    }
+    if let Some(element) = ty.record_element() {
+        let bytes = value
+            .as_bytes()
+            .map_err(physical_expr::Error::from)?
+            .ok_or_else(sql_error::invalid_row)?;
+        let array = sql_types::postgres::Array::parse(
+            std::str::from_utf8(bytes)?,
+            sql_types::Oid::TEXT_ARRAY,
+        )
+        .ok_or_else(sql_error::invalid_row)?;
+        let element = sql_types::SqlType::composite(element).ok_or_else(sql_error::invalid_row)?;
+        for item in array.elements.into_iter().flatten() {
+            let value = ScalarValue::binary(item.into_bytes().into());
+            check_record_domains(&value, &element, layouts, check)?;
+        }
+    } else if let Some(fields) = layouts.slots(ty.oid()) {
+        let types: Vec<_> = fields.iter().flatten().map(|(_, ty)| ty.clone()).collect();
+        let values = physical_expr::record::expand(value, types.clone())?;
+        for (value, ty) in values.iter().zip(&types) {
+            check_record_domains(value, ty, layouts, check)?;
+        }
+    }
+    Ok(())
 }
 
 /// One execution of a write plan. Nested rules, COPY and referential
@@ -336,7 +421,12 @@ impl StatementRows<'_, '_> {
         &mut self, target: &Relation, row: &'a [ScalarValue], arbiters: Option<&[engine::TabletId]>,
     ) -> error::Result<(bool, std::borrow::Cow<'a, [ScalarValue]>)> {
         let storage = self.writer.route(target, row)?;
-        let normalized = self.writer.normalize(storage.leaf_values(row)?, storage, None)?;
+        let normalized = self.writer.normalize(
+            storage.leaf_values(row)?,
+            storage,
+            None,
+            self.statement_checks.map(|(_, ctx)| ctx),
+        )?;
         let inserted = self.insert_normalized(target, storage, &normalized, arbiters)?;
         if let Some(stats) = self.terms.map(|terms| &terms.insert) {
             let mut current = stats.get();
@@ -790,6 +880,10 @@ impl StatementWriter for StatementRows<'_, '_> {
         self.insert_with_arbiters(storage, &row, on_conflict_do_nothing.then_some(&[])).map(|(inserted, _)| inserted)
     }
 
+    fn order_deletes(&self, storage: &Relation, rows: &mut [Row]) -> error::Result<()> {
+        self.writer.references.order_deletes(storage, rows)
+    }
+
     fn delete(&mut self, storage: &Relation, row: &[ScalarValue]) -> error::Result<bool> {
         if self.writer.filter_statement(row, &[])? { return Ok(false); }
         if let Some(rule) = &self.writer.update_rule {
@@ -801,9 +895,16 @@ impl StatementWriter for StatementRows<'_, '_> {
             return Ok(false);
         }
         let leaf = storage.route(row)?;
-        if self.writer.modified_in_with(leaf, row)? { return Ok(false); }
-        self.writer.lock_before_trigger(leaf, row, None)?;
-        if self.writer.before_row(storage, leaf, Some(row), None, &[])?.is_none() {
+        if self.writer.modified_in_with(leaf, row)? {
+            return Ok(false);
+        }
+        self.writer
+            .lock_before_trigger(leaf, row, None, self.writer.snapshot)?;
+        if self
+            .writer
+            .before_row(storage, leaf, Some(row), None, &[])?
+            .is_none()
+        {
             return Ok(false);
         }
         let target = storage;
@@ -856,6 +957,13 @@ impl StatementWriter for StatementRows<'_, '_> {
         after: &[ScalarValue],
         assigned: &[u64],
     ) -> error::Result<bool> {
+        let refreshed = self
+            .writer
+            .refresh_composite_update(storage, before, after)?;
+        let (storage, before, after) = match &refreshed {
+            Some(row) => (&row.storage, row.before.as_slice(), row.after.as_slice()),
+            None => (storage, before, after),
+        };
         if self.writer.filter_statement(before, after)? { return Ok(false); }
         for (prior, condition) in &self.writer.suppress {
             let image = if *prior { before } else { after };
@@ -867,9 +975,18 @@ impl StatementWriter for StatementRows<'_, '_> {
             }
         }
         let source = storage.route(before)?;
-        if self.writer.modified_in_with(source, before)? { return Ok(false); }
-        self.writer.lock_before_trigger(source, before, Some(assigned))?;
-        let Some(candidate) = self.writer.before_row(storage, source, Some(before), Some(after), assigned)? else {
+        if self.writer.modified_in_with(source, before)? {
+            return Ok(false);
+        }
+        let snapshot = refreshed
+            .as_ref()
+            .map_or(self.writer.snapshot, |row| &row.snapshot);
+        self.writer
+            .lock_before_trigger(source, before, Some(assigned), snapshot)?;
+        let Some(candidate) =
+            self.writer
+                .before_row(storage, source, Some(before), Some(after), assigned)?
+        else {
             return Ok(false);
         };
         // UPDATE OF is selected by the original SET list. Persistence and
@@ -919,7 +1036,12 @@ impl StatementWriter for StatementRows<'_, '_> {
             }
         }
         let assigned = ids.as_ref();
-        let normalized = self.writer.normalize(values, dest, (!moved).then_some(assigned))?;
+        let normalized = self.writer.normalize(
+            values,
+            dest,
+            (!moved).then_some(assigned),
+            self.statement_checks.map(|(_, ctx)| ctx),
+        )?;
         let after = normalized.as_ref();
         check_policy(self.writer, storage, dest, after)?;
         self.check_constraints(dest, after)
@@ -937,7 +1059,8 @@ impl StatementWriter for StatementRows<'_, '_> {
             self.writer.reserve_old_key(source, before)?;
         }
         if !moved {
-            self.writer.check_reentry(source, before, Modification::Update)?;
+            self.writer
+                .check_reentry_since(source, before, Modification::Update, snapshot)?;
         }
         let image = dest.parent_values(after)?;
         // The destination key is final only after stored columns have been

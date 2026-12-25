@@ -1,0 +1,61 @@
+--disable_query_log
+CREATE TABLE ref_tree(id int PRIMARY KEY, parent int REFERENCES ref_tree, children int);
+CREATE TABLE ref_removed(id int, parent int, seq serial);
+CREATE FUNCTION expand_tree_row(r ref_tree) RETURNS SETOF ref_tree LANGUAGE sql AS 'SELECT r.*';
+SELECT id, parent, children FROM expand_tree_row(ROW(9, 8, 0)::ref_tree);
+
+--delimiter //
+CREATE FUNCTION log_tree_old() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+  INSERT INTO ref_removed(id, parent) SELECT OLD.id, OLD.parent;
+  RETURN OLD;
+END $$//
+--delimiter ;
+CREATE TRIGGER log_tree_del BEFORE DELETE ON ref_tree FOR EACH ROW EXECUTE FUNCTION log_tree_old();
+INSERT INTO ref_tree VALUES (1, NULL, 1), (2, 1, 1), (3, 2, 1), (4, 3, 0);
+DELETE FROM ref_tree;
+SELECT id, parent FROM ref_removed ORDER BY seq;
+
+DROP TRIGGER log_tree_del ON ref_tree;
+DROP FUNCTION log_tree_old();
+TRUNCATE ref_removed;
+
+INSERT INTO ref_tree VALUES (1, NULL, 1), (2, 1, 0);
+--delimiter //
+CREATE FUNCTION unlink_tree_node() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+  IF OLD.parent IS NOT NULL THEN
+    IF OLD.*::text <> '(2,1,0)' THEN
+      RAISE EXCEPTION 'unexpected row %', OLD.*::text;
+    END IF;
+    UPDATE ref_tree SET children = children - 1 WHERE id = OLD.parent;
+  END IF;
+  RETURN OLD;
+END $$//
+--delimiter ;
+CREATE TRIGGER unlink_tree BEFORE DELETE ON ref_tree FOR EACH ROW EXECUTE FUNCTION unlink_tree_node();
+--error 27000
+DELETE FROM ref_tree;
+SELECT id, children FROM ref_tree ORDER BY id;
+DELETE FROM ref_tree WHERE id = 2;
+SELECT id, children FROM ref_tree ORDER BY id;
+
+DROP FUNCTION expand_tree_row(ref_tree);
+DROP TABLE ref_tree, ref_removed;
+DROP FUNCTION unlink_tree_node();
+
+CREATE TABLE trig_prices(id int, amount int);
+CREATE TABLE trig_price_log(old_id int, old_amount int, new_id int, new_amount int);
+--delimiter //
+CREATE FUNCTION log_trig_price() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+  INSERT INTO trig_price_log SELECT OLD.*, NEW.*;
+  RETURN NEW;
+END $$//
+--delimiter ;
+CREATE TRIGGER trig_price_upd BEFORE UPDATE ON trig_prices FOR EACH ROW EXECUTE FUNCTION log_trig_price();
+INSERT INTO trig_prices VALUES (1, 5);
+UPDATE trig_prices SET amount = amount + 3;
+SELECT old_id, old_amount, new_id, new_amount FROM trig_price_log;
+DROP TABLE trig_prices, trig_price_log;
+DROP FUNCTION log_trig_price();

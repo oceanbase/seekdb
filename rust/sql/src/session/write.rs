@@ -26,6 +26,7 @@ use crate::rows::{Access, Writer};
 use super::trigger::{AfterQueue, StatementEvents, Target};
 use crate::write::{ModifyTarget, WriteInput};
 
+mod composite;
 mod rule;
 mod products;
 pub(super) use products::{CommandPlan, Replacement};
@@ -2362,15 +2363,18 @@ impl Session {
             let keep = match ready.and_then(|actions| self.apply_on_commit(&txn, &actions)) {
                 Ok(keep) => keep,
                 Err(error) => {
+                    self.routine_records.get_mut().finish(false);
                     let _ = engine.abort(&txn);
                     return Err(error);
                 }
             };
             let settings = successful_settings.as_deref().unwrap_or(&self.settings);
             if let Err(error) = self.commit_transaction(&txn, settings) {
+                self.routine_records.get_mut().finish(false);
                 let _ = engine.abort(&txn);
                 return Err(error.into());
             }
+            self.routine_records.get_mut().finish(true);
             self.delete_rows = keep;
         } else if implicit
             || finish_failed
@@ -2388,6 +2392,7 @@ impl Session {
                     )
             })
         {
+            self.routine_records.get_mut().finish(false);
             if let Err(error) = engine.abort(&txn) {
                 if !implicit {
                     self.active = Some(txn);

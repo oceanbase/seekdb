@@ -133,6 +133,7 @@ impl<'a, 'sql> Inline<'a, 'sql> {
             ..target
         };
         let generator = Entry::Generator {
+            origins: Vec::new(),
             argument,
             columns: fields,
             cast,

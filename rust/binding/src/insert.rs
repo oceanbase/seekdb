@@ -147,12 +147,29 @@ pub(crate) fn bind_insert<'sql>(
 
 // A domain over an array is a scalar at the next array level.
 // Bare multidimensional input has one element type at every depth.
-fn validate_nested_array(
+fn validate_column_assignment(
     catalog: &dyn crate::catalog::Builtins, target: &sql_types::SqlType,
     expression: &query::Expr, column: &[u8], offset: usize,
 ) -> error::Result<()> {
-    let Some(element) = target.base_type().record_element() else { return Ok(()) };
-    let Some(source) = expression.sql_type() else { return Ok(()) };
+    let Some(source) = expression.sql_type() else {
+        return Ok(());
+    };
+    if source.is_composite()
+        && !target.base_type().is_composite()
+        && !target.is_text()
+        && !crate::overload::can_assign(catalog, source.oid(), target.oid())?
+    {
+        return Err(crate::diagnostic::assignment_type(
+            "column",
+            column,
+            &catalog.type_label(target.oid())?,
+            &catalog.type_label(source.oid())?,
+            offset,
+        ));
+    }
+    let Some(element) = target.base_type().record_element() else {
+        return Ok(());
+    };
     if source.base_type() == target.base_type()
         || !(source.base_type().oid().is_true_array() || source.base_type().record_element().is_some())
     {
@@ -160,12 +177,13 @@ fn validate_nested_array(
     }
     let Some(domain) = catalog.domain_type(element)? else { return Ok(()) };
     if domain.base_type().record_element().is_some() || domain.base_type().oid().is_true_array() {
-        let mut report = sql_error::Diagnostic::error(sql_error::SqlState::DATATYPE_MISMATCH, format!(
-            r#"column "{}" is of type {} but expression is of type {}"#,
-            String::from_utf8_lossy(column), catalog.type_label(target.oid())?, catalog.type_label(source.oid())?,
+        return Err(crate::diagnostic::assignment_type(
+            "column",
+            column,
+            &catalog.type_label(target.oid())?,
+            &catalog.type_label(source.oid())?,
+            offset,
         ));
-        report.hint = Some("You will need to rewrite or cast the expression.".into());
-        return Err(report.at_offset(offset).into());
     }
     Ok(())
 }
@@ -273,7 +291,7 @@ fn bind_rows<'sql>(
                                             }
                                         }
                                     }
-                                    if let Err(diagnostic) = validate_nested_array(
+                                    if let Err(diagnostic) = validate_column_assignment(
                                         builtins, &column.column_type.sql_type, &expr,
                                         &column.name, value.span().start,
                                     ) {

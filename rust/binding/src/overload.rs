@@ -14,6 +14,9 @@
 
 //! Apply resolved signatures and construct typed expressions.
 
+mod procedure;
+pub use procedure::bind_procedure;
+
 mod identity;
 mod polymorphic;
 pub use identity::{registered_object, procedure_input, procedure_name_input, regtype_input, type_input};
@@ -916,7 +919,9 @@ pub(crate) fn container_input(
     catalog: &dyn Builtins, value: Expr, target: SqlType, context: Coercion, offset: usize,
 ) -> error::Result<Expr> {
     let literal = matches!(&value, Expr::Literal(lit) if lit.form == LiteralForm::Text);
-    let mut result = coerce(catalog, value, target, context)?;
+    let position = (literal && target.is_composite()).then_some(offset);
+    let mut result = coerce(catalog, value, target, context)
+        .map_err(|error| crate::diagnostic::locate(error, position))?;
     if literal {
         if let Expr::Call { function: Function::RecordLiteral | Function::ArrayConstructor, operands, .. } = &mut result {
             for field in operands {
@@ -1050,6 +1055,23 @@ pub(crate) fn membership(
     subject: &mut Expr,
     values: &mut [Expr],
 ) -> error::Result<Option<query::ComparisonOperator>> {
+    if let Some(ty) = subject.sql_type().filter(SqlType::is_composite) {
+        for value in values.iter_mut() {
+            if let Expr::Row(fields) = value {
+                *value = anonymous_record(std::mem::take(fields))?;
+            }
+            if let Some(candidate) = value.sql_type().filter(|ty| ty.record_fields().is_some()) {
+                record::check_comparable(catalog, &ty, &candidate)?;
+            }
+            *value = record::cast(
+                catalog,
+                std::mem::replace(value, Expr::Null),
+                ty.oid(),
+                Coercion::Implicit,
+            )?;
+        }
+        return Ok(Some(query::ComparisonOperator::Native(operator)));
+    }
     if values.len() < 2 { return Ok(None); }
     let Ok(target) = common_target(catalog, std::iter::once(&*subject).chain(values.iter()))? else {
         return Ok(None);
@@ -1148,6 +1170,13 @@ fn bind_comparison(
         Expr::Call { function: Function::Record, operands: b, return_type: bt, .. },
     ) = (&mut *left, &mut *right) {
         if at.record_fields().is_some() && bt.record_fields().is_some() {
+            if a.is_empty() && b.is_empty() {
+                return Err(Diagnostic::error(
+                    SqlState::FEATURE_NOT_SUPPORTED,
+                    "cannot compare rows of zero length",
+                )
+                .into());
+            }
             if a.len() != b.len() {
                 return Err(sql_error::Diagnostic::error(sql_error::SqlState::SYNTAX_ERROR,
                     "unequal number of entries in row expressions").into());
@@ -1173,11 +1202,15 @@ fn bind_comparison(
         align(right, left)?;
     }
     if let (Some(a), Some(b)) = (left.sql_type(), right.sql_type()) {
-        if (a.is_composite() && b.is_composite()
-            || a.record_fields().is_some() && b.record_fields().is_some())
-            && matches!(operator, sql_types::postgres::Comparison::Eq | sql_types::postgres::Comparison::Ne)
+        if a.is_composite() && b.is_composite()
+            || a.record_fields().is_some() && b.record_fields().is_some()
         {
-            record::check_comparable(catalog, &a, &b)?;
+            if !a.is_composite()
+                || !b.is_composite()
+                || !(left.uses_parameter() || right.uses_parameter())
+            {
+                record::check_comparable(catalog, &a, &b)?;
+            }
             return Ok(query::ComparisonOperator::Native(operator));
         }
     }
@@ -1438,7 +1471,27 @@ pub(crate) fn qualified_operator(
     positions: &[usize],
 ) -> error::Result<Expr> {
     let schema = schema.filter(|name| !name.is_empty());
-    if matches!(symbol, "*=" | "*<>") {
+    if matches!(symbol,"~<~" | "~<=~" | "~>~" | "~>=~" | "~~")
+        && [&left, &right].iter().all(|value| matches!(value, Expr::Call {function: Function::Record,return_type,..} if return_type.record_fields().is_some()))
+    {
+        let op = match symbol {
+            "~<~" => query::Comparison::Lt,
+            "~<=~" => query::Comparison::Le,
+            "~>~" => query::Comparison::Gt,
+            "~>=~" => query::Comparison::Ge,
+            _ => {
+                let mut error = Diagnostic::error(SqlState::FEATURE_NOT_SUPPORTED,format!("could not determine interpretation of row comparison operator {symbol}"));
+                error.hint = Some("Row comparison operators must be associated with btree operator families.".into());
+                return Err(error.into());
+            }
+        };
+        let (mut left,mut right) = (left,right);
+        let operator = comparison(catalog, op, &mut left,&mut right)?;
+        return Ok(Expr::Predicate(Box::new(query::Predicate::Compare {
+            operator, comparison_type:query::ComparisonType::Text(charset::TextCollation::C), left, right
+        })));
+    }
+    if matches!(symbol, "*=" | "*<>" | "*<" | "*<=" | "*>" | "*>=") {
         // An operator between two uncast ROW constructors is resolved on
         // the corresponding fields. A cast makes it a record operator.
         if let (Expr::Call { function: Function::Record, operands: a, return_type: at, .. },
@@ -1654,15 +1707,30 @@ pub(super) fn bind_function(
     let values = if matches!(syntax.schema, None | Some("pg_catalog")) && name == "make_interval" {
         interval_arguments(values, syntax.source)?
     } else if matches!(syntax.schema, None | Some("pg_catalog"))
-        && matches!(name, "jsonb_set" | "jsonb_set_lax" | "jsonb_insert")
-        && syntax.source.iter().any(|node| node.named_argument().is_some()) {
+        && matches!(
+            name,
+            "jsonb_path_query_array"
+                | "jsonb_set"
+                | "jsonb_set_lax"
+                | "jsonb_insert"
+                | "random_normal"
+                | "random"
+        )
+        && syntax
+            .source
+            .iter()
+            .any(|node| node.named_argument().is_some())
+    {
         use sql_types::postgres::{builtins::procedure, routines};
         let oid = match name {
+            "random_normal" => procedure::RANDOM_NORMAL,
+            "random" => procedure::RANDOM_INT4_INT4,
+            "jsonb_path_query_array" => procedure::JSONB_PATH_QUERY_ARRAY,
             "jsonb_set_lax" => procedure::JSONB_SET_LAX,
             "jsonb_insert" => procedure::JSONB_INSERT,
             _ => procedure::JSONB_SET,
         };
-        let names = routines::json_path_arguments(oid).ok_or_else(sql_error::unsupported)?;
+        let names = routines::argument_names(oid).ok_or_else(sql_error::unsupported)?;
         let defaults = routines::trailing_defaults(oid);
         let required = names.len() - defaults.len();
         let slots = argument_slots(name, names, values, syntax.source)?;
@@ -1671,11 +1739,6 @@ pub(super) fn bind_function(
                 .ok_or_else(|| Diagnostic::error(SqlState::UNDEFINED_FUNCTION,
                     format!("function {name} with the given arguments does not exist")).into())
         }).collect::<error::Result<Vec<_>>>()?
-    } else if matches!(syntax.schema, None | Some("pg_catalog")) && name == "random"
-        && syntax.source.iter().any(|node| node.named_argument().is_some()) {
-        argument_slots(name, &["min", "max"], values, syntax.source)?
-            .into_iter().collect::<Option<Vec<_>>>().ok_or_else(|| Diagnostic::error(
-                SqlState::UNDEFINED_FUNCTION, "function random with the given arguments does not exist"))?
     } else if matches!(syntax.schema, None | Some("pg_catalog")) && name == "parse_ident"
         && syntax.source.iter().any(|node| node.named_argument().is_some()) {
         let slots = argument_slots(name, &["str", "strict"], values, syntax.source)?;
@@ -1718,6 +1781,7 @@ pub(super) fn bind_function(
             return bind_window_alias(catalog,syntax,def,values);
         }
     }
+    let missing_arity = available.is_empty();
     let wrong_arity = array_arg.is_some() && available.iter().any(|candidate| {
         matches!(candidate, Candidate::Builtin(r) if r.variadic != Oid::INVALID && r.args.len() != inputs.len())
     });
@@ -1795,7 +1859,17 @@ pub(super) fn bind_function(
             ).into());
         }
     }
-    let allow_type_name = array_arg.is_none() && syntax.scalar_arguments().is_some() && catalog.builtin_namespace(syntax.schema)?;
+    let row_argument = match values.as_slice() {
+        [Expr::Row(_)] => Some(Oid::RECORD.sql_type()),
+        [value] => value
+            .sql_type()
+            .filter(|t| t.is_composite() || t.oid() == Oid::RECORD),
+        _ => None,
+    };
+    let allow_type_name = row_argument.is_none()
+        && array_arg.is_none()
+        && syntax.scalar_arguments().is_some()
+        && catalog.builtin_namespace(syntax.schema)?;
     let has_candidates = !candidates.is_empty();
     let resolution = resolve::function_candidates(catalog, name, &inputs, allow_type_name, candidates);
     // An unqualified field(row) may select a composite attribute when
@@ -1815,6 +1889,9 @@ pub(super) fn bind_function(
     let resolved = match resolution {
         Ok(resolved) => resolved,
         Err(error) => {
+            if matches!(error, ResolutionError::Undefined) {
+                procedure::check_function_context(catalog, syntax.schema, name, &inputs)?;
+            }
             // The overload search is arity-filtered. Check all arities for the diagnostic.
             let miss = if has_candidates || !matches!(error, ResolutionError::Undefined) {
                 NoMatch::Types
@@ -1826,6 +1903,8 @@ pub(super) fn bind_function(
                 } else {
                     NoMatch::Name
                 }
+            } else if missing_arity {
+                NoMatch::Arity
             } else {
                 NoMatch::Types
             };
@@ -1930,8 +2009,19 @@ fn apply_signature(
 ) -> error::Result<BoundCall> {
     let source = syntax.map_or(&[][..], |call| call.source);
     let proc = selected.routine;
-    use sql_types::postgres::builtins::procedure::{ARRAY_APPEND, ARRAY_PREPEND, RECORD_IMAGE_EQ, RECORD_IMAGE_NE};
-    if matches!(proc.oid, RECORD_IMAGE_EQ | RECORD_IMAGE_NE) {
+    use sql_types::postgres::builtins::procedure::{
+        ARRAY_APPEND, ARRAY_PREPEND, RECORD_IMAGE_EQ, RECORD_IMAGE_GE, RECORD_IMAGE_GT,
+        RECORD_IMAGE_LE, RECORD_IMAGE_LT, RECORD_IMAGE_NE,
+    };
+    if matches!(
+        proc.oid,
+        RECORD_IMAGE_EQ
+            | RECORD_IMAGE_NE
+            | RECORD_IMAGE_LT
+            | RECORD_IMAGE_LE
+            | RECORD_IMAGE_GT
+            | RECORD_IMAGE_GE
+    ) {
         if let [left, right] = values.as_slice() {
             if let (Some(a), Some(b)) = (left.sql_type(), right.sql_type()) {
                 record::check_comparable(catalog, &a, &b)?;
@@ -1976,6 +2066,15 @@ fn apply_signature(
         }).collect::<error::Result<Vec<_>>>()?;
         return call(proc.into(), operands, array).map(BoundCall::Scalar);
     }
+    if proc.oid == sql_types::postgres::builtins::procedure::UNNEST {
+        if let Some(element) = values
+            .first()
+            .and_then(Expr::sql_type)
+            .and_then(|ty| ty.record_element())
+        {
+            return call(proc.into(), values, catalog.declaration(element)?).map(BoundCall::Scalar);
+        }
+    }
     let enum_array = if proc.result == Oid::ANYARRAY && proc.args.contains(&Oid::ANYENUM) {
         let element = values.iter().filter_map(Expr::sql_type).find(SqlType::is_named_enum)
             .ok_or_else(sql_error::unsupported)?;
@@ -2006,9 +2105,31 @@ fn apply_signature(
         ).ok_or_else(sql_error::unsupported)?,
         ty => ty,
     };
-    let result_type = if proc.result == Oid::ANYELEMENT && matches!(proc.implementation,
-        Implementation::Session(sql_types::postgres::routines::SessionFunction::JsonPopulate { .. })) {
-        values.first().and_then(Expr::sql_type).ok_or_else(sql_error::unsupported)?
+    let result_type = if proc.result == Oid::ANYELEMENT && proc.args == [Oid::ANYELEMENT] {
+        if let [v @ Expr::Row(_)] = values.as_mut_slice() {
+            let Expr::Row(fields) = std::mem::replace(v, Expr::Null) else {
+                unreachable!()
+            };
+            *v = anonymous_record(fields)?;
+        }
+        values[0].sql_type().ok_or_else(|| {
+            Diagnostic::error(
+                SqlState::DATATYPE_MISMATCH,
+                "could not determine polymorphic type because input has type unknown",
+            )
+        })?
+    } else if proc.result == Oid::ANYELEMENT
+        && matches!(
+            proc.implementation,
+            Implementation::Session(
+                sql_types::postgres::routines::SessionFunction::JsonPopulate { .. }
+            )
+        )
+    {
+        values
+            .first()
+            .and_then(Expr::sql_type)
+            .ok_or_else(sql_error::unsupported)?
     } else if let Some(array) = enum_array {
         array
     } else if result == Oid::RECORD && proc.kind == ProcedureKind::Aggregate
@@ -2017,8 +2138,25 @@ fn apply_signature(
             let Expr::Row(fields) = std::mem::replace(v, Expr::Null) else { unreachable!() };
             *v = anonymous_record(fields)?;
         }
-        values.first().and_then(Expr::sql_type)
-            .filter(|ty| ty.record_fields().is_some()).ok_or_else(sql_error::unsupported)?
+        values
+            .first()
+            .and_then(Expr::sql_type)
+            .filter(|ty| ty.record_fields().is_some())
+            .ok_or_else(sql_error::unsupported)?
+    } else if proc.oid == sql_types::postgres::builtins::procedure::UNNEST && result == Oid::RECORD
+    {
+        match values.first() {
+            Some(Expr::Call {
+                function: Function::ArrayConstructor,
+                operands,
+                ..
+            }) => operands
+                .iter()
+                .filter_map(Expr::sql_type)
+                .find(|ty| ty.record_fields().is_some())
+                .unwrap_or_else(|| Oid::RECORD.sql_type()),
+            _ => Oid::RECORD.sql_type(),
+        }
     } else if result == Oid::RECORD {
         let Implementation::Session(function) = proc.implementation else { return Err(sql_error::unsupported()) };
         let fields = function.output_fields().iter().map(|(n, t)| {

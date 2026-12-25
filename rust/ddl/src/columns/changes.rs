@@ -34,10 +34,10 @@ pub fn retype_column(column: &mut VersionedColumn, next: ColumnDefinition) {
     apply_type(column, next, false);
 }
 
-fn apply_type(column: &mut VersionedColumn, next: ColumnDefinition, preserve: bool) -> bool {
+fn apply_type(column: &mut VersionedColumn, next: ColumnDefinition, preserve: bool) {
     let old = &mut column.definition;
     if old.data_type == next.data_type && old.sql_type == next.sql_type && old.size == next.size {
-        return false;
+        return;
     }
     if !preserve {
         column.lifetime.added = 0;
@@ -52,7 +52,6 @@ fn apply_type(column: &mut VersionedColumn, next: ColumnDefinition, preserve: bo
     old.size = next.size;
     old.storage.scale = next.storage.scale;
     old.storage.precision = next.storage.precision;
-    true
 }
 
 impl<'a> Alteration<'a> {
@@ -104,7 +103,8 @@ impl<'a> Alteration<'a> {
         if self.type_changes.insert(id, conversion).is_some() {
             return Err(catalog::Error::InvalidCatalog.into());
         }
-        self.layout_changed |= apply_type(column, next, preserve);
+        apply_type(column, next, preserve);
+        self.layout_changed = true;
         Ok(())
     }
 

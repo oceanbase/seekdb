@@ -110,7 +110,11 @@ fn optimize_block(mut query: Query<'_>, lateral: bool) -> Result<LogicalPlan<'_>
                             if v.column_type.sql_type.is_signed_integer())
                         && *any && operator.operation() == Some(query::Comparison::Eq)
                         && matches!(child.projection.as_slice(), [p] if ancestor_key(&p.expression));
-                    let parameterized = !hashable && (lateral || !independent_probe(child, 1));
+                    let correlated_function = child.relations.iter().any(|relation| {
+                        matches!(relation, RangeTableEntry::Generator { argument, .. } if argument.references_outer())
+                    });
+                    let parameterized = !hashable
+                        && (lateral || correlated_function || !independent_probe(child, 1));
                     if (parameterized || child.options.values_list || grouped && matches!(left, Expr::Row(_)))
                         && !independent_probe(child, 0)
                     {
@@ -335,8 +339,12 @@ fn optimize_block(mut query: Query<'_>, lateral: bool) -> Result<LogicalPlan<'_>
         // Ordinary DISTINCT compares every projected column. DISTINCT
         // ON compares an ordering prefix, so non-key sets can expand
         // after choosing the first ordered tuple of each group.
-        let after_selection = distinct && query.options.distinct_on > 0
-            && columns.iter().any(|p| p.expression.contains_set_returning_call());
+        let after_selection = distinct
+            && query.options.distinct_on > 0
+            && query.options.requested_order > 0
+            && columns
+                .iter()
+                .any(|p| p.expression.contains_set_returning_call());
         let final_outputs = final_outputs(&columns, &query.order, distinct && !after_selection);
         LogicalPlan::Project { join_scope, input, final_outputs, columns }
     };

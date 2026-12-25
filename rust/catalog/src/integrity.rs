@@ -902,7 +902,11 @@ impl Reader<'_> {
             if main.oid >= first {
                 ensure(edges.remove(&edge(Address::row_type(multi.oid), Address::row_type(main.oid), Internal)))?;
             } else {
-                ensure(main.oid == Oid::INT4_RANGE && multi.oid == Oid::INT4_MULTIRANGE && base.oid == Oid::INT4)?;
+                ensure(matches!(
+                    (main.oid, multi.oid, base.oid),
+                    (Oid::INT4_RANGE, Oid::INT4_MULTIRANGE, Oid::INT4)
+                        | (Oid::NUM_RANGE, Oid::NUM_MULTIRANGE, Oid::NUMERIC)
+                ))?;
             }
         }
         for ty in self.all::<TypeDefinition>()?.into_iter().filter(|t| t.oid >= first) {

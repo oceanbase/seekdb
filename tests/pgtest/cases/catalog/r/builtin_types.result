@@ -92,6 +92,7 @@ oid	typname	typlen
 3802	jsonb	-1
 3807	_jsonb	-1
 3905	_int4range	-1
+3907	_numrange	-1
 4072	jsonpath	-1
 4073	_jsonpath	-1
 4089	regnamespace	4
@@ -100,6 +101,7 @@ oid	typname	typlen
 5038	pg_snapshot	-1
 5069	xid8	8
 6150	_int4multirange	-1
+6151	_nummultirange	-1
 6437	oid8	8
 6490	regdatabase	4
 13470	_cardinal_number	-1

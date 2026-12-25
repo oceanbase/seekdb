@@ -2,5 +2,18 @@ countdown
 0
 first_num	first_num
 3	NULL
+same_relation
+t
 object_label
 coffee
+pg_get_functiondef
+CREATE OR REPLACE FUNCTION public.atomic_steps()
+ RETURNS integer
+ LANGUAGE sql
+BEGIN ATOMIC
+ SELECT 1;
+ RETURN 2;
+END
+
+atomic_steps
+2

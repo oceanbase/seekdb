@@ -27,6 +27,39 @@ fn options(policy: DuplicatePolicy) -> ParseOptions {
 }
 
 #[test]
+fn jsonpath_array_preserves_order_duplicates_scale_and_variable_filters() {
+    use crate::postgres::jsonpath::{query_array, EvaluationError};
+    let run = |doc: &str, path: &str| {
+        query_array(
+            doc,
+            path,
+            r#"{"min":2}"#,
+            false,
+            1 << 20,
+            || Ok::<_, ()>(()),
+        )
+    };
+    assert_eq!(run("[3,2,1]", "$[0,0,2]").unwrap(), "[3, 3, 1]");
+    assert_eq!(
+        run("[1,2.00,3]", "$[*] ? (@ >= $min)").unwrap(),
+        "[2.00, 3]"
+    );
+    assert_eq!(
+        run(r#"[{"abc": 2, "x": null}]"#, "$[*]").unwrap(),
+        r#"[{"x": null, "abc": 2}]"#
+    );
+    assert_eq!(run("[]", "$[*]").unwrap(), "[]");
+    assert!(matches!(
+        query_array("[1]", "$[*]", "{}", false, 1, || Ok::<_, ()>(())),
+        Err(EvaluationError::MemoryLimit)
+    ));
+    assert!(matches!(
+        query_array("[1]", "$[*]", "{}", true, 1024, || Err(())),
+        Err(EvaluationError::Interrupted(()))
+    ));
+}
+
+#[test]
 fn standard_json_corpus() {
     let valid: &[&[u8]] = &[
         br#"null"#,

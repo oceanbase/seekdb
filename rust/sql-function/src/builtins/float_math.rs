@@ -23,8 +23,11 @@ pub(crate) fn float_math(call: &FunctionCall<'_>) -> Result<ScalarValue, Functio
         ScalarValueView::Float64 { value, .. } => Ok(value),
         _ => Err(FunctionError::TypeMismatch),
     };
-    let x = argument(0)?;
     let op = call.info.description.function_oid;
+    if op == PI {
+        return Ok(ScalarValue::double(std::f64::consts::PI));
+    }
+    let x = argument(0)?;
     let result = match op {
         _ if x.is_nan() => x,
         DEXP | EXP_FLOAT8 => {

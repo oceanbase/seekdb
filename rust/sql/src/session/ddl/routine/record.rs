@@ -30,14 +30,16 @@ impl Session {
         outputs: &[(String, Oid)],
         volatility: Volatility,
         call: Option<(&[ScalarValue], Option<&mut DeferredChecks>)>,
-    ) -> error::Result<Vec<Vec<ScalarValue>>> {
-        let (parsed, slots) = self.routine_statement(source, names, args)?;
+    ) -> error::Result<(Vec<SqlType>, Vec<Vec<ScalarValue>>)> {
+        let (parsed, slots) =
+            self.routine_statement(source, names, args, access.resolver()?, "")?;
         let types = slots
             .iter()
             .map(|&slot| Some(args[slot].clone()))
             .collect::<Vec<_>>();
         let mode = Parameters::Prepared(&types);
         let statement = parsed.classify()?;
+        let executing = call.is_some();
         let (columns, mut rows) = if let Some((args, pending)) = call {
             let values = slots
                 .iter()
@@ -90,6 +92,36 @@ impl Session {
             };
             (columns, Vec::new())
         };
+        if outputs.is_empty() {
+            let types = columns
+                .iter()
+                .map(|column| column.descriptor.sql_type.clone())
+                .collect();
+            return Ok((types, rows));
+        }
+        if let [column] = columns.as_slice() {
+            if let Some(fields) = column
+                .descriptor
+                .sql_type
+                .record_fields()
+                .filter(|_| outputs.len() > 1)
+            {
+                let resolver = access.resolver()?;
+                if executing {
+                    binding::srf::check_record_shape(
+                        fields,
+                        outputs.iter().map(|(_, oid)| *oid),
+                        |oid| Ok(resolver.format_type(oid, None)?),
+                    )?;
+                }
+                let types = fields.iter().map(|(_, ty)| ty.clone()).collect::<Vec<_>>();
+                for row in &mut rows {
+                    let value = row.pop().ok_or_else(sql_error::invalid_row)?;
+                    *row = physical_expr::record::expand(&value, types.clone())?;
+                }
+                return Ok((types, rows));
+            }
+        }
         let mismatch = || sql_error::Diagnostic::error(
             sql_error::SqlState::DATATYPE_MISMATCH,
             "return type mismatch in function declared to return record",
@@ -104,8 +136,32 @@ impl Session {
         for (index, (column, (_, oid))) in columns.iter().zip(outputs).enumerate() {
             let source = &column.descriptor.sql_type;
             if source.oid() == *oid { continue; }
-            let integer = |ty| matches!(ty, Oid::INT2 | Oid::INT4 | Oid::INT8);
-            if !integer(source.oid()) || !integer(*oid) {
+            let resolver = access.resolver()?;
+            if source.oid() == Oid::RECORD && !oid.is_builtin() {
+                let fields = resolver
+                    .composite_fields(*oid)?
+                    .into_iter()
+                    .map(|(_, ty)| ty)
+                    .collect::<Vec<_>>();
+                for row in &mut rows {
+                    row[index] = physical_expr::record::normalize(
+                        &row[index],
+                        &fields,
+                        |oid, value| -> error::Result<()> {
+                            for check in resolver.domain_input_checks(oid)? {
+                                check.verify("", std::slice::from_ref(value), None)?;
+                            }
+                            Ok(())
+                        },
+                    )?;
+                }
+                continue;
+            }
+            if !binding::can_assign(
+                &binding::state::Binder::simple(resolver),
+                source.oid(),
+                *oid,
+            )? {
                 return Err(mismatch().into());
             }
             let input = physical_expr::PhysicalExpr::input(physical_expr::InputSlot(index), source.clone());
@@ -124,6 +180,11 @@ impl Session {
                 Ok(())
             })?;
         }
-        Ok(rows)
+        let resolver = access.resolver()?;
+        let types = outputs
+            .iter()
+            .map(|(_, oid)| resolver.function_type(*oid))
+            .collect::<Result<_, _>>()?;
+        Ok((types, rows))
     }
 }

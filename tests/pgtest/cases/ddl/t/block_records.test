@@ -16,7 +16,7 @@ BEGIN
   ALTER TABLE point_data DROP COLUMN label;
   ALTER TABLE point_data ADD COLUMN z int;
   RAISE NOTICE 'new %, %, %',s,v,p;
-  p = p FROM sample_data;
+  p = sample_data.p FROM sample_data;
   RAISE NOTICE 'read again %% %',p;
 END;
 $$//

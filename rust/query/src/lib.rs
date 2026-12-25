@@ -208,7 +208,11 @@ mod sql_type;
 pub use sql_type::common as common_result_type;
 
 mod function;
-pub use function::{input_collation, ComparisonOperator, Function, ProcedureRef, SubjectComparison, Candidate, ParallelSafety, PlOutput, AtomicSelect, AtomicUpdate, FunctionBody, FunctionAssertion, FunctionNotice, SqlFunction};
+pub use function::{
+    input_collation, AtomicInsert, AtomicSelect, AtomicUpdate, Candidate, ComparisonOperator,
+    Function, FunctionAssertion, FunctionBody, FunctionNotice, ParallelSafety, PlOutput,
+    ProcedureRef, SqlFunction, SubjectComparison,
+};
 
 mod generated;
 pub use generated::{VirtualColumns, VirtualDependency};

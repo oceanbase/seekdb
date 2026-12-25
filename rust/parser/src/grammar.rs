@@ -173,6 +173,42 @@ fn keyword_function(word: &str) -> bool {
         .iter().any(|name| word.eq_ignore_ascii_case(name))
 }
 
+fn range_functions(items: Vec<(Node, Vec<Node>)>) -> Result<Node, &'static str> {
+    let mut functions = Vec::new();
+    for (mut call, fields) in items {
+        if fields.is_empty()
+            && matches!(call.unqualified_function(), Some(("unnest", args)) if args.len() > 1)
+        {
+            let list = call
+                .children
+                .iter_mut()
+                .find(|child| child.kind == Kind::CallArguments)
+                .ok_or("unnest arguments")?;
+            for value in std::mem::take(&mut list.children) {
+                let name = ["pg_catalog", "unnest"]
+                    .into_iter()
+                    .map(|text| Name {
+                        text: text.to_owned(),
+                        quoted: false,
+                        start: call.start,
+                        end: call.start + 6,
+                    })
+                    .collect();
+                let member =
+                    Node::named_function(name, None, vec![value], None, call.start, call.end)?;
+                functions.push(Node::new(Kind::TableCollection, vec![member]).value(1));
+            }
+        } else {
+            let mut children = vec![call];
+            if !fields.is_empty() {
+                children.push(Node::new(Kind::DerivedColumns, fields));
+            }
+            functions.push(Node::new(Kind::TableCollection, children).value(1));
+        }
+    }
+    Ok(Node::new(Kind::RowsFrom, functions))
+}
+
 fn boolean_chain(op: &str, first: Node, mut rest: Vec<Node>) -> Result<Node, &'static str> {
     if rest.is_empty() {
         return Ok(first);
@@ -879,17 +915,19 @@ peg::parser! {
         rule unary(level: usize) -> Node = parts:unary_parts(level) {?
             parts.0.into_iter().rev().try_fold(parts.1, |value, (start, op)| Node::unary(op,value,start))
         }
+        rule record_operator() = "*<>" / "*<=" / "*>=" / "*=" / "*<" / "*>"
+        rule pattern_operator() = "~<=~" / "~>=~" / "~<~" / "~>~" / "~~"
         rule angle_operator() = [b'<'|b'>'] [b'<'|b'>'] [b'<'|b'>']+
         rule infix_operator()
             = angle_operator() / "#-" / [b'@'|b'#'] [b'@'|b'#'|b'>'|b'<'|b'='|b'!'|b'~'|b'?'|b'^'|b'&'|b'|']*
-            / "<<" / ">>" / "|" !"|" / "->>" / "->" / "<->" / "*<>" / "*="
+            / "<<" / ">>" / "|" !"|" / "->>" / "->" / "<->" / record_operator() / pattern_operator()
             / question_operator() / "&&" / "&" / "@>" / "<@" / "!~*" / "!~" / "~*" / "~"
         rule bit_or(level: usize) -> Node = value:precedence!{
-            left:(@) symbol:syntax_text(<$(infix_operator())>) _ !(kw("any") / kw("some") / kw("all")) right:@ {
+            left:(@) pos:position!() symbol:syntax_text(<$(infix_operator())>) _ !(kw("any") / kw("some") / kw("all")) right:@ {
                 let (left, right): (Node, Node) = (left?, right?);
                 let (start, end) = (left.start, right.end);
                 Node::new(Kind::QualifiedOperator, vec![Node::missing(),left,right])
-                    .text(symbol.into()).expression(start,end)
+                    .text(symbol.into()).value(pos as u64).expression(start,end)
             }
             left:(@) pos:position!() "||" _ right:@ {
                 Node::binary("concat".into(),left?,right?).map(|node| node.value(pos as u64))
@@ -1066,8 +1104,22 @@ peg::parser! {
             if let Some(alias)=alias { children.push(Node::new(Kind::TableAlias,vec![Node::name(alias)])); }
             Node::new(Kind::JsonTable,children)
         }
+        rule range_columns() -> Vec<Node>
+            = fields:((name:ident() ty:pg_cast_type() {
+                let mut column=Node::name(name);
+                column.children.push(ty);
+                column
+            }) ++ ("," _)) { fields }
+        rule range_item(level: usize) -> (Node, Vec<Node>)
+            = call:atom(level) fields:(kw("as") "(" _ columns:range_columns() ")" _ { columns })? {
+                (call, fields.unwrap_or_default())
+            }
         rule function_table(level: usize) -> Node = source:(
-            kw("lateral")? &(
+            kw("lateral")? kw("rows") kw("from") "(" _
+              items:(range_item(level+1) ++ ("," _)) ")" _ {?
+                range_functions(items)
+            }
+            / kw("lateral")? &(
                 qualified_ident() ("." _ qualified_ident())? "(" / kw("collation") kw("for")
                 / kw("current_date") / kw("current_timestamp") / kw("localtimestamp")
                 / kw("current_time") / kw("localtime") / kw("current_catalog") / kw("current_role")
@@ -1079,17 +1131,15 @@ peg::parser! {
                     let start = clause.start;
                     let end = start + sql[start..].iter().take_while(|b| b.is_ascii_alphanumeric() || **b == b'_').count();
                     Err(diagnostics.record("function in FROM",crate::Span { start, end }, failure))
+                } else if matches!(value.unqualified_function(), Some(("unnest", args)) if args.len() > 1) {
+                    range_functions(vec![(value,vec![])])
                 } else {
                     Ok(value)
                 }
             }
         ) ordinality:(kw("with") kw("ordinality"))? alias:table_alias()?
             columns:((enabled(alias.is_none()) kw("as") / enabled(alias.is_some())) "(" _
-                cols:(fields:((name:ident() ty:pg_cast_type() {
-                    let mut column=Node::name(name);
-                    column.children.push(ty);
-                    column
-                }) ++ ("," _)) { fields }
+                cols:(fields:range_columns() { fields }
                 / enabled(alias.is_some()) names:(ident() ++ ("," _)) { names.into_iter().map(Node::name).collect() })
                 ")" _ { cols })? {
             let mut children=vec![source];
@@ -1410,11 +1460,14 @@ peg::parser! {
             = kw("rollup") "(" _ items:(grouping_set(level) ++ ("," _)) ")" _ {
                 Node::new(Kind::GroupingSets, items).value(1)
             }
+            / kw("cube") "(" _ items:(grouping_set(level) ++ ("," _)) ")" _ {
+                Node::new(Kind::GroupingSets, items).value(2)
+            }
             / sets:grouping_alternatives(level) { Node::new(Kind::GroupingSets, sets) }
         rule group_by(level: usize) -> Node
             = kw("group") kw("by")
               modifier:(kw("distinct") { true } / kw("all") { false })?
-              &(kw("grouping") kw("sets") / kw("rollup") "(" / "(" _ ")")
+              &(kw("grouping") kw("sets") / (kw("rollup") / kw("cube")) "(" / "(" _ ")")
               factors:(grouping_factor(level) ++ ("," _)) {
                 Node::new(Kind::GroupBy, factors).value(modifier.unwrap_or(false).into())
             }
@@ -2452,7 +2505,8 @@ peg::parser! {
 
         rule signature_parameter() -> Node
             = kw("out") arg:sql_argument(false) { arg.value(1) }
-            / (kw("inout") / kw("in") / kw("variadic"))? arg:sql_argument(false) { arg }
+            / (kw("inout") / kw("in") / kw("variadic")) arg:sql_argument(false) { arg.value(2) }
+            / sql_argument(false)
 
         rule sql_argument(allow_column: bool) -> Node
             = name:ident() ty:function_type(allow_column) &("," / ")" / "=" / kw("default")) { Node::new(Kind::FunctionArgument, vec![ty,Node::name(name)]) }
@@ -2477,6 +2531,18 @@ peg::parser! {
                 Node::new(Kind::CompositeAction, vec![action]).value(behavior)
             }
 
+        rule sql_parameter() -> Node
+            = arg_mode:(kw("out") {1} / kw("inout") {3}) arg:sql_argument(true) {
+                let mut arg = arg;
+                if arg.children.len() == 1 { arg.children.push(Node::missing()); }
+                arg.value(arg_mode)
+            }
+            / name:ident() arg_mode:(kw("out") {1} / kw("inout") {3} / kw("variadic") {2} / kw("in") {0}) ty:function_type(true) {
+                Node::new(Kind::FunctionArgument, vec![ty,Node::name(name)]).value(arg_mode)
+            }
+            / kw("in") arg:input_parameter() { arg }
+            / input_parameter()
+
         rule input_parameter() -> Node
             = variadic:kw("variadic")? arg:sql_argument(true) default:((kw("default") / "=" _) value:expr(0) { value })? {
                 let mut arg = arg;
@@ -2489,13 +2555,29 @@ peg::parser! {
             }
 
         // Parse the statement separately so $n belongs to the routine.
-        rule standard_sql_body() -> Node
-            = kw("begin") kw("atomic") (";" _)* start:position!() source:$(write_statement() / select(0)) end:position!() (";" _)+ kw("end") {
+        rule sql_return() -> Node
+            = kw("return") start:position!() value:$(expr(0)) end:position!() {
+                Node::new(Kind::String, vec![]).bytes([b"SELECT ".as_slice(),value].concat()).value(1).at(start.saturating_sub(7),end)
+            }
+
+        rule atomic_statement() -> Node
+            = start:position!() source:$(write_statement() / select(0)) end:position!() {
                 Node::new(Kind::String, vec![]).bytes(source.to_vec()).value(2).at(start,end)
             }
-            / kw("return") value:$(expr(0)) {
-                Node::new(Kind::String, vec![]).bytes([b"SELECT ".as_slice(),value].concat()).value(1)
+            / value:sql_return() { value.value(3) }
+
+        rule standard_sql_body() -> Node
+            = kw("begin") kw("atomic") (";" _)* first:atomic_statement() (";" _)+
+              more:(statement:atomic_statement() (";" _)+ { statement })* kw("end") {
+                let mut last = first;
+                let mut previous = Vec::new();
+                for statement in more {
+                    previous.push(std::mem::replace(&mut last, statement));
+                }
+                last.children = previous;
+                last
             }
+            / sql_return()
 
         // Start at the caller's absolute offset. Parsing a subslice would
         // lose the original spans of all nested expressions.
@@ -2918,7 +3000,7 @@ peg::parser! {
                 body.with_kind(Kind::PgDo)
             }
             / kw("comment") kw("on") stmt:comment_ddl() { stmt }
-            / kw("call") name:relation_name() "(" _ args:(expr(0) ** ("," _)) ")" _ {?
+            / kw("call") name:relation_name() "(" _ args:(function_argument(0) ** ("," _)) ")" _ {?
                 Ok(Node::new(Kind::PgCall, vec![Node::relation(name)?, Node::new(Kind::ExprList,args)]))
             }
             / kw("fork") kw("table") source:relation_name() kw("to") destination:relation_name() {?
@@ -3187,20 +3269,20 @@ peg::parser! {
                 Ok(Node::new(Kind::CreateOperator, vec![name, Node::optional(left), right, proc, Node::optional(negator), Node::optional(restrict)]).value(flags))
             }
             / replace:(kw("or") kw("replace"))? kw("procedure") name:relation_name()
-              "(" _ args:(input_parameter() ** ("," _)) ")" _
-              definition:(kw("as") body:sql_body() plpgsql:procedure_language() { (body, plpgsql) }
-                  / plpgsql:procedure_language() kw("as") body:sql_body() { (body, plpgsql) }) {?
-                let (body, plpgsql) = definition;
+              "(" _ args:(sql_parameter() ** ("," _)) ")" _
+              definition:(kw("as") body:sql_body() plpgsql:procedure_language() { (body, plpgsql, None) }
+                  / plpgsql:procedure_language() invalid:(start:position!() (kw("window") / function_strictness() { () } / kw("immutable") / kw("stable") / kw("volatile")) {start})? kw("as") body:sql_body() { (body, plpgsql, invalid) }
+                  / (kw("language") kw("sql"))? kw("begin") kw("atomic") start:position!() source:$((ddl() / write_statement() / select(0))?) end:position!() (";" _)? kw("end") {
+                    (Node::new(Kind::String, vec![]).bytes(source.to_vec()).value(2).at(start,end), false, None)
+                  }) {?
+                let (body, plpgsql, invalid) = definition;
                 let flags = (u64::from(plpgsql) << 4) | (u64::from(replace.is_some()) << 6);
-                Ok(Node::new(Kind::CreateSqlFunction, vec![Node::relation(name)?, Node::new(Kind::ExprList,args),
-                    Node::missing(), body]).value(flags).text("procedure".into()))
+                let node = Node::new(Kind::CreateSqlFunction, vec![Node::relation(name)?, Node::new(Kind::ExprList,args),
+                    Node::missing(), body]).value(flags).text("procedure".into());
+                Ok(if let Some(pos) = invalid { node.value(flags | (1 << 15)).at(pos, pos) } else { node })
             }
             / replace:(kw("or") kw("replace"))? kw("function") name:relation_name()
-                "(" _ args:((arg_mode:(kw("out") {1} / kw("inout") {3}) arg:sql_argument(true) {
-                    let mut arg = arg;
-                    if arg.children.len() == 1 { arg.children.push(Node::missing()); }
-                    arg.value(arg_mode)
-                } / kw("in") arg:input_parameter() { arg } / input_parameter()) ** ("," _)) ")" _
+                "(" _ args:(sql_parameter() ** ("," _)) ")" _
                 result:(kw("returns") kw("table") "(" _ fields:((name:ident() ty:data_type() {
                             Node::new(Kind::FunctionArgument, vec![ty, Node::name(name)]).value(1)
                         }) ++ ("," _)) ")" _ { (true, None, fields) }
@@ -3253,9 +3335,11 @@ peg::parser! {
                 }
                 let plpgsql = language == Some(5);
                 let parallel = match parallel { Some(13) => 1u64, Some(14) => 2, _ => 0 };
+                let duplicate = body.is_some() && standard.is_some();
+                let extra_item = language == Some(0) && body.as_ref().is_some_and(|source| !source.children.is_empty());
                 let body = match (body, standard) {
                     (Some(source), None) if language == Some(20) && source.children.len() == 1 => source.value(0),
-                    (Some(source), None) if language.is_some() && language != Some(20) && (source.children.is_empty() || language == Some(10)) => source.value(0),
+                    (Some(source), _) if language.is_some() && language != Some(20) && (source.children.is_empty() || matches!(language, Some(0 | 10))) => source.value(0),
                     (None, Some(source)) if matches!(language, None | Some(0)) => source,
                     _ => return Err("function body"),
                 };
@@ -3266,7 +3350,8 @@ peg::parser! {
                 children.extend(cost);
                 children.extend(settings);
                 let flags = mode | u64::from(language == Some(20)) << 15 | u64::from(leakproof.unwrap_or(false)) << 9 | parallel << 10
-                    | u64::from(window) << 12 | u64::from(security_definer.unwrap_or(false)) << 13;
+                    | u64::from(window) << 12 | u64::from(security_definer.unwrap_or(false)) << 13
+                    | u64::from(duplicate) << 16 | u64::from(extra_item) << 17;
                 Ok(Node::new(Kind::CreateSqlFunction, children).value(flags))
             }
             / kw("domain") name:relation_name() kw("as")?
@@ -3455,26 +3540,22 @@ peg::parser! {
                 "(" _ left:data_type() "," _ right:data_type() ")" _ kw("set") kw("schema") dest:ident() {
                 Node::new(Kind::TransferOperator, vec![name,left,right,Node::name(dest)])
             }
-            / kw("function") target:pg_function_reference(Kind::AlterSqlFunction)
-                kw("owner") kw("to") owner:ident() {
-                let mut target = target;
-                target.children.push(Node::name(owner).with_kind(Kind::PgOwner));
-                target.value(3)
-            }
-            / kw("function") name:relation_name()
-                "(" _ args:(sql_argument(true) ** ("," _)) ")" _
-                action:(strict:function_strictness() { (u64::from(strict), None) }
-                    / kw("rename") kw("to") dest:ident() { (10, Some(Node::name(dest))) }
+            / kind:(kw("function") { "function" } / kw("procedure") { "procedure" } / kw("routine") { "routine" })
+                target:pg_function_reference(Kind::AlterSqlFunction) pos:position!() action:(strict:function_strictness() { (u64::from(strict), None) }
                     / kw("set") kw("schema") dest:ident() { (2, Some(Node::name(dest))) }
                     / kw("owner") kw("to") dest:ident() { (3, Some(Node::name(dest))) }
                     / definer:trigger_security() { (4 + u64::from(definer), None) }
                     / kw("immutable") { (6, None) }
                     / kw("stable") { (7, None) }
                     / kw("volatile") { (8, None) }
-                    / action:parameter_action() { (9, Some(action)) }) {?
-                let mut nodes = vec![Node::relation(name)?, Node::new(Kind::ExprList,args)];
-                nodes.extend(action.1);
-                Ok(Node::new(Kind::AlterSqlFunction, nodes).value(action.0))
+                    / action:parameter_action() { (13, Some(action)) }
+                    / kw("rename") kw("to") dest:ident() { (9, Some(Node::name(dest))) }
+                    / kw("cost") value:number() { (10, Some(value)) }
+                    / kw("leakproof") { (11, None) }
+                    / kw("not") kw("leakproof") { (12, None) }) {?
+                let mut target = target;
+                target.children.extend(action.1);
+                Ok(target.value(action.0).text(kind.into()).at(pos,pos))
             }
             / kw("type") name:relation_name()
                 kw("add") kw("value") absent:if_not_exists()? label:string()
@@ -3786,7 +3867,8 @@ peg::parser! {
         rule pg_setting() -> Node
             = pg_set_constraints()
             / kw("set") kw("transaction") kw("snapshot") id:string() { id.with_kind(Kind::SetTransactionSnapshot) }
-            / kw("discard") kind:(kw("sequences") { Kind::DiscardSequences }
+            / kw("discard") kind:(kw("plans") { Kind::DiscardPlans }
+                / kw("sequences") { Kind::DiscardSequences }
                 / (kw("temporary") / kw("temp")) { Kind::DiscardTemp }
                 / kw("all") { Kind::DiscardAll }) { Node::new(kind, vec![]) }
             / kw("alter") target:(

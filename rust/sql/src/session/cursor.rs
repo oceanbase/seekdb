@@ -54,6 +54,8 @@ enum Retention {
 }
 
 pub(super) struct Cursor {
+    layouts: sql_spi::RecordLayouts,
+    casts: super::record::RecordCasts,
     retention: Retention,
     relations: Vec<catalog::Oid>,
     pending: Option<Box<PendingRead>>,
@@ -127,6 +129,15 @@ impl LockScan {
 }
 
 impl Cursor {
+    fn validate_records(&self, access: &super::Access<'_>, retain_layout: bool) -> error::Result<()> {
+        let resolver = access.resolver()?;
+        self.casts.validate(resolver, false)?;
+        self.layouts.validate_except(
+            |oid| retain_layout && self.columns.iter().any(|c| c.descriptor.sql_type.oid() == oid),
+            |oid| Ok(resolver.composite_slots(oid)?),
+        )
+    }
+
     // A forward locking cursor must ignore versions this transaction has
     // since replaced or deleted. Only visit rows demanded by this motion:
     // an unread row may become visible again after ROLLBACK TO.
@@ -239,7 +250,7 @@ enum State {
     Opening,
     Running,
     Failed,
-    Ready(Cursor),
+    Ready(Box<Cursor>),
     Bound,
     Executing,
 }
@@ -265,6 +276,35 @@ pub(crate) struct Portals {
 }
 
 impl Portals {
+    pub(super) fn holdable_names(&self) -> Vec<String> {
+        let mut names: Vec<_> = self
+            .entries
+            .iter()
+            .filter(|(_, p)| {
+                p.cursor()
+                    .is_some_and(|c| c.retention == Retention::OnCommit)
+            })
+            .map(|(name, p)| (p.serial, name.clone()))
+            .collect();
+        names.sort_unstable();
+        names.into_iter().map(|(_, name)| name).collect()
+    }
+
+    pub(super) fn cursor_id(&self, name: &str) -> Option<u64> {
+        self.entries
+            .get(name)
+            .filter(|p| p.cursor().is_some())
+            .map(|p| p.serial)
+    }
+
+    pub(super) fn layouts(&self, name: &str) -> sql_spi::RecordLayouts {
+        self.entries
+            .get(name)
+            .and_then(Portal::cursor)
+            .map(|c| c.layouts.clone())
+            .unwrap_or_default()
+    }
+
     pub(super) fn columns(&self, name: &str) -> error::Result<Vec<crate::SelectColumn>> {
         let cursor = self.entries.get(name).and_then(Portal::cursor).ok_or_else(|| missing(name))?;
         Ok(cursor.columns.clone())
@@ -346,7 +386,7 @@ impl Portals {
     pub(super) fn finish(&mut self, name: &str, result: error::Result<Cursor>) -> error::Result<()> {
         match result {
             Ok(cursor) => {
-                self.entries.get_mut(name).ok_or_else(|| missing(name))?.state = State::Ready(cursor);
+                self.entries.get_mut(name).ok_or_else(|| missing(name))?.state = State::Ready(Box::new(cursor));
                 Ok(())
             }
             Err(err) => {
@@ -487,7 +527,15 @@ impl Session {
             if command.move_only() {
                 return Ok(Reply::Command("MOVE", Some(span.len() as u64)));
             }
-            let cursor = self.activity.cursors.get_mut().entries.get(name).and_then(Portal::cursor).ok_or_else(|| missing(name))?;
+            let portals = self.activity.cursors.borrow();
+            let cursor = portals
+                .entries
+                .get(name)
+                .and_then(Portal::cursor)
+                .ok_or_else(|| missing(name))?;
+            if !span.is_empty() {
+                cursor.validate_records(&self.read_access()?, false)?;
+            }
             let mut rows = if cursor.lock_scan.is_some() {
                 cursor.rows[span].iter().map(|row| row[..cursor.columns.len()].to_vec()).collect()
             } else {
@@ -518,20 +566,26 @@ impl Session {
     // Execute against the DECLARE snapshot while its transaction still owns
     // the bindings. Only a successful commit promotes the buffered rows.
     pub(super) fn prepare_held_cursors(&mut self) -> error::Result<()> {
-        let mut names: Vec<_> = self.activity.cursors.get_mut().entries.iter()
-            .filter(|(_, p)| p.cursor().is_some_and(|c| c.retention == Retention::OnCommit))
-            .map(|(name, p)| (p.serial, name.clone())).collect();
-        names.sort_unstable();
-        for (_, name) in names {
+        let names = self.activity.cursors.borrow().holdable_names();
+        for name in names {
             // An earlier cursor may have closed another one through user SQL.
             if !self.activity.cursors.get_mut().entries.contains_key(&name) { continue; }
             self.materialize_cursor(&name)?;
-            let cursor = self.activity.cursors.get_mut().entries.get_mut(&name)
-                .and_then(Portal::cursor_mut).ok_or_else(|| missing(&name))?;
-            cursor.relations.clear();
-            if cursor.position_source.take().is_some() {
-                for row in &mut cursor.rows { row.truncate(cursor.columns.len()); }
-            }
+            self.detach_cursor(&name)?;
+        }
+        Ok(())
+    }
+
+    pub(super) fn detach_cursor(&self, name: &str) -> error::Result<()> {
+        let mut portals = self.activity.cursors.borrow_mut();
+        let cursor = portals
+            .entries
+            .get_mut(name)
+            .and_then(Portal::cursor_mut)
+            .ok_or_else(|| missing(name))?;
+        cursor.relations.clear();
+        if cursor.position_source.take().is_some() {
+            for row in &mut cursor.rows { row.truncate(cursor.columns.len()); }
         }
         Ok(())
     }
@@ -547,13 +601,34 @@ impl Session {
         let mut columns = Vec::new();
         let mut rows = Vec::new();
         let mut locked_relations = Vec::new();
-        let pending = if locking {
+        let mut eager_casts = None;
+        let pending = if !locking && node.requires_cte_materialization() {
+            let mut casts = super::record::RecordCasts::default();
+            self.describe_writable_query(query, super::Parameters::Simple, 0, &mut casts)?;
+            eager_casts = Some(casts);
+            let probe = self.cancellation_probe();
+            let control = self
+                .read_control(&probe)
+                .with_sort_target(self.sort_target());
+            let tx = self.active.as_ref().ok_or_else(sql_error::invalid_row)?;
+            let checks = std::cell::RefCell::default();
+            (columns, rows) = super::nested::NestedSql::new(self, tx, control).query(
+                query,
+                (super::Parameters::Simple, &[]),
+                None,
+                Some(&checks),
+            )?;
+            self.deferred
+                .finish_command(checks.into_inner(), &self.activity.constraints);
+            None
+        } else if locking {
             self.locking_read(&mut |fields, batch, _| {
                 if columns.is_empty() { columns.extend_from_slice(fields); }
                 rows.extend(batch);
                 Ok(())
             }, |access, _| {
                 let mut plan = super::compile_read(access, query, super::Parameters::Simple)?;
+                eager_casts = Some(super::record::RecordCasts::capture(access.resolver()?, &plan, true)?);
                 lock_scan = LockScan::retain(&mut plan, access)?;
                 // An eager locking read has no PendingRead to retain its
                 // bindings. Replace them on every statement retry.
@@ -571,7 +646,16 @@ impl Session {
             columns.extend_from_slice(read.plan.columns());
             Some(read)
         };
-        let mut cursor = Self::ready_cursor(node, scroll, tracked, pending, columns, rows);
+        let mut cursor = Self::ready_cursor(
+            &self.read_access()?,
+            node,
+            scroll,
+            tracked,
+            pending,
+            columns,
+            rows,
+        )?;
+        if let Some(casts) = eager_casts { cursor.casts = casts; }
         cursor.relations.extend(locked_relations);
         cursor.lock_scan = lock_scan;
         Ok(cursor)
@@ -604,9 +688,14 @@ impl Session {
     }
 
     fn ready_cursor(
-        node: &Node, scroll: Option<bool>, tracked: Option<HeapScan>, pending: Option<Box<PendingRead>>,
-        mut columns: Vec<crate::SelectColumn>, rows: Vec<Vec<ScalarValue>>,
-    ) -> Cursor {
+        access: &super::Access<'_>,
+        node: &Node,
+        scroll: Option<bool>,
+        tracked: Option<HeapScan>,
+        pending: Option<Box<PendingRead>>,
+        mut columns: Vec<crate::SelectColumn>,
+        rows: Vec<Vec<ScalarValue>>,
+    ) -> error::Result<Cursor> {
         let relations = pending.iter().flat_map(|r| r.bindings.iter().map(|b| b.table.oid())).collect();
         // The last slot stays in the snapshot for MOVE and repeated writes.
         // FETCH and hold promotion remove it from client-visible rows.
@@ -617,7 +706,27 @@ impl Session {
         });
         let scroll = scroll.unwrap_or_else(|| !node.contains_query_lock() && node.as_query().is_some_and(|q|
             q.order().len() != 0 || matches!(q.sources(), [source] if source.as_named_query_table().is_some())));
-        Cursor { retention: Retention::Transaction, relations, pending, columns, rows, at: 0, scroll, binary: false, lock_scan: None, position_source }
+        let resolver = access.resolver()?;
+        let layouts = sql_spi::RecordLayouts::capture(
+            columns.iter().map(|c| &c.descriptor.sql_type),
+            |oid| Ok(resolver.composite_slots(oid)?),
+        )?;
+        let casts = pending.as_ref().map(|read| super::record::RecordCasts::capture(resolver, &read.plan, true))
+            .transpose()?.unwrap_or_default();
+        Ok(Cursor {
+            layouts,
+            casts,
+            retention: Retention::Transaction,
+            relations,
+            pending,
+            columns,
+            rows,
+            at: 0,
+            scroll,
+            binary: false,
+            lock_scan: None,
+            position_source,
+        })
     }
 
     // SQL routine arguments belong to the invocation. Keep owned values
@@ -638,13 +747,54 @@ impl Session {
             let view = access.with_common(&[]);
             let plan = super::compile_read(&view, query, parameters)?;
             let columns = plan.columns().to_vec();
-            let read = PendingRead { plan, arguments: arguments.to_vec(), bindings: view.bindings.take(), snapshot: view.snapshot.clone() };
-            let mut cursor = Self::ready_cursor(node, command.cursor_scroll(), tracked,
-                Some(Box::new(read)), columns, Vec::new());
+            let read = PendingRead {
+                plan,
+                arguments: arguments.to_vec(),
+                bindings: view.bindings.take(),
+                snapshot: view.snapshot.clone(),
+            };
+            let mut cursor = Self::ready_cursor(
+                access,
+                node,
+                command.cursor_scroll(),
+                tracked,
+                Some(Box::new(read)),
+                columns,
+                Vec::new(),
+            )?;
             cursor.binary = command.cursor_binary();
             Ok(cursor)
         })();
         self.activity.cursors.borrow_mut().finish(name, result)
+    }
+
+    pub(super) fn fetch_sql_cursor(
+        &self,
+        name: &str,
+        id: u64,
+        motion: parser::CursorMotion,
+        retain_layout: bool,
+        access: &super::Access<'_>,
+        control: executor::ExecContext<'_>,
+    ) -> error::Result<(Vec<crate::SelectColumn>, Option<Vec<ScalarValue>>, u64)> {
+        if self.activity.cursors.borrow().cursor_id(name) != Some(id) {
+            return Err(missing(name));
+        }
+        self.start_cursor(name, access, control, None)?;
+        let mut portals = self.activity.cursors.borrow_mut();
+        let span = portals.advance(name, motion, false, || Ok(access.snapshot.clone()))?;
+        let cursor = portals
+            .entries
+            .get(name)
+            .and_then(Portal::cursor)
+            .ok_or_else(|| missing(name))?;
+        let value = if span.is_empty() {
+            None
+        } else {
+            cursor.validate_records(access, retain_layout)?;
+            Some(cursor.rows[span.start][..cursor.columns.len()].to_vec())
+        };
+        Ok((cursor.columns.clone(), value, span.len() as u64))
     }
 
     pub(super) fn nested_cursor(

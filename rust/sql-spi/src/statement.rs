@@ -25,7 +25,7 @@ pub trait Parameters {
     fn conflict(&self) -> sql_types::query::NameConflict<'static>;
     fn record_fields(&self, name: &str) -> Option<Vec<String>>;
     fn resolve(&mut self, path: &[&str]) -> Option<usize>;
-    fn value(&self, id: usize) -> Result<(SqlType, ScalarValue)>;
+    fn value(&self, id: usize, store: bool) -> Result<(SqlType, ScalarValue)>;
     fn name(&self, id: usize) -> Result<(usize, String)>;
     fn current_of(&self, name: &str) -> Result<Option<String>>;
 }
@@ -117,6 +117,9 @@ pub trait Statements {
 }
 
 pub trait Cursors {
+    fn layouts(&self, _name: &str) -> crate::RecordLayouts {
+        crate::RecordLayouts::default()
+    }
     fn available(&self, name: &str) -> Result<()>;
     fn generate(&self) -> String;
     fn id(&self, name: &str) -> Result<u64>;
@@ -125,6 +128,7 @@ pub trait Cursors {
         name: &str,
         id: u64,
         motion: sql_types::query::CursorMotion,
+        retain_layout: bool,
         receive: Option<&mut dyn FnMut(&[Column], Option<Row>, u64) -> Result<()>>,
     ) -> Result<u64>;
     fn close(&self, name: &str, automatic: bool) -> Result<()>;

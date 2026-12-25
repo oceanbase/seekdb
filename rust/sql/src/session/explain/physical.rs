@@ -3138,8 +3138,10 @@ impl<'a> Description<'a> {
                     return Some(input);
                 }
                 let slots = match (&step.op, child.as_ref()) {
-                    (Operator::Function { .. }, FunctionScan { function, .. }) if !verbose => {
-                        &origins.function_origin(function)?.columns
+                    (Operator::Function { .. }, FunctionScan { functions, .. }) if !verbose => {
+                        &origins
+                            .function_origin(&functions.first()?.expression)?
+                            .columns
                     }
                     (
                         Operator::Scan { .. }

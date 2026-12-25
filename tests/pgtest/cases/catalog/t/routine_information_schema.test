@@ -1,0 +1,59 @@
+--disable_query_log
+CREATE SCHEMA info_rt;
+CREATE TABLE info_rt.items(id int, val int);
+CREATE SEQUENCE info_rt.seq;
+CREATE FUNCTION info_rt.helper(a int DEFAULT 7) RETURNS int LANGUAGE sql RETURN a + 1;
+CREATE PROCEDURE info_rt.record_item(IN k int, OUT total int, INOUT delta int)
+LANGUAGE sql AS 'SELECT k + delta, delta + 1';
+CREATE FUNCTION info_rt.next_seq() RETURNS bigint LANGUAGE sql RETURN nextval('info_rt.seq');
+--delimiter //
+CREATE FUNCTION info_rt.sync_item(x int) RETURNS void LANGUAGE sql
+BEGIN ATOMIC
+  INSERT INTO info_rt.items(id, val) VALUES (x, info_rt.helper(x));
+END//
+--delimiter ;
+
+SELECT routine_name, routine_type, data_type, routine_body, external_language, is_deterministic, security_type
+FROM information_schema.routines
+WHERE routine_schema = 'info_rt'
+ORDER BY routine_name;
+
+SELECT r.routine_name, p.ordinal_position, p.parameter_mode, p.parameter_name, p.data_type, p.parameter_default
+FROM information_schema.routines r
+JOIN information_schema.parameters p USING (specific_catalog, specific_schema, specific_name)
+WHERE r.routine_schema = 'info_rt'
+ORDER BY r.routine_name, p.ordinal_position;
+
+SELECT routine_name, table_name
+FROM information_schema.routine_table_usage
+WHERE routine_schema = 'info_rt'
+ORDER BY routine_name, table_name;
+
+SELECT routine_name, table_name, column_name
+FROM information_schema.routine_column_usage
+WHERE routine_schema = 'info_rt'
+ORDER BY routine_name, table_name, column_name;
+
+SELECT routine_name, sequence_name
+FROM information_schema.routine_sequence_usage
+WHERE routine_schema = 'info_rt'
+ORDER BY routine_name, sequence_name;
+
+SELECT r.routine_name AS caller, target.routine_name AS callee
+FROM information_schema.routine_routine_usage u
+JOIN information_schema.routines r
+  ON r.specific_schema = u.specific_schema AND r.specific_name = u.specific_name
+JOIN information_schema.routines target
+  ON target.specific_schema = u.routine_schema AND target.specific_name = u.routine_name
+WHERE u.specific_schema = 'info_rt'
+ORDER BY caller, callee;
+
+SELECT count(*) AS excluded_routines
+FROM information_schema.routines
+WHERE routine_name IN ('sum', 'row_number');
+
+SELECT count(*) AS excluded_params
+FROM information_schema.parameters
+WHERE specific_name LIKE 'sum_%';
+
+DROP SCHEMA info_rt CASCADE;

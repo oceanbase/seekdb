@@ -69,7 +69,7 @@ impl Path {
             return None;
         };
         let Node::FunctionScan {
-            function,
+            functions,
             ordinality: false,
             input: None,
             ..
@@ -77,6 +77,10 @@ impl Path {
         else {
             return None;
         };
+        let [member] = functions.as_slice() else {
+            return None;
+        };
+        let function = &member.expression;
         if !matches!(**outer, Node::Values { .. })
             || !matches!(rows.root, Node::Values { .. })
             || top.lateral
@@ -131,12 +135,10 @@ pub(super) fn reduce<T, I>(
     };
     // A bare FunctionScan consumes Input from the adjacent left tuple.
     // It now runs inside the parameterized branch, where A is the parent.
-    let Node::FunctionScan {
-        function: argument, ..
-    } = &mut function.root
-    else {
+    let Node::FunctionScan { functions, .. } = &mut function.root else {
         unreachable!()
     };
+    let argument = &mut functions[0].expression;
     rebind(argument, &path.function);
     *argument = path.function;
     let mut columns = rows.output.columns().to_vec();

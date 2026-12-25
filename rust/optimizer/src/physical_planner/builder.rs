@@ -489,8 +489,13 @@ pub(super) fn project_with_probes<'sql, T, I>(
     });
     // A grouped ORDER BY can reference an unselected group key. Forward it
     // through the aggregate, then discard it after sorting, like a plain sort.
+    let has_set = query
+        .projection
+        .iter()
+        .any(|item| item.expression.contains_set_returning_call());
     let project_windows = query.projection.iter().any(|item| {
-        !matches!(item.expression, Expr::Window(_)) && item.expression.contains_window()
+        (has_set || !matches!(item.expression, Expr::Window(_)))
+            && item.expression.contains_window()
     });
     if project_windows && (has_aggregate || !group_keys.is_empty() || !query.having.is_empty() || query.lock.is_some()) {
         return Err(PlanBuildError::Unsupported);
@@ -1629,10 +1634,15 @@ pub(super) fn project_with_probes<'sql, T, I>(
 // Rewrites can change the expression tree. The bound target still defines
 // its output, including a typed NULL or a result with no rows.
 fn check_result_type(ty: &SqlType, expression: &Expr) -> Result<(), PlanBuildError> {
+    if ty.oid() == Oid::RECORD && matches!(expression, Expr::Column(_) | Expr::OuterColumn { .. }) {
+        return Ok(());
+    }
     if ty.oid() == Oid::RECORD
         && matches!(expression, Expr::Call { sql: Some(def), .. }
             if def.routine_call().is_some() && def.result.oid() == ty.oid()
-                && (!def.returns_set || !expression.output_fields().is_empty()))
+                && (!def.returns_set
+                    || !expression.output_fields().is_empty()
+                    || matches!(def.body, query::FunctionBody::SqlQuery { .. })))
     {
         return Ok(());
     }

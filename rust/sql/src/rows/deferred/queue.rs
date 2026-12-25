@@ -53,6 +53,10 @@ pub(crate) struct Checkpoint {
 pub(crate) struct ConstraintEvents(RefCell<State>);
 
 impl ConstraintEvents {
+    pub(crate) fn reset(&self) {
+        self.0.replace(State::default());
+    }
+
     pub(super) fn has_pending(&self) -> bool {
         let state = self.0.borrow();
         state.events.len() != state.fired.len()

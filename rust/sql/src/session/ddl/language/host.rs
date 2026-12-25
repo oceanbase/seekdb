@@ -21,6 +21,9 @@ impl Invocation<'_, '_> {
         let mut env = self
             .session
             .environment(self.ddl.storage().transaction(), self.run.settings);
+        env.restarted = self
+            .transactions
+            .and_then(|state| state.current.borrow().clone());
         env.transitions = &self.transitions;
         env
     }
@@ -99,8 +102,15 @@ impl Host for Invocation<'_, '_> {
     fn check_domain(&self, domain: Oid, value: &ScalarValue) -> error::Result<()> {
         let env = self.environment();
         let access = env.access()?;
+        let checks = RefCell::default();
+        let calls = functions::Calls::new(self.session, &access).with_checks(&checks);
         for check in access.resolver()?.domain_input_checks(domain)? {
-            check.verify("", std::slice::from_ref(value), None)?;
+            check.verify_with_calls("", std::slice::from_ref(value), None, &|f, args| {
+                calls.invoke(f, args)
+            })?;
+        }
+        if let Some(pending) = self.pending.borrow_mut().as_deref_mut() {
+            pending.append(checks.into_inner());
         }
         Ok(())
     }
@@ -135,16 +145,37 @@ impl Host for Invocation<'_, '_> {
         Ok(Some(result))
     }
 
+    fn end_transaction(&self, commit: bool, chain: bool) -> error::Result<()> {
+        self.finish_transaction(commit, chain)
+    }
+
     fn subtransaction(&self, body: &mut dyn FnMut() -> error::Result<()>) -> error::Result<()> {
         let engine = self.session.instance.engine();
-        let tx = self.ddl.storage().transaction();
+        let env = self.environment();
+        let tx = env.transaction();
         let saved = self.run.settings.borrow().clone();
         let mark = self.session.portals.mark();
         if let Some(checks) = self.pending.borrow_mut().as_deref_mut() {
             checks.savepoint(b"", &self.session.activity.constraints);
         }
         // Never hold a checks borrow across re-entry into the language.
+        let session_records = &self.session.routine_records;
+        let local = (!std::ptr::eq(self.records, session_records)).then_some(self.records);
+        for records in local.into_iter().chain([session_records]) {
+            records.borrow_mut().savepoint(b"");
+        }
+        let prior = self.transactions.map(|state| state.atomic.replace(true));
         let result = engine.with_savepoint(tx, body);
+        for records in local.into_iter().chain([session_records]) {
+            let mut records = records.borrow_mut();
+            if result.is_err() {
+                records.restore(b"", true);
+            }
+            records.restore(b"", false);
+        }
+        if let (Some(state), Some(prior)) = (self.transactions, prior) {
+            state.atomic.set(prior);
+        }
         if let Some(checks) = self.pending.borrow_mut().as_deref_mut() {
             if result.is_err() {
                 checks.rollback_to(b"", &self.session.activity.constraints);

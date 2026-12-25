@@ -73,9 +73,11 @@ impl<'sql> CaseInput<'sql> {
         catalog: &dyn BindingCatalog,
     ) -> error::Result<Option<Expr>> {
         let bind = |input: &OperandInput<'sql>| {
-            input
-                .bind(scope, context, location, catalog)
-                .map(|value| value.filter(|expr| expr.value_width() == 1))
+            let value = input.bind(scope, context, location, catalog)?;
+            if let Some(expr) = &value {
+                crate::srf::Placement::Conditional("CASE").check(expr, input.call_offset())?;
+            }
+            Ok::<_, error::Error>(value.filter(|expr| expr.value_width() == 1))
         };
         let operand = match &self.operand {
             Some(input) => {

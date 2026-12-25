@@ -403,7 +403,12 @@ impl Resolver<'_, '_> {
         let ns = self.reader.require::<Namespace>(p.pronamespace)?;
         let lang = self.reader.require::<Language>(p.prolang)?;
         let args = self.function_arguments(oid)?.ok_or(Error::InvalidCatalog)?;
-        let result = self.function_result(oid)?.ok_or(Error::InvalidCatalog)?;
+        let (kind, result) = if p.prokind == ProcedureKind::Procedure {
+            ("PROCEDURE", String::new())
+        } else {
+            let result = self.function_result(oid)?.ok_or(Error::InvalidCatalog)?;
+            ("FUNCTION", format!("\n RETURNS {result}"))
+        };
         let volatility = match p.provolatile {
             Volatility::Immutable => " IMMUTABLE",
             Volatility::Stable => " STABLE",
@@ -426,29 +431,66 @@ impl Resolver<'_, '_> {
             match &function.body {
                 query::FunctionBody::Expression(expr) => {
                     let value = self.render_function_expression(expr, &p.argument_names()?, function.args.len())?;
-                    if function.atomic { format!("BEGIN ATOMIC\n SELECT {value};\nEND") }
-                    else { format!("RETURN {value}") }
+                    if function.atomic {
+                        let target = match expr.as_ref() {
+                            query::Expr::Case(_) => format!("\n         {value} AS \"case\""),
+                            query::Expr::Call {
+                                function: query::Function::ArrayConstructor,
+                                ..
+                            } => format!(" {value} AS \"array\""),
+                            _ => format!(" {value}"),
+                        };
+                        format!("BEGIN ATOMIC\n SELECT{target};\nEND")
+                    } else {
+                        format!("RETURN {value}")
+                    }
                 }
-                query::FunctionBody::SqlQuery { select: Some(select), .. } =>
-                    format!("BEGIN ATOMIC\n {};\nEND", self.atomic_select(select, &function.args)?),
-                query::FunctionBody::SqlQuery { updates, .. } if !updates.is_empty() =>
-                    format!("BEGIN ATOMIC\n{};\nEND", self.atomic_statement(updates)?),
+                query::FunctionBody::SqlQuery {
+                    insert: Some(insert),
+                    ..
+                } => {
+                    let sql = self.atomic_insert(
+                        insert,
+                        &function.args,
+                        Some((&p.proname, &p.argument_names()?)),
+                    )?;
+                    format!("BEGIN ATOMIC\n{sql};\nEND")
+                }
+                query::FunctionBody::SqlQuery {
+                    select: Some(select),
+                    ..
+                } => {
+                    let sql = self.atomic_select(select, &function.args, true)?;
+                    if function.atomic {
+                        format!("BEGIN ATOMIC\n {sql};\nEND")
+                    } else {
+                        let value = sql.strip_prefix("SELECT ").ok_or(Error::InvalidCatalog)?;
+                        format!("RETURN {value}")
+                    }
+                }
+                query::FunctionBody::SqlQuery { updates, .. } if !updates.is_empty() => {
+                    format!("BEGIN ATOMIC\n{};\nEND", self.atomic_statement(updates)?)
+                }
+                query::FunctionBody::SqlQuery { .. }
+                    if function.atomic && p.prokind == ProcedureKind::Procedure =>
+                {
+                    "BEGIN ATOMIC\nEND".into()
+                }
                 _ => return Err(Error::InvalidCatalog),
             }
-        } else if let Some(library) = p.probin {
-            let mut delimiter = String::from("$function");
+        } else {
+            let mut delimiter = format!("${}", kind.to_ascii_lowercase());
             while p.prosrc.contains(&delimiter) {
                 delimiter.push('x');
             }
             delimiter.push('$');
-            format!("AS '{}', {delimiter}{}{delimiter}", library.replace('\'', "''"), p.prosrc)
-        } else if p.prosrc.contains("$$") || p.prosrc.ends_with('$') {
-            format!("AS '{}'", p.prosrc.replace('\'', "''"))
-        } else {
-            format!("AS $${0}$$", p.prosrc)
+            let library = p.probin.map_or_else(String::new, |library| {
+                format!("'{}', ", library.replace('\'', "''"))
+            });
+            format!("AS {library}{delimiter}{}{delimiter}", p.prosrc)
         };
         Ok(Some(format!(
-            "CREATE OR REPLACE FUNCTION {}.{}({args})\n RETURNS {result}\n LANGUAGE {}{options}{security}\n{body}\n",
+            "CREATE OR REPLACE {kind} {}.{}({args}){result}\n LANGUAGE {}{options}{security}\n{body}\n",
             identifier::quote(ns.nspname), identifier::quote(p.proname),
             identifier::quote(lang.lanname),
         )))
@@ -509,6 +551,45 @@ impl Resolver<'_, '_> {
             for (arg, value) in args.iter_mut().rev().zip(defaults.iter().rev()) {
                 arg.push_str(" DEFAULT ");
                 arg.push_str(&self.render_function_expression(value, &[], 0)?);
+            }
+        }
+        if p.user_defined() {
+            let procedure = p.prokind == ProcedureKind::Procedure;
+            if let Some((modes, types)) = p.parameter_modes()? {
+                let names = p
+                    .proargnames
+                    .as_deref()
+                    .map(|data| {
+                        sql_types::postgres::decode_text_array(data).ok_or(Error::InvalidCatalog)
+                    })
+                    .transpose()?
+                    .unwrap_or_default();
+                for (i, (mode, ty)) in modes.iter().zip(types).enumerate() {
+                    match mode.as_str() {
+                        "o" if i <= args.len() => {
+                            let name = names
+                                .get(i)
+                                .filter(|s| !s.is_empty())
+                                .map(|s| format!("{} ", identifier::quote(s.clone())))
+                                .unwrap_or_default();
+                            args.insert(i, format!("OUT {name}{}", self.format_type(ty, None)?));
+                        }
+                        "b" => args
+                            .get_mut(i)
+                            .ok_or(Error::InvalidCatalog)?
+                            .insert_str(0, "INOUT "),
+                        "i" if procedure => args
+                            .get_mut(i)
+                            .ok_or(Error::InvalidCatalog)?
+                            .insert_str(0, "IN "),
+                        "i" | "v" => {}
+                        _ => return Err(Error::InvalidCatalog),
+                    }
+                }
+            } else if procedure {
+                for input in &mut args {
+                    input.insert_str(0, "IN ");
+                }
             }
         }
         for (name, ty) in fields {

@@ -1,0 +1,326 @@
+--disable_query_log
+CREATE TYPE rec_send_t AS (a int, b bytea, flag bool, more text);
+SELECT encode(record_send(ROW(-7, '\x001aff'::bytea, true, NULL)::rec_send_t), 'hex') AS full_send;
+ALTER TYPE rec_send_t DROP ATTRIBUTE b;
+SELECT record_send(ROW(42, false, 'abc')::rec_send_t) = record_send(ROW(42, false, 'abc'::text)) AS drop_matches_anon;
+DROP TYPE rec_send_t;
+
+CREATE TYPE img_part AS (i int);
+CREATE TYPE img_nest AS (p img_part);
+CREATE TYPE img_bin AS (v bytea);
+CREATE TYPE img_uuid AS (v uuid);
+CREATE TYPE img_arr AS (v int[]);
+CREATE TYPE img_flt AS (v float8);
+CREATE TYPE img_num AS (v numeric);
+CREATE TYPE img_pair AS (a int, b int);
+CREATE TYPE img_mix AS (a int, b text);
+SELECT
+  ROW('\x00'::bytea)::img_bin *< ROW('\xff'::bytea)::img_bin AS bin_lt,
+  ROW('00000000-0000-0000-0000-000000000001'::uuid)::img_uuid *< ROW('00000000-0000-0000-0000-000000000002'::uuid)::img_uuid AS uuid_lt,
+  ROW(ARRAY[2])::img_arr *< ROW(ARRAY[10])::img_arr AS arr_lt,
+  ROW(ROW(1)::img_part)::img_nest *< ROW(ROW(2)::img_part)::img_nest AS nest_lt,
+  ROW(0.0::float8)::img_flt *< ROW(-0.0::float8)::img_flt AS signed_zero_lt,
+  ROW(1.0::numeric)::img_num *<> ROW(1.00::numeric)::img_num AS scale_ne,
+  ROW(1, 2)::img_pair *<= ROW(1, 2)::img_pair AS le_eq,
+  ROW(2, 1)::img_pair *> ROW(1, 9)::img_pair AS gt_ok,
+  ROW(2, 1)::img_pair *>= ROW(2, 1)::img_pair AS ge_ok;
+--error 42804
+SELECT ROW(1, 'a'::text)::img_mix *< ROW(1, 2)::img_pair;
+--error 42804
+SELECT ROW(1)::img_part *< ROW(1, 2)::img_pair;
+DROP TYPE img_nest, img_part, img_bin, img_uuid, img_arr, img_flt, img_num, img_pair, img_mix;
+
+SELECT ARRAY['a'::information_schema.sql_identifier, 'b'::information_schema.sql_identifier] AS scalar_domain_arr;
+
+CREATE TABLE pt_refresh(x int, label text, y int);
+INSERT INTO pt_refresh VALUES (1, 'discard', 2);
+--delimiter //
+DO $$
+DECLARE p pt_refresh;
+BEGIN
+  SELECT * INTO p FROM pt_refresh;
+  ALTER TABLE pt_refresh DROP COLUMN label;
+  ALTER TABLE pt_refresh ADD COLUMN z int;
+  p := t FROM pt_refresh t;
+  ASSERT p.x = 1 AND p.y = 2 AND p.z IS NULL;
+END $$//
+--delimiter ;
+DROP TABLE pt_refresh;
+
+CREATE TABLE nested_pair(a int);
+CREATE TABLE nested_holder(c nested_pair[]);
+INSERT INTO nested_holder VALUES (ARRAY[ROW(1)]::nested_pair[]);
+--delimiter //
+CREATE FUNCTION grow_nested_pair() RETURNS int LANGUAGE plpgsql AS $$
+BEGIN
+  ALTER TABLE nested_pair ADD COLUMN b text;
+  RETURN 9;
+END $$//
+--delimiter ;
+UPDATE nested_holder SET c[1].a = abs(grow_nested_pair());
+SELECT c::text AS updated_after_ddl FROM nested_holder;
+DROP TABLE nested_holder, nested_pair;
+DROP FUNCTION grow_nested_pair();
+
+CREATE TYPE vr_item AS (i int);
+CREATE TYPE vr_holder AS (v vr_item);
+--delimiter //
+DO $$
+DECLARE r vr_item;
+BEGIN
+  r := ROW(4);
+  ALTER TYPE vr_item ALTER ATTRIBUTE i TYPE text;
+  CREATE TABLE vr_stale(c vr_item);
+  INSERT INTO vr_stale VALUES (r);
+END $$//
+--delimiter ;
+CREATE TABLE vr_target(c vr_item);
+--error 22P07
+SELECT c FROM vr_stale;
+--error 22P07
+INSERT INTO vr_target SELECT c FROM vr_stale;
+--error 22P07
+SELECT coalesce(c, NULL) FROM vr_stale;
+--error 22P07
+SELECT record_send(c) FROM vr_stale;
+--error 22P07
+SELECT c *< c FROM vr_stale;
+--delimiter //
+--error 22P07
+DO $$ DECLARE r record; BEGIN SELECT c INTO r FROM vr_stale; END $$//
+--delimiter ;
+--error 22P07
+ALTER TYPE vr_item ADD ATTRIBUTE more int;
+SELECT count(*) AS target_empty FROM vr_target;
+UPDATE vr_stale SET c = NULL;
+ALTER TYPE vr_item ADD ATTRIBUTE more int;
+DROP TABLE vr_target, vr_stale;
+DROP TYPE vr_holder, vr_item;
+
+CREATE TYPE vr_item AS (i int);
+--delimiter //
+DO $$
+DECLARE r vr_item[];
+BEGIN
+  r := ARRAY[ROW(4)];
+  ALTER TYPE vr_item ALTER ATTRIBUTE i TYPE text;
+  CREATE TABLE vr_stale_a(c vr_item[]);
+  INSERT INTO vr_stale_a VALUES (r);
+END $$//
+--delimiter ;
+--error 22P07
+SELECT c FROM vr_stale_a;
+--error 22P07
+ALTER TYPE vr_item ADD ATTRIBUTE more int;
+UPDATE vr_stale_a SET c = NULL;
+ALTER TYPE vr_item ADD ATTRIBUTE more int;
+DROP TABLE vr_stale_a;
+DROP TYPE vr_item;
+
+CREATE TYPE vr_item AS (i int);
+CREATE TYPE vr_holder AS (v vr_item);
+--delimiter //
+DO $$
+DECLARE r vr_holder;
+BEGIN
+  r := ROW(ROW(4)::vr_item);
+  ALTER TYPE vr_item ALTER ATTRIBUTE i TYPE text;
+  CREATE TABLE vr_stale_h(c vr_holder);
+  INSERT INTO vr_stale_h VALUES (r);
+END $$//
+--delimiter ;
+--error 22P07
+SELECT c FROM vr_stale_h;
+--error 22P07
+ALTER TYPE vr_item ADD ATTRIBUTE more int;
+UPDATE vr_stale_h SET c = NULL;
+ALTER TYPE vr_item ADD ATTRIBUTE more int;
+DROP TABLE vr_stale_h;
+DROP TYPE vr_holder, vr_item;
+
+CREATE DOMAIN vr_blocked AS text CHECK (false);
+CREATE TYPE vr_item AS (i int);
+CREATE TYPE vr_holder AS (v vr_item);
+--delimiter //
+--error 23514
+DO $$
+DECLARE v vr_holder;
+BEGIN
+  v := ROW(ROW(10)::vr_item);
+  ALTER TYPE vr_item ALTER ATTRIBUTE i TYPE vr_blocked;
+  CREATE TABLE vr_sink(c vr_holder);
+  INSERT INTO vr_sink VALUES (v);
+END $$//
+--error 23514
+DO $$
+DECLARE v vr_item;
+BEGIN
+  v := ROW(10);
+  ALTER TYPE vr_item ALTER ATTRIBUTE i TYPE text;
+  CREATE DOMAIN vr_top_blocked AS vr_item CHECK (false);
+  CREATE TABLE vr_sink2(c vr_top_blocked);
+  INSERT INTO vr_sink2 VALUES (v);
+END $$//
+--delimiter ;
+DROP TYPE vr_holder, vr_item;
+DROP DOMAIN vr_blocked;
+
+--delimiter //
+CREATE FUNCTION vr_positive(x int) RETURNS bool LANGUAGE plpgsql AS $$
+BEGIN
+  IF x <= 0 THEN RETURN false; END IF;
+  RETURN true;
+END $$//
+--delimiter ;
+CREATE DOMAIN vr_pos AS int CHECK (vr_positive(VALUE));
+SELECT 1::vr_pos AS pos_ok;
+--error 23514
+SELECT (-1)::vr_pos;
+CREATE TYPE vr_pair AS (a int, b bytea);
+--delimiter //
+CREATE FUNCTION vr_change_pair() RETURNS bool LANGUAGE plpgsql AS $$
+BEGIN
+  ALTER TYPE vr_pair ALTER ATTRIBUTE b TYPE text;
+  RETURN true;
+END $$//
+--delimiter ;
+CREATE DOMAIN vr_pair_checked AS vr_pair CHECK (vr_change_pair());
+--error 22P07
+SELECT (ROW(1, 'a'::bytea)::vr_pair)::vr_pair_checked;
+DROP DOMAIN vr_pair_checked, vr_pos;
+DROP FUNCTION vr_change_pair(), vr_positive(int);
+DROP TYPE vr_pair;
+
+CREATE TYPE vr_live AS (a int, b text);
+--delimiter //
+DO $$
+DECLARE v vr_live := ROW(1, 'old');
+BEGIN
+  ALTER TYPE vr_live DROP ATTRIBUTE b;
+  ALTER TYPE vr_live ADD ATTRIBUTE c int;
+  ASSERT v::text = '(1,)';
+END $$//
+--error 55000
+DO $$
+DECLARE v vr_live; r vr_live;
+BEGIN
+  v := ROW(1, 2);
+  ALTER TYPE vr_live ALTER ATTRIBUTE a TYPE text;
+  r := v;
+END $$//
+--error 22P07
+DO $$
+DECLARE src vr_live; dst vr_live;
+BEGIN
+  src := ROW(4, 5);
+  dst := src;
+  ALTER TYPE vr_live ALTER ATTRIBUTE a TYPE text;
+  dst := src;
+  PERFORM dst::text;
+END $$//
+--error 55000
+DO $$
+DECLARE src vr_live; dst vr_live;
+BEGIN
+  dst := ROW(1, 2);
+  ALTER TYPE vr_live ADD ATTRIBUTE d int;
+  src := ROW(2, 3, 4);
+  ROLLBACK AND CHAIN;
+  dst := src;
+END $$//
+--delimiter ;
+DROP TYPE vr_live;
+
+CREATE TYPE vr_prep AS (i int);
+CREATE TYPE vr_prep_h AS (v vr_prep);
+CREATE DOMAIN vr_prep_d AS vr_prep;
+PREPARE p_aliased AS SELECT (r).i AS renamed FROM (VALUES ('(4)'::vr_prep), ('(5)'::vr_prep)) v(r);
+PREPARE p_unrelated AS SELECT 1 AS i, '(4)'::vr_prep;
+PREPARE p_container AS SELECT ARRAY[ROW(4)::vr_prep]::vr_prep[];
+PREPARE p_nested AS SELECT ROW(ROW(2 + 2)::vr_prep)::vr_prep_h;
+PREPARE p_wrapped AS SELECT '(4)'::vr_prep_d;
+ALTER TYPE vr_prep ALTER ATTRIBUTE i TYPE text;
+--error 42804
+EXECUTE p_aliased;
+--error 22P07
+EXECUTE p_unrelated;
+--error 22P07
+EXECUTE p_container;
+--error 22P07
+EXECUTE p_nested;
+--error 22P07
+EXECUTE p_wrapped;
+DEALLOCATE ALL;
+DROP DOMAIN vr_prep_d;
+DROP TYPE vr_prep_h, vr_prep;
+
+CREATE TYPE vr_lookup AS (k text);
+CREATE TYPE vr_incoming AS (k int);
+CREATE TABLE vr_idx_t(v vr_lookup, i int);
+CREATE INDEX ON vr_idx_t (v, i);
+INSERT INTO vr_idx_t VALUES (ROW('9'), 1);
+--delimiter //
+CREATE FUNCTION vr_mutate_inc(int) RETURNS bool LANGUAGE plpgsql AS $$
+BEGIN
+  ALTER TYPE vr_incoming ALTER ATTRIBUTE k TYPE text;
+  RETURN true;
+END $$//
+--delimiter ;
+CREATE DOMAIN vr_checked_int AS int CHECK (vr_mutate_inc(VALUE));
+PREPARE p_find(text, int) AS SELECT i FROM vr_idx_t WHERE v = $1::vr_incoming AND i = $2::vr_checked_int;
+--error 22P07
+EXECUTE p_find('(9)', 1);
+PREPARE p_other(text) AS SELECT i FROM vr_idx_t WHERE v = $1::vr_incoming;
+--error 42804
+EXECUTE p_other('(9)');
+DEALLOCATE ALL;
+DROP DOMAIN vr_checked_int;
+DROP FUNCTION vr_mutate_inc(int);
+DROP TABLE vr_idx_t;
+DROP TYPE vr_lookup, vr_incoming;
+
+CREATE SCHEMA vr_sc;
+CREATE TYPE vr_sc.pair AS (a int, b text);
+CREATE FUNCTION vr_cached() RETURNS text LANGUAGE sql SET search_path = vr_sc, public AS
+$$ SELECT '(1,2)'::pair::text $$;
+BEGIN;
+SAVEPOINT sp;
+ALTER TYPE vr_sc.pair ALTER ATTRIBUTE b TYPE int;
+SELECT vr_cached() AS inside_sp;
+ROLLBACK TO sp;
+COMMIT;
+--delimiter //
+DO $$
+BEGIN
+  BEGIN
+    ALTER TYPE vr_sc.pair ALTER ATTRIBUTE b TYPE int;
+    PERFORM vr_cached();
+    RAISE EXCEPTION 'undo';
+  EXCEPTION WHEN raise_exception THEN
+    NULL;
+  END;
+END $$//
+--delimiter ;
+SELECT vr_cached() AS cached_v1, current_schema() AS caller_schema;
+ALTER TYPE vr_sc.pair ALTER ATTRIBUTE b TYPE int;
+--error 22P07
+SELECT vr_cached();
+DISCARD PLANS;
+SELECT vr_cached() AS after_discard_plans;
+CREATE FUNCTION vr_poly_ddl(x anyelement) RETURNS text LANGUAGE sql SET plan_cache_mode = force_generic_plan AS
+'ALTER TYPE vr_sc.pair ALTER ATTRIBUTE b TYPE text; SELECT x::text';
+--error 22P07
+SELECT vr_poly_ddl('(1,2)'::vr_sc.pair);
+--delimiter //
+CREATE FUNCTION vr_set_ddl() RETURNS TABLE (i int, item vr_sc.pair) LANGUAGE plpgsql AS $$
+BEGIN
+  i := 1;
+  item := ROW(1, 2);
+  RETURN NEXT;
+  ALTER TYPE vr_sc.pair ALTER ATTRIBUTE b TYPE text;
+END $$//
+--delimiter ;
+--error 22P07
+SELECT * FROM vr_set_ddl();
+DROP FUNCTION vr_cached(), vr_poly_ddl(anyelement), vr_set_ddl();
+DROP SCHEMA vr_sc CASCADE;

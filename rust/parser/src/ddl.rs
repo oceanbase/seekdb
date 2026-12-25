@@ -2607,8 +2607,10 @@ impl Node {
 }
 
 pub enum FunctionAlter<'a> {
-    Rename(&'a str),
     Setting(&'a Node),
+    Rename(&'a [u8]),
+    Cost(&'a [u8]),
+    Leakproof(bool),
     Strict(bool),
     Volatility(FunctionVolatility),
     SetSchema(&'a [u8]),
@@ -2617,6 +2619,7 @@ pub enum FunctionAlter<'a> {
 }
 
 pub struct FunctionSyntax<'a> {
+    pub invalid_attribute: Option<usize>,
     parameters: &'a [Node],
     pub target: RoutineTarget,
     pub omitted_signature: bool,
@@ -2628,12 +2631,29 @@ pub struct FunctionSyntax<'a> {
 }
 
 impl<'a> FunctionSyntax<'a> {
+    pub fn explicit_parameter_modes(&self) -> bool {
+        self.parameters.iter().any(|arg| arg.value != 0)
+    }
+
+    pub fn parameter_offset(&self, position: usize) -> usize {
+        let arg = &self.parameters[position];
+        arg.children
+            .get(1)
+            .filter(|n| n.kind != Kind::Missing)
+            .unwrap_or(&arg.children[0])
+            .span()
+            .start
+    }
+
     pub fn parameter_types(&self) -> impl Iterator<Item = (&'a Node, bool, bool)> {
         self.parameters.iter().map(|arg| (&arg.children[0], arg.value != 1, matches!(arg.value, 1 | 3)))
     }
 }
 
 pub struct SqlBodySyntax<'a> {
+    pub preceding: Vec<(&'a [u8], bool)>,
+    pub atomic_return: bool,
+    pub definition_error: Option<&'static str>,
     pub security_definer: bool,
     pub settings: &'a [Node],
     pub cost: Option<&'a [u8]>,
@@ -2696,6 +2716,11 @@ impl Node {
             return None;
         }
         Some(FunctionSyntax {
+            invalid_attribute: (self.as_text() == b"procedure"
+                && ((self.kind == Kind::CreateSqlFunction && self.value & (1 << 15) != 0)
+                    || (self.kind == Kind::AlterSqlFunction
+                        && matches!(self.value, 0 | 1 | 6..=8 | 10..=12))))
+            .then_some(self.start),
             parameters: &self.children[1].children,
             target: match self.as_text() {
                 b"procedure" => RoutineTarget::Procedure,
@@ -2705,14 +2730,16 @@ impl Node {
             },
             omitted_signature: self.children[1].kind == Kind::Missing,
             alter: (self.kind == Kind::AlterSqlFunction).then(|| match self.value {
-                10 => FunctionAlter::Rename(self.children[2].text.as_str()),
                 2 => FunctionAlter::SetSchema(self.children[2].as_text()),
                 3 => FunctionAlter::Owner(self.children[2].as_text()),
                 4 | 5 => FunctionAlter::Security(self.value == 5),
                 6 => FunctionAlter::Volatility(FunctionVolatility::Immutable),
                 7 => FunctionAlter::Volatility(FunctionVolatility::Stable),
                 8 => FunctionAlter::Volatility(FunctionVolatility::Volatile),
-                9 => FunctionAlter::Setting(&self.children[2]),
+                13 => FunctionAlter::Setting(&self.children[2]),
+                9 => FunctionAlter::Rename(self.children[2].as_text()),
+                10 => FunctionAlter::Cost(self.children[2].as_text()),
+                11 | 12 => FunctionAlter::Leakproof(self.value == 11),
                 _ => FunctionAlter::Strict(self.value != 0),
             }),
             name: TableNameSyntax::from_relation(&self.children[0]),
@@ -2720,11 +2747,25 @@ impl Node {
                 (arg.children.get(1).filter(|n| n.kind != Kind::Missing).map(Node::as_text), &arg.children[0])
             }).collect(),
             body: (self.kind == Kind::CreateSqlFunction).then(|| SqlBodySyntax {
+                definition_error: if self.value & (1 << 16) != 0 {
+                    Some("duplicate function body specified")
+                } else if self.value & (1 << 17) != 0 {
+                    Some(r#"only one AS item needed for language "sql""#)
+                } else {
+                    None
+                },
                 variadic: self.children[1].children.iter().filter(|arg| arg.value != 1).position(|arg| arg.value == 2),
                 defaults: self.children[1].children.iter().filter(|arg| arg.value != 1)
                     .map(|arg| arg.children.get(2)).collect(),
                 standard: self.children[3].value != 0,
-                atomic: self.children[3].value == 2,
+                atomic: self.children[3].value >= 2,
+                atomic_return: self.children[3].value == 3,
+                preceding: self.children[3]
+                    .children
+                    .iter()
+                    .filter(|_| self.children[3].value >= 2)
+                    .map(|stmt| (stmt.as_text(), stmt.value == 3))
+                    .collect(),
                 security_definer: self.value & (1 << 13) != 0,
                 source_offset: self.children[3].start,
                 language: match self.value {

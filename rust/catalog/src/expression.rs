@@ -161,6 +161,9 @@ impl Check {
             virtuals.expand_row(&mut expanded);
             &expanded
         };
+        if expression.requires_session_routine() {
+            return Err(Error::UnsupportedConstraint);
+        }
         Ok(Self {
             target: CheckTarget::Row(owner),
             name,

@@ -210,6 +210,15 @@ impl crate::catalog::Builtins for Binder<'_> {
         self.language_errors.as_ref().map_or_else(sql_error::unsupported, |f| f(call, name, ty))
     }
 
+    fn procedure_candidates(
+        &self,
+        schema: Option<&str>,
+        name: &str,
+        arity: usize,
+    ) -> error::Result<Vec<::catalog::ProcedureCandidate>> {
+        Ok(self.resolver.procedure_candidates(schema, name, arity)?)
+    }
+
     fn function_candidates(
         &self,
         schema: Option<&str>,

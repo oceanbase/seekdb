@@ -134,6 +134,7 @@ fn row_failure(error: crate::RowStoreError) -> Result<Diagnostic, error::Error> 
     let state = match error {
         Unsupported => SqlState::FEATURE_NOT_SUPPORTED,
         UnknownColumn => SqlState::UNDEFINED_COLUMN,
+        DatumVersionMismatch => return Ok(sql_error::datum_version_report()),
         InvalidRow => SqlState::DATA_EXCEPTION,
         NumericOverflow => SqlState::NUMERIC_VALUE_OUT_OF_RANGE,
         NotNull { .. } => SqlState::NOT_NULL_VIOLATION,
@@ -194,7 +195,8 @@ pub fn into_diagnostic(error: error::Error) -> Result<Diagnostic, io::Error> {
     }
     if let Some(catalog) = error.downcast_ref::<Catalog>() {
         let state = match catalog {
-            Catalog::ColumnUsedByView(rule, column) => {
+            Catalog::ColumnUsedByView(rule, column)
+            | Catalog::ColumnUsedByRoutine(rule, column) => {
                 let mut report = catalog_report(catalog, SqlState::FEATURE_NOT_SUPPORTED);
                 report.detail = Some(format!(r#"{rule} depends on column "{column}"."#));
                 return Ok(report);
@@ -401,6 +403,12 @@ pub fn into_diagnostic(error: error::Error) -> Result<Diagnostic, io::Error> {
             Catalog::SystemTrigger(_) | Catalog::CastOwnership(..) => Some(SqlState::INSUFFICIENT_PRIVILEGE),
             Catalog::SystemCast(_) => Some(SqlState::DEPENDENT_OBJECTS_STILL_EXIST),
             Catalog::InvalidCast(_) | Catalog::InvalidTriggerFunction(_) => Some(SqlState::INVALID_OBJECT_DEFINITION),
+            Catalog::ChangedInputName(_, signature) => {
+                let mut report =
+                    Diagnostic::error(SqlState::INVALID_FUNCTION_DEFINITION, catalog.to_string());
+                report.hint = Some(format!("Use DROP FUNCTION {signature} first."));
+                return Ok(report);
+            }
             Catalog::ChangedOutputColumns(signature) => {
                 let mut report = catalog_report(catalog, SqlState::INVALID_FUNCTION_DEFINITION);
                 report.detail = Some("Row type defined by OUT parameters is different.".into());
@@ -651,7 +659,7 @@ pub fn into_diagnostic(error: error::Error) -> Result<Diagnostic, io::Error> {
             Catalog::UnpopulatedView(_) => Some(SqlState::OBJECT_NOT_IN_PREREQUISITE_STATE),
             Catalog::TypedTable(_) | Catalog::PartitionPersistence { .. } | Catalog::NotNullRequired(..) | Catalog::WrongObjectType | Catalog::NotSequence(_) => Some(SqlState::WRONG_OBJECT_TYPE),
             Catalog::UnexpectedColumnDependent(_) => Some(SqlState::INTERNAL_ERROR),
-            Catalog::DatabaseOwnerTarget | Catalog::DatabaseOwnerMember | Catalog::RowTypeInUse(..) | Catalog::CompositeTypeInUse(..) | Catalog::UnsupportedView | Catalog::UnsupportedConstraint => Some(SqlState::FEATURE_NOT_SUPPORTED),
+            Catalog::DatabaseOwnerTarget | Catalog::DatabaseOwnerMember | Catalog::RowTypeInUse(..) | Catalog::CompositeTypeInUse(..) | Catalog::UnsupportedView | Catalog::UnsupportedRoutineSecurity | Catalog::UnsupportedConstraint => Some(SqlState::FEATURE_NOT_SUPPORTED),
             Catalog::InvalidCatalog
             | Catalog::PartitionComparison(_)
             | Catalog::Storage(_)

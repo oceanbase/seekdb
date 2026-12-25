@@ -68,6 +68,8 @@ impl Suspended {
     }
 }
 
+type SavedFunction = std::cell::OnceCell<(std::sync::Arc<Vec<Row>>, Reservation)>;
+
 pub(super) enum Prepared<'a, S> {
     Table(S, Option<crate::operator::ScanOwner<'a>>),
     Lookup {
@@ -78,7 +80,13 @@ pub(super) enum Prepared<'a, S> {
         buckets: std::collections::HashMap<i64, std::ops::Range<usize>>,
         _memory: Reservation,
     },
-    Function(&'a RowLayout, &'a physical_expr::PhysicalExpr, bool, &'a MemoryBudget),
+    Function(
+        &'a RowLayout,
+        &'a [physical_plan::RangeFunction],
+        bool,
+        &'a MemoryBudget,
+        Vec<Option<SavedFunction>>,
+    ),
     Buffered {
         layout: RowLayout,
         values: Vec<Vec<ScalarValue>>,
@@ -103,8 +111,17 @@ pub(super) fn prepare<'a, R: StatementReader>(
     match inner {
         Inner::Table(table) => Ok(Prepared::Table(reader.prepare(table)?, control.metrics.map(|metrics| metrics.scan_owner(owner)))),
         Inner::Query(plan) => {
-            if let Some((function, ordinality)) = plan.root.parameterized_function() {
-                return Ok(Prepared::Function(&plan.output, function, ordinality, memory));
+            if let Some((functions, ordinality)) = plan.root.parameterized_function() {
+                return Ok(Prepared::Function(
+                    &plan.output,
+                    functions,
+                    ordinality,
+                    memory,
+                    functions
+                        .iter()
+                        .map(|f| (!f.has_inputs()).then(SavedFunction::new))
+                        .collect(),
+                ));
             }
             materialize(plan, inputs, reader, control, eval, memory)
         }
@@ -112,7 +129,7 @@ pub(super) fn prepare<'a, R: StatementReader>(
 }
 
 // Only uncorrelated inner plans may be drained before probing starts.
-fn materialize<'a, R: StatementReader>(
+pub(super) fn materialize<'a, R: StatementReader>(
     plan: &'a PhysicalPlan<R::Table, R::Index>,
     inputs: Inputs<'_>,
     reader: &R,
@@ -669,7 +686,7 @@ impl<'m, S> Prepared<'m, S> {
                 }
                 Ok(Rows::Union(layout, ranges))
             }
-            Self::Function(layout, function, ordinality, memory) => {
+            Self::Function(layout, functions, ordinality, memory, saved) => {
                 let (left, parameters, eval) = outer.ok_or_else(R::invalid_row)?;
                 // Bound slots start with the enclosing query, then preceding
                 // local FROM entries. Only correlated scans need both.
@@ -681,16 +698,42 @@ impl<'m, S> Prepared<'m, S> {
                     left
                 };
                 let mut reserved = memory.reserve();
-                let rows = super::function_rows(
-                    function,
-                    *ordinality,
-                    parameters,
-                    EvalContext {
-                        outer: Some(left),
-                        ..eval
-                    },
-                    &mut reserved,
-                )?;
+                let eval = EvalContext {
+                    outer: Some(left),
+                    ..eval
+                };
+                let rows = super::open_function_rows(functions, *ordinality, |i, function| {
+                    let open = |charge: &mut Reservation| {
+                        function
+                            .expression
+                            .evaluate_set_reserved(parameters, eval, &mut |bytes| {
+                                charge.grow(bytes).is_ok()
+                            })
+                    };
+                    let Some(cache) = &saved[i] else {
+                        return open(&mut reserved);
+                    };
+                    if cache.get().is_none() {
+                        let mut retained = memory.reserve();
+                        let mut values = Vec::new();
+                        let mut working = memory.reserve();
+                        for row in open(&mut working)? {
+                            let row = row?;
+                            retained
+                                .reserve_slot(&mut values)
+                                .map_err(|_| physical_expr::Error::SpillMemory)?;
+                            retained
+                                .grow(row_bytes(&row))
+                                .map_err(|_| physical_expr::Error::SpillMemory)?;
+                            values.push(row);
+                        }
+                        cache
+                            .set((std::sync::Arc::new(values), retained))
+                            .map_err(|_| physical_expr::Error::InvalidRow)?;
+                    }
+                    let rows = cache.get().ok_or(physical_expr::Error::InvalidRow)?.0.clone();
+                    Ok(Box::new((0..rows.len()).map(move |i| Ok(rows[i].clone()))))
+                })?;
                 Ok(Rows::Generated(layout, rows, None, reserved))
             }
             Self::Buffered { layout, values, .. } if matches!(bounds, ScanBounds::Full) => {

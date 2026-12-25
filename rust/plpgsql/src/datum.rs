@@ -17,7 +17,8 @@ use super::*;
 pub(crate) enum Datum {
     Null,
     Scalar(Oid, ScalarValue),
-    Named(Oid, Vec<Datum>),
+    Named(Oid, Vec<Datum>, Vec<sql_spi::Slot>),
+    Container(Oid, ScalarValue, sql_spi::RecordLayouts),
     Row(Oid, Vec<Field>),
 }
 
@@ -34,6 +35,15 @@ impl Datum {
         columns: &[sql_spi::Column],
         values: Option<Vec<ScalarValue>>,
     ) -> error::Result<Self> {
+        Self::cursor_row(resolver, columns, values, &Default::default())
+    }
+
+    pub(crate) fn cursor_row(
+        resolver: Resolver<'_>,
+        columns: &[sql_spi::Column],
+        values: Option<Vec<ScalarValue>>,
+        layouts: &sql_spi::RecordLayouts,
+    ) -> error::Result<Self> {
         let mut values = values.into_iter().flatten();
         let mut fields = Vec::with_capacity(columns.len());
         for column in columns {
@@ -41,7 +51,12 @@ impl Datum {
             let value = values.next().unwrap_or(ScalarValue::NULL);
             fields.push(Field {
                 name: column.0.clone(),
-                value: Self::read(resolver, ty.clone(), value)?,
+                value: if !value.is_null() && layouts.slots(ty.oid()).is_some() {
+                    let text = resolver.output(&value, Oid::TEXT)?;
+                    Self::decode_record(resolver, ty.clone(), text, 0, layouts)?
+                } else {
+                    Self::read(resolver, ty.clone(), value)?
+                },
                 ty,
             });
         }
@@ -56,10 +71,30 @@ impl Datum {
         if value.is_null() {
             return Ok(Self::Null);
         }
-        if let Some(ty) = ty.base_type().builtin() {
+        let ty = ty.base_type().clone();
+        if ty.is_composite() || ty.record_element().is_some() || ty.oid() == Oid::RECORD {
+            if let Some(bytes) = value.as_bytes().map_err(|_| sql_error::invalid_row())? {
+                values::record::LayoutChange::check(bytes).map_err(|_| sql_error::datum_version_mismatch())?;
+            }
+        }
+        if ty.oid() == Oid::RECORD {
+            if let Some(desc) = value.named_record() {
+                let named = SqlType::composite(desc.oid).ok_or_else(sql_error::invalid_row)?;
+                let mut layouts = sql_spi::RecordLayouts::default();
+                layouts.remember(desc.oid, &desc.slots);
+                let text = resolver.output(&value, Oid::TEXT)?;
+                return Self::decode_record(resolver, named, text, 0, &layouts);
+            }
+        }
+        if let Some(ty) = ty.builtin() {
             return Ok(Self::Scalar(ty, value));
         }
-        if ty.is_named_enum() || ty.record_element().is_some() || ty.range_subtype().is_some() {
+        if ty.record_element().is_some() {
+            let layouts =
+                sql_spi::RecordLayouts::capture([&ty], |oid| resolver.composite_slots(oid))?;
+            return Ok(Self::Container(ty.oid(), value, layouts));
+        }
+        if ty.is_named_enum() || ty.range_subtype().is_some() {
             return Ok(Self::Scalar(ty.oid(), value));
         }
         let text = resolver.output(&value, Oid::TEXT)?;
@@ -72,30 +107,54 @@ impl Datum {
         text: String,
         depth: usize,
     ) -> error::Result<Self> {
+        Self::decode_record(resolver, ty, text, depth, &Default::default())
+    }
+
+    fn decode_record(
+        resolver: Resolver<'_>,
+        ty: SqlType,
+        text: String,
+        depth: usize,
+        layouts: &sql_spi::RecordLayouts,
+    ) -> error::Result<Self> {
+        let ty = ty.base_type();
         if let Some(ty) = ty.builtin() {
             return Ok(Self::Scalar(ty, resolver.input(text, ty, -1)?));
         }
         if depth >= 64 {
             return Err(sql_error::unsupported());
         }
-        let layout = resolver.composite_slots(ty.oid())?;
+        if ty.record_element().is_some() || ty.range_subtype().is_some() || ty.is_named_enum() {
+            return Self::read(resolver, ty.clone(), crate::text(text));
+        }
+        let layout = if let Some(fields) = ty.record_fields() {
+            fields.iter().cloned().map(Some).collect()
+        } else if let Some(layout) = layouts.slots(ty.oid()) {
+            layout.to_vec()
+        } else {
+            resolver.composite_slots(ty.oid())?
+        };
         let values = if layout.iter().all(Option::is_none) && text == "()" {
             Vec::new()
         } else {
-            record::parse(text.as_bytes()).map_err(|_| sql_error::invalid_row())?
+            record::parse(text.as_bytes()).map_err(|error| match error {
+            values::Error::DatumVersionMismatch => sql_error::datum_version_mismatch(),
+            _ => sql_error::invalid_row(),
+        })?
         };
         let mut values = values.into_iter();
         let mut fields = Vec::with_capacity(layout.len());
-        for slot in layout {
+        for slot in &layout {
             fields.push(match slot {
                 None => Self::Null,
                 Some((_, field)) => match values.next().ok_or_else(sql_error::invalid_row)? {
                     None => Self::Null,
-                    Some(bytes) => Self::decode(
+                    Some(bytes) => Self::decode_record(
                         resolver,
-                        field,
+                        field.clone(),
                         std::str::from_utf8(&bytes)?.into(),
                         depth + 1,
+                        layouts,
                     )?,
                 },
             });
@@ -103,7 +162,17 @@ impl Datum {
         if values.next().is_some() {
             return Err(sql_error::invalid_row());
         }
-        Ok(Self::Named(ty.oid(), fields))
+        if ty.record_fields().is_some() {
+            let fields = layout
+                .into_iter()
+                .flatten()
+                .zip(fields)
+                .map(|((name, ty), value)| Field { name, ty, value })
+                .collect();
+            Ok(Self::Row(Oid::RECORD, fields))
+        } else {
+            Ok(Self::Named(ty.oid(), fields, layout))
+        }
     }
 
     pub(crate) fn fields(
@@ -115,21 +184,57 @@ impl Datum {
                 .iter()
                 .map(|f| (f.name.clone(), f.ty.clone(), &f.value))
                 .collect()),
-            Self::Named(oid, fields) => Ok(resolver
-                .composite_slots(*oid)?
-                .into_iter()
-                .enumerate()
-                .filter_map(|(i, slot)| {
-                    slot.map(|(name, ty)| (name, ty, fields.get(i).unwrap_or(&Self::Null)))
-                })
-                .collect()),
+            Self::Named(oid, fields, prior) => {
+                let layout = resolver.composite_slots(*oid)?;
+                sql_spi::RecordLayouts::check(prior, &layout)?;
+                let mut result = Vec::new();
+                for (index, slot) in layout.into_iter().enumerate() {
+                    let Some((name, ty)) = slot else { continue };
+                    let value = fields.get(index).unwrap_or(&Self::Null);
+                    result.push((name, ty, value));
+                }
+                Ok(result)
+            }
             _ => Err(sql_error::unsupported()),
         }
     }
 
     pub(crate) fn display(&self, resolver: Resolver<'_>) -> error::Result<String> {
+        self.render(resolver, None)
+    }
+
+    pub(crate) fn materialize(
+        &self,
+        resolver: Resolver<'_>,
+        layouts: &mut sql_spi::RecordLayouts,
+    ) -> error::Result<ScalarValue> {
+        match self {
+            Self::Named(..) | Self::Row(..) => {
+                Ok(crate::text(self.render(resolver, Some(layouts))?))
+            }
+            Self::Container(_, value, saved) => {
+                layouts.extend(saved);
+                Ok(value.clone())
+            }
+            _ => self.scalar(),
+        }
+    }
+
+    fn render(
+        &self,
+        resolver: Resolver<'_>,
+        mut saved: Option<&mut sql_spi::RecordLayouts>,
+    ) -> error::Result<String> {
         match self {
             Self::Null => Ok("<NULL>".into()),
+            Self::Container(_, value, layouts) => {
+                if let Some(saved) = saved {
+                    saved.extend(layouts);
+                } else {
+                    layouts.validate(|oid| resolver.composite_slots(oid))?;
+                }
+                resolver.output(value, Oid::TEXT)
+            }
             Self::Scalar(Oid::BOOL, value) => Ok(resolver.diagnostic_value(value, Oid::BOOL)?),
             Self::Scalar(ty, value) if ty.as_builtin().is_none() => {
                 Ok(resolver.output(value, Oid::TEXT)?)
@@ -137,12 +242,30 @@ impl Datum {
             Self::Scalar(ty, value) => Ok(resolver.output(value, *ty)?),
             _ => {
                 let mut out = vec![b'('];
-                for (i, (_, _, value)) in self.fields(resolver)?.into_iter().enumerate() {
+                let values = match (self, saved.as_deref_mut()) {
+                    (Self::Named(oid, fields, prior), Some(layouts)) => {
+                        layouts.remember(*oid, prior);
+                        fields
+                            .iter()
+                            .zip(prior)
+                            .filter_map(|(value, slot)| slot.as_ref().map(|_| value))
+                            .collect::<Vec<_>>()
+                    }
+                    _ => self
+                        .fields(resolver)?
+                        .into_iter()
+                        .map(|(_, _, v)| v)
+                        .collect(),
+                };
+                for (i, value) in values.into_iter().enumerate() {
                     if i > 0 {
                         out.push(b',');
                     }
                     if !matches!(value, Self::Null) {
-                        record::append(&mut out, value.display(resolver)?.as_bytes());
+                        record::append(
+                            &mut out,
+                            value.render(resolver, saved.as_deref_mut())?.as_bytes(),
+                        );
                     }
                 }
                 out.push(b')');
@@ -158,13 +281,32 @@ impl Datum {
         let value = self
             .assignment(host, base.oid())?
             .apply_typmod(host.types(), base)?;
-        let scalar = value.scalar()?;
+        let scalar = value.clone().return_value(host.types(), base.oid())?;
         host.check_domain(domain.oid(), &scalar)?;
         Ok(value)
     }
 
     pub(crate) fn assignment(self, host: &dyn Host, target: Oid) -> error::Result<Self> {
         let resolver = host.types();
+        if let Self::Row(Oid::RECORD, fields) = &self {
+            if !target.is_builtin() && resolver.is_composite(target)? {
+                let layout = resolver.composite_slots(target)?;
+                let mut source = fields.iter();
+                let mut values = Vec::with_capacity(layout.len());
+                for slot in &layout {
+                    let value = match slot {
+                        None => Self::Null,
+                        Some((_, ty)) => source
+                            .next()
+                            .map_or(Self::Null, |f| f.value.clone())
+                            .assignment(host, ty.oid())?
+                            .apply_typmod(resolver, ty)?,
+                    };
+                    values.push(value);
+                }
+                return Ok(Self::Named(target, values, layout));
+            }
+        }
         let Self::Scalar(source, ref value) = self else {
             return self.cast(resolver, target);
         };
@@ -187,10 +329,49 @@ impl Datum {
     pub(crate) fn cast(self, resolver: Resolver<'_>, target: Oid) -> error::Result<Self> {
         match self {
             Self::Null => Ok(Self::Null),
-            Self::Row(oid, _) | Self::Named(oid, _) if target == oid || target == Oid::RECORD => {
+            Self::Row(oid, _) | Self::Named(oid, ..) if target == oid || target == Oid::RECORD => {
                 Ok(self)
             }
-            Self::Scalar(oid, _) if target == oid => Ok(self),
+            Self::Scalar(oid, _) | Self::Container(oid, ..) if target == oid => Ok(self),
+            Self::Scalar(oid, value)
+                if !target.is_builtin() && resolver.is_composite(target)? =>
+            {
+                let text = resolver.output(&value, oid)?;
+                Self::decode(
+                    resolver,
+                    SqlType::composite(target).ok_or_else(sql_error::invalid_row)?,
+                    text,
+                    0,
+                )
+            }
+            Self::Scalar(Oid::RECORD_ARRAY | Oid::TEXT_ARRAY, value)
+                if !target.is_builtin() && resolver.array_type(target)?.is_some() =>
+            {
+                let ty = resolver.resolve_type(target, -1, Oid::INVALID)?;
+                let Some(element) = ty.record_element() else {
+                    return Self::read(resolver, ty, value);
+                };
+                if !resolver.is_composite(element)? {
+                    return Self::read(resolver, ty, value);
+                }
+                let element = resolver.resolve_type(element, -1, Oid::INVALID)?;
+                let raw = resolver.output(&value, Oid::TEXT)?;
+                let mut array = sql_types::postgres::Array::parse(&raw, Oid::TEXT_ARRAY)
+                    .ok_or_else(sql_error::invalid_row)?;
+                for field in array.elements.iter_mut().flatten() {
+                    let row = Self::decode(resolver, element.clone(), std::mem::take(field), 0)?;
+                    *field = row.display(resolver)?;
+                }
+                Self::read(resolver, ty, crate::text(array.to_string()))
+            }
+            Self::Named(..) | Self::Row(..)
+                if target.as_builtin().is_some_and(|ty| !ty.pseudo()) =>
+            {
+                Ok(Self::Scalar(
+                    target,
+                    resolver.input(self.display(resolver)?, target, -1)?,
+                ))
+            }
             Self::Scalar(oid, value) if target.as_builtin().is_some_and(|ty| !ty.pseudo()) => {
                 let text = resolver.output(&value, oid)?;
                 if target == Oid::BOOL {
@@ -256,7 +437,7 @@ impl Datum {
     pub(crate) fn scalar(&self) -> error::Result<ScalarValue> {
         match self {
             Self::Null => Ok(ScalarValue::NULL),
-            Self::Scalar(_, value) => Ok(value.clone()),
+            Self::Scalar(_, value) | Self::Container(_, value, _) => Ok(value.clone()),
             _ => Err(sql_error::unsupported()),
         }
     }

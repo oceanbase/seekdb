@@ -17,7 +17,19 @@
 use super::{postgres, Error, ScalarValue};
 use sql_types::{postgres::Comparison, Oid, SqlType};
 
+pub fn check_stored(bytes: &[u8]) -> Result<(), Error> {
+    if let Some(change) = values::record::LayoutChange::read(bytes) {
+        let report = sql_error::datum_version_report().with_log_detail(format!(
+            "record {} attribute {} was stored with type {}, current type at insertion was {}",
+            change.record.0, change.attribute, change.prior.0, change.current.0
+        ));
+        return Err(Error::Function(Box::new(report)));
+    }
+    values::record::LayoutChange::check(bytes).map_err(Error::from)
+}
+
 fn parse(bytes: &[u8]) -> Result<Vec<Option<Vec<u8>>>, Error> {
+    check_stored(bytes)?;
     values::record::parse(bytes).map_err(|_| Error::InvalidText)
 }
 
@@ -40,7 +52,11 @@ fn decode(bytes: Option<Vec<u8>>, ty: SqlType) -> Result<ScalarValue, Error> {
     let ty = ty.base_type();
     // A composite array uses array quoting around each record. Decoding
     // the entire array as a single composite loses that outer layer.
-    if ty.record_element().is_some() {
+    if ty.record_element().is_some() || ty.oid() == Oid::RECORD_ARRAY {
+        return Ok(postgres::text(s));
+    }
+    if ty.oid() == Oid::RECORD {
+        parse(s.as_bytes())?;
         return Ok(postgres::text(s));
     }
     let Some(target) = ty.builtin() else {
@@ -354,36 +370,14 @@ fn append_json(out: &mut Vec<u8>, ty: Oid, value: &[u8]) -> Result<(), Error> {
     Ok(())
 }
 
-/// Compare field representations in PostgreSQL's record_image_ops family.
-/// Pass-by-value Datums sort as unsigned words, preserving signed zero.
 pub fn image_order(
     left: &[u8], right: &[u8], fields: &[(String, SqlType)],
 ) -> Result<std::cmp::Ordering, Error> {
-    use std::cmp::Ordering;
-    let left = parse(left)?;
-    let right = parse(right)?;
-    if left.len() != fields.len() || right.len() != fields.len() {
-        return Err(Error::InvalidText);
-    }
-    for ((a, b), (_, ty)) in left.into_iter().zip(right).zip(fields) {
-        let word = |field: Vec<u8>| -> Result<u64, Error> {
-            let value = decode(Some(field), ty.clone())?;
-            Ok(match ty.oid() {
-                Oid::FLOAT8 => value.as_float()?.ok_or(Error::InvalidText)?.to_bits(),
-                Oid::FLOAT4 => u64::from((value.as_float()?.ok_or(Error::InvalidText)? as f32).to_bits()),
-                _ => value.as_i64()?.ok_or(Error::InvalidText)? as u64,
-            })
-        };
-        let cmp = match (a, b) {
-            (None, None) => Ordering::Equal,
-            (Some(_), None) => Ordering::Less,
-            (None, Some(_)) => Ordering::Greater,
-            (Some(a), Some(b)) if matches!(ty.oid(), Oid::TEXT | Oid::VARCHAR | Oid::BPCHAR) => a.cmp(&b),
-            (Some(a), Some(b)) => word(a)?.cmp(&word(b)?),
-        };
-        if !cmp.is_eq() { return Ok(cmp); }
-    }
-    Ok(Ordering::Equal)
+    Ok(sql_function::record_image_order(
+        left,
+        right,
+        fields.iter().map(|(_, ty)| ty),
+    )?)
 }
 
 /// Anonymous composite input requires a descriptor, but empty arrays

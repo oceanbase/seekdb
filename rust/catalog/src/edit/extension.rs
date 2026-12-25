@@ -73,6 +73,7 @@ fn exported_function(oid: Oid) -> Result<(&'static str, FunctionDefinition), Err
             atomic: false,
             args: vec![],
             names: vec![],
+            outputs: Vec::new(),
             result,
             language: sql_types::postgres::routines::RoutineLanguage::Sql,
             internal: false,

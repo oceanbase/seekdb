@@ -92,6 +92,7 @@ const fn validate(entries: &[Definition]) {
 settings! {
     ApplicationName => application_name: SessionDefault, Text(Cow::Borrowed("")), "application name", report = true;
     ByteaOutput => bytea_output: SessionDefault, Text(Cow::Borrowed("hex")), "format for bytea output";
+    CheckFunctionBodies => check_function_bodies: SessionDefault, Bool(true), "validate routine bodies during creation";
     ClientEncoding => client_encoding: SessionDefault, Text(Cow::Borrowed("UTF8")), "client character encoding", report = true;
     ClientMinMessages => client_min_messages: SessionDefault, Text(Cow::Borrowed("notice")), "minimum severity sent to the client";
     ComputeQueryId => compute_query_id: SessionDefault, Text(Cow::Borrowed("auto")), "compute identifiers for statements";

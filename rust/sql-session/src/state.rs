@@ -16,6 +16,7 @@ use crate::{environment::SessionEnvironment, SessionChanges, SettingScope, State
 
 pub struct SessionState {
     client_id: u32,
+    pub(crate) random: std::sync::LazyLock<std::sync::Mutex<crate::RandomStream>>,
     pub(crate) environment: SessionEnvironment,
     before: Option<SessionEnvironment>,
     savepoints: Vec<(Vec<u8>, SessionEnvironment)>,
@@ -25,6 +26,7 @@ impl SessionState {
     pub fn new(client_id: u32) -> Self {
         Self {
             client_id,
+            random: std::sync::LazyLock::new(|| std::sync::Mutex::new(crate::RandomStream::new())),
             environment: SessionEnvironment::default(),
             before: None,
             savepoints: Vec::new(),

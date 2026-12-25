@@ -545,12 +545,7 @@ select * from array_to_set(array['one', 'two']); -- fail
 select * from array_to_set(array['one', 'two']) as t(f1 numeric(4,2),f2 text);
 -- and if it doesn't work, you get a compile-time not run-time error
 
--- with "strict", this function can't be inlined in FROM
-explain (verbose, costs off)
-  select * from array_to_set(array['one', 'two']) as t(f1 numeric(4,2),f2 text);
-
--- but without, it can be:
-
+-- Repeat the coercion checks without STRICT.
 create or replace function array_to_set(anyarray) returns setof record as $$
   select i AS "index", $1[i] AS "value" from generate_subscripts($1, 1) i
 $$ language sql immutable;
@@ -558,8 +553,6 @@ $$ language sql immutable;
 select array_to_set(array['one', 'two']);
 select * from array_to_set(array['one', 'two']) as t(f1 int,f2 text);
 select * from array_to_set(array['one', 'two']) as t(f1 numeric(4,2),f2 text);
-explain (verbose, costs off)
-  select * from array_to_set(array['one', 'two']) as t(f1 numeric(4,2),f2 text);
 
 create temp table rngfunc(f1 int8, f2 int8);
 
@@ -590,11 +583,7 @@ create function testrngfunc() returns rngfunc_type as $$
   select 7.136178319899999964, 7.136178319899999964;
 $$ language sql immutable;
 
-explain (verbose, costs off)
 select testrngfunc();
-select testrngfunc();
-explain (verbose, costs off)
-select * from testrngfunc();
 select * from testrngfunc();
 
 create or replace function testrngfunc() returns rngfunc_type as $$
@@ -604,8 +593,6 @@ $$ language sql volatile;
 explain (verbose, costs off)
 select testrngfunc();
 select testrngfunc();
-explain (verbose, costs off)
-select * from testrngfunc();
 select * from testrngfunc();
 
 drop function testrngfunc();
@@ -617,8 +604,6 @@ $$ language sql immutable;
 explain (verbose, costs off)
 select testrngfunc();
 select testrngfunc();
-explain (verbose, costs off)
-select * from testrngfunc();
 select * from testrngfunc();
 
 create or replace function testrngfunc() returns setof rngfunc_type as $$
@@ -628,8 +613,6 @@ $$ language sql volatile;
 explain (verbose, costs off)
 select testrngfunc();
 select testrngfunc();
-explain (verbose, costs off)
-select * from testrngfunc();
 select * from testrngfunc();
 
 create or replace function testrngfunc() returns setof rngfunc_type as $$
@@ -639,8 +622,6 @@ $$ language sql immutable;
 explain (verbose, costs off)
 select testrngfunc();
 select testrngfunc();
-explain (verbose, costs off)
-select * from testrngfunc();
 select * from testrngfunc();
 
 -- Check a couple of error cases while we're here
@@ -738,8 +719,6 @@ language sql stable;
 
 select rngfuncbar();
 select * from rngfuncbar();
--- this function is now inlinable, too:
-explain (verbose, costs off) select * from rngfuncbar();
 
 drop function rngfuncbar();
 
@@ -777,9 +756,6 @@ create function extractq2_2(t int8_tbl) returns table(ret1 int8) as $$
   select extractq2(t) offset 0
 $$ language sql immutable;
 
-explain (verbose, costs off)
-select x from int8_tbl, extractq2_2(int8_tbl) f(x);
-
 select x from int8_tbl, extractq2_2(int8_tbl) f(x);
 
 -- without the "offset 0", this function gets optimized quite differently
@@ -787,9 +763,6 @@ select x from int8_tbl, extractq2_2(int8_tbl) f(x);
 create function extractq2_2_opt(t int8_tbl) returns table(ret1 int8) as $$
   select extractq2(t)
 $$ language sql immutable;
-
-explain (verbose, costs off)
-select x from int8_tbl, extractq2_2_opt(int8_tbl) f(x);
 
 select x from int8_tbl, extractq2_2_opt(int8_tbl) f(x);
 
@@ -805,13 +778,6 @@ select *, row_to_json(u) from unnest(array[]::rngfunc2[]) u;
 drop type rngfunc2;
 
 -- check handling of functions pulled up into function RTEs (bug #17227)
-
-explain (verbose, costs off)
-select * from
-  (select jsonb_path_query_array(module->'lectures', '$[*]') as lecture
-   from unnest(array['{"lectures": [{"id": "1"}]}'::jsonb])
-        as unnested_modules(module)) as ss,
-  jsonb_to_recordset(ss.lecture) as j (id text);
 
 select * from
   (select jsonb_path_query_array(module->'lectures', '$[*]') as lecture

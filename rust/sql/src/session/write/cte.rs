@@ -195,11 +195,13 @@ impl Session {
         query: QuerySource<'_>,
         hints: Parameters<'_>,
         count: usize,
+        records: &mut crate::session::record::RecordCasts,
     ) -> error::Result<(Vec<Option<sql_types::SqlType>>, Vec<crate::SelectColumn>)> {
         let mut types = vec![None; count];
         let (columns, _) = walk_query(&self.read_access()?, query, hints, |scope, part| {
             let (inputs, output) = if part.node.as_query().is_some() {
                 let plan = compile_read(scope, part, hints)?;
+                records.include(scope.resolver()?, &plan, true)?;
                 (plan.parameter_types(count), plan.columns().to_vec())
             } else if let Some(node) = part.node.merge_read() {
                 let plan = compile_read(scope, QuerySource { node, ..part }, hints)?;

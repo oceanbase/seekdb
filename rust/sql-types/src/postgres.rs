@@ -344,6 +344,10 @@ types! {
     ANYNONARRAY = 2776, "anynonarray", 4;
     PG_LSN = 3220, "pg_lsn", 8;
     ANYENUM = 3500, "anyenum", 4;
+    NUM_RANGE = 3906, "numrange", -1;
+    NUM_MULTIRANGE = 4532, "nummultirange", -1, catalog_only;
+    NUM_RANGE_ARRAY = 3907, "_numrange", -1, catalog_only;
+    NUM_MULTIRANGE_ARRAY = 6151, "_nummultirange", -1, catalog_only;
     INT4_RANGE = 3904, "int4range", -1;
     INT4_MULTIRANGE = 4451, "int4multirange", -1, catalog_only;
     INT4_RANGE_ARRAY = 3905, "_int4range", -1, catalog_only;
@@ -494,8 +498,8 @@ impl Oid {
 
     pub const fn type_kind(self) -> &'static str {
         match self {
-            Self::INT4_RANGE => "r",
-            Self::INT4_MULTIRANGE => "m",
+            Self::INT4_RANGE | Self::NUM_RANGE => "r",
+            Self::INT4_MULTIRANGE | Self::NUM_MULTIRANGE => "m",
             _ if self.pseudo() => "p",
             _ => "b",
         }
@@ -587,9 +591,20 @@ impl Oid {
         match self {
             Self::UNKNOWN => "X",
             _ if self.pseudo() => "P",
-            Self::CIRCLE | Self::POINT | Self::LINE | Self::LSEG | Self::PATH | Self::BOX | Self::POLYGON => "G",
-            Self::INT4_RANGE | Self::INT4_MULTIRANGE => "R",
-            Self::INT4_RANGE_ARRAY | Self::INT4_MULTIRANGE_ARRAY => "A",
+            Self::CIRCLE
+            | Self::POINT
+            | Self::LINE
+            | Self::LSEG
+            | Self::PATH
+            | Self::BOX
+            | Self::POLYGON => "G",
+            Self::INT4_RANGE | Self::INT4_MULTIRANGE | Self::NUM_RANGE | Self::NUM_MULTIRANGE => {
+                "R"
+            }
+            Self::INT4_RANGE_ARRAY
+            | Self::INT4_MULTIRANGE_ARRAY
+            | Self::NUM_RANGE_ARRAY
+            | Self::NUM_MULTIRANGE_ARRAY => "A",
             Self::INTERVAL => "T",
             Self::INET | Self::CIDR => "I",
             Self::TIME | Self::TIME_WITH_TIME_ZONE | Self::DATE | Self::TIMESTAMP | Self::TIMESTAMPTZ => "D",

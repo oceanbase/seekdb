@@ -96,7 +96,7 @@ impl Parameters for Locals<'_, '_> {
         self.parameters.push(slot);
         Some(id)
     }
-    fn value(&self, id: usize) -> error::Result<(SqlType, ScalarValue)> {
+    fn value(&self, id: usize, store: bool) -> error::Result<(SqlType, ScalarValue)> {
         let (slot, field) = self.parameters.get(id).ok_or_else(sql_error::invalid_row)?;
         let slot = *slot;
         let frame = self.frame;
@@ -119,6 +119,20 @@ impl Parameters for Locals<'_, '_> {
                 let (_, ty, value) = frame.field(slot, *index)?;
                 (ty.clone(), value)
             }
+            None if ns.types[slot] == Oid::RECORD => {
+                let ty = match value {
+                    Datum::Row(_, fields) => SqlType::anonymous_record(
+                        fields
+                            .iter()
+                            .map(|f| (f.name.clone(), f.ty.clone()))
+                            .collect(),
+                    ),
+                    Datum::Named(oid, ..) => SqlType::composite(*oid),
+                    _ => None,
+                }
+                .ok_or_else(sql_error::invalid_row)?;
+                (ty, value)
+            }
             None if ns.layouts.contains_key(&ns.types[slot]) => {
                 let ty = SqlType::composite(ns.types[slot]).ok_or_else(sql_error::invalid_row)?;
                 (ty, value)
@@ -132,9 +146,25 @@ impl Parameters for Locals<'_, '_> {
             ),
         };
 
+        if store && matches!(value, Datum::Named(..) | Datum::Container(..)) {
+            let mut layouts = sql_spi::RecordLayouts::default();
+            let resolver = self.host.types();
+            let payload = value.materialize(resolver, &mut layouts)?;
+            if let Some(change) = layouts.storage_change(|oid| resolver.composite_slots(oid))? {
+                let value = payload.with_prior_layout(change).map_err(|_| sql_error::invalid_row())?;
+                return Ok((ty, value));
+            }
+        }
         let value = match value {
             Datum::Row(..) | Datum::Named(..) if field.is_none() => {
                 frame.composite_parameter(slot)?
+            }
+            Datum::Named(..) | Datum::Row(..) => {
+                value.clone().return_value(self.host.types(), ty.oid())?
+            }
+            Datum::Container(_, scalar, layouts) => {
+                layouts.validate(|oid| self.host.types().composite_slots(oid))?;
+                scalar.clone()
             }
             _ => value.scalar()?,
         };
@@ -180,7 +210,9 @@ impl Locals<'_, '_> {
             return self.member(slot, field);
         }
         if let Some(slot) = ns.lookup(scope, label, name) {
-            if slot < frame.program.inputs && ns.layouts.contains_key(&ns.types[slot]) {
+            if ns.layouts.contains_key(&ns.types[slot])
+                || matches!(frame.slots[slot], Datum::Named(..) | Datum::Row(..))
+            {
                 return Some((slot, None));
             }
             return (ns.types[slot].as_builtin().is_some_and(|ty| !ty.pseudo())

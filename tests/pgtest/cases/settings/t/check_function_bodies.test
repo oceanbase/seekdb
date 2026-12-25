@@ -1,0 +1,31 @@
+--disable_query_log
+SHOW check_function_bodies;
+--error 42P01
+CREATE FUNCTION checked_body() RETURNS int LANGUAGE sql AS 'SELECT n FROM body_dependency';
+
+SET check_function_bodies = off;
+SELECT current_setting('check_function_bodies') AS deferred_setting;
+
+--error 42P13
+CREATE FUNCTION bad_sig(x cstring) RETURNS int LANGUAGE sql AS 'SELECT 1';
+--error 22023
+CREATE FUNCTION unchecked_module(float8) RETURNS float8 LANGUAGE wasm STRICT AS 'not_a_module', 'identity';
+SELECT count(*) AS invalid_modules FROM pg_proc WHERE proname = 'unchecked_module';
+
+CREATE FUNCTION checked_body() RETURNS int LANGUAGE sql AS 'SELECT n FROM body_dependency';
+CREATE FUNCTION init_body_dep() RETURNS void LANGUAGE sql AS
+'CREATE TABLE body_dependency(n int); INSERT INTO body_dependency VALUES (17)';
+CREATE FUNCTION broken_body_col() RETURNS int LANGUAGE sql AS 'SELECT no_such_col FROM body_dependency';
+
+RESET check_function_bodies;
+SHOW check_function_bodies;
+
+--error 42P01
+SELECT checked_body();
+SELECT init_body_dep();
+SELECT checked_body() AS ok_after_init;
+--error 42703
+SELECT broken_body_col();
+
+DROP FUNCTION checked_body(), init_body_dep(), broken_body_col();
+DROP TABLE body_dependency;
