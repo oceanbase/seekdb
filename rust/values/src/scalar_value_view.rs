@@ -129,6 +129,7 @@ impl<'a> ScalarValueView<'a> {
 
     /// The signed carrier also holds booleans and catalog object numbers.
     /// Check their domains before publishing a borrowed value.
+    #[inline]
     pub fn signed_with_type(declaration: &'a SqlType, value: i64) -> Result<Self, Error> {
         if !declaration.accepts_signed(value) {
             return Err(Error::TypeMismatch);

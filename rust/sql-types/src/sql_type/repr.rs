@@ -94,6 +94,7 @@ impl Repr {
         self.0.get() & TAG
     }
 
+    #[inline]
     pub(super) const fn inline_oid(&self) -> Option<Oid> {
         if self.tag() == 0 {
             None
