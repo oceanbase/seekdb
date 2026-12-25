@@ -4,6 +4,6 @@
 cranelift-assembler-x64 = { opt-level = "z" }
 cranelift-codegen = { opt-level = "z" }
 wasmparser = { opt-level = "z" }
-wasmprinter = { opt-level = "z" }
+wasm-encoder = { opt-level = "z" }
 wasmtime-environ = { opt-level = "z" }
 wasmtime-internal-cranelift = { opt-level = "z" }
