@@ -419,14 +419,12 @@ pub(super) fn write_row(
             String::from_utf8(io(routine, bytes)?).map_err(|_| sql_error::invalid_row())?
         } else if field.ty == Oid::BYTEA {
             let bytes = value.as_bytes().map_err(physical_expr::Error::from)?.ok_or_else(sql_error::invalid_row)?;
-            sql_function::bytea_output(bytes, options.bytea_escape)
-        } else if field.ty == Oid::BOOL {
-            if value.as_i64().map_err(physical_expr::Error::from)? == Some(0) { "f".into() } else { "t".into() }
+            sql_types::postgres::bytea_output(bytes, options.bytea_escape)
         } else if field.logical.base_type().is_named_enum() {
             value.view(field.logical.base_type()).and_then(|v| v.named_enum_label())
                 .map_err(physical_expr::Error::from)?.to_owned()
         } else {
-            physical_expr::postgres_text(value, field.ty)?
+            physical_expr::type_output(value, field.ty)?
         };
         let force = field.force_quote || (fields.len() == 1 && text == r"\.");
         write_value(options, text.as_bytes(), force, output)?;

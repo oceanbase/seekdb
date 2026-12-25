@@ -710,6 +710,10 @@ impl<'a> History<'a> {
     }
 
     fn len(&self) -> usize { self.0.iter().map(|c| c.len()).sum() }
+
+    fn needs_reclaim(&self, obsolete: impl Fn(&Version) -> bool) -> bool {
+        self.0.iter().any(|chain| chain.is_empty() || chain.iter().any(&obsolete))
+    }
 }
 
 
@@ -1035,7 +1039,11 @@ impl Rows {
         let tablet_start = after
             .as_ref()
             .map_or(Unbounded, |(tablet, _)| Included(*tablet));
-        let mut keys = Vec::new();
+        let obsolete = |row: &Version| {
+            row.visibility.rolled_back(row.sequence)
+                || (row.published_presence.is_some() && committed_at(row).is_some_and(|v| v <= live_floor))
+        };
+        let mut candidates = Vec::new();
         let mut examined = 0;
         'tablets: for (&tablet, rows) in tablets.range((tablet_start, Included(through.0))) {
             // Native retirement detaches all generations after checkpoint selection.
@@ -1055,27 +1063,29 @@ impl Rows {
             } else {
                 Unbounded
             };
-            for (key, chain) in rows.read().range((key_start, key_end), false) {
-                let position = (tablet, Arc::clone(key));
-                keys.push(position);
-                examined += History::lock(chain.into_iter()).len();
+            let is_retired = retired.get(&tablet).is_some_and(|&v| v <= retired_floor);
+            for (key, chains) in rows.read().range((key_start, key_end), false) {
+                let history = History::lock(chains.into_iter());
+                examined += history.len();
+                // The budget counts every version. Only keys with work to do
+                // need another tree lookup and exclusive generation latches.
+                if is_retired || history.needs_reclaim(obsolete) {
+                    candidates.push((tablet, Arc::clone(key)));
+                }
                 if examined >= version_budget {
+                    if tablet != through.0 || key != &through.1 {
+                        self.reclaim_pass = Some(ReclaimPass {
+                            after: (tablet, Arc::clone(key)),
+                            through: through.clone(),
+                        });
+                    }
                     break 'tablets;
                 }
             }
         }
-        if examined >= version_budget {
-            let after = keys.last().unwrap();
-            if *after != through {
-                self.reclaim_pass = Some(ReclaimPass {
-                    after: after.clone(),
-                    through,
-                });
-            }
-        }
 
         let mut reclaimed = Vec::new();
-        for (tablet, key) in keys {
+        for (tablet, key) in candidates {
             let table = tablets.get_mut(&tablet).unwrap();
             let retired = retired.get(&tablet).is_some_and(|&version| version <= retired_floor);
             for source in table.sources() {
@@ -1083,8 +1093,7 @@ impl Rows {
                 let Some(chain) = rows.get(&key) else { continue };
                 let mut chain = chain.lock().unwrap();
                 chain.reclaim(&mut reclaimed, |row| {
-                    let remove = retired || row.visibility.rolled_back(row.sequence)
-                        || (row.published_presence.is_some() && committed_at(row).is_some_and(|v| v <= live_floor));
+                    let remove = retired || obsolete(row);
                     if remove {
                         row.visibility.resident_rows.fetch_sub(1, Ordering::Relaxed);
                     }

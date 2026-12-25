@@ -15,7 +15,7 @@
 use crate::{catalog::CatalogSnapshot, ParameterFacts, ParameterInference, ParameterLookup, ProjectionTemplate};
 use catalog_types::{RelationLookup, TableName};
 use parser::Node;
-use sql_function::resolve::FunctionCatalog;
+use crate::catalog::FunctionCatalog;
 use sql_types::postgres::routines::{RoutineCall, CallName, Cast, Routine};
 use sql_types::{SqlType, Oid};
 

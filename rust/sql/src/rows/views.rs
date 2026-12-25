@@ -100,7 +100,7 @@ impl Access<'_> {
         let mut partial_trigger_set = false;
         let joined = rule.as_ref().is_some_and(|r| matches!(r.output, catalog::RuleOutput::Joined { .. }));
         if rule.is_none() || joined {
-            let metadata = super::view_metadata(&view)?;
+            let metadata = binding::catalog::view_metadata(&view)?;
             let triggers = if joined { Vec::new() } else { view.trigger_descriptors(self.path, &metadata.columns)? };
             let instead = |t: &catalog::TriggerDescriptor| t.timing() == catalog::TriggerTiming::InsteadOf;
             if joined || triggers.iter().any(|t| instead(t) && t.fires_on(event)) {
@@ -340,92 +340,4 @@ impl UpdateAction {
         }
         Ok(())
     }
-}
-
-/// Bind a key-preserving rule action against the view's NEW tuple.
-pub(crate) fn bind_view_action(
-    action: &parser::Node,
-    event: catalog::TriggerEvent,
-    key_image: &[u8],
-    schema: &catalog_types::Table,
-    columns: &catalog_types::Table,
-    bind: impl Fn(&parser::Node, ::ddl::ExpressionUse) -> error::Result<query::Expr>,
-) -> error::Result<(Option<(u64, u64)>, Vec<(u64, u64)>, Vec<(u64, query::Expr)>)> {
-    use catalog::TriggerEvent as Event;
-    let column = |field: &parser::Node| -> error::Result<&catalog_types::Column> {
-        let name = field.column_path().and_then(|p| p.last()).ok_or_else(sql_error::unsupported)?.as_text();
-        columns.columns.iter().find(|col| col.name == name)
-            .ok_or_else(|| sql_error::undefined_column(name))
-    };
-    let mut assignments = Vec::new();
-    let mut assign = |dest: &catalog_types::Column, expr: &parser::Node| -> error::Result<()> {
-        if dest.generated || assignments.iter().any(|(id, _)| *id == dest.id) {
-            return Err(sql_error::unsupported());
-        }
-        let expr = bind(expr, ::ddl::ExpressionUse::Assignment(dest.column_type.sql_type.clone()))?;
-        assignments.push((dest.id, expr));
-        Ok(())
-    };
-    let filter = match event {
-        Event::Insert => {
-            let (_, names) = action.plain_values_target().ok_or_else(sql_error::unsupported)?;
-            let mut rows = action.insert_value_rows().ok_or_else(sql_error::unsupported)?;
-            let row = rows.next().ok_or_else(sql_error::unsupported)?;
-            if rows.next().is_some() { return Err(sql_error::unsupported()); }
-            let mut index = 0;
-            let mut append = |expr: &parser::Node| -> error::Result<()> {
-                let dest = if names.is_empty() { columns.columns.get(index).ok_or_else(sql_error::unsupported)? }
-                    else { column(names.get(index).ok_or_else(sql_error::unsupported)?)? };
-                index += 1;
-                assign(dest, expr)
-            };
-            for expr in row {
-                if matches!(expr.wildcard_path(), Some([name]) if name.as_text() == b"new") {
-                    for source in &schema.columns {
-                        let field = expr.wildcard_field(std::str::from_utf8(&source.name)?)
-                            .ok_or_else(sql_error::unsupported)?;
-                        append(&field)?;
-                    }
-                } else {
-                    append(expr)?;
-                }
-            }
-            if !names.is_empty() && names.len() != index { return Err(sql_error::unsupported()); }
-            None
-        }
-        Event::Update => {
-            let update = action.as_update().ok_or_else(sql_error::unsupported)?;
-            for (name, expr) in update.assignments() { assign(column(name)?, expr)?; }
-            update.filter()
-        }
-        Event::Delete => action.as_delete().ok_or_else(sql_error::unsupported)?.filter(),
-        Event::Truncate => return Err(sql_error::unsupported()),
-    };
-    let mut key = None;
-    let mut new_keys = Vec::new();
-    if !matches!(event, Event::Insert) {
-        let mut pending = vec![filter.ok_or_else(sql_error::unsupported)?.as_node()];
-        while let Some(term) = pending.pop() {
-            let Some((op, left, right)) = term.binary_expression() else { return Err(sql_error::unsupported()) };
-            if matches!(op, parser::BinaryOperator::LogicalAnd) {
-                pending.extend([right,left]);
-                continue;
-            }
-            if !matches!(op, parser::BinaryOperator::Equal) {return Err(sql_error::unsupported());}
-            let Some([image, name]) = right.column_path() else { return Err(sql_error::unsupported()) };
-            let id = schema.columns.iter().find(|c| c.name == name.as_text())
-                .ok_or_else(|| sql_error::undefined_column(name.as_text()))?.id;
-            let pair = (column(left)?.id, id);
-            if image.as_text() == key_image && key.is_none() && new_keys.is_empty() {
-                key = Some(pair);
-            } else if image.as_text() == b"new" && key_image == b"old" && key.is_none()
-                && event == Event::Update && matches!(left.column_path(),Some([_]))
-                && !new_keys.iter().any(|&(_,field)| field == id) {
-                new_keys.push(pair);
-            } else {
-                return Err(sql_error::unsupported());
-            }
-        }
-    }
-    Ok((key, new_keys, assignments))
 }

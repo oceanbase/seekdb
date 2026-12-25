@@ -20,7 +20,7 @@ use std::sync::Arc;
 pub(super) struct Transactions {
     pub(super) current: RefCell<Option<Arc<engine::Transaction>>>,
     pub(super) atomic: Cell<bool>,
-    keep: RefCell<Option<Vec<catalog::Oid>>>,
+    keep: RefCell<Option<Vec<::ddl::host::OnCommit>>>,
     committed_settings: RefCell<Option<Box<variables::SessionSettings>>>,
     ended: Cell<bool>,
 }
@@ -38,10 +38,8 @@ impl Session {
         let attempt = super::functions::AttemptSettings::default();
         let result = {
             let tx = self.active.as_ref().ok_or_else(sql_error::invalid_row)?;
-            let notice = |message| self.function_notice(message);
-            let ddl = self.ddl_context(tx)?.with_notice(&notice);
             self.run_inline_body(
-                &ddl,
+                tx,
                 (language, source),
                 notices,
                 &attempt,
@@ -55,7 +53,7 @@ impl Session {
             self.active = Some(Arc::try_unwrap(tx).map_err(|_| sql_error::invalid_row())?);
         }
         if let Some(keep) = state.keep.into_inner() {
-            self.delete_rows = keep;
+            self.on_commit = keep;
         }
         if let Some(committed) = state.committed_settings.into_inner() {
             self.publish_settings(Some(committed))?;
@@ -118,7 +116,7 @@ impl Invocation<'_, '_> {
                     .keep
                     .borrow()
                     .as_deref()
-                    .unwrap_or(&session.delete_rows),
+                    .unwrap_or(&session.on_commit),
             )?;
             session.commit_transaction(old, env.settings())?;
             if let Some(settings) = self.run.settings.borrow_mut().as_mut() {

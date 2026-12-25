@@ -1,0 +1,42 @@
+--disable_query_log
+--source include/ddl_sessions.inc
+CREATE ROLE previous_owner;
+CREATE ROLE next_owner;
+CREATE SCHEMA owned AUTHORIZATION previous_owner;
+CREATE TABLE owned.t(i int);
+CREATE INDEX kept ON owned.t(i);
+GRANT USAGE ON SCHEMA owned TO PUBLIC;
+BEGIN;
+ALTER SCHEMA owned OWNER TO next_owner;
+--switch waiter
+SET ROLE previous_owner;
+--error 42501
+--send
+DROP INDEX IF EXISTS owned.kept;
+--source include/wait_for_ddl_lock.inc
+COMMIT;
+--switch waiter
+--reap
+RESET ROLE;
+--switch default
+SELECT relname FROM pg_class WHERE relname='kept';
+SET ROLE next_owner;
+DROP INDEX owned.kept;
+RESET ROLE;
+SELECT relname FROM pg_class WHERE relname='kept';
+BEGIN;
+ALTER SCHEMA owned RENAME TO moved;
+--switch waiter
+--send
+DROP TABLE IF EXISTS owned.t;
+--source include/wait_for_ddl_lock.inc
+COMMIT;
+--switch waiter
+--reap
+--switch default
+SELECT count(*) FROM moved.t;
+--disconnect observer
+--disconnect waiter
+DROP TABLE moved.t;
+DROP SCHEMA moved;
+DROP ROLE previous_owner, next_owner;

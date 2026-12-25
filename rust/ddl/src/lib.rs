@@ -20,34 +20,40 @@ use catalog_storage::SchemaChange;
 use catalog_types::native_table::VersionedColumns;
 use storage_row::TabletId;
 
-mod columns;
-mod composite;
-pub use composite::CompositeChanges;
-mod constraint;
-mod foreign_key;
-mod statistics;
-mod like;
-mod deletion;
-mod domain;
-mod routine;
-mod cast;
-mod opclass;
-mod index;
-mod namespace;
-mod temporary;
-mod index_backfill;
-mod relation;
-mod sequence;
+pub mod command;
+pub mod host;
+pub mod notices;
 mod partition;
+pub mod routine;
+mod types;
+#[cfg(feature = "test-support")]
+pub mod test_support;
+
+mod database;
+mod deletion;
+mod drop_relation;
+mod expressions;
+mod extension;
+mod index;
+mod opclass;
+mod privileges;
 mod rewrite;
+mod schema;
+mod sequence;
+mod statistics;
+mod table;
+mod temporary;
 mod view;
 
-pub use catalog::DropBehavior;
-pub use relation::CreateTable;
-pub use columns::{append_column, retype_column, AttributeChange, ColumnAddition, ExpressionUse, Alteration, AlterNotices, AlterMode, LockedTable};
-pub use constraint::{CheckChange, GeneratedColumn, TableExpressions};
-pub use index::{IndexKind, IndexProjection};
-pub use partition::{PartitionKey, PartitionOptions};
+pub use command::Command;
+pub use table::truncate::reset_unlogged;
+pub use temporary::{discard_temporary, discard_temporary_contents};
+use catalog::DropBehavior;
+use drop_relation::DropRelations;
+use partition::storage::{PartitionKey, PartitionOptions};
+use table::constraint::{CheckChange, GeneratedColumn, TableExpressions};
+use table::layout::{append_column, retype_column, AttributeChange, ColumnAddition, ExpressionUse, Alteration, AlterMode, LockedTable};
+use table::relation::CreateTable;
 
 /// Session-local uses are invisible to the transaction's own lock requests.
 pub trait RelationUse {
@@ -65,15 +71,19 @@ pub struct Ddl<'a, S> {
 }
 
 impl<'a, S: SchemaChange> Ddl<'a, S> {
-    pub fn in_transaction(catalog: DatabaseCatalog<'a>, storage: S) -> Self {
-        Self {
-            storage,
-            catalog,
-            usage: None,
-            notice: None,
-            actor: catalog::Oid(10),
-            path: catalog::SearchPath::new(&[], ""),
-        }
+    /// User commands must supply the effective role and path of this statement.
+    pub fn in_transaction(
+        catalog: DatabaseCatalog<'a>,
+        storage: S,
+        actor: catalog::Oid,
+        path: catalog::SearchPath<'a>,
+    ) -> Self {
+        Self { storage, catalog, usage: None, notice: None, actor, path }
+    }
+
+    // Only namespace cleanup and unlogged recovery run without a user statement.
+    fn maintenance(catalog: DatabaseCatalog<'a>, storage: S) -> Self {
+        Self::in_transaction(catalog, storage, catalog::Oid(10), catalog::SearchPath::new(&[], ""))
     }
 
     pub fn with_relation_use(mut self, usage: &'a dyn RelationUse) -> Self {
@@ -81,7 +91,7 @@ impl<'a, S: SchemaChange> Ddl<'a, S> {
         self
     }
 
-    pub fn check_relation_use(
+    pub(crate) fn check_relation_use(
         &self,
         id: catalog::Oid,
         name: &str,
@@ -97,20 +107,6 @@ impl<'a, S: SchemaChange> Ddl<'a, S> {
     pub fn with_notice(mut self, notice: &'a dyn Fn(String)) -> Self {
         self.notice = Some(notice);
         self
-    }
-
-    pub fn with_search_path(mut self, path: catalog::SearchPath<'a>) -> Self {
-        self.path = path;
-        self
-    }
-
-    pub fn as_role(mut self, actor: catalog::Oid) -> Self {
-        self.actor = actor;
-        self
-    }
-
-    pub fn storage(&self) -> &S {
-        &self.storage
     }
 
     fn check_inactive(&self, id: catalog::Oid, name: &str, operation: &'static str) -> error::Result<()> {
@@ -130,6 +126,17 @@ impl<'a, S: SchemaChange> Ddl<'a, S> {
         })
     }
 
+    // Ownership and ACL edits lock the objects they change and pin
+    // new role dependencies by OID. Never wait for them under the role barrier.
+    fn execute_with_role_dependencies<T>(
+        &self, stage: impl FnOnce(catalog::CatalogEdit<'_>) -> error::Result<T>,
+    ) -> error::Result<T> {
+        self.storage.with_savepoint(|| {
+            let snapshot = self.storage.view()?;
+            stage(self.catalog_edit(snapshot.as_ref())?)
+        })
+    }
+
     /// Keep each operation atomic for callers that handle individual errors.
     /// The session owns the enclosing SQL statement and its retry boundary.
     fn execute<T>(
@@ -137,6 +144,20 @@ impl<'a, S: SchemaChange> Ddl<'a, S> {
         stage: impl FnOnce(CatalogEdit<'_>) -> error::Result<T>,
     ) -> error::Result<T> {
         self.storage.with_savepoint(|| self.with_catalog(stage))
+    }
+
+    /// Read the transaction's current catalog without acquiring mutation privileges.
+    /// Only names borrowed from syntax or the search path can escape the snapshot.
+    fn resolve<T>(&self, read: impl FnOnce(catalog::Resolver<'_, 'a>) -> error::Result<T>) -> error::Result<T> {
+        let snapshot = self.storage.view()?;
+        read(self.catalog.resolver(snapshot.as_ref()).with_search_path(self.path))
+    }
+
+    fn lookup_name<'n>(&'n self, source: parser::TableReference<'n>) -> error::Result<catalog::TableName<'n>> {
+        let name = binding::declaration::table_name(source)?;
+        self.resolve(|resolver| {
+            resolver.relation(name)?.map(|r| r.name()).ok_or_else(|| catalog::Error::TableNotFound.into())
+        })
     }
 
     fn with_catalog<T>(

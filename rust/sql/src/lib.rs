@@ -15,7 +15,6 @@
 //! SQL sessions, planning and execution over the storage engine.
 
 pub mod copy_files;
-mod ddl;
 mod diagnostic;
 mod point_read;
 
@@ -105,11 +104,6 @@ impl RowStore {
     }
 }
 
-/// Encode a PostgreSQL bytea protocol value with the SQL output rules.
-pub fn bytea_output(bytes: &[u8], escape: bool) -> String {
-    sql_function::bytea_output(bytes, escape)
-}
-
 /// Parse a PostgreSQL protocol value using the same input conversion as SQL literals.
 pub fn postgres_input(raw: String, ty: sql_types::Oid, modifier: i32) -> error::Result<values::ScalarValue> {
     Ok(physical_expr::postgres_input(raw, ty, modifier)?)
@@ -141,7 +135,7 @@ pub use session::{CopyOutput, CopySummary, CopyRequest, Notice, ObjectNames, Pre
 pub use session::trigger::native::INativeTriggerHost;
 
 
-use ddl::{ColumnChange, DdlStatement};
+use ddl::Command as DdlStatement;
 use parser::{TransactionAccess, TransactionIsolation, TransactionSetting, VariableScope};
 use point_read::PointRead;
 use row_store::Error as RowStoreError;

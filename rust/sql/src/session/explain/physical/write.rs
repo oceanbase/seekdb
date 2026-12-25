@@ -531,7 +531,7 @@ impl Plan {
         let names = slots(table, verbose.then_some(alias));
         let index = match target
             .delete_key
-            .and_then(|key| Some((key, key.index(table)?.0)))
+            .and_then(|key| Some((key, table.primary_probe(key.column)?.0)))
         {
             Some((key, name)) => {
                 let slot = table

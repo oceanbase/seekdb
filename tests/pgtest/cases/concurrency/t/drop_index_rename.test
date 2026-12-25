@@ -1,0 +1,20 @@
+--disable_query_log
+--source include/ddl_sessions.inc
+CREATE TABLE pile(i int);
+CREATE INDEX first_i ON pile(i);
+CREATE INDEX second_i ON pile(i);
+BEGIN;
+LOCK TABLE pile IN ACCESS EXCLUSIVE MODE;
+--switch waiter
+--send
+DROP INDEX IF EXISTS first_i, missing_i, second_i;
+--source include/wait_for_ddl_lock.inc
+ALTER INDEX second_i RENAME TO kept_i;
+COMMIT;
+--switch waiter
+--reap
+--switch default
+SELECT relname FROM pg_class WHERE relname IN ('first_i','second_i','kept_i') ORDER BY relname;
+--disconnect waiter
+--disconnect observer
+DROP TABLE pile;

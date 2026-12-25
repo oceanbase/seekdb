@@ -167,3 +167,27 @@ pub(crate) fn configuration_value(assignment: &Node) -> &Node {
 pub fn setting_assignments(statement: &Node) -> &[Node] {
     &statement.children
 }
+
+#[derive(Clone, Copy)]
+pub struct TableReference<'sql> {
+    pub schema: Option<&'sql [u8]>,
+    pub name: &'sql [u8],
+}
+
+impl<'sql> TableReference<'sql> {
+    pub fn from_relations(nodes: &'sql [Node]) -> Vec<Self> {
+        nodes.iter().map(|node| crate::TableNameSyntax::from_relation(node).into()).collect()
+    }
+}
+
+impl<'sql> From<crate::TableNameSyntax<'sql>> for TableReference<'sql> {
+    fn from(table: crate::TableNameSyntax<'sql>) -> Self {
+        Self { schema: table.schema.map(Node::as_text), name: table.table.as_text() }
+    }
+}
+
+impl<'sql> From<&crate::query::NamedTable<'sql>> for TableReference<'sql> {
+    fn from(table: &crate::query::NamedTable<'sql>) -> Self {
+        Self { schema: table.schema.map(Node::as_text), name: table.name.as_text() }
+    }
+}

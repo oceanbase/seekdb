@@ -12,34 +12,20 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! Install native extensions and server-managed packages in the same catalog.
-use super::{Ddl, DdlStatement, Notices, Session};
+//! Load managed extension files and parse them with the session's SQL settings.
+use super::Session;
 use crate::extensions::Control;
-use catalog::Resolver;
 use sql_error::{Diagnostic, SqlState};
 
-pub(super) fn create(
-    session: &Session,
-    ddl: &Ddl<'_>,
-    resolver: Resolver<'_, '_>,
-    notices: &mut Notices,
-    name: &str,
-    schema: Option<&str>,
-    if_absent: bool,
-) -> error::Result<()> {
-    let native = catalog::NATIVE_EXTENSIONS.iter().find(|e| e.name == name);
-    let schema = match schema {
-        Some(schema) => schema,
-        None => resolver
-            .current_schema()?
-            .ok_or(catalog::Error::SchemaNotFound)?,
-    };
-    let installed = if resolver.extension_exists(name)? {
-        false
-    } else if let Some(def) = native {
-        ddl.install_extension(def, schema)?
-    } else {
-        session.require_extension_admin()?;
+pub(super) struct Package<'a> {
+    name: &'a str,
+    control: Control,
+    settings: crate::CompileSettings,
+}
+
+impl crate::session::environment::Environment<'_> {
+    pub(super) fn package<'a>(&self, name: &'a str) -> error::Result<Package<'a>> {
+        self.session.require_extension_admin()?;
         let control = Control::load(name).map_err(|error| {
             if !Diagnostic::from_error(&error)
                 .is_some_and(|d| d.state == SqlState::UNDEFINED_OBJECT)
@@ -56,71 +42,39 @@ pub(super) fn create(
             );
             report.into()
         })?;
-        if let Some(oid) =
-            ddl.register_extension(name, schema, &control.version, control.relocatable)?
-        {
-            let install = Installation {
-                oid,
-                schema,
-                module: control.module.as_deref(),
-            };
-            session.install_script(ddl, &control.script(name)?, &install, notices)?;
-            true
-        } else {
-            false
-        }
-    };
-    if !installed {
-        if !if_absent {
-            return Err(Diagnostic::error(
-                SqlState::DUPLICATE_OBJECT,
-                format!(r#"extension "{name}" already exists"#),
-            )
-            .into());
-        }
-        notices.push((
-            SqlState::DUPLICATE_OBJECT,
-            format!(r#"extension "{name}" already exists, skipping"#),
-        ));
+        Ok(Package {
+            name,
+            control,
+            settings: Session::compile_settings_for(self.settings()),
+        })
     }
-    Ok(())
 }
 
-pub(super) struct Installation<'a> {
-    pub schema: &'a str,
-    pub oid: catalog::Oid,
-    pub module: Option<&'a str>,
-}
-
-impl Session {
-    pub(super) fn require_extension_admin(&self) -> error::Result<()> {
-        if !self.execution_settings().superuser() {
-            return Err(Diagnostic::error(
-                SqlState::INSUFFICIENT_PRIVILEGE,
-                "extension installation and WASM binding require superuser",
-            )
-            .into());
-        }
-        Ok(())
+impl ::ddl::host::Package for Package<'_> {
+    fn version(&self) -> &str {
+        &self.control.version
     }
 
-    fn install_script(
+    fn relocatable(&self) -> bool {
+        self.control.relocatable
+    }
+
+    fn module(&self) -> Option<&str> {
+        self.control.module.as_deref()
+    }
+
+    fn commands(
         &self,
-        ddl: &Ddl<'_>,
-        script: &[u8],
-        install: &Installation<'_>,
-        notices: &mut Notices,
+        mut visit: impl FnMut(::ddl::Command<'_>) -> error::Result<()>,
     ) -> error::Result<()> {
-        let tx = ddl.storage().transaction();
-        // Use the ordinary statement parser and the enclosing DDL savepoint.
-        // Do not let scripts take transaction control or replace existing objects.
-        let settings = self.compile_settings();
+        let script = self.control.script(self.name)?;
+        let settings = self.settings;
         let bounds = || parser::StackBounds {
             low: 0,
             high: usize::MAX,
         };
         let splits = parser::split_sql(
-            script,
+            &script,
             crate::statement::postgres_mode(settings),
             false,
             bounds(),
@@ -140,26 +94,23 @@ impl Session {
             )
             .map_err(|_| sql_error::syntax())?;
             start = end;
-            let crate::Statement::Ddl(DdlStatement::Function(functions, behavior)) =
-                parsed.classify()?
-            else {
+            let crate::Statement::Ddl(command) = parsed.classify()? else {
                 return Err(sql_error::unsupported());
             };
-            for syntax in functions {
-                if syntax.target != parser::RoutineTarget::Function
-                    || syntax.name.schema.is_some()
-                    || syntax.body.as_ref().is_none_or(|body| body.replace)
-                {
-                    return Err(sql_error::unsupported());
-                }
-                let snapshot = self.instance.engine().catalog_snapshot(tx)?;
-                let resolver = self
-                    .instance
-                    .catalog()?
-                    .resolver(&snapshot)
-                    .with_search_path(self.search_path());
-                self.function_ddl(ddl, resolver, syntax, behavior, notices, Some(install))?;
-            }
+            visit(command)?;
+        }
+        Ok(())
+    }
+}
+
+impl Session {
+    pub(super) fn require_extension_admin(&self) -> error::Result<()> {
+        if !self.execution_settings().superuser() {
+            return Err(Diagnostic::error(
+                SqlState::INSUFFICIENT_PRIVILEGE,
+                "extension installation and WASM binding require superuser",
+            )
+            .into());
         }
         Ok(())
     }

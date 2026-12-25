@@ -16,7 +16,7 @@ use super::{input, sql_call, variadic_tail, Signature};
 use crate::state::{Binder, Parameters};
 use query::{Candidate, Expr, SqlFunction};
 use sql_error::{Diagnostic, SqlState};
-use sql_function::resolve::{self, FunctionMatch, ResolutionError};
+use super::resolve::{self, FunctionMatch, ResolutionError};
 use std::sync::Arc;
 
 fn positions(

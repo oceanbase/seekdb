@@ -1,0 +1,12 @@
+--disable_query_log
+CREATE SEQUENCE owned_skip START 11;
+SELECT nextval('owned_skip');
+CREATE SEQUENCE IF NOT EXISTS owned_skip OWNED BY no_such_owner.idx;
+ALTER SEQUENCE IF EXISTS missing_skip OWNED BY no_such_owner.idx;
+--error 42P01
+ALTER SEQUENCE IF EXISTS owned_skip OWNED BY no_such_owner.idx;
+CREATE TABLE skip_owner(idx int);
+ALTER SEQUENCE owned_skip OWNED BY skip_owner.idx;
+SELECT nextval('owned_skip');
+DROP TABLE skip_owner;
+SELECT to_regclass('owned_skip') IS NULL AS removed;

@@ -27,7 +27,7 @@ pub(crate) use queue::ConstraintEvents;
 #[derive(Default)]
 pub(crate) struct DeferredChecks {
     pub(crate) catalog_changed: bool,
-    pub(crate) on_commit: Vec<(Oid, parser::OnCommit)>,
+    pub(crate) on_commit: Vec<ddl::host::OnCommit>,
     savepoints: Vec<Savepoint>,
 }
 
@@ -102,7 +102,7 @@ impl DeferredChecks {
         store: &crate::RowStore,
         tx: &engine::Transaction,
         path: catalog::SearchPath<'_>,
-    ) -> error::Result<Vec<(Oid, parser::OnCommit)>> {
+    ) -> error::Result<Vec<ddl::host::OnCommit>> {
         let mut extra = session.activity
             .constraints
             .validate_selected(session, store, tx, path, None, true)?;

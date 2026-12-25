@@ -1,0 +1,22 @@
+--disable_query_log
+CREATE SCHEMA index_diag;
+CREATE TABLE index_diag.items (id int PRIMARY KEY, code int);
+INSERT INTO index_diag.items VALUES (1, 7), (2, 7);
+--delimiter //
+DO $$
+DECLARE
+  ns text;
+  rel text;
+  idx text;
+  detail text;
+BEGIN
+  CREATE UNIQUE INDEX unique_code ON index_diag.items(code);
+EXCEPTION WHEN unique_violation THEN
+  GET STACKED DIAGNOSTICS ns = schema_name, rel = table_name, idx = constraint_name, detail = pg_exception_detail;
+  RAISE NOTICE '% % % %', ns, rel, idx, detail;
+END $$//
+--delimiter ;
+DELETE FROM index_diag.items WHERE id = 2;
+CREATE UNIQUE INDEX unique_code ON index_diag.items(code);
+DROP TABLE index_diag.items;
+DROP SCHEMA index_diag;

@@ -37,21 +37,23 @@ const CRATES: &[Crate] = &[
     member("wasm_runtime").used_by(&["sql"]),
     member("plpgsql").used_by(&["server"]),
     member("sql_spi").used_and_exposed_by(&["plpgsql", "sql"]).used_by(&["server"]),
-    member("parser").used_by(&["plpgsql", "sql"]).used_and_exposed_by(&["binding"]),
+    member("parser").used_by(&["plpgsql", "sql"]).used_and_exposed_by(&["binding", "ddl"]),
     member("sql").used_by(&["server"])
         .private(&[
             member("sql_session").used_by(&["binding", "executor", "plan_builder", "optimizer", "physical_expr", "physical_plan"]).used_and_exposed_by(&["sql_function"]),
             // Executor re-exports the same interruption reason as ReadInterruption.
-            member("sql_function").used_by(&["plan_builder", "optimizer"]).used_and_exposed_by(&["physical_expr", "physical_plan", "binding", "executor"]),
+            member("sql_function").used_by(&["binding", "plan_builder", "optimizer"]).used_and_exposed_by(&["physical_expr", "physical_plan", "executor"]),
             member("plan_builder"),
             member("physical_expr").used_and_exposed_by(&["physical_plan", "plan_builder", "executor", "optimizer"]),
             member("physical_plan").used_and_exposed_by(&["plan_builder", "executor", "optimizer"]),
             member("executor"),
             member("optimizer").used_and_exposed_by(&["plan_builder"]),
             member("rewrite"),
-            member("binding"),
+            // DDL is a SQL implementation detail. Its host supplies BindingContext,
+            // but the binder never exposes the function or session runtime.
+            member("binding").used_and_exposed_by(&["ddl"]),
+            member("ddl"),
         ]),
-    member("ddl").used_by(&["sql"]),
     member("catalog").used_by(&["sql"]).used_and_exposed_by(&["binding", "ddl"]),
     member("row_store").used_by(&["sql", "ddl", "catalog"]),
 
@@ -75,7 +77,7 @@ const CRATES: &[Crate] = &[
         .used_and_exposed_by(&["sql", "kv", "local", "engine"]),
     member("sql_error")
         .used_by(&["plpgsql", "binding", "plan_builder", "executor", "optimizer", "physical_plan", "server"])
-        .used_and_exposed_by(&["sql_spi", "physical_expr", "sql", "sql_function"]),
+        .used_and_exposed_by(&["ddl", "sql_spi", "physical_expr", "sql", "sql_function"]),
     member("catalog_storage")
         .used_by(&["binding", "kv", "sql"])
         .used_and_exposed_by(&["catalog", "ddl", "engine"]),
@@ -86,8 +88,8 @@ const CRATES: &[Crate] = &[
         .used_by(&["binding", "sql"])
         .used_and_exposed_by(&["catalog", "ddl", "row_store"]),
     member("values")
-        .used_by(&["plpgsql", "binding", "ddl", "server"])
-        .used_and_exposed_by(&["physical_expr", "physical_plan", "optimizer", "sql_spi", "catalog", "plan_builder", "executor", "row_format", "row_store", "sql", "sql_function"]),
+        .used_by(&["plpgsql", "binding", "server"])
+        .used_and_exposed_by(&["ddl", "physical_expr", "physical_plan", "optimizer", "sql_spi", "catalog", "plan_builder", "executor", "row_format", "row_store", "sql", "sql_function"]),
     member("query")
         .used_by(&["sql"])
         .used_and_exposed_by(&["binding", "catalog", "plan_builder", "ddl", "optimizer", "rewrite"]),

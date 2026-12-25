@@ -1,0 +1,5 @@
+attname	attmissingval
+b	{t}
+c	{f}
+yes_text	no_text	combined
+true	false	tf

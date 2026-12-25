@@ -1,0 +1,17 @@
+--disable_query_log
+CREATE TABLE argument_source (v int);
+--delimiter //
+CREATE FUNCTION signature_test(i int DEFAULT 7, OUT answer argument_source.v%TYPE)
+LANGUAGE plpgsql AS $$ BEGIN answer := i + 1; END $$//
+--delimiter ;
+SELECT signature_test() AS from_default, signature_test(9) AS from_argument;
+--error 42704
+CREATE FUNCTION bad_language(VARIADIC xs int) RETURNS int LANGUAGE missing_handler AS 'bad';
+--error 42P13
+CREATE FUNCTION bad_signature(VARIADIC xs int) RETURNS int LANGUAGE plpgsql AS 'bad';
+--error 42703
+CREATE FUNCTION bad_scope(x int, y int DEFAULT x) RETURNS int LANGUAGE SQL AS 'bad';
+--error 42P13
+CREATE FUNCTION bad_result(OUT x int) RETURNS text LANGUAGE plpgsql AS 'bad';
+DROP FUNCTION signature_test(int);
+DROP TABLE argument_source;

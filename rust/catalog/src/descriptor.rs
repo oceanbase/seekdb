@@ -255,9 +255,7 @@ impl Attribute {
         let attmissingval = if !dropped && c.lifetime.added != 0 && s.has_original_default {
             let value = row_store::decode_default(ty, &s.original_default).map_err(|_| Error::InvalidCatalog)?;
             let source = ty.base_type().oid();
-            let declaration = source.sql_type();
-            let view = value.view(&declaration).map_err(|_| Error::InvalidCatalog)?;
-            let text = values::postgres_text::format(view, source, sql_types::postgres::DateStyle::Iso, None, false)
+            let text = values::text_output::type_output(&value, source)
                 .map_err(|_| Error::InvalidCatalog)?;
             Some(sql_types::postgres::encode_text_array([text]))
         } else {
