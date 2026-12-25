@@ -66,6 +66,8 @@ MySQL 兼容 · 嵌入式 / 服务器双模式 · 向量 + 全文混合搜索 ·
 
 ## 产品介绍视频
 
+https://github.com/user-attachments/assets/fe009c2f-9c9e-49cd-ad01-ae294c4a800f
+
 ## ⚡ 性能一览
 
 <div align="center">
