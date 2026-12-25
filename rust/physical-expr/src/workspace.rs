@@ -157,7 +157,7 @@ impl ExpressionGroup {
                 return Err(Error::InvalidProgram);
             }
             if expression
-                .eval(&input, parameters, context, Evaluation::Bound(workspace))?
+                .eval(&input, parameters, &context, Evaluation::Bound(workspace))?
                 .truth()?
                 != Truth::True
             {
@@ -352,7 +352,7 @@ impl ExpressionRow<'_> {
             return Err(Error::InvalidProgram);
         };
         context.check_iteration(column)?;
-        let value = expression.eval(input, parameters, context, Evaluation::Bound(self.0))?;
+        let value = expression.eval(input, parameters, &context, Evaluation::Bound(self.0))?;
         Ok((column, value))
     }
 }

@@ -307,7 +307,7 @@ impl PreparedExpression {
         self.root.eval(
             &|_, _| Err(Error::MissingInput),
             &[],
-            *context,
+            context,
             Evaluation::Parameters(fetch),
         )
     }
@@ -338,7 +338,7 @@ impl PreparedExpression {
                 _ => self.root.eval(
                     &|_, _| Err(Error::MissingInput),
                     values,
-                    *context,
+                    context,
                     Evaluation::Standalone,
                 ),
             },

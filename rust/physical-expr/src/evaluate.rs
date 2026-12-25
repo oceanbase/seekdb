@@ -415,7 +415,7 @@ impl PhysicalExpr {
         let evaluation = memo.as_ref().map_or(Evaluation::Standalone, Evaluation::Projection);
         for (index, expression) in expressions {
             context.check_iteration(index)?;
-            write(index, expression.eval(&input, parameters, context, evaluation)?)?;
+            write(index, expression.eval(&input, parameters, &context, evaluation)?)?;
         }
         Ok(())
     }
@@ -439,7 +439,7 @@ impl PhysicalExpr {
                 Ok(EvalValue::Shared(value, declaration))
             },
             parameters,
-            context,
+            &context,
             Evaluation::Standalone,
         )
     }
@@ -467,7 +467,7 @@ impl PhysicalExpr {
         parameters: &[ScalarValue],
         context: EvalContext<'_>,
     ) -> Result<ScalarValue, Error> {
-        self.eval(&|slot, declaration| Ok(EvalValue::Owned(input(slot)?, declaration)), parameters, context, Evaluation::Standalone)
+        self.eval(&|slot, declaration| Ok(EvalValue::Owned(input(slot)?, declaration)), parameters, &context, Evaluation::Standalone)
     }
 
     pub fn evaluate_with_borrowed_input<'a>(
@@ -476,7 +476,7 @@ impl PhysicalExpr {
         parameters: &'a [ScalarValue],
         context: EvalContext<'_>,
     ) -> Result<ScalarValue, Error> {
-        self.eval(&|slot, declaration| input(slot, declaration).map(EvalValue::Borrowed), parameters, context, Evaluation::Standalone)
+        self.eval(&|slot, declaration| input(slot, declaration).map(EvalValue::Borrowed), parameters, &context, Evaluation::Standalone)
     }
 
     pub fn evaluate_set(
@@ -561,7 +561,7 @@ impl PhysicalExpr {
                 return Ok(function.invoke(values, &context.functions)?);
             }
         }
-        self.eval(&|_, _| Err(Error::MissingInput), parameters, context, Evaluation::Standalone)
+        self.eval(&|_, _| Err(Error::MissingInput), parameters, &context, Evaluation::Standalone)
     }
 
     // Calls over consecutive slots can borrow their arguments from the caller.
@@ -586,7 +586,7 @@ impl PhysicalExpr {
         &'a self,
         input: &dyn Fn(InputSlot, &'a SqlType) -> Result<EvalValue<'a>, Error>,
         parameters: &'a [ScalarValue],
-        context: EvalContext<'_>,
+        context: &EvalContext<'_>,
         evaluation: Evaluation<'_>,
     ) -> Result<EvalValue<'a>, Error> {
         match self.kind() {
@@ -609,7 +609,7 @@ impl PhysicalExpr {
         &'a self,
         input: &dyn Fn(InputSlot, &'a SqlType) -> Result<EvalValue<'a>, Error>,
         parameters: &'a [ScalarValue],
-        context: EvalContext<'_>,
+        context: &EvalContext<'_>,
         evaluation: Evaluation<'_>,
     ) -> Result<ScalarValue, Error> {
         let Some((slot, memo)) = self.projection_slot().zip(evaluation.memo()) else {
@@ -627,11 +627,11 @@ impl PhysicalExpr {
         &'a self,
         input: &dyn Fn(InputSlot, &'a SqlType) -> Result<EvalValue<'a>, Error>,
         parameters: &'a [ScalarValue],
-        context: EvalContext<'_>,
+        context: &EvalContext<'_>,
         evaluation: Evaluation<'_>,
     ) -> Result<ScalarValue, Error> {
-        let child = |expr: &'a Arc<Self>| expr.eval(input, parameters, context, evaluation);
         let operand = |expr: &'a Arc<Self>| expr.operand(input, parameters, context, evaluation);
+        let child = |expr: &'a Arc<Self>| expr.eval(input, parameters, context, evaluation);
         let kind = self.kind();
         match kind {
             PhysicalExprKind::OuterInput(slot) => context.outer.and_then(|row| row.get(slot.0))
@@ -688,19 +688,19 @@ impl PhysicalExpr {
                 Ok(result.into())
             }
             PhysicalExprKind::SqlCall { arguments, body, strict, assertions, notices, function, procedural, .. } =>
-                evaluation.invoke(arguments, child, context, |inputs| {
+                evaluation.invoke(arguments, child, *context, |inputs| {
                     if *strict && inputs.iter().any(|v| v.is_null()) {
                         return Ok(ScalarValue::NULL);
                     }
                     for check in assertions {
-                        check.check(inputs, context)?;
+                        check.check(inputs, *context)?;
                     }
                     if let Some(emit) = context.notice {
                         for notice in notices {
                             emit(notice.render(inputs, Some(context.functions))?);
                         }
                     }
-                    body.evaluate_with_context(inputs, context).map_err(|error| {
+                    body.evaluate_with_context(inputs, *context).map_err(|error| {
                         if !*procedural || matches!(error, Error::Interrupted(_)) { return error; }
                         let Some(site) = context.functions.services.pl_return_context(*function)
                             else { return error };
@@ -713,7 +713,7 @@ impl PhysicalExpr {
                     })
                 }),
             PhysicalExprKind::SessionCall { function, arguments, .. } =>
-                evaluation.invoke(arguments, child, context, |values| {
+                evaluation.invoke(arguments, child, *context, |values| {
                     if function.strict() && values.iter().any(ScalarValue::is_null) {
                         return Ok(ScalarValue::NULL);
                     }
@@ -894,9 +894,9 @@ impl PhysicalExpr {
                 types,
             ),
             PhysicalExprKind::Call { function, arguments, site, .. } => match evaluation {
-                Evaluation::Bound(workspace) => workspace.invoke(arguments, child, context,
+                Evaluation::Bound(workspace) => workspace.invoke(arguments, child, *context,
                     |values| Ok(function.invoke(values, &context.functions)?)),
-                _ => context.state.invoke(*site, function, arguments, child, context),
+                _ => context.state.invoke(*site, function, arguments, child, *context),
             },
             PhysicalExprKind::NativeCompare(operation, collation, left, right) => {
                 if let (PhysicalExprKind::Record { inputs: a, .. }, PhysicalExprKind::Record { inputs: b, .. }) =
@@ -919,7 +919,7 @@ impl PhysicalExpr {
                 if value.is_null() && *operation != Comparison::NullSafeEq {
                     return Ok(ScalarValue::NULL);
                 }
-                Ok(comparison.test(&value, child(right)?, left.result_type(), right.result_type(), context)?.into())
+                Ok(comparison.test(&value, child(right)?, left.result_type(), right.result_type(), *context)?.into())
             }
             PhysicalExprKind::NullIf(comparison, left, right) => {
                 let value = child(left)?;
@@ -927,7 +927,7 @@ impl PhysicalExpr {
                 // must not be called when either operand is NULL.
                 let other = child(right)?;
                 if value.is_null() || other.is_null() { return Ok(value); }
-                let equal = comparison.test(&value, other, left.result_type(), right.result_type(), context)?;
+                let equal = comparison.test(&value, other, left.result_type(), right.result_type(), *context)?;
                 Ok(if equal == Truth::True { ScalarValue::NULL } else { value })
             }
             PhysicalExprKind::And(children) | PhysicalExprKind::Or(children) => {
@@ -982,7 +982,7 @@ impl PhysicalExpr {
             } => {
                 let value = child(input)?;
                 let compare = |index: usize, bound: &'a Arc<Self>| {
-                    operators[index].test(&value, || child(bound), input.result_type(), bound.result_type(), context)
+                    operators[index].test(&value, || child(bound), input.result_type(), bound.result_type(), *context)
                 };
                 // BETWEEN uses >= AND <=, NOT BETWEEN uses < OR >. NULL is
                 // undecided until the other bound has been evaluated.
@@ -1024,7 +1024,7 @@ impl PhysicalExpr {
                     context.check_iteration(step)?;
                     let member = &members[offset];
                     let test = |op: &PreparedComparison| op.test(
-                        &value, child(member)?, input.result_type(), member.result_type(), context);
+                        &value, child(member)?, input.result_type(), member.result_type(), *context);
                     let matched = if let Some(table) = index {
                         let equal = test(&PreparedComparison::UserComparison(table.equality))?;
                         if *all { equal.negated() } else { equal }
@@ -1139,7 +1139,7 @@ impl PhysicalExpr {
                 }
             }
             PhysicalExprKind::ConvertCharset { input, target } => {
-                convert_charset(child(input)?, input.result_type(), *target, context)
+                convert_charset(child(input)?, input.result_type(), *target, *context)
             }
             PhysicalExprKind::CastInteger {
                 input,
@@ -1147,7 +1147,7 @@ impl PhysicalExpr {
                 overflow,
             } => cast_integer(*target, operand(input)?.view()?, *overflow),
             PhysicalExprKind::AssignSqlValue { input, target } => {
-                assignment::apply(child(input)?, input.result_type(), target, &context)
+                assignment::apply(child(input)?, input.result_type(), target, context)
             }
             PhysicalExprKind::AssignDecimal {
                 input,
@@ -1200,7 +1200,7 @@ impl PhysicalExpr {
                         Some((selector, subject)) => {
                             let comparison = selector.comparisons.get(index).ok_or(Error::InvalidProgram)?;
                             comparison.test(subject, || child(condition), selector.input.result_type(),
-                                condition.result_type(), context)? == Truth::True
+                                condition.result_type(), *context)? == Truth::True
                         }
                     };
                     if matches {
