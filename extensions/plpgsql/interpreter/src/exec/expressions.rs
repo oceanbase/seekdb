@@ -20,19 +20,14 @@ use sql_spi::Plan;
 
 pub(super) struct Bound<'a> {
     plan: Box<dyn Plan + 'a>,
+    result_type: Oid,
+    parameterized: bool,
     slots: Vec<usize>,
     arguments: Vec<ScalarValue>,
 }
 
 impl Bound<'_> {
-    fn evaluate(
-        &mut self,
-        frame: &[Datum],
-        resolver: super::Resolver<'_>,
-    ) -> error::Result<Option<Evaluated>> {
-        let [(_, ty)] = self.plan.columns() else {
-            return Err(sql_error::invalid_row());
-        };
+    fn evaluate(&mut self, frame: &[Datum]) -> error::Result<Option<Evaluated>> {
         let result = (|| {
             for &slot in &self.slots {
                 self.arguments.push(frame[slot].scalar()?);
@@ -42,9 +37,9 @@ impl Bound<'_> {
         self.arguments.clear();
         let Some(value) = result? else { return Ok(None) };
         Ok(Some(Evaluated {
-            ty: ty.oid(),
-            value: Datum::read(resolver, ty.clone(), value)?,
-            parameterized: self.plan.parameterized(),
+            ty: self.result_type,
+            value: Datum::from_scalar(self.result_type, value),
+            parameterized: self.parameterized,
         }))
     }
 }
@@ -61,7 +56,7 @@ impl Execution<'_> {
         };
         let result = if expr.row.is_none() {
             if let Some(Some(bound)) = self.frame.expressions.get_mut(expr.site) {
-                if let Some(result) = bound.evaluate(&self.frame.slots, self.frame.resolver)? {
+                if let Some(result) = bound.evaluate(&self.frame.slots)? {
                     return Ok(result);
                 }
                 // Invalidation is reported before SQL executes. An execution
@@ -71,11 +66,17 @@ impl Execution<'_> {
             let (plan, slots) =
                 crate::params::prepare_expression(self.host, &self.frame, scope, &expr.sql)?;
             let result = self.read_plan(&expr.sql, destination, &*plan)?;
-            if let Some(slots) = slots {
+            let result_type = match plan.columns() {
+                [(_, ty)] => ty.builtin(),
+                _ => None,
+            };
+            if let (Some(slots), Some(result_type)) = (slots, result_type) {
                 if self.frame.expressions.is_empty() {
                     self.frame.expressions.resize_with(self.frame.program.expression_count, || None);
                 }
                 self.frame.expressions[expr.site] = Some(Box::new(Bound {
+                    result_type,
+                    parameterized: plan.parameterized(),
                     plan,
                     arguments: Vec::with_capacity(slots.len()),
                     slots,

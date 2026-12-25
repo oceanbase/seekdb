@@ -48,16 +48,24 @@ impl Datum {
         Ok(Self::Row(Oid::RECORD, fields))
     }
 
+    pub(crate) fn from_scalar(ty: Oid, value: ScalarValue) -> Self {
+        if value.is_null() {
+            Self::Null
+        } else {
+            Self::Scalar(ty, value)
+        }
+    }
+
     pub(crate) fn read(
         resolver: Resolver<'_>,
         ty: SqlType,
         value: ScalarValue,
     ) -> error::Result<Self> {
+        if let Some(ty) = ty.base_type().builtin() {
+            return Ok(Self::from_scalar(ty, value));
+        }
         if value.is_null() {
             return Ok(Self::Null);
-        }
-        if let Some(ty) = ty.base_type().builtin() {
-            return Ok(Self::Scalar(ty, value));
         }
         if ty.is_named_enum() || ty.record_element().is_some() || ty.range_subtype().is_some() {
             return Ok(Self::Scalar(ty.oid(), value));
