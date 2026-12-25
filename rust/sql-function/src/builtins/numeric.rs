@@ -118,20 +118,23 @@ fn floating(
 }
 
 macro_rules! arithmetic_functions {
+    (@integer $name:ident, $operation:ident, $width:ident) => {
+        pub(crate) fn $name(
+            _: &crate::FunctionInfo,
+            left: &ScalarValue,
+            right: &ScalarValue,
+        ) -> Result<ScalarValue, FunctionError> {
+            integer_arithmetic(left, right, Arithmetic::$operation, IntegerWidth::$width)
+        }
+    };
     ($($name:ident => $operation:ident($small:ident, $int:ident, $big:ident)),+ $(,)?) => {
         $(
             pub(crate) fn $name(call: &FunctionCall<'_>) -> Result<ScalarValue, FunctionError> {
                 non_integer_arithmetic(call, Arithmetic::$operation)
             }
-            pub(crate) fn $small(call: &FunctionCall<'_>) -> Result<ScalarValue, FunctionError> {
-                integer_arithmetic(call, Arithmetic::$operation, IntegerWidth::I16)
-            }
-            pub(crate) fn $int(call: &FunctionCall<'_>) -> Result<ScalarValue, FunctionError> {
-                integer_arithmetic(call, Arithmetic::$operation, IntegerWidth::I32)
-            }
-            pub(crate) fn $big(call: &FunctionCall<'_>) -> Result<ScalarValue, FunctionError> {
-                integer_arithmetic(call, Arithmetic::$operation, IntegerWidth::I64)
-            }
+            arithmetic_functions!(@integer $small, $operation, I16);
+            arithmetic_functions!(@integer $int, $operation, I32);
+            arithmetic_functions!(@integer $big, $operation, I64);
         )+
     };
 }
@@ -148,13 +151,11 @@ arithmetic_functions!(
 // Mixed-width inputs use the same signed carrier without prior narrowing.
 #[inline(always)]
 fn integer_arithmetic(
-    call: &FunctionCall<'_>,
+    left: &ScalarValue,
+    right: &ScalarValue,
     operation: Arithmetic,
     width: IntegerWidth,
 ) -> Result<ScalarValue, FunctionError> {
-    let [left, right] = call.arguments() else {
-        return Err(FunctionError::InvalidProgram);
-    };
     let left = left.as_i64()?.ok_or(FunctionError::TypeMismatch)?;
     let right = right.as_i64()?.ok_or(FunctionError::TypeMismatch)?;
     if right == 0 && matches!(operation, Arithmetic::Divide | Arithmetic::Modulo) {

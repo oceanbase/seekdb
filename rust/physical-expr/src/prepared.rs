@@ -273,7 +273,7 @@ impl PreparedExpression {
         match arguments.as_ref() {
             [] => Ok(function.invoke(&[], functions)?),
             [one] => Ok(function.invoke(std::slice::from_ref(operand(one)?), functions)?),
-            [a, b] => Ok(function.invoke(&[operand(a)?.clone(), operand(b)?.clone()], functions)?),
+            [a, b] => Ok(function.invoke_binary(operand(a)?, operand(b)?, functions)?),
             _ => context.state.with_arguments(0, |args| {
                 for argument in arguments.iter() {
                     args.push(operand(argument)?.clone());

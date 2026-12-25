@@ -33,15 +33,15 @@ pub(crate) fn record_image(call: &FunctionCall<'_>) -> Result<ScalarValue, Funct
 // All integer overloads use the same lossless signed payload, including
 // mixed-width comparisons. The catalog fixes the operand types at bind time.
 #[inline]
-fn integer_order(call: &FunctionCall<'_>) -> Result<std::cmp::Ordering, FunctionError> {
-    let [a, b] = call.arguments() else { return Err(FunctionError::InvalidProgram) };
+fn integer_order(a: &ScalarValue, b: &ScalarValue) -> Result<std::cmp::Ordering, FunctionError> {
     let left = a.as_i64()?.ok_or(FunctionError::TypeMismatch)?;
     let right = b.as_i64()?.ok_or(FunctionError::TypeMismatch)?;
     Ok(left.cmp(&right))
 }
 
 pub(crate) fn integer_cmp(call: &FunctionCall<'_>) -> Result<ScalarValue, FunctionError> {
-    Ok(ScalarValue::bigint(integer_order(call)? as i64))
+    let [a, b] = call.arguments() else { return Err(FunctionError::InvalidProgram) };
+    Ok(ScalarValue::bigint(integer_order(a, b)? as i64))
 }
 
 fn compare(call: &FunctionCall<'_>, operation: Comparison) -> Result<ScalarValue, FunctionError> {
@@ -101,11 +101,15 @@ macro_rules! comparisons {
             pub(crate) fn $name(call: &FunctionCall<'_>) -> Result<ScalarValue, FunctionError> {
                 compare(call, Comparison::$operation)
             }
-            pub(crate) fn $integer(call: &FunctionCall<'_>) -> Result<ScalarValue, FunctionError> {
-                if call.input_collation().is_some() {
+            pub(crate) fn $integer(
+                info: &crate::FunctionInfo,
+                a: &ScalarValue,
+                b: &ScalarValue,
+            ) -> Result<ScalarValue, FunctionError> {
+                if info.input_collation().is_some() {
                     return Err(FunctionError::TypeMismatch);
                 }
-                Ok(ScalarValue::boolean(Comparison::$operation.test(integer_order(call)?)))
+                Ok(ScalarValue::boolean(Comparison::$operation.test(integer_order(a, b)?)))
             }
         )+
     };

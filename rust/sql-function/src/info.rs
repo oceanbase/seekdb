@@ -31,8 +31,17 @@ pub struct CallDescription {
     pub null_behavior: NullBehavior,
 }
 
-pub(crate) type ScalarFunction =
-    for<'call> fn(&FunctionCall<'call>) -> Result<ScalarValue, FunctionError>;
+pub(crate) type ScalarHandler = fn(&FunctionCall<'_>) -> Result<ScalarValue, FunctionError>;
+pub(crate) type BinaryHandler =
+    fn(&FunctionInfo, &ScalarValue, &ScalarValue) -> Result<ScalarValue, FunctionError>;
+
+/// The catalog selects the calling convention. A binary handler can
+/// borrow operands in separate slots and needs no execution services.
+#[derive(Clone, Copy)]
+pub(crate) enum ScalarFunction {
+    General(ScalarHandler),
+    Binary(BinaryHandler),
+}
 
 // A call site has one fixed implementation, so LIKE and regular expressions
 // can use the same single-entry cache without embedding either engine in every call.

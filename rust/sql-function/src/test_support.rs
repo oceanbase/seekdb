@@ -106,7 +106,7 @@ macro_rules! fixtures {
                         nullability: ResultNullability::Propagate,
                         comparison: None, executable: true, operator: None, implementation: Implementation::Builtin,
                     },
-                    function: $name,
+                    function: crate::ScalarFunction::General($name),
                 }),)+
                 _ => None,
             }

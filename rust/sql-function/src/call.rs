@@ -12,6 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+use crate::info::{BinaryHandler, ScalarFunction, ScalarHandler};
 use crate::{FunctionContext, FunctionError, FunctionInfo};
 use charset::{EncodingError, TextCollation};
 use sql_types::{postgres::routines::NullBehavior, Oid, SqlType};
@@ -34,6 +35,15 @@ impl FunctionInfo {
         arguments: &[ScalarValue],
         context: &FunctionContext<'_>,
     ) -> Result<ScalarValue, FunctionError> {
+        let entry = match self.entry {
+            ScalarFunction::Binary(handler) => {
+                let [left, right] = arguments else {
+                    return Err(FunctionError::InvalidProgram);
+                };
+                return self.call_binary(handler, left, right);
+            }
+            ScalarFunction::General(handler) => handler,
+        };
         if arguments.len() != self.description.argument_types.len() {
             return Err(FunctionError::InvalidProgram);
         }
@@ -45,13 +55,46 @@ impl FunctionInfo {
         #[cfg(any(test, feature = "test-support"))]
         crate::test_support::record(|counts| counts.invoke += 1);
         if !self.description.variadic_array {
-            return (self.entry)(&FunctionCall { info: self, element: None, arguments, context });
+            return entry(&FunctionCall { info: self, element: None, arguments, context });
         }
-        self.invoke_variadic(arguments, context)
+        self.invoke_variadic(entry, arguments, context)
+    }
+
+    /// Borrow separate arguments when the bound function supports it.
+    /// Both operands must have been evaluated before checking strictness.
+    #[inline]
+    pub fn invoke_binary(
+        &self,
+        left: &ScalarValue,
+        right: &ScalarValue,
+        context: &FunctionContext<'_>,
+    ) -> Result<ScalarValue, FunctionError> {
+        match self.entry {
+            ScalarFunction::Binary(handler) => self.call_binary(handler, left, right),
+            ScalarFunction::General(_) => self.invoke(&[left.clone(), right.clone()], context),
+        }
+    }
+
+    #[inline]
+    fn call_binary(
+        &self,
+        handler: BinaryHandler,
+        left: &ScalarValue,
+        right: &ScalarValue,
+    ) -> Result<ScalarValue, FunctionError> {
+        if self.description.null_behavior == NullBehavior::Strict
+            && (left.is_null() || right.is_null())
+        {
+            return Ok(ScalarValue::NULL);
+        }
+        #[cfg(any(test, feature = "test-support"))]
+        crate::test_support::record(|counts| counts.invoke += 1);
+        handler(self, left, right)
     }
 
     fn invoke_variadic(
         &self,
+        entry: ScalarHandler,
         arguments: &[ScalarValue],
         context: &FunctionContext<'_>,
     ) -> Result<ScalarValue, FunctionError> {
@@ -81,7 +124,7 @@ impl FunctionInfo {
                 });
             }
         }
-        (self.entry)(&FunctionCall { info: self, element: Some(&element), arguments: &expanded, context })
+        entry(&FunctionCall { info: self, element: Some(&element), arguments: &expanded, context })
     }
 }
 

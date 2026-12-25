@@ -484,6 +484,30 @@ fn implicit_character_coercion_only_discards_trailing_spaces() {
 }
 
 #[test]
+fn separate_operands_match_a_contiguous_call() {
+    let int = ScalarValue::bigint;
+    let null = ScalarValue::NULL;
+    with_context(|context| {
+        for (oid, left, right) in [
+            (procedure::INT84PL, int(i64::MAX), int(1)),
+            (procedure::INT42LT, int(-100_000), int(7)),
+            (procedure::INT4DIV, int(7), int(0)),
+            (procedure::INT4DIV, null.clone(), int(0)),
+            (procedure::INT4DIV, int(7), null.clone()),
+            (procedure::TEXTCAT, text("left"), text("right")),
+            (procedure::TEXTCAT, null, text("right")),
+        ] {
+            let f = prepare(oid);
+            let borrowed = f.invoke_binary(&left, &right, &context);
+            assert_eq!(borrowed, f.invoke(&[left, right], &context));
+        }
+        let wrong = Err(FunctionError::InvalidProgram);
+        assert_eq!(prepare(procedure::INT4PL).invoke(&[int(1)], &context), wrong);
+        assert_eq!(prepare(procedure::LOWER).invoke_binary(&text("abc"), &int(2), &context), wrong);
+    });
+}
+
+#[test]
 fn integer_comparisons_preserve_order_for_all_widths_and_strict_nulls() {
     let mut checked = 0;
     for signature in PROCEDURES {
