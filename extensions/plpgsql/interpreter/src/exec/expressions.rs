@@ -23,31 +23,18 @@ pub(super) struct Bound<'a> {
     result_type: Oid,
     parameterized: bool,
     slots: Vec<usize>,
-    arguments: Option<Vec<ScalarValue>>,
 }
 
 impl Bound<'_> {
-    fn evaluate(&mut self, frame: &[Datum]) -> error::Result<Option<Evaluated>> {
-        let value = if let Some(arguments) = &mut self.arguments {
-            let result = (|| {
-                for &slot in &self.slots {
-                    arguments.push(frame[slot].scalar()?);
-                }
-                self.plan.try_evaluate(arguments)
-            })();
-            arguments.clear();
-            result?
-        } else {
-            let Some(lazy) = self.plan.lazy_evaluator() else { return Ok(None) };
-            lazy.try_evaluate_with(&|index| {
-                static NULL: ScalarValue = ScalarValue::NULL;
-                match &frame[*self.slots.get(index)?] {
-                    Datum::Null => Some(&NULL),
-                    Datum::Scalar(_, value) => Some(value),
-                    _ => None,
-                }
-            })?
-        };
+    fn evaluate(&self, frame: &[Datum]) -> error::Result<Option<Evaluated>> {
+        let value = self.plan.try_evaluate_with(&|index| {
+            static NULL: ScalarValue = ScalarValue::NULL;
+            match &frame[*self.slots.get(index)?] {
+                Datum::Null => Some(&NULL),
+                Datum::Scalar(_, value) => Some(value),
+                _ => None,
+            }
+        })?;
         let Some(value) = value else { return Ok(None) };
         Ok(Some(Evaluated {
             ty: self.result_type,
@@ -63,7 +50,7 @@ impl Execution<'_> {
         expr: &Expression,
         scope: Scope,
     ) -> error::Result<Evaluated> {
-        if let Some(Some(bound)) = self.frame.expressions.get_mut(expr.site) {
+        if let Some(Some(bound)) = self.frame.expressions.get(expr.site) {
             if let Some(result) = bound.evaluate(&self.frame.slots)? {
                 return Ok(result);
             }
@@ -98,7 +85,6 @@ impl Execution<'_> {
                 self.frame.expressions[expr.site] = Some(Box::new(Bound {
                     result_type,
                     parameterized: plan.parameterized(),
-                    arguments: plan.lazy_evaluator().is_none().then(|| Vec::with_capacity(slots.len())),
                     plan,
                     slots,
                 }));

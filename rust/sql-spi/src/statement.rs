@@ -79,19 +79,7 @@ pub enum StreamMode {
     Collect,
 }
 
-/// An evaluation borrows only the SQL slots it actually reads. Missing slots
-/// are distinct from SQL NULL. The callback cannot outlive this evaluation.
-pub trait LazyEvaluator {
-    fn try_evaluate_with<'a>(
-        &self,
-        fetch: &'a dyn Fn(usize) -> Option<&'a ScalarValue>,
-    ) -> Result<Option<ScalarValue>>;
-}
-
 pub trait Plan {
-    /// Available for local plans that can skip operands. A remote plan
-    /// transports one complete argument list without per-slot round trips.
-    fn lazy_evaluator(&self) -> Option<&dyn LazyEvaluator> { None }
     /// Only a proxy can identify a remote plan. The token belongs to this call.
     fn remote_handle(&self) -> Option<u32> { None }
     fn columns(&self) -> &[Column];
@@ -104,6 +92,19 @@ pub trait Plan {
     /// Only valid when expression_parameters returned Some. None means
     /// binding expired before execution. A SQL NULL is Some(ScalarValue::NULL).
     fn try_evaluate(&self, values: &[ScalarValue]) -> Result<Option<ScalarValue>>;
+    /// Borrow values from the current frame for this evaluation only.
+    /// A local plan can request just the slots it uses. The default gathers
+    /// a single argument row for plans that cross a transport boundary.
+    fn try_evaluate_with<'a>(
+        &self,
+        fetch: &'a dyn Fn(usize) -> Option<&'a ScalarValue>,
+    ) -> Result<Option<ScalarValue>> {
+        let ids = self.expression_parameters().ok_or_else(sql_error::invalid_row)?;
+        let values = (0..ids.len())
+            .map(|i| fetch(i).cloned().ok_or_else(sql_error::unsupported))
+            .collect::<Result<Row>>()?;
+        self.try_evaluate(&values)
+    }
     fn read(&self, demand: Demand) -> Result<Output>;
     /// Return false to stop pulling. A loop can execute nested SQL per row.
     fn stream(&self, mode: StreamMode, receive: &mut dyn FnMut(Row) -> Result<bool>) -> Result<()>;

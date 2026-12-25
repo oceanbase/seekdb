@@ -247,8 +247,45 @@ mod tests {
                 let control = ExecControl::default().with_cancellation_probe(&|_| true);
                 assert_eq!(plan.evaluate(&inputs, &context.with_control(&control)),
                     Err(Error::Interrupted(ExecutionInterruption::Cancelled)));
+                let lazy = |values: &[ScalarValue]| plan.evaluate_lazy(&|i| values.get(i), &context);
+                assert_eq!(lazy(&zero), Err(Error::DivisionByZero));
+                assert_eq!(lazy(&inputs[..1]), Err(Error::MissingInput));
+                assert!(lazy(&[int(2), ScalarValue::bigint(i64::MAX)]).is_err());
+                assert_eq!(lazy(&[int(1), ScalarValue::NULL]), Ok(ScalarValue::NULL));
+                assert_eq!(
+                    plan.evaluate_lazy(&|i| inputs.get(i), &context.with_control(&control)),
+                    Err(Error::Interrupted(ExecutionInterruption::Cancelled))
+                );
+                assert_eq!(lazy(&inputs), Ok(expected.clone()));
                 assert_eq!(plan.evaluate(&inputs, &context), Ok(expected));
             }
+        });
+    }
+
+    #[test]
+    fn borrowed_text_arguments_use_current_values_after_an_error() {
+        use crate::{PhysicalExprKind as Kind, PreparedExpression};
+        let text = Oid::TEXT.sql_type();
+        let types = [text.clone(), Oid::INT4.sql_type(), Oid::INT4.sql_type()];
+        let param = |slot: usize| {
+            PhysicalExpr::try_new(Kind::Parameter { slot }, types[slot].clone()).unwrap()
+        };
+        let lower = call(0, procedure::LOWER, [param(0)]);
+        let substring = call(1, procedure::SUBSTR_TEXT_INT4_INT4, [param(0), param(1), param(2)]);
+        let types = types.map(Some);
+        let lower = PreparedExpression::prepare(&lower, &types[..1]).unwrap();
+        let substring = PreparedExpression::prepare(&substring, &types).unwrap();
+        let string = |value| ScalarValue::from_bytes(&text, value).unwrap();
+        let int = ScalarValue::integer;
+        with_test_context(|context| {
+            let mut values = [string(b"ABCDE"), int(2), int(-1)];
+            assert_eq!(lower.evaluate_lazy(&|i| values.get(i), &context), Ok(string(b"abcde")));
+            assert_eq!(
+                substring.evaluate_lazy(&|i| values.get(i), &context),
+                Err(Error::NegativeSubstringLength)
+            );
+            values = [string(b"changed"), int(2), int(3)];
+            assert_eq!(substring.evaluate_lazy(&|i| values.get(i), &context), Ok(string(b"han")));
         });
     }
 

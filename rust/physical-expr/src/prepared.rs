@@ -146,10 +146,6 @@ impl PreparedExpression {
         self.root.retained_bytes() + std::mem::size_of_val(self.parameters.as_ref()) + steps
     }
 
-    pub fn can_skip_parameters(&self) -> bool {
-        matches!(self.evaluation, EvaluationPlan::Tree) && !self.parameters.is_empty()
-    }
-
     /// Fetch and validate parameters as the ordinary executor reaches them.
     pub fn evaluate_lazy<'a>(
         &self,
@@ -157,6 +153,33 @@ impl PreparedExpression {
         context: &EvalContext<'_>,
     ) -> Result<ScalarValue, Error> {
         context.check_iteration(0)?;
+        let input = |slot| -> Result<&ScalarValue, Error> {
+            let value = fetch(slot).ok_or(Error::MissingInput)?;
+            value.validate_type(&self.parameters[slot])?;
+            Ok(value)
+        };
+        if let EvaluationPlan::Direct(slots) = &self.evaluation {
+            let Kind::Call { function, .. } = self.root.kind() else { unreachable!() };
+            match slots.len() {
+                1 => return Ok(function.invoke(std::slice::from_ref(input(slots.start)?), &context.functions)?),
+                2 => {
+                    let args = [input(slots.start)?.clone(), input(slots.start + 1)?.clone()];
+                    return Ok(function.invoke(&args, &context.functions)?);
+                }
+                _ => return context.state.with_arguments(0, |args| {
+                    for slot in slots.clone() {
+                        args.push(input(slot)?.clone());
+                    }
+                    Ok(function.invoke(args, &context.functions)?)
+                }),
+            }
+        }
+        if let EvaluationPlan::Steps(steps) = &self.evaluation {
+            return Self::run_steps(steps, input, context);
+        }
+        if let Kind::Constant(value) = self.root.kind() {
+            return Ok(value.clone());
+        }
         self.root.eval(
             &|_, _| Err(Error::MissingInput),
             &[],
@@ -185,23 +208,7 @@ impl PreparedExpression {
                 let Kind::Call { function, .. } = self.root.kind() else { unreachable!() };
                 Ok(function.invoke(&values[range.clone()], &context.functions)?)
             }
-            EvaluationPlan::Steps(steps) => context.state.with_arguments(0, |stack| {
-                for step in steps {
-                    match step {
-                        Step::Check => context.check_iteration(0)?,
-                        Step::Parameter(slot) => stack.push(values[*slot].clone()),
-                        Step::Literal(value) => stack.push(value.clone()),
-                        Step::Invoke(function, arity) => {
-                            let start = stack.len() - arity;
-                            let value = function.invoke(&stack[start..], &context.functions)?;
-                            stack.truncate(start);
-                            stack.push(value);
-                        }
-                    }
-                }
-                debug_assert_eq!(stack.len(), 1);
-                stack.pop().ok_or(Error::MissingInput)
-            }),
+            EvaluationPlan::Steps(steps) => Self::run_steps(steps, |i| Ok(&values[i]), context),
             EvaluationPlan::Tree => match self.root.kind() {
                 Kind::Constant(value) => Ok(value.clone()),
                 _ => self.root.eval(
@@ -212,5 +219,29 @@ impl PreparedExpression {
                 ),
             },
         }
+    }
+
+    fn run_steps<'a>(
+        steps: &[Step],
+        input: impl Fn(usize) -> Result<&'a ScalarValue, Error>,
+        context: &EvalContext<'_>,
+    ) -> Result<ScalarValue, Error> {
+        context.state.with_arguments(0, |stack| {
+            for step in steps {
+                match step {
+                    Step::Check => context.check_iteration(0)?,
+                    Step::Parameter(slot) => stack.push(input(*slot)?.clone()),
+                    Step::Literal(value) => stack.push(value.clone()),
+                    Step::Invoke(function, arity) => {
+                        let start = stack.len() - arity;
+                        let value = function.invoke(&stack[start..], &context.functions)?;
+                        stack.truncate(start);
+                        stack.push(value);
+                    }
+                }
+            }
+            debug_assert_eq!(stack.len(), 1);
+            stack.pop().ok_or(Error::MissingInput)
+        })
     }
 }
