@@ -1,6 +1,6 @@
 # 原生 SQL 表达式与过程执行复用方案
 
-本文是实施提案。代码基线为 `15ce32a773`，已包含上游 `seekrust` 的 `4d39b17549`。范围限于原生 SQL、SPI 与解释器的调用关系。原生过程性能实验沿用隔离的源码导出，产品不新增原生执行入口。以下阶段均待实施。
+本文记录设计与验收计划。实际保留的改动、撤回的试验及性能边界见[实施结果](native-expression-results.md)。设计基线为 `15ce32a773`，已包含上游 `seekrust` 的 `4d39b17549`。范围限于原生 SQL、SPI 与解释器的调用关系。原生过程性能实验沿用隔离的源码导出，产品不新增原生执行入口。
 
 ## 先回答两个性能问题
 
@@ -30,12 +30,12 @@
 
 PG 仍由 PL 解释器遍历语句。SQL 执行器把表达式初始化成一系列求值步骤，即使不开 JIT 也能复用。SeekDB 的 [物理表达式布局](../../../rust/physical-expr/src/expression/layout.rs) 已能把结果列、函数参数位置预先写入树，[工作区](../../../rust/physical-expr/src/workspace.rs) 提供独立的参数缓冲和行级临时结果。先利用这些能力。只有剖析证明树遍历仍占主要成本，才单独评审是否值得在 SQL 引擎内实现 PG 式步骤序列。
 
-## 新基线已经有了什么
+## 实施前的基线
 
 1. [SQL 分析](../../../rust/sql/src/session/spi.rs)在优化前检查关系、子查询和投影的可变性。[物理计划检查](../../../rust/sql/src/select.rs)要求单列计算投影、单个空输入行、无额外执行义务。[PreparedExpression](../../../rust/physical-expr/src/prepared.rs)进一步限制为内置类型、已知参数、常量、不可变调用及特定比较节点，且限制规模。当前范围比 PG 窄。
 2. [SPI 的 Prepared](../../../rust/sql/src/session/ddl/language/statement.rs)同时拥有计划和本次调用的 host、环境、快照、绑定、初值。把整个对象放进 Session 会延长借用并可能读到旧值。已有的 [命名预处理语句](../../../rust/sql/src/session/prepared.rs)管理 SQL、元数据和使用统计，不能直接视为任意可重用的物理计划。
 3. [解释器](../../../extensions/plpgsql/interpreter/src/exec.rs)在进入循环时建表，按语句种类清空。[表达式入口](../../../extensions/plpgsql/interpreter/src/exec/expressions.rs)按作用域和源码偏移查表，首次运行普通查询，命中后重新收集参数。一次未命中可能使其他位置也丢失绑定。[函数入口](../../../extensions/plpgsql/interpreter/src/lib.rs)每次调用仍执行 compile。
-4. 连续参数根调用可以直接借用切片。嵌套调用目前走 `Evaluation::Standalone`，其通用调用分支会收集到新的 Vec。上游的 `Evaluation::Bound` 已有固定参数槽位和错误清理。上一行的临时值、物理计划和函数程序分别属于三个生命周期。
+4. 连续参数根调用可以直接借用切片。嵌套调用即使使用 `Evaluation::Standalone`，普通 `Call` 节点也通过 [ExpressionState::invoke](../../../rust/physical-expr/src/state.rs) 复用参数容器。P1 的计数纠正了最初对每轮分配的推断。上一行的临时值、物理计划和函数程序分别属于三个生命周期。
 
 ## 目标调用链
 
@@ -57,7 +57,7 @@ SQL 内部继续使用现有的 `PhysicalExpr`、`WorkspaceLayout`、`Expression
 
 ### 接口怎么演进
 
-[sql-spi 的 Plan](../../../rust/sql-spi/src/statement.rs) 已有 `expression_parameters()` 和 `evaluate(values)`。第一步沿用它们，在 SQL 内部接入工作区，无需新增 PL 专用接口。随后把三件事分清。
+[sql-spi 的 Plan](../../../rust/sql-spi/src/statement.rs) 保留 `expression_parameters()`，并将 `evaluate(values)` 改为 `try_evaluate(values)`。仅在执行前绑定已过期时返回 `Ok(None)`。SQL NULL 返回 `Ok(Some(ScalarValue::NULL))`，执行错误直接传播。对应的 SPI 响应类型变化要求同步构建插件和宿主。
 
 - **准备**时由 SQL 返回参数契约与结果描述。SQL 可以保留只读准备成果，调用方只保存当前作用域内有意义的引用。一个位置只保留当前有效的类型组合，避免参数类型变化导致无限增长。
 - **重新绑定**时传入当前执行环境和参数。SQL 在执行前确认依赖，必要时从源码重新准备。若参数顺序或类型契约变化，通知语言层重建映射，禁止沿用旧槽位。普通查询也要能接收新参数，现有 `read(demand)` 只能读最初绑定的值。
@@ -75,7 +75,7 @@ SQL 内部继续使用现有的 `PhysicalExpr`、`WorkspaceLayout`、`Expression
 - 只在测试或剖析构建中计数。分别记录函数编译、SQL 解析和规划、直接求值、普通执行、失效重建、参数分配、转换准备、工作区创建及峰值内存。计数构建与计时构建分开。
 - 先证明 `SELECT $1 + $2` 等真实计划能命中当前入口，同时让不满足条件的语句继续执行完整查询。保留可强制走普通 SQL 的测试对照，用它比较结果、错误和副作用。
 
-### 1. SQL 引擎复用工作区
+### 1. SQL 引擎复用工作区（试验已撤回）
 
 - 在 [CompiledQuery::prepare_expression](../../../rust/sql/src/select.rs) 提取单列根时保留投影已有的 layout。为一次执行准备工作区，复用 `workspace.row().evaluate_output_with_values(...)`，无输入行时拒绝任何 Input 访问。每轮归还 row，错误路径也清空已写入参数。第一版仍拒绝投影 memo 和未知节点。
 - [PreparedExpression](../../../rust/physical-expr/src/prepared.rs) 只保存只读契约。连续参数直接借用的判断和执行入口与 `evaluate_without_row` 共用，保留类型、长度与中断检查。工作区按需创建，避免简单根调用多付初始化成本。
