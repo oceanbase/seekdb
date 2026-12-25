@@ -1819,7 +1819,11 @@ impl Session {
         &self,
         probe: &'a (dyn Fn(Instant) -> bool + Sync),
     ) -> ExecContext<'a> {
-        self.read_deadlines().with_cancellation_probe(probe)
+        if self.worker.is_some() {
+            self.read_deadlines().with_cancellation_probe(probe)
+        } else {
+            self.read_deadlines().with_frontend_probe(probe)
+        }
     }
 
     fn read_deadlines(&self) -> ExecContext<'static> {

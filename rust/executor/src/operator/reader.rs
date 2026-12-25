@@ -31,6 +31,7 @@ pub use sql_function::ExecutionInterruption as ReadInterruption;
 #[derive(Clone, Copy, Default)]
 pub struct ExecContext<'a> {
     execution: physical_expr::ExecControl<'a>,
+    periodic_probe: bool,
     pub(crate) sort_target: Option<usize>,
     pub(crate) sort_bound: Option<usize>,
     spill_limit: Option<u64>,
@@ -380,7 +381,17 @@ impl<'a> ExecContext<'a> {
     }
 
     pub fn with_cancellation_probe(self, probe: &'a (dyn Fn(Instant) -> bool + Sync)) -> Self {
-        Self { execution: self.execution.with_cancellation_probe(probe), ..self }
+        Self { execution: self.execution.with_cancellation_probe(probe), periodic_probe: false, ..self }
+    }
+
+    /// A rate-limited frontend check can share one poll counter across
+    /// short expressions. Installing a worker stop probe cancels this hint.
+    pub fn with_frontend_probe(self, probe: &'a (dyn Fn(Instant) -> bool + Sync)) -> Self {
+        Self { periodic_probe: true, ..self.with_cancellation_probe(probe) }
+    }
+
+    pub(crate) fn expression_poll(self) -> Option<physical_expr::InterruptPoll> {
+        self.periodic_probe.then(physical_expr::InterruptPoll::default)
     }
 
     #[inline]

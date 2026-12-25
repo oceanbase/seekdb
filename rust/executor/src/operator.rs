@@ -89,6 +89,29 @@ mod tests {
     use super::*;
 
     #[test]
+    fn worker_stop_interrupts_the_next_expression_after_a_frontend_probe() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        let stopped = AtomicBool::new(false);
+        let stop = |_| stopped.load(Ordering::Acquire);
+        let frontend = ExecContext::default().with_frontend_probe(&|_| false);
+        let worker = frontend.with_cancellation_probe(&stop);
+        physical_expr::with_test_context(|eval| {
+            let execution = worker.execution();
+            let poll = worker.expression_poll();
+            let eval = physical_expr::EvalContext {
+                interrupt_poll: poll.as_ref(),
+                ..eval.with_control(&execution)
+            };
+            assert_eq!(eval.check_iteration(0), Ok(()));
+            stopped.store(true, Ordering::Release);
+            assert_eq!(
+                eval.check_iteration(0),
+                Err(physical_expr::Error::Interrupted(ReadInterruption::Cancelled))
+            );
+        });
+    }
+
+    #[test]
     fn selective_limit_stops_after_the_last_qualifying_row() {
         use values::ScalarValue;
         let mut reads = 0i64;

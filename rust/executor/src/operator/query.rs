@@ -232,7 +232,8 @@ pub fn execute<R: StatementReader>(
         }
     };
     let execution = control.execution();
-    let eval = eval.with_control(&execution);
+    let poll = control.expression_poll();
+    let eval = EvalContext { interrupt_poll: poll.as_ref(), ..eval.with_control(&execution) };
     let ordered = crate::operator::projection::needs_row_order(&plan.root);
     let slots = crate::operator::projection::scan_slots(&plan.root);
     instantiate(
