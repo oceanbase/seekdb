@@ -741,7 +741,7 @@ impl Session {
         if let Some(handler) = &handler {
             ddl.require_language(handler.oid)?;
             handler.validate(sql_spi::Validation::Function {
-                types: &super::language::Schema(resolver),
+                types: &super::language::Schema::new(resolver),
                 definition: sql_spi::Definition {
                     name: name.table, source: body.source, names: &names, args: &args, result: &result,
                     returns_set: body.returns_set, outputs: &outputs, bindings: &bindings,

@@ -18,15 +18,67 @@ use super::*;
 use catalog::Resolver;
 use sql_spi::{ColumnType, Slot, Types};
 
-pub(in crate::session::ddl) struct Schema<'a, 'b>(pub(in crate::session::ddl) Resolver<'a, 'b>);
+// The statement's routine entry already guards the catalog generation,
+// caller role and absence of a temporary namespace. Record settings only
+// if the compiler asks for an unqualified name.
+#[derive(Default)]
+pub(super) struct TypeNames {
+    settings: std::sync::OnceLock<variables::PlanSettings>,
+    entries: std::sync::Mutex<Vec<(Box<str>, Oid)>>,
+}
+
+pub(in crate::session::ddl) struct Schema<'a, 'b> {
+    resolver: Resolver<'a, 'b>,
+    names: Option<(&'b TypeNames, &'b variables::SessionSettings)>,
+}
+
+impl<'a, 'b> Schema<'a, 'b> {
+    pub(in crate::session::ddl) fn new(resolver: Resolver<'a, 'b>) -> Self {
+        Self { resolver, names: None }
+    }
+
+    pub(super) fn with_names(
+        mut self,
+        names: &'b TypeNames,
+        settings: &'b variables::SessionSettings,
+    ) -> Self {
+        self.names = Some((names, settings));
+        self
+    }
+}
 
 trait Lookup {
     fn lookup<T>(&self, f: impl FnOnce(Resolver<'_, '_>) -> error::Result<T>) -> error::Result<T>;
+
+    fn named_type(&self, schema: Option<&str>, name: &str) -> error::Result<Option<Oid>> {
+        self.lookup(|r| Ok(r.type_oid(schema, name)?))
+    }
 }
 
 impl Lookup for Schema<'_, '_> {
     fn lookup<T>(&self, f: impl FnOnce(Resolver<'_, '_>) -> error::Result<T>) -> error::Result<T> {
-        f(self.0)
+        f(self.resolver)
+    }
+
+    fn named_type(&self, schema: Option<&str>, name: &str) -> error::Result<Option<Oid>> {
+        let Some((names, _)) = self.names.filter(|(names, settings)| {
+            schema.is_none()
+                && names.settings.get_or_init(|| settings.plan_settings()).matches(settings)
+        }) else {
+            return Ok(self.resolver.type_oid(schema, name)?);
+        };
+        if let Some((_, oid)) = names.entries.lock().unwrap().iter().find(|(n, _)| n.as_ref() == name) {
+            return Ok(Some(*oid));
+        }
+        // Do not hold the lock during catalog or privilege checks.
+        let oid = self.resolver.type_oid(schema, name)?;
+        if let Some(id) = oid.filter(|id| id.is_builtin()) {
+            let mut entries = names.entries.lock().unwrap();
+            if entries.len() < 16 && name.len() <= 63 {
+                entries.push((name.into(), id));
+            }
+        }
+        Ok(oid)
     }
 }
 
@@ -76,7 +128,7 @@ macro_rules! implement_types {
                 })
             }
             fn type_oid(&self, schema: Option<&str>, name: &str) -> error::Result<Option<Oid>> {
-                self.lookup(|r| Ok(r.type_oid(schema, name)?))
+                self.named_type(schema, name)
             }
             fn namespace_oid(&self, name: &str) -> error::Result<Option<Oid>> {
                 self.lookup(|r| Ok(r.namespace_oid(name)?))

@@ -42,6 +42,7 @@ pub(super) fn stack_bounds() -> parser::StackBounds {
 /// Statement-local function entry, like the resolved call information at
 /// a SQL call site. No frame, arguments, access, or transaction are retained.
 struct Routine {
+    types: types::TypeNames,
     name: String,
     signature: String,
     block: catalog::BlockFunction,
@@ -176,7 +177,7 @@ impl Session {
                         .specialize(polymorphic, |oid| resolver.function_type(oid))?;
                 }
                 let handler = self.instance.languages.handler(resolver, language)?;
-                Ok(Routine { name, block, signature, handler })
+                Ok(Routine { name, block, signature, handler, types: Default::default() })
             };
             // Only an unmodified top-level caller can reuse authorization
             // and search-path decisions from this statement's snapshot.
@@ -192,7 +193,7 @@ impl Session {
                 }
                 None => Arc::new(load()?),
             };
-            let Routine { name, signature, block, handler } = routine.as_ref();
+            let Routine { name, signature, block, handler, .. } = routine.as_ref();
             let local;
             let parent = settings;
             let scoped = routine.scoped();
@@ -264,7 +265,7 @@ impl Session {
                     Call {
                         oid,
                         signature,
-                        types: &Schema(resolver),
+                        types: &Schema::new(resolver).with_names(&routine.types, caller),
                         arguments: args,
                         definition: Definition {
                             name,

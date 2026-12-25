@@ -114,7 +114,7 @@ impl Session {
                     arguments: &action.arguments,
                     old: call.old.map(visible),
                     new: call.new.map(visible),
-                    types: &Schema(resolver),
+                    types: &Schema::new(resolver),
                 }),
                 None,
             );
