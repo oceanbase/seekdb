@@ -328,6 +328,9 @@ pub(super) fn returns(
         )
         .into());
     }
+    // A polymorphic result needs signature validation even when every input
+    // is concrete. Resolving it as a column would report the wrong error.
+    let validate_polymorphic = procedural || (!body.language_c && !body.internal);
     let result = match declared {
         Some(oid)
             if body.returns_set && outputs.len() == 1 && outputs[0].1 == oid && !body.plpgsql =>
@@ -367,8 +370,9 @@ pub(super) fn returns(
             }
             ty
         }
-        Some(oid) if (procedural || polymorphic_sql || polymorphic_block)
-            && outputs.is_empty() && oid.family().is_some() => oid.sql_type(),
+        Some(oid) if validate_polymorphic && outputs.is_empty() && oid.family().is_some() => {
+            oid.sql_type()
+        }
         Some(Oid::ANYELEMENT) if (body.language_c || body.window) && outputs.is_empty() => {
             if !args.iter().any(|ty| ty.oid() == Oid::ANYELEMENT) {
                 return Err(Diagnostic::error(
@@ -410,7 +414,7 @@ pub(super) fn returns(
             resolver.require_type_usage(ty.oid())?;
         }
     }
-    if procedural || (!body.language_c && !body.internal) {
+    if validate_polymorphic {
         for oid in std::iter::once(result.oid()).chain(outputs.iter().map(|(_, ty)| *ty)) {
             if let Some(required) = oid.missing_polymorphic_input(args) {
                 let mut error = Diagnostic::error(

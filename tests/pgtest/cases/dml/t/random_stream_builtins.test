@@ -77,7 +77,7 @@ SELECT round(pi()::numeric, 6) AS pi_approx, numrange(1.5, 3.5, '[)') AS nr;
 SELECT jsonb_path_query_array('[3,2,1]'::jsonb, '$[0,0,2]') AS dup_order;
 SELECT jsonb_path_query_array('[1,2.00,3]'::jsonb, '$[*] ? (@ >= $min)', '{"min":2}') AS var_scale;
 SELECT jsonb_path_query_array(target => '{"a":1}'::jsonb, path => 'strict $.b', silent => true) AS silent_named;
---error 22P02
+--error 2203A
 SELECT jsonb_path_query_array('{"a":1}'::jsonb, 'strict $.b', '{}', false);
 SELECT '[1, 1, 2]'::jsonb @? '$[*] ? (@ == 1)' AS exists_ok,
        '[1, 2]'::jsonb @@ '$[*] == 2' AS match_ok;
