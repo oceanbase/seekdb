@@ -18,9 +18,9 @@
 use super::*;
 use crate::session::{environment::Environment, output_batch_size, ReadPlan};
 use sql_spi::{
-    Arguments, Bind, Column, CommandKind, Demand, Executed, Output, Plan, Purpose, Row, Statements,
+    Arguments, Bind, Column, CommandKind, Demand, Executed, Output, Plan, Purpose, Row, Statements, StreamMode,
 };
-use std::num::NonZeroUsize;
+use std::{num::NonZeroUsize, sync::Arc};
 
 pub(super) fn columns(columns: &[crate::SelectColumn]) -> error::Result<Vec<Column>> {
     columns
@@ -69,6 +69,66 @@ fn shift_position(error: error::Error, prefix: usize) -> error::Error {
     })
 }
 
+/// Immutable, row-independent SQL. No caller, snapshot or first parameter
+/// values may escape through this object.
+struct ScalarPlan {
+    expression: physical_expr::PreparedExpression,
+    ids: Vec<usize>,
+    columns: Vec<Column>,
+}
+
+struct ScalarExecution<'a, 'call, 'tx> {
+    host: &'a Invocation<'call, 'tx>,
+    plan: Arc<ScalarPlan>,
+    initial: Row,
+}
+
+impl Plan for ScalarExecution<'_, '_, '_> {
+    fn columns(&self) -> &[Column] {
+        &self.plan.columns
+    }
+
+    fn parameterized(&self) -> bool {
+        !self.initial.is_empty()
+    }
+
+    fn constant(&self) -> bool {
+        false
+    }
+
+    fn expression_parameters(&self) -> Option<&[usize]> {
+        Some(&self.plan.ids)
+    }
+
+    fn evaluate(&self, values: &[ScalarValue]) -> error::Result<ScalarValue> {
+        let host = self.host;
+        let control = host.run.control.execution();
+        let calls = host.expression_calls.get_or_init(|| {
+            Box::new(functions::Calls::new(host.session, host.expression_access)
+                .with_settings(host.run.settings))
+        });
+        calls.evaluate(|context| Ok(self.plan.expression.evaluate(values, context.with_control(&control))?))
+    }
+
+    fn read(&self, demand: Demand) -> error::Result<Output> {
+        let value = self.evaluate(&self.initial)?;
+        Ok(Output {
+            processed: 1,
+            first: (!matches!(demand, Demand::Discard)).then(|| vec![value]),
+        })
+    }
+
+    fn stream(&self, _: StreamMode, receive: &mut dyn FnMut(Row) -> error::Result<bool>) -> error::Result<()> {
+        receive(vec![self.evaluate(&self.initial)?])?;
+        Ok(())
+    }
+
+    fn open(self: Box<Self>, _: &str, _: &[u8], _: Option<bool>, _: bool) -> error::Result<u64> {
+        // OPEN requires Purpose::Cursor, whose preparation keeps the full query.
+        Err(sql_error::unsupported())
+    }
+}
+
 struct Prepared<'a, 'call, 'tx> {
     host: &'a Invocation<'call, 'tx>,
     env: Environment<'a>,
@@ -79,7 +139,6 @@ struct Prepared<'a, 'call, 'tx> {
     columns: Vec<Column>,
     args: Arguments,
     constant: bool,
-    expression: Option<(physical_expr::PreparedExpression, Vec<usize>)>,
     prefix: usize,
 }
 
@@ -114,18 +173,11 @@ impl Plan for Prepared<'_, '_, '_> {
     }
 
     fn expression_parameters(&self) -> Option<&[usize]> {
-        self.expression.as_ref().map(|(_, ids)| ids.as_slice())
+        None
     }
 
-    fn evaluate(&self, values: &[ScalarValue]) -> error::Result<ScalarValue> {
-        let (expression, _) = self.expression.as_ref().ok_or_else(sql_error::invalid_row)?;
-        let host = self.host;
-        let control = host.run.control.execution();
-        let calls = host.expression_calls.get_or_init(|| {
-            Box::new(functions::Calls::new(host.session, host.expression_access)
-                .with_settings(host.run.settings))
-        });
-        calls.evaluate(|context| Ok(expression.evaluate(values, context.with_control(&control))?))
+    fn evaluate(&self, _: &[ScalarValue]) -> error::Result<ScalarValue> {
+        Err(sql_error::invalid_row())
     }
 
     fn read(&self, demand: Demand) -> error::Result<Output> {
@@ -511,18 +563,16 @@ impl Statements for Invocation<'_, '_> {
         let Access {
             bindings, snapshot, ..
         } = access;
-        let expression = if reusable && bindings.borrow().is_empty() {
-            plan.prepare_expression(&args.types).map(|expr| {
+        if reusable && bindings.borrow().is_empty() {
+            if let Some(expression) = plan.prepare_expression(&args.types) {
                 if ids.is_empty() {
                     ids.extend(0..args.types.len());
                 }
-                (expr, ids)
-            })
-        } else {
-            None
-        };
+                let plan = Arc::new(ScalarPlan { expression, ids, columns });
+                return Ok(Box::new(ScalarExecution { host: self, plan, initial: args.values }));
+            }
+        }
         Ok(Box::new(Prepared {
-            expression,
             prefix,
             host: self,
             env,
