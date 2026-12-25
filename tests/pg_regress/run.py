@@ -23,7 +23,9 @@ import signal
 import socket
 import subprocess
 import sys
+import tempfile
 import time
+from collections import Counter
 from pathlib import Path
 from typing import Dict, List, Optional, Set, Tuple
 
@@ -195,16 +197,31 @@ def wait_for_pg_ready(
     probe_db: str,
     proc: subprocess.Popen,
     timeout_sec: int,
-) -> None:
+    run_dir: Path,
+) -> int:
     deadline = time.monotonic() + max(1, timeout_sec)
     last_err = ""
     while time.monotonic() < deadline:
         if proc.poll() is not None:
             raise RuntimeError(f"Spawned seekdb process exited early with code {proc.returncode}")
+        if port == 0:
+            # As in pgtest, wait for this child to publish its bound port.
+            try:
+                record = (run_dir / "run" / "instance.lock").read_text(encoding="ascii")
+            except FileNotFoundError:
+                record = ""
+            match = re.fullmatch(rf"{proc.pid}\n([0-9]+)\n", record)
+            if not match:
+                last_err = "waiting for instance.lock"
+                time.sleep(0.05)
+                continue
+            port = int(match.group(1))
+            if not 1 <= port <= 65535:
+                raise RuntimeError(f"Invalid port in instance.lock: {port}")
         try:
             res = run_psql_query(psql_bin, env, host, port, user, probe_db, "SELECT 1", timeout=5)
             if res.returncode == 0:
-                return
+                return port
             last_err = (res.stderr or res.stdout).strip()
         except subprocess.TimeoutExpired:
             last_err = "psql probe timed out"
@@ -328,7 +345,7 @@ def resolve_schedule(script_dir: Path, suite: str, schedule_arg: Optional[str]) 
         return schedules_dir / "gate.schedule"
     if schedule_arg == "basic":
         return schedules_dir / "basic_track.schedule"
-    if schedule_arg == "core":
+    if schedule_arg in ("core", "ci"):
         return script_dir / "core" / "parallel_schedule"
     if schedule_arg == "full":
         if suite == "isolation":
@@ -343,6 +360,48 @@ def resolve_schedule(script_dir: Path, suite: str, schedule_arg: Optional[str]) 
         if alt.is_file():
             return alt
     return custom.resolve()
+
+
+def prepare_ci_schedule(core_dir: Path, schedule_path: Path, expected_dir: Path) -> Set[str]:
+    # ci.list selects cases. Only the core schedule determines order and parallelism.
+    cases: Set[str] = set()
+    for line in (core_dir.parent / "ci.list").read_text(encoding="utf-8").splitlines():
+        name = line.strip()
+        if not name or name.startswith("#"):
+            continue
+        if not re.fullmatch(r"[a-zA-Z0-9_]+", name):
+            raise ValueError(f"Invalid case name in ci.list: {name!r}")
+        if name in cases:
+            raise ValueError(f"Duplicate case in ci.list: {name}")
+        cases.add(name)
+    if not cases:
+        raise ValueError("ci.list is empty")
+
+    groups = []
+    scheduled = Counter()
+    for line in (core_dir / "parallel_schedule").read_text(encoding="utf-8").splitlines():
+        if not line.strip() or line.startswith("#"):
+            continue
+        if not line.startswith("test: "):
+            raise ValueError(f"Invalid core schedule line: {line!r}")
+        group = [name for name in line.split()[1:] if name in cases]
+        if group:
+            groups.append("test: " + " ".join(group))
+            scheduled.update(group)
+    for name in sorted(cases):
+        if scheduled[name] != 1:
+            raise ValueError(f"Expected {name} once in core/parallel_schedule, found {scheduled[name]}")
+        if not (core_dir / "sql" / f"{name}.sql").is_file():
+            raise ValueError(f"Missing core/sql/{name}.sql")
+
+    # pg_regress also accepts *_N.out beside the primary output. Keep CI strict.
+    expected = expected_dir / "expected"
+    expected.mkdir()
+    for name in cases:
+        filename = f"{name}.out"
+        shutil.copyfile(core_dir / "expected" / filename, expected / filename)
+    schedule_path.write_text("\n".join(groups) + "\n", encoding="utf-8")
+    return cases
 
 
 def load_unsupported_tests(path: Path) -> Set[str]:
@@ -441,7 +500,8 @@ def main() -> int:
     parser.add_argument("--seekdb-arg", action="append", default=[], help="Extra argument forwarded to seekdb binary (repeatable)")
     parser.add_argument("--startup-timeout", type=int, default=60, help="Seconds to wait for self-started seekdb readiness")
     parser.add_argument("--suite", choices=("regress", "isolation"), default="regress")
-    parser.add_argument("--schedule", default="", help="psql | gate | basic | core | full | <custom schedule path>")
+    parser.add_argument("--schedule", default="",
+                        help="psql | gate | basic | core | ci (filter core by ci.list) | full | <custom schedule path>")
     parser.add_argument("--user", default="")
     parser.add_argument("--dbname", default="")
     parser.add_argument("--maintenance-db", default="")
@@ -458,9 +518,10 @@ def main() -> int:
 
     schedule_path = resolve_schedule(script_dir, args.suite, args.schedule)
     local_psql = schedule_path == script_dir / "schedules" / "psql.schedule"
+    ci = args.schedule == "ci"
     core = schedule_path == script_dir / "core" / "parallel_schedule"
     if core and args.suite != "regress":
-        parser.error("--schedule core requires --suite regress")
+        parser.error(f"--schedule {args.schedule} requires --suite regress")
     if args.use_server_timezone and args.suite != "regress":
         parser.error("--use-server-timezone requires --suite regress")
     if local_psql and args.suite != "regress":
@@ -533,13 +594,25 @@ def main() -> int:
 
     start_ts = time.monotonic()
     server_crashed = False
+    ci_expected = None
     try:
+        if ci:
+            # pg_regress looks in outputdir/sql before inputdir/sql.
+            if (output_dir / "sql").exists():
+                parser.error("Use a CI output directory without SQL overrides")
+            schedule_path = output_dir / "ci.schedule"
+            ci_expected = tempfile.TemporaryDirectory(dir=output_dir)
+            try:
+                ci_cases = prepare_ci_schedule(input_dir, schedule_path, Path(ci_expected.name))
+            except (OSError, ValueError) as exc:
+                parser.error(str(exc))
+
         if has_seekdb:
             run_dir = Path(args.run_dir).resolve()
             run_dir.mkdir(parents=True, exist_ok=True)
             ipv6 = "--ipv6" in args.seekdb_arg
             host = "::1" if ipv6 else "127.0.0.1"
-            port = args.port if args.port > 0 else find_free_port(ipv6)
+            port = args.port if ci or args.port > 0 else find_free_port(ipv6)
             seekdb_bin = str(Path(args.seekdb).resolve())
             seekdb_cmd = [seekdb_bin, f"--port={port}"] + list(args.seekdb_arg)
             server_log_path = run_dir / "seekdb_server.log"
@@ -552,12 +625,15 @@ def main() -> int:
             if core:
                 # Only the server started for this run needs access to COPY fixtures.
                 server_env = os.environ.copy()
-                server_env.setdefault("SEEKDB_COPY_ROOT", str(input_dir / "data"))
+                if ci or "SEEKDB_COPY_ROOT" not in server_env:
+                    server_env["SEEKDB_COPY_ROOT"] = str(input_dir / "data")
                 popen_kwargs["env"] = server_env
             if os.name != "nt":
                 popen_kwargs["start_new_session"] = True
             spawned_proc = subprocess.Popen(seekdb_cmd, **popen_kwargs)
-            wait_for_pg_ready(psql_bin, env, host, port, user, maintenance_db, spawned_proc, args.startup_timeout)
+            port = wait_for_pg_ready(
+                psql_bin, env, host, port, user, maintenance_db, spawned_proc, args.startup_timeout, run_dir
+            )
         else:
             host, port = parse_endpoint(args.database)
 
@@ -577,7 +653,7 @@ def main() -> int:
         ]
         if args.suite == "regress":
             if core:
-                cmd.append(f"--expecteddir={input_dir}")
+                cmd.append(f"--expecteddir={ci_expected.name if ci_expected else input_dir}")
             if args.use_server_timezone:
                 # pg_regress overrides PGTZ after startup, before invoking psql.
                 cmd.append("--launcher=env -u PGTZ")
@@ -609,6 +685,8 @@ def main() -> int:
         stop_process(spawned_proc)
         if server_log_fh is not None:
             server_log_fh.close()
+        if ci_expected is not None:
+            ci_expected.cleanup()
 
     duration_sec = round(time.monotonic() - start_ts, 3)
     passed_tests, failed_tests = parse_tap_results(runner_output)
@@ -667,6 +745,14 @@ def main() -> int:
 
     total_tests = len(passed_tests) + len(failed_tests)
     has_fatal_server_error = len(fatal_reasons) > 0
+    coverage_error = ""
+    if ci:
+        # Check what pg_regress actually ran against the allowlist.
+        planned = Counter(ci_cases)
+        executed = Counter(str(item["name"]) for item in passed_tests + failed_tests)
+        if planned != executed:
+            coverage_error = (f"ci must run each listed case once. Missing {sorted(planned - executed)}, "
+                              f"unexpected or repeated {sorted(executed - planned)}")
 
     summary: Dict[str, object] = {
         "suite": args.suite,
@@ -690,6 +776,9 @@ def main() -> int:
         "output_dir": str(output_dir),
     }
 
+    if coverage_error:
+        summary["coverage_error"] = coverage_error
+        print(coverage_error, file=sys.stderr)
     summary_path = output_dir / "summary.json"
     summary_path.write_text(json.dumps(summary, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
 
@@ -711,7 +800,7 @@ def main() -> int:
 
     if has_fatal_server_error:
         return 3
-    if runner_proc.returncode != 0 or len(failed_tests) > 0 or total_tests == 0:
+    if runner_proc.returncode != 0 or len(failed_tests) > 0 or total_tests == 0 or coverage_error:
         return 1
     return 0
 
