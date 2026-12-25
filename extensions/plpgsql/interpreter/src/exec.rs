@@ -364,6 +364,10 @@ impl Execution<'_> {
 
     fn statements(&mut self, body: &[Statement]) -> error::Result<Flow> {
         let control = self.host;
+        // A loop can repeatedly enter an empty body without executing a statement.
+        if body.is_empty() {
+            control.check()?;
+        }
         for stmt in body {
             control.check()?;
             self.host.location(stmt.line, stmt.action.label());
