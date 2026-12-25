@@ -186,6 +186,78 @@ mod tests {
     }
 
     #[test]
+    fn prepared_boolean_lists_stop_at_a_decisive_input_even_after_null() {
+        use crate::{PhysicalExprKind as Kind, PreparedExpression};
+
+        let boolean = Oid::BOOL.sql_type();
+        let inputs = (0..3).map(|slot| {
+            PhysicalExpr::try_new(Kind::Parameter { slot }, boolean.clone()).unwrap()
+        }).collect::<Vec<_>>();
+        let types = [(); 3].map(|_| Some(boolean.clone()));
+        let values = [Some(true), None, Some(false)];
+        let scalar = |v: Option<bool>| v.map_or(ScalarValue::NULL, ScalarValue::boolean);
+        with_test_context(|context| {
+            for decisive in [false, true] {
+                let kind = if decisive { Kind::Or(inputs.clone()) } else { Kind::And(inputs.clone()) };
+                let root = PhysicalExpr::try_new(kind, boolean.clone()).unwrap();
+                let plan = PreparedExpression::prepare(&root, &types).unwrap();
+                for a in values {
+                    for b in values {
+                        for c in values {
+                            let args = [a, b, c];
+                            let stop = args.iter().position(|v| *v == Some(decisive));
+                            let expected = if stop.is_some() {
+                                Some(decisive)
+                            } else if args.contains(&None) {
+                                None
+                            } else {
+                                Some(!decisive)
+                            };
+                            let row = args.map(scalar);
+                            let next = std::cell::Cell::new(0);
+                            let result = plan.evaluate_lazy(&|slot| {
+                                assert_eq!(slot, next.get());
+                                next.set(slot + 1);
+                                row.get(slot)
+                            }, &context);
+                            assert_eq!(result, Ok(scalar(expected)));
+                            assert_eq!(next.get(), stop.map_or(3, |i| i + 1));
+                            assert_eq!(plan.evaluate(&row, &context), result);
+                        }
+                    }
+                }
+            }
+        });
+    }
+
+    #[test]
+    fn prepared_negation_and_null_tests_follow_three_valued_logic() {
+        use crate::{PhysicalExprKind as Kind, PreparedExpression};
+
+        let boolean = Oid::BOOL.sql_type();
+        let input = PhysicalExpr::try_new(Kind::Parameter { slot: 0 }, boolean.clone()).unwrap();
+        let prepare = |kind| {
+            let expr = PhysicalExpr::try_new(kind, boolean.clone()).unwrap();
+            PreparedExpression::prepare(&expr, &[Some(boolean.clone())]).unwrap()
+        };
+        let not = prepare(Kind::Not(input.clone()));
+        let defined = prepare(Kind::IsNotNull(input));
+        let yes = ScalarValue::boolean(true);
+        let no = ScalarValue::boolean(false);
+        with_test_context(|context| {
+            for (value, expected) in [
+                (no.clone(), yes.clone()),
+                (ScalarValue::NULL, ScalarValue::NULL),
+                (yes, no),
+            ] {
+                let row = std::slice::from_ref(&value);
+                assert_eq!(not.evaluate(row, &context), Ok(expected));
+                assert_eq!(defined.evaluate(row, &context), Ok(ScalarValue::boolean(!value.is_null())));
+            }
+        });
+    }
+
+    #[test]
     fn a_nested_case_consumes_only_the_selected_branch() {
         use crate::{PhysicalExprKind as Kind, PreparedExpression};
         let ty = Oid::INT4.sql_type();

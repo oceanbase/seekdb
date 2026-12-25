@@ -114,7 +114,9 @@ struct Call {
 enum Step {
     Load(usize, Operand),
     Assign(usize, ValueCheck),
-    IsNull(usize, SqlType),
+    NullTest { slot: usize, ty: SqlType, negated: bool },
+    Not(usize),
+    Bool { slot: usize, input: usize, decisive: bool, target: usize },
     Check(usize),
     Direct(usize, Call),
     Apply(usize, Arc<sql_function::FunctionInfo>, Operand),
@@ -175,9 +177,41 @@ impl EvaluationPlan {
                     }
                     steps.push(Step::Invoke(base, function.clone(), arguments.len()));
                 }
-                Kind::IsNull(input) => {
+                Kind::IsNull(input) | Kind::IsNotNull(input) => {
                     lower(input, steps, base, width)?;
-                    steps.push(Step::IsNull(base, input.result_type().clone()));
+                    steps.push(Step::NullTest {
+                        slot: base,
+                        ty: input.result_type().clone(),
+                        negated: matches!(expr.kind(), Kind::IsNotNull(_)),
+                    });
+                }
+                Kind::Not(input) if input.result_type().oid() == sql_types::Oid::BOOL => {
+                    lower(input, steps, base, width)?;
+                    steps.push(Step::Not(base));
+                }
+                Kind::And(inputs) | Kind::Or(inputs) if !inputs.is_empty() => {
+                    // The first operand initializes the running result. Keep
+                    // it (including NULL) while evaluating the remaining terms.
+                    let decisive = matches!(expr.kind(), Kind::Or(_));
+                    let mut exits = Vec::with_capacity(inputs.len());
+                    for (index, term) in inputs.iter().enumerate() {
+                        if term.result_type().oid() != sql_types::Oid::BOOL {
+                            return None;
+                        }
+                        if index.is_multiple_of(EvalContext::CHECK_INTERVAL) {
+                            check(steps, index);
+                        }
+                        let input = base + usize::from(index != 0);
+                        lower(term, steps, input, width)?;
+                        exits.push(steps.len());
+                        steps.push(Step::Bool { slot: base, input, decisive, target: 0 });
+                    }
+                    let end = steps.len();
+                    for exit in exits {
+                        if let Step::Bool { target, .. } = &mut steps[exit] {
+                            *target = end;
+                        }
+                    }
                 }
                 Kind::AssignSqlValue { input, target } if input.result_type() == target => {
                     lower(input, steps, base, width)?;
@@ -231,7 +265,7 @@ impl EvaluationPlan {
                     };
                 }
             }
-        } else if !matches!(root.kind(), Kind::Case { .. } | Kind::AssignSqlValue { .. }) {
+        } else if matches!(root.kind(), Kind::Constant(_) | Kind::Parameter { .. }) {
             return Self::Tree { memo_slots: 0 };
         }
         let mut steps = Vec::new();
@@ -341,11 +375,11 @@ impl PreparedExpression {
             Ok(value)
         };
         match &self.evaluation {
-            EvaluationPlan::Call(call, _) => return call.invoke(input, context),
+            EvaluationPlan::Call(call, _) => call.invoke(input, context),
             EvaluationPlan::AssignCall(call, target) => {
-                return target.assign(call.invoke(input, context)?, context);
+                target.assign(call.invoke(input, context)?, context)
             }
-            EvaluationPlan::Steps { code, slots } => return Self::run_steps(code, *slots, input, context),
+            EvaluationPlan::Steps { code, slots } => Self::run_steps(code, *slots, input, context),
             EvaluationPlan::Tree { memo_slots } => {
                 self.evaluate_tree(*memo_slots, &[], Some(fetch), context)
             }
@@ -415,8 +449,23 @@ impl PreparedExpression {
                             pc = *target;
                         }
                     }
-                    Step::IsNull(slot, ty) => {
-                        slots[*slot] = ScalarValue::boolean(slots[*slot].view(ty)?.is_null());
+                    Step::NullTest { slot, ty, negated } => {
+                        slots[*slot] = ScalarValue::boolean(slots[*slot].view(ty)?.is_null() ^ negated);
+                    }
+                    Step::Not(slot) => {
+                        if let Some(value) = slots[*slot].as_i64()? {
+                            slots[*slot] = ScalarValue::boolean(value == 0);
+                        }
+                    }
+                    Step::Bool { slot, input, decisive, target } => {
+                        match slots[*input].as_i64()? {
+                            Some(value) if (value != 0) == *decisive => {
+                                slots[*slot] = ScalarValue::boolean(*decisive);
+                                pc = *target;
+                            }
+                            None => slots[*slot] = ScalarValue::NULL,
+                            _ => {}
+                        }
                     }
                     Step::Assign(slot, target) => {
                         let value = std::mem::replace(&mut slots[*slot], ScalarValue::NULL);
