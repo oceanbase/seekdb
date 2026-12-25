@@ -159,29 +159,58 @@ mod tests {
         let types = [Some(ty.clone()), Some(ty.clone())];
         let param = |slot| PhysicalExpr::try_new(Kind::Parameter { slot }, ty.clone()).unwrap();
         let int = ScalarValue::integer;
-        let twice = call(0, procedure::INT4PL, [param(0), param(0)]).with_memo_slot(0);
-        let divide = call(1, procedure::INT4DIV, [twice.clone(), param(1)]);
-        let total = call(2, procedure::INT4PL, [divide, twice]);
-        assert!(PreparedExpression::prepare_projection(&total, &types, 0).is_none());
-        let plan = PreparedExpression::prepare_projection(&total, &types, 1).unwrap();
+        for slot in [0, 63, 64] {
+            let twice = call(0, procedure::INT4PL, [param(0), param(0)]).with_memo_slot(slot);
+            let divide = call(1, procedure::INT4DIV, [twice.clone(), param(1)]);
+            let total = call(2, procedure::INT4PL, [divide, twice]);
+            assert!(PreparedExpression::prepare_projection(&total, &types, slot).is_none());
+            let plan = PreparedExpression::prepare_projection(&total, &types, slot + 1).unwrap();
+            with_test_context(|context| {
+                let run = |x: ScalarValue, divisor: i32| {
+                    let values = [x, int(divisor)];
+                    let reads = std::cell::Cell::new(0);
+                    let lazy = plan.evaluate_lazy(&|slot| {
+                        if slot == 0 {
+                            reads.set(reads.get() + 1);
+                        }
+                        values.get(slot)
+                    }, &context);
+                    assert_eq!(reads.get(), 2);
+                    assert_eq!(plan.evaluate(&values, &context), lazy);
+                    lazy
+                };
+                assert_eq!(run(int(5), 2), Ok(int(15)));
+                assert_eq!(run(int(7), 0), Err(Error::DivisionByZero));
+                assert_eq!(run(ScalarValue::NULL, 1), Ok(ScalarValue::NULL));
+                assert_eq!(run(int(4), 1), Ok(int(16)));
+            });
+        }
+    }
+
+    #[test]
+    fn skipping_a_shared_expression_does_not_publish_a_null_result() {
+        use crate::{PhysicalExprKind as Kind, PreparedExpression};
+        let int = Oid::INT4.sql_type();
+        let flag = Oid::BOOL.sql_type();
+        let param = |slot, ty| PhysicalExpr::try_new(Kind::Parameter { slot }, ty).unwrap();
+        let x = param(1, int.clone());
+        let shared = call(0, procedure::INT4PL, [x.clone(), x]).with_memo_slot(0);
+        let case = PhysicalExpr::try_new(
+            Kind::Case {
+                selector: None,
+                arms: vec![(param(0, flag.clone()), shared.clone())],
+                otherwise: Some(PhysicalExpr::constant(ScalarValue::integer(1), int.clone())),
+                text_type: None,
+            },
+            int.clone(),
+        ).unwrap();
+        let root = call(1, procedure::INT4PL, [case, shared]);
+        let plan = PreparedExpression::prepare_projection(&root, &[Some(flag), Some(int)], 1).unwrap();
         with_test_context(|context| {
-            let run = |x: ScalarValue, divisor: i32| {
-                let values = [x, int(divisor)];
-                let reads = std::cell::Cell::new(0);
-                let lazy = plan.evaluate_lazy(&|slot| {
-                    if slot == 0 {
-                        reads.set(reads.get() + 1);
-                    }
-                    values.get(slot)
-                }, &context);
-                assert_eq!(reads.get(), 2);
-                assert_eq!(plan.evaluate(&values, &context), lazy);
-                lazy
-            };
-            assert_eq!(run(int(5), 2), Ok(int(15)));
-            assert_eq!(run(int(7), 0), Err(Error::DivisionByZero));
-            assert_eq!(run(ScalarValue::NULL, 1), Ok(ScalarValue::NULL));
-            assert_eq!(run(int(4), 1), Ok(int(16)));
+            for (selected, expected) in [(false, 7), (true, 12)] {
+                let args = [ScalarValue::boolean(selected), ScalarValue::integer(3)];
+                assert_eq!(plan.evaluate_lazy(&|i| args.get(i), &context), Ok(ScalarValue::integer(expected)));
+            }
         });
     }
 
