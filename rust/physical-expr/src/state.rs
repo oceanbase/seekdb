@@ -194,6 +194,36 @@ mod tests {
     }
 
     #[test]
+    fn same_type_integer_assignment_preserves_values_and_rejects_invalid_domains() {
+        use crate::PhysicalExprKind as Kind;
+        with_test_context(|context| {
+            for (oid, low, high) in [
+                (Oid::INT2, i64::from(i16::MIN), i64::from(i16::MAX)),
+                (Oid::INT4, i64::from(i32::MIN), i64::from(i32::MAX)),
+                (Oid::INT8, i64::MIN, i64::MAX),
+                (Oid::BOOL, 0, 1),
+                (Oid::OID, 0, i64::from(u32::MAX)),
+            ] {
+                let ty = oid.sql_type();
+                let assign = |value| {
+                    let input = PhysicalExpr::constant(value, ty.clone());
+                    PhysicalExpr::try_new(
+                        Kind::AssignSqlValue { input, target: ty.clone() },
+                        ty.clone(),
+                    ).unwrap().evaluate_without_row(&[], context)
+                };
+                let int = ScalarValue::bigint;
+                assert_eq!(assign(ScalarValue::NULL), Ok(ScalarValue::NULL));
+                assert_eq!(assign(int(low)), Ok(int(low)));
+                assert_eq!(assign(int(high)), Ok(int(high)));
+                for value in [low.checked_sub(1), high.checked_add(1)].into_iter().flatten() {
+                    assert_eq!(assign(int(value)), Err(Error::TypeMismatch));
+                }
+            }
+        });
+    }
+
+    #[test]
     fn prepared_case_checks_the_selected_character_assignment() {
         use crate::{PhysicalExprKind as Kind, PreparedExpression};
         use charset::TextCollation;

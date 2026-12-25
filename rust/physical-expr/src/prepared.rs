@@ -306,7 +306,7 @@ impl PreparedExpression {
                     }
                     Step::Assign(ty) => {
                         let value = stack.pop().ok_or(Error::InvalidProgram)?;
-                        stack.push(crate::assignment::apply(value, ty, ty, *context)?);
+                        stack.push(crate::assignment::apply(value, ty, ty, context)?);
                     }
                     Step::Check(index) => context.check_iteration(*index)?,
                     Step::Parameter(slot) => stack.push(input(*slot)?.clone()),

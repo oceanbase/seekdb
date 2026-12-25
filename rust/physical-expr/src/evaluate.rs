@@ -1147,7 +1147,7 @@ impl PhysicalExpr {
                 overflow,
             } => cast_integer(*target, operand(input)?.view()?, *overflow),
             PhysicalExprKind::AssignSqlValue { input, target } => {
-                assignment::apply(child(input)?, input.result_type(), target, context)
+                assignment::apply(child(input)?, input.result_type(), target, &context)
             }
             PhysicalExprKind::AssignDecimal {
                 input,
