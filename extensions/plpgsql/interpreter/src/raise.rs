@@ -16,7 +16,7 @@ mod conditions;
 
 use super::compile::{Expression, Scope, Statement};
 
-use super::{Datum, Execution, Oid};
+use super::{Datum, Execution};
 use crate::syntax::{BlockExpr, RaiseField as Field, RaiseLevel, RaiseOption, RaiseSource};
 use sql_types::query::Span;
 use sql_error::{Diagnostic, Severity, SqlState};
@@ -161,15 +161,7 @@ impl Execution<'_> {
         ) {
             return Ok(());
         }
-        let value = self
-            .evaluate(condition, scope)?
-            .cast(self.host.types(), Oid::BOOL)?;
-        if value
-            .scalar()?
-            .as_i64()
-            .map_err(|_| sql_error::invalid_row())?
-            == Some(1)
-        {
+        if self.evaluate_boolean(condition, scope)? {
             return Ok(());
         }
         let message = match message.map(|expr| self.evaluate(expr, scope)).transpose()? {

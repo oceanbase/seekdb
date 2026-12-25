@@ -443,16 +443,23 @@ impl Execution<'_> {
     }
 
     fn condition(&mut self, expr: &Expression, stmt: &Statement) -> error::Result<bool> {
-        self.evaluate(expr, stmt.scope)
-            .and_then(|value| value.cast(self.host.types(), Oid::BOOL))
-            .and_then(|value| {
-                Ok(value
-                    .scalar()?
-                    .as_i64()
-                    .map_err(|_| sql_error::invalid_row())?
-                    == Some(1))
-            })
+        self.evaluate_boolean(expr, stmt.scope)
             .map_err(|error| self.context(error, stmt, stmt.action.label()))
+    }
+
+    /// IF, WHILE and ASSERT require a true value. NULL never satisfies the test.
+    #[inline]
+    pub(super) fn evaluate_boolean(
+        &mut self,
+        expr: &Expression,
+        scope: Scope,
+    ) -> error::Result<bool> {
+        let value = match self.evaluate(expr, scope)? {
+            Datum::Null => return Ok(false),
+            Datum::Scalar(Oid::BOOL, value) => value,
+            other => other.cast(self.host.types(), Oid::BOOL)?.scalar()?,
+        };
+        Ok(value.as_i64().map_err(|_| sql_error::invalid_row())? == Some(1))
     }
 
     pub(super) fn location(&self, stmt: &Statement, label: &str) -> String {
