@@ -44,7 +44,7 @@ impl ParameterCheck {
         }
     }
 
-    #[inline]
+    #[inline(always)]
     fn validate(&self, value: &ScalarValue) -> Result<(), values::Error> {
         match self {
             Self::Signed(low, high) => match value.as_i64()? {
@@ -100,6 +100,16 @@ enum Step {
 
 impl EvaluationPlan {
     fn prepare(root: &PhysicalExpr) -> Self {
+        // Entry checks precede the first operation. An uninterrupted chain
+        // of child calls also needs just one check. Keep periodic checks
+        // inside wide expressions even when the caller throttles probes.
+        fn check(steps: &mut Vec<Step>, index: usize) {
+            if index == 0 && matches!(steps.last(), None | Some(Step::Check(_))) {
+                return;
+            }
+            steps.push(Step::Check(index));
+        }
+
         // Each subtree leaves one value above its live siblings. Alternative
         // branches reuse that slot, regardless of the number of CASE arms.
         fn lower(expr: &PhysicalExpr, steps: &mut Vec<Step>, base: usize) -> Option<()> {
@@ -111,7 +121,7 @@ impl EvaluationPlan {
                 Kind::Parameter { slot } => steps.push(Step::Load(Operand::Parameter(*slot))),
                 Kind::Call { arguments, function, .. } => {
                     if !arguments.is_empty() {
-                        steps.push(Step::Check(0));
+                        check(steps, 0);
                     }
                     // Short leaf calls can borrow all their inputs. Only
                     // the result needs a slot in the enclosing expression.
@@ -138,7 +148,7 @@ impl EvaluationPlan {
                     let mut exits = Vec::with_capacity(arms.len());
                     for (index, (condition, result)) in arms.iter().enumerate() {
                         if index.is_multiple_of(EvalContext::CHECK_INTERVAL) {
-                            steps.push(Step::Check(index));
+                            check(steps, index);
                         }
                         lower(condition, steps, base)?;
                         let guard = steps.len();
