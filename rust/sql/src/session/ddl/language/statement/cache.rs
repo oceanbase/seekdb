@@ -15,7 +15,7 @@
 //! Session-local immutable SQL plans. Both casts and scalar expressions
 //! share the same catalog and settings checks, retention limit and budget.
 
-use super::{Access, Invocation, Oid, RefCell, Resolution, Row, ScalarPlan, SqlType};
+use super::{Invocation, Oid, RefCell, Resolution, Row, ScalarPlan, SqlType};
 use std::{cell::RefMut, collections::VecDeque, sync::Arc};
 
 const MAX_PLANS: usize = 32;
@@ -122,7 +122,7 @@ impl Invocation<'_, '_> {
     // a plan. The generation check excludes private and stale catalog views.
     pub(super) fn plan_cache<'a>(
         &'a self,
-        access: &Access<'_>,
+        snapshot: &engine::Snapshot,
         settings: &'a variables::SessionSettings,
     ) -> Option<Scope<'a>> {
         let (routine, role) = self.routine?;
@@ -136,7 +136,7 @@ impl Invocation<'_, '_> {
         Some(Scope {
             plans: &self.session.scalar_plans,
             settings,
-            generation: access.snapshot.catalog_generation()?,
+            generation: snapshot.catalog_generation()?,
             routine,
             role,
         })

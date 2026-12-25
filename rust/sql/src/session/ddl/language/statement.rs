@@ -379,7 +379,7 @@ impl<'call> Invocation<'call, '_> {
         }
         let env = self.environment();
         let access = env.access()?;
-        let cache = self.plan_cache(&access, env.settings());
+        let cache = self.plan_cache(&access.snapshot, env.settings());
         if let Some(saved) = cache.and_then(|scope| scope.cast(source, target)) {
             self.casts.bind(saved.clone());
             return evaluate(&saved.plan);
@@ -420,13 +420,12 @@ impl<'call> Invocation<'call, '_> {
 
     // Catalog lookups may see newer DDL, but query rows obey the caller's
     // isolation level. Stable functions keep the invoking statement's view.
-    fn query_access<'a>(&self, env: &'a Environment<'_>) -> error::Result<Access<'a>> {
-        let snapshot = match (self.caller_snapshot, &self.session.worker) {
-            (Some(snapshot), _) => snapshot.clone(),
-            (None, Some(worker)) => worker.snapshot.clone(),
-            (None, None) => self.session.instance.engine().snapshot(Some(self.ddl.storage().transaction()))?,
-        };
-        Ok(env.access_at(snapshot))
+    fn query_snapshot(&self) -> error::Result<engine::Snapshot> {
+        match (self.caller_snapshot, &self.session.worker) {
+            (Some(snapshot), _) => Ok(snapshot.clone()),
+            (None, Some(worker)) => Ok(worker.snapshot.clone()),
+            (None, None) => Ok(self.session.instance.engine().snapshot(Some(self.ddl.storage().transaction()))?),
+        }
     }
 
     fn nested(&self) -> crate::session::nested::NestedSql<'_> {
@@ -655,7 +654,7 @@ impl Statements for Invocation<'_, '_> {
         purpose: Purpose,
     ) -> error::Result<Box<dyn Plan + '_>> {
         let env = self.environment();
-        let access = self.query_access(&env)?;
+        let snapshot = self.query_snapshot()?;
         let cursor = matches!(purpose, Purpose::Cursor { .. });
         let dynamic_for = matches!(purpose, Purpose::Cursor { positioned: false })
             && matches!(bind, Bind::Positional(_));
@@ -701,7 +700,7 @@ impl Statements for Invocation<'_, '_> {
         let cache = if matches!(bind, Bind::Named(_))
             && matches!(purpose, Purpose::Expression) && input.len() <= 4096
         {
-            self.plan_cache(&access, env.settings())
+            self.plan_cache(&snapshot, env.settings())
         } else {
             None
         };
@@ -710,6 +709,7 @@ impl Statements for Invocation<'_, '_> {
                 return Ok(Box::new(ScalarExecution::bind(self, plan, initial)));
             }
         }
+        let access = env.access_at(snapshot);
         let mut resolution = Resolution { names: Some(Vec::new()), ..Default::default() };
         let (parsed, args, _, mut ids) = self
             .bind(&access, input, bind, false, false, cache.map(|_| &mut resolution))
@@ -792,7 +792,7 @@ impl Statements for Invocation<'_, '_> {
     ) -> error::Result<Executed> {
         self.invalidate_expressions();
         let env = self.environment();
-        let access = self.query_access(&env)?;
+        let access = env.access_at(self.query_snapshot()?);
         let dynamic = matches!(bind, Bind::Positional(_));
         let capture = !matches!(demand, Demand::Discard);
         let point = !dynamic && self.routine.is_some() && self.session.worker.is_none()
