@@ -16,7 +16,7 @@
 //! Prepared reads own their snapshot and bindings, including across re-entrant
 //! loop bodies. Only OPEN transfers ownership to the session's portal table.
 use super::*;
-use crate::session::{environment::Environment, output_batch_size, ReadPlan};
+use crate::session::{environment::Environment, output_batch_size, point_reads, ReadPlan};
 use sql_spi::{
     Arguments, Bind, Column, CommandKind, Demand, Executed, Output, Plan, Purpose, Row, Statements, StreamMode,
 };
@@ -93,7 +93,7 @@ struct SavedScalar {
 
 // A variable may shadow a column or another variable at the same SQL text.
 // Capture the decisions made by the parser, including unresolved names.
-#[derive(Default, PartialEq)]
+#[derive(Clone, Default, PartialEq)]
 struct Resolution {
     preference: Option<sql_types::query::NameConflict<'static>>,
     lookups: Vec<Option<usize>>,
@@ -114,6 +114,28 @@ impl StatementExpressions {
         (saved.routine == routine && saved.generation == generation
             && &*saved.source == source && saved.parameters == args.types
             && &saved.resolution == resolution).then(|| saved.plan.clone())
+    }
+}
+
+/// A point read keeps only a template for this invocation. Each execution
+/// must lock and authorize the table again against the new query snapshot.
+pub(super) struct SavedPoint {
+    generation: u64,
+    source: Box<[u8]>,
+    settings: crate::CompileSettings,
+    resolution: Resolution,
+    table: String,
+    plan: Arc<ReadPlan>,
+}
+
+impl SavedPoint {
+    fn matches(
+        &self, query: crate::QuerySource<'_>, generation: u64,
+        resolution: &Resolution, ty: &SqlType,
+    ) -> bool {
+        self.generation == generation && self.source.as_ref() == query.source
+            && self.settings == query.settings && self.plan.parameter_type(0) == Some(ty)
+            && &self.resolution == resolution
     }
 }
 
@@ -706,8 +728,12 @@ impl Statements for Invocation<'_, '_> {
         let access = self.query_access(&env)?;
         let dynamic = matches!(bind, Bind::Positional(_));
         let capture = !matches!(demand, Demand::Discard);
+        let point = !dynamic && self.routine.is_some() && self.session.worker.is_none()
+            && self.session.temporary.get().is_none() && self.run.settings.borrow().is_none()
+            && crate::PointRead::named_parameter(source);
+        let mut resolution = Resolution::default();
         let (parsed, args, cursor, _) =
-            self.bind(&access, source, bind, names, true, None)
+            self.bind(&access, source, bind, names, true, point.then_some(&mut resolution))
                 .map_err(|error| {
                     if capture {
                         sql_context(error, source)
@@ -723,8 +749,13 @@ impl Statements for Invocation<'_, '_> {
             // EXPLAIN and materialized WITH already run as nested statements.
             // A worker executes against its assigned snapshot.
             let ordinary = explain.is_none() && !query.node.requires_cte_materialization();
+            let key = match args.types.as_slice() {
+                [Some(ty)] if ordinary && point && !resolution.expanded
+                    && matches!(ty.oid(), Oid::INT2 | Oid::INT4 | Oid::INT8) => Some(ty),
+                _ => None,
+            };
             let execute = |access: &Access<'_>, checks: &mut DeferredChecks| {
-                let plan = if ordinary && dynamic && !capture {
+                let compile = || if ordinary && dynamic && !capture {
                     self.check_locking_read(query.node)?;
                     spi::prepare_select(access, query, mode).map_err(|error| parsed.locate(error))
                 } else {
@@ -734,6 +765,29 @@ impl Statements for Invocation<'_, '_> {
                     .and_then(|plan| plan.ok_or_else(sql_error::unsupported))
                     .map_err(|error| if capture { sql_context(error, source) } else { error })
                 };
+                let plan = (|| {
+                    let Some((ty, generation)) = key.and_then(|ty| {
+                        Some((ty, access.snapshot.catalog_generation()?))
+                    }) else {
+                        return compile().map(Arc::new);
+                    };
+                    let saved = self.point.take();
+                    if let Some(entry) = saved.filter(|e| e.matches(query, generation, &resolution, ty)) {
+                        if point_reads::rebind(access, &entry.table, &entry.plan)? {
+                            let plan = entry.plan.clone();
+                            self.point.replace(Some(entry));
+                            return Ok(plan);
+                        }
+                    }
+                    let plan = Arc::new(compile()?);
+                    if let Some(table) = point_reads::parameter_table(access, &plan, ty)? {
+                        self.point.replace(Some(Box::new(SavedPoint {
+                            generation, source: query.source.into(), settings: query.settings,
+                            resolution: resolution.clone(), table, plan: plan.clone(),
+                        })));
+                    }
+                    Ok(plan)
+                })();
                 // A DDL lock wait can invalidate even a negative lookup. Retry
                 // before pulling any rows, never after a side effect.
                 if ordinary && self.session.worker.is_none() && nested.can_rebind() && access.needs_rebind(&plan)? {

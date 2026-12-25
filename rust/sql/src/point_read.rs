@@ -44,6 +44,11 @@ impl<'a> PointRead<'a> {
         Some(rest)
     }
 
+    pub fn named_parameter(sql: &[u8]) -> bool {
+        let Some(mut rest) = Self::operand(sql) else { return false };
+        identifier(&mut rest).is_some() && matches!(rest.trim_ascii(), b"" | b";")
+    }
+
     pub fn parameterized(sql: &[u8]) -> bool {
         Self::operand(sql).and_then(|rest| rest.strip_prefix(b"$1"))
             .is_some_and(|tail| matches!(tail.trim_ascii(), b"" | b";"))

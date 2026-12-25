@@ -73,6 +73,7 @@ impl Session {
                 expression_access: &access,
                 expression_calls: Default::default(),
                 routine: None,
+                point: Default::default(),
                 expression_epoch: Default::default(),
                 ddl: &ddl,
                 run: spi::Run {

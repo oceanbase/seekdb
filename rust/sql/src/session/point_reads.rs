@@ -36,22 +36,32 @@ struct Entry {
     plan: Arc<ReadPlan>,
 }
 
+pub(super) fn rebind(access: &Access<'_>, table_name: &str, plan: &ReadPlan) -> error::Result<bool> {
+    let current = access.cached_table(catalog::TableName {
+        schema: "", table: table_name,
+    })?;
+    let Some(table) = current.filter(|table| {
+        !table.has_descendants() && plan.primary_point_table().map(|id| id.version) == Some(table.version())
+    }) else { return Ok(false) };
+    access.bind(table);
+    Ok(true)
+}
+
+pub(super) fn parameter_table(
+    access: &Access<'_>, plan: &ReadPlan, ty: &sql_types::SqlType,
+) -> error::Result<Option<String>> {
+    let Some(id) = plan.primary_point_table().filter(|_| {
+        matches!(plan.columns(), [column] if !column.computed) && plan.parameter_type(0) == Some(ty)
+    }) else { return Ok(None) };
+    let table = access.resolve(id)?;
+    Ok((!table.is_partitioned()).then(|| table.name.clone()))
+}
+
 impl Entry {
     fn matches(&self, point: PointRead<'_>, settings: CompileSettings) -> bool {
         matches!(&self.shape, Shape::Literal { prefix, suffix, .. }
             if (prefix.as_slice(), suffix.as_slice()) == point.shape() && self.settings == settings
                 && self.plan.parameter_type(0) == Some(Expr::signed_integer_type(point.value())))
-    }
-
-    fn rebind(&self, access: &Access<'_>) -> error::Result<bool> {
-        let current = access.cached_table(catalog::TableName {
-            schema: "", table: &self.table_name,
-        })?;
-        let Some(table) = current.filter(|table| {
-            !table.has_descendants() && self.plan.primary_point_table().map(|id| id.version) == Some(table.version())
-        }) else { return Ok(false) };
-        access.bind(table);
-        Ok(true)
     }
 
     fn bind(&self, point: PointRead<'_>) -> error::Result<ReadExecution> {
@@ -107,7 +117,7 @@ impl PointReads {
                 && entry.settings == query.settings && entry.plan.parameter_type(0) == Some(ty)
         }) {
             let entry = &self.entries[index];
-            if entry.rebind(access)? {
+            if rebind(access, &entry.table_name, &entry.plan)? {
                 metadata.validate_result(entry.plan.columns())?;
                 return Ok(ReadExecution::Point(Arc::clone(&entry.plan), value.clone()));
             }
@@ -115,17 +125,11 @@ impl PointReads {
         }
         let plan = compile()?;
         metadata.validate_result(plan.columns())?;
-        if let Some(id) = plan.primary_point_table().filter(|_| {
-            matches!(plan.columns(), [column] if !column.computed) && plan.parameter_type(0) == Some(ty)
-        }) {
-            let table = access.resolve(id)?;
-            if table.is_partitioned() {
-                return Ok(ReadExecution::Ordinary(plan, vec![value.clone()]));
-            }
+        if let Some(table_name) = parameter_table(access, &plan, ty)? {
             let plan = Arc::new(plan);
             self.insert(Entry {
                 shape: Shape::Prepared(query.source.to_vec()), settings: query.settings,
-                table_name: table.name.clone(), plan: Arc::clone(&plan),
+                table_name, plan: Arc::clone(&plan),
             });
             return Ok(ReadExecution::Point(plan, value.clone()));
         }
@@ -162,7 +166,7 @@ impl PointReads {
             if point.value() as u64 > max_key {
                 return compile_literal(access, point, query, settings);
             }
-            if entry.rebind(access)? {
+            if rebind(access, &entry.table_name, &entry.plan)? {
                 return entry.bind(point);
             }
             self.entries.remove(index);

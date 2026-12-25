@@ -591,3 +591,25 @@ fn repeated_case_and_boolean_conditions_skip_unselected_divisions() {
         assert_eq!(query(session, "SELECT guarded_sum()").unwrap()[0][0].as_i64().unwrap(), Some(28));
     });
 }
+
+#[test]
+fn procedural_point_reads_follow_keys_writes_and_missing_rows() {
+    with_session(|session| {
+        query(session, "CREATE TABLE key_values (k int PRIMARY KEY, v int)").unwrap();
+        query(session, "INSERT INTO key_values VALUES (1,10),(2,20)").unwrap();
+        query(session, "CREATE FUNCTION collect_keys() RETURNS int LANGUAGE plpgsql AS $$
+          DECLARE x int; s int := 0;
+          BEGIN
+            FOR i IN 1..3 LOOP
+              SELECT v INTO x FROM key_values WHERE k=i;
+              IF FOUND THEN s := s + x; ELSE s := s + 1; END IF;
+              IF i=1 THEN UPDATE key_values SET v=v+5 WHERE k=2; END IF;
+            END LOOP;
+            RETURN s;
+          END $$").unwrap();
+        for expected in [36, 41] {
+            let rows = query(session, "SELECT collect_keys()").unwrap();
+            assert_eq!(rows[0][0].as_i64().unwrap(), Some(expected));
+        }
+    });
+}
