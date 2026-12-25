@@ -136,16 +136,16 @@ impl<E, F> Traversal<'_, E, F> {
         let event = (relation, kind);
         self.rewriter.visit(ExpansionKind::Rule, &self.path, &event, &mut self.visited)?;
         let start = products.len();
-        let mut keep = true;
+        // An unconditional INSTEAD (even NOTHING) lets a conditional
+        // sibling report its count. Otherwise the original keeps the tag.
+        let keep = !rules.iter().any(DmlRule::replaces_original);
         let mut exclusions = Vec::new();
         if !rules.is_empty() {
             self.path.push(event);
             for rule in rules {
-                let replaces = rule.replaces_original();
-                keep &= !replaces;
                 for action in rule.actions {
                     let next = (self.fire)(&target, rule.condition.as_ref(), action)?;
-                    self.expand(next, can_set_tag && replaces, products)?;
+                    self.expand(next, can_set_tag && !keep && rule.instead, products)?;
                 }
                 if rule.instead {
                     exclusions.extend(rule.condition.map(Test::bind));

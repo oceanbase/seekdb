@@ -785,3 +785,18 @@ fn only_in_a_rule_keeps_inherited_rows_unchanged() {
     ids(&mut s, "ONLY dst", &[11]);
     ids(&mut s, "child", &[1, 2]);
 }
+
+#[test]
+fn conditional_instead_counts_rows_only_when_the_original_is_suppressed() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut s = session(dir.path(), false);
+    run(&mut s, "CREATE TABLE src(id int PRIMARY KEY)");
+    run(&mut s, "CREATE TABLE dst(id int PRIMARY KEY)");
+    run(&mut s, "CREATE RULE route AS ON INSERT TO src WHERE NEW.id>0 DO INSTEAD INSERT INTO dst VALUES (NEW.id)");
+    affected(&mut s, "INSERT INTO src VALUES (1)", "INSERT", 0);
+    run(&mut s, "CREATE RULE skip AS ON INSERT TO src DO INSTEAD NOTHING");
+    affected(&mut s, "INSERT INTO src VALUES (2)", "INSERT", 1);
+    affected(&mut s, "INSERT INTO src VALUES (-1)", "INSERT", 0);
+    ids(&mut s, "src", &[]);
+    ids(&mut s, "dst", &[1, 2]);
+}
