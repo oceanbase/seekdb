@@ -51,6 +51,25 @@ impl Bindings<'_, '_> {
     }
 }
 
+/// Translate SQL parameter order into stable scalar slots. Record fields
+/// can change type or position when another query assigns the record.
+pub(super) fn prepare_expression<'a>(
+    host: &'a dyn Host,
+    frame: &Frame<'_>,
+    scope: Scope,
+    source: &[u8],
+) -> error::Result<(Box<dyn sql_spi::Plan + 'a>, Option<Vec<usize>>)> {
+    let mut locals = Locals { host, frame, scope, parameters: Vec::new() };
+    let plan = host.prepare(source, Bind::Named(&mut locals), sql_spi::Purpose::Expression)?;
+    let slots = plan.expression_parameters().and_then(|ids| {
+        ids.iter().map(|id| {
+            let &(slot, None) = locals.parameters.get(*id)? else { return None };
+            matches!(frame.slots[slot], Datum::Null | Datum::Scalar(..)).then_some(slot)
+        }).collect()
+    });
+    Ok((plan, slots))
+}
+
 impl Parameters for Locals<'_, '_> {
     fn conflict(&self) -> NameConflict<'_> {
         let frame = self.frame;

@@ -137,6 +137,40 @@ END $$"
 }
 
 #[test]
+fn loop_expressions_read_current_slots_and_preserve_exception_semantics() {
+    with_session(|session| {
+        query(session, "CREATE FUNCTION fold_values(seed int) RETURNS int LANGUAGE plpgsql AS $$
+          DECLARE s int := seed;
+          BEGIN
+            FOR i IN 1..4 LOOP
+              IF i % 2 = 0 THEN s := s + i; ELSE s := s + s - i; END IF;
+            END LOOP;
+            RETURN s;
+          END $$").unwrap();
+        for (input, expected) in [("1", Some(7)), ("NULL", None), ("4", Some(19))] {
+            let rows = query(session, &format!("SELECT fold_values({input})")).unwrap();
+            assert_eq!(rows[0][0].as_i64().unwrap(), expected);
+        }
+        query(session, "CREATE TABLE totals (v int)").unwrap();
+        query(session, "INSERT INTO totals VALUES (0)").unwrap();
+        query(session, "DO $$ DECLARE s int := 0; BEGIN
+            FOR i IN 1..3 LOOP
+              UPDATE totals SET v = v + 1;
+              s := s + (SELECT v FROM totals);
+            END LOOP;
+            UPDATE totals SET v = s;
+            BEGIN
+              UPDATE totals SET v = -1;
+              FOR i IN 1..4 LOOP s := 100 / (3-i); END LOOP;
+            EXCEPTION WHEN division_by_zero THEN
+              UPDATE totals SET v = v + s;
+            END;
+          END $$").unwrap();
+        assert_eq!(query(session, "SELECT v FROM totals").unwrap()[0][0].as_i64().unwrap(), Some(106));
+    });
+}
+
+#[test]
 fn loop_diagnostics_point_at_the_failing_statement() {
     with_session(|session| {
         for (sql, token) in [

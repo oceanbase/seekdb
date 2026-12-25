@@ -14,6 +14,7 @@
 
 mod arrays;
 mod cursor;
+mod expressions;
 mod loops;
 pub(super) mod query;
 mod sets;
@@ -28,6 +29,7 @@ use values::ScalarValue;
 
 pub(super) struct Frame<'p> {
     pub program: &'p Program,
+    expressions: Option<expressions::Bindings<'p>>,
     resolver: Resolver<'p>,
     pub slots: Vec<Datum>,
     pub(super) set: Option<SetResult<'p>>,
@@ -55,6 +57,7 @@ impl<'p> Frame<'p> {
         Ok(Self {
             program,
             resolver,
+            expressions: None,
             slots,
             set: None,
             processed: 0,
@@ -364,6 +367,12 @@ impl Execution<'_> {
         for stmt in body {
             control.check()?;
             self.host.location(stmt.line, stmt.action.label());
+            // Other statements can run SQL, change settings, or roll back a
+            // subtransaction. Never carry a binding across those boundaries.
+            if !matches!(stmt.action, Action::Assign { path: None, .. } | Action::If { .. }
+                | Action::Jump { .. } | Action::Null) {
+                self.frame.expressions = None;
+            }
             let result = match &stmt.action {
                 Action::Block(block) => self.block(block)?,
                 Action::Cursor(cursor) => match cursor.as_ref() {
@@ -384,7 +393,12 @@ impl Execution<'_> {
                     }
                     self.statements(selected)?
                 }
-                Action::Loop(spec) => self.run_loop(spec, stmt)?,
+                Action::Loop(spec) => {
+                    self.frame.expressions = Some(Default::default());
+                    let result = self.run_loop(spec, stmt);
+                    self.frame.expressions = None;
+                    result?
+                }
                 Action::Jump { jump, condition } => {
                     if let Some(condition) = condition {
                         if !self.condition(condition, stmt)? {
@@ -486,36 +500,7 @@ impl Execution<'_> {
             });
         }
 
-        self.block_query(
-            &expr.sql,
-            match &expr.row {
-                Some(flags) => Destination::Row(flags),
-                None => Destination::Expression(expr.assignment.as_deref()),
-            },
-            Bindings::Locals(&self.frame, scope),
-        )
-        .and_then(
-            |QueryResult {
-                 row, parameterized, ..
-             }| {
-                if expr.row.is_some() {
-                    return Ok(Evaluated {
-                        ty: Oid::RECORD,
-                        value: row,
-                        parameterized,
-                    });
-                }
-                let Datum::Row(_, fields) = row else {
-                    return Err(sql_error::invalid_row());
-                };
-                let [field] = <[_; 1]>::try_from(fields).map_err(|_| sql_error::unsupported())?;
-                Ok(Evaluated {
-                    ty: field.ty.oid(),
-                    value: field.value,
-                    parameterized,
-                })
-            },
-        )
+        self.query_expression(expr, scope)
         .map_err(|error| {
             annotate(self.host, error, |report| {
                 let prefix = "SELECT ".len();

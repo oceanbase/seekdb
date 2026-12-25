@@ -148,6 +148,7 @@ pub(super) struct Local {
 }
 
 pub(super) struct Expression {
+    pub offset: usize,
     pub assignment: Option<Box<str>>,
     pub row: Option<Vec<bool>>,
     pub sql: Vec<u8>,
@@ -505,6 +506,7 @@ impl Compiler<'_, '_> {
             None
         };
         Expression {
+            offset: expr.span.start,
             assignment: None,
             sql,
             row,

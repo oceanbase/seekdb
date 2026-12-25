@@ -247,6 +247,15 @@ impl Execution<'_> {
             sql_spi::Purpose::Query
         };
         let plan = locals.bind(self.host, |bind| self.host.prepare(source, bind, purpose))?;
+        self.read_plan(source, destination, &*plan)
+    }
+
+    fn read_plan(
+        &self,
+        source: &[u8],
+        destination: Destination<'_>,
+        plan: &dyn sql_spi::Plan,
+    ) -> error::Result<QueryResult> {
         if matches!(destination, Destination::Subscript) {
             if let [column] = plan.columns() {
                 read::check_subscript(self.host.types(), column.1.oid())?;
