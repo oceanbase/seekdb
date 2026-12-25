@@ -6,6 +6,6 @@ publish = false
 
 [dependencies]
 anyhow = "1"
-wasmtime = { version = "=48.0.12", default-features = false, features = ["anyhow", "std", "runtime", "cranelift", "component-model"] }
+wasmtime = { version = "=52.0.1", default-features = false, features = ["anyhow", "std", "runtime", "cranelift", "component-model"] }
 
 sha2 = "0.11"
