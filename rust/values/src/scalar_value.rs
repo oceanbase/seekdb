@@ -414,6 +414,7 @@ impl ScalarValue {
     }
 
     /// Check an evaluated payload against the destination declaration.
+    #[inline]
     pub fn validate_type(&self, declaration: &SqlType) -> Result<(), Error> {
         let declaration = declaration.base_type();
         match &self.0 {

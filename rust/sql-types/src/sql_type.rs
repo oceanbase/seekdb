@@ -90,6 +90,7 @@ impl SqlType {
     }
 
     /// Domain of the signed carrier used for integers, booleans and object IDs.
+    #[inline]
     pub fn accepts_signed(&self, value: i64) -> bool {
         match self.oid() {
             Oid::BOOL => matches!(value, 0 | 1),

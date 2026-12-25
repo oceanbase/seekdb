@@ -141,7 +141,7 @@ impl<'p> Frame<'p> {
     }
 
     /// Publish the converted value only after checking the target constraint.
-    #[inline]
+    #[inline(always)]
     fn store(&mut self, slot: usize, value: Datum) -> error::Result<()> {
         if matches!(value, Datum::Null) {
             if let Some(name) = self.program.namespace.not_null.get(&slot) {

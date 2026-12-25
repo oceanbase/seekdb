@@ -62,7 +62,7 @@ impl FunctionInfo {
 
     /// Borrow separate arguments when the bound function supports it.
     /// Both operands must have been evaluated before checking strictness.
-    #[inline]
+    #[inline(always)]
     pub fn invoke_binary(
         &self,
         left: &ScalarValue,
