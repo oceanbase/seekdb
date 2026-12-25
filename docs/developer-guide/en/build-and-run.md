@@ -17,27 +17,6 @@ alongside compilation. A failed check stops any running server build and
 prints its diagnostics. Run `./build.py check-arch` to check the boundaries
 separately.
 
-### Optional compact executable on x86-64 Linux
-
-Keep the original release ELF for debugging. GNU strip creates a separate
-native executable with the unwind tables intact. For a smaller file on disk,
-[UPX](https://github.com/upx/upx/releases/tag/v5.3.1) can compress that copy.
-The server then decompresses at startup. Neither tool is required to build it.
-
-```bash
-strip --strip-all -o target/release/seekdb.stripped target/release/seekdb
-upx -1 -o target/release/seekdb.compact target/release/seekdb.stripped
-upx -t target/release/seekdb.compact
-stat -c '%s %n' target/release/seekdb.stripped target/release/seekdb.compact
-```
-
-GDB can report incomplete stacks when given the packed file alone. From
-`target/release`, use `gdb seekdb -p PID` for a running process or
-`gdb seekdb CORE` for a core dump, with the original `seekdb` from the same
-build. If only the packed file is available, run
-`upx -d -o seekdb.recovered seekdb.compact` to restore the stripped ELF,
-including its unwind tables.
-
 ## Run
 
 Start with a fresh instance directory. Data defaults to `./instance/store`.
