@@ -184,6 +184,9 @@ impl<'sql> CallInput<'sql> {
             let Some(value) = argument.bind(scope, context, argument_scope, catalog)? else {
                 return Ok(None);
             };
+            if location == ColumnScope::From {
+                crate::srf::Placement::From.check(&value, argument.call_offset())?;
+            }
             arguments.push(value);
         }
         let wrong_kind = |message: String| Diagnostic::error(SqlState::WRONG_OBJECT_TYPE, message);
@@ -215,12 +218,34 @@ impl<'sql> CallInput<'sql> {
         let call = overload::bind_function(builtins, self, arguments).map_err(|error| {
             let Some(offset) = self.offset else { return error };
             match error.downcast::<Diagnostic>() {
-                Ok(report) if matches!(report.state, SqlState::UNDEFINED_FUNCTION | SqlState::AMBIGUOUS_FUNCTION) =>
-                    report.at_offset(offset).into(),
+                Ok(report)
+                    if matches!(
+                        report.state,
+                        SqlState::UNDEFINED_FUNCTION
+                            | SqlState::AMBIGUOUS_FUNCTION
+                            | SqlState::WRONG_OBJECT_TYPE
+                    ) =>
+                {
+                    report.at_offset(offset).into()
+                }
                 Ok(report) => report.into(),
                 Err(error) => error,
             }
         })?;
+        if let BoundCall::Aggregate(_, values, ..) | BoundCall::Window(_, values, ..) = &call {
+            let kind = if self.window.is_some() {
+                "window"
+            } else {
+                "aggregate"
+            };
+            for (index, argument) in values.iter().enumerate() {
+                let offset = self
+                    .arguments
+                    .get(index)
+                    .and_then(|input| input.call_offset());
+                crate::srf::Placement::Argument(kind).check(argument, offset)?;
+            }
+        }
         if context.copy_where {
             let forbidden = match &call {
                 BoundCall::Scalar(value) if value.returns_set() =>
@@ -390,7 +415,7 @@ impl<'sql> CallInput<'sql> {
                 fn unsupported_input(expr: &Expr, local: bool) -> bool {
                     match expr {
                         Expr::OuterColumn { .. } => !local,
-                        Expr::OuterOutput { .. } | Expr::Quantified { .. } => true,
+                        Expr::OuterOutput { .. } => true,
                         _ => expr.any_child(|child| unsupported_input(child, local)),
                     }
                 }

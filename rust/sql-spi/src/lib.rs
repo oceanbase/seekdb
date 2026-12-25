@@ -16,7 +16,9 @@
 //! A plan belongs to one call. Opening a cursor transfers its execution
 //! to the session. Neither the plan nor a cursor retains the caller's frame.
 mod language;
+mod record;
 mod statement;
+pub use record::RecordLayouts;
 mod types;
 pub use language::*;
 pub use statement::*;
@@ -60,6 +62,7 @@ pub trait Host: Statements + Cursors + Diagnostics {
     /// Invoke the body synchronously. Re-entrant calls use this same transaction.
     /// All rollback work completes before control returns to an exception handler.
     fn subtransaction(&self, body: &mut dyn FnMut() -> Result<()>) -> Result<()>;
+    fn end_transaction(&self, commit: bool, chain: bool) -> Result<()>;
 }
 
 pub fn locate_body(error: error::Error, source: &[u8], span: sql_types::query::Span) -> error::Error {

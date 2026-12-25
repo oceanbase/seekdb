@@ -1,0 +1,13 @@
+[package]
+name = "plan-builder"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[dependencies]
+query = { workspace = true }
+physical-expr = { workspace = true }
+physical-plan = { workspace = true }
+optimizer = { workspace = true }
+sql-types = { workspace = true }
+values = { workspace = true }

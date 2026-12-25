@@ -21,6 +21,7 @@ pub enum ConversionPath {
     Identity,
     Catalog(Cast),
     Relabel,
+    ParentRow,
     Array,
     InputOutput,
 }
@@ -42,6 +43,9 @@ pub fn conversion_path<C: FunctionCatalog + ?Sized>(
         .filter(|rule| rule.context <= context)
     {
         return Ok(Some(ConversionPath::Catalog(rule)));
+    }
+    if !from.is_builtin() && !to.is_builtin() && catalog.inherits_row_type(from, to)? {
+        return Ok(Some(ConversionPath::ParentRow));
     }
     if from == Oid::INT2_VECTOR && to == Oid::INT2_ARRAY {
         return Ok(Some(ConversionPath::Relabel));

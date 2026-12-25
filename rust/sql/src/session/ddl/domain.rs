@@ -152,7 +152,7 @@ impl Session {
                 )?;
                 // Verify the expression has an executable assignment. Only
                 // literal inputs are evaluated while creating the domain.
-                let program = codegen::row_assignment(&value, &[], ty.clone())
+                let program = plan_builder::build_default_assignment(&value, ty.clone())
                     .map_err(|_| sql_error::unsupported())?;
                 if expr.literal().is_some() {
                     program.evaluate(&[])?;

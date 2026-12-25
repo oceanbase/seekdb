@@ -55,8 +55,24 @@ pub struct ValuesColumn {
 
 #[derive(serde::Serialize, serde::Deserialize)]
 pub enum RangeTableEntry<'sql> {
-    Values { column_types: Vec<ValuesColumn>, cells: Vec<Expr>, generated: Option<(i64, Vec<u8>)> },
-    Generator { columns: Vec<Vec<u8>>, cast: bool, argument: Expr, function_source: bool, ordinality: bool, alias: Cow<'sql, [u8]>, #[serde(skip)] name: &'sql [u8], generated_id: Option<i64> },
+    Values {
+        column_types: Vec<ValuesColumn>,
+        cells: Vec<Expr>,
+        generated: Option<(i64, Vec<u8>)>,
+    },
+    Generator {
+        columns: Vec<Vec<u8>>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        origins: Vec<(usize, i16)>,
+        cast: bool,
+        argument: Expr,
+        function_source: bool,
+        ordinality: bool,
+        alias: Cow<'sql, [u8]>,
+        #[serde(skip)]
+        name: &'sql [u8],
+        generated_id: Option<i64>,
+    },
     Table(RelationRef<'sql>),
     #[serde(skip)]
     View {

@@ -17,7 +17,7 @@
 use super::{
     expressions, Access, Description, Input, Label, Node, Operator, Origins, Slots, Source,
 };
-use scalar::{PhysicalExpr, PhysicalExprKind};
+use physical_expr::{PhysicalExpr, PhysicalExprKind};
 use sql_types::postgres::identifier::quote;
 use std::sync::{Arc, Weak};
 
@@ -29,6 +29,7 @@ pub(super) struct Origin {
 }
 
 enum Kind {
+    Other,
     Routine(sql_types::Oid),
     Table(Box<query::Expr>),
 }
@@ -40,16 +41,13 @@ impl Origin {
         alias: &[u8],
         columns: &[Vec<u8>],
     ) -> Option<Self> {
-        let query::Expr::Call { function: op, .. } = argument else {
-            return None;
-        };
-        let kind = match op {
-            query::Function::Procedure(p) => Kind::Routine(p.oid),
-            query::Function::Sql { oid, .. } => Kind::Routine(*oid),
-            query::Function::SqlJson(sql_types::postgres::sql_json::SqlJson::Table(_)) => {
+        let kind = match argument {
+            query::Expr::Call { function: query::Function::Procedure(p), .. } => Kind::Routine(p.oid),
+            query::Expr::Call { function: query::Function::Sql { oid, .. }, .. } => Kind::Routine(*oid),
+            query::Expr::Call { function: query::Function::SqlJson(sql_types::postgres::sql_json::SqlJson::Table(_)), .. } => {
                 Kind::Table(Box::new(argument.clone()))
             }
-            _ => return None,
+            _ => Kind::Other,
         };
         Some(Self {
             kind,
@@ -91,9 +89,13 @@ impl<'a> Description<'a> {
             Arguments::Direct { adjacent, outer } => (adjacent, outer, vec![]),
             Arguments::Projected(input) => (Some(&input.slots), Some(&input.slots), vec![input.id]),
         };
-        let Node::FunctionScan { function, .. } = node else {
+        let Node::FunctionScan { functions, .. } = node else {
             return None;
         };
+        let [member] = functions.as_slice() else {
+            return None;
+        };
+        let function = &member.expression;
         let origin = origins.function_origin(function)?;
         let table = matches!(origin.kind, Kind::Table(_));
         let (schema, name) = match &origin.kind {
@@ -102,6 +104,7 @@ impl<'a> Description<'a> {
                 .ok()?
                 .function_name(*oid, self.verbose)
                 .ok()?,
+            Kind::Other => (None, origin.alias.clone()),
             Kind::Table(_) => (None, "json_table".to_owned()),
         };
         let mut alias = origin.alias.clone();

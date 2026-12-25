@@ -145,7 +145,33 @@ impl<'sql> Subscript<'sql> {
                 report.at_offset(offset).into()
             })?
         } else {
-            crate::type_rules::assignment_expression(builtins, value, target.clone())?
+            let from = value.sql_type();
+            match crate::type_rules::assignment_expression(builtins, value, target.clone()) {
+                Ok(expr) => expr,
+                Err(error) => {
+                    if let (Some(AssignmentStep::Field { .. }), Some(input), Some(field)) = (
+                        path.last(),
+                        from,
+                        self.tail.last().or_else(|| self.fields.last()),
+                    ) {
+                        if Diagnostic::from_error(&error).is_some_and(|d| {
+                            matches!(
+                                d.state,
+                                SqlState::CANNOT_COERCE | SqlState::DATATYPE_MISMATCH
+                            )
+                        }) {
+                            return Err(crate::diagnostic::assignment_type(
+                                "subfield",
+                                field.as_text(),
+                                &builtins.type_label(target.oid())?,
+                                &builtins.type_label(input.oid())?,
+                                offset,
+                            ));
+                        }
+                    }
+                    return Err(error);
+                }
+            }
         };
         Ok(AssignmentValue::Partial(vec![PartialAssignment { path, target, value }]))
     }

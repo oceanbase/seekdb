@@ -275,7 +275,8 @@ impl CatalogEdit<'_> {
     ) -> Result<RecordChange, Error> {
         let r = self.writer().read;
         let mut owners = BTreeMap::<Oid, values::record::RecordPaths>::new();
-        let mut pending = vec![(class.reltype, Vec::<usize>::new())];
+        use values::record::Step;
+        let mut pending = vec![(class.reltype, Vec::<Step>::new())];
         let mut visited = BTreeSet::new();
         while let Some((ty, path)) = pending.pop() {
             if !visited.insert((ty, path.clone())) {
@@ -305,9 +306,22 @@ impl CatalogEdit<'_> {
                 if dep.classid == Cast::DEF.oid {
                     continue;
                 }
-                if dep.classid == Proc::DEF.oid && r.require::<Proc>(dep.objid)?.prorettype == ty {
-                    // Stored record constructors are remapped by attnum on load.
-                    continue;
+                if dep.classid == Proc::DEF.oid {
+                    let proc = r.require::<Proc>(dep.objid)?;
+                    let append_only = !requires_value
+                        && projection
+                            .iter()
+                            .take(width)
+                            .copied()
+                            .eq((0..width).map(Some));
+                    let type_id = ty.0.to_string();
+                    let argument = proc
+                        .proargtypes
+                        .split_ascii_whitespace()
+                        .any(|arg| arg == type_id);
+                    if proc.prorettype == ty || append_only && argument {
+                        continue;
+                    }
                 }
                 if dep.classid == Statistics::DEF.oid {
                     if requires_value {
@@ -335,11 +349,10 @@ impl CatalogEdit<'_> {
                     .find(|(_, a)| a.attnum == i64::from(dep.objsubid))
                     .ok_or(Error::InvalidCatalog)?;
                 let layout = attr.type_ref(r)?;
+                let mut subpath = path.clone();
                 if layout.base_type().record_element() == Some(ty) {
-                    // The row projection code does not traverse array elements.
-                    return Err(record_in_use(class, format!("column \"{}.{}\"", owner.relname, attr.attname)));
-                }
-                if layout.base_type().oid() != ty {
+                    subpath.insert(0, Step::EachElement);
+                } else if layout.base_type().oid() != ty {
                     return Err(Error::InvalidCatalog);
                 }
                 match owner.relkind.as_str() {
@@ -355,7 +368,7 @@ impl CatalogEdit<'_> {
                             .or_default()
                             .entry(attr.atttypid)
                             .or_default()
-                            .insert(path.clone());
+                            .insert(subpath.clone());
                     }
                     "c" => {
                         let ns = r.require::<Namespace>(owner.relnamespace)?;
@@ -370,8 +383,8 @@ impl CatalogEdit<'_> {
                     }
                     _ => return Err(Error::DependentObjects),
                 }
-                let mut next = vec![slot];
-                next.extend_from_slice(&path);
+                let mut next = vec![Step::Field(slot)];
+                next.extend(subpath);
                 pending.push((owner.reltype, next));
             }
         }

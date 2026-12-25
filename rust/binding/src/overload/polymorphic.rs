@@ -19,7 +19,6 @@ use super::{allowed, Builtins, Coercion, Diagnostic, Oid, Signature, SqlState};
 use query::{Candidate, Expr, FunctionBody};
 use sql_function::resolve::Signature as _;
 use sql_types::postgres::polymorphic::{Family, PolymorphicTypes};
-use sql_types::SqlType;
 
 fn agree(slot: &mut Oid, actual: Oid) -> bool {
     if *slot == Oid::INVALID {
@@ -69,9 +68,9 @@ impl Signature {
         if !self.accepts(values.len()) || (self.1.is_none() && def.variadic != Oid::INVALID && values.len() != def.args.len()) {
             return Ok(false);
         }
-        let range_sql=matches!(def.body,FunctionBody::SqlQuery{..}) && def.args.iter().any(|ty|
-            matches!(ty.oid(),Oid::ANY_RANGE|Oid::ANY_MULTIRANGE|Oid::ANYCOMPATIBLERANGE|Oid::ANYCOMPATIBLEMULTIRANGE));
-        if (!def.uses_block() && !range_sql) || !def.args.iter().any(|ty| ty.oid().family().is_some()) {
+        if !(def.uses_block() || matches!(&def.body, FunctionBody::SqlQuery { .. }))
+            || !def.args.iter().any(|ty| ty.oid().family().is_some())
+        {
             return Ok(true);
         }
 
@@ -162,10 +161,6 @@ pub(super) fn specialize(
     mut types: PolymorphicTypes,
     name: &str,
 ) -> error::Result<()> {
-    let outputs = match &def.body {
-        FunctionBody::Block { outputs, .. } | FunctionBody::SqlQuery{outputs,..} => outputs.as_slice(),
-        _ => &[],
-    };
     if types.exact.array == Oid::ANYARRAY {
         if def.result.oid().family() == Some(Family::Exact) && def.result.oid() != Oid::ANYARRAY
             || def
@@ -184,13 +179,7 @@ pub(super) fn specialize(
         let call = def.routine_call().ok_or_else(sql_error::unsupported)?;
         return Err(catalog.unresolved_routine_argument(call, name, types.exact.array));
     }
-    for oid in def
-        .args
-        .iter()
-        .map(SqlType::oid)
-        .chain([def.result.oid()])
-        .chain(outputs.iter().map(|(_, oid)| *oid))
-    {
+    for oid in def.signature_types() {
         if types.resolve(oid) != Oid::INVALID {
             continue;
         }

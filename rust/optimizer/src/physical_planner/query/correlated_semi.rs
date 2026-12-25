@@ -17,12 +17,12 @@
 //! joining, without changing NULL semantics of projected or negated IN.
 use super::{access, outer_node, Input, InputSlot, PlanCatalog, Unsupported};
 use physical_plan::{
-    AggregateExpr, Inner, InnerReuse, JoinCondition, JoinMethod, JoinOutput, PhysicalNode as Node,
+    AggregateExpr, Inner, InnerReuse, JoinCondition, JoinMethod, JoinOutput, Operator as Node,
     PhysicalPlan, Projection, SortKey,
 };
 use crate::{LogicalPlan, ScalarProbe, SubqueryTest};
 use query::{ColumnRef, Comparison, Expr, Predicate, RelationIndex, Var};
-use scalar::{PhysicalExpr, PhysicalExprKind};
+use physical_expr::{PhysicalExpr, PhysicalExprKind};
 use sql_types::{Oid, RowLayout};
 use std::collections::BTreeMap;
 
@@ -247,7 +247,7 @@ fn hash<T, I>(
             on_probes: Vec::new(),
             lateral: false,
             parent_width: 0,
-            predicates,
+            predicates: physical_expr::ExpressionGroup::predicates(predicates),
             output: JoinOutput::Matches,
             left_nulls: None,
         },
@@ -406,31 +406,31 @@ pub(super) fn restrict_right<C: PlanCatalog>(
         input.append_columns(&mut columns)?;
         let mut slots = vec![&[][..]; relation.0];
         slots.push(input.slots.as_slice());
-        let mut lower = super::Lowering::join(slots);
+        let mut bindings = super::PhysicalExprBuilder::join(slots);
         let equality = probe.predicates.remove(key);
         let mut outer = outer_node(input.source);
         if !probe.predicates.is_empty() {
             let gates = probe
                 .predicates
                 .iter()
-                .map(|p| lower.predicate(p))
+                .map(|p| bindings.predicate(p))
                 .collect::<Result<Vec<_>, _>>()?;
             outer = Node::Filter {
                 input: Box::new(outer),
-                predicates: gates,
+                predicates: physical_expr::ExpressionGroup::predicates(gates),
             };
         }
-        let (predicates, test) = lower.subquery(
+        let (predicates, test) = bindings.subquery(
             &inner.slots,
             &[equality],
             &SubqueryTest::Exists { negated: false },
         )?;
-        parameters.extend(lower.parameter_types());
+        parameters.extend(bindings.parameter_types());
         input.source = Inner::Query(Box::new(PhysicalPlan {
             root: Node::SubqueryFilter {
                 outer: Box::new(outer),
                 inner: inner.source,
-                predicates,
+                predicates: physical_expr::ExpressionGroup::predicates(predicates),
                 test,
             },
             output: RowLayout::new(columns),
@@ -552,10 +552,7 @@ impl Split {
             .collect();
         Ok(Node::Projection {
             input: Box::new(joined),
-            expressions: Projection::Expressions {
-                items,
-                memo_slots: 0,
-            },
+            expressions: Projection::from_items(items, 0),
         })
     }
 }
@@ -573,7 +570,7 @@ fn minimum_join<C: PlanCatalog>(
     relation: RelationIndex,
     catalog: &C,
 ) -> Result<Node<C::Table, C::Index>, C::Error> {
-    use super::{lower, Lowering, ProjectionSpec};
+    use super::{builder, PhysicalExprBuilder, ProjectionSpec};
     use physical_plan::{IndexSearch, ProjectionItem, ScanAccess};
     let [(group, foreign), (subject, value)] = keys.0.as_slice() else {
         return Err(Unsupported.into());
@@ -618,14 +615,11 @@ fn minimum_join<C: PlanCatalog>(
         };
         let matched = Node::Filter {
             input: Box::new(scan),
-            predicates: vec![eq(foreign, group)?],
+            predicates: physical_expr::ExpressionGroup::predicates(vec![eq(foreign, group)?]),
         };
         let project = Node::Projection {
             input: Box::new(matched),
-            expressions: Projection::Expressions {
-                items: vec![ProjectionItem::Forward(field)],
-                memo_slots: 0,
-            },
+            expressions: Projection::from_items(vec![ProjectionItem::Forward(field)], 0),
         };
         Node::ScalarSubquery {
             replaces_minmax: true,
@@ -645,17 +639,17 @@ fn minimum_join<C: PlanCatalog>(
             ..Default::default()
         };
         spec.resolve_aggregates(catalog)?;
-        let lower = Lowering::correlated(&[&scope], std::slice::from_ref(&inner.slots));
+        let bindings = PhysicalExprBuilder::correlated(&[&scope], std::slice::from_ref(&inner.slots));
         let scan = Node::BindOuter {
             input: Box::new(outer_node(Inner::Table(table))),
         };
-        lower::project_query(spec, lower, scan, Default::default())?
+        builder::project_query(spec, bindings, scan, Default::default())?
             .plan
             .root
     };
     let root = Node::Filter {
         input: Box::new(result),
-        predicates: vec![eq(InputSlot(0), subject)?],
+        predicates: physical_expr::ExpressionGroup::predicates(vec![eq(InputSlot(0), subject)?]),
     };
     let output = RowLayout::new(vec![sql_types::ColumnDesc::new(ty, true)]);
     let reuse = if catalog.memoize_enabled() {
@@ -674,7 +668,7 @@ fn minimum_join<C: PlanCatalog>(
             on_probes: vec![],
             lateral: true,
             parent_width: 0,
-            predicates: vec![],
+            predicates: Default::default(),
             output: JoinOutput::Matches,
             left_nulls: None,
         },
@@ -799,7 +793,7 @@ impl FilteredKey {
         let output = RowLayout::new(vec![layout.get(self.column.0).ok_or(Unsupported)?.clone()]);
         let filtered = Node::Filter {
             input: Box::new(outer_node(source)),
-            predicates: self.tests,
+            predicates: physical_expr::ExpressionGroup::predicates(self.tests),
         };
         let root = if group {
             Node::Aggregate {
@@ -818,10 +812,7 @@ impl FilteredKey {
         } else {
             Node::Projection {
                 input: Box::new(filtered),
-                expressions: Projection::Expressions {
-                    items: vec![physical_plan::ProjectionItem::Forward(self.column)],
-                    memo_slots: 0,
-                },
+                expressions: Projection::from_items(vec![physical_plan::ProjectionItem::Forward(self.column)], 0),
             }
         };
         let join = Node::Join {
@@ -835,7 +826,7 @@ impl FilteredKey {
                     JoinOutput::Semi
                 },
                 reuse: InnerReuse::Materialize,
-                predicates: vec![self.equality],
+                predicates: physical_expr::ExpressionGroup::predicates(vec![self.equality]),
                 on_probes: vec![],
                 left_nulls: None,
                 lateral: false,

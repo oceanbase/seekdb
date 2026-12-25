@@ -1671,6 +1671,395 @@ fn prepared_numeric_constraints_apply_per_use_including_null_results() {
 }
 
 #[test]
+fn sql_body_resolves_its_own_signature_and_checks_other_calls() {
+    let dir = tempfile::tempdir().unwrap();
+    let instance = Instance::open(dir.path()).unwrap();
+    let path = dir.path().join("etc/test.conf");
+    let config = Arc::new(Config::open(&path, Default::default()).unwrap());
+    let mut s = Session::new(instance.main, config, || false, 1);
+    let invalid =
+        "CREATE FUNCTION countdown(n int) RETURNS int LANGUAGE sql AS 'SELECT missing(n)'";
+    let err = crate::into_diagnostic(query(&mut s, invalid).unwrap_err()).unwrap();
+    assert_eq!(err.state, sql_error::SqlState::UNDEFINED_FUNCTION);
+    query(
+        &mut s,
+        "CREATE FUNCTION countdown(n int) RETURNS int LANGUAGE sql AS
+         'SELECT CASE WHEN n = 0 THEN 0 ELSE countdown(n - 1) + 1 END'",
+    )
+    .unwrap();
+    let err = crate::into_diagnostic(query(&mut s, "SELECT countdown(100)").unwrap_err()).unwrap();
+    assert_eq!(err.state, sql_error::SqlState::STATEMENT_TOO_COMPLEX);
+    assert_eq!(
+        query(&mut s, "SELECT countdown(3)").unwrap(),
+        [vec![ScalarValue::integer(3)]]
+    );
+}
+
+#[test]
+fn sql_body_composite_arguments_expand_in_values_and_stay_whole_in_calls() {
+    let dir = tempfile::tempdir().unwrap();
+    let instance = Instance::open(dir.path()).unwrap();
+    let path = dir.path().join("etc/test.conf");
+    let config = Arc::new(Config::open(&path, Default::default()).unwrap());
+    let mut s = Session::new(instance.main, config, || false, 1);
+    query(&mut s, "CREATE TABLE pairs(x int, y int)").unwrap();
+    query(
+        &mut s,
+        "CREATE FUNCTION store_pair(p pairs) RETURNS void LANGUAGE sql AS
+        'INSERT INTO pairs VALUES (p.*)'",
+    )
+    .unwrap();
+    query(
+        &mut s,
+        "CREATE FUNCTION forward_pair(p pairs) RETURNS void LANGUAGE sql AS
+        'SELECT store_pair(forward_pair.p.*)'",
+    )
+    .unwrap();
+    query(&mut s, "SELECT forward_pair(ROW(3, 4))").unwrap();
+    query(
+        &mut s,
+        "CREATE FUNCTION total(pairs) RETURNS int LANGUAGE sql AS
+        'SELECT $1.x + $1.y'",
+    )
+    .unwrap();
+    assert_eq!(
+        query(&mut s, "SELECT p.total FROM pairs p").unwrap(),
+        [vec![ScalarValue::integer(7)]]
+    );
+    query(&mut s, "ALTER TABLE pairs ADD COLUMN total integer").unwrap();
+    assert_eq!(
+        query(&mut s, "SELECT p.total, total(p) FROM pairs p").unwrap(),
+        [vec![ScalarValue::NULL, ScalarValue::integer(7)]]
+    );
+}
+
+#[test]
+fn sql_body_maps_named_write_arguments_to_their_declared_slots() {
+    let dir = tempfile::tempdir().unwrap();
+    let instance = Instance::open(dir.path()).unwrap();
+    let path = dir.path().join("etc/test.conf");
+    let config = Arc::new(Config::open(&path, Default::default()).unwrap());
+    let mut s = Session::new(instance.main, config, || false, 1);
+    query(&mut s, "CREATE TABLE log_values(x int, y int)").unwrap();
+    query(
+        &mut s,
+        "CREATE FUNCTION log_pair(a int, b int) RETURNS void LANGUAGE sql AS
+         'INSERT INTO log_values VALUES (b, a + b) RETURNING x'",
+    )
+    .unwrap();
+    query(&mut s, "SELECT log_pair(3, 7)").unwrap();
+    assert_eq!(
+        query(&mut s, "SELECT * FROM log_values").unwrap(),
+        [vec![ScalarValue::integer(7), ScalarValue::integer(10)]]
+    );
+}
+
+#[test]
+fn sql_body_calls_procedures_with_named_defaults_and_nested_writes() {
+    let dir = tempfile::tempdir().unwrap();
+    let instance = Instance::open(dir.path()).unwrap();
+    let path = dir.path().join("etc/test.conf");
+    let config = Arc::new(Config::open(&path, Default::default()).unwrap());
+    let mut s = Session::new(instance.main, config, || false, 1);
+    query(&mut s, "CREATE TABLE entries(x int, y int, z int)").unwrap();
+    query(
+        &mut s,
+        "CREATE PROCEDURE log_entry(x int, y int default 4, z int default 6)
+         LANGUAGE sql AS 'INSERT INTO entries VALUES (x, y, z)'",
+    )
+    .unwrap();
+    query(
+        &mut s,
+        "CREATE PROCEDURE log_twice(n int) LANGUAGE sql AS
+         'CALL log_entry(n); CALL log_entry(z => 9, x => $1 + 1)'",
+    )
+    .unwrap();
+    query(&mut s, "CALL log_twice(2)").unwrap();
+    assert_eq!(
+        query(&mut s, "SELECT * FROM entries ORDER BY x").unwrap(),
+        [[2, 4, 6], [3, 4, 9]].map(|r| r.map(ScalarValue::integer).to_vec())
+    );
+    query(
+        &mut s,
+        "CREATE PROCEDURE log_fail() LANGUAGE sql AS
+         'CALL log_entry(42); INSERT INTO entries VALUES (1/0, 1, 1)'",
+    )
+    .unwrap();
+    let err = query(&mut s, "CALL log_fail()").unwrap_err();
+    assert_eq!(
+        crate::into_diagnostic(err).unwrap().state,
+        sql_error::SqlState::DIVISION_BY_ZERO
+    );
+    assert_eq!(query(&mut s, "SELECT * FROM entries").unwrap().len(), 2);
+}
+
+#[test]
+fn sql_body_output_positions_are_typed_but_only_inputs_are_executed() {
+    let dir = tempfile::tempdir().unwrap();
+    let instance = Instance::open(dir.path()).unwrap();
+    let path = dir.path().join("etc/test.conf");
+    let config = Arc::new(Config::open(&path, Default::default()).unwrap());
+    let mut s = Session::new(instance.main, config, || false, 1);
+    query(
+        &mut s,
+        "CREATE PROCEDURE subtract(OUT x int, IN a int, INOUT b int)
+         LANGUAGE sql AS 'SELECT a - b, b + 1'",
+    )
+    .unwrap();
+    assert_eq!(
+        query(&mut s, "CALL subtract(b => 2, x => 1/0, a => 9)").unwrap(),
+        [vec![ScalarValue::integer(7), ScalarValue::integer(3)]]
+    );
+    let err = query(&mut s, "CALL subtract(1.0/0.0, 9, 2)").unwrap_err();
+    assert_eq!(
+        crate::into_diagnostic(err).unwrap().state,
+        sql_error::SqlState::UNDEFINED_FUNCTION
+    );
+    query(&mut s, "DROP PROCEDURE subtract(int, int, int)").unwrap();
+}
+
+#[test]
+fn sql_body_atomic_insert_tracks_columns_across_renames() {
+    let dir = tempfile::tempdir().unwrap();
+    let instance = Instance::open(dir.path()).unwrap();
+    let path = dir.path().join("etc/test.conf");
+    let config = Arc::new(Config::open(&path, Default::default()).unwrap());
+    let mut s = Session::new(instance.main, config, || false, 1);
+    query(&mut s, "CREATE TABLE entries(x int, y int)").unwrap();
+    query(
+        &mut s,
+        "CREATE PROCEDURE log_atomic(v int) LANGUAGE SQL
+         BEGIN ATOMIC INSERT INTO entries(y,x) VALUES (v, 4); END",
+    )
+    .unwrap();
+    query(&mut s, "ALTER TABLE entries RENAME COLUMN y TO z").unwrap();
+    query(&mut s, "ALTER TABLE entries RENAME TO logs").unwrap();
+    query(&mut s, "CALL log_atomic(8)").unwrap();
+    assert_eq!(
+        query(&mut s, "SELECT x,z FROM logs").unwrap(),
+        [vec![ScalarValue::integer(4), ScalarValue::integer(8)]]
+    );
+    let err = query(&mut s, "DROP TABLE logs").unwrap_err();
+    assert_eq!(
+        crate::into_diagnostic(err).unwrap().state,
+        sql_error::SqlState::DEPENDENT_OBJECTS_STILL_EXIST
+    );
+    query(&mut s, "DROP PROCEDURE log_atomic").unwrap();
+    query(&mut s, "DROP TABLE logs").unwrap();
+}
+
+#[test]
+fn sql_body_atomic_selects_preserve_dependencies_and_evaluate_in_order() {
+    let dir = tempfile::tempdir().unwrap();
+    let instance = Instance::open(dir.path()).unwrap();
+    let path = dir.path().join("etc/test.conf");
+    let config = Arc::new(Config::open(&path, Default::default()).unwrap());
+    let mut s = Session::new(instance.main, config, || false, 1);
+    query(&mut s, "CREATE TABLE inputs(n int)").unwrap();
+    query(&mut s, "INSERT INTO inputs VALUES (5)").unwrap();
+    query(
+        &mut s,
+        "CREATE FUNCTION check_value(v int) RETURNS int LANGUAGE sql
+         BEGIN ATOMIC ;;SELECT n / v FROM inputs;; RETURN v + 1; END",
+    )
+    .unwrap();
+    query(&mut s, "ALTER TABLE inputs RENAME COLUMN n TO amount").unwrap();
+    assert_eq!(
+        query(&mut s, "SELECT check_value(4)").unwrap(),
+        [vec![ScalarValue::integer(5)]]
+    );
+    let err = query(&mut s, "SELECT check_value(0)").unwrap_err();
+    assert_eq!(
+        crate::into_diagnostic(err).unwrap().state,
+        sql_error::SqlState::DIVISION_BY_ZERO
+    );
+    let err = query(&mut s, "DROP TABLE inputs").unwrap_err();
+    assert_eq!(
+        crate::into_diagnostic(err).unwrap().state,
+        sql_error::SqlState::DEPENDENT_OBJECTS_STILL_EXIST
+    );
+}
+
+#[test]
+fn sql_body_insert_select_binds_named_and_positional_inputs() {
+    let dir = tempfile::tempdir().unwrap();
+    let instance = Instance::open(dir.path()).unwrap();
+    let path = dir.path().join("etc/test.conf");
+    let config = Arc::new(Config::open(&path, Default::default()).unwrap());
+    let mut s = Session::new(instance.main, config, || false, 1);
+    query(&mut s, "CREATE TABLE inputs(n int)").unwrap();
+    query(&mut s, "INSERT INTO inputs VALUES (2), (3)").unwrap();
+    query(&mut s, "CREATE TABLE sums(n int)").unwrap();
+    query(
+        &mut s,
+        "CREATE FUNCTION collect_sums(x int, y int) RETURNS void LANGUAGE SQL
+         BEGIN ATOMIC INSERT INTO sums SELECT n + $2 - x FROM inputs; END",
+    )
+    .unwrap();
+    query(&mut s, "ALTER TABLE inputs RENAME COLUMN n TO amount").unwrap();
+    query(&mut s, "ALTER TABLE sums RENAME TO totals").unwrap();
+    query(&mut s, "SELECT collect_sums(1, 8)").unwrap();
+    assert_eq!(
+        query(&mut s, "SELECT n FROM totals ORDER BY n").unwrap(),
+        [
+            vec![ScalarValue::integer(9)],
+            vec![ScalarValue::integer(10)]
+        ]
+    );
+    for table in ["inputs", "totals"] {
+        let err = query(&mut s, &format!("DROP TABLE {table}")).unwrap_err();
+        assert_eq!(
+            crate::into_diagnostic(err).unwrap().state,
+            sql_error::SqlState::DEPENDENT_OBJECTS_STILL_EXIST
+        );
+    }
+}
+
+#[test]
+fn sql_body_discard_temporary_is_transactional_and_follows_dependencies() {
+    let dir = tempfile::tempdir().unwrap();
+    let instance = Instance::open(dir.path()).unwrap();
+    let path = dir.path().join("etc/test.conf");
+    let config = Arc::new(Config::open(&path, Default::default()).unwrap());
+    let mut s = Session::new(instance.main, config, || false, 1);
+    query(&mut s, "CREATE TEMP SEQUENCE counters").unwrap();
+    query(
+        &mut s,
+        "CREATE FUNCTION take_number() RETURNS bigint RETURN nextval('counters')",
+    )
+    .unwrap();
+    query(&mut s, "BEGIN").unwrap();
+    query(&mut s, "DISCARD TEMP").unwrap();
+    query(&mut s, "ROLLBACK").unwrap();
+    assert_eq!(
+        query(&mut s, "SELECT take_number()").unwrap(),
+        [vec![ScalarValue::integer(1)]]
+    );
+    query(&mut s, "DISCARD TEMPORARY").unwrap();
+    let err = query(&mut s, "SELECT take_number()").unwrap_err();
+    assert_eq!(
+        crate::into_diagnostic(err).unwrap().state,
+        sql_error::SqlState::UNDEFINED_FUNCTION
+    );
+    query(&mut s, "CREATE TEMP SEQUENCE counters").unwrap();
+}
+
+#[test]
+fn sql_body_default_calls_track_replacements_and_reject_cycles() {
+    let dir = tempfile::tempdir().unwrap();
+    let instance = Instance::open(dir.path()).unwrap();
+    let path = dir.path().join("etc/test.conf");
+    let config = Arc::new(Config::open(&path, Default::default()).unwrap());
+    let mut s = Session::new(instance.main, config, || false, 1);
+    query(
+        &mut s,
+        "CREATE FUNCTION first_value_of(x int DEFAULT 1) RETURNS int LANGUAGE SQL AS 'SELECT x'",
+    )
+    .unwrap();
+    query(&mut s, "CREATE FUNCTION second_value_of(y int DEFAULT first_value_of()) RETURNS int LANGUAGE SQL AS 'SELECT y'").unwrap();
+    assert_eq!(
+        query(&mut s, "SELECT second_value_of()").unwrap(),
+        [vec![ScalarValue::integer(1)]]
+    );
+    query(&mut s, "CREATE OR REPLACE FUNCTION first_value_of(x int DEFAULT 2) RETURNS int LANGUAGE SQL AS 'SELECT x'").unwrap();
+    assert_eq!(
+        query(&mut s, "SELECT second_value_of()").unwrap(),
+        [vec![ScalarValue::integer(2)]]
+    );
+    query(&mut s, "CREATE OR REPLACE FUNCTION first_value_of(x int DEFAULT second_value_of()) RETURNS int LANGUAGE SQL AS 'SELECT x'").unwrap_err();
+    let err = query(&mut s, "DROP FUNCTION first_value_of(int)").unwrap_err();
+    assert_eq!(
+        crate::into_diagnostic(err).unwrap().state,
+        sql_error::SqlState::DEPENDENT_OBJECTS_STILL_EXIST
+    );
+}
+
+#[test]
+fn sql_body_merge_keeps_action_columns_and_source_dependencies() {
+    let dir = tempfile::tempdir().unwrap();
+    let instance = Instance::open(dir.path()).unwrap();
+    let path = dir.path().join("etc/test.conf");
+    let config = Arc::new(Config::open(&path, Default::default()).unwrap());
+    let mut s = Session::new(instance.main, config, || false, 1);
+    query(
+        &mut s,
+        "CREATE TABLE outputs(id int, amount int, price int, unused int)",
+    )
+    .unwrap();
+    query(&mut s, "INSERT INTO outputs VALUES (1,0,0,0)").unwrap();
+    query(&mut s, "CREATE TABLE inputs(id int, n int)").unwrap();
+    query(&mut s, "INSERT INTO inputs VALUES (1,4), (2,5)").unwrap();
+    query(
+        &mut s,
+        "CREATE FUNCTION sync_values() RETURNS void LANGUAGE SQL BEGIN ATOMIC
+        MERGE INTO outputs t USING inputs s ON t.id=s.id
+        WHEN MATCHED THEN UPDATE SET amount=s.n
+        WHEN NOT MATCHED THEN INSERT(id,price) VALUES(s.id,s.n); END",
+    )
+    .unwrap();
+    let err = query(
+        &mut s,
+        "ALTER TABLE outputs ALTER COLUMN amount TYPE bigint",
+    )
+    .unwrap_err();
+    assert_eq!(
+        crate::into_diagnostic(err).unwrap().state,
+        sql_error::SqlState::FEATURE_NOT_SUPPORTED
+    );
+    let err = query(&mut s, "ALTER TABLE outputs DROP COLUMN price").unwrap_err();
+    assert_eq!(
+        crate::into_diagnostic(err).unwrap().state,
+        sql_error::SqlState::DEPENDENT_OBJECTS_STILL_EXIST
+    );
+    query(&mut s, "ALTER TABLE outputs DROP COLUMN unused").unwrap();
+    query(&mut s, "ALTER TABLE inputs RENAME COLUMN n TO quantity").unwrap();
+    query(&mut s, "SELECT sync_values()").unwrap();
+    assert_eq!(
+        query(&mut s, "SELECT amount, price FROM outputs ORDER BY id").unwrap(),
+        [
+            vec![ScalarValue::integer(4), ScalarValue::integer(0)],
+            vec![ScalarValue::NULL, ScalarValue::integer(5)]
+        ]
+    );
+}
+
+#[test]
+fn sql_body_deferred_validation_keeps_signature_checks_and_executes_ddl_in_order() {
+    let dir = tempfile::tempdir().unwrap();
+    let instance = Instance::open(dir.path()).unwrap();
+    let path = dir.path().join("etc/test.conf");
+    let config = Arc::new(Config::open(&path, Default::default()).unwrap());
+    let mut s = Session::new(instance.main, config, || false, 1);
+    query(&mut s, "SET check_function_bodies = off").unwrap();
+    let err = query(
+        &mut s,
+        "CREATE FUNCTION invalid(x cstring) RETURNS int LANGUAGE sql AS 'SELECT 1'",
+    )
+    .unwrap_err();
+    assert_eq!(
+        crate::into_diagnostic(err).unwrap().state,
+        sql_error::SqlState::INVALID_FUNCTION_DEFINITION
+    );
+    query(
+        &mut s,
+        "CREATE FUNCTION read_value() RETURNS int LANGUAGE sql AS 'SELECT x FROM later'",
+    )
+    .unwrap();
+    query(
+        &mut s,
+        "CREATE FUNCTION init_value() RETURNS void LANGUAGE sql AS
+         'CREATE TABLE later(x int); INSERT INTO later VALUES (7)'",
+    )
+    .unwrap();
+    query(&mut s, "RESET check_function_bodies").unwrap();
+    query(&mut s, "SELECT init_value()").unwrap();
+    assert_eq!(
+        query(&mut s, "SELECT read_value()").unwrap(),
+        [vec![ScalarValue::integer(7)]]
+    );
+}
+
+#[test]
 fn sql_functions_and_procedures_resolve_before_execution() {
     let dir = tempfile::tempdir().unwrap();
     let instance = Instance::open(dir.path()).unwrap();
@@ -2008,4 +2397,168 @@ fn insert_values_rebinds_after_a_target_lock_wait() {
     assert!(blocked);
     task.join().unwrap().unwrap();
     assert_eq!(query(&mut owner, "SELECT label FROM dst").unwrap(), [vec![text("x")]]);
+}
+
+#[test]
+fn sql_body_set_returning_placement_precedes_writes() {
+    let dir = tempfile::tempdir().unwrap();
+    let instance = Instance::open(dir.path()).unwrap();
+    let path = dir.path().join("etc/test.conf");
+    let config = Arc::new(Config::open(&path, Default::default()).unwrap());
+    let mut s = Session::new(instance.main, config, || false, 1);
+    query(&mut s, "CREATE TABLE series_test(i int)").unwrap();
+    query(&mut s, "INSERT INTO series_test VALUES(8)").unwrap();
+    for statement in [
+        "SELECT sum(generate_series(1,2))",
+        "SELECT min(generate_series(1,2)) OVER ()",
+        "SELECT CASE WHEN false THEN generate_series(1,2) ELSE 0 END",
+        "SELECT 1 LIMIT generate_series(1,2)",
+        "UPDATE series_test SET i = generate_series(1,2)",
+        "INSERT INTO series_test VALUES(1) RETURNING generate_series(1,2)",
+    ] {
+        let err = query(&mut s, statement).unwrap_err();
+        assert_eq!(
+            crate::into_diagnostic(err).unwrap().state,
+            sql_error::SqlState::FEATURE_NOT_SUPPORTED,
+            "{statement}"
+        );
+    }
+    assert_eq!(
+        query(&mut s, "SELECT i FROM series_test").unwrap(),
+        [vec![ScalarValue::integer(8)]]
+    );
+}
+
+#[test]
+fn sql_body_window_and_grouping_set_cardinality() {
+    let dir = tempfile::tempdir().unwrap();
+    let instance = Instance::open(dir.path()).unwrap();
+    let path = dir.path().join("etc/test.conf");
+    let config = Arc::new(Config::open(&path, Default::default()).unwrap());
+    let mut s = Session::new(instance.main, config, || false, 1);
+    let rows = query(
+        &mut s,
+        "SELECT count(*) OVER (), generate_series(1,3) FROM (VALUES(1),(2)) v(a)",
+    )
+    .unwrap();
+    assert_eq!(rows.len(), 6);
+    assert!(rows.iter().all(|row| row[0] == ScalarValue::bigint(2)));
+    let rows = query(
+        &mut s,
+        "SELECT a, generate_series(1,2) g, count(*) FROM (VALUES(1),(2)) v(a)
+         GROUP BY CUBE(a,g) ORDER BY a,g",
+    )
+    .unwrap();
+    assert_eq!(rows.len(), 9);
+    assert_eq!(
+        rows.last().unwrap(),
+        &vec![ScalarValue::NULL, ScalarValue::NULL, ScalarValue::bigint(4)]
+    );
+}
+
+#[test]
+fn sql_body_rows_from_pads_each_function_before_ordinality() {
+    let dir = tempfile::tempdir().unwrap();
+    let instance = Instance::open(dir.path()).unwrap();
+    let path = dir.path().join("etc/test.conf");
+    let config = Arc::new(Config::open(&path, Default::default()).unwrap());
+    let mut s = Session::new(instance.main, config, || false, 1);
+    let result = query(
+        &mut s,
+        "SELECT * FROM ROWS FROM(unnest(ARRAY[4,5], ARRAY[8]), generate_series(7,7))
+         WITH ORDINALITY AS t(a,b,c,n)",
+    )
+    .unwrap();
+    assert_eq!(
+        result,
+        [
+            vec![
+                ScalarValue::integer(4),
+                ScalarValue::integer(8),
+                ScalarValue::integer(7),
+                ScalarValue::bigint(1)
+            ],
+            vec![
+                ScalarValue::integer(5),
+                ScalarValue::NULL,
+                ScalarValue::NULL,
+                ScalarValue::bigint(2)
+            ]
+        ]
+    );
+    assert!(query(
+        &mut s,
+        "SELECT * FROM ROWS FROM(generate_series(2,1), generate_series(3,0))",
+    )
+    .unwrap()
+    .is_empty());
+}
+
+#[test]
+fn sql_body_rows_from_rescans_only_correlated_members() {
+    let dir = tempfile::tempdir().unwrap();
+    let instance = Instance::open(dir.path()).unwrap();
+    let path = dir.path().join("etc/test.conf");
+    let config = Arc::new(Config::open(&path, Default::default()).unwrap());
+    let mut s = Session::new(instance.main, config, || false, 1);
+    query(&mut s, "CREATE SEQUENCE scan_sequence").unwrap();
+    query(&mut s, "CREATE FUNCTION scan_once() RETURNS SETOF bigint LANGUAGE SQL AS 'SELECT nextval(''scan_sequence'')'").unwrap();
+    let rows = query(&mut s, "SELECT * FROM (VALUES (1),(2)) v(r), ROWS FROM(scan_once(), generate_series(1,r)) AS t(n,i)").unwrap();
+    assert_eq!(rows.len(), 3);
+    assert_eq!(rows[0][1], ScalarValue::bigint(1));
+    assert_eq!(rows[1][1], ScalarValue::bigint(1));
+    assert_eq!(rows[2][1], ScalarValue::NULL);
+    assert_eq!(rows[2][2], ScalarValue::integer(2));
+}
+
+#[test]
+fn sql_body_range_view_tracks_fields_across_row_type_changes() {
+    let dir = tempfile::tempdir().unwrap();
+    let instance = Instance::open(dir.path()).unwrap();
+    let path = dir.path().join("etc/test.conf");
+    let config = Arc::new(Config::open(&path, Default::default()).unwrap());
+    let mut s = Session::new(instance.main, config, || false, 1);
+    query(&mut s, "CREATE TABLE shape(id int, removed int, n int)").unwrap();
+    query(&mut s, "ALTER TABLE shape DROP COLUMN removed").unwrap();
+    query(&mut s, "INSERT INTO shape VALUES (1,3)").unwrap();
+    query(
+        &mut s,
+        "CREATE FUNCTION shapes() RETURNS SETOF shape AS 'SELECT * FROM shape' LANGUAGE SQL STABLE",
+    )
+    .unwrap();
+    query(&mut s, "CREATE VIEW saved_rows AS SELECT * FROM ROWS FROM(shapes(),generate_series(7,7)) WITH ORDINALITY").unwrap();
+    query(&mut s, "ALTER TABLE shape ADD COLUMN extra text").unwrap();
+    assert_eq!(
+        query(&mut s, "SELECT * FROM saved_rows").unwrap(),
+        [vec![
+            ScalarValue::integer(1),
+            ScalarValue::integer(3),
+            ScalarValue::integer(7),
+            ScalarValue::bigint(1)
+        ]]
+    );
+    let err = query(&mut s, "ALTER TABLE shape DROP COLUMN n").unwrap_err();
+    assert_eq!(
+        crate::into_diagnostic(err).unwrap().state,
+        sql_error::SqlState::DEPENDENT_OBJECTS_STILL_EXIST
+    );
+}
+
+#[test]
+fn sql_body_returning_completes_writes_before_limit() {
+    let dir = tempfile::tempdir().unwrap();
+    let instance = Instance::open(dir.path()).unwrap();
+    let path = dir.path().join("etc/test.conf");
+    let config = Arc::new(Config::open(&path, Default::default()).unwrap());
+    let mut s = Session::new(instance.main, config, || false, 1);
+    query(&mut s, "CREATE TABLE written(i int)").unwrap();
+    query(&mut s, "CREATE FUNCTION write_two(int) RETURNS SETOF int AS 'INSERT INTO written VALUES ($1),($1+1) RETURNING i' LANGUAGE SQL").unwrap();
+    assert_eq!(
+        query(&mut s, "SELECT write_two(5) LIMIT 1").unwrap(),
+        [vec![ScalarValue::integer(5)]]
+    );
+    assert_eq!(
+        query(&mut s, "SELECT i FROM written ORDER BY i").unwrap(),
+        [vec![ScalarValue::integer(5)], vec![ScalarValue::integer(6)]]
+    );
 }

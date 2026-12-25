@@ -9,7 +9,11 @@ CREATE TABLE main_table (a int unique, b int);
 COPY main_table (a,b) FROM stdin;
 CREATE FUNCTION trigger_func() RETURNS trigger LANGUAGE plpgsql AS '
 BEGIN
-	RAISE NOTICE ''trigger_func(%) called: action = %, when = %, level = %'', TG_ARGV[0], TG_OP, TG_WHEN, TG_LEVEL;
+	IF TG_ARGV[0] IN (''modified_a'', ''modified_any'') THEN
+		INSERT INTO before_events VALUES (TG_ARGV[0], TG_OP, TG_WHEN, TG_LEVEL, OLD.a, OLD.b);
+	ELSE
+		RAISE NOTICE ''trigger_func(%) called: action = %, when = %, level = %'', TG_ARGV[0], TG_OP, TG_WHEN, TG_LEVEL;
+	END IF;
 	RETURN NULL;
 END;';
 CREATE TRIGGER before_ins_stmt_trig BEFORE INSERT ON main_table
@@ -117,16 +121,24 @@ DELETE FROM main_table WHERE a IN (123, 456);
 NOTICE:  trigger_func(delete_a) called: action = DELETE, when = AFTER, level = ROW
 NOTICE:  trigger_func(delete_a) called: action = DELETE, when = AFTER, level = ROW
 NOTICE:  trigger_func(delete_when) called: action = DELETE, when = AFTER, level = STATEMENT
+-- UPDATE has no cross-row firing order. Check each BEFORE event by its old row.
+CREATE TEMP TABLE before_events (name text, op text, timing text, lvl text, a int, b int);
 UPDATE main_table SET a = 50, b = 60;
-NOTICE:  trigger_func(modified_any) called: action = UPDATE, when = BEFORE, level = ROW
-NOTICE:  trigger_func(modified_any) called: action = UPDATE, when = BEFORE, level = ROW
-NOTICE:  trigger_func(modified_a) called: action = UPDATE, when = BEFORE, level = ROW
-NOTICE:  trigger_func(modified_a) called: action = UPDATE, when = BEFORE, level = ROW
-NOTICE:  trigger_func(modified_a) called: action = UPDATE, when = BEFORE, level = ROW
-NOTICE:  trigger_func(modified_a) called: action = UPDATE, when = BEFORE, level = ROW
-NOTICE:  trigger_func(modified_a) called: action = UPDATE, when = BEFORE, level = ROW
 NOTICE:  trigger_func(after_upd_row) called: action = UPDATE, when = AFTER, level = ROW
 NOTICE:  trigger_func(after_upd_stmt) called: action = UPDATE, when = AFTER, level = STATEMENT
+SELECT * FROM before_events ORDER BY a, b, name;
+     name     |   op   | timing | lvl | a  | b  
+--------------+--------+--------+-----+----+----
+ modified_a   | UPDATE | BEFORE | ROW |  6 | 10
+ modified_a   | UPDATE | BEFORE | ROW | 21 | 20
+ modified_a   | UPDATE | BEFORE | ROW | 30 | 40
+ modified_a   | UPDATE | BEFORE | ROW | 31 | 10
+ modified_any | UPDATE | BEFORE | ROW | 50 | 35
+ modified_a   | UPDATE | BEFORE | ROW | 81 | 15
+ modified_any | UPDATE | BEFORE | ROW |    |   
+(7 rows)
+
+DROP TABLE before_events;
 SELECT * FROM main_table ORDER BY a, b;
  a  | b  
 ----+----
@@ -1142,13 +1154,13 @@ UPDATE city_view v SET population = 599657
 
 UPDATE 1
 \set QUIET true
-SELECT * FROM city_view;
+SELECT * FROM city_view ORDER BY city_id;
  city_id |   city_name   | population | country_name |   continent   
 ---------+---------------+------------+--------------+---------------
        1 | Tokyo         |   13010279 | Japan        | Asia
-  123456 | New York      |    8391881 | USA          | North America
        2 | London        |    7556900 | UK           | Europe
        3 | Washington DC |     599657 | USA          | North America
+  123456 | New York      |    8391881 | USA          | North America
 (4 rows)
 
 DROP TABLE city_table CASCADE;
@@ -1421,27 +1433,27 @@ insert into self_ref_trigger values (3, 1, 'root child B');
 insert into self_ref_trigger values (4, 2, 'grandchild 1');
 insert into self_ref_trigger values (5, 3, 'grandchild 2');
 update self_ref_trigger set data = 'root!' where id = 1;
-select * from self_ref_trigger;
+select * from self_ref_trigger order by id;
  id | parent |     data     | nchildren 
 ----+--------+--------------+-----------
-  2 |      1 | root child A |         1
-  4 |      2 | grandchild 1 |         0
-  3 |      1 | root child B |         1
-  5 |      3 | grandchild 2 |         0
   1 |        | root!        |         2
+  2 |      1 | root child A |         1
+  3 |      1 | root child B |         1
+  4 |      2 | grandchild 1 |         0
+  5 |      3 | grandchild 2 |         0
 (5 rows)
 
 delete from self_ref_trigger;
 ERROR:  tuple to be updated was already modified by an operation triggered by the current command
 HINT:  Consider using an AFTER trigger instead of a BEFORE trigger to propagate changes to other rows.
-select * from self_ref_trigger;
+select * from self_ref_trigger order by id;
  id | parent |     data     | nchildren 
 ----+--------+--------------+-----------
-  2 |      1 | root child A |         1
-  4 |      2 | grandchild 1 |         0
-  3 |      1 | root child B |         1
-  5 |      3 | grandchild 2 |         0
   1 |        | root!        |         2
+  2 |      1 | root child A |         1
+  3 |      1 | root child B |         1
+  4 |      2 | grandchild 1 |         0
+  5 |      3 | grandchild 2 |         0
 (5 rows)
 
 drop table self_ref_trigger;
@@ -3047,7 +3059,7 @@ NOTICE:  trigger = trig_table_insert_trig, new table = (1,"one a"), (1,"one b"),
 update refd_table set a = 11 where b = 'one';
 NOTICE:  trigger_func(trig_table) called: action = UPDATE, when = BEFORE, level = STATEMENT
 NOTICE:  trigger = trig_table_update_trig, old table = (1,"one a"), (1,"one b"), new table = (11,"one a"), (11,"one b")
-select * from trig_table;
+select * from trig_table order by a, b;
  a  |    b    
 ----+---------
   2 | two a

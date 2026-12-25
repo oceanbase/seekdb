@@ -22,14 +22,14 @@ alter table tuple_data add primary key(a);
 --error 42703
 select _rowid from tuple_data;
 drop table tuple_data;
-create table named(ctid bigint primary key, payload text);
-create view base_name as select ctid,payload from named;
-create view outer_name as select ctid,payload from base_name;
+create table named(user_ctid bigint primary key, payload text);
+create view base_name as select user_ctid,payload from named;
+create view outer_name as select user_ctid,payload from base_name;
 insert into outer_name values (4,'initial');
-update outer_name set ctid=8;
+update outer_name set user_ctid=8;
 --kill
 --start
-select ctid,payload from outer_name;
+select user_ctid,payload from outer_name;
 drop view outer_name;
 drop view base_name;
 drop table named;

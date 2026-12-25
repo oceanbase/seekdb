@@ -53,6 +53,9 @@ impl FunctionInfo {
         if array.is_null() {
             // format() treats a NULL array as zero supplied parameters.
             use sql_types::postgres::routines::{Implementation, SessionFunction};
+            if matches!(self.implementation, Implementation::Session(SessionFunction::HashPartition { .. })) {
+                return Ok(ScalarValue::boolean(false));
+            }
             if self.implementation != Implementation::Session(SessionFunction::Format) {
                 return Ok(ScalarValue::NULL);
             }

@@ -17,7 +17,7 @@
 //! projected rows so missing inputs also null their constant fields.
 use super::*;
 use query::{CatalogColumnId, ColumnIdentity};
-use scalar::PhysicalExprKind as Kind;
+use physical_expr::PhysicalExprKind as Kind;
 
 pub(super) struct Continuation {
     keys: [Expr; 2],
@@ -173,10 +173,7 @@ impl Continuation {
             .map(|(prefix, [_, (t, _)])| {
                 let table = Node::Projection {
                     input: Box::new(right.branch(t)),
-                    expressions: Projection::Expressions {
-                        items: items.clone(),
-                        memo_slots: 0,
-                    },
+                    expressions: Projection::from_items(items.clone(), 0),
                 };
                 let join = Node::Join {
                     outer: Box::new(prefix),
@@ -190,7 +187,7 @@ impl Continuation {
                         },
                         left_nulls: Some(width),
                         on_probes: vec![],
-                        predicates: vec![],
+                        predicates: Default::default(),
                         parent_width: 0,
                         lateral: false,
                         reuse: InnerReuse::Scan,
@@ -210,7 +207,7 @@ impl Continuation {
                 } else {
                     Node::Filter {
                         input: Box::new(result),
-                        predicates: post.to_vec(),
+                        predicates: physical_expr::ExpressionGroup::predicates(post.to_vec()),
                     }
                 }
             })

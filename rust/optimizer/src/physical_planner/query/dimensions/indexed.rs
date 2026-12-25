@@ -68,7 +68,7 @@ fn bind(e: &Expr, slots: &[Vec<u64>], order: [usize; 2]) -> Option<Arc<PhysicalE
     if !valid {
         return None;
     }
-    Lowering::join(order.iter().map(|&i| slots[i].as_slice()).collect())
+    PhysicalExprBuilder::join(order.iter().map(|&i| slots[i].as_slice()).collect())
         .expression(&key)
         .ok()
 }
@@ -226,9 +226,6 @@ fn forward(slots: std::ops::Range<usize>) -> impl Iterator<Item = ProjectionItem
 fn project<T, I>(child: Node<T, I>, items: Vec<ProjectionItem>) -> Node<T, I> {
     Node::Projection {
         input: Box::new(child),
-        expressions: Projection::Expressions {
-            items,
-            memo_slots: 0,
-        },
+        expressions: Projection::from_items(items, 0),
     }
 }

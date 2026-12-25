@@ -200,8 +200,6 @@ pub enum SessionFunction {
     ParseIdent,
     StringToArray,
     StringToTable,
-    Left,
-    Right,
     Repeat,
     Lpad,
     Rpad,
@@ -229,9 +227,16 @@ pub enum SessionFunction {
     JsonbDeleteKey,
     ObjectName(Oid),
     ObjectId(Oid),
+    TransactionTimestamp,
+    ToRegproc,
+    ToRegprocedure,
+    ToRegtype,
+    ToRegtypemod,
     ToRegclass,
     ToRegnamespace,
+    ToObject(Oid),
     ToRegrole,
+    HashPartition { variadic: bool },
     PartitionRoot,
     RelationIsUpdatable,
     ColumnIsUpdatable,
@@ -250,6 +255,7 @@ pub enum SessionFunction {
     Stored(RoutineCall),
     RangeConstructor(Oid),
     RangeBound { upper: bool, subtype: Oid },
+    Wasm(Oid),
     Native { oid: Oid, strict: bool, element: Option<Oid> },
     ToJson(Option<Oid>),
     StartsWith,
@@ -333,6 +339,7 @@ pub enum SessionFunction {
     QuoteNullable,
     QuoteNullableAny,
     ShowAllSettings,
+    TimeZoneNames,
     OptionsToTable,
     FormatType,
     BaseType,
@@ -400,6 +407,12 @@ impl SessionFunction {
                 ("boot_val", Oid::TEXT), ("reset_val", Oid::TEXT), ("sourcefile", Oid::TEXT),
                 ("sourceline", Oid::INT4), ("pending_restart", Oid::BOOL),
             ],
+            Self::TimeZoneNames => &[
+                ("name", Oid::TEXT),
+                ("abbrev", Oid::TEXT),
+                ("utc_offset", Oid::INTERVAL),
+                ("is_dst", Oid::BOOL),
+            ],
             Self::OptionsToTable => &[("option_name", Oid::TEXT), ("option_value", Oid::TEXT)],
             Self::SequenceData => &[
                 ("last_value", Oid::INT8), ("is_called", Oid::BOOL), ("page_lsn", Oid::PG_LSN),
@@ -427,9 +440,46 @@ impl SessionFunction {
     }
 
     pub fn returns_set(self) -> bool {
-        matches!(self, Self::SqlJson(super::sql_json::SqlJson::Table(super::sql_json::TableOp::Root { .. }), _) | Self::Stored(RoutineCall { returns_set: true, .. }) | Self::AclExplode | Self::ShowAllSettings | Self::OptionsToTable | Self::PartitionTree | Self::PartitionAncestors | Self::SnapshotXip(_) | Self::GenerateSeries | Self::NumericSeries | Self::TimestampSeries { .. } | Self::GenerateSubscripts(_) | Self::Unnest(_) | Self::ExpandArray(_) | Self::RangeRows | Self::JsonPopulate { mode: PopulateMode::Set | PopulateMode::ToSet, .. } | Self::JsonArrayElements | Self::JsonArrayElementsText | Self::JsonEach | Self::JsonEachText | Self::JsonObjectKeys
-            | Self::JsonbPathQuery | Self::JsonbPathQueryTz
-            | Self::JsonbArrayElementsText | Self::JsonbArrayElements | Self::JsonbEach | Self::JsonbEachText | Self::JsonbObjectKeys | Self::RegexpMatches | Self::StringToTable | Self::RegexpSplitTable | Self::Keywords | Self::AvailableExtensions)
+        matches!(
+            self,
+            Self::Stored(RoutineCall {
+                returns_set: true,
+                ..
+            }) | Self::AclExplode
+                | Self::SqlJson(super::sql_json::SqlJson::Table(super::sql_json::TableOp::Root { .. }), _)
+                | Self::RangeRows | Self::JsonbPathQuery | Self::JsonbPathQueryTz
+                | Self::TimeZoneNames
+                | Self::ShowAllSettings
+                | Self::OptionsToTable
+                | Self::PartitionTree
+                | Self::PartitionAncestors
+                | Self::SnapshotXip(_)
+                | Self::GenerateSeries
+                | Self::NumericSeries
+                | Self::TimestampSeries { .. }
+                | Self::GenerateSubscripts(_)
+                | Self::Unnest(_)
+                | Self::ExpandArray(_)
+                | Self::JsonPopulate {
+                    mode: PopulateMode::Set | PopulateMode::ToSet,
+                    ..
+                }
+                | Self::JsonArrayElements
+                | Self::JsonArrayElementsText
+                | Self::JsonEach
+                | Self::JsonEachText
+                | Self::JsonObjectKeys
+                | Self::JsonbArrayElementsText
+                | Self::JsonbArrayElements
+                | Self::JsonbEach
+                | Self::JsonbEachText
+                | Self::JsonbObjectKeys
+                | Self::RegexpMatches
+                | Self::StringToTable
+                | Self::RegexpSplitTable
+                | Self::Keywords
+                | Self::AvailableExtensions
+        )
     }
 
     pub fn strict(self) -> bool {
@@ -559,6 +609,8 @@ pub struct Routine {
 /// Built-in defaults are attached to the selected procedure, not its SQL name.
 #[derive(Clone, Copy)]
 pub enum ArgumentDefault {
+    Jsonb(&'static str),
+    Double(&'static str),
     Boolean(bool),
     Text(&'static str),
 }
@@ -574,7 +626,8 @@ fn is_jsonb_path_function(oid: Oid) -> bool {
 pub fn trailing_defaults(oid: Oid) -> &'static [ArgumentDefault] {
     use ArgumentDefault::{Boolean, Text};
     match oid {
-        id if is_jsonb_path_function(id) => &[Text("{}"), Boolean(false)],
+        procedure::RANDOM_NORMAL => &[ArgumentDefault::Double("0"), ArgumentDefault::Double("1")],
+        id if is_jsonb_path_function(id) => &[ArgumentDefault::Jsonb("{}"), Boolean(false)],
         procedure::PARSE_IDENT | procedure::JSONB_SET => &[Boolean(true)],
         procedure::JSONB_SET_LAX => &[Boolean(true), Text("use_json_null")],
         procedure::JSONB_INSERT | procedure::JSON_STRIP_NULLS | procedure::JSONB_STRIP_NULLS
@@ -583,8 +636,15 @@ pub fn trailing_defaults(oid: Oid) -> &'static [ArgumentDefault] {
     }
 }
 
-pub fn json_path_arguments(oid: Oid) -> Option<&'static [&'static str]> {
+pub fn argument_names(oid: Oid) -> Option<&'static [&'static str]> {
     match oid {
+        procedure::RANDOM_NORMAL => Some(&["mean", "stddev"]),
+        procedure::RANDOM_INT4_INT4
+        | procedure::RANDOM_INT8_INT8
+        | procedure::RANDOM_NUMERIC_NUMERIC
+        | procedure::RANDOM_DATE_DATE
+        | procedure::RANDOM_TIMESTAMP_TIMESTAMP
+        | procedure::RANDOM_TIMESTAMPTZ_TIMESTAMPTZ => Some(&["min", "max"]),
         id if is_jsonb_path_function(id) => Some(&["target", "path", "vars", "silent"]),
         procedure::JSONB_SET => Some(&["jsonb_in", "path", "replacement", "create_if_missing"]),
         procedure::JSONB_SET_LAX => Some(&["jsonb_in", "path", "replacement", "create_if_missing", "null_value_treatment"]),

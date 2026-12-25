@@ -151,6 +151,54 @@ impl Node {
         self.merge_scope().is_some_and(|scope| scope.value & 4 != 0)
     }
 
+    pub fn merge_assignment_query(&self) -> Option<(Self, Vec<&[u8]>, usize)> {
+        if self.merge_scope()?.value & 8 == 0 || self.merge_returns_rows() {
+            return None;
+        }
+        let (update, [insert]) = self.merge_actions()? else {
+            return None;
+        };
+        let [target] = crate::query::query_sources(update) else {
+            return None;
+        };
+        let [source] = update.write_sources() else {
+            return None;
+        };
+        target.as_named_table()?;
+        source.as_named_table()?;
+        let mut query = Box::<Select>::default();
+        query.from = vec![target.copy_subtree(), source.copy_subtree()];
+        query.filter = Some(crate::query::query_filter(update).copy_subtree());
+        let mut columns = Vec::new();
+        for assignment in crate::query::query_assignments(update) {
+            let field = crate::query::assignment_target(assignment);
+            let value = crate::query::assignment_value(assignment);
+            let [name] = field.column_path()? else {
+                return None;
+            };
+            columns.push(name.as_text());
+            query
+                .projection
+                .push(Self::projection(value.copy_subtree(), None));
+        }
+        let split = columns.len();
+        for field in crate::query::insert_columns(insert.children.get(1)?) {
+            let [name] = field.column_path()? else {
+                return None;
+            };
+            columns.push(name.as_text());
+        }
+        query.projection.extend(
+            crate::query::query_projection(insert.insert_select()?)
+                .iter()
+                .map(Self::copy_subtree),
+        );
+        if split == 0 || split == columns.len() || columns.len() != query.projection.len() {
+            return None;
+        }
+        Some((Self::select(query).ok()?, columns, split))
+    }
+
     pub fn merge_returns_rows(&self) -> bool {
         self.merge_scope().is_some_and(|scope| scope.value & 1 != 0)
     }
@@ -279,6 +327,13 @@ impl Node {
                 .any(|b| matches!(b.action, MergeAction::Nothing))
         {
             scope.value |= 4;
+        }
+        if matches!(branches.as_slice(), [
+            MergeBranch { category: MergeMatch::Matched, guard: None, action: MergeAction::Update(_) },
+            MergeBranch { category: MergeMatch::ByTarget, guard: None, action: MergeAction::Insert(columns, values, 0) }
+        ] if !columns.is_empty() && columns.len() == values.len() && !values.iter().any(|v| v.kind == Kind::Default))
+        {
+            scope.value |= 8;
         }
         for guard in branches.iter().filter_map(|branch| branch.guard.as_ref()) {
             if let Some(node) = guard.find_column_reference(|path| {

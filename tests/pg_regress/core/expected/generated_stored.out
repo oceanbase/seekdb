@@ -169,11 +169,11 @@ SELECT a, b FROM gtest1 WHERE b = 4 ORDER BY a;
 -- test that overflow error happens on write
 INSERT INTO gtest1 VALUES (2000000000);
 ERROR:  integer out of range
-SELECT * FROM gtest1;
+SELECT * FROM gtest1 ORDER BY a;
  a | b 
 ---+---
- 2 | 4
  1 | 2
+ 2 | 4
 (2 rows)
 
 DELETE FROM gtest1 WHERE a = 2000000000;
@@ -845,7 +845,8 @@ EXPLAIN (COSTS OFF) SELECT * FROM gtest22c WHERE a = 1 AND b > 0;
 ------------------------------------------------
  Index Scan using gtest22c_pred_idx on gtest22c
    Index Cond: (a = 1)
-(2 rows)
+   Filter: (b > 0)
+(3 rows)
 
 SELECT * FROM gtest22c WHERE a = 1 AND b > 0;
  a | b 
@@ -886,7 +887,8 @@ EXPLAIN (COSTS OFF) SELECT * FROM gtest22c WHERE a = 1 AND b > 0;
 ------------------------------------------------
  Index Scan using gtest22c_pred_idx on gtest22c
    Index Cond: (a = 1)
-(2 rows)
+   Filter: (b > 0)
+(3 rows)
 
 SELECT * FROM gtest22c WHERE a = 1 AND b > 0;
  a | b 

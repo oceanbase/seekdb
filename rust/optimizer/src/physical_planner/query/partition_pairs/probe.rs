@@ -21,7 +21,7 @@ use physical_plan::{
     IndexNestedLoopJoin, IndexProbe, PrimaryKeySelection, PrimaryScan, Projection, ProjectionItem,
     ScanAccess,
 };
-use scalar::PhysicalExprKind as Kind;
+use physical_expr::PhysicalExprKind as Kind;
 
 pub(in super::super) enum Input {
     Single,
@@ -223,6 +223,7 @@ pub(in super::super) fn apply<C: PlanCatalog>(
     let Projection::Expressions {
         items,
         memo_slots: 0,
+        ..
     } = expressions
     else {
         return Ok(());
@@ -275,7 +276,7 @@ pub(in super::super) fn apply<C: PlanCatalog>(
         if !filters.is_empty() {
             node = Node::Filter {
                 input: Box::new(node),
-                predicates: filters.to_vec(),
+                predicates: physical_expr::ExpressionGroup::predicates(filters.to_vec()),
             };
         }
         let outer = Box::new(Node::Projection {
@@ -289,7 +290,7 @@ pub(in super::super) fn apply<C: PlanCatalog>(
             suffix: None,
             condition: JoinCondition {
                 output: JoinOutput::Matches,
-                predicates: tests.clone(),
+                predicates: physical_expr::ExpressionGroup::predicates(tests.clone()),
                 left_nulls: None,
                 reuse: InnerReuse::Scan,
                 lateral: false,
@@ -299,13 +300,13 @@ pub(in super::super) fn apply<C: PlanCatalog>(
         });
         children.push(Node::Projection {
             input: Box::new(join),
-            expressions: Projection::Expressions {
-                items: (r.len()..width)
+            expressions: Projection::from_items(
+                (r.len()..width)
                     .chain(0..r.len())
                     .map(|i| ProjectionItem::Forward(InputSlot(i)))
                     .collect(),
-                memo_slots: 0,
-            },
+                0,
+            ),
         });
     }
     **input = Node::Append { children };

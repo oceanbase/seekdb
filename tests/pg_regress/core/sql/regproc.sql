@@ -47,15 +47,21 @@ SELECT regrole('regress_regrole_test');
 SELECT regrole('"regress_regrole_test"');
 SELECT regnamespace('pg_catalog');
 SELECT regnamespace('"pg_catalog"');
-SELECT regdatabase('template1');
-SELECT regdatabase('"template1"');
+SELECT regdatabase('regression');
+SELECT regdatabase('"regression"');
 
 SELECT to_regrole('regress_regrole_test');
 SELECT to_regrole('"regress_regrole_test"');
 SELECT to_regnamespace('pg_catalog');
 SELECT to_regnamespace('"pg_catalog"');
-SELECT to_regdatabase('template1');
-SELECT to_regdatabase('"template1"');
+SELECT to_regdatabase('regression');
+SELECT to_regdatabase('"regression"');
+
+-- Built-in dictionary input and output share the same catalog identity.
+SELECT regdictionary('pg_catalog.simple')::oid AS dict_oid,
+       'pg_catalog.simple'::regdictionary::oid AS cast_oid,
+       'simple'::regdictionary::text AS dict_name;
+SELECT 'pg_catalog.simple'::regdictionary::text::regdictionary::oid AS round_trip;
 
 -- special "single dash" case
 
@@ -82,7 +88,7 @@ SELECT to_regdatabase('-')::oid;
 -- constant cannot be used here
 
 CREATE TABLE regrole_test (rolid OID DEFAULT 'regress_regrole_test'::regrole);
-CREATE TABLE regdatabase_test (datid OID DEFAULT 'template1'::regdatabase);
+CREATE TABLE regdatabase_test (datid OID DEFAULT 'regression'::regdatabase);
 
 /* If objects don't exist, raise errors. */
 

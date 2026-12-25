@@ -55,7 +55,7 @@ mod partition_def;
 mod procedure;
 mod routine;
 mod selectivity;
-pub use routine::BlockFunction;
+pub use routine::{BlockFunction, ProcedureCandidate};
 #[cfg(test)]
 mod tests;
 

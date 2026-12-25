@@ -500,6 +500,31 @@ impl<'a> Parser<'a> {
             Some(b'@') => self
                 .parse_path(PathRoot::Current, self.lax)
                 .map(Operand::Path),
+            Some(b'$')
+                if self.postgres
+                    && self
+                        .input
+                        .get(self.position + 1)
+                        .is_some_and(|c| is_letter(*c) || matches!(c, b'_' | b'"')) =>
+            {
+                self.position += 1;
+                if self.peek() == Some(b'"') {
+                    return self.parse_quoted_string().map(Operand::Variable);
+                }
+                let start = self.position;
+                while self
+                    .peek()
+                    .is_some_and(|c| is_letter(c) || c.is_ascii_digit() || matches!(c, b'_' | b'$'))
+                {
+                    self.position += 1;
+                }
+                String::from_utf8(self.input[start..self.position].to_vec())
+                    .map(Operand::Variable)
+                    .map_err(|_| PathError {
+                        kind: PathErrorKind::Syntax,
+                        byte_offset: start,
+                    })
+            }
             Some(b'$') => self.parse_path(PathRoot::Root, self.lax).map(Operand::Path),
             Some(b'"') => {
                 let value = self.parse_quoted_string()?;
@@ -546,6 +571,7 @@ impl<'a> Parser<'a> {
                     b"true" => Ok(Operand::Literal(FilterLiteral::Boolean(true))),
                     b"false" => Ok(Operand::Literal(FilterLiteral::Boolean(false))),
                     b"null" => Ok(Operand::Literal(FilterLiteral::Null)),
+                    _ if self.postgres => self.error(),
                     _ => Ok(Operand::Variable(
                         String::from_utf8(name.to_vec()).map_err(|_| PathError {
                             kind: PathErrorKind::Syntax,

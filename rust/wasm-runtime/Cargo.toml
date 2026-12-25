@@ -1,0 +1,11 @@
+[package]
+name = "wasm-runtime"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[dependencies]
+anyhow = "1"
+wasmtime = { version = "=48.0.12", default-features = false, features = ["anyhow", "std", "runtime", "cranelift", "component-model"] }
+
+sha2 = "0.11"

@@ -729,8 +729,20 @@ impl<'sql> OperandInput<'sql> {
                         format!("column notation .{name} applied to type {label}, which is not a composite type"))
                         .at_offset(*offset).into());
                 }
+                let type_label = if ty.is_composite() {
+                    Some(
+                        parameters
+                            .builtins()
+                            .ok_or_else(sql_error::unsupported)?
+                            .type_label(ty.oid())?,
+                    )
+                } else {
+                    None
+                };
                 let missing = || {
-                    let message = if ty.record_fields().is_some() {
+                    let message = if let Some(label) = &type_label {
+                        format!(r#"column "{name}" not found in data type {label}"#)
+                    } else if ty.record_fields().is_some() {
                         format!("could not identify column \"{name}\" in record data type")
                     } else {
                         format!("column {name} does not exist")
@@ -828,9 +840,13 @@ impl<'sql> OperandInput<'sql> {
                 let Some(right) = right.bind(scope, context, location, parameters)? else {
                     return Ok(None);
                 };
-                let Some(catalog) = parameters.builtins() else { return Ok(None) };
-                crate::overload::qualified_operator(catalog, *schema, symbol, left, right, positions)
-                    .map_err(|err| crate::diagnostic::locate(err, *offset))?
+                let Some(catalog) = parameters.builtins() else {
+                    return Ok(None);
+                };
+                crate::overload::qualified_operator(
+                    catalog, *schema, symbol, left, right, positions,
+                )
+                .map_err(|err| crate::diagnostic::locate_comparison(err, *offset))?
             }
             Self::UnaryOperator(symbol, value) => {
                 let Some(value) = value.bind(scope, context, location, parameters)? else {
@@ -863,6 +879,10 @@ impl<'sql> OperandInput<'sql> {
                     let Some(value) = operand.bind(scope, context, location, parameters)? else {
                         return Ok(None);
                     };
+                    if matches!(self, Self::Coalesce(..)) {
+                        crate::srf::Placement::Conditional("COALESCE")
+                            .check(&value, operand.call_offset())?;
+                    }
                     values.push(value);
                 }
                 match self {

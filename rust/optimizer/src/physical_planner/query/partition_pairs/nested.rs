@@ -19,7 +19,7 @@ use super::*;
 use physical_plan::{
     IndexNestedLoopJoin, IndexProbe, IndexSearch, Projection, ProjectionItem as Item, ScanAccess,
 };
-use scalar::{PhysicalExpr, PhysicalExprKind as Kind};
+use physical_expr::{PhysicalExpr, PhysicalExprKind as Kind};
 use std::sync::Arc;
 type Test = Arc<PhysicalExpr>;
 mod associate;
@@ -30,7 +30,7 @@ fn matches_only<T, I>(predicates: Vec<Test>, lateral: bool) -> JoinCondition<T, 
         on_probes: vec![],
         lateral,
         parent_width: 0,
-        predicates,
+        predicates: physical_expr::ExpressionGroup::predicates(predicates),
         output: JoinOutput::Matches,
         left_nulls: None,
     }
@@ -57,10 +57,7 @@ fn reverse<T, I>(node: Node<T, I>, offset: usize, left: usize, right: usize) -> 
         .collect();
     Node::Projection {
         input: Box::new(node),
-        expressions: Projection::Expressions {
-            items,
-            memo_slots: 0,
-        },
+        expressions: Projection::from_items(items, 0),
     }
 }
 
@@ -202,6 +199,7 @@ pub(in super::super) fn apply<C: PlanCatalog>(
     let Projection::Expressions {
         items,
         memo_slots: 0,
+        ..
     } = expressions
     else {
         return Ok(());
@@ -290,7 +288,7 @@ pub(in super::super) fn apply<C: PlanCatalog>(
         return Ok(());
     };
     let mut local_tests = link.predicates.clone();
-    local_tests.push(guard);
+    local_tests.push_predicate(guard);
     let Some(tests) = condition
         .predicates
         .iter()
@@ -326,7 +324,7 @@ pub(in super::super) fn apply<C: PlanCatalog>(
         let nested = rows / distinct <= 2.;
         let mut source = Some(Node::Filter {
             input: Box::new(outer_node(Inner::Table(driver))),
-            predicates: vec![filter.clone()],
+            predicates: physical_expr::ExpressionGroup::predicates(vec![filter.clone()]),
         });
         let joined = if nested {
             Node::BindOuter {

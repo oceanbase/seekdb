@@ -291,9 +291,9 @@ SELECT c_bigint, c_text FROM T WHERE c_bigint = -1 LIMIT 1;
                   QUERY PLAN                  
 ----------------------------------------------
  Limit
-   Output: c_bigint, c_text
+   Output: t.c_bigint, t.c_text
    ->  Seq Scan on fast_default.t
-         Output: c_bigint, c_text
+         Output: t.c_bigint, t.c_text
          Filter: (t.c_bigint = '-1'::integer)
 (5 rows)
 
@@ -307,9 +307,9 @@ EXPLAIN (VERBOSE TRUE, COSTS FALSE) SELECT c_bigint, c_text FROM T WHERE c_text 
                  QUERY PLAN                 
 --------------------------------------------
  Limit
-   Output: c_bigint, c_text
+   Output: t.c_bigint, t.c_text
    ->  Seq Scan on fast_default.t
-         Output: c_bigint, c_text
+         Output: t.c_bigint, t.c_text
          Filter: (t.c_text = 'hello'::text)
 (5 rows)
 
@@ -356,15 +356,15 @@ SELECT * FROM T ORDER BY c_bigint, c_text, pk LIMIT 10;
 
 EXPLAIN (VERBOSE TRUE, COSTS FALSE)
 SELECT * FROM T ORDER BY c_bigint, c_text, pk LIMIT 10;
-                  QUERY PLAN                  
-----------------------------------------------
+                    QUERY PLAN                    
+--------------------------------------------------
  Limit
-   Output: pk, c_bigint, c_text
+   Output: t.pk, t.c_bigint, t.c_text
    ->  Sort
-         Output: pk, c_bigint, c_text
+         Output: t.pk, t.c_bigint, t.c_text
          Sort Key: t.c_bigint, t.c_text, t.pk
          ->  Seq Scan on fast_default.t
-               Output: pk, c_bigint, c_text
+               Output: t.pk, t.c_bigint, t.c_text
 (7 rows)
 
 -- LIMIT
@@ -388,12 +388,12 @@ SELECT * FROM T WHERE c_bigint > -1 ORDER BY c_bigint, c_text, pk LIMIT 10;
                      QUERY PLAN                     
 ----------------------------------------------------
  Limit
-   Output: pk, c_bigint, c_text
+   Output: t.pk, t.c_bigint, t.c_text
    ->  Sort
-         Output: pk, c_bigint, c_text
+         Output: t.pk, t.c_bigint, t.c_text
          Sort Key: t.c_bigint, t.c_text, t.pk
          ->  Seq Scan on fast_default.t
-               Output: pk, c_bigint, c_text
+               Output: t.pk, t.c_bigint, t.c_text
                Filter: (t.c_bigint > '-1'::integer)
 (8 rows)
 
@@ -416,16 +416,14 @@ DELETE FROM T WHERE pk BETWEEN 10 AND 20 RETURNING *;
 
 EXPLAIN (VERBOSE TRUE, COSTS FALSE)
 DELETE FROM T WHERE pk BETWEEN 10 AND 20 RETURNING *;
-                        QUERY PLAN                         
------------------------------------------------------------
+                   QUERY PLAN                    
+-------------------------------------------------
  Delete on fast_default.t
    Output: pk, c_bigint, c_text
-   ->  Bitmap Heap Scan on fast_default.t
-         Output: ctid
-         Recheck Cond: ((t.pk >= 10) AND (t.pk <= 20))
-         ->  Bitmap Index Scan on t_pkey
-               Index Cond: ((t.pk >= 10) AND (t.pk <= 20))
-(7 rows)
+   ->  Primary Key Range Scan on fast_default.t
+         Output: pk
+         Filter: ((t.pk >= 10) AND (t.pk <= 20))
+(5 rows)
 
 -- UPDATE
 UPDATE T SET c_text = '"' || c_text || '"'  WHERE pk < 10;

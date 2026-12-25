@@ -94,6 +94,10 @@ impl ClusterCatalog {
 
     /// The marker, fixed roots, indexes and seed rows have one WAL decision.
     pub fn initialize(&self, engine: &impl Bootstrap) -> Result<()> {
+        self.initialize_with_password(engine, None)
+    }
+
+    pub fn initialize_with_password(&self, engine: &impl Bootstrap, verifier: Option<String>) -> Result<()> {
         let snapshot = engine.current_view()?;
         let marker = Records {
             snapshot: &snapshot,
@@ -132,6 +136,7 @@ impl ClusterCatalog {
                 })?;
             }
             let root = RoleOptions {
+                password: Some(verifier.clone()),
                 login: Some(true),
                 superuser: Some(true),
                 createrole: Some(true),
@@ -458,6 +463,7 @@ trait Seed: Copy {
         for (oid, name, trusted, handler) in [
             (Oid(12), "internal", false, 0),
             (Proc::C, "c", false, 0),
+            (Proc::WASM, "wasm", false, 0),
             (Proc::SQL, "sql", true, 0),
             (Proc::PLPGSQL, "plpgsql", true, Proc::PLPGSQL_HANDLER.0),
         ] {
@@ -531,7 +537,7 @@ trait Seed: Copy {
             if function.oid == procedure::PARSE_IDENT {
                 function.proargnames = Some("{str,strict}".into());
             }
-            if let Some(names) = sql_types::postgres::routines::json_path_arguments(function.oid) {
+            if let Some(names) = sql_types::postgres::routines::argument_names(function.oid) {
                 function.proargnames = Some(sql_types::postgres::encode_text_array(
                     names.iter().map(|name| (*name).to_owned()),
                 ));

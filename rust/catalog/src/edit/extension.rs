@@ -73,6 +73,7 @@ fn exported_function(oid: Oid) -> Result<(&'static str, FunctionDefinition), Err
             atomic: false,
             args: vec![],
             names: vec![],
+            outputs: Vec::new(),
             result,
             language: sql_types::postgres::routines::RoutineLanguage::Sql,
             internal: false,
@@ -87,37 +88,48 @@ fn exported_function(oid: Oid) -> Result<(&'static str, FunctionDefinition), Err
 }
 
 impl CatalogEdit<'_> {
-    pub fn install_extension(&self, module: &NativeExtension, schema: &str) -> Result<bool, Error> {
-        let name = module.name;
+    pub fn register_extension(
+        &self, name: &str, schema: &str, version: &str, relocatable: bool,
+    ) -> Result<Option<(Oid, Oid)>, Error> {
+        check_name(name)?;
         let w = self.writer();
         if w.read
-            .lookup::<Extension>(Oid(3081), name.as_bytes())?
+            .lookup::<Extension>(Extension::NAME_INDEX, name.as_bytes())?
             .is_some()
         {
-            return Ok(false);
+            return Ok(None);
         }
         if !self.superuser()? {
             return Err(Error::PermissionDenied("create extension"));
         }
         let ns = self.lock_namespace(w.read, schema, false)?;
         let oid = w.oid()?;
-        w.insert(&Extension {
+        w.change_owned(None, Some(&Extension {
             oid,
             extname: name.into(),
             extowner: self.actor,
             extnamespace: ns.oid,
-            extrelocatable: 1,
-            extversion: module.version.into(),
-        })?;
+            extrelocatable: relocatable.into(),
+            extversion: version.into(),
+        }))?;
         let owner = ObjectAddress::whole(Extension::DEF.oid, oid);
         w.record_dependency(
             owner,
             ObjectAddress::namespace(ns.oid),
             DependencyKind::Normal,
         )?;
+        Ok(Some((oid, ns.oid)))
+    }
+
+    pub fn install_extension(&self, module: &NativeExtension, schema: &str) -> Result<bool, Error> {
+        let Some((oid, namespace)) = self.register_extension(module.name, schema, module.version, true)? else {
+            return Ok(false);
+        };
+        let w = self.writer();
+        let owner = ObjectAddress::whole(Extension::DEF.oid, oid);
         let functions = match module.members {
             Members::Trigram => {
-                self.install_trigram(ns.oid, owner)?;
+                self.install_trigram(namespace, owner)?;
                 return Ok(true);
             }
             Members::Functions(functions) => functions,
@@ -146,7 +158,7 @@ impl CatalogEdit<'_> {
         let Some(row) = self
             .writer()
             .read
-            .lookup::<Extension>(Oid(3081), name.as_bytes())?
+            .lookup::<Extension>(Extension::NAME_INDEX, name.as_bytes())?
         else {
             return Ok(None);
         };
@@ -165,10 +177,11 @@ impl Reader<'_> {
     ) -> Result<(), Error> {
         let mut seen_members = BTreeSet::new();
         for row in self.all::<Extension>()? {
-            let module = NATIVE_EXTENSIONS
-                .iter()
-                .find(|m| m.name == row.extname && m.version == row.extversion)
-                .ok_or(Error::InvalidCatalog)?;
+            let module = NATIVE_EXTENSIONS.iter().find(|m| m.name == row.extname);
+            if module.is_some_and(|m| m.version != row.extversion) {
+                return Err(Error::InvalidCatalog);
+            }
+            let members = module.map(|m| &m.members);
             self.require::<Role>(row.extowner)?;
             self.require::<Namespace>(row.extnamespace)?;
             let group = ObjectAddress::whole(Extension::DEF.oid, row.oid);
@@ -191,25 +204,26 @@ impl Reader<'_> {
                     return Err(Error::InvalidCatalog);
                 }
                 let id = edge.dependent.object_id;
-                match (&module.members, edge.dependent.class_id) {
-                    (Members::Functions(_), ty) if ty == Proc::DEF.oid => {
+                match (members, edge.dependent.class_id) {
+                    (None | Some(Members::Functions(_)), ty) if ty == Proc::DEF.oid => {
                         if !self.require::<Proc>(id)?.user_defined() {
                             return Err(Error::InvalidCatalog);
                         }
                         functions += 1;
                     }
-                    (Members::Trigram, ty) if ty == OperatorClass::DEF.oid && class.is_none() => {
+                    (Some(Members::Trigram), ty) if ty == OperatorClass::DEF.oid && class.is_none() => {
                         class = Some(self.require::<OperatorClass>(id)?);
                     }
-                    (Members::Trigram, ty) if ty == OperatorFamily::DEF.oid && family.is_none() => {
+                    (Some(Members::Trigram), ty) if ty == OperatorFamily::DEF.oid && family.is_none() => {
                         family = Some(self.require::<OperatorFamily>(id)?);
                     }
                     _ => return Err(Error::InvalidCatalog),
                 }
             }
-            match module.members {
-                Members::Functions(declared) if functions == declared.len() => {}
-                Members::Trigram => {
+            match members {
+                None => {}
+                Some(Members::Functions(declared)) if functions == declared.len() => {}
+                Some(Members::Trigram) => {
                     let class = class.ok_or(Error::InvalidCatalog)?;
                     let family = family.ok_or(Error::InvalidCatalog)?;
                     if !class.is_trigram()

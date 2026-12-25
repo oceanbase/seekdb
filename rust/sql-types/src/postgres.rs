@@ -323,6 +323,10 @@ types! {
     NUMERIC = 1700, "numeric", -1;
     REFCURSOR = 1790, "refcursor", -1;
     REGPROCEDURE = 2202, "regprocedure", 4;
+    REGOPER = 2203, "regoper", 4;
+    REGCOLLATION = 4191, "regcollation", 4;
+    REGDATABASE = 6490, "regdatabase", 4;
+    REGDICTIONARY = 3769, "regdictionary", 4;
     REGOPERATOR = 2204, "regoperator", 4;
     REGCLASS = 2205, "regclass", 4;
     REGTYPE = 2206, "regtype", 4;

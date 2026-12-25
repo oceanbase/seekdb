@@ -1,6 +1,6 @@
-oid	datname	datdba	datistemplate	datallowconn	dattablespace	encoding	datlocprovider	datcollate	datctype	datlocale	daticurules	datacl
-5	test	10	f	t	1663	6	b	C	C	C	NULL	NULL
-6	postgres	10	f	t	1663	6	b	C	C	C	NULL	NULL
+oid	datname	datdba	datistemplate	datallowconn	datconnlimit	dattablespace	encoding	datlocprovider	datcollate	datctype	datlocale	daticurules	datacl
+5	test	10	f	t	-1	1663	6	b	C	C	C	NULL	NULL
+6	postgres	10	f	t	-1	1663	6	b	C	C	C	NULL	NULL
 oid	rolname	rolsuper	rolinherit	rolcreaterole	rolcreatedb	rolcanlogin	rolreplication	rolbypassrls	rolconnlimit	rolpassword	rolvaliduntil
 10	root	t	t	t	t	t	f	t	-1	NULL	NULL
 3374	pg_read_all_settings	f	t	f	f	f	f	f	-1	NULL	NULL

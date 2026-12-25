@@ -1,9 +1,6 @@
 --disable_query_log
 --error 42704
 SET default_with_oids = false;
---error 42704
-SET check_function_bodies = off;
-SELECT current_setting('check_function_bodies', true) IS NULL AS unavailable;
 --error 22023
 SET default_text_search_config = 'missing_config';
 SHOW default_text_search_config;

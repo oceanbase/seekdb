@@ -17,6 +17,7 @@
 pub mod array;
 pub mod decimal;
 pub mod order_key;
+pub mod postgres_text;
 pub mod record;
 mod temporal;
 pub use temporal::{
@@ -43,6 +44,7 @@ pub fn float_key(value: f64) -> i64 {
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Error {
+    DatumVersionMismatch,
     InvalidRow,
     MissingInput,
     TypeMismatch,

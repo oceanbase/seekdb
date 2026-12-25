@@ -186,7 +186,7 @@ pub(in super::super) fn apply<C: PlanCatalog>(
     };
     *access = merge_group::scan(lhs);
     let layout = values.output.clone();
-    condition.predicates.clear();
+    condition.predicates = Default::default();
     cross.reuse = InnerReuse::Scan;
     let (outer, access, method, condition) = if keys.single {
         (
@@ -222,10 +222,7 @@ pub(in super::super) fn apply<C: PlanCatalog>(
     let scan = Node::Scan { table, access };
     let source = Node::Projection {
         input: Box::new(scan),
-        expressions: Projection::Expressions {
-            items: vec![Item::Forward(keys.lookup)],
-            memo_slots: 0,
-        },
+        expressions: Projection::from_items(vec![Item::Forward(keys.lookup)], 0),
     };
     let inner = Inner::Query(Box::new(PhysicalPlan {
         root: source,

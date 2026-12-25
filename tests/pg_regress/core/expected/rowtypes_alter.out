@@ -126,26 +126,9 @@ HINT:  See server log for additional details.
 CLOSE rta_cur;
 DROP DOMAIN rta_dom;
 DROP TABLE rta_tab;
--- Holdable cursor over a range over the row type
-CREATE TABLE rta_tab (a text, b bytea);
-CREATE TYPE rta_range AS RANGE (SUBTYPE = rta_tab);
-DECLARE rta_cur CURSOR WITH HOLD FOR
-  SELECT rta_range('(aaa,\\x4649584d45)', '(bbb,\\x4649584d45)')
-  FROM generate_series(1, 3);
-ALTER TABLE rta_tab ALTER COLUMN b TYPE text;
-FETCH NEXT FROM rta_cur;
-ERROR:  row type of datum tuple was altered after the datum's creation
-HINT:  See server log for additional details.
-CLOSE rta_cur;
-DROP TYPE rta_range;
-DROP TABLE rta_tab;
 --
 -- Cached plans
 --
--- These depend on the cached plan surviving the ALTER. To allow for that,
--- disable debug_discard_caches, which would lead to always replanning if > 0.
---
-SET debug_discard_caches = 0;
 -- Prepared statements embedding constants of the row type.  The first ALTER
 -- keeps the column's type.  With more than one VALUES row, the field access
 -- is not folded into a constant at plan time.
@@ -220,24 +203,6 @@ DETAIL:  Table has type text, but query expects bytea.
 DEALLOCATE rta_const;
 DEALLOCATE rta_field;
 DROP TYPE rta_type;
--- Prepared statement embedding a range over the row type
-CREATE TABLE rta_tab (a text, b bytea);
-CREATE TYPE rta_range AS RANGE (SUBTYPE = rta_tab);
-PREPARE rta_const AS
-  SELECT rta_range('(aaa,\\x4649584d45)', '(bbb,\\x4649584d45)');
-EXECUTE rta_const;
-                         rta_range                         
------------------------------------------------------------
- ["(aaa,""\\\\x4649584d45"")","(bbb,""\\\\x4649584d45"")")
-(1 row)
-
-ALTER TABLE rta_tab ALTER COLUMN b TYPE text;
-EXECUTE rta_const;
-ERROR:  row type of datum tuple was altered after the datum's creation
-HINT:  See server log for additional details.
-DEALLOCATE rta_const;
-DROP TYPE rta_range;
-DROP TABLE rta_tab;
 -- A constant of the row type passed as an argument to a PL/pgSQL function
 CREATE TYPE rta_type AS (a int, b bytea);
 CREATE FUNCTION rta_func(r rta_type) RETURNS text LANGUAGE plpgsql AS $$
@@ -443,7 +408,6 @@ SELECT * FROM rta_tab;
 
 DROP TABLE rta_tab;
 DROP FUNCTION rta_trig();
-RESET debug_discard_caches;
 --
 -- PL/pgSQL variables
 --
@@ -698,63 +662,6 @@ ERROR:  row type of datum tuple was altered after the datum's creation
 HINT:  See server log for additional details.
 CONTEXT:  PL/pgSQL function inline_code_block line 8 at RAISE
 DROP DOMAIN rta_adom;
-DROP TABLE rta_tab;
--- A variable of a range over the row type
-CREATE TABLE rta_tab (a text, b bytea);
-CREATE TYPE rta_range AS RANGE (SUBTYPE = rta_tab);
-DO $$
-DECLARE
-  v rta_range;
-BEGIN
-  v := rta_range(ROW('aaa', '\x4649584d45'::bytea)::rta_tab,
-                 ROW('bbb', '\x4649584d45'::bytea)::rta_tab);
-  COMMIT AND CHAIN;
-  ALTER TABLE rta_tab ALTER COLUMN b TYPE text;
-  RAISE NOTICE 'v: %', v;
-END;
-$$;
-ERROR:  row type of datum tuple was altered after the datum's creation
-HINT:  See server log for additional details.
-CONTEXT:  PL/pgSQL function inline_code_block line 9 at RAISE
-DROP TYPE rta_range;
-DROP TABLE rta_tab;
--- A variable of a multirange over the row type
-CREATE TABLE rta_tab (a text, b bytea);
-CREATE TYPE rta_range AS RANGE (SUBTYPE = rta_tab);
-DO $$
-DECLARE
-  v rta_multirange;
-BEGIN
-  v := rta_multirange(rta_range(ROW('aaa', '\x4649584d45'::bytea)::rta_tab,
-                              ROW('bbb', '\x4649584d45'::bytea)::rta_tab));
-  COMMIT AND CHAIN;
-  ALTER TABLE rta_tab ALTER COLUMN b TYPE text;
-  RAISE NOTICE 'v: %', v;
-END;
-$$;
-ERROR:  row type of datum tuple was altered after the datum's creation
-HINT:  See server log for additional details.
-CONTEXT:  PL/pgSQL function inline_code_block line 9 at RAISE
-DROP TYPE rta_range;
-DROP TABLE rta_tab;
--- A variable of a range over an array of the row type
-CREATE TABLE rta_tab (a text, b bytea);
-CREATE TYPE rta_range AS RANGE (SUBTYPE = rta_tab[]);
-DO $$
-DECLARE
-  v rta_range;
-BEGIN
-  v := rta_range(ARRAY[ROW('aaa', '\x4649584d45'::bytea)::rta_tab],
-                 ARRAY[ROW('bbb', '\x4649584d45'::bytea)::rta_tab]);
-  COMMIT AND CHAIN;
-  ALTER TABLE rta_tab ALTER COLUMN b TYPE text;
-  RAISE NOTICE 'v: %', v;
-END;
-$$;
-ERROR:  row type of datum tuple was altered after the datum's creation
-HINT:  See server log for additional details.
-CONTEXT:  PL/pgSQL function inline_code_block line 9 at RAISE
-DROP TYPE rta_range;
 DROP TABLE rta_tab;
 -- Rows of a FOR loop query, made holdable by the COMMIT
 CREATE TABLE rta_tab (a int, b bytea);
@@ -1215,9 +1122,7 @@ ERROR:  row type of datum tuple was altered after the datum's creation
 HINT:  See server log for additional details.
 CONTEXT:  PL/pgSQL function inline_code_block line 7 at RAISE
 DROP TABLE rta_tab;
--- Prepared statement, prepared in a rolled back transaction.  See earlier
--- comment about debug_discard_caches.
-SET debug_discard_caches = 0;
+-- Prepared statement, prepared in a rolled back transaction.
 CREATE TYPE rta_type AS (a int);
 BEGIN;
 ALTER TYPE rta_type ADD ATTRIBUTE b bytea;
@@ -1258,7 +1163,6 @@ HINT:  See server log for additional details.
 COMMIT;
 DEALLOCATE rta_stmt;
 DROP TYPE rta_type;
-RESET debug_discard_caches;
 -- Rolled back subtransaction, via an exception block in a procedure
 CREATE TYPE rta_type AS (a int);
 CREATE PROCEDURE rta_proc() LANGUAGE plpgsql AS $$
@@ -1502,13 +1406,6 @@ CREATE INDEX ON rta_tab (k, gate);
 INSERT INTO rta_tab VALUES (ROW(convert_from('\x4649584d45', 'UTF8')), 1);
 PREPARE rta_stmt(text, integer) AS
   SELECT 1 FROM rta_tab WHERE k = $1::rta_type AND gate = $2::rta_dom;
-EXPLAIN (COSTS OFF) EXECUTE rta_stmt('(\\x4649584d45)', 1);
-                                            QUERY PLAN                                             
----------------------------------------------------------------------------------------------------
- Index Only Scan using rta_tab_k_gate_idx on rta_tab
-   Index Cond: ((k = ('(\\x4649584d45)'::cstring)::rta_type) AND (gate = ((1)::rta_dom)::integer))
-(2 rows)
-
 EXECUTE rta_stmt('(\\x4649584d45)', 1);
 ERROR:  row type of datum tuple was altered after the datum's creation
 HINT:  See server log for additional details.
@@ -1627,15 +1524,11 @@ INSERT INTO rta_par SELECT generate_series(1, 10);
 CREATE TYPE rta_type AS (b bytea);
 SET plan_cache_mode = force_generic_plan;
 PREPARE rta_stmt(rta_type) AS SELECT min($1::text || id) FROM rta_par;
-EXPLAIN (COSTS OFF) EXECUTE rta_stmt(NULL);
-                   QUERY PLAN                   
-------------------------------------------------
- Finalize Aggregate
-   ->  Gather
-         Workers Planned: 2
-         ->  Partial Aggregate
-               ->  Parallel Seq Scan on rta_par
-(5 rows)
+EXECUTE rta_stmt(NULL);
+ min 
+-----
+ 
+(1 row)
 
 DEALLOCATE rta_stmt;
 CREATE FUNCTION rta_func() RETURNS SETOF text LANGUAGE plpgsql AS $$

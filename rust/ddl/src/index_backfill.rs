@@ -65,10 +65,17 @@ impl<S: catalog_storage::SchemaChange> Ddl<'_, S> {
                         if ops.conflicts(&entry.key, other).ok_or(catalog::Error::InvalidCatalog)? {
                             return Err(catalog::Error::GistBuildConflict {
                                 name: name.clone(), schema: schema.clone(), table: table.clone(),
-                                columns: columns.clone(),
-                                first: ops.decode(other).ok_or(catalog::Error::InvalidCatalog)?,
-                                second: ops.decode(&entry.key).ok_or(catalog::Error::InvalidCatalog)?,
-                            }.into());
+                                columns: columns.clone().into_boxed_slice(),
+                                first: ops
+                                    .decode(other)
+                                    .ok_or(catalog::Error::InvalidCatalog)?
+                                    .into_boxed_slice(),
+                                second: ops
+                                    .decode(&entry.key)
+                                    .ok_or(catalog::Error::InvalidCatalog)?
+                                    .into_boxed_slice(),
+                            }
+                            .into());
                         }
                     }
                     seen.push(entry.key.clone());

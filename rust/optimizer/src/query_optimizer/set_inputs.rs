@@ -186,8 +186,8 @@ fn push_filters(q: &mut Query<'_>) {
 fn simplify(expr: Expr) -> Expr {
     if let Some(value) = constant_value(&expr).and_then(|v| v.truth().ok()) {
         return match value {
-            scalar::Truth::True => Expr::Boolean(true),
-            scalar::Truth::False => Expr::Boolean(false),
+            values::Truth::True => Expr::Boolean(true),
+            values::Truth::False => Expr::Boolean(false),
             _ => expr,
         };
     }
@@ -338,12 +338,12 @@ fn empty_set_input(q: &query::Query<'_>) -> bool {
         let expr = Expr::Predicate(Box::new(p.clone()));
         constant_value(&expr)
             .and_then(|v| v.truth().ok())
-            .is_some_and(|v| v != scalar::Truth::True)
+            .is_some_and(|v| v != values::Truth::True)
     })
 }
 
 // INTERSECT can build on either input, including for bag intersection.
-// Choose before EXPLAIN captures range names and before lowering binds scans.
+// Choose before EXPLAIN captures range names and the planner binds scans.
 // The parent target list retains the original result names and types.
 pub(super) fn plan<C: Catalog>(
     resolver: C,

@@ -44,6 +44,7 @@ impl RowStore {
         languages: crate::LanguageRegistry,
     ) -> Result<Self, engine::Error> {
         Ok(Self {
+            wasm: Default::default(),
             languages,
             cache: Default::default(),
             engine: std::sync::Arc::new(engine::DatabaseStore::open_rows(directory, metadata)?),
@@ -54,8 +55,15 @@ impl RowStore {
     }
 
     pub fn initialize(&self) -> error::Result<()> {
+        self.initialize_with_password(None)
+    }
+
+    pub fn initialize_with_password(&self, password: Option<&str>) -> error::Result<()> {
         let catalog = ClusterCatalog;
-        catalog.initialize(self.engine().as_ref())?;
+        let verifier = password.map(|text| crate::session::scram_verifier(
+            text, std::num::NonZeroU32::new(4096).unwrap(),
+        )).transpose()?;
+        catalog.initialize_with_password(self.engine().as_ref(), verifier)?;
         catalog.validate_storage(self.engine().as_ref(), Some(super::compile_row_expression))?;
         Ok(())
     }

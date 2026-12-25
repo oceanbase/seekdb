@@ -115,9 +115,9 @@ impl StatementEvents {
     pub fn include(
         &mut self,
         target: Target<'_>,
-        operation: &executor::plan::write::WriteOperation,
+        operation: &physical_plan::write::WriteOperation,
     ) {
-        use executor::plan::write::WriteOperation;
+        use physical_plan::write::WriteOperation;
         let event = match operation {
             WriteOperation::Insert { .. } => TriggerEvent::Insert,
             WriteOperation::Delete(_) => TriggerEvent::Delete,
@@ -279,6 +279,19 @@ impl Session {
                 // DELETE uses the returned tuple only as a proceed/skip flag.
                 Returned::Tuple(row) if new.is_some() => candidate = Cow::Owned(row),
                 Returned::Tuple(_) => {}
+            }
+            // UPDATE recomputes generated columns after the BEFORE chain.
+            // Virtual values never have a stored slot to carry between triggers.
+            if let Target::Table(relation) = table {
+                if new.is_some() && (event == TriggerEvent::Update || !relation.virtual_columns().is_empty()) {
+                    for (slot, column) in table.columns().iter().enumerate() {
+                        if column.generated && (event == TriggerEvent::Update
+                            || relation.virtual_columns().expression(column.id).is_some())
+                        {
+                            candidate.to_mut()[slot] = ScalarValue::NULL;
+                        }
+                    }
+                }
             }
             if let Some(root) = insert_root.filter(|_| trigger.inherited) {
                 let Target::Table(leaf) = table else {
@@ -456,14 +469,21 @@ impl Writer<'_> {
         old: &[ScalarValue],
         operation: Modification,
     ) -> error::Result<()> {
+        self.check_reentry_since(leaf, old, operation, self.snapshot)
+    }
+
+    pub(crate) fn check_reentry_since(
+        &self,
+        leaf: &Relation,
+        old: &[ScalarValue],
+        operation: Modification,
+        snapshot: &engine::Snapshot,
+    ) -> error::Result<()> {
         if self.same_command() {
             return Ok(());
         }
         let key = row_store::row_key(leaf.codec(), old)?;
-        if self
-            .snapshot
-            .changed_by_owner(leaf.leaf()?.base.tablet, &key)?
-        {
+        if snapshot.changed_by_owner(leaf.leaf()?.base.tablet, &key)? {
             let action = match operation {
                 // PostgreSQL fetches the tuple for update before either
                 // BEFORE UPDATE or BEFORE DELETE can inspect it.

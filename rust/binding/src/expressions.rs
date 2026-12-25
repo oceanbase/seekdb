@@ -196,29 +196,38 @@ pub fn bind_row_expression(
         )
         .into());
     }
-    let value = bind_table_expression_at(node, table, name, context, catalog, generated || copy).map_err(|error| {
-        // These expressions use the WHERE namespace for lookup, but
-        // their placement errors belong to the enclosing DDL clause.
-        let clause = match usage {
-            Generated { .. } => "column generation expressions",
-            PartitionKey => "partition key expressions",
-            _ => return error,
-        };
-        let (state, offset) = if let Some(located) = error.downcast_ref::<sql_error::LocatedDiagnostic>() {
-            (located.diagnostic.state, located.offset)
-        } else if let Some(report) = error.downcast_ref::<Diagnostic>() {
-            (report.state, node.span().start)
-        } else {
-            return error;
-        };
-        let kind = match state {
-            SqlState::GROUPING_ERROR => "aggregate",
-            SqlState::WINDOWING_ERROR => "window",
-            _ => return error,
-        };
-        let report = Diagnostic::error(state, format!("{kind} functions are not allowed in {clause}"));
-        if generated { report.at_offset(offset).into() } else { report.into() }
-    })?;
+    let located = generated || copy || matches!(usage, Assignment(_));
+    let value = bind_table_expression_at(node, table, name, context, catalog, located).map_err(
+        |error| {
+            let clause = match usage {
+                Generated { .. } => "column generation expressions",
+                PartitionKey => "partition key expressions",
+                _ => return error,
+            };
+            let (state, offset) =
+                if let Some(located) = error.downcast_ref::<sql_error::LocatedDiagnostic>() {
+                    (located.diagnostic.state, located.offset)
+                } else if let Some(report) = error.downcast_ref::<Diagnostic>() {
+                    (report.state, node.span().start)
+                } else {
+                    return error;
+                };
+            let kind = match state {
+                SqlState::GROUPING_ERROR => "aggregate",
+                SqlState::WINDOWING_ERROR => "window",
+                _ => return error,
+            };
+            let report = Diagnostic::error(
+                state,
+                format!("{kind} functions are not allowed in {clause}"),
+            );
+            if generated {
+                report.at_offset(offset).into()
+            } else {
+                report.into()
+            }
+        },
+    )?;
     if value.contains_set_returning_call() {
         let location = match usage {
             Check => "check constraints",
@@ -258,7 +267,9 @@ pub fn bind_row_expression(
     } else {
         value
     };
-    match usage {
+    let standalone = matches!(usage, Index | Generated { .. } | PartitionKey)
+        || matches!(usage, IndexPredicate) && value.depends_on_row();
+    let value = match usage {
         Generated { ty, virtual_column } => {
             let value = assignment_expression(
                 catalog.builtins().ok_or_else(sql_error::unsupported)?,
@@ -316,7 +327,11 @@ pub fn bind_row_expression(
             Err(error.into())
         }
         _ => Ok(value),
+    }?;
+    if standalone && value.requires_session_routine() {
+        return Err(::catalog::Error::UnsupportedConstraint.into());
     }
+    Ok(value)
 }
 
 /// Expressions with no source row in scope.

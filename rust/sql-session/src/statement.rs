@@ -43,6 +43,13 @@ impl<'state> StatementSession<'state> {
         }
     }
 
+    pub fn random(&self) -> std::sync::MutexGuard<'_, crate::RandomStream> {
+        self.state
+            .random
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
     pub fn client_id(&self) -> u32 {
         self.state.client_id()
     }

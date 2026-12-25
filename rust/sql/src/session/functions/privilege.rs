@@ -21,7 +21,7 @@ fn parse_item(text: &str) -> error::Result<sql_types::postgres::acl::AclItem> {
 
 fn acl_items(value: &ScalarValue) -> error::Result<Vec<sql_types::postgres::acl::AclItem>> {
     let array = sql_types::postgres::Array::parse(text_arg(value)?, Oid::ACLITEM_ARRAY)
-        .ok_or(scalar::Error::InvalidText)?;
+        .ok_or(physical_expr::Error::InvalidText)?;
     if array.dimensions.len() != 1 && !value.is_empty_vector() {
         return Err(Diagnostic::error(SqlState::INVALID_PARAMETER_VALUE, "ACL arrays must be one-dimensional").into());
     }
@@ -82,7 +82,7 @@ impl Calls<'_> {
             (ObjectAcl, [class, object, sub]) => {
                 let number = sub
                     .as_i64()
-                    .map_err(scalar::Error::from)?
+                    .map_err(physical_expr::Error::from)?
                     .ok_or_else(sql_error::invalid_row)?;
                 return Ok(resolver
                     .object_acl(oid_arg(class)?, oid_arg(object)?, number as i32)?

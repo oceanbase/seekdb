@@ -72,7 +72,7 @@ fn network_parameter(ty: Oid, bytes: &[u8], format: FieldFormat) -> PgWireResult
 }
 
 fn wire_type(ty: Oid) -> error::Result<Type> {
-    if ty == Oid::OID8 {
+    if matches!(ty, Oid::OID8 | Oid::REGDATABASE) {
         return Ok(Type::new(ty.name().into(), ty.0, Kind::Simple, "pg_catalog".into()));
     }
     Type::from_oid(ty.0).ok_or_else(sql_error::unsupported)
@@ -272,6 +272,7 @@ fn record_text<'a>(
     let element = encoding.base.record_element().and_then(sql_types::SqlType::composite);
     let ty = element.as_ref().unwrap_or(&encoding.base);
     if !ty.is_composite() && ty.record_fields().is_none() { return Ok(text.into()); }
+    values::record::LayoutChange::check(text.as_bytes()).map_err(|_| sql_error::datum_version_mismatch())?;
     let Some(names) = names else { return Ok(text.into()) };
     if encoding.record.get().is_none() {
         let types = names.record_types(ty)?;
@@ -325,7 +326,10 @@ fn format_record(
     zone: &dyn values::TimestampTimeZone,
 ) -> error::Result<String> {
     use sql_types::postgres::DateValue;
-    let fields = values::record::parse(text.as_bytes()).map_err(|_| sql_error::invalid_row())?;
+    let fields = values::record::parse(text.as_bytes()).map_err(|error| match error {
+            values::Error::DatumVersionMismatch => sql_error::datum_version_mismatch(),
+            _ => sql_error::invalid_row(),
+        })?;
     if fields.len() != types.len() { return Err(sql_error::invalid_row()); }
     let mut out = vec![b'('];
     for (i, (field, &oid)) in fields.into_iter().zip(types).enumerate() {
@@ -365,7 +369,7 @@ fn encode_value(
     let value = value.view(ty).map_err(|_| sql_error::invalid_row())?;
     let result = match value {
         ScalarValueView::Null(_) => encoder.encode_field(&Option::<i64>::None),
-        ScalarValueView::Signed{value,..} if matches!(oid,Oid::REGCLASS|Oid::REGTYPE|Oid::REGROLE | Oid::REGNAMESPACE|Oid::REGPROC|Oid::REGPROCEDURE|Oid::REGOPERATOR)=>{
+        ScalarValueView::Signed{value,..} if matches!(oid,Oid::REGCLASS|Oid::REGTYPE|Oid::REGROLE | Oid::REGNAMESPACE|Oid::REGPROC|Oid::REGPROCEDURE|Oid::REGOPERATOR | Oid::REGOPER | Oid::REGCOLLATION | Oid::REGDATABASE | Oid::REGDICTIONARY)=>{
             let id=u32::try_from(value).map_err(|_|sql_error::invalid_row())?;
             let label=if format==FieldFormat::Text {names.ok_or_else(sql_error::invalid_row)?.label(oid,id)?}else{String::new()};
             encoder.encode_field(&Object(id,label))

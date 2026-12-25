@@ -133,6 +133,8 @@ sql_states! {
     INVALID_TEXT_REPRESENTATION => "22P02";
     UNTRANSLATABLE_CHARACTER => "22P05";
     INVALID_BINARY_REPRESENTATION => "22P03";
+    DATUM_VERSION_MISMATCH => "22P07";
+    INVALID_TRANSACTION_TERMINATION => "2D000";
     NOT_NULL_VIOLATION => "23502";
     FOREIGN_KEY_VIOLATION => "23503";
     INVALID_FOREIGN_KEY => "42830";
@@ -334,6 +336,24 @@ impl Diagnostic {
 
 /// Failures shared by several SQL stages. Use with ok_or_else to keep
 /// formatting and allocation off the success path.
+pub fn datum_version_mismatch() -> error::Error {
+    datum_version_report().into()
+}
+
+pub fn datum_version_report() -> Diagnostic {
+    version_error("row type of datum tuple was altered after the datum's creation")
+}
+
+pub fn outdated_tuple_descriptor() -> error::Error {
+    version_error("using outdated tuple descriptor when deforming row type").into()
+}
+
+fn version_error(message: &'static str) -> Diagnostic {
+    let mut error = Diagnostic::error(SqlState::DATUM_VERSION_MISMATCH, message);
+    error.hint = Some("See server log for additional details.".into());
+    error
+}
+
 pub fn unsupported() -> error::Error {
     Diagnostic::error(
         SqlState::FEATURE_NOT_SUPPORTED,

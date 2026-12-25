@@ -16,7 +16,8 @@
 //! The same inputs describe calls in a group and in a window frame.
 use super::{expressions, sort_key, Access, AggregateExpr, Label, Slots};
 use optimizer::physical_planner::TargetOrigin;
-use scalar::{InputSlot, RowLayout};
+use physical_expr::InputSlot;
+use sql_types::RowLayout;
 use std::{
     cell::RefCell,
     rc::Rc,
@@ -30,13 +31,13 @@ type ScanTargets = (Vec<String>, Vec<(usize, Label)>);
 
 pub(super) fn scan_targets(
     access: &Access<'_>,
-    projection: &executor::plan::Projection,
+    projection: &physical_plan::Projection,
     qualified: &Slots,
     columns: &Slots,
-    groups: &[executor::plan::SortKey],
+    groups: &[physical_plan::SortKey],
     outer: Option<&Slots>,
 ) -> Option<ScanTargets> {
-    use executor::plan::{Projection, ProjectionItem};
+    use physical_plan::{Projection, ProjectionItem};
     let Projection::Expressions { items, .. } = projection else { return None };
     let mut output = Vec::new();
     let mut labels = Vec::new();
@@ -78,7 +79,7 @@ pub(super) enum Phase {
 
 impl Phase {
     fn transition(expr: &AggregateExpr) -> Option<Self> {
-        use executor::plan::TransitionPhase;
+        use physical_plan::TransitionPhase;
         use AggregateExpr::*;
         Some(match expr {
             GroupKey(_) | Dependent(_) | Grouping(_) => return None,

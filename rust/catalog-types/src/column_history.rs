@@ -84,7 +84,7 @@ impl ColumnKind {
             Oid::MONEY => 20,
             Oid::XID8 | Oid::OID8 => 20,
             Oid::PG_LSN => 17,
-            Oid::OID | Oid::REGPROC | Oid::REGPROCEDURE | Oid::REGOPERATOR | Oid::REGCLASS | Oid::REGTYPE | Oid::XID | Oid::CID => 10,
+            Oid::OID | Oid::REGPROC | Oid::REGPROCEDURE | Oid::REGOPERATOR | Oid::REGOPER | Oid::REGCOLLATION | Oid::REGDATABASE | Oid::REGDICTIONARY | Oid::REGCLASS | Oid::REGTYPE | Oid::XID | Oid::CID => 10,
             Oid::UUID => 16,
             Oid::MACADDR => 6,
             Oid::MACADDR8 => 8,

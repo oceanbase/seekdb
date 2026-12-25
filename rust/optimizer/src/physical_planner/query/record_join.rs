@@ -15,11 +15,11 @@
 //! Use a lossless composite index for equality when no heap values are needed.
 use super::{access, Input, PlanCatalog, ProjectionSpec, Unsupported};
 use physical_plan::{
-    HeapFetch, IndexSearch, Inner, JoinMethod, PhysicalNode as Node, PhysicalPlan, ScanAccess,
+    HeapFetch, IndexSearch, Inner, JoinMethod, Operator as Node, PhysicalPlan, ScanAccess,
     TupleSearch,
 };
 use query::{ColumnRef, Comparison, Expr, Predicate};
-use scalar::InputSlot;
+use physical_expr::InputSlot;
 
 #[derive(Clone, Copy)]
 pub(super) struct Request([u64; 2]);

@@ -9,8 +9,21 @@ INSERT INTO dst(id,b) SELECT id+10,b FROM dst;
 SELECT * FROM dst ORDER BY id;
 INSERT INTO dst(id,b) SELECT a,b FROM src WHERE a IS NULL;
 SELECT count(*) FROM dst;
+--error 22012
+INSERT INTO dst(id,c) SELECT 100+n,10/(1025-n) FROM generate_series(1,1025) s(n);
+SELECT id,b,c FROM dst ORDER BY id;
 BEGIN;
 INSERT INTO dst(id) SELECT 20;
 ROLLBACK;
 SELECT count(*) FROM dst;
 DROP TABLE src,dst;
+
+CREATE SEQUENCE write_tick;
+CREATE TABLE generated_values(id bigint PRIMARY KEY, n bigint DEFAULT nextval('write_tick'));
+INSERT INTO generated_values(id)
+SELECT nextval('write_tick') FROM generate_series(1,65)
+UNION ALL SELECT nextval('write_tick');
+SELECT count(*) AS written, sum(id+n) AS total FROM generated_values;
+SELECT currval('write_tick') AS calls;
+DROP TABLE generated_values;
+DROP SEQUENCE write_tick;

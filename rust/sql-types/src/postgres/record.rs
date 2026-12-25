@@ -24,6 +24,41 @@ pub fn parse(input: &[u8]) -> Result<Vec<Option<Vec<u8>>>, InvalidRecord> {
     parse_fields(body)
 }
 
+pub fn parse_typed(input: &[u8], width: usize) -> Result<Vec<Option<Vec<u8>>>, &'static str> {
+    let raw = input.trim_ascii();
+    let rest = raw.strip_prefix(b"(").ok_or("Missing left parenthesis.")?;
+    let mut quoted = false;
+    let mut escaped = false;
+    let mut end = None;
+    for (i, &byte) in rest.iter().enumerate() {
+        if escaped {
+            escaped = false;
+            continue;
+        }
+        match byte {
+            b'\\' => escaped = true,
+            b'"' => quoted = !quoted,
+            b')' if !quoted => {
+                end = Some(i);
+                break;
+            }
+            _ => {}
+        }
+    }
+    let end = end.ok_or("Unexpected end of input.")?;
+    let fields = if end == 0 && width == 0 {
+        Vec::new()
+    } else {
+        parse_fields(&rest[..end]).map_err(|_| "Unexpected end of input.")?
+    };
+    match fields.len().cmp(&width) {
+        std::cmp::Ordering::Less => Err("Too few columns."),
+        std::cmp::Ordering::Greater => Err("Too many columns."),
+        _ if end + 1 != rest.len() => Err("Junk after right parenthesis."),
+        _ => Ok(fields),
+    }
+}
+
 /// Record fields and range bounds use the same double-quote and escape rules.
 pub fn parse_fields(body: &[u8]) -> Result<Vec<Option<Vec<u8>>>, InvalidRecord> {
     let mut fields = Vec::new();

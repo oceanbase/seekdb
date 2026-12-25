@@ -73,6 +73,7 @@ oid	typname	typlen
 1700	numeric	-1
 1790	refcursor	-1
 2202	regprocedure	4
+2203	regoper	4
 2204	regoperator	4
 2205	regclass	4
 2206	regtype	4
@@ -87,6 +88,7 @@ oid	typname	typlen
 3614	tsvector	-1
 3615	tsquery	-1
 3734	regconfig	4
+3769	regdictionary	4
 3802	jsonb	-1
 3807	_jsonb	-1
 3905	_int4range	-1
@@ -99,6 +101,7 @@ oid	typname	typlen
 4073	_jsonpath	-1
 4089	regnamespace	4
 4096	regrole	4
+4191	regcollation	4
 5038	pg_snapshot	-1
 5069	xid8	8
 6150	_int4multirange	-1
@@ -108,6 +111,7 @@ oid	typname	typlen
 6155	_datemultirange	-1
 6157	_int8multirange	-1
 6437	oid8	8
+6490	regdatabase	4
 13470	_cardinal_number	-1
 13473	_character_data	-1
 13475	_sql_identifier	-1

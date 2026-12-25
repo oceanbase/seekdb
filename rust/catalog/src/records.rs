@@ -609,7 +609,7 @@ pub(crate) fn pair(left: Oid, right: i64) -> Vec<u8> {
 
 relations! {
     table Database pg_database 1262 true {
-        oid: OID, datname: NAME, datdba: OID, datistemplate: BOOL, datallowconn: BOOL, dattablespace: OID,
+        oid: OID, datname: NAME, datdba: OID, datistemplate: BOOL, datallowconn: BOOL, datconnlimit: INT4, dattablespace: OID,
         encoding: INT4, datlocprovider: CHAR, datcollate: TEXT, datctype: TEXT,
         datlocale: OptionalText, daticurules: OptionalText, datacl: Acl,
     }
@@ -829,7 +829,7 @@ relations! {
         extversion: TEXT,
     }
     primary 3080 pg_extension_oid_index (oid);
-    index 3081 pg_extension_name_index (extname) true;
+    index 3081 pg_extension_name_index (extname) true as NAME_INDEX;
 
     table Description pg_description 2609 false {
         _key: HiddenInt, objoid: OID, classoid: OID, objsubid: INT4, description: TEXT,
@@ -855,6 +855,7 @@ relations! {
         _key: HiddenInt, attrelid: OID, attname: NAME, atttypid: OID, attnum: INT2,
         attnotnull: BOOL, atthasdef: BOOL, attisdropped: BOOL, attislocal: BOOL, attinhcount: INT2, atttypmod: INT4, attcollation: OID, attidentity: CHAR, attgenerated: CHAR,
         attlen: INT2, attstorage: CHAR, attcompression: CHAR, attstattarget: OptionalInt2, attacl: Acl, attoptions: OptionalArray, attfdwoptions: OptionalArray,
+        atthasmissing: BOOL, attmissingval: OptionalAnyArray,
         _id: HiddenInt, _kind: HiddenInt, _key_position: HiddenInt, _added: HiddenInt,
         _dropped: HiddenInt, _size: HiddenInt, _precision: HiddenInt, _scale: HiddenInt,
         _missing: HiddenBytes, _has_missing: HiddenInt, _virtual: HiddenInt,

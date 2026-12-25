@@ -19,9 +19,139 @@ use query::AtomicUpdate;
 use sql_types::postgres::identifier::{quote, unique};
 
 impl Resolver<'_, '_> {
+    pub fn assignment_attributes(
+        self,
+        relation: sql_types::Oid,
+        names: &[&[u8]],
+    ) -> Result<Vec<i16>> {
+        let attrs = self.reader.attributes(relation)?;
+        names
+            .iter()
+            .map(|name| {
+                let attr = attrs
+                    .iter()
+                    .find(|a| a.attnum > 0 && a.attisdropped == 0 && a.attname.as_bytes() == *name)
+                    .ok_or(Error::MissingColumn)?;
+                attr.attnum.try_into().map_err(|_| Error::InvalidCatalog)
+            })
+            .collect()
+    }
+
+    pub(in crate::resolve) fn atomic_insert(
+        self,
+        insert: &query::AtomicInsert,
+        args: &[sql_types::SqlType],
+        routine: Option<(&str, &[String])>,
+    ) -> Result<String> {
+        let label = self
+            .relation_label(insert.relation)?
+            .ok_or(Error::InvalidCatalog)?;
+        let attrs = self.reader.attributes(insert.relation)?;
+        let mut columns = Vec::new();
+        for &num in &insert.columns {
+            let attr = attrs
+                .iter()
+                .find(|a| a.attnum == i64::from(num) && a.attisdropped == 0)
+                .ok_or(Error::InvalidCatalog)?;
+            columns.push(quote(attr.attname.clone()));
+        }
+        let slots = insert.select.as_ref().map_or(&insert.slots, |s| &s.slots);
+        let params = slots
+            .iter()
+            .map(|&i| {
+                if let Some((name, names)) = routine {
+                    if let Some(arg) = names.get(i).filter(|s| !s.is_empty()) {
+                        return format!("{}.{}", quote(name.to_owned()), quote(arg.clone()));
+                    }
+                }
+                format!("${}", i + 1)
+            })
+            .collect::<Vec<_>>();
+        let mut sql = Definition::new(self, None);
+        sql.write_params = Some(&params);
+        if let Some(select) = &insert.select {
+            let (tree, _) = query::codec::decode_atomic_select(select, args, &self)
+                .map_err(|_| Error::InvalidCatalog)?;
+            sql.pretty = routine.is_some();
+            sql.keep_predicate_parens = true;
+            let source = sql.select(&tree, None)?;
+            return Ok(format!(
+                " INSERT INTO {label} ({})  {source}",
+                columns.join(", ")
+            ));
+        }
+        let mut rows = Vec::new();
+        for row in &insert.rows {
+            let values = row
+                .iter()
+                .map(|expr| sql.expr(expr))
+                .collect::<Result<Vec<_>>>()?;
+            rows.push(format!("({})", values.join(", ")));
+        }
+        Ok(format!(
+            " INSERT INTO {label} ({})\n   VALUES {}",
+            columns.join(", "),
+            rows.join(", ")
+        ))
+    }
+
+    fn atomic_merge(
+        self,
+        statement: &AtomicUpdate,
+        tree: &query::Query<'_>,
+        split: usize,
+    ) -> Result<String> {
+        let [RangeTableEntry::Table(target), RangeTableEntry::Table(source)] =
+            tree.relations.as_slice()
+        else {
+            return Err(Error::InvalidCatalog);
+        };
+        let label = |oid| self.relation_label(oid)?.ok_or(Error::InvalidCatalog);
+        let mut text = format!(
+            " MERGE INTO {}{}",
+            if target.only { "ONLY " } else { "" },
+            label(target.id)?
+        );
+        if let Some(alias) = &target.alias {
+            text.push_str(&format!(" AS {}", display_name(alias, true)?));
+        }
+        text.push_str(&format!("\n    USING {}", label(source.id)?));
+        if let Some(alias) = &source.alias {
+            text.push_str(&format!(" {}", display_name(alias, true)?));
+        }
+        let mut sql = Definition::new(self, None);
+        sql.pretty = true;
+        sql.keep_predicate_parens = true;
+        sql.push_query(tree)?;
+        text.push_str(&format!("\n    ON {}", sql.conditions(&tree.filter)?));
+        let attrs = self.reader.attributes(target.id)?;
+        let mut set = Vec::new();
+        let mut names = Vec::new();
+        let mut values = Vec::new();
+        for (i, (&num, item)) in statement.columns.iter().zip(&tree.projection).enumerate() {
+            let attr = attrs
+                .iter()
+                .find(|a| a.attnum == i64::from(num) && a.attisdropped == 0)
+                .ok_or(Error::InvalidCatalog)?;
+            let name = quote(attr.attname.clone());
+            let expression = sql.expr(&item.expression)?;
+            if i < split {
+                set.push(format!("{name} = {expression}"));
+            } else {
+                names.push(name);
+                values.push(expression);
+            }
+        }
+        text.push_str(&format!("\n    WHEN MATCHED\n     THEN UPDATE SET {}\n    WHEN NOT MATCHED\n     THEN INSERT ({})\n      VALUES ({})",set.join(", "),names.join(", "),values.join(", ")));
+        Ok(text)
+    }
+
     pub(in crate::resolve) fn atomic_statement(self, updates: &[AtomicUpdate]) -> Result<String> {
         let (statement, ctes) = updates.split_last().ok_or(Error::InvalidCatalog)?;
         let main = query::codec::decode(statement.query.as_bytes(), &self).map_err(|_| Error::InvalidCatalog)?;
+        if let Some(split) = statement.merge_insert_start {
+            return self.atomic_merge(statement, &main, split);
+        }
         let mut prefix = Vec::new();
         let reserved = main
             .relations

@@ -222,9 +222,9 @@ impl Path {
             v.relation = RelationIndex(order.iter().position(|i| *i == v.relation.0)?);
             Some(Expr::Column(ColumnRef::Column(v)))
         });
-        let mut lower = Lowering::join(order.iter().map(|&i| slots[i].as_slice()).collect());
-        let residual = lower.predicate(&residual)?;
-        parameters.extend(lower.parameter_types());
+        let mut bindings = PhysicalExprBuilder::join(order.iter().map(|&i| slots[i].as_slice()).collect());
+        let residual = bindings.predicate(&residual)?;
+        parameters.extend(bindings.parameter_types());
 
         // Keep the lateral result and the domain conversion together.
         // They must run for each qualifying driver, including duplicate keys.
@@ -250,7 +250,7 @@ impl Path {
             let key = keys[i];
             let ty = layouts[i][key.0].sql_type.clone();
             let predicate = PhysicalExpr::try_new(
-                scalar::PhysicalExprKind::NativeCompare(
+                physical_expr::PhysicalExprKind::NativeCompare(
                     Comparison::Eq,
                     None,
                     PhysicalExpr::input(key, ty),
@@ -265,7 +265,7 @@ impl Path {
             Ok(plan(
                 Node::Filter {
                     input: Box::new(outer_node(source)),
-                    predicates: vec![predicate],
+                    predicates: physical_expr::ExpressionGroup::predicates(vec![predicate]),
                 },
                 layouts[i].clone(),
             ))
@@ -330,10 +330,7 @@ impl Path {
         Ok((
             Node::Projection {
                 input: Box::new(joined),
-                expressions: Projection::Expressions {
-                    items,
-                    memo_slots: 0,
-                },
+                expressions: Projection::from_items(items, 0),
             },
             slots,
             origins,

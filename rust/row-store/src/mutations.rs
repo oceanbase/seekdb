@@ -22,6 +22,7 @@ use values::ScalarValue;
 pub struct RowWriter<'a, W> {
     actor: Option<&'a str>,
     writes: W,
+    preserve_locator: bool,
     // An unconsumed suffix belongs to this statement. Never clone a lease.
     reserved: std::cell::Cell<(u64, u64, u64)>,
 }
@@ -52,7 +53,17 @@ struct IndexKeys {
 
 impl<'a, W: StatementWrite> RowWriter<'a, W> {
     pub fn new(writes: W) -> Self {
-        Self { writes, actor: None, reserved: std::cell::Cell::default() }
+        Self {
+            writes,
+            actor: None,
+            preserve_locator: false,
+            reserved: std::cell::Cell::default(),
+        }
+    }
+
+    pub fn preserving_locator(mut self) -> Self {
+        self.preserve_locator = true;
+        self
     }
 
     // Normal DML runs as the invoking role. DDL backfills use the table owner.
@@ -266,8 +277,8 @@ impl<W: storage_row::StatementWrite> RowWriter<'_, W> {
         temporary_id: Option<&dyn Fn(u64) -> error::Result<u64>>,
         arbiters: &[TabletId],
     ) -> Result<storage_row::RowKey, Error> {
-        let physical =
-            if table.codec.columns().first().is_some_and(|c| {
+        let physical = if !(rewrite && self.preserve_locator)
+            && table.codec.columns().first().is_some_and(|c| {
                 c.id == 1 && c.visibility == catalog_types::ColumnVisibility::Hidden
             }) {
                 let id = if let Some(allocate) = temporary_id {

@@ -14,9 +14,9 @@
 
 //! When a parent consumes only the cardinality of an inner join, repeated
 //! build keys need a count rather than a copy of each matching heap row.
-use super::{access, Lowering, PlanCatalog, ProjectionSpec, Unsupported};
+use super::{access, PhysicalExprBuilder, PlanCatalog, ProjectionSpec, Unsupported};
 use physical_plan::{
-    Inner, JoinMethod, JoinOutput, PhysicalNode as Node, PhysicalPlan, Projection, ProjectionItem,
+    Inner, JoinMethod, JoinOutput, Operator as Node, PhysicalPlan, Projection, ProjectionItem,
 };
 use query::{ColumnRef, Expr, RelationIndex};
 use sql_types::RowLayout;
@@ -145,12 +145,12 @@ pub(super) fn compact<C: PlanCatalog>(
             *path = super::merge_group::scan(cover);
         }
     }
-    let mut lower = Lowering::join(vec![&[], rhs]);
+    let mut bindings = PhysicalExprBuilder::join(vec![&[], rhs]);
     spec.filter.remove(index);
     let predicates = spec
         .filter
         .drain(..)
-        .map(|p| lower.predicate(&p))
+        .map(|p| bindings.predicate(&p))
         .collect::<Result<Vec<_>, _>>()?;
     column.nullable = true;
     let output = RowLayout::new(vec![column]);
@@ -165,7 +165,7 @@ pub(super) fn compact<C: PlanCatalog>(
     if !predicates.is_empty() {
         child = Node::Filter {
             input: Box::new(child),
-            predicates,
+            predicates: physical_expr::ExpressionGroup::predicates(predicates),
         };
     }
     let Inner::Query(plan) = inner else {
@@ -173,10 +173,7 @@ pub(super) fn compact<C: PlanCatalog>(
     };
     plan.root = Node::Projection {
         input: Box::new(child),
-        expressions: Projection::Expressions {
-            items: vec![ProjectionItem::Forward(*build)],
-            memo_slots: 0,
-        },
+        expressions: Projection::from_items(vec![ProjectionItem::Forward(*build)], 0),
     };
     *method = JoinMethod::CountedHash { probe: *probe };
     Ok(())

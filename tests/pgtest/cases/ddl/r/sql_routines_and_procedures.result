@@ -1,0 +1,63 @@
+x	y	z
+2	4	6
+3	4	9
+after_fail
+2
+x	b
+7	3
+pg_get_functiondef
+CREATE OR REPLACE PROCEDURE public.subtract_out(OUT x integer, IN a integer, INOUT b integer)
+ LANGUAGE sql
+AS $procedure$SELECT a - b, b + 1$procedure$
+
+x	b
+7	4
+pg_get_functiondef
+CREATE OR REPLACE PROCEDURE public.log_atomic(IN v integer, IN extra integer DEFAULT 4)
+ LANGUAGE sql
+BEGIN ATOMIC
+ INSERT INTO atomic_log (y, x)
+   VALUES (log_atomic.v, log_atomic.extra);
+END
+
+x	z
+4	8
+9	10
+sync_atomic
+NULL
+id	amount	price
+1	4	0
+2	NULL	5
+pg_get_functiondef
+CREATE OR REPLACE FUNCTION public.atomic_expr(v integer)
+ RETURNS integer
+ LANGUAGE sql
+RETURN (v + 1)
+
+def_v1
+1
+def_v2
+2
+rec_ok
+3
+Warnings:
+NOTICE	00000	type reference rec_nums.i%TYPE converted to integer
+pct_ok
+6
+coerced_varchar
+abc
+forward_pair
+NULL
+total
+7
+col_val	fn_val
+NULL	7
+write_two
+5
+i
+5
+6
+Warnings:
+NOTICE	00000	function "take_tmp" will be effectively temporary
+after_rb
+1

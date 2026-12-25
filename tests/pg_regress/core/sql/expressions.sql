@@ -58,7 +58,7 @@ create view numeric_view as
 
 \d+ numeric_view
 
-explain (verbose, costs off) select * from numeric_view;
+select * from numeric_view;
 
 -- bpchar, lacking planner support for its length coercion function,
 -- could behave differently
@@ -73,7 +73,7 @@ create view bpchar_view as
 
 \d+ bpchar_view
 
-explain (verbose, costs off) select * from bpchar_view
+select * from bpchar_view
   where f1::bpchar = 'foo';
 
 rollback;
@@ -83,9 +83,8 @@ rollback;
 -- Ordinarily, IN/NOT IN can be converted to a ScalarArrayOpExpr
 -- with a suitably-chosen array type.
 --
-explain (verbose, costs off)
+select setseed(0.5);
 select random() IN (1, 4, 8.0);
-explain (verbose, costs off)
 select random()::int IN (1, 4, 8.0);
 -- However, if there's not a common supertype for the IN elements,
 -- we should instead try to produce "x = v1 OR x = v2 OR ...".

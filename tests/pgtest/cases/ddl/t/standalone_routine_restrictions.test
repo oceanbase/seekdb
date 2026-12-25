@@ -1,0 +1,63 @@
+--disable_query_log
+CREATE TABLE ledger(n int);
+INSERT INTO ledger VALUES (2);
+--delimiter //
+CREATE FUNCTION checked_key(n int) RETURNS int IMMUTABLE LANGUAGE plpgsql AS $$
+BEGIN
+  PERFORM n + 1;
+  RETURN n;
+END $$//
+--delimiter ;
+CREATE FUNCTION wrapped_key(n int) RETURNS int IMMUTABLE LANGUAGE sql AS 'SELECT checked_key(n)';
+CREATE FUNCTION looked_up(x int) RETURNS int IMMUTABLE LANGUAGE sql AS 'SELECT n FROM ledger WHERE n = x';
+
+--error 0A000
+CREATE INDEX ledger_ix ON ledger (checked_key(n));
+--error 0A000
+CREATE INDEX ledger_ix ON ledger ((n + checked_key(0)));
+--error 0A000
+CREATE INDEX ledger_ix ON ledger (wrapped_key(n));
+--error 0A000
+CREATE INDEX ledger_ix ON ledger (looked_up(n));
+--error 0A000
+CREATE INDEX ledger_ix ON ledger (n) WHERE checked_key(n) > 0;
+--error 0A000
+CREATE INDEX ledger_ix ON ledger (n) WHERE wrapped_key(n) > 0;
+--error 0A000
+CREATE TABLE derived_bad(n int, m int GENERATED ALWAYS AS (wrapped_key(n)) STORED);
+--error 0A000
+CREATE TABLE parts_bad(n int) PARTITION BY RANGE (checked_key(n));
+--error 0A000
+CREATE TABLE check_bad(n int CHECK (wrapped_key(n) > 0));
+
+CREATE INDEX ledger_const ON ledger (n) WHERE checked_key(2) > 0;
+DROP INDEX ledger_const;
+ALTER FUNCTION checked_key(int) VOLATILE;
+--error 42P17
+CREATE INDEX ledger_ix ON ledger (checked_key(n));
+CREATE INDEX ledger_ix ON ledger (n);
+
+CREATE FUNCTION head_of(anyarray) RETURNS anyelement IMMUTABLE LANGUAGE sql AS 'SELECT $1[1]';
+CREATE FUNCTION copy_of(anynonarray) RETURNS anyelement IMMUTABLE LANGUAGE sql AS 'SELECT $1';
+CREATE FUNCTION choose_of(anycompatible, anycompatible) RETURNS anycompatible IMMUTABLE LANGUAGE sql AS 'SELECT $2';
+CREATE FUNCTION to_arr_of(anyelement) RETURNS anyarray IMMUTABLE LANGUAGE sql AS 'SELECT ARRAY[$1]';
+CREATE FUNCTION not_null_any(anyelement) RETURNS bool IMMUTABLE LANGUAGE sql AS 'SELECT $1 IS NOT NULL';
+CREATE VIEW poly_calls AS
+SELECT head_of(ARRAY[7]) AS a,
+       head_of(ARRAY['red', 'blue']) AS color,
+       copy_of(3) AS b,
+       choose_of(4::smallint, 40000) AS c,
+       to_arr_of(6) AS d;
+SELECT a, color, b, c, pg_typeof(c) AS c_type, d FROM poly_calls;
+
+CREATE TABLE poly_check_tbl(k int);
+INSERT INTO poly_check_tbl VALUES (1), (2), (NULL);
+CREATE VIEW poly_pred_view AS SELECT k FROM poly_check_tbl WHERE not_null_any(k);
+SELECT k FROM poly_pred_view ORDER BY k;
+
+DROP VIEW poly_pred_view, poly_calls;
+DROP TABLE poly_check_tbl;
+DROP FUNCTION head_of(anyarray), copy_of(anynonarray), choose_of(anycompatible, anycompatible),
+              to_arr_of(anyelement), not_null_any(anyelement);
+DROP TABLE ledger;
+DROP FUNCTION wrapped_key(int), looked_up(int), checked_key(int);

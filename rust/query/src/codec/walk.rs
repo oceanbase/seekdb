@@ -19,19 +19,133 @@ use ::sql_types::postgres::routines::ProcedureKind;
 use ::sql_types::Oid as TypeOid;
 
 impl<C: Catalog> Context<'_, C> {
-    fn function_source(
-        &mut self, argument: &mut Expr, columns: &mut Vec<Vec<u8>>, ordinality: bool,
-    ) -> Result<Slot, Error<C::Error>> {
+    fn range_member(&mut self, argument: &mut Expr) -> Result<(), Error<C::Error>> {
         if let Expr::Call { function: function @ Function::Sql { .. }, sql, operands, return_type, .. } = argument {
             let children = self.call_operands(function, sql, operands, return_type, true)?;
             self.expressions(children)?;
         } else {
             self.expr(argument)?;
         }
+        Ok(())
+    }
+
+    fn rows_from(
+        &mut self,
+        members: &mut [Expr],
+        columns: &mut Vec<Vec<u8>>,
+        origins: &mut Vec<(usize, i16)>,
+        ordinality: bool,
+    ) -> Result<Slot, Error<C::Error>> {
+        let mut layout = BTreeMap::new();
+        let mut names = Vec::new();
+        for (index, member) in members.iter_mut().enumerate() {
+            self.range_member(member)?;
+            let fields = member.output_fields();
+            let ty = member.sql_type().ok_or(Error::InvalidDefinition)?;
+            let record = if ty.is_composite() && !fields.is_empty() {
+                Some(
+                    self.catalog
+                        .record_fields(ty.oid())
+                        .map_err(Error::Catalog)?,
+                )
+            } else {
+                None
+            };
+            let slots = match &record {
+                Some(record) => record
+                    .slots
+                    .iter()
+                    .map(|field| field.as_ref().map(SqlType::oid))
+                    .collect(),
+                None if fields.is_empty() => vec![Some(ty.oid())],
+                None => fields.iter().map(|(_, oid)| Some(*oid)).collect(),
+            };
+            let mut fields = fields.into_iter();
+            for (offset, oid) in slots.into_iter().enumerate() {
+                let attribute = i16::try_from(offset + 1).map_err(|_| Error::InvalidDefinition)?;
+                let output = if let Some(oid) = oid {
+                    let name = match fields.next() {
+                        Some((name, actual)) if oid == actual => name.as_bytes(),
+                        Some(_) => return Err(Error::StaleDefinition),
+                        None if record.is_none() => b"".as_slice(),
+                        None => return Err(Error::StaleDefinition),
+                    };
+                    names.push(name.to_vec());
+                    Some(names.len() - 1)
+                } else {
+                    None
+                };
+                layout.insert(
+                    (index, attribute),
+                    RangeColumn {
+                        index: output,
+                        attribute,
+                        relation: record.as_ref().map(|r| r.relation),
+                        ty: oid,
+                    },
+                );
+            }
+            if fields.next().is_some() {
+                return Err(Error::StaleDefinition);
+            }
+        }
+        if ordinality {
+            layout.insert(
+                (members.len(), 1),
+                RangeColumn {
+                    index: Some(names.len()),
+                    attribute: 1,
+                    relation: None,
+                    ty: Some(TypeOid::INT8),
+                },
+            );
+            names.push(b"ordinality".to_vec());
+        }
+        if self.direction == Direction::Store {
+            *origins = layout
+                .iter()
+                .filter_map(|(key, field)| field.index.map(|_| *key))
+                .collect();
+        }
+        if origins.len() != columns.len() || columns.iter().any(Vec::is_empty) {
+            return Err(Error::InvalidDefinition);
+        }
+        let mut slots = Vec::with_capacity(origins.len());
+        for (key, alias) in origins.iter().zip(columns.drain(..)) {
+            let field = layout.remove(key).ok_or(Error::InvalidDefinition)?;
+            if let Some(index) = field.index {
+                names[index] = alias;
+            }
+            slots.push(field);
+        }
+        *columns = names;
+        Ok(Slot::RowsFrom(slots))
+    }
+
+    fn function_source(
+        &mut self,
+        argument: &mut Expr,
+        columns: &mut Vec<Vec<u8>>,
+        origins: &mut Vec<(usize, i16)>,
+        ordinality: bool,
+    ) -> Result<Slot, Error<C::Error>> {
+        if let Expr::Row(members) = argument {
+            return self.rows_from(members, columns, origins, ordinality);
+        }
+        self.range_member(argument)?;
         let fields = argument.output_fields();
         let width = fields.len().max(1) + usize::from(ordinality);
         if let Some(ty) = argument.sql_type().filter(|ty| ty.is_composite() && !fields.is_empty()) {
-            if ordinality { return Err(Error::Unsupported); }
+            let ordinal_name = if ordinality {
+                Some(
+                    columns
+                        .pop()
+                        .filter(|name| !name.is_empty())
+                        .ok_or(Error::InvalidDefinition)?,
+                )
+            } else {
+                None
+            };
             let record = self.catalog.record_fields(ty.oid()).map_err(Error::Catalog)?;
             if record.slots.iter().flatten().map(SqlType::oid).ne(fields.iter().map(|f| f.1)) {
                 return Err(Error::StaleDefinition);
@@ -40,7 +154,8 @@ impl<C: Catalog> Context<'_, C> {
             let mut aliases = std::mem::take(columns).into_iter();
             match self.direction {
                 Direction::Store => {
-                    if aliases.len() != width || aliases.as_slice().iter().any(Vec::is_empty) {
+                    if aliases.len() != fields.len() || aliases.as_slice().iter().any(Vec::is_empty)
+                    {
                         return Err(Error::InvalidDefinition);
                     }
                     columns.extend(record.slots.iter().map(|ty|
@@ -57,7 +172,8 @@ impl<C: Catalog> Context<'_, C> {
                     }
                 }
             }
-            return Ok(Slot::Function(record));
+            columns.extend(ordinal_name);
+            return Ok(Slot::Function(record, ordinality));
         }
         if columns.len() != width || columns.iter().any(Vec::is_empty) {
             return Err(Error::InvalidDefinition);
@@ -119,9 +235,14 @@ impl<C: Catalog> Context<'_, C> {
                 }
                 RangeTableEntry::Derived { query, .. } => Slot::Output(query.projection.len()),
                 RangeTableEntry::Values { column_types, .. } => Slot::Output(column_types.len()),
-                RangeTableEntry::Generator { argument, columns, ordinality, function_source: true, .. } => {
-                    self.function_source(argument, columns, *ordinality)?
-                }
+                RangeTableEntry::Generator {
+                    argument,
+                    columns,
+                    origins,
+                    ordinality,
+                    function_source: true,
+                    ..
+                } => self.function_source(argument, columns, origins, *ordinality)?,
                 RangeTableEntry::CommonTable { reference, .. } => {
                     let width = self
                         .levels
@@ -480,6 +601,9 @@ impl<C: Catalog> Context<'_, C> {
                     ComparisonOperator::Native(Comparison::NullSafeEq)
                         if self.row_expression || (matches!(right, Expr::Boolean(_))
                             && left.try_return_type().is_some_and(|ty| ty.base_type().oid() == TypeOid::BOOL)) => {}
+                    ComparisonOperator::Native(Comparison::NullSafeEq)
+                        if left.try_return_type().zip(right.try_return_type()).is_some_and(|(a, b)|
+                            a.base_type().is_named_enum() && a.base_type() == b.base_type()) => {}
                     ComparisonOperator::Native(Comparison::Eq | Comparison::Ne) => {
                         let operand = match &*right {
                             Expr::Quantified { query, .. } => query.as_ref(),
@@ -585,11 +709,45 @@ impl<C: Catalog> Context<'_, C> {
                 if matches!(self.levels.first().and_then(|s| s.slots.first()), Some(Slot::Arguments(_))) {
                     return Err(Error::Unsupported);
                 }
-                let def = self.catalog.sql_function(oid).map_err(Error::Catalog)?;
-                if matches!(self.levels.first().and_then(|s| s.slots.first()), Some(Slot::DomainValue(_)))
-                    && matches!(def.body, crate::FunctionBody::Block { .. })
-                {
-                    return Err(Error::Unsupported);
+                let mut def = self.catalog.sql_function(oid).map_err(Error::Catalog)?;
+                if def.args.iter().any(|ty| ty.oid().family().is_some()) {
+                    use sql_types::postgres::polymorphic::{Family, PolymorphicTypes};
+                    let mut types = PolymorphicTypes::default();
+                    for (ty, operand) in def.args.iter().zip(operands.iter()) {
+                        if let Some(actual) = operand.sql_type() {
+                            if !types.bind_coerced(ty.oid(), &actual) {
+                                return Err(Error::InvalidDefinition);
+                            }
+                        }
+                    }
+                    for oid in def.signature_types() {
+                        if types.resolve(oid) != Oid::INVALID { continue; }
+                        let family = match oid.family() {
+                            Some(Family::Exact) => &mut types.exact,
+                            Some(Family::Compatible) => &mut types.compatible,
+                            None => continue,
+                        };
+                        if !matches!(oid, Oid::ANYARRAY | Oid::ANYCOMPATIBLEARRAY) || family.element == Oid::INVALID {
+                            return Err(Error::InvalidDefinition);
+                        }
+                        family.array = if family.element.is_builtin() {
+                            family.element.array_type()
+                        } else {
+                            self.catalog.record_array_oid(family.element).map_err(Error::Catalog)?
+                        }.ok_or(Error::InvalidDefinition)?;
+                    }
+                    std::sync::Arc::make_mut(&mut def).specialize(types, |id| {
+                        if let Some(oid) = id.as_builtin() {
+                            return Ok(oid.sql_type());
+                        }
+                        operands.iter().filter_map(Expr::sql_type)
+                            .chain([result.clone()])
+                            .find(|ty| ty.oid() == id)
+                            .or_else(|| operands.iter().filter_map(Expr::sql_type)
+                                .find_map(|ty| ty.enum_element().filter(|e| e.oid() == id).cloned()))
+                            .or_else(|| SqlType::composite(id))
+                            .ok_or(Error::InvalidDefinition)
+                    })?;
                 }
                 // Binding may precede the catalog edit snapshot. Do not
                 // serialize a different program from the one used to build
@@ -825,8 +983,12 @@ impl<C: Catalog> Context<'_, C> {
                 self.references.row_types.insert(oid);
             }
             // Standalone stored row programs have no session snapshot.
-            Function::DomainCast(..) if self.row_expression
-                && !matches!(self.levels.first().and_then(|s| s.slots.first()), Some(Slot::Arguments(_))) =>
+            Function::DomainCast(..)
+                if self.row_expression
+                    && !matches!(
+                        self.levels.first().and_then(|s| s.slots.first()),
+                        Some(Slot::Arguments(_) | Slot::ArgumentDefault)
+                    ) =>
             {
                 return Err(Error::Unsupported);
             }

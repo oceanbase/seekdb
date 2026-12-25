@@ -34,7 +34,7 @@ pub(super) fn append<C: PlanCatalog>(
 }
 
 use physical_plan::{IndexSearch, Projection, ProjectionItem, ScanAccess};
-use scalar::Comparison;
+use sql_types::postgres::Comparison;
 
 mod star;
 
@@ -232,7 +232,7 @@ impl Request {
                         left_nulls: None,
                         reuse: InnerReuse::Scan,
                         on_probes: vec![],
-                        predicates: vec![],
+                        predicates: Default::default(),
                         lateral: true,
                         parent_width: 0,
                     },
@@ -314,10 +314,7 @@ impl Request {
                     .collect();
                 *root = Node::Projection {
                     input: Box::new(join),
-                    expressions: Projection::Expressions {
-                        items,
-                        memo_slots: 0,
-                    },
+                    expressions: Projection::from_items(items, 0),
                 };
                 spec.filter.clear();
             }
@@ -335,11 +332,7 @@ fn sources<T, I>(mut node: &Node<T, I>, x: usize, y: usize) -> Option<(&T, &T)> 
     let (node, swap) = match node {
         Node::Projection {
             input,
-            expressions:
-                Projection::Expressions {
-                    items,
-                    memo_slots: 0,
-                },
+            expressions: Projection::Expressions { items, memo_slots: 0, .. },
         } if items.len() == x + y
             && items
                 .iter()

@@ -102,7 +102,7 @@ impl Calls<'_> {
         let decoded;
         let input = if unquote && raw.starts_with('"') {
             decoded =
-                serde_json::from_str::<String>(raw).map_err(|_| scalar::Error::InvalidText)?;
+                serde_json::from_str::<String>(raw).map_err(|_| physical_expr::Error::InvalidText)?;
             decoded.as_str()
         } else if value
             && !ty.is_domain()
@@ -133,9 +133,9 @@ impl Calls<'_> {
         let result = if value.is_null() || source.base_type() == ty.base_type() {
             value.clone()
         } else {
-            let raw = scalar::postgres_text(value, source.base_type().oid())?;
+            let raw = physical_expr::postgres_text(value, source.base_type().oid())?;
             if ty.base_type().record_element().is_some() {
-                let quoted = serde_json::to_string(&raw).map_err(|_| scalar::Error::InvalidText)?;
+                let quoted = serde_json::to_string(&raw).map_err(|_| physical_expr::Error::InvalidText)?;
                 self.populate_field(ty.base_type(), "", &ScalarValue::NULL, &quoted)?
             } else {
                 self.read_input(&text(raw), ty.base_type())?
@@ -223,7 +223,7 @@ impl Calls<'_> {
         };
         let evaluate = || -> error::Result<Option<ScalarValue>> {
             sql_function::sql_path_item(spec, args, ty, context, &warn)
-                .map_err(scalar::Error::from)?
+                .map_err(physical_expr::Error::from)?
                 .map(|raw| self.path_result(spec, &raw, ty))
                 .transpose()
         };

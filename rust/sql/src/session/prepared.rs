@@ -14,6 +14,7 @@
 
 //! Named statements outlive transactions. Every execution
 //! binds against the current catalog snapshot and checks the result shape.
+pub(super) mod keys;
 mod scan;
 pub(super) use scan::{plan, PlanChoice};
 use super::{PreparedMetadata, Session, Statement};
@@ -181,7 +182,7 @@ impl Session {
                     report.hint = Some("You will need to rewrite or cast the expression.".into());
                     report.at_offset(node.span().start).into()
                 })?;
-            programs.push(codegen::row_assignment(&value, &[], ty.clone())?);
+            programs.push(plan_builder::build_row_assignment(&value, &[], ty.clone())?);
         }
         let functions = super::functions::Calls::new(self, access);
         let values = functions.evaluate(|eval| {

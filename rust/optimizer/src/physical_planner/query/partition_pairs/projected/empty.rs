@@ -165,11 +165,11 @@ impl Request {
             (children, z)
         } else {
             let probes = catalog.probe_partitions(table, scan.table)?;
-            let mut lower = Lowering::join(vec![&[], b.as_slice()]);
+            let mut bindings = PhysicalExprBuilder::join(vec![&[], b.as_slice()]);
             let tests = self
                 .filters
                 .iter()
-                .map(|p| lower.predicate(p))
+                .map(|p| bindings.predicate(p))
                 .collect::<Result<Vec<_>, _>>()?;
             (
                 probes
@@ -184,10 +184,10 @@ impl Request {
         }
         let empty = Node::Filter {
             input: Box::new(Node::OneRow),
-            predicates: vec![PhysicalExpr::constant(
-                scalar::ScalarValue::boolean(false),
+            predicates: physical_expr::ExpressionGroup::predicates(vec![PhysicalExpr::constant(
+                values::ScalarValue::boolean(false),
                 sql_types::Oid::BOOL.sql_type(),
-            )],
+            )]),
         };
         let joined = computed::chain::keyed_hash(
             Node::Append { children },
@@ -208,10 +208,7 @@ impl Request {
             .collect();
         *root = Node::Projection {
             input: Box::new(joined),
-            expressions: Projection::Expressions {
-                items,
-                memo_slots: 0,
-            },
+            expressions: Projection::from_items(items, 0),
         };
         spec.filter.clear();
         Ok(())

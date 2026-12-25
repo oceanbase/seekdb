@@ -552,8 +552,6 @@ impl<'sql> SourceInput<'sql> {
                     Source::Table(relation)
                 }
                 SourceInputNode::Generator(table) => {
-                    let input = OperandInput::read(table.argument, context);
-                    let Some(input) = input else { return Ok(None) };
                     // PostgreSQL function arguments can refer to preceding FROM items.
                     let previous = &scope[..];
                     // Completed joins replace their two input rows. A function
@@ -576,12 +574,6 @@ impl<'sql> SourceInput<'sql> {
                         namespace.rows = Some([&prefix.columns, &[]]);
                         namespace.full_keys = &prefix.full_keys;
                     }
-                    let Some(mut argument) = input.bind(&namespace, context, ColumnScope::From, catalog)? else {
-                        return Ok(None);
-                    };
-                    bind_function_columns(&mut argument, table.columns,
-                        catalog.builtins().ok_or_else(sql_error::unsupported)?)?;
-                    let sql_type = argument.sql_type().ok_or_else(sql_error::unsupported)?;
                     let alias: Cow<'sql, [u8]> = if let Some(alias) = table.alias {
                         let alias = alias.as_text();
                         if !ordinary_identifier(alias) {
@@ -592,45 +584,13 @@ impl<'sql> SourceInput<'sql> {
                     } else {
                         Cow::Borrowed(table.name)
                     };
-                    let fields = argument.output_fields();
-                    let width = fields.len().max(1) + usize::from(table.ordinality);
-                    if table.columns.len() > width {
-                        if matches!(&argument, query::Expr::Call {function:query::Function::SqlJson(sql_types::postgres::sql_json::SqlJson::Table(_)),..}) {
-                            return Err(sql_error::Diagnostic::error(sql_error::SqlState::INVALID_COLUMN_REFERENCE,
-                                format!("JSON_TABLE function has {width} columns available but {} columns specified",table.columns.len())).into());
-                        }
-                        return Err(sql_error::unsupported());
-                    }
-                    let mut columns = Vec::with_capacity(width);
-                    for i in 0..width {
-                        let default = alias.as_ref();
-                        let (name, ty) = if table.ordinality && i + 1 == width {
-                            (b"ordinality".as_slice(), sql_types::postgres::Oid::INT8.sql_type())
-                        } else if let Some((name, ty)) = argument.scan_record_fields().and_then(|fields| fields.get(i)) {
-                            (name.as_bytes(), ty.clone())
-                        } else if let Some((name, oid)) = fields.get(i) {
-                            let types = catalog.builtins().ok_or_else(sql_error::unsupported)?;
-                            (name.as_bytes(), types.declaration(*oid)?)
-                        } else {
-                            (default, sql_type.clone())
-                        };
-                        columns.push(Column {
-                            width:catalog_types::ColumnWidth::Default,
-                            id: i as u64,
-                            name: match table.columns.get(i) {
-                                Some(column) => column.as_text().to_vec(),
-                                None if name.is_empty() && fields.len() == 1 => default.to_vec(),
-                                None if name.is_empty() => format!("column{}", i + 1).into_bytes(),
-                                None => name.to_vec(),
-                            },
-                            visibility: ColumnVisibility::Visible,
-                            generated: false,
-                            not_null_for_read: false,
-                            auto_increment: false,
-                            column_type:crate::overload::column_type(ty,true)?,
-                        });
-                    }
+                    let Some((argument, columns)) =
+                        bind_range_functions(&table, &alias, &namespace, context, catalog)?
+                    else {
+                        return Ok(None);
+                    };
                     let relation = scope.register(RangeTableEntry::Generator {
+                            origins: Vec::new(),
                             columns: columns.iter().map(|c| c.name.clone()).collect(),
                             cast: table.argument.kind() == parser::NodeKind::Cast,
                             argument,
@@ -1196,8 +1156,16 @@ impl<'sql> JoinInput<'sql> {
             let mut left_expr = Expr::Column(left);
             let mut right_expr = Expr::Column(right);
             let comparison_type = crate::type_rules::comparison_type(&left_expr, &right_expr);
-            let operator = if let Some(catalog) = parameters.builtins().filter(|_| mixed) {
-                crate::overload::comparison(catalog, Comparison::Eq, &mut left_expr, &mut right_expr)?
+            let domain = left_expr.sql_type().is_some_and(|ty| ty.is_domain())
+                || right_expr.sql_type().is_some_and(|ty| ty.is_domain());
+            let operator = if let Some(catalog) = parameters.builtins().filter(|_| mixed || domain)
+            {
+                crate::overload::comparison(
+                    catalog,
+                    Comparison::Eq,
+                    &mut left_expr,
+                    &mut right_expr,
+                )?
             } else {
                 crate::comparison::resolve(parameters, Comparison::Eq, &left_expr, &right_expr)?
             };
@@ -1294,6 +1262,111 @@ fn merge_columns(
     Some(common)
 }
 
+fn bind_range_functions<'sql>(
+    table: &GeneratorTable<'sql>,
+    alias: &[u8],
+    scope: &Namespace<'_, 'sql>,
+    context: BindingContext<'_>,
+    catalog: &dyn crate::BindingCatalog,
+) -> error::Result<Option<(Expr, Vec<Column>)>> {
+    let mut functions = Vec::new();
+    let mut fields = Vec::new();
+    let mut bind = |item: &GeneratorTable<'sql>, default: &[u8]| -> error::Result<bool> {
+        let input = OperandInput::read(item.argument, context);
+        let Some(input) = input else { return Ok(false) };
+        let Some(mut value) = input.bind(scope, context, ColumnScope::From, catalog)? else {
+            return Ok(false);
+        };
+        let types = catalog.builtins().ok_or_else(sql_error::unsupported)?;
+        bind_function_columns(&mut value, item.columns, types).map_err(|error| {
+            let offset = item
+                .columns
+                .first()
+                .map_or_else(|| item.argument.span().start, |column| column.span().start);
+            match error.downcast::<sql_error::Diagnostic>() {
+                Ok(report) if report.state == sql_error::SqlState::SYNTAX_ERROR => {
+                    report.at_offset(offset).into()
+                }
+                Ok(report) => report.into(),
+                Err(error) => error,
+            }
+        })?;
+        let outputs = value.output_fields();
+        if outputs.is_empty() {
+            let default = match &value {
+                Expr::Call { sql: Some(def), .. } => {
+                    def.output_name.as_deref().map_or(default, str::as_bytes)
+                }
+                _ => default,
+            };
+            fields.push((
+                default.to_vec(),
+                value.sql_type().ok_or_else(sql_error::unsupported)?,
+            ));
+        } else {
+            let single = outputs.len() == 1;
+            for (i, (name, oid)) in outputs.into_iter().enumerate() {
+                let ty = match value.scan_record_fields().and_then(|f| f.get(i)) {
+                    Some((_, ty)) => ty.clone(),
+                    None => types.declaration(oid)?,
+                };
+                let name = match name {
+                    "" if single => default.to_vec(),
+                    "" => format!("column{}", i + 1).into_bytes(),
+                    _ => name.as_bytes().to_vec(),
+                };
+                fields.push((name, ty));
+            }
+        }
+        functions.push(value);
+        Ok(true)
+    };
+    if let Some(items) = table.argument.range_functions() {
+        for item in items {
+            let Some(member) = item.as_generator_table() else {
+                return Ok(None);
+            };
+            if !bind(&member, if items.len() == 1 { alias } else { member.name })? {
+                return Ok(None);
+            }
+        }
+    } else if !bind(table, alias)? {
+        return Ok(None);
+    }
+    if table.ordinality {
+        fields.push((b"ordinality".to_vec(), Oid::INT8.sql_type()));
+    }
+    if table.columns.len() > fields.len() {
+        if matches!(functions.as_slice(), [Expr::Call { function: query::Function::SqlJson(sql_types::postgres::sql_json::SqlJson::Table(_)), .. }]) {
+            return Err(sql_error::Diagnostic::error(sql_error::SqlState::INVALID_COLUMN_REFERENCE,
+                format!("JSON_TABLE function has {} columns available but {} columns specified", fields.len(), table.columns.len())).into());
+        }
+        return Err(sql_error::unsupported());
+    }
+    let mut columns = Vec::with_capacity(fields.len());
+    for (i, (name, ty)) in fields.into_iter().enumerate() {
+        columns.push(Column {
+            width: ColumnWidth::Default,
+            id: i as u64,
+            name: table
+                .columns
+                .get(i)
+                .map_or(name, |alias| alias.as_text().to_vec()),
+            visibility: ColumnVisibility::Visible,
+            generated: false,
+            not_null_for_read: false,
+            auto_increment: false,
+            column_type: crate::overload::column_type(ty, true)?,
+        });
+    }
+    let argument = if functions.len() == 1 {
+        functions.pop().ok_or_else(sql_error::unsupported)?
+    } else {
+        Expr::Row(functions)
+    };
+    Ok(Some((argument, columns)))
+}
+
 fn bind_function_columns(
     argument: &mut query::Expr,
     columns: &[parser::Node],
@@ -1305,36 +1378,58 @@ fn bind_function_columns(
     let typed = columns
         .first()
         .is_some_and(|c| c.function_column_type().is_some());
-    let query::Expr::Call {
-        function,
-        return_type,
-        sql,
-        ..
-    } = argument
-    else {
-        return if typed {
-            Err(sql_error::unsupported())
-        } else {
-            Ok(())
-        };
+    let has_outputs = !argument.output_fields().is_empty();
+    let record_expression = matches!(argument, Expr::Coalesce { .. });
+    let (implementation, return_type, mut definition) = match argument {
+        Expr::Call {
+            function,
+            return_type,
+            sql,
+            ..
+        } => (function.implementation(), return_type, sql.as_mut()),
+        Expr::Coalesce { return_type, .. } if typed && return_type.oid() == Oid::RECORD => {
+            (None, return_type, None)
+        }
+        _ if !typed => return Ok(()),
+        _ => {
+            return Err(Diagnostic::error(
+                SqlState::SYNTAX_ERROR,
+                r#"a column definition list is only allowed for functions returning "record""#,
+            )
+            .into())
+        }
     };
-    let anonymous = matches!(sql, Some(f) if f.result.oid() == Oid::RECORD
-        && matches!(&f.body, query::FunctionBody::Block { outputs, .. } if outputs.is_empty()));
+    let anonymous = matches!(definition.as_deref(), Some(f) if f.result.oid() == Oid::RECORD
+        && matches!(&f.body, query::FunctionBody::Block { outputs, .. } | query::FunctionBody::SqlQuery {outputs, ..} if outputs.is_empty()));
     if anonymous && !typed {
         return Err(Diagnostic::error(SqlState::SYNTAX_ERROR,
             r#"a column definition list is required for functions returning "record""#).into());
     }
-    if !anonymous && !matches!(
-        function.implementation(),
-        Some(Implementation::Session(
-            SessionFunction::JsonPopulate { .. } | SessionFunction::Unnest(_)
-        ))
-    ) {
-        return if typed {
-            Err(sql_error::unsupported())
-        } else {
-            Ok(())
-        };
+    let composite_array = matches!(
+        implementation,
+        Some(Implementation::Session(SessionFunction::Unnest(_)))
+    ) && (return_type.is_composite() || return_type.oid() == Oid::RECORD);
+    if !anonymous
+        && !composite_array
+        && !record_expression
+        && !matches!(
+            implementation,
+            Some(Implementation::Session(
+                SessionFunction::JsonPopulate { .. }
+            ))
+        )
+    {
+        if typed {
+            let message = if return_type.is_composite() {
+                "a column definition list is redundant for a function returning a named composite type"
+            } else if has_outputs {
+                "a column definition list is redundant for a function with OUT parameters"
+            } else {
+                r#"a column definition list is only allowed for functions returning "record""#
+            };
+            return Err(Diagnostic::error(SqlState::SYNTAX_ERROR, message).into());
+        }
+        return Ok(());
     }
     if return_type.base_type().is_composite() {
         if typed {
@@ -1384,37 +1479,17 @@ fn bind_function_columns(
         fields.push((label, ty));
     }
     if let Some(actual) = return_type.record_fields().filter(|f| !f.is_empty()) {
-        let mismatch = |detail: String| {
-            let mut error = Diagnostic::error(
-                SqlState::DATATYPE_MISMATCH,
-                "function return row and query-specified return row do not match",
-            );
-            error.detail = Some(detail);
-            error
-        };
-        if actual.len() != fields.len() {
-            return Err(mismatch(format!(
-                "Returned row contains {} attribute{}, but query expects {}.",
-                actual.len(),
-                if actual.len() == 1 { "" } else { "s" },
-                fields.len()
-            ))
-            .into());
-        }
-        for (i, ((_, source), (_, target))) in actual.iter().zip(&fields).enumerate() {
-            if source.oid() != target.oid() {
-                return Err(mismatch(format!(
-                    "Returned type {} at ordinal position {}, but query expects {}.",
-                    catalog.type_label(source.oid())?,
-                    i + 1,
-                    catalog.type_label(target.oid())?
-                ))
-                .into());
+        crate::srf::check_record_shape(actual, fields.iter().map(|(_, ty)| ty.oid()), |oid| {
+            catalog.type_label(oid)
+        })?;
+        for ((_, source), (_, target)) in actual.iter().zip(&mut fields) {
+            if source.record_fields().is_some() {
+                *target = source.clone();
             }
         }
     }
     if anonymous {
-        let def = std::sync::Arc::make_mut(sql.as_mut().ok_or_else(sql_error::unsupported)?);
+        let def = std::sync::Arc::make_mut(definition.take().ok_or_else(sql_error::unsupported)?);
         if let query::FunctionBody::Block { outputs, .. } = &mut def.body {
             outputs.extend(fields.iter().map(|(name, ty)| (name.clone(), ty.oid())));
         }

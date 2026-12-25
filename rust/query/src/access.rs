@@ -19,6 +19,26 @@ use sql_types::Oid;
 use std::collections::BTreeSet;
 
 impl Expr {
+    pub fn regclass_constants(&self) -> BTreeSet<Oid> {
+        let mut ids = BTreeSet::new();
+        self.collect_regclass_constants(&mut ids);
+        ids
+    }
+
+    fn collect_regclass_constants(&self, ids: &mut BTreeSet<Oid>) -> bool {
+        if let Expr::Call {
+            function: Function::RegclassLiteral,
+            operands,
+            ..
+        } = self
+        {
+            if let [Expr::SignedInteger { value, .. }] = operands.as_ref() {
+                ids.extend(Oid::try_from(*value));
+            }
+        }
+        self.any_child(|child| child.collect_regclass_constants(ids))
+    }
+
     /// A procedure mentioned as a regproc constant is a dependency, not a
     /// call. Only invoked procedures need EXECUTE from the statement's role.
     pub fn called_function(&self) -> Option<Oid> {
@@ -149,7 +169,7 @@ impl Expr {
         matches!(self, Self::Call { function, .. }
             if matches!(function.implementation(), Some(Implementation::NextValue |
                 Implementation::Session(LoOpen | LoClose | LoRead | LoWrite | LoTruncate | LoGet | LoPut | LoImport | LoExport |
-                    LoCreate | LoUnlink | DomainInput(..) | CurrentSchema | MyTempSchema | CurrentXactId(_) | ExportSnapshot | CurrentValue | SetValue | SequenceData | SequenceLastValue |
+                    LoCreate | LoUnlink | DomainInput(..) | RecordInput(_) | CurrentSchema | MyTempSchema | CurrentXactId(_) | ExportSnapshot | CurrentValue | SetValue | SequenceData | SequenceLastValue |
                     LastValue | AdvisoryLock(_) | TryAdvisoryLock(_) | AdvisoryXactLock(_) |
                     TryAdvisoryXactLock(_)))))
             || self.case_functions().next().is_some()
@@ -196,16 +216,8 @@ impl<'sql> Query<'sql> {
 
     /// Bound regclass constants can introduce dependencies even without FROM.
     pub fn regclass_constants(&self) -> BTreeSet<Oid> {
-        fn collect(expr: &Expr, ids: &mut BTreeSet<Oid>) -> bool {
-            if let Expr::Call { function: Function::RegclassLiteral, operands, .. } = expr {
-                if let [Expr::SignedInteger { value, .. }] = operands.as_ref() {
-                    ids.extend(Oid::try_from(*value));
-                }
-            }
-            expr.any_child(|child| collect(child, ids))
-        }
         let mut ids = BTreeSet::new();
-        self.any_root(&mut |expr| collect(expr, &mut ids));
+        self.any_root(&mut |expr| expr.collect_regclass_constants(&mut ids));
         ids
     }
 
@@ -350,6 +362,13 @@ impl<'sql> Query<'sql> {
             })
             && !self.any_local(&mut invalid)
             && !self.any_child(&mut |query, _| !query.has_valid_conditions())
+    }
+
+    pub fn visit_expressions(&self, visit: &mut dyn FnMut(&Expr)) {
+        self.any_root(&mut |expr| {
+            visit(expr);
+            false
+        });
     }
 
     fn any_root(&self, test: &mut impl FnMut(&Expr) -> bool) -> bool {

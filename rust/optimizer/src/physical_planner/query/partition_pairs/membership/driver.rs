@@ -27,6 +27,7 @@ fn projection<T, I>(node: &Node<T, I>) -> Option<(&Node<T, I>, &[Item])> {
             Projection::Expressions {
                 items,
                 memo_slots: 0,
+                ..
             },
     } = node
     else {
@@ -155,10 +156,7 @@ fn key(slot: InputSlot) -> SortKey {
 fn project<T, I>(node: Node<T, I>, slots: impl IntoIterator<Item = InputSlot>) -> Node<T, I> {
     Node::Projection {
         input: Box::new(node),
-        expressions: Projection::Expressions {
-            items: slots.into_iter().map(Item::Forward).collect(),
-            memo_slots: 0,
-        },
+        expressions: Projection::from_items(slots.into_iter().map(Item::Forward).collect(), 0),
     }
 }
 
@@ -227,6 +225,7 @@ pub(in super::super::super) fn build<C: PlanCatalog>(
             Projection::Expressions {
                 items,
                 memo_slots: 0,
+                ..
             },
     } = &mut plan.root
     else {
@@ -238,7 +237,7 @@ pub(in super::super::super) fn build<C: PlanCatalog>(
     let Node::Append { children } = input.as_mut() else {
         return Ok(None);
     };
-    let mut lower = Lowering::join(vec![slots]);
+    let mut bindings = PhysicalExprBuilder::join(vec![slots]);
     let (
         _,
         SubqueryTest::Quantified {
@@ -246,7 +245,7 @@ pub(in super::super::super) fn build<C: PlanCatalog>(
             comparison,
             ..
         },
-    ) = lower.subquery(&inner.slots, &[], test)?
+    ) = bindings.subquery(&inner.slots, &[], test)?
     else {
         return Ok(None);
     };
@@ -344,7 +343,7 @@ pub(in super::super::super) fn build<C: PlanCatalog>(
         predicates.push(eq);
     }
     for filter in &spec.filter {
-        let Some(p) = lateral_join::remap(&lower.predicate(filter)?, &|i| Some(count + i)) else {
+        let Some(p) = lateral_join::remap(&bindings.predicate(filter)?, &|i| Some(count + i)) else {
             return Ok(None);
         };
         predicates.push(p);
@@ -378,7 +377,7 @@ pub(in super::super::super) fn build<C: PlanCatalog>(
                 reuse: InnerReuse::Scan,
                 lateral: false,
                 left_nulls: None,
-                predicates: predicates.clone(),
+                predicates: physical_expr::ExpressionGroup::predicates(predicates.clone()),
                 on_probes: vec![],
                 parent_width: 0,
                 output: JoinOutput::Matches,

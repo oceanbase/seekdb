@@ -357,6 +357,10 @@ peg::parser! {
               items:((pos:position!() name:block_name() (":=" / "=") _ kind:qualified_ident() { (name,kind.text,pos) }) ++ ("," _)) {
                 BlockAction::Diagnostics { stacked, items }
             }
+            / commit:(kw("commit") { true } / kw("rollback") { false })
+              chain:(kw("and") no:kw("no")? kw("chain") { no.is_none() })? &";" {
+                BlockAction::Transaction { commit, chain: chain.unwrap_or(false) }
+            }
             / kw("perform") action:embedded(Form::Perform) { action }
             / kw("return") kw("next") value:block_predicate()? { BlockAction::ReturnNext(value) }
             / kw("return") kw("query") kw("execute") query:block_expr() using:block_using()? {

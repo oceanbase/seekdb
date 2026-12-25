@@ -16,8 +16,9 @@
 use super::*;
 use values::ScalarValue;
 
-mod domains;
 mod column_usage;
+mod domains;
+mod routines;
 
 fn text(input: impl AsRef<[u8]>) -> ScalarValue {
     ScalarValue::binary(input.as_ref().into())
@@ -410,6 +411,7 @@ impl Resolver<'_, '_> {
                     ScalarValue::bigint(r.rolcanlogin),
                     ScalarValue::bigint(r.rolreplication),
                     ScalarValue::bigint(r.rolconnlimit),
+                    text("********".to_owned()),
                     r.rolvaliduntil.map_or(ScalarValue::NULL, ScalarValue::bigint),
                     ScalarValue::bigint(r.rolbypassrls),
                     ScalarValue::bigint(r.oid.into()),
@@ -440,6 +442,17 @@ impl Resolver<'_, '_> {
             return Ok(rows);
         }
         let database = text(current.datname);
+        if matches!(
+            view,
+            InfoRoutines
+                | InfoParameters
+                | InfoRoutineRoutineUsage
+                | InfoRoutineColumnUsage
+                | InfoRoutineSequenceUsage
+                | InfoRoutineTableUsage
+        ) {
+            return self.routine_metadata(view, role, database);
+        }
         if view == InfoColumnUdtUsage {
             return self.column_udt_usage(role, database);
         }

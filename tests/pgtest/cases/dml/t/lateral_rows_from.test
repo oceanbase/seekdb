@@ -1,0 +1,63 @@
+--disable_query_log
+CREATE FUNCTION steps(int) RETURNS SETOF int LANGUAGE sql AS 'SELECT generate_series(1, $1)';
+SELECT v.n, f.step, f.label, f.pos
+FROM (VALUES (0), (2)) AS v(n)
+CROSS JOIN LATERAL ROWS FROM (steps(v.n), unnest(ARRAY['x'])) WITH ORDINALITY AS f(step, label, pos)
+ORDER BY v.n, f.pos;
+DROP FUNCTION steps(int);
+
+SELECT * FROM ROWS FROM(unnest(ARRAY[4, 5], ARRAY[8]), generate_series(7, 7))
+WITH ORDINALITY AS t(a, b, c, n);
+
+SELECT * FROM ROWS FROM(generate_series(2, 1), generate_series(3, 0));
+
+CREATE SEQUENCE srf_scan_seq;
+CREATE FUNCTION srf_scan_once() RETURNS SETOF bigint LANGUAGE sql AS
+'SELECT nextval(''srf_scan_seq'')';
+SELECT v.r, t.n, t.i
+FROM (VALUES (1), (2)) v(r),
+     ROWS FROM(srf_scan_once(), generate_series(1, v.r)) AS t(n, i)
+ORDER BY v.r, t.i;
+SELECT last_value FROM srf_scan_seq;
+
+CREATE TABLE srf_shape(id int, removed int, n int);
+ALTER TABLE srf_shape DROP COLUMN removed;
+INSERT INTO srf_shape VALUES (1, 3);
+CREATE FUNCTION srf_shapes() RETURNS SETOF srf_shape LANGUAGE sql STABLE AS
+'SELECT * FROM srf_shape';
+CREATE VIEW srf_saved_rows AS
+SELECT * FROM ROWS FROM(srf_shapes(), generate_series(7, 7)) WITH ORDINALITY;
+ALTER TABLE srf_shape ADD COLUMN extra text;
+SELECT * FROM srf_saved_rows;
+--error 2BP01
+ALTER TABLE srf_shape DROP COLUMN n;
+
+SELECT count(*) OVER () AS win_cnt, generate_series(1, 3) AS g
+FROM (VALUES (1), (2)) v(a)
+ORDER BY g, win_cnt;
+
+SELECT a, generate_series(1, 2) AS g, count(*) AS cnt
+FROM (VALUES (1), (2)) v(a)
+GROUP BY CUBE(a, g)
+ORDER BY a, g;
+
+CREATE TABLE srf_guard(i int);
+INSERT INTO srf_guard VALUES (8);
+--error 0A000
+SELECT sum(generate_series(1, 2));
+--error 0A000
+SELECT min(generate_series(1, 2)) OVER ();
+--error 0A000
+SELECT CASE WHEN false THEN generate_series(1, 2) ELSE 0 END;
+--error 0A000
+SELECT 1 LIMIT generate_series(1, 2);
+--error 0A000
+UPDATE srf_guard SET i = generate_series(1, 2);
+--error 0A000
+INSERT INTO srf_guard VALUES (1) RETURNING generate_series(1, 2);
+SELECT i FROM srf_guard;
+
+DROP VIEW srf_saved_rows;
+DROP FUNCTION srf_shapes(), srf_scan_once();
+DROP TABLE srf_shape, srf_guard;
+DROP SEQUENCE srf_scan_seq;

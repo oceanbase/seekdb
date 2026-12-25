@@ -224,8 +224,13 @@ pub struct IndexCursor<I> {
 }
 
 impl<I: Iterator<Item = error::Result<storage_row::ScannedRow>>> IndexCursor<I> {
-    pub fn locators(self, codec: &RowCodec) -> impl Iterator<Item = Result<crate::RowKey, Error>> + use<'_, I> {
-        self.rows.map(move |entry| {
+    pub fn locators(mut self, codec: &RowCodec) -> impl Iterator<Item = Result<crate::RowKey, Error>> + use<'_, I> {
+        std::iter::from_fn(move || self.next_locator(codec))
+    }
+
+    /// A resumable scan owns the relation and borrows its codec for one step.
+    pub fn next_locator(&mut self, codec: &RowCodec) -> Option<Result<crate::RowKey, Error>> {
+        self.rows.next().map(|entry| {
             let (key, payload) = entry.map_err(Error::Engine)?;
             if matches!(self.encoding, IndexEncoding::PackedColumn | IndexEncoding::PackedOid) {
                 return Ok(crate::RowKey::from_vec(key));

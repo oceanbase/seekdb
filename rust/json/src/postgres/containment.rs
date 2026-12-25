@@ -25,6 +25,14 @@ pub(super) enum Item<'a> {
 
 impl<'a> Item<'a> {
     pub(super) fn parse(value: &'a RawValue, depth: u32) -> Result<Self, Error> {
+        Self::parse_value(value, depth, false)
+    }
+
+    pub(super) fn parse_value(
+        value: &'a RawValue,
+        depth: u32,
+        preserve_scale: bool,
+    ) -> Result<Self, Error> {
         if depth > crate::DEFAULT_MAX_DEPTH {
             return Err(Error::Depth);
         }
@@ -35,7 +43,7 @@ impl<'a> Item<'a> {
                 Ok(Self::Object(
                     fields
                         .into_iter()
-                        .map(|(k, v)| Ok((k, Self::parse(v, depth + 1)?)))
+                        .map(|(k, v)| Ok((k, Self::parse_value(v, depth + 1, preserve_scale)?)))
                         .collect::<Result<_, Error>>()?,
                 ))
             }
@@ -44,15 +52,46 @@ impl<'a> Item<'a> {
                 Ok(Self::Array(
                     elements
                         .into_iter()
-                        .map(|v| Self::parse(v, depth + 1))
+                        .map(|v| Self::parse_value(v, depth + 1, preserve_scale))
                         .collect::<Result<_, _>>()?,
                 ))
             }
-            b'-' | b'0'..=b'9' if raw.contains('.') => Ok(Self::Scalar(
+            b'-' | b'0'..=b'9' if !preserve_scale && raw.contains('.') => Ok(Self::Scalar(
                 raw.trim_end_matches('0').trim_end_matches('.'),
             )),
             _ => Ok(Self::Scalar(raw)),
         }
+    }
+
+    pub(super) fn write_json(&self, out: &mut String) -> Result<(), Error> {
+        match self {
+            Self::Scalar(value) => out.push_str(value),
+            Self::Array(values) => {
+                out.push('[');
+                for (i, value) in values.iter().enumerate() {
+                    if i > 0 {
+                        out.push_str(", ");
+                    }
+                    value.write_json(out)?;
+                }
+                out.push(']');
+            }
+            Self::Object(fields) => {
+                let mut ordered = fields.iter().collect::<Vec<_>>();
+                ordered.sort_by_key(|(key, _)| key.len());
+                out.push('{');
+                for (i, (key, value)) in ordered.into_iter().enumerate() {
+                    if i > 0 {
+                        out.push_str(", ");
+                    }
+                    super::quoted(key, out)?;
+                    out.push_str(": ");
+                    value.write_json(out)?;
+                }
+                out.push('}');
+            }
+        }
+        Ok(())
     }
 
     fn contains(&self, other: &Self) -> bool {

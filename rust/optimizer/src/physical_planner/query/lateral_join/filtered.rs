@@ -179,10 +179,7 @@ pub(in super::super) fn apply<C: PlanCatalog>(
         });
         **outer = Node::Projection {
             input: std::mem::replace(outer, Box::new(Node::OneRow)),
-            expressions: Projection::Expressions {
-                items,
-                memo_slots: 0,
-            },
+            expressions: Projection::from_items(items, 0),
         };
         InputSlot(n)
     };
@@ -196,7 +193,7 @@ pub(in super::super) fn apply<C: PlanCatalog>(
     };
     *fields = vec![Item::Forward(*column)];
     q.output = RowLayout::new(vec![desc.clone()]);
-    c.predicates.clear();
+    c.predicates = Default::default();
     c.reuse = InnerReuse::Scan;
     c.lateral = true;
     Ok(())
@@ -275,17 +272,14 @@ pub(in super::super) fn buffer_key<T, I>(
     };
     let root = Node::Projection {
         input: std::mem::replace(outer, Box::new(Node::OneRow)),
-        expressions: Projection::Expressions {
-            items: vec![Item::Forward(*key)],
-            memo_slots: 0,
-        },
+        expressions: Projection::from_items(vec![Item::Forward(*key)], 0),
     };
     let build = Inner::Query(Box::new(PhysicalPlan {
         root,
         output: plan.output.clone(),
     }));
     **outer = super::super::outer_node(std::mem::replace(inner, build));
-    c.predicates = vec![test];
+    c.predicates = physical_expr::ExpressionGroup::predicates(vec![test]);
     *key = InputSlot(right.len());
     Some(())
 }

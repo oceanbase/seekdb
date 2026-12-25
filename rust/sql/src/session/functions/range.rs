@@ -31,7 +31,7 @@ pub(super) fn bound(input: &str, upper: bool, subtype: Oid) -> error::Result<Sca
     let Some(bytes) = (if upper { higher } else { lower }) else {
         return Ok(ScalarValue::NULL);
     };
-    Ok(scalar::postgres_input(
+    Ok(physical_expr::postgres_input(
         std::str::from_utf8(&bytes)?.into(),
         subtype,
         -1,

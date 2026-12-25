@@ -8,7 +8,7 @@ members = [
     "rust/sql-types",
     "rust/charset",
     "rust/checksum",
-    "rust/codegen",
+    "rust/plan-builder",
     "rust/compression",
     "rust/engine",
     "rust/error",
@@ -29,12 +29,12 @@ members = [
     "rust/row-store",
     "rust/number-parser",
     "rust/optimizer",
-    "rust/optimizer/plan",
+    "rust/physical-expr",
+    "rust/physical-plan",
     "rust/parser",
     "rust/path-utils",
     "rust/query",
     "rust/rewrite",
-    "rust/scalar",
     "rust/server",
     "rust/spatial-covering",
     "rust/sql",
@@ -53,6 +53,7 @@ members = [
     "rust/variable-types",
     "rust/vector-kernels",
     "rust/wal",
+    "rust/wasm-runtime",
     "rust/xml-parser",
 ]
 default-members = ["rust/server"]
@@ -70,7 +71,7 @@ values = { path = "rust/values" }
 sql-types = { path = "rust/sql-types" }
 charset = { path = "rust/charset" }
 checksum = { path = "rust/checksum" }
-codegen = { path = "rust/codegen" }
+plan-builder = { path = "rust/plan-builder" }
 compression = { path = "rust/compression" }
 engine = { path = "rust/engine" }
 error = { path = "rust/error" }
@@ -83,7 +84,8 @@ kv = { path = "rust/kv" }
 kv-api = { path = "rust/kv-api" }
 logger = { path = "rust/logger" }
 optimizer = { path = "rust/optimizer" }
-physical-plan = { path = "rust/optimizer/plan" }
+physical-expr = { path = "rust/physical-expr" }
+physical-plan = { path = "rust/physical-plan" }
 catalog = { path = "rust/catalog" }
 ddl = { path = "rust/ddl" }
 row-format = { path = "rust/row-format" }
@@ -91,7 +93,6 @@ row-store = { path = "rust/row-store" }
 parser = { path = "rust/parser" }
 query = { path = "rust/query" }
 rewrite = { path = "rust/rewrite" }
-scalar = { path = "rust/scalar" }
 sql = { path = "rust/sql" }
 sql-error = { path = "rust/sql-error" }
 sql-spi = { path = "rust/sql-spi" }

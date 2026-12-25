@@ -16,6 +16,22 @@ use super::Error;
 use sql_types::postgres::timestamp;
 use values::{ScalarValue, TimestampTimeZone};
 
+pub fn time_zone_names(unix_micros: i64) -> Result<impl Iterator<Item = Vec<ScalarValue>>, Error> {
+    let now =
+        jiff::Timestamp::from_microsecond(unix_micros).map_err(|_| Error::TemporalFieldOverflow)?;
+    let db = jiff::tz::db();
+    Ok(db.available().filter_map(move |name| {
+        let zone = db.get(name.as_str()).ok()?;
+        let offset = zone.to_offset_info(now);
+        Some(vec![
+            super::super::cast::text(name.as_str().to_owned()),
+            super::super::cast::text(offset.abbreviation().to_owned()),
+            super::make_interval([0; 6], offset.offset().seconds().into())?,
+            ScalarValue::boolean(offset.dst().is_dst()),
+        ])
+    }))
+}
+
 fn invalid_zone(message: String) -> Error {
     Error::Function(Box::new(sql_error::Diagnostic::error(
         sql_error::SqlState::INVALID_PARAMETER_VALUE,

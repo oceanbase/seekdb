@@ -59,6 +59,29 @@ impl Writer<'_> {
 }
 
 impl CatalogEdit<'_> {
+    fn owned_database(&self, name: &str) -> Result<Database, Error> {
+        let read = self.writer().read;
+        let db = read.database_by_name(name)?
+            .ok_or_else(|| Error::MissingMember("database", name.into()))?;
+        if !read.role_privilege(self.actor, db.datdba, "USAGE")? {
+            return Err(Error::NotOwner("database", name.into()));
+        }
+        Ok(db)
+    }
+
+    pub fn rename_database(&self, name: &str, dest: &str) -> Result<(), Error> {
+        check_name(dest)?;
+        let db = self.owned_database(name)?;
+        let writer = self.writer();
+        writer.read.check_createdb(self.actor, "rename database")?;
+        writer.lock_database_row(db.oid)?;
+        if writer.read.database_by_name(dest)?.is_some() {
+            return Err(Error::DatabaseExists);
+        }
+        let after = Database { datname: dest.into(), ..db.clone() };
+        writer.change(Some(&db), Some(&after))
+    }
+
     pub fn change_database_owner(&self, name: &str, to: &str) -> Result<(), Error> {
         let writer = self.writer();
         let read = writer.read;
@@ -150,6 +173,7 @@ fn createdb_records_the_effective_owner_and_dependency() -> error::Result<()> {
     ClusterCatalog.edit(&engine.catalog_transaction(&tx), &engine.snapshot(None)?)
         .create_role(role::SUPERUSER, RoleDefinition {
             name: "builder",
+            self_grant: Default::default(),
             options: RoleOptions { createdb: Some(true), ..RoleOptions::default() },
             admins: vec![],
             members: vec![],

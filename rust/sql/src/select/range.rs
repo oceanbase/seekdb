@@ -209,7 +209,7 @@ fn simplify_bounds(item: &Expr, r: Range<String>, ty: Oid, pattern: bool) -> Opt
                 return_type: ty.sql_type(),
             }))
         } else if matches!(ty, Oid::DATE | Oid::TIMESTAMP | Oid::TIMESTAMPTZ) {
-            let n = scalar::postgres_input(raw, ty, -1).ok()?.as_i64().ok()??;
+            let n = physical_expr::postgres_input(raw, ty, -1).ok()?.as_i64().ok()??;
             Expr::Literal(Box::new(Literal {
                 bytes: n.to_le_bytes().into(),
                 form: LiteralForm::Temporal,

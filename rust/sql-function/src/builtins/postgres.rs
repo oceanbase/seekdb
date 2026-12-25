@@ -42,6 +42,17 @@ pub(crate) fn session(call: &FunctionCall<'_>) -> Result<ScalarValue, Error> {
         },
         SessionFunction::ArrayPositions(_) => SessionFunction::ArrayPositions(call.argument_type(0)?.base_type().oid()),
         SessionFunction::ArrayPosition(_) => SessionFunction::ArrayPosition(call.argument_type(0)?.base_type().oid()),
+        SessionFunction::HashPartition { .. } => {
+            // Preserve the type of each key, including typed NULLs, across
+            // the untyped session service interface.
+            let mut args = call.arguments()[..3].to_vec();
+            for (i, value) in call.arguments().iter().enumerate().skip(3) {
+                args.push(ScalarValue::bigint(call.argument_type(i)?.base_type().oid().0.into()));
+                args.push(value.clone());
+            }
+            let variadic = call.info.description.variadic_array;
+            return call.context().services.call(SessionFunction::HashPartition { variadic }, &args);
+        }
         SessionFunction::JsonBuild { object, binary } => {
             // Report an unmatched key before attempting any key conversion.
             if object && !call.arguments().len().is_multiple_of(2) {
@@ -123,6 +134,30 @@ fn integer(call: &FunctionCall<'_>, index: usize) -> Result<i64, Error> {
     call.value(index)?.as_i64()?.ok_or(Error::TypeMismatch)
 }
 
+pub(crate) fn count_nulls(call: &FunctionCall<'_>) -> Result<ScalarValue, Error> {
+    let nulls =
+        call.info.description.function_oid == sql_types::postgres::builtins::procedure::NUM_NULLS;
+    let count = call
+        .arguments()
+        .iter()
+        .filter(|value| value.is_null() == nulls)
+        .count();
+    Ok(ScalarValue::integer(
+        i32::try_from(count).map_err(|_| Error::ProgramLimit)?,
+    ))
+}
+
+pub(crate) fn error_on_null(call: &FunctionCall<'_>) -> Result<ScalarValue, Error> {
+    let value = call.value(0)?;
+    if value.is_null() {
+        return Err(Error::Function(Box::new(sql_error::Diagnostic::error(
+            sql_error::SqlState::NULL_VALUE_NOT_ALLOWED,
+            "null value not allowed",
+        ))));
+    }
+    Ok(value.clone())
+}
+
 pub(crate) fn boolean_combine(call: &FunctionCall<'_>) -> Result<ScalarValue, Error> {
     use sql_types::postgres::builtins::procedure::{BOOLAND_STATEFUNC, BOOLOR_STATEFUNC};
     let left = integer(call, 0)? != 0;
@@ -172,17 +207,6 @@ pub(crate) fn bit_shift_right(call: &FunctionCall<'_>) -> Result<ScalarValue, Er
         _ => return Err(Error::TypeMismatch),
     };
     Ok(ScalarValue::bigint(result))
-}
-
-pub(crate) fn random(call: &FunctionCall<'_>) -> Result<ScalarValue, Error> {
-    if call.arguments().is_empty() {
-        return Ok(ScalarValue::double(fastrand::f64()));
-    }
-    let (lower, upper) = (integer(call, 0)?, integer(call, 1)?);
-    if lower > upper {
-        return Err(Error::InvalidRandomBounds);
-    }
-    Ok(ScalarValue::bigint(fastrand::i64(lower..=upper)))
 }
 
 pub(crate) fn regex(call: &FunctionCall<'_>) -> Result<ScalarValue, Error> {

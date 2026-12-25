@@ -16,11 +16,11 @@
 //! prefix to parameterize the last scan or an entire inner join group.
 use super::{access, lateral_join, LogicalPlan, PlanCatalog};
 use physical_plan::{
-    IndexSearch, Inner, InnerReuse, JoinCondition, JoinMethod, JoinOutput, PhysicalNode as Node,
+    IndexSearch, Inner, InnerReuse, JoinCondition, JoinMethod, JoinOutput, Operator as Node,
     PhysicalPlan, Projection, ProjectionItem, ScanAccess,
 };
 use query::{ColumnRef, Expr, JoinKind, Predicate, RelationIndex};
-use scalar::InputSlot;
+use physical_expr::InputSlot;
 use sql_types::RowLayout;
 
 pub(super) fn candidate(
@@ -79,12 +79,12 @@ pub(super) fn candidate(
 fn forward<T, I>(node: Node<T, I>, start: usize, n: usize) -> Node<T, I> {
     Node::Projection {
         input: Box::new(node),
-        expressions: Projection::Expressions {
-            items: (start..start + n)
+        expressions: Projection::from_items(
+            (start..start + n)
                 .map(|i| ProjectionItem::Forward(InputSlot(i)))
                 .collect(),
-            memo_slots: 0,
-        },
+            0,
+        ),
     }
 }
 
@@ -180,10 +180,10 @@ fn single<T, I>(
         input: Box::new(Node::BindOuter {
             input: Box::new(input),
         }),
-        predicates: local,
+        predicates: physical_expr::ExpressionGroup::predicates(local),
     };
     let mut condition = j.condition;
-    condition.predicates = other;
+    condition.predicates = physical_expr::ExpressionGroup::predicates(other);
     condition.lateral = true;
     *node = Node::Join {
         outer: j.outer,
@@ -313,7 +313,7 @@ pub(super) fn bind<C: PlanCatalog>(
     };
     let n = slots[prefix].len();
     let layout = RowLayout::new(pair.output.columns()[n..].to_vec());
-    local.predicates = tests;
+    local.predicates = physical_expr::ExpressionGroup::predicates(tests);
     local.reuse = InnerReuse::Scan;
     let branch = Node::Join {
         outer: Box::new(Node::BindOuter {
@@ -327,7 +327,7 @@ pub(super) fn bind<C: PlanCatalog>(
         method: JoinMethod::NestedLoop { probe: None },
     };
     pair.root = forward(branch, width, pair.output.columns().len());
-    condition.predicates.clear();
+    condition.predicates = Default::default();
     condition.lateral = true;
     *method = JoinMethod::NestedLoop { probe: None };
     Ok(())

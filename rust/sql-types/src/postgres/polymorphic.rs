@@ -73,6 +73,48 @@ pub struct PolymorphicTypes {
 }
 
 impl PolymorphicTypes {
+    pub fn bind_coerced(&mut self, declared: Oid, actual: &crate::SqlType) -> bool {
+        let family = match declared.family() {
+            Some(Family::Exact) => &mut self.exact,
+            Some(Family::Compatible) => &mut self.compatible,
+            None => return true,
+        };
+        let actual = actual.base_type();
+        let oid = actual.oid();
+        let element = oid.array_element().or_else(|| actual.record_element())
+            .or_else(|| actual.enum_element().map(crate::SqlType::oid));
+        let resolved = match declared {
+            Oid::ANYARRAY | Oid::ANYCOMPATIBLEARRAY => {
+                family.array = oid;
+                let Some(element) = element else { return false };
+                element
+            }
+            Oid::ANY_RANGE | Oid::ANYCOMPATIBLERANGE |
+            Oid::ANY_MULTIRANGE | Oid::ANYCOMPATIBLEMULTIRANGE => {
+                if let Some(types) = oid.range_family() {
+                    family.range = types.range;
+                    family.multirange = types.multi;
+                    types.subtype
+                } else if matches!(declared, Oid::ANY_RANGE | Oid::ANYCOMPATIBLERANGE) {
+                    family.range = oid;
+                    let Some(element) = actual.range_subtype() else { return false };
+                    element
+                } else {
+                    family.multirange = oid;
+                    return true;
+                }
+            }
+            Oid::ANYNONARRAY | Oid::ANYCOMPATIBLENONARRAY if element.is_some() => return false,
+            Oid::ANYENUM if !actual.is_named_enum() => return false,
+            _ => oid,
+        };
+        if family.element != Oid::INVALID && family.element != resolved {
+            return false;
+        }
+        family.element = resolved;
+        true
+    }
+
     pub fn resolve(self, declared: Oid) -> Oid {
         let types = match declared.family() {
             Some(Family::Exact) => self.exact,

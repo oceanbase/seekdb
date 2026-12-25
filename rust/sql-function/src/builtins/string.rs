@@ -47,6 +47,11 @@ pub(crate) fn reverse_bytes(call: &FunctionCall<'_>) -> Result<ScalarValue, Func
     Ok(ScalarValue::binary(bytes.into()))
 }
 
+pub(crate) fn bit_length(call: &FunctionCall<'_>) -> Result<ScalarValue, FunctionError> {
+    let bytes = call.value(0)?.as_bytes()?.ok_or(FunctionError::TypeMismatch)?;
+    size_result(bytes.len().checked_mul(8).ok_or(FunctionError::StringTooLong)?)
+}
+
 pub(crate) fn octets(call: &FunctionCall<'_>) -> Result<ScalarValue, FunctionError> {
     let bytes = call
         .value(0)?
@@ -441,4 +446,26 @@ pub(crate) fn unistr(call: &FunctionCall<'_>) -> Result<ScalarValue, FunctionErr
         return Err(bad_pair());
     }
     call.text_result(&out)
+}
+
+pub(crate) fn left_text(call: &FunctionCall<'_>) -> Result<ScalarValue, FunctionError> {
+    text_edge(call, false)
+}
+
+pub(crate) fn right_text(call: &FunctionCall<'_>) -> Result<ScalarValue, FunctionError> {
+    text_edge(call, true)
+}
+
+fn text_edge(call: &FunctionCall<'_>, right: bool) -> Result<ScalarValue, FunctionError> {
+    let input = call.text(0)?;
+    let n = call.int4(1)?;
+    let count = n.unsigned_abs() as usize;
+    let offset = if n.is_negative() == right {
+        input.char_indices().nth(count).map_or(input.len(), |(i, _)| i)
+    } else if count == 0 {
+        input.len()
+    } else {
+        input.char_indices().rev().nth(count - 1).map_or(0, |(i, _)| i)
+    };
+    call.text_result(if right { &input[offset..] } else { &input[..offset] })
 }

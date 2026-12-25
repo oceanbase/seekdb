@@ -32,9 +32,10 @@ pub use builtins::ranges::{
     Accumulator as RangeAccumulator, RangeProbe, construct_range, range_input, range_rows,
 };
 pub use builtins::comparison::compare_postgres;
-pub use builtins::cast::{bytea_output, literal_output};
 pub use builtins::aggregate::{AggregateInfo, AggregateState, WindowInfo};
+pub use builtins::cast::{bytea_output, literal_output};
 pub use builtins::Moments;
+pub use builtins::{record_image_order, record_mismatch};
 pub use context::{
     with_relation_context, with_standalone_context, ExecutionControl, ExecutionServices,
     FunctionContext, JsonPathOutput, SetContext, DEFAULT_MEMORY_BUDGET_BYTES,
@@ -59,9 +60,10 @@ mod tests;
 
 pub type SetRows = Box<dyn Iterator<Item = Result<Vec<values::ScalarValue>, FunctionError>> + Send>;
 pub use builtins::jsonpath::{jsonb_path_rows, json_table_items, path_is_mutable, sql_path_item};
+pub use builtins::extended::time_zone::time_zone_names;
+pub use builtins::extended::{interval, make_interval, regexp_replace, replace_native_text};
 pub use builtins::numeric::numeric_series;
 pub use builtins::range_bound::RangeBound;
-pub use builtins::timestamp_ops::timestamp_series;
 pub use builtins::like::LikeMatcher;
 pub use builtins::regexp::{regexp_matches, regexp_prefix, regexp_split};
-pub use builtins::extended::{interval, make_interval, regexp_replace, replace_native_text};
+pub use builtins::timestamp_ops::timestamp_series;
