@@ -25,8 +25,35 @@ use values::Truth;
 
 pub struct PreparedExpression {
     root: Arc<PhysicalExpr>,
-    parameters: Box<[SqlType]>,
+    parameters: Box<[ParameterCheck]>,
     evaluation: EvaluationPlan,
+}
+
+// Resolve the bounds of signed slots once, but check each new payload.
+// Integer width alone does not distinguish booleans and object IDs.
+enum ParameterCheck {
+    Signed(i64, i64),
+    Declared(SqlType),
+}
+
+impl ParameterCheck {
+    fn bind(ty: &SqlType) -> Self {
+        match ty.signed_bounds() {
+            Some((low, high)) => Self::Signed(low, high),
+            None => Self::Declared(ty.clone()),
+        }
+    }
+
+    #[inline]
+    fn validate(&self, value: &ScalarValue) -> Result<(), values::Error> {
+        match self {
+            Self::Signed(low, high) => match value.as_i64()? {
+                Some(n) if n < *low || n > *high => Err(values::Error::TypeMismatch),
+                _ => Ok(()),
+            },
+            Self::Declared(ty) => value.validate_type(ty),
+        }
+    }
 }
 
 // A bounded operand stack can evaluate calls and searched CASE.
@@ -210,7 +237,7 @@ impl PreparedExpression {
         }
         Some(Self {
             root: root.clone(),
-            parameters: types.iter().cloned().collect::<Option<_>>()?,
+            parameters: types.iter().map(|ty| ty.as_ref().map(ParameterCheck::bind)).collect::<Option<_>>()?,
             evaluation: EvaluationPlan::prepare(root),
         })
     }
@@ -237,7 +264,7 @@ impl PreparedExpression {
         context.check_iteration(0)?;
         let input = |slot| -> Result<&ScalarValue, Error> {
             let value = fetch(slot).ok_or(Error::MissingInput)?;
-            value.validate_type(&self.parameters[slot])?;
+            self.parameters[slot].validate(value)?;
             Ok(value)
         };
         if let EvaluationPlan::Call(call, _) = &self.evaluation {
@@ -266,11 +293,11 @@ impl PreparedExpression {
         if values.len() != self.parameters.len() {
             return Err(Error::MissingInput);
         }
-        for (index, (value, ty)) in values.iter().zip(&self.parameters).enumerate() {
+        for (index, (value, check)) in values.iter().zip(&self.parameters).enumerate() {
             if index >= EvalContext::CHECK_INTERVAL {
                 context.check_iteration(index)?;
             }
-            value.validate_type(ty)?;
+            check.validate(value)?;
         }
         match &self.evaluation {
             EvaluationPlan::Call(call, Some(range)) => {

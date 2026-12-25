@@ -91,17 +91,22 @@ impl SqlType {
 
     /// Domain of the signed carrier used for integers, booleans and object IDs.
     #[inline]
-    pub fn accepts_signed(&self, value: i64) -> bool {
-        match self.oid() {
-            Oid::BOOL => matches!(value, 0 | 1),
+    pub fn signed_bounds(&self) -> Option<(i64, i64)> {
+        Some(match self.oid() {
+            Oid::BOOL => (0, 1),
             Oid::OID | Oid::REGPROC | Oid::REGPROCEDURE | Oid::REGOPERATOR
             | Oid::REGOPER | Oid::REGCOLLATION | Oid::REGDATABASE | Oid::REGDICTIONARY
-            | Oid::REGTYPE | Oid::REGCLASS | Oid::REGROLE | Oid::REGNAMESPACE | Oid::REGCONFIG | Oid::XID | Oid::CID => u32::try_from(value).is_ok(),
-            Oid::INT2 => i16::try_from(value).is_ok(),
-            Oid::INT4 => i32::try_from(value).is_ok(),
-            Oid::INT8 | Oid::XID8 | Oid::OID8 | Oid::PG_LSN | Oid::TID | Oid::DATE | Oid::TIMESTAMP | Oid::TIMESTAMPTZ | Oid::MONEY => true,
-            _ => false,
-        }
+            | Oid::REGTYPE | Oid::REGCLASS | Oid::REGROLE | Oid::REGNAMESPACE | Oid::REGCONFIG | Oid::XID | Oid::CID => (0, u32::MAX.into()),
+            Oid::INT2 => (i16::MIN.into(), i16::MAX.into()),
+            Oid::INT4 => (i32::MIN.into(), i32::MAX.into()),
+            Oid::INT8 | Oid::XID8 | Oid::OID8 | Oid::PG_LSN | Oid::TID | Oid::DATE | Oid::TIMESTAMP | Oid::TIMESTAMPTZ | Oid::MONEY => (i64::MIN, i64::MAX),
+            _ => return None,
+        })
+    }
+
+    #[inline]
+    pub fn accepts_signed(&self, value: i64) -> bool {
+        self.signed_bounds().is_some_and(|(low, high)| (low..=high).contains(&value))
     }
 
     pub fn integer_bounds(&self) -> Option<(i128, i128)> {

@@ -224,6 +224,44 @@ mod tests {
     }
 
     #[test]
+    fn prepared_signed_parameters_check_the_sql_domain_on_each_use() {
+        use crate::{PhysicalExprKind as Kind, PreparedExpression};
+        with_test_context(|context| {
+            for (oid, low, high) in [
+                (Oid::BOOL, 0, 1),
+                (Oid::INT2, i64::from(i16::MIN), i64::from(i16::MAX)),
+                (Oid::INT4, i64::from(i32::MIN), i64::from(i32::MAX)),
+                (Oid::INT8, i64::MIN, i64::MAX),
+                (Oid::REGCLASS, 0, i64::from(u32::MAX)),
+            ] {
+                let ty = oid.sql_type();
+                let arg = PhysicalExpr::try_new(Kind::Parameter { slot: 0 }, ty.clone()).unwrap();
+                let yes = PhysicalExpr::constant(ScalarValue::boolean(true), Oid::BOOL.sql_type());
+                let expr = PhysicalExpr::try_new(Kind::Case {
+                    selector: None,
+                    arms: vec![(yes, arg)],
+                    otherwise: None,
+                    text_type: None,
+                }, ty.clone()).unwrap();
+                let plan = PreparedExpression::prepare(&expr, &[Some(ty)]).unwrap();
+                let check = |value, expected| {
+                    let values = [value];
+                    assert_eq!(plan.evaluate(&values, &context), expected);
+                    assert_eq!(plan.evaluate_lazy(&|i| values.get(i), &context), expected);
+                };
+                let int = ScalarValue::bigint;
+                check(int(low), Ok(int(low)));
+                for n in [low.checked_sub(1), high.checked_add(1)].into_iter().flatten() {
+                    check(int(n), Err(Error::TypeMismatch));
+                }
+                check(ScalarValue::double(1.0), Err(Error::TypeMismatch));
+                check(ScalarValue::NULL, Ok(ScalarValue::NULL));
+                check(int(high), Ok(int(high)));
+            }
+        });
+    }
+
+    #[test]
     fn prepared_case_checks_the_selected_character_assignment() {
         use crate::{PhysicalExprKind as Kind, PreparedExpression};
         use charset::TextCollation;
