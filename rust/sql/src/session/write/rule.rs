@@ -384,13 +384,9 @@ impl Session {
     ) -> error::Result<()> {
         let RowAction { target, input } = rule;
         self.run_rule(access, writer, pending, target, input.event(), |writer| {
-            run(&mut RuleRows {
-                writer,
-                input,
-                target,
-                delete_key: None,
-                metrics,
-            })
+            let mut rows = RuleRows::new(writer, target, input);
+            rows.metrics = metrics;
+            run(&mut rows)
         })
     }
 }
@@ -452,9 +448,7 @@ impl super::WritePlan {
                                 );
                             }
                         };
-                        executor::WriteState {
-                            operation: &self.target.operation, writer: rows, storage: table, eval, control,
-                        }.execute(&p[..params(p)?], input.batch)
+                        rows.execute(&self.target.operation, &p[..params(p)?], table, eval, control, input.batch)
                     })?;
                     Ok(())
                 })?;

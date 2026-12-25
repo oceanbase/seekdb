@@ -48,10 +48,6 @@ impl Field {
             })
             .collect()
     }
-
-    fn evaluate(&self, writer: &Writer<'_>, old: &[ScalarValue], new: &[ScalarValue]) -> error::Result<ScalarValue> {
-        writer.session.evaluate_rule(writer.tx, &self.value, if self.old { old } else { new })
-    }
 }
 
 pub(crate) struct ImageTest {
@@ -71,7 +67,17 @@ impl ImageTest {
     }
 
     pub(crate) fn matches(&self, writer: &Writer<'_>, old: &[ScalarValue], new: &[ScalarValue]) -> error::Result<bool> {
-        let row = self.fields.iter().map(|f| f.evaluate(writer, old, new)).collect::<error::Result<Vec<_>>>()?;
+        self.evaluate(writer, &|prior, expr| {
+            writer.session.evaluate_rule(writer.tx, expr, if prior { old } else { new })
+        })
+    }
+
+    fn evaluate(
+        &self,
+        writer: &Writer<'_>,
+        field: &impl Fn(bool, &physical_expr::PhysicalExpr) -> error::Result<ScalarValue>,
+    ) -> error::Result<bool> {
+        let row = self.fields.iter().map(|f| field(f.old, &f.value)).collect::<error::Result<Vec<_>>>()?;
         Ok(writer.session.evaluate_rule(writer.tx, &self.test, &row)? == ScalarValue::boolean(true))
     }
 }
@@ -111,15 +117,14 @@ impl Projection {
     pub(crate) fn project(
         &self,
         writer: &Writer<'_>,
-        old: &[ScalarValue],
-        new: &[ScalarValue],
+        field: impl Fn(bool, &physical_expr::PhysicalExpr) -> error::Result<ScalarValue>,
     ) -> error::Result<Option<Vec<ScalarValue>>> {
         for test in &self.tests {
-            if !test.matches(writer, old, new)? {
+            if !test.evaluate(writer, &field)? {
                 return Ok(None);
             }
         }
-        self.fields.iter().map(|f| f.evaluate(writer, old, new)).collect::<error::Result<_>>().map(Some)
+        self.fields.iter().map(|f| field(f.old, &f.value)).collect::<error::Result<_>>().map(Some)
     }
 }
 
@@ -244,19 +249,12 @@ impl Batch {
         };
         let table = access.resolve(plan.target.table.stored()?)?;
         let mut captured = RowInput::Capture { projection: projection.clone(), rows: Vec::new() };
-        let mut rows = RuleRows {
-            metrics: None,
-            writer,
-            target: &table,
-            input: &mut captured,
-            delete_key: plan.target.delete_key,
-        };
+        let mut rows = RuleRows::new(writer, &table, &mut captured);
+        rows.delete_key = plan.target.delete_key;
         let calls = super::super::functions::Calls::new(rows.writer.session, access);
         calls.evaluate(|eval| {
             plan.for_inputs(access, Target::Table(&table), input, eval, control, None, None, |params| {
-                executor::WriteState {
-                    operation: &plan.target.operation, writer: &mut rows, storage: &table, eval, control,
-                }.execute(params, input.batch)
+                rows.execute(&plan.target.operation, params, &table, eval, control, input.batch)
             })
         })?;
         let RowInput::Capture { mut rows, .. } = captured else { unreachable!() };

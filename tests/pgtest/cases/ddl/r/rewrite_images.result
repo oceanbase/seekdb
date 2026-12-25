@@ -16,3 +16,15 @@ audit_rows
 2
 bytes
 10
+n
+6
+a	b
+2	3
+4	5
+a	b
+2	3
+4	5
+9	9
+10	10
+next_value
+11

@@ -32,3 +32,17 @@ CREATE RULE char_insert AS ON INSERT TO char_src DO ALSO INSERT INTO char_dst VA
 INSERT INTO char_src VALUES(1);
 SELECT octet_length(label) AS bytes FROM char_dst;
 DROP TABLE char_src, char_dst;
+CREATE TABLE image_src(id int PRIMARY KEY, n int);
+CREATE TABLE image_dst(a int, b int);
+CREATE SEQUENCE image_seq;
+CREATE RULE image_insert AS ON INSERT TO image_src DO ALSO INSERT INTO image_dst VALUES(NEW.n,NEW.n);
+INSERT INTO image_src VALUES(1,nextval('image_seq'));
+CREATE RULE image_update AS ON UPDATE TO image_src DO ALSO INSERT INTO image_dst SELECT NEW.n,NEW.n;
+UPDATE image_src SET n=nextval('image_seq');
+SELECT n FROM image_src;
+SELECT a,b FROM image_dst ORDER BY a;
+INSERT INTO image_src VALUES(2,nextval('image_seq')),(3,nextval('image_seq'));
+SELECT a,b FROM image_dst ORDER BY a;
+SELECT nextval('image_seq') AS next_value;
+DROP TABLE image_src, image_dst;
+DROP SEQUENCE image_seq;

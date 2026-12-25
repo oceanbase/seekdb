@@ -24,8 +24,8 @@ pub use view::{base_field, OmittedColumns, View};
 use super::{ExpansionKind, Rewriter};
 use query::{codec::Oid, dml_rule::TARGET, BoundParameter, BoundWrite, DmlRule, Expr, Var, WriteKind};
 
-/// Replace event fields with typed slots local to this action. Repeated
-/// references share a slot. Columns local to the action stay bound to its target.
+/// Each NEW reference can evaluate a volatile assignment independently.
+/// OLD references share a stored value, and target columns stay local.
 fn capture_images(action: &mut BoundWrite) -> Vec<Var> {
     let mut references = Vec::new();
     action.for_each_expr_mut(|expr| capture(expr, &mut references));
@@ -37,7 +37,12 @@ fn capture(expr: &mut Expr, references: &mut Vec<Var>) {
         if var.relation == TARGET {
             return None;
         }
-        let index = references.iter().position(|v| v == &var).unwrap_or_else(|| {
+        let shared = if var.relation == query::dml_rule::OLD {
+            references.iter().position(|v| v == &var)
+        } else {
+            None
+        };
+        let index = shared.unwrap_or_else(|| {
             references.push(var.clone());
             references.len() - 1
         });
