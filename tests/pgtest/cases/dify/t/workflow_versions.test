@@ -1,0 +1,87 @@
+--disable_query_log
+CREATE SCHEMA dify_versions;
+SET search_path TO dify_versions;
+--source include/dify_publish.inc
+
+-- Editing the draft must leave the published copy untouched.
+BEGIN;
+SELECT workflows.version,
+       workflows.graph::jsonb -> 'nodes' -> 1 -> 'data' ->> 'title' AS node_title
+FROM workflows
+WHERE workflows.tenant_id = '00000000-0000-4000-8000-000000000001'::UUID
+  AND workflows.app_id = '00000000-0000-4000-8000-000000000002'::UUID
+  AND workflows.version = 'draft'
+LIMIT 1 FOR UPDATE;
+UPDATE workflows
+SET graph = '{"nodes": [{"id": "start", "type": "custom", "data": {"type": "start", "title": "Input", "variables": [{"variable": "topic", "label": "Topic", "type": "text-input", "required": true, "max_length": 64}]}, "position": {"x": 80, "y": 120}}, {"id": "end", "type": "custom", "data": {"type": "end", "title": "Answer", "outputs": [{"variable": "answer", "value_selector": ["start", "topic"], "value_type": "string"}]}, "position": {"x": 420, "y": 120}}], "edges": [{"id": "start-end", "source": "start", "target": "end", "sourceHandle": "source", "targetHandle": "target", "type": "custom", "data": {"sourceType": "start", "targetType": "end"}}]}',
+    updated_by = '00000000-0000-4000-8000-000000000003'::UUID,
+    updated_at = '2025-01-01T09:19:55.613463'::timestamp
+WHERE workflows.id = '00000000-0000-4000-8000-000000000007'::UUID;
+COMMIT;
+
+SELECT workflows.version_number, workflows.marked_name,
+       workflows.graph::jsonb -> 'nodes' -> 1 -> 'data' ->> 'title' AS node_title
+FROM workflows
+WHERE workflows.tenant_id = '00000000-0000-4000-8000-000000000001'::UUID
+  AND workflows.app_id = '00000000-0000-4000-8000-000000000002'::UUID
+  AND workflows.id = '00000000-0000-4000-8000-000000000008'::UUID
+LIMIT 1;
+
+-- Publishing again takes the conflict path on workflow_version_counters.
+BEGIN;
+SELECT workflows.version,
+       workflows.graph::jsonb -> 'nodes' -> 1 -> 'data' ->> 'title' AS node_title
+FROM workflows
+WHERE workflows.tenant_id = '00000000-0000-4000-8000-000000000001'::UUID
+  AND workflows.app_id = '00000000-0000-4000-8000-000000000002'::UUID
+  AND workflows.version = 'draft'
+LIMIT 1 FOR UPDATE;
+INSERT INTO workflow_version_counters (
+    app_id, last_version_number
+) VALUES (
+    '00000000-0000-4000-8000-000000000002'::UUID, 1
+)
+ON CONFLICT (app_id) DO UPDATE
+SET last_version_number = (workflow_version_counters.last_version_number + 1)
+RETURNING workflow_version_counters.last_version_number;
+INSERT INTO workflows (
+    tenant_id, app_id, type, kind, version, id, version_number, marked_name, marked_comment,
+    graph, features, created_by, created_at, updated_by, updated_at, environment_variables,
+    conversation_variables, rag_pipeline_variables
+) VALUES (
+    '00000000-0000-4000-8000-000000000001'::UUID, '00000000-0000-4000-8000-000000000002'::UUID,
+    'workflow', 'standard', '2025-01-01 09:19:55.966580',
+    '00000000-0000-4000-8000-000000000009'::UUID, 2, 'Release 2', 'Rename output node',
+    '{"nodes": [{"id": "start", "type": "custom", "data": {"type": "start", "title": "Input", "variables": [{"variable": "topic", "label": "Topic", "type": "text-input", "required": true, "max_length": 64}]}, "position": {"x": 80, "y": 120}}, {"id": "end", "type": "custom", "data": {"type": "end", "title": "Answer", "outputs": [{"variable": "answer", "value_selector": ["start", "topic"], "value_type": "string"}]}, "position": {"x": 420, "y": 120}}], "edges": [{"id": "start-end", "source": "start", "target": "end", "sourceHandle": "source", "targetHandle": "target", "type": "custom", "data": {"sourceType": "start", "targetType": "end"}}]}',
+    '{"file_upload": {}, "text_to_speech": {"enabled": false, "voice": "", "language": ""}, "sensitive_word_avoidance": {"enabled": false}}',
+    '00000000-0000-4000-8000-000000000003'::UUID, '2025-01-01T09:19:55.971490'::timestamp,
+    NULL::UUID, '2025-01-01T09:19:55.971490'::timestamp, '{}', '{}', '{}'
+);
+SELECT apps.name, apps.workflow_id
+FROM apps
+WHERE apps.tenant_id = '00000000-0000-4000-8000-000000000001'::UUID
+  AND apps.id = '00000000-0000-4000-8000-000000000002'::UUID FOR UPDATE;
+UPDATE apps
+SET workflow_id = '00000000-0000-4000-8000-000000000009'::UUID,
+    updated_at = '2025-01-01T09:19:56.000815'::timestamp
+WHERE apps.id = '00000000-0000-4000-8000-000000000002'::UUID;
+COMMIT;
+
+SELECT apps.name, workflows.marked_name, workflows.version_number
+FROM apps JOIN workflows ON apps.workflow_id = workflows.id;
+
+SELECT workflows.version_number, workflows.marked_name,
+       workflows.graph::jsonb -> 'nodes' -> 1 -> 'data' ->> 'title' AS node_title
+FROM workflows
+WHERE workflows.tenant_id = '00000000-0000-4000-8000-000000000001'::UUID
+  AND workflows.app_id = '00000000-0000-4000-8000-000000000002'::UUID
+  AND workflows.id = '00000000-0000-4000-8000-000000000009'::UUID
+LIMIT 1;
+
+SELECT version_number, marked_name, graph::jsonb -> 'nodes' -> 1 -> 'data' ->> 'title' AS node_title
+FROM workflows
+ORDER BY version_number NULLS LAST;
+
+DROP TABLE workflow_version_counters, workflows, apps;
+RESET search_path;
+DROP SCHEMA dify_versions;
