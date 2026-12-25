@@ -102,8 +102,10 @@ impl<'a> EvalContext<'a> {
         }
     }
 
+    pub(super) const CHECK_INTERVAL: usize = 64;
+
     pub fn check_iteration(self, index: usize) -> Result<(), Error> {
-        if index.is_multiple_of(64) {
+        if index.is_multiple_of(Self::CHECK_INTERVAL) {
             self.control.check().map_err(Error::Interrupted)?;
         }
         Ok(())

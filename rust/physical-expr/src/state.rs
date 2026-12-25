@@ -82,6 +82,58 @@ mod tests {
         PhysicalExpr::try_new(node, result).unwrap()
     }
 
+    #[test]
+    fn parameter_calls_observe_binding_order_nulls_and_errors() {
+        let parameter = |slot| {
+            PhysicalExpr::try_new(PhysicalExprKind::Parameter { slot }, Oid::INT4.sql_type())
+                .unwrap()
+        };
+        let divide = |a, b| call(0, procedure::INT4DIV, [parameter(a), parameter(b)]);
+        let quotient = divide(1, 2);
+        let int = ScalarValue::integer;
+        with_test_context(|context| {
+            let eval = |expr: &PhysicalExpr, args: &[ScalarValue]| {
+                expr.evaluate_without_row(args, context)
+            };
+            let args = [int(36), int(12), int(3), int(2)];
+            assert_eq!(eval(&quotient, &args), Ok(int(4)));
+            assert_eq!(eval(&divide(2, 1), &args), Ok(int(0)));
+            assert_eq!(eval(&divide(1, 1), &args), Ok(int(1)));
+            assert_eq!(eval(&divide(1, 3), &args), Ok(int(6)));
+            assert_eq!(eval(&quotient, &args[..2]), Err(Error::MissingInput));
+            assert_eq!(
+                eval(&quotient, &[int(0), ScalarValue::NULL, int(0)]),
+                Ok(ScalarValue::NULL)
+            );
+            assert_eq!(
+                eval(&quotient, &[int(0), int(5), int(0)]),
+                Err(Error::DivisionByZero)
+            );
+            assert_eq!(eval(&quotient, &[int(0), int(6), int(2)]), Ok(int(3)));
+        });
+    }
+
+    #[test]
+    fn parameter_calls_check_for_cancellation_before_invoking_the_function() {
+        use crate::ExecControl;
+        use sql_function::ExecutionInterruption;
+        let parameter = PhysicalExpr::try_new(
+            PhysicalExprKind::Parameter { slot: 0 },
+            Oid::TEXT.sql_type(),
+        )
+        .unwrap();
+        let lower = call(0, procedure::LOWER, [parameter]);
+        with_test_context(|context| {
+            let control = ExecControl::default().with_cancellation_probe(&|_| true);
+            let result =
+                lower.evaluate_without_row(&[ScalarValue::NULL], context.with_control(&control));
+            assert_eq!(
+                result,
+                Err(Error::Interrupted(ExecutionInterruption::Cancelled))
+            );
+        });
+    }
+
     fn buffers(state: &ExpressionState) -> Vec<(*const ScalarValue, usize)> {
         state
             .arguments

@@ -555,7 +555,31 @@ impl PhysicalExpr {
     }
 
     pub fn evaluate_without_row(&self, parameters: &[ScalarValue], context: EvalContext<'_>) -> Result<ScalarValue, Error> {
+        if let PhysicalExprKind::Call { function, arguments, .. } = self.kind() {
+            if let Some(values) = Self::parameter_slice(arguments, parameters) {
+                context.check_iteration(0)?;
+                return Ok(function.invoke(values, &context.functions)?);
+            }
+        }
         self.eval(&|_, _| Err(Error::MissingInput), parameters, context, Evaluation::Standalone)
+    }
+
+    // Calls over consecutive slots can borrow their arguments from the caller.
+    // Longer calls still need the normal periodic cancellation checks.
+    fn parameter_slice<'a>(arguments: &[Arc<Self>], parameters: &'a [ScalarValue]) -> Option<&'a [ScalarValue]> {
+        if parameters.is_empty() || arguments.len() > EvalContext::CHECK_INTERVAL {
+            return None;
+        }
+        let PhysicalExprKind::Parameter { slot: first } = *arguments.first()?.kind() else {
+            return None;
+        };
+        let values = parameters.get(first..)?.get(..arguments.len())?;
+        for (offset, argument) in arguments.iter().enumerate() {
+            if !matches!(*argument.kind(), PhysicalExprKind::Parameter { slot } if slot == first + offset) {
+                return None;
+            }
+        }
+        Some(values)
     }
 
     fn operand<'a>(
