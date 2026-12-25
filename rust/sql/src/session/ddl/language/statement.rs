@@ -77,10 +77,10 @@ struct ScalarPlan {
     columns: Vec<Column>,
 }
 
-/// One statement-local entry for a repeatedly invoked scalar. An old
+/// Bounded scalar plans for the current query. An old
 /// snapshot or private catalog may neither publish nor acquire a plan.
 #[derive(Default)]
-pub(in crate::session) struct StatementExpressions(RefCell<Option<SavedScalar>>);
+pub(in crate::session) struct StatementExpressions(RefCell<Vec<Arc<SavedScalar>>>);
 
 struct SavedScalar {
     routine: (Oid, Oid),
@@ -97,23 +97,62 @@ struct SavedScalar {
 struct Resolution {
     preference: Option<sql_types::query::NameConflict<'static>>,
     lookups: Vec<Option<usize>>,
+    names: Option<Vec<String>>,
     expanded: bool,
 }
 
+impl Resolution {
+    fn policy(mode: sql_types::query::NameConflict<'_>) -> sql_types::query::NameConflict<'static> {
+        use sql_types::query::NameConflict::*;
+        match mode {
+            Error(_) => Error(""),
+            PreferColumn => PreferColumn,
+            PreferParameter => PreferParameter,
+        }
+    }
+}
+
 impl StatementExpressions {
-    fn find(
-        &self,
-        routine: (Oid, Oid),
-        generation: u64,
-        source: &[u8],
-        args: &Arguments,
-        resolution: &Resolution,
-    ) -> Option<Arc<ScalarPlan>> {
-        let slot = self.0.borrow();
-        let saved = slot.as_ref()?;
-        (saved.routine == routine && saved.generation == generation
-            && &*saved.source == source && saved.parameters == args.types
-            && &saved.resolution == resolution).then(|| saved.plan.clone())
+    fn find(&self, routine: (Oid, Oid), generation: u64, sql: &[u8]) -> Option<Arc<SavedScalar>> {
+        self.0.borrow().iter().find(|entry| {
+            entry.routine == routine && entry.generation == generation && &*entry.source == sql
+        }).cloned()
+    }
+
+    fn save(&self, entry: SavedScalar) {
+        let mut plans = self.0.borrow_mut();
+        plans.retain(|old| old.generation == entry.generation
+            && (old.routine != entry.routine || old.source != entry.source));
+        // Optional reuse must not grow with dynamically supplied SQL.
+        if plans.len() < 32 {
+            plans.push(Arc::new(entry));
+        }
+    }
+}
+
+impl SavedScalar {
+    // Replay every simple-name lookup, including negative results. IDs are
+    // local to this binding and cannot be treated as language variable slots.
+    fn rebind(&self, locals: &mut dyn sql_spi::Parameters) -> error::Result<Option<Row>> {
+        let shape = &self.resolution;
+        let Some(names) = &shape.names else { return Ok(None) };
+        if shape.preference != Some(Resolution::policy(locals.conflict())) {
+            return Ok(None);
+        }
+        for (name, id) in names.iter().zip(&shape.lookups) {
+            if locals.resolve(&[name]) != *id {
+                return Ok(None);
+            }
+        }
+        let mut values = Row::with_capacity(self.parameters.len());
+        for (id, expected) in self.plan.ids.iter().zip(&self.parameters) {
+            let (ty, value) = locals.value(*id)?;
+            if expected.as_ref() != Some(&ty) {
+                return Ok(None);
+            }
+            values.push(value);
+        }
+        Ok(Some(values))
     }
 }
 
@@ -454,11 +493,7 @@ impl Invocation<'_, '_> {
                 let mut resolution = resolution;
                 if let Some(shape) = resolution.as_deref_mut() {
                     // Error text is diagnostic data, not part of name resolution.
-                    shape.preference = Some(match policy {
-                        NameConflict::Error(_) => NameConflict::Error(""),
-                        NameConflict::PreferParameter => NameConflict::PreferParameter,
-                        NameConflict::PreferColumn => NameConflict::PreferColumn,
-                    });
+                    shape.preference = Some(Resolution::policy(policy));
                 }
                 parsed.expand_record_stars(|name| {
                     if let Some(shape) = resolution.as_deref_mut() {
@@ -470,6 +505,13 @@ impl Invocation<'_, '_> {
                     let id = locals.resolve(path);
                     if let Some(shape) = resolution.as_deref_mut() {
                         shape.lookups.push(id);
+                        if let Some(names) = &mut shape.names {
+                            if let [name] = path {
+                                names.push((*name).to_owned());
+                            } else {
+                                shape.names = None;
+                            }
+                        }
                     }
                     id
                 })?;
@@ -617,10 +659,12 @@ impl Statements for Invocation<'_, '_> {
                 err
             }
         };
+        let mut bind = bind;
         let cache = self.routine.and_then(|routine| {
             // Reuse only in the outer statement's original settings and
             // role. Scoped routines, triggers and nested calls have no key.
-            if !matches!(purpose, Purpose::Expression)
+            if !matches!(bind, Bind::Named(_))
+                || !matches!(purpose, Purpose::Expression)
                 || self.expression_epoch.get() != 0
                 || input.len() > 4096
                 || self.run.settings.borrow().is_some()
@@ -631,18 +675,21 @@ impl Statements for Invocation<'_, '_> {
             }
             Some((self.session.expressions.as_ref()?, routine, access.snapshot.catalog_generation()?))
         });
-        let mut resolution = Resolution::default();
+        if let (Some((slot, routine, generation)), Bind::Named(locals)) = (cache, &mut bind) {
+            // Release the cache borrow before callbacks into the language.
+            if let Some(saved) = slot.find(routine, generation, input) {
+                if let Some(initial) = saved.rebind(*locals)? {
+                    return Ok(Box::new(ScalarExecution {
+                        host: self, plan: saved.plan.clone(), initial, epoch: self.expression_epoch.get(),
+                    }));
+                }
+            }
+        }
+        let mut resolution = Resolution { names: Some(Vec::new()), ..Default::default() };
         let (parsed, args, _, mut ids) = self
             .bind(&access, input, bind, false, false, cache.map(|_| &mut resolution))
             .map_err(context)?;
-        let cache = cache.filter(|_| !resolution.expanded && !args.types.is_empty());
-        if let Some((slot, routine, generation)) = cache {
-            if let Some(plan) = slot.find(routine, generation, input, &args, &resolution) {
-                return Ok(Box::new(ScalarExecution {
-                    host: self, plan, initial: args.values, epoch: self.expression_epoch.get(),
-                }));
-            }
-        }
+        let cache = cache.filter(|_| !resolution.expanded && resolution.names.is_some());
         let mut constant = false;
         let mut reusable = false;
         let mut locator = None;
@@ -692,10 +739,10 @@ impl Statements for Invocation<'_, '_> {
                 }
                 let plan = Arc::new(ScalarPlan { expression, ids, columns });
                 if let Some((slot, routine, generation)) = cache {
-                    slot.0.replace(Some(SavedScalar {
+                    slot.save(SavedScalar {
                         routine, generation, source: input.into(), parameters: args.types,
                         resolution, plan: plan.clone(),
-                    }));
+                    });
                 }
                 return Ok(Box::new(ScalarExecution {
                     host: self, plan, initial: args.values, epoch: self.expression_epoch.get(),

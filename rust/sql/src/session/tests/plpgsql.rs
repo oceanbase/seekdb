@@ -613,3 +613,33 @@ fn procedural_point_reads_follow_keys_writes_and_missing_rows() {
         }
     });
 }
+
+#[test]
+fn repeated_scalar_calls_keep_independent_plans_and_fresh_nulls() {
+    with_session(|session| {
+        query(session, "CREATE FUNCTION signed_delta(x int, y int) RETURNS int LANGUAGE plpgsql AS $$
+            BEGIN
+              IF x IS NULL THEN RETURN y; END IF;
+              IF x < 0 THEN RETURN y-x; END IF;
+              RETURN x-y;
+            END $$").unwrap();
+        query(session, "CREATE FUNCTION shift_arg(x int) RETURNS int LANGUAGE plpgsql AS $$
+            BEGIN RETURN x+1; END $$").unwrap();
+        let sql = "SELECT signed_delta(a,b), shift_arg(b), signed_delta(b,a)
+                   FROM (VALUES (1,5,2),(2,-3,9),(3,NULL::int,6),(4,7,1)) t(n,a,b) ORDER BY n";
+        let expected = [
+            [Some(3), Some(3), Some(-3)],
+            [Some(12), Some(10), Some(12)],
+            [Some(6), Some(7), None],
+            [Some(6), Some(2), Some(-6)],
+        ];
+        for _ in 0..2 {
+            let rows = query(session, sql).unwrap();
+            assert_eq!(rows.len(), expected.len());
+            for (row, want) in rows.iter().zip(expected) {
+                let got: Vec<_> = row.iter().map(|v| v.as_i64().unwrap()).collect();
+                assert_eq!(got, want);
+            }
+        }
+    });
+}
