@@ -114,6 +114,33 @@ mod tests {
     }
 
     #[test]
+    fn prepared_case_rebinds_the_guard_before_evaluating_the_selected_arm() {
+        use crate::{PhysicalExprKind as Kind, PreparedExpression};
+        let ty = Oid::INT4.sql_type();
+        let param = |slot| PhysicalExpr::try_new(Kind::Parameter { slot }, ty.clone()).unwrap();
+        let guard = PhysicalExpr::try_new(Kind::IsNull(param(0)), Oid::BOOL.sql_type()).unwrap();
+        let divide = call(0, procedure::INT4DIV, [param(1), param(2)]);
+        let expr = PhysicalExpr::try_new(
+            Kind::Case {
+                selector: None,
+                arms: vec![(guard, param(1))],
+                otherwise: Some(divide),
+                text_type: None,
+            },
+            ty.clone(),
+        ).unwrap();
+        let plan = PreparedExpression::prepare(&expr, &vec![Some(ty); 3]).unwrap();
+        let int = ScalarValue::integer;
+        with_test_context(|context| {
+            let run = |guard, divisor| plan.evaluate(&[guard, int(12), int(divisor)], context);
+            assert_eq!(run(ScalarValue::NULL, 0), Ok(int(12)));
+            assert_eq!(run(int(1), 0), Err(Error::DivisionByZero));
+            assert_eq!(run(int(2), 4), Ok(int(3)));
+            assert_eq!(run(ScalarValue::NULL, 0), Ok(int(12)));
+        });
+    }
+
+    #[test]
     fn prepared_calls_rebind_values_and_recover_after_errors() {
         use crate::{ExecControl, PreparedExpression};
         use sql_function::ExecutionInterruption;

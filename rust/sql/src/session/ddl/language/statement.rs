@@ -146,7 +146,7 @@ impl Plan for ScalarExecution<'_, '_, '_> {
     }
 
     fn constant(&self) -> bool {
-        false
+        self.initial.is_empty()
     }
 
     fn expression_parameters(&self) -> Option<&[usize]> {
@@ -199,9 +199,9 @@ impl Prepared<'_, '_, '_> {
         &self,
         execute: impl FnOnce(&Access<'_>) -> error::Result<T>,
     ) -> error::Result<T> {
-        if !self.constant {
-            self.host.invalidate_expressions();
-        }
+        // The constant flag controls error context only. A general read
+        // can still execute SQL outside its target list.
+        self.host.invalidate_expressions();
         let mut bindings = self
             .bindings
             .try_borrow_mut()

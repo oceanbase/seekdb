@@ -239,6 +239,8 @@ pub enum Request {
     AssignmentCast(Oid, Oid),
     // Keep Prepare and its response unchanged for ordinary plans.
     PrepareExpression(Vec<u8>, Binding),
+    /// Reply is Option<ScalarValue>. None expires the binding before execution.
+    /// A SQL NULL is a successful Some(ScalarValue::NULL).
     Evaluate(u32, Row),
 }
 

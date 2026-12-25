@@ -46,22 +46,35 @@ impl PreparedExpression {
             *remaining -= 1;
             match node.kind() {
                 Kind::Parameter { slot } => {
-                    types.get(*slot).and_then(Option::as_ref) == Some(node.result_type())
+                    return types.get(*slot).and_then(Option::as_ref) == Some(node.result_type());
                 }
-                Kind::Constant(_) => true,
                 Kind::Call {
-                    arguments,
                     volatility: Volatility::Immutable,
                     ..
-                } => {
-                    !node.returns_set()
-                        && arguments.iter().all(|arg| supported(arg, types, remaining))
-                }
-                Kind::NativeCompare(_, _, a, b) => {
-                    supported(a, types, remaining) && supported(b, types, remaining)
-                }
-                _ => false,
+                } if !node.returns_set() => {}
+                // Searched CASE uses ordinary boolean predicates. Simple
+                // CASE may dispatch user-defined comparison functions.
+                Kind::AssignSqlValue { input, target } if input.result_type() == target => {}
+                Kind::Constant(_)
+                | Kind::NativeCompare(..)
+                | Kind::Case { selector: None, .. }
+                | Kind::FirstNonNull { .. }
+                | Kind::And(_)
+                | Kind::Or(_)
+                | Kind::Not(_)
+                | Kind::Truth(_)
+                | Kind::IsTruth { .. }
+                | Kind::IsNull(_)
+                | Kind::IsNotNull(_)
+                | Kind::BinaryCast { .. }
+                | Kind::CastInteger { .. } => {}
+                _ => return false,
             }
+            let mut valid = true;
+            node.kind().visit_children(|child| {
+                valid = valid && supported(child, types, remaining);
+            });
+            valid
         }
 
         let mut remaining = EvalContext::CHECK_INTERVAL;

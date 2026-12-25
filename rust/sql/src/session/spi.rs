@@ -186,7 +186,27 @@ pub(super) fn prepare(
                 .iter()
                 .all(|target| !target.expression.exceeds_volatility(Volatility::Immutable));
         *constant = immutable && matches!(mode, Parameters::Simple);
-        *reusable = immutable && matches!(mode, Parameters::Prepared(_));
+        // Only a plain, single-target SELECT can use the scalar executor.
+        // A simplified physical plan cannot prove that the original query
+        // did not have its own execution or visibility requirements.
+        let query = &analyzed.query;
+        *reusable = immutable
+            && query.projection.len() == 1
+            && query.filter.is_empty()
+            && query.grouping.is_none()
+            && query.having.is_empty()
+            && query.order.is_empty()
+            && query.limit.is_none()
+            && query.lock.is_none()
+            && query.common_tables.is_empty()
+            && query.set.is_none()
+            && query.named_window_columns.is_empty()
+            && !query.options.distinct
+            && !query.options.calc_found_rows
+            && !query.options.values_list
+            && !query.projection[0].expression.contains_window()
+            && !query.projection[0].expression.contains_aggregate()
+            && !query.projection[0].expression.contains_set_returning_call();
     }
     let plan = analyzed.plan(resolver).map_err(|err| parsed.locate(err))?;
     Ok(Some(plan))

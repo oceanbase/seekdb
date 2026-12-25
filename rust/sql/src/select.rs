@@ -273,13 +273,22 @@ impl<T, I> CompiledQuery<T, I> {
         let Operator::Projection {
             input, expressions: Projection::Expressions { items, memo_slots: 0, .. },
         } = &self.plan.root else { return None };
-        let [physical_plan::ProjectionItem::Compute { expr, result_type }] = items.as_slice() else {
-            return None;
-        };
-        if !matches!(input.as_ref(), Operator::OneRow) || expr.result_type() != result_type {
+        if !matches!(input.as_ref(), Operator::OneRow) {
             return None;
         }
-        physical_expr::PreparedExpression::prepare(expr, types)
+        match items.as_slice() {
+            [physical_plan::ProjectionItem::Compute { expr, result_type }]
+                if expr.result_type() == result_type =>
+                    physical_expr::PreparedExpression::prepare(expr, types),
+            [physical_plan::ProjectionItem::Constant(value)] if types.is_empty() => {
+                let [column] = self.columns.as_slice() else { return None };
+                let expr = physical_expr::PhysicalExpr::constant(
+                    value.clone(), column.descriptor.sql_type.clone(),
+                );
+                physical_expr::PreparedExpression::prepare(&expr, types)
+            }
+            _ => None,
+        }
     }
 
     pub(crate) fn supports_backward_scan(&self) -> bool {

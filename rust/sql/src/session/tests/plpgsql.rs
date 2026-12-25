@@ -575,3 +575,19 @@ fn row_calls_rebind_parameters_and_see_replaced_definitions() {
         }
     });
 }
+
+#[test]
+fn repeated_case_and_boolean_conditions_skip_unselected_divisions() {
+    with_session(|session| {
+        query(session, "CREATE FUNCTION guarded_sum() RETURNS int LANGUAGE plpgsql AS $$
+          DECLARE s int := 0;
+          BEGIN
+            FOR i IN 1..4 LOOP
+              s := s + CASE WHEN i=2 THEN 1 ELSE 6/(2-i) END;
+              IF i=2 OR 6/(i-2)>0 THEN s := s + 10; END IF;
+            END LOOP;
+            RETURN s;
+          END $$").unwrap();
+        assert_eq!(query(session, "SELECT guarded_sum()").unwrap()[0][0].as_i64().unwrap(), Some(28));
+    });
+}
