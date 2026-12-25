@@ -31,14 +31,39 @@ pub struct Runtime {
     cache: Mutex<VecDeque<(DigestKey, Component)>>,
 }
 
-pub enum Output {
-    Double(f64),
-    Boolean(bool),
+#[derive(Clone, Copy)]
+pub enum ScalarType {
+    Bool,
+    S32,
+    S64,
+    F32,
+    F64,
+}
+
+impl ScalarType {
+    fn component_type(self) -> Type {
+        match self {
+            Self::Bool => Type::Bool,
+            Self::S32 => Type::S32,
+            Self::S64 => Type::S64,
+            Self::F32 => Type::Float32,
+            Self::F64 => Type::Float64,
+        }
+    }
+}
+
+pub enum Scalar {
+    Bool(bool),
+    S32(i32),
+    S64(i64),
+    F32(f32),
+    F64(f64),
 }
 
 pub struct Execution {
     store: Store<StoreLimits>,
     function: Func,
+    params: Box<[ScalarType]>,
     inputs: Vec<Val>,
 }
 
@@ -79,8 +104,8 @@ impl Runtime {
         &self,
         bytes: &[u8],
         export: &str,
-        arity: usize,
-        boolean: bool,
+        params: Box<[ScalarType]>,
+        result: ScalarType,
     ) -> Result<Execution> {
         let component = self.component(bytes)?;
         let engine = component.engine();
@@ -103,34 +128,49 @@ impl Runtime {
             .get_func(&mut store, export)
             .context("missing component export")?;
         let signature = function.ty(&store);
-        let expected = if boolean { Type::Bool } else { Type::Float64 };
         ensure!(
-            signature.params().len() == arity
-                && signature.params().all(|(_, t)| t == Type::Float64)
-                && signature.results().eq([expected]),
+            signature
+                .params()
+                .map(|(_, ty)| ty)
+                .eq(params.iter().map(|ty| ty.component_type()))
+                && signature.results().eq([result.component_type()]),
             "component signature mismatch for {export}"
         );
         Ok(Execution {
             store,
             function,
-            inputs: vec![Val::Float64(0.0); arity],
+            inputs: vec![Val::Bool(false); params.len()],
+            params,
         })
     }
 }
 
 impl Execution {
-    pub fn invoke(&mut self, args: impl ExactSizeIterator<Item = Option<f64>>) -> Result<Output> {
+    pub fn invoke<T>(
+        &mut self,
+        args: &[T],
+        convert: impl Fn(ScalarType, &T) -> Option<Scalar>,
+    ) -> Result<Scalar> {
         ensure!(args.len() == self.inputs.len(), "incorrect argument count");
-        for (slot, value) in self.inputs.iter_mut().zip(args) {
-            *slot = Val::Float64(value.context("expected float8 argument")?);
+        for ((slot, &ty), arg) in self.inputs.iter_mut().zip(&self.params).zip(args) {
+            *slot = match convert(ty, arg).context("invalid component argument")? {
+                Scalar::Bool(v) => Val::Bool(v),
+                Scalar::S32(v) => Val::S32(v),
+                Scalar::S64(v) => Val::S64(v),
+                Scalar::F32(v) => Val::Float32(v),
+                Scalar::F64(v) => Val::Float64(v),
+            };
         }
         self.store.set_fuel(1_000_000)?;
         let mut result = [Val::Bool(false)];
         self.function
             .call(&mut self.store, &self.inputs, &mut result)?;
         match result[0] {
-            Val::Float64(value) => Ok(Output::Double(value)),
-            Val::Bool(value) => Ok(Output::Boolean(value)),
+            Val::Bool(v) => Ok(Scalar::Bool(v)),
+            Val::S32(v) => Ok(Scalar::S32(v)),
+            Val::S64(v) => Ok(Scalar::S64(v)),
+            Val::Float32(v) => Ok(Scalar::F32(v)),
+            Val::Float64(v) => Ok(Scalar::F64(v)),
             _ => anyhow::bail!("unexpected component result"),
         }
     }

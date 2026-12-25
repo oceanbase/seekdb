@@ -13,6 +13,45 @@
 // limitations under the License.
 
 use super::{Calls, Oid, ScalarValue, Session};
+use wasm_runtime::{Runtime, Scalar, ScalarType};
+
+fn scalar_type(oid: Oid) -> error::Result<ScalarType> {
+    match oid {
+        Oid::BOOL => Ok(ScalarType::Bool),
+        Oid::INT4 => Ok(ScalarType::S32),
+        Oid::INT8 => Ok(ScalarType::S64),
+        Oid::FLOAT4 => Ok(ScalarType::F32),
+        Oid::FLOAT8 => Ok(ScalarType::F64),
+        _ => Err(sql_error::unsupported()),
+    }
+}
+
+fn signature(
+    args: &[sql_types::SqlType],
+    result: Oid,
+) -> error::Result<(Box<[ScalarType]>, ScalarType)> {
+    let params = args
+        .iter()
+        .map(|arg| scalar_type(arg.oid()))
+        .collect::<error::Result<_>>()?;
+    Ok((params, scalar_type(result)?))
+}
+
+// SQL stores booleans and signed integers in the same representation.
+// Use the declared parameter type even when the value would fit a narrower type.
+fn argument(ty: ScalarType, value: &ScalarValue) -> Option<Scalar> {
+    Some(match ty {
+        ScalarType::Bool => Scalar::Bool(match value.as_i64().ok()?? {
+            0 => false,
+            1 => true,
+            _ => return None,
+        }),
+        ScalarType::S32 => Scalar::S32(value.as_i64().ok()??.try_into().ok()?),
+        ScalarType::S64 => Scalar::S64(value.as_i64().ok()??),
+        ScalarType::F32 => Scalar::F32(value.as_float().ok()?? as f32),
+        ScalarType::F64 => Scalar::F64(value.as_float().ok()??),
+    })
+}
 
 fn failure(reason: impl std::fmt::Display) -> error::Error {
     sql_error::Diagnostic::error(
@@ -40,19 +79,15 @@ impl Session {
         args: &[sql_types::SqlType],
         result: Oid,
     ) -> error::Result<query::FunctionBody> {
-        if !matches!(result, Oid::FLOAT8 | Oid::BOOL)
-            || args.iter().any(|arg| arg.oid() != Oid::FLOAT8)
-        {
-            return Err(sql_error::unsupported());
-        }
+        let (params, output) = signature(args, result)?;
         let bytes = read_module(module)?;
         self.instance
             .wasm
-            .bind(&bytes, export, args.len(), result == Oid::BOOL)
+            .bind(&bytes, export, params, output)
             .map_err(failure)?;
         Ok(query::FunctionBody::Wasm {
             library: module.to_owned(),
-            digest: wasm_runtime::Runtime::digest(&bytes),
+            digest: Runtime::digest(&bytes),
             result,
         })
     }
@@ -61,7 +96,6 @@ impl Session {
 impl Calls<'_> {
     pub(super) fn invoke_wasm(&self, oid: Oid, args: &[ScalarValue]) -> error::Result<ScalarValue> {
         use std::collections::btree_map::Entry;
-        use wasm_runtime::{Output, Runtime};
         if args.iter().any(ScalarValue::is_null) {
             return Ok(ScalarValue::NULL);
         }
@@ -86,21 +120,22 @@ impl Calls<'_> {
                 if Runtime::digest(&bytes) != *digest {
                     return Err(failure("component changed since registration"));
                 }
+                let (params, output) = signature(&def.args, *result)?;
                 entry.insert(
                     self.session
                         .instance
                         .wasm
-                        .bind(&bytes, &export, def.args.len(), *result == Oid::BOOL)
+                        .bind(&bytes, &export, params, output)
                         .map_err(failure)?,
                 )
             }
         };
-        match execution
-            .invoke(args.iter().map(|v| v.as_float().ok().flatten()))
-            .map_err(failure)?
-        {
-            Output::Double(value) => Ok(ScalarValue::double(value)),
-            Output::Boolean(value) => Ok(ScalarValue::boolean(value)),
-        }
+        Ok(match execution.invoke(args, argument).map_err(failure)? {
+            Scalar::Bool(v) => ScalarValue::boolean(v),
+            Scalar::S32(v) => ScalarValue::integer(v),
+            Scalar::S64(v) => ScalarValue::bigint(v),
+            Scalar::F32(v) => ScalarValue::float(v),
+            Scalar::F64(v) => ScalarValue::double(v),
+        })
     }
 }
