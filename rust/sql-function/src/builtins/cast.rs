@@ -363,7 +363,7 @@ fn render(
                 ctx.services.composite_types(ty.record_element().unwrap_or(ty.oid()))?
                     .iter().map(|ty| ty.base_type().oid()).collect()
             };
-            let text = std::str::from_utf8(bytes).map_err(|_| FunctionError::InvalidText)?;
+            let text = charset::decode_utf8(bytes).map_err(|_| FunctionError::InvalidText)?;
             return Ok(values::record::output(text, &fields, ty.record_element().is_some(),
                 ctx.services.date_style(), ctx.services.time_zone())?.into_owned());
         }
@@ -578,7 +578,7 @@ fn convert_representation(
         let to = target.array_element().ok_or(FunctionError::InvalidProgram)?;
         let element = SqlType::from_catalog(to, result.typmod(), to.default_collation())
             .ok_or(FunctionError::InvalidProgram)?;
-        let raw = std::str::from_utf8(value.as_bytes()?.ok_or(FunctionError::TypeMismatch)?)
+        let raw = charset::decode_utf8(value.as_bytes()?.ok_or(FunctionError::TypeMismatch)?)
             .map_err(|_| FunctionError::InvalidText)?;
         let mut array = Array::parse(raw, source).ok_or(FunctionError::InvalidText)?;
         let input = from.sql_type();
