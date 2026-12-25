@@ -35,7 +35,7 @@ pub(super) struct Frame<'p> {
     pub(super) set: Option<SetResult<'p>>,
     processed: u64,
     return_value: Datum,
-    location: Option<(usize, &'static str)>,
+    statement_offset: Option<usize>,
     pub(super) current_error: Option<Diagnostic>,
     pub(super) routine_oid: Oid,
     pub(super) images: Option<[super::trigger::Image; 2]>,
@@ -64,7 +64,7 @@ impl<'p> Frame<'p> {
             set: None,
             processed: 0,
             return_value: Datum::Null,
-            location: None,
+            statement_offset: None,
             current_error: None,
             routine_oid: Oid::INVALID,
             images: None,
@@ -381,11 +381,11 @@ impl Execution<'_> {
         }
         for stmt in body {
             control.check()?;
-            // The host tracks one diagnostic location per active invocation.
-            let location = (stmt.line, stmt.action.label());
-            if self.frame.location != Some(location) {
-                self.host.location(location.0, location.1);
-                self.frame.location = Some(location);
+            // Each statement has a unique position in this function body,
+            // including multiple statements written on the same line.
+            if self.frame.statement_offset != Some(stmt.offset) {
+                self.host.location(stmt.line, stmt.action.label());
+                self.frame.statement_offset = Some(stmt.offset);
             }
             let result = match &stmt.action {
                 Action::Assign { slot, path, value } => {
