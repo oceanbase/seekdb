@@ -1,0 +1,55 @@
+// Copyright (c) 2026 OceanBase.
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+package oceanbase:recovery@1.0.0;
+
+/// Each handle is local to one invocation. The host selects all paths and
+/// verifies the interval, predecessor, target and publication order.
+interface storage {
+    resource channel;
+    create: func() -> channel;
+    snapshot: func(output: borrow<channel>);
+    archive: func(output: borrow<channel>);
+    publish: func(output: channel);
+    open-verified: func(slot: u32) -> channel;
+    install: func(input: channel);
+    apply: func(input: channel, through: option<u64>);
+}
+
+world backup {
+    import storage;
+    export save: func(incremental: bool);
+    export restore: func(archives: u32, through: option<u64>);
+    export replay: func();
+}
+
+/// Only a pinned peer is reachable. The byte lists contain protocol headers
+/// and opaque resume tokens. The channel contents stay on the host.
+interface network {
+    resource channel;
+    fetch: func(header: list<u8>) -> channel;
+    install: func(input: channel);
+    apply: func(input: channel);
+    send-image: func();
+    send-wal: func(token: list<u8>);
+    checkpoint: func();
+    wait: func(milliseconds: u64) -> bool;
+}
+
+world replication {
+    import network;
+    export serve: func(header: list<u8>) -> bool;
+    export pull: func(resume: option<list<u8>>);
+    export schedule: func(interval-ms: u64, failures: u32, pending: u64, age-ms: u64) -> bool;
+}
