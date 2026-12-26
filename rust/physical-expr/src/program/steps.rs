@@ -230,7 +230,8 @@ impl Steps {
             }
             Frame::Projection(memo) => Some(memo),
             Frame::Row(row) => row.memo.as_ref(),
-        };
+        }
+        .map(super::ProjectionMemo::cells);
         let mut arrays = Vec::new();
         let mut run = |slots: &mut [ScalarValue]| {
             let mut pc = 0;
@@ -239,15 +240,18 @@ impl Steps {
                 match step {
                     Step::Recall { slot, memo, target } => {
                         if let Some(values) = projection {
-                            if let Some(value) = values.recall(*memo)? {
-                                slots[*slot] = value;
+                            let cell = values.get(*memo).ok_or(Error::InvalidRow)?;
+                            if let Some(value) = cell.get() {
+                                slots[*slot] = value.clone();
                                 pc = *target;
                             }
                         }
                     }
                     Step::Remember { slot, memo } => {
                         if let Some(values) = projection {
-                            values.remember(*memo, &slots[*slot])?;
+                            let cell = values.get(*memo).ok_or(Error::InvalidRow)?;
+                            cell.set(slots[*slot].clone())
+                                .map_err(|_| Error::InvalidProgram)?;
                         }
                     }
                     Step::Compare { left, output, test } => {

@@ -18,7 +18,7 @@
 
 use crate::{Error, EvalContext, ScalarValue};
 use sql_function::ExecutionControl;
-use std::cell::{Cell, RefCell};
+use std::cell::{Cell, OnceCell, RefCell};
 
 #[derive(Default)]
 pub struct ExpressionState {
@@ -26,7 +26,7 @@ pub struct ExpressionState {
     pub(super) scratch: Scratch,
     // Prepared expressions and row projections borrow the same empty buffer.
     // Only the current evaluation owns its initialized results.
-    memo: RefCell<Vec<Option<ScalarValue>>>,
+    memo: RefCell<Vec<OnceCell<ScalarValue>>>,
     live_bytes: Cell<usize>,
 }
 
@@ -50,59 +50,53 @@ impl Scratch {
         context: &EvalContext<'_>,
         run: impl FnOnce(&mut [ScalarValue]) -> Result<ScalarValue, Error>,
     ) -> Result<ScalarValue, Error> {
-        let mut slots = Slots::acquire(
-            width,
-            self.capacity_hint,
-            &self.values,
-            context,
-            || ScalarValue::NULL,
-        )?;
-        run(slots.values.get_mut())
+        let mut slots = Slots::acquire(width, self.capacity_hint, &self.values, context, || {
+            ScalarValue::NULL
+        })?;
+        run(slots.as_mut_slice())
     }
 }
 
-pub(super) type ProjectionMemo<'a> = Slots<'a, Option<ScalarValue>>;
-
-/// A row takes an empty vector, never another row's initialized values.
-/// A nested call can take a second buffer without borrowing the first.
-/// Charge live slots even when an existing allocation can be reused.
-pub(super) struct Slots<'a, T> {
-    values: RefCell<Vec<T>>,
-    pool: &'a RefCell<Vec<T>>,
-    live: &'a Cell<usize>,
-}
+// Recall skips a subtree once it has published a result. SQL NULL is a
+// result too, so only a branch we have not visited leaves its cell empty.
+pub(super) type ProjectionMemo<'a> = Slots<'a, OnceCell<ScalarValue>>;
 
 impl<'a> ProjectionMemo<'a> {
     #[inline]
-    pub(super) fn open(
-        count: usize,
-        context: &EvalContext<'a>,
-    ) -> Result<Option<Self>, Error> {
+    pub(super) fn open(count: usize, context: &EvalContext<'a>) -> Result<Option<Self>, Error> {
         if count == 0 {
             return Ok(None);
         }
-        Self::acquire(count, count, &context.state.memo, context, || None).map(Some)
+        Self::acquire(count, count, &context.state.memo, context, OnceCell::new).map(Some)
     }
 
-    pub(super) fn recall(&self, slot: usize) -> Result<Option<ScalarValue>, Error> {
-        self.values
-            .borrow()
-            .get(slot)
-            .cloned()
-            .ok_or(Error::InvalidRow)
-    }
-
-    pub(super) fn remember(&self, slot: usize, value: &ScalarValue) -> Result<(), Error> {
-        *self
-            .values
-            .borrow_mut()
-            .get_mut(slot)
-            .ok_or(Error::InvalidRow)? = Some(value.clone());
-        Ok(())
+    #[inline]
+    pub(super) fn cells(&self) -> &[OnceCell<ScalarValue>] {
+        match &self.storage {
+            Storage::One(value) => std::slice::from_ref(value),
+            Storage::Buffer { values, .. } => values,
+        }
     }
 }
 
+/// A row can hold a single shared result directly. Larger programs take
+/// an empty buffer from the execution, never another row's live values.
+/// Both layouts charge the same budget for the lifetime of the slots.
+pub(super) struct Slots<'a, T> {
+    storage: Storage<'a, T>,
+    live: &'a Cell<usize>,
+}
+
+enum Storage<'a, T> {
+    One(T),
+    Buffer {
+        values: Vec<T>,
+        pool: &'a RefCell<Vec<T>>,
+    },
+}
+
 impl<'a, T> Slots<'a, T> {
+    #[inline]
     fn acquire(
         width: usize,
         hint: usize,
@@ -119,33 +113,42 @@ impl<'a, T> Slots<'a, T> {
         if width > available {
             return Err(Error::SpillMemory);
         }
-        // A narrower program must work even if another program cannot fit.
-        let mut values = pool.take();
-        let reserve = if hint <= available {
-            width.max(hint)
+        let storage = if width == 1 {
+            Storage::One(initial())
         } else {
-            width
+            // A narrower program must work even if another program cannot fit.
+            let mut values = pool.take();
+            let reserve = if hint <= available {
+                width.max(hint)
+            } else {
+                width
+            };
+            values
+                .try_reserve_exact(reserve)
+                .map_err(|_| Error::SpillMemory)?;
+            values.resize_with(width, initial);
+            Storage::Buffer { values, pool }
         };
-        values
-            .try_reserve_exact(reserve)
-            .map_err(|_| Error::SpillMemory)?;
-        values.resize_with(width, initial);
         live.set(live.get() + width * size_of::<T>());
-        Ok(Self {
-            values: RefCell::new(values),
-            pool,
-            live,
-        })
+        Ok(Self { storage, live })
+    }
+
+    fn as_mut_slice(&mut self) -> &mut [T] {
+        match &mut self.storage {
+            Storage::One(value) => std::slice::from_mut(value),
+            Storage::Buffer { values, .. } => values,
+        }
     }
 }
 
 impl<T> Drop for Slots<'_, T> {
     fn drop(&mut self) {
-        let values = self.values.get_mut();
-        self.live
-            .set(self.live.get() - size_of_val(values.as_slice()));
-        values.clear();
-        self.pool.replace(std::mem::take(values));
+        let bytes = size_of_val(self.as_mut_slice());
+        self.live.set(self.live.get() - bytes);
+        if let Storage::Buffer { values, pool } = &mut self.storage {
+            values.clear();
+            pool.replace(std::mem::take(values));
+        }
     }
 }
 
