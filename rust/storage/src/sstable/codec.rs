@@ -128,16 +128,18 @@ impl BlockPolicy {
             Compression::Zstd => zstd::compress(raw, dst).ok(),
             Compression::Zlib => zlib::zlib_compress(raw, dst, 1).ok(),
         };
-        let compression =
-            if let Some(size) = size.filter(|&n| n < raw.len() && n + HEADER < flat.len()) {
-                out.truncate(HEADER + size);
-                self.compression
-            } else if encoded.is_some() {
-                out[HEADER..].copy_from_slice(raw);
-                Compression::Off
-            } else {
-                return Ok(Cow::Borrowed(flat));
-            };
+        // Pay the per-read decompression cost only for at least 1/8 savings.
+        // Compare complete representations: only plain Flat omits the envelope.
+        let plain = if encoded.is_some() { HEADER + raw.len() } else { flat.len() };
+        let compression = if let Some(size) = size.filter(|&n| HEADER + n <= plain * 7 / 8) {
+            out.truncate(HEADER + size);
+            self.compression
+        } else if encoded.is_some() {
+            out[HEADER..].copy_from_slice(raw);
+            Compression::Off
+        } else {
+            return Ok(Cow::Borrowed(flat));
+        };
         out[..4].copy_from_slice(MAGIC);
         out[4] = encoded.is_some() as u8;
         out[5] = compression as u8;
@@ -355,6 +357,55 @@ impl Micro<'_> {
 mod tests {
     use super::*;
     use std::ops::Bound::{Excluded, Included, Unbounded};
+
+    #[test]
+    fn compression_must_save_space_over_the_best_uncompressed_block() {
+        use crate::sstable::macro_block::{append_index, finish_index, index_writer};
+        use crate::sstable::micro_block::FlatDatum::RawBytes;
+
+        // Keep the keys and tag compressible by the column encoder. Vary
+        // only the redundancy within each otherwise unrelated value.
+        let mut seed = 7u32;
+        for repeated in [16, 384] {
+            let mut writer = index_writer(3, MAX_BYTES).unwrap();
+            let mut values = Vec::new();
+            for key in 0u64..16 {
+                let mut value = [0; 512];
+                for byte in &mut value {
+                    seed ^= seed << 13;
+                    seed ^= seed >> 17;
+                    seed ^= seed << 5;
+                    *byte = seed as u8;
+                }
+                value[64..64 + repeated].fill(key as u8);
+                let key = key.to_be_bytes();
+                let cells = [RawBytes(&key), RawBytes(&[0]), RawBytes(&value)];
+                assert!(append_index(&mut writer, &cells, MAX_BYTES).unwrap());
+                values.push(value);
+            }
+            let flat = finish_index(&mut writer).unwrap();
+            for encoding in [None, Some(RowStoreType::Encoding)] {
+                let plain = BlockPolicy { encoding, compression: Compression::Off }
+                    .seal(&flat, None).unwrap();
+                assert_eq!(plain.starts_with(MAGIC), encoding.is_some());
+                for compression in [Compression::Zstd, Compression::Zlib] {
+                    let stored = BlockPolicy { encoding, compression }.seal(&flat, None).unwrap();
+                    if repeated == 16 {
+                        assert!(stored == plain);
+                    } else {
+                        assert!(stored.len() < plain.len() / 2, "{encoding:?} {compression:?}");
+                    }
+                    let mut buffer = Vec::new();
+                    let mut scratch = Scratch::default();
+                    let block = Reader::open(&stored, &mut buffer, &mut scratch).unwrap();
+                    for (i, expected) in values.iter().enumerate() {
+                        let mut row = block.row(i, &mut scratch).unwrap();
+                        assert_eq!(row.cell(2).unwrap().bytes().unwrap(), expected);
+                    }
+                }
+            }
+        }
+    }
 
     #[test]
     fn encoded_scans_decode_only_candidates_and_random_access_keeps_endpoints() {
