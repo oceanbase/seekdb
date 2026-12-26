@@ -91,13 +91,15 @@ impl SortRow {
         })
     }
 
-    /// Borrow a row retained in its original form for another grouping pass.
-    pub(super) fn record_array_key(&self, slot: usize) -> Option<(&ScalarValue, &[SqlType])> {
-        let RowData::Scalars { values, .. } = &self.data else { return None };
-        let value = values.get(slot)?;
-        Some((value, value.record_array_types()?))
+    /// Spill leaves all sort keys in place, but may have cleared other slots.
+    pub(super) fn key_columns(&self) -> Option<&[ScalarValue]> {
+        match &self.data {
+            RowData::Scalars { values, .. } => Some(values),
+            RowData::Signed(_) => None,
+        }
     }
 
+    /// Borrow a row retained in its original form for another grouping pass.
     pub(super) fn values(&self) -> Result<&[ScalarValue], Error> {
         match &self.data {
             RowData::Scalars { values, payloads, .. } if payloads.is_empty() => Ok(values),
