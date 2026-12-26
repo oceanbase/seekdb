@@ -219,32 +219,57 @@ fn import(
     }
     let mut next = prior.curr_lsn;
     let mut bytes = Vec::new();
+    let mut frames = Vec::new();
     while next < end.curr_lsn {
-        let lsn = read_number(input)?;
-        let scn = read_number(input)?;
-        let zeros = u32::try_from(read_number(input)?).map_err(|_| invalid())?;
-        let size = read_number(input)?;
-        if next.checked_add(zeros.into()) != Some(lsn)
-            || size == 0
-            || size > 8 << 20
-            || lsn.checked_add(size).is_none_or(|pos| pos > end.curr_lsn)
+        let mut bounded = false;
+        bytes.clear();
+        frames.clear();
+        // One durable publication per bounded batch. A stalled peer cannot
+        // hold a WAL lock. A disconnect discards only the unsubmitted bytes.
+        while next < end.curr_lsn
+            && frames.len() < wal::MAX_APPEND_BATCH_REQUESTS
+            && bytes.len() < wal::MAX_APPEND_BATCH_BYTES
         {
-            return Err(invalid());
+            let lsn = read_number(input)?;
+            let scn = read_number(input)?;
+            let zeros = u32::try_from(read_number(input)?).map_err(|_| invalid())?;
+            let size = read_number(input)?;
+            if next.checked_add(zeros.into()) != Some(lsn)
+                || size == 0
+                || size > 8 << 20
+                || lsn.checked_add(size).is_none_or(|pos| pos > end.curr_lsn)
+            {
+                return Err(invalid());
+            }
+            if through.is_some_and(|limit| scn > limit) {
+                bounded = true;
+                break;
+            }
+            let offset = bytes.len();
+            bytes.resize(offset + size as usize, 0);
+            input.read_exact(&mut bytes[offset..])?;
+            frames.push((lsn, scn, zeros, offset..bytes.len()));
+            next = lsn + size;
         }
-        if through.is_some_and(|limit| scn > limit) {
+        if !frames.is_empty() {
+            let groups: Vec<_> = frames
+                .drain(..)
+                .map(
+                    |(source_lsn, source_scn, zero_padding_before, range)| ImportedGroup {
+                        source_lsn,
+                        source_scn,
+                        zero_padding_before,
+                        bytes: &bytes[range],
+                    },
+                )
+                .collect();
+            if stream.append_imported(&groups).map_err(Error::wal)?.end_lsn != next {
+                return Err(invalid());
+            }
+        }
+        if bounded {
             return tail(stream).map(token);
         }
-        bytes.resize(size as usize, 0);
-        input.read_exact(&mut bytes)?;
-        let applied = stream
-            .append_imported(&[ImportedGroup {
-                source_lsn: lsn,
-                source_scn: scn,
-                zero_padding_before: zeros,
-                bytes: &bytes,
-            }])
-            .map_err(Error::wal)?;
-        next = applied.end_lsn;
     }
     if tail(stream)? != end || input.read(&mut [0])? != 0 {
         return Err(invalid());

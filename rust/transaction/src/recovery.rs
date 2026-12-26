@@ -603,7 +603,25 @@ impl Recovery {
         Ok((self, engine))
     }
 
-    pub fn applied_position(&self) -> (u64, u64) { (self.next_lsn, self.applied_scn()) }
+    pub fn applied_position(&self) -> (u64, u64) {
+        (self.next_lsn, self.applied_scn())
+    }
+
+    /// The checkpoint codec cannot persist an incomplete fragment or a
+    /// not-yet-decided metadata effect. Keep its previous redo dependency.
+    pub fn check_checkpoint(&self) -> Result<()> {
+        self.check_replay()?;
+        let bounds = self.wal.recovery_bounds().map_err(Error::Wal)?;
+        if !bounds.integrity { return Err(Error::InvalidLog); }
+        if self.next_lsn != bounds.durable_end_lsn || self.rows_pending()
+            || self.effect_commit.is_some() || !self.partial_redo.is_empty()
+            || !self.metadata.is_empty() || self.awaiting_physical_coverage
+            || self.awaiting_checkpoint.is_some()
+        {
+            return Err(Error::ReplayIncomplete);
+        }
+        Ok(())
+    }
 
     pub fn check_promotion(&self) -> Result<()> {
         let sealed_lsn = self.sealed_lsn.ok_or(Error::ReplayIncomplete)?;

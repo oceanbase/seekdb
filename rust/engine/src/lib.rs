@@ -209,6 +209,14 @@ impl StorageEngine {
 
     /// Select a durable transaction checkpoint before advancing WAL retention.
     pub fn checkpoint(&self) -> Result<u64, Error> {
+        // Imported groups are durable before they are applied. Freeze and
+        // publish while the same driver still owns this complete boundary.
+        let driver = self.follower.as_ref()
+            .map(|d| d.lock().map_err(|_| io::Error::other("recovery lock poisoned")))
+            .transpose()?;
+        if let Some(replay) = &driver {
+            replay.check_checkpoint().map_err(Error::transaction)?;
+        }
         maintenance::flush_applied_tablets(self, None)?;
         self.engine.reclaim_outcomes(None).map_err(Error::transaction)?;
         self.publish_checkpoint()

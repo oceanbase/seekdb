@@ -2321,7 +2321,67 @@ fn follower_reads_across_batches_without_reserving_writer_ids() {
     assert_eq!(reader.follow_wal(&batch[..]).unwrap(), end);
     assert_eq!(read(&reader, id, &old).unwrap(), b"base");
     assert_eq!(latest(&reader, id).unwrap(), b"later");
+    reader.checkpoint().unwrap();
+    assert_eq!(reader.durable_position().unwrap(), end);
+    assert_eq!(read(&reader, id, &old).unwrap(), b"base");
+    let mut tail = vec![];
+    put(&writer, id, b"after-checkpoint");
+    let next = writer.export_wal(end, &mut tail).unwrap();
+    assert_eq!(reader.follow_wal(&tail[..]).unwrap(), next);
+    assert_eq!(latest(&reader, id).unwrap(), b"after-checkpoint");
     drop(old);
     drop(reader);
-    assert_eq!(latest(&open(target.path(), false), id).unwrap(), b"later");
+    assert_eq!(latest(&open(target.path(), false), id).unwrap(), b"after-checkpoint");
+}
+
+#[test]
+fn blocked_image_keeps_its_cut_while_new_roots_are_published() {
+    use std::{io, sync::mpsc};
+    struct Blocked {
+        image: Vec<u8>,
+        pinned: mpsc::Sender<()>,
+        resume: mpsc::Receiver<()>,
+    }
+    impl io::Write for Blocked {
+        fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+            if self.image.is_empty() {
+                self.pinned.send(()).unwrap();
+                self.resume.recv_timeout(Duration::from_secs(30)).unwrap();
+            }
+            self.image.extend_from_slice(bytes);
+            Ok(bytes.len())
+        }
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+
+    let (id, image, cut) = {
+        let source = tempdir().unwrap();
+        let db = open(source.path(), true);
+        let id = create(&db);
+        put(&db, id, b"old");
+        db.checkpoint().unwrap();
+        let expected = db.durable_position().unwrap();
+        let (pinned, wait) = mpsc::channel();
+        let (resume, ready) = mpsc::channel();
+        let mut out = Blocked { image: vec![], pinned, resume: ready };
+        thread::scope(|scope| {
+            let export = scope.spawn(|| db.export_image(&mut out).unwrap());
+            wait.recv_timeout(Duration::from_secs(30)).unwrap();
+            put(&db, id, b"new");
+            flush(&db, id);
+            test_support::plan_merge(&db, id, true).unwrap()();
+            db.checkpoint().unwrap();
+            resume.send(()).unwrap();
+            assert_eq!(export.join().unwrap(), expected);
+        });
+        assert_eq!(latest(&db, id).unwrap(), b"new");
+        (id, out.image, expected)
+    };
+    let root = tempdir().unwrap();
+    let dir = StorageDirectory::open(root.path(), true).unwrap();
+    let metadata = KVStore::open(root.path().join("kv")).unwrap();
+    assert_eq!(dir.install_image(kv_api::Store::new(metadata), &image[..]).unwrap(), cut);
+    assert_eq!(latest(&open(root.path(), false), id).unwrap(), b"old");
 }

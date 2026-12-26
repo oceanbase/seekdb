@@ -100,8 +100,21 @@ fn load(dir: &Path, peer: &mut Remote<'_>) -> io::Result<u64> {
     {
         return Err(invalid());
     }
-    let mut chunks = manifest.chunks.into_iter();
+    // Verify the complete chain before allowing a mutating callback. Recheck
+    // each borrowed chunk during consumption to detect changes after the scan.
+    use std::io::Seek;
     let mut buffer = vec![0; CHUNK];
+    let mut left = manifest.bytes;
+    for expected in &manifest.chunks {
+        let n = left.min(CHUNK as u64) as usize;
+        data.read_exact(&mut buffer[..n])?;
+        if digest(&buffer[..n]) != *expected {
+            return Err(invalid());
+        }
+        left -= n as u64;
+    }
+    data.rewind()?;
+    let mut chunks = manifest.chunks.into_iter();
     let mut range = 0..0;
     let mut remaining = manifest.bytes;
     let mut next = |buffer: &mut [u8]| -> io::Result<usize> {
