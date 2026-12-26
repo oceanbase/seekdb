@@ -236,7 +236,7 @@ pub(super) fn window_aggregates<E: From<Error> + From<MemoryLimit>>(
                     key_memory.resize(row_bytes(&values))?;
                     key = Some(values);
                 }
-                group.accumulate::<E>(row, expressions, layout, eval, &mut state_memory)?;
+                group.accumulate::<E>(row, expressions, layout, &eval, &mut state_memory)?;
                 rows.push(pending.next().unwrap());
             }
             if rows.is_empty() {
@@ -423,10 +423,10 @@ impl Group {
         row: &[ScalarValue],
         expressions: &[AggregateExpr],
         layout: &RowLayout,
-        eval: physical_expr::EvalContext<'_>,
+        eval: &physical_expr::EvalContext<'_>,
         memory: &mut crate::operator::memory::Reservation,
     ) -> Result<(), E> {
-        self.advance_except(row, expressions, layout, &eval, memory, &[])
+        self.advance_except(row, expressions, layout, eval, memory, &[])
             .map_err(GroupError::into_operator)
     }
 
@@ -692,7 +692,7 @@ impl Group {
                     let calls = std::slice::from_ref(call.as_ref());
                     let mut group = Group::new(&[], &[], calls)?;
                     buffer.visit(*start, keys, *distinct, *presorted, layout, memory, check, |values, memory| {
-                        group.accumulate(values, calls, tuple, eval, memory)
+                        group.accumulate(values, calls, tuple, &eval, memory)
                     })?;
                     *state = group.states.pop().ok_or(Error::InvalidProgram)?;
                 }
@@ -1131,7 +1131,7 @@ pub(super) fn grouping_sets<E: From<Error> + From<MemoryLimit>>(
                     if cursor.is_multiple_of(1024) { check()?; }
                     let values = row.values()?;
                     if !same_group(&group.key, values, &bound[..keys.len()])? { break; }
-                    group.accumulate::<E>(values, exprs, layout, eval, &mut memory)?;
+                    group.accumulate::<E>(values, exprs, layout, &eval, &mut memory)?;
                     cursor += 1;
                 }
                 out.push(group.finish(&mut memory, params, eval, keys, exprs, layout, check)?);
@@ -1177,9 +1177,9 @@ pub(super) fn hash_aggregate<E: From<Error> + From<MemoryLimit>>(
                         let bytes = group.bytes();
                         Ok((group, bytes))
                     })?;
-                    group.accumulate::<E>(&row, exprs, layout, eval, &mut payload)?;
+                    group.accumulate::<E>(&row, exprs, layout, &eval, &mut payload)?;
                     if let Some(group) = &mut total {
-                        group.accumulate::<E>(&row, exprs, layout, eval, &mut payload)?;
+                        group.accumulate::<E>(&row, exprs, layout, &eval, &mut payload)?;
                     }
                 }
             }
@@ -1220,7 +1220,7 @@ pub(super) fn plain<E: From<Error> + From<MemoryLimit>>(
             reservation.grow(group.bytes())?;
             first = false;
         }
-        group.accumulate(row, expressions, layout, eval, &mut reservation)
+        group.accumulate(row, expressions, layout, &eval, &mut reservation)
     })?;
     group.finish(&mut reservation, parameters, eval, &[], expressions, layout, check)
 }
@@ -1273,7 +1273,7 @@ pub(super) fn aggregate<E: From<Error> + From<MemoryLimit>>(
                 memory.resize(new.bytes())?;
                 group = Some(new);
             }
-            group.as_mut().unwrap().accumulate::<E>(&row, exprs,layout,eval,&mut memory)?;
+            group.as_mut().unwrap().accumulate::<E>(&row, exprs,layout,&eval,&mut memory)?;
         }
         Ok((!out.is_empty()).then_some(out))
     })
@@ -1304,7 +1304,7 @@ fn integer_sum_uses_the_bound_integer_or_numeric_result() {
     let budget = MemoryBudget::new(usize::MAX, None);
     let mut memory = budget.reserve();
     for row in &input {
-        physical_expr::with_test_context(|context| group.accumulate::<error::Error>(row, &expressions, &layout, context, &mut memory)).unwrap();
+        physical_expr::with_test_context(|context| group.accumulate::<error::Error>(row, &expressions, &layout, &context, &mut memory)).unwrap();
     }
     let result = group.emit(&[], &expressions).unwrap();
     assert_eq!(result[0], ScalarValue::bigint(5));
