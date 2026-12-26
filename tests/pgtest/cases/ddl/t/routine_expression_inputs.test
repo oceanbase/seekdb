@@ -1,0 +1,32 @@
+--disable_query_log
+CREATE DOMAIN binding_positive AS integer CHECK (VALUE > 0);
+--delimiter //
+CREATE FUNCTION binding_args(a int, b int, c int) RETURNS int LANGUAGE plpgsql AS $$
+BEGIN
+  RETURN CASE WHEN $2 IS NULL THEN -a ELSE c + $2 - a END;
+END $$//
+CREATE FUNCTION binding_found(a int) RETURNS int LANGUAGE plpgsql AS $$
+BEGIN
+  RETURN CASE WHEN FOUND THEN a ELSE -a END;
+END $$//
+CREATE FUNCTION binding_narrow(a int) RETURNS smallint LANGUAGE plpgsql AS $$
+BEGIN
+  RETURN a + 1;
+END $$//
+CREATE FUNCTION binding_domain(a int) RETURNS binding_positive LANGUAGE plpgsql AS $$
+BEGIN
+  RETURN 3 - a;
+END $$//
+--delimiter ;
+SELECT i, binding_args(10 + i, nullif(i, 2), i * 3) AS mixed,
+       binding_args(i, i * 2, nullif(i, 3)) AS nullable,
+       binding_found(i) AS initial_found
+  FROM generate_series(1, 4) AS g(i) ORDER BY i;
+--error 22003
+SELECT sum(binding_narrow(32764 + i)) FROM generate_series(1, 3) AS g(i);
+--error 23514
+SELECT sum(binding_domain(i)) FROM generate_series(1, 3) AS g(i);
+SELECT sum(binding_narrow(i)) AS narrow_ok, sum(binding_domain(i)) AS domain_ok
+  FROM generate_series(1, 2) AS g(i);
+DROP FUNCTION binding_args(int, int, int), binding_found(int), binding_narrow(int), binding_domain(int);
+DROP DOMAIN binding_positive;
