@@ -15,7 +15,7 @@
 use super::*;
 use crate::edit::{AclRecord, OwnedRecord};
 mod opclass;
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeSet, HashMap};
 
 fn ensure(valid: bool) -> Result<()> {
     valid.then_some(()).ok_or(Error::InvalidCatalog)
@@ -196,10 +196,10 @@ impl Reader<'_> {
         use DependencyKind::{Auto, Internal, Normal};
         use ObjectAddress as Address;
         let mut edges = BTreeSet::new();
-        let mut trigger_references = BTreeMap::<Address, Vec<Address>>::new();
-        let mut trigger_relations = BTreeMap::<Address, Vec<Address>>::new();
-        let mut constraint_columns = BTreeMap::new();
-        let mut key_columns = BTreeMap::<Oid, Vec<i32>>::new();
+        let mut trigger_references = HashMap::<Address, Vec<Address>>::new();
+        let mut trigger_relations = HashMap::<Address, Vec<Address>>::new();
+        let mut constraint_columns = HashMap::new();
+        let mut key_columns = HashMap::<Oid, Vec<i32>>::new();
         for row in self.all::<Dependency>()? {
             let edge = row.edge()?;
             if edge.kind == Internal
@@ -334,12 +334,12 @@ impl Reader<'_> {
             ensure(row._key == address.description_key())?;
         }
         let mut sequences: BTreeSet<_> = self.all::<Sequence>()?.into_iter().map(|s| s.seqrelid).collect();
-        let mut required = BTreeMap::new();
-        let mut partition_parents = BTreeMap::new();
-        let mut ordinary = BTreeMap::<Oid, Vec<Oid>>::new();
-        let mut inherited_columns = BTreeMap::<(Oid, String), i64>::new();
-        let mut inherited_checks = BTreeMap::<(Oid, String), i64>::new();
-        let mut inherited_required = BTreeMap::<(Oid, String), i64>::new();
+        let mut required = HashMap::new();
+        let mut partition_parents = HashMap::new();
+        let mut ordinary = HashMap::<Oid, Vec<Oid>>::new();
+        let mut inherited_columns = HashMap::<(Oid, String), i64>::new();
+        let mut inherited_checks = HashMap::<(Oid, String), i64>::new();
+        let mut inherited_required = HashMap::<(Oid, String), i64>::new();
         let mut detaching = BTreeSet::new();
         let mut partition_links = 0;
         for link in self.all::<Inheritance>()? {
@@ -373,13 +373,13 @@ impl Reader<'_> {
                 }
             }
         }
-        let mut parent_required: BTreeMap<Oid, BTreeSet<String>> = BTreeMap::new();
+        let mut parent_required: HashMap<Oid, BTreeSet<String>> = HashMap::new();
         let mut defaults = BTreeSet::new();
-        let mut primary = BTreeMap::new();
+        let mut primary = HashMap::new();
         let mut indexes = BTreeSet::new();
         let mut attributes = 0;
         let mut views = 0;
-        let mut toast = BTreeMap::new();
+        let mut toast = HashMap::new();
         let first = Oid(FIRST);
         // Bootstrap verifies every seeded tuple. Limit the inventory exception
         // to the exact built-in TOAST relations and their paired indexes.
@@ -814,7 +814,7 @@ impl Reader<'_> {
                 consume_references(&mut edges, address, &refs, None)?;
             }
         }
-        let mut creation = BTreeMap::<Oid, BTreeSet<i64>>::new();
+        let mut creation = HashMap::<Oid, BTreeSet<i64>>::new();
         for label in self.all::<EnumMember>()? {
             ensure(label._created > 0 && creation.entry(label.enumtypid).or_default().insert(label._created))?;
             let position = label.enumsortorder.value();
@@ -998,8 +998,8 @@ impl Reader<'_> {
                     )),
             )?;
         }
-        let mut owned = BTreeMap::new();
-        let mut check_counts = BTreeMap::<Oid, i64>::new();
+        let mut owned = HashMap::new();
+        let mut check_counts = HashMap::<Oid, i64>::new();
         let mut primary_owners = BTreeSet::new();
         for c in self.all::<Constraint>()? {
             let address = Address::constraint(c.oid);
@@ -1324,7 +1324,7 @@ impl Reader<'_> {
         }
         let descriptor = table.clone().into_descriptor()?;
         for index in &table.indexes {
-            let mut keys = BTreeMap::new();
+            let mut keys = std::collections::BTreeMap::new();
             records(table.tablet).scan(&[], None, &mut |key, row| {
                 for encoded in descriptor
                     .index_target(index.oid)?

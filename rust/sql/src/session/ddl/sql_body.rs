@@ -282,7 +282,7 @@ impl Session {
                 let mut analyzed = crate::select::analyze_select(
                     current, b"", query,
                     crate::select::SelectPurpose::Execute(Parameters::Prepared(&types)),
-                    || Ok(access),
+                    access,
                 )?;
                 if result != Oid::VOID {
                     let [column] = analyzed.query.projection.as_mut_slice() else {

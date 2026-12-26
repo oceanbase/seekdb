@@ -55,6 +55,19 @@ pub(crate) trait Record: RowImage + Clone + Eq + Send + Sync + 'static {
 // The primary key occupies column 16 and is stored separately from the image.
 const KEY_COLUMN: u32 = 16;
 
+// Field codecs can only reject the row image. Carry this single failure
+// through the field calls and build the catalog error at the row boundary.
+#[derive(Debug)]
+struct InvalidImage;
+
+type ImageResult<T> = std::result::Result<T, InvalidImage>;
+
+impl From<InvalidImage> for Error {
+    fn from(_: InvalidImage) -> Self {
+        Self::InvalidCatalog
+    }
+}
+
 struct RowEncoder {
     fields: Encoder,
     column: u32,
@@ -65,16 +78,16 @@ impl RowEncoder {
         Self { fields: Encoder::with_capacity(128), column: KEY_COLUMN }
     }
 
-    fn push(&mut self, bytes: Option<&[u8]>) -> Result<()> {
+    fn push(&mut self, bytes: Option<&[u8]>) -> ImageResult<()> {
         self.column += 1;
-        self.fields.push(self.column, bytes).ok_or(Error::InvalidCatalog)
+        self.fields.push(self.column, bytes).ok_or(InvalidImage)
     }
 
-    fn finish(mut self, writer: Option<u32>) -> Result<Vec<u8>> {
+    fn finish(mut self, writer: Option<u32>) -> ImageResult<Vec<u8>> {
         if let Some(xid) = writer {
-            self.fields.push(Layout::WRITER_XID, Some(&xid.to_le_bytes())).ok_or(Error::InvalidCatalog)?;
+            self.fields.push(Layout::WRITER_XID, Some(&xid.to_le_bytes())).ok_or(InvalidImage)?;
         }
-        self.fields.finish_image(0).ok_or(Error::InvalidCatalog)
+        self.fields.finish_image(0).ok_or(InvalidImage)
     }
 }
 
@@ -84,30 +97,30 @@ struct RowDecoder<'a> {
 }
 
 impl<'a> RowDecoder<'a> {
-    fn new(bytes: &'a [u8]) -> Result<Self> {
-        Ok(Self { fields: Fields::new(bytes).ok_or(Error::InvalidCatalog)?, column: KEY_COLUMN })
+    fn new(bytes: &'a [u8]) -> ImageResult<Self> {
+        Ok(Self { fields: Fields::new(bytes).ok_or(InvalidImage)?, column: KEY_COLUMN })
     }
 
-    fn next(&mut self) -> Result<Option<&'a [u8]>> {
-        let (id, bytes) = self.fields.next_value().flatten().ok_or(Error::InvalidCatalog)?;
+    fn next(&mut self) -> ImageResult<Option<&'a [u8]>> {
+        let (id, bytes) = self.fields.next_value().flatten().ok_or(InvalidImage)?;
         self.column += 1;
         if id != self.column {
-            return Err(Error::InvalidCatalog);
+            return Err(InvalidImage);
         }
         Ok(bytes)
     }
 
-    fn read<T: Field>(&mut self) -> Result<T> {
-        T::parse(self.next()?).ok_or(Error::InvalidCatalog)
+    fn read<T: Field>(&mut self) -> ImageResult<T> {
+        T::parse(self.next()?).ok_or(InvalidImage)
     }
 
-    fn finish(mut self) -> Result<()> {
-        let mut trailer = self.fields.next_value().flatten().ok_or(Error::InvalidCatalog)?;
+    fn finish(mut self) -> ImageResult<()> {
+        let mut trailer = self.fields.next_value().flatten().ok_or(InvalidImage)?;
         if let (Layout::WRITER_XID, Some([_, _, _, _])) = trailer {
-            trailer = self.fields.next_value().flatten().ok_or(Error::InvalidCatalog)?;
+            trailer = self.fields.next_value().flatten().ok_or(InvalidImage)?;
         }
         if trailer != (Layout::GENERATION, Some(&[0; 4][..])) || self.fields.next_encoded_field() != Some(None) {
-            return Err(Error::InvalidCatalog);
+            return Err(InvalidImage);
         }
         Ok(())
     }
@@ -117,7 +130,7 @@ trait Field: Sized {
     const KIND: ColumnKind;
     const NULLABLE: bool = false;
     fn heap_bytes(&self) -> usize;
-    fn write_field(&self, row: &mut RowEncoder) -> Result<()>;
+    fn write_field(&self, row: &mut RowEncoder) -> ImageResult<()>;
     fn parse(bytes: Option<&[u8]>) -> Option<Self>;
 }
 // Keep the exact float4 representation for equality of catalog row images.
@@ -141,7 +154,7 @@ impl Field for Float4 {
     fn heap_bytes(&self) -> usize {
         0
     }
-    fn write_field(&self, row: &mut RowEncoder) -> Result<()> {
+    fn write_field(&self, row: &mut RowEncoder) -> ImageResult<()> {
         row.push(Some(&f64::from(self.value()).to_le_bytes()))
     }
     fn parse(bytes: Option<&[u8]>) -> Option<Self> {
@@ -154,7 +167,7 @@ impl Field for i64 {
         0
     }
     const KIND: ColumnKind = ColumnKind::Signed(IntegerWidth::I64);
-    fn write_field(&self, row: &mut RowEncoder) -> Result<()> {
+    fn write_field(&self, row: &mut RowEncoder) -> ImageResult<()> {
         row.push(Some(&self.to_le_bytes()))
     }
     fn parse(bytes: Option<&[u8]>) -> Option<Self> {
@@ -167,7 +180,7 @@ impl Field for Oid {
     fn heap_bytes(&self) -> usize {
         0
     }
-    fn write_field(&self, row: &mut RowEncoder) -> Result<()> {
+    fn write_field(&self, row: &mut RowEncoder) -> ImageResult<()> {
         i64::from(*self).write_field(row)
     }
     fn parse(bytes: Option<&[u8]>) -> Option<Self> {
@@ -179,7 +192,7 @@ impl Field for LocalTabletId {
     fn heap_bytes(&self) -> usize {
         0
     }
-    fn write_field(&self, row: &mut RowEncoder) -> Result<()> {
+    fn write_field(&self, row: &mut RowEncoder) -> ImageResult<()> {
         i64::from(self.0).write_field(row)
     }
     fn parse(bytes: Option<&[u8]>) -> Option<Self> {
@@ -192,7 +205,7 @@ impl Field for String {
         self.capacity()
     }
     const KIND: ColumnKind = ColumnKind::Varchar(charset::TextCollation::C);
-    fn write_field(&self, row: &mut RowEncoder) -> Result<()> {
+    fn write_field(&self, row: &mut RowEncoder) -> ImageResult<()> {
         row.push(Some(self.as_bytes()))
     }
     fn parse(bytes: Option<&[u8]>) -> Option<Self> {
@@ -204,7 +217,7 @@ impl Field for Vec<u8> {
         self.capacity()
     }
     const KIND: ColumnKind = ColumnKind::Varbinary;
-    fn write_field(&self, row: &mut RowEncoder) -> Result<()> {
+    fn write_field(&self, row: &mut RowEncoder) -> ImageResult<()> {
         row.push(Some(self))
     }
     fn parse(bytes: Option<&[u8]>) -> Option<Self> {
@@ -220,7 +233,7 @@ impl<T: Field> Field for Option<T> {
         self.as_ref().map_or(0, Field::heap_bytes)
     }
 
-    fn write_field(&self, row: &mut RowEncoder) -> Result<()> {
+    fn write_field(&self, row: &mut RowEncoder) -> ImageResult<()> {
         match self {
             Some(value) => value.write_field(row),
             None => row.push(None),
@@ -419,11 +432,11 @@ pub(crate) use codes::*;
 
 // The DDL model uses an empty string for an unset flag. Its PostgreSQL
 // "char" representation is one zero byte, including during SQL heap scans.
-fn encode_flag(flag: &str) -> Result<[u8; 1]> {
+fn encode_flag(flag: &str) -> ImageResult<[u8; 1]> {
     match flag.as_bytes() {
         [] => Ok([0]),
         [byte] if byte.is_ascii() && *byte != 0 => Ok([*byte]),
-        _ => Err(Error::InvalidCatalog),
+        _ => Err(InvalidImage),
     }
 }
 
@@ -451,7 +464,7 @@ fn catalog_flags_store_exactly_one_byte() {
 
 macro_rules! field_codec {
     (encode $row:ident, $value:expr, CHAR) => { $row.push(Some(&encode_flag(&$value)?)) };
-    (decode $row:ident, CHAR) => { decode_flag($row.next()?).ok_or(Error::InvalidCatalog) };
+    (decode $row:ident, CHAR) => { decode_flag($row.next()?).ok_or(InvalidImage) };
     (encode $row:ident, $value:expr, $ty:ident $(($domain:ident))?) => { $value.write_field(&mut $row) };
     (decode $row:ident, $ty:ident $(($domain:ident))?) => { $row.read::<stored!($ty $(($domain))?)>() };
 }
@@ -517,11 +530,11 @@ macro_rules! relations {
             fn encode(&self, writer: Option<u32>) -> Result<Vec<u8>> {
                 let mut row = RowEncoder::new();
                 $(field_codec!(encode row, self.$field, $ty $(($domain))?)?;)+
-                row.finish(writer)
+                Ok(row.finish(writer)?)
             }
         }
         )+
-        pub(crate) const TABLES: &[Definition] = &[$($row::DEF,)+];
+        pub(crate) static TABLES: &[Definition] = &[$($row::DEF,)+];
     }
 }
 

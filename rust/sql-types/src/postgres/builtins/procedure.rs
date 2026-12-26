@@ -18,6 +18,7 @@
 
 use super::{Comparison, Oid, OperatorName, OperatorSignature, ProcedureKind, ProcedureSignature};
 
+use crate::postgres::oid_index::{OidIndex, page_count};
 use crate::postgres::routines::{
     ArrayPredicate, Implementation, NullBehavior,
     ResultNullability, SessionFunction, TransactionIdFormat, Volatility,
@@ -29,6 +30,8 @@ const fn signature_length(len: usize) -> u8 {
 }
 
 macro_rules! procedures {
+    (@implementation $next:ident) => { 0 };
+    (@implementation $next:ident, $value:expr) => {{ $next += 1; $next }};
     (@comparison) => { None };
     (@comparison $operation:ident) => { Some(Comparison::$operation) };
     (@comparison $symbol:literal) => { None };
@@ -66,12 +69,19 @@ macro_rules! procedures {
         // in the rows instead of two wide pointers per built-in.
         pub(super) const NAMES: &str = concat!($(stringify!($name),)+);
         pub(super) static ARGUMENTS: &[Oid] = &[$($(Oid::$arg,)*)+];
+        // Store only exceptional implementations. Slot zero is shared
+        // by ordinary procedures, which need no extra binding information.
+        pub(super) static IMPLEMENTATIONS: &[Implementation] = &[
+            Implementation::Builtin, $($($implementation,)?)*
+        ];
         static SIGNATURES: [ProcedureSignature; PROCEDURE_IDS.len()] = {
+            let mut implementation = 0u16;
             let mut rows = [
                 $(ProcedureSignature {
                     oid: $id,
                     name_start: 0,
                     args_start: 0,
+                    implementation: procedures!(@implementation implementation $(, $implementation)?),
                     name_len: signature_length(stringify!($name).len()),
                     arg_count: signature_length(<[Oid]>::len(&[$(Oid::$arg),*])),
                     result: Oid::$result,
@@ -85,6 +95,7 @@ macro_rules! procedures {
                     support_only: procedures!(@support $entry),
                 },)+
             ];
+            assert!(implementation as usize + 1 == IMPLEMENTATIONS.len());
             let (mut names, mut args) = (0usize, 0usize);
             let mut i = 0;
             while i < rows.len() {
@@ -102,9 +113,9 @@ macro_rules! procedures {
 
         /// Semantics needed by binding or by kernels shared between procedures.
         pub const fn implementation(oid: Oid) -> Implementation {
-            match oid {
-                $($($id => $implementation,)?)*
-                _ => Implementation::Builtin,
+            match signature(oid) {
+                Some(row) => row.implementation(),
+                None => Implementation::Builtin,
             }
         }
 
@@ -125,74 +136,6 @@ macro_rules! procedures {
         };
         pub static OPERATORS: &[OperatorSignature] = &OPERATOR_ROWS;
     };
-}
-
-// The built-in OID space has large gaps. Keep only occupied pages, with
-// one byte per directory entry and one u16 per slot in an occupied page.
-const PAGE_SIZE: usize = 32;
-const DIRECTORY_SIZE: usize = (Oid::FIRST_USER.0 as usize).div_ceil(PAGE_SIZE);
-
-struct OidIndex<const PAGES: usize> {
-    directory: [u8; DIRECTORY_SIZE],
-    slots: [[u16; PAGE_SIZE]; PAGES],
-}
-
-const fn page_count(ids: &[Oid]) -> usize {
-    let mut occupied = [false; DIRECTORY_SIZE];
-    let mut count = 0;
-    let mut i = 0;
-    while i < ids.len() {
-        let oid = ids[i].0;
-        assert!(oid != 0 && oid < Oid::FIRST_USER.0, "invalid built-in OID");
-        let page = oid as usize / PAGE_SIZE;
-        if !occupied[page] {
-            occupied[page] = true;
-            count += 1;
-        }
-        i += 1;
-    }
-    count
-}
-
-impl<const PAGES: usize> OidIndex<PAGES> {
-    const fn new(ids: &[Oid]) -> Self {
-        assert!(PAGES <= u8::MAX as usize && ids.len() <= u16::MAX as usize);
-        let mut index = Self {
-            directory: [u8::MAX; DIRECTORY_SIZE],
-            slots: [[u16::MAX; PAGE_SIZE]; PAGES],
-        };
-        let mut next = 0;
-        let mut i = 0;
-        while i < ids.len() {
-            let oid = ids[i].0 as usize;
-            let page = oid / PAGE_SIZE;
-            if index.directory[page] == u8::MAX {
-                index.directory[page] = next;
-                next += 1;
-            }
-            let block = index.directory[page] as usize;
-            let slot = oid % PAGE_SIZE;
-            assert!(index.slots[block][slot] == u16::MAX, "duplicate built-in OID");
-            index.slots[block][slot] = i as u16;
-            i += 1;
-        }
-        index
-    }
-
-    const fn get(&self, oid: Oid) -> Option<usize> {
-        if oid.0 >= Oid::FIRST_USER.0 {
-            return None;
-        }
-        let oid = oid.0 as usize;
-        let block = self.directory[oid / PAGE_SIZE];
-        if block == u8::MAX {
-            return None;
-        }
-        match self.slots[block as usize][oid % PAGE_SIZE] {
-            u16::MAX => None,
-            i => Some(i as usize),
-        }
-    }
 }
 
 static PROCEDURE_INDEX: OidIndex<{ page_count(PROCEDURE_IDS) }> = OidIndex::new(PROCEDURE_IDS);

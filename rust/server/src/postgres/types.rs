@@ -26,7 +26,7 @@ use values::{ScalarValue, ScalarValueView};
 const PG_ENCODING: CharacterSet = CharacterSet::Utf8mb4;
 
 use super::array::ArrayField;
-use super::catalog_value::{InternalChar, Object, SystemId};
+use super::catalog_value::{InternalChar, Object, ScalarText, SystemId};
 use super::errors::error;
 use super::numeric::{Float, Numeric};
 use super::Prepared;
@@ -235,7 +235,7 @@ impl RowEncoder {
                 if encoding.format != FieldFormat::Text { return Err(sql_error::unsupported()); }
                 let bytes = value.as_bytes().ok().flatten().ok_or_else(sql_error::invalid_row)?;
                 let text = names.native_text(&column.descriptor.sql_type, bytes)?;
-                self.row.encode_field(&text).map_err(|_| sql_error::invalid_row())?;
+                self.row.encode_field(&ScalarText(&text)).map_err(|_| sql_error::invalid_row())?;
             } else if encoding.procedure_label && !value.is_null() {
                 let id = value.as_i64().ok().flatten().and_then(|n| u32::try_from(n).ok())
                     .ok_or_else(sql_error::invalid_row)?;
@@ -433,7 +433,7 @@ fn encode_value(
                         return Err(sql_error::unsupported());
                     }
                     let rendered = record_text(text, encoding, names, zone)?;
-                    encoder.encode_field_with_type_and_format(&rendered.as_ref(), &Type::TEXT, format, &Default::default())
+                    encoder.encode_field(&ScalarText(&rendered))
                 }
                 TextOutput::Array => {
                     let resolved;
@@ -471,7 +471,7 @@ fn encode_value(
                     };
                     encoder.encode_field(&ArrayField { ty: oid, text, enum_element: ty.enum_element().map(SqlType::oid) })
                 }
-                TextOutput::Plain => encoder.encode_field(&text),
+                TextOutput::Plain => encoder.encode_field(&ScalarText(text)),
             }
         }
         ScalarValueView::Binary { bytes, .. } if matches!(oid, Oid::BIT | Oid::VARBIT) => {
@@ -486,7 +486,8 @@ fn encode_value(
         }
         ScalarValueView::Binary { bytes, .. } => encoder.encode_field(&bytes),
         ScalarValueView::NamedEnum { .. } => {
-            encoder.encode_field(&value.named_enum_label().map_err(|_| sql_error::invalid_row())?)
+            let label = value.named_enum_label().map_err(|_| sql_error::invalid_row())?;
+            encoder.encode_field(&ScalarText(label))
         }
         _ => return Err(sql_error::unsupported()),
     };

@@ -17,6 +17,35 @@ alongside compilation. A failed check stops any running server build and
 prints its diagnostics. Run `./build.py check-arch` to check the boundaries
 separately.
 
+### Smaller release server on x86-64 GNU/Linux
+
+For a smaller standalone server, use the pinned Rust toolchain and pass the
+target explicitly. This keeps target-specific code generation separate from
+host build scripts and procedural macros.
+
+```bash
+./build.py build --release --target x86_64-unknown-linux-gnu --config .cargo/server-size.toml
+cd target/x86_64-unknown-linux-gnu/release
+strip --strip-all -o seekdb.stripped seekdb
+stat -c '%s %n' seekdb.stripped
+```
+
+Keep the matching `seekdb` for source locations when investigating a crash.
+The stripped copy retains native unwind tables. LLVM can place repeated
+instructions in a shared function, so a stack trace may include an
+`OUTLINED_FUNCTION` frame without a unique source line.
+
+This configuration uses direct addressing for the non-PIE server and limits
+inlining across the target build, including code compiled at optimization
+level 3. These choices can affect throughput. The SQL, catalog and Cranelift
+codegen crates each use one code generation unit, which limits parallelism
+within those crates. Recheck the LLVM options when upgrading Rust.
+
+Use this configuration only for the server. Its SSTable writer always uses
+Zstd level 1. The configuration omits unused higher-level block encoders and
+keeps the full decoder. Build the general-purpose compression library and its
+tests with the normal configuration.
+
 ## Run
 
 Start with a fresh instance directory. Data defaults to `./instance/store`.

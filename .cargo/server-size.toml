@@ -1,0 +1,33 @@
+# Opt in with --target x86_64-unknown-linux-gnu --config .cargo/server-size.toml
+# when building the release server. Keep host build scripts and proc macros PIC.
+[target.x86_64-unknown-linux-gnu]
+rustflags = [
+    # The Linux server already links with -no-pie.
+    "-Crelocation-model=static",
+    # Share repeated instruction sequences within each codegen unit.
+    "-Cllvm-args=-enable-machine-outliner=always",
+    "-Cllvm-args=-enable-linkonceodr-outlining",
+    "-Cllvm-args=-outliner-benefit-threshold=12",
+    # Limit duplication at call sites while still inlining small helpers.
+    "-Cllvm-args=-inline-threshold=35",
+    "-Cllvm-args=-inlinehint-threshold=50",
+]
+
+# In the standalone build, keep repeated generic code together in the three
+# largest crates. Ordinary releases keep two parallel units per crate here.
+[profile.release.package]
+sql = { codegen-units = 1 }
+catalog = { codegen-units = 1 }
+cranelift-codegen = { codegen-units = 1 }
+
+# The only server writer is the SSTable block codec. Level 1 selects ZSTD_fast
+# for every input size in the pinned zstd version. Keep all frame decoders.
+# Revisit these flags if the writer changes or accepts other levels.
+[env]
+CFLAGS_x86_64_unknown_linux_gnu = """-DZSTD_EXCLUDE_BTULTRA_BLOCK_COMPRESSOR \
+    -DZSTD_EXCLUDE_BTOPT_BLOCK_COMPRESSOR \
+    -DZSTD_EXCLUDE_BTLAZY2_BLOCK_COMPRESSOR \
+    -DZSTD_EXCLUDE_LAZY2_BLOCK_COMPRESSOR \
+    -DZSTD_EXCLUDE_LAZY_BLOCK_COMPRESSOR \
+    -DZSTD_EXCLUDE_GREEDY_BLOCK_COMPRESSOR \
+    -DZSTD_EXCLUDE_DFAST_BLOCK_COMPRESSOR"""

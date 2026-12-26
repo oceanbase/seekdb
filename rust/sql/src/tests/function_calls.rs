@@ -55,7 +55,7 @@ fn counting_query(source: &[u8]) -> crate::CompiledQuery<(), ()> {
         b"test",
         query,
         SelectPurpose::Execute(binding::state::Parameters::Simple),
-        || Ok(LocalCatalog),
+        LocalCatalog,
     )
     .unwrap();
     for entry in &mut analyzed.query.projection {

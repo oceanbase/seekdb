@@ -171,7 +171,7 @@ pub(super) fn prepare(
         b"",
         query,
         crate::select::SelectPurpose::Execute(mode),
-        || Ok(access),
+        access,
     )
     .map_err(|err| parsed.locate(err))?;
     if let Purpose::Cursor(Some(locator)) = purpose {

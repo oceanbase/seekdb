@@ -116,6 +116,7 @@ impl<'a, S: SchemaChange> Ddl<'a, S> {
         Ok(())
     }
 
+    #[inline(always)]
     fn execute_cluster<T>(
         &self,
         stage: impl FnOnce(ClusterEdit<'_>) -> error::Result<T>,
@@ -128,6 +129,7 @@ impl<'a, S: SchemaChange> Ddl<'a, S> {
 
     // Ownership and ACL edits lock the objects they change and pin
     // new role dependencies by OID. Never wait for them under the role barrier.
+    #[inline(always)]
     fn execute_with_role_dependencies<T>(
         &self, stage: impl FnOnce(catalog::CatalogEdit<'_>) -> error::Result<T>,
     ) -> error::Result<T> {
@@ -139,6 +141,7 @@ impl<'a, S: SchemaChange> Ddl<'a, S> {
 
     /// Keep each operation atomic for callers that handle individual errors.
     /// The session owns the enclosing SQL statement and its retry boundary.
+    #[inline(always)]
     fn execute<T>(
         &self,
         stage: impl FnOnce(CatalogEdit<'_>) -> error::Result<T>,
@@ -148,6 +151,7 @@ impl<'a, S: SchemaChange> Ddl<'a, S> {
 
     /// Read the transaction's current catalog without acquiring mutation privileges.
     /// Only names borrowed from syntax or the search path can escape the snapshot.
+    #[inline(always)]
     fn resolve<T>(&self, read: impl FnOnce(catalog::Resolver<'_, 'a>) -> error::Result<T>) -> error::Result<T> {
         let snapshot = self.storage.view()?;
         read(self.catalog.resolver(snapshot.as_ref()).with_search_path(self.path))
@@ -160,6 +164,7 @@ impl<'a, S: SchemaChange> Ddl<'a, S> {
         })
     }
 
+    #[inline(always)]
     fn with_catalog<T>(
         &self,
         stage: impl FnOnce(CatalogEdit<'_>) -> error::Result<T>,

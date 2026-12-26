@@ -737,7 +737,7 @@ pub(crate) fn builtin_namespace(oid: Oid) -> Oid {
 }
 
 fn procedure(p: &ProcedureSignature) -> Proc {
-    let implementation = procedure::implementation(p.oid);
+    let implementation = p.implementation();
     let name = p.name();
     let args = p.args();
     let mut row = Proc {

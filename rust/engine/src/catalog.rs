@@ -335,6 +335,7 @@ impl SchemaChange for CatalogTransaction<'_> {
         matches!(crate::transaction_failure(error), Some(error::transaction::Failure::DuplicateKey { .. }))
     }
 
+    #[inline(always)]
     fn with_savepoint<T>(&self, stage: impl FnOnce() -> error::Result<T>) -> error::Result<T> {
         self.engine.with_savepoint(self.tx, stage)
     }

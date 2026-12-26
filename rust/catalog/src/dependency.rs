@@ -15,7 +15,7 @@
 //! A database-local object address and the two indexed directions of pg_depend.
 use super::*;
 
-#[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
+#[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
 pub struct ObjectAddress {
     pub(crate) class_id: Oid,
     pub(crate) object_id: Oid,

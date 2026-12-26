@@ -165,11 +165,34 @@ def check_parameter_status(port, password):
         raise AssertionError("unsupported startup encoding accepted")
 
 
+def check_plain_startup(port):
+    ssl = struct.pack("!II", 8, 80877103)
+    gss = struct.pack("!II", 8, 80877104)
+    body = struct.pack("!I", 196608) + b"user\0root\0database\0test\0\0"
+    startup = struct.pack("!I", len(body) + 4) + body
+    for requests in ((ssl,), (gss,), (ssl, gss), (gss, ssl)):
+        with socket.create_connection(("127.0.0.1", port), timeout=3) as stream:
+            # Negotiation must leave any buffered StartupMessage intact.
+            stream.sendall(b"".join(requests) + startup)
+            for _ in requests:
+                assert stream.recv(1) == b"N"
+            assert stream.recv(1) == b"R"  # Authentication
+
+    # Direct TLS clients cannot fall back to a plaintext StartupMessage.
+    with socket.create_connection(("127.0.0.1", port), timeout=3) as stream:
+        stream.sendall(b"\x16")
+        try:
+            assert stream.recv(1) == b""
+        except ConnectionResetError:
+            pass
+
+
 def run_local_login(binary, work):
     directory = work / "local-login"
     log = work / "local-login.log"
     for password in (None, ""):
         with server(binary, directory, password, log, stop=signal.SIGTERM) as port:
+            check_plain_startup(port)
             check_parameter_status(port, "")
             with closing(connect(port, "")) as client:
                 assert client.execute("SELECT 1").fetchone() == (1,)
@@ -1015,6 +1038,12 @@ def check_array_parameters(client):
             ("SELECT %s::boolean[]", [True, False, None]),
         ):
             assert client.execute(sql, (values,), binary=binary).fetchone() == (values,)
+
+        # The same text needs quoting inside an array but must survive a scalar round trip verbatim.
+        text = r'a,b{"c"}\d'
+        labels = [text, "NULL", "", None]
+        row = client.execute("SELECT %s::varchar, %s::text[]", (text, labels), binary=binary).fetchone()
+        assert row == (text, labels)
 
         # regtype[] is an array of OIDs on the wire and type names in text.
         data = struct.pack("!9i", 1, 0, 2206, 2, 1, 4, 23, 4, 25) if binary else b"{integer,text}"

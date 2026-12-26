@@ -57,7 +57,9 @@ fn bind_columns_with_default<'a>(
     allow_lobs: bool,
     inherited: TextCollation,
 ) -> Result<Vec<ColumnDefinition>, ColumnError> {
-    bind_column_definitions(elements, allow_lobs, inherited, 1, false, None, Vec::new(), std::iter::empty())
+    bind_column_definitions(
+        &mut elements.into_iter(), allow_lobs, inherited, false, None, Vec::new(), &mut std::iter::empty(),
+    )
 }
 
 #[derive(Default)]
@@ -80,14 +82,13 @@ pub(crate) fn bind_create_columns<'a>(
     constraints: &mut InlineConstraints<'a>,
 ) -> Result<Vec<ColumnDefinition>, ColumnError> {
     bind_column_definitions(
-        elements,
+        &mut elements.into_iter(),
         allow_lobs,
         TextCollation::DEFAULT,
-        1,
         true,
         Some(constraints),
         Vec::new(),
-        std::iter::empty(),
+        &mut std::iter::empty(),
     )
 }
 
@@ -95,17 +96,16 @@ pub(crate) fn bind_expanded_columns<'a>(
     elements: impl IntoIterator<Item = &'a Node>,
     constraints: &mut InlineConstraints<'a>,
     inherited: Vec<ColumnDefinition>,
-    sources: impl Iterator<Item = Vec<ColumnDefinition>>,
+    mut sources: impl Iterator<Item = Vec<ColumnDefinition>>,
 ) -> Result<Vec<ColumnDefinition>, ColumnError> {
     bind_column_definitions(
-        elements,
+        &mut elements.into_iter(),
         true,
         TextCollation::DEFAULT,
-        1,
         true,
         Some(constraints),
         inherited,
-        sources,
+        &mut sources,
     )
 }
 
@@ -175,14 +175,13 @@ fn inherit_column(
 }
 
 fn bind_column_definitions<'a>(
-    elements: impl IntoIterator<Item = &'a Node>,
+    elements: &mut dyn Iterator<Item = &'a Node>,
     allow_lobs: bool,
     inherited: TextCollation,
-    primary_keys: usize,
     case_sensitive: bool,
     mut constraints: Option<&mut InlineConstraints<'a>>,
     mut columns: Vec<ColumnDefinition>,
-    mut sources: impl Iterator<Item = Vec<ColumnDefinition>>,
+    sources: &mut dyn Iterator<Item = Vec<ColumnDefinition>>,
 ) -> Result<Vec<ColumnDefinition>, ColumnError> {
     let text_default = inherited;
     let inherited = columns.len();
@@ -394,8 +393,8 @@ fn bind_column_definitions<'a>(
             }
         }
     }
-    if columns.iter().filter(|column| column.key_position != 0).count() > primary_keys {
-        return Err(if primary_keys == 0 { ColumnError::Unsupported } else { ColumnError::MultiplePrimaryKeys });
+    if columns.iter().filter(|column| column.key_position != 0).nth(1).is_some() {
+        return Err(ColumnError::MultiplePrimaryKeys);
     }
     for (column, explicit_null) in columns.iter_mut().zip(explicit_nullable) {
         if column.storage.autoincrement && (column.key_position != 1 || column.storage.has_current_default) {

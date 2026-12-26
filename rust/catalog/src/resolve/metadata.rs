@@ -222,10 +222,9 @@ impl Resolver<'_, '_> {
                 return Ok(());
             }
         }
-        let mut triggers = self.reader.children::<Trigger>(Oid(2701), class.oid)?;
-        triggers.sort_unstable_by(|a, b| a.tgname.cmp(&b.tgname));
         let mut ranks = std::collections::BTreeMap::<_, i64>::new();
-        for t in triggers {
+        // The (tgrelid, tgname) index yields the action order within the relation.
+        for t in self.reader.children::<Trigger>(Oid(2701), class.oid)? {
             if t.tgisinternal != 0 || t.tgtype & (4 | 8 | 16) == 0 { continue; }
             let condition = if owner {
                 self.trigger_condition_sql(&t, false)?.map_or(ScalarValue::NULL, text)

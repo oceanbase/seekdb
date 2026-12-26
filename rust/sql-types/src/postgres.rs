@@ -199,22 +199,40 @@ impl std::fmt::Display for Oid {
     fn fmt(&self,f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result { self.0.fmt(f) }
 }
 
+mod oid_index;
+use oid_index::{OidIndex, page_count};
+
+struct BuiltinType {
+    name: &'static str,
+    len: i16,
+    supports_value: bool,
+}
+
 macro_rules! types {
     (@value catalog_only) => { false };
     (@value) => { true };
     ($($id:ident = $oid:literal, $name:literal, $len:expr $(, $storage:ident)?;)+) => {
+        static TYPE_INDEX: OidIndex<{ page_count(Oid::BUILTINS) }> = OidIndex::new(Oid::BUILTINS);
+        static TYPES: [BuiltinType; Oid::BUILTINS.len()] = [
+            $(BuiltinType {
+                name: $name,
+                len: $len,
+                supports_value: types!(@value $($storage)?),
+            },)+
+        ];
+
         impl Oid {
             $(pub const $id: Self = Self($oid);)+
             pub const BUILTINS: &[Self] = &[$(Self::$id,)+];
 
             pub const fn is_builtin(self) -> bool {
-                matches!(self, $(Self::$id)|+)
+                TYPE_INDEX.get(self).is_some()
             }
 
             /// A pg_type entry can participate in overload resolution before
             /// there is a local representation for values of that type.
             pub const fn supports_value(self) -> bool {
-                match self { $(Self::$id => types!(@value $($storage)?),)+ _ => false }
+                match TYPE_INDEX.get(self) { Some(i) => TYPES[i].supports_value, None => false }
             }
 
             pub const fn as_builtin(self) -> Option<Self> {
@@ -223,11 +241,11 @@ macro_rules! types {
 
             /// Static pg_type metadata is available only for seeded types.
             pub const fn name(self) -> &'static str {
-                match self { $(Self::$id => $name,)+ _ => "<unregistered>" }
+                match TYPE_INDEX.get(self) { Some(i) => TYPES[i].name, None => "<unregistered>" }
             }
 
             pub const fn len_bytes(self) -> i16 {
-                match self { $(Self::$id => $len,)+ _ => 0 }
+                match TYPE_INDEX.get(self) { Some(i) => TYPES[i].len, None => 0 }
             }
         }
     };

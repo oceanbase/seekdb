@@ -203,7 +203,7 @@ fn compile_template(
         b"",
         query,
         crate::select::SelectPurpose::Execute(binding::state::Parameters::Prepared(&parameters)),
-        || Ok(access),
+        access,
     ).ok()?;
     let base = analyzed.single_base_table()?;
     base.primary_key?;
