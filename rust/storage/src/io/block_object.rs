@@ -526,7 +526,7 @@ pub(crate) struct SpanReader {
 /// The offsets and their immutable allocation travel together.
 pub(crate) struct SpanBatch {
     buffer: AlignedBuffer,
-    ranges: Vec<std::ops::Range<usize>>,
+    ranges: smallvec::SmallVec<[std::ops::Range<usize>; 1]>,
 }
 
 impl SpanBatch {
@@ -551,8 +551,8 @@ impl SpanReader {
         self.object.charge_index(bytes + self.region.lease_bytes(), limit)
     }
 
-    fn read_pages(&self, start: usize, end: usize) -> Result<AlignedBuffer, BlockError> {
-        let mut buf = block_buffer((end - start) as u64)?;
+    fn read_extent(&self, start: usize, end: usize) -> Result<AlignedBuffer, BlockError> {
+        let mut buf = AlignedBuffer::zeroed(end - start, self.region.read_alignment())?;
         let transfer = self.region.read_at(buf.as_mut_slice(), start as u64);
         transfer.result?;
         if transfer.bytes != end - start {
@@ -567,7 +567,7 @@ impl SpanReader {
         let id = self.object.reference().first;
         let size = self.region.len() as usize;
         let last = size - HEADER_PAGE_SIZE;
-        let page = self.read_pages(last, size)?;
+        let page = self.read_extent(last, size)?;
         let bytes = page.as_slice();
         let trailer = &bytes[HEADER_PAGE_SIZE - TRAILER..];
         let len = word(&trailer[4..8]) as usize;
@@ -580,8 +580,9 @@ impl SpanReader {
         let mut suffix = Vec::new();
         suffix.try_reserve_exact(len)?;
         if start < last {
-            let aligned = start / HEADER_PAGE_SIZE * HEADER_PAGE_SIZE;
-            let prefix = self.read_pages(aligned, last)?;
+            let alignment = self.region.read_alignment();
+            let aligned = start / alignment * alignment;
+            let prefix = self.read_extent(aligned, last)?;
             suffix.extend_from_slice(&prefix.as_slice()[start - aligned..end.min(last) - aligned]);
         }
         if end > last {
@@ -609,9 +610,10 @@ impl SpanReader {
             return Err(BlockError::InvalidHeader);
         }
         let start = HEADER + first.offset as usize;
-        let aligned = start / HEADER_PAGE_SIZE * HEADER_PAGE_SIZE;
-        let buffer = self.read_pages(aligned, (HEADER + end as usize).next_multiple_of(HEADER_PAGE_SIZE))?;
-        let mut ranges = Vec::with_capacity(spans.size_hint().0);
+        let alignment = self.region.read_alignment();
+        let aligned = start / alignment * alignment;
+        let buffer = self.read_extent(aligned, (HEADER + end as usize).next_multiple_of(alignment))?;
+        let mut ranges = smallvec::SmallVec::with_capacity(spans.size_hint().0);
         for span in spans {
             let offset = HEADER + span.offset as usize - aligned;
             let range = offset..offset + span.length as usize;
@@ -769,6 +771,62 @@ impl BatchReader<'_> {
         if self.offset != self.batch.0.members().len() {
             return Err(BlockError::InvalidHeader);
         }
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::io::{BlockConfig, FileSize};
+
+    #[test]
+    fn unaligned_spans_preserve_bytes_and_check_every_child() -> Result<(), BlockError> {
+        let dir = std::env::temp_dir().join(format!("storage-spans-{}", std::process::id()));
+        std::fs::create_dir(&dir)?;
+        let file = UnmarkedBlockFile::open(
+            &dir.join("blocks"),
+            BlockConfig {
+                block_size: 16384,
+                initial_size: FileSize::Bytes(32768),
+                direct_io: false,
+                punch_holes: false,
+            },
+            SpaceBudget::default(),
+            file_io::DirectoryDurability::Required,
+            &mut Default::default(),
+        )?
+        .finish_marking()?;
+        let mut writer = BlockObjectWriter::new(
+            &file,
+            GrowthPolicy { max_bytes: 32768, next_bytes: 0 },
+            SpaceBudget::default(),
+            BlockKind::Data,
+        )?;
+        let data: Vec<_> = (0..12000).map(|i| (i % 251) as u8).collect();
+        writer.append(&data)?;
+        let object = writer.finish_with_suffix(5000)?;
+        let reader = object.span_reader()?.unwrap();
+        assert_eq!(reader.read_suffix()?.unwrap(), data[7000..]);
+        let span = |start: usize, end: usize| VerifiedSpan {
+            offset: start as u32,
+            length: (end - start) as u32,
+            checksum: VerifiedSpan::checksum(&data[start..end]),
+        };
+        let mut spans = [span(4039, 4097), span(4097, 6999)];
+        let single = reader.read_spans(spans[..1].iter())?;
+        assert_eq!(single.get(0), &data[4039..4097]);
+        let batch = reader.read_spans(spans.iter())?;
+        assert_eq!(batch.get(0), single.get(0));
+        assert_eq!(batch.get(1), &data[4097..6999]);
+        spans[1].checksum ^= 1;
+        assert!(matches!(
+            reader.read_spans(spans.iter()),
+            Err(BlockError::ChecksumMismatch)
+        ));
+        drop((reader, object, file));
+        std::fs::remove_file(dir.join("blocks"))?;
+        std::fs::remove_dir(dir)?;
         Ok(())
     }
 }

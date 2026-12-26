@@ -147,6 +147,7 @@ struct State {
 }
 
 struct Inner {
+    direct_io: bool,
     span_cache: super::span_cache::SpanCache,
     index_bytes: std::sync::atomic::AtomicUsize,
     file: Arc<ExclusiveFile>,
@@ -472,6 +473,7 @@ impl UnmarkedBlockFile {
         match initialized {
             Ok(state) => Ok(Self {
                 inner: Arc::new(Inner {
+                    direct_io: config.direct_io,
                     index_bytes: Default::default(),
                     span_cache: Default::default(),
                     file: Arc::new(file),
@@ -1246,6 +1248,12 @@ impl BlockRegion {
     /// Only the durable map (or a file without one) permits a long-lived pin.
     pub(crate) fn cacheable(&self) -> bool {
         self.lease.durable || self.lease.inner.lock().map.is_none()
+    }
+
+    /// Buffered reads can address individual bytes. Direct reads require aligned
+    /// offsets, lengths and destination buffers.
+    pub(crate) fn read_alignment(&self) -> usize {
+        if self.lease.inner.direct_io { HEADER_PAGE_SIZE } else { 1 }
     }
 
     pub(crate) fn span_cache(&self) -> &super::span_cache::SpanCache {
