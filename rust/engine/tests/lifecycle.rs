@@ -2505,3 +2505,43 @@ fn point_lookups_skip_absent_binary_keys_after_recovery() {
     }
     assert_eq!(engine::thread_block_reads(), before);
 }
+
+#[test]
+fn competing_single_inserts_share_one_chain_and_recover_one_winner() {
+    const WRITERS: usize = 8;
+    let dir = tempdir().unwrap();
+    let db = open(dir.path(), true);
+    let id = create(&db);
+    let start = std::sync::Barrier::new(WRITERS);
+    let winners = thread::scope(|scope| {
+        let jobs: Vec<_> = (0..WRITERS).map(|i| {
+            let db = &db;
+            let start = &start;
+            scope.spawn(move || {
+                let tx = begin(db);
+                start.wait();
+                let value = i.to_be_bytes();
+                match db.write(&tx, id, Mutation::insert(b"k", &value)) {
+                    Ok(()) => {
+                        db.commit(&tx).unwrap();
+                        Some(value)
+                    }
+                    Err(engine::TabletError::Transaction(engine::TransactionError::Outcome(
+                        TxFailure::DuplicateKey { .. } | TxFailure::Conflict | TxFailure::StaleWrite,
+                    ))) => {
+                        db.abort(&tx).unwrap();
+                        None
+                    }
+                    other => panic!("unexpected insert result {other:?}"),
+                }
+            })
+        }).collect();
+        jobs.into_iter().filter_map(|j| j.join().unwrap()).collect::<Vec<_>>()
+    });
+    assert_eq!(winners.len(), 1);
+    assert_eq!(latest(&db, id).unwrap(), winners[0]);
+    flush(&db, id);
+    db.checkpoint().unwrap();
+    drop(db);
+    assert_eq!(latest(&open(dir.path(), false), id).unwrap(), winners[0]);
+}

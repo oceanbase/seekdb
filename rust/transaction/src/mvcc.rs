@@ -934,14 +934,20 @@ impl Rows {
     ) -> std::result::Result<Reservation<'a>, Arc<TabletIndex>> {
         let tablets = self.tablets.0.read().unwrap();
         let table = &tablets[&tablet];
+        if let [row] = mutations {
+            let insert = matches!(row.dml(), Some(Dml::Insert));
+            let (chain, inserted, pin) = table.try_reserve_one(row.key(), insert)
+                .ok_or_else(|| table.active().clone())?;
+            self.charge_reservation(row.key(), reserved_bytes(row), inserted);
+            return Ok(Reservation {
+                pin, active: BatchChains::One(chain), frozen: table.older().cloned().collect(),
+            });
+        }
         let (mut rows, pin) = table.try_begin_write().ok_or_else(|| table.active().clone())?;
         let frozen = table.older().cloned().collect();
         let mut reserve = |row: &Mutation<'_>| {
             self.reserve_in(&mut rows, row.key(), reserved_bytes(row), matches!(row.dml(), Some(Dml::Insert)))
         };
-        if let [row] = mutations {
-            return Ok(Reservation { pin, active: BatchChains::One(reserve(row)), frozen });
-        }
         let mut chains = BTreeMap::new();
         for row in mutations {
             chains.entry(row.key()).or_insert(reserve(row));
@@ -955,9 +961,13 @@ impl Rows {
 
     fn reserve_in(&self, rows: &mut memtable::ActiveRows<'_, VersionChain>, key: &[u8], bytes: usize, likely_new: bool) -> VersionChain {
         let (chain, inserted) = rows.reserve(key, likely_new);
+        self.charge_reservation(key, bytes, inserted);
+        chain
+    }
+
+    fn charge_reservation(&self, key: &[u8], bytes: usize, inserted: bool) {
         let charge = if inserted { bytes + resident_key_bytes(key) } else { bytes };
         self.retained_bytes.fetch_add(charge, Ordering::Relaxed);
-        chain
     }
 
     pub(crate) fn cancel_reservation(&mut self, tablet: TabletId, row: &Mutation<'_>) {

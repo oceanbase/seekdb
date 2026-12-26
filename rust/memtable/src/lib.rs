@@ -179,13 +179,37 @@ impl<C> Tablet<C> {
         if self.active.draining() {
             return None;
         }
-        let rows = match self.active.rows.try_write() {
-            Ok(rows) => ActiveRows(rows),
-            Err(TryLockError::WouldBlock) => return None,
-            Err(TryLockError::Poisoned(error)) => panic!("poisoned tablet index: {error}"),
+        // Short index edits often finish before a writer could drop and
+        // reacquire its transaction view. Never park under that view.
+        let mut retries = 64;
+        let rows = loop {
+            match self.active.rows.try_write() {
+                Ok(rows) => break ActiveRows(rows),
+                Err(TryLockError::WouldBlock) if retries > 0 => {
+                    retries -= 1;
+                    std::hint::spin_loop();
+                }
+                Err(TryLockError::WouldBlock) => return None,
+                Err(TryLockError::Poisoned(error)) => panic!("poisoned tablet index: {error}"),
+            }
         };
         self.active.writers.fetch_add(1, Ordering::Relaxed);
         Some((rows, WritePin(self.active.clone())))
+    }
+
+    /// Allocate the common insert's key and empty chain outside the exclusive
+    /// index edit. Concurrent inserts must still converge on the same chain.
+    pub fn try_reserve_one(&self, key: &[u8], likely_new: bool) -> Option<(C, bool, WritePin<C>)>
+    where
+        C: Default + Clone,
+    {
+        let candidate = likely_new.then(|| (Arc::from(key), C::default()));
+        let (mut rows, pin) = self.try_begin_write()?;
+        let (chain, inserted) = match candidate {
+            Some((owned, chain)) => rows.insert_or_get(owned, || chain),
+            None => rows.reserve(key, false),
+        };
+        Some((chain, inserted, pin))
     }
 
     pub fn writing(&self) -> bool {
@@ -528,16 +552,24 @@ impl<C> Rows<C> {
     where
         C: Default + Clone,
     {
-        *self.writes_since_sample.get_mut() = true;
         if !likely_new {
+            *self.writes_since_sample.get_mut() = true;
             if let Some(chain) = self.get(key) {
                 return (chain.clone(), false);
             }
         }
-        match self.by_key.entry(Arc::from(key)) {
+        self.insert_or_get(Arc::from(key), C::default)
+    }
+
+    fn insert_or_get(&mut self, key: Arc<[u8]>, make_chain: impl FnOnce() -> C) -> (C, bool)
+    where
+        C: Clone,
+    {
+        *self.writes_since_sample.get_mut() = true;
+        match self.by_key.entry(key) {
             Entry::Occupied(slot) => (self.slots[*slot.get()].1.clone(), false),
             Entry::Vacant(entry) => {
-                let chain = C::default();
+                let chain = make_chain();
                 self.slots.push((Arc::clone(entry.key()), chain.clone()));
                 entry.insert(self.slots.len() - 1);
                 (chain, true)
