@@ -233,6 +233,7 @@ def main():
     parser.add_argument("--pgtest", type=Path, help="prebuilt sqltest binary (default: go run)")
     parser.add_argument("--seekdb", type=Path, help="rebuilt server for pgtest and recovery scripts")
     parser.add_argument("--run-dir", type=Path, help="parent directory for pgtest instances")
+    parser.add_argument("--case-timeout", help="override pgtest's per-attempt timeout, e.g. 30m")
     parser.add_argument("-j", type=int, default=1, help="pgtest workers")
     args = parser.parse_args()
     if args.paths and args.since:
@@ -257,6 +258,8 @@ def main():
     else:
         runner = ["go", "-C", str(ROOT / "tools/sqltest"), "run", "."]
     runner += ["--test-root", str(PG)]
+    if args.case_timeout is not None:
+        runner.extend(["--case-timeout", args.case_timeout])
     cases = set()
     if plan.hints or plan.files or plan.full:
         names = set(output(*runner, "--list-cases").splitlines())
