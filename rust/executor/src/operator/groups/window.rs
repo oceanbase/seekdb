@@ -523,7 +523,7 @@ pub(crate) fn window_rows<E: From<Error> + From<MemoryLimit>>(
                         &rows[index],
                         &frame.expressions,
                         layout,
-                        eval,
+                        &eval,
                         &mut state_memory,
                         if index < overlap_end { &retained } else { &[] },
                     ).map_err(GroupError::into_operator::<E>)?;

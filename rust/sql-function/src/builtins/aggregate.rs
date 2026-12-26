@@ -39,6 +39,7 @@ pub enum AggregateState {
 }
 
 impl AggregateState {
+    #[inline]
     pub fn retained_bytes(&self) -> usize {
         match self {
             Self::Scalar(value) => value.retained_payload_bytes(),
@@ -292,6 +293,7 @@ impl AggregateInfo {
         self.advance_inputs(state, value, None, None)
     }
 
+    #[inline]
     pub fn advance_inputs(&self, state: AggregateState, value: Option<&ScalarValue>,
         second: Option<&ScalarValue>, context: Option<&crate::FunctionContext<'_>>) -> Result<AggregateState, FunctionError> {
         if self.strict && (value.is_some_and(ScalarValue::is_null) || second.is_some_and(ScalarValue::is_null)) {

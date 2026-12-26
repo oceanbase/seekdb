@@ -417,6 +417,7 @@ impl Group {
         )
     }
 
+    #[inline]
     fn accumulate<E: From<Error> + From<MemoryLimit>>(
         &mut self,
         row: &[ScalarValue],
@@ -425,7 +426,7 @@ impl Group {
         eval: physical_expr::EvalContext<'_>,
         memory: &mut crate::operator::memory::Reservation,
     ) -> Result<(), E> {
-        self.advance_except(row, expressions, layout, eval, memory, &[])
+        self.advance_except(row, expressions, layout, &eval, memory, &[])
             .map_err(GroupError::into_operator)
     }
 
@@ -434,7 +435,7 @@ impl Group {
         row: &[ScalarValue],
         expressions: &[AggregateExpr],
         layout: &RowLayout,
-        eval: physical_expr::EvalContext<'_>,
+        eval: &physical_expr::EvalContext<'_>,
         memory: &mut crate::operator::memory::Reservation,
         retained: &[bool],
     ) -> Result<(), GroupError> {
@@ -484,9 +485,9 @@ impl Group {
                         _ => return Err(Error::InvalidProgram.into()),
                     };
                     if *presorted && *distinct {
-                        acc.advance_distinct(program, row, *slot, *filter, order, layout, eval)?;
+                        acc.advance_distinct(program, row, *slot, *filter, order, layout, *eval)?;
                     } else {
-                        acc.advance(program,row,*slot,*filter,eval)?;
+                        acc.advance(program,row,*slot,*filter,*eval)?;
                     }
                     memory.grow(acc.bytes())?;
                     *state = State::User(acc);
@@ -560,7 +561,7 @@ impl Group {
                         *last = Some(value.clone());
                     }
                     if let State::Json { data, .. } = state {
-                        data.push(expr, row, layout, eval, memory)?;
+                        data.push(expr, row, layout, *eval, memory)?;
                         continue;
                     }
                     let State::Array { array, .. } = state else { return Err(Error::InvalidProgram.into()) };

@@ -27,6 +27,7 @@ impl Accumulator {
         Self(call.function().initial.clone())
     }
 
+    #[inline]
     pub(super) fn advance(
         &mut self,
         call: &AggregateCall,
