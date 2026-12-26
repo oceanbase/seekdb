@@ -485,7 +485,6 @@ impl Reader<'_> {
     pub(super) fn record_dependents(self, ty: Oid) -> Result<Vec<Dependency>, Error> {
         let mut records = Vec::new();
         for dep in self.incoming(ObjectAddress::row_type(ty))? {
-            // A typed table has its own row type and follows ALTER TABLE.
             // Include users of a companion array without treating the
             // internally generated pg_type row as a stored datum.
             if dep.classid == TypeDefinition::DEF.oid {
