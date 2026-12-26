@@ -70,8 +70,11 @@ jobs:
       - name: Clippy
         run: cargo clippy --locked --workspace
 
-      - name: Rust workspace tests
-        run: cargo test --locked --workspace
+      - name: Run Rust integration suites
+        run: cargo test --locked --workspace --test '*'
+
+      - name: Check public API examples
+        run: cargo test --locked --workspace --doc
 
       # Compile Windows code on Linux; this does not run Windows tests.
       - name: check windows target

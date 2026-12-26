@@ -71,16 +71,15 @@ Cargo spelling. For the actual dependency graph use the command in
 
 Use the graph to identify downstream consumers. For shared interfaces, agree
 on the signature and land the provider before callers. Keep feature flags
-with their consumers and run `cargo test --locked -p <package>` alongside the
-workspace tests. Use the integration cases below to check behavior across
-boundaries.
+with their consumers. Select the [integration suite](README.md#testing) that
+observes the changed behavior, including callers across package boundaries.
 
 | Contract | Regression entry points |
 | --- | --- |
 | Named scopes, shadowing and deferred constraints | `transaction.savepoint_scopes`, `transaction.deferred_subtransaction`, `concurrency.write_abort_scope`, `ddl.versioned_record_layouts` |
 | Setting units and input diagnostics | `settings.work_mem`, `catalog.input_validation`, `dml.array_literal_input`, `dml.date_input` |
 | Join eligibility and slot coordinates | `dml.partition_lateral_probe`, `dml.lateral_cached_filter`, `dml.lateral_driver_key`, `dml.unique_pairs` |
-| Checkpoints, tablet effects and column widths | Internal tests in `transaction`, `engine`, `storage`, plus `recovery.column_compression` and `tests/recovery/allocation_crash.py` |
+| Checkpoints, tablet effects and column widths | Cargo targets `checkpoint_recovery`, `transactions`, `lifecycle` and `durability`, plus `recovery.column_compression` and `tests/recovery/allocation_crash.py` |
 
 ## Decision record
 
@@ -133,6 +132,19 @@ width and extended cell rules across microblock codecs. Keep independent
 test vectors. Removing an uncalled builder does not retire the data written
 by previous producers. Preserve image encoding, recovery effects, key
 cleanup and the public index column contract.
+
+### 7. Exercise behavior through production entry points
+
+Exercise service behavior through the protocol, including restart and failure
+paths. For example, column privileges must survive reopening an indexed
+table and a failed materialized view refresh must preserve its previous rows.
+Both scenarios cross boundaries that an in-process catalog fixture can skip.
+
+Use component integration when SQL cannot express the input. Checkpoint
+recovery imports independent historical bytes with an actual WAL, promotes
+the recovered engine and checks the next exported image. Local records use
+the KV backend to check rollback and ordering after reopening the store.
+Keep each assertion with the entry point that can observe its failure.
 
 ## Work queue and decision boundaries
 

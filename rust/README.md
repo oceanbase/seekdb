@@ -1,5 +1,37 @@
 # Rust workspace boundaries
 
+## Testing
+
+Choose the narrowest integration scenario that observes the user's contract.
+Extend an existing scenario when its setup already reaches the affected path.
+
+| Behavior | Entry point | Example |
+| --- | --- | --- |
+| SQL, diagnostics, settings and permissions | PostgreSQL client against the running server | `settings.postgres`, `recovery.column_grants` |
+| Recovery across process termination | Existing restart sequences in pgtest or the recovery drivers | `ddl.materialized_view`, `tests/recovery/allocation_crash.py` |
+| Connections and wire protocol | Native server drivers under `tests/recovery/` | `native_server.py`, `postgres_copy.py` |
+| Embedded storage, WAL and transaction APIs | A crate's `tests/` target using real collaborating components | `local/tests/persistence.rs`, `transaction/tests/checkpoint_recovery.rs` |
+
+Run from the repository root with a populated Cargo cache.
+
+```sh
+cargo test --locked --offline -p transaction --test checkpoint_recovery
+cargo test --locked --offline --workspace --test '*'
+cargo test --locked --offline --workspace --doc
+```
+
+The quoted wildcard lets Cargo select external test targets across packages.
+The last command checks public examples and compile-time API restrictions.
+For a service change, also run the relevant [pgtest cases](../tools/sqltest/README.md)
+against the rebuilt server. A crate with no integration target can pass
+`cargo test -p <package>` without exercising its behavior.
+
+Keep unit tests out of product source. The architecture check rejects
+test-only declarations recognized by RefPact in workspace libraries and
+binaries. It does not expand arbitrary macros or infer whether an external
+test exercises a real integration. Review those boundaries when adding a
+scenario. Do not expose private functions just to drive a test.
+
 ## Verify the boundary
 
 Run `./build.py init` once to install the build and analysis tools.
