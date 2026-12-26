@@ -937,18 +937,20 @@ fn batch_reads_keep_duplicates_gaps_and_order_across_sealed_indexes() {
     let rows = keys.iter().map(|k| Mutation::put(k, k)).collect::<Vec<_>>();
     write(&engine, &tx, id, &rows).unwrap();
     engine.commit(&tx).unwrap();
-    let before = engine.snapshot(None).unwrap();
+    let mut views = vec![(engine.snapshot(None).unwrap(), keys[5].as_slice())];
     drop(engine.freeze_for_publication(id, 0).unwrap());
-    let tx = engine.begin(Isolation::ReadCommitted, false).unwrap();
-    write(&engine, &tx, id, &[Mutation::put(&[5], b"new")]).unwrap();
-    engine.commit(&tx).unwrap();
-    drop(engine.freeze_for_publication(id, 0).unwrap());
-    let after = engine.snapshot(None).unwrap();
-    for (snapshot, changed) in [(&before, false), (&after, true)] {
+    for value in [b"second".as_slice(), b"third", b"fourth"] {
+        let tx = engine.begin(Isolation::ReadCommitted, false).unwrap();
+        write(&engine, &tx, id, &[Mutation::put(&keys[5], value)]).unwrap();
+        engine.commit(&tx).unwrap();
+        drop(engine.freeze_for_publication(id, 0).unwrap());
+        views.push((engine.snapshot(None).unwrap(), value));
+    }
+    for (snapshot, visible) in &views {
         let lease = snapshot.pin_physical(id, None).unwrap();
         let expected_value = |key: u8| match key {
             129 => None,
-            5 if changed => Some(b"new".to_vec()),
+            5 => Some(visible.to_vec()),
             _ => Some(vec![key]),
         };
         let mut inputs = [[0_u8], [1], [5], [5], [6], [73], [74], [127], [129]];
@@ -962,7 +964,7 @@ fn batch_reads_keep_duplicates_gaps_and_order_across_sealed_indexes() {
             inputs.reverse();
         }
 
-        // Key 5 is present in both frozen generations. Each snapshot must
+        // Key 5 is present in all four frozen generations. Each snapshot must
         // emit it exactly once, even at a range boundary or a page limit.
         let scan = |lower, upper, reverse, limit| {
             lease.scan_changes(transaction::ScanRange { lower, upper, reverse, limit })
