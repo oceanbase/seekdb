@@ -23,6 +23,8 @@
 | `33b514ec4e` | 角色和路径、授权与撤销、定义者权限、保存点后的设置、触发器和嵌套调用 | 原生 Release 38/38 通过，包括 [plpgsql_attempt_settings](../../../tests/pgtest/cases/ddl/t/plpgsql_attempt_settings.test)、[guarded_definer](../../../tests/pgtest/cases/ddl/t/guarded_definer.test)、[expression_rebind](../../../tests/pgtest/cases/dml/t/expression_rebind.test) |
 | `9da0e46914`、`b314a81aaa` | 两个不同宽度的输出、转发列、跨类型 NULL、常量的声明兼容性和错误后复用 | 7 个投影用例改前改后均通过。用源列范围替代目标范围、取消类型兼容检查、拒绝跨类型 NULL 均触发断言。恢复后通过。正式实现通过 physical-expr 88、executor 31、physical-plan 2、sql-function 40 项库测试及 `cargo check -p sql` |
 
+按 `b314a81aaa` 的 Rust 源码构建隔离原生 Release，复测了输出列绑定后的行为。3 个 worker 共运行 60 项 pgtest，全部通过，没有跳过、重试或启动失败。用同一个 libpq 客户端分别连接该构建与 PG 19。18 个操作的列名、类型 OID、长度、类型修饰符、返回值和选取的诊断字段全部一致。
+
 ### 重要边界
 
 - [输入与错误](../../../tests/pgtest/cases/dml/t/expression_inputs.test)覆盖实表、绑定参数和过程表达式。过程参数 `(a, unused, b)` 含未使用的文本槽，循环按 `b, a, i, b` 的顺序读取。预期先得 33 和 −12，随后得到 NULL 和 33，分别约束重复取值、重绑和 NULL 恢复。
