@@ -1,0 +1,12 @@
+[package]
+name = "wasm-provider"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+extension-api.workspace = true
+wasm-runtime = { path = "../wasm-runtime" }

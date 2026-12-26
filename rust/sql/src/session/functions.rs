@@ -198,7 +198,7 @@ pub(super) struct Calls<'a> {
     statement: sql_session::StatementSession<'a>,
     clock: crate::temporal::StatementClock,
     names: crate::RelationNames<'a>,
-    wasm: RefCell<std::collections::BTreeMap<Oid, wasm_runtime::Execution>>,
+    wasm: RefCell<std::collections::BTreeMap<Oid, crate::wasm::Execution>>,
     counters: RefCell<std::collections::BTreeMap<Oid, catalog::SequenceCounter>>,
     control: ExecControl<'a>,
     expressions: ExpressionState,

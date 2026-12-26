@@ -80,6 +80,16 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "f2032f911046de80f0a198e0901378627c33f59ea0ac00e363d481118bd70a53"
 
 [[package]]
+name = "backup-provider"
+version = "0.1.0"
+dependencies = [
+ "extension-api",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+]
+
+[[package]]
 name = "base64"
 version = "0.22.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -727,6 +737,21 @@ dependencies = [
  "sql-function",
  "sql-types",
  "values",
+]
+
+[[package]]
+name = "extension-api"
+version = "0.1.0"
+
+[[package]]
+name = "extension-host"
+version = "0.1.0"
+dependencies = [
+ "extension-api",
+ "libc",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
 ]
 
 [[package]]
@@ -1949,10 +1974,13 @@ dependencies = [
  "charset",
  "chrono",
  "error",
+ "extension-api",
+ "extension-host",
  "fallible-iterator",
  "file-io",
  "futures-channel",
  "futures-util",
+ "getrandom 0.4.3",
  "kv",
  "kv-api",
  "libc",
@@ -1963,6 +1991,9 @@ dependencies = [
  "postgres-protocol",
  "postgres-types",
  "rustix",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
  "socket2",
  "sql",
  "sql-error",
@@ -2098,6 +2129,7 @@ dependencies = [
  "engine",
  "error",
  "executor",
+ "extension-api",
  "fulltext",
  "json",
  "kv",
@@ -2128,7 +2160,6 @@ dependencies = [
  "values",
  "variables",
  "wal",
- "wasm-runtime",
  "windows-sys 0.61.2",
 ]
 
@@ -2691,6 +2722,14 @@ dependencies = [
  "indexmap",
  "wasm-encoder",
  "wasmparser",
+]
+
+[[package]]
+name = "wasm-provider"
+version = "0.1.0"
+dependencies = [
+ "extension-api",
+ "wasm-runtime",
 ]
 
 [[package]]

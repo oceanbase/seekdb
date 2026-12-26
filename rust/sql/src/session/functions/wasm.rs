@@ -52,7 +52,7 @@ impl Session {
             .map_err(failure)?;
         Ok(query::FunctionBody::Wasm {
             library: module.to_owned(),
-            digest: wasm_runtime::Runtime::digest(&bytes),
+            digest: crate::wasm::Runtime::digest(&bytes),
             result,
         })
     }
@@ -61,7 +61,7 @@ impl Session {
 impl Calls<'_> {
     pub(super) fn invoke_wasm(&self, oid: Oid, args: &[ScalarValue]) -> error::Result<ScalarValue> {
         use std::collections::btree_map::Entry;
-        use wasm_runtime::{Output, Runtime};
+        use crate::wasm::{Output, Runtime};
         if args.iter().any(ScalarValue::is_null) {
             return Ok(ScalarValue::NULL);
         }

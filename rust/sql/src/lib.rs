@@ -62,13 +62,14 @@ mod settings;
 mod statement;
 mod system_view;
 mod extensions;
+mod wasm;
 mod temporal;
 pub use temporal::StatementClock;
 mod write;
 
 #[derive(Clone)]
 pub struct RowStore {
-    wasm: std::sync::Arc<wasm_runtime::Runtime>,
+    wasm: std::sync::Arc<crate::wasm::Runtime>,
     languages: LanguageRegistry,
     engine: std::sync::Arc<engine::DatabaseStore>,
     cache: std::sync::Arc<::catalog::Cache>,

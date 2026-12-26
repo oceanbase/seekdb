@@ -95,7 +95,9 @@ fn run(config: Arc<Config>, instance_lock: &mut InstanceLock) -> io::Result<()> 
     };
     shutdown::install()?;
     let data_directory = Path::new(settings.effective.text(Key::DataDirectory));
-    let instance = Instance::start(data_directory)?;
+    let packages = extension_host::Packages::load(env::var_os("SEEKDB_PACKAGES").as_deref().map(Path::new))?;
+    let mut instance = Instance::start(data_directory)?;
+    if let Some(wasm) = packages.wasm { instance.main.enable_wasm(wasm)?; }
     let database = &instance.main;
     database.initialize_with_password(password.as_deref())
         .map_err(|error| io::Error::other(format!("open SQL catalog: {error:?}")))?;

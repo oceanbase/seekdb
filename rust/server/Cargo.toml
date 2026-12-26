@@ -9,6 +9,12 @@ name = "seekdb"
 path = "src/main.rs"
 
 [dependencies]
+extension-api.workspace = true
+extension-host.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sha2 = "0.10"
+getrandom = "0.4"
 file-io = { workspace = true }
 plpgsql = { workspace = true }
 charset = { workspace = true }
