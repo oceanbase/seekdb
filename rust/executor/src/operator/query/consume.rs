@@ -123,10 +123,10 @@ fn rows<R: StatementReader>(
             function_rows(function, *ordinality, inputs.parameters, eval, &mut charge)?;
         loop {
             control.check_with_poll(eval.interrupt_poll)?;
-            let Some(row) = source.next() else {
+            let Some(row) = super::next_function_row(&mut source)? else {
                 return Ok(());
             };
-            consume(row?.as_slice())?;
+            consume(row.as_slice())?;
         }
     }
     InputConsumer::Rows(consume)

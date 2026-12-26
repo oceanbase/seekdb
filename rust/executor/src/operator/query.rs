@@ -516,7 +516,7 @@ fn instantiate_node<R: StatementReader>(
             send_rows(
                 Scan(|| {
                     check()?;
-                    Ok(rows.next().transpose()?.map(physical_expr::SetRow::into_values))
+                    Ok(next_function_row(&mut rows)?.map(physical_expr::SetRow::into_values))
                 }),
                 run,
             )
@@ -1802,6 +1802,15 @@ fn execute_probe<R: StatementReader>(
     } else {
         result.unwrap_or(ScalarValue::NULL)
     })
+}
+
+/// Preserve lazy function errors at the scan boundary without wrapping
+/// every source in a second boxed iterator.
+#[inline]
+fn next_function_row(
+    rows: &mut physical_expr::SetRows,
+) -> Result<Option<physical_expr::SetRow>, Error> {
+    Ok(rows.next().transpose()?)
 }
 
 fn function_rows(

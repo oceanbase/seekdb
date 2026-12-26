@@ -43,8 +43,8 @@ pub use context::{with_standalone_context, EvalContext, Warning};
 pub use control::{ExecControl, InterruptPoll};
 pub use diagnostic::interruption_diagnostic;
 pub use error::Error;
-pub use evaluate::{matches_filter, SetRows};
-pub use sql_function::SetRow;
+pub use evaluate::matches_filter;
+pub use sql_function::{SetRow, SetRows};
 pub use expression::{
     CaseSelector, ExpressionGroup, FunctionAssertion, FunctionNotice, InputSlot, IntegerMembership,
     PhysicalExpr, PhysicalExprKind, PreparedComparison, PreparedSubjectComparison, SubjectCast,

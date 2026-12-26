@@ -731,7 +731,7 @@ impl<C: Cursor> Cursor for Rows<'_, C> where C::Error: From<physical_expr::Error
             }
             Self::Scan(cursor) => Ok(cursor.advance()?.map(Item::Scan)),
             Self::Generated(layout, rows, current, _reservation) => {
-                *current = rows.next().transpose()?;
+                *current = super::next_function_row(rows)?;
                 Ok(current.as_ref().map(|row| Item::Saved(layout, row.as_slice())))
             }
             Self::Saved(layout, rows) => Ok(rows.next().map(|row| Item::Saved(layout, row))),

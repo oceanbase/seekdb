@@ -14,7 +14,7 @@
 
 //! Evaluate expressions using the current row, execution services and call arguments.
 
-use crate::state::ProjectionMemo;
+use crate::{state::ProjectionMemo, SetRows};
 use super::{
     diagnostic_value, postgres, record,
     with_standalone_context, program::{Frame, InputValue, Operand, Program}, Error, EvalContext, FunctionAssertion,
@@ -488,8 +488,9 @@ impl PhysicalExpr {
             let row = vec![ScalarValue::NULL; width];
             return Ok(Box::new(std::iter::once(Ok(row.into()))));
         }
-        let rows = context.functions.services.call_set_in(function, &args, self.result_type(), sql_function::SetContext { fields, reserve })?;
-        Ok(Box::new(rows.map(|row| row.map_err(Error::from))))
+        Ok(context.functions.services.call_set_in(
+            function, &args, self.result_type(), sql_function::SetContext { fields, reserve },
+        )?)
     }
 
     pub fn evaluate_without_row(&self, parameters: &[ScalarValue], context: EvalContext<'_>) -> Result<ScalarValue, Error> {
@@ -549,6 +550,3 @@ pub fn matches_filter(
     }
     Ok(true)
 }
-
-/// Rows are evaluated on demand; the next value can fail after startup.
-pub type SetRows = sql_function::SetRows<Error>;

@@ -16,7 +16,8 @@
 use crate::FunctionError;
 use values::ScalarValue;
 
-pub type SetRows<E = FunctionError> = Box<dyn Iterator<Item = Result<SetRow, E>> + Send>;
+/// Pulling the next member may fail after startup.
+pub type SetRows = Box<dyn Iterator<Item = Result<SetRow, FunctionError>> + Send>;
 
 /// Keep scalar outputs inline until a consumer requires an owned tuple.
 /// A tuple preserves its full arity, including zero or one column.
