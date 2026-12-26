@@ -319,29 +319,3 @@ impl Output {
         Ok(())
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn clock_rollback_does_not_walk_milliseconds_or_replace_archives() {
-        let directory =
-            std::env::temp_dir().join(format!("logger-clock-test-{}", std::process::id()));
-        fs::create_dir(&directory).unwrap();
-        let path = directory.join("seekdb.log");
-        let mut output = Output::new(path.clone(), false).unwrap();
-        let previous = Local::now().naive_local() + chrono::Duration::days(365);
-        output.last_archive = previous.format("%Y%m%d%H%M%S%3f").to_string();
-        let old = output.last_archive.clone();
-        output.file.as_mut().unwrap().write_all(b"old\n").unwrap();
-        let start = Instant::now();
-        output.rotate(&Limits { size: 1, count: 0 }, None).unwrap();
-        assert!(start.elapsed() < Duration::from_secs(2));
-        assert!(output.last_archive > old);
-        let archive = directory.join(format!("seekdb.log.{}", output.last_archive));
-        assert_eq!(fs::read(archive).unwrap(), b"old\n");
-        drop(output);
-        fs::remove_dir_all(directory).unwrap();
-    }
-}

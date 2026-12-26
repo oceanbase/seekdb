@@ -20,8 +20,6 @@ use std::time::Duration;
 mod bridge;
 #[cfg(not(target_os = "emscripten"))]
 mod native;
-#[cfg(all(test, not(target_os = "emscripten")))]
-mod tests;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Protocols {

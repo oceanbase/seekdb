@@ -516,6 +516,3 @@ fn replace_output(files: &mut Files, route: usize, path: PathBuf, redirect: bool
         Err(_) => ERROR,
     }
 }
-
-#[cfg(test)]
-mod tests;

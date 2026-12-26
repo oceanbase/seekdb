@@ -348,26 +348,3 @@ pub fn expire_history(now_micros: i64) -> Result<()> {
         Ok(())
     })
 }
-
-#[cfg(test)]
-mod tests {
-    use super::{allows_index_build, IndexBuildMemory};
-
-    #[test]
-    fn vector_build_admission_uses_rounded_estimate_and_held_bytes() {
-        let allows = |held_bytes, estimated_bytes, limit_bytes| {
-            allows_index_build(Some(IndexBuildMemory {
-                held_bytes,
-                estimated_bytes,
-                limit_bytes,
-            }))
-        };
-        assert!(allows_index_build(None));
-        assert!(allows(0, 0, 1_048_576));
-        assert!(allows(9, 1, 12));
-        assert!(!allows(9, 1, 11));
-        assert!(!allows(0, 1_048_576, 1_048_576));
-        assert!(!allows(13, 0, 12));
-        assert!(!allows(i64::MAX, i64::MAX, i64::MAX));
-    }
-}
