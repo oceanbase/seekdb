@@ -927,6 +927,8 @@ fn rejected_first_reservation_does_not_nominate_an_empty_tablet() {
 
 #[test]
 fn batch_reads_keep_duplicates_gaps_and_order_across_sealed_indexes() {
+    use std::ops::Bound::{Excluded, Included};
+
     let (_dir, engine) = new_engine();
     engine.set_memory_budget(0);
     let id = TabletId(24);
@@ -944,19 +946,44 @@ fn batch_reads_keep_duplicates_gaps_and_order_across_sealed_indexes() {
     let after = engine.snapshot(None).unwrap();
     for (snapshot, changed) in [(&before, false), (&after, true)] {
         let lease = snapshot.pin_physical(id, None).unwrap();
+        let expected_value = |key: u8| match key {
+            129 => None,
+            5 if changed => Some(b"new".to_vec()),
+            _ => Some(vec![key]),
+        };
         let mut inputs = [[0_u8], [1], [5], [5], [6], [73], [74], [127], [129]];
         for _ in 0..2 {
             let keys = inputs.iter().map(|k| &k[..]).collect::<Vec<_>>();
-            let expected = inputs.iter().map(|k| match k[0] {
-                129 => None,
-                5 if changed => Some(b"new".to_vec()),
-                _ => Some(k.to_vec()),
-            }).collect::<Vec<_>>();
+            let expected = inputs.iter().map(|k| expected_value(k[0])).collect::<Vec<_>>();
             assert_eq!(engine.reader().read_batch(snapshot, id, &keys).unwrap(), expected);
             let overlay = lease.read_changes(&keys).unwrap().into_iter()
                 .map(|change| change.and_then(|c| c.value)).collect::<Vec<_>>();
             assert_eq!(overlay, expected);
             inputs.reverse();
+        }
+
+        // Key 5 is present in both frozen generations. Each snapshot must
+        // emit it exactly once, even at a range boundary or a page limit.
+        let scan = |lower, upper, reverse, limit| {
+            lease.scan_changes(transaction::ScanRange { lower, upper, reverse, limit })
+                .unwrap()
+                .into_iter()
+                .map(|row| (row.key, row.value))
+                .collect::<Vec<_>>()
+        };
+        let row = |key| (vec![key], expected_value(key));
+        for reverse in [false, true] {
+            let (first, last) = if reverse { (6, 4) } else { (4, 6) };
+            assert_eq!(
+                scan(Excluded(&keys[3]), Included(&keys[6]), reverse, 4),
+                [row(first), row(5), row(last)]
+            );
+            assert_eq!(
+                scan(Included(&keys[4]), Excluded(&keys[7]), reverse, 2),
+                [row(first), row(5)]
+            );
+            assert_eq!(scan(Included(&keys[5]), Included(&keys[5]), reverse, 2), [row(5)]);
+            assert!(scan(Excluded(&keys[5]), Excluded(&keys[6]), reverse, 2).is_empty());
         }
     }
 }
