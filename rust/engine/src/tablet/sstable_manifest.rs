@@ -384,20 +384,6 @@ impl Store {
         Ok(views)
     }
 
-    pub(crate) fn pin_groups(
-        &self,
-        [data, index]: [Vec<TabletId>; 2],
-    ) -> std::result::Result<[Vec<Arc<TabletView>>; 2], super::Error> {
-        let _publish = self.publication()?;
-        let snapshot = self.metadata.snapshot()?;
-        let pin = |tablets: Vec<TabletId>| {
-            tablets.into_iter().map(|id| {
-                self.load(id, &snapshot)?.ok_or(super::Error::UnregisteredTablet(id))
-            }).collect::<std::result::Result<Vec<_>, _>>()
-        };
-        Ok([pin(data)?, pin(index)?])
-    }
-
     // Serialize commits and paired snapshots. Pure view readers never wait
     // on a metadata transaction, including the file backend's sync.
     fn publication(&self) -> Result<std::sync::MutexGuard<'_, Space>> {

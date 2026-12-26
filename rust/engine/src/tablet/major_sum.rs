@@ -11,17 +11,12 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use std::{
-    num::NonZeroUsize,
-    ops::Bound,
-    sync::{Arc, TryLockError, Weak},
-    time::Instant,
-};
+//! Stored major column sums, ordered by descending snapshot version.
 
-use transaction::{TabletId, visit_column_row};
+use std::ops::Bound;
+use transaction::TabletId;
 
-use super::{Error, PhysicalTablet, TabletStore, committed_scan::CommittedScan, metadata::Key};
-
+use super::{metadata::Key, Error, PhysicalTablet};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) struct MajorColumnSum {
@@ -57,160 +52,7 @@ impl MajorColumnSum {
     }
 }
 
-pub(crate) struct MajorSumBuild {
-    store: Weak<TabletStore>,
-    physical: PhysicalTablet,
-    scan: CommittedScan,
-    total: MajorColumnSum,
-    scanned: bool,
-}
-
-impl TabletStore {
-    /// Pin the published physical rows at the requested major cutoff.
-    /// An installed sum for the same cutoff needs no rebuild.
-    pub fn start_major_sum(
-        self: &Arc<Self>,
-        tablet: TabletId,
-        version: u64,
-        column: u32,
-    ) -> Result<Option<MajorSumBuild>, Error> {
-        if version == 0 || column == 0 {
-            return Err(Error::InvalidExport);
-        }
-        let physical = self.pin(tablet)?;
-        if let Some(installed) = physical.major_sum(version)? {
-            if installed.version == version {
-                return if installed.column == column {
-                    Ok(None)
-                } else {
-                    Err(Error::StaleRoot)
-                };
-            }
-        }
-        if physical.flushed_through() < version {
-            return Err(Error::CutoffPending);
-        }
-        physical.check_history(version)?;
-        Ok(Some(MajorSumBuild {
-            store: Arc::downgrade(self),
-            physical,
-            scan: CommittedScan::default(),
-            total: MajorColumnSum {
-                version,
-                column,
-                sum: 0,
-            },
-            scanned: false,
-        }))
-    }
-
-    /// Give a major round bounded work without retaining a snapshot per tablet.
-    /// A request can advance another tablet's pending sum before starting its own.
-    pub fn schedule_major_sum(
-        self: &Arc<Self>,
-        tablet: TabletId,
-        version: u64,
-        column: u32,
-        budget: NonZeroUsize,
-        deadline: Instant,
-    ) -> Result<bool, Error> {
-        let mut slot = match self.major_sum_build.try_lock() {
-            Ok(slot) => slot,
-            Err(TryLockError::WouldBlock) => return Ok(false),
-            Err(TryLockError::Poisoned(_)) => return Err(crate::kv::Error::Poisoned.into()),
-        };
-        if slot.is_none() {
-            *slot = self.start_major_sum(tablet, version, column)?;
-        }
-        let Some(build) = slot.as_mut() else {
-            return Ok(true);
-        };
-        let requested = build.physical.tablet == tablet
-            && build.total.version == version
-            && build.total.column == column;
-        match build.advance(budget, deadline) {
-            Ok(true) => {
-                *slot = None;
-                Ok(requested)
-            }
-            Ok(false) => Ok(false),
-            Err(error) => {
-                *slot = None;
-                if requested { Err(error) } else { Ok(false) }
-            }
-        }
-    }
-}
-
-impl MajorSumBuild {
-    /// Finish in bounded steps. Publish the sum only after scanning the
-    /// complete cutoff. A retry of the final write uses the same result.
-    pub fn advance(&mut self, budget: NonZeroUsize, deadline: Instant) -> Result<bool, Error> {
-        let tablet = self.physical.tablet;
-        if !self.scanned {
-            let total = &mut self.total;
-            let mut remaining = budget.get();
-            self.scanned = self.scan.visit(
-                &self.physical,
-                total.version,
-                &mut remaining,
-                deadline,
-                |row| {
-                    let mut value = None;
-                    visit_column_row(row, |column, bytes| {
-                        if column == total.column {
-                            value = Some(bytes);
-                        }
-                    })
-                    .map_err(Error::transaction)?;
-                    if let Some(bytes) = value.ok_or(Error::UnsupportedRow)? {
-                        let count =
-                            u64::from_ne_bytes(bytes.try_into().map_err(|_| Error::Corrupt)?);
-                        total.sum = total
-                            .sum
-                            .checked_add(u128::from(count))
-                            .ok_or(Error::Corrupt)?;
-                    }
-                    Ok(())
-                },
-            )?;
-        }
-        if !self.scanned || Instant::now() >= deadline {
-            return Ok(false);
-        }
-
-        let store = self.store.upgrade().ok_or(Error::StaleRoot)?;
-        let _guard = store.lock_publisher(tablet)?;
-        let installed = store.pin(tablet)?;
-        if installed.flushed_through() < self.total.version {
-            return Err(Error::StaleRoot);
-        }
-        let key = sum_key(tablet, self.total.version);
-        let encoded = self.total.encode();
-        if let Some(existing) = installed.snapshot.get(&key)? {
-            if existing != encoded {
-                return Err(Error::StaleRoot);
-            }
-            return Ok(true);
-        }
-        let mut write = store.store.begin()?;
-        write.put(&key, &encoded)?;
-        // Keep the last major at or below the oldest readable snapshot.
-        let mut obsolete = installed.major_sums(installed.history_floor)?;
-        obsolete.next().transpose()?;
-        for obsolete in obsolete.take(budget.get().min(64)) {
-            write.delete(&sum_key(tablet, obsolete?.version))?;
-        }
-        write.commit()?;
-        Ok(true)
-    }
-}
-
 impl PhysicalTablet {
-    pub fn major_sum(&self, version: u64) -> Result<Option<MajorColumnSum>, Error> {
-        self.major_sums(version)?.next().transpose()
-    }
-
     pub(crate) fn major_sums(
         &self,
         upper: u64,

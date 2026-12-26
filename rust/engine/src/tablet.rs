@@ -16,7 +16,6 @@
 
 mod backfill_log;
 pub(crate) mod effects;
-mod committed_scan;
 mod flush;
 use backfill_log::BackfillAttempt;
 mod history;
@@ -28,12 +27,10 @@ mod image;
 #[cfg(test)]
 mod tests;
 mod major_sum;
-pub(crate) use major_sum::{MajorColumnSum, MajorSumBuild};
+pub(crate) use major_sum::MajorColumnSum;
 mod pinned_table;
 use pinned_table::PinnedTable;
 mod publication;
-mod verification;
-pub use verification::IndexColumn;
 mod counter;
 mod disk_rows;
 use storage::sstable::PhysicalRow;
@@ -60,6 +57,11 @@ use transaction::{
     FrozenTabletData, PointChange, ScanRange,
     TabletFreezeBoundary, TabletId, TabletPublication, VisibleVersion,
 };
+
+pub struct IndexColumn {
+    pub id: u32,
+    pub default: Option<Vec<u8>>,
+}
 
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
@@ -194,7 +196,6 @@ pub(crate) struct TabletStore {
     publishers: [Mutex<()>; 64],
     id_reservations: [Mutex<()>; 64],
     backfill_writers: Mutex<BTreeSet<TabletId>>,
-    major_sum_build: Mutex<Option<MajorSumBuild>>,
 }
 
 /// A durable installation paired with the export that authorized it.
@@ -889,7 +890,6 @@ impl TabletStore {
             publishers: std::array::from_fn(|_| Mutex::new(())),
             id_reservations: std::array::from_fn(|_| Mutex::default()),
             backfill_writers: Mutex::new(BTreeSet::new()),
-            major_sum_build: Mutex::new(None),
         })
     }
 
