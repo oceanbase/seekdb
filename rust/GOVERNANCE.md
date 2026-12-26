@@ -146,8 +146,25 @@ the recovered engine and checks the next exported image. Local records use
 the KV backend to check rollback and ordering after reopening the store.
 Keep each assertion with the entry point that can observe its failure.
 
+### 8. Discover existing integration scenarios before expanding them
+
+Keep actual case membership with the Go runner and dependency edges with
+Cargo. A static directory filter misses restart checks in DDL and DML.
+A second hand-maintained case registry would need to track every rename.
+Use the [local selection command](README.md#select-local-checks) for a first
+pass. Check the candidate's assertions and execution results before drawing
+coverage conclusions. Keep CI selection independent of those hints.
+
+Share a repeated execution sequence when the controls and visible probes
+agree. For physical writes the caller supplies the mutation and visibility
+probe. One include owns the plan modes, transaction boundaries and rollback.
+The independent expected results stay with their cases.
+
 ## Work queue and decision boundaries
 
+- Review broad `XX000` expectations against the public error contract before
+  narrowing them. Check that concurrent ownership and privilege changes
+  verify the resulting access, including the behavior after a failed change.
 - Keep the session scope cases in the integration run when adding a new
   resource. A new resource must define rollback, release and abort behavior.
 - Treat the PostgreSQL JSON and JSONB field and array entries as distinct
