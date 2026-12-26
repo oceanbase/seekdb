@@ -77,8 +77,10 @@ impl Session {
                     statement.evaluate_with_context(&inputs, eval)?;
                 }
                 language => {
-                    self.invoke_language(language, &access, oid, Default::default(),
-                        &inputs, None, Some(pending), settings)?;
+                    self.invoke_language(
+                        language, functions::RoutineCaller::Standalone(&access, settings),
+                        oid, Default::default(), &inputs, None, Some(pending),
+                    )?;
                 }
             }
             Ok(())

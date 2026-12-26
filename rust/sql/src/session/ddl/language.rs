@@ -95,13 +95,12 @@ struct Invocation<'a, 'tx> {
     session: &'a Session,
     // Only immutable scalar expressions may use the calling statement's
     // services. Regular SPI reads still acquire their own query snapshot.
-    expression_access: &'a Access<'a>,
+    expression_services: statement::ExpressionServices<'a>,
     routine: Option<(Oid, Oid)>,
     saved_read: RefCell<Option<Box<statement::SavedRead>>>,
     expression_epoch: std::cell::Cell<u64>,
     casts: statement::BoundCasts,
     interrupt_poll: &'a physical_expr::InterruptPoll,
-    expression_calls: &'a std::cell::OnceCell<Box<functions::Calls<'a>>>,
     expression_context: std::cell::OnceCell<physical_expr::EvalContext<'a>>,
     ddl: &'a Ddl<'tx>,
     run: spi::Run<'a>,
@@ -152,14 +151,14 @@ impl Session {
     pub(in crate::session) fn invoke_language(
         &self,
         language: RoutineLanguage,
-        access: &Access<'_>,
+        caller: functions::RoutineCaller<'_>,
         oid: Oid,
         polymorphic: sql_types::postgres::polymorphic::PolymorphicTypes,
         args: &[ScalarValue],
         set: Option<Set<'_>>,
         pending: Option<&mut crate::rows::DeferredChecks>,
-        settings: &functions::AttemptSettings,
     ) -> error::Result<ScalarValue> {
+        let (access, settings, caller_services) = caller.parts();
         self.with_block_depth(|| {
             let owner = access.owner.ok_or_else(sql_error::unsupported)?;
             let current = settings.borrow().clone();
@@ -243,10 +242,20 @@ impl Session {
                 Some(routines) if self.worker.is_none() => &routines.interrupt_poll,
                 _ => &local_poll,
             };
+            let control = self.read_control(probe);
+            let scalar_control = control.execution();
+            // Only an ordinary top-level scalar can borrow the caller's SQL
+            // services. The control remains the one chosen for this call.
+            let local_calls = std::cell::OnceCell::new();
+            let expression_services = match caller_services {
+                Some(calls) if cache.is_some() && !scoped && !def.returns_set
+                    && role == Oid(caller.current_role()) =>
+                    statement::ExpressionServices::Borrowed(calls, &scalar_control),
+                _ => statement::ExpressionServices::Local(access, &local_calls),
+            };
             let host = Invocation {
                 session: self,
-                expression_access: access,
-                expression_calls: &Default::default(),
+                expression_services,
                 expression_context: Default::default(),
                 routine: (!scoped && set.is_none() && !def.returns_set &&
                     self.routine_stack.borrow().is_empty()).then_some((oid, role)),
@@ -256,7 +265,7 @@ impl Session {
                 interrupt_poll,
                 ddl: &ddl,
                 run: spi::Run {
-                    control: self.read_control(probe),
+                    control,
                     settings,
                 },
                 pending: RefCell::new(pending),
@@ -327,8 +336,7 @@ impl Session {
         let probe = self.cancellation_probe();
         let host = Invocation {
             session: self,
-            expression_access: &access,
-            expression_calls: &Default::default(),
+            expression_services: statement::ExpressionServices::Local(&access, &Default::default()),
             expression_context: Default::default(),
             routine: None,
             saved_read: Default::default(),

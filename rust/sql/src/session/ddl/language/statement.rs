@@ -353,22 +353,32 @@ impl Plan for Prepared<'_, '_, '_> {
     }
 }
 
+pub(super) enum ExpressionServices<'a> {
+    Borrowed(&'a functions::Calls<'a>, &'a physical_expr::ExecControl<'a>),
+    Local(&'a Access<'a>, &'a std::cell::OnceCell<Box<functions::Calls<'a>>>),
+}
+
 impl<'call> Invocation<'call, '_> {
     fn scalar_calls(&self) -> &'call functions::Calls<'call> {
-        self.expression_calls.get_or_init(|| {
-            functions::Calls::for_expression(
-                self.session, self.expression_access, self.run.settings, self.run.control.execution(),
-            )
-        })
+        match self.expression_services {
+            ExpressionServices::Borrowed(calls, _) => calls,
+            ExpressionServices::Local(access, slot) => slot.get_or_init(|| {
+                functions::Calls::for_expression(
+                    self.session, access, self.run.settings, self.run.control.execution(),
+                )
+            }),
+        }
     }
 
-    // PreparedExpression excludes SQL routine bodies that emit notices.
-    // The same invocation owns the expression state, deadline and services
-    // for every scalar plan, including coercions.
+    // Only prepared immutable built-ins use these services. Full SPI
+    // statements acquire their own snapshot and execution environment.
     fn scalar_context(&self) -> &physical_expr::EvalContext<'call> {
         self.expression_context.get_or_init(|| physical_expr::EvalContext {
             interrupt_poll: self.run.control.frontend_poll(self.interrupt_poll),
-            ..self.scalar_calls().context()
+            ..match self.expression_services {
+                ExpressionServices::Borrowed(calls, control) => calls.value_context(control),
+                ExpressionServices::Local(..) => self.scalar_calls().context(),
+            }
         })
     }
 

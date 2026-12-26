@@ -190,6 +190,7 @@ enum ViewFilter {
 // Each execution attempt owns its changes, including retries after a write
 // conflict. Only a successful statement publishes changes to the session.
 mod routine;
+pub(super) use routine::RoutineCaller;
 pub(crate) type AttemptSettings = RefCell<Option<Box<SessionSettings>>>;
 
 pub(super) struct Calls<'a> {
@@ -334,15 +335,23 @@ impl<'a> Calls<'a> {
     }
 
     pub(super) fn context(&self) -> EvalContext<'_> {
+        EvalContext {
+            generic_plan: self.session.force_generic_plan(),
+            ..self.value_context(&self.control)
+        }
+    }
+
+    // The generic-plan setting is consulted during filter specialization.
+    // A bound scalar already has its input contract and executable program.
+    pub(super) fn value_context<'e>(&'e self, control: &'e ExecControl<'e>) -> EvalContext<'e> {
         let functions = FunctionContext {
             session: &self.statement,
             services: self,
-            control: &self.control,
+            control,
         };
         EvalContext {
-            generic_plan: self.session.force_generic_plan(),
             statement_timestamp: Some(self.session.transaction_timestamp),
-            ..EvalContext::new(functions, &self.expressions, self.control)
+            ..EvalContext::new(functions, &self.expressions, *control)
         }
     }
 

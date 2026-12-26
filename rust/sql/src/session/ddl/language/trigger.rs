@@ -70,8 +70,7 @@ impl Session {
             let access = env.access_at(snapshot.clone());
             let host = Invocation {
                 session: self,
-                expression_access: &access,
-                expression_calls: &Default::default(),
+                expression_services: statement::ExpressionServices::Local(&access, &Default::default()),
                 expression_context: Default::default(),
                 routine: None,
                 saved_read: Default::default(),

@@ -14,7 +14,7 @@
 
 //! LANGUAGE SQL functions use the same statement services as nested queries.
 use super::{Notices, Session};
-use crate::session::{nested::NestedSql, parse, Access, Parameters};
+use crate::session::{functions, nested::NestedSql, parse, Access, Parameters};
 
 use sql_error::{Diagnostic, SqlState};
 use sql_types::Oid;
@@ -57,13 +57,12 @@ impl Session {
             }
             language => self.invoke_language(
                 language,
-                &access,
+                functions::RoutineCaller::Standalone(&access, &settings),
                 oid,
                 Default::default(),
                 args,
                 None,
                 Some(pending),
-                &settings,
             ),
         }
     }
