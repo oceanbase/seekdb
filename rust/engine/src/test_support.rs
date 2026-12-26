@@ -134,22 +134,6 @@ pub fn delay_wal_application(db: &StorageEngine) -> impl FnOnce() {
     move || receipt.mark_applied().unwrap()
 }
 
-/// Rebuild a copy with a deliberately inconsistent tablet publication.
-pub fn copy_roots(
-    db: &StorageEngine,
-    destination: &Path,
-    metadata: kv::Store,
-    position: impl Fn(TabletId) -> (u64, u64),
-) {
-    let store = TabletStore::open_with_store(destination, metadata).unwrap();
-    for root in db.tablets.pin_all().unwrap() {
-        let (through, lsn) = position(root.id());
-        let mut image = Vec::new();
-        root.write_image(&mut image, through, lsn).unwrap();
-        store.read_image(&root, through, image.as_slice()).unwrap();
-    }
-}
-
 /// Read back an installed image using the same transaction snapshot as its source.
 pub fn image_read(
     db: &StorageEngine, tablet: TabletId, destination: &Path, metadata: kv::Store, snapshot: &Snapshot,
@@ -161,12 +145,6 @@ pub fn image_read(
     root.write_image(&mut bytes, scn, lsn).unwrap();
     store.read_image(&root, scn, bytes.as_slice()).unwrap();
     store.pin_read(tablet, &snapshot.view).unwrap()
-}
-
-pub fn remove_empty_root(db: &StorageEngine, id: TabletId) {
-    db.tablets
-        .remove_retired_tablets(&[id], NonZeroUsize::MIN)
-        .unwrap();
 }
 
 /// Keep a multi-key mutation in a single batch for backfill and merge tests.

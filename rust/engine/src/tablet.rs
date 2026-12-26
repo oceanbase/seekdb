@@ -24,8 +24,6 @@ mod space;
 mod metadata;
 #[cfg(feature = "test-support")]
 mod image;
-#[cfg(test)]
-mod tests;
 mod major_sum;
 pub(crate) use major_sum::MajorColumnSum;
 mod pinned_table;

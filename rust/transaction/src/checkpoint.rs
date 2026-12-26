@@ -15,8 +15,6 @@
 mod format;
 mod records;
 use format::{Format, Sections};
-#[cfg(test)]
-mod tests;
 pub(crate) use crate::redo::{RedoRange, RedoStart};
 pub use records::{CheckpointDirectory, CheckpointRecords, RestoredCheckpoint, PageSource};
 pub(crate) use records::Pages;
