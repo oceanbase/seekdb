@@ -46,6 +46,29 @@ fn check(session: &mut Session, sql: &str, expected: &[i32]) {
 }
 
 #[test]
+fn verbose_explain_shows_the_expression_and_residual_filter_on_the_index_scan() {
+    with_tables(|session| {
+        query(session, "SET enable_seqscan=off").unwrap();
+        query(session, "SET enable_bitmapscan=off").unwrap();
+        let rows = query(
+            session,
+            "EXPLAIN (VERBOSE, COSTS OFF) SELECT id + 1 FROM orders WHERE id IN (1) AND id + 2 > 0",
+        ).unwrap();
+        let lines = rows.iter().map(|row| {
+            std::str::from_utf8(row[0].as_bytes().unwrap().unwrap()).unwrap().trim()
+        }).collect::<Vec<_>>();
+        assert_eq!(lines, [
+            "Result",
+            "Output: (orders.id + 1)",
+            "->  Index Scan using orders_pkey on public.orders",
+            "Output: id, region, buyer",
+            "Index Cond: (orders.id = 1)",
+            "Filter: ((orders.id + 2) > 0)",
+        ]);
+    });
+}
+
+#[test]
 fn point_lookup_checks_coverage_and_returns_duplicate_locators() {
     with_tables(|s| {
         check(s, "SELECT id FROM orders WHERE buyer=2", &[5]);
@@ -148,10 +171,7 @@ fn resumed_index_scan_checks_cancellation_while_rls_hides_matches() {
         let access = session.read_access().unwrap();
         let plan = super::super::compile_read(&access, source, binding::state::Parameters::Simple)
             .unwrap();
-        assert_eq!(
-            plan.explain(|_| b"index").unwrap().access,
-            b"SECONDARY INDEX LOOKUP"
-        );
+        assert!(super::uses_secondary_lookup(&plan));
         let mut cursor =
             executor::QueryExecution::start(plan.into_physical(), vec![], &session.memory);
 

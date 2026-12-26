@@ -392,7 +392,12 @@ fn native_signed_arithmetic_preserves_smallint_boundary() {
 fn signed_key_bounds_keep_the_residual_predicate() {
     let run = |sql: &[u8], params: &[ScalarValue]| {
         let plan = postgres_select(sql, params.len() as u16);
-        assert_eq!(plan.explain(|_| b"unused").unwrap().access, b"PRIMARY KEY RANGE SCAN");
+        assert!(matches!(
+            plan.scan(),
+            Some((_, physical_plan::ScanAccess::Table(physical_plan::PrimaryScan::Serial(
+                physical_plan::PrimaryKeySelection::Range { .. }
+            ))))
+        ));
         let mut rows = Vec::new();
         plan.execute_test(params, &PointReader::default(), ExecContext::default(), None, |mut batches| {
             while let Some(batch) = batches.next_batch(NonZeroUsize::MIN)? {
@@ -533,27 +538,6 @@ fn parallel_select_retains_its_statement_timeout() {
     let plan = prepare_select(query, true)
         .unwrap_or_else(|_| panic!("expected executable SQL"));
     assert_eq!(plan.timeout_hint_us(), Some(700_000));
-}
-
-#[test]
-fn extended_explain_describes_the_physical_operators() {
-    let sql = b"EXPLAIN (COSTS OFF) SELECT id + 1 FROM sample WHERE id IN (1) AND id + 2 > 0";
-    let parsed = parse_statement(sql, StackBounds { low: 0, high: usize::MAX }, crate::CompileSettings::default())
-        .unwrap_or_else(|_| panic!("expected SQL"));
-    let Statement::Select { query, explain: Some(parser::query::ExplainFormat::Postgres(_)) } = parsed.classify()
-        .unwrap_or_else(|_| panic!("expected EXPLAIN")) else { panic!("expected EXPLAIN"); };
-    let plan = prepare_select(query, false)
-        .unwrap_or_else(|_| panic!("expected executable SQL"));
-    let access = plan.explain(|_| b"the_index").unwrap();
-    assert_eq!((access.access, access.key), (b"PRIMARY KEY LOOKUP".as_slice(), Some(b"PRIMARY".as_slice())));
-    let description = plan.explain_extended(|_| b"sample", |_| b"the_index");
-    assert!(!description.contains("0x") && !description.contains("PhysicalExpr"), "{description}");
-    let lines = description.lines().collect::<Vec<_>>();
-    let addition = format!("function_oid: {:?}", procedure::INT4PL);
-    assert!(matches!(lines.as_slice(), [projection, filter, scan]
-        if projection.starts_with("Projection") && projection.contains(&addition)
-            && filter.starts_with("  Filter") && filter.contains(&addition)
-            && *scan == "    PRIMARY KEY LOOKUP on sample using PRIMARY"), "{description}");
 }
 
 #[test]

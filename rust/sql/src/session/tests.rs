@@ -97,6 +97,14 @@ pub(super) fn run_in<T>(
     }
 }
 
+fn uses_secondary_lookup<T, I>(plan: &crate::CompiledQuery<T, I>) -> bool {
+    matches!(
+        plan.scan(),
+        Some((_, physical_plan::ScanAccess::Secondary { key, .. }))
+            if !matches!(key, physical_plan::IndexSearch::SignedRange { .. })
+    )
+}
+
 pub(super) fn query(session: &mut Session, sql: &str) -> Result<Vec<Vec<ScalarValue>>, error::Error> {
     let mut rows = Vec::new();
     session.query(sql.as_bytes(), None, false, |_, batch, _| {
@@ -1095,7 +1103,7 @@ fn catalog_probes_use_declared_indexes_and_keep_residual_filters() {
         let access = session.read_access().unwrap();
         let plan = super::compile_read(&access, source, binding::state::Parameters::Simple)
             .unwrap_or_else(|error| panic!("{sql}: {error:?}"));
-        assert_eq!(plan.explain(|_| b"index").unwrap().access, b"SECONDARY INDEX LOOKUP", "{sql}");
+        assert!(uses_secondary_lookup(&plan), "{sql}");
         assert_eq!(plan.columns()[0].descriptor.sql_type, ty.sql_type());
         assert_eq!(query(&mut session, sql).unwrap(),
             [vec![ScalarValue::bigint(expected)]]);
