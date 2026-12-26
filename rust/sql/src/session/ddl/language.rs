@@ -77,6 +77,7 @@ impl StatementRoutines {
         self.frontend_probe.get_or_init(|| Box::new(session.cancellation_probe())).as_ref()
     }
 
+    #[inline]
     fn lookup(
         &self, oid: Oid, language: RoutineLanguage, generation: u64,
         caller: &variables::SessionSettings,

@@ -114,6 +114,7 @@ pub struct PlanSettings {
 }
 
 impl PlanSettings {
+    #[inline]
     pub fn matches(&self, current: &SessionSettings) -> bool {
         self.overrides.as_ptr() == Arc::as_ptr(&current.values)
             && self.inherited.as_ptr() == Arc::as_ptr(&current.inherited)
@@ -344,10 +345,12 @@ impl SessionSettings {
         self.login.identity.2 || self.login.identity.0 == oid
     }
 
+    #[inline]
     pub fn current_role(&self) -> u32 {
         self.values.role.get().map_or_else(|| self.session_role(), |(oid, _, _)| *oid)
     }
 
+    #[inline]
     pub fn session_role(&self) -> u32 {
         self.values.authorization.get()
             .map_or(self.login.identity.0, |(oid, _, _)| *oid)

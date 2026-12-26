@@ -625,6 +625,7 @@ impl StorageEngine {
             .map_err(TransactionError::classify)
     }
 
+    #[inline]
     pub fn snapshot_catalog_generation(
         &self, tx: &Transaction, previous: &Snapshot,
     ) -> Result<Option<u64>, TransactionError> {

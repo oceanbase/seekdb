@@ -63,6 +63,7 @@ impl ExecutionRoles {
 }
 
 impl Session {
+    #[inline]
     pub(super) fn execution_settings(&self) -> &SessionSettings {
         match self.execution_roles.current.get() {
             None => &self.settings,
