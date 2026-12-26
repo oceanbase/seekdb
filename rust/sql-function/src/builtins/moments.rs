@@ -69,7 +69,7 @@ impl Moments {
         })
     }
 
-    pub(super) fn combine_array(self, value: &ScalarValue, paired: bool) -> Result<Self, Error> {
+    pub(super) fn combine_array(&mut self, value: &ScalarValue, paired: bool) -> Result<(), Error> {
         let bytes = value.as_bytes()?.ok_or(Error::InvalidRow)?;
         let text = charset::decode_utf8(bytes).map_err(|_| Error::InvalidRow)?;
         self.combine(Self::read(text, paired).ok_or(Error::InvalidRow)?, paired)
@@ -219,12 +219,13 @@ impl Moments {
         Ok(())
     }
 
-    fn combine(mut self, b: Self, paired: bool) -> Result<Self, Error> {
+    fn combine(&mut self, b: Self, paired: bool) -> Result<(), Error> {
         if self.n == 0. {
-            return Ok(b);
+            *self = b;
+            return Ok(());
         }
         if b.n == 0. {
-            return Ok(self);
+            return Ok(());
         }
         let dx = self.sx / self.n - b.sx / b.n;
         let dy = self.sy / self.n - b.sy / b.n;
@@ -240,7 +241,7 @@ impl Moments {
             if self.sx.is_infinite() && !inf_x || self.xx.is_infinite() && !inf_xx {
                 return Err(overflow());
             }
-            return Ok(self);
+            return Ok(());
         }
         self.sy += b.sy;
         self.yy += b.yy;
@@ -263,7 +264,7 @@ impl Moments {
             self.xy = f64::NAN;
         }
         self.check(inf_x, inf_y)?;
-        Ok(self)
+        Ok(())
     }
 
     pub(super) fn finish(&self, oid: Oid) -> Result<ScalarValue, Error> {
@@ -398,7 +399,7 @@ pub(crate) fn statistics(call: &FunctionCall<'_>) -> Result<ScalarValue, Error> 
     };
     let mut s = read(0)?;
     match oid {
-        FLOAT8_COMBINE | FLOAT8_REGR_COMBINE => s = s.combine(read(1)?, paired)?,
+        FLOAT8_COMBINE | FLOAT8_REGR_COMBINE => s.combine(read(1)?, paired)?,
         FLOAT8_ACCUM | FLOAT4_ACCUM => s.advance(call.value(1)?, None)?,
         FLOAT8_REGR_ACCUM => s.advance(call.value(1)?, Some(call.value(2)?))?,
         _ => return s.finish(oid),

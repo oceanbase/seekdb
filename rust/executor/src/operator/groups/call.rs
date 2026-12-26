@@ -35,20 +35,31 @@ impl Accumulator {
         context: &FunctionContext<'_>,
         memory: &mut Reservation,
     ) -> Result<(), GroupError> {
-        let previous = std::mem::take(&mut self.0);
-        memory.release(previous.retained_bytes());
         let mut inputs = call
             .inputs()
             .map(|slot| row.get(slot.0).ok_or(Error::MissingInput));
         let first = inputs.next().transpose()?;
         let second = inputs.next().transpose()?;
-        let next = call
+        let before = self.0.retained_bytes();
+        let result = call
             .function()
-            .advance_inputs(previous, first, second, Some(context))
-            .map_err(Error::from)?;
-        memory.grow(next.retained_bytes())?;
-        self.0 = next;
-        Ok(())
+            .advance_inputs(&mut self.0, first, second, context)
+            .map_err(|error| GroupError::Scalar(error.into()))
+            .and_then(|()| {
+                let after = self.0.retained_bytes();
+                if after > before {
+                    memory.grow(after - before)?;
+                } else {
+                    memory.release(before - after);
+                }
+                Ok(())
+            });
+        if result.is_err() {
+            // Discard any partially updated state and its original charge.
+            self.0 = AggregateState::Empty;
+            memory.release(before);
+        }
+        result
     }
 
     pub(super) fn finish(self, call: &AggregateCall) -> Result<ScalarValue, Error> {
@@ -119,6 +130,40 @@ mod tests {
         for _ in 0..2 {
             assert_eq!(run(&exact).ok(), Some(vec![ScalarValue::double(4.0)]));
         }
+    }
+
+    #[test]
+    fn numeric_growth_failure_releases_the_previous_payload() {
+        let average = AggregateCall::new(
+            AggregateDefinition {
+                transition: procedure::INT8_AVG_ACCUM,
+                transition_strict: false,
+                final_function: procedure::NUMERIC_POLY_AVG,
+                state_type: Oid::INTERNAL,
+                result_type: Oid::NUMERIC,
+                initial_value: None,
+            },
+            Some(InputSlot(0)),
+        )
+        .unwrap();
+        sql_function::with_standalone_context(|context| {
+            let mut initial = average.function().initial.clone();
+            let one = ScalarValue::bigint(1);
+            average
+                .function()
+                .advance_inputs(&mut initial, Some(&one), None, &context)
+                .unwrap();
+            let limit = initial.retained_bytes();
+            let budget = MemoryBudget::new(limit, None);
+            let mut memory = budget.reserve();
+            let mut accumulator = Accumulator::new(&average);
+            assert!(accumulator.advance(&average, &[one], &context, &mut memory).is_ok());
+            assert!(matches!(
+                accumulator.advance(&average, &[ScalarValue::bigint(i64::MAX)], &context, &mut memory),
+                Err(GroupError::Memory(_))
+            ));
+            assert!(budget.reserve().grow(limit).is_ok());
+        });
     }
 
     #[test]

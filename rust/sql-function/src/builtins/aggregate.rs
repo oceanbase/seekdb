@@ -49,17 +49,27 @@ impl AggregateState {
         }
     }
 
-    fn integer(self) -> Result<Option<i128>, FunctionError> {
+    fn numeric_mut(&mut self) -> Result<&mut values::decimal::NumericAccumulator, FunctionError> {
+        if matches!(self, Self::Empty) {
+            *self = Self::Numeric(Box::default());
+        }
+        match self {
+            Self::Numeric(accumulator) => Ok(accumulator),
+            _ => Err(FunctionError::InvalidRow),
+        }
+    }
+
+    fn integer(&self) -> Result<Option<i128>, FunctionError> {
         match self {
             Self::Empty => Ok(None),
-            Self::Integer(n) => Ok(Some(n)),
+            Self::Integer(n) => Ok(Some(*n)),
             Self::Scalar(_) | Self::Numeric(_) | Self::Interval { .. } | Self::Moments(_) => Err(FunctionError::InvalidRow),
         }
     }
 }
 
 pub(crate) type Transition =
-    fn(AggregateState, Option<&ScalarValue>) -> Result<AggregateState, FunctionError>;
+    fn(&mut AggregateState, Option<&ScalarValue>) -> Result<(), FunctionError>;
 pub(crate) type Finalize = fn(AggregateState) -> Result<ScalarValue, FunctionError>;
 pub(crate) type Window = fn(i64) -> Result<ScalarValue, FunctionError>;
 
@@ -172,9 +182,11 @@ impl FunctionManager {
                 });
             }
             let transition: Transition = match definition.transition {
-                procedure::ANY_VALUE_TRANSFN => |state,value| match state {
-                    AggregateState::Empty => Ok(AggregateState::Scalar(value.ok_or(FunctionError::MissingInput)?.clone())),
-                    _ => Ok(state),
+                procedure::ANY_VALUE_TRANSFN => |state, value| {
+                    if matches!(state, AggregateState::Empty) {
+                        *state = AggregateState::Scalar(value.ok_or(FunctionError::MissingInput)?.clone());
+                    }
+                    Ok(())
                 },
                 procedure::CASH_PL => scalar_sum::<{Oid::MONEY.0}>,
                 procedure::FLOAT4PL => scalar_sum::<{Oid::FLOAT4.0}>,
@@ -285,19 +297,17 @@ impl AggregateInfo {
         matches!(self.program, Program::CombineMoments { .. } | Program::CombineExact(_))
     }
 
-    pub fn advance(
-        &self,
-        state: AggregateState,
-        value: Option<&ScalarValue>,
-    ) -> Result<AggregateState, FunctionError> {
-        self.advance_inputs(state, value, None, None)
-    }
-
+    /// Mutate the state owned by this group. The caller discards it on error.
     #[inline]
-    pub fn advance_inputs(&self, state: AggregateState, value: Option<&ScalarValue>,
-        second: Option<&ScalarValue>, context: Option<&crate::FunctionContext<'_>>) -> Result<AggregateState, FunctionError> {
+    pub fn advance_inputs(
+        &self,
+        state: &mut AggregateState,
+        value: Option<&ScalarValue>,
+        second: Option<&ScalarValue>,
+        context: &crate::FunctionContext<'_>,
+    ) -> Result<(), FunctionError> {
         if self.strict && (value.is_some_and(ScalarValue::is_null) || second.is_some_and(ScalarValue::is_null)) {
-            return Ok(state);
+            return Ok(());
         }
         match self.program {
             Program::Unary(step, _) | Program::Exact(step, _) | Program::PartialExact(step) => step(state, value),
@@ -308,16 +318,11 @@ impl AggregateInfo {
                         let part = i128::from_le_bytes(data.try_into().map_err(|_| FunctionError::InvalidRow)?);
                         let sum = state.integer()?.unwrap_or_default().checked_add(part)
                             .ok_or(FunctionError::IntegerDomainOutOfRange)?;
-                        Ok(AggregateState::Integer(sum))
+                        *state = AggregateState::Integer(sum);
+                        Ok(())
                     }
                     Some((1, data)) => {
-                        let mut sum = match state {
-                            AggregateState::Empty => Box::default(),
-                            AggregateState::Numeric(sum) => sum,
-                            _ => return Err(FunctionError::InvalidRow),
-                        };
-                        sum.merge_partial(data).map_err(FunctionError::Decimal)?;
-                        Ok(AggregateState::Numeric(sum))
+                        state.numeric_mut()?.merge_partial(data).map_err(FunctionError::Decimal)
                     }
                     _ => Err(FunctionError::InvalidRow),
                 }
@@ -325,27 +330,24 @@ impl AggregateInfo {
             Program::Scalar(ref call) => {
                 let value = value.ok_or(FunctionError::MissingInput)?;
                 let prior = match state {
-                    AggregateState::Empty => return Ok(AggregateState::Scalar(value.clone())),
+                    AggregateState::Empty => {
+                        *state = AggregateState::Scalar(value.clone());
+                        return Ok(());
+                    }
                     AggregateState::Scalar(v) => v,
                     _ => return Err(FunctionError::InvalidRow),
                 };
-                let args = [prior, value.clone()];
-                let result = match context {
-                    Some(ctx) => call.invoke(&args, ctx),
-                    None => crate::with_standalone_context(|ctx| call.invoke(&args, &ctx)),
-                }?;
-                Ok(AggregateState::Scalar(result))
+                *prior = call.invoke_binary(prior, value, context)?;
+                Ok(())
             }
             Program::CountPair => change_count(state, 1),
             Program::CombineMoments { paired, .. } => {
                 let AggregateState::Moments(moments) = state else { return Err(FunctionError::InvalidRow) };
-                let next = moments.combine_array(value.ok_or(FunctionError::MissingInput)?, paired)?;
-                Ok(AggregateState::Moments(Box::new(next)))
+                moments.combine_array(value.ok_or(FunctionError::MissingInput)?, paired)
             }
             Program::Moments(_) | Program::PartialMoments { .. } => {
-                let AggregateState::Moments(mut moments) = state else { return Err(FunctionError::InvalidRow) };
-                moments.advance(value.ok_or(FunctionError::MissingInput)?, second)?;
-                Ok(AggregateState::Moments(moments))
+                let AggregateState::Moments(moments) = state else { return Err(FunctionError::InvalidRow) };
+                moments.advance(value.ok_or(FunctionError::MissingInput)?, second)
             }
         }
     }
@@ -381,35 +383,39 @@ impl AggregateInfo {
 }
 
 pub(crate) fn increment_rows(
-    state: AggregateState,
+    state: &mut AggregateState,
     _: Option<&ScalarValue>,
-) -> Result<AggregateState, FunctionError> {
+) -> Result<(), FunctionError> {
     change_count(state, 1)
 }
 
 pub(crate) fn decrement_rows(
-    state: AggregateState,
+    state: &mut AggregateState,
     _: Option<&ScalarValue>,
-) -> Result<AggregateState, FunctionError> {
+) -> Result<(), FunctionError> {
     change_count(state, -1)
 }
 
 pub(crate) use decrement_rows as decrement_non_null;
 pub(crate) use increment_rows as increment_non_null;
 
-fn change_count(state: AggregateState, delta: i128) -> Result<AggregateState, FunctionError> {
+fn change_count(state: &mut AggregateState, delta: i128) -> Result<(), FunctionError> {
     let value = state.integer()?.ok_or(FunctionError::InvalidRow)? + delta;
     i64::try_from(value).map_err(|_| FunctionError::IntegerDomainOutOfRange)?;
-    Ok(AggregateState::Integer(value))
+    *state = AggregateState::Integer(value);
+    Ok(())
 }
 
 fn scalar_sum<const TYPE: u32>(
-    state: AggregateState,
+    state: &mut AggregateState,
     input: Option<&ScalarValue>,
-) -> Result<AggregateState, FunctionError> {
+) -> Result<(), FunctionError> {
     let value = input.ok_or(FunctionError::MissingInput)?;
     let prior = match state {
-        AggregateState::Empty => return Ok(AggregateState::Scalar(value.clone())),
+        AggregateState::Empty => {
+            *state = AggregateState::Scalar(value.clone());
+            return Ok(());
+        }
         AggregateState::Scalar(prior) => prior,
         _ => return Err(FunctionError::InvalidRow),
     };
@@ -432,22 +438,24 @@ fn scalar_sum<const TYPE: u32>(
         }
         if Oid(TYPE) == Oid::FLOAT4 { ScalarValue::float(sum as f32) } else { ScalarValue::double(sum) }
     };
-    Ok(AggregateState::Scalar(result))
+    *prior = result;
+    Ok(())
 }
 
 pub(crate) fn integer_sum(
-    state: AggregateState,
+    state: &mut AggregateState,
     input: Option<&ScalarValue>,
-) -> Result<AggregateState, FunctionError> {
+) -> Result<(), FunctionError> {
     let Some(value) = input.ok_or(FunctionError::MissingInput)?.as_i64()? else {
-        return Ok(state);
+        return Ok(());
     };
     let sum = state
         .integer()?
         .unwrap_or_default()
         .checked_add(i128::from(value))
         .ok_or(FunctionError::IntegerDomainOutOfRange)?;
-    Ok(AggregateState::Integer(sum))
+    *state = AggregateState::Integer(sum);
+    Ok(())
 }
 
 pub(crate) use integer_sum as bigint_sum;
@@ -477,19 +485,19 @@ pub(crate) fn row_number(position: i64) -> Result<ScalarValue, FunctionError> {
 }
 
 pub(crate) fn interval_accum(
-    state: AggregateState,
+    state: &mut AggregateState,
     input: Option<&ScalarValue>,
-) -> Result<AggregateState, FunctionError> {
+) -> Result<(), FunctionError> {
     use super::extended::interval::overflow;
     use sql_types::postgres::interval::Interval;
     let Some(bytes) = input.ok_or(FunctionError::MissingInput)?.as_bytes()? else {
-        return Ok(state);
+        return Ok(());
     };
     let v = charset::decode_utf8(bytes)
         .ok()
         .and_then(Interval::from_storage)
         .ok_or(FunctionError::InvalidTemporal)?;
-    let (mut sum, mut count, mut positive, mut negative) = match state {
+    let (mut sum, mut count, mut positive, mut negative) = match *state {
         AggregateState::Empty => (Interval::default(), 0, false, false),
         AggregateState::Interval {
             sum,
@@ -514,12 +522,13 @@ pub(crate) fn interval_accum(
             count = count.checked_add(1).ok_or_else(overflow)?;
         }
     }
-    Ok(AggregateState::Interval {
+    *state = AggregateState::Interval {
         sum,
         count,
         positive,
         negative,
-    })
+    };
+    Ok(())
 }
 
 pub(crate) fn interval_average(state: AggregateState) -> Result<ScalarValue, FunctionError> {
@@ -563,11 +572,11 @@ fn finish_interval(state: AggregateState, average: bool) -> Result<ScalarValue, 
 }
 
 pub(crate) fn integer_statistic(
-    state: AggregateState,
+    state: &mut AggregateState,
     input: Option<&ScalarValue>,
-) -> Result<AggregateState, FunctionError> {
+) -> Result<(), FunctionError> {
     let Some(value) = input.ok_or(FunctionError::MissingInput)?.as_i64()? else {
-        return Ok(state);
+        return Ok(());
     };
     // Retain both integer coefficients exactly. Even a pair of int8
     // values can overflow a signed 128-bit sum of squares.
@@ -576,58 +585,43 @@ pub(crate) fn integer_statistic(
 }
 
 fn accumulate_numeric(
-    state: AggregateState,
+    state: &mut AggregateState,
     input: Option<&ScalarValue>,
     squares: bool,
-) -> Result<AggregateState, FunctionError> {
+) -> Result<(), FunctionError> {
     let Some(value) = input.ok_or(FunctionError::MissingInput)?.as_decimal()? else {
-        return Ok(state);
+        return Ok(());
     };
     add_numeric(state, value, squares)
 }
 
 fn add_numeric(
-    state: AggregateState, value: &Decimal, squares: bool,
-) -> Result<AggregateState, FunctionError> {
-    let mut accumulator = match state {
-        AggregateState::Empty => Box::default(),
-        AggregateState::Numeric(state) => state,
-        _ => return Err(FunctionError::InvalidRow),
-    };
-    accumulator
-        .add(value, squares)
-        .map_err(FunctionError::Decimal)?;
-    Ok(AggregateState::Numeric(accumulator))
+    state: &mut AggregateState, value: &Decimal, squares: bool,
+) -> Result<(), FunctionError> {
+    state.numeric_mut()?.add(value, squares).map_err(FunctionError::Decimal)
 }
 
 fn integer_average(
-    state: AggregateState,
+    state: &mut AggregateState,
     input: Option<&ScalarValue>,
-) -> Result<AggregateState, FunctionError> {
+) -> Result<(), FunctionError> {
     let Some(value) = input.ok_or(FunctionError::MissingInput)?.as_i64()? else {
-        return Ok(state);
+        return Ok(());
     };
-    let mut accumulator = match state {
-        AggregateState::Empty => Box::default(),
-        AggregateState::Numeric(state) => state,
-        _ => return Err(FunctionError::InvalidRow),
-    };
-    accumulator.add(&Decimal::from_integer(i128::from(value)), false)
-        .map_err(FunctionError::Decimal)?;
-    Ok(AggregateState::Numeric(accumulator))
+    add_numeric(state, &Decimal::from_integer(i128::from(value)), false)
 }
 
 pub(crate) fn numeric_avg_accum(
-    state: AggregateState,
+    state: &mut AggregateState,
     input: Option<&ScalarValue>,
-) -> Result<AggregateState, FunctionError> {
+) -> Result<(), FunctionError> {
     accumulate_numeric(state, input, false)
 }
 
 pub(crate) fn numeric_accum(
-    state: AggregateState,
+    state: &mut AggregateState,
     input: Option<&ScalarValue>,
-) -> Result<AggregateState, FunctionError> {
+) -> Result<(), FunctionError> {
     accumulate_numeric(state, input, true)
 }
 
