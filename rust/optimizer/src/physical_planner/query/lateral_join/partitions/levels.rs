@@ -41,27 +41,6 @@ fn key(test: &PhysicalExpr, width: usize) -> Option<Keys> {
     (l.0 < width && r.0 >= width).then_some((l, r))
 }
 
-fn mapped(
-    tests: &[Arc<PhysicalExpr>],
-    items: &[Item],
-    width: usize,
-) -> Option<Vec<Arc<PhysicalExpr>>> {
-    tests
-        .iter()
-        .map(|p| {
-            remap(p, &|i| {
-                if i < width {
-                    return Some(i);
-                }
-                let Item::Forward(s) = items.get(i - width)? else {
-                    return None;
-                };
-                Some(s.0)
-            })
-        })
-        .collect()
-}
-
 pub(super) fn probes<C: PlanCatalog>(
     catalog: &C,
     root: &mut Node<C::Table, C::Index>,
@@ -124,7 +103,8 @@ pub(super) fn probes<C: PlanCatalog>(
     };
     let Some(right) = right else { return Ok(false) };
     let width = driver.len();
-    let Some(mut tests) = mapped(&c.predicates, items, width) else {
+    let slots = ProjectionSlots { width, items };
+    let Some(mut tests) = slots.on_predicates(&c.predicates) else {
         return Ok(false);
     };
     let mut keys = vec![];
@@ -140,12 +120,7 @@ pub(super) fn probes<C: PlanCatalog>(
     if let Some(test) = post {
         // The WHERE test must reject a null-extended projection. Moving
         // it into the scan then makes the enclosing join an inner join.
-        let Some(test) = remap(test, &|s| {
-            let Item::Forward(slot) = items.get(s.checked_sub(width)?)? else {
-                return None;
-            };
-            Some(slot.0)
-        }) else {
+        let Some(test) = slots.post_filter(test) else {
             return Ok(false);
         };
         if sides(&test, width).is_none() {
@@ -181,32 +156,13 @@ pub(super) fn probes<C: PlanCatalog>(
                 seed: Some(seed.clone()),
             }
         }
-        let root = Node::Projection {
-            input: Box::new(Node::Filter {
-                input: Box::new(Node::BindOuter {
-                    input: Box::new(scan),
-                }),
-                predicates: physical_expr::ExpressionGroup::predicates(tests.clone()),
-            }),
-            expressions: expressions.clone(),
-        };
-        children.push(Node::Join {
-            outer: Box::new(outer_node(Inner::Table(a.pop().unwrap().0))),
-            inner: Inner::Query(Box::new(PhysicalPlan {
-                root,
-                output: q.output.clone(),
-            })),
-            method: JoinMethod::NestedLoop { probe: None },
-            condition: JoinCondition {
-                lateral: true,
-                reuse: InnerReuse::Scan,
-                parent_width: 0,
-                on_probes: vec![],
-                predicates: Default::default(),
-                left_nulls: None,
-                output: JoinOutput::Matches,
-            },
-        });
+        children.push(leaf_join(
+            a.pop().unwrap().0,
+            scan,
+            tests.clone(),
+            expressions,
+            &q.output,
+        ));
     }
     *root = Node::Append { children };
     Ok(true)
@@ -371,7 +327,8 @@ impl Groups {
             return Ok(());
         };
         let w = driver.len();
-        let Some(tests) = mapped(&c.predicates, items, w) else {
+        let slots = ProjectionSlots { width: w, items };
+        let Some(tests) = slots.on_predicates(&c.predicates) else {
             return Ok(());
         };
         let mut keys = vec![];
@@ -485,17 +442,5 @@ impl Groups {
         }
         *root = Node::Append { children };
         Ok(())
-    }
-}
-
-fn condition<T, I>(lateral: bool, output: JoinOutput) -> JoinCondition<T, I> {
-    JoinCondition {
-        lateral,
-        reuse: InnerReuse::Scan,
-        parent_width: 0,
-        on_probes: vec![],
-        predicates: Default::default(),
-        left_nulls: None,
-        output,
     }
 }

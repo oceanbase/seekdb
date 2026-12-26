@@ -85,16 +85,8 @@ pub(in super::super) fn apply<C: PlanCatalog>(
     if pairs.is_empty() {
         return Ok(());
     }
-    let Some(test) = remap(&condition.predicates[0], &|s| {
-        if s < width {
-            Some(s)
-        } else {
-            let Item::Forward(field) = items.get(s - width)? else {
-                return None;
-            };
-            Some(field.0)
-        }
-    }) else {
+    let slots = ProjectionSlots { width, items };
+    let Some(test) = slots.on(&condition.predicates[0]) else {
         return Ok(());
     };
     let children = pairs
@@ -106,37 +98,52 @@ pub(in super::super) fn apply<C: PlanCatalog>(
                 percent: percent.clone(),
                 seed: Some(seed.clone()),
             };
-            let filtered = Node::Filter {
-                input: Box::new(Node::BindOuter {
-                    input: Box::new(sample),
-                }),
-                predicates: physical_expr::ExpressionGroup::predicates(vec![test.clone()]),
-            };
-            let root = Node::Projection {
-                input: Box::new(filtered),
-                expressions: expressions.clone(),
-            };
-            Node::Join {
-                outer: Box::new(outer_node(Inner::Table(l))),
-                inner: Inner::Query(Box::new(PhysicalPlan {
-                    root,
-                    output: q.output.clone(),
-                })),
-                method: JoinMethod::NestedLoop { probe: None },
-                condition: JoinCondition {
-                    reuse: InnerReuse::Scan,
-                    on_probes: vec![],
-                    lateral: true,
-                    parent_width: 0,
-                    predicates: Default::default(),
-                    output: JoinOutput::Matches,
-                    left_nulls: None,
-                },
-            }
+            leaf_join(l, sample, vec![test.clone()], expressions, &q.output)
         })
         .collect();
     *root = Node::Append { children };
     Ok(())
+}
+
+fn condition<T, I>(lateral: bool, output: JoinOutput) -> JoinCondition<T, I> {
+    JoinCondition {
+        lateral,
+        reuse: InnerReuse::Scan,
+        parent_width: 0,
+        on_probes: vec![],
+        predicates: Default::default(),
+        left_nulls: None,
+        output,
+    }
+}
+
+// The scan-specific rewrite must already have proved that every predicate
+// can run below the projection and that unmatched rows can be discarded.
+fn leaf_join<T, I>(
+    left: T,
+    scan: Node<T, I>,
+    predicates: Vec<Arc<PhysicalExpr>>,
+    expressions: &Projection,
+    output: &RowLayout,
+) -> Node<T, I> {
+    let root = Node::Projection {
+        input: Box::new(Node::Filter {
+            input: Box::new(Node::BindOuter {
+                input: Box::new(scan),
+            }),
+            predicates: physical_expr::ExpressionGroup::predicates(predicates),
+        }),
+        expressions: expressions.clone(),
+    };
+    Node::Join {
+        outer: Box::new(outer_node(Inner::Table(left))),
+        inner: Inner::Query(Box::new(PhysicalPlan {
+            root,
+            output: output.clone(),
+        })),
+        method: JoinMethod::NestedLoop { probe: None },
+        condition: condition(true, JoinOutput::Matches),
+    }
 }
 
 fn sides(test: &PhysicalExpr, width: usize) -> Option<Keys> {
@@ -218,11 +225,8 @@ pub(in super::super) fn count<C: PlanCatalog>(
         return Ok(());
     }
     let width = driver.len();
-    let forward = |slot: usize| {
-        let Item::Forward(i) = items.get(slot)? else { return None };
-        Some(i.0)
-    };
-    let Some(filter) = remap(test, &|slot| forward(slot.checked_sub(width)?)) else {
+    let slots = ProjectionSlots { width, items };
+    let Some(filter) = slots.post_filter(test) else {
         return Ok(());
     };
     let Some(keys @ (_, check)) = sides(&filter, width) else {
@@ -231,7 +235,7 @@ pub(in super::super) fn count<C: PlanCatalog>(
     let (input, probe, key) = if let Some(copy) = copied {
         // The cached filter uses projection-local slots. The WHERE above
         // the join uses joined slots. Both must test exactly the same pair.
-        if remap(copy, &forward).and_then(|p| sides(&p, width)) != Some(keys) {
+        if remap(copy, &|slot| slots.forwarded(slot)).and_then(|p| sides(&p, width)) != Some(keys) {
             return Ok(());
         }
         let [on] = condition.predicates.as_slice() else { return Ok(()) };
@@ -277,33 +281,7 @@ pub(in super::super) fn count<C: PlanCatalog>(
                 },
             },
         };
-        let filtered = Node::Filter {
-            input: Box::new(Node::BindOuter {
-                input: Box::new(lookup),
-            }),
-            predicates: physical_expr::ExpressionGroup::predicates(vec![filter.clone()]),
-        };
-        let root = Node::Projection {
-            input: Box::new(filtered),
-            expressions: expressions.clone(),
-        };
-        children.push(Node::Join {
-            outer: Box::new(outer_node(Inner::Table(l))),
-            inner: Inner::Query(Box::new(PhysicalPlan {
-                root,
-                output: q.output.clone(),
-            })),
-            method: JoinMethod::NestedLoop { probe: None },
-            condition: JoinCondition {
-                reuse: InnerReuse::Scan,
-                on_probes: vec![],
-                lateral: true,
-                parent_width: 0,
-                predicates: Default::default(),
-                output: JoinOutput::Matches,
-                left_nulls: None,
-            },
-        });
+        children.push(leaf_join(l, lookup, vec![filter.clone()], expressions, &q.output));
     }
     **rows = Node::Append { children };
     Ok(())
@@ -477,4 +455,30 @@ pub(in super::super) fn chain<C: PlanCatalog>(
     }
     *root = Node::Append { children };
     Ok(())
+}
+
+#[test]
+fn null_rejection_requires_a_projected_outer_reference() {
+    let input = |i| PhysicalExpr::input(InputSlot(i), sql_types::Oid::INT4.sql_type());
+    let items = [
+        Item::Forward(InputSlot(4)),
+        Item::Forward(InputSlot(1)),
+        Item::Compute {
+            expr: input(3),
+            result_type: sql_types::Oid::INT4.sql_type(),
+        },
+    ];
+    let slots = ProjectionSlots { width: 2, items: &items };
+    let check = |p: Option<Arc<PhysicalExpr>>| p.and_then(|e| e.input_slot());
+    assert_eq!(check(slots.on(&input(1))), Some(InputSlot(1)));
+    assert!(slots.post_filter(&input(1)).is_none());
+    assert_eq!(check(slots.post_filter(&input(3))), Some(InputSlot(1)));
+    assert_eq!(check(slots.post_filter(&input(2))), Some(InputSlot(4)));
+    let tests = slots.on_predicates(&[input(2), input(1)]).unwrap();
+    assert_eq!(tests[0].input_slot(), Some(InputSlot(4)));
+    assert_eq!(tests[1].input_slot(), Some(InputSlot(1)));
+    for i in [4, 5] {
+        assert!(slots.on_predicates(&[input(1), input(i)]).is_none());
+        assert!(slots.post_filter(&input(i)).is_none());
+    }
 }

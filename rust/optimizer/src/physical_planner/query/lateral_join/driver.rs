@@ -169,21 +169,11 @@ impl Request {
         {
             return None;
         }
-        let base = count + width;
-        let checks = predicates
-            .iter()
-            .map(|p| {
-                remap(p, &|i| {
-                    if i < base {
-                        return Some(i);
-                    }
-                    match fields.get(i - base)? {
-                        Item::Forward(s) => Some(s.0),
-                        _ => None,
-                    }
-                })
-            })
-            .collect::<Option<Vec<_>>>()?;
+        let checks = ProjectionSlots {
+            width: count + width,
+            items: fields,
+        }
+        .on_predicates(predicates)?;
         // Only forward the dependent columns from the second loop. Read
         // driver fields directly from the new outer scan.
         let mut columns = self.values;
