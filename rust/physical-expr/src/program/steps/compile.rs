@@ -278,6 +278,12 @@ impl Builder {
                         return;
                     }
                 }
+                // Keep short calls inside branches in one result slot too.
+                // The widest branch determines scratch space even when skipped.
+                if let Some(pair) = crate::program::Composition::bind(function, arguments) {
+                    self.code.push(Step::Compose(base, Box::new(pair)));
+                    return;
+                }
                 self.arguments(arguments, base);
                 self.code
                     .push(Step::Invoke(base, function.clone(), arguments.len()));

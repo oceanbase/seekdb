@@ -198,6 +198,7 @@ enum Step {
     },
     Check(usize),
     Direct(usize, Call),
+    Compose(usize, Box<super::Composition>),
     Apply(usize, Arc<sql_function::FunctionInfo>, Operand),
     Invoke(usize, Arc<sql_function::FunctionInfo>, usize),
     JumpUnlessTrue {
@@ -220,6 +221,7 @@ impl Steps {
                 .iter()
                 .map(|step| match step {
                     Step::Direct(_, call) => call.retained_bytes(),
+                    Step::Compose(_, pair) => pair.retained_bytes(),
                     Step::Load(_, arg) | Step::Apply(_, _, arg) => arg.retained_bytes(),
                     Step::Convert(..) => size_of::<Coercion>(),
                     Step::Compare { test, .. } | Step::NullIf { test, .. } => {
@@ -450,6 +452,7 @@ impl Steps {
                     Step::Check(index) => context.check_iteration(*index)?,
                     Step::Load(slot, operand) => slots[*slot] = input(operand)?.materialize(),
                     Step::Direct(slot, call) => slots[*slot] = call.invoke_inputs(&input, context)?,
+                    Step::Compose(slot, pair) => slots[*slot] = pair.invoke(&input, context)?,
                     Step::Apply(slot, function, right) => {
                         let left = &mut slots[*slot];
                         *left =
