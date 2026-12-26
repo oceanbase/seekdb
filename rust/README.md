@@ -1,5 +1,12 @@
 # Rust workspace boundaries
 
+## Optional recovery and execution packages
+
+The default Rust server includes local recovery and role enforcement.
+Build the backup, RPC, replication and Wasm packages independently. See
+[the deployment guide](../docs/developer-guide/en/rust-recovery-operations.md)
+for package installation, restore, following and planned switchover.
+
 ## Verify the boundary
 
 Run `./build.py init` once to install the build and analysis tools.

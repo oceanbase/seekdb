@@ -1,6 +1,10 @@
 # Optional native and Wasm extensions
 
-**Architecture proposal for new Rust deployments.** A user starts with a
+See the [deployment guide](rust-recovery-operations.md) for the supported
+Linux package ABI, activation policy, SQL and workflow examples and limits.
+This document also describes goals beyond the initial implementation.
+
+**Target architecture for new Rust deployments.** A user starts with a
 standalone server, installs a physical backup package, and later adds live
 replication without replacing the executable. The same installation can
 run without Wasmtime. Administrators may enable Wasm for SQL functions or

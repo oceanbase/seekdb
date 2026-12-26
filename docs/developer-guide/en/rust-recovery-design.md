@@ -1,6 +1,10 @@
 # Physical backup and continuous recovery
 
-**Design proposal for the Rust server.** The first deliverable is a backup
+For implemented commands, failure handling and deployment limits, see
+[Physical recovery on the Rust server](rust-recovery-operations.md).
+This document records the design and the original starting point.
+
+**Target architecture.** The first deliverable is a backup
 that restores into an empty directory on another machine with the source
 offline. A standby uses the same installer and keeps feeding WAL to the
 same recovery session. The engine decides what is safe to read, checkpoint,
@@ -13,8 +17,8 @@ replication and compatibility with legacy LS backups are outside this design.
 
 ## Starting point
 
-The following observations apply to `c7a1171596`. All interfaces and states
-below are proposals. The existing database does not expose a standby mode.
+The observations below describe the baseline at `c7a1171596`, before the
+addition of native standby support. Interface names illustrate the design.
 
 | Existing path | What the implementation must change |
 | --- | --- |

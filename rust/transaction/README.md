@@ -13,9 +13,13 @@ Drop it to close the store, or call `into_writable` once to transfer ownership
 to `StorageEngine`. Already pinned reads keep their original view.
 
 `StorageEngine::open_directory` performs both steps for ordinary startup.
-The server still starts writable. The intermediate handle only covers local
-recovery. It carries no durable standby role or authority to take over another
-instance.
+The [server recovery controller](../server/src/recovery.rs) checks the
+durable role before selecting that path. A follower opens with
+`DatabaseStore::open_follower`, keeps local row WAL append closed, and
+replays imported groups through the same recovery driver. The intermediate
+handle carries no authority to change the durable role. See the
+[operating guide](../../docs/developer-guide/en/rust-recovery-operations.md)
+for the signed, directed handoff.
 
 Within the transaction crate, open the WAL and optional checkpoint with
 `Recovery::open` or `Recovery::open_paged`. Verify physical coverage, then
