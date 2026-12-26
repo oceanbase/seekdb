@@ -4155,6 +4155,9 @@ impl Engine {
     /// complete commands. Explicit catalog scans keep the SQL snapshot.
     pub fn invalidate_on_commit(&self, tx: &Transaction, slots: &[u16]) -> Result<()> {
         self.reader.check_owner(&tx.owner)?;
+        // Catalog invalidation can precede the first row write. Retire
+        // a shared read before the transaction has a private catalog.
+        let _operation = self.lock_active_operation(tx)?;
         let mut state = self.reader.state.write().unwrap();
         let entry = state.transactions.get_mut(&tx.id).ok_or(Error::Finished)?;
         if entry.outcome() != Outcome::Active {

@@ -98,6 +98,36 @@ fn write(
 }
 
 #[test]
+fn catalog_generation_tracks_visible_ddl_across_shared_and_retired_views() {
+    let (_dir, engine) = new_engine();
+    let initial = engine.snapshot(None).unwrap();
+    let generation = initial.catalog_generation().unwrap();
+    let writer = engine.begin(Isolation::ReadCommitted, false).unwrap();
+    write(&engine, &writer, TabletId(20), &[Mutation::put(b"k", b"v")]).unwrap();
+    engine.commit(&writer).unwrap();
+    assert_eq!(initial.catalog_generation(), Some(generation));
+
+    let before = engine.snapshot(None).unwrap();
+    let ddl = engine.begin(Isolation::ReadCommitted, false).unwrap();
+    engine.invalidate_on_commit(&ddl, &[7]).unwrap();
+    let private = engine.snapshot(Some(&ddl)).unwrap();
+    assert_eq!(private.catalog_generation(), None);
+    assert_eq!(before.catalog_generation(), Some(generation));
+    assert_eq!(engine.snapshot(None).unwrap().catalog_generation(), Some(generation));
+
+    write(&engine, &ddl, TabletId(20), &[Mutation::put(b"definition", b"new")]).unwrap();
+    engine.commit(&ddl).unwrap();
+    assert_eq!(initial.catalog_generation(), None);
+    assert_eq!(before.catalog_generation(), None);
+    assert_eq!(private.catalog_generation(), None);
+    let published = engine.snapshot(None).unwrap().catalog_generation().unwrap();
+    assert!(published > generation);
+    let reader = engine.begin(Isolation::ReadCommitted, true).unwrap();
+    assert_eq!(engine.snapshot(Some(&reader)).unwrap().catalog_generation(), Some(published));
+    engine.commit(&reader).unwrap();
+}
+
+#[test]
 fn row_writes_preserve_catalog_cache_visibility_until_catalog_changes() {
     let (_dir, engine) = new_engine();
     let initial = engine.snapshot(None).unwrap();
