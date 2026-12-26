@@ -485,22 +485,29 @@ fn implicit_character_coercion_only_discards_trailing_spaces() {
 }
 
 #[test]
-fn separate_operands_match_a_contiguous_call() {
+fn separate_and_contiguous_operands_preserve_sql_results_and_errors() {
+    use sql_types::postgres::routines::Arithmetic;
     let int = ScalarValue::bigint;
     let null = ScalarValue::NULL;
     with_context(|context| {
-        for (oid, left, right) in [
-            (procedure::INT84PL, int(i64::MAX), int(1)),
-            (procedure::INT42LT, int(-100_000), int(7)),
-            (procedure::INT4DIV, int(7), int(0)),
-            (procedure::INT4DIV, null.clone(), int(0)),
-            (procedure::INT4DIV, int(7), null.clone()),
-            (procedure::TEXTCAT, text("left"), text("right")),
-            (procedure::TEXTCAT, null, text("right")),
+        let overflow = FunctionError::Overflow {
+            operation: Arithmetic::Add,
+            left: i64::MAX,
+            right: 1,
+        };
+        for (oid, left, right, expected) in [
+            (procedure::INT84PL, int(i64::MAX), int(1), Err(overflow)),
+            (procedure::INT4MI, int(7), int(3), Ok(int(4))),
+            (procedure::INT42LT, int(-100_000), int(7), Ok(ScalarValue::boolean(true))),
+            (procedure::INT4DIV, int(7), int(0), Err(FunctionError::DivisionByZero)),
+            (procedure::INT4DIV, null.clone(), int(0), Ok(null.clone())),
+            (procedure::INT4DIV, int(7), null.clone(), Ok(null.clone())),
+            (procedure::TEXTCAT, text("left"), text("right"), Ok(text("leftright"))),
+            (procedure::TEXTCAT, null.clone(), text("right"), Ok(null)),
         ] {
             let f = prepare(oid);
-            let borrowed = f.invoke_binary(&left, &right, &context);
-            assert_eq!(borrowed, f.invoke(&[left, right], &context));
+            assert_eq!(f.invoke_binary(&left, &right, &context), expected, "{oid:?}");
+            assert_eq!(f.invoke(&[left, right], &context), expected, "{oid:?}");
         }
         let wrong = Err(FunctionError::InvalidProgram);
         assert_eq!(prepare(procedure::INT4PL).invoke(&[int(1)], &context), wrong);
