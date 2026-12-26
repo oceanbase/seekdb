@@ -995,9 +995,19 @@ impl PhysicalReadLease {
     /// Return no batch if the tablet was retired at the pinned snapshot.
     /// Physical readers must not fall through to an older root in that case.
     pub fn read_live_changes(&self, keys: &[&[u8]]) -> Result<Option<Vec<Option<PointChange>>>> {
-        self.snapshot.handles.reader.read_point_overlay(
-            &self.snapshot, self.tablet, keys, self.coverage, &self.projection,
-        )
+        let reader = &self.snapshot.handles.reader;
+        let state = reader.state.read().unwrap();
+        reader.validate_snapshot(&state, &self.snapshot)?;
+        if state.tablet_retired_at(self.tablet, self.snapshot.version()) {
+            return Ok(None);
+        }
+        // pin_physical checked coverage while registering this lease.
+        // Reclamation cannot advance past its root until the lease drops.
+        if let Some(serial) = self.snapshot.serial() {
+            serial.points(self.tablet, keys);
+        }
+        let view = self.snapshot.view_for(self.tablet);
+        state.rows.point_changes(self.tablet, view, keys, self.coverage, &self.projection).map(Some)
     }
 
     /// Count visible live rows outside the pinned physical coverage.
@@ -2569,27 +2579,6 @@ impl Reader {
         }
         let view = snapshot.view_for(tablet);
         state.rows.get_many(tablet, view, keys)
-    }
-
-    fn read_point_overlay(
-        &self,
-        snapshot: &Snapshot,
-        tablet: TabletId,
-        keys: &[&[u8]],
-        coverage: Option<crate::TabletPublication>,
-        projection: &[u32],
-    ) -> Result<Option<Vec<Option<PointChange>>>> {
-        let state = self.state.read().unwrap();
-        self.validate_snapshot(&state, snapshot)?;
-        if state.tablet_retired_at(tablet, snapshot.version()) {
-            return Ok(None);
-        }
-        state.require_physical_coverage(tablet, coverage)?;
-        if let Some(serial) = snapshot.serial() {
-            serial.points(tablet, keys);
-        }
-        let view = snapshot.view_for(tablet);
-        state.rows.point_changes(tablet, view, keys, coverage, projection).map(Some)
     }
 
     fn scan_page(
