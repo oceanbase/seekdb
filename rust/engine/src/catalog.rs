@@ -435,11 +435,9 @@ impl NewIndex for StagedTablet<'_> {
         })?;
 
         run_statement(storage, tx, |statement| {
-            for row in rows {
-                let (primary, row) = row?;
-                insert(statement, &primary, &row.value, project(&primary, &row.value)?)?;
-            }
-            Ok(())
+            rows.try_for_each_row(|primary, _, value| {
+                insert(statement, primary, value, project(primary, value)?)
+            })
         })?;
 
         let Some((lock, changes)) = tracking else { return Ok(()) };

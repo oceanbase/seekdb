@@ -131,6 +131,28 @@ impl Iterator for CommittedRows {
 }
 
 impl CommittedRows {
+    pub(super) fn visit<E: From<Error>>(
+        &mut self,
+        mut limit: usize,
+        visit: &mut impl FnMut(&[u8], VisibleVersion, &[u8]) -> Result<(), E>,
+    ) -> Result<(), E> {
+        let single = self.streams.len() == 1;
+        while limit != 0 {
+            let Some(mut batch) = self.next_batch()? else { break };
+            while let Some(item) = batch.next_with(|key, version, value| {
+                if let Some(value) = value {
+                    limit -= 1;
+                    visit(key, VisibleVersion::Committed { version }, value)?;
+                }
+                Ok::<_, E>(())
+            }) {
+                item.map_err(Error::sstable)??;
+                if !single || limit == 0 { break; }
+            }
+        }
+        Ok(())
+    }
+
     #[inline]
     fn next_batch(&mut self) -> Result<Option<storage::sstable::RowBatch<'_>>, Error> {
         let mut selected: Option<(storage::sstable::RowBatch<'_>, u64)> = None;

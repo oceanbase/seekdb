@@ -463,7 +463,11 @@ impl TabletRead {
             reverse: range.reverse,
             limit: range.limit,
             disk_row: None,
-            single_version: matches!(self.physical.tables.as_slice(), [only] if only.is_single_version()),
+            // The committed merge drops duplicate heads before yielding a
+            // winner. There can be no later sibling if each input is unique.
+            single_version: self.physical.tables.iter().all(|table| {
+                table.is_single_version() && !table.needs_sequence_merge()
+            }),
             disk_done: window.through <= window.after,
             overlay_done: window.base_only,
             done: !live,
@@ -676,20 +680,49 @@ enum ScanCandidate {
 }
 
 impl TabletScan {
+    fn disk_rows(&self) -> disk_rows::Rows {
+        let bounds = self.read.physical.key_range(
+            self.lower.as_ref().map(Vec::as_slice),
+            self.upper.as_ref().map(Vec::as_slice),
+        );
+        self.read.physical.project_disk_rows(
+            bounds, self.reverse, Some(&self.read.overlay), disk_rows::VersionSelection::Snapshot(self.window),
+            self.include_values, self.read.columns.clone(),
+        )
+    }
+
+    /// Visit the remaining visible rows. The slices live through one call
+    /// only. The first error stops the scan and releases the pinned inputs.
+    pub fn try_for_each_row<E: From<Error>>(
+        mut self,
+        mut visit: impl FnMut(&[u8], VisibleVersion, &[u8]) -> Result<(), E>,
+    ) -> Result<(), E> {
+        if self.done || self.returned == self.limit { return Ok(()); }
+        // With no overlay or version lookahead, every winning batch head
+        // can be consumed before its cursor advances to the next block.
+        if self.single_version && self.disk.is_none() && !self.disk_done {
+            self.load_overlay()?;
+            if self.overlay.peek().is_none() {
+                if let disk_rows::Rows::Committed(mut rows) = self.disk_rows() {
+                    return rows.visit(self.limit, &mut visit);
+                }
+            }
+        }
+        for item in self {
+            let (key, row) = item?;
+            visit(&key, row.version, &row.value)?;
+        }
+        Ok(())
+    }
+
     fn advance_disk(&mut self) -> Result<(), Error> {
         if self.disk_done || self.disk_row.is_some() {
             return Ok(());
         }
-        let disk = self.disk.get_or_insert_with(|| {
-            let bounds = self.read.physical.key_range(
-                self.lower.as_ref().map(Vec::as_slice),
-                self.upper.as_ref().map(Vec::as_slice),
-            );
-            self.read.physical.project_disk_rows(
-                bounds, self.reverse, Some(&self.read.overlay), disk_rows::VersionSelection::Snapshot(self.window),
-                self.include_values, self.read.columns.clone(),
-            ).peekable()
-        });
+        if self.disk.is_none() {
+            self.disk = Some(self.disk_rows().peekable());
+        }
+        let disk = self.disk.as_mut().unwrap();
         while let Some(row) = disk.next().transpose()? {
             if !self.window.contains(row.version) {
                 continue;

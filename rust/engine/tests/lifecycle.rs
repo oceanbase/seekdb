@@ -663,6 +663,77 @@ fn bounded_reads_preserve_snapshot_versions_and_range_edges_after_reopen() {
 }
 
 #[test]
+fn visiting_rows_respects_snapshot_order_limits_and_consumer_errors() {
+    let dir = tempdir().unwrap();
+    let db = open(dir.path(), true);
+    let id = create(&db);
+    let values = random_values(256);
+    let keys: Vec<_> = (0u32..256).map(|i| (2 * i).to_be_bytes()).collect();
+    let tx = begin(&db);
+    for (key, value) in keys.iter().zip(&values) {
+        db.write(&tx, id, Mutation::put(key, value)).unwrap();
+    }
+    let original = db.commit(&tx).unwrap();
+    flush(&db, id);
+    let old = db.snapshot(None).unwrap();
+    let tx = begin(&db);
+    for i in (0..256).step_by(3) {
+        db.write(&tx, id, Mutation::delete_row(&keys[i], Some(&keys[i]), &values[i])).unwrap();
+    }
+    db.write(&tx, id, Mutation::put(&keys[5], b"changed")).unwrap();
+    let changed = db.commit(&tx).unwrap();
+    let latest = db.snapshot(None).unwrap();
+
+    for on_disk in [false, true] {
+        if on_disk { flush(&db, id); }
+        for (snapshot, current) in [(&old, false), (&latest, true)] {
+            let read = db.read(id, snapshot, None).unwrap();
+            for reverse in [false, true] {
+                let range = |limit| ScanRange {
+                    lower: Bound::Excluded(&keys[2]),
+                    upper: Bound::Included(&keys[249]),
+                    reverse,
+                    limit,
+                };
+                let mut expected: Vec<_> = (3..=249).filter(|i| !current || i % 3 != 0).collect();
+                if reverse { expected.reverse(); }
+                for limit in [0, 1, 137, usize::MAX] {
+                    let mut seen = 0;
+                    read.scan(range(limit)).unwrap().try_for_each_row(|key, version, value| {
+                        let i = expected[seen];
+                        let (v, bytes) = if current && i == 5 {
+                            (changed, b"changed".as_slice())
+                        } else {
+                            (original, values[i].as_slice())
+                        };
+                        assert_eq!(key, keys[i]);
+                        assert_eq!(value, bytes);
+                        assert_eq!(version, transaction::VisibleVersion::Committed { version: v });
+                        seen += 1;
+                        Ok::<_, engine::TabletError>(())
+                    }).unwrap();
+                    assert_eq!(seen, expected.len().min(limit));
+                }
+                for resume in [false, true] {
+                    let mut scan = read.scan(range(8)).unwrap();
+                    if resume {
+                        assert_eq!(scan.next().unwrap().unwrap().0, keys[expected[0]]);
+                    }
+                    let mut seen = 0;
+                    let result = scan.try_for_each_row(|key, _, _| {
+                        assert_eq!(key, keys[expected[seen + usize::from(resume)]]);
+                        seen += 1;
+                        if seen == 3 { Err(engine::TabletError::InvalidExport) } else { Ok(()) }
+                    });
+                    assert!(matches!(result, Err(engine::TabletError::InvalidExport)));
+                    assert_eq!(seen, 3);
+                }
+            }
+        }
+    }
+}
+
+#[test]
 fn snapshot_scans_skip_superseded_overflow_values_across_tables() {
     let dir = tempdir().unwrap();
     let db = open(dir.path(), true);
@@ -687,6 +758,19 @@ fn snapshot_scans_skip_superseded_overflow_values_across_tables() {
             (&old, Some(old_value.as_slice())),
         ] {
             let view = db.read(id, snapshot, None).unwrap();
+            let mut visited = 0;
+            view.scan(ScanRange {
+                lower: Bound::Unbounded,
+                upper: Bound::Unbounded,
+                reverse,
+                limit: 1,
+            }).unwrap().try_for_each_row(|key, _, value| {
+                assert_eq!(key, b"k");
+                assert_eq!(Some(value), expected);
+                visited += 1;
+                Ok::<_, engine::TabletError>(())
+            }).unwrap();
+            assert_eq!(visited, usize::from(expected.is_some()));
             let before = engine::thread_block_reads();
             let mut rows = view.scan(ScanRange {
                 lower: Bound::Unbounded,
@@ -1258,6 +1342,15 @@ fn projected_scans_preserve_selected_values_and_keys_across_blocks() {
             reverse,
             limit: 200,
         };
+        let mut visited = 0u64;
+        reader.scan(range()).unwrap().try_for_each_row(|key, _, value| {
+            let n = if reverse { 384 - visited } else { 32 + visited };
+            assert_eq!(key, n.to_be_bytes());
+            assert_eq!(value, image(n, false));
+            visited += 1;
+            Ok::<_, engine::TabletError>(())
+        }).unwrap();
+        assert_eq!(visited, 200);
         let mut keys = reader.scan_keys(range()).unwrap();
         let mut rows = reader.scan(range()).unwrap();
         for i in 0u64..200 {
