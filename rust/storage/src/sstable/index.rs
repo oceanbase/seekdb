@@ -14,7 +14,8 @@
 
 //! One packed key buffer per page. Offsets are bounded by the on-disk index limit.
 use super::*;
-use std::sync::{Arc, Mutex};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, RwLock};
 use crate::io::{BlockBatch, IndexCharge};
 use std::ops::Range;
 use std::mem::size_of_val;
@@ -267,23 +268,31 @@ impl Window {
     }
 }
 
+struct CachedWindow {
+    window: Window,
+    referenced: AtomicBool,
+    _charge: IndexCharge,
+}
+
 pub(super) struct Tree {
     high: u64,
     leaves: Box<[Leaf]>,
-    cache: Mutex<std::collections::VecDeque<(Window, IndexCharge)>>,
+    cache: RwLock<std::collections::VecDeque<CachedWindow>>,
 }
 
 impl Tree {
     fn load(&self, i: usize) -> Result<Window> {
         let first = if i == 0 { 0 } else { self.leaves[i - 1].through };
-        let hit = |cache: &mut std::collections::VecDeque<(Window, IndexCharge)>| {
-            let pos = cache.iter().position(|(w, _)| w.first == first)?;
-            let item = cache.remove(pos)?;
-            let window = item.0.clone();
-            cache.push_front(item);
-            Some(window)
+        // Hits only take a shared latch. Defer queue edits until eviction
+        // so readers of unrelated leaves do not serialize on recency updates.
+        let hit = |cache: &std::collections::VecDeque<CachedWindow>| {
+            let item = cache.iter().find(|item| item.window.leaf == i)?;
+            if !item.referenced.load(Ordering::Relaxed) {
+                item.referenced.store(true, Ordering::Relaxed);
+            }
+            Some(item.window.clone())
         };
-        if let Some(window) = hit(&mut self.cache.lock().unwrap()) {
+        if let Some(window) = hit(&self.cache.read().unwrap()) {
             return Ok(window);
         }
         // No mutex spans disk I/O. A concurrent fill wins on the second check.
@@ -293,24 +302,31 @@ impl Tree {
             + page.keys.len()
             + size_of_val(page.entries.as_ref())
             + 2 * size_of::<usize>()
-            + size_of::<(Window, IndexCharge)>();
+            + size_of::<CachedWindow>();
         let window = Window {
             first,
             page: Arc::new(page),
             leaf: i,
         };
-        let mut cache = self.cache.lock().unwrap();
-        if let Some(existing) = hit(&mut cache) {
+        let mut cache = self.cache.write().unwrap();
+        if let Some(existing) = hit(&cache) {
             return Ok(existing);
         }
         // Evict from this table before falling back to an uncached cursor.
         loop {
             if let Some(charge) = leaf.disk.charge_index(bytes, directory::INDEX_BUDGET) {
-                cache.push_front((window.clone(), charge));
+                cache.push_front(CachedWindow {
+                    window: window.clone(),
+                    referenced: AtomicBool::new(false),
+                    _charge: charge,
+                });
                 break;
             }
-            if cache.pop_back().is_none() {
-                break;
+            // Give a recently used leaf one more turn. No reader can set
+            // the bit under this exclusive latch, even if all leaves are hot.
+            let Some(mut victim) = cache.pop_back() else { break };
+            if std::mem::take(victim.referenced.get_mut()) {
+                cache.push_front(victim);
             }
         }
         Ok(window)
@@ -330,7 +346,7 @@ impl Index {
         Self::Paged(Box::new(Tree {
             high: leaves.iter().map(|l| l.high).max().unwrap(),
             leaves: leaves.into_boxed_slice(),
-            cache: Mutex::default(),
+            cache: RwLock::default(),
         }))
     }
     pub fn len(&self) -> usize {
