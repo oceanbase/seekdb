@@ -128,6 +128,37 @@ fn catalog_generation_tracks_visible_ddl_across_shared_and_retired_views() {
 }
 
 #[test]
+fn catalog_rechecks_use_the_transaction_read_view() {
+    let (_dir, engine) = new_engine();
+    let (_other_dir, other) = new_engine();
+    let view = engine.snapshot(None).unwrap();
+    let original = view.catalog_generation().unwrap();
+    let reader = engine.begin(Isolation::ReadCommitted, true).unwrap();
+    let fixed = engine.begin(Isolation::RepeatableRead, true).unwrap();
+    for tx in [&reader, &fixed] {
+        assert_eq!(engine.snapshot_catalog_generation(tx, &view), Ok(Some(original)));
+        assert_eq!(other.snapshot_catalog_generation(tx, &view), Err(Error::InvalidHandle));
+    }
+
+    let ddl = engine.begin(Isolation::ReadCommitted, false).unwrap();
+    engine.invalidate_on_commit(&ddl, &[7]).unwrap();
+    assert_eq!(engine.snapshot_catalog_generation(&ddl, &view), Ok(None));
+    write(&engine, &ddl, TabletId(20), &[Mutation::put(b"column", b"new")]).unwrap();
+    engine.commit(&ddl).unwrap();
+
+    let published = engine.snapshot(None).unwrap().catalog_generation().unwrap();
+    assert!(published > original);
+    assert_eq!(engine.snapshot_catalog_generation(&reader, &view), Ok(Some(published)));
+    assert_eq!(engine.snapshot_catalog_generation(&fixed, &view), Ok(None));
+    for tx in [&reader, &fixed] {
+        let expected = engine.snapshot(Some(tx)).unwrap().catalog_generation();
+        assert_eq!(engine.snapshot_catalog_generation(tx, &view), Ok(expected));
+        engine.commit(tx).unwrap();
+        assert_eq!(engine.snapshot_catalog_generation(tx, &view), Err(Error::Finished));
+    }
+}
+
+#[test]
 fn row_writes_preserve_catalog_cache_visibility_until_catalog_changes() {
     let (_dir, engine) = new_engine();
     let initial = engine.snapshot(None).unwrap();
