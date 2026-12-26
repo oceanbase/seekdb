@@ -60,13 +60,68 @@ fn crc32c_table_driven(state: u64, bytes: &[u8]) -> u64 {
     u64::from(crc)
 }
 
+// Three independent chains hide the dependency latency of CRC32 on large
+// records. A combined prefix must advance by one lane before adding the
+// following lane, whose initial state was zero.
+#[cfg(target_arch = "x86_64")]
+const LANE: usize = 256;
+
+#[cfg(target_arch = "x86_64")]
+const fn lane_shift_table() -> [[u32; 256]; 4] {
+    let mut table = [[0; 256]; 4];
+    let mut byte = 0;
+    while byte < 4 {
+        let mut bit = 1;
+        while bit < 256 {
+            let mut state = (bit as u32) << (byte * 8);
+            let mut n = 0;
+            while n < LANE {
+                state = CRC32C_TABLE[(state & 255) as usize] ^ (state >> 8);
+                n += 1;
+            }
+            let mut i = 0;
+            while i < bit {
+                table[byte][bit + i] = state ^ table[byte][i];
+                i += 1;
+            }
+            bit *= 2;
+        }
+        byte += 1;
+    }
+    table
+}
+
+#[cfg(target_arch = "x86_64")]
+fn shift_lane(crc: u64) -> u64 {
+    static TABLE: [[u32; 256]; 4] = lane_shift_table();
+    let [a, b, c, d] = (crc as u32).to_le_bytes();
+    u64::from(
+        TABLE[0][a as usize] ^ TABLE[1][b as usize] ^ TABLE[2][c as usize] ^ TABLE[3][d as usize],
+    )
+}
+
 #[cfg(target_arch = "x86_64")]
 #[target_feature(enable = "sse4.2")]
 unsafe fn crc32c_sse42(state: u64, bytes: &[u8]) -> u64 {
+    use std::arch::x86_64::_mm_crc32_u64;
+
+    const WORDS: usize = LANE / 8;
     let mut crc = u64::from(state as u32);
-    let (chunks, remainder) = bytes.as_chunks::<8>();
+    let (stripes, tail) = bytes.as_chunks::<{ 3 * LANE }>();
+    for stripe in stripes {
+        let (words, _) = stripe.as_chunks::<8>();
+        let mut second = 0;
+        let mut third = 0;
+        for i in 0..WORDS {
+            crc = _mm_crc32_u64(crc, u64::from_le_bytes(words[i]));
+            second = _mm_crc32_u64(second, u64::from_le_bytes(words[i + WORDS]));
+            third = _mm_crc32_u64(third, u64::from_le_bytes(words[i + 2 * WORDS]));
+        }
+        crc = shift_lane(shift_lane(crc) ^ second) ^ third;
+    }
+    let (chunks, remainder) = tail.as_chunks::<8>();
     for &chunk in chunks {
-        crc = std::arch::x86_64::_mm_crc32_u64(crc, u64::from_le_bytes(chunk));
+        crc = _mm_crc32_u64(crc, u64::from_le_bytes(chunk));
     }
     crc32c_table_driven(crc, remainder)
 }
@@ -146,6 +201,22 @@ mod tests {
     fn crc32c_matches_standard_vector_without_final_xor() {
         assert_eq!(crc32c(0, b"123456789"), 0x58e3_fa20);
         assert_eq!(crc32c(0x58e3_fa20, b""), 0x58e3_fa20);
+    }
+
+    #[test]
+    fn crc32c_matches_streaming_updates_across_stripes_and_tails() {
+        let bytes: Vec<_> = (0..65_544).map(|n| (n * 173 + n / 31) as u8).collect();
+        for offset in 0..8 {
+            for len in [
+                0, 1, 7, 8, 767, 768, 769, 1535, 1536, 1537, 4095, 4096, 65536,
+            ] {
+                let data = &bytes[offset..offset + len];
+                let seed = 0x1234_5678_9abc_def0;
+                let expected = crc32c_table_driven(seed, data);
+                assert_eq!(crc32c(seed, data), expected);
+                assert_eq!(data.chunks(977).fold(seed, crc32c) as u32, expected as u32);
+            }
+        }
     }
 
     #[test]
