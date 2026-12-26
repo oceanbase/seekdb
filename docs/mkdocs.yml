@@ -29,6 +29,9 @@ nav:
       - WebAssembly: webassembly.md
       - Homebrew optimization: homebrew.md
   - Contributing: contributing.md
+  - Architecture proposals:
+      - Optional extensions: rust-extension-design.md
+      - Physical recovery: rust-recovery-design.md
 
 markdown_extensions:
   - pymdownx.highlight:

@@ -26,6 +26,11 @@ Ready to contribute? This guide will help you get involved in the OceanBase comm
 
 1. [Commit code and submit a pull request](contributing.md) - Step-by-step guide to contributing code changes
 
+### 3. Review proposed Rust architecture
+
+1. [Optional native and Wasm extensions](rust-extension-design.md) covers package loading, shared RPC, isolation and release checks.
+2. [Physical backup and continuous recovery](rust-recovery-design.md) explains how a backup can seed a readable standby and how to promote it safely.
+
 ---
 
 **Note**: If you're new to the project, we recommend following the sections in order. Experienced contributors can jump directly to the sections they need.
