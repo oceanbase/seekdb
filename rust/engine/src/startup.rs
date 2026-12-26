@@ -145,14 +145,6 @@ impl StorageEngine {
     }
 }
 
-struct ReplayError(Error);
-
-impl From<wal::Error> for ReplayError {
-    fn from(error: wal::Error) -> Self {
-        Self(Error::wal(error))
-    }
-}
-
 fn replay(
     tablets: &TabletStore,
     stream: &Stream,
@@ -175,19 +167,18 @@ fn replay(
         .validate_physical_coverage(&coverage)
         .map_err(|error| Error::Tablet(crate::tablet::Error::transaction(error)))?;
     recovery.enable_history_retention();
-    let end = log.replay_from(recovery.required_wal_lsn(), |entry| {
-        recovery.apply_record_with_effects(entry.lsn, entry.scn, entry.payload, |pending| {
-            tablet_lifecycle::install_effects(
-                tablets, &pending.effects, pending.version, pending.lsn,
-                |tablet, lower, through| pending.stream_source_rows(tablet, lower, through),
-            )
-        }).map_err(|error| ReplayError(match error {
-            EffectCommitError::Install(error) => error,
-            EffectCommitError::Transaction(error) => Error::transaction(error),
-        }))
-    }).map_err(|error| error.0)?;
+    recovery.replay(|pending| {
+        tablet_lifecycle::install_effects(
+            tablets, &pending.effects, pending.version, pending.lsn,
+            |tablet, lower, through| pending.stream_source_rows(tablet, lower, through),
+        )
+    }).map_err(|error| match error {
+        EffectCommitError::Install(error) => error,
+        EffectCommitError::Transaction(transaction::Error::Wal(error)) => Error::wal(error),
+        EffectCommitError::Transaction(error) => Error::transaction(error),
+    })?;
     tablets.bind_pending_transactions(recovery.reader()).map_err(Error::Tablet)?;
-    recovery.seal(end).map_err(Error::transaction)?;
+    recovery.seal().map_err(Error::transaction)?;
     tablets.validate_live_tablets(&recovery).map_err(Error::Tablet)?;
     Ok(recovery)
 }

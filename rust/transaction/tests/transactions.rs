@@ -38,18 +38,10 @@ fn recover(wal: Stream) -> Engine {
 }
 
 fn recover_from(wal: Stream, checkpoint: Option<&[u8]>) -> Engine {
-    let log = RecoveryLog::open(&wal).unwrap();
-    let mut recovery = Recovery::open(wal.clone(), checkpoint).unwrap();
+    let mut recovery = Recovery::open(wal, checkpoint).unwrap();
     recovery.validate_physical_coverage(&[]).unwrap();
-    let end = log
-        .replay_from(recovery.required_wal_lsn(), |entry| {
-            recovery
-                .apply_record(entry.lsn, entry.scn, entry.payload)
-                .unwrap();
-            Ok::<_, wal::Error>(())
-        })
-        .unwrap();
-    recovery.seal(end).unwrap();
+    recovery.replay::<()>(|_| panic!("unexpected storage effects")).unwrap();
+    recovery.seal().unwrap();
     recovery.promote().unwrap()
 }
 
@@ -1250,25 +1242,26 @@ fn a_durable_metadata_prefix_cannot_publish_without_the_decision_or_installer() 
     let mut recovery = Recovery::open(wal.clone(), None).unwrap();
     recovery.validate_physical_coverage(&[]).unwrap();
     let log = RecoveryLog::open(&wal).unwrap();
-    let end = log.replay_from(0, |entry| {
+    log.replay_from(0, |entry| {
         if entry.lsn < decision {
             prefix.submit_for_apply(entry.payload, 0)?.wait()?.mark_applied()?;
-            recovery.apply_record(entry.lsn, entry.scn, entry.payload).unwrap();
-        } else {
-            assert_eq!(entry.lsn, decision);
-            assert_eq!(entry.scn, version);
-            assert!(recovery.live_tablets().is_empty());
-            let result = recovery.apply_record_with_effects(entry.lsn, entry.scn, entry.payload, |_| Err(()));
-            assert!(matches!(result, Err(transaction::EffectCommitError::Install(()))));
-            assert!(recovery.live_tablets().is_empty());
-            recovery.apply_record_with_effects(entry.lsn, entry.scn, entry.payload, |pending| {
-                assert_eq!(pending.effects[0].created_tablets().unwrap().collect::<Vec<_>>(), [id]);
-                Ok::<_, ()>(())
-            }).unwrap();
         }
         Ok::<_, wal::Error>(())
     }).unwrap();
-    recovery.seal(end).unwrap();
+    let result = recovery.replay(|pending| {
+        assert_eq!((pending.lsn, pending.version), (decision, version));
+        Err(())
+    });
+    assert!(matches!(result, Err(transaction::EffectCommitError::Install(()))));
+    assert!(recovery.live_tablets().is_empty());
+    assert_eq!(recovery.seal(), Err(Error::EffectsPending));
+    assert!(matches!(recovery.admit_read(version), Err(Error::EffectsPending)));
+    recovery.replay(|pending| {
+        assert_eq!((pending.lsn, pending.version), (decision, version));
+        assert_eq!(pending.effects[0].created_tablets().unwrap().collect::<Vec<_>>(), [id]);
+        Ok::<_, ()>(())
+    }).unwrap();
+    recovery.seal().unwrap();
     assert_eq!(recovery.live_tablets(), [id]);
     let key = transaction::MetadataKey::Tablet(id).encode();
     for (db, published) in [(recover(prefix), false), (recovery.promote().unwrap(), true)] {
@@ -1278,4 +1271,58 @@ fn a_durable_metadata_prefix_cannot_publish_without_the_decision_or_installer() 
         assert_eq!(data, [published.then(|| b"data".to_vec())]);
         assert_eq!(meta, [published.then(|| vec![1])]);
     }
+}
+
+fn copy_wal(source: &Stream, replica: &Stream) {
+    let mut groups = source.groups(replica.recovery_bounds().unwrap().durable_end_lsn);
+    while let Some(record) = groups.read().unwrap() {
+        replica.append_imported(&[record.group]).unwrap();
+    }
+}
+
+#[test]
+fn imported_wal_is_visible_only_after_contiguous_replay() {
+    let (_source, wal) = new_wal();
+    let engine = recover(wal.clone());
+    let (_target, replica) = new_wal();
+    replica.set_local_append_enabled(false).unwrap();
+    let mut recovery = Recovery::open(replica.clone(), None).unwrap();
+    recovery.validate_physical_coverage(&[]).unwrap();
+    let tablet = TabletId(20);
+    let mut snapshots = Vec::new();
+    for value in [b"before".as_slice(), b"after"] {
+        let tx = engine.begin(Isolation::ReadCommitted, false).unwrap();
+        write(&engine, &tx, tablet, &[Mutation::put(b"k", value)]).unwrap();
+        let scn = engine.commit(&tx).unwrap();
+        copy_wal(&wal, &replica);
+        assert!(matches!(recovery.admit_read(scn), Err(Error::ReplayIncomplete)));
+        assert_eq!(recovery.seal(), Err(Error::ReplayIncomplete));
+        recovery.replay::<()>(|_| panic!("unexpected storage effects")).unwrap();
+        snapshots.push(recovery.admit_read(scn).unwrap());
+    }
+
+    recovery.seal().unwrap();
+    assert!(matches!(recovery.check_promotion(), Err(Error::Wal(wal::Error::LocalAppendDisabled))));
+    replica.set_local_append_enabled(true).unwrap();
+    let promoted = recovery.promote().unwrap();
+    for (snapshot, expected) in snapshots.iter().zip([b"before".as_slice(), b"after"]) {
+        assert_eq!(
+            promoted.reader().read_batch(snapshot, tablet, &[b"k"]).unwrap(),
+            [Some(expected.to_vec())],
+        );
+    }
+}
+
+#[test]
+fn promotion_rejects_a_tail_imported_after_sealing() {
+    let (_source, wal) = new_wal();
+    let engine = recover(wal.clone());
+    let (_target, replica) = new_wal();
+    let mut recovery = Recovery::open(replica.clone(), None).unwrap();
+    recovery.seal().unwrap();
+    let tx = engine.begin(Isolation::ReadCommitted, false).unwrap();
+    write(&engine, &tx, TabletId(20), &[Mutation::put(b"k", b"late")]).unwrap();
+    engine.commit(&tx).unwrap();
+    copy_wal(&wal, &replica);
+    assert!(matches!(recovery.promote(), Err(Error::ReplayIncomplete)));
 }

@@ -14,7 +14,7 @@
 
 use std::{collections::BTreeMap, sync::Arc};
 
-use wal::{BaseInfo, Next, Stream};
+use wal::{BaseInfo, RecoveryLog, Stream};
 
 use crate::{
     checkpoint::RedoStart,
@@ -65,8 +65,7 @@ impl PartialRedo {
     }
 }
 
-/// Transaction recovery driven by the LS replay dispatcher. Recovery has no
-/// foreground write API and does not append transaction decisions.
+/// Replays a contiguous prefix of its own WAL without admitting foreground writes.
 pub struct Recovery {
     wal: Stream,
     reader: Arc<Reader>,
@@ -75,7 +74,7 @@ pub struct Recovery {
     replay_from: u64,
     transaction_from: u64,
     redo_through: u64,
-    first_replay_scn: Option<u64>,
+    next_lsn: u64,
     last_applied: Option<(u64, u64)>,
     awaiting_checkpoint: Option<BaseInfo>,
     awaiting_physical_coverage: bool,
@@ -83,6 +82,12 @@ pub struct Recovery {
     effect_commit: Option<ReplayEffectCommit>,
     metadata: BTreeMap<TxId, Vec<crate::metadata::Install>>,
     partial_redo: BTreeMap<TxId, PartialRedo>,
+}
+
+impl<E> From<wal::Error> for EffectCommitError<E> {
+    fn from(error: wal::Error) -> Self {
+        Self::Transaction(Error::Wal(error))
+    }
 }
 
 impl Recovery {
@@ -173,19 +178,6 @@ impl Recovery {
         if replay_from < bounds.retained_lsn {
             return Err(Error::InvalidCheckpoint);
         }
-        let first_replay_scn = if let Some(range) = redo_range {
-            Some(range.first.scn)
-        } else if checkpoint.is_some() {
-            Some(position.prev_scn.saturating_add(1))
-        } else {
-            let mut cursor = wal.cursor(0, false);
-            // Progress::begin_scn describes the first group's maximum SCN.
-            match cursor.next(bounds.durable_end_scn).map_err(Error::Wal)? {
-                Next::Entry => Some(cursor.scn()),
-                Next::End => None,
-                Next::BlockedByReplayablePoint => return Err(Error::InvalidLog),
-            }
-        };
         let awaiting_physical_coverage = !state.physical_dependencies.is_empty();
         Ok(Self {
             wal,
@@ -195,7 +187,7 @@ impl Recovery {
             replay_from,
             transaction_from: position.curr_lsn,
             redo_through: redo_range.map_or(0, |range| range.last_scn),
-            first_replay_scn,
+            next_lsn: replay_from,
             last_applied: None,
             awaiting_checkpoint,
             awaiting_physical_coverage,
@@ -283,61 +275,48 @@ impl Recovery {
         }
     }
 
-    /// Validate both filters applied by the LS replay iterator.
-    pub fn check_replay_start(&self, lsn: u64, scn: u64) -> Result<()> {
-        if lsn > self.replay_from || self.first_replay_scn.is_some_and(|first| scn > first) {
-            return Err(Error::ReplayIncomplete);
-        }
-        Ok(())
-    }
-
-    /// Apply a validated durable transaction record in WAL order.
-    ///
-    /// An effect commit pauses replay with `Error::EffectsPending`. The
-    /// coordinator installs the effects at the recorded version and acknowledges
-    /// the exact record before advancing the shared replay frontier.
-    pub fn apply_record(&mut self, lsn: u64, scn: u64, payload: &[u8]) -> Result<()> {
-        if self.sealed_lsn.is_some() {
-            return Err(Error::ReplayIncomplete);
-        }
-        self.check_replay()?;
-        if self.effect_commit.is_some() {
-            return Err(Error::EffectsPending);
-        }
-        if lsn < self.replay_from {
-            return Ok(());
-        }
-        self.verify_imported_checkpoint()?;
-        let result = self.apply_record_inner(lsn, scn, payload);
-        match result {
-            Ok(()) => self.last_applied = Some((lsn, scn)),
-            Err(Error::EffectsPending) => {}
-            Err(error) => self.fail_replay(error),
-        }
-        result
-    }
-
-    /// Apply a record and install its physical effects before advancing replay.
-    /// If installation fails, the same record can be retried.
-    pub fn apply_record_with_effects<E>(
+    /// Drain a fixed durable prefix. Only the WAL cursor can advance the
+    /// resume position, including across padding. An installer failure leaves
+    /// the decision pending so the next call retries it before later records.
+    pub fn replay<E>(
         &mut self,
-        lsn: u64,
-        scn: u64,
-        payload: &[u8],
-        install: impl FnOnce(&ReplayEffectCommit) -> std::result::Result<(), E>,
+        mut install: impl FnMut(&ReplayEffectCommit) -> std::result::Result<(), E>,
     ) -> std::result::Result<(), EffectCommitError<E>> {
-        match self.apply_record(lsn, scn, payload) {
-            Ok(()) => return Ok(()),
-            Err(Error::EffectsPending) => {}
-            Err(error) => return Err(EffectCommitError::Transaction(error)),
+        use EffectCommitError::{Install, Transaction};
+
+        self.check_replay().map_err(Transaction)?;
+        if self.sealed_lsn.is_some() {
+            return Err(Transaction(Error::ReplayIncomplete));
         }
-        let pending = self
-            .pending_effect_commit()
-            .filter(|commit| commit.lsn == lsn && commit.version == scn)
-            .ok_or(EffectCommitError::Transaction(Error::InvalidLog))?;
-        install(pending).map_err(EffectCommitError::Install)?;
-        self.acknowledge_effect_commit(lsn)
-            .map_err(EffectCommitError::Transaction)
+        if self.awaiting_physical_coverage {
+            return Err(Transaction(Error::PhysicalMergeRequired));
+        }
+        self.verify_imported_checkpoint().map_err(Transaction)?;
+        let wal = self.wal.clone();
+        let log = RecoveryLog::open(&wal)?;
+        let end = log.replay_from(self.next_lsn, |entry| {
+            if self.effect_commit.is_none() {
+                match self.apply_record_inner(entry.lsn, entry.scn, entry.payload) {
+                    Ok(()) | Err(Error::EffectsPending) => {}
+                    Err(error) => {
+                        self.fail_replay(error);
+                        return Err(Transaction(error));
+                    }
+                }
+            }
+            if let Some(pending) = &self.effect_commit {
+                if pending.lsn != entry.lsn || pending.version != entry.scn {
+                    return Err(Transaction(Error::InvalidLog));
+                }
+                install(pending).map_err(Install)?;
+                self.acknowledge_effect_commit(entry.lsn).map_err(Transaction)?;
+            }
+            self.last_applied = Some((entry.lsn, entry.scn));
+            self.next_lsn = entry.end_lsn;
+            Ok(())
+        })?;
+        self.next_lsn = end;
+        Ok(())
     }
 
     fn rows_pending(&self) -> bool {
@@ -497,7 +476,7 @@ impl Recovery {
     }
 
     /// Acknowledge installation of the pending effects at their logged version.
-    pub fn acknowledge_effect_commit(&mut self, lsn: u64) -> Result<()> {
+    fn acknowledge_effect_commit(&mut self, lsn: u64) -> Result<()> {
         self.check_replay()?;
         let commit = self
             .effect_commit
@@ -511,7 +490,6 @@ impl Recovery {
             commit.transaction, commit.part, Decision::Commit, version, &commit.effects,
         );
         self.effect_commit = None;
-        self.last_applied = Some((lsn, version));
         Ok(())
     }
 
@@ -533,8 +511,7 @@ impl Recovery {
         Ok(())
     }
 
-    /// Admit a passive read at the completed shared replay SCN. The dispatcher
-    /// must have applied every relevant record through this frontier.
+    /// An imported tail is durable before it is visible to passive readers.
     pub fn admit_read(&mut self, replayed_scn: u64) -> Result<Snapshot> {
         self.check_replay()?;
         if self.awaiting_physical_coverage {
@@ -552,7 +529,10 @@ impl Recovery {
         {
             return Err(Error::EffectsPending);
         }
-        if self.rows_pending() || replayed_scn < self.checkpoint_scn || replayed_scn > bounds.durable_end_scn {
+        let applied_scn = self.last_applied.map_or(self.checkpoint_scn, |(_, scn)| scn);
+        if self.rows_pending() || replayed_scn < self.checkpoint_scn
+            || replayed_scn > applied_scn || replayed_scn > bounds.durable_end_scn
+        {
             return Err(Error::ReplayIncomplete);
         }
         self.reader.snapshot_at(replayed_scn)
@@ -590,16 +570,10 @@ impl Recovery {
             .map(|entry| entry.outcome()))
     }
 
-    /// Record the drained LS replay frontier before opening local append.
-    /// The coordinator must stop replay and import before sealing.
-    pub fn seal(&mut self, replayed_through: u64) -> Result<()> {
+    /// Stop imports before sealing. Promotion rechecks the tail in case it moved.
+    pub fn seal(&mut self) -> Result<()> {
         if self.awaiting_physical_coverage {
             return Err(Error::PhysicalMergeRequired);
-        }
-        if let Some(sealed) = self.sealed_lsn {
-            return (sealed == replayed_through)
-                .then_some(())
-                .ok_or(Error::ReplayIncomplete);
         }
         self.check_replay()?;
         self.verify_imported_checkpoint()?;
@@ -610,15 +584,15 @@ impl Recovery {
         if !bounds.integrity {
             return Err(Error::InvalidLog);
         }
-        if self.rows_pending() || replayed_through != bounds.durable_end_lsn
+        if self.rows_pending() || self.next_lsn != bounds.durable_end_lsn
             || self.replay_from < bounds.retained_lsn
             || self
                 .last_applied
-                .is_some_and(|(lsn, scn)| lsn >= replayed_through || scn > bounds.durable_end_scn)
+                .is_some_and(|(lsn, scn)| lsn >= self.next_lsn || scn > bounds.durable_end_scn)
         {
             return Err(Error::ReplayIncomplete);
         }
-        self.sealed_lsn = Some(replayed_through);
+        self.sealed_lsn = Some(self.next_lsn);
         Ok(())
     }
 
