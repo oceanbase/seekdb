@@ -351,6 +351,47 @@ fn late_resolution_and_casting_use_the_calling_snapshot() {
 }
 
 #[test]
+fn repeated_scalar_calls_distinguish_expression_and_result_cast_failures() {
+    with_session(|session| {
+        query(
+            session,
+            "CREATE FUNCTION quotient(x int) RETURNS int LANGUAGE plpgsql AS $$
+BEGIN
+  RETURN 100 / (x - 3);
+END$$",
+        )
+        .unwrap();
+        query(
+            session,
+            "CREATE FUNCTION narrow(x int) RETURNS smallint LANGUAGE plpgsql AS $$
+BEGIN
+  RETURN x + 32764;
+END$$",
+        )
+        .unwrap();
+
+        // Both calls succeed on the first two rows. Keep the error site
+        // precise if a later row reuses an expression with new arguments.
+        let report = failure(session, "SELECT quotient(i) FROM generate_series(1, 4) g(i)");
+        assert_eq!(report.state, SqlState::DIVISION_BY_ZERO);
+        assert_eq!(
+            report.context.as_deref(),
+            Some("PL/pgSQL function quotient(integer) line 3 at RETURN")
+        );
+        let report = failure(session, "SELECT narrow(i) FROM generate_series(1, 4) g(i)");
+        assert_eq!(report.state, SqlState::NUMERIC_VALUE_OUT_OF_RANGE);
+        assert_eq!(
+            report.context.as_deref(),
+            Some("PL/pgSQL function narrow(integer) while casting return value to function's return type")
+        );
+        assert_eq!(
+            query(session, "SELECT quotient(5), narrow(3)").unwrap(),
+            [vec![ScalarValue::integer(50), ScalarValue::smallint(32767)]]
+        );
+    });
+}
+
+#[test]
 fn recursive_return_query_unwinds_frames_and_pending_writes() {
     with_session(|session| {
         query(session, "CREATE TABLE trace_srf (n int)").unwrap();
