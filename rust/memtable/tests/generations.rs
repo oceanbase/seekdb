@@ -111,3 +111,34 @@ fn scan_runs_stop_at_shared_keys_in_both_directions() {
         assert_eq!(actual, all);
     }
 }
+
+#[test]
+fn byte_order_survives_prefix_collisions_removal_and_freeze() {
+    let keys: &[&[u8]] = &[
+        b"a", b"a\0", b"a\0\0", b"a\0\0\0\0\0\0\0", b"a\0\0\0\0\0\0\0\0",
+        b"abcdefgh", b"abcdefgh\0", b"abcdefgh\xff", b"abcdefgi", b"b", b"\xff",
+    ];
+    let mut tablet = Tablet::<usize>::default();
+    {
+        let mut rows = tablet.write_active();
+        for (i, &key) in keys.iter().enumerate().rev() {
+            assert!(rows.reserve(key, true).1);
+            let slot = rows.slots().len() - 1;
+            *rows.slot_mut(slot).1 = i;
+        }
+        rows.remove(keys[6]);
+        assert_eq!(rows.get(keys[6]), None);
+        assert_eq!(rows.get(keys[0]), Some(&0));
+        assert_eq!(rows.reserve(keys[7], true), (7, false));
+    }
+    let mut cursor = tablet.freeze(None).unwrap().unwrap();
+    let mut seen = Vec::new();
+    while let Some(page) = cursor.page(2) {
+        for (key, chains) in page {
+            seen.push((key.to_vec(), chains[0]));
+        }
+    }
+    let expected: Vec<_> = keys.iter().enumerate().filter(|(i, _)| *i != 6)
+        .map(|(i, key)| (key.to_vec(), i)).collect();
+    assert_eq!(seen, expected);
+}
