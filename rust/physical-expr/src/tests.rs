@@ -1252,3 +1252,45 @@ fn mixed_row_outer_and_parameter_inputs_are_bound_only_when_reached() {
         }
     });
 }
+
+#[test]
+fn selector_coercion_precedes_the_arm_and_keeps_the_original_subject() {
+    let int = ScalarValue::integer;
+    let ty = Oid::INT4.sql_type();
+    let input = |slot| PhysicalExpr::input(InputSlot(slot), ty.clone());
+    let equality = PreparedComparison::Native(Comparison::Eq, None);
+    let PhysicalExprKind::Call { function, .. } = test_call(procedure::ABS_INT4, [()]) else {
+        unreachable!()
+    };
+    let first = PreparedSubjectComparison {
+        comparison: equality.clone(),
+        cast: Some(Arc::new(SubjectCast { target: ty.clone(), function: Some(function) })),
+    };
+    let expression = PhysicalExpr::try_new(PhysicalExprKind::Case {
+        selector: Some(CaseSelector {
+            input: input(0),
+            comparisons: Box::new([first, equality.into()]),
+        }),
+        arms: vec![(input(1), input(2)), (input(3), input(4))],
+        otherwise: None,
+        text_type: None,
+    }, ty.clone()).unwrap();
+    let abs = bound_call(0, procedure::ABS_INT4, [input(0)]);
+    with_test_context(|context| {
+        let run = |row: &[ScalarValue], expected: &[usize]| {
+            let reads = std::cell::RefCell::new(Vec::new());
+            let result = expression.evaluate_with_input(|slot| {
+                reads.borrow_mut().push(slot.0);
+                row.get(slot.0).cloned().ok_or(Error::MissingInput)
+            }, &[], context);
+            assert_eq!(reads.into_inner(), expected);
+            result
+        };
+        let invalid = [int(i32::MIN)];
+        let overflow = abs.evaluate_with_context(&invalid, context).unwrap_err();
+        assert_eq!(run(&invalid, &[0]), Err(overflow));
+        assert_eq!(run(&[int(-4), int(4), int(9)], &[0, 1, 2]), Ok(int(9)));
+        let row = [int(-4), int(3), int(0), int(-4), int(7)];
+        assert_eq!(run(&row, &[0, 1, 3, 4]), Ok(int(7)));
+    });
+}

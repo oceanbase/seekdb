@@ -86,7 +86,7 @@ impl PreparedComparison {
         match self {
             Self::UserComparison(oid) => Ok(context.functions.services
                 .call(SessionFunction::UserComparison { procedure: *oid, operator: None }, &[left.clone(), right])?.truth()?),
-            Self::Catalog(function) => Ok(function.invoke(&[left.clone(), right], &context.functions)?.truth()?),
+            Self::Catalog(function) => Ok(function.invoke_binary(left, &right, &context.functions)?.truth()?),
             Self::Native(operation, collation) => {
                 if left.is_null() || right.is_null() {
                     return Ok(if *operation == Comparison::NullSafeEq {
@@ -268,7 +268,7 @@ pub(super) fn convert_charset(
     }
 }
 
-fn text_result(
+pub(super) fn text_result(
     value: ScalarValue,
     source_type: &SqlType,
     target: Option<TextCollation>,
