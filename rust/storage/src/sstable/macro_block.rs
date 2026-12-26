@@ -283,25 +283,28 @@ impl<'a> Block<'a> {
     }
 
     pub fn projected<'b>(&'b self, position: usize, scratch: &'b mut Vec<u8>, columns: Option<&[u32]>) -> Result<crate::sstable::Micro<'b>> {
-        self.reader(position, scratch)?.project(columns)
+        self.reader(position, scratch, &mut super::codec::Scratch::default())?.project(columns)
     }
 
     pub(super) fn reader<'b>(
-        &'b self, position: usize, scratch: &'b mut Vec<u8>,
+        &'b self,
+        position: usize,
+        buffer: &'b mut Vec<u8>,
+        scratch: &mut super::codec::Scratch,
     ) -> Result<super::codec::Reader<'b>> {
         let (start, end) = self.child_range(position)?;
         let block = super::codec::Reader::open(
-            self.data.get(start..end).ok_or(Error::InvalidData)?, scratch,
+            self.data.get(start..end).ok_or(Error::InvalidData)?, buffer, scratch,
         )?;
         // Fence validation is independent of the caller's row and column selection.
         let last = block.row_count().checked_sub(1).ok_or(Error::InvalidData)?;
         let end = key_cell(&self.index, position)?;
-        let mut keys = super::codec::Scratch::default();
-        let mut row = block.row(0, &mut keys)?;
+        scratch.reset();
+        let mut row = block.row(0, scratch)?;
         let first = row.cell(0)?.bytes()?;
         if first.is_empty() || first > end
             || (position > 0 && first < key_cell(&self.index, position - 1)?)
-            || block.row(last, &mut keys)?.cell(0)?.bytes()? != end
+            || block.row(last, scratch)?.cell(0)?.bytes()? != end
         {
             return Err(Error::InvalidData);
         }

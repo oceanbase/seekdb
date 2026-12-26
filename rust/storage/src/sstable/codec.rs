@@ -166,6 +166,7 @@ pub(super) enum Selection<'a> {
 /// across the whole micro-block, including nested column references.
 #[derive(Default)]
 pub(super) struct Scratch {
+    decoder: zstd::Decoder,
     decoded: Vec<u8>,
     visiting: Vec<usize>,
 }
@@ -204,7 +205,11 @@ pub(super) enum Reader<'a> {
 
 /// Keep the encoding tag but normalize compressed children to the plain
 /// envelope so the cache is independent of the calling query's selection.
-pub(super) fn expand<'a>(bytes: &'a [u8], scratch: &'a mut Vec<u8>) -> Result<&'a [u8]> {
+pub(super) fn expand<'a>(
+    bytes: &'a [u8],
+    scratch: &'a mut Vec<u8>,
+    decoder: &mut zstd::Decoder,
+) -> Result<&'a [u8]> {
     if !bytes.starts_with(MAGIC) {
         return Ok(bytes);
     }
@@ -221,7 +226,7 @@ pub(super) fn expand<'a>(bytes: &'a [u8], scratch: &'a mut Vec<u8>) -> Result<&'
             scratch[5] = 0;
             let output = &mut scratch[HEADER..];
             let actual = if kind == 1 {
-                zstd::decompress(body, output).map_err(|_| Error::InvalidData)?
+                decoder.decode_frame(body, output).map_err(|_| Error::InvalidData)?
             } else {
                 zlib::zlib_decompress_complete(body, output).map_err(|_| Error::InvalidData)?
             };
@@ -235,8 +240,12 @@ pub(super) fn expand<'a>(bytes: &'a [u8], scratch: &'a mut Vec<u8>) -> Result<&'
 }
 
 impl<'a> Reader<'a> {
-    pub(super) fn open(bytes: &'a [u8], scratch: &'a mut Vec<u8>) -> Result<Self> {
-        let bytes = expand(bytes, scratch)?;
+    pub(super) fn open(
+        bytes: &'a [u8],
+        buffer: &'a mut Vec<u8>,
+        scratch: &mut Scratch,
+    ) -> Result<Self> {
+        let bytes = expand(bytes, buffer, &mut scratch.decoder)?;
         if !bytes.starts_with(MAGIC) {
             return FlatBlock::new(bytes).map(Self::Flat);
         }
@@ -364,7 +373,7 @@ mod tests {
         bytes.extend((raw.len() as u32).to_le_bytes());
         bytes.extend(raw);
         let mut buffer = Vec::new();
-        let reader = Reader::open(&bytes, &mut buffer).unwrap();
+        let reader = Reader::open(&bytes, &mut buffer, &mut Scratch::default()).unwrap();
         let read = |selection: Selection<'_>| {
             let mut scratch = Scratch::default();
             reader.positions(selection).unwrap().map(|id| {

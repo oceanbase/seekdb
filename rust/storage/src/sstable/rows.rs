@@ -444,8 +444,8 @@ impl RowCursor {
             self.bounds.1.as_ref().map(Vec::as_slice),
         );
         let mut rows = Vec::new();
-        let mut scratch = Vec::new();
-        let mut cells = Scratch::default();
+        let mut buffer = Vec::new();
+        let mut scratch = Scratch::default();
         // Interior macroblocks need every child. Only consult the directory on
         // the two edges, even for a reverse scan spanning many macroblocks.
         let narrow = match bounds {
@@ -476,8 +476,8 @@ impl RowCursor {
                 } else {
                     Selection::Range(child_bounds(offset, count))
                 };
-                let micro = Reader::open(data, &mut scratch)?;
-                self.collect_rows(table, &micro, selection, &bounds, &mut cells, &mut rows)
+                let micro = Reader::open(data, &mut buffer, &mut scratch)?;
+                self.collect_rows(table, &micro, selection, &bounds, &mut scratch, &mut rows)
             })? {
                 return Ok(rows);
             }
@@ -496,8 +496,8 @@ impl RowCursor {
         };
         for position in first..end {
             let selection = Selection::Range(child_bounds(position - first, end - first));
-            let micro = block.reader(position, &mut scratch)?;
-            self.collect_rows(table, &micro, selection, &bounds, &mut cells, &mut rows)?;
+            let micro = block.reader(position, &mut buffer, &mut scratch)?;
+            self.collect_rows(table, &micro, selection, &bounds, &mut scratch, &mut rows)?;
         }
         Ok(rows)
     }

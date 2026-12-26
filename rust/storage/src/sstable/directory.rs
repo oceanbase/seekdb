@@ -105,7 +105,7 @@ fn visit_point(
         Lookup::Bypass => reader.visit_spans(spans, visit),
         Lookup::Admit => reader.visit_spans(spans, |data| {
             let mut scratch = Vec::new();
-            let plain = super::codec::expand(data, &mut scratch)?;
+            let plain = super::codec::expand(data, &mut scratch, &mut Default::default())?;
             visit(plain)?;
             cache.insert(id, span, plain);
             Ok(())
