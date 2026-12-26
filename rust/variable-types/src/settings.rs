@@ -76,14 +76,12 @@ const fn validate(entries: &[Definition]) {
                 "setting names must be unique and sorted"
             );
         }
-        if let (Kind::Integer { min, max, .. }, Value::Integer(value)) =
-            (&entry.kind, &entry.default)
-        {
-            assert!(
-                *min <= *value && *value <= *max,
-                "default outside setting range"
-            );
-        }
+        let valid = match (&entry.kind, &entry.default) {
+            (Kind::Integer { min, max, .. }, Value::Integer(value)) => *min <= *value && *value <= *max,
+            (Kind::Signed { min, max }, Value::Signed(value)) => *min <= *value && *value <= *max,
+            _ => true,
+        };
+        assert!(valid, "default outside setting range");
         i += 1;
     }
 }
@@ -119,7 +117,7 @@ settings! {
     EnablePresortedAggregate => enable_presorted_aggregate: SessionDefault, Bool(true), "enable plans providing presorted aggregate input";
     EnableSeqscan => enable_seqscan: SessionDefault, Bool(true), "enable sequential scan plans";
     EnableSort => enable_sort: SessionDefault, Bool(true), "enable explicit sort steps";
-    ExtraFloatDigits => extra_float_digits: SessionDefault, Signed(1), "adjust the number of digits displayed for floating-point values";
+    ExtraFloatDigits => extra_float_digits: SessionDefault, Signed(1) { min: -15, max: 3 }, "adjust the number of digits displayed for floating-point values";
     FromCollapseLimit => from_collapse_limit: SessionDefault, Integer(8) { min: 1, max: i32::MAX as u64, unit: Unit::Plain }, "Sets the FROM-list size beyond which subqueries are not collapsed.";
     Geqo => geqo: SessionDefault, Bool(true), "Enables genetic query optimization.";
     GeqoThreshold => geqo_threshold: SessionDefault, Integer(12) { min: 2, max: i32::MAX as u64, unit: Unit::Plain }, "Sets the threshold of FROM items beyond which GEQO is used.";
@@ -278,7 +276,7 @@ impl Key {
     pub fn vartype(self) -> &'static str {
         match self.definition().kind {
             Kind::Bool => "bool",
-            Kind::Signed | Kind::Integer { .. } => "integer",
+            Kind::Signed { .. } | Kind::Integer { .. } => "integer",
             Kind::Isolation => "enum",
             Kind::Text if matches!(self, Self::ParallelSetupCost | Self::ParallelTupleCost) => "real",
             Kind::Text if self.choices().is_some() => "enum",
@@ -289,8 +287,7 @@ impl Key {
     pub fn bounds(self) -> Option<(i128, i128)> {
         match self.definition().kind {
             Kind::Integer { min, max, .. } => Some((min.into(), max.into())),
-            Kind::Signed if self == Self::ExtraFloatDigits => Some((-15, 3)),
-            Kind::Signed => Some((i64::MIN.into(), i64::MAX.into())),
+            Kind::Signed { min, max } => Some((min.into(), max.into())),
             _ => None,
         }
     }
@@ -349,33 +346,70 @@ impl Key {
         self.parse_with(text, self.default_value())
     }
 
+    fn invalid_value(self) -> io::Error {
+        io::Error::new(
+            io::ErrorKind::InvalidInput,
+            format!("invalid value for {}", self.name()),
+        )
+    }
+
     pub(crate) fn parse_with(self, text: &str, current: &Value) -> io::Result<Value> {
-        let invalid = || {
-            io::Error::new(
-                io::ErrorKind::InvalidInput,
-                format!("invalid value for {}", self.name()),
-            )
-        };
+        let invalid = || self.invalid_value();
+        Ok(match self.definition().kind {
+            Kind::Bool => {
+                let enabled = parse_bool(text).ok_or_else(invalid)?;
+                if self == Self::StandardStrings && !enabled {
+                    return Err(io::Error::new(
+                        io::ErrorKind::Unsupported,
+                        "non-standard string literals are not supported",
+                    ));
+                }
+                Value::Bool(enabled)
+            }
+            Kind::Signed { min, max } => {
+                let value = text.parse::<i64>().map_err(|_| invalid())?;
+                if !(min..=max).contains(&value) {
+                    return Err(io::Error::new(
+                        io::ErrorKind::InvalidInput,
+                        format!(
+                            r#"{value} is outside the valid range for parameter "{}" ({min} .. {max})"#,
+                            self.name()
+                        ),
+                    ));
+                }
+                Value::Signed(value)
+            }
+            Kind::Integer { min, max, unit } => {
+                let value = unit.parse(text).ok_or_else(invalid)?;
+                if !(min..=max).contains(&value) {
+                    return Err(invalid());
+                }
+                Value::Integer(value)
+            }
+            Kind::Isolation => {
+                Value::Isolation(match text.to_ascii_uppercase().replace(' ', "-").as_str() {
+                    "READ-COMMITTED" => Isolation::ReadCommitted,
+                    "REPEATABLE-READ" => Isolation::RepeatableRead,
+                    "SERIALIZABLE" => Isolation::Serializable,
+                    _ => return Err(invalid()),
+                })
+            }
+            Kind::TimeZone => Value::TimeZone(TimeZone::parse(text).ok_or_else(invalid)?),
+            Kind::Text => return self.parse_text(text, current),
+        })
+    }
+
+    fn parse_text(self, text: &str, current: &Value) -> io::Result<Value> {
+        let invalid = || self.invalid_value();
         if matches!(self, Self::ParallelSetupCost | Self::ParallelTupleCost) {
             let cost = text.parse::<f64>().map_err(|_| invalid())?;
             if !cost.is_finite() || cost < 0.0 { return Err(invalid()); }
             return Ok(Value::Text(Cow::Owned(cost.to_string())));
         }
-        if matches!(self, Self::SynchronousCommit | Self::DebugParallelQuery) {
-            let value = match text.to_ascii_lowercase().as_str() {
-                "true" | "yes" | "1" => Some("on"),
-                "false" | "no" | "0" => Some("off"),
-                _ => None,
-            };
-            if let Some(value) = value { return Ok(Value::Text(Cow::Borrowed(value))); }
-        }
-        if self == Self::ExtraFloatDigits {
-            let value = text.parse::<i64>().map_err(|_| invalid())?;
-            if !(-15..=3).contains(&value) {
-                return Err(io::Error::new(io::ErrorKind::InvalidInput,
-                    format!(r#"{value} is outside the valid range for parameter "extra_float_digits" (-15 .. 3)"#)));
+        if matches!(self, Self::SynchronousCommit | Self::DebugParallelQuery | Self::ComputeQueryId) {
+            if let Some(enabled) = parse_bool(text) {
+                return Ok(Value::Text(Cow::Borrowed(if enabled { "on" } else { "off" })));
             }
-            return Ok(Value::Signed(value));
         }
         if matches!(self, Self::PlpgsqlExtraErrors | Self::PlpgsqlExtraWarnings) {
             let valid = |entry: &str| {
@@ -390,16 +424,7 @@ impl Key {
                 return Err(invalid());
             }
         }
-        if self == Self::StandardStrings && self.definition().kind.parse(text) == Some(Value::Bool(false)) {
-            return Err(io::Error::new(io::ErrorKind::Unsupported, "non-standard string literals are not supported"));
-        }
-
-        if self == Self::ComputeQueryId {
-            if let Some(Value::Bool(enabled)) = Kind::Bool.parse(text) {
-                return Ok(Value::Text(Cow::Borrowed(if enabled { "on" } else { "off" })));
-            }
-        }
-        if let (Kind::Text, Some(choices)) = (&self.definition().kind, self.choices()) {
+        if let Some(choices) = self.choices() {
             return choices
                 .iter()
                 .copied()
@@ -504,12 +529,10 @@ impl Key {
         if self == Self::SyslogLevel {
             text.parse::<logger::Filter>()?;
         }
-        self.definition().kind.parse(text).ok_or_else(|| {
-            io::Error::new(
-                io::ErrorKind::InvalidInput,
-                format!("invalid value for {}", self.name()),
-            )
-        })
+        if text.len() > 65535 || text.chars().any(char::is_control) {
+            return Err(invalid());
+        }
+        Ok(Value::Text(Cow::Owned(text.to_owned())))
     }
 }
 
@@ -555,42 +578,21 @@ impl fmt::Display for Value {
 
 enum Kind {
     Bool,
-    Signed,
+    Signed { min: i64, max: i64 },
     Integer { min: u64, max: u64, unit: Unit },
     Isolation,
     TimeZone,
     Text,
 }
 
-impl Kind {
-    fn parse(&self, text: &str) -> Option<Value> {
-        Some(match *self {
-            Self::Bool => Value::Bool(match text.to_ascii_lowercase().as_str() {
-                "true" | "yes" | "on" | "1" => true,
-                "false" | "no" | "off" | "0" => false,
-                _ => return None,
-            }),
-            Self::Signed => Value::Signed(text.parse().ok()?),
-            Self::Integer { min, max, unit } => {
-                let value = unit.parse(text)?;
-                Value::Integer((min..=max).contains(&value).then_some(value)?)
-            }
-            Self::Isolation => {
-                Value::Isolation(match text.to_ascii_uppercase().replace(' ', "-").as_str() {
-                    "READ-COMMITTED" => Isolation::ReadCommitted,
-                    "REPEATABLE-READ" => Isolation::RepeatableRead,
-                    "SERIALIZABLE" => Isolation::Serializable,
-                    _ => return None,
-                })
-            }
-            Self::TimeZone => Value::TimeZone(TimeZone::parse(text)?),
-            Self::Text => {
-                if text.len() > 65535 || text.chars().any(char::is_control) {
-                    return None;
-                }
-                Value::Text(Cow::Owned(text.to_owned()))
-            }
-        })
+fn parse_bool(text: &str) -> Option<bool> {
+    let is = |name: &str| text.eq_ignore_ascii_case(name);
+    if ["true", "yes", "on", "1"].into_iter().any(is) {
+        Some(true)
+    } else if ["false", "no", "off", "0"].into_iter().any(is) {
+        Some(false)
+    } else {
+        None
     }
 }
 
