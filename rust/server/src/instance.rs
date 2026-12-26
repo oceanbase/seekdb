@@ -96,7 +96,7 @@ pub(crate) struct Instance {
 }
 
 impl Instance {
-    pub(crate) fn start(data_directory: &Path) -> io::Result<Self> {
+    pub(crate) fn lock(data_directory: &Path) -> io::Result<File> {
         // A default instance may have no data_directory line in its configuration.
         let defaults = Settings::default();
         let default_dir = Path::new(defaults.text(Key::DataDirectory));
@@ -106,20 +106,22 @@ impl Instance {
         {
             return Err(io::Error::other("data_directory conflicts with the existing default store"));
         }
-        Self::open(data_directory, true)
-            .map_err(|error| io::Error::other(format!("open data_directory {}: {error}", data_directory.display())))
-    }
-
-    fn open(data_directory: &Path, create: bool) -> error::Result<Self> {
-        if create {
-            fs::create_dir_all(data_directory)?;
-        }
+        fs::create_dir_all(data_directory)?;
         #[cfg(unix)]
         let owner = File::open(data_directory)?;
         // LockFileEx operates on byte ranges of files, not directories.
         #[cfg(windows)]
         let owner = open_lock_file(&data_directory.join(".instance.lock"))?;
         owner.try_lock().map_err(io::Error::from)?;
+        Ok(owner)
+    }
+
+    #[cfg(test)]
+    fn open(data_directory: &Path, create: bool) -> error::Result<Self> {
+        Self::open_locked(Self::lock(data_directory)?, data_directory, create, false)
+    }
+
+    pub(crate) fn open_locked(owner: File, data_directory: &Path, create: bool, passive: bool) -> error::Result<Self> {
         let row_path = StoreId::DEFAULT_ROW.path(data_directory);
         let row = RowDirectory::open(&row_path, create)?;
         let kv_path = StoreId::KV.path(data_directory);
@@ -131,7 +133,8 @@ impl Instance {
         }
         .map_err(kv_api::Error::from)?;
         let languages = sql::LanguageRegistry::new(Some(&plpgsql::Handler), &[])?;
-        let main = row.start(Store::new(kv.clone()), languages)?;
+        let store = Store::new(kv.clone());
+        let main = if passive { row.follow(store, languages)? } else { row.start(store, languages)? };
         Ok(Self { main, kv, _data_directory: owner })
     }
 }

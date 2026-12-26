@@ -57,6 +57,7 @@ const STARTUP_SETTINGS: &[(Key, &str)] = &[
 pub(crate) struct StartupOptions {
     pub(crate) base_dir: Option<PathBuf>,
     pub(crate) values: Values,
+    pub(crate) recovery: Option<PathBuf>,
 }
 
 /// Handle informational requests before opening the configuration or locking an instance.
@@ -66,6 +67,7 @@ pub(crate) fn startup_options() -> io::Result<Option<StartupOptions>> {
         .unwrap_or(env!("CARGO_PKG_VERSION"));
     eprintln!("Starting seekdb (OceanBase seekdb {product_version}) source revision {REVISION}.");
     let mut base_dir = None;
+    let mut recovery = None;
     let mut values = Values::new();
     let mut help = false;
     let mut version = false;
@@ -87,14 +89,15 @@ pub(crate) fn startup_options() -> io::Result<Option<StartupOptions>> {
                             .ok_or_else(usage)?,
                     ),
                 };
-                if name == "base-dir" {
+                if name == "base-dir" || name == "recovery" {
+                    let path = if name == "base-dir" { &mut base_dir } else { &mut recovery };
                     if value.trim().is_empty()
-                        || base_dir.is_some()
+                        || path.is_some()
                         || (!option.contains('=') && value.starts_with('-'))
                     {
                         return Err(usage());
                     }
-                    base_dir = Some(PathBuf::from(value));
+                    *path = Some(PathBuf::from(value));
                     continue;
                 }
                 let key = Key::named(name.replace('-', "_").as_bytes())
@@ -120,7 +123,7 @@ pub(crate) fn startup_options() -> io::Result<Option<StartupOptions>> {
         }
     }
     if !help && !version {
-        return Ok(Some(StartupOptions { base_dir, values }));
+        return Ok(Some(StartupOptions { base_dir, values, recovery }));
     }
 
     let path = env::current_exe()?;
@@ -167,6 +170,7 @@ fn print_help(name: &str) {
         "  {:<36}instance root (default current directory)",
         "--base-dir <path>"
     );
+    eprintln!("  {:<36}physical recovery or replication job", "--recovery <json-file>");
     let defaults = Settings::default();
     for key in Key::all() {
         if key.context() == "internal" { continue; }

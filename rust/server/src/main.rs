@@ -15,6 +15,7 @@
 mod command_line;
 mod instance;
 mod postgres;
+mod recovery;
 mod shutdown;
 mod socket_wait;
 mod unlogged;
@@ -27,7 +28,7 @@ use std::sync::Arc;
 use std::thread::{self, JoinHandle};
 
 use variables::{instance::Config, Key};
-use instance::{Instance, InstanceLock};
+use instance::InstanceLock;
 use sql::RowStore;
 
 #[cfg(all(unix, feature = "jemalloc"))]
@@ -55,7 +56,7 @@ fn main() -> io::Result<()> {
     configure_logging(&mut config);
     let config = Arc::new(config);
     tracing::info!("server starting");
-    let result = run(Arc::clone(&config), &mut instance_lock);
+    let result = run(Arc::clone(&config), &mut instance_lock, options.recovery.as_deref());
     match &result {
         Ok(()) => tracing::info!("server stopped"),
         Err(error) => tracing::error!(%error, "server failed"),
@@ -85,7 +86,7 @@ fn configure_logging(config: &mut Config) {
     });
 }
 
-fn run(config: Arc<Config>, instance_lock: &mut InstanceLock) -> io::Result<()> {
+fn run(config: Arc<Config>, instance_lock: &mut InstanceLock, job: Option<&Path>) -> io::Result<()> {
     let settings = config.snapshot();
     let address = settings.effective.socket_address();
     let password = match env::var("SEEKDB_ROOT_PASSWORD") {
@@ -96,23 +97,26 @@ fn run(config: Arc<Config>, instance_lock: &mut InstanceLock) -> io::Result<()> 
     shutdown::install()?;
     let data_directory = Path::new(settings.effective.text(Key::DataDirectory));
     let packages = extension_host::Packages::load(env::var_os("SEEKDB_PACKAGES").as_deref().map(Path::new))?;
-    let mut instance = Instance::start(data_directory)?;
-    if let Some(wasm) = packages.wasm { instance.main.enable_wasm(wasm)?; }
-    let database = &instance.main;
-    database.initialize_with_password(password.as_deref())
-        .map_err(|error| io::Error::other(format!("open SQL catalog: {error:?}")))?;
-    database.discard_orphan_namespaces()
-        .map_err(|error| io::Error::other(format!("discard temporary schemas: {error:?}")))?;
-    let running = unlogged::Running::start(data_directory, database)?;
+    let Some(service) = recovery::open(data_directory, job, &packages)? else { return Ok(()); };
+    let database = &service.instance.main;
+    let running = if service.passive {
+        None
+    } else {
+        database.initialize_with_password(password.as_deref())
+            .map_err(|error| io::Error::other(format!("open SQL catalog: {error:?}")))?;
+        database.discard_orphan_namespaces()
+            .map_err(|error| io::Error::other(format!("discard temporary schemas: {error:?}")))?;
+        Some(unlogged::Running::start(&service.data, database)?)
+    };
     let authentication = postgres::authentication(database.clone())?;
     drop(password);
     let listener = listen(address)?;
     let settings = Arc::clone(&config);
-    let maintenance = database.start_maintenance(move || {
+    let maintenance = (!service.passive).then(|| database.start_maintenance(move || {
         let config = settings.snapshot();
         let interval = std::time::Duration::from_millis(config.effective.integer(Key::MaintenanceIntervalMs));
         (interval, config.effective.integer(Key::MaintenanceWorkers) as usize)
-    })?;
+    })).transpose()?;
     let address = listener.local_addr()?;
     config.save_data_directory()?;
     instance_lock.publish(address.port())?;
@@ -134,7 +138,8 @@ fn run(config: Arc<Config>, instance_lock: &mut InstanceLock) -> io::Result<()> 
     if !drained {
         return Err(io::Error::other("transaction engine did not drain"));
     }
-    running.clean_shutdown()
+    if let Some(marker) = running { marker.clean_shutdown()?; }
+    Ok(())
 }
 
 fn listen(address: SocketAddr) -> io::Result<TcpListener> {

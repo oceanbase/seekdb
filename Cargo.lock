@@ -1990,6 +1990,7 @@ dependencies = [
  "plpgsql",
  "postgres-protocol",
  "postgres-types",
+ "ring",
  "rustix",
  "serde",
  "serde_json",
