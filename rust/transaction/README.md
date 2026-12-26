@@ -2,11 +2,39 @@
 
 Rust callers use `Engine` and `wal::Stream` directly. The `transaction` crate owns transaction lifetimes, snapshots, savepoints, row versions, visibility, outcomes, and recovery. It writes decisions and redo through the Rust WAL.
 
-A fresh primary persists the LS metadata before creating the SQL catalog. Restart and standby restore validate the LS metadata version before opening the transaction runtime. The current LS metadata layout uses version 5. Each Rust instance uses Rust for commit, rollback, read visibility, transaction outcomes, object locks, and transaction replay. The C++ SQL, DDL, and standby code uses the CXX adapter. The C++ Tablet and SSTable code stores committed physical rows.
+## Local recovery in the Rust server
 
-If the primary has no transaction checkpoint during standby restore, the LS publishes a Rust recovery image through the checkpoint store. The restore retains the source WAL and can start before the first Tablet freeze.
+The [storage startup path](../engine/src/startup.rs) uses
+`StorageDirectory::recover` to open the row WAL and local tablet metadata,
+validate checkpoint coverage and install the effects of replay. It keeps
+local row WAL appends disabled. After sealing, the returned `RecoveredStore`
+can read tablets at the verified cut without starting transaction writers.
+Drop it to close the store, or call `into_writable` once to transfer ownership
+to `StorageEngine`. Already pinned reads keep their original view.
 
-Open the local WAL and optional checkpoint with `Recovery::open`. Verify physical coverage, then call `Recovery::replay` to drain the current durable prefix. Recovery reads its own WAL and tracks the next entry. Call it again after importing more groups. A passive `Recovery::admit_read` request must stay within the verified prefix. Stop import before calling `Recovery::seal()`. Promotion checks the seal against the current WAL tail and transfers the reader and its snapshot reservations to `Engine`. Persist the checkpoint before recycling its required WAL prefix.
+`StorageEngine::open_directory` performs both steps for ordinary startup.
+The server still starts writable. The intermediate handle only covers local
+recovery. It carries no durable standby role or authority to take over another
+instance.
+
+Within the transaction crate, open the WAL and optional checkpoint with
+`Recovery::open` or `Recovery::open_paged`. Verify physical coverage, then
+call `Recovery::replay` to drain the current durable prefix. Recovery reads
+its own WAL and tracks the next entry. Call it again after importing more
+groups. A passive `Recovery::admit_read` request must stay within the
+verified prefix. Stop import before calling `Recovery::seal()`. Promotion
+rechecks the seal against the current WAL tail and transfers the reader and
+its snapshot reservations to `Engine`. Persist the checkpoint before recycling
+its required WAL prefix.
+
+Run the focused integration checks from the workspace root.
+
+```sh
+cargo test --locked -p transaction --test transactions imported_wal
+cargo test --locked -p engine --test lifecycle local_recovery_can_read_before_starting_writers
+```
+
+## Transaction state
 
 Checkpoint and WAL replay restore transaction outcomes, row versions, durable locks and the reserved transaction ID limit. Lock waiters, open statements, snapshot pins and the current ID allocator belong to the running instance. When a recovered reader becomes writable, it starts allocating beyond the entire recovered reservation, including IDs that were issued without logging a write. Publication and waiter notification use the same transaction state lock.
 
