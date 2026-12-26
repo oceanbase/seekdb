@@ -32,20 +32,28 @@ pub struct IntegerMembership {
     pub(crate) equality: Oid,
     pub(crate) buckets: std::collections::HashMap<i32, Vec<usize>>,
     pub(crate) null: Option<usize>,
+    pub(crate) keys: Box<[ScalarValue]>,
 }
 
 impl IntegerMembership {
     pub fn prepare(equality: Oid, members: &[Arc<PhysicalExpr>]) -> Option<Arc<Self>> {
-        let mut index = Self { equality, buckets: Default::default(), null: None };
+        // The binder permits a hash table only for immutable, parameter-
+        // and row-independent int4 members. Keep the exact keys we hashed.
+        let mut keys = Vec::with_capacity(members.len());
+        let mut buckets = std::collections::HashMap::<_, Vec<_>>::new();
+        let mut null = None;
         for (i, member) in members.iter().enumerate() {
-            match member.evaluate(&[]).ok()?.as_i64().ok()? {
-                None => index.null = Some(i),
+            let key = member.evaluate(&[]).ok()?;
+            match key.as_i64().ok()? {
+                None => null = Some(i),
                 Some(word) => {
                     let hash = sql_types::postgres::hash_int4(i32::try_from(word).ok()?);
-                    index.buckets.entry(hash).or_default().push(i);
+                    buckets.entry(hash).or_default().push(i);
                 }
             }
+            keys.push(key);
         }
+        let index = Self { equality, buckets, null, keys: keys.into() };
         Some(Arc::new(index))
     }
 }

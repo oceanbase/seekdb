@@ -15,10 +15,11 @@
 //! Ordered evaluation of reusable SQL scalars. Jump destinations and
 //! scratch slots are fixed at prepare time. Values never live in the plan.
 
-use super::{coercion::Coercion, operation::Operation, InputValue, ProjectionMemo, Call, Error, EvalContext, Kind, Operand, PhysicalExpr, ScalarValue, SqlType, ValueCheck};
+use super::{comparison::{Choice, RowPair}, coercion::Coercion, operation::Operation, InputValue, ProjectionMemo, Call, Error, EvalContext, Kind, Operand, PhysicalExpr, ScalarValue, SqlType, ValueCheck};
 use std::sync::Arc;
 use crate::{PreparedComparison, PreparedSubjectComparison, SubjectCast};
 use values::Truth;
+use sql_types::postgres::Comparison;
 
 struct ComparisonTest {
     comparison: crate::PreparedComparison,
@@ -31,6 +32,10 @@ enum Step {
     CastSubject { source: usize, output: usize, ty: SqlType, cast: Arc<SubjectCast> },
     NullIf { slot: usize, test: Box<ComparisonTest> },
     Truth(usize, SqlType),
+    Membership { slot: usize, table: Arc<crate::IntegerMembership>, all: bool },
+    Validate(usize, SqlType),
+    RowPair { slot: usize, pair: Box<RowPair>, target: usize },
+    Choose { slot: usize, op: Arc<Choice>, index: usize },
     Text(usize, SqlType, charset::TextCollation),
     Xor { slot: usize, target: usize },
     Fail(Box<Error>),
@@ -176,6 +181,34 @@ impl Builder {
         self.code.push(Step::Operation { base, count, operation: Box::new(operation) });
     }
 
+    fn row_compare(&mut self, base: usize, test: Comparison, left: &[Arc<PhysicalExpr>], right: &[Arc<PhysicalExpr>]) -> Option<()> {
+        if left.len() != right.len() {
+            self.code.push(Step::Fail(Box::new(Error::TypeMismatch)));
+            return Some(());
+        }
+        let initial = ScalarValue::boolean(test.test(std::cmp::Ordering::Equal));
+        self.code.push(Step::Load(base, Operand::Literal(initial)));
+        let mut exits = Vec::with_capacity(left.len());
+        for (index, (lhs, rhs)) in left.iter().zip(right).enumerate() {
+            if index.is_multiple_of(EvalContext::CHECK_INTERVAL) {
+                self.check(index);
+            }
+            self.lower(lhs, base + 1)?;
+            self.code.push(Step::Validate(base + 1, lhs.result_type().clone()));
+            self.lower(rhs, base + 2)?;
+            exits.push(self.code.len());
+            let pair = RowPair { test, left: lhs.result_type().clone(), right: rhs.result_type().clone() };
+            self.code.push(Step::RowPair { slot: base, pair: Box::new(pair), target: 0 });
+        }
+        let end = self.code.len();
+        for index in exits {
+            if let Step::RowPair { target, .. } = &mut self.code[index] {
+                *target = end;
+            }
+        }
+        Some(())
+    }
+
     fn emit(&mut self, expr: &PhysicalExpr, base: usize) -> Option<()> {
         self.width = self.width.max(base + 1);
         match expr.kind() {
@@ -285,15 +318,13 @@ impl Builder {
                 self.code.push(Step::TestTruth { slot: base, expected: *expected, negated: *negated });
             }
             Kind::MinMax { inputs, greatest, collation }
-                if !inputs.is_empty() && expr.result_type().oid() != sql_types::Oid::RECORD_ARRAY =>
+                if !inputs.is_empty() && expr.result_type().oid() != sql_types::Oid::RECORD_ARRAY
+                    && inputs.iter().all(|input| input.result_type() == expr.result_type()) =>
             {
                 use std::cmp::Ordering;
                 let ty = expr.result_type();
                 let prefer = if *greatest { Ordering::Greater } else { Ordering::Less };
                 for (index, input) in inputs.iter().enumerate() {
-                    if input.result_type() != ty {
-                        return None;
-                    }
                     if index.is_multiple_of(EvalContext::CHECK_INTERVAL) {
                         self.check(index);
                     }
@@ -303,6 +334,22 @@ impl Builder {
                             slot: base, ty: ty.clone(), collation: *collation, prefer,
                         });
                     }
+                }
+            }
+            Kind::MinMax { inputs, greatest, collation } => {
+                use std::cmp::Ordering;
+                let op = Arc::new(Choice {
+                    types: inputs.iter().map(|expr| expr.result_type().clone()).collect(),
+                    prefer: if *greatest { Ordering::Greater } else { Ordering::Less },
+                    collation: *collation, records: expr.result_type().oid() == sql_types::Oid::RECORD_ARRAY,
+                });
+                self.code.push(Step::Load(base, Operand::Literal(ScalarValue::NULL)));
+                for (index, input) in inputs.iter().enumerate() {
+                    if index.is_multiple_of(EvalContext::CHECK_INTERVAL) {
+                        self.check(index);
+                    }
+                    self.lower(input, base + 2)?;
+                    self.code.push(Step::Choose { slot: base, op: op.clone(), index });
                 }
             }
             Kind::FirstNonNull { inputs, text_type } => {
@@ -345,6 +392,10 @@ impl Builder {
                     self.code[exit] = Step::Xor { slot: base, target: self.code.len() };
                 }
             }
+            Kind::In { index: Some(table), input, all, .. } => {
+                self.lower(input, base)?;
+                self.code.push(Step::Membership { slot: base, table: table.clone(), all: *all });
+            }
             Kind::In { index: None, operator, input, members, all } => {
                 self.lower(input, base)?;
                 let skip = (!matches!(operator, PreparedComparison::UserComparison(_))).then(|| {
@@ -374,8 +425,19 @@ impl Builder {
                 self.code.push(Step::Assign(base, ValueCheck::bind(target)));
             }
             Kind::NativeCompare(op, collation, left, right) => {
-                if matches!(left.kind(), Kind::Record { .. }) && matches!(right.kind(), Kind::Record { .. }) {
-                    return None;
+                if let (Kind::Record { inputs: lhs, .. }, Kind::Record { inputs: rhs, .. }) = (left.kind(), right.kind()) {
+                    if left.result_type().record_fields().is_some() && right.result_type().record_fields().is_some() {
+                        return self.row_compare(base, *op, lhs, rhs);
+                    }
+                    if left.result_type().is_composite() && left.result_type() == right.result_type()
+                        && matches!(op, Comparison::Eq | Comparison::Ne)
+                    {
+                        self.row_compare(base, Comparison::NullSafeEq, lhs, rhs)?;
+                        if *op == Comparison::Ne {
+                            self.code.push(Step::Not(base));
+                        }
+                        return Some(());
+                    }
                 }
                 self.lower(left, base)?;
                 // Only null-safe equality needs its right operand for a NULL left input.
@@ -470,6 +532,8 @@ impl Steps {
             Step::Convert(..) => size_of::<Coercion>(),
             Step::Compare { .. } | Step::NullIf { .. } => size_of::<ComparisonTest>(),
             Step::Fail(..) => size_of::<Error>(),
+            Step::RowPair { .. } => size_of::<RowPair>(),
+            Step::Choose { op, index: 0, .. } => size_of::<Choice>() + size_of_val(op.types.as_ref()),
             Step::Operation { operation, .. } => operation.retained_bytes(),
             _ => 0,
         }).sum::<usize>()
@@ -523,6 +587,16 @@ impl Steps {
                             left, right, &test.left, &test.right, *context,
                         )? == Truth::True {
                             slots[*slot] = ScalarValue::NULL;
+                        }
+                    }
+                    Step::Membership { slot, table, all } => {
+                        slots[*slot] = table.probe(&slots[*slot], *all, context)?;
+                    }
+                    Step::Choose { slot, op, index } => op.consider(&mut slots[*slot..], *index)?,
+                    Step::Validate(slot, ty) => { slots[*slot].view(ty)?; }
+                    Step::RowPair { slot, pair, target } => {
+                        if pair.decisive(&mut slots[*slot..])? {
+                            pc = *target;
                         }
                     }
                     Step::Truth(slot, ty) => slots[*slot] = slots[*slot].view(ty)?.truth()?.into(),

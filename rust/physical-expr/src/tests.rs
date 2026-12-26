@@ -1294,3 +1294,41 @@ fn selector_coercion_precedes_the_arm_and_keeps_the_original_subject() {
         assert_eq!(run(&row, &[0, 1, 3, 4]), Ok(int(7)));
     });
 }
+
+#[test]
+fn row_comparisons_stop_at_the_first_decisive_pair() {
+    let ty = Oid::INT4.sql_type();
+    let col = |slot| PhysicalExpr::input(InputSlot(slot), ty.clone());
+    let row = |first, second| {
+        let declaration = SqlType::anonymous_record(vec![
+            ("a".into(), ty.clone()), ("b".into(), ty.clone()),
+        ]).unwrap();
+        PhysicalExpr::try_new(PhysicalExprKind::Record {
+            inputs: vec![col(first), col(second)], types: vec![ty.clone(); 2],
+        }, declaration).unwrap()
+    };
+    let compare = |op| {
+        PhysicalExpr::try_new(
+            PhysicalExprKind::NativeCompare(op, None, row(0, 2), row(1, 3)), Oid::BOOL.sql_type()
+        ).unwrap()
+    };
+    let equal = compare(Comparison::Eq);
+    let less = compare(Comparison::Lt);
+    let null_safe = compare(Comparison::NullSafeEq);
+    let int = ScalarValue::integer;
+    let flag = ScalarValue::boolean;
+    with_test_context(|context| {
+        let pair = [int(1), int(2)];
+        assert_eq!(less.evaluate_with_context(&pair, context), Ok(flag(true)));
+        assert_eq!(equal.evaluate_with_context(&pair, context), Ok(flag(false)));
+        let null = ScalarValue::NULL;
+        let data = [null.clone(), int(2), int(3), int(4)];
+        assert_eq!(less.evaluate_with_context(&data[..2], context), Ok(null.clone()));
+        assert_eq!(null_safe.evaluate_with_context(&data[..2], context), Ok(flag(false)));
+        assert_eq!(equal.evaluate_with_context(&data[..2], context), Err(Error::MissingInput));
+        assert_eq!(equal.evaluate_with_context(&data, context), Ok(flag(false)));
+        let tie = [null.clone(), null.clone(), int(4), int(4)];
+        assert_eq!(equal.evaluate_with_context(&tie, context), Ok(null));
+        assert_eq!(null_safe.evaluate_with_context(&tie, context), Ok(flag(true)));
+    });
+}
