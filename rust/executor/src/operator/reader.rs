@@ -452,11 +452,19 @@ impl<'a> ExecContext<'a> {
         self.execution.check()
     }
 
-    /// Share the frontend probe interval across short local operations.
-    /// Worker stop probes must use the unthrottled check.
+    /// Only the frontend can share a poll interval. A worker can replace a
+    /// frontend probe while still executing under the same statement.
+    #[inline]
+    pub fn frontend_poll(self, poll: &physical_expr::InterruptPoll) -> Option<&physical_expr::InterruptPoll> {
+        self.periodic_probe.then_some(poll)
+    }
+
     #[inline]
     pub fn check_with_poll(&self, poll: &physical_expr::InterruptPoll) -> Result<(), ReadInterruption> {
-        poll.check(&self.execution)
+        match self.frontend_poll(poll) {
+            Some(poll) => poll.check(&self.execution),
+            None => self.check(),
+        }
     }
 }
 

@@ -367,7 +367,7 @@ impl<'call> Invocation<'call, '_> {
     // for every scalar plan, including coercions.
     fn scalar_context(&self) -> &physical_expr::EvalContext<'call> {
         self.expression_context.get_or_init(|| physical_expr::EvalContext {
-            interrupt_poll: Some(self.interrupt_poll),
+            interrupt_poll: self.run.control.frontend_poll(self.interrupt_poll),
             ..self.scalar_calls().context()
         })
     }

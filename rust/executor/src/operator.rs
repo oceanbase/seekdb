@@ -95,6 +95,8 @@ mod tests {
         let stop = |_| stopped.load(Ordering::Acquire);
         let frontend = ExecContext::default().with_frontend_probe(&|_| false);
         let worker = frontend.with_cancellation_probe(&stop);
+        let shared = physical_expr::InterruptPoll::default();
+        assert_eq!(frontend.check_with_poll(&shared), Ok(()));
         physical_expr::with_test_context(|eval| {
             let execution = worker.execution();
             let poll = worker.expression_poll();
@@ -104,6 +106,7 @@ mod tests {
             };
             assert_eq!(eval.check_iteration(0), Ok(()));
             stopped.store(true, Ordering::Release);
+            assert_eq!(worker.check_with_poll(&shared), Err(ReadInterruption::Cancelled));
             assert_eq!(
                 eval.check_iteration(0),
                 Err(physical_expr::Error::Interrupted(ReadInterruption::Cancelled))
