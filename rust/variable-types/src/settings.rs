@@ -765,6 +765,63 @@ mod tests {
     use super::*;
 
     #[test]
+    fn numeric_settings_accept_the_bounds_advertised_to_clients() {
+        for key in Key::all() {
+            let Some((min, max)) = key.bounds() else {
+                continue;
+            };
+            for endpoint in [min, max] {
+                let raw = endpoint.to_string();
+                let parsed = key.parse(&raw).unwrap();
+                assert_eq!(key.raw(&parsed), raw, "{key:?}");
+                assert_eq!(key.parse(&key.show(&parsed)).unwrap(), parsed, "{key:?}");
+            }
+            for outside in [min - 1, max + 1] {
+                let error = key.parse(&outside.to_string()).unwrap_err();
+                assert_eq!(error.kind(), io::ErrorKind::InvalidInput, "{key:?}");
+            }
+        }
+        assert_eq!(
+            Key::ExtraFloatDigits.parse("4").unwrap_err().to_string(),
+            r#"4 is outside the valid range for parameter "extra_float_digits" (-15 .. 3)"#
+        );
+    }
+
+    #[test]
+    fn setting_units_preserve_rounding_display_and_input_syntax() {
+        use Key::*;
+        for (key, unit, input, raw, shown) in [
+            (WorkMem, Some("kB"), " +1.5 MB ", 1536, "1536kB"),
+            (MaxStackDepth, Some("kB"), "1048576B", 1024, "1MB"),
+            (MinParallelTableScanSize, Some("8kB"), "12kB", 2, "16kB"),
+            (MinParallelIndexScanSize, Some("8kB"), "4kB", 0, "0"),
+            (StatementTimeout, Some("ms"), "2500us", 2, "2ms"),
+            (TransactionTimeout, Some("ms"), "1.5 min", 90000, "90s"),
+            (LockTimeout, Some("ms"), "24h", 86400000, "1d"),
+            (MaxSyslogFileSize, None, "+2mb", 2097152, "2097152"),
+            (MaintenanceIntervalMs, None, "1000", 1000, "1000"),
+        ] {
+            let value = key.parse(input).unwrap();
+            assert_eq!(key.unit(), unit, "{key:?}");
+            assert_eq!(value, Value::Integer(raw), "{key:?}");
+            assert_eq!(key.show(&value), shown, "{key:?}");
+        }
+        for (key, input) in [
+            (WorkMem, "2mb"),
+            (WorkMem, "++128kB"),
+            (MinParallelIndexScanSize, "8kB/s"),
+            (StatementTimeout, "+1ms"),
+            (LockTimeout, "1MS"),
+            (TransactionTimeout, "25d"),
+            (MaxSyslogFileSize, "1.5MB"),
+            (MaxSyslogFileSize, "18446744073709551615kB"),
+            (MaintenanceIntervalMs, "1s"),
+        ] {
+            assert!(key.parse(input).is_err(), "{key:?} accepted {input}");
+        }
+    }
+
+    #[test]
     fn parallel_debug_settings_have_canonical_enum_values_and_worker_limits() {
         let debug = Key::named(b"debug_parallel_query").unwrap();
         assert_eq!(debug.default_value().to_string(), "off");
@@ -773,9 +830,14 @@ mod tests {
             ("ON", "on"), ("true", "on"), ("yes", "on"), ("1", "on"),
             ("off", "off"), ("FALSE", "off"), ("no", "off"), ("0", "off"),
         ] {
-            assert_eq!(debug.parse(input).unwrap().to_string(), value);
+            for key in [debug, Key::ComputeQueryId, Key::SynchronousCommit] {
+                assert_eq!(key.parse(input).unwrap().to_string(), value);
+            }
         }
         assert!(debug.parse("reg").is_err());
+        assert_eq!(Key::ComputeQueryId.parse("AUTO").unwrap().to_string(), "auto");
+        assert_eq!(Key::SynchronousCommit.parse("local").unwrap().to_string(), "local");
+        assert_eq!(Key::StandardStrings.parse("off").unwrap_err().kind(), io::ErrorKind::Unsupported);
         let workers = Key::named(b"max_parallel_workers_per_gather").unwrap();
         assert_eq!(workers.default_value(), &Value::Integer(2));
         assert_eq!(workers.parse("0").unwrap(), Value::Integer(0));
