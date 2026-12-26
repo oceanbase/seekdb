@@ -142,11 +142,9 @@ use row_store::Error as RowStoreError;
 type RowCursor<'a> = row_store::RowCursor<'a, engine::ScannedRows>;
 use select::{prepare_select, CompiledQuery, ReadCatalog, ReadTable};
 use settings::CompileSettings;
-#[cfg(test)]
-use statement::parse_statement;
 use statement::{
     ParsedStatement, QuerySource, SavepointCommand, SessionCommand,
-    StackBounds, Statement, TableReference, TransactionCommand,
+    Statement, TableReference, TransactionCommand,
     VariableAssignment, VariableValue, WriteSource,
 };
 use write::{prepare_write, ColumnDefault, CompiledWrite, WriteColumn, WriteKind, WriteTable};

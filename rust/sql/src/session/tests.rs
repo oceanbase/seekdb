@@ -2053,7 +2053,7 @@ fn sql_functions_and_procedures_resolve_before_execution() {
     let config = Arc::new(Config::open(&path, Default::default()).unwrap());
     let mut session = Session::new(instance.main, config, || false, 1);
     let function = "CREATE FUNCTION f() RETURNS INT RETURN 1";
-    crate::parse_statement(function.as_bytes(), crate::StackBounds { low: 0, high: usize::MAX }, Default::default())
+    crate::statement::parse_postgres(function.as_bytes(), parser::StackBounds { low: 0, high: usize::MAX }, Default::default())
         .unwrap_or_else(|_| panic!("failed to parse {function}"));
     query(&mut session, function).unwrap();
     assert_eq!(query(&mut session, "SELECT f()").unwrap(), [vec![ScalarValue::integer(1)]]);

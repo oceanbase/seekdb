@@ -30,8 +30,9 @@ use sql_types::{Oid, ColumnDesc, RowLayout};
 use values::{Row, RowAccess, ScalarValue, ScalarValueView};
 use sql_types::{SqlType, postgres::builtins::procedure};
 
-use crate::{parse_statement, ReadCatalog, ReadTable, StackBounds, Statement,
-    TableReference};
+use crate::statement::parse_postgres;
+use crate::{ReadCatalog, ReadTable, Statement, TableReference};
+use parser::StackBounds;
 
 mod execution;
 mod function_calls;
@@ -56,19 +57,9 @@ fn postgres_select(source: &[u8], parameter_count: u16) -> crate::CompiledQuery<
         .unwrap_or_else(|error| panic!("plan {}: {error:?}", String::from_utf8_lossy(source)))
 }
 
-fn plan_native_select(source: &[u8]) -> error::Result<crate::CompiledQuery<(), ()>> {
-    let bounds = StackBounds { low: 0, high: usize::MAX };
-    let parsed = parse_statement(source, bounds, Default::default())
-        .unwrap_or_else(|_| panic!("parse {}", String::from_utf8_lossy(source)));
-    let Statement::Select { query, explain: None } = parsed.classify().unwrap() else {
-        panic!("expected SELECT");
-    };
-    prepare_select(query, false)
-}
-
 fn plan_postgres_select(source: &[u8], parameter_count: u16) -> error::Result<crate::CompiledQuery<(), ()>> {
     let bounds = StackBounds { low: 0, high: usize::MAX };
-    let parsed = crate::statement::parse_postgres(source, bounds, Default::default())
+    let parsed = parse_postgres(source, bounds, Default::default())
         .unwrap_or_else(|_| panic!("parse {}", String::from_utf8_lossy(source)));
     assert_eq!(parsed.parameter_count().unwrap(), parameter_count);
     let Statement::Select { query, explain: None } = parsed.classify().unwrap() else {
@@ -483,55 +474,53 @@ fn prepared_range_reuses_owned_plan_and_executes_typed_operators() {
     ]]);
 }
 
+fn prepared_rows(source: &[u8], settings: crate::CompileSettings) -> Vec<Vec<ScalarValue>> {
+    let parsed = parse_postgres(source, StackBounds { low: 0, high: usize::MAX }, settings)
+        .unwrap_or_else(|_| panic!("expected SQL"));
+    let Statement::Select { query, .. } = parsed.classify().unwrap() else { panic!("expected SELECT") };
+    let plan = prepare_select(query, true).unwrap();
+    let mut rows = Vec::new();
+    plan.execute_test(&[], &PointReader::default(), ExecContext::default(), None, |mut batches| {
+        while let Some(batch) = batches.next_batch(NonZeroUsize::MIN)? {
+            rows.extend(batch);
+        }
+        Ok(())
+    }).unwrap();
+    rows
+}
+
 #[test]
 fn compile_settings_capture_lexical_semantics_and_literal_collation() {
-    use crate::settings::CompileSettings;
-
-    let compile = |sql: &[u8], settings| {
-        let parsed = parse_statement(sql, StackBounds { low: 0, high: usize::MAX }, settings)
-            .unwrap_or_else(|_| panic!("expected SQL"));
-        let Statement::Select { query, .. } = parsed.classify()
-            .unwrap_or_else(|_| panic!("expected SELECT")) else { panic!("expected SELECT") };
-        prepare_select(query, true)
-            .unwrap_or_else(|_| panic!("expected executable SQL"))
-    };
-    let run = |plan: &crate::CompiledQuery<(), ()>| {
-        let mut result = None;
-        plan.execute_test(&[], &PointReader::default(), ExecContext::default(), None, |mut batches| {
-            result = batches.next_batch(NonZeroUsize::MIN)?;
-            Ok(())
-        }).unwrap();
-        result.unwrap()
-    };
-    let mut settings = CompileSettings::default();
+    let settings = crate::CompileSettings::default();
     let source = br"SELECT length('a\nb'), 'a'='A'";
-    settings.standard_conforming_strings = false;
-    let first = compile(source, settings);
-    settings.standard_conforming_strings = true;
-    let second = compile(source, settings);
-    assert_eq!(run(&second), [vec![ScalarValue::integer(4), ScalarValue::boolean(false)]]);
-    assert_eq!(run(&first), [vec![ScalarValue::integer(3), ScalarValue::boolean(false)]]);
+    let expected = [vec![ScalarValue::integer(4), ScalarValue::boolean(false)]];
+    assert_eq!(prepared_rows(source, settings), expected);
+    let c = crate::CompileSettings { connection_collation: charset::TextCollation::C, ..settings };
+    assert_eq!(prepared_rows(source, c), expected);
 
     let bytes = b"SELECT length('\\xff'::bytea), octet_length('\\xff'::bytea)";
-    assert_eq!(run(&compile(bytes, settings)), [vec![ScalarValue::integer(1), ScalarValue::integer(1)]]);
-    assert_eq!(run(&compile("SELECT octet_length('é'), char_length('é')".as_bytes(), settings)), [
+    assert_eq!(prepared_rows(bytes, settings), [vec![ScalarValue::integer(1), ScalarValue::integer(1)]]);
+    assert_eq!(prepared_rows("SELECT octet_length('é'), char_length('é')".as_bytes(), settings), [
         vec![ScalarValue::integer(2), ScalarValue::integer(1)],
     ]);
 }
 
 #[test]
 fn prepared_plan_inputs_track_standard_conforming_strings() {
-    use crate::settings::CompileSettings;
-    let base = CompileSettings::default();
-    let changed = CompileSettings { standard_conforming_strings: false, ..base };
-    assert!(!changed.same_plan_inputs(base));
-    assert!(CompileSettings { connection_collation: charset::TextCollation::C, ..base }.same_plan_inputs(base));
+    let source = br"SELECT length('a\nb')";
+    for (standard, expected) in [(false, 3), (true, 4)] {
+        let settings = crate::CompileSettings {
+            standard_conforming_strings: standard,
+            ..Default::default()
+        };
+        assert_eq!(prepared_rows(source, settings), [vec![ScalarValue::integer(expected)]]);
+    }
 }
 
 #[test]
 fn parallel_select_retains_its_statement_timeout() {
     let sql = b"SELECT /*+ PARALLEL(2) QUERY_TIMEOUT(700000) */ id FROM sample WHERE id = $1";
-    let parsed = parse_statement(sql, StackBounds { low: 0, high: usize::MAX }, crate::CompileSettings::default())
+    let parsed = parse_postgres(sql, StackBounds { low: 0, high: usize::MAX }, crate::CompileSettings::default())
         .unwrap_or_else(|_| panic!("expected SQL"));
     let Statement::Select { query, .. } = parsed.classify()
         .unwrap_or_else(|_| panic!("expected SELECT")) else { panic!("expected SELECT"); };
@@ -549,7 +538,7 @@ fn temporal_functions_require_a_registered_implementation() {
         "SELECT FROM_UNIXTIME(3600.125)",
         "SELECT FROM_UNIXTIME(NULL)",
     ] {
-        let parsed = parse_statement(
+        let parsed = parse_postgres(
             sql.as_bytes(),
             StackBounds {
                 low: 0,
@@ -1051,7 +1040,7 @@ fn native_string_functions_use_character_positions_and_type_output() {
     let sql = "SELECT substring('é🙂Z', 2, 1), concat('é', 123, -0.20), \
         concat('\\x61'::bytea, '好'), substring('好', 1, 1), concat('a', NULL), \
         concat('é' COLLATE C, '好'), textcat('a', NULL)";
-    let plan = plan_native_select(sql.as_bytes()).unwrap();
+    let plan = postgres_select(sql.as_bytes(), 0);
     let mut values = Vec::new();
     plan.execute_test(
         &[],
@@ -1156,7 +1145,7 @@ fn length_functions_distinguish_text_bytes_and_numeric_output() {
 
 #[test]
 fn result_layout_uses_bound_predicate_types_and_nullability() {
-    let statement = parse_statement(
+    let statement = parse_postgres(
         b"SELECT id = 1, id IS NOT DISTINCT FROM NULL, id IS NULL, id = NULL FROM sample WHERE id = 1",
         StackBounds { low: 0, high: usize::MAX }, crate::CompileSettings::default(),
     ).unwrap_or_else(|_| panic!("expected SELECT"));

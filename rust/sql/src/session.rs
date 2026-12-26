@@ -219,7 +219,7 @@ impl PreparedMetadata {
 pub(crate) fn parse(source: &[u8], settings: crate::CompileSettings) -> error::Result<crate::ParsedStatement<'_>> {
     crate::statement::parse_postgres(
         source,
-        crate::StackBounds { low: 0, high: usize::MAX },
+        parser::StackBounds { low: 0, high: usize::MAX },
         settings,
     ).map_err(error::Error::from)
 }
@@ -728,7 +728,7 @@ impl Session {
         for end in parts.ends {
             let text = sql.get(start..end).ok_or_else(sql_error::unsupported)?;
             let parsed = crate::statement::parse_postgres(
-                text.as_bytes(), crate::StackBounds { low: 0, high: usize::MAX }, settings,
+                text.as_bytes(), parser::StackBounds { low: 0, high: usize::MAX }, settings,
             ).map_err(|mut error| {
                 // Syntax positions refer to the complete Query message. Only
                 // count the preceding UTF-8 characters on the error path.
