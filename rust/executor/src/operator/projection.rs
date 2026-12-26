@@ -154,8 +154,8 @@ pub(super) fn project_into<'v>(
         Projection::Expressions { items, .. } => items,
     };
     result.reserve(items.len());
-    // A forwarded slot can run a lazy scalar subquery. Visit it at its
-    // column position so the first failing target determines the SQL error.
+    // The input operator owns any work needed to supply forwarded
+    // columns. Append all outputs in a single pass over the target list.
     let row = workspace.row(eval)?;
     for item in items {
         let value = match item {

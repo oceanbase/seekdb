@@ -16,7 +16,7 @@
 use super::*;
 use crate::operator::projection::ProjectionExt;
 use crate::operator::Reservation;
-use physical_plan::{ProbeScope, ScalarApplication, ScalarProbe};
+use physical_plan::{ProbeScope, Projection, ProjectionItem, ScalarApplication, ScalarProbe};
 use std::cell::{OnceCell, RefCell};
 
 type Retained = (ScalarValue, Reservation);
@@ -471,6 +471,20 @@ impl Cache {
                             *count += 1;
                         }
                         return Ok(None);
+                    }
+                    // Direct subquery outputs are input columns. Resolve them
+                    // after filtering, before computed targets, as in the
+                    // materialized input. A probe used only inside an expression
+                    // stays lazy for CASE and COALESCE. The cell above keeps
+                    // each probe single-use, including repeated output columns.
+                    if let Some(Projection::Expressions { items, .. }) = &projection {
+                        for item in items {
+                            if let ProjectionItem::Forward(slot) = item {
+                                if slot.0 >= left.len() {
+                                    get(slot.0)?;
+                                }
+                            }
+                        }
                     }
                     match &projection {
                         Some(project) => crate::operator::projection::project_slots(
