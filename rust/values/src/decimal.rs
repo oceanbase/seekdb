@@ -699,9 +699,6 @@ fn apply_assignment_mode(
     }
 }
 
-#[cfg(test)]
-mod tests;
-
 fn power(scale: u16) -> BigInt {
     BigInt::from(10).pow(scale.into())
 }

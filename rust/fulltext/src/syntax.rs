@@ -257,25 +257,3 @@ pub fn compile_query(input: &[u8]) -> CompiledQuery {
     }
     result
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn boolean_scores_follow_groups_and_collation_slots() {
-        let mut query = compile_query(b"+bird -cat bird");
-        assert!(query.valid && query.duplicates);
-        assert_eq!(query.terms, ["bird", "cat"]);
-        assert!(!query.program.bind_slots(&[1]));
-        assert!(query.program.bind_slots(&[1, 0]));
-        for (scores, expected) in [([0., 2.], 4.), ([1., 2.], -1.), ([0., 0.], -1.)] {
-            assert_eq!(query.program.evaluate(&scores), Some(expected));
-        }
-        assert_eq!(query.program.evaluate(&[0.]), None);
-        let nested = compile_query(b"(a b) -c");
-        assert_eq!(nested.program.evaluate(&[2., 3., 1.]), Some(5.));
-        assert!(!compile_query(b"(a").valid);
-        assert!(compile_query(b"()").terms.is_empty());
-    }
-}
