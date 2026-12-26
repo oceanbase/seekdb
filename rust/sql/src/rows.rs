@@ -354,8 +354,16 @@ impl Access<'_> {
         }
     }
 
+    #[inline]
     pub fn resolver(&self) -> error::Result<catalog::Resolver<'_, '_>> {
-        let mut resolver = self.instance.catalog()?.resolver(&self.snapshot).with_search_path(self.path);
+        self.resolver_for(self.path)
+    }
+
+    #[inline]
+    pub fn resolver_for<'p>(
+        &self, path: catalog::SearchPath<'p>,
+    ) -> error::Result<catalog::Resolver<'_, 'p>> {
+        let mut resolver = self.instance.catalog()?.resolver(&self.snapshot).with_search_path(path);
         if self.settings.is_some() {
             resolver = resolver.with_literal_output(self);
         }

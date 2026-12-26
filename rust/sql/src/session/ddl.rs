@@ -349,10 +349,17 @@ impl Session {
     }
 
     pub(super) fn ddl_context<'a>(&'a self, tx: &'a engine::Transaction) -> error::Result<Ddl<'a>> {
+        self.ddl_as_role(tx, catalog::Oid(self.execution_settings().current_role()))
+    }
+
+    #[inline]
+    fn ddl_as_role<'a>(
+        &'a self, tx: &'a engine::Transaction, role: catalog::Oid,
+    ) -> error::Result<Ddl<'a>> {
         Ok(Ddl::in_transaction(self.instance.catalog()?, self.instance.engine().catalog_transaction(tx))
             .with_relation_use(&self.activity)
             .with_search_path(self.search_path())
-            .as_role(catalog::Oid(self.execution_settings().current_role())))
+            .as_role(role))
     }
 
     /// Keep the next registration set private until commit succeeds. A

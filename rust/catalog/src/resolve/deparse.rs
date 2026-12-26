@@ -33,6 +33,7 @@ impl<'s> Resolver<'s, '_> {
         Ok(collation.collname)
     }
 
+    #[inline]
     pub fn with_literal_output(mut self, format: &'s dyn super::ILiteralOutput) -> Self {
         self.literal_output = Some(format);
         self

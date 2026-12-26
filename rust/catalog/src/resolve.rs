@@ -62,6 +62,7 @@ mod tests;
 pub use namespace::{ResolvedRelation, ScanDefinition, ScanSource, SearchPath};
 
 impl<'a> DatabaseCatalog<'a> {
+    #[inline]
     pub fn with_cache(self, cache: &'a Cache) -> Self {
         Self {
             cache: Some(cache),
@@ -69,6 +70,7 @@ impl<'a> DatabaseCatalog<'a> {
         }
     }
 
+    #[inline]
     pub fn resolver<'s>(self, snapshot: &'s dyn View) -> Resolver<'s, 'static>
     where
         'a: 's,
@@ -78,6 +80,7 @@ impl<'a> DatabaseCatalog<'a> {
 }
 
 impl<'s> Reader<'s> {
+    #[inline]
     pub(crate) fn resolver(self) -> Resolver<'s, 'static> {
         Resolver {
             reader: self,

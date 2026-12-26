@@ -162,9 +162,9 @@ impl Session {
         self.with_block_depth(|| {
             let owner = access.owner.ok_or_else(sql_error::unsupported)?;
             let current = settings.borrow().clone();
-            let caller = access.settings.map_or(self.execution_settings(), |(_, settings)| settings);
+            let caller = access.settings.map_or_else(|| self.execution_settings(), |(_, settings)| settings);
             let active = current.as_deref().unwrap_or(caller);
-            let resolver = access.resolver()?.with_search_path(self.path_for(active));
+            let resolver = access.resolver_for(self.path_for(active))?;
             let load = || -> error::Result<Routine> {
                 let name = resolver.function_scan_name(oid, false)?;
                 let mut block = resolver.block_function(oid)?;
@@ -223,7 +223,7 @@ impl Session {
             };
 
             let notice = |message| self.function_notice(message);
-            let ddl = self.ddl_context(owner)?.as_role(role).with_notice(&notice);
+            let ddl = self.ddl_as_role(owner, role)?.with_notice(&notice);
             let mut notices = Notices::default();
             // Use the statement's single rate-limited frontend probe on every row.
             let local_probe;

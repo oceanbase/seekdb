@@ -591,7 +591,7 @@ Ok(text(self.access.resolver()?.user_name(Oid(oid as u32))?))
 
                 let pending = self.pending().borrow();
                 let settings = pending.as_deref().unwrap_or_else(|| self.session.execution_settings());
-                let names = self.access.resolver()?.with_search_path(self.session.path_for(settings))
+                let names = self.access.resolver_for(self.session.path_for(settings))?
                     .current_schemas(implicit != 0)?;
                 Ok(physical_expr::text_array(names.into_iter().map(Some).collect()))
 
@@ -1034,7 +1034,7 @@ Ok(self.access.resolver()?.constraint_definition(
                 self.namespace_loads.set(self.namespace_loads.get() + 1);
                 let settings = pending.as_deref().unwrap_or_else(|| self.session.execution_settings());
                 let path = self.session.path_for(settings);
-                let resolver = self.access.resolver()?.with_search_path(path);
+                let resolver = self.access.resolver_for(path)?;
                 // pg_temp as the first usable entry is a request to create the
                 // namespace lazily. A previous creation may have rolled back.
                 let mut schema = resolver.current_schema()?;

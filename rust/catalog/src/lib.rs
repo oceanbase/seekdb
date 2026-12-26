@@ -739,6 +739,7 @@ impl StatementReads {
 }
 
 impl Connection {
+    #[inline]
     pub fn catalog(&self) -> DatabaseCatalog<'_> {
         DatabaseCatalog {
             compiler: None,
@@ -749,6 +750,7 @@ impl Connection {
 }
 
 impl<'a> DatabaseCatalog<'a> {
+    #[inline]
     pub fn with_expression_compiler(mut self, compiler: RowExpressionCompiler) -> Self {
         self.compiler = Some(compiler);
         self
@@ -764,6 +766,7 @@ impl<'a> DatabaseCatalog<'a> {
 
     /// Read-only lookups may share published entries. A transaction with
     /// private catalog writes opts out via the snapshot's cache generation.
+    #[inline]
     fn reader<'s>(&self, snapshot: &'s dyn View) -> Reader<'s>
     where
         'a: 's,
@@ -771,6 +774,7 @@ impl<'a> DatabaseCatalog<'a> {
         Reader { cache: self.cache, ..self.local(snapshot) }
     }
 
+    #[inline]
     fn local<'s>(&self, snapshot: &'s dyn View) -> Reader<'s>
     where
         'a: 's,

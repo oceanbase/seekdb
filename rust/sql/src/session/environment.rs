@@ -55,6 +55,7 @@ impl Environment<'_> {
 }
 
 impl Session {
+    #[inline]
     pub(super) fn path_for_user<'a>(
         &'a self, schemas: &'a [String], user: &'a str,
     ) -> catalog::SearchPath<'a> {
@@ -62,6 +63,7 @@ impl Session {
         catalog::SearchPath::new(schemas, user).with_temporary(temporary)
     }
 
+    #[inline]
     pub(super) fn path_for<'a>(&'a self, settings: &'a variables::SessionSettings) -> catalog::SearchPath<'a> {
         self.path_for_user(settings.search_path(), settings.current_user())
     }
@@ -70,6 +72,7 @@ impl Session {
         Environment { session: self, tx, transitions: &[], current: attempt.borrow().clone(), attempt }
     }
 
+    #[inline]
     pub(super) fn search_path(&self) -> catalog::SearchPath<'_> {
         self.path_for_user(self.settings.search_path(), self.execution_settings().current_user())
     }
