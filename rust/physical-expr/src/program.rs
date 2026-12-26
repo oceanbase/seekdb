@@ -28,6 +28,7 @@ mod operation;
 mod steps;
 
 use composition::Composition;
+use operation::SessionCall;
 
 /// Only roots that are actually executed need a program. Keep the cache
 /// off the debug representation so running a query does not change EXPLAIN.
@@ -104,6 +105,7 @@ pub(super) enum Frame<'a> {
 
 pub(super) enum Program {
     Load(Operand),
+    Session(Box<SessionCall>, Option<Operand>),
     Call(Call, Option<Range<usize>>),
     AssignCall(Call, ValueCheck),
     Compose(Box<Composition>, Option<ValueCheck>),
@@ -189,6 +191,17 @@ impl Program {
         if root.projection_slot().is_some() {
             return None;
         }
+        // A service receiving one borrowed argument needs no scratch
+        // array. Wider calls use the normal argument slots and budget.
+        if let Kind::SessionCall { function, arguments, .. } = root.kind() {
+            let argument = match arguments.as_slice() {
+                [] => None,
+                [one] => Some(Operand::bind(one)?),
+                _ => return None,
+            };
+            let call = SessionCall { function: *function, result: root.result_type().clone() };
+            return Some(Self::Session(Box::new(call), argument));
+        }
         let (input, assignment) = match root.kind() {
             Kind::AssignSqlValue { input, target } if input.result_type() == target => {
                 (input.as_ref(), Some(ValueCheck::bind(target)))
@@ -216,6 +229,9 @@ impl Program {
             Self::Call(call, _) | Self::AssignCall(call, _) => call.retained_bytes(),
             Self::Steps(program) => program.retained_bytes(),
             Self::Load(operand) => operand.retained_bytes(),
+            Self::Session(_, arg) => {
+                size_of::<SessionCall>() + arg.as_ref().map_or(0, Operand::retained_bytes)
+            }
             Self::Compose(pair, _) => pair.retained_bytes(),
         }
     }
@@ -224,7 +240,7 @@ impl Program {
         match self {
             Self::Steps(steps) => steps.width,
             Self::Call(call, _) | Self::AssignCall(call, _) => call.arguments.len(),
-            Self::Load(_) => 0,
+            Self::Load(_) | Self::Session(..) => 0,
             Self::Compose(_, _) => 2,
         }
     }
@@ -239,6 +255,10 @@ impl Program {
     ) -> Result<ScalarValue, Error> {
         match self {
             Self::Load(leaf) => Ok(read(leaf)?.materialize()),
+            Self::Session(call, None) => call.invoke(&[], context),
+            Self::Session(call, Some(arg)) => {
+                call.invoke(std::slice::from_ref(&*read(arg)?), context)
+            }
             Self::Call(call, Some(range)) if range.end <= parameters.len() =>
                 Ok(call.function.invoke(&parameters[range.clone()], &context.functions)?),
             Self::Call(call, _) => call.invoke(read, context),

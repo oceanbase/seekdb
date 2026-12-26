@@ -21,7 +21,7 @@ use crate::program::{
     array::Constructor,
     coercion::{Action, Coercion},
     comparison::{Choice, RowPair},
-    operation::Operation,
+    operation::{Operation, SessionCall},
     Call, Operand, ValueCheck,
 };
 use crate::{
@@ -315,10 +315,10 @@ impl Builder {
                 self.operation(
                     base,
                     arguments.len(),
-                    Operation::Session {
+                    Operation::Session(SessionCall {
                         function: *function,
                         result: expr.result_type().clone(),
-                    },
+                    }),
                 );
             }
             Kind::StatementTimestamp { utc, precision } => {

@@ -23,6 +23,25 @@ use sql_types::{postgres::routines::SessionFunction, FractionalSecondsPrecision,
 use std::sync::Arc;
 use values::Truth;
 
+pub(crate) struct SessionCall {
+    pub(super) function: SessionFunction,
+    pub(super) result: SqlType,
+}
+
+impl SessionCall {
+    #[inline]
+    pub(super) fn invoke(
+        &self,
+        values: &[ScalarValue],
+        context: &EvalContext<'_>,
+    ) -> Result<ScalarValue, Error> {
+        if self.function.strict() && values.iter().any(ScalarValue::is_null) {
+            return Ok(ScalarValue::NULL);
+        }
+        Ok(context.functions.services.call_typed(self.function, values, &self.result)?)
+    }
+}
+
 pub(super) enum Operation {
     Attribute {
         number: i16,
@@ -46,10 +65,7 @@ pub(super) enum Operation {
         function: Oid,
         procedural: bool,
     },
-    Session {
-        function: SessionFunction,
-        result: SqlType,
-    },
+    Session(SessionCall),
     Timestamp {
         utc: bool,
         precision: FractionalSecondsPrecision,
@@ -199,15 +215,7 @@ impl Operation {
                         Error::Function(Box::new(report))
                     })
             }
-            Self::Session { function, result } => {
-                if function.strict() && values.iter().any(ScalarValue::is_null) {
-                    return Ok(ScalarValue::NULL);
-                }
-                Ok(context
-                    .functions
-                    .services
-                    .call_typed(*function, values, result)?)
-            }
+            Self::Session(call) => call.invoke(values, context),
             Self::Timestamp { utc, precision } => {
                 let timestamp = context.statement_timestamp.ok_or(Error::MissingInput)?;
                 let offset = if *utc {
