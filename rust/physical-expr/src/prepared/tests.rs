@@ -912,6 +912,40 @@ fn sibling_calls_respect_input_order_interrupts_and_strict_nulls() {
 }
 
 #[test]
+fn conditional_calls_only_read_the_selected_branch_and_check_between_operands() {
+    use sql_function::ExecutionInterruption;
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    let ty = Oid::INT4.sql_type();
+    let param = |slot| PhysicalExpr::try_new(Kind::Parameter { slot }, ty.clone()).unwrap();
+    let divisor = call(procedure::INT4MI, [param(2), param(3)]);
+    let quotient = call(procedure::INT4DIV, [param(1), divisor]);
+    let expr = PhysicalExpr::try_new(Kind::FirstNonNull {
+        inputs: vec![param(0), quotient], text_type: None,
+    }, ty.clone()).unwrap();
+    let plan = PreparedExpression::prepare(&expr, &vec![Some(ty); 4]).unwrap();
+    let int = ScalarValue::integer;
+    with_test_context(|context| {
+        let run = |values: &[ScalarValue]| plan.evaluate_lazy(&|slot| values.get(slot), &context);
+        assert_eq!(run(&[int(7)]), Ok(int(7)));
+        let values = [ScalarValue::NULL, int(18), int(8), int(2)];
+        let disconnected = AtomicBool::new(false);
+        let control = ExecControl::default().with_disconnect(Some(&disconnected));
+        let fetch = |slot| {
+            assert!(slot <= 1);
+            disconnected.store(slot == 1, Ordering::Release);
+            values.get(slot)
+        };
+        assert_eq!(
+            plan.evaluate_lazy(&fetch, &context.with_control(&control)),
+            Err(Error::Interrupted(ExecutionInterruption::Disconnected))
+        );
+        assert_eq!(run(&[ScalarValue::NULL, int(1), int(5), int(5)]), Err(Error::DivisionByZero));
+        assert_eq!(run(&values), Ok(int(3)));
+    });
+}
+
+#[test]
 fn borrowed_text_arguments_use_current_values_after_an_error() {
     let text = Oid::TEXT.sql_type();
     let types = [text.clone(), Oid::INT4.sql_type(), Oid::INT4.sql_type()];
