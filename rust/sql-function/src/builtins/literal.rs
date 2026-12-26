@@ -27,7 +27,7 @@ pub fn validate_literal(
     modifier: i32,
     temporal: impl FnOnce() -> Option<(DateOrder, bool)>,
 ) -> Result<(), FunctionError> {
-    let text = || std::str::from_utf8(raw).map_err(|_| FunctionError::InvalidRow);
+    let text = || charset::decode_utf8(raw).map_err(|_| FunctionError::InvalidRow);
     match target {
         // Elements may need a domain check or a session at execution time.
         array if array.is_true_array() => validate_array_syntax(text()?, array),
