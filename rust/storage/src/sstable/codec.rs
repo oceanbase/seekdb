@@ -162,12 +162,6 @@ pub(super) enum Selection<'a> {
     Range((Bound<&'a [u8]>, Bound<&'a [u8]>)),
 }
 
-fn key_bound(block: &Block<'_>, key: &[u8], lower: bool, start: usize) -> Result<usize> {
-    let range = crate::sstable::micro_block::RowRange::new(start, block.row_count())?;
-    block.find_rowkey_bound_by::<Error>(1, lower, range, |row| Ok(key.cmp(row.get(0)?.bytes()?)))
-        .map(|bound| bound.row)
-}
-
 /// Narrow the payload projection before decoding non-key columns. Keep both
 /// physical endpoints for macro-index validation. The row cursor enforces
 /// the exact range for both flat and encoded blocks before emitting rows.
@@ -177,13 +171,13 @@ fn projection_rows(block: &Block<'_>, bounds: (Bound<&[u8]>, Bound<&[u8]>)) -> R
         return Ok((0..count as u32).collect());
     }
     let first = match bounds.0 {
-        Bound::Included(key) => key_bound(block, key, true, 0)?,
-        Bound::Excluded(key) => key_bound(block, key, false, 0)?,
+        Bound::Included(key) => block.binary_key_bound(key, true, 0)?,
+        Bound::Excluded(key) => block.binary_key_bound(key, false, 0)?,
         Bound::Unbounded => 0,
     };
     let end = match bounds.1 {
-        Bound::Included(key) => key_bound(block, key, false, first)?,
-        Bound::Excluded(key) => key_bound(block, key, true, first)?,
+        Bound::Included(key) => block.binary_key_bound(key, false, first)?,
+        Bound::Excluded(key) => block.binary_key_bound(key, true, first)?,
         Bound::Unbounded => count,
     };
     let last = count as u32 - 1;
@@ -246,7 +240,7 @@ impl<'a> Micro<'a> {
             selected.map_or_else(|| (0..width as u32).collect::<Vec<_>>(), |ids| ids.to_vec());
         let data = match selection {
             Selection::First(key) => {
-                let row = key_bound(&block, key, true, 0)?;
+                let row = block.binary_key_bound(key, true, 0)?;
                 if row == block.row_count() {
                     block.project(&[], &columns)?
                 } else {

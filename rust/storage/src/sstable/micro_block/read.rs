@@ -126,6 +126,15 @@ pub(crate) enum ProjectionCell<'a> {
     Decoded { offset: usize, length: usize },
 }
 
+impl<'a> ProjectionCell<'a> {
+    pub(super) fn resolve(self, decoded: &'a [u8]) -> Result<Cell<'a>> {
+        match self {
+            Self::Borrowed(cell) => Ok(cell),
+            Self::Decoded { offset, length } => Ok(Cell::Bytes(checked_slice(decoded, offset, length)?)),
+        }
+    }
+}
+
 impl<'a> Projection<'a> {
     pub(crate) fn new(row_count: usize, column_count: usize, cells: Vec<Cell<'a>>) -> Self {
         Self {
@@ -148,16 +157,10 @@ impl<'a> Projection<'a> {
         if row >= self.row_count || column >= self.column_count {
             return Err(Error::InvalidArgument);
         }
-        match self
-            .cells
+        self.cells
             .get(row * self.column_count + column)
             .ok_or(Error::InvalidData)?
-        {
-            ProjectionCell::Borrowed(cell) => Ok(*cell),
-            ProjectionCell::Decoded { offset, length } => {
-                Ok(Cell::Bytes(checked_slice(&self.decoded, *offset, *length)?))
-            }
-        }
+            .resolve(&self.decoded)
     }
 
     pub(crate) fn into_parts(self) -> (Vec<ProjectionCell<'a>>, Vec<u8>) {
@@ -1956,6 +1959,21 @@ impl<'a> Block<'a> {
         Ok(())
     }
 
+    /// Native SSTables order the full physical key as one binary column.
+    pub(crate) fn binary_key_bound(&self, key: &[u8], lower: bool, start: usize) -> Result<usize> {
+        if self.rowkey_column_count() == 0 {
+            return Err(Error::InvalidArgument);
+        }
+        let range = RowRange::new(start, self.row_count())?;
+        let mut decoded = Vec::new();
+        super::rowkey::search_bound::<Error>(lower, range, |row| {
+            decoded.clear();
+            let cell = self.project_cell(row, 0, &mut decoded)?.resolve(&decoded)?;
+            Ok(key.cmp(cell.bytes()?))
+        })
+        .map(|bound| bound.row)
+    }
+
     pub fn find_rowkey_bound_by<E: From<Error>>(
         &self,
         column_count: usize,
@@ -1996,13 +2014,7 @@ impl<'a> Block<'a> {
                     HEX_PACKING | STRING_DIFF | STRING_PREFIX | COLUMN_EQUAL | COLUMN_SUBSTR
                 ) {
                     decoded.clear();
-                    let decoded_cell = self.project_cell(row, column, &mut decoded)?;
-                    match decoded_cell {
-                        ProjectionCell::Borrowed(cell) => cell,
-                        ProjectionCell::Decoded { offset, length } => {
-                            Cell::Bytes(checked_slice(&decoded, offset, length)?)
-                        }
-                    }
+                    self.project_cell(row, column, &mut decoded)?.resolve(&decoded)?
                 } else {
                     self.cell(row, column)?
                 };

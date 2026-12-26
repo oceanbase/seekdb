@@ -14,7 +14,6 @@
 
 use core::cmp::Ordering;
 
-use super::format::checked_slice;
 use super::read::ProjectionCell;
 use super::{Cell, Error, Result};
 use smallvec::SmallVec;
@@ -47,12 +46,7 @@ impl<'a> RowkeyCells<'a> {
     }
 
     pub fn get(&self, column: usize) -> Result<Cell<'_>> {
-        match self.cells.get(column).ok_or(Error::InvalidArgument)? {
-            ProjectionCell::Borrowed(cell) => Ok(*cell),
-            ProjectionCell::Decoded { offset, length } => {
-                Ok(Cell::Bytes(checked_slice(&self.decoded, *offset, *length)?))
-            }
-        }
+        self.cells.get(column).ok_or(Error::InvalidArgument)?.resolve(&self.decoded)
     }
 }
 
