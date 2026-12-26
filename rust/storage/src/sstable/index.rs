@@ -387,7 +387,10 @@ impl Index {
                     Entry {
                         single_through: m.single_through,
                         directory: &m.directory,
-                        object: tree.leaves[window.leaf].disk.related(m.object.0, m.object.1)?,
+                        object: match m.directory.get() {
+                            Some(dir) => dir.reader.object.clone(),
+                            None => tree.leaves[window.leaf].disk.related(m.object.0, m.object.1)?,
+                        },
                     },
                 )
             }

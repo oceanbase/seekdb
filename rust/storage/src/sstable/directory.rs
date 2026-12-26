@@ -14,7 +14,7 @@
 
 //! Optional cache of a macroblock's independently checked on-disk directory.
 use crate::sstable::{index::Entry, macro_block, Result};
-use crate::io::{IndexCharge, VerifiedSpan};
+use crate::io::{IndexCharge, SpanReader, VerifiedSpan};
 
 pub(super) const INDEX_BUDGET: usize = 4 << 20;
 
@@ -32,6 +32,7 @@ struct Entries {
 
 pub(super) struct Directory {
     entries: Entries,
+    pub(super) reader: SpanReader,
     _charge: IndexCharge,
 }
 
@@ -42,7 +43,7 @@ impl Entries {
 
     fn visit(
         &self,
-        item: &Entry<'_>,
+        reader: &SpanReader,
         lo: &[u8],
         probe: Probe<'_>,
         visit: impl FnMut(&[u8]) -> Result<()>,
@@ -71,7 +72,7 @@ impl Entries {
             return Ok(false);
         }
         let spans = self.children[first..end].iter().map(|child| &child.span);
-        item.object.visit_spans(spans, visit)?;
+        reader.visit_spans(spans, visit)?;
         Ok(true)
     }
 }
@@ -89,9 +90,12 @@ pub(super) fn visit(
     visit: impl FnMut(&[u8]) -> Result<()>,
 ) -> Result<bool> {
     if let Some(dir) = item.directory.get() {
-        return dir.entries.visit(item, lo, probe, visit);
+        return dir.entries.visit(&dir.reader, lo, probe, visit);
     }
-    let Some(suffix) = item.object.read_suffix()? else {
+    let Some(reader) = item.object.span_reader()? else {
+        return Ok(false);
+    };
+    let Some(suffix) = reader.read_suffix()? else {
         return Ok(false);
     };
     let mut entries = Entries::default();
@@ -115,10 +119,11 @@ pub(super) fn visit(
     let bytes =
         size_of::<Directory>() + entries.keys.capacity() + entries.children.capacity() * size_of::<Child>();
     // A failed reservation cannot make subsequent probes read the whole macroblock.
-    let result = entries.visit(item, lo, probe, visit)?;
-    if let Some(charge) = item.object.charge_index(bytes, INDEX_BUDGET) {
+    let result = entries.visit(&reader, lo, probe, visit)?;
+    if let Some(charge) = reader.cache_charge(bytes, INDEX_BUDGET) {
         let _ = item.directory.set(Box::new(Directory {
             entries,
+            reader,
             _charge: charge,
         }));
     }

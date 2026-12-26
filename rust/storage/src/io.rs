@@ -34,6 +34,7 @@ pub use block_file::{
     IndexCharge, BlockConfig, BlockFile, BlockGroup, BlockId, BlockKind, BlockMember, BlockRegion,
     BlockSnapshot, SpaceBudget, UnmarkedBlockFile,
 };
+pub(crate) use block_object::SpanReader;
 pub use block_object::{
     BatchLocation, BatchReader, BlockBatch, VerifiedSpan, BlockObject, BlockObjectRef, BlockObjectWriter,
 };

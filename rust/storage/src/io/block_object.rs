@@ -498,12 +498,40 @@ impl BlockObject {
         self.hold.charge(bytes, limit)
     }
 
+    pub(crate) fn span_reader(&self) -> Result<Option<SpanReader>, BlockError> {
+        if self.deferred_end != 0 || self.hold.members().len() != 1 {
+            return Ok(None);
+        }
+        let id = self.reference().first;
+        let size = id.allocated_bytes(self.hold.block_size() as u64);
+        if size <= HEADER_PAGE_SIZE as u64 {
+            return Ok(None);
+        }
+        Ok(Some(SpanReader {
+            object: self.clone(),
+            region: self.hold.region(id, 0..size)?,
+        }))
+    }
+}
+
+/// The verified suffix and all child reads share a single generation lease.
+/// The directory owns this reader, so eviction also releases the lease.
+pub(crate) struct SpanReader {
+    pub(crate) object: BlockObject,
+    region: BlockRegion,
+}
+
+impl SpanReader {
+    pub(crate) fn cache_charge(&self, bytes: usize, limit: usize) -> Option<crate::io::IndexCharge> {
+        if !self.region.cacheable() {
+            return None;
+        }
+        self.object.charge_index(bytes + self.region.lease_bytes(), limit)
+    }
+
     fn read_pages(&self, start: usize, end: usize) -> Result<AlignedBuffer, BlockError> {
-        let region = self
-            .hold
-            .region(self.reference().first, start as u64..end as u64)?;
         let mut buf = block_buffer((end - start) as u64)?;
-        let transfer = region.read_at(buf.as_mut_slice(), 0);
+        let transfer = self.region.read_at(buf.as_mut_slice(), start as u64);
         transfer.result?;
         if transfer.bytes != end - start {
             return Err(io::Error::from(io::ErrorKind::UnexpectedEof).into());
@@ -513,21 +541,15 @@ impl BlockObject {
 
     /// Fetch the last page first. If the suffix crosses a page boundary,
     /// fetch only its missing prefix. Never trust the length before bounding it.
-    pub fn read_suffix(&self) -> Result<Option<Vec<u8>>, BlockError> {
-        if self.deferred_end != 0 || self.hold.members().len() != 1 {
-            return Ok(None);
-        }
-        let id = self.reference().first;
-        let size = id.allocated_bytes(self.hold.block_size() as u64) as usize;
-        if size <= HEADER_PAGE_SIZE {
-            return Ok(None);
-        }
+    pub(crate) fn read_suffix(&self) -> Result<Option<Vec<u8>>, BlockError> {
+        let id = self.object.reference().first;
+        let size = self.region.len() as usize;
         let last = size - HEADER_PAGE_SIZE;
         let page = self.read_pages(last, size)?;
         let bytes = page.as_slice();
         let trailer = &bytes[HEADER_PAGE_SIZE - TRAILER..];
         let len = word(&trailer[4..8]) as usize;
-        let payload = self.length.get() as usize;
+        let payload = self.object.length.get() as usize;
         let end = HEADER + payload;
         if len > payload || end > size - TRAILER {
             return Err(BlockError::InvalidHeader);
@@ -557,9 +579,6 @@ impl BlockObject {
         mut visit: impl FnMut(&[u8]) -> Result<(), E>,
     ) -> Result<(), E> {
         let first = spans.clone().next().ok_or(BlockError::InvalidHeader)?;
-        if self.deferred_end != 0 || self.hold.members().len() != 1 {
-            return Err(BlockError::InvalidHeader.into());
-        }
         let mut end = first.offset;
         for span in spans.clone() {
             if span.offset != end || span.length == 0 {
@@ -567,7 +586,7 @@ impl BlockObject {
             }
             end = end.checked_add(span.length).ok_or(BlockError::InvalidHeader)?;
         }
-        if u64::from(end) > self.length.get() {
+        if u64::from(end) > self.object.length.get() {
             return Err(BlockError::InvalidHeader.into());
         }
         let start = HEADER + first.offset as usize;

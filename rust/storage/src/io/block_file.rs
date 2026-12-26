@@ -1240,6 +1240,15 @@ impl Inner {
 }
 
 impl BlockRegion {
+    /// A provisional allocation must have no leases when it is published.
+    /// Only the durable map (or a file without one) permits a long-lived pin.
+    pub(crate) fn cacheable(&self) -> bool {
+        self.lease.durable || self.lease.inner.lock().map.is_none()
+    }
+
+    pub(crate) fn lease_bytes(&self) -> usize {
+        size_of::<RegionLease>() + 2 * size_of::<usize>()
+    }
 
     pub(crate) fn file_region(&self) -> (Arc<ExclusiveFile>, u64, u64) {
         (Arc::clone(&self.lease.inner.file), self.start, self.length)
