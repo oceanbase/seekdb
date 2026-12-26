@@ -311,7 +311,7 @@ impl Call {
         match self.arguments.as_ref() {
             [] => Ok(self.function.invoke(&[], functions)?),
             [one] => Ok(self.function.invoke(std::slice::from_ref(&*input(one)?), functions)?),
-            [a, b] => Ok(self.function.invoke_binary(&*input(a)?, &*input(b)?, functions)?),
+            [a, b] => self.function.invoke_binary(&*input(a)?, &*input(b)?, functions).map_err(Into::into),
             args => context.state.scratch.run(args.len(), context, |values| {
                 for (slot, arg) in values.iter_mut().zip(args) {
                     *slot = input(arg)?.materialize();

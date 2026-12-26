@@ -86,21 +86,21 @@ impl Composition {
             child.invoke_inputs(&read, context)
         };
         let functions = &context.functions;
-        Ok(match &self.arguments {
+        match &self.arguments {
             Pair::Left(left, right) => self.function.invoke_binary(
                 &left.invoke_inputs(&read, context)?,
                 &*read(right)?,
                 functions,
-            )?,
+            ),
             Pair::Right(left, right) => {
                 self.function
-                    .invoke_binary(&*read(left)?, &invoke_right(right)?, functions)?
+                    .invoke_binary(&*read(left)?, &invoke_right(right)?, functions)
             }
             Pair::Both(left, right) => self.function.invoke_binary(
                 &left.invoke_inputs(&read, context)?,
                 &invoke_right(right)?,
                 functions,
-            )?,
-        })
+            ),
+        }.map_err(Into::into)
     }
 }
