@@ -67,17 +67,12 @@ impl Handler {
         let def = &call.definition;
         // Check the full definition even on an OID hit. Resolve local type
         // names against this caller's catalog after releasing the lock.
-        let scalar = |ty: &SqlType| {
-            ty.builtin().and_then(Oid::as_builtin).is_some_and(|oid| !oid.pseudo())
-        };
-        let eligible = !def.returns_set
+        let cacheable = !def.returns_set
             && def.outputs.is_empty()
             && def.bindings.is_empty()
             && def.source.len() <= 4096
-            && def.args.len() <= 64
-            && scalar(def.result)
-            && def.args.iter().all(scalar);
-        if eligible {
+            && def.args.len() <= 64;
+        if cacheable {
             let cached = self.programs.lock().unwrap().iter().rev()
                 .find(|entry| entry.oid == call.oid
                     && entry.source.as_ref() == def.source
@@ -93,7 +88,16 @@ impl Handler {
             }
         }
         let program = Arc::new(compile(call.types, def)?);
-        if eligible && program.type_names.is_some() {
+        // Only scalar declarations enter the cache. A matching entry has
+        // already passed these checks for the exact argument and result types.
+        let scalar = |ty: &SqlType| {
+            ty.builtin().and_then(Oid::as_builtin).is_some_and(|oid| !oid.pseudo())
+        };
+        if cacheable
+            && program.type_names.is_some()
+            && scalar(def.result)
+            && def.args.iter().all(scalar)
+        {
             let mut programs = self.programs.lock().unwrap();
             programs.retain(|p| p.oid != call.oid || p.args.as_ref() != def.args);
             // A busy handler must still reuse routines compiled after the

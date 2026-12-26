@@ -51,10 +51,11 @@ impl<'p> Frame<'p> {
         if types.len() != args.len() || types.len() != program.inputs {
             return Err(sql_error::invalid_row());
         }
-        let mut slots = vec![Datum::Null; program.namespace.types.len()];
-        for (slot, (ty, value)) in types.iter().zip(args).enumerate() {
-            slots[slot] = Datum::read(resolver, ty.clone(), value.clone())?;
+        let mut slots = Vec::with_capacity(program.namespace.types.len());
+        for (ty, value) in types.iter().zip(args) {
+            slots.push(Datum::read(resolver, ty.clone(), value.clone())?);
         }
+        slots.resize_with(program.namespace.types.len(), || Datum::Null);
         slots[program.found] = Datum::Scalar(Oid::BOOL, ScalarValue::bigint(0));
         Ok(Self {
             program,
