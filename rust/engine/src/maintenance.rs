@@ -19,6 +19,7 @@ use crate::{Error, StorageEngine, pool::{Completed, Job, Pool, FLUSH_TIMEOUT}};
 
 pub const DEFAULT_MAINTENANCE_INTERVAL: Duration = Duration::from_secs(10);
 pub(super) const RESIDENT_PRESSURE: usize = 16 << 20;
+const EVICTION_TABLETS: NonZeroUsize = NonZeroUsize::new(64).unwrap();
 const RETIRED_METADATA_BATCH: NonZeroUsize = NonZeroUsize::new(4096).unwrap();
 const SWEEP_INTERVAL: Duration = Duration::from_secs(3600);
 
@@ -27,6 +28,7 @@ const SWEEP_INTERVAL: Duration = Duration::from_secs(3600);
 pub(super) struct Maintenance {
     observed_lsn: Option<u64>,
     flush: FlushSchedule,
+    eviction: Option<std::ops::RangeInclusive<transaction::TabletId>>,
     checkpoint_pending: bool,
     pub(super) wake: Option<std::sync::mpsc::SyncSender<()>>,
     history: HistorySchedule,
@@ -224,7 +226,10 @@ impl Maintenance {
         let engine = instance.transaction_engine();
         let tablets = instance.tablets();
 
-        let eviction = engine.tablets_for_eviction();
+        let eviction = engine.tablets_for_eviction(&mut self.eviction, EVICTION_TABLETS);
+        if self.eviction.is_some() {
+            if let Some(wake) = &self.wake { let _ = wake.try_send(()); }
+        }
         for tablet in &eviction {
             if pool.as_ref().is_some_and(|p| p.flushing(*tablet)) { continue; }
             tablets

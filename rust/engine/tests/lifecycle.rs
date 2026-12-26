@@ -183,6 +183,44 @@ fn releasing_physical_readers_reclaims_published_rows_under_an_old_snapshot() {
 }
 
 #[test]
+fn deferred_eviction_shares_maintenance_turns_and_revisits_blocked_tablets() {
+    let dir = tempdir().unwrap();
+    let db = open(dir.path(), true);
+    let tx = begin(&db);
+    let ids: Vec<_> = (0..160).map(|_| db.stage_create_tablet(&tx).unwrap().id()).collect();
+    db.commit(&tx).unwrap();
+    db.checkpoint().unwrap();
+    let initial = test_support::resident_bytes(&db);
+    let old = db.snapshot(None).unwrap();
+    let tx = begin(&db);
+    for &id in &ids {
+        db.write(&tx, id, Mutation::put(b"k", &[7; 512])).unwrap();
+    }
+    db.commit(&tx).unwrap();
+    let snapshot = db.snapshot(None).unwrap();
+    let mut readers: Vec<_> = ids.iter().map(|&id| db.read(id, &snapshot, None).unwrap()).collect();
+    db.checkpoint().unwrap();
+    let pinned = test_support::resident_bytes(&db);
+    readers.truncate(1);
+    db.maintain(0).unwrap();
+    let partial = test_support::resident_bytes(&db);
+    assert!(partial < pinned && partial > initial + 512 * 2);
+    for _ in 0..4 {
+        db.maintain(0).unwrap();
+    }
+    let blocked = test_support::resident_bytes(&db);
+    assert!(blocked > initial && blocked < partial);
+    assert_eq!(&*readers[0].get_many(&[b"k"]).unwrap()[0].as_ref().unwrap().value, [7; 512]);
+    drop(readers);
+    db.maintain(0).unwrap();
+    assert_eq!(test_support::resident_bytes(&db), initial);
+    for id in ids {
+        assert_eq!(read(&db, id, &old), None);
+        assert_eq!(read(&db, id, &snapshot).unwrap(), [7; 512]);
+    }
+}
+
+#[test]
 fn published_history_keeps_conflict_checks_for_an_active_transaction() {
     let dir = tempdir().unwrap();
     let db = open(dir.path(), true);

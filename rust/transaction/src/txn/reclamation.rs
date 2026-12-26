@@ -328,20 +328,35 @@ impl Engine {
 
     /// Nominate installed tablets once their previously protected interval is readable from disk.
     /// The storage owner reopens the current root before authorizing any removal.
-    pub fn tablets_for_eviction(&self) -> Vec<TabletId> {
+    /// Limit entries examined, including blocked leases. Keep the end of
+    /// the pass fixed so new publications cannot keep a worker awake forever.
+    pub fn tablets_for_eviction(
+        &self,
+        remaining: &mut Option<std::ops::RangeInclusive<TabletId>>,
+        limit: NonZeroUsize,
+    ) -> Vec<TabletId> {
         let state = self.reader.state.read().unwrap();
-        if state.live.deferred_evictions.is_empty() || state.live.fenced {
+        let pending = &state.live.deferred_evictions;
+        let range = remaining.take();
+        if pending.is_empty() || state.live.fenced {
             return Vec::new();
         }
+        let range = range.unwrap_or_else(|| {
+            *pending.first_key_value().unwrap().0..=*pending.last_key_value().unwrap().0
+        });
+        let end = *range.end();
+        let mut entries = pending.range(range);
         let floor = self.reader.snapshots.oldest().unwrap_or(u64::MAX);
         let readable = (state.live.undecided.load(Ordering::Relaxed) == 0)
             .then(|| state.read_floor(&self.reader.snapshots));
-        state.live.deferred_evictions.iter().filter_map(|(&id, work)| {
+        let ready = entries.by_ref().take(limit.get()).filter_map(|(&id, work)| {
             let covered = work.published_floor.zip(readable).is_some_and(|(from, oldest)| from <= oldest);
             ((work.ready_after <= floor || covered)
                 && !self.reader.physical_read_pins.shard(id).read().unwrap().blocks(work.installed)
                 && !state.rows.tablet_images_are_borrowed(id)).then_some(id)
-        }).collect()
+        }).collect();
+        *remaining = entries.next().map(|(&next, _)| next..=end);
+        ready
     }
 
     fn evict_at_applied_position(
