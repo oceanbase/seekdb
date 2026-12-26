@@ -4,6 +4,24 @@
 
 ## 验证
 
+### 最终代码
+
+受测源码为 `25dc5eb7a3c032ea8eaad71843edee314bc3394f`。在同一台 Linux x86-64 机器上从提交归档构建，使用 Rust 1.100.0、仓库的锁文件和 Release 配置。产品 Server 使用原始依赖清单，独立构建并安装同一提交的插件。只在隔离副本中将例程调用接到同一份解释器源码。匿名块仍走插件。
+
+| 入口 | 结果 | 覆盖范围 |
+|---|---:|---|
+| 执行相关库测试 | 168/168 | physical-expr 93、executor 31、physical-plan 2、sql-function 40、sql-spi 2 |
+| SQL 定向库测试 | 41/41 | 准入、可见性、重入、点读、计划复用和异常恢复 |
+| 目录缓存与并发 | 13/13 | 缓存失效、发布与快照竞争 |
+| 事务集成测试 | 26/26 | 事务可见性、保存点、冲突和回滚 |
+| 产品 Release 与独立插件 | 192/192 | 2 个 worker，跳过、重试、启动失败均为 0 |
+
+[定向 pgtest 清单](native-expression-data/pgtest.txt)包括 3 个 basic、4 个 catalog、65 个 ddl、110 个 dml、5 个 settings 和 5 个 transaction 用例。按用例名逐项核对首轮通过记录。各次运行的用例有重叠。
+
+在独立副本的 `Program::compile`、`Operand::bind` 和步骤编译器的 `emit` 记录物理表达式变体和当前测试名。串行重跑 physical-expr 和 executor，45 种变体都有记录，与[覆盖清单](native-expression-execution.md#表达式覆盖)逐项一致。该计数证明编译入口有覆盖。执行结果、求值顺序和错误由行为断言验证。撤掉插桩后按文件核对提交归档，计时程序不含这些探针。
+
+### 迁移阶段
+
 在 Linux x86-64 上检查 `e6ca6defc21f893c84b2591aaf2dfaa97a3eca4a`。产物使用仓库指定的 Rust 工具链和锁文件。产品版按提交内容重新构建 Server 与语言插件，核对修改过的 Rust 文件与构建输入相同，Server 的依赖清单没有直连解释器。两个构建的用例通过数分别统计，不相加。
 
 | 入口 | 结果 | 验证内容 |
@@ -44,6 +62,7 @@
 | `231d4d8b7e`、`8e001a1926` | [嵌套调用返回值和赋值](../../../rust/physical-expr/src/prepared/tests.rs) | 167 项执行相关库测试和 41 项 SQL 测试通过。分别改错赋值路径、直接返回路径和右操作数的取值时机，三处变异均被检出 |
 | `3cae6092f5`、`f7eece3d3d` | [VOID 过程替换、搜索路径与保存点](../../../tests/pgtest/cases/ddl/t/procedure_rebind.test) | 原生直连和正式插件各 53 项通过。跳过定义核对时，替换后错误写入 14，预期为 140。跳过局部类型核对时漏掉 `23514`。回滚后写入 15。PG 19 同样观察到替换和回滚，但该场景继续使用首次编译的局部类型。SeekDB 沿用改动前的规则，搜索路径改变后重新解析局部类型，命中新域的约束 |
 | `83be4819ab` | [外部输入编号与 SQL 参数位置](../../../rust/physical-expr/src/prepared/tests.rs) | 执行相关库测试 168 项、SQL 测试 41 项通过。故意忽略外部编号、截短编号、跳过值校验、用外部编号下标访问有序行、接受过短的映射、共享子表达式仍读 SQL 位置，六个变异全部被检出。恢复后通过 |
+| `8d211bb52b`、`25dc5eb7a3` | [嵌套调用的诊断栈](../../../tests/pgtest/cases/ddl/t/routine_diagnostic_stack.test) | 在隔离构建中取消位置登记，内层与调用者的行号均变为 0。把行号加一，则从 7、5 变为 8、6。两处变异均被检出，恢复后首次运行通过 |
 
 按 `b314a81aaa` 的 Rust 源码构建隔离原生 Release，复测了输出列绑定后的行为。3 个 worker 共运行 60 项 pgtest，全部通过，没有跳过、重试或启动失败。用同一个 libpq 客户端分别连接该构建与 PG 19。18 个操作的列名、类型 OID、长度、类型修饰符、返回值和选取的诊断字段全部一致。
 
@@ -76,7 +95,7 @@
 
 ### 复现定向检查
 
-在仓库根目录执行。以下命令选取核心用例，适合定位失败。完整测试组还包含数组、类型转换、子查询、并行聚合、集合函数与语言诊断。
+在仓库根目录使用 Bash 执行。下列命令复现产品入口的定向验证。若只检查一个失败用例，可把最后的数组替换成该用例名。
 
 ```sh
 work=$(mktemp -d)
@@ -84,20 +103,18 @@ cargo build --locked --release -p server --bin seekdb
 python3 extensions/build_plpgsql.py "$work/plugins"
 export SEEKDB_PLUGIN_DIR="$work/plugins"
 cargo test --locked --lib -p catalog -- cache races::
+cargo test --locked -p transaction --test transactions
 cargo test --locked --lib -p physical-expr -p executor -p physical-plan -p sql-function -p sql-spi
 cargo test --locked --lib -p sql -- tests::execution:: session::tests::plpgsql:: \
   select::scalar:: session::prepared::template:: session::point_reads::
 (cd tools/sqltest && go build -o "$work/sqltest" .)
-"$work/sqltest" --seekdb "$PWD/target/release/seekdb" --run-dir "$work/run" -j 3 \
-  dml.expression_inputs dml.expression_metadata dml.expression_rebind \
-  dml.expression_evaluation dml.scalar_apply dml.aggregate_expression_order \
-  dml.coalesced_parameter dml.predicate_inputs dml.values_parameters \
-  ddl.function_volatility ddl.block_exceptions settings.plan_cache_mode settings.pg_sleep
+mapfile -t cases < docs/developer-guide/zh-CN/native-expression-data/pgtest.txt
+"$work/sqltest" --seekdb "$PWD/target/release/seekdb" --run-dir "$work/run" -j 2 "${cases[@]}"
 ```
 
 ### 下游回归决定
 
-**申请跳过本次下游 MySQL 作业，待维护者确认。** 核对 `seekdb_test` 的 `a1474a517d6fce90f9875b2ea19c79d9f0d3e01c`。没有运行该仓库的流水线。已有断言继续适用，未修改下游预期。
+**申请跳过本次下游 MySQL 作业，待维护者确认。** 核对 `seekdb_test` 的 `a1474a517d6fce90f9875b2ea19c79d9f0d3e01c`。没有运行该仓库的流水线。已有断言继续适用，未修改下游预期。[本次实测](#最终代码)覆盖 Rust Server 的 PostgreSQL 入口及共享执行器。下表单独列出 MySQL 作业仍需确认的部分。
 
 | 核对的场景或用例 | 决定与缺口 |
 |---|---|
