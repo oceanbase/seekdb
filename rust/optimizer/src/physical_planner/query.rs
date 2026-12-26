@@ -14,6 +14,7 @@
 
 //! Build a physical tree with the statement's authorized storage handles.
 
+mod shape;
 mod product;
 mod dimensions;
 pub use dimensions::order_scan_filters;

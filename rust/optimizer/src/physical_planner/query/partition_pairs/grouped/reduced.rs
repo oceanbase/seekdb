@@ -160,7 +160,7 @@ pub(in super::super::super) fn apply<C: PlanCatalog>(
     let [(i, j)] = pairs.as_slice() else {
         return Ok(());
     };
-    let Some(left) = scan(outer) else {
+    let Some(left) = shape::full_scan(outer) else {
         return Ok(());
     };
     if c.lateral

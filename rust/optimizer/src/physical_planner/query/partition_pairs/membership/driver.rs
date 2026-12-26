@@ -41,7 +41,7 @@ fn scan<T, I>(node: &Node<T, I>) -> Option<&T> {
         Node::Filter { input, .. } => input.as_ref(),
         n => n,
     };
-    probe::scan(base)
+    shape::full_scan(base)
 }
 
 struct Driver<'a, T> {
@@ -169,7 +169,7 @@ pub(in super::super::super) fn build<C: PlanCatalog>(
     test: &crate::SubqueryTest,
     spec: &ProjectionSpec<'_>,
 ) -> Result<Option<Node<C::Table, C::Index>>, C::Error> {
-    let Some(left) = probe::scan(outer) else {
+    let Some(left) = shape::full_scan(outer) else {
         return Ok(None);
     };
     let Inner::Query(plan) = &mut inner.source else {

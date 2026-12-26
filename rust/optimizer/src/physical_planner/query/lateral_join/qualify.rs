@@ -493,11 +493,7 @@ pub(in super::super) fn partition_filter<C: super::super::PlanCatalog>(
         JoinMethod::HashPairs { keys, .. } if keys.len() == 1 => keys.clone(),
         _ => return Ok(()),
     };
-    let Node::Scan {
-        table,
-        access: ScanAccess::Table(PrimaryScan::Serial(PrimaryKeySelection::Full)),
-    } = &**outer
-    else {
+    let Some(table) = shape::full_scan(outer) else {
         return Ok(());
     };
     let Some(test) = remap(&c.predicates[0], &|slot| {

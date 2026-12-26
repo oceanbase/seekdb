@@ -15,7 +15,7 @@
 //! A lateral projection may escape its join only if the projection
 //! produces NULL for any null-extended input it crosses. Keep an outer-only
 //! value inside a nullable child, where a miss must mask it.
-use super::Unsupported;
+use super::{shape, Unsupported};
 use physical_plan::{
     Inner, InnerReuse, JoinCondition, JoinMethod, JoinOutput, Operator as Node, PhysicalPlan,
     Projection, ProjectionItem as Item,

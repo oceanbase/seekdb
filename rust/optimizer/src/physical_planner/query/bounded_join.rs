@@ -16,8 +16,7 @@
 //! build for pairs of small analyzed inputs.
 use super::{access, lateral_join, outer_node, LogicalPlan, PlanCatalog};
 use physical_plan::{
-    Inner, InnerReuse, JoinMethod, Operator as Node, PrimaryKeySelection, PrimaryScan,
-    Projection, ProjectionItem, ScanAccess,
+    Inner, InnerReuse, JoinMethod, Operator as Node, Projection, ProjectionItem,
 };
 use query::{ColumnRef, Expr, JoinKind, Predicate, RelationIndex};
 
@@ -254,14 +253,7 @@ pub(super) fn drive_right<T, I>(
         .iter()
         .map(|p| lateral_join::remap(p, &map))
         .collect();
-    let (
-        Some(predicates),
-        Node::Scan {
-            access: ScanAccess::Table(PrimaryScan::Serial(PrimaryKeySelection::Full)),
-            ..
-        },
-    ) = (predicates, &*outer)
-    else {
+    let (Some(predicates), Some(_)) = (predicates, super::shape::full_scan(&outer)) else {
         return Node::Join {
             outer,
             inner,

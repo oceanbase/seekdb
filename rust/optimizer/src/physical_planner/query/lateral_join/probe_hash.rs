@@ -148,7 +148,7 @@ pub(in super::super) fn apply<C: PlanCatalog>(
     let Node::Filter { input, predicates } = outer.as_mut() else {
         return Ok(());
     };
-    if !restrict::full_scan(input) {
+    if shape::full_scan(input).is_none() {
         return Ok(());
     }
     let ([test], Node::Scan { table: lhs, access }) = (predicates.as_slice(), input.as_mut())

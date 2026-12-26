@@ -15,7 +15,7 @@
 //! Partition an outer join of projected scans. Reproduce each input
 //! projection below null extension, and the WHERE tests above it.
 use super::*;
-use physical_plan::{PrimaryKeySelection, PrimaryScan, Projection, ProjectionItem, ScanAccess};
+use physical_plan::{Projection, ProjectionItem};
 use physical_expr::PhysicalExpr;
 use std::sync::Arc;
 
@@ -145,13 +145,7 @@ impl<'a, T> Scan<'a, T> {
             Node::Filter { input, predicates } => (input.as_ref(), predicates.as_slice()),
             n => (n, &[][..]),
         };
-        let Node::Scan {
-            table,
-            access: ScanAccess::Table(PrimaryScan::Serial(PrimaryKeySelection::Full)),
-        } = scan
-        else {
-            return None;
-        };
+        let table = shape::full_scan(scan)?;
         Some(Self {
             table,
             projection,

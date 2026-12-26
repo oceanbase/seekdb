@@ -16,21 +16,10 @@
 //! and scan restrictions bound to the current driver row.
 use super::super::{outer_node, PlanCatalog};
 use super::*;
-use physical_plan::{PrimaryKeySelection, PrimaryScan, ScanAccess};
+use physical_plan::ScanAccess;
 
 mod levels;
 pub(in super::super) use levels::Groups;
-
-fn table<T, I>(node: &Node<T, I>) -> Option<&T> {
-    let Node::Scan {
-        table,
-        access: ScanAccess::Table(PrimaryScan::Serial(PrimaryKeySelection::Full)),
-    } = node
-    else {
-        return None;
-    };
-    Some(table)
-}
 
 pub(in super::super) fn apply<C: PlanCatalog>(
     catalog: &C,
@@ -90,7 +79,7 @@ pub(in super::super) fn apply<C: PlanCatalog>(
     else {
         return Ok(());
     };
-    let (Some(left), Some(right)) = (table(outer), table(input)) else {
+    let (Some(left), Some(right)) = (shape::full_scan(outer), shape::full_scan(input)) else {
         return Ok(());
     };
     let Some(id) = catalog.stored_column(right, slot.0 - width)? else {
@@ -271,7 +260,7 @@ pub(in super::super) fn count<C: PlanCatalog>(
     let Node::BindOuter { input } = input else {
         return Ok(());
     };
-    let (Some(left), Some(right)) = (table(outer), table(input)) else {
+    let (Some(left), Some(right)) = (shape::full_scan(outer), shape::full_scan(input)) else {
         return Ok(());
     };
     let Some(id) = catalog.stored_column(right, key.0 - width)? else {
@@ -363,7 +352,7 @@ pub(in super::super) fn chain<C: PlanCatalog>(
         Node::Filter { input, predicates } => (input.as_ref(), predicates.as_slice()),
         n => (n, &[][..]),
     };
-    let Some(base) = table(scan) else {
+    let Some(base) = shape::full_scan(scan) else {
         return Ok(());
     };
     let Node::Projection { input, expressions } = &q.root else {
@@ -392,7 +381,7 @@ pub(in super::super) fn chain<C: PlanCatalog>(
     if local.lateral || local.output != JoinOutput::Matches {
         return Ok(());
     }
-    let Some(left) = table(outer) else {
+    let Some(left) = shape::full_scan(outer) else {
         return Ok(());
     };
     if local.left_nulls.is_some() || !local.on_probes.is_empty() || local.predicates.len() != 1 {

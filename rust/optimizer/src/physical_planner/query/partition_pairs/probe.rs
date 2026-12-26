@@ -18,8 +18,7 @@
 use super::super::lateral_join;
 use super::*;
 use physical_plan::{
-    IndexNestedLoopJoin, IndexProbe, PrimaryKeySelection, PrimaryScan, Projection, ProjectionItem,
-    ScanAccess,
+    IndexNestedLoopJoin, IndexProbe, Projection, ProjectionItem,
 };
 use physical_expr::PhysicalExprKind as Kind;
 
@@ -130,16 +129,6 @@ pub(in super::super) fn candidate<C: PlanCatalog>(
     Some(Input::Pair(width(left)?, width(right)?))
 }
 
-pub(super) fn scan<T, I>(n: &Node<T, I>) -> Option<&T> {
-    match n {
-        Node::Scan {
-            table,
-            access: ScanAccess::Table(PrimaryScan::Serial(PrimaryKeySelection::Full)),
-        } => Some(table),
-        _ => None,
-    }
-}
-
 pub(in super::super) fn apply<C: PlanCatalog>(
     catalog: &C,
     root: &mut Node<C::Table, C::Index>,
@@ -210,7 +199,7 @@ pub(in super::super) fn apply<C: PlanCatalog>(
     let Some((a, b)) = lateral_join::equality(condition, l.len()) else {
         return Ok(());
     };
-    let Some(left) = scan(outer) else {
+    let Some(left) = shape::full_scan(outer) else {
         return Ok(());
     };
     let Node::Projection {
@@ -238,7 +227,7 @@ pub(in super::super) fn apply<C: PlanCatalog>(
         Node::Filter { input, predicates } => (input.as_ref(), predicates.as_slice()),
         node => (node, &[][..]),
     };
-    let Some(right) = scan(source) else {
+    let Some(right) = shape::full_scan(source) else {
         return Ok(());
     };
     let Some(id) = catalog.stored_column(right, key.0)? else {

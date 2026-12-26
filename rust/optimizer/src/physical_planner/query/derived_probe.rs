@@ -327,7 +327,7 @@ impl Reverse {
         let Node::Filter { input, .. } = outer.as_mut() else {
             return Ok(());
         };
-        if !super::retained_group::full_scan(input) {
+        if super::shape::full_scan(input).is_none() {
             return Ok(());
         }
         let Node::Scan { table, access } = input.as_mut() else {
@@ -336,7 +336,7 @@ impl Reverse {
         let Node::Projection { input: driver, .. } = &q.root else {
             return Ok(());
         };
-        if !super::retained_group::full_scan(driver) {
+        if super::shape::full_scan(driver).is_none() {
             return Ok(());
         }
         let Some(index) = catalog

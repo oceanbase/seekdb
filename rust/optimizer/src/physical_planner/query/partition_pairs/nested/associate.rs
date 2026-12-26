@@ -61,8 +61,8 @@ fn branch<T, I>(child: &Node<T, I>, sizes: (usize, usize)) -> Option<Branch<'_, 
         return None;
     };
     Some(Branch {
-        base: probe::scan(outer)?,
-        driver: probe::scan(input)?,
+        base: shape::full_scan(outer)?,
+        driver: shape::full_scan(input)?,
         keys: *keys,
         layout: &inner.output,
         filters: predicates,

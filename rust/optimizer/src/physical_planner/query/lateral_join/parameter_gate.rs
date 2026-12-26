@@ -17,7 +17,7 @@
 //! its lateral consumer, keeping their evaluation in the supplying loop.
 use super::*;
 use physical_plan::{ProbeKind, ScalarProbe};
-use restrict::{full_scan, projection};
+use restrict::projection;
 use sql_types::ColumnDesc;
 
 fn nested<T, I>(
@@ -116,7 +116,8 @@ fn inspect<T, I>(node: &Node<T, I>, width: usize, columns: &[ColumnDesc]) -> Opt
         return None;
     };
     let (scan, source, c) = nested(pair)?;
-    if !full_scan(scan) || c.lateral || c.output != JoinOutput::Matches || c.left_nulls.is_some() {
+    shape::full_scan(scan)?;
+    if c.lateral || c.output != JoinOutput::Matches || c.left_nulls.is_some() {
         return None;
     }
     let (Node::ScalarApply { outer, probes }, [Item::Forward(scalar)]) = projection(&source.root)?
@@ -134,9 +135,7 @@ fn inspect<T, I>(node: &Node<T, I>, width: usize, columns: &[ColumnDesc]) -> Opt
     let (base, test) = filter(base)?;
     let source_width = scalar.0.checked_sub(1)?;
     local(test, source_width)?;
-    if !full_scan(base) {
-        return None;
-    }
+    shape::full_scan(base)?;
     let (row, expression) = limited(&limited_row.root)?;
     if !one(row) {
         return None;

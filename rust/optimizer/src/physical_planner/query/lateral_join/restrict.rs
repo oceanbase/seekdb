@@ -127,15 +127,6 @@ fn plain<T, I>(c: &JoinCondition<T, I>) -> bool {
         && matches!(c.reuse, InnerReuse::Scan | InnerReuse::Materialize)
         && qualify::unconditional(c)
 }
-pub(super) fn full_scan<T, I>(n: &Node<T, I>) -> bool {
-    matches!(
-        n,
-        Node::Scan {
-            access: ScanAccess::Table(PrimaryScan::Serial(PrimaryKeySelection::Full)),
-            ..
-        }
-    )
-}
 fn parts<T, I>(n: &Node<T, I>) -> Option<(&Node<T, I>, &PhysicalPlan<T, I>, &JoinCondition<T, I>)> {
     let Node::Join {
         outer,
@@ -215,7 +206,7 @@ fn restriction<T, I>(node: &Node<T, I>, width: usize) -> Option<Arc<PhysicalExpr
     if condition.lateral
         || !plain(condition)
         || condition.output != JoinOutput::Matches
-        || !full_scan(outer)
+        || shape::full_scan(outer).is_none()
     {
         return None;
     }
@@ -226,7 +217,7 @@ fn restriction<T, I>(node: &Node<T, I>, width: usize) -> Option<Arc<PhysicalExpr
         return None;
     };
     let end = offset + items.len();
-    if !full_scan(input) || !(offset..end).contains(&parameter.0) {
+    if shape::full_scan(input).is_none() || !(offset..end).contains(&parameter.0) {
         return None;
     }
     // At least one comparison operand must reject each null-extended row.

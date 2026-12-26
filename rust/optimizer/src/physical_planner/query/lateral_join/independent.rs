@@ -17,7 +17,6 @@
 //! parent's text equality and post-join filter at the outer level.
 use super::super::{outer_node, LogicalPlan, PlanCatalog};
 use super::*;
-use physical_plan::{PrimaryKeySelection, PrimaryScan, ScanAccess};
 
 pub(in super::super) fn widths<C: PlanCatalog>(
     catalog: &C,
@@ -51,17 +50,6 @@ pub(super) fn text_slot(e: &PhysicalExpr) -> Option<InputSlot> {
         Kind::BinaryCast { input } => input.input_slot(),
         _ => e.input_slot(),
     }
-}
-
-fn table<T, I>(node: &Node<T, I>) -> Option<&T> {
-    let Node::Scan {
-        table,
-        access: ScanAccess::Table(PrimaryScan::Serial(PrimaryKeySelection::Full)),
-    } = node
-    else {
-        return None;
-    };
-    Some(table)
 }
 
 pub(in super::super) fn apply<C: PlanCatalog>(
@@ -128,7 +116,7 @@ pub(in super::super) fn apply<C: PlanCatalog>(
     if l.0 >= width || r.0 < width {
         return Ok(());
     }
-    let Some(base) = table(outer) else {
+    let Some(base) = shape::full_scan(outer) else {
         return Ok(());
     };
     let Node::Projection {
@@ -163,7 +151,7 @@ pub(in super::super) fn apply<C: PlanCatalog>(
     {
         return Ok(());
     }
-    let Some(left) = table(outer) else {
+    let Some(left) = shape::full_scan(outer) else {
         return Ok(());
     };
     let (a, b) = match method {

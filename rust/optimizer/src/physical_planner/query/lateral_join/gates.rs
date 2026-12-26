@@ -42,13 +42,7 @@ fn inspect<T, I>(
     tests: &mut Vec<Arc<PhysicalExpr>>,
 ) -> Option<()> {
     match node {
-        Node::Scan {
-            access:
-                physical_plan::ScanAccess::Table(super::super::PrimaryScan::Serial(
-                    super::super::PrimaryKeySelection::Full,
-                )),
-            ..
-        } => Some(()),
+        n if shape::full_scan(n).is_some() => Some(()),
         Node::Filter { input, predicates } => {
             for p in predicates {
                 tests.push(parameter(p, width)?);

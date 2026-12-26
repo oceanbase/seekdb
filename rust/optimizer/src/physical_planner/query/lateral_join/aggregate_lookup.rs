@@ -95,7 +95,7 @@ fn scalar<T, I>(mut n: &Node<T, I>) -> bool {
         }
         scan = input;
     }
-    restrict::full_scan(scan)
+    shape::full_scan(scan).is_some()
 }
 
 fn parts<T, I>(node: &Node<T, I>) -> Option<&Node<T, I>> {
@@ -199,7 +199,7 @@ pub(in super::super) fn apply<C: PlanCatalog>(
         return Ok(());
     };
     let n = slots[0].len();
-    if !restrict::full_scan(scan) || columns.len() != n + 2 {
+    if shape::full_scan(scan).is_none() || columns.len() != n + 2 {
         return Ok(());
     }
     let Some(idx) = catalog

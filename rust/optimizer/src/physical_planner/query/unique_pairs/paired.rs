@@ -251,8 +251,8 @@ fn inputs<T, I>(branch: &mut Inner<T, I>) -> Option<Inputs<'_, T, I>> {
     else {
         return None;
     };
-    if !super::super::retained_group::full_scan(outer)
-        || !super::super::retained_group::full_scan(witness)
+    if super::super::shape::full_scan(outer).is_none()
+        || super::super::shape::full_scan(witness).is_none()
     {
         return None;
     }
@@ -342,7 +342,7 @@ impl Request {
         let ([x], [y]) = (prior.predicates.as_slice(), last.predicates.as_slice()) else {
             return Ok(());
         };
-        if !super::super::retained_group::full_scan(base) {
+        if super::super::shape::full_scan(base).is_none() {
             return Ok(());
         }
         let (Some(l), Some(r)) = (inputs(first), inputs(second)) else {

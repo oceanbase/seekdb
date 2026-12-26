@@ -17,7 +17,7 @@
 use super::{access, LogicalPlan, PlanCatalog, ProjectionSpec};
 use physical_plan::{
     HeapFetch, IndexSearch, Inner, InnerReuse, JoinMethod, Operator as Node, PhysicalPlan,
-    PrimaryKeySelection, PrimaryScan, ScanAccess, TupleSearch,
+    ScanAccess, TupleSearch,
 };
 use query::{ColumnRef, Expr, JoinKind, Predicate, RelationIndex};
 use sql_types::{ColumnDesc, RowLayout};
@@ -135,11 +135,7 @@ impl Path {
         let Node::IndexNestedLoopJoin(pair) = &mut **outer else {
             return Ok(());
         };
-        let Node::Scan {
-            table,
-            access: ScanAccess::Table(PrimaryScan::Serial(PrimaryKeySelection::Full)),
-        } = &*pair.outer
-        else {
+        let Some(table) = super::shape::full_scan(&*pair.outer) else {
             return Ok(());
         };
         let [x, y, z] = self.keys;

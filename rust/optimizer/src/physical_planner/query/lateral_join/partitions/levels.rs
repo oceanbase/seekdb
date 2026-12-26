@@ -95,7 +95,7 @@ pub(super) fn probes<C: PlanCatalog>(
     {
         return Ok(false);
     }
-    let Some(left) = table(outer) else {
+    let Some(left) = shape::full_scan(outer) else {
         return Ok(false);
     };
     let Node::Projection { input, expressions } = &q.root else {
@@ -122,9 +122,9 @@ pub(super) fn probes<C: PlanCatalog>(
             percent,
             seed: Some(seed),
         } if post.is_none() && c.output == JoinOutput::Matches => {
-            (table(input), Some((*block, percent, seed)))
+            (shape::full_scan(input), Some((*block, percent, seed)))
         }
-        n if post.is_some() => (table(n), None),
+        n if post.is_some() => (shape::full_scan(n), None),
         _ => return Ok(false),
     };
     let Some(right) = right else { return Ok(false) };
@@ -344,7 +344,7 @@ impl Groups {
             Node::Filter { input, predicates } => (input.as_ref(), predicates.as_slice()),
             n => (n, &[][..]),
         };
-        let Some(base) = table(base) else {
+        let Some(base) = shape::full_scan(base) else {
             return Ok(());
         };
         let Node::Projection { input, expressions } = &q.root else {
@@ -377,7 +377,7 @@ impl Groups {
         {
             return Ok(());
         }
-        let Some(left) = table(outer) else {
+        let Some(left) = shape::full_scan(outer) else {
             return Ok(());
         };
         let w = driver.len();

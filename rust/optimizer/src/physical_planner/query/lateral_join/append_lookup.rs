@@ -16,7 +16,7 @@
 //! rejects NULL extensions between the equality and its lateral consumer.
 //! A table arm can seek the outer key while literal arms keep their own
 //! equality checks, including duplicates.
-use super::super::{LogicalPlan, PlanCatalog, PrimaryKeySelection, PrimaryScan};
+use super::super::{LogicalPlan, PlanCatalog};
 use super::*;
 use physical_plan::{IndexSearch, ScanAccess};
 use query::{ColumnRef, Expr};
@@ -257,12 +257,7 @@ fn inspect<'a, T, I>(root: &'a Node<T, I>, slot: usize) -> Option<Lookup<'a, T>>
             scan
         }
     };
-    let Node::Scan {
-        table,
-        access: ScanAccess::Table(PrimaryScan::Serial(PrimaryKeySelection::Full)),
-    } = scan else {
-        return None;
-    };
+    let table = shape::full_scan(scan)?;
     let mut columns = Vec::new();
     let projected=expressions.iter().map(|item|match item{
         Item::Forward(i) if i.0<2=>{

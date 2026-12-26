@@ -169,7 +169,7 @@ pub(in super::super) fn apply<C: PlanCatalog>(
     {
         return Ok(());
     }
-    let Some(left) = probe::scan(outer) else {
+    let Some(left) = shape::full_scan(outer) else {
         return Ok(());
     };
     let mut values = None;

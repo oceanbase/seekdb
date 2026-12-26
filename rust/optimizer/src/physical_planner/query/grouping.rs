@@ -431,9 +431,7 @@ pub(super) fn lift_optional<T, I>(
     else {
         return None;
     };
-    if !super::retained_group::full_scan(input) {
-        return None;
-    }
+    super::shape::full_scan(input)?;
     let mut output = (0..width)
         .map(|i| Item::Forward(InputSlot(i)))
         .collect::<Vec<_>>();

@@ -16,25 +16,13 @@
 //! makes the grouping expressions distinct from either input's keys.
 use super::*;
 use physical_plan::{
-    AggregateExpr, PrimaryKeySelection, PrimaryScan, Projection, ProjectionItem, ScanAccess,
-    SortKey,
+    AggregateExpr, Projection, ProjectionItem, SortKey,
 };
 use physical_expr::PhysicalExprKind;
 use std::sync::Arc;
 
 pub(in super::super) mod reduced;
 pub(in super::super) mod local;
-
-fn scan<T, I>(node: &Node<T, I>) -> Option<&T> {
-    let Node::Scan {
-        table,
-        access: ScanAccess::Table(PrimaryScan::Serial(PrimaryKeySelection::Full)),
-    } = node
-    else {
-        return None;
-    };
-    Some(table)
-}
 
 fn sorted<T, I>(table: T, layout: &Arc<RowLayout>, keys: Vec<SortKey>) -> Node<T, I> {
     Node::Sort {
@@ -135,7 +123,7 @@ pub(in super::super) fn apply<C: PlanCatalog>(
     {
         return Ok(());
     }
-    let Some(left) = scan(outer) else {
+    let Some(left) = shape::full_scan(outer) else {
         return Ok(());
     };
     let mut leaves = Vec::new();

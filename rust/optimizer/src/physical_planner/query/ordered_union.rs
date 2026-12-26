@@ -138,11 +138,7 @@ pub(super) fn apply<C: PlanCatalog>(
             Node::Projection { input, expressions } => (&**input, Some(expressions)),
             node => (node, None),
         };
-        let Node::Scan {
-            table,
-            access: ScanAccess::Table(PrimaryScan::Serial(PrimaryKeySelection::Full)),
-        } = scan
-        else {
+        let Some(table) = super::shape::full_scan(scan) else {
             return Ok(());
         };
         let paths = catalog.ordered_leaves(table, expr)?;
