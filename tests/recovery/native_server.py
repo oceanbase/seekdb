@@ -1039,6 +1039,12 @@ def check_array_parameters(client):
         ):
             assert client.execute(sql, (values,), binary=binary).fetchone() == (values,)
 
+        # The same text needs quoting inside an array but must survive a scalar round trip verbatim.
+        text = r'a,b{"c"}\d'
+        labels = [text, "NULL", "", None]
+        row = client.execute("SELECT %s::varchar, %s::text[]", (text, labels), binary=binary).fetchone()
+        assert row == (text, labels)
+
         # regtype[] is an array of OIDs on the wire and type names in text.
         data = struct.pack("!9i", 1, 0, 2206, 2, 1, 4, 23, 4, 25) if binary else b"{integer,text}"
         result = client.pgconn.exec_params(b"SELECT $1::regtype[]", [data], param_types=[2211],
