@@ -15,7 +15,7 @@
 use checksum::{crc64, crc64_with_seed};
 use crate::format::{
     copied_bytes, decode_group_header,
-    encode_entry, encode_group, encode_local_group, encode_segment_header, group_entries,
+    encode_entry, encode_group, encode_local_group, encode_segment_header, EntryMeta,
     segment_path, validate_group, validate_segment_header, zeroed_bytes, Error, GroupHeader,
     Result, SegmentHeader, SegmentSize, ENTRY_HEADER_SIZE, GROUP_HEADER_SIZE,
     SEGMENT_HEADER_SIZE,
@@ -29,6 +29,9 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock, Weak};
 use std::time::Duration;
+
+mod cursor;
+pub use cursor::{Cursor, EntryCursor, EntryPosition, GroupCursor, LogEntry, LogGroup, Next, Read};
 
 const MANIFEST_FILE: &str = "manifest";
 const INITIAL_MANIFEST: &str = "manifest.initializing";
@@ -258,74 +261,27 @@ impl CheckpointRecycleBoundary<'_> {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Next {
-    Entry,
-    End,
-    BlockedByReplayablePoint,
-}
-
-pub enum Read<T> {
-    Record(T),
-    End,
-    Blocked,
-}
-
-pub struct LogEntry<'a> {
-    pub lsn: u64,
-    pub scn: u64,
-    pub end_lsn: u64,
-    pub payload: &'a [u8],
-}
-
-pub struct LogGroup<'a> {
-    pub end_lsn: u64,
-    pub group: ImportedGroup<'a>,
-}
-
-pub struct EntryCursor(Cursor);
-pub struct GroupCursor(Cursor);
-
-impl EntryCursor {
-    pub fn read(&mut self, through_scn: u64) -> Result<Read<LogEntry<'_>>> {
-        let cursor = &mut self.0;
-        Ok(match cursor.next(through_scn)? {
-            Next::Entry => Read::Record(LogEntry {
-                lsn: cursor.lsn(),
-                scn: cursor.scn(),
-                end_lsn: cursor.end_lsn(),
-                payload: cursor.payload(),
-            }),
-            Next::End => Read::End,
-            Next::BlockedByReplayablePoint => Read::Blocked,
-        })
-    }
-}
-
-impl GroupCursor {
-    pub fn read(&mut self) -> Result<Option<LogGroup<'_>>> {
-        let cursor = &mut self.0;
-        match cursor.next(u64::MAX)? {
-            Next::Entry => Ok(Some(LogGroup {
-                end_lsn: cursor.end_lsn(),
-                group: ImportedGroup {
-                    source_lsn: cursor.lsn(),
-                    source_scn: cursor.scn(),
-                    zero_padding_before: cursor.zero_padding_before(),
-                    bytes: cursor.bytes(),
-                },
-            })),
-            Next::End => Ok(None),
-            Next::BlockedByReplayablePoint => Err(Error::Corrupt),
-        }
-    }
-}
-
 #[derive(Clone, Debug)]
 struct RecordMeta {
     lsn: u64,
     len: u64,
     header: GroupHeader,
+}
+
+/// One immutable read. The index describes exactly these bytes and has already
+/// passed entry and group checksum, ordering, and padding checks.
+struct ValidatedRecord {
+    meta: RecordMeta,
+    bytes: Vec<u8>,
+    entries: Vec<EntryMeta>,
+}
+
+impl ValidatedRecord {
+    fn entry_index(&self, lsn: u64) -> Result<usize> {
+        self.entries
+            .binary_search_by_key(&lsn, |entry| entry.lsn)
+            .map_err(|_| Error::Partial)
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -551,33 +507,6 @@ impl Drop for Stream {
             let _ = self.close();
         }
     }
-}
-
-/// An entry and its containing group in one WAL stream.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct EntryPosition {
-    lsn: u64,
-    group_lsn: u64,
-}
-
-pub struct Cursor {
-    inner: Arc<StreamInner>,
-    next_lsn: u64,
-    group_mode: bool,
-    bytes: Vec<u8>,
-    payload_offset: usize,
-    entry_offset: usize,
-    group_lsn: u64,
-    current_lsn: u64,
-    current_end_lsn: u64,
-    current_scn: u64,
-    current_log_id: i64,
-    current_committed_end_lsn: u64,
-    current_accumulated_checksum: u64,
-    current_padding: bool,
-    zero_padding_before: u32,
-    next_min_scn: u64,
-    seek_required: bool,
 }
 
 impl Stream {
@@ -1335,8 +1264,7 @@ impl Stream {
         if state.last_record.is_none() {
             return Err(Error::OutLower);
         }
-        let (record, _) = state.find_record(lsn)?;
-        Ok(record.header.max_scn)
+        Ok(state.find_record(lsn)?.meta.header.max_scn)
     }
 
     pub fn close(&self) -> Result<()> {
@@ -1362,270 +1290,6 @@ impl Stream {
             closed = self.inner.worker_changed.wait(closed).map_err(|_| Error::Io)?;
         }
         Ok(())
-    }
-
-    pub fn entries(&self, lsn: u64) -> EntryCursor {
-        EntryCursor(self.cursor(lsn, false))
-    }
-
-    pub fn groups(&self, lsn: u64) -> GroupCursor {
-        GroupCursor(self.cursor(lsn, true))
-    }
-
-    pub fn cursor(&self, lsn: u64, group_mode: bool) -> Cursor {
-        Cursor::new(Arc::clone(&self.inner), lsn, group_mode)
-    }
-}
-
-impl Cursor {
-    pub fn max_log_body_size(&self) -> usize {
-        self.inner.segment_size.max_log_body_size()
-    }
-
-    fn new(inner: Arc<StreamInner>, lsn: u64, group_mode: bool) -> Self {
-        Self {
-            inner,
-            next_lsn: lsn,
-            group_mode,
-            bytes: Vec::new(),
-            payload_offset: 0,
-            entry_offset: 0,
-            group_lsn: 0,
-            current_lsn: 0,
-            current_end_lsn: 0,
-            current_scn: 0,
-            current_log_id: 0,
-            current_committed_end_lsn: 0,
-            current_accumulated_checksum: 0,
-            current_padding: false,
-            zero_padding_before: 0,
-            next_min_scn: 0,
-            seek_required: true,
-        }
-    }
-
-    fn lock(&self) -> Result<MutexGuard<'_, State>> {
-        self.inner.state.lock().map_err(|_| Error::Io)
-    }
-
-    pub fn reuse(&mut self, lsn: u64) -> Result<()> {
-        self.next_lsn = lsn;
-        self.bytes.clear();
-        self.entry_offset = 0;
-        self.zero_padding_before = 0;
-        self.seek_required = true;
-        Ok(())
-    }
-
-    /// Capture the exact position of the entry most recently returned by this cursor.
-    pub fn entry_position(&self) -> Option<EntryPosition> {
-        (!self.group_mode && !self.bytes.is_empty()).then_some(EntryPosition {
-            lsn: self.current_lsn,
-            group_lsn: self.group_lsn,
-        })
-    }
-
-    /// Load a known entry from this stream without scanning earlier groups.
-    pub fn seek_entry(&mut self, position: EntryPosition) -> Result<()> {
-        if self.group_mode {
-            return Err(Error::Invalid);
-        }
-        let (meta, bytes) = {
-            let state = self.lock()?;
-            state.check_open()?;
-            if position.group_lsn < state.manifest.base_lsn {
-                return Err(Error::OutLower);
-            }
-            state.read_record(position.group_lsn)?
-        };
-        let (index, entry) = group_entries(&bytes[GROUP_HEADER_SIZE..], meta.lsn)?
-            .into_iter()
-            .enumerate()
-            .find(|(_, entry)| entry.lsn == position.lsn && !entry.header.padding)
-            .ok_or(Error::Partial)?;
-        self.bytes = bytes;
-        self.entry_offset = index;
-        self.group_lsn = meta.lsn;
-        self.next_lsn = meta.end_lsn();
-        self.seek_required = false;
-        self.zero_padding_before = 0;
-        self.set_entry(&entry)
-    }
-
-    pub fn next(&mut self, replayable_point: u64) -> Result<Next> {
-        self.zero_padding_before = 0;
-        loop {
-            if !self.group_mode && !self.bytes.is_empty() {
-                let entries = group_entries(&self.bytes[GROUP_HEADER_SIZE..], self.group_lsn)?;
-                let mut index = self.entry_offset + 1;
-                while index < entries.len() {
-                    let entry = &entries[index];
-                    if entry.header.scn > replayable_point {
-                        self.next_min_scn = entry.header.scn;
-                        return Ok(Next::BlockedByReplayablePoint);
-                    }
-                    if !entry.header.padding {
-                        self.entry_offset = index;
-                        return self.set_entry(entry).map(|_| Next::Entry);
-                    }
-                    index += 1;
-                }
-            }
-            let state = self.lock()?;
-            state.check_open()?;
-            if self.next_lsn < state.manifest.base_lsn {
-                return Err(Error::OutLower);
-            }
-            if self.next_lsn >= state.end_lsn {
-                return Ok(Next::End);
-            }
-            let remaining = self.inner.segment_size.remaining(self.next_lsn);
-            let (read_lsn, zero_padding_before) = if remaining
-                < (GROUP_HEADER_SIZE + ENTRY_HEADER_SIZE) as u64
-                && self.next_lsn + remaining <= state.end_lsn
-            {
-                let next_lsn = state.skip_zero_padding(self.next_lsn)?;
-                if !self.group_mode {
-                    drop(state);
-                    self.next_lsn = next_lsn;
-                    self.bytes.clear();
-                    continue;
-                }
-                if next_lsn == state.end_lsn {
-                    return Ok(Next::End);
-                }
-                (next_lsn, remaining as u32)
-            } else {
-                (self.next_lsn, 0)
-            };
-            let (meta, bytes) = if self.seek_required {
-                state.find_record(read_lsn)?
-            } else {
-                match state.read_record(read_lsn) {
-                    Ok(record) => record,
-                    Err(Error::OutUpper) => return Err(Error::Partial),
-                    Err(error) => return Err(error),
-                }
-            };
-            let header = validate_group(self.inner.segment_size, &bytes, meta.lsn)?;
-            if self.group_mode {
-                if read_lsn != meta.lsn {
-                    return Err(Error::Partial);
-                }
-                drop(state);
-                self.bytes = bytes;
-                self.payload_offset = GROUP_HEADER_SIZE;
-                self.group_lsn = meta.lsn;
-                self.current_lsn = meta.lsn;
-                self.current_end_lsn = meta.end_lsn();
-                self.current_scn = header.max_scn;
-                self.current_log_id = header.log_id;
-                self.current_committed_end_lsn = header.committed_end_lsn;
-                self.current_accumulated_checksum = header.accumulated_checksum;
-                self.current_padding = header.padding;
-                self.zero_padding_before = zero_padding_before;
-                self.next_lsn = meta.end_lsn();
-                self.next_min_scn = 0;
-                self.seek_required = false;
-                return Ok(Next::Entry);
-            }
-            let entries = group_entries(&bytes[GROUP_HEADER_SIZE..], meta.lsn)?;
-            let mut index = entries
-                .iter()
-                .position(|entry| entry.lsn >= self.next_lsn)
-                .ok_or(Error::Partial)?;
-            if entries[index].lsn != self.next_lsn && self.next_lsn != meta.lsn {
-                return Err(Error::Partial);
-            }
-            while index < entries.len() && entries[index].header.padding {
-                index += 1;
-            }
-            if index == entries.len() {
-                drop(state);
-                self.bytes.clear();
-                self.next_lsn = meta.end_lsn();
-                continue;
-            }
-            if entries[index].header.scn > replayable_point {
-                drop(state);
-                self.next_min_scn = entries[index].header.scn;
-                return Ok(Next::BlockedByReplayablePoint);
-            }
-            drop(state);
-            self.bytes = bytes;
-            self.entry_offset = index;
-            self.group_lsn = meta.lsn;
-            self.current_lsn = meta.lsn;
-            self.current_end_lsn = meta.end_lsn();
-            self.next_lsn = meta.end_lsn();
-            self.seek_required = false;
-            return self.set_entry(&entries[index]).map(|_| Next::Entry);
-        }
-    }
-
-    fn set_entry(&mut self, entry: &crate::format::EntryMeta) -> Result<()> {
-        self.payload_offset = GROUP_HEADER_SIZE + entry.offset + ENTRY_HEADER_SIZE;
-        self.current_lsn = entry.lsn;
-        self.current_end_lsn = entry.lsn + ENTRY_HEADER_SIZE as u64 + entry.header.data_len as u64;
-        self.current_scn = entry.header.scn;
-        self.current_log_id = 0;
-        self.current_committed_end_lsn = 0;
-        self.current_accumulated_checksum = entry.header.data_checksum;
-        self.current_padding = entry.header.padding;
-        self.next_min_scn = 0;
-        Ok(())
-    }
-
-    pub fn bytes(&self) -> &[u8] {
-        &self.bytes
-    }
-
-    pub fn payload(&self) -> &[u8] {
-        let end = self.payload_offset.saturating_add(self.payload_len());
-        if end <= self.bytes.len() {
-            &self.bytes[self.payload_offset..end]
-        } else {
-            &[]
-        }
-    }
-
-    pub fn payload_len(&self) -> usize {
-        if self.group_mode {
-            self.bytes.len().saturating_sub(GROUP_HEADER_SIZE)
-        } else {
-            self.current_end_lsn.saturating_sub(self.current_lsn) as usize - ENTRY_HEADER_SIZE
-        }
-    }
-
-    pub fn lsn(&self) -> u64 {
-        self.current_lsn
-    }
-    pub fn end_lsn(&self) -> u64 {
-        self.current_end_lsn
-    }
-    pub fn next_lsn(&self) -> u64 {
-        self.next_lsn
-    }
-    pub fn scn(&self) -> u64 {
-        self.current_scn
-    }
-    pub fn log_id(&self) -> i64 {
-        self.current_log_id
-    }
-    pub fn committed_end_lsn(&self) -> u64 {
-        self.current_committed_end_lsn
-    }
-    pub fn accumulated_checksum(&self) -> u64 {
-        self.current_accumulated_checksum
-    }
-    pub fn padding(&self) -> bool {
-        self.current_padding
-    }
-    pub fn zero_padding_before(&self) -> u32 {
-        self.zero_padding_before
-    }
-    pub fn next_min_scn(&self) -> u64 {
-        self.next_min_scn
     }
 }
 
@@ -2115,7 +1779,7 @@ impl State {
         Ok(())
     }
 
-    fn read_record(&self, lsn: u64) -> Result<(RecordMeta, Vec<u8>)> {
+    fn read_record(&self, lsn: u64) -> Result<ValidatedRecord> {
         let id = self.manifest.segment_size.block_id(lsn);
         let segment = self.segments.get(&id).ok_or(Error::OutLower)?;
         let file = File::open(segment_path(&self.directory, id))?;
@@ -2144,7 +1808,7 @@ impl State {
         Ok(lsn + remaining)
     }
 
-    fn find_record(&self, lsn: u64) -> Result<(RecordMeta, Vec<u8>)> {
+    fn find_record(&self, lsn: u64) -> Result<ValidatedRecord> {
         if lsn < self.manifest.base_lsn {
             return Err(Error::OutLower);
         }
@@ -2163,9 +1827,9 @@ impl State {
             segment,
             self.end_lsn.min(self.manifest.segment_size.block_end(id)),
         )?;
-        while let Some((record, bytes)) = scanner.next()? {
-            if lsn < record.end_lsn() {
-                return Ok((record, bytes));
+        while let Some(record) = scanner.next()? {
+            if lsn < record.meta.end_lsn() {
+                return Ok(record);
             }
         }
         Err(Error::OutUpper)
@@ -2251,11 +1915,11 @@ fn read_record_from(
     segment_length: u64,
     lsn: u64,
     limit: u64,
-) -> Result<(RecordMeta, Vec<u8>)> {
+) -> Result<ValidatedRecord> {
     if size.physical_offset(lsn) + GROUP_HEADER_SIZE as u64 > segment_length {
         return Err(Error::OutUpper);
     }
-    let mut header_bytes = zeroed_bytes(GROUP_HEADER_SIZE)?;
+    let mut header_bytes = [0; GROUP_HEADER_SIZE];
     file_io::read_exact_at(file, &mut header_bytes, size.physical_offset(lsn))?;
     if header_bytes.iter().all(|byte| *byte == 0) {
         return Err(Error::OutUpper);
@@ -2276,15 +1940,12 @@ fn read_record_from(
         &mut bytes[GROUP_HEADER_SIZE..],
         size.physical_offset(lsn) + GROUP_HEADER_SIZE as u64,
     )?;
-    let header = validate_group(size, &bytes, lsn)?;
-    Ok((
-        RecordMeta {
-            lsn,
-            len: record_len,
-            header,
-        },
+    let entries = header.validate_body(&bytes[GROUP_HEADER_SIZE..], lsn)?;
+    Ok(ValidatedRecord {
+        meta: RecordMeta { lsn, len: record_len, header },
         bytes,
-    ))
+        entries,
+    })
 }
 
 struct SegmentScanner {
@@ -2322,7 +1983,7 @@ impl SegmentScanner {
         })
     }
 
-    fn next(&mut self) -> Result<Option<(RecordMeta, Vec<u8>)>> {
+    fn next(&mut self) -> Result<Option<ValidatedRecord>> {
         loop {
             if self.lsn == self.limit {
                 return Ok(None);
@@ -2345,8 +2006,10 @@ impl SegmentScanner {
                 self.lsn += remaining;
                 continue;
             }
-            let (record, bytes) = read_record_from(self.segment_size, &self.file, self.segment_length, self.lsn, self.limit)?;
-            let header = &record.header;
+            let record = read_record_from(
+                self.segment_size, &self.file, self.segment_length, self.lsn, self.limit,
+            )?;
+            let header = &record.meta.header;
             if header.committed_end_lsn != self.lsn
                 || header.log_id != self.next_log_id
                 || header.accumulated_checksum
@@ -2357,12 +2020,12 @@ impl SegmentScanner {
             {
                 return Err(Error::Corrupt);
             }
-            self.lsn = record.end_lsn();
+            self.lsn = record.meta.end_lsn();
             self.end_scn = header.max_scn;
             self.next_log_id = header.log_id.checked_add(1).ok_or(Error::Corrupt)?;
             self.accumulated_checksum = header.accumulated_checksum;
-            self.last_record = Some(record.clone());
-            return Ok(Some((record, bytes)));
+            self.last_record = Some(record.meta.clone());
+            return Ok(Some(record));
         }
     }
 }
@@ -2484,8 +2147,8 @@ fn open_state(
         let mut first = true;
         loop {
             match scanner.next() {
-                Ok(Some((record, _))) => {
-                    if first && record.header.max_scn != segment.header.first_scn {
+                Ok(Some(record)) => {
+                    if first && record.meta.header.max_scn != segment.header.first_scn {
                         return Err(Error::Corrupt);
                     }
                     first = false;

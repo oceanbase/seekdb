@@ -148,3 +148,23 @@ fn segment_rollover_exposes_padding_only_to_group_readers() {
         assert_eq!(groups.next(0), Ok(Next::End));
     }
 }
+
+#[test]
+fn empty_and_reused_cursors_do_not_expose_stale_entry_data() {
+    let dir = tempdir().unwrap();
+    let log = Stream::create(dir.path(), BaseInfo::ORIGIN, 0).unwrap();
+    let first = log.append(b"record", 5).unwrap();
+    let mut cursor = log.cursor(0, false);
+    assert!(cursor.payload().is_empty());
+    assert_eq!(cursor.payload_len(), 0);
+    assert_eq!(cursor.next(4), Ok(Next::BlockedByReplayablePoint));
+    cursor.reuse(first.lsn).unwrap();
+    assert_eq!(cursor.next_min_scn(), 0);
+    assert_eq!(cursor.next(5), Ok(Next::Entry));
+    assert_eq!(cursor.payload(), b"record");
+    cursor.reuse(first.end_lsn).unwrap();
+    assert_eq!(cursor.next(5), Ok(Next::End));
+    assert_eq!(cursor.entry_position(), None);
+    assert_eq!(cursor.payload_len(), 0);
+    assert_eq!(cursor.scn(), 0);
+}
