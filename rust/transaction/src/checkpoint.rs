@@ -13,6 +13,8 @@
 // limitations under the License.
 
 mod records;
+#[cfg(test)]
+mod tests;
 pub(crate) use crate::redo::{RedoRange, RedoStart};
 pub use records::{CheckpointDirectory, CheckpointRecords, RestoredCheckpoint, PageSource};
 pub(crate) use records::Pages;
