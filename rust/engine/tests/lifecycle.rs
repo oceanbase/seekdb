@@ -1128,6 +1128,76 @@ fn cross_tablet_commit_is_atomic_across_crashes_and_repeated_recovery() {
 }
 
 #[test]
+fn projected_scans_preserve_selected_values_and_keys_across_blocks() {
+    use storage_row::{Column, Encoder, Layout, StorageType};
+
+    let dir = tempdir().unwrap();
+    let db = open(dir.path(), true);
+    let column = |id, storage_type| Column {
+        id, storage_type, nullable: id == 18, added: 0, dropped: None, missing: None,
+    };
+    let layout = Layout::new(0, vec![
+        column(16, StorageType::I64),
+        column(17, StorageType::Bytes),
+        column(18, StorageType::Bytes),
+        column(19, StorageType::I64),
+    ]).unwrap();
+    let tx = begin(&db);
+    let id = db.stage_create_tablet(&tx).unwrap().id();
+    db.stage_layout(&tx, id, Some(&layout)).unwrap();
+    db.commit(&tx).unwrap();
+
+    let image = |n: u64, full: bool| {
+        let mut row = Encoder::with_capacity(128);
+        if full {
+            row.push(17, Some(&[n as u8; 64])).unwrap();
+        }
+        let value: Option<&[u8]> = match n % 3 {
+            0 => None,
+            1 => Some(b""),
+            _ => Some(b"present"),
+        };
+        row.push(18, value).unwrap();
+        row.push(19, Some(&n.to_le_bytes())).unwrap();
+        row.finish_image(0).unwrap()
+    };
+    let tx = begin(&db);
+    for n in 0u64..512 {
+        db.write(&tx, id, Mutation::put(&n.to_be_bytes(), &image(n, true))).unwrap();
+    }
+    db.commit(&tx).unwrap();
+    drop(tx);
+    flush(&db, id);
+    db.checkpoint().unwrap();
+    drop(db);
+
+    let db = open(dir.path(), false);
+    let snapshot = db.snapshot(None).unwrap();
+    let reader = db.read(id, &snapshot, Some(&[18, 19])).unwrap();
+    for reverse in [false, true] {
+        let lower = 31u64.to_be_bytes();
+        let upper = 384u64.to_be_bytes();
+        let range = || ScanRange {
+            lower: Bound::Excluded(&lower),
+            upper: Bound::Included(&upper),
+            reverse,
+            limit: 200,
+        };
+        let mut keys = reader.scan_keys(range()).unwrap();
+        let mut rows = reader.scan(range()).unwrap();
+        for i in 0u64..200 {
+            let n = if reverse { 384 - i } else { 32 + i };
+            assert_eq!(keys.next().unwrap().unwrap(), n.to_be_bytes());
+            let (key, row) = rows.next().unwrap().unwrap();
+            assert_eq!(key, n.to_be_bytes());
+            assert_eq!(&*row.value, image(n, false));
+        }
+        assert!(keys.next().is_none());
+        assert!(rows.next().is_none());
+    }
+}
+
+#[test]
 fn layout_visibility_follows_the_ddl_decision_across_checkpoint_and_replay() {
     use storage_row::{Column, Layout, StorageType};
     let dir = tempfile::tempdir().unwrap();
