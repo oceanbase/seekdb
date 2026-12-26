@@ -27,6 +27,7 @@ pub(crate) use record::{anonymous as anonymous_record, bind_json_rows, whole_row
 
 use query::{Candidate, Function, Expr, BoundParameter, LiteralForm};
 use crate::catalog::Builtins;
+use crate::operand::{input, validate_literal, InputType};
 use resolve::{ArgumentConversion, FunctionMatch, ResolutionError, ResolvedFunction};
 use sql_error::{Diagnostic, SqlState};
 use ::sql_types::{ColumnDesc, SqlType};
@@ -34,49 +35,6 @@ use ::sql_types::postgres::routines::{
     CallName, Cast, Coercion, Implementation, ProcedureKind, ResultNullability, Routine,
 };
 use ::sql_types::postgres::Oid;
-
-/// Preserve input identity until the consuming construct supplies a target.
-/// A named user type is known even if it has no built-in execution kernel.
-pub(super) enum InputType<'a> {
-    Known(&'a SqlType),
-    String(&'a [u8]),
-    Null,
-    Parameter(usize),
-    Row,
-    Unresolved,
-}
-
-impl<'a> InputType<'a> {
-    pub(super) fn of(expr: &'a Expr) -> Self {
-        match expr {
-            Expr::Literal(lit) if lit.form == LiteralForm::Text => Self::String(&lit.bytes),
-            Expr::Collate { value, target } => match Self::of(value) {
-                unknown @ (Self::String(_) | Self::Null) => unknown,
-                _ => Self::Known(target),
-            },
-            Expr::Null => Self::Null,
-            Expr::Parameter(BoundParameter::Prepare { index, sql_type: None }) => Self::Parameter(*index),
-            Expr::Row(_) => Self::Row,
-            Expr::Call { function: Function::Record, return_type, .. }
-                if return_type.record_fields().is_some() => Self::Row,
-            Expr::Quantified { query, .. } => Self::of(query),
-            _ => expr.try_return_type().map_or(Self::Unresolved, Self::Known),
-        }
-    }
-
-    fn base_oid(&self) -> Option<Oid> {
-        match self {
-            Self::Known(ty) => Some(ty.base_type().oid()),
-            Self::Row => Some(Oid::RECORD),
-            Self::Null | Self::String(_) | Self::Parameter(_) => None,
-            Self::Unresolved => Some(Oid::INVALID),
-        }
-    }
-}
-
-pub(super) fn input(expr: &Expr) -> Option<Oid> {
-    InputType::of(expr).base_oid()
-}
 
 pub fn can_assign(catalog: &dyn Builtins, from: Oid, to: Oid) -> error::Result<bool> {
     allowed(catalog, from, to, Coercion::Assignment)
@@ -777,44 +735,6 @@ fn enum_array_input(
         return_type: target.clone(),
         form: LiteralForm::EnumArray,
     })))
-}
-
-/// Validate immutable built-in input functions, even for dead branches.
-/// Keep the original expression for deparsing and dependency tracking.
-pub(crate) fn validate_literal(
-    expr: &Expr, target: Oid, modifier: i32, position: Option<usize>, temporal: Option<&dyn crate::TemporalConverter>,
-) -> error::Result<()> {
-    if !target.is_true_array() && !matches!(target, Oid::DATE | Oid::TIMESTAMP | Oid::TIMESTAMPTZ) && !matches!(target, Oid::BOOL | Oid::INT2 | Oid::INT4 | Oid::INT8 | Oid::BYTEA
-        | Oid::XID | Oid::XID8 | Oid::OID8 | Oid::PG_SNAPSHOT | Oid::TXID_SNAPSHOT
-        | Oid::OID | Oid::OID_VECTOR | Oid::INT2_VECTOR | Oid::PG_NDISTINCT | Oid::PG_DEPENDENCIES
-        | Oid::FLOAT4 | Oid::FLOAT8 | Oid::NUMERIC | Oid::MONEY | Oid::PG_LSN | Oid::UUID | Oid::TID | Oid::JSON | Oid::JSONB | Oid::TSVECTOR | Oid::TSQUERY | Oid::JSONPATH | Oid::REGCONFIG
-        | Oid::INTERVAL | Oid::TIME | Oid::TIME_WITH_TIME_ZONE | Oid::BIT | Oid::VARBIT | Oid::MACADDR | Oid::MACADDR8 | Oid::POINT | Oid::LINE | Oid::LSEG | Oid::BOX | Oid::PATH | Oid::POLYGON | Oid::CIRCLE)
-    {
-        return Ok(());
-    }
-    let InputType::String(bytes) = InputType::of(expr) else { return Ok(()) };
-    let text = std::str::from_utf8(bytes).map_err(|_| sql_error::invalid_row())?;
-    let result = if target.is_true_array() {
-        sql_function::conversion::validate_array_syntax(text, target)
-    } else if matches!(target, Oid::DATE | Oid::TIMESTAMP | Oid::TIMESTAMPTZ) {
-        let Some(converter) = temporal else { return Ok(()) };
-        if target == Oid::DATE {
-            sql_function::conversion::validate_date(text, converter.date_order())
-        } else {
-            sql_function::conversion::validate_timestamp(text, target, converter.date_order(), converter.has_zone_history())
-        }
-    } else {
-        let modifier = if target == Oid::INTERVAL { modifier } else { -1 };
-        sql_function::conversion::postgres_input(text.to_owned(), target, modifier).map(|_| ())
-    };
-    match result {
-        Ok(_) => Ok(()),
-        Err(sql_function::FunctionError::Function(report)) => Err(match position {
-            Some(offset) => report.at_offset(offset).into(),
-            None => (*report).into(),
-        }),
-        Err(_) => Err(sql_error::invalid_row()),
-    }
 }
 
 // Array and record text input can invoke a domain's checks while decoding

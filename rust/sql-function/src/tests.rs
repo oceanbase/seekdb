@@ -675,3 +675,48 @@ fn array_calls_preserve_bounds_and_remove_null_elements() {
         );
     });
 }
+
+#[test]
+fn literal_validation_defers_elements_and_checks_only_selected_targets() {
+    use conversion::validate_literal;
+    let without_session = || panic!("non-calendar input requested session settings");
+    assert_eq!(
+        validate_literal(b"{bad}", Oid::INT4_ARRAY, -1, without_session),
+        Ok(())
+    );
+    assert_eq!(
+        validate_literal(b"\xff", Oid::TEXT, -1, without_session),
+        Ok(())
+    );
+    assert_eq!(
+        validate_literal(b"\xff", Oid::INT4, -1, without_session),
+        Err(FunctionError::InvalidRow)
+    );
+    let typmod = SqlType::numeric(3, 0).unwrap().typmod();
+    assert_eq!(
+        validate_literal(b"1000", Oid::NUMERIC, typmod, without_session),
+        Ok(())
+    );
+}
+
+#[test]
+fn calendar_literal_validation_respects_date_order_and_defers_relative_time() {
+    use conversion::validate_literal;
+    use sql_types::postgres::DateOrder;
+    let dmy = || Some((DateOrder::Dmy, false));
+    let mdy = || Some((DateOrder::Mdy, false));
+    assert_eq!(validate_literal(b"31/01/2024", Oid::DATE, -1, dmy), Ok(()));
+    let error = validate_literal(b"31/01/2024", Oid::DATE, -1, mdy).unwrap_err();
+    let FunctionError::Function(report) = error else {
+        panic!("expected a date input diagnostic")
+    };
+    assert_eq!(report.state, sql_error::SqlState::DATETIME_FIELD_OVERFLOW);
+    for target in [Oid::DATE, Oid::TIMESTAMP, Oid::TIMESTAMPTZ] {
+        assert_eq!(validate_literal(b"bad", target, -1, || None), Ok(()));
+        assert_eq!(validate_literal(b"now", target, -1, dmy), Ok(()));
+        assert!(matches!(
+            validate_literal(b"bad", target, -1, dmy),
+            Err(FunctionError::Function(_))
+        ));
+    }
+}

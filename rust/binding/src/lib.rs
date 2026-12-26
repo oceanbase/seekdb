@@ -14,6 +14,7 @@
 
 mod diagnostic;
 pub use diagnostic::suggest_column;
+mod operand;
 mod overload;
 pub use overload::{aggregate_callback, aggregate_seed, bind_procedure};
 mod function;

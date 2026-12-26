@@ -299,9 +299,9 @@ fn bind_rows<'sql>(
                                         break;
                                     }
                                 }
-                                if let Err(diagnostic) = crate::overload::validate_literal(
-                                    &expr, column.column_type.sql_type.base_type().oid(),
-                                    column.column_type.sql_type.base_type().typmod(), Some(crate::boolean::offset(value)), context.temporal_converter,
+                                if let Err(diagnostic) = crate::operand::validate_assignment(
+                                    &expr, &column.column_type.sql_type,
+                                    crate::boolean::offset(value), context.temporal_converter,
                                 ) {
                                     error = Some(diagnostic);
                                     break;

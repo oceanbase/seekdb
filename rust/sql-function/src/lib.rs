@@ -39,8 +39,9 @@ pub use error::{ExecutionInterruption, FunctionError};
 pub use info::{CallDescription, FunctionInfo};
 pub use manager::{FunctionManager, PrepareError};
 
-/// Value conversions shared with the scalar evaluator.
+/// Value conversions shared with the binder and scalar evaluator.
 pub mod conversion {
+    pub use crate::builtins::literal::validate_literal;
     pub use crate::builtins::timestamp_input::{timestamp_literal, validate_timestamp};
     pub use crate::builtins::encoding::{decode_bytes, encode_text};
     pub use crate::builtins::bits::check_bit_length;

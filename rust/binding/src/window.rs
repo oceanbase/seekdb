@@ -51,7 +51,7 @@ fn range_offset_type(
         Oid::DATE | Oid::TIMESTAMP | Oid::TIMESTAMPTZ | Oid::INTERVAL | Oid::TIME | Oid::TIME_WITH_TIME_ZONE => Oid::INTERVAL,
         _ => return Err(Diagnostic::error(SqlState::FEATURE_NOT_SUPPORTED, unsupported()).at_offset(position).into()),
     };
-    if let Some(actual) = crate::overload::input(value) {
+    if let Some(actual) = crate::operand::input(value) {
         if !crate::overload::allowed(catalog, actual, target, Coercion::Implicit)? {
             let mut report = Diagnostic::error(SqlState::FEATURE_NOT_SUPPORTED,
                 format!("{} and offset type {}", unsupported(),actual.display_name()));
