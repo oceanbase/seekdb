@@ -201,6 +201,7 @@ pub(super) struct Calls<'a> {
     names: crate::RelationNames<'a>,
     wasm: RefCell<std::collections::BTreeMap<Oid, wasm_runtime::Execution>>,
     counters: RefCell<std::collections::BTreeMap<Oid, catalog::SequenceCounter>>,
+    projection_control: OnceCell<ExecControl<'static>>,
     control: ExecControl<'a>,
     expressions: ExpressionState,
     namespace: OnceCell<Option<String>>,
@@ -232,6 +233,7 @@ impl<'a> Calls<'a> {
             names: crate::RelationNames::new(access),
             wasm: RefCell::default(),
             counters: RefCell::default(),
+            projection_control: OnceCell::new(),
             control: ExecControl::default(),
             expressions: ExpressionState::default(),
             namespace: OnceCell::new(),
@@ -264,6 +266,18 @@ impl<'a> Calls<'a> {
         calls.shared = Some(settings);
         calls.control = control;
         calls
+    }
+
+    // A Calls instance borrows one attempt, including its transaction.
+    // Only the timing configuration is stable. Poll on every invocation.
+    #[inline]
+    pub(super) fn projection_control<'e>(
+        &self,
+        probe: &'e (dyn Fn(Instant) -> bool + Sync),
+    ) -> ExecControl<'e> {
+        self.projection_control
+            .get_or_init(|| self.session.read_deadlines().execution())
+            .with_cancellation_probe(probe)
     }
 
     fn attempt(&self) -> &AttemptSettings { self.pending() }
@@ -343,6 +357,7 @@ impl<'a> Calls<'a> {
 
     // The generic-plan setting is consulted during filter specialization.
     // A bound scalar already has its input contract and executable program.
+    #[inline]
     pub(super) fn value_context<'e>(&'e self, control: &'e ExecControl<'e>) -> EvalContext<'e> {
         let functions = FunctionContext {
             session: &self.statement,
@@ -1825,6 +1840,7 @@ impl Session {
         }
     }
 
+    #[inline]
     pub(super) fn read_control<'a>(
         &self,
         probe: &'a (dyn Fn(Instant) -> bool + Sync),
@@ -1836,6 +1852,7 @@ impl Session {
         }
     }
 
+    #[inline]
     fn read_deadlines(&self) -> ExecContext<'static> {
         if let Some(worker) = &self.worker {
             return match worker.deadline {

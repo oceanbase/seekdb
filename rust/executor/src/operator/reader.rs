@@ -380,12 +380,14 @@ impl<'a> ExecContext<'a> {
         Self { execution: self.execution.with_disconnect(disconnected), ..self }
     }
 
+    #[inline]
     pub fn with_cancellation_probe(self, probe: &'a (dyn Fn(Instant) -> bool + Sync)) -> Self {
         Self { execution: self.execution.with_cancellation_probe(probe), periodic_probe: false, ..self }
     }
 
     /// A rate-limited frontend check can share one poll counter across
     /// short expressions. Installing a worker stop probe cancels this hint.
+    #[inline]
     pub fn with_frontend_probe(self, probe: &'a (dyn Fn(Instant) -> bool + Sync)) -> Self {
         Self { periodic_probe: true, ..self.with_cancellation_probe(probe) }
     }

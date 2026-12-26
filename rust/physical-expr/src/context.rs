@@ -67,6 +67,7 @@ pub fn with_test_context<R>(run: impl FnOnce(EvalContext<'_>) -> R) -> R {
 }
 
 impl<'a> EvalContext<'a> {
+    #[inline]
     pub fn new(
         functions: FunctionContext<'a>,
         state: &'a ExpressionState,

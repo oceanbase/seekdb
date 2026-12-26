@@ -42,6 +42,7 @@ pub(super) fn stack_bounds() -> parser::StackBounds {
 /// Statement-local function entry, like the resolved call information at
 /// a SQL call site. No frame, arguments, access, or transaction are retained.
 struct Routine {
+    projection: std::sync::OnceLock<Option<statement::Projection>>,
     types: types::TypeNames,
     name: String,
     signature: Arc<str>,
@@ -202,6 +203,35 @@ impl Session {
             let cached = bound.and_then(|(entries, generation)| {
                 entries.lookup(oid, language, generation, caller)
             });
+            let projection = cached.as_deref().and_then(|routine| {
+                let plan = routine.projection.get()?.as_ref()?;
+                // Let the handler enter a different execution identity.
+                (routine.block.role == Oid(self.execution_settings().current_role()))
+                    .then_some((routine, plan))
+            });
+            if let (Some(calls), Some((entries, generation)), Some((routine, plan))) =
+                (caller_services, bound, projection)
+            {
+                let execution = calls.projection_control(entries.probe(self));
+                entries.interrupt_poll.check(&execution)?;
+                if routine.block.definition.volatility != Volatility::Volatile ||
+                    self.instance.engine().snapshot_catalog_generation(owner, &access.snapshot)? == Some(generation)
+                {
+                    let context = physical_expr::EvalContext {
+                        interrupt_poll: Some(&entries.interrupt_poll),
+                        ..calls.value_context(&execution)
+                    };
+                    if let Some(result) = plan.run(args, &context, generation, active) {
+                        return result.map_err(|e| spi::annotate(calls.execution_error(e.into()), |report| {
+                            if let Some(site) = routine.handler.return_context(
+                                routine.signature.to_string(), routine.block.source.to_string(),
+                            ) {
+                                spi::add_context(report, site);
+                            }
+                        }));
+                    }
+                }
+            }
             let resolver = access.resolver_for(self.path_for(active))?;
             let routine = if let Some(routine) = cached {
                 routine
@@ -218,7 +248,7 @@ impl Session {
                 }
                 let handler = self.instance.languages.handler(resolver, language)?;
                 let routine = Arc::new(Routine {
-                    name, block, signature, handler, types: Default::default(),
+                    name, block, signature, handler, types: Default::default(), projection: Default::default(),
                 });
                 if let Some((entries, generation)) = bound {
                     entries.remember(oid, generation, caller, &routine);
@@ -296,8 +326,9 @@ impl Session {
         // Only an ordinary top-level scalar can borrow the caller's SQL
         // services. The control remains the one chosen for this call.
         let local_calls = std::cell::OnceCell::new();
+        let projection = std::cell::OnceCell::new();
         let expression_services = match services {
-            Some(calls) => statement::ExpressionServices::Borrowed(calls, &scalar_control),
+            Some(calls) => statement::ExpressionServices::Borrowed(calls, &scalar_control, &projection),
             None => statement::ExpressionServices::Local(access, &local_calls),
         };
         let host = Invocation {
@@ -353,8 +384,20 @@ impl Session {
             ),
             reuse,
         ));
+        let unchanged = host.expression_epoch.get() == 0;
         self.notices.borrow_mut().extend(notices.0);
         let result = result?;
+        // Publish only after the language has finished, including any
+        // assignment conversion. Never use the CREATE-time expression as
+        // a substitute for a plan bound in the current SQL environment.
+        if services.is_some() && unchanged && settings.borrow().is_none()
+            && matches!(def.body, query::FunctionBody::Expression(_))
+            && def.notices.is_empty() && def.assertions.is_empty()
+        {
+            routine.projection.get_or_init(|| {
+                projection.into_inner().filter(|plan| plan.accepts(&def.args, &def.result))
+            });
+        }
         if scoped {
             let mut updated = settings.take().ok_or_else(sql_error::invalid_row)?;
             updated.exit_function();

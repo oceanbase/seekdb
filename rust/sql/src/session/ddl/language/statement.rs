@@ -19,7 +19,7 @@ mod cache;
 mod read;
 pub(super) use read::SavedRead;
 pub(in crate::session) use cache::ScalarPlans;
-pub(super) use cache::BoundCasts;
+pub(super) use cache::{BoundCasts, Projection};
 
 use super::*;
 use crate::session::{environment::Environment, output_batch_size, ReadPlan};
@@ -358,14 +358,18 @@ impl Plan for Prepared<'_, '_, '_> {
 }
 
 pub(super) enum ExpressionServices<'a> {
-    Borrowed(&'a functions::Calls<'a>, &'a physical_expr::ExecControl<'a>),
+    Borrowed(
+        &'a functions::Calls<'a>,
+        &'a physical_expr::ExecControl<'a>,
+        &'a std::cell::OnceCell<Projection>,
+    ),
     Local(&'a Access<'a>, &'a std::cell::OnceCell<Box<functions::Calls<'a>>>),
 }
 
 impl<'call> Invocation<'call, '_> {
     fn scalar_calls(&self) -> &'call functions::Calls<'call> {
         match self.expression_services {
-            ExpressionServices::Borrowed(calls, _) => calls,
+            ExpressionServices::Borrowed(calls, ..) => calls,
             ExpressionServices::Local(access, slot) => slot.get_or_init(|| {
                 functions::Calls::for_expression(
                     self.session, access, self.run.settings, self.run.control.execution(),
@@ -380,7 +384,7 @@ impl<'call> Invocation<'call, '_> {
         self.expression_context.get_or_init(|| physical_expr::EvalContext {
             interrupt_poll: self.run.control.frontend_poll(self.interrupt_poll),
             ..match self.expression_services {
-                ExpressionServices::Borrowed(calls, control) => calls.value_context(control),
+                ExpressionServices::Borrowed(calls, control, _) => calls.value_context(control),
                 ExpressionServices::Local(..) => self.scalar_calls().context(),
             }
         })
@@ -711,14 +715,19 @@ impl Statements for Invocation<'_, '_> {
             }
         };
         let mut bind = bind;
-        let cache = if matches!(bind, Bind::Named(_))
+        let mut cache = if matches!(bind, Bind::Named(_))
             && matches!(purpose, Purpose::Expression) && input.len() <= 4096
         {
             self.plan_cache(&snapshot, env.settings())
         } else {
             None
         };
-        if let (Some(scope), Bind::Named(locals)) = (cache, &mut bind) {
+        if let (Some(scope), Bind::Named(locals)) = (&mut cache, &mut bind) {
+            if let ExpressionServices::Borrowed(_, _, slot) = self.expression_services {
+                if locals.projects_arguments() {
+                    scope.capture = Some(slot);
+                }
+            }
             if let Some((plan, initial)) = scope.rebind(input, *locals)? {
                 return Ok(Box::new(ScalarExecution::bind(self, plan, initial)));
             }

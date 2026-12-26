@@ -15,7 +15,7 @@
 //! Session-local immutable SQL plans. Both casts and scalar expressions
 //! share the same catalog and settings checks, retention limit and budget.
 
-use super::{Invocation, Oid, RefCell, Resolution, Row, ScalarPlan, SqlType};
+use super::{Invocation, Oid, RefCell, Resolution, Row, ScalarPlan, ScalarValue, SqlType};
 use std::{cell::RefMut, collections::VecDeque, sync::Arc};
 
 const MAX_PLANS: usize = 32;
@@ -85,6 +85,7 @@ struct SavedScalar {
 
 #[derive(Clone, Copy)]
 pub(super) struct Scope<'a> {
+    pub(super) capture: Option<&'a std::cell::OnceCell<Projection>>,
     plans: &'a ScalarPlans,
     settings: &'a variables::SessionSettings,
     generation: u64,
@@ -134,6 +135,7 @@ impl Invocation<'_, '_> {
             return None;
         }
         Some(Scope {
+            capture: None,
             plans: &self.session.scalar_plans,
             settings,
             generation: snapshot.catalog_generation()?,
@@ -183,7 +185,10 @@ impl Scope<'_> {
             })
         });
         let Some(saved) = saved else { return Ok(None) };
-        Ok(saved.rebind(locals)?.map(|row| (saved.plan.clone(), row)))
+        Ok(saved.rebind(locals)?.map(|row| {
+            self.capture(&saved);
+            (saved.plan.clone(), row)
+        }))
     }
 
     pub(super) fn save(
@@ -191,7 +196,7 @@ impl Scope<'_> {
         resolution: Resolution, plan: &Arc<ScalarPlan>,
     ) {
         if let Some(mut set) = self.writable() {
-            set.save((self.routine, self.role), sql, parameters, resolution, plan);
+            set.save(self, sql, parameters, resolution, plan);
         }
     }
 
@@ -226,9 +231,10 @@ impl PlanSet {
     }
 
     fn save(
-        &mut self, routine: (Oid, Oid), sql: &[u8], parameters: Vec<Option<SqlType>>,
+        &mut self, scope: &Scope<'_>, sql: &[u8], parameters: Vec<Option<SqlType>>,
         resolution: Resolution, plan: &Arc<ScalarPlan>,
     ) {
+        let routine = (scope.routine, scope.role);
         self.entries.retain(|entry| {
             !matches!(entry, Entry::Scalar(p) if p.routine == routine && &*p.source == sql)
         });
@@ -240,10 +246,65 @@ impl PlanSet {
             + plan.columns.iter().map(|(name, _)| size_of::<sql_spi::Column>() + name.capacity()).sum::<usize>()
             + parameters.capacity() * size_of::<Option<SqlType>>();
         if let Some(charge) = self.reserve(bytes) {
-            self.entries.push_back(Entry::Scalar(Arc::new(SavedScalar {
+            let saved = Arc::new(SavedScalar {
                 routine, _charge: charge, source: sql.into(), parameters, resolution, plan: plan.clone(),
-            })));
+            });
+            scope.capture(&saved);
+            self.entries.push_back(Entry::Scalar(saved));
         }
+    }
+}
+
+/// Statement-local reference to the immutable scalar bound during a
+/// successful call. Eviction releases its charge and stops further reuse.
+pub(in crate::session::ddl::language) struct Projection {
+    scalar: std::sync::Weak<SavedScalar>,
+    settings: variables::PlanSettings,
+    generation: u64,
+}
+
+impl Scope<'_> {
+    // Capture only the entry actually used for this binding. A previous
+    // invocation with the same routine and SQL need not have opted in.
+    fn capture(&self, entry: &Arc<SavedScalar>) {
+        if let Some(slot) = self.capture {
+            slot.get_or_init(|| Projection {
+                scalar: Arc::downgrade(entry),
+                settings: self.settings.plan_settings(),
+                generation: self.generation,
+            });
+        }
+    }
+}
+
+impl Projection {
+    pub(in crate::session::ddl::language) fn accepts(
+        &self,
+        args: &[SqlType],
+        result: &SqlType,
+    ) -> bool {
+        // The language still owns casts, domains and constrained results.
+        let plain = |ty: &SqlType| ty.builtin().is_some_and(|oid| !oid.pseudo())
+            && ty.typmod() < 0 && !ty.is_domain();
+        let Some(saved) = self.scalar.upgrade() else { return false };
+        let plan = &saved.plan;
+        plain(result) && args.iter().all(plain)
+            && matches!(&*plan.columns, [(_, ty)] if ty == result)
+            && plan.ids.len() == saved.parameters.len()
+            && plan.ids.iter().zip(&saved.parameters).all(|(&index, expected)|
+                args.get(index).is_some_and(|ty| expected.as_ref() == Some(ty)))
+    }
+
+    pub(in crate::session::ddl::language) fn run(
+        &self, args: &[ScalarValue], context: &physical_expr::EvalContext<'_>,
+        generation: u64, settings: &variables::SessionSettings,
+    ) -> Option<Result<ScalarValue, physical_expr::Error>> {
+        if self.generation != generation || !self.settings.matches(settings) {
+            return None;
+        }
+        let saved = self.scalar.upgrade()?;
+        let plan = &saved.plan;
+        Some(plan.expression.evaluate_lazy(&|i| args.get(*plan.ids.get(i)?), context))
     }
 }
 
