@@ -1417,29 +1417,30 @@ impl Calls<'_> {
         &self,
         function: SessionFunction,
         arguments: &[ScalarValue],
-    ) -> Result<Box<dyn Iterator<Item = Vec<ScalarValue>> + Send>, physical_expr::Error> {
+    ) -> Result<sql_function::SetRows, physical_expr::Error> {
+        use sql_function::{set_rows, SetRow};
         match (function, arguments) {
             (SessionFunction::JsonPopulate { mode, target, .. }, args) => {
                 let rows = self.populate_rows(target, mode, args, None).map_err(function_error)?;
-                Ok(Box::new(rows.into_iter()))
+                Ok(set_rows(rows.into_iter()))
             }
             (SessionFunction::StringToTable, [input, delimiter, rest @ ..]) => {
                 let rows = split_text(input, delimiter, rest).map_err(function_error)?;
-                Ok(Box::new(rows.into_iter().map(|part| vec![part.map_or(ScalarValue::NULL, system_view::text)])))
+                Ok(set_rows(rows.into_iter().map(|part| part.map_or(ScalarValue::NULL, system_view::text))))
             }
             (SessionFunction::RegexpSplitTable, [input, pattern, flags @ ..]) => {
                 let rows = (|| -> error::Result<_> {
                     let flags = flags.first().map(text_arg).transpose()?.unwrap_or_default();
                     Ok(sql_function::regexp_split(text_arg(input)?, text_arg(pattern)?, flags, true)?)
                 })().map_err(function_error)?;
-                Ok(Box::new(rows.into_iter().map(|value| vec![system_view::text(value)])))
+                Ok(set_rows(rows.into_iter().map(system_view::text)))
             }
             (SessionFunction::RegexpMatches, [input, pattern, flags @ ..]) => {
                 let rows = (|| -> error::Result<_> {
                     let flags = flags.first().map(text_arg).transpose()?.unwrap_or_default();
                     Ok(sql_function::regexp_matches(text_arg(input)?, text_arg(pattern)?, flags, true)?)
                 })().map_err(function_error)?;
-                Ok(Box::new(rows.into_iter().map(|group| vec![physical_expr::text_array(group)])))
+                Ok(set_rows(rows.into_iter().map(physical_expr::text_array)))
             }
             (SessionFunction::ShowAllSettings, []) => {
                 let pending = self.pending().borrow();
@@ -1453,7 +1454,7 @@ impl Calls<'_> {
                             ScalarValue::NULL, ScalarValue::NULL, restart]
                     },
                 );
-                Ok(Box::new(rows.into_iter()))
+                Ok(set_rows(rows.into_iter()))
             }
             (SessionFunction::Keywords, []) => {
                 use system_view::text;
@@ -1467,7 +1468,7 @@ impl Calls<'_> {
                     vec![text(word), text(category), ScalarValue::boolean(bare), text(desc),
                         text(if bare { "can be bare label" } else { "requires AS" })]
                 });
-                Ok(Box::new(rows))
+                Ok(set_rows(rows))
             }
             (SessionFunction::AvailableExtensions, []) => {
                 let rows = catalog::NATIVE_EXTENSIONS.iter().map(|ext| vec![
@@ -1479,11 +1480,11 @@ impl Calls<'_> {
                         system_view::text(name), system_view::text(control.version),
                         control.comment.map_or(ScalarValue::NULL, system_view::text),
                     ]));
-                Ok(Box::new(rows))
+                Ok(set_rows(rows))
             }
             (SessionFunction::AclExplode, [raw]) => {
                 let rows = self.explode_acl(raw).map_err(function_error)?;
-                Ok(Box::new(rows.into_iter()))
+                Ok(set_rows(rows.into_iter()))
             }
             (SessionFunction::OptionsToTable, [raw]) => {
                 let raw = text_arg(raw).map_err(function_error)?;
@@ -1492,17 +1493,17 @@ impl Calls<'_> {
                     let (name, value) = option.split_once('=').unwrap_or((&option, ""));
                     vec![system_view::text(name), system_view::text(value)]
                 });
-                Ok(Box::new(rows))
+                Ok(set_rows(rows))
             }
             (SessionFunction::InputErrorInfo | SessionFunction::SequenceParameters | SessionFunction::SequenceData, args) => {
                 let row = self.output_row(function, args).map_err(function_error)?;
-                Ok(Box::new(std::iter::once(row)))
+                Ok(set_rows(std::iter::once(row)))
             }
             (SessionFunction::PartitionTree, [id]) => {
                 let id = oid_arg(id).map_err(function_error)?;
                 let rows = self.access.resolver().and_then(|r| Ok(r.partition_tree(id)?))
                     .map_err(function_error)?;
-                Ok(Box::new(rows.into_iter().map(|(id, parent, leaf, level)| vec![
+                Ok(set_rows(rows.into_iter().map(|(id, parent, leaf, level)| vec![
                     ScalarValue::bigint(id.into()), parent.map_or(ScalarValue::NULL, |oid| ScalarValue::bigint(oid.into())),
                     ScalarValue::bigint(leaf.into()), ScalarValue::bigint(level),
                 ])))
@@ -1512,13 +1513,13 @@ impl Calls<'_> {
                 | SessionFunction::JsonArrayElements | SessionFunction::JsonArrayElementsText
                 | SessionFunction::JsonbArrayElements | SessionFunction::JsonbArrayElementsText), [raw]) => {
                 let Some(bytes) = raw.as_bytes().map_err(physical_expr::Error::from)? else {
-                    return Ok(Box::new(std::iter::empty()));
+                    return Ok(set_rows(std::iter::empty::<ScalarValue>()));
                 };
                 let input = std::str::from_utf8(bytes).map_err(|_| physical_expr::Error::InvalidText)?;
-                json::iterate(op, input.trim_start())
+                json::iterate(op, input.trim_start()).map(set_rows)
             }
             (SessionFunction::GenerateSubscripts(ty), [raw, dim, rest @ ..]) => {
-                let empty = || Box::new(std::iter::empty()) as Box<dyn Iterator<Item = Vec<ScalarValue>> + Send>;
+                let empty = || set_rows(std::iter::empty::<ScalarValue>());
                 if arguments.iter().any(ScalarValue::is_null) {
                     return Ok(empty());
                 }
@@ -1536,9 +1537,9 @@ impl Calls<'_> {
                     _ => return Err(physical_expr::Error::InvalidProgram),
                 };
                 let (first, len) = (d.lower, d.len);
-                Ok(Box::new((0..len).map(move |i| {
+                Ok(set_rows((0..len).map(move |i| {
                     let index = first + if reverse { len - 1 - i } else { i };
-                    vec![ScalarValue::integer(index)]
+                    ScalarValue::integer(index)
                 })))
             }
             (SessionFunction::Unnest(ty) | SessionFunction::ExpandArray(ty), [raw]) => {
@@ -1557,19 +1558,20 @@ impl Calls<'_> {
                             ScalarValue::bigint(v.parse().map_err(|_| physical_expr::Error::InvalidText)?),
                         (_, Some(v)) => system_view::text(v),
                     };
-                    let mut row = vec![value];
-                    if matches!(function, SessionFunction::ExpandArray(_)) {
+                    let row = if matches!(function, SessionFunction::ExpandArray(_)) {
                         let position = i32::try_from(rows.len() + 1).map_err(|_| physical_expr::Error::InvalidText)?;
-                        row.push(ScalarValue::integer(position));
-                    }
+                        SetRow::Tuple(vec![value, ScalarValue::integer(position)])
+                    } else {
+                        SetRow::Scalar(value)
+                    };
                     rows.push(row);
                 }
-                Ok(Box::new(rows.into_iter()))
+                Ok(set_rows(rows.into_iter()))
             }
             (SessionFunction::SnapshotXip(format), [value]) => {
                 let raw = text_arg(value).map_err(function_error)?;
                 let snap = sql_types::postgres::PgSnapshot::parse(raw).ok_or(physical_expr::Error::InvalidText)?;
-                Ok(Box::new(snap.xip.into_iter().map(move |id| vec![ScalarValue::bigint(format.encode(id))])))
+                Ok(set_rows(snap.xip.into_iter().map(move |id| ScalarValue::bigint(format.encode(id)))))
             }
             (SessionFunction::GenerateSeries, [start, end, rest @ ..]) => {
                 let integer = |value: &ScalarValue| value.as_i64()?.ok_or(physical_expr::Error::TypeMismatch);
@@ -1589,8 +1591,8 @@ impl Calls<'_> {
                 // the last requested element is exactly INT64_MIN or INT64_MAX.
                 let rows = std::iter::successors(Some(start), move |v| v.checked_add(step))
                     .take_while(move |&v| if step > 0 { v <= end } else { v >= end })
-                    .map(|v| vec![ScalarValue::bigint(v)]);
-                Ok(Box::new(rows))
+                    .map(ScalarValue::bigint);
+                Ok(set_rows(rows))
             }
             (SessionFunction::PartitionAncestors, [id]) =>{let id=id.as_i64().ok().flatten().ok_or_else(||physical_expr::Error::TypeMismatch)?;
 
@@ -1599,7 +1601,7 @@ impl Calls<'_> {
                     .resolver()
                     .and_then(|resolver| Ok(resolver.ancestors(catalog::Oid(id as u32))?))
                     .map_err(function_error)?;
-                Ok(Box::new(rows.into_iter().map(|oid| vec![ScalarValue::bigint(oid.into())])))
+                Ok(set_rows(rows.into_iter().map(|oid| ScalarValue::bigint(oid.into()))))
 
             }
             _ => Err(physical_expr::Error::InvalidProgram),
@@ -1635,7 +1637,7 @@ impl ExecutionServices for Calls<'_> {
         set: sql_function::SetContext<'_>) -> Result<sql_function::SetRows, FunctionError> {
         if let SessionFunction::Stored(call) = function {
             let rows = self.invoke_routine_set(call, arguments, set).map_err(|e| self.service_failure(e))?;
-            return Ok(Box::new(rows.into_iter().map(Ok)));
+            return Ok(sql_function::set_rows(rows.into_iter()));
         }
         self.call_set_typed(function, arguments, result)
     }
@@ -1644,7 +1646,7 @@ impl ExecutionServices for Calls<'_> {
         -> Result<sql_function::SetRows, FunctionError> {
         if let SessionFunction::JsonPopulate { mode, target, .. } = function {
             let rows = self.populate_rows(target, mode, args, Some(result)).map_err(|e| self.service_failure(e))?;
-            return Ok(Box::new(rows.into_iter().map(Ok)));
+            return Ok(sql_function::set_rows(rows.into_iter()));
         }
         self.call_set(function, args)
     }
@@ -1664,8 +1666,7 @@ impl ExecutionServices for Calls<'_> {
             let clock = zoned.then(|| Box::new(self.clock.clone()) as Box<dyn values::TimestampTimeZone>);
             return sql_function::timestamp_series(arguments, clock);
         }
-        let rows = self.invoke_set(function, arguments).map_err(|error| self.service_failure(error.into()))?;
-        Ok(Box::new(rows.map(Ok)))
+        self.invoke_set(function, arguments).map_err(|error| self.service_failure(error.into()))
     }
 
     fn transaction_micros(&self) -> Option<i64> {

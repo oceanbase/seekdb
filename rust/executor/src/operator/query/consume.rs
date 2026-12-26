@@ -126,7 +126,7 @@ fn rows<R: StatementReader>(
             let Some(row) = source.next() else {
                 return Ok(());
             };
-            consume(&row?)?;
+            consume(row?.as_slice())?;
         }
     }
     InputConsumer::Rows(consume)

@@ -958,7 +958,7 @@ impl<
                 let (rows, _) = source.as_mut().unwrap();
                 Scan(|| {
                     check()?;
-                    Ok(rows.next().transpose()?)
+                    Ok(rows.next().transpose()?.map(physical_expr::SetRow::into_values))
                 })
                 .next_batch(max)
             }

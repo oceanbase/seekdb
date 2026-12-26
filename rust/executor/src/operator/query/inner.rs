@@ -708,7 +708,7 @@ enum Rows<'a, C> {
     Scan(C),
     Matches(&'a RowLayout, std::slice::Iter<'a, Entry>),
     Union(&'a RowLayout, Vec<&'a [Entry]>),
-    Generated(&'a RowLayout, physical_expr::SetRows, Option<Vec<ScalarValue>>, Reservation),
+    Generated(&'a RowLayout, physical_expr::SetRows, Option<physical_expr::SetRow>, Reservation),
     Saved(&'a RowLayout, std::slice::Iter<'a, Vec<ScalarValue>>),
 }
 
@@ -732,7 +732,7 @@ impl<C: Cursor> Cursor for Rows<'_, C> where C::Error: From<physical_expr::Error
             Self::Scan(cursor) => Ok(cursor.advance()?.map(Item::Scan)),
             Self::Generated(layout, rows, current, _reservation) => {
                 *current = rows.next().transpose()?;
-                Ok(current.as_ref().map(|row| Item::Saved(layout, row)))
+                Ok(current.as_ref().map(|row| Item::Saved(layout, row.as_slice())))
             }
             Self::Saved(layout, rows) => Ok(rows.next().map(|row| Item::Saved(layout, row))),
         }

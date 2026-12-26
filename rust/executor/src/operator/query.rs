@@ -516,7 +516,7 @@ fn instantiate_node<R: StatementReader>(
             send_rows(
                 Scan(|| {
                     check()?;
-                    Ok(rows.next().transpose()?)
+                    Ok(rows.next().transpose()?.map(physical_expr::SetRow::into_values))
                 }),
                 run,
             )
@@ -1816,9 +1816,16 @@ fn function_rows(
         return Ok(rows);
     }
     Ok(Box::new((1_i64..).zip(rows).map(|(number, row)| {
-        let mut row = row?;
-        row.push(ScalarValue::bigint(number));
-        Ok(row)
+        use physical_expr::SetRow;
+        let number = ScalarValue::bigint(number);
+        let fields = match row? {
+            SetRow::Scalar(value) => vec![value, number],
+            SetRow::Tuple(mut fields) => {
+                fields.push(number);
+                fields
+            }
+        };
+        Ok(SetRow::Tuple(fields))
     })))
 }
 

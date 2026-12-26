@@ -23,6 +23,7 @@ mod info;
 mod manager;
 mod registry;
 pub mod resolve;
+mod set;
 
 use call::FunctionCall;
 use info::ScalarFunction;
@@ -53,7 +54,7 @@ pub mod test_support;
 #[cfg(test)]
 mod tests;
 
-pub type SetRows = Box<dyn Iterator<Item = Result<Vec<values::ScalarValue>, FunctionError>> + Send>;
+pub use set::{set_rows, SetRow, SetRows};
 pub use builtins::numeric::numeric_series;
 pub use builtins::range_bound::RangeBound;
 pub use builtins::timestamp_ops::timestamp_series;

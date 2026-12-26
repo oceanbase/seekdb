@@ -44,6 +44,7 @@ pub use control::{ExecControl, InterruptPoll};
 pub use diagnostic::interruption_diagnostic;
 pub use error::Error;
 pub use evaluate::{matches_filter, SetRows};
+pub use sql_function::SetRow;
 pub use expression::{
     CaseSelector, ExpressionGroup, FunctionAssertion, FunctionNotice, InputSlot, IntegerMembership,
     PhysicalExpr, PhysicalExprKind, PreparedComparison, PreparedSubjectComparison, SubjectCast,

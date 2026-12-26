@@ -461,7 +461,7 @@ impl PhysicalExpr {
             let types = context.functions.services.composite_types(result.base_type().oid())?;
             let value = self.evaluate_with_values(inputs, parameters, context)?;
             let row = record::expand(&value, types)?;
-            return Ok(Box::new(std::iter::once(Ok(row))));
+            return Ok(Box::new(std::iter::once(Ok(row.into()))));
         }
         let set = match self.kind() {
             PhysicalExprKind::Call { function, arguments, .. } =>
@@ -474,7 +474,7 @@ impl PhysicalExpr {
         };
         let Some((function, arguments)) = set else {
             let value = self.evaluate_with_values(inputs, parameters, context)?;
-            return Ok(Box::new(std::iter::once(Ok(vec![value]))));
+            return Ok(Box::new(std::iter::once(Ok(value.into()))));
         };
         let args = arguments
             .iter()
@@ -486,7 +486,7 @@ impl PhysicalExpr {
             }
             let width = fields.len().max(function.output_fields().len());
             let row = vec![ScalarValue::NULL; width];
-            return Ok(Box::new(std::iter::once(Ok(row))));
+            return Ok(Box::new(std::iter::once(Ok(row.into()))));
         }
         let rows = context.functions.services.call_set_in(function, &args, self.result_type(), sql_function::SetContext { fields, reserve })?;
         Ok(Box::new(rows.map(|row| row.map_err(Error::from))))
@@ -551,4 +551,4 @@ pub fn matches_filter(
 }
 
 /// Rows are evaluated on demand; the next value can fail after startup.
-pub type SetRows = Box<dyn Iterator<Item = Result<Vec<ScalarValue>, Error>> + Send>;
+pub type SetRows = sql_function::SetRows<Error>;

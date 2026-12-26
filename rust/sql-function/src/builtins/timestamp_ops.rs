@@ -195,7 +195,7 @@ pub fn timestamp_series(
         let next = super::extended::shift_timestamp(&value, &step, false, zone.as_deref());
         Some(next.and_then(|n| {
             current = n.as_i64()?.ok_or(Error::TypeMismatch)?;
-            Ok(vec![value])
+            Ok(crate::SetRow::Scalar(value))
         }))
     })))
 }
