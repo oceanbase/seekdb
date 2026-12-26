@@ -14,8 +14,9 @@
 
 //! Resolve ordinary and moving aggregate signatures under the caller's
 //! search path before publishing either support set.
-use super::{object, Oid, Resolver, TableNameSyntax};
-use catalog::{AggregateSpec, TransitionSpec};
+use binding::declaration::object_name;
+use catalog::{AggregateSpec, Oid, Resolver, TransitionSpec};
+use parser::TableNameSyntax;
 use sql_error::{Diagnostic, SqlState};
 use sql_types::postgres::routines::ProcedureKind;
 
@@ -31,7 +32,7 @@ fn support(
     node: &parser::Node,
     args: &[Oid],
 ) -> error::Result<Support> {
-    let name = object(TableNameSyntax::from_relation(node))?;
+    let name = object_name(&TableNameSyntax::from_relation(node))?;
     let schema = (!name.schema.is_empty()).then_some(name.schema);
     let label = if let Some(s) = schema {
         format!("{s}.{}", name.table)

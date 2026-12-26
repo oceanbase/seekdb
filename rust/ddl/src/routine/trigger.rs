@@ -16,17 +16,10 @@
 use crate::Ddl;
 use crate::notices::Notices;
 use crate::host::Routines;
-use binding::declaration::table_name;
-use catalog::{Resolver, TableName};
-use parser::{StatementTrigger, TableNameSyntax};
+use binding::declaration::object_name;
+use catalog::Resolver;
+use parser::StatementTrigger;
 use sql_error::{Diagnostic, SqlState};
-
-fn object(syntax: TableNameSyntax<'_>) -> error::Result<TableName<'_>> {
-    table_name(parser::TableReference {
-        name: syntax.table.as_text(),
-        schema: syntax.schema.map(parser::Node::as_text),
-    })
-}
 
 fn text(data: &[u8]) -> error::Result<&str> {
     std::str::from_utf8(data).map_err(|_| sql_error::syntax())
@@ -124,7 +117,7 @@ pub(crate) fn execute(
             replace,
             definer,
         } => {
-            let target = resolver.creation_target(object(name)?)?;
+            let target = resolver.creation_target(object_name(&name)?)?;
             let program = match body {
                 parser::TriggerBody::Block { language, source } => {
                     runtime.validate_trigger(resolver, language, source)?;
@@ -171,7 +164,7 @@ pub(crate) fn execute(
                         format!("constraint triggers cannot be marked {property}")).at_offset(offset).into());
                 }
                 let linked = constraint.from.map(|source| {
-                    let name = object(source)?;
+                    let name = object_name(&source)?;
                     let relation = resolver.relation(name)?
                         .ok_or_else(|| sql_error::missing_relation(name.table))?;
                     Ok::<_, error::Error>(relation.name())
@@ -179,12 +172,12 @@ pub(crate) fn execute(
                 (Some(constraint.timing), linked)
             } else { (None, None) };
             let target = resolver
-                .relation(object(table)?)?
+                .relation(object_name(&table)?)?
                 .ok_or(catalog::Error::TableNotFound)?;
             let (old_table, new_table) = validate_target(
                 &target, event, &references, !columns.is_empty(), condition.is_some(), timing.is_some(),
             )?;
-            let signature = object(function)?;
+            let signature = object_name(&function)?;
             let schema = (!signature.schema.is_empty()).then_some(signature.schema);
             let oid = resolver
                 .function_oid(schema, signature.table, &[])?
@@ -259,7 +252,7 @@ pub(crate) fn execute(
             Ok("CREATE TRIGGER")
         }
         StatementTrigger::Rename { name, table, dest } => {
-            let target = crate::notices::member_owner(resolver, object(table)?, false, notices)?
+            let target = crate::notices::member_owner(resolver, object_name(&table)?, false, notices)?
                 .ok_or_else(sql_error::invalid_row)?;
             ddl.rename_trigger(target, text(name)?, text(dest)?)?;
             Ok("ALTER TRIGGER")
@@ -270,7 +263,7 @@ pub(crate) fn execute(
             if_exists,
         } => {
             let name = text(name)?;
-            let Some(target) = crate::notices::member_owner(resolver, object(table)?, if_exists, notices)? else {
+            let Some(target) = crate::notices::member_owner(resolver, object_name(&table)?, if_exists, notices)? else {
                 return Ok("DROP TRIGGER");
             };
             if !ddl.drop_trigger(target, name)? {

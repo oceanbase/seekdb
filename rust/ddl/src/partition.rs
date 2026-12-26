@@ -166,7 +166,7 @@ fn keys(
                     Oid::RECORD
                 }
             };
-            let class = class.map(|name| binding::declaration::table_name(name.into())).transpose()?;
+            let class = class.as_ref().map(binding::declaration::object_name).transpose()?;
             let class = binding::declaration::resolve_operator_class(resolver, strategy.index_method(), ty, class)?;
             Ok(catalog::partition::Key { expression: expr, class, collation: logical.collation_oid() })
         })
