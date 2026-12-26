@@ -15,21 +15,74 @@
 //! Only a disjoint single-version block can bypass the caller's MVCC merge.
 //! Logical (unescaped) key boundaries keep every version of a key together.
 use super::*;
-use crate::sstable::macro_block;
+use crate::sstable::{macro_block, row_end};
+
+struct ChangeSpan<'a> {
+    table: &'a Sstable,
+    first: Vec<u8>,
+    last: Vec<u8>,
+    streak: usize,
+}
+
+impl ChangeSpan<'_> {
+    fn overlaps(&self, after: Option<&[u8]>, end: &[u8]) -> bool {
+        self.first.as_slice() <= end && after.is_none_or(|a| self.last.as_slice() > a)
+    }
+
+    // Only a span straddling both fences can hide a gap. Keep pending
+    // identities on the normal version merge path.
+    fn may_touch_macro(&mut self, after: Option<&[u8]>, end: &[u8]) -> Result<bool> {
+        let Some(after) = after else { return Ok(self.first.as_slice() <= end) };
+        if self.first.as_slice() > after || end >= self.last.as_slice() || self.table.has_pending() {
+            return Ok(self.overlaps(Some(after), end));
+        }
+
+        // Probe logarithmically across dense updates. Skipping a probe can
+        // only forgo reuse, never certify a block as clean.
+        self.streak += 1;
+        if !self.streak.is_power_of_two() {
+            return Ok(true);
+        }
+        // Seek past every version of the previous fence. The first physical
+        // key (including a tombstone) bounds the gap for later blocks too.
+        let lo = row_end(self.table.tablet, after);
+        let hi = self.table.macros.last().to_vec();
+        let next = self.table
+            .first_row((Bound::Included(lo), Bound::Included(hi)), Projection::Keys)?
+            .ok_or(InvalidData)?;
+        if next.key.as_slice() <= end {
+            return Ok(true);
+        }
+        self.first = next.key;
+        self.streak = 0;
+        Ok(false)
+    }
+}
+
+fn overlaps_macro(changes: &mut [ChangeSpan<'_>], after: Option<&[u8]>, end: &[u8]) -> Result<bool> {
+    for change in changes {
+        if change.may_touch_macro(after, end)? {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
 
 impl Sstable {
     pub fn is_single_version(&self) -> bool {
         self.single_through != u64::MAX && !self.has_pending()
     }
-    fn key_span(&self) -> Result<(Vec<u8>, Vec<u8>)> {
+    fn key_span(&self) -> Result<ChangeSpan<'_>> {
         let first = self.read_macroblock(0)?;
         let block = first.open()?;
         let mut scratch = Vec::new();
         let micro = block.projected(0, &mut scratch, Some(&[0]))?;
-        Ok((
-            decode_key(micro.cell(0, 0)?.bytes()?)?.0,
-            decode_key(self.macros.last())?.0,
-        ))
+        Ok(ChangeSpan {
+            table: self,
+            streak: 0,
+            first: logical(micro.cell(0, 0)?.bytes()?)?,
+            last: logical(self.macros.last())?,
+        })
     }
 }
 
@@ -75,28 +128,24 @@ impl RowWriter<'_> {
         let Some(base) = base else {
             return merge(self, Bound::Unbounded, Bound::Unbounded);
         };
-        let changes = tables
+        let mut changes = tables
             .filter(|t| !std::ptr::eq(*t, base))
             .map(|t| t.key_span())
             .collect::<Result<Vec<_>>>()?;
-        let overlaps = |after: Option<&[u8]>, end: &[u8]| {
-            changes
-                .iter()
-                .any(|(lo, hi)| lo.as_slice() <= end && after.is_none_or(|a| hi.as_slice() > a))
-        };
         self.table.has_resolved |= base.has_resolved;
         let mut cursor: Option<Vec<u8>> = None;
         let mut gap = None;
         // Coalesce adjacent dirty children so each overlap is streamed once.
         let mut visit = |writer: &mut Self,
-                         end: &[u8],
+                         cursor: Option<Vec<u8>>,
+                         dirty: bool,
                          child: Option<(&[u8], &[u8])>,
                          fence: &[u8],
                          source: &crate::sstable::index::Entry<'_>|
          -> std::result::Result<(), E> {
-            if source.single_through > through || overlaps(cursor.as_deref(), end) {
+            if dirty {
                 if gap.is_none() {
-                    gap = Some(cursor.take());
+                    gap = Some(cursor);
                 }
             } else {
                 if let Some(start) = gap.take() {
@@ -112,20 +161,19 @@ impl RowWriter<'_> {
                     writer.last_key = Some(fence.to_vec());
                 }
             }
-            cursor = Some(end.to_vec());
             Ok(())
         };
-        let mut prior = None;
         let mut pin = None;
         for i in 0..base.macroblock_count() {
             let (fence, source) = base.macros.entry(i, &mut pin)?;
             let end = logical(fence)?;
-            if source.single_through > through
-                || !overlaps(prior.as_deref(), &end)
+            let single_version = source.single_through <= through;
+            let dirty = !single_version || overlaps_macro(&mut changes, cursor.as_deref(), &end)?;
+            if !single_version || !dirty
                 || source.object.reference().length.get() > self.table.normal_limit as u64
             {
-                visit(self, &end, None, fence, &source)?;
-                prior = Some(end);
+                visit(self, cursor, dirty, None, fence, &source)?;
+                cursor = Some(end);
                 continue;
             }
             let data = base.read_entry(&source)?;
@@ -133,13 +181,15 @@ impl RowWriter<'_> {
             for n in 0..block.microblock_count() {
                 let key = block.child_end(n).map_err(crate::sstable::Error::from)?;
                 let (a, b) = block.child_range(n).map_err(crate::sstable::Error::from)?;
-                visit(self, &logical(key)?, Some((key, &data.0[a..b])), fence, &source)?;
+                let end = logical(key)?;
+                let dirty = changes.iter().any(|c| c.overlaps(cursor.as_deref(), &end));
+                visit(self, cursor, dirty, Some((key, &data.0[a..b])), fence, &source)?;
+                cursor = Some(end);
             }
-            prior = Some(end);
         }
         if let Some(start) = gap {
             merge(self, lower(&start), Bound::Unbounded)?;
-        } else if changes.iter().any(|(_, hi)| Some(hi) > cursor.as_ref()) {
+        } else if changes.iter().any(|c| Some(&c.last) > cursor.as_ref()) {
             merge(self, lower(&cursor), Bound::Unbounded)?;
         }
         Ok(())

@@ -381,6 +381,90 @@ fn durable_snapshot_keeps_a_retired_tablet_readable_until_release() {
     ));
 }
 
+fn random_values(count: usize) -> Vec<[u8; 128]> {
+    let mut seed = 253u64;
+    (0..count).map(|_| {
+        std::array::from_fn(|_| {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            seed as u8
+        })
+    }).collect()
+}
+
+#[test]
+fn sparse_merge_skips_untouched_blocks_and_preserves_versions_after_reopen() {
+    let dir = tempdir().unwrap();
+    let db = open(dir.path(), true);
+    let id = create(&db);
+    let keys: Vec<_> = (0u32..4096).map(u32::to_be_bytes).collect();
+    let values = random_values(keys.len());
+    let tx = begin(&db);
+    let rows: Vec<_> = keys.iter().zip(&values).map(|(k, v)| Mutation::put(k, v)).collect();
+    write(&db, &tx, id, &rows);
+    db.commit(&tx).unwrap();
+    drop(tx);
+    flush(&db, id);
+    let old = db.snapshot(None).unwrap();
+
+    // Both runs span the middle. Only the second one deletes a row there.
+    for changes in [
+        vec![Mutation::put(&keys[0], b"first"), Mutation::put(&keys[4095], b"last")],
+        vec![
+            Mutation::put(&keys[0], b"new"),
+            Mutation::delete_row(&keys[2048], Some(&keys[2048]), &values[2048]),
+            Mutation::put(b"tail", b"added"),
+        ],
+    ] {
+        let tx = begin(&db);
+        write(&db, &tx, id, &changes);
+        db.commit(&tx).unwrap();
+        flush(&db, id);
+    }
+    let merge = test_support::plan_merge(&db, id, true).unwrap();
+    let before = engine::thread_block_reads();
+    merge();
+    let pages = engine::thread_block_reads() - before;
+    assert!((1..64).contains(&pages), "sparse merge read {pages} pages");
+
+    let check = |db: &DatabaseStore, snapshot: &Snapshot, latest: bool| {
+        let reader = db.read(id, snapshot, None).unwrap();
+        let mut rows = reader.scan(ScanRange {
+            lower: Bound::Unbounded,
+            upper: Bound::Unbounded,
+            reverse: false,
+            limit: usize::MAX,
+        }).unwrap();
+        for (i, key) in keys.iter().enumerate() {
+            let expected: &[u8] = match (latest, i) {
+                (true, 0) => b"new",
+                (true, 2048) => continue,
+                (true, 4095) => b"last",
+                _ => &values[i],
+            };
+            let (actual, row) = rows.next().unwrap().unwrap();
+            assert_eq!(actual, *key);
+            assert_eq!(&*row.value, expected);
+        }
+        if latest {
+            let (key, row) = rows.next().unwrap().unwrap();
+            assert_eq!(key, b"tail");
+            assert_eq!(&*row.value, b"added");
+        }
+        assert!(rows.next().is_none());
+    };
+    check(&db, &old, false);
+    check(&db, &db.snapshot(None).unwrap(), true);
+    drop(old);
+    db.checkpoint().unwrap();
+    drop(db);
+
+    let db = open(dir.path(), false);
+    test_support::scrub(&db);
+    check(&db, &db.snapshot(None).unwrap(), true);
+}
+
 #[test]
 fn bounded_reads_preserve_snapshot_versions_and_range_edges_after_reopen() {
     let dir = tempdir().unwrap();
@@ -388,15 +472,7 @@ fn bounded_reads_preserve_snapshot_versions_and_range_edges_after_reopen() {
     let id = create(&db);
     // Incompressible values keep the short ranges inside a large macroblock
     // while forcing both the range and the history of one key across children.
-    let mut seed = 253u64;
-    let values: Vec<[u8; 128]> = (0..1024).map(|_| {
-        std::array::from_fn(|_| {
-            seed ^= seed << 13;
-            seed ^= seed >> 7;
-            seed ^= seed << 17;
-            seed as u8
-        })
-    }).collect();
+    let values = random_values(1024);
     let keys: Vec<_> = (0u32..1024).map(u32::to_be_bytes).collect();
     let tx = begin(&db);
     let batch: Vec<_> = keys.iter().zip(&values).map(|(k, v)| Mutation::put(k, v)).collect();
