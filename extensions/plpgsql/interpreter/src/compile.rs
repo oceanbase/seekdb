@@ -159,6 +159,7 @@ pub(super) struct Expression {
 }
 
 pub(super) struct Statement {
+    pub label: &'static str,
     pub offset: usize,
     pub line: usize,
     pub scope: Scope,
@@ -796,6 +797,7 @@ impl Compiler<'_, '_> {
                 BlockAction::Null => continue,
             };
             statements.push(Statement {
+                label: action.label(),
                 offset: statement.offset,
                 line,
                 scope,

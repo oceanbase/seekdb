@@ -141,6 +141,20 @@ impl<'p> Frame<'p> {
         self.store(slot, value)
     }
 
+    // A converted non-null value can replace a scalar in place. Keep
+    // NULL constraints and image tracking in the ordinary store.
+    #[inline]
+    fn store_scalar(&mut self, slot: usize, ty: Oid, value: ScalarValue) -> error::Result<()> {
+        if !value.is_null() && self.images.is_none() {
+            if let Datum::Scalar(current, old) = &mut self.slots[slot] {
+                *current = ty;
+                *old = value;
+                return Ok(());
+            }
+        }
+        self.store(slot, Datum::from_scalar(ty, value))
+    }
+
     /// Publish the converted value only after checking the target constraint.
     #[inline(always)]
     fn store(&mut self, slot: usize, value: Datum) -> error::Result<()> {
@@ -255,7 +269,7 @@ enum Flow {
 }
 
 impl Action {
-    fn label(&self) -> &'static str {
+    pub(super) fn label(&self) -> &'static str {
         match self {
             Self::If { .. } => "IF",
             Self::Cursor(cursor) => match **cursor {
@@ -385,35 +399,28 @@ impl Execution<'_> {
         result
     }
 
-    fn statements(&mut self, body: &[Statement]) -> error::Result<Flow> {
+    fn statements(&mut self, mut body: &[Statement]) -> error::Result<Flow> {
         let control = self.host;
-        // A loop can repeatedly enter an empty body without executing a statement.
-        if body.is_empty() {
-            control.check()?;
-        }
-        for stmt in body {
-            control.check()?;
+        loop {
+            let Some((stmt, rest)) = body.split_first() else {
+                // An empty body can be visited by every loop iteration.
+                control.check()?;
+                return Ok(Flow::Next);
+            };
             // Each statement has a unique position in this function body,
             // including multiple statements written on the same line.
             if self.frame.statement_offset != Some(stmt.offset) {
-                self.host.location(stmt.line, stmt.action.label());
+                control.begin_statement(stmt.line, stmt.label)?;
                 self.frame.statement_offset = Some(stmt.offset);
+            } else {
+                control.check()?;
             }
             let result = match &stmt.action {
                 Action::Assign { slot, path, value, identity } => {
                     self.assign_expression(*slot, *identity, path.as_deref(), value, stmt.scope)
-                        .map_err(|error| self.context(error, stmt, stmt.action.label()))?;
-                    continue;
+                        .map_err(|error| self.context(error, stmt, stmt.label))?;
+                    Flow::Next
                 }
-                Action::Block(block) => self.block(block)?,
-                Action::Cursor(cursor) => match cursor.as_ref() {
-                    Cursor::Open(open) => self.with_cursor(open, stmt, None)?,
-                    _ => {
-                        self.cursor_command(cursor, stmt)
-                            .map_err(|error| self.context(error, stmt, stmt.action.label()))?;
-                        Flow::Next
-                    }
-                },
                 Action::If { branches, else_body } => {
                     let mut selected = else_body;
                     for (condition, body) in branches {
@@ -422,41 +429,60 @@ impl Execution<'_> {
                             break;
                         }
                     }
+                    // The last statement has no continuation in this
+                    // block. Let its branch return directly to the caller.
+                    if rest.is_empty() {
+                        body = selected;
+                        continue;
+                    }
                     self.statements(selected)?
                 }
-                Action::Loop(spec) => self.run_loop(spec, stmt)?,
-                Action::Jump { jump, condition } => {
-                    if let Some(condition) = condition {
-                        if !self.condition(condition, stmt)? {
-                            continue;
-                        }
-                    }
-                    Flow::Jump(*jump)
-                }
-                Action::Rethrow => {
-                    if let Some(error) = &self.frame.current_error {
-                        return Err(error.clone().into());
-                    }
-                    let error = Diagnostic::error(
-                        SqlState::STACKED_DIAGNOSTICS_ACCESSED_WITHOUT_ACTIVE_HANDLER,
-                        "RAISE without parameters cannot be used outside an exception handler",
-                    );
-                    return Err(self.context(error.into(), stmt, "RAISE"));
-                }
-                _ => self
-                    .statement(stmt)
-                    .map_err(|error| self.context(error, stmt, stmt.action.label()))?,
+                _ => self.execute_action(stmt)?,
             };
-            if !matches!(result, Flow::Next) {
+            if rest.is_empty() || !matches!(result, Flow::Next) {
                 return Ok(result);
             }
+            body = rest;
         }
-        Ok(Flow::Next)
+    }
+
+    // Compound statements annotate errors at their own site. Ordinary
+    // statements use the location of the current action.
+    fn execute_action(&mut self, stmt: &Statement) -> error::Result<Flow> {
+        Ok(match &stmt.action {
+            Action::Block(block) => self.block(block)?,
+            Action::Cursor(cursor) => match cursor.as_ref() {
+                Cursor::Open(open) => self.with_cursor(open, stmt, None)?,
+                _ => {
+                    self.cursor_command(cursor, stmt)
+                        .map_err(|error| self.context(error, stmt, stmt.label))?;
+                    Flow::Next
+                }
+            },
+            Action::Loop(spec) => self.run_loop(spec, stmt)?,
+            Action::Jump { jump, condition } => match condition {
+                Some(expr) if !self.condition(expr, stmt)? => Flow::Next,
+                _ => Flow::Jump(*jump),
+            },
+            Action::Rethrow => {
+                if let Some(error) = &self.frame.current_error {
+                    return Err(error.clone().into());
+                }
+                let error = Diagnostic::error(
+                    SqlState::STACKED_DIAGNOSTICS_ACCESSED_WITHOUT_ACTIVE_HANDLER,
+                    "RAISE without parameters cannot be used outside an exception handler",
+                );
+                return Err(self.context(error.into(), stmt, "RAISE"));
+            }
+            _ => self
+                .simple_statement(stmt)
+                .map_err(|error| self.context(error, stmt, stmt.label))?,
+        })
     }
 
     fn condition(&mut self, expr: &Expression, stmt: &Statement) -> error::Result<bool> {
         self.evaluate_boolean(expr, stmt.scope)
-            .map_err(|error| self.context(error, stmt, stmt.action.label()))
+            .map_err(|error| self.context(error, stmt, stmt.label))
     }
 
     /// IF, WHILE and ASSERT require a true value. NULL never satisfies the test.
@@ -795,7 +821,7 @@ impl Execution<'_> {
         self.assign_row(into, row, count != 0)
     }
 
-    #[inline(never)]
+    #[inline(always)]
     fn assign_expression(
         &mut self,
         slot: usize,
@@ -815,7 +841,7 @@ impl Execution<'_> {
                 }
                 let result = match self.try_scalar(expr)? {
                     Some(scalar) if identity == Some(scalar.ty) => {
-                        return self.frame.store(slot, scalar.into_datum().value);
+                        return self.frame.store_scalar(slot, scalar.ty, scalar.value);
                     }
                     Some(scalar) => scalar.into_datum(),
                     None => self.evaluate_unbound(expr, scope)?,
@@ -864,7 +890,7 @@ impl Execution<'_> {
         Ok(())
     }
 
-    fn statement(&mut self, stmt: &Statement) -> error::Result<Flow> {
+    fn simple_statement(&mut self, stmt: &Statement) -> error::Result<Flow> {
         let scope = stmt.scope;
         match &stmt.action {
             Action::Perform(source) => self.execute_sql(source, None, scope, None)?,
