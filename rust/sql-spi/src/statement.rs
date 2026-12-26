@@ -22,6 +22,12 @@ pub type Column = (String, SqlType);
 /// Ids belong to one binding operation. SQL only knows the spelling of a
 /// reference and the conflict decision supplied by its owner.
 pub trait Parameters {
+    /// Can this expression supply the whole scalar call when the result
+    /// already has the declared type? Every referenced ID must denote the
+    /// same zero-based argument on every call. Opt in only if a later call
+    /// needs no other actions, scope changes, or language-level checks.
+    fn projects_arguments(&self) -> bool { false }
+
     fn conflict(&self) -> sql_types::query::NameConflict<'_>;
     fn record_fields(&self, name: &str) -> Option<Vec<String>>;
     fn resolve(&mut self, path: &[&str]) -> Option<usize>;

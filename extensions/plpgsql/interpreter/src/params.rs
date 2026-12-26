@@ -52,6 +52,10 @@ impl Bindings<'_, '_> {
 }
 
 impl Parameters for Locals<'_, '_> {
+    fn projects_arguments(&self) -> bool {
+        self.frame.program.projects_arguments()
+    }
+
     fn conflict(&self) -> NameConflict<'_> {
         let frame = self.frame;
         let mode = frame.program.variable_conflict.unwrap_or_else(|| {

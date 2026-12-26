@@ -405,7 +405,7 @@ impl Program {
         })
     }
 
-    pub(crate) fn stored_expression(&self) -> Option<sql_spi::Projection> {
+    fn projected_return(&self) -> Option<(&Expression, &[Statement])> {
         if self.namespace.has_aliases
             || !self.root.locals.is_empty()
             || !self.root.handlers.is_empty()
@@ -416,6 +416,20 @@ impl Program {
         let Action::Return(Some(expr)) = &last.action else {
             return None;
         };
+        Some((expr, prior))
+    }
+
+    pub(super) fn projects_arguments(&self) -> bool {
+        // Simple variables use their datum numbers. SQL checks the actual
+        // IDs, including out-of-range ones for FOUND and record members.
+        self.outputs.is_empty()
+            && self.projected_return().is_some_and(|(expr, prior)| {
+                prior.is_empty() && expr.row.is_none()
+            })
+    }
+
+    pub(crate) fn stored_expression(&self) -> Option<sql_spi::Projection> {
+        let (expr, prior) = self.projected_return()?;
         let mut assertions = Vec::new();
         let mut notices = Vec::new();
         for statement in prior {
