@@ -931,11 +931,21 @@ fn shared_parameter_values_are_local_to_each_evaluation() {
     let int = ScalarValue::integer;
     let values = [int(18), int(3)];
     with_test_context(|context| {
+        // Reentry needs a second live memo. An error in the inner
+        // evaluation must release only its charge and preserve the outer value.
+        let bytes = 2 * size_of::<Option<ScalarValue>>();
+        let enough = ExecControl::default().with_memory_budget_bytes(bytes);
+        let short = ExecControl::default().with_memory_budget_bytes(bytes - 1);
+        let context = context.with_control(&enough);
         let reads = std::cell::Cell::new(0);
         let result = plan.evaluate_lazy(&|slot| {
             if slot == 0 {
                 reads.set(reads.get() + 1);
             } else {
+                assert_eq!(
+                    plan.evaluate(&[int(10), int(2)], &context.with_control(&short)),
+                    Err(Error::SpillMemory),
+                );
                 assert_eq!(plan.evaluate(&[int(5), int(0)], &context), Err(Error::DivisionByZero));
                 assert_eq!(plan.evaluate(&[int(10), int(2)], &context), Ok(int(15)));
             }
