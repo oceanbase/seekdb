@@ -328,10 +328,8 @@ impl Versions {
 // Version bytes are charged separately, including the inline version.
 fn resident_key_bytes(key: &[u8]) -> usize {
     let arc_counters = 4 * size_of::<AtomicUsize>();
-    let ordered_entry = size_of::<(Arc<[u8]>, usize)>();
-    let dense_entry = size_of::<(Arc<[u8]>, VersionChain)>();
     let chain_overhead = size_of::<Mutex<Versions>>() - size_of::<Version>();
-    key.len() + arc_counters + ordered_entry + dense_entry + chain_overhead
+    key.len() + arc_counters + TabletRows::ENTRY_BYTES + chain_overhead
 }
 
 fn version_bytes(data: &ResidentImage) -> usize {

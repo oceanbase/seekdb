@@ -337,7 +337,7 @@ pub type Chains<'a, C> = SmallVec<[&'a C; 2]>;
 /// Keep the matching entry for repeated probes, and seek across large gaps.
 pub struct OrderedLookup<'a, C> {
     rows: &'a Rows<C>,
-    entries: std::iter::Peekable<std::collections::btree_map::Range<'a, Arc<[u8]>, usize>>,
+    entries: std::iter::Peekable<std::collections::btree_map::Range<'a, IndexKey, usize>>,
 }
 
 impl<'a, C> OrderedLookup<'a, C> {
@@ -352,7 +352,7 @@ impl<'a, C> OrderedLookup<'a, C> {
     pub fn probe(&mut self, key: &[u8]) -> Option<&'a C> {
         for _ in 0..4 {
             let &(next, &slot) = self.entries.peek()?;
-            match next.as_ref().cmp(key) {
+            match next.bytes.as_ref().cmp(key) {
                 std::cmp::Ordering::Equal => return Some(&self.rows.slots[slot].1),
                 std::cmp::Ordering::Greater => return None,
                 std::cmp::Ordering::Less => {
@@ -362,7 +362,7 @@ impl<'a, C> OrderedLookup<'a, C> {
         }
         *self = Self::new(self.rows, key);
         let &(next, &slot) = self.entries.peek()?;
-        (next.as_ref() == key).then(|| &self.rows.slots[slot].1)
+        (next.bytes.as_ref() == key).then(|| &self.rows.slots[slot].1)
     }
 }
 
@@ -509,7 +509,7 @@ impl<C> Cursor<C> {
         let first = rows
             .0
             .iter()
-            .filter_map(|r| r.by_key.first_key_value().map(|(k, _)| k))
+            .filter_map(|r| r.by_key.first_key_value().map(|(k, _)| &k.bytes))
             .min()?
             .clone();
         let last = rows.0.iter().filter_map(|r| r.last_key()).max()?.clone();
@@ -544,15 +544,41 @@ impl<C> Cursor<C> {
         Some(batch)
     }
 }
+#[derive(Eq, PartialEq, Ord, PartialOrd)]
+struct IndexKey {
+    // Big-endian zero padding preserves byte order. Equal prefixes, including
+    // different-length keys ending in zeros, compare by the full slice.
+    prefix: u64,
+    bytes: Arc<[u8]>,
+}
+
+impl IndexKey {
+    fn new(key: Arc<[u8]>) -> Self {
+        let mut head = [0; 8];
+        let n = key.len().min(head.len());
+        head[..n].copy_from_slice(&key[..n]);
+        Self { prefix: u64::from_be_bytes(head), bytes: key }
+    }
+}
+
+impl std::borrow::Borrow<[u8]> for IndexKey {
+    fn borrow(&self) -> &[u8] { &self.bytes }
+}
+
 /// Slot numbers are stable until removal. Keys and slot numbers always move together.
+/// Keep mutable index metadata off the cache line polled by competing writers.
 #[derive(Default)]
+#[repr(align(64))]
 pub struct Rows<C> {
     writes_since_sample: AtomicBool,
-    by_key: BTreeMap<Arc<[u8]>, usize>,
+    by_key: BTreeMap<IndexKey, usize>,
     slots: Vec<Slot<C>>,
 }
 
 impl<C> Rows<C> {
+    /// Per-row entries in both indexes, excluding their shared key and chain allocations.
+    pub const ENTRY_BYTES: usize = size_of::<(IndexKey, usize)>() + size_of::<Slot<C>>();
+
     pub fn slots(&self) -> &[Slot<C>] {
         &self.slots
     }
@@ -564,7 +590,7 @@ impl<C> Rows<C> {
         self.writes_since_sample.swap(false, Ordering::Relaxed)
     }
     pub fn last_key(&self) -> Option<&Arc<[u8]>> {
-        self.by_key.last_key_value().map(|(key, _)| key)
+        self.by_key.last_key_value().map(|(key, _)| &key.bytes)
     }
     pub fn get(&self, key: &[u8]) -> Option<&C> {
         Some(&self.slots[*self.by_key.get(key)?].1)
@@ -589,11 +615,11 @@ impl<C> Rows<C> {
         C: Clone,
     {
         *self.writes_since_sample.get_mut() = true;
-        match self.by_key.entry(key) {
+        match self.by_key.entry(IndexKey::new(key)) {
             Entry::Occupied(slot) => (self.slots[*slot.get()].1.clone(), false),
             Entry::Vacant(entry) => {
                 let chain = make_chain();
-                self.slots.push((Arc::clone(entry.key()), chain.clone()));
+                self.slots.push((Arc::clone(&entry.key().bytes), chain.clone()));
                 entry.insert(self.slots.len() - 1);
                 (chain, true)
             }
@@ -608,7 +634,7 @@ impl<C> Rows<C> {
     fn remove_slot(&mut self, slot: usize) -> Slot<C> {
         let removed = self.slots.swap_remove(slot);
         if let Some((moved_key, _)) = self.slots.get(slot) {
-            *self.by_key.get_mut(moved_key).unwrap() = slot;
+            *self.by_key.get_mut(moved_key.as_ref()).unwrap() = slot;
         }
         if self.slots.len() >= 16 && self.slots.len() == self.slots.capacity() / 4 {
             self.slots.shrink_to_fit();
@@ -622,7 +648,7 @@ impl<C> Rows<C> {
         detached.reserve(slots.len());
         for &slot in slots {
             let removed = self.remove_slot(slot);
-            self.by_key.remove(&removed.0);
+            self.by_key.remove(removed.0.as_ref());
             detached.push(removed);
         }
         self.slots.is_empty()
@@ -634,6 +660,6 @@ impl<C> Rows<C> {
     ) -> impl DoubleEndedIterator<Item = (&Arc<[u8]>, &C)> {
         self.by_key
             .range::<[u8], _>(bounds)
-            .map(|(key, &slot)| (key, &self.slots[slot].1))
+            .map(|(key, &slot)| (&key.bytes, &self.slots[slot].1))
     }
 }
