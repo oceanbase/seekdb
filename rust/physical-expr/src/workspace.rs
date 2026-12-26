@@ -235,7 +235,7 @@ impl ExpressionRow<'_> {
     fn output<'a, V: InputValue<'a>>(
         &self,
         expression: &'a PhysicalExpr,
-        input: &dyn Fn(InputSlot, &'a SqlType) -> Result<V, Error>,
+        input: &impl Fn(InputSlot, &'a SqlType) -> Result<V, Error>,
         parameters: &'a [ScalarValue],
         context: &EvalContext<'a>,
     ) -> Result<(usize, ScalarValue), Error> {

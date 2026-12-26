@@ -525,9 +525,10 @@ impl PhysicalExpr {
         Some(first..end)
     }
 
+    #[inline]
     pub(super) fn execute<'a, V: InputValue<'a>>(
         &'a self,
-        input: &dyn Fn(InputSlot, &'a SqlType) -> Result<V, Error>,
+        input: &impl Fn(InputSlot, &'a SqlType) -> Result<V, Error>,
         parameters: &'a [ScalarValue],
         context: &EvalContext<'a>,
         frame: Frame<'_>,

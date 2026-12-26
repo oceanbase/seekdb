@@ -27,6 +27,7 @@ pub enum SetRow {
 }
 
 impl SetRow {
+    #[inline]
     pub fn as_slice(&self) -> &[ScalarValue] {
         match self {
             Self::Scalar(value) => std::slice::from_ref(value),
@@ -51,12 +52,14 @@ impl SetRow {
 }
 
 impl From<ScalarValue> for SetRow {
+    #[inline]
     fn from(value: ScalarValue) -> Self {
         Self::Scalar(value)
     }
 }
 
 impl From<Vec<ScalarValue>> for SetRow {
+    #[inline]
     fn from(values: Vec<ScalarValue>) -> Self {
         Self::Tuple(values)
     }

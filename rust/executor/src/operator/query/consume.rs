@@ -80,7 +80,7 @@ fn projected_rows<R: StatementReader>(
     let eval = ctx.eval;
     let params = ctx.inputs.parameters;
     if let Some(width) = expressions.prefix_width() {
-        return rows(input, ctx, &mut |row| {
+        return rows(input, ctx, |row| {
             consume(row.get(..width).ok_or(Error::InvalidRow)?)
         });
     }
@@ -89,7 +89,7 @@ fn projected_rows<R: StatementReader>(
     // the result itself. Drop row-local expression state before calling it.
     if let physical_plan::Projection::Expressions { items, .. } = expressions {
         if let [item] = items.as_slice() {
-            return rows(input, ctx, &mut |row| {
+            return rows(input, ctx, |row| {
                 let value = project_item(
                     item, 0, |slot| row.get(slot).ok_or(Error::MissingInput),
                     params, &eval, &workspace.row(&eval)?,
@@ -99,7 +99,7 @@ fn projected_rows<R: StatementReader>(
         }
     }
     let mut output = Vec::new();
-    rows(input, ctx, &mut |row| {
+    rows(input, ctx, |row| {
         project_into(
             expressions,
             |slot| row.get(slot).ok_or(Error::MissingInput),
@@ -117,7 +117,7 @@ fn projected_rows<R: StatementReader>(
 fn rows<R: StatementReader>(
     node: &Operator<R::Table, R::Index>,
     ctx: Context<'_, R>,
-    consume: &mut Receive<'_, R::Error>,
+    mut consume: impl FnMut(&[ScalarValue]) -> Result<(), R::Error>,
 ) -> Result<(), R::Error> {
     let Context {
         inputs,
@@ -143,6 +143,6 @@ fn rows<R: StatementReader>(
             consume(row.as_slice())?;
         }
     }
-    InputConsumer::Rows(consume)
+    InputConsumer::Rows(&mut consume)
         .read_batches(|run| instantiate(node, inputs, reader, control, eval, memory, run))
 }
