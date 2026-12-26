@@ -27,10 +27,9 @@ pub(super) struct Bound<'a> {
 impl Bound<'_> {
     #[inline]
     fn evaluate(&self, frame: &[Datum]) -> error::Result<Option<Evaluated>> {
-        let Some(slots) = self.plan.expression_parameters() else { return Ok(None) };
         let value = self.plan.try_evaluate_with(&|index| {
             static NULL: ScalarValue = ScalarValue::NULL;
-            match frame.get(*slots.get(index)?)? {
+            match frame.get(index)? {
                 Datum::Null => Some(&NULL),
                 Datum::Scalar(_, value) => Some(value),
                 _ => None,

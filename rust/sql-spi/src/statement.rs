@@ -92,16 +92,16 @@ pub trait Plan {
     /// Only valid when expression_parameters returned Some. None means
     /// binding expired before execution. A SQL NULL is Some(ScalarValue::NULL).
     fn try_evaluate(&self, values: &[ScalarValue]) -> Result<Option<ScalarValue>>;
-    /// Borrow values from the current frame for this evaluation only.
-    /// A local plan can request just the slots it uses. The default gathers
-    /// a single argument row for plans that cross a transport boundary.
+    /// Fetch by original binding ID, not by position in the SQL argument row.
+    /// The plan owns the mapping. A local plan can request just the values
+    /// reached by this evaluation. A proxy gathers one row for its transport.
     fn try_evaluate_with<'a>(
         &self,
         fetch: &'a dyn Fn(usize) -> Option<&'a ScalarValue>,
     ) -> Result<Option<ScalarValue>> {
         let ids = self.expression_parameters().ok_or_else(sql_error::invalid_row)?;
-        let values = (0..ids.len())
-            .map(|i| fetch(i).cloned().ok_or_else(sql_error::unsupported))
+        let values = ids.iter()
+            .map(|&id| fetch(id).cloned().ok_or_else(sql_error::unsupported))
             .collect::<Result<Row>>()?;
         self.try_evaluate(&values)
     }

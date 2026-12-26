@@ -69,9 +69,10 @@ impl PreparedExpression {
     }
 
     /// Fetch and validate parameters as the ordinary executor reaches them.
+    #[inline]
     pub fn evaluate_lazy<'a>(
         &self,
-        fetch: &'a dyn Fn(usize) -> Option<&'a ScalarValue>,
+        fetch: &'a (impl Fn(usize) -> Option<&'a ScalarValue> + ?Sized),
         context: &EvalContext<'_>,
     ) -> Result<ScalarValue, Error> {
         context.check_iteration(0)?;
