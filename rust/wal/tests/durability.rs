@@ -155,3 +155,25 @@ fn recovery_discards_an_incomplete_tail_but_rejects_corrupt_durable_data() {
     overwrite(offset, b"X");
     assert!(matches!(Stream::open(dir.path()), Err(Error::Corrupt)));
 }
+
+#[test]
+fn owned_batch_crossing_segments_replays_original_payloads_at_acknowledged_positions() {
+    let dir = tempdir().unwrap();
+    let log = create(dir.path());
+    let payloads = vec![vec![0x4a; 700_001], vec![0x97; 400_003], vec![0xe5; 17]];
+    let batch = log.submit_owned_batch_for_apply(payloads.clone()).unwrap();
+    let (preceding, last) = batch.wait().unwrap();
+    let positions: Vec<_> = preceding.iter().chain([&last]).map(|r| r.position()).collect();
+    assert_eq!(positions.len(), payloads.len());
+    last.mark_applied_with(preceding).unwrap();
+    drop(log);
+
+    let log = Stream::open(dir.path()).unwrap();
+    let mut cursor = log.cursor(0, false);
+    for (position, payload) in positions.iter().zip(payloads) {
+        assert_eq!(cursor.next(u64::MAX), Ok(Next::Entry));
+        assert_eq!(cursor.lsn(), position.lsn);
+        assert_eq!(cursor.payload(), payload);
+    }
+    assert_eq!(cursor.next(u64::MAX), Ok(Next::End));
+}
