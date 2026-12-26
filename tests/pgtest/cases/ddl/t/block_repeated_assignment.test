@@ -1,0 +1,43 @@
+--disable_query_log
+CREATE DOMAIN loop_positive AS int CHECK (VALUE > 0);
+--delimiter //
+CREATE FUNCTION repeat_assign(stop_at int) RETURNS text LANGUAGE plpgsql AS $$
+DECLARE
+  last_value int NOT NULL := -1;
+  previous loop_positive := 9;
+  source varchar;
+  shortened varchar(2);
+  answer text := '';
+  hits int := 0;
+BEGIN
+  BEGIN
+    FOR i IN 1..4 LOOP
+      last_value := NULLIF(i, stop_at);
+    END LOOP;
+  EXCEPTION WHEN null_value_not_allowed THEN
+    answer := answer || 'null ';
+  END;
+  BEGIN
+    FOR i IN 1..4 LOOP
+      previous := stop_at - i;
+    END LOOP;
+  EXCEPTION WHEN check_violation THEN
+    answer := answer || 'domain ';
+  END;
+  BEGIN
+    FOR i IN 1..4 LOOP
+      source := repeat('x', i);
+      shortened := source;
+    END LOOP;
+  EXCEPTION WHEN string_data_right_truncation THEN
+    answer := answer || 'length ';
+  END;
+  FOR i IN 1..4 LOOP
+    IF NULLIF(i, stop_at) > 1 THEN hits := hits + 1; END IF;
+  END LOOP;
+  RETURN answer || last_value || '/' || previous || '/' || shortened || '/' || hits;
+END $$//
+--delimiter ;
+SELECT repeat_assign(3) AS third, repeat_assign(5) AS none, repeat_assign(4) AS fourth;
+DROP FUNCTION repeat_assign(int);
+DROP DOMAIN loop_positive;
