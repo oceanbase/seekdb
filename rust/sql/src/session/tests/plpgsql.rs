@@ -655,6 +655,27 @@ fn expressions_distinguish_reordered_locals_from_changing_record_fields() {
 }
 
 #[test]
+fn implicit_function_reads_obey_transaction_modes_and_keep_table_bindings() {
+    with_session(|session| {
+        query(session, "CREATE TABLE changes (v int)").unwrap();
+        query(session, "CREATE TABLE inputs (v int)").unwrap();
+        query(session, "INSERT INTO inputs VALUES (4)").unwrap();
+        query(session, "CREATE FUNCTION remember(x int) RETURNS int LANGUAGE plpgsql AS $$
+            BEGIN INSERT INTO changes VALUES (x); RETURN 12 / x; END $$").unwrap();
+        let call = "SELECT remember(3)";
+        query(session, "SET default_transaction_read_only=on").unwrap();
+        assert_eq!(failure(session, call).state, SqlState::READ_ONLY_SQL_TRANSACTION);
+        query(session, "RESET default_transaction_read_only").unwrap();
+        assert_eq!(query(session, call).unwrap()[0][0].as_i64().unwrap(), Some(4));
+        assert_eq!(failure(session, "SELECT remember(0)").state, SqlState::DIVISION_BY_ZERO);
+        let rows = query(session, "SELECT remember(v) FROM inputs").unwrap();
+        assert_eq!(rows[0][0].as_i64().unwrap(), Some(3));
+        let rows = query(session, "SELECT v FROM changes ORDER BY v").unwrap();
+        assert_eq!(rows, vec![vec![ScalarValue::bigint(3)], vec![ScalarValue::bigint(4)]]);
+    });
+}
+
+#[test]
 fn row_calls_rebind_parameters_and_see_replaced_definitions() {
     with_session(|session| {
         for (increment, sum) in [(1, 152), (7, 248)] {
