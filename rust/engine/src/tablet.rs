@@ -1324,7 +1324,6 @@ impl TabletView {
         }
     }
 
-    #[cfg(feature = "test-support")]
     fn versions_at(
         &self,
         lower: Bound<&[u8]>,
