@@ -185,7 +185,8 @@ mod tests {
             };
             evaluate(&row);
             let first = buffers(context.state);
-            assert_eq!(first.len(), 2);
+            // Both short calls can borrow every argument from the input.
+            assert!(first.is_empty());
             assert_eq!(counts().invoke, 2);
             for _ in 1..1024 {
                 evaluate(&row);

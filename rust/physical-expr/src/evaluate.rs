@@ -555,12 +555,6 @@ impl PhysicalExpr {
     }
 
     pub fn evaluate_without_row(&self, parameters: &[ScalarValue], context: EvalContext<'_>) -> Result<ScalarValue, Error> {
-        if let PhysicalExprKind::Call { function, arguments, .. } = self.kind() {
-            if let Some(values) = Self::parameter_range(arguments).and_then(|range| parameters.get(range)) {
-                context.check_iteration(0)?;
-                return Ok(function.invoke(values, &context.functions)?);
-            }
-        }
         self.eval(&|_, _| Err(Error::MissingInput), parameters, &context, Evaluation::Standalone)
     }
 
@@ -612,6 +606,33 @@ impl PhysicalExpr {
         context: &EvalContext<'_>,
         evaluation: Evaluation<'_, '_>,
     ) -> Result<ScalarValue, Error> {
+        use crate::program::{Operand, Program};
+        use std::borrow::Cow;
+        let program = self.program().as_ref();
+        if !matches!(program, Program::Tree) {
+            if !matches!(program, Program::Load(_)) {
+                context.check_iteration(0)?;
+            }
+            let read = |source: &'a Operand| match source {
+                Operand::Input(slot, ty) => Ok(match input(*slot, ty)? {
+                    EvalValue::Shared(value, _) => Cow::Borrowed(value),
+                    value => Cow::Owned(value.into_owned()),
+                }),
+                Operand::Outer(slot) => context.outer.and_then(|row| row.get(slot.0))
+                    .map(Cow::Borrowed).ok_or(Error::MissingInput),
+                Operand::Literal(value) => Ok(Cow::Borrowed(value)),
+                Operand::Parameter(slot, check) => {
+                    if let Evaluation::Parameters(fetch, _) = evaluation {
+                        let value = fetch(*slot).ok_or(Error::MissingInput)?;
+                        check.validate(value)?;
+                        Ok(Cow::Borrowed(value))
+                    } else {
+                        parameters.get(*slot).map(Cow::Borrowed).ok_or(Error::MissingInput)
+                    }
+                }
+            };
+            return program.run(read, parameters, context, evaluation.memo());
+        }
         let Some((slot, memo)) = self.projection_slot().zip(evaluation.memo()) else {
             return self.eval_kind(input, parameters, context, evaluation);
         };

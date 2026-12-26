@@ -249,6 +249,9 @@ impl Builder {
                 self.code.push(Step::Assign(base, ValueCheck::bind(target)));
             }
             Kind::NativeCompare(op, collation, left, right) => {
+                if matches!(left.kind(), Kind::Record { .. }) && matches!(right.kind(), Kind::Record { .. }) {
+                    return None;
+                }
                 self.lower(left, base)?;
                 // Only null-safe equality needs its right operand for a NULL left input.
                 let guard = (*op != sql_types::postgres::Comparison::NullSafeEq).then(|| {

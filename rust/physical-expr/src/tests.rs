@@ -1225,3 +1225,30 @@ fn bound_projection_preserves_record_array_layouts() {
         assert_eq!(written, 1);
     });
 }
+
+#[test]
+fn mixed_row_outer_and_parameter_inputs_are_bound_only_when_reached() {
+    let ty = Oid::INT4.sql_type();
+    let local = PhysicalExpr::input(InputSlot(0), ty.clone());
+    let outer = PhysicalExpr::try_new(PhysicalExprKind::OuterInput(InputSlot(0)), ty.clone()).unwrap();
+    let parameter = PhysicalExpr::try_new(PhysicalExprKind::Parameter { slot: 0 }, ty.clone()).unwrap();
+    let sum = bound_call(0, procedure::INT4PL, [local, outer]);
+    let result = bound_call(1, procedure::INT4PL, [sum, parameter]);
+    let int = ScalarValue::integer;
+    with_test_context(|context| {
+        assert_eq!(result.evaluate_with_values(&[int(1)], &[int(5)], context), Err(Error::MissingInput));
+        for (a, b, c, expected) in [(2, 3, 5, 10), (-9, 6, -2, -5)] {
+            let outer_row = [int(b)];
+            let context = EvalContext { outer: Some(&outer_row), ..context };
+            let row = [int(a)];
+            let args = [int(c)];
+            assert_eq!(result.evaluate_with_values(&row, &args, context), Ok(int(expected)));
+            assert_eq!(result.evaluate_with_input(|_| Ok(int(a)), &args, context), Ok(int(expected)));
+            let borrowed = result.evaluate_with_borrowed_input(
+                |slot, ty| Ok(row[slot.0].view(ty)?), &args, context,
+            );
+            assert_eq!(borrowed, Ok(int(expected)));
+            assert_eq!(result.evaluate_with_values(&[ScalarValue::NULL], &args, context), Ok(ScalarValue::NULL));
+        }
+    });
+}
